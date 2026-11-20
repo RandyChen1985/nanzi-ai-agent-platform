@@ -1,8 +1,8 @@
-"""应用中心门户 API：目录查询与运行门禁（P0-0b）。"""
+"""应用中心门户 API：目录、运行门禁与通道② invoke。"""
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -12,6 +12,7 @@ from app.services.app_center import (
     AppCenterGateError,
     assert_app_callable,
     describe_app_for_user,
+    invoke_app_channel2,
     list_app_records,
 )
 
@@ -19,11 +20,16 @@ router = APIRouter()
 
 
 class AppGateRequest(BaseModel):
-    """预检 / 后续 invoke 共用：显式携带 app_id（与路径一致时由服务端再校验）。"""
-
     require_agent_binding: bool = Field(
         default=False,
-        description="为 True 时未绑定 Agent 则 409（通道②接线用）",
+        description="为 True 时未绑定 Agent 则 409",
+    )
+
+
+class AppInvokeRequest(BaseModel):
+    prompt: Optional[str] = Field(
+        default=None,
+        description="可选用户提示；空则使用应用默认只读分析提示",
     )
 
 
@@ -36,8 +42,8 @@ def _http_from_gate(err: AppCenterGateError) -> HTTPException:
 
 @router.get("/apps")
 async def list_apps(user: Dict[str, Any] = Depends(get_current_user)):
-    """列出服务端登记的 App（含运行状态；不含商店字段）。"""
-    _ = user  # 需登录
+    """列出服务端登记的 App（含运行状态与绑定）。"""
+    _ = user
     items = []
     for record in list_app_records():
         items.append(
@@ -67,13 +73,12 @@ async def gate_app(
     body: AppGateRequest = AppGateRequest(),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """接线最小集预检：通过则返回 app 记录；失败返回可区分 code。"""
-    require_agent = bool(body.require_agent_binding)
+    """接线最小集预检。"""
     try:
         record = assert_app_callable(
             user,
             app_id,
-            require_agent_binding=require_agent,
+            require_agent_binding=bool(body.require_agent_binding),
         )
     except AppCenterGateError as err:
         raise _http_from_gate(err) from err
@@ -84,3 +89,20 @@ async def gate_app(
         "runtime_enabled": record.runtime_enabled,
         "bound_agent_id": record.bound_agent_id,
     }
+
+
+@router.post("/apps/{app_id}/invoke")
+async def invoke_app(
+    app_id: str,
+    body: AppInvokeRequest = AppInvokeRequest(),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """通道②：门禁 + 调用已绑定已发布 Agent；返回 content 与 execution_id。"""
+    try:
+        return await invoke_app_channel2(
+            user,
+            app_id,
+            prompt=body.prompt,
+        )
+    except AppCenterGateError as err:
+        raise _http_from_gate(err) from err

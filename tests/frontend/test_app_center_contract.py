@@ -106,10 +106,10 @@ def test_catalog_seeds_primary_sample_apps():
     assert "APP_CENTER_PINNED_STORAGE_PREFIX" in catalog
     assert "pinnedStorageKeyForUser" in catalog
     assert "matchesAppCenterQuery" in catalog
-    # 费用只读样板：通道②接线前不得标「可用」
+    # 费用只读样板：通道②路径已接线，目录可标「可用」（仍依赖环境绑定 Agent）
     expense_block = catalog.split('id: "expense"', 1)[1].split("},", 1)[0]
-    assert 'status: "示意"' in expense_block
-    assert 'status: "可用"' not in expense_block
+    assert 'status: "可用"' in expense_block
+    assert "APP_CENTER_EXPENSE_AGENT_ID" in expense_block or "APP_CENTER_EXPENSE_AGENT_ID" in catalog
 
 
 def test_pinned_storage_is_user_scoped_and_cleaned_on_logout():
@@ -161,12 +161,14 @@ def test_expense_readonly_sample_shell_exists():
     assert "费用分析" in src
     assert "APP_ID" in src
     assert 'expense' in src
-    assert "待接通道②" in src or "通道②" in src
-    assert "分析费用（待接线）" in src
+    assert "通道②" in src
+    assert "分析费用" in src
+    assert "execution_id" in src
     assert "返回应用中心" in src
     assert "只读" in src
     assert "/api/portal/app-center/apps/" in src
-    assert "gate" in src
+    assert "/invoke" in src
+    assert "APP_CENTER_EXPENSE_AGENT_ID" in src
 
 
 def test_portal_registers_app_center_api():
@@ -175,7 +177,9 @@ def test_portal_registers_app_center_api():
     assert 'prefix="/app-center"' in api
     endpoint = _read(ROOT / "app/api/portal/endpoints/app_center.py")
     assert '/apps/{app_id}/gate' in endpoint
+    assert '/apps/{app_id}/invoke' in endpoint
     assert "assert_app_callable" in endpoint
+    assert "invoke_app_channel2" in endpoint
 
 
 def test_generic_stub_shell_exists():

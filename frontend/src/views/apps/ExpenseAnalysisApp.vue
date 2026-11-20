@@ -16,16 +16,24 @@
           费用分析
         </h1>
         <p class="mt-1 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
-          只读样板：用于验证应用中心打开 → 通道②调已发布 Agent → 结果可追溯。当前尚未接线，不查询真实账本。
+          只读样板：打开 → 门禁 → 通道②调已发布 Agent → 结果与执行编号可追溯。不写回业务权威源。
         </p>
       </div>
-      <span class="inline-flex shrink-0 items-center rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-        示意 · 待接通道②
+      <span
+        class="inline-flex shrink-0 items-center rounded-lg px-2.5 py-1 text-xs font-semibold"
+        :class="channelReady
+          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+          : 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'"
+      >
+        {{ channelReady ? '通道②已就绪' : '示意 · 待绑定 Agent' }}
       </span>
     </header>
 
     <p class="text-xs text-gray-400 dark:text-gray-500">
       app_id：<code class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-gray-800 dark:text-gray-300">{{ APP_ID }}</code>
+      <span v-if="boundAgentId" class="ml-2">
+        agent：<code class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-gray-800 dark:text-gray-300">{{ boundAgentId }}</code>
+      </span>
     </p>
 
     <section class="grid gap-2.5 sm:grid-cols-3">
@@ -42,28 +50,61 @@
 
     <section class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
       <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">运行门禁（P0-0b）</h2>
-      <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
-        打开时向服务端预检可信 <code class="font-mono">app_id</code>、登录态与运行停用。通道②调用仍待 P0-1。
-      </p>
       <p class="mt-2 text-xs" :class="gateOk ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
         {{ gateLabel }}
+      </p>
+      <p v-if="!boundAgentId && !gateLoading" class="mt-2 text-[11px] leading-5 text-gray-500 dark:text-gray-400">
+        在 <code class="font-mono">.env</code> 配置
+        <code class="font-mono">APP_CENTER_EXPENSE_AGENT_ID=&lt;已发布AgentId&gt;</code>
+        后重启服务，即可启用通道②。
       </p>
     </section>
 
     <section class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
       <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">Agent 分析（通道②）</h2>
-      <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
-        下一步（P0-1）：经门禁后调用已发布 Agent，展示摘要与执行编号。本页不提交业务写回。
-      </p>
+      <label class="mt-2 block">
+        <span class="sr-only">分析提示</span>
+        <textarea
+          v-model="prompt"
+          rows="2"
+          placeholder="可选：自定义分析问题（留空用默认只读提示）"
+          class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+        />
+      </label>
       <div class="mt-3 flex flex-wrap items-center gap-2">
         <button
           type="button"
-          class="cursor-not-allowed rounded-lg bg-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-500 dark:bg-gray-800 dark:text-gray-400"
-          disabled
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:bg-gray-300 dark:disabled:bg-gray-700"
+          :class="canInvoke ? 'bg-gray-900 hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900' : 'bg-gray-300 dark:bg-gray-700'"
+          :disabled="!canInvoke || invoking"
+          @click="runInvoke"
         >
-          分析费用（待接线）
+          {{ invoking ? '分析中…' : '分析费用' }}
         </button>
-        <span class="text-[11px] text-gray-400">接线后将显示 execution / conversation id</span>
+        <span class="text-[11px] text-gray-400">{{ invokeHint }}</span>
+      </div>
+
+      <div
+        v-if="invokeError"
+        class="mt-3 rounded-lg border border-rose-100 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/40 dark:bg-rose-950/30 dark:text-rose-300"
+        role="alert"
+      >
+        {{ invokeError }}
+      </div>
+
+      <div
+        v-if="resultContent"
+        class="mt-3 space-y-2 rounded-lg border border-gray-100 bg-gray-50 px-3 py-3 dark:border-gray-800 dark:bg-gray-900/50"
+      >
+        <div class="text-[11px] text-gray-500 dark:text-gray-400">
+          execution_id：
+          <code class="font-mono text-gray-700 dark:text-gray-300">{{ executionId || '—' }}</code>
+          <span v-if="conversationId" class="ml-2">
+            conversation：
+            <code class="font-mono text-gray-700 dark:text-gray-300">{{ conversationId }}</code>
+          </span>
+        </div>
+        <p class="whitespace-pre-wrap text-sm leading-6 text-gray-800 dark:text-gray-200">{{ resultContent }}</p>
       </div>
     </section>
   </div>
@@ -83,36 +124,99 @@ const gateLoading = ref(true)
 const gateOk = ref(false)
 const gateCode = ref<string | null>(null)
 const gateMessage = ref("")
+const boundAgentId = ref<string | null>(null)
+
+const prompt = ref("")
+const invoking = ref(false)
+const invokeError = ref("")
+const resultContent = ref("")
+const executionId = ref("")
+const conversationId = ref("")
+
+const channelReady = computed(() => gateOk.value && Boolean(boundAgentId.value))
+const canInvoke = computed(() => channelReady.value)
 
 const gateLabel = computed(() => {
   if (gateLoading.value) return "正在预检运行门禁…"
-  if (gateOk.value) return "门禁通过：可调用（Agent 尚未绑定 / 通道②未接）"
+  if (gateOk.value) {
+    return boundAgentId.value
+      ? "门禁通过，已绑定 Agent，可发起通道②分析"
+      : "门禁通过，但尚未绑定已发布 Agent"
+  }
   if (gateCode.value) return `门禁未通过：${gateCode.value}${gateMessage.value ? ` · ${gateMessage.value}` : ""}`
   return gateMessage.value || "门禁预检失败"
 })
 
+const invokeHint = computed(() => {
+  if (!gateOk.value) return "先通过运行门禁"
+  if (!boundAgentId.value) return "配置 APP_CENTER_EXPENSE_AGENT_ID 后可用"
+  return "结果将带 execution_id 便于追溯"
+})
+
 const overviewCards = [
-  { label: "本月费用（示意）", value: "—", hint: "未接数据源" },
-  { label: "异常笔数（示意）", value: "—", hint: "待 Agent 摘要" },
-  { label: "对比上月（示意）", value: "—", hint: "只读，无写回" },
+  { label: "本月费用（示意）", value: "—", hint: "以 Agent 摘要为准" },
+  { label: "异常笔数（示意）", value: "—", hint: "只读分析" },
+  { label: "对比上月（示意）", value: "—", hint: "无业务写回" },
 ]
+
+function detailFromError(err: unknown): { code?: string; message?: string } {
+  const detail = (err as { response?: { data?: { detail?: { code?: string; message?: string } | string } } })
+    ?.response?.data?.detail
+  if (detail && typeof detail === "object") return detail
+  if (typeof detail === "string") return { message: detail }
+  return {}
+}
 
 onMounted(async () => {
   try {
-    const { data } = await axios.post(`/api/portal/app-center/apps/${APP_ID}/gate`, {
-      require_agent_binding: false,
-    })
-    gateOk.value = Boolean(data?.ok)
-    gateCode.value = null
-    gateMessage.value = ""
+    const { data } = await axios.get(`/api/portal/app-center/apps/${APP_ID}`)
+    boundAgentId.value = data?.bound_agent_id ? String(data.bound_agent_id) : null
+    gateOk.value = Boolean(data?.callable)
+    gateCode.value = data?.gate_code ? String(data.gate_code) : null
+    if (!gateOk.value && !gateCode.value) {
+      const gate = await axios.post(`/api/portal/app-center/apps/${APP_ID}/gate`, {
+        require_agent_binding: false,
+      })
+      gateOk.value = Boolean(gate.data?.ok)
+      boundAgentId.value = gate.data?.bound_agent_id
+        ? String(gate.data.bound_agent_id)
+        : boundAgentId.value
+    }
   } catch (err: unknown) {
     gateOk.value = false
-    const detail = (err as { response?: { data?: { detail?: { code?: string; message?: string } } } })
-      ?.response?.data?.detail
-    gateCode.value = detail?.code ?? "request_failed"
-    gateMessage.value = detail?.message ?? "请求失败"
+    const detail = detailFromError(err)
+    gateCode.value = detail.code ?? "request_failed"
+    gateMessage.value = detail.message ?? "请求失败"
   } finally {
     gateLoading.value = false
   }
 })
+
+async function runInvoke() {
+  if (!canInvoke.value || invoking.value) return
+  invoking.value = true
+  invokeError.value = ""
+  resultContent.value = ""
+  executionId.value = ""
+  conversationId.value = ""
+  try {
+    const { data } = await axios.post(
+      `/api/portal/app-center/apps/${APP_ID}/invoke`,
+      { prompt: prompt.value.trim() || null },
+      { timeout: 180000 },
+    )
+    resultContent.value = String(data?.content || "")
+    executionId.value = String(data?.execution_id || data?.trace_id || "")
+    conversationId.value = String(data?.conversation_id || "")
+    if (!resultContent.value) {
+      invokeError.value = "Agent 返回空内容"
+    }
+  } catch (err: unknown) {
+    const detail = detailFromError(err)
+    const code = detail.code ? `[${detail.code}] ` : ""
+    invokeError.value = `${code}${detail.message || "调用失败"}`
+  } finally {
+    invoking.value = false
+  }
+}
 </script>

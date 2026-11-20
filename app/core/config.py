@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     # 置 false 可在 Redis 异常等场景快速回退到"cookie 直存真实 API Key"的旧行为。
     PORTAL_SESSION_TOKEN_ENABLED: bool = True
 
+    # 应用中心：费用分析只读样板绑定的已发布 Agent id（通道②）。
+    # 也可用环境变量 APP_CENTER_EXPENSE_AGENT_ID；未配置则 invoke 返回 agent_unbound。
+    APP_CENTER_EXPENSE_AGENT_ID: Optional[str] = None
+
     # Main database type: mysql (default) / postgresql
     DATABASE_TYPE: str = "mysql"
 

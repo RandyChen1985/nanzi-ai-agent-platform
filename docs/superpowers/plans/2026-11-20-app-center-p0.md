@@ -97,9 +97,9 @@
 - 登录 → 应用中心打开费用分析 → 触发分析 → 展示结果 + **execution / conversation id 可追溯**。
 - 权限拒绝与失败态可区分（非空成功）。
 
-- [ ] **Step 1:** 失败测（无 agent 绑定、gate 拒绝）
-- [ ] **Step 2:** 接线 UI + 后端 invoke
-- [ ] **Step 3:** 测通 + Commit：`feat(app-center): wire expense sample to Agent channel-2`
+- [x] **Step 1:** 失败测（无 agent 绑定、gate 拒绝、awaiting 不伪装成功）
+- [x] **Step 2:** 接线 UI + 后端 invoke（`APP_CENTER_EXPENSE_AGENT_ID`）
+- [x] **Step 3:** 测通 + Commit：`feat(app-center): wire expense sample to Agent channel-2`
 
 ---
 
@@ -111,8 +111,15 @@
 
 ## 完成定义
 
-- [ ] D2 壳可打开；目录状态诚实
-- [ ] P0-0b 最小 gate 可单测证明
-- [ ] D3 通道②在只读样板上可演示追溯 id
-- [ ] `tests/CHECKLIST.md` 已更新
-- [ ] 未宣称审批闭环 / 通道①已验收
+- [x] D2 壳可打开；目录状态诚实
+- [x] P0-0b 最小 gate 可单测证明
+- [x] D3 通道②在只读样板上可演示追溯 id（配置 Agent 后）
+- [x] `tests/CHECKLIST.md` 已更新
+- [x] 未宣称审批闭环 / 通道①已验收
+
+## 交付说明（给验收人）
+
+1. `./dev.sh` 重启后打开 `/dashboard/app-center` → **费用分析**。
+2. 在 `.env` 增加 `APP_CENTER_EXPENSE_AGENT_ID=<已发布Agent的id>` 并重启。
+3. 点「分析费用」，应看到摘要与 `execution_id`。
+4. **不在本期**：审批闭环、通道①、完整权限运营后台（见 ADR §8.3 P0-2 / P1）。

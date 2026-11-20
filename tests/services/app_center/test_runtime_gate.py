@@ -90,3 +90,14 @@ def test_require_agent_binding_when_bound():
         require_agent_binding=True,
     )
     assert record.bound_agent_id == "agt_published_1"
+
+
+def test_env_override_binds_expense_agent(monkeypatch):
+    monkeypatch.setenv("APP_CENTER_EXPENSE_AGENT_ID", "agt_from_env")
+    reset_registry_for_tests()
+    record = assert_app_callable(
+        {"user_id": 7},
+        "expense",
+        require_agent_binding=True,
+    )
+    assert record.bound_agent_id == "agt_from_env"
