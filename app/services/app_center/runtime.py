@@ -9,7 +9,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional
 
-from app.services.app_center.catalog import AppRecord, get_app_record
+from app.services.app_center.catalog import (
+    APP_CENTER_OPEN_PERM,
+    AppRecord,
+    get_app_record,
+    open_permission_code,
+)
 
 
 @dataclass(frozen=True)
@@ -70,6 +75,21 @@ def assert_app_callable(
             message="应用已运行停用，拒绝新执行",
             http_status=403,
         )
+
+    # D5 最小：若用户上下文带了 permissions，则要求 open 权限码之一；
+    # 未带 permissions（旧调用方）保持「登录即可」以免打断现有联调。
+    perms = user.get("permissions") if isinstance(user, Mapping) else None
+    if isinstance(perms, (list, set, tuple, frozenset)):
+        perm_set = {str(p) for p in perms}
+        needed = {APP_CENTER_OPEN_PERM, open_permission_code(app_id)}
+        if perm_set and not (perm_set & needed) and "admin" not in {
+            str(user.get("role") or "").lower()
+        }:
+            raise AppCenterGateError(
+                code="open_denied",
+                message="缺少应用打开权限",
+                http_status=403,
+            )
 
     if require_agent_binding and not (record.bound_agent_id or "").strip():
         raise AppCenterGateError(

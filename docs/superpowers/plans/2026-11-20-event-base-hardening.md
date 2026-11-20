@@ -12,7 +12,13 @@
 - [x] 终态：error / awaiting_* 不记 dispatched/done
 - [x] 入队断点：queued 重复请求可补入队
 - [x] 原子领取：同事件并发只跑一次 Agent
-- [x] 密钥：停新写 plaintext；`enc:v1:` 落库（凭据中心 secret_key/grants 仍缺口）
-- [ ] 通道①：出站 A 通知指定人并关联同一次 execution
-- [ ] D5/D6 最小可验收（权限码拍板或最小实现 + 运行停用 API）
-- [x] 测试绿 + CHECKLIST（§10 底座；通道①闭环未标完成）
+- [x] 密钥：停新写 plaintext；`enc:v1:` 落库（V230/V130 加宽）；凭据中心 grants 仍为已知缺口
+- [x] 通道①：出站 A 通知指定人并关联同一次 execution（`resource_id=run_id`）
+- [x] D5/D6 最小可验收（权限码拍板 + `PATCH .../runtime`）
+- [x] 测试绿 + CHECKLIST + ADR 勾选
+
+## 验证
+
+```bash
+.venv/bin/python -m pytest tests/services/events/ tests/services/app_center/ -q
+```

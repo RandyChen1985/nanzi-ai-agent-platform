@@ -7,13 +7,14 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_admin
 from app.services.app_center import (
     AppCenterGateError,
     assert_app_callable,
     describe_app_for_user,
     invoke_app_channel2,
     list_app_records,
+    set_runtime_enabled,
 )
 
 router = APIRouter()
@@ -31,6 +32,10 @@ class AppInvokeRequest(BaseModel):
         default=None,
         description="可选用户提示；空则使用应用默认只读分析提示",
     )
+
+
+class AppRuntimeRequest(BaseModel):
+    runtime_enabled: bool = Field(description="False=运行停用，拒绝新执行")
 
 
 def _http_from_gate(err: AppCenterGateError) -> HTTPException:
@@ -106,3 +111,23 @@ async def invoke_app(
         )
     except AppCenterGateError as err:
         raise _http_from_gate(err) from err
+
+
+@router.patch("/apps/{app_id}/runtime")
+async def patch_app_runtime(
+    app_id: str,
+    body: AppRuntimeRequest,
+    _admin: Dict[str, Any] = Depends(require_admin),
+):
+    """D6 最小：管理员切换运行停用（Phase 0 内存登记；Phase 1 再进 app_catalog）。"""
+    record = set_runtime_enabled(app_id, body.runtime_enabled)
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "unknown_app", "message": "应用不存在或未登记"},
+        )
+    return {
+        "app_id": record.app_id,
+        "runtime_enabled": record.runtime_enabled,
+        "name": record.name,
+    }

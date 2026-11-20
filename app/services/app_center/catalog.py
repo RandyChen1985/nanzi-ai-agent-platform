@@ -107,3 +107,25 @@ def list_app_records() -> Tuple[AppRecord, ...]:
         for k in sorted(_APP_REGISTRY)
         if get_app_record(k) is not None
     )
+
+
+#: Phase 0/1 最小权限码约定（ADR §11 #1 拍板）
+#: - 可见：菜单 ``menu:app_center``（已有）
+#: - 可开/可调用：``element:app_center:open``（全局）或 ``element:app_center:open:{app_id}``
+APP_CENTER_OPEN_PERM = "element:app_center:open"
+
+
+def open_permission_code(app_id: str) -> str:
+    """返回应用级可开权限码；未配置细分码时门禁仍可用全局码。"""
+    return f"{APP_CENTER_OPEN_PERM}:{app_id.strip()}"
+
+
+def set_runtime_enabled(app_id: str, enabled: bool) -> Optional[AppRecord]:
+    """运行停用/启用（D6 最小）：改内存登记表，不入库（Phase 1 再进 app_catalog）。"""
+    key = (app_id or "").strip()
+    base = _APP_REGISTRY.get(key)
+    if base is None:
+        return None
+    updated = replace(base, runtime_enabled=bool(enabled))
+    _APP_REGISTRY[key] = updated
+    return get_app_record(key)

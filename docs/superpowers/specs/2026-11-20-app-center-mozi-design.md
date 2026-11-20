@@ -343,9 +343,9 @@ tests/frontend/test_app_center_contract.py
 | **P0-0** | **从零建只读样板壳**并登记目录（`/dashboard/apps/expense`） | **已完成** |
 | **P0-0b** | **接线最小集**：可信 `app_id` + 登录校验 + 运行停用 | **已完成** |
 | **P0-1** | 接通 §8.2 通道②（D3） | **已完成**（`invoke` + 前端分析按钮；绑 Agent 靠 env） |
-| P0-2 | §10 事件底座整改 → 验 §8.2 通道①（D4） | 依赖 §10 + P0-0b；与 D3 可并行开工、验收串行 |
-| P1 | 完整可见/可开配置（D5）与 catalog 上下架运营后台（D6） | 在最小集之上补齐管理体验 |
-| 后期 | 外链 SSO；出站 B；跨设备常用；品牌文案 | |
+| **P0-2** | §10 事件底座整改 → 验 §8.2 通道①（D4） | **已完成**（身份/终态/入队自愈/原子领取/`enc:v1:` 密钥 + 出站 A 通知关联 `run_id`） |
+| **P1 最小** | D5/D6 最小可验收 | **已完成最小集**：权限码 `element:app_center:open[:app_id]`；`PATCH .../runtime` 运行停用；完整运营后台仍属后期 |
+| 后期 | 外链 SSO；出站 B；跨设备常用；品牌文案；`app_catalog` 运营后台 | |
 
 ### 8.4 审批样例目标（专项设计；非平台验收）
 
@@ -386,16 +386,16 @@ tests/frontend/test_app_center_contract.py
 
 以下来自实现对齐检查，**不否定**本 ADR 分层方向；归入底座整改，阻断「事件/通知已可用于真实业务」的说法：
 
-| 问题 | 要点 |
-| --- | --- |
-| 事件执行身份 | Worker 未用好来源 `owner_user_id`；默认身份可跳过入口 ACL |
-| 终态误判 | Agent `error` / `awaiting_*` 被记成完成 |
-| 密钥 | `plaintext:` 占位，未接凭据中心 |
-| 入队断点 | DB 已 `queued` 但 Redis 失败后重试变 duplicate，无自愈 |
-| 领取互斥 | 同事件可并发执行 Agent |
-| 原型质量 | 占位 App 误标「可用」；常用键无用户维度等 |
+| 问题 | 要点 | 状态（2026-11-20） |
+| --- | --- | --- |
+| 事件执行身份 | Worker 须用来源 `owner_user_id`；拒 `0` | **已修**：`resolve_event_dispatch_user_info` + 无 owner 则 `failed` |
+| 终态误判 | Agent `error` / `awaiting_*` 不得记成完成 | **已修**：落库 `failed` / `awaiting`；outcome 非 `done` |
+| 密钥 | 停新写 `plaintext:`；接平台加密 | **已修最小**：rotate 写 `enc:v1:`（V230 加宽列）；凭据中心 grants/audit 仍为缺口 |
+| 入队断点 | DB 已 `queued` 但 Redis 失败后 duplicate 须自愈 | **已修**：duplicate + queued 补入队 |
+| 领取互斥 | 同事件可并发执行 Agent | **已修**：`queued`→`dispatching` 原子 claim |
+| 原型质量 | 占位 App 误标「可用」；常用键无用户维度等 | **已修**（P0-0 目录徽标 + 常用用户维） |
 
-整改与架构定稿可并行；**§8.2 事件触发路径验收依赖上述修复**。
+**§8.2 事件触发路径依赖项已清**；凭据中心完整接线仍可后续补强，不阻断本期验收。
 
 ---
 
@@ -403,7 +403,7 @@ tests/frontend/test_app_center_contract.py
 
 | # | 问题 | 归属章节 | 状态 |
 | --- | --- | --- | --- |
-| 1 | App 可见/可开具体权限码形态 | §3.7 | Phase 1 实现前拍板 |
+| 1 | App 可见/可开具体权限码形态 | §3.7 | **已拍板**：可见=`menu:app_center`；可开=`element:app_center:open` 或 `element:app_center:open:{app_id}`（门禁在带 permissions 时校验） |
 | 2 | 站内可信 `app_id` 调用上下文的具体技术（网关/BFF/token 声明等） | §3.3.1 / §8.3 P0-0b | 接线最小集实现前拍板；安全 vs 页面边界已定 |
 | 3 | 目录下架后是否仍允许书签/已开页继续用 | §3.6 | 产品二选一 |
 | 4 | 运行停用时在途执行：继续 vs 取消 | §3.6 | 与停用开关一并定 |
@@ -450,3 +450,4 @@ tests/frontend/test_app_center_contract.py
 
 - `de4a184` 初稿 → 多轮吸收评审 → 纠计划/资产/分期/站姿 → **评审通过定稿**。
 - 定稿附注：§8.3 写清「双通道接线前先具备可信 App 上下文、服务端授权、运行状态校验最小实现」。
+- `2026-11-20` 实现同步：P0-2 / §10 / D4 / D5·D6 最小集已勾；凭据中心 grants 与 `app_catalog` 运营后台仍属后期。
