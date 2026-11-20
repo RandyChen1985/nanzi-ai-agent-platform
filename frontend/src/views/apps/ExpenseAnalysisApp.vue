@@ -41,9 +41,19 @@
     </section>
 
     <section class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+      <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">运行门禁（P0-0b）</h2>
+      <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+        打开时向服务端预检可信 <code class="font-mono">app_id</code>、登录态与运行停用。通道②调用仍待 P0-1。
+      </p>
+      <p class="mt-2 text-xs" :class="gateOk ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
+        {{ gateLabel }}
+      </p>
+    </section>
+
+    <section class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
       <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">Agent 分析（通道②）</h2>
       <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
-        下一步（P0-1）：经服务端校验后的 <code class="font-mono">app_id</code> 调用已发布 Agent，展示摘要与执行编号。本页不提交业务写回。
+        下一步（P0-1）：经门禁后调用已发布 Agent，展示摘要与执行编号。本页不提交业务写回。
       </p>
       <div class="mt-3 flex flex-wrap items-center gap-2">
         <button
@@ -60,16 +70,49 @@
 </template>
 
 <script setup lang="ts">
+import { computed, onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
+import axios from "@/utils/axios"
 
 /** 与目录 catalog.id 对齐的稳定 App 身份（ADR §3.3.1） */
 export const APP_ID = "expense"
 
 const router = useRouter()
 
+const gateLoading = ref(true)
+const gateOk = ref(false)
+const gateCode = ref<string | null>(null)
+const gateMessage = ref("")
+
+const gateLabel = computed(() => {
+  if (gateLoading.value) return "正在预检运行门禁…"
+  if (gateOk.value) return "门禁通过：可调用（Agent 尚未绑定 / 通道②未接）"
+  if (gateCode.value) return `门禁未通过：${gateCode.value}${gateMessage.value ? ` · ${gateMessage.value}` : ""}`
+  return gateMessage.value || "门禁预检失败"
+})
+
 const overviewCards = [
   { label: "本月费用（示意）", value: "—", hint: "未接数据源" },
   { label: "异常笔数（示意）", value: "—", hint: "待 Agent 摘要" },
   { label: "对比上月（示意）", value: "—", hint: "只读，无写回" },
 ]
+
+onMounted(async () => {
+  try {
+    const { data } = await axios.post(`/api/portal/app-center/apps/${APP_ID}/gate`, {
+      require_agent_binding: false,
+    })
+    gateOk.value = Boolean(data?.ok)
+    gateCode.value = null
+    gateMessage.value = ""
+  } catch (err: unknown) {
+    gateOk.value = false
+    const detail = (err as { response?: { data?: { detail?: { code?: string; message?: string } } } })
+      ?.response?.data?.detail
+    gateCode.value = detail?.code ?? "request_failed"
+    gateMessage.value = detail?.message ?? "请求失败"
+  } finally {
+    gateLoading.value = false
+  }
+})
 </script>

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from app.core.dependencies import require_admin, require_api_key
-from app.api.portal.endpoints import auth, audit, management, user_import, keys, dashboard, system, chat, metadata, agents, prompts, slash_commands, health, models, tools, script_tools, tool_bundles, ragflow, roles, menus, departments, mcp, mcp_service, changelog, chat_feedback, examples, chatbi_briefs, chatbi_monitors, chatbi_export, skills, personal_skills, skill_gallery, memory, saved_reports, portal_prefs, quota, notifications, inbox, broadcast, data_portal, scenario_templates, workbench, langfuse, web_preview, access_requests, resource_square, chat_shares, secrets, instances, event_ingress
+from app.api.portal.endpoints import auth, audit, management, user_import, keys, dashboard, system, chat, metadata, agents, prompts, slash_commands, health, models, tools, script_tools, tool_bundles, ragflow, roles, menus, departments, mcp, mcp_service, changelog, chat_feedback, examples, chatbi_briefs, chatbi_monitors, chatbi_export, skills, personal_skills, skill_gallery, memory, saved_reports, portal_prefs, quota, notifications, inbox, broadcast, data_portal, scenario_templates, workbench, langfuse, web_preview, access_requests, resource_square, chat_shares, secrets, instances, event_ingress, app_center
 
 portal_router = APIRouter()
 
@@ -144,5 +144,13 @@ portal_router.include_router(web_preview.router, prefix="/web-preview", tags=["�
 portal_router.include_router(
     event_ingress.router,
     tags=["企业事件管理"],
+    dependencies=[Depends(require_api_key)],
+)
+
+# 26. 应用中心（场景 App 登记 / 运行门禁；P0-0b）
+portal_router.include_router(
+    app_center.router,
+    prefix="/app-center",
+    tags=["应用中心"],
     dependencies=[Depends(require_api_key)],
 )

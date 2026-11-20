@@ -59,8 +59,8 @@
 
 - [x] **Step 1:** 写/改失败契约测（费用专用路由、`ExpenseAnalysisApp`、费用 status≠可用、常用用户维）
 - [x] **Step 2:** 实现壳 + 路由 + catalog + cleanup
-- [ ] **Step 3:** `pytest --confcutdir=tests/frontend tests/frontend/test_app_center_contract.py` 通过
-- [ ] **Step 4:** Commit：`feat(app-center): add expense read-only sample shell (P0-0)`
+- [x] **Step 3:** `pytest --confcutdir=tests/frontend tests/frontend/test_app_center_contract.py` 通过
+- [x] **Step 4:** Commit：`feat(app-center): add expense read-only sample shell (P0-0)`
 
 ---
 
@@ -78,9 +78,9 @@
 - 服务端认 `app_id`；运行停用拒绝新执行；未授权拒绝（最小：登录用户 + app 在清单且 enabled；完整 RBAC 码 Phase 1）。
 - 前端打开/调用携带 `app_id`；直打 API 无合法上下文则失败。
 
-- [ ] **Step 1:** 失败测：停用 app / 未知 app_id / 无会话
-- [ ] **Step 2:** 实现最小 gate + 配置
-- [ ] **Step 3:** 测通 + Commit：`feat(app-center): add P0-0b app runtime gate`
+- [x] **Step 1:** 失败测：停用 app / 未知 app_id / 无会话
+- [x] **Step 2:** 实现最小 gate + 配置
+- [x] **Step 3:** 测通 + Commit：`feat(app-center): add P0-0b app runtime gate`
 
 ---
 

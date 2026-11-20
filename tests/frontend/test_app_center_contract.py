@@ -165,6 +165,17 @@ def test_expense_readonly_sample_shell_exists():
     assert "分析费用（待接线）" in src
     assert "返回应用中心" in src
     assert "只读" in src
+    assert "/api/portal/app-center/apps/" in src
+    assert "gate" in src
+
+
+def test_portal_registers_app_center_api():
+    api = _read(ROOT / "app/api/portal/api.py")
+    assert "app_center" in api
+    assert 'prefix="/app-center"' in api
+    endpoint = _read(ROOT / "app/api/portal/endpoints/app_center.py")
+    assert '/apps/{app_id}/gate' in endpoint
+    assert "assert_app_callable" in endpoint
 
 
 def test_generic_stub_shell_exists():
