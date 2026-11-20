@@ -1,9 +1,9 @@
 /**
- * 应用中心 mock 目录（原型）。
+ * 应用中心目录（Phase 0 配置源）。
  *
- * 只做发现 / 打开日抛型场景入口，不接真实 Agent / 事件通道。
+ * 发现 / 打开场景 App；`id` 即稳定 `app_id`（ADR §3.3.1）。
  * 不含付费、审核安装、评分评论等商店能力。
- * 后续接 Mozi / 平台 Agent API 时，把本文件换成接口返回即可。
+ * Phase 1 可改为服务端 `app_catalog` API。
  */
 
 export type AppCenterStatus = "可用" | "示意" | "占位"
@@ -12,6 +12,7 @@ export type AppCenterIcon = "approval" | "chart" | "inbox" | "tools"
 export type AppCenterTone = "blue" | "emerald" | "amber" | "slate"
 
 export interface AppCenterItem {
+  /** 稳定 App 身份（app_id） */
   id: string
   name: string
   /** 卡片一行摘要 */
@@ -24,7 +25,7 @@ export interface AppCenterItem {
   status: AppCenterStatus
   capabilities: readonly AppCenterCapability[]
   publisher: string
-  /** 权限提示（示意，不接真实权限） */
+  /** 权限提示（示意文案；真实鉴权见服务端接线最小集） */
   permissionsHint: string
   /** 路由 path，相对 /dashboard */
   path: string
@@ -32,7 +33,11 @@ export interface AppCenterItem {
   icon: AppCenterIcon
 }
 
-export const APP_CENTER_PINNED_STORAGE_KEY = "app-center-pinned-ids"
+/** 遗留无用户维键（读时迁移，写时不再使用） */
+export const APP_CENTER_PINNED_STORAGE_KEY_LEGACY = "app-center-pinned-ids"
+
+/** 常用列表键前缀；完整键 = 前缀 + 用户 id */
+export const APP_CENTER_PINNED_STORAGE_PREFIX = "app-center-pinned-ids:"
 
 export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
   {
@@ -40,7 +45,7 @@ export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
     name: "审批中心",
     description: "待办审批、催办与简易流转（示意）",
     fullDescription:
-      "集中查看待我处理的审批、催办与简易流转。当前为日抛型示意壳：列表与操作按钮均为假数据，后续通过 Mozi / 平台 Agent API 与事件通道闭环。",
+      "集中查看待我处理的审批、催办与简易流转。当前为示意壳：列表与操作均为假数据，不计入平台闭环验收；审批业务另立专项设计。",
     category: "审批协作",
     keywords: ["审批", "待办", "催办", "流转", "报销"],
     status: "示意",
@@ -54,15 +59,15 @@ export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
   {
     id: "expense",
     name: "费用分析",
-    description: "费用概览与异常提示的日抛分析入口",
+    description: "费用概览与异常提示的只读分析入口",
     fullDescription:
-      "按场景打开费用概览与异常提示。原型仅展示占位分析壳，不查询真实账本；后续可接 Agent 拉取指标与事件订阅。",
+      "平台 P0 只读样板：验证打开应用 → 通道②调已发布 Agent → 执行可追溯。通道②接线前不查询真实账本，目录状态为「示意」。",
     category: "数据分析",
     keywords: ["费用", "分析", "异常", "报表", "财务"],
-    status: "可用",
+    status: "示意",
     capabilities: ["Agent"],
     publisher: "平台内置",
-    permissionsHint: "只读示意；不访问真实财务数据源。",
+    permissionsHint: "只读样板；接线前不访问真实财务数据源。",
     path: "/dashboard/apps/expense",
     tone: "emerald",
     icon: "chart",
@@ -136,11 +141,28 @@ export const APP_CENTER_TONE_CLASS: Record<
   },
 }
 
-export function loadPinnedAppIds(): string[] {
-  if (typeof localStorage === "undefined") return []
+function readUserScopeKey(): string {
+  if (typeof localStorage === "undefined") return "anonymous"
   try {
-    const raw = localStorage.getItem(APP_CENTER_PINNED_STORAGE_KEY)
-    if (!raw) return []
+    const raw = localStorage.getItem("user_info")
+    if (!raw) return "anonymous"
+    const parsed = JSON.parse(raw) as { user_id?: unknown; id?: unknown; user_name?: unknown }
+    const id = parsed.user_id ?? parsed.id ?? parsed.user_name
+    if (id === null || id === undefined || id === "") return "anonymous"
+    return String(id)
+  } catch {
+    return "anonymous"
+  }
+}
+
+export function pinnedStorageKeyForUser(userScope?: string): string {
+  const scope = (userScope ?? readUserScopeKey()).trim() || "anonymous"
+  return `${APP_CENTER_PINNED_STORAGE_PREFIX}${scope}`
+}
+
+function parsePinnedIds(raw: string | null): string[] {
+  if (!raw) return []
+  try {
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
     return parsed.filter((id): id is string => typeof id === "string")
@@ -149,9 +171,38 @@ export function loadPinnedAppIds(): string[] {
   }
 }
 
+export function loadPinnedAppIds(): string[] {
+  if (typeof localStorage === "undefined") return []
+  const key = pinnedStorageKeyForUser()
+  try {
+    const scoped = parsePinnedIds(localStorage.getItem(key))
+    if (scoped.length) return scoped
+    // 一次性迁移遗留无用户维键，避免换号串常用
+    const legacy = parsePinnedIds(localStorage.getItem(APP_CENTER_PINNED_STORAGE_KEY_LEGACY))
+    if (legacy.length) {
+      try {
+        localStorage.setItem(key, JSON.stringify(legacy))
+        localStorage.removeItem(APP_CENTER_PINNED_STORAGE_KEY_LEGACY)
+      } catch {
+        // 存储不可用时仍返回内存结果
+      }
+      return legacy
+    }
+    return []
+  } catch {
+    return []
+  }
+}
+
 export function savePinnedAppIds(ids: readonly string[]): void {
   if (typeof localStorage === "undefined") return
-  localStorage.setItem(APP_CENTER_PINNED_STORAGE_KEY, JSON.stringify([...ids]))
+  const key = pinnedStorageKeyForUser()
+  try {
+    localStorage.setItem(key, JSON.stringify([...ids]))
+    localStorage.removeItem(APP_CENTER_PINNED_STORAGE_KEY_LEGACY)
+  } catch {
+    // 配额 / 隐私模式：调用方已更新内存态；刷新后可能不一致，属可接受降级
+  }
 }
 
 export function matchesAppCenterQuery(app: AppCenterItem, query: string): boolean {

@@ -211,7 +211,7 @@ _RAW_SEED: List[BuiltinMenuNode] = [
         permission_code=None,
         icon="widget",
         path="/dashboard/app-center",
-        active_route_names="AppCenter,AppApproval,AppStub",
+        active_route_names="AppCenter,AppApproval,AppExpenseAnalysis,AppStub",
         description="场景应用目录（原型）；日抛型入口，不接真实 Agent",
     ),
     # ---------- 智能体开发平台 ----------

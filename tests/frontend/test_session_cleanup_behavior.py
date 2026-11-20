@@ -92,6 +92,8 @@ local.setItem('user_info', '{"id":1}');
 local.setItem('nav_snapshot_v1', '{}');
 local.setItem('nanzi_mcp_recent_tokens', '[]');
 local.setItem('workbench_pinned_agent_ids', '[]');
+local.setItem('app-center-pinned-ids', '["legacy"]');
+local.setItem('app-center-pinned-ids:42', '["expense"]');
 local.setItem('knowledge_portal_pinned', '1');
 local.setItem('knowledge_ragflow_metadata_top_k', '5');
 local.setItem('dataset_portal_keep_open', '1');
@@ -118,6 +120,8 @@ return { local: local.dump(), session: session.dump() };
         "nav_snapshot_v1",
         "nanzi_mcp_recent_tokens",
         "workbench_pinned_agent_ids",
+        "app-center-pinned-ids",
+        "app-center-pinned-ids:42",
         "knowledge_portal_pinned",
         "knowledge_ragflow_metadata_top_k",
         "dataset_portal_keep_open",

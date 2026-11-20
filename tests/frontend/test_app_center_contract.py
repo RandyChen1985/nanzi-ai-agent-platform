@@ -1,7 +1,7 @@
-"""应用中心前端契约：路由、用户模式入口、菜单种子与原型目录。
+"""应用中心前端契约：路由、用户模式入口、菜单种子与目录。
 
-锁定：薄目录 + 日抛型占位应用壳；飞书风格 IA（分类 chips / 详情抽屉 / 钉常用）；
-不接真实 Agent / 事件通道；不含付费、审核安装、评分评论等商店能力。
+锁定 ADR：薄目录 + 场景 App；费用分析为 P0 只读样板壳（通道②接线前 status=示意）；
+审批壳保留但不计入平台闭环；不含商店能力。
 """
 
 from __future__ import annotations
@@ -21,7 +21,9 @@ CATALOG = ROOT / "frontend/src/constants/appCenterCatalog.ts"
 APP_CENTER = ROOT / "frontend/src/views/AppCenter.vue"
 DRAWER = ROOT / "frontend/src/components/apps/AppCenterDetailDrawer.vue"
 APPROVAL = ROOT / "frontend/src/views/apps/ApprovalApp.vue"
+EXPENSE = ROOT / "frontend/src/views/apps/ExpenseAnalysisApp.vue"
 STUB = ROOT / "frontend/src/views/apps/AppStub.vue"
+SESSION_CLEANUP = ROOT / "frontend/src/utils/sessionCleanup.ts"
 MYSQL_SEED = ROOT / "db-prod" / "V229-add-app-center-menu.sql"
 PG_SEED = ROOT / "db-prod-pg" / "V129-add-app-center-menu.sql"
 
@@ -48,6 +50,7 @@ def test_menu_app_center_page_node():
     assert node.icon == "widget"
     assert "AppCenter" in (node.active_route_names or "")
     assert "AppApproval" in (node.active_route_names or "")
+    assert "AppExpenseAnalysis" in (node.active_route_names or "")
 
 
 def test_page_path_whitelisted():
@@ -68,6 +71,7 @@ def test_router_registers_app_center_without_perm():
     for path, name in (
         ("app-center", "AppCenter"),
         ("apps/approval", "AppApproval"),
+        ("apps/expense", "AppExpenseAnalysis"),
         ("apps/:slug", "AppStub"),
     ):
         assert f"path: '{path}'" in src
@@ -75,6 +79,10 @@ def test_router_registers_app_center_without_perm():
         segment = src.split(f"path: '{path}'", 1)[1].split("},", 1)[0]
         assert "meta.perm" not in segment
         assert "perm:" not in segment
+    # 费用专用路由须在 :slug 之前，避免被通配吞掉
+    expense_pos = src.index("path: 'apps/expense'")
+    slug_pos = src.index("path: 'apps/:slug'")
+    assert expense_pos < slug_pos
 
 
 def test_user_mode_menu_exposes_app_center():
@@ -87,7 +95,7 @@ def test_user_mode_menu_exposes_app_center():
 
 def test_catalog_seeds_primary_sample_apps():
     catalog = _read(CATALOG)
-    for needle in ("审批中心", "费用分析", "/dashboard/apps/approval", "示意"):
+    for needle in ("审批中心", "费用分析", "/dashboard/apps/approval", "/dashboard/apps/expense", "示意"):
         assert needle in catalog
     for category in ("审批协作", "数据分析", "消息通知", "运维工具"):
         assert category in catalog
@@ -95,14 +103,28 @@ def test_catalog_seeds_primary_sample_apps():
         assert f'"{status}"' in catalog or f"'{status}'" in catalog
     assert "capabilities" in catalog
     assert "keywords" in catalog
-    assert "APP_CENTER_PINNED_STORAGE_KEY" in catalog
+    assert "APP_CENTER_PINNED_STORAGE_PREFIX" in catalog
+    assert "pinnedStorageKeyForUser" in catalog
     assert "matchesAppCenterQuery" in catalog
+    # 费用只读样板：通道②接线前不得标「可用」
+    expense_block = catalog.split('id: "expense"', 1)[1].split("},", 1)[0]
+    assert 'status: "示意"' in expense_block
+    assert 'status: "可用"' not in expense_block
+
+
+def test_pinned_storage_is_user_scoped_and_cleaned_on_logout():
+    catalog = _read(CATALOG)
+    cleanup = _read(SESSION_CLEANUP)
+    assert "APP_CENTER_PINNED_STORAGE_PREFIX" in catalog
+    assert 'app-center-pinned-ids:' in catalog
+    assert "app-center-pinned-ids:" in cleanup
+    assert "app-center-pinned-ids" in cleanup
 
 
 def test_app_center_page_has_feishu_style_ia():
     src = _read(APP_CENTER)
     assert "应用中心" in src
-    assert "场景应用 · 基于平台能力的日抛型入口" in src
+    assert "场景应用 · 基于平台能力的可替换入口" in src
     assert "搜索应用" in src or 'placeholder="搜索' in src
     assert "APP_CENTER_CATALOG" in src
     assert "APP_CENTER_CATEGORY_CHIPS" in src
@@ -110,7 +132,6 @@ def test_app_center_page_has_feishu_style_ia():
     assert "AppCenterDetailDrawer" in src
     assert "matchesAppCenterQuery" in src
     assert "钉到常用" in src or "togglePin" in src
-    # 不含商店能力文案入口
     for banned in ("付费", "评分", "评论", "安装审核", "演示视频"):
         assert banned not in src
 
@@ -135,7 +156,18 @@ def test_approval_stub_mentions_mozi_and_fake_todos():
     assert "返回应用中心" in src
 
 
+def test_expense_readonly_sample_shell_exists():
+    src = _read(EXPENSE)
+    assert "费用分析" in src
+    assert "APP_ID" in src
+    assert 'expense' in src
+    assert "待接通道②" in src or "通道②" in src
+    assert "分析费用（待接线）" in src
+    assert "返回应用中心" in src
+    assert "只读" in src
+
+
 def test_generic_stub_shell_exists():
     src = _read(STUB)
     assert "返回应用中心" in src
-    assert "日抛型应用壳占位" in src
+    assert "场景应用壳占位" in src

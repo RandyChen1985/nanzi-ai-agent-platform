@@ -5,7 +5,7 @@
         <div class="min-w-0">
           <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">应用中心</h1>
           <p class="mt-0.5 truncate text-sm text-gray-500 dark:text-gray-400">
-            场景应用 · 基于平台能力的日抛型入口
+            场景应用 · 基于平台能力的可替换入口
           </p>
         </div>
         <label class="relative block w-full sm:max-w-xs">

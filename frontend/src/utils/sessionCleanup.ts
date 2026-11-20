@@ -29,6 +29,8 @@ const USER_SCOPED_LOCAL_KEYS = [
   'workbench_pinned_agent_ids',
   // 数据集能力菜单的折叠状态（按用户操作历史产生）
   'portal_collapsed_cards',
+  // 应用中心常用：遗留无用户维键（现已改为前缀 + user id）
+  'app-center-pinned-ids',
 ]
 
 /** 前缀匹配：按用户产生的业务偏好 / 通知标记。 */
@@ -38,6 +40,8 @@ const USER_SCOPED_LOCAL_PREFIXES = [
   'knowledge_ragflow_',
   'dataset_portal_',
   'nanzi.skillCreatedBanner.notified:',
+  // 应用中心常用（按用户维）
+  'app-center-pinned-ids:',
 ]
 
 const USER_SCOPED_SESSION_KEYS = ['nanzi.login.visual.initial-slide']

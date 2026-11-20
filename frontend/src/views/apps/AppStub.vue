@@ -15,14 +15,14 @@
         {{ title }}（原型）
       </h1>
       <p class="mt-1 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
-        后续将通过 Mozi/平台 Agent API 与事件通道闭环。本页仅为日抛型应用壳占位。
+        后续将通过 Mozi/平台 Agent API 与事件通道闭环。本页仅为场景应用壳占位。
       </p>
     </header>
 
     <section class="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-10 text-center dark:border-gray-700 dark:bg-gray-900/30">
       <p class="text-sm font-medium text-gray-700 dark:text-gray-200">{{ blurb }}</p>
       <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-        slug：{{ slug }} · 无真实数据 / 无 Agent 调用
+        slug：{{ slug }} · 占位壳 · 无真实数据 / 无 Agent 调用
       </p>
     </section>
   </div>

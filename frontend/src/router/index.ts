@@ -182,6 +182,13 @@ const router = createRouter({
           meta: { title: '审批中心' }
         },
         {
+          // 只读样板（ADR P0-0 / D2）：通道②接线前专用壳，须在 :slug 之前注册
+          path: 'apps/expense',
+          name: 'AppExpenseAnalysis',
+          component: () => import('../views/apps/ExpenseAnalysisApp.vue'),
+          meta: { title: '费用分析' }
+        },
+        {
           path: 'apps/:slug',
           name: 'AppStub',
           component: () => import('../views/apps/AppStub.vue'),
