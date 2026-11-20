@@ -43,7 +43,9 @@ from app.schemas.event_ingress import (
 )
 from app.services.events.dispatch_queue import enqueue_event_dispatch
 from app.services.events.ingest_service import (
+    ENCRYPTED_SECRET_PREFIX,
     PLAINTEXT_SECRET_PREFIX,
+    build_encrypted_secret_ref,
     get_secret,
     mapping_spec_from_dict,
     type_pattern_matches,
@@ -56,20 +58,23 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_REPLAYABLE_STATUSES = frozenset({"failed", "queued"})
+_REPLAYABLE_STATUSES = frozenset({"failed", "queued", "awaiting"})
 _RAW_PREVIEW_MAX = 512
 _MASKED_PLAINTEXT_SECRET_REF = f"{PLAINTEXT_SECRET_PREFIX}********"
+_MASKED_ENCRYPTED_SECRET_REF = f"{ENCRYPTED_SECRET_PREFIX}********"
 
 
 def mask_secret_ref_for_api(secret_ref: Optional[str]) -> Optional[str]:
-    """Never echo ``plaintext:<raw>`` on GET/list/update responses.
+    """Never echo raw secret material on GET/list/update responses.
 
-    Rotate still returns the full ref once via ``SecretRotateOut``.
+    Rotate still returns plaintext once via ``SecretRotateOut.secret``.
     """
     if not secret_ref:
         return secret_ref
     if secret_ref.startswith(PLAINTEXT_SECRET_PREFIX):
         return _MASKED_PLAINTEXT_SECRET_REF
+    if secret_ref.startswith(ENCRYPTED_SECRET_PREFIX):
+        return _MASKED_ENCRYPTED_SECRET_REF
     return secret_ref
 
 
@@ -239,15 +244,30 @@ async def rotate_event_source_secret(
 ):
     """Generate a new HMAC secret; return plaintext once.
 
-    P0 stores ``secret_ref`` as ``plaintext:<secret>``. Follow-up: credentials center.
+    Stores ``secret_ref`` as ``enc:v1:<ciphertext>`` (platform encrypt). Does **not**
+    write new ``plaintext:`` refs. Gap: still not a credentials-center secret_key
+    with grants/audit/rotation overlap (§10).
     """
     row = await _get_source_or_404(db, source_id)
     plaintext = secrets.token_urlsafe(32)
-    secret_ref = f"{PLAINTEXT_SECRET_PREFIX}{plaintext}"
+    secret_ref = build_encrypted_secret_ref(plaintext)
+    if secret_ref.startswith(PLAINTEXT_SECRET_PREFIX):
+        raise HTTPException(
+            status_code=500,
+            detail="refusing to persist plaintext: secret_ref",
+        )
     row.secret_ref = secret_ref
     row.updated_at = datetime.utcnow()
     await db.commit()
-    out = SecretRotateOut(secret=plaintext, secret_ref=secret_ref)
+    out = SecretRotateOut(
+        secret=plaintext,
+        secret_ref=mask_secret_ref_for_api(secret_ref) or secret_ref,
+        note=(
+            "plaintext returned once; secret_ref stored as enc:v1: (at-rest). "
+            "Gap: credentials-center secret_key / grants / audit not wired yet."
+        ),
+        follow_up="credentials center secret_key wiring",
+    )
     return {"data": out.model_dump()}
 
 
@@ -635,12 +655,15 @@ async def replay_inbound_event(
     _admin: Dict = Depends(require_admin),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Re-enqueue only ``failed`` / ``queued`` events."""
+    """Re-enqueue ``failed`` / ``queued`` / ``awaiting`` events (claim mutex via queued)."""
     row = await _get_event_or_404(db, event_id)
     if row.status not in _REPLAYABLE_STATUSES:
         raise HTTPException(
             status_code=400,
-            detail=f"only failed/queued events can be replayed (status={row.status})",
+            detail=(
+                "only failed/queued/awaiting events can be replayed "
+                f"(status={row.status})"
+            ),
         )
     row.status = "queued"
     row.updated_at = datetime.utcnow()

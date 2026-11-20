@@ -90,17 +90,18 @@ class EventSourceListData(BaseModel):
 class SecretRotateOut(BaseModel):
     """One-time plaintext return after rotate.
 
-    P0 stores ``secret_ref=plaintext:<secret>``. Follow-up: wire credentials center
-    and stop embedding plaintext in ``secret_ref``.
+    ``secret_ref`` is stored as ``enc:v1:<ciphertext>`` (masked in this response).
+    New rotates must not write ``plaintext:``. Remaining gap: credentials-center
+    ``secret_key`` with grants/audit/rotation overlap.
     """
 
     secret: str
     secret_ref: str
     note: str = (
-        "plaintext returned once; secret_ref uses plaintext: prefix for P0 — "
-        "follow-up: migrate to credentials center"
+        "plaintext returned once; secret_ref stored as enc:v1: (at-rest). "
+        "Gap: credentials-center secret_key / grants / audit not wired yet."
     )
-    follow_up: str = "credentials center"
+    follow_up: str = "credentials center secret_key wiring"
 
 
 class MappingDraftSave(BaseModel):

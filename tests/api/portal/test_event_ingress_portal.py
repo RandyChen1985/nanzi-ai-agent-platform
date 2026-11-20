@@ -177,22 +177,26 @@ async def test_secret_rotate_returns_plaintext_once(
     assert rotate.status_code == 200, rotate.text
     body = rotate.json()["data"]
     assert body["secret"]
-    assert body["secret_ref"].startswith("plaintext:")
-    assert body["secret"] == body["secret_ref"].removeprefix("plaintext:")
+    # §10: new rotates must not write plaintext: into secret_ref.
+    assert not str(body.get("secret_ref") or "").startswith("plaintext:")
+    assert "enc:v1:" in str(body.get("secret_ref") or "") or "********" in str(
+        body.get("secret_ref") or ""
+    )
     assert "credentials" in (body.get("note") or "").lower() or body.get(
         "follow_up"
     )
+    assert body["secret"] not in str(body.get("secret_ref") or "")
 
     detail = (
         await client.get(
             f"{PREFIX_SOURCES}/{created['id']}", headers=_admin(admin_api_key)
         )
     ).json()["data"]
-    # GET must mask plaintext secret_ref — never echo the raw secret after rotate.
-    assert detail["secret_ref"] == "plaintext:********"
-    assert detail["secret_ref"] != body["secret_ref"]
+    # GET must mask secret_ref — never echo the raw secret after rotate.
+    assert "********" in (detail.get("secret_ref") or "")
     assert body["secret"] not in json.dumps(detail)
     assert body["secret"] not in (detail.get("secret_ref") or "")
+    assert not str(detail.get("secret_ref") or "").startswith("plaintext:")
     # list/detail must not echo the raw secret field again
     assert "secret" not in detail or detail.get("secret") is None
 
@@ -200,8 +204,9 @@ async def test_secret_rotate_returns_plaintext_once(
         await client.get(PREFIX_SOURCES, headers=_admin(admin_api_key))
     ).json()["data"]["items"]
     listed_row = next(i for i in listed if i["id"] == created["id"])
-    assert listed_row["secret_ref"] == "plaintext:********"
+    assert "********" in (listed_row.get("secret_ref") or "")
     assert body["secret"] not in json.dumps(listed_row)
+    assert not str(listed_row.get("secret_ref") or "").startswith("plaintext:")
 
 
 @pytest.mark.asyncio

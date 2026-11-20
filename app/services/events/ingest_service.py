@@ -1,7 +1,8 @@
 """Webhook ingest: verify → map → idempotent persist → match routes → enqueue.
 
-Runtime path **must not** call LLM. Secret resolution is a deliberate hook for
-Task 6/7 credentials-center wiring; P0 accepts a ``plaintext:`` test marker.
+Runtime path **must not** call LLM. Secret resolution supports legacy
+``plaintext:`` (tests / old rows) and at-rest ``enc:v1:`` (platform encrypt).
+Full credentials-center grants/audit wiring remains a known gap (§10).
 """
 
 from __future__ import annotations
@@ -24,33 +25,92 @@ from app.services.events.verify import EventVerifyError, verify_hmac_sha256
 
 logger = logging.getLogger(__name__)
 
-#: Test / local-only marker. Production sources should store a credentials-center
-#: ref; Task 6/7 will resolve those via :func:`get_secret`.
+#: Legacy / test-only marker. New rotates must not write this prefix.
 PLAINTEXT_SECRET_PREFIX = "plaintext:"
+#: At-rest encryption via platform API-key manager (same pattern as MCP auth).
+#: Gap: not yet a credentials-center ``secret_key`` with grants/audit/rotation overlap.
+ENCRYPTED_SECRET_PREFIX = "enc:v1:"
 
 _RAW_PREVIEW_MAX = 512
+#: Statuses that mean "never successfully processed" → duplicate may re-enqueue.
+_REENQUEUE_STATUSES = frozenset({"queued", "received"})
 
 
 class EventSourceNotFound(Exception):
     """Source key missing or disabled (map to HTTP 404)."""
 
 
+def build_encrypted_secret_ref(plaintext: str) -> str:
+    """Encrypt HMAC material for ``EventSource.secret_ref`` (no plaintext: writes)."""
+    from app.utils.encryption import get_api_key_manager
+
+    cipher = get_api_key_manager().encrypt_api_key(plaintext)
+    return f"{ENCRYPTED_SECRET_PREFIX}{cipher}"
+
+
 async def get_secret(secret_ref: str) -> str:
     """Resolve ``secret_ref`` to HMAC secret material.
 
-    **P0 stub (Task 5):**
-    - ``plaintext:<value>`` → returns ``<value>`` (pytest / local only).
-    - Any other ref → ``EventVerifyError`` unless this function is monkeypatched.
+    - ``plaintext:<value>`` → legacy / pytest only (still readable).
+    - ``enc:v1:<ciphertext>`` → decrypt via platform key manager.
+    - Other refs → ``EventVerifyError`` (credentials-center key lookup not wired).
 
-    **Task 6/7:** replace / extend this hook to load from the credentials center
-    (do not put plaintext secrets into ``mapping_spec`` or route JSON).
     Never call LLM from this path.
     """
     if secret_ref.startswith(PLAINTEXT_SECRET_PREFIX):
         return secret_ref[len(PLAINTEXT_SECRET_PREFIX) :]
+    if secret_ref.startswith(ENCRYPTED_SECRET_PREFIX):
+        from app.utils.encryption import get_api_key_manager
+
+        cipher = secret_ref[len(ENCRYPTED_SECRET_PREFIX) :]
+        try:
+            return get_api_key_manager().decrypt_api_key(cipher)
+        except Exception as exc:  # noqa: BLE001
+            raise EventVerifyError(
+                f"failed to decrypt enc:v1: secret_ref: {exc}"
+            ) from exc
     raise EventVerifyError(
         f"secret_ref resolution not implemented for {secret_ref!r}; "
-        "use plaintext:… for tests or monkeypatch get_secret"
+        "use enc:v1:… (rotate) or plaintext:… (legacy tests) or monkeypatch get_secret. "
+        "Credentials-center secret_key wiring is still a §10 gap."
+    )
+
+
+async def _maybe_reenqueue_duplicate(existing: InboundEvent) -> IngestResult:
+    """If duplicate event is still queued (Redis miss), push again."""
+    hits = existing.route_hits if isinstance(existing.route_hits, list) else []
+    routed = [str(x) for x in hits]
+    status = str(existing.status or "")
+    if status in _REENQUEUE_STATUSES and routed:
+        try:
+            await enqueue_event_dispatch(existing.id)
+            return IngestResult(
+                event_id=existing.id,
+                duplicate=True,
+                routed=routed,
+                queued=True,
+                ignored=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "event ingest: re-enqueue failed for duplicate %s: %s",
+                existing.id,
+                exc,
+                exc_info=True,
+            )
+            return IngestResult(
+                event_id=existing.id,
+                duplicate=True,
+                routed=routed,
+                queued=False,
+                ignored=False,
+            )
+    return IngestResult(
+        event_id=existing.id,
+        duplicate=True,
+        routed=routed,
+        queued=False,
+        ignored=False,
     )
 
 
@@ -194,14 +254,7 @@ async def ingest_webhook(
         session, source_key=source_key, external_id=std.external_id
     )
     if existing is not None:
-        hits = existing.route_hits if isinstance(existing.route_hits, list) else []
-        return IngestResult(
-            event_id=existing.id,
-            duplicate=True,
-            routed=[str(x) for x in hits],
-            queued=False,
-            ignored=False,
-        )
+        return await _maybe_reenqueue_duplicate(existing)
 
     event_id = str(uuid.uuid4())
     inbound = InboundEvent(
@@ -229,14 +282,7 @@ async def ingest_webhook(
         )
         if existing is None:
             raise
-        hits = existing.route_hits if isinstance(existing.route_hits, list) else []
-        return IngestResult(
-            event_id=existing.id,
-            duplicate=True,
-            routed=[str(x) for x in hits],
-            queued=False,
-            ignored=False,
-        )
+        return await _maybe_reenqueue_duplicate(existing)
 
     routes = await _match_routes(
         session, source_key=source_key, event_type=std.type
@@ -248,7 +294,23 @@ async def ingest_webhook(
         inbound.status = "queued"
         # Commit before enqueue so a worker cannot dequeue an invisible row.
         await session.commit()
-        await enqueue_event_dispatch(event_id)
+        try:
+            await enqueue_event_dispatch(event_id)
+        except Exception as exc:  # noqa: BLE001
+            # Leave status=queued so a later duplicate/retry can re-enqueue (§10).
+            logger.error(
+                "ingest: enqueue failed after commit for %s: %s",
+                event_id,
+                exc,
+                exc_info=True,
+            )
+            return IngestResult(
+                event_id=event_id,
+                duplicate=False,
+                routed=routed,
+                queued=False,
+                ignored=False,
+            )
         return IngestResult(
             event_id=event_id,
             duplicate=False,

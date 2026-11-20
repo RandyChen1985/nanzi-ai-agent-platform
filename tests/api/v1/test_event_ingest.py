@@ -136,9 +136,10 @@ async def test_ingest_good_signature_200_queued(
 
 
 @pytest.mark.asyncio
-async def test_ingest_duplicate_does_not_double_enqueue(
+async def test_ingest_duplicate_reenqueues_when_still_queued(
     client: AsyncClient, seeded_source_and_route
 ):
+    """§10: duplicate while status=queued must re-enqueue (queue breakpoint heal)."""
     payload = {"data": {"id": "ord-dup-1", "kind": "paid", "note": "once"}}
     body = json.dumps(payload).encode("utf-8")
     headers = {
@@ -162,9 +163,10 @@ async def test_ingest_duplicate_does_not_double_enqueue(
     assert first.json()["queued"] is True
     assert first.json()["duplicate"] is False
     assert second.json()["duplicate"] is True
-    assert second.json()["queued"] is False
+    assert second.json()["queued"] is True
     assert second.json()["event_id"] == first.json()["event_id"]
-    enqueue.assert_awaited_once_with(first.json()["event_id"])
+    assert enqueue.await_count == 2
+    enqueue.assert_awaited_with(first.json()["event_id"])
 
     async with AsyncSessionLocal() as session:
         rows = (

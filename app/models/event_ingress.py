@@ -40,8 +40,8 @@ class EventSource(Base):
     verify_header = Column(String(64), nullable=False, default="x-signature")
     #: HMAC 头值前缀，如 ``sha256=``；空/NULL 表示无前缀（裸 hex）
     verify_prefix = Column(String(32), nullable=True)
-    #: 指向凭据中心或其它密钥引用；明文不进本表
-    secret_ref = Column(String(128), nullable=True)
+    #: 指向 enc:v1: / 凭据中心或其它密钥引用；明文不进本表（V230 加宽至 512）
+    secret_ref = Column(String(512), nullable=True)
     #: 已发布的确定性映射（运行时唯一真相）
     mapping_spec = Column(JSON, nullable=True)
     #: 编辑中草稿（含 AI 助手未发布稿）
