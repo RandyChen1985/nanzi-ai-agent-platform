@@ -93,6 +93,33 @@ INCREMENTAL_MIGRATIONS = (
             "element:system:credentials_manage",
         ),
     },
+    {
+        "key": "event-center",
+        "title": "事件中心菜单",
+        "reason": "专业模式侧栏增加「事件中心」入口与功能点（来源 / 路由 / 入站日志）。",
+        "spec": "docs/superpowers/specs/2026-11-19-enterprise-event-management-design.md",
+        "targets": {
+            "mysql": ROOT / "db-prod" / "V226-add-event-center-menu.sql",
+            "pg": ROOT / "db-prod-pg" / "V126-add-event-center-menu.sql",
+        },
+        "codes": (
+            "menu:event_center",
+            "element:event_source:manage",
+            "element:event_route:manage",
+            "element:event:read",
+        ),
+    },
+    {
+        "key": "app-center",
+        "title": "应用中心菜单",
+        "reason": "智能助手分组增加「应用中心」原型目录（无权限码，登录可见）。",
+        "spec": "",
+        "targets": {
+            "mysql": ROOT / "db-prod" / "V229-add-app-center-menu.sql",
+            "pg": ROOT / "db-prod-pg" / "V129-add-app-center-menu.sql",
+        },
+        "codes": ("menu:app_center",),
+    },
 )
 
 TABLE = "ai_agent_menus"

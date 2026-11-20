@@ -135,6 +135,13 @@ export const USER_MODE_MENU: readonly UserModeMenuItem[] = [
     children: [
       { key: "workbench", label: "我的工作台", icon: "rectangle_stack", path: "/dashboard/workbench" },
       {
+        key: "app-center",
+        label: "应用中心",
+        icon: "widget",
+        // 与工作台同口径：不挂菜单权限，人人可见（原型）。
+        path: "/dashboard/app-center",
+      },
+      {
         key: "token",
         label: "Token 消耗",
         icon: "token_stats",
@@ -293,7 +300,11 @@ export function collectUserModePaths(menu: readonly UserModeMenuItem[] = USER_MO
  * 用户模式侧栏没有「个人中心」入口，但账号菜单里有。禁用专业模式后要靠下面
  * 这份清单判断可达性——漏了它，用户点头像进个人中心会被守卫踢回聊天页。
  */
-export const USER_MODE_EXTRA_REACHABLE_PATHS: readonly string[] = ["/dashboard/personal"]
+export const USER_MODE_EXTRA_REACHABLE_PATHS: readonly string[] = [
+  "/dashboard/personal",
+  // 日抛型应用壳不在侧栏；从应用中心卡片进入，禁用专业模式时仍需可达。
+  "/dashboard/apps",
+]
 
 /**
  * 禁用专业模式时仍可到达的路径 = 用户模式菜单 ∪ 账户菜单入口。

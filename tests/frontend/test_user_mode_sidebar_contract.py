@@ -596,9 +596,9 @@ def test_submenu_items_carry_icons() -> None:
     menu = _read("frontend/src/constants/userModeMenu.ts")
     sidebar = _read("frontend/src/components/layout/UserModeSidebar.vue")
 
-    # 三个专家子项 + 更多里的六项
-    for key in ('"expert"', '"skill"', '"connector"', '"workbench"', '"token"',
-                '"overview"', '"users"', '"roles"', '"system"'):
+    # 三个专家子项 + 更多里的七项（含应用中心）
+    for key in ('"expert"', '"skill"', '"connector"', '"workbench"', '"app-center"',
+                '"token"', '"overview"', '"users"', '"roles"', '"system"'):
         segment = menu.split(f"key: {key}", 1)[1].split("}", 1)[0]
         assert "icon:" in segment, f"{key} 缺少图标"
 

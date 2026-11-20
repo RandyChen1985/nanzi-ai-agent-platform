@@ -104,6 +104,7 @@ ALLOWED_PAGE_PATHS = (
     "/dashboard",
     "/dashboard/chat",
     "/dashboard/workbench",
+    "/dashboard/app-center",
     "/dashboard/personal",
     "/dashboard/agent-management",
     "/dashboard/scenario-templates",
@@ -199,6 +200,19 @@ _RAW_SEED: List[BuiltinMenuNode] = [
         icon="chat",
         path="/dashboard/chat",
         active_route_names="AIChat",
+    ),
+    # 紧挨 ai_chat 之后：不插进 workbench/ai_chat 之间，避免改写既有兄弟 sort_order。
+    BuiltinMenuNode(
+        code="menu:app_center",
+        node_type=NODE_PAGE,
+        label="应用中心",
+        parent_code="group:assistant",
+        # 与工作台同口径：不带权限码，所有登录用户可见（原型目录）。
+        permission_code=None,
+        icon="widget",
+        path="/dashboard/app-center",
+        active_route_names="AppCenter,AppApproval,AppStub",
+        description="场景应用目录（原型）；日抛型入口，不接真实 Agent",
     ),
     # ---------- 智能体开发平台 ----------
     BuiltinMenuNode(code="group:agent_platform", node_type=NODE_GROUP, label="智能体开发平台"),

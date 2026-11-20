@@ -20,8 +20,8 @@ DETAIL = ROOT / "frontend/src/views/EventSourceDetail.vue"
 INBOUND = ROOT / "frontend/src/views/InboundEvents.vue"
 API = ROOT / "frontend/src/api/eventIngress.ts"
 USER_MODE = ROOT / "frontend/src/constants/userModeMenu.ts"
-MYSQL_SEED = ROOT / "db-prod" / "V222-add-event-center-menu.sql"
-PG_SEED = ROOT / "db-prod-pg" / "V122-add-event-center-menu.sql"
+MYSQL_SEED = ROOT / "db-prod" / "V226-add-event-center-menu.sql"
+PG_SEED = ROOT / "db-prod-pg" / "V126-add-event-center-menu.sql"
 
 
 def _read(path: Path) -> str:

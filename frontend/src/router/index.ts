@@ -169,6 +169,25 @@ const router = createRouter({
           meta: { title: '我的工作台' }
         },
         {
+          // 应用中心：与工作台同口径——不挂 meta.perm，登录即可进（原型目录）。
+          path: 'app-center',
+          name: 'AppCenter',
+          component: () => import('../views/AppCenter.vue'),
+          meta: { title: '应用中心' }
+        },
+        {
+          path: 'apps/approval',
+          name: 'AppApproval',
+          component: () => import('../views/apps/ApprovalApp.vue'),
+          meta: { title: '审批中心' }
+        },
+        {
+          path: 'apps/:slug',
+          name: 'AppStub',
+          component: () => import('../views/apps/AppStub.vue'),
+          meta: { title: '场景应用' }
+        },
+        {
           // 只读概览刻意不挂 meta.perm：被授权访问单个知识库的普通用户
           // 没有知识库/元数据管理菜单权限，挂上就会被路由守卫弹回去。
           path: 'resource-square/knowledge/:datasetId',
