@@ -26,12 +26,31 @@
           <input
             v-model.trim="query"
             type="search"
-            placeholder="搜索应用名称或说明"
+            placeholder="搜索名称、说明、分类或关键词"
             class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100 dark:focus:border-blue-600 dark:focus:ring-blue-900/40"
           />
         </label>
       </div>
     </header>
+
+    <div class="flex flex-wrap gap-1.5" role="tablist" aria-label="应用分类">
+      <button
+        v-for="chip in APP_CENTER_CATEGORY_CHIPS"
+        :key="chip"
+        type="button"
+        role="tab"
+        :aria-selected="activeChip === chip"
+        class="rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+        :class="
+          activeChip === chip
+            ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
+            : 'bg-white text-gray-600 ring-1 ring-inset ring-gray-200 hover:bg-gray-50 dark:bg-gray-900/40 dark:text-gray-300 dark:ring-gray-700 dark:hover:bg-gray-800'
+        "
+        @click="activeChip = chip"
+      >
+        {{ chip }}
+      </button>
+    </div>
 
     <p class="rounded-xl border border-gray-200/80 bg-white px-3.5 py-2.5 text-xs leading-5 text-gray-500 shadow-xs dark:border-gray-800 dark:bg-gray-900/40 dark:text-gray-400">
       原型目录：打开应用不会调用真实 Agent / 事件通道；后续由 Mozi / 平台 Agent API 闭环。
@@ -47,7 +66,7 @@
         type="button"
         class="group overflow-hidden rounded-2xl border border-gray-100/90 bg-white p-3.5 text-left shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md dark:border-gray-700/70 dark:bg-gray-800/80"
         :class="APP_CENTER_TONE_CLASS[app.tone].hoverBorder"
-        @click="openApp(app)"
+        @click="openDetail(app)"
       >
         <div class="flex items-start gap-3">
           <span
@@ -55,25 +74,7 @@
             :class="APP_CENTER_TONE_CLASS[app.tone].iconBg"
             aria-hidden="true"
           >
-            <!-- approval：清单勾选 -->
-            <svg v-if="app.icon === 'approval'" class="h-[22px] w-[22px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 11l3 3L22 4" />
-              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-            </svg>
-            <!-- chart：费用趋势 -->
-            <svg v-else-if="app.icon === 'chart'" class="h-[22px] w-[22px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 3v18h18" />
-              <path d="M7 14l4-4 3 3 5-6" />
-            </svg>
-            <!-- inbox：消息 -->
-            <svg v-else-if="app.icon === 'inbox'" class="h-[22px] w-[22px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M22 12h-6l-2 3h-4l-2-3H2" />
-              <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-            </svg>
-            <!-- tools：扳手 -->
-            <svg v-else class="h-[22px] w-[22px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-            </svg>
+            <AppCenterIconGlyph :icon="app.icon" />
           </span>
 
           <div class="min-w-0 flex-1">
@@ -82,16 +83,31 @@
                 {{ app.name }}
               </h2>
               <span
-                v-if="app.badge"
                 class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
-                :class="APP_CENTER_TONE_CLASS[app.tone].badge"
+                :class="APP_CENTER_STATUS_CLASS[app.status]"
               >
-                {{ app.badge }}
+                {{ app.status }}
+              </span>
+              <span
+                v-if="pinnedSet.has(app.id)"
+                class="shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+                title="已钉到常用"
+              >
+                常用
               </span>
             </div>
-            <p class="mt-1 line-clamp-2 text-[13px] leading-5 text-gray-500 dark:text-gray-400">
+            <p class="mt-1 line-clamp-1 text-[13px] leading-5 text-gray-500 dark:text-gray-400">
               {{ app.description }}
             </p>
+            <div v-if="app.capabilities.length" class="mt-1.5 flex flex-wrap gap-1">
+              <span
+                v-for="cap in app.capabilities"
+                :key="cap"
+                class="rounded bg-gray-50 px-1.5 py-0.5 text-[10.5px] font-medium text-gray-500 dark:bg-gray-900/60 dark:text-gray-400"
+              >
+                {{ cap }}
+              </span>
+            </div>
           </div>
         </div>
       </button>
@@ -101,34 +117,102 @@
       v-else
       class="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-10 text-center text-sm text-gray-500 dark:border-gray-700 dark:bg-gray-900/30 dark:text-gray-400"
     >
-      没有匹配「{{ query }}」的应用
+      <template v-if="activeChip === '常用' && !query">
+        还没有常用应用，打开详情后可「钉到常用」
+      </template>
+      <template v-else-if="query">
+        没有匹配「{{ query }}」的应用
+      </template>
+      <template v-else>
+        该分类下暂无应用
+      </template>
     </div>
+
+    <AppCenterDetailDrawer
+      :open="detailOpen"
+      :app="selectedApp"
+      :pinned="selectedApp ? pinnedSet.has(selectedApp.id) : false"
+      @close="closeDetail"
+      @open="launchApp"
+      @toggle-pin="togglePin"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import { computed, onMounted, onUnmounted, ref } from "vue"
 import { useRouter } from "vue-router"
+import AppCenterDetailDrawer from "@/components/apps/AppCenterDetailDrawer.vue"
+import AppCenterIconGlyph from "@/components/apps/AppCenterIconGlyph.vue"
 import {
   APP_CENTER_CATALOG,
+  APP_CENTER_CATEGORY_CHIPS,
+  APP_CENTER_STATUS_CLASS,
   APP_CENTER_TONE_CLASS,
+  loadPinnedAppIds,
+  matchesAppCenterQuery,
+  savePinnedAppIds,
   type AppCenterItem,
 } from "@/constants/appCenterCatalog"
 
 const router = useRouter()
 const query = ref("")
+const activeChip = ref<string>("全部")
+const pinnedIds = ref<string[]>([])
+const detailOpen = ref(false)
+const selectedApp = ref<AppCenterItem | null>(null)
+
+const pinnedSet = computed(() => new Set(pinnedIds.value))
 
 const filteredApps = computed(() => {
-  const q = query.value.toLowerCase()
-  if (!q) return APP_CENTER_CATALOG
-  return APP_CENTER_CATALOG.filter(
-    (app) =>
-      app.name.toLowerCase().includes(q) ||
-      app.description.toLowerCase().includes(q),
-  )
+  let list = APP_CENTER_CATALOG.filter((app) => matchesAppCenterQuery(app, query.value))
+  if (activeChip.value === "常用") {
+    list = list.filter((app) => pinnedSet.value.has(app.id))
+  } else if (activeChip.value !== "全部") {
+    list = list.filter((app) => app.category === activeChip.value)
+  }
+  // 常用优先：同分类内把已钉的排前面
+  return [...list].sort((a, b) => {
+    const ap = pinnedSet.value.has(a.id) ? 0 : 1
+    const bp = pinnedSet.value.has(b.id) ? 0 : 1
+    return ap - bp
+  })
 })
 
-const openApp = (app: AppCenterItem) => {
+const openDetail = (app: AppCenterItem) => {
+  selectedApp.value = app
+  detailOpen.value = true
+}
+
+const closeDetail = () => {
+  detailOpen.value = false
+}
+
+const launchApp = (app: AppCenterItem) => {
+  detailOpen.value = false
   void router.push(app.path)
 }
+
+const togglePin = (id: string) => {
+  const next = pinnedIds.value.includes(id)
+    ? pinnedIds.value.filter((x) => x !== id)
+    : [...pinnedIds.value, id]
+  pinnedIds.value = next
+  savePinnedAppIds(next)
+}
+
+const onKeydown = (event: KeyboardEvent) => {
+  if (event.key === "Escape" && detailOpen.value) {
+    closeDetail()
+  }
+}
+
+onMounted(() => {
+  pinnedIds.value = loadPinnedAppIds()
+  window.addEventListener("keydown", onKeydown)
+})
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", onKeydown)
+})
 </script>

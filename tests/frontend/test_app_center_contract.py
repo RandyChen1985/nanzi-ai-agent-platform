@@ -1,6 +1,7 @@
 """应用中心前端契约：路由、用户模式入口、菜单种子与原型目录。
 
-锁定：薄目录 + 日抛型占位应用壳；不接真实 Agent / 事件通道。
+锁定：薄目录 + 日抛型占位应用壳；飞书风格 IA（分类 chips / 详情抽屉 / 钉常用）；
+不接真实 Agent / 事件通道；不含付费、审核安装、评分评论等商店能力。
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ ROUTER = ROOT / "frontend/src/router/index.ts"
 USER_MODE = ROOT / "frontend/src/constants/userModeMenu.ts"
 CATALOG = ROOT / "frontend/src/constants/appCenterCatalog.ts"
 APP_CENTER = ROOT / "frontend/src/views/AppCenter.vue"
+DRAWER = ROOT / "frontend/src/components/apps/AppCenterDetailDrawer.vue"
 APPROVAL = ROOT / "frontend/src/views/apps/ApprovalApp.vue"
 STUB = ROOT / "frontend/src/views/apps/AppStub.vue"
 MYSQL_SEED = ROOT / "db-prod" / "V229-add-app-center-menu.sql"
@@ -87,14 +89,41 @@ def test_catalog_seeds_primary_sample_apps():
     catalog = _read(CATALOG)
     for needle in ("审批中心", "费用分析", "/dashboard/apps/approval", "示意"):
         assert needle in catalog
+    for category in ("审批协作", "数据分析", "消息通知", "运维工具"):
+        assert category in catalog
+    for status in ("可用", "示意", "占位"):
+        assert f'"{status}"' in catalog or f"'{status}'" in catalog
+    assert "capabilities" in catalog
+    assert "keywords" in catalog
+    assert "APP_CENTER_PINNED_STORAGE_KEY" in catalog
+    assert "matchesAppCenterQuery" in catalog
 
 
-def test_app_center_page_copy_and_search():
+def test_app_center_page_has_feishu_style_ia():
     src = _read(APP_CENTER)
     assert "应用中心" in src
     assert "场景应用 · 基于平台能力的日抛型入口" in src
-    assert "搜索应用" in src or "placeholder=\"搜索应用" in src
+    assert "搜索应用" in src or 'placeholder="搜索' in src
     assert "APP_CENTER_CATALOG" in src
+    assert "APP_CENTER_CATEGORY_CHIPS" in src
+    assert "常用" in src
+    assert "AppCenterDetailDrawer" in src
+    assert "matchesAppCenterQuery" in src
+    assert "钉到常用" in src or "togglePin" in src
+    # 不含商店能力文案入口
+    for banned in ("付费", "评分", "评论", "安装审核", "演示视频"):
+        assert banned not in src
+
+
+def test_detail_drawer_primary_cta_and_pin():
+    src = _read(DRAWER)
+    assert "打开应用" in src
+    assert "钉到常用" in src
+    assert "permissionsHint" in src or "权限提示" in src
+    assert "fullDescription" in src or "应用说明" in src
+    assert "publisher" in src or "平台内置" in src
+    for banned in ("付费", "评分", "评论", "卸载", "安装到"):
+        assert banned not in src
 
 
 def test_approval_stub_mentions_mozi_and_fake_todos():
@@ -103,6 +132,7 @@ def test_approval_stub_mentions_mozi_and_fake_todos():
     assert "Mozi/平台 Agent API" in src
     assert "待我处理" in src
     assert "差旅报销" in src
+    assert "返回应用中心" in src
 
 
 def test_generic_stub_shell_exists():
