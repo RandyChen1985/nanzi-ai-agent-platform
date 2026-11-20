@@ -116,7 +116,7 @@ import { useRouter } from "vue-router"
 import axios from "@/utils/axios"
 
 /** 与目录 catalog.id 对齐的稳定 App 身份（ADR §3.3.1） */
-export const APP_ID = "expense"
+const APP_ID = "expense"
 
 const router = useRouter()
 
