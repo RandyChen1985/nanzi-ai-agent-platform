@@ -22,6 +22,12 @@ Both modes call the same entrypoint with the route's ``target_agent_id``
 as-is. The worker **never** rewrites the target to ``sys-agent-chat``.
 ``orchestrated`` only records ``dispatch_mode=orchestrated``; any
 delegation is agent config, not worker-side routing.
+
+§10 identity / claim / terminal status
+--------------------------------------
+- Dispatch identity = ``EventSource.owner_user_id`` (refuse 0 / missing).
+- Atomic claim: ``queued`` → ``dispatching`` before Agent runs.
+- Agent ``error`` / ``awaiting_*`` never map to ``dispatched``.
 """
 
 from __future__ import annotations
@@ -33,10 +39,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.orm import AsyncSessionLocal
-from app.models.event_ingress import EventRoute, InboundEvent
+from app.models.event_ingress import EventRoute, EventSource, InboundEvent
 from app.services.events.dispatch_queue import dequeue_event_dispatch
 
 logger = logging.getLogger(__name__)
@@ -44,6 +50,20 @@ logger = logging.getLogger(__name__)
 MAX_DISPATCH_ATTEMPTS = 3
 DEQUEUE_TIMEOUT_SEC = 5
 _SUMMARY_MAX = 2000
+
+_SUCCESS_AGENT_STATUSES = frozenset({"success", "ok", "done", "completed"})
+_AWAITING_AGENT_STATUSES = frozenset(
+    {
+        "awaiting_permission",
+        "awaiting_user",
+        "awaiting_external_execution",
+        "pending",
+    }
+)
+
+
+class EventDispatchIdentityError(ValueError):
+    """Raised when event dispatch has no valid source owner identity."""
 
 
 def _truncate_summary(text: Optional[str]) -> str:
@@ -53,38 +73,60 @@ def _truncate_summary(text: Optional[str]) -> str:
     return raw[:_SUMMARY_MAX]
 
 
-def resolve_event_dispatch_user_info() -> dict[str, Any]:
+def resolve_event_dispatch_user_info(
+    owner_user_id: Optional[int],
+    *,
+    user_name: Optional[str] = None,
+    real_name: Optional[str] = None,
+    email: Optional[str] = None,
+    role: Optional[str] = None,
+    dept_code: Optional[str] = None,
+) -> dict[str, Any]:
     """Build the user_info passed into ``agent_service.chat_completion``.
 
-    Documented choice
-    -----------------
-    Scheduled tasks (``scheduler_service``) load the **real task owner** from
-    DB and pass that user's ``user_id`` / ``role`` / email / dept — so agent
-    ACL and credential grants apply as the owner. ``EventSource`` has no
-    ``owner_user_id`` yet, so we cannot mirror that path.
-
-    Instead we use a configurable service identity via
-    ``EVENT_DISPATCH_USER_ID`` (default ``0``) with a **non-admin** ``role``
-    (``user``). That avoids the previous ``role: admin`` / ``user_id: 0``
-    bypass of agent ACL. Point ``EVENT_DISPATCH_USER_ID`` at a dedicated
-    platform user that has been granted the agents the routes target.
+    Documented choice (§10)
+    -----------------------
+    Mirror scheduled tasks: use the **EventSource.owner_user_id** as the
+    execution identity so agent ACL and credential grants apply. Never fall
+    back to ``user_id=0`` (that path skips ACL). Missing / invalid / ``0``
+    owners must refuse dispatch.
     """
-    raw = (os.environ.get("EVENT_DISPATCH_USER_ID") or "0").strip()
     try:
-        user_id = int(raw)
-    except ValueError:
-        logger.warning(
-            "EVENT_DISPATCH_USER_ID=%r is not an int; falling back to 0", raw
+        uid = int(owner_user_id) if owner_user_id is not None else 0
+    except (TypeError, ValueError):
+        uid = 0
+    if uid <= 0:
+        raise EventDispatchIdentityError(
+            f"event source owner_user_id is missing or invalid ({owner_user_id!r}); "
+            "refuse dispatch to avoid ACL bypass"
         )
-        user_id = 0
     return {
-        "user_id": user_id,
-        "user_name": "event-dispatch",
-        "real_name": "Event Dispatch",
-        "role": "user",
+        "user_id": uid,
+        "user_name": user_name or "event-dispatch",
+        "real_name": real_name or "Event Dispatch",
+        "email": email,
+        "role": role or "user",
+        "dept_code": dept_code,
         "source": "event_dispatch",
         "is_event_dispatch": True,
     }
+
+
+def classify_agent_run_status(run_result: Optional[dict[str, Any]]) -> str:
+    """Map agent result status → success | awaiting | error.
+
+    Missing status defaults to success (legacy mocks / older agents).
+    """
+    raw = str((run_result or {}).get("status") or "success").strip().lower()
+    if raw in _SUCCESS_AGENT_STATUSES:
+        return "success"
+    if raw in _AWAITING_AGENT_STATUSES or raw.startswith("awaiting"):
+        return "awaiting"
+    if raw in {"error", "failed", "cancelled", "canceled"}:
+        return "error"
+    # Unknown non-success → treat as error so we never fake completion.
+    return "error"
+
 
 _worker_task: Optional[asyncio.Task[None]] = None
 _stop_event = asyncio.Event()
@@ -146,18 +188,18 @@ async def run_event_agent(
     prompt: str,
     *,
     dispatch_mode: str,
+    owner_user_id: int,
 ) -> dict[str, Any]:
     """Run one agent turn for an inbound event.
 
     **Chosen entrypoint:** ``agent_service.chat_completion``.
     Tests should monkeypatch this function; do not call the LLM in unit tests.
     """
-    # Chosen agent entrypoint: agent_service.chat_completion
     from app.services.ai.agent_service import agent_service
 
     conversation_id = f"event_{uuid.uuid4().hex}"
     user_info = {
-        **resolve_event_dispatch_user_info(),
+        **resolve_event_dispatch_user_info(owner_user_id),
         "dispatch_mode": dispatch_mode,
     }
     result = await agent_service.chat_completion(
@@ -178,6 +220,37 @@ async def _load_event(session, event_id: str) -> Optional[InboundEvent]:
         select(InboundEvent).where(InboundEvent.id == event_id)
     )
     return result.scalar_one_or_none()
+
+
+async def _load_event_source(session, source_key: str) -> Optional[EventSource]:
+    result = await session.execute(
+        select(EventSource).where(EventSource.source_key == source_key)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _claim_inbound_event(session, event_id: str) -> bool:
+    """Atomically claim a queued event for dispatch.
+
+    ``UPDATE ... WHERE id=? AND status='queued' SET status='dispatching'``.
+    Returns True only when this worker won the claim (rowcount == 1).
+    Replay must reset status to ``queued`` before re-enqueue so the same mutex
+    applies.
+    """
+    stmt = (
+        update(InboundEvent)
+        .where(
+            InboundEvent.id == event_id,
+            InboundEvent.status == "queued",
+        )
+        .values(
+            status="dispatching",
+            updated_at=datetime.utcnow(),
+        )
+    )
+    result = await session.execute(stmt)
+    await session.commit()
+    return int(getattr(result, "rowcount", 0) or 0) == 1
 
 
 async def _load_enabled_routes_for_hits(
@@ -213,20 +286,114 @@ async def _persist_dispatch(
     await session.commit()
 
 
-async def process_inbound_event(event_id: str) -> Optional[str]:
-    """Dequeue handler: load event, pick primary route, run agent with retries.
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
-    Returns the terminal status (``dispatched`` / ``failed``) or ``None`` when
-    the event is missing / skipped.
+
+async def notify_event_dispatch_outcome(
+    *,
+    owner_user_id: int,
+    event_id: str,
+    status: str,
+    dispatch: dict[str, Any],
+    event_type: Optional[str] = None,
+    summary: Optional[str] = None,
+) -> Optional[int]:
+    """出站 A：通知来源 owner，并把 notification 关联同一次 execution（ADR §8.2 D4）。
+
+    ``resource_type=event_dispatch`` + ``resource_id=<run_id|event_id>``，
+    metadata 含 event_id / run_id / trace_id / status，便于结局页关联。
+    """
+    if owner_user_id <= 0:
+        return None
+    run_id = str(
+        dispatch.get("run_id")
+        or dispatch.get("trace_id")
+        or event_id
+    )
+    title_map = {
+        "dispatched": "事件已处理",
+        "awaiting": "事件等待中",
+        "failed": "事件处理失败",
+    }
+    title = title_map.get(status, f"事件状态：{status}")
+    body_bits = [
+        f"事件 {event_id}",
+        f"类型 {event_type or '-'}",
+        f"执行 {run_id}",
+        f"状态 {status}",
+    ]
+    if summary:
+        body_bits.append(str(summary)[:200])
+    content = " · ".join(body_bits)
+    level = "error" if status == "failed" else ("warning" if status == "awaiting" else "info")
+    try:
+        from app.core.orm import AsyncSessionLocal as _Session
+        from app.services.portal_notification_service import PortalNotificationService
+
+        async with _Session() as session:
+            row = await PortalNotificationService.create(
+                session,
+                user_id=int(owner_user_id),
+                title=title,
+                content=content,
+                level=level,
+                category="event_dispatch",
+                resource_type="event_dispatch",
+                resource_id=run_id,
+                metadata={
+                    "event_id": event_id,
+                    "run_id": run_id,
+                    "trace_id": dispatch.get("trace_id"),
+                    "status": status,
+                    "agent_status": dispatch.get("agent_status"),
+                    "target_agent_id": dispatch.get("target_agent_id"),
+                },
+            )
+            await session.commit()
+            return int(getattr(row, "id", 0) or 0) or None
+    except Exception as exc:  # noqa: BLE001 - notify must not fail dispatch
+        logger.warning(
+            "event dispatch: notify owner %s for %s failed: %s",
+            owner_user_id,
+            event_id,
+            exc,
+            exc_info=True,
+        )
+        return None
+
+
+async def process_inbound_event(event_id: str) -> Optional[str]:
+    """Dequeue handler: claim → load route/source → run agent with retries.
+
+    Returns the terminal status (``dispatched`` / ``failed`` / ``awaiting``)
+    or ``None`` when the event is missing / claim lost / skipped.
     """
     async with AsyncSessionLocal() as session:
+        claimed = await _claim_inbound_event(session, event_id)
+        if not claimed:
+            event = await _load_event(session, event_id)
+            if event is None:
+                logger.warning(
+                    "event dispatch: inbound event %s not found; skip", event_id
+                )
+                return None
+            if event.status == "dispatched":
+                logger.info(
+                    "event dispatch: %s already dispatched; skip", event_id
+                )
+                return "dispatched"
+            logger.info(
+                "event dispatch: %s claim lost (status=%s); skip",
+                event_id,
+                event.status,
+            )
+            return None
+
         event = await _load_event(session, event_id)
         if event is None:
             logger.warning("event dispatch: inbound event %s not found; skip", event_id)
             return None
-        if event.status == "dispatched":
-            logger.info("event dispatch: %s already dispatched; skip", event_id)
-            return "dispatched"
 
         hit_ids = _normalize_route_hits(event.route_hits)
         routes = await _load_enabled_routes_for_hits(session, hit_ids)
@@ -242,12 +409,36 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             )
             return "failed"
 
+        source = await _load_event_source(session, event.source_key)
+        owner_raw = getattr(source, "owner_user_id", None) if source else None
+        try:
+            owner_user_id = int(owner_raw) if owner_raw is not None else 0
+            resolve_event_dispatch_user_info(owner_user_id)
+        except (TypeError, ValueError, EventDispatchIdentityError) as exc:
+            dispatch = {
+                "error": str(exc) if isinstance(exc, EventDispatchIdentityError)
+                else (
+                    f"event source owner_user_id is missing or invalid "
+                    f"({owner_raw!r}); refuse dispatch to avoid ACL bypass"
+                ),
+                "route_hits": hit_ids,
+                "attempts": 0,
+                "source_key": event.source_key,
+            }
+            await _persist_dispatch(
+                session, event, status="failed", dispatch=dispatch
+            )
+            return "failed"
+
         target_agent_id = str(route.target_agent_id)
         dispatch_mode = str(route.dispatch_mode or "direct")
         prompt = build_event_prompt(event, route.prompt_template)
         # Snapshot scalars before long agent call (session may expire).
         event_id_snap = event.id
         route_id_snap = route.id
+        owner_user_id_snap = owner_user_id
+        event_type_snap = str(getattr(event, "type", "") or "")
+        event_summary_snap = getattr(event, "summary", None)
 
     last_error: Optional[str] = None
     run_result: Optional[dict[str, Any]] = None
@@ -259,6 +450,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
                 target_agent_id,
                 prompt,
                 dispatch_mode=dispatch_mode,
+                owner_user_id=owner_user_id_snap,
             )
             # Guard: direct must keep the configured agent id.
             called_agent = str(
@@ -284,48 +476,83 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             if attempt < MAX_DISPATCH_ATTEMPTS:
                 await asyncio.sleep(0.05 * attempt)
 
-    async with AsyncSessionLocal() as session:
-        event = await _load_event(session, event_id_snap)
-        if event is None:
-            logger.warning(
-                "event dispatch: event %s disappeared after run", event_id_snap
-            )
-            return None
-
-        if last_error is None and run_result is not None:
-            finished_at = (
-                datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            )
-            dispatch = {
-                "dispatch_mode": dispatch_mode,
-                "target_agent_id": target_agent_id,
-                "route_id": route_id_snap,
-                "attempts": attempts,
-                "conversation_id": run_result.get("conversation_id"),
-                "trace_id": run_result.get("trace_id"),
-                "run_id": run_result.get("trace_id") or run_result.get("run_id"),
-                "agent_name": run_result.get("agent_name"),
-                "summary": _truncate_summary(run_result.get("content")),
-                "finished_at": finished_at,
-            }
+    async def _finish(terminal: str, dispatch: dict[str, Any]) -> str:
+        async with AsyncSessionLocal() as session:
+            event = await _load_event(session, event_id_snap)
+            if event is None:
+                logger.warning(
+                    "event dispatch: event %s disappeared after run", event_id_snap
+                )
+                return terminal
             await _persist_dispatch(
-                session, event, status="dispatched", dispatch=dispatch
+                session, event, status=terminal, dispatch=dispatch
             )
-            return "dispatched"
-
-        finished_at = (
-            datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        notif_id = await notify_event_dispatch_outcome(
+            owner_user_id=owner_user_id_snap,
+            event_id=event_id_snap,
+            status=terminal,
+            dispatch=dispatch,
+            event_type=event_type_snap,
+            summary=dispatch.get("summary") or event_summary_snap,
         )
+        if notif_id:
+            dispatch["notification_id"] = notif_id
+        return terminal
+
+    finished_at = _utc_now_iso()
+    base_dispatch = {
+        "dispatch_mode": dispatch_mode,
+        "target_agent_id": target_agent_id,
+        "route_id": route_id_snap,
+        "attempts": attempts,
+        "owner_user_id": owner_user_id_snap,
+        "finished_at": finished_at,
+    }
+
+    if last_error is not None or run_result is None:
         dispatch = {
-            "dispatch_mode": dispatch_mode,
-            "target_agent_id": target_agent_id,
-            "route_id": route_id_snap,
-            "attempts": attempts,
+            **base_dispatch,
             "error": last_error or "unknown dispatch error",
-            "finished_at": finished_at,
         }
-        await _persist_dispatch(session, event, status="failed", dispatch=dispatch)
-        return "failed"
+        return await _finish("failed", dispatch)
+
+    outcome = classify_agent_run_status(run_result)
+    agent_status = str(run_result.get("status") or "success")
+    if outcome == "success":
+        dispatch = {
+            **base_dispatch,
+            "conversation_id": run_result.get("conversation_id"),
+            "trace_id": run_result.get("trace_id"),
+            "run_id": run_result.get("trace_id") or run_result.get("run_id"),
+            "agent_name": run_result.get("agent_name"),
+            "agent_status": agent_status,
+            "summary": _truncate_summary(run_result.get("content")),
+        }
+        return await _finish("dispatched", dispatch)
+
+    if outcome == "awaiting":
+        dispatch = {
+            **base_dispatch,
+            "conversation_id": run_result.get("conversation_id"),
+            "trace_id": run_result.get("trace_id"),
+            "run_id": run_result.get("trace_id") or run_result.get("run_id"),
+            "agent_name": run_result.get("agent_name"),
+            "agent_status": agent_status,
+            "summary": _truncate_summary(run_result.get("content")),
+            "error": f"agent status={agent_status}",
+        }
+        return await _finish("awaiting", dispatch)
+
+    dispatch = {
+        **base_dispatch,
+        "conversation_id": run_result.get("conversation_id"),
+        "trace_id": run_result.get("trace_id"),
+        "run_id": run_result.get("trace_id") or run_result.get("run_id"),
+        "agent_status": agent_status,
+        "summary": _truncate_summary(run_result.get("content")),
+        "error": f"agent status={agent_status}",
+    }
+    return await _finish("failed", dispatch)
 
 
 async def dispatch_worker_loop() -> None:

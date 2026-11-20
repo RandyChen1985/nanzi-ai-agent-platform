@@ -2,28 +2,56 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.event_ingress import EventSource
-from app.services.events.ingest_service import PLAINTEXT_SECRET_PREFIX
+from app.services.events.ingest_service import (
+    ENCRYPTED_SECRET_PREFIX,
+    PLAINTEXT_SECRET_PREFIX,
+    get_secret,
+)
 
 
 async def find_sources_for_bearer(
     session: AsyncSession, token: str
 ) -> list[EventSource]:
-    """Match Bearer token to EventSource rows via ``plaintext:`` equality.
+    """Match Bearer token to EventSource rows.
 
-    Demo/shared secrets may hit multiple sources; callers must check
-    ``event.source_key`` against the returned set (not assume uniqueness).
+    - Legacy ``plaintext:<token>`` equality (shared secrets may hit many rows).
+    - ``enc:v1:`` rows: decrypt via ``get_secret`` and compare.
+    Callers must still check ``event.source_key`` against the returned set.
     """
     if not token:
         return []
-    ref = f"{PLAINTEXT_SECRET_PREFIX}{token}"
-    rows = (
-        await session.execute(select(EventSource).where(EventSource.secret_ref == ref))
-    ).scalars().all()
-    return list(rows)
+    plaintext_ref = f"{PLAINTEXT_SECRET_PREFIX}{token}"
+    rows = list(
+        (
+            await session.execute(
+                select(EventSource).where(
+                    or_(
+                        EventSource.secret_ref == plaintext_ref,
+                        EventSource.secret_ref.like(f"{ENCRYPTED_SECRET_PREFIX}%"),
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    matched: list[EventSource] = []
+    for row in rows:
+        ref = row.secret_ref or ""
+        if ref == plaintext_ref:
+            matched.append(row)
+            continue
+        if ref.startswith(ENCRYPTED_SECRET_PREFIX):
+            try:
+                if await get_secret(ref) == token:
+                    matched.append(row)
+            except Exception:  # noqa: BLE001 - skip undecryptable
+                continue
+    return matched
 
 
 async def find_source_for_bearer(
@@ -55,17 +83,27 @@ def build_event_outcome(event: Any) -> dict[str, Any]:
     finished_at = dispatch.get("finished_at")
     error = dispatch.get("error")
 
+    paused: list[Any] = []
     if status == "dispatched":
         state, summary, err, events = "done", dispatch.get("summary"), None, []
+    elif status == "awaiting":
+        # ADR §10：awaiting_* 不得映射为 done
+        state = "paused"
+        summary = dispatch.get("summary")
+        err = error or dispatch.get("agent_status")
+        events = None
+        paused = [str(run_id)]
     elif status == "failed":
         state, summary, err, events = "cancelled", None, error, []
+    elif status == "dispatching":
+        state, summary, err, events = "queued", None, None, None
     else:
         state, summary, err, events = "queued", None, (error if attempts else None), None
 
     return {
         "event": event.id,
         "routed": routed,
-        "paused": [],
+        "paused": paused,
         "runs": [
             {
                 "run": run_id,
@@ -76,6 +114,7 @@ def build_event_outcome(event: Any) -> dict[str, Any]:
                 "finishedAt": finished_at,
                 "summary": summary,
                 "events": events,
+                "notificationId": dispatch.get("notification_id"),
             }
         ],
     }

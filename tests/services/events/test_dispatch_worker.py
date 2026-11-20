@@ -43,6 +43,46 @@ def _route(**kwargs):
     return SimpleNamespace(**defaults)
 
 
+def _source(**kwargs):
+    defaults = {"source_key": "erp", "owner_user_id": 7}
+    defaults.update(kwargs)
+    return SimpleNamespace(**defaults)
+
+
+def _patch_process(monkeypatch, event, routes, *, source=None, claim=True):
+    """Wire claim + source + sessions for process_inbound_event happy path."""
+    if source is None:
+        source = _source()
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    # claim session + persist session (and maybe more)
+    monkeypatch.setattr(
+        dw, "AsyncSessionLocal", MagicMock(return_value=session)
+    )
+    monkeypatch.setattr(dw, "_claim_inbound_event", AsyncMock(return_value=claim))
+    monkeypatch.setattr(dw, "_load_event", AsyncMock(return_value=event))
+    monkeypatch.setattr(
+        dw, "_load_enabled_routes_for_hits", AsyncMock(return_value=list(routes))
+    )
+    monkeypatch.setattr(dw, "_load_event_source", AsyncMock(return_value=source))
+    # Optional channel-① hook — may be absent on §10 base-only builds.
+    monkeypatch.setattr(
+        dw,
+        "notify_event_dispatch_outcome",
+        AsyncMock(return_value=None),
+        raising=False,
+    )
+
+    async def persist(_session, ev, *, status, dispatch):
+        ev.status = status
+        ev.dispatch = dispatch
+
+    monkeypatch.setattr(dw, "_persist_dispatch", persist)
+    return session
+
+
 def test_build_event_prompt_uses_template_fields():
     event = _event()
     prompt = dw.build_event_prompt(
@@ -88,12 +128,13 @@ async def test_direct_keeps_target_agent_id_never_sys_agent_chat(monkeypatch):
 
     calls: list[dict] = []
 
-    async def fake_run(agent_id, prompt, *, dispatch_mode):
+    async def fake_run(agent_id, prompt, *, dispatch_mode, owner_user_id):
         calls.append(
             {
                 "agent_id": agent_id,
                 "prompt": prompt,
                 "dispatch_mode": dispatch_mode,
+                "owner_user_id": owner_user_id,
             }
         )
         return {
@@ -101,38 +142,11 @@ async def test_direct_keeps_target_agent_id_never_sys_agent_chat(monkeypatch):
             "trace_id": "trace-1",
             "conversation_id": "conv-1",
             "content": "ok",
+            "status": "success",
         }
 
     monkeypatch.setattr(dw, "run_event_agent", fake_run)
-
-    session_load = MagicMock()
-    session_load.__aenter__ = AsyncMock(return_value=session_load)
-    session_load.__aexit__ = AsyncMock(return_value=None)
-
-    persist_session = MagicMock()
-    persist_session.__aenter__ = AsyncMock(return_value=persist_session)
-    persist_session.__aexit__ = AsyncMock(return_value=None)
-
-    # First session: load event + routes; second: persist success.
-    sessions = [session_load, persist_session]
-    session_factory = MagicMock(side_effect=sessions)
-
-    async def load_event(_session, event_id):
-        assert event_id == "evt-1"
-        return event
-
-    async def load_routes(_session, hit_ids):
-        assert hit_ids == ["route-direct"]
-        return [route]
-
-    async def persist(_session, ev, *, status, dispatch):
-        ev.status = status
-        ev.dispatch = dispatch
-
-    monkeypatch.setattr(dw, "AsyncSessionLocal", session_factory)
-    monkeypatch.setattr(dw, "_load_event", load_event)
-    monkeypatch.setattr(dw, "_load_enabled_routes_for_hits", load_routes)
-    monkeypatch.setattr(dw, "_persist_dispatch", persist)
+    _patch_process(monkeypatch, event, [route])
 
     status = await dw.process_inbound_event("evt-1")
 
@@ -143,6 +157,7 @@ async def test_direct_keeps_target_agent_id_never_sys_agent_chat(monkeypatch):
     assert calls[0]["agent_id"] != "sys-agent-chat"
     assert calls[0]["dispatch_mode"] == "direct"
     assert calls[0]["prompt"] == "Do order.paid"
+    assert calls[0]["owner_user_id"] == 7
     assert event.dispatch["target_agent_id"] == "agent-order-handler"
     assert event.dispatch["dispatch_mode"] == "direct"
     assert "sys-agent-chat" not in str(event.dispatch)
@@ -153,43 +168,17 @@ async def test_dispatch_persists_summary_and_finished_at(monkeypatch):
     event = _event(route_hits=["route-direct"])
     route = _route(id="route-direct", target_agent_id="agent-x")
 
-    async def fake_run(agent_id, prompt, *, dispatch_mode):
+    async def fake_run(agent_id, prompt, *, dispatch_mode, owner_user_id):
         return {
             "agent_id": agent_id,
             "trace_id": "tr-9",
             "conversation_id": "c-9",
             "content": "整理完了",
+            "status": "success",
         }
 
     monkeypatch.setattr(dw, "run_event_agent", fake_run)
-
-    session_load = MagicMock()
-    session_load.__aenter__ = AsyncMock(return_value=session_load)
-    session_load.__aexit__ = AsyncMock(return_value=None)
-
-    persist_session = MagicMock()
-    persist_session.__aenter__ = AsyncMock(return_value=persist_session)
-    persist_session.__aexit__ = AsyncMock(return_value=None)
-
-    sessions = [session_load, persist_session]
-    session_factory = MagicMock(side_effect=sessions)
-
-    async def load_event(_session, event_id):
-        assert event_id == "evt-1"
-        return event
-
-    async def load_routes(_session, hit_ids):
-        assert hit_ids == ["route-direct"]
-        return [route]
-
-    async def persist(_session, ev, *, status, dispatch):
-        ev.status = status
-        ev.dispatch = dispatch
-
-    monkeypatch.setattr(dw, "AsyncSessionLocal", session_factory)
-    monkeypatch.setattr(dw, "_load_event", load_event)
-    monkeypatch.setattr(dw, "_load_enabled_routes_for_hits", load_routes)
-    monkeypatch.setattr(dw, "_persist_dispatch", persist)
+    _patch_process(monkeypatch, event, [route])
 
     status = await dw.process_inbound_event("evt-1")
     assert status == "dispatched"
@@ -207,29 +196,16 @@ async def test_orchestrated_records_mode_same_call_path(monkeypatch):
         target_agent_id="agent-team-lead",
     )
 
-    async def fake_run(agent_id, prompt, *, dispatch_mode):
+    async def fake_run(agent_id, prompt, *, dispatch_mode, owner_user_id):
         return {
             "agent_id": agent_id,
             "trace_id": "t-orch",
             "conversation_id": "c-orch",
+            "status": "success",
         }
 
     monkeypatch.setattr(dw, "run_event_agent", fake_run)
-
-    session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=None)
-    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
-    monkeypatch.setattr(dw, "_load_event", AsyncMock(return_value=event))
-    monkeypatch.setattr(
-        dw, "_load_enabled_routes_for_hits", AsyncMock(return_value=[route])
-    )
-
-    async def persist(_session, ev, *, status, dispatch):
-        ev.status = status
-        ev.dispatch = dispatch
-
-    monkeypatch.setattr(dw, "_persist_dispatch", persist)
+    _patch_process(monkeypatch, event, [route])
 
     status = await dw.process_inbound_event("evt-1")
     assert status == "dispatched"
@@ -244,27 +220,13 @@ async def test_failed_after_retries_sets_status_failed(monkeypatch):
 
     attempts = {"n": 0}
 
-    async def always_fail(agent_id, prompt, *, dispatch_mode):
+    async def always_fail(agent_id, prompt, *, dispatch_mode, owner_user_id):
         attempts["n"] += 1
         raise RuntimeError("llm down")
 
     monkeypatch.setattr(dw, "run_event_agent", always_fail)
     monkeypatch.setattr(dw, "MAX_DISPATCH_ATTEMPTS", 3)
-
-    session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=None)
-    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
-    monkeypatch.setattr(dw, "_load_event", AsyncMock(return_value=event))
-    monkeypatch.setattr(
-        dw, "_load_enabled_routes_for_hits", AsyncMock(return_value=[route])
-    )
-
-    async def persist(_session, ev, *, status, dispatch):
-        ev.status = status
-        ev.dispatch = dispatch
-
-    monkeypatch.setattr(dw, "_persist_dispatch", persist)
+    _patch_process(monkeypatch, event, [route])
 
     with patch("asyncio.sleep", new=AsyncMock()):
         status = await dw.process_inbound_event("evt-1")
@@ -279,6 +241,7 @@ async def test_failed_after_retries_sets_status_failed(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_missing_event_skipped(monkeypatch):
+    monkeypatch.setattr(dw, "_claim_inbound_event", AsyncMock(return_value=False))
     session = MagicMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=None)
@@ -293,7 +256,12 @@ async def test_missing_event_skipped(monkeypatch):
 async def test_run_event_agent_calls_chat_completion(monkeypatch):
     """Lock chosen entrypoint name: agent_service.chat_completion."""
     mock_chat = AsyncMock(
-        return_value={"content": "hi", "trace_id": "tr", "agent_name": "A"}
+        return_value={
+            "content": "hi",
+            "trace_id": "tr",
+            "agent_name": "A",
+            "status": "success",
+        }
     )
     fake_service = SimpleNamespace(chat_completion=mock_chat)
     monkeypatch.setattr(
@@ -301,10 +269,8 @@ async def test_run_event_agent_calls_chat_completion(monkeypatch):
         fake_service,
         raising=False,
     )
-    monkeypatch.setenv("EVENT_DISPATCH_USER_ID", "42")
 
     with patch.dict("sys.modules", {}):
-        # Import path used inside run_event_agent
         import app.services.ai.agent_service as agent_service_mod
 
         monkeypatch.setattr(agent_service_mod, "agent_service", fake_service)
@@ -313,6 +279,7 @@ async def test_run_event_agent_calls_chat_completion(monkeypatch):
             "agent-keep-me",
             "hello event",
             dispatch_mode="direct",
+            owner_user_id=42,
         )
 
     mock_chat.assert_awaited_once()
@@ -322,7 +289,6 @@ async def test_run_event_agent_calls_chat_completion(monkeypatch):
     assert kwargs["messages"][0]["content"] == "hello event"
     assert result["agent_id"] == "agent-keep-me"
     assert result["trace_id"] == "tr"
-    # Must not bypass agent ACL with a synthetic admin identity.
     user_info = kwargs["user_info"]
     assert user_info["role"] != "admin"
     assert user_info["role"] == "user"
@@ -330,22 +296,61 @@ async def test_run_event_agent_calls_chat_completion(monkeypatch):
     assert user_info.get("is_event_dispatch") is True
 
 
-def test_resolve_event_dispatch_user_info_never_admin(monkeypatch):
-    monkeypatch.delenv("EVENT_DISPATCH_USER_ID", raising=False)
-    info = dw.resolve_event_dispatch_user_info()
-    assert info["role"] != "admin"
-    assert info["user_id"] == 0
+def test_resolve_event_dispatch_user_info_refuses_zero():
+    with pytest.raises(dw.EventDispatchIdentityError):
+        dw.resolve_event_dispatch_user_info(0)
+    with pytest.raises(dw.EventDispatchIdentityError):
+        dw.resolve_event_dispatch_user_info(None)
 
-    monkeypatch.setenv("EVENT_DISPATCH_USER_ID", "99")
-    info2 = dw.resolve_event_dispatch_user_info()
-    assert info2["user_id"] == 99
-    assert info2["role"] == "user"
+    info = dw.resolve_event_dispatch_user_info(99)
+    assert info["user_id"] == 99
+    assert info["role"] == "user"
+    assert info["role"] != "admin"
+
+
+@pytest.mark.asyncio
+async def test_awaiting_permission_not_marked_dispatched(monkeypatch):
+    event = _event(route_hits=["route-x"])
+    route = _route(id="route-x", target_agent_id="agent-x")
+
+    async def fake_run(agent_id, prompt, *, dispatch_mode, owner_user_id):
+        return {
+            "agent_id": agent_id,
+            "status": "awaiting_permission",
+            "content": "",
+            "trace_id": "tr-wait",
+            "conversation_id": "c-wait",
+        }
+
+    monkeypatch.setattr(dw, "run_event_agent", fake_run)
+    _patch_process(monkeypatch, event, [route])
+
+    status = await dw.process_inbound_event("evt-1")
+    assert status == "awaiting"
+    assert event.status == "awaiting"
+    assert event.dispatch.get("agent_status") == "awaiting_permission"
+
+
+@pytest.mark.asyncio
+async def test_claim_lost_skips_without_agent(monkeypatch):
+    event = _event(route_hits=["route-x"])
+    calls = {"n": 0}
+
+    async def boom(*args, **kwargs):
+        calls["n"] += 1
+        raise AssertionError("must not run agent")
+
+    monkeypatch.setattr(dw, "run_event_agent", boom)
+    _patch_process(monkeypatch, event, [], claim=False)
+
+    status = await dw.process_inbound_event("evt-1")
+    assert status is None
+    assert calls["n"] == 0
 
 
 @pytest.mark.asyncio
 async def test_start_worker_respects_disable_env(monkeypatch):
     monkeypatch.setenv("EVENT_DISPATCH_WORKER", "0")
-    # Reset module globals
     monkeypatch.setattr(dw, "_worker_task", None)
     task = dw.start_event_dispatch_worker()
     assert task is None
