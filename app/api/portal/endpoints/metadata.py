@@ -2091,13 +2091,14 @@ async def recommend_metrics(
     schema_yaml = await MetadataService.export_dataset_yaml(conn, dataset_id, table_names=req.table_names)
     existing_metrics = await MetadataService.get_metrics_by_dataset(conn, dataset_id)
     
-    # 2. Call Generator
+    # 2. Call Generator（透传 table_names，便于服务层按表自动分批重导出 Schema）
     result = await MetadataGeneratorService.recommend_metrics(
         dataset_id=dataset_id,
         schema_context=schema_yaml,
         user_prompt=req.user_prompt,
         existing_metrics=existing_metrics,
         data_source=ds.data_source,
+        table_names=req.table_names,
     )
     
     return {
@@ -2145,6 +2146,7 @@ async def recommend_metrics_stream(
             user_prompt=req.user_prompt,
             existing_metrics=existing_metrics,
             data_source=ds.data_source,
+            table_names=req.table_names,
             progress_callback=progress_callback,
         )
 
@@ -2379,27 +2381,77 @@ async def get_ai_analysis_config():
 
 
 @router.post("/tables/import", dependencies=[Depends(require_permission("element", "element:metadata:import"))])
-async def import_ddl(ddl: dict): # Expects {"ddl": "..."}
+async def import_ddl(ddl: dict):  # Expects {"ddl": "...", "force_ai"?: bool}
     """
-    智能辅助: 解析 DDL 并返回预览用的 Metadata 结构 (管理员或具有智能导入权限的用户)
-    注意：此接口不保存数据，只返回 AI 生成的建议值供前端填充表单
+    智能辅助: 解析 DDL/YAML 并返回预览用的 Metadata 结构（导入权限用户）。
+    标准元数据 YAML（导入模板 / 平台导出 Schema）走确定性解析，不调用 LLM；
+    DDL、非标准文本或不完整 YAML 仍走 generate_from_ddl。
+    传 force_ai=true 可强制走 LLM。
+    注意：此接口不保存数据，只返回预览结构供前端确认后保存。
     """
+    from app.services.metadata_yaml_import import MetadataYamlImportService
+
     content = ddl.get("ddl", "")
     if not content:
         raise HTTPException(status_code=400, detail="DDL content cannot be empty")
-        
-    logger.info(f"🚀 [元数据智能导入] 收到 DDL 分析请求 | 长度: {len(content)} 字符 | 数据源: {ddl.get('data_source') or 'default'}")
+
+    force_ai = bool(ddl.get("force_ai"))
+    logger.info(
+        "🚀 [元数据智能导入] 收到分析请求 | 长度: %s 字符 | 数据源: %s | force_ai=%s",
+        len(content),
+        ddl.get("data_source") or "default",
+        force_ai,
+    )
     try:
+        if not force_ai:
+            looks_yaml = MetadataYamlImportService.looks_like_structured_metadata_yaml(
+                content
+            )
+            if looks_yaml:
+                try:
+                    parsed = MetadataYamlImportService.try_parse_to_import_result(
+                        content
+                    )
+                except Exception as yaml_exc:
+                    logger.error(
+                        "❌ [元数据智能导入] 标准 YAML 解析失败（拒绝回退 LLM）: %s",
+                        yaml_exc,
+                    )
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "已识别为标准元数据 YAML，但解析失败："
+                            f"{yaml_exc}。请检查 BOM/代码块围栏/缩进，或改用 DDL 走智能分析。"
+                        ),
+                    ) from yaml_exc
+                if parsed is not None:
+                    logger.info(
+                        "✅ [元数据智能导入] 标准 YAML 确定性解析完成（跳过 LLM）"
+                    )
+                    return {
+                        "code": 200,
+                        "message": "success",
+                        "data": parsed,
+                    }
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "已识别为标准元数据 YAML，但未解析出任何表。"
+                        "请确认含 tables: / table_name: / --- [Schema:] 块，"
+                        "或改用 DDL/自由文本走智能分析。"
+                    ),
+                )
+
         # 将导入向导选定的数据源传给生成器，确保指标 SQL 使用目标数据库方言。
         result = await MetadataGeneratorService.generate_from_ddl(
             content,
             data_source=ddl.get("data_source"),
         )
-        logger.info("✅ [元数据智能导入] DDL 智能分析推导完成")
+        logger.info("✅ [元数据智能导入] DDL/文本智能分析推导完成")
         return {
             "code": 200,
             "message": "success",
-            "data": result
+            "data": result,
         }
     except asyncio.CancelledError:
         logger.warning("⏹️ [元数据智能导入] 客户端主动断开连接 / 用户取消了智能导入识别")

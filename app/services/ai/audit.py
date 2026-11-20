@@ -241,6 +241,62 @@ class AuditManager:
             logger.error(f"Failed to save trace logs for {trace_id}: {e}")
 
     @staticmethod
+    async def begin_history(
+        *,
+        trace_id: str,
+        agent_id: str,
+        query: str,
+        user_info: dict,
+        conversation_id: Optional[str] = None,
+        agent_version: Optional[str] = None,
+        agent_name: Optional[str] = None,
+        agent_display_name: Optional[str] = None,
+    ) -> bool:
+        """回合一开始就占位写入历史，避免长跑期间切走界面后会话列表里找不到。
+
+        只在尚无同 ``trace_id`` 行时插入；已有行（含恢复轮）不覆盖。失败只记日志，
+        不阻断主流程——占位失败时仍依赖 Finalize 的完整落库兜底。
+        """
+        return await AuditManager.save_history(
+            trace_id=trace_id,
+            agent_id=agent_id,
+            query=query,
+            summary="",
+            user_info=user_info,
+            status="running",
+            execution_time_ms=0.0,
+            agent_version=agent_version,
+            conversation_id=conversation_id,
+            agent_name=agent_name,
+            agent_display_name=agent_display_name,
+            insert_only=True,
+        )
+
+    @staticmethod
+    async def abandon_history(trace_id: str) -> None:
+        """本轮未产生可持久化输出时，删掉 ``begin_history`` 留下的 running 占位行。"""
+        from sqlalchemy import delete
+
+        from app.models.audit import AgentExecutionHistory
+
+        normalized = str(trace_id or "").strip()
+        if not normalized:
+            return
+        try:
+            async with AsyncSessionLocal() as session:
+                await session.execute(
+                    delete(AgentExecutionHistory).where(
+                        AgentExecutionHistory.trace_id == normalized,
+                        AgentExecutionHistory.status == "running",
+                    )
+                )
+                await session.commit()
+        except Exception as exc:
+            logger.warning(
+                "[Audit] abandon_history 失败 trace=%s error=%s", normalized, exc
+            )
+
+    @staticmethod
     async def save_history(
         trace_id: str, 
         agent_id: str, 
@@ -261,6 +317,7 @@ class AuditManager:
         has_data_output: Optional[bool] = None,
         agent_name: Optional[str] = None,
         agent_display_name: Optional[str] = None,
+        insert_only: bool = False,
     ) -> bool:
         """
         Saves the high-level conversation entry.
@@ -269,10 +326,15 @@ class AuditManager:
         保底截断；若数据库仍判定超长（MySQL 1406 / PG 22001），降级到更小阈值再试
         一次。历史行装不下时宁可少存尾部，也不能让整轮历史从 /chat/history 消失。
 
+        同一 ``trace_id`` 已存在时改为更新（``begin_history`` 占位 → Finalize 收尾）；
+        ``insert_only=True`` 时若已有行则直接视为成功，避免恢复轮覆盖进行中的终态。
+
         Returns:
             True: 已落库（极端情况下内容带截断标记）
             False: 重试后仍未落库，调用方必须按「历史不可查」处理
         """
+        from sqlalchemy import select
+
         from app.models.audit import AgentExecutionHistory
 
         try:
@@ -336,6 +398,38 @@ class AuditManager:
             reasoning_value: Optional[str],
         ) -> None:
             async with AsyncSessionLocal() as session:
+                existing = (
+                    await session.execute(
+                        select(AgentExecutionHistory).where(
+                            AgentExecutionHistory.trace_id == trace_id
+                        )
+                    )
+                ).scalars().first()
+                if existing is not None:
+                    if insert_only:
+                        return
+                    existing.agent_id = agent_id
+                    existing.conversation_id = conversation_id
+                    existing.user_id = history_user_id
+                    existing.username = username
+                    existing.query = query_value
+                    existing.summary = summary_value
+                    existing.reasoning_content = reasoning_value
+                    existing.process_timeline = safe_timeline
+                    existing.status = status
+                    existing.execution_time_ms = execution_time_ms
+                    existing.agent_version = agent_version
+                    existing.model_id = model_id
+                    existing.model_config_id = model_config_id
+                    existing.prompt_tokens = prompt_tokens
+                    existing.completion_tokens = completion_tokens
+                    existing.total_tokens = total_tokens
+                    existing.has_data_output = 1 if has_data_output else 0
+                    existing.agent_name = agent_name
+                    existing.agent_display_name = agent_display_name
+                    await session.commit()
+                    return
+
                 history_entry = AgentExecutionHistory(
                     trace_id=trace_id,
                     agent_id=agent_id,

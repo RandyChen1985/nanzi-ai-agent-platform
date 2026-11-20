@@ -19,9 +19,14 @@ def require_user_id(value: Any) -> str:
 
     raw_value = value
     if isinstance(value, Mapping):
-        raw_value = value.get("user_id") or value.get("id")
+        # ``0`` is a valid numeric id in some stores — never use ``or`` (falsy trap).
+        raw_value = value.get("user_id")
+        if raw_value is None:
+            raw_value = value.get("id")
     elif not isinstance(value, (str, int)):
-        raw_value = getattr(value, "user_id", None) or getattr(value, "id", None)
+        raw_value = getattr(value, "user_id", None)
+        if raw_value is None:
+            raw_value = getattr(value, "id", None)
 
     normalized = str(raw_value).strip() if raw_value is not None else ""
     if not normalized or normalized.lower() == "anonymous":

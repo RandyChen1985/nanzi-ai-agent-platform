@@ -568,14 +568,27 @@ const pathSegments = computed(() => {
   // 虚拟根不是真实目录，面包屑只留一级「公共资源」（空 path 即回到汇总）。
   if (isVirtualRoot.value) return [{ label: "公共资源", path: "" }]
   if (!currentPath.value) return []
-  const relative = root && currentPath.value.startsWith(root)
-    ? currentPath.value.slice(root.length).replace(/^\/+/, "")
-    : currentPath.value
+
+  // 本人工作区内：从「我的目录」起拼相对面包屑。
+  if (root && (currentPath.value === root || currentPath.value.startsWith(`${root}/`))) {
+    const relative = currentPath.value.slice(root.length).replace(/^\/+/, "")
+    const segments: Array<{ label: string; path: string }> = [{ label: "我的目录", path: root }]
+    let acc = root
+    for (const part of relative.split("/").filter(Boolean)) {
+      acc = `${acc}/${part}`
+      segments.push({ label: part === ".trash" ? "回收站" : part, path: acc })
+    }
+    return segments
+  }
+
+  // 管理员上翻到工作区外层（如同级用户目录 / agent_workspaces）时，
+  // 不能再把绝对路径片段接到 userWorkspaceRoot 后面，否则会变成
+  // admin__1/Users/xieyue/... 这种不存在的路径，一点击就「读取目录失败」。
+  const parts = currentPath.value.split("/").filter(Boolean)
   const segments: Array<{ label: string; path: string }> = []
-  if (root) segments.push({ label: "我的目录", path: root })
-  let acc = root
-  for (const part of relative.split("/").filter(Boolean)) {
-    acc = acc ? `${acc}/${part}` : part
+  let acc = ""
+  for (const part of parts) {
+    acc = `${acc}/${part}`
     segments.push({ label: part, path: acc })
   }
   return segments

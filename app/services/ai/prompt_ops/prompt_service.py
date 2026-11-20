@@ -15,27 +15,63 @@ from app.services.ai.runtime.agentscope.messages import RuntimeContentBlock, Run
 
 logger = logging.getLogger(__name__)
 
-_OPTIMIZE_XML_ITEM_RE = re.compile(
-    r"<item>\s*"
-    r"<title>(?P<title>.*?)</title>\s*"
-    r"<reason>(?P<reason>.*?)</reason>\s*"
-    r"<content>\s*(?:<!\[CDATA\[(?P<cdata>.*?)\]\]>|(?P<plain>.*?))\s*</content>\s*"
-    r"</item>",
+# 宽松匹配：子标签顺序可变，reason 可缺省；也兼容未闭合的尾部 item（输出截断时常见）。
+_OPTIMIZE_XML_ITEM_BLOCK_RE = re.compile(
+    r"<item\b[^>]*>(?P<body>.*?)(?:</item>|$)",
+    re.DOTALL | re.IGNORECASE,
+)
+_OPTIMIZE_XML_TAG_RE = re.compile(
+    r"<(?P<name>title|reason|content)\b[^>]*>\s*"
+    r"(?:<!\[CDATA\[(?P<cdata>.*?)\]\]>|(?P<plain>.*?))\s*"
+    r"</(?P=name)\s*>",
     re.DOTALL | re.IGNORECASE,
 )
 
 
 def _strip_markdown_fence(text: str) -> str:
     clean = str(text or "").strip()
-    if not clean.startswith("```"):
+    if "```" not in clean:
         return clean
-    lines = clean.splitlines()
-    if not lines:
+    # 允许前后有说明文字：取第一个围栏到最后一个围栏之间
+    fence_start = clean.find("```")
+    if fence_start < 0:
         return clean
-    body = lines[1:]
-    if body and body[-1].strip().startswith("```"):
-        body = body[:-1]
-    return "\n".join(body).strip()
+    after = clean[fence_start + 3 :]
+    # 去掉可选的语言标记行
+    if "\n" in after:
+        first_line, rest = after.split("\n", 1)
+        if first_line.strip() and all(ch.isalnum() or ch in "-_+" for ch in first_line.strip()):
+            after = rest
+        else:
+            after = first_line + "\n" + rest
+    fence_end = after.rfind("```")
+    if fence_end >= 0:
+        after = after[:fence_end]
+    return after.strip()
+
+
+def _parse_optimize_xml_suggestions(text: str) -> List[Dict[str, str]]:
+    suggestions: List[Dict[str, str]] = []
+    for match in _OPTIMIZE_XML_ITEM_BLOCK_RE.finditer(text):
+        body = match.group("body") or ""
+        fields: Dict[str, str] = {}
+        for tag_match in _OPTIMIZE_XML_TAG_RE.finditer(body):
+            name = (tag_match.group("name") or "").lower()
+            value = tag_match.group("cdata")
+            if value is None:
+                value = tag_match.group("plain") or ""
+            fields[name] = value.strip()
+        content = fields.get("content") or ""
+        if not content:
+            continue
+        suggestions.append(
+            {
+                "title": fields.get("title") or f"优化方案 {len(suggestions) + 1}",
+                "content": content,
+                "reason": fields.get("reason") or "未提供推荐理由",
+            }
+        )
+    return suggestions
 
 
 def _relax_json_text(text: str) -> str:
@@ -129,27 +165,17 @@ def parse_optimize_prompt_response(raw_text: str) -> Dict[str, Any]:
     if not text:
         raise ValueError("模型返回为空")
 
-    xml_items = list(_OPTIMIZE_XML_ITEM_RE.finditer(text))
-    if xml_items:
-        suggestions = []
-        for match in xml_items:
-            content = (match.group("cdata") if match.group("cdata") is not None else match.group("plain") or "")
-            content = content.strip()
-            if not content:
-                continue
-            suggestions.append(
-                {
-                    "title": (match.group("title") or "").strip() or f"优化方案 {len(suggestions) + 1}",
-                    "content": content,
-                    "reason": (match.group("reason") or "").strip() or "未提供推荐理由",
-                }
-            )
+    # 先剥代码围栏，再在原文与剥壳后文本上分别尝试 XML（模型常夹杂说明）
+    stripped = _strip_markdown_fence(text)
+    for candidate_text in (text, stripped):
+        suggestions = _parse_optimize_xml_suggestions(candidate_text)
         if suggestions:
             return {"suggestions": suggestions}
 
-    blob = _extract_json_object(text)
+    blob = _extract_json_object(stripped) or _extract_json_object(text)
     if not blob:
-        raise ValueError("无法从模型输出中提取结构化结果")
+        preview = text[:240].replace("\n", "\\n")
+        raise ValueError(f"无法从模型输出中提取结构化结果 (preview={preview!r})")
 
     candidates = [
         blob,
@@ -499,20 +525,20 @@ class PromptService:
 
     @staticmethod
     async def optimize_prompt(content: str) -> Dict[str, Any]:
-        """利用 LLM 生成 8 个优化后的提示词版本（含高级范式）。"""
+        """利用 LLM 生成 3 个优化后的提示词版本（控输出量、加快润色）。"""
         system_prompt = """你是一个专业的提示词工程专家 (Prompt Engineer)。
-你的任务是根据用户提供的原始提示词，生成恰好 8 个不同侧重点的优化版本。
+你的任务是根据用户提供的原始提示词，生成恰好 3 个不同侧重点的优化版本。
 请尽量保留原始提示词中的业务意图与领域约束，在其基础上增强，而不是改写成无关内容。
 
-必须覆盖以下 8 个维度（每个维度 1 个方案，title 需体现维度名称）：
-1. **结构化增强**：使用 Markdown 标题、列表、XML 标签等增强语义结构。
-2. **少样本学习 (Few-Shot)**：增加具有代表性的示例以引导输出。
-3. **角色设定 (Roleplay)**：强化其专家身份和响应风格。
-4. **思维链 (CoT)**：引导提示词按逻辑步骤思考。
-5. **清晰约束**：明确负面约束和输出格式；必要时补充拒答/脱敏等安全边界。
-6. **ReAct / 工具调用规范**：明确何时调用工具、如何解读工具结果、失败时如何降级与说明。
-7. **反幻觉 / 取证门禁**：无证据不编造；要求引用/取证；不确定时如实说明。
-8. **输出契约 (Schema)**：固定章节/字段/表格结构，便于 ChatBI、知识库或结构化交付。
+必须提供以下 3 个方案（每个方案 1 个，title 需体现方案名称）：
+1. **结构化增强版**：用 Markdown 标题、列表或小节增强语义结构，角色与目标更清晰。
+2. **清晰约束与反幻觉版**：明确负面约束、输出边界；无证据不编造，不确定时如实说明。
+3. **输出契约版**：固定章节/字段/表格结构（必要时简述工具调用时机），便于稳定交付。
+
+长度约束（重要，防止输出被截断；模型输出上限约 4k tokens）：
+- 每个方案的 content 做精炼增强，不要无意义扩写；单方案建议不超过 450 汉字。
+- reason 一句话即可（不超过 40 字）。
+- 必须完整输出恰好 3 个闭合的 item；宁可短一点，也不要输出到一半被截断。
 
 输出格式要求（优先使用 XML，避免提示词正文中的引号/换行破坏结构）：
 请仅返回如下 XML，不要 Markdown 代码块，不要额外解释：
@@ -524,7 +550,7 @@ class PromptService:
 完全优化后的提示词内容（可含任意引号、换行、Markdown）
 ]]></content>
   </item>
-  <!-- 必须恰好 8 个 item -->
+  <!-- 必须恰好 3 个 item -->
 </suggestions>
 
 若无法输出 XML，也可退回 JSON（content 内双引号必须写成 \\"，换行写成 \\n）：
@@ -549,6 +575,10 @@ class PromptService:
 1. **结构化完整版**：按「任务目标 / 数据范围 / 输出要求 / 其他说明」骨架组织，信息完整、边界清晰。
 2. **精简直达版**：保持简短（几行以内），一句话说清目标与范围，适合简单任务。
 3. **输出契约版**：重点固定输出结构（如固定章节、指标表格、结论先行），让每次推送的结果格式稳定、便于阅读对比。
+
+长度约束（重要，防止输出被截断；模型输出上限约 4k tokens）：
+- 每个方案的 content 精炼改写；单方案建议不超过 300 汉字。
+- reason 一句话即可；必须完整输出恰好 3 个闭合的 item。
 
 输出格式要求（优先使用 XML，避免正文中的引号/换行破坏结构）：
 请仅返回如下 XML，不要 Markdown 代码块，不要额外解释：
@@ -594,10 +624,12 @@ class PromptService:
             try:
                 return parse_optimize_prompt_response(raw_text)
             except ValueError as first_err:
-                # 一次纠错重试：专治 content 含未转义引号导致的 JSON 损坏
+                # 一次纠错重试：专治 content 含未转义引号 / 截断 XML 导致的结构损坏
                 logger.warning(
-                    "Prompt optimize parse failed, retrying with repair prompt: %s",
+                    "Prompt optimize parse failed, retrying with repair prompt: %s; raw_len=%s preview=%r",
                     first_err,
+                    len(raw_text or ""),
+                    (raw_text or "")[:300],
                 )
                 repair_messages = [
                     RuntimeMessage(

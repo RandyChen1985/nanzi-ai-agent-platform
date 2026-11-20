@@ -1,0 +1,517 @@
+"""Portal management APIs for event ingress (sources / routes / dry-run / replay)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import delete, select
+
+from app.core.orm import AsyncSessionLocal
+from app.models.event_ingress import EventRoute, EventSource, InboundEvent
+
+PREFIX_SOURCES = "/api/portal/event-sources"
+PREFIX_ROUTES = "/api/portal/event-routes"
+PREFIX_EVENTS = "/api/portal/inbound-events"
+
+_TAG = f"evt_portal_{uuid.uuid4().hex[:8]}"
+
+
+def _admin(admin_api_key: str) -> dict:
+    return {"X-API-Key": admin_api_key}
+
+
+def _user(valid_api_key: str) -> dict:
+    return {"X-API-Key": valid_api_key}
+
+
+def _mapping() -> dict:
+    return {
+        "external_id": "$.data.id",
+        "type_template": "order.{$.data.kind}",
+        "subject": "$.data.id",
+        "summary": "$.data.note",
+        "ping_when": {"path": "$.data.kind", "equals": "ping"},
+    }
+
+
+@pytest.fixture
+async def cleanup_event_ingress():
+    """Snapshot ids created under our tag prefix; purge only those rows."""
+    keep_source_keys: set[str] = set()
+    keep_route_ids: set[str] = set()
+    keep_event_ids: set[str] = set()
+    async with AsyncSessionLocal() as session:
+        for row in (
+            await session.execute(select(EventSource.source_key))
+        ).scalars().all():
+            keep_source_keys.add(row)
+        for row in (await session.execute(select(EventRoute.id))).scalars().all():
+            keep_route_ids.add(row)
+        for row in (await session.execute(select(InboundEvent.id))).scalars().all():
+            keep_event_ids.add(row)
+    try:
+        yield
+    finally:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                delete(InboundEvent).where(InboundEvent.source_key.like(f"{_TAG}%"))
+            )
+            await session.execute(
+                delete(EventRoute).where(
+                    (EventRoute.source_key.like(f"{_TAG}%"))
+                    | (EventRoute.id.like(f"{_TAG}%"))
+                )
+            )
+            await session.execute(
+                delete(EventSource).where(EventSource.source_key.like(f"{_TAG}%"))
+            )
+            new_route_ids = (
+                await session.execute(select(EventRoute.id))
+            ).scalars().all()
+            for rid in new_route_ids:
+                if rid not in keep_route_ids:
+                    await session.execute(delete(EventRoute).where(EventRoute.id == rid))
+            new_event_ids = (
+                await session.execute(select(InboundEvent.id))
+            ).scalars().all()
+            for eid in new_event_ids:
+                if eid not in keep_event_ids:
+                    await session.execute(
+                        delete(InboundEvent).where(InboundEvent.id == eid)
+                    )
+            new_keys = (
+                await session.execute(select(EventSource.source_key))
+            ).scalars().all()
+            for sk in new_keys:
+                if sk not in keep_source_keys:
+                    await session.execute(
+                        delete(EventSource).where(EventSource.source_key == sk)
+                    )
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_non_admin_forbidden(
+    client: AsyncClient, valid_api_key: str, cleanup_event_ingress
+):
+    resp = await client.get(PREFIX_SOURCES, headers=_user(valid_api_key))
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_event_source_crud(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    source_key = f"{_TAG}_src_crud"
+    create = await client.post(
+        PREFIX_SOURCES,
+        headers=_admin(admin_api_key),
+        json={
+            "source_key": source_key,
+            "name": "Portal CRUD Source",
+            "description": "desc",
+            "verify_header": "x-signature",
+            "enabled": True,
+        },
+    )
+    assert create.status_code == 200, create.text
+    created = create.json()["data"]
+    assert created["source_key"] == source_key
+    assert created["id"]
+    assert created.get("secret_ref") in (None, "")
+    assert "plaintext:" not in json.dumps(created)
+
+    listed = await client.get(PREFIX_SOURCES, headers=_admin(admin_api_key))
+    assert listed.status_code == 200
+    items = listed.json()["data"]["items"]
+    assert any(i["source_key"] == source_key for i in items)
+
+    got = await client.get(
+        f"{PREFIX_SOURCES}/{created['id']}", headers=_admin(admin_api_key)
+    )
+    assert got.status_code == 200
+    assert got.json()["data"]["name"] == "Portal CRUD Source"
+
+    updated = await client.patch(
+        f"{PREFIX_SOURCES}/{created['id']}",
+        headers=_admin(admin_api_key),
+        json={"name": "Renamed", "enabled": False},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["data"]["name"] == "Renamed"
+    assert updated.json()["data"]["enabled"] is False
+
+    deleted = await client.delete(
+        f"{PREFIX_SOURCES}/{created['id']}", headers=_admin(admin_api_key)
+    )
+    assert deleted.status_code == 200
+    # soft-disable still returns 200; subsequent get may show enabled=False
+    after = await client.get(
+        f"{PREFIX_SOURCES}/{created['id']}", headers=_admin(admin_api_key)
+    )
+    assert after.status_code == 200
+    assert after.json()["data"]["enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_secret_rotate_returns_plaintext_once(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    source_key = f"{_TAG}_src_secret"
+    created = (
+        await client.post(
+            PREFIX_SOURCES,
+            headers=_admin(admin_api_key),
+            json={"source_key": source_key, "name": "Secret Source"},
+        )
+    ).json()["data"]
+
+    rotate = await client.post(
+        f"{PREFIX_SOURCES}/{created['id']}/secret/rotate",
+        headers=_admin(admin_api_key),
+    )
+    assert rotate.status_code == 200, rotate.text
+    body = rotate.json()["data"]
+    assert body["secret"]
+    assert body["secret_ref"].startswith("plaintext:")
+    assert body["secret"] == body["secret_ref"].removeprefix("plaintext:")
+    assert "credentials" in (body.get("note") or "").lower() or body.get(
+        "follow_up"
+    )
+
+    detail = (
+        await client.get(
+            f"{PREFIX_SOURCES}/{created['id']}", headers=_admin(admin_api_key)
+        )
+    ).json()["data"]
+    # GET must mask plaintext secret_ref — never echo the raw secret after rotate.
+    assert detail["secret_ref"] == "plaintext:********"
+    assert detail["secret_ref"] != body["secret_ref"]
+    assert body["secret"] not in json.dumps(detail)
+    assert body["secret"] not in (detail.get("secret_ref") or "")
+    # list/detail must not echo the raw secret field again
+    assert "secret" not in detail or detail.get("secret") is None
+
+    listed = (
+        await client.get(PREFIX_SOURCES, headers=_admin(admin_api_key))
+    ).json()["data"]["items"]
+    listed_row = next(i for i in listed if i["id"] == created["id"])
+    assert listed_row["secret_ref"] == "plaintext:********"
+    assert body["secret"] not in json.dumps(listed_row)
+
+
+@pytest.mark.asyncio
+async def test_mapping_draft_save_and_publish(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    source_key = f"{_TAG}_src_map"
+    created = (
+        await client.post(
+            PREFIX_SOURCES,
+            headers=_admin(admin_api_key),
+            json={"source_key": source_key, "name": "Map Source"},
+        )
+    ).json()["data"]
+    draft = _mapping()
+
+    save = await client.put(
+        f"{PREFIX_SOURCES}/{created['id']}/mapping/draft",
+        headers=_admin(admin_api_key),
+        json={"mapping_draft": draft},
+    )
+    assert save.status_code == 200, save.text
+    assert save.json()["data"]["mapping_draft"]["external_id"] == "$.data.id"
+    assert save.json()["data"]["mapping_spec"] is None
+
+    publish = await client.post(
+        f"{PREFIX_SOURCES}/{created['id']}/mapping/publish",
+        headers=_admin(admin_api_key),
+    )
+    assert publish.status_code == 200, publish.text
+    data = publish.json()["data"]
+    assert data["mapping_spec"]["type_template"] == draft["type_template"]
+    assert data["mapping_draft"] == draft or data["mapping_draft"] is not None
+
+
+@pytest.mark.asyncio
+async def test_mapping_assist_writes_draft_not_publish(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    source_key = f"{_TAG}_src_assist"
+    created = (
+        await client.post(
+            PREFIX_SOURCES,
+            headers=_admin(admin_api_key),
+            json={"source_key": source_key, "name": "Assist Source"},
+        )
+    ).json()["data"]
+
+    model_json = json.dumps(
+        {
+            "mapping": {
+                "external_id": "$.data.id",
+                "type_template": "order.{$.data.kind}",
+                "subject": "$.data.id",
+                "summary": "$.data.note",
+                "link": "$.items[0].url",
+            },
+            "verify_header": "x-hub-signature-256",
+            "verify_prefix": "sha256=",
+            "notes": "根据样例填写",
+        }
+    )
+    mock_chat = MagicMock()
+    mock_chat.generate_text = AsyncMock(return_value=model_json)
+
+    with patch(
+        "app.services.events.mapping_assist.get_llm_async",
+        new_callable=AsyncMock,
+        return_value=object(),
+    ), patch(
+        "app.services.events.mapping_assist.chat_client_from_handle",
+        return_value=mock_chat,
+    ):
+        resp = await client.post(
+            f"{PREFIX_SOURCES}/{created['id']}/mapping/assist",
+            headers=_admin(admin_api_key),
+            json={
+                "sample_headers": {
+                    "Authorization": "Bearer secret-token-value-xxxxxxxx",
+                    "x-signature": "sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                },
+                "sample_body": {
+                    "data": {"id": "9", "kind": "paid", "note": "hi"},
+                },
+                "user_hint": "订单事件",
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()["data"]
+    assert body["mapping_draft"]["external_id"] == "$.data.id"
+    assert "link" not in body["mapping_draft"]  # illegal path discarded
+    assert body["verify_header"] == "x-hub-signature-256"
+    assert body["verify_prefix"] == "sha256="
+    assert body["source"]["mapping_draft"]["type_template"] == "order.{$.data.kind}"
+    # Assist persists verify_* onto the source (not only in the assist response).
+    assert body["source"]["verify_header"] == "x-hub-signature-256"
+    assert body["source"]["verify_prefix"] == "sha256="
+    # Must not auto-publish.
+    assert body["source"]["mapping_spec"] is None
+
+    detail = (
+        await client.get(
+            f"{PREFIX_SOURCES}/{created['id']}", headers=_admin(admin_api_key)
+        )
+    ).json()["data"]
+    assert detail["mapping_draft"]["external_id"] == "$.data.id"
+    assert detail["mapping_spec"] is None
+    assert detail["verify_header"] == "x-hub-signature-256"
+    assert detail["verify_prefix"] == "sha256="
+
+
+@pytest.mark.asyncio
+async def test_dry_run_shows_routes_without_enqueue(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    source_key = f"{_TAG}_src_dry"
+    created = (
+        await client.post(
+            PREFIX_SOURCES,
+            headers=_admin(admin_api_key),
+            json={"source_key": source_key, "name": "Dry Source"},
+        )
+    ).json()["data"]
+    await client.put(
+        f"{PREFIX_SOURCES}/{created['id']}/mapping/draft",
+        headers=_admin(admin_api_key),
+        json={"mapping_draft": _mapping()},
+    )
+    await client.post(
+        f"{PREFIX_SOURCES}/{created['id']}/mapping/publish",
+        headers=_admin(admin_api_key),
+    )
+    route = (
+        await client.post(
+            PREFIX_ROUTES,
+            headers=_admin(admin_api_key),
+            json={
+                "source_key": source_key,
+                "type_pattern": "order.*",
+                "dispatch_mode": "direct",
+                "target_agent_id": "agent-dry",
+                "priority": 10,
+                "enabled": True,
+            },
+        )
+    ).json()["data"]
+
+    enqueue = AsyncMock()
+    with patch(
+        "app.api.portal.endpoints.event_ingress.enqueue_event_dispatch",
+        enqueue,
+    ):
+        resp = await client.post(
+            f"{PREFIX_SOURCES}/{created['id']}/dry-run",
+            headers=_admin(admin_api_key),
+            json={
+                "body": {"data": {"id": "ord-dry-1", "kind": "paid", "note": "n"}},
+                "persist": False,
+                "enqueue": False,
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["ignored"] is False
+    assert data["events"][0]["external_id"] == "ord-dry-1"
+    assert data["events"][0]["type"] == "order.paid"
+    assert route["id"] in data["routed"]
+    assert data.get("persisted_event_id") in (None, "")
+    assert data.get("queued") is False
+    enqueue.assert_not_awaited()
+
+    async with AsyncSessionLocal() as session:
+        rows = (
+            await session.execute(
+                select(InboundEvent).where(InboundEvent.source_key == source_key)
+            )
+        ).scalars().all()
+        assert rows == []
+
+
+@pytest.mark.asyncio
+async def test_event_route_crud_dispatch_modes(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    source_key = f"{_TAG}_src_route"
+    await client.post(
+        PREFIX_SOURCES,
+        headers=_admin(admin_api_key),
+        json={"source_key": source_key, "name": "Route Source"},
+    )
+
+    create = await client.post(
+        PREFIX_ROUTES,
+        headers=_admin(admin_api_key),
+        json={
+            "source_key": source_key,
+            "type_pattern": "order.paid",
+            "target_agent_id": "agent-a",
+        },
+    )
+    assert create.status_code == 200, create.text
+    route = create.json()["data"]
+    assert route["dispatch_mode"] == "direct"
+
+    orch = await client.post(
+        PREFIX_ROUTES,
+        headers=_admin(admin_api_key),
+        json={
+            "source_key": source_key,
+            "type_pattern": "chat.*",
+            "dispatch_mode": "orchestrated",
+            "target_agent_id": "agent-orch",
+            "priority": 50,
+        },
+    )
+    assert orch.status_code == 200
+    assert orch.json()["data"]["dispatch_mode"] == "orchestrated"
+
+    listed = await client.get(
+        f"{PREFIX_ROUTES}?source_key={source_key}",
+        headers=_admin(admin_api_key),
+    )
+    assert listed.status_code == 200
+    assert len(listed.json()["data"]["items"]) >= 2
+
+    patched = await client.patch(
+        f"{PREFIX_ROUTES}/{route['id']}",
+        headers=_admin(admin_api_key),
+        json={"priority": 1, "enabled": False},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["data"]["priority"] == 1
+    assert patched.json()["data"]["enabled"] is False
+
+    deleted = await client.delete(
+        f"{PREFIX_ROUTES}/{route['id']}", headers=_admin(admin_api_key)
+    )
+    assert deleted.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_inbound_events_list_detail_and_replay(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    source_key = f"{_TAG}_src_replay"
+    event_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as session:
+        session.add(
+            EventSource(
+                id=str(uuid.uuid4()),
+                source_key=source_key,
+                name="Replay Source",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref="plaintext:unused",
+                mapping_spec=_mapping(),
+            )
+        )
+        session.add(
+            InboundEvent(
+                id=event_id,
+                source_key=source_key,
+                external_id="ext-replay-1",
+                type="order.paid",
+                status="failed",
+                route_hits=[],
+            )
+        )
+        await session.commit()
+
+    listed = await client.get(
+        f"{PREFIX_EVENTS}?source_key={source_key}",
+        headers=_admin(admin_api_key),
+    )
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["data"]["items"]
+    assert any(i["id"] == event_id for i in items)
+
+    detail = await client.get(
+        f"{PREFIX_EVENTS}/{event_id}", headers=_admin(admin_api_key)
+    )
+    assert detail.status_code == 200
+    assert detail.json()["data"]["status"] == "failed"
+
+    enqueue = AsyncMock()
+    with patch(
+        "app.api.portal.endpoints.event_ingress.enqueue_event_dispatch",
+        enqueue,
+    ):
+        replay = await client.post(
+            f"{PREFIX_EVENTS}/{event_id}/replay",
+            headers=_admin(admin_api_key),
+        )
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["data"]["status"] == "queued"
+    enqueue.assert_awaited_once_with(event_id)
+
+    # dispatched cannot replay
+    async with AsyncSessionLocal() as session:
+        row = (
+            await session.execute(
+                select(InboundEvent).where(InboundEvent.id == event_id)
+            )
+        ).scalar_one()
+        row.status = "dispatched"
+        await session.commit()
+
+    bad = await client.post(
+        f"{PREFIX_EVENTS}/{event_id}/replay",
+        headers=_admin(admin_api_key),
+    )
+    assert bad.status_code == 400

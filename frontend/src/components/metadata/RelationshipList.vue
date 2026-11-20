@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, watch, computed, nextTick, shallowRef, onUnmounted } from "vue";
+import { ref, onMounted, watch, computed, nextTick } from "vue";
 import { metadataApi } from "../../api/metadata";
 import type {
   Relationship,
@@ -7,16 +7,10 @@ import type {
   AllTablesDataset,
 } from "../../api/metadata";
 import { useUser } from "../../composables/useUser";
-import { CircleStackIcon, KeyIcon, LightBulbIcon, LinkIcon } from "@heroicons/vue/24/outline";
+import { CircleStackIcon, KeyIcon, LinkIcon } from "@heroicons/vue/24/outline";
 import { formatRelationshipJoinTypeLabel, normalizeRelationshipJoinType } from "../../utils/relationshipJoinType";
 import SmartRelationshipModal from "./SmartRelationshipModal.vue";
 import SearchableSelect from "../common/SearchableSelect.vue";
-import * as echarts from "echarts/core";
-import { CanvasRenderer } from "echarts/renderers";
-import { GraphChart } from "echarts/charts";
-import { TooltipComponent, LegendComponent } from "echarts/components";
-
-echarts.use([CanvasRenderer, GraphChart, TooltipComponent, LegendComponent]);
 
 const { isAdmin: _isAdmin, hasPermission } = useUser();
 
@@ -28,6 +22,8 @@ const props = defineProps<{
 // 关系增删后把最新数量抛给父级，避免详情页 tab 徽标停留在旧数字
 const emit = defineEmits<{
   (e: "count-change", count: number): void;
+  // 旧「ER 图谱」已迁到「可视化」Tab（Vue Flow），这里只负责跳转
+  (e: "go-visualization"): void;
 }>();
 
 const relationships = ref<Relationship[]>([]);
@@ -36,17 +32,21 @@ const showModal = ref(false);
 const showSmartRelModal = ref(false);
 const saving = ref(false);
 
-// View Mode: cards (default, Hub/Star Cards), list (Table List), graph (Interactive ER Canvas)
-const viewMode = ref<"cards" | "list" | "graph">(
-  (localStorage.getItem("nanzi_relationship_view_mode") as any) || "cards"
-);
+// View Mode: cards (default, Hub/Star Cards), list (Table List)
+// 历史 localStorage 可能仍是 graph；统一落到卡片，图谱入口改为跳「可视化」
+const storedViewMode = localStorage.getItem("nanzi_relationship_view_mode");
+const viewMode = ref<"cards" | "list">(storedViewMode === "list" ? "list" : "cards");
+if (storedViewMode === "graph") {
+  localStorage.setItem("nanzi_relationship_view_mode", "cards");
+}
 
-const setViewMode = (mode: "cards" | "list" | "graph") => {
+const setViewMode = (mode: "cards" | "list") => {
   viewMode.value = mode;
   localStorage.setItem("nanzi_relationship_view_mode", mode);
-  if (mode === "graph") {
-    nextTick(() => initOrUpdateGraph());
-  }
+};
+
+const openVisualizationTab = () => {
+  emit("go-visualization");
 };
 
 // Search Filter
@@ -311,9 +311,6 @@ const fetchRelationships = async () => {
     relationships.value = res.data;
     // 与后端 relationship_count 同口径（源表或目标表属于本数据集）
     emit("count-change", relationships.value.length);
-    if (viewMode.value === "graph") {
-      nextTick(() => initOrUpdateGraph());
-    }
   } catch (e) {
     console.error(e);
     error.value = "无法加载关系列表";
@@ -485,165 +482,11 @@ const isCurrentDataset = (tableId: number) => {
   return props.tables.some((t) => t.id === tableId);
 };
 
-// Interactive ER Graph Canvas Logic
-const chartContainer = ref<HTMLElement | null>(null);
-const chartInstance = shallowRef<echarts.ECharts | null>(null);
-
-const initOrUpdateGraph = () => {
-  if (!chartContainer.value) return;
-  if (!chartInstance.value) {
-    chartInstance.value = echarts.init(chartContainer.value);
-    chartInstance.value.on("click", (params: any) => {
-      if (params.dataType === "edge" && params.data?.relData) {
-        openEdit(params.data.relData);
-      }
-    });
-  }
-
-  // Build nodes from involved tables
-  const involvedTableIds = new Set<number>();
-  relationships.value.forEach((r) => {
-    involvedTableIds.add(r.source_table_id);
-    involvedTableIds.add(r.target_table_id);
-  });
-  props.tables.forEach((t) => {
-    if (t.id) involvedTableIds.add(t.id);
-  });
-
-  const nodes = Array.from(involvedTableIds).map((id) => {
-    const meta = getTableMeta(id);
-    const degree = relationships.value.filter(
-      (r) => r.source_table_id === id || r.target_table_id === id
-    ).length;
-    return {
-      id: String(id),
-      name: meta.physical_name,
-      symbolSize: Math.max(36, Math.min(68, 36 + degree * 8)),
-      itemStyle: {
-        color: !meta.isLocal
-          ? "#f59e0b" // Amber for cross-dataset
-          : meta.physical_name.startsWith("fact_")
-          ? "#4f46e5" // Indigo for fact
-          : meta.physical_name.startsWith("dim_")
-          ? "#10b981" // Emerald for dim
-          : "#6366f1", // Default Primary
-        shadowBlur: 8,
-        shadowColor: "rgba(0, 0, 0, 0.15)",
-      },
-      value: meta.term || meta.physical_name,
-      label: {
-        show: true,
-        formatter: (params: any) => `${params.data.name}${meta.term ? `\n[${meta.term}]` : ""}`,
-        fontSize: 11,
-        color: "#1f2937",
-        fontWeight: "bold",
-      },
-      meta,
-    };
-  });
-
-  const links = relationships.value.map((rel) => {
-    const fields = parseJoinFields(rel.join_condition);
-    return {
-      source: String(rel.source_table_id),
-      target: String(rel.target_table_id),
-      lineStyle: {
-        curveness: 0.15,
-        color: !isCurrentDataset(rel.target_table_id) ? "#f59e0b" : "#818cf8",
-        width: 2.5,
-        type: !isCurrentDataset(rel.target_table_id) ? "dashed" : "solid",
-      },
-      symbol: ["none", "arrow"],
-      symbolSize: [0, 8],
-      label: {
-        show: true,
-        formatter: `${formatRelationshipJoinTypeLabel(rel.join_type)}`,
-        fontSize: 10,
-        color: "#6b7280",
-        backgroundColor: "rgba(255, 255, 255, 0.85)",
-        padding: [2, 4],
-        borderRadius: 4,
-      },
-      relData: rel,
-      fields,
-    };
-  });
-
-  const option = {
-    tooltip: {
-      formatter: (params: any) => {
-        if (params.dataType === "node") {
-          const meta = params.data.meta;
-          return `<div class="font-bold text-sm text-gray-900">${meta.physical_name}</div>
-                  <div class="text-xs text-gray-500">${meta.term || "暂无业务术语"}</div>
-                  <div class="text-[10px] text-gray-400 mt-1 font-mono">${meta.datasetName}</div>`;
-        } else if (params.dataType === "edge") {
-          const rel = params.data.relData;
-          return `<div class="font-bold text-xs text-purple-600">${formatRelationshipJoinTypeLabel(rel.join_type)}</div>
-                  <div class="text-xs font-mono text-gray-800 mt-1 bg-gray-100 p-1.5 rounded">${rel.join_condition}</div>
-                  ${rel.description ? `<div class="text-xs text-gray-500 mt-1">${rel.description}</div>` : ""}
-                  <div class="text-[10px] text-blue-500 mt-1.5">点击此连线可直接编辑</div>`;
-        }
-        return "";
-      },
-      backgroundColor: "rgba(255, 255, 255, 0.96)",
-      borderColor: "#e5e7eb",
-      borderWidth: 1,
-      padding: 10,
-      textStyle: { color: "#1f2937" },
-      extraCssText: "box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); border-radius: 8px;",
-    },
-    series: [
-      {
-        type: "graph",
-        layout: "force",
-        data: nodes,
-        links: links,
-        roam: true,
-        draggable: true,
-        edgeSymbol: ["none", "arrow"],
-        edgeSymbolSize: [0, 8],
-        label: {
-          position: "bottom",
-          distance: 6,
-        },
-        force: {
-          repulsion: 380,
-          edgeLength: [120, 220],
-          gravity: 0.1,
-        },
-        lineStyle: {
-          color: "source",
-          curveness: 0.15,
-        },
-        emphasis: {
-          focus: "adjacency",
-          lineStyle: {
-            width: 4,
-          },
-        },
-      },
-    ],
-  };
-
-  chartInstance.value.setOption(option, true);
-};
-
-const handleResize = () => {
-  chartInstance.value?.resize();
-};
-
 watch(() => props.datasetId, fetchRelationships);
 
 onMounted(() => {
   fetchRelationships();
   fetchAllTables();
-  window.addEventListener("resize", handleResize);
-});
-
-onUnmounted(() => {
-  window.removeEventListener("resize", handleResize);
-  chartInstance.value?.dispose();
 });
 </script>
 
@@ -705,9 +548,9 @@ onUnmounted(() => {
           </button>
           <button 
             type="button"
-            @click="setViewMode('graph')"
-            :class="[viewMode === 'graph' ? 'bg-white text-purple-700 font-bold shadow-xs' : 'text-gray-500 hover:text-gray-800', 'px-2.5 py-1 text-xs rounded-md transition-all flex items-center gap-1.5']"
-            title="内置交互式 ER 拓扑图谱"
+            @click="openVisualizationTab"
+            class="text-gray-500 hover:text-gray-800 px-2.5 py-1 text-xs rounded-md transition-all flex items-center gap-1.5"
+            title="打开「可视化」Tab 的 Vue Flow 关系画布"
           >
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/></svg>
             <span>ER 图谱</span>
@@ -1013,19 +856,6 @@ onUnmounted(() => {
           </tbody>
         </table>
       </div>
-    </div>
-
-    <!-- VIEW 3: Interactive ER Graph View (内置交互式 ER 拓扑图谱) -->
-    <div v-else-if="viewMode === 'graph'" class="bg-white p-4 rounded-xl border border-gray-200 shadow-sm space-y-3">
-      <div class="flex items-center justify-between text-xs text-gray-500 px-1 border-b pb-2">
-        <div class="flex items-center gap-4">
-          <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-indigo-600 inline-block"></span> 事实表 (fact_*)</span>
-          <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span> 维度表 (dim_*)</span>
-          <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></span> 跨库关联表</span>
-        </div>
-        <span class="text-gray-400 flex items-center gap-1"><LightBulbIcon class="w-3.5 h-3.5" /> 拖拽节点可调整布局，点击关系连线可直接编辑</span>
-      </div>
-      <div ref="chartContainer" class="w-full h-[540px] rounded-lg bg-gray-50/40"></div>
     </div>
 
     <!-- Modal -->

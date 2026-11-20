@@ -97,10 +97,10 @@ async def test_optimize_prompt_parsing():
         assert data["suggestions"][0]["content"] == "Better Prompt"
         args, _kwargs = mock_chat.generate_text.call_args
         system_text = args[0][0].content[0].text
-        assert "恰好 8 个" in system_text
-        assert "ReAct / 工具调用规范" in system_text
-        assert "反幻觉 / 取证门禁" in system_text
-        assert "输出契约 (Schema)" in system_text
+        assert "恰好 3 个" in system_text
+        assert "结构化增强版" in system_text
+        assert "清晰约束与反幻觉版" in system_text
+        assert "输出契约版" in system_text
         assert "CDATA" in system_text
 
 
@@ -127,6 +127,53 @@ def test_parse_optimize_prompt_response_xml_cdata():
     assert len(data["suggestions"]) == 2
     assert '说 "hello"' in data["suggestions"][0]["content"]
     assert data["suggestions"][1]["title"] == "角色设定版"
+
+
+def test_parse_optimize_prompt_response_xml_reordered_and_fenced():
+    from app.services.ai.prompt_ops.prompt_service import parse_optimize_prompt_response
+
+    raw = """说明如下：
+```xml
+<suggestions>
+  <item>
+    <content><![CDATA[先内容后标题]]></content>
+    <title>输出契约版</title>
+  </item>
+  <item>
+    <title>结构化增强版</title>
+    <content>plain content</content>
+    <reason>可选理由</reason>
+  </item>
+</suggestions>
+```
+"""
+    data = parse_optimize_prompt_response(raw)
+    assert len(data["suggestions"]) == 2
+    assert data["suggestions"][0]["title"] == "输出契约版"
+    assert data["suggestions"][0]["content"] == "先内容后标题"
+    assert data["suggestions"][0]["reason"] == "未提供推荐理由"
+    assert data["suggestions"][1]["content"] == "plain content"
+
+
+def test_parse_optimize_prompt_response_xml_truncated_last_item():
+    """模型被 max_tokens 截断时，已完成的 item 仍应可用。"""
+    from app.services.ai.prompt_ops.prompt_service import parse_optimize_prompt_response
+
+    raw = """
+    <suggestions>
+      <item>
+        <title>结构化增强版</title>
+        <reason>ok</reason>
+        <content><![CDATA[完整方案]]></content>
+      </item>
+      <item>
+        <title>清晰约束与反幻觉版</title>
+        <reason>正在写
+        <content><![CDATA[被截断的方案
+    """
+    data = parse_optimize_prompt_response(raw)
+    assert len(data["suggestions"]) == 1
+    assert data["suggestions"][0]["content"] == "完整方案"
 
 
 def test_parse_optimize_prompt_response_json_with_raw_newline():

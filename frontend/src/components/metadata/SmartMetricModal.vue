@@ -284,9 +284,10 @@ const handleRecommend = async () => {
     message: '正在连接实时进度服务',
     percent: 0,
     completed_units: 0,
-    total_units: 5,
-    remaining_units: 5,
-    unit_label: '阶段',
+    total_units: 0,
+    remaining_units: 0,
+    unit_label: '表批次',
+    batch_count: 0,
     result_count: 0,
   }
   startTimer()
@@ -672,14 +673,18 @@ const handleClose = () => {
               <div class="h-2 w-full overflow-hidden rounded bg-gray-200">
                 <div class="h-full bg-indigo-600 transition-all duration-500" :style="{ width: `${progressPercent}%` }"></div>
               </div>
-              <div class="grid grid-cols-3 gap-2 text-center text-[11px]">
+              <div class="grid grid-cols-4 gap-2 text-center text-[11px]">
                 <div class="rounded border border-gray-200 bg-white px-2 py-2">
-                  <div class="text-gray-400">执行阶段</div>
-                  <div class="mt-0.5 font-bold text-gray-800">{{ progress.completed_units || 0 }} / {{ progress.total_units || 5 }}</div>
+                  <div class="text-gray-400">{{ progress.unit_label || '表批次' }}进度</div>
+                  <div class="mt-0.5 font-bold text-gray-800">{{ progress.completed_units || 0 }} / {{ progress.total_units || 0 }}</div>
                 </div>
                 <div class="rounded border border-gray-200 bg-white px-2 py-2">
-                  <div class="text-gray-400">剩余阶段</div>
-                  <div class="mt-0.5 font-bold text-gray-800">{{ progress.remaining_units ?? 5 }}</div>
+                  <div class="text-gray-400">剩余{{ progress.unit_label || '表批次' }}</div>
+                  <div class="mt-0.5 font-bold text-gray-800">{{ progress.remaining_units ?? 0 }}</div>
+                </div>
+                <div class="rounded border border-gray-200 bg-white px-2 py-2">
+                  <div class="text-gray-400">已扫描批次</div>
+                  <div class="mt-0.5 font-bold text-gray-800">{{ progress.batch_count || 0 }}</div>
                 </div>
                 <div class="rounded border border-gray-200 bg-white px-2 py-2">
                   <div class="text-gray-400">预计剩余</div>

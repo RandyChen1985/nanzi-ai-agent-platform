@@ -28,6 +28,9 @@ def test_markdown_editor_exposes_ai_optimize_when_enabled():
     assert "cancelOptimize" in optimize
     assert "AbortController" in optimize
     assert "aria-label=\"关闭润色遮罩\"" in optimize
+    assert "timeout: 180000" in optimize
+    assert "AI 润色超时" in optimize
+    assert "from '../utils/axios'" in optimize
 
 
 def test_agent_version_editor_enables_prompt_ai_optimize():

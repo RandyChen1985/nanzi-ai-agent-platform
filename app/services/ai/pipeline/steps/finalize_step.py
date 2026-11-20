@@ -221,6 +221,7 @@ class FinalizeStep(BasePipelineStep):
                 user_msg = context.shared_state.get("context_user_message") or {}
                 user_content = user_msg.get("content")
                 from app.services.ai.memory_service import memory_service
+                from app.services.ai.audit import AuditManager as HistoryAuditManager
 
                 await await_unless_cancelling(
                     lambda: memory_service.rollback_last_user_message(
@@ -229,6 +230,11 @@ class FinalizeStep(BasePipelineStep):
                         expected_content=user_content,
                     ),
                     name=f"rollback-orphan-user-msg-{conversation_id}",
+                )
+                # 同步清掉 ExecutionStep 的 running 占位，避免空轮次长期挂在会话列表里。
+                await await_unless_cancelling(
+                    lambda: HistoryAuditManager.abandon_history(trace_id),
+                    name=f"abandon-running-history-{trace_id}",
                 )
 
             is_scheduled_task = bool(user_info and user_info.get("is_scheduled_task"))

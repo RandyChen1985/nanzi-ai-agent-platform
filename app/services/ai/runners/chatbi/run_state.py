@@ -74,6 +74,7 @@ class DataRunState:
     text_blocks_emitted_since_last_tool: int = 0
     current_text_block_emitted: bool = False
     halt_current_react: bool = False
+    repetition_fused: bool = False
     last_successful_sql_output: Any = None
     last_successful_sql_args: dict[str, Any] = field(default_factory=dict)
     # 工具层向模型回传抽样结果前，暂存完整 SQL 输出，供 on_tool_result_end 落库/enrich。

@@ -4473,7 +4473,7 @@ const config = reactive({
   /** Bash 运行环境横幅提示开关（可在设置面板中切换，localStorage 持久化） */
   showBashBanner: localStorage.getItem("bash_env_banner_ignored") !== "1",
   /** 生成中跑道动画开关（可在设置面板中切换，localStorage 持久化） */
-  showGeneratingAnimation: true,
+  showGeneratingAnimation: false,
 });
 type BrowserApprovalMode = "guarded" | "autopilot";
 const browserPanelVisible = ref(false);

@@ -1,0 +1,155 @@
+"""GET /api/v1/events/{event_id} Bearer auth and outcome JSON."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import delete
+
+from app.core.orm import AsyncSessionLocal
+from app.models.event_ingress import EventSource, InboundEvent
+
+SHOP_KEY = f"evt_http_shop_{uuid.uuid4().hex[:10]}"
+OPS_KEY = f"evt_http_ops_{uuid.uuid4().hex[:10]}"
+SHOP_SECRET = f"shop-{uuid.uuid4().hex}"
+OPS_SECRET = f"ops-{uuid.uuid4().hex}"
+EVENT_ID = str(uuid.uuid4())
+
+
+@pytest.fixture
+async def seeded_shop_event():
+    """Insert shop + ops sources and one shop inbound event; scoped cleanup."""
+    shop_id = str(uuid.uuid4())
+    ops_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as session:
+        session.add(
+            EventSource(
+                id=shop_id,
+                source_key=SHOP_KEY,
+                name="outcome-http-shop",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref=f"plaintext:{SHOP_SECRET}",
+            )
+        )
+        session.add(
+            EventSource(
+                id=ops_id,
+                source_key=OPS_KEY,
+                name="outcome-http-ops",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref=f"plaintext:{OPS_SECRET}",
+            )
+        )
+        session.add(
+            InboundEvent(
+                id=EVENT_ID,
+                source_key=SHOP_KEY,
+                external_id=f"ext-{EVENT_ID[:8]}",
+                type="order.paid",
+                status="queued",
+                route_hits=["route-shop"],
+                dispatch={"route_id": "route-shop", "attempts": 0},
+            )
+        )
+        await session.commit()
+    try:
+        yield EVENT_ID
+    finally:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                delete(InboundEvent).where(InboundEvent.id == EVENT_ID)
+            )
+            await session.execute(
+                delete(EventSource).where(
+                    EventSource.source_key.in_([SHOP_KEY, OPS_KEY])
+                )
+            )
+            await session.commit()
+
+
+@pytest.fixture
+def shop_bearer() -> str:
+    return SHOP_SECRET
+
+
+@pytest.fixture
+def ops_bearer() -> str:
+    return OPS_SECRET
+
+
+@pytest.mark.asyncio
+async def test_get_event_outcome_requires_bearer(client: AsyncClient):
+    resp = await client.get("/api/v1/events/evt-missing")
+    assert resp.status_code == 401, resp.text
+    assert resp.json()["detail"] == "unauthorized"
+
+
+@pytest.mark.asyncio
+async def test_get_event_outcome_malformed_bearer_401(client: AsyncClient):
+    for header in ("Token abc", "Bearer", "Basic s3cret"):
+        resp = await client.get(
+            "/api/v1/events/evt-missing",
+            headers={"Authorization": header},
+        )
+        assert resp.status_code == 401, (header, resp.text)
+        assert resp.json()["detail"] == "unauthorized"
+
+
+@pytest.mark.asyncio
+async def test_get_event_outcome_wrong_bearer_401(
+    client: AsyncClient, seeded_shop_event: str
+):
+    resp = await client.get(
+        f"/api/v1/events/{seeded_shop_event}",
+        headers={"Authorization": "Bearer not-the-shop-secret"},
+    )
+    assert resp.status_code == 401, resp.text
+    assert resp.json()["detail"] == "unauthorized"
+
+
+@pytest.mark.asyncio
+async def test_get_event_outcome_other_source_404(
+    client: AsyncClient, seeded_shop_event: str, ops_bearer: str
+):
+    resp = await client.get(
+        f"/api/v1/events/{seeded_shop_event}",
+        headers={"Authorization": f"Bearer {ops_bearer}"},
+    )
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "没有这条事件"
+
+
+@pytest.mark.asyncio
+async def test_get_event_outcome_missing_event_404(
+    client: AsyncClient, seeded_shop_event: str, shop_bearer: str
+):
+    missing = str(uuid.uuid4())
+    resp = await client.get(
+        f"/api/v1/events/{missing}",
+        headers={"Authorization": f"Bearer {shop_bearer}"},
+    )
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "没有这条事件"
+
+
+@pytest.mark.asyncio
+async def test_get_event_outcome_ok(
+    client: AsyncClient, seeded_shop_event: str, shop_bearer: str
+):
+    resp = await client.get(
+        f"/api/v1/events/{seeded_shop_event}",
+        headers={"Authorization": f"bearer {shop_bearer}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["event"] == seeded_shop_event
+    assert body["routed"] == ["route-shop"]
+    assert body["paused"] == []
+    assert "runs" in body
+    assert body["runs"][0]["state"] == "queued"
+    assert body["runs"][0]["rule"] == "route-shop"
+    assert body["runs"][0]["finishedAt"] is None

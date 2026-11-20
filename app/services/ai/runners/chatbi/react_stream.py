@@ -62,6 +62,7 @@ async def stream_agentscope_events(
     state = state or DataRunState()
     stream_meta = stream_meta or {}
     runner._last_run_state = state
+    state.repetition_fused = False
     repetition_detector = getattr(state, "repetition_detector", None)
     if repetition_detector is not None:
         # 同一个 DataRunState 可能被初始 ReAct 流和 repair 流复用；重复检测
@@ -455,9 +456,19 @@ async def stream_agentscope_events(
 
         verdict = repetition_detector.feed(delta)
         if verdict.fused:
+            state.repetition_fused = True
+            close_stream = getattr(event_stream, "aclose", None)
+            if close_stream is not None:
+                await close_stream()
+            if verdict.repeated_suffix_length:
+                if state.ready_to_answer:
+                    state.full_content = verdict.trim_repeated_suffix(state.full_content + delta)
+                    yield {"type": "retraction", "content": state.full_content, "final": False}
+                else:
+                    state.blocked_content = verdict.trim_repeated_suffix(state.blocked_content + delta)
             error_msg = (
                 f"\n\n⚠️ [流式安全拦截] {verdict.message}"
-                "建议重新发起提问或切换更稳定的旗舰模型（如 DeepSeek-Chat / Claude）。"
+                "请重试，或切换模型后重新提问。"
             )
             yield {"type": "error", "status": "error", "content": error_msg}
             return
@@ -534,6 +545,8 @@ async def stream_agentscope_events(
             yield chunk
             if is_interrupt_sse_chunk(chunk):
                 return
+        if state.repetition_fused:
+            return
         if state.sql_fatal_error:
             logger.info("[DataAgentRunner] Fatal SQL error detected during ReAct. Terminating execution immediately.")
             async for chunk in runner._yield_sql_fatal_abort(state):

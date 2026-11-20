@@ -27,6 +27,10 @@ DEFAULT_WINDOW_SIZE = 1000
 _SENTENCE_DELIMITERS_PATTERN = re.compile(r"[。！？；!?;.]+")
 _FENCE_LINE_PATTERN = re.compile(r"^\s*(?:```|~~~)")
 _MARKDOWN_FORMAT_CHARS = frozenset("-|: \t")
+_ORPHAN_PROTOCOL_TAIL = re.compile(
+    r'''[\s"'’‘“”{}；;]*(?:</(?:label|invoke)>[\s"'’‘“”{}；;]*)+$''',
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -36,6 +40,15 @@ class RepetitionVerdict:
     repeated_phrase: str = ""
     repeat_count: int = 0
     message: str = ""
+    # 从循环起点到当前增量末尾的原文长度，用于撤回已经推送的异常尾部。
+    repeated_suffix_length: int = 0
+
+    def trim_repeated_suffix(self, text: str) -> str:
+        """只在确认循环后裁掉异常尾部，以及循环前紧邻的协议残片。"""
+        if not self.repeated_suffix_length:
+            return text
+        safe = text[:max(0, len(text) - self.repeated_suffix_length)]
+        return _ORPHAN_PROTOCOL_TAIL.sub("", safe)
 
 
 @dataclass
@@ -49,7 +62,8 @@ class StreamRepetitionDetector:
     仅对句末标点分隔出的完整有效句子进行连续重复检测。达到 ``threshold``（默认 20）次的
     相同句子，或相同正文块达到 ``block_threshold``（默认 15）个周期，会触发熔断。
     长度达到 4 个字符的短句连续重复 20 次，或无标点短文本片段连续重复
-    ``compact_threshold``（默认 20）次，也会触发熔断。Markdown 代码块和纯格式行不参与判断。
+    ``compact_threshold``（默认 20）次，也会触发熔断。标签、括号和引号组成的符号循环
+    同样检测，并提供原文截断位置。Markdown 代码块、表格和纯格式行不参与判断。
     """
     threshold: int = DEFAULT_REPETITION_THRESHOLD
     min_phrase_len: int = DEFAULT_MIN_PHRASE_LEN
@@ -66,6 +80,8 @@ class StreamRepetitionDetector:
     _last_compact_phrase: str = field(default="", init=False)
     _compact_repeat_count: int = field(default=0, init=False)
     _compact_stream_buffer: str = field(default="", init=False)
+    _symbol_stream_buffer: str = field(default="", init=False)
+    _symbol_delta: str = field(default="", init=False)
     _phrase_history: list[str] = field(default_factory=list, init=False)
     _in_fenced_code: bool = field(default=False, init=False)
     _line_prefix: str = field(default="", init=False)
@@ -85,6 +101,8 @@ class StreamRepetitionDetector:
         self._last_compact_phrase = ""
         self._compact_repeat_count = 0
         self._compact_stream_buffer = ""
+        self._symbol_stream_buffer = ""
+        self._symbol_delta = ""
         self._phrase_history.clear()
         self._in_fenced_code = False
         self._line_prefix = ""
@@ -95,10 +113,14 @@ class StreamRepetitionDetector:
     def _filter_markdown(self, text: str) -> str:
         """过滤代码围栏内容，避免代码中的标点参与正文重复检测。"""
         filtered: list[str] = []
+        # 等长遮罩保留原文位置；被忽略的代码/表格以 NUL 隔开，不能跨过去计数。
+        symbol_chars: list[str] = []
         for char in text:
+            symbol_chars.append("\x00")
             if char == "\n":
                 if not self._in_fenced_code and not self._skip_current_line:
                     filtered.append(char)
+                    symbol_chars[-1] = char
                 self._line_prefix = ""
                 self._skip_current_line = False
                 continue
@@ -126,7 +148,39 @@ class StreamRepetitionDetector:
                 self._skip_current_line = True
                 continue
             filtered.append(char)
+            symbol_chars[-1] = char
+        self._symbol_delta = "".join(symbol_chars)
         return "".join(filtered)
+
+    def _symbol_stream_verdict(self) -> Optional[RepetitionVerdict]:
+        """识别标签、括号、引号的连续循环，包括同一大分片中间的循环。"""
+        self._symbol_stream_buffer += self._symbol_delta
+        text = self._symbol_stream_buffer
+        max_unit_len = self.max_compact_len * 2
+        pattern = re.compile(
+            rf"([^\x00]{{1,{max_unit_len}}}?)\1{{{self.compact_threshold - 1},}}",
+            re.DOTALL,
+        )
+        for match in pattern.finditer(text):
+            unit = match.group(1)
+            if not re.search(r'''[<>{}"'’‘“”]''', unit):
+                continue
+            # 普通 JSON 数组中的空值/空对象可以合法重复，不能按协议垃圾截断。
+            if any(char in unit for char in ",:[]\\"):
+                continue
+            if len(match.group()) < self.min_compact_len * self.compact_threshold:
+                continue
+            count = len(match.group()) // len(unit)
+            return RepetitionVerdict(
+                fused=True,
+                repeated_phrase=unit.strip(),
+                repeat_count=count,
+                message="检测到模型连续重复输出标签或符号，已停止本次生成。",
+                repeated_suffix_length=len(text) - match.start(),
+            )
+        window = max(self.window_size, max_unit_len * self.compact_threshold)
+        self._symbol_stream_buffer = text[-window:]
+        return None
 
     def _block_verdict(self) -> Optional[RepetitionVerdict]:
         """识别至少两个句子组成的、连续重复十五周期的正文块。"""
@@ -229,6 +283,15 @@ class StreamRepetitionDetector:
             return RepetitionVerdict(fused=False)
 
         filtered_delta = self._filter_markdown(str(delta))
+        symbol_verdict = self._symbol_stream_verdict()
+        if symbol_verdict is not None:
+            self._fused = True
+            self._fused_verdict = symbol_verdict
+            logger.warning(
+                "[StreamRepetitionDetector] Symbol stream fused: count=%d",
+                symbol_verdict.repeat_count,
+            )
+            return symbol_verdict
         if filtered_delta:
             self._compact_stream_buffer += re.sub(r"\s+", "", filtered_delta)
             compact_stream_verdict = self._compact_stream_verdict()

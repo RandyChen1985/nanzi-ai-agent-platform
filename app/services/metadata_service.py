@@ -501,9 +501,29 @@ class MetadataService:
     # --- Table/Column CRUD (Simplified for now) ---
     
     @staticmethod
+    def _normalize_physical_name(raw: Any) -> str:
+        """Strip physical names; empty after strip is invalid for upsert keys."""
+        return str(raw or "").strip()
+
+    @staticmethod
+    def _pick_case_insensitive_match(rows: List[Any], physical_name: str) -> Optional[Any]:
+        """Prefer exact physical_name, else first row among case-insensitive matches."""
+        if not rows:
+            return None
+        exact = [row for row in rows if getattr(row, "physical_name", None) == physical_name]
+        if exact:
+            return exact[0]
+        return rows[0]
+
+    @staticmethod
     async def save_table_metadata(db: AsyncSession, dataset_id: int, table_data: dict, user_id: Optional[int] = None, user_name: Optional[str] = None, reason: Optional[str] = None) -> MetaTable:
         """
-        Save or Update a table and its columns.
+        Save or Update a table and its columns (upsert by physical_name within dataset).
+
+        Matching is case-insensitive so PostgreSQL (case-sensitive UNIQUE) does not
+        accumulate Orders / orders duplicates on YAML / AI re-import. Columns upsert
+        the same way; non-empty incoming column lists replace stale columns.
+
         table_data expects: 
         {
           "physical_name": "res_room",
@@ -511,14 +531,34 @@ class MetadataService:
           "columns": [...]
         }
         """
-        # 1. Find existing table
-        result = await db.execute(
-            select(MetaTable).where(
-                MetaTable.dataset_id == dataset_id,
-                MetaTable.physical_name == table_data['physical_name']
-            )
+        physical_name = MetadataService._normalize_physical_name(
+            table_data.get("physical_name")
         )
-        existing_table = result.scalar_one_or_none()
+        if not physical_name:
+            raise ValueError("physical_name is required")
+        table_data = {**table_data, "physical_name": physical_name}
+
+        # 1. Find existing table (case-insensitive within dataset)
+        result = await db.execute(
+            select(MetaTable)
+            .where(
+                MetaTable.dataset_id == dataset_id,
+                func.lower(MetaTable.physical_name) == physical_name.lower(),
+            )
+            .order_by(MetaTable.id.asc())
+        )
+        matches = list(result.scalars().all())
+        if len(matches) > 1:
+            logger.warning(
+                "save_table_metadata 发现同数据集大小写重复物理表名，将更新最早一条: "
+                "dataset_id=%s physical_name=%s ids=%s",
+                dataset_id,
+                physical_name,
+                [t.id for t in matches],
+            )
+        existing_table = MetadataService._pick_case_insensitive_match(
+            matches, physical_name
+        )
         
         # 2. Get old data for changelog
         old_data = None
@@ -557,7 +597,15 @@ class MetadataService:
             }
         
         if existing_table:
-            # Update Table
+            # Update Table. Only rewrite physical_name when no sibling case-variant
+            # would collide with the UNIQUE (dataset_id, physical_name) index.
+            sibling_collision = any(
+                t.id != existing_table.id
+                and (t.physical_name or "").lower() == physical_name.lower()
+                for t in matches
+            )
+            if not sibling_collision and existing_table.physical_name != physical_name:
+                existing_table.physical_name = physical_name
             existing_table.term = table_data.get('term', existing_table.term)
             existing_table.description = table_data.get('description', existing_table.description)
             existing_table.synonyms = table_data.get('synonyms', existing_table.synonyms)
@@ -567,8 +615,8 @@ class MetadataService:
             # Create Table
             existing_table = MetaTable(
                 dataset_id=dataset_id,
-                physical_name=table_data['physical_name'],
-                term=table_data.get('term', table_data['physical_name']),
+                physical_name=physical_name,
+                term=table_data.get('term', physical_name),
                 description=table_data.get('description', ''),
                 synonyms=table_data.get('synonyms', []),
                 partition_fields=table_data.get('partition_fields', []),
@@ -578,37 +626,67 @@ class MetadataService:
             await db.flush() # flush to get ID
             
         # 2. Handle Columns (Upsert + Delete stale)
-        incoming_col_names = [col['physical_name'] for col in table_data.get('columns', [])]
+        normalized_columns: List[dict] = []
+        for col in table_data.get("columns", []) or []:
+            if not isinstance(col, dict):
+                continue
+            col_name = MetadataService._normalize_physical_name(col.get("physical_name"))
+            if not col_name:
+                continue
+            normalized_columns.append({**col, "physical_name": col_name})
+        # Dedupe incoming columns by case-insensitive physical_name (last wins)
+        col_by_key: Dict[str, dict] = {}
+        for col in normalized_columns:
+            col_by_key[col["physical_name"].lower()] = col
+        current_cols = list(col_by_key.values())
+        incoming_col_names = [col["physical_name"] for col in current_cols]
+        incoming_col_keys = {name.lower() for name in incoming_col_names}
         
         # Delete columns that are NOT in the incoming list
         # 注意：SQLAlchemy 会把 not_in([]) 渲染成 `physical_name NOT IN (NULL) OR (1 = 1)`，
         # 该条件恒真，会让"空字段列表"变成"删光这张表的所有字段"。因此只有入参确实
         # 提供了非空字段清单时才做清理；空列表一律跳过删除以保护既有字段。
-        if incoming_col_names:
-            delete_stmt = delete(MetaColumn).where(
-                MetaColumn.table_id == existing_table.id,
-                MetaColumn.physical_name.not_in(incoming_col_names)
+        # 大小写不敏感：PG 上 uk_table_col 区分大小写，不能只按字面 not_in。
+        if incoming_col_keys:
+            existing_cols_result = await db.execute(
+                select(MetaColumn).where(MetaColumn.table_id == existing_table.id)
             )
-            await db.execute(delete_stmt)
+            for stale in existing_cols_result.scalars().all():
+                if (stale.physical_name or "").lower() not in incoming_col_keys:
+                    await db.delete(stale)
         else:
             logger.warning(
                 "save_table_metadata 收到空字段列表，已跳过清理以保护既有字段: dataset_id=%s, table=%s",
                 dataset_id,
-                table_data.get('physical_name'),
+                physical_name,
             )
 
-        current_cols = table_data.get('columns', [])
         for col_data in current_cols:
              result_col = await db.execute(
-                 select(MetaColumn).where(
+                 select(MetaColumn)
+                 .where(
                      MetaColumn.table_id == existing_table.id,
-                     MetaColumn.physical_name == col_data['physical_name']
+                     func.lower(MetaColumn.physical_name) == col_data["physical_name"].lower(),
                  )
+                 .order_by(MetaColumn.id.asc())
              )
-             existing_col = result_col.scalar_one_or_none()
+             col_matches = list(result_col.scalars().all())
+             existing_col = MetadataService._pick_case_insensitive_match(
+                 col_matches, col_data["physical_name"]
+             )
              
              if existing_col:
                  # Update
+                 col_collision = any(
+                     c.id != existing_col.id
+                     and (c.physical_name or "").lower() == col_data["physical_name"].lower()
+                     for c in col_matches
+                 )
+                 if (
+                     not col_collision
+                     and existing_col.physical_name != col_data["physical_name"]
+                 ):
+                     existing_col.physical_name = col_data["physical_name"]
                  existing_col.term = col_data.get('term', existing_col.term)
                  # type 必须一并更新：元数据编辑表单里字段类型是可改的下拉，
                  # 此前漏写导致改类型保存后不生效（静默回退）。
@@ -645,7 +723,7 @@ class MetadataService:
             "synonyms": existing_table.synonyms,
             "partition_fields": existing_table.partition_fields or [],
             "index_fields": existing_table.index_fields or [],
-            "columns": table_data.get('columns', [])
+            "columns": current_cols,
         }
         
         await ChangelogService.log_change(
@@ -800,18 +878,33 @@ class MetadataService:
 
     @staticmethod
     async def create_metric(db: AsyncSession, dataset_id: int, data: dict, user_id: Optional[int] = None, user_name: Optional[str] = None, reason: Optional[str] = None) -> MetaMetric:
-        # Check uniqueness and handle Upsert
+        # Check uniqueness and handle Upsert (case-insensitive name within dataset)
+        metric_name = str(data.get("name") or "").strip()
+        if not metric_name:
+            raise ValueError("metric name is required")
+        data = {**data, "name": metric_name}
         result = await db.execute(
-            select(MetaMetric).where(
+            select(MetaMetric)
+            .where(
                 MetaMetric.dataset_id == dataset_id,
-                MetaMetric.name == data['name']
+                func.lower(MetaMetric.name) == metric_name.lower(),
             )
+            .order_by(MetaMetric.id.asc())
         )
-        existing_metric = result.scalar_one_or_none()
+        metric_matches = list(result.scalars().all())
+        existing_metric = None
+        if metric_matches:
+            exact = [m for m in metric_matches if m.name == metric_name]
+            existing_metric = exact[0] if exact else metric_matches[0]
         
         if existing_metric:
             # Update Existing
-            logger.info(f"Metric '{data['name']}' already exists in dataset {dataset_id}. Updating fields.")
+            logger.info(f"Metric '{metric_name}' already exists in dataset {dataset_id}. Updating fields.")
+            if (
+                len(metric_matches) == 1
+                and existing_metric.name != metric_name
+            ):
+                existing_metric.name = metric_name
             existing_metric.display_name = data.get('display_name', existing_metric.display_name)
             existing_metric.description = data.get('description', existing_metric.description)
             existing_metric.calculation_logic = data.get('calculation_logic', existing_metric.calculation_logic)
@@ -1044,7 +1137,68 @@ class MetadataService:
 
     @staticmethod
     async def create_relationship(db: AsyncSession, dataset_id: int, data: dict, user_id: Optional[int] = None, user_name: Optional[str] = None, reason: Optional[str] = None) -> MetaRelationship:
-        rel = MetaRelationship(**data)
+        """Upsert relationship by natural key (source, target, join_condition).
+
+        Re-import of the same YAML / AI preview must not accumulate duplicate edges.
+        """
+        source_table_id = int(data["source_table_id"])
+        target_table_id = int(data["target_table_id"])
+        join_condition = str(data.get("join_condition") or "").strip() or "1=1"
+        join_type = str(data.get("join_type") or "LEFT").strip() or "LEFT"
+        description = data.get("description")
+
+        existing_result = await db.execute(
+            select(MetaRelationship)
+            .where(
+                MetaRelationship.source_table_id == source_table_id,
+                MetaRelationship.target_table_id == target_table_id,
+                func.lower(MetaRelationship.join_condition) == join_condition.lower(),
+            )
+            .order_by(MetaRelationship.id.asc())
+        )
+        existing_rel = existing_result.scalars().first()
+
+        if existing_rel:
+            existing_rel.join_condition = join_condition
+            existing_rel.join_type = join_type
+            if description is not None:
+                existing_rel.description = description
+            await MetadataService._mark_dataset_as_modified(db, dataset_id)
+            await ChangelogService.log_change(
+                db=db,
+                resource_type="relationship",
+                resource_id=str(existing_rel.id),
+                operation="update",
+                user_id=user_id,
+                user_name=user_name,
+                new_data={
+                    "source_table_id": existing_rel.source_table_id,
+                    "target_table_id": existing_rel.target_table_id,
+                    "join_condition": existing_rel.join_condition,
+                    "join_type": existing_rel.join_type,
+                    "description": existing_rel.description,
+                },
+                reason=reason or f"更新关系 {source_table_id}->{target_table_id}",
+            )
+            await db.commit()
+            await db.refresh(existing_rel)
+            try:
+                from app.services.ai.metadata_index_service import MetadataIndexService
+                await MetadataIndexService.sync_local_redis_vector(dataset_id)
+            except Exception as ex:
+                logger.warning(
+                    "[Local Redis Sync] Failed to trigger sync in create_relationship (existing): %s",
+                    ex,
+                )
+            return existing_rel
+
+        rel = MetaRelationship(
+            source_table_id=source_table_id,
+            target_table_id=target_table_id,
+            join_condition=join_condition,
+            join_type=join_type,
+            description=description,
+        )
         db.add(rel)
         await db.flush()  # 先 flush 获取自增 ID，避免 changelog resource_id 为 None
         await MetadataService._mark_dataset_as_modified(db, dataset_id)

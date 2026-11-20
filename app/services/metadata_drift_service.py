@@ -14,12 +14,24 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.metadata import MetaColumn, MetaDataset, MetaSchemaDriftAlert, MetaTable
 
 logger = logging.getLogger(__name__)
+
+# 外部数据源中使用反引号引用标识符的方言（MySQL 系；双引号在 MySQL 默认是字符串字面量）。
+_BACKTICK_DIALECTS = frozenset({
+    "mysql",
+    "mariadb",
+    "clickhouse",
+    "hive",
+    "spark",
+    "doris",
+    "starrocks",
+})
 
 # 处置动作与漂移类型的合法组合白名单。
 # 防止跨类型误处置，例如把「整表物理缺失」告警当作「新增字段」录入，
@@ -32,6 +44,14 @@ ACTION_DRIFT_TYPE_MAP: Dict[str, set] = {
     "missing_comment": {"update_comment", "ignore"},
 }
 
+# 批量「收录新增字段」AI 路径：服务层分批 + 有界并发（多 LLM 模型场景）。
+# 一批过大易触前端/网关超时；并发过高易打满外部库连接池与模型限流。
+ADD_COLUMN_AI_BATCH_SIZE = 28
+ADD_COLUMN_AI_CONCURRENCY = 10
+# wait_for 需覆盖 LLM 层 429 指数退避（默认最多 5 次、单次上限 8s+jitter）。
+ADD_COLUMN_AI_WAIT_TIMEOUT = 60.0
+ADD_COLUMN_AI_RESTORE_AFTER_SUCCESSES = 3
+
 
 def _is_action_allowed(drift_type: Optional[str], action: str) -> bool:
     """校验处置动作是否适用于该漂移类型；未知类型（历史数据）放行以保持向后兼容。"""
@@ -43,12 +63,15 @@ def _is_action_allowed(drift_type: Optional[str], action: str) -> bool:
     return action in allowed
 
 
-def quote_identifier(name: Optional[str]) -> Optional[str]:
+def quote_identifier(name: Optional[str], dialect: Optional[str] = None) -> Optional[str]:
     """安全引用 SQL 标识符（表名 / 列名）；不安全时返回 None，调用方应跳过采样。
 
     只做最小必要防护：拒绝包含双引号、反引号、分号、空字节或换行的名称（可被用于突破
     标识符边界）。中文、含 `$`、含空格等在多数方言中合法的标识符照常放行，避免像早期
     `^[A-Za-z0-9_]+$` 那样把中文列名等合法名称误判为不安全而静默丢失采样。
+
+    方言感知引号：MySQL/MariaDB 等用反引号（双引号在 MySQL 默认是字符串字面量，会触发 1064）；
+    Postgres/Oracle 等保持双引号。未传 dialect 时默认双引号以兼容 ANSI/PG。
     """
     if not name:
         return None
@@ -57,6 +80,9 @@ def quote_identifier(name: Optional[str]) -> Optional[str]:
         return None
     if any(ch in cleaned for ch in ('"', "`", ";", "\x00", "\n", "\r")):
         return None
+    dialect_key = (dialect or "").lower().strip()
+    if dialect_key in _BACKTICK_DIALECTS:
+        return f"`{cleaned}`"
     return f'"{cleaned}"'
 
 
@@ -67,16 +93,26 @@ def build_sample_sql(
     limit: int = 3,
 ) -> Optional[str]:
     """按方言安全拼装采样 SQL；标识符不可安全引用时返回 None（调用方降级为无采样）。"""
-    col = quote_identifier(column_name)
-    tbl = quote_identifier(table_name)
+    dialect_key = (dialect or "").lower().strip()
+    col = quote_identifier(column_name, dialect=dialect_key)
+    tbl = quote_identifier(table_name, dialect=dialect_key)
     if not col or not tbl:
         return None
     safe_limit = max(1, min(int(limit), 100))
-    if dialect == "oracle":
+    if dialect_key == "oracle":
         return f"SELECT {col} FROM {tbl} WHERE ROWNUM <= {safe_limit}"
-    if dialect == "tsql":
+    if dialect_key in ("tsql", "mssql", "sqlserver"):
         return f"SELECT TOP {safe_limit} {col} FROM {tbl}"
     return f"SELECT {col} FROM {tbl} LIMIT {safe_limit}"
+
+
+def _is_duplicate_column_violation(exc: BaseException) -> bool:
+    """判断是否为 meta_columns 唯一约束 uk_table_col 冲突（列已存在）。"""
+    text = str(getattr(exc, "orig", None) or exc)
+    lowered = text.lower()
+    return "uk_table_col" in lowered or (
+        "duplicate" in lowered and "meta_column" in lowered
+    )
 
 
 def _parse_llm_json_response(raw_text: str) -> Dict[str, Any]:
@@ -356,9 +392,21 @@ class MetadataDriftService:
             f"同表其它字段已有中文术语参考: {sibling_text}\n"
             f"该字段部分样例值: {sample_text}"
         )
+        from app.services.ai.llm_retry import (
+            RATE_LIMITED_ERROR_CODE,
+            call_with_llm_retry,
+            is_rate_limit_error,
+        )
+
         try:
-            response = await llm.ainvoke(
-                [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+            async def _once():
+                return await llm.ainvoke(
+                    [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+                )
+
+            response = await call_with_llm_retry(
+                _once,
+                log_label="MetadataDrift.add_column",
             )
             raw = getattr(response, "content", "") or str(response)
             data = _parse_llm_json_response(raw)
@@ -370,6 +418,11 @@ class MetadataDriftService:
             ai_error = None if term else "LLM 未返回有效的中文术语"
             return term, description, synonyms, llm_succeeded, ai_error
         except Exception as ex:
+            if is_rate_limit_error(ex):
+                logger.warning(
+                    "[MetadataDrift] 新增字段 LLM 限流耗尽: %s", ex, exc_info=True
+                )
+                return "", "", [], False, RATE_LIMITED_ERROR_CODE
             logger.warning(f"[MetadataDrift] 新增字段 LLM 语义分析失败: {ex}", exc_info=True)
             return "", "", [], False, str(ex)[:300]
 
@@ -493,25 +546,62 @@ class MetadataDriftService:
         }
 
     @staticmethod
+    async def _get_physical_columns_cached(
+        adapter: Any,
+        data_source: str,
+        table_name: str,
+        phys_cols_cache: Optional[Dict[Tuple[str, str], List[Dict[str, Any]]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """按 (data_source, table) 缓存 adapter.get_columns，避免同表 N 次外部库命中。"""
+        cache_key = (data_source or "", (table_name or "").lower())
+        if phys_cols_cache is not None and cache_key in phys_cols_cache:
+            return phys_cols_cache[cache_key]
+        phys_cols = await adapter.get_columns(table_name=table_name)
+        cols = list(phys_cols or [])
+        if phys_cols_cache is not None:
+            phys_cols_cache[cache_key] = cols
+        return cols
+
+    @staticmethod
     async def _fetch_physical_comment(
         db: AsyncSession,
         dataset_id: int,
         table_name: str,
         column_name: str,
+        *,
+        ds_cache: Optional[Dict[int, Optional[MetaDataset]]] = None,
+        adapter_cache: Optional[Dict[str, Any]] = None,
+        phys_cols_cache: Optional[Dict[Tuple[str, str], List[Dict[str, Any]]]] = None,
     ) -> str:
         """从物理库读取某列的注释；注释为空或等于列名时视为无有效备注，返回空串。
 
         供 missing_comment 检查与批量补备注时判断物理库是否存在可回填的中文备注。
+        批量路径可传入 ds/adapter/phys_cols 缓存，同表多字段只打一次 get_columns。
         """
         try:
-            ds_stmt = select(MetaDataset).where(MetaDataset.id == dataset_id)
-            ds = (await db.execute(ds_stmt)).scalars().first()
+            ds: Optional[MetaDataset] = None
+            if ds_cache is not None and dataset_id in ds_cache:
+                ds = ds_cache[dataset_id]
+            else:
+                ds_stmt = select(MetaDataset).where(MetaDataset.id == dataset_id)
+                ds = (await db.execute(ds_stmt)).scalars().first()
+                if ds_cache is not None:
+                    ds_cache[dataset_id] = ds
             if not ds or not ds.data_source:
                 return ""
             from app.services.data_adapter.factory import get_adapter
 
-            adapter = await get_adapter(ds.data_source)
-            phys_cols = await adapter.get_columns(table_name=table_name)
+            data_source = ds.data_source
+            if adapter_cache is not None and data_source in adapter_cache:
+                adapter = adapter_cache[data_source]
+            else:
+                adapter = await get_adapter(data_source)
+                if adapter_cache is not None:
+                    adapter_cache[data_source] = adapter
+
+            phys_cols = await MetadataDriftService._get_physical_columns_cached(
+                adapter, data_source, table_name, phys_cols_cache
+            )
             col_l = column_name.strip().lower()
             for pc in phys_cols:
                 if str(pc.get("name") or "").lower().strip() == col_l:
@@ -701,17 +791,49 @@ class MetadataDriftService:
         alert: MetaSchemaDriftAlert,
         action: str,
         **kwargs: Any,
-    ) -> None:
+    ) -> Dict[str, Any]:
         """在 SAVEPOINT 内处置单条告警并 flush。
 
         批量处置原先在循环外只 commit 一次且 autoflush=False，单条出现数据库级错误
         （如唯一约束冲突）会让整批在最终 commit 时一起失败，既与 failed_count 的
         「单条失败仍继续」语义矛盾，也会丢弃已成功的处置。用 savepoint + flush 把
         数据库错误就地限制在该条并回滚，其余条目不受影响。
+
+        add_column 撞 uk_table_col（列已存在）视为幂等成功：外层 SAVEPOINT 回滚脏写入后，
+        在新的 SAVEPOINT 内仅关闭告警，避免 IntegrityError 毒化 session 拖垮后续批量条目。
         """
-        async with db.begin_nested():
-            await MetadataDriftService._resolve_single_alert_core(db, alert, action, **kwargs)
-            await db.flush()
+        try:
+            async with db.begin_nested():
+                result = await MetadataDriftService._resolve_single_alert_core(
+                    db, alert, action, **kwargs
+                )
+                await db.flush()
+                return result
+        except IntegrityError as exc:
+            if action == "add_column" and _is_duplicate_column_violation(exc):
+                logger.info(
+                    "[MetadataDrift] 字段已存在 (uk_table_col)，按幂等成功关闭告警: %s.%s (alert_id=%s)",
+                    alert.table_name,
+                    alert.column_name,
+                    alert.id,
+                )
+                async with db.begin_nested():
+                    alert.status = 1
+                    alert.updated_at = datetime.now()
+                    await db.flush()
+                return {
+                    "alert_id": alert.id,
+                    "status": 1,
+                    "column_dropped": False,
+                    "table_dropped": False,
+                    "column_added": False,
+                    "column_updated": False,
+                    "message": (
+                        f"字段 {alert.table_name}.{alert.column_name} 已存在于元数据，"
+                        f"告警已按幂等成功关闭"
+                    ),
+                }
+            raise
 
     @staticmethod
     async def _resolve_single_alert_core(
@@ -784,6 +906,9 @@ class MetadataDriftService:
                         reason=f"元数据巡检：下线物理缺失表 {table.physical_name}",
                     )
                     await MetadataService._mark_dataset_as_modified(db, alert.dataset_id)
+                except IntegrityError:
+                    # 唯一约束等库级错误必须上抛，禁止吞掉后毒化 session
+                    raise
                 except Exception as ex:
                     logger.warning(f"[MetadataDrift] 记录下线整表变更日志失败: {ex}")
 
@@ -846,6 +971,8 @@ class MetadataDriftService:
                             reason=f"元数据巡检：下线物理缺失字段 {table.physical_name}.{alert.column_name}",
                         )
                         await MetadataService._mark_dataset_as_modified(db, alert.dataset_id)
+                    except IntegrityError:
+                        raise
                     except Exception as ex:
                         logger.warning(f"[MetadataDrift] 记录下线字段变更日志失败: {ex}")
 
@@ -934,6 +1061,10 @@ class MetadataDriftService:
                         reason=f"元数据巡检：录入物理新增字段 {table.physical_name}.{alert.column_name}",
                     )
                     await MetadataService._mark_dataset_as_modified(db, alert.dataset_id)
+                except IntegrityError:
+                    # uk_table_col 等由外层 _resolve_one_atomically 按幂等成功处理；
+                    # 绝不可吞掉，否则 session 处于 flush 失败态，拖垮后续批量条目。
+                    raise
                 except Exception as ex:
                     logger.warning(f"[MetadataDrift] 记录录入字段变更日志失败: {ex}")
 
@@ -942,6 +1073,11 @@ class MetadataDriftService:
             message = f"已成功将字段 {alert.table_name}.{alert.column_name} 录入元数据表"
             if column_added:
                 message += "（已自动同步向量知识库）"
+            elif existing_col:
+                message = (
+                    f"字段 {alert.table_name}.{alert.column_name} 已存在于元数据，"
+                    f"告警已按幂等成功关闭"
+                )
 
         elif action == "sync_type":
             t_stmt = select(MetaTable).where(
@@ -1015,6 +1151,8 @@ class MetadataDriftService:
                     reason=f"元数据巡检：同步字段类型 {table.physical_name}.{alert.column_name} ({old_type} -> {col.type})",
                 )
                 await MetadataService._mark_dataset_as_modified(db, alert.dataset_id)
+            except IntegrityError:
+                raise
             except Exception as ex:
                 logger.warning(f"[MetadataDrift] 记录同步类型变更日志失败: {ex}")
 
@@ -1099,6 +1237,8 @@ class MetadataDriftService:
                     reason=f"元数据巡检：补充字段备注 {table.physical_name}.{alert.column_name}",
                 )
                 await MetadataService._mark_dataset_as_modified(db, alert.dataset_id)
+            except IntegrityError:
+                raise
             except Exception as ex:
                 logger.warning(f"[MetadataDrift] 记录补充字段备注变更日志失败: {ex}")
 
@@ -1144,7 +1284,8 @@ class MetadataDriftService:
         if not alert:
             raise ValueError(f"告警不存在: ID {alert_id}")
 
-        res = await MetadataDriftService._resolve_single_alert_core(
+        # 与批量路径共用 SAVEPOINT + uk_table_col 幂等恢复，避免单条处置毒化 session
+        res = await MetadataDriftService._resolve_one_atomically(
             db,
             alert,
             action,
@@ -1165,7 +1306,7 @@ class MetadataDriftService:
         alerts: List[MetaSchemaDriftAlert],
         auto_ai_complete: bool = True,
     ) -> Dict[int, Dict[str, Any]]:
-        """在批量执行 add_column 前，智能预判物理注释与并发 AI 补齐。
+        """在批量执行 add_column 前，智能预判物理注释与分批并发 AI 补齐。
 
         返回 mapping: alert_id -> {
             "term": str,
@@ -1174,16 +1315,37 @@ class MetadataDriftService:
             "is_ai": bool,
             "is_physical": bool,
         }
+
+        AI 字段按 ADD_COLUMN_AI_BATCH_SIZE 分波处理，波内 AdaptiveConcurrencyGate
+        有界并发；物理列注释按 (data_source, table) 缓存，避免同表重复 get_columns。
+        LLM 返回空 {} / 无效 term 时软降级为物理名（保持既有行为）。
+        429 耗尽后同样软降级物理名，但标记 ai_error=rate_limited，避免伪装 AI 成功。
         """
+        from app.services.ai.llm_retry import (
+            RATE_LIMITED_ERROR_CODE,
+            AdaptiveConcurrencyGate,
+        )
+
         metadata_map: Dict[int, Dict[str, Any]] = {}
         if not alerts:
             return metadata_map
 
-        # 1. 在主 session 中串行收集物理注释（安全无并发冲突）
+        # 共享缓存：同表多字段只打一次物理库 get_columns
+        ds_cache: Dict[int, Optional[MetaDataset]] = {}
+        adapter_cache: Dict[str, Any] = {}
+        phys_cols_cache: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+
+        # 1. 在主 session 中串行收集物理注释（安全无并发冲突；列结果走缓存）
         pending_ai_alerts: List[MetaSchemaDriftAlert] = []
         for alert in alerts:
             phys_desc = await MetadataDriftService._fetch_physical_comment(
-                db, alert.dataset_id, alert.table_name, alert.column_name
+                db,
+                alert.dataset_id,
+                alert.table_name,
+                alert.column_name,
+                ds_cache=ds_cache,
+                adapter_cache=adapter_cache,
+                phys_cols_cache=phys_cols_cache,
             )
             if phys_desc:
                 metadata_map[alert.id] = {
@@ -1208,7 +1370,6 @@ class MetadataDriftService:
             return metadata_map
 
         # 2. 预先读取相关 dataset 与同表 sibling_terms（按 dataset_id / table_name 缓存）
-        ds_cache: Dict[int, Optional[MetaDataset]] = {}
         sibling_cache: Dict[Tuple[int, str], List[str]] = {}
         for a in pending_ai_alerts:
             if a.dataset_id not in ds_cache:
@@ -1227,12 +1388,11 @@ class MetadataDriftService:
                             sibs.append(f"{c.physical_name}={c.term}")
                 sibling_cache[tbl_key] = sibs
 
-        # 3. 预先初始化 adapter 缓存（串行无竞态 M2），随后在信号量控制下有界并发（I4）
+        # 3. 预加载 adapter，再按批次 + 自适应有界并发调用 LLM
         try:
             from app.services.ai.config import AgentConfigProvider
 
             llm = await AgentConfigProvider.get_configured_llm(streaming=False)
-            adapter_cache: Dict[str, Any] = {}
             for a in pending_ai_alerts:
                 ds_obj = ds_cache.get(a.dataset_id)
                 ds_src = (ds_obj.data_source if ds_obj else "") or ""
@@ -1243,11 +1403,19 @@ class MetadataDriftService:
                     except Exception as e:
                         logger.debug(f"[MetadataDrift] 批量预加载适配器跳过 {ds_src}: {e}")
 
-            sem = asyncio.Semaphore(4)
+            gate = AdaptiveConcurrencyGate(
+                ADD_COLUMN_AI_CONCURRENCY,
+                min_limit=1,
+                restore_after_successes=ADD_COLUMN_AI_RESTORE_AFTER_SUCCESSES,
+            )
+            batch_size = max(1, int(ADD_COLUMN_AI_BATCH_SIZE))
+            rate_limited_count = 0
 
             async def _infer_single(alert_item: MetaSchemaDriftAlert) -> Tuple[int, Dict[str, Any]]:
-                # 将外部数据源查询与 LLM 推断均置于信号量内，保护外部库连接池不被打爆 (I4)
-                async with sem:
+                nonlocal rate_limited_count
+                # 将外部数据源查询与 LLM 推断均置于闸门内，保护外部库连接池不被打爆 (I4)
+                await gate.acquire()
+                try:
                     ds_obj = ds_cache.get(alert_item.dataset_id)
                     ds_name = ds_obj.name if ds_obj else None
                     ds_src = (ds_obj.data_source if ds_obj else "") or ""
@@ -1258,7 +1426,9 @@ class MetadataDriftService:
                     if ds_src and ds_src in adapter_cache:
                         try:
                             adp = adapter_cache[ds_src]
-                            p_cols = await adp.get_columns(table_name=alert_item.table_name)
+                            p_cols = await MetadataDriftService._get_physical_columns_cached(
+                                adp, ds_src, alert_item.table_name, phys_cols_cache
+                            )
                             for pc in p_cols:
                                 if str(pc.get("name") or "").lower().strip() == alert_item.column_name.lower().strip():
                                     col_type = normalize_column_type(pc.get("type"))
@@ -1280,6 +1450,7 @@ class MetadataDriftService:
                         except Exception as e:
                             logger.debug(f"[MetadataDrift] 批量采样跳过 {alert_item.table_name}.{alert_item.column_name}: {e}")
 
+                    ai_error: Optional[str] = None
                     try:
                         term, desc, syns, ok, err = await asyncio.wait_for(
                             MetadataDriftService._call_llm_for_new_column_semantic(
@@ -1293,9 +1464,11 @@ class MetadataDriftService:
                                 sibling_terms=sibs,
                                 sample_values=sample_vals,
                             ),
-                            timeout=12.0,
+                            timeout=ADD_COLUMN_AI_WAIT_TIMEOUT,
                         )
+                        ai_error = err
                         if ok and term:
+                            await gate.note_success()
                             return alert_item.id, {
                                 "term": term,
                                 "description": desc,
@@ -1303,30 +1476,65 @@ class MetadataDriftService:
                                 "is_ai": True,
                                 "is_physical": False,
                             }
+                        if err == RATE_LIMITED_ERROR_CODE:
+                            await gate.note_rate_limit()
+                            rate_limited_count += 1
+                            logger.warning(
+                                "[MetadataDrift] 批量 AI 限流耗尽，软降级物理名并标记 rate_limited "
+                                "alert_id=%s column=%s",
+                                alert_item.id,
+                                alert_item.column_name,
+                            )
                     except Exception as ex:
                         logger.warning(f"[MetadataDrift] 批量自动 AI 分析失败 alert_id={alert_item.id}: {ex}")
+                        ai_error = str(ex)[:300]
 
-                    return alert_item.id, {
+                    # {} / 空 term / 超时 / 限流耗尽：软降级为物理名；限流必须显式打标
+                    soft: Dict[str, Any] = {
                         "term": alert_item.column_name,
                         "description": None,
                         "synonyms": [],
                         "is_ai": False,
                         "is_physical": False,
                     }
+                    if ai_error == RATE_LIMITED_ERROR_CODE:
+                        soft["ai_error"] = RATE_LIMITED_ERROR_CODE
+                    elif ai_error:
+                        soft["ai_error"] = ai_error
+                    return alert_item.id, soft
+                finally:
+                    await gate.release()
 
-            ai_results = await asyncio.gather(*[_infer_single(item) for item in pending_ai_alerts])
-            for aid, meta in ai_results:
-                metadata_map[aid] = meta
+            total_batches = (len(pending_ai_alerts) + batch_size - 1) // batch_size
+            for batch_idx in range(0, len(pending_ai_alerts), batch_size):
+                chunk = pending_ai_alerts[batch_idx : batch_idx + batch_size]
+                wave = batch_idx // batch_size + 1
+                logger.info(
+                    "[MetadataDrift] 批量 AI 语义补全 wave %s/%s size=%s concurrency=%s",
+                    wave,
+                    total_batches,
+                    len(chunk),
+                    gate.limit,
+                )
+                ai_results = await asyncio.gather(*[_infer_single(item) for item in chunk])
+                for aid, meta in ai_results:
+                    metadata_map[aid] = meta
+            if rate_limited_count:
+                logger.warning(
+                    "[MetadataDrift] 本批 AI 补全有 %s 项因 rate_limited 软降级为物理名",
+                    rate_limited_count,
+                )
         except Exception as ex:
             logger.warning(f"[MetadataDrift] 批量 AI 分析环境初始化失败，降级为默认名录入: {ex}")
             for a in pending_ai_alerts:
-                metadata_map[a.id] = {
-                    "term": a.column_name,
-                    "description": None,
-                    "synonyms": [],
-                    "is_ai": False,
-                    "is_physical": False,
-                }
+                if a.id not in metadata_map:
+                    metadata_map[a.id] = {
+                        "term": a.column_name,
+                        "description": None,
+                        "synonyms": [],
+                        "is_ai": False,
+                        "is_physical": False,
+                    }
 
         return metadata_map
 
@@ -1373,6 +1581,10 @@ class MetadataDriftService:
         skipped_count = 0
         ai_completed_count = 0
         physical_completed_count = 0
+        # update_comment 批量路径也复用物理列缓存，避免同表 N 次 get_columns
+        comment_ds_cache: Dict[int, Optional[MetaDataset]] = {}
+        comment_adapter_cache: Dict[str, Any] = {}
+        comment_phys_cols_cache: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
 
         for alert in alerts:
             # 动作与告警类型不匹配则跳过（不误处置、不计失败）
@@ -1383,7 +1595,13 @@ class MetadataDriftService:
             # 批量补备注：仅回填物理库已有有效备注的字段，无备注（或无法连通物理库）则跳过，不标记处置
             if action == "update_comment":
                 phys_desc = await MetadataDriftService._fetch_physical_comment(
-                    db, alert.dataset_id, alert.table_name, alert.column_name
+                    db,
+                    alert.dataset_id,
+                    alert.table_name,
+                    alert.column_name,
+                    ds_cache=comment_ds_cache,
+                    adapter_cache=comment_adapter_cache,
+                    phys_cols_cache=comment_phys_cols_cache,
                 )
                 if not phys_desc:
                     skipped_count += 1
@@ -1538,6 +1756,9 @@ class MetadataDriftService:
         skipped_count = 0
         ai_completed_count = 0
         physical_completed_count = 0
+        comment_ds_cache: Dict[int, Optional[MetaDataset]] = {}
+        comment_adapter_cache: Dict[str, Any] = {}
+        comment_phys_cols_cache: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
 
         for alert in alerts:
             # 动作与告警类型不匹配则跳过（不误处置、不计失败）
@@ -1548,7 +1769,13 @@ class MetadataDriftService:
             # 批量补备注：仅回填物理库已有有效备注的字段，无备注则跳过，不标记处置
             if action == "update_comment":
                 phys_desc = await MetadataDriftService._fetch_physical_comment(
-                    db, alert.dataset_id, alert.table_name, alert.column_name
+                    db,
+                    alert.dataset_id,
+                    alert.table_name,
+                    alert.column_name,
+                    ds_cache=comment_ds_cache,
+                    adapter_cache=comment_adapter_cache,
+                    phys_cols_cache=comment_phys_cols_cache,
                 )
                 if not phys_desc:
                     skipped_count += 1

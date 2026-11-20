@@ -99,6 +99,7 @@ def on_model_call_start(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     state["pending_reply_emitted"] = False
     state["current_reply_used_tools"] = False
     state["current_reply_tool_names"] = []
+    state["repetition_fused"] = False
     detector = state.get("repetition_detector")
     if detector is not None:
         detector.reset()
@@ -120,11 +121,23 @@ def on_text_delta(state: Dict[str, Any], delta: str) -> List[Dict[str, Any]]:
     verdict = detector.feed(text)
     if verdict.fused:
         state["repetition_fused"] = True
+        events: List[Dict[str, Any]] = []
+        if verdict.repeated_suffix_length:
+            pending = verdict.trim_repeated_suffix(_pending_text(state) + text)
+            state["pending_reply_text"] = pending
+            if _candidate_reply_is_active(state) or state.get("candidate_answer_enabled"):
+                start = state.get("candidate_reply_start")
+                if start is None:
+                    start = len(str(state.get("full_content") or ""))
+                    state["candidate_reply_start"] = start
+                state["full_content"] = str(state.get("full_content") or "")[:int(start)] + pending
+                state["content_emitted"] = bool(state["full_content"].strip())
+                events.append({"type": "retraction", "content": state["full_content"], "final": False})
         error_msg = (
             f"\n\n⚠️ [流式安全拦截] {verdict.message}"
-            "建议重新发起提问或切换更稳定的旗舰模型（如 DeepSeek-Chat / Claude）。"
+            "请重试，或切换模型后重新提问。"
         )
-        return [{"type": "error", "status": "error", "content": error_msg}]
+        return [*events, {"type": "error", "status": "error", "content": error_msg}]
 
     pending = _pending_text(state)
     if not _has_visible_text(text) and not pending:

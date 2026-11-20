@@ -1,0 +1,148 @@
+"""事件中心前端契约：菜单、路由、关键文案与 ingest URL 展示。
+
+锁定专业模式入口，禁止塞进用户模式五入口；文案强调 AI 简化录入而非运行时翻译。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.services import menu_seed
+
+pytestmark = pytest.mark.no_infrastructure
+
+ROOT = Path(__file__).resolve().parents[2]
+ROUTER = ROOT / "frontend/src/router/index.ts"
+SOURCES = ROOT / "frontend/src/views/EventSources.vue"
+DETAIL = ROOT / "frontend/src/views/EventSourceDetail.vue"
+INBOUND = ROOT / "frontend/src/views/InboundEvents.vue"
+API = ROOT / "frontend/src/api/eventIngress.ts"
+USER_MODE = ROOT / "frontend/src/constants/userModeMenu.ts"
+MYSQL_SEED = ROOT / "db-prod" / "V222-add-event-center-menu.sql"
+PG_SEED = ROOT / "db-prod-pg" / "V122-add-event-center-menu.sql"
+
+
+def _read(path: Path) -> str:
+    assert path.exists(), f"缺少文件：{path}"
+    return path.read_text(encoding="utf-8")
+
+
+def _node(code: str):
+    for node in menu_seed.BUILTIN_MENU_SEED:
+        if node.code == code:
+            return node
+    raise AssertionError(f"seed 缺少节点 {code}")
+
+
+def test_menu_event_center_page_node():
+    node = _node("menu:event_center")
+    assert node.node_type == menu_seed.NODE_PAGE
+    assert node.label == "事件中心"
+    assert node.parent_code == "group:agent_platform"
+    assert node.path == "/dashboard/event-sources"
+    assert node.permission_code == "menu:event_center"
+    assert node.icon == "signal"
+    assert "EventSources" in (node.active_route_names or "")
+    assert "InboundEvents" in (node.active_route_names or "")
+
+
+def test_menu_event_center_element_nodes():
+    for code in (
+        "element:event_source:manage",
+        "element:event_route:manage",
+        "element:event:read",
+    ):
+        node = _node(code)
+        assert node.node_type == menu_seed.NODE_ELEMENT
+        assert node.parent_code == "menu:event_center"
+
+
+def test_page_paths_whitelisted():
+    assert "/dashboard/event-sources" in menu_seed.ALLOWED_PAGE_PATHS
+    assert "/dashboard/inbound-events" in menu_seed.ALLOWED_PAGE_PATHS
+
+
+def test_seed_migrations_contain_event_center_nodes():
+    for path in (MYSQL_SEED, PG_SEED):
+        sql = _read(path)
+        assert "menu:event_center" in sql
+        assert "element:event_source:manage" in sql
+        assert "element:event_route:manage" in sql
+        assert "element:event:read" in sql
+        assert "NOT EXISTS" in sql.upper()
+
+
+def test_router_registers_professional_routes():
+    src = _read(ROUTER)
+    for path, name, perm in (
+        ("event-sources", "EventSources", "menu:event_center"),
+        ("event-sources/:id", "EventSourceDetail", "menu:event_center"),
+        ("inbound-events", "InboundEvents", "menu:event_center"),
+    ):
+        assert f"path: '{path}'" in src
+        assert f"name: '{name}'" in src
+        segment = src.split(f"path: '{path}'", 1)[1].split("},", 1)[0]
+        assert perm in segment
+        # 专业/管理入口：不得标 userModeAllowed
+        assert "userModeAllowed" not in segment
+
+
+def test_not_in_user_mode_five_entries():
+    menu = _read(USER_MODE)
+    assert "event-sources" not in menu
+    assert "inbound-events" not in menu
+    assert "menu:event_center" not in menu
+    assert "事件中心" not in menu
+
+
+def test_detail_page_key_copy_and_ingest_url():
+    detail = _read(DETAIL)
+    assert "AI 填写对照表" in detail or "根据样例" in detail
+    assert "试投" in detail
+    assert "发布" in detail
+    assert "指定智能体执行" in detail
+    assert "编排协作（可委派）" in detail
+    assert "openEditRoute" in detail
+    assert "deleteRoute" in detail
+    assert "编辑" in detail
+    assert "删除" in detail
+    assert "入站地址" in detail or "Ingest URL" in detail or "ingest URL" in detail.lower()
+    assert "buildIngestUrl" in detail
+    assert "buildOutcomeUrl" in detail
+    assert "查结局" in detail
+    assert "主动回调" in detail
+    assert "智能翻译每条事件" not in detail
+    assert "activeTab" in detail
+    assert "PLATFORM_MAPPING_FIELDS" in detail
+
+
+def test_sources_and_inbound_pages_exist_with_actions():
+    sources = _read(SOURCES)
+    assert "新建来源" in sources
+    assert "/dashboard/inbound-events" in sources
+    assert "eventIngressApi" in sources
+
+    inbound = _read(INBOUND)
+    assert "重放" in inbound
+    assert "failed" in inbound
+    assert "queued" in inbound
+    assert "eventIngressApi" in inbound
+    assert "派发结局" in inbound
+    assert "detail.dispatch.summary" in inbound
+    assert "detail.dispatch.run_id" in inbound
+    assert "detail.dispatch.attempts" in inbound
+
+
+def test_api_helper_dispatch_labels_and_ingest_builder():
+    api = _read(API)
+    assert "指定智能体执行" in api
+    assert "编排协作（可委派）" in api
+    assert "buildIngestUrl" in api
+    assert "buildOutcomeUrl" in api
+    assert "/api/v1/events/in/" in api
+    assert "/api/v1/events/" in api
+    assert "/api/portal/event-sources" in api
+    assert "/api/portal/event-routes" in api
+    assert "/api/portal/inbound-events" in api

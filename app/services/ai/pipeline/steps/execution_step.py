@@ -122,6 +122,31 @@ class ExecutionStep(BasePipelineStep):
                     )
             yield meta_event
 
+            # 执行一开始就占位写历史：长跑回合 finalize 前切走界面时，侧栏仍能看到本会话。
+            # Finalize / resume 会按同一 trace_id upsert 成终态。
+            if conversation_id and user_info:
+                try:
+                    from app.services.ai.audit import AuditManager
+
+                    await AuditManager.begin_history(
+                        trace_id=trace_id,
+                        agent_id=str(getattr(agent_config, "agent_id", "") or ""),
+                        query=user_query,
+                        user_info=user_info,
+                        conversation_id=conversation_id,
+                        agent_version=getattr(agent_config, "agent_version", None),
+                        agent_name=getattr(agent_config, "agent_name", None) or None,
+                        agent_display_name=(
+                            getattr(agent_config, "agent_display_name", None) or None
+                        ),
+                    )
+                except Exception as begin_err:
+                    logger.warning(
+                        "[ExecutionStep] begin_history 失败（不阻断执行） trace=%s: %s",
+                        trace_id,
+                        begin_err,
+                    )
+
         # 2. 调度执行
         full_response_content = context.full_response_content
         full_reasoning_content = context.full_reasoning_content

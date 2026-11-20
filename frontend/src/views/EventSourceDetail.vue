@@ -1,0 +1,1166 @@
+<script setup lang="ts">
+/**
+ * 事件来源详情：接入 / 映射 / 路由 分标签；映射用可视化对照表。
+ */
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeftIcon } from '@heroicons/vue/24/outline'
+import { agentApi, type AIAgent } from '../api/agent'
+import {
+  DISPATCH_MODE_LABELS,
+  buildIngestUrl,
+  buildOutcomeUrl,
+  eventIngressApi,
+  type DispatchMode,
+  type DryRunResult,
+  type EventRoute,
+  type EventSource,
+} from '../api/eventIngress'
+import { useToast } from '../composables/useToast'
+import { copyToClipboard } from '../utils/clipboard'
+import {
+  PLATFORM_MAPPING_FIELDS,
+  buildSampleSkeletonFromDraft,
+  draftToRows,
+  emptyMappingRows,
+  evaluateDryRun,
+  extractMappingPaths,
+  flattenSamplePaths,
+  missingPathsInSample,
+  rowsToDraft,
+  type MappingTableRow,
+} from '../utils/eventMappingTable'
+
+type DetailTab = 'access' | 'mapping' | 'routes'
+
+const route = useRoute()
+const router = useRouter()
+const { showToast } = useToast()
+
+const sourceId = computed(() => String(route.params.id || ''))
+const loading = ref(false)
+const saving = ref(false)
+const source = ref<EventSource | null>(null)
+const agents = ref<AIAgent[]>([])
+const routes = ref<EventRoute[]>([])
+
+const verifyHeader = ref('x-signature')
+const verifyPrefix = ref('')
+const name = ref('')
+const description = ref('')
+
+const mappingText = ref('{\n  "external_id": "$.id",\n  "type_template": "event.default",\n  "summary": "$.message"\n}')
+const mappingRows = ref<MappingTableRow[]>(emptyMappingRows())
+const syncingFromRows = ref(false)
+const showAdvancedJson = ref(false)
+const showOutcomeHelp = ref(false)
+
+const sampleBodyText = ref('{\n  "id": "demo-1",\n  "message": "hello"\n}')
+const sampleHeadersText = ref('{}')
+const userHint = ref('')
+const dryRunBodyText = ref('{\n  "id": "demo-1",\n  "message": "hello"\n}')
+const dryRunResult = ref<DryRunResult | null>(null)
+const assistNotes = ref<string | null>(null)
+const rotatedSecret = ref<string | null>(null)
+
+const showRouteForm = ref(false)
+const editingRouteId = ref<string | null>(null)
+const routeForm = ref({
+  type_pattern: '*',
+  dispatch_mode: 'direct' as DispatchMode,
+  target_agent_id: '',
+  priority: 100,
+  enabled: true,
+  prompt_template: '',
+})
+
+function resetRouteForm() {
+  editingRouteId.value = null
+  routeForm.value = {
+    type_pattern: '*',
+    dispatch_mode: 'direct',
+    target_agent_id: agents.value[0]?.id || '',
+    priority: 100,
+    enabled: true,
+    prompt_template: '',
+  }
+}
+
+function openCreateRoute() {
+  resetRouteForm()
+  showRouteForm.value = true
+}
+
+function openEditRoute(row: EventRoute) {
+  editingRouteId.value = row.id
+  routeForm.value = {
+    type_pattern: row.type_pattern || '*',
+    dispatch_mode: (row.dispatch_mode === 'orchestrated' ? 'orchestrated' : 'direct') as DispatchMode,
+    target_agent_id: row.target_agent_id || '',
+    priority: Number(row.priority) || 100,
+    enabled: !!row.enabled,
+    prompt_template: row.prompt_template || '',
+  }
+  showRouteForm.value = true
+}
+
+function closeRouteForm() {
+  showRouteForm.value = false
+  editingRouteId.value = null
+}
+
+const TAB_QUERY_KEYS: DetailTab[] = ['access', 'mapping', 'routes']
+
+const activeTab = computed<DetailTab>({
+  get() {
+    const q = String(route.query.tab || 'access')
+    return (TAB_QUERY_KEYS.includes(q as DetailTab) ? q : 'access') as DetailTab
+  },
+  set(tab: DetailTab) {
+    router.replace({
+      path: route.path,
+      query: { ...route.query, tab },
+    })
+  },
+})
+
+const ingestUrl = computed(() =>
+  source.value ? buildIngestUrl(source.value.source_key) : '',
+)
+
+const OUTCOME_EVENT_PLACEHOLDER = '<event_id>'
+const outcomeQueryExample = computed(() => buildOutcomeUrl(OUTCOME_EVENT_PLACEHOLDER))
+
+const sampleObject = computed<Record<string, any> | null>(() => {
+  try {
+    const obj = JSON.parse(sampleBodyText.value)
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj
+  } catch {
+    /* ignore */
+  }
+  return null
+})
+
+const samplePaths = computed(() =>
+  sampleObject.value ? flattenSamplePaths(sampleObject.value) : ([] as string[]),
+)
+
+const currentDraftObject = computed(() => {
+  try {
+    return rowsToDraft(mappingRows.value) as Record<string, unknown>
+  } catch {
+    return {} as Record<string, unknown>
+  }
+})
+
+const missingSamplePaths = computed(() =>
+  missingPathsInSample(currentDraftObject.value, sampleObject.value),
+)
+
+const dryRunVerdict = computed(() => evaluateDryRun(dryRunResult.value))
+
+/** 发布门槛：最近一次试投必须通过（忽略心跳除外）。 */
+const lastDryRunPassed = ref(false)
+
+function pathChoices(...extra: string[]): string[] {
+  // 下拉只给「样例里真实存在」的路径，避免把映射路径和无关 demo 字段混在一起误导。
+  const set = new Set<string>(samplePaths.value)
+  for (const p of extra) {
+    const t = (p || '').trim()
+    if (t && samplePaths.value.includes(t)) set.add(t)
+  }
+  return Array.from(set).sort()
+}
+
+function alignSampleToDraft(draft: Record<string, any> | null | undefined) {
+  const paths = extractMappingPaths(draft)
+  if (!paths.length) return
+  const missing = missingPathsInSample(draft, sampleObject.value)
+  if (!missing.length) return
+  const skeleton = buildSampleSkeletonFromDraft(draft)
+  sampleBodyText.value = JSON.stringify(skeleton, null, 2)
+  dryRunBodyText.value = JSON.stringify(skeleton, null, 2)
+}
+
+const fieldDefByKey = Object.fromEntries(
+  PLATFORM_MAPPING_FIELDS.map((f) => [f.key, f]),
+) as Record<string, (typeof PLATFORM_MAPPING_FIELDS)[number]>
+
+function buildOutcomeCurlTemplate(): string {
+  return `curl -s -H "Authorization: Bearer <密钥>" "${buildOutcomeUrl(OUTCOME_EVENT_PLACEHOLDER)}"`
+}
+
+function parseJsonObject(text: string, label: string): Record<string, any> {
+  try {
+    const value = JSON.parse(text)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`${label} 须为 JSON 对象`)
+    }
+    return value
+  } catch (e: any) {
+    throw new Error(e?.message || `${label} JSON 无效`)
+  }
+}
+
+function applyDraftToEditors(draft: Record<string, any> | null | undefined) {
+  if (draft && typeof draft === 'object') {
+    mappingText.value = JSON.stringify(draft, null, 2)
+    mappingRows.value = draftToRows(draft)
+    alignSampleToDraft(draft)
+  } else {
+    mappingRows.value = emptyMappingRows()
+  }
+  lastDryRunPassed.value = false
+  dryRunResult.value = null
+}
+function syncTextFromRows() {
+  syncingFromRows.value = true
+  mappingText.value = JSON.stringify(rowsToDraft(mappingRows.value), null, 2)
+  nextTick(() => {
+    syncingFromRows.value = false
+  })
+}
+
+function onRowChange() {
+  syncTextFromRows()
+  lastDryRunPassed.value = false
+}
+watch(mappingText, (text) => {
+  if (syncingFromRows.value) return
+  try {
+    const draft = JSON.parse(text)
+    if (draft && typeof draft === 'object' && !Array.isArray(draft)) {
+      mappingRows.value = draftToRows(draft)
+      lastDryRunPassed.value = false
+    }
+  } catch {
+    /* 编辑中的非法 JSON 不回写对照表 */
+  }
+})
+
+watch(sampleBodyText, (text) => {
+  lastDryRunPassed.value = false
+  // 试投 body 默认跟着样例走，避免两边不一致
+  if (dryRunBodyText.value.trim() === '' || dryRunBodyText.value.includes('"demo-1"')) {
+    dryRunBodyText.value = text
+  }
+})
+
+async function loadSource() {
+  loading.value = true
+  try {
+    const row = await eventIngressApi.getSource(sourceId.value)
+    source.value = row
+    name.value = row.name
+    description.value = row.description || ''
+    verifyHeader.value = row.verify_header || 'x-signature'
+    verifyPrefix.value = row.verify_prefix || ''
+    const draft = row.mapping_draft || row.mapping_spec
+    applyDraftToEditors(draft || undefined)
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '加载来源失败', 'error')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadRoutes() {
+  if (!source.value) return
+  try {
+    const data = await eventIngressApi.listRoutes({ source_key: source.value.source_key })
+    routes.value = data.items || []
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '加载路由失败', 'error')
+  }
+}
+
+async function loadAgents() {
+  try {
+    const res = await agentApi.listAllowedAgents()
+    agents.value = Array.isArray(res.data) ? res.data : []
+    if (!routeForm.value.target_agent_id && agents.value[0]) {
+      routeForm.value.target_agent_id = agents.value[0].id
+    }
+  } catch (e) {
+    console.error(e)
+  }
+}
+
+async function copyIngestUrl() {
+  if (!ingestUrl.value) return
+  const ok = await copyToClipboard(ingestUrl.value)
+  showToast(ok ? '已复制入站地址' : '复制失败', ok ? 'success' : 'error')
+}
+
+async function copyOutcomeCurl() {
+  const ok = await copyToClipboard(buildOutcomeCurlTemplate())
+  showToast(ok ? '已复制查结局 curl 模板' : '复制失败', ok ? 'success' : 'error')
+}
+
+async function saveBasics() {
+  if (!source.value) return
+  saving.value = true
+  try {
+    source.value = await eventIngressApi.updateSource(source.value.id, {
+      name: name.value.trim(),
+      description: description.value.trim() || null,
+      verify_header: verifyHeader.value.trim() || 'x-signature',
+      verify_prefix: verifyPrefix.value.trim() || null,
+    })
+    showToast('已保存基本信息', 'success')
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '保存失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function rotateSecret() {
+  if (!source.value) return
+  if (!confirm('轮换后旧密钥立即失效，确认继续？')) return
+  try {
+    const out = await eventIngressApi.rotateSecret(source.value.id)
+    rotatedSecret.value = out.secret
+    source.value = await eventIngressApi.getSource(source.value.id)
+    showToast('密钥已轮换，请立即复制明文（只显示一次）', 'success')
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '轮换失败', 'error')
+  }
+}
+
+async function copySecret() {
+  if (!rotatedSecret.value) return
+  const ok = await copyToClipboard(rotatedSecret.value)
+  showToast(ok ? '已复制密钥' : '复制失败', ok ? 'success' : 'error')
+}
+
+function currentMappingDraft(): Record<string, any> {
+  syncTextFromRows()
+  return parseJsonObject(mappingText.value, '映射草稿')
+}
+
+async function saveDraft() {
+  if (!source.value) return
+  saving.value = true
+  try {
+    const mapping_draft = currentMappingDraft()
+    source.value = await eventIngressApi.saveMappingDraft(source.value.id, mapping_draft)
+    applyDraftToEditors(source.value.mapping_draft || mapping_draft)
+    showToast('草稿已保存', 'success')
+  } catch (e: any) {
+    showToast(e?.message || e?.response?.data?.detail || '保存草稿失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function assistFromSample() {
+  if (!source.value) return
+  let sample_body: Record<string, any>
+  try {
+    sample_body = parseJsonObject(sampleBodyText.value, '样例 body')
+  } catch (e: any) {
+    showToast(e?.message || '样例 JSON 无效', 'error')
+    return
+  }
+  saving.value = true
+  assistNotes.value = null
+  try {
+    let sample_headers: Record<string, string> = {}
+    if (sampleHeadersText.value.trim()) {
+      const raw = parseJsonObject(sampleHeadersText.value, '样例 headers')
+      sample_headers = Object.fromEntries(
+        Object.entries(raw).map(([k, v]) => [k, String(v)]),
+      )
+    }
+    const out = await eventIngressApi.assistMapping(source.value.id, {
+      sample_body,
+      sample_headers,
+      user_hint: userHint.value.trim() || undefined,
+    })
+    applyDraftToEditors(out.mapping_draft)
+    dryRunBodyText.value = JSON.stringify(sample_body, null, 2)
+    source.value = out.source
+    assistNotes.value = out.notes || null
+    if (out.verify_header) {
+      verifyHeader.value = out.verify_header
+    }
+    if (out.verify_prefix !== undefined && out.verify_prefix !== null) {
+      verifyPrefix.value = out.verify_prefix
+    } else if (out.source?.verify_prefix !== undefined) {
+      verifyPrefix.value = out.source.verify_prefix || ''
+    }
+    showToast('AI 已填写映射，请核对对照表后试投', 'success')
+  } catch (e: any) {
+    showToast(e?.message || e?.response?.data?.detail || 'AI 填写失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function runDryRun() {
+  if (!source.value) return
+  saving.value = true
+  dryRunResult.value = null
+  try {
+    const mapping_draft = currentMappingDraft()
+    await eventIngressApi.saveMappingDraft(source.value.id, mapping_draft)
+    const body = parseJsonObject(dryRunBodyText.value, '试投 body')
+    dryRunResult.value = await eventIngressApi.dryRun(source.value.id, {
+      body,
+      use_draft: true,
+      persist: false,
+      enqueue: false,
+      verify: false,
+    })
+    source.value = await eventIngressApi.getSource(source.value.id)
+    const verdict = evaluateDryRun(dryRunResult.value)
+    lastDryRunPassed.value = verdict.ok
+    if (verdict.ok) {
+      showToast('试投通过：标准字段已解析出有效值', 'success')
+    } else {
+      showToast(`试投未通过：${verdict.reasons[0] || '请检查映射与样例'}`, 'error')
+    }
+  } catch (e: any) {
+    lastDryRunPassed.value = false
+    showToast(e?.message || e?.response?.data?.detail || '试投失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function publishDraft() {
+  if (!source.value) return
+  if (missingSamplePaths.value.length) {
+    showToast(
+      `样例缺少映射路径：${missingSamplePaths.value.join(', ')}。请先改样例或对照表，再试投通过后发布`,
+      'error',
+    )
+    return
+  }
+  if (!lastDryRunPassed.value) {
+    showToast('请先用当前样例「试投校验」并看到通过，再发布——这是保证结果正确的硬门槛', 'error')
+    return
+  }
+  if (!confirm('试投已通过。发布后运行时将使用当前草稿映射，确认发布？')) return
+  saving.value = true
+  try {
+    const mapping_draft = currentMappingDraft()
+    await eventIngressApi.saveMappingDraft(source.value.id, mapping_draft)
+    source.value = await eventIngressApi.publishMapping(source.value.id)
+    showToast('已发布映射', 'success')
+  } catch (e: any) {
+    showToast(e?.message || e?.response?.data?.detail || '发布失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function saveRoute() {
+  if (!source.value) return
+  if (!routeForm.value.target_agent_id) {
+    showToast('请选择目标智能体', 'error')
+    return
+  }
+  saving.value = true
+  try {
+    const payload = {
+      type_pattern: routeForm.value.type_pattern.trim() || '*',
+      dispatch_mode: routeForm.value.dispatch_mode,
+      target_agent_id: routeForm.value.target_agent_id,
+      priority: Number(routeForm.value.priority) || 100,
+      enabled: routeForm.value.enabled,
+      prompt_template: routeForm.value.prompt_template.trim() || null,
+    }
+    if (editingRouteId.value) {
+      await eventIngressApi.updateRoute(editingRouteId.value, payload)
+      showToast('路由已更新', 'success')
+    } else {
+      await eventIngressApi.createRoute({
+        source_key: source.value.source_key,
+        ...payload,
+      })
+      showToast('路由已创建', 'success')
+    }
+    closeRouteForm()
+    await loadRoutes()
+  } catch (e: any) {
+    showToast(
+      e?.response?.data?.detail || (editingRouteId.value ? '更新路由失败' : '创建路由失败'),
+      'error',
+    )
+  } finally {
+    saving.value = false
+  }
+}
+
+async function toggleRoute(row: EventRoute) {
+  try {
+    await eventIngressApi.updateRoute(row.id, { enabled: !row.enabled })
+    await loadRoutes()
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '更新路由失败', 'error')
+  }
+}
+
+async function deleteRoute(row: EventRoute) {
+  if (!confirm(`确认删除路由「${row.type_pattern}」？删除后不可恢复。`)) return
+  saving.value = true
+  try {
+    await eventIngressApi.deleteRoute(row.id)
+    if (editingRouteId.value === row.id) closeRouteForm()
+    showToast('路由已删除', 'success')
+    await loadRoutes()
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '删除路由失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+function agentLabel(id: string) {
+  const a = agents.value.find((x) => x.id === id)
+  return a ? a.display_name || a.name : id
+}
+
+function dispatchLabel(mode: string) {
+  if (mode === 'direct' || mode === 'orchestrated') {
+    return DISPATCH_MODE_LABELS[mode]
+  }
+  return mode
+}
+
+watch(sourceId, async () => {
+  rotatedSecret.value = null
+  dryRunResult.value = null
+  assistNotes.value = null
+  await loadSource()
+  await loadRoutes()
+})
+
+onMounted(async () => {
+  await Promise.all([loadSource(), loadAgents()])
+  await loadRoutes()
+})
+</script>
+
+<template>
+  <div class="space-y-5">
+    <div>
+      <button
+        type="button"
+        class="mb-2 inline-flex items-center gap-1.5 text-sm font-medium text-gray-500 hover:text-gray-900"
+        @click="router.push('/dashboard/event-sources')"
+      >
+        <ArrowLeftIcon class="h-4 w-4" />
+        返回来源列表
+      </button>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 class="text-2xl font-semibold text-gray-900">
+            {{ source?.name || '事件来源详情' }}
+          </h1>
+          <p v-if="source" class="mt-1">
+            <span class="rounded bg-gray-100 px-2 py-0.5 font-mono text-xs text-gray-600">{{
+              source.source_key
+            }}</span>
+          </p>
+        </div>
+        <router-link
+          :to="{ path: '/dashboard/inbound-events', query: source ? { source_key: source.source_key } : {} }"
+          class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+        >
+          本源入站事件
+        </router-link>
+      </div>
+    </div>
+
+    <div v-if="loading && !source" class="rounded-lg border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
+      加载中…
+    </div>
+
+    <template v-else-if="source">
+      <div class="-mx-1 flex items-center gap-2 px-1">
+        <div class="min-w-0 flex-1 overflow-x-auto" style="-webkit-overflow-scrolling: touch;">
+          <div class="inline-flex min-w-full gap-1 rounded-lg bg-gray-100 p-1 sm:min-w-0">
+            <button
+              type="button"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
+              :class="activeTab === 'access' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+              @click="activeTab = 'access'"
+            >
+              接入
+            </button>
+            <button
+              type="button"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
+              :class="activeTab === 'mapping' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+              @click="activeTab = 'mapping'"
+            >
+              映射
+            </button>
+            <button
+              type="button"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
+              :class="activeTab === 'routes' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+              @click="activeTab = 'routes'"
+            >
+              路由
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 接入 -->
+      <section v-if="activeTab === 'access'" class="space-y-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+        <div>
+          <h2 class="text-base font-semibold text-gray-900">对接地址</h2>
+          <label class="mb-1 mt-3 block text-sm font-medium text-gray-700">入站地址（Webhook URL）</label>
+          <div class="flex flex-col gap-2 sm:flex-row">
+            <input
+              :value="ingestUrl"
+              readonly
+              class="w-full rounded-md border border-gray-300 bg-gray-50 px-3 py-2 font-mono text-xs text-gray-800"
+            />
+            <button
+              type="button"
+              class="shrink-0 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              @click="copyIngestUrl"
+            >
+              复制
+            </button>
+          </div>
+          <p class="mt-2 text-xs text-gray-500">
+            查结局用同一来源密钥
+            <code class="font-mono">Authorization: Bearer &lt;密钥&gt;</code>
+            轮询；平台不提供主动回调。
+          </p>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+              @click="copyOutcomeCurl"
+            >
+              复制查结局 curl
+            </button>
+            <button
+              type="button"
+              class="text-xs text-blue-600 hover:underline"
+              @click="showOutcomeHelp = !showOutcomeHelp"
+            >
+              {{ showOutcomeHelp ? '收起说明' : '查看说明' }}
+            </button>
+          </div>
+          <ul
+            v-if="showOutcomeHelp"
+            class="mt-2 list-inside list-disc space-y-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+          >
+            <li>入站应答中的 <code class="font-mono">event</code> 即平台事件编号。</li>
+            <li>
+              查询：<code class="font-mono">GET /api/v1/events/{'{event}'}</code>
+            </li>
+            <li>示例：<code class="font-mono">GET {{ outcomeQueryExample }}</code></li>
+          </ul>
+        </div>
+
+        <div class="border-t border-gray-100 pt-4">
+          <h2 class="text-base font-semibold text-gray-900">基本信息</h2>
+          <div class="mt-3 grid gap-4 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700">显示名称</label>
+              <input
+                v-model="name"
+                type="text"
+                class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700">验签头</label>
+              <input
+                v-model="verifyHeader"
+                type="text"
+                class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-sm"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700">验签前缀</label>
+              <input
+                v-model="verifyPrefix"
+                type="text"
+                placeholder="空=无前缀；如 sha256="
+                class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-sm"
+              />
+            </div>
+          </div>
+          <div class="mt-3">
+            <label class="mb-1 block text-sm font-medium text-gray-700">说明</label>
+            <textarea
+              v-model="description"
+              rows="2"
+              placeholder="业务语境，AI 填写映射时会参考"
+              class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <button
+            type="button"
+            class="mt-3 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            :disabled="saving"
+            @click="saveBasics"
+          >
+            保存基本信息
+          </button>
+        </div>
+
+        <div class="border-t border-gray-100 pt-4">
+          <h2 class="text-base font-semibold text-gray-900">来源密钥</h2>
+          <p class="mt-1 text-xs text-gray-500">入站 HMAC 与查结局 Bearer 使用同一把密钥。</p>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 hover:bg-amber-100"
+              @click="rotateSecret"
+            >
+              轮换密钥
+            </button>
+            <span v-if="source.secret_ref" class="text-xs text-gray-500">已配置密钥（不回显明文）</span>
+            <span v-else class="text-xs text-amber-700">尚未配置密钥，请先轮换生成</span>
+          </div>
+          <div
+            v-if="rotatedSecret"
+            class="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+          >
+            <div class="font-medium">新密钥（只显示一次）</div>
+            <div class="mt-1 break-all font-mono text-xs">{{ rotatedSecret }}</div>
+            <button
+              type="button"
+              class="mt-2 text-sm text-blue-700 hover:underline"
+              @click="copySecret"
+            >
+              复制密钥
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 映射 -->
+      <section v-else-if="activeTab === 'mapping'" class="space-y-4">
+        <div class="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <h2 class="text-base font-semibold text-gray-900">字段映射</h2>
+              <p class="mt-1 text-sm text-gray-500">
+                对方 JSON 先映射成平台标准字段，再按路由派发到智能体。运行时只认「已发布」映射。
+              </p>
+            </div>
+            <p class="text-xs text-gray-500">
+              已发布：{{ source.mapping_spec ? '是' : '否' }}
+              · 草稿：{{ source.mapping_draft ? '有' : '无' }}
+            </p>
+          </div>
+
+          <div class="mt-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-3">
+            <div class="text-xs font-medium text-slate-800">平台标准字段（固定）</div>
+            <ul class="mt-2 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
+              <li
+                v-for="f in PLATFORM_MAPPING_FIELDS"
+                :key="f.key"
+                class="text-xs text-slate-700"
+              >
+                <span class="font-medium text-slate-900">{{ f.label }}</span>
+                <code class="ml-1 font-mono text-[11px] text-slate-500">{{ f.key }}</code>
+                <span v-if="f.required" class="ml-1 text-amber-700">必填</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="mt-4 grid gap-4 lg:grid-cols-2">
+            <div class="space-y-3">
+              <div>
+                <label class="mb-1 block text-sm font-medium text-gray-700">对方样例 body（JSON）</label>
+                <textarea
+                  v-model="sampleBodyText"
+                  rows="8"
+                  class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs"
+                  placeholder='例如 {"id":"apv-1","status":"approved","title":"差旅报销"}'
+                />
+              </div>
+              <div>
+                <label class="mb-1 block text-sm font-medium text-gray-700">样例 headers（可选）</label>
+                <textarea
+                  v-model="sampleHeadersText"
+                  rows="2"
+                  class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label class="mb-1 block text-sm font-medium text-gray-700">一句话说明（可选）</label>
+                <input
+                  v-model="userHint"
+                  type="text"
+                  placeholder="如：审批通过，id 在根上，title 当摘要"
+                  class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="button"
+                class="w-full rounded-md bg-slate-900 px-3 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                :disabled="saving || !samplePaths.length"
+                @click="assistFromSample"
+              >
+                AI 填写对照表
+              </button>
+              <p v-if="!samplePaths.length" class="text-xs text-amber-700">
+                请先粘贴合法的样例 JSON，才能识别对方字段。
+              </p>
+              <p
+                v-if="assistNotes"
+                class="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
+              >
+                AI 说明：{{ assistNotes }}
+              </p>
+            </div>
+
+            <div class="space-y-3">
+              <div
+                v-if="missingSamplePaths.length"
+                class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+              >
+                当前样例解析不到这些映射路径：
+                <code class="font-mono">{{ missingSamplePaths.join(', ') }}</code>
+                。请改左侧样例，或点「按映射生成样例骨架」后再试投——否则结果不可信。
+                <button
+                  type="button"
+                  class="ml-2 text-blue-700 hover:underline"
+                  @click="alignSampleToDraft(currentDraftObject)"
+                >
+                  按映射生成样例骨架
+                </button>
+              </div>
+
+              <div class="overflow-hidden rounded-md border border-gray-200">
+                <table class="min-w-full divide-y divide-gray-200 text-sm">
+                  <thead class="bg-gray-50">
+                    <tr>
+                      <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">平台字段</th>
+                      <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">对方样例取值</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-gray-100 bg-white">
+                    <tr v-for="row in mappingRows" :key="row.key">
+                      <td class="px-3 py-2 align-top">
+                        <div class="font-medium text-gray-900">
+                          {{ fieldDefByKey[row.key]?.label }}
+                          <span v-if="fieldDefByKey[row.key]?.required" class="text-amber-700">*</span>
+                        </div>
+                        <div class="font-mono text-[11px] text-gray-400">{{ row.key }}</div>
+                      </td>
+                      <td class="px-3 py-2">
+                        <template v-if="row.key === 'ping_when'">
+                          <div class="flex flex-col gap-1.5">
+                            <select
+                              v-model="row.pingPath"
+                              class="w-full rounded-md border border-gray-300 px-2 py-1.5 font-mono text-xs"
+                              @change="row.mode = row.pingPath ? 'path' : 'unset'; onRowChange()"
+                            >
+                              <option value="">不映射</option>
+                              <option v-for="p in pathChoices(row.pingPath)" :key="p" :value="p">{{ p }}</option>
+                            </select>
+                            <input
+                              v-if="row.pingPath && !pathChoices(row.pingPath).includes(row.pingPath)"
+                              v-model="row.pingPath"
+                              type="text"
+                              class="w-full rounded-md border border-amber-300 px-2 py-1.5 font-mono text-xs"
+                              @change="onRowChange()"
+                            />
+                            <input
+                              v-model="row.pingEquals"
+                              type="text"
+                              placeholder="等于（如 ping）"
+                              class="w-full rounded-md border border-gray-300 px-2 py-1.5 text-xs"
+                              @change="onRowChange()"
+                            />
+                          </div>
+                        </template>
+                        <template v-else-if="row.key === 'type_template'">
+                          <div class="flex flex-col gap-1.5">
+                            <select
+                              :value="row.mode"
+                              class="w-full rounded-md border border-gray-300 px-2 py-1.5 text-xs"
+                              @change="row.mode = ($event.target as HTMLSelectElement).value as any; onRowChange()"
+                            >
+                              <option value="unset">不映射</option>
+                              <option value="path">对方字段路径</option>
+                              <option value="constant">常量 / 模板</option>
+                            </select>
+                            <select
+                              v-if="row.mode === 'path'"
+                              v-model="row.path"
+                              class="w-full rounded-md border border-gray-300 px-2 py-1.5 font-mono text-xs"
+                              @change="onRowChange()"
+                            >
+                              <option disabled value="">选择路径</option>
+                              <option v-for="p in pathChoices(row.path)" :key="p" :value="p">{{ p }}</option>
+                            </select>
+                            <input
+                              v-else-if="row.mode === 'constant'"
+                              v-model="row.constant"
+                              type="text"
+                              placeholder="如 oa.approved 或 order.{$.status}"
+                              class="w-full rounded-md border border-gray-300 px-2 py-1.5 font-mono text-xs"
+                              @change="onRowChange()"
+                            />
+                          </div>
+                        </template>
+                        <template v-else>
+                          <select
+                            v-model="row.path"
+                            class="w-full rounded-md border border-gray-300 px-2 py-1.5 font-mono text-xs"
+                            @change="row.mode = row.path ? 'path' : 'unset'; onRowChange()"
+                          >
+                            <option value="">不映射</option>
+                            <option v-for="p in pathChoices(row.path)" :key="p" :value="p">{{ p }}</option>
+                          </select>
+                          <input
+                            v-if="row.path && !pathChoices(row.path).includes(row.path)"
+                            v-model="row.path"
+                            type="text"
+                            class="mt-1 w-full rounded-md border border-amber-300 px-2 py-1.5 font-mono text-xs"
+                            @change="onRowChange()"
+                          />
+                          <p
+                            v-if="row.path && !pathChoices(row.path).includes(row.path)"
+                            class="mt-1 text-[11px] text-amber-700"
+                          >
+                            该路径不在当前样例中
+                          </p>
+                        </template>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                  :disabled="saving"
+                  @click="saveDraft"
+                >
+                  保存草稿
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                  :disabled="saving || missingSamplePaths.length > 0"
+                  @click="runDryRun"
+                >
+                  试投校验
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                  :disabled="saving || !lastDryRunPassed"
+                  :title="lastDryRunPassed ? '试投已通过，可以发布' : '需先试投通过'"
+                  @click="publishDraft"
+                >
+                  发布
+                </button>
+                <span v-if="lastDryRunPassed" class="self-center text-xs text-emerald-700">试投已通过，可发布</span>
+                <span v-else class="self-center text-xs text-gray-500">发布前必须试投通过</span>
+              </div>
+
+              <div>
+                <label class="mb-1 block text-sm font-medium text-gray-700">试投 body（应与左侧样例一致）</label>
+                <textarea
+                  v-model="dryRunBodyText"
+                  rows="4"
+                  class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs"
+                  @input="lastDryRunPassed = false"
+                />
+              </div>
+              <div
+                v-if="dryRunResult"
+                class="rounded-md border p-3 text-xs"
+                :class="dryRunVerdict.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-red-200 bg-red-50 text-red-950'"
+              >
+                <div class="text-sm font-medium">
+                  {{ dryRunVerdict.ok ? '试投通过' : '试投未通过' }}
+                </div>
+                <ul v-if="dryRunVerdict.reasons.length" class="mt-1 list-inside list-disc">
+                  <li v-for="(r, i) in dryRunVerdict.reasons" :key="i">{{ r }}</li>
+                </ul>
+                <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap font-mono opacity-90">{{ JSON.stringify(dryRunResult, null, 2) }}</pre>
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  class="text-xs text-blue-600 hover:underline"
+                  @click="showAdvancedJson = !showAdvancedJson"
+                >
+                  {{ showAdvancedJson ? '收起高级：原始映射 JSON' : '高级：原始映射 JSON' }}
+                </button>
+                <textarea
+                  v-if="showAdvancedJson"
+                  v-model="mappingText"
+                  rows="12"
+                  class="mt-2 w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 路由 -->
+      <section v-else class="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 class="text-base font-semibold text-gray-900">派发路由</h2>
+            <p class="mt-1 text-sm text-gray-500">
+              默认「指定智能体执行」；「编排协作（可委派）」仅用于不确定、沟通类场景。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            @click="showRouteForm && !editingRouteId ? closeRouteForm() : openCreateRoute()"
+          >
+            {{ showRouteForm && !editingRouteId ? '收起' : '新增路由' }}
+          </button>
+        </div>
+
+        <div v-if="showRouteForm" class="mt-4 space-y-3 rounded-md border border-gray-200 bg-gray-50 p-4">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-gray-900">
+              {{ editingRouteId ? '编辑路由' : '新增路由' }}
+            </h3>
+            <button type="button" class="text-xs text-gray-500 hover:text-gray-800" @click="closeRouteForm">
+              取消
+            </button>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700">事件类型模式</label>
+              <input
+                v-model="routeForm.type_pattern"
+                type="text"
+                placeholder="order.* 或 *"
+                class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-sm"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700">优先级</label>
+              <input
+                v-model.number="routeForm.priority"
+                type="number"
+                class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700">派发模式</label>
+              <select
+                v-model="routeForm.dispatch_mode"
+                class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+              >
+                <option value="direct">指定智能体执行</option>
+                <option value="orchestrated">编排协作（可委派）</option>
+              </select>
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700">目标智能体</label>
+              <select
+                v-model="routeForm.target_agent_id"
+                class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+              >
+                <option disabled value="">请选择</option>
+                <option v-for="a in agents" :key="a.id" :value="a.id">
+                  {{ a.display_name || a.name }}
+                </option>
+              </select>
+            </div>
+            <div class="sm:col-span-2">
+              <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+                <input v-model="routeForm.enabled" type="checkbox" class="rounded border-gray-300" />
+                启用此路由
+              </label>
+            </div>
+          </div>
+          <div>
+            <label class="mb-1 block text-sm font-medium text-gray-700">提示词模板（可选）</label>
+            <textarea
+              v-model="routeForm.prompt_template"
+              rows="3"
+              placeholder="可用 {type}/{subject}/{summary}/{detail}/{external_id}/{link}"
+              class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <button
+            type="button"
+            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            :disabled="saving"
+            @click="saveRoute"
+          >
+            {{ editingRouteId ? '保存修改' : '创建路由' }}
+          </button>
+        </div>
+
+        <div class="mt-4 overflow-hidden rounded-md border border-gray-200">
+          <table class="min-w-full divide-y divide-gray-200">
+            <thead class="bg-gray-50">
+              <tr>
+                <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">类型模式</th>
+                <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">派发模式</th>
+                <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">目标</th>
+                <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">优先级</th>
+                <th class="px-3 py-2 text-right text-xs font-semibold text-gray-500">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 bg-white">
+              <tr v-if="!routes.length">
+                <td colspan="5" class="px-3 py-6 text-center text-sm text-gray-500">暂无路由</td>
+              </tr>
+              <tr v-for="r in routes" :key="r.id">
+                <td class="px-3 py-2 font-mono text-sm text-gray-800">{{ r.type_pattern }}</td>
+                <td class="px-3 py-2 text-sm text-gray-700">{{ dispatchLabel(r.dispatch_mode) }}</td>
+                <td class="px-3 py-2 text-sm text-gray-700">{{ agentLabel(r.target_agent_id) }}</td>
+                <td class="px-3 py-2 text-sm text-gray-600">{{ r.priority }}</td>
+                <td class="px-3 py-2 text-right text-sm">
+                  <span
+                    class="mr-2 inline-flex rounded-full px-2 py-0.5 text-xs"
+                    :class="r.enabled ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'"
+                  >
+                    {{ r.enabled ? '启用' : '停用' }}
+                  </span>
+                  <button
+                    type="button"
+                    class="mr-2 text-blue-600 hover:text-blue-800"
+                    @click="openEditRoute(r)"
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    class="mr-2 text-gray-600 hover:text-gray-900"
+                    @click="toggleRoute(r)"
+                  >
+                    {{ r.enabled ? '停用' : '启用' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="text-red-600 hover:text-red-800 disabled:opacity-50"
+                    :disabled="saving"
+                    @click="deleteRoute(r)"
+                  >
+                    删除
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </template>
+  </div>
+</template>

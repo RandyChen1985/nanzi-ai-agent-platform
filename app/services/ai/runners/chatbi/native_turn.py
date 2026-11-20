@@ -273,7 +273,7 @@ async def run_native_agent_turn(
         finally:
             agent.model = original_model
 
-    if interrupted:
+    if interrupted or state.repetition_fused:
         return
     if runner._is_schema_fatal(state):
         async for chunk in runner._yield_schema_fatal_abort(state):
@@ -501,7 +501,7 @@ async def run_native_agent_turn(
                 yield chunk
         finally:
             agent.model = original_model
-        if interrupted:
+        if interrupted or state.repetition_fused:
             return
         if runner._is_schema_fatal(state):
             async for chunk in runner._yield_schema_fatal_abort(state):

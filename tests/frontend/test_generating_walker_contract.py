@@ -83,25 +83,15 @@ def test_grid_fade_lives_on_its_own_layer_not_the_lane_root():
     assert "opacity" not in lane_block
 
 
-def test_chat_input_mounts_walker_while_locked():
+def test_chat_input_no_longer_mounts_walker():
+    """产品决定去掉输入框内小人跑道，只保留三点 + 文案提示。"""
     source = _read(CHAT_INPUT)
-    assert "import GeneratingWalker" in source
-    assert "<GeneratingWalker" in source
-
-
-def test_chat_input_keeps_hint_and_walker_in_separate_rows():
-    """跑道必须在提示行的**下方**独立成行，不能和文案挤在同一行。
-
-    同行的结果是：小人会从「AI 正在努力生成回复中…」这行字上横穿过去。
-    """
-    source = _read(CHAT_INPUT)
-    locked_block_start = source.index("v-if=\"isInteractionLocked\"")
-    locked_block = source[locked_block_start : locked_block_start + 900]
-    # 提示行自成一个 flex 行，跑道是它的兄弟节点而不是同一行里的元素。
-    assert "flex items-center" in locked_block
-    assert locked_block.index("flex items-center") < locked_block.index(
-        "<GeneratingWalker"
-    )
+    assert "import GeneratingWalker" not in source
+    assert "<GeneratingWalker" not in source
+    locked_block_start = source.index('v-if="isInteractionLocked"')
+    locked_block = source[locked_block_start : locked_block_start + 700]
+    assert "ai-dot" in locked_block
+    assert "AI 正在努力生成回复中" in locked_block
 
 
 def test_walker_does_not_sway_or_pause():
@@ -131,35 +121,23 @@ def test_walker_duration_is_adaptive_not_hardcoded():
     assert "--gw-duration:" in source
 
 
-def test_settings_panel_exposes_the_generating_animation_toggle():
-    """设置面板要能关掉生成中动画。
-
-    系统级 `prefers-reduced-motion` 覆盖不到「系统没设置、但个人就是不喜欢
-    这个动效」的人，所以需要一个应用内开关兜住。
-    """
+def test_settings_panel_no_longer_exposes_generating_animation_toggle():
+    """小人动画已从产品面移除，设置面板不再提供该开关。"""
     source = _read(CHAT_SETTINGS)
-    assert "生成中动画" in source
-    assert "handleSetGeneratingAnimation" in source
-    assert "showGeneratingAnimation" in source
+    assert "生成中动画" not in source
 
 
-def test_generating_animation_defaults_on_and_persists():
-    """默认开启（新功能要被看见），关闭后写进 localStorage 并在启动时读回。"""
+def test_generating_animation_defaults_off():
+    """默认关闭；历史 localStorage 键可残留但不驱动输入框渲染。"""
     source = _read(EMBED_CHAT)
-    assert "showGeneratingAnimation: true" in source
-    # 读写走按实例分桶的 helper（同一页可嵌多个挂件，全局键会互相覆盖）
-    assert 'writeConfigValue("yovole_show_generating_animation"' in source
-    assert 'readConfigValue("yovole_show_generating_animation")' in source
-    assert "const configStorageKey = (name: string)" in source
-    # 必须真的把开关接到输入框上，否则只是存了一个没人读的布尔值。
-    assert ':show-generating-animation="config.showGeneratingAnimation"' in source
+    assert "showGeneratingAnimation: false" in source
 
 
-def test_chat_input_renders_walker_only_when_enabled():
-    """关掉动画时，三点 loading 提示必须保留，不能连加载状态一起消失。"""
+def test_chat_input_keeps_dots_without_walker_gate():
+    """生成态仍有三点 loading；不再依赖 showGeneratingAnimation 才显示提示。"""
     source = _read(CHAT_INPUT)
-    assert "showGeneratingAnimation?: boolean;" in source
-    assert 'v-if="showGeneratingAnimation"' in source
+    assert "ai-dot" in source
+    assert 'v-if="showGeneratingAnimation"' not in source
 
 
 def test_input_box_has_no_pulsing_glow():

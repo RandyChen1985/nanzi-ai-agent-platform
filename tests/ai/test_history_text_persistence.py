@@ -30,13 +30,30 @@ from app.services.ai.audit_payload import (
 pytestmark = pytest.mark.no_infrastructure
 
 
+class _FakeResult:
+    def __init__(self, row=None):
+        self._row = row
+
+    def scalars(self):
+        return self
+
+    def first(self):
+        return self._row
+
+
 class _FakeSession:
     """最小 AsyncSession 替身：只覆盖 save_history 会用到的方法。"""
 
-    def __init__(self, commit_error: BaseException | None = None):
+    def __init__(
+        self,
+        commit_error: BaseException | None = None,
+        existing_row=None,
+    ):
         self.added: list = []
         self._commit_error = commit_error
+        self._existing_row = existing_row
         self.commit_calls = 0
+        self.execute_calls = 0
 
     async def __aenter__(self):
         return self
@@ -53,7 +70,8 @@ class _FakeSession:
             raise self._commit_error
 
     async def execute(self, *_args, **_kwargs):
-        raise RuntimeError("fake session 不支持查询")
+        self.execute_calls += 1
+        return _FakeResult(self._existing_row)
 
 
 class _SessionFactory:
@@ -309,3 +327,105 @@ async def test_finalize_step_marks_audit_persisted_on_success():
         chunk for chunk in chunks if chunk.get("type") == "history_persist_failed"
     ]
     assert context.shared_state["execution_performance"]["audit_persisted"] is True
+
+
+@pytest.mark.asyncio
+async def test_begin_history_inserts_running_placeholder():
+    """执行一开始就要有 running 占位，切走界面时会话列表才能看到本轮。"""
+    session = _FakeSession()
+
+    with patch(
+        "app.services.ai.audit.AsyncSessionLocal", _SessionFactory([session])
+    ):
+        persisted = await AuditManager.begin_history(
+            trace_id="trace-begin-1",
+            agent_id="agent-1",
+            query="帮我审阅合同",
+            user_info={"user_id": 7, "user_name": "tester"},
+            conversation_id="conv-1",
+            agent_name="main",
+            agent_display_name="主助手",
+        )
+
+    assert persisted is True
+    saved = session.added[0]
+    assert saved.trace_id == "trace-begin-1"
+    assert saved.status == "running"
+    assert saved.query == "帮我审阅合同"
+    assert saved.conversation_id == "conv-1"
+
+
+@pytest.mark.asyncio
+async def test_save_history_updates_existing_running_row_by_trace_id():
+    """Finalize 必须把 begin_history 的占位行 upsert 成终态，不能再插一行撞唯一键。"""
+    existing = AgentExecutionHistory(
+        trace_id="trace-upsert-1",
+        agent_id="agent-1",
+        conversation_id="conv-1",
+        user_id="7",
+        username="tester",
+        query="帮我审阅合同",
+        summary="",
+        status="running",
+    )
+    session = _FakeSession(existing_row=existing)
+
+    with patch(
+        "app.services.ai.audit.AsyncSessionLocal", _SessionFactory([session])
+    ):
+        persisted = await AuditManager.save_history(
+            **_save_kwargs(
+                trace_id="trace-upsert-1",
+                query="帮我审阅合同",
+                summary="审阅完成",
+                status="success",
+                conversation_id="conv-1",
+            )
+        )
+
+    assert persisted is True
+    assert session.added == [], "已有行应走更新，不再 insert"
+    assert existing.status == "success"
+    assert existing.summary == "审阅完成"
+
+
+@pytest.mark.asyncio
+async def test_begin_history_does_not_overwrite_existing_final_row():
+    """insert_only：恢复轮再次 begin 时不得把已成功的历史打回 running。"""
+    existing = AgentExecutionHistory(
+        trace_id="trace-begin-2",
+        agent_id="agent-1",
+        query="旧问题",
+        summary="已完成",
+        status="success",
+    )
+    session = _FakeSession(existing_row=existing)
+
+    with patch(
+        "app.services.ai.audit.AsyncSessionLocal", _SessionFactory([session])
+    ):
+        persisted = await AuditManager.begin_history(
+            trace_id="trace-begin-2",
+            agent_id="agent-1",
+            query="新问题",
+            user_info={"user_id": 7},
+            conversation_id="conv-1",
+        )
+
+    assert persisted is True
+    assert existing.status == "success"
+    assert existing.summary == "已完成"
+    assert session.added == []
+
+
+@pytest.mark.asyncio
+async def test_abandon_history_deletes_running_placeholder():
+    session = _FakeSession()
+
+    with patch(
+        "app.services.ai.audit.AsyncSessionLocal", _SessionFactory([session])
+    ):
+        await AuditManager.abandon_history("trace-abandon-1")
+
+    assert session.execute_calls == 1
+    assert session.commit_calls == 1

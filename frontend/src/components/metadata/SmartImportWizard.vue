@@ -8,6 +8,35 @@ import { useUser } from '../../composables/useUser'
 import TraceLogViewer from '../TraceLogViewer.vue'
 import DatabaseImportModal from './DatabaseImportModal.vue'
 import { normalizeRelationshipJoinType } from '../../utils/relationshipJoinType'
+import {
+  downloadMetadataImportPack,
+  downloadMetadataImportRequirements,
+  downloadMetadataImportSqlTemplate,
+  downloadMetadataImportYamlTemplate,
+} from '../../utils/metadataImportTemplates'
+
+/** 与后端 MetadataYamlImportService.normalize_yaml_input / looks_like 对齐。 */
+function normalizeYamlInput(text: string): string {
+  let raw = (text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
+  if (!raw) return ''
+  const fenced = raw.match(/^```(?:ya?ml|YML)?\s*\n([\s\S]*?)\n\s*```\s*$/i)
+  if (fenced?.[1]) {
+    raw = fenced[1].replace(/^\uFEFF/, '').trim()
+  }
+  return raw
+}
+
+function looksLikeStructuredMetadataYaml(text: string): boolean {
+  const raw = normalizeYamlInput(text)
+  if (!raw) return false
+  const structuredHint = /^(?:---\s*\[Schema:|(?:tables|metrics|relationships|entities|table_name)\s*:)/m.test(raw)
+  // 纯 DDL 排除；已有 Schema/tables 结构时即使夹杂 CREATE TABLE 仍按 YAML
+  if (/^\s*CREATE\s+TABLE\b/im.test(raw) && !structuredHint) return false
+  const withoutLeadingComments = raw.replace(/^(?:\s*#.*\n|\s*\n)+/, '').trim()
+  const probe = withoutLeadingComments || raw
+  return structuredHint
+    || /^(?:---\s*\[Schema:|(?:tables|metrics|relationships|entities|table_name)\s*:)/m.test(probe)
+}
 
 const props = defineProps<{
   show: boolean,
@@ -25,6 +54,10 @@ const ddlText = ref('')
 const analyzing = ref(false)
 const saving = ref(false)
 const analyzeAbortController = ref<AbortController | null>(null)
+const isStructuredYamlInput = computed(() => looksLikeStructuredMetadataYaml(ddlText.value))
+const analyzeActionLabel = computed(() =>
+  isStructuredYamlInput.value ? '解析导入' : '开始智能识别',
+)
 
 // Dataset Name State
 const datasetName = ref('')
@@ -82,7 +115,14 @@ const fetchAiAnalysisConfig = async () => {
 }
 
 // 三种真实执行状态必须分别表述，避免「界面说智能体驱动、实际用内置模板」
+// 标准 YAML 输入走确定性解析，提示条改为说明「不调用模型」
 const aiAnalysisSummary = computed(() => {
+  if (isStructuredYamlInput.value) {
+    return {
+      title: '检测到标准元数据 YAML（导入模板或平台导出 Schema），将直接解析为预览，不调用大模型',
+      hint: '若需强制走 AI 语义推断，可先改成 DDL/自由文本，或在内容中混入非标准结构。',
+    }
+  }
   const cfg = aiAnalysisConfig.value
   if (!cfg) return null
   if (!cfg.enabled) {
@@ -118,6 +158,29 @@ const triggerFileUpload = () => {
     fileInputRef.value.value = ''
     fileInputRef.value.click()
   }
+}
+
+const showImportTemplateMenu = ref(false)
+
+const downloadImportGuide = () => {
+  downloadMetadataImportRequirements()
+  showToast('已下载「元数据导入要求说明.md」', 'success')
+}
+
+const downloadSqlTemplate = () => {
+  downloadMetadataImportSqlTemplate()
+  showToast('已下载 SQL 模板', 'success')
+}
+
+const downloadYamlTemplate = () => {
+  downloadMetadataImportYamlTemplate()
+  showToast('已下载 YAML 模板', 'success')
+}
+
+const downloadImportPack = () => {
+  downloadMetadataImportPack()
+  showToast('已下载导入说明与 SQL/YAML 模板', 'success')
+  showImportTemplateMenu.value = false
 }
 
 const handleFileUpload = (event: Event) => {
@@ -171,16 +234,16 @@ let statusTimer: any = null
 let secondsTimer: any = null
 const analysisSeconds = ref(0)
 
-const startFakeProgress = () => {
+const startFakeProgress = (yamlMode = false) => {
   progress.value = 0
   analysisSeconds.value = 0
-  progressStatus.value = '正在连接 AI 模型...'
-  
+  progressStatus.value = yamlMode ? '正在解析 YAML...' : '正在连接 AI 模型...'
+
   // Timer
   secondsTimer = setInterval(() => {
     analysisSeconds.value++
   }, 1000)
-  
+
   // Progress Bar Animation (Logs 0 -> 90%)
   progressTimer = setInterval(() => {
     if (progress.value < 90) {
@@ -191,13 +254,20 @@ const startFakeProgress = () => {
   }, 500)
 
   // Status Message Rotation
-  const messages = [
-    '正在深度分析语义...',
-    '正在识别表结构与字段...',
-    '正在提取业务指标...',
-    '正在构建实体关系图谱...',
-    '正在进行数据一致性校验...'
-  ]
+  const messages = yamlMode
+    ? [
+        '正在读取表与字段定义...',
+        '正在映射业务术语...',
+        '正在整理关系与指标...',
+        '即将进入预览确认...',
+      ]
+    : [
+        '正在深度分析语义...',
+        '正在识别表结构与字段...',
+        '正在提取业务指标...',
+        '正在构建实体关系图谱...',
+        '正在进行数据一致性校验...',
+      ]
   let msgIdx = 0
   statusTimer = setInterval(() => {
     if (msgIdx < messages.length) {
@@ -390,42 +460,50 @@ const handleCancelAnalyze = () => {
 
 const handleAnalyze = async () => {
   if (!ddlText.value.trim() || analyzing.value) return
-  
-  console.info('🚀 [元数据智能导入] 开始发起 DDL 智能识别请求...')
+
+  const yamlMode = isStructuredYamlInput.value
+  console.info(
+    yamlMode
+      ? '🚀 [元数据智能导入] 开始标准 YAML 确定性解析...'
+      : '🚀 [元数据智能导入] 开始发起 DDL 智能识别请求...',
+  )
   analyzing.value = true
   currentTraceId.value = '' // Reset trace ID
-  startFakeProgress()
-  
+  startFakeProgress(yamlMode)
+
   const controller = new AbortController()
   analyzeAbortController.value = controller
-  
+
   try {
     // 分析阶段即传递目标数据源，避免 PostgreSQL 导入指标先按 ClickHouse 生成。
     const analysisDataSource = props.datasetDataSource || importDataSourceName.value || defaultDataSource.value
     const res = await metadataApi.analyzeDDL(
-      ddlText.value, 
+      ddlText.value,
       analysisDataSource || undefined,
-      controller.signal
+      controller.signal,
     )
-    
+
     if (controller.signal.aborted) return
 
     // Capture Trace ID on success (if available)
     if (res.data?.data?._trace_id) {
        currentTraceId.value = res.data.data._trace_id
     }
-    
+
+    // 仅以后端 _parse_mode 为准，避免「前端判 YAML、后端实际走了 AI」时误报解析成功
+    const usedYamlParse = res.data?.data?._parse_mode === 'yaml_deterministic'
+
     // Finish progress
     progress.value = 100
-    progressStatus.value = '分析完成！'
-    
+    progressStatus.value = usedYamlParse ? '解析完成！' : '分析完成！'
+
     // Slight delay to let user see 100%
     setTimeout(() => {
       if (controller.signal.aborted) return
       applyImportPreview(res.data.data)
       stopFakeProgress()
       analyzing.value = false
-      showToast('智能分析完成', 'success')
+      showToast(usedYamlParse ? 'YAML 解析完成（未调用模型）' : '智能分析完成', 'success')
     }, 500)
 
   } catch (e: any) {
@@ -436,25 +514,25 @@ const handleAnalyze = async () => {
       e?.name === 'CanceledError' ||
       e?.name === 'AbortError'
     ) {
-      console.info('⏹️ [元数据智能导入] AI 分析请求已被成功中止/取消。')
+      console.info('⏹️ [元数据智能导入] 分析请求已被成功中止/取消。')
       return
     }
 
     stopFakeProgress()
     analyzing.value = false
     console.error('Analysis failed', e)
-    
+
     // Parse Trace ID from error detail
     const detail = e.response?.data?.detail || ''
     const match = detail.match(/Trace ID: ([a-zA-Z0-9-]+)/)
     if (match) {
        currentTraceId.value = match[1]
     }
-    
+
     if (e.code === 'ECONNABORTED' || e.message?.includes('timeout')) {
        showToast('分析超时，请尝试减少输入内容或稍后重试', 'error', 5000)
     } else {
-       showToast('智能分析失败，请检查输入内容或重试', 'error')
+       showToast(yamlMode ? 'YAML 解析失败，请检查格式或改用智能分析' : '智能分析失败，请检查输入内容或重试', 'error')
     }
   } finally {
     if (analyzeAbortController.value === controller) {
@@ -498,29 +576,62 @@ const handleSave = async () => {
     // 2. Save Tables
     const tableMap = new Map<string, number>() // physical_name -> id
     
+    // 按物理表名 upsert：同名更新字段并合并列，不会在数据集内再插一张同名表
     for (const table of previewData.value.tables) {
-       const res = await metadataApi.saveTable(targetDatasetId as number, table)
-       tableMap.set(table.physical_name, (res.data as any).id)
+       const physicalName = String(table.physical_name || '').trim()
+       if (!physicalName) {
+         console.warn('Skipping table without physical_name', table)
+         continue
+       }
+       const payload = {
+         physical_name: physicalName,
+         term: table.term || physicalName,
+         description: table.description || '',
+         synonyms: table.synonyms || [],
+         partition_fields: table.partition_fields || [],
+         index_fields: table.index_fields || [],
+         columns: (table.columns || [])
+           .map((col: any) => {
+             const colName = String(col.physical_name || '').trim()
+             if (!colName) return null
+             return {
+               physical_name: colName,
+               term: col.term || colName,
+               type: col.type || 'String',
+               description: col.description || '',
+               enums: col.enums || [],
+               synonyms: col.synonyms || [],
+               dimension_role: col.dimension_role,
+               hierarchy_group: col.hierarchy_group,
+               hierarchy_order: col.hierarchy_order,
+             }
+           })
+           .filter(Boolean),
+       }
+       const res = await metadataApi.saveTable(targetDatasetId as number, payload as any)
+       tableMap.set(physicalName.toLowerCase(), (res.data as any).id)
     }
     
-    // 3. Save Metrics
+    // 3. Save Metrics（后端按 name upsert）
     for (const metric of previewData.value.metrics) {
        await metadataApi.createMetric(targetDatasetId as number, metric)
     }
     
-    // 4. Save Relationships
+    // 4. Save Relationships（后端按 source/target/join_condition upsert，避免重复边）
     for (const rel of previewData.value.relationships) {
        // Resolve Table IDs
-       const sourceId = tableMap.get(rel.source_table)
-       const targetId = tableMap.get(rel.target_table)
+       const sourceKey = String(rel.source_table || '').trim().toLowerCase()
+       const targetKey = String(rel.target_table || '').trim().toLowerCase()
+       const sourceId = tableMap.get(sourceKey)
+       const targetId = tableMap.get(targetKey)
        
        if (sourceId && targetId) {
           await metadataApi.createRelationship(targetDatasetId as number, {
-             ...rel,
              source_table_id: sourceId,
              target_table_id: targetId,
              join_condition: rel.condition || '1=1', // Fallback
-             join_type: normalizeRelationshipJoinType(rel.type || 'left')
+             join_type: normalizeRelationshipJoinType(rel.type || 'left'),
+             description: rel.description || undefined,
           })
        } else {
           console.warn(`Skipping relationship ${rel.source_table}->${rel.target_table} because tables not found in this import batch.`)
@@ -530,7 +641,7 @@ const handleSave = async () => {
     emit('saved')
     showToast(
       props.datasetId
-        ? '追加元数据成功'
+        ? '元数据已按物理表名更新合并（同名表不会重复创建）'
         : '数据集已创建，默认为禁用状态，请在列表中审核后手动启用',
       'success',
       5000
@@ -664,18 +775,35 @@ const normalizeType = (rawType: string): string => {
 
         <!-- Content Step 1: Input -->
         <div v-if="step === 1" class="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <!-- 智能分析执行方提示：让用户知道模型从哪来、去哪里改 -->
-          <div v-if="aiAnalysisConfig" class="shrink-0 px-5 pt-4">
-            <div class="flex items-start gap-2.5 rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-2">
-              <svg class="w-4 h-4 shrink-0 text-blue-500 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <!-- 智能分析执行方提示：YAML 确定性解析 / 模型来源说明 -->
+          <div v-if="aiAnalysisSummary" class="shrink-0 px-5 pt-4">
+            <div
+              class="flex items-start gap-2.5 rounded-lg border px-3 py-2"
+              :class="isStructuredYamlInput
+                ? 'border-emerald-100 bg-emerald-50/70'
+                : 'border-blue-100 bg-blue-50/70'"
+            >
+              <svg
+                class="w-4 h-4 shrink-0 mt-0.5"
+                :class="isStructuredYamlInput ? 'text-emerald-500' : 'text-blue-500'"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M12 20a8 8 0 100-16 8 8 0 000 16z"/>
               </svg>
               <div class="flex-1 min-w-0 text-xs leading-relaxed">
-                <p class="font-bold text-blue-900">{{ aiAnalysisSummary?.title }}</p>
-                <p class="mt-0.5 text-blue-600/90">{{ aiAnalysisSummary?.hint }}</p>
+                <p
+                  class="font-bold"
+                  :class="isStructuredYamlInput ? 'text-emerald-900' : 'text-blue-900'"
+                >{{ aiAnalysisSummary?.title }}</p>
+                <p
+                  class="mt-0.5"
+                  :class="isStructuredYamlInput ? 'text-emerald-700/90' : 'text-blue-600/90'"
+                >{{ aiAnalysisSummary?.hint }}</p>
               </div>
               <button
-                v-if="canManageAgent"
+                v-if="canManageAgent && !isStructuredYamlInput"
                 type="button"
                 @click="openAgentManagement"
                 class="shrink-0 self-center rounded-md border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-600 transition-colors hover:bg-blue-100 cursor-pointer"
@@ -685,7 +813,7 @@ const normalizeType = (rawType: string): string => {
             </div>
           </div>
 
-          <div class="flex-1 min-h-0 overflow-hidden" :class="aiAnalysisConfig ? 'px-5 pb-5 pt-2' : 'p-5'">
+          <div class="flex-1 min-h-0 overflow-hidden" :class="aiAnalysisSummary ? 'px-5 pb-5 pt-2' : 'p-5'">
           <div class="relative h-full">
              <!-- 隐藏的文件选择 input -->
              <input 
@@ -702,7 +830,7 @@ const normalizeType = (rawType: string): string => {
                @dragover.prevent
                @drop.prevent="handleFileDrop"
                class="w-full h-full bg-white border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 p-5 pr-52 font-mono text-sm text-gray-800 resize-none shadow-inner disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
-               placeholder="请在此粘贴 SQL DDL (CREATE TABLE...)、导出的 YAML/Markdown 结构或业务需求文档... 也可直接点击右上角导入文件或拖拽文件至此。&#10;&#10;示例:&#10;CREATE TABLE orders (id int, user_id int); -- 订单表&#10;CREATE TABLE users (id int, name varchar); -- 用户表&#10;-- 用户表和订单表是一对多关系"
+               placeholder="请在此粘贴 SQL DDL (CREATE TABLE...)、导出的 YAML/Markdown 结构或业务需求文档...&#10;&#10;不确定格式？先点右上角「下载导入模板」获取说明与示例，再导入文件或粘贴。&#10;&#10;示例:&#10;CREATE TABLE orders (id int, user_id int); -- 订单表&#10;CREATE TABLE users (id int, name varchar); -- 用户表&#10;-- 用户表和订单表是一对多关系"
              ></textarea>
               <div class="absolute top-12 right-3.5 z-10 flex flex-col items-stretch gap-2 w-48">
                  <button 
@@ -724,10 +852,55 @@ const normalizeType = (rawType: string): string => {
                    <svg class="w-4 h-4 shrink-0 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
                    <span class="truncate">导入文件 (.sql/yaml)</span>
                  </button>
+                 <div class="relative">
+                   <button
+                     type="button"
+                     :disabled="analyzing"
+                     class="w-full bg-white/95 backdrop-blur border border-emerald-200 text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center justify-start gap-2 transition-all disabled:opacity-50 cursor-pointer"
+                     title="下载导入要求说明与 SQL/YAML 模板"
+                     @click="showImportTemplateMenu = !showImportTemplateMenu"
+                   >
+                     <svg class="w-4 h-4 shrink-0 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                     <span class="truncate">下载导入模板</span>
+                   </button>
+                   <div
+                     v-if="showImportTemplateMenu"
+                     class="absolute right-0 top-full z-20 mt-1 w-52 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
+                   >
+                     <button
+                       type="button"
+                       class="block w-full px-3 py-2 text-left text-xs text-gray-700 hover:bg-emerald-50 hover:text-emerald-800"
+                       @click="downloadImportGuide(); showImportTemplateMenu = false"
+                     >
+                       导入要求说明 (.md)
+                     </button>
+                     <button
+                       type="button"
+                       class="block w-full px-3 py-2 text-left text-xs text-gray-700 hover:bg-emerald-50 hover:text-emerald-800"
+                       @click="downloadSqlTemplate(); showImportTemplateMenu = false"
+                     >
+                       SQL DDL 模板 (.sql)
+                     </button>
+                     <button
+                       type="button"
+                       class="block w-full px-3 py-2 text-left text-xs text-gray-700 hover:bg-emerald-50 hover:text-emerald-800"
+                       @click="downloadYamlTemplate(); showImportTemplateMenu = false"
+                     >
+                       YAML 结构模板 (.yaml)
+                     </button>
+                     <button
+                       type="button"
+                       class="block w-full border-t border-gray-100 px-3 py-2 text-left text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                       @click="downloadImportPack"
+                     >
+                       一次下载全部
+                     </button>
+                   </div>
+                 </div>
               </div>
               <div class="absolute bottom-3 right-3 text-xs text-gray-400 flex items-center gap-4 bg-white/70 backdrop-blur px-2 py-0.5 rounded-md">
                 <span class="font-mono">{{ ddlText.length }} 字符</span>
-                <span>支持 Markdown, SQL, YAML, 拖拽上传</span>
+                <span>支持 Markdown, SQL, YAML；可先下载模板</span>
               </div>
           </div>
           </div>
@@ -767,7 +940,7 @@ const normalizeType = (rawType: string): string => {
                   <div class="relative flex items-center gap-2 z-10">
                      <svg v-if="analyzing" class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
                      <span v-if="analyzing" class="text-sm font-light tracking-wide">{{ progressStatus }} ({{ analysisSeconds }}s)</span>
-                     <span v-else>开始智能识别</span>
+                     <span v-else>{{ analyzeActionLabel }}</span>
                   </div>
                 </button>
              </div>
@@ -821,7 +994,7 @@ const normalizeType = (rawType: string): string => {
                   </div>
                 </div>
                 <div v-else class="p-2.5 bg-blue-50 border border-blue-100 rounded-lg space-y-1">
-                  <div class="text-[10px] font-bold text-blue-800 uppercase tracking-wider">追加到现有数据集</div>
+                  <div class="text-[10px] font-bold text-blue-800 uppercase tracking-wider">导入到现有数据集（同名表更新合并）</div>
                   <div class="text-xs font-bold text-blue-700 break-words" :title="datasetDisplayName">{{ datasetDisplayName || '当前数据集' }}</div>
                   <div class="text-[10px] text-blue-500 font-mono flex flex-col gap-0.5">
                     <span class="bg-blue-100 px-1.5 py-0.5 rounded w-fit">#{{ datasetPhysicalName }}</span>

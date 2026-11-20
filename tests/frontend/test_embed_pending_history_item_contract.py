@@ -3,8 +3,9 @@
 用户问的现象（原件）：「新会话我发了消息，是不是要等第一条 AI 回复完才能在历史里面看到？」
 
 确实如此，而且不是数据丢了：侧栏读的是 `/api/v1/chat/history`，后端查
-`ai_agent_execution_history`，**一行一个轮次、只在轮次收尾的 FinalizeStep 落库**；
-用户消息本身在 ContextStep 就写进了 Redis 会话记忆，所以界面上看得见、历史列表里看不见。
+`ai_agent_execution_history`。用户消息在 ContextStep 就写进 Redis；ExecutionStep 起跑后
+会 `begin_history(status=running)` 占位，Finalize 再 upsert 终态。占位之前的短暂窗口、
+以及跨设备尚未拉到 running 行时，仍靠前端临时条目兜底。
 方案 A：前端把「当前会话」当成一条 `is_pending` 条目临时插进侧栏，落库后由接口数据接管。
 
 四个不能含糊的点：

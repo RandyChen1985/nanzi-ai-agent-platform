@@ -152,6 +152,15 @@ async def lifespan(app: FastAPI):
     # 记忆摘要索引：Redis 重启后易丢失，启动时自动 ensure（设计文档约定）
     asyncio.create_task(maybe_ensure_memory_index_on_startup())
 
+    # 企业事件入站：异步派发 Worker（消费 Redis 队列 → 拉起目标 Agent）。
+    # 测试可设 EVENT_DISPATCH_WORKER=0 关闭，避免干扰无 Redis / 无路由的用例。
+    try:
+        from app.services.events.dispatch_worker import start_event_dispatch_worker
+
+        start_event_dispatch_worker()
+    except Exception as exc:  # noqa: BLE001 - 旁路，不能拖垮启动
+        logging.warning("启动事件派发 Worker 失败（已忽略）: %s", exc)
+
     # LLM 链路追踪（Langfuse）：配置来自数据库，冷启动读不到时由后台刷新协程在
     # 读到有效配置后自动补建 client。任何异常都只降级，绝不阻塞启动。
     try:
@@ -194,6 +203,12 @@ async def lifespan(app: FastAPI):
     )
     from app.services.ai.scheduler_service import scheduler_service
     await scheduler_service.stop()
+    try:
+        from app.services.events.dispatch_worker import stop_event_dispatch_worker
+
+        await stop_event_dispatch_worker()
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("停止事件派发 Worker 失败（已忽略）: %s", exc)
     await GlobalHttpClient.close()
     await AuditService.stop_worker()
     from app.services.ai.browser.browser_runtime import browser_runtime
@@ -232,11 +247,13 @@ _API_DESCRIPTION_TEMPLATE = """
 
 ## 认证方式
 
-所有接口（除登录外）需要在请求头中携带 API Key：
+大多数接口需要在请求头中携带 API Key：
 
 ```
 X-API-Key: your_api_key_here
 ```
+
+例外：**V1 企业事件**入站与查结局不使用平台 API Key——入站用 HMAC 签名头，查结局用 `Authorization: Bearer <来源密钥>`（密钥在门户「事件工作坊」轮换获取）。
 
 ## 响应格式
 

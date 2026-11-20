@@ -11,6 +11,15 @@ tags_metadata = [
         "name": "通用查询",
         "description": "通用逻辑查询接口，支持灵活的条件筛选、分页和排序。",
     },
+    {
+        "name": "V1 企业事件",
+        "description": (
+            "企业事件入站与结局查询（**不**使用平台 X-API-Key）。"
+            "入站：`POST /api/v1/events/in/{source_key}` + HMAC；"
+            "查结局：`GET /api/v1/events/{event}` + `Authorization: Bearer <来源密钥>`。"
+            "无主动回调，请轮询查结局。密钥在门户「事件工作坊 → 来源配置 → 轮换密钥」获取。"
+        ),
+    },
 ]
 
 async def custom_openapi(app: FastAPI):

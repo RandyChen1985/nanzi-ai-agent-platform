@@ -2,6 +2,9 @@ import axios from "../utils/axios";
 
 const API_BASE = "/api/portal/metadata";
 
+/** 一键智能收录：每 HTTP 请求最多处理的告警数（与 driftBatchResolve 同源） */
+export { DRIFT_BATCH_RESOLVE_CHUNK_SIZE as ADD_COLUMN_BATCH_RESOLVE_CHUNK_SIZE } from "../utils/driftBatchResolve";
+
 export interface DbConnectionConfig {
   id: number;
   name: string;
@@ -423,10 +426,21 @@ export const metadataApi = {
     axios.get<{ code: number; message: string; data: MetadataAiAnalysisConfig }>(
       `${API_BASE}/ai-analysis-config`
     ),
-  analyzeDDL: (ddl: string, dataSource?: string, signal?: AbortSignal) =>
+  // 多表 YAML/DDL 会服务端自动切批并发；对齐 metrics recommend / drift batch-resolve 的 300s。
+  // 标准元数据 YAML 走确定性解析（不调 LLM）；forceAi=true 可强制走模型。
+  analyzeDDL: (
+    ddl: string,
+    dataSource?: string,
+    signal?: AbortSignal,
+    options?: { forceAi?: boolean },
+  ) =>
     axios.post(
       `${API_BASE}/tables/import`,
-      { ddl, ...(dataSource ? { data_source: dataSource } : {}) },
+      {
+        ddl,
+        ...(dataSource ? { data_source: dataSource } : {}),
+        ...(options?.forceAi ? { force_ai: true } : {}),
+      },
       { timeout: 300000, signal }
     ),
   
@@ -593,7 +607,11 @@ export const metadataApi = {
       alert_ids?: number[];
       auto_ai?: boolean;
     }
-  ) => axios.post<any>(`${API_BASE}/datasets/${datasetId}/drift-alerts/batch-resolve`, data),
+  ) =>
+    // 前端对 add_column 按 DRIFT_BATCH_RESOLVE_CHUNK_SIZE(25) 分块串行；单块仍可能多波 LLM，timeout:0 关闭 axios 默认 60s
+    axios.post<any>(`${API_BASE}/datasets/${datasetId}/drift-alerts/batch-resolve`, data, {
+      timeout: 0,
+    }),
   batchResolveAllDriftAlerts: (
     data: {
       action: 'drop_column' | 'add_column' | 'sync_type' | 'ignore' | 'drop_table' | 'update_comment';
@@ -601,7 +619,11 @@ export const metadataApi = {
       alert_ids?: number[];
       auto_ai?: boolean;
     }
-  ) => axios.post<any>(`${API_BASE}/drift-alerts/batch-resolve`, data),
+  ) =>
+    // 全局路径同样 timeout:0；调用方必须分块并传入 alert_ids，禁止整库单请求
+    axios.post<any>(`${API_BASE}/drift-alerts/batch-resolve`, data, {
+      timeout: 0,
+    }),
   analyzeNewColumn: (alertId: number, withSamples = true) =>
     axios.post<AnalyzeColumnResult>(`${API_BASE}/drift-alerts/${alertId}/analyze-new-column`, {
       with_samples: withSamples,

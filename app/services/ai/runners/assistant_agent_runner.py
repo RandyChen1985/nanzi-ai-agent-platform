@@ -2423,7 +2423,7 @@ class AssistantAgentRunner(BaseExecutor):
                                 status="saved",
                                 payload=saved_meta,
                             )
-                if not interrupted and self.conversation_id:
+                if not interrupted and not state.get("repetition_fused") and self.conversation_id:
                     if getattr(self, "_defer_native_state_save", False):
                         self._pending_native_state_save = {
                             "user_id": self._runtime_user_id(),
@@ -2926,7 +2926,14 @@ class AssistantAgentRunner(BaseExecutor):
             delta = sanitize_assistant_stream_text(str(getattr(event, "delta", "")))
             if not delta:
                 return
-            for chunk in process_narration_events.on_text_delta(state, delta):
+            chunks = process_narration_events.on_text_delta(state, delta)
+            if state.get("repetition_fused"):
+                close_stream = getattr(event_stream, "aclose", None)
+                if close_stream is not None:
+                    await close_stream()
+                # 在错误帧交给消费者前收尾；消费者可能收到 error 就不再拉取流。
+                chunks = [*chunks[:-1], *process_narration_events.on_model_call_end(state), *chunks[-1:]]
+            for chunk in chunks:
                 async for item in self._yield_process_narration_chunk(state, chunk):
                     yield item
 
@@ -2968,6 +2975,9 @@ class AssistantAgentRunner(BaseExecutor):
                 yield chunk
                 if is_interrupt_sse_chunk(chunk):
                     return
+
+            if state.get("repetition_fused"):
+                break
 
         async for chunk in self._reconcile_reply_after_stream(
             agent=agent,
@@ -3075,7 +3085,7 @@ class AssistantAgentRunner(BaseExecutor):
         """流结束后：AgentState 与已发送 SSE 对齐，不足则 synthesis。"""
         from app.core.cancellation import current_task_cancelling
 
-        if current_task_cancelling():
+        if current_task_cancelling() or state.get("repetition_fused"):
             return
         for chunk in process_narration_events.on_model_call_end(state):
             async for item in self._yield_process_narration_chunk(state, chunk):
@@ -3855,7 +3865,8 @@ class AssistantAgentRunner(BaseExecutor):
                     status="saved",
                     payload=saved_meta,
                 )
-        if not interrupted and self.conversation_id:
+        turn_state = getattr(self, "_last_turn_tool_meta", None) or {}
+        if not interrupted and not turn_state.get("repetition_fused") and self.conversation_id:
             tools_fingerprint = build_tools_fingerprint(self.config, tools)
             await agent_state_store.save(
                 user_id=self._runtime_user_id(),

@@ -308,6 +308,24 @@ const router = createRouter({
           meta: { perm: 'menu:task_center', title: '任务调度台' }
         },
         {
+          path: 'event-sources',
+          name: 'EventSources',
+          component: () => import('../views/EventSources.vue'),
+          meta: { perm: 'menu:event_center', title: '事件来源' }
+        },
+        {
+          path: 'event-sources/:id',
+          name: 'EventSourceDetail',
+          component: () => import('../views/EventSourceDetail.vue'),
+          meta: { perm: 'menu:event_center', title: '事件来源详情' }
+        },
+        {
+          path: 'inbound-events',
+          name: 'InboundEvents',
+          component: () => import('../views/InboundEvents.vue'),
+          meta: { perm: 'menu:event_center', title: '入站事件' }
+        },
+        {
           // 用户模式「定时任务」入口：只列自己的任务，所以刻意不挂 perm。
           // 后端 /api/v1/tasks/ 对非管理员已按 user_id 过滤，切这个入口不会放大可见范围。
           path: 'my-tasks',

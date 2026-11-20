@@ -4,7 +4,18 @@ import Modal from '@/components/Modal.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import { useToast } from '@/composables/useToast'
 import { useUser } from '@/composables/useUser'
-import { metadataApi, type MetaDriftAlert, type AnalyzeColumnResult, type AnalyzeUpdateCommentResult } from '@/api/metadata'
+import {
+  metadataApi,
+  type MetaDriftAlert,
+  type AnalyzeColumnResult,
+  type AnalyzeUpdateCommentResult,
+} from '@/api/metadata'
+import {
+  DRIFT_BATCH_RESOLVE_CHUNK_SIZE,
+  chunkAlertIds,
+  aggregateDriftBatchCounts,
+  formatDriftBatchResolveMessage,
+} from '@/utils/driftBatchResolve'
 import { createSseLineParser } from '@/utils/chartRenderer'
 
 const props = defineProps<{
@@ -578,7 +589,10 @@ const handleBatchResolve = (action: 'drop_column' | 'add_column' | 'sync_type' |
     type = 'danger'
   } else if (action === 'add_column') {
     title = '批量收录新增字段'
-    message = `确认将当前视图中全部 ${count} 个物理新增字段一键录入到元数据中？系统将优先采用物理库已有注释；无注释字段将自动并发调用 AI 智能推断中文业务名与描述，一步到位补齐资产。`
+    const batchHint = count > DRIFT_BATCH_RESOLVE_CHUNK_SIZE
+      ? `系统将按每批约 ${DRIFT_BATCH_RESOLVE_CHUNK_SIZE} 条分批处理（约 ${Math.ceil(count / DRIFT_BATCH_RESOLVE_CHUNK_SIZE)} 批），可能需数分钟，请勿关闭页面。`
+      : '大批量可能需要数分钟，请勿关闭页面。'
+    message = `确认将当前视图中全部 ${count} 个物理新增字段一键录入到元数据中？系统将优先采用物理库已有注释；无注释字段将按批次并发调用 AI 推断中文业务名与描述。${batchHint}`
     confirmText = `一键智能收录 (${count})`
     type = 'primary'
   } else if (action === 'update_comment') {
@@ -611,10 +625,49 @@ const handleBatchResolve = (action: 'drop_column' | 'add_column' | 'sync_type' |
     action: async () => {
       isBatchProcessing.value = true
       try {
-        if (isGlobalMode.value) {
-          const alertIds = alerts.value
-            .filter(a => a.status === 0 && (!driftType || a.drift_type === driftType))
-            .map(a => a.id)
+        const alertIds = alerts.value
+          .filter(a => a.status === 0 && (!driftType || a.drift_type === driftType))
+          .map(a => a.id)
+
+        // add_column + AI：dataset / global 一律按块串行 HTTP（必须带 alert_ids），
+        // 禁止无 ID 的「整库一把梭」——那会绕过分块，单次墙钟可达数十分钟。
+        if (action === 'add_column') {
+          if (alertIds.length === 0) {
+            showToast('当前视图没有可收录的新增字段告警', 'warning')
+            return
+          }
+          const chunks = chunkAlertIds(alertIds, DRIFT_BATCH_RESOLVE_CHUNK_SIZE)
+          const parts: Array<Record<string, number>> = []
+          for (let i = 0; i < chunks.length; i++) {
+            const chunk = chunks[i]!
+            if (chunks.length > 1) {
+              showToast(
+                `正在智能收录：第 ${i + 1}/${chunks.length} 批（本批 ${chunk.length} 项）…`,
+                'info',
+              )
+            }
+            const payload = {
+              action,
+              drift_type: driftType,
+              alert_ids: chunk,
+              auto_ai: true,
+            }
+            const res = isGlobalMode.value
+              ? await metadataApi.batchResolveAllDriftAlerts(payload)
+              : await metadataApi.batchResolveDriftAlerts(targetDatasetId.value, payload)
+            parts.push(res.data || {})
+          }
+          const totals = aggregateDriftBatchCounts(parts)
+          const msg = formatDriftBatchResolveMessage(totals, 'add_column')
+          showToast(
+            msg,
+            totals.failed_count > 0 && totals.processed_count === 0
+              ? 'error'
+              : totals.failed_count > 0
+                ? 'warning'
+                : 'success',
+          )
+        } else if (isGlobalMode.value) {
           const res = await metadataApi.batchResolveAllDriftAlerts({
             action,
             drift_type: driftType,
@@ -626,6 +679,7 @@ const handleBatchResolve = (action: 'drop_column' | 'add_column' | 'sync_type' |
           const res = await metadataApi.batchResolveDriftAlerts(targetDatasetId.value, {
             action,
             drift_type: driftType,
+            alert_ids: alertIds.length > 0 ? alertIds : undefined,
             auto_ai: true,
           })
           showToast(res.data?.message || '批量操作成功', 'success')

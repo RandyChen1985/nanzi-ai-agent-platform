@@ -1,11 +1,17 @@
-from typing import Awaitable, Callable, Dict, Any, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, get_args, get_origin
+import asyncio
 import logging
 import json
 import re
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from app.services.ai.runtime.agentscope.compat import HumanMessage, SystemMessage
 from app.services.ai.agent_manager import AgentManagerService
 from app.services.ai.config import AgentConfigProvider, resolve_runtime_model_info
+from app.services.ai.llm_retry import (
+    AdaptiveConcurrencyGate,
+    call_with_llm_retry,
+    is_rate_limit_error,
+)
 from app.core.orm import AsyncSessionLocal
 from app.services.metadata_relationship_candidate_service import (
     MetadataRelationshipCandidateService,
@@ -50,9 +56,14 @@ class RelationshipMetadata(BaseModel):
     description: str = Field(description="关系描述")
 
 class ImportResult(BaseModel):
-    tables: List[TableMetadata] = Field(description="识别出的所有表结构")
-    metrics: List[MetricMetadata] = Field(default=[], description="识别出的业务指标")
-    relationships: List[RelationshipMetadata] = Field(default=[], description="识别出的表关联关系")
+    tables: List[TableMetadata] = Field(
+        default_factory=list,
+        description="识别出的所有表结构；没有识别到表时必须返回空数组 []，不要省略该字段",
+    )
+    metrics: List[MetricMetadata] = Field(default_factory=list, description="识别出的业务指标")
+    relationships: List[RelationshipMetadata] = Field(
+        default_factory=list, description="识别出的表关联关系"
+    )
 
 class RelationshipRecommendation(BaseModel):
     source_table: str = Field(description="源表物理名（必须是 Schema 中实际存在的物理表名）")
@@ -68,7 +79,10 @@ class RelationshipRecommendation(BaseModel):
     source: str = Field(default="AI", description="推荐来源标识，默认 'AI'，可填 'FK'/'NAMING'/'AI' 等")
 
 class RelationshipRecommendationResult(BaseModel):
-    relationships: List[RelationshipRecommendation] = Field(description="推荐的表关联关系列表")
+    relationships: List[RelationshipRecommendation] = Field(
+        default_factory=list,
+        description="推荐的表关联关系列表；若无推荐必须返回 {\"relationships\": []}，不要省略该字段",
+    )
 
 class RelationshipDescriptionItem(BaseModel):
     pair_id: int = Field(description="对应输入的 pair_id")
@@ -90,7 +104,10 @@ RELATIONSHIP_DESCRIPTION_SYSTEM_PROMPT = (
 )
 
 class MetricRecommendationResult(BaseModel):
-    metrics: List[MetricMetadata] = Field(description="推荐的高价值业务指标列表")
+    metrics: List[MetricMetadata] = Field(
+        default_factory=list,
+        description="推荐的高价值业务指标列表；若无可推荐指标必须返回 {\"metrics\": []}，不要省略 metrics 字段",
+    )
 
 class DatasetEnhanceResult(BaseModel):
     description: str = Field(description="数据集的业务背景描述，100字以内")
@@ -206,8 +223,50 @@ class MetadataGeneratorService:
         schema = json.dumps(model_cls.model_json_schema(), ensure_ascii=False)
         return (
             "必须只返回一个 JSON 对象，不要 Markdown，不要解释文字。"
+            "顶层列表字段（如 metrics / tables / relationships）即使为空也必须显式写成 []，"
+            "禁止返回空对象 {} 或省略这些字段。"
             f"JSON Schema:\n{schema}"
         )
+
+    @staticmethod
+    def _is_list_annotation(annotation: Any) -> bool:
+        origin = get_origin(annotation)
+        if origin is list:
+            return True
+        # Optional[List[...]] / Union[List[...], None]
+        if origin is None:
+            return False
+        return any(
+            get_origin(arg) is list or arg is list for arg in get_args(annotation)
+        )
+
+    @staticmethod
+    def _fill_missing_list_fields(
+        result_model: type[BaseModel], data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """模型偶发返回 ``{}`` 时，把缺失的列表字段补成空数组，避免整次推荐硬失败。"""
+        if not isinstance(data, dict):
+            return data
+        filled = dict(data)
+        for name, field in result_model.model_fields.items():
+            if not MetadataGeneratorService._is_list_annotation(field.annotation):
+                continue
+            if name not in filled or filled[name] is None:
+                filled[name] = []
+        return filled
+
+    @staticmethod
+    def _validate_result_payload(
+        result_model: type[BaseModel], data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        filled = MetadataGeneratorService._fill_missing_list_fields(result_model, data)
+        validated = result_model.model_validate(filled).model_dump()
+        # 导入场景：空 tables 比 pydantic 缺字段错误更可解释
+        if result_model is ImportResult and not validated.get("tables"):
+            raise ValueError(
+                "模型未返回任何表结构（tables 为空）。请改用 CREATE TABLE DDL / 完整 YAML 后重试。"
+            )
+        return validated
 
     @staticmethod
     def _extract_json(raw: str) -> Dict[str, Any]:
@@ -278,6 +337,18 @@ class MetadataGeneratorService:
         raise ValueError("模型返回内容无法解析为 JSON 对象")
 
     @staticmethod
+    async def _ainvoke_with_rate_limit_retry(llm: Any, messages: List[Any]) -> Any:
+        """Wrap ``llm.ainvoke`` with exp backoff + Retry-After on 429."""
+
+        async def _once() -> Any:
+            return await llm.ainvoke(messages)
+
+        return await call_with_llm_retry(
+            _once,
+            log_label="MetadataGenerator",
+        )
+
+    @staticmethod
     async def _invoke_json(
         llm: Any,
         result_model: type[BaseModel],
@@ -288,18 +359,19 @@ class MetadataGeneratorService:
             "{format_instructions}",
             MetadataGeneratorService._format_instructions(result_model),
         )
-        response = await llm.ainvoke(
+        response = await MetadataGeneratorService._ainvoke_with_rate_limit_retry(
+            llm,
             [
                 SystemMessage(content=system_prompt),
                 HumanMessage(content=user_prompt),
-            ]
+            ],
         )
         raw = getattr(response, "content", "") or str(response)
         try:
             data = MetadataGeneratorService._extract_json(raw)
-            return result_model.model_validate(data).model_dump()
-        except (json.JSONDecodeError, ValueError) as first_error:
-            # 截断或轻微格式漂移时重试一次，避免把一次模型输出异常直接暴露给接口。
+            return MetadataGeneratorService._validate_result_payload(result_model, data)
+        except (json.JSONDecodeError, ValueError, ValidationError) as first_error:
+            # 截断、缺字段或轻微格式漂移时重试一次，避免把一次模型输出异常直接暴露给接口。
             logger.warning(
                 "模型结构化输出首次解析失败，准备重试: model=%s, raw_length=%s, error=%s",
                 getattr(llm, "model", "unknown"),
@@ -312,18 +384,23 @@ class MetadataGeneratorService:
                 "请重新生成完整结果：只返回一个可被 json.loads 解析的 JSON 对象，"
                 "不要 Markdown、不要解释文字；保持描述简洁、避免重复关系，确保所有字符串、"
                 "数组及对象都完整闭合。"
+                "顶层列表字段（metrics/tables/relationships 等）即使为空也必须写成 []，"
+                "禁止返回空对象 {}。"
             )
-            retry_response = await llm.ainvoke(
+            retry_response = await MetadataGeneratorService._ainvoke_with_rate_limit_retry(
+                llm,
                 [
                     SystemMessage(content=retry_system_prompt),
                     HumanMessage(content=user_prompt),
-                ]
+                ],
             )
             retry_raw = getattr(retry_response, "content", "") or str(retry_response)
             try:
                 retry_data = MetadataGeneratorService._extract_json(retry_raw)
-                return result_model.model_validate(retry_data).model_dump()
-            except (json.JSONDecodeError, ValueError) as retry_error:
+                return MetadataGeneratorService._validate_result_payload(
+                    result_model, retry_data
+                )
+            except (json.JSONDecodeError, ValueError, ValidationError) as retry_error:
                 logger.error(
                     "模型结构化输出重试仍然失败: model=%s, first_raw_length=%s, "
                     "retry_raw_length=%s, error=%s",
@@ -407,56 +484,388 @@ class MetadataGeneratorService:
             ),
         }
 
+    # 智能导入 / 指标推荐 / 关系推荐：按表分批默认值对齐。
+    # 多批并发：命名对齐漂移字段 AI 的 ADD_COLUMN_AI_CONCURRENCY；
+    # 每批是完整 LLM 调用，默认 4 路有界排队（仓库无共享 multi-LLM pool 上限可复用）。
+    MAX_TABLES_PER_METRIC_BATCH = 8
+    METRIC_BATCH_CONCURRENCY = 4
+    # 首轮 429 后额外重入队次数（不含首次尝试）；耗尽后才记为失败。
+    METRIC_BATCH_RATE_LIMIT_REQUEUE = 2
+    METRIC_BATCH_RESTORE_AFTER_SUCCESSES = 3
+    # 实体关系推荐：每个候选组是一次完整 LLM 调用，并发口径对齐指标批。
+    RELATIONSHIP_GROUP_CONCURRENCY = 4
+    RELATIONSHIP_GROUP_RATE_LIMIT_REQUEUE = 2
+    RELATIONSHIP_GROUP_RESTORE_AFTER_SUCCESSES = 3
+    # 智能导入（YAML/DDL）：多表或大体量时自动切批，避免单次 prompt 过大导致空 tables。
+    MAX_TABLES_PER_IMPORT_BATCH = 8
+    IMPORT_BATCH_CONCURRENCY = 4
+    IMPORT_BATCH_RATE_LIMIT_REQUEUE = 2
+    IMPORT_BATCH_RESTORE_AFTER_SUCCESSES = 3
+    # 输入超过该字符数且可拆出 ≥2 个表单元时，即使表数未超批上限也切批。
+    IMPORT_CHUNK_CHAR_THRESHOLD = 24000
+
+    @staticmethod
+    def _split_ddl_table_units(content: str) -> List[str]:
+        """按 CREATE TABLE / VIEW 边界拆分 DDL；拆不出多段时返回空列表。"""
+        text = str(content or "")
+        pattern = re.compile(
+            r"(?=(?:^|\n)\s*CREATE\s+(?:OR\s+REPLACE\s+)?"
+            r"(?:TEMPORARY\s+|TEMP\s+)?(?:TABLE|VIEW)\b)",
+            flags=re.IGNORECASE,
+        )
+        starts = [match.start() for match in pattern.finditer(text)]
+        if len(starts) < 2:
+            return []
+        units: List[str] = []
+        preamble = text[: starts[0]].strip()
+        for index, start in enumerate(starts):
+            end = starts[index + 1] if index + 1 < len(starts) else len(text)
+            piece = text[start:end].strip()
+            if not piece:
+                continue
+            if index == 0 and preamble:
+                piece = f"{preamble}\n\n{piece}"
+            units.append(piece)
+        return units if len(units) >= 2 else []
+
+    @staticmethod
+    def _split_yaml_document_units(content: str) -> List[str]:
+        """按 --- / Schema chunk 文档边界拆分；拆不出多段时返回空列表。"""
+        text = str(content or "").strip()
+        if not text:
+            return []
+        # 平台导出 Schema：--- [Schema:N] ...
+        if re.search(r"^---\s*\[Schema:", text, flags=re.MULTILINE | re.IGNORECASE):
+            parts = re.split(
+                r"(?=^---\s*\[Schema:)",
+                text,
+                flags=re.MULTILINE | re.IGNORECASE,
+            )
+            units = [part.strip() for part in parts if part.strip()]
+            return units if len(units) >= 2 else []
+        # 普通 YAML 多文档
+        if re.search(r"^---\s*$", text, flags=re.MULTILINE):
+            parts = re.split(r"^---\s*$", text, flags=re.MULTILINE)
+            units = [part.strip() for part in parts if part.strip()]
+            return units if len(units) >= 2 else []
+        return []
+
+    @staticmethod
+    def _split_yaml_tables_list_units(content: str) -> List[str]:
+        """按 tables: 列表下的表条目拆分；保留 header/trailer 供各批复用。"""
+        text = str(content or "")
+        tables_match = re.search(r"(?m)^(tables\s*:\s*)\n", text)
+        if not tables_match:
+            return []
+        tables_body_start = tables_match.end()
+        # tables 列表后的同级键（relationships / metrics 等）作为 trailer
+        trailer_match = re.search(
+            r"(?m)^(relationships|metrics|dataset|tags)\s*:",
+            text[tables_body_start:],
+        )
+        tables_body_end = (
+            tables_body_start + trailer_match.start()
+            if trailer_match
+            else len(text)
+        )
+        header = text[: tables_match.start()]
+        tables_key = tables_match.group(1)
+        tables_body = text[tables_body_start:tables_body_end]
+        trailer = text[tables_body_end:]
+
+        # columns 下也会有 `- physical_name:`；只取最浅缩进的表级条目。
+        item_matches = list(
+            re.finditer(
+                r"(?m)^([ \t]*)-[ \t]+(?:physical_name|table_name)\s*:",
+                tables_body,
+            )
+        )
+        if len(item_matches) < 2:
+            return []
+
+        def _indent_width(prefix: str) -> int:
+            return len(prefix.expandtabs(2))
+
+        min_indent = min(_indent_width(match.group(1)) for match in item_matches)
+        item_starts = [
+            match.start()
+            for match in item_matches
+            if _indent_width(match.group(1)) == min_indent
+        ]
+        if len(item_starts) < 2:
+            return []
+
+        units: List[str] = []
+        for index, start in enumerate(item_starts):
+            end = (
+                item_starts[index + 1]
+                if index + 1 < len(item_starts)
+                else len(tables_body)
+            )
+            item = tables_body[start:end].rstrip()
+            if not item:
+                continue
+            chunk = f"{header}{tables_key}\n{item}\n"
+            if trailer.strip():
+                chunk = f"{chunk.rstrip()}\n{trailer.lstrip()}"
+            units.append(chunk)
+        return units if len(units) >= 2 else []
+
+    @staticmethod
+    def _split_import_content_into_table_units(content: str) -> List[str]:
+        """识别输入中的表级单元（DDL / YAML 文档 / tables 列表）。"""
+        text = str(content or "")
+        if not text.strip():
+            return [text]
+        for splitter in (
+            MetadataGeneratorService._split_ddl_table_units,
+            MetadataGeneratorService._split_yaml_document_units,
+            MetadataGeneratorService._split_yaml_tables_list_units,
+        ):
+            units = splitter(text)
+            if len(units) >= 2:
+                return units
+        return [text]
+
+    @staticmethod
+    def _should_chunk_import_units(
+        units: List[str],
+        content: str,
+        max_tables_per_batch: int,
+        char_threshold: int = IMPORT_CHUNK_CHAR_THRESHOLD,
+    ) -> bool:
+        """表数超批上限，或内容够大且可拆出多表时切批。"""
+        if len(units) <= 1:
+            return False
+        size = max(int(max_tables_per_batch or 1), 1)
+        if len(units) > size:
+            return True
+        return len(str(content or "")) >= int(char_threshold or 0)
+
+    @staticmethod
+    def _chunk_import_content(
+        content: str,
+        max_tables_per_batch: int = MAX_TABLES_PER_IMPORT_BATCH,
+        char_threshold: int = IMPORT_CHUNK_CHAR_THRESHOLD,
+    ) -> List[str]:
+        """将智能导入输入切成表批文本；无需切批时返回单元素列表。"""
+        units = MetadataGeneratorService._split_import_content_into_table_units(
+            content
+        )
+        if not MetadataGeneratorService._should_chunk_import_units(
+            units,
+            content,
+            max_tables_per_batch,
+            char_threshold=char_threshold,
+        ):
+            return [str(content or "")]
+
+        size = max(int(max_tables_per_batch or 1), 1)
+        batches: List[str] = []
+        for index in range(0, len(units), size):
+            group = units[index:index + size]
+            # YAML tables 列表批次本身已自含 header；DDL/文档用空行拼接。
+            if all(
+                re.search(r"(?m)^tables\s*:", piece)
+                for piece in group
+            ):
+                # 多表 YAML 列表：合并各批 tables 条目，避免重复 header/trailer。
+                merged = MetadataGeneratorService._merge_yaml_table_batch_units(
+                    group
+                )
+                batches.append(merged)
+            else:
+                batches.append("\n\n".join(piece.strip() for piece in group if piece.strip()))
+        return batches or [str(content or "")]
+
+    @staticmethod
+    def _merge_yaml_table_batch_units(units: List[str]) -> str:
+        """把同批 YAML 表单元合并为单一 tables 列表文档。"""
+        if not units:
+            return ""
+        if len(units) == 1:
+            return units[0]
+        first = units[0]
+        tables_match = re.search(r"(?m)^(tables\s*:\s*)\n", first)
+        if not tables_match:
+            return "\n\n".join(units)
+        header = first[: tables_match.start()]
+        tables_key = tables_match.group(1)
+        trailer_match = re.search(
+            r"(?m)^(relationships|metrics|dataset|tags)\s*:",
+            first[tables_match.end():],
+        )
+        trailer = (
+            first[tables_match.end() + trailer_match.start():]
+            if trailer_match
+            else ""
+        )
+
+        items: List[str] = []
+        for unit in units:
+            body_match = re.search(r"(?m)^tables\s*:\s*\n", unit)
+            if not body_match:
+                continue
+            body = unit[body_match.end():]
+            trail = re.search(
+                r"(?m)^(relationships|metrics|dataset|tags)\s*:",
+                body,
+            )
+            if trail:
+                body = body[: trail.start()]
+            item = body.strip()
+            if item:
+                items.append(item)
+        merged = f"{header}{tables_key}\n" + "\n".join(items) + "\n"
+        if trailer.strip():
+            merged = f"{merged.rstrip()}\n{trailer.lstrip()}"
+        return merged
+
+    @staticmethod
+    def _table_identity_key(table: Dict[str, Any]) -> Optional[str]:
+        name = str(
+            table.get("physical_name")
+            or table.get("table_name")
+            or table.get("name")
+            or ""
+        ).strip().lower()
+        return name or None
+
+    @staticmethod
+    def _normalize_import_item(item: Any) -> Dict[str, Any]:
+        if isinstance(item, dict):
+            return item
+        if hasattr(item, "model_dump"):
+            return item.model_dump()
+        return dict(item)
+
+    @staticmethod
+    def _merge_import_batch_results(
+        batch_payloads: List[Dict[str, Any]],
+    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], int]:
+        """合并各批 ImportResult：tables / metrics / relationships 跨批去重。
+
+        返回 (tables, metrics, relationships, duplicate_count)。
+        """
+        tables: List[Dict[str, Any]] = []
+        metrics: List[Dict[str, Any]] = []
+        relationships: List[Dict[str, Any]] = []
+        seen_tables: set[str] = set()
+        seen_metrics: set[str] = set()
+        seen_relationships: set[tuple[str, str, str]] = set()
+        duplicate_count = 0
+
+        for payload in batch_payloads:
+            if payload.get("status") != "completed":
+                continue
+            for table in payload.get("tables") or []:
+                table_dict = MetadataGeneratorService._normalize_import_item(table)
+                key = MetadataGeneratorService._table_identity_key(table_dict)
+                if not key:
+                    continue
+                if key in seen_tables:
+                    duplicate_count += 1
+                    continue
+                seen_tables.add(key)
+                tables.append(table_dict)
+            for metric in payload.get("metrics") or []:
+                metric_dict = MetadataGeneratorService._normalize_import_item(metric)
+                identity_keys = MetadataGeneratorService._metric_identity_keys(
+                    metric_dict
+                )
+                if not identity_keys:
+                    metrics.append(metric_dict)
+                    continue
+                if any(key in seen_metrics for key in identity_keys):
+                    duplicate_count += 1
+                    continue
+                for key in identity_keys:
+                    seen_metrics.add(key)
+                metrics.append(metric_dict)
+            for relationship in payload.get("relationships") or []:
+                rel_dict = MetadataGeneratorService._normalize_import_item(
+                    relationship
+                )
+                rel_key = MetadataGeneratorService._relationship_pair_key(rel_dict)
+                if rel_key is None:
+                    relationships.append(rel_dict)
+                    continue
+                if rel_key in seen_relationships:
+                    duplicate_count += 1
+                    continue
+                seen_relationships.add(rel_key)
+                relationships.append(rel_dict)
+
+        return tables, metrics, relationships, duplicate_count
+
     @staticmethod
     async def generate_from_ddl(
         content: str,
         data_source: Optional[str] = None,
+        progress_callback: ProgressCallback = None,
+        max_tables_per_batch: int = MAX_TABLES_PER_IMPORT_BATCH,
+        batch_concurrency: int = IMPORT_BATCH_CONCURRENCY,
     ) -> Dict[str, Any]:
         """
         利用 LLM 对输入内容进行深度语义分析，提取并推断业务元数据。
         支持 DDL、Markdown 表格或自然语言描述。
+        多表 / 大体量 YAML·DDL 自动按表切批，有界并发调用模型后合并去重。
         """
-        from app.services.config_service import ConfigService
         import uuid
         import time
-        
+
         trace_id = f"import-{str(uuid.uuid4())}"
         start_total = time.time()
-        
+        unit_label = "表批次"
+
         try:
-            # Step 1: Initialization
+            content_batches = MetadataGeneratorService._chunk_import_content(
+                content,
+                max_tables_per_batch=max_tables_per_batch,
+            )
+            batch_count = len(content_batches)
+
+            await MetadataGeneratorService._emit_progress(
+                progress_callback,
+                phase="initializing",
+                message="正在初始化智能元数据导入分析",
+                percent=3,
+                trace_id=trace_id,
+                completed_units=0,
+                total_units=batch_count,
+                remaining_units=batch_count,
+                unit_label=unit_label,
+                batch_count=0,
+                result_count=0,
+            )
             await MetadataGeneratorService._save_trace_log(
                 trace_id,
                 1,
                 "start",
                 {
-                    "input_length": len(content),
-                    "preview": content[:200],
+                    "input_length": len(content or ""),
+                    "preview": (content or "")[:200],
                     "data_source": data_source or "default_clickhouse",
+                    "batch_count": batch_count,
+                    "max_tables_per_batch": max_tables_per_batch,
                 },
             )
 
-            # 1. 获取 LLM (适配 Model Management)
-            from app.services.ai.config import AgentConfigProvider
-            from app.schemas.agent import ChatConfig
-            
-            # 3. 获取智能体配置 (Metadata Specialist)
             async with AsyncSessionLocal() as session:
                 agent_config = await AgentManagerService.get_active_agent_config(
-                    session, agent_name='metadata-specialist'
+                    session, agent_name="metadata-specialist"
                 )
-            
-            # Prepare overrides if agent_config exists
-            # Prepare overrides if agent_config exists
+
             chat_config = agent_config
-            
             if not chat_config:
-                logger.warning("Metadata Specialist config not found in DB, using system default model.")
+                logger.warning(
+                    "Metadata Specialist config not found in DB, using system default model."
+                )
 
-            # Get configured LLM (automatically handles ai_models lookup or system default)
-            llm = await AgentConfigProvider.get_configured_llm(streaming=False, config=chat_config)
+            llm = await AgentConfigProvider.get_configured_llm(
+                streaming=False, config=chat_config
+            )
 
-            # 4. Resolve System Prompt
             # metadata-specialist 智能体默认处于禁用状态（见 DEFAULT_METADATA_SYSTEM_PROMPT
             # 的说明），因此这里的兜底分支是常态路径而非异常兜底，模板必须保持完整。
             # 提示条展示用的 describe_ai_analysis_config() 用同一判断条件推导
@@ -465,7 +874,6 @@ class MetadataGeneratorService:
                 system_prompt_template = DEFAULT_METADATA_SYSTEM_PROMPT
             else:
                 system_prompt_template = agent_config.system_prompt
-                # Ensure format_instructions is present if not already in DB prompt
                 if "{format_instructions}" not in system_prompt_template:
                     system_prompt_template += "\n\n{format_instructions}"
 
@@ -478,50 +886,536 @@ class MetadataGeneratorService:
                 if sql_dialect == "postgres"
                 else f"{sql_dialect} 标准 SQL（禁止使用其他数据库的专有函数）"
             )
-            # 将方言约束放入系统提示，避免数据库专属提示词覆盖用户消息中的兼容要求。
             system_prompt_template = (
                 f"{system_prompt_template.rstrip()}\n\n"
                 f"【业务指标 SQL 方言要求】calculation_logic 必须使用{dialect_instruction}。"
             )
             logger.info(
-                "开始从 DDL 生成元数据: data_source=%s, sql_dialect=%s",
+                "开始从 DDL/YAML 生成元数据: data_source=%s, sql_dialect=%s, "
+                "input_length=%s, batch_count=%s, max_tables_per_batch=%s",
                 data_source or "default_clickhouse",
                 sql_dialect,
+                len(content or ""),
+                batch_count,
+                max_tables_per_batch,
             )
 
-            logger.info(f"Generating metadata for content (first 100 chars): {content[:100]}...")
-            
-            
-            # 3. 调用 LLM
             start_llm = time.time()
-            result = await MetadataGeneratorService._invoke_json(
-                llm,
-                ImportResult,
-                system_prompt_template,
-                f"请分析以下内容并生成元数据。业务指标 calculation_logic 必须使用{dialect_instruction}。\n\n{content}",
+            concurrency = max(int(batch_concurrency or 1), 1)
+            gate = AdaptiveConcurrencyGate(
+                concurrency,
+                min_limit=1,
+                restore_after_successes=(
+                    MetadataGeneratorService.IMPORT_BATCH_RESTORE_AFTER_SUCCESSES
+                ),
             )
-            
+            progress_lock = asyncio.Lock()
+            finished_batch_count = 0
+            successful_batch_count = 0
+            failed_batch_count = 0
+            rate_limited_requeue_count = 0
+            last_batch_error: Optional[Exception] = None
+            batch_payloads: List[Optional[Dict[str, Any]]] = [None] * batch_count
+
+            async def _run_import_batch(
+                batch_index: int,
+                batch_content: str,
+                *,
+                count_progress: bool = True,
+            ) -> Dict[str, Any]:
+                nonlocal finished_batch_count, successful_batch_count
+                nonlocal failed_batch_count, last_batch_error
+
+                await gate.acquire()
+                try:
+                    async with progress_lock:
+                        await MetadataGeneratorService._emit_progress(
+                            progress_callback,
+                            phase="batch_scanning",
+                            message=f"正在分析表批次 {batch_index}/{batch_count}",
+                            percent=10 + int(
+                                80 * finished_batch_count / max(batch_count, 1)
+                            ),
+                            trace_id=trace_id,
+                            completed_units=successful_batch_count,
+                            total_units=batch_count,
+                            remaining_units=batch_count - finished_batch_count,
+                            unit_label=unit_label,
+                            current_item=f"表批次 {batch_index}/{batch_count}",
+                            batch_count=batch_index,
+                            result_count=0,
+                        )
+
+                    user_prompt = (
+                        "请分析以下内容并生成元数据。"
+                        f"业务指标 calculation_logic 必须使用{dialect_instruction}。"
+                    )
+                    if batch_count > 1:
+                        user_prompt += (
+                            f"\n【本批范围】：这是表批次 {batch_index}/{batch_count}，"
+                            "请仅解析本批输入中出现的表；"
+                            "relationships 仅输出两端表都在本批内的关联。"
+                            "即使本批无法识别表，也必须返回 {\"tables\": [], \"metrics\": [], "
+                            "\"relationships\": []}，禁止返回空对象 {}。"
+                        )
+                    user_prompt += f"\n\n{batch_content}"
+
+                    batch_started_at = time.time()
+                    try:
+                        batch_result = await MetadataGeneratorService._invoke_json(
+                            llm,
+                            ImportResult,
+                            system_prompt_template,
+                            user_prompt,
+                        )
+                    except Exception as exc:
+                        if is_rate_limit_error(exc):
+                            await gate.note_rate_limit()
+                            logger.warning(
+                                "智能导入表批次触发限流，将重入队: trace_id=%s, "
+                                "batch=%s/%s, error=%s",
+                                trace_id,
+                                batch_index,
+                                batch_count,
+                                exc,
+                            )
+                            return {
+                                "batch": batch_index,
+                                "content_length": len(batch_content or ""),
+                                "status": "rate_limited",
+                                "error": str(exc),
+                                "tables": [],
+                                "metrics": [],
+                                "relationships": [],
+                            }
+
+                        payload = {
+                            "batch": batch_index,
+                            "content_length": len(batch_content or ""),
+                            "status": "error",
+                            "error": str(exc),
+                            "tables": [],
+                            "metrics": [],
+                            "relationships": [],
+                        }
+                        if count_progress:
+                            async with progress_lock:
+                                failed_batch_count += 1
+                                finished_batch_count += 1
+                                last_batch_error = exc
+                                remaining_batches = batch_count - finished_batch_count
+                                await MetadataGeneratorService._emit_progress(
+                                    progress_callback,
+                                    phase="batch_failed",
+                                    message=(
+                                        f"表批次 {batch_index}/{batch_count} 失败，"
+                                        "已记录并继续后续批次"
+                                    ),
+                                    percent=10 + int(
+                                        80 * finished_batch_count / max(batch_count, 1)
+                                    ),
+                                    trace_id=trace_id,
+                                    completed_units=successful_batch_count,
+                                    total_units=batch_count,
+                                    remaining_units=remaining_batches,
+                                    unit_label=unit_label,
+                                    current_item=f"表批次 {batch_index}/{batch_count}",
+                                    batch_count=batch_index,
+                                    result_count=0,
+                                    stop_reason="partial_batch_error",
+                                )
+                        logger.warning(
+                            "智能导入表批次失败，继续后续批次: trace_id=%s, "
+                            "batch=%s/%s, content_length=%s, error=%s",
+                            trace_id,
+                            batch_index,
+                            batch_count,
+                            len(batch_content or ""),
+                            exc,
+                            exc_info=True,
+                        )
+                        return payload
+
+                    raw_tables = list(batch_result.get("tables") or [])
+                    raw_metrics = list(batch_result.get("metrics") or [])
+                    raw_relationships = list(batch_result.get("relationships") or [])
+                    # 有批切分时，单批空 tables 视为该批失败但不拖垮整次导入。
+                    if batch_count > 1 and not raw_tables:
+                        empty_error = ValueError(
+                            "模型未返回任何表结构（tables 为空）。"
+                        )
+                        payload = {
+                            "batch": batch_index,
+                            "content_length": len(batch_content or ""),
+                            "status": "error",
+                            "error": str(empty_error),
+                            "tables": [],
+                            "metrics": [],
+                            "relationships": [],
+                        }
+                        if count_progress:
+                            async with progress_lock:
+                                failed_batch_count += 1
+                                finished_batch_count += 1
+                                last_batch_error = empty_error
+                                remaining_batches = batch_count - finished_batch_count
+                                await MetadataGeneratorService._emit_progress(
+                                    progress_callback,
+                                    phase="batch_failed",
+                                    message=(
+                                        f"表批次 {batch_index}/{batch_count} 未返回表结构，"
+                                        "已记录并继续后续批次"
+                                    ),
+                                    percent=10 + int(
+                                        80 * finished_batch_count / max(batch_count, 1)
+                                    ),
+                                    trace_id=trace_id,
+                                    completed_units=successful_batch_count,
+                                    total_units=batch_count,
+                                    remaining_units=remaining_batches,
+                                    unit_label=unit_label,
+                                    current_item=f"表批次 {batch_index}/{batch_count}",
+                                    batch_count=batch_index,
+                                    result_count=0,
+                                    stop_reason="partial_batch_error",
+                                )
+                        return payload
+
+                    payload = {
+                        "batch": batch_index,
+                        "content_length": len(batch_content or ""),
+                        "raw_table_count": len(raw_tables),
+                        "duration_ms": round(
+                            (time.time() - batch_started_at) * 1000, 2
+                        ),
+                        "status": "completed",
+                        "tables": raw_tables,
+                        "metrics": raw_metrics,
+                        "relationships": raw_relationships,
+                    }
+                    await gate.note_success()
+                    if count_progress:
+                        async with progress_lock:
+                            successful_batch_count += 1
+                            finished_batch_count += 1
+                            remaining_batches = batch_count - finished_batch_count
+                            elapsed_seconds = max(time.time() - start_llm, 0.001)
+                            estimated_remaining_seconds = int(
+                                elapsed_seconds
+                                / max(finished_batch_count, 1)
+                                * remaining_batches
+                            )
+                            await MetadataGeneratorService._emit_progress(
+                                progress_callback,
+                                phase="batch_completed",
+                                message=(
+                                    f"表批次 {batch_index}/{batch_count} 完成，"
+                                    f"识别 {len(raw_tables)} 张表，"
+                                    f"剩余 {remaining_batches} 批"
+                                ),
+                                percent=10 + int(
+                                    80 * finished_batch_count / max(batch_count, 1)
+                                ),
+                                trace_id=trace_id,
+                                completed_units=successful_batch_count,
+                                total_units=batch_count,
+                                remaining_units=remaining_batches,
+                                unit_label=unit_label,
+                                current_item=f"表批次 {batch_index}/{batch_count}",
+                                batch_count=batch_index,
+                                result_count=0,
+                                estimated_remaining_seconds=estimated_remaining_seconds,
+                            )
+                    return payload
+                finally:
+                    await gate.release()
+
+            gather_results = await asyncio.gather(
+                *[
+                    _run_import_batch(batch_index, batch_content)
+                    for batch_index, batch_content in enumerate(
+                        content_batches, start=1
+                    )
+                ],
+                return_exceptions=True,
+            )
+
+            for index, item in enumerate(gather_results):
+                batch_index = index + 1
+                if isinstance(item, Exception):
+                    failed_batch_count += 1
+                    finished_batch_count += 1
+                    last_batch_error = item
+                    batch_payloads[index] = {
+                        "batch": batch_index,
+                        "content_length": len(content_batches[index] or ""),
+                        "status": "error",
+                        "error": str(item),
+                        "tables": [],
+                        "metrics": [],
+                        "relationships": [],
+                    }
+                    logger.warning(
+                        "智能导入表批次未捕获异常: trace_id=%s, batch=%s/%s, error=%s",
+                        trace_id,
+                        batch_index,
+                        batch_count,
+                        item,
+                        exc_info=True,
+                    )
+                    continue
+                batch_payloads[index] = item
+
+            max_requeue = MetadataGeneratorService.IMPORT_BATCH_RATE_LIMIT_REQUEUE
+            for _requeue_round in range(max_requeue):
+                retry_indexes = [
+                    idx
+                    for idx, payload in enumerate(batch_payloads)
+                    if payload and payload.get("status") == "rate_limited"
+                ]
+                if not retry_indexes:
+                    break
+                rate_limited_requeue_count += len(retry_indexes)
+                logger.info(
+                    "智能导入限流重入队: trace_id=%s, round=%s, batches=%s, concurrency=%s",
+                    trace_id,
+                    _requeue_round + 1,
+                    [idx + 1 for idx in retry_indexes],
+                    gate.limit,
+                )
+                retry_results = await asyncio.gather(
+                    *[
+                        _run_import_batch(
+                            idx + 1,
+                            content_batches[idx],
+                            count_progress=True,
+                        )
+                        for idx in retry_indexes
+                    ],
+                    return_exceptions=True,
+                )
+                for idx, item in zip(retry_indexes, retry_results):
+                    if isinstance(item, Exception):
+                        if is_rate_limit_error(item):
+                            batch_payloads[idx] = {
+                                "batch": idx + 1,
+                                "content_length": len(content_batches[idx] or ""),
+                                "status": "rate_limited",
+                                "error": str(item),
+                                "tables": [],
+                                "metrics": [],
+                                "relationships": [],
+                            }
+                        else:
+                            failed_batch_count += 1
+                            finished_batch_count += 1
+                            last_batch_error = item
+                            batch_payloads[idx] = {
+                                "batch": idx + 1,
+                                "content_length": len(content_batches[idx] or ""),
+                                "status": "error",
+                                "error": str(item),
+                                "tables": [],
+                                "metrics": [],
+                                "relationships": [],
+                            }
+                    else:
+                        batch_payloads[idx] = item
+
+            for idx, payload in enumerate(batch_payloads):
+                if payload and payload.get("status") == "rate_limited":
+                    payload["status"] = "error"
+                    payload["error"] = payload.get("error") or "rate_limited"
+                    failed_batch_count += 1
+                    finished_batch_count += 1
+                    last_batch_error = RuntimeError(str(payload.get("error")))
+                    logger.warning(
+                        "智能导入表批次限流重试耗尽: trace_id=%s, batch=%s/%s",
+                        trace_id,
+                        idx + 1,
+                        batch_count,
+                    )
+
+            ordered_payloads = [
+                payload for payload in batch_payloads if payload is not None
+            ]
+            merged_tables, merged_metrics, merged_relationships, merge_dupes = (
+                MetadataGeneratorService._merge_import_batch_results(ordered_payloads)
+            )
+
+            if not merged_tables:
+                error = last_batch_error or ValueError(
+                    "模型未返回任何表结构（tables 为空）。请改用 CREATE TABLE DDL / 完整 YAML 后重试。"
+                )
+                raise error
+
+            result: Dict[str, Any] = {
+                "tables": merged_tables,
+                "metrics": merged_metrics,
+                "relationships": merged_relationships,
+                "_trace_id": trace_id,
+                "_batch_count": batch_count,
+                "_debug": {
+                    "batch_concurrency": concurrency,
+                    "failed_batch_count": failed_batch_count,
+                    "successful_batch_count": successful_batch_count,
+                    "rate_limited_requeue_count": rate_limited_requeue_count,
+                    "merge_duplicate_count": merge_dupes,
+                    "batches": [
+                        {
+                            "batch": payload.get("batch"),
+                            "status": payload.get("status"),
+                            "content_length": payload.get("content_length"),
+                            "raw_table_count": payload.get("raw_table_count"),
+                            "error": payload.get("error"),
+                        }
+                        for payload in ordered_payloads
+                    ],
+                },
+            }
+            if failed_batch_count:
+                result["_partial_success"] = True
+
             duration_llm = (time.time() - start_llm) * 1000
-            
-            logger.info(f"LLM Result: {json.dumps(result, ensure_ascii=False)[:200]}...")
-            
-            table_name = result.get('physical_name') or (result.get('tables')[0].get('physical_name') if result.get('tables') else 'unknown')
-            logger.info(f"Successfully generated metadata for table: {table_name}")
-            
-            await MetadataGeneratorService._save_trace_log(trace_id, 4, "llm_success", result, execution_time=duration_llm)
-            
-            # Return result AND trace_id
-            if isinstance(result, dict):
-                result["_trace_id"] = trace_id
-            
+            logger.info(
+                "LLM import result: tables=%s, metrics=%s, relationships=%s, batches=%s",
+                len(merged_tables),
+                len(merged_metrics),
+                len(merged_relationships),
+                batch_count,
+            )
+            first_table = merged_tables[0].get("physical_name") if merged_tables else "unknown"
+            logger.info("Successfully generated metadata for table: %s", first_table)
+
+            await MetadataGeneratorService._emit_progress(
+                progress_callback,
+                phase="completed",
+                message=(
+                    f"智能导入分析完成，共识别 {len(merged_tables)} 张表"
+                    + (f"（{failed_batch_count} 个批次失败已跳过）" if failed_batch_count else "")
+                ),
+                percent=100,
+                trace_id=trace_id,
+                completed_units=successful_batch_count,
+                total_units=batch_count,
+                remaining_units=0,
+                unit_label=unit_label,
+                batch_count=batch_count,
+                result_count=len(merged_tables),
+                stop_reason=(
+                    "partial_batch_error"
+                    if failed_batch_count
+                    else "all_table_batches_scanned"
+                ),
+            )
+            await MetadataGeneratorService._save_trace_log(
+                trace_id,
+                4,
+                "llm_success",
+                {
+                    "table_count": len(merged_tables),
+                    "metric_count": len(merged_metrics),
+                    "relationship_count": len(merged_relationships),
+                    "batch_count": batch_count,
+                    "failed_batch_count": failed_batch_count,
+                },
+                execution_time=duration_llm,
+            )
             return result
         except Exception as e:
             logger.error(f"Error generating metadata: {str(e)}", exc_info=True)
             duration_error = (time.time() - start_total) * 1000
-            await MetadataGeneratorService._save_trace_log(trace_id, 5, "error", {"error_str": str(e)}, error=str(e), execution_time=duration_error)
-            
+            await MetadataGeneratorService._save_trace_log(
+                trace_id,
+                5,
+                "error",
+                {"error_str": str(e)},
+                error=str(e),
+                execution_time=duration_error,
+            )
             from fastapi import HTTPException
-            raise HTTPException(status_code=500, detail=f"智能解析失败，请检查日志。Trace ID: {trace_id}. Error: {str(e)}")
+            raise HTTPException(
+                status_code=500,
+                detail=f"智能解析失败，请检查日志。Trace ID: {trace_id}. Error: {str(e)}",
+            )
+
+    @staticmethod
+    def _chunk_table_names(
+        table_names: List[str],
+        max_tables_per_batch: int,
+    ) -> List[List[str]]:
+        """将物理表名列表切成固定大小的批次。"""
+        size = max(int(max_tables_per_batch or 1), 1)
+        if not table_names:
+            return [[]]
+        return [
+            table_names[index:index + size]
+            for index in range(0, len(table_names), size)
+        ]
+
+    @staticmethod
+    def _metric_identity_keys(metric: Dict[str, Any]) -> List[str]:
+        """提取指标去重键（name / display_name）。"""
+        keys: List[str] = []
+        name = str(metric.get("name") or "").strip()
+        display_name = str(metric.get("display_name") or "").strip()
+        if name:
+            keys.append(name)
+        if display_name:
+            keys.append(display_name)
+        return keys
+
+    @staticmethod
+    def _normalize_metric_dict(metric: Any) -> Dict[str, Any]:
+        """将 LLM 返回的指标项规范为 dict。"""
+        if isinstance(metric, dict):
+            return metric
+        if hasattr(metric, "model_dump"):
+            return metric.model_dump()
+        return dict(metric)
+
+    @staticmethod
+    def _merge_metric_batch_results(
+        batch_payloads: List[Dict[str, Any]],
+        base_excluded_names: set[str],
+    ) -> tuple[List[Dict[str, Any]], List[str], int]:
+        """串行合并各批原始指标，按 name/display_name 跨批去重。
+
+        返回 (collected_metrics, new_metric_names, duplicate_count)。
+        """
+        collected_metrics: List[Dict[str, Any]] = []
+        collected_keys: set[str] = set()
+        new_metric_names: List[str] = []
+        duplicate_count = 0
+        excluded = set(base_excluded_names)
+
+        for payload in batch_payloads:
+            if payload.get("status") != "completed":
+                continue
+            for metric in payload.get("raw_metrics") or []:
+                metric_dict = MetadataGeneratorService._normalize_metric_dict(metric)
+                identity_keys = MetadataGeneratorService._metric_identity_keys(
+                    metric_dict
+                )
+                if any(key in excluded for key in identity_keys):
+                    duplicate_count += 1
+                    logger.info(
+                        "Filtered out duplicate recommended metric: %s / %s",
+                        metric_dict.get("name"),
+                        metric_dict.get("display_name"),
+                    )
+                    continue
+                if any(key in collected_keys for key in identity_keys):
+                    duplicate_count += 1
+                    continue
+
+                collected_metrics.append(metric_dict)
+                for key in identity_keys:
+                    collected_keys.add(key)
+                    excluded.add(key)
+                    new_metric_names.append(key)
+
+        return collected_metrics, new_metric_names, duplicate_count
 
     @staticmethod
     async def recommend_metrics(
@@ -530,40 +1424,69 @@ class MetadataGeneratorService:
         user_prompt: Optional[str] = None,
         existing_metrics: Optional[List[Any]] = None,
         data_source: Optional[str] = None,
+        table_names: Optional[List[str]] = None,
         progress_callback: ProgressCallback = None,
+        max_tables_per_batch: int = MAX_TABLES_PER_METRIC_BATCH,
+        batch_concurrency: int = METRIC_BATCH_CONCURRENCY,
     ) -> Dict[str, Any]:
         """
-        根据数据集 Schema 推荐业务指标，支持用户自定义需求与10分钟内防重复推荐
+        根据数据集 Schema 推荐业务指标。
+        表数超过批次上限时自动分批导出 Schema，有界并发调用模型，合并去重后返回。
         """
         import uuid
         import time
         from app.core.redis import get_redis
-        from app.services.config_service import ConfigService
         from app.services.ai.agent_manager import AgentManagerService
-        from app.schemas.agent import ChatConfig
-        
+        from app.services.metadata_service import MetadataService
+        from app.services.sql_query_execution_service import dialect_from_data_source
+
         trace_id = f"metric-rec-{str(uuid.uuid4())}"
-        start_total = time.time()
-        
+        unit_label = "表批次"
+
         try:
+            resolved_tables = [
+                str(name).strip()
+                for name in (table_names or [])
+                if str(name).strip()
+            ]
+            if not resolved_tables:
+                resolved_tables = MetadataGeneratorService._extract_schema_table_names(
+                    schema_context
+                )
+            table_batches = MetadataGeneratorService._chunk_table_names(
+                resolved_tables,
+                max_tables_per_batch,
+            )
+            batch_count = len(table_batches)
+            reuse_full_schema = batch_count <= 1
+
             await MetadataGeneratorService._emit_progress(
                 progress_callback,
                 phase="initializing",
                 message="正在初始化业务指标推荐任务",
-                percent=5,
+                percent=3,
                 trace_id=trace_id,
                 completed_units=0,
-                total_units=5,
-                remaining_units=5,
-                unit_label="阶段",
+                total_units=batch_count,
+                remaining_units=batch_count,
+                unit_label=unit_label,
+                batch_count=0,
+                result_count=0,
             )
-            # 1. Log Start
             await MetadataGeneratorService._save_trace_log(
-                trace_id, 1, "start_recommendation",
-                {"dataset_id": dataset_id, "schema_len": len(schema_context), "has_user_prompt": bool(user_prompt)}
+                trace_id,
+                1,
+                "start_recommendation",
+                {
+                    "dataset_id": dataset_id,
+                    "schema_len": len(schema_context or ""),
+                    "has_user_prompt": bool(user_prompt),
+                    "table_count": len(resolved_tables),
+                    "batch_count": batch_count,
+                    "max_tables_per_batch": max_tables_per_batch,
+                },
             )
 
-            # 2. 读取 10 分钟内近期已推荐指标 (Redis) 和数据库已有指标
             redis_client = await get_redis()
             recent_key = f"metadata:metric_rec:recent:{dataset_id}"
             recent_names: set[str] = set()
@@ -576,57 +1499,51 @@ class MetadataGeneratorService:
                             if val.strip():
                                 recent_names.add(val.strip())
                 except Exception as ex:
-                    logger.warning(f"Failed to read recent recommended metrics from Redis: {ex}")
+                    logger.warning(
+                        "Failed to read recent recommended metrics from Redis: %s",
+                        ex,
+                    )
 
             db_existing_names: set[str] = set()
             if existing_metrics:
-                for m in existing_metrics:
-                    name = getattr(m, "name", None) or (m.get("name") if isinstance(m, dict) else "")
-                    display_name = getattr(m, "display_name", None) or (m.get("display_name") if isinstance(m, dict) else "")
+                for metric in existing_metrics:
+                    name = getattr(metric, "name", None) or (
+                        metric.get("name") if isinstance(metric, dict) else ""
+                    )
+                    display_name = getattr(metric, "display_name", None) or (
+                        metric.get("display_name") if isinstance(metric, dict) else ""
+                    )
                     if name and str(name).strip():
                         db_existing_names.add(str(name).strip())
                     if display_name and str(display_name).strip():
                         db_existing_names.add(str(display_name).strip())
 
-            all_excluded_names = db_existing_names.union(recent_names)
+            all_excluded_names = set(db_existing_names).union(recent_names)
             await MetadataGeneratorService._emit_progress(
                 progress_callback,
                 phase="deduplicating",
                 message=f"已加载 {len(all_excluded_names)} 个已有或近期指标用于去重",
-                percent=20,
+                percent=8,
                 trace_id=trace_id,
-                completed_units=1,
-                total_units=5,
-                remaining_units=4,
-                unit_label="阶段",
+                completed_units=0,
+                total_units=batch_count,
+                remaining_units=batch_count,
+                unit_label=unit_label,
+                batch_count=0,
+                result_count=0,
             )
 
-            # 3. Get Agent Config
             async with AsyncSessionLocal() as session:
                 agent_config = await AgentManagerService.get_active_agent_config(
-                    session, agent_name='metadata-specialist'
+                    session,
+                    agent_name="metadata-specialist",
                 )
-            
-            chat_config = agent_config
-            if not chat_config:
-                 logger.warning("Metadata Specialist config not found, using default.")
-
-            # Get configured LLM
-            llm = await AgentConfigProvider.get_configured_llm(streaming=False, config=chat_config)
-            await MetadataGeneratorService._emit_progress(
-                progress_callback,
-                phase="model_ready",
-                message="AI 模型已就绪，正在准备指标生成提示词",
-                percent=35,
-                trace_id=trace_id,
-                completed_units=2,
-                total_units=5,
-                remaining_units=3,
-                unit_label="阶段",
+            if not agent_config:
+                logger.warning("Metadata Specialist config not found, using default.")
+            llm = await AgentConfigProvider.get_configured_llm(
+                streaming=False,
+                config=agent_config,
             )
-
-            # 4. 根据数据集绑定的数据源生成方言约束，避免 PostgreSQL 误用 ClickHouse 函数。
-            from app.services.sql_query_execution_service import dialect_from_data_source
 
             sql_dialect = dialect_from_data_source(data_source)
             dialect_instructions = {
@@ -653,14 +1570,17 @@ class MetadataGeneratorService:
                 "目标数据源为 ClickHouse。calculation_logic 可以使用 ClickHouse 标准 SQL 日期函数。",
             )
             logger.info(
-                "开始推荐业务指标: dataset_id=%s, data_source=%s, sql_dialect=%s",
+                "开始推荐业务指标: dataset_id=%s, data_source=%s, sql_dialect=%s, "
+                "table_count=%s, batch_count=%s, max_tables_per_batch=%s",
                 dataset_id,
                 data_source or "未指定",
                 sql_dialect,
+                len(resolved_tables),
+                batch_count,
+                max_tables_per_batch,
             )
 
-            # 5. 组装 Prompt
-            prompt_segments = [
+            base_prompt_segments = [
                 "你是一个精通数据分析的 BI 专家。",
                 "请分析给定的数据库 Schema（包含表结构、字段含义），推荐 5-10 个**最有业务价值**的分析指标。",
                 "指标类型可以是：",
@@ -670,110 +1590,452 @@ class MetadataGeneratorService:
                 "对于 SQL (calculation_logic 字段)：",
                 f"- {dialect_instruction}",
                 "- 对于分布/视图类，请写出完整的 `SELECT ... FROM ... [GROUP BY ...]` 语句。",
-                "- 禁止使用中文别名。"
+                "- 禁止使用中文别名。",
+                "输出必须是 JSON 对象且包含 metrics 数组；即使无法推荐也要返回 {\"metrics\": []}，禁止返回空对象 {}。",
             ]
-
             if user_prompt and user_prompt.strip():
-                prompt_segments.append(
-                    f"\n【用户特定业务需求与偏好】：\n{user_prompt.strip()}\n请务必重点贴合上述用户需求来设计和发掘指标。"
+                base_prompt_segments.append(
+                    f"\n【用户特定业务需求与偏好】：\n{user_prompt.strip()}\n"
+                    "请务必重点贴合上述用户需求来设计和发掘指标。"
                 )
 
-            if all_excluded_names:
-                excluded_list_str = "、".join(sorted(list(all_excluded_names))[:40])
-                prompt_segments.append(
-                    f"\n【去重与排除约束（严禁重复推荐）】：\n以下指标已在系统中存在或近期10分钟内刚刚推荐过，请务必不要推荐名称或业务含义与下列重复/雷同的指标：\n{excluded_list_str}\n请发掘其他未被覆盖的高价值业务分析维度或指标。"
-                )
-
-            prompt_segments.append("{format_instructions}")
-            system_prompt = "\n".join(prompt_segments)
-            
-            # 6. Invoke LLM
             start_llm = time.time()
-            await MetadataGeneratorService._emit_progress(
-                progress_callback,
-                phase="generating",
-                message="AI 正在分析字段语义并生成指标与 SQL",
-                percent=45,
-                trace_id=trace_id,
-                completed_units=2,
-                total_units=5,
-                remaining_units=3,
-                unit_label="阶段",
+            concurrency = max(int(batch_concurrency or 1), 1)
+            gate = AdaptiveConcurrencyGate(
+                concurrency,
+                min_limit=1,
+                restore_after_successes=(
+                    MetadataGeneratorService.METRIC_BATCH_RESTORE_AFTER_SUCCESSES
+                ),
             )
-            result = await MetadataGeneratorService._invoke_json(
-                llm,
-                MetricRecommendationResult,
-                system_prompt,
-                f"Schema 定义如下：\n\n{schema_context}",
+            progress_lock = asyncio.Lock()
+            # 并发阶段各批共用 DB+Redis 基线排除集；跨批碰撞在结束后串行合并去重。
+            base_excluded_names = set(all_excluded_names)
+            finished_batch_count = 0
+            successful_batch_count = 0
+            failed_batch_count = 0
+            rate_limited_requeue_count = 0
+            last_batch_error: Optional[Exception] = None
+            batch_payloads: List[Optional[Dict[str, Any]]] = [None] * batch_count
+
+            async def _run_metric_batch(
+                batch_index: int,
+                batch_tables: List[str],
+                *,
+                count_progress: bool = True,
+            ) -> Dict[str, Any]:
+                nonlocal finished_batch_count, successful_batch_count
+                nonlocal failed_batch_count, last_batch_error
+
+                await gate.acquire()
+                try:
+                    async with progress_lock:
+                        await MetadataGeneratorService._emit_progress(
+                            progress_callback,
+                            phase="batch_scanning",
+                            message=(
+                                f"正在分析表批次 {batch_index}/{batch_count}"
+                                + (
+                                    f"（{len(batch_tables)} 张表）"
+                                    if batch_tables
+                                    else ""
+                                )
+                            ),
+                            percent=10 + int(
+                                80 * finished_batch_count / max(batch_count, 1)
+                            ),
+                            trace_id=trace_id,
+                            completed_units=successful_batch_count,
+                            total_units=batch_count,
+                            remaining_units=batch_count - finished_batch_count,
+                            unit_label=unit_label,
+                            current_item=f"表批次 {batch_index}/{batch_count}",
+                            batch_count=batch_index,
+                            result_count=0,
+                        )
+
+                    if reuse_full_schema:
+                        batch_schema = schema_context
+                    else:
+                        async with AsyncSessionLocal() as session:
+                            batch_schema = await MetadataService.export_dataset_yaml(
+                                session,
+                                dataset_id,
+                                table_names=batch_tables,
+                            )
+
+                    prompt_segments = list(base_prompt_segments)
+                    if base_excluded_names:
+                        excluded_list_str = "、".join(
+                            sorted(base_excluded_names)[:40]
+                        )
+                        prompt_segments.append(
+                            "\n【去重与排除约束（严禁重复推荐）】：\n"
+                            "以下指标已在系统中存在或近期 10 分钟内刚推荐过，"
+                            "请务必不要推荐名称或业务含义与下列重复/雷同的指标：\n"
+                            f"{excluded_list_str}\n"
+                            "请发掘其他未被覆盖的高价值业务分析维度或指标。"
+                        )
+                    if batch_count > 1:
+                        prompt_segments.append(
+                            f"\n【本批范围】：这是表批次 {batch_index}/{batch_count}，"
+                            "请仅基于本批 Schema 中的表推荐指标。"
+                        )
+                    prompt_segments.append("{format_instructions}")
+                    system_prompt = "\n".join(prompt_segments)
+
+                    batch_started_at = time.time()
+                    try:
+                        batch_result = await MetadataGeneratorService._invoke_json(
+                            llm,
+                            MetricRecommendationResult,
+                            system_prompt,
+                            f"Schema 定义如下：\n\n{batch_schema}",
+                        )
+                    except Exception as exc:
+                        if is_rate_limit_error(exc):
+                            await gate.note_rate_limit()
+                            logger.warning(
+                                "指标推荐表批次触发限流，将重入队: trace_id=%s, "
+                                "dataset_id=%s, batch=%s/%s, error=%s",
+                                trace_id,
+                                dataset_id,
+                                batch_index,
+                                batch_count,
+                                exc,
+                            )
+                            return {
+                                "batch": batch_index,
+                                "table_count": len(batch_tables),
+                                "table_names": batch_tables[:30],
+                                "status": "rate_limited",
+                                "error": str(exc),
+                                "raw_metrics": [],
+                            }
+
+                        payload = {
+                            "batch": batch_index,
+                            "table_count": len(batch_tables),
+                            "table_names": batch_tables[:30],
+                            "status": "error",
+                            "error": str(exc),
+                            "raw_metrics": [],
+                        }
+                        if count_progress:
+                            async with progress_lock:
+                                failed_batch_count += 1
+                                finished_batch_count += 1
+                                last_batch_error = exc
+                                remaining_batches = batch_count - finished_batch_count
+                                await MetadataGeneratorService._emit_progress(
+                                    progress_callback,
+                                    phase="batch_failed",
+                                    message=(
+                                        f"表批次 {batch_index}/{batch_count} 失败，"
+                                        "已记录并继续后续批次"
+                                    ),
+                                    percent=10 + int(
+                                        80 * finished_batch_count / max(batch_count, 1)
+                                    ),
+                                    trace_id=trace_id,
+                                    completed_units=successful_batch_count,
+                                    total_units=batch_count,
+                                    remaining_units=remaining_batches,
+                                    unit_label=unit_label,
+                                    current_item=f"表批次 {batch_index}/{batch_count}",
+                                    batch_count=batch_index,
+                                    result_count=0,
+                                    stop_reason="partial_batch_error",
+                                )
+                        logger.warning(
+                            "指标推荐表批次失败，继续后续批次: trace_id=%s, "
+                            "dataset_id=%s, batch=%s/%s, table_count=%s, error=%s",
+                            trace_id,
+                            dataset_id,
+                            batch_index,
+                            batch_count,
+                            len(batch_tables),
+                            exc,
+                            exc_info=True,
+                        )
+                        return payload
+
+                    raw_metrics = (
+                        batch_result.get("metrics", [])
+                        if isinstance(batch_result, dict)
+                        else (
+                            getattr(batch_result, "metrics", [])
+                            if hasattr(batch_result, "metrics")
+                            else []
+                        )
+                    )
+                    payload = {
+                        "batch": batch_index,
+                        "table_count": len(batch_tables),
+                        "table_names": batch_tables[:30],
+                        "raw_count": len(raw_metrics),
+                        "schema_len": len(batch_schema or ""),
+                        "duration_ms": round(
+                            (time.time() - batch_started_at) * 1000, 2
+                        ),
+                        "status": "completed",
+                        "raw_metrics": list(raw_metrics or []),
+                    }
+                    await gate.note_success()
+                    if count_progress:
+                        async with progress_lock:
+                            successful_batch_count += 1
+                            finished_batch_count += 1
+                            remaining_batches = batch_count - finished_batch_count
+                            elapsed_seconds = max(time.time() - start_llm, 0.001)
+                            estimated_remaining_seconds = int(
+                                elapsed_seconds
+                                / max(finished_batch_count, 1)
+                                * remaining_batches
+                            )
+                            await MetadataGeneratorService._emit_progress(
+                                progress_callback,
+                                phase="batch_completed",
+                                message=(
+                                    f"表批次 {batch_index}/{batch_count} 完成，"
+                                    f"原始返回 {len(raw_metrics)} 个指标，"
+                                    f"剩余 {remaining_batches} 批"
+                                ),
+                                percent=10 + int(
+                                    80 * finished_batch_count / max(batch_count, 1)
+                                ),
+                                trace_id=trace_id,
+                                completed_units=successful_batch_count,
+                                total_units=batch_count,
+                                remaining_units=remaining_batches,
+                                unit_label=unit_label,
+                                current_item=f"表批次 {batch_index}/{batch_count}",
+                                batch_count=batch_index,
+                                result_count=0,
+                                estimated_remaining_seconds=estimated_remaining_seconds,
+                            )
+                    return payload
+                finally:
+                    await gate.release()
+
+            gather_results = await asyncio.gather(
+                *[
+                    _run_metric_batch(batch_index, batch_tables)
+                    for batch_index, batch_tables in enumerate(
+                        table_batches, start=1
+                    )
+                ],
+                return_exceptions=True,
+            )
+
+            for index, item in enumerate(gather_results):
+                batch_index = index + 1
+                if isinstance(item, Exception):
+                    # 任务在信号量内未吞掉的异常：计数尚未在 _run_metric_batch 中更新。
+                    failed_batch_count += 1
+                    finished_batch_count += 1
+                    last_batch_error = item
+                    batch_payloads[index] = {
+                        "batch": batch_index,
+                        "table_count": len(table_batches[index]),
+                        "table_names": table_batches[index][:30],
+                        "status": "error",
+                        "error": str(item),
+                        "raw_metrics": [],
+                    }
+                    logger.warning(
+                        "指标推荐表批次未捕获异常: trace_id=%s, batch=%s/%s, error=%s",
+                        trace_id,
+                        batch_index,
+                        batch_count,
+                        item,
+                        exc_info=True,
+                    )
+                    continue
+                batch_payloads[index] = item
+
+            # 429 批次有限次重入队；期间 concurrency 已由 gate 压到 1。
+            max_requeue = MetadataGeneratorService.METRIC_BATCH_RATE_LIMIT_REQUEUE
+            for _requeue_round in range(max_requeue):
+                retry_indexes = [
+                    idx
+                    for idx, payload in enumerate(batch_payloads)
+                    if payload and payload.get("status") == "rate_limited"
+                ]
+                if not retry_indexes:
+                    break
+                rate_limited_requeue_count += len(retry_indexes)
+                logger.info(
+                    "指标推荐限流重入队: trace_id=%s, round=%s, batches=%s, concurrency=%s",
+                    trace_id,
+                    _requeue_round + 1,
+                    [idx + 1 for idx in retry_indexes],
+                    gate.limit,
+                )
+                retry_results = await asyncio.gather(
+                    *[
+                        _run_metric_batch(
+                            idx + 1,
+                            table_batches[idx],
+                            count_progress=True,
+                        )
+                        for idx in retry_indexes
+                    ],
+                    return_exceptions=True,
+                )
+                for idx, item in zip(retry_indexes, retry_results):
+                    if isinstance(item, Exception):
+                        if is_rate_limit_error(item):
+                            batch_payloads[idx] = {
+                                "batch": idx + 1,
+                                "table_count": len(table_batches[idx]),
+                                "table_names": table_batches[idx][:30],
+                                "status": "rate_limited",
+                                "error": str(item),
+                                "raw_metrics": [],
+                            }
+                        else:
+                            failed_batch_count += 1
+                            finished_batch_count += 1
+                            last_batch_error = item
+                            batch_payloads[idx] = {
+                                "batch": idx + 1,
+                                "table_count": len(table_batches[idx]),
+                                "table_names": table_batches[idx][:30],
+                                "status": "error",
+                                "error": str(item),
+                                "raw_metrics": [],
+                            }
+                    else:
+                        batch_payloads[idx] = item
+
+            # 仍 rate_limited 的批次记为失败，保留部分成功结果。
+            for idx, payload in enumerate(batch_payloads):
+                if payload and payload.get("status") == "rate_limited":
+                    payload["status"] = "error"
+                    payload["error"] = payload.get("error") or "rate_limited"
+                    failed_batch_count += 1
+                    finished_batch_count += 1
+                    last_batch_error = RuntimeError(str(payload.get("error")))
+                    logger.warning(
+                        "指标推荐表批次限流重试耗尽: trace_id=%s, batch=%s/%s",
+                        trace_id,
+                        idx + 1,
+                        batch_count,
+                    )
+
+            ordered_payloads = [
+                payload for payload in batch_payloads if payload is not None
+            ]
+            collected_metrics, new_metric_names, merge_duplicate_count = (
+                MetadataGeneratorService._merge_metric_batch_results(
+                    ordered_payloads,
+                    base_excluded_names,
+                )
+            )
+
+            debug_batches: List[Dict[str, Any]] = []
+            for payload in ordered_payloads:
+                debug_entry = {
+                    "batch": payload.get("batch"),
+                    "table_count": payload.get("table_count"),
+                    "table_names": payload.get("table_names"),
+                    "status": payload.get("status"),
+                }
+                if payload.get("status") == "error":
+                    debug_entry["error"] = payload.get("error")
+                else:
+                    debug_entry.update({
+                        "raw_count": payload.get("raw_count", 0),
+                        "schema_len": payload.get("schema_len", 0),
+                        "duration_ms": payload.get("duration_ms"),
+                        "merge_duplicate_count": merge_duplicate_count,
+                    })
+                debug_batches.append(debug_entry)
+
+            if batch_count and successful_batch_count == 0 and last_batch_error:
+                raise RuntimeError(
+                    f"全部 {batch_count} 个表批次均推荐失败: {last_batch_error}"
+                ) from last_batch_error
+
+            stop_reason = (
+                "partial_batch_error"
+                if failed_batch_count
+                else "all_table_batches_scanned"
             )
             duration_llm = (time.time() - start_llm) * 1000
+            result: Dict[str, Any] = {
+                "metrics": collected_metrics,
+                "_trace_id": trace_id,
+                "_batch_count": batch_count,
+                "_stop_reason": stop_reason,
+                "_debug": {
+                    "schema_len": len(schema_context or ""),
+                    "table_count": len(resolved_tables),
+                    "batch_count": batch_count,
+                    "max_tables_per_batch": max_tables_per_batch,
+                    "batch_concurrency": concurrency,
+                    "effective_concurrency": gate.limit,
+                    "completed_batch_count": successful_batch_count,
+                    "failed_batch_count": failed_batch_count,
+                    "rate_limited_requeue_count": rate_limited_requeue_count,
+                    "merge_duplicate_count": merge_duplicate_count,
+                    "stop_reason": stop_reason,
+                    "batches": debug_batches[-200:],
+                },
+            }
 
-            # 7. 后置去重过滤与写入 Redis 10分钟缓存
-            raw_metrics = result.get("metrics", []) if isinstance(result, dict) else (getattr(result, "metrics", []) if hasattr(result, "metrics") else [])
-            await MetadataGeneratorService._emit_progress(
-                progress_callback,
-                phase="validating",
-                message=f"模型已返回 {len(raw_metrics)} 个候选指标，正在校验并去重",
-                percent=85,
-                trace_id=trace_id,
-                completed_units=4,
-                total_units=5,
-                remaining_units=1,
-                unit_label="阶段",
-                result_count=len(raw_metrics),
-            )
-            filtered_metrics = []
-            new_metric_names = []
-
-            for m in raw_metrics:
-                m_dict = m if isinstance(m, dict) else (m.model_dump() if hasattr(m, "model_dump") else dict(m))
-                name = (m_dict.get("name") or "").strip()
-                display_name = (m_dict.get("display_name") or "").strip()
-
-                # 后置过滤与已有名称完全冲突的项
-                if name in all_excluded_names or display_name in all_excluded_names:
-                    logger.info(f"Filtered out duplicate recommended metric: {name} / {display_name}")
-                    continue
-
-                filtered_metrics.append(m_dict)
-                if name:
-                    new_metric_names.append(name)
-                if display_name:
-                    new_metric_names.append(display_name)
-
-            # 更新结果列表（若全被过滤则保留原始结果，避免返回空）
-            if isinstance(result, dict):
-                result["metrics"] = filtered_metrics if filtered_metrics else raw_metrics
-                result["_trace_id"] = trace_id
-
-            # 写入 Redis 缓存，TTL 600 秒
             if redis_client and new_metric_names:
                 try:
                     await redis_client.sadd(recent_key, *new_metric_names)
                     await redis_client.expire(recent_key, 600)
                 except Exception as ex:
-                    logger.warning(f"Failed to save recommended metrics to Redis: {ex}")
-            
-            # 8. Log Success
-            await MetadataGeneratorService._save_trace_log(trace_id, 4, "llm_success", result, execution_time=duration_llm)
+                    logger.warning(
+                        "Failed to save recommended metrics to Redis: %s",
+                        ex,
+                    )
+
+            await MetadataGeneratorService._save_trace_log(
+                trace_id,
+                4,
+                "llm_success",
+                result,
+                execution_time=duration_llm,
+            )
+            final_phase = (
+                "interrupted" if failed_batch_count else "completed"
+            )
             await MetadataGeneratorService._emit_progress(
                 progress_callback,
-                phase="completed",
-                message=f"业务指标推荐完成，共生成 {len(result.get('metrics', []))} 个指标",
+                phase=final_phase,
+                message=(
+                    f"业务指标推荐完成，共生成 {len(collected_metrics)} 个指标"
+                    if not failed_batch_count
+                    else (
+                        f"业务指标推荐部分完成，共生成 {len(collected_metrics)} 个指标，"
+                        f"{failed_batch_count} 个表批次失败"
+                    )
+                ),
                 percent=100,
                 trace_id=trace_id,
-                completed_units=5,
-                total_units=5,
-                remaining_units=0,
-                unit_label="阶段",
-                result_count=len(result.get("metrics", [])),
+                completed_units=successful_batch_count,
+                total_units=batch_count,
+                remaining_units=failed_batch_count,
+                unit_label=unit_label,
+                batch_count=batch_count,
+                result_count=len(collected_metrics),
+                stop_reason=stop_reason,
             )
-                
             return result
 
         except Exception as e:
-            logger.error(f"Error recommending metrics: {e}", exc_info=True)
-            await MetadataGeneratorService._save_trace_log(trace_id, 5, "error", {"error": str(e)})
+            logger.error("Error recommending metrics: %s", e, exc_info=True)
+            await MetadataGeneratorService._save_trace_log(
+                trace_id,
+                5,
+                "error",
+                {"error": str(e)},
+            )
             from fastapi import HTTPException
             raise HTTPException(status_code=500, detail=f"指标推荐失败: {str(e)}")
 
@@ -786,11 +2048,12 @@ class MetadataGeneratorService:
         data_source: Optional[str] = None,
         strategy: str = "strict",
         progress_callback: ProgressCallback = None,
+        group_concurrency: int = RELATIONSHIP_GROUP_CONCURRENCY,
     ) -> Dict[str, Any]:
         """
         根据数据集 Schema 智能推荐实体（表）之间的关联关系。
         支持严格/智能推断策略、10 分钟内 Redis 历史去重、DB 已有关系排除以及用户自定义 Prompt 偏好注入。
-        仅输出建议，不自动入库，供用户人工判断确认。
+        候选组有界并发调用模型；429 有限次重入队并压并发。仅输出建议，不自动入库。
         """
         import uuid
         import time
@@ -1221,9 +2484,21 @@ class MetadataGeneratorService:
             system_prompt += "\n{format_instructions}"
 
             start_llm = time.time()
-            batch_number = 0
+            concurrency = max(int(group_concurrency or 1), 1)
+            gate = AdaptiveConcurrencyGate(
+                concurrency,
+                min_limit=1,
+                restore_after_successes=(
+                    MetadataGeneratorService.RELATIONSHIP_GROUP_RESTORE_AFTER_SUCCESSES
+                ),
+            )
+            progress_lock = asyncio.Lock()
+            batch_number = total_groups
+            finished_group_count = 0
             successful_group_count = 0
             failed_group_count = 0
+            rate_limited_requeue_count = 0
+            merge_duplicate_count = 0
             completed_pair_count = len(confirmed_relationships)
             collected_relationships: List[Dict[str, Any]] = list(
                 confirmed_relationships
@@ -1240,236 +2515,461 @@ class MetadataGeneratorService:
             total_prompt_chars = 0
             total_scoped_schema_chars = 0
             last_group_error: Optional[Exception] = None
+            group_payloads: List[Optional[Dict[str, Any]]] = [None] * total_groups
 
-            for group_index, group in enumerate(candidate_groups, start=1):
-                batch_number += 1
-                group_schema = MetadataRelationshipCandidateService.render_group_schema(
-                    group,
-                    relationship_table_index,
-                )
-                group_prompt = (
-                    f"这是候选关系组 {group_index}/{total_groups}。\n"
-                    "请完整判断 candidate_pairs 中的每个表对，并返回本组所有可靠关系。\n\n"
-                    f"{group_schema}"
-                )
-                total_prompt_chars += len(group_prompt)
-                total_scoped_schema_chars += len(group_schema)
-                compression_percent = max(
-                    0,
-                    int(
-                        100
-                        * (1 - len(group_schema) / max(len(schema_context), 1))
-                    ),
-                )
-                progress_percent = 10 + int(
-                    85 * successful_group_count / max(total_groups, 1)
-                )
-                await MetadataGeneratorService._emit_progress(
-                    progress_callback,
-                    phase="scanning",
-                    message=(
-                        f"正在推导候选关系组 {group_index}/{total_groups}，"
-                        f"本组 {len(group.pairs)} 个表对"
-                    ),
-                    percent=progress_percent,
-                    trace_id=trace_id,
-                    completed_units=successful_group_count,
-                    total_units=total_groups,
-                    remaining_units=total_groups - successful_group_count,
-                    unit_label="候选组",
-                    current_item=f"候选组 {group_index}/{total_groups}",
-                    current_page=0,
-                    batch_count=batch_number,
-                    result_count=len(collected_relationships),
-                    candidate_pair_count=len(candidate_pairs),
-                    completed_pair_count=completed_pair_count,
-                    remaining_pair_count=len(candidate_pairs) - completed_pair_count,
-                )
-                logger.warning(
-                    "关系推荐开始请求候选组: trace_id=%s, dataset_id=%s, "
-                    "group=%s/%s, pair_count=%s, table_count=%s, "
-                    "full_schema_len=%s, scoped_schema_len=%s, "
-                    "compression_percent=%s, prompt_len=%s, collected=%s",
-                    trace_id,
-                    dataset_id,
-                    group_index,
-                    total_groups,
-                    len(group.pairs),
-                    len(group.table_names),
-                    len(schema_context),
-                    len(group_schema),
-                    compression_percent,
-                    len(group_prompt),
-                    len(collected_relationships),
-                )
+            async def _run_relationship_group(
+                group_index: int,
+                group: Any,
+                *,
+                count_progress: bool = True,
+            ) -> Dict[str, Any]:
+                nonlocal finished_group_count, successful_group_count
+                nonlocal failed_group_count, last_group_error
+                nonlocal completed_pair_count, merge_duplicate_count
+                nonlocal total_prompt_chars, total_scoped_schema_chars
 
-                group_started_at = time.time()
+                await gate.acquire()
                 try:
-                    group_result = await MetadataGeneratorService._invoke_json(
-                        llm,
-                        RelationshipRecommendationResult,
-                        system_prompt,
-                        group_prompt,
+                    group_schema = (
+                        MetadataRelationshipCandidateService.render_group_schema(
+                            group,
+                            relationship_table_index,
+                        )
                     )
-                except Exception as exc:
-                    failed_group_count += 1
-                    last_group_error = exc
-                    debug_groups.append({
-                        "group": group_index,
-                        "pair_count": len(group.pairs),
-                        "status": "error",
-                        "error": str(exc),
-                    })
+                    group_prompt = (
+                        f"这是候选关系组 {group_index}/{total_groups}。\n"
+                        "请完整判断 candidate_pairs 中的每个表对，并返回本组所有可靠关系。\n\n"
+                        f"{group_schema}"
+                    )
+                    compression_percent = max(
+                        0,
+                        int(
+                            100
+                            * (1 - len(group_schema) / max(len(schema_context), 1))
+                        ),
+                    )
+                    async with progress_lock:
+                        total_prompt_chars += len(group_prompt)
+                        total_scoped_schema_chars += len(group_schema)
+                        await MetadataGeneratorService._emit_progress(
+                            progress_callback,
+                            phase="scanning",
+                            message=(
+                                f"正在推导候选关系组 {group_index}/{total_groups}，"
+                                f"本组 {len(group.pairs)} 个表对"
+                            ),
+                            percent=10 + int(
+                                85 * finished_group_count / max(total_groups, 1)
+                            ),
+                            trace_id=trace_id,
+                            completed_units=successful_group_count,
+                            total_units=total_groups,
+                            remaining_units=total_groups - finished_group_count,
+                            unit_label="候选组",
+                            current_item=f"候选组 {group_index}/{total_groups}",
+                            current_page=0,
+                            batch_count=group_index,
+                            result_count=len(collected_relationships),
+                            candidate_pair_count=len(candidate_pairs),
+                            completed_pair_count=completed_pair_count,
+                            remaining_pair_count=(
+                                len(candidate_pairs) - completed_pair_count
+                            ),
+                        )
                     logger.warning(
-                        "关系推荐候选组失败，继续后续分组: trace_id=%s, "
-                        "dataset_id=%s, group=%s/%s, pair_count=%s, error=%s",
+                        "关系推荐开始请求候选组: trace_id=%s, dataset_id=%s, "
+                        "group=%s/%s, pair_count=%s, table_count=%s, "
+                        "full_schema_len=%s, scoped_schema_len=%s, "
+                        "compression_percent=%s, prompt_len=%s, collected=%s",
                         trace_id,
                         dataset_id,
                         group_index,
                         total_groups,
                         len(group.pairs),
-                        exc,
-                        exc_info=True,
+                        len(group.table_names),
+                        len(schema_context),
+                        len(group_schema),
+                        compression_percent,
+                        len(group_prompt),
+                        len(collected_relationships),
                     )
-                    await MetadataGeneratorService._emit_progress(
-                        progress_callback,
-                        phase="group_failed",
-                        message=(
-                            f"候选关系组 {group_index}/{total_groups} 失败，"
-                            "已记录并继续后续分组"
-                        ),
-                        percent=10 + int(
-                            85
-                            * successful_group_count
-                            / max(total_groups, 1)
-                        ),
-                        trace_id=trace_id,
-                        completed_units=successful_group_count,
-                        total_units=total_groups,
-                        remaining_units=total_groups - successful_group_count,
-                        unit_label="候选组",
-                        current_item=f"候选组 {group_index}/{total_groups}",
-                        current_page=0,
-                        batch_count=batch_number,
-                        result_count=len(collected_relationships),
-                        candidate_pair_count=len(candidate_pairs),
-                        completed_pair_count=completed_pair_count,
-                        remaining_pair_count=(
-                            len(candidate_pairs) - completed_pair_count
-                        ),
-                        stop_reason="partial_group_error",
-                    )
-                    continue
 
-                group_duration_ms = (time.time() - group_started_at) * 1000
-                successful_group_count += 1
-                completed_pair_count += len(group.pairs)
-                raw_relationships = (
-                    group_result.get("relationships", [])
-                    if isinstance(group_result, dict)
-                    else []
-                )
-                group_new_count = 0
-                group_duplicate_count = 0
-                rejection_reasons: List[str] = []
-                for relationship in raw_relationships:
-                    is_valid, rejection_reason = (
-                        MetadataRelationshipCandidateService.validate_relationship(
-                            relationship,
-                            group,
-                            relationship_table_index,
+                    group_started_at = time.time()
+                    try:
+                        group_result = await MetadataGeneratorService._invoke_json(
+                            llm,
+                            RelationshipRecommendationResult,
+                            system_prompt,
+                            group_prompt,
                         )
-                    )
-                    if not is_valid:
-                        rejection_reasons.append(rejection_reason)
-                        continue
-                    relationship_key = MetadataGeneratorService._relationship_pair_key(
-                        relationship
-                    )
-                    if relationship_key is None:
-                        rejection_reasons.append("invalid_relationship_key")
-                        continue
-                    if relationship_key in collected_keys:
-                        group_duplicate_count += 1
-                        continue
-                    collected_keys.add(relationship_key)
-                    collected_relationships.append(relationship)
-                    new_cache_items.append({
-                        "source_table": relationship.get("source_table"),
-                        "target_table": relationship.get("target_table"),
-                        "condition": relationship.get("condition"),
-                        "ts": time.time(),
-                    })
-                    group_new_count += 1
+                    except Exception as exc:
+                        if is_rate_limit_error(exc):
+                            await gate.note_rate_limit()
+                            logger.warning(
+                                "关系推荐候选组触发限流，将重入队: trace_id=%s, "
+                                "dataset_id=%s, group=%s/%s, error=%s",
+                                trace_id,
+                                dataset_id,
+                                group_index,
+                                total_groups,
+                                exc,
+                            )
+                            return {
+                                "group": group_index,
+                                "pair_count": len(group.pairs),
+                                "table_count": len(group.table_names),
+                                "status": "rate_limited",
+                                "error": str(exc),
+                                "scoped_schema_len": len(group_schema),
+                                "compression_percent": compression_percent,
+                            }
 
-                rejection_counts = (
-                    MetadataRelationshipCandidateService.count_rejection_reasons(
-                        rejection_reasons
-                    )
-                )
-                debug_groups.append({
-                    "group": group_index,
-                    "pair_count": len(group.pairs),
-                    "table_count": len(group.table_names),
-                    "raw_count": len(raw_relationships),
-                    "new_count": group_new_count,
-                    "duplicate_count": group_duplicate_count,
-                    "rejection_counts": rejection_counts,
-                    "scoped_schema_len": len(group_schema),
-                    "compression_percent": compression_percent,
-                    "duration_ms": round(group_duration_ms, 2),
-                    "status": "completed",
-                })
-                logger.warning(
-                    "关系推荐候选组完成: trace_id=%s, dataset_id=%s, "
-                    "group=%s/%s, pair_count=%s, raw_count=%s, new_count=%s, "
-                    "duplicate_count=%s, rejected=%s, rejection_counts=%s, "
-                    "total=%s, duration_ms=%.2f",
-                    trace_id,
-                    dataset_id,
-                    group_index,
-                    total_groups,
-                    len(group.pairs),
-                    len(raw_relationships),
-                    group_new_count,
-                    group_duplicate_count,
-                    len(rejection_reasons),
-                    rejection_counts,
-                    len(collected_relationships),
-                    group_duration_ms,
-                )
+                        payload = {
+                            "group": group_index,
+                            "pair_count": len(group.pairs),
+                            "table_count": len(group.table_names),
+                            "status": "error",
+                            "error": str(exc),
+                            "scoped_schema_len": len(group_schema),
+                            "compression_percent": compression_percent,
+                        }
+                        if count_progress:
+                            async with progress_lock:
+                                failed_group_count += 1
+                                finished_group_count += 1
+                                last_group_error = exc
+                                await MetadataGeneratorService._emit_progress(
+                                    progress_callback,
+                                    phase="group_failed",
+                                    message=(
+                                        f"候选关系组 {group_index}/{total_groups} 失败，"
+                                        "已记录并继续后续分组"
+                                    ),
+                                    percent=10 + int(
+                                        85
+                                        * finished_group_count
+                                        / max(total_groups, 1)
+                                    ),
+                                    trace_id=trace_id,
+                                    completed_units=successful_group_count,
+                                    total_units=total_groups,
+                                    remaining_units=(
+                                        total_groups - finished_group_count
+                                    ),
+                                    unit_label="候选组",
+                                    current_item=(
+                                        f"候选组 {group_index}/{total_groups}"
+                                    ),
+                                    current_page=0,
+                                    batch_count=group_index,
+                                    result_count=len(collected_relationships),
+                                    candidate_pair_count=len(candidate_pairs),
+                                    completed_pair_count=completed_pair_count,
+                                    remaining_pair_count=(
+                                        len(candidate_pairs) - completed_pair_count
+                                    ),
+                                    stop_reason="partial_group_error",
+                                )
+                        logger.warning(
+                            "关系推荐候选组失败，继续后续分组: trace_id=%s, "
+                            "dataset_id=%s, group=%s/%s, pair_count=%s, error=%s",
+                            trace_id,
+                            dataset_id,
+                            group_index,
+                            total_groups,
+                            len(group.pairs),
+                            exc,
+                            exc_info=True,
+                        )
+                        return payload
 
-                remaining_groups = total_groups - successful_group_count
-                elapsed_seconds = max(time.time() - start_llm, 0.001)
-                estimated_remaining_seconds = int(
-                    elapsed_seconds
-                    / max(batch_number, 1)
-                    * remaining_groups
+                    group_duration_ms = (time.time() - group_started_at) * 1000
+                    raw_relationships = (
+                        group_result.get("relationships", [])
+                        if isinstance(group_result, dict)
+                        else []
+                    )
+                    group_new_count = 0
+                    group_duplicate_count = 0
+                    rejection_reasons: List[str] = []
+                    await gate.note_success()
+                    rejection_counts: Dict[str, int] = {}
+                    if count_progress:
+                        async with progress_lock:
+                            for relationship in raw_relationships:
+                                is_valid, rejection_reason = (
+                                    MetadataRelationshipCandidateService
+                                    .validate_relationship(
+                                        relationship,
+                                        group,
+                                        relationship_table_index,
+                                    )
+                                )
+                                if not is_valid:
+                                    rejection_reasons.append(rejection_reason)
+                                    continue
+                                relationship_key = (
+                                    MetadataGeneratorService._relationship_pair_key(
+                                        relationship
+                                    )
+                                )
+                                if relationship_key is None:
+                                    rejection_reasons.append(
+                                        "invalid_relationship_key"
+                                    )
+                                    continue
+                                if relationship_key in collected_keys:
+                                    group_duplicate_count += 1
+                                    merge_duplicate_count += 1
+                                    continue
+                                collected_keys.add(relationship_key)
+                                collected_relationships.append(relationship)
+                                new_cache_items.append({
+                                    "source_table": relationship.get(
+                                        "source_table"
+                                    ),
+                                    "target_table": relationship.get(
+                                        "target_table"
+                                    ),
+                                    "condition": relationship.get("condition"),
+                                    "ts": time.time(),
+                                })
+                                group_new_count += 1
+
+                            successful_group_count += 1
+                            finished_group_count += 1
+                            completed_pair_count += len(group.pairs)
+                            remaining_groups = total_groups - finished_group_count
+                            elapsed_seconds = max(time.time() - start_llm, 0.001)
+                            estimated_remaining_seconds = int(
+                                elapsed_seconds
+                                / max(finished_group_count, 1)
+                                * remaining_groups
+                            )
+                            rejection_counts = (
+                                MetadataRelationshipCandidateService
+                                .count_rejection_reasons(rejection_reasons)
+                            )
+                            logger.warning(
+                                "关系推荐候选组完成: trace_id=%s, dataset_id=%s, "
+                                "group=%s/%s, pair_count=%s, raw_count=%s, "
+                                "new_count=%s, duplicate_count=%s, rejected=%s, "
+                                "rejection_counts=%s, total=%s, duration_ms=%.2f",
+                                trace_id,
+                                dataset_id,
+                                group_index,
+                                total_groups,
+                                len(group.pairs),
+                                len(raw_relationships),
+                                group_new_count,
+                                group_duplicate_count,
+                                len(rejection_reasons),
+                                rejection_counts,
+                                len(collected_relationships),
+                                group_duration_ms,
+                            )
+                            await MetadataGeneratorService._emit_progress(
+                                progress_callback,
+                                phase="group_completed",
+                                message=(
+                                    f"候选关系组 {group_index}/{total_groups} 完成，"
+                                    f"新增 {group_new_count} 条，"
+                                    f"剩余 {remaining_groups} 组"
+                                ),
+                                percent=10 + int(
+                                    85
+                                    * finished_group_count
+                                    / max(total_groups, 1)
+                                ),
+                                trace_id=trace_id,
+                                completed_units=successful_group_count,
+                                total_units=total_groups,
+                                remaining_units=remaining_groups,
+                                unit_label="候选组",
+                                current_item=(
+                                    f"候选组 {group_index}/{total_groups}"
+                                ),
+                                current_page=0,
+                                batch_count=group_index,
+                                result_count=len(collected_relationships),
+                                estimated_remaining_seconds=(
+                                    estimated_remaining_seconds
+                                ),
+                                candidate_pair_count=len(candidate_pairs),
+                                completed_pair_count=completed_pair_count,
+                                remaining_pair_count=(
+                                    len(candidate_pairs) - completed_pair_count
+                                ),
+                            )
+
+                    return {
+                        "group": group_index,
+                        "pair_count": len(group.pairs),
+                        "table_count": len(group.table_names),
+                        "raw_count": len(raw_relationships),
+                        "new_count": group_new_count,
+                        "duplicate_count": group_duplicate_count,
+                        "rejection_counts": rejection_counts,
+                        "scoped_schema_len": len(group_schema),
+                        "compression_percent": compression_percent,
+                        "duration_ms": round(group_duration_ms, 2),
+                        "status": "completed",
+                    }
+                finally:
+                    await gate.release()
+
+            if candidate_groups:
+                gather_results = await asyncio.gather(
+                    *[
+                        _run_relationship_group(group_index, group)
+                        for group_index, group in enumerate(
+                            candidate_groups, start=1
+                        )
+                    ],
+                    return_exceptions=True,
                 )
-                await MetadataGeneratorService._emit_progress(
-                    progress_callback,
-                    phase="group_completed",
-                    message=(
-                        f"候选关系组 {group_index}/{total_groups} 完成，"
-                        f"新增 {group_new_count} 条，剩余 {remaining_groups} 组"
-                    ),
-                    percent=10 + int(
-                        85 * successful_group_count / max(total_groups, 1)
-                    ),
-                    trace_id=trace_id,
-                    completed_units=successful_group_count,
-                    total_units=total_groups,
-                    remaining_units=remaining_groups,
-                    unit_label="候选组",
-                    current_item=f"候选组 {group_index}/{total_groups}",
-                    current_page=0,
-                    batch_count=batch_number,
-                    result_count=len(collected_relationships),
-                    estimated_remaining_seconds=estimated_remaining_seconds,
-                    candidate_pair_count=len(candidate_pairs),
-                    completed_pair_count=completed_pair_count,
-                    remaining_pair_count=len(candidate_pairs) - completed_pair_count,
+                for index, item in enumerate(gather_results):
+                    group_index = index + 1
+                    if isinstance(item, Exception):
+                        failed_group_count += 1
+                        finished_group_count += 1
+                        last_group_error = item
+                        group_payloads[index] = {
+                            "group": group_index,
+                            "pair_count": len(candidate_groups[index].pairs),
+                            "table_count": len(
+                                candidate_groups[index].table_names
+                            ),
+                            "status": "error",
+                            "error": str(item),
+                        }
+                        logger.warning(
+                            "关系推荐候选组未捕获异常: trace_id=%s, "
+                            "group=%s/%s, error=%s",
+                            trace_id,
+                            group_index,
+                            total_groups,
+                            item,
+                            exc_info=True,
+                        )
+                        continue
+                    group_payloads[index] = item
+
+                max_requeue = (
+                    MetadataGeneratorService.RELATIONSHIP_GROUP_RATE_LIMIT_REQUEUE
                 )
+                for _requeue_round in range(max_requeue):
+                    retry_indexes = [
+                        idx
+                        for idx, payload in enumerate(group_payloads)
+                        if payload and payload.get("status") == "rate_limited"
+                    ]
+                    if not retry_indexes:
+                        break
+                    rate_limited_requeue_count += len(retry_indexes)
+                    logger.info(
+                        "关系推荐限流重入队: trace_id=%s, round=%s, "
+                        "groups=%s, concurrency=%s",
+                        trace_id,
+                        _requeue_round + 1,
+                        [idx + 1 for idx in retry_indexes],
+                        gate.limit,
+                    )
+                    retry_results = await asyncio.gather(
+                        *[
+                            _run_relationship_group(
+                                idx + 1,
+                                candidate_groups[idx],
+                                count_progress=True,
+                            )
+                            for idx in retry_indexes
+                        ],
+                        return_exceptions=True,
+                    )
+                    for idx, item in zip(retry_indexes, retry_results):
+                        if isinstance(item, Exception):
+                            if is_rate_limit_error(item):
+                                group_payloads[idx] = {
+                                    "group": idx + 1,
+                                    "pair_count": len(
+                                        candidate_groups[idx].pairs
+                                    ),
+                                    "table_count": len(
+                                        candidate_groups[idx].table_names
+                                    ),
+                                    "status": "rate_limited",
+                                    "error": str(item),
+                                }
+                            else:
+                                failed_group_count += 1
+                                finished_group_count += 1
+                                last_group_error = item
+                                group_payloads[idx] = {
+                                    "group": idx + 1,
+                                    "pair_count": len(
+                                        candidate_groups[idx].pairs
+                                    ),
+                                    "table_count": len(
+                                        candidate_groups[idx].table_names
+                                    ),
+                                    "status": "error",
+                                    "error": str(item),
+                                }
+                        else:
+                            group_payloads[idx] = item
+
+                for idx, payload in enumerate(group_payloads):
+                    if payload and payload.get("status") == "rate_limited":
+                        payload["status"] = "error"
+                        payload["error"] = (
+                            payload.get("error") or "rate_limited"
+                        )
+                        failed_group_count += 1
+                        finished_group_count += 1
+                        last_group_error = RuntimeError(
+                            str(payload.get("error"))
+                        )
+                        logger.warning(
+                            "关系推荐候选组限流重试耗尽: trace_id=%s, "
+                            "group=%s/%s",
+                            trace_id,
+                            idx + 1,
+                            total_groups,
+                        )
+
+                for payload in group_payloads:
+                    if payload is None:
+                        continue
+                    if payload.get("status") == "error":
+                        debug_groups.append({
+                            "group": payload.get("group"),
+                            "pair_count": payload.get("pair_count"),
+                            "table_count": payload.get("table_count"),
+                            "status": "error",
+                            "error": payload.get("error"),
+                        })
+                    else:
+                        debug_groups.append({
+                            "group": payload.get("group"),
+                            "pair_count": payload.get("pair_count"),
+                            "table_count": payload.get("table_count"),
+                            "raw_count": payload.get("raw_count", 0),
+                            "new_count": payload.get("new_count", 0),
+                            "duplicate_count": payload.get(
+                                "duplicate_count", 0
+                            ),
+                            "rejection_counts": payload.get(
+                                "rejection_counts"
+                            ),
+                            "scoped_schema_len": payload.get(
+                                "scoped_schema_len"
+                            ),
+                            "compression_percent": payload.get(
+                                "compression_percent"
+                            ),
+                            "duration_ms": payload.get("duration_ms"),
+                            "status": "completed",
+                        })
 
             if total_groups and successful_group_count == 0 and last_group_error:
                 raise RuntimeError(
@@ -1515,6 +3015,10 @@ class MetadataGeneratorService:
                     "completed_group_count": successful_group_count,
                     "failed_group_count": failed_group_count,
                     "remaining_group_count": failed_group_count,
+                    "group_concurrency": concurrency,
+                    "effective_concurrency": gate.limit,
+                    "rate_limited_requeue_count": rate_limited_requeue_count,
+                    "merge_duplicate_count": merge_duplicate_count,
                     "completed_pair_count": completed_pair_count,
                     "remaining_pair_count": len(candidate_pairs) - completed_pair_count,
                     "total_prompt_chars": total_prompt_chars,

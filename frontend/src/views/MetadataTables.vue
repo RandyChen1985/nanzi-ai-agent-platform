@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import axios from '../utils/axios'
 import { metadataApi } from '../api/metadata'
 import type { Dataset, Table, RecommendColumnSemanticResult } from '../api/metadata'
@@ -26,6 +26,7 @@ const { isAdmin: _isAdmin, hasPermission } = useUser()
 const { showToast } = useToast()
 
 const route = useRoute()
+const router = useRouter()
 const datasetId = Number(route.params.id)
 
 const dataset = ref<Dataset | null>(null)
@@ -225,6 +226,11 @@ const initialPermView = computed(() => {
   return PERM_VIEWS.includes(view) ? (view as 'subjects' | 'tables' | 'rows') : undefined
 })
 
+const setActiveTab = (tab: string) => {
+  if (!VALID_TABS.includes(tab) || activeTab.value === tab) return
+  activeTab.value = tab
+}
+
 // 行级隔离策略弹窗：和元数据管理列表页的「数据行策略」菜单用的是同一个组件，
 // 所以在详情页直接弹，不用跳回列表页再点菜单。
 const showRowPolicyModal = ref(false)
@@ -244,6 +250,18 @@ watch(
     activeTab.value = resolveTabFromRoute()
   },
 )
+// 点击 Tab 时写回 ?tab=，避免地址栏仍停在 visualization 却实际在「实体关系」等页签
+watch(activeTab, (tab) => {
+  const current = String(route.query.tab || '').trim()
+  if (current === tab) return
+  const nextQuery = { ...route.query }
+  if (tab === 'tables') {
+    delete nextQuery.tab
+  } else {
+    nextQuery.tab = tab
+  }
+  void router.replace({ query: nextQuery })
+})
 
 // Edit Mode
 const editingTable = ref<Table | null>(null)
@@ -921,7 +939,7 @@ defineExpose({ fetchMetrics })
     <div class="border-b border-gray-200">
       <nav class="-mb-px flex space-x-6" aria-label="Tabs">
         <button
-          @click="activeTab = 'tables'"
+          @click="setActiveTab('tables')"
           :class="[activeTab === 'tables' ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300', 'whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm transition-colors duration-200 ease-in-out flex items-center gap-2']"
         >
           数据表
@@ -930,7 +948,7 @@ defineExpose({ fetchMetrics })
           >{{ tables.length }}</span>
         </button>
         <button
-          @click="activeTab = 'metrics'"
+          @click="setActiveTab('metrics')"
           :class="[activeTab === 'metrics' ? 'border-amber-500 text-amber-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300', 'whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm transition-colors duration-200 ease-in-out flex items-center gap-2']"
         >
           业务指标
@@ -939,7 +957,7 @@ defineExpose({ fetchMetrics })
           >{{ dataset?.metric_count || 0 }}</span>
         </button>
         <button
-          @click="activeTab = 'relationships'"
+          @click="setActiveTab('relationships')"
           :class="[activeTab === 'relationships' ? 'border-purple-500 text-purple-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300', 'whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm transition-colors duration-200 ease-in-out flex items-center gap-2']"
         >
           实体关系
@@ -948,21 +966,21 @@ defineExpose({ fetchMetrics })
           >{{ dataset?.relationship_count || 0 }}</span>
         </button>
         <button
-          @click="activeTab = 'visualization'"
+          @click="setActiveTab('visualization')"
           :class="[activeTab === 'visualization' ? 'border-indigo-500 text-indigo-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300', 'whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm transition-colors duration-200 ease-in-out flex items-center gap-2']"
         >
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/></svg>
           可视化
         </button>
         <button
-          @click="activeTab = 'changelog'"
+          @click="setActiveTab('changelog')"
           :class="[activeTab === 'changelog' ? 'border-red-500 text-red-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300', 'whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm transition-colors duration-200 ease-in-out flex items-center gap-2']"
         >
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           变更日志
         </button>
         <button
-          @click="activeTab = 'permissions'"
+          @click="setActiveTab('permissions')"
           :class="[activeTab === 'permissions' ? 'border-emerald-500 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300', 'whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm transition-colors duration-200 ease-in-out flex items-center gap-2']"
         >
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
@@ -1167,12 +1185,17 @@ defineExpose({ fetchMetrics })
         :dataset-id="datasetId"
         :tables="tables"
         @count-change="handleRelationshipCountChange"
+        @go-visualization="setActiveTab('visualization')"
       />
     </div>
 
     <!-- Content: Visualization -->
     <div v-if="activeTab === 'visualization'">
-      <SchemaGraph :dataset-id="datasetId" :tables="tables" />
+      <SchemaGraph
+        :dataset-id="datasetId"
+        :tables="tables"
+        @go-relationships="setActiveTab('relationships')"
+      />
     </div>
 
     <!-- Content: Changelog -->

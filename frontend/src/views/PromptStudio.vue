@@ -227,7 +227,8 @@ const runOptimize = async () => {
     const res = await axios.post(
       "/api/portal/prompts/optimize",
       { content: currentDetail.value.content },
-      { signal },
+      // 润色可能含一次解析失败重试，单次 LLM 常需 30–50s，默认 60s 会误报「优化失败」
+      { signal, timeout: 180000 },
     );
     if (signal.aborted) return;
     optimizeSuggestions.value = res.data.suggestions || [];
@@ -242,7 +243,15 @@ const runOptimize = async () => {
     ) {
       return;
     }
-    showToast(err.response?.data?.detail || "优化失败", "error");
+    const timedOut =
+      err?.code === "ECONNABORTED" ||
+      /timeout/i.test(String(err?.message || ""));
+    showToast(
+      timedOut
+        ? "AI 润色超时，请稍后重试或先缩短提示词"
+        : err.response?.data?.detail || "优化失败",
+      "error",
+    );
   } finally {
     if (optimizeAbort?.signal === signal) {
       optimizeAbort = null;
@@ -1463,7 +1472,7 @@ watch(
     <ConfirmModal
       v-if="showOptimizeConfirm"
       title="AI 提示词润色"
-      message="AI 将针对当前内容生成 8 个侧重点不同的优化方案（含工具调用、反幻觉、输出契约等高级范式），大约需要几秒钟。是否开始？"
+      message="AI 将针对当前内容生成 3 个侧重点不同的优化方案（结构化、清晰约束与反幻觉、输出契约），大约需要几秒钟。是否开始？"
       confirmText="开始润色"
       cancelText="取消"
       @confirm="runOptimize"
@@ -1515,7 +1524,7 @@ watch(
             <div class="text-base font-bold text-gray-900 mb-2">
               AI 正在深度优化中...
             </div>
-            <div class="text-xs text-gray-400 mb-5">正在为您生成 8 个差异化方案</div>
+            <div class="text-xs text-gray-400 mb-5">正在为您生成 3 个差异化方案</div>
             <button
               type="button"
               class="px-4 py-2 text-xs font-semibold text-gray-600 bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded-xl transition-colors"

@@ -114,6 +114,8 @@ ALLOWED_PAGE_PATHS = (
     "/dashboard/memory",
     "/dashboard/prompts",
     "/dashboard/tasks",
+    "/dashboard/event-sources",
+    "/dashboard/inbound-events",
     "/dashboard/agent-debug",
     "/dashboard/playground",
     "/dashboard/widget-debug",
@@ -302,6 +304,19 @@ _RAW_SEED: List[BuiltinMenuNode] = [
         icon="widget",
         path="/dashboard/widget-debug",
         active_route_names="WidgetDebugger",
+        desktop_only=True,
+    ),
+    # 放在分组末尾，避免插入中间改变既有节点 sort_order、拖垮冻结的 V176 基线。
+    BuiltinMenuNode(
+        code="menu:event_center",
+        node_type=NODE_PAGE,
+        label="事件中心",
+        parent_code="group:agent_platform",
+        permission_code="menu:event_center",
+        icon="signal",
+        path="/dashboard/event-sources",
+        active_route_names="EventSources,EventSourceDetail,InboundEvents",
+        description="企业事件来源、路由与入站日志（专业/管理）",
         desktop_only=True,
     ),
     # ---------- ChatBI 开发平台 ----------
@@ -871,6 +886,24 @@ _RAW_SEED: List[BuiltinMenuNode] = [
         node_type=NODE_ELEMENT,
         label="任务管理 (增删改执行)",
         parent_code="menu:task_center",
+    ),
+    BuiltinMenuNode(
+        code="element:event_source:manage",
+        node_type=NODE_ELEMENT,
+        label="事件来源管理（登记 / 启停 / 映射发布）",
+        parent_code="menu:event_center",
+    ),
+    BuiltinMenuNode(
+        code="element:event_route:manage",
+        node_type=NODE_ELEMENT,
+        label="事件路由管理",
+        parent_code="menu:event_center",
+    ),
+    BuiltinMenuNode(
+        code="element:event:read",
+        node_type=NODE_ELEMENT,
+        label="入站事件查看与重放",
+        parent_code="menu:event_center",
     ),
 ]
 
