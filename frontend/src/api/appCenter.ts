@@ -66,6 +66,29 @@ export interface AppExecutionListItem {
   finished_at?: string | null
 }
 
+export interface AppInvokeStartResult {
+  ok: boolean
+  app_id: string
+  agent_id?: string | null
+  status: string
+  execution_id: string
+  outcome?: { state?: string }
+}
+
+export interface AppInvokeResult {
+  ok: boolean
+  app_id?: string
+  agent_id?: string | null
+  status: string
+  execution_id: string
+  content?: string
+  conversation_id?: string | null
+  trace_id?: string | null
+  error_code?: string | null
+  message?: string | null
+  outcome?: { state?: string; error?: string | null; summary?: string }
+}
+
 export interface ExternalLaunchTicket {
   ticket: string
   external_url: string
@@ -148,6 +171,22 @@ export const appCenterApi = {
     const body = data?.data ?? data
     const items = Array.isArray(body?.items) ? (body.items as AppExecutionListItem[]) : []
     return { items }
+  },
+  async invokeApp(
+    appId: string,
+    payload?: { prompt?: string | null; agent_id?: string | null },
+  ): Promise<AppInvokeStartResult> {
+    const { data } = await axios.post(
+      `/api/portal/app-center/apps/${encodeURIComponent(appId)}/invoke`,
+      payload ?? {},
+    )
+    return (data?.data ?? data) as AppInvokeStartResult
+  },
+  async getInvokeResult(appId: string, executionId: string): Promise<AppInvokeResult> {
+    const { data } = await axios.get(
+      `/api/portal/app-center/apps/${encodeURIComponent(appId)}/invoke/${encodeURIComponent(executionId)}`,
+    )
+    return (data?.data ?? data) as AppInvokeResult
   },
   async listMyExecutions(limit?: number): Promise<{ items: AppExecutionListItem[] }> {
     const { data } = await axios.get('/api/portal/app-center/executions', {

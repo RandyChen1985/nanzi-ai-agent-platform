@@ -20,6 +20,7 @@ from app.services.app_center import (
     enrich_user_app_permissions,
     get_app_record,
     get_app_record_from_db,
+    get_invoke_outcome,
     invoke_app_channel2,
     list_app_records,
     list_published_app_records,
@@ -311,7 +312,7 @@ async def invoke_app(
     body: AppInvokeRequest = AppInvokeRequest(),
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """通道②：门禁 + 调用已绑定已发布 Agent；返回 content 与 execution_id。"""
+    """通道②方案 B：门禁后立即返回 pending + execution_id，后台跑 Agent。"""
     try:
         return await invoke_app_channel2(
             user,
@@ -319,6 +320,19 @@ async def invoke_app(
             prompt=body.prompt,
             agent_id=body.agent_id,
         )
+    except AppCenterGateError as err:
+        raise _http_from_gate(err) from err
+
+
+@router.get("/apps/{app_id}/invoke/{execution_id}")
+async def get_app_invoke_result(
+    app_id: str,
+    execution_id: str,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """查询异步 invoke 结果（outcome.state 对齐事件底座）。"""
+    try:
+        return await get_invoke_outcome(user, execution_id, app_id=app_id)
     except AppCenterGateError as err:
         raise _http_from_gate(err) from err
 

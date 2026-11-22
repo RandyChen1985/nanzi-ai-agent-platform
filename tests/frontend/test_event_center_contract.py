@@ -119,20 +119,25 @@ def test_detail_page_key_copy_and_ingest_url():
 
 
 def test_sources_and_inbound_pages_exist_with_actions():
+    """事件中心工作台：顶 Tab 合入来源 + 入站；旧 inbound 路由重定向。"""
     sources = _read(SOURCES)
     assert "新建来源" in sources
-    assert "/dashboard/inbound-events" in sources
+    assert "事件中心" in sources
+    assert "入站事件" in sources
+    assert 'tab === \'inbound\'' in sources or 'tab === "inbound"' in sources or "setTab('inbound')" in sources
     assert "eventIngressApi" in sources
+    assert "重放" in sources
+    assert "failed" in sources
+    assert "queued" in sources
+    assert "派发结局" in sources
+    assert "detail.dispatch.summary" in sources
+    assert "detail.dispatch.run_id" in sources
+    assert "detail.dispatch.attempts" in sources
 
     inbound = _read(INBOUND)
-    assert "重放" in inbound
-    assert "failed" in inbound
-    assert "queued" in inbound
-    assert "eventIngressApi" in inbound
-    assert "派发结局" in inbound
-    assert "detail.dispatch.summary" in inbound
-    assert "detail.dispatch.run_id" in inbound
-    assert "detail.dispatch.attempts" in inbound
+    assert "event-sources" in inbound
+    assert "tab" in inbound
+    assert "正在打开事件中心" in inbound
 
 
 def test_api_helper_dispatch_labels_and_ingest_builder():

@@ -139,19 +139,62 @@ def get_app_record(app_id: str) -> Optional[AppRecord]:
     return base
 
 
+def _record_from_cache_dict(data: Dict[str, Any]) -> AppRecord:
+    """Redis catalog 缓存 dict → AppRecord。"""
+    return AppRecord(
+        app_id=str(data.get("app_id") or ""),
+        name=str(data.get("name") or ""),
+        path=str(data.get("path") or ""),
+        runtime_enabled=bool(data.get("runtime_enabled", True)),
+        bound_agent_id=(str(data["bound_agent_id"]).strip() or None)
+        if data.get("bound_agent_id")
+        else None,
+        listing_status=str(data.get("listing_status") or "draft"),
+        description=data.get("description"),
+        full_description=data.get("full_description"),
+        category=data.get("category"),
+        keywords=tuple(data.get("keywords") or ()),
+        capabilities=tuple(data.get("capabilities") or ()),
+        icon=data.get("icon"),
+        tone=data.get("tone"),
+        publisher=data.get("publisher"),
+        permissions_hint=data.get("permissions_hint"),
+        sort_order=int(data.get("sort_order") or 100),
+        app_type=str(data.get("app_type") or "internal"),
+        external_url=(str(data["external_url"]).strip() or None) if data.get("external_url") else None,
+        bound_event_topics=tuple(data.get("bound_event_topics") or ()),
+        api_key_enabled=bool(data.get("api_key_enabled", False)),
+        invoke_timeout_seconds=int(data.get("invoke_timeout_seconds") or 25),
+    )
+
+
 async def get_app_record_from_db(app_id: str) -> Optional[AppRecord]:
-    """每次读库，消除多实例内存漂移；表不可用时回退内存种子。"""
+    """读库（Redis 短 TTL 缓存）；表不可用时回退内存种子。"""
     key = (app_id or "").strip()
     if not key:
         return None
     if _FORCE_MEMORY_ONLY:
         return get_app_record(key)
     try:
-        from app.services.app_center.catalog_store import fetch_row_by_app_id, row_to_record
+        from app.services.app_center.catalog_cache import get_cached_catalog_dict, set_cached_catalog_dict
+        from app.services.app_center.catalog_store import (
+            fetch_row_by_app_id,
+            record_to_public_dict,
+            row_to_record,
+        )
+
+        cached = await get_cached_catalog_dict(key)
+        if cached is not None:
+            rec = _record_from_cache_dict(cached)
+            override = _env_bound_agent_id(key)
+            if override:
+                return replace(rec, bound_agent_id=override)
+            return rec
 
         row = await fetch_row_by_app_id(key)
         if row is not None:
             rec = row_to_record(row)
+            await set_cached_catalog_dict(key, record_to_public_dict(rec))
             override = _env_bound_agent_id(key)
             if override:
                 return replace(rec, bound_agent_id=override)

@@ -157,7 +157,14 @@ async def _update_fields(app_id: str, **fields: Any) -> Optional[AppRecord]:
         await db.commit()
         again = await db.execute(select(AppCatalogEntry).where(AppCatalogEntry.app_id == key))
         row = again.scalar_one_or_none()
-        return row_to_record(row) if row is not None else None
+        record = row_to_record(row) if row is not None else None
+    try:
+        from app.services.app_center.catalog_cache import invalidate_catalog_cache
+
+        await invalidate_catalog_cache(key)
+    except Exception:  # noqa: BLE001
+        pass
+    return record
 
 
 def filter_published(records: Sequence[AppRecord]) -> tuple:
@@ -260,6 +267,12 @@ async def insert_catalog_row(
             await db.rollback()
             raise
         await db.refresh(row)
+    try:
+        from app.services.app_center.catalog_cache import invalidate_catalog_cache
+
+        await invalidate_catalog_cache(key)
+    except Exception:  # noqa: BLE001
+        pass
     return row_to_record(row)
 
 

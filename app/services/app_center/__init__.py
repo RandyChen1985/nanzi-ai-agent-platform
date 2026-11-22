@@ -17,7 +17,7 @@ from app.services.app_center.catalog import (
     set_listing_status,
     set_runtime_enabled,
 )
-from app.services.app_center.invoke import invoke_app_channel2
+from app.services.app_center.invoke import get_invoke_outcome, invoke_app_channel2
 from app.services.app_center.runtime import (
     AppCenterGateError,
     assert_app_callable,
@@ -42,6 +42,7 @@ __all__ = [
     "enrich_user_app_permissions",
     "get_app_record",
     "get_app_record_from_db",
+    "get_invoke_outcome",
     "invoke_app_channel2",
     "user_can_open_app",
     "list_app_records",

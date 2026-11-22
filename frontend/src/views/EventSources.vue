@@ -1,17 +1,28 @@
 <script setup lang="ts">
 /**
- * 事件中心 · 来源列表（专业模式）。
- * 登记 / 启停；详情页做映射、试投、路由与密钥。
+ * 事件中心工作台（对齐技能页顶 Tab）：
+ * - 事件来源：登记 / 启停 / 进配置
+ * - 入站事件：筛选 / 详情 / 重放
+ * 菜单入口仍为 /dashboard/event-sources；?tab=inbound 打开入站。
  */
-import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { eventIngressApi, type EventSource } from '../api/eventIngress'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  eventIngressApi,
+  type EventSource,
+  type InboundEvent,
+} from '../api/eventIngress'
 import { useToast } from '../composables/useToast'
 
+type WorkTab = 'sources' | 'inbound'
+
+const route = useRoute()
 const router = useRouter()
 const { showToast } = useToast()
 
-const loading = ref(false)
+const activeTab = ref<WorkTab>('sources')
+
+const loadingSources = ref(false)
 const sources = ref<EventSource[]>([])
 const showCreate = ref(false)
 const creating = ref(false)
@@ -23,15 +34,88 @@ const form = ref({
   enabled: true,
 })
 
+const loadingEvents = ref(false)
+const items = ref<InboundEvent[]>([])
+const total = ref(0)
+const page = ref(1)
+const size = ref(20)
+const sourceKey = ref('')
+const statusFilter = ref('')
+const detail = ref<InboundEvent | null>(null)
+const detailLoading = ref(false)
+
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
+const enabledCount = computed(() => sources.value.filter((s) => s.enabled).length)
+
+const STATUS_OPTIONS = [
+  { value: '', label: '全部状态' },
+  { value: 'queued', label: '排队中' },
+  { value: 'dispatched', label: '已派发' },
+  { value: 'failed', label: '失败' },
+  { value: 'unmatched', label: '未匹配' },
+  { value: 'received', label: '已接收' },
+  { value: 'awaiting', label: '等待中' },
+  { value: 'dispatching', label: '派发中' },
+]
+
+const STATUS_LABEL: Record<string, string> = {
+  queued: '排队中',
+  dispatched: '已派发',
+  failed: '失败',
+  unmatched: '未匹配',
+  received: '已接收',
+  awaiting: '等待中',
+  dispatching: '派发中',
+}
+
+function statusLabel(status: string) {
+  return STATUS_LABEL[status] || status || '—'
+}
+
+function statusClass(status: string) {
+  if (status === 'failed') return 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+  if (status === 'queued' || status === 'dispatching' || status === 'awaiting') {
+    return 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+  }
+  if (status === 'dispatched') return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+  return 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'
+}
+
+function canReplay(status: string) {
+  return status === 'failed' || status === 'queued'
+}
+
+function syncTabFromRoute() {
+  const tab = String(route.query.tab || '')
+  activeTab.value = tab === 'inbound' ? 'inbound' : 'sources'
+  if (activeTab.value === 'inbound') {
+    sourceKey.value = String(route.query.source_key || '')
+    statusFilter.value = String(route.query.status || '')
+  }
+}
+
+function setTab(tab: WorkTab) {
+  activeTab.value = tab
+  const query: Record<string, string> = {}
+  if (tab === 'inbound') {
+    query.tab = 'inbound'
+    if (sourceKey.value.trim()) query.source_key = sourceKey.value.trim()
+    if (statusFilter.value) query.status = statusFilter.value
+  }
+  void router.replace({ path: '/dashboard/event-sources', query })
+  if (tab === 'sources') void loadSources()
+  else void loadEvents()
+}
+
 async function loadSources() {
-  loading.value = true
+  loadingSources.value = true
   try {
     const data = await eventIngressApi.listSources()
     sources.value = data.items || []
   } catch (e: any) {
     showToast(e?.response?.data?.detail || '加载事件来源失败', 'error')
   } finally {
-    loading.value = false
+    loadingSources.value = false
   }
 }
 
@@ -61,7 +145,7 @@ async function createSource() {
       enabled: true,
     }
     await loadSources()
-    router.push(`/dashboard/event-sources/${created.id}`)
+    void router.push(`/dashboard/event-sources/${created.id}`)
   } catch (e: any) {
     showToast(e?.response?.data?.detail || '创建失败', 'error')
   } finally {
@@ -79,159 +163,558 @@ async function toggleEnabled(row: EventSource) {
   }
 }
 
-onMounted(loadSources)
+async function loadEvents() {
+  loadingEvents.value = true
+  try {
+    const data = await eventIngressApi.listInboundEvents({
+      source_key: sourceKey.value.trim() || undefined,
+      status: statusFilter.value || undefined,
+      page: page.value,
+      size: size.value,
+    })
+    items.value = data.items || []
+    total.value = data.total || 0
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '加载入站事件失败', 'error')
+  } finally {
+    loadingEvents.value = false
+  }
+}
+
+function applyFilters() {
+  page.value = 1
+  void router.replace({
+    path: '/dashboard/event-sources',
+    query: {
+      tab: 'inbound',
+      ...(sourceKey.value.trim() ? { source_key: sourceKey.value.trim() } : {}),
+      ...(statusFilter.value ? { status: statusFilter.value } : {}),
+    },
+  })
+  void loadEvents()
+}
+
+async function openDetail(row: InboundEvent) {
+  detailLoading.value = true
+  detail.value = null
+  try {
+    detail.value = await eventIngressApi.getInboundEvent(row.id)
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '加载详情失败', 'error')
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function replay(row: InboundEvent) {
+  if (!canReplay(row.status)) {
+    showToast('仅失败或排队中的事件可重放', 'error')
+    return
+  }
+  try {
+    const updated = await eventIngressApi.replayInboundEvent(row.id)
+    showToast('已重新入队', 'success')
+    if (detail.value?.id === row.id) detail.value = updated
+    await loadEvents()
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '重放失败', 'error')
+  }
+}
+
+function formatTime(value?: string | null) {
+  if (!value) return '—'
+  try {
+    return new Date(value).toLocaleString()
+  } catch {
+    return value
+  }
+}
+
+watch(
+  () => [route.query.tab, route.query.source_key, route.query.status],
+  () => {
+    const prev = activeTab.value
+    syncTabFromRoute()
+    if (activeTab.value === 'inbound' && (prev !== 'inbound' || route.query.source_key || route.query.status)) {
+      void loadEvents()
+    }
+  },
+)
+
+onMounted(() => {
+  syncTabFromRoute()
+  if (activeTab.value === 'inbound') void loadEvents()
+  else void loadSources()
+})
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <h1 class="text-2xl font-semibold text-gray-900">事件中心</h1>
-        <p class="mt-1 text-sm text-gray-500">
-          登记企业 Webhook 来源，配置确定性映射后异步派发到智能体。
+  <div class="flex min-h-0 flex-col gap-0">
+    <div class="mb-3 flex flex-wrap items-end justify-between gap-3">
+      <div class="min-w-0">
+        <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">事件中心</h1>
+        <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
+          管理企业 Webhook 来源，查看入站与派发结果
         </p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <router-link
-          to="/dashboard/inbound-events"
-          class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+      <button
+        v-if="activeTab === 'sources'"
+        type="button"
+        class="inline-flex items-center rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+        @click="showCreate = true"
+      >
+        新建来源
+      </button>
+      <button
+        v-else
+        type="button"
+        class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
+        @click="loadEvents"
+      >
+        刷新
+      </button>
+    </div>
+
+    <!-- 顶部分区 Tab（对齐技能工作台） -->
+    <div
+      class="mb-4 flex items-center overflow-x-auto border-b border-gray-200 [scrollbar-width:none] dark:border-gray-800 [&::-webkit-scrollbar]:hidden"
+    >
+      <button
+        type="button"
+        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
+        :class="
+          activeTab === 'sources'
+            ? 'border-emerald-500 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
+            : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
+        "
+        @click="setTab('sources')"
+      >
+        事件来源
+        <span
+          class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+          :class="
+            activeTab === 'sources'
+              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+              : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+          "
         >
-          入站事件
-        </router-link>
+          {{ sources.length || enabledCount || 0 }}
+        </span>
+      </button>
+      <button
+        type="button"
+        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
+        :class="
+          activeTab === 'inbound'
+            ? 'border-emerald-500 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
+            : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
+        "
+        @click="setTab('inbound')"
+      >
+        入站事件
+        <span
+          v-if="activeTab === 'inbound' && total"
+          class="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+        >
+          {{ total }}
+        </span>
+      </button>
+    </div>
+
+    <!-- 来源面板 -->
+    <div v-if="activeTab === 'sources'" class="rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
+      <div v-if="loadingSources" class="px-4 py-16 text-center text-sm text-gray-400">加载来源…</div>
+      <div
+        v-else-if="!sources.length"
+        class="mx-4 my-6 rounded-xl border border-dashed border-gray-200 py-12 text-center dark:border-gray-700"
+      >
+        <p class="text-sm text-gray-500 dark:text-gray-400">还没有事件来源</p>
+        <p class="mt-1 text-xs text-gray-400">登记 Webhook 来源后，即可配置映射与试投</p>
         <button
           type="button"
-          class="inline-flex items-center rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          class="mt-4 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
           @click="showCreate = true"
         >
           新建来源
         </button>
       </div>
+      <div v-else class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-gray-100 dark:divide-gray-800">
+          <thead>
+            <tr class="text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+              <th class="px-4 py-3">名称</th>
+              <th class="px-4 py-3">来源标识</th>
+              <th class="px-4 py-3">验签头</th>
+              <th class="px-4 py-3">状态</th>
+              <th class="px-4 py-3 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
+            <tr
+              v-for="row in sources"
+              :key="row.id"
+              class="hover:bg-gray-50/80 dark:hover:bg-gray-900/50"
+            >
+              <td class="px-4 py-3 text-sm font-medium text-gray-900 dark:text-gray-100">
+                <router-link
+                  :to="`/dashboard/event-sources/${row.id}`"
+                  class="text-blue-600 hover:text-blue-800 dark:text-blue-400"
+                >
+                  {{ row.name }}
+                </router-link>
+              </td>
+              <td class="px-4 py-3 font-mono text-xs text-gray-600 dark:text-gray-300">{{ row.source_key }}</td>
+              <td class="px-4 py-3 font-mono text-xs text-gray-500">{{ row.verify_header }}</td>
+              <td class="px-4 py-3">
+                <span
+                  class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                  :class="row.enabled ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
+                >
+                  {{ row.enabled ? '启用' : '停用' }}
+                </span>
+              </td>
+              <td class="px-4 py-3 text-right text-sm">
+                <button
+                  type="button"
+                  class="mr-3 text-blue-600 hover:text-blue-800 dark:text-blue-400"
+                  @click="router.push(`/dashboard/event-sources/${row.id}`)"
+                >
+                  配置
+                </button>
+                <button
+                  type="button"
+                  class="text-gray-500 hover:text-gray-800 dark:hover:text-gray-200"
+                  @click="toggleEnabled(row)"
+                >
+                  {{ row.enabled ? '停用' : '启用' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
-    <div class="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
-      <table class="min-w-full divide-y divide-gray-200">
-        <thead class="bg-gray-50">
-          <tr>
-            <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">名称</th>
-            <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">来源标识</th>
-            <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">验签头</th>
-            <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">状态</th>
-            <th class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500">操作</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-gray-200 bg-white">
-          <tr v-if="loading">
-            <td colspan="5" class="px-4 py-10 text-center text-sm text-gray-500">加载中…</td>
-          </tr>
-          <tr v-else-if="!sources.length">
-            <td colspan="5" class="px-4 py-10 text-center text-sm text-gray-500">暂无事件来源，点击「新建来源」开始。</td>
-          </tr>
-          <tr
-            v-for="row in sources"
-            :key="row.id"
-            class="hover:bg-gray-50"
+    <!-- 入站面板 -->
+    <div v-else class="space-y-3">
+      <div class="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
+        <div class="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label class="mb-1 block text-xs font-medium text-gray-500">来源标识</label>
+            <input
+              v-model="sourceKey"
+              type="search"
+              placeholder="筛选来源"
+              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              @keyup.enter="applyFilters"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-medium text-gray-500">状态</label>
+            <select
+              v-model="statusFilter"
+              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+            >
+              <option v-for="opt in STATUS_OPTIONS" :key="opt.value || 'all'" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+          </div>
+          <div class="flex items-end gap-2">
+            <button
+              type="button"
+              class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+              @click="applyFilters"
+            >
+              筛选
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+              @click="loadEvents"
+            >
+              刷新
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
+        <div v-if="loadingEvents" class="px-4 py-16 text-center text-sm text-gray-400">加载事件…</div>
+        <div
+          v-else-if="!items.length"
+          class="mx-4 my-6 rounded-xl border border-dashed border-gray-200 py-12 text-center text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400"
+        >
+          暂无入站事件
+        </div>
+        <template v-else>
+          <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-100 dark:divide-gray-800">
+              <thead>
+                <tr class="text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                  <th class="px-4 py-3">时间</th>
+                  <th class="px-4 py-3">来源</th>
+                  <th class="px-4 py-3">类型</th>
+                  <th class="px-4 py-3">外部编号</th>
+                  <th class="px-4 py-3">状态</th>
+                  <th class="px-4 py-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
+                <tr v-for="row in items" :key="row.id" class="hover:bg-gray-50/80 dark:hover:bg-gray-900/50">
+                  <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-600 dark:text-gray-300">
+                    {{ formatTime(row.created_at) }}
+                  </td>
+                  <td class="px-4 py-3 font-mono text-xs text-gray-700 dark:text-gray-200">{{ row.source_key }}</td>
+                  <td class="px-4 py-3 text-sm text-gray-800 dark:text-gray-100">{{ row.type }}</td>
+                  <td
+                    class="max-w-[12rem] truncate px-4 py-3 font-mono text-xs text-gray-500"
+                    :title="row.external_id"
+                  >
+                    {{ row.external_id }}
+                  </td>
+                  <td class="px-4 py-3">
+                    <span
+                      class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                      :class="statusClass(row.status)"
+                    >
+                      {{ statusLabel(row.status) }}
+                    </span>
+                  </td>
+                  <td class="whitespace-nowrap px-4 py-3 text-right text-sm">
+                    <button
+                      type="button"
+                      class="mr-3 text-blue-600 hover:text-blue-800 dark:text-blue-400"
+                      @click="openDetail(row)"
+                    >
+                      详情
+                    </button>
+                    <button
+                      v-if="canReplay(row.status)"
+                      type="button"
+                      class="text-amber-700 hover:text-amber-900 dark:text-amber-400"
+                      @click="replay(row)"
+                    >
+                      重放
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div
+            class="flex items-center justify-between border-t border-gray-100 bg-gray-50/80 px-4 py-3 text-sm text-gray-600 dark:border-gray-800 dark:bg-gray-900/40 dark:text-gray-400"
           >
-            <td class="px-4 py-3 text-sm font-medium text-gray-900">
-              <router-link :to="`/dashboard/event-sources/${row.id}`" class="text-blue-600 hover:text-blue-800">
-                {{ row.name }}
-              </router-link>
-            </td>
-            <td class="px-4 py-3 font-mono text-sm text-gray-700">{{ row.source_key }}</td>
-            <td class="px-4 py-3 font-mono text-xs text-gray-600">{{ row.verify_header }}</td>
-            <td class="px-4 py-3 text-sm">
-              <span
-                class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium"
-                :class="row.enabled ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'"
-              >
-                {{ row.enabled ? '启用' : '停用' }}
-              </span>
-            </td>
-            <td class="px-4 py-3 text-right text-sm">
+            <span>共 {{ total }} 条 · 第 {{ page }} / {{ totalPages }} 页</span>
+            <div class="flex gap-2">
               <button
                 type="button"
-                class="mr-3 text-blue-600 hover:text-blue-800"
-                @click="router.push(`/dashboard/event-sources/${row.id}`)"
+                class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900"
+                :disabled="page <= 1"
+                @click="page--; loadEvents()"
               >
-                配置
+                上一页
               </button>
               <button
                 type="button"
-                class="text-gray-600 hover:text-gray-900"
-                @click="toggleEnabled(row)"
+                class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900"
+                :disabled="page >= totalPages"
+                @click="page++; loadEvents()"
               >
-                {{ row.enabled ? '停用' : '启用' }}
+                下一页
               </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+            </div>
+          </div>
+        </template>
+      </div>
     </div>
 
+    <!-- 新建来源 -->
     <div
       v-if="showCreate"
       class="fixed inset-0 z-40 flex items-center justify-center bg-gray-900/40 p-4"
       @click.self="showCreate = false"
     >
-      <div class="w-full max-w-lg rounded-lg bg-white shadow-xl">
-        <div class="border-b border-gray-200 px-5 py-4">
-          <h2 class="text-lg font-medium text-gray-900">新建事件来源</h2>
+      <div class="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-xl dark:bg-gray-950">
+        <div class="border-b border-gray-100 px-5 py-4 dark:border-gray-800">
+          <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">新建事件来源</h2>
+          <p class="mt-0.5 text-xs text-gray-500">创建后在配置页完成映射与试投</p>
         </div>
         <div class="space-y-4 px-5 py-4">
           <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700">来源标识 source_key</label>
+            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">来源标识</label>
             <input
               v-model="form.source_key"
               type="text"
               placeholder="如 erp-orders"
-              class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
             />
-            <p class="mt-1 text-xs text-gray-500">写入 ingest URL，创建后勿轻易改名。</p>
+            <p class="mt-1 text-xs text-gray-400">写入入站地址，创建后请勿轻易改名</p>
           </div>
           <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700">显示名称</label>
+            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">显示名称</label>
             <input
               v-model="form.name"
               type="text"
-              class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
             />
           </div>
           <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700">说明</label>
+            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">说明</label>
             <textarea
               v-model="form.description"
               rows="2"
-              class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
             />
           </div>
           <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700">验签头</label>
+            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">验签头</label>
             <input
               v-model="form.verify_header"
               type="text"
-              class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
             />
           </div>
-          <label class="flex items-center gap-2 text-sm text-gray-700">
+          <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
             <input v-model="form.enabled" type="checkbox" class="rounded border-gray-300 text-blue-600" />
             创建后立即启用
           </label>
         </div>
-        <div class="flex justify-end gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3">
+        <div class="flex justify-end gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3 dark:border-gray-800 dark:bg-gray-900/50">
           <button
             type="button"
-            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
             @click="showCreate = false"
           >
             取消
           </button>
           <button
             type="button"
-            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
             :disabled="creating"
             @click="createSource"
           >
             {{ creating ? '创建中…' : '创建' }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 事件详情 -->
+    <div
+      v-if="detail || detailLoading"
+      class="fixed inset-0 z-40 flex items-center justify-center bg-gray-900/40 p-4"
+      @click.self="detail = null"
+    >
+      <div class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-xl dark:bg-gray-950">
+        <div class="flex items-center justify-between border-b border-gray-100 px-5 py-4 dark:border-gray-800">
+          <div>
+            <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">事件详情</h2>
+            <p v-if="detail" class="mt-0.5 text-xs text-gray-500">{{ statusLabel(detail.status) }}</p>
+          </div>
+          <button type="button" class="rounded-lg px-2 py-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600" @click="detail = null">
+            ✕
+          </button>
+        </div>
+        <div v-if="detailLoading && !detail" class="p-8 text-center text-sm text-gray-500">加载中…</div>
+        <div v-else-if="detail" class="space-y-3 px-5 py-4 text-sm">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <span class="text-xs text-gray-500">编号</span>
+              <div class="break-all font-mono text-xs">{{ detail.id }}</div>
+            </div>
+            <div>
+              <span class="text-xs text-gray-500">状态</span>
+              <div>
+                <span class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold" :class="statusClass(detail.status)">
+                  {{ statusLabel(detail.status) }}
+                </span>
+              </div>
+            </div>
+            <div>
+              <span class="text-xs text-gray-500">来源</span>
+              <div class="font-mono text-xs">{{ detail.source_key }}</div>
+            </div>
+            <div>
+              <span class="text-xs text-gray-500">类型</span>
+              <div>{{ detail.type }}</div>
+            </div>
+            <div>
+              <span class="text-xs text-gray-500">外部编号</span>
+              <div class="break-all font-mono text-xs">{{ detail.external_id }}</div>
+            </div>
+            <div>
+              <span class="text-xs text-gray-500">时间</span>
+              <div>{{ formatTime(detail.created_at) }}</div>
+            </div>
+          </div>
+          <div>
+            <div class="text-xs text-gray-500">摘要</div>
+            <div class="mt-0.5">{{ detail.summary || '—' }}</div>
+          </div>
+          <div v-if="detail.dispatch" class="rounded-xl border border-gray-100 bg-gray-50 p-3 dark:border-gray-800 dark:bg-gray-900/50">
+            <div class="mb-2 text-sm font-semibold text-gray-800 dark:text-gray-100">派发结局</div>
+            <div class="grid grid-cols-2 gap-2 text-sm">
+              <div>
+                <span class="text-xs text-gray-500">状态</span>
+                <div>{{ statusLabel(detail.status) }}</div>
+              </div>
+              <div>
+                <span class="text-xs text-gray-500">运行编号</span>
+                <div class="break-all font-mono text-xs">{{ detail.dispatch.run_id || '—' }}</div>
+              </div>
+              <div class="col-span-2">
+                <span class="text-xs text-gray-500">结果摘要</span>
+                <div class="whitespace-pre-wrap">{{ detail.dispatch.summary || '—' }}</div>
+              </div>
+              <div v-if="detail.dispatch.error" class="col-span-2">
+                <span class="text-xs text-gray-500">错误</span>
+                <div class="text-rose-700 dark:text-rose-300">{{ detail.dispatch.error }}</div>
+              </div>
+              <div>
+                <span class="text-xs text-gray-500">尝试次数</span>
+                <div>{{ detail.dispatch.attempts ?? '—' }}</div>
+              </div>
+              <div>
+                <span class="text-xs text-gray-500">完成时间</span>
+                <div>{{ formatTime(detail.dispatch.finished_at) }}</div>
+              </div>
+            </div>
+          </div>
+          <details>
+            <summary class="cursor-pointer text-xs text-gray-500">技术明细</summary>
+            <div class="mt-2 space-y-2">
+              <div>
+                <div class="text-xs text-gray-500">route_hits</div>
+                <pre class="mt-1 max-h-32 overflow-auto rounded-lg bg-gray-50 p-2 font-mono text-xs dark:bg-gray-900">{{ JSON.stringify(detail.route_hits, null, 2) }}</pre>
+              </div>
+              <div v-if="detail.dispatch">
+                <div class="text-xs text-gray-500">dispatch</div>
+                <pre class="mt-1 max-h-32 overflow-auto rounded-lg bg-gray-50 p-2 font-mono text-xs dark:bg-gray-900">{{ JSON.stringify(detail.dispatch, null, 2) }}</pre>
+              </div>
+              <div>
+                <div class="text-xs text-gray-500">原始预览</div>
+                <pre class="mt-1 max-h-40 overflow-auto rounded-lg bg-gray-50 p-2 font-mono text-xs dark:bg-gray-900">{{ detail.raw_preview || '—' }}</pre>
+              </div>
+            </div>
+          </details>
+          <div class="flex justify-end gap-2 border-t border-gray-100 pt-3 dark:border-gray-800">
+            <button
+              v-if="canReplay(detail.status)"
+              type="button"
+              class="rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white hover:bg-amber-700"
+              @click="replay(detail)"
+            >
+              重放
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+              @click="detail = null"
+            >
+              关闭
+            </button>
+          </div>
         </div>
       </div>
     </div>

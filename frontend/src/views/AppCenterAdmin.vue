@@ -172,6 +172,16 @@ function scopeSummary(row: AppCenterRecord): string {
   return '全部可开角色'
 }
 
+function filterCount(key: Filter): number {
+  switch (key) {
+    case 'runtime_on': return items.value.filter((r) => r.runtime_enabled).length
+    case 'runtime_off': return items.value.filter((r) => !r.runtime_enabled).length
+    case 'published': return items.value.filter((r) => r.listing_status === 'published').length
+    case 'not_published': return items.value.filter((r) => r.listing_status !== 'published').length
+    default: return items.value.length
+  }
+}
+
 function openConfig(row: AppCenterRecord) {
   void router.push({ name: 'AppCenterAdminDetail', params: { appId: row.app_id } })
 }
@@ -195,15 +205,16 @@ onMounted(() => {
 
 <template>
   <div class="space-y-4">
+    <!-- Header -->
     <header class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div class="min-w-0">
         <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100">应用管理</h1>
         <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
-          企业已登记应用 · 配置启用、可见与绑定
+          登记应用、控制上架与运行，并绑定分析能力
         </p>
       </div>
-      <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-        <label class="relative block w-full sm:w-64">
+      <div class="flex w-full items-center gap-2 sm:w-auto">
+        <label class="relative block min-w-0 flex-1 sm:w-64 sm:flex-none">
           <span class="sr-only">搜索名称或 app_id</span>
           <svg
             class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
@@ -225,116 +236,133 @@ onMounted(() => {
         </label>
         <button
           type="button"
-          class="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+          class="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
           @click="openRegister"
         >
           登记应用
         </button>
         <button
           type="button"
-          class="rounded-lg bg-gray-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-gray-800 disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900"
+          class="shrink-0 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
           :disabled="loading"
           @click="load"
+          title="刷新"
         >
-          刷新
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
         </button>
       </div>
     </header>
 
-    <div class="flex flex-wrap items-center gap-2">
+    <!-- Filter tabs (like skills workbench top tabs) -->
+    <div class="flex items-center overflow-x-auto border-b border-gray-200 dark:border-gray-700 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       <button
         v-for="chip in FILTERS"
         :key="chip.key"
         type="button"
-        class="rounded-full px-3 py-1 text-xs font-medium ring-1 ring-inset transition-colors"
+        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-4 sm:text-sm"
         :class="
           filter === chip.key
-            ? 'bg-blue-50 text-blue-700 ring-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:ring-blue-800'
-            : 'bg-white text-gray-600 ring-gray-200 hover:bg-gray-50 dark:bg-gray-900/40 dark:text-gray-300 dark:ring-gray-700'
+            ? 'border-blue-600 text-blue-600'
+            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
         "
         @click="filter = chip.key"
       >
         {{ chip.label }}
+        <span
+          class="ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+          :class="filter === chip.key ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
+        >
+          {{ chip.key === 'all' ? items.length : filterCount(chip.key) }}
+        </span>
       </button>
     </div>
 
-    <div class="overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-      <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-800">
-        <thead class="bg-gray-50 text-left text-xs font-medium tracking-wide text-gray-500 dark:bg-gray-900/80 dark:text-gray-400">
-          <tr>
-            <th class="px-4 py-3">应用</th>
-            <th class="px-4 py-3">目录</th>
-            <th class="px-4 py-3">运行</th>
-            <th class="px-4 py-3">可用范围</th>
-            <th class="px-4 py-3">操作</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
-          <tr v-if="loading">
-            <td colspan="5" class="px-4 py-8 text-center text-gray-400">加载中…</td>
-          </tr>
-          <tr v-else-if="!items.length">
-            <td colspan="5" class="px-4 py-8 text-center text-gray-400">暂无登记应用</td>
-          </tr>
-          <tr v-else-if="!filtered.length">
-            <td colspan="5" class="px-4 py-8 text-center text-gray-400">没有匹配的应用</td>
-          </tr>
-          <tr
-            v-for="row in filtered"
-            :key="row.app_id"
-            class="text-gray-800 dark:text-gray-200"
-          >
-            <td class="px-4 py-3">
-              <div class="flex items-center gap-3">
-                <span
-                  class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-semibold"
-                  :class="toneClass(row)"
-                  aria-hidden="true"
-                >
-                  {{ (row.name || '?').slice(0, 1) }}
-                </span>
-                <div class="min-w-0">
-                  <div class="font-medium">{{ row.name }}</div>
-                  <div class="mt-0.5 font-mono text-[11px] text-gray-500">{{ row.app_id }}</div>
-                </div>
-              </div>
-            </td>
-            <td class="px-4 py-3">
-              <span
-                class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium"
-                :class="listingBadgeClass(row.listing_status)"
-              >
-                {{ listingLabel[row.listing_status || ''] || row.listing_status || '—' }}
-              </span>
-            </td>
-            <td class="px-4 py-3">
-              <span
-                class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium"
-                :class="
-                  row.runtime_enabled
-                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
-                "
-              >
-                <span class="h-1.5 w-1.5 rounded-full bg-current" />
-                {{ row.runtime_enabled ? '已启用' : '已停用' }}
-              </span>
-            </td>
-            <td class="px-4 py-3 text-sm text-gray-600 dark:text-gray-300">
-              {{ scopeSummary(row) }}
-            </td>
-            <td class="px-4 py-3">
-              <button
-                type="button"
-                class="rounded-lg px-2.5 py-1 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200 hover:bg-gray-50 dark:text-gray-200 dark:ring-gray-700 dark:hover:bg-gray-800"
-                @click="openConfig(row)"
-              >
-                配置
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <!-- Loading -->
+    <div v-if="loading" class="rounded-2xl border border-dashed border-gray-200 py-16 text-center text-sm text-gray-400 dark:border-gray-700">
+      加载中…
+    </div>
+
+    <!-- Empty: no apps registered -->
+    <div
+      v-else-if="!items.length"
+      class="rounded-2xl border border-dashed border-gray-300 bg-gray-50 px-4 py-12 text-center dark:border-gray-700 dark:bg-gray-900/30"
+    >
+      <p class="text-sm text-gray-500 dark:text-gray-400">还没有登记应用</p>
+      <button
+        type="button"
+        class="mt-2 text-xs font-semibold text-blue-600 hover:underline"
+        @click="openRegister"
+      >
+        去登记
+      </button>
+    </div>
+
+    <!-- Empty: no match -->
+    <div
+      v-else-if="!filtered.length"
+      class="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-10 text-center dark:border-gray-700 dark:bg-gray-900/30"
+    >
+      <p class="text-sm text-gray-500 dark:text-gray-400">没有匹配的应用</p>
+    </div>
+
+    <!-- App card list -->
+    <div v-else class="divide-y divide-gray-100 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:divide-gray-800 dark:border-gray-700 dark:bg-gray-950/40">
+      <div
+        v-for="row in filtered"
+        :key="row.app_id"
+        class="flex items-center gap-4 px-4 py-3.5 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800/40"
+      >
+        <!-- Icon -->
+        <span
+          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-base font-bold"
+          :class="toneClass(row)"
+          aria-hidden="true"
+        >
+          {{ (row.name || '?').slice(0, 1) }}
+        </span>
+
+        <!-- Name + meta -->
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">{{ row.name }}</span>
+            <!-- listing badge -->
+            <span
+              class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
+              :class="listingBadgeClass(row.listing_status)"
+            >
+              {{ listingLabel[row.listing_status || ''] || row.listing_status || '草稿' }}
+            </span>
+            <!-- runtime badge -->
+            <span
+              class="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
+              :class="
+                row.runtime_enabled
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+              "
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-current" />
+              {{ row.runtime_enabled ? '运行中' : '已停用' }}
+            </span>
+          </div>
+          <div class="mt-0.5 flex items-center gap-3">
+            <span class="font-mono text-[11px] text-gray-400 dark:text-gray-500">{{ row.app_id }}</span>
+            <span v-if="row.category" class="text-[11px] text-gray-400 dark:text-gray-500">{{ row.category }}</span>
+            <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ scopeSummary(row) }}</span>
+          </div>
+        </div>
+
+        <!-- Action -->
+        <button
+          type="button"
+          class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:ring-gray-700 dark:hover:bg-gray-800"
+          @click="openConfig(row)"
+        >
+          配置
+        </button>
+      </div>
     </div>
 
     <div

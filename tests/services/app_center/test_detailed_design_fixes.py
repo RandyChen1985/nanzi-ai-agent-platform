@@ -55,16 +55,22 @@ def _expense(**kwargs):
 async def test_invoke_agent_not_ready_writes_audit(monkeypatch):
     reset_registry_for_tests({"expense": _expense()})
     logs = AsyncMock()
+    jobs = []
+
+    def _schedule(coro):
+        jobs.append(coro)
 
     async def _fake_run(**kwargs):
         return {"content": "", "status": "awaiting_permission", "trace_id": "tr-w"}
 
+    monkeypatch.setattr("app.services.app_center.invoke._schedule_invoke_job", _schedule)
     monkeypatch.setattr("app.services.app_center.invoke.run_app_agent", _fake_run)
     monkeypatch.setattr("app.services.app_center.invoke.AppCenterAuditService.log", logs)
-    with pytest.raises(AppCenterGateError) as ei:
-        await invoke_app_channel2(_user(), "expense")
-    assert ei.value.code == "agent_not_ready"
-    assert logs.await_count >= 1
-    kwargs = logs.await_args.kwargs
-    assert kwargs["action"] == "invoke"
-    assert kwargs["status_code"] == 502
+    out = await invoke_app_channel2(_user(), "expense")
+    assert out["status"] == "pending"
+    while jobs:
+        await jobs.pop(0)
+    assert any(c.kwargs.get("status_code") == 502 for c in logs.await_args_list)
+    fail = [c for c in logs.await_args_list if c.kwargs.get("status_code") == 502][0]
+    assert fail.kwargs["action"] == "invoke"
+    assert fail.kwargs.get("error_message") == "agent_not_ready"

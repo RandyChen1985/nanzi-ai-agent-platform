@@ -357,7 +357,7 @@ const router = createRouter({
           path: 'event-sources',
           name: 'EventSources',
           component: () => import('../views/EventSources.vue'),
-          meta: { perm: 'menu:event_center', title: '事件来源' }
+          meta: { perm: 'menu:event_center', title: '事件中心' }
         },
         {
           path: 'event-sources/:id',

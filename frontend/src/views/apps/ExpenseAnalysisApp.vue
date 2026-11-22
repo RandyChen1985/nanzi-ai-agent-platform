@@ -1,6 +1,6 @@
 <template>
-  <div class="space-y-3 sm:space-y-4">
-    <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+  <div class="flex min-h-0 flex-col gap-0">
+    <div class="mb-3 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div class="min-w-0">
         <button
           type="button"
@@ -12,135 +12,146 @@
           </svg>
           返回应用中心
         </button>
-        <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">
-          费用分析
-        </h1>
-        <p class="mt-1 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
-          只读样板：打开 → 门禁 → 通道②调已发布 Agent → 结果与执行编号可追溯。不写回业务权威源。
+        <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">费用分析</h1>
+        <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
+          基于已发布能力给出费用概览与异常提示，结果只读、可追溯
         </p>
       </div>
       <span
-        class="inline-flex shrink-0 items-center rounded-lg px-2.5 py-1 text-xs font-semibold"
-        :class="channelReady
-          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-          : 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'"
+        class="inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-[11px] font-semibold"
+        :class="
+          channelReady
+            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+            : 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+        "
       >
-        {{ channelReady ? '通道②已就绪' : '示意 · 待绑定 Agent' }}
+        {{ channelReady ? '可分析' : gateLoading ? '检查中…' : '暂不可用' }}
       </span>
-    </header>
+    </div>
 
-    <p class="text-xs text-gray-400 dark:text-gray-500">
-      app_id：<code class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-gray-800 dark:text-gray-300">{{ APP_ID }}</code>
-      <span v-if="boundAgentId" class="ml-2">
-        agent：<code class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-gray-800 dark:text-gray-300">{{ boundAgentId }}</code>
-      </span>
-    </p>
+    <!-- 顶部分区 -->
+    <div
+      class="mb-4 flex items-center overflow-x-auto border-b border-gray-200 [scrollbar-width:none] dark:border-gray-800 [&::-webkit-scrollbar]:hidden"
+    >
+      <button
+        type="button"
+        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-4 sm:text-sm"
+        :class="
+          activeTab === 'analyze'
+            ? 'border-emerald-500 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
+            : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400'
+        "
+        @click="activeTab = 'analyze'"
+      >
+        分析
+      </button>
+      <button
+        type="button"
+        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-4 sm:text-sm"
+        :class="
+          activeTab === 'history'
+            ? 'border-emerald-500 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
+            : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400'
+        "
+        @click="activeTab = 'history'; loadRecentExecutions()"
+      >
+        近期记录
+        <span
+          v-if="recentExecutions.length"
+          class="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+        >
+          {{ recentExecutions.length }}
+        </span>
+      </button>
+    </div>
 
-    <section class="grid gap-2.5 sm:grid-cols-3">
+    <div v-if="activeTab === 'analyze'" class="space-y-3">
       <div
-        v-for="card in overviewCards"
-        :key="card.label"
-        class="rounded-xl border border-gray-200/80 bg-white px-3.5 py-3 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
+        v-if="!gateLoading && !gateOk"
+        class="rounded-2xl border border-amber-200/80 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-100"
       >
-        <div class="text-xs text-gray-400 dark:text-gray-500">{{ card.label }}</div>
-        <div class="mt-1 text-xl font-bold text-gray-900 dark:text-gray-100">{{ card.value }}</div>
-        <div class="mt-0.5 text-[11px] text-gray-400">{{ card.hint }}</div>
+        {{ gateFriendlyMessage }}
       </div>
-    </section>
 
-    <section class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-      <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">运行门禁（P0-0b）</h2>
-      <p class="mt-2 text-xs" :class="gateOk ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
-        {{ gateLabel }}
-      </p>
-      <p v-if="!boundAgentId && !gateLoading" class="mt-2 text-[11px] leading-5 text-gray-500 dark:text-gray-400">
-        在 <code class="font-mono">.env</code> 配置
-        <code class="font-mono">APP_CENTER_EXPENSE_AGENT_ID=&lt;已发布AgentId&gt;</code>
-        后重启服务，即可启用通道②。
-      </p>
-    </section>
-
-    <section class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-      <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">Agent 分析（通道②）</h2>
-      <label class="mt-2 block">
-        <span class="sr-only">分析提示</span>
+      <section class="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">提出分析问题</h2>
+          <span class="text-[11px] text-gray-400">{{ invokeHint }}</span>
+        </div>
         <textarea
           v-model="prompt"
-          rows="2"
-          placeholder="可选：自定义分析问题（留空用默认只读提示）"
-          class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+          rows="3"
+          placeholder="例如：本月费用有哪些异常？与上月相比如何？"
+          class="mt-3 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+          :disabled="invoking"
         />
-      </label>
-      <div class="mt-3 flex flex-wrap items-center gap-2">
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="rounded-lg px-3.5 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-gray-300 dark:disabled:bg-gray-700"
+            :class="canInvoke ? 'bg-blue-600 hover:bg-blue-700' : 'bg-gray-300 dark:bg-gray-700'"
+            :disabled="!canInvoke || invoking"
+            @click="runInvoke"
+          >
+            {{ invoking ? '分析中…' : '开始分析' }}
+          </button>
+          <span v-if="invoking" class="text-xs text-gray-400">正在生成，请稍候</span>
+        </div>
+
+        <div
+          v-if="invokeError"
+          class="mt-3 rounded-xl border border-rose-100 bg-rose-50 px-3 py-2.5 text-sm text-rose-700 dark:border-rose-900/40 dark:bg-rose-950/30 dark:text-rose-300"
+          role="alert"
+        >
+          {{ invokeError }}
+        </div>
+
+        <div
+          v-if="resultContent"
+          class="mt-3 space-y-2 rounded-xl border border-gray-100 bg-gray-50 px-3.5 py-3 dark:border-gray-800 dark:bg-gray-900/50"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-gray-500">分析结果</span>
+            <span v-if="executionId" class="font-mono text-[10px] text-gray-400">{{ executionId }}</span>
+          </div>
+          <div class="whitespace-pre-wrap text-sm leading-6 text-gray-800 dark:text-gray-100">{{ resultContent }}</div>
+        </div>
+      </section>
+    </div>
+
+    <div v-else class="rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
+      <div v-if="!recentExecutions.length" class="mx-4 my-8 rounded-xl border border-dashed border-gray-200 py-10 text-center dark:border-gray-700">
+        <p class="text-sm text-gray-500">还没有分析记录</p>
         <button
           type="button"
-          class="rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:bg-gray-300 dark:disabled:bg-gray-700"
-          :class="canInvoke ? 'bg-gray-900 hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900' : 'bg-gray-300 dark:bg-gray-700'"
-          :disabled="!canInvoke || invoking"
-          @click="runInvoke"
+          class="mt-3 text-xs font-semibold text-blue-600 hover:text-blue-800"
+          @click="activeTab = 'analyze'"
         >
-          {{ invoking ? '分析中…' : '分析费用' }}
+          去发起一次分析
         </button>
-        <span class="text-[11px] text-gray-400">{{ invokeHint }}</span>
       </div>
-
-      <div
-        v-if="invokeError"
-        class="mt-3 rounded-lg border border-rose-100 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/40 dark:bg-rose-950/30 dark:text-rose-300"
-        role="alert"
-      >
-        {{ invokeError }}
-      </div>
-
-      <div
-        v-if="resultContent"
-        class="mt-3 space-y-2 rounded-lg border border-gray-100 bg-gray-50 px-3 py-3 dark:border-gray-800 dark:bg-gray-900/50"
-      >
-        <div class="text-[11px] text-gray-500 dark:text-gray-400">
-          execution_id：
-          <code class="font-mono text-gray-700 dark:text-gray-300">{{ executionId || '—' }}</code>
-          <span v-if="conversationId" class="ml-2">
-            conversation：
-            <code class="font-mono text-gray-700 dark:text-gray-300">{{ conversationId }}</code>
+      <ul v-else class="divide-y divide-gray-100 dark:divide-gray-800">
+        <li
+          v-for="row in recentExecutions"
+          :key="row.execution_id"
+          class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
+        >
+          <div class="min-w-0">
+            <div class="truncate font-mono text-xs text-gray-700 dark:text-gray-200">{{ row.execution_id }}</div>
+            <div class="mt-0.5 text-[11px] text-gray-400">
+              {{ formatTime(row.created_at) }}
+              <span v-if="row.agent_id"> · {{ row.agent_id }}</span>
+            </div>
+          </div>
+          <span
+            class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold"
+            :class="historyStatusClass(row.status)"
+          >
+            {{ historyStatusLabel(row.status) }}
           </span>
-        </div>
-        <p class="whitespace-pre-wrap text-sm leading-6 text-gray-800 dark:text-gray-200">{{ resultContent }}</p>
-      </div>
-    </section>
-
-    <section class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-      <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">近期执行记录</h2>
-      <p class="mt-1 text-[11px] text-gray-400 dark:text-gray-500">最近 50 次通道②调用（不含提示词原文）</p>
-      <template v-if="recentExecutions.length">
-        <div class="mt-3 overflow-x-auto">
-          <table class="w-full min-w-[28rem] text-left text-xs text-gray-600 dark:text-gray-400">
-            <thead>
-              <tr class="border-b border-gray-100 text-[11px] text-gray-400 dark:border-gray-800">
-                <th class="pb-2 pr-3 font-medium">execution_id</th>
-                <th class="pb-2 pr-3 font-medium">status</th>
-                <th class="pb-2 pr-3 font-medium">agent</th>
-                <th class="pb-2 font-medium">时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="row in recentExecutions"
-                :key="row.execution_id"
-                class="border-b border-gray-50 last:border-0 dark:border-gray-800/60"
-              >
-                <td class="py-2 pr-3 font-mono text-[10px] text-gray-700 dark:text-gray-300">
-                  {{ row.execution_id }}
-                </td>
-                <td class="py-2 pr-3">{{ row.status }}</td>
-                <td class="py-2 pr-3 font-mono text-[10px]">{{ row.agent_id || '—' }}</td>
-                <td class="py-2 whitespace-nowrap text-[10px]">{{ row.created_at || '—' }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </template>
-      <p v-else class="mt-3 text-xs text-gray-400 dark:text-gray-500">暂无执行记录</p>
-    </section>
+        </li>
+      </ul>
+    </div>
   </div>
 </template>
 
@@ -150,11 +161,10 @@ import { useRouter } from "vue-router"
 import axios from "@/utils/axios"
 import { appCenterApi, type AppExecutionListItem } from "@/api/appCenter"
 
-/** 与目录 catalog.id 对齐的稳定 App 身份（ADR §3.3.1） */
 const APP_ID = "expense"
-
 const router = useRouter()
 
+const activeTab = ref<"analyze" | "history">("analyze")
 const gateLoading = ref(true)
 const gateOk = ref(false)
 const gateCode = ref<string | null>(null)
@@ -170,30 +180,23 @@ const conversationId = ref("")
 const recentExecutions = ref<AppExecutionListItem[]>([])
 
 const channelReady = computed(() => gateOk.value && Boolean(boundAgentId.value))
-const canInvoke = computed(() => channelReady.value)
+const canInvoke = computed(() => channelReady.value && !invoking.value)
 
-const gateLabel = computed(() => {
-  if (gateLoading.value) return "正在预检运行门禁…"
-  if (gateOk.value) {
-    return boundAgentId.value
-      ? "门禁通过，已绑定 Agent，可发起通道②分析"
-      : "门禁通过，但尚未绑定已发布 Agent"
+const gateFriendlyMessage = computed(() => {
+  if (gateCode.value === "runtime_disabled") return "此应用已暂停服务，请联系管理员启用后再试。"
+  if (gateCode.value === "agent_unbound" || (gateOk.value && !boundAgentId.value)) {
+    return "功能配置中，请联系管理员绑定分析能力后再使用。"
   }
-  if (gateCode.value) return `门禁未通过：${gateCode.value}${gateMessage.value ? ` · ${gateMessage.value}` : ""}`
-  return gateMessage.value || "门禁预检失败"
+  if (gateCode.value === "open_denied") return "当前账号无权打开此应用。"
+  if (gateCode.value) return gateMessage.value || "暂时无法使用，请稍后重试。"
+  return gateMessage.value || "暂时无法使用"
 })
 
 const invokeHint = computed(() => {
-  if (!gateOk.value) return "先通过运行门禁"
-  if (!boundAgentId.value) return "配置 APP_CENTER_EXPENSE_AGENT_ID 后可用"
-  return "结果将带 execution_id 便于追溯"
+  if (!gateOk.value) return "完成可用性检查后可分析"
+  if (!boundAgentId.value) return "等待管理员完成配置"
+  return "结果可在「近期记录」中回看"
 })
-
-const overviewCards = [
-  { label: "本月费用（示意）", value: "—", hint: "以 Agent 摘要为准" },
-  { label: "异常笔数（示意）", value: "—", hint: "只读分析" },
-  { label: "对比上月（示意）", value: "—", hint: "无业务写回" },
-]
 
 function detailFromError(err: unknown): { code?: string; message?: string } {
   const detail = (err as { response?: { data?: { detail?: { code?: string; message?: string } | string } } })
@@ -201,6 +204,36 @@ function detailFromError(err: unknown): { code?: string; message?: string } {
   if (detail && typeof detail === "object") return detail
   if (typeof detail === "string") return { message: detail }
   return {}
+}
+
+function formatTime(value?: string | null) {
+  if (!value) return "—"
+  try {
+    return new Date(value).toLocaleString()
+  } catch {
+    return value
+  }
+}
+
+function historyStatusLabel(status: string) {
+  const map: Record<string, string> = {
+    pending: "进行中",
+    running: "进行中",
+    success: "成功",
+    failed: "失败",
+    timeout: "超时",
+    awaiting: "等待中",
+  }
+  return map[status] || status || "—"
+}
+
+function historyStatusClass(status: string) {
+  if (status === "success") return "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+  if (status === "timeout" || status === "failed") return "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+  if (status === "pending" || status === "running" || status === "awaiting") {
+    return "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+  }
+  return "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300"
 }
 
 async function loadRecentExecutions() {
@@ -238,6 +271,13 @@ onMounted(async () => {
   }
 })
 
+const INVOKE_POLL_MS = 1500
+const INVOKE_POLL_MAX = 120
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 async function runInvoke() {
   if (!canInvoke.value || invoking.value) return
   invoking.value = true
@@ -246,25 +286,46 @@ async function runInvoke() {
   executionId.value = ""
   conversationId.value = ""
   try {
-    const { data } = await axios.post(
-      `/api/portal/app-center/apps/${APP_ID}/invoke`,
-      { prompt: prompt.value.trim() || null },
-      { timeout: 180000 },
-    )
-    resultContent.value = String(data?.content || "")
-    executionId.value = String(data?.execution_id || data?.trace_id || "")
-    conversationId.value = String(data?.conversation_id || "")
-    if (!resultContent.value) {
-      invokeError.value = "Agent 返回空内容"
+    const started = await appCenterApi.invokeApp(APP_ID, {
+      prompt: prompt.value.trim() || null,
+    })
+    executionId.value = String(started.execution_id || "")
+    if (!executionId.value) {
+      invokeError.value = "未能创建分析任务，请重试"
+      return
     }
+    let finalStatus = String(started.status || "pending")
+    for (let i = 0; i < INVOKE_POLL_MAX; i += 1) {
+      if (finalStatus !== "pending" && finalStatus !== "running") break
+      await sleep(INVOKE_POLL_MS)
+      const data = await appCenterApi.getInvokeResult(APP_ID, executionId.value)
+      finalStatus = String(data.status || "")
+      conversationId.value = String(data.conversation_id || conversationId.value || "")
+      if (finalStatus === "success") {
+        resultContent.value = String(data.content || "")
+        if (!resultContent.value) invokeError.value = "分析完成，但没有返回内容"
+        void loadRecentExecutions()
+        return
+      }
+      if (finalStatus === "timeout" || data.error_code === "invoke_timeout") {
+        invokeError.value = "分析耗时较长，请稍候重试"
+        void loadRecentExecutions()
+        return
+      }
+      if (finalStatus === "failed" || finalStatus === "awaiting") {
+        invokeError.value = data.message || "分析未能完成，请稍后重试"
+        void loadRecentExecutions()
+        return
+      }
+    }
+    invokeError.value = "分析仍在进行，可到「近期记录」查看"
   } catch (err: unknown) {
     const detail = detailFromError(err)
     const httpStatus = (err as { response?: { status?: number } })?.response?.status
     if (detail.code === "invoke_timeout" || httpStatus === 504) {
       invokeError.value = "分析耗时较长，请稍候重试"
     } else {
-      const code = detail.code ? `[${detail.code}] ` : ""
-      invokeError.value = `${code}${detail.message || "调用失败"}`
+      invokeError.value = detail.message || "调用失败"
     }
   } finally {
     invoking.value = false

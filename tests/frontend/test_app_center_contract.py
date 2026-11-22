@@ -138,6 +138,13 @@ def test_pinned_storage_is_user_scoped_and_cleaned_on_logout():
     assert "app-center-pinned-ids" in cleanup
 
 
+def test_app_center_has_category_chips():
+    src = _read(APP_CENTER)
+    assert "categoryFilter" in src
+    assert "categoryChipOptions" in src
+    assert "发现并打开企业场景应用" in src
+
+
 def test_app_center_page_has_feishu_style_ia():
     src = _read(APP_CENTER)
     assert "应用中心" in src
@@ -195,20 +202,30 @@ def test_expense_readonly_sample_shell_exists():
     assert "费用分析" in src
     assert "APP_ID" in src
     assert 'expense' in src
-    assert "通道②" in src
-    assert "分析费用" in src
-    assert "execution_id" in src
+    assert "开始分析" in src
+    assert "executionId" in src or "execution_id" in src
     assert "返回应用中心" in src
     assert "只读" in src
     assert "/api/portal/app-center/apps/" in src
     assert "listExecutions" in src
-    assert "近期执行记录" in src
+    assert "近期记录" in src
+    assert "功能配置中" in src or "暂不可用" in src
+    assert "APP_CENTER_EXPENSE_AGENT_ID" not in src
+    assert "P0-0b" not in src
+    assert "通道②" not in src
+    assert "运行门禁" not in src
     api = _read(ROOT / "frontend/src/api/appCenter.ts")
     assert "/executions" in api
-    assert "/invoke" in src
-    assert "APP_CENTER_EXPENSE_AGENT_ID" in src
+    assert "getInvokeResult" in src
+    assert "invokeApp" in src
     assert "invoke_timeout" in src
     assert "分析耗时较长，请稍候重试" in src
+    assert "INVOKE_POLL" in src
+    api_invoke = _read(ROOT / "frontend/src/api/appCenter.ts")
+    assert "getInvokeResult" in api_invoke
+    assert "invokeApp" in api_invoke
+    assert "/invoke" in api_invoke
+    assert "/invoke/" in api_invoke
 
 
 def test_app_center_api_maps_status_badge():
@@ -226,12 +243,16 @@ def test_portal_registers_app_center_api():
     endpoint = _read(ROOT / "app/api/portal/endpoints/app_center.py")
     assert '/apps/{app_id}/gate' in endpoint
     assert '/apps/{app_id}/invoke' in endpoint
+    assert '/apps/{app_id}/invoke/{execution_id}' in endpoint
+    assert "get_invoke_outcome" in endpoint
     assert '/apps/{app_id}/executions' in endpoint
     assert '/apps/{app_id}/external-ticket' in endpoint
     assert '/external-token' in endpoint
     assert "list_executions_for_user" in endpoint
     assert "assert_app_callable" in endpoint
     assert "invoke_app_channel2" in endpoint
+    assert "APP_CENTER_CATALOG_CACHE_TTL_SECONDS" in _read(ROOT / "app/core/config.py")
+    assert "invalidate_catalog_cache" in _read(ROOT / "app/services/app_center/catalog_store.py")
     assert '/admin/apps' in endpoint
     assert '/apps/{app_id}/runtime' in endpoint
     assert "persist_runtime_enabled" in endpoint

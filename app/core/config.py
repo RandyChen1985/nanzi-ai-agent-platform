@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     APP_CENTER_EXPENSE_AGENT_ID: Optional[str] = None
     # 通道② invoke 超时（秒）；详见 2026-11-22 详细设计 I1。
     APP_CENTER_INVOKE_TIMEOUT_SECONDS: int = 25
+    # 方案 B：invoke 结果 Redis/内存 TTL；catalog 多实例短缓存 TTL
+    APP_CENTER_INVOKE_RESULT_TTL_SECONDS: int = 3600
+    APP_CENTER_CATALOG_CACHE_TTL_SECONDS: int = 8
 
     # Main database type: mysql (default) / postgresql
     DATABASE_TYPE: str = "mysql"
