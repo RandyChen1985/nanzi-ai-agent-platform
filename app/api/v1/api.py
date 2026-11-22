@@ -12,6 +12,7 @@ from app.api.v1.endpoints import (
     embed,
     sandbox,
     share,
+    file_share,
     event_ingest,
 )
 
@@ -37,5 +38,7 @@ v1_router.include_router(chat.public_router, prefix="/chat", tags=["V1 智能体
 v1_router.include_router(chatbi.public_router, prefix="/chatbi", tags=["V1 ChatBI"])
 # 访客分享页免鉴权：`share.public_router` 自带「可选鉴权」，不能挂到 v1_secured
 v1_router.include_router(share.public_router, prefix="/share", tags=["V1 会话分享"])
+# 文件分享同样免鉴权：`file_share.public_router` 自带可选鉴权，下载走 FileResponse
+v1_router.include_router(file_share.public_router, prefix="/share/file", tags=["V1 文件分享"])
 # 企业事件 webhook：仅 HMAC 验签，不经 require_api_key
 v1_router.include_router(event_ingest.router, prefix="/events", tags=["V1 企业事件"])

@@ -901,7 +901,6 @@
                 :skill-summary="getSkillFlowSummaryForMessage(msg, messages)"
                 :skill-badges="getSkillFlowBadgesForMessage(msg, messages)"
                 :suppress-permission-logs="Boolean(msg.pendingPermission)"
-                :hide-todo="activeTodoTimeline === msg.processTimeline"
                 :tool-timeout-seconds="msg.agentMaxToolcallTimeoutSeconds"
                 dark-mode
                 @stop="stopGeneration({ notifySuccess: true })"
@@ -1054,8 +1053,28 @@
                                                                   </svg>
                                                                   <span>{{ msg.permissionNotice.message || '已按你的数据权限自动过滤结果' }}</span>
                                                                 </div>
+                                                                <!-- 提问轮补全正文：拆成「任务进度 / 待你确认」两个小节，默认展开、可收起 -->
+                                                                <template
+                                                                  v-if="questionBodyParts(msg) && !msg.groundingBlocked && !msg.datasetNavigation?.groups?.length"
+                                                                >
+                                                                  <UserQuestionBodyBlock
+                                                                    v-if="questionBodyParts(msg)?.progress"
+                                                                    label="任务进度"
+                                                                    tone="progress"
+                                                                    :text="questionBodyParts(msg)?.progress || ''"
+                                                                    :collapsed="msg.userQuestionProgressCollapsed === true"
+                                                                    @toggle="toggleUserQuestionBodyBlock(msg, 'progress')"
+                                                                  />
+                                                                  <UserQuestionBodyBlock
+                                                                    label="待你确认"
+                                                                    tone="pending"
+                                                                    :text="questionBodyParts(msg)?.question || ''"
+                                                                    :collapsed="msg.userQuestionPendingCollapsed === true"
+                                                                    @toggle="toggleUserQuestionBodyBlock(msg, 'pending')"
+                                                                  />
+                                                                </template>
                                                                 <MessageRenderer
-                                                                  v-if="!msg.groundingBlocked && !msg.datasetNavigation?.groups?.length"
+                                                                  v-else-if="!msg.groundingBlocked && !msg.datasetNavigation?.groups?.length"
                                                                   :content="visibleStreamBody(msg)"
                                                                   :theme="config.markdownTheme"
                                                                   :conversation-id="conversationId"
@@ -1101,6 +1120,7 @@
                 v-if="msg.userQuestion"
                 :payload="msg.userQuestion"
                 :disabled="isProcessing"
+                :summary-rendered="Boolean(questionBodyParts(msg))"
                 @submit="(payload) => submitUserQuestion(msg, payload)"
                 @option-action="handleUserQuestionOptionAction"
               />
@@ -2816,6 +2836,7 @@ import ToolPermissionCard from "@/components/chat/ToolPermissionCard.vue";
 import GroundingBlockedCard from "@/components/GroundingBlockedCard.vue";
 import BusinessConfirmationCard from "@/components/BusinessConfirmationCard.vue";
 import UserQuestionCard from "@/components/UserQuestionCard.vue";
+import UserQuestionBodyBlock from "@/components/chat/UserQuestionBodyBlock.vue";
 import DatasetCapabilityMenu from "@/components/chatbi/DatasetCapabilityMenu.vue";
 import DatasetPortalDrawer from "@/components/chatbi/DatasetPortalDrawer.vue";
 import ChatBIInsightPanel from "@/components/chatbi/ChatBIInsightPanel.vue";
@@ -3003,7 +3024,9 @@ import {
   buildUserQuestionUserMessage,
   markUserQuestionTimelineResolved,
   parseUserQuestionReceipt,
+  splitUserQuestionBody,
   userQuestionStatesFromTimeline,
+  type UserQuestionBodyParts,
   type UserQuestionReceipt,
   type UserQuestionState,
 } from "@/utils/userQuestion";
@@ -3092,7 +3115,9 @@ interface ChatSendOverrides {
 interface QuickQuestionContext {
   source: "chatbi_result";
   result_id?: string;
-  requires_fresh_data: true;
+  // 与 MessageRenderer 的 quickContext 对齐：那边声明的是 boolean，
+  // 写死成 true 会让「带快捷上下文的问题」这件事在类型上对不上
+  requires_fresh_data: boolean;
 }
 
 interface QuickQuestionPayload {
@@ -3163,6 +3188,11 @@ interface Message {
   processTimeline?: import("@/utils/processTimeline").ProcessTimelineItem[];
   isProcessNarrationExpanded?: boolean;
   isCitationsExpanded?: boolean;
+  /**
+   * 本次工具调用的生效超时秒数（后端 `agent_max_toolcall_timeout_seconds` 三级解析后的值）。
+   * agentscopeSseHandlers 在收到 run_config 时写到消息上，时间线据此显示「超时 x 秒」。
+   */
+  agentMaxToolcallTimeoutSeconds?: number;
   thoughtStartTime?: number;
   thoughtDuration?: string;
   thinkingText?: string;
@@ -3204,6 +3234,10 @@ interface Message {
   };
   businessConfirmation?: BusinessConfirmationState;
   userQuestion?: UserQuestionState;
+  /** 补全正文拆成小节时，「任务进度」小节是否被用户收起（默认展开）。 */
+  userQuestionProgressCollapsed?: boolean;
+  /** 补全正文拆成小节时，「待你确认」小节是否被用户收起（默认展开）。 */
+  userQuestionPendingCollapsed?: boolean;
   _hasSilentlyRefreshed?: boolean;
 }
 
@@ -3256,6 +3290,41 @@ function visibleStreamBody(msg: Message): string {
     : content;
   streamBodyCache.set(msg, { content, role: msg.role, result });
   return result;
+}
+
+/**
+ * 提问轮补全正文的拆分结果缓存。
+ *
+ * 模板要按它决定「渲染两个小节还是普通正文」，一次渲染会取值多次；正文可能上千字，
+ * 每帧重跑前缀/后缀比较没有必要，按「正文 + 提问卡字段」做 key 缓存一份。
+ */
+const questionBodyCache = new WeakMap<
+  object,
+  { key: string; parts: UserQuestionBodyParts | null }
+>();
+
+/**
+ * 这条消息的正文是不是「提问轮补全模板」的产物；是则给出进度与问句两段。
+ *
+ * 拆分口径见 `splitUserQuestionBody`：内容取提问卡的结构化字段，正文只用来确认身份。
+ * 认不出时返回 null，正文照常走 markdown 渲染 —— 宁可重复，不能把正常回答误拆。
+ */
+function questionBodyParts(msg: Message): UserQuestionBodyParts | null {
+  const content = visibleStreamBody(msg);
+  const key = `${content}\u0000${msg.userQuestion?.question_id || ""}\u0000${msg.userQuestion?.context || ""}`;
+  const cached = questionBodyCache.get(msg);
+  if (cached && cached.key === key) return cached.parts;
+  const parts = splitUserQuestionBody(content, msg.userQuestion);
+  questionBodyCache.set(msg, { key, parts });
+  return parts;
+}
+
+function toggleUserQuestionBodyBlock(msg: Message, which: "progress" | "pending"): void {
+  if (which === "pending") {
+    msg.userQuestionPendingCollapsed = msg.userQuestionPendingCollapsed !== true;
+  } else {
+    msg.userQuestionProgressCollapsed = msg.userQuestionProgressCollapsed !== true;
+  }
 }
 
 const skillFlowBadgeLogVersion = new WeakMap<object, number>();
@@ -5194,6 +5263,16 @@ const onModeChange = (mode: string) => {
 };
 const conversationId = ref("");
 /**
+ * 组件是否已卸载：延迟发送（如子智能体的续聊指令轮询）必须据此收手。
+ *
+ * 卸载后 `conversationId` 还在、值也没变，只比对会话 ID 检测不到「页面已经走了」，
+ * 定时器里的 `sendMessage` 会对着一个已销毁的界面发请求。
+ */
+const embedDisposed = ref(false);
+onUnmounted(() => {
+  embedDisposed.value = true;
+});
+/**
  * 临时历史条目的时间锚点：切换会话时重置。
  *
  * 不能每次都取「现在」——`pendingHistoryItem` 会因为任意依赖变化重算，时间戳跟着跳动，
@@ -6225,6 +6304,8 @@ const currentStreamAgentMessage = (): Message | null => {
   if (activeStreamDraft?.msg) return activeStreamDraft.msg;
   for (let index = messages.value.length - 1; index >= 0; index -= 1) {
     const candidate = messages.value[index];
+    // index 从 length-1 递减，越界不可能；守卫只为让索引访问的类型成立
+    if (!candidate) continue;
     // 首屏历史末尾是 system 分隔符（"以上是历史会话…"），不是本轮助手消息；
     // 收尾绝不能落到它身上。
     if (candidate.role === "system") continue;
@@ -6236,7 +6317,8 @@ const currentStreamAgentMessage = (): Message | null => {
 
 const currentStreamUserMessage = (): Message | undefined => {
   for (let index = messages.value.length - 1; index >= 0; index -= 1) {
-    if (messages.value[index].role === "user") return messages.value[index];
+    const candidate = messages.value[index];
+    if (candidate?.role === "user") return candidate;
   }
   return undefined;
 };
@@ -6851,7 +6933,9 @@ const settleRecoveredTimeline = () => {
       });
     }
     msg.isThinking = false;
-    msg.processNarrationPending = false;
+    // 该字段是 string（与 agentscopeSseHandlers 里清空时的 "" 一致），
+    // 原先赋 false 会把它变成非字符串，下游按字符串处理时语义不确定
+    msg.processNarrationPending = "";
   }
   if (thoughtTimer) {
     clearInterval(thoughtTimer);
@@ -7035,7 +7119,6 @@ watch(conversationId, () => {
 const { contextUsage, refreshContextUsage } = useContextUsage();
 const {
   sandboxWorkspaceStatus,
-  sandboxWorkspaceStatusLoaded,
   sandboxWorkspaceError,
   sandboxWorkspaceInstanceId,
   sandboxWorkspaceStartedAt,
@@ -7045,22 +7128,20 @@ const {
   sandboxWarmHintSubtitle,
   dismissSandboxWarmHint,
   showSandboxWarmHint,
-  effectiveSandboxPolicy,
   sandboxBackend,
+  // 策略徽标（docker / k8s）与「是否沙箱工作区」的判定还没接到 UI 上，
+  // 但状态机与端点已由 useSandboxWorkspace 抽出，解构保留作为后续接线的入口。
+  effectiveSandboxPolicy,
   isSandboxWorkspacePolicy,
   showSandboxStopConfirm,
   showDockerTerminal,
   showK8sTerminal,
-  resetSandboxWorkspaceState,
   refreshSandboxWorkspaceStatus,
   sandboxWorkspaceRefreshing,
-  pollSandboxWorkspaceUntilRunning,
-  maybeAutoWarmSandbox,
   ensureSandboxWorkspace,
   openDockerTerminal,
   handleStopSandboxWorkspaceRequest,
   confirmStopSandboxWorkspace,
-  stopSandboxWorkspace,
   restartSandboxWorkspace,
 } = useSandboxWorkspace({
   conversationId,
@@ -7071,6 +7152,11 @@ const {
   preferToast: computed(() => windowWidth.value < 640),
   showToast,
 });
+
+// 显式消费上面两个尚未接线的值：只看不用的解构会被类型检查判成「声明未使用」，
+// 而它们确实是接线入口（见 useSandboxWorkspace 的注释放置处），不能直接删。
+void effectiveSandboxPolicy;
+void isSandboxWorkspacePolicy;
 const {
   contextCompactions,
   contextCompactionCount,
@@ -7230,10 +7316,6 @@ const checkConversationAdoption = async (
   }
   return 'unknown';
 };
-
-/** 仅用于「能否采用」的布尔判断（不采用即返回 false）。 */
-const isConversationAdoptable = async (cid: string): Promise<boolean> =>
-  (await checkConversationAdoption(cid)) === 'adoptable';
 
 /** 宿主下发的欢迎语覆盖文案：换身份时用于恢复「宿主口径」，而不是恢复上一位用户的姓名。 */
 let welcomeMessageFromHost = "";
@@ -9604,7 +9686,11 @@ const updateFullScreenStatus = () => {
 };
 
 // —— 移动端操作抽屉（<640px 专用）：一个抽屉、两个入口 ——
-const mobileActionsMessageId = ref<string | null>(null);
+// 存的是 Message.id（number）。原声明写成 string | null 与实际存的 number 不符：
+// 运行时赋值与比较用的是同一个值、=== 照样成立（抽屉能正常弹出），
+// 但类型层面挂着两处红（TS2322 赋值 / TS2367 比较），且一旦有人真按 string 存值
+// （例如给历史消息补一个字符串 id）就会静默失效，故让声明与事实一致。
+const mobileActionsMessageId = ref<number | null>(null);
 const mobileActionsFocus = ref<"data" | null>(null);
 
 const openMobileActions = (msg: Message, focus: "data" | null) => {
@@ -12414,6 +12500,26 @@ const applyPermissionStreamEvent = (
 
   if (applyReusableResultStatusEvent(msg, data)) return;
 
+  if (data?.type === "subagent_permission_handoff") {
+    // 子智能体的授权已落到「父会话 + 该子代理」作用域，后端把续聊指令一并送回来。
+    // 收在这里、等流收尾再发：直接在这里发会被 isProcessing / 提交态锁挡住。
+    if (msg.pendingPermission) {
+      if (
+        data.subagent
+        && typeof data.subagent === "object"
+        && !msg.pendingPermission.subagent?.display_name
+      ) {
+        // 只在还没有展示名时补：续聊回执里的 agent_name 是标识名，
+        // 覆盖上去会让卡片徽章从「资产导出」跳成英文 ID。
+        msg.pendingPermission.subagent = data.subagent;
+      }
+      if (typeof data.directive === "string" && data.directive.trim()) {
+        msg.pendingPermission.resumeDirective = data.directive;
+      }
+    }
+    return;
+  }
+
   if (data?.type === "run_status") {
     // 恢复流（权限确认 / 外部执行）在末尾发射 run_status 作为终态，其 status 为
     // success / rejected / error 等真实执行结果。按终态映射状态，避免把“用户拒绝”
@@ -12910,6 +13016,14 @@ const confirmPendingPermission = async (
         });
       }
       scrollToBottom();
+      // 子智能体的权限确认：授权已在后端落库，这里把续聊指令发回父会话，父专家才会
+      // 用 sub_agent_call(resume=True) 让子智能体接着跑完。指令发完即清空——不清空的话
+      // 任何一次重渲染都会再发一遍，等于无限续聊。
+      const resumeDirective = pending.resumeDirective;
+      if (resumeDirective && !pending.discarded) {
+        pending.resumeDirective = undefined;
+        void dispatchResumeDirective(msg, resumeDirective);
+      }
       nextTick(() => {
         if (!isMobile.value) chatInputRef.value?.focus();
       });
@@ -12920,7 +13034,9 @@ const confirmPendingPermission = async (
 /** 撤销「本会话总是允许」：撤销后该工具在会话内重新逐次确认。 */
 const revokeSessionPermission = async (msg: Message) => {
   const pending = msg.pendingPermission;
-  const conversation = String(conversationId.value || "").trim();
+  // 子智能体的授权写在 `父会话::sub::子代理` 上，后端已在回执里带回该作用域。
+  // 沿用主会话 ID 会删一条不存在的记录，界面显示撤销成功而授权其实还在。
+  const conversation = String(pending?.sessionGrantScope || conversationId.value || "").trim();
   const toolName = String(pending?.tool_call?.name || "").trim();
   if (!pending || !toolName) return;
   if (!conversation) {
@@ -13112,6 +13228,40 @@ const SANDBOX_HEALTH_REPORT_PROMPT = [
 const sendSandboxHealthReport = () => {
   if (isProcessing.value || remoteRunBusy.value) return;
   void sendMessage({ content: SANDBOX_HEALTH_REPORT_PROMPT });
+};
+
+/**
+ * 把子智能体的续聊指令发回父会话。
+ *
+ * 不能直接 `void sendMessage(...)`：确认流收尾时父专家那一轮可能还在输出
+ * （`isProcessing` / `remoteRunBusy` 仍为 true），`sendMessage` 会静默 return，
+ * 而指令此刻已经被清空——用户点了允许，子智能体却再也没被叫醒。
+ * 这里短暂轮询等运行态释放；始终等不到就把「再做一步」说给用户，别静默丢。
+ */
+const dispatchResumeDirective = async (msg: Message, directive: string) => {
+  const originConversationId = String(conversationId.value || "");
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    // 用户可能在这几秒里切走会话或关掉页面：指令属于原会话那一段，发到别处
+    // 会把「继续」塞进另一段对话。宁可丢这条指令（用户还能手动说「继续」）。
+    if (embedDisposed.value) return;
+    if (String(conversationId.value || "") !== originConversationId) return;
+    const busy =
+      isProcessing.value
+      || remoteRunBusy.value
+      || recoveryLocking.value
+      || pendingPermissionLocking.value
+      || sendLocked.value;
+    if (!busy) {
+      if (embedDisposed.value) return;
+      if (String(conversationId.value || "") !== originConversationId) return;
+      await sendMessage({ content: directive });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  if (embedDisposed.value) return;
+  msg.content +=
+    "\n\n[授权已记录，但本轮仍在运行，没能自动唤回子智能体。请稍等片刻后发送「继续」，子智能体会接着跑完。]";
 };
 
 const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
@@ -14321,7 +14471,8 @@ onMounted(() => {
           // 补内容，绝不能顺手清掉本轮仍在途的草稿。
           const lastLocalUserIndex = (() => {
             for (let index = messages.value.length - 1; index >= 0; index -= 1) {
-              if (messages.value[index].role === "user") return index;
+              const item = messages.value[index];
+              if (item?.role === "user") return index;
             }
             return -1;
           })();
@@ -14343,7 +14494,8 @@ onMounted(() => {
         const latestTrace = String(latestServerItem?.trace_id || "");
         let lastLocalUserIndex = -1;
         for (let index = messages.value.length - 1; index >= 0; index -= 1) {
-          if (messages.value[index].role === "user") {
+          const item = messages.value[index];
+          if (item?.role === "user") {
             lastLocalUserIndex = index;
             break;
           }
@@ -14360,7 +14512,7 @@ onMounted(() => {
           latestSyncedIndex > lastLocalUserIndex &&
           Boolean(latestServerItem?.query) &&
           Boolean(lastLocalUser) &&
-          String(lastLocalUser.content || "") === String(latestServerItem.query || "");
+          String(lastLocalUser?.content || "") === String(latestServerItem.query || "");
         if (latestSyncedIndex !== -1 && isLatestTurn) {
           if (activeStreamDraft) {
             finishRecoveredTurn();

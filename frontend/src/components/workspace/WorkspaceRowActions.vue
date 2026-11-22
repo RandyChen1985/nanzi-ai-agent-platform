@@ -59,7 +59,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import {
   buildWorkspaceActionEntries,
   buildWorkspaceItemMenuContext,
-  isExtractableArchive,
 } from "@/utils/workspaceActionEntries"
 import type { WorkspaceActionKey } from "@/utils/workspaceActionEntries"
 
@@ -67,6 +66,15 @@ interface RowItem {
   name: string
   path: string
   is_dir: boolean
+  /**
+   * 大小与修改时间。
+   *
+   * 行操作本身用不到它们，但页面把 `FsItem` 直接传进来，而下载 / 重命名 / 删除等
+   * 处理函数的签名都收 `FsItem`。缺这两个字段，RowItem 就不是 FsItem 的子类型，
+   * 参数逆变检查会让两处调用的 18 个事件绑定全部报「类型不兼容」。
+   */
+  size: number
+  mtime: number
   is_public?: boolean
   is_user_workspace?: boolean
 }
@@ -85,6 +93,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "preview", item: RowItem): void
   (e: "download", item: RowItem): void
+  (e: "share", item: RowItem): void
+  (e: "copy-and-share", item: RowItem): void
   (e: "rename", item: RowItem): void
   (e: "copy-path", item: RowItem): void
   (e: "extract", item: RowItem): void
@@ -136,6 +146,12 @@ const run = (key: WorkspaceActionKey) => {
       break
     case "rename":
       emit("rename", props.item)
+      break
+    case "share":
+      emit("share", props.item)
+      break
+    case "copy-and-share":
+      emit("copy-and-share", props.item)
       break
     case "copy-path":
       emit("copy-path", props.item)
