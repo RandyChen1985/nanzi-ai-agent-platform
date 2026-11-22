@@ -33,7 +33,9 @@ The platform revolves around the following core capability matrix:
 *   📚 **Knowledge Base Center (RAG & Knowledge Hub)**: Tree document management, recall testing, semantic merge; **Knowledge executor** auto-retrieves before ReAct with citation cards.
 *   🔌 **Bi-Directional Enterprise MCP Ecosystem (Platform & Client MCP)**: Automatically forwards authenticated user context when calling outbound external MCP tools to guarantee multi-tenancy and data permission isolation; natively provides **NanZi Platform MCP** resource server (OAuth2 auth & Service Desk) allowing external clients like Cursor and Claude Desktop to invoke NanZi agents, chats, and metadata directly.
 *   🔌 **Flexible Embedded Integration**: Embed Chat SDK for enterprise portals with existing auth, tenant isolation, granular RBAC, and watermark compliance.
-*   ⏰ **Task Scheduler & Multi-Channel Notifications**: APScheduler with Redis execution locks and an environment-controlled scheduler node for Cron/periodic/one-off tasks under agent identities; multi-channel alerts (**WeCom, DingTalk, Feishu, Email, Webhook, and In-App Inbox**); auto-cleans thinking streams for clean deliveries with overflow protection and ChatBI golden report threshold alerts.
+*   ⏰ **Task Scheduler & Multi-Channel Notifications**: APScheduler with Redis execution locks and an environment-controlled scheduler node for Cron/periodic/one-off tasks under agent identities; multi-channel alerts (**WeCom, DingTalk, Feishu, Email, Webhook, and In-App Inbox**); auto-cleans thinking streams for clean deliveries with overflow protection and ChatBI golden report threshold alerts; workbench includes a **5-step lifecycle guide**.
+*   🧩 **App Center**: Thin catalog of enterprise scenario apps (discover / open / pin favorites); admin listing, runtime gate, and Agent binding; in-app async invoke (pending → poll → outcome) and short-lived external launch tickets; optional Redis catalog cache.
+*   ⚡ **Event Center**: Webhook source registration, signature verify, field mapping & routing; sandbox trial inject; inbound event observation, dispatch outcomes, and failed-event replay in a unified sources/inbound workbench.
 *   🛠️ **Debug & Trace**: Decision chains, tool calls, SQL plan cards; CSV/Excel export for structured query results.
 *   ⚙️ **Open Standard APIs**: Standard V1 API suite for third-party systems to trigger agent workflows and queries programmatically.
 *   🎯 **Prompt Factory**: System prompt versioning and drafts under `architech/prompts/`.
@@ -58,6 +60,9 @@ The platform revolves around the following core capability matrix:
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐  │
 │  │ Auth/Perm│  │Intent Rtr│  │Task Sched│  │AuditTrace│  │
 │  └──────────┘  └──────────┘  └──────────┘  └──────────┘  │
+│  ┌──────────┐  ┌──────────┐                              │
+│  │App Center│  │Event Hub │  ← scenario apps / webhooks  │
+│  └──────────┘  └──────────┘                              │
 └─────────────────────────────┬──────────────┬─────────────┘
                               │              │ (Status & Queue)
                               │        ┌─────▼─────┐
@@ -200,6 +205,7 @@ See [CHAT_FLOW.md](architech/design/chat/CHAT_FLOW.md) · [Intelligent delegatio
 | [sandbox/docker/README.md](sandbox/docker/README.md) | Docker sandbox prebuild & ops guide (troubleshooting toolchain, `--dry-run`, `--list`) |
 | [sandbox/k8s/README.md](sandbox/k8s/README.md) | K8s sandbox prebuilt image guide (cold-start speedup, `k8s_deploy` ops & monitoring) |
 | [ai_agent_gating_contract.md](docs/md/ai_agent_gating_contract.md) | Agent gating contract |
+| [frontend-ui-spec.md](docs/frontend-ui-spec.md) | Frontend UI spec (colors, components, layout, dark mode) |
 | [tests/CHECKLIST.md](tests/CHECKLIST.md) | Test checklist |
 
 ---

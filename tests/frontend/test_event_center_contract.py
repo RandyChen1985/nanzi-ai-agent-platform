@@ -133,6 +133,10 @@ def test_sources_and_inbound_pages_exist_with_actions():
     assert "detail.dispatch.summary" in sources
     assert "detail.dispatch.run_id" in sources
     assert "detail.dispatch.attempts" in sources
+    # 对齐任务调度台：蓝色下划线 Tab + 5 步流程指引
+    assert "border-blue-600 text-blue-600" in sources
+    assert "EventCenterFlowGuideBanner" in sources
+    assert "显示指引" in sources
 
     inbound = _read(INBOUND)
     assert "event-sources" in inbound

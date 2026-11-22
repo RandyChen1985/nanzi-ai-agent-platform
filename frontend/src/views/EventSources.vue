@@ -13,6 +13,7 @@ import {
   type InboundEvent,
 } from '../api/eventIngress'
 import { useToast } from '../composables/useToast'
+import EventCenterFlowGuideBanner from '../components/events/EventCenterFlowGuideBanner.vue'
 
 type WorkTab = 'sources' | 'inbound'
 
@@ -241,6 +242,35 @@ watch(
   },
 )
 
+const EVENT_FLOW_GUIDE_KEY = 'nanzi_event_flow_guide_dismissed'
+const showEventFlowGuide = ref(localStorage.getItem(EVENT_FLOW_GUIDE_KEY) !== 'true')
+
+const handleCloseEventFlowGuide = () => {
+  showEventFlowGuide.value = false
+}
+
+const handleDismissEventFlowGuide = () => {
+  showEventFlowGuide.value = false
+  localStorage.setItem(EVENT_FLOW_GUIDE_KEY, 'true')
+}
+
+const restoreEventFlowGuide = () => {
+  localStorage.removeItem(EVENT_FLOW_GUIDE_KEY)
+  showEventFlowGuide.value = true
+}
+
+const handleEventBannerAction = (type: 'create' | 'inbound' | 'sources') => {
+  if (type === 'create') {
+    showCreate.value = true
+    return
+  }
+  if (type === 'inbound') {
+    setTab('inbound')
+    return
+  }
+  setTab('sources')
+}
+
 onMounted(() => {
   syncTabFromRoute()
   if (activeTab.value === 'inbound') void loadEvents()
@@ -249,43 +279,63 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-col gap-0">
-    <div class="mb-3 flex flex-wrap items-end justify-between gap-3">
+  <div class="flex min-h-0 flex-col gap-4">
+    <div class="flex flex-wrap items-end justify-between gap-3">
       <div class="min-w-0">
         <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">事件中心</h1>
         <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
           管理企业 Webhook 来源，查看入站与派发结果
         </p>
       </div>
-      <button
-        v-if="activeTab === 'sources'"
-        type="button"
-        class="inline-flex items-center rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
-        @click="showCreate = true"
-      >
-        新建来源
-      </button>
-      <button
-        v-else
-        type="button"
-        class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
-        @click="loadEvents"
-      >
-        刷新
-      </button>
+      <div class="flex items-center gap-2">
+        <button
+          v-if="!showEventFlowGuide"
+          type="button"
+          class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-blue-600 hover:underline sm:inline"
+          title="重新在页面顶部显示流程引导"
+          @click="restoreEventFlowGuide"
+        >
+          显示指引
+        </button>
+        <button
+          v-if="activeTab === 'sources'"
+          type="button"
+          class="inline-flex items-center rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+          @click="showCreate = true"
+        >
+          新建来源
+        </button>
+        <button
+          v-else
+          type="button"
+          class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
+          @click="loadEvents"
+        >
+          刷新
+        </button>
+      </div>
     </div>
 
-    <!-- 顶部分区 Tab（对齐技能工作台） -->
+    <!-- 事件中心 5 步接入指引（对齐任务调度台） -->
+    <div v-if="showEventFlowGuide" class="flex-shrink-0">
+      <EventCenterFlowGuideBanner
+        @action="handleEventBannerAction"
+        @close="handleCloseEventFlowGuide"
+        @dismiss="handleDismissEventFlowGuide"
+      />
+    </div>
+
+    <!-- 顶部分区 Tab（对齐任务调度台蓝色下划线） -->
     <div
-      class="mb-4 flex items-center overflow-x-auto border-b border-gray-200 [scrollbar-width:none] dark:border-gray-800 [&::-webkit-scrollbar]:hidden"
+      class="flex items-center overflow-x-auto border-b border-gray-200 [scrollbar-width:none] dark:border-gray-800 [&::-webkit-scrollbar]:hidden"
     >
       <button
         type="button"
         class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
         :class="
           activeTab === 'sources'
-            ? 'border-emerald-500 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
-            : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
+            ? 'border-blue-600 text-blue-600'
+            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
         "
         @click="setTab('sources')"
       >
@@ -294,7 +344,7 @@ onMounted(() => {
           class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
           :class="
             activeTab === 'sources'
-              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+              ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300'
               : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
           "
         >
@@ -306,15 +356,15 @@ onMounted(() => {
         class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
         :class="
           activeTab === 'inbound'
-            ? 'border-emerald-500 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
-            : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
+            ? 'border-blue-600 text-blue-600'
+            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
         "
         @click="setTab('inbound')"
       >
         入站事件
         <span
           v-if="activeTab === 'inbound' && total"
-          class="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+          class="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
         >
           {{ total }}
         </span>

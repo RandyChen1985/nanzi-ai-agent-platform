@@ -7,6 +7,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { appCenterApi, type AppCenterRecord } from '../api/appCenter'
 import { useToast } from '../composables/useToast'
+import AppCenterFlowGuideBanner from '../components/apps/AppCenterFlowGuideBanner.vue'
 import {
   APP_CENTER_TONE_CLASS,
   type AppCenterTone,
@@ -198,6 +199,28 @@ async function load() {
   }
 }
 
+const APP_ADMIN_FLOW_GUIDE_KEY = 'nanzi_app_admin_flow_guide_dismissed'
+const showAppAdminFlowGuide = ref(localStorage.getItem(APP_ADMIN_FLOW_GUIDE_KEY) !== 'true')
+
+const handleCloseAppAdminFlowGuide = () => {
+  showAppAdminFlowGuide.value = false
+}
+
+const handleDismissAppAdminFlowGuide = () => {
+  showAppAdminFlowGuide.value = false
+  localStorage.setItem(APP_ADMIN_FLOW_GUIDE_KEY, 'true')
+}
+
+const restoreAppAdminFlowGuide = () => {
+  localStorage.removeItem(APP_ADMIN_FLOW_GUIDE_KEY)
+  showAppAdminFlowGuide.value = true
+}
+
+const handleAppAdminBannerAction = (type: 'register' | 'admin' | 'open-expense' | 'refresh') => {
+  if (type === 'register') openRegister()
+  else if (type === 'refresh') void load()
+}
+
 onMounted(() => {
   void load()
 })
@@ -214,6 +237,15 @@ onMounted(() => {
         </p>
       </div>
       <div class="flex w-full items-center gap-2 sm:w-auto">
+        <button
+          v-if="!showAppAdminFlowGuide"
+          type="button"
+          class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-blue-600 hover:underline sm:inline"
+          title="重新在页面顶部显示流程引导"
+          @click="restoreAppAdminFlowGuide"
+        >
+          显示指引
+        </button>
         <label class="relative block min-w-0 flex-1 sm:w-64 sm:flex-none">
           <span class="sr-only">搜索名称或 app_id</span>
           <svg
@@ -254,6 +286,16 @@ onMounted(() => {
         </button>
       </div>
     </header>
+
+    <!-- 应用管理 5 步运营指引（对齐任务调度台） -->
+    <div v-if="showAppAdminFlowGuide" class="flex-shrink-0">
+      <AppCenterFlowGuideBanner
+        mode="admin"
+        @action="handleAppAdminBannerAction"
+        @close="handleCloseAppAdminFlowGuide"
+        @dismiss="handleDismissAppAdminFlowGuide"
+      />
+    </div>
 
     <!-- Filter tabs (like skills workbench top tabs) -->
     <div class="flex items-center overflow-x-auto border-b border-gray-200 dark:border-gray-700 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">

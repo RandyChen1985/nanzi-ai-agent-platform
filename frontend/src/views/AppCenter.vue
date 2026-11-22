@@ -6,29 +6,50 @@
         <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">应用中心</h1>
         <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">发现并打开企业场景应用</p>
       </div>
-      <label class="relative block w-full sm:max-w-xs">
-        <span class="sr-only">搜索应用</span>
-        <svg
-          class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
+      <div class="flex w-full items-center gap-2 sm:w-auto">
+        <button
+          v-if="!showAppFlowGuide"
+          type="button"
+          class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-blue-600 hover:underline sm:inline"
+          title="重新在页面顶部显示流程引导"
+          @click="restoreAppFlowGuide"
         >
-          <circle cx="11" cy="11" r="7" />
-          <path d="m20 20-3.5-3.5" />
-        </svg>
-        <input
-          v-model.trim="query"
-          type="search"
-          placeholder="搜索名称、分类或能力"
-          class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100 dark:focus:border-blue-600 dark:focus:ring-blue-900/40"
-        />
-      </label>
+          显示指引
+        </button>
+        <label class="relative block min-w-0 flex-1 sm:w-64 sm:flex-none">
+          <span class="sr-only">搜索应用</span>
+          <svg
+            class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            v-model.trim="query"
+            type="search"
+            placeholder="搜索名称、分类或能力"
+            class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100 dark:focus:border-blue-600 dark:focus:ring-blue-900/40"
+          />
+        </label>
+      </div>
     </header>
+
+    <!-- 应用中心 5 步使用指引（对齐任务调度台） -->
+    <div v-if="showAppFlowGuide" class="flex-shrink-0">
+      <AppCenterFlowGuideBanner
+        mode="user"
+        @action="handleAppBannerAction"
+        @close="handleCloseAppFlowGuide"
+        @dismiss="handleDismissAppFlowGuide"
+      />
+    </div>
 
     <p
       v-if="loadError"
@@ -245,6 +266,7 @@ import { computed, onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
 import AppCenterIconGlyph from "@/components/apps/AppCenterIconGlyph.vue"
 import AppCenterDetailDrawer from "@/components/apps/AppCenterDetailDrawer.vue"
+import AppCenterFlowGuideBanner from "@/components/apps/AppCenterFlowGuideBanner.vue"
 import { appCenterApi, mapRecordToAppCenterItem } from "@/api/appCenter"
 import { useToast } from "@/composables/useToast"
 import {
@@ -268,6 +290,33 @@ const loading = ref(true)
 const loadError = ref("")
 const drawerOpen = ref(false)
 const selectedApp = ref<AppCenterItem | null>(null)
+
+const APP_FLOW_GUIDE_KEY = "nanzi_app_center_flow_guide_dismissed"
+const showAppFlowGuide = ref(localStorage.getItem(APP_FLOW_GUIDE_KEY) !== "true")
+
+const handleCloseAppFlowGuide = () => {
+  showAppFlowGuide.value = false
+}
+
+const handleDismissAppFlowGuide = () => {
+  showAppFlowGuide.value = false
+  localStorage.setItem(APP_FLOW_GUIDE_KEY, "true")
+}
+
+const restoreAppFlowGuide = () => {
+  localStorage.removeItem(APP_FLOW_GUIDE_KEY)
+  showAppFlowGuide.value = true
+}
+
+const handleAppBannerAction = (type: "register" | "admin" | "open-expense" | "refresh") => {
+  if (type === "open-expense") {
+    void router.push("/dashboard/apps/expense")
+    return
+  }
+  if (type === "admin") {
+    void router.push("/dashboard/app-center-admin")
+  }
+}
 
 const pinnedSet = computed(() => new Set(pinnedIds.value))
 

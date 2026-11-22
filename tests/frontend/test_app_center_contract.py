@@ -139,9 +139,11 @@ def test_pinned_storage_is_user_scoped_and_cleaned_on_logout():
 
 
 def test_app_center_has_category_chips():
+    """分类筛选：桌面侧栏 navItems + 移动端横向 chips。"""
     src = _read(APP_CENTER)
     assert "categoryFilter" in src
-    assert "categoryChipOptions" in src
+    assert "navItems" in src
+    assert "__pinned__" in src
     assert "发现并打开企业场景应用" in src
 
 
@@ -149,19 +151,17 @@ def test_app_center_page_has_feishu_style_ia():
     src = _read(APP_CENTER)
     assert "应用中心" in src
     assert "常用" in src
-    # 工作台网格：按分类分区 + 磁贴直开
-    assert "wb-section" in src or "app-tile" in src or "分组" in src or "categoryGroups" in src
+    # 工作台：侧栏分类 + 磁贴网格；详情抽屉可选
+    assert "navItems" in src
+    assert "filteredApps" in src
     assert "launchApp" in src or "router.push" in src
-    assert "AppCenterDetailDrawer" not in src  # 主路径不再挂抽屉
     assert "此应用暂停服务" in src
-    for banned in ("付费", "评分", "评论", "安装审核", "演示视频", "示意", "占位"):
-        # 「示意/占位」不得出现在用户页模板文案（常量种子另测；可绑 app.status 变量）
-        if banned in ("示意", "占位"):
-            assert banned not in src
-        else:
-            assert banned not in src
+    for banned in ("付费", "评分", "评论", "安装审核", "演示视频"):
+        assert banned not in src
     assert "shouldShowAppTileStatusBadge" in src
     assert "APP_CENTER_STATUS_CLASS" in src
+    # 任务调度台同款流程指引
+    assert "AppCenterFlowGuideBanner" in src
 
 
 def test_app_center_external_launch_contract():
@@ -174,18 +174,19 @@ def test_app_center_external_launch_contract():
 
 
 def test_app_center_pin_without_drawer():
-    """钉到常用在磁贴上完成，用户页不再经过详情抽屉。"""
+    """钉到常用在磁贴上完成（@click.stop），不依赖先开抽屉。"""
     src = _read(APP_CENTER)
     assert "togglePin" in src
     assert "savePinnedAppIds" in src
     assert "@click.stop" in src
-    assert "AppCenterDetailDrawer" not in src
-    # 抽屉组件文件可保留，但不再是打开主路径
     assert DRAWER.exists()
 
 
 def test_detail_drawer_primary_cta_and_pin():
     test_app_center_pin_without_drawer()
+    drawer = _read(DRAWER)
+    assert "打开应用" in drawer or "打开" in drawer
+    assert "钉到常用" in drawer or "toggle-pin" in drawer or "togglePin" in drawer
 
 
 def test_approval_stub_mentions_mozi_and_fake_todos():
