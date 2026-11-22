@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     # 应用中心：费用分析只读样板绑定的已发布 Agent id（通道②）。
     # 也可用环境变量 APP_CENTER_EXPENSE_AGENT_ID；未配置则 invoke 返回 agent_unbound。
     APP_CENTER_EXPENSE_AGENT_ID: Optional[str] = None
+    # 通道② invoke 超时（秒）；详见 2026-11-22 详细设计 I1。
+    APP_CENTER_INVOKE_TIMEOUT_SECONDS: int = 25
 
     # Main database type: mysql (default) / postgresql
     DATABASE_TYPE: str = "mysql"

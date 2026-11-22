@@ -24,6 +24,16 @@ export type FileToolMetadata = {
   mime_type?: string;
 };
 
+export type InvoiceToolMetadata = {
+  verify_mode_applied?: string | null;
+  models_used?: string[];
+  conflict_fields?: string[];
+  ok?: boolean;
+  error_code?: string | null;
+  timing_ms?: number | null;
+  secondary_triggered?: boolean;
+};
+
 export type ProcessTimelineTextItem = {
   kind: "text";
   id: string;
@@ -74,6 +84,7 @@ export type ProcessTimelineLogItem = {
    */
   timeout_seconds?: number | null;
   file_metadata?: FileToolMetadata;
+  invoice_metadata?: InvoiceToolMetadata;
   /**
    * 模型为本次工具调用写的意图摘要（AgentScope 内置 Bash 的 description），
    * 用于行标题旁回答「这条命令在干什么」。
@@ -1396,6 +1407,7 @@ export function upsertTimelineLog(
     tool_result_state?: string;
     timeout_seconds?: number | null;
     file_metadata?: FileToolMetadata;
+    invoice_metadata?: InvoiceToolMetadata;
     resolution_status?: ToolResolutionStatus;
     execution_time_ms?: number | null;
     started_at?: number | null;
@@ -1433,6 +1445,7 @@ export function upsertTimelineLog(
     if (data.tool_result_state !== undefined) existing.tool_result_state = data.tool_result_state;
     if (data.timeout_seconds !== undefined) existing.timeout_seconds = data.timeout_seconds;
     if (data.file_metadata !== undefined) existing.file_metadata = data.file_metadata;
+    if (data.invoice_metadata !== undefined) existing.invoice_metadata = data.invoice_metadata;
     if (data.resolution_status !== undefined) existing.resolution_status = data.resolution_status;
     if (data.execution_time_ms !== undefined) existing.execution_time_ms = data.execution_time_ms;
     if (data.started_at !== undefined) existing.started_at = data.started_at;
@@ -1573,6 +1586,7 @@ export function upsertTimelineLog(
     tool_result_state: data.tool_result_state,
     timeout_seconds: data.timeout_seconds,
     file_metadata: data.file_metadata,
+    invoice_metadata: data.invoice_metadata,
     resolution_status: data.resolution_status,
     execution_time_ms: data.execution_time_ms,
     // pending 卡必须在创建时刻留下基准，否则「执行中实时秒表」无从计算：
@@ -1722,6 +1736,7 @@ function copyOwnFieldsExcluding<T extends object>(
 const LOG_CLONE_EXCLUDED_FIELDS = new Set([
   "subagent",
   "file_metadata",
+  "invoice_metadata",
   "user_question",
   "children",
   ...LAZY_LOG_FIELDS,
@@ -1744,6 +1759,7 @@ function cloneTimelineLogItemsForMerge(
     const clonedLog = copyOwnFieldsExcluding(item, LOG_CLONE_EXCLUDED_FIELDS) as ProcessTimelineLogItem;
     clonedLog.subagent = item.subagent ? cloneNestedTimelineValue(item.subagent, clonedMap) : undefined;
     clonedLog.file_metadata = item.file_metadata ? cloneNestedTimelineValue(item.file_metadata, clonedMap) : undefined;
+    clonedLog.invoice_metadata = item.invoice_metadata ? cloneNestedTimelineValue(item.invoice_metadata, clonedMap) : undefined;
     clonedLog.user_question = item.user_question ? cloneNestedTimelineValue(item.user_question, clonedMap) : item.user_question;
     clonedLog.children = undefined;
     defineForwardedField(clonedLog, item, "progress");
@@ -1820,6 +1836,7 @@ export function mergeTimelineLogs(
     tool_result_state?: string;
     timeout_seconds?: number | null;
     file_metadata?: FileToolMetadata;
+    invoice_metadata?: InvoiceToolMetadata;
     resolution_status?: ToolResolutionStatus;
     execution_time_ms?: number | null;
     started_at?: number | null;
@@ -1868,6 +1885,7 @@ export function mergeTimelineLogs(
       targetLog.tool_result_state = log.tool_result_state ?? targetLog.tool_result_state;
       targetLog.timeout_seconds = log.timeout_seconds ?? targetLog.timeout_seconds;
       targetLog.file_metadata = log.file_metadata ?? targetLog.file_metadata;
+      targetLog.invoice_metadata = log.invoice_metadata ?? targetLog.invoice_metadata;
       targetLog.resolution_status = log.resolution_status ?? targetLog.resolution_status;
       targetLog.execution_time_ms = log.execution_time_ms ?? targetLog.execution_time_ms;
       targetLog.started_at = log.started_at ?? targetLog.started_at;

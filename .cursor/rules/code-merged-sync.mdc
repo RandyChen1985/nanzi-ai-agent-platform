@@ -1,13 +1,13 @@
 ---
-description: 用户说「代码已合」时只做 git 同步，不执行 ./dev.sh
+description: 用户说「代码已合」时做 git 同步，并执行 ./dev.sh 刷新本地运行态
 alwaysApply: true
 ---
 
-# 代码已合：仅本地 git 同步
+# 代码已合：git 同步 + 本地 ./dev.sh
 
 当用户说「代码已合」「PR 合了」「已合并」等时：
 
 1. **立即执行 git 同步**，不要只口头确认。
-2. 按 `AGENTS.md`：`fetch` → 更新 `main` → `dev-agentscope` merge/rebase `main` → 必要时 `push` → 汇报两侧最新 commit 是否与远程一致。
-3. **禁止**执行 `./dev.sh`（与平时改代码相同：一律由用户在控制台手动跑）。
-4. 同步完成后提醒用户自行执行 `./dev.sh`。
+2. 按 `AGENTS.md`：`fetch` → `checkout dev-agentscope-mcp2.x` → `merge --ff-only origin/main` → 汇报两侧最新 commit 是否与远程一致。
+3. **执行** `./dev.sh`，刷新本地编译与服务。
+4. 汇报同步结果与 `./dev.sh` 成败要点；需要的话继续做接口/浏览器验收。

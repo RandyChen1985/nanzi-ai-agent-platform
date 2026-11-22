@@ -11,9 +11,9 @@
 - **数据库**：平台主库默认 MySQL，也支持 PostgreSQL。MySQL 使用 `db-prod/`，PostgreSQL 使用 `db-prod-pg/`，两套迁移不可混用；平台主库与外部数据源支持必须分开处理。
 - **Redis**：Redis Stack/RediSearch 是平台运行依赖。
 - **权限**：`menu:*` 控制菜单显示，`element:*` 控制具体功能。平台技能管理和待审核使用 `element:skills:admin`。
-- **测试**：后端使用 pytest；纯前端契约测试使用 `pytest --confcutdir=tests/frontend`，前端类型检查使用 `vue-tsc --noEmit`。
+- **测试**：用例集中在 `tests/`（约 1.6 万条量级）。后端用 pytest；纯前端契约必须 `pytest --confcutdir=tests/frontend`（避免加载根 `conftest` 起库）；前端类型检查用 `vue-tsc --noEmit`。功能交付须补自动化测试、更新 `tests/CHECKLIST.md`，并遵守 `.cursor/rules/testing-conventions.mdc`（连真实开发库禁止无 WHERE 清表；无 DB 依赖打 `no_infrastructure`）。
 - **数据库变更**：只新增对应版本的迁移 SQL，不直接修改本地或线上数据库。
-- **执行边界**：Agent 不主动执行 `./dev.sh`、部署脚本或生产数据库操作；服务启停和部署由用户在控制台执行。
+- **执行边界**：本地开发需要重建前端 / 重启服务 / 实机验收时，Agent **可以且应当**执行 `./dev.sh`（含「代码已合」同步后）。仍禁止：生产库直接改数、未授权的生产部署脚本、以及与本机开发无关的远程破坏性操作。
 
 ## 原型（prototypes/）
 
@@ -36,7 +36,7 @@
 3. 把刚合并的结果快进回来：`git merge --ff-only origin/main`
    —— PR 固定从 `dev-agentscope-mcp2.x` 提到 `main`，合并结果落在 `origin/main` 上。
 4. 汇报：主工作分支最新 commit、与远程是否一致
-5. 提醒用户自行在控制台执行 `./dev.sh`（Agent **不**代跑）
+5. 同步完成后执行 `./dev.sh`（重建/重启本地开发环境），并汇报结果
 
 **不要做的事**：不 `rebase`、不对共享分支 `push --force`（PR 合并已产生 merge commit，改写历史会让远程记录与 PR 对不上）。合并后一律用 `--ff-only` 快进；出现冲突先汇报再问，不要自行 resolve。
 
@@ -50,4 +50,6 @@
 
 ## 开发环境服务启停
 
-**任何场景下**均严禁主动或自动运行 `./dev.sh` 等编译、部署与启动脚本（包括用户说「代码已合」时）。所有的服务编译、启停和重启测试均需交由用户在控制台手动操作。修改完毕或同步完成后，Agent 仅负责通知用户代码/分支已就绪，并提醒用户自行执行 `./dev.sh`。
+本地开发环境的编译、启停与重启：**允许并鼓励** Agent 在需要时主动执行 `./dev.sh`（功能改完要验 UI、合码同步后要刷新运行态等）。执行前用一两句说明目的；执行后汇报成功/失败要点，能接着做浏览器/接口验收的就接着做，不要把「请你跑 ./dev.sh」甩回用户。
+
+仍禁止：直接改生产数据库、未明确授权的生产/预发部署流水线、以及仓库外的破坏性运维命令。

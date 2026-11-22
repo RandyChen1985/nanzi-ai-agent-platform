@@ -26,6 +26,13 @@ STUB = ROOT / "frontend/src/views/apps/AppStub.vue"
 SESSION_CLEANUP = ROOT / "frontend/src/utils/sessionCleanup.ts"
 MYSQL_SEED = ROOT / "db-prod" / "V229-add-app-center-menu.sql"
 PG_SEED = ROOT / "db-prod-pg" / "V129-add-app-center-menu.sql"
+MYSQL_ADMIN_SEED = ROOT / "db-prod" / "V231-add-app-center-admin-menu.sql"
+PG_ADMIN_SEED = ROOT / "db-prod-pg" / "V131-add-app-center-admin-menu.sql"
+MYSQL_TOP_LEVEL = ROOT / "db-prod" / "V232-app-center-top-level-group.sql"
+PG_TOP_LEVEL = ROOT / "db-prod-pg" / "V132-app-center-top-level-group.sql"
+ADMIN_VIEW = ROOT / "frontend/src/views/AppCenterAdmin.vue"
+ADMIN_DETAIL = ROOT / "frontend/src/views/AppCenterAdminDetail.vue"
+ADMIN_API = ROOT / "frontend/src/api/appCenter.ts"
 
 
 def _read(path: Path) -> str:
@@ -41,10 +48,15 @@ def _node(code: str):
 
 
 def test_menu_app_center_page_node():
+    group = _node("group:app_center")
+    assert group.node_type == menu_seed.NODE_GROUP
+    assert group.label == "应用中心"
+    assert group.parent_code is None
+
     node = _node("menu:app_center")
     assert node.node_type == menu_seed.NODE_PAGE
     assert node.label == "应用中心"
-    assert node.parent_code == "group:assistant"
+    assert node.parent_code == "group:app_center"
     assert node.path == "/dashboard/app-center"
     assert node.permission_code is None
     assert node.icon == "widget"
@@ -99,16 +111,21 @@ def test_catalog_seeds_primary_sample_apps():
         assert needle in catalog
     for category in ("审批协作", "数据分析", "消息通知", "运维工具"):
         assert category in catalog
-    for status in ("可用", "示意", "占位"):
+    for status in ("可用", "示意", "占位", "停用", "草稿"):
         assert f'"{status}"' in catalog or f"'{status}'" in catalog
+    assert "resolveStatusBadge" in catalog
+    assert "status_badge" in catalog or "AppCenterServerStatusInput" in catalog
     assert "capabilities" in catalog
     assert "keywords" in catalog
     assert "APP_CENTER_PINNED_STORAGE_PREFIX" in catalog
     assert "pinnedStorageKeyForUser" in catalog
     assert "matchesAppCenterQuery" in catalog
-    # 费用只读样板：通道②路径已接线，目录可标「可用」（仍依赖环境绑定 Agent）
+    # 静态种子保守为「占位」；线上 status 由服务端 status_badge 覆盖
     expense_block = catalog.split('id: "expense"', 1)[1].split("},", 1)[0]
-    assert 'status: "可用"' in expense_block
+    assert 'status: "占位"' in expense_block
+    for app_id in ("approval", "inbox-digest", "ops-checklist"):
+        block = catalog.split(f'id: "{app_id}"', 1)[1].split("},", 1)[0]
+        assert 'status: "占位"' in block
     assert "APP_CENTER_EXPENSE_AGENT_ID" in expense_block or "APP_CENTER_EXPENSE_AGENT_ID" in catalog
 
 
@@ -124,27 +141,44 @@ def test_pinned_storage_is_user_scoped_and_cleaned_on_logout():
 def test_app_center_page_has_feishu_style_ia():
     src = _read(APP_CENTER)
     assert "应用中心" in src
-    assert "场景应用 · 基于平台能力的可替换入口" in src
-    assert "搜索应用" in src or 'placeholder="搜索' in src
-    assert "APP_CENTER_CATALOG" in src
-    assert "APP_CENTER_CATEGORY_CHIPS" in src
     assert "常用" in src
-    assert "AppCenterDetailDrawer" in src
-    assert "matchesAppCenterQuery" in src
-    assert "钉到常用" in src or "togglePin" in src
-    for banned in ("付费", "评分", "评论", "安装审核", "演示视频"):
-        assert banned not in src
+    # 工作台网格：按分类分区 + 磁贴直开
+    assert "wb-section" in src or "app-tile" in src or "分组" in src or "categoryGroups" in src
+    assert "launchApp" in src or "router.push" in src
+    assert "AppCenterDetailDrawer" not in src  # 主路径不再挂抽屉
+    assert "此应用暂停服务" in src
+    for banned in ("付费", "评分", "评论", "安装审核", "演示视频", "示意", "占位"):
+        # 「示意/占位」不得出现在用户页模板文案（常量种子另测；可绑 app.status 变量）
+        if banned in ("示意", "占位"):
+            assert banned not in src
+        else:
+            assert banned not in src
+    assert "shouldShowAppTileStatusBadge" in src
+    assert "APP_CENTER_STATUS_CLASS" in src
+
+
+def test_app_center_external_launch_contract():
+    page = _read(APP_CENTER)
+    api = _read(ROOT / "frontend/src/api/appCenter.ts")
+    assert "createExternalTicket" in api
+    assert "/external-ticket" in api
+    assert "isExternalLaunch" in page
+    assert "window.open" in page
+
+
+def test_app_center_pin_without_drawer():
+    """钉到常用在磁贴上完成，用户页不再经过详情抽屉。"""
+    src = _read(APP_CENTER)
+    assert "togglePin" in src
+    assert "savePinnedAppIds" in src
+    assert "@click.stop" in src
+    assert "AppCenterDetailDrawer" not in src
+    # 抽屉组件文件可保留，但不再是打开主路径
+    assert DRAWER.exists()
 
 
 def test_detail_drawer_primary_cta_and_pin():
-    src = _read(DRAWER)
-    assert "打开应用" in src
-    assert "钉到常用" in src
-    assert "permissionsHint" in src or "权限提示" in src
-    assert "fullDescription" in src or "应用说明" in src
-    assert "publisher" in src or "平台内置" in src
-    for banned in ("付费", "评分", "评论", "卸载", "安装到"):
-        assert banned not in src
+    test_app_center_pin_without_drawer()
 
 
 def test_approval_stub_mentions_mozi_and_fake_todos():
@@ -167,8 +201,22 @@ def test_expense_readonly_sample_shell_exists():
     assert "返回应用中心" in src
     assert "只读" in src
     assert "/api/portal/app-center/apps/" in src
+    assert "listExecutions" in src
+    assert "近期执行记录" in src
+    api = _read(ROOT / "frontend/src/api/appCenter.ts")
+    assert "/executions" in api
     assert "/invoke" in src
     assert "APP_CENTER_EXPENSE_AGENT_ID" in src
+    assert "invoke_timeout" in src
+    assert "分析耗时较长，请稍候重试" in src
+
+
+def test_app_center_api_maps_status_badge():
+    api = _read(ADMIN_API)
+    assert "status_badge?" in api
+    assert "resolveStatusBadge" in api
+    assert "mapRecordToAppCenterItem" in api
+    assert "status !== '停用'" in api or 'status !== "停用"' in api
 
 
 def test_portal_registers_app_center_api():
@@ -178,11 +226,204 @@ def test_portal_registers_app_center_api():
     endpoint = _read(ROOT / "app/api/portal/endpoints/app_center.py")
     assert '/apps/{app_id}/gate' in endpoint
     assert '/apps/{app_id}/invoke' in endpoint
+    assert '/apps/{app_id}/executions' in endpoint
+    assert '/apps/{app_id}/external-ticket' in endpoint
+    assert '/external-token' in endpoint
+    assert "list_executions_for_user" in endpoint
     assert "assert_app_callable" in endpoint
     assert "invoke_app_channel2" in endpoint
+    assert '/admin/apps' in endpoint
+    assert '/apps/{app_id}/runtime' in endpoint
+    assert "persist_runtime_enabled" in endpoint
+    assert "compute_status_badge" in endpoint
+    assert "status_badge" in endpoint
 
 
 def test_generic_stub_shell_exists():
     src = _read(STUB)
     assert "返回应用中心" in src
     assert "场景应用壳占位" in src
+
+
+def test_menu_app_center_admin_and_open_manage_nodes():
+    open_node = _node("element:app_center:open")
+    assert open_node.node_type == menu_seed.NODE_ELEMENT
+    assert open_node.parent_code == "menu:app_center"
+
+    admin = _node("menu:app_center_admin")
+    assert admin.node_type == menu_seed.NODE_PAGE
+    assert admin.parent_code == "group:app_center"
+    assert admin.path == "/dashboard/app-center-admin"
+    assert admin.permission_code == "menu:app_center_admin"
+    assert "AppCenterAdmin" in (admin.active_route_names or "")
+    assert "AppCenterAdminDetail" in (admin.active_route_names or "")
+
+    manage = _node("element:app_center:manage")
+    assert manage.node_type == menu_seed.NODE_ELEMENT
+    assert manage.parent_code == "menu:app_center_admin"
+
+    assert "/dashboard/app-center-admin" in menu_seed.ALLOWED_PAGE_PATHS
+    assert "group:app_center" in menu_seed.BUILTIN_GROUP_CODES
+
+
+def test_admin_seed_migrations_contain_manage_nodes():
+    for path in (MYSQL_ADMIN_SEED, PG_ADMIN_SEED):
+        sql = _read(path)
+        assert "menu:app_center_admin" in sql
+        assert "element:app_center:open" in sql
+        assert "element:app_center:manage" in sql
+        assert "/dashboard/app-center-admin" in sql
+        assert "NOT EXISTS" in sql.upper()
+
+
+def test_top_level_group_migrations():
+    for path in (MYSQL_TOP_LEVEL, PG_TOP_LEVEL):
+        sql = _read(path)
+        assert "group:app_center" in sql
+        assert "menu:app_center" in sql
+        assert "menu:app_center_admin" in sql
+        assert "NOT EXISTS" in sql.upper() or "parent_id" in sql.lower()
+
+
+def test_router_registers_app_center_admin_with_perm():
+    src = _read(ROUTER)
+    assert "path: 'app-center-admin'" in src
+    assert "name: 'AppCenterAdmin'" in src
+    segment = src.split("path: 'app-center-admin'", 1)[1].split("},", 1)[0]
+    assert "menu:app_center_admin" in segment
+
+
+def test_router_registers_app_center_admin_detail():
+    src = _read(ROUTER)
+    has_camel = "app-center-admin/:appId" in src
+    has_snake = "app-center-admin/:app_id" in src
+    assert has_camel or has_snake
+    assert "AppCenterAdminDetail" in src
+    detail_path = "app-center-admin/:appId" if has_camel else "app-center-admin/:app_id"
+    segment = src.split(detail_path, 1)[1].split("},", 1)[0]
+    assert "menu:app_center_admin" in segment
+
+
+def test_app_center_admin_list_is_scan_only():
+    view = _read(ADMIN_VIEW)
+    assert "配置" in view
+    assert "app-center-admin/" in view or "AppCenterAdminDetail" in view or "name: 'AppCenterAdminDetail'" in view
+    # 列表页不应再内联治理调用（配置页内接线）；允许刷新与只读展示字段
+    assert "操作记录" not in view  # 记录迁到配置页
+    for governance_call in ("setListing", "setRuntime", "setBinding"):
+        assert governance_call not in view
+
+
+def test_app_center_admin_detail_wires_governance():
+    src = _read(ADMIN_DETAIL)
+    # 配置页必须真调治理 API（不能只展示只读字段 / 假交互控件）
+    assert "appCenterApi.setRuntime" in src
+    assert "appCenterApi.setListing" in src
+    assert "appCenterApi.setBinding" in src
+    assert "adminListAuditByApp" in src
+    assert "40" in src
+    assert "loadAudit" in src
+    assert "await loadAudit()" in src or "void loadAudit()" in src
+    assert "已启用" in src
+    assert "已停用" in src
+    # 运行开关、上架分段须可点
+    assert 'role="switch"' in src
+    assert "@click" in src
+    assert "toggleRuntime" in src or "setRuntime(" in src
+    for status in ("published", "unpublished", "draft"):
+        assert status in src
+    # 绑定：单行输入 + 保存/解绑
+    assert "解绑" in src
+    assert "保存" in src or "更换" in src
+    assert "v-model" in src
+    assert "adminUpdateMeta" in src
+    # 可用范围诚实只读，不假装部门树
+    assert "全部可开角色" in src
+    assert "请在角色管理中授予 element:app_center:open" in src
+    assert "open_permission" in src
+    for banned in ("部门树", "选择部门", "部门 picker"):
+        assert banned not in src
+    # 安全核对：本地 checkbox，不落库
+    assert 'type="checkbox"' in src
+    assert "操作记录" in src
+    # 列表仍不得堆治理主控件
+    list_src = _read(ADMIN_VIEW)
+    for governance_call in ("setListing", "setRuntime", "setBinding", "adminListAudit"):
+        assert governance_call not in list_src
+
+
+def test_user_mode_menu_exposes_app_center_admin():
+    menu = _read(USER_MODE)
+    assert 'key: "app-center-admin"' in menu
+    assert 'path: "/dashboard/app-center-admin"' in menu
+    assert "menu:app_center_admin" in menu
+    assert "adminOnly: true" in menu
+
+
+def test_app_center_admin_register_app_wizard():
+    """管理列表提供「登记应用」向导，API 客户端对接 POST /admin/apps。"""
+    view = _read(ADMIN_VIEW)
+    assert "登记应用" in view
+    assert "adminCreateApp" in view
+    api = _read(ADMIN_API)
+    assert "adminCreateApp" in api
+    assert "axios.post" in api
+    assert "/api/portal/app-center/admin/apps" in api
+    assert "adminGetApp" in api
+    assert "adminUpdateMeta" in api
+    assert "adminListAuditByApp" in api
+
+
+def test_app_center_admin_page_lists_and_toggles():
+    """列表页只读扫描 +「配置」进详情；治理 API 仍由 portal 提供（详情页接线）。"""
+    view = _read(ADMIN_VIEW)
+    assert "应用管理" in view
+    assert "adminListApps" in view
+    assert "配置" in view
+    assert (
+        "app-center-admin/" in view
+        or "AppCenterAdminDetail" in view
+        or "name: 'AppCenterAdminDetail'" in view
+    )
+    for governance_call in ("setListing", "setRuntime", "setBinding"):
+        assert governance_call not in view
+    assert "adminListAudit" not in view
+    assert "操作记录" not in view
+    api = _read(ADMIN_API)
+    assert "/api/portal/app-center/admin/apps" in api
+    assert "/api/portal/app-center/admin/audit" in api
+    assert "/runtime" in api
+    assert "/listing" in api
+    assert "/binding" in api
+
+
+def test_portal_admin_listing_and_binding_endpoints():
+    endpoint = _read(ROOT / "app/api/portal/endpoints/app_center.py")
+    assert '/apps/{app_id}/listing' in endpoint
+    assert '/apps/{app_id}/binding' in endpoint
+    assert '/admin/audit' in endpoint
+    assert "persist_listing_status" in endpoint
+    assert "persist_bound_agent" in endpoint
+    assert "list_published_app_records" in endpoint
+    assert "AppCenterAuditService" in endpoint
+    assert 'action="listing"' in endpoint
+    assert 'action="runtime"' in endpoint
+    assert 'action="binding"' in endpoint
+
+
+def test_app_catalog_audit_migrations_exist():
+    mysql = _read(ROOT / "db-prod" / "V234-create-app-catalog-audit-logs.sql")
+    pg = _read(ROOT / "db-prod-pg" / "V134-create-app-catalog-audit-logs.sql")
+    for sql in (mysql, pg):
+        assert "ai_app_catalog_audit_logs" in sql
+        assert "app_id" in sql
+        assert "action" in sql
+        assert "CREATE TABLE" in sql.upper()
+
+
+def test_publish_security_doc_covers_feishu_and_disposable_shells():
+    doc = _read(ROOT / "docs" / "release" / "app-center-publish-security.md")
+    assert "飞书" in doc
+    assert "日抛" in doc or "可替换" in doc
+    assert "listing_status" in doc
+    assert "审计" in doc

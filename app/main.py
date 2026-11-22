@@ -120,6 +120,13 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logging.warning("Failed to refresh prompt branding on startup: %s", exc)
 
+    try:
+        from app.services.ai.skill_seeds import ensure_platform_skill_seeds
+
+        ensure_platform_skill_seeds()
+    except Exception as exc:
+        logging.warning("Failed to install platform skill seeds on startup: %s", exc)
+
     # Start Task Scheduler
     from app.services.ai.scheduler_service import scheduler_service
     if settings.TASK_SCHEDULER_ENABLED:

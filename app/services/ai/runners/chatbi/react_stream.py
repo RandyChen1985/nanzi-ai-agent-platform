@@ -26,6 +26,7 @@ from app.services.ai.runtime.agentscope.stream_reconcile import (
 from app.services.ai.runtime.agentscope.tools import RuntimeToolSpec
 from app.services.ai.runners.assistant_agent_runner import (
     _build_file_tool_metadata,
+    _build_invoice_tool_metadata,
     _resolve_agentscope_tool_args,
 )
 from app.services.ai.runners.chatbi.run_state import DataRunState
@@ -386,6 +387,9 @@ async def stream_agentscope_events(
         file_metadata = _build_file_tool_metadata(tool_name, tool_args, output)
         if file_metadata:
             log_payload["file_metadata"] = file_metadata
+        invoice_metadata = _build_invoice_tool_metadata(tool_name, output)
+        if invoice_metadata:
+            log_payload["invoice_metadata"] = invoice_metadata
         if (
             tool_name == "execute_sql_query"
             and isinstance(notice, dict)

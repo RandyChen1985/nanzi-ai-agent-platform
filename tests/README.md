@@ -58,13 +58,29 @@ tests/
 │   ├── client           # 异步 HTTP 客户端 (httpx.AsyncClient)
 │   └── valid_api_key    # 测试用的合法 API Key
 ├── run_tests.sh         # 一键测试脚本（自动配置环境）
+├── CHECKLIST.md         # 功能交付与自动化覆盖台账（提 PR 前必更新）
+├── known_failures.txt   # 已知失败基线（xfail；修好即删）
 ├── api/
 │   ├── portal/          # Portal 管理接口测试
-│   │   └── test_*.py
 │   └── v1/              # V1 数据接口测试
-│       └── test_*.py
+├── services/ ai/ core/  # 服务、Agent 运行时、中间件等
+├── frontend/            # 前端源码契约（test_*_contract.py + *.mjs/*.cjs 探针）
 └── README.md            # 本指南
 ```
+
+## 3.1 写作与交付约定
+
+1. **新功能 / 修缺陷必须带自动化测试**，并按领域放入上表对应目录；前端契约放 `tests/frontend/`，跨模块契约可放 `tests/` 根。
+2. **不依赖 DB/Redis** 的单测与契约：文件级加 `pytestmark = pytest.mark.no_infrastructure`。
+3. 测试连的是**真实开发库**：禁止无 WHERE 的批量删除 / `TRUNCATE`；造数必须可 teardown。
+4. **跑前端契约**务必带 `--confcutdir=tests/frontend`，例如：
+   ```bash
+   .venv/bin/python -m pytest --confcutdir=tests/frontend tests/frontend/test_xxx_contract.py -q
+   ```
+5. 交付时在 `CHECKLIST.md` 表头下新增一行（需求 / 做法 / 验证命令与 passed 数 / 状态 / 日期）；PR 注明已更新。
+6. 本地需要重建 / 重启 / 实机验收时，Agent **可以**执行 `./dev.sh`；验证结果写进 CHECKLIST。
+
+更完整的 Agent 侧规范见仓库 `.cursor/rules/testing-conventions.mdc`。
 
 ## 4. 常见问题
 

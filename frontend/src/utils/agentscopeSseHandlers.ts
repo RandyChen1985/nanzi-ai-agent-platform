@@ -131,6 +131,7 @@ export interface AgentStreamLog {
   /** 工具入参展示文本（Bash 即命令原文），与 details（输出）独立。 */
   tool_args?: string;
   file_metadata?: import("./processTimeline").FileToolMetadata;
+  invoice_metadata?: import("./processTimeline").InvoiceToolMetadata;
   resolution_status?: "disabled" | "missing" | "filtered";
   execution_time_ms?: number | null;
   elapsed_time_ms?: number | null;
@@ -828,6 +829,7 @@ export function syncProcessTimelineLog<T extends AgentStreamMessage>(
         ? undefined
         : Number(data.timeout_seconds),
     file_metadata: data.file_metadata as import("./processTimeline").FileToolMetadata | undefined,
+    invoice_metadata: data.invoice_metadata as import("./processTimeline").InvoiceToolMetadata | undefined,
     resolution_status: data.resolution_status as "disabled" | "missing" | "filtered" | undefined,
     execution_time_ms:
       data.execution_time_ms === undefined ? undefined : Number(data.execution_time_ms),

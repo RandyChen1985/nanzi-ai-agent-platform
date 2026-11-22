@@ -107,6 +107,40 @@
         <p class="whitespace-pre-wrap text-sm leading-6 text-gray-800 dark:text-gray-200">{{ resultContent }}</p>
       </div>
     </section>
+
+    <section class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+      <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">近期执行记录</h2>
+      <p class="mt-1 text-[11px] text-gray-400 dark:text-gray-500">最近 50 次通道②调用（不含提示词原文）</p>
+      <template v-if="recentExecutions.length">
+        <div class="mt-3 overflow-x-auto">
+          <table class="w-full min-w-[28rem] text-left text-xs text-gray-600 dark:text-gray-400">
+            <thead>
+              <tr class="border-b border-gray-100 text-[11px] text-gray-400 dark:border-gray-800">
+                <th class="pb-2 pr-3 font-medium">execution_id</th>
+                <th class="pb-2 pr-3 font-medium">status</th>
+                <th class="pb-2 pr-3 font-medium">agent</th>
+                <th class="pb-2 font-medium">时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in recentExecutions"
+                :key="row.execution_id"
+                class="border-b border-gray-50 last:border-0 dark:border-gray-800/60"
+              >
+                <td class="py-2 pr-3 font-mono text-[10px] text-gray-700 dark:text-gray-300">
+                  {{ row.execution_id }}
+                </td>
+                <td class="py-2 pr-3">{{ row.status }}</td>
+                <td class="py-2 pr-3 font-mono text-[10px]">{{ row.agent_id || '—' }}</td>
+                <td class="py-2 whitespace-nowrap text-[10px]">{{ row.created_at || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+      <p v-else class="mt-3 text-xs text-gray-400 dark:text-gray-500">暂无执行记录</p>
+    </section>
   </div>
 </template>
 
@@ -114,6 +148,7 @@
 import { computed, onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
 import axios from "@/utils/axios"
+import { appCenterApi, type AppExecutionListItem } from "@/api/appCenter"
 
 /** 与目录 catalog.id 对齐的稳定 App 身份（ADR §3.3.1） */
 const APP_ID = "expense"
@@ -132,6 +167,7 @@ const invokeError = ref("")
 const resultContent = ref("")
 const executionId = ref("")
 const conversationId = ref("")
+const recentExecutions = ref<AppExecutionListItem[]>([])
 
 const channelReady = computed(() => gateOk.value && Boolean(boundAgentId.value))
 const canInvoke = computed(() => channelReady.value)
@@ -167,7 +203,17 @@ function detailFromError(err: unknown): { code?: string; message?: string } {
   return {}
 }
 
+async function loadRecentExecutions() {
+  try {
+    const { items } = await appCenterApi.listExecutions(APP_ID, 50)
+    recentExecutions.value = items
+  } catch {
+    recentExecutions.value = []
+  }
+}
+
 onMounted(async () => {
+  void loadRecentExecutions()
   try {
     const { data } = await axios.get(`/api/portal/app-center/apps/${APP_ID}`)
     boundAgentId.value = data?.bound_agent_id ? String(data.bound_agent_id) : null
@@ -213,10 +259,16 @@ async function runInvoke() {
     }
   } catch (err: unknown) {
     const detail = detailFromError(err)
-    const code = detail.code ? `[${detail.code}] ` : ""
-    invokeError.value = `${code}${detail.message || "调用失败"}`
+    const httpStatus = (err as { response?: { status?: number } })?.response?.status
+    if (detail.code === "invoke_timeout" || httpStatus === 504) {
+      invokeError.value = "分析耗时较长，请稍候重试"
+    } else {
+      const code = detail.code ? `[${detail.code}] ` : ""
+      invokeError.value = `${code}${detail.message || "调用失败"}`
+    }
   } finally {
     invoking.value = false
+    void loadRecentExecutions()
   }
 }
 </script>

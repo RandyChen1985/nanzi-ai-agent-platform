@@ -1,0 +1,50 @@
+---
+description: 功能交付必须配套自动化测试并更新 CHECKLIST；遵守 tests/ 目录与跑测约定
+alwaysApply: true
+---
+
+# 测试约定（必须遵守）
+
+功能 / 缺陷修复交付时，**禁止只改业务代码不补测试**。细则见 `tests/README.md` 与 Agent Store `testing-conventions.md`。
+
+## 放哪里
+
+| 类型 | 路径 | 命名 |
+| :--- | :--- | :--- |
+| 后端服务 / 纯逻辑 | `tests/services/`、`tests/ai/`、`tests/core/`… | `test_*.py` |
+| HTTP API | `tests/api/portal/`、`tests/api/v1/` | `test_*.py` |
+| 前端契约（读源码断言） | `tests/frontend/` | `test_*_contract.py`；行为探针 `*.mjs` / `*.cjs` |
+| 跨模块契约 | `tests/` 根下 | `test_*_contract.py` |
+
+不新建平行测试树；不把用例塞进 `frontend/` 或 `app/`。
+
+## 怎么写
+
+- **不依赖 DB/Redis 的单测 / 契约**：文件级 `pytestmark = pytest.mark.no_infrastructure`。
+- **连真实开发库**：禁止无 WHERE 的 `delete` / 裸 `TRUNCATE`（`conftest` 已拦）；造数必须可 teardown，只删本用例数据。
+- **前端契约**：断言路由、关键标识、行为分支；需要执行逻辑时用 node 探针，由 pytest 调用。
+- **TDD 偏好**：先写会红的用例再实现；重要守卫做「变异验证」（故意改坏应变红，恢复后绿）。
+- **不要**把已知失败偷偷塞进 `tests/known_failures.txt`；修好即删条目。
+
+## 怎么跑（汇报时写清命令与 passed 数）
+
+```bash
+# 后端定向 / 全量（排除前端）
+.venv/bin/python -m pytest tests/path/to/test_foo.py -q
+.venv/bin/python -m pytest tests --ignore=tests/frontend -q
+
+# 前端契约（必须带 confcutdir，避免加载根 conftest 起 DB）
+.venv/bin/python -m pytest --confcutdir=tests/frontend tests/frontend/test_xxx_contract.py -q
+
+# 类型 / 模板（有前端改动时）
+cd frontend && npx vue-tsc --noEmit
+# 若仓库有 compile_vue_templates.cjs，按既有用法跑
+```
+
+本地需要重建前端 / 重启服务 / 实机验收时，**允许**执行 `./dev.sh`；验证段写清命令与结果。能由 Agent 完成的实机核对不要甩回用户。
+
+## 交付登记
+
+1. 在 `tests/CHECKLIST.md` **表头下方新增一行**（中文标题 + 英文短名、改动文件、需求/做法/验证、状态、日期）。
+2. PR「测试覆盖」勾选并注明已更新 CHECKLIST。
+3. 验证段写实际命令与结果；未跑全量须明确写出「未跑全量 / 原因」。

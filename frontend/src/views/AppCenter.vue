@@ -4,9 +4,7 @@
       <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div class="min-w-0">
           <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">应用中心</h1>
-          <p class="mt-0.5 truncate text-sm text-gray-500 dark:text-gray-400">
-            场景应用 · 基于平台能力的可替换入口
-          </p>
+          <p class="mt-0.5 truncate text-sm text-gray-500 dark:text-gray-400">企业场景应用</p>
         </div>
         <label class="relative block w-full sm:max-w-xs">
           <span class="sr-only">搜索应用</span>
@@ -26,174 +24,221 @@
           <input
             v-model.trim="query"
             type="search"
-            placeholder="搜索名称、说明、分类或关键词"
+            placeholder="搜索应用"
             class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100 dark:focus:border-blue-600 dark:focus:ring-blue-900/40"
           />
         </label>
       </div>
     </header>
 
-    <div class="flex flex-wrap gap-1.5" role="tablist" aria-label="应用分类">
-      <button
-        v-for="chip in APP_CENTER_CATEGORY_CHIPS"
-        :key="chip"
-        type="button"
-        role="tab"
-        :aria-selected="activeChip === chip"
-        class="rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
-        :class="
-          activeChip === chip
-            ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
-            : 'bg-white text-gray-600 ring-1 ring-inset ring-gray-200 hover:bg-gray-50 dark:bg-gray-900/40 dark:text-gray-300 dark:ring-gray-700 dark:hover:bg-gray-800'
-        "
-        @click="activeChip = chip"
-      >
-        {{ chip }}
-      </button>
-    </div>
-
-    <p class="rounded-xl border border-gray-200/80 bg-white px-3.5 py-2.5 text-xs leading-5 text-gray-500 shadow-xs dark:border-gray-800 dark:bg-gray-900/40 dark:text-gray-400">
-      原型目录：打开应用不会调用真实 Agent / 事件通道；后续由 Mozi / 平台 Agent API 闭环。
+    <p
+      v-if="loadError"
+      class="rounded-xl border border-amber-200/80 bg-amber-50 px-3.5 py-2.5 text-xs leading-5 text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-100"
+    >
+      {{ loadError }}（已回退本地种子目录）
     </p>
 
-    <div
-      v-if="filteredApps.length"
-      class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
-    >
-      <button
-        v-for="app in filteredApps"
-        :key="app.id"
-        type="button"
-        class="group overflow-hidden rounded-2xl border border-gray-100/90 bg-white p-3.5 text-left shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md dark:border-gray-700/70 dark:bg-gray-800/80"
-        :class="APP_CENTER_TONE_CLASS[app.tone].hoverBorder"
-        @click="openDetail(app)"
-      >
-        <div class="flex items-start gap-3">
-          <span
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-110"
-            :class="APP_CENTER_TONE_CLASS[app.tone].iconBg"
-            aria-hidden="true"
-          >
-            <AppCenterIconGlyph :icon="app.icon" />
-          </span>
-
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-2">
-              <h2 class="truncate text-[15px] font-semibold text-gray-900 dark:text-gray-100">
-                {{ app.name }}
-              </h2>
-              <span
-                class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
-                :class="APP_CENTER_STATUS_CLASS[app.status]"
-              >
-                {{ app.status }}
-              </span>
-              <span
-                v-if="pinnedSet.has(app.id)"
-                class="shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400"
-                title="已钉到常用"
-              >
-                常用
-              </span>
-            </div>
-            <p class="mt-1 line-clamp-1 text-[13px] leading-5 text-gray-500 dark:text-gray-400">
-              {{ app.description }}
-            </p>
-            <div v-if="app.capabilities.length" class="mt-1.5 flex flex-wrap gap-1">
-              <span
-                v-for="cap in app.capabilities"
-                :key="cap"
-                class="rounded bg-gray-50 px-1.5 py-0.5 text-[10.5px] font-medium text-gray-500 dark:bg-gray-900/60 dark:text-gray-400"
-              >
-                {{ cap }}
-              </span>
-            </div>
-          </div>
-        </div>
-      </button>
-    </div>
+    <div v-if="loading" class="py-10 text-center text-sm text-gray-400">加载应用目录…</div>
 
     <div
-      v-else
+      v-else-if="!catalog.length"
       class="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-10 text-center text-sm text-gray-500 dark:border-gray-700 dark:bg-gray-900/30 dark:text-gray-400"
     >
-      <template v-if="activeChip === '常用' && !query">
-        还没有常用应用，打开详情后可「钉到常用」
-      </template>
-      <template v-else-if="query">
-        没有匹配「{{ query }}」的应用
-      </template>
-      <template v-else>
-        该分类下暂无应用
-      </template>
+      暂无可用应用
     </div>
 
-    <AppCenterDetailDrawer
-      :open="detailOpen"
-      :app="selectedApp"
-      :pinned="selectedApp ? pinnedSet.has(selectedApp.id) : false"
-      @close="closeDetail"
-      @open="launchApp"
-      @toggle-pin="togglePin"
-    />
+    <div v-else class="wb space-y-1">
+      <section v-if="showPinnedSection" class="wb-section py-2">
+        <div class="wb-section-h mb-2 flex items-center justify-between px-1">
+          <h2 class="text-[13px] font-semibold text-gray-500 dark:text-gray-400">常用</h2>
+          <span class="text-xs text-gray-400 dark:text-gray-500">置顶 · 个人维度</span>
+        </div>
+        <div
+          v-if="displayedPinnedApps.length"
+          class="wb-grid grid grid-cols-3 gap-x-0.5 gap-y-1 sm:grid-cols-4 xl:grid-cols-6"
+        >
+          <button
+            v-for="app in displayedPinnedApps"
+            :key="`pin-${app.id}`"
+            type="button"
+            class="app-tile group relative flex flex-col items-center gap-2 rounded-[10px] px-2 pb-3 pt-3.5 text-center hover:bg-gray-100 dark:hover:bg-gray-800/70"
+            @click="launchApp(app)"
+          >
+            <span
+              class="flex h-12 w-12 items-center justify-center rounded-xl"
+              :class="APP_CENTER_TONE_CLASS[app.tone].iconBg"
+              aria-hidden="true"
+            >
+              <AppCenterIconGlyph :icon="app.icon" />
+            </span>
+            <span class="max-w-[84px] text-xs leading-tight text-gray-800 dark:text-gray-200">{{ app.name }}</span>
+            <span
+              v-if="shouldShowAppTileStatusBadge(app.status)"
+              class="absolute bottom-1 left-1/2 max-w-[72px] -translate-x-1/2 truncate rounded px-1 py-px text-[9px] font-medium leading-none"
+              :class="APP_CENTER_STATUS_CLASS[app.status!]"
+            >
+              {{ app.status }}
+            </span>
+            <span
+              class="absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-md text-amber-500"
+              title="取消常用"
+              aria-label="取消常用"
+              @click.stop="togglePin(app.id)"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z" />
+              </svg>
+            </span>
+          </button>
+        </div>
+        <p v-else class="px-1 py-4 text-center text-xs text-gray-400 dark:text-gray-500">
+          还没有常用应用，点击磁贴右上角图钉即可钉到常用
+        </p>
+      </section>
+
+      <section v-for="group in categoryGroups" :key="group.category" class="wb-section py-2">
+        <div class="wb-section-h mb-2 flex items-center justify-between px-1">
+          <h2 class="text-[13px] font-semibold text-gray-500 dark:text-gray-400">{{ group.category }}</h2>
+        </div>
+        <div class="wb-grid grid grid-cols-3 gap-x-0.5 gap-y-1 sm:grid-cols-4 xl:grid-cols-6">
+          <button
+            v-for="app in group.apps"
+            :key="app.id"
+            type="button"
+            class="app-tile group relative flex flex-col items-center gap-2 rounded-[10px] px-2 pb-3 pt-3.5 text-center hover:bg-gray-100 dark:hover:bg-gray-800/70"
+            @click="launchApp(app)"
+          >
+            <span
+              class="flex h-12 w-12 items-center justify-center rounded-xl"
+              :class="APP_CENTER_TONE_CLASS[app.tone].iconBg"
+              aria-hidden="true"
+            >
+              <AppCenterIconGlyph :icon="app.icon" />
+            </span>
+            <span class="max-w-[84px] text-xs leading-tight text-gray-800 dark:text-gray-200">{{ app.name }}</span>
+            <span
+              v-if="shouldShowAppTileStatusBadge(app.status)"
+              class="absolute bottom-1 left-1/2 max-w-[72px] -translate-x-1/2 truncate rounded px-1 py-px text-[9px] font-medium leading-none"
+              :class="APP_CENTER_STATUS_CLASS[app.status!]"
+            >
+              {{ app.status }}
+            </span>
+            <span
+              class="absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-md text-gray-400 opacity-0 transition-opacity hover:bg-gray-200 hover:text-amber-500 group-hover:opacity-100 group-focus-within:opacity-100 dark:hover:bg-gray-700"
+              :class="pinnedSet.has(app.id) ? 'text-amber-500 opacity-100' : ''"
+              :title="pinnedSet.has(app.id) ? '取消常用' : '钉到常用'"
+              :aria-label="pinnedSet.has(app.id) ? '取消常用' : '钉到常用'"
+              @click.stop="togglePin(app.id)"
+            >
+              <svg
+                class="h-3.5 w-3.5"
+                viewBox="0 0 24 24"
+                :fill="pinnedSet.has(app.id) ? 'currentColor' : 'none'"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z" />
+              </svg>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <p
+        v-if="query && !categoryGroups.length"
+        class="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-10 text-center text-sm text-gray-500 dark:border-gray-700 dark:bg-gray-900/30 dark:text-gray-400"
+      >
+        没有匹配「{{ query }}」的应用
+      </p>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue"
+import { computed, onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
-import AppCenterDetailDrawer from "@/components/apps/AppCenterDetailDrawer.vue"
 import AppCenterIconGlyph from "@/components/apps/AppCenterIconGlyph.vue"
+import { appCenterApi, mapRecordToAppCenterItem } from "@/api/appCenter"
+import { useToast } from "@/composables/useToast"
 import {
   APP_CENTER_CATALOG,
-  APP_CENTER_CATEGORY_CHIPS,
   APP_CENTER_STATUS_CLASS,
   APP_CENTER_TONE_CLASS,
   loadPinnedAppIds,
   matchesAppCenterQuery,
   savePinnedAppIds,
+  shouldShowAppTileStatusBadge,
   type AppCenterItem,
 } from "@/constants/appCenterCatalog"
 
 const router = useRouter()
+const { showToast } = useToast()
 const query = ref("")
-const activeChip = ref<string>("全部")
 const pinnedIds = ref<string[]>([])
-const detailOpen = ref(false)
-const selectedApp = ref<AppCenterItem | null>(null)
+const catalog = ref<AppCenterItem[]>([...APP_CENTER_CATALOG])
+const loading = ref(true)
+const loadError = ref("")
 
 const pinnedSet = computed(() => new Set(pinnedIds.value))
 
-const filteredApps = computed(() => {
-  let list = APP_CENTER_CATALOG.filter((app) => matchesAppCenterQuery(app, query.value))
-  if (activeChip.value === "常用") {
-    list = list.filter((app) => pinnedSet.value.has(app.id))
-  } else if (activeChip.value !== "全部") {
-    list = list.filter((app) => app.category === activeChip.value)
+const pinnedApps = computed(() => catalog.value.filter((a) => pinnedSet.value.has(a.id)))
+
+const displayedPinnedApps = computed(() =>
+  pinnedApps.value.filter((app) => matchesAppCenterQuery(app, query.value)),
+)
+
+const showPinnedSection = computed(() => !query.value.trim() || displayedPinnedApps.value.length > 0)
+
+const categoryGroups = computed(() => {
+  const map = new Map<string, AppCenterItem[]>()
+  for (const app of catalog.value) {
+    if (!matchesAppCenterQuery(app, query.value)) continue
+    const cat = app.category || "未分类"
+    const list = map.get(cat) ?? []
+    if (!map.has(cat)) map.set(cat, list)
+    list.push(app)
   }
-  // 常用优先：同分类内把已钉的排前面
-  return [...list].sort((a, b) => {
-    const ap = pinnedSet.value.has(a.id) ? 0 : 1
-    const bp = pinnedSet.value.has(b.id) ? 0 : 1
-    return ap - bp
-  })
+  return [...map.entries()].map(([category, apps]) => ({ category, apps }))
 })
 
-const openDetail = (app: AppCenterItem) => {
-  selectedApp.value = app
-  detailOpen.value = true
+function isExternalLaunch(app: AppCenterItem): boolean {
+  return app.app_type === "external" || Boolean((app.external_url || "").trim())
 }
 
-const closeDetail = () => {
-  detailOpen.value = false
-}
-
-const launchApp = (app: AppCenterItem) => {
-  detailOpen.value = false
+async function launchApp(app: AppCenterItem) {
+  if (app.status === "停用") {
+    showToast("此应用暂停服务", "error")
+    return
+  }
+  if (app.openable === false) {
+    showToast("暂不可用", "error")
+    return
+  }
+  if (isExternalLaunch(app)) {
+    try {
+      const ticket = await appCenterApi.createExternalTicket(app.id)
+      const url = ticket.launch_url || ticket.external_url
+      if (!url) {
+        showToast("外链地址未配置", "error")
+        return
+      }
+      window.open(url, "_blank", "noopener,noreferrer")
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: { message?: string } | string } } })
+        ?.response?.data?.detail
+      const msg =
+        (typeof detail === "object" && detail?.message) ||
+        (typeof detail === "string" ? detail : "") ||
+        "外链签发失败"
+      showToast(msg, "error")
+    }
+    return
+  }
   void router.push(app.path)
 }
 
-const togglePin = (id: string) => {
+function togglePin(id: string) {
   const next = pinnedIds.value.includes(id)
     ? pinnedIds.value.filter((x) => x !== id)
     : [...pinnedIds.value, id]
@@ -201,18 +246,29 @@ const togglePin = (id: string) => {
   savePinnedAppIds(next)
 }
 
-const onKeydown = (event: KeyboardEvent) => {
-  if (event.key === "Escape" && detailOpen.value) {
-    closeDetail()
+async function loadCatalog() {
+  loading.value = true
+  loadError.value = ""
+  try {
+    const data = await appCenterApi.listApps()
+    const items = (data.items || []).map(mapRecordToAppCenterItem)
+    catalog.value = items.length ? items : []
+  } catch (e: unknown) {
+    const msg =
+      (e as { response?: { data?: { detail?: { message?: string } | string } } })?.response?.data
+        ?.detail
+    loadError.value =
+      (typeof msg === "object" && msg?.message) ||
+      (typeof msg === "string" ? msg : "") ||
+      "目录加载失败"
+    catalog.value = [...APP_CENTER_CATALOG]
+  } finally {
+    loading.value = false
   }
 }
 
 onMounted(() => {
   pinnedIds.value = loadPinnedAppIds()
-  window.addEventListener("keydown", onKeydown)
-})
-
-onUnmounted(() => {
-  window.removeEventListener("keydown", onKeydown)
+  void loadCatalog()
 })
 </script>

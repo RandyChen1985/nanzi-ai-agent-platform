@@ -184,6 +184,18 @@ const router = createRouter({
           meta: { title: '应用中心' }
         },
         {
+          path: 'app-center-admin',
+          name: 'AppCenterAdmin',
+          component: () => import('../views/AppCenterAdmin.vue'),
+          meta: { perm: 'menu:app_center_admin', title: '应用管理' }
+        },
+        {
+          path: 'app-center-admin/:appId',
+          name: 'AppCenterAdminDetail',
+          component: () => import('../views/AppCenterAdminDetail.vue'),
+          meta: { perm: 'menu:app_center_admin', title: '应用配置' },
+        },
+        {
           path: 'apps/approval',
           name: 'AppApproval',
           component: () => import('../views/apps/ApprovalApp.vue'),

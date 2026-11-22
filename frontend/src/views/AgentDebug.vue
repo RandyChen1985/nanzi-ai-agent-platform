@@ -1666,6 +1666,7 @@ interface LogEntry {
   tool_args?: string;
   tool_summary?: string;
   file_metadata?: import("@/utils/processTimeline").FileToolMetadata;
+  invoice_metadata?: import("@/utils/processTimeline").InvoiceToolMetadata;
   resolution_status?: 'disabled' | 'missing' | 'filtered';
   execution_time_ms?: number | null;
   started_at?: number | null;
@@ -4252,6 +4253,7 @@ const addRealLog = (msg: Message, data: any) => {
     if (data.temperature !== undefined) existingLog.temperature = data.temperature;
     if (data.tool_result_state !== undefined) existingLog.tool_result_state = data.tool_result_state;
     if (data.file_metadata !== undefined) existingLog.file_metadata = data.file_metadata;
+    if (data.invoice_metadata !== undefined) existingLog.invoice_metadata = data.invoice_metadata;
     if (data.resolution_status !== undefined) existingLog.resolution_status = data.resolution_status;
     if (data.execution_time_ms !== undefined) existingLog.execution_time_ms = data.execution_time_ms;
     if (data.started_at !== undefined) existingLog.started_at = data.started_at;
@@ -4292,6 +4294,7 @@ const addRealLog = (msg: Message, data: any) => {
       tool_result_state: data.tool_result_state,
       timeout_seconds: (data.timeout_seconds as number | undefined) ?? null,
       file_metadata: data.file_metadata,
+      invoice_metadata: data.invoice_metadata,
       resolution_status: data.resolution_status,
       execution_time_ms: data.execution_time_ms ?? null,
       started_at: data.started_at ?? null,

@@ -120,6 +120,41 @@ INCREMENTAL_MIGRATIONS = (
         },
         "codes": ("menu:app_center",),
     },
+    {
+        "key": "app-center-admin",
+        "title": "应用管理菜单与可开/管理权限点",
+        "reason": "方案 A：管理台最小闭环——应用管理页 + element:app_center:open/manage。",
+        "spec": "docs/superpowers/specs/2026-11-20-app-center-mozi-design.md",
+        "targets": {
+            "mysql": ROOT / "db-prod" / "V231-add-app-center-admin-menu.sql",
+            "pg": ROOT / "db-prod-pg" / "V131-add-app-center-admin-menu.sql",
+        },
+        "codes": (
+            "element:app_center:open",
+            "menu:app_center_admin",
+            "element:app_center:manage",
+        ),
+    },
+    {
+        "key": "app-center-top-level",
+        "title": "应用中心升为一级分组",
+        "reason": "专业模式侧栏：新建 group:app_center，目录页与管理页一并挂入；"
+        "根分组 sort 顺延（智能体开发平台及之后）。",
+        "spec": "docs/superpowers/specs/2026-11-20-app-center-mozi-design.md",
+        "targets": {
+            "mysql": ROOT / "db-prod" / "V232-app-center-top-level-group.sql",
+            "pg": ROOT / "db-prod-pg" / "V132-app-center-top-level-group.sql",
+        },
+        "codes": ("group:app_center",),
+        # 基线里这几项仍是旧 sort；本批 UPDATE 推到新值，避免改冻结基线。
+        "resort_before": {
+            "group:agent_platform": 30,
+            "group:chatbi": 40,
+            "group:knowledge": 50,
+            "group:logs_token": 60,
+            "group:system": 70,
+        },
+    },
 )
 
 TABLE = "ai_agent_menus"

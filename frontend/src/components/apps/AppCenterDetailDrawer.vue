@@ -35,9 +35,9 @@
                 </h2>
                 <span
                   class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
-                  :class="APP_CENTER_STATUS_CLASS[app.status]"
+                  :class="APP_CENTER_STATUS_CLASS[app.status ?? '占位']"
                 >
-                  {{ app.status }}
+                  {{ app.status ?? '占位' }}
                 </span>
               </div>
               <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
@@ -88,8 +88,11 @@
               </p>
             </section>
 
-            <p class="text-[11px] leading-5 text-gray-400 dark:text-gray-500">
-              原型目录：打开应用不会调用真实 Agent / 事件通道。
+            <p
+              v-if="app.openable === false"
+              class="text-[11px] leading-5 text-amber-700 dark:text-amber-300"
+            >
+              当前账号缺少打开权限，无法进入该应用。
             </p>
           </div>
 
@@ -103,7 +106,8 @@
             </button>
             <button
               type="button"
-              class="inline-flex flex-1 items-center justify-center rounded-lg bg-gray-900 px-3 py-2 text-sm font-semibold text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+              class="inline-flex flex-1 items-center justify-center rounded-lg bg-gray-900 px-3 py-2 text-sm font-semibold text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white dark:disabled:bg-gray-700"
+              :disabled="app.openable === false"
               @click="emit('open', app)"
             >
               打开应用

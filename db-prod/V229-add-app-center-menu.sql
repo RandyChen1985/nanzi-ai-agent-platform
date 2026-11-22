@@ -16,6 +16,6 @@ SET NAMES utf8mb4;
 
 INSERT INTO ai_agent_menus
     (parent_id, node_type, code, permission_code, label, icon, path, active_route_names, url, open_mode, sort_order, enabled, desktop_only, is_landing, builtin, description, created_at, updated_at)
-SELECT (SELECT p.id FROM ai_agent_menus p WHERE p.code = 'group:assistant'), 'page', 'menu:app_center', NULL, '应用中心', 'widget', '/dashboard/app-center', 'AppCenter,AppApproval,AppStub', NULL, NULL, 30, 1, 0, 0, 1, '场景应用目录（原型）；日抛型入口，不接真实 Agent', NOW(), NOW()
+SELECT (SELECT p.id FROM ai_agent_menus p WHERE p.code = 'group:app_center'), 'page', 'menu:app_center', NULL, '应用中心', 'widget', '/dashboard/app-center', 'AppCenter,AppApproval,AppExpenseAnalysis,AppStub', NULL, NULL, 10, 1, 0, 0, 1, '场景应用目录；打开/调用另受 element:app_center:open 约束', NOW(), NOW()
 WHERE NOT EXISTS (SELECT 1 FROM ai_agent_menus m WHERE m.code = 'menu:app_center');
 -- <<< gen_menu_seed_sql:app-center END <<<

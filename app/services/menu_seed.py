@@ -105,6 +105,7 @@ ALLOWED_PAGE_PATHS = (
     "/dashboard/chat",
     "/dashboard/workbench",
     "/dashboard/app-center",
+    "/dashboard/app-center-admin",
     "/dashboard/personal",
     "/dashboard/agent-management",
     "/dashboard/scenario-templates",
@@ -201,18 +202,44 @@ _RAW_SEED: List[BuiltinMenuNode] = [
         path="/dashboard/chat",
         active_route_names="AIChat",
     ),
-    # 紧挨 ai_chat 之后：不插进 workbench/ai_chat 之间，避免改写既有兄弟 sort_order。
+    # ---------- 应用中心（一级分组：目录 + 管理）----------
+    # 插在「智能助手」与「智能体开发平台」之间；后续根分组 sort 顺延，由增量迁移 resort。
+    BuiltinMenuNode(code="group:app_center", node_type=NODE_GROUP, label="应用中心"),
     BuiltinMenuNode(
         code="menu:app_center",
         node_type=NODE_PAGE,
         label="应用中心",
-        parent_code="group:assistant",
-        # 与工作台同口径：不带权限码，所有登录用户可见（原型目录）。
+        parent_code="group:app_center",
+        # 与工作台同口径：不带权限码，所有登录用户可见（目录发现）。
         permission_code=None,
         icon="widget",
         path="/dashboard/app-center",
         active_route_names="AppCenter,AppApproval,AppExpenseAnalysis,AppStub",
-        description="场景应用目录（原型）；日抛型入口，不接真实 Agent",
+        description="场景应用目录；打开/调用另受 element:app_center:open 约束",
+    ),
+    BuiltinMenuNode(
+        code="element:app_center:open",
+        node_type=NODE_ELEMENT,
+        label="打开/调用应用（通道②）",
+        parent_code="menu:app_center",
+    ),
+    BuiltinMenuNode(
+        code="menu:app_center_admin",
+        node_type=NODE_PAGE,
+        label="应用管理",
+        parent_code="group:app_center",
+        permission_code="menu:app_center_admin",
+        icon="widget",
+        path="/dashboard/app-center-admin",
+        active_route_names="AppCenterAdmin,AppCenterAdminDetail",
+        description="应用运行停用/启用与绑定查看（管理员）",
+        desktop_only=True,
+    ),
+    BuiltinMenuNode(
+        code="element:app_center:manage",
+        node_type=NODE_ELEMENT,
+        label="应用运行停用与管理",
+        parent_code="menu:app_center_admin",
     ),
     # ---------- 智能体开发平台 ----------
     BuiltinMenuNode(code="group:agent_platform", node_type=NODE_GROUP, label="智能体开发平台"),

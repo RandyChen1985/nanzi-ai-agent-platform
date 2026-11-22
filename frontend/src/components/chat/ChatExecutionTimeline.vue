@@ -301,6 +301,9 @@
                   <div v-if="fileMetadataSummary(child.file_metadata)" class="ml-5 truncate text-[10px] text-gray-400 dark:text-gray-500">
                     {{ fileMetadataSummary(child.file_metadata) }}
                   </div>
+                  <div v-if="invoiceMetadataSummary(child.invoice_metadata)" class="ml-5 truncate text-[10px] text-gray-400 dark:text-gray-500">
+                    {{ invoiceMetadataSummary(child.invoice_metadata) }}
+                  </div>
 
                   <!-- 自身入参与元信息：这是本次调用「输入了什么」（如委派工具的 agent_name / query），必须排在内部步骤之前，否则会读成最后一个子步骤的参数 -->
                   <div v-if="(hasTimelineArgs(child) || timelineMetaText(child)) && isChildDetailsOpen(child)" class="mt-1 border-l-2 border-gray-200/80 pl-2.5 dark:border-gray-700/80">
@@ -563,6 +566,9 @@
             </div>
             <div v-if="fileMetadataSummary(item.file_metadata)" class="ml-5 truncate text-[10px] text-gray-400 dark:text-gray-500">
               {{ fileMetadataSummary(item.file_metadata) }}
+            </div>
+            <div v-if="invoiceMetadataSummary(item.invoice_metadata)" class="ml-5 truncate text-[10px] text-gray-400 dark:text-gray-500">
+              {{ invoiceMetadataSummary(item.invoice_metadata) }}
             </div>
 
             <!-- 顶级项自身入参与元信息：这次调用「输入了什么」，排在子步骤之前 -->
@@ -829,6 +835,7 @@ import {
   isWorkspacePrewarmPending,
   timelineItemChildren,
   type FileToolMetadata,
+  type InvoiceToolMetadata,
   type ProcessTimelineItem,
   type ProcessTimelineLogItem,
   type ProcessTimelineTextItem,
@@ -855,6 +862,7 @@ const props = withDefaults(defineProps<{
     execution_time_ms?: number | null;
     started_at?: number | null;
     file_metadata?: FileToolMetadata;
+    invoice_metadata?: InvoiceToolMetadata;
     subagent?: ProcessTimelineLogItem["subagent"];
   }>;
   reasoningContent?: string;
@@ -1746,6 +1754,19 @@ function fileMetadataSummary(metadata?: FileToolMetadata): string {
     const changes = Object.entries(metadata.changes).map(([key, value]) => `${key}：${String(value)}`);
     if (changes.length) parts.push(changes.join(" · "));
   }
+  return parts.join(" · ");
+}
+
+function invoiceMetadataSummary(metadata?: InvoiceToolMetadata): string {
+  if (!metadata) return "";
+  const parts: string[] = ["发票识别"];
+  if (metadata.verify_mode_applied) parts.push(`模式：${metadata.verify_mode_applied}`);
+  if (metadata.secondary_triggered) parts.push("已复核");
+  const conflicts = metadata.conflict_fields || [];
+  if (conflicts.length) parts.push(`冲突 ${conflicts.length} 项`);
+  if (metadata.models_used?.length) parts.push(`模型：${metadata.models_used.join(" → ")}`);
+  if (metadata.error_code) parts.push(`错误：${metadata.error_code}`);
+  if (metadata.timing_ms != null) parts.push(`${metadata.timing_ms}ms`);
   return parts.join(" · ");
 }
 

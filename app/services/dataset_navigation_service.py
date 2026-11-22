@@ -191,6 +191,25 @@ class DatasetNavigationService:
             logger.warning("Dataset navigation cache write failed: %s", e)
 
     @staticmethod
+    def _elevate_navigation_max_tokens(llm: Any, *, floor: int = 16384) -> tuple[Any, Any]:
+        """思考型模型会先写 ThinkingBlock；默认 4096 易被占满导致正文为空。
+
+        返回 ``(parameters, previous_max_tokens)``，调用方必须在 finally 里还原。
+        """
+        native = getattr(llm, "native_model", None)
+        params = getattr(native, "parameters", None) if native is not None else None
+        if params is None or not hasattr(params, "max_tokens"):
+            return None, None
+        previous = getattr(params, "max_tokens", None)
+        try:
+            current = int(previous or 0)
+        except (TypeError, ValueError):
+            current = 0
+        if current < floor:
+            params.max_tokens = floor
+        return params, previous
+
+    @staticmethod
     async def _generate_navigation_markdown(dataset_menu: str) -> tuple[str, str | None]:
         if not menu_has_authorized_datasets(dataset_menu):
             return (
@@ -203,8 +222,11 @@ class DatasetNavigationService:
 
         fallback = DataQueryPrompts.build_dataset_navigation_fallback(dataset_menu)
         fallback_md = finalize_visible_reply(fallback, collapse_duplicates=False)
+        params = None
+        previous_max = None
         try:
             llm = await AgentConfigProvider.get_configured_llm(streaming=False)
+            params, previous_max = DatasetNavigationService._elevate_navigation_max_tokens(llm)
             chat_client = chat_client_from_handle(llm)
             content = await chat_client.generate_text(
                 system_user_prompt_messages(
@@ -215,11 +237,19 @@ class DatasetNavigationService:
             cleaned = str(content or "").strip()
             if cleaned and DataQueryPrompts.has_quick_suggestions(cleaned):
                 return finalize_visible_reply(cleaned, collapse_duplicates=False), None
+            if not cleaned:
+                return (
+                    fallback_md,
+                    "模型只返回了思考过程、未产出推荐问题（常见于强制思考模型输出额度被占满，请提高 max_output_tokens）",
+                )
             return fallback_md, "模型返回内容无效或未包含推荐问题"
         except Exception as e:
             logger.warning("Dataset navigation LLM generation failed: %s", e)
             err = str(e).strip() or "模型调用失败"
             return fallback_md, err[:240]
+        finally:
+            if params is not None and hasattr(params, "max_tokens"):
+                params.max_tokens = previous_max
 
     @staticmethod
     def _extract_question_queries(questions: Optional[list[Any]]) -> list[str]:

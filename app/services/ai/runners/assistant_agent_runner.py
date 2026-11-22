@@ -300,6 +300,34 @@ def _logical_file_tool_path(
     return None
 
 
+def _build_invoice_tool_metadata(
+    tool_name: str,
+    tool_output: Any = None,
+) -> Dict[str, Any] | None:
+    """Build safe invoice recognition metadata for timeline cards."""
+    if str(tool_name or "") != "recognize_invoice":
+        return None
+    payload = tool_output
+    if isinstance(payload, str):
+        text = payload.strip()
+        if not text:
+            return None
+        try:
+            import json as _json
+
+            payload = _json.loads(text)
+        except Exception:
+            return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        from app.services.ai.tools.invoice_recognition_tool import build_invoice_metadata
+
+        return build_invoice_metadata(payload)
+    except Exception:
+        return None
+
+
 def _build_file_tool_metadata(
     tool_name: str,
     tool_args: Dict[str, Any],
@@ -4106,6 +4134,9 @@ class AssistantAgentRunner(BaseExecutor):
         )
         if file_metadata:
             log_event["file_metadata"] = file_metadata
+        invoice_metadata = _build_invoice_tool_metadata(tool_name, tool_output)
+        if invoice_metadata:
+            log_event["invoice_metadata"] = invoice_metadata
         normalized_result_state = normalize_tool_result_state(tool_result_state)
         if normalized_result_state:
             log_event["tool_result_state"] = normalized_result_state

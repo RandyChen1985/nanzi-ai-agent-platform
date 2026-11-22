@@ -25,15 +25,16 @@ def test_seed_has_expected_shape_and_unique_codes():
     nodes = menu_seed.BUILTIN_MENU_SEED
 
     assert Counter(node.node_type for node in nodes) == {
-        "group": 6,
-        "page": 28,
-        "element": 64,
+        "group": 7,
+        "page": 31,
+        "element": 69,
     }
     codes = [node.code for node in nodes]
     # 2026-10-20 部门管理：+1 页面（menu:system:departments）+2 功能点（dept:edit/delete）
     # 2026-10-24 系统级发布：+1 功能点（element:agent:system_publish）
     # 2026-11-09 凭据中心：+1 页面（menu:system:credentials）+1 功能点（credentials_manage）
-    assert len(codes) == len(set(codes)) == 98
+    # 2026-11-20 应用中心：+1 分组（group:app_center）；目录/管理页与 open/manage 功能点已计入
+    assert len(codes) == len(set(codes)) == 107
 
     permission_codes = [node.permission_code for node in nodes if node.permission_code]
     # 权限码必须唯一：复用会让「授予 A 菜单」连带授予 B，取消时又一起清掉

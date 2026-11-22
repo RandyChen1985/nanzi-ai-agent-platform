@@ -6,7 +6,7 @@
  * Phase 1 可改为服务端 `app_catalog` API。
  */
 
-export type AppCenterStatus = "可用" | "示意" | "占位"
+export type AppCenterStatus = "可用" | "示意" | "占位" | "停用" | "草稿"
 export type AppCenterCapability = "Agent" | "事件"
 export type AppCenterIcon = "approval" | "chart" | "inbox" | "tools"
 export type AppCenterTone = "blue" | "emerald" | "amber" | "slate"
@@ -22,15 +22,20 @@ export interface AppCenterItem {
   /** 分类（与 chips 对齐，不含「全部」「常用」） */
   category: string
   keywords: readonly string[]
-  status: AppCenterStatus
+  /** 目录徽标；静态种子保守为「占位」，线上以服务端 status_badge 为准 */
+  status?: AppCenterStatus
   capabilities: readonly AppCenterCapability[]
   publisher: string
-  /** 权限提示（示意文案；真实鉴权见服务端接线最小集） */
+  /** 权限提示（目录展示；真实鉴权以服务端为准） */
   permissionsHint: string
   /** 路由 path，相对 /dashboard */
   path: string
   tone: AppCenterTone
   icon: AppCenterIcon
+  /** 服务端可开判定；缺省视为可开（静态回退） */
+  openable?: boolean
+  app_type?: string | null
+  external_url?: string | null
 }
 
 /** 遗留无用户维键（读时迁移，写时不再使用） */
@@ -43,15 +48,15 @@ export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
   {
     id: "approval",
     name: "审批中心",
-    description: "待办审批、催办与简易流转（示意）",
+    description: "待办审批、催办与简易流转",
     fullDescription:
-      "集中查看待我处理的审批、催办与简易流转。当前为示意壳：列表与操作均为假数据，不计入平台闭环验收；审批业务另立专项设计。",
+      "集中查看待我处理的审批、催办与简易流转。当前为可替换壳：列表与操作为演示数据，审批正式业务另立专项。",
     category: "审批协作",
     keywords: ["审批", "待办", "催办", "流转", "报销"],
-    status: "示意",
+    status: "占位",
     capabilities: ["Agent", "事件"],
     publisher: "平台内置",
-    permissionsHint: "打开后可查看待办列表；通过 / 退回仅为示意，不会写入真实审批流。",
+    permissionsHint: "打开后可查看待办列表；通过 / 退回不会写入真实审批流。",
     path: "/dashboard/apps/approval",
     tone: "blue",
     icon: "approval",
@@ -61,13 +66,13 @@ export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
     name: "费用分析",
     description: "费用概览与异常提示的只读分析入口",
     fullDescription:
-      "平台 P0 只读样板：打开 → 门禁 → 通道②调已发布 Agent → execution_id 可追溯。需在服务端配置 APP_CENTER_EXPENSE_AGENT_ID。不写回业务权威源。",
+      "只读费用分析入口：打开 → 运行门禁 → 通道②调用已发布 Agent，结果带 execution_id 可追溯。需配置 APP_CENTER_EXPENSE_AGENT_ID；不写回业务权威源。",
     category: "数据分析",
     keywords: ["费用", "分析", "异常", "报表", "财务"],
-    status: "可用",
+    status: "占位",
     capabilities: ["Agent"],
     publisher: "平台内置",
-    permissionsHint: "只读；配置 APP_CENTER_EXPENSE_AGENT_ID 后可调用已发布 Agent。",
+    permissionsHint: "只读；配置绑定 Agent 后可调用已发布能力。",
     path: "/dashboard/apps/expense",
     tone: "emerald",
     icon: "chart",
@@ -77,13 +82,13 @@ export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
     name: "消息摘要",
     description: "把站内通知收成一张可读清单",
     fullDescription:
-      "将站内通知收成一张可读摘要清单，便于快速扫一眼。当前为占位壳，未订阅真实通知通道。",
+      "将站内通知收成一张可读摘要清单，便于快速扫一眼。当前为可替换壳，尚未订阅真实通知通道。",
     category: "消息通知",
     keywords: ["消息", "通知", "摘要", "inbox", "清单"],
     status: "占位",
     capabilities: ["事件"],
     publisher: "平台内置",
-    permissionsHint: "占位应用，打开后无真实消息数据。",
+    permissionsHint: "打开后暂无真实消息数据；订阅通道后可替换本壳。",
     path: "/dashboard/apps/inbox-digest",
     tone: "amber",
     icon: "inbox",
@@ -91,15 +96,15 @@ export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
   {
     id: "ops-checklist",
     name: "运维检查单",
-    description: "按场景打开一次性检查清单（占位）",
+    description: "按场景打开一次性检查清单",
     fullDescription:
-      "按运维场景打开一次性检查清单，适合值班前快速过一遍。当前为占位壳，清单内容为静态示意。",
+      "按运维场景打开一次性检查清单，适合值班前快速过一遍。当前为可替换壳，清单内容为静态参考。",
     category: "运维工具",
     keywords: ["运维", "检查", "清单", "值班", "巡检"],
     status: "占位",
     capabilities: [],
     publisher: "平台内置",
-    permissionsHint: "占位应用，不执行真实运维动作。",
+    permissionsHint: "不执行真实运维动作；清单逻辑可随场景替换。",
     path: "/dashboard/apps/ops-checklist",
     tone: "slate",
     icon: "tools",
@@ -117,6 +122,37 @@ export const APP_CENTER_STATUS_CLASS: Record<AppCenterStatus, string> = {
   可用: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300",
   示意: "bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300",
   占位: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
+  停用: "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400",
+  草稿: "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300",
+}
+
+/** 服务端目录行中用于计算 status 徽标的字段（与 AppCenterRecord 对齐） */
+export interface AppCenterServerStatusInput {
+  listing_status?: string
+  runtime_enabled?: boolean
+  bound_agent_id?: string | null
+  status_badge?: string | null
+}
+
+export function resolveStatusBadge(
+  serverRecord: AppCenterServerStatusInput | null,
+  fallback: AppCenterStatus = "占位",
+): AppCenterStatus {
+  if (!serverRecord) return fallback
+  const { listing_status, runtime_enabled, bound_agent_id, status_badge } = serverRecord
+  if (status_badge) return status_badge as AppCenterStatus
+  if (listing_status === "published" && runtime_enabled && bound_agent_id) return "可用"
+  if (listing_status === "published" && runtime_enabled) return "示意"
+  if (listing_status === "published" && !runtime_enabled) return "停用"
+  if (listing_status === "draft") return "草稿"
+  return fallback
+}
+
+const TILE_STATUS_BADGES = new Set<AppCenterStatus>(["可用", "示意", "停用"])
+
+/** 磁贴角标：仅对可用/示意/停用展示，避免破坏飞书网格密度 */
+export function shouldShowAppTileStatusBadge(status?: AppCenterStatus): boolean {
+  return Boolean(status && TILE_STATUS_BADGES.has(status))
 }
 
 export const APP_CENTER_TONE_CLASS: Record<

@@ -80,3 +80,7 @@ kubernetes-asyncio>=30.0.0
 # linkify-it-py 是 gfm-like preset 的硬依赖（裸 URL 自动转链接），一并锁定。
 markdown-it-py==4.2.0
 linkify-it-py==2.1.1
+
+# Invoice PDF first-page render for recognize_invoice
+pypdfium2>=4.30.0
+Pillow>=10.0.0

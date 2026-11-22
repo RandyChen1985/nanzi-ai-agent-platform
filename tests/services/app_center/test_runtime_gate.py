@@ -10,13 +10,27 @@ from app.services.app_center.catalog import (
     reset_registry_for_tests,
     set_runtime_enabled,
 )
-from app.services.app_center.runtime import AppCenterGateError, assert_app_callable
+from app.services.app_center.runtime import (
+    AppCenterGateError,
+    assert_app_callable,
+    assert_app_callable_async,
+    enrich_user_app_permissions,
+    user_can_open_app,
+)
 
 pytestmark = pytest.mark.no_infrastructure
 
 
 @pytest.fixture(autouse=True)
-def _restore_registry():
+def _restore_registry(monkeypatch):
+    # 本机 .env 常配 APP_CENTER_EXPENSE_AGENT_ID，会盖住登记表绑定，单测需隔离。
+    monkeypatch.delenv("APP_CENTER_EXPENSE_AGENT_ID", raising=False)
+    monkeypatch.delenv("APP_CENTER_BOUND_AGENT_EXPENSE", raising=False)
+    monkeypatch.setattr(
+        "app.core.config.settings.APP_CENTER_EXPENSE_AGENT_ID",
+        None,
+        raising=False,
+    )
     reset_registry_for_tests()
     yield
     reset_registry_for_tests()
@@ -141,3 +155,87 @@ def test_open_permission_required_when_permissions_present():
         "expense",
     )
     assert record2.app_id == "expense"
+
+
+def test_user_can_open_app_for_catalog_filter():
+    assert user_can_open_app({"user_id": 1, "role": "admin"}, "expense") is True
+    assert user_can_open_app({"user_id": 7}, "expense") is True  # 无 permissions 不拦
+    assert (
+        user_can_open_app({"user_id": 7, "permissions": ["menu:app_center"]}, "expense")
+        is False
+    )
+    assert (
+        user_can_open_app(
+            {"user_id": 7, "permissions": [APP_CENTER_OPEN_PERM]},
+            "expense",
+        )
+        is True
+    )
+
+
+@pytest.mark.asyncio
+async def test_db_read_reflects_runtime_change(monkeypatch):
+    """内存 enabled、DB disabled 时 async 门禁以库为准。"""
+    reset_registry_for_tests(
+        {
+            "expense": AppRecord(
+                app_id="expense",
+                name="费用分析",
+                path="/dashboard/apps/expense",
+                runtime_enabled=True,
+                bound_agent_id="agt_demo",
+                listing_status="published",
+            )
+        }
+    )
+
+    async def _db_disabled(app_id: str):
+        assert app_id == "expense"
+        return AppRecord(
+            app_id="expense",
+            name="费用分析",
+            path="/dashboard/apps/expense",
+            runtime_enabled=False,
+            bound_agent_id="agt_demo",
+            listing_status="published",
+        )
+
+    monkeypatch.setattr(
+        "app.services.app_center.runtime.get_app_record_from_db",
+        _db_disabled,
+    )
+    with pytest.raises(AppCenterGateError) as ei:
+        await assert_app_callable_async({"user_id": 7}, "expense")
+    assert ei.value.code == "runtime_disabled"
+
+
+@pytest.mark.asyncio
+async def test_enrich_failure_does_not_block(monkeypatch):
+    """权限 DB 异常时不写 permissions=[]，门禁不应 open_denied。"""
+    class _BoomSvc:
+        def __init__(self, *_a, **_k):
+            pass
+
+        async def get_user_permissions(self, *_a, **_k):
+            raise RuntimeError("db down")
+
+    class _Sess:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+    monkeypatch.setattr("app.core.orm.AsyncSessionLocal", lambda: _Sess())
+    monkeypatch.setattr("app.services.permission_service.PermissionService", _BoomSvc)
+    enriched = await enrich_user_app_permissions({"user_id": 7})
+    assert enriched is not None
+    assert "permissions" not in enriched
+    record = assert_app_callable(enriched, "expense")
+    assert record.app_id == "expense"
+
+
+def test_enrich_empty_permissions_still_blocks():
+    with pytest.raises(AppCenterGateError) as ei:
+        assert_app_callable({"user_id": 7, "permissions": []}, "expense")
+    assert ei.value.code == "open_denied"

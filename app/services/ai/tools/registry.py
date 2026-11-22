@@ -54,6 +54,7 @@ from app.services.ai.tools.user_info_tools import get_myinfo
 from app.services.ai.tools.user_confirmation_tools import request_user_confirmation
 from app.services.ai.tools.user_question_tools import ask_user_question
 from app.services.ai.tools.image_generation_tool import edit_image, generate_image
+from app.services.ai.tools.invoice_recognition_tool import recognize_invoice
 from app.services.ai.tools.session_status import get_runtime_capabilities, session_status
 from app.services.ai.tools.agent_delegate_tool import sub_agent_call, sub_agent_batch_call
 from app.services.ai.tools.todo_tools import todo_write
@@ -195,6 +196,7 @@ TOOL_EVIDENCE_TYPES = {
     "exec_command": frozenset({EvidenceType.RUNTIME_STATE}),
     "read_file": frozenset({EvidenceType.USER_FILE}),
     "read_image": frozenset({EvidenceType.USER_FILE}),
+    "recognize_invoice": frozenset({EvidenceType.USER_FILE}),
     "search_text": frozenset({EvidenceType.USER_FILE}),
     "excel_document_read": frozenset({EvidenceType.USER_FILE}),
     "word_document_read": frozenset({EvidenceType.USER_FILE}),
@@ -245,6 +247,7 @@ TOOL_EVIDENCE_POLICY: dict[str, str] = {
     "jira_search": "allow_empty_success",
     "read_file": "allow_empty_success",
     "read_image": "allow_empty_success",
+    "recognize_invoice": "allow_empty_success",
     "search_text": "allow_empty_success",
     "excel_document_read": "allow_empty_success",
     "word_document_read": "allow_empty_success",
@@ -397,6 +400,7 @@ class ToolRegistry:
         # Register System Executive Tools
         "read_file": read_file,
         "read_image": read_image,
+        "recognize_invoice": recognize_invoice,
         # 出图 / 改图：受 image_generation_enabled 总开关门禁（见 CONFIG_GATED_TOOLS）
         "generate_image": generate_image,
         "edit_image": edit_image,
@@ -897,7 +901,7 @@ class ToolRegistry:
     #: 内部会自己发起 LLM 调用的工具：只有它们的「温度」覆盖才有意义。
     #: 与前端 frontend/src/constants/toolCapabilities.ts 同源维护；纯函数工具执行时不采样，
     #: 给它们配温度属于空承诺，前端会把控件置灰。
-    TOOLS_WITH_INTERNAL_LLM: frozenset[str] = frozenset({"read_image"})
+    TOOLS_WITH_INTERNAL_LLM: frozenset[str] = frozenset({"read_image", "recognize_invoice"})
 
     @classmethod
     def _wrap_with_tool_temperature(

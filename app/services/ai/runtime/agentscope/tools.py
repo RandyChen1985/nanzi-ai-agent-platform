@@ -156,6 +156,7 @@ READ_ONLY_TOOL_NAMES = {
     "jira_get_projects",
     "read_file",
     "read_image",
+    "recognize_invoice",
     "search_text",
     "list_process",
     "list_available_skills",

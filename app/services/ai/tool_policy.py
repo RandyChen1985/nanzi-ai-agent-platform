@@ -432,6 +432,15 @@ _KNOWN_TOOL_METADATA: Mapping[str, ToolMetadata] = {
         idempotent="yes",
         nudge_mode="evidence",
     ),
+    "recognize_invoice": ToolMetadata(
+        capability="local_file",
+        source="user_file",
+        freshness="dynamic",
+        side_effect="read",
+        confirmation="none",
+        idempotent="yes",
+        nudge_mode="evidence",
+    ),
     # 出图：写侧有副作用（每张都计费、且不可撤销），所以 idempotent=no。
     # confirmation 留 none —— 用户说「画一张」本身就是这次写入的授权，
     # 再弹一次「确认要画吗」只是多一次点击。

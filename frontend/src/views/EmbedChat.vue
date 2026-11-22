@@ -3051,6 +3051,7 @@ interface LogEntry {
   /** 本次工具调用真实的超时秒数（三级解析后的生效值），降级路径也要带上。 */
   timeout_seconds?: number | null;
   file_metadata?: import("@/utils/processTimeline").FileToolMetadata;
+  invoice_metadata?: import("@/utils/processTimeline").InvoiceToolMetadata;
   resolution_status?: 'disabled' | 'missing' | 'filtered';
   execution_time_ms?: number | null;
   elapsed_time_ms?: number | null;
@@ -12403,6 +12404,7 @@ const addEmbedLogFromStream = (msg: Message, data: any) => {
       timeout_seconds:
         (data.timeout_seconds as number | undefined) ?? currentLog.timeout_seconds,
       file_metadata: data.file_metadata ?? currentLog.file_metadata,
+      invoice_metadata: data.invoice_metadata ?? currentLog.invoice_metadata,
       resolution_status: data.resolution_status ?? currentLog.resolution_status,
       rowFilterApplied: data.row_filter_applied === true || currentLog.rowFilterApplied,
     };
@@ -12454,6 +12456,7 @@ const addEmbedLogFromStream = (msg: Message, data: any) => {
     timeout_seconds:
       (data.timeout_seconds as number | undefined) ?? null,
     file_metadata: data.file_metadata,
+    invoice_metadata: data.invoice_metadata,
     resolution_status: data.resolution_status,
     rowFilterApplied: data.row_filter_applied === true,
   });

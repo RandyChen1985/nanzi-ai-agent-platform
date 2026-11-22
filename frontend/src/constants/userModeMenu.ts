@@ -146,6 +146,14 @@ export const USER_MODE_MENU: readonly UserModeMenuItem[] = [
         path: "/dashboard/app-center",
       },
       {
+        key: "app-center-admin",
+        label: "应用管理",
+        icon: "widget",
+        path: "/dashboard/app-center-admin",
+        permission: "menu:app_center_admin",
+        adminOnly: true,
+      },
+      {
         key: "token",
         label: "Token 消耗",
         icon: "token_stats",

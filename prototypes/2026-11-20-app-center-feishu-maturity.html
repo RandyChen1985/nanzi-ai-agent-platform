@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="prototype-kind" content="交互原型">
+<title>应用中心飞书双面 IA · 工作台网格 + 管理列表 + 单应用配置</title>
+<style>
+  :root{
+    --bg:#f5f6f8;
+    --panel:#fff;
+    --line:#e8e9eb;
+    --line2:#dee0e3;
+    --text:#1f2329;
+    --muted:#646a73;
+    --faint:#8f959e;
+    --blue:#3370ff;
+    --blue-soft:#e8f0ff;
+    --blue-hover:#245bdb;
+    --green:#2ea121;
+    --green-soft:#e8f7e8;
+    --rose:#f54a45;
+    --rose-soft:#fdeceb;
+    --amber:#d9890c;
+    --amber-soft:#fff5e0;
+    --radius:8px;
+    --shadow:0 1px 2px rgba(31,35,41,.06);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue","Microsoft YaHei",sans-serif;
+    background:var(--bg); color:var(--text); font-size:14px; line-height:1.5;
+    -webkit-font-smoothing:antialiased;
+  }
+  button,input,select{font:inherit}
+  button{cursor:pointer;border:none;background:none;color:inherit}
+  a{color:var(--blue);text-decoration:none}
+  .page{max-width:1180px;margin:0 auto;padding:20px 20px 72px}
+
+  .proto-head{margin-bottom:14px}
+  .proto-head h1{margin:0 0 6px;font-size:20px;font-weight:650}
+  .proto-head p{margin:0;color:var(--muted);font-size:12.5px;max-width:920px;line-height:1.7}
+  .proto-head .tag{
+    display:inline-flex;align-items:center;gap:6px;margin-top:10px;
+    padding:4px 10px;border-radius:999px;background:#fff;border:1px solid var(--line);
+    font-size:12px;color:var(--muted);
+  }
+  .proto-head .tag b{color:var(--text);font-weight:600}
+
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 14px}
+  .tab{
+    border:1px solid var(--line);background:#fff;border-radius:999px;
+    padding:7px 14px;font-size:13px;color:var(--muted);
+  }
+  .tab.on{background:var(--text);border-color:var(--text);color:#fff}
+  .panel{display:none}
+  .panel.on{display:block}
+
+  .shell{
+    background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    box-shadow:var(--shadow);overflow:hidden;
+  }
+  .shell-bar{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    padding:14px 18px;border-bottom:1px solid var(--line);
+  }
+  .shell-title{font-size:16px;font-weight:650;margin:0}
+  .shell-sub{margin:2px 0 0;font-size:12px;color:var(--faint)}
+  .search{
+    display:flex;align-items:center;gap:8px;min-width:220px;max-width:280px;flex:1;
+    border:1px solid var(--line2);border-radius:8px;padding:7px 10px;background:#fafafa;
+  }
+  .search input{
+    border:0;outline:0;background:transparent;width:100%;color:var(--text);font-size:13px;
+  }
+  .search svg{width:15px;height:15px;color:var(--faint);flex:none}
+
+  /* ── 用户工作台 ─────────────────────────────────────── */
+  .wb{padding:8px 10px 22px}
+  .wb-section{padding:14px 10px 6px}
+  .wb-section-h{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:0 8px 10px;
+  }
+  .wb-section-h h2{margin:0;font-size:13px;font-weight:600;color:var(--muted)}
+  .wb-section-h span{font-size:12px;color:var(--faint)}
+  .wb-grid{
+    display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px 2px;
+  }
+  @media (max-width:900px){.wb-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+  @media (max-width:560px){.wb-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  .app-tile{
+    display:flex;flex-direction:column;align-items:center;gap:8px;
+    padding:14px 8px 12px;border-radius:10px;position:relative;
+  }
+  .app-tile:hover{background:#f2f3f5}
+  .app-tile:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+  .app-icon{
+    width:48px;height:48px;border-radius:12px;display:grid;place-items:center;
+    color:#fff;font-size:18px;font-weight:700;letter-spacing:-.02em;
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);
+  }
+  .app-icon.blue{background:linear-gradient(145deg,#4c83ff,#3370ff)}
+  .app-icon.green{background:linear-gradient(145deg,#46c26a,#2ea121)}
+  .app-icon.amber{background:linear-gradient(145deg,#f5b84d,#d9890c)}
+  .app-icon.slate{background:linear-gradient(145deg,#8b93a0,#5f6773)}
+  .app-icon.violet{background:linear-gradient(145deg,#8b7cf7,#6a5acd)}
+  .app-name{font-size:12px;color:var(--text);text-align:center;line-height:1.3;max-width:84px}
+  .app-tile.disabled{opacity:.42;pointer-events:none}
+  .toast{
+    position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(12px);
+    background:rgba(31,35,41,.92);color:#fff;padding:10px 16px;border-radius:8px;
+    font-size:13px;opacity:0;pointer-events:none;transition:.2s ease;z-index:50;
+  }
+  .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  /* ── 管理列表 ───────────────────────────────────────── */
+  .admin-tools{
+    display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 18px;
+    border-bottom:1px solid var(--line);background:#fafbfc;
+  }
+  .chip{
+    border:1px solid var(--line2);background:#fff;border-radius:999px;
+    padding:5px 11px;font-size:12px;color:var(--muted);
+  }
+  .chip.on{border-color:var(--blue);color:var(--blue);background:var(--blue-soft)}
+  .table{width:100%;border-collapse:collapse}
+  .table th{
+    text-align:left;font-size:12px;font-weight:500;color:var(--faint);
+    padding:10px 16px;border-bottom:1px solid var(--line);background:#fafbfc;
+  }
+  .table td{padding:14px 16px;border-bottom:1px solid var(--line);vertical-align:middle}
+  .table tr:last-child td{border-bottom:0}
+  .table tr:hover td{background:#fafbfc}
+  .app-cell{display:flex;align-items:center;gap:12px}
+  .app-cell .mini{
+    width:36px;height:36px;border-radius:9px;display:grid;place-items:center;
+    color:#fff;font-size:13px;font-weight:700;flex:none;
+  }
+  .app-cell .name{font-weight:600;font-size:13.5px}
+  .app-cell .id{font-size:11.5px;color:var(--faint);margin-top:1px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .badge{
+    display:inline-flex;align-items:center;gap:5px;border-radius:999px;
+    padding:3px 9px;font-size:12px;font-weight:500;
+  }
+  .badge.dot::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+  .badge.on{background:var(--green-soft);color:var(--green)}
+  .badge.off{background:var(--rose-soft);color:var(--rose)}
+  .badge.draft{background:#f2f3f5;color:var(--muted)}
+  .badge.pub{background:var(--blue-soft);color:var(--blue)}
+  .badge.unpub{background:var(--amber-soft);color:var(--amber)}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    border-radius:6px;padding:6px 12px;font-size:13px;border:1px solid transparent;
+  }
+  .btn.primary{background:var(--blue);color:#fff}
+  .btn.primary:hover{background:var(--blue-hover)}
+  .btn.ghost{border-color:var(--line2);background:#fff;color:var(--text)}
+  .btn.ghost:hover{background:#f2f3f5}
+  .btn.danger{border-color:#f8c9c7;color:var(--rose);background:#fff}
+  .btn.sm{padding:4px 10px;font-size:12px}
+
+  /* ── 单应用配置 ─────────────────────────────────────── */
+  .cfg-head{
+    display:flex;align-items:flex-start;justify-content:space-between;gap:16px;
+    padding:18px 20px;border-bottom:1px solid var(--line);
+  }
+  .cfg-head-left{display:flex;gap:14px;align-items:flex-start;min-width:0}
+  .cfg-head h1{margin:0;font-size:18px;font-weight:650}
+  .cfg-meta{margin-top:4px;font-size:12px;color:var(--faint);display:flex;flex-wrap:wrap;gap:8px}
+  .cfg-meta code{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
+    background:#f2f3f5;padding:1px 6px;border-radius:4px;color:var(--muted);
+  }
+  .switch-wrap{display:flex;align-items:center;gap:10px;flex:none}
+  .switch-label{font-size:13px;color:var(--muted)}
+  .switch{
+    width:40px;height:24px;border-radius:999px;background:#c8c9cc;position:relative;
+    transition:.15s ease;
+  }
+  .switch::after{
+    content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;
+    border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.15);transition:.15s ease;
+  }
+  .switch.on{background:var(--blue)}
+  .switch.on::after{left:19px}
+  .cfg-body{display:grid;grid-template-columns:1fr 280px;gap:0}
+  @media (max-width:860px){.cfg-body{grid-template-columns:1fr}}
+  .cfg-main{padding:8px 8px 20px;border-right:1px solid var(--line)}
+  @media (max-width:860px){.cfg-main{border-right:0}}
+  .cfg-side{padding:16px 16px 20px;background:#fafbfc}
+  .block{
+    margin:10px;border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden;
+  }
+  .block-h{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding:12px 14px;border-bottom:1px solid var(--line);
+  }
+  .block-h h3{margin:0;font-size:13.5px;font-weight:600}
+  .block-h p{margin:2px 0 0;font-size:12px;color:var(--faint)}
+  .block-b{padding:14px}
+  .field{margin-bottom:14px}
+  .field:last-child{margin-bottom:0}
+  .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+  .field .value{font-size:13.5px}
+  .seg{display:flex;gap:6px;flex-wrap:wrap}
+  .seg button{
+    border:1px solid var(--line2);border-radius:6px;padding:7px 12px;background:#fff;
+    font-size:12.5px;color:var(--muted);
+  }
+  .seg button.on{border-color:var(--blue);background:var(--blue-soft);color:var(--blue);font-weight:600}
+  .hint{font-size:12px;color:var(--faint);margin-top:8px;line-height:1.6}
+  .role-list{display:flex;flex-wrap:wrap;gap:6px}
+  .role-pill{
+    border-radius:999px;background:#f2f3f5;padding:4px 10px;font-size:12px;color:var(--text);
+  }
+  .bind-row{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:10px 0;border-top:1px dashed var(--line);
+  }
+  .bind-row:first-child{border-top:0;padding-top:0}
+  .bind-row .k{font-size:12.5px;color:var(--muted)}
+  .bind-row .v{font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .side-card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+  .side-card h4{margin:0 0 8px;font-size:12px;color:var(--faint);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+  .audit-item{padding:8px 0;border-top:1px solid var(--line);font-size:12px}
+  .audit-item:first-of-type{border-top:0;padding-top:0}
+  .audit-item .t{color:var(--faint);font-size:11px}
+  .audit-item .m{margin-top:2px;color:var(--text)}
+  .crumb{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--faint);margin-bottom:10px}
+  .crumb button{color:var(--blue)}
+  .note{
+    margin-top:12px;padding:10px 12px;border-radius:8px;background:#fff8e8;border:1px solid #ffe2a8;
+    font-size:12px;color:#8a5a00;line-height:1.6;
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="proto-head">
+    <h1>应用中心 · 飞书双面 IA（方案 2）</h1>
+    <p>
+      用户侧对齐飞书工作台：分组 + 图标网格，点开即用，不堆研发态文案。
+      管理侧对齐飞书应用管理：列表筛选 → 单应用配置页（启用、上架、可用范围、能力绑定、操作记录）。
+      场景 App 为可替换壳；本原型只定交互与信息架构，不接真实数据。
+    </p>
+    <div class="tag"><b>本期不做</b> 商店四件套 · 真部门树 picker · 版本审核流</div>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button type="button" class="tab on" data-tab="user">① 用户 · 应用中心</button>
+    <button type="button" class="tab" data-tab="list">② 管理 · 应用列表</button>
+    <button type="button" class="tab" data-tab="cfg">③ 管理 · 单应用配置</button>
+  </div>
+
+  <!-- ① 用户工作台 -->
+  <section class="panel on" id="panel-user">
+    <div class="shell">
+      <div class="shell-bar">
+        <div>
+          <h2 class="shell-title">应用中心</h2>
+          <p class="shell-sub">企业场景应用</p>
+        </div>
+        <label class="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="search" placeholder="搜索应用" aria-label="搜索应用">
+        </label>
+      </div>
+      <div class="wb">
+        <div class="wb-section">
+          <div class="wb-section-h">
+            <h2>常用</h2>
+            <span>置顶 · 个人维度</span>
+          </div>
+          <div class="wb-grid">
+            <button type="button" class="app-tile" data-open="费用分析">
+              <span class="app-icon green">费</span>
+              <span class="app-name">费用分析</span>
+            </button>
+            <button type="button" class="app-tile" data-open="审批中心">
+              <span class="app-icon blue">审</span>
+              <span class="app-name">审批中心</span>
+            </button>
+          </div>
+        </div>
+        <div class="wb-section">
+          <div class="wb-section-h"><h2>审批协作</h2></div>
+          <div class="wb-grid">
+            <button type="button" class="app-tile" data-open="审批中心">
+              <span class="app-icon blue">审</span>
+              <span class="app-name">审批中心</span>
+            </button>
+          </div>
+        </div>
+        <div class="wb-section">
+          <div class="wb-section-h"><h2>数据分析</h2></div>
+          <div class="wb-grid">
+            <button type="button" class="app-tile" data-open="费用分析">
+              <span class="app-icon green">费</span>
+              <span class="app-name">费用分析</span>
+            </button>
+          </div>
+        </div>
+        <div class="wb-section">
+          <div class="wb-section-h"><h2>消息通知</h2></div>
+          <div class="wb-grid">
+            <button type="button" class="app-tile" data-open="消息摘要">
+              <span class="app-icon amber">讯</span>
+              <span class="app-name">消息摘要</span>
+            </button>
+          </div>
+        </div>
+        <div class="wb-section">
+          <div class="wb-section-h"><h2>运维工具</h2></div>
+          <div class="wb-grid">
+            <button type="button" class="app-tile" data-open="运维检查单">
+              <span class="app-icon slate">运</span>
+              <span class="app-name">运维检查单</span>
+            </button>
+          </div>
+        </div>
+        <p class="note" style="margin:12px 18px 0">
+          对比现状：无「示意/占位」徽标、无权限说明条、无详情抽屉必经路径；不可见应用不出现在网格里。
+          点击图标 = 直接打开应用（toast 模拟）。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ② 管理列表 -->
+  <section class="panel" id="panel-list">
+    <div class="shell">
+      <div class="shell-bar">
+        <div>
+          <h2 class="shell-title">应用管理</h2>
+          <p class="shell-sub">企业已登记应用 · 配置启用、可见与绑定</p>
+        </div>
+        <label class="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="search" placeholder="搜索名称或 app_id" aria-label="搜索应用">
+        </label>
+      </div>
+      <div class="admin-tools">
+        <button type="button" class="chip on">全部</button>
+        <button type="button" class="chip">运行中</button>
+        <button type="button" class="chip">已停用</button>
+        <button type="button" class="chip">已上架</button>
+        <button type="button" class="chip">草稿/下架</button>
+      </div>
+      <table class="table">
+        <thead>
+          <tr>
+            <th>应用</th>
+            <th>目录</th>
+            <th>运行</th>
+            <th>可用范围</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              <div class="app-cell">
+                <span class="mini green" style="background:linear-gradient(145deg,#46c26a,#2ea121)">费</span>
+                <div>
+                  <div class="name">费用分析</div>
+                  <div class="id">expense</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge pub">已上架</span></td>
+            <td><span class="badge on dot">已启用</span></td>
+            <td>全部可开角色</td>
+            <td><button type="button" class="btn ghost sm" data-goto="cfg">配置</button></td>
+          </tr>
+          <tr>
+            <td>
+              <div class="app-cell">
+                <span class="mini" style="background:linear-gradient(145deg,#4c83ff,#3370ff)">审</span>
+                <div>
+                  <div class="name">审批中心</div>
+                  <div class="id">approval</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge pub">已上架</span></td>
+            <td><span class="badge on dot">已启用</span></td>
+            <td>按角色</td>
+            <td><button type="button" class="btn ghost sm" data-goto="cfg">配置</button></td>
+          </tr>
+          <tr>
+            <td>
+              <div class="app-cell">
+                <span class="mini" style="background:linear-gradient(145deg,#f5b84d,#d9890c)">讯</span>
+                <div>
+                  <div class="name">消息摘要</div>
+                  <div class="id">inbox-digest</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge draft">草稿</span></td>
+            <td><span class="badge off dot">已停用</span></td>
+            <td>—</td>
+            <td><button type="button" class="btn ghost sm" data-goto="cfg">配置</button></td>
+          </tr>
+          <tr>
+            <td>
+              <div class="app-cell">
+                <span class="mini" style="background:linear-gradient(145deg,#8b93a0,#5f6773)">运</span>
+                <div>
+                  <div class="name">运维检查单</div>
+                  <div class="id">ops-checklist</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="badge unpub">已下架</span></td>
+            <td><span class="badge off dot">已停用</span></td>
+            <td>—</td>
+            <td><button type="button" class="btn ghost sm" data-goto="cfg">配置</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="note" style="margin:0;border:0;border-radius:0;border-top:1px solid #ffe2a8">
+        对比现状：列表只做扫视与入口；上架/启停/绑 Agent 全部进「配置」页，不在表格内堆控件与权限码。
+      </p>
+    </div>
+  </section>
+
+  <!-- ③ 单应用配置 -->
+  <section class="panel" id="panel-cfg">
+    <div class="crumb">
+      <button type="button" data-goto="list">应用管理</button>
+      <span>/</span>
+      <span>费用分析</span>
+    </div>
+    <div class="shell">
+      <div class="cfg-head">
+        <div class="cfg-head-left">
+          <span class="app-icon green" style="width:52px;height:52px;border-radius:14px;font-size:20px">费</span>
+          <div>
+            <h1>费用分析</h1>
+            <div class="cfg-meta">
+              <code>expense</code>
+              <span>数据分析</span>
+              <span>发布方 · 平台内置</span>
+              <span class="badge pub">已上架</span>
+            </div>
+          </div>
+        </div>
+        <div class="switch-wrap">
+          <span class="switch-label" id="runtimeLabel">已启用</span>
+          <button type="button" class="switch on" id="runtimeSwitch" aria-pressed="true" title="运行启用/停用"></button>
+        </div>
+      </div>
+      <div class="cfg-body">
+        <div class="cfg-main">
+          <div class="block">
+            <div class="block-h">
+              <div>
+                <h3>基本信息</h3>
+                <p>目录卡片展示用；换壳不改 app_id</p>
+              </div>
+            </div>
+            <div class="block-b">
+              <div class="field">
+                <label>名称</label>
+                <div class="value">费用分析</div>
+              </div>
+              <div class="field">
+                <label>简介</label>
+                <div class="value">费用概览与异常提示的只读分析入口</div>
+              </div>
+              <div class="field">
+                <label>入口路径</label>
+                <div class="value"><code>/dashboard/apps/expense</code></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-h">
+              <div>
+                <h3>目录上架</h3>
+                <p>控制是否出现在用户应用中心；与运行启停分立</p>
+              </div>
+            </div>
+            <div class="block-b">
+              <div class="seg" id="listingSeg">
+                <button type="button" class="on" data-listing="published">已上架</button>
+                <button type="button" data-listing="unpublished">已下架</button>
+                <button type="button" data-listing="draft">草稿</button>
+              </div>
+              <p class="hint">下架 = 用户目录不可见。需要硬拒绝新执行时，请同时关闭右上角「已启用」。</p>
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-h">
+              <div>
+                <h3>可用范围</h3>
+                <p>本期 UI：全部可开 / 按角色。部门·用户 picker 属方案 3</p>
+              </div>
+              <button type="button" class="btn ghost sm">编辑</button>
+            </div>
+            <div class="block-b">
+              <div class="seg" style="margin-bottom:12px">
+                <button type="button" class="on">全部可开角色</button>
+                <button type="button">按角色指定</button>
+              </div>
+              <div class="role-list">
+                <span class="role-pill">element:app_center:open</span>
+                <span class="role-pill">管理员默认可见</span>
+              </div>
+              <p class="hint">对用户不可见的应用不会出现在工作台网格；门禁仍校验可开权限。</p>
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-h">
+              <div>
+                <h3>能力绑定</h3>
+                <p>通道② Agent；壳可换，绑定可改</p>
+              </div>
+              <button type="button" class="btn ghost sm">更换</button>
+            </div>
+            <div class="block-b">
+              <div class="bind-row">
+                <div>
+                  <div class="k">通道② · 已发布 Agent</div>
+                  <div class="v">agt_expense_readonly_v3</div>
+                </div>
+                <button type="button" class="btn ghost sm">解绑</button>
+              </div>
+              <div class="bind-row">
+                <div>
+                  <div class="k">通道① · 事件订阅</div>
+                  <div class="v" style="color:var(--faint)">未绑定</div>
+                </div>
+                <button type="button" class="btn ghost sm">配置</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="cfg-side">
+          <div class="side-card">
+            <h4>安全核对</h4>
+            <label style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px;margin-bottom:8px">
+              <input type="checkbox" checked style="margin-top:2px"> app_id 与入口一致
+            </label>
+            <label style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px;margin-bottom:8px">
+              <input type="checkbox" checked style="margin-top:2px"> 绑定 Agent 已发布且范围匹配
+            </label>
+            <label style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px">
+              <input type="checkbox" style="margin-top:2px"> 已用无权限账号试开目录
+            </label>
+          </div>
+          <div class="side-card">
+            <h4>操作记录</h4>
+            <div class="audit-item">
+              <div class="t">今天 15:42 · admin</div>
+              <div class="m">运行 · 停用 → 启用</div>
+            </div>
+            <div class="audit-item">
+              <div class="t">今天 11:08 · admin</div>
+              <div class="m">绑定 · — → agt_expense_readonly_v3</div>
+            </div>
+            <div class="audit-item">
+              <div class="t">昨天 18:20 · ops</div>
+              <div class="m">目录 · 草稿 → 已上架</div>
+            </div>
+            <button type="button" class="btn ghost sm" style="width:100%;margin-top:8px">查看全部</button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(function () {
+  const tabs = document.querySelectorAll('.tab');
+  const panels = {
+    user: document.getElementById('panel-user'),
+    list: document.getElementById('panel-list'),
+    cfg: document.getElementById('panel-cfg'),
+  };
+  function show(name) {
+    tabs.forEach((t) => t.classList.toggle('on', t.dataset.tab === name));
+    Object.keys(panels).forEach((k) => panels[k].classList.toggle('on', k === name));
+  }
+  tabs.forEach((t) => t.addEventListener('click', () => show(t.dataset.tab)));
+  document.querySelectorAll('[data-goto]').forEach((el) => {
+    el.addEventListener('click', () => show(el.dataset.goto));
+  });
+
+  const toast = document.getElementById('toast');
+  let toastTimer;
+  function flash(msg) {
+    toast.textContent = msg;
+    toast.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('on'), 1600);
+  }
+  document.querySelectorAll('[data-open]').forEach((el) => {
+    el.addEventListener('click', () => flash('打开应用：' + el.dataset.open));
+  });
+
+  const sw = document.getElementById('runtimeSwitch');
+  const swLabel = document.getElementById('runtimeLabel');
+  sw.addEventListener('click', () => {
+    const on = !sw.classList.contains('on');
+    sw.classList.toggle('on', on);
+    sw.setAttribute('aria-pressed', on ? 'true' : 'false');
+    swLabel.textContent = on ? '已启用' : '已停用';
+    flash(on ? '运行已启用' : '运行已停用 · 新执行将被拒绝');
+  });
+
+  const listingSeg = document.getElementById('listingSeg');
+  listingSeg.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      listingSeg.querySelectorAll('button').forEach((b) => b.classList.remove('on'));
+      btn.classList.add('on');
+      flash('目录状态 → ' + btn.textContent.trim());
+    });
+  });
+
+  document.querySelectorAll('.admin-tools .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      chip.parentElement.querySelectorAll('.chip').forEach((c) => c.classList.remove('on'));
+      chip.classList.add('on');
+    });
+  });
+})();
+</script>
+</body>
+</html>
