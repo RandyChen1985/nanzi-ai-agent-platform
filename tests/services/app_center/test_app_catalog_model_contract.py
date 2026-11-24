@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from app.models.app_catalog import APP_TYPES, AppCatalogEntry, LISTING_STATUSES
+from app.models.app_catalog import (
+    APP_TYPES,
+    OPEN_MODES,
+    VISIBILITY_MODES,
+    AppCatalogEntry,
+    LISTING_STATUSES,
+)
 from app.models.app_execution import AppExecution
 
 pytestmark = pytest.mark.no_infrastructure
@@ -16,6 +22,8 @@ MYSQL_PHASE1 = ROOT / "db-prod" / "V233-create-app-catalog.sql"
 PG_PHASE1 = ROOT / "db-prod-pg" / "V133-create-app-catalog.sql"
 MYSQL_PHASE2 = ROOT / "db-prod" / "V235-app-center-phase2-catalog-and-executions.sql"
 PG_PHASE2 = ROOT / "db-prod-pg" / "V135-app-center-phase2-catalog-and-executions.sql"
+MYSQL_STOREFRONT = ROOT / "db-prod" / "V236-app-center-storefront-fields.sql"
+PG_STOREFRONT = ROOT / "db-prod-pg" / "V136-app-center-storefront-fields.sql"
 
 
 def _read(path: Path) -> str:
@@ -46,6 +54,11 @@ def test_orm_tablename_and_key_columns():
         "bound_event_topics",
         "api_key_enabled",
         "invoke_timeout_seconds",
+        "open_mode",
+        "visibility_mode",
+        "visibility_scope",
+        "sso_enabled",
+        "version_label",
         "sort_order",
         "category",
         "description",
@@ -58,6 +71,11 @@ def test_orm_tablename_and_key_columns():
         "permissions_hint",
     ):
         assert name in cols
+
+
+def test_open_and_visibility_modes_are_stable():
+    assert OPEN_MODES == ("route", "tab", "iframe")
+    assert VISIBILITY_MODES == ("all", "dept", "role")
 
 
 def test_app_execution_orm_columns():
@@ -111,3 +129,17 @@ def test_phase2_migrations_extend_catalog_and_create_executions():
         assert "idx_exec_app_user" in sql
         assert "idx_exec_status" in sql
         assert "ai_app_access_stats" not in sql
+
+
+def test_storefront_migrations_add_open_visibility_sso():
+    for path in (MYSQL_STOREFRONT, PG_STOREFRONT):
+        sql = _read(path)
+        assert "ai_app_catalog" in sql
+        for col in (
+            "open_mode",
+            "visibility_mode",
+            "visibility_scope",
+            "sso_enabled",
+            "version_label",
+        ):
+            assert col in sql

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
- * 应用管理列表：扫视 + 筛选 + 进入单应用配置。
- * 上架 / 启停 / 绑定不在表格内操作（见 AppCenterAdminDetail）。
+ * 应用管理中心四栏：概览 / 应用 / 审核 / 成员（对齐商店原型）。
+ * 上架 / 启停 / 绑定仍进 AppCenterAdminDetail；列表支持快捷审核与上下架。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { appCenterApi, type AppCenterRecord } from '../api/appCenter'
+import { useRoute, useRouter } from 'vue-router'
+import { appCenterApi, type AppCenterAdminStats, type AppCenterRecord } from '../api/appCenter'
+import { portalApi, type User } from '../api/portal'
 import { useToast } from '../composables/useToast'
 import AppCenterFlowGuideBanner from '../components/apps/AppCenterFlowGuideBanner.vue'
 import {
@@ -13,32 +14,48 @@ import {
   type AppCenterTone,
 } from '../constants/appCenterCatalog'
 
-type Filter = 'all' | 'runtime_on' | 'runtime_off' | 'published' | 'not_published'
+type AdminTab = 'overview' | 'apps' | 'review' | 'users'
+type AppsFilter = 'all' | 'published' | 'draft' | 'unpublished'
 
-const FILTERS: { key: Filter; label: string }[] = [
-  { key: 'all', label: '全部' },
-  { key: 'runtime_on', label: '运行中' },
-  { key: 'runtime_off', label: '已停用' },
-  { key: 'published', label: '已上架' },
-  { key: 'not_published', label: '草稿/下架' },
+const ADMIN_TABS: { id: AdminTab; label: string }[] = [
+  { id: 'overview', label: '数据概览' },
+  { id: 'apps', label: '应用管理' },
+  { id: 'review', label: '审核中心' },
+  { id: 'users', label: '用户管理' },
 ]
 
-const listingLabel: Record<string, string> = {
-  draft: '草稿',
-  published: '已上架',
-  unpublished: '已下架',
-}
+const APPS_FILTERS: { key: AppsFilter; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'published', label: '已上架' },
+  { key: 'draft', label: '待审核' },
+  { key: 'unpublished', label: '已下架' },
+]
 
 const CATEGORY_OPTIONS = ['审批协作', '数据分析', '消息通知', '运维工具'] as const
 const ICON_OPTIONS = ['approval', 'chart', 'inbox', 'tools'] as const
 const TONE_OPTIONS = ['blue', 'emerald', 'amber', 'slate'] as const
 
 const router = useRouter()
+const route = useRoute()
 const { showToast } = useToast()
+
 const loading = ref(false)
 const items = ref<AppCenterRecord[]>([])
+const stats = ref<AppCenterAdminStats>({
+  total: 0,
+  published: 0,
+  pending: 0,
+  unpublished: 0,
+  runtime_off: 0,
+})
+const auditItems = ref<{ id: number; app_id: string; action: string; user_name?: string | null; created_at?: string | null }[]>([])
+const users = ref<User[]>([])
+const usersLoading = ref(false)
 const query = ref('')
-const filter = ref<Filter>('all')
+const appsFilter = ref<AppsFilter>('all')
+const adminTab = ref<AdminTab>('overview')
+const actingId = ref('')
+
 const showRegister = ref(false)
 const registering = ref(false)
 const pathTouched = ref(false)
@@ -53,6 +70,29 @@ const registerForm = ref({
   tone: 'slate',
 })
 
+const pendingCount = computed(
+  () => items.value.filter((r) => r.listing_status === 'draft').length,
+)
+
+const filteredApps = computed(() => {
+  let rows = items.value
+  const q = query.value.trim().toLowerCase()
+  if (q) {
+    rows = rows.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.app_id.toLowerCase().includes(q) ||
+        String(r.publisher || '').toLowerCase().includes(q),
+    )
+  }
+  if (appsFilter.value === 'all') return rows
+  return rows.filter((r) => r.listing_status === appsFilter.value)
+})
+
+const pendingApps = computed(() =>
+  items.value.filter((r) => r.listing_status === 'draft'),
+)
+
 watch(
   () => registerForm.value.app_id,
   (id) => {
@@ -61,6 +101,56 @@ watch(
     registerForm.value.path = slug ? `/dashboard/apps/${slug}` : ''
   },
 )
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (tab === 'overview' || tab === 'apps' || tab === 'review' || tab === 'users') {
+      adminTab.value = tab
+    }
+  },
+  { immediate: true },
+)
+
+function switchTab(tab: AdminTab) {
+  adminTab.value = tab
+  void router.replace({ query: { ...route.query, tab } })
+  if (tab === 'users' && !users.value.length) void loadUsers()
+}
+
+function listingLabel(status: string | undefined): string {
+  if (status === 'published') return '已上架'
+  if (status === 'unpublished') return '已下架'
+  return '待审核'
+}
+
+function listingBadgeClass(status: string | undefined): string {
+  if (status === 'published') return 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300'
+  if (status === 'unpublished') return 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+  return 'bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-300'
+}
+
+function toneClass(row: AppCenterRecord): string {
+  const tone = String(row.tone || 'slate') as AppCenterTone
+  return APP_CENTER_TONE_CLASS[tone]?.iconBg || APP_CENTER_TONE_CLASS.slate.iconBg
+}
+
+function visibilityHint(row: AppCenterRecord): string {
+  const mode = row.visibility_mode || 'all'
+  if (mode === 'all') return '全员可见'
+  if (mode === 'dept') return `部门:${row.visibility_scope || '—'}`
+  if (mode === 'role') return `角色:${row.visibility_scope || '—'}`
+  return String(mode)
+}
+
+function filterCount(key: AppsFilter): number {
+  if (key === 'all') return items.value.length
+  return items.value.filter((r) => r.listing_status === key).length
+}
+
+function openConfig(row: AppCenterRecord) {
+  void router.push({ name: 'AppCenterAdminDetail', params: { appId: row.app_id } })
+}
 
 function resetRegisterForm() {
   pathTouched.value = false
@@ -130,70 +220,64 @@ async function submitRegister() {
   }
 }
 
-const filtered = computed(() => {
-  let rows = items.value
-  const q = query.value.trim().toLowerCase()
-  if (q) {
-    rows = rows.filter(
-      (r) =>
-        r.name.toLowerCase().includes(q) ||
-        r.app_id.toLowerCase().includes(q),
+async function reviewApp(row: AppCenterRecord, action: 'approve' | 'reject') {
+  actingId.value = `${row.app_id}:${action}`
+  try {
+    await appCenterApi.adminReview(row.app_id, action)
+    showToast(
+      action === 'approve' ? `已通过并上架「${row.name}」` : `已拒绝「${row.name}」`,
+      'success',
     )
-  }
-  switch (filter.value) {
-    case 'runtime_on':
-      return rows.filter((r) => r.runtime_enabled)
-    case 'runtime_off':
-      return rows.filter((r) => !r.runtime_enabled)
-    case 'published':
-      return rows.filter((r) => r.listing_status === 'published')
-    case 'not_published':
-      return rows.filter((r) => r.listing_status !== 'published')
-    default:
-      return rows
-  }
-})
-
-function toneClass(row: AppCenterRecord): string {
-  const tone = String(row.tone || 'slate') as AppCenterTone
-  return APP_CENTER_TONE_CLASS[tone]?.iconBg || APP_CENTER_TONE_CLASS.slate.iconBg
-}
-
-function listingBadgeClass(status: string | undefined): string {
-  if (status === 'published') return 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
-  if (status === 'unpublished') return 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
-  return 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300'
-}
-
-function scopeSummary(row: AppCenterRecord): string {
-  const code = String(row.open_permission || '').trim()
-  if (!code) return '—'
-  if (code === 'element:app_center:open') return '全部可开角色'
-  if (code.startsWith('element:app_center:open:')) return '按角色指定'
-  return '全部可开角色'
-}
-
-function filterCount(key: Filter): number {
-  switch (key) {
-    case 'runtime_on': return items.value.filter((r) => r.runtime_enabled).length
-    case 'runtime_off': return items.value.filter((r) => !r.runtime_enabled).length
-    case 'published': return items.value.filter((r) => r.listing_status === 'published').length
-    case 'not_published': return items.value.filter((r) => r.listing_status !== 'published').length
-    default: return items.value.length
+    await load()
+  } catch (e: unknown) {
+    showToast(registerErrMsg(e, '审核失败'), 'error')
+  } finally {
+    actingId.value = ''
   }
 }
 
-function openConfig(row: AppCenterRecord) {
-  void router.push({ name: 'AppCenterAdminDetail', params: { appId: row.app_id } })
+async function setListingQuick(row: AppCenterRecord, status: 'published' | 'unpublished') {
+  actingId.value = `${row.app_id}:listing`
+  try {
+    await appCenterApi.setListing(row.app_id, status)
+    showToast(status === 'published' ? `已上架「${row.name}」` : `已下架「${row.name}」`, 'success')
+    await load()
+  } catch (e: unknown) {
+    showToast(registerErrMsg(e, '操作失败'), 'error')
+  } finally {
+    actingId.value = ''
+  }
+}
+
+async function loadUsers() {
+  usersLoading.value = true
+  try {
+    const { data } = await portalApi.getUsers({ page: 1, size: 50 })
+    const body = data?.data ?? data
+    users.value = Array.isArray((body as { items?: User[] })?.items)
+      ? ((body as { items: User[] }).items)
+      : []
+  } catch {
+    users.value = []
+    showToast('加载成员失败', 'error')
+  } finally {
+    usersLoading.value = false
+  }
 }
 
 async function load() {
   loading.value = true
   try {
-    const data = await appCenterApi.adminListApps()
-    items.value = data.items || []
-  } catch (e: any) {
-    showToast(e?.response?.data?.detail?.message || e?.response?.data?.detail || '加载应用列表失败', 'error')
+    const [listData, statsData, auditData] = await Promise.all([
+      appCenterApi.adminListApps(),
+      appCenterApi.adminStats(),
+      appCenterApi.adminListAudit({ limit: 8 }),
+    ])
+    items.value = listData.items || []
+    stats.value = statsData
+    auditItems.value = auditData.items || []
+  } catch (e: unknown) {
+    showToast(registerErrMsg(e, '加载应用列表失败'), 'error')
   } finally {
     loading.value = false
   }
@@ -221,192 +305,464 @@ const handleAppAdminBannerAction = (type: 'register' | 'admin' | 'open-expense' 
   else if (type === 'refresh') void load()
 }
 
+function auditText(item: { action: string; app_id: string }): string {
+  const map: Record<string, string> = {
+    listing: '上架状态变更',
+    runtime: '运行启停',
+    binding: '能力绑定',
+    review: '审核',
+    create: '登记应用',
+    meta: '元数据更新',
+    publish_submit: '开发者提交审核',
+  }
+  return `${map[item.action] || item.action} · ${item.app_id}`
+}
+
 onMounted(() => {
   void load()
+  if (adminTab.value === 'users') void loadUsers()
 })
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- Header -->
-    <header class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div class="min-w-0">
-        <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100">应用管理</h1>
-        <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
-          登记应用、控制上架与运行，并绑定分析能力
-        </p>
-      </div>
-      <div class="flex w-full items-center gap-2 sm:w-auto">
+  <div class="flex min-h-0 flex-col gap-4 lg:flex-row">
+    <!-- 左侧四栏导航 -->
+    <aside class="shrink-0 lg:w-44">
+      <header class="mb-3 flex items-center justify-between gap-2 lg:mb-4">
+        <div class="min-w-0">
+          <h1 class="text-xl font-bold text-gray-900 dark:text-gray-100 sm:text-2xl">应用管理</h1>
+          <p class="mt-0.5 hidden text-xs text-gray-500 sm:block">概览 · 应用 · 审核 · 成员</p>
+        </div>
         <button
           v-if="!showAppAdminFlowGuide"
           type="button"
-          class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-blue-600 hover:underline sm:inline"
+          class="shrink-0 text-xs font-medium text-gray-500 underline-offset-2 hover:text-blue-600 hover:underline"
           title="重新在页面顶部显示流程引导"
           @click="restoreAppAdminFlowGuide"
         >
           显示指引
         </button>
-        <label class="relative block min-w-0 flex-1 sm:w-64 sm:flex-none">
-          <span class="sr-only">搜索名称或 app_id</span>
-          <svg
-            class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
+      </header>
+      <nav class="flex gap-1 overflow-x-auto lg:flex-col lg:gap-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <button
+          v-for="t in ADMIN_TABS"
+          :key="t.id"
+          type="button"
+          class="flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm whitespace-nowrap transition-colors lg:w-full"
+          :class="
+            adminTab === t.id
+              ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+              : 'text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'
+          "
+          @click="switchTab(t.id)"
+        >
+          <span class="min-w-0 flex-1 text-left">{{ t.label }}</span>
+          <span
+            v-if="t.id === 'review' && pendingCount"
+            class="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600"
           >
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5" />
-          </svg>
-          <input
-            v-model="query"
-            type="search"
-            placeholder="搜索名称或 app_id"
-            class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
-          />
-        </label>
+            {{ pendingCount }}
+          </span>
+        </button>
+      </nav>
+      <div class="mt-4 hidden gap-2 lg:flex lg:flex-col">
         <button
           type="button"
-          class="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          class="rounded-xl bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
           @click="openRegister"
         >
           登记应用
         </button>
         <button
           type="button"
-          class="shrink-0 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+          class="rounded-xl border border-gray-200 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300"
           :disabled="loading"
           @click="load"
-          title="刷新"
         >
-          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
+          刷新
         </button>
       </div>
-    </header>
+    </aside>
 
-    <!-- 应用管理 5 步运营指引（对齐任务调度台） -->
-    <div v-if="showAppAdminFlowGuide" class="flex-shrink-0">
-      <AppCenterFlowGuideBanner
-        mode="admin"
-        @action="handleAppAdminBannerAction"
-        @close="handleCloseAppAdminFlowGuide"
-        @dismiss="handleDismissAppAdminFlowGuide"
-      />
-    </div>
-
-    <!-- Filter tabs (like skills workbench top tabs) -->
-    <div class="flex items-center overflow-x-auto border-b border-gray-200 dark:border-gray-700 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-      <button
-        v-for="chip in FILTERS"
-        :key="chip.key"
-        type="button"
-        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-4 sm:text-sm"
-        :class="
-          filter === chip.key
-            ? 'border-blue-600 text-blue-600'
-            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
-        "
-        @click="filter = chip.key"
-      >
-        {{ chip.label }}
-        <span
-          class="ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-          :class="filter === chip.key ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
-        >
-          {{ chip.key === 'all' ? items.length : filterCount(chip.key) }}
-        </span>
-      </button>
-    </div>
-
-    <!-- Loading -->
-    <div v-if="loading" class="rounded-2xl border border-dashed border-gray-200 py-16 text-center text-sm text-gray-400 dark:border-gray-700">
-      加载中…
-    </div>
-
-    <!-- Empty: no apps registered -->
-    <div
-      v-else-if="!items.length"
-      class="rounded-2xl border border-dashed border-gray-300 bg-gray-50 px-4 py-12 text-center dark:border-gray-700 dark:bg-gray-900/30"
-    >
-      <p class="text-sm text-gray-500 dark:text-gray-400">还没有登记应用</p>
-      <button
-        type="button"
-        class="mt-2 text-xs font-semibold text-blue-600 hover:underline"
-        @click="openRegister"
-      >
-        去登记
-      </button>
-    </div>
-
-    <!-- Empty: no match -->
-    <div
-      v-else-if="!filtered.length"
-      class="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-10 text-center dark:border-gray-700 dark:bg-gray-900/30"
-    >
-      <p class="text-sm text-gray-500 dark:text-gray-400">没有匹配的应用</p>
-    </div>
-
-    <!-- App card list -->
-    <div v-else class="divide-y divide-gray-100 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:divide-gray-800 dark:border-gray-700 dark:bg-gray-950/40">
-      <div
-        v-for="row in filtered"
-        :key="row.app_id"
-        class="flex items-center gap-4 px-4 py-3.5 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800/40"
-      >
-        <!-- Icon -->
-        <span
-          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-base font-bold"
-          :class="toneClass(row)"
-          aria-hidden="true"
-        >
-          {{ (row.name || '?').slice(0, 1) }}
-        </span>
-
-        <!-- Name + meta -->
-        <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">{{ row.name }}</span>
-            <!-- listing badge -->
-            <span
-              class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
-              :class="listingBadgeClass(row.listing_status)"
-            >
-              {{ listingLabel[row.listing_status || ''] || row.listing_status || '草稿' }}
-            </span>
-            <!-- runtime badge -->
-            <span
-              class="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
-              :class="
-                row.runtime_enabled
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
-              "
-            >
-              <span class="h-1.5 w-1.5 rounded-full bg-current" />
-              {{ row.runtime_enabled ? '运行中' : '已停用' }}
-            </span>
-          </div>
-          <div class="mt-0.5 flex items-center gap-3">
-            <span class="font-mono text-[11px] text-gray-400 dark:text-gray-500">{{ row.app_id }}</span>
-            <span v-if="row.category" class="text-[11px] text-gray-400 dark:text-gray-500">{{ row.category }}</span>
-            <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ scopeSummary(row) }}</span>
-          </div>
-        </div>
-
-        <!-- Action -->
+    <div class="min-w-0 flex-1 space-y-4">
+      <div class="flex flex-wrap items-center justify-end gap-2 lg:hidden">
         <button
           type="button"
-          class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:ring-gray-700 dark:hover:bg-gray-800"
-          @click="openConfig(row)"
+          class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          @click="openRegister"
         >
-          配置
+          登记应用
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-600 dark:border-gray-700"
+          :disabled="loading"
+          @click="load"
+        >
+          刷新
         </button>
       </div>
+
+      <div v-if="showAppAdminFlowGuide" class="flex-shrink-0">
+        <AppCenterFlowGuideBanner
+          mode="admin"
+          @action="handleAppAdminBannerAction"
+          @close="handleCloseAppAdminFlowGuide"
+          @dismiss="handleDismissAppAdminFlowGuide"
+        />
+      </div>
+
+      <div v-if="loading && !items.length" class="rounded-2xl border border-dashed border-gray-200 py-16 text-center text-sm text-gray-400">
+        加载中…
+      </div>
+
+      <!-- 概览 -->
+      <template v-else-if="adminTab === 'overview'">
+        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div
+            v-for="card in [
+              { label: '应用总数', value: stats.total, tone: 'from-blue-500 to-violet-500' },
+              { label: '已上架', value: stats.published, tone: 'from-emerald-400 to-teal-500' },
+              { label: '待审核', value: stats.pending, tone: 'from-amber-400 to-orange-500' },
+              { label: '运行停用', value: stats.runtime_off, tone: 'from-slate-400 to-slate-600' },
+            ]"
+            :key="card.label"
+            class="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-950/40"
+          >
+            <div
+              class="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br text-xs font-bold text-white"
+              :class="card.tone"
+            >
+              {{ card.label.slice(0, 1) }}
+            </div>
+            <div class="text-2xl font-bold text-gray-900 dark:text-gray-100">{{ card.value }}</div>
+            <div class="mt-0.5 text-xs text-gray-500">{{ card.label }}</div>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div class="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-gray-950/40 lg:col-span-2">
+            <h4 class="mb-3 font-bold text-gray-900 dark:text-gray-100">状态分布</h4>
+            <div class="flex h-40 items-end gap-3">
+              <div
+                v-for="bar in [
+                  { label: '上架', value: stats.published, color: 'bg-emerald-400/80' },
+                  { label: '待审', value: stats.pending, color: 'bg-amber-400/80' },
+                  { label: '下架', value: stats.unpublished, color: 'bg-slate-300' },
+                ]"
+                :key="bar.label"
+                class="flex h-full flex-1 flex-col items-center justify-end gap-1.5"
+              >
+                <span class="text-xs text-gray-400">{{ bar.value }}</span>
+                <div
+                  class="w-full rounded-t-lg"
+                  :class="bar.color"
+                  :style="{ height: `${Math.max(8, stats.total ? (bar.value / stats.total) * 100 : 8)}%` }"
+                />
+                <span class="text-xs text-gray-400">{{ bar.label }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
+            <h4 class="mb-3 font-bold text-gray-900 dark:text-gray-100">最近审计</h4>
+            <ul v-if="auditItems.length" class="space-y-3 text-sm">
+              <li v-for="a in auditItems" :key="a.id" class="min-w-0">
+                <div class="truncate font-medium text-gray-800 dark:text-gray-200">{{ auditText(a) }}</div>
+                <div class="text-xs text-gray-400">
+                  {{ a.user_name || '系统' }} · {{ a.created_at || '—' }}
+                </div>
+              </li>
+            </ul>
+            <p v-else class="py-8 text-center text-sm text-gray-400">暂无近期审计</p>
+          </div>
+        </div>
+      </template>
+
+      <!-- 应用管理 -->
+      <template v-else-if="adminTab === 'apps'">
+        <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-950/40">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 p-4 dark:border-gray-800">
+            <div class="flex flex-wrap gap-2">
+              <button
+                v-for="chip in APPS_FILTERS"
+                :key="chip.key"
+                type="button"
+                class="rounded-full border px-3 py-1.5 text-xs transition"
+                :class="
+                  appsFilter === chip.key
+                    ? 'border-transparent bg-blue-600 text-white'
+                    : 'border-gray-200 hover:border-blue-300 dark:border-gray-700'
+                "
+                @click="appsFilter = chip.key"
+              >
+                {{ chip.label }} {{ filterCount(chip.key) }}
+              </button>
+            </div>
+            <label class="relative block w-full sm:w-56">
+              <span class="sr-only">搜索名称或 app_id</span>
+              <input
+                v-model="query"
+                type="search"
+                placeholder="搜索名称或 app_id"
+                class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-3 pr-3 text-sm dark:border-gray-700 dark:bg-gray-900"
+              />
+            </label>
+          </div>
+
+          <div v-if="!items.length" class="px-4 py-12 text-center">
+            <p class="text-sm text-gray-500">还没有登记应用</p>
+            <button type="button" class="mt-2 text-xs font-semibold text-blue-600 hover:underline" @click="openRegister">
+              去登记
+            </button>
+          </div>
+          <div v-else-if="!filteredApps.length" class="px-4 py-10 text-center text-sm text-gray-400">
+            没有匹配的应用
+          </div>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full min-w-[720px] text-sm">
+              <thead>
+                <tr class="border-b border-gray-100 text-left text-xs text-gray-400 dark:border-gray-800">
+                  <th class="px-5 py-3 font-medium">应用</th>
+                  <th class="hidden px-4 py-3 font-medium md:table-cell">开发者</th>
+                  <th class="hidden px-4 py-3 font-medium lg:table-cell">分类</th>
+                  <th class="px-4 py-3 font-medium">状态</th>
+                  <th class="px-5 py-3 text-right font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in filteredApps"
+                  :key="row.app_id"
+                  class="border-b border-gray-50 hover:bg-gray-50/60 dark:border-gray-900 dark:hover:bg-gray-900/40"
+                >
+                  <td class="px-5 py-3">
+                    <div class="flex items-center gap-3">
+                      <span
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold"
+                        :class="toneClass(row)"
+                      >
+                        {{ (row.name || '?').slice(0, 1) }}
+                      </span>
+                      <div class="min-w-0">
+                        <div class="truncate font-medium text-gray-900 dark:text-gray-100">{{ row.name }}</div>
+                        <div class="font-mono text-[11px] text-gray-400">
+                          {{ row.version_label || row.app_id }}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="hidden px-4 py-3 text-gray-600 md:table-cell dark:text-gray-400">
+                    {{ row.publisher || '—' }}
+                  </td>
+                  <td class="hidden px-4 py-3 text-gray-600 lg:table-cell dark:text-gray-400">
+                    {{ row.category || '—' }}
+                  </td>
+                  <td class="px-4 py-3">
+                    <span class="rounded-md px-2 py-0.5 text-xs font-medium" :class="listingBadgeClass(row.listing_status)">
+                      {{ listingLabel(row.listing_status) }}
+                    </span>
+                  </td>
+                  <td class="px-5 py-3 text-right whitespace-nowrap">
+                    <template v-if="row.listing_status === 'draft'">
+                      <button
+                        type="button"
+                        class="mr-2 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
+                        :disabled="!!actingId"
+                        @click="reviewApp(row, 'approve')"
+                      >
+                        通过
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-100 disabled:opacity-50"
+                        :disabled="!!actingId"
+                        @click="reviewApp(row, 'reject')"
+                      >
+                        拒绝
+                      </button>
+                    </template>
+                    <template v-else-if="row.listing_status === 'published'">
+                      <button
+                        type="button"
+                        class="mr-2 rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-50"
+                        :disabled="!!actingId"
+                        @click="setListingQuick(row, 'unpublished')"
+                      >
+                        下架
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-lg px-3 py-1.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200 hover:bg-gray-50"
+                        @click="openConfig(row)"
+                      >
+                        配置
+                      </button>
+                    </template>
+                    <template v-else>
+                      <button
+                        type="button"
+                        class="mr-2 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-100 disabled:opacity-50"
+                        :disabled="!!actingId"
+                        @click="setListingQuick(row, 'published')"
+                      >
+                        上架
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-lg px-3 py-1.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200 hover:bg-gray-50"
+                        @click="openConfig(row)"
+                      >
+                        配置
+                      </button>
+                    </template>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+
+      <!-- 审核中心 -->
+      <template v-else-if="adminTab === 'review'">
+        <div class="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-950/40">
+          <div class="mb-4 flex items-center justify-between">
+            <h4 class="font-bold text-gray-900 dark:text-gray-100">待审核应用</h4>
+            <span class="text-xs text-gray-400">{{ pendingApps.length }} 个待处理</span>
+          </div>
+          <div v-if="!pendingApps.length" class="py-14 text-center text-sm text-gray-400">
+            所有申请均已处理完毕
+          </div>
+          <div
+            v-for="row in pendingApps"
+            :key="row.app_id"
+            class="mb-3 flex flex-col gap-4 rounded-2xl border border-gray-100 p-4 transition hover:border-blue-200 sm:flex-row sm:items-center dark:border-gray-800"
+          >
+            <div class="flex min-w-0 flex-1 items-center gap-4">
+              <span
+                class="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-sm font-bold"
+                :class="toneClass(row)"
+              >
+                {{ (row.name || '?').slice(0, 1) }}
+              </span>
+              <div class="min-w-0">
+                <div class="truncate font-semibold text-gray-900 dark:text-gray-100">
+                  {{ row.name }}
+                  <span class="ml-1 text-xs font-normal text-gray-400">{{ row.version_label || row.app_id }}</span>
+                </div>
+                <div class="mt-1 text-xs text-gray-500">
+                  {{ row.publisher || '—' }} · {{ row.category || '未分类' }}
+                </div>
+                <div class="mt-2 flex flex-wrap gap-2">
+                  <span
+                    v-if="row.external_url"
+                    class="break-all rounded-md bg-gray-100 px-2 py-0.5 text-xs text-gray-600 dark:bg-gray-800"
+                  >
+                    {{ row.external_url }}
+                  </span>
+                  <span class="rounded-md bg-emerald-50 px-2 py-0.5 text-xs text-emerald-600">
+                    {{ visibilityHint(row) }}
+                  </span>
+                  <span
+                    class="rounded-md px-2 py-0.5 text-xs"
+                    :class="row.sso_enabled !== false ? 'bg-blue-50 text-blue-600' : 'bg-gray-100 text-gray-500'"
+                  >
+                    {{ row.sso_enabled !== false ? 'SSO 免登' : '需二次登录' }}
+                  </span>
+                </div>
+                <p class="mt-2 line-clamp-2 text-sm text-gray-600 dark:text-gray-400">
+                  {{ row.description || '无简介' }}
+                </p>
+              </div>
+            </div>
+            <div class="flex shrink-0 gap-2 sm:flex-col md:flex-row">
+              <button
+                type="button"
+                class="h-9 rounded-xl bg-emerald-50 px-4 text-sm font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
+                :disabled="!!actingId"
+                @click="reviewApp(row, 'approve')"
+              >
+                通过
+              </button>
+              <button
+                type="button"
+                class="h-9 rounded-xl bg-rose-50 px-4 text-sm font-medium text-rose-600 hover:bg-rose-100 disabled:opacity-50"
+                :disabled="!!actingId"
+                @click="reviewApp(row, 'reject')"
+              >
+                拒绝
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 用户管理 -->
+      <template v-else>
+        <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-950/40">
+          <div class="flex items-center justify-between border-b border-gray-100 p-4 dark:border-gray-800">
+            <h4 class="font-bold text-gray-900 dark:text-gray-100">
+              成员
+              <span class="ml-1 text-xs font-normal text-gray-400">{{ users.length }} 人</span>
+            </h4>
+            <button
+              type="button"
+              class="rounded-xl border border-gray-200 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 dark:border-gray-700"
+              :disabled="usersLoading"
+              @click="loadUsers"
+            >
+              {{ usersLoading ? '加载中…' : '刷新' }}
+            </button>
+          </div>
+          <div v-if="usersLoading && !users.length" class="py-12 text-center text-sm text-gray-400">加载成员…</div>
+          <div v-else-if="!users.length" class="py-12 text-center text-sm text-gray-400">暂无成员数据</div>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full min-w-[560px] text-sm">
+              <thead>
+                <tr class="border-b border-gray-100 text-left text-xs text-gray-400 dark:border-gray-800">
+                  <th class="px-5 py-3 font-medium">成员</th>
+                  <th class="hidden px-4 py-3 font-medium md:table-cell">邮箱</th>
+                  <th class="px-4 py-3 font-medium">角色</th>
+                  <th class="px-4 py-3 font-medium">状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="u in users"
+                  :key="u.id"
+                  class="border-b border-gray-50 dark:border-gray-900"
+                >
+                  <td class="px-5 py-3">
+                    <div class="flex items-center gap-3">
+                      <span class="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-slate-500 to-slate-700 text-xs font-bold text-white">
+                        {{ (u.real_name || u.user_name || '?').slice(0, 1) }}
+                      </span>
+                      <span class="font-medium text-gray-900 dark:text-gray-100">
+                        {{ u.real_name || u.user_name }}
+                      </span>
+                    </div>
+                  </td>
+                  <td class="hidden px-4 py-3 text-gray-600 md:table-cell dark:text-gray-400">
+                    {{ u.email || '—' }}
+                  </td>
+                  <td class="px-4 py-3">
+                    <span class="rounded-md bg-gray-100 px-2 py-0.5 text-xs text-gray-600 dark:bg-gray-800">
+                      {{ u.role || '—' }}
+                    </span>
+                  </td>
+                  <td class="px-4 py-3">
+                    <span :class="u.is_active ? 'text-xs text-emerald-600' : 'text-xs text-gray-400'">
+                      {{ u.is_active ? '启用中' : '已禁用' }}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
     </div>
 
+    <!-- 登记应用弹窗（契约保留文案） -->
     <div
       v-if="showRegister"
       class="fixed inset-0 z-40 flex items-center justify-center bg-gray-900/40 p-4 dark:bg-black/50"
@@ -430,12 +786,10 @@ onMounted(() => {
               v-model="registerForm.app_id"
               type="text"
               placeholder="如 expense-report"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
-              :class="registerFieldError ? 'border-rose-300 focus:border-rose-400 focus:ring-rose-100' : ''"
+              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm shadow-xs focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60"
+              :class="registerFieldError ? 'border-rose-300' : ''"
             />
-            <p v-if="registerFieldError" class="mt-1 text-xs text-rose-600 dark:text-rose-400">
-              {{ registerFieldError }}
-            </p>
+            <p v-if="registerFieldError" class="mt-1 text-xs text-rose-600">{{ registerFieldError }}</p>
             <p v-else class="mt-1 text-xs text-gray-500">创建后不建议修改；与前端路由约定一致。</p>
           </div>
           <div>
@@ -443,7 +797,7 @@ onMounted(() => {
             <input
               v-model="registerForm.name"
               type="text"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-xs focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+              class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900/60"
             />
           </div>
           <div>
@@ -452,7 +806,7 @@ onMounted(() => {
               v-model="registerForm.path"
               type="text"
               placeholder="/dashboard/apps/…"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm text-gray-800 shadow-xs focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+              class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm dark:border-gray-700 dark:bg-gray-900/60"
               @input="pathTouched = true"
             />
           </div>
@@ -461,14 +815,14 @@ onMounted(() => {
             <textarea
               v-model="registerForm.description"
               rows="2"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-xs focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+              class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900/60"
             />
           </div>
           <div>
             <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">分类（可选）</label>
             <select
               v-model="registerForm.category"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-xs focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+              class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900/60"
             >
               <option value="">未分类</option>
               <option v-for="cat in CATEGORY_OPTIONS" :key="cat" :value="cat">{{ cat }}</option>
@@ -479,7 +833,7 @@ onMounted(() => {
               <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">图标</label>
               <select
                 v-model="registerForm.icon"
-                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-xs dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+                class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900/60"
               >
                 <option v-for="ic in ICON_OPTIONS" :key="ic" :value="ic">{{ ic }}</option>
               </select>
@@ -488,7 +842,7 @@ onMounted(() => {
               <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">色调</label>
               <select
                 v-model="registerForm.tone"
-                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-xs dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
+                class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900/60"
               >
                 <option v-for="t in TONE_OPTIONS" :key="t" :value="t">{{ t }}</option>
               </select>
@@ -498,7 +852,7 @@ onMounted(() => {
         <div class="flex justify-end gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3 dark:border-gray-800 dark:bg-gray-900/80">
           <button
             type="button"
-            class="rounded-lg px-3 py-2 text-sm font-medium text-gray-700 ring-1 ring-inset ring-gray-200 hover:bg-white dark:text-gray-200 dark:ring-gray-700"
+            class="rounded-lg px-3 py-2 text-sm font-medium text-gray-700 ring-1 ring-inset ring-gray-200"
             :disabled="registering"
             @click="showRegister = false"
           >

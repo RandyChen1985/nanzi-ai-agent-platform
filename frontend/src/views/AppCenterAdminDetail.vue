@@ -200,7 +200,7 @@ async function saveBinding() {
   try {
     const updated = await appCenterApi.setBinding(row.value.app_id, next)
     await applyRecord(updated)
-    showToast(next ? '已保存绑定' : '已解绑通道② Agent', 'success')
+    showToast(next ? '已保存分析能力绑定' : '已解绑分析能力', 'success')
   } catch (e: unknown) {
     showToast(errMsg(e, '更新绑定失败'), 'error')
   } finally {
@@ -216,7 +216,7 @@ async function unbindAgent() {
   try {
     const updated = await appCenterApi.setBinding(row.value.app_id, null)
     await applyRecord(updated)
-    showToast('已解绑通道② Agent', 'success')
+    showToast('已解绑分析能力', 'success')
   } catch (e: unknown) {
     showToast(errMsg(e, '解绑失败'), 'error')
   } finally {
@@ -334,7 +334,7 @@ watch(appId, () => {
           <section class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
             <div class="border-b border-gray-100 px-4 py-3 dark:border-gray-800">
               <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">基本信息</h2>
-              <p class="mt-0.5 text-xs text-gray-500">目录展示用；换壳不改 app_id</p>
+              <p class="mt-0.5 text-xs text-gray-500">用于用户目录展示；入口可改，应用标识保持不变</p>
             </div>
             <div class="space-y-3 px-4 py-3 text-sm">
               <div>
@@ -399,23 +399,25 @@ watch(appId, () => {
           <section class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
             <div class="border-b border-gray-100 px-4 py-3 dark:border-gray-800">
               <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">可用范围</h2>
-              <p class="mt-0.5 text-xs text-gray-500">本期只读展示；请在角色管理中授权</p>
+              <p class="mt-0.5 text-xs text-gray-500">本期只读展示；请在角色管理中授权「打开应用中心」</p>
             </div>
             <div class="space-y-2 px-4 py-3 text-sm">
               <p class="text-gray-800 dark:text-gray-200">{{ scopeSummary(row) }}</p>
-              <p class="font-mono text-[11px] text-gray-500">{{ row.open_permission || 'element:app_center:open' }}</p>
-              <p class="text-xs text-gray-500">请在角色管理中授予 element:app_center:open</p>
+              <details class="text-xs text-gray-500">
+                <summary class="cursor-pointer select-none hover:text-gray-700 dark:hover:text-gray-300">高级：权限码</summary>
+                <p class="mt-1 font-mono text-[11px] text-gray-500">{{ row.open_permission || 'element:app_center:open' }}</p>
+              </details>
             </div>
           </section>
 
           <section class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
             <div class="border-b border-gray-100 px-4 py-3 dark:border-gray-800">
-              <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">能力绑定</h2>
-              <p class="mt-0.5 text-xs text-gray-500">通道② Agent；壳可换，绑定可改</p>
+              <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">分析能力</h2>
+              <p class="mt-0.5 text-xs text-gray-500">绑定已发布智能体；应用壳可换，绑定可随时改</p>
             </div>
             <div class="space-y-3 px-4 py-3 text-sm">
               <div class="rounded-lg border border-gray-100 px-3 py-2.5 dark:border-gray-800">
-                <div class="text-xs text-gray-500">通道② · 已发布 Agent</div>
+                <div class="text-xs text-gray-500">已发布智能体</div>
                 <div class="mt-0.5 font-mono text-xs text-gray-800 dark:text-gray-200">
                   {{ boundAgentId || '未绑定' }}
                 </div>
@@ -423,7 +425,7 @@ watch(appId, () => {
                   <input
                     v-model="bindingDraft"
                     type="text"
-                    placeholder="已发布 Agent id"
+                    placeholder="智能体 ID"
                     class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 font-mono text-xs text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100"
                     :disabled="saving"
                   />
@@ -446,8 +448,8 @@ watch(appId, () => {
                 </div>
               </div>
               <div class="rounded-lg border border-gray-100 px-3 py-2.5 dark:border-gray-800">
-                <div class="text-xs text-gray-500">通道① · 事件订阅</div>
-                <div class="mt-0.5 text-xs text-gray-400">未绑定</div>
+                <div class="text-xs text-gray-500">事件订阅</div>
+                <div class="mt-0.5 text-xs text-gray-400">未绑定（后续版本）</div>
               </div>
             </div>
           </section>
@@ -460,11 +462,11 @@ watch(appId, () => {
             <div class="mt-3 space-y-2 text-xs text-gray-700 dark:text-gray-300">
               <label class="flex items-start gap-2">
                 <input v-model="checkAppIdMatch" type="checkbox" class="mt-0.5" />
-                <span>app_id 与入口一致</span>
+                <span>应用标识与入口一致</span>
               </label>
               <label class="flex items-start gap-2">
                 <input v-model="checkAgentPublished" type="checkbox" class="mt-0.5" />
-                <span>绑定 Agent 已发布且范围匹配</span>
+                <span>绑定智能体已发布且范围匹配</span>
               </label>
               <label class="flex items-start gap-2">
                 <input v-model="checkNoPermProbe" type="checkbox" class="mt-0.5" />

@@ -158,3 +158,9 @@ portal_router.include_router(
     tags=["应用中心"],
     dependencies=[Depends(require_api_key)],
 )
+# 外链 ticket→token：必须免鉴权，否则外链 App 无法完成 SSO 换票
+portal_router.include_router(
+    app_center.public_router,
+    prefix="/app-center",
+    tags=["应用中心"],
+)

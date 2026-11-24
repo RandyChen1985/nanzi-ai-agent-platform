@@ -29,7 +29,7 @@
       </span>
     </div>
 
-    <!-- 顶部分区 -->
+    <!-- 顶部分区（对齐任务调度台蓝下划线） -->
     <div
       class="mb-4 flex items-center overflow-x-auto border-b border-gray-200 [scrollbar-width:none] dark:border-gray-800 [&::-webkit-scrollbar]:hidden"
     >
@@ -38,8 +38,8 @@
         class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-4 sm:text-sm"
         :class="
           activeTab === 'analyze'
-            ? 'border-emerald-500 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
-            : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400'
+            ? 'border-blue-600 text-blue-600'
+            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'
         "
         @click="activeTab = 'analyze'"
       >
@@ -50,15 +50,15 @@
         class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-4 sm:text-sm"
         :class="
           activeTab === 'history'
-            ? 'border-emerald-500 text-emerald-700 dark:border-emerald-400 dark:text-emerald-300'
-            : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400'
+            ? 'border-blue-600 text-blue-600'
+            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'
         "
         @click="activeTab = 'history'; loadRecentExecutions()"
       >
         近期记录
         <span
           v-if="recentExecutions.length"
-          class="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+          class="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
         >
           {{ recentExecutions.length }}
         </span>
@@ -95,7 +95,7 @@
           >
             {{ invoking ? '分析中…' : '开始分析' }}
           </button>
-          <span v-if="invoking" class="text-xs text-gray-400">正在生成，请稍候</span>
+          <span v-if="invoking" class="text-xs text-gray-400">约需数十秒，请稍候…</span>
         </div>
 
         <div
@@ -104,6 +104,13 @@
           role="alert"
         >
           {{ invokeError }}
+          <button
+            type="button"
+            class="ml-2 text-xs font-semibold underline underline-offset-2"
+            @click="activeTab = 'history'; loadRecentExecutions()"
+          >
+            查看近期记录
+          </button>
         </div>
 
         <div
@@ -112,7 +119,15 @@
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-semibold text-gray-500">分析结果</span>
-            <span v-if="executionId" class="font-mono text-[10px] text-gray-400">{{ executionId }}</span>
+            <button
+              v-if="executionId"
+              type="button"
+              class="text-[10px] text-gray-400 hover:text-gray-600"
+              title="复制追踪编号"
+              @click="copyExecutionId(executionId)"
+            >
+              复制追踪编号
+            </button>
           </div>
           <div class="whitespace-pre-wrap text-sm leading-6 text-gray-800 dark:text-gray-100">{{ resultContent }}</div>
         </div>
@@ -137,10 +152,19 @@
           class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
         >
           <div class="min-w-0">
-            <div class="truncate font-mono text-xs text-gray-700 dark:text-gray-200">{{ row.execution_id }}</div>
-            <div class="mt-0.5 text-[11px] text-gray-400">
+            <div class="truncate text-sm font-medium text-gray-800 dark:text-gray-100">
               {{ formatTime(row.created_at) }}
-              <span v-if="row.agent_id"> · {{ row.agent_id }}</span>
+            </div>
+            <div class="mt-0.5 text-[11px] text-gray-400">
+              {{ historyStatusLabel(row.status) }}
+              <button
+                type="button"
+                class="ml-1 underline-offset-2 hover:underline"
+                title="复制追踪编号"
+                @click="copyExecutionId(row.execution_id)"
+              >
+                复制编号
+              </button>
             </div>
           </div>
           <span
@@ -212,6 +236,16 @@ function formatTime(value?: string | null) {
     return new Date(value).toLocaleString()
   } catch {
     return value
+  }
+}
+
+async function copyExecutionId(id: string) {
+  const text = String(id || "").trim()
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    /* ignore clipboard failures */
   }
 }
 

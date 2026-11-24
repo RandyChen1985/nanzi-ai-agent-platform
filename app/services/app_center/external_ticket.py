@@ -160,3 +160,55 @@ class AppCenterExternalTicketService:
             "user_id": uid,
             "expires_in": ACCESS_TOKEN_TTL_SECONDS,
         }
+
+    @staticmethod
+    async def resolve_access_token(token: str) -> Optional[Dict[str, Any]]:
+        """解析短期 access_token（不核销）；无效/过期返回 None。"""
+        from app.core.redis import get_redis
+
+        raw = (token or "").strip()
+        if not raw.startswith(ACCESS_PREFIX):
+            return None
+        redis = await get_redis()
+        if not redis:
+            return None
+        try:
+            stored = await redis.get(_access_key(raw))
+        except Exception as exc:
+            logger.warning("app_center access resolve failed: %s", exc)
+            return None
+        if not stored:
+            return None
+        if isinstance(stored, bytes):
+            stored = stored.decode("utf-8")
+        try:
+            data = json.loads(stored)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        uid = int(data.get("user_id") or 0)
+        app_id = str(data.get("app_id") or "").strip()
+        if not uid or not app_id:
+            return None
+        return {
+            "user_id": uid,
+            "app_id": app_id,
+            "kind": str(data.get("kind") or "app_center_external"),
+        }
+
+    @staticmethod
+    async def revoke_access_token(token: str) -> bool:
+        """吊销短期 access_token（bootstrap 升会话后必须调用，避免 Bearer 残留）。"""
+        from app.core.redis import get_redis
+
+        raw = (token or "").strip()
+        if not raw.startswith(ACCESS_PREFIX):
+            return False
+        redis = await get_redis()
+        if not redis:
+            return False
+        try:
+            deleted = await redis.delete(_access_key(raw))
+            return bool(deleted)
+        except Exception as exc:
+            logger.warning("app_center access revoke failed: %s", exc)
+            return False

@@ -33,8 +33,19 @@ class FakeRedis:
             self.expires[key] = int(ex)
         return True
 
+    async def get(self, key):
+        return self.strings.get(key)
+
     async def getdel(self, key):
         return self.strings.pop(key, None)
+
+    async def delete(self, *keys):
+        n = 0
+        for key in keys:
+            if key in self.strings:
+                del self.strings[key]
+                n += 1
+        return n
 
 
 def _user(**extra):
@@ -103,6 +114,19 @@ async def test_external_ticket_roundtrip(monkeypatch):
 
     with pytest.raises(ValueError, match="already used"):
         await AppCenterExternalTicketService.exchange_ticket(created["ticket"])
+
+    resolved = await AppCenterExternalTicketService.resolve_access_token(
+        exchanged["access_token"]
+    )
+    assert resolved is not None
+    assert resolved["user_id"] == 7
+    assert resolved["app_id"] == "crm"
+    assert await AppCenterExternalTicketService.resolve_access_token("act_missing") is None
+    assert await AppCenterExternalTicketService.revoke_access_token(exchanged["access_token"])
+    assert (
+        await AppCenterExternalTicketService.resolve_access_token(exchanged["access_token"])
+        is None
+    )
 
 
 @pytest.mark.asyncio

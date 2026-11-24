@@ -139,29 +139,37 @@ def test_pinned_storage_is_user_scoped_and_cleaned_on_logout():
 
 
 def test_app_center_has_category_chips():
-    """分类筛选：桌面侧栏 navItems + 移动端横向 chips。"""
+    """发现面：左侧分类 + 我的收藏 + 主题 chips。"""
     src = _read(APP_CENTER)
     assert "categoryFilter" in src
     assert "navItems" in src
     assert "__pinned__" in src
-    assert "发现并打开企业场景应用" in src
+    assert "我的收藏" in src
+    assert "企业应用统一入口" in src
+    assert "查看全部" in src
+    assert "loadCatalog" in src
+    assert "themeTags" in src
 
 
 def test_app_center_page_has_feishu_style_ia():
     src = _read(APP_CENTER)
     assert "应用中心" in src
-    assert "常用" in src
-    # 工作台：侧栏分类 + 磁贴网格；详情抽屉可选
+    assert "精选应用" in src
+    assert "今日推荐" in src
+    # 发现面：侧栏分类 + Hero + 卡片网格 + 三榜近似
     assert "navItems" in src
     assert "filteredApps" in src
+    assert "heroApp" in src
+    assert "rankBoards" in src
     assert "launchApp" in src or "router.push" in src
     assert "此应用暂停服务" in src
     for banned in ("付费", "评分", "评论", "安装审核", "演示视频"):
         assert banned not in src
     assert "shouldShowAppTileStatusBadge" in src
     assert "APP_CENTER_STATUS_CLASS" in src
-    # 任务调度台同款流程指引
     assert "AppCenterFlowGuideBanner" in src
+    assert "已显示本地目录" not in src
+    assert "管理中心" in src
 
 
 def test_app_center_external_launch_contract():
@@ -174,7 +182,7 @@ def test_app_center_external_launch_contract():
 
 
 def test_app_center_pin_without_drawer():
-    """钉到常用在磁贴上完成（@click.stop），不依赖先开抽屉。"""
+    """收藏在卡片上完成（@click.stop），不依赖先开抽屉。"""
     src = _read(APP_CENTER)
     assert "togglePin" in src
     assert "savePinnedAppIds" in src
@@ -186,7 +194,9 @@ def test_detail_drawer_primary_cta_and_pin():
     test_app_center_pin_without_drawer()
     drawer = _read(DRAWER)
     assert "打开应用" in drawer or "打开" in drawer
-    assert "钉到常用" in drawer or "toggle-pin" in drawer or "togglePin" in drawer
+    assert "toggle-pin" in drawer or "togglePin" in drawer
+    assert "Escape" in drawer
+    assert "应用简介" in drawer
 
 
 def test_approval_stub_mentions_mozi_and_fake_todos():
@@ -215,6 +225,13 @@ def test_expense_readonly_sample_shell_exists():
     assert "P0-0b" not in src
     assert "通道②" not in src
     assert "运行门禁" not in src
+    assert "border-blue-600 text-blue-600" in src
+    assert "border-emerald-500" not in src
+    assert "复制追踪编号" in src or "复制编号" in src
+    assert "formatTime(row.created_at)" in src
+    # 历史列表主行不得再以 agent_id 面向普通用户
+    history_block = src.split('v-else class="rounded-2xl', 1)[-1] if 'v-else class="rounded-2xl' in src else src
+    assert "row.agent_id" not in history_block
     api = _read(ROOT / "frontend/src/api/appCenter.ts")
     assert "/executions" in api
     assert "getInvokeResult" in src
@@ -327,13 +344,15 @@ def test_router_registers_app_center_admin_detail():
 
 
 def test_app_center_admin_list_is_scan_only():
+    """B1 后：列表可快捷审核/上下架；运行启停与绑定仍在配置页。"""
     view = _read(ADMIN_VIEW)
     assert "配置" in view
     assert "app-center-admin/" in view or "AppCenterAdminDetail" in view or "name: 'AppCenterAdminDetail'" in view
-    # 列表页不应再内联治理调用（配置页内接线）；允许刷新与只读展示字段
-    assert "操作记录" not in view  # 记录迁到配置页
-    for governance_call in ("setListing", "setRuntime", "setBinding"):
-        assert governance_call not in view
+    assert "操作记录" not in view  # 完整操作记录仍在配置页
+    assert "setRuntime" not in view
+    assert "setBinding" not in view
+    assert "adminReview" in view
+    assert "setListing" in view
 
 
 def test_app_center_admin_detail_wires_governance():
@@ -359,19 +378,22 @@ def test_app_center_admin_detail_wires_governance():
     assert "保存" in src or "更换" in src
     assert "v-model" in src
     assert "adminUpdateMeta" in src
-    # 可用范围诚实只读，不假装部门树
+    # 可用范围诚实只读，不假装部门树；权限码收入「高级」折叠
     assert "全部可开角色" in src
-    assert "请在角色管理中授予 element:app_center:open" in src
+    assert "打开应用中心" in src or "element:app_center:open" in src
     assert "open_permission" in src
+    assert "通道①" not in src
+    assert "通道②" not in src
+    assert "分析能力" in src
     for banned in ("部门树", "选择部门", "部门 picker"):
         assert banned not in src
     # 安全核对：本地 checkbox，不落库
     assert 'type="checkbox"' in src
     assert "操作记录" in src
-    # 列表仍不得堆治理主控件
+    # 列表不得堆运行启停 / 绑定（审核与上下架允许）
     list_src = _read(ADMIN_VIEW)
-    for governance_call in ("setListing", "setRuntime", "setBinding", "adminListAudit"):
-        assert governance_call not in list_src
+    assert "setRuntime" not in list_src
+    assert "setBinding" not in list_src
 
 
 def test_user_mode_menu_exposes_app_center_admin():
@@ -397,26 +419,68 @@ def test_app_center_admin_register_app_wizard():
 
 
 def test_app_center_admin_page_lists_and_toggles():
-    """列表页只读扫描 +「配置」进详情；治理 API 仍由 portal 提供（详情页接线）。"""
+    """管理中心四栏：概览/应用/审核/成员；列表可快捷审核与上下架，配置进详情。"""
     view = _read(ADMIN_VIEW)
     assert "应用管理" in view
     assert "adminListApps" in view
     assert "配置" in view
+    assert "审核中心" in view
+    assert "数据概览" in view
+    assert "用户管理" in view
+    assert "adminReview" in view
+    assert "adminStats" in view
     assert (
         "app-center-admin/" in view
         or "AppCenterAdminDetail" in view
         or "name: 'AppCenterAdminDetail'" in view
     )
-    for governance_call in ("setListing", "setRuntime", "setBinding"):
-        assert governance_call not in view
-    assert "adminListAudit" not in view
-    assert "操作记录" not in view
+    # 运行启停 / 能力绑定仍在详情页；列表仅 listing + review
+    assert "setRuntime" not in view
+    assert "setBinding" not in view
     api = _read(ADMIN_API)
     assert "/api/portal/app-center/admin/apps" in api
     assert "/api/portal/app-center/admin/audit" in api
+    assert "/api/portal/app-center/admin/stats" in api
+    assert "/review" in api
     assert "/runtime" in api
     assert "/listing" in api
     assert "/binding" in api
+
+
+def test_app_center_proto_b1_b2_storefront_landing():
+    """原型 B1/B2：管理 /admin 别名、发布向导、入驻与发现入口。"""
+    endpoint = _read(ROOT / "app/api/portal/endpoints/app_center.py")
+    assert '/admin/apps/{app_id}/runtime' in endpoint
+    assert '/admin/apps/{app_id}/listing' in endpoint
+    assert '/admin/apps/{app_id}/binding' in endpoint
+    assert '/admin/apps/{app_id}/meta' in endpoint
+    assert '/admin/apps/{app_id}/review' in endpoint
+    assert '"/apps/publish"' in endpoint or "'/apps/publish'" in endpoint
+    assert "/admin/stats" in endpoint
+
+    api = _read(ADMIN_API)
+    assert "publishApp" in api
+    assert "adminReview" in api
+    assert "/apps/publish" in api
+    assert "/admin/apps/" in api and "/runtime" in api
+
+    router = _read(ROOT / "frontend/src/router/index.ts")
+    assert "AppCenterOnboard" in router
+    assert "AppCenterPublish" in router
+    assert "app-center-onboard" in router
+    assert "app-center-publish" in router
+
+    discover = _read(ROOT / "frontend/src/views/AppCenter.vue")
+    assert "发布应用" in discover
+    assert "startPublish" in discover
+    assert "AppCenterOnboard" in discover or "AppCenterPublish" in discover
+
+    onboard = _read(ROOT / "frontend/src/views/AppCenterOnboard.vue")
+    assert "开发者入驻" in onboard
+    publish = _read(ROOT / "frontend/src/views/AppCenterPublish.vue")
+    assert "发布应用" in publish
+    assert "publishApp" in publish
+    assert "SSO 免登" in publish
 
 
 def test_portal_admin_listing_and_binding_endpoints():

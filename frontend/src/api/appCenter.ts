@@ -8,6 +8,8 @@ import {
 } from '../constants/appCenterCatalog'
 
 export type AppListingStatus = 'draft' | 'published' | 'unpublished'
+export type AppOpenMode = 'route' | 'tab' | 'iframe'
+export type AppVisibilityMode = 'all' | 'dept' | 'role'
 
 export interface AppCenterRecord {
   app_id: string
@@ -32,6 +34,34 @@ export interface AppCenterRecord {
   app_type?: string | null
   external_url?: string | null
   invoke_timeout_seconds?: number | null
+  open_mode?: AppOpenMode | string | null
+  visibility_mode?: AppVisibilityMode | string | null
+  visibility_scope?: string | null
+  sso_enabled?: boolean
+  version_label?: string | null
+}
+
+export interface AppCenterAdminStats {
+  total: number
+  published: number
+  pending: number
+  unpublished: number
+  runtime_off: number
+}
+
+export interface DeveloperPublishPayload {
+  name: string
+  external_url: string
+  description?: string | null
+  full_description?: string | null
+  category?: string | null
+  publisher?: string | null
+  version_label?: string | null
+  open_mode?: AppOpenMode
+  visibility_mode?: AppVisibilityMode
+  visibility_scope?: string | null
+  sso_enabled?: boolean
+  app_id?: string | null
 }
 
 export interface AdminCreateAppPayload {
@@ -137,28 +167,50 @@ export const appCenterApi = {
   },
   async adminUpdateMeta(appId: string, payload: AdminUpdateMetaPayload): Promise<AppCenterRecord> {
     const { data } = await axios.patch(
-      `/api/portal/app-center/apps/${encodeURIComponent(appId)}/meta`,
+      `/api/portal/app-center/admin/apps/${encodeURIComponent(appId)}/meta`,
       payload,
     )
     return (data?.data ?? data) as AppCenterRecord
   },
+  async adminStats(): Promise<AppCenterAdminStats> {
+    const { data } = await axios.get('/api/portal/app-center/admin/stats')
+    const body = (data?.data ?? data) as AppCenterAdminStats
+    return {
+      total: Number(body?.total || 0),
+      published: Number(body?.published || 0),
+      pending: Number(body?.pending || 0),
+      unpublished: Number(body?.unpublished || 0),
+      runtime_off: Number(body?.runtime_off || 0),
+    }
+  },
+  async adminReview(appId: string, action: 'approve' | 'reject'): Promise<AppCenterRecord> {
+    const { data } = await axios.post(
+      `/api/portal/app-center/admin/apps/${encodeURIComponent(appId)}/review`,
+      { action },
+    )
+    return (data?.data ?? data) as AppCenterRecord
+  },
+  async publishApp(payload: DeveloperPublishPayload): Promise<AppCenterRecord> {
+    const { data } = await axios.post('/api/portal/app-center/apps/publish', payload)
+    return (data?.data ?? data) as AppCenterRecord
+  },
   async setRuntime(appId: string, runtime_enabled: boolean): Promise<AppCenterRecord> {
     const { data } = await axios.patch(
-      `/api/portal/app-center/apps/${encodeURIComponent(appId)}/runtime`,
+      `/api/portal/app-center/admin/apps/${encodeURIComponent(appId)}/runtime`,
       { runtime_enabled },
     )
     return (data?.data ?? data) as AppCenterRecord
   },
   async setListing(appId: string, listing_status: AppListingStatus): Promise<AppCenterRecord> {
     const { data } = await axios.patch(
-      `/api/portal/app-center/apps/${encodeURIComponent(appId)}/listing`,
+      `/api/portal/app-center/admin/apps/${encodeURIComponent(appId)}/listing`,
       { listing_status },
     )
     return (data?.data ?? data) as AppCenterRecord
   },
   async setBinding(appId: string, bound_agent_id: string | null): Promise<AppCenterRecord> {
     const { data } = await axios.patch(
-      `/api/portal/app-center/apps/${encodeURIComponent(appId)}/binding`,
+      `/api/portal/app-center/admin/apps/${encodeURIComponent(appId)}/binding`,
       { bound_agent_id },
     )
     return (data?.data ?? data) as AppCenterRecord

@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, require_admin
-from app.models.app_catalog import APP_TYPES, LISTING_STATUSES
+from app.core.orm import get_db_session
+from app.core.rate_limit import hit_rate_limit
+from app.services.auth_service import AuthService
+from app.models.app_catalog import (
+    APP_TYPES,
+    LISTING_STATUSES,
+    OPEN_MODES,
+    VISIBILITY_MODES,
+)
 from app.services.app_center import (
     APP_CENTER_MANAGE_PERM,
     APP_CENTER_OPEN_PERM,
@@ -44,6 +54,8 @@ from app.services.app_center.external_ticket import AppCenterExternalTicketServi
 from app.services.app_center.status_badge import compute_status_badge
 
 router = APIRouter()
+# 外链换票：无 Cookie / API Key 也能调用（整棵 app-center 路由默认挂了 require_api_key）。
+public_router = APIRouter()
 
 _APP_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
@@ -106,6 +118,11 @@ class AdminCreateAppRequest(BaseModel):
     bound_event_topics: Optional[List[str]] = None
     api_key_enabled: bool = False
     invoke_timeout_seconds: Optional[int] = None
+    open_mode: Optional[str] = Field(default="route")
+    visibility_mode: Optional[str] = Field(default="all")
+    visibility_scope: Optional[str] = None
+    sso_enabled: bool = True
+    version_label: Optional[str] = None
 
 
 class ExternalTokenRequest(BaseModel):
@@ -125,6 +142,35 @@ class AppMetaPatchRequest(BaseModel):
     path: Optional[str] = None
     external_url: Optional[str] = None
     app_type: Optional[str] = None
+    open_mode: Optional[str] = None
+    visibility_mode: Optional[str] = None
+    visibility_scope: Optional[str] = None
+    sso_enabled: Optional[bool] = None
+    version_label: Optional[str] = None
+
+
+class AppReviewRequest(BaseModel):
+    action: str = Field(description="approve | reject")
+
+
+class DeveloperPublishRequest(BaseModel):
+    """开发者提交上架审核（写入 draft + external）。"""
+
+    name: str
+    external_url: str
+    description: Optional[str] = None
+    full_description: Optional[str] = None
+    category: Optional[str] = None
+    publisher: Optional[str] = None
+    version_label: Optional[str] = None
+    open_mode: str = Field(default="tab")
+    visibility_mode: str = Field(default="all")
+    visibility_scope: Optional[str] = None
+    sso_enabled: bool = True
+    app_id: Optional[str] = Field(
+        default=None,
+        description="可选；不传则由名称派生小写连字符 id",
+    )
 
 
 def _http_from_gate(err: AppCenterGateError) -> HTTPException:
@@ -164,6 +210,35 @@ def _item_dict(record) -> Dict[str, Any]:
     if badge is not None:
         data["status_badge"] = badge
     return data
+
+
+def _slugify_app_id(raw: str) -> str:
+    text = (raw or "").strip().lower()
+    text = re.sub(r"[^a-z0-9]+", "-", text)
+    text = re.sub(r"-+", "-", text).strip("-")
+    return text[:48] if text else ""
+
+
+def _validate_open_visibility(
+    open_mode: Optional[str],
+    visibility_mode: Optional[str],
+) -> None:
+    if open_mode is not None and str(open_mode).strip() not in OPEN_MODES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_open_mode",
+                "message": f"open_mode 须为 {', '.join(OPEN_MODES)}",
+            },
+        )
+    if visibility_mode is not None and str(visibility_mode).strip() not in VISIBILITY_MODES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_visibility_mode",
+                "message": f"visibility_mode 须为 {', '.join(VISIBILITY_MODES)}",
+            },
+        )
 
 
 @router.get("/apps")
@@ -289,9 +364,33 @@ async def create_external_ticket(
         ) from exc
 
 
-@router.post("/external-token")
-async def exchange_external_token(body: ExternalTokenRequest):
-    """外链系统：ticket 换短期 access_token（一次性核销 ticket）。"""
+# 公开换票/升会话：按客户端 IP 限流（防撞票与刷 bootstrap）。
+_EXTERNAL_TOKEN_RATE_LIMIT = 30  # /分钟
+_EXTERNAL_SESSION_RATE_LIMIT = 30
+
+
+def _client_rate_key(request: Request, prefix: str) -> str:
+    host = getattr(getattr(request, "client", None), "host", None) or "unknown"
+    return f"{prefix}:{host}"
+
+
+@public_router.post("/external-token")
+async def exchange_external_token(request: Request, body: ExternalTokenRequest):
+    """外链系统：ticket 换短期 access_token（一次性核销 ticket）。
+
+    必须挂在免鉴权路由上：外链 App 尚未持有平台身份，只能凭一次性 ticket 换票。
+
+    **安全**：返回的 ``act_`` **不能**直接调任意 Portal API；须立刻调用
+    ``POST /external-session`` 升成 HttpOnly ``portal_session``，并吊销 ``act_``。
+    """
+    if await hit_rate_limit(
+        _client_rate_key(request, "app_center:external_token"),
+        _EXTERNAL_TOKEN_RATE_LIMIT,
+    ):
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "换票过于频繁，请稍后再试"},
+        )
     try:
         return await AppCenterExternalTicketService.exchange_ticket(body.ticket)
     except ValueError as exc:
@@ -304,6 +403,73 @@ async def exchange_external_token(body: ExternalTokenRequest):
             status_code=503,
             detail={"code": "redis_unavailable", "message": str(exc)},
         ) from exc
+
+
+@public_router.post("/external-session")
+async def bootstrap_external_session(
+    request: Request,
+    response: Response,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """用 ``act_`` 一次性升成 HttpOnly ``portal_session``，并吊销 ``act_``。
+
+    外链前端不得把 ``act_`` 当长期 Bearer 存 localStorage；正确路径是换票后立刻
+    调本接口，之后只靠 Cookie 访问门户 API（与密码登录同一会话模型）。
+    """
+    if await hit_rate_limit(
+        _client_rate_key(request, "app_center:external_session"),
+        _EXTERNAL_SESSION_RATE_LIMIT,
+    ):
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "会话升级过于频繁，请稍后再试"},
+        )
+
+    raw = (authorization or "").strip()
+    if raw.lower().startswith("bearer "):
+        raw = raw[7:].strip()
+    if not raw.startswith("act_"):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "invalid_access_token", "message": "需要 Bearer act_ 访问令牌"},
+        )
+
+    user = await AuthService.verify_app_center_access_token(raw, db=db)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "invalid_access_token", "message": "访问令牌无效或已过期"},
+        )
+
+    user_id = int(user["user_id"])
+    api_key = await AuthService.get_decrypted_api_key(user_id, db=db)
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "session_unavailable", "message": "无法建立门户会话"},
+        )
+
+    from app.api.portal.endpoints.auth import (
+        PORTAL_SESSION_COOKIE_NAME,
+        _issue_portal_session_cookie,
+    )
+
+    await _issue_portal_session_cookie(
+        request, response, user_id, user, db, api_key
+    )
+    # 升会话后立刻吊销 act_，避免 XSS 可读 Bearer 继续滥用。
+    await AppCenterExternalTicketService.revoke_access_token(raw)
+    await AuthService.record_user_login(user_id, db=db)
+
+    return {
+        "status": "success",
+        "user_id": user.get("user_id"),
+        "user_name": user.get("user_name"),
+        "real_name": user.get("real_name"),
+        "app_id": user.get("app_center_app_id"),
+        "session": PORTAL_SESSION_COOKIE_NAME,
+    }
 
 
 @router.post("/apps/{app_id}/invoke")
@@ -374,6 +540,7 @@ async def admin_create_app(
                 "message": f"app_type 须为 {', '.join(APP_TYPES)}",
             },
         )
+    _validate_open_visibility(body.open_mode, body.visibility_mode)
     await ensure_runtime_overrides_loaded()
     try:
         record = await catalog_create_app(
@@ -398,6 +565,11 @@ async def admin_create_app(
             bound_event_topics=tuple(body.bound_event_topics) if body.bound_event_topics else None,
             api_key_enabled=body.api_key_enabled,
             invoke_timeout_seconds=body.invoke_timeout_seconds,
+            open_mode=(body.open_mode or "route").strip() or "route",
+            visibility_mode=(body.visibility_mode or "all").strip() or "all",
+            visibility_scope=body.visibility_scope,
+            sso_enabled=bool(body.sso_enabled),
+            version_label=body.version_label,
         )
     except ValueError as exc:
         if str(exc) == "conflict":
@@ -436,12 +608,13 @@ async def admin_create_app(
 
 
 @router.patch("/apps/{app_id}/meta")
+@router.patch("/admin/apps/{app_id}/meta")
 async def patch_app_meta(
     app_id: str,
     body: AppMetaPatchRequest,
     admin: Dict[str, Any] = Depends(require_admin),
 ):
-    """管理台：修改展示/元数据字段（仅提交的字段）。"""
+    """管理台：修改展示/元数据字段（仅提交的字段）。兼容旧路径与 /admin/*。"""
     await ensure_runtime_overrides_loaded()
     before = get_app_record(app_id)
     patches = body.model_dump(exclude_unset=True)
@@ -453,6 +626,10 @@ async def patch_app_meta(
                 "message": f"app_type 须为 {', '.join(APP_TYPES)}",
             },
         )
+    _validate_open_visibility(
+        patches.get("open_mode") if "open_mode" in patches else None,
+        patches.get("visibility_mode") if "visibility_mode" in patches else None,
+    )
     try:
         record = await persist_meta_fields(app_id, patches=patches)
     except ValueError as exc:
@@ -527,13 +704,180 @@ async def admin_list_audit(
     return {"items": items}
 
 
+@router.get("/admin/stats")
+async def admin_app_stats(_admin: Dict[str, Any] = Depends(require_admin)):
+    """管理台概览：总数 / 已上架 / 待审核（draft）/ 已下架。"""
+    await ensure_runtime_overrides_loaded()
+    records = list(list_app_records())
+    total = len(records)
+    published = sum(1 for r in records if r.listing_status == "published")
+    pending = sum(1 for r in records if r.listing_status == "draft")
+    unpublished = sum(1 for r in records if r.listing_status == "unpublished")
+    runtime_off = sum(1 for r in records if not r.runtime_enabled)
+    return {
+        "total": total,
+        "published": published,
+        "pending": pending,
+        "unpublished": unpublished,
+        "runtime_off": runtime_off,
+    }
+
+
+@router.post("/admin/apps/{app_id}/review")
+async def admin_review_app(
+    app_id: str,
+    body: AppReviewRequest,
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    """审核中心：通过→published；拒绝→unpublished。"""
+    action = (body.action or "").strip().lower()
+    if action not in ("approve", "reject"):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_review_action", "message": "action 须为 approve 或 reject"},
+        )
+    target = "published" if action == "approve" else "unpublished"
+    await ensure_runtime_overrides_loaded()
+    before = get_app_record(app_id)
+    try:
+        record = await persist_listing_status(app_id, target)
+    except Exception as exc:  # noqa: BLE001
+        await AppCenterAuditService.log(
+            app_id=app_id,
+            action="review",
+            user=admin,
+            status_code=500,
+            error_message=str(exc),
+            detail={"action": action, "listing_status": target},
+        )
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "persist_failed", "message": str(exc)},
+        ) from exc
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "unknown_app", "message": "应用不存在或未登记"},
+        )
+    await AppCenterAuditService.log(
+        app_id=app_id,
+        action="review",
+        user=admin,
+        detail={
+            "action": action,
+            "before": None if before is None else before.listing_status,
+            "after": record.listing_status,
+        },
+    )
+    return _item_dict(record)
+
+
+@router.post("/apps/publish", status_code=201)
+async def developer_publish_app(
+    body: DeveloperPublishRequest,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """开发者入驻后提交外链应用上架审核（draft，待管理审核）。"""
+    name = (body.name or "").strip()
+    url = (body.external_url or "").strip()
+    if not name:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_name", "message": "请填写应用名称"},
+        )
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_external_url", "message": "应用地址须以 http:// 或 https:// 开头"},
+        )
+    _validate_open_visibility(body.open_mode, body.visibility_mode)
+    raw_id = (body.app_id or "").strip().lower() or _slugify_app_id(name)
+    if not _APP_ID_RE.fullmatch(raw_id):
+        # 纯中文等无法派生时，用时间戳后缀保证可提交
+        raw_id = f"app-{int(time.time())}"
+    if not _APP_ID_RE.fullmatch(raw_id):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_app_id",
+                "message": "无法生成合法 app_id，请显式传入小写连字符标识",
+            },
+        )
+    publisher = (body.publisher or "").strip() or str(
+        user.get("real_name") or user.get("user_name") or "开发者"
+    )
+    path = f"/dashboard/apps/{raw_id}"
+    await ensure_runtime_overrides_loaded()
+    try:
+        record = await catalog_create_app(
+            app_id=raw_id,
+            name=name,
+            path=path,
+            listing_status="draft",
+            runtime_enabled=True,
+            description=body.description,
+            full_description=body.full_description or body.description,
+            category=body.category,
+            publisher=publisher,
+            app_type="external",
+            external_url=url,
+            open_mode=(body.open_mode or "tab").strip() or "tab",
+            visibility_mode=(body.visibility_mode or "all").strip() or "all",
+            visibility_scope=body.visibility_scope,
+            sso_enabled=bool(body.sso_enabled),
+            version_label=body.version_label,
+            icon="tools",
+            tone="slate",
+        )
+    except ValueError as exc:
+        if str(exc) == "conflict":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "app_id_conflict", "message": "app_id 已存在，请更换名称或显式指定 app_id"},
+            ) from exc
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_request", "message": str(exc)},
+        ) from exc
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "app_id_conflict", "message": "app_id 已存在"},
+        ) from exc
+    except Exception as exc:  # noqa: BLE001
+        await AppCenterAuditService.log(
+            app_id=raw_id,
+            action="publish_submit",
+            user=user,
+            status_code=500,
+            error_message=str(exc),
+        )
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "persist_failed", "message": str(exc)},
+        ) from exc
+    await AppCenterAuditService.log(
+        app_id=raw_id,
+        action="publish_submit",
+        user=user,
+        detail={
+            "name": record.name,
+            "external_url": record.external_url,
+            "open_mode": record.open_mode,
+            "visibility_mode": record.visibility_mode,
+        },
+    )
+    return _item_dict(record)
+
+
 @router.patch("/apps/{app_id}/runtime")
+@router.patch("/admin/apps/{app_id}/runtime")
 async def patch_app_runtime(
     app_id: str,
     body: AppRuntimeRequest,
     admin: Dict[str, Any] = Depends(require_admin),
 ):
-    """运行停用/启用（写 ai_app_catalog，双写 system_configs）。"""
+    """运行停用/启用（写 ai_app_catalog，双写 system_configs）。兼容 /admin/*。"""
     await ensure_runtime_overrides_loaded()
     before = get_app_record(app_id)
     changed_by = str(admin.get("user_name") or admin.get("user_id") or "admin")
@@ -574,12 +918,13 @@ async def patch_app_runtime(
 
 
 @router.patch("/apps/{app_id}/listing")
+@router.patch("/admin/apps/{app_id}/listing")
 async def patch_app_listing(
     app_id: str,
     body: AppListingRequest,
     admin: Dict[str, Any] = Depends(require_admin),
 ):
-    """目录上架/下架/草稿（不影响运行停用）。"""
+    """目录上架/下架/草稿（不影响运行停用）。兼容 /admin/*。"""
     status = (body.listing_status or "").strip()
     if status not in LISTING_STATUSES:
         raise HTTPException(
@@ -624,12 +969,13 @@ async def patch_app_listing(
 
 
 @router.patch("/apps/{app_id}/binding")
+@router.patch("/admin/apps/{app_id}/binding")
 async def patch_app_binding(
     app_id: str,
     body: AppBindingRequest,
     admin: Dict[str, Any] = Depends(require_admin),
 ):
-    """绑定/解绑通道② Agent。"""
+    """绑定/解绑通道② Agent。兼容 /admin/*。"""
     await ensure_runtime_overrides_loaded()
     before = get_app_record(app_id)
     try:

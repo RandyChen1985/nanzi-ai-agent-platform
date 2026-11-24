@@ -45,6 +45,13 @@ class AppRecord:
     bound_event_topics: Tuple[str, ...] = ()
     api_key_enabled: bool = False
     invoke_timeout_seconds: int = 25
+    open_mode: str = "route"
+    """route | tab | iframe。"""
+    visibility_mode: str = "all"
+    """all | dept | role。"""
+    visibility_scope: Optional[str] = None
+    sso_enabled: bool = True
+    version_label: Optional[str] = None
 
 
 # 与 frontend/src/constants/appCenterCatalog.ts 的 id 对齐（迁移未跑时的回退种子）
@@ -400,6 +407,11 @@ async def create_app(
     bound_event_topics: Optional[Tuple[str, ...]] = None,
     api_key_enabled: bool = False,
     invoke_timeout_seconds: Optional[int] = None,
+    open_mode: str = "route",
+    visibility_mode: str = "all",
+    visibility_scope: Optional[str] = None,
+    sso_enabled: bool = True,
+    version_label: Optional[str] = None,
 ) -> AppRecord:
     """新建登记行并刷新内存登记表。"""
     await ensure_runtime_overrides_loaded()
@@ -430,6 +442,11 @@ async def create_app(
         bound_event_topics=bound_event_topics,
         api_key_enabled=api_key_enabled,
         invoke_timeout_seconds=invoke_timeout_seconds,
+        open_mode=open_mode,
+        visibility_mode=visibility_mode,
+        visibility_scope=visibility_scope,
+        sso_enabled=sso_enabled,
+        version_label=version_label,
     )
     _APP_REGISTRY[key] = db_rec
     return get_app_record(key) or db_rec

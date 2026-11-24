@@ -795,10 +795,56 @@ class AuthService:
         )
 
     @staticmethod
+    async def verify_app_center_access_token(
+        token: str, db: Optional[AsyncSession] = None
+    ) -> Optional[Dict]:
+        """校验应用中心外链短期 access_token（``act_``）。
+
+        **安全边界**：``act_`` 不得进入 ``verify_api_key`` / 通用 Portal 鉴权。
+        它只用于 ``POST …/external-session`` 一次性升成 HttpOnly ``portal_session``。
+        若把它当成 Bearer 调任意门户 API，等于把外链短期票升级成完整用户会话且
+        对 XSS 可读——不可接受。
+        """
+        from app.services.app_center.external_ticket import (
+            ACCESS_PREFIX,
+            AppCenterExternalTicketService,
+        )
+
+        raw = (token or "").strip()
+        if not raw.startswith(ACCESS_PREFIX):
+            return None
+        payload = await AppCenterExternalTicketService.resolve_access_token(raw)
+        if not payload:
+            return None
+        uid = int(payload.get("user_id") or 0)
+        if not uid:
+            return None
+
+        session, is_local = await AuthService._get_session(db)
+        try:
+            result = await session.execute(select(User).where(User.id == uid))
+            user = result.scalar_one_or_none()
+            if not user or user.status != 1:
+                return None
+            user_data = AuthService._user_model_to_data(user)
+            await AuthService._attach_department_label(session, user_data)
+        finally:
+            if is_local:
+                await session.close()
+
+        user_data["app_center_app_id"] = str(payload.get("app_id") or "")
+        user_data["session_type"] = "app_center_external"
+        return user_data
+
+    @staticmethod
     async def verify_api_key(api_key: str, db: Optional[AsyncSession] = None) -> Optional[Dict]:
         """
         校验 API Key (Redis -> ORM)
         """
+        # act_ 故意不在此放行：只能走 external-session 升 HttpOnly 会话。
+        if (api_key or "").startswith("act_"):
+            return None
+
         manager = get_api_key_manager()
         hashed_key = manager.hash_api_key(api_key)
         cache_key = f"auth:api_key:{hashed_key}"

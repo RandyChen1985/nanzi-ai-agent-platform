@@ -24,13 +24,16 @@ def test_app_center_flow_guide_banner_contract():
     assert "运行与结果" in banner
     assert "治理入口" in banner
 
-    # 2. 管理侧 5 步
+    # 2. 管理侧 5 步（产品文案，禁止 listing/runtime/execution 黑话）
     assert "登记应用" in banner
     assert "上架与可见" in banner
     assert "运行启停" in banner
     assert "绑定能力" in banner
     assert "审计回看" in banner
     assert "不再提示" in banner
+    assert "listing" not in banner
+    assert "runtime" not in banner
+    assert "execution" not in banner
 
     # 3. 用户工作台接线
     assert "AppCenterFlowGuideBanner" in user_view

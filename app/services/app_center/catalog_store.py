@@ -10,7 +10,13 @@ from typing import Any, Dict, List, Optional, Sequence
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.models.app_catalog import APP_TYPES, LISTING_STATUSES, AppCatalogEntry
+from app.models.app_catalog import (
+    APP_TYPES,
+    LISTING_STATUSES,
+    OPEN_MODES,
+    VISIBILITY_MODES,
+    AppCatalogEntry,
+)
 from app.models.app_execution import AppExecution
 from app.services.app_center.catalog import AppRecord
 
@@ -44,6 +50,19 @@ def row_to_record(row: AppCatalogEntry) -> AppRecord:
         bound_event_topics=_parse_json_list(getattr(row, "bound_event_topics", None)),
         api_key_enabled=bool(getattr(row, "api_key_enabled", False)),
         invoke_timeout_seconds=int(getattr(row, "invoke_timeout_seconds", None) or 25),
+        open_mode=str(getattr(row, "open_mode", None) or "route"),
+        visibility_mode=str(getattr(row, "visibility_mode", None) or "all"),
+        visibility_scope=(
+            (str(row.visibility_scope).strip() or None)
+            if getattr(row, "visibility_scope", None)
+            else None
+        ),
+        sso_enabled=bool(getattr(row, "sso_enabled", True)),
+        version_label=(
+            (str(row.version_label).strip() or None)
+            if getattr(row, "version_label", None)
+            else None
+        ),
         sort_order=int(row.sort_order or 100),
     )
 
@@ -83,6 +102,11 @@ def record_to_public_dict(record: AppRecord) -> Dict[str, Any]:
         "bound_event_topics": list(record.bound_event_topics or ()),
         "api_key_enabled": record.api_key_enabled,
         "invoke_timeout_seconds": record.invoke_timeout_seconds,
+        "open_mode": record.open_mode,
+        "visibility_mode": record.visibility_mode,
+        "visibility_scope": record.visibility_scope,
+        "sso_enabled": record.sso_enabled,
+        "version_label": record.version_label,
         "sort_order": record.sort_order,
     }
 
@@ -191,6 +215,11 @@ _META_PATCH_KEYS = frozenset(
         "path",
         "external_url",
         "app_type",
+        "open_mode",
+        "visibility_mode",
+        "visibility_scope",
+        "sso_enabled",
+        "version_label",
     }
 )
 
@@ -218,6 +247,11 @@ async def insert_catalog_row(
     bound_event_topics: Optional[Sequence[str]] = None,
     api_key_enabled: bool = False,
     invoke_timeout_seconds: Optional[int] = None,
+    open_mode: str = "route",
+    visibility_mode: str = "all",
+    visibility_scope: Optional[str] = None,
+    sso_enabled: bool = True,
+    version_label: Optional[str] = None,
 ) -> AppRecord:
     """插入新 catalog 行；唯一冲突抛 IntegrityError。"""
     key = (app_id or "").strip()
@@ -227,6 +261,12 @@ async def insert_catalog_row(
     status = (listing_status or "draft").strip()
     if status not in LISTING_STATUSES:
         raise ValueError(f"invalid listing_status: {listing_status}")
+    omode = (open_mode or "route").strip() or "route"
+    if omode not in OPEN_MODES:
+        raise ValueError(f"invalid open_mode: {open_mode}")
+    vmode = (visibility_mode or "all").strip() or "all"
+    if vmode not in VISIBILITY_MODES:
+        raise ValueError(f"invalid visibility_mode: {visibility_mode}")
     timeout = int(invoke_timeout_seconds if invoke_timeout_seconds is not None else 25)
     if timeout <= 0:
         timeout = 25
@@ -256,6 +296,11 @@ async def insert_catalog_row(
         bound_event_topics=_json_list(bound_event_topics),
         api_key_enabled=bool(api_key_enabled),
         invoke_timeout_seconds=timeout,
+        open_mode=omode,
+        visibility_mode=vmode,
+        visibility_scope=(visibility_scope or "").strip() or None,
+        sso_enabled=bool(sso_enabled),
+        version_label=(version_label or "").strip() or None,
         created_at=now,
         updated_at=now,
     )
@@ -294,6 +339,24 @@ async def update_meta_fields(app_id: str, **fields: Any) -> Optional[AppRecord]:
         patches["app_type"] = atype
     if "external_url" in patches:
         patches["external_url"] = (str(patches["external_url"]).strip() or None)
+    if "open_mode" in patches:
+        omode = str(patches["open_mode"] or "route").strip() or "route"
+        if omode not in OPEN_MODES:
+            raise ValueError(f"invalid open_mode: {patches['open_mode']}")
+        patches["open_mode"] = omode
+    if "visibility_mode" in patches:
+        vmode = str(patches["visibility_mode"] or "all").strip() or "all"
+        if vmode not in VISIBILITY_MODES:
+            raise ValueError(f"invalid visibility_mode: {patches['visibility_mode']}")
+        patches["visibility_mode"] = vmode
+    if "visibility_scope" in patches:
+        patches["visibility_scope"] = (
+            str(patches["visibility_scope"] or "").strip() or None
+        )
+    if "version_label" in patches:
+        patches["version_label"] = str(patches["version_label"] or "").strip() or None
+    if "sso_enabled" in patches:
+        patches["sso_enabled"] = bool(patches["sso_enabled"])
     if not patches:
         row = await fetch_row_by_app_id(key)
         return row_to_record(row) if row is not None else None

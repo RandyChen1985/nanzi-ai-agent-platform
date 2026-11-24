@@ -196,6 +196,18 @@ const router = createRouter({
           meta: { perm: 'menu:app_center_admin', title: '应用配置' },
         },
         {
+          path: 'app-center-onboard',
+          name: 'AppCenterOnboard',
+          component: () => import('../views/AppCenterOnboard.vue'),
+          meta: { title: '开发者入驻' },
+        },
+        {
+          path: 'app-center-publish',
+          name: 'AppCenterPublish',
+          component: () => import('../views/AppCenterPublish.vue'),
+          meta: { title: '发布应用' },
+        },
+        {
           path: 'apps/approval',
           name: 'AppApproval',
           component: () => import('../views/apps/ApprovalApp.vue'),

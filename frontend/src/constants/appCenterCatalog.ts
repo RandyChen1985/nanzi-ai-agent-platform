@@ -65,8 +65,9 @@ export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
     id: "expense",
     name: "费用分析",
     description: "费用概览与异常提示的只读分析入口",
+    // 线上绑定优先读 catalog.bound_agent_id；未绑定时可回退环境变量 APP_CENTER_EXPENSE_AGENT_ID
     fullDescription:
-      "只读费用分析入口：打开 → 运行门禁 → 通道②调用已发布 Agent，结果带 execution_id 可追溯。需配置 APP_CENTER_EXPENSE_AGENT_ID；不写回业务权威源。",
+      "只读费用分析入口：打开后经平台门禁调用已发布智能体，结果可在近期记录回看。需管理员完成能力绑定；不写回业务权威源。",
     category: "数据分析",
     keywords: ["费用", "分析", "异常", "报表", "财务"],
     status: "占位",
@@ -249,6 +250,7 @@ export function matchesAppCenterQuery(app: AppCenterItem, query: string): boolea
     app.description,
     app.fullDescription,
     app.category,
+    app.publisher,
     ...app.keywords,
   ]
     .join(" ")
