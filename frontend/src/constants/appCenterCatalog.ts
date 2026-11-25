@@ -110,6 +110,24 @@ export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
     tone: "slate",
     icon: "tools",
   },
+  {
+    id: "platform-lab",
+    name: "平台能力验收台",
+    description: "矩阵试跑 · 跨域剧本 · 缺口可见 —— 验收平台能力 API",
+    fullDescription:
+      "独立 Vite 应用，挂在应用中心为外链入口。打开时签发一次性 ticket，Lab 侧换票升门户会话后试跑真实 API。",
+    category: "平台工程",
+    keywords: ["验收", "Lab", "矩阵", "剧本", "SSO", "外链"],
+    status: "示意",
+    capabilities: ["Agent", "事件"],
+    publisher: "平台内置",
+    permissionsHint: "管理员可用；打开后经 ticket SSO 进入 Lab，无需二次密码登录。",
+    path: "/dashboard/apps/platform-lab",
+    tone: "slate",
+    icon: "tools",
+    app_type: "external",
+    external_url: "http://localhost:5174/lab",
+  },
 ] as const
 
 /** 分类 chips：全部 / 常用 + 目录里出现过的分类（去重保序） */

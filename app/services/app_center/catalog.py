@@ -52,6 +52,14 @@ class AppRecord:
     visibility_scope: Optional[str] = None
     sso_enabled: bool = True
     version_label: Optional[str] = None
+    open_capability_packs: Tuple[str, ...] = ()
+    """已开通能力包 code。默认空，表示未勾选。"""
+    has_app_secret: bool = False
+    """是否已签发 App 凭证。哈希本身不进入本结构。"""
+    app_secret_prefix: Optional[str] = None
+    """凭证展示前缀；无凭证时为 None。"""
+    app_ip_allowlist: Tuple[str, ...] = ()
+    """机器调用 IP/CIDR 白名单。空名单拒绝一切 App Key 调用。"""
 
 
 # 与 frontend/src/constants/appCenterCatalog.ts 的 id 对齐（迁移未跑时的回退种子）
@@ -91,6 +99,33 @@ _DEFAULT_APPS: Dict[str, AppRecord] = {
         bound_agent_id=None,
         listing_status="published",
         sort_order=40,
+    ),
+    "platform-lab": AppRecord(
+        app_id="platform-lab",
+        name="平台能力验收台",
+        path="/dashboard/apps/platform-lab",
+        runtime_enabled=True,
+        bound_agent_id=None,
+        listing_status="published",
+        description="矩阵试跑 · 跨域剧本 · 缺口可见 —— 验收平台能力 API",
+        full_description=(
+            "独立 Vite 应用，挂在应用中心为外链入口。"
+            "打开时签发一次性 ticket，Lab 侧换票升门户会话后试跑真实 API。"
+        ),
+        category="平台工程",
+        keywords=("验收", "Lab", "矩阵", "剧本", "SSO", "外链"),
+        capabilities=("Agent", "事件", "API"),
+        icon="tools",
+        tone="slate",
+        publisher="平台内置",
+        permissions_hint="管理员可用；打开后经 ticket SSO 进入 Lab，无需二次密码登录。",
+        sort_order=5,
+        app_type="external",
+        external_url=os.getenv("PLATFORM_LAB_EXTERNAL_URL", "http://localhost:5174/lab"),
+        open_mode="tab",
+        visibility_mode="all",
+        sso_enabled=True,
+        version_label="v0.1.0",
     ),
 }
 
@@ -172,6 +207,27 @@ def _record_from_cache_dict(data: Dict[str, Any]) -> AppRecord:
         bound_event_topics=tuple(data.get("bound_event_topics") or ()),
         api_key_enabled=bool(data.get("api_key_enabled", False)),
         invoke_timeout_seconds=int(data.get("invoke_timeout_seconds") or 25),
+        open_mode=str(data.get("open_mode") or "route"),
+        visibility_mode=str(data.get("visibility_mode") or "all"),
+        visibility_scope=(
+            (str(data.get("visibility_scope")).strip() or None)
+            if data.get("visibility_scope")
+            else None
+        ),
+        sso_enabled=bool(data.get("sso_enabled", True)),
+        version_label=(
+            (str(data.get("version_label")).strip() or None)
+            if data.get("version_label")
+            else None
+        ),
+        open_capability_packs=tuple(str(x) for x in (data.get("open_capability_packs") or ())),
+        has_app_secret=bool(data.get("has_app_secret", False)),
+        app_secret_prefix=(
+            (str(data.get("app_secret_prefix")).strip() or None)
+            if data.get("app_secret_prefix")
+            else None
+        ),
+        app_ip_allowlist=tuple(str(x) for x in (data.get("app_ip_allowlist") or ())),
     )
 
 
@@ -448,6 +504,21 @@ async def create_app(
         sso_enabled=sso_enabled,
         version_label=version_label,
     )
+    _APP_REGISTRY[key] = db_rec
+    return get_app_record(key) or db_rec
+
+
+async def persist_open_security_fields(app_id: str, **fields: Any) -> Optional[AppRecord]:
+    """写开放安全列并刷新内存登记。未命中行返回 None，不把哈希放进登记表。"""
+    await ensure_runtime_overrides_loaded()
+    key = (app_id or "").strip()
+    if not key:
+        return None
+    from app.services.app_center.catalog_store import update_open_security_fields
+
+    db_rec = await update_open_security_fields(key, **fields)
+    if db_rec is None:
+        return None
     _APP_REGISTRY[key] = db_rec
     return get_app_record(key) or db_rec
 

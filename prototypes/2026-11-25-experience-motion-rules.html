@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>体验与动效约束 · 可点验收</title>
+  <style>
+    :root {
+      --bg: #f4f6f8;
+      --panel: #ffffff;
+      --ink: #1a2332;
+      --muted: #6b7785;
+      --line: #e4e8ee;
+      --good: #0f7b4a;
+      --good-bg: #e8f6ef;
+      --bad: #b42318;
+      --bad-bg: #fef3f2;
+      --accent: #2563eb;
+      --accent-soft: #eff4ff;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --dur: 180ms;
+      --dur-slow: 220ms;
+      --shadow: 0 1px 0 rgba(26, 35, 50, 0.04);
+    }
+    [data-theme="dark"] {
+      --bg: #0f1419;
+      --panel: #1a222c;
+      --ink: #e8eef5;
+      --muted: #9aa6b2;
+      --line: #2a3441;
+      --good: #3ecf8e;
+      --good-bg: #123026;
+      --bad: #f97066;
+      --bad-bg: #3a1a18;
+      --accent: #6b9bff;
+      --accent-soft: #1a2438;
+      --shadow: none;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.5 "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: flex-end;
+      justify-content: space-between;
+      padding: 20px 24px 12px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel);
+    }
+    header h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    header p { margin: 4px 0 0; color: var(--muted); font-size: 12px; max-width: 42rem; }
+    .tools { display: flex; gap: 8px; align-items: center; }
+    .tabs {
+      display: flex;
+      gap: 0;
+      padding: 0 24px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+    }
+    .tabs button {
+      border: 0;
+      background: transparent;
+      padding: 12px 14px;
+      font: inherit;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+    }
+    .tabs button[aria-selected="true"] {
+      color: var(--ink);
+      border-bottom-color: var(--accent);
+    }
+    .tabs button:active { transform: scale(0.98); }
+    main { padding: 20px 24px 48px; max-width: 1100px; margin: 0 auto; }
+    .panel { display: none; }
+    .panel.active { display: block; animation: enter var(--dur-slow) var(--ease); }
+    @keyframes enter {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .pair {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 820px) { .pair { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: var(--shadow);
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .tag.bad { background: var(--bad-bg); color: var(--bad); }
+    .tag.good { background: var(--good-bg); color: var(--good); }
+    .card .why { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+    .fake-ui {
+      border: 1px dashed var(--line);
+      border-radius: 8px;
+      padding: 10px;
+      background: var(--bg);
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+    label.chk { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+    input, select, button.btn {
+      font: inherit;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      padding: 7px 10px;
+      background: var(--panel);
+      color: var(--ink);
+    }
+    button.btn {
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+      border-color: transparent;
+      font-weight: 600;
+      transition: transform var(--dur) var(--ease), opacity var(--dur) var(--ease), background var(--dur) var(--ease);
+    }
+    button.btn:active { transform: scale(0.98); }
+    button.btn.ghost {
+      background: transparent;
+      color: var(--ink);
+      border-color: var(--line);
+    }
+    button.btn.danger { background: var(--bad); }
+    .muted { color: var(--muted); font-size: 12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      padding: 10px 14px;
+      border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.12);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+      z-index: 20;
+      max-width: 280px;
+      font-size: 13px;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); pointer-events: auto; }
+    .section-title {
+      margin: 8px 0 12px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    /* Motion playground */
+    .stage {
+      min-height: 120px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--bg);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .blob {
+      width: 120px;
+      padding: 14px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      text-align: center;
+      font-weight: 600;
+      transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+    }
+    .blob.out { opacity: 0; transform: translateY(8px) scale(0.98); pointer-events: none; }
+    .blob.bad-bounce {
+      animation: bounce-bad 1.2s ease-in-out infinite;
+    }
+    @keyframes bounce-bad {
+      0%, 100% { transform: translateY(0) rotate(0); }
+      50% { transform: translateY(-18px) rotate(8deg); }
+    }
+    .spinner {
+      width: 18px; height: 18px;
+      border: 2px solid var(--line);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .num {
+      font-variant-numeric: tabular-nums;
+      font-size: 28px;
+      font-weight: 700;
+      transition: transform var(--dur) var(--ease);
+    }
+    .num.tick { transform: scale(1.06); }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 100%;
+      max-width: 320px;
+    }
+    .list-item {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease), background var(--dur) var(--ease);
+    }
+    .list-item.enter {
+      animation: enter var(--dur-slow) var(--ease);
+    }
+    .list-item.leaving {
+      opacity: 0;
+      transform: translateX(8px);
+    }
+    .state-chip {
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--line);
+      color: var(--muted);
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+    }
+    .state-chip.ok { background: var(--good-bg); color: var(--good); }
+    .state-chip.err { background: var(--bad-bg); color: var(--bad); }
+    .state-chip.run { background: var(--accent-soft); color: var(--accent); }
+    .narrow-note { display: none; color: var(--muted); font-size: 12px; margin-top: 8px; }
+    @media (max-width: 520px) { .narrow-note { display: block; } }
+    .checklist {
+      display: grid;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .checklist label {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      font-size: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>体验与动效约束 · 可点验收</h1>
+      <p>
+        用来验证 Cursor 全局规则是否「说得清、点得动」：左栏违反、右栏遵守。
+        对应 <span class="mono">experience-principles.mdc</span> /
+        <span class="mono">motion-principles.mdc</span>。
+      </p>
+    </div>
+    <div class="tools">
+      <button type="button" class="btn ghost" id="themeBtn" aria-pressed="false">深色</button>
+      <button type="button" class="btn ghost" id="narrowBtn">窄窗预览</button>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" id="tab-exp" aria-selected="true" aria-controls="panel-exp">体验八条</button>
+    <button type="button" role="tab" id="tab-motion" aria-selected="false" aria-controls="panel-motion">动效七条</button>
+  </div>
+
+  <main id="mainFrame">
+    <section class="panel active" id="panel-exp" role="tabpanel">
+      <div class="section-title">同一场景：违反 vs 遵守</div>
+
+      <div class="pair">
+        <article class="card">
+          <h3><span class="tag bad">违反</span> 系统能判断的，却甩给用户</h3>
+          <p class="why">原则 1：系统能判断的，不留给用户</p>
+          <div class="fake-ui">
+            <div class="muted">保存开放安全前请选择：</div>
+            <div class="row">
+              <label class="chk"><input type="radio" name="guess1" /> 我确认 IP 已填</label>
+              <label class="chk"><input type="radio" name="guess1" /> 我确认还没填</label>
+            </div>
+            <div class="row"><button type="button" class="btn" onclick="toast('还要用户自己判断…')">继续</button></div>
+          </div>
+        </article>
+        <article class="card">
+          <h3><span class="tag good">遵守</span> 系统直接判，只给结果</h3>
+          <p class="why">原则 1 + 8：界面自己说明自己</p>
+          <div class="fake-ui">
+            <div class="pill">未完成机器开放 · IP 白名单为空</div>
+            <div class="row">
+              <button type="button" class="btn" onclick="toast('已写入示例 IP 127.0.0.1（可撤销）')">一键补本机 IP</button>
+              <button type="button" class="btn ghost" onclick="toast('已撤销补 IP')">撤销</button>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="pair">
+        <article class="card">
+          <h3><span class="tag bad">违反</span> 此刻没用的也堆着</h3>
+          <p class="why">原则 2：此刻没用的，就不出现</p>
+          <div class="fake-ui">
+            <div class="row">
+              <select><option>能力包细调</option></select>
+              <select><option>app.catalog.read</option></select>
+              <select><option>HMAC 前缀</option></select>
+              <select><option>审计导出格式</option></select>
+              <select><option>Webhook 重试策略</option></select>
+            </div>
+            <div class="muted" style="margin-top:8px">用户只想「让外链能打开」。</div>
+          </div>
+        </article>
+        <article class="card">
+          <h3><span class="tag good">遵守</span> 只留当前任务</h3>
+          <p class="why">原则 2 + 3：能替人做的，就直接做</p>
+          <div class="fake-ui">
+            <div class="muted">这个应用要做什么？</div>
+            <div class="row">
+              <button type="button" class="btn ghost" data-preset onclick="pickPreset(this)">外链打开</button>
+              <button type="button" class="btn ghost" data-preset onclick="pickPreset(this)">跑智能体</button>
+              <button type="button" class="btn ghost" data-preset onclick="pickPreset(this)">投事件</button>
+            </div>
+            <div class="muted" id="presetHint" style="margin-top:8px">点选后自动勾对应能力包；细项进「高级」。</div>
+            <details style="margin-top:8px">
+              <summary class="muted">高级：按能力包细调</summary>
+              <div class="mono" style="margin-top:6px">app.external_ticket · app.gate · …</div>
+            </details>
+          </div>
+        </article>
+      </div>
+
+      <div class="pair">
+        <article class="card">
+          <h3><span class="tag bad">违反</span> 黑话 + 不可收回</h3>
+          <p class="why">原则 4 / 5 / 7</p>
+          <div class="fake-ui">
+            <div class="mono">open_security · platform-lab</div>
+            <div class="row">
+              <button type="button" class="btn danger" onclick="toast('已永久删除（没有撤销）')">删除应用</button>
+            </div>
+          </div>
+        </article>
+        <article class="card">
+          <h3><span class="tag good">遵守</span> 人话 + 可收回</h3>
+          <p class="why">原则 4 / 5 / 6 / 7</p>
+          <div class="fake-ui">
+            <div>更新了「平台能力验收台」的开放安全设置</div>
+            <div class="muted">admin · 刚刚</div>
+            <div class="row">
+              <button type="button" class="btn ghost" id="archiveBtn" onclick="toggleArchive()">下架应用</button>
+            </div>
+            <div class="muted" id="archiveHint">常用：下架（可再上架）。删除放进「更多」。</div>
+          </div>
+        </article>
+      </div>
+
+      <div class="card">
+        <h3>自检清单（点过右栏再勾）</h3>
+        <div class="checklist" id="expChecks">
+          <label><input type="checkbox" /> 没有让用户替系统做判断</label>
+          <label><input type="checkbox" /> 当前任务外的控件已收进高级 / 隐藏</label>
+          <label><input type="checkbox" /> 主操作有反馈，且能撤销或对称反向</label>
+          <label><input type="checkbox" /> 文案普通人能懂，没有内部码</label>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-motion" role="tabpanel">
+      <div class="section-title">按状态变化试：有来有去、同曲线、可打断</div>
+
+      <div class="pair">
+        <article class="card">
+          <h3><span class="tag bad">装饰向</span> 无限弹跳</h3>
+          <p class="why">违反：动效是解释不是装饰 / 可打断</p>
+          <div class="stage"><div class="blob bad-bounce">看着晕</div></div>
+          <div class="row"><button type="button" class="btn ghost" disabled>停不下来</button></div>
+        </article>
+        <article class="card">
+          <h3><span class="tag good">解释向</span> 出现 / 消失成对</h3>
+          <p class="why">原则：有进场就有退场 · 150–220ms</p>
+          <div class="stage"><div class="blob" id="fadeBlob">今日推荐</div></div>
+          <div class="row">
+            <button type="button" class="btn" onclick="toggleBlob()">切换出现/消失</button>
+          </div>
+        </article>
+      </div>
+
+      <div class="pair">
+        <article class="card">
+          <h3>按下 · 加载 · 完成 · 出错</h3>
+          <p class="why">每个变化有终点态，跟手可打断</p>
+          <div class="stage">
+            <div class="row" style="justify-content:center">
+              <span class="state-chip" id="runChip">idle</span>
+              <span id="runVisual"></span>
+            </div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn" id="runBtn" onclick="runFlow()">试跑</button>
+            <button type="button" class="btn ghost" onclick="cancelFlow()">打断</button>
+            <button type="button" class="btn ghost" onclick="failFlow()">模拟出错</button>
+          </div>
+        </article>
+        <article class="card">
+          <h3>数值跳动（tabular-nums）</h3>
+          <p class="why">轻、快、不抢戏</p>
+          <div class="stage"><div class="num" id="metricNum">5</div></div>
+          <div class="row">
+            <button type="button" class="btn" onclick="bumpNum(1)">+1</button>
+            <button type="button" class="btn ghost" onclick="bumpNum(-1)">-1</button>
+          </div>
+        </article>
+      </div>
+
+      <div class="card">
+        <h3>列表增删：局部动，不抖整页</h3>
+        <p class="why">长列表稳定满帧 · 不闪不重排</p>
+        <div class="stage" style="justify-content:flex-start">
+          <div class="list" id="itemList"></div>
+        </div>
+        <div class="row">
+          <button type="button" class="btn" onclick="addItem()">加入一项</button>
+          <button type="button" class="btn ghost" onclick="removeItem()">移除末项</button>
+        </div>
+        <p class="narrow-note">窄窗下再试一次主题切换，确认深浅色都成立。</p>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let toastTimer = null;
+    let runTimer = null;
+    let runToken = 0;
+    let archived = false;
+    let num = 5;
+    let items = ['平台能力验收台', '费用分析'];
+
+    function toast(msg) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    /* Tabs */
+    function showPanel(which) {
+      const exp = which === 'exp';
+      $('tab-exp').setAttribute('aria-selected', exp ? 'true' : 'false');
+      $('tab-motion').setAttribute('aria-selected', exp ? 'false' : 'true');
+      $('panel-exp').classList.toggle('active', exp);
+      $('panel-motion').classList.toggle('active', !exp);
+    }
+    $('tab-exp').onclick = () => showPanel('exp');
+    $('tab-motion').onclick = () => showPanel('motion');
+
+    /* Theme / narrow */
+    $('themeBtn').onclick = () => {
+      const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+      document.documentElement.setAttribute('data-theme', dark ? '' : 'dark');
+      if (!dark) document.documentElement.setAttribute('data-theme', 'dark');
+      else document.documentElement.removeAttribute('data-theme');
+      const on = document.documentElement.getAttribute('data-theme') === 'dark';
+      $('themeBtn').setAttribute('aria-pressed', on ? 'true' : 'false');
+      $('themeBtn').textContent = on ? '浅色' : '深色';
+    };
+    let narrow = false;
+    $('narrowBtn').onclick = () => {
+      narrow = !narrow;
+      $('mainFrame').style.maxWidth = narrow ? '420px' : '';
+      $('narrowBtn').textContent = narrow ? '恢复宽度' : '窄窗预览';
+    };
+
+    /* Experience */
+    function pickPreset(btn) {
+      document.querySelectorAll('[data-preset]').forEach((b) => {
+        b.classList.add('ghost');
+        b.style.background = '';
+        b.style.color = '';
+      });
+      btn.classList.remove('ghost');
+      $('presetHint').textContent = '已选「' + btn.textContent + '」· 对应能力包已自动勾选';
+      toast('已替你选好预设，可随时改');
+    }
+    function toggleArchive() {
+      archived = !archived;
+      $('archiveBtn').textContent = archived ? '重新上架' : '下架应用';
+      $('archiveHint').textContent = archived
+        ? '已下架。再按一次即可收回。'
+        : '常用：下架（可再上架）。删除放进「更多」。';
+      toast(archived ? '已下架（可再上架）' : '已重新上架');
+    }
+
+    /* Motion */
+    function toggleBlob() {
+      $('fadeBlob').classList.toggle('out');
+    }
+    function setRun(state, visual) {
+      const chip = $('runChip');
+      chip.textContent = state;
+      chip.className = 'state-chip' + (state === 'done' ? ' ok' : state === 'error' ? ' err' : state === 'loading' ? ' run' : '');
+      $('runVisual').innerHTML = visual || '';
+    }
+    function runFlow() {
+      cancelFlow(true);
+      const token = ++runToken;
+      setRun('loading', '<div class="spinner" aria-label="loading"></div>');
+      runTimer = setTimeout(() => {
+        if (token !== runToken) return;
+        setRun('done', '✓');
+        toast('试跑完成');
+      }, 900);
+    }
+    function cancelFlow(silent) {
+      runToken++;
+      clearTimeout(runTimer);
+      setRun('idle', '');
+      if (!silent) toast('已打断加载');
+    }
+    function failFlow() {
+      runToken++;
+      clearTimeout(runTimer);
+      setRun('error', '!');
+      toast('试跑失败：可重试或查看原因');
+    }
+    function bumpNum(delta) {
+      num = Math.max(0, num + delta);
+      const el = $('metricNum');
+      el.textContent = String(num);
+      el.classList.remove('tick');
+      void el.offsetWidth;
+      el.classList.add('tick');
+      setTimeout(() => el.classList.remove('tick'), 180);
+    }
+    function renderList() {
+      const root = $('itemList');
+      root.innerHTML = '';
+      items.forEach((name, i) => {
+        const row = document.createElement('div');
+        row.className = 'list-item enter';
+        row.innerHTML = '<span>' + name + '</span><span class="muted">#' + (i + 1) + '</span>';
+        root.appendChild(row);
+      });
+    }
+    function addItem() {
+      items.push('新应用 ' + (items.length + 1));
+      renderList();
+    }
+    function removeItem() {
+      if (!items.length) return;
+      const root = $('itemList');
+      const last = root.lastElementChild;
+      if (!last) return;
+      last.classList.add('leaving');
+      setTimeout(() => {
+        items.pop();
+        renderList();
+      }, 160);
+    }
+
+    renderList();
+    setRun('idle', '');
+  </script>
+</body>
+</html>

@@ -158,6 +158,13 @@ portal_router.include_router(
     tags=["应用中心"],
     dependencies=[Depends(require_api_key)],
 )
+# gate / invoke / 目录读 / 外链票：会话在端点内鉴权；已配置开放安全的机器调用使用
+# X-App-Id + X-App-Secret，不能再被路由组上的用户 API Key 挡在外面。
+portal_router.include_router(
+    app_center.open_call_router,
+    prefix="/app-center",
+    tags=["应用中心"],
+)
 # 外链 ticket→token：必须免鉴权，否则外链 App 无法完成 SSO 换票
 portal_router.include_router(
     app_center.public_router,

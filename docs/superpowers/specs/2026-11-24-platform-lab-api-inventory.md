@@ -4,8 +4,9 @@
 > 生成说明：扫描 `app/api/portal/endpoints` 与 `app/api/v1/endpoints` 的 `@router.(get|post|…)`。  
 > 前缀来自 `app/api/portal/api.py` / `app/api/v1/api.py`。动态路由参数保留 `{id}` 原样。  
 > **鉴权**：Portal 多数需登录会话；V1 安全路由需 API Key；`public_router` 为免登。  
+> **应用中心开放调用**（gate / invoke / 目录读 / 外链票 / App 侧事件试跑 / 通知试投）：须该 `app_id` **已完成开放与安全**（能力包 + App Secret；机器调用另需非空 IP 白名单）。会话带 Cookie/用户 Key；机器带 `X-App-Id` + `X-App-Secret`。未配置 → `open_security_required`。管理端 `…/open-security*` 仍仅管理员会话。详见设计文 §11.3 / 开放安全设计。  
 > **未计入本表**：`/mcp` Platform MCP Streamable 挂载、OAuth 明细路由、根级杂项；以 `app/main.py` 为准另测。  
-> **合计**：Portal **661** + V1 **124** = **785** 条装饰器路由（含 public/viewer；不含 MCP Platform 独立挂载）。
+> **合计**：Portal **666** + V1 **124** = **790** 条装饰器路由（含 public/viewer；不含 MCP Platform 独立挂载）。
 
 
 ## Portal · `access_requests.py` → `/api/portal/access-requests`（6）
@@ -75,35 +76,40 @@
 | `POST` | `/api/portal/agents/{agent_id}/system/unpublish` |
 | `GET` | `/api/portal/agents/{agent_id}/system/history` |
 
-## Portal · `app_center.py` → `/api/portal/app-center`（25）
+## Portal · `app_center.py` → `/api/portal/app-center`（30）
 
-| Method | Path |
-| --- | --- |
-| `GET` | `/api/portal/app-center/apps` |
-| `GET` | `/api/portal/app-center/apps/{app_id}` |
-| `POST` | `/api/portal/app-center/apps/{app_id}/gate` |
-| `GET` | `/api/portal/app-center/executions` |
-| `GET` | `/api/portal/app-center/apps/{app_id}/executions` |
-| `POST` | `/api/portal/app-center/apps/{app_id}/external-ticket` |
-| `POST` | `/api/portal/app-center/external-token` |
-| `POST` | `/api/portal/app-center/apps/{app_id}/invoke` |
-| `GET` | `/api/portal/app-center/apps/{app_id}/invoke/{execution_id}` |
-| `GET` | `/api/portal/app-center/admin/apps/{app_id}` |
-| `POST` | `/api/portal/app-center/admin/apps` |
-| `PATCH` | `/api/portal/app-center/apps/{app_id}/meta` |
-| `PATCH` | `/api/portal/app-center/admin/apps/{app_id}/meta` |
-| `GET` | `/api/portal/app-center/admin/audit/{app_id}` |
-| `GET` | `/api/portal/app-center/admin/apps` |
-| `GET` | `/api/portal/app-center/admin/audit` |
-| `GET` | `/api/portal/app-center/admin/stats` |
-| `POST` | `/api/portal/app-center/admin/apps/{app_id}/review` |
-| `POST` | `/api/portal/app-center/apps/publish` |
-| `PATCH` | `/api/portal/app-center/apps/{app_id}/runtime` |
-| `PATCH` | `/api/portal/app-center/admin/apps/{app_id}/runtime` |
-| `PATCH` | `/api/portal/app-center/apps/{app_id}/listing` |
-| `PATCH` | `/api/portal/app-center/admin/apps/{app_id}/listing` |
-| `PATCH` | `/api/portal/app-center/apps/{app_id}/binding` |
-| `PATCH` | `/api/portal/app-center/admin/apps/{app_id}/binding` |
+| Method | Path | 备注 |
+| --- | --- | --- |
+| `GET` | `/api/portal/app-center/apps` | 开放调用 · 需包 `app.catalog.read` |
+| `GET` | `/api/portal/app-center/apps/{app_id}` | 开放调用 · 需包 `app.catalog.read` |
+| `POST` | `/api/portal/app-center/apps/{app_id}/gate` | 开放调用 · 需包 `app.gate` |
+| `GET` | `/api/portal/app-center/executions` | 会话/管理面 |
+| `GET` | `/api/portal/app-center/apps/{app_id}/executions` | 会话/管理面 |
+| `POST` | `/api/portal/app-center/apps/{app_id}/external-ticket` | 开放调用 · 需包 `app.external_ticket` |
+| `POST` | `/api/portal/app-center/external-token` | 用 ticket 换短期 token |
+| `POST` | `/api/portal/app-center/apps/{app_id}/invoke` | 开放调用 · 需包 `app.invoke` |
+| `GET` | `/api/portal/app-center/apps/{app_id}/invoke/{execution_id}` | 开放调用 · 需包 `app.invoke` |
+| `POST` | `/api/portal/app-center/apps/{app_id}/events/dry-run` | App 侧事件试跑 · 需包 `event.publish` |
+| `POST` | `/api/portal/app-center/apps/{app_id}/notify/test` | 通知试投 · 需包 `notify.test`（未接线时 501/缺口） |
+| `GET` | `/api/portal/app-center/admin/apps/{app_id}` | 管理员 |
+| `POST` | `/api/portal/app-center/admin/apps` | 管理员 |
+| `PATCH` | `/api/portal/app-center/apps/{app_id}/meta` | |
+| `PATCH` | `/api/portal/app-center/admin/apps/{app_id}/meta` | |
+| `GET` | `/api/portal/app-center/admin/audit/{app_id}` | |
+| `GET` | `/api/portal/app-center/admin/apps` | |
+| `GET` | `/api/portal/app-center/admin/audit` | |
+| `GET` | `/api/portal/app-center/admin/stats` | |
+| `POST` | `/api/portal/app-center/admin/apps/{app_id}/review` | |
+| `POST` | `/api/portal/app-center/apps/publish` | |
+| `PATCH` | `/api/portal/app-center/apps/{app_id}/runtime` | |
+| `PATCH` | `/api/portal/app-center/admin/apps/{app_id}/runtime` | |
+| `PATCH` | `/api/portal/app-center/apps/{app_id}/listing` | |
+| `PATCH` | `/api/portal/app-center/admin/apps/{app_id}/listing` | |
+| `PATCH` | `/api/portal/app-center/apps/{app_id}/binding` | |
+| `PATCH` | `/api/portal/app-center/admin/apps/{app_id}/binding` | |
+| `GET` | `/api/portal/app-center/admin/apps/{app_id}/open-security` | 读能力包 / IP / 是否有 Secret |
+| `PUT` | `/api/portal/app-center/admin/apps/{app_id}/open-security` | 写能力包 + IP；不回显明文 Secret |
+| `POST` | `/api/portal/app-center/admin/apps/{app_id}/open-security/secret/rotate` | 轮换；明文只在响应出现一次 |
 
 ## Portal · `audit.py` → `/api/portal/audit`（6）
 

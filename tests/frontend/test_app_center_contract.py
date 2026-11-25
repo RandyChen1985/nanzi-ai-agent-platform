@@ -170,6 +170,9 @@ def test_app_center_page_has_feishu_style_ia():
     assert "AppCenterFlowGuideBanner" in src
     assert "已显示本地目录" not in src
     assert "管理中心" in src
+    # 工作台密度：不做商店大 Banner 渐变；推荐优先 platform-lab
+    assert "from-blue-600 via-sky-600 to-cyan-500" not in src
+    assert 'a.id === "platform-lab"' in src
 
 
 def test_app_center_external_launch_contract():
@@ -378,10 +381,13 @@ def test_app_center_admin_detail_wires_governance():
     assert "保存" in src or "更换" in src
     assert "v-model" in src
     assert "adminUpdateMeta" in src
-    # 可用范围诚实只读，不假装部门树；权限码收入「高级」折叠
-    assert "全部可开角色" in src
-    assert "打开应用中心" in src or "element:app_center:open" in src
+    # 谁能打开：人话说明；权限码收入折叠，不假装部门树
+    assert "谁能打开" in src
+    assert "所有已授权使用应用中心的人都能看到" in src
+    assert "只有被单独授权「打开本应用」的人能看到" in src
+    assert "角色管理" in src
     assert "open_permission" in src
+    assert "给管理员看的技术细节" in src
     assert "通道①" not in src
     assert "通道②" not in src
     assert "分析能力" in src
@@ -437,6 +443,10 @@ def test_app_center_admin_page_lists_and_toggles():
     # 运行启停 / 能力绑定仍在详情页；列表仅 listing + review
     assert "setRuntime" not in view
     assert "setBinding" not in view
+    # 工作台密度：概览不做渐变指标卡 / 假柱图
+    assert "from-blue-500 to-violet-500" not in view
+    assert "状态分布" not in view
+    assert "最近操作" in view
     api = _read(ADMIN_API)
     assert "/api/portal/app-center/admin/apps" in api
     assert "/api/portal/app-center/admin/audit" in api

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.app_open_access import require_app_caller
 from app.core.dependencies import get_current_user, require_admin
 from app.core.orm import get_db_session
 from app.core.rate_limit import hit_rate_limit
@@ -51,9 +52,18 @@ from app.services.app_center.catalog_store import (
     record_to_public_dict,
 )
 from app.services.app_center.external_ticket import AppCenterExternalTicketService
+from app.services.app_center.open_security import (
+    AppOpenSecurityError,
+    build_open_security_status,
+    issue_or_rotate_app_secret,
+    save_open_security_settings,
+)
 from app.services.app_center.status_badge import compute_status_badge
 
 router = APIRouter()
+# 能力调用不在路由组上再套用户 API Key：由 require_app_caller 分流会话/机器；
+# 未完成开放安全配置一律 open_security_required；机器调用凭 X-App-Id + X-App-Secret。
+open_call_router = APIRouter()
 # 外链换票：无 Cookie / API Key 也能调用（整棵 app-center 路由默认挂了 require_api_key）。
 public_router = APIRouter()
 
@@ -81,6 +91,21 @@ class AppInvokeRequest(BaseModel):
             "门禁校验仍要求 bound_agent_id 存在（App 已完成能力绑定声明），与此字段无关。"
         ),
     )
+
+
+class AppEventDryRunRequest(BaseModel):
+    source_id: str = Field(description="事件来源 id")
+    body: Dict[str, Any] = Field(default_factory=dict, description="原始事件 JSON")
+    headers: Optional[Dict[str, str]] = Field(
+        default=None,
+        description="可选请求头（App 路径默认不验 HMAC）",
+    )
+
+
+class AppNotifyTestRequest(BaseModel):
+    channel_type: str = Field(description="通道类型，如 email / dingtalk / feishu")
+    config_data: Dict[str, Any] = Field(default_factory=dict)
+    channel_id: Optional[str] = Field(default=None, description="指定群/通道 id")
 
 
 class AppRuntimeRequest(BaseModel):
@@ -153,6 +178,13 @@ class AppReviewRequest(BaseModel):
     action: str = Field(description="approve | reject")
 
 
+class OpenSecurityUpdateRequest(BaseModel):
+    """只改能力包与 IP 白名单。明文凭证走轮换接口，不从这里写入。"""
+
+    capability_packs: List[str]
+    ip_allowlist: List[str]
+
+
 class DeveloperPublishRequest(BaseModel):
     """开发者提交上架审核（写入 draft + external）。"""
 
@@ -174,6 +206,13 @@ class DeveloperPublishRequest(BaseModel):
 
 
 def _http_from_gate(err: AppCenterGateError) -> HTTPException:
+    return HTTPException(
+        status_code=err.http_status,
+        detail={"code": err.code, "message": err.message},
+    )
+
+
+def _http_from_open_security(err: AppOpenSecurityError) -> HTTPException:
     return HTTPException(
         status_code=err.http_status,
         detail={"code": err.code, "message": err.message},
@@ -264,8 +303,11 @@ async def list_apps(user: Dict[str, Any] = Depends(get_current_user)):
     }
 
 
-@router.get("/apps/{app_id}")
-async def get_app(app_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+@open_call_router.get("/apps/{app_id}")
+async def get_app(
+    app_id: str,
+    user: Dict[str, Any] = Depends(require_app_caller("app_center.catalog_read")),
+):
     """单应用详情 + 当前用户是否可调用。"""
     try:
         return await describe_app_for_user_async(user, app_id)
@@ -273,11 +315,11 @@ async def get_app(app_id: str, user: Dict[str, Any] = Depends(get_current_user))
         raise _http_from_gate(err) from err
 
 
-@router.post("/apps/{app_id}/gate")
+@open_call_router.post("/apps/{app_id}/gate")
 async def gate_app(
     app_id: str,
     body: AppGateRequest = AppGateRequest(),
-    user: Dict[str, Any] = Depends(get_current_user),
+    user: Dict[str, Any] = Depends(require_app_caller("app_center.gate")),
 ):
     """接线最小集预检。"""
     try:
@@ -339,10 +381,10 @@ async def list_app_executions(
     return {"items": items}
 
 
-@router.post("/apps/{app_id}/external-ticket")
+@open_call_router.post("/apps/{app_id}/external-ticket")
 async def create_external_ticket(
     app_id: str,
-    user: Dict[str, Any] = Depends(get_current_user),
+    user: Dict[str, Any] = Depends(require_app_caller("app_center.external_ticket")),
 ):
     """外链 App：签发 60s 一次性 ticket 与 launch_url。"""
     await ensure_runtime_overrides_loaded()
@@ -472,11 +514,11 @@ async def bootstrap_external_session(
     }
 
 
-@router.post("/apps/{app_id}/invoke")
+@open_call_router.post("/apps/{app_id}/invoke")
 async def invoke_app(
     app_id: str,
     body: AppInvokeRequest = AppInvokeRequest(),
-    user: Dict[str, Any] = Depends(get_current_user),
+    user: Dict[str, Any] = Depends(require_app_caller("app_center.invoke")),
 ):
     """通道②方案 B：门禁后立即返回 pending + execution_id，后台跑 Agent。"""
     try:
@@ -490,17 +532,63 @@ async def invoke_app(
         raise _http_from_gate(err) from err
 
 
-@router.get("/apps/{app_id}/invoke/{execution_id}")
+@open_call_router.get("/apps/{app_id}/invoke/{execution_id}")
 async def get_app_invoke_result(
     app_id: str,
     execution_id: str,
-    user: Dict[str, Any] = Depends(get_current_user),
+    user: Dict[str, Any] = Depends(require_app_caller("app_center.invoke")),
 ):
     """查询异步 invoke 结果（outcome.state 对齐事件底座）。"""
     try:
         return await get_invoke_outcome(user, execution_id, app_id=app_id)
     except AppCenterGateError as err:
         raise _http_from_gate(err) from err
+
+
+@open_call_router.post("/apps/{app_id}/events/dry-run")
+async def app_event_publish_dry_run(
+    app_id: str,
+    body: AppEventDryRunRequest,
+    user: Dict[str, Any] = Depends(require_app_caller("event.publish")),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """须开通 ``event.publish``：事件映射试跑（不落库、不入队）。"""
+    del user
+    from app.services.app_center.open_capability_calls import run_event_publish_dry_run
+
+    try:
+        return await run_event_publish_dry_run(
+            db,
+            app_id=app_id,
+            source_id=str(body.source_id or "").strip(),
+            body=body.body or {},
+            headers=body.headers,
+        )
+    except AppOpenSecurityError as err:
+        raise _http_from_open_security(err) from err
+
+
+@open_call_router.post("/apps/{app_id}/notify/test")
+async def app_notify_test(
+    app_id: str,
+    body: AppNotifyTestRequest,
+    user: Dict[str, Any] = Depends(require_app_caller("notify.test")),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """须开通 ``notify.test``：通知通道连通试投（需用户会话）。"""
+    from app.services.app_center.open_capability_calls import run_notify_test
+
+    try:
+        return await run_notify_test(
+            app_id=app_id,
+            user=user,
+            channel_type=str(body.channel_type or "").strip(),
+            config_data=body.config_data or {},
+            channel_id=body.channel_id,
+            db=db,
+        )
+    except AppOpenSecurityError as err:
+        raise _http_from_open_security(err) from err
 
 
 @router.get("/admin/apps/{app_id}")
@@ -514,6 +602,103 @@ async def admin_get_app(app_id: str, _admin: Dict[str, Any] = Depends(require_ad
             detail={"code": "unknown_app", "message": "应用不存在或未登记"},
         )
     return _item_dict(record)
+
+
+@router.get("/admin/apps/{app_id}/open-security")
+async def admin_get_open_security(
+    app_id: str,
+    _admin: Dict[str, Any] = Depends(require_admin),
+):
+    """管理台：能力包、凭证前缀、IP 白名单与机器侧是否已配齐。"""
+    await ensure_runtime_overrides_loaded()
+    record = get_app_record(app_id)
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "unknown_app", "message": "应用不存在或未登记"},
+        )
+    return build_open_security_status(record)
+
+
+@router.put("/admin/apps/{app_id}/open-security")
+async def admin_put_open_security(
+    app_id: str,
+    body: OpenSecurityUpdateRequest,
+    request: Request,
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    """保存能力包与 IP 白名单。请求体不接收明文凭证。"""
+    try:
+        record = await save_open_security_settings(
+            app_id,
+            capability_packs=body.capability_packs,
+            ip_allowlist=body.ip_allowlist,
+        )
+    except AppOpenSecurityError as err:
+        raise _http_from_open_security(err) from err
+    except Exception as exc:  # noqa: BLE001
+        await AppCenterAuditService.log(
+            app_id=app_id,
+            action="open_security",
+            user=admin,
+            status_code=500,
+            error_message=str(exc),
+            client_ip=AuthService.resolve_client_ip(request),
+            detail={"op": "update"},
+        )
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "persist_failed", "message": str(exc)},
+        ) from exc
+    await AppCenterAuditService.log(
+        app_id=record.app_id,
+        action="open_security",
+        user=admin,
+        client_ip=AuthService.resolve_client_ip(request),
+        detail={
+            "op": "update",
+            "capability_packs": list(record.open_capability_packs or ()),
+            "ip_allowlist": list(record.app_ip_allowlist or ()),
+        },
+    )
+    return build_open_security_status(record)
+
+
+@router.post("/admin/apps/{app_id}/open-security/secret/rotate")
+async def admin_rotate_open_secret(
+    app_id: str,
+    request: Request,
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    """轮换 App Secret。明文只出现在这一次响应里。"""
+    try:
+        plain = await issue_or_rotate_app_secret(app_id)
+    except AppOpenSecurityError as err:
+        raise _http_from_open_security(err) from err
+    except Exception as exc:  # noqa: BLE001
+        await AppCenterAuditService.log(
+            app_id=app_id,
+            action="open_security",
+            user=admin,
+            status_code=500,
+            error_message="secret_rotate_failed",
+            client_ip=AuthService.resolve_client_ip(request),
+            detail={"op": "rotate"},
+        )
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "persist_failed", "message": "凭证签发失败"},
+        ) from exc
+    record = get_app_record(app_id)
+    prefix = record.app_secret_prefix if record is not None else plain[:8]
+    await AppCenterAuditService.log(
+        app_id=app_id,
+        action="open_security",
+        user=admin,
+        client_ip=AuthService.resolve_client_ip(request),
+        detail={"op": "rotate", "app_secret_prefix": prefix},
+    )
+    return {"app_secret": plain}
 
 
 @router.post("/admin/apps", status_code=201)

@@ -2,6 +2,13 @@
 
 - **始终使用中文交流**，包括中间过程中的推理与思考，以及所有回复、汇报与文档说明。所有说明请优先用中文。与用户沟通、解释、总结时一律使用中文。
 
+## 体验与动效（全局约束）
+
+做界面 / 文案 / 交互 / 动效时必须遵守 Cursor 规则（`alwaysApply`）：
+
+- [`.cursor/rules/experience-principles.mdc`](./.cursor/rules/experience-principles.mdc) — 八条：复杂留给系统，别留给用户
+- [`.cursor/rules/motion-principles.mdc`](./.cursor/rules/motion-principles.mdc) — 七条：按状态变化设计，克制、同语言、可打断
+
 ## 项目技术栈与关键边界
 
 - **运行时**：Python 3.11；Docker 基础镜像为 `python:3.11-slim`。禁止使用仅 Python 3.12+ 支持的语法。

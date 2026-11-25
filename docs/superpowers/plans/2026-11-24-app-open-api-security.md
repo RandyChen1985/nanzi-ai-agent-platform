@@ -341,9 +341,9 @@ EOF
 - Header 约定机器调用：`X-App-Id: {app_id}` + `X-App-Secret: {secret}`（或 `Authorization: AppSecret {app_id}:{secret}`，计划实现时二选一写死并测）
 - Session 调用（`portal_session`）：解析 `app_id`（path 参数）→ `assert_session_capability_allowed`
 - 机器调用：验 secret → IP（`AuthService.resolve_client_ip`）→ packs → runtime
-- **兼容：** M1 对「尚未配置任何 open packs 且无 app_secret」的存量 App，session 路径可暂保留旧 gate 行为，但一旦管理员保存过开放配置（`open_security_configured=true` 或 packs/secret 非空），则强制新规则——避免一上线掐死现有 expense 等。行为写进测试。
+- **无兼容旁路（已按产品确认收紧）：** 尚未配置开放安全的 App，能力调用一律 `open_security_required` 停用；须配凭证或能力包后才可 gate/invoke 等。
 
-- [ ] **Step 1: 单测「未配置开放安全 → 旧行为；已配置 → 强制能力包」**
+- [x] **Step 1: 单测「未配置 → 停用；已配置 → 强制能力包」**
 
 - [ ] **Step 2: 实现依赖并挂到 gate/invoke/ticket**
 

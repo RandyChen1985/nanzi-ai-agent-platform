@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 状态 | **可转发研发交接稿**（含首迭代范围 / 上架 / 验收；实现计划另文） |
+| 状态 | **M1 已落地（外链 Lab + 开放安全）**；实现见 `MoziApp/platform-lab`，主仓种子 V238/V138 |
 | 日期 | 2026-11-24 |
 | 读者 | 原型设计师 **与** 做 App 的研发 |
 | **产品愿景** | 见下方「愿景」 |
@@ -10,8 +10,9 @@
 | 形态 | **A 能力矩阵** + **C 跨域剧本**（同 App 双面板，不分期砍掉其一） |
 | 前置定位 | [`2026-11-20-app-center-mozi-design.md`](./2026-11-20-app-center-mozi-design.md)、[`2026-11-22-app-center-detailed-design.md`](./2026-11-22-app-center-detailed-design.md) |
 | 相关 | 应用中心商店分发对照 [`2026-11-23-app-center-proto-alignment.md`](./2026-11-23-app-center-proto-alignment.md) |
-| **全量接口表** | [`2026-11-24-platform-lab-api-inventory.md`](./2026-11-24-platform-lab-api-inventory.md)（自动扫描 Portal+V1，约 785 条） |
-| 调用逻辑 | 本文 **§11–§13**（双平面鉴权、核心调用链、矩阵/剧本↔API 映射） |
+| **全量接口表** | [`2026-11-24-platform-lab-api-inventory.md`](./2026-11-24-platform-lab-api-inventory.md)（Portal+V1，约 790 条；含 open-security） |
+| 调用逻辑 | 本文 **§11–§13**（双平面鉴权、**开放与安全**、核心调用链、矩阵/剧本↔API 映射） |
+| **开放安全** | [`2026-11-24-app-open-api-security-design.md`](./2026-11-24-app-open-api-security-design.md)；管理台预设 UX：[`2026-11-24-app-open-security-capability-presets-design.md`](./2026-11-24-app-open-security-capability-presets-design.md) |
 | **研发交接** | 本文 **§15–§18**（首迭代 / 上架 / 请求样例 / 验收用例） |
 | **实现计划** | [`../plans/2026-11-24-platform-lab.md`](../plans/2026-11-24-platform-lab.md) |
 
@@ -314,8 +315,8 @@ Lab UI → Portal/V1 网关 →（鉴权/权限）→ 业务服务
 
 | 平面 | 前缀 / 挂载 | 鉴权 | 谁用 | 在验收台中的角色 |
 | --- | --- | --- | --- | --- |
-| **Portal** | `/api/portal/*` | 登录会话（Cookie / Bearer；路由层 `require_api_key` 依赖名实为门户会话鉴权） | 控制台、工作台、应用中心壳 | **主平面**：矩阵绝大多数格点 |
-| **V1 Open API** | `/api/v1/*` | API Key（`v1_secured`）；部分 `public_router` 免登 | 外部系统、Embed、Webhook、分享访客 | **第二平面**：事件入站、对外 chat、分享、沙箱等 |
+| **Portal** | `/api/portal/*` | 登录会话（Cookie / Bearer）；**应用中心开放调用另见 §11.3** | 控制台、工作台、应用中心壳 / App 机器调用 | **主平面**：矩阵绝大多数格点 |
+| **V1 Open API** | `/api/v1/*` | API Key（`v1_secured`）；部分 `public_router` 免登；事件入站另 HMAC | 外部系统、Embed、Webhook、分享访客 | **第二平面**：事件入站、对外 chat、分享、沙箱等 |
 | **Platform MCP** | `/mcp` + OAuth 路由（`mcp_platform_router`） | MCP OAuth2 | Cursor 等 MCP 客户端 | 矩阵 `mcp` 域单独验收发现/授权，不混进普通 REST 表 |
 | **Echo MCP** | `/mcp/echo` | 测试用 | 研发 | 可选烟测 |
 | **根健康** | `/health`（若有）与 Portal `/api/portal/health` | 视实现 | 运维 | `auth`/`health` 域 |
@@ -359,9 +360,41 @@ Lab UI → Portal/V1 网关 →（鉴权/权限）→ 业务服务
 | `/notifications` · `/inbox` · `/broadcast` | 通知 | 通道配置、站内信、群发 |
 | `/web-preview` | 网页预览 | 内嵌可达性探测 |
 | （无统一前缀，路径自带） | **事件管理** `event_ingress` | `/event-sources` · `/event-routes` · `/inbound-events` |
-| `/app-center` | **应用中心** | 目录、gate、invoke、ticket、admin 治理 |
+| `/app-center` | **应用中心** | 目录、gate、invoke、ticket、App 侧事件/通知试投、admin 治理与 **open-security** |
 
-### 11.2 V1 模块一览（按 `v1/api.py`）
+### 11.2 应用开放与安全（Lab / 下游必读）
+
+> 未按本节配齐时，`platform-lab` 调 gate / invoke / 目录 / 外链票 / App 事件试跑 **一律失败**（`open_security_required` 或能力包不足）。**不要**再按「只带登录 Cookie 就能调开放面」写集成。
+
+**管理台配置入口**：`/dashboard/app-center-admin/platform-lab` → Tab **开放与安全**。
+
+| 步骤 | 做什么 | 说明 |
+| --- | --- | --- |
+| 1 | 开业务预设 | 默认人话预设（细项在「高级」）：**跑智能体** / **外链打开** / **投事件** / **试通知** |
+| 2 | 填 IP 白名单 | 机器调用必填；空 = 拒绝一切 App Key 调用。本机联调写 `127.0.0.1` 或 `::1`。**不对浏览器用户出口做白名单** |
+| 3 | 轮换 App Secret | 明文只显示一次；请求头 `X-App-Id` + `X-App-Secret` |
+| 4 | 运行启用 | `runtime_enabled=true`；停用则全部能力失效 |
+| 5 | 保存开放配置 | 管理 API：`PUT .../admin/apps/{id}/open-security` |
+
+**预设 → 能力包（存库仍是 code 数组）**
+
+| 管理台预设 | 写入的包 | Lab 可调的典型 API |
+| --- | --- | --- |
+| 跑智能体 | `app.catalog.read` + `app.gate` + `app.invoke` | `GET .../apps` · `POST .../gate` · `POST .../invoke` · `GET .../invoke/{id}` |
+| 外链打开 | `app.external_ticket` | `POST .../external-ticket` |
+| 投事件 | `event.publish` | `POST .../apps/{id}/events/dry-run`（App 侧试跑；生产入站仍走 V1 HMAC） |
+| 试通知 | `notify.test` | `POST .../apps/{id}/notify/test`（未接线则标缺口） |
+
+**两种调用方（同一 path）**
+
+| 调用方 | 身份 | 校验 |
+| --- | --- | --- |
+| 浏览器壳 / Lab 站内 | 登录会话（Cookie / 用户 API Key） | 运行未停用 ∧ 能力包含对应操作；**不验**出口 IP |
+| 下游服务 / 脚本 | `X-App-Id` + `X-App-Secret` | 凭证 ∧ 未停用 ∧ 能力包 ∧ **客户端 IP ∈ 白名单** |
+
+管理端 `GET/PUT .../open-security`、`POST .../secret/rotate` **只接受管理员会话**，不用 App Secret。
+
+### 11.3 V1 模块一览（按 `v1/api.py`）
 
 | 前缀 | 模块 | 能力摘要 |
 | --- | --- | --- |
@@ -386,12 +419,15 @@ Lab UI → Portal/V1 网关 →（鉴权/权限）→ 业务服务
 
 ### 12.1 通道② · 应用中心 invoke（站内壳 → Agent）
 
+**前置**：该 `app_id` 已按 §11.2 完成开放与安全；至少勾「跑智能体」预设（或等价三包）。
+
 ```text
-浏览器(App 壳 / Lab)
-  │  会话鉴权
+浏览器(App 壳 / Lab) 或 下游脚本
+  │  会话 Cookie  ——或——  X-App-Id + X-App-Secret（机器另验 IP）
+  │  require_app_caller：开放安全已配置 ∧ 能力包含对应操作 ∧（机器）IP 白名单
   ▼
 POST /api/portal/app-center/apps/{app_id}/gate
-  │  assert_app_callable：登录 · listing · runtime · open 权限 ·（可选）bound_agent_id
+  │  再叠加 assert_app_callable：listing · runtime · open 权限 ·（可选）bound_agent_id
   ▼
 POST /api/portal/app-center/apps/{app_id}/invoke
   │  立即返回 pending + execution_id
@@ -408,10 +444,11 @@ GET  /api/portal/app-center/apps/{app_id}/invoke/{execution_id}
 
 可选旁路：
 
-- 目录：`GET /api/portal/app-center/apps`
+- 目录：`GET /api/portal/app-center/apps`（需 `app.catalog.read`）
 - 执行史：`GET .../executions`、`GET .../apps/{id}/executions`
-- 外链：`POST .../external-ticket` →（外系统）`POST .../external-token`
-- 治理：`/admin/apps`、`/admin/.../listing|runtime|binding|meta|review`、`/admin/stats`、`/admin/audit`
+- 外链：`POST .../external-ticket`（需 `app.external_ticket`）→ `POST .../external-token`
+- App 事件试跑：`POST .../apps/{id}/events/dry-run`（需 `event.publish`）
+- 治理 / 开放安全：`/admin/apps`、`…/open-security`、`…/secret/rotate`、listing|runtime|binding|meta|review|stats|audit
 
 ### 12.2 通道① · 事件入站 → 派发 → 结局
 
@@ -504,7 +541,7 @@ V1:     POST /api/v1/chat/...       （API Key）
 | 域 | 建议首测 API（方法 + path） | 通过判据（摘要） |
 | --- | --- | --- |
 | `auth` | `GET` 当前用户（auth/me 或等价）· `GET /api/portal/health` | 200 + 用户 id |
-| `app_center` | `GET /api/portal/app-center/apps` · `POST .../gate` · `POST .../invoke` · `GET .../invoke/{id}` | 目录非空或明确空；gate/invoke 契约错误码可读 |
+| `app_center` | 先确认 §11.2 已配；再 `GET .../apps` · `POST .../gate` · `POST .../invoke` · `GET .../invoke/{id}`；可选 `.../events/dry-run` | 未配开放安全 → `open_security_required`；缺包 → 能力拒绝；配齐后契约错误码可读 |
 | `events` | `GET /api/portal/event-sources` · `POST .../dry-run` · `GET /inbound-events` · `GET /api/v1/events/{id}` | 管理面与 V1 结局都能打到 |
 | `agents` | `GET /api/portal/agents`（已发布过滤） | 能选出可调 Agent |
 | `mcp` | `GET /api/portal/mcp/...`（服务列表） | 列表 200；无服务标空态非缺口 |
@@ -542,27 +579,29 @@ V1:     POST /api/v1/chat/...       （API Key）
 
 ## 14. 给原型 / 研发的使用约定
 
-1. **设计师**：主文 §1–§9 画 UI；§11–§13 保证结果面板能展示 method/path/关联 ID；不必画出 785 条。原型 mock 仅限 HTML 稿。  
+1. **设计师**：主文 §1–§9 画 UI；§11–§13 保证结果面板能展示 method/path/关联 ID；不必画出全量 inventory。原型 mock 仅限 HTML 稿。  
 2. **研发**：矩阵元数据从 inventory 生成或手写子集；**运行路径必须真实多服务**（§0.1）；烟测以 §13 为默认套件；全量回归对 inventory 做覆盖率（已测 / 未测 / 缺口）。  
 3. **缺口定义**：inventory 无 path、或仅有管理 UI 无 HTTP、或下游服务未部署导致连不通且无契约 → 琥珀「缺口」；服务暂挂但有 API → 记「失败」而非缺口。  
 4. **双平面切换**：Lab 顶栏切换「当前登录会话 → Portal」vs「粘贴 API Key → V1」（Key / HMAC secret 仅存内存，不落库、不进 localStorage）。  
-5. **验收口径**：剧本全绿 = 各步真实 HTTP 成功且关联 ID 可互相追溯；禁止「UI 绿、后端没调」。
+5. **应用开放第三身份（机器）**：测 App Key 路径时在试跑抽屉粘贴 `X-App-Id` / `X-App-Secret`（仅内存）；须先在管理台为该 App 配非空 IP。会话试跑不必填 App Secret，但仍须已勾对应能力预设。  
+6. **验收口径**：剧本全绿 = 各步真实 HTTP 成功且关联 ID 可互相追溯；禁止「UI 绿、后端没调」。未完成 §11.2 不算 Lab 环境就绪。
 
 ---
 
 ## 15. 首迭代范围（发给研发：先做这些）
 
-**原则**：一轮交付必须可演示「应用中心真实打开本 App」+「至少两条真实多服务剧本」。785 条 inventory **不**在首迭代做完。
+**原则**：一轮交付必须可演示「应用中心真实打开本 App」+「至少两条真实多服务剧本」。全量 inventory **不**在首迭代做完。
 
 ### 15.1 首迭代（M1）——必须交付
 
 | 项 | 范围 |
 | --- | --- |
 | 壳 | `platform-lab` 登记上架；路由 `/dashboard/apps/platform-lab`；从应用中心可打开 |
+| **开放安全** | 管理台为 `platform-lab` 勾「跑智能体」（P1）+ 按需「投事件」；轮换 Secret；本机 IP；运行启用。否则 P1 不可验收 |
 | UI | 双 Tab：能力矩阵 + 跨域剧本；统一试跑抽屉（method/path/状态/耗时/JSON/关联 ID） |
 | 矩阵域 | 仅 **`app_center`** + **`events`** + **`auth`**（健康/当前用户）；其余域左侧可点，主区显示「M2 扩展」灰态，**不算缺口** |
-| 剧本 | **P1**（gate→invoke→outcome）全可跑；**P2**（dry-run→入站→结局，重放可选）全可跑 |
-| 调用 | 全部真实 HTTP；Portal 用登录会话；结果区禁止假绿 |
+| 剧本 | **P1**（gate→invoke→outcome）全可跑；**P2**（来源 dry-run→入站→结局，重放可选）全可跑；App 侧 `events/dry-run` 作辅测 |
+| 调用 | 全部真实 HTTP；Portal 会话为主；可选 App Secret 机器路径；结果区禁止假绿 |
 | 测试 | 前端契约 + P1/P2 手工烟测清单（§18）；CHECKLIST 登记 |
 
 ### 15.2 明确推后（M2+）
@@ -578,14 +617,15 @@ V1:     POST /api/v1/chat/...       （API Key）
 
 ### 15.3 文件落点（实现时对照）
 
+**形态**：Lab 为 **独立外链应用**（`MoziApp/platform-lab`，Vite `:5174`），经应用中心 `external` + ticket SSO 打开；**不是**主仓内再嵌一套 `PlatformLabApp.vue`。
+
 | 职责 | 路径 |
 | --- | --- |
-| 页面 | `frontend/src/views/apps/PlatformLabApp.vue`（新建） |
-| 矩阵元数据 | `frontend/src/constants/platformLabCatalog.ts`（新建，M1 仅三域） |
-| API | 复用 `frontend/src/api/appCenter.ts`、`frontend/src/api/eventIngress.ts`；缺的方法补在同文件 |
-| 路由 | `frontend/src/router/index.ts`：在 `apps/expense` 旁增加 `apps/platform-lab`（勿被 `apps/:slug` 吞掉） |
-| 目录种子 | `db-prod/V237-…` + `db-prod-pg/V137-…`：INSERT `platform-lab`（或管理台手工登记，种子优先） |
-| 契约测试 | `tests/frontend/test_platform_lab_contract.py`（新建） |
+| Lab 页面 / 矩阵 / 剧本 | `MoziApp/platform-lab/src/views/PlatformLabApp.vue` 等 |
+| 主仓目录种子 | `db-prod/V238-seed-platform-lab-app.sql` · `db-prod-pg/V138-seed-platform-lab-app.sql`（`app_type=external`，`external_url→5174`） |
+| 开放安全本机一键 | `scripts/dev_configure_app_open_security.py` |
+| 主仓静态目录兜底 | `frontend/src/constants/appCenterCatalog.ts` · `app/services/app_center/catalog.py` |
+| Lab 契约 | `MoziApp/platform-lab` 内 `npm run test` |
 
 ---
 
@@ -614,34 +654,48 @@ V1:     POST /api/v1/chat/...       （API Key）
 3. **前端路由**：`name: 'AppPlatformLab'`，`meta.title: '平台能力验收台'`；**不挂** `meta.perm`（与应用中心用户目录同口径：能打开目录就能进壳；壳内危险操作再校验 admin）。  
 4. **权限**：打开壳 = 已登录即可；矩阵里 admin 专属接口（review、dry-run 等）失败时展示 403 原文，并提示「需要管理员」。  
 5. **发现验收**：登录 → `/dashboard/app-center` → 搜「验收台」或分类「运维工具」→ 打开 → URL 为 `/dashboard/apps/platform-lab`。  
-6. **P1 前置**：管理台为 `expense`（或自选 App）绑定**已发布** Agent，且 `listing_status=published`、`runtime_enabled=true`。  
-7. **P2 前置**：事件中心至少 1 个启用中的 `event-source`（映射已发布）；Redis 可用（派发队列）。
+6. **开放安全（硬前置）**：管理台打开 `expense`（P1 目标 App）与（可选）`platform-lab` → **开放与安全**：勾「跑智能体」；轮换 Secret；本机联调填 `127.0.0.1`；保存；确认运行启用。未完成则 gate/invoke 返回 `open_security_required` / 缺包，**不算环境就绪**。  
+7. **P1 前置**：管理台为 `expense`（或自选 App）绑定**已发布** Agent，且 `listing_status=published`、`runtime_enabled=true`（并完成上一步开放安全）。  
+8. **P2 前置**：事件中心至少 1 个启用中的 `event-source`（映射已发布）；Redis 可用（派发队列）。若测 App 侧 `events/dry-run`，为目标 App 再勾「投事件」预设。
 
 ---
 
 ## 17. M1 请求 / 响应样例（研发对照）
 
-鉴权：浏览器已登录；`axios` 自动带会话（与现网一致）。Base：当前站点源。
+鉴权（二选一，同一 path）：
+
+- **会话**：浏览器已登录；`axios` 自动带 Cookie（与现网一致）。仍须该 App **已配置开放安全且勾了对应能力包**。  
+- **机器**：请求头 `X-App-Id: <app_id>`、`X-App-Secret: <轮换明文>`；客户端 IP 须在白名单。  
+
+Base：当前站点源。
+
+### 17.0 开放安全（管理面，仅管理员会话）
+
+`GET /api/portal/app-center/admin/apps/expense/open-security`  
+`PUT` 同 path，Body 示例：`{ "capability_packs": ["app.catalog.read","app.gate","app.invoke"], "ip_allowlist": ["127.0.0.1"] }`  
+`POST .../open-security/secret/rotate` → 响应含一次性明文 Secret。
 
 ### 17.1 应用中心 · 目录
 
 `GET /api/portal/app-center/apps`  
+需能力包 `app.catalog.read`（预设「跑智能体」已含）。
 
 成功：`{ "items": [ { "app_id", "name", "path", "listing_status", "runtime_enabled", "bound_agent_id", ... } ], "permission_codes": { ... } }`  
-（实际可能包在 `data` 里，前端用现有 `unwrapAppCenterList`。）
+（实际可能包在 `data` 里，前端用现有 `unwrapAppCenterList`。）  
+失败常见：`open_security_required`（未配）、能力包未开。
 
 ### 17.2 P1 · 门禁
 
 `POST /api/portal/app-center/apps/expense/gate`  
-Body：`{ "require_agent_binding": true }`  
+需包 `app.gate`。Body：`{ "require_agent_binding": true }`  
 
 成功示例字段：`ok`, `app_id`, `runtime_enabled`, `bound_agent_id`, `listing_status`  
-失败：HTTP 4xx，`detail.code` 如 `runtime_disabled` / `not_published` / `agent_not_ready` / `forbidden`。
+失败：HTTP 4xx，`detail.code` 如 `open_security_required` / `capability_not_enabled` / `runtime_disabled` / `not_published` / `agent_not_ready` / `forbidden` / `ip_not_allowed`（机器）。
 
 ### 17.3 P1 · 异步 invoke
 
 `POST /api/portal/app-center/apps/expense/invoke`  
-Body：`{ "prompt": "请用一句话说明你已连通费用分析能力（只读）。" }`  
+需包 `app.invoke`。Body：`{ "prompt": "请用一句话说明你已连通费用分析能力（只读）。" }`  
 
 成功（立即）：`{ "ok": true, "status": "pending", "execution_id": "<uuid>", "app_id": "expense", ... }`  
 

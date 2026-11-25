@@ -137,6 +137,25 @@ export interface AppCenterAuditItem {
   created_at?: string | null
 }
 
+/** 管理台「开放与安全」。GET 兼容 packs/allowlist 与 capability_packs/ip_allowlist。 */
+export interface AppOpenSecurity {
+  capability_packs: string[]
+  ip_allowlist: string[]
+  app_secret_prefix: string | null
+  has_secret: boolean
+  runtime_enabled: boolean
+  security_complete: boolean
+}
+
+export interface AppOpenSecurityUpdate {
+  capability_packs: string[]
+  ip_allowlist: string[]
+}
+
+export interface AppOpenSecretRotateResult {
+  app_secret: string
+}
+
 export const appCenterApi = {
   async listApps(): Promise<AppCenterListData> {
     const { data } = await axios.get('/api/portal/app-center/apps')
@@ -254,6 +273,72 @@ export const appCenterApi = {
     )
     return (data?.data ?? data) as ExternalLaunchTicket
   },
+  async getOpenSecurity(appId: string): Promise<AppOpenSecurity> {
+    const { data } = await axios.get(
+      `/api/portal/app-center/admin/apps/${encodeURIComponent(appId)}/open-security`,
+    )
+    return normalizeOpenSecurity(data)
+  },
+  async putOpenSecurity(appId: string, payload: AppOpenSecurityUpdate): Promise<AppOpenSecurity> {
+    const { data } = await axios.put(
+      `/api/portal/app-center/admin/apps/${encodeURIComponent(appId)}/open-security`,
+      {
+        capability_packs: payload.capability_packs,
+        ip_allowlist: payload.ip_allowlist,
+      },
+    )
+    return normalizeOpenSecurity(data)
+  },
+  async rotateOpenSecret(appId: string): Promise<AppOpenSecretRotateResult> {
+    const { data } = await axios.post(
+      `/api/portal/app-center/admin/apps/${encodeURIComponent(appId)}/open-security/secret/rotate`,
+    )
+    const body = (data?.data ?? data) as { app_secret?: string }
+    return { app_secret: String(body?.app_secret || '') }
+  },
+}
+
+function asStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of value) {
+    const text = String(item ?? '').trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    out.push(text)
+  }
+  return out
+}
+
+function firstStringList(obj: Record<string, unknown>, keys: string[]): string[] | undefined {
+  for (const key of keys) {
+    if (Array.isArray(obj[key])) return asStringList(obj[key])
+  }
+  return undefined
+}
+
+/** 把开放安全响应收成固定字段；缺列表时不编造。 */
+export function normalizeOpenSecurity(raw: unknown): AppOpenSecurity {
+  const root = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const nested = root.data && typeof root.data === 'object' ? (root.data as Record<string, unknown>) : root
+  const capability_packs = firstStringList(nested, ['capability_packs', 'packs', 'open_capability_packs']) ?? []
+  const ip_allowlist = firstStringList(nested, ['ip_allowlist', 'allowlist', 'app_ip_allowlist']) ?? []
+  const prefixRaw = nested.app_secret_prefix ?? nested.prefix ?? nested.secret_prefix
+  const app_secret_prefix = String(prefixRaw ?? '').trim() || null
+  const has_secret = Boolean(nested.has_secret ?? nested.has_app_secret)
+  const runtime_enabled = Boolean(nested.runtime_enabled)
+  const security_complete = 'security_complete' in nested
+    ? Boolean(nested.security_complete)
+    : has_secret && runtime_enabled && capability_packs.length > 0 && ip_allowlist.length > 0
+  return {
+    capability_packs,
+    ip_allowlist,
+    app_secret_prefix,
+    has_secret,
+    runtime_enabled,
+    security_complete,
+  }
 }
 
 export function unwrapAppCenterList(raw: unknown): AppCenterListData {
