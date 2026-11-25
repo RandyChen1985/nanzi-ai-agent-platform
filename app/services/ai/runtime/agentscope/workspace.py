@@ -10,6 +10,7 @@ import inspect
 import json
 import logging
 import os
+import shlex
 import re
 import shutil
 import tempfile
@@ -23,6 +24,7 @@ from app.services.ai.runtime.agentscope.build_progress import BuildStageTimer
 from app.services.ai.runtime.agentscope.tool_timeout import (
     apply_sandbox_gateway_timeout,
 )
+from app.services.ai.runtime.sandbox_errors import SandboxUnavailableError
 from app.services.ai.tools.registry import AGENTSCOPE_BUILTIN_TOOL_ALIASES
 
 logger = logging.getLogger(__name__)
@@ -230,20 +232,23 @@ async def resolve_effective_sandbox_idle_seconds(*, default_seconds: float) -> f
 _effective_sandbox_idle_seconds = resolve_effective_sandbox_idle_seconds
 
 
-class DockerSandboxUnavailableError(RuntimeError):
+class DockerSandboxUnavailableError(SandboxUnavailableError):
     """Docker 沙箱未能初始化，调用方不得回退到宿主 Bash。"""
 
     def __init__(
         self,
         message: str,
         *,
+        policy: str = "docker",
         reason_code: str = "docker_workspace_start_failed",
         user_message: str | None = None,
     ) -> None:
-        super().__init__(message)
-        self.reason_code = reason_code
-        self.user_message = user_message or (
-            "Docker 沙箱不可用，Bash 未执行。请检查 Docker daemon、镜像和权限。"
+        super().__init__(
+            message,
+            policy=policy,
+            reason_code=reason_code,
+            user_message=user_message
+            or "Docker 沙箱不可用，Bash 未执行。请检查 Docker daemon、镜像和权限。",
         )
 
 
@@ -445,11 +450,143 @@ def discover_platform_skill_paths(
     return paths
 
 
+#: 后台配置的 ``agentscope_workspace_root`` 绝不能**恰好等于**的系统目录。
+#:
+#: 拦的不是"越权读写"（那由 ``fs_access`` 负责），而是"工作区根本身就选在系统目录"：
+#: 一旦踩中，技能播种与会话目录会直接写进 ``/`` 或 ``/etc``，空闲回收还会对着系统
+#: 目录做 rmtree。``/app`` 只在这里拦——它的子孙（容器内默认的
+#: ``/app/data/agent_workspaces``）是合法值。
+_PROTECTED_WORKSPACE_ROOT_EXACT = frozenset(
+    {
+        "/",
+        "/Applications",
+        "/Library",
+        "/System",
+        "/Users",
+        "/app",
+        "/bin",
+        "/boot",
+        "/data",
+        "/dev",
+        "/etc",
+        "/home",
+        "/lib",
+        "/lib64",
+        "/media",
+        "/mnt",
+        "/opt",
+        "/private",
+        "/proc",
+        "/root",
+        "/run",
+        "/sbin",
+        "/srv",
+        "/sys",
+        "/tmp",
+        "/usr",
+        "/var",
+        "/workspace",
+    }
+)
+
+#: 绝不允许工作区根落在其**内部**的系统目录（比上面更严：子孙也不许）。
+#:
+#: ``/var`` 与 ``/private`` 刻意只出现在上面的 exact 名单里：macOS 的 ``/tmp``、
+#: ``/var/folders`` 经 realpath 解析后都在 ``/private`` 下，若列为前缀会把测试临时
+#: 目录、正常部署路径一并误杀。
+_PROTECTED_WORKSPACE_ROOT_PREFIXES = (
+    "/Applications",
+    "/Library",
+    "/System",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/proc",
+    "/root",
+    "/sbin",
+    "/sys",
+    "/usr",
+)
+
+
+def _repository_root_dir() -> str:
+    """平台代码根目录（``workspace.py`` 往上 5 层到仓库根）。"""
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), *[os.pardir] * 5))
+
+
+#: 已经就"配置值非法"告警过的原始值。
+#:
+#: ``resolve_workspace_root()`` 在每次构建会话工作区时都会被调用，若配置一直非法，
+#: 逐次打 error 日志会把日志刷满。这里只对**第一次**见到的非法值告警；集合本身有
+#: 上限，避免长期运行下无限增长。
+_WARNED_BAD_WORKSPACE_ROOTS: set[str] = set()
+_WARNED_BAD_WORKSPACE_ROOTS_LIMIT = 16
+
+
+def workspace_root_config_error(raw: Any) -> str | None:
+    """校验后台配置的工作区根，返回错误原因；合法时返回 ``None``。
+
+    历史实现是 ``os.path.abspath(str(raw))`` 照单全收，于是：
+
+    * 配成相对路径 ``20`` 得到 ``<cwd>/20``——单测把 ``ConfigService.get`` 一刀切
+      成返回 ``"20"`` 时，技能快照就被 copytree 进了仓库根（仓库根 ``./20/admin__1/``
+      就是这么来的）；
+    * 配成 ``/`` 得到根目录，后续 ``makedirs`` / 写入直接落到宿主根。
+
+    这类值必须忽略并回退 ``default_workspace_root()``，绝不能"照配执行"。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return "空值"
+    if any(char in text for char in ("\n", "\r", "\t", "\0")):
+        return "包含控制字符或换行"
+    if not os.path.isabs(text):
+        return "不是绝对路径"
+    # 同时看"字面规范路径"与"解引用软链接后的路径"：前者给出可读的拒绝理由
+    # （`/etc` 不会被 macOS 解析成 `/private/etc` 而误导管理员），后者防软链接绕过。
+    literal = os.path.normpath(os.path.abspath(text))
+    resolved = os.path.normpath(os.path.realpath(text))
+    for candidate in (literal, resolved):
+        if candidate in _PROTECTED_WORKSPACE_ROOT_EXACT:
+            return "指向系统敏感目录"
+        for prefix in _PROTECTED_WORKSPACE_ROOT_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + os.sep):
+                return f"位于系统目录 {prefix} 下"
+    repository_root = os.path.normpath(os.path.realpath(_repository_root_dir()))
+    for candidate in {literal, resolved}:
+        if candidate == repository_root:
+            return "指向平台代码根目录"
+        if repository_root.startswith(candidate + os.sep):
+            return "是平台代码根目录的上级目录"
+    if len([part for part in literal.split(os.sep) if part]) < 2:
+        return "层级过浅"
+    return None
+
+
 async def resolve_workspace_root(*, ensure_exists: bool = True) -> str:
     try:
         from app.services.config_service import ConfigService
 
         raw = await ConfigService.get("agentscope_workspace_root")
+        if raw:
+            # 先校验再 abspath：非法值（相对路径、系统根、代码根）一律回退默认根。
+            config_error = workspace_root_config_error(raw)
+            if config_error:
+                if str(raw) not in _WARNED_BAD_WORKSPACE_ROOTS:
+                    if len(_WARNED_BAD_WORKSPACE_ROOTS) >= _WARNED_BAD_WORKSPACE_ROOTS_LIMIT:
+                        _WARNED_BAD_WORKSPACE_ROOTS.clear()
+                    _WARNED_BAD_WORKSPACE_ROOTS.add(str(raw))
+                    logger.error(
+                        "[workspace] 忽略非法的 agentscope_workspace_root=%r（%s），"
+                        "回退默认工作区根 %s。请在系统配置中填写部署时真实存在的绝对路径。",
+                        raw,
+                        config_error,
+                        default_workspace_root(),
+                    )
+                raw = None
         if raw:
             configured = os.path.abspath(str(raw))
             # 个人技能源由 default_workspace_root() 拼接（不读该配置），二者不一致时
@@ -4780,8 +4917,11 @@ async def get_local_workspace(
     ``conversation_id`` is available; either element may be ``None``:
       - local policy            -> ``(None, LocalWorkspace)``
       - docker/e2b/ssh policy   -> ``(sandbox_ws, LocalWorkspace)``
-      - no id                   -> ``None``
-      - Docker init failure     -> ``DockerSandboxUnavailableError`` (fail-closed)
+      - no id + local           -> ``None``（local 本就没有沙箱）
+      - no id + 远端沙箱策略    -> ``SandboxUnavailableError``（fail-closed，调用方降级）
+      - Docker/K8s init failure -> ``DockerSandboxUnavailableError`` / ``K8sSandboxUnavailableError``
+      - e2b/ssh init failure    -> ``SandboxUnavailableError``
+      - local init failure      -> ``None``（保持历史容错，bind 侧只拦文件工具）
 
     ``prepare_trace``：传入一个空 :class:`WorkspacePrepareTrace` 即可拿到分段耗时与
     关键事实（谁慢、沙箱是新建还是复用）；不传则完全不记录，行为与改造前一致。
@@ -4808,6 +4948,23 @@ async def get_local_workspace(
                 "K8s sandbox requires a conversation_id",
                 reason_code="k8s_workspace_start_failed",
                 user_message="缺少会话 ID，K8S 沙箱未启动，代码未执行。",
+            )
+        if sandbox_policy_is_sandbox(policy_without_conversation) and (
+            policy_without_conversation
+            not in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S)
+        ):
+            # e2b / ssh：此前与 local 一起落到下面的 ``return None``。但 local 返回
+            # None 是"本来就没有沙箱"，而远端沙箱返回 None 会被调用方当成"工作区
+            # 已就绪"，最后只能由 bind 抛出一句语焉不详的"沙箱未就绪"。这里与
+            # docker/k8s 对齐：明确说清是缺会话 ID，让调用方走统一降级分支。
+            raise SandboxUnavailableError(
+                f"{policy_without_conversation} sandbox requires a conversation_id",
+                policy=policy_without_conversation,
+                reason_code=f"{policy_without_conversation}_workspace_start_failed",
+                user_message=(
+                    f"缺少会话 ID，{str(policy_without_conversation).upper()} 沙箱未启动，"
+                    "Bash 未执行（已降级为仅文件工具）。"
+                ),
             )
         return None
 
@@ -5037,6 +5194,10 @@ async def get_local_workspace(
                 workdir=workdir,
                 skill_paths=skill_paths,
             )
+            # 上游 LocalWorkspace 没有 conversation_id 属性：必须显式挂上，否则
+            # 脚本凭据通道（_ScriptCredentialBashNativeTool）与脚本工具（_bind_script_tool_spec）
+            # 都会拿到 None，导致脚本凭据每次都因 no-conversation-id 静默跳过注入。
+            local_ws.conversation_id = str(conversation_id or "").strip()
             if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S) and sandbox_user_key:
                 local_ws.workspace_user_root = os.path.join(root, sandbox_user_key)
                 if sandbox_ws is not None and not isinstance(sandbox_ws, LazySandboxWorkspaceProxy):
@@ -5087,7 +5248,25 @@ async def get_local_workspace(
                     str(exc),
                     reason_code="k8s_workspace_start_failed",
                 ) from exc
-            return None
+            if policy == SANDBOX_POLICY_LOCAL:
+                # local 策略没有沙箱可兜底：宿主的 LocalWorkspace 起不来时保持历史
+                # 行为（返回 None），交由 bind 按 local 语义只拦文件工具，Bash 仍可用。
+                # 这里若改成抛异常，local 模式的容错反而变差。
+                return None
+            # e2b / ssh：此前同样静默 ``return None``，而调用方把 ``None`` 当成
+            # "工作区已就绪"（照常清空降级标记）。若智能体只挂了 Bash、没有文件工具
+            # 去触发 PermissionError，用户命令就会以平台后端的 cwd 直接执行——
+            # 与"沙箱不可用绝不退回宿主执行"的承诺相反。这里必须 fail-closed，
+            # 交给调用方的统一降级分支处理（见 SandboxUnavailableError）。
+            raise SandboxUnavailableError(
+                str(exc),
+                policy=policy,
+                reason_code=f"{policy}_workspace_start_failed",
+                user_message=(
+                    f"{str(policy).upper()} 沙箱不可用，命令未执行。"
+                    "请检查沙箱配置或联系管理员。"
+                ),
+            ) from exc
 
         pair = (sandbox_ws, local_ws)
         _workspace_cache[cache_key] = pair
@@ -6374,6 +6553,7 @@ async def build_host_only_workspace(
         user_info,
     )
     local_ws = LocalWorkspace(workdir=workdir, skill_paths=skill_paths)
+    local_ws.conversation_id = str(conversation_id or "").strip()
     await local_ws.initialize()
     return local_ws
 
@@ -7066,6 +7246,10 @@ class _SandboxLogicalWorkspaceNativeTool:
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
         return getattr(self._native_tool, attribute)
 
     def _map(self, tool_input: Mapping[str, Any]) -> dict[str, Any]:
@@ -7515,6 +7699,10 @@ class _WorkspaceFileAccessNativeTool:
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
         return getattr(self._native_tool, attribute)
 
     def _map(self, tool_input: Mapping[str, Any]) -> dict[str, Any]:
@@ -7655,6 +7843,10 @@ class _SandboxSessionBashNativeTool:
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
         return getattr(self._native_tool, attribute)
 
     def _default_cwd(self) -> str:
@@ -7679,6 +7871,519 @@ class _SandboxSessionBashNativeTool:
         return result
 
 
+#: 票据文件名前缀。带上 jti 才能让同一会话的并行 Bash 互不覆盖。
+TICKET_FILE_PREFIX = "ticket."
+
+#: helper 目录名，与 sandbox_helper.DIR_NAME 保持一致（这里避免循环导入而写字面量）。
+DIR_NAME_FOR_HELPER = ".nanzi"
+
+#: 注入没成功时导出的诊断变量。没有它，取不到凭据的唯一表现就是
+#: `nanzi-credential: command not found`——用户会去查 PATH、查安装，全都不对。
+#: 跑一句 `echo $NANZI_CREDENTIAL_STATUS` 就能看到真正的原因。
+CREDENTIAL_STATUS_VAR = "NANZI_CREDENTIAL_STATUS"
+
+
+class _ScriptCredentialBashContext:
+    """一次带凭据的 Bash 执行的全部状态。"""
+
+    __slots__ = (
+        "jti",
+        "platform_url",
+        "ticket_path",
+        "workdir",
+        "registered",
+        "peek_broken",
+    )
+
+    def __init__(
+        self, *, jti: str, platform_url: str, ticket_path: str, workdir: str
+    ) -> None:
+        self.jti = jti
+        self.platform_url = platform_url
+        self.ticket_path = ticket_path
+        self.workdir = workdir
+        #: 已解密登记过的 key，避免每个 chunk 重复查一遍。
+        self.registered: set[str] = set()
+        #: Redis 读失败过一次就不再逐 chunk 重试：输出有多少块就会刷多少条告警，
+        #: 而脱敏本来也拿不到值了，重复尝试没有收益。
+        self.peek_broken = False
+
+
+class _ScriptCredentialBashNativeTool:
+    """在 Bash 命令前后接上「按需取凭据」的 helper。
+
+    为什么是一层包装而不是改各自的实现：Bash 有两条路径——沙箱（MCP bash）与本机
+    （宿主子进程），两者命令都在 ``kwargs["command"]``，装配时统一包一次，口径不会漂移。
+
+    **四条踩过的坑，改这里之前先读完**：
+
+    1. **返回值是异步生成器，不是 await 出来的结果**。``await tool(command=...)``
+       拿到的仍是一个**尚未开始执行的** async generator（``LocalWorkspace`` 的 Bash
+       与沙箱 MCP Bash 都是这个形态）。所以清理票据必须放进生成器内部的
+       ``finally``——放在 ``__call__`` 里会在命令真正跑起来之前就删票，脚本一取
+       凭据就是「票据不存在」。
+    2. **chunk 的正文是 ``list[TextBlock]``**，不是 ``str``。只认 ``str`` 会让脱敏
+       在真实结构上永远命中不了，明文静默进模型上下文。
+    3. **路径要在「命令的视角」里**。沙箱命令看到的是 ``/workspace/<会话目录>``，
+       宿主绝对路径在容器里不存在。
+    4. **票据文件按 jti 命名**。同一会话可能并行跑两条 Bash，共用一个固定文件名会
+       互删——慢的那条中途丢票，并且消费记录会挂到另一条上导致漏脱敏。
+    """
+
+    def __init__(
+        self,
+        native_tool: Any,
+        *,
+        workdir: str | None,
+        host_root: str | None,
+        sandboxed: bool,
+        user_info: Any,
+        conversation_id: str | None,
+    ) -> None:
+        self._native_tool = native_tool
+        self._workdir = workdir
+        self._host_root = host_root
+        self._sandboxed = sandboxed
+        self._user_info = user_info
+        self._conversation_id = conversation_id
+        self.name = getattr(native_tool, "name", "")
+
+    def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
+        return getattr(self._native_tool, attribute)
+
+    # ── 身份与路径 ────────────────────────────────────────────────
+
+    def _resolved_conversation_id(self) -> str:
+        """取当前会话 id：优先用绑定时传入的，缺省时从运行时 AgentContext 兜底。"""
+        cid = str(self._conversation_id or "").strip()
+        if cid:
+            return cid
+        try:
+            from app.core.context import get_current_agent_context
+
+            agent_ctx = get_current_agent_context()
+            if agent_ctx is not None:
+                return str(getattr(agent_ctx, "conversation_id", "") or "").strip()
+        except Exception:  # noqa: BLE001 - 上下文不可读时按缺失处理
+            pass
+        return ""
+
+    def _identity(self) -> tuple[str, str, str] | None:
+        """(user_id, conversation_id, dept_code)。缺前两个就签不出票，跳过注入。
+
+        ``dept_code`` 必须一起带上：部门授权的系统级凭据只在它非空时才匹配得上，
+        丢了它这类凭据在脚本里「列不出来也取不到」。
+        """
+        info = self._user_info
+        if not isinstance(info, dict):
+            return None
+        user_id = str(info.get("user_id") or info.get("id") or "")
+        conversation_id = self._resolved_conversation_id()
+        if not user_id or not conversation_id or not self._workdir:
+            return None
+        return user_id, conversation_id, str(info.get("dept_code") or "")
+
+    def _helper_dir_in_command_view(self) -> str | None:
+        """helper 目录在**命令执行时**的路径。
+
+        沙箱：``/workspace`` 下与会话目录的相对位置相同（Docker 与 K8s 的沙箱内根
+        都是 ``/workspace``，宿主根只用于换算）。本机：直接用宿主绝对路径。
+        """
+        from app.services.secrets.sandbox_helper import DIR_NAME
+
+        workdir = self._workdir
+        if not workdir:
+            return None
+        if not self._sandboxed:
+            return os.path.join(workdir, DIR_NAME)
+        if not self._host_root:
+            # 换算不出容器内位置时宁可不注入：猜一个错路径会让每条命令多一行
+            # "command not found"。
+            return None
+        try:
+            relative = os.path.relpath(
+                os.path.abspath(workdir), os.path.abspath(self._host_root)
+            )
+        except ValueError:
+            return None
+        if relative == ".":
+            return f"{DOCKER_WORKSPACE_LOGICAL_ROOT}/{DIR_NAME}"
+        if relative.startswith(".."):
+            return None
+        return f"{DOCKER_WORKSPACE_LOGICAL_ROOT}/{relative}/{DIR_NAME}"
+
+    def _skip_reason(self) -> str | None:
+        """不能注入的原因；``None`` 表示可以注入。"""
+        info = self._user_info
+        if not isinstance(info, dict):
+            return "no-user-info"
+        if not str(info.get("user_id") or info.get("id") or ""):
+            return "no-user-id"
+        if not self._resolved_conversation_id():
+            return "no-conversation-id"
+        if not self._workdir:
+            return "no-workdir"
+        return None
+
+    def _record_status(self, reason: str) -> None:
+        """把注入失败的原因落到工作区 ``.nanzi/last-error.txt``。
+
+        为什么落文件而不只写日志：这个功能失效时用户看到的唯一现象就是
+        ``command not found``，会误以为是「没装这个命令」；而平台日志在服务端，
+        用户未必看得到。落盘之后 ``cat .nanzi/last-error.txt`` 就能看到原因，
+        不用去猜，也不用依赖模型照指令执行。
+        """
+        if not self._workdir:
+            return
+        try:
+            directory = os.path.join(self._workdir, DIR_NAME_FOR_HELPER)
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            with open(
+                os.path.join(directory, "last-error.txt"), "w", encoding="utf-8"
+            ) as handle:
+                handle.write(f"{self._timestamp()} {reason}\n")
+        except OSError as exc:  # noqa: BLE001 - 落盘失败只能记日志
+            logger.warning("[ScriptCredential] 写诊断文件失败: %s", exc)
+
+    @staticmethod
+    def _timestamp() -> str:
+        from datetime import datetime
+
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # ── 准备 / 清理 ───────────────────────────────────────────────
+
+    async def _prepare(
+        self, identity: tuple[str, str, str], helper_dir: str
+    ) -> tuple[_ScriptCredentialBashContext | None, str]:
+        """签票 + 写 helper。任何一步失败都返回 None（命令按原样执行）。"""
+        from app.services.secrets.sandbox_helper import (
+            resolve_platform_url,
+            write_credential_helper,
+        )
+        from app.services.secrets.sandbox_ticket import issue_ticket, verify_ticket
+
+        user_id, conversation_id, dept_code = identity
+        try:
+            platform_url = await resolve_platform_url(sandboxed=self._sandboxed)
+            ticket = issue_ticket(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                dept_code=dept_code,
+                sandbox_id=(
+                    ""
+                    if not self._sandboxed
+                    else str(getattr(self._native_tool, "sandbox_id", "") or "")
+                ),
+            )
+            claims = verify_ticket(ticket)
+            if claims is None:
+                logger.warning("[ScriptCredential] 刚签发的票据验签失败，跳过注入")
+                return None, "ticket-verify-failed"
+            written = write_credential_helper(
+                self._workdir or "",
+                ticket=ticket,
+                platform_url=platform_url,
+                ticket_name=f"{TICKET_FILE_PREFIX}{claims.jti}",
+            )
+        except Exception as exc:  # noqa: BLE001 - 不能因为取凭据拦住无关命令
+            logger.warning(
+                "[ScriptCredential] 准备取凭据的 helper 失败，本次命令按原样执行: %s", exc
+            )
+            # 原因串要短且能一眼认出类型；详细栈在服务端日志里。
+            return None, f"{type(exc).__name__}:{str(exc)[:120]}"
+
+        return _ScriptCredentialBashContext(
+            jti=claims.jti,
+            platform_url=platform_url,
+            ticket_path=str(written.ticket_path),
+            workdir=self._workdir or "",
+        ), ""
+
+    def _decorate(
+        self, command: str, helper_dir: str, ctx: _ScriptCredentialBashContext
+    ) -> str:
+        # **票据路径必须是「命令视角」的**，不能用 ctx.ticket_path（宿主绝对路径）：
+        # 沙箱里只挂载了 /workspace，宿主路径在容器中不存在，helper 会报「票据
+        # 不存在」——而且这个错看起来像权限问题，排查方向会被带偏。
+        # ctx.ticket_path 留给宿主侧的 _cleanup 删文件用。
+        # **helper 目录用 `$(pwd)` 现算，并兼容子目录 `cwd` 与跨目录 `cwd`。**
+        # 1. 常规（无 cwd）：初始 cwd 就是会话目录，`$(pwd)/.nanzi` 直接命中；
+        # 2. 子目录 cwd（如 skills/xxx）：沿父目录向上回溯找到 `.nanzi`；
+        # 3. 沙箱跨目录 cwd（如 /tmp）：若可换算出容器内 `/workspace/.../.nanzi`，作为最后兜底。
+        fallback_view = ""
+        if self._sandboxed:
+            view_dir = self._helper_dir_in_command_view()
+            if view_dir and view_dir.startswith(f"{DOCKER_WORKSPACE_LOGICAL_ROOT}/"):
+                fallback_view = (
+                    f'if [ ! -d "$NANZI_H" ] && [ -d {shlex.quote(view_dir)} ]; then '
+                    f"NANZI_H={shlex.quote(view_dir)}; fi; "
+                )
+        # 全部用 if/then/fi，不用 `[ -d x ] || { ...; }`：后者在候选都不存在时
+        # 返回非零，用户脚本若带 `set -e` 会被这行前缀直接打断。取凭据找不到
+        # helper 只该让 helper 报错，不该让本来无关的命令失败。
+        prelude = (
+            'NANZI_H="$(pwd)/.nanzi"; '
+            'if [ ! -d "$NANZI_H" ]; then NANZI_D="$(pwd)"; '
+            'while [ "$NANZI_D" != "/" ] && [ -n "$NANZI_D" ]; do '
+            'if [ -d "$NANZI_D/.nanzi" ]; then NANZI_H="$NANZI_D/.nanzi"; break; fi; '
+            'NANZI_D="$(dirname "$NANZI_D")"; done; fi; '
+            f"{fallback_view}"
+            f"export NANZI_PLATFORM_URL={shlex.quote(ctx.platform_url)}; "
+            f'export NANZI_TICKET_FILE="$NANZI_H/{TICKET_FILE_PREFIX}{ctx.jti}"; '
+            'export PATH="$NANZI_H:$PATH";'
+        )
+        return f"{prelude}\n{command}"
+
+    async def _cleanup(self, ctx: _ScriptCredentialBashContext) -> None:
+        """删票 + 清掉这次执行在 Redis 里留下的取用记录。
+
+        异常只记日志：命令结果比清理更要紧。记录里只有 key 名、没有值，即便删失败
+        也只是留 900 秒的 TTL，不构成泄漏；但不清会让「本次执行取过什么」在 Redis
+        里滞留，排查时容易把两次执行看串。
+        """
+        from app.services.secrets.sandbox_helper import remove_ticket_file
+        from app.services.secrets.sandbox_ticket import take_consumed_keys
+
+        try:
+            remove_ticket_file(ctx.ticket_path)
+        except OSError as exc:  # noqa: BLE001
+            logger.warning("[ScriptCredential] 删除票据失败: %s", exc)
+        try:
+            await take_consumed_keys(ctx.jti)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ScriptCredential] 清理取用记录失败: %s", exc)
+
+    # ── 执行 ─────────────────────────────────────────────────────
+
+    async def __call__(self, **kwargs: Any) -> Any:
+        command = kwargs.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return await self._invoke_plain(kwargs)
+
+        reason = self._skip_reason()
+        if reason is not None:
+            self._record_status(reason)
+            return await self._invoke_plain(_with_credential_status(kwargs, reason))
+
+        identity = self._identity()
+        if identity is None:  # pragma: no cover - 与 _skip_reason 同源
+            return await self._invoke_plain(
+                _with_credential_status(kwargs, "no-identity")
+            )
+        helper_dir = os.path.join(self._workdir or "", DIR_NAME_FOR_HELPER)
+
+        ctx, prepare_error = await self._prepare(identity, helper_dir)
+        if ctx is None:
+            reason = f"prepare-failed:{prepare_error}"
+            self._record_status(reason)
+            return await self._invoke_plain(_with_credential_status(kwargs, reason))
+
+        decorated = dict(kwargs)
+        decorated["command"] = self._decorate(command, helper_dir, ctx)
+
+        try:
+            result = self._native_tool(**decorated)
+            if inspect.isawaitable(result):
+                result = await result
+        except BaseException:
+            await self._cleanup(ctx)
+            raise
+
+        # 流式：清理与脱敏都必须在生成器内部——此刻命令还没开始跑。
+        if inspect.isasyncgen(result):
+            return self._stream_with_redaction(result, ctx)
+
+        try:
+            return await _redact_result(result, ctx)
+        finally:
+            await self._cleanup(ctx)
+
+    async def _invoke_plain(self, kwargs: dict[str, Any]) -> Any:
+        result = self._native_tool(**kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+    def _stream_with_redaction(
+        self, agen: Any, ctx: _ScriptCredentialBashContext
+    ) -> Any:
+        cleanup = self._cleanup  # bound 方法，供生成器内部 await
+
+        async def _stream() -> Any:
+            from app.services.secrets.redact import (
+                injected_values,
+                merge_injected,
+                redact_text,
+                reset_injected,
+            )
+
+            # 快照 + 恢复：这里清的是整条执行流共用的 ContextVar，直接 reset 会把
+            # 同一执行流里先前登记的其它凭据值一并抹掉。
+            before = injected_values()
+            try:
+                async with contextlib.aclosing(agen):
+                    async for chunk in agen:
+                        await _register_consumed_values(ctx)
+                        if isinstance(chunk, str):
+                            # 裸字符串没法就地改，只能换一个 yield 出去。
+                            chunk = redact_text(chunk, where="Bash")
+                        else:
+                            _redact_chunk_inplace(chunk)
+                        yield chunk
+            finally:
+                reset_injected()
+                merge_injected(before)
+                await cleanup(ctx)
+
+        return _stream()
+
+
+def _with_credential_status(kwargs: dict[str, Any], reason: str) -> dict[str, Any]:
+    """给没法注入 helper 的命令加一个诊断变量。
+
+    命令仍然照常执行（不能因为取凭据失败就拦住无关命令），但会把原因挂在
+    ``$NANZI_CREDENTIAL_STATUS`` 上：否则用户能看到的唯一线索就是
+    ``nanzi-credential: command not found``，而那个提示会把人引向「是不是没装」。
+    """
+    command = kwargs.get("command")
+    if not isinstance(command, str):
+        return kwargs
+    decorated = dict(kwargs)
+    decorated["command"] = (
+        f"export {CREDENTIAL_STATUS_VAR}={shlex.quote(reason)};\n{command}"
+    )
+    return decorated
+
+
+async def _register_consumed_values(ctx: _ScriptCredentialBashContext) -> None:
+    """把这张票**到目前为止**取过的凭据值登记进掩码集合（幂等）。
+
+    为什么每个 chunk 前都要刷一次：消费记录是脚本调用 helper 时才写进去的，而输出
+    是边跑边流出来的。只在整个流结束后才登记，值早就 yield 给上层了。
+
+    为什么不用「取走即删」：流还没结束，后面可能还有值要登记。真正的删除在
+    ``take_consumed_keys``（由清理阶段调用，这里不碰）。
+    """
+    from app.services.secrets.redact import register_injected
+    from app.services.secrets.sandbox_ticket import peek_consumed_keys
+
+    if ctx.peek_broken:
+        return
+    try:
+        entries = await peek_consumed_keys(ctx.jti)
+    except Exception as exc:  # noqa: BLE001 - 脱敏是补强，不能阻断输出
+        ctx.peek_broken = True
+        logger.warning(
+            "[ScriptCredential] 读取取用记录失败，本次执行不再尝试脱敏: %s", exc
+        )
+        return
+
+    fresh = [
+        entry
+        for entry in entries
+        if entry.get("key") and entry["key"] not in ctx.registered
+    ]
+    if not fresh:
+        return
+
+    from app.services.secrets.policy import SCENE_SANDBOX_SCRIPT
+    from app.services.secrets.resolver import secret_resolver
+
+    for entry in fresh:
+        # 先标记再取值：单条失败不该让后面每个 chunk 都重试一遍它。
+        ctx.registered.add(entry["key"])
+        try:
+            resolved = await secret_resolver.resolve_by_key(
+                user_id=entry.get("user_id") or "",
+                secret_key=entry["key"],
+                scene=SCENE_SANDBOX_SCRIPT,
+                conversation_id=entry.get("conversation_id") or None,
+                dept_code=entry.get("dept_code") or None,
+                record_usage=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[ScriptCredential] 复现凭据值失败 key=%s: %s", entry["key"], exc
+            )
+            continue
+        if resolved.ok and resolved.value is not None:
+            register_injected(resolved.value.reveal())
+
+
+def _chunk_text_targets(chunk: Any) -> list[Any]:
+    """列出 chunk 里所有「带 text 属性的对象」，用来就地改写。
+
+    AgentScope 2.x 的工具输出是 ``ToolChunk(content=[TextBlock, ...])``，正文在
+    ``TextBlock.text`` 里。同时兼容裸 ``str``（测试替身与部分后端）。
+    """
+    if isinstance(chunk, str):
+        return [chunk]
+    content = getattr(chunk, "content", None)
+    if isinstance(content, list):
+        return [
+            block
+            for block in content
+            if isinstance(getattr(block, "text", None), str)
+        ]
+    if isinstance(content, str):
+        return [content]  # 由 _redact_chunk_inplace 回写 chunk.content
+    if isinstance(getattr(chunk, "text", None), str):
+        return [chunk]
+    return []
+
+
+def _redact_chunk_inplace(chunk: Any) -> None:
+    """就地掩码一个 chunk（改写 ``TextBlock.text``）。
+
+    **已知边界**：值若被切在两个 chunk 之间，任何单块都不完整，扫不到。实际输出里
+    TextBlock 基本是完整段落，跨块切断属于极端情况；这里拦的是「整段 print 出来」。
+    """
+    from app.services.secrets.redact import redact_text
+
+    for target in _chunk_text_targets(chunk):
+        if isinstance(target, str):
+            # chunk.content 本身是字符串（不是 TextBlock）：只能回写到对象上。
+            masked = redact_text(target, where="Bash")
+            if masked != target and getattr(chunk, "content", None) is target:
+                try:
+                    chunk.content = masked
+                except (AttributeError, TypeError, ValueError):
+                    pass
+            continue
+        masked = redact_text(target.text, where="Bash")
+        if masked != target.text:
+            try:
+                target.text = masked
+            except (AttributeError, TypeError, ValueError):
+                pass
+
+
+async def _redact_result(result: Any, ctx: _ScriptCredentialBashContext) -> Any:
+    """非流式结果的一次性脱敏。就地改对象，尽量不改变调用方拿到的类型。"""
+    from app.services.secrets.redact import (
+        injected_values,
+        merge_injected,
+        redact_text,
+        reset_injected,
+    )
+
+    before = injected_values()
+    try:
+        await _register_consumed_values(ctx)
+        if isinstance(result, str):
+            return redact_text(result, where="Bash")
+        _redact_chunk_inplace(result)
+        return result
+    finally:
+        reset_injected()
+        merge_injected(before)
+
+
 class _CanonicalWorkspaceNativeTool:
     """Expose an MCP-backed workspace tool under the platform tool name."""
 
@@ -7687,6 +8392,10 @@ class _CanonicalWorkspaceNativeTool:
         self.name = name
 
     def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
         return getattr(self._native_tool, attribute)
 
     def __call__(self, **kwargs: Any) -> Any:
@@ -7999,6 +8708,34 @@ def _bind_script_tool_spec(
     return replace(spec, callable=_invoke_script_tool)
 
 
+async def _effective_policy_for_tool_binding() -> str:
+    """当前生效的沙箱策略，仅供 ``bind_configured_tools_to_workspace`` 分流用。
+
+    读取失败一律按 ``local`` 处理：这条路径只在"工作区拿不到"的异常场景上用到，
+    此时把 local 当作默认是保守选择（local 分支本身不做任何宿主回退，只是保持
+    历史行为）；真正的安全兜底在 ``get_local_workspace`` 里——非 local 策略的
+    失败会抛 ``SandboxUnavailableError``，根本走不到这里。
+    """
+    try:
+        from app.services.config_service import (
+            ConfigService,
+            resolve_effective_sandbox_policy,
+        )
+
+        raw = await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL)
+        policy = resolve_effective_sandbox_policy(raw, SANDBOX_POLICY_LOCAL)
+        # 未识别的取值不能当成沙箱：`sandbox_policy` 是自由文本配置，误配（历史测试里
+        # 就出现过把 ConfigService.get 一律 mock 成数字的情况）会让会话走到
+        # 「非 local 却没有工作区」的 fail-closed 分支，整站不可用。只有真正的沙箱
+        # 策略才允许进入非 local 分支。
+        return policy if sandbox_policy_is_sandbox(policy) else SANDBOX_POLICY_LOCAL
+    except Exception as exc:  # noqa: BLE001 - 配置不可用按 local 处理
+        logger.warning(
+            "[workspace] 读取 sandbox_policy 失败，工具绑定按 local 处理: %s", exc
+        )
+        return SANDBOX_POLICY_LOCAL
+
+
 async def bind_configured_tools_to_workspace(
     workspace: Any,
     tool_specs: list[Any] | None,
@@ -8019,13 +8756,41 @@ async def bind_configured_tools_to_workspace(
     """
     specs = list(tool_specs or [])
     if workspace is None:
-        if any(
-            _workspace_native_name_for_spec(spec)
-            in DOCKER_WORKSPACE_FILE_TOOL_NAMES
+        # ``workspace is None`` 有两种完全不同的含义，必须按当前沙箱策略区分：
+        #
+        # 1) **local 策略**：本来就没有沙箱工作区，"宿主本地执行"正是它的语义。
+        #    历史行为是只拦文件工具（它们需要 LocalWorkspace 才能安全落盘），
+        #    Bash 照旧可用。这里保持原样——否则 local 模式下没有 conversation_id
+        #    的会话（``get_local_workspace`` 对 local 直接 return None）里，
+        #    凡挂了 Bash 的智能体都会整轮报错。
+        #
+        # 2) **非 local 策略**：用户明确要求了沙箱，此时拿到 None 说明沙箱没建立
+        #    起来（e2b/ssh 初始化失败等）。绝不能把 Bash 交回平台后端执行，否则
+        #    用户命令会以 /app 为 cwd 跑在宿主 root 下，还能读到后端全部环境变量。
+        file_tool_blocked = any(
+            _workspace_native_name_for_spec(spec) in DOCKER_WORKSPACE_FILE_TOOL_NAMES
             for spec in specs
-        ):
+        )
+        policy = await _effective_policy_for_tool_binding()
+        if policy == SANDBOX_POLICY_LOCAL:
+            if file_tool_blocked:
+                raise PermissionError(
+                    "文件访问被拒绝：宿主工作区不可用，文件工具未执行"
+                )
+            return specs
+        blocked = sorted(
+            {
+                native_name
+                for native_name in (
+                    _workspace_native_name_for_spec(spec) for spec in specs
+                )
+                if native_name in WORKSPACE_BUILTIN_TOOL_NAMES
+            }
+        )
+        if blocked:
             raise PermissionError(
-                "文件访问被拒绝：宿主工作区不可用，文件工具未执行"
+                f"工作区访问被拒绝：{policy} 沙箱未就绪，以下工具未执行："
+                + "、".join(blocked)
             )
         return specs
     if not specs:
@@ -8189,6 +8954,25 @@ async def bind_configured_tools_to_workspace(
                 workspace_tool,
                 sandbox_host_root,
                 local_ws.workdir,
+            )
+        if native_name == "Bash" and workspace_tool is not None:
+            # 脚本通道：给每条 Bash 命令接上「按需取凭据」的 helper。放在 canonical
+            # 包装之前，是为了让 name / description / schema 的补全照旧只做一次。
+            # 沙箱与本机两条路径共用这一层，口径不会漂移。
+            workspace_tool = _ScriptCredentialBashNativeTool(
+                workspace_tool,
+                # 沙箱策略下 local_ws 可能是 None，但沙箱必然挂了某个宿主目录
+                # （sandbox_host_root → /workspace）。没有 workdir 兜底，整个脚本
+                # 取凭据能力在沙箱里会**静默失效**——而沙箱正是主要使用场景。
+                workdir=getattr(local_ws, "workdir", None) or sandbox_host_root,
+                # 沙箱：session 目录相对宿主工作区根的位置，用来换算容器内路径。
+                host_root=sandbox_host_root,
+                sandboxed=sandbox_ws is not None,
+                user_info=user_info,
+                conversation_id=(
+                    getattr(local_ws, "conversation_id", None)
+                    or getattr(workspace, "conversation_id", None)
+                ),
             )
         if (
             native_name == "Bash"
