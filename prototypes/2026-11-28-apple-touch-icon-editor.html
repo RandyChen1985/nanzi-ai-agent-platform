@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="交互原型" />
+  <title>品牌桌面图标 · 上传即预览与可调合成</title>
+  <style>
+    :root {
+      --bg-page: #f4f6fa;
+      --bg-card: #ffffff;
+      --bd: #e2e8f0;
+      --tx: #0f172a;
+      --tx-2: #475569;
+      --tx-3: #94a3b8;
+      --primary: #2563eb;
+      --primary-soft: #eff6ff;
+      --amber-soft: #fffbeb;
+      --amber-bd: #fde68a;
+      --amber-tx: #b45309;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px;
+      background: var(--bg-page); color: var(--tx);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    .page-head { margin-bottom: 16px; }
+    .page-head h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    .page-head p { margin: 6px 0 0; font-size: 12.5px; color: var(--tx-3); line-height: 1.7; }
+    .card {
+      background: var(--bg-card); border: 1px solid var(--bd); border-radius: 14px;
+      padding: 20px 22px; margin-bottom: 16px;
+    }
+    .card h2 { margin: 0 0 2px; font-size: 14px; font-weight: 700; }
+    .card .sub { margin: 0 0 16px; font-size: 12px; color: var(--tx-3); line-height: 1.6; }
+    .label { font-size: 12.5px; font-weight: 600; color: var(--tx-2); }
+    .hint { font-size: 11.5px; color: var(--tx-3); line-height: 1.7; margin: 6px 0 0; }
+
+    /* Logo / Favicon 既有区块（仅作上下文示意） */
+    .logo-row { display: flex; align-items: center; gap: 14px; }
+    .logo-thumb {
+      width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--bd);
+      background: #fff center/cover no-repeat; flex: none;
+    }
+    .fake-input {
+      flex: 1; height: 36px; border: 1px solid var(--bd); border-radius: 8px;
+      display: flex; align-items: center; padding: 0 10px;
+      font-size: 12px; color: var(--tx-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #fff;
+    }
+    .btn {
+      border: 1px solid var(--bd); background: #fff; color: var(--tx-2);
+      height: 32px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: .15s;
+    }
+    .btn:hover { border-color: #cbd5e1; color: var(--tx); }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+    .btn-ghost { border-color: transparent; color: var(--tx-3); }
+
+    /* 桌面图标编辑区 */
+    .touch-grid { display: grid; grid-template-columns: 132px 200px minmax(0, 1fr); gap: 22px; align-items: start; }
+    .thumb-box { text-align: center; }
+    .thumb-box .cap { font-size: 11px; color: var(--tx-3); margin-bottom: 6px; }
+    .src-thumb {
+      width: 120px; height: 120px; border-radius: 12px; border: 1px solid var(--bd);
+      background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 50% / 16px 16px;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .src-thumb img { width: 100%; height: 100%; object-fit: contain; }
+    .out-thumb {
+      width: 180px; height: 180px; border-radius: 14px; border: 1px solid var(--bd); overflow: hidden; margin: 0 auto;
+      background: #fff;
+    }
+    .out-thumb canvas { width: 100%; height: 100%; display: block; }
+    .desktop-strip { display: flex; gap: 14px; align-items: center; margin-top: 14px; }
+    .ios-home {
+      width: 92px; height: 92px; border-radius: 21px; overflow: hidden; background: #000; flex: none;
+      box-shadow: 0 6px 16px rgba(15, 23, 42, .18);
+    }
+    .ios-home canvas { width: 100%; height: 100%; display: block; }
+    .mini-home { width: 46px; height: 46px; border-radius: 11px; overflow: hidden; background: #000; }
+    .mini-home canvas { width: 100%; height: 100%; display: block; }
+
+    .field { margin-bottom: 14px; }
+    .field:last-child { margin-bottom: 0; }
+    .field-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
+    .field-head .val { font-size: 11.5px; color: var(--primary); font-weight: 700; font-variant-numeric: tabular-nums; }
+    input[type="range"] { width: 100%; accent-color: var(--primary); }
+    .bg-options { display: flex; gap: 8px; flex-wrap: wrap; }
+    .bg-opt {
+      display: flex; flex-direction: column; align-items: center; gap: 5px; cursor: pointer;
+      border: 1px solid var(--bd); border-radius: 10px; padding: 7px 9px 6px; background: #fff;
+      font-size: 11px; color: var(--tx-2); min-width: 72px; transition: .15s;
+    }
+    .bg-opt:hover { border-color: #cbd5e1; }
+    .bg-opt[aria-pressed="true"] { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, .12); color: var(--primary); font-weight: 600; }
+    .swatch { width: 34px; height: 34px; border-radius: 8px; border: 1px solid rgba(15, 23, 42, .08); }
+    .swatch.grad { background: linear-gradient(135deg, #4c4ce6, #4464ee); }
+    .swatch.white { background: #fff; }
+    .swatch.black { background: #0f172a; }
+    .swatch.cover { background: linear-gradient(135deg, #4c4ce6 0 45%, #fff 45% 55%, #4464ee 55% 100%); }
+    .custom-bg { margin-top: 10px; padding: 10px 12px; border: 1px dashed #cbd5e1; border-radius: 10px; background: #f8fafc; }
+    .custom-bg[hidden] { display: none; }
+    .custom-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .color-chip {
+      position: relative; width: 34px; height: 34px; border-radius: 9px; cursor: pointer;
+      border: 1px solid rgba(15,23,42,.12); box-shadow: inset 0 0 0 2px #fff;
+    }
+    .color-chip input[type="color"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; border: 0; padding: 0; }
+    .color-tip { position: absolute; bottom: -16px; left: 50%; transform: translateX(-50%); font-size: 10px; color: var(--tx-3); white-space: nowrap; }
+    .switch-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--tx-2); cursor: pointer; }
+    .switch-inline input { accent-color: var(--primary); }
+    .btn-mini { height: 26px; padding: 0 9px; font-size: 11px; border-radius: 7px; }
+    .actions { display: flex; gap: 8px; margin-top: 14px; align-items: center; }
+    .actions .spacer { flex: 1; }
+
+    /* 状态徽标 */
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+      border-radius: 999px; padding: 2px 9px; border: 1px solid;
+    }
+    .badge.ok { color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
+    .badge.warn { color: var(--amber-tx); border-color: var(--amber-bd); background: var(--amber-soft); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+    .notice {
+      display: flex; gap: 8px; margin-top: 14px; padding: 10px 12px; border-radius: 10px;
+      background: var(--amber-soft); border: 1px solid var(--amber-bd); color: #92400e;
+      font-size: 11.5px; line-height: 1.7;
+    }
+    .notice b { color: #78350f; }
+    .note-line { font-size: 11.5px; color: var(--tx-3); line-height: 1.8; margin-top: 12px; }
+    .kbd { font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: #f1f5f9; padding: 1px 5px; border-radius: 4px; color: var(--tx-2); }
+
+    /* 卡片折叠 */
+    .touch-card { padding-top: 16px; }
+    .collapse-head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+      cursor: pointer; user-select: none; border-radius: 10px; outline: none;
+      margin: -6px -8px 0; padding: 6px 8px; transition: background .15s;
+    }
+    .collapse-head:hover { background: #f8fafc; }
+    .collapse-head:focus-visible { box-shadow: 0 0 0 3px rgba(37, 99, 235, .18); }
+    .collapse-main { min-width: 0; }
+    .collapse-main h2 { margin: 0 0 2px; }
+    .collapse-main .sub { margin: 0; }
+    .collapse-summary { margin-top: 8px; font-size: 11.5px; color: var(--tx-2); display: inline-flex; align-items: center; gap: 6px; }
+    .collapse-summary::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--primary); }
+    .collapse-side { display: flex; align-items: center; gap: 12px; flex: none; }
+    .mini-thumb { width: 36px; height: 36px; border-radius: 9px; overflow: hidden; background: #000; flex: none; }
+    .mini-thumb canvas { width: 100%; height: 100%; display: block; }
+    .chevron { width: 20px; height: 20px; color: var(--tx-3); transition: transform .18s ease; flex: none; }
+    .touch-card.collapsed .chevron { transform: rotate(-90deg); }
+    .touch-card.collapsed #touchBody { display: none; }
+    .touch-card.collapsed .collapse-head { margin-bottom: -6px; }
+    .touch-card.collapsed .collapse-main .sub { display: none; }
+
+    /* 场景对比 */
+    .scene { display: flex; gap: 26px; flex-wrap: wrap; }
+    .scene .item { text-align: center; }
+    .scene .item .cap { font-size: 11px; color: var(--tx-3); margin-top: 8px; }
+    .tabs { display: inline-flex; background: #f1f5f9; border-radius: 9px; padding: 3px; gap: 2px; margin-bottom: 16px; }
+    .tabs button {
+      border: 0; background: transparent; font-size: 12px; font-weight: 600; color: var(--tx-2);
+      padding: 5px 12px; border-radius: 7px; cursor: pointer;
+    }
+    .tabs button[aria-selected="true"] { background: #fff; color: var(--primary); box-shadow: 0 1px 2px rgba(15,23,42,.08); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="page-head">
+    <h1>品牌桌面图标 · 上传即预览 + 可调合成</h1>
+    <p>
+      这是「系统配置 → 品牌个性化」里 Logo / Favicon 下方新增的一块。
+      现状：桌面图标（<span class="kbd">/apple-touch-icon.png</span>）由浏览器 canvas 全自动合成，参数写死、没有预览、无法调整，只能删掉 iPhone 桌面图标重加才知道长什么样。
+      这里把它变成「看得见、调得动」：滑块调内容占比、背景四选一、实时预览 iOS 桌面观感。
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>Logo / Favicon</h2>
+    <p class="sub">用于登录页、侧栏左上角、浏览器标签与 iPhone 桌面图标（PNG/JPEG/WebP/SVG，最大 512KB）</p>
+    <div class="logo-row">
+      <div class="logo-thumb" id="logoThumb"></div>
+      <div class="fake-input" id="iconUrlText">/branding/icon.png?t=1795680000</div>
+      <button class="btn">上传图片</button>
+      <button class="btn btn-ghost">还原默认</button>
+    </div>
+  </div>
+
+  <div class="card touch-card">
+    <div class="collapse-head" id="touchHead" role="button" tabindex="0" aria-expanded="true" aria-controls="touchBody">
+      <div class="collapse-main">
+        <h2>iPhone 桌面图标</h2>
+        <p class="sub">iOS 会自己套圆角、并在外层垫黑底，所以要单独生成一张 <b>180×180 满版不透明</b> 的方图；改完需要在 iPhone 上删除旧图标再重新「添加到主屏幕」才会更新。</p>
+        <div class="collapse-summary" id="touchSummary">品牌渐变 · 内容 72% · 已生成</div>
+      </div>
+      <div class="collapse-side">
+        <div class="mini-thumb"><canvas id="summaryThumb" width="36" height="36"></canvas></div>
+        <span class="badge ok" id="stateBadge"><span class="dot"></span>已生成合成图</span>
+        <svg class="chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M5 7.5 10 12.5 15 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+    </div>
+
+    <div id="touchBody">
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-state="ready">已生成（可调）</button>
+      <button role="tab" aria-selected="false" data-state="missing">未生成（升级前上传的老图标）</button>
+    </div>
+
+    <div id="readyPanel">
+      <div class="touch-grid">
+        <!-- 源图 -->
+        <div class="thumb-box">
+          <div class="cap">源图（你上传的）</div>
+          <div class="src-thumb"><img id="srcPreview" alt="源图" /></div>
+          <div class="cap" style="margin-top:8px">256×256 · 透明底</div>
+        </div>
+
+        <!-- 合成结果 -->
+        <div class="thumb-box">
+          <div class="cap">桌面图标（合成结果）</div>
+          <div class="out-thumb"><canvas id="out" width="180" height="180"></canvas></div>
+          <div class="cap" style="margin-top:8px">180×180 · 不透明 PNG</div>
+        </div>
+
+        <!-- 控制 -->
+        <div>
+          <div class="field">
+            <div class="field-head">
+              <span class="label">内容占比</span>
+              <span class="val" id="scaleVal">72%</span>
+            </div>
+            <input type="range" id="scale" min="50" max="100" step="1" value="72" />
+            <p class="hint">越小留白越多；源图本身带底板（满版方图）时建议 100%，避免出现「底里再套一块」的双层边框。</p>
+          </div>
+
+          <div class="field">
+            <div class="field-head"><span class="label">背景</span></div>
+            <div class="bg-options" id="bgOptions">
+              <button class="bg-opt" data-bg="gradient" aria-pressed="true"><span class="swatch grad"></span>品牌渐变</button>
+              <button class="bg-opt" data-bg="white" aria-pressed="false"><span class="swatch white"></span>纯白</button>
+              <button class="bg-opt" data-bg="black" aria-pressed="false"><span class="swatch black"></span>纯黑</button>
+              <button class="bg-opt" data-bg="cover" aria-pressed="false"><span class="swatch cover"></span>原图铺满</button>
+              <button class="bg-opt" data-bg="custom" aria-pressed="false"><span class="swatch" id="customSwatch" style="background:#1f2937"></span>自定义</button>
+            </div>
+            <p class="hint">「原图铺满」会忽略内容占比，直接把源图 cover 到整块（适合自带圆角底板的整图）。</p>
+
+            <div class="custom-bg" id="customBgPanel" hidden>
+              <div class="custom-row">
+                <label class="color-chip" style="background:#1f2937" title="主色">
+                  <input type="color" id="color1" value="#1f2937" />
+                                  </label>
+                <label class="color-chip" id="color2Chip" style="background:#4464ee" title="次色">
+                  <input type="color" id="color2" value="#4464ee" />
+                                  </label>
+                <label class="switch-inline">
+                  <input type="checkbox" id="useGradient" checked />
+                  <span>双色渐变</span>
+                </label>
+                <button class="btn btn-mini" id="pickColorBtn">从原图取色</button>
+              </div>
+              <p class="hint" id="contrastHint">左为主色、右为次色（勾选「双色渐变」时两色按 45° 渐变铺底）。背景与 logo 颜色太接近时图形会糊掉，取色后请对着左侧预览确认。</p>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn" id="resetBtn">恢复默认参数</button>
+            <div class="spacer"></div>
+            <button class="btn">仅下载预览</button>
+            <button class="btn btn-primary" id="applyBtn">应用到桌面图标</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="desktop-strip">
+        <div>
+          <div class="cap" style="font-size:11px;color:var(--tx-3);margin-bottom:6px">iOS 桌面观感</div>
+          <div class="ios-home"><canvas id="home180" width="180" height="180"></canvas></div>
+        </div>
+        <div>
+          <div class="cap" style="font-size:11px;color:var(--tx-3);margin-bottom:6px">桌面实际尺寸（约 60px）</div>
+          <div class="mini-home"><canvas id="home60" width="60" height="60"></canvas></div>
+          <p class="hint" style="max-width:220px">缩到真实尺寸再确认一次：文字型 logo 缩到这个大小容易糊，建议加大内容占比或换成图形标记。</p>
+        </div>
+      </div>
+
+      <p class="note-line">
+        保存逻辑：参数只影响「桌面图标」这一张合成图，不改你的原图；点「应用到桌面图标」后重新生成并落盘，
+        浏览器标签页图标（favicon）仍用原图。
+      </p>
+    </div>
+
+    <div id="missingPanel" hidden>
+      <div class="notice">
+        <span>⚠️</span>
+        <div>
+          <b>当前没有这张合成图</b>（你的品牌图标是在旧版本上传的，那时还没有自动合成）。
+          此时 iPhone 添加到桌面会拿到平台默认的蓝色 N。
+          <br />点下面的按钮，用你现在这张原图立即生成一张，无需重新上传。
+        </div>
+      </div>
+      <div class="desktop-strip" style="margin-top:16px">
+        <div>
+          <div class="cap" style="font-size:11px;color:var(--tx-3);margin-bottom:6px">现在 iPhone 上看到的</div>
+          <div class="ios-home"><canvas id="defaultHome" width="180" height="180"></canvas></div>
+        </div>
+        <div style="padding-top:22px">
+          <button class="btn btn-primary">用当前原图生成桌面图标</button>
+          <p class="hint">生成后仍需要到 iPhone 上删除旧图标、重新「添加到主屏幕」。</p>
+        </div>
+      </div>
+    </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>五种背景在 iOS 桌面上的效果</h2>
+    <p class="sub">同一张源图、同一内容占比，只换背景。左起：品牌渐变 / 纯白 / 纯黑 / 原图铺满 / 自定义（跟随上面的取色）。<br />
+      <span style="color:#b45309">注意「纯白」那张几乎看不见 —— 本原型的 demo logo 是白色 N，白底会把白色吃掉。真实上传时同理：背景要和 logo 颜色拉开对比。</span>
+    </p>
+    <div class="scene" id="sceneRow"></div>
+  </div>
+</div>
+
+<script>
+/* ---------------- 源图：内联 SVG（模拟用户上传的品牌 logo，透明底） ---------------- */
+const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b5bf0"/><stop offset="1" stop-color="#3f5cf0"/>
+    </linearGradient>
+  </defs>
+  <path d="M78 186V70h22l56 74V70h22v116h-22l-56-74v74z" fill="#ffffff"/>
+  <circle cx="176" cy="176" r="11" fill="#7dd3fc"/>
+  <circle cx="78" cy="186" r="9" fill="#a5f3fc"/>
+</svg>`;
+
+const DEFAULT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180">
+  <defs>
+    <linearGradient id="dg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4c4ce6"/><stop offset="1" stop-color="#4464ee"/>
+    </linearGradient>
+  </defs>
+  <rect width="180" height="180" fill="url(#dg)"/>
+  <g transform="translate(25.2 25.2) scale(0.50625)">
+    <path d="M78 186V70h22l56 74V70h22v116h-22l-56-74v74z" fill="#fff"/>
+    <circle cx="176" cy="176" r="11" fill="#7dd3fc"/>
+    <circle cx="78" cy="186" r="9" fill="#a5f3fc"/>
+  </g>
+</svg>`;
+
+const logoDataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO_SVG);
+const defaultDataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(DEFAULT_SVG);
+
+document.getElementById('srcPreview').src = logoDataUrl;
+document.getElementById('logoThumb').style.backgroundImage = `url("${logoDataUrl}")`;
+
+const logoImg = new Image();
+let logoReady = false;
+logoImg.onload = () => { logoReady = true; render(); };
+logoImg.src = logoDataUrl;
+
+/* 默认图标（平台内置）画到「未生成」状态的 iOS 观感里 */
+const defaultImg = new Image();
+defaultImg.onload = () => {
+  const c = document.getElementById('defaultHome');
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 180, 180);
+  ctx.drawImage(defaultImg, 0, 0, 180, 180);
+};
+defaultImg.src = defaultDataUrl;
+
+/* ---------------- 合成逻辑：与组件实现同口径 ---------------- */
+const SIZE = 180;
+const GRADIENT = ['#4c4ce6', '#4464ee'];
+
+function compose(canvas, { scale = 0.72, background = 'gradient' } = {}) {
+  const ctx = canvas.getContext('2d');
+  const s = canvas.width;
+  ctx.clearRect(0, 0, s, s);
+
+  if (background === 'cover') {
+    // 与组件实现一致：铺满模式也先铺品牌渐变底，源图的透明四角透出渐变而不是黑角
+    const cg = ctx.createLinearGradient(0, 0, s, s);
+    cg.addColorStop(0, GRADIENT[0]);
+    cg.addColorStop(1, GRADIENT[1]);
+    ctx.fillStyle = cg;
+    ctx.fillRect(0, 0, s, s);
+    if (!logoReady) return;
+    const cw = logoImg.naturalWidth || logoImg.width || 0;
+    const ch = logoImg.naturalHeight || logoImg.height || 0;
+    const ck = cw > 0 && ch > 0 ? Math.max(s / cw, s / ch) : 1;
+    const cdw = cw > 0 ? cw * ck : s;
+    const cdh = ch > 0 ? ch * ck : s;
+    ctx.drawImage(logoImg, (s - cdw) / 2, (s - cdh) / 2, cdw, cdh);
+    return;
+  }
+
+  if (background === 'white') ctx.fillStyle = '#ffffff';
+  else if (background === 'black') ctx.fillStyle = '#0f172a';
+  else if (background === 'custom') {
+    if (state.customGradient) {
+      const g = ctx.createLinearGradient(0, 0, s, s);
+      g.addColorStop(0, state.customColor);
+      g.addColorStop(1, state.customColor2);
+      ctx.fillStyle = g;
+    } else {
+      ctx.fillStyle = state.customColor;
+    }
+  } else {
+    const g = ctx.createLinearGradient(0, 0, s, s);
+    g.addColorStop(0, GRADIENT[0]);
+    g.addColorStop(1, GRADIENT[1]);
+    ctx.fillStyle = g;
+  }
+  ctx.fillRect(0, 0, s, s);
+
+  if (!logoReady) return;
+  const box = s * scale;
+  const w = logoImg.naturalWidth || logoImg.width || 0;
+  const h = logoImg.naturalHeight || logoImg.height || 0;
+  const k = w > 0 && h > 0 ? Math.min(box / w, box / h) : 1;
+  const dw = w > 0 ? w * k : box;
+  const dh = h > 0 ? h * k : box;
+  ctx.drawImage(logoImg, (s - dw) / 2, (s - dh) / 2, dw, dh);
+}
+
+/* ---------------- 状态 ---------------- */
+const state = {
+  scale: 72,
+  background: 'gradient',
+  customColor: '#1f2937',
+  customColor2: '#4464ee',
+  customGradient: true,
+};
+
+function render() {
+  const cfg = { scale: state.scale / 100, background: state.background };
+  compose(document.getElementById('out'), cfg);
+  compose(document.getElementById('home180'), cfg);
+  compose(document.getElementById('home60'), cfg);
+  document.querySelectorAll('#sceneRow .scene-canvas').forEach((cv) => {
+    compose(cv, { scale: state.scale / 100, background: cv.dataset.bg });
+  });
+  syncCollapseSummary();
+}
+
+/* ---------------- 折叠 ---------------- */
+const touchCard = document.querySelector('.touch-card');
+const touchHead = document.getElementById('touchHead');
+const touchSummary = document.getElementById('touchSummary');
+const BG_LABEL = { gradient: '品牌渐变', white: '纯白', black: '纯黑', cover: '原图铺满', custom: '自定义色' };
+
+function syncCollapseSummary() {
+  const bg = state.background === 'custom'
+    ? (state.customGradient ? '自定义色（渐变）' : '自定义色')
+    : BG_LABEL[state.background];
+  const genState = document.getElementById('missingPanel').hidden ? '已生成' : '未生成合成图';
+  touchSummary.textContent = `${bg} · 内容 ${state.scale}% · ${genState}`;
+  compose(document.getElementById('summaryThumb'), { scale: state.scale / 100, background: state.background });
+}
+
+function setCollapsed(collapsed) {
+  touchCard.classList.toggle('collapsed', collapsed);
+  touchHead.setAttribute('aria-expanded', String(!collapsed));
+  if (!collapsed) render();
+}
+
+touchHead.addEventListener('click', () => setCollapsed(!touchCard.classList.contains('collapsed')));
+touchHead.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    setCollapsed(!touchCard.classList.contains('collapsed'));
+  }
+});
+
+/* ?collapsed=1 直接以折叠态打开（便于评审折叠摘要） */
+if (new URLSearchParams(location.search).get('collapsed') === '1') setCollapsed(true);
+
+/* 场景对比：四种背景各一块 iOS 桌面观感 */
+const sceneRow = document.getElementById('sceneRow');
+[['gradient', '品牌渐变'], ['white', '纯白'], ['black', '纯黑'], ['cover', '原图铺满'], ['custom', '自定义（当前色）']].forEach(([bg, label]) => {
+  const item = document.createElement('div');
+  item.className = 'item';
+  const home = document.createElement('div');
+  home.className = 'ios-home';
+  home.style.width = '112px'; home.style.height = '112px'; home.style.borderRadius = '26px';
+  const cv = document.createElement('canvas');
+  cv.width = 180; cv.height = 180; cv.className = 'scene-canvas'; cv.dataset.bg = bg;
+  home.appendChild(cv);
+  const cap = document.createElement('div');
+  cap.className = 'cap'; cap.textContent = label;
+  item.append(home, cap);
+  sceneRow.appendChild(item);
+});
+
+/* 滑块 */
+const scaleInput = document.getElementById('scale');
+const scaleVal = document.getElementById('scaleVal');
+scaleInput.addEventListener('input', () => {
+  state.scale = Number(scaleInput.value);
+  scaleVal.textContent = state.scale + '%';
+  render();
+});
+
+/* 背景单选 */
+document.getElementById('bgOptions').addEventListener('click', (e) => {
+  const btn = e.target.closest('.bg-opt');
+  if (!btn) return;
+  state.background = btn.dataset.bg;
+  document.querySelectorAll('#bgOptions .bg-opt').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b === btn));
+  });
+  syncCustomPanel();
+  render();
+});
+
+/* 恢复默认 */
+document.getElementById('resetBtn').addEventListener('click', () => {
+  state.scale = 72; state.background = 'gradient';
+  scaleInput.value = '72'; scaleVal.textContent = '72%';
+  document.querySelectorAll('#bgOptions .bg-opt').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.bg === 'gradient'));
+  });
+  state.customColor = '#1f2937';
+  state.customColor2 = '#4464ee';
+  state.customGradient = true;
+  document.getElementById('color1').value = '#1f2937';
+  document.getElementById('color2').value = '#4464ee';
+  document.getElementById('customSwatch').style.background = '#1f2937';
+  document.getElementById('useGradient').checked = true;
+  syncCustomPanel();
+  render();
+});
+
+/* 应用（原型：只给反馈，不落盘） */
+document.getElementById('applyBtn').addEventListener('click', () => {
+  const btn = document.getElementById('applyBtn');
+  const text = btn.textContent;
+  btn.textContent = '已应用 ✓';
+  setTimeout(() => { btn.textContent = text; }, 1400);
+});
+
+/* ---------------- 自定义背景 ---------------- */
+const customPanel = document.getElementById('customBgPanel');
+const color1 = document.getElementById('color1');
+const color2 = document.getElementById('color2');
+const color2Chip = document.getElementById('color2Chip');
+const customSwatch = document.getElementById('customSwatch');
+const useGradient = document.getElementById('useGradient');
+
+function syncCustomPanel() {
+  customPanel.hidden = state.background !== 'custom';
+  color2Chip.style.opacity = state.customGradient ? '1' : '.35';
+  color2Chip.style.pointerEvents = state.customGradient ? 'auto' : 'none';
+}
+syncCustomPanel();
+
+color1.addEventListener('input', () => {
+  state.customColor = color1.value;
+  customSwatch.style.background = color1.value;
+  render();
+});
+color2.addEventListener('input', () => {
+  state.customColor2 = color2.value;
+  color2Chip.style.background = color2.value;
+  render();
+});
+useGradient.addEventListener('change', () => {
+  state.customGradient = useGradient.checked;
+  syncCustomPanel();
+  render();
+});
+document.getElementById('pickColorBtn').addEventListener('click', () => {
+  if (!logoReady) return;
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(logoImg, 0, 0, 256, 256);
+  let r = 0, g = 0, b = 0, n = 0;
+  try {
+    const d = ctx.getImageData(0, 0, 256, 256).data;
+    for (let i = 0; i < d.length; i += 4) {
+      // 跳过透明与近白像素：白 logo 取色会得到一片白，没有参考价值
+      if (d[i + 3] > 200 && d[i] + d[i + 1] + d[i + 2] < 600) {
+        r += d[i]; g += d[i + 1]; b += d[i + 2]; n += 1;
+      }
+    }
+  } catch (err) { /* 跨源污染时静默放弃 */ }
+  if (!n) {
+    document.getElementById('contrastHint').textContent =
+      '原图的不透明区域偏白（或全是半透明），取不到有参考价值的颜色，请手动挑一个深色底。';
+    return;
+  }
+  const hex = '#' + [r, g, b].map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join('');
+  state.customColor = hex;
+  color1.value = hex;
+  customSwatch.style.background = hex;
+  render();
+});
+
+/* ?bg=custom 直接以自定义态打开（便于截图/评审） */
+if (new URLSearchParams(location.search).get('bg') === 'custom') {
+  state.background = 'custom';
+  document.querySelectorAll('#bgOptions .bg-opt').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.bg === 'custom'));
+  });
+  syncCustomPanel();
+  render();
+}
+
+/* 状态切换（演示「升级前上传的老图标」空态） */
+const badge = document.getElementById('stateBadge');
+document.querySelector('.tabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-state]');
+  if (!btn) return;
+  const missing = btn.dataset.state === 'missing';
+  document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+  document.getElementById('readyPanel').hidden = missing;
+  document.getElementById('missingPanel').hidden = !missing;
+  badge.className = missing ? 'badge warn' : 'badge ok';
+  badge.innerHTML = missing
+    ? '<span class="dot"></span>未生成合成图'
+    : '<span class="dot"></span>已生成合成图';
+  syncCollapseSummary();
+});
+</script>
+</body>
+</html>

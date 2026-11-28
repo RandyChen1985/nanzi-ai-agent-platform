@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Body, File, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
@@ -13,6 +13,7 @@ from app.services.branding_settings_service import (
     APPLE_TOUCH_ICON_FILENAME,
     BRANDING_UPLOAD_DIR,
     BrandingSettingsService,
+    normalize_apple_touch_params,
 )
 from app.services.ai.ragflow_client import RagFlowClient
 from app.schemas.system_config import ConfigHistoryItem
@@ -37,6 +38,36 @@ ALLOWED_ICON_TYPES = {
 # Apple touch icon 由前端 canvas 合成为 PNG 后随原图提交，固定 image/png。
 ALLOWED_APPLE_TOUCH_ICON_TYPES = {"image/png": ".png"}
 MAX_ICON_BYTES = 512 * 1024
+
+
+def _apple_touch_icon_url() -> Optional[str]:
+    """已生成的桌面图标 URL；文件不存在返回 None（前端据此显示「未生成」态）。
+
+    带 ``?v=<mtime>`` 而不是随机串：内容没变时 URL 稳定，浏览器缓存仍能命中；
+    重新生成后立刻换 URL，预览不用手动刷新。
+    """
+    path = os.path.join(BRANDING_UPLOAD_DIR, APPLE_TOUCH_ICON_FILENAME)
+    if not os.path.isfile(path):
+        return None
+    try:
+        # 毫秒级：同一秒内连续应用两次（不同参数）也要换 URL，否则浏览器会命中旧图
+        version = int(os.path.getmtime(path) * 1000)
+    except OSError:
+        version = int(time.time() * 1000)
+    return f"/branding/{APPLE_TOUCH_ICON_FILENAME}?v={version}"
+
+
+def _apple_touch_params_from_form(scale: Optional[str], background: Optional[str],
+                                  color1: Optional[str], color2: Optional[str],
+                                  gradient: Optional[str]) -> Dict[str, Any]:
+    """把可选表单字段收敛成合法参数；缺省字段回退默认值（后端永远是参数权威）。"""
+    return normalize_apple_touch_params({
+        "scale": scale,
+        "background": background,
+        "color1": color1,
+        "color2": color2,
+        "gradient": gradient,
+    })
 
 @router.get("/configs/{key}/history", response_model=List[ConfigHistoryItem])
 async def get_config_history(
@@ -1075,8 +1106,14 @@ async def get_image_generation_status(
 async def get_branding_settings(
     user: Dict = Depends(require_permission("menu", "menu:system:config"))
 ):
-    """获取品牌个性化配置（管理端）。"""
-    return await BrandingSettingsService.get_raw_settings()
+    """获取品牌个性化配置（管理端）。
+
+    额外返回 ``apple_touch_icon_url``：iPhone 桌面图标是否已生成、当前是哪一版。
+    前端用它渲染预览并区分「已生成 / 未生成（升级前上传的老图标）」两种状态。
+    """
+    settings = await BrandingSettingsService.get_raw_settings()
+    settings["apple_touch_icon_url"] = _apple_touch_icon_url()
+    return settings
 
 
 @router.put("/branding")
@@ -1097,13 +1134,20 @@ async def update_branding_settings(
         default_agent_name=body.default_agent_name,
         changed_by=user.get("user_name", "admin"),
     )
-    return await BrandingSettingsService.get_raw_settings()
+    settings = await BrandingSettingsService.get_raw_settings()
+    settings["apple_touch_icon_url"] = _apple_touch_icon_url()
+    return settings
 
 
 @router.post("/branding/icon")
 async def upload_branding_icon(
     file: UploadFile = File(...),
     apple_touch_icon: Optional[UploadFile] = File(None),
+    apple_touch_scale: Optional[str] = Form(None),
+    apple_touch_background: Optional[str] = Form(None),
+    apple_touch_color1: Optional[str] = Form(None),
+    apple_touch_color2: Optional[str] = Form(None),
+    apple_touch_gradient: Optional[str] = Form(None),
     user: Dict = Depends(require_permission("element", "element:system:config_save")),
 ):
     """上传品牌 Logo / Favicon（PNG/JPEG/WebP/SVG，最大 512KB）。
@@ -1141,15 +1185,79 @@ async def upload_branding_icon(
     if apple_touch_data is not None:
         with open(apple_touch_path, "wb") as f:
             f.write(apple_touch_data)
-    elif os.path.isfile(apple_touch_path):
-        try:
-            os.remove(apple_touch_path)
-        except OSError as exc:
-            # 删不掉不影响主流程：路由侧还会校验文件是否属于当前品牌，最坏是多一张旧图
-            logging.warning("Failed to remove stale apple touch icon %s: %s", apple_touch_path, exc)
+    # 没带合成图时**保留**旧图：这条分支几乎只在浏览器合成真的失败时出现，
+    # 为它删掉一张正在生效的桌面图标，等于让 iOS 立刻退回默认图；换品牌时前端正常都会
+    # 带上新合成图，真要清空请走「还原默认」（那里会删）。
+
+    if apple_touch_data is not None:
+        # 只有真的带来了合成图才写参数：否则「只换 favicon」的调用会把管理员调好的
+        # 桌面图标参数冲成表单默认值。
+        params = _apple_touch_params_from_form(
+            apple_touch_scale,
+            apple_touch_background,
+            apple_touch_color1,
+            apple_touch_color2,
+            apple_touch_gradient,
+        )
+        await BrandingSettingsService.save_apple_touch_params(
+            params, changed_by=user.get("user_name", "admin")
+        )
+    else:
+        # 没带合成图：把「已存储」的参数回给前端，而不是表单默认值，
+        # 否则前端会把本地调好的参数覆盖成默认，界面与实际配置对不上。
+        stored = await BrandingSettingsService.get_raw_settings()
+        params = stored.get("apple_touch_icon_params") or {}
 
     icon_url = f"/branding/{filename}?t={int(time.time())}"
-    return {"icon_url": icon_url, "apple_touch_icon": bool(apple_touch_data)}
+    return {
+        "icon_url": icon_url,
+        "apple_touch_icon": bool(apple_touch_data),
+        "apple_touch_icon_url": _apple_touch_icon_url(),
+        "apple_touch_icon_params": params,
+    }
+
+
+@router.post("/branding/icon/apple-touch")
+async def upload_apple_touch_icon(
+    apple_touch_icon: UploadFile = File(...),
+    apple_touch_scale: Optional[str] = Form(None),
+    apple_touch_background: Optional[str] = Form(None),
+    apple_touch_color1: Optional[str] = Form(None),
+    apple_touch_color2: Optional[str] = Form(None),
+    apple_touch_gradient: Optional[str] = Form(None),
+    user: Dict = Depends(require_permission("element", "element:system:config_save")),
+):
+    """单独（重）生成 iPhone 桌面图标，不动 favicon 原图。
+
+    两个场景：① 管理员只调缩放/背景，只想重出这一张；② 品牌图标是旧版本上传的、
+    库里还没有合成图（此时 iOS 只能拿到默认图），用现有原图补生成一次即可，
+    不需要重新上传原图。
+    """
+    touch_type = (apple_touch_icon.content_type or "").lower()
+    if touch_type not in ALLOWED_APPLE_TOUCH_ICON_TYPES:
+        raise HTTPException(status_code=400, detail="桌面图标必须是 PNG 图片")
+    data = await apple_touch_icon.read()
+    if len(data) > MAX_ICON_BYTES:
+        raise HTTPException(status_code=400, detail="桌面图标大小不能超过 512KB")
+
+    os.makedirs(BRANDING_UPLOAD_DIR, exist_ok=True)
+    with open(os.path.join(BRANDING_UPLOAD_DIR, APPLE_TOUCH_ICON_FILENAME), "wb") as f:
+        f.write(data)
+
+    params = _apple_touch_params_from_form(
+        apple_touch_scale,
+        apple_touch_background,
+        apple_touch_color1,
+        apple_touch_color2,
+        apple_touch_gradient,
+    )
+    await BrandingSettingsService.save_apple_touch_params(
+        params, changed_by=user.get("user_name", "admin")
+    )
+    return {
+        "apple_touch_icon_url": _apple_touch_icon_url(),
+        "apple_touch_icon_params": params,
+    }
 
 
 @router.post("/branding/icon/reset")
@@ -1172,7 +1280,12 @@ async def reset_branding_icon(
             logging.warning("Failed to remove branding icon %s: %s", path, exc)
 
     raw = await BrandingSettingsService.reset_icon(changed_by=user.get("user_name", "admin"))
-    return {"icon_url": raw["icon_url"], "removed": removed}
+    return {
+        "icon_url": raw["icon_url"],
+        "removed": removed,
+        "apple_touch_icon_url": _apple_touch_icon_url(),
+        "apple_touch_icon_params": raw["apple_touch_icon_params"],
+    }
 
 
 # --- Log & Partition Management Endpoints (Admin Only) ---
