@@ -19,6 +19,8 @@ import pytest
 pytestmark = pytest.mark.no_infrastructure
 
 ROOT = Path(__file__).resolve().parents[2]
+UTIL = (ROOT / "frontend/src/utils/appleTouchIcon.ts").read_text(encoding="utf-8")
+COMPONENT = (ROOT / "frontend/src/components/system/BrandingAppleTouchIcon.vue").read_text(encoding="utf-8")
 INDEX_HTML = (ROOT / "frontend/index.html").read_text(encoding="utf-8")
 SYSTEM_CONFIG = (ROOT / "frontend/src/views/SystemConfig.vue").read_text(encoding="utf-8")
 USE_BRANDING = (ROOT / "frontend/src/composables/useBranding.ts").read_text(encoding="utf-8")
@@ -37,32 +39,35 @@ def test_index_keeps_fixed_apple_touch_icon_path_and_declares_home_screen_meta()
 
 
 def test_upload_composes_an_opaque_180_square_for_the_home_screen_icon():
-    """透明底直接当桌面图标会被 iOS 垫黑底：必须合成满版不透明方图后再上传。"""
-    assert "const buildAppleTouchIconBlob = async (source: Blob): Promise<Blob | null> => {" in SYSTEM_CONFIG
-    assert "const APPLE_TOUCH_ICON_SIZE = 180" in SYSTEM_CONFIG
-    assert "const APPLE_TOUCH_ICON_CONTENT_RATIO = 0.72" in SYSTEM_CONFIG
-    assert "const APPLE_TOUCH_ICON_GRADIENT = ['#4c4ce6', '#4464ee'] as const" in SYSTEM_CONFIG
-    # 渐变铺底必须在画图之前
-    assert SYSTEM_CONFIG.index("ctx.fillRect(0, 0, APPLE_TOUCH_ICON_SIZE, APPLE_TOUCH_ICON_SIZE)") < (
-        SYSTEM_CONFIG.index("ctx.drawImage(")
-    )
-    assert "canvas.toBlob(resolve, 'image/png')" in SYSTEM_CONFIG
-    assert "URL.revokeObjectURL(objectUrl)" in SYSTEM_CONFIG
+    """透明底直接当桌面图标会被 iOS 垫黑底：必须合成满版不透明方图后再上传。
+
+    合成实现在 utils/appleTouchIcon.ts（2026-11-28 的参数化重构把它从配置页抽了出去，
+    因为预览与「应用」都要复用它），断言跟着搬家、口径不变。
+    """
+    assert "export const APPLE_TOUCH_ICON_SIZE = 180" in UTIL
+    assert "const BRAND_GRADIENT = ['#4c4ce6', '#4464ee'] as const" in UTIL
+    compose_fn = UTIL[UTIL.index("export async function buildAppleTouchIconCanvas("):]
+    compose_fn = compose_fn[: compose_fn.index("\n}\n")]
+    # 背景铺底必须在画图之前
+    assert compose_fn.index("applyBackground(ctx, APPLE_TOUCH_ICON_SIZE, normalized)") < compose_fn.index("ctx.drawImage(")
+    assert "canvas.toBlob(resolve, 'image/png')" in UTIL
+    assert "URL.revokeObjectURL(objectUrl)" in UTIL
     # 与 favicon 分两个字段提交：后端一个存原图、一个存桌面图
     assert "form.append('file', uploadFile)" in SYSTEM_CONFIG
     assert "form.append('apple_touch_icon'" in SYSTEM_CONFIG
-    # 换了品牌图之后，桌面图标是缓存的，文案必须说清要重新添加
-    assert "重新添加到主屏幕" in SYSTEM_CONFIG
+    # 换了品牌图之后，桌面图标是缓存的：配置页说明与保存成功 toast 各要说清一次
+    assert "iPhone 桌面图标" in SYSTEM_CONFIG
+    assert "添加到主屏幕" in COMPONENT
 
 
 def test_uploaded_full_bleed_logo_is_covered_not_letterboxed():
     """自带底板/圆角的整图按 cover 铺满，否则「渐变底 + 内缩的带底图标」会叠出双层圆角。"""
-    assert "const APPLE_TOUCH_ICON_FULL_BLEED_RATIO = 0.55" in SYSTEM_CONFIG
-    assert "const measureOpaqueCoverage = (image: HTMLImageElement): number => {" in SYSTEM_CONFIG
-    assert "const fullBleed = measureOpaqueCoverage(image) >= APPLE_TOUCH_ICON_FULL_BLEED_RATIO" in SYSTEM_CONFIG
+    assert "export const APPLE_TOUCH_FULL_BLEED_RATIO = 0.55" in UTIL
+    assert "export function measureImage(image: HTMLImageElement" in UTIL
+    assert "normalized.background === 'cover' || metrics.coverage >= APPLE_TOUCH_FULL_BLEED_RATIO" in UTIL
     # 满版走 max（cover），孤立图标走 min（contain）
-    assert "Math.max(APPLE_TOUCH_ICON_SIZE / naturalWidth, APPLE_TOUCH_ICON_SIZE / naturalHeight)" in SYSTEM_CONFIG
-    assert "Math.min(box / naturalWidth, box / naturalHeight)" in SYSTEM_CONFIG
+    assert "Math.max(APPLE_TOUCH_ICON_SIZE / naturalWidth, APPLE_TOUCH_ICON_SIZE / naturalHeight)" in UTIL
+    assert "Math.min(box / naturalWidth, box / naturalHeight)" in UTIL
 
 
 def test_apple_touch_icon_route_precedes_spa_fallback():
@@ -79,7 +84,12 @@ def test_upload_endpoint_persists_and_clears_the_home_screen_variant():
     assert "apple_touch_icon: Optional[UploadFile] = File(None)" in SYSTEM_ENDPOINTS
     assert "APPLE_TOUCH_ICON_FILENAME" in SYSTEM_ENDPOINTS
     assert "if apple_touch_data is not None:" in SYSTEM_ENDPOINTS
-    assert "os.remove(apple_touch_path)" in SYSTEM_ENDPOINTS
+    assert "if apple_touch_data is not None:" in SYSTEM_ENDPOINTS
+    # 2026-11-29 review 改为「保留旧图」：这条分支几乎只在浏览器合成失败时出现，
+    # 为它删掉一张正在生效的桌面图标等于让 iOS 立刻退回默认图；清空请走「还原默认」。
+    upload_fn = SYSTEM_ENDPOINTS[SYSTEM_ENDPOINTS.index("async def upload_branding_icon("):]
+    upload_fn = upload_fn[: upload_fn.index('@router.post("/branding/icon/apple-touch")')]
+    assert "os.remove(apple_touch_path)" not in upload_fn
     # 还原默认图标时一并清理，避免下一次启用新品牌时抓到一个旧文件
     assert "filenames.append(APPLE_TOUCH_ICON_FILENAME)" in SYSTEM_ENDPOINTS
 

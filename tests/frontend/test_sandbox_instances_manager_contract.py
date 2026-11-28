@@ -76,3 +76,32 @@ def test_idle_reclaim_quota_explains_the_referenced_relaxation():
     sandbox_note = sandbox_note[: sandbox_note.index("}\n") + 1]
     assert "按 4 倍放宽" in sandbox_note
     assert "沙箱实例面板会标出当前生效的倍数" in sandbox_note
+
+
+def test_bulk_cleanup_shows_progress_feedback():
+    """一键清理逐台销毁可能几十秒：必须让用户看见"在动"，否则点完像没反应。
+
+    用户反馈：点「无孤儿/僵死需清理」/「一键清理」后没有任何反馈，过一会刷新才发现清完了。
+    现在：按钮转 spinner + 已等待秒数、列表上方状态条、其它操作禁用、完成后自动刷新并提示台数。
+    """
+    modal_src = MODAL.read_text(encoding="utf-8")
+
+    assert "const cleaning = ref(false)" in modal_src
+    assert "const cleaningElapsed = ref(0)" in modal_src
+    # 计时器：进入清理态启动、finally 里停掉，卸载时也要清
+    assert "cleaningTimer = setInterval(" in modal_src
+    assert "stopCleaningTimer()" in modal_src
+    assert modal_src.count("stopCleaningTimer()") >= 3
+    # 按钮文案与 spinner
+    assert "正在清理…已等待 ${cleaningElapsed}s" in modal_src
+    assert 'v-if="cleaning"' in modal_src
+    assert 'class="h-3.5 w-3.5 animate-spin"' in modal_src
+    # 列表上方的进度条
+    assert "正在回收孤儿与僵死沙箱…已等待 {{ cleaningElapsed }}s" in modal_src
+    assert "完成后会自动刷新列表" in modal_src
+    # 结果提示带耗时 + 完成后自动刷新
+    assert "一键清理完成（用时 ${elapsed}s）" in modal_src
+    cleanup_fn = modal_src[modal_src.index("const executeCleanupStale = async"):]
+    cleanup_fn = cleanup_fn[: cleanup_fn.index("\n}\n")]
+    assert "await fetchInstances(true)" in cleanup_fn
+    assert "operating.value = true" in cleanup_fn

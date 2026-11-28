@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import time
 from typing import Any, Dict, Optional
 
@@ -38,6 +40,92 @@ def _normalize_default_agent_name(value: Optional[str]) -> str:
     return name
 
 
+#: iPhone 桌面图标（apple touch icon）的合成参数，存成单个 JSON 配置键。
+#:
+#: 放在 ``branding`` 分类下有两个原因：① 不污染「参数配置」页的分类列表
+#: （``ConfigService.get_all_configs_grouped`` 会跳过 ``branding`` / ``internal``）；
+#: ② 与品牌其它字段同源，保存品牌设置时一起写，不会出现「图变了参数没变」。
+APPLE_TOUCH_PARAMS_KEY = "branding.apple_touch_icon"
+
+APPLE_TOUCH_ICON_MIN_SCALE = 0.5
+APPLE_TOUCH_ICON_MAX_SCALE = 1.0
+#: 背景模式：品牌渐变 / 纯白 / 纯黑 / 原图铺满 / 自定义颜色
+APPLE_TOUCH_BACKGROUND_MODES = ("gradient", "white", "black", "cover", "custom")
+DEFAULT_APPLE_TOUCH_PARAMS: Dict[str, Any] = {
+    "scale": 0.72,
+    "background": "gradient",
+    "color1": "#4c4ce6",
+    "color2": "#4464ee",
+    "gradient": True,
+}
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _coerce_scale(value: Any) -> float:
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_APPLE_TOUCH_PARAMS["scale"]
+    if number != number:  # NaN
+        return DEFAULT_APPLE_TOUCH_PARAMS["scale"]
+    return round(min(APPLE_TOUCH_ICON_MAX_SCALE, max(APPLE_TOUCH_ICON_MIN_SCALE, number)), 2)
+
+
+def _coerce_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def _coerce_color(value: Any, default: str) -> str:
+    text = str(value or "").strip()
+    return text.lower() if _HEX_COLOR_RE.match(text) else default
+
+
+def normalize_apple_touch_params(raw: Any) -> Dict[str, Any]:
+    """把任意来源（前端表单 / 库里旧 JSON / 缺省）收敛成合法参数。
+
+    非法字段逐项回退默认值而不是整组丢弃：管理员调好的缩放不该因为颜色写错就一起没了。
+    """
+    if not isinstance(raw, dict):
+        return dict(DEFAULT_APPLE_TOUCH_PARAMS)
+    background = str(raw.get("background") or "").strip().lower()
+    if background not in APPLE_TOUCH_BACKGROUND_MODES:
+        background = DEFAULT_APPLE_TOUCH_PARAMS["background"]
+    return {
+        "scale": _coerce_scale(raw.get("scale", DEFAULT_APPLE_TOUCH_PARAMS["scale"])),
+        "background": background,
+        "color1": _coerce_color(raw.get("color1"), DEFAULT_APPLE_TOUCH_PARAMS["color1"]),
+        "color2": _coerce_color(raw.get("color2"), DEFAULT_APPLE_TOUCH_PARAMS["color2"]),
+        "gradient": _coerce_bool(raw.get("gradient"), DEFAULT_APPLE_TOUCH_PARAMS["gradient"]),
+    }
+
+
+def parse_apple_touch_params(value: Any) -> Dict[str, Any]:
+    """解析库里的 JSON 字符串；空值、坏 JSON、非对象一律回退默认参数。"""
+    if isinstance(value, dict):
+        return normalize_apple_touch_params(value)
+    text = str(value or "").strip()
+    if not text:
+        return dict(DEFAULT_APPLE_TOUCH_PARAMS)
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return dict(DEFAULT_APPLE_TOUCH_PARAMS)
+    return normalize_apple_touch_params(parsed)
+
+
+def serialize_apple_touch_params(params: Any) -> str:
+    """归一化后序列化：库里永远只存这一种形状，前端不必猜兼容分支。"""
+    return json.dumps(normalize_apple_touch_params(params), ensure_ascii=False, sort_keys=True)
+
+
 class BrandingSettingsService:
     CONFIG_ENABLED = "branding.enabled"
     CONFIG_PRODUCT_NAME = "branding.product_name"
@@ -48,6 +136,7 @@ class BrandingSettingsService:
     CONFIG_CONTACT_MARKDOWN = "branding.contact_markdown"
     CONFIG_COPYRIGHT_TEXT = "branding.copyright_text"
     CONFIG_DEFAULT_AGENT_NAME = "branding.default_agent_name"
+    CONFIG_APPLE_TOUCH_PARAMS = APPLE_TOUCH_PARAMS_KEY
 
     # 进程内提示词品牌名缓存（同步读取路径用）
     _prompt_brand_name: Optional[str] = None
@@ -131,6 +220,9 @@ class BrandingSettingsService:
             "default_agent_name": _normalize_default_agent_name(
                 await ConfigService.get(cls.CONFIG_DEFAULT_AGENT_NAME, DEFAULT_AGENT_NAME)
             ),
+            "apple_touch_icon_params": parse_apple_touch_params(
+                await ConfigService.get(cls.CONFIG_APPLE_TOUCH_PARAMS, "")
+            ),
         }
 
     @classmethod
@@ -195,7 +287,36 @@ class BrandingSettingsService:
             category="branding",
             changed_by=changed_by,
         )
+        # 桌面图标的合成参数跟着回默认：还原图标却留着上一家品牌的配色/比例很怪
+        await ConfigService.set_config(
+            cls.CONFIG_APPLE_TOUCH_PARAMS,
+            serialize_apple_touch_params(DEFAULT_APPLE_TOUCH_PARAMS),
+            description="iPhone 桌面图标合成参数（缩放 / 背景）",
+            category="branding",
+            changed_by=changed_by,
+        )
         return await cls.get_raw_settings()
+
+    @classmethod
+    async def save_apple_touch_params(
+        cls,
+        params: Any,
+        changed_by: str = "system",
+    ) -> Dict[str, Any]:
+        """只写 iPhone 桌面图标的合成参数，不触碰品牌其它字段。
+
+        上传图标时如果走 ``update_settings`` 全量写，就得把其余字段原样带回去，
+        一旦漏字段就会把品牌名/副标题静默重置；这里只动一个键。
+        """
+        normalized = normalize_apple_touch_params(params)
+        await ConfigService.set_config(
+            cls.CONFIG_APPLE_TOUCH_PARAMS,
+            serialize_apple_touch_params(normalized),
+            description="iPhone 桌面图标合成参数（缩放 / 背景）",
+            category="branding",
+            changed_by=changed_by,
+        )
+        return normalized
 
     @classmethod
     async def update_settings(
@@ -210,6 +331,7 @@ class BrandingSettingsService:
         contact_markdown: str,
         copyright_text: str,
         default_agent_name: str,
+        apple_touch_icon_params: Optional[Dict[str, Any]] = None,
         changed_by: str = "system",
     ) -> None:
         await ConfigService.set_config(
@@ -275,5 +397,13 @@ class BrandingSettingsService:
             category="branding",
             changed_by=changed_by,
         )
+        if apple_touch_icon_params is not None:
+            await ConfigService.set_config(
+                cls.CONFIG_APPLE_TOUCH_PARAMS,
+                serialize_apple_touch_params(apple_touch_icon_params),
+                description="iPhone 桌面图标合成参数（缩放 / 背景）",
+                category="branding",
+                changed_by=changed_by,
+            )
         # 配置保存后立即刷新提示词品牌名，避免本进程内继续使用旧品牌名。
         await cls.refresh_prompt_brand_name()

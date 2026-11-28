@@ -21,7 +21,13 @@ class BrandingSettings(BaseModel):
 
 
 class BrandingSettingsUpdate(BrandingSettings):
-    pass
+    """品牌字段更新。
+
+    刻意**不**接收 ``apple_touch_icon_params``：桌面图标的参数必须和它的合成图同一次写入
+    （两个上传通道），否则管理员在编辑器里拖了参数却没点「应用」、顺手点了页面底部的
+    「保存品牌配置」，就会出现「库里参数是新的、/apple-touch-icon.png 还是旧图」的静默不一致。
+    前端多传这个字段会被 pydantic 忽略，不会报错。
+    """
 
 
 class PublicBrandingResponse(BaseModel):
