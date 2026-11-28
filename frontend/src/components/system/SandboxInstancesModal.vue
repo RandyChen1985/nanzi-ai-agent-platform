@@ -115,6 +115,18 @@ const { showToast } = useToast()
 const loading = ref(false)
 const statsLoading = ref(false)
 const operating = ref(false)
+/**
+ * 一键清理进行中。清理是逐台销毁（可能几十台），后端要跑几十秒——必须让用户看见"在动"，
+ * 否则点完没反应、过一会刷新才发现清空了，像是按钮坏了。
+ */
+const cleaning = ref(false)
+const cleaningElapsed = ref(0)
+let cleaningTimer: ReturnType<typeof setInterval> | null = null
+
+const stopCleaningTimer = () => {
+  if (cleaningTimer) clearInterval(cleaningTimer)
+  cleaningTimer = null
+}
 const available = ref(true)
 const loadError = ref('')
 const scopeLabel = ref('')
@@ -547,7 +559,15 @@ const executeRestart = async (targetIds: string[]) => {
 }
 
 const executeCleanupStale = async (includeRunningOrphans: boolean) => {
-  if (!props.canManage) return
+  if (!props.canManage || cleaning.value) return
+  const startedAt = Date.now()
+  cleaning.value = true
+  cleaningElapsed.value = 0
+  operating.value = true
+  stopCleaningTimer()
+  cleaningTimer = setInterval(() => {
+    cleaningElapsed.value = Math.floor((Date.now() - startedAt) / 1000)
+  }, 1000)
   try {
     const res = await axios.post('/api/v1/admin/sandbox/instances/cleanup-stale', {
       backend: props.backend,
@@ -556,18 +576,24 @@ const executeCleanupStale = async (includeRunningOrphans: boolean) => {
     const data = res.data?.data ?? res.data
     const succeeded = Number(data?.succeeded ?? 0)
     const failed = Number(data?.failed ?? 0)
+    const elapsed = Math.max(1, Math.round((Date.now() - startedAt) / 1000))
     if (succeeded === 0 && failed === 0) {
       showToast('当前没有符合清理条件的沙箱实例', 'info')
     } else if (failed > 0) {
-      showToast(`一键清理完成：回收 ${succeeded} 台，失败 ${failed} 台`, 'warning')
+      showToast(`一键清理完成（用时 ${elapsed}s）：回收 ${succeeded} 台，失败 ${failed} 台`, 'warning')
     } else {
-      showToast(`一键清理完成，共回收 ${succeeded} 台沙箱`, 'success')
+      showToast(`一键清理完成（用时 ${elapsed}s），共回收 ${succeeded} 台沙箱`, 'success')
     }
     closeDetail()
     clearSelection()
     await fetchInstances(true)
   } catch (err: any) {
     showToast(extractError(err, '一键清理失败'), 'error')
+  } finally {
+    stopCleaningTimer()
+    cleaning.value = false
+    cleaningElapsed.value = 0
+    operating.value = false
   }
 }
 
@@ -723,6 +749,7 @@ watch(
 
 onUnmounted(() => {
   stopAutoRefreshTimer()
+  stopCleaningTimer()
   window.removeEventListener('keydown', handleKeydown)
 })
 </script>
@@ -895,9 +922,36 @@ onUnmounted(() => {
             class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45"
             @click="confirmCleanupStale"
           >
-            <TrashIcon class="h-3.5 w-3.5" />
-            <span>{{ staleCount > 0 ? `一键清理孤儿/僵死 (${staleCount})` : '无孤儿/僵死需清理' }}</span>
+            <svg
+              v-if="cleaning"
+              class="h-3.5 w-3.5 animate-spin"
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+            >
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+            </svg>
+            <TrashIcon v-else class="h-3.5 w-3.5" />
+            <span>{{
+              cleaning
+                ? `正在清理…已等待 ${cleaningElapsed}s`
+                : (staleCount > 0 ? `一键清理孤儿/僵死 (${staleCount})` : '无孤儿/僵死需清理')
+            }}</span>
           </button>
+        </div>
+
+        <!-- 一键清理进行中：逐台销毁可能几十秒，必须让用户看见进度而不是"点了没反应" -->
+        <div
+          v-if="cleaning"
+          class="mx-5 mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-primary-dark"
+        >
+          <svg class="h-3.5 w-3.5 shrink-0 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+          </svg>
+          <span class="font-semibold">正在回收孤儿与僵死沙箱…已等待 {{ cleaningElapsed }}s</span>
+          <span class="text-gray-500">数量多时需要一点时间，请勿关闭窗口；完成后会自动刷新列表并提示回收台数。</span>
         </div>
 
         <!-- 批量选择提示条 -->
