@@ -1,0 +1,1582 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="方案对比" />
+  <title>用户与角色管理 · 移动端响应式布局优化</title>
+  <style>
+    :root {
+      --bg-page: #f1f5f9;
+      --bg-card: #ffffff;
+      --bg-subtle: #f8fafc;
+      --border: #e2e8f0;
+      --border-soft: #eef2f6;
+      --text-main: #0f172a;
+      --text-body: #334155;
+      --text-muted: #64748b;
+      --text-faint: #94a3b8;
+      --primary: #1677ff;
+      --primary-hover: #0958d9;
+      --primary-soft: rgba(22, 119, 255, 0.08);
+      --primary-border: rgba(22, 119, 255, 0.28);
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-bg: #fff1f2;
+      --rose-border: #fecdd3;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; }
+
+    /* 顶部控制栏 */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 10px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .proto-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .proto-badge {
+      background: #1e293b;
+      color: #93c5fd;
+      border: 1px solid #334155;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 11px;
+    }
+    .proto-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .proto-group-label { color: #94a3b8; font-size: 11px; margin-left: 4px; }
+    .proto-seg {
+      display: inline-flex;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .proto-seg button {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .proto-seg button.active { background: var(--primary); color: #fff; }
+    .proto-seg button:hover:not(.active) { color: #fff; }
+
+    /* 方案说明卡 */
+    .summary-strip {
+      max-width: 1380px;
+      margin: 18px auto 0;
+      padding: 0 20px;
+    }
+    .summary-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    }
+    @media (max-width: 960px) { .summary-card { grid-template-columns: 1fr; } }
+    .plan-note { border-left: 3px solid var(--border); padding-left: 12px; }
+    .plan-note.is-bad { border-left-color: #f43f5e; }
+    .plan-note.is-rec { border-left-color: var(--primary); }
+    .plan-note.is-alt { border-left-color: #0ea5e9; }
+    .plan-note-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .tag-rec { font-size: 10px; font-weight: 700; color: var(--primary); background: var(--primary-soft); border: 1px solid var(--primary-border); padding: 1px 6px; border-radius: 999px; }
+    .tag-bad { font-size: 10px; font-weight: 700; color: var(--rose); background: var(--rose-bg); border: 1px solid var(--rose-border); padding: 1px 6px; border-radius: 999px; }
+    .tag-alt { font-size: 10px; font-weight: 700; color: #0284c7; background: #f0f9ff; border: 1px solid #bae6fd; padding: 1px 6px; border-radius: 999px; }
+    .plan-note p { margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.55; }
+
+    /* 手机展示区 */
+    .stage {
+      max-width: 1380px;
+      margin: 20px auto 44px;
+      padding: 0 20px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 28px;
+      align-items: flex-start;
+    }
+    .phone-col { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .phone-col.hidden { display: none; }
+    .phone-caption {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 4px;
+    }
+    .phone-caption-title { font-size: 13px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 6px; }
+    .phone-caption-sub { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+
+    .phone-frame {
+      width: var(--phone-w, 375px);
+      height: var(--phone-h, 760px);
+      background: #0f172a;
+      border-radius: 38px;
+      padding: 10px;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+      position: relative;
+      transition: width 0.2s ease, height 0.2s ease;
+    }
+    .phone-screen {
+      width: 100%;
+      height: 100%;
+      background: #f3f4f6;
+      border-radius: 28px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    .ios-statusbar {
+      height: 24px;
+      flex-shrink: 0;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #0f172a;
+      user-select: none;
+    }
+    .ios-notch { width: 68px; height: 13px; background: #0f172a; border-radius: 999px; }
+    .app-topbar {
+      height: 40px;
+      flex-shrink: 0;
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 14px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+
+    /* 通用页面滚动区 */
+    .mob-app {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+      background: #f3f4f6;
+    }
+    .mob-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px 12px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .mob-scroll::-webkit-scrollbar { width: 4px; }
+    .mob-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+
+    /* ============================================================
+       现状复现样式（1:1 还原 0px 贴边与筛选左溢出）
+       ============================================================ */
+    .bad-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      position: relative;
+      background: #f3f4f6;
+      padding: 0;
+    }
+    .bad-popover {
+      position: absolute;
+      top: 106px;
+      left: -82px;
+      width: 290px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
+      z-index: 15;
+    }
+    .bad-callout {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      z-index: 20;
+      background: rgba(15, 23, 42, 0.92);
+      color: #fecdd3;
+      border: 1px solid rgba(244, 63, 94, 0.45);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 11px;
+      line-height: 1.45;
+      backdrop-filter: blur(4px);
+    }
+
+    /* ============================================================
+       优化方案公共控件
+       ============================================================ */
+    .tb-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tb-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .search-wrap {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+    }
+    .search-icon {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-faint);
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
+      height: 36px;
+      border-radius: 9px;
+      border: 1px solid #d1d5db;
+      background: #ffffff;
+      padding: 0 10px 0 32px;
+      font-size: 12.5px;
+      color: var(--text-main);
+      outline: none;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .search-input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.14);
+    }
+    .btn-primary {
+      height: 36px;
+      padding: 0 13px;
+      border-radius: 9px;
+      border: none;
+      background: var(--primary);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+      flex-shrink: 0;
+      box-shadow: 0 1px 3px rgba(22, 119, 255, 0.25);
+    }
+    .btn-primary:hover { background: var(--primary-hover); }
+
+    .btn-outline {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid #d1d5db;
+      background: #ffffff;
+      color: var(--text-body);
+      font-size: 12px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+      position: relative;
+      white-space: nowrap;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .btn-outline.active {
+      border-color: var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .btn-outline.sq { width: 32px; padding: 0; }
+    .btn-outline.grow { flex: 1; }
+
+    .red-badge {
+      position: absolute;
+      top: -6px;
+      right: -6px;
+      min-width: 17px;
+      height: 17px;
+      border-radius: 999px;
+      background: #ef4444;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 4px;
+      border: 2px solid #f3f4f6;
+    }
+    .cnt-pill {
+      min-width: 16px;
+      height: 16px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 10px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 4px;
+    }
+
+    /* 视图切换 Tab 条 */
+    .view-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .view-tab {
+      border: none;
+      background: transparent;
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+    .view-tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+    .amber-pill {
+      padding: 0 6px;
+      border-radius: 999px;
+      background: #fef3c7;
+      color: #b45309;
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    /* 轻量统计与全选 / 排序条（去白卡套娃） */
+    .meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .select-all-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .select-all-lbl input { width: 14px; height: 14px; accent-color: var(--primary); margin: 0; }
+    .sort-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid #dbe2ea;
+      background: #ffffff;
+      color: var(--text-body);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sort-chip.active {
+      border-color: var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    /* 内联筛选面板（方案 B） */
+    .inline-filter-card {
+      background: #ffffff;
+      border: 1px solid #dbe2ea;
+      border-radius: 12px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    }
+    .flt-lbl { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px; }
+    .flt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .flt-chip {
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+      color: var(--text-body);
+      padding: 4px 10px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .flt-chip.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    /* 移动端卡片 */
+    .u-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .u-card.selected {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 1px rgba(22, 119, 255, 0.2);
+    }
+    .u-card-body { padding: 12px 13px 10px; }
+    .u-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .u-left { display: flex; align-items: flex-start; gap: 9px; min-width: 0; flex: 1; }
+    .u-left input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--primary); margin: 3px 0 0; flex-shrink: 0; }
+    .u-name { font-size: 14px; font-weight: 700; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .u-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+    .u-email { font-size: 11.5px; color: var(--text-faint); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .u-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+
+    .role-badge {
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 10.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .role-badge.admin { background: var(--primary-soft); color: var(--primary-hover); }
+    .role-badge.user { background: #f1f5f9; color: #475569; }
+    .tag-2fa {
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--emerald-bg);
+      border: 1px solid var(--emerald-border);
+      color: var(--emerald);
+      font-size: 9.5px;
+      font-weight: 700;
+    }
+    .sys-tag {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #64748b;
+      font-size: 9.5px;
+      font-weight: 600;
+    }
+
+    /* 拟真开关 */
+    .switch-btn {
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      border: none;
+      background: #cbd5e1;
+      position: relative;
+      cursor: pointer;
+      transition: background 0.18s;
+      padding: 0;
+    }
+    .switch-btn.on { background: var(--primary); }
+    .switch-btn::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      transition: transform 0.18s;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    }
+    .switch-btn.on::after { transform: translateX(16px); }
+
+    /* 角色绑定标签行 */
+    .u-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .u-tag {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      color: var(--text-muted);
+      font-size: 10px;
+    }
+
+    /* 方案 A 卡片底部等宽带字操作栏 */
+    .card-actions-grid {
+      display: grid;
+      border-top: 1px solid #eef2f6;
+      background: #fafbfc;
+    }
+    .card-actions-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .card-actions-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .card-actions-grid.cols-3-del { grid-template-columns: 1fr 1fr 1fr 44px; }
+    .ca-btn {
+      border: none;
+      border-right: 1px solid #eef2f6;
+      background: transparent;
+      height: 36px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-body);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .ca-btn:last-child { border-right: none; }
+    .ca-btn:hover { background: #f1f5f9; }
+    .ca-btn.primary { color: var(--primary); font-weight: 600; }
+    .ca-btn.emerald { color: var(--emerald); font-weight: 600; }
+    .ca-btn.danger { color: var(--rose); }
+
+    /* 方案 B 卡片底部左时间右轻胶囊按钮 */
+    .card-foot-b {
+      padding: 8px 12px;
+      border-top: 1px solid #eef2f6;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .pill-act-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+    .pill-act {
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+      color: var(--text-body);
+      border-radius: 7px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+    }
+    .pill-act.primary { border-color: var(--primary-border); color: var(--primary); background: var(--primary-soft); }
+    .pill-act.emerald { border-color: var(--emerald-border); color: var(--emerald); background: var(--emerald-bg); }
+    .pill-act.danger { border-color: var(--rose-border); color: var(--rose); background: var(--rose-bg); }
+
+    /* 角色图标盒 & 用户数入口胶囊 */
+    .r-icon-box {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .member-entry-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid #e2e8f0;
+      background: #f8fafc;
+      color: var(--text-body);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .member-entry-btn:hover { border-color: var(--primary-border); color: var(--primary); background: var(--primary-soft); }
+
+    /* 移动端固定底部批量操作栏 */
+    .batch-dock {
+      flex-shrink: 0;
+      background: #eff6ff;
+      border-top: 1px solid #bfdbfe;
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 11.5px;
+      color: #1e40af;
+    }
+    .batch-row { display: flex; gap: 6px; }
+    .batch-btn {
+      flex: 1;
+      height: 29px;
+      border-radius: 7px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: var(--text-body);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .batch-btn.ok { border-color: #6ee7b7; color: var(--emerald); }
+    .batch-btn.err { border-color: #fda4af; color: var(--rose); }
+
+    /* 底部抽屉（Bottom Sheet：用于筛选、行内更多菜单、角色成员抽屉） */
+    .sheet-mask {
+      position: absolute;
+      inset: 0;
+      z-index: 40;
+      background: rgba(15, 23, 42, 0.48);
+      display: none;
+      flex-direction: column;
+      justify-content: flex-end;
+    }
+    .sheet-mask.open { display: flex; }
+    .sheet-box {
+      background: #ffffff;
+      border-radius: 16px 16px 0 0;
+      max-height: 82%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.22);
+    }
+    .sheet-grab { height: 20px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; }
+    .sheet-grab::after { content: ""; width: 34px; height: 4px; border-radius: 99px; background: #cbd5e1; }
+    .sheet-hd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px 10px;
+      border-bottom: 1px solid #eef2f6;
+      font-size: 13.5px;
+      font-weight: 700;
+    }
+    .sheet-bd {
+      padding: 12px 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .sheet-ft {
+      display: grid;
+      grid-template-columns: 1fr 1.6fr;
+      gap: 8px;
+      padding: 10px 14px 14px;
+      border-top: 1px solid #eef2f6;
+      background: #fafbfc;
+    }
+    .action-item {
+      width: 100%;
+      border: none;
+      background: #ffffff;
+      padding: 11px 14px;
+      text-align: left;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid #f1f5f9;
+      cursor: pointer;
+    }
+    .action-item:hover { background: #f8fafc; }
+    .action-item.danger { color: var(--rose); font-weight: 600; }
+
+    /* Toast */
+    .proto-toast {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: #0f172a;
+      color: #ffffff;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s;
+      z-index: 90;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.25);
+    }
+    .proto-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+
+  <!-- 顶部演示控制台 -->
+  <div class="proto-bar">
+    <div class="proto-bar-left">
+      <span class="proto-badge">移动端优化 · 方案对比</span>
+      <strong style="font-size:13px; color:#fff;">用户管理 &amp; 角色管理</strong>
+      <span style="color:#94a3b8;">（桌面端布局零改动，仅优化 &lt;768px 移动端）</span>
+    </div>
+    <div class="proto-controls">
+      <span class="proto-group-label">切换页面</span>
+      <div class="proto-seg" id="seg-page">
+        <button data-val="users" class="active">用户管理</button>
+        <button data-val="roles">角色管理</button>
+      </div>
+
+      <span class="proto-group-label">对比视角</span>
+      <div class="proto-seg" id="seg-view">
+        <button data-val="compare" class="active">三栏并排对比</button>
+        <button data-val="planA">仅看方案 A</button>
+        <button data-val="planB">仅看方案 B</button>
+      </div>
+
+      <span class="proto-group-label">机型宽度</span>
+      <div class="proto-seg" id="seg-width">
+        <button data-val="375" class="active">375px (SE/Mini)</button>
+        <button data-val="390">390px (主流)</button>
+        <button data-val="430">430px (Plus)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 动态方案取舍说明条 -->
+  <div class="summary-strip">
+    <div class="summary-card" id="summary-card"></div>
+  </div>
+
+  <!-- 手机展示舞台 -->
+  <div class="stage">
+    <div class="phone-col" id="col-bad">
+      <div class="phone-caption">
+        <div class="phone-caption-title">现状复现 <span class="tag-bad">问题态</span></div>
+        <div class="phone-caption-sub" data-size-label>375 × 760</div>
+      </div>
+      <div class="phone-frame">
+        <div class="phone-screen">
+          <div class="ios-statusbar"><span>20:12</span><div class="ios-notch"></div><span>5G 89%</span></div>
+          <div class="app-topbar"><span style="color:#64748b;">☰</span><span style="color:#64748b;">⌂</span><span data-topbar-title>用户管理</span></div>
+          <div class="mob-app" id="app-bad"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="phone-col" id="col-planA">
+      <div class="phone-caption">
+        <div class="phone-caption-title" id="cap-planA">方案 A · 底部抽屉 + 带字底栏 <span class="tag-rec">推荐 · 可交互</span></div>
+        <div class="phone-caption-sub" data-size-label>375 × 760</div>
+      </div>
+      <div class="phone-frame">
+        <div class="phone-screen">
+          <div class="ios-statusbar"><span>20:12</span><div class="ios-notch"></div><span>5G 89%</span></div>
+          <div class="app-topbar"><span style="color:#64748b;">☰</span><span style="color:#64748b;">⌂</span><span data-topbar-title>用户管理</span></div>
+          <div class="mob-app" id="app-planA"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="phone-col" id="col-planB">
+      <div class="phone-caption">
+        <div class="phone-caption-title" id="cap-planB">方案 B · 内联筛选 + 轻胶囊操作 <span class="tag-alt">备选 · 可交互</span></div>
+        <div class="phone-caption-sub" data-size-label>375 × 760</div>
+      </div>
+      <div class="phone-frame">
+        <div class="phone-screen">
+          <div class="ios-statusbar"><span>20:12</span><div class="ios-notch"></div><span>5G 89%</span></div>
+          <div class="app-topbar"><span style="color:#64748b;">☰</span><span style="color:#64748b;">⌂</span><span data-topbar-title>用户管理</span></div>
+          <div class="mob-app" id="app-planB"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="proto-toast" id="proto-toast"></div>
+
+  <script>
+    const USERS_DATA = [
+      { id: 115068, user_name: 'test_admin', real_name: '陈晓龙', email: 'admin@nanzi.ai', role: 'admin', status: 1, two_factor: true, dept: '平台研发部', role_names: ['系统管理员', 'default'], created: '2026/11/28' },
+      { id: 104915, user_name: 'fix_a_0f83bbaa', real_name: '', email: '', role: 'admin', status: 1, two_factor: false, dept: '', role_names: ['default'], created: '2026/11/19' },
+      { id: 104914, user_name: 'fix_u_0f83bbaa', real_name: '林娜', email: 'linna@nanzi.ai', role: 'user', status: 1, two_factor: false, dept: '产品运营组', role_names: ['知识库编辑', 'default'], created: '2026/11/19' },
+      { id: 103820, user_name: 'zhangwei_ops', real_name: '张伟', email: 'zhangwei@nanzi.ai', role: 'user', status: 0, two_factor: true, dept: '运维保障部', role_names: ['只读审计'], created: '2026/11/12' },
+    ];
+
+    const PENDING_USERS = [
+      { id: 115201, user_name: 'wangfang_mkt', real_name: '王芳', email: 'wangfang@nanzi.ai', remark: '市场部同事申请使用知识库问答与周报助手', created: '2026/11/29 14:20' },
+      { id: 115198, user_name: 'liulei_fin', real_name: '刘磊', email: 'liulei@nanzi.ai', remark: '财务部数据分析权限申请', created: '2026/11/28 17:05' },
+    ];
+
+    const WECHAT_BINDINGS = [
+      { id: 1, user_name: 'test_admin', user_id: 115068, appid: 'wx9f12a8c0e11234', openid: 'o8X9v5***kP9q2L', unionid: 'uK77mP***9x21', created: '2026/11/10', last_login: '2026/11/29 18:10' },
+      { id: 2, user_name: 'linna', user_id: 104914, appid: 'wx9f12a8c0e11234', openid: 'o8X9v5***mN3w8R', unionid: '—', created: '2026/11/18', last_login: '2026/11/28 09:42' },
+    ];
+
+    const ROLES_DATA = [
+      { id: 563, name: '小程序用户', code: 'miniprogram_user', isSystem: true, user_count: 0, desc: '微信小程序静默登录自动开户的用户；可见智能体与配额由管理员在后台配置', created: '2026/10/15', members: [] },
+      { id: 4, name: 'default', code: 'default', isSystem: true, user_count: 8, desc: '新增用户时默认勾选的角色（初始不含任何权限）', created: '2026/09/21', members: ['test_admin', 'linna', 'zhangwei_ops', 'demo2'] },
+      { id: 421, name: '范围测试角色 global_save_role', code: 'global_save_role_8475666c', isSystem: false, user_count: 3, desc: '用于验证知识库与 MCP 工具跨团队只读协作权限', created: '2026/11/04', members: ['linna', 'demo2', 'wangfang_mkt'] },
+      { id: 18, name: '知识库管理员', code: 'kb_maintainer', isSystem: false, user_count: 5, desc: '具备知识库新建、切片调优、文档审核与权限分配能力', created: '2026/08/19', members: ['test_admin', 'linna', 'chenxl'] },
+    ];
+
+    const globalCfg = { page: 'users', view: 'compare', width: 375 };
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('proto-toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2000);
+    }
+
+    function renderSummary() {
+      const el = document.getElementById('summary-card');
+      const titleA = document.getElementById('cap-planA');
+      const titleB = document.getElementById('cap-planB');
+      if (globalCfg.page === 'users') {
+        titleA.innerHTML = '方案 A · 底部抽屉 + 带字操作底栏 <span class="tag-rec">推荐 · 可交互</span>';
+        titleB.innerHTML = '方案 B · 内联筛选 + 轻胶囊操作 <span class="tag-alt">备选 · 可交互</span>';
+        el.innerHTML = `
+          <div class="plan-note is-bad">
+            <div class="plan-note-title">用户管理 · 现状问题 <span class="tag-bad">当前线上</span></div>
+            <p>手机端 <code>p-0</code> 贴边无呼吸感；点「筛选」时 <code>right-0</code> 浮层向左跑出屏幕一半被裁切；<code>+ 创建</code> 和审核红点掉到第 2 行浪费空间；卡片底部 5 个纯图标无文字易误触。</p>
+          </div>
+          <div class="plan-note is-rec">
+            <div class="plan-note-title">方案 A：底部筛选抽屉 + 等宽带字操作栏 <span class="tag-rec">推荐</span></div>
+            <p>补 12px 边距、隐藏重复大标题；工具栏规整 2 行（行1 <code>搜索 + 创建</code>，行2 <code>筛选 + 审核(6) + 更多 + 刷新</code>）；「筛选」与卡片「更多」均走 <strong>Bottom Sheet</strong> 零溢出，卡片底部等宽展示 <code>编辑 | 密钥 | 更多</code>，微信绑定同步转卡片。</p>
+          </div>
+          <div class="plan-note is-alt">
+            <div class="plan-note-title">方案 B：原地内联筛选 + 轻胶囊直出 <span class="tag-alt">更少层级</span></div>
+            <p>点「筛选」在工具栏下方原地全宽展开折叠面板（与聊天日志一致），不遮挡列表；卡片底部左保留创建日期、右平铺带短字的 <code>编辑 / 密钥 / 密码 / 更多</code> 轻胶囊，减少一层点击但按钮较紧凑。</p>
+          </div>
+        `;
+      } else {
+        titleA.innerHTML = '方案 A · 轻排序条 + 等宽带字底栏 <span class="tag-rec">推荐 · 可交互</span>';
+        titleB.innerHTML = '方案 B · 胶囊排序 + 左时间右操作 <span class="tag-alt">备选 · 可交互</span>';
+        el.innerHTML = `
+          <div class="plan-note is-bad">
+            <div class="plan-note-title">角色管理 · 现状问题 <span class="tag-bad">当前线上</span></div>
+            <p>页面标题贴死左边界 0px 内边距，与系统导航栏重复；「排序：用户数 ▾」单独占一整张大白卡显得冗余割裂；角色卡片底部 3~4 个纯图标在触屏下缺少文字辨识度。</p>
+          </div>
+          <div class="plan-note is-rec">
+            <div class="plan-note-title">方案 A：轻统计排序条 + 等宽带字操作栏 <span class="tag-rec">推荐</span></div>
+            <p>补 12px 边距、隐藏重复大标题；顶部单行 <code>搜索 + 刷新 + 创建</code>，拆掉孤立排序白卡改为轻条（<code>共 4 个角色 | 用户数 ▾</code>）；卡片右上角 <code>8 用户 ›</code> 强化成员抽屉入口，底部等宽露出 <code>编辑 | 权限 | 分配用户</code>（含删除）。</p>
+          </div>
+          <div class="plan-note is-alt">
+            <div class="plan-note-title">方案 B：分段排序胶囊 + 左时间右轻胶囊 <span class="tag-alt">贴近原节奏</span></div>
+            <p>排序条采用轻分段切换（<code>默认 | 用户数 ↓</code>）；卡片底部保留左侧 <code>#ID · 日期</code>，右侧改用带清晰文字的轻胶囊按钮（<code>编辑 / 权限 / 用户</code>），与原版结构最接近。</p>
+          </div>
+        `;
+      }
+    }
+
+    function renderBad() {
+      const root = document.getElementById('app-bad');
+      if (globalCfg.page === 'users') {
+        root.innerHTML = `
+          <div class="bad-scroll">
+            <div style="padding:4px 0 8px;">
+              <div style="font-size:19px;font-weight:800;color:#0f172a;line-height:1.2;">用户管理</div>
+              <div style="font-size:12.5px;color:#64748b;margin-top:3px;">管理账号、身份角色与 API 访问凭证</div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+              <input class="search-input" style="width:110px;flex:1;height:34px;" placeholder="搜索用户" disabled />
+              <button class="btn-outline" style="height:34px;">▽ 筛选 ⌃</button>
+              <button class="btn-outline sq" style="height:34px;width:34px;">↻</button>
+              <button class="btn-outline" style="height:34px;">更多 ⌄</button>
+              <button class="btn-outline sq" style="height:34px;width:34px;">🛡<span class="red-badge">6</span></button>
+              <button class="btn-primary" style="height:34px;">+ 创建</button>
+            </div>
+
+            <!-- 还原向左溢出裁切的筛选面板 -->
+            <div class="bad-popover">
+              <div style="font-size:11px;color:#64748b;font-weight:600;margin-bottom:6px;">身份</div>
+              <div style="display:flex;gap:6px;margin-bottom:10px;">
+                <span class="flt-chip">全部</span><span class="flt-chip">管理员</span><span class="flt-chip">普通用户</span>
+              </div>
+              <div style="border-top:1px solid #f1f5f9;margin:8px 0;"></div>
+              <div style="font-size:11px;color:#64748b;font-weight:600;margin-bottom:6px;">状态</div>
+              <div style="display:flex;gap:6px;margin-bottom:10px;">
+                <span class="flt-chip">全部</span><span class="flt-chip">启用</span><span class="flt-chip">禁用</span>
+              </div>
+              <div style="border-top:1px solid #f1f5f9;margin:8px 0;"></div>
+              <select style="width:100%;height:30px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;"><option>全部部门</option></select>
+              <div style="text-align:right;margin-top:8px;font-size:11px;color:#94a3b8;">清除全部</div>
+            </div>
+
+            <div class="view-tabs" style="margin-bottom:10px;">
+              <span class="view-tab active">用户列表</span>
+              <span class="view-tab">待审核 <span class="amber-pill">2</span></span>
+              <span class="view-tab">微信绑定</span>
+            </div>
+
+            <div class="u-card" style="margin-bottom:10px;">
+              <div class="u-card-body">
+                <div class="u-top">
+                  <div class="u-left"><input type="checkbox" disabled /><div><div class="u-name">test_admin</div><div class="u-sub">未设置姓名 · #115068</div><div class="u-email">未设置邮箱</div></div></div>
+                  <div class="u-right"><span class="role-badge admin">管理员</span><span class="switch-btn on"></span></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid #f1f5f9;margin-top:10px;padding-top:8px;font-size:11px;color:#94a3b8;">
+                  <span>2026/11/28</span>
+                  <span style="letter-spacing:8px;font-size:13px;color:#64748b;">✎ 🔑 🔒 ↻ 🗑</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="bad-callout">
+              ⚠ ① 左侧 0px 贴边；② 筛选浮层向左跑出屏幕被截断一半；③ <code>+ 创建</code> 掉到第 2 行；④ 卡片 5 个纯图标无文字说明。
+            </div>
+          </div>
+        `;
+      } else {
+        root.innerHTML = `
+          <div class="bad-scroll">
+            <div style="padding:4px 0 8px;">
+              <div style="font-size:19px;font-weight:800;color:#0f172a;line-height:1.2;">角色管理</div>
+              <div style="font-size:12.5px;color:#64748b;margin-top:3px;">配置角色权限、菜单能力与用户归属</div>
+            </div>
+            <div style="display:flex;gap:6px;margin-bottom:10px;">
+              <input class="search-input" style="height:36px;" placeholder="搜索角色名称或代码..." disabled />
+              <button class="btn-outline sq" style="height:36px;width:36px;">↻</button>
+              <button class="btn-primary" style="height:36px;">+ 创建</button>
+            </div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;margin-bottom:10px;font-size:12px;">
+              <span style="color:#64748b;">排序</span><strong>用户数 ⌄</strong>
+            </div>
+            <div class="u-card" style="margin-bottom:10px;">
+              <div class="u-card-body">
+                <div class="u-top">
+                  <div class="u-left"><div class="r-icon-box">🛡</div><div><div class="u-name">小程序用户 <span class="sys-tag">系统</span></div><div class="u-sub" style="font-family:var(--font-mono);">miniprogram_user</div></div></div>
+                  <span class="role-badge user">0 用户</span>
+                </div>
+                <p style="font-size:11.5px;color:#64748b;margin:8px 0 0;">微信小程序静默登录自动开户的用户；可见智能体与配额由管理员在后台配置</p>
+                <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid #f1f5f9;margin-top:10px;padding-top:8px;font-size:11px;color:#94a3b8;">
+                  <span>#563 · 2026/10/15</span>
+                  <span style="letter-spacing:8px;font-size:13px;color:#1677ff;">✎ 🛡 👥</span>
+                </div>
+              </div>
+            </div>
+            <div class="bad-callout">
+              ⚠ ① 左侧 0px 贴边且标题与顶栏重复；②「排序」单独占一整张大白卡；③ 卡片底部纯图标在手机端无 hover 提示。
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    function createInteractiveApp(mountId, variant) {
+      const root = document.getElementById(mountId);
+      const state = {
+        // users
+        uTab: 'list',
+        uSearch: '',
+        uRole: '',
+        uStatus: '',
+        uDept: '',
+        uFilterOpen: false,
+        uMoreOpen: false,
+        uRowMenuUser: null,
+        uSelected: new Set(),
+        uList: USERS_DATA.map(u => ({ ...u })),
+        // roles
+        rSearch: '',
+        rSortBy: 'default', // 'default' | 'user_count'
+        rSortOrder: 'desc',
+        rDrawerRole: null,
+        rList: ROLES_DATA.map(r => ({ ...r })),
+      };
+
+      function filterCount() {
+        return (state.uRole ? 1 : 0) + (state.uStatus !== '' ? 1 : 0) + (state.uDept ? 1 : 0);
+      }
+
+      function getUsers() {
+        const q = state.uSearch.trim().toLowerCase();
+        return state.uList.filter(u => {
+          if (state.uRole && u.role !== state.uRole) return false;
+          if (state.uStatus !== '' && String(u.status) !== state.uStatus) return false;
+          if (state.uDept && u.dept !== state.uDept) return false;
+          if (!q) return true;
+          return u.user_name.toLowerCase().includes(q) || u.real_name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+        });
+      }
+
+      function getRoles() {
+        const q = state.rSearch.trim().toLowerCase();
+        let arr = state.rList.filter(r => !q || r.name.toLowerCase().includes(q) || r.code.toLowerCase().includes(q));
+        if (state.rSortBy === 'user_count') {
+          arr = [...arr].sort((a, b) => state.rSortOrder === 'desc' ? b.user_count - a.user_count : a.user_count - b.user_count);
+        }
+        return arr;
+      }
+
+      function renderUsers() {
+        const list = getUsers();
+        const fCnt = filterCount();
+        const allSel = list.length > 0 && list.every(u => state.uSelected.has(u.id));
+
+        const filterFormInner = `
+          <div>
+            <div class="flt-lbl">身份</div>
+            <div class="flt-chips">
+              ${[{ v: '', l: '全部' }, { v: 'admin', l: '管理员' }, { v: 'user', l: '普通用户' }].map(o => `
+                <button type="button" class="flt-chip ${state.uRole === o.v ? 'active' : ''}" data-act="u-role" data-val="${o.v}">${o.l}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div>
+            <div class="flt-lbl">状态</div>
+            <div class="flt-chips">
+              ${[{ v: '', l: '全部' }, { v: '1', l: '启用' }, { v: '0', l: '禁用' }].map(o => `
+                <button type="button" class="flt-chip ${state.uStatus === o.v ? 'active' : ''}" data-act="u-status" data-val="${o.v}">${o.l}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div>
+            <div class="flt-lbl">部门</div>
+            <select data-act="u-dept" style="width:100%;height:32px;border:1px solid #d1d5db;border-radius:8px;padding:0 8px;font-size:12px;background:#fff;">
+              <option value="">全部部门</option>
+              <option value="平台研发部" ${state.uDept === '平台研发部' ? 'selected' : ''}>平台研发部</option>
+              <option value="产品运营组" ${state.uDept === '产品运营组' ? 'selected' : ''}>产品运营组</option>
+              <option value="运维保障部" ${state.uDept === '运维保障部' ? 'selected' : ''}>运维保障部</option>
+            </select>
+          </div>
+        `;
+
+        let bodyHtml = '';
+        if (state.uTab === 'list') {
+          bodyHtml = `
+            <div class="meta-bar">
+              <label class="select-all-lbl">
+                <input type="checkbox" data-act="u-sel-all" ${allSel ? 'checked' : ''} />
+                <span>全选本页 (${list.length})</span>
+              </label>
+              <span style="font-family:var(--font-mono);font-size:11px;">共 ${list.length} / 184 位用户</span>
+            </div>
+            ${list.length === 0
+              ? `<div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:36px 16px;text-align:center;color:#94a3b8;">当前筛选条件下暂无用户</div>`
+              : list.map(u => `
+                <div class="u-card ${state.uSelected.has(u.id) ? 'selected' : ''}">
+                  <div class="u-card-body">
+                    <div class="u-top">
+                      <div class="u-left">
+                        <input type="checkbox" data-act="u-sel" data-id="${u.id}" ${state.uSelected.has(u.id) ? 'checked' : ''} />
+                        <div style="min-width:0;flex:1;">
+                          <div style="display:flex;align-items:center;gap:5px;">
+                            <span class="u-name">${u.user_name}</span>
+                            ${u.two_factor ? '<span class="tag-2fa">2FA</span>' : ''}
+                          </div>
+                          <div class="u-sub">${u.real_name || '未设置姓名'} · #${u.id}${u.dept ? ` · <span style="color:var(--primary);">${u.dept}</span>` : ''}</div>
+                          <div class="u-email">${u.email || '未设置邮箱'}</div>
+                        </div>
+                      </div>
+                      <div class="u-right">
+                        <span class="role-badge ${u.role}">${u.role === 'admin' ? '管理员' : '普通用户'}</span>
+                        <button type="button" class="switch-btn ${u.status === 1 ? 'on' : ''}" data-act="u-toggle" data-id="${u.id}" title="启停账号"></button>
+                      </div>
+                    </div>
+                    ${u.role_names.length ? `<div class="u-tags">${u.role_names.map(rn => `<span class="u-tag">${rn}</span>`).join('')}<span style="margin-left:auto;font-family:var(--font-mono);font-size:10px;color:#94a3b8;">${u.created}</span></div>` : ''}
+                  </div>
+                  ${variant === 'planA' ? `
+                    <div class="card-actions-grid cols-3">
+                      <button type="button" class="ca-btn primary" data-act="u-edit" data-id="${u.id}">✎ 编辑</button>
+                      <button type="button" class="ca-btn" data-act="u-key" data-id="${u.id}">🔑 密钥</button>
+                      <button type="button" class="ca-btn" data-act="u-row-more" data-id="${u.id}">⋯ 更多</button>
+                    </div>
+                  ` : `
+                    <div class="card-foot-b">
+                      <span style="font-family:var(--font-mono);font-size:10px;color:#94a3b8;">${u.created}</span>
+                      <div class="pill-act-row">
+                        <button type="button" class="pill-act primary" data-act="u-edit" data-id="${u.id}">编辑</button>
+                        <button type="button" class="pill-act" data-act="u-key" data-id="${u.id}">密钥</button>
+                        <button type="button" class="pill-act" data-act="u-pwd" data-id="${u.id}">密码</button>
+                        <button type="button" class="pill-act" data-act="u-row-more" data-id="${u.id}">更多 ▾</button>
+                      </div>
+                    </div>
+                  `}
+                </div>
+              `).join('')
+            }
+          `;
+        } else if (state.uTab === 'review') {
+          bodyHtml = PENDING_USERS.map(p => `
+            <div class="u-card">
+              <div class="u-card-body">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <strong style="font-size:14px;">${p.user_name}</strong>
+                  <span style="padding:1px 7px;border-radius:6px;background:#fef3c7;color:#b45309;font-size:10.5px;font-weight:700;">待审核</span>
+                </div>
+                <div class="u-sub">${p.real_name} · #${p.id} · ${p.created}</div>
+                <div style="margin-top:6px;font-size:11.5px;color:#475569;">备注：${p.remark}</div>
+                <div style="margin-top:3px;font-size:11px;color:#64748b;font-family:var(--font-mono);">邮箱：${p.email}</div>
+              </div>
+              <div class="card-actions-grid" style="grid-template-columns:1.3fr 1fr;">
+                <button type="button" class="ca-btn emerald" data-act="toast" data-msg="已通过并启用 ${p.user_name}">✓ 通过并启用</button>
+                <button type="button" class="ca-btn danger" data-act="toast" data-msg="已拒绝并禁用 ${p.user_name}">✕ 禁用</button>
+              </div>
+            </div>
+          `).join('');
+        } else {
+          bodyHtml = WECHAT_BINDINGS.map(w => `
+            <div class="u-card">
+              <div class="u-card-body">
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <strong>${w.user_name} <span style="font-family:var(--font-mono);color:#94a3b8;font-weight:400;font-size:11px;">#${w.user_id}</span></strong>
+                  <span style="font-family:var(--font-mono);font-size:10.5px;color:#94a3b8;">${w.last_login}</span>
+                </div>
+                <div style="margin-top:7px;background:#f8fafc;border:1px solid #eef2f6;border-radius:8px;padding:7px 9px;font-size:11px;display:grid;grid-template-columns:64px 1fr;gap:4px 8px;">
+                  <span style="color:#94a3b8;">AppID</span><span style="font-family:var(--font-mono);">${w.appid}</span>
+                  <span style="color:#94a3b8;">OpenID</span><span style="font-family:var(--font-mono);">${w.openid}</span>
+                  <span style="color:#94a3b8;">绑定时间</span><span style="font-family:var(--font-mono);">${w.created}</span>
+                </div>
+              </div>
+              <div class="card-actions-grid" style="grid-template-columns:1fr;">
+                <button type="button" class="ca-btn primary" data-act="toast" data-msg="已复制完整 OpenID（已记入审计日志）">复制完整 OpenID</button>
+              </div>
+            </div>
+          `).join('');
+        }
+
+        root.innerHTML = `
+          <div class="mob-scroll">
+            <div class="tb-box">
+              <!-- 第 1 行：搜索 + 创建（主操作置顶一眼可见） -->
+              <div class="tb-row">
+                <div class="search-wrap">
+                  <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                  <input class="search-input" type="search" data-act="u-search" placeholder="搜索用户名、姓名或邮箱…" value="${state.uSearch.replace(/"/g, '&quot;')}" />
+                </div>
+                <button type="button" class="btn-primary" data-act="toast" data-msg="打开创建用户弹窗">+ 创建</button>
+              </div>
+
+              <!-- 第 2 行：筛选 + 审核(6) + 更多 + 刷新（均匀齐整，绝不乱折行） -->
+              <div class="tb-row">
+                <button type="button" class="btn-outline grow ${state.uFilterOpen || fCnt ? 'active' : ''}" data-act="u-toggle-filter">
+                  <span>▽ 筛选</span>
+                  ${fCnt ? `<span class="cnt-pill">${fCnt}</span>` : ''}
+                  <span style="font-size:10px;">${state.uFilterOpen ? '▴' : '▾'}</span>
+                </button>
+                <button type="button" class="btn-outline grow" data-act="toast" data-msg="打开资源访问审核（6 条待处理）">
+                  <span>🛡 审核</span>
+                  <span class="red-badge">6</span>
+                </button>
+                <button type="button" class="btn-outline" data-act="u-toggle-more">更多 ▾</button>
+                <button type="button" class="btn-outline sq" data-act="toast" data-msg="已刷新用户列表" title="刷新">↻</button>
+              </div>
+
+              <!-- 方案 B：原地全宽内联筛选面板 -->
+              ${variant === 'planB' && state.uFilterOpen ? `
+                <div class="inline-filter-card">
+                  ${filterFormInner}
+                  <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid #f1f5f9;padding-top:8px;">
+                    <span style="font-size:11px;color:#94a3b8;">${fCnt ? `已选 ${fCnt} 项筛选` : '未设置筛选'}</span>
+                    <div style="display:flex;gap:6px;">
+                      <button type="button" class="btn-outline" style="height:28px;font-size:11.5px;" data-act="u-reset-filter">清除</button>
+                      <button type="button" class="btn-primary" style="height:28px;font-size:11.5px;padding:0 12px;" data-act="u-close-filter">完成</button>
+                    </div>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="view-tabs">
+              <button type="button" class="view-tab ${state.uTab === 'list' ? 'active' : ''}" data-act="u-tab" data-val="list">用户列表</button>
+              <button type="button" class="view-tab ${state.uTab === 'review' ? 'active' : ''}" data-act="u-tab" data-val="review">待审核 <span class="amber-pill">2</span></button>
+              <button type="button" class="view-tab ${state.uTab === 'wechat' ? 'active' : ''}" data-act="u-tab" data-val="wechat">微信绑定</button>
+            </div>
+
+            ${bodyHtml}
+          </div>
+
+          <!-- 移动端固定底部批量操作栏 -->
+          ${state.uTab === 'list' && state.uSelected.size > 0 ? `
+            <div class="batch-dock">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span>已勾选 <strong>${state.uSelected.size}</strong> 位用户</span>
+                <button type="button" style="border:none;background:transparent;color:#64748b;font-size:11.5px;cursor:pointer;" data-act="u-clear-sel">取消选择</button>
+              </div>
+              <div class="batch-row">
+                <button type="button" class="batch-btn ok" data-act="toast" data-msg="批量启用 ${state.uSelected.size} 位用户">批量启用</button>
+                <button type="button" class="batch-btn err" data-act="toast" data-msg="批量禁用 ${state.uSelected.size} 位用户">批量禁用</button>
+                <button type="button" class="batch-btn" data-act="toast" data-msg="打开批量修改密码弹窗">改密码</button>
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- 方案 A：底部筛选抽屉（彻底消灭 Popover 溢出） -->
+          ${variant === 'planA' ? `
+            <div class="sheet-mask ${state.uFilterOpen ? 'open' : ''}" data-act="close-sheets">
+              <div class="sheet-box" onclick="event.stopPropagation()">
+                <div class="sheet-grab" data-act="close-sheets"></div>
+                <div class="sheet-hd">
+                  <span>筛选用户</span>
+                  <span style="font-size:11px;font-weight:500;color:#64748b;">${fCnt ? `已选 ${fCnt} 项` : '全部用户'}</span>
+                </div>
+                <div class="sheet-bd">${filterFormInner}</div>
+                <div class="sheet-ft">
+                  <button type="button" class="btn-outline" style="height:36px;" data-act="u-reset-filter">清除全部</button>
+                  <button type="button" class="btn-primary" style="height:36px;" data-act="u-close-filter">查看结果 (${list.length})</button>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- 顶部「更多」底部动作表（零溢出） -->
+          <div class="sheet-mask ${state.uMoreOpen ? 'open' : ''}" data-act="close-sheets">
+            <div class="sheet-box" onclick="event.stopPropagation()">
+              <div class="sheet-grab" data-act="close-sheets"></div>
+              <div class="sheet-hd"><span>更多管理操作</span></div>
+              <div>
+                <button type="button" class="action-item" data-act="sheet-toast" data-msg="打开同步 SSO 用户">👥 同步 SSO 用户</button>
+                <button type="button" class="action-item" data-act="sheet-toast" data-msg="打开同步第三方用户抽屉">🔄 同步第三方用户</button>
+                <button type="button" class="action-item" data-act="sheet-toast" data-msg="打开批量导入用户弹窗">⬆️ 批量导入用户</button>
+                <button type="button" class="action-item" data-act="sheet-toast" data-msg="打开系统默认额度配置">📊 系统默认额度</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 卡片「更多」底部动作表（替代 5 个无文字小图标） -->
+          <div class="sheet-mask ${state.uRowMenuUser ? 'open' : ''}" data-act="close-sheets">
+            ${state.uRowMenuUser ? `
+              <div class="sheet-box" onclick="event.stopPropagation()">
+                <div class="sheet-grab" data-act="close-sheets"></div>
+                <div class="sheet-hd">
+                  <span>${state.uRowMenuUser.user_name}</span>
+                  <span style="font-size:11px;font-weight:500;color:#94a3b8;">#${state.uRowMenuUser.id}</span>
+                </div>
+                <div>
+                  <button type="button" class="action-item" data-act="sheet-toast" data-msg="为 ${state.uRowMenuUser.user_name} 设置密码">🔒 设置密码</button>
+                  ${state.uRowMenuUser.two_factor ? `<button type="button" class="action-item" data-act="sheet-toast" data-msg="关闭 ${state.uRowMenuUser.user_name} 的 2FA">🔓 关闭两步验证 (2FA)</button>` : ''}
+                  <button type="button" class="action-item" data-act="sheet-toast" data-msg="重置 ${state.uRowMenuUser.user_name} 的 API Key">🔄 重置 API Key</button>
+                  <button type="button" class="action-item danger" data-act="sheet-toast" data-msg="确认删除用户 ${state.uRowMenuUser.user_name}">🗑 删除用户</button>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+
+        bindUserInputs();
+      }
+
+      function renderRoles() {
+        const list = getRoles();
+        root.innerHTML = `
+          <div class="mob-scroll">
+            <div class="tb-row">
+              <div class="search-wrap">
+                <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                <input class="search-input" type="search" data-act="r-search" placeholder="搜索角色名称或代码…" value="${state.rSearch.replace(/"/g, '&quot;')}" />
+              </div>
+              <button type="button" class="btn-outline sq" style="height:36px;width:36px;" data-act="toast" data-msg="已刷新角色列表" title="刷新">↻</button>
+              <button type="button" class="btn-primary" data-act="toast" data-msg="打开创建角色弹窗">+ 创建</button>
+            </div>
+
+            <!-- 去白卡套娃：轻统计 + 排序条 -->
+            ${variant === 'planA' ? `
+              <div class="meta-bar">
+                <span>共 <strong style="color:var(--text-main);">${list.length}</strong> 个角色</span>
+                <button type="button" class="sort-chip ${state.rSortBy === 'user_count' ? 'active' : ''}" data-act="r-toggle-sort">
+                  <span>排序：${state.rSortBy === 'user_count' ? (state.rSortOrder === 'desc' ? '用户数 ↓' : '用户数 ↑') : '默认'}</span>
+                </button>
+              </div>
+            ` : `
+              <div class="meta-bar">
+                <span>共 <strong style="color:var(--text-main);">${list.length}</strong> 个角色</span>
+                <div style="display:inline-flex;background:#e2e8f0;padding:2px;border-radius:7px;gap:2px;">
+                  <button type="button" style="border:none;border-radius:5px;padding:2px 8px;font-size:11px;font-weight:600;cursor:pointer;${state.rSortBy === 'default' ? 'background:#fff;color:#0f172a;' : 'background:transparent;color:#64748b;'}" data-act="r-sort-default">默认</button>
+                  <button type="button" style="border:none;border-radius:5px;padding:2px 8px;font-size:11px;font-weight:600;cursor:pointer;${state.rSortBy === 'user_count' ? 'background:#fff;color:#1677ff;' : 'background:transparent;color:#64748b;'}" data-act="r-sort-count">用户数 ${state.rSortBy === 'user_count' ? (state.rSortOrder === 'desc' ? '↓' : '↑') : ''}</button>
+                </div>
+              </div>
+            `}
+
+            ${list.map(r => `
+              <div class="u-card">
+                <div class="u-card-body">
+                  <div class="u-top">
+                    <div class="u-left">
+                      <div class="r-icon-box">🛡</div>
+                      <div style="min-width:0;flex:1;">
+                        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                          <span class="u-name">${r.name}</span>
+                          ${r.isSystem ? '<span class="sys-tag">系统</span>' : ''}
+                        </div>
+                        <div class="u-sub" style="font-family:var(--font-mono);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${r.code}</div>
+                      </div>
+                    </div>
+                    <button type="button" class="member-entry-btn" data-act="r-members" data-id="${r.id}">
+                      <span>${r.user_count} 用户</span>
+                      <span style="opacity:.5;">›</span>
+                    </button>
+                  </div>
+                  <p style="margin:8px 0 0;font-size:12px;color:#64748b;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${r.desc}</p>
+                  ${variant === 'planA' ? `<div style="margin-top:6px;font-family:var(--font-mono);font-size:10px;color:#94a3b8;">#${r.id} · ${r.created}</div>` : ''}
+                </div>
+
+                ${variant === 'planA' ? `
+                  <div class="card-actions-grid ${r.isSystem ? 'cols-3' : 'cols-3-del'}">
+                    <button type="button" class="ca-btn primary" data-act="toast" data-msg="编辑角色「${r.name}」">✎ 编辑</button>
+                    <button type="button" class="ca-btn primary" data-act="toast" data-msg="配置「${r.name}」权限树">🛡 权限</button>
+                    <button type="button" class="ca-btn emerald" data-act="toast" data-msg="为「${r.name}」分配用户">👥 分配用户</button>
+                    ${r.isSystem ? '' : `<button type="button" class="ca-btn danger" data-act="toast" data-msg="确认删除角色「${r.name}」" title="删除角色">🗑</button>`}
+                  </div>
+                ` : `
+                  <div class="card-foot-b">
+                    <span style="font-family:var(--font-mono);font-size:10px;color:#94a3b8;">#${r.id} · ${r.created}</span>
+                    <div class="pill-act-row">
+                      <button type="button" class="pill-act primary" data-act="toast" data-msg="编辑角色「${r.name}」">编辑</button>
+                      <button type="button" class="pill-act primary" data-act="toast" data-msg="配置「${r.name}」权限">权限</button>
+                      <button type="button" class="pill-act emerald" data-act="toast" data-msg="分配用户给「${r.name}」">用户</button>
+                      ${r.isSystem ? '' : `<button type="button" class="pill-act danger" data-act="toast" data-msg="删除角色「${r.name}」">删</button>`}
+                    </div>
+                  </div>
+                `}
+              </div>
+            `).join('')}
+          </div>
+
+          <!-- 点击「N 用户 ›」打开的成员抽屉预览 -->
+          <div class="sheet-mask ${state.rDrawerRole ? 'open' : ''}" data-act="close-sheets">
+            ${state.rDrawerRole ? `
+              <div class="sheet-box" onclick="event.stopPropagation()">
+                <div class="sheet-grab" data-act="close-sheets"></div>
+                <div class="sheet-hd">
+                  <span>「${state.rDrawerRole.name}」成员 (${state.rDrawerRole.user_count})</span>
+                  <button type="button" class="btn-outline" style="height:26px;font-size:11px;" data-act="close-sheets">关闭</button>
+                </div>
+                <div class="sheet-bd">
+                  ${state.rDrawerRole.members.length === 0
+                    ? `<div style="padding:24px;text-align:center;color:#94a3b8;font-size:12px;">该角色下暂无成员</div>`
+                    : state.rDrawerRole.members.map(m => `
+                      <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;background:#f8fafc;border:1px solid #eef2f6;border-radius:8px;">
+                        <strong style="font-size:12.5px;">${m}</strong>
+                        <button type="button" class="pill-act danger" data-act="toast" data-msg="已将 ${m} 移出该角色">移出</button>
+                      </div>
+                    `).join('')
+                  }
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+
+        const rs = root.querySelector('[data-act="r-search"]');
+        if (rs) {
+          rs.addEventListener('input', e => {
+            state.rSearch = e.target.value;
+            const p = e.target.selectionStart;
+            render();
+            const n = root.querySelector('[data-act="r-search"]');
+            if (n) { n.focus(); n.setSelectionRange(p, p); }
+          });
+        }
+      }
+
+      function bindUserInputs() {
+        const us = root.querySelector('[data-act="u-search"]');
+        if (us) {
+          us.addEventListener('input', e => {
+            state.uSearch = e.target.value;
+            const p = e.target.selectionStart;
+            render();
+            const n = root.querySelector('[data-act="u-search"]');
+            if (n) { n.focus(); n.setSelectionRange(p, p); }
+          });
+        }
+        const deptEl = root.querySelector('[data-act="u-dept"]');
+        if (deptEl) {
+          deptEl.addEventListener('change', e => { state.uDept = e.target.value; render(); });
+        }
+      }
+
+      function render() {
+        if (globalCfg.page === 'users') renderUsers();
+        else renderRoles();
+      }
+
+      root.addEventListener('click', e => {
+        const el = e.target.closest('[data-act]');
+        if (!el) return;
+        const act = el.dataset.act;
+        if (act === 'toast') { showToast(el.dataset.msg); }
+        else if (act === 'sheet-toast') {
+          state.uMoreOpen = false;
+          state.uRowMenuUser = null;
+          render();
+          showToast(el.dataset.msg);
+        }
+        else if (act === 'close-sheets') {
+          state.uFilterOpen = false;
+          state.uMoreOpen = false;
+          state.uRowMenuUser = null;
+          state.rDrawerRole = null;
+          render();
+        }
+        else if (act === 'u-tab') { state.uTab = el.dataset.val; state.uFilterOpen = false; render(); }
+        else if (act === 'u-toggle-filter') { state.uFilterOpen = !state.uFilterOpen; render(); }
+        else if (act === 'u-close-filter') { state.uFilterOpen = false; render(); }
+        else if (act === 'u-reset-filter') { state.uRole = ''; state.uStatus = ''; state.uDept = ''; render(); }
+        else if (act === 'u-role') { state.uRole = el.dataset.val; render(); }
+        else if (act === 'u-status') { state.uStatus = el.dataset.val; render(); }
+        else if (act === 'u-toggle-more') { state.uMoreOpen = true; render(); }
+        else if (act === 'u-toggle') {
+          const u = state.uList.find(x => x.id === Number(el.dataset.id));
+          if (u) { u.status = u.status === 1 ? 0 : 1; render(); showToast(`${u.user_name} 已${u.status === 1 ? '启用' : '禁用'}`); }
+        }
+        else if (act === 'u-edit') { showToast('打开编辑用户弹窗'); }
+        else if (act === 'u-key') { showToast('查看 API 访问密钥'); }
+        else if (act === 'u-pwd') { showToast('打开设置密码弹窗'); }
+        else if (act === 'u-row-more') {
+          state.uRowMenuUser = state.uList.find(x => x.id === Number(el.dataset.id)) || null;
+          render();
+        }
+        else if (act === 'u-clear-sel') { state.uSelected.clear(); render(); }
+        else if (act === 'r-toggle-sort') {
+          if (state.rSortBy !== 'user_count') { state.rSortBy = 'user_count'; state.rSortOrder = 'desc'; }
+          else if (state.rSortOrder === 'desc') { state.rSortOrder = 'asc'; }
+          else { state.rSortBy = 'default'; }
+          render();
+        }
+        else if (act === 'r-sort-default') { state.rSortBy = 'default'; render(); }
+        else if (act === 'r-sort-count') {
+          if (state.rSortBy === 'user_count') state.rSortOrder = state.rSortOrder === 'desc' ? 'asc' : 'desc';
+          else { state.rSortBy = 'user_count'; state.rSortOrder = 'desc'; }
+          render();
+        }
+        else if (act === 'r-members') {
+          state.rDrawerRole = state.rList.find(x => x.id === Number(el.dataset.id)) || null;
+          render();
+        }
+      });
+
+      root.addEventListener('change', e => {
+        const act = e.target.dataset.act;
+        if (act === 'u-sel') {
+          const id = Number(e.target.dataset.id);
+          if (e.target.checked) state.uSelected.add(id);
+          else state.uSelected.delete(id);
+          render();
+        } else if (act === 'u-sel-all') {
+          const list = getUsers();
+          if (e.target.checked) list.forEach(u => state.uSelected.add(u.id));
+          else list.forEach(u => state.uSelected.delete(u.id));
+          render();
+        }
+      });
+
+      render();
+      return { render };
+    }
+
+    const appA = createInteractiveApp('app-planA', 'planA');
+    const appB = createInteractiveApp('app-planB', 'planB');
+
+    function syncAll() {
+      document.querySelectorAll('[data-topbar-title]').forEach(el => {
+        el.textContent = globalCfg.page === 'users' ? '用户管理' : '角色管理';
+      });
+      document.getElementById('col-bad').classList.toggle('hidden', globalCfg.view !== 'compare');
+      document.getElementById('col-planA').classList.toggle('hidden', globalCfg.view === 'planB');
+      document.getElementById('col-planB').classList.toggle('hidden', globalCfg.view === 'planA');
+
+      const hMap = { 375: 760, 390: 800, 430: 840 };
+      const h = hMap[globalCfg.width] || 760;
+      document.documentElement.style.setProperty('--phone-w', globalCfg.width + 'px');
+      document.documentElement.style.setProperty('--phone-h', h + 'px');
+      document.querySelectorAll('[data-size-label]').forEach(el => {
+        el.textContent = `${globalCfg.width} × ${h}`;
+      });
+
+      renderSummary();
+      renderBad();
+      appA.render();
+      appB.render();
+    }
+
+    function bindSeg(id, key) {
+      document.getElementById(id).addEventListener('click', e => {
+        const b = e.target.closest('button[data-val]');
+        if (!b) return;
+        document.querySelectorAll(`#${id} button`).forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        globalCfg[key] = key === 'width' ? Number(b.dataset.val) : b.dataset.val;
+        syncAll();
+      });
+    }
+
+    bindSeg('seg-page', 'page');
+    bindSeg('seg-view', 'view');
+    bindSeg('seg-width', 'width');
+    syncAll();
+  </script>
+</body>
+</html>
