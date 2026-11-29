@@ -136,3 +136,38 @@ console.log(JSON.stringify(out));
     assert data["toolCount"] == 3
     assert data["durMs"] == "3600ms"
     assert data["durSec"] == "12.5s"
+
+
+def test_chat_logs_mobile_master_detail_and_meta_strip_fix():
+    """移动端（<768px）采用 Master-Detail 双态切屏，避免列表与详情上下硬劈，并修复元信息空圆点。"""
+    source = _read(CHAT_LOGS)
+
+    # 切屏状态与返回函数（返回时同步解除桌面折叠态防白屏）
+    assert "const mobileDetailOpen = ref(false)" in source
+    assert "const backToMobileList = () => {" in source
+    assert "isListCollapsed.value = false" in source
+    assert "mobileDetailOpen.value = false" in source
+    assert "mobileDetailOpen.value = true" in source
+
+    # 顶部搜索工具条：移动端隐藏重复标题/竖线，进入详情页后隐藏，2 行紧凑排布
+    assert "mobileDetailOpen ? 'hidden md:block' : 'block'" in source
+    assert "hidden md:flex items-center gap-2 pr-2.5 border-r border-gray-200/80 shrink-0" in source
+    assert "grid grid-cols-4 md:inline-flex" in source
+
+    # 主分栏：统一 md 断点，列表与详情互斥切换，不再保留 max-h-[40%] 上下硬劈
+    assert "flex-col md:flex-row" in source
+    assert "max-h-[40%]" not in source
+    assert "mobileDetailOpen ? 'hidden md:flex' : 'flex'" in source
+    assert "mobileDetailOpen ? 'flex' : 'hidden md:flex'" in source
+
+    # 详情头：移动端返回按钮、标题不被右侧按钮挤没、元信息 model_id 防压扁出空圆点
+    assert '@click="backToMobileList"' in source
+    assert "font-mono truncate max-w-[150px] shrink-0" in source
+    assert "(activeTurn?.model_id || selectedLog.model_id)?.trim()" in source
+    assert "max-md:max-w-[88%]" in source
+
+    # Review 加固：轨迹步骤头长工具名限宽截断、多轮定位条允许折行、高级筛选日期并排
+    assert "truncate max-w-[140px] md:max-w-none md:shrink-0" in source
+    assert "flex-wrap md:flex-nowrap items-center" in source
+    assert ":class=\"isAdmin ? 'col-span-2 lg:col-span-1' : ''\"" in source
+
