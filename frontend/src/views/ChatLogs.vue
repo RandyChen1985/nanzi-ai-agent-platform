@@ -1543,7 +1543,7 @@ onMounted(() => {
           <!-- Tab 1: 对话流（去套娃宽幅文档流排版） -->
           <div
             v-show="activeDetailTab === 'conversation'"
-            class="flex-1 overflow-y-auto custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
+            class="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
           >
             <div class="max-w-[920px] mx-auto space-y-5 md:space-y-6">
               <!-- 详情一次只取最近 100 轮（后端 page_size 上限即 100），超出的会话必须明说，
@@ -1637,7 +1637,7 @@ onMounted(() => {
                       </span>
                     </div>
                     <div
-                      class="rounded-2xl rounded-tr-sm bg-primary text-white px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words shadow-sm"
+                      class="rounded-2xl rounded-tr-sm bg-primary text-white px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-w-full shadow-sm"
                     >
                       {{
                         parseChatLogQuery(turn.query).systemPrefix && !isAutoRuleExpanded(turn.id)
@@ -1736,9 +1736,9 @@ onMounted(() => {
                       </div>
                     </div>
 
-                    <!-- 气泡体：白底圆角，左上角收窄指向 AI 头像 -->
+                    <!-- 气泡体：白底圆角，左上角收窄指向 AI 头像（overflow-x-clip 仅裁横向溢出，避免切掉图表纵向 tooltip） -->
                     <div
-                      class="rounded-2xl rounded-tl-sm border border-gray-200/80 bg-white px-3.5 py-3 shadow-sm"
+                      class="rounded-2xl rounded-tl-sm border border-gray-200/80 bg-white px-3.5 py-3 shadow-sm min-w-0 max-w-full overflow-x-clip"
                     >
                       <div
                         v-if="!turn.summary && !turn.userQuestion && !turn.userQuestionText"
@@ -1782,7 +1782,7 @@ onMounted(() => {
                       </div>
                       <pre
                         v-else-if="turn.summary"
-                        class="text-xs text-slate-700 whitespace-pre-wrap break-words leading-relaxed font-mono bg-slate-50 border border-gray-200 rounded-lg p-3 overflow-x-auto"
+                        class="text-xs text-slate-700 whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-w-full leading-relaxed font-mono bg-slate-50 border border-gray-200 rounded-lg p-3 overflow-x-auto"
                       >{{ turn.summary }}</pre>
                     </div>
                   </div>
@@ -1794,7 +1794,7 @@ onMounted(() => {
           <!-- Tab 2: 轨迹内容（总览卡 + 耗时占比条 + 可折叠步骤卡片） -->
           <div
             v-show="activeDetailTab === 'trace'"
-            class="flex-1 overflow-y-auto custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
+            class="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
           >
             <div v-if="traceLoading" class="py-20 text-center text-sm text-slate-400">
               <ArrowPathIcon class="w-6 h-6 animate-spin mx-auto mb-2 text-primary" />
@@ -1958,7 +1958,7 @@ onMounted(() => {
                           {{ formatSubagentTraceSummary(getSubagentMeta(step)) }}
                         </span>
                       </div>
-                      <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px] text-primary-dark/75">
+                      <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px] text-primary-dark/75">
                         <template v-if="getSubagentMeta(step)?.run_id">
                           <dt class="font-semibold">Run ID</dt>
                           <dd class="font-mono break-all">{{ getSubagentMeta(step)?.run_id }}</dd>
@@ -2178,7 +2178,9 @@ onMounted(() => {
 .payload-markdown {
   font-size: 14px;
   line-height: 1.65;
-  overflow-wrap: break-word;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
 }
 .payload-markdown :deep(p) { margin-bottom: 0.85em; }
 .payload-markdown :deep(p:last-child) { margin-bottom: 0; }

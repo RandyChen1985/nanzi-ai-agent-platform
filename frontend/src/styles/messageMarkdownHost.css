@@ -12,6 +12,8 @@
  */
 
 .message-host {
+  min-width: 0;
+  max-width: 100%;
   /* EmbedChat 的表格配色由 `.markdown-theme-*` 提供；日志页没有主题体系，这里给默认值。 */
   --md-table-background: #ffffff;
   --md-table-header: #f8fafc;
@@ -24,7 +26,14 @@
 .message-host .markdown-body {
   font-size: 14px;
   line-height: 1.65;
-  overflow-wrap: break-word;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.message-host .markdown-body img {
+  max-width: 100%;
+  height: auto;
 }
 
 .message-host .markdown-body p {
@@ -92,6 +101,8 @@
 .message-host .markdown-body a {
   color: #2563eb;
   text-decoration: underline;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* 行内代码 */
@@ -101,6 +112,11 @@
   padding: 0.2em 0.4em;
   border-radius: 6px;
   font-size: 85%;
+}
+
+.message-host .markdown-body :not(pre) > code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* 围栏代码块：与 EmbedChat 一致（浅色底，无顶部装饰），

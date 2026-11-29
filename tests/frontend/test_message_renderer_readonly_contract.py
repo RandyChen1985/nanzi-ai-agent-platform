@@ -47,7 +47,22 @@ def test_readonly_still_remaps_uploads_to_public_static():
     """
     source = _source()
     assert "remapUploadsToStatic" in source
-    assert "return remapUploadsToStatic(res)" in source
+    assert "return wrapResponsiveTables(remapUploadsToStatic(res))" in source
     # 只读短路必须排在 fs 预览重映射之前，否则访客会拿到 401 的图片地址
     assert source.index("if (props.readonly) {") < source.index("/api/v1/chat/fs/preview")
+
+
+def test_readonly_still_wraps_tables_for_mobile_responsiveness():
+    """只读模式（聊天日志、对话历史、公开分享页）同样必须包裹表格并执行移动端响应式增强。
+
+    否则裸 <table> 会命中 messageMarkdownHost.css 的 min-width: 680px，把手机屏撑出横向滚动条。
+    """
+    source = _source()
+    assert "const wrapResponsiveTables =" in source
+    assert "enhanceMarkdownTablesForMobile(table)" in source
+    assert "return wrapResponsiveTables(remapUploadsToStatic(res))" in source
+    # 低特异性兜底：未引入 messageMarkdownHost.css 的只读宿主也不溢出且不露出无样式工具条
+    assert ":where(.markdown-body) :deep(:where(.markdown-table-scroll))" in source
+    assert ":where(.markdown-body) :deep(:where(.markdown-table-toolbar))" in source
+
 
