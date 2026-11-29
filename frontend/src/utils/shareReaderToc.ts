@@ -6,7 +6,7 @@
  * 移动端默认成展开态，把 720px 的正文挤到 400px。
  */
 
-export type TocMode = 'expand' | 'rail' | 'hidden'
+export type TocMode = 'expand' | 'rail' | 'hidden' | 'float'
 
 /** localStorage 键：只存 UI 偏好，访问令牌仍然只走 sessionStorage。 */
 export const TOC_MODE_STORAGE_KEY = 'share:toc-mode'
@@ -16,7 +16,7 @@ export const TOC_RAIL_MAX_WIDTH = 1080
 /** 低于这个宽度直接收起：单列阅读，目录改成顶栏浮层。 */
 export const TOC_HIDDEN_MAX_WIDTH = 820
 
-const TOC_MODES: TocMode[] = ['expand', 'rail', 'hidden']
+const TOC_MODES: TocMode[] = ['expand', 'rail', 'hidden', 'float']
 
 /** 是不是合法的形态值（localStorage 里可能存着旧版本/手改的脏数据）。 */
 export function isTocMode(value: unknown): value is TocMode {

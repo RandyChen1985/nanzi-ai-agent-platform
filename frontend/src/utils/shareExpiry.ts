@@ -91,19 +91,30 @@ export function describeExpiry(choice: ExpiryChoice): string {
   return `${preset.label}后失效`;
 }
 
+function secureRandomUnit(): number {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    cryptoObj.getRandomValues(buf);
+    return (buf[0] ?? 0) / 0x100000000;
+  }
+  return Math.random();
+}
+
 /**
  * 生成访问密码：字符集与服务端一致，去掉易混字符，避免用户抄写时把 0 当成 O。
  *
- * `random` 可注入，测试用它验证字符集与长度，生产默认 `Math.random`。
+ * `random` 可注入，测试用它验证字符集与长度；生产默认优先走 `crypto.getRandomValues`。
  */
 export function generateShareSecret(
   length: number = SHARE_SECRET_LENGTH,
-  random: () => number = Math.random,
+  random?: () => number,
 ): string {
+  const nextRand = random || secureRandomUnit;
   let out = '';
   for (let i = 0; i < length; i += 1) {
     const index =
-      Math.floor(random() * SHARE_SECRET_ALPHABET.length) % SHARE_SECRET_ALPHABET.length;
+      Math.floor(nextRand() * SHARE_SECRET_ALPHABET.length) % SHARE_SECRET_ALPHABET.length;
     out += SHARE_SECRET_ALPHABET[index];
   }
   return out;

@@ -1378,8 +1378,9 @@ const closeShare = () => {
   shareTarget.value = null
 }
 const handleShareCreated = () => {
+  // 不能在这里调 closeShare()：ShareConversationDialog 创建成功后会在弹窗内切到结果态
+  // 展示二维码、分享链接与访问密码，立刻关窗会让用户完全拿不到刚生成的链接和密码。
   emit("toast", "分享链接已创建", "success")
-  closeShare()
 }
 const handleShareToast = (message: string, type: "success" | "error" | "info" | "warning") => {
   emit("toast", message, type === "warning" ? "warning" : type === "error" ? "error" : "success")

@@ -143,9 +143,9 @@ def test_both_share_dialogs_share_the_same_layer():
 
 
 def test_dialog_warns_about_content_fingerprint():
-    """「分享的是此刻的副本」必须在点创建之前就看到，不能只写在文档里。"""
+    """「分享的是此刻的文件内容指纹（改写/删除原文件后链接失效）」必须在点创建之前就看到，不能只写在文档里。"""
     source = _read("frontend/src/components/ShareFileDialog.vue")
-    assert "此刻的文件副本" in source
+    assert "此刻的文件内容指纹" in source
     assert "isSensitiveName" in source
 
 

@@ -57,7 +57,7 @@
             <p class="mt-0.5 flex items-center gap-1.5 text-[11px] text-gray-400">
               <span class="rounded px-1.5 py-0.5 font-bold" :class="statusClass(item.state)">{{ statusLabel(item.state) }}</span>
               <span>{{ item.access_mode === 'secret' ? '🔑 密钥' : '🌐 公开' }}</span>
-              <span>· 浏览 {{ item.view_count }} · 下载 {{ item.download_count }}</span>
+              <span>· 浏览 {{ item.view_count ?? 0 }} · 下载 {{ item.download_count }}</span>
             </p>
             <p class="mt-1 text-[11px] text-gray-400">
               {{ fileExpiryText(item) }} · {{ formatTime(item.created_at) }} 创建
@@ -84,7 +84,7 @@
               <button
                 class="rounded-md border border-gray-200 px-2 py-1 text-[11px] font-semibold text-gray-600 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300"
                 :disabled="item.state !== 'active'"
-                @click="copy(buildShareCopyText({ title: item.file_name, url: item.url, secret: item.secret }), '分享信息')"
+                @click="copy(buildShareCopyText({ kind: 'file', title: item.file_name, url: item.url, secret: item.secret }), '分享信息')"
               >复制分享信息</button>
               <button
                 v-if="item.access_mode === 'secret'"
@@ -222,6 +222,7 @@ import {
   revokeFileShare,
   type FileShareItem,
 } from "@/api/fileShare";
+import { copyToClipboard } from "@/utils/clipboard";
 import { buildShareCopyText } from "@/utils/shareCopy";
 import { deriveShareStatus, formatRemaining, type ShareStatus } from "@/utils/shareExpiry";
 
@@ -254,7 +255,6 @@ const fileItems = ref<FileShareItem[]>([]);
 const fileLoading = ref(false);
 const fileError = ref("");
 const confirmingFileId = ref("");
-const fileLoaded = ref(false);
 
 type FileShareRow = FileShareItem & { state: ShareStatus };
 
@@ -350,10 +350,14 @@ function loadMore(): void {
 }
 
 async function copy(text: string, label: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
+  if (!text) {
+    emit("toast", `${label}缺失，无法复制`, "error");
+    return;
+  }
+  const ok = await copyToClipboard(text);
+  if (ok) {
     emit("toast", `${label}已复制`, "success");
-  } catch {
+  } else {
     emit("toast", "复制失败，请手动选中复制", "error");
   }
 }
@@ -375,8 +379,8 @@ async function revoke(shareId: string): Promise<void> {
 
 function switchView(next: ShareView): void {
   view.value = next;
-  // 懒加载 + 只成功加载一次：会话列表有分页，反复切换不该重置它
-  if (next === "file" && !fileLoaded.value && !fileLoading.value) {
+  // 切到文件链接时静默刷新：骨架屏只在 fileItems 为空时展示，既不闪烁又能看到外部新建的文件分享
+  if (next === "file" && !fileLoading.value) {
     void loadFiles();
   }
 }
@@ -387,7 +391,6 @@ async function loadFiles(): Promise<void> {
   try {
     const data = await listFileShares({}, props.authHeaders);
     fileItems.value = data.items || [];
-    fileLoaded.value = true;
   } catch {
     fileError.value = "读取文件分享失败，请稍后重试";
   } finally {
@@ -400,9 +403,12 @@ async function revokeFile(shareId: string): Promise<void> {
     await revokeFileShare(shareId, props.authHeaders);
     confirmingFileId.value = "";
     emit("toast", "已作废该文件链接", "success");
+    const revokedAt = new Date().toISOString();
     // 就地改状态而不是整表刷新：整表刷新会把用户滚动位置顶回去
     fileItems.value = fileItems.value.map((item) =>
-      item.share_id === shareId ? { ...item, status: "revoked" as const } : item,
+      item.share_id === shareId
+        ? { ...item, status: "revoked" as const, revoked_at: revokedAt }
+        : item,
     );
   } catch {
     emit("toast", "作废失败，请稍后重试", "error");
@@ -424,5 +430,13 @@ onMounted(() => {
   void load();
 });
 
-defineExpose({ reload: () => load() });
+function reload(): void {
+  if (view.value === "file") {
+    void loadFiles();
+  } else {
+    void load();
+  }
+}
+
+defineExpose({ reload });
 </script>

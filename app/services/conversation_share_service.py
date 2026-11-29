@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -47,8 +47,9 @@ MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 MAX_SNAPSHOT_TURNS = 500
 TITLE_MAX_LENGTH = 120
 
-#: 解锁失败限流（Redis 计数，业务函数在 Task 4 使用）
+#: 解锁失败限流（Redis 计数：按单 IP 5 次 + 按 share_id 全局 20 次纵深兜底）
 UNLOCK_FAIL_LIMIT = 5
+UNLOCK_GLOBAL_FAIL_LIMIT = 20
 UNLOCK_FAIL_WINDOW_SECONDS = 600
 
 PRESET_TTL = {
@@ -195,21 +196,27 @@ def verify_secret(ciphertext: str, candidate: str) -> bool:
     """校验访客输入的密码；定时比较，避免按字符试探。
 
     比较的是 UTF-8 字节：``hmac.compare_digest`` 对含非 ASCII 字符的 ``str`` 会抛
-    ``TypeError``，而自定义密码允许中文。
+    ``TypeError``，而自定义密码允许中文。创建时 ``normalize_secret`` 已去首尾空白，
+    这里同步 ``strip()``，防止粘贴带入换行或空格导致误判并白扣限流次数。
     """
     expected = decrypt_secret(ciphertext)
     if expected is None:
         return False
-    return hmac.compare_digest(expected.encode("utf-8"), str(candidate or "").encode("utf-8"))
+    normalized_candidate = str(candidate or "").strip()
+    return hmac.compare_digest(expected.encode("utf-8"), normalized_candidate.encode("utf-8"))
 
 
 def issue_access_token(
     share_id: str,
     share_expires_at: Optional[datetime] = None,
     now: Optional[datetime] = None,
+    *,
+    scope: str = "conversation",
 ) -> Tuple[str, int]:
     """签发短期访问令牌：有效期取 ``min(12h, 分享剩余有效期)``。
 
+    ``scope`` 做域分离（``conversation`` / ``file``），避免两套分享系统共用同一把
+    Fernet 密钥时出现跨类型复用令牌的理论风险。
     返回 ``(token, expires_in_seconds)``，前端按 ``expires_in`` 决定何时重新解锁。
     """
     base = _to_naive(now or datetime.now())
@@ -219,14 +226,25 @@ def issue_access_token(
         share_exp = _to_naive(share_expires_at)
         if share_exp < token_exp:
             token_exp = share_exp
-    payload = {"share_id": str(share_id), "exp": int(token_exp.timestamp()), "v": 1}
+    payload = {
+        "share_id": str(share_id),
+        "exp": int(token_exp.timestamp()),
+        "scope": str(scope or "conversation"),
+        "v": 2,
+    }
     token = _share_fernet().encrypt(json.dumps(payload).encode("utf-8"))
     encoded = base64.urlsafe_b64encode(token).decode("ascii")
     return encoded, max(0, int((token_exp - base).total_seconds()))
 
 
-def verify_access_token(token: str, share_id: str, now: Optional[datetime] = None) -> bool:
-    """校验令牌：必须解得出、分享 ID 对得上、且未过期（跨分享复用一律失败）。"""
+def verify_access_token(
+    token: str,
+    share_id: str,
+    now: Optional[datetime] = None,
+    *,
+    scope: str = "conversation",
+) -> bool:
+    """校验令牌：必须解得出、分享 ID 对得上、域一致且未过期（跨分享/跨类型复用一律失败）。"""
     try:
         raw = base64.urlsafe_b64decode(str(token or "").encode("ascii"))
         payload = json.loads(_share_fernet().decrypt(raw).decode("utf-8"))
@@ -235,6 +253,9 @@ def verify_access_token(token: str, share_id: str, now: Optional[datetime] = Non
     if not isinstance(payload, dict):
         return False
     if str(payload.get("share_id") or "") != str(share_id):
+        return False
+    token_scope = payload.get("scope")
+    if token_scope is not None and str(token_scope) != str(scope or "conversation"):
         return False
     try:
         exp = int(payload.get("exp"))
@@ -465,6 +486,7 @@ async def create_share(
     access_mode: str,
     secret: Optional[str],
     expires_at: Optional[datetime],
+    watermark_enabled: bool = True,
 ) -> ConversationShare:
     """创建分享：先装配快照（顺带做归属校验），再把冻结正文落库。
 
@@ -490,6 +512,7 @@ async def create_share(
         agent_name=snapshot.agent_name or None,
         title=snapshot.title or None,
         access_mode=mode,
+        watermark_enabled=bool(watermark_enabled),
         secret_cipher=secret_cipher,
         content_json=json.dumps(snapshot.messages, ensure_ascii=False),
         message_count=len(snapshot.messages),
@@ -512,17 +535,27 @@ async def list_shares(
     page_size: int,
     status: Optional[str] = None,
 ) -> Tuple[List[ConversationShare], int]:
-    """「我分享的」列表：按创建时间倒序，状态过滤在内存里做。
-
-    状态（过期）是按时间现算的，库里没有对应列，因此只能先取当页再筛；
-    ``total`` 是未筛选的总数，由端点决定怎么展示。
-    """
+    """「我分享的」列表：按创建时间倒序，状态过滤下推到 SQL，确保 ``total`` 与分页一致。"""
     page = max(1, int(page))
     page_size = min(max(1, int(page_size)), 100)
     conditions = [
         ConversationShare.owner_user_id == user_id,
         ConversationShare.conversation_id.isnot(None),
     ]
+    wanted = str(status or "").strip().lower()
+    now = datetime.now()
+    if wanted == "revoked":
+        conditions.append(ConversationShare.status == "revoked")
+    elif wanted == "expired":
+        conditions.append(ConversationShare.status != "revoked")
+        conditions.append(ConversationShare.expires_at.isnot(None))
+        conditions.append(ConversationShare.expires_at <= now)
+    elif wanted == "active":
+        conditions.append(ConversationShare.status != "revoked")
+        conditions.append(
+            or_(ConversationShare.expires_at.is_(None), ConversationShare.expires_at > now)
+        )
+
     total = int(
         (await db.execute(select(func.count(ConversationShare.id)).where(*conditions))).scalar() or 0
     )
@@ -539,11 +572,7 @@ async def list_shares(
         .scalars()
         .all()
     )
-    wanted = str(status or "").strip().lower()
-    items = [
-        row for row in rows if wanted in ("", "all") or derive_share_status(row) == wanted
-    ]
-    return list(items), total
+    return list(rows), total
 
 
 async def get_share(db: AsyncSession, share_id: str) -> Optional[ConversationShare]:
@@ -567,18 +596,31 @@ async def revoke_share(db: AsyncSession, *, user_id: str, share_id: str) -> bool
     return True
 
 
-async def publish_public_meta(db: AsyncSession, share_id: str) -> Dict[str, Any]:
-    """访客页首屏元信息：不返回正文，因此**不计数**（计数只留给真正读到内容那次）。"""
+async def publish_public_meta(
+    db: AsyncSession,
+    share_id: str,
+    *,
+    viewer_user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """访客页首屏元信息：不返回正文，因此**不计数**（计数只留给真正读到内容那次）。
+
+    ``is_owner`` 仅在请求自带有效登录态且为分享人本人时为 True，前端据此跳过密码卡片，
+    让「分享人自己打开自己的设密链接免密码」在浏览器端真正落地。
+    """
     row = await get_share(db, share_id)
     if row is None or not is_share_reachable(row):
         raise ShareNotFoundError(share_id)
     remaining = None
     if row.expires_at is not None:
         remaining = max(0, int((_to_naive(row.expires_at) - datetime.now()).total_seconds()))
+    is_owner = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
+    raw_watermark = getattr(row, "watermark_enabled", None)
+    watermark_enabled = True if raw_watermark is None else bool(raw_watermark)
     return {
         "title": row.title or "",
         "agent_name": row.agent_name or "",
         "access_mode": row.access_mode,
+        "watermark_enabled": watermark_enabled,
         "status": derive_share_status(row),
         "expires_at": row.expires_at.isoformat() if row.expires_at else None,
         "remaining_seconds": remaining,
@@ -586,6 +628,7 @@ async def publish_public_meta(db: AsyncSession, share_id: str) -> Dict[str, Any]
         "turn_count": int(row.turn_count or 0),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "owner_display": row.owner_username or "",
+        "is_owner": is_owner,
     }
 
 
@@ -654,12 +697,17 @@ async def read_share_content(
 
 
 def _unlock_fail_key(share_id: str, client_ip: str) -> str:
-    """限流计数键：按分享 + IP 独立计数，换 IP 不能白嫖同一份密码尝试预算。"""
+    """限流计数键：按分享 + IP 独立计数。"""
     return f"share:unlock:fail:{share_id}:{client_ip or 'unknown'}"
 
 
+def _unlock_global_fail_key(share_id: str) -> str:
+    """按分享 ID 的全局失败计数键：防止分布式/换 IP 无限爆破同一条分享链接。"""
+    return f"share:unlock:fail_global:{share_id}"
+
+
 async def assert_unlock_allowed(share_id: str, client_ip: str) -> None:
-    """解锁前置检查：窗口内失败次数达到上限就拒绝。
+    """解锁前置检查：单 IP 或该分享全局窗口内失败次数达到上限即拒绝。
 
     Redis 不可用时 **fail-open**：宁可少一层限流，也不能让正常访客打不开分享页。
     """
@@ -671,23 +719,30 @@ async def assert_unlock_allowed(share_id: str, client_ip: str) -> None:
     raw = await redis.get(_unlock_fail_key(share_id, client_ip))
     if raw is not None and int(raw or 0) >= UNLOCK_FAIL_LIMIT:
         raise ShareRateLimitedError("too many attempts")
+    global_raw = await redis.get(_unlock_global_fail_key(share_id))
+    if global_raw is not None and int(global_raw or 0) >= UNLOCK_GLOBAL_FAIL_LIMIT:
+        raise ShareRateLimitedError("too many attempts")
 
 
 async def register_unlock_failure(share_id: str, client_ip: str) -> None:
-    """记一次解锁失败：首次失败时挂上窗口期，之后只累加不续期。"""
+    """记一次解锁失败：同时累加单 IP 与分享级全局计数，首次挂窗口期，之后不续期。"""
     from app.core.redis import get_redis
 
     redis = await get_redis()
     if redis is None:
         return
-    key = _unlock_fail_key(share_id, client_ip)
-    count = await redis.incr(key)
+    ip_key = _unlock_fail_key(share_id, client_ip)
+    count = await redis.incr(ip_key)
     if count == 1:
-        await redis.expire(key, UNLOCK_FAIL_WINDOW_SECONDS)
+        await redis.expire(ip_key, UNLOCK_FAIL_WINDOW_SECONDS)
+    global_key = _unlock_global_fail_key(share_id)
+    global_count = await redis.incr(global_key)
+    if global_count == 1:
+        await redis.expire(global_key, UNLOCK_FAIL_WINDOW_SECONDS)
 
 
 async def clear_unlock_failures(share_id: str, client_ip: str) -> None:
-    """解锁成功后清零：不让历史失败次数继续影响合法访客。"""
+    """解锁成功后清零该 IP 失败计数（全局计数随窗口自然过期，不因单次成功归零）。"""
     from app.core.redis import get_redis
 
     redis = await get_redis()

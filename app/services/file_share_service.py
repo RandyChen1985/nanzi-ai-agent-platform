@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import mimetypes
 import os
@@ -238,6 +239,8 @@ def resolve_share_abs_path(*, workspace_root: str, workspace_key: str, rel_path:
 
 def build_download_meta(row: FileShare) -> Dict[str, Any]:
     """访客页面/接口共用的一份文件元信息：不含任何磁盘路径。"""
+    raw_watermark = getattr(row, "watermark_enabled", None)
+    watermark_enabled = True if raw_watermark is None else bool(raw_watermark)
     return {
         "share_id": row.share_id,
         "file_name": row.file_name,
@@ -245,6 +248,7 @@ def build_download_meta(row: FileShare) -> Dict[str, Any]:
         "file_size": int(row.file_size or 0),
         "mime_type": row.mime_type or "",
         "access_mode": row.access_mode,
+        "watermark_enabled": watermark_enabled,
         "status": conv_share.derive_share_status(row),
         "expires_at": row.expires_at.isoformat() if row.expires_at else None,
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -285,7 +289,7 @@ async def _resolve_shared_file_path(
         raise FileShareTargetError("文件已更新，请重新分享")
     if row.content_sha256:
         try:
-            digest = compute_sha256(abs_path)
+            digest = await asyncio.to_thread(compute_sha256, abs_path)
         except OSError as exc:
             raise FileShareTargetError("文件无法读取") from exc
         if digest != row.content_sha256:
@@ -340,6 +344,7 @@ async def create_share(
     secret: Optional[str] = None,
     expiry: Optional[Dict[str, Any]] = None,
     artifact_id: Optional[str] = None,
+    watermark_enabled: bool = True,
 ) -> FileShare:
     """创建一条文件分享。
 
@@ -389,12 +394,17 @@ async def create_share(
         rel_from_root = os.path.relpath(real_target, real_root).replace(os.sep, "/")
     else:
         rel_from_root = normalize_rel_path(raw_text)
-        # 前端可能只给「相对用户目录」的路径（如 docs/报表.xlsx），补齐用户目录名
+        # 前端可能只给「相对用户目录」的路径（如 docs/报表.xlsx 或根目录下的 report.pdf），
+        # 只要不是以已有用户目录名开头，就补齐当前用户的工作区目录名。
         if "/" not in rel_from_root:
-            raise FileShareTargetError("路径必须指向文件")
-        user_root_prefixed = os.path.join(workspace_root, rel_from_root.split("/")[0])
-        if not os.path.isdir(user_root_prefixed):
+            if rel_from_root == owner_key:
+                raise FileShareTargetError("路径必须指向文件")
             rel_from_root = f"{owner_key}/{rel_from_root}"
+        else:
+            first_seg = rel_from_root.split("/")[0]
+            user_root_prefixed = os.path.join(workspace_root, first_seg)
+            if first_seg != owner_key and not os.path.isdir(user_root_prefixed):
+                rel_from_root = f"{owner_key}/{rel_from_root}"
 
     workspace_key, rel_path = split_workspace_path(rel_from_root)
     # 过了「在 workspace_root 之内」还不够：root 是所有用户的共同父目录
@@ -422,6 +432,8 @@ async def create_share(
     if mode == "secret":
         plaintext_secret = conv_share.normalize_secret(secret) if secret else conv_share.generate_secret()
 
+    content_sha256 = await asyncio.to_thread(compute_sha256, abs_path)
+
     row = FileShare(
         share_id=generate_share_id(),
         owner_user_id=user_id,
@@ -431,9 +443,10 @@ async def create_share(
         file_name=file_name,
         file_ext=file_ext or None,
         file_size=file_size,
-        content_sha256=compute_sha256(abs_path),
+        content_sha256=content_sha256,
         mime_type=guess_mime_type(file_name, file_ext),
         access_mode=mode,
+        watermark_enabled=bool(watermark_enabled),
         secret_cipher=(
             conv_share.encrypt_secret(plaintext_secret) if plaintext_secret else None
         ),
@@ -483,12 +496,19 @@ async def revoke_share(db: AsyncSession, *, user_id: str, share_id: str) -> bool
     return True
 
 
-async def publish_public_meta(db: AsyncSession, share_id: str) -> Dict[str, Any]:
+async def publish_public_meta(
+    db: AsyncSession,
+    share_id: str,
+    *,
+    viewer_user_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """访客页首屏：文件名、大小、有效期；**不含磁盘路径**，因此不计数。"""
     row = await get_share(db, share_id)
     if row is None or not conv_share.is_share_reachable(row):
         raise FileShareNotFoundError(share_id)
-    return build_download_meta(row)
+    meta = build_download_meta(row)
+    meta["is_owner"] = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
+    return meta
 
 
 async def unlock_share(
@@ -501,13 +521,16 @@ async def unlock_share(
     if row.access_mode != "secret":
         raise ValueError("public share does not need unlocking")
 
-    await conv_share.assert_unlock_allowed(share_id, client_ip)
+    try:
+        await conv_share.assert_unlock_allowed(share_id, client_ip)
+    except conv_share.ShareRateLimitedError as exc:
+        raise FileShareRateLimitedError(str(exc)) from exc
     if not conv_share.verify_secret(row.secret_cipher or "", secret):
         await conv_share.register_unlock_failure(share_id, client_ip)
         raise FileShareAccessDeniedError("invalid secret")
 
     await conv_share.clear_unlock_failures(share_id, client_ip)
-    return conv_share.issue_access_token(row.share_id, row.expires_at)
+    return conv_share.issue_access_token(row.share_id, row.expires_at, scope="file")
 
 
 async def _authorize(
@@ -528,7 +551,7 @@ async def _authorize(
 
     is_owner = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
     if row.access_mode == "secret" and not is_owner:
-        if not token or not conv_share.verify_access_token(token, row.share_id):
+        if not token or not conv_share.verify_access_token(token, row.share_id, scope="file"):
             raise FileShareAccessDeniedError("token required")
     return row
 

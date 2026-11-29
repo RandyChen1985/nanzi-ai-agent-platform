@@ -54,13 +54,50 @@ def test_page_renders_turns_as_articles_with_anchors():
     assert "scroll-mt-" in source, "锚点跳转要留出 sticky header 的高度"
 
 
-def test_toc_has_three_collapsible_modes():
+def test_toc_has_four_modes():
     source = _page()
-    for mode in ("toc-expand", "toc-rail", "toc-hidden"):
+    for mode in ("toc-expand", "toc-rail", "toc-hidden", "toc-float"):
         assert mode in source, mode
-    # 收起后侧栏是 v-if 移除的，网格必须切回单列，否则正文被挤进 0 宽的第一列
+    # 收起 / 悬浮时侧栏是 v-if 移除的，网格必须切回单列，否则正文被挤进 0 宽的第一列
     assert ".doc-layout.toc-hidden" in source
+    assert ".doc-layout.toc-float" in source
     assert "minmax(0, 1fr)" in source
+
+
+def test_scroll_lives_in_the_doc_column_not_the_body():
+    """全局 `html/body/#app { overflow-x: hidden }` 会把 body 变成滚动容器，
+    `position: sticky` 因此失效（侧栏与顶栏都不跟随）。滚动必须关在正文列里。"""
+    source = _page()
+    assert "share-shell" in source
+    assert 'class="doc-col"' in source or "doc-col" in source
+    assert '@scroll.passive="handleDocScroll"' in source
+    assert ".doc-col {" in source and "overflow-y: auto" in source
+    # 侧栏与正文列是兄弟：侧栏在滚动容器之外，才能天然常驻
+    aside_index = source.index('class="toc-side')
+    scroller_index = source.index('ref="docScroller"')
+    assert aside_index < scroller_index
+
+
+def test_float_mode_pill_is_dim_until_hover():
+    """悬浮入口默认半透明，hover / 聚焦才高亮——不能一直抢正文注意力。"""
+    source = _page()
+    assert "toc-pill" in source
+    assert "opacity: 0.42" in source
+    assert ".toc-pill:hover" in source
+
+
+def test_pill_class_does_not_collide_with_layout_mode_class():
+    """`.doc-layout` 在悬浮档上的类名就是 `toc-float`。
+
+    胶囊如果也叫 `.toc-float`，两条规则会同时命中那个 div，布局直接变成
+    「inline-flex + 999px 圆角 + 半透明白底」——实机上表现为「后面有个大圆圈、
+    整体还居左」。这条用例把类名钉死，别再撞上。
+    """
+    source = _page()
+    assert ".doc-layout.toc-float" in source
+    # 独立规则（行首）才危险：`.doc-layout.toc-float {` 是布局规则，允许存在
+    assert "\n.toc-float {" not in source
+    assert "\n.toc-pill {" in source
 
 
 def test_toc_preference_uses_local_ui_storage_only():
@@ -152,3 +189,112 @@ def test_user_bubble_has_owner_initial_avatar_every_turn():
     assert "{{ ownerInitial }}" in source
     # 每轮都渲染（不接受「仅首轮」那种条件判断挂在头像上）
     assert "v-if=\"turn.question\" class=\"msg-row msg-row-user\"" in source
+
+
+# ---------------------------------------------------------------------------
+# 顶部可折叠：滚动时把垂直空间还给正文，但目录入口不能跟着消失
+# ---------------------------------------------------------------------------
+
+
+def test_header_can_collapse_into_one_line():
+    """品牌行 + 标题 + chips 三行常驻会一直占 ~120px，滚动后应折成一行。"""
+    source = _page()
+    assert "headCollapsed" in source
+    assert "hd-toggle" in source
+    assert "hd-mini" in source
+    # 手动点过之后以手动为准，直到滚回顶部（否则上翻看标题会被立刻收回）
+    assert "headPinned" in source
+
+
+def test_collapsed_header_keeps_the_toc_entry():
+    """「目录完全收起 + 顶部收起」是最容易漏的组合：没有入口访客就打不开目录了。"""
+    source = _page()
+    assert "tocMode.value === 'hidden' || isNarrow.value" in source
+    assert 'v-if="showHeaderTocButton"' in source
+    # 窄屏统一走顶栏入口、不渲染悬浮胶囊（避免压挡右侧用户气泡并杜绝两个「目录」）
+    assert "!isNarrow && tocMode === 'float' && headHeight > 0" in source
+
+    # 目录按钮在动作区，不在被折叠掉的那块里
+    mini_start = source.index('class="hd-mini"')
+    mini_end = source.index("</div>", source.index("hd-mini-title", mini_start))
+    assert "toc-fab" not in source[mini_start:mini_end]
+
+
+def test_copy_link_only_lives_in_the_footer():
+    """顶栏那个「复制链接」是多余的：地址栏里就是这条链接，位置要留给目录与折叠。"""
+    source = _page()
+    assert source.count('@click="copyLink"') == 1
+    assert 'class="toc-fab" @click="copyLink"' not in source
+
+
+def test_print_expands_the_header_first():
+    """v-if 决定渲染哪一套，纯 CSS 改不回来——滚动中途打印不能只剩一行标题。"""
+    source = _page()
+    assert "beforeprint" in source
+    assert "setHeadCollapsed(false)" in source
+
+
+# ---------------------------------------------------------------------------
+# 评审补丁：浮层的关闭方式与边界
+# ---------------------------------------------------------------------------
+
+
+def test_floating_toc_can_be_dismissed_by_click_outside_or_escape():
+    """原来只有 ✕ 一个出口，点开之后想关掉必须精确点到 18px 的小按钮。"""
+    source = _page()
+    assert "handleDocumentPointerDown" in source
+    assert "'Escape'" in source
+    assert 'document.addEventListener(\'pointerdown\'' in source
+    assert 'document.removeEventListener(\'pointerdown\'' in source, "卸载时要摘掉监听"
+
+
+def test_floating_toc_panel_is_bounded_by_viewport():
+    """浮层是绝对定位，超出滚动容器就再也滚不到——必须限制尺寸。"""
+    panel = (ROOT / "frontend/src/components/share/ShareTocPanel.vue").read_text(encoding="utf-8")
+    assert "max-height: min(360px, calc(100dvh - 160px))" in panel
+    assert "max-width: calc(100vw - 24px)" in panel
+
+
+def test_float_pill_waits_for_measured_header_height():
+    """头部高度还没量出来就渲染胶囊，会先压在标题上一帧。"""
+    source = _page()
+    assert "tocMode === 'float' && headHeight > 0" in source
+
+
+def test_rail_mode_stays_scrollable_with_fixed_tooltip():
+    """图标条不能用 overflow: visible（长会话会被 share-shell 裁切滚不动），摘要应走 fixed 浮层。"""
+    source = _page()
+    rail_block = source.split(".toc-rail .toc-side {")[1].split("}")[0]
+    assert "overflow-y: auto" in rail_block
+    assert "overflow: visible" not in rail_block
+    assert "rail-tooltip" in source
+
+
+def test_floating_toc_highlights_active_turn_and_keeps_pill_visible_when_open():
+    """浮层目录必须接收 activeTurn 高亮当前轮，且展开时胶囊保持不透明。"""
+    source = _page()
+    panel = (ROOT / "frontend/src/components/share/ShareTocPanel.vue").read_text(encoding="utf-8")
+    assert ":active-turn=\"activeTurn\"" in source
+    assert "activeTurn?: number | null" in panel
+    assert ".toc-panel-item.is-active" in panel
+    assert ".toc-pill[aria-expanded='true']" in source
+
+
+def test_consecutive_assistant_messages_do_not_overwrite_previous_answer():
+    """连续两条 assistant 消息不得互相覆盖，否则第二段回答会静默吃掉第一段。"""
+    source = _page()
+    assert "if (!last || last.answer)" in source
+
+
+def test_owner_bypasses_password_and_print_forces_full_header():
+    """分享人本人带登录态应跳过密码页；打印时同时用 CSS 强制展开头部避免异步竞态。"""
+    source = _page()
+    assert "meta.value.is_owner" in source
+    assert ".hd-full {" in source or ".hd-full" in source
+    assert "await nextTick()" in source
+    # 悬浮胶囊容器必须 align-items: flex-start，防止 height:0 的 flex 拉伸把按钮压扁
+    pill_wrap_block = source.split(".toc-pill-wrap {")[1].split("}")[0]
+    assert "align-items: flex-start" in pill_wrap_block
+    # 顶栏浮层右对齐 px-5(20px) 动作区
+    header_panel_block = source.split(".toc-panel-header {")[1].split("}")[0]
+    assert "right: 20px" in header_panel_block

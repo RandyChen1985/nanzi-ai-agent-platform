@@ -38,6 +38,17 @@ def test_delete_user_covers_both_share_directions():
     assert "target_user_id" in body
 
 
+def test_delete_user_cleans_conversation_file_and_agent_shares():
+    """删除用户必须同时清理会话分享、文件分享与智能体分享，防止已删账号的永久链接继续对外存活。"""
+    body = _delete_user_body()
+    user_del_pos = body.index("await db.delete(user)")
+    for marker in ("ConversationShare", "FileShare", "AgentShareRequest"):
+        assert marker in body, f"delete_user 必须显式删除 {marker}"
+        assert body.index(marker) < user_del_pos
+    # owner_user_id 列是 VARCHAR(64)，必须转成 str(user_id) 避免 PG 下类型不匹配报错
+    assert "str(user_id)" in body
+
+
 @pytest.mark.parametrize("path", [MYSQL, PG])
 def test_share_migrations_skip_physical_foreign_keys(path: Path):
     """物理外键会让「删除用户」直接 500；与 ai_agent_user_departments 保持同一惯例。"""
