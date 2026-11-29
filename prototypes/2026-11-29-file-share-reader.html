@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>文件分享页 · 访客落地页优化（品牌 / 有效期 / 密码与失效出口 / CSV 截断）</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+  :root{
+    --bg:#eef1f6;
+    --panel:#ffffff;
+    --panel-2:#f7f9fc;
+    --ink:#0f172a;
+    --ink-2:#334155;
+    --ink-3:#64748b;
+    --ink-4:#94a3b8;
+    --line:#e2e8f0;
+    --line-soft:#eef2f7;
+    --primary:#1677ff;
+    --primary-soft:rgba(22,119,255,.09);
+    --amber:#b45309; --amber-soft:#fffbeb; --amber-line:#fde68a;
+    --green:#059669; --green-soft:#ecfdf5;
+    --red:#dc2626;
+    --shadow:0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.06);
+    --shadow-lg:0 24px 60px -20px rgba(16,24,40,.22);
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.55;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",Segoe UI,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+
+  /* ---------- 原型外壳 ---------- */
+  .chrome{
+    position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding:9px 16px;background:rgba(255,255,255,.94);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);
+  }
+  .chrome .brandmark{display:flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px}
+  .chrome .brandmark .sq{
+    width:22px;height:22px;border-radius:7px;background:linear-gradient(140deg,#1677ff,#39a0ff);
+    display:grid;place-items:center;color:#fff;font-size:11px;font-weight:800
+  }
+  .seg{display:flex;align-items:center;gap:2px;border:1px solid var(--line);border-radius:10px;padding:2px;background:var(--panel-2)}
+  .seg button{
+    border:0;background:transparent;color:var(--ink-3);font-size:12.5px;font-weight:600;
+    padding:5px 10px;border-radius:8px;cursor:pointer;white-space:nowrap
+  }
+  .seg button[aria-pressed="true"]{background:var(--panel);color:var(--ink);box-shadow:var(--shadow)}
+  .ghost{
+    border:1px solid var(--line);background:var(--panel);color:var(--ink-2);border-radius:10px;
+    padding:6px 11px;font-size:12.5px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px
+  }
+  .ghost.on{border-color:var(--primary);background:var(--primary-soft);color:var(--primary)}
+  .spacer{flex:1}
+
+  .wrap{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:18px;padding:18px 16px 40px;align-items:start}
+  @media (max-width:1180px){ .wrap{grid-template-columns:minmax(0,1fr)} }
+
+  .frame{
+    background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;
+    box-shadow:var(--shadow-lg);position:relative
+  }
+  .frame-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--panel-2);border-bottom:1px solid var(--line)}
+  .dots{display:flex;gap:5px}
+  .dots i{width:9px;height:9px;border-radius:50%;display:block}
+  .dots i:nth-child(1){background:#ff5f57}.dots i:nth-child(2){background:#febc2e}.dots i:nth-child(3){background:#28c840}
+  .urlbar{flex:1;min-width:0;display:flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px 9px;font-size:11.5px;color:var(--ink-3)}
+  .urlbar .path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .urlbar .path b{color:var(--ink-2);font-weight:600}
+
+  .caption{display:block;margin:12px 2px 0;font-size:12px;color:var(--ink-3);line-height:1.65}
+  .hintline{margin:8px 2px 0;font-size:11.5px;color:var(--ink-4);line-height:1.6}
+
+  /* ---------- 分享页 token（固定浅色，与产品一致） ---------- */
+  .page{
+    --p-bg:#f6f7fb;
+    --p-card:#ffffff;
+    --p-card-2:#fbfcfe;
+    --p-line:#eef0f5;
+    --p-line-2:#e5e9f0;
+    --p-ink:#111827;
+    --p-ink-2:#374151;
+    --p-ink-3:#6b7280;
+    --p-ink-4:#9ca3af;
+    --p-primary:#1677ff;
+    --p-primary-ink:#0958d9;
+    --p-primary-soft:rgba(22,119,255,.08);
+    --p-amber:#b45309; --p-amber-soft:#fffbeb; --p-amber-line:#fde68a;
+    background:var(--p-bg);color:var(--p-ink);
+    position:relative;display:flex;flex-direction:column;height:min(78vh,820px);overflow:hidden
+  }
+  .page .scroll{flex:1;min-height:0;overflow:auto}
+  .page .pagebody{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+
+  /* 现状：内嵌预览的头部 */
+  .hd{
+    display:flex;align-items:center;gap:12px;padding:10px 16px;background:#fff;
+    border-bottom:1px solid var(--p-line);flex:0 0 auto
+  }
+  .hd .glyph{
+    width:28px;height:28px;border-radius:8px;background:#f1f5f9;display:grid;place-items:center;font-size:14px;flex:0 0 28px
+  }
+  .hd .fname{margin:0;font-size:13px;font-weight:800;color:var(--p-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .hd .fmeta{margin:1px 0 0;font-size:10.5px;color:var(--p-ink-4)}
+  .hd .acts{margin-left:auto;display:flex;align-items:center;gap:6px;flex:0 0 auto}
+  .btn-primary{
+    border:0;background:var(--p-primary);color:#fff;border-radius:8px;padding:6px 11px;
+    font-size:11.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:5px
+  }
+  .btn-ghost{
+    border:1px solid var(--p-line-2);background:#fff;color:var(--p-ink-3);border-radius:8px;padding:5px 10px;
+    font-size:11.5px;font-weight:700;cursor:pointer
+  }
+  .btn-ghost:hover{border-color:var(--p-primary);color:var(--p-primary-ink)}
+  .notice-chip{
+    border:1px solid var(--p-amber-line);background:var(--p-amber-soft);color:var(--p-amber);
+    border-radius:8px;padding:3px 8px;font-size:10.5px;font-weight:700
+  }
+
+  /* 现状：不可预览的下载卡 / 密码卡 / 失效卡 */
+  .center{display:grid;place-items:center;min-height:100%;padding:32px 16px}
+  .dcard{
+    width:100%;max-width:460px;border:1px solid var(--p-line);border-radius:16px;background:#fff;
+    padding:26px 22px;box-shadow:0 1px 3px rgba(16,24,40,.06)
+  }
+  .dcard .top{display:flex;align-items:center;gap:12px}
+  .dcard .glyph{width:48px;height:48px;border-radius:12px;background:var(--green-soft);display:grid;place-items:center;font-size:20px;flex:0 0 48px}
+  .dcard h1{margin:0;font-size:14px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dcard .sub{margin:4px 0 0;font-size:11px;color:var(--p-ink-3)}
+  .dcard .go{
+    margin-top:20px;width:100%;height:40px;border:0;border-radius:9px;background:var(--p-primary);
+    color:#fff;font-size:13px;font-weight:800;cursor:pointer
+  }
+  .dcard .tip{margin:12px 0 0;text-align:center;font-size:10.5px;line-height:1.6;color:var(--p-ink-4)}
+
+  .lockcard{width:100%;max-width:400px;border:1px solid var(--p-line);border-radius:16px;background:#fff;padding:26px 24px;box-shadow:0 1px 3px rgba(16,24,40,.06);text-align:center}
+  .lockcard .ic{width:44px;height:44px;margin:0 auto 12px;border-radius:12px;background:var(--p-primary-soft);color:var(--p-primary-ink);display:grid;place-items:center}
+  .lockcard h1{margin:0;font-size:15px;font-weight:800}
+  .lockcard .sub{margin:6px 0 0;font-size:11.5px;color:var(--p-ink-4);line-height:1.6}
+  .lockcard input{
+    width:100%;height:40px;margin-top:16px;border:1px solid var(--p-line-2);border-radius:9px;padding:0 12px;
+    text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:14px;letter-spacing:.18em;outline:none;background:#fff;color:var(--p-ink)
+  }
+  .lockcard .go{width:100%;height:40px;margin-top:12px;border:0;border-radius:9px;background:var(--p-primary);color:#fff;font-size:13px;font-weight:800;cursor:pointer}
+  .lockcard .own{margin:12px 0 0;font-size:10.5px;color:var(--p-ink-4)}
+
+  /* 预览区 —— 图片 */
+  .imgwrap{height:100%;display:grid;place-items:center;padding:16px;background:#f8fafc;overflow:auto}
+  .imgwrap img{max-width:100%;max-height:100%;border-radius:8px;background:#fff;box-shadow:0 6px 20px -12px rgba(16,24,40,.4);cursor:zoom-in}
+  .imgwrap.actual{display:block;text-align:center}
+  .imgwrap.actual img{max-width:none;max-height:none}
+
+  /* 预览区 —— PDF / HTML */
+  .docpad{padding:16px;background:#eef1f5;min-height:100%}
+  .pdfpage{
+    width:min(560px,100%);margin:0 auto 14px;background:#fff;border-radius:6px;
+    box-shadow:0 8px 24px -16px rgba(16,24,40,.5);padding:28px 26px
+  }
+  .pdfpage .ln{height:8px;border-radius:4px;background:#eef1f6;margin-bottom:8px}
+  .htmlframe{height:100%;min-height:340px;border-radius:10px;background:#fff;border:1px solid var(--p-line-2);overflow:hidden}
+
+  /* 预览区 —— 文本 / markdown */
+  .textpad{max-width:860px;margin:0 auto;padding:18px 20px 28px}
+  .md h2{margin:0 0 8px;font-size:17px;font-weight:800}
+  .md h3{margin:16px 0 7px;font-size:14px;font-weight:800}
+  .md p{margin:0 0 9px;font-size:13.5px;line-height:1.75;color:var(--p-ink-2)}
+  .md ul{margin:0 0 9px;padding-left:18px}
+  .md li{margin:3px 0;font-size:13.5px;line-height:1.7;color:var(--p-ink-2)}
+  .md table{width:100%;border-collapse:collapse;margin:9px 0}
+  .md th,.md td{border:1px solid var(--p-line-2);padding:6px 9px;font-size:12px;text-align:left}
+  .md th{background:var(--p-card-2);font-weight:700;color:var(--p-ink-3)}
+  .md pre{margin:10px 0;padding:10px 12px;border-radius:9px;background:#0f172a;color:#c7d3e6;font-size:11.5px;line-height:1.7;overflow:auto}
+
+  /* 预览区 —— CSV */
+  .csvwrap{min-height:100%;min-width:100%;background:#fff;display:inline-block;vertical-align:top}
+  .csvbar{
+    position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;
+    padding:8px 14px;background:var(--p-amber-soft);border-bottom:1px solid var(--p-amber-line);
+    font-size:11px;color:var(--p-amber);font-weight:600
+  }
+  .csvtable{border-collapse:separate;border-spacing:0;font-size:11.5px;white-space:nowrap}
+  .csvtable th{
+    position:sticky;top:0;z-index:2;background:#f8fafc;border-bottom:1px solid var(--p-line-2);
+    padding:6px 10px;text-align:left;font-weight:800;color:var(--p-ink-3)
+  }
+  .csvtable td{border-bottom:1px solid var(--p-line);padding:5px 10px;color:var(--p-ink-2)}
+  .csvtable tr:nth-child(even) td{background:#fcfdff}
+  .csvwrap.v2 .csvtable th{top:33px}
+
+  /* ---------- 优化后：品牌条 + 文件头 + 页脚 ---------- */
+  .brandbar{
+    display:flex;align-items:center;gap:7px;padding:8px 16px;background:#fff;border-bottom:1px solid var(--p-line);
+    font-size:11px;color:var(--p-ink-3);flex:0 0 auto
+  }
+  .brandbar .logo{width:18px;height:18px;border-radius:5px;background:linear-gradient(140deg,#1677ff,#39a0ff);display:grid;place-items:center;color:#fff;font-size:8.5px;font-weight:800;flex:0 0 18px}
+  .brandbar .pname{font-size:11.5px;font-weight:800;color:var(--p-ink-2)}
+  .brandbar .ro{background:var(--p-primary-soft);color:var(--p-primary-ink);border-radius:999px;padding:1px 7px;font-size:9.5px;font-weight:800;letter-spacing:.04em}
+  .brandbar .tools{margin-left:auto;display:flex;align-items:center;gap:6px}
+
+  .filehead{
+    display:flex;align-items:center;gap:12px;padding:11px 16px;background:#fff;border-bottom:1px solid var(--p-line);flex:0 0 auto
+  }
+  .filehead .glyph{width:34px;height:34px;border-radius:9px;background:#f1f5f9;display:grid;place-items:center;font-size:16px;flex:0 0 34px}
+  .filehead .meta{min-width:0;flex:1}
+  .filehead .fname{margin:0;font-size:14px;font-weight:800;color:var(--p-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+  .chip{
+    display:inline-flex;align-items:center;gap:4px;border:1px solid var(--p-line-2);border-radius:999px;
+    background:var(--p-card-2);color:var(--p-ink-3);font-size:10.5px;font-weight:700;padding:1.5px 7px
+  }
+  .chip.warn{border-color:var(--p-amber-line);background:var(--p-amber-soft);color:var(--p-amber)}
+
+  .footstrip{
+    display:flex;align-items:center;gap:8px;padding:7px 16px;background:#fff;border-top:1px solid var(--p-line);
+    font-size:10.5px;color:var(--p-ink-4);flex:0 0 auto
+  }
+  .footstrip .acts{margin-left:auto;display:flex;gap:6px}
+
+  /* 预览工具条（优化后专有） */
+  .previewbar{
+    display:flex;align-items:center;gap:6px;padding:6px 14px;background:var(--p-card-2);
+    border-bottom:1px solid var(--p-line);font-size:10.5px;color:var(--p-ink-4);flex:0 0 auto
+  }
+  .previewbar .acts{margin-left:auto;display:flex;align-items:center;gap:5px}
+  .toolbtn{
+    border:1px solid var(--p-line-2);background:#fff;color:var(--p-ink-3);border-radius:7px;
+    padding:2.5px 8px;font-size:10.5px;font-weight:700;cursor:pointer
+  }
+  .toolbtn:hover{border-color:var(--p-primary);color:var(--p-primary-ink)}
+  .toolbtn.on{border-color:var(--p-primary);background:var(--p-primary-soft);color:var(--p-primary-ink)}
+
+  /* ---------- 优化后：密码 / 失效卡 ---------- */
+  .lockcard2{width:100%;max-width:420px;border:1px solid var(--p-line);border-radius:16px;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,.06);overflow:hidden}
+  .lockcard2 .lh{display:flex;align-items:center;gap:7px;padding:9px 16px;background:var(--p-card-2);border-bottom:1px solid var(--p-line);font-size:11px}
+  .lockcard2 .lh .logo{width:18px;height:18px;border-radius:5px;background:linear-gradient(140deg,#1677ff,#39a0ff);display:grid;place-items:center;color:#fff;font-size:8.5px;font-weight:800}
+  .lockcard2 .lh .pname{font-size:11px;font-weight:800;color:var(--p-ink-2)}
+  .lockcard2 .lb{padding:18px 20px 16px}
+  .lockcard2 h1{margin:0;font-size:15px;font-weight:800}
+  .lockcard2 .sub{margin:5px 0 0;font-size:11.5px;color:var(--p-ink-3);line-height:1.6}
+  .field{position:relative;margin-top:14px}
+  .field input{
+    width:100%;height:42px;border:1px solid var(--p-line-2);border-radius:10px;padding:0 62px 0 12px;
+    text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:14px;letter-spacing:.18em;
+    outline:none;background:#fff;color:var(--p-ink)
+  }
+  .field input:focus{border-color:var(--p-primary);box-shadow:0 0 0 3px var(--p-primary-soft)}
+  .field input.err{border-color:#f87171}
+  .field .eye{
+    position:absolute;right:8px;top:50%;transform:translateY(-50%);border:0;background:transparent;
+    color:var(--p-ink-4);font-size:11px;font-weight:700;cursor:pointer;padding:4px 6px
+  }
+  .msgline{margin:8px 0 0;display:flex;gap:5px;align-items:flex-start;font-size:11px;line-height:1.6;color:var(--red)}
+  .lockcard2 .go{width:100%;height:42px;margin-top:12px;border:0;border-radius:10px;background:var(--p-primary);color:#fff;font-size:13px;font-weight:800;cursor:pointer}
+  .lockcard2 .ft{margin-top:12px;padding-top:11px;border-top:1px solid var(--p-line);font-size:10.5px;line-height:1.75;color:var(--p-ink-4)}
+
+  .gonecard{width:100%;max-width:460px;border:1px solid var(--p-line);border-radius:16px;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,.06);overflow:hidden}
+  .gonecard .lh{display:flex;align-items:center;gap:7px;padding:9px 16px;background:var(--p-card-2);border-bottom:1px solid var(--p-line);font-size:11px}
+  .gonecard .lh .logo{width:18px;height:18px;border-radius:5px;background:linear-gradient(140deg,#1677ff,#39a0ff);display:grid;place-items:center;color:#fff;font-size:8.5px;font-weight:800}
+  .gonecard .lh .pname{font-size:11px;font-weight:800;color:var(--p-ink-2)}
+  .gonecard .lb{padding:20px 22px 18px}
+  .gonecard .ic{width:42px;height:42px;border-radius:50%;background:var(--p-card-2);color:var(--p-ink-4);display:grid;place-items:center;margin-bottom:11px}
+  .gonecard h1{margin:0;font-size:15px;font-weight:800}
+  .gonecard .lead{margin:6px 0 0;font-size:11.5px;line-height:1.65;color:var(--p-ink-3)}
+  .reasons{margin:11px 0 0;padding:9px 11px;border:1px solid var(--p-line);border-radius:10px;background:var(--p-card-2);
+    font-size:11px;line-height:1.8;color:var(--p-ink-3)}
+  .gonecard .acts2{display:flex;gap:8px;margin-top:13px}
+  .gonecard .acts2 .b{
+    flex:1;border:1px solid var(--p-line-2);background:#fff;color:var(--p-ink-2);border-radius:9px;
+    padding:9px 10px;font-size:12px;font-weight:700;text-align:center;cursor:pointer;text-decoration:none
+  }
+  .gonecard .acts2 .b.prime{background:var(--p-primary);border-color:var(--p-primary);color:#fff}
+
+  /* ---------- 批注 ---------- */
+  .mk{
+    display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;background:#fff;
+    color:#b91c1c;border:1.5px solid #f87171;font-size:10px;font-weight:800;vertical-align:middle;
+    margin-left:5px;cursor:pointer;line-height:1;flex:0 0 16px
+  }
+  .mk.hl{background:#fecaca;color:#7f1d1d;transform:scale(1.15)}
+  body[data-marks="off"] .mk{display:none}
+
+  /* ---------- 右侧清单 ---------- */
+  .rail{position:sticky;top:64px;display:flex;flex-direction:column;gap:12px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow)}
+  .card .ch{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line-soft)}
+  .card .ch h2{margin:0;font-size:12.5px;font-weight:800}
+  .card .ch .cnt{font-size:10.5px;font-weight:800;padding:1px 7px;border-radius:999px;background:var(--primary-soft);color:var(--primary)}
+  .card .cb{padding:8px 10px 12px;max-height:60vh;overflow:auto}
+  .rail-item{display:flex;gap:9px;padding:9px 8px;border-radius:10px;cursor:pointer;border:1px solid transparent}
+  .rail-item:hover{background:var(--panel-2);border-color:var(--line)}
+  .rail-item .n{
+    flex:0 0 18px;height:18px;border-radius:6px;background:var(--panel-2);border:1px solid var(--line);
+    display:grid;place-items:center;font-size:10.5px;font-weight:800;color:var(--ink-3);margin-top:1px
+  }
+  .rail-item:hover .n{background:var(--primary);border-color:var(--primary);color:#fff}
+  .rail-item .tt{font-size:12px;font-weight:700;line-height:1.45}
+  .rail-item .dd{margin-top:2px;font-size:11px;color:var(--ink-3);line-height:1.6}
+  .rail-item .tag{display:inline-block;margin-top:5px;font-size:10px;font-weight:700;padding:1px 6px;border-radius:5px;border:1px solid var(--line);background:var(--panel-2);color:var(--ink-3)}
+  .rail-item .tag.p0{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
+  .rail-item .tag.p1{background:#fffbeb;border-color:#fde68a;color:#b45309}
+  .rail-item .tag.p2{background:#f0f9ff;border-color:#bae6fd;color:#0369a1}
+  .rail-note{padding:10px 14px 12px;border-top:1px solid var(--line-soft);font-size:11px;line-height:1.65;color:var(--ink-3)}
+  .rail-note b{color:var(--ink-2)}
+
+  .toast{
+    position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#0f172a;color:#fff;
+    font-size:12.5px;font-weight:600;padding:8px 14px;border-radius:999px;z-index:999;
+    box-shadow:0 12px 30px -12px rgba(0,0,0,.5)
+  }
+  .zoom{
+    position:fixed;inset:0;z-index:900;background:rgba(15,23,42,.85);display:grid;place-items:center;
+    padding:24px;cursor:zoom-out
+  }
+  .zoom img{max-width:100%;max-height:100%;border-radius:8px}
+</style>
+</head>
+<body data-ver="current" data-state="ready" data-kind="csv" data-marks="on">
+
+<div class="chrome">
+  <div class="brandmark"><span class="sq">Nz</span>文件分享页 · 访客落地页优化</div>
+  <div class="seg" role="group" aria-label="版本">
+    <button data-ver-btn="current" aria-pressed="true">现状</button>
+    <button data-ver-btn="v2" aria-pressed="false">优化后</button>
+  </div>
+  <div class="seg" role="group" aria-label="页面状态">
+    <button data-state-btn="ready" aria-pressed="true">预览</button>
+    <button data-state-btn="locked" aria-pressed="false">需密码</button>
+    <button data-state-btn="error" aria-pressed="false">已失效</button>
+  </div>
+  <div class="seg" role="group" aria-label="文件类型">
+    <button data-kind-btn="csv" aria-pressed="true">CSV</button>
+    <button data-kind-btn="md" aria-pressed="false">Markdown</button>
+    <button data-kind-btn="image" aria-pressed="false">图片</button>
+    <button data-kind-btn="pdf" aria-pressed="false">PDF</button>
+    <button data-kind-btn="html" aria-pressed="false">HTML</button>
+    <button data-kind-btn="download" aria-pressed="false">无法预览</button>
+  </div>
+  <div class="spacer"></div>
+  <button class="ghost on" id="marksBtn">① 批注</button>
+</div>
+
+<div class="wrap">
+  <div class="stage">
+    <div class="frame">
+      <div class="frame-bar">
+        <div class="dots"><i></i><i></i><i></i></div>
+        <div class="urlbar"><span>🔒</span><span class="path"><b id="urlPath">/s/9fK2mXp9Rt4sB1vLd8Yn3A</b></span></div>
+      </div>
+      <div id="stage"></div>
+    </div>
+    <p class="caption" id="caption"></p>
+    <p class="hintline">提示：右上「批注」开关编号标记，右侧清单点一条会高亮舞台里对应位置；切换文件类型能看到六种预览形态各自的差异。</p>
+  </div>
+
+  <aside class="rail">
+    <div class="card">
+      <div class="ch"><h2>优化点</h2><span class="cnt">9</span><span style="font-size:11px;color:var(--ink-4)">点一条 → 高亮</span></div>
+      <div class="cb" id="railList"></div>
+      <div class="rail-note">
+        <b>复用：</b>第 1–5 条与会话分享页刚做的是同一套（品牌条 / 有效期 chip / 密码卡 / 失效卡 / 复制链接），
+        建议抽成 <span class="mono">components/share/</span> 下三个小组件两页共用，别第三次抄。
+      </div>
+    </div>
+    <div class="card">
+      <div class="ch"><h2>现状的其它问题</h2><span class="cnt" style="background:#fef2f2;color:#b91c1c">性能</span></div>
+      <div class="cb" id="railPerf"></div>
+    </div>
+  </aside>
+</div>
+
+<script>
+/* ============================ 模拟数据 ============================ */
+const FILES = {
+  csv:      { name: 'Q3_华东区渠道对比.csv', size: '1.24 MB', glyph: '📊', kindLabel: 'CSV', rows: 12480, cols: 8 },
+  md:       { name: 'Q3销售归因分析.md', size: '18.6 KB', glyph: '📄', kindLabel: 'Markdown' },
+  image:    { name: 'generated-image-20261127-093512.png', size: '5.9 MB', glyph: '🖼️', kindLabel: 'PNG · 2480×1400' },
+  pdf:      { name: '华东区季度复盘_2026Q3.pdf', size: '2.31 MB', glyph: '📕', kindLabel: 'PDF · 24 页' },
+  html:     { name: '渠道看板_v3.html', size: '318 KB', glyph: '🌐', kindLabel: 'HTML' },
+  download: { name: 'Q3渠道明细.xlsx', size: '860 KB', glyph: '📗', kindLabel: 'Excel' },
+};
+const SHARE = {
+  owner: '陈晓龙',
+  createdAt: '2026-11-29 12:41',
+  expiryAbsolute: '2026-11-30 16:20',
+  expiryLeft: '剩余 1 天 3 小时',
+  expirySoon: true,
+  url: 'https://agent.nanzi.example/s/9fK2mXp9Rt4sB1vLd8Yn3A',
+};
+
+/* ============================ 假图 / 假内容 ============================ */
+function fakeChartSvg() {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 430" width="720" height="430" role="img" aria-label="渠道销售额柱状图">
+    <rect width="720" height="430" fill="#ffffff"/>
+    <text x="34" y="44" font-size="17" font-weight="700" fill="#111827" font-family="system-ui">华东区渠道销售额 · 2026 Q3</text>
+    <text x="34" y="66" font-size="11" fill="#9ca3af" font-family="system-ui">单位：亿元 · 已剔除新店首月</text>
+    <g stroke="#eef0f5">
+      <line x1="34" y1="120" x2="690" y2="120"/><line x1="34" y1="170" x2="690" y2="170"/>
+      <line x1="34" y1="220" x2="690" y2="220"/><line x1="34" y1="270" x2="690" y2="270"/>
+      <line x1="34" y1="320" x2="690" y2="320"/><line x1="34" y1="370" x2="690" y2="370"/>
+    </g>
+    <g font-family="system-ui" font-size="11" fill="#9ca3af">
+      <text x="10" y="124">2.0</text><text x="10" y="174">1.6</text><text x="10" y="224">1.2</text>
+      <text x="10" y="274">0.8</text><text x="10" y="324">0.4</text><text x="10" y="374">0</text>
+    </g>
+    <g>
+      <rect x="70" y="150" width="64" height="220" rx="4" fill="#1677ff"/>
+      <rect x="152" y="215" width="64" height="155" rx="4" fill="#f59e0b"/>
+      <rect x="234" y="285" width="64" height="85" rx="4" fill="#10b981"/>
+      <rect x="316" y="308" width="64" height="62" rx="4" fill="#8b5cf6"/>
+      <rect x="398" y="196" width="64" height="174" rx="4" fill="#1677ff" opacity=".55"/>
+      <rect x="480" y="236" width="64" height="134" rx="4" fill="#f59e0b" opacity=".55"/>
+      <rect x="562" y="292" width="64" height="78" rx="4" fill="#10b981" opacity=".55"/>
+    </g>
+    <g font-family="system-ui" font-size="10.5" fill="#6b7280">
+      <text x="76" y="392">线下门店</text><text x="158" y="392">电商自营</text><text x="240" y="392">经销商</text>
+      <text x="316" y="392">社区团购</text><text x="400" y="392">线下门店</text><text x="486" y="392">电商自营</text><text x="568" y="392">社区团购</text>
+    </g>
+    <text x="34" y="414" font-size="10" fill="#c0c7d2" font-family="system-ui">数据来源：销售数据仓库 sales_fact · 生成于 2026-11-27 09:35</text>
+  </svg>`;
+}
+
+const CSV_HEAD = ['渠道', '区域', 'Q3 销售额(万)', '同比', '环比', '门店数', '客单价', '贡献度'];
+const CSV_ROWS = [
+  ['线下门店', '苏州', '6420', '-21.4%', '-8.2%', '86', '412', '-8.6pp'],
+  ['线下门店', '宁波', '4815', '-19.8%', '-7.4%', '61', '398', '-5.1pp'],
+  ['线下门店', '合肥', '3902', '-17.2%', '-6.1%', '54', '375', '-3.4pp'],
+  ['线下门店', '杭州', '11240', '-9.6%', '-2.8%', '118', '436', '-2.2pp'],
+  ['电商自营', '华东', '10236', '-15.8%', '-4.6%', '—', '486', '-3.1pp'],
+  ['经销商', '苏州', '1980', '-9.0%', '-3.2%', '—', '—', '-1.2pp'],
+  ['经销商', '宁波', '1420', '-7.4%', '-2.5%', '—', '—', '-0.6pp'],
+  ['社区团购', '华东', '2115', '+18.5%', '+4.1%', '—', '128', '+0.5pp'],
+  ['线下门店', '南京', '9804', '-12.1%', '-3.7%', '102', '421', '-3.8pp'],
+  ['线下门店', '无锡', '5633', '-14.5%', '-5.0%', '58', '407', '-2.6pp'],
+  ['电商自营', '苏州', '3612', '-18.2%', '-5.9%', '—', '462', '-1.4pp'],
+  ['电商自营', '宁波', '2841', '-16.4%', '-4.8%', '—', '451', '-1.1pp'],
+  ['经销商', '合肥', '1180', '-11.5%', '-4.4%', '—', '—', '-0.5pp'],
+  ['社区团购', '苏州', '742', '+22.8%', '+6.3%', '—', '96', '+0.2pp'],
+  ['线下门店', '常州', '3120', '-16.8%', '-6.4%', '41', '389', '-1.8pp'],
+  ['线下门店', '绍兴', '2764', '-13.9%', '-4.1%', '37', '402', '-1.3pp'],
+  ['电商自营', '合肥', '1902', '-13.1%', '-3.3%', '—', '448', '-0.8pp'],
+  ['经销商', '杭州', '2310', '-8.2%', '-2.1%', '—', '—', '-0.9pp'],
+];
+
+const MD_CONTENT = `
+  <h2>华东区 Q3 销售下滑归因分析</h2>
+  <p>结论：华东区 Q3 销售额 <b>3.50 亿元，同比 −12.4%</b>。下滑几乎全部来自线下门店，电商自营次之，经销商与社区团购反而是正向贡献。</p>
+  <table>
+    <thead><tr><th>渠道</th><th>Q3 销售额</th><th>同比</th><th>对整体贡献</th></tr></thead>
+    <tbody>
+      <tr><td>线下门店</td><td>1.79 亿</td><td style="color:#dc2626;font-weight:700">−21.4%</td><td style="color:#dc2626;font-weight:700">−8.6pp</td></tr>
+      <tr><td>电商自营</td><td>1.02 亿</td><td style="color:#dc2626;font-weight:700">−15.8%</td><td style="color:#dc2626;font-weight:700">−3.1pp</td></tr>
+      <tr><td>经销商</td><td>0.48 亿</td><td style="color:#dc2626;font-weight:700">−9.0%</td><td style="color:#dc2626;font-weight:700">−1.2pp</td></tr>
+      <tr><td>社区团购</td><td>0.21 亿</td><td style="color:#059669;font-weight:700">+18.5%</td><td style="color:#059669;font-weight:700">+0.5pp</td></tr>
+    </tbody>
+  </table>
+  <h3>为什么是「店效」而不是「关店」</h3>
+  <p>门店数只从 312 降到 298（−4.5%），单店月均销售额下滑 17.6%，约八成跌幅来自店效。跌幅集中在苏州、宁波、合肥三城，合计占线下跌幅的 61%。</p>
+  <ul>
+    <li>三城 Q3 都有竞品在 7 月做过「满 1000 减 200」的档期促销；</li>
+    <li>同店口径下，非促销品类（家居、床品）跌 23%，促销敏感品类（小家电）只跌 4%。</li>
+  </ul>
+  <h3>口径说明</h3>
+  <pre>同比 = 本期 / 去年同期 - 1      # 已剔除新店首月
+环比 = 本期 / 上季度 - 1
+贡献度 = 渠道同比 × 上期渠道占比</pre>
+  <p>完整明细见附表 <code>Q3_华东区渠道对比.csv</code>。</p>
+`;
+
+/* ============================ 渲染：现状 ============================ */
+function currentHeader(f, extraActions) {
+  return `
+    <header class="hd">
+      <span class="glyph">${f.glyph}</span>
+      <div style="min-width:0">
+        <p class="fname" title="${f.name}">${f.name}</p>
+        <p class="fmeta">${f.size} · 由 ${SHARE.owner} 分享 · ${SHARE.expiryAbsolute} 失效
+          <span class="mk" data-n="1">1</span><span class="mk" data-n="2">2</span><span class="mk" data-n="3">3</span>
+        </p>
+      </div>
+      <div class="acts">
+        ${extraActions || ''}
+        <button class="btn-primary" onclick="toast('演示原型：这里会触发下载')">下载</button>
+      </div>
+    </header>`;
+}
+
+function currentBody(kind) {
+  if (kind === 'image') {
+    return `<div class="imgwrap" style="flex:1"><img src="#" alt="预览" onclick="return false" /><span class="mk" data-n="7">7</span></div>`;
+  }
+  if (kind === 'pdf') {
+    return `<div class="docpad" style="flex:1;overflow:auto">
+      <div class="pdfpage"><div class="ln" style="width:52%"></div><div class="ln" style="width:88%"></div>
+      <div class="ln" style="width:74%"></div><div style="height:110px;border-radius:6px;background:#f4f6fa;margin:14px 0"></div>
+      <div class="ln" style="width:92%"></div><div class="ln" style="width:66%"></div></div>
+      <div class="pdfpage" style="opacity:.7"><div class="ln" style="width:60%"></div><div class="ln" style="width:90%"></div>
+      <div class="ln" style="width:70%"></div><div class="ln" style="width:84%"></div></div>
+    </div>`;
+  }
+  if (kind === 'html') {
+    return `<div class="docpad" style="flex:1;overflow:auto">
+      <div class="htmlframe"><div style="padding:16px">
+        <div style="font-size:13px;font-weight:800;color:#111827">华东区渠道看板</div>
+        <div style="display:flex;gap:10px;margin-top:12px">
+          <div style="flex:1;border:1px solid #eef0f5;border-radius:10px;padding:10px"><div style="font-size:10px;color:#9ca3af">Q3 销售额</div><div style="font-size:17px;font-weight:800;color:#111827">3.50 亿</div></div>
+          <div style="flex:1;border:1px solid #eef0f5;border-radius:10px;padding:10px"><div style="font-size:10px;color:#9ca3af">同比</div><div style="font-size:17px;font-weight:800;color:#dc2626">−12.4%</div></div>
+          <div style="flex:1;border:1px solid #eef0f5;border-radius:10px;padding:10px"><div style="font-size:10px;color:#9ca3af">活跃门店</div><div style="font-size:17px;font-weight:800;color:#111827">298</div></div>
+        </div>
+        <div style="margin-top:14px;height:150px;border-radius:10px;background:#f4f6fa;display:grid;place-items:center;color:#c0c7d2;font-size:11px">图表区（沙箱内渲染）</div>
+      </div></div>
+    </div>`;
+  }
+  if (kind === 'md') {
+    return `<div class="scroll"><div class="textpad md">${MD_CONTENT}</div></div>`;
+  }
+  if (kind === 'csv') {
+    return `<div class="scroll"><div class="csvwrap has-mark"><table class="csvtable"><thead><tr>${CSV_HEAD.map((h) => `<th>${h}</th>`).join('')}</tr></thead>
+      <tbody>${CSV_ROWS.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>
+      <span class="mk" data-n="6" style="margin:8px 0 0 14px">6</span></div></div>`;
+  }
+  return '';
+}
+
+function renderCurrent(kind) {
+  if (kind === 'download') {
+    const f = FILES.download;
+    return `<div class="page"><div class="scroll"><div class="center"><div class="dcard">
+      <div class="top">
+        <div class="glyph">${f.glyph}</div>
+        <div style="min-width:0"><h1 title="${f.name}">${f.name}</h1>
+        <p class="sub">${f.size} · 由 ${SHARE.owner} 分享</p></div>
+      </div>
+      <button class="go" onclick="toast('演示原型：这里会触发下载')">下载文件</button>
+      <p class="tip">本链接 ${SHARE.expiryAbsolute} 失效，过期后自动失效</p>
+    </div></div></div></div>`;
+  }
+  const f = FILES[kind];
+  const notice = kind === 'html' ? '<span class="notice-chip">沙箱预览</span>' : (kind === 'image' ? '<span class="notice-chip">图片预览</span>' : '');
+  return `<div class="page">
+    ${currentHeader(f, notice)}
+    <div class="pagebody">${currentBody(kind)}</div>
+  </div>`;
+}
+
+function renderLockedCurrent() {
+  return `<div class="page"><div class="scroll"><div class="center"><div class="lockcard">
+    <div class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 017 0v3"/></svg></div>
+    <h1>这是一个需要密码的分享</h1>
+    <p class="sub">${FILES[state.kind] ? FILES[state.kind].name : FILES.csv.name}</p>
+    <input type="password" placeholder="请输入访问密码" aria-label="访问密码" value="" />
+    <button class="go" onclick="toast('演示原型：会校验密码')">打开文件</button>
+    <p class="own">由 ${SHARE.owner} 分享 · ${SHARE.expiryAbsolute} 失效</p>
+  </div></div></div></div>`;
+}
+
+function renderErrorCurrent() {
+  return `<div class="page"><div class="scroll"><div class="center"><div class="gonecard" style="max-width:420px;border-radius:16px">
+    <div class="lb" style="text-align:center">
+      <div class="ic" style="margin:0 auto 12px">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg>
+      </div>
+      <h1>链接不存在或已失效</h1>
+      <p class="lead">分享可能已被作废、已过期，或链接地址不完整。</p>
+    </div>
+  </div></div></div></div>`;
+}
+
+/* ============================ 渲染：优化后 ============================ */
+function brandbar(withTools = true) {
+  return `<div class="brandbar">
+    <span class="logo">Nz</span>
+    <span class="pname">NanZi 智能体平台</span>
+    <span class="ro">只读分享</span>
+    ${withTools ? '<span class="mk" data-n="1">1</span>' : ''}
+    ${withTools ? `<span class="tools">
+      <button class="toolbtn" onclick="toast('已复制链接')">复制链接</button>
+      <span class="mk" data-n="5">5</span>
+    </span>` : ''}
+  </div>`;
+}
+
+function fileHead(f, extra) {
+  return `<div class="filehead">
+    <span class="glyph">${f.glyph}</span>
+    <div class="meta">
+      <p class="fname" title="${f.name}">${f.name}</p>
+      <div class="chips">
+        <span class="chip">${f.kindLabel}</span>
+        <span class="chip">${f.size}</span>
+        <span class="chip">由 ${SHARE.owner} 分享</span>
+        <span class="chip ${SHARE.expirySoon ? 'warn' : ''}" title="失效时间 ${SHARE.expiryAbsolute}">
+          ⏳ ${SHARE.expiryLeft}<span class="mk" data-n="2">2</span>
+        </span>
+        <span class="mk" data-n="3">3</span>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
+      ${extra || ''}
+      <button class="btn-primary" onclick="toast('演示原型：这里会触发下载')">下载</button>
+    </div>
+  </div>`;
+}
+
+function previewBar(kind) {
+  const left = {
+    csv: `共 ${FILES.csv.rows.toLocaleString('en-US')} 行 × ${FILES.csv.cols} 列 · 这里显示前 ${CSV_ROWS.length} 行`,
+    image: `${FILES.image.kindLabel} · 首屏按适应宽度显示`,
+    md: `${FILES.md.kindLabel} · ${FILES.md.size}`,
+    pdf: `${FILES.pdf.kindLabel}`,
+    html: '在沙箱内运行 · 脚本与平台身份隔离',
+  }[kind] || '';
+  const actions = {
+    csv: `<button class="toolbtn" onclick="toast('演示原型：下载完整 CSV')">下载完整文件</button>`,
+    image: `<button class="toolbtn on" data-imgmode="fit">适应宽度</button>
+            <button class="toolbtn" data-imgmode="actual">原始尺寸</button>
+            <span class="mk" data-n="7">7</span>`,
+    md: `<button class="toolbtn" data-font="1">A−</button>
+         <button class="toolbtn on" data-font="2">A</button>
+         <button class="toolbtn" data-font="3">A+</button>
+         <button class="toolbtn" onclick="toast('已复制全文')">复制全文</button>
+         <span class="mk" data-n="8">8</span>`,
+    pdf: `<button class="toolbtn" onclick="toast('演示原型：新窗口打开原文件')">在新窗口打开</button>`,
+    html: `<button class="toolbtn" onclick="toast('演示原型：新窗口打开')">在新窗口打开</button>
+           <span class="mk" data-n="9">9</span>`,
+  }[kind] || '';
+  return `<div class="previewbar"><span>${left}</span><span class="acts">${actions}</span></div>`;
+}
+
+function v2Body(kind) {
+  if (kind === 'image') {
+    return `<div class="scroll" style="display:flex;flex-direction:column">
+      ${previewBar(kind)}
+      <div class="imgwrap" id="imgwrap" style="flex:1"><img id="bigimg" src="#" alt="预览" onclick="zoomImage()" /></div>
+    </div>`;
+  }
+  if (kind === 'pdf') {
+    return `<div class="scroll">${previewBar(kind)}<div class="docpad">
+      <div class="pdfpage"><div class="ln" style="width:52%"></div><div class="ln" style="width:88%"></div>
+      <div class="ln" style="width:74%"></div><div style="height:110px;border-radius:6px;background:#f4f6fa;margin:14px 0"></div>
+      <div class="ln" style="width:92%"></div><div class="ln" style="width:66%"></div></div>
+      <div class="pdfpage" style="opacity:.7"><div class="ln" style="width:60%"></div><div class="ln" style="width:90%"></div>
+      <div class="ln" style="width:70%"></div><div class="ln" style="width:84%"></div></div>
+    </div></div>`;
+  }
+  if (kind === 'html') {
+    return `<div class="scroll" style="display:flex;flex-direction:column">
+      ${previewBar(kind)}
+      <div class="docpad" style="flex:1"><div class="htmlframe"><div style="padding:16px">
+        <div style="font-size:13px;font-weight:800;color:#111827">华东区渠道看板</div>
+        <div style="display:flex;gap:10px;margin-top:12px">
+          <div style="flex:1;border:1px solid #eef0f5;border-radius:10px;padding:10px"><div style="font-size:10px;color:#9ca3af">Q3 销售额</div><div style="font-size:17px;font-weight:800;color:#111827">3.50 亿</div></div>
+          <div style="flex:1;border:1px solid #eef0f5;border-radius:10px;padding:10px"><div style="font-size:10px;color:#9ca3af">同比</div><div style="font-size:17px;font-weight:800;color:#dc2626">−12.4%</div></div>
+          <div style="flex:1;border:1px solid #eef0f5;border-radius:10px;padding:10px"><div style="font-size:10px;color:#9ca3af">活跃门店</div><div style="font-size:17px;font-weight:800;color:#111827">298</div></div>
+        </div>
+        <div style="margin-top:14px;height:150px;border-radius:10px;background:#f4f6fa;display:grid;place-items:center;color:#c0c7d2;font-size:11px">图表区（沙箱内渲染）</div>
+      </div></div></div>
+    </div>`;
+  }
+  if (kind === 'md') {
+    return `<div class="scroll">${previewBar(kind)}<div class="textpad md" id="mdbodysize">${MD_CONTENT}</div></div>`;
+  }
+  if (kind === 'csv') {
+    return `<div class="scroll">
+      <div class="csvwrap v2">
+      <div class="csvbar">
+        <span>已截断：共 ${FILES.csv.rows.toLocaleString('en-US')} 行，这里只渲染前 ${CSV_ROWS.length} 行（避免大表卡死浏览器）</span>
+        <span class="mk" data-n="6">6</span>
+        <button class="toolbtn" style="margin-left:auto;background:#fff" onclick="toast('演示原型：下载完整 CSV')">下载完整文件</button>
+      </div>
+      <table class="csvtable">
+        <thead><tr>${CSV_HEAD.map((h) => `<th>${h}</th>`).join('')}</tr></thead>
+        <tbody>${CSV_ROWS.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>
+      </table>
+      </div>
+    </div>`;
+  }
+  return '';
+}
+
+function renderV2(kind) {
+  if (kind === 'download') {
+    const f = FILES.download;
+    return `<div class="page">
+      ${brandbar()}
+      <div class="scroll"><div class="center"><div class="dcard" style="border-radius:16px">
+        <div class="top">
+          <div class="glyph">${f.glyph}</div>
+          <div style="min-width:0"><h1 title="${f.name}">${f.name}</h1>
+          <p class="sub">${f.size} · 由 ${SHARE.owner} 分享</p></div>
+        </div>
+        <button class="go" onclick="toast('演示原型：这里会触发下载')">下载文件</button>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;justify-content:center;margin-top:12px">
+          <span class="chip">${f.kindLabel}</span>
+          <span class="chip ${SHARE.expirySoon ? 'warn' : ''}" title="失效时间 ${SHARE.expiryAbsolute}">⏳ ${SHARE.expiryLeft}<span class="mk" data-n="2">2</span></span>
+        </div>
+        <p class="tip">这种格式浏览器不能直接预览，下载后用本地软件打开。链接 ${SHARE.expiryAbsolute} 失效。</p>
+      </div></div></div>
+      <div class="footstrip">
+        <span>只读快照 · 冻结于 ${SHARE.createdAt}</span>
+        <span class="acts"><button class="toolbtn" onclick="toast('已复制链接')">复制链接</button></span>
+      </div>
+    </div>`;
+  }
+  const f = FILES[kind];
+  return `<div class="page">
+    ${brandbar()}
+    ${fileHead(f)}
+    <div style="flex:1;min-height:0;display:flex;flex-direction:column">${v2Body(kind)}</div>
+    <div class="footstrip">
+      <span>只读快照 · 冻结于 ${SHARE.createdAt} · 本链接将于 ${SHARE.expiryAbsolute} 失效</span>
+      <span class="acts">
+        <button class="toolbtn" onclick="toast('已复制链接')">复制链接</button>
+      </span>
+    </div>
+  </div>`;
+}
+
+function renderLockedV2() {
+  const name = (FILES[state.kind] || FILES.csv).name;
+  return `<div class="page"><div class="scroll"><div class="center"><div class="lockcard2">
+    <div class="lh"><span class="logo">Nz</span><span class="pname">NanZi 智能体平台</span>
+      <span style="margin-left:auto;background:var(--p-primary-soft);color:var(--p-primary-ink);border-radius:999px;padding:1px 7px;font-size:9.5px;font-weight:800">需要密码</span></div>
+    <div class="lb">
+      <h1>这个分享受密码保护</h1>
+      <p class="sub">${name} · 由 <b style="color:var(--p-ink-2)">${SHARE.owner}</b> 分享</p>
+      <div class="field">
+        <input class="err" type="password" placeholder="请输入访问密码" aria-label="访问密码" aria-invalid="true" value="a7k2m9x" />
+        <button class="eye" type="button" onclick="toggleEye(this)">显示</button>
+      </div>
+      <p class="msgline">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-top:2px"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg>
+        密码不正确，本次还剩 <b>3</b> 次机会。
+      </p>
+      <button class="go" onclick="toast('演示原型：会校验密码')">打开文件</button>
+      <div class="ft">
+        🔒 验证通过后 12 小时内免重复输入 · ⏳ ${SHARE.expiryLeft}<br />
+        拿不到密码？请联系分享人 <b style="color:var(--p-ink-2)">${SHARE.owner}</b> 重新获取；连续输错 5 次需等待 10 分钟。
+        <span class="mk" data-n="4">4</span>
+      </div>
+    </div>
+  </div></div></div></div>`;
+}
+
+function renderErrorV2() {
+  return `<div class="page">${brandbar(false)}<div class="scroll"><div class="center"><div class="gonecard">
+    <div class="lb">
+      <div class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg></div>
+      <h1>链接不存在或已失效</h1>
+      <p class="lead">这个分享已经打不开了。出于安全考虑，平台不区分具体原因。</p>
+      <div class="reasons">
+        <div>· 分享已到达有效期，被自动关闭</div>
+        <div>· 分享人主动作废了这个链接</div>
+        <div>· 文件已被更新，旧链接不再指向同一版内容</div>
+        <span class="mk" data-n="4">4</span>
+      </div>
+      <div class="acts2">
+        <a class="b prime" href="#" onclick="return false">返回平台首页</a>
+        <a class="b" href="#" onclick="return false">重新加载</a>
+      </div>
+      <p style="margin:11px 0 0;font-size:10.5px;color:var(--p-ink-4)">需要这份文件？联系分享人 <b>${SHARE.owner}</b> 重新分享一次。</p>
+    </div>
+  </div></div></div></div>`;
+}
+
+/* ============================ 状态与渲染入口 ============================ */
+const state = { ver: 'current', phase: 'ready', kind: 'csv' };
+const stage = document.getElementById('stage');
+
+const CAPTIONS = {
+  current: '<b>现状</b>：内嵌预览页只有「文件名 + 一行灰字 + 下载」，没有平台品牌、没有剩余时间、没有复制链接；CSV 一次渲染全部行；图片只有「撑满」一种显示方式。编号 ①②③ 对应右侧清单。',
+  v2: '<b>优化后</b>：加品牌条（含复制链接）+ 文件头 chips（类型 / 大小 / 分享人 / 剩余有效期，≤48h 变琥珀）+ 预览工具条（CSV 截断提示、图片适应宽度↔原始尺寸、文本字号与复制全文、HTML 新窗口打开）+ 页脚快照声明。',
+};
+
+function render() {
+  document.body.dataset.ver = state.ver;
+  document.body.dataset.state = state.phase;
+  document.body.dataset.kind = state.kind;
+
+  let html = '';
+  if (state.phase === 'locked') {
+    html = state.ver === 'current' ? renderLockedCurrent() : renderLockedV2();
+  } else if (state.phase === 'error') {
+    html = state.ver === 'current' ? renderErrorCurrent() : renderErrorV2();
+  } else {
+    html = state.ver === 'current' ? renderCurrent(state.kind) : renderV2(state.kind);
+  }
+  stage.innerHTML = html;
+
+  // 假图片：用内联 SVG 当“图片”，避免原型依赖外部资源
+  const img = stage.querySelector('#bigimg');
+  if (img) img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(fakeChartSvg());
+  const curImg = stage.querySelector('.imgwrap img');
+  if (curImg && !curImg.id) curImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(fakeChartSvg());
+
+  document.getElementById('caption').innerHTML = CAPTIONS[state.ver];
+  document.getElementById('urlPath').textContent = state.phase === 'error' ? '/s/9fK2mXp9Rt4sB1vLd8Yn3A' : '/s/9fK2mXp9Rt4sB1vLd8Yn3A';
+  bindMarks();
+
+  // 优化后的工具条交互
+  stage.querySelectorAll('[data-imgmode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      stage.querySelectorAll('[data-imgmode]').forEach((b) => b.classList.toggle('on', b === btn));
+      const wrap = stage.querySelector('#imgwrap');
+      if (wrap) wrap.classList.toggle('actual', btn.dataset.imgmode === 'actual');
+    });
+  });
+  stage.querySelectorAll('[data-font]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      stage.querySelectorAll('[data-font]').forEach((b) => b.classList.toggle('on', b === btn));
+      const body = stage.querySelector('#mdbodysize');
+      if (!body) return;
+      body.style.fontSize = ['12.5px', '13.5px', '15px'][Number(btn.dataset.font) - 1];
+      body.querySelectorAll('p, li').forEach((el) => {
+        el.style.fontSize = ['12.5px', '13.5px', '15px'][Number(btn.dataset.font) - 1];
+      });
+    });
+  });
+}
+
+document.querySelectorAll('[data-ver-btn]').forEach((b) => {
+  b.addEventListener('click', () => {
+    state.ver = b.dataset.verBtn;
+    document.querySelectorAll('[data-ver-btn]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    render();
+  });
+});
+document.querySelectorAll('[data-state-btn]').forEach((b) => {
+  b.addEventListener('click', () => {
+    state.phase = b.dataset.stateBtn;
+    document.querySelectorAll('[data-state-btn]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    render();
+  });
+});
+document.querySelectorAll('[data-kind-btn]').forEach((b) => {
+  b.addEventListener('click', () => {
+    state.kind = b.dataset.kindBtn;
+    if (state.phase !== 'ready') {
+      state.phase = 'ready';
+      document.querySelectorAll('[data-state-btn]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.stateBtn === 'ready')));
+    }
+    document.querySelectorAll('[data-kind-btn]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    render();
+  });
+});
+
+document.getElementById('marksBtn').addEventListener('click', (e) => {
+  const off = document.body.dataset.marks === 'off';
+  document.body.dataset.marks = off ? 'on' : 'off';
+  e.currentTarget.classList.toggle('on', off);
+  e.currentTarget.textContent = off ? '① 批注' : '① 批注（已关）';
+});
+
+/* ============================ 右侧清单 ============================ */
+const RAIL = [
+  { n: 1, tag: 'p0', tagText: '信任', t: '页面看不出是谁发的',
+    d: '内嵌预览的头部只有文件名。访客收到陌生域名链接，第一反应是钓鱼页；会话分享页刚补的品牌条在这条链路上同样缺失。' },
+  { n: 2, tag: 'p0', tagText: '状态', t: '有效期只给绝对时刻',
+    d: '现在写「2026-11-30 16:20 失效」，访客得自己算还剩多久；快到期也毫无提示。改成剩余时间 chip，≤48h 变琥珀色，精确时刻放 title。' },
+  { n: 3, tag: 'p0', tagText: '归属', t: '内嵌预览没有「由谁分享」',
+    d: '下载卡片有，但 CSV / Markdown / 图片 / PDF / HTML 这几种内嵌预览的头部都只在灰字里带一句，且 10.5px 低对比度；统一提成 chip。' },
+  { n: 4, tag: 'p0', tagText: '异常', t: '密码页与失效页是死胡同',
+    d: '密码页没有显示密码 / autofocus / 大写锁定提示，429 只说「稍后再试」（后端是 10 分钟窗口）；失效页只有一句话，没有返回首页或重新加载。' },
+  { n: 5, tag: 'p1', tagText: '动作', t: '不能复制链接',
+    d: '想转发给第三个人只能去复制地址栏。顶栏与页脚各放一个。' },
+  { n: 6, tag: 'p0', tagText: '性能', t: 'CSV 全量解析 + 全量 DOM',
+    d: 'csvRows 是 computed，对整段文本逐字符循环，之后把每一行都渲染成 <tr>。MB 级 CSV 会白屏几百毫秒到几秒，DOM 也扛不住。建议截断前 500 行 + 粘性表头 + 「下载完整文件」，或改虚拟滚动。' },
+  { n: 7, tag: 'p1', tagText: '阅读', t: '图片只有「适应视口」一种显示',
+    d: '大图（2480×1400）被压进视口后细节全糊，也没法点开看原图。给「适应宽度 ↔ 原始尺寸」切换 + 点击放大。' },
+  { n: 8, tag: 'p1', tagText: '阅读', t: '文本类没有字号与复制全文',
+    d: 'Markdown / 代码只能整页读，遇到密排表格很难受；也没有一键复制全文。加 3 档字号 + 复制全文。' },
+  { n: 9, tag: 'p2', tagText: '动作', t: 'HTML 沙箱预览没有出路',
+    d: '生成的看板/报告类 HTML 被限制在一个固定框里，没法新窗口打开或全屏看。加「在新窗口打开」（仍然是沙箱域）。' },
+];
+
+const PERF = [
+  { t: 'CSV 在 computed 里逐字符解析', d: '整段文本一个字符一个字符地扫，行数上万时主线程会明显卡顿。' },
+  { t: '表格无虚拟化', d: '12,480 行 × 8 列 = 近 10 万个 DOM 节点，滚动与样式重排都很重。' },
+  { t: '文本预览没有截断提示', d: '超过 /text 上限时后端已截断，页面只有一个 MB 数字，访客不知道自己没看全。' },
+];
+
+document.getElementById('railList').innerHTML = RAIL.map((it) => `
+  <div class="rail-item" data-for="${it.n}">
+    <span class="n">${it.n}</span>
+    <div><div class="tt">${it.t}</div><div class="dd">${it.d}</div>
+    <span class="tag ${it.tag}">${it.tagText}</span></div>
+  </div>`).join('');
+
+document.getElementById('railPerf').innerHTML = PERF.map((it) => `
+  <div class="rail-item" style="cursor:default">
+    <span class="n" style="background:#fef2f2;border-color:#fecaca;color:#b91c1c">!</span>
+    <div><div class="tt">${it.t}</div><div class="dd">${it.d}</div></div>
+  </div>`).join('');
+
+/* 批注联动：清单悬停/点击 → 高亮舞台里的编号 */
+function bindMarks() {
+  document.querySelectorAll('#railList .rail-item').forEach((item) => {
+    const n = item.dataset.for;
+    const marks = () => Array.from(document.querySelectorAll('.mk[data-n="' + n + '"]')).filter((m) => m.offsetParent !== null);
+    item.onmouseenter = () => marks().forEach((m) => m.classList.add('hl'));
+    item.onmouseleave = () => marks().forEach((m) => m.classList.remove('hl'));
+    item.onclick = () => {
+      const target = marks()[0];
+      if (!target) return;
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      target.classList.add('hl');
+      setTimeout(() => target.classList.remove('hl'), 1500);
+    };
+  });
+}
+
+/* ============================ 小工具 ============================ */
+let toastTimer = null;
+function toast(message) {
+  document.querySelectorAll('.toast').forEach((el) => el.remove());
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  document.body.appendChild(el);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.remove(), 1600);
+}
+function toggleEye(btn) {
+  const input = btn.parentElement.querySelector('input');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  btn.textContent = show ? '隐藏' : '显示';
+}
+function zoomImage() {
+  const img = document.getElementById('bigimg');
+  if (!img) return;
+  const overlay = document.createElement('div');
+  overlay.className = 'zoom';
+  const big = document.createElement('img');
+  big.src = img.src;
+  big.alt = '大图预览';
+  overlay.appendChild(big);
+  overlay.addEventListener('click', () => overlay.remove());
+  document.body.appendChild(overlay);
+}
+
+/* 支持 #v2,csv,ready 这种 hash：方便直接分享某个状态做对照 */
+(function initFromHash() {
+  const raw = decodeURIComponent((location.hash || '').replace(/^#/, ''));
+  if (!raw) return;
+  const [ver, kind, phase] = raw.split(',');
+  if (ver === 'v2' || ver === 'current') state.ver = ver;
+  if (FILES[kind]) state.kind = kind;
+  if (['ready', 'locked', 'error'].includes(phase)) state.phase = phase;
+  document.querySelectorAll('[data-ver-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.verBtn === state.ver)));
+  document.querySelectorAll('[data-kind-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kindBtn === state.kind)));
+  document.querySelectorAll('[data-state-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.stateBtn === state.phase)));
+})();
+
+render();
+</script>
+</body>
+</html>

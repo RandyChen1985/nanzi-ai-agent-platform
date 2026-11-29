@@ -90,6 +90,15 @@ GENERATED_LINK_RE = re.compile(
     r"\[([^\]\n]+)\]\(\s*(?:https?://[^\s)]*?)?/api/v1/chat/generated-files/[^\s)]*?\s*\)",
     re.IGNORECASE,
 )
+#: 图片形式的产物链接 ``![alt](url)``（alt 允许为空）。
+#:
+#: 必须**先于** ``GENERATED_LINK_RE`` 处理：后者只匹配 ``[文字](url)``，遇到 ``![图](url)``
+#: 只会吃掉方括号开始的那段，前导 ``!`` 留在原地，访客看到的就是
+#: 「!📎 图（文件未随分享提供）」这种脏字。
+GENERATED_IMAGE_RE = re.compile(
+    r"!\[([^\]\n]*)\]\(\s*(?:https?://[^\s)]*?)?/api/v1/chat/generated-files/[^\s)]*?\s*\)",
+    re.IGNORECASE,
+)
 BARE_GENERATED_URL_RE = re.compile(
     r"(?:https?://\S*?)?/api/v1/chat/generated-files/[\w\-./%?=&+#~]*",
     re.IGNORECASE,
@@ -281,6 +290,12 @@ def _strip_quick_links(text: str) -> str:
     return "\n".join(kept)
 
 
+def _unavailable_file_note(name: Optional[str]) -> str:
+    """把「访客打不开的文件」降级成一句可读的说明；文件名为空时用「附件」兜底。"""
+    label = str(name or "").strip() or "附件"
+    return f"📎 {label}（{FILE_UNAVAILABLE_HINT}）"
+
+
 def sanitize_assistant_content(text: str) -> str:
     """清洗助手正文：只留对外的结论，不带内部推理、SQL 与需要登录的下载链接。"""
     value = str(text or "")
@@ -291,9 +306,9 @@ def sanitize_assistant_content(text: str) -> str:
     value = SQL_PLAN_RE.sub("", value)
     value = _strip_quick_links(value)
     value = QUICK_RESIDUE_RE.sub("", value)
-    value = GENERATED_LINK_RE.sub(
-        lambda m: f"📎 {m.group(1).strip()}（{FILE_UNAVAILABLE_HINT}）", value
-    )
+    # 图片先处理：``![alt](url)`` 里的 ``!`` 只有这条正则能一起吃掉
+    value = GENERATED_IMAGE_RE.sub(lambda m: _unavailable_file_note(m.group(1)), value)
+    value = GENERATED_LINK_RE.sub(lambda m: _unavailable_file_note(m.group(1)), value)
     value = BARE_GENERATED_URL_RE.sub(f"📎 附件（{FILE_UNAVAILABLE_HINT}）", value)
     value = BLANK_LINES_RE.sub("\n\n", value)
     value = TRAILING_SEPARATOR_RE.sub("", value)

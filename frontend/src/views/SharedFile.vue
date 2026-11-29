@@ -2,6 +2,10 @@
   <div class="min-h-screen bg-[#f6f7fb] text-gray-900">
     <!-- 加载 -->
     <div v-if="phase === 'loading'" class="mx-auto flex min-h-screen max-w-[520px] flex-col justify-center gap-3 px-4">
+      <div class="flex items-center gap-2">
+        <div class="h-4 w-4 animate-pulse rounded-[5px] bg-gray-200"></div>
+        <div class="h-3 w-24 animate-pulse rounded bg-gray-200"></div>
+      </div>
       <div class="h-24 animate-pulse rounded-2xl bg-white"></div>
       <div class="h-10 animate-pulse rounded-xl bg-white"></div>
       <p class="mt-1 text-center text-[11.5px] text-gray-400">正在加载分享内容…</p>
@@ -9,66 +13,54 @@
 
     <!-- 失效 / 出错 -->
     <div v-else-if="phase === 'error'" class="grid min-h-screen place-items-center px-4">
-      <div class="w-full max-w-[420px] rounded-2xl border border-gray-100 bg-white px-6 py-9 text-center shadow-sm">
-        <div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-gray-100 text-gray-400">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.5" />
-          </svg>
-        </div>
-        <h1 class="text-[15px] font-extrabold text-gray-900">链接不存在或已失效</h1>
-        <p class="mt-1.5 text-[11.5px] leading-relaxed text-gray-400">
-          {{ errorMessage || '分享可能已被作废、已过期，或链接地址不完整。' }}
-        </p>
-      </div>
+      <ShareGoneCard
+        :message="errorMessage"
+        :reasons="goneReasons"
+        :owner-display="meta?.owner_display || ''"
+        @reload="reloadPage"
+      />
     </div>
 
     <!-- 需要密码 -->
     <div v-else-if="phase === 'locked'" class="grid min-h-screen place-items-center px-4">
-      <form class="w-full max-w-[400px] rounded-2xl border border-gray-100 bg-white px-6 py-7 shadow-sm" @submit.prevent="submitSecret">
-        <div class="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-primary/10 text-primary">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
-          </svg>
-        </div>
-        <h1 class="text-center text-[15px] font-extrabold text-gray-900">这是一个需要密码的分享</h1>
-        <p class="mt-1.5 line-clamp-2 text-center text-[11.5px] leading-relaxed text-gray-400">
-          {{ meta?.file_name || '对方给你分享了一个文件' }}
-        </p>
-
-        <input
-          v-model="secret"
-          type="password"
-          autocomplete="one-time-code"
-          placeholder="请输入访问密码"
-          class="mt-4 h-10 w-full rounded-[9px] border border-gray-200 px-3 text-center font-mono text-[14px] tracking-[0.18em] outline-none focus:border-primary"
-        />
-        <p v-if="unlockError" class="mt-2 text-center text-[11px] text-red-500">{{ unlockError }}</p>
-
-        <button
-          type="submit"
-          class="mt-3 h-10 w-full rounded-lg bg-primary text-[13px] font-bold text-white disabled:opacity-60"
-          :disabled="unlocking || !secret.trim()"
-        >
-          {{ unlocking ? '验证中…' : '打开文件' }}
-        </button>
-
-        <p v-if="meta?.owner_display" class="mt-3 text-center text-[10.5px] text-gray-400">
-          由 {{ meta.owner_display }} 分享<template v-if="meta?.expires_at"> · {{ expiryLabel }}</template>
-        </p>
-      </form>
+      <ShareLockCard
+        :title="meta?.file_name || '对方给你分享了一个文件'"
+        :owner-display="meta?.owner_display || ''"
+        :expiry-label="expiryLeftLabel"
+        submit-label="打开文件"
+        :error="unlockError"
+        :busy="unlocking"
+        @submit="onUnlock"
+      />
     </div>
 
-    <!-- 可在线预览：铺满视口的阅读/查看布局 -->
+    <!-- 可在线预览：品牌条 + 文件头 + 预览工具条 + 预览区 + 页脚 -->
     <div v-else-if="isInlinePreview" class="flex h-screen flex-col">
-      <header class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 py-2.5">
-        <div class="flex min-w-0 items-center gap-2">
-          <span class="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-gray-100 text-[14px]">{{ fileGlyph }}</span>
-          <div class="min-w-0">
-            <p class="truncate text-[13px] font-extrabold text-gray-900" :title="meta?.file_name">{{ meta?.file_name }}</p>
-            <p class="truncate text-[10.5px] text-gray-400">
-              {{ sizeLabel }}<template v-if="meta?.owner_display"> · 由 {{ meta.owner_display }} 分享</template>
-              <template v-if="meta?.expires_at"> · {{ expiryLabel }}</template>
-            </p>
+      <div class="shrink-0 border-b border-gray-200 bg-white">
+        <ShareBrandBar>
+          <template #actions>
+            <button type="button" class="share-tool" @click="copyLink">
+              {{ copied === 'link' ? '已复制' : '复制链接' }}
+            </button>
+          </template>
+        </ShareBrandBar>
+      </div>
+
+      <header class="flex shrink-0 items-center gap-3 border-b border-gray-200 bg-white px-4 pb-2.5 pt-1">
+        <span class="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] bg-gray-100 text-[16px]">{{ fileGlyph }}</span>
+        <div class="min-w-0 flex-1">
+          <p class="truncate text-[14px] font-extrabold text-gray-900" :title="meta?.file_name">{{ meta?.file_name }}</p>
+          <div class="mt-1 flex flex-wrap items-center gap-1.5">
+            <span class="share-chip">{{ kindLabel }}</span>
+            <span v-if="sizeLabel" class="share-chip">{{ sizeLabel }}</span>
+            <span v-if="meta?.owner_display" class="share-chip">由 {{ meta.owner_display }} 分享</span>
+            <span
+              v-if="meta?.expires_at"
+              class="share-chip"
+              :class="{ 'share-chip-warn': expirySoon }"
+              :title="`失效时间 ${expiryAbsoluteLabel}`"
+            >⏳ {{ expiryLeftLabel }}</span>
+            <span v-else class="share-chip">永久有效</span>
           </div>
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
@@ -88,6 +80,28 @@
           </button>
         </div>
       </header>
+
+      <!-- 预览工具条：按类型给不同能力，避免工具塞进文件头 -->
+      <div class="flex shrink-0 items-center gap-1.5 border-b border-gray-200 bg-[#fbfcfe] px-4 py-1.5 text-[10.5px] text-gray-500">
+        <span class="truncate">{{ previewSummary }}</span>
+        <span class="ml-auto flex shrink-0 items-center gap-1.5">
+          <template v-if="kind === 'image' || kind === 'svg'">
+            <button type="button" class="share-tool" :class="{ 'share-tool-on': !imageActualSize }" @click="imageActualSize = false">适应宽度</button>
+            <button type="button" class="share-tool" :class="{ 'share-tool-on': imageActualSize }" @click="imageActualSize = true">原始尺寸</button>
+          </template>
+          <template v-else-if="kind === 'text'">
+            <button type="button" class="share-tool" @click="stepTextScale(-1)" aria-label="缩小字号">A−</button>
+            <button type="button" class="share-tool" @click="stepTextScale(1)" aria-label="放大字号">A+</button>
+            <button type="button" class="share-tool" @click="copyFullText">{{ copied === 'text' ? '已复制' : '复制全文' }}</button>
+          </template>
+          <template v-else-if="kind === 'html' || kind === 'pdf'">
+            <button type="button" class="share-tool" @click="openInNewWindow">在新窗口打开</button>
+          </template>
+          <template v-else-if="csvTruncated">
+            <button type="button" class="share-tool" @click="startDownload">下载完整文件</button>
+          </template>
+        </span>
+      </div>
 
       <!--
         sandbox 里刻意**没有** allow-same-origin：给了它，iframe 就与应用同源，
@@ -119,11 +133,17 @@
       ></iframe>
 
       <!-- svg 用 <img>：img 里的 svg 脚本不执行，比 iframe 更安全也更轻 -->
-      <div v-else-if="kind === 'image' || kind === 'svg'" class="flex flex-1 items-center justify-center overflow-auto bg-[#f8fafc] p-4">
+      <div
+        v-else-if="kind === 'image' || kind === 'svg'"
+        class="flex flex-1 items-center justify-center overflow-auto bg-[#f8fafc] p-4"
+        :class="imageActualSize ? 'items-start justify-start' : ''"
+      >
         <img
           :src="rawUrl"
           :alt="meta?.file_name || 'image'"
-          class="max-h-full max-w-full rounded-lg bg-white shadow-sm"
+          class="rounded-lg bg-white shadow-sm"
+          :class="imageActualSize ? 'max-w-none cursor-zoom-out' : 'max-h-full max-w-full cursor-zoom-in'"
+          @click="toggleImageZoom"
         />
       </div>
 
@@ -140,59 +160,108 @@
           <button class="mt-2 text-[12px] font-semibold text-primary" @click="loadText()">重试</button>
         </div>
 
-        <div v-else class="mx-auto max-w-[860px] px-5 py-6">
-          <div v-if="isMarkdown" class="markdown-body text-[13.5px] leading-relaxed text-gray-800">
-            <MessageRenderer :content="textContent" theme="default" hide-quick-buttons :readonly="true" />
+        <template v-else>
+          <!-- CSV 截断提示：不加这句，访客会以为表格就这么多行 -->
+          <div v-if="isCsv && csvTruncated" class="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-[11px] font-semibold text-amber-700">
+            <span>已截断：共约 {{ csvTotalRows.toLocaleString('en-US') }} 行，这里只显示前 {{ csvRows.length }} 行</span>
+            <button type="button" class="share-tool ml-auto bg-white" @click="startDownload">下载完整文件</button>
           </div>
 
-          <div v-else-if="isCsv" class="overflow-auto">
-            <table class="w-full border-collapse text-[12px]">
-              <thead>
-                <tr>
-                  <th v-for="(cell, i) in csvRows[0] || []" :key="i" class="border border-gray-200 bg-gray-50 px-2 py-1.5 text-left font-bold">{{ cell }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(row, ri) in csvRows.slice(1)" :key="ri">
-                  <td v-for="(cell, ci) in row" :key="ci" class="border border-gray-200 px-2 py-1.5">{{ cell }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="mx-auto max-w-[860px] px-5 py-6" :style="textStyle">
+            <div v-if="isMarkdown" class="markdown-body text-gray-800">
+              <MessageRenderer
+                :content="textContent"
+                theme="default"
+                hide-quick-buttons
+                :readonly="true"
+              />
+            </div>
+
+            <div v-else-if="isCsv" class="overflow-auto">
+              <table class="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr>
+                    <th v-for="(cell, i) in csvRows[0] || []" :key="i" class="border border-gray-200 bg-gray-50 px-2 py-1.5 text-left font-bold">{{ cell }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, ri) in csvRows.slice(1)" :key="ri">
+                    <td v-for="(cell, ci) in row" :key="ci" class="border border-gray-200 px-2 py-1.5">{{ cell }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <pre v-else class="overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.7] text-gray-800">{{ textContent }}</pre>
+
+            <p v-if="truncated" class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-700">
+              文件较大，这里只显示前 {{ Math.round((maxBytes || 0) / 1024 / 1024) }} MB，完整内容请下载查看。
+            </p>
           </div>
+        </template>
+      </div>
 
-          <pre v-else class="overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.7] text-gray-800">{{ textContent }}</pre>
-
-          <p v-if="truncated" class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-700">
-            文件较大，这里只显示前 {{ Math.round((maxBytes || 0) / 1024 / 1024) }} MB，完整内容请下载查看。
-          </p>
-        </div>
+      <div class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-white px-4 py-2 text-[10.5px] text-gray-400">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
+        </svg>
+        <span>只读快照 · 冻结于 {{ shareCreatedAtLabel }}<template v-if="meta?.expires_at"> · 本链接将于 {{ expiryAbsoluteLabel }} 失效</template></span>
+        <span class="ml-auto flex gap-1.5">
+          <button type="button" class="share-tool" @click="copyLink">{{ copied === 'link' ? '已复制' : '复制链接' }}</button>
+        </span>
       </div>
     </div>
 
     <!-- 不可预览：只给下载 -->
-    <div v-else class="grid min-h-screen place-items-center px-4">
-      <div class="w-full max-w-[460px] rounded-2xl border border-gray-100 bg-white px-6 py-8 shadow-sm">
-        <div class="flex items-center gap-3">
-          <div class="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-emerald-50 text-[20px]">
-            {{ fileGlyph }}
+    <div v-else class="flex min-h-screen flex-col">
+      <div class="border-b border-gray-200 bg-white">
+        <ShareBrandBar>
+          <template #actions>
+            <button type="button" class="share-tool" @click="copyLink">
+              {{ copied === 'link' ? '已复制' : '复制链接' }}
+            </button>
+          </template>
+        </ShareBrandBar>
+      </div>
+
+      <div class="grid flex-1 place-items-center px-4 py-8">
+        <div class="w-full max-w-[460px] rounded-2xl border border-gray-200 bg-white px-6 py-8 shadow-sm">
+          <div class="flex items-center gap-3">
+            <div class="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-emerald-50 text-[20px]">
+              {{ fileGlyph }}
+            </div>
+            <div class="min-w-0">
+              <h1 class="truncate text-[14px] font-extrabold text-gray-900">{{ meta?.file_name }}</h1>
+              <p class="mt-1 text-[11px] text-gray-500">
+                {{ sizeLabel }}<template v-if="meta?.owner_display"> · 由 {{ meta.owner_display }} 分享</template>
+              </p>
+            </div>
           </div>
-          <div class="min-w-0">
-            <h1 class="truncate text-[14px] font-extrabold text-gray-900">{{ meta?.file_name }}</h1>
-            <p class="mt-1 text-[11px] text-gray-500">
-              {{ sizeLabel }}<template v-if="meta?.owner_display"> · 由 {{ meta.owner_display }} 分享</template>
-            </p>
+
+          <button class="mt-5 h-10 w-full rounded-lg bg-primary text-[13px] font-bold text-white" @click="startDownload">
+            下载文件
+          </button>
+
+          <div class="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+            <span class="share-chip">{{ kindLabel }}</span>
+            <span v-if="meta?.expires_at" class="share-chip" :class="{ 'share-chip-warn': expirySoon }">⏳ {{ expiryLeftLabel }}</span>
+            <span v-else class="share-chip">永久有效</span>
           </div>
+
+          <p class="mt-3 text-center text-[10.5px] leading-relaxed text-gray-400">
+            这种格式浏览器不能直接预览，下载后用本地软件打开。
+            <template v-if="meta?.expires_at">链接将于 {{ expiryAbsoluteLabel }} 失效。</template>
+            <template v-else>本链接长期有效，分享人可随时作废。</template>
+          </p>
+          <p v-if="downloadHint" class="mt-2 text-center text-[11px] font-semibold text-amber-600">{{ downloadHint }}</p>
         </div>
+      </div>
 
-        <button class="mt-5 h-10 w-full rounded-lg bg-primary text-[13px] font-bold text-white" @click="startDownload">
-          下载文件
-        </button>
-
-        <p class="mt-3 text-center text-[10.5px] leading-relaxed text-gray-400">
-          <template v-if="meta?.expires_at">本链接 {{ expiryLabel }}，过期后自动失效</template>
-          <template v-else>本链接长期有效，分享人可随时作废</template>
-        </p>
-        <p v-if="downloadHint" class="mt-2 text-center text-[11px] font-semibold text-amber-600">{{ downloadHint }}</p>
+      <div class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-white px-4 py-2 text-[10.5px] text-gray-400">
+        <span>只读快照 · 冻结于 {{ shareCreatedAtLabel }}</span>
+        <span class="ml-auto flex gap-1.5">
+          <button type="button" class="share-tool" @click="copyLink">{{ copied === 'link' ? '已复制' : '复制链接' }}</button>
+        </span>
       </div>
     </div>
   </div>
@@ -208,10 +277,12 @@
  * |---|---|
  * | html | 沙箱 iframe 直接渲染（生成的应用、报告页可用） |
  * | pdf  | iframe 内嵌浏览器 PDF 阅读器 |
- * | image | `<img>` 直接显示 |
+ * | image | `<img>` 直接显示，可切「适应宽度 / 原始尺寸」并点击放大 |
  * | svg  | `<img>` 显示——img 里的 svg **脚本不执行**，比 iframe 更安全 |
- * | text | 拉 `/text` 后渲染：markdown 复用消息渲染器，csv 转表格，其余 `<pre>` |
+ * | text | 拉 `/text` 后渲染：markdown 复用消息渲染器，csv 截断成表格，其余 `<pre>` |
  * | download | 只给下载（Office / 压缩包等无法在浏览器里正常显示） |
+ *
+ * 品牌条 / 密码卡 / 失效卡与会话分享页共用 `components/share/*`，两页不再各写一套。
  *
  * 安全边界全在后端：所有响应带 `X-Content-Type-Options: nosniff`，html/svg 额外带
  * `Content-Security-Policy: sandbox`。这里的 `sandbox` 属性是第二道，用来防「后端头被
@@ -228,7 +299,15 @@ import {
   unlockFileShare,
   type FileShareMeta,
 } from '@/api/fileShare'
+import ShareBrandBar from '@/components/share/ShareBrandBar.vue'
+import ShareGoneCard from '@/components/share/ShareGoneCard.vue'
+import ShareLockCard from '@/components/share/ShareLockCard.vue'
+import { useBranding } from '@/composables/useBranding'
+import { copyToClipboard } from '@/utils/clipboard'
+import { formatRemaining } from '@/utils/shareExpiry'
+import { clampTextScale, parseCsvPreview, TEXT_SCALES } from '@/utils/shareFilePreview'
 import { formatInPlatformTimezone } from '@/utils/platformTimezone'
+import { formatShareDateTime } from '@/utils/shareTime'
 
 // markdown 渲染含 echarts/mermaid 等重依赖，落地页首屏不该背着它们
 const MessageRenderer = defineAsyncComponent(() => import('@/components/MessageRenderer.vue'))
@@ -241,17 +320,23 @@ const tokenKey = computed(() => `file_share_token:${shareId.value}`)
 
 const phase = ref<Phase>('loading')
 const meta = ref<FileShareMeta | null>(null)
-const secret = ref('')
 const unlocking = ref(false)
 const unlockError = ref('')
 const errorMessage = ref('')
 const downloadHint = ref('')
+const copied = ref('')
 
 const textContent = ref('')
 const textLoading = ref(false)
 const textError = ref('')
 const truncated = ref(false)
 const maxBytes = ref(0)
+
+const imageActualSize = ref(false)
+const textScaleIndex = ref(1)
+
+/** 品牌信息：分享页首屏要能告诉访客这是哪个系统发的链接。 */
+const { loadBranding } = useBranding()
 
 const kind = computed(() => meta.value?.preview_kind || 'download')
 const isInlinePreview = computed(() =>
@@ -272,12 +357,70 @@ function ext(): string {
   return String(meta.value?.file_ext || '').toLowerCase()
 }
 
+const kindLabel = computed(() => {
+  const suffix = ext().replace('.', '').toUpperCase()
+  if (suffix) return suffix
+  const fallback: Record<string, string> = {
+    html: 'HTML', pdf: 'PDF', image: '图片', svg: 'SVG', text: '文本', download: '文件',
+  }
+  return fallback[kind.value] || '文件'
+})
+
 const sizeLabel = computed(() => {
   const size = Number(meta.value?.file_size || 0)
   if (!(size > 0)) return ''
   if (size < 1024) return `${size} B`
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${(size / (1024 * 1024)).toFixed(1)} MB`
+})
+
+/** 剩余有效期：给「还剩多久」，精确时刻只放 title —— 访客不想自己算。 */
+const expiryLeftLabel = computed(() => {
+  if (!meta.value?.expires_at) return '永久有效'
+  return formatRemaining(meta.value.expires_at)
+})
+const expiryAbsoluteLabel = computed(() => {
+  const raw = meta.value?.expires_at
+  return raw ? formatInPlatformTimezone(new Date(raw)) : ''
+})
+/** 48 小时内到期换琥珀色：访客可能刚收藏就失效。 */
+const expirySoon = computed(() => {
+  const raw = meta.value?.expires_at
+  if (!raw) return false
+  const target = new Date(raw).getTime()
+  if (Number.isNaN(target)) return false
+  const diff = target - Date.now()
+  return diff > 0 && diff <= 48 * 3600 * 1000
+})
+const shareCreatedAtLabel = computed(() => formatShareDateTime(meta.value?.created_at))
+
+/**
+ * CSV 只解析前 `PREVIEW_MAX_ROWS` 行：整段逐字符扫 + 全量 `<tr>` 会让 MB 级文件白屏。
+ * 保留 `csvRows` 这个名字，避免外部契约（源码级）断言失效。
+ */
+const csvPreview = computed(() => parseCsvPreview(textContent.value, ext() === '.tsv' ? '\t' : ','))
+const csvRows = computed(() => csvPreview.value.rows)
+const csvTruncated = computed(() => csvPreview.value.truncated)
+const csvTotalRows = computed(() => csvPreview.value.totalRows)
+
+const textStyle = computed(() => ({ fontSize: `${TEXT_SCALES[clampTextScale(textScaleIndex.value)]}rem` }))
+
+const previewSummary = computed(() => {
+  if (isCsv.value) {
+    return csvTruncated.value
+      ? ''
+      : `共 ${csvRows.value.length.toLocaleString('en-US')} 行 · ${(csvRows.value[0] || []).length} 列`
+  }
+  if (kind.value === 'image' || kind.value === 'svg') return sizeLabel.value
+  if (kind.value === 'text') return `${kindLabel.value} · ${sizeLabel.value}`
+  return kindLabel.value
+})
+
+const goneReasons = computed(() => {
+  // 文件分享多一条「被改写」：后端 410 就是这个语义，其余与非文件分享一致
+  const reasons = ['分享已到达有效期，被自动关闭', '分享人主动作废了这个链接']
+  reasons.push('文件已被更新，旧链接不再指向同一版内容')
+  return reasons
 })
 
 const fileGlyph = computed(() => {
@@ -300,56 +443,6 @@ const fileGlyph = computed(() => {
   }
 })
 
-const expiryLabel = computed(() => {
-  const raw = meta.value?.expires_at
-  if (!raw) return '长期有效'
-  return `${formatInPlatformTimezone(new Date(raw))} 失效`
-})
-
-/** CSV/TSV 极简解析：支持双引号包裹与转义，够看报表；格式再怪就走 <pre>。 */
-const csvRows = computed<string[][]>(() => {
-  const delimiter = ext() === '.tsv' ? '\t' : ','
-  const text = textContent.value
-  const rows: string[][] = []
-  let row: string[] = []
-  let cell = ''
-  let quoted = false
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]
-    if (quoted) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          cell += '"'
-          i += 1
-        } else {
-          quoted = false
-        }
-      } else {
-        cell += ch
-      }
-      continue
-    }
-    if (ch === '"') {
-      quoted = true
-    } else if (ch === delimiter) {
-      row.push(cell)
-      cell = ''
-    } else if (ch === '\n') {
-      row.push(cell)
-      rows.push(row)
-      row = []
-      cell = ''
-    } else if (ch !== '\r') {
-      cell += ch
-    }
-  }
-  if (cell || row.length) {
-    row.push(cell)
-    rows.push(row)
-  }
-  return rows
-})
-
 function readToken(): string {
   try {
     return sessionStorage.getItem(tokenKey.value) || ''
@@ -370,6 +463,43 @@ function writeToken(token: string): void {
 function markError(message: string): void {
   errorMessage.value = message
   phase.value = 'error'
+}
+
+function reloadPage(): void {
+  window.location.reload()
+}
+
+async function copyLink(): Promise<void> {
+  const ok = await copyToClipboard(window.location.href)
+  if (!ok) return
+  copied.value = 'link'
+  window.setTimeout(() => {
+    if (copied.value === 'link') copied.value = ''
+  }, 1800)
+}
+
+async function copyFullText(): Promise<void> {
+  if (!textContent.value) return
+  const ok = await copyToClipboard(textContent.value)
+  if (!ok) return
+  copied.value = 'text'
+  window.setTimeout(() => {
+    if (copied.value === 'text') copied.value = ''
+  }, 1800)
+}
+
+function stepTextScale(delta: number): void {
+  textScaleIndex.value = clampTextScale(textScaleIndex.value + delta)
+}
+
+function toggleImageZoom(): void {
+  imageActualSize.value = !imageActualSize.value
+}
+
+function openInNewWindow(): void {
+  if (!rawUrl.value) return
+  // noopener：新窗口不能通过 window.opener 反向操纵分享页
+  window.open(rawUrl.value, '_blank', 'noopener,noreferrer')
 }
 
 type ProbeResult = 'ok' | 'unauthorized' | 'gone' | 'changed' | 'unreachable'
@@ -455,14 +585,14 @@ async function boot(): Promise<void> {
   phase.value = 'locked'
 }
 
-async function submitSecret(): Promise<void> {
-  if (!secret.value.trim() || unlocking.value) return
+/** 密码卡片回传的密码（卡片自己负责清空与聚焦）。 */
+async function onUnlock(secret: string): Promise<void> {
+  if (unlocking.value) return
   unlocking.value = true
   unlockError.value = ''
   try {
-    const result = await unlockFileShare(shareId.value, secret.value.trim())
+    const result = await unlockFileShare(shareId.value, secret)
     writeToken(result.token)
-    secret.value = ''
     phase.value = 'ready'
     // 文本类要再拉一次内容；不可预览的格式直接发起下载，别让访客再点一次
     if (meta.value?.preview_kind === 'text') {
@@ -472,10 +602,11 @@ async function submitSecret(): Promise<void> {
     }
   } catch (error: any) {
     const status = error?.response?.status
-    unlockError.value =
-      status === 429 ? '尝试次数过多，请稍后再试'
-        : status === 404 ? '分享已失效'
-          : '密码不正确，请重新输入'
+    if (status === 404) {
+      markError('分享可能已被作废或已过期。')
+      return
+    }
+    unlockError.value = status === 429 ? '输错次数过多，请 10 分钟后再试' : '密码不正确，请重新输入'
   } finally {
     unlocking.value = false
   }
@@ -517,6 +648,7 @@ async function startDownload(): Promise<void> {
 }
 
 onMounted(() => {
+  void loadBranding()
   void boot()
 })
 </script>
@@ -536,5 +668,49 @@ onMounted(() => {
   border: 1px solid #e5e7eb;
   padding: 6px 10px;
   font-size: 12px;
+}
+
+.share-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border: 1px solid #e5e9f0;
+  border-radius: 999px;
+  background: #fbfcfe;
+  color: #6b7280;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.share-chip-warn {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.share-tool {
+  padding: 2.5px 8px;
+  border: 1px solid #e5e9f0;
+  border-radius: 7px;
+  background: #fff;
+  color: #6b7280;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.share-tool:hover {
+  border-color: #1677ff;
+  color: #0958d9;
+}
+.share-tool-on {
+  border-color: #1677ff;
+  background: rgba(22, 119, 255, 0.08);
+  color: #0958d9;
+}
+
+@media print {
+  .share-tool {
+    display: none !important;
+  }
 }
 </style>
