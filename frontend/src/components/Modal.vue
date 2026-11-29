@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 const props = withDefaults(defineProps<{
   title: string
@@ -8,13 +8,33 @@ const props = withDefaults(defineProps<{
   zIndex?: number | string
   /** 是否提供「最大化 / 还原」按钮，默认关闭，避免影响既有 32 处弹框。 */
   maximizable?: boolean
+  /**
+   * 手机端（<768px）改成底部抽屉：贴底、只留上圆角、底部补 iOS 安全区。
+   * 默认关闭——不传的调用方（既有 32 处弹框）在手机上仍是居中模态，零回归。
+   */
+  mobileSheet?: boolean
 }>(), {
   show: true,
   zIndex: 60,
-  maximizable: false
+  maximizable: false,
+  mobileSheet: false
 })
 
 const emit = defineEmits(['close', 'update:modelValue'])
+
+/**
+ * 抽屉模式下把弹窗抬到页面 Bottom Sheet 之上。
+ *
+ * 页面的移动端抽屉用的是 z-100（遮罩）/ z-110 / z-115（抽屉本体），而 Modal 默认只有 60：
+ * 从左栏抽屉里点「发现」「新建知识库」、或在某个已选中的库上点「编辑元数据」时，
+ * 弹窗会被抽屉的遮罩整个压住，用户只会觉得"我点了但没反应"。
+ * 仍然低于 ConfirmModal（z-13000）与 Toast（z-100000），删除确认与提示照常压在上面。
+ */
+const resolvedZIndex = computed<number | string>(() => {
+  if (!props.mobileSheet) return props.zIndex
+  const base = Number(props.zIndex)
+  return Number.isFinite(base) && base > 115 ? props.zIndex : 120
+})
 
 /**
  * 最大化状态由 Modal 自己持有：按钮、尺寸、关闭复位本就是一个整体，
@@ -52,8 +72,9 @@ const toggleMaximize = async () => {
     <transition name="modal">
       <div
         v-if="show"
-        class="fixed inset-0 flex items-center justify-center p-3 sm:p-4"
-        :style="{ zIndex }"
+        class="fixed inset-0 flex justify-center p-3 sm:p-4"
+        :class="mobileSheet ? 'items-end p-0 md:items-center md:p-4' : 'items-center'"
+        :style="{ zIndex: resolvedZIndex }"
       >
         <!-- Backdrop -->
         <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" @click="close"></div>
@@ -61,9 +82,14 @@ const toggleMaximize = async () => {
         <!-- Modal Container -->
         <div 
           class="relative flex max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100vh-2rem)] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl transition-all duration-300"
-          :class="isMaximized
-            ? 'max-w-none h-[calc(100dvh-1.5rem)] sm:h-[calc(100vh-2rem)]'
-            : (size || 'max-w-md')"
+          :class="[
+            isMaximized
+              ? 'max-w-none h-[calc(100dvh-1.5rem)] sm:h-[calc(100vh-2rem)]'
+              : (size || 'max-w-md'),
+            mobileSheet
+              ? 'rounded-b-none pb-[env(safe-area-inset-bottom)] max-md:max-h-[92dvh] md:rounded-2xl md:pb-0'
+              : '',
+          ]"
         >
           <!-- Header -->
           <div class="shrink-0 px-4 py-3.5 sm:px-6 sm:py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50/70">

@@ -1,0 +1,1494 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>知识库管理（/dashboard/knowledge-bases）· 移动端响应式优化方案对比</title>
+  <style>
+    :root {
+      --primary: #4c4ce6;
+      --primary-hover: #3e3ed4;
+      --primary-soft: #eef0ff;
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --subtle: #94a3b8;
+      --emerald: #10b981;
+      --emerald-soft: #ecfdf5;
+      --red: #ef4444;
+      --red-soft: #fef2f2;
+      --amber: #f59e0b;
+      --amber-soft: #fffbeb;
+      --violet: #7c3aed;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding-bottom: 48px;
+    }
+
+    /* 顶部原型控制台 */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+    }
+    .proto-header-inner {
+      max-width: 1420px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .proto-title-wrap h1 {
+      font-size: 17px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .proto-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .proto-title-wrap p { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .proto-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .seg-group {
+      display: inline-flex;
+      background: #e2e8f0;
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .seg-btn.active { background: #fff; color: var(--primary); box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1); }
+
+    /* 诊断摘要条 */
+    .summary-strip { max-width: 1420px; margin: 16px auto 0; padding: 0 20px; }
+    .summary-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 12px;
+    }
+    .diag-item { display: flex; gap: 9px; align-items: flex-start; }
+    .diag-tag {
+      flex-shrink: 0;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 6px;
+      margin-top: 2px;
+    }
+    .diag-tag.p0 { background: #fee2e2; color: #b91c1c; }
+    .diag-tag.p1 { background: #ffedd5; color: #c2410c; }
+    .diag-tag.p2 { background: #e0e7ff; color: #3730a3; }
+    .diag-item b { font-size: 12.5px; display: block; }
+    .diag-item span { font-size: 11.5px; color: var(--muted); display: block; margin-top: 2px; }
+    .diag-item code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      background: #f1f5f9;
+      padding: 0 3px;
+      border-radius: 3px;
+      color: #475569;
+    }
+
+    /* 三屏舞台 */
+    .stage {
+      max-width: 1420px;
+      margin: 20px auto 0;
+      padding: 0 20px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      align-items: start;
+    }
+    .stage.single { grid-template-columns: minmax(0, 420px); justify-content: center; }
+    @media (max-width: 1260px) {
+      .stage:not(.single) { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
+    }
+    .col-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .col-wrap.hidden { display: none; }
+    .col-meta {
+      width: 390px;
+      max-width: 100%;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+    }
+    .col-meta-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .col-meta h2 { font-size: 14px; font-weight: 800; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .pill-rec { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #dcfce7; color: #15803d; }
+    .pill-bad { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #fee2e2; color: #b91c1c; }
+    .pill-alt { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #e0e7ff; color: #3730a3; }
+    .col-meta p { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+    .scene-group { margin-top: 8px; flex-wrap: wrap; }
+    .scene-group .seg-btn { font-size: 11px; padding: 4px 9px; }
+
+    /* 手机模拟器 390x780 */
+    .phone {
+      width: 390px;
+      max-width: 100%;
+      height: 780px;
+      background: #f8fafc;
+      border: 10px solid #0f172a;
+      border-radius: 38px;
+      box-shadow: 0 22px 48px rgba(15, 23, 42, 0.18);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .phone-status {
+      height: 26px;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #0f172a;
+      flex-shrink: 0;
+    }
+    .phone-topbar {
+      height: 44px;
+      background: #fff;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 14px;
+      flex-shrink: 0;
+    }
+    .phone-topbar .ham { width: 20px; height: 20px; display: grid; place-items: center; color: #475569; font-size: 15px; }
+    .phone-topbar .page-title { font-size: 14px; font-weight: 800; color: #0f172a; }
+    .phone-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      position: relative;
+      background: #f8fafc;
+    }
+    .phone-body::-webkit-scrollbar { width: 4px; }
+    .phone-body::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+    /* 浮层独立于滚动容器：挂在 .phone 上，否则 absolute inset-0 会撑成内容总高、sheet 被推到底部 */
+    .phone-overlay { position: absolute; top: 70px; right: 0; bottom: 0; left: 0; pointer-events: none; z-index: 30; }
+    .phone-overlay > * { pointer-events: auto; }
+
+    /* 通用小组件 */
+    .btn {
+      border: none;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.14s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: #fff; font-weight: 700; border-radius: 8px; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-outline { background: #fff; color: #334155; border: 1px solid #cbd5e1; font-weight: 600; border-radius: 8px; }
+    .btn-ghost { background: transparent; color: #64748b; font-weight: 600; border-radius: 8px; }
+    .input-box { width: 100%; border: 1px solid #cbd5e1; border-radius: 9px; background: #fff; font-size: 12.5px; color: var(--text); outline: none; }
+    .input-box:focus { border-color: var(--primary); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .tag-ok { background: var(--emerald-soft); color: #047857; border: 1px solid #a7f3d0; }
+    .tag-err { background: var(--red-soft); color: #b91c1c; border: 1px solid #fecaca; }
+    .tag-off { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
+    .tag-soft { background: var(--primary-soft); color: var(--primary); }
+    .tag-amber { background: var(--amber-soft); color: #b45309; border: 1px solid #fde68a; }
+    .dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
+    .dot.ok { background: #10b981; }
+    .dot.err { background: #ef4444; }
+    .dot.warn { background: #f59e0b; }
+    .dot.off { background: #94a3b8; }
+
+    /* =============================================
+       1) 现状复现：忠实还原 390px 垂直堆叠
+       ============================================= */
+    .cur-wrap { display: flex; flex-direction: column; }
+
+    .cur-hero {
+      background: #fff;
+      border-bottom: 1px solid #e2e8f0;
+      padding: 16px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .cur-hero-top { display: flex; align-items: center; gap: 6px; }
+    .cur-hero h1 { font-size: 22px; font-weight: 800; letter-spacing: -0.01em; }
+    .cur-hero p { font-size: 12px; color: var(--muted); }
+    .cur-hero-actions { display: flex; gap: 8px; }
+    .cur-icon-btn {
+      width: 40px;
+      height: 40px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      background: #fff;
+      color: #475569;
+      font-size: 15px;
+    }
+    .cur-icon-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .cur-note { font-size: 10.5px; color: #b91c1c; background: var(--red-soft); border-radius: 6px; padding: 4px 8px; }
+
+    /* 流程指引条：手机上 grid-cols-1 → 5 步竖排 */
+    .cur-guide { background: #fff; border-bottom: 1px solid #e2e8f0; padding: 12px 14px; }
+    .cur-guide-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .cur-guide-head b { font-size: 12px; }
+    .cur-guide-step {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      padding: 7px 0;
+      border-bottom: 1px dashed #eef2f7;
+    }
+    .cur-guide-step:last-child { border-bottom: none; }
+    .cur-guide-num {
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 10px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .cur-guide-step b { font-size: 11.5px; display: block; }
+    .cur-guide-step span { font-size: 10.5px; color: var(--subtle); display: block; }
+
+    /* 左导航（手机上 w-full 全宽堆叠） */
+    .cur-nav { background: #fff; border-bottom: 1px solid #e2e8f0; }
+    .cur-nav-head { padding: 14px; border-bottom: 1px solid #f1f5f9; background: #f8fafc; }
+    .cur-nav-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .cur-nav-label span { font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; color: var(--subtle); }
+    .cur-collapse { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; background: #fff; border: 1px solid #e2e8f0; color: #94a3b8; font-size: 11px; }
+    .cur-search-row { display: flex; gap: 8px; }
+    .cur-search { position: relative; flex: 1; min-width: 0; }
+    .cur-search input { padding: 8px 10px 8px 30px; }
+    .cur-search span { position: absolute; left: 10px; top: 9px; color: #94a3b8; font-size: 12px; }
+    .cur-discover { padding: 8px 10px; font-size: 11px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; color: #64748b; font-weight: 600; }
+
+    .cur-quota { margin: 10px 14px 0; background: #f8fafc; border: 1px solid #eef2f7; border-radius: 8px; padding: 8px 10px; }
+    .cur-quota-top { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); margin-bottom: 5px; }
+    .cur-quota-bar { height: 5px; border-radius: 99px; background: #e2e8f0; overflow: hidden; }
+    .cur-quota-bar i { display: block; height: 100%; width: 62%; background: var(--primary); }
+
+    .cur-quick-label { padding: 12px 14px 4px; font-size: 10.5px; font-weight: 800; color: var(--subtle); letter-spacing: 0.06em; }
+    .cur-quick { padding: 0 14px 8px; display: flex; flex-direction: column; gap: 2px; }
+    .cur-quick-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px; color: #334155; }
+    .cur-quick-row.active { background: var(--primary-soft); color: var(--primary); font-weight: 700; }
+    .cur-quick-row .n { margin-left: auto; font-size: 11px; color: var(--subtle); font-weight: 700; }
+
+    .cur-scope { display: flex; gap: 6px; padding: 4px 14px 12px; }
+    .cur-scope button { flex: 1; padding: 5px 0; font-size: 11px; border-radius: 8px; border: 1px solid #e2e8f0; background: #fff; color: #64748b; font-weight: 600; }
+
+    .cur-tree { padding: 0 10px 14px; }
+    .cur-dept { display: flex; align-items: center; gap: 6px; height: 28px; font-size: 10.5px; font-weight: 800; color: var(--subtle); padding: 0 4px; }
+    .cur-node {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 4px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: #334155;
+    }
+    .cur-node.sel { background: var(--primary-soft); color: var(--primary); font-weight: 700; }
+    .cur-node .cnt { margin-left: auto; font-size: 10px; color: var(--subtle); }
+    .cur-more { display: inline-flex; align-items: center; gap: 4px; height: 24px; font-size: 11px; color: var(--primary); font-weight: 600; padding: 0 4px; }
+
+    .cur-endsignal {
+      margin: 0 14px 16px;
+      border: 1px dashed #fca5a5;
+      background: var(--red-soft);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 11px;
+      color: #b91c1c;
+      line-height: 1.5;
+    }
+    .cur-endsignal b { font-size: 11.5px; }
+    .cur-below { margin: 0 14px 20px; border: 1px solid #e2e8f0; background: #fff; border-radius: 10px; padding: 10px 12px; }
+    .cur-below b { font-size: 11.5px; display: block; margin-bottom: 6px; }
+    .cur-below-row { display: block; font-size: 11px; color: var(--muted); padding: 3px 0; line-height: 1.6; }
+
+    /* 现状：11 列 grid 宽表（670px）实测横溢 */
+    .cur-table-wrap { margin: 0 14px 16px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; overflow: hidden; }
+    .cur-table-cap { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; font-size: 10.5px; color: #b91c1c; background: var(--red-soft); }
+    .cur-table-scroll { overflow-x: auto; }
+    .cur-table { width: 670px; border-collapse: collapse; font-size: 11px; }
+    .cur-table th { background: #f8fafc; text-align: left; font-weight: 700; color: #64748b; padding: 6px 8px; white-space: nowrap; border-bottom: 1px solid #e2e8f0; }
+    .cur-table td { padding: 7px 8px; white-space: nowrap; border-bottom: 1px solid #f8fafc; color: #334155; }
+    .cur-swipehint { padding: 6px 10px; font-size: 10px; color: var(--subtle); background: #f8fafc; border-top: 1px solid #f1f5f9; }
+
+    /* =============================================
+       方案 A：导航收进 Bottom Sheet + 列表/详情切屏
+       ============================================= */
+    .a-wrap { display: flex; flex-direction: column; min-height: 100%; }
+
+    /* 1 行精简条 */
+    .a-bar { background: #fff; border-bottom: 1px solid #e2e8f0; padding: 8px 12px; display: flex; align-items: center; gap: 8px; }
+    .a-bar h2 { font-size: 14px; font-weight: 800; flex: 1; min-width: 0; }
+    .a-bar-btn {
+      width: 34px; height: 34px; display: grid; place-items: center;
+      border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; color: #475569; font-size: 14px; flex-shrink: 0;
+    }
+    .a-bar-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+    /* 当前库选择条 */
+    .a-picker {
+      margin: 8px 12px 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 9px 11px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .a-picker .ic { width: 26px; height: 26px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; font-size: 13px; flex-shrink: 0; }
+    .a-picker .txt { flex: 1; min-width: 0; }
+    .a-picker .txt b { font-size: 12.5px; display: block; }
+    .a-picker .txt span { font-size: 10.5px; color: var(--subtle); }
+    .a-picker .chev { color: #94a3b8; font-size: 12px; }
+
+    /* 快捷视图横滑胶囊 */
+    .a-chips { display: flex; gap: 6px; padding: 10px 12px 0; overflow-x: auto; }
+    .a-chip {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #64748b;
+    }
+    .a-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .a-chip .n { font-size: 10px; opacity: 0.8; }
+
+    .a-list { padding: 10px 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+    .a-lib-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 11px 12px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .a-lib-head { display: flex; align-items: flex-start; gap: 8px; }
+    .a-lib-ic { width: 30px; height: 30px; border-radius: 9px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; font-size: 15px; flex-shrink: 0; }
+    .a-lib-title { flex: 1; min-width: 0; }
+    .a-lib-title b { font-size: 13px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .a-lib-title .sub { font-size: 10.5px; color: var(--subtle); margin-top: 2px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .a-lib-more {
+      width: 30px; height: 30px; display: grid; place-items: center; flex-shrink: 0;
+      border: 1px solid #e2e8f0; border-radius: 9px; background: #f8fafc; color: #475569; font-size: 14px; font-weight: 700;
+    }
+    .a-lib-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .a-lib-stats div { background: #f8fafc; border-radius: 8px; padding: 5px 0; text-align: center; }
+    .a-lib-stats b { font-size: 12.5px; display: block; font-variant-numeric: tabular-nums; }
+    .a-lib-stats span { font-size: 9.5px; color: var(--subtle); }
+
+    .a-empty {
+      margin: 6px 12px 14px;
+      border: 1px dashed #cbd5e1;
+      border-radius: 12px;
+      background: #fff;
+      padding: 16px;
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--subtle);
+    }
+    .a-empty .btn-primary { margin-top: 10px; padding: 8px 14px; font-size: 12px; }
+
+    /* Bottom Sheet 模拟（导航抽屉） */
+    .sheet-scrim {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      display: flex;
+      align-items: flex-end;
+    }
+    .sheet {
+      width: 100%;
+      max-height: 86%;
+      background: #fff;
+      border-radius: 18px 18px 0 0;
+      padding: 8px 0 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 -8px 30px rgba(15, 23, 42, 0.18);
+    }
+    .sheet-grab { width: 34px; height: 4px; border-radius: 99px; background: #cbd5e1; margin: 0 auto 8px; }
+    .sheet-head { display: flex; align-items: center; gap: 8px; padding: 0 14px 8px; border-bottom: 1px solid #f1f5f9; }
+    .sheet-head b { font-size: 13.5px; flex: 1; }
+    .sheet-close { padding: 4px 9px; border-radius: 8px; background: #f1f5f9; color: #475569; font-size: 11.5px; font-weight: 600; }
+    .sheet-body { overflow-y: auto; padding: 10px 14px 8px; }
+    .sheet-body::-webkit-scrollbar { width: 4px; }
+    .sheet-body::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+    .sheet-sec-title { font-size: 10.5px; font-weight: 800; color: var(--subtle); letter-spacing: 0.06em; margin: 10px 0 6px; }
+    .sheet-sec-title:first-child { margin-top: 0; }
+    .sheet-quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .sheet-quick {
+      display: flex; align-items: center; gap: 6px;
+      border: 1px solid #e2e8f0; border-radius: 10px; padding: 9px 10px;
+      font-size: 12px; font-weight: 600; color: #334155; background: #fff;
+    }
+    .sheet-quick.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+    .sheet-quick .n { margin-left: auto; font-size: 10px; color: var(--subtle); font-weight: 700; }
+    .sheet-scope { display: flex; gap: 6px; }
+    .sheet-scope button { flex: 1; padding: 7px 0; font-size: 11.5px; border-radius: 9px; border: 1px solid #e2e8f0; background: #fff; color: #64748b; font-weight: 600; }
+    .sheet-scope button.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .sheet-dept { display: flex; align-items: center; gap: 6px; padding: 8px 2px 4px; font-size: 10.5px; font-weight: 800; color: var(--subtle); }
+    .sheet-node {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 0 4px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      color: #334155;
+    }
+    .sheet-node.sel { background: var(--primary-soft); color: var(--primary); font-weight: 700; }
+    .sheet-node .ic { width: 22px; height: 22px; border-radius: 7px; background: #f1f5f9; color: #64748b; display: grid; place-items: center; font-size: 11px; flex-shrink: 0; }
+    .sheet-node.sel .ic { background: #fff; color: var(--primary); }
+    .sheet-node .meta { flex: 1; min-width: 0; }
+    .sheet-node .meta b { display: block; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sheet-node .meta span { font-size: 10px; color: var(--subtle); }
+    .sheet-node .more {
+      width: 34px; height: 34px; display: grid; place-items: center; flex-shrink: 0;
+      border: 1px solid #e2e8f0; border-radius: 9px; background: #f8fafc; color: #475569; font-size: 14px; font-weight: 700;
+    }
+    .sheet-foot { padding: 8px 14px calc(10px + 34px); border-top: 1px solid #f1f5f9; display: flex; gap: 8px; }
+    .sheet-foot .btn-primary, .sheet-foot .btn-outline { flex: 1; padding: 10px 0; font-size: 12.5px; }
+
+    /* 二级抽屉（库节点操作） */
+    .sheet2 {
+      width: 100%;
+      background: #fff;
+      border-radius: 18px 18px 0 0;
+      padding: 8px 0 0;
+      box-shadow: 0 -8px 30px rgba(15, 23, 42, 0.18);
+    }
+    .sheet2-head { display: flex; align-items: center; gap: 8px; padding: 4px 14px 10px; border-bottom: 1px solid #f1f5f9; }
+    .sheet2-grab { width: 34px; height: 4px; border-radius: 99px; background: #cbd5e1; margin: 0 auto 8px; }
+    .sheet2-head b { font-size: 13px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sheet2-row {
+      display: flex; align-items: center; gap: 10px;
+      min-height: 48px; padding: 0 16px; font-size: 13px; color: #334155;
+      border-bottom: 1px solid #f8fafc;
+    }
+    .sheet2-row .ic { width: 18px; text-align: center; color: #64748b; }
+    .sheet2-row.danger { color: #dc2626; }
+    .sheet2-row.danger .ic { color: #dc2626; }
+
+    /* 文档工作区页（方案 A 场景 3） */
+    .a-doc-head { background: #fff; border-bottom: 1px solid #e2e8f0; padding: 8px 12px; display: flex; align-items: center; gap: 8px; }
+    .a-back { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 9px; border-radius: 9px; border: 1px solid #e2e8f0; background: #f8fafc; font-size: 11.5px; font-weight: 600; color: #475569; flex-shrink: 0; }
+    .a-doc-head .t { flex: 1; min-width: 0; }
+    .a-doc-head .t b { font-size: 13px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .a-doc-head .t span { font-size: 10px; color: var(--subtle); }
+
+    .a-tabs { display: flex; background: #fff; border-bottom: 1px solid #e2e8f0; padding: 0 8px; gap: 2px; }
+    .a-tab { flex: 1; text-align: center; padding: 9px 0 8px; font-size: 12px; font-weight: 600; color: #64748b; border-bottom: 2px solid transparent; }
+    .a-tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+
+    .a-doc-tools { background: #fff; padding: 8px 12px; border-bottom: 1px solid #f1f5f9; display: flex; flex-direction: column; gap: 7px; }
+    .a-doc-tools .row1 { display: flex; gap: 7px; }
+    .a-doc-tools .row1 .cur-search { flex: 1; }
+    .a-doc-tools .row1 input { padding: 8px 10px 8px 30px; }
+    .a-filter-btn {
+      height: 34px; padding: 0 11px; display: inline-flex; align-items: center; gap: 4px;
+      border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; font-size: 11.5px; font-weight: 600; color: #475569; flex-shrink: 0;
+    }
+    .a-status-chips { display: flex; gap: 6px; overflow-x: auto; }
+    .a-status-chips .a-chip { padding: 5px 9px; font-size: 11px; }
+    .a-folder-chips { display: flex; gap: 6px; overflow-x: auto; }
+    .a-folder-chip {
+      flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px;
+      padding: 5px 9px; border-radius: 8px; border: 1px solid #eef2f7; background: #f8fafc;
+      font-size: 11px; color: #475569; font-weight: 600;
+    }
+    .a-folder-chip.active { background: var(--primary-soft); border-color: #c7d2fe; color: var(--primary); }
+
+    .a-doc-list { padding: 10px 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+    .a-doc-card {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px 11px;
+      display: flex; flex-direction: column; gap: 6px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .a-doc-card.sel { border-color: var(--primary); background: #fbfbff; }
+    .a-doc-top { display: flex; align-items: flex-start; gap: 8px; }
+    .a-check { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid #cbd5e1; flex-shrink: 0; margin-top: 2px; display: grid; place-items: center; font-size: 10px; color: #fff; }
+    .a-check.on { background: var(--primary); border-color: var(--primary); }
+    .a-file-ic { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-size: 10px; font-weight: 800; flex-shrink: 0; }
+    .a-file-ic.pdf { background: #fef2f2; color: #dc2626; }
+    .a-file-ic.docx { background: #eff6ff; color: #2563eb; }
+    .a-file-ic.md { background: #f5f3ff; color: #7c3aed; }
+    .a-file-ic.xlsx { background: #ecfdf5; color: #059669; }
+    .a-doc-name { flex: 1; min-width: 0; }
+    .a-doc-name b { font-size: 12.5px; display: block; line-height: 1.35; word-break: break-all; }
+    .a-doc-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 10.5px; color: var(--subtle); margin-top: 3px; }
+    .a-doc-more { width: 28px; height: 28px; display: grid; place-items: center; flex-shrink: 0; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; color: #475569; font-size: 13px; font-weight: 700; }
+
+    .a-bulk {
+      margin-top: auto;
+      position: sticky;
+      bottom: 0;
+      background: #0f172a;
+      color: #fff;
+      border-radius: 12px;
+      margin: 0 12px 10px;
+      padding: 8px 10px calc(8px + 8px);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      box-shadow: 0 8px 22px rgba(15, 23, 42, 0.28);
+    }
+    .a-bulk b { font-weight: 800; }
+    .a-bulk .btn { padding: 6px 10px; font-size: 11px; border-radius: 8px; background: rgba(255, 255, 255, 0.14); color: #fff; font-weight: 700; }
+    .a-bulk .btn.main { background: #fff; color: #0f172a; }
+    .a-bulk .x { margin-left: auto; color: #cbd5e1; font-size: 12px; }
+
+    .a-safe { margin-top: auto; height: 34px; background: #fff; border-top: 1px solid #f1f5f9; display: flex; align-items: center; justify-content: center; }
+    .a-safe i { width: 120px; height: 4px; border-radius: 99px; background: #cbd5e1; }
+    .a-pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 4px 12px 10px; font-size: 11.5px; color: var(--muted); }
+    .a-pager .pg { padding: 5px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; font-weight: 600; color: #475569; }
+
+    /* =============================================
+       方案 B：顶部分段 + 横向胶囊 + 紧凑折叠行
+       ============================================= */
+    .b-wrap { display: flex; flex-direction: column; min-height: 100%; }
+    .b-seg { display: flex; margin: 8px 12px 0; background: #e8ecf3; border-radius: 10px; padding: 3px; gap: 3px; }
+    .b-seg button { flex: 1; border: none; background: transparent; font-size: 12px; font-weight: 700; color: #64748b; padding: 6px 0; border-radius: 8px; }
+    .b-seg button.active { background: #fff; color: var(--primary); box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1); }
+    .b-caps { display: flex; gap: 6px; padding: 9px 12px 0; overflow-x: auto; }
+    .b-cap { flex-shrink: 0; padding: 6px 11px; border-radius: 999px; background: #fff; border: 1px solid #e2e8f0; font-size: 11.5px; font-weight: 600; color: #64748b; }
+    .b-cap.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .b-rows { padding: 9px 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+    .b-row {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;
+    }
+    .b-row-top { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 10px; }
+    .b-row-top .ic { width: 26px; height: 26px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; font-size: 12px; flex-shrink: 0; }
+    .b-row-top .t { flex: 1; min-width: 0; }
+    .b-row-top .t b { font-size: 12.5px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .b-row-top .t span { font-size: 10px; color: var(--subtle); }
+    .b-row-top .chev { color: #94a3b8; font-size: 11px; flex-shrink: 0; }
+    .b-row-body { border-top: 1px dashed #eef2f7; padding: 8px 10px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .b-row-body .cell { background: #f8fafc; border-radius: 7px; padding: 5px 0; text-align: center; }
+    .b-row-body .cell b { font-size: 12px; display: block; font-variant-numeric: tabular-nums; }
+    .b-row-body .cell span { font-size: 9.5px; color: var(--subtle); }
+    .b-row-acts { display: flex; gap: 6px; padding: 0 10px 9px; }
+    .b-row-acts .btn { flex: 1; padding: 7px 0; font-size: 11.5px; border: 1px solid #e2e8f0; background: #fff; color: #334155; font-weight: 600; border-radius: 8px; }
+    .b-row-acts .btn.main { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+    .b-doc-row { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; }
+    .b-doc-top { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 10px; }
+    .b-doc-top .a-file-ic { width: 24px; height: 24px; font-size: 9px; }
+    .b-doc-top .t { flex: 1; min-width: 0; }
+    .b-doc-top .t b { font-size: 12px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .b-doc-top .t span { font-size: 9.5px; color: var(--subtle); }
+    .b-doc-open { display: flex; gap: 6px; padding: 0 10px 9px; }
+    .b-doc-open .btn { flex: 1; padding: 6px 0; font-size: 11px; border: 1px solid #e2e8f0; background: #fff; color: #334155; font-weight: 600; border-radius: 8px; }
+    .b-doc-open .btn.main { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+    .list-end { text-align: center; font-size: 10.5px; color: #cbd5e1; padding: 12px 0 16px; }
+    .b-hint {
+      margin: 4px 12px 12px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 10.5px;
+      color: #b45309;
+      line-height: 1.5;
+    }
+
+    /* 对比表 */
+    .compare-wrap { max-width: 1420px; margin: 28px auto 0; padding: 0 20px; }
+    .compare-card { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; }
+    .compare-card h3 { font-size: 15px; font-weight: 800; margin-bottom: 12px; }
+    .compare-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .compare-table th, .compare-table td {
+      border: 1px solid var(--border);
+      padding: 9px 10px;
+      text-align: left;
+      vertical-align: top;
+      line-height: 1.5;
+    }
+    .compare-table thead th { background: #f8fafc; font-weight: 800; }
+    .compare-table tbody tr:nth-child(even) { background: #fcfdfe; }
+    .compare-table code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      background: #f1f5f9;
+      padding: 0 3px;
+      border-radius: 3px;
+    }
+    .footer-note { max-width: 1420px; margin: 18px auto 0; padding: 0 20px 40px; font-size: 11.5px; color: var(--subtle); line-height: 1.7; }
+  </style>
+</head>
+<body>
+
+<header class="proto-header">
+  <div class="proto-header-inner">
+    <div class="proto-title-wrap">
+      <h1>知识库管理 · 移动端响应式优化 <span class="proto-badge">方案对比</span></h1>
+      <p><code>/dashboard/knowledge-bases</code> · 现状复现 vs 方案 A vs 方案 B · 手机视口 390×780</p>
+    </div>
+    <div class="proto-controls">
+      <div class="seg-group" id="view-switch">
+        <button class="seg-btn active" data-view="all">三屏并排</button>
+        <button class="seg-btn" data-view="current">仅现状</button>
+        <button class="seg-btn" data-view="planA">仅方案 A</button>
+        <button class="seg-btn" data-view="planB">仅方案 B</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="summary-strip">
+  <div class="summary-card">
+    <div class="diag-item">
+      <span class="diag-tag p0">P0</span>
+      <div>
+        <b>左侧导航把文档工作区顶到首屏之外</b>
+        <span>主区是 <code>flex-col lg:flex-row</code>，手机上左栏 <code>w-full</code> 全宽堆在上面：搜索 38px + 配额 46px + 快捷视图 4 行 + 按范围 tab ≈ <b>300px</b>，加 Hero 与 5 步流程指引后，文档工作区起点在 <b>1000px</b> 之外。</span>
+      </div>
+    </div>
+    <div class="diag-item">
+      <span class="diag-tag p0">P0</span>
+      <div>
+        <b>知识库节点只有右键菜单一个操作入口</b>
+        <span><code>@contextmenu.prevent="openDatasetMenu"</code> 是「新建文件夹 / 编辑元数据 / 删除库」的<b>唯一</b>入口（代码注释写着「树里不再挂悬停按钮」）。触屏没有右键 = 手机端<b>完全无法删除或编辑知识库</b>。节点行高仅 28px。</span>
+      </div>
+    </div>
+    <div class="diag-item">
+      <span class="diag-tag p0">P0</span>
+      <div>
+        <b>库列表 11 列 grid ≈670px 且整页横滑</b>
+        <span><code>grid-cols-[18px_24px_minmax(0,1fr)_88px_48px_52px_62px_78px_72px_88px_16px]</code>，固定列 + 间距 ≈ 670px，外层只有 <code>overflow-y-auto</code>，390px 下整页横向拖动近 2 屏。</span>
+      </div>
+    </div>
+    <div class="diag-item">
+      <span class="diag-tag p1">P1</span>
+      <div>
+        <b>文档工作区：工具条折 3 行 + 七列 658px 横滚</b>
+        <span>视图 tab / 搜索 / 状态 chips / 排序挤成 2–3 行 ≈110px；列表 <code>min-w-[640px]</code> 但七列实宽 658px；行操作 <code>p-1</code>≈22px、勾选框 <code>h-3 w-3</code>；批量「移动到…」只 emit 一句「拖动文件到下方文件夹标签」，触屏是死路。</span>
+      </div>
+    </div>
+    <div class="diag-item">
+      <span class="diag-tag p1">P1</span>
+      <div>
+        <b>弹窗与安全区：帮助入口消失、审计表横溢</b>
+        <span>设计规范帮助入口 <code>hidden sm:flex</code> 手机上看不到；审计弹窗 6 列 <code>whitespace-nowrap</code> 表格横溢；创建/编辑弹窗 <code>grid-cols-2</code> 每列仅 145px 导致标签折行；全页无 <code>env(safe-area-inset-bottom)</code>，长表单底部按钮易被键盘遮住。</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<main class="stage" id="stage">
+
+  <!-- ==================== 1. 现状复现 ==================== -->
+  <div class="col-wrap" data-col="current">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <h2>现状复现 <span class="pill-bad">痛点基线</span></h2>
+      </div>
+      <p>上下滚动看完整链路：Hero（150px）→ 5 步指引（260px）→ 左导航头部（300px）→ 部门树 → 才轮到文档工作区。</p>
+    </div>
+    <div class="phone">
+      <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+      <div class="phone-topbar">
+        <span class="ham">☰</span>
+        <span class="page-title">知识库管理</span>
+      </div>
+      <div class="phone-body" id="body-current"></div>
+      <div class="phone-overlay" id="overlay-current"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 2. 方案 A ==================== -->
+  <div class="col-wrap" data-col="planA">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <h2>方案 A：导航收进 Bottom Sheet + 列表/详情切屏 <span class="pill-rec">推荐</span></h2>
+      </div>
+      <p>顶部只留 1 行（标题 + 刷新 + 新建）；知识库导航整块移入底部抽屉，库列表与文档工作区改为「一屏一件事」，靠返回键切屏。</p>
+      <div class="seg-group scene-group" data-scene-group="planA">
+        <button class="seg-btn active" data-scene="0">① 库列表</button>
+        <button class="seg-btn" data-scene="1">② 导航抽屉</button>
+        <button class="seg-btn" data-scene="2">③ 文档工作区</button>
+        <button class="seg-btn" data-scene="3">④ 库操作抽屉</button>
+      </div>
+    </div>
+    <div class="phone">
+      <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+      <div class="phone-topbar">
+        <span class="ham">☰</span>
+        <span class="page-title">知识库管理</span>
+      </div>
+      <div class="phone-body" id="body-planA"></div>
+      <div class="phone-overlay" id="overlay-planA"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 3. 方案 B ==================== -->
+  <div class="col-wrap" data-col="planB">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <h2>方案 B：顶部分段 + 横向胶囊 + 紧凑折叠行 <span class="pill-alt">高密度</span></h2>
+      </div>
+      <p>用「知识库 / 文档」分段代替返回键，知识库走横向胶囊 + 48px 折叠行；更省高度，但层级靠分段表达、操作要多点一次展开。</p>
+      <div class="seg-group scene-group" data-scene-group="planB">
+        <button class="seg-btn active" data-scene="0">① 知识库分段</button>
+        <button class="seg-btn" data-scene="1">② 文档分段</button>
+      </div>
+    </div>
+    <div class="phone">
+      <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+      <div class="phone-topbar">
+        <span class="ham">☰</span>
+        <span class="page-title">知识库管理</span>
+      </div>
+      <div class="phone-body" id="body-planB"></div>
+      <div class="phone-overlay" id="overlay-planB"></div>
+    </div>
+  </div>
+
+</main>
+
+<section class="compare-wrap">
+  <div class="compare-card">
+    <h3>方案 A vs 方案 B 核心决策对比（桌面端 &gt;=768px 布局无回归）</h3>
+    <table class="compare-table">
+      <thead>
+        <tr>
+          <th style="width:16%">维度</th>
+          <th style="width:28%">现状（390px）</th>
+          <th style="width:28%">方案 A（推荐 · 延续工作空间/系统设置规范）</th>
+          <th style="width:28%">方案 B（极速直选 · 高密度折叠行）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>顶部空间占用</b></td>
+          <td>~710px（Hero 150 + 5 步指引 260 + 左导航头部 300），首屏连部门树都看不到</td>
+          <td>~92px（1 行工具条 50px + 当前库选择条 42px），首屏直接露出 2 张完整知识库卡片</td>
+          <td>~88px（分段切换 44px + 横向胶囊 44px），无独立选择条</td>
+        </tr>
+        <tr>
+          <td><b>知识库导航</b></td>
+          <td>全宽常驻在页面顶部，部门树全量平铺，选中库后不收起</td>
+          <td>整块移入 86dvh Bottom Sheet：搜索 / 配额 / 快捷视图 2×2 / 按范围胶囊 / 部门树（44px 行 + 行末 ⋯），选中即关闭</td>
+          <td>横向滚动胶囊条常驻顶部，长尾库靠「全部知识库 ▾」展开，没有搜索与配额块</td>
+        </tr>
+        <tr>
+          <td><b>库操作入口</b></td>
+          <td><b>只有右键菜单</b>，触屏完全不可达；节点行高 28px</td>
+          <td>每个知识库节点行末 34px <code>⋯</code> → 二级抽屉（新建文件夹 / 编辑元数据 / 授权 / 删除）；库卡片右上同款 <code>⋯</code></td>
+          <td>折叠行展开后出 3 格操作按钮；胶囊长按才能调出菜单（可发现性差）</td>
+        </tr>
+        <tr>
+          <td><b>库列表（未选库时）</b></td>
+          <td>11 列 670px 宽表，整页横滑 2 屏</td>
+          <td>单列卡片流：库名 + 范围徽标 + 文档/切片/引用三格数据 + <code>⋯</code>；<code>libraryView</code> 在 &lt;768px 强制 card</td>
+          <td>48px 紧凑折叠行，点开才见三格数据与操作（多一次点击）</td>
+        </tr>
+        <tr>
+          <td><b>文档工作区</b></td>
+          <td>工具条折 3 行；七列 658px 横滚；行操作 22px；勾选框 12px；空态指向「把文件拖进来」但触屏无法拖</td>
+          <td><code>← 返回</code> + 库名 + ⋯ 顶栏；搜索/筛选一行 + 状态与文件夹胶囊横滑；文档双行卡片 + 行尾 <code>⋮</code> 抽屉（预览/解析/移动/重命名/删除）；勾选后吸底批量条；空态补「上传文档」按钮</td>
+          <td>同方案 A 的卡片与抽屉，但用分段 tab 切回知识库，无返回键（层级感弱）</td>
+        </tr>
+        <tr>
+          <td><b>弹窗与安全区</b></td>
+          <td>帮助入口 <code>hidden sm:flex</code> 手机消失；审计 6 列横溢；双列表单每列 145px；无 <code>safe-area</code></td>
+          <td>Modal 改底部抽屉（<code>items-end</code> + <code>rounded-t-2xl</code> + <code>max-h-[92dvh]</code> + 安全区）；双列表单在 &lt;640 单列；审计表拆「移动卡片 + <code>md:table</code>」</td>
+          <td>同方案 A</td>
+        </tr>
+        <tr>
+          <td><b>改动风险与契约兼容</b></td>
+          <td>—</td>
+          <td><b>较低</b>：复用既有 <code>navCollapsed</code> / <code>libraryView</code> / <code>datasetMenu</code> / DocWorkspace 的 grid 视图，新增的只是 <code>md:</code> 回退与抽屉外壳</td>
+          <td>中：新增分段状态与折叠行，等于把已有卡片流再改写一遍，且丢掉「库 → 文档」的父子层级</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<div class="footer-note">
+  说明：本原型只讨论 <code>&lt;768px</code> 的移动端形态。方案 A 的每条改动都可写成 <code>md:</code> 回退（移动端新增类一律不带断点、桌面样式统一加 <code>md:</code>），因此 ≥768px 的布局、右键菜单、11 列表格与 402px 详情抽屉全部保持原样。原型为静态演示，交互为视觉模拟，不含真实数据请求。
+</div>
+
+<script>
+  /* ---------------- 数据 ---------------- */
+  const LIBS = [
+    { name: '产品需求文档库', scope: '部门', dept: '产品中心', docs: 128, chunks: 3421, refs: 862, updated: '2 小时前', fav: true },
+    { name: '技术支持知识库', scope: '公共', dept: '技术中心', docs: 96, chunks: 2154, refs: 1203, updated: '昨天' },
+    { name: '合同与法务库', scope: '私有', dept: '法务部', docs: 42, chunks: 806, refs: 97, updated: '3 天前' },
+    { name: '售前 FAQ 库', scope: '部门', dept: '销售中心', docs: 61, chunks: 1320, refs: 415, updated: '5 天前' }
+  ];
+
+  const DOCS = [
+    { name: '2026 Q4 产品路线图.pdf', kind: 'pdf', type: 'PDF', size: '2.4MB', chunks: 128, status: 'ok', updated: '2 小时前', folder: '产品规划' },
+    { name: '知识库检索效果评估方法论.docx', kind: 'docx', type: 'DOCX', size: '860KB', chunks: 64, status: 'run', updated: '12 分钟前', folder: '方法论' },
+    { name: 'API 接入说明 v3.md', kind: 'md', type: 'MD', size: '42KB', chunks: 18, status: 'ok', updated: '昨天', folder: '根目录' },
+    { name: '客户常见问题汇总 2026.xlsx', kind: 'xlsx', type: 'XLSX', size: '1.2MB', chunks: 0, status: 'wait', updated: '3 天前', folder: '根目录' }
+  ];
+
+  const scopeTag = (s) => s === '公共' ? 'tag-soft' : (s === '部门' ? 'tag-amber' : 'tag-off');
+  const statusTag = (s) => s === 'ok'
+    ? '<span class="tag tag-ok">已解析</span>'
+    : s === 'run'
+      ? '<span class="tag tag-soft">解析中</span>'
+      : '<span class="tag tag-off">待解析</span>';
+
+  /* ---------------- 1. 现状复现 ---------------- */
+  function renderCurrent() {
+    const guideSteps = [
+      ['创建知识库', '设定可见范围与负责人'],
+      ['上传文档', '支持 PDF / Word / Excel / Markdown'],
+      ['解析切片', '按规则切分并生成向量'],
+      ['检索验证', '在检索测试页核对召回'],
+      ['挂载到智能体', '在智能体设置里选用']
+    ].map((s, i) => `
+      <div class="cur-guide-step">
+        <span class="cur-guide-num">${i + 1}</span>
+        <div><b>${s[0]}</b><span>${s[1]}</span></div>
+      </div>`).join('');
+
+    const treeNodes = LIBS.slice(0, 3).map((l, i) => `
+      <div class="cur-node ${i === 0 ? 'sel' : ''}">
+        <span>📚</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${l.name}</span>
+        <span class="cnt">${l.docs}</span>
+      </div>`).join('');
+
+    const rows = LIBS.map((l) => `
+      <tr>
+        <td><span class="dot ok"></span></td>
+        <td>📚</td>
+        <td>${l.name}</td>
+        <td>${l.scope}</td>
+        <td>${l.docs}</td>
+        <td>${l.chunks}</td>
+        <td>${l.refs}</td>
+        <td>2 人</td>
+        <td>${l.updated}</td>
+        <td>已挂载</td>
+        <td>⋯</td>
+      </tr>`).join('');
+
+    return `
+    <div class="cur-wrap">
+      <div class="cur-hero">
+        <div class="cur-hero-top">
+          <h1>知识库管理</h1>
+          <span class="dot ok"></span>
+        </div>
+        <p>管理 RAGFlow 知识库、平台扩展元数据及一体化文档解析。</p>
+        <div class="cur-hero-actions">
+          <div class="cur-icon-btn">⟳</div>
+          <div class="cur-icon-btn">🛡</div>
+          <div class="cur-icon-btn primary">＋</div>
+          <div class="cur-note">折叠标题区的按钮是 <code>hidden sm:flex</code>，手机上不可用</div>
+        </div>
+      </div>
+
+      <div class="cur-guide">
+        <div class="cur-guide-head">
+          <b>知识库接入全流程</b>
+          <span class="tag tag-off">可关闭</span>
+        </div>
+        ${guideSteps}
+      </div>
+
+      <div class="cur-nav">
+        <div class="cur-nav-head">
+          <div class="cur-nav-label">
+            <span>知识库</span>
+            <span class="cur-collapse">‹</span>
+          </div>
+          <div class="cur-search-row">
+            <div class="cur-search">
+              <input class="input-box" placeholder="搜索知识库" />
+              <span>⌕</span>
+            </div>
+            <span class="cur-discover">👁 发现</span>
+          </div>
+          <div class="cur-quota">
+            <div class="cur-quota-top"><span>知识库配额</span><span>31 / 50</span></div>
+            <div class="cur-quota-bar"><i></i></div>
+          </div>
+          <div class="cur-quick-label">快捷视图</div>
+          <div class="cur-quick">
+            <div class="cur-quick-row">📊 概览<span class="n">›</span></div>
+            <div class="cur-quick-row active">📚 全部知识库<span class="n">4</span></div>
+            <div class="cur-quick-row">⭐ 我的收藏<span class="n">1</span></div>
+            <div class="cur-quick-row">🕘 最近访问<span class="n">3</span></div>
+          </div>
+          <div class="cur-scope">
+            <button>全部</button>
+            <button>部门</button>
+            <button>公共</button>
+          </div>
+        </div>
+        <div class="cur-tree">
+          <div class="cur-dept">▾ 产品中心 <span style="margin-left:auto;font-weight:700">2</span></div>
+          ${treeNodes}
+          <div class="cur-dept">▸ 技术中心 <span style="margin-left:auto;font-weight:700">1</span></div>
+          <div class="cur-dept">▸ 法务部 <span style="margin-left:auto;font-weight:700">1</span></div>
+          <div class="cur-more">再显示 2 个 ▾</div>
+        </div>
+      </div>
+
+      <div class="cur-endsignal">
+        <b>⚠ 继续往下滚还有 700+px</b><br />
+        文档工作区（DocWorkspace：工具条 + 文件夹胶囊 + 文档列表 + 分页）的起点在 <b>约 1080px</b>。
+        想从「产品需求文档库」切到「技术支持知识库」，必须滚回页面顶部再展开部门树。
+      </div>
+
+      <div class="cur-below">
+        <b>↓ 折叠区下方实际还有这些块</b>
+        <div class="cur-below-row">📊 概览：KPI 四卡（文档总数/切片/引用/命中率）≈ 200px</div>
+        <div class="cur-below-row">🗂 文档工作区：工具条 110px + 文件夹胶囊 160px + 列表</div>
+        <div class="cur-below-row">📄 文档详情抽屉：<code>fixed top-12 w-full</code>，内容 1200px+</div>
+        <div class="cur-below-row">👥 引用与授权：三段说明文案 ≈ 260px 后才见名单</div>
+      </div>
+
+      <div class="cur-table-wrap">
+        <div class="cur-table-cap">↓ 未选库时的「库列表」视图：11 列 grid，固定列合计 ≈670px</div>
+        <div class="cur-table-scroll">
+          <table class="cur-table">
+            <thead>
+              <tr>
+                <th>状态</th><th>图标</th><th>知识库名称</th><th>范围</th><th>文档</th>
+                <th>切片</th><th>引用</th><th>授权</th><th>更新</th><th>挂载</th><th></th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        <div class="cur-swipehint">↔ 需横向滑动约 670px 才能看到「挂载」与行尾操作</div>
+      </div>
+
+      <div class="cur-below" style="border-color:#fecaca;background:#fff">
+        <b>↓ 文档工作区（DocWorkspace）在手机上的样子</b>
+        <div class="cur-below-row" style="color:#b91c1c">视图 tab / 搜索 / 状态 chips / 排序 折成 3 行 ≈110px</div>
+        <div class="cur-below-row" style="color:#b91c1c">文档列表 <code>min-w-[640px]</code>，七列实宽 658px → 横滚才能看到「切片/时间/操作」</div>
+        <div class="cur-below-row" style="color:#b91c1c">行操作 <code>p-1</code>≈22px、勾选框 <code>h-3 w-3</code>≈12px，触屏难点中</div>
+        <div class="cur-below-row" style="color:#b91c1c">空态文案「把文件拖进来」——触屏没有拖拽</div>
+      </div>
+    </div>`;
+  }
+
+  /* ---------------- 2. 方案 A ---------------- */
+  const A_SCENES = [
+    // ① 库列表
+    () => {
+      const cards = LIBS.map((l) => `
+        <div class="a-lib-card">
+          <div class="a-lib-head">
+            <div class="a-lib-ic">📚</div>
+            <div class="a-lib-title">
+              <b>${l.name}</b>
+              <div class="sub">
+                <span class="tag ${scopeTag(l.scope)}">${l.scope}</span>
+                <span>${l.dept}</span>
+                <span>·</span>
+                <span>${l.updated}更新</span>
+              </div>
+            </div>
+            <div class="a-lib-more">⋯</div>
+          </div>
+          <div class="a-lib-stats">
+            <div><b>${l.docs}</b><span>文档</span></div>
+            <div><b>${l.chunks}</b><span>切片</span></div>
+            <div><b>${l.refs}</b><span>引用</span></div>
+          </div>
+        </div>`).join('');
+
+      return { body: `
+      <div class="a-wrap">
+        <div class="a-bar">
+          <h2>知识库管理</h2>
+          <div class="a-bar-btn">⟳</div>
+          <div class="a-bar-btn primary">＋</div>
+        </div>
+
+        <div class="a-picker">
+          <div class="ic">📚</div>
+          <div class="txt">
+            <b>全部知识库</b>
+            <span>4 个库 · 327 篇文档</span>
+          </div>
+          <span class="chev">▾</span>
+        </div>
+
+        <div class="a-chips no-scrollbar">
+          <span class="a-chip active">全部 <span class="n">4</span></span>
+          <span class="a-chip">收藏 <span class="n">1</span></span>
+          <span class="a-chip">最近 <span class="n">3</span></span>
+          <span class="a-chip">部门 <span class="n">2</span></span>
+          <span class="a-chip">公共 <span class="n">1</span></span>
+        </div>
+
+        <div class="a-list">${cards}</div>
+
+        <div class="a-pager">
+          <span class="pg">上一页</span>
+          <span>第 1 / 2 页</span>
+          <span class="pg">下一页</span>
+        </div>
+
+        <div class="a-safe"><i></i></div>
+      </div>`, overlay: '' };
+    },
+
+    // ② 导航抽屉
+    () => {
+      const nodes = LIBS.map((l, i) => `
+        <div class="sheet-node ${i === 0 ? 'sel' : ''}">
+          <span class="ic">📚</span>
+          <div class="meta"><b>${l.name}</b><span>${l.scope} · ${l.docs} 篇文档</span></div>
+          <span class="more">⋯</span>
+        </div>`).join('');
+
+      return {
+        body: `
+      <div class="a-wrap">
+        <div class="a-bar">
+          <h2>知识库管理</h2>
+          <div class="a-bar-btn">⟳</div>
+          <div class="a-bar-btn primary">＋</div>
+        </div>
+        <div class="a-picker">
+          <div class="ic">📚</div>
+          <div class="txt"><b>产品需求文档库</b><span>部门 · 128 篇文档</span></div>
+          <span class="chev">▴</span>
+        </div>
+        <div class="a-chips no-scrollbar">
+          <span class="a-chip active">全部 <span class="n">4</span></span>
+          <span class="a-chip">收藏 <span class="n">1</span></span>
+          <span class="a-chip">最近 <span class="n">3</span></span>
+        </div>
+        <div class="a-list" style="opacity:.28">
+          <div class="a-lib-card" style="height:92px"></div>
+          <div class="a-lib-card" style="height:92px"></div>
+          <div class="a-lib-card" style="height:92px"></div>
+        </div>
+      </div>`,
+        overlay: `
+      <div class="sheet-scrim">
+        <div class="sheet">
+          <div class="sheet-grab"></div>
+          <div class="sheet-head">
+            <b>选择知识库</b>
+            <span class="sheet-close">关闭</span>
+          </div>
+          <div class="sheet-body">
+            <div class="cur-search" style="margin-bottom:8px">
+              <input class="input-box" placeholder="搜索知识库" style="padding:9px 10px 9px 30px" />
+              <span style="left:10px;top:10px;position:absolute;color:#94a3b8;font-size:12px">⌕</span>
+            </div>
+            <div class="cur-quota" style="margin:0 0 4px">
+              <div class="cur-quota-top"><span>知识库配额</span><span>31 / 50</span></div>
+              <div class="cur-quota-bar"><i></i></div>
+            </div>
+            <div class="sheet-sec-title">快捷视图</div>
+            <div class="sheet-quick-grid">
+              <div class="sheet-quick">📊 概览</div>
+              <div class="sheet-quick active">📚 全部 <span class="n">4</span></div>
+              <div class="sheet-quick">⭐ 收藏 <span class="n">1</span></div>
+              <div class="sheet-quick">🕘 最近 <span class="n">3</span></div>
+            </div>
+            <div class="sheet-sec-title">按范围</div>
+            <div class="sheet-scope">
+              <button class="active">全部</button>
+              <button>部门</button>
+              <button>公共</button>
+            </div>
+            <div class="sheet-sec-title">部门树 · 每行 44px，行末 ⋯ 是操作入口</div>
+            <div class="sheet-dept">▾ 产品中心 · 2</div>
+            ${nodes}
+            <div class="sheet-dept">▸ 技术中心 · 1</div>
+            <div class="sheet-dept">▸ 法务部 · 1</div>
+          </div>
+          <div class="sheet-foot">
+            <button class="btn btn-outline">管理知识库</button>
+            <button class="btn btn-primary">新建知识库</button>
+          </div>
+        </div>
+      </div>`,
+      };
+    },
+
+    // ③ 文档工作区
+    () => {
+      const cards = DOCS.map((d, i) => `
+        <div class="a-doc-card ${i === 0 || i === 2 ? 'sel' : ''}">
+          <div class="a-doc-top">
+            <span class="a-check ${i === 0 || i === 2 ? 'on' : ''}">${i === 0 || i === 2 ? '✓' : ''}</span>
+            <span class="a-file-ic ${d.kind}">${d.type}</span>
+            <div class="a-doc-name">
+              <b>${d.name}</b>
+              <div class="a-doc-meta">
+                ${statusTag(d.status)}
+                <span>${d.chunks} 切片</span>
+                <span>·</span>
+                <span>${d.size}</span>
+                <span>·</span>
+                <span>${d.updated}</span>
+              </div>
+            </div>
+            <span class="a-doc-more">⋮</span>
+          </div>
+        </div>`).join('');
+
+      return { body: `
+      <div class="a-wrap">
+        <div class="a-doc-head">
+          <span class="a-back">‹ 返回</span>
+          <div class="t">
+            <b>产品需求文档库</b>
+            <span>128 篇文档 · 3421 切片</span>
+          </div>
+          <span class="a-doc-more">⋯</span>
+        </div>
+
+        <div class="a-tabs">
+          <span class="a-tab active">文档</span>
+          <span class="a-tab">标签</span>
+          <span class="a-tab">设置</span>
+        </div>
+
+        <div class="a-doc-tools">
+          <div class="row1">
+            <div class="cur-search">
+              <input class="input-box" placeholder="搜索文档名或内容" />
+              <span>⌕</span>
+            </div>
+            <span class="a-filter-btn">筛选 ▾</span>
+            <span class="a-bar-btn primary" style="width:34px;height:34px;border-radius:10px">＋</span>
+          </div>
+          <div class="a-status-chips no-scrollbar">
+            <span class="a-chip active">全部 <span class="n">128</span></span>
+            <span class="a-chip">已解析 <span class="n">112</span></span>
+            <span class="a-chip">解析中 <span class="n">3</span></span>
+            <span class="a-chip">失败 <span class="n">2</span></span>
+          </div>
+          <div class="a-folder-chips no-scrollbar">
+            <span class="a-folder-chip active">📁 全部文件夹</span>
+            <span class="a-folder-chip">产品规划</span>
+            <span class="a-folder-chip">方法论</span>
+            <span class="a-folder-chip">未分类 <span style="color:#94a3b8">6</span></span>
+          </div>
+        </div>
+
+        <div class="a-doc-list">${cards}</div>
+
+        <div class="a-pager">
+          <span class="pg">上一页</span>
+          <span>第 1 / 7 页</span>
+          <span class="pg">下一页</span>
+        </div>
+
+        <div class="a-bulk">
+          <span>已选 <b>2</b> 项</span>
+          <span class="btn">解析</span>
+          <span class="btn">移动</span>
+          <span class="btn main">删除</span>
+          <span class="x">✕</span>
+        </div>
+
+        <div class="a-safe"><i></i></div>
+      </div>`, overlay: '' };
+    },
+
+    // ④ 库节点操作抽屉（替代触屏够不到的右键菜单）
+    () => {
+      const cards = LIBS.slice(0, 3).map((l) => `
+        <div class="a-lib-card" style="height:92px"></div>`).join('');
+
+      return {
+        body: `
+      <div class="a-wrap">
+        <div class="a-bar">
+          <h2>知识库管理</h2>
+          <div class="a-bar-btn">⟳</div>
+          <div class="a-bar-btn primary">＋</div>
+        </div>
+        <div class="a-picker">
+          <div class="ic">📚</div>
+          <div class="txt"><b>全部知识库</b><span>4 个库 · 327 篇文档</span></div>
+          <span class="chev">▾</span>
+        </div>
+        <div class="a-chips no-scrollbar">
+          <span class="a-chip active">全部 <span class="n">4</span></span>
+          <span class="a-chip">收藏 <span class="n">1</span></span>
+          <span class="a-chip">最近 <span class="n">3</span></span>
+        </div>
+        <div class="a-list" style="opacity:.28">${cards}</div>
+      </div>`,
+        overlay: `
+      <div class="sheet-scrim">
+        <div class="sheet2">
+          <div class="sheet2-grab"></div>
+          <div class="sheet2-head">
+            <b>产品需求文档库</b>
+            <span class="sheet-close">关闭</span>
+          </div>
+          <div class="sheet2-row"><span class="ic">📁</span>新建文件夹</div>
+          <div class="sheet2-row"><span class="ic">✏️</span>编辑元数据</div>
+          <div class="sheet2-row"><span class="ic">👥</span>授权与成员<span style="margin-left:auto;font-size:11px;color:#94a3b8">2 人 · 1 部门</span></div>
+          <div class="sheet2-row"><span class="ic">🔗</span>复制知识库 ID</div>
+          <div class="sheet2-row danger"><span class="ic">🗑</span>删除知识库</div>
+          <div style="padding:10px 16px calc(14px + 30px)">
+            <button class="btn btn-outline" style="width:100%;padding:11px 0;font-size:12.5px">取消</button>
+          </div>
+        </div>
+      </div>`,
+      };
+    }
+  ];
+
+  /* ---------------- 3. 方案 B ---------------- */
+  const B_SCENES = [
+    // ① 知识库分段
+    () => {
+      const rows = LIBS.map((l, i) => `
+        <div class="b-row">
+          <div class="b-row-top">
+            <span class="ic">📚</span>
+            <div class="t">
+              <b>${l.name}</b>
+              <span>${l.scope} · ${l.dept} · ${l.updated}更新</span>
+            </div>
+            <span class="chev">${i === 0 ? '▴' : '▾'}</span>
+          </div>
+          ${i === 0 ? `
+          <div class="b-row-body">
+            <div class="cell"><b>${l.docs}</b><span>文档</span></div>
+            <div class="cell"><b>${l.chunks}</b><span>切片</span></div>
+            <div class="cell"><b>${l.refs}</b><span>引用</span></div>
+          </div>
+          <div class="b-row-acts">
+            <button class="btn main">进入文档</button>
+            <button class="btn">编辑元数据</button>
+            <button class="btn">删除</button>
+          </div>` : ''}
+        </div>`).join('');
+
+      return { body: `
+      <div class="b-wrap">
+        <div class="a-bar">
+          <h2>知识库管理</h2>
+          <div class="a-bar-btn">⟳</div>
+          <div class="a-bar-btn primary">＋</div>
+        </div>
+
+        <div class="b-seg">
+          <button class="active">知识库</button>
+          <button>文档</button>
+        </div>
+
+        <div class="b-caps no-scrollbar">
+          <span class="b-cap active">全部 4</span>
+          <span class="b-cap">产品需求文档库</span>
+          <span class="b-cap">技术支持知识库</span>
+          <span class="b-cap">合同与法务库</span>
+        </div>
+
+        <div class="b-rows">${rows}</div>
+
+        <div class="b-hint">
+          折叠行点开才看得到三格数据与操作；长按胶囊才有「编辑 / 删除」——触屏上两个动作都藏在第二次交互里。
+        </div>
+
+        <div class="list-end">共 4 个知识库 · 已全部加载</div>
+
+        <div class="a-safe"><i></i></div>
+      </div>`, overlay: '' };
+    },
+
+    // ② 文档分段
+    () => {
+      const rows = DOCS.map((d, i) => `
+        <div class="b-doc-row">
+          <div class="b-doc-top">
+            <span class="a-file-ic ${d.kind}">${d.type}</span>
+            <div class="t">
+              <b>${d.name}</b>
+              <span>${d.chunks} 切片 · ${d.size} · ${d.updated}</span>
+            </div>
+            ${statusTag(d.status)}
+          </div>
+          ${i === 0 ? `
+          <div class="b-doc-open">
+            <button class="btn main">预览</button>
+            <button class="btn">解析</button>
+            <button class="btn">移动</button>
+            <button class="btn">删除</button>
+          </div>` : ''}
+        </div>`).join('');
+
+      return { body: `
+      <div class="b-wrap">
+        <div class="a-doc-head">
+          <div class="t">
+            <b>产品需求文档库</b>
+            <span>128 篇文档</span>
+          </div>
+          <span class="a-doc-more">⋯</span>
+        </div>
+
+        <div class="b-seg">
+          <button>知识库</button>
+          <button class="active">文档</button>
+        </div>
+
+        <div class="a-doc-tools">
+          <div class="row1">
+            <div class="cur-search">
+              <input class="input-box" placeholder="搜索文档" />
+              <span>⌕</span>
+            </div>
+            <span class="a-filter-btn">筛选 ▾</span>
+            <span class="a-bar-btn primary" style="width:34px;height:34px;border-radius:10px">＋</span>
+          </div>
+          <div class="a-status-chips no-scrollbar">
+            <span class="a-chip active">全部</span>
+            <span class="a-chip">已解析</span>
+            <span class="a-chip">解析中</span>
+            <span class="a-chip">失败</span>
+          </div>
+        </div>
+
+        <div class="b-rows">${rows}</div>
+
+        <div class="b-hint">
+          同一屏能让 5–6 条文档同屏，但每条都要点开才能操作；勾选批量需要先点「选择」再逐条勾。
+        </div>
+
+        <div class="a-safe"><i></i></div>
+      </div>`, overlay: '' };
+    }
+  ];
+
+  /* ---------------- 渲染与交互 ---------------- */
+  const SCENE_SETS = { current: [renderCurrent], planA: A_SCENES, planB: B_SCENES };
+  const activeScene = { current: 0, planA: 0, planB: 0 };
+
+  function renderScene(key) {
+    const set = SCENE_SETS[key];
+    const fn = set[activeScene[key]] || set[0];
+    const out = fn();
+    const body = typeof out === 'string' ? out : out.body;
+    const overlay = typeof out === 'string' ? '' : (out.overlay || '');
+    document.getElementById('body-' + key).innerHTML = body;
+    document.getElementById('overlay-' + key).innerHTML = overlay;
+    document.getElementById('body-' + key).scrollTop = 0;
+  }
+
+  document.querySelectorAll('[data-scene-group]').forEach((group) => {
+    const key = group.dataset.sceneGroup;
+    group.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        group.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeScene[key] = Number(btn.dataset.scene);
+        renderScene(key);
+      });
+    });
+  });
+
+  const stage = document.getElementById('stage');
+  const cols = Array.from(document.querySelectorAll('.col-wrap'));
+
+  document.querySelectorAll('#view-switch .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#view-switch .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const view = btn.dataset.view;
+      if (view === 'all') {
+        stage.classList.remove('single');
+        cols.forEach((c) => c.classList.remove('hidden'));
+      } else {
+        stage.classList.add('single');
+        cols.forEach((c) => c.classList.toggle('hidden', c.dataset.col !== view));
+      }
+    });
+  });
+
+  ['current', 'planA', 'planB'].forEach(renderScene);
+</script>
+</body>
+</html>
