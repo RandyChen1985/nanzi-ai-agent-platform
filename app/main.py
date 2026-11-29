@@ -740,13 +740,19 @@ async def serve_spa(full_path: str):
     # Serve index.html for all other routes (SPA)
     index_file = os.path.join(frontend_dist, "index.html")
     if os.path.exists(index_file):
-        return FileResponse(
-            index_file, 
-            headers={
-                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-                "Pragma": "no-cache",
-                "Expires": "0"
-            }
-        )
+        spa_headers = {
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
+        # 公开分享落地页（/share/:id 与 /s/:id）禁止搜索引擎收录宿主页面正文
+        normalized_path = full_path.strip("/")
+        if (
+            normalized_path == "share"
+            or normalized_path.startswith("share/")
+            or normalized_path.startswith("s/")
+        ):
+            spa_headers["X-Robots-Tag"] = "noindex, nofollow"
+        return FileResponse(index_file, headers=spa_headers)
     
     return {"message": "Admin Portal is being built. Please run `cd frontend && npm run build`."}

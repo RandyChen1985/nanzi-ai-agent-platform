@@ -52,6 +52,7 @@ class CreateFileSharePayload(BaseModel):
     access_mode: Literal["public", "secret"] = "secret"
     secret: Optional[str] = None
     expiry: ExpiryPayload = Field(default_factory=ExpiryPayload)
+    watermark_enabled: bool = True
 
     @model_validator(mode="after")
     def _require_one_source(self):
@@ -71,11 +72,17 @@ def _current_user(user_info: Dict[str, Any]) -> tuple[str, str]:
     return user_id, username
 
 
-async def _build_share_url(share_id: str, request: Request) -> str:
-    """拼对外链接：优先系统配置的公开地址，未配置时回退到本次请求的 base_url。"""
+async def _resolve_share_base_url(request: Request) -> str:
+    """解析对外基础地址：优先系统配置的公开地址，未配置时回退到本次请求的 base_url。"""
     base = await get_app_public_url()
     if not base:
         base = str(request.base_url).rstrip("/")
+    return base
+
+
+async def _build_share_url(share_id: str, request: Request, *, base_url: Optional[str] = None) -> str:
+    """拼对外链接：列表场景可传入预解析的 ``base_url`` 避免逐行 N+1 查配置。"""
+    base = base_url if base_url is not None else await _resolve_share_base_url(request)
     return f"{base}/s/{share_id}"
 
 
@@ -88,6 +95,7 @@ def _plain_secret(row: Any) -> Optional[str]:
 
 def _serialize(row: Any, secret: Optional[str]) -> Dict[str, Any]:
     """行 → 响应字段；不含任何磁盘路径，前端拿到的就是可展示的那几项。"""
+    raw_watermark = getattr(row, "watermark_enabled", None)
     return {
         "share_id": row.share_id,
         "file_name": row.file_name,
@@ -95,11 +103,16 @@ def _serialize(row: Any, secret: Optional[str]) -> Dict[str, Any]:
         "file_size": int(row.file_size or 0),
         "mime_type": row.mime_type or "",
         "access_mode": row.access_mode,
+        "watermark_enabled": True if raw_watermark is None else bool(raw_watermark),
         "secret": secret,
         "status": conv_share.derive_share_status(row),
         "expires_at": row.expires_at.isoformat() if row.expires_at else None,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "revoked_at": row.revoked_at.isoformat() if row.revoked_at else None,
+        "view_count": int(getattr(row, "view_count", 0) or 0),
+        "last_viewed_at": (
+            row.last_viewed_at.isoformat() if getattr(row, "last_viewed_at", None) else None
+        ),
         "download_count": int(row.download_count or 0),
         "last_downloaded_at": (
             row.last_downloaded_at.isoformat() if row.last_downloaded_at else None
@@ -124,6 +137,7 @@ async def create_share(
             access_mode=payload.access_mode,
             secret=payload.secret,
             expiry=payload.expiry.model_dump(),
+            watermark_enabled=payload.watermark_enabled,
         )
     except share_service.FileShareTargetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -149,10 +163,11 @@ async def list_shares(
     rows = await share_service.list_shares(
         db, user_id=user_id, include_revoked=include_revoked
     )
+    base_url = await _resolve_share_base_url(request)
     items: List[Dict[str, Any]] = []
     for row in rows:
         item = _serialize(row, _plain_secret(row))
-        item["url"] = await _build_share_url(row.share_id, request)
+        item["url"] = await _build_share_url(row.share_id, request, base_url=base_url)
         items.append(item)
     return StandardResponse(data={"total": len(items), "items": items})
 

@@ -41,6 +41,7 @@ export interface CreateSharePayload {
   access_mode: 'public' | 'secret';
   secret?: string;
   expiry: ShareExpiryPayload;
+  watermark_enabled?: boolean;
 }
 
 /** 所有者列表行：`secret` 是回显的明文密码，公开分享为 null。 */
@@ -50,6 +51,7 @@ export interface ShareListItem {
   title: string;
   agent_name: string;
   access_mode: 'public' | 'secret';
+  watermark_enabled?: boolean;
   secret: string | null;
   status: 'active' | 'expired' | 'revoked';
   expires_at: string | null;
@@ -73,6 +75,7 @@ export interface ShareMeta {
   title: string;
   agent_name: string;
   access_mode: 'public' | 'secret';
+  watermark_enabled?: boolean;
   status: 'active' | 'expired' | 'revoked';
   expires_at: string | null;
   remaining_seconds: number | null;
@@ -80,6 +83,8 @@ export interface ShareMeta {
   turn_count: number;
   created_at: string | null;
   owner_display: string;
+  /** 请求带有效登录态且为分享人本人时为 true，前端据此跳过密码卡片。 */
+  is_owner?: boolean;
 }
 
 export interface ShareMessage {

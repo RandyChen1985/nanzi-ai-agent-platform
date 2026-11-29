@@ -37,4 +37,13 @@ assert.ok(!buildShareCopyText({ title: 't', url: URL, secret: '   ' }).includes(
 assert.equal(buildShareCopyText({ title: 't', url: '   ' }), '')
 assert.equal(buildShareCopyText({ title: 't', url: '' }), '')
 
+// 文件分享：首行与字段标签必须明确是「文件」，不能错写成「会话」
+const fileUrl = 'https://ai.example.com/s/FileShareId123'
+assert.equal(
+  buildShareCopyText({ kind: 'file', title: '月度报表.xlsx', url: fileUrl, secret: 'ab12cd34' }),
+  ['快来看我分享的文件', '文件：月度报表.xlsx', '链接：' + fileUrl, '密码：ab12cd34'].join('\n'),
+)
+assert.ok(buildShareCopyText({ kind: 'file', title: '', url: fileUrl }).includes('文件：未命名文件'))
+assert.ok(!buildShareCopyText({ kind: 'file', title: 'report.pdf', url: fileUrl }).includes('会话'))
+
 console.log('会话分享文案测试全部通过')

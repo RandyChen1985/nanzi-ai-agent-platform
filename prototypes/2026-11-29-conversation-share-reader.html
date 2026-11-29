@@ -335,6 +335,26 @@
   .view[data-toc-mode="rail"] .layout-b{--toc-w:56px}
   /* 完全收起时 side-b 是 display:none，会退出网格自动排布：此时必须切回单列，
      否则 .doc-b 会落到第 1 列（宽度 0）里，正文被压成竖排 */
+  /* 悬浮形态：侧栏整体收起，改成一个跟着滚动走的胶囊按钮 */
+  .view[data-toc-mode="float"] .layout-b{
+    grid-template-columns:minmax(0,1fr);background:var(--p-bg)
+  }
+  .view[data-toc-mode="float"] .side-b{display:none}
+  .toc-float-wrap{
+    position:sticky;top:calc(var(--head-h, 0px) + 6px);z-index:12;height:0;display:none;
+    justify-content:flex-end;padding-right:12px
+  }
+  .view[data-toc-mode="float"] .toc-float-wrap{display:flex}
+  .toc-float{
+    display:inline-flex;align-items:center;gap:5px;margin-top:10px;
+    border:1px solid var(--p-line-2);background:rgba(255,255,255,.72);color:var(--p-ink-3);
+    border-radius:999px;padding:5px 11px;font-size:11px;font-weight:800;cursor:pointer;
+    backdrop-filter:blur(6px);box-shadow:0 6px 18px -12px rgba(16,24,40,.4);
+    opacity:.42;transition:opacity .16s ease, border-color .16s, color .16s, background .16s
+  }
+  .toc-float:hover,.toc-float:focus-visible{
+    opacity:1;border-color:var(--p-primary);color:var(--p-primary-ink);background:#fff
+  }
   .view[data-toc-mode="hidden"] .layout-b{
     grid-template-columns:minmax(0,1fr);background:var(--p-bg)
   }
@@ -417,6 +437,23 @@
     background:color-mix(in srgb, var(--p-bg) 90%, transparent);backdrop-filter:blur(10px)
   }
   .hb-inner{max-width:820px;margin:0 auto;position:relative}
+  .hd-actions{position:absolute;right:0;top:0;display:flex;align-items:center;gap:6px;z-index:2}
+  .hb-mini{display:none;align-items:center;gap:7px;min-width:0;padding-right:104px}
+  .hb-mini .mini-title{
+    font-size:13px;font-weight:800;color:var(--p-ink);line-height:1.5;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+  }
+  .hb-full{padding-right:104px}
+  .head-b[data-head="collapsed"]{padding:8px 24px}
+  .head-b[data-head="collapsed"] .hb-full{display:none}
+  .head-b[data-head="collapsed"] .hb-mini{display:flex}
+  .hd-toggle{
+    width:22px;height:22px;border-radius:7px;
+    border:1px solid var(--p-line-2);background:var(--p-card);color:var(--p-ink-4);
+    display:grid;place-items:center;cursor:pointer;padding:0
+  }
+  .hd-toggle:hover{border-color:var(--p-primary);color:var(--p-primary-ink);background:var(--p-primary-soft)}
+  .head-b[data-head="collapsed"] .hd-toggle svg{transform:rotate(180deg)}
   .head-b .top{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:10.5px;color:var(--p-ink-4)}
   .head-b .top .logo-sm{
     width:16px;height:16px;border-radius:5px;background:linear-gradient(140deg,#1677ff,#39a0ff);
@@ -432,6 +469,7 @@
   .doc-inner{max-width:820px;margin:0 auto;padding:18px 24px 0}
   /* B 的浮层目录：靠左展开，与标题对齐 */
   .tocpanel.left{left:0;right:auto;top:calc(100% + 6px)}
+  .view[data-toc-mode="float"] .tocpanel{left:auto;right:12px;top:calc(100% + 44px)}
   .tocpanel .tp-head .link{
     border:0;background:transparent;color:var(--p-primary-ink);font-size:10.5px;font-weight:800;cursor:pointer;
     letter-spacing:0;text-transform:none;padding:0
@@ -633,6 +671,7 @@
     <button data-toc-mode-btn="expand" aria-pressed="true">目录展开</button>
     <button data-toc-mode-btn="rail" aria-pressed="false">图标条</button>
     <button data-toc-mode-btn="hidden" aria-pressed="false">完全收起</button>
+    <button data-toc-mode-btn="float" aria-pressed="false">悬浮</button>
   </div>
   <div class="spacer"></div>
   <button class="ghost on" id="marksBtn">① 批注</button>
@@ -735,6 +774,14 @@
       <section class="view" data-view="b" data-toc-mode="expand">
         <div class="page allow-dark" data-pane="ready">
           <div class="progress" data-progress><i></i></div>
+          <div class="toc-float-wrap">
+            <button class="toc-float" data-toc-pill>
+              <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8"/>
+              </svg>
+              目录（6 轮）
+            </button>
+          </div>
           <div class="layout-b">
             <aside class="side-b">
               <div class="overview">
@@ -764,25 +811,45 @@
               </div>
             </aside>
             <div class="doc-b">
-              <div class="head-b">
+              <div class="head-b" data-head="expanded">
                 <div class="hb-inner">
-                  <div class="top">
+                  <!-- 收起态：滚过一段距离后只剩一行（品牌 + 标题），把垂直空间还给正文 -->
+                  <div class="hb-mini">
                     <span class="logo-sm">Nz</span>
-                    <span class="pname-sm">NanZi 智能体平台</span>
-                    <span>·</span><span class="ro">只读分享</span>
-                    <span>·</span><span>由 陈晓龙 分享</span>
+                    <span class="mini-title">华东区 Q3 销售下滑归因分析</span>
+                  </div>
+
+                  <!-- 展开态：品牌行 + 标题 + chips -->
+                  <div class="hb-full">
+                    <div class="top">
+                      <span class="logo-sm">Nz</span>
+                      <span class="pname-sm">NanZi 智能体平台</span>
+                      <span>·</span><span class="ro">只读分享</span>
+                      <span>·</span><span>由 陈晓龙 分享</span>
+                    </div>
+                    <h1>华东区 Q3 销售下滑归因分析</h1>
+                    <div class="chips">
+                      <span class="chip">6 轮问答</span>
+                      <span class="chip">2026-11-27 09:41</span>
+                      <span class="chip">6 天后过期</span>
+                    </div>
+                  </div>
+
+                  <!-- 动作区固定在右上角：收起态也能打开目录，否则 hidden 模式下会没有入口 -->
+                  <div class="hd-actions">
                     <button class="toc-fab" data-toc-toggle-b>
                       <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
                         <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8"/>
                       </svg>
                       目录（6）
                     </button>
+                    <button class="hd-toggle" data-head-toggle aria-label="收起顶部信息" aria-expanded="true" title="收起 / 展开顶部信息">
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M4 10l4-4 4 4"/>
+                      </svg>
+                    </button>
                   </div>
-                  <h1>华东区 Q3 销售下滑归因分析</h1>
-                  <div class="chips">
-                    <span class="chip">6 轮问答</span>
-                    <span class="chip">2026-11-27 09:41</span>
-                  </div>
+
                   <div class="tocpanel left" data-toc-panel-b>
                     <div class="tp-head">
                       本次会话 · 6 轮
@@ -828,7 +895,7 @@
   <!-- ===================== 右侧优化清单 ===================== -->
   <aside class="rail">
     <div class="card">
-      <div class="ch"><h2>优化点</h2><span class="cnt" id="railCnt">9</span><span class="sub" style="font-size:11px;color:var(--ink-4)">点一条 → 高亮</span></div>
+      <div class="ch"><h2>优化点</h2><span class="cnt" id="railCnt">10</span><span class="sub" style="font-size:11px;color:var(--ink-4)">点一条 → 高亮</span></div>
       <div class="cb" id="railList"></div>
       <div class="rail-note">
         <b>落点：</b>第 1–9 条全部在 <span class="mono">SharedConversation.vue</span> 一个文件里可改完，
@@ -1158,15 +1225,17 @@ const RAIL = [
   { n: 4, tag: 'p0', tagText: '导航', t: '长会话没有目录（B 里可折叠）',
     d: '上限 500 轮 / 2MB，实际 20 轮以上就没人愿意从头滚。B 给的是一列常驻目录，并且可折叠成 56px 图标条或完全收起——常驻目录如果不可收起，长标题会话在 1280 屏上会把正文挤到 700px 以下。' },
   { n: 5, tag: 'p1', tagText: '锚点', t: '消息没有轮次号，也没法深链',
-    d: '想跟同事说「你看第 3 轮那张图」只能靠描述。给每轮 #turn-N 锚点 + 轮次序号，顺带解决「我读到哪了」。' },
+    d: '想跟同事说「你看第 3 轮那张图」只能靠描述。给每轮 #turn-N 锚点 + 轮次序号，顺带解决「我读到哪了」。序号刻意做得极淡，别抢气泡的注意力。' },
   { n: 6, tag: 'p1', tagText: '导航', t: '没有回到顶部 / 阅读进度',
     d: '滚到长文底部后没有任何导航，只能手动拖回滚条。加浮动回顶 + 顶部 3px 进度条，成本很低。' },
   { n: 7, tag: 'p0', tagText: '性能', t: '长会话一次性全量渲染',
     d: '现在直接 v-for 全渲染，MessageRenderer 会把所有 echarts / mermaid 一起挂载。30 张图的会话首屏会明显卡顿。建议 IntersectionObserver 懒挂载（先占位，滚到再渲染）。' },
   { n: 8, tag: 'p1', tagText: '动作', t: '访客想转发得去复制地址栏',
-    d: '首页没有复制链接。加到顶栏，一次点击完成。' },
+    d: '页面没有任何复制入口。页脚放一个就够——地址栏本来就是这条链接，顶栏再叠一个只会挤掉目录与折叠按钮。' },
   { n: 9, tag: 'p2', tagText: '动作', t: '拿不走任何东西',
     d: '不能复制单条回答、没有打印样式（气泡底色、固定页脚、宽表格打出来都难看）。建议每答加「复制 Markdown」，并补 @media print。（「在平台里继续这个会话」需要产品决策，本轮不做。）' },
+  { n: 10, tag: 'p1', tagText: '收纳', t: '顶部三行信息一直占着屏',
+    d: '品牌行 + 标题 + chips 三行常驻，滚动后仍占 ~120px。滚过 160px 自动收成一行（品牌 + 标题），点右侧箭头可手动展/收，滚回顶部自动展开。' },
 ];
 
 const CONTENT_ISSUES = [
@@ -1178,6 +1247,8 @@ const CONTENT_ISSUES = [
     d: 'MessageRenderer 的 readonly 分支直接 return，服务端绝对路径或 uploads/xx.png 的图片在分享页会 404。该目录本身是免鉴权静态托管，可以放行。' },
   { n: 'C4', t: '时间戳对比度不足',
     d: '10px 的 #9ca3af 在白底约 2.8:1，是整页最难读的一层；消息也没有语义标签。提到 11.5px / #6b7280，给 article + aria-label。' },
+  { n: 'C5', t: '侧栏与顶部其实没有「跟随滚动」',
+    d: '真实页面里两侧都不吸顶：全局 style.css 给 html/body/#app 设了 overflow-x: hidden，body 变成滚动容器，position: sticky 找不到可滚动的祖先就退化成普通定位。修法是把正文列做成自己的滚动容器（根容器 h-screen + 右侧 overflow-y:auto），侧栏放到滚动容器之外。原型里是内部滚动容器，所以看起来是对的——这也是原型与实现最容易分叉的一类问题。' },
 ];
 
 document.getElementById('railList').innerHTML = RAIL.map((it) => `
@@ -1323,7 +1394,7 @@ document.querySelectorAll('[data-anchor]').forEach((a) => {
 
 // 方案 B：目录折叠 —— 展开 236px / 图标条 56px / 完全收起
 const viewB = document.querySelector('.view[data-view="b"]');
-const TOC_MODES = ['expand', 'rail', 'hidden'];
+const TOC_MODES = ['expand', 'rail', 'hidden', 'float'];
 const TOC_KEY = 'share-proto:toc-mode';
 function syncTocSeg() {
   const seg = document.getElementById('tocSeg');
@@ -1356,6 +1427,14 @@ document.querySelectorAll('[data-toc-close]').forEach((b) => {
     if (fab) fab.classList.remove('active');
   });
 });
+const tocPill = viewB.querySelector('[data-toc-pill]');
+if (tocPill) {
+  tocPill.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = viewB.querySelector('[data-toc-panel-b]');
+    panel.classList.toggle('open');
+  });
+}
 const tocFab = viewB.querySelector('[data-toc-toggle-b]');
 if (tocFab) {
   tocFab.addEventListener('click', (e) => {
@@ -1376,12 +1455,49 @@ function activePage() {
   if (v === 'current') return null;
   return document.querySelector('.view[data-view="' + v + '"] .page[data-pane="ready"]');
 }
+/* 顶部折叠：滚过 160px 自动收成一行，回到顶部自动展开；
+   用户手动点过箭头就先听用户的，直到滚回顶部 */
+let headPinned = false;
+const headB = document.querySelector('.view[data-view="b"] .head-b');
+function setHeadCollapsed(collapsed) {
+  if (!headB) return;
+  headB.dataset.head = collapsed ? 'collapsed' : 'expanded';
+  const btn = headB.querySelector('[data-head-toggle]');
+  if (btn) btn.setAttribute('aria-expanded', String(!collapsed));
+  if (typeof syncHeadHeight === 'function') syncHeadHeight();
+}
+const headToggle = headB && headB.querySelector('[data-head-toggle]');
+if (headToggle) {
+  headToggle.addEventListener('click', () => {
+    setHeadCollapsed(headB.dataset.head !== 'collapsed');
+    headPinned = true;
+  });
+}
+
+function syncHeadHeight() {
+  if (!headB) return;
+  const wrap = headB.closest('.page');
+  if (!wrap) return;
+  wrap.style.setProperty('--head-h', headB.offsetHeight + 'px');
+}
+if (headB) {
+  window.addEventListener('resize', syncHeadHeight);
+  syncHeadHeight();
+}
+
 document.querySelectorAll('.page').forEach((page) => {
   const bar = page.querySelector('[data-progress] i');
   page.addEventListener('scroll', () => {
     const max = page.scrollHeight - page.clientHeight;
     if (bar) bar.style.width = (max > 0 ? (page.scrollTop / max) * 100 : 0) + '%';
     if (page === activePage()) backBtn.classList.toggle('show', page.scrollTop > 240);
+    if (headB && page.contains(headB)) {
+      if (page.scrollTop < 40) headPinned = false;
+      if (!headPinned) {
+        if (page.scrollTop > 160) setHeadCollapsed(true);
+        else if (page.scrollTop < 60) setHeadCollapsed(false);
+      }
+    }
   });
 });
 backBtn.addEventListener('click', () => {

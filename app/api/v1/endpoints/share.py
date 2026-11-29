@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from typing import Any, Dict, Optional
 
@@ -40,12 +41,46 @@ class UnlockPayload(BaseModel):
     secret: str
 
 
+_TRUSTED_PROXY_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_trusted_proxy_ip(host: str) -> bool:
+    """仅当直连来源是回环或 RFC1918/ULA 私有内网代理时才信任 ``X-Forwarded-For``。
+
+    公网直连客户端可以随意伪造 ``X-Forwarded-For``；无条件信任会导致攻击者每次请求
+    换一个伪造头即可绕过按 IP 统计的解锁失败限流。
+    显式比对私网/回环网段，避免不同 Python 版本 ``is_private`` 对保留段的语义差异。
+    """
+    text = str(host or "").strip()
+    if not text:
+        return False
+    if text in ("localhost", "testclient"):
+        return True
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return any(addr in net for net in _TRUSTED_PROXY_NETWORKS)
+
+
 def _client_ip(request: Request) -> str:
-    """取客户端 IP：优先 ``x-forwarded-for`` 首段（反向代理后），回退直连地址。"""
+    """取客户端 IP：仅在直连地址属于受信任代理时采信 ``x-forwarded-for``。"""
+    direct = request.client.host if request.client else ""
     forwarded = request.headers.get("x-forwarded-for") or ""
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    if forwarded and _is_trusted_proxy_ip(direct):
+        candidate = forwarded.split(",")[0].strip()
+        if candidate:
+            return candidate
+    return direct or "unknown"
 
 
 async def _optional_viewer_user_id(request: Request, db: AsyncSession) -> Optional[str]:
@@ -78,13 +113,19 @@ async def _optional_viewer_user_id(request: Request, db: AsyncSession) -> Option
 )
 async def get_share_meta(
     share_id: str,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db_session),
 ):
     """访客页首屏：标题、智能体名、访问方式、剩余有效期；**不含正文**。"""
     response.headers.update(NOINDEX_HEADERS)
+    viewer_user_id = await _optional_viewer_user_id(request, db)
     try:
-        return StandardResponse(data=await share_service.publish_public_meta(db, share_id))
+        return StandardResponse(
+            data=await share_service.publish_public_meta(
+                db, share_id, viewer_user_id=viewer_user_id
+            )
+        )
     except share_service.ShareNotFoundError as exc:
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
 

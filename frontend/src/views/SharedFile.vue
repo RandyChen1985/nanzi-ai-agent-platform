@@ -64,11 +64,11 @@
           </div>
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
-          <button
+          <span
             v-if="previewNotice"
             class="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10.5px] font-bold text-amber-700"
             :title="previewNotice"
-          >{{ previewNotice }}</button>
+          >{{ previewNotice }}</span>
           <button
             class="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11.5px] font-bold text-white"
             @click="startDownload"
@@ -102,6 +102,11 @@
           </template>
         </span>
       </div>
+
+      <div
+        v-if="downloadHint"
+        class="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-[11px] font-semibold text-amber-700"
+      >{{ downloadHint }}</div>
 
       <!--
         sandbox 里刻意**没有** allow-same-origin：给了它，iframe 就与应用同源，
@@ -264,6 +269,13 @@
         </span>
       </div>
     </div>
+
+    <!-- 防截屏水印：当前查看时间 + 分享人账号名（按条分享可开关，覆盖在线预览与下载卡片，打印时隐藏） -->
+    <ShareWatermark
+      v-if="phase === 'ready'"
+      :owner-display="meta?.owner_display || ''"
+      :enabled="meta?.watermark_enabled !== false"
+    />
   </div>
 </template>
 
@@ -288,7 +300,7 @@
  * `Content-Security-Policy: sandbox`。这里的 `sandbox` 属性是第二道，用来防「后端头被
  * 中间层摘掉」；反过来访客直接打开 raw 地址时，靠的是后端那道。
  */
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import {
@@ -302,12 +314,14 @@ import {
 import ShareBrandBar from '@/components/share/ShareBrandBar.vue'
 import ShareGoneCard from '@/components/share/ShareGoneCard.vue'
 import ShareLockCard from '@/components/share/ShareLockCard.vue'
+import ShareWatermark from '@/components/share/ShareWatermark.vue'
 import { useBranding } from '@/composables/useBranding'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatRemaining } from '@/utils/shareExpiry'
 import { clampTextScale, parseCsvPreview, TEXT_SCALES } from '@/utils/shareFilePreview'
+import { installSharePageGuard } from '@/utils/sharePageGuard'
 import { formatInPlatformTimezone } from '@/utils/platformTimezone'
-import { formatShareDateTime } from '@/utils/shareTime'
+import { formatShareDateTime, parseShareTime } from '@/utils/shareTime'
 
 // markdown 渲染含 echarts/mermaid 等重依赖，落地页首屏不该背着它们
 const MessageRenderer = defineAsyncComponent(() => import('@/components/MessageRenderer.vue'))
@@ -320,6 +334,8 @@ const tokenKey = computed(() => `file_share_token:${shareId.value}`)
 
 const phase = ref<Phase>('loading')
 const meta = ref<FileShareMeta | null>(null)
+/** 响应式访问令牌：与 sessionStorage 同步，驱动 rawUrl 在重新解锁后即时刷新。 */
+const accessToken = ref('')
 const unlocking = ref(false)
 const unlockError = ref('')
 const errorMessage = ref('')
@@ -336,7 +352,8 @@ const imageActualSize = ref(false)
 const textScaleIndex = ref(1)
 
 /** 品牌信息：分享页首屏要能告诉访客这是哪个系统发的链接。 */
-const { loadBranding } = useBranding()
+const { branding, loadBranding } = useBranding()
+const brandName = computed(() => branding.value.product_name || 'NanZi AI Agent')
 
 const kind = computed(() => meta.value?.preview_kind || 'download')
 const isInlinePreview = computed(() =>
@@ -348,7 +365,7 @@ const previewNotice = computed(() => {
   return ''
 })
 
-const rawUrl = computed(() => sharedFileRawUrl(shareId.value, readToken() || undefined))
+const rawUrl = computed(() => sharedFileRawUrl(shareId.value, accessToken.value || undefined))
 
 const isMarkdown = computed(() => ['.md', '.markdown'].includes(ext()))
 const isCsv = computed(() => ['.csv', '.tsv'].includes(ext()))
@@ -380,16 +397,14 @@ const expiryLeftLabel = computed(() => {
   return formatRemaining(meta.value.expires_at)
 })
 const expiryAbsoluteLabel = computed(() => {
-  const raw = meta.value?.expires_at
-  return raw ? formatInPlatformTimezone(new Date(raw)) : ''
+  const target = parseShareTime(meta.value?.expires_at)
+  return target ? formatInPlatformTimezone(target) : ''
 })
 /** 48 小时内到期换琥珀色：访客可能刚收藏就失效。 */
 const expirySoon = computed(() => {
-  const raw = meta.value?.expires_at
-  if (!raw) return false
-  const target = new Date(raw).getTime()
-  if (Number.isNaN(target)) return false
-  const diff = target - Date.now()
+  const target = parseShareTime(meta.value?.expires_at)
+  if (!target) return false
+  const diff = target.getTime() - Date.now()
   return diff > 0 && diff <= 48 * 3600 * 1000
 })
 const shareCreatedAtLabel = computed(() => formatShareDateTime(meta.value?.created_at))
@@ -444,14 +459,18 @@ const fileGlyph = computed(() => {
 })
 
 function readToken(): string {
+  if (accessToken.value) return accessToken.value
   try {
-    return sessionStorage.getItem(tokenKey.value) || ''
+    const saved = sessionStorage.getItem(tokenKey.value) || ''
+    accessToken.value = saved
+    return saved
   } catch {
     return ''
   }
 }
 
 function writeToken(token: string): void {
+  accessToken.value = token || ''
   try {
     if (token) sessionStorage.setItem(tokenKey.value, token)
     else sessionStorage.removeItem(tokenKey.value)
@@ -541,10 +560,49 @@ async function loadText(): Promise<void> {
       phase.value = 'locked'
       return
     }
-    textError.value = status === 410 ? '文件已更新，请让分享人重新分享' : '内容加载失败，请稍后重试'
+    if (status === 404) {
+      markError('分享可能已被作废或已过期。')
+      return
+    }
+    if (status === 410) {
+      markError('文件已更新或已删除，旧链接不再指向同一版内容，请让分享人重新分享。')
+      return
+    }
+    textError.value = '内容加载失败，请稍后重试'
   } finally {
     textLoading.value = false
   }
+}
+
+async function enterReady(token?: string): Promise<void> {
+  if (meta.value?.preview_kind === 'text') {
+    phase.value = 'ready'
+    void loadText()
+    return
+  }
+  if (isInlinePreview.value) {
+    // 非文本在线预览先探测一次：文件若已被改写/删除（410），直接展示失效卡，
+    // 避免 iframe 把 JSON 错误体裸渲染出来或 <img> 直接裂图。
+    const probe = await probeReadable(token)
+    if (probe === 'unauthorized') {
+      writeToken('')
+      phase.value = 'locked'
+      return
+    }
+    if (probe === 'changed') {
+      markError('文件已更新或已删除，旧链接不再指向同一版内容，请让分享人重新分享。')
+      return
+    }
+    if (probe === 'gone') {
+      markError('分享可能已被作废或已过期。')
+      return
+    }
+    if (probe === 'unreachable') {
+      markError('加载失败，请稍后重试。')
+      return
+    }
+  }
+  phase.value = 'ready'
 }
 
 async function boot(): Promise<void> {
@@ -560,9 +618,12 @@ async function boot(): Promise<void> {
     return
   }
 
-  if (meta.value.access_mode === 'public') {
-    phase.value = 'ready'
-    if (meta.value.preview_kind === 'text') void loadText()
+  document.title = meta.value.file_name
+    ? `${meta.value.file_name} - ${brandName.value}`
+    : brandName.value
+
+  if (meta.value.access_mode === 'public' || meta.value.is_owner) {
+    await enterReady()
     return
   }
 
@@ -575,7 +636,10 @@ async function boot(): Promise<void> {
       if (meta.value.preview_kind === 'text') void loadText()
       return
     }
-    if (probe === 'changed') downloadHint.value = '文件已更新，请让分享人重新分享'
+    if (probe === 'changed') {
+      markError('文件已更新或已删除，旧链接不再指向同一版内容，请让分享人重新分享。')
+      return
+    }
     if (probe === 'gone') {
       markError('分享可能已被作废或已过期。')
       return
@@ -593,11 +657,14 @@ async function onUnlock(secret: string): Promise<void> {
   try {
     const result = await unlockFileShare(shareId.value, secret)
     writeToken(result.token)
-    phase.value = 'ready'
-    // 文本类要再拉一次内容；不可预览的格式直接发起下载，别让访客再点一次
+    // 文本类拉文本、非文本在线预览先探测 410；不可预览的格式直接发起下载，别让访客再点一次
     if (meta.value?.preview_kind === 'text') {
+      phase.value = 'ready'
       void loadText()
-    } else if (!isInlinePreview.value) {
+    } else if (isInlinePreview.value) {
+      await enterReady(result.token)
+    } else {
+      phase.value = 'ready'
       void startDownload()
     }
   } catch (error: any) {
@@ -626,7 +693,7 @@ async function startDownload(): Promise<void> {
     return
   }
   if (probe === 'changed') {
-    downloadHint.value = '文件已更新，请让分享人重新分享'
+    markError('文件已更新或已删除，旧链接不再指向同一版内容，请让分享人重新分享。')
     return
   }
   if (probe === 'gone') {
@@ -647,9 +714,42 @@ async function startDownload(): Promise<void> {
   document.body.removeChild(link)
 }
 
+watch(
+  () => [meta.value?.file_name, brandName.value] as const,
+  ([fileName, brand]) => {
+    if (!meta.value) return
+    document.title = fileName ? `${fileName} - ${brand}` : brand
+  },
+  { immediate: true },
+)
+
+watch(
+  () => shareId.value,
+  (next, prev) => {
+    if (!next || next === prev) return
+    phase.value = 'loading'
+    meta.value = null
+    accessToken.value = ''
+    unlockError.value = ''
+    errorMessage.value = ''
+    downloadHint.value = ''
+    textContent.value = ''
+    textError.value = ''
+    void boot()
+  },
+)
+
+let cleanupPageGuard: (() => void) | null = null
+
 onMounted(() => {
+  cleanupPageGuard = installSharePageGuard()
   void loadBranding()
   void boot()
+})
+
+onBeforeUnmount(() => {
+  cleanupPageGuard?.()
+  cleanupPageGuard = null
 })
 </script>
 

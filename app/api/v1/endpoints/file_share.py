@@ -53,13 +53,19 @@ class UnlockPayload(BaseModel):
 )
 async def get_share_meta(
     share_id: str,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db_session),
 ):
     """访客页首屏：文件名、大小、剩余有效期；**不含磁盘路径**，也不计数。"""
     response.headers.update(NOINDEX_HEADERS)
+    viewer_user_id = await _optional_viewer_user_id(request, db)
     try:
-        return StandardResponse(data=await share_service.publish_public_meta(db, share_id))
+        return StandardResponse(
+            data=await share_service.publish_public_meta(
+                db, share_id, viewer_user_id=viewer_user_id
+            )
+        )
     except share_service.FileShareNotFoundError as exc:
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
 
@@ -98,19 +104,27 @@ async def unlock_share(
     return StandardResponse(data={"token": token, "expires_in": expires_in})
 
 
+def _ascii_filename_fallback(file_name: str) -> str:
+    """生成仅含可打印 ASCII 字符的文件名兜底，过滤控制字符（如 CR/LF/NUL）与引号反斜杠。"""
+    cleaned = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in str(file_name or "")
+    ).strip()
+    return cleaned or "file"
+
+
 def _content_disposition(file_name: str) -> str:
     """中文文件名必须走 RFC 5987：``filename*`` 带 UTF-8 百分号编码。
 
     同时保留 ASCII 兜底 ``filename``，极老的客户端至少能拿到一个不含乱码的近似名。
     """
-    fallback = "".join(ch if ord(ch) < 128 and ch not in '"\\' else "_" for ch in file_name) or "file"
+    fallback = _ascii_filename_fallback(file_name)
     encoded = urllib.parse.quote(file_name, safe="")
     return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def _inline_disposition(file_name: str) -> str:
     """在线预览用 ``inline``：浏览器直接渲染，不弹下载框。"""
-    fallback = "".join(ch if ord(ch) < 128 and ch not in '"\\' else "_" for ch in file_name) or "file"
+    fallback = _ascii_filename_fallback(file_name)
     encoded = urllib.parse.quote(file_name, safe="")
     return f'inline; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
 
@@ -138,8 +152,9 @@ def _preview_headers(meta: Dict[str, Any]) -> Dict[str, str]:
     return headers
 
 
-@public_router.get(
+@public_router.api_route(
     "/{share_id}/raw",
+    methods=["GET", "HEAD"],
     summary="在线预览：以 inline 方式返回原始字节",
     response_class=FileResponse,
     response_model=None,
@@ -151,11 +166,12 @@ async def preview_shared_file(
     token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """HTML / 图片 / PDF / SVG 的页内渲染来源。
+    """HTML / 图片 / PDF / SVG 的页内渲染来源（同时支持 HEAD 探测且不计预览次数）。
 
     不可预览的格式在这里也会返回字节（浏览器会因 Content-Type 变成下载），但前端不会对
     这类文件调用本端点——``preview_kind == "download"`` 时直接用 ``/download``。
     """
+    is_head = request.method == "HEAD"
     try:
         abs_path, meta = await share_service.resolve_inline(
             db,
@@ -163,7 +179,7 @@ async def preview_shared_file(
             token=token or request.headers.get("x-share-token"),
             viewer_user_id=await _optional_viewer_user_id(request, db),
             # HEAD 探测（落地页判断令牌是否还有效）不算一次预览
-            count=request.method != "HEAD",
+            count=not is_head,
         )
     except share_service.FileShareNotFoundError as exc:
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
@@ -172,10 +188,19 @@ async def preview_shared_file(
     except share_service.FileShareTargetError as exc:
         raise HTTPException(status_code=410, detail=str(exc), headers=NOINDEX_HEADERS) from exc
 
+    media_type = meta.get("mime_type") or "application/octet-stream"
+    headers = _preview_headers(meta)
+    if is_head:
+        return Response(
+            status_code=200,
+            media_type=media_type,
+            headers={**headers, "Content-Length": str(meta.get("file_size") or 0)},
+        )
+
     return FileResponse(
         abs_path,
-        media_type=meta.get("mime_type") or "application/octet-stream",
-        headers=_preview_headers(meta),
+        media_type=media_type,
+        headers=headers,
     )
 
 
@@ -218,10 +243,12 @@ async def read_shared_text(
     )
 
 
-@public_router.get(
+@public_router.api_route(
     "/{share_id}/download",
+    methods=["GET", "HEAD"],
     summary="下载分享的文件",
     response_class=FileResponse,
+    response_model=None,
 )
 async def download_shared_file(
     share_id: str,
@@ -230,8 +257,9 @@ async def download_shared_file(
     token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """读文件流：唯一会给下载计数 +1 的入口；分享人本人带登录态可免密码。"""
+    """读文件流：唯一会给下载计数 +1 的入口；分享人本人带登录态可免密码（同时支持 HEAD 探测）。"""
     response.headers.update(NOINDEX_HEADERS)
+    is_head = request.method == "HEAD"
     try:
         abs_path, meta = await share_service.resolve_download(
             db,
@@ -240,7 +268,7 @@ async def download_shared_file(
             viewer_user_id=await _optional_viewer_user_id(request, db),
             client_ip=_client_ip(request),
             # 落地页用 HEAD 探测「令牌还有效吗 / 文件还是那一版吗」，探测不算一次下载
-            count=request.method != "HEAD",
+            count=not is_head,
         )
     except share_service.FileShareNotFoundError as exc:
         raise HTTPException(status_code=404, detail=GONE_DETAIL, headers=NOINDEX_HEADERS) from exc
@@ -254,13 +282,23 @@ async def download_shared_file(
             status_code=410, detail=str(exc), headers=NOINDEX_HEADERS
         ) from exc
 
+    media_type = meta.get("mime_type") or "application/octet-stream"
+    headers = {
+        **NOINDEX_HEADERS,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": _content_disposition(meta.get("file_name") or "file"),
+        # 分享内容会随文件更新而失效，禁止中间层缓存旧内容
+        "Cache-Control": "no-store",
+    }
+    if is_head:
+        return Response(
+            status_code=200,
+            media_type=media_type,
+            headers={**headers, "Content-Length": str(meta.get("file_size") or 0)},
+        )
+
     return FileResponse(
         abs_path,
-        media_type=meta.get("mime_type") or "application/octet-stream",
-        headers={
-            **NOINDEX_HEADERS,
-            "Content-Disposition": _content_disposition(meta.get("file_name") or "file"),
-            # 分享内容会随文件更新而失效，禁止中间层缓存旧内容
-            "Cache-Control": "no-store",
-        },
+        media_type=media_type,
+        headers=headers,
     )

@@ -43,6 +43,7 @@ class CreateSharePayload(BaseModel):
     access_mode: Literal["public", "secret"] = "secret"
     secret: Optional[str] = None
     expiry: ExpiryPayload = Field(default_factory=ExpiryPayload)
+    watermark_enabled: bool = True
 
 
 def _current_user(user_info: Dict[str, Any]) -> tuple[str, str]:
@@ -55,21 +56,29 @@ def _current_user(user_info: Dict[str, Any]) -> tuple[str, str]:
     return user_id, username
 
 
-async def _build_share_url(share_id: str, request: Request) -> str:
-    """拼对外链接：优先系统配置的公开地址，未配置时回退到本次请求的 base_url。"""
+async def _resolve_share_base_url(request: Request) -> str:
+    """解析对外基础地址：优先系统配置的公开地址，未配置时回退到本次请求的 base_url。"""
     base = await get_app_public_url()
     if not base:
         base = str(request.base_url).rstrip("/")
+    return base
+
+
+async def _build_share_url(share_id: str, request: Request, *, base_url: Optional[str] = None) -> str:
+    """拼对外链接：列表场景可传入预解析的 ``base_url`` 避免逐行 N+1 查配置。"""
+    base = base_url if base_url is not None else await _resolve_share_base_url(request)
     return f"{base}/share/{share_id}"
 
 
 def _serialize(row, secret: Optional[str]) -> Dict[str, Any]:
     """行 → 响应字段；``secret`` 是解密后的明文（解不开则为 None，前端据此禁用复制）。"""
+    raw_watermark = getattr(row, "watermark_enabled", None)
     return {
         "share_id": row.share_id,
         "title": row.title or "",
         "agent_name": row.agent_name or "",
         "access_mode": row.access_mode,
+        "watermark_enabled": True if raw_watermark is None else bool(raw_watermark),
         "secret": secret,
         "status": share_service.derive_share_status(row),
         "expires_at": row.expires_at.isoformat() if row.expires_at else None,
@@ -114,6 +123,7 @@ async def create_share(
             access_mode=payload.access_mode,
             secret=payload.secret,
             expires_at=expires_at,
+            watermark_enabled=payload.watermark_enabled,
         )
     except share_service.ShareNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在或不属于当前用户") from exc
@@ -140,10 +150,11 @@ async def list_shares(
     rows, total = await share_service.list_shares(
         db, user_id=user_id, page=page, page_size=page_size, status=status
     )
+    base_url = await _resolve_share_base_url(request)
     items: List[Dict[str, Any]] = []
     for row in rows:
         item = _serialize(row, _plain_secret(row))
-        item["url"] = await _build_share_url(row.share_id, request)
+        item["url"] = await _build_share_url(row.share_id, request, base_url=base_url)
         items.append(item)
     return StandardResponse(
         data={"total": total, "page": page, "page_size": page_size, "items": items}
