@@ -148,6 +148,36 @@ def test_sanitize_downgrades_bare_generated_url():
     assert "文件未随分享提供" in cleaned
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # 相对路径图片
+        "看图：![趋势图](/api/v1/chat/generated-files/" + "c" * 32 + ".png?token=xyz)",
+        # 绝对路径图片
+        "看图：![趋势图](https://example.com/api/v1/chat/generated-files/"
+        + "c" * 32
+        + ".png?token=xyz)",
+    ],
+)
+def test_sanitize_downgrades_generated_images_without_leftover_bang(raw):
+    """``![图](url)`` 必须连前导 ``!`` 一起降级。
+
+    只匹配 ``[文字](url)`` 的正则会留下一个孤零零的 ``!``，访客看到的是
+    「!📎 趋势图（文件未随分享提供）」——这条用例就是防止它回来。
+    """
+    cleaned = svc.sanitize_assistant_content(raw)
+    assert "generated-files" not in cleaned
+    assert "!" not in cleaned, cleaned
+    assert cleaned.endswith("📎 趋势图（文件未随分享提供）"), cleaned
+
+
+def test_sanitize_generated_image_without_alt_falls_back_to_attachment():
+    cleaned = svc.sanitize_assistant_content(
+        "![](/api/v1/chat/generated-files/" + "d" * 32 + ".png)"
+    )
+    assert cleaned == "📎 附件（文件未随分享提供）"
+
+
 def test_sanitize_strips_quick_buttons():
     raw = "请选择：[继续分析](quick:%E7%BB%A7%E7%BB%AD) 或 [查看明细](quick:detail)"
     cleaned = svc.sanitize_assistant_content(raw)

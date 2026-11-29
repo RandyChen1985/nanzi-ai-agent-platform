@@ -38,3 +38,16 @@ def test_public_share_page_uses_readonly_renderer():
     assert "MessageRenderer" in source
     assert "readonly" in source
     assert "hide-quick-buttons" in source or "hideQuickButtons" in source
+
+
+def test_readonly_still_remaps_uploads_to_public_static():
+    """``/static/uploads`` 是 `app/main.py` 无鉴权挂载的静态目录，公开分享页的图片必须能显示。
+
+    只读分支单独放行这一条转换；`fs/preview` 这种要登录态的重映射与产物下载按钮仍然跳过。
+    """
+    source = _source()
+    assert "remapUploadsToStatic" in source
+    assert "return remapUploadsToStatic(res)" in source
+    # 只读短路必须排在 fs 预览重映射之前，否则访客会拿到 401 的图片地址
+    assert source.index("if (props.readonly) {") < source.index("/api/v1/chat/fs/preview")
+
