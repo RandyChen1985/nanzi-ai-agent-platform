@@ -1,0 +1,1922 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>我的任务（/dashboard/my-tasks）· 移动端响应式优化方案对比</title>
+  <style>
+    :root {
+      --primary: #4c4ce6;
+      --primary-hover: #3e3ed4;
+      --primary-soft: #eef0ff;
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --subtle: #94a3b8;
+      --emerald: #10b981;
+      --emerald-soft: #ecfdf5;
+      --red: #ef4444;
+      --red-soft: #fef2f2;
+      --amber: #f59e0b;
+      --amber-soft: #fffbeb;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding-bottom: 48px;
+    }
+
+    /* 顶部原型控制台 */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+    }
+    .proto-header-inner {
+      max-width: 1420px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .proto-title-wrap h1 {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .proto-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .proto-title-wrap p {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .proto-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .seg-group {
+      display: inline-flex;
+      background: #e2e8f0;
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .seg-btn.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+    }
+
+    /* 诊断摘要条 */
+    .summary-strip {
+      max-width: 1420px;
+      margin: 16px auto 0;
+      padding: 0 20px;
+    }
+    .summary-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .diag-item {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      font-size: 12px;
+    }
+    .diag-tag {
+      flex-shrink: 0;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 6px;
+      margin-top: 1px;
+    }
+    .diag-tag.p0 { background: var(--red-soft); color: #dc2626; }
+    .diag-tag.p1 { background: var(--amber-soft); color: #b45309; }
+    .diag-item b { display: block; color: var(--text); margin-bottom: 2px; }
+    .diag-item span { color: var(--muted); }
+
+    /* 手机画布网格 */
+    .stage {
+      max-width: 1420px;
+      margin: 20px auto 0;
+      padding: 0 20px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      align-items: start;
+    }
+    .stage.single {
+      grid-template-columns: minmax(0, 420px);
+      justify-content: center;
+    }
+    @media (max-width: 1260px) {
+      .stage:not(.single) {
+        grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+      }
+    }
+
+    .col-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .col-wrap.hidden { display: none; }
+    .col-meta {
+      width: 390px;
+      max-width: 100%;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+    }
+    .col-meta-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .col-meta h2 {
+      font-size: 14px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pill-rec {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #15803d;
+    }
+    .pill-bad {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #fee2e2;
+      color: #b91c1c;
+    }
+    .pill-alt {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #e0e7ff;
+      color: #3730a3;
+    }
+    .col-meta p {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    /* 手机模拟器外壳 390x800 */
+    .phone {
+      width: 390px;
+      max-width: 100%;
+      height: 780px;
+      background: #f8fafc;
+      border: 10px solid #0f172a;
+      border-radius: 38px;
+      box-shadow: 0 22px 48px rgba(15, 23, 42, 0.18);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .phone-status {
+      height: 26px;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #0f172a;
+      flex-shrink: 0;
+    }
+    .phone-topbar {
+      height: 44px;
+      background: #fff;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 14px;
+      flex-shrink: 0;
+    }
+    .phone-topbar .ham {
+      width: 20px;
+      height: 20px;
+      display: grid;
+      place-items: center;
+      color: #475569;
+      font-size: 15px;
+    }
+    .phone-topbar .page-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .phone-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      position: relative;
+    }
+    .phone-body::-webkit-scrollbar { width: 4px; }
+    .phone-body::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+
+    /* 通用小组件 */
+    .btn {
+      border: none;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.14s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+      font-weight: 700;
+      border-radius: 8px;
+    }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-outline {
+      background: #fff;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+      font-weight: 600;
+      border-radius: 8px;
+    }
+    .btn-ghost {
+      background: transparent;
+      color: #64748b;
+      font-weight: 600;
+      border-radius: 8px;
+    }
+    .input-box {
+      width: 100%;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      background: #fff;
+      font-size: 12.5px;
+      color: var(--text);
+      outline: none;
+    }
+    .input-box:focus { border-color: var(--primary); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .dot.ok { background: #10b981; }
+    .dot.err { background: #ef4444; }
+    .dot.off { background: #94a3b8; }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .tag-agent { background: var(--primary-soft); color: var(--primary); border-radius: 5px; }
+    .tag-ok { background: var(--emerald-soft); color: #047857; border: 1px solid #a7f3d0; }
+    .tag-err { background: var(--red-soft); color: #b91c1c; border: 1px solid #fecaca; }
+    .tag-off { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
+    .tag-report { background: #ecfdf5; color: #047857; border: 1px solid #d1fae5; }
+
+    /* =============================================
+       1) 现状复现样式（忠实还原现网 390px 挤压）
+       ============================================= */
+    .cur-wrap { padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+    .cur-h1 { font-size: 19px; font-weight: 800; color: #0f172a; }
+    .cur-stack { display: flex; flex-direction: column; gap: 8px; }
+    .cur-input { padding: 8px 10px 8px 30px; position: relative; }
+    .cur-row { display: flex; gap: 8px; align-items: center; }
+    .cur-select {
+      flex: 1;
+      height: 36px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: #fff;
+      padding: 0 10px;
+      font-size: 12.5px;
+    }
+    .cur-overview {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 9px 12px;
+      font-size: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      align-items: center;
+    }
+    .cur-tabs {
+      display: flex;
+      border-bottom: 1px solid #e2e8f0;
+      overflow-x: auto;
+      gap: 2px;
+    }
+    .cur-tab {
+      flex-shrink: 0;
+      padding: 8px 11px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #64748b;
+      border: none;
+      background: transparent;
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .cur-tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+    .cur-callout {
+      background: #fff1f2;
+      border: 1px dashed #fda4af;
+      color: #be123c;
+      font-size: 11px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      font-weight: 600;
+    }
+    .cur-table-wrap {
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      background: #fff;
+      overflow-x: auto;
+    }
+    .cur-table {
+      width: 920px;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+    .cur-table th {
+      background: #f8fafc;
+      text-align: left;
+      padding: 8px 10px;
+      font-size: 10.5px;
+      color: #94a3b8;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .cur-table td {
+      padding: 9px 10px;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: top;
+    }
+
+    /* =============================================
+       2) 方案 A：精简顶栏 + 轻概览 + 触屏卡片流 + Bottom Sheet
+       ============================================= */
+    .a-wrap { padding: 10px 12px 18px; display: flex; flex-direction: column; gap: 10px; }
+    .a-toolbar-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .a-row1 {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .search-shell {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+    }
+    .search-shell svg {
+      position: absolute;
+      left: 9px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 14px;
+      height: 14px;
+      color: #94a3b8;
+      pointer-events: none;
+    }
+    .search-shell input {
+      height: 34px;
+      padding: 0 10px 0 28px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 9px;
+      width: 100%;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .search-shell input:focus { background: #fff; border-color: var(--primary); }
+
+    .a-overview {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .a-ov-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+    .a-ov-pct { font-weight: 800; color: var(--text); white-space: nowrap; }
+    .a-ov-chips {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+    }
+    .mini-chip {
+      border: none;
+      background: transparent;
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+      padding: 2px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .mini-chip.active { background: #0f172a; color: #fff; }
+    .mini-chip.danger { color: #dc2626; background: #fef2f2; }
+    .mini-chip.danger.active { background: #dc2626; color: #fff; }
+    .ov-bar {
+      height: 6px;
+      border-radius: 99px;
+      background: #e2e8f0;
+      overflow: hidden;
+      display: flex;
+      gap: 2px;
+    }
+
+    .a-tabs {
+      display: flex;
+      align-items: center;
+      border-bottom: 1px solid #e2e8f0;
+      margin: -2px -2px 0;
+    }
+    .a-tab {
+      flex: 1;
+      border: none;
+      background: transparent;
+      padding: 7px 4px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #64748b;
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      white-space: nowrap;
+    }
+    .a-tab .cnt {
+      font-size: 10px;
+      background: #f1f5f9;
+      color: #64748b;
+      padding: 0 5px;
+      border-radius: 99px;
+    }
+    .a-tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+    .a-tab.active .cnt { background: var(--primary-soft); color: var(--primary); }
+
+    /* 风险提醒条 */
+    .attn-bar {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-radius: 10px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: #b91c1c;
+    }
+    .attn-bar .attn-txt { flex: 1; min-width: 0; line-height: 1.35; }
+    .attn-bar button {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 700;
+      background: #fff;
+      color: #b91c1c;
+      border: 1px solid #fca5a5;
+      border-radius: 7px;
+      padding: 4px 8px;
+      cursor: pointer;
+    }
+
+    /* 任务卡片 */
+    .task-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .task-card.err { border-color: #fecaca; border-left: 3.5px solid #ef4444; }
+    .task-card.paused { background: #f8fafc; }
+    .tc-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .tc-head h3 {
+      flex: 1;
+      min-width: 0;
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.35;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .more-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      background: #f8fafc;
+      color: #475569;
+      font-size: 16px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      margin: -2px -2px 0 0;
+    }
+    .more-btn:hover { background: #eef2ff; color: var(--primary); border-color: #c7d2fe; }
+    .tc-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+    }
+    .tc-prompt {
+      font-size: 11.5px;
+      color: #64748b;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tc-err-box {
+      background: #fef2f2;
+      border: 1px solid #fee2e2;
+      color: #b91c1c;
+      font-size: 11px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      line-height: 1.35;
+    }
+    .tc-stats {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #64748b;
+      background: #f8fafc;
+      border-radius: 8px;
+      padding: 6px 9px;
+    }
+    .tc-stats b { color: var(--text); font-weight: 800; }
+    .tc-stats b.low { color: #dc2626; }
+    .tc-times {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      font-size: 11px;
+      color: #64748b;
+    }
+    .tc-times b { color: var(--text); font-weight: 700; }
+    .tc-times b.next { color: var(--primary); }
+    .tc-actions {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr 0.9fr;
+      gap: 6px;
+      border-top: 1px solid #f1f5f9;
+      padding-top: 9px;
+    }
+    .tc-actions .btn {
+      height: 34px;
+      font-size: 12px;
+      border-radius: 9px;
+    }
+
+    /* 执行记录移动端卡片流 */
+    .hist-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .hist-card.fail { border-left: 3px solid #ef4444; }
+    .hist-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .hist-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hist-sub {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: #64748b;
+    }
+    .hist-sum {
+      font-size: 12px;
+      color: #334155;
+      background: #f8fafc;
+      border-radius: 8px;
+      padding: 7px 9px;
+      line-height: 1.45;
+      cursor: pointer;
+    }
+    .hist-sum.clamp {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .hist-foot {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding-top: 2px;
+    }
+    .hist-foot .btn { height: 32px; font-size: 11.5px; border-radius: 8px; }
+
+    /* =============================================
+       3) 方案 B：顶部分段大切换 + 快捷状态胶囊 + 紧凑折叠行
+       ============================================= */
+    .b-wrap { padding: 10px 12px 18px; display: flex; flex-direction: column; gap: 9px; }
+    .b-seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #e2e8f0;
+      padding: 3px;
+      border-radius: 11px;
+      gap: 3px;
+    }
+    .b-seg button {
+      border: none;
+      background: transparent;
+      height: 32px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #475569;
+      cursor: pointer;
+    }
+    .b-seg button.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+    .b-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+    .b-pill {
+      flex-shrink: 0;
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      color: #475569;
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .b-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .b-pill.danger { color: #dc2626; border-color: #fecaca; background: #fef2f2; }
+    .b-pill.danger.active { background: #dc2626; color: #fff; border-color: #dc2626; }
+
+    /* 紧凑折叠任务行 */
+    .b-row-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .b-row-card.err { border-left: 3.5px solid #ef4444; }
+    .b-row-main {
+      padding: 10px 11px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      cursor: pointer;
+    }
+    .b-row-info { flex: 1; min-width: 0; }
+    .b-row-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .b-row-sub {
+      margin-top: 2px;
+      font-size: 11px;
+      color: #64748b;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .b-row-sub b { color: var(--primary); font-weight: 700; }
+    .b-switch {
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      position: relative;
+      border: none;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.15s;
+    }
+    .b-switch.on { background: #10b981; }
+    .b-switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 999px;
+      background: #fff;
+      transition: transform 0.15s;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.18);
+    }
+    .b-switch.on::after { transform: translateX(16px); }
+    .b-row-detail {
+      border-top: 1px dashed #e2e8f0;
+      background: #f8fafc;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 11.5px;
+    }
+
+    /* =============================================
+       手机内 Bottom Sheet & 执行历史全屏抽屉
+       ============================================= */
+    .sheet-mask {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      backdrop-filter: blur(1px);
+      z-index: 40;
+      display: flex;
+      align-items: flex-end;
+      animation: fadeIn 0.14s ease;
+    }
+    .sheet-mask.hidden { display: none; }
+    .sheet-panel {
+      width: 100%;
+      max-height: 78%;
+      overflow-y: auto;
+      background: #fff;
+      border-radius: 18px 18px 0 0;
+      padding: 10px 16px 18px;
+      box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.18);
+      animation: slideUp 0.18s ease;
+    }
+    .sheet-handle {
+      width: 36px;
+      height: 4px;
+      border-radius: 99px;
+      background: #cbd5e1;
+      margin: 0 auto 10px;
+    }
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #f1f5f9;
+      margin-bottom: 8px;
+    }
+    .sheet-head h4 { font-size: 14px; font-weight: 800; color: var(--text); }
+    .sheet-close {
+      border: none;
+      background: #f1f5f9;
+      color: #475569;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .sheet-action {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 12px 4px;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #1e293b;
+      cursor: pointer;
+      text-align: left;
+    }
+    .sheet-action:last-child { border-bottom: none; }
+    .sheet-action.danger { color: #dc2626; }
+
+    /* 执行历史抽屉 */
+    .drawer-full {
+      position: absolute;
+      inset: 0;
+      background: #fff;
+      z-index: 45;
+      display: flex;
+      flex-direction: column;
+      animation: slideLeft 0.18s ease;
+    }
+    .drawer-full.hidden { display: none; }
+    .drawer-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .drawer-head h4 { font-size: 14px; font-weight: 800; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .drawer-sub {
+      padding: 8px 14px;
+      background: #f8fafc;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 11.5px;
+      color: #64748b;
+    }
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* 手机内 Toast */
+    .phone-toast {
+      position: absolute;
+      top: 78px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #0f172a;
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 999px;
+      z-index: 60;
+      white-space: nowrap;
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.18s;
+    }
+    .phone-toast.show { opacity: 1; }
+
+    /* 对比决策表 */
+    .compare-wrap {
+      max-width: 1420px;
+      margin: 26px auto 0;
+      padding: 0 20px;
+    }
+    .compare-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .compare-card h3 {
+      padding: 13px 18px;
+      font-size: 14px;
+      font-weight: 800;
+      border-bottom: 1px solid var(--border);
+      background: #f8fafc;
+    }
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .compare-table th, .compare-table td {
+      padding: 10px 14px;
+      border-bottom: 1px solid #f1f5f9;
+      text-align: left;
+      vertical-align: top;
+    }
+    .compare-table th { background: #fafafa; font-size: 11.5px; color: var(--muted); }
+    .compare-table tr:last-child td { border-bottom: none; }
+
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes slideUp { from { transform: translateY(24px); } to { transform: translateY(0); } }
+    @keyframes slideLeft { from { transform: translateX(28px); } to { transform: translateX(0); } }
+  </style>
+</head>
+<body>
+  <header class="proto-header">
+    <div class="proto-header-inner">
+      <div class="proto-title-wrap">
+        <h1>
+          我的任务（/dashboard/my-tasks）移动端优化原型
+          <span class="proto-badge">390px 实机模拟 · 可点交互</span>
+        </h1>
+        <p>覆盖「任务列表」「执行记录」「行动作 Bottom Sheet」「执行历史抽屉」四大场景，且同步惠及 <code>/dashboard/tasks</code>（桌面端零改动）</p>
+      </div>
+      <div class="proto-controls">
+        <div class="seg-group" id="layoutSwitch">
+          <button type="button" class="seg-btn active" data-mode="all">三屏并排对比</button>
+          <button type="button" class="seg-btn" data-mode="current">仅看现状</button>
+          <button type="button" class="seg-btn" data-mode="planA">仅看方案 A（推荐）</button>
+          <button type="button" class="seg-btn" data-mode="planB">仅看方案 B</button>
+        </div>
+        <div class="seg-group" id="sceneSwitch">
+          <button type="button" class="seg-btn active" data-scene="tasks">场景：任务列表</button>
+          <button type="button" class="seg-btn" data-scene="history">场景：执行记录</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <section class="summary-strip">
+    <div class="summary-card">
+      <div class="diag-item">
+        <span class="diag-tag p0">P0</span>
+        <div>
+          <b>顶部 5 层堆叠吃掉 ~330px 首屏</b>
+          <span>重复 h1「我的任务」+ 通栏搜索 + 状态刷新行 + 独占一行的「+ 新建」+ 概览白卡 + 易滑出屏外的 Tab 行，首屏看不到完整任务卡。</span>
+        </div>
+      </div>
+      <div class="diag-item">
+        <span class="diag-tag p0">P0</span>
+        <div>
+          <b>「执行记录」7 行筛选 + 960px 宽表</b>
+          <span>搜索/状态/任务/起止时间/刷新垂直叠满半屏，下方是 9 列 <code>min-w-[960px]</code> 宽表，手机需左右猛滑 2.5 屏才能操作。</span>
+        </div>
+      </div>
+      <div class="diag-item">
+        <span class="diag-tag p1">P1</span>
+        <div>
+          <b>卡片触控热区偏小 + 320px 横溢风险</b>
+          <span><code>minmax(300px,1fr)</code> 在极窄屏溢出；右上角 <code>⋯</code> 仅 24px 浅灰且弹桌面小浮层；操作按钮高度仅 ~24px。</span>
+        </div>
+      </div>
+      <div class="diag-item">
+        <span class="diag-tag p1">P1</span>
+        <div>
+          <b>执行历史抽屉工具条拥挤 &amp; 弹窗边距</b>
+          <span>统计与 5 个操作按钮挤在同一行换行错位；抽屉与新建弹窗缺 iOS 安全区留白，底部保存按钮未等宽。</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="stage" id="stage">
+    <!-- ==================== 1. 现状复现 ==================== -->
+    <div class="col-wrap" data-col="current">
+      <div class="col-meta">
+        <div class="col-meta-top">
+          <h2>现状复现 <span class="pill-bad">痛点基线</span></h2>
+        </div>
+        <p>顶部 5 层堆叠压垮首屏；点「执行记录 →」可见 7 行筛选与 9 列 960px 宽表横滑。</p>
+      </div>
+      <div class="phone" id="phone-current">
+        <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+        <div class="phone-topbar">
+          <span class="ham">☰</span>
+          <span class="page-title">定时任务</span>
+        </div>
+        <div class="phone-body" id="body-current"></div>
+        <div class="phone-toast" id="toast-current"></div>
+      </div>
+    </div>
+
+    <!-- ==================== 2. 方案 A（推荐） ==================== -->
+    <div class="col-wrap" data-col="planA">
+      <div class="col-meta">
+        <div class="col-meta-top">
+          <h2>方案 A：精简顶栏 + 触屏卡片流 + Bottom Sheet <span class="pill-rec">推荐</span></h2>
+        </div>
+        <p>顶部瘦身 ~60%、与工作空间/系统设置同风格；保留完整卡片信息、升级等宽大按钮；执行记录改 1 行筛选抽屉 + 卡片流。</p>
+      </div>
+      <div class="phone" id="phone-planA">
+        <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+        <div class="phone-topbar">
+          <span class="ham">☰</span>
+          <span class="page-title">定时任务</span>
+        </div>
+        <div class="phone-body" id="body-planA"></div>
+        <div class="sheet-mask hidden" id="sheet-planA"></div>
+        <div class="drawer-full hidden" id="drawer-planA"></div>
+        <div class="phone-toast" id="toast-planA"></div>
+      </div>
+    </div>
+
+    <!-- ==================== 3. 方案 B ==================== -->
+    <div class="col-wrap" data-col="planB">
+      <div class="col-meta">
+        <div class="col-meta-top">
+          <h2>方案 B：顶部分段切换 + 状态胶囊 + 紧凑折叠行 <span class="pill-alt">高密度扫读</span></h2>
+        </div>
+        <p>去独立概览卡、把计数融进横滑状态胶囊；任务列表改为可展开紧凑行（一屏看 6 条），适合任务极多的重度用户。</p>
+      </div>
+      <div class="phone" id="phone-planB">
+        <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+        <div class="phone-topbar">
+          <span class="ham">☰</span>
+          <span class="page-title">定时任务</span>
+        </div>
+        <div class="phone-body" id="body-planB"></div>
+        <div class="sheet-mask hidden" id="sheet-planB"></div>
+        <div class="drawer-full hidden" id="drawer-planB"></div>
+        <div class="phone-toast" id="toast-planB"></div>
+      </div>
+    </div>
+  </main>
+
+  <section class="compare-wrap">
+    <div class="compare-card">
+      <h3>方案 A vs 方案 B 核心决策对比（桌面端 &gt;=768px 布局无回归）</h3>
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th style="width:16%">维度</th>
+            <th style="width:28%">现状（390px）</th>
+            <th style="width:28%">方案 A（推荐 · 延续工作空间/系统设置规范）</th>
+            <th style="width:28%">方案 B（极速直选 · 高密度折叠行）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>顶部空间占用</b></td>
+            <td>~330px（重复 h1 + 3 层操作 + 概览 + Tab）</td>
+            <td>~135px（1 行搜索/筛选/+新建 + 轻概览 + 4 格一屏 Tab），首屏直接露出 1.5 张完整任务卡</td>
+            <td>~122px（分段切换 + 搜索/+新建 + 状态胶囊，无独立概览卡）</td>
+          </tr>
+          <tr>
+            <td><b>任务卡片与操作</b></td>
+            <td>24px 浅灰 ⋯ 浮层 + 小号底部按钮；320px 易横溢</td>
+            <td>完整卡片 + 30px 显眼 ⋯ 触发 Bottom Sheet + 底部 3 格等宽大按钮（<code>立即执行 | 历史 | 暂停</code>）</td>
+            <td>默认紧凑单行（带直接开关 + ⋯），点开行才见指令/指标/立即执行（多一次点击）</td>
+          </tr>
+          <tr>
+            <td><b>「执行记录」Tab</b></td>
+            <td>7 行筛选框 + 960px 9 列宽表横滑</td>
+            <td>1 行搜索 + 筛选 Bottom Sheet + 卡片流（点摘要展开 + Trace / 任务日志双大按钮）</td>
+            <td>同方案 A（1 行搜索 + 筛选 Bottom Sheet + 卡片流）</td>
+          </tr>
+          <tr>
+            <td><b>「执行历史」抽屉</b></td>
+            <td>统计与 5 个按钮挤成一团换行错位</td>
+            <td>统计 1 行 + 筛选/折叠/原文独立 1 行，补安全区与紧凑边距</td>
+            <td>同方案 A</td>
+          </tr>
+          <tr>
+            <td><b>改动风险与契约兼容</b></td>
+            <td>—</td>
+            <td><b>最低</b>：直接复用既有 Tab、概览占比条、卡片结构与全部既有前端契约</td>
+            <td>中：隐藏了类型 Tab 与占比条，需要适配部分概览/Tab 契约</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <script>
+    const TASKS = [
+      {
+        id: 42,
+        name: "华东机房 PUE 日报与异常告警",
+        agent: "能效巡检助手",
+        type: "agent",
+        cronText: "每天 08:00",
+        cronRaw: "0 8 * * *",
+        status: 1,
+        health: "error",
+        statusLabel: "连续失败 2 次",
+        prompt: "查询华东一号机房昨日 PUE 均值与峰值，列出告警 Top3 并输出运维建议",
+        lastError: "工具调用超时：metrics_query 超过 30s 未响应（下次自动重试）",
+        runs: 28,
+        rate: "82%",
+        rateLow: true,
+        lastRun: "今天 08:00",
+        nextRun: "明天 08:00",
+        nextRel: "14小时后"
+      },
+      {
+        id: 39,
+        name: "每日业务营收核心指标晨报",
+        agent: "数据分析师",
+        type: "agent",
+        cronText: "每天 09:00",
+        cronRaw: "0 9 * * *",
+        status: 1,
+        health: "ok",
+        statusLabel: "运行中",
+        prompt: "汇总昨日 GMV、客单价、转化率与各区域环比变化，推送至核心经营群",
+        lastError: "",
+        runs: 64,
+        rate: "100%",
+        rateLow: false,
+        lastRun: "昨天 09:00",
+        nextRun: "今天 09:00",
+        nextRel: "12分钟后"
+      },
+      {
+        id: 35,
+        name: "每周五研发工单超时复盘",
+        agent: "研发效能助理",
+        type: "agent",
+        cronText: "每周五 17:30",
+        cronRaw: "30 17 * * 5",
+        status: 1,
+        health: "ok",
+        statusLabel: "运行中",
+        prompt: "统计本周超时未闭环的 P1/P2 工单，按模块归类并生成下周跟进清单",
+        lastError: "",
+        runs: 12,
+        rate: "100%",
+        rateLow: false,
+        lastRun: "上周五 17:30",
+        nextRun: "周五 17:30",
+        nextRel: "4天后"
+      },
+      {
+        id: 31,
+        name: "上海天气与通勤穿衣提醒",
+        agent: "通用助理",
+        type: "agent",
+        cronText: "工作日 07:30",
+        cronRaw: "30 7 * * 1-5",
+        status: 0,
+        health: "paused",
+        statusLabel: "已暂停",
+        prompt: "查询上海徐汇区今日天气、降雨概率与空气质量，给出简短出行建议",
+        lastError: "",
+        runs: 19,
+        rate: "95%",
+        rateLow: false,
+        lastRun: "11-24 07:30",
+        nextRun: "已暂停",
+        nextRel: "已暂停"
+      },
+      {
+        id: 27,
+        name: "月度云成本账单订阅",
+        agent: "报表订阅",
+        type: "saved_report",
+        cronText: "每月 1 日 10:00",
+        cronRaw: "0 10 1 * *",
+        status: 1,
+        health: "ok",
+        statusLabel: "运行中",
+        prompt: "自动导出云资源月度费用明细报表并发送邮件与站内信",
+        lastError: "",
+        runs: 5,
+        rate: "100%",
+        rateLow: false,
+        lastRun: "11-01 10:00",
+        nextRun: "12-01 10:00",
+        nextRel: "1天后"
+      }
+    ];
+
+    const HISTORY = [
+      {
+        id: 901,
+        taskId: 42,
+        taskName: "华东机房 PUE 日报与异常告警",
+        creator: "陈小龙",
+        agent: "能效巡检助手",
+        status: "failed",
+        statusLabel: "失败",
+        time: "今天 08:00:12",
+        duration: "31.4s",
+        trace: "tr_8f31a9c2",
+        summary: "执行失败：调用工具 metrics_query 查询华东一号机房时序库超时（30000ms），已触发第 1 次自动重试队列，预计 5 分钟后再次执行。"
+      },
+      {
+        id: 900,
+        taskId: 39,
+        taskName: "每日业务营收核心指标晨报",
+        creator: "陈小龙",
+        agent: "数据分析师",
+        status: "success",
+        statusLabel: "成功",
+        time: "昨天 09:00:05",
+        duration: "14.2s",
+        trace: "tr_4b72e10a",
+        summary: "昨日总营收 184.62 万元（环比 +6.8%），华东区占比 42.3% 领跑，客单价 312.50 元；异常退款率 0.41% 处于安全阈值内，已同步推送站内信与飞书群。"
+      },
+      {
+        id: 899,
+        taskId: 35,
+        taskName: "每周五研发工单超时复盘",
+        creator: "陈小龙",
+        agent: "研发效能助理",
+        status: "success",
+        statusLabel: "成功",
+        time: "11-27 17:30:04",
+        duration: "18.9s",
+        trace: "tr_9c10d4e5",
+        summary: "本周共关闭工单 73 条，超时未闭环 4 条（集中在数据同步链路 2 条、移动端样式 2 条），已按负责人生成行动清单并发送站内消息。"
+      },
+      {
+        id: 898,
+        taskId: 42,
+        taskName: "华东机房 PUE 日报与异常告警",
+        creator: "陈小龙",
+        agent: "能效巡检助手",
+        status: "failed",
+        statusLabel: "失败",
+        time: "昨天 08:00:10",
+        duration: "30.2s",
+        trace: "tr_2a19c004",
+        summary: "执行失败：Prometheus 节点连接超时，未能获取昨日 00:00–24:00 机柜电表读数。"
+      }
+    ];
+
+    const state = {
+      layout: "all",
+      scene: "tasks",
+      current: { tab: "all", status: "all", q: "" },
+      planA: { tab: "all", status: "all", q: "", ovOpen: false, histStatus: "", histQ: "", histExpanded: {} },
+      planB: { main: "tasks", status: "all", q: "", expandedId: 42, histStatus: "", histQ: "", histExpanded: {} }
+    };
+
+    function showPhoneToast(which, msg) {
+      const el = document.getElementById("toast-" + which);
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), 1800);
+    }
+
+    function filterTasks(list, { tab, status, q }) {
+      return list.filter((t) => {
+        if (tab && tab !== "all" && t.type !== tab) return false;
+        if (status === "running" && t.status !== 1) return false;
+        if (status === "stopped" && t.status !== 0) return false;
+        if (status === "attn" && t.health !== "error") return false;
+        if (q) {
+          const kw = q.toLowerCase();
+          if (!t.name.toLowerCase().includes(kw) && !t.prompt.toLowerCase().includes(kw)) return false;
+        }
+        return true;
+      });
+    }
+
+    function filterHistory(list, { histStatus, histQ }) {
+      return list.filter((h) => {
+        if (histStatus && h.status !== histStatus) return false;
+        if (histQ) {
+          const kw = histQ.toLowerCase();
+          if (!h.taskName.toLowerCase().includes(kw) && !h.summary.toLowerCase().includes(kw)) return false;
+        }
+        return true;
+      });
+    }
+
+    /* ================= 渲染现状 ================= */
+    function renderCurrent() {
+      const box = document.getElementById("body-current");
+      const isHist = state.scene === "history" || state.current.tab === "history";
+      const list = filterTasks(TASKS, { tab: state.current.tab === "history" ? "all" : state.current.tab, status: state.current.status, q: state.current.q });
+
+      let html = `<div class="cur-wrap">
+        <div class="cur-callout">▲ 顶部重复 h1 + 3 层按钮 + 概览 + Tab 吃掉 ~330px，第一张卡被压到底部</div>
+        <div class="cur-h1">我的任务</div>
+        <div class="cur-stack">
+          <div class="search-shell">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+            <input value="${state.current.q}" placeholder="搜索任务名称或指令..." oninput="state.current.q=this.value;renderCurrent()" />
+          </div>
+          <div class="cur-row">
+            <select class="cur-select" onchange="state.current.status=this.value;renderCurrent()">
+              <option value="all" ${state.current.status==='all'?'selected':''}>状态：全部</option>
+              <option value="running" ${state.current.status==='running'?'selected':''}>状态：运行中</option>
+              <option value="stopped" ${state.current.status==='stopped'?'selected':''}>状态：已暂停</option>
+              <option value="attn" ${state.current.status==='attn'?'selected':''}>状态：需处理</option>
+            </select>
+            <button type="button" class="btn btn-outline" style="width:36px;height:36px" onclick="showPhoneToast('current','已刷新任务列表')">↻</button>
+          </div>
+          <button type="button" class="btn btn-primary" style="height:36px;width:100%;font-size:13px" onclick="showPhoneToast('current','打开新建任务弹窗')">+ 新建</button>
+        </div>
+
+        <div class="cur-overview">
+          <b style="font-size:13px">80% 在运行</b>
+          <span style="font-size:11px;color:#94a3b8">共 5 个</span>
+          <span style="font-size:11px;color:#475569">运行中 4 · 已暂停 1 · <b style="color:#dc2626">需处理 1</b></span>
+          <span style="font-size:11px;color:#94a3b8;width:100%">下一次 <b style="color:#4c4ce6">12分钟后</b> 每日业务营收核心指标晨报</span>
+        </div>
+
+        <div class="cur-tabs no-scrollbar">
+          <button class="cur-tab ${!isHist && state.current.tab==='all'?'active':''}" onclick="state.scene='tasks';state.current.tab='all';syncSceneBtns();renderAll()">全部任务 5</button>
+          <button class="cur-tab ${!isHist && state.current.tab==='agent'?'active':''}" onclick="state.scene='tasks';state.current.tab='agent';syncSceneBtns();renderAll()">智能体任务 4</button>
+          <button class="cur-tab ${!isHist && state.current.tab==='saved_report'?'active':''}" onclick="state.scene='tasks';state.current.tab='saved_report';syncSceneBtns();renderAll()">报表订阅 1</button>
+          <button class="cur-tab ${isHist?'active':''}" onclick="state.scene='history';state.current.tab='history';syncSceneBtns();renderAll()">执行记录 →</button>
+        </div>`;
+
+      if (isHist) {
+        html += `
+          <div class="cur-callout">▲ 筛选条件竖排 7 行 + 下方 960px 9 列宽表需左右猛滑</div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:7px">
+            <input class="input-box" style="padding:7px 10px" placeholder="搜索任务名 / 创建人 / 摘要 / Trace..." />
+            <select class="cur-select"><option>状态：全部</option></select>
+            <select class="cur-select"><option>任务：全部</option></select>
+            <input type="datetime-local" class="input-box" style="padding:6px 8px" />
+            <input type="datetime-local" class="input-box" style="padding:6px 8px" />
+            <button class="btn btn-outline" style="height:34px;font-size:12px">↻ 刷新</button>
+            <span style="font-size:11px;color:#94a3b8">共 4 条</span>
+          </div>
+          <div class="cur-table-wrap">
+            <table class="cur-table">
+              <thead><tr><th>任务</th><th>创建人</th><th>Agent</th><th>状态</th><th>时间</th><th>耗时</th><th>Trace</th><th>摘要</th><th>操作</th></tr></thead>
+              <tbody>
+                ${HISTORY.map(h => `<tr>
+                  <td><b>${h.taskName}</b></td>
+                  <td>${h.creator}</td>
+                  <td>${h.agent}</td>
+                  <td><span class="tag ${h.status==='failed'?'tag-err':'tag-ok'}">${h.statusLabel}</span></td>
+                  <td>${h.time}</td>
+                  <td>${h.duration}</td>
+                  <td style="font-family:monospace;color:#4c4ce6">${h.trace}</td>
+                  <td>${h.summary.slice(0,26)}…</td>
+                  <td style="color:#4c4ce6;font-weight:700">Trace / 日志</td>
+                </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>`;
+      } else {
+        html += list.map(t => `
+          <article class="task-card ${t.health==='error'?'err':t.status===0?'paused':''}">
+            <div class="tc-head">
+              <span class="dot ${t.health==='error'?'err':t.status===1?'ok':'off'}" style="margin-top:5px"></span>
+              <h3>${t.name}</h3>
+              <button style="border:none;background:transparent;color:#cbd5e1;font-size:15px;width:24px;height:24px;cursor:pointer" onclick="showPhoneToast('current','24px 浅灰小按钮易误触')">⋯</button>
+            </div>
+            <div class="tc-meta">
+              <span class="tag tag-agent">${t.agent}</span>
+              <span style="font-weight:700;color:#334155;border-bottom:1px dashed #cbd5e1">${t.cronText}</span>
+              <span class="tag ${t.health==='error'?'tag-err':t.status===1?'tag-ok':'tag-off'}">${t.statusLabel}</span>
+            </div>
+            <p class="tc-prompt">"${t.prompt}"</p>
+            ${t.lastError ? `<div class="tc-err-box">⚠ ${t.lastError}</div>` : ""}
+            <div style="font-size:11px;color:#64748b">运行 <b>${t.runs}</b> 次 · 成功率 <b style="color:${t.rateLow?'#dc2626':'#0f172a'}">${t.rate}</b></div>
+            <div style="display:flex;gap:10px;border-top:1px dashed #f1f5f9;padding-top:6px;font-size:11px;color:#64748b">
+              <span>上次 <b>${t.lastRun}</b></span>
+              <span>下次 <b style="color:#4c4ce6">${t.nextRel}</b></span>
+            </div>
+            <div style="display:flex;gap:6px;border-top:1px solid #f1f5f9;padding-top:7px">
+              <button class="btn btn-primary" style="padding:4px 9px;font-size:11px" onclick="showPhoneToast('current','触发立即执行')">立即执行</button>
+              <button class="btn btn-outline" style="padding:4px 9px;font-size:11px" onclick="showPhoneToast('current','打开执行历史')">历史</button>
+              <span style="flex:1"></span>
+              <button class="btn btn-ghost" style="padding:4px 7px;font-size:11px" onclick="showPhoneToast('current','切换启停')">${t.status===1?'暂停':'恢复'}</button>
+            </div>
+          </article>
+        `).join("");
+      }
+
+      html += `</div>`;
+      box.innerHTML = html;
+    }
+
+    /* ================= 渲染方案 A（推荐） ================= */
+    function renderPlanA() {
+      const box = document.getElementById("body-planA");
+      const isHist = state.scene === "history" || state.planA.tab === "history";
+      const list = filterTasks(TASKS, { tab: state.planA.tab === "history" ? "all" : state.planA.tab, status: state.planA.status, q: state.planA.q });
+      const histList = filterHistory(HISTORY, state.planA);
+      const hasFilter = state.planA.status !== "all";
+      const hasHistFilter = Boolean(state.planA.histStatus);
+
+      let html = `<div class="a-wrap">
+        <div class="a-toolbar-card">
+          ${!isHist ? `
+          <div class="a-row1">
+            <div class="search-shell">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+              <input value="${state.planA.q}" placeholder="搜索任务名或指令…" oninput="state.planA.q=this.value;renderPlanA()" />
+            </div>
+            <button type="button" class="btn btn-outline" style="height:34px;padding:0 9px;font-size:12px;${hasFilter?'border-color:#4c4ce6;color:#4c4ce6;background:#eef0ff':''}" onclick="openFilterSheet('planA')">
+              筛选${hasFilter?'<span style="width:6px;height:6px;border-radius:99px;background:#4c4ce6"></span>':''}
+            </button>
+            <button type="button" class="btn btn-primary" style="height:34px;padding:0 11px;font-size:12px" onclick="openCreateTemplateSheet('planA')">+ 新建</button>
+          </div>
+
+          <div class="a-overview">
+            <div class="a-ov-line">
+              <span class="a-ov-pct">80% 运行</span>
+              <div class="a-ov-chips no-scrollbar">
+                <button class="mini-chip ${state.planA.status==='running'?'active':''}" onclick="state.planA.status=state.planA.status==='running'?'all':'running';renderPlanA()"><span class="dot ok" style="width:6px;height:6px"></span>跑 4</button>
+                <button class="mini-chip ${state.planA.status==='stopped'?'active':''}" onclick="state.planA.status=state.planA.status==='stopped'?'all':'stopped';renderPlanA()"><span class="dot off" style="width:6px;height:6px"></span>停 1</button>
+                <button class="mini-chip danger ${state.planA.status==='attn'?'active':''}" onclick="state.planA.status=state.planA.status==='attn'?'all':'attn';renderPlanA()">⚠ 1</button>
+              </div>
+              <button type="button" class="btn btn-ghost" style="font-size:11px;padding:2px 5px" onclick="state.planA.ovOpen=!state.planA.ovOpen;renderPlanA()">${state.planA.ovOpen?'收起 ⌃':'详情 ⌄'}</button>
+            </div>
+            ${state.planA.ovOpen ? `
+            <div class="ov-bar">
+              <span style="width:60%;background:#10b981"></span>
+              <span style="width:20%;background:#cbd5e1"></span>
+              <span style="width:20%;background:#ef4444"></span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#64748b">
+              <span>下一次</span>
+              <b style="color:#4c4ce6">12分钟后</b>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">每日业务营收核心指标晨报</span>
+            </div>` : ""}
+          </div>` : `
+          <div class="a-row1">
+            <div class="search-shell">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+              <input value="${state.planA.histQ}" placeholder="搜索任务名 / 摘要 / Trace…" oninput="state.planA.histQ=this.value;renderPlanA()" />
+            </div>
+            <button type="button" class="btn btn-outline" style="height:34px;padding:0 9px;font-size:12px;${hasHistFilter?'border-color:#4c4ce6;color:#4c4ce6;background:#eef0ff':''}" onclick="openHistFilterSheet('planA')">
+              筛选${hasHistFilter?'<span style="width:6px;height:6px;border-radius:99px;background:#4c4ce6"></span>':''}
+            </button>
+            <button type="button" class="btn btn-outline" style="width:34px;height:34px;font-size:14px" onclick="showPhoneToast('planA','已刷新执行记录')">↻</button>
+          </div>`}
+
+          <div class="a-tabs">
+            <button class="a-tab ${!isHist && state.planA.tab==='all'?'active':''}" onclick="state.scene='tasks';state.planA.tab='all';syncSceneBtns();renderAll()">全部<span class="cnt">5</span></button>
+            <button class="a-tab ${!isHist && state.planA.tab==='agent'?'active':''}" onclick="state.scene='tasks';state.planA.tab='agent';syncSceneBtns();renderAll()">智能体<span class="cnt">4</span></button>
+            <button class="a-tab ${!isHist && state.planA.tab==='saved_report'?'active':''}" onclick="state.scene='tasks';state.planA.tab='saved_report';syncSceneBtns();renderAll()">订阅<span class="cnt">1</span></button>
+            <button class="a-tab ${isHist?'active':''}" onclick="state.scene='history';state.planA.tab='history';syncSceneBtns();renderAll()">执行记录</button>
+          </div>
+        </div>`;
+
+      if (isHist) {
+        html += `<div style="display:flex;justify-content:space-between;align-items:center;padding:0 2px;font-size:11px;color:#64748b">
+          <span>共 <b>${histList.length}</b> 条执行记录</span>
+          ${hasHistFilter ? `<button style="border:none;background:transparent;color:#4c4ce6;font-weight:700;cursor:pointer" onclick="state.planA.histStatus='';renderPlanA()">重置筛选</button>` : '<span>点击摘要展开全文</span>'}
+        </div>`;
+        html += histList.map(h => {
+          const exp = Boolean(state.planA.histExpanded[h.id]);
+          return `<div class="hist-card ${h.status==='failed'?'fail':''}">
+            <div class="hist-head">
+              <span class="hist-title">${h.taskName}</span>
+              <span class="tag ${h.status==='failed'?'tag-err':'tag-ok'}">${h.statusLabel}</span>
+            </div>
+            <div class="hist-sub">
+              <span class="tag tag-agent">${h.agent}</span>
+              <span>${h.time}</span>
+              <span>· 耗时 <b>${h.duration}</b></span>
+            </div>
+            <div class="hist-sum ${exp?'':'clamp'}" onclick="state.planA.histExpanded[${h.id}]=!state.planA.histExpanded[${h.id}];renderPlanA()">${h.summary}</div>
+            <div class="hist-foot">
+              <button class="btn btn-outline" style="color:#4c4ce6;border-color:#c7d2fe;background:#eef0ff" onclick="showPhoneToast('planA','打开 Trace ${h.trace}')">Trace ${h.trace.slice(0,8)}…</button>
+              <button class="btn btn-outline" onclick="openLogsDrawer('planA', ${h.taskId})">查看任务日志</button>
+            </div>
+          </div>`;
+        }).join("");
+      } else {
+        if (state.planA.status !== "stopped") {
+          html += `<div class="attn-bar">
+            <span>⚠</span>
+            <span class="attn-txt"><b>华东机房 PUE 日报…</b> 连续失败 2 次</span>
+            <button onclick="state.planA.status=state.planA.status==='attn'?'all':'attn';renderPlanA()">${state.planA.status==='attn'?'看全部':'只看异常'}</button>
+          </div>`;
+        }
+        html += list.map(t => `
+          <article class="task-card ${t.health==='error'?'err':t.status===0?'paused':''}">
+            <div class="tc-head">
+              <span class="dot ${t.health==='error'?'err':t.status===1?'ok':'off'}" style="margin-top:6px"></span>
+              <h3>${t.name}</h3>
+              <button type="button" class="more-btn" title="更多操作" onclick="openTaskActionSheet('planA', ${t.id})">⋯</button>
+            </div>
+            <div class="tc-meta">
+              <span class="tag tag-agent">${t.agent}</span>
+              <span style="font-weight:700;color:#334155">${t.cronText}</span>
+              <span class="tag ${t.health==='error'?'tag-err':t.status===1?'tag-ok':'tag-off'}">${t.statusLabel}</span>
+              ${t.type==='saved_report'?'<span class="tag tag-report">报表订阅</span>':''}
+            </div>
+            <p class="tc-prompt">"${t.prompt}"</p>
+            ${t.lastError ? `<div class="tc-err-box">⚠ ${t.lastError}</div>` : ""}
+            <div class="tc-stats">
+              <span>运行 <b>${t.runs}</b> 次 · 成功率 <b class="${t.rateLow?'low':''}">${t.rate}</b></span>
+              <span>下次 <b style="color:${t.status===1?'#4c4ce6':'#94a3b8'}">${t.nextRel}</b></span>
+            </div>
+            <div class="tc-actions">
+              <button type="button" class="btn btn-primary" onclick="showPhoneToast('planA','已触发「${t.name.slice(0,8)}…」立即执行')">▶ 立即执行</button>
+              <button type="button" class="btn btn-outline" onclick="openLogsDrawer('planA', ${t.id})">执行历史</button>
+              <button type="button" class="btn btn-outline" style="color:${t.status===1?'#64748b':'#047857'}" onclick="toggleTaskStatus(${t.id},'planA')">${t.status===1?'暂停':'恢复'}</button>
+            </div>
+          </article>
+        `).join("");
+      }
+
+      html += `</div>`;
+      box.innerHTML = html;
+    }
+
+    /* ================= 渲染方案 B（高密度折叠行） ================= */
+    function renderPlanB() {
+      const box = document.getElementById("body-planB");
+      const isHist = state.scene === "history" || state.planB.main === "history";
+      const list = filterTasks(TASKS, { tab: "all", status: state.planB.status, q: state.planB.q });
+      const histList = filterHistory(HISTORY, state.planB);
+
+      let html = `<div class="b-wrap">
+        <div class="b-seg">
+          <button class="${!isHist?'active':''}" onclick="state.scene='tasks';state.planB.main='tasks';syncSceneBtns();renderAll()">任务列表 (5)</button>
+          <button class="${isHist?'active':''}" onclick="state.scene='history';state.planB.main='history';syncSceneBtns();renderAll()">执行记录 (4)</button>
+        </div>`;
+
+      if (!isHist) {
+        html += `
+        <div class="a-row1">
+          <div class="search-shell">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+            <input value="${state.planB.q}" placeholder="搜索任务名或指令…" oninput="state.planB.q=this.value;renderPlanB()" />
+          </div>
+          <button type="button" class="btn btn-outline" style="width:34px;height:34px" onclick="showPhoneToast('planB','已刷新')">↻</button>
+          <button type="button" class="btn btn-primary" style="height:34px;padding:0 11px;font-size:12px" onclick="openCreateTemplateSheet('planB')">+ 新建</button>
+        </div>
+        <div class="b-pills no-scrollbar">
+          <button class="b-pill ${state.planB.status==='all'?'active':''}" onclick="state.planB.status='all';renderPlanB()">全部 5</button>
+          <button class="b-pill danger ${state.planB.status==='attn'?'active':''}" onclick="state.planB.status='attn';renderPlanB()">⚠ 需处理 1</button>
+          <button class="b-pill ${state.planB.status==='running'?'active':''}" onclick="state.planB.status='running';renderPlanB()">运行中 4</button>
+          <button class="b-pill ${state.planB.status==='stopped'?'active':''}" onclick="state.planB.status='stopped';renderPlanB()">已暂停 1</button>
+        </div>`;
+
+        html += list.map(t => {
+          const open = state.planB.expandedId === t.id;
+          return `<div class="b-row-card ${t.health==='error'?'err':''}">
+            <div class="b-row-main" onclick="state.planB.expandedId=state.planB.expandedId===${t.id}?null:${t.id};renderPlanB()">
+              <span class="dot ${t.health==='error'?'err':t.status===1?'ok':'off'}"></span>
+              <div class="b-row-info">
+                <div class="b-row-title">${t.name}</div>
+                <div class="b-row-sub">
+                  <span>${t.cronText}</span>
+                  <span>·</span>
+                  <b>${t.status===1?'下次 '+t.nextRel:'已暂停'}</b>
+                  <span>· ${t.rate}</span>
+                </div>
+              </div>
+              <button type="button" class="b-switch ${t.status===1?'on':''}" title="启停开关" onclick="event.stopPropagation();toggleTaskStatus(${t.id},'planB')"></button>
+              <button type="button" class="more-btn" style="width:28px;height:28px" onclick="event.stopPropagation();openTaskActionSheet('planB', ${t.id})">⋯</button>
+            </div>
+            ${open ? `
+            <div class="b-row-detail">
+              <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center">
+                <span class="tag tag-agent">${t.agent}</span>
+                <span class="tag ${t.health==='error'?'tag-err':t.status===1?'tag-ok':'tag-off'}">${t.statusLabel}</span>
+                <span style="margin-left:auto;color:#64748b">运行 <b>${t.runs}</b> 次 · 上次 ${t.lastRun}</span>
+              </div>
+              <p style="color:#475569;line-height:1.45">"${t.prompt}"</p>
+              ${t.lastError ? `<div class="tc-err-box">⚠ ${t.lastError}</div>` : ""}
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding-top:2px">
+                <button class="btn btn-primary" style="height:32px;font-size:12px" onclick="showPhoneToast('planB','已触发立即执行')">▶ 立即执行</button>
+                <button class="btn btn-outline" style="height:32px;font-size:12px" onclick="openLogsDrawer('planB', ${t.id})">执行历史</button>
+              </div>
+            </div>` : ""}
+          </div>`;
+        }).join("");
+      } else {
+        html += `
+        <div class="a-row1">
+          <div class="search-shell">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+            <input value="${state.planB.histQ}" placeholder="搜索任务名 / 摘要…" oninput="state.planB.histQ=this.value;renderPlanB()" />
+          </div>
+          <button type="button" class="btn btn-outline" style="height:34px;padding:0 9px;font-size:12px" onclick="openHistFilterSheet('planB')">筛选</button>
+        </div>`;
+        html += histList.map(h => `
+          <div class="hist-card ${h.status==='failed'?'fail':''}">
+            <div class="hist-head">
+              <span class="hist-title">${h.taskName}</span>
+              <span class="tag ${h.status==='failed'?'tag-err':'tag-ok'}">${h.statusLabel}</span>
+            </div>
+            <div class="hist-sub"><span>${h.agent}</span><span>· ${h.time}</span><span>· ${h.duration}</span></div>
+            <div class="hist-sum clamp">${h.summary}</div>
+            <div class="hist-foot">
+              <button class="btn btn-outline" style="color:#4c4ce6;border-color:#c7d2fe;background:#eef0ff" onclick="showPhoneToast('planB','打开 Trace')">Trace</button>
+              <button class="btn btn-outline" onclick="openLogsDrawer('planB', ${h.taskId})">任务日志</button>
+            </div>
+          </div>
+        `).join("");
+      }
+
+      html += `</div>`;
+      box.innerHTML = html;
+    }
+
+    /* ================= 交互：Bottom Sheet & 执行历史抽屉 ================= */
+    function closeSheet(which) {
+      document.getElementById("sheet-" + which).classList.add("hidden");
+    }
+
+    function openSheet(which, title, innerHtml) {
+      const mask = document.getElementById("sheet-" + which);
+      mask.innerHTML = `<div class="sheet-panel" onclick="event.stopPropagation()">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <h4>${title}</h4>
+          <button type="button" class="sheet-close" onclick="closeSheet('${which}')">关闭</button>
+        </div>
+        ${innerHtml}
+      </div>`;
+      mask.onclick = () => closeSheet(which);
+      mask.classList.remove("hidden");
+    }
+
+    function openFilterSheet(which) {
+      const st = state[which];
+      const opts = [
+        ["all", "全部状态"],
+        ["running", "运行中（4）"],
+        ["stopped", "已暂停（1）"],
+        ["attn", "需处理 / 异常（1）"]
+      ];
+      openSheet(which, "筛选与操作", `
+        <div style="margin-bottom:12px">
+          <div style="font-size:11.5px;font-weight:700;color:#64748b;margin-bottom:8px">按任务状态</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
+            ${opts.map(([k, label]) => `<button type="button" class="btn ${st.status===k?'btn-primary':'btn-outline'}" style="height:36px;font-size:12px" onclick="state.${which}.status='${k}';closeSheet('${which}');renderAll()">${label}</button>`).join("")}
+          </div>
+        </div>
+        <button type="button" class="btn btn-outline" style="width:100%;height:38px;font-size:12.5px" onclick="closeSheet('${which}');showPhoneToast('${which}','已刷新最新任务状态')">↻ 刷新任务列表</button>
+      `);
+    }
+
+    function openHistFilterSheet(which) {
+      const st = state[which];
+      openSheet(which, "筛选执行记录", `
+        <div style="display:flex;flex-direction:column;gap:10px;font-size:12px">
+          <div>
+            <div style="font-weight:700;color:#64748b;margin-bottom:6px">执行状态</div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
+              <button class="btn ${st.histStatus===''?'btn-primary':'btn-outline'}" style="height:34px;font-size:12px" onclick="state.${which}.histStatus='';closeSheet('${which}');renderAll()">全部</button>
+              <button class="btn ${st.histStatus==='success'?'btn-primary':'btn-outline'}" style="height:34px;font-size:12px" onclick="state.${which}.histStatus='success';closeSheet('${which}');renderAll()">成功</button>
+              <button class="btn ${st.histStatus==='failed'?'btn-primary':'btn-outline'}" style="height:34px;font-size:12px" onclick="state.${which}.histStatus='failed';closeSheet('${which}');renderAll()">失败</button>
+            </div>
+          </div>
+          <div>
+            <div style="font-weight:700;color:#64748b;margin-bottom:5px">关联任务</div>
+            <select class="cur-select" style="width:100%"><option>全部任务</option>${TASKS.map(t=>`<option>${t.name}</option>`).join("")}</select>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <div><div style="font-weight:700;color:#64748b;margin-bottom:4px">开始时间</div><input type="date" class="input-box" style="padding:6px 8px" /></div>
+            <div><div style="font-weight:700;color:#64748b;margin-bottom:4px">结束时间</div><input type="date" class="input-box" style="padding:6px 8px" /></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px">
+            <button class="btn btn-outline" style="height:36px" onclick="state.${which}.histStatus='';closeSheet('${which}');renderAll()">重置</button>
+            <button class="btn btn-primary" style="height:36px" onclick="closeSheet('${which}');showPhoneToast('${which}','已应用筛选条件')">应用筛选</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function openTaskActionSheet(which, taskId) {
+      const t = TASKS.find(x => x.id === taskId);
+      if (!t) return;
+      openSheet(which, t.name, `
+        <button class="sheet-action" onclick="closeSheet('${which}');showPhoneToast('${which}','已触发「${t.name.slice(0,8)}…」立即执行')"><span>▶</span><span>立即执行一次</span></button>
+        <button class="sheet-action" onclick="closeSheet('${which}');showPhoneToast('${which}','进入编辑任务表单')"><span>✏️</span><span>编辑任务配置</span></button>
+        <button class="sheet-action" onclick="closeSheet('${which}');openLogsDrawer('${which}', ${t.id})"><span>🕒</span><span>查看执行历史</span></button>
+        <button class="sheet-action" onclick="closeSheet('${which}');toggleTaskStatus(${t.id}, '${which}')"><span>${t.status===1?'⏸':'▶️'}</span><span>${t.status===1?'暂停自动调度':'恢复自动调度'}</span></button>
+        <button class="sheet-action danger" onclick="closeSheet('${which}');showPhoneToast('${which}','弹出删除二次确认')"><span>🗑</span><span>删除任务</span></button>
+      `);
+    }
+
+    function openCreateTemplateSheet(which) {
+      openSheet(which, "新建定时任务 · 选择起点", `
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="background:#eef0ff;color:#3730a3;font-size:11.5px;padding:8px 10px;border-radius:10px">先选一个模板预填周期、指令与输出要求，再改对象即可。</div>
+          <button class="btn btn-outline" style="justify-content:flex-start;padding:10px 12px;height:auto;flex-direction:column;align-items:flex-start;gap:2px" onclick="closeSheet('${which}');showPhoneToast('${which}','已套用「每日指标报表」模板')">
+            <b style="font-size:13px">📊 每日 / 每周指标报表</b>
+            <span style="font-size:11px;color:#64748b;font-weight:400">每天 08:00 · 查核心指标并推送站内消息</span>
+          </button>
+          <button class="btn btn-outline" style="justify-content:flex-start;padding:10px 12px;height:auto;flex-direction:column;align-items:flex-start;gap:2px" onclick="closeSheet('${which}');showPhoneToast('${which}','已套用「阈值巡检/告警」模板')">
+            <b style="font-size:13px">🔔 阈值巡检 / 告警</b>
+            <span style="font-size:11px;color:#64748b;font-weight:400">每小时 · 异常显著标出，正常一句简报</span>
+          </button>
+          <button class="btn btn-outline" style="border-style:dashed;height:38px;font-size:12.5px" onclick="closeSheet('${which}');showPhoneToast('${which}','从空白开始填写')">从空白开始</button>
+        </div>
+      `);
+    }
+
+    function openLogsDrawer(which, taskId) {
+      const t = TASKS.find(x => x.id === taskId) || TASKS[0];
+      const drawer = document.getElementById("drawer-" + which);
+      let onlyFail = false;
+      let compact = false;
+
+      function paint() {
+        const items = HISTORY.filter(h => !onlyFail || h.status === "failed");
+        drawer.innerHTML = `
+          <div class="drawer-head">
+            <button type="button" class="btn btn-outline" style="height:30px;padding:0 9px;font-size:12px" onclick="document.getElementById('drawer-${which}').classList.add('hidden')">← 返回</button>
+            <h4>${t.name}</h4>
+          </div>
+          <div class="drawer-sub">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span>最近 <b style="color:#0f172a">4</b> 次</span>
+              <span>· 成功 <b style="color:#047857">2</b></span>
+              <span>· 失败 <b style="color:#dc2626">2</b></span>
+              <span style="margin-left:auto">均耗 <b style="color:#0f172a">23.7s</b></span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;overflow-x:auto" class="no-scrollbar">
+              <button class="mini-chip ${!onlyFail?'active':''}" id="d-all-${which}">全部</button>
+              <button class="mini-chip danger ${onlyFail?'active':''}" id="d-fail-${which}">只看失败 2</button>
+              <span style="width:1px;height:12px;background:#cbd5e1"></span>
+              <button class="mini-chip ${compact?'active':''}" id="d-cmp-${which}">${compact?'⌄ 展开正文':'⌃ 全部折叠'}</button>
+            </div>
+          </div>
+          <div class="drawer-body">
+            <div style="background:#f1f5f9;border-radius:8px;padding:5px 9px;font-size:11.5px;font-weight:800;color:#334155">今天 · ${items.length} 次执行</div>
+            ${items.map(h => compact ? `
+              <div style="display:flex;align-items:center;gap:6px;padding:7px 8px;border:1px solid #f1f5f9;border-radius:8px;font-size:11.5px">
+                <span class="dot ${h.status==='failed'?'err':'ok'}"></span>
+                <b style="white-space:nowrap">${h.time.split(' ')[1]||h.time}</b>
+                <span class="tag ${h.status==='failed'?'tag-err':'tag-ok'}">${h.statusLabel}</span>
+                <span style="color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${h.summary}</span>
+              </div>
+            ` : `
+              <div class="hist-card ${h.status==='failed'?'fail':''}">
+                <div class="hist-head">
+                  <span style="font-size:12px;font-weight:800">${h.time}</span>
+                  <span class="tag ${h.status==='failed'?'tag-err':'tag-ok'}">${h.statusLabel} · ${h.duration}</span>
+                </div>
+                <div class="hist-sum">${h.summary}</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px">
+                  <button class="btn btn-outline" style="height:28px;padding:0 9px;font-size:11px" onclick="showPhoneToast('${which}','展开执行步骤（3 步）')">执行步骤 (3) ⌄</button>
+                  <button class="btn btn-ghost" style="color:#4c4ce6;font-size:11.5px;padding:4px 6px" onclick="showPhoneToast('${which}','打开完整 Trace 链路')">完整链路 →</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>`;
+
+        document.getElementById("d-all-" + which).onclick = () => { onlyFail = false; paint(); };
+        document.getElementById("d-fail-" + which).onclick = () => { onlyFail = true; paint(); };
+        document.getElementById("d-cmp-" + which).onclick = () => { compact = !compact; paint(); };
+      }
+
+      paint();
+      drawer.classList.remove("hidden");
+    }
+
+    function toggleTaskStatus(taskId, which) {
+      const t = TASKS.find(x => x.id === taskId);
+      if (!t) return;
+      t.status = t.status === 1 ? 0 : 1;
+      t.health = t.status === 1 ? "ok" : "paused";
+      t.statusLabel = t.status === 1 ? "运行中" : "已暂停";
+      t.nextRel = t.status === 1 ? "明天 08:00" : "已暂停";
+      showPhoneToast(which, t.status === 1 ? "已恢复自动调度" : "已暂停自动调度");
+      renderAll();
+    }
+
+    function syncSceneBtns() {
+      document.querySelectorAll("#sceneSwitch .seg-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.scene === state.scene);
+      });
+    }
+
+    function renderAll() {
+      renderCurrent();
+      renderPlanA();
+      renderPlanB();
+    }
+
+    document.querySelectorAll("#layoutSwitch .seg-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.layout = btn.dataset.mode;
+        document.querySelectorAll("#layoutSwitch .seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+        const stage = document.getElementById("stage");
+        stage.classList.toggle("single", state.layout !== "all");
+        document.querySelectorAll(".col-wrap").forEach(col => {
+          col.classList.toggle("hidden", state.layout !== "all" && col.dataset.col !== state.layout);
+        });
+      });
+    });
+
+    document.querySelectorAll("#sceneSwitch .seg-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.scene = btn.dataset.scene;
+        state.current.tab = state.scene === "history" ? "history" : "all";
+        state.planA.tab = state.scene === "history" ? "history" : "all";
+        state.planB.main = state.scene;
+        syncSceneBtns();
+        renderAll();
+      });
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>

@@ -8,7 +8,7 @@
     移动端 Dashboard 主容器为 p-0，这里在 <640px 补齐内边距避免内容贴边；
     sm 以上由 Dashboard 外层提供留白，此处归零不叠加。
   -->
-  <div class="px-4 py-4 sm:px-0 sm:py-0">
+  <div class="px-4 py-3 sm:px-0 sm:py-0">
     <TaskCenter personal-only />
   </div>
 </template>
