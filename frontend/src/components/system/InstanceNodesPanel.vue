@@ -472,7 +472,7 @@ onUnmounted(() => {
         >
           {{ option.label }}
         </button>
-        <div class="ml-auto flex items-center gap-2">
+        <div class="flex w-full items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end">
           <button
             type="button"
             class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition"
@@ -550,7 +550,7 @@ onUnmounted(() => {
                 <button
                   v-if="canSaveAlias"
                   type="button"
-                  class="text-gray-300 opacity-0 transition hover:text-primary group-hover:opacity-100"
+                  class="text-gray-400 opacity-100 transition hover:text-primary sm:text-gray-300 sm:opacity-0 sm:group-hover:opacity-100"
                   title="编辑别名"
                   @click="openAlias(item, $event)"
                 >

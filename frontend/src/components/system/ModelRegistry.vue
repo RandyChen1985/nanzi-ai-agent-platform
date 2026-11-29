@@ -641,6 +641,22 @@ const closeFloatingMenus = () => {
     showModelPicker.value = false
 }
 
+// 移动端（<768px）筛选与行操作底部抽屉状态
+const showMobileModelFilterSheet = ref(false)
+const mobileActionModel = ref<AIModel | null>(null)
+const activeModelFilterCount = computed(() =>
+    (modelProviderFilter.value !== 'all' ? 1 : 0)
+    + (modelTypeFilter.value !== 'all' ? 1 : 0)
+    + (modelStatusFilter.value !== 'all' ? 1 : 0),
+)
+const runMobileModelAction = (action: 'clone' | 'delete') => {
+    const target = mobileActionModel.value
+    mobileActionModel.value = null
+    if (!target) return
+    if (action === 'clone') cloneModel(target)
+    else deleteModel(target)
+}
+
 // Expose refresh to parent if needed
 defineExpose({ refresh: fetchModels })
 
@@ -656,16 +672,46 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="registry-scroll h-full min-h-0 overflow-y-auto pb-6 p-1">
+  <div class="registry-scroll h-full min-h-0 overflow-y-auto overflow-x-hidden pb-6 p-1">
       <div class="bg-white shadow rounded-lg overflow-hidden">
-         <div class="p-4 border-b border-gray-100 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <h3 class="text-lg font-medium text-gray-900">AI 模型注册表</h3>
-            <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+         <div class="p-3 md:p-4 border-b border-gray-100 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <h3 class="hidden md:block text-lg font-medium text-gray-900">AI 模型注册表</h3>
+            <!-- 移动端（<768px）1 行紧凑工具条：3 个筛选下拉收进 Bottom Sheet，避免 6 行竖排吃掉半屏 -->
+            <div class="flex md:hidden items-center gap-1.5">
                 <input
                     v-model="modelSearchQuery"
                     type="search"
                     placeholder="搜索模型名称或 ID..."
-                    class="w-full sm:w-52 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                    class="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+                <button
+                    type="button"
+                    class="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-medium shadow-sm transition-colors"
+                    :class="activeModelFilterCount ? 'border-primary/40 bg-primary/5 text-primary' : 'border-gray-300 bg-white text-gray-700'"
+                    @click="showMobileModelFilterSheet = true"
+                >
+                    筛选
+                    <span
+                        v-if="activeModelFilterCount"
+                        class="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-white"
+                    >{{ activeModelFilterCount }}</span>
+                </button>
+                <button
+                    v-if="canSave"
+                    type="button"
+                    @click="openModelModal()"
+                    class="shrink-0 px-2.5 py-2 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-dark transition-colors"
+                >
+                    + 添加
+                </button>
+            </div>
+            <!-- 桌面端（md 及以上）保持原工具条 -->
+            <div class="hidden md:flex md:flex-wrap md:items-center md:justify-end gap-2">
+                <input
+                    v-model="modelSearchQuery"
+                    type="search"
+                    placeholder="搜索模型名称或 ID..."
+                    class="w-52 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
                 />
                 <select v-model="modelProviderFilter" class="rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" title="按供应商筛选">
                     <option value="all">供应商：全部</option>
@@ -702,13 +748,97 @@ onBeforeUnmount(() => {
          </div>
          
          <div v-if="loadingModels && models.length === 0" class="p-8 text-center text-gray-400">加载中...</div>
-         <div v-else class="relative overflow-x-auto">
+         <div v-else class="relative">
          <div
             v-if="loadingModels"
             class="pointer-events-none absolute inset-0 z-10 bg-white/45"
             aria-busy="true"
             aria-label="正在刷新模型列表"
          ></div>
+
+         <!-- 移动端（<768px）模型卡片流：告别 1080px 宽表与粘性遮挡列 -->
+         <div class="md:hidden p-2.5 space-y-2.5 bg-gray-50/50">
+            <div v-if="filteredModels.length === 0" class="py-10 text-center text-gray-400 text-xs">
+                {{ hasModelFilters ? '暂无匹配模型' : '暂无模型配置' }}
+            </div>
+            <div
+                v-for="m in filteredModels"
+                :key="`mobile-model-${m.id}`"
+                class="rounded-xl border border-gray-200/80 bg-white overflow-hidden shadow-2xs"
+            >
+                <div class="p-3">
+                    <div class="flex items-start justify-between gap-2.5">
+                        <div class="min-w-0 flex-1">
+                            <div class="text-sm font-semibold text-gray-900 break-words leading-snug">{{ m.name }}</div>
+                            <div class="mt-0.5 text-[11px] text-gray-500 font-mono break-all">{{ m.model_id }}</div>
+                        </div>
+                        <button
+                            v-if="canSave"
+                            type="button"
+                            role="switch"
+                            :aria-checked="m.is_active"
+                            :title="m.is_active ? '禁用模型' : '启用模型'"
+                            class="inline-flex shrink-0 items-center"
+                            @click="requestStatusChange(m)"
+                        >
+                            <span class="status-switch" :class="m.is_active ? 'status-switch-on' : 'status-switch-off'">
+                                <span class="status-switch-knob"></span>
+                            </span>
+                        </button>
+                        <span v-else class="shrink-0 text-[11px] font-semibold" :class="m.is_active ? 'text-green-700' : 'text-gray-400'">
+                            {{ m.is_active ? '启用' : '停用' }}
+                        </span>
+                    </div>
+                    <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 font-semibold rounded-full bg-primary/5 text-primary-dark">
+                            <span class="provider-mini-icon" :style="{ backgroundColor: providerMeta(m.provider).color }">{{ providerMeta(m.provider).icon }}</span>
+                            {{ providerLabels[m.provider] || m.provider }}
+                        </span>
+                        <span class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-600">
+                            {{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? 'Multimodal' : m.type) }}
+                        </span>
+                        <span v-if="m.type !== 'embedding'" class="token-limit-badge">温度 {{ normalizeTemperature(m.temperature).toFixed(2) }}</span>
+                        <span v-if="m.context_size" class="token-limit-badge">输入 {{ formatTokenSize(m.context_size) }}</span>
+                        <span v-if="m.max_output_tokens" class="token-limit-badge">输出 {{ formatTokenSize(m.max_output_tokens) }}</span>
+                    </div>
+                </div>
+                <div v-if="canSave" class="grid grid-cols-4 divide-x divide-gray-100 border-t border-gray-100 bg-gray-50/60 text-xs font-medium">
+                    <button
+                        type="button"
+                        :disabled="testingModelId === m.id"
+                        class="flex items-center justify-center gap-1 py-2 text-primary hover:bg-primary/5 disabled:opacity-50"
+                        @click="testModel(m)"
+                    >
+                        <PlayIcon class="h-3.5 w-3.5" />
+                        <span>{{ testingModelId === m.id ? '测试中' : '测试' }}</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-700 hover:bg-gray-100"
+                        @click="openModelModal(m)"
+                    >
+                        <PencilSquareIcon class="h-3.5 w-3.5" />
+                        <span>编辑</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-700 hover:bg-gray-100"
+                        @click="openModelUsage(m)"
+                    >
+                        <span>关系</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-100"
+                        @click="mobileActionModel = m"
+                    >
+                        <span>更多</span>
+                    </button>
+                </div>
+            </div>
+         </div>
+
+         <div class="hidden md:block overflow-x-auto">
          <table class="min-w-[1080px] w-full divide-y divide-gray-200">
             <thead class="bg-gray-50">
                 <tr>
@@ -830,7 +960,99 @@ onBeforeUnmount(() => {
             </tbody>
          </table>
          </div>
+         </div>
       </div>
+
+      <!-- 移动端模型筛选 Bottom Sheet -->
+      <Teleport to="body">
+        <div
+            v-if="showMobileModelFilterSheet"
+            class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+            @click.self="showMobileModelFilterSheet = false"
+        >
+            <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-4">
+                <div class="mx-auto h-1 w-9 rounded-full bg-gray-300"></div>
+                <div class="flex items-center justify-between">
+                    <h4 class="text-sm font-bold text-gray-900">筛选模型</h4>
+                    <button type="button" class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="showMobileModelFilterSheet = false">关闭</button>
+                </div>
+                <div class="space-y-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-500 mb-1.5">供应商</label>
+                        <select v-model="modelProviderFilter" class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm outline-none focus:border-primary">
+                            <option value="all">供应商：全部</option>
+                            <option v-for="provider in providerCatalog" :key="`sheet-${provider.value}`" :value="provider.value">{{ provider.label }}</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-500 mb-1.5">类型</label>
+                        <div class="flex flex-wrap gap-1.5">
+                            <button
+                                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'llm', label: 'LLM' }, { value: 'embedding', label: 'Embedding' }, { value: 'multimodal', label: 'Multimodal' }]"
+                                :key="`mtype-${opt.value}`"
+                                type="button"
+                                class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+                                :class="modelTypeFilter === opt.value ? 'border-primary bg-primary/10 text-primary' : 'border-gray-200 bg-white text-gray-600'"
+                                @click="modelTypeFilter = opt.value"
+                            >{{ opt.label }}</button>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-500 mb-1.5">状态</label>
+                        <div class="flex flex-wrap gap-1.5">
+                            <button
+                                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'active', label: '启用' }, { value: 'inactive', label: '停用' }]"
+                                :key="`mstat-${opt.value}`"
+                                type="button"
+                                class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+                                :class="modelStatusFilter === opt.value ? 'border-primary bg-primary/10 text-primary' : 'border-gray-200 bg-white text-gray-600'"
+                                @click="modelStatusFilter = opt.value"
+                            >{{ opt.label }}</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100">
+                    <button type="button" class="rounded-lg border border-gray-300 py-2 text-xs font-semibold text-gray-700" @click="clearModelFilters(); showMobileModelFilterSheet = false">重置筛选</button>
+                    <button type="button" class="rounded-lg bg-primary py-2 text-xs font-semibold text-white" @click="showMobileModelFilterSheet = false">应用筛选</button>
+                </div>
+            </div>
+        </div>
+      </Teleport>
+
+      <!-- 移动端模型行操作 Bottom Sheet -->
+      <Teleport to="body">
+        <div
+            v-if="mobileActionModel"
+            class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+            @click.self="mobileActionModel = null"
+        >
+            <div class="w-full rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+                <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+                <div class="flex items-center justify-between pb-2.5 border-b border-gray-100">
+                    <span class="text-sm font-bold text-gray-900 truncate pr-2">{{ mobileActionModel.name }}</span>
+                    <button type="button" class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="mobileActionModel = null">关闭</button>
+                </div>
+                <div class="divide-y divide-gray-100">
+                    <button
+                        type="button"
+                        class="flex w-full items-center gap-2.5 py-3 text-left text-sm font-medium text-gray-700"
+                        @click="runMobileModelAction('clone')"
+                    >
+                        <DocumentDuplicateIcon class="h-4 w-4 text-gray-500" />
+                        <span>复制模型</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex w-full items-center gap-2.5 py-3 text-left text-sm font-medium text-red-600"
+                        @click="runMobileModelAction('delete')"
+                    >
+                        <TrashIcon class="h-4 w-4 text-red-500" />
+                        <span>删除模型</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+      </Teleport>
 
       <!-- Model Modal (Moved inside component for self-containment) -->
       <Teleport to="body">

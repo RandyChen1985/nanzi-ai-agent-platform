@@ -1,0 +1,2175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="方案对比" />
+  <title>系统设置 · 全 7 Tab 移动端响应式优化原型</title>
+  <style>
+    :root {
+      --bg-page: #eef2f6;
+      --bg-card: #ffffff;
+      --bg-subtle: #f8fafc;
+      --border: #e2e8f0;
+      --border-soft: #eef2f6;
+      --text-main: #0f172a;
+      --text-body: #334155;
+      --text-muted: #64748b;
+      --text-faint: #94a3b8;
+      --primary: #1677ff;
+      --primary-hover: #0958d9;
+      --primary-soft: rgba(22, 119, 255, 0.08);
+      --primary-border: rgba(22, 119, 255, 0.28);
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-bg: #fff1f2;
+      --rose-border: #fecdd3;
+      --violet: #7c3aed;
+      --violet-bg: #f5f3ff;
+      --violet-border: #ddd6fe;
+      --phone-w: 375px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font-family: inherit; }
+
+    /* ===== 顶部控制栏 ===== */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 80;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 10px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid #1e293b;
+      font-size: 12px;
+    }
+    .proto-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .proto-badge {
+      background: #1e293b;
+      color: #93c5fd;
+      border: 1px solid #334155;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 11px;
+    }
+    .proto-title { font-weight: 700; color: #f8fafc; font-size: 13px; }
+    .proto-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .proto-seg {
+      display: inline-flex;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .proto-seg button {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .proto-seg button.active { background: var(--primary); color: #fff; font-weight: 600; }
+    .proto-seg button:hover:not(.active) { color: #fff; }
+
+    /* ===== 体检总览矩阵 ===== */
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 16px 20px 44px;
+    }
+    .audit-panel {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .audit-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .audit-header h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .audit-legend {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .pill-p0 { background: var(--rose-bg); color: var(--rose); border-color: var(--rose-border); }
+    .pill-p1 { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+    .pill-p2 { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+    .pill-p3 { background: var(--emerald-bg); color: var(--emerald); border-color: var(--emerald-border); }
+
+    .audit-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 1120px) { .audit-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    @media (max-width: 680px) { .audit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .audit-card {
+      text-align: left;
+      border: 1.5px solid var(--border);
+      background: #fafcff;
+      border-radius: 10px;
+      padding: 9px 10px;
+      cursor: pointer;
+      transition: all 0.15s;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .audit-card:hover { border-color: #93c5fd; background: #fff; transform: translateY(-1px); }
+    .audit-card.active {
+      border-color: var(--primary);
+      background: #f0f7ff;
+      box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.12);
+    }
+    .audit-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .audit-card-name { font-size: 12.5px; font-weight: 700; color: var(--text-main); }
+    .audit-card-desc {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.4;
+      margin: 0;
+    }
+
+    /* ===== 当前 Tab 改版说明条 ===== */
+    .tab-brief {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-bottom: 18px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 820px) { .tab-brief { grid-template-columns: 1fr; } }
+    .brief-col h4 {
+      margin: 0 0 6px;
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .brief-col.bad h4 { color: var(--rose); }
+    .brief-col.good h4 { color: var(--emerald); }
+    .brief-col ul {
+      margin: 0;
+      padding-left: 16px;
+      color: var(--text-body);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .brief-col li { margin-bottom: 2px; }
+
+    /* ===== 双机位对比舞台 ===== */
+    .stage {
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 28px;
+      flex-wrap: wrap;
+    }
+    .stage.only-after .phone-col-before { display: none; }
+    .phone-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .col-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .col-tag-before { background: var(--rose-bg); color: var(--rose); border: 1px solid var(--rose-border); }
+    .col-tag-after { background: var(--emerald-bg); color: var(--emerald); border: 1px solid var(--emerald-border); }
+
+    /* ===== 手机外壳 ===== */
+    .phone-frame {
+      width: var(--phone-w);
+      height: 760px;
+      background: #0f172a;
+      border-radius: 38px;
+      padding: 10px;
+      box-shadow: 0 22px 50px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+      position: relative;
+      transition: width 0.2s ease;
+    }
+    .phone-screen {
+      width: 100%;
+      height: 100%;
+      background: #f3f4f6;
+      border-radius: 29px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+    /* 状态栏 + 门户导航栏 */
+    .status-bar {
+      height: 26px;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #0f172a;
+      flex-shrink: 0;
+    }
+    .app-nav {
+      height: 44px;
+      background: #fff;
+      border-bottom: 1px solid #e5e7eb;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      flex-shrink: 0;
+    }
+    .app-nav-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #111827;
+    }
+    .nav-ham {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #4b5563;
+      background: #f8fafc;
+      border: 1px solid #e5e7eb;
+      font-size: 13px;
+    }
+    .app-nav-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .tour-mini-btn {
+      font-size: 11px;
+      color: #64748b;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 3px 7px;
+      cursor: pointer;
+    }
+
+    /* 手机主内容容器 */
+    .phone-main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+    .phone-main.before-main {
+      background: #f3f4f6;
+      padding: 0;
+    }
+    .phone-main.after-main {
+      background: #f3f4f6;
+      padding: 8px 10px 0;
+    }
+
+    /* 通用工具类 */
+    .scroll-y { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+    .scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { scrollbar-width: none; }
+
+    /* 系统设置 7 Tab 条 */
+    .sys-h1-before {
+      margin: 0;
+      padding: 8px 6px 4px;
+      font-size: 18px;
+      font-weight: 700;
+      color: #111827;
+      background: #f3f4f6;
+    }
+    .sys-tabs-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      margin-bottom: 8px;
+    }
+    .sys-tabs-scroll {
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      display: flex;
+      background: #e5e7eb;
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .sys-tabs-wrap.after-tabs::after {
+      content: "";
+      position: absolute;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      width: 24px;
+      background: linear-gradient(90deg, transparent, rgba(229, 231, 235, 0.95));
+      pointer-events: none;
+      border-radius: 0 10px 10px 0;
+    }
+    .sys-tab-btn {
+      border: none;
+      background: transparent;
+      color: #6b7280;
+      padding: 6px 9px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.15s;
+    }
+    .sys-tab-btn.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+    }
+
+    /* 痛点警示条 */
+    .pain-callout {
+      background: #fff1f2;
+      border: 1px dashed #fda4af;
+      color: #be123c;
+      border-radius: 8px;
+      padding: 5px 8px;
+      font-size: 10.5px;
+      line-height: 1.4;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: flex-start;
+      gap: 5px;
+    }
+
+    /* 通用卡片与控件 */
+    .m-card {
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 10px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .m-card.flush { border-radius: 0; border-left: 0; border-right: 0; }
+    .m-card.p-large { padding: 18px; }
+    .m-title { font-size: 14px; font-weight: 700; color: #0f172a; margin: 0; }
+    .m-sub { font-size: 11px; color: #64748b; margin: 2px 0 0; }
+
+    .m-input, .m-select {
+      width: 100%;
+      height: 34px;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      padding: 0 10px;
+      font-size: 12px;
+      color: #0f172a;
+      background: #fff;
+      outline: none;
+    }
+    .m-input:focus, .m-select:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.15);
+    }
+    .m-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid #d1d5db;
+      background: #fff;
+      color: #334155;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .m-btn:hover { background: #f8fafc; }
+    .m-btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .m-btn-primary:hover { background: var(--primary-hover); }
+    .m-btn-danger {
+      background: #fff1f2;
+      border-color: #fecdd3;
+      color: #be123c;
+    }
+    .m-btn-sm { height: 28px; padding: 0 8px; font-size: 11px; border-radius: 7px; }
+    .m-btn-full { width: 100%; }
+
+    /* 开关 */
+    .switch {
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      border: none;
+      position: relative;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.18s;
+      padding: 0;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      transition: transform 0.18s;
+    }
+    .switch.on { background: var(--primary); }
+    .switch.on::after { transform: translateX(16px); }
+
+    /* 徽标 */
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .tag-blue { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+    .tag-green { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .tag-gray { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+    .tag-amber { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+    .tag-purple { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+    .tag-rose { background: #fff1f2; color: #be123c; border-color: #fecdd3; }
+
+    /* ===== 现状宽表格模拟 ===== */
+    .broken-table-wrap {
+      overflow-x: auto;
+      border-top: 1px solid #e5e7eb;
+      position: relative;
+    }
+    .broken-table {
+      width: 820px;
+      border-collapse: collapse;
+      font-size: 11px;
+    }
+    .broken-table th, .broken-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid #f1f5f9;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .broken-table th { background: #f8fafc; color: #64748b; font-size: 10.5px; }
+    .sticky-col {
+      position: sticky;
+      right: 0;
+      background: #fff;
+      box-shadow: -8px 0 12px -6px rgba(15, 23, 42, 0.25);
+    }
+
+    /* ===== 优化后实体卡片 ===== */
+    .entity-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      margin-bottom: 9px;
+      overflow: hidden;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .entity-card-body { padding: 11px 12px 9px; }
+    .entity-row-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .entity-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: #0f172a;
+      line-height: 1.3;
+    }
+    .entity-mono {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #64748b;
+      margin-top: 2px;
+      word-break: break-all;
+    }
+    .entity-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 7px;
+    }
+    .entity-actions {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-top: 1px solid #f1f5f9;
+      background: #fafcff;
+    }
+    .entity-actions.cols-3 { grid-template-columns: repeat(3, 1fr); }
+    .entity-act-btn {
+      border: none;
+      background: transparent;
+      padding: 8px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #475569;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      border-right: 1px solid #f1f5f9;
+      transition: background 0.12s;
+    }
+    .entity-act-btn:last-child { border-right: none; }
+    .entity-act-btn:hover { background: #eff6ff; color: var(--primary); }
+    .entity-act-btn.primary { color: var(--primary); }
+
+    /* ===== 工具条（优化后 2 行紧凑） ===== */
+    .toolbar-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .toolbar-row .m-input { flex: 1; min-width: 0; }
+    .badge-dot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    /* ===== 筛选横向小胶囊 ===== */
+    .pill-scroll {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      margin-bottom: 4px;
+    }
+    .cat-pill {
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      color: #475569;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .cat-pill.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .cat-pill .cnt {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.08);
+    }
+    .cat-pill.active .cnt { background: rgba(255, 255, 255, 0.24); }
+
+    /* ===== 参数配置行 ===== */
+    .cfg-row {
+      padding: 10px 0;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .cfg-row:last-child { border-bottom: none; padding-bottom: 2px; }
+    .cfg-row.modified {
+      background: #fffbeb;
+      margin: 0 -12px;
+      padding: 10px 12px;
+      border-left: 3px solid #f59e0b;
+    }
+    .cfg-key {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .cfg-help { font-size: 10.5px; color: #64748b; margin: 2px 0 6px; }
+
+    /* 底部悬浮未保存条 */
+    .floating-save-after {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      z-index: 30;
+      background: #0f172a;
+      color: #fff;
+      border-radius: 12px;
+      padding: 9px 10px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .floating-save-before {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      bottom: 12px;
+      z-index: 30;
+      background: #0f172a;
+      color: #fff;
+      border-radius: 12px;
+      padding: 8px 10px;
+      width: 240px;
+      box-shadow: 0 10px 20px rgba(15, 23, 42, 0.3);
+      font-size: 11px;
+    }
+
+    /* ===== Bottom Sheet 抽屉 ===== */
+    .sheet-mask {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      z-index: 50;
+      display: none;
+      flex-direction: column;
+      justify-content: flex-end;
+      backdrop-filter: blur(1px);
+    }
+    .sheet-mask.open { display: flex; }
+    .sheet-body {
+      background: #fff;
+      border-radius: 18px 18px 0 0;
+      padding: 12px 14px 16px;
+      max-height: 75%;
+      overflow-y: auto;
+      animation: slideUp 0.18s ease-out;
+    }
+    @keyframes slideUp {
+      from { transform: translateY(28px); opacity: 0.5; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .sheet-handle {
+      width: 36px;
+      height: 4px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      margin: 0 auto 10px;
+    }
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .sheet-title { font-size: 14px; font-weight: 700; color: #0f172a; }
+    .sheet-close {
+      border: none;
+      background: #f1f5f9;
+      color: #475569;
+      border-radius: 8px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sheet-group { margin-bottom: 12px; }
+    .sheet-label { font-size: 11px; font-weight: 700; color: #64748b; margin-bottom: 6px; }
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+    .filter-chip {
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      color: #334155;
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .filter-chip.active {
+      border-color: var(--primary);
+      background: #eff6ff;
+      color: var(--primary);
+    }
+    .sheet-item {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 11px 8px;
+      text-align: left;
+      font-size: 13px;
+      font-weight: 600;
+      color: #1e293b;
+      border-bottom: 1px solid #f1f5f9;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sheet-item:last-child { border-bottom: none; }
+    .sheet-item.danger { color: var(--rose); }
+
+    /* ===== 分区卡片 / 实例卡片 / Redis ===== */
+    .kpi-2x2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-bottom: 10px;
+    }
+    .kpi-box {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 9px 10px;
+    }
+    .kpi-label { font-size: 10.5px; color: #64748b; }
+    .kpi-val { font-size: 18px; font-weight: 800; color: #0f172a; line-height: 1.2; margin-top: 2px; }
+
+    .sub-seg {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 4px;
+      margin-bottom: 8px;
+      flex-shrink: 0;
+    }
+    .sub-seg.cols-2 { grid-template-columns: repeat(2, 1fr); }
+    .sub-seg button {
+      border: none;
+      background: transparent;
+      padding: 6px 4px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #64748b;
+      cursor: pointer;
+    }
+    .sub-seg button.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    .redis-key-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 10px;
+      border-bottom: 1px solid #f1f5f9;
+      cursor: pointer;
+      background: #fff;
+    }
+    .redis-key-row:hover { background: #f8fafc; }
+    .redis-key-name {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #0f172a;
+      word-break: break-all;
+    }
+    .code-box {
+      background: #0f172a;
+      color: #86efac;
+      border-radius: 10px;
+      padding: 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    /* Toast */
+    .phone-toast {
+      position: absolute;
+      top: 76px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      background: rgba(15, 23, 42, 0.92);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      z-index: 90;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+    .phone-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <!-- 顶部控制栏 -->
+  <header class="proto-bar">
+    <div class="proto-bar-left">
+      <span class="proto-badge">方案对比</span>
+      <span class="proto-title">系统设置 · 全 7 Tab 移动端响应式体检与优化原型</span>
+    </div>
+    <div class="proto-controls">
+      <div class="proto-seg" id="viewModeSeg" aria-label="视图模式">
+        <button type="button" class="active" data-mode="compare">现状 vs 优化</button>
+        <button type="button" data-mode="after">仅看优化后</button>
+      </div>
+      <div class="proto-seg" id="widthSeg" aria-label="屏幕宽度">
+        <button type="button" data-width="320">320px</button>
+        <button type="button" class="active" data-width="375">375px</button>
+        <button type="button" data-width="390">390px</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 7 Tab 体检总览矩阵 -->
+    <section class="audit-panel">
+      <div class="audit-header">
+        <h2>
+          <span>📋 系统设置 7 个 Tab 移动端体检分级</span>
+          <span style="font-size:11.5px;font-weight:500;color:#64748b;">点击任意卡片切换下方双机位实景对比（右侧手机全部可点）</span>
+        </h2>
+        <div class="audit-legend">
+          <span class="pill pill-p0">P0 必改 · 宽表/多行崩溃</span>
+          <span class="pill pill-p1">P1 推荐 · 功能缺失/挤压</span>
+          <span class="pill pill-p2">P2 细节 · 嵌套滚动/触屏态</span>
+          <span class="pill pill-p3">P3 微调 · 间距与按钮铺满</span>
+        </div>
+      </div>
+      <div class="audit-grid" id="auditGrid"></div>
+    </section>
+
+    <!-- 当前 Tab 改版说明 -->
+    <section class="tab-brief" id="tabBrief"></section>
+
+    <!-- 双机位对比舞台 -->
+    <section class="stage" id="stage">
+      <!-- 左机：现状复现 -->
+      <div class="phone-col phone-col-before">
+        <span class="col-tag col-tag-before">❌ 现状复现（直接按当前 Vue 源码还原）</span>
+        <div class="phone-frame">
+          <div class="phone-screen">
+            <div class="status-bar"><span>21:45</span><span>5G 100%</span></div>
+            <div class="app-nav">
+              <div class="app-nav-left"><span class="nav-ham">☰</span><span>系统配置</span></div>
+            </div>
+            <div class="phone-main before-main" id="beforeMount"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右机：优化后 -->
+      <div class="phone-col phone-col-after">
+        <span class="col-tag col-tag-after">✅ 优化方案（桌面端零改动 · 移动端专属适配）</span>
+        <div class="phone-frame">
+          <div class="phone-screen">
+            <div class="status-bar"><span>21:45</span><span>5G 100%</span></div>
+            <div class="app-nav">
+              <div class="app-nav-left"><span class="nav-ham">☰</span><span>系统配置</span></div>
+              <div class="app-nav-right">
+                <button type="button" class="tour-mini-btn" onclick="showToast('重播当前页系统配置引导')">引导</button>
+              </div>
+            </div>
+            <div class="phone-main after-main" id="afterMount"></div>
+            <div class="phone-toast" id="phoneToast"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    /* ========= 全局状态 ========= */
+    const TABS = [
+      {
+        id: 'models',
+        name: '模型管理',
+        priority: 'P0',
+        pillClass: 'pill-p0',
+        shortDesc: '6 行筛选顶栏 + 1080px 宽表 + 粘性列遮挡',
+        badPoints: [
+          '顶栏搜索 + 3 个下拉 + 清空 + 添加按钮在 375px 屏竖排成 6 行，吃掉近半屏',
+          '列表是 min-w-[1080px] 宽表，手机必须大幅横向拖拽才能看到供应商与状态',
+          '右侧 sticky 操作列盖在正文上，4 个纯图标无文字易误触'
+        ],
+        goodPoints: [
+          '工具条收束为 1 行：搜索框 +「筛选」Bottom Sheet（带角标）+「+ 添加」',
+          '<768px 自动切换为模型卡片流：模型名、供应商、启用开关、参数芯片一屏看全',
+          '卡片底部 4 等宽带字操作栏（测试｜编辑｜关系｜更多），无横向拖拽'
+        ]
+      },
+      {
+        id: 'tools',
+        name: '工具管理',
+        priority: 'P0',
+        pillClass: 'pill-p0',
+        shortDesc: '3~4 行拥挤工具条 + 筛选左裁切 + 900px 宽表',
+        badPoints: [
+          '搜索 + 筛选 + 选中结果 + 列表/分组 + 清空 + 添加下拉，在窄屏折成 3~4 行',
+          '筛选下拉采用 absolute right-0，在按钮偏左时面板直接向左裁出屏幕',
+          'API 工具表 min-w-[900px] table-fixed、脚本工具表均无移动端卡片视图'
+        ],
+        goodPoints: [
+          '保留 API 工具 / 脚本工具子 Tab，工具条精简为「搜索 + 筛选抽屉 + 更多/添加」',
+          '筛选与导入/导出/分组管理在移动端统一切为底部 Bottom Sheet，彻底零裁切',
+          '<768px 切换为工具卡片流：Method 彩标、分组、状态开关、URL 与底部带字操作'
+        ]
+      },
+      {
+        id: 'configs',
+        name: '参数配置',
+        priority: 'P1',
+        pillClass: 'pill-p1',
+        shortDesc: '移动端丢失参数搜索 + 卡片头挤压 + 悬浮条变形',
+        badPoints: [
+          '参数搜索框写在 hidden md:block 的桌面左栏内，移动端完全搜不了参数',
+          '卡片头（标题 + 副标题 + 项数 + 管理 Docker/测试邮件）在窄屏互相挤压',
+          'p-6 内边距浪费空间；底部未保存悬浮黑条未锁全宽，窄屏换行发飘'
+        ],
+        goodPoints: [
+          '移动端补齐独立「搜索参数」输入框（实时联想跳转）+ 紧凑横向分组胶囊',
+          '卡片内边距收紧为 p-3.5 sm:p-6，分组头允许动作按钮自然换行不挤标题',
+          '底部未保存悬浮条改为贴合安全区的全宽双按钮条（放弃｜保存变更）'
+        ]
+      },
+      {
+        id: 'logs',
+        name: '日志管理',
+        priority: 'P1',
+        pillClass: 'pill-p1',
+        shortDesc: '4 列分区宽表横滑难读 + 标题与刷新挤压',
+        badPoints: [
+          '右侧「日志表分区状态」是 4 列宽表，长物理表名撑出横向滚动',
+          '保留策略与分区卡片均使用 p-6 大内边距，标题与「刷新状态」按钮在窄屏挤压'
+        ],
+        goodPoints: [
+          '卡片内边距收紧，保留天数输入与「保存 / 手动清理」清晰分层且按钮全宽',
+          '分区状态在 <768px 改为紧凑分区卡片（表名 + 分区胶囊 + 范围 + 行数），零横滑'
+        ]
+      },
+      {
+        id: 'diagnostics',
+        name: '系统诊断',
+        priority: 'P2',
+        pillClass: 'pill-p2',
+        shortDesc: 'Redis 双重嵌套滚动卡手 + 实例工具条折行/悬停态不可点',
+        badPoints: [
+          'Redis 浏览器把 Keys 列表（max-h-45vh）和详情上下硬劈，手机双滚动极卡手',
+          '实例页工具条折成 3 行，且编辑别名按钮是 group-hover:opacity-100（触屏点不到）',
+          '外壳重复的 h1 大标题叠加二级导航，首屏有效高度被压缩'
+        ],
+        goodPoints: [
+          'Redis 浏览器移动端升级为 Master-Detail 切屏（点 Key 进详情，带「← 列表」返回）',
+          '实例页精简为 2 行工具条 + 默认卡片流，编辑别名图标在触屏直接可见可点',
+          '站内信群发收紧卡片内边距，底部「预览 / 发送」全宽易点'
+        ]
+      },
+      {
+        id: 'branding',
+        name: '品牌个性化',
+        priority: 'P3',
+        pillClass: 'pill-p3',
+        shortDesc: '单列可用；开关掉行、p-6 偏宽、保存按钮偏小',
+        badPoints: [
+          '隐藏登录页 SSO / 隐藏版本号外链在移动端 flex-col 导致开关掉到左下角',
+          'Logo 行（预览图 + URL 输入 + 上传/还原）略挤；保存按钮偏小在右下角',
+          '卡片 p-6 内边距在 375px 屏上左右留白偏宽'
+        ],
+        goodPoints: [
+          '开关行改为移动端左右同行（左标题说明、右 Switch），符合手机设置习惯',
+          '内边距收紧为 p-4 sm:p-6，底部「保存品牌配置」移动端全宽（w-full sm:w-auto）',
+          'iPhone 桌面图标编辑区保持默认折叠，展开后控制项单列清爽排布'
+        ]
+      },
+      {
+        id: 'langfuse',
+        name: '链路追踪',
+        priority: 'P3',
+        pillClass: 'pill-p3',
+        shortDesc: '单列可用；Secret Key min-w-[16rem] 换行略乱',
+        badPoints: [
+          'Secret Key 输入框带 min-w-[16rem]，与状态文字和「清除密钥」在窄屏排布松散',
+          '卡片 p-6 内边距偏大，底部测试与保存按钮未对齐铺满'
+        ],
+        goodPoints: [
+          '健康度状态收敛为紧致胶囊条；Secret Key 改为上输入框 + 下状态/清除左右对齐',
+          '底部「测试连接｜保存配置」移动端等宽双按钮，单手拇指触达友好'
+        ]
+      }
+    ];
+
+    const state = {
+      activeTab: 'models',
+      // 模型管理状态
+      modelSearch: '',
+      modelProvider: 'all',
+      modelStatus: 'all',
+      models: [
+        { id: 1, name: 'DeepSeek-V4-Pro', model_id: 'deepseek-chat-v4-pro', provider: 'DeepSeek', type: 'LLM', temp: '0.30', ctx: '128K', out: '16K', active: true },
+        { id: 2, name: 'Qwen3-VL-Max', model_id: 'qwen3-vl-max-2026', provider: '通义千问', type: 'Multimodal', temp: '0.50', ctx: '64K', out: '8K', active: true },
+        { id: 3, name: 'BGE-M3-Local', model_id: 'bge-m3-embedding-v2', provider: 'OpenAI 兼容', type: 'Embedding', temp: '', ctx: '8K', out: '', active: false }
+      ],
+      // 工具管理状态
+      toolType: 'api',
+      toolSearch: '',
+      toolMethod: 'all',
+      toolStatus: 'all',
+      tools: [
+        { id: 1, name: '查询工单详情', method: 'GET', group: '运维支撑', url: 'https://ops.internal/api/v2/tickets/{id}', active: true },
+        { id: 2, name: '推送飞书值班告警', method: 'POST', group: '通知协同', url: 'https://open.feishu.cn/open-apis/bot/v2/hook/9a2f', active: true },
+        { id: 3, name: '同步财务月报快照', method: 'POST', group: '未分组', url: 'https://fin.internal/api/reports/monthly/sync', active: false }
+      ],
+      scripts: [
+        { id: 11, name: 'excel_monthly_pivot', lang: 'Python', group: '数据分析', desc: '按部门与成本中心生成月度透视表', active: true },
+        { id: 12, name: 'k8s_pod_log_grep', lang: 'Shell', group: '运维支撑', desc: '拉取指定 Namespace 最近 200 行错误日志', active: true }
+      ],
+      // 参数配置状态
+      cfgCat: 'sandbox',
+      cfgSearch: '',
+      cfgValues: {
+        sandbox_policy: 'docker',
+        sandbox_idle_timeout: 900,
+        sandbox_orphan_reconcile: true,
+        embed_model_name: 'bge-m3-embedding-v2',
+        agent_max_steps: 24,
+        email_service_enabled: true,
+        smtp_host: 'smtp.exmail.qq.com'
+      },
+      cfgOrigin: {
+        sandbox_policy: 'docker',
+        sandbox_idle_timeout: 900,
+        sandbox_orphan_reconcile: true,
+        embed_model_name: 'bge-m3-embedding-v2',
+        agent_max_steps: 24,
+        email_service_enabled: true,
+        smtp_host: 'smtp.exmail.qq.com'
+      },
+      // 系统诊断状态
+      diagSec: 'diag',
+      diagSub: 'redis',
+      redisSelectedKey: null,
+      // 品牌 & Langfuse
+      brandingEnabled: true,
+      hideSso: false,
+      hideVersion: true,
+      appleOpen: false,
+      langfuseEnabled: true,
+      // 抽屉
+      sheet: null, // 'modelFilter' | 'modelMore' | 'toolFilter' | 'toolActions' | 'toolMore'
+      sheetPayload: null
+    };
+
+    const CFG_CATS = [
+      { id: 'sandbox', label: '安全沙箱', count: 3, subtitle: '控制代码执行隔离策略与容器回收' },
+      { id: 'agent', label: '智能体引擎', count: 2, subtitle: '全局默认模型、向量配置与最大步数' },
+      { id: 'email', label: '邮件服务', count: 2, subtitle: 'SMTP 发信服务器与测试投递' },
+      { id: 'knowledge', label: '知识库', count: 4, subtitle: 'RAGFlow 接入与检索范围确认' }
+    ];
+
+    const CFG_ITEMS = {
+      sandbox: [
+        { key: 'sandbox_policy', type: 'select', options: ['local', 'docker', 'k8s'], help: '代码执行隔离后端（修改后立即生效）' },
+        { key: 'sandbox_idle_timeout', type: 'number', help: '空闲沙箱自动回收阈值（秒）' },
+        { key: 'sandbox_orphan_reconcile', type: 'bool', help: '定时巡检并清理孤儿/僵死容器' }
+      ],
+      agent: [
+        { key: 'embed_model_name', type: 'text', help: '全局默认向量化模型名称' },
+        { key: 'agent_max_steps', type: 'number', help: '单轮对话允许的最大工具推理步数' }
+      ],
+      email: [
+        { key: 'email_service_enabled', type: 'bool', help: '启用平台找回密码与告警邮件发送' },
+        { key: 'smtp_host', type: 'text', help: 'SMTP 服务器主机名' }
+      ],
+      knowledge: [
+        { key: 'embed_model_name', type: 'text', help: '知识库检索默认向量模型' }
+      ]
+    };
+
+    const REDIS_KEYS = [
+      { key: 'nanzi:instance:heartbeat:prod-api-01', type: 'hash', ttl: '28s', val: '{\n  "host": "prod-api-01",\n  "role": "primary",\n  "version": "v2.14.0",\n  "cpu_pct": 18.4\n}' },
+      { key: 'nanzi:sandbox:lease:u42:conv_8f2a', type: 'string', ttl: '842s', val: '{\n  "container": "nz-sbx-8f2a9c",\n  "user": "demo2",\n  "status": "running"\n}' },
+      { key: 'nanzi:vector:index:meta_v3', type: 'hash', ttl: '永久', val: '{\n  "docs": 1248,\n  "dim": 1024,\n  "status": "ready"\n}' },
+      { key: 'nanzi:auth:session:tok_91ab7c', type: 'string', ttl: '6912s', val: '{\n  "user_id": 1,\n  "role": "admin"\n}' }
+    ];
+
+    function showToast(msg) {
+      const el = document.getElementById('phoneToast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+    }
+
+    function getUnsavedCount() {
+      let c = 0;
+      for (const k of Object.keys(state.cfgValues)) {
+        if (state.cfgValues[k] !== state.cfgOrigin[k]) c++;
+      }
+      return c;
+    }
+
+    /* ========= 渲染顶部体检矩阵 ========= */
+    function renderAuditGrid() {
+      const grid = document.getElementById('auditGrid');
+      grid.innerHTML = TABS.map(t => `
+        <button type="button" class="audit-card ${state.activeTab === t.id ? 'active' : ''}" onclick="switchTab('${t.id}')">
+          <div class="audit-card-top">
+            <span class="audit-card-name">${t.name}</span>
+            <span class="pill ${t.pillClass}">${t.priority}</span>
+          </div>
+          <p class="audit-card-desc">${t.shortDesc}</p>
+        </button>
+      `).join('');
+
+      const cur = TABS.find(t => t.id === state.activeTab);
+      document.getElementById('tabBrief').innerHTML = `
+        <div class="brief-col bad">
+          <h4>🔴「${cur.name}」当前移动端痛点</h4>
+          <ul>${cur.badPoints.map(x => `<li>${x}</li>`).join('')}</ul>
+        </div>
+        <div class="brief-col good">
+          <h4>🟢「${cur.name}」移动端优化方案（桌面端零改动）</h4>
+          <ul>${cur.goodPoints.map(x => `<li>${x}</li>`).join('')}</ul>
+        </div>
+      `;
+    }
+
+    function renderSysTabs(isAfter) {
+      return `
+        ${isAfter ? '' : '<h1 class="sys-h1-before">系统配置与诊断</h1>'}
+        <div class="sys-tabs-wrap ${isAfter ? 'after-tabs' : ''}">
+          <div class="sys-tabs-scroll no-scrollbar">
+            ${TABS.map(t => `
+              <button type="button" class="sys-tab-btn ${state.activeTab === t.id ? 'active' : ''}" onclick="switchTab('${t.id}')">
+                ${t.name}
+              </button>
+            `).join('')}
+          </div>
+          ${isAfter ? '' : '<button type="button" class="tour-mini-btn" style="flex-shrink:0">引导</button>'}
+        </div>
+      `;
+    }
+
+    /* ========= 现状（左机）各 Tab 渲染 ========= */
+    function renderBeforeBody() {
+      const tab = state.activeTab;
+      if (tab === 'models') {
+        return `
+          <div class="scroll-y" style="padding:0 2px 16px;">
+            <div class="pain-callout"><span>⚠</span><span>顶栏 6 行占掉半屏 + 1080px 宽表，右侧 sticky 图标盖住内容</span></div>
+            <div class="m-card flush" style="padding:12px;">
+              <div style="font-size:15px;font-weight:700;margin-bottom:8px;">AI 模型注册表</div>
+              <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+                <input class="m-input" placeholder="搜索模型名称或 ID..." readonly />
+                <select class="m-select"><option>供应商：全部</option></select>
+                <select class="m-select"><option>类型：全部</option></select>
+                <select class="m-select"><option>状态：全部</option></select>
+                <button class="m-btn m-btn-primary m-btn-full">+ 添加模型</button>
+              </div>
+              <div class="broken-table-wrap">
+                <table class="broken-table">
+                  <thead><tr><th>模型 (min-w-360px)</th><th>提供商</th><th>类型</th><th>状态</th><th>使用关系</th><th class="sticky-col">操作</th></tr></thead>
+                  <tbody>
+                    ${state.models.map(m => `
+                      <tr>
+                        <td><strong>${m.name}</strong><div style="font-size:10px;color:#64748b;font-family:var(--font-mono)">${m.model_id}</div></td>
+                        <td>${m.provider}</td>
+                        <td>${m.type}</td>
+                        <td>${m.active ? '启用' : '停用'}</td>
+                        <td>查看关系</td>
+                        <td class="sticky-col">▶ ✎ ❐ 🗑</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (tab === 'tools') {
+        return `
+          <div class="scroll-y" style="padding:0 2px 16px;">
+            <div class="pain-callout"><span>⚠</span><span>工具条折成 3 行、筛选面板 right-0 向左裁切、API/脚本表 900px 宽</span></div>
+            <div class="m-card flush" style="padding:10px;">
+              <div style="display:flex;gap:12px;border-bottom:1px solid #f1f5f9;padding-bottom:6px;margin-bottom:8px;font-size:12px;font-weight:700;">
+                <span style="color:var(--primary);border-bottom:2px solid var(--primary);padding-bottom:4px;">API 工具 3</span>
+                <span style="color:#64748b;">脚本工具 2</span>
+              </div>
+              <div style="font-size:14px;font-weight:700;">工具注册表</div>
+              <p class="m-sub" style="margin-bottom:8px;">API 工具：平台代你发 HTTP 请求；导出时凭据只留占位符。</p>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+                <input class="m-input" style="flex:1;min-width:170px;" placeholder="搜索名称、描述或 URL..." readonly />
+                <button class="m-btn m-btn-sm">筛选 ▾</button>
+                <button class="m-btn m-btn-sm">选中当前筛选结果</button>
+                <button class="m-btn m-btn-sm">列表 | 分组</button>
+                <button class="m-btn m-btn-primary m-btn-sm">+ 添加工具 ▾</button>
+              </div>
+              <div class="broken-table-wrap">
+                <table class="broken-table">
+                  <thead><tr><th>名称 (min-w-900px)</th><th>方法</th><th>分组</th><th>Endpoint URL</th><th>状态</th><th>操作</th></tr></thead>
+                  <tbody>
+                    ${state.tools.map(t => `
+                      <tr>
+                        <td><strong>${t.name}</strong></td>
+                        <td><span class="tag tag-blue">${t.method}</span></td>
+                        <td>${t.group}</td>
+                        <td style="font-family:var(--font-mono)">${t.url}</td>
+                        <td>${t.active ? '启用' : '停用'}</td>
+                        <td>测试 编辑 删</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (tab === 'configs') {
+        return `
+          <div class="scroll-y" style="padding:0 2px 76px;">
+            <div class="pain-callout"><span>⚠</span><span>无参数搜索框（藏在桌面左栏）、分组头按钮挤标题、底部黑条折行</span></div>
+            <div class="pill-scroll no-scrollbar" style="padding:0 4px 6px;">
+              ${CFG_CATS.map(c => `<span class="cat-pill ${c.id === 'sandbox' ? 'active' : ''}">${c.label} <span class="cnt">${c.count}</span></span>`).join('')}
+            </div>
+            <div class="m-card flush p-large">
+              <div style="display:flex;align-items:center;gap:6px;padding-bottom:10px;border-bottom:1px solid #e5e7eb;margin-bottom:10px;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:13px;font-weight:700;">安全沙箱</div>
+                  <div style="font-size:10px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">控制代码执行隔离策略…</div>
+                </div>
+                <span class="tag tag-gray">3 项</span>
+                <button class="m-btn m-btn-sm" style="color:var(--primary);border-color:var(--primary-border);font-size:10px;">管理 Docker 容器</button>
+              </div>
+              <div class="cfg-row"><div class="cfg-key">sandbox_policy</div><input class="m-input" value="docker" readonly /></div>
+              <div class="cfg-row"><div class="cfg-key">sandbox_idle_timeout</div><input class="m-input" value="900" readonly /></div>
+              <div class="cfg-row"><div class="cfg-key">sandbox_orphan_reconcile</div><input class="m-input" value="true" readonly /></div>
+            </div>
+          </div>
+          <div class="floating-save-before">
+            <div>● 有 1 项未保存修改</div>
+            <div style="display:flex;gap:6px;margin-top:6px;">
+              <span style="background:rgba(255,255,255,.15);padding:3px 8px;border-radius:6px;">放弃修改</span>
+              <span style="background:var(--primary);padding:3px 8px;border-radius:6px;">保存变更 (⌘S)</span>
+            </div>
+          </div>
+        `;
+      }
+
+      if (tab === 'logs') {
+        return `
+          <div class="scroll-y" style="padding:0 2px 16px;">
+            <div class="pain-callout"><span>⚠</span><span>分区状态是 4 列宽表，长物理表名撑出横滑；卡片 p-6 留白大</span></div>
+            <div class="m-card flush p-large">
+              <div class="m-title">日志保留策略</div>
+              <p class="m-sub" style="margin-bottom:10px;">控制系统操作审计日志与 Trace 步骤留存时长</p>
+              <div style="display:flex;margin-bottom:10px;"><input class="m-input" value="90" style="border-radius:8px 0 0 8px;" readonly /><span style="padding:7px 10px;background:#f8fafc;border:1px solid #d1d5db;border-left:0;border-radius:0 8px 8px 0;font-size:12px;">天</span></div>
+              <button class="m-btn m-btn-primary m-btn-full">保存配置</button>
+            </div>
+            <div class="m-card flush p-large">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px;">
+                <div class="m-title" style="font-size:13px;">日志表分区状态</div>
+                <button class="m-btn m-btn-sm">刷新状态</button>
+              </div>
+              <div class="broken-table-wrap">
+                <table class="broken-table" style="width:580px;">
+                  <thead><tr><th>物理数据表</th><th>分区名称</th><th>数据承载范围</th><th>估算行数</th></tr></thead>
+                  <tbody>
+                    <tr><td>agent_execution_history</td><td>p202611</td><td>&lt; 2026-12-01</td><td>42,180</td></tr>
+                    <tr><td>agent_execution_trace_steps</td><td>p202611</td><td>&lt; 2026-12-01</td><td>318,940</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (tab === 'diagnostics') {
+        return `
+          <div class="scroll-y" style="padding:0 2px 16px;">
+            <div class="pain-callout"><span>⚠</span><span>Redis 浏览器上下双重嵌套滚动卡手；实例页别名编辑需 hover 触屏不可见</span></div>
+            <div class="sub-seg">
+              <button class="active">诊断</button><button>实例 2/2</button><button>站内信群发</button>
+            </div>
+            <div class="m-card flush" style="padding:10px;">
+              <div style="display:flex;gap:6px;margin-bottom:8px;">
+                <span class="tag tag-gray">诊断控制台</span>
+                <span class="tag tag-blue">Redis 浏览器</span>
+              </div>
+              <div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px;margin-bottom:8px;height:145px;overflow-y:auto;">
+                <div style="font-size:10.5px;color:#94a3b8;margin-bottom:4px;">内层滚动 #1：Keys 列表（max-h-45vh）</div>
+                ${REDIS_KEYS.map(r => `<div style="font-family:var(--font-mono);font-size:10.5px;padding:4px 0;border-bottom:1px solid #f1f5f9;word-break:break-all;">${r.key}</div>`).join('')}
+              </div>
+              <div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px;height:145px;overflow-y:auto;background:#f8fafc;">
+                <div style="font-size:10.5px;color:#94a3b8;margin-bottom:4px;">内层滚动 #2：Key 详情（需滑过整个页面再滑内部）</div>
+                <div class="code-box" style="font-size:10px;">${REDIS_KEYS[0].val}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (tab === 'branding') {
+        return `
+          <div class="scroll-y" style="padding:0 2px 16px;">
+            <div class="pain-callout"><span>⚠</span><span>开关掉到左下角占两行、卡片 p-6 偏宽、底部保存按钮偏小</span></div>
+            <div class="m-card flush p-large">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+                <div><div class="m-title">品牌个性化</div><div class="m-sub">自定义产品名称与图标</div></div>
+                <button class="switch on"></button>
+              </div>
+              <div style="margin-bottom:12px;"><div style="font-size:12px;font-weight:600;margin-bottom:4px;">产品名称</div><input class="m-input" value="NanZi AI Agent" readonly /></div>
+              <div style="border-top:1px solid #f1f5f9;padding:10px 0;">
+                <div style="font-size:12px;font-weight:600;">隐藏登录页 SSO</div>
+                <div class="m-sub" style="margin-bottom:6px;">开启后登录页不再显示 SSO Tab</div>
+                <button class="switch"></button>
+              </div>
+              <div style="border-top:1px solid #f1f5f9;padding:10px 0;">
+                <div style="font-size:12px;font-weight:600;">隐藏版本号外链</div>
+                <div class="m-sub" style="margin-bottom:6px;">不再显示仓库外链与更新日志</div>
+                <button class="switch on"></button>
+              </div>
+              <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+                <button class="m-btn m-btn-primary">保存品牌配置</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // langfuse
+      return `
+        <div class="scroll-y" style="padding:0 2px 16px;">
+          <div class="pain-callout"><span>⚠</span><span>Secret Key 带 min-w-[16rem] 换行松散，卡片 p-6 留白偏大</span></div>
+          <div class="m-card flush p-large">
+            <div class="m-title">链路追踪</div>
+            <p class="m-sub" style="margin-bottom:10px;">上报整轮对话到 Langfuse 用于排障与性能分析</p>
+            <div style="margin-bottom:12px;">
+              <div style="font-size:12px;font-weight:600;margin-bottom:4px;">Secret Key</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <input class="m-input" style="min-width:256px;" value="••••••••••••" readonly />
+                <span style="font-size:11px;color:#059669;">密钥已配置（加密存储，不回显）</span>
+                <span style="font-size:11px;color:#e11d48;">清除密钥</span>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="m-btn">测试连接</button>
+              <button class="m-btn m-btn-primary">保存</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ========= 优化方案（右机 · 全交互）各 Tab 渲染 ========= */
+    function renderAfterBody() {
+      const tab = state.activeTab;
+
+      /* --- 1. 模型管理 --- */
+      if (tab === 'models') {
+        const filterCnt = (state.modelProvider !== 'all' ? 1 : 0) + (state.modelStatus !== 'all' ? 1 : 0);
+        const list = state.models.filter(m => {
+          const q = state.modelSearch.trim().toLowerCase();
+          if (q && !m.name.toLowerCase().includes(q) && !m.model_id.toLowerCase().includes(q)) return false;
+          if (state.modelProvider !== 'all' && m.provider !== state.modelProvider) return false;
+          if (state.modelStatus === 'active' && !m.active) return false;
+          if (state.modelStatus === 'inactive' && m.active) return false;
+          return true;
+        });
+        return `
+          <div class="toolbar-row">
+            <input class="m-input" type="search" placeholder="搜索模型名称或 ID..." value="${state.modelSearch}" oninput="state.modelSearch=this.value;renderAfterOnly()" />
+            <button type="button" class="m-btn" onclick="openSheet('modelFilter')">
+              筛选 ${filterCnt ? `<span class="badge-dot">${filterCnt}</span>` : ''}
+            </button>
+            <button type="button" class="m-btn m-btn-primary" onclick="showToast('打开新增模型表单')">+ 添加</button>
+          </div>
+          <div class="scroll-y" style="padding-bottom:14px;">
+            ${list.length === 0 ? '<div class="m-card" style="text-align:center;color:#94a3b8;padding:28px;">没有匹配的模型</div>' : list.map(m => `
+              <div class="entity-card">
+                <div class="entity-card-body">
+                  <div class="entity-row-top">
+                    <div style="min-width:0;flex:1;">
+                      <div class="entity-name">${m.name}</div>
+                      <div class="entity-mono">${m.model_id}</div>
+                    </div>
+                    <button type="button" class="switch ${m.active ? 'on' : ''}" onclick="toggleModelActive(${m.id})" title="切换启用状态"></button>
+                  </div>
+                  <div class="entity-chips">
+                    <span class="tag tag-blue">${m.provider}</span>
+                    <span class="tag tag-purple">${m.type}</span>
+                    ${m.temp ? `<span class="tag tag-gray">温度 ${m.temp}</span>` : ''}
+                    ${m.ctx ? `<span class="tag tag-gray">输入 ${m.ctx}</span>` : ''}
+                    ${m.out ? `<span class="tag tag-gray">输出 ${m.out}</span>` : ''}
+                  </div>
+                </div>
+                <div class="entity-actions">
+                  <button type="button" class="entity-act-btn primary" onclick="showToast('测试 ${m.name} 连接成功 (320ms)')">▶ 测试</button>
+                  <button type="button" class="entity-act-btn" onclick="showToast('编辑模型：${m.name}')">✎ 编辑</button>
+                  <button type="button" class="entity-act-btn" onclick="showToast('查看引用该模型的智能体')">🔗 关系</button>
+                  <button type="button" class="entity-act-btn" onclick="openSheet('modelMore', ${m.id})">••• 更多</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      /* --- 2. 工具管理 --- */
+      if (tab === 'tools') {
+        const filterCnt = (state.toolMethod !== 'all' ? 1 : 0) + (state.toolStatus !== 'all' ? 1 : 0);
+        const apiList = state.tools.filter(t => {
+          const q = state.toolSearch.trim().toLowerCase();
+          if (q && !t.name.toLowerCase().includes(q) && !t.url.toLowerCase().includes(q)) return false;
+          if (state.toolMethod !== 'all' && t.method !== state.toolMethod) return false;
+          if (state.toolStatus === 'active' && !t.active) return false;
+          if (state.toolStatus === 'inactive' && t.active) return false;
+          return true;
+        });
+        return `
+          <div class="sub-seg cols-2">
+            <button type="button" class="${state.toolType === 'api' ? 'active' : ''}" onclick="state.toolType='api';renderAfterOnly()">API 工具 (${state.tools.length})</button>
+            <button type="button" class="${state.toolType === 'script' ? 'active' : ''}" onclick="state.toolType='script';renderAfterOnly()">脚本工具 (${state.scripts.length})</button>
+          </div>
+          <div class="toolbar-row">
+            <input class="m-input" type="search" placeholder="${state.toolType === 'api' ? '搜索工具名或 URL...' : '搜索脚本名称...'}" value="${state.toolSearch}" oninput="state.toolSearch=this.value;renderAfterOnly()" />
+            <button type="button" class="m-btn" onclick="openSheet('toolFilter')">
+              筛选 ${filterCnt ? `<span class="badge-dot">${filterCnt}</span>` : ''}
+            </button>
+            <button type="button" class="m-btn m-btn-primary" onclick="openSheet('toolActions')">+ 操作</button>
+          </div>
+          <div class="scroll-y" style="padding-bottom:14px;">
+            ${state.toolType === 'api' ? apiList.map(t => `
+              <div class="entity-card">
+                <div class="entity-card-body">
+                  <div class="entity-row-top">
+                    <div style="min-width:0;flex:1;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span class="tag ${t.method === 'GET' ? 'tag-green' : 'tag-blue'}">${t.method}</span>
+                        <span class="entity-name">${t.name}</span>
+                      </div>
+                      <div class="entity-mono">${t.url}</div>
+                    </div>
+                    <button type="button" class="switch ${t.active ? 'on' : ''}" onclick="toggleToolActive(${t.id})"></button>
+                  </div>
+                  <div class="entity-chips">
+                    <span class="tag ${t.group === '未分组' ? 'tag-amber' : 'tag-gray'}">${t.group}</span>
+                  </div>
+                </div>
+                <div class="entity-actions cols-3">
+                  <button type="button" class="entity-act-btn primary" onclick="showToast('打开 API 测试器：${t.name}')">⚡ 测试</button>
+                  <button type="button" class="entity-act-btn" onclick="showToast('编辑工具：${t.name}')">✎ 编辑</button>
+                  <button type="button" class="entity-act-btn" onclick="openSheet('toolMore', ${t.id})">••• 更多</button>
+                </div>
+              </div>
+            `).join('') : state.scripts.map(s => `
+              <div class="entity-card">
+                <div class="entity-card-body">
+                  <div class="entity-row-top">
+                    <div style="min-width:0;flex:1;">
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="tag tag-purple">${s.lang}</span>
+                        <span class="entity-name" style="font-family:var(--font-mono);font-size:12.5px;">${s.name}</span>
+                      </div>
+                      <div class="m-sub">${s.desc}</div>
+                    </div>
+                    <button type="button" class="switch ${s.active ? 'on' : ''}" onclick="showToast('切换脚本状态')"></button>
+                  </div>
+                  <div class="entity-chips"><span class="tag tag-gray">${s.group}</span></div>
+                </div>
+                <div class="entity-actions cols-3">
+                  <button type="button" class="entity-act-btn primary" onclick="showToast('试运行脚本：${s.name}')">▶ 试跑</button>
+                  <button type="button" class="entity-act-btn" onclick="showToast('编辑脚本代码')">✎ 编辑</button>
+                  <button type="button" class="entity-act-btn" onclick="showToast('更多：归类 / 导出 / 删除')">••• 更多</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      /* --- 3. 参数配置 --- */
+      if (tab === 'configs') {
+        const unsaved = getUnsavedCount();
+        const curCat = CFG_CATS.find(c => c.id === state.cfgCat) || CFG_CATS[0];
+        const q = state.cfgSearch.trim().toLowerCase();
+        const allMatches = q
+          ? Object.entries(CFG_ITEMS).flatMap(([catId, items]) =>
+              items.filter(it => it.key.toLowerCase().includes(q) || it.help.toLowerCase().includes(q))
+                   .map(it => ({ ...it, catId }))
+            )
+          : [];
+        const items = CFG_ITEMS[state.cfgCat] || [];
+        return `
+          <div class="toolbar-row" style="margin-bottom:6px;">
+            <input class="m-input" type="search" placeholder="🔍 搜索全部参数名或说明（如 smtp / timeout）..." value="${state.cfgSearch}" oninput="state.cfgSearch=this.value;renderAfterOnly()" />
+          </div>
+          ${q ? `
+            <div class="m-card" style="padding:8px;margin-bottom:8px;border-color:var(--primary-border);">
+              <div style="font-size:10.5px;color:#64748b;margin-bottom:4px;">全局匹配结果（${allMatches.length}）</div>
+              ${allMatches.length ? allMatches.map(m => `
+                <button type="button" class="sheet-item" style="padding:7px 4px;font-size:12px;" onclick="state.cfgCat='${m.catId}';state.cfgSearch='';renderAfterOnly();showToast('已定位到 ${m.key}')">
+                  <span style="font-family:var(--font-mono);">${m.key}</span>
+                  <span class="tag tag-gray">${CFG_CATS.find(c => c.id === m.catId)?.label || ''}</span>
+                </button>
+              `).join('') : '<div style="font-size:11px;color:#94a3b8;padding:6px 0;">未找到匹配参数</div>'}
+            </div>
+          ` : ''}
+          <div class="pill-scroll no-scrollbar">
+            ${CFG_CATS.map(c => `
+              <button type="button" class="cat-pill ${state.cfgCat === c.id ? 'active' : ''}" onclick="state.cfgCat='${c.id}';renderAfterOnly()">
+                ${c.label} <span class="cnt">${c.count}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="scroll-y" style="padding-bottom:${unsaved ? '72px' : '16px'};">
+            <div class="m-card" style="padding:12px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px;border-bottom:1px solid #f1f5f9;">
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="m-title">${curCat.label}</span>
+                    <span class="tag tag-gray">${curCat.count} 项</span>
+                  </div>
+                  <div class="m-sub">${curCat.subtitle}</div>
+                </div>
+                ${state.cfgCat === 'sandbox' ? `<button type="button" class="m-btn m-btn-sm" style="color:var(--primary);border-color:var(--primary-border);" onclick="showToast('打开 Docker 沙箱容器管理弹层')">🧊 管理容器 (4)</button>` : ''}
+                ${state.cfgCat === 'email' ? `<button type="button" class="m-btn m-btn-sm" style="color:var(--primary);border-color:var(--primary-border);" onclick="showToast('打开测试邮件发送弹层')">✉ 发测试邮件</button>` : ''}
+              </div>
+              ${items.map(it => {
+                const val = state.cfgValues[it.key];
+                const isMod = val !== state.cfgOrigin[it.key];
+                return `
+                  <div class="cfg-row ${isMod ? 'modified' : ''}">
+                    <div class="cfg-key">
+                      <span>${it.key} ${isMod ? '<span class="tag tag-amber" style="margin-left:4px;">已修改</span>' : ''}</span>
+                      ${it.type === 'bool' ? `<button type="button" class="switch ${val ? 'on' : ''}" onclick="updateCfg('${it.key}', ${!val})"></button>` : ''}
+                    </div>
+                    <div class="cfg-help">${it.help}</div>
+                    ${it.type === 'select' ? `
+                      <select class="m-select" onchange="updateCfg('${it.key}', this.value)">
+                        ${it.options.map(o => `<option value="${o}" ${val === o ? 'selected' : ''}>${o}</option>`).join('')}
+                      </select>
+                    ` : ''}
+                    ${it.type === 'number' ? `<input class="m-input" type="number" value="${val}" oninput="updateCfg('${it.key}', Number(this.value))" />` : ''}
+                    ${it.type === 'text' ? `<input class="m-input" type="text" value="${val}" oninput="updateCfg('${it.key}', this.value)" />` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+          ${unsaved ? `
+            <div class="floating-save-after">
+              <div style="font-size:11.5px;font-weight:600;display:flex;align-items:center;gap:6px;">
+                <span style="width:7px;height:7px;border-radius:50%;background:#fbbf24;"></span>
+                <span>${unsaved} 项未保存</span>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="m-btn m-btn-sm" style="background:rgba(255,255,255,.14);border-color:transparent;color:#fff;" onclick="resetCfgs()">放弃</button>
+                <button type="button" class="m-btn m-btn-primary m-btn-sm" onclick="saveCfgs()">保存变更</button>
+              </div>
+            </div>
+          ` : ''}
+        `;
+      }
+
+      /* --- 4. 日志管理 --- */
+      if (tab === 'logs') {
+        const parts = [
+          { table: 'agent_execution_history', part: 'p202611', range: '< 2026-12-01', rows: '42,180' },
+          { table: 'agent_execution_history', part: 'p202610', range: '< 2026-11-01', rows: '39,512' },
+          { table: 'agent_execution_trace_steps', part: 'p202611', range: '< 2026-12-01', rows: '318,940' }
+        ];
+        return `
+          <div class="scroll-y" style="padding-bottom:16px;">
+            <div class="m-card">
+              <div class="m-title">日志保留策略</div>
+              <p class="m-sub" style="margin-bottom:10px;">控制审计日志与 Trace 步骤物理留存天数</p>
+              <div style="display:flex;margin-bottom:8px;">
+                <input class="m-input" type="number" value="90" style="border-radius:8px 0 0 8px;text-align:right;" />
+                <span style="padding:7px 12px;background:#f8fafc;border:1px solid #d1d5db;border-left:0;border-radius:0 8px 8px 0;font-size:12px;color:#475569;">天</span>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+                <button type="button" class="m-btn m-btn-danger" onclick="showToast('触发手动日志清理确认')">🗑 手动清理</button>
+                <button type="button" class="m-btn m-btn-primary" onclick="showToast('日志保留策略已保存')">保存策略</button>
+              </div>
+            </div>
+
+            <div class="m-card" style="padding:10px 12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                <div>
+                  <div class="m-title" style="font-size:13px;">日志表分区状态</div>
+                  <div class="m-sub">共 ${parts.length} 个已挂载月度分区</div>
+                </div>
+                <button type="button" class="m-btn m-btn-sm" onclick="showToast('分区状态已刷新')">↻ 刷新</button>
+              </div>
+              ${parts.map(p => `
+                <div style="border:1px solid #eef2f6;background:#fafcff;border-radius:10px;padding:9px 10px;margin-bottom:7px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <span style="font-family:var(--font-mono);font-size:11.5px;font-weight:700;color:#0f172a;word-break:break-all;">${p.table}</span>
+                    <span class="tag tag-blue" style="font-family:var(--font-mono);">${p.part}</span>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-top:5px;font-size:11px;color:#64748b;">
+                    <span>范围：${p.range}</span>
+                    <span style="font-family:var(--font-mono);font-weight:700;color:#0f172a;">${p.rows} 行</span>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      /* --- 5. 系统诊断 --- */
+      if (tab === 'diagnostics') {
+        let content = '';
+        if (state.diagSec === 'diag') {
+          if (state.diagSub === 'console') {
+            content = `
+              <div class="m-card" style="padding:10px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <span class="tag tag-green">● Redis 正常</span>
+                    <span class="tag tag-green">● 向量检索可用</span>
+                  </div>
+                  <button type="button" class="m-btn m-btn-sm" onclick="showToast('开始检测 Redis 与向量能力')">一键检测</button>
+                </div>
+                <div class="code-box">[21:44:02] >>> Redis Ping OK (1.2ms)
+[21:44:02] >>> RediSearch FT.INFO OK
+[21:44:03] >>> 向量索引维度校验通过 (1024)</div>
+              </div>
+            `;
+          } else {
+            // Redis 浏览器：Master-Detail 切屏
+            if (state.redisSelectedKey) {
+              const item = REDIS_KEYS.find(r => r.key === state.redisSelectedKey) || REDIS_KEYS[0];
+              content = `
+                <div class="m-card" style="padding:10px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                    <button type="button" class="m-btn m-btn-sm" onclick="state.redisSelectedKey=null;renderAfterOnly()">← Key 列表</button>
+                    <div style="display:flex;gap:5px;">
+                      <span class="tag tag-blue">${item.type}</span>
+                      <span class="tag tag-gray">TTL ${item.ttl}</span>
+                    </div>
+                  </div>
+                  <div style="font-family:var(--font-mono);font-size:11px;font-weight:700;color:#0f172a;word-break:break-all;margin-bottom:8px;">${item.key}</div>
+                  <div class="code-box">${item.val}</div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+                    <button type="button" class="m-btn m-btn-sm" onclick="showToast('已复制 Key 值')">复制内容</button>
+                    <button type="button" class="m-btn m-btn-danger m-btn-sm" onclick="showToast('确认删除该 Key？')">删除 Key</button>
+                  </div>
+                </div>
+              `;
+            } else {
+              content = `
+                <div class="m-card" style="padding:10px;">
+                  <div class="toolbar-row" style="margin-bottom:8px;">
+                    <input class="m-input" value="nanzi:*" placeholder="匹配模式 (例如 *)..." />
+                    <button type="button" class="m-btn m-btn-primary m-btn-sm" onclick="showToast('已扫描 4 个 Key')">搜索</button>
+                  </div>
+                  <div style="font-size:10.5px;color:#64748b;margin-bottom:4px;">点击任意 Key 全屏查看值（告别上下嵌套双滚动）</div>
+                  <div style="border:1px solid #f1f5f9;border-radius:8px;overflow:hidden;">
+                    ${REDIS_KEYS.map(r => `
+                      <div class="redis-key-row" onclick="state.redisSelectedKey='${r.key}';renderAfterOnly()">
+                        <div style="min-width:0;flex:1;">
+                          <div class="redis-key-name">${r.key}</div>
+                          <div style="font-size:10px;color:#94a3b8;">${r.type} · TTL ${r.ttl}</div>
+                        </div>
+                        <span style="color:#94a3b8;font-size:13px;">›</span>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              `;
+            }
+          }
+          return `
+            <div class="sub-seg">
+              <button type="button" class="active" onclick="state.diagSec='diag';renderAfterOnly()">诊断</button>
+              <button type="button" onclick="state.diagSec='instances';renderAfterOnly()">实例 2/2</button>
+              <button type="button" onclick="state.diagSec='broadcast';renderAfterOnly()">站内信</button>
+            </div>
+            <div class="sub-seg cols-2" style="background:#eef2f6;">
+              <button type="button" class="${state.diagSub === 'console' ? 'active' : ''}" onclick="state.diagSub='console';renderAfterOnly()">诊断控制台</button>
+              <button type="button" class="${state.diagSub === 'redis' ? 'active' : ''}" onclick="state.diagSub='redis';renderAfterOnly()">Redis 浏览器</button>
+            </div>
+            <div class="scroll-y" style="padding-bottom:16px;">${content}</div>
+          `;
+        }
+
+        if (state.diagSec === 'instances') {
+          return `
+            <div class="sub-seg">
+              <button type="button" onclick="state.diagSec='diag';renderAfterOnly()">诊断</button>
+              <button type="button" class="active" onclick="state.diagSec='instances';renderAfterOnly()">实例 2/2</button>
+              <button type="button" onclick="state.diagSec='broadcast';renderAfterOnly()">站内信</button>
+            </div>
+            <div class="scroll-y" style="padding-bottom:16px;">
+              <div class="kpi-2x2">
+                <div class="kpi-box"><div class="kpi-label">实例总数</div><div class="kpi-val">2</div></div>
+                <div class="kpi-box"><div class="kpi-label">在线</div><div class="kpi-val" style="color:var(--emerald);">2</div></div>
+                <div class="kpi-box"><div class="kpi-label">主节点</div><div class="kpi-val" style="color:var(--amber);">1 / 2</div></div>
+                <div class="kpi-box"><div class="kpi-label">离线</div><div class="kpi-val">0</div></div>
+              </div>
+              <div class="toolbar-row">
+                <input class="m-input" placeholder="搜索别名 / IP / 版本..." />
+                <button type="button" class="m-btn m-btn-sm" onclick="showToast('已切换 15s 自动刷新')">↻ 15s</button>
+              </div>
+              <div class="entity-card">
+                <div class="entity-card-body">
+                  <div class="entity-row-top">
+                    <div>
+                      <div class="entity-name">华东生产主节点 <span class="tag tag-amber">主节点</span></div>
+                      <div class="entity-mono">prod-api-01 · 10.24.0.12 · v2.14.0</div>
+                    </div>
+                    <button type="button" class="m-btn m-btn-sm" onclick="showToast('编辑节点别名（移动端直接可见可点）')">✎ 别名</button>
+                  </div>
+                  <div class="entity-chips">
+                    <span class="tag tag-green">● 在线</span>
+                    <span class="tag tag-gray">心跳 3s 前</span>
+                    <span class="tag tag-gray">调度器已启用</span>
+                  </div>
+                </div>
+              </div>
+              <div class="entity-card">
+                <div class="entity-card-body">
+                  <div class="entity-row-top">
+                    <div>
+                      <div class="entity-name">华东生产从节点 <span class="tag tag-blue">从节点</span></div>
+                      <div class="entity-mono">prod-api-02 · 10.24.0.13 · v2.14.0</div>
+                    </div>
+                    <button type="button" class="m-btn m-btn-sm" onclick="showToast('编辑节点别名')">✎ 别名</button>
+                  </div>
+                  <div class="entity-chips">
+                    <span class="tag tag-green">● 在线</span>
+                    <span class="tag tag-gray">心跳 5s 前</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        }
+
+        // broadcast
+        return `
+          <div class="sub-seg">
+            <button type="button" onclick="state.diagSec='diag';renderAfterOnly()">诊断</button>
+            <button type="button" onclick="state.diagSec='instances';renderAfterOnly()">实例 2/2</button>
+            <button type="button" class="active" onclick="state.diagSec='broadcast';renderAfterOnly()">站内信</button>
+          </div>
+          <div class="scroll-y" style="padding-bottom:16px;">
+            <div class="m-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <span class="m-title">收件人范围</span>
+                <span class="tag tag-blue">研发部（含下级）· 28 人</span>
+              </div>
+              <button type="button" class="m-btn m-btn-sm m-btn-full" onclick="showToast('展开收件人选择面板')">调整收件人（用户 / 部门 / 角色）</button>
+            </div>
+            <div class="m-card">
+              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">公告标题</div>
+              <input class="m-input" value="本周六凌晨 02:00 平台例行维护通知" style="margin-bottom:8px;" />
+              <div style="font-size:12px;font-weight:700;margin-bottom:5px;">正文内容</div>
+              <textarea class="m-input" style="height:84px;padding:8px 10px;resize:none;">预计耗时 15 分钟，期间流式对话可能短暂中断，请提前保存工作。</textarea>
+              <button type="button" class="m-btn m-btn-primary m-btn-full" style="margin-top:10px;" onclick="showToast('弹出发送二次确认')">发送站内信（28 人）</button>
+            </div>
+          </div>
+        `;
+      }
+
+      /* --- 6. 品牌个性化 --- */
+      if (tab === 'branding') {
+        return `
+          <div class="scroll-y" style="padding-bottom:18px;">
+            <div class="m-card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <div>
+                <div class="m-title">品牌个性化</div>
+                <div class="m-sub">开启后可自定义名称、图标与联系信息</div>
+              </div>
+              <button type="button" class="switch ${state.brandingEnabled ? 'on' : ''}" onclick="state.brandingEnabled=!state.brandingEnabled;renderAfterOnly()"></button>
+            </div>
+            <div class="m-card" style="${state.brandingEnabled ? '' : 'opacity:0.55;pointer-events:none;'}">
+              <div style="margin-bottom:10px;">
+                <div style="font-size:12px;font-weight:600;margin-bottom:4px;">产品名称</div>
+                <input class="m-input" value="NanZi AI Agent" />
+              </div>
+              <div style="margin-bottom:10px;">
+                <div style="font-size:12px;font-weight:600;margin-bottom:4px;">Logo / Favicon</div>
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+                  <div style="width:40px;height:40px;border-radius:10px;background:linear-gradient(135deg,#1677ff,#60a5fa);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0;">NZ</div>
+                  <input class="m-input" value="/branding/icon.png" style="font-family:var(--font-mono);font-size:11px;" />
+                </div>
+                <div style="display:flex;gap:8px;">
+                  <button type="button" class="m-btn m-btn-sm" onclick="showToast('选择本地品牌 Logo 上传')">上传图片</button>
+                  <button type="button" class="m-btn m-btn-sm" onclick="showToast('已还原默认图标')">还原默认</button>
+                </div>
+              </div>
+              <div style="border:1px solid #e2e8f0;border-radius:10px;padding:9px 10px;margin-bottom:10px;background:#fafcff;">
+                <div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;" onclick="state.appleOpen=!state.appleOpen;renderAfterOnly()">
+                  <span style="font-size:12px;font-weight:700;">📱 iPhone 桌面图标</span>
+                  <span style="font-size:11px;color:var(--primary);">${state.appleOpen ? '收起 ▲' : '展开调整 ▼'}</span>
+                </div>
+                ${state.appleOpen ? '<div style="margin-top:8px;font-size:11px;color:#64748b;">180×180 预览 + 缩放滑块 + 背景五选一（已有单列适配）</div>' : ''}
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid #f1f5f9;">
+                <div><div style="font-size:12px;font-weight:600;">隐藏登录页 SSO</div><div class="m-sub">不再显示 SSO 登录页签</div></div>
+                <button type="button" class="switch ${state.hideSso ? 'on' : ''}" onclick="state.hideSso=!state.hideSso;renderAfterOnly()"></button>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid #f1f5f9;">
+                <div><div style="font-size:12px;font-weight:600;">隐藏版本号外链</div><div class="m-sub">隐藏仓库外链与更新日志</div></div>
+                <button type="button" class="switch ${state.hideVersion ? 'on' : ''}" onclick="state.hideVersion=!state.hideVersion;renderAfterOnly()"></button>
+              </div>
+              <button type="button" class="m-btn m-btn-primary m-btn-full" style="margin-top:8px;" onclick="showToast('品牌配置已保存')">保存品牌配置</button>
+            </div>
+          </div>
+        `;
+      }
+
+      /* --- 7. 链路追踪 --- */
+      return `
+        <div class="scroll-y" style="padding-bottom:18px;">
+          <div class="m-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div class="m-title">链路追踪（Langfuse）</div>
+              <button type="button" class="m-btn m-btn-sm" onclick="showToast('查看自托管部署说明')">部署说明 ↗</button>
+            </div>
+            <div class="entity-chips" style="margin-top:8px;">
+              <span class="tag tag-green">● 已启用</span>
+              <span class="tag tag-gray">成功 1,284 / 失败 0</span>
+              <span class="tag tag-gray">最近导出 2 分钟前</span>
+            </div>
+          </div>
+          <div class="m-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid #f1f5f9;">
+              <div><div style="font-size:12.5px;font-weight:700;">总开关</div><div class="m-sub">关闭后零性能开销</div></div>
+              <button type="button" class="switch ${state.langfuseEnabled ? 'on' : ''}" onclick="state.langfuseEnabled=!state.langfuseEnabled;renderAfterOnly()"></button>
+            </div>
+            ${state.langfuseEnabled ? `
+              <div style="margin-top:10px;display:flex;flex-direction:column;gap:9px;">
+                <div><div style="font-size:11.5px;font-weight:600;margin-bottom:3px;">Langfuse 地址</div><input class="m-input" value="https://trace.nanzi.internal" /></div>
+                <div><div style="font-size:11.5px;font-weight:600;margin-bottom:3px;">Public Key</div><input class="m-input" value="pk-lf-89a3c2f1" /></div>
+                <div>
+                  <div style="font-size:11.5px;font-weight:600;margin-bottom:3px;">Secret Key</div>
+                  <input class="m-input" type="password" placeholder="已保存（留空不修改）" />
+                  <div style="display:flex;justify-content:space-between;margin-top:4px;font-size:10.5px;">
+                    <span style="color:var(--emerald);">● 密钥已加密保存</span>
+                    <button type="button" style="border:none;background:none;color:var(--rose);font-weight:600;cursor:pointer;padding:0;" onclick="showToast('已清除密钥')">清除密钥</button>
+                  </div>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                  <div><div style="font-size:11.5px;font-weight:600;margin-bottom:3px;">采样率</div><input class="m-input" type="number" value="0.5" /></div>
+                  <div><div style="font-size:11.5px;font-weight:600;margin-bottom:3px;">超时（秒）</div><input class="m-input" type="number" value="10" /></div>
+                </div>
+              </div>
+            ` : '<div style="margin-top:10px;font-size:11.5px;color:#64748b;background:#f8fafc;border:1px dashed #e2e8f0;border-radius:8px;padding:10px;">链路追踪已关闭，开启总开关后配置连接参数。</div>'}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+              <button type="button" class="m-btn" onclick="showToast('Langfuse 连接测试通过 (84ms)')">测试连接</button>
+              <button type="button" class="m-btn m-btn-primary" onclick="showToast('链路追踪配置已保存')">保存配置</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ========= Bottom Sheet 抽屉内容 ========= */
+    function renderSheet() {
+      if (!state.sheet) return '';
+      let title = '';
+      let body = '';
+
+      if (state.sheet === 'modelFilter') {
+        title = '筛选模型';
+        body = `
+          <div class="sheet-group">
+            <div class="sheet-label">供应商</div>
+            <div class="chip-wrap">
+              ${['all', 'DeepSeek', '通义千问', 'OpenAI 兼容'].map(v => `
+                <button type="button" class="filter-chip ${state.modelProvider === v ? 'active' : ''}" onclick="state.modelProvider='${v}';renderAfterOnly()">${v === 'all' ? '全部' : v}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div class="sheet-group">
+            <div class="sheet-label">状态</div>
+            <div class="chip-wrap">
+              ${[['all', '全部'], ['active', '启用'], ['inactive', '停用']].map(([v, l]) => `
+                <button type="button" class="filter-chip ${state.modelStatus === v ? 'active' : ''}" onclick="state.modelStatus='${v}';renderAfterOnly()">${l}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+            <button type="button" class="m-btn" onclick="state.modelProvider='all';state.modelStatus='all';closeSheet()">重置筛选</button>
+            <button type="button" class="m-btn m-btn-primary" onclick="closeSheet()">应用筛选</button>
+          </div>
+        `;
+      } else if (state.sheet === 'modelMore') {
+        const m = state.models.find(x => x.id === state.sheetPayload);
+        title = m ? m.name : '更多操作';
+        body = `
+          <button type="button" class="sheet-item" onclick="closeSheet();showToast('已复制模型配置：${title}')"><span>❐ 复制模型</span><span>›</span></button>
+          <button type="button" class="sheet-item danger" onclick="closeSheet();showToast('打开删除模型确认框')"><span>🗑 删除模型</span><span>›</span></button>
+        `;
+      } else if (state.sheet === 'toolFilter') {
+        title = '筛选工具';
+        body = `
+          <div class="sheet-group">
+            <div class="sheet-label">HTTP 方法</div>
+            <div class="chip-wrap">
+              ${['all', 'GET', 'POST'].map(v => `
+                <button type="button" class="filter-chip ${state.toolMethod === v ? 'active' : ''}" onclick="state.toolMethod='${v}';renderAfterOnly()">${v === 'all' ? '全部' : v}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div class="sheet-group">
+            <div class="sheet-label">状态</div>
+            <div class="chip-wrap">
+              ${[['all', '全部'], ['active', '启用'], ['inactive', '停用']].map(([v, l]) => `
+                <button type="button" class="filter-chip ${state.toolStatus === v ? 'active' : ''}" onclick="state.toolStatus='${v}';renderAfterOnly()">${l}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+            <button type="button" class="m-btn" onclick="state.toolMethod='all';state.toolStatus='all';closeSheet()">重置</button>
+            <button type="button" class="m-btn m-btn-primary" onclick="closeSheet()">完成</button>
+          </div>
+        `;
+      } else if (state.sheet === 'toolActions') {
+        title = '工具操作';
+        body = `
+          <button type="button" class="sheet-item" style="color:var(--primary);" onclick="closeSheet();showToast('打开新建工具向导')"><span>＋ 添加新工具</span><span>›</span></button>
+          <button type="button" class="sheet-item" onclick="closeSheet();showToast('打开导入 JSON 弹层')"><span>↓ 导入 JSON</span><span>›</span></button>
+          <button type="button" class="sheet-item" onclick="closeSheet();showToast('已导出当前筛选工具 JSON')"><span>↑ 导出 JSON（3）</span><span>›</span></button>
+          <button type="button" class="sheet-item" onclick="closeSheet();showToast('打开业务分组管理')"><span>☰ 业务分组管理</span><span>›</span></button>
+        `;
+      } else if (state.sheet === 'toolMore') {
+        const t = state.tools.find(x => x.id === state.sheetPayload);
+        title = t ? t.name : '更多操作';
+        body = `
+          <button type="button" class="sheet-item" onclick="closeSheet();showToast('归类工具分组')"><span>🏷 修改分组</span><span>›</span></button>
+          <button type="button" class="sheet-item" onclick="closeSheet();showToast('已导出该工具 JSON')"><span>↑ 导出配置</span><span>›</span></button>
+          <button type="button" class="sheet-item danger" onclick="closeSheet();showToast('打开删除确认框')"><span>🗑 删除工具</span><span>›</span></button>
+        `;
+      }
+
+      return `
+        <div class="sheet-mask open" onclick="if(event.target===this)closeSheet()">
+          <div class="sheet-body">
+            <div class="sheet-handle"></div>
+            <div class="sheet-head">
+              <span class="sheet-title">${title}</span>
+              <button type="button" class="sheet-close" onclick="closeSheet()">关闭</button>
+            </div>
+            ${body}
+          </div>
+        </div>
+      `;
+    }
+
+    /* ========= 交互动作 ========= */
+    function switchTab(id) {
+      state.activeTab = id;
+      state.sheet = null;
+      renderAll();
+    }
+    function openSheet(name, payload) {
+      state.sheet = name;
+      state.sheetPayload = payload ?? null;
+      renderAfterOnly();
+    }
+    function closeSheet() {
+      state.sheet = null;
+      state.sheetPayload = null;
+      renderAfterOnly();
+    }
+    function toggleModelActive(id) {
+      const m = state.models.find(x => x.id === id);
+      if (m) {
+        m.active = !m.active;
+        renderAfterOnly();
+        showToast(`${m.name} 已${m.active ? '启用' : '停用'}`);
+      }
+    }
+    function toggleToolActive(id) {
+      const t = state.tools.find(x => x.id === id);
+      if (t) {
+        t.active = !t.active;
+        renderAfterOnly();
+        showToast(`${t.name} 已${t.active ? '启用' : '停用'}`);
+      }
+    }
+    function updateCfg(key, val) {
+      state.cfgValues[key] = val;
+      renderAfterOnly();
+    }
+    function resetCfgs() {
+      state.cfgValues = { ...state.cfgOrigin };
+      renderAfterOnly();
+      showToast('已放弃未保存修改');
+    }
+    function saveCfgs() {
+      state.cfgOrigin = { ...state.cfgValues };
+      renderAfterOnly();
+      showToast('参数变更已保存生效');
+    }
+
+    function renderAfterOnly() {
+      document.getElementById('afterMount').innerHTML = renderSysTabs(true) + renderAfterBody() + renderSheet();
+    }
+
+    function renderAll() {
+      renderAuditGrid();
+      document.getElementById('beforeMount').innerHTML = renderSysTabs(false) + renderBeforeBody();
+      renderAfterOnly();
+    }
+
+    /* ========= 顶部控制栏事件 ========= */
+    document.getElementById('viewModeSeg').addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      document.querySelectorAll('#viewModeSeg button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('stage').classList.toggle('only-after', btn.dataset.mode === 'after');
+    });
+
+    document.getElementById('widthSeg').addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      document.querySelectorAll('#widthSeg button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.documentElement.style.setProperty('--phone-w', btn.dataset.width + 'px');
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>
