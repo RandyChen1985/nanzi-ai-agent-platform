@@ -1,0 +1,1250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="方案对比" />
+  <title>工作空间 · 移动端响应式布局与触屏交互优化</title>
+  <style>
+    :root {
+      --bg-page: #eef2f6;
+      --bg-card: #ffffff;
+      --border: #e2e8f0;
+      --text-main: #0f172a;
+      --text-body: #334155;
+      --text-muted: #64748b;
+      --text-faint: #94a3b8;
+      --primary: #1677ff;
+      --primary-hover: #0958d9;
+      --primary-soft: rgba(22, 119, 255, 0.09);
+      --primary-border: rgba(22, 119, 255, 0.28);
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-bg: #fff1f2;
+      --rose-border: #fecdd3;
+      --phone-w: 375px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; }
+
+    /* ===== 顶部黑曜石控制栏 ===== */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 80;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 10px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid #1e293b;
+      font-size: 12px;
+    }
+    .proto-bar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .proto-badge {
+      background: #1e293b;
+      color: #93c5fd;
+      border: 1px solid #334155;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 11px;
+    }
+    .proto-title { font-weight: 700; color: #f8fafc; font-size: 13px; }
+    .proto-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .proto-seg {
+      display: inline-flex;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .proto-seg button {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .proto-seg button.active { background: var(--primary); color: #fff; font-weight: 600; }
+    .proto-seg button:hover:not(.active) { color: #fff; }
+
+    /* ===== 页面主容器 ===== */
+    .container {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 16px 20px 44px;
+    }
+
+    /* 方案对比说明卡 */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 980px) { .compare-grid { grid-template-columns: 1fr; } }
+    .compare-card {
+      background: #fff;
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 13px 15px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .compare-card.rec {
+      border-color: var(--primary);
+      background: linear-gradient(180deg, #f5f9ff 0%, #ffffff 42%);
+    }
+    .compare-card h3 {
+      margin: 0 0 6px;
+      font-size: 13.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .compare-card ul {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 12px;
+      color: var(--text-body);
+      line-height: 1.55;
+    }
+    .compare-card li { margin-bottom: 2px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+    .pill-bad { background: var(--rose-bg); color: var(--rose); border-color: var(--rose-border); }
+    .pill-rec { background: var(--primary-soft); color: var(--primary); border-color: var(--primary-border); }
+    .pill-alt { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
+
+    /* ===== 三机位舞台 ===== */
+    .stage {
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 22px;
+      flex-wrap: wrap;
+    }
+    .stage.mode-a .col-b { display: none; }
+    .stage.mode-b .col-a { display: none; }
+    .phone-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 9px;
+    }
+    .col-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .col-tag-before { background: var(--rose-bg); color: var(--rose); border: 1px solid var(--rose-border); }
+    .col-tag-a { background: var(--emerald-bg); color: var(--emerald); border: 1px solid var(--emerald-border); }
+    .col-tag-b { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+
+    /* ===== 手机外壳 ===== */
+    .phone-frame {
+      width: var(--phone-w);
+      height: 760px;
+      background: #0f172a;
+      border-radius: 38px;
+      padding: 10px;
+      box-shadow: 0 22px 50px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+      transition: width 0.2s ease;
+    }
+    .phone-screen {
+      width: 100%;
+      height: 100%;
+      background: #f3f4f6;
+      border-radius: 29px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+    .status-bar {
+      height: 26px;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #0f172a;
+      flex-shrink: 0;
+    }
+    .app-nav {
+      height: 44px;
+      background: #fff;
+      border-bottom: 1px solid #e5e7eb;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      flex-shrink: 0;
+    }
+    .app-nav-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #111827;
+    }
+    .nav-ham {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #4b5563;
+      background: #f8fafc;
+      border: 1px solid #e5e7eb;
+      font-size: 13px;
+    }
+    .phone-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+    .scroll-y { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { scrollbar-width: none; }
+
+    /* 通用小元件 */
+    .pain-bar {
+      background: #fff1f2;
+      border: 1px dashed #fda4af;
+      color: #be123c;
+      border-radius: 8px;
+      padding: 5px 8px;
+      font-size: 10.5px;
+      line-height: 1.4;
+      margin: 6px 8px;
+    }
+    .m-input {
+      width: 100%;
+      height: 34px;
+      border: 1px solid #d1d5db;
+      border-radius: 9px;
+      padding: 0 10px;
+      font-size: 12px;
+      background: #fff;
+      color: #0f172a;
+      outline: none;
+    }
+    .m-input:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.14); }
+    .m-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid #d1d5db;
+      background: #fff;
+      color: #334155;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .m-btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .m-btn-sm { height: 28px; padding: 0 8px; font-size: 11px; border-radius: 7px; }
+    .m-btn-icon { width: 32px; padding: 0; }
+
+    /* ===== 现状样式 ===== */
+    .hero-before {
+      background: linear-gradient(135deg, #ffffff 60%, #eff6ff 100%);
+      border-bottom: 1px solid #e5e7eb;
+      padding: 12px;
+      flex-shrink: 0;
+    }
+    .before-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #fff;
+      font-size: 11px;
+    }
+    .before-table th, .before-table td {
+      padding: 7px 6px;
+      border-bottom: 1px solid #f1f5f9;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .before-table th { background: #f8fafc; color: #64748b; font-size: 10px; }
+
+    /* ===== 方案 A / B 顶栏与胶囊 ===== */
+    .ws-top-strip {
+      background: #fff;
+      border-bottom: 1px solid #e5e7eb;
+      padding: 8px 10px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .nav-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+    }
+    .nav-pill {
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      color: #475569;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .nav-pill.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .usage-chip {
+      margin-left: auto;
+      font-size: 10.5px;
+      font-family: var(--font-mono);
+      color: #64748b;
+      background: #f1f5f9;
+      border-radius: 999px;
+      padding: 2px 8px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .search-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .search-box {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+    }
+    .search-box input { padding-left: 28px; padding-right: 54px; }
+    .search-ico { position: absolute; left: 9px; font-size: 12px; color: #94a3b8; pointer-events: none; }
+    .sub-toggle {
+      position: absolute;
+      right: 4px;
+      border: 1px solid #e2e8f0;
+      background: #f8fafc;
+      color: #64748b;
+      border-radius: 6px;
+      padding: 2px 5px;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sub-toggle.on {
+      border-color: var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    /* 面包屑返回条（仅子目录显示） */
+    .crumb-bar {
+      background: #f8fafc;
+      border-bottom: 1px solid #e5e7eb;
+      padding: 6px 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      flex-shrink: 0;
+    }
+    .crumb-back {
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      color: #334155;
+      border-radius: 7px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .crumb-path {
+      color: #64748b;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+
+    /* 方案 A 双行文件列表 */
+    .file-list {
+      padding: 8px 10px 82px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .file-row {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 9px 10px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .file-row.selected {
+      border-color: var(--primary);
+      background: #f0f7ff;
+    }
+    .file-row:active { transform: scale(0.99); }
+    .file-check {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      border: 1.5px solid #cbd5e1;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      color: #fff;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .file-check.checked { background: var(--primary); border-color: var(--primary); }
+    .file-ico-box {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 17px;
+      flex-shrink: 0;
+    }
+    .ico-dir { background: #fef3c7; }
+    .ico-pdf { background: #ffe4e6; }
+    .ico-md { background: #dbeafe; }
+    .ico-img { background: #dcfce7; }
+    .ico-xlsx { background: #e0f2fe; }
+    .ico-zip { background: #f3e8ff; }
+
+    .file-info { min-width: 0; flex: 1; }
+    .file-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .file-meta {
+      font-size: 10.5px;
+      color: #64748b;
+      margin-top: 1px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .row-more {
+      width: 30px;
+      height: 30px;
+      border: none;
+      background: transparent;
+      border-radius: 8px;
+      color: #64748b;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .row-more:hover { background: #f1f5f9; color: #0f172a; }
+
+    /* 相册卡片网格（方案 A 卡片模式 & 方案 B 默认） */
+    .file-grid {
+      padding: 8px 10px 88px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .grid-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: pointer;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    .grid-card.selected { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.2); }
+    .grid-thumb {
+      height: 86px;
+      background: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 30px;
+      position: relative;
+    }
+    .grid-thumb.img-fake {
+      background: linear-gradient(135deg, #38bdf8 0%, #6366f1 100%);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+    }
+    .grid-check {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+    }
+    .grid-foot {
+      padding: 7px 8px;
+      border-top: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    /* 吸底批量操作条 */
+    .batch-dock {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      z-index: 35;
+      background: #0f172a;
+      color: #fff;
+      border-radius: 14px;
+      padding: 8px 10px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.35);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .batch-dock-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+    .batch-dock-btns {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .batch-dock-btns button {
+      border: none;
+      border-radius: 8px;
+      padding: 6px 4px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .bd-normal { background: rgba(255, 255, 255, 0.14); color: #fff; }
+    .bd-danger { background: #e11d48; color: #fff; }
+
+    /* 方案 B 悬浮 FAB */
+    .fab-btn {
+      position: absolute;
+      right: 14px;
+      bottom: 16px;
+      z-index: 30;
+      width: 48px;
+      height: 48px;
+      border-radius: 999px;
+      border: none;
+      background: linear-gradient(135deg, #1677ff, #0958d9);
+      color: #fff;
+      font-size: 24px;
+      font-weight: 600;
+      box-shadow: 0 10px 24px rgba(22, 119, 255, 0.42);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* ===== Bottom Sheet 抽屉 ===== */
+    .sheet-mask {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      z-index: 55;
+      display: none;
+      flex-direction: column;
+      justify-content: flex-end;
+      backdrop-filter: blur(1px);
+    }
+    .sheet-mask.open { display: flex; }
+    .sheet-body {
+      background: #fff;
+      border-radius: 18px 18px 0 0;
+      padding: 10px 14px 16px;
+      max-height: 78%;
+      overflow-y: auto;
+      animation: up 0.16s ease-out;
+    }
+    @keyframes up {
+      from { transform: translateY(24px); opacity: 0.6; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .sheet-handle { width: 36px; height: 4px; border-radius: 999px; background: #cbd5e1; margin: 0 auto 10px; }
+    .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .sheet-title { font-size: 13.5px; font-weight: 700; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sheet-close { border: none; background: #f1f5f9; color: #475569; border-radius: 7px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
+    .sheet-item {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 10px 6px;
+      text-align: left;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #1e293b;
+      border-bottom: 1px solid #f1f5f9;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sheet-item:last-child { border-bottom: none; }
+    .sheet-item.danger { color: var(--rose); }
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip {
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      color: #334155;
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .chip.active { border-color: var(--primary); background: #eff6ff; color: var(--primary); }
+
+    /* 全屏文件预览弹层（模拟单击直达预览） */
+    .preview-modal {
+      position: absolute;
+      inset: 0;
+      z-index: 65;
+      background: #fff;
+      display: none;
+      flex-direction: column;
+    }
+    .preview-modal.open { display: flex; }
+    .preview-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid #e5e7eb;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .preview-content {
+      flex: 1;
+      padding: 14px;
+      overflow-y: auto;
+      background: #f8fafc;
+      font-size: 12px;
+      color: #334155;
+      line-height: 1.65;
+    }
+
+    /* Toast */
+    .phone-toast {
+      position: absolute;
+      top: 76px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      background: rgba(15, 23, 42, 0.92);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      z-index: 90;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+    .phone-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <header class="proto-bar">
+    <div class="proto-bar-left">
+      <span class="proto-badge">方案对比</span>
+      <span class="proto-title">工作空间（/dashboard/workspace）· 移动端响应式优化原型</span>
+    </div>
+    <div class="proto-controls">
+      <div class="proto-seg" id="modeSeg">
+        <button type="button" class="active" data-mode="all">三屏对照</button>
+        <button type="button" data-mode="a">现状 vs 方案 A</button>
+        <button type="button" data-mode="b">现状 vs 方案 B</button>
+      </div>
+      <div class="proto-seg" id="widthSeg">
+        <button type="button" data-width="320">320px</button>
+        <button type="button" class="active" data-width="375">375px</button>
+        <button type="button" data-width="390">390px</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="compare-grid">
+      <div class="compare-card">
+        <h3><span>❌ 现状主要痛点</span><span class="pill pill-bad">亟需优化</span></h3>
+        <ul>
+          <li><strong>顶栏 3 层叠加吃掉 ~310px</strong>：Hero 大卡（重复标题）+ 路径搜索（2 行）+ 快捷导航筛选（2 行），列表只剩一条缝</li>
+          <li><strong>5 列表格压扁文件名</strong>：固定列宽总计 372px，375px 手机几乎看不到文件名且左右晃屏</li>
+          <li><strong>文件只能双击打开</strong>：触屏单击文件没反应，只能点角落小小 <code>•••</code> 再点预览</li>
+          <li><strong>下拉左裁切 + 批量条滚丢</strong>：「最近」下拉 <code>w-64 right-0</code> 向左裁出屏幕；向下勾选时顶部批量条已滚走</li>
+        </ul>
+      </div>
+      <div class="compare-card rec">
+        <h3><span>✅ 方案 A：精简双行顶栏 + 触屏文件流</span><span class="pill pill-rec">推荐 · 桌面零改动</span></h3>
+        <ul>
+          <li><strong>顶栏瘦身 60%</strong>：隐藏重复 Hero 大卡，合并为「目录胶囊 + 用量 + <code>+</code> 抽屉」与「搜索（含子目录开关）+ 筛选排序抽屉 + 视图切」两行</li>
+          <li><strong>双行文件流 &amp; 2 列相册自由切</strong>：告别 5 列表格；<strong>移动端单击文件直达预览</strong>，单击目录直接进入</li>
+          <li><strong>全量 Bottom Sheet + 吸底批量条</strong>：新建/上传/最近、筛选排序、单行 <code>•••</code> 全部走底部抽屉；勾选后底部弹出吸底操作栏</li>
+        </ul>
+      </div>
+      <div class="compare-card">
+        <h3><span>🟦 方案 B：相册优先 + 右下悬浮 FAB</span><span class="pill pill-alt">轻视觉备选</span></h3>
+        <ul>
+          <li><strong>极致内容占比</strong>：顶栏去掉上传/新建按钮，全部收进右下角悬浮蓝圆 <code>+</code> FAB，首屏可视面积最大</li>
+          <li><strong>默认 2 列大图相册</strong>：图片、PDF、表格封面直观可视化，更像网盘 / iCloud 移动端</li>
+          <li><strong>取舍</strong>：长文件名列表信息密度略低于方案 A，且 FAB 在有批量栏时需要自动避让</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="stage" id="stage">
+      <!-- 1. 现状复现 -->
+      <div class="phone-col col-before">
+        <span class="col-tag col-tag-before">❌ 现状复现（当前源码直出）</span>
+        <div class="phone-frame">
+          <div class="phone-screen">
+            <div class="status-bar"><span>22:15</span><span>5G 100%</span></div>
+            <div class="app-nav">
+              <div class="app-nav-left"><span class="nav-ham">☰</span><span>工作空间</span></div>
+            </div>
+            <div class="phone-body" id="beforeMount"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. 方案 A（推荐 · 全可交互） -->
+      <div class="phone-col col-a">
+        <span class="col-tag col-tag-a">✅ 方案 A（推荐 · 全部可点击体验）</span>
+        <div class="phone-frame">
+          <div class="phone-screen">
+            <div class="status-bar"><span>22:15</span><span>5G 100%</span></div>
+            <div class="app-nav">
+              <div class="app-nav-left"><span class="nav-ham">☰</span><span>工作空间</span></div>
+              <button type="button" class="m-btn m-btn-sm" onclick="openASheet('add')">+ 新建 / 上传</button>
+            </div>
+            <div class="phone-body" id="mountA"></div>
+            <div class="phone-toast" id="toastA"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. 方案 B（备选 · 可交互） -->
+      <div class="phone-col col-b">
+        <span class="col-tag col-tag-b">🟦 方案 B（相册优先 + 悬浮 FAB）</span>
+        <div class="phone-frame">
+          <div class="phone-screen">
+            <div class="status-bar"><span>22:15</span><span>5G 100%</span></div>
+            <div class="app-nav">
+              <div class="app-nav-left"><span class="nav-ham">☰</span><span>工作空间</span></div>
+              <span class="usage-chip">128.4 MB</span>
+            </div>
+            <div class="phone-body" id="mountB"></div>
+            <div class="phone-toast" id="toastB"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const ROOT_FILES = [
+      { id: 'd1', name: '2026-Q4 经营复盘报告', isDir: true, type: 'dir', size: '—', mtime: '今天 18:20', items: [
+        { id: 's1', name: '华东大区销售明细_v3.xlsx', isDir: false, type: 'xlsx', size: '2.4 MB', mtime: '今天 18:18', summary: '包含 12 个城市的季度回款、毛利率与同比增速数据表（已由 AI 自动透视清洗）。' },
+        { id: 's2', name: 'Q4核心结论一页纸.md', isDir: false, type: 'md', size: '18.6 KB', mtime: '今天 18:10', summary: '# 2026 Q4 核心结论\n\n- 华东大区达成率 114.2%，环比增长 18.6%\n- 重点客户续费率提升至 96.4%\n- 建议 Q1 增加自动化工单分流配额' }
+      ]},
+      { id: 'd2', name: 'AI 生成图表与截图', isDir: true, type: 'dir', size: '—', mtime: '昨天 21:05', items: [
+        { id: 's3', name: '渠道转化漏斗_高清.png', isDir: false, type: 'img', size: '842 KB', mtime: '昨天 21:04', summary: 'PNG 高清图表预览（1920 × 1080）' }
+      ]},
+      { id: 'f1', name: '移动端响应式改版验收清单.md', isDir: false, type: 'md', size: '12.4 KB', mtime: '今天 21:30', summary: '# 移动端改版验收清单\n\n1. 聊天日志：修复只读表格横向溢出\n2. 系统设置：全 7 Tab 卡片流与 Bottom Sheet\n3. 工作空间：待评审方案 A / B' },
+      { id: 'f2', name: 'NanZi_架构演进白皮书_2026.pdf', isDir: false, type: 'pdf', size: '4.8 MB', mtime: '11-28 14:15', summary: 'PDF 文档共 28 页 · 支持缩放、页码跳转与「用 AI 分析」直达聊天。' },
+      { id: 'f3', name: '首页Banner视觉稿_定稿.png', isDir: false, type: 'img', size: '1.2 MB', mtime: '11-27 16:40', summary: 'PNG 图片预览（2400 × 1200）' },
+      { id: 'f4', name: '客户线索清洗结果_11月.xlsx', isDir: false, type: 'xlsx', size: '680 KB', mtime: '11-25 10:02', summary: 'Excel 表格 · 1,420 行有效线索，可直接预览透视或交给 AI 汇总。' },
+      { id: 'f5', name: '部署配置归档_prod.zip', isDir: false, type: 'zip', size: '16.2 MB', mtime: '11-22 09:30', summary: '压缩包 · 支持一键「解压到目录」或打包下载。' }
+    ];
+
+    const PUBLIC_FILES = [
+      { id: 'p1', name: '企业制度与报销规范_2026.pdf', isDir: false, type: 'pdf', size: '3.1 MB', mtime: '11-20 11:00', summary: '公共目录只读文件 · 支持预览、下载、复制到我的目录、用 AI 分析。' },
+      { id: 'p2', name: 'SQL查询模板库.md', isDir: false, type: 'md', size: '24.8 KB', mtime: '11-18 15:22', summary: '# 常用 SQL 模板\n\n- 每日活跃用户统计\n- 部门知识库检索命中率分析' }
+    ];
+
+    const TRASH_FILES = [
+      { id: 't1', name: '旧版接口草稿_bak.md', isDir: false, type: 'md', size: '6.2 KB', mtime: '删除于 11-26', summary: '回收站文件 · 仅支持还原或彻底删除。' }
+    ];
+
+    const stateA = {
+      nav: 'mine', // mine | public | trash
+      subDir: null,
+      keyword: '',
+      searchAll: false,
+      typeFilter: 'all',
+      sortBy: 'mtime',
+      viewMode: 'list', // list | grid
+      selected: new Set(),
+      sheet: null, // add | filter | row | recent
+      sheetItem: null,
+      previewItem: null
+    };
+
+    const stateB = {
+      nav: 'mine',
+      subDir: null,
+      keyword: '',
+      selected: new Set(),
+      sheet: null,
+      sheetItem: null,
+      previewItem: null
+    };
+
+    function iconMeta(type) {
+      const map = {
+        dir: { ico: '📁', cls: 'ico-dir', label: '文件夹' },
+        pdf: { ico: '📕', cls: 'ico-pdf', label: 'PDF' },
+        md: { ico: '📝', cls: 'ico-md', label: 'Markdown' },
+        img: { ico: '🖼', cls: 'ico-img', label: '图片' },
+        xlsx: { ico: '📊', cls: 'ico-xlsx', label: '表格' },
+        zip: { ico: '🗜', cls: 'ico-zip', label: '压缩包' }
+      };
+      return map[type] || { ico: '📄', cls: 'ico-md', label: '文件' };
+    }
+
+    function toast(which, msg) {
+      const el = document.getElementById(which === 'A' ? 'toastA' : 'toastB');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el.__t);
+      el.__t = setTimeout(() => el.classList.remove('show'), 1800);
+    }
+
+    function getItems(st) {
+      let base = st.nav === 'mine' ? ROOT_FILES : st.nav === 'public' ? PUBLIC_FILES : TRASH_FILES;
+      if (st.subDir) {
+        const dir = ROOT_FILES.find(x => x.id === st.subDir);
+        base = dir?.items || [];
+      }
+      return base.filter(item => {
+        if (st.keyword && !item.name.toLowerCase().includes(st.keyword.toLowerCase())) return false;
+        if (st.typeFilter && st.typeFilter !== 'all') {
+          if (st.typeFilter === 'dir' && !item.isDir) return false;
+          if (st.typeFilter === 'img' && item.type !== 'img') return false;
+          if (st.typeFilter === 'doc' && !['pdf', 'md', 'xlsx'].includes(item.type)) return false;
+        }
+        return true;
+      });
+    }
+
+    /* ========= 1. 现状渲染 ========= */
+    function renderBefore() {
+      document.getElementById('beforeMount').innerHTML = `
+        <div class="hero-before">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong style="font-size:17px;">工作空间</strong>
+            <span class="usage-chip" style="margin-left:0;">已用 128.4 MB · 14 文件</span>
+          </div>
+          <p style="margin:4px 0 8px;font-size:11px;color:#64748b;">AI 干活时的文件都放这里：上传的资料、生成的报告、会话中间产物，都能直接打开看。</p>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button class="m-btn m-btn-sm">↻</button>
+            <button class="m-btn m-btn-sm">🕒 最近</button>
+            <button class="m-btn m-btn-sm">+ 新建</button>
+            <button class="m-btn m-btn-primary m-btn-sm">↑ 上传文件</button>
+          </div>
+        </div>
+        <div style="padding:6px 8px;background:#f3f4f6;border-bottom:1px solid #e5e7eb;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+          <span style="font-size:11px;color:#94a3b8;">‹ 上一级</span>
+          <span style="font-size:11px;font-weight:700;">我的工作区</span>
+          <input class="m-input" style="height:28px;width:190px;font-size:11px;" placeholder="搜索文件" readonly />
+          <label style="font-size:10.5px;color:#64748b;"><input type="checkbox" /> 含子目录</label>
+        </div>
+        <div style="padding:6px 8px;background:#f3f4f6;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+          <span class="nav-pill active" style="padding:2px 8px;font-size:10.5px;">我的工作区</span>
+          <span class="nav-pill" style="padding:2px 8px;font-size:10.5px;">公共目录</span>
+          <span class="nav-pill" style="padding:2px 8px;font-size:10.5px;">回收站</span>
+          <span class="m-btn m-btn-sm" style="height:24px;font-size:10px;">全部 ▾</span>
+          <span class="m-btn m-btn-sm" style="height:24px;font-size:10px;">按时间 ▾</span>
+          <span class="m-btn m-btn-sm" style="height:24px;font-size:10px;">↓</span>
+        </div>
+        <div class="pain-bar">⚠ 顶部 3 层吃掉 ~310px；下方 5 列表格撑爆横向且单击文件无反应（仅支持双击）</div>
+        <div class="scroll-y" style="overflow-x:auto;background:#fff;border-top:1px solid #e5e7eb;">
+          <table class="before-table">
+            <thead><tr><th>☐</th><th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead>
+            <tbody>
+              ${ROOT_FILES.map(f => `
+                <tr>
+                  <td>☐</td>
+                  <td>${iconMeta(f.type).ico} ${f.name.slice(0, 7)}…</td>
+                  <td>${f.size}</td>
+                  <td>${f.mtime}</td>
+                  <td>•••</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    /* ========= 2. 方案 A（推荐）渲染 ========= */
+    function renderA() {
+      const items = getItems(stateA);
+      const curDir = stateA.subDir ? ROOT_FILES.find(x => x.id === stateA.subDir) : null;
+      const hasFilter = stateA.typeFilter !== 'all' || stateA.sortBy !== 'mtime';
+
+      const listHtml = stateA.viewMode === 'list'
+        ? `<div class="file-list">
+            ${items.length === 0 ? '<div style="text-align:center;padding:36px 12px;color:#94a3b8;font-size:12px;">暂无匹配文件</div>' : items.map(f => {
+              const m = iconMeta(f.type);
+              const sel = stateA.selected.has(f.id);
+              return `
+                <div class="file-row ${sel ? 'selected' : ''}" onclick="clickAItem('${f.id}')">
+                  <div class="file-check ${sel ? 'checked' : ''}" onclick="event.stopPropagation();toggleASelect('${f.id}')">${sel ? '✓' : ''}</div>
+                  <div class="file-ico-box ${m.cls}">${m.ico}</div>
+                  <div class="file-info">
+                    <div class="file-name">${f.name}</div>
+                    <div class="file-meta"><span>${f.isDir ? '文件夹' : f.size}</span><span>·</span><span>${f.mtime}</span></div>
+                  </div>
+                  <button type="button" class="row-more" onclick="event.stopPropagation();openASheet('row','${f.id}')">⋮</button>
+                </div>
+              `;
+            }).join('')}
+          </div>`
+        : `<div class="file-grid">
+            ${items.map(f => {
+              const m = iconMeta(f.type);
+              const sel = stateA.selected.has(f.id);
+              return `
+                <div class="grid-card ${sel ? 'selected' : ''}" onclick="clickAItem('${f.id}')">
+                  <div class="grid-thumb ${f.type === 'img' ? 'img-fake' : ''}">
+                    ${f.type === 'img' ? '🖼 图片缩略图' : m.ico}
+                    <div class="file-check grid-check ${sel ? 'checked' : ''}" onclick="event.stopPropagation();toggleASelect('${f.id}')">${sel ? '✓' : ''}</div>
+                  </div>
+                  <div class="grid-foot">
+                    <div class="file-info">
+                      <div class="file-name" style="font-size:11.5px;">${f.name}</div>
+                      <div class="file-meta" style="font-size:10px;">${f.isDir ? '文件夹' : f.size}</div>
+                    </div>
+                    <button type="button" class="row-more" style="width:24px;height:24px;font-size:14px;" onclick="event.stopPropagation();openASheet('row','${f.id}')">⋮</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>`;
+
+      const batchHtml = stateA.selected.size > 0 ? `
+        <div class="batch-dock">
+          <div class="batch-dock-top">
+            <span>已选 <strong style="color:#fbbf24;">${stateA.selected.size}</strong> 项</span>
+            <button type="button" style="border:none;background:none;color:#93c5fd;font-size:11px;font-weight:600;cursor:pointer;" onclick="stateA.selected.clear();renderA()">取消选择</button>
+          </div>
+          <div class="batch-dock-btns">
+            ${stateA.nav === 'trash'
+              ? `<button type="button" class="bd-normal" onclick="stateA.selected.clear();renderA();toast('A','已批量还原所选文件')">↩ 批量还原</button>
+                 <button type="button" class="bd-danger" style="grid-column:span 2;" onclick="stateA.selected.clear();renderA();toast('A','打开批量彻底删除确认')">🗑 批量彻底删除</button>`
+              : `<button type="button" class="bd-normal" onclick="toast('A','正在打包下载 ${stateA.selected.size} 项')">📦 打包下载</button>
+                 <button type="button" class="bd-normal" onclick="toast('A','打开移动目标目录选择')">📁 移动到…</button>
+                 <button type="button" class="bd-danger" onclick="stateA.selected.clear();renderA();toast('A','已移入回收站')">🗑 删除</button>`}
+          </div>
+        </div>
+      ` : '';
+
+      let sheetHtml = '';
+      if (stateA.sheet) {
+        let title = '';
+        let body = '';
+        if (stateA.sheet === 'add') {
+          title = '新建、上传与最近';
+          body = `
+            <button class="sheet-item" style="color:var(--primary);" onclick="closeASheet();toast('A','打开系统文件选择器上传')"><span>↑ 上传文件到当前目录</span><span>›</span></button>
+            <button class="sheet-item" onclick="closeASheet();toast('A','打开新建文件夹弹层')"><span>📁 新建文件夹</span><span>›</span></button>
+            <button class="sheet-item" onclick="closeASheet();toast('A','打开新建文件弹层')"><span>📄 新建文件</span><span>›</span></button>
+            <button class="sheet-item" onclick="openASheet('recent')"><span>🕒 最近打开的文件 (3)</span><span>›</span></button>
+            <button class="sheet-item" onclick="closeASheet();toast('A','已刷新当前目录')"><span>↻ 刷新目录</span><span>›</span></button>
+          `;
+        } else if (stateA.sheet === 'recent') {
+          title = '最近打开的文件';
+          body = ROOT_FILES.filter(x => !x.isDir).slice(0, 3).map(f => `
+            <button class="sheet-item" onclick="stateA.previewItem=ROOT_FILES.find(x=>x.id==='${f.id}');closeASheet();">
+              <span>${iconMeta(f.type).ico} ${f.name}</span><span>›</span>
+            </button>
+          `).join('');
+        } else if (stateA.sheet === 'filter') {
+          title = '筛选与排序';
+          body = `
+            <div style="font-size:11px;font-weight:700;color:#64748b;margin-bottom:6px;">文件类型</div>
+            <div class="chip-wrap">
+              ${[['all','全部'],['dir','文件夹'],['doc','文档/表格'],['img','图片']].map(([k,l]) => `
+                <button class="chip ${stateA.typeFilter===k?'active':''}" onclick="stateA.typeFilter='${k}';renderA()">${l}</button>
+              `).join('')}
+            </div>
+            <div style="font-size:11px;font-weight:700;color:#64748b;margin-bottom:6px;">排序方式</div>
+            <div class="chip-wrap">
+              ${[['mtime','按修改时间'],['name','按名称'],['size','按大小']].map(([k,l]) => `
+                <button class="chip ${stateA.sortBy===k?'active':''}" onclick="stateA.sortBy='${k}';renderA()">${l}</button>
+              `).join('')}
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+              <button class="m-btn" onclick="stateA.typeFilter='all';stateA.sortBy='mtime';closeASheet()">重置</button>
+              <button class="m-btn m-btn-primary" onclick="closeASheet()">完成</button>
+            </div>
+          `;
+        } else if (stateA.sheet === 'row' && stateA.sheetItem) {
+          const f = stateA.sheetItem;
+          title = `${iconMeta(f.type).ico} ${f.name}`;
+          body = stateA.nav === 'trash'
+            ? `<button class="sheet-item" style="color:var(--primary);" onclick="closeASheet();toast('A','已还原：${f.name}')"><span>↩ 还原文件</span><span>›</span></button>
+               <button class="sheet-item danger" onclick="closeASheet();toast('A','彻底删除确认：${f.name}')"><span>🗑 彻底删除</span><span>›</span></button>`
+            : `${!f.isDir ? `<button class="sheet-item" style="color:var(--primary);" onclick="stateA.previewItem=stateA.sheetItem;closeASheet()"><span>👁 打开预览</span><span>›</span></button>` : `<button class="sheet-item" style="color:var(--primary);" onclick="stateA.subDir='${f.id}';closeASheet()"><span>📂 打开目录</span><span>›</span></button>`}
+               <button class="sheet-item" onclick="closeASheet();toast('A','发送「${f.name}」给 AI 分析')"><span>✨ 用 AI 分析</span><span>›</span></button>
+               <button class="sheet-item" onclick="closeASheet();toast('A','开始下载：${f.name}')"><span>↓ ${f.isDir ? '打包下载' : '下载文件'}</span><span>›</span></button>
+               ${!f.isDir ? `<button class="sheet-item" onclick="closeASheet();toast('A','打开生成分享链接弹层')"><span>🔗 分享链接</span><span>›</span></button>` : ''}
+               <button class="sheet-item" onclick="closeASheet();toast('A','打开移动目录选择')"><span>📁 移动到…</span><span>›</span></button>
+               <button class="sheet-item" onclick="closeASheet();toast('A','打开重命名弹层')"><span>✎ 重命名</span><span>›</span></button>
+               <button class="sheet-item danger" onclick="closeASheet();toast('A','已移入回收站')"><span>🗑 删除</span><span>›</span></button>`;
+        }
+        sheetHtml = `
+          <div class="sheet-mask open" onclick="if(event.target===this)closeASheet()">
+            <div class="sheet-body">
+              <div class="sheet-handle"></div>
+              <div class="sheet-head">
+                <span class="sheet-title">${title}</span>
+                <button type="button" class="sheet-close" onclick="closeASheet()">关闭</button>
+              </div>
+              ${body}
+            </div>
+          </div>
+        `;
+      }
+
+      const previewHtml = stateA.previewItem ? `
+        <div class="preview-modal open">
+          <div class="preview-head">
+            <button type="button" class="crumb-back" onclick="stateA.previewItem=null;renderA()">← 返回</button>
+            <span class="sheet-title" style="flex:1;font-size:12.5px;">${stateA.previewItem.name}</span>
+            <button type="button" class="m-btn m-btn-primary m-btn-sm" onclick="toast('A','已带入文件到 AI 对话')">✨ 问 AI</button>
+          </div>
+          <div class="preview-content">
+            <div style="font-size:11px;color:#64748b;margin-bottom:8px;">单点直达全屏预览（复用 ChatCanvas · ${stateA.previewItem.size}）</div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;white-space:pre-wrap;">${stateA.previewItem.summary || '文件内容预览'}</div>
+          </div>
+        </div>
+      ` : '';
+
+      document.getElementById('mountA').innerHTML = `
+        <div class="ws-top-strip">
+          <div class="nav-pills no-scrollbar">
+            <button type="button" class="nav-pill ${stateA.nav==='mine'?'active':''}" onclick="stateA.nav='mine';stateA.subDir=null;stateA.selected.clear();renderA()">我的工作区</button>
+            <button type="button" class="nav-pill ${stateA.nav==='public'?'active':''}" onclick="stateA.nav='public';stateA.subDir=null;stateA.selected.clear();renderA()">公共目录</button>
+            <button type="button" class="nav-pill ${stateA.nav==='trash'?'active':''}" onclick="stateA.nav='trash';stateA.subDir=null;stateA.selected.clear();renderA()">回收站</button>
+            <span class="usage-chip">128.4 MB</span>
+          </div>
+          <div class="search-row">
+            <div class="search-box">
+              <span class="search-ico">🔍</span>
+              <input class="m-input" type="search" placeholder="搜索文件名..." value="${stateA.keyword}" oninput="stateA.keyword=this.value;renderA()" />
+              <button type="button" class="sub-toggle ${stateA.searchAll?'on':''}" onclick="stateA.searchAll=!stateA.searchAll;renderA();toast('A',stateA.searchAll?'已开启子目录递归搜索':'仅搜索当前目录')">含子目录</button>
+            </div>
+            <button type="button" class="m-btn m-btn-sm" style="${hasFilter?'border-color:var(--primary);color:var(--primary);background:var(--primary-soft);':''}" onclick="openASheet('filter')">筛选</button>
+            <button type="button" class="m-btn m-btn-sm m-btn-icon" title="切换列表/卡片" onclick="stateA.viewMode=stateA.viewMode==='list'?'grid':'list';renderA()">${stateA.viewMode==='list'?'▦':'☰'}</button>
+          </div>
+        </div>
+        ${curDir ? `
+          <div class="crumb-bar">
+            <button type="button" class="crumb-back" onclick="stateA.subDir=null;renderA()">← 上一级</button>
+            <span class="crumb-path">我的工作区 / ${curDir.name}</span>
+          </div>
+        ` : ''}
+        ${stateA.nav === 'trash' ? `
+          <div class="crumb-bar" style="justify-content:space-between;background:#fff1f2;border-color:#fecdd3;">
+            <span style="color:#be123c;font-size:11px;">回收站文件仅支持还原或彻底删除</span>
+            <button type="button" class="crumb-back" style="color:#be123c;border-color:#fda4af;" onclick="toast('A','弹出清空回收站确认')">清空</button>
+          </div>
+        ` : ''}
+        <div class="scroll-y">${listHtml}</div>
+        ${batchHtml}
+        ${sheetHtml}
+        ${previewHtml}
+      `;
+    }
+
+    function clickAItem(id) {
+      const items = getItems(stateA);
+      const item = items.find(x => x.id === id);
+      if (!item) return;
+      if (item.isDir) {
+        stateA.subDir = item.id;
+        stateA.selected.clear();
+        renderA();
+      } else {
+        stateA.previewItem = item;
+        renderA();
+      }
+    }
+    function toggleASelect(id) {
+      if (stateA.selected.has(id)) stateA.selected.delete(id);
+      else stateA.selected.add(id);
+      renderA();
+    }
+    function openASheet(type, itemId) {
+      stateA.sheet = type;
+      stateA.sheetItem = itemId ? getItems(stateA).find(x => x.id === itemId) : null;
+      renderA();
+    }
+    function closeASheet() {
+      stateA.sheet = null;
+      stateA.sheetItem = null;
+      renderA();
+    }
+
+    /* ========= 3. 方案 B（相册优先 + 悬浮 FAB）渲染 ========= */
+    function renderB() {
+      const items = getItems(stateB);
+      const curDir = stateB.subDir ? ROOT_FILES.find(x => x.id === stateB.subDir) : null;
+      document.getElementById('mountB').innerHTML = `
+        <div class="ws-top-strip">
+          <div class="search-row">
+            <div class="search-box">
+              <span class="search-ico">🔍</span>
+              <input class="m-input" type="search" placeholder="搜索工作空间文件..." value="${stateB.keyword}" oninput="stateB.keyword=this.value;renderB()" />
+            </div>
+            <button type="button" class="m-btn m-btn-sm" onclick="toast('B','打开筛选排序抽屉')">筛选</button>
+          </div>
+          <div class="nav-pills no-scrollbar">
+            <button type="button" class="nav-pill ${stateB.nav==='mine'?'active':''}" onclick="stateB.nav='mine';stateB.subDir=null;renderB()">我的工作区</button>
+            <button type="button" class="nav-pill ${stateB.nav==='public'?'active':''}" onclick="stateB.nav='public';stateB.subDir=null;renderB()">公共目录</button>
+            <button type="button" class="nav-pill ${stateB.nav==='trash'?'active':''}" onclick="stateB.nav='trash';stateB.subDir=null;renderB()">回收站</button>
+          </div>
+        </div>
+        ${curDir ? `
+          <div class="crumb-bar">
+            <button type="button" class="crumb-back" onclick="stateB.subDir=null;renderB()">← 上一级</button>
+            <span class="crumb-path">${curDir.name}</span>
+          </div>
+        ` : ''}
+        <div class="scroll-y">
+          <div class="file-grid">
+            ${items.map(f => {
+              const m = iconMeta(f.type);
+              return `
+                <div class="grid-card" onclick="${f.isDir ? `stateB.subDir='${f.id}';renderB()` : `toast('B','单击直达预览：${f.name}')`}">
+                  <div class="grid-thumb ${f.type === 'img' ? 'img-fake' : ''}">
+                    ${f.type === 'img' ? '🖼 图片缩略图' : m.ico}
+                  </div>
+                  <div class="grid-foot">
+                    <div class="file-info">
+                      <div class="file-name" style="font-size:11.5px;">${f.name}</div>
+                      <div class="file-meta" style="font-size:10px;">${f.isDir ? '文件夹' : f.size}</div>
+                    </div>
+                    <button type="button" class="row-more" style="width:24px;height:24px;font-size:14px;" onclick="event.stopPropagation();toast('B','打开底部动作抽屉：${f.name}')">⋮</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+        <button type="button" class="fab-btn" title="新建 / 上传 / 最近" onclick="toast('B','FAB 弹出：上传文件 / 新建文件夹 / 新建文件 / 最近打开')">+</button>
+      `;
+    }
+
+    /* 控制栏绑定 */
+    document.getElementById('modeSeg').addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      document.querySelectorAll('#modeSeg button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const st = document.getElementById('stage');
+      st.classList.remove('mode-a', 'mode-b');
+      if (btn.dataset.mode === 'a') st.classList.add('mode-a');
+      if (btn.dataset.mode === 'b') st.classList.add('mode-b');
+    });
+
+    document.getElementById('widthSeg').addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      document.querySelectorAll('#widthSeg button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.documentElement.style.setProperty('--phone-w', btn.dataset.width + 'px');
+    });
+
+    renderBefore();
+    renderA();
+    renderB();
+  </script>
+</body>
+</html>

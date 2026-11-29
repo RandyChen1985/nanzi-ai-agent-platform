@@ -549,40 +549,42 @@ onMounted(fetchConfig)
       </template>
 
       <div class="flex flex-wrap items-center gap-2.5 sm:gap-3 border-t border-gray-100 pt-4">
-        <button
-          type="button"
-          class="flex-1 sm:flex-none px-4 py-2 bg-primary text-white text-sm rounded-md hover:bg-primary-dark transition-colors disabled:opacity-50"
-          :disabled="!canSave || saving"
-          @click="save"
-        >
-          {{ saving ? '保存中...' : '保存配置' }}
-        </button>
-        <button
-          v-if="form.enabled"
-          type="button"
-          class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 text-sm rounded-md text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
-          :disabled="testing"
-          @click="testConnection"
-        >
-          {{ testing ? '探测中...' : '测试连接' }}
-        </button>
-        <button
-          v-if="form.enabled && canSave"
-          type="button"
-          class="px-4 py-2 border border-gray-300 text-sm rounded-md text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
-          :disabled="selfChecking"
-          @click="sendSelfCheck"
-        >
-          {{ selfChecking ? '自检中...' : '发送测试 trace' }}
-        </button>
-        <button
-          type="button"
-          class="px-4 py-2 text-sm rounded-md text-gray-600 hover:bg-gray-50 transition-colors"
-          :disabled="loading"
-          @click="fetchConfig"
-        >
-          重新加载
-        </button>
+        <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-3">
+          <button
+            type="button"
+            class="whitespace-nowrap px-4 py-2 bg-primary text-white text-sm rounded-md hover:bg-primary-dark transition-colors disabled:opacity-50"
+            :disabled="!canSave || saving"
+            @click="save"
+          >
+            {{ saving ? '保存中...' : '保存配置' }}
+          </button>
+          <button
+            v-if="form.enabled"
+            type="button"
+            class="whitespace-nowrap px-4 py-2 border border-gray-300 text-sm rounded-md text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
+            :disabled="testing"
+            @click="testConnection"
+          >
+            {{ testing ? '探测中...' : '测试连接' }}
+          </button>
+          <button
+            v-if="form.enabled && canSave"
+            type="button"
+            class="whitespace-nowrap px-4 py-2 border border-gray-300 text-sm rounded-md text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
+            :disabled="selfChecking"
+            @click="sendSelfCheck"
+          >
+            {{ selfChecking ? '自检中...' : '发送测试 trace' }}
+          </button>
+          <button
+            type="button"
+            class="whitespace-nowrap px-4 py-2 border border-gray-200 sm:border-transparent text-sm rounded-md text-gray-600 hover:bg-gray-50 transition-colors"
+            :disabled="loading"
+            @click="fetchConfig"
+          >
+            重新加载
+          </button>
+        </div>
         <span v-if="form.enabled" class="text-xs text-gray-400">
           测试连接使用当前表单值，未保存的修改也会生效
         </span>

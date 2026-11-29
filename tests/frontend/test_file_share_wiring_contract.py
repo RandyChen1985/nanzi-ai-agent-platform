@@ -92,7 +92,7 @@ def test_drawer_dispatches_share():
 
 def test_workspace_manage_mounts_dialog_and_passes_path():
     source = _read("frontend/src/views/WorkspaceManage.vue")
-    assert source.count('@share="openShare"') == 2  # 表格视图 + 卡片视图
+    assert source.count('@share="openShare"') == 3  # 桌面表格视图 + 移动端双行文件流 + 卡片视图
     assert "ShareFileDialog" in source
     assert ':file-path="shareTarget?.path' in source
     assert "const openShare = (item: FsItem)" in source

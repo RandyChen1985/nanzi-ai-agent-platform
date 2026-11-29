@@ -94,8 +94,11 @@ def test_instances_broadcast_and_langfuse_mobile_refinements():
     assert "opacity-100 transition hover:text-primary sm:text-gray-300 sm:opacity-0 sm:group-hover:opacity-100" in inst_src
 
     bc_src = _read(BROADCAST)
-    assert bc_src.count("flex-1 sm:flex-none rounded-lg") >= 2
+    assert "grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" in bc_src
+    assert "grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center" in bc_src
+    assert bc_src.count("whitespace-nowrap rounded-lg") >= 2
 
     lf_src = _read(LANGFUSE)
     assert "w-full sm:flex-1 sm:min-w-[16rem]" in lf_src
-    assert lf_src.count("flex-1 sm:flex-none px-4 py-2") >= 2
+    assert "grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-3" in lf_src
+    assert lf_src.count("whitespace-nowrap px-4 py-2") >= 4
