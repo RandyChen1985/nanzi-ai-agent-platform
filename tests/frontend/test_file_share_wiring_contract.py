@@ -232,3 +232,62 @@ def test_panel_has_file_tab():
     assert "文件链接" in source
     assert "listFileShares(" in source
     assert "revokeFileShare(" in source
+
+
+# ---------------------------------------------------------------------------
+# 与会话分享页共用外壳：品牌条 / 密码卡 / 失效卡不再各写一套
+# ---------------------------------------------------------------------------
+
+
+def test_landing_page_reuses_shared_share_shell():
+    """两页各写一套的直接后果：密码卡文案分叉（「查看会话」vs「打开文件」）。"""
+    source = _read("frontend/src/views/SharedFile.vue")
+    for component in ("ShareBrandBar", "ShareLockCard", "ShareGoneCard"):
+        assert component in source, component
+
+    # 会话页也要用同一批组件，否则「共用」只是把文件又抄了一遍
+    conversation = _read("frontend/src/views/SharedConversation.vue")
+    assert "<ShareLockCard" in conversation
+    assert "<ShareGoneCard" in conversation
+    assert "<ShareBrandBar" in conversation
+
+
+def test_landing_page_shows_expiry_remaining_time():
+    """只给「2026-11-30 16:20 失效」等于让访客自己算还剩多久。"""
+    source = _read("frontend/src/views/SharedFile.vue")
+    assert "formatRemaining(" in source
+    assert "share-chip-warn" in source, "48 小时内到期要换醒目样式"
+    assert "expirySoon" in source
+
+
+def test_landing_page_can_copy_link():
+    source = _read("frontend/src/views/SharedFile.vue")
+    assert "copyLink" in source
+    assert "window.location.href" in source
+
+
+def test_csv_preview_is_capped_before_rendering():
+    """整段逐字符解析 + 全量 <tr> 会让 MB 级 CSV 白屏，所以必须先截断。"""
+    source = _read("frontend/src/views/SharedFile.vue")
+    assert "parseCsvPreview(" in source
+    assert "csvTruncated" in source
+    assert "只显示前" in source, "截断后必须有可见提示，否则访客以为表格就这么多行"
+
+    util_source = _read("frontend/src/utils/shareFilePreview.ts")
+    assert "PREVIEW_MAX_ROWS" in util_source
+    assert "export function parseCsvPreview" in util_source
+
+
+def test_image_preview_can_toggle_actual_size():
+    """大图被压进视口后细节全糊，必须能切「原始尺寸」并按需放大。"""
+    source = _read("frontend/src/views/SharedFile.vue")
+    assert "imageActualSize" in source
+    assert "适应宽度" in source and "原始尺寸" in source
+
+
+def test_html_preview_can_open_in_new_window():
+    source = _read("frontend/src/views/SharedFile.vue")
+    assert "openInNewWindow" in source
+    assert "window.open(" in source
+    # noopener：新窗口不能通过 window.opener 反向操纵分享页
+    assert "noopener" in source
