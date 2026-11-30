@@ -726,6 +726,26 @@ async def serve_apple_touch_icon():
     return FileResponse(target, media_type="image/png", headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
+@app.get("/manifest.json", include_in_schema=False)
+async def serve_web_app_manifest():
+    """PWA manifest：iOS 靠它的 scope 判断站内跳转是否还留在全屏容器里。
+
+    ``scope`` 必须是 ``"/"``：只写起始路径时，iOS 会把起始页之外的每个路由都判成
+    「站外」，于是从主屏图标进入后再点侧栏菜单就会用 Safari 打开（地址栏 + 底部工具栏
+    一起冒出来）。实测「从主屏打开后点任意菜单都掉出全屏」就是缺这份 manifest 导致的。
+    另外 Content-Type 必须是 manifest 类型——返回 ``text/html`` 时 iOS 会整份忽略。
+    """
+    manifest_file = os.path.join(frontend_dist, "manifest.json")
+    if not os.path.exists(manifest_file):
+        raise HTTPException(status_code=404, detail="Not Found")
+    # no-store：改了 scope 要能立刻生效，否则 iOS 会继续用旧行为。
+    return FileResponse(
+        manifest_file,
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
 @app.get("/{full_path:path}")
 async def serve_spa(full_path: str):
     # Skip API routes (handled above)
