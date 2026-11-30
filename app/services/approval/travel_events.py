@@ -353,10 +353,22 @@ async def _find_travel_route(session: AsyncSession) -> Any:
     )
 
 
+# 差旅入站主路径会直接写标准事件；仍提供确定性映射，便于事件中心 MD 导出/迁移。
+TRAVEL_REVIEW_MAPPING_SPEC: dict[str, Any] = {
+    "external_id": "$.request_id",
+    "type_template": TRAVEL_REVIEW_EVENT_TYPE,
+    "subject": "$.request_id",
+    "summary": "$.summary",
+}
+
+
 def _fill_source(source: Any, *, owner_user_id: Optional[int]) -> None:
     source.enabled = True
     if owner_user_id is not None and not getattr(source, "owner_user_id", None):
         source.owner_user_id = owner_user_id
+    if not getattr(source, "mapping_spec", None) and not getattr(source, "mapping_draft", None):
+        source.mapping_spec = dict(TRAVEL_REVIEW_MAPPING_SPEC)
+        source.mapping_draft = dict(TRAVEL_REVIEW_MAPPING_SPEC)
 
 
 def _fill_route(route: Any, *, agent_id: str) -> None:
@@ -397,8 +409,8 @@ async def ensure_travel_review_source_and_route(
             verify_header="x-signature",
             verify_prefix=None,
             secret_ref=None,
-            mapping_spec=None,
-            mapping_draft=None,
+            mapping_spec=dict(TRAVEL_REVIEW_MAPPING_SPEC),
+            mapping_draft=dict(TRAVEL_REVIEW_MAPPING_SPEC),
             owner_user_id=uid,
         )
         session.add(source)

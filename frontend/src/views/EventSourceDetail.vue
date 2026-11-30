@@ -551,6 +551,28 @@ async function deleteRoute(row: EventRoute) {
   }
 }
 
+const canExportMd = computed(() => {
+  const s = source.value
+  if (!s) return false
+  return Boolean(s.mapping_spec || s.mapping_draft)
+})
+
+function portalErrorMessage(e: any, fallback: string): string {
+  const raw = e?.response?.data
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      return String(parsed?.message || parsed?.detail || raw)
+    } catch {
+      return raw || fallback
+    }
+  }
+  if (raw && typeof raw === 'object') {
+    return String(raw.message || raw.detail || fallback)
+  }
+  return e?.message || fallback
+}
+
 function openExportMd() {
   exportIncludeSecret.value = false
   exportReadable.value = true
@@ -581,6 +603,10 @@ function downloadMarkdown(text: string, filename: string) {
 
 async function runExportMd() {
   if (!source.value) return
+  if (!canExportMd.value) {
+    showToast('请先到「映射」页保存映射草稿或发布映射，再导出', 'error')
+    return
+  }
   if (exportIncludeSecret.value) {
     const ok = confirm(
       '将导出含明文密钥的配置文件。仅限本机使用，切勿提交到 Git 或发给他人。确认继续？',
@@ -595,7 +621,7 @@ async function runExportMd() {
     })
     showToast('已生成 Markdown', 'success')
   } catch (e: any) {
-    showToast(e?.response?.data?.detail || e?.message || '导出失败', 'error')
+    showToast(portalErrorMessage(e, '导出失败'), 'error')
   } finally {
     exportBusy.value = false
   }
@@ -1377,6 +1403,12 @@ onMounted(async () => {
         <p class="text-sm text-gray-600">
           将当前来源的验签、映射与路由导出为一份 Markdown，便于备份或迁移。默认不含明文密钥。
         </p>
+        <p
+          v-if="!canExportMd"
+          class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+        >
+          此来源还没有映射草稿或已发布映射。请先到「映射」页保存后再导出。
+        </p>
         <label class="flex items-start gap-2 text-sm text-gray-800">
           <input
             v-model="exportReadable"
@@ -1442,7 +1474,7 @@ onMounted(async () => {
           <button
             type="button"
             class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-            :disabled="exportBusy || !source"
+            :disabled="exportBusy || !source || !canExportMd"
             @click="runExportMd"
           >
             {{ exportBusy ? '生成中…' : exportMarkdownText ? '重新生成' : '生成 Markdown' }}

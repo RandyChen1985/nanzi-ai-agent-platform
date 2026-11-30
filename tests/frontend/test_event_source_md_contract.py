@@ -42,6 +42,8 @@ def test_detail_has_export_import_entry_points():
 def test_detail_export_secret_warning_copy():
     src = _read(DETAIL)
     assert "包含明文密钥（仅本机，勿提交 Git）" in src
+    assert "此来源还没有映射草稿或已发布映射" in src
+    assert "canExportMd" in src
     assert "exportIncludeSecret" in src
     assert "切勿提交仓库" in src or "勿提交" in src
 
