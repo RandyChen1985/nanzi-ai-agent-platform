@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>聊天页移动端导航 · 第三轮：顶部下滑 + 左缘右滑双手势</title>
+<title>聊天页移动端导航 · 顶部下滑改双击 · 与系统手势解耦</title>
 <style>
   :root {
     --brand: #4f6ef7; --brand-ink: #2b3fd0;
@@ -23,9 +23,8 @@
   .facts { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); margin-bottom: 20px; }
   .facts div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; color: var(--ink-2); }
   .facts b { display: block; color: var(--ink); font-size: 12.5px; margin-bottom: 3px; }
+  .facts .bad { color: #b91c1c; font-weight: 700; }
   .facts .ok { color: #0f9d58; font-weight: 700; }
-  .facts.warn div:first-child { border-color: #f3d0d0; background: #fffafa; }
-  .facts.warn div:first-child b { color: #b91c1c; }
 
   .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
   .tabs button {
@@ -67,19 +66,16 @@
   .dashbar .sq { width: 32px; height: 32px; display: grid; place-items: center; color: #6b7280; border-radius: 8px; }
   .dashbar .home { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 700; }
   .dashbar .home svg { color: #6b7280; }
-  .dashbar .right { margin-left: auto; display: flex; align-items: center; color: #9ca3af; }
-  .dashbar .right .quit { font-size: 11px; font-weight: 600; color: #dc2626; background: #fef2f2; border-radius: 7px; padding: 3px 7px; }
-  .dashbar .right .sq { width: 28px; height: 28px; }
 
   .handle-now { height: 10px; flex: none; display: flex; align-items: center; justify-content: center; background: #fff; }
   .handle-now .grip { width: 32px; height: 4px; border-radius: 999px; background: #d1d5db; }
 
   .appbar { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px;
-    border-bottom: 1px solid var(--line-2); background: #fff; }
+    border-bottom: 1px solid var(--line-2); background: #fff; position: relative; }
   .appbar .icon-btn { width: 32px; height: 32px; border-radius: 8px; color: #6b7280; display: grid; place-items: center; flex: none; }
   .appbar .t1 { font-size: 13px; font-weight: 700; color: #1f2937; }
   .appbar .t2 { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 4px; }
-  .appbar .ghost { width: 40px; height: 40px; display: grid; place-items: center; color: #9ca3af; }
+  .appbar .ghost { width: 44px; height: 44px; display: grid; place-items: center; color: #9ca3af; }
 
   .chat-body { flex: 1; min-height: 0; overflow: hidden; padding: 14px 16px 0; }
   .crumb { font-size: 11px; color: #b9bcc4; margin-bottom: 6px; }
@@ -110,36 +106,48 @@
   .composer-bar .model { font-size: 11.5px; color: #374151; font-weight: 600; }
   .composer-bar .send { width: 32px; height: 32px; border-radius: 999px; background: #93a8f9; display: grid; place-items: center; color: #fff; flex: none; }
 
-  /* 右侧账号把手（保持不变） */
-  .vhandle { position: absolute; right: 0; top: 50%; margin-top: -22px; z-index: 55; width: 10px; height: 44px; display: flex; align-items: center; justify-content: center; }
+  /* 双击热区可视化 */
+  .tapzone { position: absolute; z-index: 58; border-radius: 10px; border: 1.5px dashed rgba(79,110,247,.85);
+    background: rgba(79,110,247,.10); pointer-events: none; }
+  .tapzone-label { position: absolute; z-index: 59; background: var(--brand); color: #fff;
+    font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+
+  /* 双击波纹 */
+  .ripple { position: absolute; z-index: 60; width: 34px; height: 34px; border-radius: 50%; margin: -17px 0 0 -17px;
+    border: 2px solid rgba(79,110,247,.85); background: rgba(79,110,247,.14); pointer-events: none;
+    animation: tap-pop 1.4s ease-out infinite; }
+  .ripple.d2 { animation-delay: .18s; }
+  @keyframes tap-pop {
+    0% { opacity: 0; transform: scale(.35); }
+    18% { opacity: 1; transform: scale(1); }
+    55% { opacity: .35; transform: scale(1.35); }
+    100% { opacity: 0; transform: scale(1.55); }
+  }
+
+  /* 系统手势冲突演示 */
+  .sysband { position: absolute; left: 0; right: 0; top: 0; height: 26px; z-index: 57;
+    background: repeating-linear-gradient(45deg, rgba(220,38,38,.16), rgba(220,38,38,.16) 5px, transparent 5px, transparent 10px);
+    border-bottom: 1px dashed rgba(220,38,38,.6); pointer-events: none; }
+  .syslabel { position: absolute; z-index: 59; background: #dc2626; color: #fff; font-size: 9.5px;
+    font-weight: 700; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+  .arrow-down { position: absolute; z-index: 59; left: 50%; transform: translateX(-50%);
+    color: #dc2626; font-size: 16px; font-weight: 800; }
+
+  /* 右侧账号把手 */
+  .vhandle { position: absolute; right: 0; top: 50%; margin-top: -22px; z-index: 55; width: 10px; height: 44px;
+    display: flex; align-items: center; justify-content: center; }
   .vhandle .bar { width: 4px; height: 32px; border-radius: 999px; background: #d1d5db; }
 
-  /* 手势热区可视化 */
-  .hot { position: absolute; z-index: 58; pointer-events: none; }
-  .hot.left { left: 0; top: 28px; bottom: 0; width: 20px;
-    background: linear-gradient(90deg, rgba(79,110,247,.22), rgba(79,110,247,0));
-    border-right: 1px dashed rgba(79,110,247,.55); }
-  .hot.top { left: 0; right: 0; top: 28px; height: 16px;
-    background: linear-gradient(180deg, rgba(79,110,247,.22), rgba(79,110,247,0));
-    border-bottom: 1px dashed rgba(79,110,247,.55); }
-  .hot-label { position: absolute; z-index: 59; background: var(--brand); color: #fff;
-    font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px; white-space: nowrap; }
-
-  /* 手指 + 箭头 */
-  .finger { position: absolute; z-index: 59; width: 26px; height: 26px; border-radius: 50%;
-    background: rgba(17,24,39,.78); color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 800;
-    box-shadow: 0 4px 12px rgba(15,23,42,.3); }
-  .trail { position: absolute; z-index: 58; background: rgba(79,110,247,.35); border-radius: 999px; }
-
-  /* 侧栏（跟手露出） */
-  .sidebar { position: absolute; left: 0; top: 0; bottom: 0; background: #0f1115; color: #e5e7eb; z-index: 70; display: flex; flex-direction: column; overflow: hidden; }
-  .sidebar .brand { display: flex; align-items: center; gap: 8px; padding: 16px 14px 14px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
-  .sidebar .brand .logo { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg, #6366f1, #a855f7); flex: none; }
-  .sidebar .mi { display: flex; align-items: center; gap: 11px; padding: 9px 14px; font-size: 13.5px; font-weight: 600; color: #f3f4f6; white-space: nowrap; }
-  .sidebar .mi .ic { width: 18px; display: grid; place-items: center; color: #d1d5db; flex: none; }
+  /* 侧栏 */
+  .sidebar { position: absolute; left: 0; top: 0; bottom: 0; width: 68%; background: #0f1115; color: #e5e7eb; z-index: 70;
+    display: flex; flex-direction: column; }
+  .sidebar .brand { display: flex; align-items: center; gap: 8px; padding: 16px 14px 14px; font-size: 12.5px; font-weight: 700; }
+  .sidebar .brand .logo { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg, #6366f1, #a855f7); }
+  .sidebar .mi { display: flex; align-items: center; gap: 11px; padding: 9px 14px; font-size: 13.5px; font-weight: 600; color: #f3f4f6; }
+  .sidebar .mi .ic { width: 18px; display: grid; place-items: center; color: #d1d5db; }
   .sidebar .mi .chev { margin-left: auto; color: #6b7280; font-size: 12px; }
-  .sidebar .sep { margin: 8px 14px 4px; font-size: 11px; color: #6b7280; white-space: nowrap; }
-  .sidebar .conv { padding: 7px 14px; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #9ca3af; white-space: nowrap; }
+  .sidebar .sep { margin: 8px 14px 4px; font-size: 11px; color: #6b7280; }
+  .sidebar .conv { padding: 7px 14px; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #9ca3af; }
   .sidebar .conv .g { width: 14px; height: 14px; border-radius: 4px; background: #1f2937; flex: none; }
   .scrim { position: absolute; inset: 0; background: rgba(17,24,39,.5); z-index: 65; }
 
@@ -157,67 +165,63 @@
 
   .verdict { margin-top: 24px; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
   .verdict h2 { margin: 0 0 10px; font-size: 16px; }
-  .verdict .pick { display: inline-flex; align-items: center; gap: 6px; background: #e7f6ec; color: #0a7a44; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 3px 10px; margin-bottom: 12px; }
+  .verdict .pick { display: inline-flex; align-items: center; gap: 6px; background: #e7f6ec; color: #0a7a44;
+    font-size: 12px; font-weight: 700; border-radius: 999px; padding: 3px 10px; margin-bottom: 12px; }
   .verdict table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 4px; }
   .verdict th, .verdict td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
   .verdict th { font-size: 11px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .02em; }
   .verdict td:first-child, .verdict th:first-child { white-space: nowrap; }
   .verdict ol { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; color: var(--ink-2); }
   .verdict li { margin-bottom: 5px; }
-  .verdict .alert { background: #fffafa; border: 1px solid #f3d0d0; border-radius: 10px; padding: 11px 13px; font-size: 12.5px; color: #7f1d1d; margin: 12px 0 0; }
-  .verdict .alert b { color: #b91c1c; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>聊天页移动端导航 · 第三轮：顶部下滑 + 左缘右滑</h1>
-  <p class="sub">按你的定稿方向做：<b>顶部下滑</b>和<b>左缘右滑</b>两个手势都能打开导航；右侧的「我的账号」把手保持不动；顶部那条 10px 把手去掉。</p>
+  <h1>聊天页移动端导航 · 顶部下滑 → 双击顶部区域</h1>
+  <p class="sub">下滑和系统手势硬碰：Safari 顶部下拉是刷新页面、Android 顶部下拉是通知栏，网页侧只能靠 <code>preventDefault</code> 勉强挡，一旦浏览器先接管就"滑不动"。<b>双击是 tap，不进系统手势池</b>，从根本上解耦。左缘右滑保持不变。</p>
 
   <div class="facts">
-    <div><b>两个手势分别开什么</b>
-      建议不重复：<b>左缘右滑 → 直接开导航侧栏</b>（一步到位，最常用）；<b>顶部下滑 → 拉出平台顶栏</b>（主题 / 退出 / 面包屑还在这里）。两者都能“看到导航”，但一个省事、一个补全。</div>
-    <div><b>怎么在 iframe 上接管手势</b>
-      iframe 占满全屏，触摸事件进不去父页。做法是在 <code>Chat.vue</code> 里叠两条<b>透明热区</b>（左缘 20px、顶部 16px）盖在 iframe 上，只有落在热区里的触摸才由父页接管，其余照常透传给挂件。</div>
-    <div><b>复用现成状态</b>
-      侧栏 <code>showMobileSidebar</code>（<code>w-64</code> + <code>translate-x</code> 过渡已有）、顶栏 <code>chatChromeOpen</code>，都不需要新造状态机，只加“跟手位移”这一层。</div>
+    <div><b>为什么下滑不可靠</b>
+      <span class="bad">系统手势优先级高于网页</span>。iOS Safari 顶缘下拉 = 刷新；Android 顶缘下拉 = 通知栏；微信内还会叠一层。我们只能抢"系统判定为滚动"的那部分，边缘起手时经常抢不到。</div>
+    <div><b>为什么双击稳</b>
+      <span class="ok">双击是两个 tap，不触发任何系统边缘手势</span>。唯一代价是等待第二次点击（约 300ms 判定窗口），但这块区域本来没有单击行为，不存在竞争。</div>
+    <div><b>双击区放在哪</b>
+      挂件标题栏的<b>中间段</b>：左侧 <code>◧</code>（会话历史，12–40px）和右侧 <code>⋮</code>（44px 宽）必须让开，两者之间那一段（约 64px ~ 屏宽-64px）既空又好点。</div>
   </div>
 
   <nav class="tabs" role="tablist">
-    <button role="tab" aria-selected="true" data-panel="now">现状 <span class="tag now">10px</span></button>
-    <button role="tab" aria-selected="false" data-panel="left">左缘右滑 → 侧栏 <span class="tag rec">一步</span></button>
-    <button role="tab" aria-selected="false" data-panel="top">顶部下滑 → 顶栏</button>
-    <button role="tab" aria-selected="false" data-panel="both">两个手势并存 + 首次引导 <span class="tag rec">推荐</span></button>
-    <button role="tab" aria-selected="false" data-panel="risk">iOS 上要注意的坑</button>
+    <button role="tab" aria-selected="true" data-panel="now">现状（下滑） <span class="tag now">与系统冲突</span></button>
+    <button role="tab" aria-selected="false" data-panel="dbl">双击顶部区域 <span class="tag rec">推荐</span></button>
+    <button role="tab" aria-selected="false" data-panel="zone">双击热区与引导</button>
+    <button role="tab" aria-selected="false" data-panel="combo">与左缘右滑配合</button>
+    <button role="tab" aria-selected="false" data-panel="judge">取舍画像</button>
   </nav>
 
   <main id="panels"></main>
 
   <div class="verdict">
     <h2>结论</h2>
-    <div class="pick">✓ 左缘右滑开侧栏（主）+ 顶部下滑拉顶栏（辅）+ 首次进入各提示一次</div>
+    <div class="pick">✓ 顶部下滑 → 双击标题栏中间段；已展开时再双击即收起（toggle）</div>
     <p style="margin:0 0 6px;font-size:13px;color:var(--ink-2)">
-      两个手势都跟手（拉多少露多少，松手按位移/速度吸附），都能到达导航；顶部那条 10px 把手和它旁边的平台顶栏默认态一并去掉，顶部只剩挂件自己的标题栏。
+      双击比下滑多一个优点：<b>天然是 toggle</b>。下滑只能"开"，关还得另找入口（这正是之前"滑出来关不掉"的根源）；双击同一个位置就能开/关，不需要第二条手势。
     </p>
     <table>
-      <thead><tr><th style="width:132px">手势</th><th style="width:104px">打开什么</th><th style="width:70px">步数</th><th style="width:96px">热区</th><th>说明</th></tr></thead>
+      <thead><tr><th style="width:132px">入口</th><th style="width:96px">打开什么</th><th style="width:76px">关闭方式</th><th style="width:104px">系统冲突</th><th>可发现性</th></tr></thead>
       <tbody>
-        <tr><td><b>左缘右滑</b></td><td>导航侧栏（<code>w-64</code>）</td><td style="color:#0a7a44"><b>1</b></td><td>左缘 20px</td><td>跟手；位移 &gt; 35% 宽或快速滑动即展开</td></tr>
-        <tr><td><b>顶部下滑</b></td><td>平台顶栏（48px）</td><td>2</td><td>顶部 16px</td><td>跟手；位移 &gt; 24px 即吸附展开，否则回弹</td></tr>
-        <tr><td>右侧把手</td><td>我的账号</td><td>1</td><td>54×44</td><td><b>保持不变</b></td></tr>
+        <tr><td>顶部下滑（现状）</td><td>平台顶栏</td><td style="color:#b91c1c"><b>另找</b></td><td style="color:#b91c1c"><b>冲突（刷新/通知栏）</b></td><td>差</td></tr>
+        <tr><td><b>双击标题栏中间段</b></td><td>平台顶栏</td><td style="color:#0a7a44"><b>再双击</b></td><td style="color:#0a7a44"><b>无</b></td><td>差 → 靠首次引导</td></tr>
+        <tr><td>左缘右滑</td><td>导航侧栏</td><td>点遮罩</td><td>iOS 边缘后退会抢 0–20px</td><td>差 → 靠首次引导</td></tr>
+        <tr><td>顶栏右侧 <code>^</code></td><td>—（收起）</td><td>—</td><td>无</td><td>好（可见）</td></tr>
       </tbody>
     </table>
-    <p style="margin:12px 0 4px;font-size:12px;color:var(--ink-2)"><b>落地步骤</b>（<code>Chat.vue</code> 一处 + <code>Dashboard.vue</code> 删把手，桌面端 0 行变化）：</p>
+    <p style="margin:12px 0 4px;font-size:12px;color:var(--ink-2)"><b>落地改动</b>（替换现有的顶缘下滑，其余保留）：</p>
     <ol>
-      <li><code>Chat.vue</code> 叠两条透明热区（<code>absolute left-0 w-5 h-full</code> / <code>absolute top-0 h-4 w-full</code>，<code>z</code> 高于 iframe），只在移动端 + <code>embedView === 'chat'</code> 时渲染；</li>
-      <li><code>touchstart</code> 记起点，<code>touchmove</code> 用 <code>passive: false</code> + <code>preventDefault()</code> 接管（挡住 iOS 下拉刷新），水平/垂直位移大于 8px 才判定为主方向；</li>
-      <li>跟手：侧栏 <code>transform: translateX(-100% → 0)</code>、顶栏 <code>height: 0 → 48px</code>，松手按位移阈值吸附；</li>
-      <li>手势结束通过 <code>CustomEvent</code> 或 <code>emit</code> 落到 <code>showMobileSidebar</code> / <code>chatChromeOpen</code>；</li>
-      <li>删掉 <code>Dashboard.vue</code> 里 <code>v-if="!showDashboardHeader"</code> 那条 10px 把手；</li>
-      <li>首次引导：<code>localStorage</code> 记一次标记，首次进入在左缘/顶缘各播 1.2s 的一次性动效，之后不再出现。</li>
+      <li><code>Chat.vue</code> 删掉顶缘 16px 的下滑热区与 <code>nanzi-mobile-topbar-open/close</code> 的下滑判定；</li>
+      <li>新增双击热区：<code>left: 64px; right: 64px; top: 0; height: 48px</code>，监听 <code>click</code>，判两次间隔 &lt; 300ms 且位移 &lt; 10px；</li>
+      <li>事件改成 <code>nanzi-mobile-topbar-toggle</code> 一个即可（Dashboard 里 <code>chatChromeOpen = !chatChromeOpen</code>）；</li>
+      <li>首次引导文案由「↓ 下滑显示顶栏」改为「双击这里显示导航」，指向标题栏中间段；</li>
+      <li>顶栏上的「上滑收起」与右侧 <code>^</code> 按钮都保留，作为可见兜底。</li>
     </ol>
-    <div class="alert">
-      <b>必须提前确认的 iOS 约束</b>：Safari 里<b>屏幕最左缘 20px 内右滑 = 浏览器后退</b>，网页基本拦不住。所以左缘热区要想在 iOS 上稳定生效，通常得从<b>左缘内侧（约 24–64px）</b>起步，或者只在 Android / 微信内置浏览器 / PWA 里当主手势。这一点见「iOS 上要注意的坑」这一栏。
-    </div>
   </div>
 </div>
 
@@ -240,11 +244,12 @@ const I = {
   folder: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7.5A1.5 1.5 0 014.5 6H9l2 2h8.5A1.5 1.5 0 0121 9.5v8A1.5 1.5 0 0119.5 19h-15A1.5 1.5 0 013 17.5v-10z" stroke-linejoin="round"/></svg>',
 };
 
-const statusbar = () => `<div class="statusbar"><span>9:40</span><span style="display:flex;align-items:center;gap:4px">▮▮▮ WiFi<span class="bat"></span></span></div>`;
+const statusbar = () => `<div class="statusbar"><span>11:20</span><span style="display:flex;align-items:center;gap:4px">▮▮▮ WiFi<span class="bat"></span></span></div>`;
 const dashbar = () => `<div class="dashbar">
   <span class="sq">${I.bars}</span><span class="home">${I.home} 智能助手</span>
-  <span class="right"><span class="sq">${I.moon}</span><span class="quit">退出</span><span class="sq">${I.up}</span></span></div>`;
-const handleNow = () => `<div class="handle-now"><span class="grip"></span></div>`;
+  <span style="margin-left:auto;display:flex;align-items:center;color:#9ca3af">
+    <span class="sq">${I.moon}</span><span class="sq">${I.up}</span>
+  </span></div>`;
 
 const appbar = () => `<div class="appbar">
   <span class="icon-btn">${I.sidebar}</span>
@@ -252,14 +257,20 @@ const appbar = () => `<div class="appbar">
   <span class="ghost">${I.more}</span></div>`;
 
 const chatBody = () => `<div class="chat-body">
-  <div class="crumb">对话首页</div><h1 class="hello">早上好</h1>
+  <div class="crumb">对话首页</div>
+  <h1 class="hello">早上好</h1>
   <p class="lead">您好，admin！我是你的智能体助手，很高兴为您服务。</p>
   <div class="resume"><b>继续</b> 上下文多少 <span>2 天前</span></div>
   <div class="sec"><span>开始一件事</span><span class="gen">生成推荐</span></div>
-  <div class="card"><div class="row1"><span class="badge">${I.chart}</span><div><div class="kind">数据门户</div><div class="name">查一个数</div></div></div>
-    <p class="desc">用中文问清机房 PUE、负载与能耗趋势。</p><div class="foot"><span>打开数据门户</span><span>↗</span></div></div>
   <div class="card"><div class="row1"><span class="badge">${I.book}</span><div><div class="kind">知识库</div><div class="name">找一份资料</div></div></div>
     <p class="desc">从 SOP、手册和内部规范里找答案。</p><div class="foot"><span>打开知识库</span><span>↗</span></div></div>
+  <div class="card"><div class="row1"><span class="badge" style="background:#e8f1ff">${I.chart}</span><div><div class="kind">工作空间</div><div class="name">整理工作文件</div></div></div>
+  <p class="desc">浏览、上传并整理 AI 工作目录。</p><div class="foot"><span>打开工作空间</span><span>↗</span></div></div>
+  <div class="sec"><span>我的资源</span></div>
+  <div class="card"><div style="display:flex;gap:20px">
+    <div style="flex:1"><div class="kind">我的 Token</div><div class="name">73.43M <span style="font-size:10px;color:#9ca3af">本月</span></div></div>
+    <div style="flex:1"><div class="kind">我的技能</div><div class="name">12 <span style="font-size:10px;color:#9ca3af">个</span></div></div>
+  </div></div>
 </div>`;
 
 const composer = () => `<div class="composer"><div class="composer-box">
@@ -267,157 +278,149 @@ const composer = () => `<div class="composer"><div class="composer-box">
   <div class="composer-bar"><span class="plus">${I.plus}</span><span class="approve">${I.shield} 自动批准</span>
     <span class="spacer"></span><span class="model">默认模型 ⌄</span><span class="send">${I.send}</span></div></div></div>`;
 
-const page = (o) => statusbar() + (o.dash ? dashbar() : '') + (o.handle ? handleNow() : '') + appbar() + chatBody() + composer();
+const page = (o) => statusbar() + (o.dash ? dashbar() : '') + (o.handle ? '<div class="handle-now"><span class="grip"></span></div>' : '') + appbar() + chatBody() + composer();
+const acct = '<div class="vhandle"><span class="bar"></span></div>';
 
-const sidebar = (widthPct) => {
+const phone = (inner) => `<div class="phone"><div class="screen">${inner}</div></div>`;
+
+const sidebar = () => {
   const item = (ic, t, chev) => `<div class="mi"><span class="ic">${ic}</span>${t}${chev ? '<span class="chev">›</span>' : ''}</div>`;
-  return `<div class="sidebar" style="width:${widthPct}%">
+  return `<div class="scrim"></div><div class="sidebar">
     <div class="brand"><span class="logo"></span>晋景·智能体平台</div>
     ${item(I.grid, '新建会话')}${item(I.spark, '专家·技能·连接器', 1)}${item(I.clock, '定时任务')}
     ${item(I.book, '知识库')}${item(I.folder, '工作空间')}${item(I.grid, '更多', 1)}
     <div class="sep">会话列表（980）</div>
     <div class="conv"><span class="g"></span>【TaskCenter 自动化…</div>
-    <div class="conv"><span class="g"></span>【TaskCenter 自动化…</div>
     <div class="conv"><span class="g"></span>【TaskCenter 自动化…</div></div>`;
 };
 
-const acct = '<div class="vhandle"><span class="bar"></span></div>';
-
-/* 左缘热区 + 手指提示 */
-const leftHot = (opts) => {
-  const o = opts || {};
-  return `${o.show ? '<div class="hot left"></div>' : ''}
-  ${o.label ? `<span class="hot-label" style="left:24px;top:${o.labelTop || '398px'}">左缘热区 20px</span>` : ''}
-  ${o.fingerY ? `<span class="finger" style="left:${o.fingerX || 6}px;top:${o.fingerY}px">${o.arrow || '›'}</span>` : ''}
-  ${o.trail ? `<span class="trail" style="left:2px;top:${o.fingerY + 10}px;width:${o.trail}px;height:6px"></span>` : ''}`;
-};
-
-/* 顶部热区 + 手指提示 */
-const topHot = (opts) => {
-  const o = opts || {};
-  return `${o.show ? '<div class="hot top"></div>' : ''}
-  ${o.label ? `<span class="hot-label" style="left:50%;transform:translateX(-50%);top:${o.labelTop || '20px'}">顶缘热区 16px</span>` : ''}
-  ${o.finger ? `<span class="finger" style="left:50%;margin-left:-13px;top:${o.fingerTop || '18px'}">⌄</span>` : ''}`;
-};
-
-const phone = (inner) => `<div class="phone"><div class="screen">${inner}</div></div>`;
+/* 双击热区：标题栏中间段 64px ~ 右侧 64px */
+const tapZone = (label) => `<div class="tapzone" style="left:64px;right:64px;top:28px;height:48px"></div>
+  ${label ? `<span class="tapzone-label" style="left:64px;top:80px">双击区（约 64px ~ 屏宽-64px）</span>` : ''}`;
 
 const SCENES = {
   now: [
-    { tag: '10px', bad: true, cap: '现状：顶部 10px 把手，到侧栏两跳',
-      html: phone(page({ handle: true }) + acct) },
-    { tag: '两跳', cap: '点把手 → 平台顶栏 → 再点 ☰',
+    { tag: '冲突', red: true, cap: '从顶缘下滑：先被系统手势截走', 
+      html: phone(page({ handle: false }) + acct +
+        `<div class="sysband"></div>
+         <span class="syslabel" style="left:50%;transform:translateX(-50%);top:30px">系统：下拉刷新 / 通知栏</span>
+         <span class="arrow-down" style="top:52px">↓</span>`) },
+    { tag: '结果', red: true, cap: '滑不动，或者干脆把页面刷新了',
+      html: phone(page({ handle: false }) + acct +
+        `<div style="position:absolute;left:0;right:0;top:28px;z-index:57;padding:10px 14px;background:#fef2f2;border-bottom:1px solid #fecaca;font-size:11.5px;color:#b91c1c;font-weight:600">
+          正在刷新页面…（浏览器接管了这次下拉）
+        </div>`) },
+  ],
+  dbl: [
+    { tag: '双击', green: true, cap: '双击标题栏中间段：第一次、第二次点击的波纹',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<span class="ripple" style="left:210px;top:52px"></span>
+         <span class="ripple d2" style="left:210px;top:52px"></span>
+         <span class="scene-tag" style="top:88px">300ms 内两次 tap</span>`) },
+    { tag: '展开', green: true, cap: '顶栏出现（含 ☰ / 主题 / 收起）',
+      html: phone(page({ dash: true }) + acct) },
+    { tag: '再双击', cap: '同一个位置再双击 → 收起（天然 toggle）',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<span class="ripple" style="left:210px;top:52px"></span>
+         <span class="scene-tag" style="top:88px">再双击收起</span>`) },
+  ],
+  zone: [
+    { tag: '热区', green: true, cap: '双击区让开左侧会话历史按钮（12–40px）与右侧更多按钮（44px）',
+      html: phone(page({ handle: false }) + acct + tapZone(true) +
+        `<div style="position:absolute;left:8px;top:34px;width:40px;height:36px;border:1px dashed #f59e0b;border-radius:8px;z-index:58"></div>
+         <span class="syslabel" style="left:6px;top:74px;background:#f59e0b">◧ 会话历史</span>
+         <div style="position:absolute;right:6px;top:30px;width:44px;height:44px;border:1px dashed #f59e0b;border-radius:8px;z-index:58"></div>
+         <span class="syslabel" style="right:6px;top:78px;background:#f59e0b">⋮ 更多</span>`) },
+    { tag: '首次引导', green: true, cap: '第一次进入：在双击区中间浮一次「双击这里显示导航」',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<div style="position:absolute;left:50%;transform:translateX(-50%);top:36px;z-index:60;
+            background:rgba(79,110,247,.94);color:#fff;font-size:12px;font-weight:600;
+            padding:6px 14px;border-radius:999px;box-shadow:0 8px 20px -10px rgba(15,23,42,.6);white-space:nowrap">
+          双击这里显示导航
+        </div>`) },
+  ],
+  combo: [
+    { tag: '两个入口', green: true, cap: '双击顶部 → 顶栏；左缘右滑 → 导航侧栏',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<div style="position:absolute;left:0;top:48px;bottom:0;width:20px;background:linear-gradient(90deg,rgba(79,110,247,.2),transparent);border-right:1px dashed rgba(79,110,247,.5);z-index:57"></div>
+         <span class="tapzone-label" style="left:24px;top:300px">← 左缘右滑开侧栏</span>`) },
+    { tag: '侧栏', cap: '左缘右滑 → 平台导航侧栏（点遮罩关闭）',
+      html: phone(sidebar()) },
+    { tag: '顶栏', cap: '双击 → 平台顶栏（再双击 / 顶栏上滑 / ^ 按钮关闭）',
       html: phone(page({ dash: true }) + acct) },
   ],
-  left: [
-    { tag: '起点', green: true, cap: '手指落在左缘 20px 内，右滑',
-      html: phone(page({}) + acct + leftHot({ show: true, label: true, fingerY: 430, fingerX: 2, arrow: '›' })) },
-    { tag: '跟手', cap: '拖动 40%：侧栏跟着手指出来，遮罩同步变暗',
-      html: phone(`<div class="scrim" style="opacity:.55"></div>` + sidebar(40) +
-        `<div class="scene-tag" style="top:44px">拖到 40%</div>` + acct) },
-    { tag: '展开', cap: '松手吸附到 256px（w-64），一侧按空白关闭',
-      html: phone(`<div class="scrim"></div>` + sidebar(68) + acct) },
-  ],
-  top: [
-    { tag: '起点', cap: '手指落在顶缘 16px，下滑',
-      html: phone(page({}) + acct + topHot({ show: true, label: true, finger: true, fingerTop: 32, labelTop: 64 })) },
-    { tag: '跟手', cap: '下拉 24px：顶栏露出一半，内容整体下移',
-      html: phone(`<div style="height:24px;flex:none;background:#fff;border-bottom:1px solid #e5e7eb;display:flex;align-items:center;justify-content:center;font-size:9px;color:#9ca3af">顶栏露出 24px / 48px</div>` +
-        page({}) + acct) },
-    { tag: '展开', cap: '松手吸附：完整 48px 平台顶栏',
+  judge: [
+    { tag: '双击', green: true, cap: '双击区在标题栏正中，单手拇指也够得到',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<span class="ripple" style="left:150px;top:52px"></span>
+         <span class="ripple d2" style="left:150px;top:52px"></span>`) },
+    { tag: '对比', cap: '下滑（要抢系统手势）vs 双击（不与系统竞争）',
       html: phone(page({ dash: true }) + acct) },
-  ],
-  both: [
-    { tag: '首次', green: true, cap: '首次进入：左缘一个 ›、顶缘一个 ⌄，各播 1.2s 后消失',
-      html: phone(page({}) + acct +
-        leftHot({ show: true, fingerY: 430, fingerX: 2, arrow: '›' }) +
-        topHot({ show: true, finger: true, fingerTop: 32 }) +
-        `<span class="hot-label" style="left:30px;top:412px">→ 右滑开导航</span>
-         <span class="hot-label" style="left:50%;transform:translateX(-50%);top:64px">↓ 下滑显示顶栏</span>`) },
-    { tag: '之后', cap: '只留两条不可见的透明热区，界面上一根线都没有',
-      html: phone(page({}) + acct +
-        `<div class="scene-tag" style="top:44px">热区不可见 · 0 视觉元素</div>`) },
-    { tag: '两条路', cap: '左缘 → 侧栏（1 步）；顶缘 → 顶栏（再点 ☰）',
-      html: phone(`<div class="scrim"></div>` + sidebar(68) + acct) },
-  ],
-  risk: [
-    { tag: 'iOS', bad: true, cap: '左缘 0–20px：Safari 判为「后退」，网页拦不住',
-      html: phone(page({}) + acct +
-        `<div style="position:absolute;left:0;top:0;bottom:0;width:20px;background:rgba(220,38,38,.18);border-right:1px dashed rgba(220,38,38,.6);z-index:58"></div>
-         <span class="hot-label" style="left:26px;top:250px;background:#dc2626">Safari 后退区</span>`) },
-    { tag: '改法', green: true, cap: '热区从 24px 起、到 64px 止：避开系统手势区',
-      html: phone(page({}) + acct +
-        `<div style="position:absolute;left:24px;top:0;bottom:0;width:40px;background:rgba(15,157,88,.16);border-right:1px dashed rgba(15,157,88,.6);z-index:58"></div>
-         <span class="hot-label" style="left:70px;top:250px;background:#0f9d58">24–64px 可用区</span>`) },
-    { tag: '顶缘', green: true, cap: '顶缘下滑可用：touchmove 里 preventDefault 挡掉下拉刷新',
-      html: phone(page({}) + acct + topHot({ show: true, label: true, labelTop: 52 })) },
   ],
 };
 
 const NOTES = {
-  now: `<div class="note bad"><h3>要改掉的部分</h3><ul>
-      <li>顶部 10px 把手 + 中间的 4×32 灰条，仍是在顶部留可见元素</li>
-      <li>到侧栏两跳：把手 → 顶栏 → ☰</li>
+  now: `<div class="note bad"><h3>为什么必须换掉</h3><ul>
+      <li>Safari 顶缘下拉 = <b>刷新页面</b>；Android 顶缘下拉 = <b>通知栏</b>；微信内还有一层</li>
+      <li>系统手势优先级高于网页，我们的 <code>preventDefault</code> 只在"系统判定为滚动"时才有效</li>
+      <li>实测就是「容易滑不动」，且失败时用户还可能把页面刷了</li>
     </ul></div>
-    <div class="note"><h3>保留的部分</h3><ul>
-      <li>右侧「我的账号」竖把手<b>不动</b>（本次完全不碰）</li>
-      <li>侧栏状态 <code>showMobileSidebar</code>、顶栏 <code>chatChromeOpen</code> 复用</li>
+    <div class="note"><h3>已经不是第一次踩</h3><ul>
+      <li>上一版把顶缘热区做成 16px + <code>touch-action: pan-x</code>，本质还是在跟系统抢</li>
+      <li>左缘右滑同样受 iOS 后退手势影响 —— 这是 Web 手势方案的共同天花板</li>
     </ul></div>`,
-  left: `<div class="note good"><h3>好在哪</h3><ul>
-      <li><b>一步到导航</b>：不用先唤顶栏再点 ☰</li>
-      <li>跟手，拉多少露多少，跟 iOS 原生侧滑一致</li>
-      <li>左缘是「返回/抽屉」的通用语义位，符合用户既有肌肉记忆</li>
-      <li>侧栏状态与过渡现成，只加位移层</li>
+  dbl: `<div class="note good"><h3>好在哪</h3><ul>
+      <li><b>tap 不进系统手势池</b>：双击不会触发刷新、通知栏、返回，冲突彻底消失</li>
+      <li><b>天然 toggle</b>：同一个位置双击就能开/关，不用再设计第二条"收起手势"</li>
+      <li>标题栏中间段本来就是空白，单击没有功能，不存在竞争</li>
+      <li>位置在屏幕上半部，拇指/食指都好够</li>
     </ul></div>
-    <div class="note risk"><h3>注意</h3><ul>
-      <li><b>iOS Safari 左缘 20px 内右滑是浏览器后退</b>，会被系统吃掉 → 见「iOS 上的坑」栏的改法</li>
-      <li>左缘热区会盖住挂件内容左侧 20px 的触摸，需确认挂件左侧 20px 没有可点元素</li>
-      <li>与挂件自己的「会话历史」（点 ◧ 打开的全屏白色列表）是两个东西，建议侧栏里加个小标区分</li>
+    <div class="note risk"><h3>代价</h3><ul>
+      <li>判定窗口约 <b>300ms</b>：双击后顶栏出现会有轻微延迟（可接受，用户预期本来就是"点两下"）</li>
+      <li><b>可发现性最差</b>——双击是隐藏交互的典型，首次引导必须做</li>
+      <li>需要让开 <code>◧</code> 与 <code>⋮</code>，热区是"中间那段"而非整条标题栏</li>
     </ul></div>`,
-  top: `<div class="note good"><h3>好在哪</h3><ul>
-      <li>顶部下拉 = 顶栏下来，是最自然的“顶部抽屉”模型</li>
-      <li>位移阈值小（24px）就能吸附，误触代价低</li>
-      <li>顶栏保留了主题 / 退出 / 面包屑，不至于丢功能</li>
+  zone: `<div class="note good"><h3>热区怎么定</h3><ul>
+      <li>左边界 <b>64px</b>：让开 <code>◧</code>（12–40px）及其触摸扩展</li>
+      <li>右边界 <b>屏宽-64px</b>：让开 <code>⋮</code>（44×44、贴右）</li>
+      <li>高度 <b>48px</b>：整个标题栏高度，纵向命中范围足够</li>
+      <li>判定：两次 <code>click</code> 间隔 &lt; 300ms，且各自位移 &lt; 10px（防"滑动中误判双击"）</li>
     </ul></div>
-    <div class="note risk"><h3>注意</h3><ul>
-      <li>仍是两跳（顶栏 → ☰），所以它定位是<b>补充</b>不是主入口</li>
-      <li>必须用 <code>passive:false</code> + <code>preventDefault</code> 挡掉 Safari 的下拉刷新，否则会变成刷页面</li>
-      <li>顶缘 16px 会吃掉挂件标题栏右上 ⋮ 的顶部一小块，建议热区只覆盖左侧 70% 宽度</li>
+    <div class="note"><h3>引导文案</h3><ul>
+      <li>由原来的「↓ 下滑显示顶栏」改为「<b>双击这里显示导航</b>」</li>
+      <li>提示气泡挂在双击区正中，2.6s 后消失，<code>pointer-events-none</code></li>
+      <li>左缘那条「→ 右滑打开导航」保持不变</li>
     </ul></div>`,
-  both: `<div class="note good"><h3>为什么这样分工</h3><ul>
-      <li><b>左缘 → 侧栏</b>：日常最高频（切会话、进知识库/工作空间），一步到位</li>
-      <li><b>顶缘 → 顶栏</b>：低频但必要（主题、退出、面包屑），两跳可接受</li>
-      <li>都不占任何视觉空间，顶部彻底清爽</li>
-      <li>首次进入各提示一次（<code>localStorage</code> 记标记），之后永久安静</li>
+  combo: `<div class="note good"><h3>两个入口各司其职</h3><ul>
+      <li><b>双击顶部 → 平台顶栏</b>：主题 / 退出 / 面包屑 / ☰，低频但必要</li>
+      <li><b>左缘右滑 → 导航侧栏</b>：切会话、进知识库/工作空间，高频，一步到位</li>
+      <li>都不占任何可见空间，顶部保持干净</li>
     </ul></div>
-    <div class="note"><h3>首次引导怎么做才不烦</h3><ul>
-      <li>两个提示错开 400ms 出现，各停 1.2s 自动消失，不挡操作（<code>pointer-events:none</code>）</li>
-      <li>只在「移动端 + chat 页 + 首次」三条同时满足时播一次</li>
-      <li>引导消失后热区仍然存在，不影响已学会的用户</li>
+    <div class="note risk"><h3>左缘那条仍有平台风险</h3><ul>
+      <li>iOS Safari 最左缘 20px 的右滑 = 浏览器后退，拦不住</li>
+      <li>建议：iOS 上把<b>双击</b>当唯一靠谱入口，左缘当加分项</li>
+      <li>兜底路径始终在：双击 → 顶栏 → 点 ☰ → 侧栏</li>
     </ul></div>`,
-  risk: `<div class="note bad"><h3>iOS Safari 的硬约束</h3><ul>
-      <li><b>屏幕最左缘 20px 内右滑 = 浏览器后退</b>，网页的 <code>preventDefault</code> 在边缘基本无效，这是 WebKit 的系统手势优先级</li>
-      <li>所以“从左边缘起手”的右滑，在 iOS Safari 里大概率<b>直接退出页面</b></li>
-      <li>顶部下拉可以救：<code>touchmove</code> 里 <code>passive:false</code> + <code>preventDefault()</code> 能挡掉下拉刷新</li>
+  judge: `<div class="note good"><h3>相比其他候选</h3><ul>
+      <li><b>长按</b>：同样无系统冲突，但要 0.8s 且松手才触发，比双击更慢更难发现</li>
+      <li><b>三指点击</b>：更隐蔽，且和系统辅助功能冲突</li>
+      <li><b>常驻可见按钮</b>：你已明确否掉（顶部不想留元素）</li>
+      <li><b>双击</b>：在"无冲突 / 无占位 / 速度"三者之间平衡最好</li>
     </ul></div>
-    <div class="note risk"><h3>三个可选改法</h3><ul>
-      <li><b>① 热区内移</b>：从 24px 起、到 64px 止（本栏第二张图），代价是要用户从“稍微靠里”起手</li>
-      <li><b>② 全屏右滑 + 起点判定</b>：任意位置右滑、起点 x &lt; 100px 即判定，Android/微信里体验最好，iOS 仍可能被抢</li>
-      <li><b>③ 分平台</b>：iOS 以顶缘下滑为主入口，左缘右滑作为加分项；Android/微信两者都给</li>
-    </ul></div>
-    <div class="note"><h3>建议</h3><ul>
-      <li>先按 <b>①热区内移</b> 做真机验证（iOS Safari + 微信 + Android Chrome 各测一遍）</li>
-      <li>如果 iOS 上热区内移仍被后退吃掉，就走 <b>③分平台</b>，把顶缘下滑做成 iOS 主入口</li>
+    <div class="note"><h3>实现边界</h3><ul>
+      <li>只动 <code>Chat.vue</code>（删顶缘下滑热区、加双击热区）与 <code>Dashboard.vue</code>（事件从 open/close 合成 toggle）</li>
+      <li>顶栏本身的上滑收起、右侧 <code>^</code> 按钮<b>都保留</b>，作为可见兜底</li>
+      <li>桌面端 <code>lg:hidden</code> 罩住，0 行行为变化</li>
     </ul></div>`,
 };
 
 const panels = document.getElementById('panels');
 const TITLES = {
-  now: ['现状 · 顶部 10px 把手', '顶部一条 10px 白条 + 中间 4×32 灰条，点它唤出顶栏，再点 ☰ 进侧栏。'],
-  left: ['左缘右滑 → 导航侧栏', '手指落在左缘 20px 内向右滑，侧栏跟手滑出，松手按位移阈值吸附。一步直达导航。'],
-  top: ['顶部下滑 → 平台顶栏', '手指落在顶缘 16px 向下滑，顶栏高度跟手增长，松手吸附；顶栏里仍有 ☰ / 主题 / 退出。'],
-  both: ['两个手势并存 + 首次引导（推荐）', '左缘右滑开侧栏（主入口、一步），顶部下滑拉顶栏（补充、两跳）；首次进入各提示一次，之后只留不可见热区。'],
-  risk: ['iOS 上要注意的坑', 'Safari 的左缘后退手势会抢走右滑；顶部下拉则可以用 preventDefault 挡住刷新。这栏给出三种改法。'],
+  now: ['现状 · 顶部下滑', '从屏幕顶缘向下滑唤出顶栏。问题是这条手势和 Safari 的下拉刷新、Android 的通知栏抢同一块区域，系统优先，经常滑不动。'],
+  dbl: ['双击标题栏中间段（推荐）', '双击「EVS AI」标题栏中间那段（让开左侧 ◧ 与右侧 ⋮）唤出顶栏；已展开时再双击即收起。tap 不参与系统手势竞争。'],
+  zone: ['双击热区与首次引导', '热区横向 64px ~ 屏宽-64px、纵向整个 48px 标题栏；首次进入在热区正中浮一次「双击这里显示导航」。'],
+  combo: ['与左缘右滑配合', '双击顶部管顶栏（低频），左缘右滑管侧栏（高频），两个入口都不占可见空间。'],
+  judge: ['取舍画像', '和长按、三指点击、常驻按钮放在一起比，双击在「无系统冲突 / 零占位 / 触发速度」之间最均衡。'],
 };
 
 Object.keys(SCENES).forEach((k) => {
@@ -427,7 +430,7 @@ Object.keys(SCENES).forEach((k) => {
       <div class="panel-head"><h2>${title}</h2><p>${desc}</p></div>
       <div class="scenes">
         ${SCENES[k].map((s) => `<div class="scene">
-          <div class="scene-cap"><i class="${s.bad ? 'red' : (s.green ? 'green' : '')}">${s.tag}</i>${s.cap}</div>
+          <div class="scene-cap"><i class="${s.red ? 'red' : (s.green ? 'green' : '')}">${s.tag}</i>${s.cap}</div>
           ${s.html}
         </div>`).join('')}
       </div>

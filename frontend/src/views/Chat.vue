@@ -62,44 +62,70 @@
         @touchcancel="onNavEdgeTouchEnd"
       ></div>
       <!--
-        顶缘热区只覆盖左侧 70% 宽度：右上角的 ⋮（44×44、距顶 2px）不能被吃掉，
-        否则用户点「更多」的顶部边缘会没反应。touch-action: pan-x 同理让出水平方向。
+        双击热区：挂件标题栏（h-12）的**中间段**，用来开/关平台顶栏。
+        为什么是双击而不是顶缘下滑：下拉与系统手势硬碰——iOS Safari 顶缘下拉是刷新页面、
+        Android 是通知栏、微信内还叠一层，系统优先级更高，实测「经常滑不动」。
+        双击是两个 tap，不参与任何系统边缘手势，冲突从根上消失；而且天然是 toggle，
+        同一个位置再双击即可收起，不必再设计第二条「收起手势」。
+        左右各让开 64px：左侧 ◧（会话历史）占 12–40px、右侧 ⋮ 是 44×44 贴右，
+        热区若铺满会把这两个按钮吃掉。
       -->
       <div
         class="absolute z-30 lg:hidden"
-        style="left: 0; width: 70%; top: 0; height: 16px; touch-action: pan-x;"
+        style="left: 64px; right: 64px; top: 0; height: 48px; touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
         aria-hidden="true"
-        @touchstart="onTopEdgeTouchStart"
-        @touchmove="onTopEdgeTouchMove"
-        @touchend="onTopEdgeTouchEnd"
-        @touchcancel="onTopEdgeTouchEnd"
+        @click="onHeaderDoubleTap"
       ></div>
     </template>
 
     <!--
-      首次进入的一次性手势引导。
-      顶部那条可见把手已经删掉，两条手势热区又是完全透明的——不提示的话，用户既找不到
-      平台侧栏也找不到顶栏（主题 / 退出 / 通知全在里面）。所以只在「移动端 + 第一次
-      进入 chat 页」时播 2.6 秒，之后靠 localStorage 永久安静。
-      pointer-events-none：绝不挡操作。
+      新手提示：两条各自独立，**不自动消失**。
+      之前是播 2.6 秒就淡出——用户反馈「还没来得及看就没了」，而双击恰恰是最难自己发现的
+      交互，定时消失等于白提示。现在改成「用户真的做过这个动作才消失」：
+        · 左缘提示：成功把侧栏滑出来一次 → 消失
+        · 顶部提示：双击真的触发了 toggle → 消失
+      各自用 localStorage 记住，学会了就不再出现。不想看的人可以点气泡旁的 ×。
+      气泡本身 pointer-events-none（绝不挡手势，否则用户在提示上双击就没反应了），
+      只有那个 × 是 pointer-events-auto。
     -->
     <transition name="gesture-hint">
-      <div
-        v-if="gestureHintVisible"
-        class="pointer-events-none absolute inset-0 z-40 lg:hidden"
-        aria-hidden="true"
-      >
-        <div class="gesture-hint-left">
-          <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m0 0l-6-6m6 6l-6 6" />
-          </svg>
-          右滑打开导航
+      <div v-if="navHintVisible || topHintVisible" class="pointer-events-none absolute inset-0 z-40 lg:hidden">
+        <div v-if="navHintVisible" class="gesture-hint-left">
+          <span class="flex items-center gap-1.5" aria-hidden="true">
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m0 0l-6-6m6 6l-6 6" />
+            </svg>
+            右滑打开导航
+          </span>
+          <button
+            type="button"
+            class="gesture-hint-close"
+            aria-label="关闭新手提示"
+            @click.stop="dismissNavHint"
+          >
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
         </div>
-        <div class="gesture-hint-top">
-          <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m0 0l6-6m-6 6l-6-6" />
-          </svg>
-          下滑显示顶栏
+        <div v-if="topHintVisible" class="gesture-hint-top">
+          <span class="flex items-center gap-1.5" aria-hidden="true">
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v10a3 3 0 106 0V3a3 3 0 10-6 0z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 9h1.5a2.5 2.5 0 010 5H15" />
+            </svg>
+            双击这里显示导航
+          </span>
+          <button
+            type="button"
+            class="gesture-hint-close"
+            aria-label="关闭新手提示"
+            @click.stop="dismissTopHint"
+          >
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
         </div>
       </div>
     </transition>
@@ -154,15 +180,17 @@ const embedView = ref<'chat' | 'personal'>('chat');
  * 手势只负责「判定 + 播报」，真正的侧栏/顶栏状态在 Dashboard.vue 手里：
  *   nanzi-mobile-nav-swipe  { progress: 0~1 }  拖动中逐帧播报，用于跟手
  *   nanzi-mobile-nav-end    { open: boolean }  松手吸附结果
- *   nanzi-mobile-topbar-open                   下拉超过阈值，请求拉出顶栏
- *   nanzi-mobile-topbar-close                  上滑超过阈值，请求收起顶栏
+ *   nanzi-mobile-topbar-toggle                 双击标题栏中间段，请求开/关顶栏
  * 用 window 自定义事件而不是 provide/inject：Chat.vue 是 router-view 的子组件，
  * 拿不到 Dashboard 的实例，事件是这两个兄弟模块之间最轻的耦合。
  */
 const NAV_SWIPE_WIDTH = 256;    // 与侧栏 mobile 宽度 w-64 对齐
 const NAV_OPEN_RATIO = 0.35;    // 水平拖过 35% 宽即吸附展开
-const TOP_OPEN_THRESHOLD = 24;  // 顶栏下拉 24px 即吸附展开
 const GESTURE_SLOP = 10;        // 方向判定死区，避免手指抖动
+/** 双击判定窗口：两次 click 间隔上限 */
+const DOUBLE_TAP_WINDOW = 300;
+/** 双击判定：两次点击的落点偏移上限（防「滑动中被误判成双击」） */
+const DOUBLE_TAP_SLOP = 10;
 
 let navStartX = 0;
 let navStartY = 0;
@@ -196,6 +224,8 @@ const resetNavGesture = () => {
 /** 收尾统一走这里：复位本地手势态 + 通知 Dashboard 复位（它会清掉内联 transform 与遮罩） */
 const finishNavGesture = (open: boolean) => {
     resetNavGesture();
+    // 真的把侧栏滑出来了 = 学会了，左缘那条提示可以退休
+    if (open) dismissNavHint();
     window.dispatchEvent(new CustomEvent('nanzi-mobile-nav-end', { detail: { open } }));
 };
 
@@ -242,61 +272,84 @@ const onNavEdgeTouchEnd = () => {
 };
 
 /**
- * 首次进入的一次性手势引导。
- * 删掉可见把手之后，两条热区都是透明的：不提示 = 用户不知道能滑 = 平台侧栏与顶栏
- * 都进不去。所以第一次进入 chat 页时播 2.6 秒，随后用 localStorage 永久记住。
+ * 新手提示：两条手势各一条提示，**不设自动消失时限**。
+ *
+ * 原先播 2.6 秒就淡出，用户反馈「还没看清就没了」。双击又是最难自己发现的交互，
+ * 定时消失等于没提示。现在改为「学会了才消失」：
+ *   · nanzi:chat-gesture-hint-nav-v2 —— 成功滑出过一次侧栏
+ *   · nanzi:chat-gesture-hint-top-v2 —— 双击真的触发过 toggle
+ * 用户也可以点气泡旁的 × 主动关掉（视同已学会，不再打扰）。
+ * v2 而非沿用 v1：语义从「显示过」变成「学会了」，旧标记不该压住新提示。
  */
-const GESTURE_HINT_KEY = 'nanzi:chat-gesture-hint-shown-v1';
-const GESTURE_HINT_MS = 2600;
-const gestureHintVisible = ref(false);
-let gestureHintTimer: ReturnType<typeof setTimeout> | null = null;
+const GESTURE_HINT_NAV_KEY = 'nanzi:chat-gesture-hint-nav-v2';
+const GESTURE_HINT_TOP_KEY = 'nanzi:chat-gesture-hint-top-v2';
+const navHintVisible = ref(false);
+const topHintVisible = ref(false);
 let gestureHintBootTimer: ReturnType<typeof setTimeout> | null = null;
+
+const readHintFlag = (key: string) => {
+    try {
+        return window.localStorage.getItem(key) === '1';
+    } catch {
+        // 隐私模式 / 禁用 storage：读不到就当作「还没学会」，继续提示。
+        // 反过来（当作已看过）会让用户永远看不到入口提示，代价更大。
+        return false;
+    }
+};
+
+const writeHintFlag = (key: string) => {
+    try {
+        window.localStorage.setItem(key, '1');
+    } catch {
+        // 写不进去就只在本次会话内记住，不影响功能
+    }
+};
 
 const maybeShowGestureHint = () => {
     if (typeof window === 'undefined') return;
     // 桌面端不提示（热区本身也是 lg:hidden）
     if (!window.matchMedia('(max-width: 1023px)').matches) return;
-    try {
-        if (window.localStorage.getItem(GESTURE_HINT_KEY)) return;
-        window.localStorage.setItem(GESTURE_HINT_KEY, '1');
-    } catch {
-        // 隐私模式 / 禁用 storage 时 setItem 会抛错：这时宁可每次都提示，
-        // 也好过用户永远找不到入口。
+    navHintVisible.value = !readHintFlag(GESTURE_HINT_NAV_KEY);
+    topHintVisible.value = !readHintFlag(GESTURE_HINT_TOP_KEY);
+};
+
+const dismissNavHint = () => {
+    if (!navHintVisible.value) return;
+    navHintVisible.value = false;
+    writeHintFlag(GESTURE_HINT_NAV_KEY);
+};
+
+const dismissTopHint = () => {
+    if (!topHintVisible.value) return;
+    topHintVisible.value = false;
+    writeHintFlag(GESTURE_HINT_TOP_KEY);
+};
+
+let lastTapAt = 0;
+let lastTapX = 0;
+let lastTapY = 0;
+
+/**
+ * 标题栏中间段的双击：开/关平台顶栏（toggle）。
+ * 用 click 而不是 touch：移动端 tap 也会派发 click，一套逻辑同时覆盖触摸与鼠标，
+ * 且 `width=device-width` 的页面没有历史遗留的 300ms 点击延迟。
+ */
+const onHeaderDoubleTap = (event: MouseEvent) => {
+    const now = Date.now();
+    const withinWindow = now - lastTapAt <= DOUBLE_TAP_WINDOW;
+    const nearLast = Math.abs(event.clientX - lastTapX) <= DOUBLE_TAP_SLOP
+        && Math.abs(event.clientY - lastTapY) <= DOUBLE_TAP_SLOP;
+    if (withinWindow && nearLast) {
+        // 消费掉这次配对，避免三连击被判定成「两次双击」
+        lastTapAt = 0;
+        // 双击真的生效了 = 学会了，顶部那条提示可以退休
+        dismissTopHint();
+        window.dispatchEvent(new CustomEvent('nanzi-mobile-topbar-toggle'));
+        return;
     }
-    gestureHintVisible.value = true;
-    gestureHintTimer = setTimeout(() => {
-        gestureHintVisible.value = false;
-        gestureHintTimer = null;
-    }, GESTURE_HINT_MS);
-};
-
-let topStartY = 0;
-let topActive = false;
-
-const onTopEdgeTouchStart = (event: TouchEvent) => {
-    const touch = event.touches[0];
-    if (event.touches.length !== 1 || !touch) return;
-    topStartY = touch.clientY;
-    topActive = true;
-};
-
-const onTopEdgeTouchMove = (event: TouchEvent) => {
-    const touch = event.touches[0];
-    if (!topActive || event.touches.length !== 1 || !touch) return;
-    if (touch.clientY - topStartY > 0) event.preventDefault();
-};
-
-const onTopEdgeTouchEnd = (event: TouchEvent) => {
-    if (!topActive) return;
-    topActive = false;
-    const dy = (event.changedTouches[0]?.clientY ?? topStartY) - topStartY;
-    // 顶栏不做逐帧跟手：它只有 48px 高，且里面是导航图标，逐帧重排代价大于收益，
-    // 过阈值直接吸附即可。下滑打开 / 上滑收起，同一个热区两个方向，对称才好记。
-    if (dy >= TOP_OPEN_THRESHOLD) {
-        window.dispatchEvent(new CustomEvent('nanzi-mobile-topbar-open'));
-    } else if (dy <= -TOP_OPEN_THRESHOLD) {
-        window.dispatchEvent(new CustomEvent('nanzi-mobile-topbar-close'));
-    }
+    lastTapAt = now;
+    lastTapX = event.clientX;
+    lastTapY = event.clientY;
 };
 let timeoutTimer: any = null;
 /** 挂件主动新开会话后清 URL 钉选时，跳过一次 query watch 触发的 INIT，避免重复初始化 */
@@ -575,10 +628,6 @@ onUnmounted(() => {
         clearTimeout(gestureHintBootTimer);
         gestureHintBootTimer = null;
     }
-    if (gestureHintTimer) {
-        clearTimeout(gestureHintTimer);
-        gestureHintTimer = null;
-    }
     window.removeEventListener('message', handleMessage);
     window.removeEventListener(SAVED_REPORT_OPEN_EVENT, handleSavedReportOpenEvent);
     clearTimeout(timeoutTimer);
@@ -606,7 +655,7 @@ onUnmounted(() => {
 .gesture-hint-top {
     position: absolute;
     left: 50%;
-    top: 6px;
+    top: 13px;
     display: flex;
     align-items: center;
     gap: 5px;
@@ -629,6 +678,21 @@ onUnmounted(() => {
     from { opacity: 0; transform: translate(-50%, -10px); }
     to { opacity: 1; transform: translate(-50%, 0); }
 }
+/* 气泡里的 × 是唯一接收点击的部分：气泡本身 pointer-events-none，
+   否则用户想在提示所在位置双击时会被气泡吃掉。 */
+.gesture-hint-close {
+    pointer-events: auto;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    margin-left: 2px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+    color: #fff;
+    transition: background 0.15s ease;
+}
+.gesture-hint-close:hover { background: rgba(255, 255, 255, 0.34); }
 .gesture-hint-leave-active { transition: opacity 0.28s ease; }
 .gesture-hint-leave-to { opacity: 0; }
 </style>

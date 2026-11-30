@@ -62,10 +62,10 @@ def test_collapsed_state_can_still_expand_the_header():
     source = _normalized()
     chat = (ROOT / "frontend/src/views/Chat.vue").read_text(encoding="utf-8")
 
-    # 展开路径：Chat.vue 播报手势 → Dashboard 监听并置真
-    assert "new CustomEvent('nanzi-mobile-topbar-open')" in chat
-    assert "addEventListener('nanzi-mobile-topbar-open', handleTopbarOpen)" in source
-    assert "chatChromeOpen.value = true" in source
+    # 展开路径：Chat.vue 播报双击 → Dashboard 监听并 toggle
+    assert "new CustomEvent('nanzi-mobile-topbar-toggle')" in chat
+    assert "addEventListener('nanzi-mobile-topbar-toggle', handleTopbarToggle)" in source
+    assert "chatChromeOpen.value = !chatChromeOpen.value;" in source
     # 收起路径：顶栏右侧的显式按钮仍在
     assert 'aria-label="收起顶栏"' in source
     assert "@click=\"chatChromeOpen = false\"" in source
@@ -77,8 +77,8 @@ def test_gesture_hotspots_do_not_cover_the_widget_header_controls():
     """热区不能盖住挂件自己的按钮：顶缘让开右上 ⋮，左缘让开标题栏 ◧ 与 iOS 后退带。"""
     chat = (ROOT / "frontend/src/views/Chat.vue").read_text(encoding="utf-8")
 
-    # 顶缘：只覆盖左侧 70%，右上角 44×44 的 ⋮ 不被吃掉
-    assert "left: 0; width: 70%; top: 0; height: 16px" in chat
+    # 双击区：标题栏中间段，左右各让开 64px（◧ 与 ⋮ 都不被吃掉）
+    assert "left: 64px; right: 64px; top: 0; height: 48px;" in chat
     # 左缘：铺满整条边缘（用户要从最边缘起手），但纵向让开挂件标题栏的 ◧
     assert "left: 0; width: 64px; top: 48px" in chat
     # 两条热区都是透明层，不带可见样式

@@ -47,12 +47,23 @@ def test_left_edge_hotspot_covers_the_whole_edge() -> None:
     assert "iOS Safari 会把最左缘 20px 内的右滑判成" in chat, "iOS 的系统手势带要在注释里交代"
 
 
-def test_top_edge_hotspot_leaves_right_side_alone() -> None:
-    """顶缘热区只覆盖左侧 70%：右上角 ⋮ 的顶部边缘不能被吃掉。"""
+def test_header_double_tap_zone_avoids_both_buttons() -> None:
+    """双击热区是标题栏中间段，左右各让开 64px：◧ 与 ⋮ 都不能被吃掉。
+
+    顶栏入口曾用「顶缘下滑」，但下拉与系统手势硬碰（Safari 刷新 / Android 通知栏），
+    实测经常滑不动，改成双击——tap 不参与系统边缘手势竞争，且天然是 toggle。
+    """
     chat = _read(CHAT)
-    assert "left: 0; width: 70%; top: 0; height: 16px" in chat
-    assert "touch-action: pan-x" in chat
-    assert "右上角的 ⋮" in chat
+    assert "left: 64px; right: 64px; top: 0; height: 48px;" in chat
+    assert "左侧 ◧（会话历史）占 12–40px、右侧 ⋮ 是 44×44 贴右" in chat
+    # 必须显式禁掉双击缩放：index.html 的 user-scalable=no 在 iOS 10+ Safari 会被忽略，
+    # 否则用户在标题栏双击会把页面整块放大
+    assert "touch-action: manipulation" in chat
+    # 48px 高的透明热区被点时不该闪一条灰带
+    assert "-webkit-tap-highlight-color: transparent" in chat
+    # 顶缘下滑那套必须彻底清掉，否则又回去跟系统抢
+    assert "onTopEdgeTouchStart" not in chat
+    assert "TOP_OPEN_THRESHOLD" not in chat
 
 
 def test_hotspots_are_invisible_and_mobile_only() -> None:
@@ -60,8 +71,9 @@ def test_hotspots_are_invisible_and_mobile_only() -> None:
     chat = _read(CHAT)
     start = chat.index("移动端手势热区")
     # 只截两条热区本身：后面还有引导层（也带 lg:hidden），不能算进来
-    block = chat[start : chat.index("首次进入的一次性手势引导")]
+    block = chat[start : chat.index("新手提示：两条各自独立")]
     assert block.count("lg:hidden") == 2, "两条热区都要 lg:hidden（桌面端不叠）"
+    # 两条热区都是纯手势热区，对辅助技术隐藏（双击语义对读屏是「单击即激活」，不能暴露成按钮）
     assert block.count('aria-hidden="true"') == 2
     # 不允许出现背景色 / 边框 / 阴影之类的可见样式
     for noisy in ("bg-", "border-", "shadow-", "rounded-"):
@@ -76,7 +88,7 @@ def test_gesture_events_are_paired_across_both_files() -> None:
     for name in (
         "nanzi-mobile-nav-swipe",
         "nanzi-mobile-nav-end",
-        "nanzi-mobile-topbar-open",
+        "nanzi-mobile-topbar-toggle",
     ):
         assert f"new CustomEvent('{name}'" in chat, f"Chat.vue 没有播报 {name}"
         assert f"addEventListener('{name}'" in dashboard, f"Dashboard.vue 没有监听 {name}"
@@ -127,7 +139,8 @@ def test_thresholds_are_explicit() -> None:
     chat = _read(CHAT)
     assert "const NAV_SWIPE_WIDTH = 256" in chat  # 与侧栏 w-64 对齐
     assert "const NAV_OPEN_RATIO = 0.35" in chat
-    assert "const TOP_OPEN_THRESHOLD = 24" in chat
+    assert "const DOUBLE_TAP_WINDOW = 300" in chat
+    assert "const DOUBLE_TAP_SLOP = 10" in chat
 
 
 def test_left_hotspot_starts_below_the_widget_header() -> None:
@@ -179,12 +192,13 @@ def test_gesture_start_clears_previous_progress() -> None:
 def test_first_visit_gesture_hint_exists() -> None:
     """可见把手删掉后，热区是透明的：没有一次性引导，用户既找不到侧栏也找不到顶栏。"""
     chat = _read(CHAT)
-    assert "nanzi:chat-gesture-hint-shown-v1" in chat, "引导要能记住「已经提示过」"
-    assert "const gestureHintVisible = ref(false)" in chat
-    assert "gestureHintVisible.value = true" in chat
-    assert "右滑打开导航" in chat and "下滑显示顶栏" in chat
+    assert "nanzi:chat-gesture-hint-nav-v2" in chat, "左缘提示要能记住「已经学会」"
+    assert "nanzi:chat-gesture-hint-top-v2" in chat, "顶部提示要能记住「已经学会」"
+    assert "const navHintVisible = ref(false)" in chat
+    assert "const topHintVisible = ref(false)" in chat
+    assert "右滑打开导航" in chat and "双击这里显示导航" in chat
     # 引导绝不能挡住操作
-    hint = chat[chat.index("首次进入的一次性手势引导"):]
+    hint = chat[chat.index("新手提示：两条各自独立"):]
     hint = hint[: hint.index("移动端「我的账号」把手")]
     assert "pointer-events-none" in hint
     assert 'aria-hidden="true"' in hint
@@ -192,12 +206,37 @@ def test_first_visit_gesture_hint_exists() -> None:
     assert "window.matchMedia('(max-width: 1023px)').matches) return" in chat
 
 
-def test_gesture_hint_timers_are_cleared() -> None:
-    """两个 timer（挂载延迟 + 展示时长）都要在卸载时清理。"""
+def test_gesture_hint_waits_for_the_user_instead_of_a_timer() -> None:
+    """提示不能定时消失，必须等用户真的做过那个动作。
+
+    用户反馈「还没来得及看就没了」——双击是最难自己发现的交互，2.6 秒后淡出等于白提示。
+    现在：成功滑出侧栏 / 双击真的触发 toggle 才让对应那条退休；也可点 × 主动关掉。
+    """
     chat = _read(CHAT)
+
+    # ① 没有「展示时长」这种自动消失逻辑
+    assert "GESTURE_HINT_MS" not in chat, "提示又变回定时消失了"
+    assert "gestureHintTimer" not in chat
+
+    # ② 学会即消失：左缘在「真的开出侧栏」时收，顶部在「双击生效」时收
+    finish = chat[chat.index("const finishNavGesture"):]
+    finish = finish[: finish.index("const onNavEdgeTouchStart")]
+    assert "if (open) dismissNavHint();" in finish
+
+    tap = chat[chat.index("const onHeaderDoubleTap"):]
+    tap = tap[: tap.index("let timeoutTimer") if "let timeoutTimer" in tap else len(tap)]
+    assert "dismissTopHint();" in tap
+
+    # ③ 用户主动关：× 按钮存在，且气泡本身不吃事件（否则挡双击）
+    assert 'aria-label="关闭新手提示"' in chat
+    assert "@click.stop=\"dismissNavHint\"" in chat
+    assert "@click.stop=\"dismissTopHint\"" in chat
+    assert ".gesture-hint-close {" in chat and "pointer-events: auto;" in chat
+
+    # ④ 挂载延迟那个 timer 仍要在卸载时清理
     tail = chat[chat.index("onUnmounted(() => {"):]
     assert "clearTimeout(gestureHintBootTimer)" in tail
-    assert "clearTimeout(gestureHintTimer)" in tail
+
 
 
 def test_unmount_finishes_an_inflight_gesture() -> None:
@@ -214,19 +253,21 @@ def test_unmount_finishes_an_inflight_gesture() -> None:
     assert tail.index("finishNavGesture(false)") < tail.index("cancelAnimationFrame(navFrame)")
 
 
-def test_topbar_can_be_closed_three_ways() -> None:
-    """顶栏唤出后必须能收回去，而且用户模式下也要有入口。
+def test_topbar_toggles_and_can_always_be_closed() -> None:
+    """顶栏要能开、也必须能关，而且用户模式下也要有可见入口。
 
-    实机反馈：用户模式下右侧整组（在线/通知/主题/退出）不渲染，
-    收起按钮原本在 `v-if="!isUserMode"` 里，导致「滑出来就关不掉了」。
+    ① 双击热区是 toggle（开/关同一个动作）；
+    ② 顶栏本身上滑也能收起；
+    ③ 显式 `^` 按钮不能留在 `v-if="!isUserMode"` 分组里——用户模式下那整组不渲染，
+       实机反馈「滑出来就关不掉」。
     """
     chat = _read(CHAT)
     dashboard = _read(DASHBOARD)
 
-    # ① 顶缘上滑收起（与下滑打开对称）
-    assert "new CustomEvent('nanzi-mobile-topbar-close')" in chat
-    assert "addEventListener('nanzi-mobile-topbar-close', handleTopbarClose)" in dashboard
-    assert "removeEventListener('nanzi-mobile-topbar-close', handleTopbarClose)" in dashboard
+    # ① 双击 = toggle
+    assert "new CustomEvent('nanzi-mobile-topbar-toggle')" in chat
+    assert "addEventListener('nanzi-mobile-topbar-toggle', handleTopbarToggle)" in dashboard
+    assert "chatChromeOpen.value = !chatChromeOpen.value;" in dashboard
     # ② 顶栏本身上滑收起
     assert '@touchend="onHeaderTouchEnd"' in dashboard
     assert "if (dy <= -24) chatChromeOpen.value = false;" in dashboard
@@ -259,3 +300,26 @@ def test_axis_is_locked_instead_of_aborted_early() -> None:
         "死区内应该先不表态，不能直接判死"
     )
     assert "navAxisLocked = true;" in move
+
+
+def test_double_tap_window_and_slop_are_guarded() -> None:
+    """双击判定要有时间窗与位移上限，否则「滑动中连点」会被误判成双击。"""
+    chat = _read(CHAT)
+    assert "const DOUBLE_TAP_WINDOW = 300;" in chat
+    assert "const DOUBLE_TAP_SLOP = 10;" in chat
+    body = chat[chat.index("const onHeaderDoubleTap"):]
+    body = body[: body.index("let navStartX") if "let navStartX" in body else body.index("let timeoutTimer")]
+    assert "withinWindow && nearLast" in body
+    assert "lastTapAt = 0;" in body, "配对成功后要消费掉，避免三连击算成两次双击"
+
+
+def test_hint_flag_fallback_keeps_hinting_when_storage_is_blocked() -> None:
+    """隐私模式下 localStorage 抛错时要继续提示，而不是静默当成「已看过」。
+
+    反过来会让用户永远看不到入口提示 —— 找不到侧栏/顶栏比多弹一次严重得多。
+    """
+    chat = _read(CHAT)
+    block = chat[chat.index("const readHintFlag"):]
+    block = block[: block.index("const writeHintFlag")]
+    assert "return false;" in block
+    assert "return true;" not in block, "读不到时不要装作已学会"

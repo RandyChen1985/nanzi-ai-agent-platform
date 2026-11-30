@@ -77,8 +77,7 @@ const navScrimStyle = computed(() => {
  * 三个事件：
  *   nanzi-mobile-nav-swipe  { progress }  拖动中逐帧，驱动跟手
  *   nanzi-mobile-nav-end    { open }      松手吸附
- *   nanzi-mobile-topbar-open             顶缘下拉过阈值，拉出顶栏
- *   nanzi-mobile-topbar-close            顶缘上滑过阈值，收起顶栏
+ *   nanzi-mobile-topbar-toggle           双击标题栏中间段，开/关顶栏
  */
 const handleNavSwipe = (event: Event) => {
   // 桌面端不接受跟手：热区用 lg:hidden 只挂在移动端，这条守卫是防止有人把热区
@@ -94,11 +93,9 @@ const handleNavEnd = (event: Event) => {
   navSwipeProgress.value = -1;
   if (isMobile.value) showMobileSidebar.value = open;
 };
-const handleTopbarOpen = () => {
-  chatChromeOpen.value = true;
-};
-const handleTopbarClose = () => {
-  chatChromeOpen.value = false;
+/** 双击标题栏中间段 = toggle：同一个动作既能开也能关，不需要第二套「收起手势」 */
+const handleTopbarToggle = () => {
+  chatChromeOpen.value = !chatChromeOpen.value;
 };
 
 /**
@@ -683,16 +680,14 @@ onMounted(() => {
   // 手势播报来自 Chat.vue（iframe 持有方），见 handleNavSwipe 的注释
   window.addEventListener('nanzi-mobile-nav-swipe', handleNavSwipe);
   window.addEventListener('nanzi-mobile-nav-end', handleNavEnd);
-  window.addEventListener('nanzi-mobile-topbar-open', handleTopbarOpen);
-  window.addEventListener('nanzi-mobile-topbar-close', handleTopbarClose);
+  window.addEventListener('nanzi-mobile-topbar-toggle', handleTopbarToggle);
   desktopMediaQuery.addEventListener?.('change', handleBreakpointChange);
 });
 
 onUnmounted(() => {
   window.removeEventListener('nanzi-mobile-nav-swipe', handleNavSwipe);
   window.removeEventListener('nanzi-mobile-nav-end', handleNavEnd);
-  window.removeEventListener('nanzi-mobile-topbar-open', handleTopbarOpen);
-  window.removeEventListener('nanzi-mobile-topbar-close', handleTopbarClose);
+  window.removeEventListener('nanzi-mobile-topbar-toggle', handleTopbarToggle);
   desktopMediaQuery.removeEventListener?.('change', handleBreakpointChange);
   // 兜底恢复，避免组件卸载后残留 body 滚动锁
   document.body.style.overflow = "";
