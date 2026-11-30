@@ -35,7 +35,7 @@ def test_virtual_root_stays_read_only_in_page():
     assert "&& writable.value" in text, "新建/上传必须看后端下发的 writable"
     assert "!isVirtualRoot.value && canManageItem(item)" in text
     assert "isProtectedWorkspaceEntry(" in text
-    assert text.count('v-if="!isVirtualRoot"') == 2, "列表与卡片视图的行操作都要在虚拟根隐藏"
+    assert text.count('v-if="!isVirtualRoot"') == 3, "桌面列表、移动端双行文件流与卡片视图的行操作都要在虚拟根隐藏"
 
 
 def test_backend_supports_prefer_user_root():

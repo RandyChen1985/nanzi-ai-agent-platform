@@ -105,3 +105,44 @@ def test_bulk_cleanup_shows_progress_feedback():
     cleanup_fn = cleanup_fn[: cleanup_fn.index("\n}\n")]
     assert "await fetchInstances(true)" in cleanup_fn
     assert "operating.value = true" in cleanup_fn
+
+
+def test_mobile_responsive_layout_prevents_header_crush_and_exposes_cards():
+    """移动端（<768px）必须采用全屏弹层 + 两行顶栏 + 单一滚动流 + 卡片视图，避免头部挤压与列表被压扁。"""
+    modal_src = MODAL.read_text(encoding="utf-8")
+
+    # 弹层外壳：统一以 md（768px）为移动端/桌面端分界，消除 640~767px 横屏/小平板断点撕裂
+    assert "h-[100dvh] w-full flex-col overflow-hidden rounded-none" in modal_src
+    assert "md:h-[min(86vh,800px)] md:w-[min(1160px,95vw)] md:rounded-2xl" in modal_src
+
+    # 头部：移动端两行紧凑布局（含 iOS 安全区）与桌面端单行布局分流
+    assert "pt-[max(0.625rem,env(safe-area-inset-top))] md:hidden" in modal_src
+    assert "hidden shrink-0 items-center justify-between gap-4 border-b border-gray-200 bg-white px-5 py-4 md:flex" in modal_src
+
+    # 清理进度条固定在滚动容器外层顶部，移动端滚到列表底部也能看见反馈
+    cleaning_pos = modal_src.index("正在回收孤儿与僵死沙箱…已等待 {{ cleaningElapsed }}s")
+    scroll_pos = modal_src.index("flex min-h-0 flex-1 flex-col overflow-y-auto")
+    assert cleaning_pos < scroll_pos, "清理进行中提示条必须位于滚动容器外层顶部，避免滑到底部时滚出视口"
+
+    # KPI 2x2 十字分割线 + 吸顶工具栏（移动端隐藏重复 Tab）
+    assert "grid-cols-2 gap-px border-b border-gray-200 bg-gray-200 md:grid-cols-4" in modal_src
+    assert "sticky top-0 z-10 flex shrink-0 items-center justify-between" in modal_src
+    assert "hidden rounded-lg bg-gray-100 p-0.5 text-xs md:inline-flex" in modal_src
+
+    # 列表响应式双视图：移动端卡片流（md:hidden）+ 桌面端 7 列表格（hidden ... md:table）
+    assert '<div class="md:hidden">' in modal_src
+    assert 'class="hidden w-full border-collapse text-left text-xs md:table"' in modal_src
+    assert modal_src.count('v-if="formatIdleQuotaNote(item)"') >= 2
+
+    # 移动端批量条固定在底部栏上方，滑到深处勾选也能直接点操作
+    batch_mobile_pos = modal_src.index("移动端批量选择操作条")
+    table_end_pos = modal_src.index("</table>")
+    assert batch_mobile_pos > table_end_pos, "移动端批量操作条必须固定在滚动主体之外的底部栏上方"
+
+    # 详情抽屉：移动端全宽带返回键、支持安全区，确认弹窗支持长容器名折行
+    assert "w-full flex-col bg-white shadow-2xl md:w-[min(520px,92%)]" in modal_src
+    assert "<ChevronLeftIcon" in modal_src
+    assert "pb-[max(0.5rem,env(safe-area-inset-bottom))]" in modal_src
+    assert "grid-cols-[76px_1fr]" in modal_src
+    assert "break-words text-xs leading-relaxed text-gray-600" in modal_src
+

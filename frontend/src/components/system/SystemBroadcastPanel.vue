@@ -315,7 +315,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto custom-scrollbar pb-6">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden custom-scrollbar pb-6">
     <!-- 顶部说明 -->
     <div class="rounded-xl border border-gray-200/80 bg-white px-4 py-3 shadow-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -454,7 +454,7 @@ onMounted(() => {
         </div>
         <div>
           <label class="mb-1 block text-[11px] font-bold text-gray-600">级别</label>
-          <div class="flex flex-wrap gap-2">
+          <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
             <label
               v-for="option in levelOptions"
               :key="option.value"
@@ -471,24 +471,26 @@ onMounted(() => {
     </div>
 
     <!-- 预览与发送 -->
-    <div class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs">
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          class="rounded-lg bg-gray-100 px-3 py-2 text-xs font-bold text-gray-600 hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!canPreview"
-          @click="runPreview"
-        >
-          {{ previewLoading ? "解析中…" : "预览命中人数" }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!canSend"
-          @click="openConfirm"
-        >
-          发送站内信
-        </button>
+    <div class="rounded-xl border border-gray-200/80 bg-white p-3.5 sm:p-4 shadow-xs">
+      <div class="flex flex-wrap items-center gap-2.5 sm:gap-2">
+        <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+          <button
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-gray-100 px-3 py-2 text-xs font-bold text-gray-600 hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!canPreview"
+            @click="runPreview"
+          >
+            {{ previewLoading ? "解析中…" : "预览命中人数" }}
+          </button>
+          <button
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-primary px-3 py-2 text-xs font-bold text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!canSend"
+            @click="openConfirm"
+          >
+            发送站内信
+          </button>
+        </div>
         <span v-if="preview" class="text-[11px] font-bold" :class="preview.total ? 'text-emerald-600' : 'text-amber-600'">
           命中 {{ preview.total }} 个启用账号{{ preview.total ? "" : "（无人可发）" }}
         </span>

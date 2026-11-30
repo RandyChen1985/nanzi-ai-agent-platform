@@ -116,6 +116,8 @@ const applyPageInput = () => {
 const loading = ref(false)
 const showFilters = ref(false)
 const isListCollapsed = ref(false)
+/** 移动端（<768px）Master-Detail 切屏状态：false 看列表页，true 看全屏详情页 */
+const mobileDetailOpen = ref(false)
 
 const filters = ref({
   agent_id: '',
@@ -356,6 +358,9 @@ const fetchLogs = async () => {
     ) {
       selectedId.value = logs.value[0]?.id ?? null
     }
+    if (logs.value.length === 0) {
+      mobileDetailOpen.value = false
+    }
   } catch (e) {
     if (requestVersion !== logsRequestVersion) return
     console.error('Failed to fetch logs', e)
@@ -370,6 +375,7 @@ const changeViewMode = (mode: 'conversation' | 'turn') => {
   viewMode.value = mode
   page.value = 1
   selectedId.value = null
+  mobileDetailOpen.value = false
   fetchLogs()
 }
 
@@ -396,17 +402,25 @@ const resetFilters = () => {
   }
   page.value = 1
   selectedId.value = null
+  mobileDetailOpen.value = false
   fetchLogs()
 }
 
 const applyFilters = () => {
   page.value = 1
   selectedId.value = null
+  mobileDetailOpen.value = false
   fetchLogs()
 }
 
 const selectLog = (log: AgentExecutionHistory) => {
   selectedId.value = log.id
+  mobileDetailOpen.value = true
+}
+
+const backToMobileList = () => {
+  isListCollapsed.value = false
+  mobileDetailOpen.value = false
 }
 
 let traceRequestVersion = 0
@@ -900,11 +914,14 @@ onMounted(() => {
 <template>
   <!-- 高度用 h-full 而不是 calc(100vh-7.5rem)：<main> 自身没有内边距，硬编码 7.5rem
        会少算 Dashboard 头部的高度，整块内容因此贴不到底、下方露出一条空白。 -->
-  <div class="flex flex-col h-full min-h-[560px] max-w-[1640px] mx-auto gap-2.5">
-    <!-- 单行融合工具条：合并原双层页面头 + 独立搜索白卡，释放首屏阅读高度 -->
-    <section class="shrink-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs overflow-hidden">
-      <div class="px-3 py-2 flex flex-wrap items-center gap-2.5">
-        <div class="flex items-center gap-2 pr-2.5 border-r border-gray-200/80 shrink-0">
+  <div class="flex flex-col h-full md:min-h-[560px] max-w-[1640px] mx-auto gap-2 md:gap-2.5">
+    <!-- 单行融合工具条：桌面端合并双层页面头 + 搜索卡；移动端精简为 2 行，进入详情页后隐藏 -->
+    <section
+      class="shrink-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs overflow-hidden"
+      :class="mobileDetailOpen ? 'hidden md:block' : 'block'"
+    >
+      <div class="px-2.5 py-2 md:px-3 flex flex-wrap items-center gap-2 md:gap-2.5">
+        <div class="hidden md:flex items-center gap-2 pr-2.5 border-r border-gray-200/80 shrink-0">
           <div class="w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
             <ChatBubbleLeftRightIcon class="w-4 h-4" />
           </div>
@@ -915,7 +932,7 @@ onMounted(() => {
         </div>
 
         <!-- 搜索框 -->
-        <div class="relative flex-1 min-w-[200px] max-w-[440px]">
+        <div class="relative flex-1 min-w-0 md:min-w-[200px] md:max-w-[440px] order-1">
           <MagnifyingGlassIcon class="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
           <input
             v-model="filters.keyword"
@@ -936,9 +953,9 @@ onMounted(() => {
           </button>
         </div>
 
-        <!-- 快捷状态筛选（直接走后端 status 过滤，含已取消） -->
+        <!-- 快捷状态筛选（直接走后端 status 过滤，含已取消；移动端占满第 2 行 4 格均分） -->
         <div
-          class="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200/70 shrink-0"
+          class="grid grid-cols-4 md:inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200/70 w-full md:w-auto shrink-0 order-3 md:order-2"
           role="group"
           aria-label="状态快捷筛选"
         >
@@ -946,7 +963,7 @@ onMounted(() => {
             v-for="opt in quickStatusOptions"
             :key="opt.value || 'all'"
             type="button"
-            class="px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-all whitespace-nowrap"
+            class="px-2 md:px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1 md:gap-1.5 transition-all whitespace-nowrap"
             :class="filters.status === opt.value
               ? 'bg-white text-slate-900 font-semibold shadow-2xs'
               : 'text-slate-500 hover:text-slate-800'"
@@ -957,20 +974,21 @@ onMounted(() => {
           </button>
         </div>
 
-        <div class="ml-auto flex items-center gap-1.5 shrink-0">
+        <div class="flex items-center gap-1.5 shrink-0 order-2 md:order-3 md:ml-auto">
           <button
             type="button"
-            class="h-8 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border transition-colors"
+            class="relative h-8 w-8 md:w-auto md:px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg border transition-colors"
             :class="showFilters || hasAdvancedFilters
               ? 'border-primary/30 bg-primary/5 text-primary font-semibold'
               : 'border-gray-200 bg-white text-slate-600 hover:bg-slate-50'"
+            title="高级筛选"
             @click="showFilters = !showFilters"
           >
             <FunnelIcon class="w-3.5 h-3.5" />
-            高级筛选
+            <span class="hidden md:inline">高级筛选</span>
             <span
               v-if="hasAdvancedFilters"
-              class="w-1.5 h-1.5 rounded-full bg-primary"
+              class="w-1.5 h-1.5 rounded-full bg-primary absolute top-1.5 right-1.5 md:static"
             />
           </button>
           <button
@@ -985,9 +1003,9 @@ onMounted(() => {
       </div>
 
       <!-- 折叠式高级筛选面板 -->
-      <div v-show="showFilters" class="px-3 pb-3 pt-2.5 border-t border-gray-100 bg-slate-50/40">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 items-end">
-          <div class="space-y-1">
+      <div v-show="showFilters" class="px-2.5 md:px-3 pb-3 pt-2.5 border-t border-gray-100 bg-slate-50/40">
+        <div class="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 items-end">
+          <div class="space-y-1" :class="isAdmin ? 'col-span-2 lg:col-span-1' : ''">
             <label class="text-[11px] font-semibold text-slate-500">智能体</label>
             <select
               v-model="filters.agent_id"
@@ -1037,7 +1055,7 @@ onMounted(() => {
               class="w-full h-8 text-xs border border-gray-200 rounded-lg bg-white px-2 outline-none focus:ring-2 focus:ring-primary/15 focus:border-primary"
             />
           </div>
-          <div class="flex items-center justify-end gap-1.5">
+          <div class="col-span-2 lg:col-span-1 flex items-center justify-end gap-1.5">
             <button
               v-if="hasActiveFilters"
               type="button"
@@ -1049,7 +1067,7 @@ onMounted(() => {
             <button
               type="button"
               class="h-8 px-3.5 bg-primary text-white text-xs font-semibold rounded-lg hover:bg-primary-dark transition-colors"
-              @click="applyFilters"
+              @click="applyFilters(); showFilters = false"
             >
               应用筛选
             </button>
@@ -1058,12 +1076,13 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 主分栏容器 -->
-    <div class="flex-1 min-h-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs overflow-hidden flex flex-col sm:flex-row">
-      <!-- 左侧会话列表（支持折叠给宽表格/长回复留全宽） -->
+    <!-- 主分栏容器：移动端（< md）采用 Master-Detail 双态切屏，桌面端（md 及以上）保持左右双栏 -->
+    <div class="flex-1 min-h-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs overflow-hidden flex flex-col md:flex-row">
+      <!-- 左侧会话列表（支持桌面端折叠给宽表格/长回复留全宽；移动端在详情态隐藏） -->
       <aside
         v-show="!isListCollapsed"
-        class="sm:w-[336px] sm:max-w-[38%] shrink-0 border-b sm:border-b-0 sm:border-r border-gray-200/80 bg-slate-50/50 flex flex-col min-h-0 max-h-[40%] sm:max-h-none"
+        class="flex-1 md:flex-none md:w-[336px] md:max-w-[38%] shrink-0 md:border-r border-gray-200/80 bg-slate-50/50 flex-col min-h-0"
+        :class="mobileDetailOpen ? 'hidden md:flex' : 'flex'"
       >
         <div class="px-3 py-2 border-b border-gray-100 flex items-center justify-between shrink-0 gap-2 bg-white">
           <div class="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/60 text-[11px] font-medium">
@@ -1185,7 +1204,7 @@ onMounted(() => {
               <button
                 v-if="canExportLogs"
                 type="button"
-                class="shrink-0 p-1 rounded-md text-slate-400 hover:text-primary hover:bg-primary/10 transition-all disabled:opacity-40"
+                class="hidden md:inline-flex shrink-0 p-1 rounded-md text-slate-400 hover:text-primary hover:bg-primary/10 transition-all disabled:opacity-40"
                 :class="selectedId === log.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'"
                 :disabled="exporting"
                 title="导出会话为 Markdown"
@@ -1247,16 +1266,29 @@ onMounted(() => {
         </div>
       </aside>
 
-      <!-- 右侧详情工作区 -->
-      <section class="flex-1 min-w-0 min-h-0 flex flex-col bg-white">
+      <!-- 右侧详情工作区（移动端在点击会话后全屏显示） -->
+      <section
+        class="flex-1 min-w-0 min-h-0 flex-col bg-white"
+        :class="mobileDetailOpen ? 'flex' : 'hidden md:flex'"
+      >
         <template v-if="selectedLog">
-          <!-- 精炼双层头部：1. 会话主题 + 状态 + 操作区；2. Tab 导航 + 轻量化元信息条 -->
-          <div class="shrink-0 px-5 pt-2.5 border-b border-gray-200/80 bg-white">
-            <div class="flex items-center justify-between gap-3 pb-2">
+          <!-- 精炼双层头部：1. 移动端返回键 / 桌面折叠键 + 会话主题 + 状态 + 操作区；2. Tab 导航 + 轻量化元信息条 -->
+          <div class="shrink-0 px-3 pt-2 md:px-5 md:pt-2.5 border-b border-gray-200/80 bg-white">
+            <div class="flex items-center justify-between gap-2 md:gap-3 pb-2">
               <div class="flex items-center gap-2 min-w-0 flex-1">
+                <!-- 移动端返回会话列表按钮 -->
                 <button
                   type="button"
-                  class="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors shrink-0"
+                  class="md:hidden inline-flex items-center gap-0.5 h-7 pl-1.5 pr-2 rounded-lg border border-gray-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors shrink-0"
+                  title="返回会话列表"
+                  @click="backToMobileList"
+                >
+                  <ChevronLeftIcon class="w-3.5 h-3.5" />
+                  <span>列表</span>
+                </button>
+                <button
+                  type="button"
+                  class="hidden md:inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors shrink-0"
                   :class="isListCollapsed
                     ? 'border-primary/30 bg-primary/5 text-primary'
                     : 'border-gray-200 text-slate-500 hover:bg-slate-50 hover:text-slate-800'"
@@ -1268,17 +1300,20 @@ onMounted(() => {
                 <span
                   v-if="selectedSessionParsedQuery.isAutomation"
                   class="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200/80 text-[10.5px] font-semibold"
+                  :title="`定时任务${selectedSessionParsedQuery.taskId ? ` #${selectedSessionParsedQuery.taskId}` : ''}`"
                 >
-                  定时任务{{ selectedSessionParsedQuery.taskId ? ` #${selectedSessionParsedQuery.taskId}` : '' }}
+                  <span class="hidden md:inline">定时任务</span>
+                  <span v-if="selectedSessionParsedQuery.taskId" class="md:ml-0.5">#{{ selectedSessionParsedQuery.taskId }}</span>
+                  <span v-else class="md:hidden">任务</span>
                 </span>
                 <h2
-                  class="text-[14.5px] font-bold text-slate-900 truncate tracking-tight"
+                  class="text-[13.5px] md:text-[14.5px] font-bold text-slate-900 truncate tracking-tight min-w-0"
                   :title="selectedSessionParsedQuery.displayText"
                 >
                   {{ compactSingleLine(selectedSessionParsedQuery.displayText, 96) }}
                 </h2>
                 <span
-                  class="shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+                  class="hidden md:inline-flex shrink-0 items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
                   :class="selectedStatusMeta.pillClass"
                 >
                   <span class="w-1.5 h-1.5 rounded-full" :class="selectedStatusMeta.dotClass" />
@@ -1290,123 +1325,134 @@ onMounted(() => {
                 <button
                   v-if="activeTurn?.trace_id || selectedLog.trace_id"
                   type="button"
-                  class="h-7 px-2 inline-flex items-center gap-1.5 rounded-md bg-slate-50 border border-gray-200 text-[11px] font-mono text-slate-500 hover:text-primary hover:border-primary/30 hover:bg-primary/5 transition-colors"
+                  class="h-7 px-1.5 md:px-2 inline-flex items-center gap-1 md:gap-1.5 rounded-md bg-slate-50 border border-gray-200 text-[11px] font-mono text-slate-500 hover:text-primary hover:border-primary/30 hover:bg-primary/5 transition-colors"
                   :title="`点击复制完整 Trace ID：${activeTurn?.trace_id || selectedLog.trace_id}`"
                   @click="copyText((activeTurn?.trace_id || selectedLog.trace_id)!, 'Trace ID')"
                 >
-                  <span class="font-sans text-[10.5px] text-slate-400">Trace</span>
-                  <span>{{ (activeTurn?.trace_id || selectedLog.trace_id)!.slice(0, 8) }}</span>
+                  <span class="hidden md:inline font-sans text-[10.5px] text-slate-400">Trace</span>
+                  <span class="md:hidden">{{ (activeTurn?.trace_id || selectedLog.trace_id)!.slice(0, 6) }}</span>
+                  <span class="hidden md:inline">{{ (activeTurn?.trace_id || selectedLog.trace_id)!.slice(0, 8) }}</span>
                   <DocumentDuplicateIcon class="w-3 h-3 opacity-70" />
                 </button>
                 <button
                   v-if="canExportLogs"
                   type="button"
-                  class="h-7 px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md border border-gray-200 bg-white text-slate-600 hover:text-primary hover:border-primary/30 hover:bg-primary/5 transition-colors disabled:opacity-40"
+                  class="h-7 px-2 md:px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md border border-gray-200 bg-white text-slate-600 hover:text-primary hover:border-primary/30 hover:bg-primary/5 transition-colors disabled:opacity-40"
                   :disabled="exporting"
+                  title="导出会话为 Markdown"
                   @click="exportSession(selectedLog)"
                 >
                   <ArrowDownTrayIcon class="w-3.5 h-3.5" />
-                  {{ exporting ? '导出中…' : '导出 Markdown' }}
+                  <span class="hidden md:inline">{{ exporting ? '导出中…' : '导出 Markdown' }}</span>
                 </button>
               </div>
             </div>
 
-            <!-- 第二行：Tab 与轻量元信息同行对齐 -->
+            <!-- 第二行：Tab 与轻量元信息同行对齐（移动端右侧显示状态胶囊，元信息条不挤压折叠） -->
             <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-              <div class="flex items-center gap-5">
-                <button
-                  type="button"
-                  class="py-2 text-xs font-semibold border-b-2 transition-all flex items-center gap-1.5"
-                  :class="activeDetailTab === 'conversation'
-                    ? 'border-primary text-primary'
-                    : 'border-transparent text-slate-500 hover:text-slate-900'"
-                  @click="activeDetailTab = 'conversation'"
-                >
-                  <ChatBubbleLeftRightIcon class="w-3.5 h-3.5" />
-                  对话
-                  <span
-                    v-if="conversationTurns.length"
-                    class="px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none tabular-nums"
-                    :class="activeDetailTab === 'conversation' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'"
+              <div class="flex items-center justify-between w-full md:w-auto gap-3">
+                <div class="flex items-center gap-3.5 md:gap-5">
+                  <button
+                    type="button"
+                    class="py-2 text-xs font-semibold border-b-2 transition-all flex items-center gap-1.5"
+                    :class="activeDetailTab === 'conversation'
+                      ? 'border-primary text-primary'
+                      : 'border-transparent text-slate-500 hover:text-slate-900'"
+                    @click="activeDetailTab = 'conversation'"
                   >
-                    {{ conversationTurns.length }}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  class="py-2 text-xs font-semibold border-b-2 transition-all flex items-center gap-1.5"
-                  :class="activeDetailTab === 'trace'
-                    ? 'border-primary text-primary'
-                    : 'border-transparent text-slate-500 hover:text-slate-900'"
-                  @click="activeDetailTab = 'trace'"
-                >
-                  <ClockIcon class="w-3.5 h-3.5" />
-                  轨迹
-                  <span
-                    v-if="traceDetail?.steps?.length"
-                    class="px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none tabular-nums"
-                    :class="activeDetailTab === 'trace' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'"
+                    <ChatBubbleLeftRightIcon class="w-3.5 h-3.5" />
+                    对话
+                    <span
+                      v-if="conversationTurns.length"
+                      class="px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none tabular-nums"
+                      :class="activeDetailTab === 'conversation' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'"
+                    >
+                      {{ conversationTurns.length }}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="py-2 text-xs font-semibold border-b-2 transition-all flex items-center gap-1.5"
+                    :class="activeDetailTab === 'trace'
+                      ? 'border-primary text-primary'
+                      : 'border-transparent text-slate-500 hover:text-slate-900'"
+                    @click="activeDetailTab = 'trace'"
                   >
-                    {{ traceDetail.steps.length }}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  class="py-2 text-xs font-semibold border-b-2 transition-all flex items-center gap-1.5"
-                  :class="activeDetailTab === 'context'
-                    ? 'border-primary text-primary'
-                    : 'border-transparent text-slate-500 hover:text-slate-900'"
-                  @click="activeDetailTab = 'context'"
-                >
-                  <ExclamationCircleIcon class="w-3.5 h-3.5" />
-                  上下文
-                  <span
-                    v-if="contextCompactions.length"
-                    class="px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none tabular-nums"
-                    :class="activeDetailTab === 'context' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'"
+                    <ClockIcon class="w-3.5 h-3.5" />
+                    轨迹
+                    <span
+                      v-if="traceDetail?.steps?.length"
+                      class="px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none tabular-nums"
+                      :class="activeDetailTab === 'trace' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'"
+                    >
+                      {{ traceDetail.steps.length }}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="py-2 text-xs font-semibold border-b-2 transition-all flex items-center gap-1.5"
+                    :class="activeDetailTab === 'context'
+                      ? 'border-primary text-primary'
+                      : 'border-transparent text-slate-500 hover:text-slate-900'"
+                    @click="activeDetailTab = 'context'"
                   >
-                    {{ contextCompactions.length }}
-                  </span>
-                </button>
+                    <ExclamationCircleIcon class="w-3.5 h-3.5" />
+                    上下文
+                    <span
+                      v-if="contextCompactions.length"
+                      class="px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none tabular-nums"
+                      :class="activeDetailTab === 'context' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'"
+                    >
+                      {{ contextCompactions.length }}
+                    </span>
+                  </button>
+                </div>
+                <span
+                  class="md:hidden shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold border"
+                  :class="selectedStatusMeta.pillClass"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full" :class="selectedStatusMeta.dotClass" />
+                  {{ selectedStatusMeta.label }}
+                </span>
               </div>
 
-              <!-- 轻量化元信息条 + 当前 Tab 刷新操作 -->
-              <div class="flex items-center gap-2 pb-1.5 text-[11px] text-slate-500 overflow-x-auto no-scrollbar max-w-full">
-                <span class="font-semibold text-primary whitespace-nowrap">
+              <!-- 轻量化元信息条 + 当前 Tab 刷新操作（所有子项 shrink-0，彻底修复窄屏压缩出空圆点） -->
+              <div class="flex items-center gap-1.5 md:gap-2 pb-1.5 text-[11px] text-slate-500 overflow-x-auto no-scrollbar max-w-full">
+                <span class="font-semibold text-primary whitespace-nowrap shrink-0">
                   {{ getAgentName(activeTurn?.agent_id || selectedLog.agent_id) }}
                 </span>
                 <template v-if="isAdmin">
-                  <span class="text-slate-300">·</span>
-                  <span class="font-medium text-slate-700 whitespace-nowrap">
+                  <span class="text-slate-300 shrink-0">·</span>
+                  <span class="font-medium text-slate-700 whitespace-nowrap shrink-0">
                     {{ activeTurn?.username || selectedLog.username || '匿名' }}
                   </span>
                 </template>
-                <template v-if="activeTurn?.agent_version || selectedLog.agent_version">
-                  <span class="text-slate-300">·</span>
-                  <span class="font-mono whitespace-nowrap">{{ activeTurn?.agent_version || selectedLog.agent_version }}</span>
+                <template v-if="(activeTurn?.agent_version || selectedLog.agent_version)?.trim()">
+                  <span class="text-slate-300 shrink-0">·</span>
+                  <span class="font-mono whitespace-nowrap shrink-0">{{ activeTurn?.agent_version || selectedLog.agent_version }}</span>
                 </template>
-                <template v-if="activeTurn?.model_id || selectedLog.model_id">
-                  <span class="text-slate-300">·</span>
+                <template v-if="(activeTurn?.model_id || selectedLog.model_id)?.trim()">
+                  <span class="text-slate-300 shrink-0">·</span>
                   <span
-                    class="font-mono truncate max-w-[150px]"
+                    class="font-mono truncate max-w-[150px] shrink-0"
                     :title="activeTurn?.model_id || selectedLog.model_id"
                   >
                     {{ activeTurn?.model_id || selectedLog.model_id }}
                   </span>
                 </template>
-                <span class="text-slate-300">·</span>
-                <span class="font-mono tabular-nums whitespace-nowrap">
+                <span class="text-slate-300 shrink-0">·</span>
+                <span class="font-mono tabular-nums whitespace-nowrap shrink-0">
                   {{ formatDurationMs(activeTurn?.execution_time_ms ?? selectedLog.execution_time_ms) }}
                 </span>
-                <span class="text-slate-300">·</span>
-                <span class="font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                <span class="text-slate-300 shrink-0">·</span>
+                <span class="font-mono text-slate-400 tabular-nums whitespace-nowrap shrink-0">
                   {{ formatDate(activeTurn?.created_at || selectedLog.created_at) }}
                 </span>
                 <template v-if="activeDetailTab === 'trace' && (selectedTraceId || selectedLog.trace_id)">
-                  <span class="text-slate-300">|</span>
+                  <span class="text-slate-300 shrink-0">|</span>
                   <button
                     type="button"
-                    class="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-primary transition-colors whitespace-nowrap"
+                    class="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-primary transition-colors whitespace-nowrap shrink-0"
                     :disabled="traceLoading"
                     title="重新加载链路"
                     @click="loadTrace(selectedTraceId || selectedLog.trace_id)"
@@ -1416,10 +1462,10 @@ onMounted(() => {
                   </button>
                 </template>
                 <template v-else-if="activeDetailTab === 'context'">
-                  <span class="text-slate-300">|</span>
+                  <span class="text-slate-300 shrink-0">|</span>
                   <button
                     type="button"
-                    class="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-primary transition-colors whitespace-nowrap"
+                    class="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-primary transition-colors whitespace-nowrap shrink-0"
                     :disabled="contextLoading"
                     title="重新加载上下文压缩记录"
                     @click="loadContextCompactions(selectedLog.conversation_id || undefined, true)"
@@ -1432,15 +1478,15 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- 多轮快捷定位条（对话 Tab 用于锚点直达；轨迹 Tab 用于切换轮次 + 全部展开/收起） -->
+          <!-- 多轮快捷定位条（对话 Tab 用于锚点直达；轨迹 Tab 用于切换轮次 + 全部展开/收起；移动端允许折行避免互相挤压） -->
           <div
             v-if="
               (activeDetailTab === 'conversation' && conversationTurns.length > 1) ||
               (activeDetailTab === 'trace' && (conversationTurns.length > 1 || traceSteps.length > 0))
             "
-            class="shrink-0 px-5 py-2 border-b border-gray-100 bg-slate-50/70 flex items-center gap-2.5 overflow-x-auto no-scrollbar"
+            class="shrink-0 px-3 md:px-5 py-1.5 md:py-2 border-b border-gray-100 bg-slate-50/70 flex flex-wrap md:flex-nowrap items-center gap-x-2.5 gap-y-1.5"
           >
-            <template v-if="conversationTurns.length > 1">
+            <div v-if="conversationTurns.length > 1" class="flex items-center gap-2 min-w-0 w-full md:w-auto md:flex-1">
               <span class="text-[11px] font-semibold text-slate-400 shrink-0">
                 {{ activeDetailTab === 'trace' ? '切换轮次' : '轮次定位' }}
               </span>
@@ -1471,7 +1517,7 @@ onMounted(() => {
                   </span>
                 </button>
               </div>
-            </template>
+            </div>
 
             <div
               v-if="activeDetailTab === 'trace' && traceSteps.length > 0"
@@ -1497,9 +1543,9 @@ onMounted(() => {
           <!-- Tab 1: 对话流（去套娃宽幅文档流排版） -->
           <div
             v-show="activeDetailTab === 'conversation'"
-            class="flex-1 overflow-y-auto custom-scrollbar min-h-0 px-6 py-5"
+            class="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
           >
-            <div class="max-w-[920px] mx-auto space-y-6">
+            <div class="max-w-[920px] mx-auto space-y-5 md:space-y-6">
               <!-- 详情一次只取最近 100 轮（后端 page_size 上限即 100），超出的会话必须明说，
                    否则用户会以为这就是全部记录。 -->
               <div
@@ -1521,17 +1567,17 @@ onMounted(() => {
                 v-for="(turn, index) in conversationTurns"
                 :id="`chat-log-turn-${index}`"
                 :key="turn.id || turn.trace_id"
-                class="scroll-mt-4 pb-7 last:pb-2 transition-colors"
+                class="scroll-mt-4 pb-6 md:pb-7 last:pb-2 transition-colors"
                 :class="selectedTraceId === turn.trace_id && conversationTurns.length > 1
-                  ? 'rounded-xl bg-primary/[0.02] border border-primary/25 p-4 -mx-4'
+                  ? 'rounded-xl bg-primary/[0.02] border border-primary/25 p-2.5 -mx-1.5 md:p-4 md:-mx-4'
                   : ''"
               >
                 <!-- 轮次分隔带：居中细线 + 轮次号 + 时间 + 状态 + 耗时。
                      左右分栏后「第 N 轮」不再独占一行，而是压成对话流里的分隔标记——
                      扫读时先认出这是新的一问一答，再看是谁在说、说了什么。 -->
-                <div class="flex items-center gap-3 mb-4">
+                <div class="flex items-center gap-2 md:gap-3 mb-3.5 md:mb-4">
                   <span class="h-px flex-1 bg-gray-100" aria-hidden="true"></span>
-                  <div class="flex items-center gap-2 text-[11px] whitespace-nowrap">
+                  <div class="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] whitespace-nowrap">
                     <span
                       class="px-2 py-0.5 rounded-full font-bold text-[11px] tabular-nums border"
                       :class="selectedTraceId === turn.trace_id && conversationTurns.length > 1
@@ -1563,14 +1609,14 @@ onMounted(() => {
                   <span class="h-px flex-1 bg-gray-100" aria-hidden="true"></span>
                 </div>
 
-                <!-- 用户消息：右侧主色气泡。限宽 74%——长问题撑满整行会把对话节奏压平 -->
+                <!-- 用户消息：右侧主色气泡。桌面限宽 74%，移动端放宽至 88% -->
                 <div class="flex flex-row-reverse items-start gap-2.5 mb-3.5">
                   <span
                     class="w-7 h-7 rounded-lg bg-slate-200 text-slate-700 flex items-center justify-center text-[11px] font-bold shrink-0"
                   >
                     {{ turn.username ? turn.username.charAt(0).toUpperCase() : 'U' }}
                   </span>
-                  <div class="flex flex-col items-end min-w-0 max-w-[74%]">
+                  <div class="flex flex-col items-end min-w-0 max-w-[74%] max-md:max-w-[88%]">
                     <div class="flex items-center gap-2 mb-1 text-[11px] text-slate-400 max-w-full">
                       <span
                         v-if="parseChatLogQuery(turn.query).isAutomation"
@@ -1591,7 +1637,7 @@ onMounted(() => {
                       </span>
                     </div>
                     <div
-                      class="rounded-2xl rounded-tr-sm bg-primary text-white px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words shadow-sm"
+                      class="rounded-2xl rounded-tr-sm bg-primary text-white px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-w-full shadow-sm"
                     >
                       {{
                         parseChatLogQuery(turn.query).systemPrefix && !isAutoRuleExpanded(turn.id)
@@ -1690,9 +1736,9 @@ onMounted(() => {
                       </div>
                     </div>
 
-                    <!-- 气泡体：白底圆角，左上角收窄指向 AI 头像 -->
+                    <!-- 气泡体：白底圆角，左上角收窄指向 AI 头像（overflow-x-clip 仅裁横向溢出，避免切掉图表纵向 tooltip） -->
                     <div
-                      class="rounded-2xl rounded-tl-sm border border-gray-200/80 bg-white px-3.5 py-3 shadow-sm"
+                      class="rounded-2xl rounded-tl-sm border border-gray-200/80 bg-white px-3.5 py-3 shadow-sm min-w-0 max-w-full overflow-x-clip"
                     >
                       <div
                         v-if="!turn.summary && !turn.userQuestion && !turn.userQuestionText"
@@ -1736,7 +1782,7 @@ onMounted(() => {
                       </div>
                       <pre
                         v-else-if="turn.summary"
-                        class="text-xs text-slate-700 whitespace-pre-wrap break-words leading-relaxed font-mono bg-slate-50 border border-gray-200 rounded-lg p-3 overflow-x-auto"
+                        class="text-xs text-slate-700 whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-w-full leading-relaxed font-mono bg-slate-50 border border-gray-200 rounded-lg p-3 overflow-x-auto"
                       >{{ turn.summary }}</pre>
                     </div>
                   </div>
@@ -1748,7 +1794,7 @@ onMounted(() => {
           <!-- Tab 2: 轨迹内容（总览卡 + 耗时占比条 + 可折叠步骤卡片） -->
           <div
             v-show="activeDetailTab === 'trace'"
-            class="flex-1 overflow-y-auto custom-scrollbar min-h-0 px-6 py-5"
+            class="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
           >
             <div v-if="traceLoading" class="py-20 text-center text-sm text-slate-400">
               <ArrowPathIcon class="w-6 h-6 animate-spin mx-auto mb-2 text-primary" />
@@ -1761,10 +1807,10 @@ onMounted(() => {
               <ClockIcon class="w-8 h-8 text-slate-200 mx-auto mb-2" />
               暂无执行链路数据
             </div>
-            <div v-else class="max-w-[940px] mx-auto space-y-4 pb-4">
+            <div v-else class="max-w-[940px] mx-auto space-y-3.5 md:space-y-4 pb-4">
               <!-- 单轮执行概览条 -->
-              <div class="rounded-xl border border-gray-200/80 bg-slate-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                <div class="flex flex-wrap items-center gap-5 text-xs">
+              <div class="rounded-xl border border-gray-200/80 bg-slate-50/80 px-3 py-2.5 md:px-4 md:py-3 flex flex-wrap items-center justify-between gap-2.5 md:gap-3">
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-2 md:gap-5 text-xs">
                   <div>
                     <div class="text-[10.5px] text-slate-400">当前轮次</div>
                     <div class="font-bold text-slate-900 mt-0.5 tabular-nums">
@@ -1819,10 +1865,10 @@ onMounted(() => {
                     ? 'border-red-200'
                     : 'border-gray-200/80 hover:border-gray-300'"
                 >
-                  <!-- 步骤折叠头 -->
+                  <!-- 步骤折叠头（移动端对长工具名与子代理标签限宽截断，避免挤出耗时与展开箭头） -->
                   <button
                     type="button"
-                    class="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50/70 transition-colors"
+                    class="w-full px-2.5 py-2 md:px-3.5 md:py-2.5 flex items-center gap-1.5 md:gap-2.5 text-left hover:bg-slate-50/70 transition-colors"
                     @click="toggleTraceStep(step, Number(idx))"
                   >
                     <span
@@ -1844,20 +1890,24 @@ onMounted(() => {
 
                     <span
                       v-if="getSubagentMeta(step)"
-                      class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold border border-primary/20 bg-primary/5 text-primary shrink-0"
+                      class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold border border-primary/20 bg-primary/5 text-primary shrink-0 max-w-[96px] truncate md:max-w-none"
                       :title="formatSubagentTraceSummary(getSubagentMeta(step))"
                     >
                       子代理 · {{ subagentDisplayName(getSubagentMeta(step)) }}
                     </span>
 
-                    <div class="flex-1 min-w-0 flex items-center gap-2 text-xs text-slate-600">
+                    <div class="flex-1 min-w-0 flex items-center gap-1.5 md:gap-2 text-xs text-slate-600">
                       <code
                         v-if="step.tool_name"
-                        class="px-1.5 py-0.5 bg-slate-100 border border-slate-200/80 rounded font-mono text-slate-800 text-[11px] font-semibold shrink-0"
+                        class="px-1.5 py-0.5 bg-slate-100 border border-slate-200/80 rounded font-mono text-slate-800 text-[11px] font-semibold truncate max-w-[140px] md:max-w-none md:shrink-0"
+                        :title="step.tool_name"
                       >
                         {{ step.tool_name }}
                       </code>
-                      <span class="truncate text-slate-500">
+                      <span
+                        class="truncate text-slate-500"
+                        :class="step.tool_name ? 'hidden sm:inline' : ''"
+                      >
                         {{ summarizeTraceStep(step) }}
                       </span>
                     </div>
@@ -1883,7 +1933,7 @@ onMounted(() => {
                       </div>
                     </div>
 
-                    <span class="w-14 text-right text-[11px] font-mono text-slate-500 shrink-0 tabular-nums">
+                    <span class="w-11 sm:w-14 text-right text-[11px] font-mono text-slate-500 shrink-0 tabular-nums">
                       {{ step.execution_time_ms ? formatDurationMs(step.execution_time_ms) : '-' }}
                     </span>
 
@@ -1908,7 +1958,7 @@ onMounted(() => {
                           {{ formatSubagentTraceSummary(getSubagentMeta(step)) }}
                         </span>
                       </div>
-                      <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px] text-primary-dark/75">
+                      <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px] text-primary-dark/75">
                         <template v-if="getSubagentMeta(step)?.run_id">
                           <dt class="font-semibold">Run ID</dt>
                           <dd class="font-mono break-all">{{ getSubagentMeta(step)?.run_id }}</dd>
@@ -2128,7 +2178,9 @@ onMounted(() => {
 .payload-markdown {
   font-size: 14px;
   line-height: 1.65;
-  overflow-wrap: break-word;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
 }
 .payload-markdown :deep(p) { margin-bottom: 0.85em; }
 .payload-markdown :deep(p:last-child) { margin-bottom: 0; }

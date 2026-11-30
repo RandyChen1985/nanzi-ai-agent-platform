@@ -234,10 +234,26 @@ interface ContentSegment {
         return `${attr}="/static/uploads/${tail}"`;
       });
 
+    /**
+     * 表格由外层容器负责横向滚动，并按列数注入移动端紧凑/卡片响应式类。
+     * 这是纯排版增强（不依赖登录态），只读模式与常规模式必须共用，否则聊天日志、
+     * 对话历史与公开分享页里的裸 `<table>` 在移动端会被 `min-width: 680px` 撑破屏幕。
+     */
+    const wrapResponsiveTables = (html: string) =>
+      html.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (table) => {
+        const responsiveTable = enhanceMarkdownTablesForMobile(table);
+        const hasMobileCardView = responsiveTable.includes('markdown-table-mobile-cards');
+        const toolbar = hasMobileCardView
+          ? '<div class="markdown-table-toolbar"><button type="button" class="markdown-table-view-toggle" aria-label="切换到卡片视图" aria-pressed="true" title="切换到卡片视图">卡片</button></div>'
+          : '';
+        const viewClass = hasMobileCardView ? ' markdown-table-view-table' : '';
+        return `<div class="markdown-table-scroll${viewClass}">${toolbar}${responsiveTable}</div>`;
+      });
+
     // 只读快照到此为止：后面的路径重映射（fs 预览要登录态）、产物下载按钮、
     // citation 角标兜底、路径「打开」链接，一律不能出现在公开页。
     if (props.readonly) {
-      return remapUploadsToStatic(res);
+      return wrapResponsiveTables(remapUploadsToStatic(res));
     }
 
     // 智能将服务器物理绝对路径重映射为可加载的网络相对路径（uploads 转静态托管，其他绝对路径转 fs 预览 API）
@@ -318,15 +334,7 @@ interface ContentSegment {
     }
 
     // 表格由外层容器负责横向滚动，避免 table 自身 display:block 后出现右侧空白
-    res = res.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (table) => {
-      const responsiveTable = enhanceMarkdownTablesForMobile(table);
-      const hasMobileCardView = responsiveTable.includes('markdown-table-mobile-cards');
-      const toolbar = hasMobileCardView
-        ? '<div class="markdown-table-toolbar"><button type="button" class="markdown-table-view-toggle" aria-label="切换到卡片视图" aria-pressed="true" title="切换到卡片视图">卡片</button></div>'
-        : '';
-      const viewClass = hasMobileCardView ? ' markdown-table-view-table' : '';
-      return `<div class="markdown-table-scroll${viewClass}">${toolbar}${responsiveTable}</div>`;
-    });
+    res = wrapResponsiveTables(res);
 
     return res;
   };
@@ -668,8 +676,8 @@ const segments = computed<ContentSegment[]>(() => {
 </script>
 
 <template>
-  <div :class="['message-renderer', `theme-${theme}`, 'space-y-4']" @click="handleContentClick">
-    <div v-for="(segment, idx) in segments" :key="idx">
+  <div :class="['message-renderer', `theme-${theme}`, 'space-y-4 min-w-0 max-w-full']" @click="handleContentClick">
+    <div v-for="(segment, idx) in segments" :key="idx" class="min-w-0 max-w-full">
       <div v-if="segment.type === 'thought'" class="thought-block group mb-6">
         <div class="flex items-center space-x-2 mb-2 text-slate-400">
           <div class="p-1 bg-slate-100 rounded"><svg class="w-3.5 h-3.5 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg></div>
@@ -948,7 +956,21 @@ const segments = computed<ContentSegment[]>(() => {
 
 .markdown-body :deep(.citation-badge) { display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: #3b82f6; background-color: #eff6ff; border: 1px solid #dbeafe; border-radius: 4px; padding: 0 4px; margin: 0 2px; cursor: pointer; vertical-align: super; transition: all 0.2s ease; }
 .markdown-body :deep(.citation-badge:hover) { background-color: #3b82f6; color: white; transform: scale(1.1); }
-.markdown-body { overflow-wrap: break-word; }
+.markdown-body { overflow-wrap: break-word; min-width: 0; max-width: 100%; }
+/* 低特异性兜底：未引入 messageMarkdownHost.css 的只读宿主（如公开分享页）也能横向滚动表格且不露出无样式切换按钮 */
+:where(.markdown-body) :deep(:where(.markdown-table-scroll)) {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+:where(.markdown-body) :deep(:where(.markdown-table-toolbar)) {
+  display: none;
+}
+@media print {
+  :where(.markdown-body) :deep(:where(.markdown-table-scroll)) {
+    overflow: visible;
+  }
+}
 .markdown-body :deep(ol) { list-style-type: decimal; padding-left: 1.5em; margin-bottom: 1em; }
 .markdown-body :deep(ul) { list-style-type: disc; padding-left: 1.5em; margin-bottom: 1em; }
 .markdown-body :deep(li) { margin-bottom: 0.35em; }

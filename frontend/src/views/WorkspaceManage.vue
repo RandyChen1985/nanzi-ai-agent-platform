@@ -25,7 +25,7 @@
        之前这里带着 `max-w-[1200px]`，在 1440+ 的宽屏上右侧会空出一大片，
        和知识库页并排看就是「一个铺满一个缩着」。 -->
   <div
-    class="relative flex h-full w-full flex-col gap-3"
+    class="relative flex h-full w-full flex-col gap-2.5 overflow-x-hidden px-3 pt-2.5 sm:gap-3 sm:px-0 sm:pt-0"
     @dragenter.prevent="onDragEnter"
     @dragover.prevent="onDragOver"
     @dragleave.prevent="onDragLeave"
@@ -39,11 +39,120 @@
       <p class="text-sm font-semibold text-primary">松开即可上传到「{{ currentLabel }}」</p>
     </div>
 
-    <!-- 标题卡：沿用知识库/数据源的 hero 配方（右上淡蓝光晕 + 底部剪影 + 两端渐隐） -->
+    <!-- 移动端（<768px）方案 A 精简双行顶栏：隐藏重复 Hero 大卡，顶部瘦身 ~60% 释放首屏列表视口 -->
+    <div class="flex flex-col gap-2 rounded-xl border border-gray-200/80 bg-white p-2.5 shadow-2xs dark:border-gray-800 dark:bg-gray-900 md:hidden">
+      <!-- 行 1：快捷目录胶囊 + 新建/上传/最近入口（Bottom Sheet；移动端隐藏低频用量角标，避免挤压目录胶囊） -->
+      <div class="flex items-center gap-1.5">
+        <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <button
+            v-for="link in quickNavLinks"
+            :key="`m-nav-${link.key}`"
+            type="button"
+            class="shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
+            :class="link.active
+              ? 'border-primary bg-primary text-white shadow-2xs'
+              : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+            @click="navigate(link.path)"
+          >{{ link.label }}</button>
+        </div>
+        <button
+          type="button"
+          class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-semibold text-white shadow-2xs hover:bg-primary-hover"
+          @click.stop="openMobileAddSheet"
+        >
+          <span>+ 操作</span>
+        </button>
+      </div>
+
+      <!-- 行 2：搜索框（内嵌「含子目录」小切换）+ 筛选排序抽屉 + 列表/卡片一键切换 -->
+      <div class="flex items-center gap-1.5">
+        <div class="relative flex min-w-0 flex-1 items-center">
+          <svg class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-gray-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M16.5 16.5L21 21" stroke-linecap="round" />
+          </svg>
+          <input
+            v-model="keyword"
+            type="search"
+            placeholder="搜索文件名…"
+            class="h-8 w-full rounded-lg border border-gray-200 bg-gray-50/70 pl-8 pr-16 text-xs text-gray-800 outline-none transition-colors focus:border-primary focus:bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+            @input="onKeywordInput"
+          />
+          <button
+            type="button"
+            class="absolute right-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition-colors"
+            :class="searchAll
+              ? 'border-primary/40 bg-primary/10 text-primary'
+              : 'border-gray-200 bg-white text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400'"
+            title="切换是否搜索当前目录及全部子目录"
+            @click="searchAll = !searchAll; onKeywordInput()"
+          >含子目录</button>
+        </div>
+        <button
+          type="button"
+          class="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors"
+          :class="hasMobileFilterOrSort
+            ? 'border-primary/40 bg-primary/5 text-primary'
+            : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+          @click.stop="mobileFilterSheetOpen = true"
+        >
+          筛选
+          <span v-if="typeFilter !== 'all'" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+          :title="viewMode === 'list' ? '切换为卡片视图' : '切换为列表视图'"
+          @click="viewMode = viewMode === 'list' ? 'grid' : 'list'"
+        >
+          <Squares2X2Icon v-if="viewMode === 'list'" class="h-4 w-4" aria-hidden="true" />
+          <Bars3Icon v-else class="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <!-- 按需轻面包屑条：仅进入子目录或回收站时显示，根目录不占高度 -->
+      <div
+        v-if="(!isRoot && parentPath && searchMode !== 'all') || inTrash || (scope === 'admin_all' && !isInsideOwnWorkspace)"
+        class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2 text-xs dark:border-gray-800"
+      >
+        <button
+          v-if="!isRoot && parentPath && searchMode !== 'all'"
+          type="button"
+          class="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[11px] font-semibold text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+          @click="navigate(parentPath)"
+        >← 上一级</button>
+        <nav
+          v-if="!isRoot && parentPath && searchMode !== 'all'"
+          class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar text-[11px] text-gray-400"
+        >
+          <span v-for="(seg, index) in pathSegments" :key="`m-seg-${index}:${seg.path}`" class="flex shrink-0 items-center gap-1">
+            <span v-if="index > 0" class="text-gray-300 dark:text-gray-600">/</span>
+            <button
+              type="button"
+              class="max-w-[140px] truncate rounded px-0.5"
+              :class="index === pathSegments.length - 1 ? 'font-semibold text-gray-800 dark:text-gray-100' : ''"
+              @click="navigate(seg.path)"
+            >{{ seg.label }}</button>
+          </span>
+        </nav>
+        <span
+          v-if="scope === 'admin_all' && !isInsideOwnWorkspace"
+          class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+        >管理员视图</span>
+        <button
+          v-if="inTrash"
+          type="button"
+          class="ml-auto shrink-0 rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-600 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-400"
+          @click="askEmptyTrash"
+        >清空回收站</button>
+      </div>
+    </div>
+
+    <!-- 桌面端（md 及以上）标题卡：沿用知识库/数据源的 hero 配方（右上淡蓝光晕 + 底部剪影 + 两端渐隐） -->
     <!-- 不写 overflow-hidden：HeroSilhouette 自己处理底部圆角裁切，
          父级一裁就会切断「最近 / 新建」这两个下拉（面板看起来像被削平）。
          知识库、数据源的同类卡片也都没有这层裁切。 -->
-      <div class="hero-surface relative z-20 rounded-2xl border border-gray-200/80 p-4 shadow-sm sm:p-5">
+      <div class="hero-surface relative z-20 hidden rounded-2xl border border-gray-200/80 p-4 shadow-sm sm:p-5 md:block">
       <HeroSilhouette variant="cards" :height="44" />
       <div class="relative z-10 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div class="min-w-0">
@@ -152,13 +261,15 @@
             </svg>
             {{ uploading ? "上传中…" : "上传文件" }}
           </button>
-          <input ref="fileInputRef" type="file" multiple class="hidden" @change="onPickFiles" />
         </div>
       </div>
     </div>
 
-    <!-- 路径 + 搜索 -->
-    <div class="flex flex-wrap items-center gap-2">
+    <!-- 桌面端与移动端共用文件选择器（独立于 hidden md:block 区块之外，避免 iOS Safari 触发失效） -->
+    <input ref="fileInputRef" type="file" multiple class="hidden" @change="onPickFiles" />
+
+    <!-- 路径 + 搜索（桌面端 md 及以上显示；移动端已收进双行精简顶栏） -->
+    <div class="hidden flex-wrap items-center gap-2 md:flex">
       <button
         type="button"
         class="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-gray-800"
@@ -217,8 +328,8 @@
       </span>
     </div>
 
-    <!-- 快捷导航 + 排序/筛选/视图 -->
-    <div class="flex flex-wrap items-center gap-2">
+    <!-- 快捷导航 + 排序/筛选/视图（桌面端 md 及以上显示；移动端已收进双行精简顶栏） -->
+    <div class="hidden flex-wrap items-center gap-2 md:flex">
       <button
         v-for="link in quickNavLinks"
         :key="link.key"
@@ -321,10 +432,10 @@
       </div>
     </div>
 
-    <!-- 批量操作条（常规目录） -->
+    <!-- 批量操作条（常规目录：桌面端显示在顶部，移动端升级为吸底操作栏） -->
     <div
       v-if="selectedPaths.size && !inTrash"
-      class="flex flex-wrap items-center gap-3 rounded-xl border border-primary/10 bg-primary/5 px-3 py-2 text-xs text-primary-dark dark:border-primary-dark/50 dark:bg-primary-dark/30 dark:text-primary-hover"
+      class="hidden flex-wrap items-center gap-3 rounded-xl border border-primary/10 bg-primary/5 px-3 py-2 text-xs text-primary-dark dark:border-primary-dark/50 dark:bg-primary-dark/30 dark:text-primary-hover md:flex"
     >
       <span>已选 {{ selectedPaths.size }} 项</span>
       <button type="button" class="font-semibold hover:underline" :disabled="batchDownloading" @click="handleBatchDownload">
@@ -335,10 +446,10 @@
       <button type="button" class="text-primary hover:underline dark:text-primary" @click="clearSelection">取消选择</button>
     </div>
 
-    <!-- 批量操作条（回收站专用：只允许还原或彻底删除，绝不走普通删除） -->
+    <!-- 批量操作条（回收站专用：桌面端顶部显示，移动端吸底显示） -->
     <div
       v-if="selectedTrashPaths.size && inTrash"
-      class="flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/30 dark:text-amber-300"
+      class="hidden flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/30 dark:text-amber-300 md:flex"
     >
       <span>回收站已选 {{ selectedTrashPaths.size }} 项</span>
       <button type="button" class="font-semibold text-primary hover:underline" @click="askBatchRestore">批量还原</button>
@@ -349,10 +460,165 @@
     <!-- 列表视图 -->
     <div
       v-if="viewMode === 'list'"
-      class="min-h-0 flex-1 overflow-auto rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900"
+      class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 md:overflow-auto"
       @contextmenu.prevent="openEmptyContextMenu($event)"
     >
-      <table class="w-full border-collapse text-sm">
+      <!-- 移动端（<768px）触屏双行文件流：告别 5 列表格压扁文件名，单击直达目录/文件预览 -->
+      <div class="md:hidden">
+        <div
+          v-if="!loading && !searching && (inTrash ? selectableTrashItems.length : selectableItems.length)"
+          class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-100 bg-gray-50/95 px-3 py-2 text-xs text-gray-500 backdrop-blur dark:border-gray-800 dark:bg-gray-800/90 dark:text-gray-400"
+        >
+          <label class="inline-flex items-center gap-2 font-medium">
+            <input
+              v-if="!inTrash"
+              type="checkbox"
+              class="rounded border-gray-300 text-primary focus:ring-primary/30"
+              :checked="selectionState === 'all'"
+              :indeterminate="selectionState === 'partial'"
+              @change="toggleSelectAll"
+            />
+            <input
+              v-else
+              type="checkbox"
+              class="rounded border-gray-300 text-primary focus:ring-primary/30"
+              :checked="trashSelectionState === 'all'"
+              :indeterminate="trashSelectionState === 'partial'"
+              @change="toggleSelectAllTrash"
+            />
+            <span>全选本页</span>
+          </label>
+          <span class="text-[11px] text-gray-400">单击打开 · 点右侧 ⋮ 更多</span>
+        </div>
+
+        <div v-if="loading || searching" class="px-3 py-12 text-center text-xs text-gray-400">
+          {{ searching ? "正在搜索…" : "正在加载…" }}
+        </div>
+        <div v-else-if="!visibleItems.length" class="flex flex-col items-center gap-2 px-4 py-12 text-center text-xs text-gray-400">
+          <span>
+            {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : "这个目录还是空的，点右上角「+ 操作」上传试试" }}
+          </span>
+          <button
+            v-if="loadFailed"
+            type="button"
+            class="rounded-lg border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+            @click="refreshCurrentView(true)"
+          >重试</button>
+          <button
+            v-else-if="!keyword && typeFilter !== 'all'"
+            type="button"
+            class="rounded-lg border border-primary/30 bg-primary/5 px-3 py-1 text-xs font-medium text-primary"
+            @click="selectTypeFilter('all')"
+          >显示全部类型</button>
+        </div>
+        <div
+          v-else
+          class="divide-y divide-gray-100 dark:divide-gray-800"
+          :class="(selectedPaths.size && !inTrash) || (selectedTrashPaths.size && inTrash) ? 'pb-24' : ''"
+        >
+          <div
+            v-for="item in visibleItems"
+            :key="`m-row-${item.path}`"
+            class="flex items-center gap-2.5 px-3 py-2.5 transition-colors active:bg-gray-100 dark:active:bg-gray-800"
+            :class="(inTrash ? selectedTrashPaths.has(item.path) : selectedPaths.has(item.path))
+              ? 'bg-primary/10 dark:bg-primary/20'
+              : 'bg-white dark:bg-gray-900'"
+            @click="onMobileListItemTap(item)"
+          >
+            <div v-if="canSelect(item) || canSelectTrash(item)" class="shrink-0" @click.stop>
+              <input
+                v-if="canSelect(item)"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary/30"
+                :checked="selectedPaths.has(item.path)"
+                @change="toggleSelect(item.path)"
+              />
+              <input
+                v-else-if="canSelectTrash(item)"
+                type="checkbox"
+                class="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary/30"
+                :checked="selectedTrashPaths.has(item.path)"
+                @change="toggleSelectTrash(item.path)"
+              />
+            </div>
+
+            <div class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-50 border border-gray-100 dark:border-gray-800 dark:bg-gray-800">
+              <img
+                v-if="isImageItem(item) && !thumbFailed[item.path]"
+                :src="resolveFsPreviewUrl(item.path)"
+                :alt="displayFileName(item.name)"
+                loading="lazy"
+                decoding="async"
+                class="h-full w-full object-cover"
+                @error="onThumbError(item.path)"
+              />
+              <component
+                v-else-if="item.is_dir"
+                :is="FolderIcon"
+                class="h-5 w-5 text-amber-500"
+                aria-hidden="true"
+              />
+              <component
+                v-else
+                :is="fileIcon(item.name)"
+                class="h-5 w-5"
+                :class="fileIconTone(item.name)"
+                aria-hidden="true"
+              />
+            </div>
+
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-[13px] font-medium text-gray-900 dark:text-gray-100">
+                <template v-if="inTrash">{{ parseTrashedFileName(item.name).displayName }}</template>
+                <template v-else-if="isTrashRootItem(item)">回收站</template>
+                <template v-else>{{ displayFileName(item.name) }}</template>
+              </div>
+              <div class="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-gray-400">
+                <template v-if="searchMode === 'all'">
+                  <span class="truncate">{{ relativeParentLabel(item.path) }}</span>
+                </template>
+                <template v-else>
+                  <span>{{ item.is_dir ? "文件夹" : formatSize(item.size) }}</span>
+                  <span>·</span>
+                  <span class="truncate">{{ formatItemTime(item) }}</span>
+                </template>
+              </div>
+            </div>
+
+            <div class="shrink-0" @click.stop>
+              <WorkspaceRowActions
+                v-if="!isVirtualRoot"
+                :item="item"
+                :in-trash="inTrash"
+                :is-trash-root="isTrashRootItem(item)"
+                :is-admin-scope="scope === 'admin_all'"
+                :is-system-protected="isSystemProtectedItem(item)"
+                :can-manage="canManageItem(item)"
+                :user-workspace-root="userWorkspaceRoot"
+                @open-dir="handleOpenDir"
+                @preview="handlePreview"
+                @download="handleDownload"
+                @download-zip="handleDownloadZip"
+                @share="openShare"
+                @copy-and-share="handleCopyAndShare"
+                @copy-to-workspace="askCopyToWorkspace"
+                @ask-ai="handleAskAi"
+                @move="askMove"
+                @rename="openRename"
+                @copy-path="handleCopyPath"
+                @extract="askExtract"
+                @delete="askDelete"
+                @restore="handleRestore"
+                @purge="askPurge"
+                @empty-trash="askEmptyTrash"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 桌面端（md 及以上）保持原 5 列表格 -->
+      <table class="hidden w-full border-collapse text-sm md:table">
         <thead class="sticky top-0 z-10 bg-gray-50/90 backdrop-blur dark:bg-gray-800/90">
           <tr class="text-left text-xs text-gray-500 dark:text-gray-400">
             <th class="w-9 px-2 py-2">
@@ -521,7 +787,8 @@
     <!-- 卡片视图 -->
     <div
       v-else
-      class="min-h-0 flex-1 overflow-auto rounded-xl bg-white p-2 dark:bg-gray-900"
+      class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-xl bg-white p-2 dark:bg-gray-900"
+      :class="(selectedPaths.size && !inTrash) || (selectedTrashPaths.size && inTrash) ? 'pb-24 md:pb-2' : ''"
       @contextmenu.prevent="openEmptyContextMenu($event)"
     >
       <p v-if="loading || searching" class="py-10 text-center text-xs text-gray-400">
@@ -552,6 +819,7 @@
           class="group flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white transition-all hover:border-primary/40 hover:shadow-sm dark:border-gray-800 dark:bg-gray-800/60"
           :class="(inTrash ? selectedTrashPaths.has(item.path) : selectedPaths.has(item.path)) ? 'border-primary/50 ring-2 ring-primary/70' : ''"
           :title="item.is_dir ? '点击进入目录' : '双击打开预览'"
+          @click="onMobileGridFileTap(item)"
           @dblclick.stop="item.is_dir ? undefined : openItem(item)"
           @contextmenu.prevent.stop="openItemContextMenu($event, item)"
         >
@@ -612,6 +880,7 @@
             <div
               class="flex-shrink-0 transition-opacity"
               :class="openActionPath === item.path ? 'opacity-100' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100'"
+              @click.stop
               @dblclick.stop
             >
               <WorkspaceRowActions
@@ -834,6 +1103,211 @@
       @confirm="runConfirmAction"
       @cancel="confirmAction = null"
     />
+
+    <!-- 移动端（<768px）吸底批量操作栏（常规目录 & 回收站双态，适配安全区） -->
+    <Teleport to="body">
+      <div
+        v-if="(selectedPaths.size && !inTrash) || (selectedTrashPaths.size && inTrash)"
+        class="fixed bottom-3 left-3 right-3 z-[70] mb-[env(safe-area-inset-bottom)] rounded-2xl border border-slate-700/80 bg-slate-900 p-3 text-white shadow-2xl md:hidden"
+      >
+        <div class="mb-2 flex items-center justify-between text-xs text-slate-300">
+          <span>
+            {{ inTrash ? `回收站已选 ${selectedTrashPaths.size} 项` : `已选 ${selectedPaths.size} 项` }}
+          </span>
+          <button
+            type="button"
+            class="font-semibold text-sky-300"
+            @click="inTrash ? clearTrashSelection() : clearSelection()"
+          >取消选择</button>
+        </div>
+        <div v-if="!inTrash" class="grid gap-2 text-xs font-semibold" :class="canBatchMove ? 'grid-cols-3' : 'grid-cols-2'">
+          <button
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-white/15 py-2 text-white disabled:opacity-50"
+            :disabled="batchDownloading"
+            @click="handleBatchDownload"
+          >{{ batchDownloading ? "打包中…" : "打包下载" }}</button>
+          <button
+            v-if="canBatchMove"
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-white/15 py-2 text-white"
+            @click="askBatchMove"
+          >移动到…</button>
+          <button
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-rose-600 py-2 text-white"
+            @click="askBatchDelete"
+          >批量删除</button>
+        </div>
+        <div v-else class="grid grid-cols-2 gap-2 text-xs font-semibold">
+          <button
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-primary py-2 text-white"
+            @click="askBatchRestore"
+          >批量还原</button>
+          <button
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-rose-600 py-2 text-white"
+            @click="askBatchPurge"
+          >批量彻底删除</button>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端（<768px）新建 / 上传 / 最近 / 刷新 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileAddSheetOpen"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileAddSheetOpen = false"
+      >
+        <div class="w-full max-h-[82dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900">
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="flex items-center justify-between pb-2.5 border-b border-gray-100 dark:border-gray-800">
+            <span class="text-sm font-bold text-gray-900 dark:text-gray-100">工作空间操作</span>
+            <button
+              type="button"
+              class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+              @click="mobileAddSheetOpen = false"
+            >关闭</button>
+          </div>
+          <div class="divide-y divide-gray-100 text-sm font-medium dark:divide-gray-800">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-primary disabled:opacity-40"
+              :disabled="!canCreateHere || uploading"
+              @click="mobileAddSheetOpen = false; fileInputRef?.click()"
+            >
+              <span>{{ uploading ? "上传中…" : "上传文件到当前目录" }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-gray-800 disabled:opacity-40 dark:text-gray-100"
+              :disabled="!canCreateHere"
+              @click="mobileAddSheetOpen = false; openCreate('dir')"
+            >
+              <span>新建文件夹</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-gray-800 disabled:opacity-40 dark:text-gray-100"
+              :disabled="!canCreateHere"
+              @click="mobileAddSheetOpen = false; openCreate('file')"
+            >
+              <span>新建文件</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-gray-800 disabled:opacity-40 dark:text-gray-100"
+              :disabled="loading || searching"
+              @click="mobileAddSheetOpen = false; refreshCurrentView(true)"
+            >
+              <span>刷新当前目录</span>
+            </button>
+          </div>
+          <div class="mt-3 border-t border-gray-100 pt-3 dark:border-gray-800">
+            <p class="mb-2 text-xs font-semibold text-gray-400">最近打开的文件</p>
+            <p v-if="!recentFiles.length" class="py-2 text-xs text-gray-400">还没有打开过文件</p>
+            <div v-else class="space-y-1">
+              <button
+                v-for="recent in recentFiles.slice(0, 6)"
+                :key="`m-recent-${recent.path}`"
+                type="button"
+                class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-800"
+                @click="mobileAddSheetOpen = false; openRecent(recent)"
+              >
+                <component :is="fileIcon(recent.name)" class="h-4 w-4 shrink-0" :class="fileIconTone(recent.name)" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">{{ displayFileName(recent.name) }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端（<768px）筛选与排序 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileFilterSheetOpen"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileFilterSheetOpen = false"
+      >
+        <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-4 dark:bg-gray-900">
+          <div class="mx-auto h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="flex items-center justify-between">
+            <h4 class="text-sm font-bold text-gray-900 dark:text-gray-100">筛选与排序</h4>
+            <button
+              type="button"
+              class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+              @click="mobileFilterSheetOpen = false"
+            >关闭</button>
+          </div>
+          <div>
+            <p class="mb-1.5 text-xs font-semibold text-gray-500">文件类型</p>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="opt in TYPE_FILTER_OPTIONS"
+                :key="`m-type-${opt.key}`"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+                :class="typeFilter === opt.key
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+                @click="selectTypeFilter(opt.key)"
+              >
+                <component :is="opt.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{{ opt.label }}</span>
+              </button>
+            </div>
+          </div>
+          <div>
+            <p class="mb-1.5 text-xs font-semibold text-gray-500">排序方式</p>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button
+                v-for="opt in [{ key: 'mtime', label: '按时间' }, { key: 'name', label: '按名称' }, { key: 'size', label: '按大小' }]"
+                :key="`m-sort-${opt.key}`"
+                type="button"
+                class="rounded-lg border py-1.5 text-xs font-medium transition-colors"
+                :class="sortBy === opt.key
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+                @click="sortBy = opt.key as SortKey"
+              >{{ opt.label }}</button>
+            </div>
+            <div class="mt-2 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                class="rounded-lg border py-1.5 text-xs font-medium transition-colors"
+                :class="sortDir === 'desc'
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+                @click="sortDir = 'desc'"
+              >↓ 降序</button>
+              <button
+                type="button"
+                class="rounded-lg border py-1.5 text-xs font-medium transition-colors"
+                :class="sortDir === 'asc'
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+                @click="sortDir = 'asc'"
+              >↑ 升序</button>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2 border-t border-gray-100 pt-2 dark:border-gray-800">
+            <button
+              type="button"
+              class="rounded-lg border border-gray-300 py-2 text-xs font-semibold text-gray-700 dark:border-gray-700 dark:text-gray-200"
+              @click="selectTypeFilter('all'); sortBy = 'mtime'; sortDir = 'desc'; mobileFilterSheetOpen = false"
+            >重置</button>
+            <button
+              type="button"
+              class="rounded-lg bg-primary py-2 text-xs font-semibold text-white"
+              @click="mobileFilterSheetOpen = false"
+            >完成</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -1678,6 +2152,37 @@ const toggleCreateMenu = () => {
   createOpen.value = !createOpen.value
 }
 
+// 移动端（<768px）方案 A 底部抽屉与触屏单击预览
+const mobileAddSheetOpen = ref(false)
+const mobileFilterSheetOpen = ref(false)
+const hasMobileFilterOrSort = computed(() => typeFilter.value !== "all" || sortBy.value !== "mtime" || sortDir.value !== "desc")
+const openMobileAddSheet = async () => {
+  mobileFilterSheetOpen.value = false
+  closeContextMenu()
+  mobileAddSheetOpen.value = true
+  await loadRecent()
+}
+const onMobileListItemTap = (item: FsItem) => {
+  if (item.is_dir) {
+    void navigate(item.path)
+    return
+  }
+  if (inTrash.value) {
+    showToast("回收站文件请点击右侧 ⋮ 选择还原或彻底删除", "info")
+    return
+  }
+  openItem(item)
+}
+const onMobileGridFileTap = (item: FsItem) => {
+  if (item.is_dir) return
+  if (typeof window !== "undefined" && window.innerWidth >= 768) return
+  if (inTrash.value) {
+    showToast("回收站文件请点击右侧 ⋮ 选择还原或彻底删除", "info")
+    return
+  }
+  openItem(item)
+}
+
 const openRecent = (recent: { path: string; name: string }) => {
   recentOpen.value = false
   handlePreview({ path: recent.path, name: recent.name })
@@ -1699,6 +2204,8 @@ const onDocumentClick = (event: MouseEvent) => {
 const onRowActionsOpen = () => {
   recentOpen.value = false
   createOpen.value = false
+  mobileAddSheetOpen.value = false
+  mobileFilterSheetOpen.value = false
   closeContextMenu()
 }
 
@@ -2557,6 +3064,11 @@ const isTypingTarget = (target: EventTarget | null): boolean => {
 
 const onGlobalKeydown = (event: KeyboardEvent) => {
   if (event.key === "Escape") {
+    if (mobileAddSheetOpen.value || mobileFilterSheetOpen.value) {
+      mobileAddSheetOpen.value = false
+      mobileFilterSheetOpen.value = false
+      return
+    }
     if (contextMenu.value) {
       closeContextMenu()
       return

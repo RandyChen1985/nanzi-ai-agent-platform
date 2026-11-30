@@ -1337,6 +1337,38 @@ const navCollapsed = ref(
   typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches,
 )
 
+/**
+ * 手机视口（<768px）：方案 A 的移动端形态开关。
+ * 与「我的任务 / 工作空间 / 系统设置」三页保持一致，统一按 768px 切分；
+ * 桌面端一律走原样分支——新增样式全部带 md: 回退，保证 ≥768px 零回归。
+ */
+const phoneMediaQuery = typeof window !== 'undefined'
+  ? window.matchMedia('(max-width: 767px)')
+  : null
+const isPhone = ref(phoneMediaQuery?.matches ?? false)
+
+const syncPhoneViewport = () => {
+  const next = phoneMediaQuery?.matches ?? false
+  if (next === isPhone.value) return
+  isPhone.value = next
+  if (next) {
+    // 桌面（左栏展开、navCollapsed=false）拖窄到手机宽度时，左栏会立刻以全屏抽屉＋遮罩
+    // 的姿态弹出来；这里主动收起，手机端进入时保持「一屏一件事」的初始态。
+    navCollapsed.value = true
+  } else {
+    // 跨回桌面时收掉移动端浮层，避免桌面上凭空挂着抽屉
+    mobileDatasetMenu.value = null
+  }
+}
+
+onMounted(() => {
+  syncPhoneViewport()
+  phoneMediaQuery?.addEventListener('change', syncPhoneViewport)
+})
+onUnmounted(() => {
+  phoneMediaQuery?.removeEventListener('change', syncPhoneViewport)
+})
+
 // 收藏与最近访问后端还没有接口，先占位：计数为 0、列表走空态，不放假数据
 /**
  * 引用与授权两个数字回答「改动这个库会波及谁」：
@@ -1348,6 +1380,8 @@ const LIBRARY_VIEW_OPTIONS = [
   { key: 'card', label: '卡片', icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z' },
 ] as const
 const libraryView = ref<'list' | 'card'>('list')
+/** 手机上 11 列列表必然横溢，强制走卡片流；桌面端仍按用户选择的视图 */
+const effectiveLibraryView = computed(() => (isPhone.value ? 'card' : libraryView.value))
 
 const libraryRefHint = (ds: KnowledgeBase): string => {
   const count = ds.agent_ref_count ?? 0
@@ -1586,6 +1620,8 @@ const libraryUpdatedAtOf = (dataset: KnowledgeBase) => {
  * 「最近访问」的顺序来自 Redis，得先把它取回来，否则 ids 为空会退化成空列表。
  */
 const openLibraryList = async (scope: 'all' | 'favorite' | 'recent') => {
+  // 手机端抽屉里点快捷视图：主区已经切过去了，抽屉必须一起收起，否则用户看不到变化
+  if (isPhone.value) navCollapsed.value = true
   listScope.value = scope
   selectedDatasetIds.value = []
   selectedType.value = null
@@ -1601,6 +1637,8 @@ const openLibraryList = async (scope: 'all' | 'favorite' | 'recent') => {
 }
 
 const showOverview = () => {
+  // 同 openLibraryList：手机端抽屉里点「概览」也要收起抽屉
+  if (isPhone.value) navCollapsed.value = true
   listScope.value = null
   selectedType.value = null
   selectedId.value = ''
@@ -1621,14 +1659,55 @@ const closeDatasetMenu = () => {
   datasetMenu.value = null
 }
 
-const runDatasetMenu = (action: 'folder' | 'edit' | 'delete') => {
-  const target = datasetMenu.value?.dataset
+const runDatasetMenu = (action: 'folder' | 'edit' | 'delete', datasetArg?: KnowledgeBase) => {
+  const target = datasetArg ?? datasetMenu.value?.dataset
   closeDatasetMenu()
   if (!target) return
   if (action === 'folder') startCreateFolder(target)
   else if (action === 'edit') openEdit(target)
   else triggerDeleteDataset(target)
 }
+
+/**
+ * 手机端库节点操作：触屏没有右键，右键菜单里的「新建文件夹 / 编辑元数据 / 删除知识库」
+ * 在手机上一律够不到。节点行末给一个 ⋯ 触发底部抽屉，动作与鉴权条件复用桌面那三个分支。
+ */
+const mobileDatasetMenu = ref<KnowledgeBase | null>(null)
+const openMobileDatasetMenu = (dataset: KnowledgeBase) => { mobileDatasetMenu.value = dataset }
+const closeMobileDatasetMenu = () => { mobileDatasetMenu.value = null }
+const runMobileDatasetAction = (action: 'folder' | 'edit' | 'delete') => {
+  const target = mobileDatasetMenu.value
+  mobileDatasetMenu.value = null
+  if (target) runDatasetMenu(action, target)
+}
+/**
+ * 「引用与授权」也要先取目标再关抽屉：
+ * 模板里写成 `close(); fn(mobileDatasetMenu)` 会在关掉之后读到 null。
+ */
+const openMobileDatasetReferences = () => {
+  const target = mobileDatasetMenu.value
+  mobileDatasetMenu.value = null
+  if (target) openDatasetReferencesFor(target)
+}
+
+/** 手机端顶部「当前知识库」胶囊的文案 */
+const mobileNavLabel = computed(() => {
+  if (selectedDataset.value) {
+    return selectedDataset.value.platform_name || selectedDataset.value.name
+  }
+  if (listScope.value === 'favorite') return '我的收藏'
+  if (listScope.value === 'recent') return '最近访问'
+  if (listScope.value === 'all') return '全部知识库'
+  // listScope 为 null 时主区是「知识库概览」，别错写成「全部知识库」
+  return '知识库概览'
+})
+const mobileNavSub = computed(() => {
+  if (selectedDataset.value) {
+    const count = docCountOf(selectedDataset.value)
+    return count ? `${count} 篇文档` : '知识库详情'
+  }
+  return `${filteredDatasets.value.length} 个知识库`
+})
 
 /** 上报一次访问：失败静默，不能因为「最近访问」把进库卡住 */
 const recordDatasetVisit = (dataset?: KnowledgeBase | null) => {
@@ -1658,6 +1737,8 @@ const selectDatasetNode = (dataset: KnowledgeBase) => {
   if (dsId) {
     fetchDatasetPermissions(dsId)
   }
+  // 手机端选中即收起导航抽屉：一屏一件事，选完直接看文档
+  if (isPhone.value) navCollapsed.value = true
 }
 
 /**
@@ -4064,9 +4145,10 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </div>
 
     <!-- Header Section -->
+    <!-- base 里没有 gap-4：折叠态必须自己带上，否则 768–1023px 堆叠时两块会贴在一起（HEAD 是 gap-4） -->
     <div
-      class="hero-surface flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all"
-      :class="heroCollapsed ? 'p-3' : 'p-5'"
+      class="hero-surface flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4"
+      :class="heroCollapsed ? 'max-md:flex-row max-md:items-center max-md:gap-2 gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'"
     >
       <!-- 书架剪影：贴着卡片下沿的一排书脊，只在视觉上交代「这里放的是知识库」 -->
       <HeroSilhouette variant="books" />
@@ -4244,10 +4326,61 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
     <!-- Main Workspace Layout -->
     <!-- 导航与主区同属一张卡片：分开两张卡会在中间留出一道缝，视线被判成两个区域 -->
+    <!--
+      手机端（<768px）「当前知识库」选择条：左栏整块移进底部抽屉后，
+      这里必须留一个显式的切换入口，否则只能靠左上角 30px 的悬浮按钮猜。
+    -->
+    <button
+      v-if="isPhone"
+      type="button"
+      class="flex w-full items-center gap-2.5 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left shadow-sm transition-colors active:bg-gray-50 md:hidden"
+      aria-label="切换知识库"
+      @click="navCollapsed = false"
+    >
+      <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+        <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24" aria-hidden="true">
+          <ellipse cx="12" cy="6.2" rx="7.6" ry="3" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4.4 6.2v11.6c0 1.66 3.4 3 7.6 3s7.6-1.34 7.6-3V6.2" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4.4 12c0 1.66 3.4 3 7.6 3s7.6-1.34 7.6-3" />
+        </svg>
+      </span>
+      <span class="min-w-0 flex-1">
+        <span class="block truncate text-[13px] font-bold text-gray-900">{{ mobileNavLabel }}</span>
+        <span class="block truncate text-[11px] text-gray-400">{{ mobileNavSub }} · 点此切换</span>
+      </span>
+      <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+      </svg>
+    </button>
+
     <div class="relative flex flex-col lg:flex-row min-h-[calc(100vh-16rem)] items-stretch rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
       
       <!-- Left Side: Knowledge base & Document tree navigation -->
-      <section v-show="!navCollapsed" class="w-full lg:w-[228px] flex-shrink-0 border-b border-gray-100 lg:border-b-0 lg:border-r flex flex-col overflow-hidden">
+      <!-- 手机端（<768px）抽屉遮罩：点空白关闭，桌面端不渲染 -->
+      <div
+        v-if="isPhone && !navCollapsed"
+        class="fixed inset-0 z-[100] bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click="navCollapsed = true"
+      ></div>
+      <section
+        v-show="!navCollapsed"
+        class="flex-shrink-0 flex-col overflow-hidden"
+        :class="isPhone
+          ? 'fixed inset-x-0 bottom-0 z-[110] flex max-h-[86dvh] w-full rounded-t-2xl border-t border-gray-200 bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl md:hidden'
+          : 'flex w-full border-b border-gray-100 lg:w-[228px] lg:border-b-0 lg:border-r'"
+      >
+        <!-- 手机端抽屉头：把手 + 标题 + 关闭（桌面端左栏不需要） -->
+        <div v-if="isPhone" class="flex shrink-0 items-center gap-2 border-b border-gray-100 px-4 py-2.5">
+          <span class="mx-auto h-1 w-9 rounded-full bg-gray-300"></span>
+        </div>
+        <div v-if="isPhone" class="flex shrink-0 items-center justify-between gap-2 border-b border-gray-100 px-4 pb-2.5">
+          <span class="text-[13.5px] font-bold text-gray-900">选择知识库</span>
+          <button
+            type="button"
+            class="rounded-lg bg-gray-100 px-3 py-1 text-[11.5px] font-semibold text-gray-600 transition-colors active:bg-gray-200"
+            @click="navCollapsed = true"
+          >关闭</button>
+        </div>
         <!-- 引擎挂了但本地有上次快照：明确告诉用户"这是旧数据"，别让他以为库真的被删了 -->
         <div
           v-if="datasetsStale"
@@ -4473,7 +4606,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
               <!-- 部门分组头：仅 TEAM 级 tab 渲染，授权可见/个人私有 tab 是平铺列表 -->
               <div
                 v-if="!group.isFlat && !isDeptGroupHidden(group)"
-                class="group/dept flex h-7 items-center justify-between gap-1.5 rounded-md px-1.5 cursor-pointer select-none transition-colors hover:bg-gray-50"
+                class="group/dept flex h-9 items-center justify-between gap-1.5 rounded-md px-1.5 cursor-pointer select-none transition-colors hover:bg-gray-50 md:h-7"
                 :class="group.isUnassigned ? 'text-gray-500' : 'text-gray-600'"
                 :style="{ marginLeft: deptIndent(group.level) }"
                 :title="group.isUnassigned
@@ -4514,7 +4647,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
               
               <!-- Dataset Node (Parent) -->
               <div
-                class="group relative flex h-7 items-center justify-between gap-1.5 rounded-md px-1.5 cursor-pointer transition-colors"
+                class="group relative flex h-11 items-center justify-between gap-1.5 rounded-md px-1.5 cursor-pointer transition-colors md:h-7"
                 :class="[
                   selectedType === 'dataset' && selectedId === (dataset.ragflow_dataset_id || dataset.id)
                     ? 'bg-primary/10 font-semibold text-primary'
@@ -4526,7 +4659,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
                 <div class="flex min-w-0 flex-1 items-center gap-1.5">
                   <!-- Toggle arrow -->
                   <button
-                    class="shrink-0 rounded p-0.5 text-gray-400 transition-transform duration-200 hover:text-gray-600"
+                    class="shrink-0 rounded p-1.5 text-gray-400 transition-transform duration-200 hover:text-gray-600 md:p-0.5"
                     :class="{ 'rotate-90': expandedDatasetIds[dataset.ragflow_dataset_id || dataset.id] }"
                     @click.stop="selectDatasetNode(dataset)"
                   >
@@ -4560,6 +4693,14 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
                   </span>
                   <!-- 失联时右侧不重复标注：状态已常驻在名称旁，避免悬停时被按钮顶替 -->
 
+                  <!-- 手机端（<768px）行末 ⋯：触屏没有右键，这是新建文件夹/编辑元数据/删除库的唯一入口 -->
+                  <button
+                    v-if="isPhone"
+                    type="button"
+                    class="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-gray-200 bg-white text-base font-bold leading-none text-gray-500 md:hidden"
+                    :aria-label="`${dataset.platform_name || dataset.name} 的更多操作`"
+                    @click.stop="openMobileDatasetMenu(dataset)"
+                  >⋯</button>
                 </div>
               </div>
 
@@ -4621,9 +4762,60 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
         >{{ datasetMenu.dataset.is_missing_in_ragflow ? '清理失效配置' : '删除知识库' }}</button>
       </div>
 
+      <!--
+        手机端（<768px）库节点操作抽屉：触屏没有右键，右键菜单里的三个动作在这里可达。
+        鉴权条件与桌面右键菜单逐条对齐，避免移动端多出桌面上没有的入口。
+      -->
+      <Teleport to="body">
+        <div
+          v-if="mobileDatasetMenu"
+          data-kb-dataset-menu
+          class="fixed inset-0 z-[115] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+          @click.self="closeMobileDatasetMenu"
+        >
+          <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+            <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+            <div class="flex items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
+              <h4 class="min-w-0 flex-1 truncate text-sm font-bold text-gray-900">{{ mobileDatasetMenu.platform_name || mobileDatasetMenu.name }}</h4>
+              <button
+                type="button"
+                class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+                @click="closeMobileDatasetMenu"
+              >关闭</button>
+            </div>
+            <div class="divide-y divide-gray-100 text-sm font-medium">
+              <button
+                v-if="canEdit && canManageDataset(mobileDatasetMenu) && !mobileDatasetMenu.is_missing_in_ragflow"
+                type="button"
+                class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+                @click="runMobileDatasetAction('folder')"
+              >新建文件夹</button>
+              <button
+                v-if="canEdit && canManageDataset(mobileDatasetMenu) && !mobileDatasetMenu.is_missing_in_ragflow"
+                type="button"
+                class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+                @click="runMobileDatasetAction('edit')"
+              >编辑元数据</button>
+              <button
+                v-if="canManageDataset(mobileDatasetMenu)"
+                type="button"
+                class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+                @click="openMobileDatasetReferences"
+              >引用与授权</button>
+              <button
+                v-if="canDelete && canManageDataset(mobileDatasetMenu)"
+                type="button"
+                class="flex w-full items-center gap-2.5 py-3 text-left text-red-600"
+                @click="runMobileDatasetAction('delete')"
+              >{{ mobileDatasetMenu.is_missing_in_ragflow ? '清理失效配置' : '删除知识库' }}</button>
+            </div>
+          </div>
+        </div>
+      </Teleport>
+
       <!-- 折叠后主区吃满宽度，左上角留一个悬浮的展开按钮 -->
       <button
-        v-if="navCollapsed"
+        v-if="navCollapsed && !isPhone"
         type="button"
         class="absolute left-3 top-3 z-20 grid h-[30px] w-[30px] place-items-center rounded-lg border border-gray-200 bg-white text-gray-500 shadow-sm transition-colors hover:border-primary/40 hover:text-primary"
         title="展开导航"
@@ -4635,10 +4827,23 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
       </button>
 
       <!-- Right Side: Workbench / Details panel -->
-      <section class="flex flex-1 flex-col min-w-0" :class="navCollapsed ? 'p-6 pl-14' : 'p-6'">
+      <section
+        class="flex flex-1 flex-col min-w-0"
+        :class="isPhone ? 'p-3' : (navCollapsed ? 'p-6 pl-14' : 'p-6')"
+      >
         
         <!-- Case 1: Knowledge base metadata details selected -->
         <div v-if="selectedDataset && selectedType !== null" class="flex flex-1 flex-col gap-2">
+          <!--
+            手机端（<768px）返回入口：面包屑那行只有 12px 灰字，单手操作时够不着也不好认，
+            这里补一个显式的「‹ 返回列表」，与方案 A 原型一致（桌面端不渲染）。
+          -->
+          <button
+            v-if="isPhone"
+            type="button"
+            class="inline-flex h-8 w-fit shrink-0 items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 text-[12px] font-semibold text-gray-600 transition-colors active:bg-gray-100"
+            @click="openLibraryList('all')"
+          >‹ 返回列表</button>
           <!-- 面包屑：随时知道自己是从哪一层进来的，「全部知识库」可直接退回列表 -->
           <nav class="flex min-w-0 items-center gap-1.5 text-[12px] text-gray-400" aria-label="当前位置">
             <button
@@ -4839,7 +5044,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
           </div>
 
             <!-- 给工作区一个明确的高度区间：父级是流式布局，不夹住的话列表不会内部滚动 -->
-            <div class="flex flex-1 flex-col min-h-[460px] max-h-[calc(100vh-19rem)]">
+            <div class="flex flex-1 flex-col min-h-0 max-h-[calc(100vh-19rem)] md:min-h-[460px]">
             <DocWorkspace
               ref="workspaceRef"
               :docs="workspaceDocs"
@@ -4929,7 +5134,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
             >
               <option v-for="option in LIBRARY_SORT_OPTIONS" :key="option.key" :value="option.key">{{ option.label }}</option>
             </select>
-            <div class="flex shrink-0 items-center rounded-lg bg-gray-100 p-0.5" role="tablist" aria-label="视图切换">
+            <div class="hidden shrink-0 items-center rounded-lg bg-gray-100 p-0.5 md:flex" role="tablist" aria-label="视图切换">
               <button
                 v-for="option in LIBRARY_VIEW_OPTIONS"
                 :key="option.key"
@@ -4946,15 +5151,20 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
                 {{ option.label }}
               </button>
             </div>
+            <!--
+              批量删除只在列表视图出现：勾选入口（行首 checkbox）也只在那有。
+              卡片视图里看不到「哪几个被选中」却摆着一个「批量删除（3）」，是误删风险
+              （手机强制卡片流，这条尤其重要）。
+            -->
             <button
-              v-if="librarySelectedCount && canDelete"
+              v-if="librarySelectedCount && canDelete && effectiveLibraryView === 'list'"
               type="button"
               class="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-600 hover:bg-red-100 disabled:opacity-50"
               :disabled="bulkWorking"
               @click="pendingBulkDelete = [...selectedDatasetIds]"
             >批量删除（{{ librarySelectedCount }}）</button>
             <button
-              v-if="librarySelectedCount"
+              v-if="librarySelectedCount && effectiveLibraryView === 'list'"
               type="button"
               class="text-[11px] text-gray-500 hover:text-gray-700"
               @click="selectedDatasetIds = []"
@@ -4976,7 +5186,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
             </p>
           </div>
 
-          <div v-else-if="libraryView === 'list'" class="mt-3 flex-1 overflow-y-auto">
+          <div v-else-if="effectiveLibraryView === 'list'" class="mt-3 flex-1 overflow-x-auto overflow-y-auto">
             <div class="grid h-8 grid-cols-[18px_24px_minmax(0,1fr)_88px_48px_52px_62px_78px_72px_88px_16px] items-center gap-x-2.5 rounded-lg bg-gray-50 px-3 text-[11px] font-semibold text-gray-400">
               <input
                 type="checkbox"
@@ -5092,14 +5302,17 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
           <!-- 卡片视图：同样的数据换一种扫读方式，点卡片等价于点行 -->
           <div v-else class="mt-3 grid flex-1 content-start gap-3 overflow-y-auto pb-2 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            <button
+            <div
               v-for="ds in libraryRows"
               :key="libraryRowId(ds)"
-              type="button"
-              class="group flex flex-col rounded-xl border border-gray-200 bg-white p-3 text-left transition-all hover:border-primary/40 hover:shadow-sm"
-              @click="selectDatasetNode(ds)"
+              class="group relative flex flex-col rounded-xl border border-gray-200 bg-white transition-all hover:border-primary/40 hover:shadow-sm"
             >
-              <div class="flex min-w-0 items-center gap-1.5">
+              <button
+                type="button"
+                class="flex flex-1 flex-col p-3 text-left"
+                @click="selectDatasetNode(ds)"
+              >
+              <div class="flex min-w-0 items-center gap-1.5 max-md:pr-9">
                 <span class="shrink-0 text-primary">
                   <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24">
                     <ellipse cx="12" cy="6.2" rx="7.6" ry="3" />
@@ -5150,7 +5363,20 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
                 <span class="text-gray-300">·</span>
                 <span class="shrink-0">{{ libraryUpdatedAtOf(ds) }}</span>
               </div>
-            </button>
+              </button>
+              <!--
+                手机端（<768px）卡片右上 ⋯：卡片主体本身就是一个 button，
+                这里必须是并列的第二个 button——把可点元素嵌进 button 是不合法的 HTML，
+                键盘 Space 也不会触发，屏幕阅读器还会读出嵌套按钮。
+              -->
+              <button
+                v-if="isPhone"
+                type="button"
+                class="absolute right-2.5 top-2.5 grid h-8 w-8 place-items-center rounded-lg border border-gray-200 bg-white text-base font-bold leading-none text-gray-500 transition-colors active:bg-gray-100"
+                :aria-label="`${ds.platform_name || ds.name} 的更多操作`"
+                @click.stop="openMobileDatasetMenu(ds)"
+              >⋯</button>
+            </div>
           </div>
 
           <!--
@@ -6257,7 +6483,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </div>
 
     <!-- Create dataset modal -->
-    <Modal :show="showCreateModal" title="创建知识库" size="max-w-xl" @close="showCreateModal = false">
+    <Modal mobile-sheet :show="showCreateModal" title="创建知识库" size="max-w-xl" @close="showCreateModal = false">
       <div class="space-y-4">
         <div>
           <label class="block text-xs font-semibold text-gray-400 mb-1.5">知识库名称 *</label>
@@ -6338,7 +6564,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
           <p v-else-if="form.visibility === 'team'" class="mt-1.5 text-[11px] text-gray-500 leading-snug">归属部门的成员（含下级部门）会自动获得只读权限；未选归属部门时会退化为授权可见。</p>
           <p v-else class="mt-1.5 text-[11px] text-gray-500 leading-snug">创建人之外的人需要你在详情页「引用与授权」里点「分配授权成员」后才能访问。</p>
         </div>
-        <div class="grid grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div>
             <label class="block text-xs font-semibold mb-1.5" :class="form.visibility === 'team' ? 'text-gray-400' : 'text-gray-300'">业务归属部门/负责人</label>
             <div data-dept-select class="relative">
@@ -6444,7 +6670,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </Modal>
 
     <!-- Edit metadata modal -->
-    <Modal :show="showEditModal" title="编辑知识库元数据" size="max-w-xl" @close="showEditModal = false">
+    <Modal mobile-sheet :show="showEditModal" title="编辑知识库元数据" size="max-w-xl" @close="showEditModal = false">
       <div class="space-y-4">
         <div>
           <label class="block text-xs font-semibold text-gray-400 mb-1.5">平台展示名称 *</label>
@@ -6469,7 +6695,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
           </div>
           <textarea v-model="form.description" class="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary" rows="2" placeholder="由 AI 自动分析生成或手动输入"></textarea>
         </div>
-        <div class="grid grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div>
             <label class="block text-xs font-semibold text-gray-400 mb-1.5">可见范围</label>
             <div data-visibility-select class="relative">
@@ -6641,7 +6867,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
               >
                 ×
               </button>
-              <div class="grid grid-cols-3 gap-2 pr-4 pt-1">
+              <div class="grid grid-cols-2 gap-2 pr-4 pt-1 md:grid-cols-3">
                 <div class="col-span-1">
                   <input 
                     v-model="q.label" 
@@ -6698,6 +6924,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
       @cancel="pendingPermissionRemoval = null"
     />
     <Modal
+      mobile-sheet
       :show="uploadConflicts.length > 0"
       title="同名文档已存在"
       size="max-w-lg"
@@ -6737,7 +6964,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
         </div>
       </div>
     </Modal>
-    <Modal :show="!!renamingDoc" title="重命名文档" size="max-w-md" @close="renamingDoc = null">
+    <Modal mobile-sheet :show="!!renamingDoc" title="重命名文档" size="max-w-md" @close="renamingDoc = null">
       <div class="space-y-4">
         <input
           v-model="docRenameValue"
@@ -6794,6 +7021,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
     <!-- Document original file preview -->
     <Modal
+      mobile-sheet
       :show="showDocPreview"
       :title="`原文件预览：${selectedDocument?.name || ''}`"
       size="max-w-5xl"
@@ -6823,7 +7051,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </Modal>
 
     <!-- 发现：看得见存在、但还没拿到权限的公共 / 部门库 -->
-    <Modal :show="showDiscover" title="发现知识库" size="max-w-3xl" @close="showDiscover = false">
+    <Modal mobile-sheet :show="showDiscover" title="发现知识库" size="max-w-3xl" @close="showDiscover = false">
       <div class="space-y-3">
         <div class="flex items-center gap-2">
           <input
@@ -6915,7 +7143,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </Modal>
 
     <!-- 申请理由 -->
-    <Modal :show="!!applyingDataset" title="申请访问知识库" size="max-w-lg" @close="applyingDataset = null">
+    <Modal mobile-sheet :show="!!applyingDataset" title="申请访问知识库" size="max-w-lg" @close="applyingDataset = null">
       <div class="space-y-3">
         <div class="rounded-xl bg-gray-50 px-3 py-2">
           <p class="text-sm font-semibold text-gray-900">{{ applyingDataset?.name }}</p>
@@ -6948,7 +7176,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
     <!-- 全平台审计（管理员）：逐库的操作日志只回答"这个库发生了什么"，
          这里回答"某个人今天动了哪些库" -->
-    <Modal :show="showGlobalAudit" title="全平台审计日志" size="max-w-5xl" @close="showGlobalAudit = false">
+    <Modal mobile-sheet :show="showGlobalAudit" title="全平台审计日志" size="max-w-5xl" @close="showGlobalAudit = false">
       <div class="space-y-3">
         <div class="flex flex-wrap items-end gap-2 rounded-xl bg-gray-50 border border-gray-200 px-3 py-2.5">
           <label class="flex flex-col gap-1">
@@ -6974,7 +7202,35 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
           <button type="button" class="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-600 hover:bg-gray-50" @click="exportGlobalAudit">导出 CSV</button>
         </div>
 
-        <div class="max-h-[60vh] overflow-y-auto border border-gray-200 rounded-xl">
+        <!-- 手机端（<768px）审计记录卡片流：6 列 whitespace-nowrap 表格在 390px 上必然横溢 -->
+        <div class="max-h-[60vh] space-y-2 overflow-y-auto md:hidden">
+          <div v-if="globalAuditLoading" class="rounded-xl border border-gray-200 bg-white px-3 py-8 text-center text-xs text-gray-400">加载中…</div>
+          <div v-else-if="globalAuditItems.length === 0" class="rounded-xl border border-dashed border-gray-200 bg-gray-50 px-3 py-8 text-center text-xs italic text-gray-400">没有匹配的记录</div>
+          <article
+            v-for="item in globalAuditItems"
+            :key="`m-audit-${item.id}`"
+            class="space-y-1.5 rounded-xl border border-gray-200 bg-white p-3"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <span class="min-w-0 flex-1 truncate text-[12.5px] font-bold text-gray-900">{{ AUDIT_ACTION_LABELS[item.action] || item.action }}</span>
+              <span
+                class="shrink-0 text-[11px] font-semibold"
+                :class="item.status_code === 200 ? 'text-emerald-600' : 'text-red-600'"
+              >{{ item.status_code === 200 ? '成功' : (item.status_code || '失败') }}</span>
+            </div>
+            <p class="truncate text-[11px] text-gray-500">
+              {{ item.dataset_id === '__global__' ? '（全局）' : (datasetNameById(item.dataset_id) || item.dataset_id) }}
+              · {{ item.user_name || item.user_id || '-' }}
+            </p>
+            <p class="font-mono text-[10.5px] text-gray-400">{{ String(item.created_at || '').replace('T', ' ').slice(0, 19) }}</p>
+            <p
+              v-if="item.error_message || item.detail"
+              class="line-clamp-2 break-words text-[11px] leading-relaxed text-gray-500"
+            >{{ item.error_message || JSON.stringify(item.detail || {}) }}</p>
+          </article>
+        </div>
+
+        <div class="hidden max-h-[60vh] overflow-x-auto overflow-y-auto rounded-xl border border-gray-200 md:block">
           <table class="min-w-full text-xs">
             <thead class="bg-gray-50 sticky top-0">
               <tr class="text-left text-gray-500">
@@ -7026,7 +7282,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </Modal>
 
     <!-- View chunks modal -->
-    <Modal :show="showChunksModal" title="文档切片内容查看" size="max-w-4xl" @close="closeChunksModal">
+    <Modal mobile-sheet :show="showChunksModal" title="文档切片内容查看" size="max-w-4xl" @close="closeChunksModal">
       <div class="space-y-4">
         <div class="flex items-center justify-between border-b pb-3">
           <div>
@@ -7168,6 +7424,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
     <!-- Transfer owner modal -->
     <Modal
+      mobile-sheet
       :show="showTransferOwnerModal"
       title="转移知识库归属人"
       size="max-w-lg"
@@ -7261,7 +7518,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </Modal>
 
     <!-- Add Permission Modal -->
-    <Modal :show="showAddPermissionModal" title="分配知识库授权成员" size="max-w-md" @close="closeAddPermissionModal">
+    <Modal mobile-sheet :show="showAddPermissionModal" title="分配知识库授权成员" size="max-w-md" @close="closeAddPermissionModal">
       <div class="space-y-4">
         <!-- 切换类型 -->
         <div>

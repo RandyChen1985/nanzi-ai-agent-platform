@@ -1,5 +1,5 @@
 <template>
-  <div class="space-y-5 relative" @click="closeMenus">
+  <div class="space-y-4 sm:space-y-5 px-3 py-3 sm:p-0 relative" @click="closeMenus">
     <!-- Full-page Sync Overlay -->
     <Teleport to="body">
       <div
@@ -13,16 +13,19 @@
     </Teleport>
 
     <!-- Header：与角色管理一致：标题在左，搜索 / 筛选 / 操作在右同一行（lg 以上）。
-         窄屏也要同一行——搜索 `flex-1` 可收缩、按钮 `shrink-0` 不换行，只有控件总宽
-         连 7rem 的搜索底线都放不下时才折行（移动端上按钮不再被挤到搜索下面单独一行） -->
-    <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-      <div class="min-w-0">
+         窄屏也要同一行——搜索 `flex-1` 可收缩、按钮 `shrink-0` 不换行；移动端（< sm）通过 order 规整为两行：
+         行 1 搜索 + 创建主按钮，行 2 筛选 + 审核 + 更多 + 刷新 -->
+    <div class="flex flex-col gap-3 sm:gap-4 lg:flex-row lg:items-center lg:justify-between">
+      <div class="hidden sm:block min-w-0">
         <h1 class="text-xl font-bold text-gray-900 sm:text-2xl">用户管理</h1>
         <p class="mt-1 text-sm text-gray-500">管理账号、身份角色与 API 访问凭证</p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
-        <div class="relative min-w-[7rem] flex-1 sm:w-56 sm:flex-none lg:w-64">
+        <div
+          class="relative min-w-[7rem] flex-1 sm:w-56 sm:flex-none lg:w-64 order-1"
+          :class="canEditUser && activeView === 'list' ? 'max-sm:min-w-[calc(100%-6.25rem)]' : ''"
+        >
           <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
             <svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -37,36 +40,38 @@
           />
         </div>
 
-        <!-- 筛选：身份 / 状态 / 部门合并进一个面板，组间用分隔线区分 -->
+        <!-- 筛选：身份 / 状态 / 部门合并进一个面板，组间用分隔线区分；移动端仅保留图标并走底部抽屉防左溢出 -->
         <div
           v-if="activeView === 'list'"
-          class="relative shrink-0"
+          class="relative shrink-0 order-3 sm:order-none"
           @click.stop
           @keydown.esc="showFilterPanel = false"
         >
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-lg border bg-white px-3 py-2 text-sm font-medium shadow-sm transition-colors"
+            class="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border bg-white px-2.5 sm:px-3 text-xs sm:text-sm font-medium shadow-sm transition-colors"
             :class="activeFilterCount ? 'border-primary/40 text-gray-800' : 'border-gray-300 text-gray-700 hover:bg-gray-50'"
             :aria-expanded="showFilterPanel"
             aria-haspopup="true"
+            title="筛选"
+            aria-label="筛选"
             @click="toggleFilterPanel"
           >
-            <FunnelIcon class="h-4 w-4" :class="activeFilterCount ? 'text-primary' : 'text-gray-400'" />
-            筛选
+            <FunnelIcon class="h-4 w-4 shrink-0" :class="activeFilterCount ? 'text-primary' : 'text-gray-400'" />
+            <span class="hidden sm:inline">筛选</span>
             <span
               v-if="activeFilterCount"
               class="inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-primary/10 px-1 text-[10px] font-bold text-primary"
             >{{ activeFilterCount }}</span>
             <ChevronDownIcon
-              class="h-4 w-4 text-gray-400 transition-transform"
+              class="hidden sm:block h-4 w-4 text-gray-400 transition-transform"
               :class="{ 'rotate-180': showFilterPanel }"
             />
           </button>
 
           <div
             v-if="showFilterPanel"
-            class="absolute right-0 z-30 mt-1.5 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-gray-200 bg-white p-3 shadow-lg"
+            class="hidden md:block absolute right-0 z-30 mt-1.5 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-gray-200 bg-white p-3 shadow-lg"
             role="group"
             aria-label="筛选条件"
           >
@@ -152,25 +157,25 @@
 
         <button
           type="button"
-          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-50 hover:text-primary"
+          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-50 hover:text-primary order-6 sm:order-none"
           title="刷新列表"
           @click="fetchUsers"
         >
             <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" />
           </button>
 
-          <div v-if="showMoreMenuPanel" class="relative shrink-0" @click.stop>
+          <div v-if="showMoreMenuPanel" class="relative shrink-0 order-5 sm:order-none" @click.stop>
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50"
-              @click="showMoreMenu = !showMoreMenu; openRowMenuId = null"
+              class="inline-flex h-9 items-center gap-1 sm:gap-1.5 whitespace-nowrap rounded-lg border border-gray-300 bg-white px-2.5 sm:px-3 text-xs sm:text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50"
+              @click="showMoreMenu = !showMoreMenu; showFilterPanel = false; openRowMenuId = null; openRowMenuUser = null"
             >
               更多
               <ChevronDownIcon class="h-4 w-4 text-gray-400" :class="{ 'rotate-180': showMoreMenu }" />
             </button>
             <div
               v-if="showMoreMenu"
-              class="absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-gray-200 bg-white py-1 shadow-lg"
+              class="hidden md:block absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-gray-200 bg-white py-1 shadow-lg"
             >
               <button
                 v-if="showSsoSync && canEditUser"
@@ -218,7 +223,8 @@
         <button
           v-if="isAdmin"
           type="button"
-          class="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-50 hover:text-primary"
+          class="relative inline-flex h-9 w-9 max-sm:w-auto max-sm:px-2.5 max-sm:gap-1.5 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-50 hover:text-primary order-4 sm:order-none"
+          :class="activeView === 'list' ? 'max-sm:flex-1' : ''"
           :title="pendingReviewCount ? `审核：${pendingReviewCount} 条待处理的资源访问申请` : '审核：资源访问申请'"
           aria-label="审核"
           @click="openAccessReviews"
@@ -227,17 +233,18 @@
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v6c0 4.2-2.9 8.1-7 9-4.1-.9-7-4.8-7-9V6l7-3z" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.5l2 2 4-4" />
           </svg>
+          <span class="sm:hidden text-xs font-medium text-gray-700">审核</span>
           <span
             v-if="pendingReviewCount"
             class="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white ring-2 ring-white"
           >{{ pendingReviewCount }}</span>
         </button>
 
-        <!-- 创建用户：主操作放最后，与角色管理一致 -->
+        <!-- 创建用户：主操作放最后，与角色管理一致；移动端通过 order-2 置顶至第 1 行右侧 -->
         <button
           v-if="canEditUser && activeView === 'list'"
           type="button"
-          class="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white shadow-sm transition-all hover:bg-primary-dark"
+          class="inline-flex shrink-0 items-center justify-center gap-1.5 sm:gap-2 rounded-lg bg-primary px-3.5 sm:px-4 py-2 text-sm font-medium text-white shadow-sm transition-all hover:bg-primary-dark order-2 sm:order-none"
           @click="openCreateDialog"
         >
           <PlusIcon class="h-4 w-4" />
@@ -277,15 +284,15 @@
     <!-- 批量启用 / 禁用操作条 -->
     <div
       v-if="canEditUser && selectedUserIds.length > 0"
-      class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-primary/20 bg-primary/5 px-4 py-2.5"
+      class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 sm:px-4"
     >
       <span class="text-sm font-medium text-primary-dark">
         已选 <span class="font-bold">{{ selectedUserIds.length }}</span> 个用户
       </span>
-      <div class="ml-auto flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-1.5 sm:ml-auto sm:gap-2 w-full sm:w-auto">
         <button
           type="button"
-          class="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-sm font-medium text-emerald-700 shadow-sm transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-lg border border-emerald-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-emerald-700 shadow-sm transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="batchSubmitting"
           @click="openBatchStatusDialog(1)"
         >
@@ -293,7 +300,7 @@
         </button>
         <button
           type="button"
-          class="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-600 shadow-sm transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-lg border border-red-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-red-600 shadow-sm transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="batchSubmitting"
           @click="openBatchStatusDialog(0)"
         >
@@ -301,7 +308,7 @@
         </button>
         <button
           type="button"
-          class="rounded-lg border border-primary/25 bg-white px-3 py-1.5 text-sm font-medium text-primary-dark shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-lg border border-primary/25 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-primary-dark shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="batchSubmitting || batchSettingPassword"
           @click="openBatchPasswordDialog"
         >
@@ -309,7 +316,7 @@
         </button>
         <button
           type="button"
-          class="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm font-medium text-amber-700 shadow-sm transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-lg border border-amber-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-amber-700 shadow-sm transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="!mailServiceAvailable || batchSubmitting || batchSettingPassword || batchResetting"
           :title="
             mailServiceAvailable
@@ -322,7 +329,7 @@
         </button>
         <button
           type="button"
-          class="rounded-lg px-3 py-1.5 text-sm text-gray-500 transition-colors hover:bg-white hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-lg px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm text-gray-500 transition-colors hover:bg-white hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="batchSubmitting"
           @click="clearSelection"
         >
@@ -384,10 +391,10 @@
               </p>
             </div>
 
-            <div v-if="canEditUser" class="flex shrink-0 items-center gap-2">
+            <div v-if="canEditUser" class="flex flex-wrap shrink-0 items-center gap-2">
               <button
                 type="button"
-                class="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                class="flex-1 sm:flex-none rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
                 :disabled="reviewSubmittingId === user.id"
                 @click="openApproveDialog(user)"
               >
@@ -395,7 +402,7 @@
               </button>
               <button
                 type="button"
-                class="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-600 shadow-sm transition-colors hover:bg-red-50 disabled:opacity-50"
+                class="flex-1 sm:flex-none rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-600 shadow-sm transition-colors hover:bg-red-50 disabled:opacity-50"
                 :disabled="reviewSubmittingId === user.id"
                 @click="openRejectDialog(user)"
               >
@@ -443,22 +450,22 @@
 
     <!-- 微信绑定视图：一行 = 一条绑定记录（同一账号将来可能挂多个微信身份） -->
     <template v-if="activeView === 'wechat'">
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex items-center gap-2">
         <input
           v-model="bindingSearch"
           type="search"
           placeholder="搜索用户名 / 姓名"
-          class="w-64 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:ring-2 focus:ring-primary/30"
+          class="flex-1 min-w-0 sm:w-64 sm:flex-none rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-primary focus:ring-2 focus:ring-primary/30"
           @keyup.enter="bindingPage = 1; fetchBindings()"
         />
         <button
           type="button"
-          class="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+          class="shrink-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
           @click="bindingPage = 1; fetchBindings()"
         >查询</button>
       </div>
 
-      <div class="bg-white border border-gray-200 shadow-sm rounded-lg">
+      <div v-if="!isMobile" class="bg-white border border-gray-200 shadow-sm rounded-lg">
         <div class="overflow-x-auto">
           <table class="min-w-full divide-y divide-gray-200">
             <thead class="bg-gray-50">
@@ -516,6 +523,66 @@
             <button
               type="button"
               class="rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              :disabled="bindingPage >= bindingTotalPages"
+              @click="bindingPage < bindingTotalPages && (bindingPage++, fetchBindings())"
+            >下一页</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 微信绑定移动端卡片视图 -->
+      <div v-else class="space-y-3">
+        <div
+          v-if="!bindingLoading && bindings.length === 0"
+          class="bg-white border border-gray-200 rounded-xl px-5 py-10 text-center text-sm text-gray-500"
+        >
+          暂无微信绑定记录
+        </div>
+        <div
+          v-for="row in bindings"
+          :key="row.id"
+          class="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden"
+        >
+          <div class="p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <span class="text-sm font-bold text-gray-900">{{ row.user_name }}</span>
+                <span class="ml-1.5 font-mono text-xs text-gray-400">#{{ row.user_id }}</span>
+              </div>
+              <span class="font-mono text-[11px] text-gray-400 shrink-0">{{ row.last_login_at || '—' }}</span>
+            </div>
+            <div class="grid grid-cols-[64px_1fr] gap-x-2 gap-y-1.5 rounded-lg border border-gray-100 bg-gray-50/80 p-2.5 text-xs">
+              <span class="text-gray-400">AppID</span>
+              <span class="font-mono text-gray-700 break-all">{{ row.appid }}</span>
+              <span class="text-gray-400">OpenID</span>
+              <span class="font-mono text-gray-700 break-all">{{ row.openid_masked }}</span>
+              <span class="text-gray-400">UnionID</span>
+              <span class="font-mono text-gray-700 break-all">{{ row.unionid_masked || '—' }}</span>
+              <span class="text-gray-400">绑定时间</span>
+              <span class="font-mono text-gray-500">{{ row.created_at || '—' }}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="w-full h-9 border-t border-gray-100 bg-gray-50/50 text-xs font-semibold text-primary hover:bg-primary/5 transition-colors"
+            title="复制完整 openid（会记入日志）"
+            @click="copyBindingIdentity(row)"
+          >复制完整 OpenID</button>
+        </div>
+        <div class="bg-white border border-gray-200 rounded-xl px-4 py-3 flex flex-col gap-2.5 items-center">
+          <div class="text-xs text-gray-600">
+            共 {{ bindingTotal }} 条，第 {{ bindingPage }}/{{ bindingTotalPages || 1 }} 页
+          </div>
+          <div class="flex gap-2 w-full">
+            <button
+              type="button"
+              class="flex-1 rounded-lg border border-gray-300 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              :disabled="bindingPage <= 1"
+              @click="bindingPage > 1 && (bindingPage--, fetchBindings())"
+            >上一页</button>
+            <button
+              type="button"
+              class="flex-1 rounded-lg border border-gray-300 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
               :disabled="bindingPage >= bindingTotalPages"
               @click="bindingPage < bindingTotalPages && (bindingPage++, fetchBindings())"
             >下一页</button>
@@ -758,19 +825,37 @@
         </div>
       </div>
 
-      <!-- Mobile Card List -->
+      <!-- Mobile Card List（方案 A：顶部全选条 + 卡片底部等宽带字操作栏 + 更多底部动作表） -->
       <div v-else class="space-y-3">
+        <div class="flex items-center justify-between px-0.5 text-xs text-gray-500">
+          <label v-if="canEditUser" class="inline-flex cursor-pointer select-none items-center gap-2">
+            <input
+              type="checkbox"
+              class="h-4 w-4 cursor-pointer rounded border-gray-300 text-primary focus:ring-2 focus:ring-primary/30"
+              :checked="isAllPageSelected"
+              :indeterminate.prop="isPagePartiallySelected"
+              :disabled="users.length === 0"
+              aria-label="全选当前页用户"
+              @change="toggleSelectAllPage"
+            />
+            <span>全选本页 ({{ users.length }})</span>
+          </label>
+          <span v-else class="text-gray-400">用户列表</span>
+          <span class="font-mono text-[11px] text-gray-400 tabular-nums">共 {{ total }} 位用户</span>
+        </div>
+
         <div
           v-for="user in users"
           :key="user.id"
-          class="bg-white border rounded-lg p-4 shadow-sm"
+          class="bg-white border rounded-xl shadow-sm overflow-hidden"
           :class="
             selectedUserIds.includes(user.id)
-              ? 'border-primary/25 ring-1 ring-primary/20'
+              ? 'border-primary/40 ring-1 ring-primary/20'
               : 'border-gray-200'
           "
         >
-          <div class="flex justify-between items-start gap-3">
+          <div class="p-3.5">
+          <div class="flex justify-between items-start gap-2.5">
             <div v-if="canEditUser" class="pt-0.5 shrink-0">
               <input
                 type="checkbox"
@@ -782,6 +867,11 @@
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5 min-w-0">
+                <span
+                  v-if="user.wechat_bound"
+                  class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 bg-emerald-50"
+                  title="该账号已绑定微信（小程序微端）"
+                >微信</span>
                 <h3 class="text-base font-semibold text-gray-900 truncate">
                   {{ user.user_name }}
                 </h3>
@@ -834,53 +924,54 @@
 
           <p v-if="user.remark" class="mt-2 text-xs text-gray-500 truncate">{{ user.remark }}</p>
 
-          <div
-            v-if="user.role_names && user.role_names.length > 0"
-            class="flex flex-wrap gap-1 mt-2"
-          >
-            <span
-              v-for="(rname, idx) in user.role_names"
-              :key="idx"
-              class="bg-gray-50 text-gray-500 px-1.5 py-0.5 text-[9px] rounded border border-gray-100"
-            >
-              {{ rname }}
-            </span>
+            <div class="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
+              <div
+                v-if="user.role_names && user.role_names.length > 0"
+                class="flex flex-wrap gap-1"
+              >
+                <span
+                  v-for="(rname, idx) in user.role_names"
+                  :key="idx"
+                  class="bg-gray-50 text-gray-500 px-1.5 py-0.5 text-[10px] rounded border border-gray-100"
+                >
+                  {{ rname }}
+                </span>
+              </div>
+              <span class="ml-auto text-[10.5px] text-gray-400 font-mono tabular-nums">{{ formatDate(user.created_at).split(" ")[0] }}</span>
+            </div>
           </div>
 
-          <div class="flex justify-between items-center pt-3 mt-3 border-t border-gray-100">
-            <span class="text-[10px] text-gray-400 font-mono">{{ formatDate(user.created_at).split(" ")[0] }}</span>
-            <div v-if="hasAnyRowAction" class="flex items-center gap-1">
-              <button v-if="canEditUser" @click="editUser(user)" class="p-1.5 rounded-lg text-primary hover:bg-primary/5" title="编辑">
-                <PencilSquareIcon class="w-4 h-4" />
-              </button>
-              <button v-if="canViewUserKey" @click="viewApiKey(user)" class="p-1.5 rounded-lg text-gray-500 hover:bg-primary/5" title="密钥">
-                <KeyIcon class="w-4 h-4" />
-              </button>
-              <button v-if="canEditUser" @click="openSetPasswordDialog(user)" class="p-1.5 rounded-lg text-gray-500 hover:bg-emerald-50" title="密码">
-                <LockClosedIcon class="w-4 h-4" />
-              </button>
-              <button
-                v-if="canEditUser && user.two_factor_enabled"
-                @click="openDisable2FADialog(user)"
-                class="p-1.5 rounded-lg text-primary hover:bg-primary/5"
-                title="关闭 2FA"
-              >
-                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2z" />
-                </svg>
-              </button>
-              <button v-if="canResetUserKey" @click="regenerateApiKey(user)" class="p-1.5 rounded-lg text-gray-500 hover:bg-amber-50" title="重置 Key">
-                <ArrowPathIcon class="w-4 h-4" />
-              </button>
-              <button
-                v-if="canDeleteUser && user.user_name !== 'admin'"
-                @click="confirmDelete(user)"
-                class="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50"
-                title="删除"
-              >
-                <TrashIcon class="w-4 h-4" />
-              </button>
-            </div>
+          <div
+            v-if="canEditUser || canViewUserKey || hasRowMoreActionsFor(user)"
+            class="flex divide-x divide-gray-100 border-t border-gray-100 bg-gray-50/50"
+          >
+            <button
+              v-if="canEditUser"
+              type="button"
+              class="flex-1 h-9 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-primary hover:bg-primary/5 transition-colors"
+              @click="editUser(user)"
+            >
+              <PencilSquareIcon class="w-3.5 h-3.5" />
+              <span>编辑</span>
+            </button>
+            <button
+              v-if="canViewUserKey"
+              type="button"
+              class="flex-1 h-9 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100/70 transition-colors"
+              @click="viewApiKey(user)"
+            >
+              <KeyIcon class="w-3.5 h-3.5 text-gray-500" />
+              <span>密钥</span>
+            </button>
+            <button
+              v-if="hasRowMoreActionsFor(user)"
+              type="button"
+              class="flex-1 h-9 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100/70 transition-colors"
+              @click.stop="toggleRowMenu(user, $event)"
+            >
+              <EllipsisHorizontalIcon class="w-4 h-4 text-gray-500" />
+              <span>更多</span>
+            </button>
           </div>
         </div>
 
@@ -909,10 +1000,174 @@
     </div>
     </template>
 
-    <!-- 行内「更多」菜单：Teleport 到 body，避免被表格 overflow 裁切 -->
+    <!-- 移动端底部筛选抽屉（Bottom Sheet）：彻底避免移动端 Popover 向左溢出屏幕 -->
     <Teleport to="body">
       <div
-        v-if="openRowMenuUser"
+        v-if="showFilterPanel && isMobile"
+        class="fixed inset-0 z-[200] flex flex-col justify-end bg-slate-900/45"
+        role="dialog"
+        aria-modal="true"
+        aria-label="移动端筛选用户"
+        @click.self="showFilterPanel = false"
+      >
+        <div class="flex max-h-[82dvh] flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl" @click.stop>
+          <div class="flex justify-center py-2.5" @click="showFilterPanel = false">
+            <span class="h-1 w-9 rounded-full bg-gray-300"></span>
+          </div>
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 pb-2.5">
+            <div class="flex items-center gap-2">
+              <span class="text-sm font-bold text-gray-900">筛选用户</span>
+              <span class="text-xs text-gray-400">{{ activeFilterCount ? `已选 ${activeFilterCount} 项` : '全部用户' }}</span>
+            </div>
+            <button
+              type="button"
+              class="rounded-md px-2 py-0.5 text-xs text-gray-500 hover:bg-gray-100"
+              @click="showFilterPanel = false"
+            >关闭</button>
+          </div>
+          <div class="space-y-4 overflow-y-auto px-4 py-3.5">
+            <div>
+              <p class="mb-2 text-xs font-semibold text-gray-500">身份</p>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  v-for="opt in roleFilterOptions"
+                  :key="`mob-role-${opt.value}`"
+                  type="button"
+                  class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+                  :class="roleFilter === opt.value
+                    ? 'border-primary bg-primary/10 text-primary font-semibold'
+                    : 'border-gray-200 bg-white text-gray-600'"
+                  @click="setRoleFilter(opt.value)"
+                >{{ opt.label }}</button>
+              </div>
+            </div>
+
+            <div class="border-t border-gray-100 pt-3.5">
+              <p class="mb-2 text-xs font-semibold text-gray-500">状态</p>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  v-for="opt in statusFilterOptions"
+                  :key="`mob-status-${opt.value}`"
+                  type="button"
+                  class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+                  :class="statusFilter === opt.value
+                    ? 'border-primary bg-primary/10 text-primary font-semibold'
+                    : 'border-gray-200 bg-white text-gray-600'"
+                  @click="setStatusFilter(opt.value)"
+                >{{ opt.label }}</button>
+              </div>
+            </div>
+
+            <div v-if="deptOptions.length" class="border-t border-gray-100 pt-3.5">
+              <p class="mb-2 text-xs font-semibold text-gray-500">部门</p>
+              <select
+                v-model="deptFilter"
+                class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                @change="applyFilters"
+              >
+                <option value="">全部部门</option>
+                <option v-for="dept in deptOptions" :key="dept.id" :value="String(dept.id)">
+                  {{ "\u3000".repeat(dept.depth) }}{{ dept.name }}
+                </option>
+              </select>
+              <label
+                v-if="deptFilter"
+                class="mt-2.5 inline-flex items-center gap-2 text-xs text-gray-600"
+              >
+                <input
+                  v-model="includeSub"
+                  type="checkbox"
+                  class="h-4 w-4 rounded border-gray-300"
+                  @change="applyFilters"
+                />
+                含子部门
+              </label>
+            </div>
+          </div>
+          <div class="grid grid-cols-[1fr_1.6fr] gap-2.5 border-t border-gray-100 bg-gray-50/70 px-4 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
+            <button
+              type="button"
+              class="h-9 rounded-lg border border-gray-300 bg-white text-xs font-medium text-gray-700 disabled:opacity-45"
+              :disabled="!hasActiveFilters"
+              @click="resetFilters"
+            >清除全部</button>
+            <button
+              type="button"
+              class="h-9 rounded-lg bg-primary text-xs font-semibold text-white hover:bg-primary-dark"
+              @click="showFilterPanel = false"
+            >查看结果 ({{ total }})</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端顶部「更多」底部动作表 -->
+    <Teleport to="body">
+      <div
+        v-if="showMoreMenu && isMobile"
+        class="fixed inset-0 z-[200] flex flex-col justify-end bg-slate-900/45"
+        role="dialog"
+        aria-modal="true"
+        @click.self="showMoreMenu = false"
+      >
+        <div class="overflow-hidden rounded-t-2xl bg-white pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl" @click.stop>
+          <div class="flex justify-center py-2.5" @click="showMoreMenu = false">
+            <span class="h-1 w-9 rounded-full bg-gray-300"></span>
+          </div>
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 pb-2.5">
+            <span class="text-sm font-bold text-gray-900">更多管理操作</span>
+            <button
+              type="button"
+              class="rounded-md px-2 py-0.5 text-xs text-gray-500 hover:bg-gray-100"
+              @click="showMoreMenu = false"
+            >关闭</button>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <button
+              v-if="showSsoSync && canEditUser"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+              @click="showMoreMenu = false; openSsoModal()"
+            >
+              <UserGroupIcon class="h-4 w-4 text-primary" />
+              同步 SSO 用户
+            </button>
+            <button
+              v-if="canEditUser"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+              @click="showMoreMenu = false; showThirdPartyDrawer = true"
+            >
+              <ArrowPathIcon class="h-4 w-4 text-primary" />
+              同步第三方用户
+            </button>
+            <button
+              v-if="canEditUser"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+              @click="showMoreMenu = false; showImportDialog = true"
+            >
+              <ArrowUpTrayIcon class="h-4 w-4 text-emerald-500" />
+              批量导入用户
+            </button>
+            <button
+              v-if="canEditUser"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+              @click="showMoreMenu = false; showSystemQuotaModal = true"
+            >
+              <ChartBarIcon class="h-4 w-4 text-amber-500" />
+              系统默认额度
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 行内「更多」菜单：桌面端固定浮层，移动端升级为底部动作表（清晰文字防误触） -->
+    <Teleport to="body">
+      <div
+        v-if="openRowMenuUser && !isMobile"
         class="fixed w-40 bg-white border border-gray-200 rounded-xl shadow-lg py-1 z-[200]"
         :style="rowMenuStyle"
         @click.stop
@@ -965,6 +1220,81 @@
           <TrashIcon class="w-4 h-4" />
           删除用户
         </button>
+      </div>
+
+      <div
+        v-if="openRowMenuUser && isMobile"
+        class="fixed inset-0 z-[200] flex flex-col justify-end bg-slate-900/45"
+        role="dialog"
+        aria-modal="true"
+        @click.self="closeMenus"
+      >
+        <div class="overflow-hidden rounded-t-2xl bg-white pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl" @click.stop>
+          <div class="flex justify-center py-2.5" @click="closeMenus">
+            <span class="h-1 w-9 rounded-full bg-gray-300"></span>
+          </div>
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 pb-2.5">
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="truncate text-sm font-bold text-gray-900">{{ openRowMenuUser.user_name }}</span>
+              <span class="shrink-0 font-mono text-xs text-gray-400">#{{ openRowMenuUser.id }}</span>
+            </div>
+            <button
+              type="button"
+              class="shrink-0 rounded-md px-2 py-0.5 text-xs text-gray-500 hover:bg-gray-100"
+              @click="closeMenus"
+            >关闭</button>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <button
+              v-if="canEditUser"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+              @click="openSetPasswordDialog(openRowMenuUser); closeMenus()"
+            >
+              <LockClosedIcon class="w-4 h-4 text-emerald-500" />
+              设置密码
+            </button>
+            <button
+              v-if="canEditUser && openRowMenuUser.two_factor_enabled"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-primary-dark hover:bg-primary/5"
+              @click="openDisable2FADialog(openRowMenuUser); closeMenus()"
+            >
+              <svg class="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+              </svg>
+              关闭 2FA
+            </button>
+            <button
+              v-if="canResetUserKey"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+              @click="regenerateApiKey(openRowMenuUser); closeMenus()"
+            >
+              <ArrowPathIcon class="w-4 h-4 text-amber-500" />
+              重置 API Key
+            </button>
+            <button
+              v-if="canEditUser && canResendReviewMail(openRowMenuUser)"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+              :disabled="resendingMailId === openRowMenuUser.id"
+              @click="resendReviewMail(openRowMenuUser.id, reviewApprovedFor(openRowMenuUser)); closeMenus()"
+            >
+              <ArrowPathIcon class="w-4 h-4 text-amber-500" :class="{ 'animate-spin': resendingMailId === openRowMenuUser.id }" />
+              重发通知邮件
+            </button>
+            <button
+              v-if="canDeleteUser && openRowMenuUser.user_name !== 'admin'"
+              type="button"
+              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium text-red-600 hover:bg-red-50"
+              @click="confirmDelete(openRowMenuUser); closeMenus()"
+            >
+              <TrashIcon class="w-4 h-4" />
+              删除用户
+            </button>
+          </div>
+        </div>
       </div>
     </Teleport>
 
@@ -3026,6 +3356,10 @@ const showMoreMenuPanel = computed(() => canEditUser.value);
 const hasRowMoreActions = computed(
   () => canEditUser.value || canResetUserKey.value || canDeleteUser.value,
 );
+const hasRowMoreActionsFor = (user: any) =>
+  canEditUser.value ||
+  canResetUserKey.value ||
+  (canDeleteUser.value && user?.user_name !== "admin");
 const hasAnyRowAction = computed(
   () => canEditUser.value || canViewUserKey.value || hasRowMoreActions.value,
 );
@@ -3481,6 +3815,7 @@ const setStatusFilter = (value: string) => {
 };
 const toggleRowMenu = (user: any, event?: MouseEvent) => {
   showMoreMenu.value = false;
+  showFilterPanel.value = false;
   if (openRowMenuId.value === user.id) {
     openRowMenuId.value = null;
     openRowMenuUser.value = null;

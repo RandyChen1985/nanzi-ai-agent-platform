@@ -286,11 +286,30 @@ def _copy_limited(source, target: str, state: _ExtractState) -> int:
     return written
 
 
+#: 成员名解码的尝试顺序。UTF-8 必须排在 GBK 前面：UTF-8 的多字节序列有结构约束
+#: （续字节必须是 10xxxxxx），随机 GBK 字节很难碰巧构成合法 UTF-8；反之 GBK 几乎
+#: 任意字节对都能解出汉字，排在前面就会把「UTF-8 编码但没设 UTF-8 flag」的包解成
+#: 乱码而且不报错。GB18030 作为 GBK 的超集兜底生僻字。
+_NAME_ENCODINGS = ("utf-8", "gb18030", "gbk")
+
+
+def _decode_member_name(raw: bytes) -> str | None:
+    """按 ``_NAME_ENCODINGS`` 顺序严格解码，全失败返回 ``None``。"""
+    for encoding in _NAME_ENCODINGS:
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
 def _zip_member_filename(info: zipfile.ZipInfo) -> str:
     """zip 文件名字节流解码。
 
-    ZIP 规范里只有设置了 UTF-8 flag（0x800）才是 UTF-8；否则 zipfile 按 cp437
-    解码。国内打包工具常写 GBK 却不设 flag，这里按 cp437 → gbk 回退还原。
+    ZIP 规范里只有设了 UTF-8 flag（0x800）才是 UTF-8；否则 zipfile 按 cp437 解码。
+    实际场景两头都有：国内打包工具常写 GBK 却不设 flag，也有工具写 UTF-8 却不设
+    flag（实测「中文文件名.txt」会被解成「Σ╕¡µûçµûçΣ╗╢σÉì.txt」）。所以无 flag 时
+    把 cp437 的结果还原成原始字节，再按 UTF-8 → GB18030 → GBK 逐个严试。
     """
     name = info.filename
     if not name or (info.flag_bits & 0x800):
@@ -299,11 +318,24 @@ def _zip_member_filename(info: zipfile.ZipInfo) -> str:
         raw = name.encode("cp437")
     except UnicodeEncodeError:
         return name
-    try:
-        decoded = raw.decode("gbk")
-    except UnicodeDecodeError:
+    return _decode_member_name(raw) or name
+
+
+def _tar_member_filename(name: str) -> str:
+    r"""tar 成员名修复。
+
+    ``tarfile`` 默认按 UTF-8 + ``surrogateescape`` 解码：PAX/GNU 里正常写 UTF-8 的包
+    没问题，但 GBK 打包的 tar 会留下一串 ``\udcXX`` 代理字符，直接用这个字符串建文件
+    会抛 ``OSError: Operation not permitted``（实测如此，表现为「解压失败」而不是乱码）。
+    这里只在确实存在代理字符时才重新解码，正常名字原样返回。
+    """
+    if not name or not any("\udc80" <= ch <= "\udcff" for ch in name):
         return name
-    return decoded or name
+    try:
+        raw = name.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return name
+    return _decode_member_name(raw) or name
 
 
 def _extract_zip(archive: str, state: _ExtractState) -> None:
@@ -347,22 +379,24 @@ def _extract_tar(archive: str, state: _ExtractState) -> None:
             raise ArchiveExtractError("解压后体积超过上限，已中止并回滚。", 413)
 
         for member in members:
+            # 成员名先归一：GBK 打包的 tar 会带 surrogate 代理字符，见 _tar_member_filename
+            member_name = _tar_member_filename(member.name)
             if member.isdir():
-                target = _member_target(state.final_dir, member.name)
+                target = _member_target(state.final_dir, member_name)
                 _ensure_dir(target, state.created_dirs)
                 continue
             # 符号链接 / 硬链接 / 设备文件一律不解：它们能把写入引到包外。
             if not member.isfile():
-                state.skip(member.name, "not_regular_file")
+                state.skip(member_name, "not_regular_file")
                 continue
-            target = _member_target(state.final_dir, member.name)
+            target = _member_target(state.final_dir, member_name)
             if os.path.lexists(target):
-                state.skip(member.name, "exists")
+                state.skip(member_name, "exists")
                 continue
             _ensure_dir(os.path.dirname(target), state.created_dirs)
             source = tf.extractfile(member)
             if source is None:
-                state.skip(member.name, "unreadable")
+                state.skip(member_name, "unreadable")
                 continue
             with source:
                 written = _copy_limited(source, target, state)

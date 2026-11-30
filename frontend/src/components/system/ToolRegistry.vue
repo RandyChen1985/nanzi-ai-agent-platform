@@ -853,6 +853,17 @@ const loadScriptToolCount = async () => {
 
 defineExpose({ refresh: fetchTools })
 
+// 移动端（<768px）工具操作与单行更多 Bottom Sheet
+const showMobileToolActionsSheet = ref(false)
+const mobileActionTool = ref<SysApiTool | null>(null)
+const runMobileToolAction = (action: 'clone' | 'delete') => {
+  const target = mobileActionTool.value
+  mobileActionTool.value = null
+  if (!target) return
+  if (action === 'clone') cloneTool(target)
+  else deleteTool(target)
+}
+
 onMounted(() => {
   fetchTools()
   loadScriptToolCount()
@@ -868,7 +879,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="h-full min-h-0 overflow-y-auto pb-6 p-1 registry-scroll">
+  <div class="h-full min-h-0 overflow-y-auto overflow-x-hidden pb-6 p-1 registry-scroll">
       <div class="bg-white shadow rounded-lg overflow-hidden">
          <!-- 工具类型：两类工具的形态差别大，用卡片内 tab 分流，而不是塞进一张表 -->
          <div class="flex items-center gap-1 border-b border-gray-100 px-4 pt-3" role="tablist" aria-label="工具类型">
@@ -898,17 +909,60 @@ onBeforeUnmount(() => {
             </button>
          </div>
          <div v-if="activeToolType === 'api'">
-         <div class="p-4 border-b border-gray-100 space-y-3">
-            <!-- 第一行只放标题与说明，操作全部下移到搜索行，与「脚本工具」页保持同一版式 -->
-            <div>
+         <div class="p-3 md:p-4 border-b border-gray-100 space-y-2.5 md:space-y-3">
+            <!-- 第一行只放标题与说明（移动端隐藏重复大标题与长说明，首屏让给列表） -->
+            <div class="hidden md:block">
                 <h3 class="text-lg font-medium text-gray-900 whitespace-nowrap">工具注册表</h3>
                 <p class="mt-1 text-sm text-gray-500">
                     API 工具：平台代你发 HTTP 请求；导出时凭据只留占位符，导入后需要补自己的值。
                 </p>
             </div>
-            <!-- 第二行：搜索 + 一个「筛选」入口。三个下拉常驻会把搜索框挤窄、占掉列表首屏，
-                 收进面板后与「用户管理」页面保持同一套交互 -->
-            <div class="flex flex-wrap items-center gap-2">
+            <!-- 移动端（<768px）1 行紧凑工具条：筛选与添加/导入导出统一切为 Bottom Sheet -->
+            <div class="flex md:hidden items-center gap-1.5">
+                <input
+                    v-model="toolSearchQuery"
+                    type="search"
+                    placeholder="搜索名称、描述或 URL..."
+                    class="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+                <button
+                    type="button"
+                    class="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-medium shadow-sm transition-colors"
+                    :class="activeToolFilterCount ? 'border-primary/40 bg-primary/5 text-primary' : 'border-gray-300 bg-white text-gray-700'"
+                    @click="showToolFilterPanel = true"
+                >
+                    筛选
+                    <span
+                        v-if="activeToolFilterCount"
+                        class="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-white"
+                    >{{ activeToolFilterCount }}</span>
+                </button>
+                <button
+                    v-if="canSave"
+                    type="button"
+                    class="shrink-0 rounded-lg bg-primary px-2.5 py-2 text-xs font-medium text-white shadow-sm hover:bg-primary-dark"
+                    @click.stop="showMobileToolActionsSheet = true"
+                >+ 操作</button>
+            </div>
+            <!-- 移动端选中后浮出的批量操作条 -->
+            <div
+                v-if="canSave && selectedToolIds.size > 0"
+                class="flex md:hidden flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs"
+            >
+                <span class="font-medium text-gray-700">已选 {{ selectedToolIds.size }} 个</span>
+                <button
+                    type="button"
+                    class="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-white"
+                    @click="openBatchGroupModal"
+                >批量设置分组</button>
+                <button
+                    type="button"
+                    class="ml-auto text-gray-500"
+                    @click="selectedToolIds = new Set()"
+                >取消</button>
+            </div>
+            <!-- 第二行：搜索 + 一个「筛选」入口（桌面端 md 及以上保持原版式） -->
+            <div class="hidden md:flex flex-wrap items-center gap-2">
                 <input
                     v-model="toolSearchQuery"
                     type="search"
@@ -1123,7 +1177,7 @@ onBeforeUnmount(() => {
             >筛出并批量归类</button>
          </div>
          <div v-if="loading" class="p-8 text-center text-gray-400">加载中...</div>
-         <div v-else class="overflow-x-auto">
+         <div v-else>
          <div v-for="group in displayGroups" :key="group.key" :class="viewMode === 'group' ? 'border-b border-gray-100 last:border-b-0' : ''">
             <div v-if="viewMode === 'group'" class="flex items-center gap-2 bg-gray-50/80 px-4 py-2">
                 <button
@@ -1147,6 +1201,98 @@ onBeforeUnmount(() => {
                     @click="selectGroupTools(group)"
                 >{{ isGroupAllSelected(group) ? '取消本组' : '全选本组' }}</button>
             </div>
+
+         <!-- 移动端（<768px）API 工具卡片流：告别 900px 宽表 -->
+         <div v-show="!isGroupCollapsed(group.key)" class="md:hidden p-2.5 space-y-2.5 bg-gray-50/50">
+            <div v-if="group.tools.length === 0" class="py-10 text-center text-gray-400 text-xs">
+                {{ hasToolFilters ? '暂无匹配工具' : '暂无工具配置' }}
+            </div>
+            <div
+                v-for="t in group.tools"
+                :key="`mobile-tool-${t.id}`"
+                class="rounded-xl border border-gray-200/80 bg-white overflow-hidden shadow-2xs"
+                :class="selectedToolIds.has(t.id) ? 'border-primary/40 ring-1 ring-primary/20' : ''"
+            >
+                <div class="p-3">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="flex items-start gap-2 min-w-0 flex-1">
+                            <input
+                                v-if="canSave"
+                                type="checkbox"
+                                class="mt-0.5 h-4 w-4 shrink-0 text-primary focus:ring-primary border-gray-300 rounded"
+                                :checked="selectedToolIds.has(t.id)"
+                                :aria-label="`选择工具 ${t.name}`"
+                                @change="toggleToolSelection(t.id)"
+                            />
+                            <div class="min-w-0 flex-1">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                        class="px-1.5 py-0.5 inline-flex whitespace-nowrap text-[10px] font-bold rounded-full"
+                                        :class="{'bg-green-100 text-green-800': t.method === 'GET', 'bg-primary/10 text-blue-800': t.method === 'POST', 'bg-yellow-100 text-yellow-800': t.method === 'PUT', 'bg-red-100 text-red-800': t.method === 'DELETE'}"
+                                    >{{ t.method }}</span>
+                                    <span class="text-sm font-semibold text-gray-900 break-words">{{ t.name }}</span>
+                                    <span
+                                        v-if="toolPendingCredentials(t).length"
+                                        class="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
+                                    >待补凭据</span>
+                                </div>
+                                <p v-if="t.description" class="mt-1 text-xs text-gray-500 break-words leading-snug">{{ t.description }}</p>
+                                <p class="mt-1 text-[11px] text-gray-400 font-mono break-all">{{ t.url_template }}</p>
+                            </div>
+                        </div>
+                        <button
+                            v-if="canSave"
+                            type="button"
+                            role="switch"
+                            :aria-checked="t.is_active"
+                            :aria-label="`${t.is_active ? '停用' : '启用'}工具 ${t.name}`"
+                            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors"
+                            :class="t.is_active ? 'bg-primary' : 'bg-gray-300'"
+                            @click="requestToggleActive(t)"
+                        >
+                            <span
+                                class="inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform"
+                                :class="t.is_active ? 'translate-x-[18px]' : 'translate-x-[3px]'"
+                            ></span>
+                        </button>
+                    </div>
+                    <div v-if="t.group_name" class="mt-2 flex flex-wrap gap-1.5">
+                        <button
+                            type="button"
+                            class="px-2 py-0.5 text-[11px] font-medium rounded-full bg-primary/5 text-primary-dark"
+                            @click="filterByGroup(t.group_name)"
+                        >{{ t.group_name }}</button>
+                    </div>
+                </div>
+                <div v-if="canSave" class="grid grid-cols-3 divide-x divide-gray-100 border-t border-gray-100 bg-gray-50/60 text-xs font-medium">
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-emerald-600 hover:bg-emerald-50"
+                        @click="quickTestTool = t"
+                    >
+                        <PlayIcon class="h-3.5 w-3.5" />
+                        <span>试跑</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-primary hover:bg-primary/5"
+                        @click="openModal(t)"
+                    >
+                        <PencilSquareIcon class="h-3.5 w-3.5" />
+                        <span>编辑</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-100"
+                        @click="mobileActionTool = t"
+                    >
+                        <span>更多</span>
+                    </button>
+                </div>
+            </div>
+         </div>
+
+         <div class="hidden md:block overflow-x-auto">
          <table v-show="!isGroupCollapsed(group.key)" class="min-w-[900px] w-full table-fixed divide-y divide-gray-200">
             <thead class="bg-gray-50">
                 <tr>
@@ -1291,9 +1437,10 @@ onBeforeUnmount(() => {
          </div>
          </div>
          </div>
+         </div>
 
       <div v-else-if="activeToolType === 'script'">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
+        <div class="hidden md:flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
           <div>
             <h3 class="text-lg font-medium text-gray-900 whitespace-nowrap">工具注册表</h3>
             <p class="mt-0.5 text-xs text-gray-500">脚本工具：在会话沙箱内执行，stdin 收 JSON、stdout 出结果</p>
@@ -1306,6 +1453,125 @@ onBeforeUnmount(() => {
         />
       </div>
       </div>
+
+      <!-- 移动端 API 工具筛选 Bottom Sheet（告别 right-0 左裁切） -->
+      <Teleport to="body">
+        <div
+            v-if="showToolFilterPanel"
+            class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+            @click.self="showToolFilterPanel = false"
+        >
+            <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-4">
+                <div class="mx-auto h-1 w-9 rounded-full bg-gray-300"></div>
+                <div class="flex items-center justify-between">
+                    <h4 class="text-sm font-bold text-gray-900">筛选 API 工具</h4>
+                    <button type="button" class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="showToolFilterPanel = false">关闭</button>
+                </div>
+                <div>
+                    <p class="mb-1.5 text-xs font-semibold text-gray-500">HTTP 方法</p>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button
+                            v-for="opt in ['all', ...toolMethodOptions]"
+                            :key="`mm-${opt}`"
+                            type="button"
+                            class="rounded-lg border px-3 py-1.5 text-xs font-medium"
+                            :class="toolMethodFilter === opt ? 'border-primary bg-primary/10 text-primary' : 'border-gray-200 bg-white text-gray-600'"
+                            @click="toolMethodFilter = opt"
+                        >{{ opt === 'all' ? '全部' : opt }}</button>
+                    </div>
+                </div>
+                <div>
+                    <p class="mb-1.5 text-xs font-semibold text-gray-500">状态</p>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button
+                            v-for="opt in [{ value: 'all', label: '全部' }, { value: 'active', label: '启用' }, { value: 'inactive', label: '停用' }]"
+                            :key="`ms-${opt.value}`"
+                            type="button"
+                            class="rounded-lg border px-3 py-1.5 text-xs font-medium"
+                            :class="toolStatusFilter === opt.value ? 'border-primary bg-primary/10 text-primary' : 'border-gray-200 bg-white text-gray-600'"
+                            @click="toolStatusFilter = opt.value as any"
+                        >{{ opt.label }}</button>
+                    </div>
+                </div>
+                <div>
+                    <p class="mb-1.5 text-xs font-semibold text-gray-500">业务分组</p>
+                    <select
+                        v-model="groupFilter"
+                        class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs outline-none focus:border-primary"
+                    >
+                        <option value="all">全部分组（{{ groupTabCounts.total }}）</option>
+                        <option v-if="groupTabCounts.ungrouped > 0" :value="UNGROUPED_FILTER">未分组（{{ groupTabCounts.ungrouped }}）</option>
+                        <option v-for="[name, count] in groupTabCounts.groups" :key="`mg-${name}`" :value="name">{{ name }}（{{ count }}）</option>
+                    </select>
+                </div>
+                <div class="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100">
+                    <button type="button" class="rounded-lg border border-gray-300 py-2 text-xs font-semibold text-gray-700" @click="toolMethodFilter = 'all'; toolStatusFilter = 'all'; groupFilter = 'all'; showToolFilterPanel = false">清除全部</button>
+                    <button type="button" class="rounded-lg bg-primary py-2 text-xs font-semibold text-white" @click="showToolFilterPanel = false">应用筛选</button>
+                </div>
+            </div>
+        </div>
+      </Teleport>
+
+      <!-- 移动端 API 工具主操作 Bottom Sheet -->
+      <Teleport to="body">
+        <div
+            v-if="showMobileToolActionsSheet"
+            class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+            @click.self="showMobileToolActionsSheet = false"
+        >
+            <div class="w-full rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+                <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+                <div class="flex items-center justify-between pb-2.5 border-b border-gray-100">
+                    <span class="text-sm font-bold text-gray-900">API 工具操作</span>
+                    <button type="button" class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="showMobileToolActionsSheet = false">关闭</button>
+                </div>
+                <div class="divide-y divide-gray-100 text-sm font-medium">
+                    <button type="button" class="flex w-full items-center justify-between py-3 text-primary" @click="showMobileToolActionsSheet = false; openModal()">
+                        <span>+ 添加工具</span>
+                    </button>
+                    <button type="button" class="flex w-full items-center justify-between py-3 text-gray-700" @click="showMobileToolActionsSheet = false; toggleSelectAllFiltered()">
+                        <span>{{ allFilteredSelected ? '取消全选当前结果' : '全选当前筛选结果' }}</span>
+                    </button>
+                    <button type="button" class="flex w-full items-center justify-between py-3 text-gray-700 disabled:text-gray-300" :disabled="exportingBundle || exportApiIds.length === 0" @click="showMobileToolActionsSheet = false; exportApiTools()">
+                        <span>{{ exportingBundle ? '导出中…' : `导出 JSON（${exportApiIds.length}）` }}</span>
+                    </button>
+                    <button type="button" class="flex w-full items-center justify-between py-3 text-gray-700" @click="showMobileToolActionsSheet = false; showBundleImport = true">
+                        <span>导入 JSON</span>
+                    </button>
+                    <button type="button" class="flex w-full items-center justify-between py-3 text-gray-700" @click="showMobileToolActionsSheet = false; openGroupManager()">
+                        <span>分组管理</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+      </Teleport>
+
+      <!-- 移动端 API 工具单行更多 Bottom Sheet -->
+      <Teleport to="body">
+        <div
+            v-if="mobileActionTool"
+            class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+            @click.self="mobileActionTool = null"
+        >
+            <div class="w-full rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+                <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+                <div class="flex items-center justify-between pb-2.5 border-b border-gray-100">
+                    <span class="text-sm font-bold text-gray-900 truncate pr-2">{{ mobileActionTool.name }}</span>
+                    <button type="button" class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="mobileActionTool = null">关闭</button>
+                </div>
+                <div class="divide-y divide-gray-100 text-sm font-medium">
+                    <button type="button" class="flex w-full items-center gap-2.5 py-3 text-gray-700" @click="runMobileToolAction('clone')">
+                        <DocumentDuplicateIcon class="h-4 w-4 text-gray-500" />
+                        <span>复制工具</span>
+                    </button>
+                    <button type="button" class="flex w-full items-center gap-2.5 py-3 text-red-600" @click="runMobileToolAction('delete')">
+                        <TrashIcon class="h-4 w-4 text-red-500" />
+                        <span>删除工具</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+      </Teleport>
 
       <!-- Modal -->
       <Teleport to="body">

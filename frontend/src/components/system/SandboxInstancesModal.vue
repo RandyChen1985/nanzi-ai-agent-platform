@@ -5,6 +5,7 @@ import { useToast } from '../../composables/useToast'
 import { copyToClipboard } from '../../utils/clipboard'
 import {
   ArrowPathIcon,
+  ChevronLeftIcon,
   ClipboardDocumentIcon,
   CubeIcon,
   ExclamationTriangleIcon,
@@ -758,14 +759,68 @@ onUnmounted(() => {
   <Teleport to="body">
     <div
       v-if="show"
-      class="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+      class="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-0 backdrop-blur-xs md:p-4"
       role="dialog"
       aria-modal="true"
       @click.self="emit('close')"
     >
-      <div class="relative flex h-[min(86vh,800px)] w-[min(1160px,95vw)] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl">
-        <!-- 头部 -->
-        <div class="flex shrink-0 items-center justify-between gap-4 border-b border-gray-200 bg-white px-5 py-4">
+      <div class="relative flex h-[100dvh] w-full flex-col overflow-hidden rounded-none border-0 bg-white shadow-2xl md:h-[min(86vh,800px)] md:w-[min(1160px,95vw)] md:rounded-2xl md:border md:border-gray-200">
+        <!-- 头部：移动端两行紧凑布局（< md，兼顾横屏手机与 iOS 安全区） -->
+        <div class="flex shrink-0 flex-col gap-2 border-b border-gray-200 bg-white px-3.5 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] md:hidden">
+          <div class="flex min-w-0 items-center justify-between gap-2">
+            <div class="flex min-w-0 flex-1 items-center gap-2.5">
+              <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
+                <ServerStackIcon v-if="isK8s" class="h-4 w-4" />
+                <CubeIcon v-else class="h-4 w-4" />
+              </div>
+              <h3 class="truncate text-sm font-bold text-gray-900">
+                {{ isK8s ? 'Kubernetes 沙箱 Pod 管理' : 'Docker 沙箱容器管理' }}
+              </h3>
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                :disabled="loading || operating"
+                class="inline-flex h-[30px] items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+                @click="fetchInstances(false)"
+              >
+                <ArrowPathIcon class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
+                <span>刷新</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-[30px] w-[30px] items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800"
+                title="关闭 (ESC)"
+                @click="emit('close')"
+              >
+                <XMarkIcon class="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+          <div class="flex min-w-0 items-center justify-between gap-2 text-[11px] text-gray-500">
+            <span
+              v-if="scopeLabel"
+              class="max-w-[58%] truncate rounded-full border border-primary/20 bg-primary/5 px-2 py-0.5 font-mono text-[10px] font-medium text-primary"
+              :title="scopeLabel"
+            >{{ scopeLabel }}</span>
+            <span v-else class="truncate text-[11px] text-gray-400">平台沙箱实时视图</span>
+            <div class="flex shrink-0 items-center gap-2">
+              <span v-if="statsLoading" class="text-[10px] text-primary">指标中…</span>
+              <span v-else-if="lastRefreshedAt" class="tabular-nums">{{ lastRefreshedAt }}</span>
+              <label class="inline-flex cursor-pointer select-none items-center gap-1 whitespace-nowrap text-[11px] text-gray-500">
+                <input
+                  v-model="autoRefresh"
+                  type="checkbox"
+                  class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
+                />
+                <span>15s 刷新</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- 头部：桌面端单行布局（md 及以上） -->
+        <div class="hidden shrink-0 items-center justify-between gap-4 border-b border-gray-200 bg-white px-5 py-4 md:flex">
           <div class="flex min-w-0 items-center gap-3">
             <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
               <ServerStackIcon v-if="isK8s" class="h-5 w-5" />
@@ -819,132 +874,10 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 一体化 KPI 状态条（点击联动筛选） -->
-        <div class="grid shrink-0 grid-cols-2 divide-y divide-gray-200 border-b border-gray-200 bg-gray-50/70 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-          <button
-            type="button"
-            class="relative px-4 py-3 text-left transition-colors hover:bg-white"
-            :class="activeFilter === 'all' ? 'bg-white' : ''"
-            @click="activeFilter = 'all'"
-          >
-            <div class="text-xs text-gray-500">全部沙箱实例</div>
-            <div class="mt-0.5 flex items-baseline gap-2">
-              <span class="text-xl font-bold tabular-nums text-gray-900">{{ summary.all }}</span>
-              <span class="text-[11px] text-gray-400">总计</span>
-            </div>
-            <span v-if="activeFilter === 'all'" class="absolute inset-x-0 bottom-0 h-0.5 bg-primary"></span>
-          </button>
-
-          <button
-            type="button"
-            class="relative px-4 py-3 text-left transition-colors hover:bg-white"
-            :class="activeFilter === 'managed' ? 'bg-white' : ''"
-            @click="activeFilter = 'managed'"
-          >
-            <div class="flex items-center gap-1.5 text-xs text-gray-500">
-              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-              <span>进程受管 · 运行中</span>
-            </div>
-            <div class="mt-0.5 flex items-baseline gap-2">
-              <span class="text-xl font-bold tabular-nums text-emerald-600">{{ summary.managed }}</span>
-              <span class="text-[11px] text-gray-400">注册表内活跃</span>
-            </div>
-            <span v-if="activeFilter === 'managed'" class="absolute inset-x-0 bottom-0 h-0.5 bg-primary"></span>
-          </button>
-
-          <button
-            type="button"
-            class="relative px-4 py-3 text-left transition-colors hover:bg-white"
-            :class="activeFilter === 'orphan' ? 'bg-white' : ''"
-            @click="activeFilter = 'orphan'"
-          >
-            <div class="flex items-center gap-1.5 text-xs text-gray-500">
-              <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
-              <span>孤儿残留 · 运行中</span>
-            </div>
-            <div class="mt-0.5 flex items-baseline gap-2">
-              <span class="text-xl font-bold tabular-nums text-amber-600">{{ summary.orphan }}</span>
-              <span class="text-[11px] text-gray-400">脱离注册表</span>
-            </div>
-            <span v-if="activeFilter === 'orphan'" class="absolute inset-x-0 bottom-0 h-0.5 bg-primary"></span>
-          </button>
-
-          <button
-            type="button"
-            class="relative px-4 py-3 text-left transition-colors hover:bg-white"
-            :class="activeFilter === 'zombie' ? 'bg-white' : ''"
-            @click="activeFilter = 'zombie'"
-          >
-            <div class="flex items-center gap-1.5 text-xs text-gray-500">
-              <span class="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
-              <span>僵死 / 异常终态</span>
-            </div>
-            <div class="mt-0.5 flex items-baseline gap-2">
-              <span class="text-xl font-bold tabular-nums text-rose-600">{{ summary.zombie }}</span>
-              <span class="text-[11px] text-gray-400">{{ isK8s ? 'Failed / Evicted / Pending' : 'Exited / Dead / OOM' }}</span>
-            </div>
-            <span v-if="activeFilter === 'zombie'" class="absolute inset-x-0 bottom-0 h-0.5 bg-primary"></span>
-          </button>
-        </div>
-
-        <!-- 搜索与一键清理工具条 -->
-        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-white px-5 py-3">
-          <div class="flex flex-wrap items-center gap-2">
-            <div class="relative w-64">
-              <MagnifyingGlassIcon class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input
-                v-model="searchKeyword"
-                type="search"
-                placeholder="搜索用户名、容器/Pod 名、ID 或技能令牌..."
-                class="h-8 w-full rounded-lg border border-gray-200 bg-white py-1 pl-8 pr-3 text-xs text-gray-800 placeholder-gray-400 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-              />
-            </div>
-            <div class="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs">
-              <button
-                v-for="tab in ([
-                  { key: 'all', label: '全部' },
-                  { key: 'managed', label: '受管运行' },
-                  { key: 'orphan', label: '孤儿残留' },
-                  { key: 'zombie', label: '僵死异常' },
-                ] as const)"
-                :key="tab.key"
-                type="button"
-                class="rounded-md px-2.5 py-1 font-medium transition-colors"
-                :class="activeFilter === tab.key ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
-                @click="activeFilter = tab.key"
-              >{{ tab.label }}</button>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            :disabled="staleCount === 0 || operating || !available"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45"
-            @click="confirmCleanupStale"
-          >
-            <svg
-              v-if="cleaning"
-              class="h-3.5 w-3.5 animate-spin"
-              xmlns="http://www.w3.org/2000/svg"
-              fill="none"
-              viewBox="0 0 24 24"
-            >
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
-            </svg>
-            <TrashIcon v-else class="h-3.5 w-3.5" />
-            <span>{{
-              cleaning
-                ? `正在清理…已等待 ${cleaningElapsed}s`
-                : (staleCount > 0 ? `一键清理孤儿/僵死 (${staleCount})` : '无孤儿/僵死需清理')
-            }}</span>
-          </button>
-        </div>
-
-        <!-- 一键清理进行中：逐台销毁可能几十秒，必须让用户看见进度而不是"点了没反应" -->
+        <!-- 一键清理进行中：固定在滚动容器外层顶部，移动端无论滚到何处都能第一时间看到进度反馈 -->
         <div
           v-if="cleaning"
-          class="mx-5 mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-primary-dark"
+          class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-primary/20 bg-primary/5 px-3.5 py-2 text-xs text-primary-dark md:px-5"
         >
           <svg class="h-3.5 w-3.5 shrink-0 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -954,184 +887,478 @@ onUnmounted(() => {
           <span class="text-gray-500">数量多时需要一点时间，请勿关闭窗口；完成后会自动刷新列表并提示回收台数。</span>
         </div>
 
-        <!-- 批量选择提示条 -->
+        <!-- 内容区：移动端共用单一滚动容器（KPI 可滑走、搜索条吸顶）；md 及以上固定 KPI 与工具条、仅表格内部滚动 -->
+        <div class="flex min-h-0 flex-1 flex-col overflow-y-auto bg-gray-50/70 md:overflow-hidden md:bg-white">
+          <!-- 一体化 KPI 状态条（点击联动筛选，gap-px 实现 2x2 十字与 4 列精确分割线） -->
+          <div class="grid shrink-0 grid-cols-2 gap-px border-b border-gray-200 bg-gray-200 md:grid-cols-4">
+            <button
+              type="button"
+              class="relative px-3 py-2.5 text-left transition-colors hover:bg-white md:px-4 md:py-3"
+              :class="activeFilter === 'all' ? 'bg-white' : 'bg-gray-50/90'"
+              @click="activeFilter = 'all'"
+            >
+              <div class="text-[11px] text-gray-500 md:text-xs">全部沙箱实例</div>
+              <div class="mt-0.5 flex items-baseline gap-1.5 md:gap-2">
+                <span class="text-lg font-bold tabular-nums text-gray-900 md:text-xl">{{ summary.all }}</span>
+                <span class="truncate text-[10px] text-gray-400 md:text-[11px]">总计</span>
+              </div>
+              <span v-if="activeFilter === 'all'" class="absolute inset-x-0 bottom-0 h-0.5 bg-primary"></span>
+            </button>
+
+            <button
+              type="button"
+              class="relative px-3 py-2.5 text-left transition-colors hover:bg-white md:px-4 md:py-3"
+              :class="activeFilter === 'managed' ? 'bg-white' : 'bg-gray-50/90'"
+              @click="activeFilter = 'managed'"
+            >
+              <div class="flex items-center gap-1.5 text-[11px] text-gray-500 md:text-xs">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"></span>
+                <span class="truncate">进程受管 · 运行中</span>
+              </div>
+              <div class="mt-0.5 flex items-baseline gap-1.5 md:gap-2">
+                <span class="text-lg font-bold tabular-nums text-emerald-600 md:text-xl">{{ summary.managed }}</span>
+                <span class="truncate text-[10px] text-gray-400 md:text-[11px]">注册表内活跃</span>
+              </div>
+              <span v-if="activeFilter === 'managed'" class="absolute inset-x-0 bottom-0 h-0.5 bg-primary"></span>
+            </button>
+
+            <button
+              type="button"
+              class="relative px-3 py-2.5 text-left transition-colors hover:bg-white md:px-4 md:py-3"
+              :class="activeFilter === 'orphan' ? 'bg-white' : 'bg-gray-50/90'"
+              @click="activeFilter = 'orphan'"
+            >
+              <div class="flex items-center gap-1.5 text-[11px] text-gray-500 md:text-xs">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"></span>
+                <span class="truncate">孤儿残留 · 运行中</span>
+              </div>
+              <div class="mt-0.5 flex items-baseline gap-1.5 md:gap-2">
+                <span class="text-lg font-bold tabular-nums text-amber-600 md:text-xl">{{ summary.orphan }}</span>
+                <span class="truncate text-[10px] text-gray-400 md:text-[11px]">脱离注册表</span>
+              </div>
+              <span v-if="activeFilter === 'orphan'" class="absolute inset-x-0 bottom-0 h-0.5 bg-primary"></span>
+            </button>
+
+            <button
+              type="button"
+              class="relative px-3 py-2.5 text-left transition-colors hover:bg-white md:px-4 md:py-3"
+              :class="activeFilter === 'zombie' ? 'bg-white' : 'bg-gray-50/90'"
+              @click="activeFilter = 'zombie'"
+            >
+              <div class="flex items-center gap-1.5 text-[11px] text-gray-500 md:text-xs">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500"></span>
+                <span class="truncate">僵死 / 异常终态</span>
+              </div>
+              <div class="mt-0.5 flex items-baseline gap-1.5 md:gap-2">
+                <span class="text-lg font-bold tabular-nums text-rose-600 md:text-xl">{{ summary.zombie }}</span>
+                <span class="truncate text-[10px] text-gray-400 md:text-[11px]">{{ isK8s ? 'Failed / Evicted / Pending' : 'Exited / Dead / OOM' }}</span>
+              </div>
+              <span v-if="activeFilter === 'zombie'" class="absolute inset-x-0 bottom-0 h-0.5 bg-primary"></span>
+            </button>
+          </div>
+
+          <!-- 搜索与一键清理工具条（移动端轻吸顶并隐藏与 KPI 重复的 Tab） -->
+          <div class="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-b border-gray-100 bg-white/95 px-3 py-2.5 backdrop-blur-sm md:static md:flex-wrap md:bg-white md:px-5 md:py-3">
+            <div class="flex min-w-0 flex-1 items-center gap-2 md:flex-initial md:flex-wrap">
+              <div class="relative min-w-0 flex-1 md:w-64 md:flex-none">
+                <MagnifyingGlassIcon class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                <input
+                  v-model="searchKeyword"
+                  type="search"
+                  placeholder="搜索用户名、容器/Pod 名、ID 或技能令牌..."
+                  class="h-8 w-full rounded-lg border border-gray-200 bg-white py-1 pl-8 pr-3 text-xs text-gray-800 placeholder-gray-400 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </div>
+              <div class="hidden rounded-lg bg-gray-100 p-0.5 text-xs md:inline-flex">
+                <button
+                  v-for="tab in ([
+                    { key: 'all', label: '全部' },
+                    { key: 'managed', label: '受管运行' },
+                    { key: 'orphan', label: '孤儿残留' },
+                    { key: 'zombie', label: '僵死异常' },
+                  ] as const)"
+                  :key="tab.key"
+                  type="button"
+                  class="rounded-md px-2.5 py-1 font-medium transition-colors"
+                  :class="activeFilter === tab.key ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+                  @click="activeFilter = tab.key"
+                >{{ tab.label }}</button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              :disabled="staleCount === 0 || operating || !available"
+              class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45 md:px-3"
+              @click="confirmCleanupStale"
+            >
+              <svg
+                v-if="cleaning"
+                class="h-3.5 w-3.5 animate-spin"
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+              >
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+              </svg>
+              <TrashIcon v-else class="h-3.5 w-3.5" />
+              <span class="md:hidden">{{
+                cleaning
+                  ? `清理中 ${cleaningElapsed}s`
+                  : (staleCount > 0 ? `清理 (${staleCount})` : '无需清理')
+              }}</span>
+              <span class="hidden md:inline">{{
+                cleaning
+                  ? `正在清理…已等待 ${cleaningElapsed}s`
+                  : (staleCount > 0 ? `一键清理孤儿/僵死 (${staleCount})` : '无孤儿/僵死需清理')
+              }}</span>
+            </button>
+          </div>
+
+          <!-- 批量选择提示条：桌面端位于表格上方 -->
+          <div
+            v-if="selectedIds.size > 0"
+            class="hidden shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/20 bg-primary/5 px-5 py-2 text-xs text-primary-dark md:flex"
+          >
+            <span>已勾选 <strong class="font-bold">{{ selectedIds.size }}</strong> 台沙箱实例（仅删除运行壳，用户工作区目录完整保留）</span>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                :disabled="operating"
+                class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                @click="confirmBatchRestart"
+              >批量重置</button>
+              <button
+                type="button"
+                :disabled="operating"
+                class="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                @click="confirmBatchKill"
+              >批量 Kill 销毁</button>
+              <button
+                type="button"
+                class="rounded-md border border-gray-200 bg-white px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                @click="clearSelection"
+              >取消选择</button>
+            </div>
+          </div>
+
+          <!-- 异常提示或列表主体（移动端卡片流 + 桌面端表格） -->
+          <div class="flex-1 bg-gray-50/70 md:overflow-auto md:bg-white">
+            <div v-if="loadError && !available" class="m-3 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 md:m-5 md:p-4">
+              <ExclamationTriangleIcon class="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <div class="space-y-1">
+                <div class="font-semibold">暂时无法读取沙箱运行态</div>
+                <div class="leading-relaxed">{{ loadError }}</div>
+              </div>
+            </div>
+
+            <div v-else-if="loading && items.length === 0" class="flex h-56 items-center justify-center text-xs text-gray-500">
+              <ArrowPathIcon class="mr-2 h-4 w-4 animate-spin text-primary" />
+              <span>正在加载实时沙箱实例列表…</span>
+            </div>
+
+            <div v-else-if="filteredItems.length === 0" class="flex h-56 flex-col items-center justify-center gap-1 px-4 text-center text-xs text-gray-500">
+              <div class="text-sm font-semibold text-gray-800">当前筛选条件下没有沙箱实例</div>
+              <div>可切换上方状态分组，或点击右上角「刷新」重新拉取实时状态。</div>
+            </div>
+
+            <template v-else>
+              <!-- 移动端卡片列表视图（< md） -->
+              <div class="md:hidden">
+                <div class="flex items-center justify-between px-3.5 pb-1 pt-2.5 text-[11px] text-gray-500">
+                  <label class="inline-flex cursor-pointer select-none items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      :checked="allVisibleSelected"
+                      :indeterminate="someVisibleSelected"
+                      class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
+                      @change="toggleSelectAll"
+                    />
+                    <span>全选当前 ({{ filteredItems.length }})</span>
+                  </label>
+                  <span class="text-gray-400">卡片底部可直接操作</span>
+                </div>
+
+                <div class="space-y-2.5 px-3 pb-4 pt-1.5">
+                  <div
+                    v-for="item in filteredItems"
+                    :key="item.id"
+                    class="overflow-hidden rounded-xl border bg-white shadow-sm transition-colors"
+                    :class="selectedIds.has(item.id) ? 'border-primary ring-1 ring-primary/25' : 'border-gray-200'"
+                  >
+                    <div class="space-y-2.5 p-3">
+                      <!-- 卡片顶栏：勾选 + 归属用户 + 状态/托管徽章 -->
+                      <div class="flex items-start justify-between gap-2">
+                        <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            :checked="selectedIds.has(item.id)"
+                            class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary focus:ring-primary"
+                            @change="toggleSelectOne(item.id)"
+                          />
+                          <span class="truncate text-[13px] font-bold text-gray-900" :title="item.user_key">{{ item.user_key }}</span>
+                        </label>
+                        <div class="flex max-w-[62%] shrink-0 flex-wrap items-center justify-end gap-1">
+                          <span
+                            class="inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold"
+                            :class="stateBadgeClass(item)"
+                            :title="item.state_detail"
+                          >
+                            <span
+                              class="h-1.5 w-1.5 shrink-0 rounded-full"
+                              :class="stateDotClass(item)"
+                            ></span>
+                            <span class="truncate">{{ item.state_detail }}</span>
+                          </span>
+                          <span
+                            class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                            :class="item.category === 'managed'
+                              ? 'border-primary/20 bg-primary/5 text-primary'
+                              : item.category === 'orphan'
+                                ? 'border-amber-200 bg-amber-50 text-amber-700'
+                                : 'border-gray-200 bg-gray-100 text-gray-600'"
+                          >
+                            {{ item.category === 'managed' ? '进程受管' : item.category === 'orphan' ? '孤儿残留' : '僵死终态' }}
+                          </span>
+                        </div>
+                      </div>
+
+                      <!-- 标识行：容器/Pod 名称 + 复制 + 令牌/镜像 -->
+                      <div class="min-w-0 space-y-0.5">
+                        <div class="flex items-center gap-1.5">
+                          <span class="truncate font-mono text-[11.5px] font-medium text-gray-800" :title="item.name">{{ item.name }}</span>
+                          <button
+                            type="button"
+                            class="shrink-0 rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-primary"
+                            title="复制名称"
+                            @click="copyName(item.name)"
+                          >
+                            <ClipboardDocumentIcon class="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div class="truncate font-mono text-[10.5px] text-gray-500" :title="`令牌: ${item.skill_token} · ${item.short_id} · ${item.image}`">
+                          令牌 {{ item.skill_token }} · {{ item.short_id }} · {{ item.image || '—' }}
+                        </div>
+                      </div>
+
+                      <!-- 指标 2 列浅灰盒：存活/回收 & 资源占用 -->
+                      <div class="grid grid-cols-2 gap-2.5 rounded-lg border border-gray-100 bg-gray-50/90 p-2">
+                        <div class="min-w-0">
+                          <div class="text-[10px] text-gray-400">存活 / 回收</div>
+                          <div class="mt-0.5 text-xs font-medium" :class="formatAgeClass(item)">{{ formatDuration(item.age_seconds) }}</div>
+                          <div class="mt-0.5 text-[10.5px] leading-snug text-gray-500">{{ formatIdleSubtext(item) }}</div>
+                          <div
+                            v-if="formatIdleQuotaNote(item)"
+                            class="mt-0.5 text-[10px] leading-snug text-gray-400"
+                          >{{ formatIdleQuotaNote(item) }}</div>
+                        </div>
+                        <div class="min-w-0">
+                          <div class="text-[10px] text-gray-400">资源占用</div>
+                          <div class="mt-0.5 font-mono text-[11.5px] font-medium text-gray-800">{{ formatMemoryCell(item) }}</div>
+                          <div class="mt-0.5 text-[10.5px] leading-snug text-gray-500">{{ formatResourceSub(item) }}</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 卡片底部 3 按钮等宽操作栏 -->
+                    <div class="grid grid-cols-[1.25fr_1fr_1fr] divide-x divide-gray-100 border-t border-gray-100 bg-gray-50/50">
+                      <button
+                        type="button"
+                        class="h-9 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100/80"
+                        @click="openDetail(item)"
+                      >日志 / 详情</button>
+                      <button
+                        type="button"
+                        :disabled="operating"
+                        class="h-9 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100/80 disabled:opacity-45"
+                        @click="confirmRestartSingle(item)"
+                      >重置</button>
+                      <button
+                        type="button"
+                        :disabled="operating"
+                        class="h-9 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-45"
+                        @click="confirmKillSingle(item)"
+                      >Kill</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 桌面端表格视图（md 及以上） -->
+              <table class="hidden w-full border-collapse text-left text-xs md:table">
+                <thead class="sticky top-0 z-10 bg-gray-50 text-[11px] font-semibold text-gray-500">
+                  <tr class="border-b border-gray-200">
+                    <th class="w-9 px-3 py-2.5">
+                      <input
+                        type="checkbox"
+                        :checked="allVisibleSelected"
+                        :indeterminate="someVisibleSelected"
+                        class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
+                        @change="toggleSelectAll"
+                      />
+                    </th>
+                    <th class="w-40 px-3 py-2.5">归属用户 / 技能令牌</th>
+                    <th class="px-3 py-2.5">{{ isK8s ? 'Pod 名称 / UID / 镜像' : '容器名 / ID / 镜像' }}</th>
+                    <th class="w-44 px-3 py-2.5">状态 &amp; 托管判据</th>
+                    <th class="w-36 px-3 py-2.5">存活时长 / 回收状态</th>
+                    <th class="w-36 px-3 py-2.5">资源占用</th>
+                    <th class="w-44 px-3 py-2.5 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                  <tr
+                    v-for="item in filteredItems"
+                    :key="item.id"
+                    class="transition-colors hover:bg-gray-50/80"
+                    :class="selectedIds.has(item.id) ? 'bg-primary/5' : ''"
+                  >
+                    <td class="px-3 py-2.5">
+                      <input
+                        type="checkbox"
+                        :checked="selectedIds.has(item.id)"
+                        class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
+                        @change="toggleSelectOne(item.id)"
+                      />
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <div class="font-semibold text-gray-900">{{ item.user_key }}</div>
+                      <div class="mt-0.5 font-mono text-[11px] text-gray-400">令牌: {{ item.skill_token }}</div>
+                    </td>
+                    <td class="max-w-[280px] px-3 py-2.5">
+                      <div class="flex items-center gap-1.5">
+                        <span class="truncate font-mono font-medium text-gray-900" :title="item.name">{{ item.name }}</span>
+                        <button
+                          type="button"
+                          class="shrink-0 rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-primary"
+                          title="复制名称"
+                          @click="copyName(item.name)"
+                        >
+                          <ClipboardDocumentIcon class="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div class="mt-0.5 truncate font-mono text-[11px] text-gray-500" :title="`${item.short_id} · ${item.image}`">
+                        {{ item.short_id }} · {{ item.image || '—' }}
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <div class="flex flex-col items-start gap-1">
+                        <span
+                          class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                          :class="stateBadgeClass(item)"
+                        >
+                          <span
+                            class="h-1.5 w-1.5 rounded-full"
+                            :class="stateDotClass(item)"
+                          ></span>
+                          <span>{{ item.state_detail }}</span>
+                        </span>
+                        <span
+                          class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                          :class="item.category === 'managed'
+                            ? 'border-primary/20 bg-primary/5 text-primary'
+                            : item.category === 'orphan'
+                              ? 'border-amber-200 bg-amber-50 text-amber-700'
+                              : 'border-gray-200 bg-gray-100 text-gray-600'"
+                        >
+                          {{ item.category === 'managed' ? '进程受管' : item.category === 'orphan' ? '孤儿 · 脱离注册表' : '僵死终态' }}
+                        </span>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <div :class="formatAgeClass(item)">{{ formatDuration(item.age_seconds) }}</div>
+                      <div class="mt-0.5 text-[11px] text-gray-500">{{ formatIdleSubtext(item) }}</div>
+                      <div
+                        v-if="formatIdleQuotaNote(item)"
+                        class="text-[11px] text-gray-400"
+                        title="仍被会话持有引用（进程受管）的沙箱，空闲阈值按倍数放宽；引用释放后回到 sandbox_idle_time 配置值"
+                      >{{ formatIdleQuotaNote(item) }}</div>
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <div class="font-mono text-[11px] text-gray-800">{{ formatMemoryCell(item) }}</div>
+                      <div class="mt-0.5 text-[11px] text-gray-400">{{ formatResourceSub(item) }}</div>
+                    </td>
+                    <td class="px-3 py-2.5 text-right">
+                      <div class="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
+                          @click="openDetail(item)"
+                        >日志/详情</button>
+                        <button
+                          type="button"
+                          :disabled="operating"
+                          class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-45"
+                          @click="confirmRestartSingle(item)"
+                        >重置</button>
+                        <button
+                          type="button"
+                          :disabled="operating"
+                          class="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-45"
+                          @click="confirmKillSingle(item)"
+                        >Kill</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
+          </div>
+        </div>
+
+        <!-- 移动端批量选择操作条：固定在底部栏上方，滑到任意卡片勾选都能立即可见操作 -->
         <div
           v-if="selectedIds.size > 0"
-          class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/20 bg-primary/5 px-5 py-2 text-xs text-primary-dark"
+          class="flex shrink-0 flex-col gap-2 border-t border-primary/20 bg-primary/5 px-3.5 py-2 text-xs text-primary-dark md:hidden"
         >
-          <span>已勾选 <strong class="font-bold">{{ selectedIds.size }}</strong> 台沙箱实例（仅删除运行壳，用户工作区目录完整保留）</span>
+          <span>已勾选 <strong class="font-bold">{{ selectedIds.size }}</strong> 台（仅删除运行壳，工作区文件完整保留）</span>
           <div class="flex items-center gap-2">
             <button
               type="button"
               :disabled="operating"
-              class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              class="flex-1 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
               @click="confirmBatchRestart"
             >批量重置</button>
             <button
               type="button"
               :disabled="operating"
-              class="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+              class="flex-1 rounded-md bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
               @click="confirmBatchKill"
-            >批量 Kill 销毁</button>
+            >批量 Kill</button>
             <button
               type="button"
-              class="rounded-md border border-gray-200 bg-white px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+              class="shrink-0 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-50"
               @click="clearSelection"
-            >取消选择</button>
+            >取消</button>
           </div>
         </div>
 
-        <!-- 异常提示或表格主体 -->
-        <div class="flex-1 overflow-auto bg-white">
-          <div v-if="loadError && !available" class="m-5 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-            <ExclamationTriangleIcon class="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
-            <div class="space-y-1">
-              <div class="font-semibold">暂时无法读取沙箱运行态</div>
-              <div class="leading-relaxed">{{ loadError }}</div>
-            </div>
-          </div>
-
-          <div v-else-if="loading && items.length === 0" class="flex h-56 items-center justify-center text-xs text-gray-500">
-            <ArrowPathIcon class="mr-2 h-4 w-4 animate-spin text-primary" />
-            <span>正在加载实时沙箱实例列表…</span>
-          </div>
-
-          <div v-else-if="filteredItems.length === 0" class="flex h-56 flex-col items-center justify-center gap-1 text-center text-xs text-gray-500">
-            <div class="text-sm font-semibold text-gray-800">当前筛选条件下没有沙箱实例</div>
-            <div>可切换上方状态分组，或点击右上角「刷新」重新拉取实时状态。</div>
-          </div>
-
-          <table v-else class="w-full border-collapse text-left text-xs">
-            <thead class="sticky top-0 z-10 bg-gray-50 text-[11px] font-semibold text-gray-500">
-              <tr class="border-b border-gray-200">
-                <th class="w-9 px-3 py-2.5">
-                  <input
-                    type="checkbox"
-                    :checked="allVisibleSelected"
-                    :indeterminate="someVisibleSelected"
-                    class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
-                    @change="toggleSelectAll"
-                  />
-                </th>
-                <th class="w-40 px-3 py-2.5">归属用户 / 技能令牌</th>
-                <th class="px-3 py-2.5">{{ isK8s ? 'Pod 名称 / UID / 镜像' : '容器名 / ID / 镜像' }}</th>
-                <th class="w-44 px-3 py-2.5">状态 &amp; 托管判据</th>
-                <th class="w-36 px-3 py-2.5">存活时长 / 回收状态</th>
-                <th class="w-36 px-3 py-2.5">资源占用</th>
-                <th class="w-44 px-3 py-2.5 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100">
-              <tr
-                v-for="item in filteredItems"
-                :key="item.id"
-                class="transition-colors hover:bg-gray-50/80"
-                :class="selectedIds.has(item.id) ? 'bg-primary/5' : ''"
-              >
-                <td class="px-3 py-2.5">
-                  <input
-                    type="checkbox"
-                    :checked="selectedIds.has(item.id)"
-                    class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
-                    @change="toggleSelectOne(item.id)"
-                  />
-                </td>
-                <td class="px-3 py-2.5">
-                  <div class="font-semibold text-gray-900">{{ item.user_key }}</div>
-                  <div class="mt-0.5 font-mono text-[11px] text-gray-400">令牌: {{ item.skill_token }}</div>
-                </td>
-                <td class="max-w-[280px] px-3 py-2.5">
-                  <div class="flex items-center gap-1.5">
-                    <span class="truncate font-mono font-medium text-gray-900" :title="item.name">{{ item.name }}</span>
-                    <button
-                      type="button"
-                      class="shrink-0 rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-primary"
-                      title="复制名称"
-                      @click="copyName(item.name)"
-                    >
-                      <ClipboardDocumentIcon class="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div class="mt-0.5 truncate font-mono text-[11px] text-gray-500" :title="`${item.short_id} · ${item.image}`">
-                    {{ item.short_id }} · {{ item.image || '—' }}
-                  </div>
-                </td>
-                <td class="px-3 py-2.5">
-                  <div class="flex flex-col items-start gap-1">
-                    <span
-                      class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
-                      :class="stateBadgeClass(item)"
-                    >
-                      <span
-                        class="h-1.5 w-1.5 rounded-full"
-                        :class="stateDotClass(item)"
-                      ></span>
-                      <span>{{ item.state_detail }}</span>
-                    </span>
-                    <span
-                      class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium"
-                      :class="item.category === 'managed'
-                        ? 'border-primary/20 bg-primary/5 text-primary'
-                        : item.category === 'orphan'
-                          ? 'border-amber-200 bg-amber-50 text-amber-700'
-                          : 'border-gray-200 bg-gray-100 text-gray-600'"
-                    >
-                      {{ item.category === 'managed' ? '进程受管' : item.category === 'orphan' ? '孤儿 · 脱离注册表' : '僵死终态' }}
-                    </span>
-                  </div>
-                </td>
-                <td class="px-3 py-2.5">
-                  <div :class="formatAgeClass(item)">{{ formatDuration(item.age_seconds) }}</div>
-                  <div class="mt-0.5 text-[11px] text-gray-500">{{ formatIdleSubtext(item) }}</div>
-                  <div
-                    v-if="formatIdleQuotaNote(item)"
-                    class="text-[11px] text-gray-400"
-                    title="仍被会话持有引用（进程受管）的沙箱，空闲阈值按倍数放宽；引用释放后回到 sandbox_idle_time 配置值"
-                  >{{ formatIdleQuotaNote(item) }}</div>
-                </td>
-                <td class="px-3 py-2.5">
-                  <div class="font-mono text-[11px] text-gray-800">{{ formatMemoryCell(item) }}</div>
-                  <div class="mt-0.5 text-[11px] text-gray-400">{{ formatResourceSub(item) }}</div>
-                </td>
-                <td class="px-3 py-2.5 text-right">
-                  <div class="inline-flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
-                      @click="openDetail(item)"
-                    >日志/详情</button>
-                    <button
-                      type="button"
-                      :disabled="operating"
-                      class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-45"
-                      @click="confirmRestartSingle(item)"
-                    >重置</button>
-                    <button
-                      type="button"
-                      :disabled="operating"
-                      class="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-45"
-                      @click="confirmKillSingle(item)"
-                    >Kill</button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <!-- 底部栏（移动端保留 iOS 底部安全区） -->
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-gray-50/70 px-3.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 text-[11px] text-gray-500 md:px-5 md:py-2.5 md:text-xs">
+          <span class="md:hidden">显示 {{ filteredItems.length }} / {{ items.length }} 条</span>
+          <span class="md:hidden">安全边界：保留用户工作区文件</span>
+          <span class="hidden md:inline">显示 {{ filteredItems.length }} / {{ items.length }} 条 · 安全边界：仅管理平台沙箱资源，宿主 / PVC 用户工作区文件完整保留</span>
+          <span class="hidden md:inline">权限：<code class="rounded bg-gray-200/80 px-1.5 py-0.5 font-mono text-[11px] text-gray-700">element:system:config_save</code></span>
         </div>
 
-        <!-- 底部栏 -->
-        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-gray-50/70 px-5 py-2.5 text-xs text-gray-500">
-          <span>显示 {{ filteredItems.length }} / {{ items.length }} 条 · 安全边界：仅管理平台沙箱资源，宿主 / PVC 用户工作区文件完整保留</span>
-          <span>权限：<code class="rounded bg-gray-200/80 px-1.5 py-0.5 font-mono text-[11px] text-gray-700">element:system:config_save</code></span>
-        </div>
-
-        <!-- 右侧滑出：详情与实时日志抽屉 -->
+        <!-- 右侧滑出：详情与实时日志抽屉（移动端全宽并带返回键与安全区） -->
         <div
           v-if="detailOpen"
-          class="absolute inset-y-0 right-0 z-20 flex w-[min(520px,92%)] flex-col border-l border-gray-200 bg-white shadow-2xl"
+          class="absolute inset-y-0 right-0 z-20 flex w-full flex-col bg-white shadow-2xl md:w-[min(520px,92%)] md:border-l md:border-gray-200"
+          role="region"
+          aria-label="沙箱详情与日志"
         >
-          <div class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
-            <div class="min-w-0">
+          <div class="flex shrink-0 items-center justify-between gap-2.5 border-b border-gray-200 px-3.5 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] md:gap-3 md:px-4 md:py-3">
+            <button
+              type="button"
+              class="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-lg border border-gray-200 bg-gray-50 px-2 text-xs font-medium text-gray-700 hover:bg-gray-100 md:hidden"
+              title="返回列表"
+              @click="closeDetail"
+            >
+              <ChevronLeftIcon class="h-4 w-4" />
+              <span>返回</span>
+            </button>
+            <div class="min-w-0 flex-1">
               <div class="truncate text-sm font-bold text-gray-900">
                 {{ detailTargetItem?.user_key }} · {{ isK8s ? 'Pod' : '容器' }}详情
               </div>
@@ -1141,14 +1368,15 @@ onUnmounted(() => {
             </div>
             <button
               type="button"
-              class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-gray-200 text-gray-500 hover:bg-gray-100"
+              class="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-gray-200 text-gray-500 hover:bg-gray-100 md:inline-flex"
+              title="关闭详情 (ESC)"
               @click="closeDetail"
             >
               <XMarkIcon class="h-4 w-4" />
             </button>
           </div>
 
-          <div class="flex-1 space-y-4 overflow-auto p-4 text-xs">
+          <div class="flex-1 space-y-4 overflow-auto p-3.5 text-xs md:p-4">
             <div v-if="detailLoading" class="flex h-40 items-center justify-center text-gray-500">
               <ArrowPathIcon class="mr-2 h-4 w-4 animate-spin text-primary" />
               <span>正在拉取详情与日志…</span>
@@ -1157,16 +1385,16 @@ onUnmounted(() => {
               {{ detailError }}
             </div>
             <template v-else-if="detailData">
-              <div class="grid grid-cols-[100px_1fr] gap-x-3 gap-y-2 rounded-xl border border-gray-200 bg-gray-50/70 p-3">
+              <div class="grid grid-cols-[76px_1fr] gap-x-2.5 gap-y-2 rounded-xl border border-gray-200 bg-gray-50/70 p-3 md:grid-cols-[100px_1fr] md:gap-x-3">
                 <span class="text-gray-500">运行状态</span>
                 <span class="font-medium text-gray-900">
                   {{ detailData.runtime_state }}
                   <span v-if="detailData.oom_killed" class="ml-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">OOMKilled</span>
                 </span>
                 <span class="text-gray-500">归属用户</span>
-                <span class="font-mono text-gray-900">{{ detailData.user_key }}</span>
+                <span class="break-all font-mono text-gray-900">{{ detailData.user_key }}</span>
                 <span class="text-gray-500">技能令牌</span>
-                <span class="font-mono text-gray-900">{{ detailData.skill_token }}</span>
+                <span class="break-all font-mono text-gray-900">{{ detailData.skill_token }}</span>
                 <span class="text-gray-500">镜像</span>
                 <span class="break-all font-mono text-gray-900">{{ detailData.image || '—' }}</span>
                 <template v-if="!isK8s">
@@ -1175,7 +1403,7 @@ onUnmounted(() => {
                 </template>
                 <template v-else>
                   <span class="text-gray-500">节点 / IP</span>
-                  <span class="font-mono text-gray-900">{{ detailData.node_or_host || '—' }}</span>
+                  <span class="break-all font-mono text-gray-900">{{ detailData.node_or_host || '—' }}</span>
                 </template>
                 <span class="text-gray-500">创建时间</span>
                 <span class="font-mono text-gray-900">{{ detailData.created_at || '—' }}</span>
@@ -1196,25 +1424,25 @@ onUnmounted(() => {
                     @click="copyLogs"
                   >复制日志</button>
                 </div>
-                <pre class="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-slate-100">{{ detailData.logs || '# 暂无日志输出' }}</pre>
+                <pre class="max-h-[45dvh] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-slate-100 md:max-h-72">{{ detailData.logs || '# 暂无日志输出' }}</pre>
               </div>
             </template>
           </div>
 
           <div
             v-if="detailTargetItem"
-            class="flex shrink-0 items-center justify-end gap-2 border-t border-gray-200 bg-gray-50/70 px-4 py-2.5"
+            class="grid shrink-0 grid-cols-2 gap-2 border-t border-gray-200 bg-gray-50/70 px-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5 md:flex md:items-center md:justify-end md:px-4 md:py-2.5"
           >
             <button
               type="button"
               :disabled="operating"
-              class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 md:py-1.5"
               @click="confirmRestartSingle(detailTargetItem)"
             >销毁重置</button>
             <button
               type="button"
               :disabled="operating"
-              class="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+              class="rounded-lg bg-rose-600 px-3 py-2 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50 md:py-1.5"
               @click="confirmKillSingle(detailTargetItem)"
             >强制 Kill 销毁</button>
           </div>
@@ -1233,10 +1461,10 @@ onUnmounted(() => {
       <div class="w-[min(440px,94vw)] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl">
         <div class="p-5">
           <h4 class="text-sm font-bold text-gray-900">{{ confirmState.title }}</h4>
-          <p class="mt-2 text-xs leading-relaxed text-gray-600">{{ confirmState.desc }}</p>
+          <p class="mt-2 break-words text-xs leading-relaxed text-gray-600">{{ confirmState.desc }}</p>
           <div
             v-if="confirmState.warn"
-            class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs leading-relaxed text-amber-900"
+            class="mt-3 break-words rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs leading-relaxed text-amber-900"
           >
             {{ confirmState.warn }}
           </div>
@@ -1255,13 +1483,13 @@ onUnmounted(() => {
         <div class="flex items-center justify-end gap-2 border-t border-gray-100 bg-gray-50/70 px-5 py-3">
           <button
             type="button"
-            class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            class="whitespace-nowrap rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
             @click="closeConfirm"
           >取消</button>
           <button
             type="button"
             :disabled="confirmState.showOrphanCheckbox && !confirmState.includeOrphans && summary.zombie === 0"
-            class="rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+            class="whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-45"
             :class="confirmState.danger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-primary hover:bg-primary-dark'"
             @click="runConfirm"
           >{{ confirmOkLabel }}</button>

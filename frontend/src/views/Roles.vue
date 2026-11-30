@@ -1,10 +1,10 @@
 <template>
-  <div class="space-y-5">
+  <div class="space-y-4 sm:space-y-5 px-3 py-3 sm:p-0">
     <!-- Header：与技能工作台一致，搜索进顶栏。
          窄屏也保持「搜索 + 按钮」同一行——搜索 `flex-1` 可收缩、按钮 `shrink-0` 不换行，
          只有控件总宽连 7rem 的搜索底线都放不下时才折行（不再让刷新按钮单独占一行） -->
     <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-      <div class="min-w-0">
+      <div class="hidden sm:block min-w-0">
         <h1 class="text-xl sm:text-2xl font-bold text-gray-900">角色管理</h1>
         <p class="text-sm text-gray-500 mt-1">配置角色权限、菜单能力与用户归属</p>
       </div>
@@ -282,49 +282,50 @@
         </div>
       </div>
 
-      <!-- Mobile Card List -->
+      <!-- Mobile Card List（方案 B：轻统计分段排序条 + 左时间右带字轻胶囊操作） -->
       <div v-else class="space-y-3">
         <!-- 移动端没有表头，用同一份排序状态提供等价入口 -->
-        <div class="flex items-center justify-between gap-3 bg-white border border-gray-200 rounded-lg px-3 py-2 shadow-sm">
-          <span class="text-xs text-gray-500">排序</span>
-          <button
-            type="button"
-            @click="toggleUserCountSort"
-            class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-semibold transition-colors"
-            :class="sortBy === 'user_count' ? 'text-primary bg-primary/5' : 'text-gray-600 hover:bg-gray-50'"
-            :title="userCountSortTitle"
-          >
-            用户数
-            <span v-if="sortBy === 'user_count'" class="font-normal">
-              {{ sortOrder === 'desc' ? '从多到少' : '从少到多' }}
-            </span>
-            <svg
-              v-if="sortBy === 'user_count' && sortOrder === 'asc'"
-              class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"
+        <div class="flex items-center justify-between gap-3 px-0.5 text-xs text-gray-500">
+          <span>共 <strong class="font-semibold text-gray-700 tabular-nums">{{ total }}</strong> 个角色</span>
+          <div class="inline-flex items-center rounded-lg bg-gray-200/80 p-0.5 text-[11px] font-medium">
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 transition-colors"
+              :class="sortBy === 'created_at' ? 'bg-white text-gray-900 font-semibold shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+              @click="resetSortToDefault"
             >
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 15l7-7 7 7" />
-            </svg>
-            <svg v-else class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7" />
-            </svg>
-          </button>
+              默认
+            </button>
+            <button
+              type="button"
+              @click="toggleUserCountSort"
+              class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors"
+              :class="sortBy === 'user_count' ? 'bg-white text-primary font-semibold shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+              :title="userCountSortTitle"
+            >
+              <span>用户数</span>
+              <span v-if="sortBy === 'user_count'" class="font-mono text-[10px] leading-none">
+                {{ sortOrder === 'desc' ? '↓' : '↑' }}
+              </span>
+            </button>
+          </div>
         </div>
 
         <div
           v-for="role in roles"
           :key="role.id"
-          class="bg-white border border-gray-200 rounded-lg p-4 shadow-sm"
+          class="bg-white border border-gray-200 rounded-xl p-3.5 shadow-sm"
         >
-          <div class="flex justify-between items-start gap-3">
-            <div class="flex items-start gap-3 min-w-0 flex-1">
+          <div class="flex justify-between items-start gap-2.5">
+            <div class="flex items-start gap-2.5 min-w-0 flex-1">
               <div class="flex items-center justify-center w-9 h-9 rounded-xl bg-primary/5 text-primary shrink-0">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
                 </svg>
               </div>
-              <div class="min-w-0">
+              <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <h3 class="text-base font-semibold text-gray-900 truncate">{{ role.name }}</h3>
+                  <h3 class="text-sm font-bold text-gray-900 truncate">{{ role.name }}</h3>
                   <span
                     v-if="isSystemRole(role)"
                     class="shrink-0 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-slate-100 text-slate-600"
@@ -335,50 +336,77 @@
                     :class="uiModeBadge(role)?.cls"
                   >{{ uiModeBadge(role)?.label }}</span>
                 </div>
-                <p class="text-xs font-mono text-gray-500 mt-0.5">{{ role.code }}</p>
+                <p class="text-[11px] font-mono text-gray-500 mt-0.5 truncate" :title="role.code">{{ role.code }}</p>
               </div>
             </div>
             <button
               type="button"
               @click="openMembersDrawer(role)"
-              class="bg-gray-100 hover:bg-primary/5 hover:text-primary-dark text-gray-700 px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
+              class="inline-flex items-center gap-1 bg-gray-100 hover:bg-primary/5 hover:text-primary-dark text-gray-700 border border-gray-200/80 px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 transition-colors"
               :title="`查看并管理「${role.name}」的成员`"
             >
-              {{ role.user_count }} 用户
+              <span>{{ role.user_count }} 用户</span>
+              <svg class="w-3 h-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7" />
+              </svg>
             </button>
           </div>
 
-          <p class="mt-3 text-xs text-gray-500 line-clamp-2 leading-relaxed">
+          <p class="mt-2.5 text-xs text-gray-500 line-clamp-2 leading-relaxed">
             {{ role.description || '暂无描述' }}
           </p>
 
-          <div class="flex justify-between items-center pt-3 mt-3 border-t border-gray-100">
-            <span class="text-[10px] text-gray-400 font-mono">#{{ role.id }} · {{ formatDate(role.created_at).split(' ')[0] }}</span>
-            <div class="flex items-center gap-1">
-              <button v-if="canEditRole" @click="editRole(role)" class="p-1.5 rounded-lg text-primary hover:bg-primary/5" title="编辑">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+          <div class="flex justify-between items-center gap-2 pt-3 mt-3 border-t border-gray-100">
+            <span class="text-[10.5px] text-gray-400 font-mono shrink-0">#{{ role.id }} · {{ formatDate(role.created_at).split(' ')[0] }}</span>
+            <div class="flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                v-if="canEditRole"
+                type="button"
+                @click="editRole(role)"
+                class="rounded-md border border-primary/25 bg-primary/5 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors"
+                title="编辑角色"
+              >
+                编辑
               </button>
-              <button v-if="canEditRole" @click="openPermissionDialog(role)" class="p-1.5 rounded-lg text-primary hover:bg-primary/5" title="权限">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg>
+              <button
+                v-if="canEditRole"
+                type="button"
+                @click="openPermissionDialog(role)"
+                class="rounded-md border border-primary/25 bg-primary/5 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors"
+                title="分配权限"
+              >
+                权限
               </button>
-              <button v-if="canEditRole" @click="openUserAssignmentDialog(role)" class="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50" title="用户">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" /></svg>
+              <button
+                v-if="canEditRole"
+                type="button"
+                @click="openUserAssignmentDialog(role)"
+                class="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 transition-colors"
+                title="分配用户"
+              >
+                用户
               </button>
-              <button v-if="canDeleteRole && !isSystemRole(role)" @click="confirmDelete(role)" class="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50" title="删除">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+              <button
+                v-if="canDeleteRole && !isSystemRole(role)"
+                type="button"
+                @click="confirmDelete(role)"
+                class="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-600 hover:bg-red-100 transition-colors"
+                title="删除角色"
+              >
+                删
               </button>
               <span v-if="!canEditRole && !canDeleteRole" class="text-xs text-gray-300 px-1">—</span>
             </div>
           </div>
         </div>
 
-        <div class="bg-white border border-gray-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div class="text-sm text-gray-700">
+        <div class="bg-white border border-gray-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+          <div class="text-xs sm:text-sm text-gray-700">
             共 {{ total }} 条，第 {{ page }}/{{ totalPages }} 页
           </div>
           <div class="flex gap-2 w-full sm:w-auto">
-            <button @click="page > 1 && (page--, fetchRoles())" :disabled="page <= 1" class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 text-sm font-medium">上一页</button>
-            <button @click="page < totalPages && (page++, fetchRoles())" :disabled="page >= totalPages" class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 text-sm font-medium">下一页</button>
+            <button @click="page > 1 && (page--, fetchRoles())" :disabled="page <= 1" class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 text-xs sm:text-sm font-medium">上一页</button>
+            <button @click="page < totalPages && (page++, fetchRoles())" :disabled="page >= totalPages" class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 text-xs sm:text-sm font-medium">下一页</button>
           </div>
         </div>
       </div>
@@ -2608,6 +2636,15 @@ const toggleUserCountSort = () => {
     } else {
         sortOrder.value = sortOrder.value === 'desc' ? 'asc' : 'desc'
     }
+    page.value = 1
+    fetchRoles()
+}
+
+// 移动端分段排序胶囊切回默认顺序（创建时间倒序）
+const resetSortToDefault = () => {
+    if (sortBy.value === 'created_at' && sortOrder.value === 'desc') return
+    sortBy.value = 'created_at'
+    sortOrder.value = 'desc'
     page.value = 1
     fetchRoles()
 }

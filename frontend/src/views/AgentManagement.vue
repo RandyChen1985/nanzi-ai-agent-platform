@@ -5258,6 +5258,15 @@ const versionsDrawerRef = ref<any>(null);
 
 const windowWidth = ref(window.innerWidth);
 const isMobile = computed(() => windowWidth.value < 768);
+/**
+ * 手机上恒用卡片流，桌面仍按用户上次选的视图。
+ *
+ * `viewMode` 的初值来自 localStorage：只要在桌面点过「列表」，同一浏览器再用手机
+ * 打开就是一张 `min-w-[1100px]` 的表格（9 列、要横滑 3 屏才能碰到「操作」列），
+ * 而视图切换按钮是 `v-if="!isMobile"` —— 手机上根本没有入口切回来，等于死锁。
+ * 这一层兜底只影响渲染，不改写 `viewMode` 本身，所以桌面偏好不会被手机访问污染。
+ */
+const effectiveViewMode = computed<'grid' | 'list'>(() => (isMobile.value ? 'grid' : viewMode.value));
 const handleResize = () => { windowWidth.value = window.innerWidth; };
 
 onMounted(() => {
@@ -6241,8 +6250,8 @@ const formatSkillCountLabel = (agent: AIAgent) => {
     </div>
 
     <!-- Agents Grid / List View -->
-    <div v-else :class="viewMode === 'grid' ? 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6' : 'space-y-3'">
-      <template v-if="viewMode === 'grid'">
+    <div v-else :class="effectiveViewMode === 'grid' ? 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6' : 'space-y-3'">
+      <template v-if="effectiveViewMode === 'grid'">
         <div
           v-for="agent in filteredAgents"
           :key="agent.id"

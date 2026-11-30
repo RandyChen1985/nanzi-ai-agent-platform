@@ -1,8 +1,8 @@
 <template>
-  <section class="flex min-h-0 flex-1 flex-col bg-white">
+  <section class="flex min-h-0 flex-1 flex-col bg-white" :class="isPhone && selectedIds.length ? 'pb-[84px]' : ''">
     <!-- ── 工具条：视图 / 搜索 / 筛选 / 排序 ───────────────────────────── -->
-    <div class="flex flex-wrap items-center gap-2 border-b border-gray-100 px-4 py-2">
-      <div class="flex shrink-0 items-center rounded-lg bg-gray-100 p-0.5" role="tablist" aria-label="视图切换">
+    <div class="flex flex-wrap items-center gap-2 border-b border-gray-100 px-3 py-2 md:px-4">
+      <div class="hidden shrink-0 items-center rounded-lg bg-gray-100 p-0.5 md:flex" role="tablist" aria-label="视图切换">
         <button
           v-for="option in VIEW_OPTIONS"
           :key="option.key"
@@ -43,7 +43,7 @@
         />
       </div>
 
-      <div class="flex shrink-0 items-center gap-1">
+      <div class="no-scrollbar flex w-full shrink-0 items-center gap-1 overflow-x-auto max-md:order-last md:w-auto">
         <button
           v-for="chip in statusChips"
           :key="chip.key"
@@ -77,7 +77,7 @@
       （展开态跨页丢失、一个文件夹被切到两页），而点文件夹=按路径过滤后，
       分页只作用在过滤结果上，页码与总数始终自洽。
     -->
-    <div class="flex flex-wrap items-center gap-1 border-b border-gray-100 px-4 py-1.5 text-[11px] text-gray-500">
+    <div class="no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-gray-100 px-3 py-1.5 text-[11px] text-gray-500 md:flex-wrap md:overflow-visible md:px-4">
       <button
         type="button"
         class="rounded px-1 py-0.5 hover:bg-gray-100 hover:text-gray-700"
@@ -102,7 +102,10 @@
       </span>
     </div>
 
-    <div v-if="folder || subFolders.length || canManage" class="flex flex-wrap items-center gap-1.5 border-b border-gray-100 px-4 py-2">
+    <div
+      v-if="folder || subFolders.length || canManage"
+      class="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-gray-100 px-3 py-2 md:flex-wrap md:overflow-visible md:px-4"
+    >
       <button
         v-if="folder"
         type="button"
@@ -236,7 +239,7 @@
     <!-- ── 批量操作条 ─────────────────────────────────────────────────── -->
     <div
       v-if="selectedIds.length"
-      class="flex flex-wrap items-center gap-2 border-b border-primary/20 bg-primary/5 px-4 py-1.5 text-xs"
+      class="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto text-xs max-md:fixed max-md:inset-x-2.5 max-md:bottom-[calc(0.5rem+env(safe-area-inset-bottom))] max-md:z-30 max-md:rounded-xl max-md:border max-md:border-primary/25 max-md:bg-white max-md:px-3 max-md:py-2 max-md:shadow-[0_10px_28px_rgba(15,23,42,0.2)] md:flex-wrap md:gap-2 md:border-b md:border-primary/20 md:bg-primary/5 md:px-4 md:py-1.5"
     >
       <span class="font-medium text-primary">已选 {{ selectedIds.length }} 份</span>
       <button
@@ -298,8 +301,62 @@
           {{ isFiltering ? '没有匹配的文档' : (folder ? '这个文件夹还是空的' : '这一页没有文档') }}
         </p>
         <p class="mt-1 text-xs text-gray-400">
-          {{ isFiltering ? '换个关键词，或清掉上方的状态筛选。' : '把文件拖进来，或上传后选择归入此文件夹。' }}
+          {{ isFiltering ? '换个关键词，或清掉上方的状态筛选。' : (isPhone ? '上传之后，解析完成的文档会被智能体检索到。' : '把文件拖进来，或上传后选择归入此文件夹。') }}
         </p>
+      </div>
+
+      <!--
+        手机端（<768px）文档卡片流：七列实宽 658px 的表格在 390px 上要横滑 2 屏，
+        行操作只有 22px、勾选框 12px。这里改成「名称 + 状态/切片/大小/时间」双行卡片，
+        勾选放大到 20px、行尾 ⋮ 打开底部抽屉，批量操作走下方吸底条。
+      -->
+      <div v-else-if="isPhone" class="divide-y divide-gray-100">
+        <article
+          v-for="doc in docs"
+          :key="`m-doc-${doc.id}`"
+          class="flex items-start gap-2 px-3 py-2.5 transition-colors"
+          :class="activeId === doc.id ? 'bg-primary/5' : ''"
+        >
+          <button
+            v-if="canSelectDocs"
+            type="button"
+            class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded border text-[11px] font-bold transition-colors"
+            :class="selectedIds.includes(doc.id)
+              ? 'border-primary bg-primary text-white'
+              : 'border-gray-300 bg-white text-transparent'"
+            :aria-label="selectedIds.includes(doc.id) ? '取消选择该文档' : '选择该文档'"
+            :aria-pressed="selectedIds.includes(doc.id)"
+            @click="toggleSelect(doc.id)"
+          >✓</button>
+
+          <button type="button" class="min-w-0 flex-1 text-left" @click="emit('open-doc', doc)">
+            <span class="block break-words text-[13px] font-semibold leading-snug text-gray-800">{{ doc.name || '未命名文档' }}</span>
+            <span class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-gray-400">
+              <span class="inline-flex items-center gap-1" :class="statusMeta(doc).textClass">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="statusMeta(doc).dotClass" />
+                {{ statusMeta(doc).label }}
+                <span v-if="progressLabel(doc)" class="shrink-0 tabular-nums text-[10px]">{{ progressLabel(doc) }}</span>
+              </span>
+              <span>·</span>
+              <span class="tabular-nums">{{ doc.chunk_count ?? '—' }} 切片</span>
+              <span>·</span>
+              <span class="tabular-nums">{{ formatSize(doc.size) }}</span>
+              <span>·</span>
+              <span>{{ formatTime(doc.update_time || doc.created_at) }}</span>
+              <span v-if="!isDocEnabled(doc)" class="rounded bg-amber-100 px-1 text-[9px] font-semibold text-amber-700">已停用</span>
+            </span>
+            <span v-if="!folder && pathOfDoc(doc.id)" class="mt-0.5 block truncate text-[10px] text-gray-400">
+              {{ pathOfDoc(doc.id) }}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-gray-200 bg-white text-base font-bold leading-none text-gray-500"
+            :aria-label="`${doc.name || '文档'} 的更多操作`"
+            @click.stop="openMobileRowMenu(doc)"
+          >⋮</button>
+        </article>
       </div>
 
       <!-- 列表视图：7 列在窄屏塞不下，给个最小宽度让容器横向滚动 -->
@@ -525,13 +582,15 @@
       看板不参与分页——它是「看哪堆积压」的视图，逐份翻页请回列表。
     -->
     <PaginationBar
-      v-if="viewMode !== 'kanban'"
+      v-if="isPhone || viewMode !== 'kanban'"
       :total="total"
       :page="page"
       :page-size="pageSize"
       :page-sizes="pageSizes"
       unit="份文档"
       :note="selectedIds.length ? `已选 ${selectedIds.length} 份（跨页保留）` : ''"
+      :hide-jump="isPhone"
+      :hide-size="isPhone"
       @update:page="emit('update:page', $event)"
       @update:page-size="emit('update:pageSize', $event)"
     />
@@ -543,10 +602,98 @@
       </button>
     </div>
   </section>
+
+  <!--
+    手机端（<768px）行操作抽屉：把「解析 / 移动 / 启用停用 / 删除」从 22px 的小图标
+    收进 44px 的抽屉行，顺带把只能拖拽的「移动到」变成可点的文件夹列表。
+  -->
+  <Teleport to="body">
+    <div
+      v-if="mobileRowDoc"
+      class="fixed inset-0 z-[115] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+      @click.self="closeMobileRowMenu"
+    >
+      <div class="w-full max-h-[82dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+        <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+        <div class="flex items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
+          <h4 class="min-w-0 flex-1 truncate text-sm font-bold text-gray-900">{{ mobileRowDoc.name || '未命名文档' }}</h4>
+          <button
+            type="button"
+            class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+            @click="closeMobileRowMenu"
+          >关闭</button>
+        </div>
+
+        <div v-if="mobileRowPane === 'actions'" class="divide-y divide-gray-100 text-sm font-medium">
+          <button
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+            @click="runMobileRowAction('open')"
+          >预览文档</button>
+          <button
+            v-if="canParse && statusOf(mobileRowDoc) !== 'parsed'"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+            @click="runMobileRowAction('parse')"
+          >{{ statusOf(mobileRowDoc) === 'failed' ? '重试解析' : '开始解析' }}</button>
+          <button
+            v-if="canArrangeDocs"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+            @click="mobileRowPane = 'move'"
+          >移动到文件夹<span class="ml-auto text-[11px] text-gray-400">{{ pathOfDoc(mobileRowDoc.id) || '未分类' }}</span></button>
+          <button
+            v-if="canManage"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800 disabled:opacity-40"
+            :disabled="bulkEnabledBusy"
+            @click="runMobileRowAction('enable')"
+          >启用检索</button>
+          <button
+            v-if="canManage"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800 disabled:opacity-40"
+            :disabled="bulkEnabledBusy"
+            @click="runMobileRowAction('disable')"
+          >停用检索</button>
+          <button
+            v-if="canDeleteDoc"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-red-600"
+            @click="runMobileRowAction('delete')"
+          >删除文档</button>
+        </div>
+
+        <div v-else class="text-sm font-medium">
+          <button
+            type="button"
+            class="flex w-full items-center gap-1.5 py-2.5 text-[12px] font-semibold text-primary"
+            @click="mobileRowPane = 'actions'"
+          >‹ 返回操作</button>
+          <div class="divide-y divide-gray-100">
+            <button
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800 disabled:opacity-40"
+              :disabled="!pathOfDoc(mobileRowDoc.id)"
+              @click="mobileMoveTo(mobileRowDoc, '')"
+            >全部文件（根目录）</button>
+            <button
+              v-for="folderPath in allFolderPaths"
+              :key="`m-move-${folderPath}`"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800 disabled:opacity-40"
+              :disabled="folderPath === pathOfDoc(mobileRowDoc.id)"
+              @click="mobileMoveTo(mobileRowDoc, folderPath)"
+            >{{ folderPath }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   buildFolderIndex,
   folderNameOf,
@@ -585,6 +732,55 @@ type WorkspaceDoc = {
 
 /** 未分类的哨兵值：与后端 folder 参数约定一致 */
 const UNCLASSIFIED = '__unclassified__'
+
+/**
+ * 手机视口（<768px）：与知识库页同一套断点（768px）。
+ * 手机上七列表格必然横滚、行操作只有 22px，这里换成双行卡片流 + 行尾抽屉；
+ * ≥768px 全部走原样分支，表格与行内操作不变。
+ */
+const phoneMq = typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)') : null
+const isPhone = ref(phoneMq?.matches ?? false)
+const syncPhone = () => {
+  isPhone.value = phoneMq?.matches ?? false
+  if (!isPhone.value) mobileRowDoc.value = null
+}
+onMounted(() => {
+  syncPhone()
+  phoneMq?.addEventListener('change', syncPhone)
+})
+onUnmounted(() => {
+  phoneMq?.removeEventListener('change', syncPhone)
+})
+
+/** 手机端行尾 ⋮ 打开的操作抽屉；pane 在「动作」与「移动到文件夹」之间切换 */
+const mobileRowDoc = ref<WorkspaceDoc | null>(null)
+const mobileRowPane = ref<'actions' | 'move'>('actions')
+const openMobileRowMenu = (doc: WorkspaceDoc) => {
+  mobileRowDoc.value = doc
+  mobileRowPane.value = 'actions'
+}
+const closeMobileRowMenu = () => {
+  mobileRowDoc.value = null
+  mobileRowPane.value = 'actions'
+}
+const mobileMoveTo = (doc: WorkspaceDoc, folderPath: string) => {
+  moveDoc(doc, folderPath)
+  closeMobileRowMenu()
+}
+/**
+ * 抽屉里的每个动作都要「先取文档、再关抽屉」。
+ * 模板里写成 `close(); emit('open-doc', mobileRowDoc)` 会在关掉之后读到 null。
+ */
+const runMobileRowAction = (action: 'open' | 'parse' | 'delete' | 'enable' | 'disable') => {
+  const doc = mobileRowDoc.value
+  mobileRowDoc.value = null
+  mobileRowPane.value = 'actions'
+  if (!doc) return
+  if (action === 'open') emit('open-doc', doc)
+  else if (action === 'parse') emit('parse-doc', doc)
+  else if (action === 'delete') emit('delete-doc', doc)
+  else emit('bulk-toggle-enabled', { ids: [doc.id], enabled: action === 'enable' })
+}
 /** 看板每列最多渲染的卡片数 */
 const KANBAN_LIMIT = 8
 
