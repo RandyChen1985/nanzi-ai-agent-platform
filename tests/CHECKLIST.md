@@ -765,7 +765,7 @@ C7 落地时只走到「提交 → 待审批 → 批准」，剩下的路没走�
 **回归**：`pytest --confcutdir=tests/frontend -k "users or roles or api_key_display or department"` **218 passed / 1 skipped**；新增布局契约 **3 项**；SFC 模板编译 **277 files / 0 problems**。
 **未做**：未执行 `./dev.sh`（服务启停由用户在控制台执行）；未做真机窄屏手工验收——需重建前端后在移动端视图确认。
 
-## 2026-10-27 chat 页移动端顶栏改为「收起 + 把手唤出」
+## 2026-10-27 chat 页移动端顶栏改为「收起 + 把手唤出」（2026-11-30 已由手势热区方案替代，见下节）
 
 |---|---|---|---|
 | 移动端 chat 页两条 header 抢屏幕 | `frontend/src/views/Dashboard.vue`、`tests/frontend/test_chat_mobile_header_collapse_contract.py`（新增） | `/dashboard/chat` 整页是一个 iframe，EmbedChat 挂件自带标题栏（产品名 / 就绪状态 / 会话菜单 / 更多 ⋮），外面再叠 48px 的平台顶栏，正文可视区被挤掉一大截。改为：`isMobile && route.name === 'AIChat'` 时顶栏默认收起，只留 10px 高、布局内的把手（居中一条灰条）；点把手唤出完整顶栏（汉堡 / 通知 / 主题 / 退出），点顶栏右侧收起按钮回到把手。桌面端与其它 dashboard 页面不受影响 |
@@ -774,6 +774,31 @@ C7 落地时只走到「提交 → 待审批 → 批准」，剩下的路没走�
 
 **回归**：新增契约 **5 项**；`-k "dashboard or sidebar or chat or navigation"` **477 passed / 1 skipped**；SFC 模板编译 **277 files / 0 problems**；`vue-tsc --noEmit` **0 错误**。
 **未做**：未执行 `./dev.sh`（服务启停由用户在控制台执行）；未做真机窄屏手工验收。
+
+## 2026-11-30 chat 页移动端：10px 把手换成「左缘右滑 + 顶缘下滑」两条手势热区
+
+|---|---|---|---|
+| 顶栏收起后只剩一条 10px 把手，难点也难发现 | `frontend/src/views/Chat.vue`、`frontend/src/views/Dashboard.vue`、`tests/frontend/test_chat_mobile_gesture_nav_contract.py`（新增 9 条）、`tests/frontend/test_chat_mobile_header_collapse_contract.py`（同步改造 2 条） | 原方案在顶栏收起后只留 `h-2.5`（10px）白条 + 中间 `h-1 w-8` 灰条：竖向热区只有 10px（iOS 人机指南建议 ≥44px）、没有可点暗示、到侧栏要「把手 → 顶栏 → ☰」两跳。用户否掉了「加高把手」「半透明细顶栏常驻」两版（都还在顶部留元素），定稿为**两条透明手势热区**：**左缘右滑 → 直接打开导航侧栏（1 步）**，**顶缘下滑 → 拉出平台顶栏（2 步，顶栏里仍有 ☰ / 主题 / 退出）**。顶部不再保留任何可见元素；右侧「我的账号」把手完全不动 |
+| 左缘热区不能落在 iOS 的后退手势带 | 同上 | iOS Safari 把屏幕**最左缘 20px** 内的右滑判成「浏览器后退」，网页侧 `preventDefault` 拦不住，只能避开：热区取 **24–64px**（`left: 24px; width: 40px`），并加 `touch-action: pan-y` 只把垂直滚动让给浏览器。顶缘下滑则可以用 `preventDefault` 挡掉 Safari 的下拉刷新 |
+| 热区不能盖住挂件自己的按钮 | 同上 | 顶缘热区只覆盖**左侧 70% 宽度**（`left: 0; width: 70%; height: 16px` + `touch-action: pan-x`）：右上角 ⋮ 是 44×44、距顶 2px，铺满会把它的顶部边缘吃掉；左缘 24px 起同时让开挂件标题栏的 ◧。两条热区均为透明层（无 `bg-`/`border-`/`shadow-`），契约里逐条断言 |
+| 手势要在 iframe 之上才接得到触摸 | 同上 | 触摸一旦落在 iframe 上，后续 `touchmove` 归 iframe 自己的文档处理，父页收不到；只有起点落在父页元素上，整条触摸序列才留在父页。因此在 `Chat.vue` 的 iframe 之上叠两条 `absolute z-30 lg:hidden` 热区，只占很小一块，其余区域照常透传给挂件 |
+| 侧栏要跟手、顶栏只吸附 | `frontend/src/views/Dashboard.vue` | 左缘右滑用 `navSwipeProgress`（`-1` = 未在拖）：拖动中用内联 `transform: translateX((p-1)*100%)` + `transition: none` 跟手，松手回落到 `showMobileSidebar` 的 `translate-x` class 做 300ms 吸附；遮罩同步跟随透明度（`showMobileSidebar || navSwipeProgress >= 0`）。顶栏只有 48px 高、里面是图标，逐帧重排代价大于收益，改为过 24px 阈值直接吸附 |
+| 抢滚动与状态残留 | 同上 | `GESTURE_SLOP = 10`：垂直分量更大时放弃手势，不抢内容滚动；`onUnmounted` 里 `cancelAnimationFrame`；跨断点（`handleBreakpointChange`）把 `navSwipeProgress` 复位为 `-1`，否则桌面端会带着内联 transform |
+| 两端解耦方式 | 同上 | `Chat.vue`（iframe 持有方）只负责判定与播报，侧栏/顶栏状态仍在 `Dashboard.vue`：`nanzi-mobile-nav-swipe { progress }` / `nanzi-mobile-nav-end { open }` / `nanzi-mobile-topbar-open` 三个 window 自定义事件，`onMounted` 注册、`onUnmounted` 逐个注销（契约断言两端成对） |
+
+**Review 修复（2 个真 bug + 2 处加固）**：① **P0 · 左缘热区盖住了挂件的会话历史按钮**——热区原为 `left:24px; width:40px; top:0`，而挂件标题栏的 `◧`（`p-1.5 -ml-1` + 16px icon，落在 12–40px）右半边正好落在 24–40px 里，表现为「点历史图标没反应」；热区纵向改为 `top: 48px`（挂件标题栏 `h-12` 之下）。② **P1 · 垂直滑动会把页面卡成「点哪都没反应」**——判定为用户在滚内容时只做了 `resetNavGesture()`（`navActive=false`），`touchend` 于是提前 return、**永不发 `nav-end`**，Dashboard 的 `navSwipeProgress` 永久停在 `0`：那层全透明遮罩一直盖在页面上并吞掉所有点击，侧栏的 `transform` 也被内联样式锁死；改为所有收尾路径统一走 `finishNavGesture()`（复位 + 发 `nav-end`）。③ 加固：`resetNavGesture()` 里 `cancelAnimationFrame`，否则「判定为滚动 → 收尾」之后排队的那一帧仍会把 `progress=0` 播报出去，把刚复位的状态又顶回 0；④ 加固：`onNavEdgeTouchStart` 重置 `navProgress`，且 Dashboard 的 `handleNavSwipe` 加 `if (!isMobile.value) return`（防热区被挪到桌面后侧栏被内联 transform 锁死），`handleNavEnd` 无论如何都先复位 `-1`。以上 4 条都补了对应契约断言（新增 `test_left_hotspot_starts_below_the_widget_header` / `test_dropping_the_gesture_always_notifies_the_host` / `test_reset_cancels_pending_swipe_frame` / `test_gesture_start_clears_previous_progress`）。
+
+**Review 修复（第二轮，1 个功能遗漏 + 2 处加固）**：① **首次引导漏做了**——可见把手删掉后两条热区完全透明，不提示等于用户既找不到平台侧栏、也找不到顶栏（主题 / 退出 / 通知都在里面）；补一次性引导：`localStorage` 键 `nanzi:chat-gesture-hint-shown-v1`，仅「移动端 + 首次进入 chat 页」时播 2.6 秒（左侧「右滑打开导航」滑入、顶部「下滑显示顶栏」下落），`pointer-events-none` + `aria-hidden`，不挡任何操作；② 顶部提示条的居中用基础 `transform: translate(-50%, 0)` 兜底，不只靠 keyframes 的 `fill-mode`（动画被跳过时会偏右）；③ 挂载时那个 600ms 的延迟 `setTimeout` 原来没有清理，组件提前卸载后仍会执行 → 补 `gestureHintBootTimer` 并在 `onUnmounted` 一并 `clearTimeout`。**破坏性排查结论**：桌面端（`lg:hidden` 不渲染热区、`navSwipeProgress` 恒 `-1`）、其它 dashboard 页面（Chat.vue 不挂载）、`/embed/chat` 第三方嵌入（不经过 Chat/Dashboard）、账号页（`embedView === 'personal'` 时热区不渲染）均无影响；唯一的行为变化是「唤出顶栏的可见把手消失」，已由一次性引导 + 顶缘下滑承担。
+
+**Review 修复（第三轮，1 处 / 状态机闭合）**：手势进行中组件被卸载时也必须收尾——`navActive` 只是 `Chat.vue` 的局部变量、随组件消失，但 Dashboard 的 `navSwipeProgress` 会永久停在拖到的那一格（遮罩盖住新页面、侧栏锁在半开，且 Dashboard 不卸载，任何路径都不会再复位它），与「垂直滑动卡死」是同源后果；`onUnmounted` 里补 `if (navActive) finishNavGesture(false)`，且必须早于 `cancelAnimationFrame`。**状态机闭合核对**（`navSwipeProgress` 的三个写点 + 三条收尾路径）：写正数只有 `handleNavSwipe` 一处；复位有 `handleNavEnd`、`handleBreakpointChange` 两处；`Chat.vue` 侧 `finishNavGesture` 覆盖 touchend / touchcancel / 垂直放弃 / 卸载四个入口，闭合。
+
+**实机反馈修复（顶栏滑出来后关不掉）**：用户模式（`isUserMode`）下顶栏右侧整组「在线 / 通知 / 主题 / 退出」本就不渲染，而「收起顶栏」按钮当时写在这一组里 —— 加上 10px 把手已随手势方案删除，**用户模式下滑出顶栏后没有任何关闭方式**（实机截图确认）。补三条关闭路径：① **顶缘上滑收起**（`nanzi-mobile-topbar-close`，与下滑打开共用顶缘热区，方向决定），符合「下拉打开 / 上滑关闭」的对称直觉；② **顶栏本身上滑收起**——`<header>` 上挂 `touchstart.passive` + `touchend`，只判纵向位移、不 `preventDefault`，所以点 ☰ / 通知 / 主题不受影响；③ **显式按钮移出 `v-if="!isUserMode"` 分组**（独立成 header 的第三个子元素 + `ml-auto`，右侧整组不存在时自己贴右），`title` 补上「也可在顶栏上向上滑动」。契约新增 `test_topbar_can_be_closed_three_ways`，并把旧的「数 `chatChromeOpen.value = false` 出现 2 次」改成锁「路由 watcher」与「跨断点」两个具体位置（新增两处关闭路径后总数变化不再误报）。
+
+**实机反馈修复（左缘右滑没反应）**：顶缘下滑正常、左缘右滑无效，定位到两个实现问题。① **热区起点太靠内**：原为 `left:24px; width:40px`（本想避开 iOS 后退带），但用户从最边缘起手时手指落点还在 iframe 上，手势收不到；改为覆盖整条边缘 `left:0; width:64px`——iOS 上 0–20px 那段会被系统后退吃掉（收不到、也无害），20–64px 仍可用，Android / 微信整段可用。② **方向判定过早判死**：原来只要 `abs(dy) > abs(dx) && abs(dy) > 10` 就 `finishNavGesture(false)`，而从边缘右滑时水平位移增长慢、前两帧常是 `dx=8 / dy=11` 这种斜抖，手势当场被放弃、`navActive=false` 后再怎么滑都没用；改为**主轴锁定**（`navAxisLocked`）：死区内先不表态，位移超过 10px 后才比较主方向，锁定后不再反复。若用户环境是 iOS Safari / 微信内置浏览器的系统边缘返回手势抢占，那一段属系统优先、无法接管，兜底路径为「下滑唤出顶栏 → 点 ☰ → 进侧栏」。
+
+**原型**：`prototypes/2026-11-30-chat-mobile-topnav-handle.html`（三轮演进：现状 / 顶部加高 / 并入标题栏 / 双手势热区，含 iOS 约束与三种改法对比）。
+**验证**：`pytest tests/frontend/test_chat_mobile_gesture_nav_contract.py`（**19 passed**）、`pytest tests/frontend/test_chat_mobile_header_collapse_contract.py`（**5 passed**，两条旧断言改为保护新手势，未削弱「收起态可展开」「不盖挂件热区」这两层意图）、`pytest tests/frontend -k "chat or dashboard or gesture or mobile or sfc"`（**737 passed, 1 skipped, 0 failed**）、`node tests/frontend/compile_vue_templates.cjs`（357 SFC / 0 problems）、`node tests/frontend/vue_sfc_build_check.cjs`（**357/357**，与 vite 同路径）、`npm --prefix frontend run typecheck`（`vue-tsc -b`，0 错误）。
+**未做**：未执行 `./dev.sh`；未做真机验证（iOS Safari / 微信内置浏览器 / Android Chrome 各需确认左缘 24–64px 能否稳定触发，若 iOS 仍被系统后退吃掉，按原型里的「③ 分平台」把顶缘下滑作为 iOS 主入口）。
 
 ## 2026-10-27 移动端「我的账号」右侧把手：chat 页进、账号页出
 

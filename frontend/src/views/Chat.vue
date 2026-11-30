@@ -35,14 +35,81 @@
     </div>
 
     <!--
-      移动端「我的账号」把手：与 Dashboard 顶部把手的**同一套视觉语言**——一道 32×4 的
-      圆角灰线，只是旋转 90°。顶部把手长这样：
+      移动端手势热区（完全透明、不可见）：
+        · 左缘右滑 → 打开平台导航侧栏
+        · 顶缘下滑 → 拉出平台顶栏
+      为什么用覆盖层而不是在 window 上监听：触摸一旦落在 iframe 上，后续 touchmove 归
+      iframe 自己的文档处理，父页收不到；只有起点落在父页元素上，整条触摸序列才留在父页。
+      热区只占很小一块，其余区域的触摸照常透传给挂件。
+    -->
+    <template v-if="embedView === 'chat'">
+      <!--
+        左缘热区覆盖整条边缘 0–64px（为什么不是从 24px 起：那样用户从最边缘起手时
+        手指落点还在 iframe 上，手势根本收不到，实测「从左往右滑没反应」）。
+        iOS Safari 会把最左缘 20px 内的右滑判成「浏览器后退」，那一段我们收不到事件、
+        也无害；20–64px 这段仍然可用，Android / 微信内置浏览器则整段都能用。
+        touch-action: pan-y 只把垂直滚动让给浏览器，水平方向留给我们的右滑。
+        纵向从 48px（挂件标题栏 h-12）之下才开始：挂件标题栏左侧的 ◧（会话历史）实际
+        占 12–40px，热区若从顶部铺下来会盖掉它，表现为「点历史图标没反应」。
+      -->
+      <div
+        class="absolute z-30 lg:hidden"
+        style="left: 0; width: 64px; top: 48px; bottom: 0; touch-action: pan-y;"
+        aria-hidden="true"
+        @touchstart="onNavEdgeTouchStart"
+        @touchmove="onNavEdgeTouchMove"
+        @touchend="onNavEdgeTouchEnd"
+        @touchcancel="onNavEdgeTouchEnd"
+      ></div>
+      <!--
+        顶缘热区只覆盖左侧 70% 宽度：右上角的 ⋮（44×44、距顶 2px）不能被吃掉，
+        否则用户点「更多」的顶部边缘会没反应。touch-action: pan-x 同理让出水平方向。
+      -->
+      <div
+        class="absolute z-30 lg:hidden"
+        style="left: 0; width: 70%; top: 0; height: 16px; touch-action: pan-x;"
+        aria-hidden="true"
+        @touchstart="onTopEdgeTouchStart"
+        @touchmove="onTopEdgeTouchMove"
+        @touchend="onTopEdgeTouchEnd"
+        @touchcancel="onTopEdgeTouchEnd"
+      ></div>
+    </template>
 
-          ▬▬▬▬            （32×4 的圆角灰线，撑满 10px 高的白色顶条）
+    <!--
+      首次进入的一次性手势引导。
+      顶部那条可见把手已经删掉，两条手势热区又是完全透明的——不提示的话，用户既找不到
+      平台侧栏也找不到顶栏（主题 / 退出 / 通知全在里面）。所以只在「移动端 + 第一次
+      进入 chat 页」时播 2.6 秒，之后靠 localStorage 永久安静。
+      pointer-events-none：绝不挡操作。
+    -->
+    <transition name="gesture-hint">
+      <div
+        v-if="gestureHintVisible"
+        class="pointer-events-none absolute inset-0 z-40 lg:hidden"
+        aria-hidden="true"
+      >
+        <div class="gesture-hint-left">
+          <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m0 0l-6-6m6 6l-6 6" />
+          </svg>
+          右滑打开导航
+        </div>
+        <div class="gesture-hint-top">
+          <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m0 0l6-6m-6 6l-6-6" />
+          </svg>
+          下滑显示顶栏
+        </div>
+      </div>
+    </transition>
 
-      顶部那条白条之所以不显眼，是因为它撑满宽度、与页面底色是同一块白；
-      右侧照抄「白条」就会变成一条莫名其妙的**白边**（用户截图反馈）。
-      所以这里只保留那道竖灰线，其余完全透明，不加背景色、图标、阴影与圆角。
+    <!--
+      移动端「我的账号」把手：一道 32×4 的圆角竖灰线，视觉 10px 宽。
+      （原先 Dashboard 顶部还有一条同视觉语言的横向把手撑着平台顶栏，2026-11-30 已随
+       手势方案一起移除，这里不再需要与之对齐。）
+      右侧只保留这道竖灰线，其余完全透明，不加背景色、图标、阴影与圆角——
+      照抄「白条」会变成一条莫名其妙的**白边**（用户截图反馈）。
       - 放在 Chat.vue 而不是 Dashboard：**谁持有 iframe，谁负责跟它通信**。
       - 只在 `embedView === 'chat'` 时出现：挂件切到 /embed/personal 后会上报
         EMBED_VIEW=personal，此时必须让位给账号页那颗同坐标的把手（否则上层那颗盖住下层，
@@ -82,6 +149,155 @@ const isInitTimedOut = ref(false);
 const widgetReady = ref(false);
 /** 挂件当前停在哪一屏：chat（对话）/ personal（我的账号）。 */
 const embedView = ref<'chat' | 'personal'>('chat');
+
+/* ── 移动端手势：左缘右滑开导航 / 顶缘下滑拉顶栏 ──────────────────────────
+ * 手势只负责「判定 + 播报」，真正的侧栏/顶栏状态在 Dashboard.vue 手里：
+ *   nanzi-mobile-nav-swipe  { progress: 0~1 }  拖动中逐帧播报，用于跟手
+ *   nanzi-mobile-nav-end    { open: boolean }  松手吸附结果
+ *   nanzi-mobile-topbar-open                   下拉超过阈值，请求拉出顶栏
+ *   nanzi-mobile-topbar-close                  上滑超过阈值，请求收起顶栏
+ * 用 window 自定义事件而不是 provide/inject：Chat.vue 是 router-view 的子组件，
+ * 拿不到 Dashboard 的实例，事件是这两个兄弟模块之间最轻的耦合。
+ */
+const NAV_SWIPE_WIDTH = 256;    // 与侧栏 mobile 宽度 w-64 对齐
+const NAV_OPEN_RATIO = 0.35;    // 水平拖过 35% 宽即吸附展开
+const TOP_OPEN_THRESHOLD = 24;  // 顶栏下拉 24px 即吸附展开
+const GESTURE_SLOP = 10;        // 方向判定死区，避免手指抖动
+
+let navStartX = 0;
+let navStartY = 0;
+let navActive = false;
+let navProgress = 0;
+let navFrame = 0;
+/** 主方向是否已锁定为水平。早期几帧的斜向抖动（dx=8, dy=11）不能直接判死，
+ *  否则从边缘起手永远起不来——实测「从左往右滑没反应」的第二个原因。 */
+let navAxisLocked = false;
+
+const emitNavSwipe = (progress: number) => {
+    navProgress = progress;
+    if (navFrame) return;
+    navFrame = requestAnimationFrame(() => {
+        navFrame = 0;
+        window.dispatchEvent(new CustomEvent('nanzi-mobile-nav-swipe', { detail: { progress: navProgress } }));
+    });
+};
+
+const resetNavGesture = () => {
+    navActive = false;
+    navProgress = 0;
+    // 关键：取消排队中的 swipe 播报。否则收尾之后那一帧仍会把 progress=0 发出去，
+    // 把 Dashboard 刚复位的 navSwipeProgress 又顶回 0，透明遮罩重新盖住页面。
+    if (navFrame) {
+        cancelAnimationFrame(navFrame);
+        navFrame = 0;
+    }
+};
+
+/** 收尾统一走这里：复位本地手势态 + 通知 Dashboard 复位（它会清掉内联 transform 与遮罩） */
+const finishNavGesture = (open: boolean) => {
+    resetNavGesture();
+    window.dispatchEvent(new CustomEvent('nanzi-mobile-nav-end', { detail: { open } }));
+};
+
+const onNavEdgeTouchStart = (event: TouchEvent) => {
+    const touch = event.touches[0];
+    if (event.touches.length !== 1 || !touch) return;
+    navStartX = touch.clientX;
+    navStartY = touch.clientY;
+    navProgress = 0;
+    navAxisLocked = false;
+    navActive = true;
+};
+
+const onNavEdgeTouchMove = (event: TouchEvent) => {
+    const touch = event.touches[0];
+    if (!navActive || event.touches.length !== 1 || !touch) return;
+    const dx = touch.clientX - navStartX;
+    const dy = touch.clientY - navStartY;
+    const absDx = Math.abs(dx);
+    const absDy = Math.abs(dy);
+
+    if (!navAxisLocked) {
+        // 位移还在死区内：先不表态，等一个更明确的信号。早期抖动不判死。
+        if (absDx < GESTURE_SLOP && absDy < GESTURE_SLOP) return;
+        if (absDy > absDx) {
+            // 明确是纵向手势 → 让给内容滚动。
+            // 必须走 finishNavGesture 而不是只 reset：navActive 被置 false 后 touchend
+            // 会提前 return，没有事件通知 Dashboard，它的 navSwipeProgress 会永远停在 0，
+            // 那层全透明遮罩会一直盖在页面上，用户点哪都没反应。
+            finishNavGesture(false);
+            return;
+        }
+        navAxisLocked = true;
+    }
+
+    if (dx <= 0) { emitNavSwipe(0); return; }
+    event.preventDefault();
+    emitNavSwipe(Math.min(1, dx / NAV_SWIPE_WIDTH));
+};
+
+const onNavEdgeTouchEnd = () => {
+    if (!navActive) return;
+    finishNavGesture(navProgress >= NAV_OPEN_RATIO);
+};
+
+/**
+ * 首次进入的一次性手势引导。
+ * 删掉可见把手之后，两条热区都是透明的：不提示 = 用户不知道能滑 = 平台侧栏与顶栏
+ * 都进不去。所以第一次进入 chat 页时播 2.6 秒，随后用 localStorage 永久记住。
+ */
+const GESTURE_HINT_KEY = 'nanzi:chat-gesture-hint-shown-v1';
+const GESTURE_HINT_MS = 2600;
+const gestureHintVisible = ref(false);
+let gestureHintTimer: ReturnType<typeof setTimeout> | null = null;
+let gestureHintBootTimer: ReturnType<typeof setTimeout> | null = null;
+
+const maybeShowGestureHint = () => {
+    if (typeof window === 'undefined') return;
+    // 桌面端不提示（热区本身也是 lg:hidden）
+    if (!window.matchMedia('(max-width: 1023px)').matches) return;
+    try {
+        if (window.localStorage.getItem(GESTURE_HINT_KEY)) return;
+        window.localStorage.setItem(GESTURE_HINT_KEY, '1');
+    } catch {
+        // 隐私模式 / 禁用 storage 时 setItem 会抛错：这时宁可每次都提示，
+        // 也好过用户永远找不到入口。
+    }
+    gestureHintVisible.value = true;
+    gestureHintTimer = setTimeout(() => {
+        gestureHintVisible.value = false;
+        gestureHintTimer = null;
+    }, GESTURE_HINT_MS);
+};
+
+let topStartY = 0;
+let topActive = false;
+
+const onTopEdgeTouchStart = (event: TouchEvent) => {
+    const touch = event.touches[0];
+    if (event.touches.length !== 1 || !touch) return;
+    topStartY = touch.clientY;
+    topActive = true;
+};
+
+const onTopEdgeTouchMove = (event: TouchEvent) => {
+    const touch = event.touches[0];
+    if (!topActive || event.touches.length !== 1 || !touch) return;
+    if (touch.clientY - topStartY > 0) event.preventDefault();
+};
+
+const onTopEdgeTouchEnd = (event: TouchEvent) => {
+    if (!topActive) return;
+    topActive = false;
+    const dy = (event.changedTouches[0]?.clientY ?? topStartY) - topStartY;
+    // 顶栏不做逐帧跟手：它只有 48px 高，且里面是导航图标，逐帧重排代价大于收益，
+    // 过阈值直接吸附即可。下滑打开 / 上滑收起，同一个热区两个方向，对称才好记。
+    if (dy >= TOP_OPEN_THRESHOLD) {
+        window.dispatchEvent(new CustomEvent('nanzi-mobile-topbar-open'));
+    } else if (dy <= -TOP_OPEN_THRESHOLD) {
+        window.dispatchEvent(new CustomEvent('nanzi-mobile-topbar-close'));
+    }
+};
 let timeoutTimer: any = null;
 /** 挂件主动新开会话后清 URL 钉选时，跳过一次 query watch 触发的 INIT，避免重复初始化 */
 let skipNextQueryInit = false;
@@ -313,6 +529,8 @@ onMounted(() => {
     window.addEventListener('message', handleMessage);
     window.addEventListener(SAVED_REPORT_OPEN_EVENT, handleSavedReportOpenEvent);
     initChat();
+    // 等挂件首帧再提示，别和「初始化智能对话中…」的遮罩叠在一块
+    gestureHintBootTimer = setTimeout(maybeShowGestureHint, 600);
 });
 
 // 工作台等入口再次带 agent_id / conversation_id 进入时，向已就绪的挂件重推配置
@@ -347,6 +565,20 @@ watch(
 );
 
 onUnmounted(() => {
+    // 手势进行中组件被卸载（拖动时另一只手点了侧栏菜单、或程序化导航）：
+    // navActive 只是本组件的局部变量，随组件一起消失，但 Dashboard 的
+    // navSwipeProgress 会永久停在拖到的那一格 —— 遮罩盖住新页面、侧栏锁在半开。
+    // 所以卸载也必须收尾。
+    if (navActive) finishNavGesture(false);
+    if (navFrame) cancelAnimationFrame(navFrame);
+    if (gestureHintBootTimer) {
+        clearTimeout(gestureHintBootTimer);
+        gestureHintBootTimer = null;
+    }
+    if (gestureHintTimer) {
+        clearTimeout(gestureHintTimer);
+        gestureHintTimer = null;
+    }
     window.removeEventListener('message', handleMessage);
     window.removeEventListener(SAVED_REPORT_OPEN_EVENT, handleSavedReportOpenEvent);
     clearTimeout(timeoutTimer);
@@ -354,5 +586,49 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-
+/* 首次手势引导：左侧滑入、顶部下落，2.6 秒后整体淡出（逻辑见 maybeShowGestureHint） */
+.gesture-hint-left {
+    position: absolute;
+    left: 8px;
+    top: 46%;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 12px 6px 10px;
+    border-radius: 0 999px 999px 0;
+    background: rgba(79, 110, 247, 0.92);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 6px 18px -8px rgba(15, 23, 42, 0.55);
+    animation: gesture-hint-in-right 0.32s ease-out both;
+}
+.gesture-hint-top {
+    position: absolute;
+    left: 50%;
+    top: 6px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(79, 110, 247, 0.92);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    transform: translate(-50%, 0);
+    box-shadow: 0 6px 18px -8px rgba(15, 23, 42, 0.55);
+    animation: gesture-hint-in-down 0.32s ease-out 0.12s both;
+}
+@keyframes gesture-hint-in-right {
+    from { opacity: 0; transform: translateX(-14px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+@keyframes gesture-hint-in-down {
+    from { opacity: 0; transform: translate(-50%, -10px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+}
+.gesture-hint-leave-active { transition: opacity 0.28s ease; }
+.gesture-hint-leave-to { opacity: 0; }
 </style>

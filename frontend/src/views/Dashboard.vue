@@ -54,6 +54,66 @@ const isMobile = ref(!desktopMediaQuery.matches);
 const isChatRoute = computed(() => route.name === "AIChat");
 /** chat 页移动端顶栏是否被唤出：默认 false，只留顶部一条把手可点开 */
 const chatChromeOpen = ref(false);
+/**
+ * 左缘右滑的跟手进度：`-1` 表示"当前没有在拖"，此时侧栏位置完全由
+ * `showMobileSidebar` 的 translate-x class 决定；
+ * `0~1` 表示正在拖，用内联 transform 覆盖 class，做到"拉多少露多少"。
+ * 松手后立刻回到 -1，交给 class 的 300ms 过渡做吸附动画。
+ */
+const navSwipeProgress = ref(-1);
+const sidebarSwipeStyle = computed(() => {
+  if (!isMobile.value || navSwipeProgress.value < 0) return undefined;
+  const progress = Math.min(1, Math.max(0, navSwipeProgress.value));
+  return { transform: `translateX(${(progress - 1) * 100}%)`, transition: "none" };
+});
+/** 拖动中也要让遮罩跟着变暗，否则侧栏滑出来了背景还是亮的 */
+const navScrimStyle = computed(() => {
+  if (!isMobile.value || navSwipeProgress.value < 0) return undefined;
+  return { opacity: String(Math.min(1, Math.max(0, navSwipeProgress.value))), transition: "none" };
+});
+
+/**
+ * 接 Chat.vue 的手势播报（它持有 iframe，手工放热区）。
+ * 三个事件：
+ *   nanzi-mobile-nav-swipe  { progress }  拖动中逐帧，驱动跟手
+ *   nanzi-mobile-nav-end    { open }      松手吸附
+ *   nanzi-mobile-topbar-open             顶缘下拉过阈值，拉出顶栏
+ *   nanzi-mobile-topbar-close            顶缘上滑过阈值，收起顶栏
+ */
+const handleNavSwipe = (event: Event) => {
+  // 桌面端不接受跟手：热区用 lg:hidden 只挂在移动端，这条守卫是防止有人把热区
+  // 挪到桌面后，侧栏被内联 transform 锁死。
+  if (!isMobile.value) return;
+  const progress = Number((event as CustomEvent<{ progress?: number }>).detail?.progress);
+  navSwipeProgress.value = Number.isFinite(progress) ? progress : 0;
+};
+const handleNavEnd = (event: Event) => {
+  // 收尾无论如何都要复位：`-1` 是"没有在拖"，遮罩条件与内联 transform 都靠它解除。
+  // 不能在这里提前 return，否则进度卡住 = 透明遮罩永久盖住页面。
+  const open = Boolean((event as CustomEvent<{ open?: boolean }>).detail?.open);
+  navSwipeProgress.value = -1;
+  if (isMobile.value) showMobileSidebar.value = open;
+};
+const handleTopbarOpen = () => {
+  chatChromeOpen.value = true;
+};
+const handleTopbarClose = () => {
+  chatChromeOpen.value = false;
+};
+
+/**
+ * 顶栏唤出后，在顶栏本身上滑也能收起。
+ * 只判定 touchend 的纵向位移、不 preventDefault，所以点 ☰ / 通知 / 主题这些按钮不受影响。
+ */
+let headerTouchStartY = 0;
+const onHeaderTouchStart = (event: TouchEvent) => {
+  headerTouchStartY = event.touches[0]?.clientY ?? 0;
+};
+const onHeaderTouchEnd = (event: TouchEvent) => {
+  if (!isMobile.value || !isChatRoute.value) return;
+  const dy = (event.changedTouches[0]?.clientY ?? headerTouchStartY) - headerTouchStartY;
+  if (dy <= -24) chatChromeOpen.value = false;
+};
 const showDashboardHeader = computed(
   () => !isMobile.value || !isChatRoute.value || chatChromeOpen.value,
 );
@@ -616,13 +676,23 @@ const handleBreakpointChange = (event: MediaQueryListEvent) => {
   }
   // 断点来回切时不要停留在「唤出态」：移动端 chat 页默认仍是沉浸式
   chatChromeOpen.value = false;
+  navSwipeProgress.value = -1;
 };
 
 onMounted(() => {
+  // 手势播报来自 Chat.vue（iframe 持有方），见 handleNavSwipe 的注释
+  window.addEventListener('nanzi-mobile-nav-swipe', handleNavSwipe);
+  window.addEventListener('nanzi-mobile-nav-end', handleNavEnd);
+  window.addEventListener('nanzi-mobile-topbar-open', handleTopbarOpen);
+  window.addEventListener('nanzi-mobile-topbar-close', handleTopbarClose);
   desktopMediaQuery.addEventListener?.('change', handleBreakpointChange);
 });
 
 onUnmounted(() => {
+  window.removeEventListener('nanzi-mobile-nav-swipe', handleNavSwipe);
+  window.removeEventListener('nanzi-mobile-nav-end', handleNavEnd);
+  window.removeEventListener('nanzi-mobile-topbar-open', handleTopbarOpen);
+  window.removeEventListener('nanzi-mobile-topbar-close', handleTopbarClose);
   desktopMediaQuery.removeEventListener?.('change', handleBreakpointChange);
   // 兜底恢复，避免组件卸载后残留 body 滚动锁
   document.body.style.overflow = "";
@@ -792,8 +862,9 @@ onMounted(() => {
   >
     <!-- Mobile Overlay -->
     <div 
-      v-if="isMobile && showMobileSidebar" 
+      v-if="isMobile && (showMobileSidebar || navSwipeProgress >= 0)" 
       class="fixed inset-0 bg-black/50 z-40 transition-opacity backdrop-blur-sm"
+      :style="navScrimStyle"
       @click="showMobileSidebar = false"
     ></div>
 
@@ -808,6 +879,7 @@ onMounted(() => {
         isMobile ? 'fixed inset-y-0 left-0 h-full' : 'relative',
         sidebarWidthClass
       ]"
+      :style="sidebarSwipeStyle"
     >
       <!-- 用户模式：独立侧栏（菜单写死，不读 /menus/nav） -->
       <UserModeSidebar
@@ -1075,6 +1147,8 @@ onMounted(() => {
       <header
         v-if="showDashboardHeader && (!isUserMode || isMobile)"
         class="relative bg-white shadow-sm h-12 flex justify-between items-center px-4 z-30 border-b border-gray-200 flex-shrink-0"
+        @touchstart.passive="onHeaderTouchStart"
+        @touchend="onHeaderTouchEnd"
       >
         <div class="flex items-center">
           <!-- Sidebar Toggle Button：用户模式是固定 252 宽、没有折叠态，按钮隐藏 -->
@@ -1227,36 +1301,33 @@ onMounted(() => {
             </svg>
             <span class="hidden xs:inline">退出</span>
           </button>
-          <!-- chat 页移动端：顶栏是唤出态，给一个明确收起入口（否则只能靠再点把手） -->
-          <button
-            v-if="isMobile && isChatRoute"
-            type="button"
-            aria-label="收起顶栏"
-            title="收起顶栏"
-            class="p-1.5 rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus:ring-2 focus:ring-primary dark:hover:bg-gray-800"
-            @click="chatChromeOpen = false"
-          >
-            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 14l8-8 8 8" />
-            </svg>
-          </button>
         </div>
+
+        <!--
+          chat 页移动端：顶栏唤出态的显式收起入口。
+          **必须放在 `v-if="!isUserMode"` 那一组外面**：用户模式下右侧整组（在线/通知/
+          主题/退出）都不渲染，按钮若留在里面，用户模式滑出顶栏后就彻底没有关闭方式了
+          （2026-11-30 实机截图反馈）。ml-auto 保证右侧整组不存在时它自己贴右。
+        -->
+        <button
+          v-if="isMobile && isChatRoute"
+          type="button"
+          aria-label="收起顶栏"
+          title="收起顶栏（也可在顶栏上向上滑动）"
+          class="ml-auto mr-1 p-1.5 rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus:ring-2 focus:ring-primary dark:hover:bg-gray-800"
+          @click="chatChromeOpen = false"
+        >
+          <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 14l8-8 8 8" />
+          </svg>
+        </button>
       </header>
 
-      <!-- chat 页移动端顶栏收起后的把手：只占 10px，居中一条灰条，点一下把完整顶栏唤出。
-           用布局内元素而不是 fixed 覆盖，避免挡住挂件自己标题栏顶部的点击热区。 -->
-      <button
-        v-if="!showDashboardHeader"
-        type="button"
-        aria-label="展开顶栏"
-        title="展开顶栏"
-        class="group flex h-2.5 w-full flex-shrink-0 items-center justify-center bg-white dark:bg-gray-900"
-        @click="chatChromeOpen = true"
-      >
-        <span
-          class="h-1 w-8 rounded-full bg-gray-300 transition-colors group-hover:bg-gray-400 dark:bg-gray-600 dark:group-hover:bg-gray-500"
-        />
-      </button>
+      <!--
+        chat 页移动端顶栏收起态不再留可见把手（原先那条 10px 白条 + 4×32 灰条已移除）：
+        入口改由 Chat.vue 在 iframe 上叠的两条透明手势热区提供——
+        左缘右滑开导航侧栏、顶缘下滑拉出这条顶栏。这里不再占任何高度。
+      -->
 
       <!-- 全局密码到期/即将到期常驻横幅 (Top Banner) -->
       <transition
