@@ -149,6 +149,11 @@ async def test_export_redacts_secret_by_default(
     assert "whsec_should_not_leak" not in body
     assert "nanzi.event_source/v1" in body
     assert source_key in body
+    # readable=1 正文须带外部对接闭环（查结局），与前端「对接手册」口径一致
+    assert "外部对接（查结局）" in body
+    assert f"/api/v1/events/in/{source_key}" in body
+    assert "不**主动回调" in body or "不主动回调" in body
+    assert "导出本源对接文档" in body
     parsed = loads_source_md(body)
     assert parsed.secret.get("mode") == "ref"
     assert parsed.mapping["external_id"] == "$.data.id"
