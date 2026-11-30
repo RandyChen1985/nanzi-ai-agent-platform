@@ -201,6 +201,66 @@ class EventRouteListData(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Portal: event-source Markdown import / export
+# ---------------------------------------------------------------------------
+
+
+class SourceMdImportPreviewRequest(BaseModel):
+    """Parse Markdown into a structured preview — never writes the DB."""
+
+    markdown: str = Field(..., min_length=1)
+    use_ai: bool = False
+
+
+class SourceMdRoutePreview(BaseModel):
+    type_pattern: str
+    dispatch_mode: DispatchMode = "direct"
+    target_agent_id: str
+    priority: int = 100
+    enabled: bool = True
+    prompt_template: Optional[str] = None
+
+
+class SourceMdDocumentPreview(BaseModel):
+    """Flat document shape returned by preview / accepted by apply.document."""
+
+    source_key: str
+    name: str
+    description: Optional[str] = None
+    enabled: bool = True
+    verify_header: str = "x-signature"
+    verify_prefix: Optional[str] = None
+    secret: Dict[str, Any] = Field(default_factory=dict)
+    mapping: Dict[str, Any]
+    routes: List[SourceMdRoutePreview] = Field(default_factory=list)
+
+
+class SourceMdImportPreviewOut(BaseModel):
+    document: SourceMdDocumentPreview
+    warnings: List[str] = Field(default_factory=list)
+    exists: bool = False
+    source_id: Optional[str] = None
+
+
+class SourceMdImportApplyRequest(BaseModel):
+    """Apply a previewed document or raw Markdown (upsert by ``source_key``)."""
+
+    markdown: Optional[str] = None
+    document: Optional[Dict[str, Any]] = None
+    use_ai: bool = False
+    #: When True and the source already exists, keep DB ``enabled`` instead of MD.
+    keep_enabled: bool = False
+
+
+class SourceMdImportApplyOut(BaseModel):
+    source: EventSourceOut
+    routes: List[EventRouteOut] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    created: bool = False
+    mapping_note: str = "映射已写入草稿，请试投后发布"
+
+
+# ---------------------------------------------------------------------------
 # Portal: inbound events
 # ---------------------------------------------------------------------------
 
