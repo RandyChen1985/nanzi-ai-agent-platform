@@ -131,3 +131,6 @@ async def test_render_readable_body_contains_source_key():
     body = await render_readable_body(doc)
     assert "demo-ai" in body
     assert "映射" in body
+    assert "外部对接（查结局）" in body
+    assert "/api/v1/events/" in body
+    assert "导出本源对接文档" in body

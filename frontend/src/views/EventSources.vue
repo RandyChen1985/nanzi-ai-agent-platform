@@ -14,6 +14,8 @@ import {
 } from '../api/eventIngress'
 import { useToast } from '../composables/useToast'
 import EventCenterFlowGuideBanner from '../components/events/EventCenterFlowGuideBanner.vue'
+import EventCenterOpsHelpDrawer from '../components/events/EventCenterOpsHelpDrawer.vue'
+import EventIntegrationGuideExportModal from '../components/events/EventIntegrationGuideExportModal.vue'
 
 type WorkTab = 'sources' | 'inbound'
 
@@ -271,6 +273,46 @@ const handleEventBannerAction = (type: 'create' | 'inbound' | 'sources') => {
   setTab('sources')
 }
 
+const showOpsHelp = ref(false)
+const guideExportOpen = ref(false)
+const guideExportMode = ref<'generic' | 'source'>('generic')
+
+function openGenericGuideExport() {
+  guideExportMode.value = 'generic'
+  guideExportOpen.value = true
+}
+
+function handleOpsHelpAction(
+  type:
+    | 'create'
+    | 'mapping'
+    | 'routes'
+    | 'dry-run'
+    | 'inbound'
+    | 'export-generic'
+    | 'export-source'
+    | 'import-md',
+) {
+  if (type === 'create') {
+    showOpsHelp.value = false
+    showCreate.value = true
+    return
+  }
+  if (type === 'inbound') {
+    showOpsHelp.value = false
+    setTab('inbound')
+    return
+  }
+  if (type === 'export-generic') {
+    openGenericGuideExport()
+    return
+  }
+  if (type === 'mapping' || type === 'routes' || type === 'dry-run' || type === 'import-md' || type === 'export-source') {
+    showToast('请先打开某一事件来源的配置页', 'info')
+    return
+  }
+}
+
 onMounted(() => {
   syncTabFromRoute()
   if (activeTab.value === 'inbound') void loadEvents()
@@ -288,6 +330,22 @@ onMounted(() => {
         </p>
       </div>
       <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
+          title="平台操作帮助"
+          @click="showOpsHelp = true"
+        >
+          平台操作帮助
+        </button>
+        <button
+          type="button"
+          class="hidden items-center rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 sm:inline-flex dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+          title="导出给外部开发者的通用对接手册"
+          @click="openGenericGuideExport"
+        >
+          导出对接手册
+        </button>
         <button
           v-if="!showEventFlowGuide"
           type="button"
@@ -768,5 +826,16 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <EventCenterOpsHelpDrawer
+      :open="showOpsHelp"
+      @close="showOpsHelp = false"
+      @action="handleOpsHelpAction"
+    />
+    <EventIntegrationGuideExportModal
+      :open="guideExportOpen"
+      :mode="guideExportMode"
+      @close="guideExportOpen = false"
+    />
   </div>
 </template>

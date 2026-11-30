@@ -22,6 +22,8 @@ import Modal from '../components/Modal.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { copyToClipboard } from '../utils/clipboard'
+import EventCenterOpsHelpDrawer from '../components/events/EventCenterOpsHelpDrawer.vue'
+import EventIntegrationGuideExportModal from '../components/events/EventIntegrationGuideExportModal.vue'
 import {
   PLATFORM_MAPPING_FIELDS,
   buildSampleSkeletonFromDraft,
@@ -59,6 +61,80 @@ const mappingRows = ref<MappingTableRow[]>(emptyMappingRows())
 const syncingFromRows = ref(false)
 const showAdvancedJson = ref(false)
 const showOutcomeHelp = ref(false)
+const showOpsHelp = ref(false)
+const guideExportOpen = ref(false)
+const guideExportMode = ref<'generic' | 'source'>('source')
+
+const integrationSourceContext = computed(() => {
+  if (!source.value) return null
+  return {
+    name: source.value.name || source.value.source_key,
+    source_key: source.value.source_key,
+    verify_header: verifyHeader.value || source.value.verify_header || 'x-signature',
+    verify_prefix: verifyPrefix.value || source.value.verify_prefix || '',
+  }
+})
+
+function openSourceGuideExport() {
+  guideExportMode.value = 'source'
+  guideExportOpen.value = true
+}
+
+function openGenericGuideExport() {
+  guideExportMode.value = 'generic'
+  guideExportOpen.value = true
+}
+
+function handleOpsHelpAction(
+  type:
+    | 'create'
+    | 'mapping'
+    | 'routes'
+    | 'dry-run'
+    | 'inbound'
+    | 'export-generic'
+    | 'export-source'
+    | 'import-md',
+) {
+  if (type === 'create') {
+    showOpsHelp.value = false
+    router.push('/dashboard/event-sources')
+    return
+  }
+  if (type === 'mapping' || type === 'dry-run') {
+    showOpsHelp.value = false
+    activeTab.value = 'mapping'
+    return
+  }
+  if (type === 'routes') {
+    showOpsHelp.value = false
+    activeTab.value = 'routes'
+    return
+  }
+  if (type === 'inbound') {
+    showOpsHelp.value = false
+    router.push({
+      path: '/dashboard/event-sources',
+      query: {
+        tab: 'inbound',
+        ...(source.value?.source_key ? { source_key: source.value.source_key } : {}),
+      },
+    })
+    return
+  }
+  if (type === 'import-md') {
+    showOpsHelp.value = false
+    openImportMd()
+    return
+  }
+  if (type === 'export-generic') {
+    openGenericGuideExport()
+    return
+  }
+  if (type === 'export-source') {
+    openSourceGuideExport()
+  }
+}
 
 const sampleBodyText = ref('{\n  "id": "demo-1",\n  "message": "hello"\n}')
 const sampleHeadersText = ref('{}')
@@ -819,6 +895,13 @@ onMounted(async () => {
         <div class="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors duration-150 hover:bg-gray-50"
+            @click="showOpsHelp = true"
+          >
+            平台操作帮助
+          </button>
+          <button
+            type="button"
             class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors duration-150 hover:bg-gray-50 disabled:opacity-50"
             :disabled="!source"
             @click="openExportMd"
@@ -906,6 +989,13 @@ onMounted(async () => {
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
+              class="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+              @click="openSourceGuideExport"
+            >
+              导出本源对接文档
+            </button>
+            <button
+              type="button"
               class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
               @click="copyOutcomeCurl"
             >
@@ -928,6 +1018,7 @@ onMounted(async () => {
               查询：<code class="font-mono">GET /api/v1/events/{'{event}'}</code>
             </li>
             <li>示例：<code class="font-mono">GET {{ outcomeQueryExample }}</code></li>
+            <li>完整步骤、字段说明与 curl：点「导出本源对接文档」。</li>
           </ul>
         </div>
 
@@ -1644,5 +1735,20 @@ onMounted(async () => {
         </div>
       </template>
     </Modal>
+
+    <EventCenterOpsHelpDrawer
+      :open="showOpsHelp"
+      :source-id="source?.id"
+      :source-key="source?.source_key"
+      :source-name="source?.name"
+      @close="showOpsHelp = false"
+      @action="handleOpsHelpAction"
+    />
+    <EventIntegrationGuideExportModal
+      :open="guideExportOpen"
+      :mode="guideExportMode"
+      :source="integrationSourceContext"
+      @close="guideExportOpen = false"
+    />
   </div>
 </template>
