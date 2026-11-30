@@ -51,5 +51,8 @@ def test_detail_export_secret_warning_copy():
 def test_detail_import_draft_toast_copy():
     src = _read(DETAIL)
     assert "映射已入草稿，请试投后发布" in src
+    # apply 必须以预览 document 为准，避免脏 MD 二次解析
+    assert "document: importPreview.value.document" in src or "document: importPreview.value.document as" in src
+    assert "use_ai: false" in src
     assert "importKeepEnabled" in src
     assert "保持当前启用状态" in src

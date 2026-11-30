@@ -686,7 +686,7 @@ async function runImportPreview() {
     })
     showToast('已解析预览，请核对后确认应用', 'success')
   } catch (e: any) {
-    showToast(e?.response?.data?.detail || e?.message || '预览失败', 'error')
+    showToast(portalErrorMessage(e, '预览失败'), 'error')
   } finally {
     importBusy.value = false
   }
@@ -706,10 +706,10 @@ async function runImportApply() {
   }
   importBusy.value = true
   try {
+    // 以预览结构化结果为准，避免脏文稿在 apply 时再走一遍 LLM/解析失败。
     const out = await eventIngressApi.applyImport({
-      markdown: importMarkdownText.value,
       document: importPreview.value.document as SourceMdDocument,
-      use_ai: importUseAi.value,
+      use_ai: false,
       keep_enabled: importKeepEnabled.value,
     })
     const warnCount = (out.warnings || []).length
@@ -723,7 +723,7 @@ async function runImportApply() {
     await loadSource()
     await loadRoutes()
   } catch (e: any) {
-    showToast(e?.response?.data?.detail || e?.message || '应用失败', 'error')
+    showToast(portalErrorMessage(e, '应用失败'), 'error')
   } finally {
     importBusy.value = false
   }
