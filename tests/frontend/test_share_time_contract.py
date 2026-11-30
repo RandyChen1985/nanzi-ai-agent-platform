@@ -21,21 +21,24 @@ def test_share_page_renders_conversation_time():
 
     # 元信息行里出现「对话时间」，且用的是绝对时刻而不是相对时间
     assert "对话时间" in source
-    assert "formatShareDateTime(conversationAt)" in source
+    assert "formatShareDateTime(conversationAt.value)" in source
     # 会话时间取第一条消息的 created_at，而不是快照的 content.created_at（那是分享创建时间）
     assert "conversationAt" in source
     assert "m.created_at" in source
 
 
 def test_share_page_renders_per_turn_timestamp():
-    """每轮问答要打时间戳；同一轮 user/assistant 共享一个 created_at，只在 user 侧显示一次。"""
+    """每轮问答要打时间戳；同一轮 user/assistant 共享一个 created_at。
+
+    方案 B 把两条消息折成一张「轮次卡」，时间自然只在卡头出现一次——比在原消息流里
+    判断 `role !== 'user'` 更不容易漏改。
+    """
     source = _page_source()
 
-    assert "messageStamp(index)" in source
-    # 只在 user 消息上显示，避免同一条时间出现两遍
-    assert "current.role !== 'user'" in source
-    # 相邻消息按时间顺序取「上一条」，用于跨天补日期
-    assert "formatShareMessageStamp(current.created_at, previous?.created_at)" in source
+    assert "turnStamp(turn)" in source
+    # 上一轮的时间用于跨天补日期
+    assert "formatShareMessageStamp(turn.created_at, previous)" in source
+    assert "turns.value[turn.index - 2]" in source
 
 
 def test_share_page_imports_absolute_time_helpers():

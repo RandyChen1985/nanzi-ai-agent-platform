@@ -46,6 +46,7 @@ export interface CreateFileSharePayload {
   access_mode: 'public' | 'secret';
   secret?: string;
   expiry?: ShareExpiryPayload;
+  watermark_enabled?: boolean;
 }
 
 export interface FileShareItem {
@@ -55,6 +56,7 @@ export interface FileShareItem {
   file_size: number;
   mime_type: string;
   access_mode: 'public' | 'secret';
+  watermark_enabled?: boolean;
   /** 明文密码：创建响应里一定会带，列表接口能解密就带，解不开为 null。 */
   secret: string | null;
   status: 'active' | 'expired' | 'revoked';
@@ -66,6 +68,7 @@ export interface FileShareItem {
   last_downloaded_at: string | null;
   /** 在线预览次数：后端每渲染一次链接就 +1（file_shares.view_count） */
   view_count?: number;
+  last_viewed_at?: string | null;
 }
 
 export interface FileShareListResponse {
@@ -80,6 +83,7 @@ export interface FileShareMeta {
   file_size: number;
   mime_type: string;
   access_mode: 'public' | 'secret';
+  watermark_enabled?: boolean;
   status: 'active' | 'expired' | 'revoked';
   expires_at: string | null;
   created_at: string | null;
@@ -91,6 +95,8 @@ export interface FileShareMeta {
    * 两边各写一套「哪些算文本」，迟早出现「列表说能看、打开变下载」。
    */
   preview_kind: FilePreviewKind;
+  /** 请求带有效登录态且为分享人本人时为 true，前端据此跳过密码卡片。 */
+  is_owner?: boolean;
 }
 
 /** html 进沙箱 iframe；svg/image 用 <img>；pdf 用 iframe；text 拉文本渲染；download 只能下载。 */

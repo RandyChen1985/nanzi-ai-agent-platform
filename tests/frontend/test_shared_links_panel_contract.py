@@ -33,3 +33,51 @@ def test_sidebar_does_not_fetch_by_itself():
     """侧栏只 emit，请求由宿主注入的 headers 在面板内发起，避免两处各写一套鉴权。"""
     source = _source("frontend/src/components/ChatHistorySidebar.vue")
     assert "axios" not in source
+
+
+def test_panel_uses_fallback_clipboard_and_reloads_active_tab():
+    """复制必须走带 HTTP 降级的 copyToClipboard，刷新按当前 tab 生效，文件分享文案与作废时间要准确。"""
+    source = _source("frontend/src/components/SharedLinksPanel.vue")
+    assert "copyToClipboard" in source
+    assert "navigator.clipboard.writeText" not in source
+    assert "kind: 'file'" in source
+    assert "revoked_at: revokedAt" in source
+    assert 'if (view.value === "file")' in source
+
+
+def test_file_share_dialog_warns_about_content_fingerprint_not_copy():
+    """文件分享不复制文件而是校验指纹，弹窗不能误导用户「编辑/删除原文件不影响链接」。"""
+    source = _source("frontend/src/components/ShareFileDialog.vue")
+    assert "文件内容指纹" in source
+    assert "此刻的文件副本" not in source
+    assert "kind: 'file'" in source
+
+
+def test_shared_file_page_uses_reactive_token_and_supports_owner_bypass():
+    """rawUrl 必须依赖响应式 accessToken，不能只读非响应式的 sessionStorage；支持本人免密与 410 探测。"""
+    source = _source("frontend/src/views/SharedFile.vue")
+    assert "const accessToken = ref('')" in source
+    assert "sharedFileRawUrl(shareId.value, accessToken.value || undefined)" in source
+    assert "meta.value.is_owner" in source
+    assert "document.title =" in source
+
+
+def test_user_mode_sidebar_keeps_share_dialog_open_for_result_state():
+    """用户模式侧栏创建分享成功后不得立即 closeShare()，否则二维码、链接和密码连一帧都看不到。"""
+    sidebar = _source("frontend/src/components/layout/UserModeSidebar.vue")
+    handler = sidebar.split("const handleShareCreated = () => {")[1].split("\n}")[0]
+    executable_lines = [
+        line for line in handler.splitlines() if not line.strip().startswith("//")
+    ]
+    assert all("closeShare(" not in line for line in executable_lines)
+
+
+def test_public_share_pages_install_light_and_noindex_guard():
+    """两张公开分享页挂载时必须剥离 html.dark 并注入 robots noindex，卸载时恢复。"""
+    guard = _source("frontend/src/utils/sharePageGuard.ts")
+    assert "root.classList.remove('dark')" in guard
+    assert "noindex, nofollow" in guard
+    for view in ("frontend/src/views/SharedConversation.vue", "frontend/src/views/SharedFile.vue"):
+        page = _source(view)
+        assert "installSharePageGuard()" in page
+        assert "cleanupPageGuard?.()" in page

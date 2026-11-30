@@ -214,14 +214,33 @@ interface ContentSegment {
       );
     }
 
+    const isHttpUrl = (val: string) => /^https?:\/\//i.test(String(val || '').trim());
+
+    /**
+     * `uploads/…` → `/static/uploads/…`：该目录由 `app/main.py` 无鉴权静态托管，
+     * 公开分享页的图片必须走这一步才能显示。
+     *
+     * 只读分支里单独放行这一条转换，其余重映射（`fs/preview` 要登录态）仍然跳过。
+     */
+    const remapUploadsToStatic = (html: string) =>
+      html.replace(/(src|href)=["']([^"']*)["']/gi, (match, attr, val) => {
+        if (!val.includes('uploads/') || isHttpUrl(val) || val.startsWith('data:')) {
+          return match;
+        }
+        const parts = val.split('uploads/');
+        const tail = parts[parts.length - 1];
+        // split 后末尾为空说明是 `uploads/` 结尾的目录引用，交给浏览器原样处理
+        if (!tail) return match;
+        return `${attr}="/static/uploads/${tail}"`;
+      });
+
     // 只读快照到此为止：后面的路径重映射（fs 预览要登录态）、产物下载按钮、
     // citation 角标兜底、路径「打开」链接，一律不能出现在公开页。
     if (props.readonly) {
-      return res;
+      return remapUploadsToStatic(res);
     }
 
     // 智能将服务器物理绝对路径重映射为可加载的网络相对路径（uploads 转静态托管，其他绝对路径转 fs 预览 API）
-    const isHttpUrl = (val: string) => /^https?:\/\//i.test(String(val || '').trim());
     res = res.replace(/(src|href)=["']([^"']*)["']/gi, (match, attr, val) => {
       const resolvedGeneratedFileHref = resolveGeneratedFileHref(val);
       if (resolvedGeneratedFileHref !== val) {

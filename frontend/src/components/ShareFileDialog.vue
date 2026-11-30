@@ -167,16 +167,38 @@
                 class="rounded-[10px] border border-gray-200 px-2 py-1.5 text-xs text-gray-700 outline-none focus:border-primary"
                 aria-label="自定义有效期单位"
                 @focus="expiryMode = 'custom'"
+                @change="expiryMode = 'custom'"
               >
                 <option value="hour">小时</option>
                 <option value="day">天</option>
               </select>
             </div>
 
+            <div class="mt-3.5 flex items-center justify-between gap-3 rounded-[10px] border border-gray-200 bg-gray-50/60 px-3 py-2">
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-gray-700">页面水印</div>
+                <p class="mt-0.5 text-[10.5px] text-gray-400">在分享页平铺查看时间与分享人账号，防止截屏外泄</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="watermarkEnabled"
+                aria-label="页面水印开关"
+                class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors"
+                :class="watermarkEnabled ? 'bg-primary' : 'bg-gray-300'"
+                @click="watermarkEnabled = !watermarkEnabled"
+              >
+                <span
+                  class="inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform"
+                  :class="watermarkEnabled ? 'translate-x-[18px]' : 'translate-x-[3px]'"
+                />
+              </button>
+            </div>
+
             <div class="mt-3.5 flex gap-2 rounded-[10px] border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11.5px] leading-5 text-amber-700">
               <span aria-hidden="true">⚠</span>
               <span>
-                分享的是<b>此刻的文件副本</b>：之后你再编辑、重命名或删除，链接里的内容不会变。
+                分享的是<b>此刻的文件内容指纹</b>：之后你再编辑、重命名或删除原文件，本链接会自动失效（不会把新内容暴露出去），需重新分享。
                 <template v-if="isSensitiveName">文件名看着像业务数据，请确认对方可以拿到这份内容。</template>
               </span>
             </div>
@@ -281,6 +303,7 @@ const expiryMode = ref<'preset' | 'custom' | 'permanent'>('preset')
 const presetValue = ref<ExpiryPresetValue>('7d')
 const customValue = ref<number | null>(null)
 const customUnit = ref<'hour' | 'day'>('day')
+const watermarkEnabled = ref(true)
 const submitting = ref(false)
 const errorMessage = ref('')
 const result = ref<FileShareItem | null>(null)
@@ -344,6 +367,7 @@ function reset(): void {
   presetValue.value = '7d'
   customValue.value = null
   customUnit.value = 'day'
+  watermarkEnabled.value = true
   submitting.value = false
   errorMessage.value = ''
   result.value = null
@@ -372,7 +396,7 @@ async function copy(text: string, kind: 'url' | 'secret' | 'all' = 'url'): Promi
   copied.value = kind
   emit('toast', '已复制到剪贴板', 'success')
   window.setTimeout(() => {
-    copied.value = ''
+    if (copied.value === kind) copied.value = ''
   }, 1800)
 }
 
@@ -385,6 +409,7 @@ async function loadQrCode(url: string): Promise<void> {
 async function copyShareInfo(): Promise<void> {
   if (!result.value) return
   const text = buildShareCopyText({
+    kind: 'file',
     title: result.value.file_name,
     url: result.value.url,
     secret: result.value.secret,
@@ -398,7 +423,7 @@ async function copyShareInfo(): Promise<void> {
 
 function openPreview(): void {
   if (!result.value) return
-  window.open(result.value.url, '_blank', 'noopener')
+  window.open(result.value.url, '_blank', 'noopener,noreferrer')
 }
 
 async function submit(): Promise<void> {
@@ -430,6 +455,7 @@ async function submit(): Promise<void> {
         access_mode: accessMode.value,
         secret: accessMode.value === 'secret' ? secret.value.trim() : undefined,
         expiry,
+        watermark_enabled: watermarkEnabled.value,
       },
       props.authHeaders,
     )

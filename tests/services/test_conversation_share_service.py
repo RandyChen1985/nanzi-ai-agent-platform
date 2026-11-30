@@ -78,6 +78,35 @@ def test_access_token_rejects_garbage():
     assert svc.verify_access_token("", "share-abc", now=NOW) is False
 
 
+def test_access_token_enforces_scope_isolation():
+    """会话分享与文件分享共用 Fernet 密钥，令牌必须按 scope 隔离，不可跨类型复用。"""
+    conv_token, _ = svc.issue_access_token("share-same", NOW + timedelta(hours=2), now=NOW, scope="conversation")
+    file_token, _ = svc.issue_access_token("share-same", NOW + timedelta(hours=2), now=NOW, scope="file")
+    assert svc.verify_access_token(conv_token, "share-same", now=NOW, scope="conversation") is True
+    assert svc.verify_access_token(conv_token, "share-same", now=NOW, scope="file") is False
+    assert svc.verify_access_token(file_token, "share-same", now=NOW, scope="file") is True
+    assert svc.verify_access_token(file_token, "share-same", now=NOW, scope="conversation") is False
+
+
+def test_client_ip_only_trusts_forwarded_header_from_trusted_proxy():
+    """公网直连伪造 X-Forwarded-For 不得生效，仅私网/回环反代透传时采信。"""
+    from types import SimpleNamespace
+
+    from app.api.v1.endpoints.share import _client_ip
+
+    direct_public = SimpleNamespace(
+        client=SimpleNamespace(host="203.0.113.5"),
+        headers={"x-forwarded-for": "1.2.3.4"},
+    )
+    assert _client_ip(direct_public) == "203.0.113.5"
+
+    behind_proxy = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-forwarded-for": "198.51.100.7, 10.0.0.2"},
+    )
+    assert _client_ip(behind_proxy) == "198.51.100.7"
+
+
 def test_secret_roundtrip_and_tamper():
     cipher = svc.encrypt_secret("abcd1234")
     assert cipher != "abcd1234"
@@ -95,6 +124,7 @@ def test_secret_cipher_fits_column():
 def test_verify_secret():
     cipher = svc.encrypt_secret("abcd1234")
     assert svc.verify_secret(cipher, "abcd1234") is True
+    assert svc.verify_secret(cipher, "  abcd1234\n") is True
     assert svc.verify_secret(cipher, "abcd1235") is False
     assert svc.verify_secret("not-a-valid-cipher", "abcd1234") is False
 
@@ -146,6 +176,36 @@ def test_sanitize_downgrades_bare_generated_url():
     )
     assert "generated-files" not in cleaned
     assert "文件未随分享提供" in cleaned
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # 相对路径图片
+        "看图：![趋势图](/api/v1/chat/generated-files/" + "c" * 32 + ".png?token=xyz)",
+        # 绝对路径图片
+        "看图：![趋势图](https://example.com/api/v1/chat/generated-files/"
+        + "c" * 32
+        + ".png?token=xyz)",
+    ],
+)
+def test_sanitize_downgrades_generated_images_without_leftover_bang(raw):
+    """``![图](url)`` 必须连前导 ``!`` 一起降级。
+
+    只匹配 ``[文字](url)`` 的正则会留下一个孤零零的 ``!``，访客看到的是
+    「!📎 趋势图（文件未随分享提供）」——这条用例就是防止它回来。
+    """
+    cleaned = svc.sanitize_assistant_content(raw)
+    assert "generated-files" not in cleaned
+    assert "!" not in cleaned, cleaned
+    assert cleaned.endswith("📎 趋势图（文件未随分享提供）"), cleaned
+
+
+def test_sanitize_generated_image_without_alt_falls_back_to_attachment():
+    cleaned = svc.sanitize_assistant_content(
+        "![](/api/v1/chat/generated-files/" + "d" * 32 + ".png)"
+    )
+    assert cleaned == "📎 附件（文件未随分享提供）"
 
 
 def test_sanitize_strips_quick_buttons():
