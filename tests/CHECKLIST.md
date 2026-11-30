@@ -775,6 +775,15 @@ C7 落地时只走到「提交 → 待审批 → 批准」，剩下的路没走�
 **回归**：新增契约 **5 项**；`-k "dashboard or sidebar or chat or navigation"` **477 passed / 1 skipped**；SFC 模板编译 **277 files / 0 problems**；`vue-tsc --noEmit` **0 错误**。
 **未做**：未执行 `./dev.sh`（服务启停由用户在控制台执行）；未做真机窄屏手工验收。
 
+## 2026-11-30 智能体中心：修复「手机上卡在横滚表格切不回来」
+
+|---|---|---|---|
+| 桌面选过「列表视图」后，手机打开智能体中心只能看 1100px 横滚表格 | `frontend/src/views/AgentManagement.vue`、`tests/frontend/test_agent_management_mobile_contract.py`（新增 4 条） | 三件事叠加成死锁：① `viewMode` 初值读 `localStorage.agent_view_mode`，桌面点过「列表」就一直是 `list`；② 列表视图是 `min-w-[1100px]` 的表格（9 列，横滑 3 屏才碰到「操作」列）；③ 视图切换按钮是 `v-if="!isMobile"`，手机上根本不渲染。结果同一浏览器用手机打开就卡在横滚表格，**没有任何入口切回卡片** |
+| 修法：加一层只影响渲染的兜底 | 同上 | 新增 `effectiveViewMode = computed(() => isMobile ? 'grid' : viewMode)`，模板里两处渲染判断（主容器 class + `<template v-if>`）改用它；**不改写 `viewMode` 本身**，所以桌面偏好不会被手机访问污染，桌面端行为完全不变 |
+
+**验证**：`pytest tests/frontend/test_agent_management_mobile_contract.py`（**4 passed**，含「手机恒 grid」「两处渲染判断都切换」「切换视图不改写偏好」「按钮仍受 `!isMobile` 保护」）、`pytest tests/frontend -k "agent or chat or dashboard or gesture or mobile or sfc"`（**1184 passed / 1 skipped / 0 failed**）、`node tests/frontend/compile_vue_templates.cjs`（357 SFC / 0 problems）、`node tests/frontend/vue_sfc_build_check.cjs`（357/357）、`vue-tsc -b`（0 错误）。
+**未做**：未执行 `./dev.sh`；未真机验收（验收方式：桌面点「列表视图」→ 用手机打开智能体中心，应直接看到卡片流）。
+
 ## 2026-11-30 chat 页移动端：10px 把手换成「左缘右滑 + 顶缘下滑」两条手势热区
 
 |---|---|---|---|
