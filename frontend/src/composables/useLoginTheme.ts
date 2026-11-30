@@ -1,9 +1,9 @@
 /**
- * 登录页视觉风格偏好（8 套主题，默认 f1）。
+ * 登录页视觉风格偏好（经典默认 + 8 套科技风）。
  *
  * - 权威源：后端 Redis（`agent:portal_prefs:{user_id}` 的 `login_theme` 字段），跨设备同步；
  * - 本机镜像：`localStorage['nanzi_login_theme']`，登出时不清除，保证未登录访问 `/login`
- *   时首帧同步渲染用户上次选好的风格、零闪屏；全新浏览器则回落默认 `f1`。
+ *   时首帧同步渲染用户上次选好的风格、零闪屏；全新浏览器则回落默认 `classic`。
  */
 import { ref } from 'vue'
 import axios from '@/utils/axios'
@@ -95,7 +95,7 @@ export function ensureLoginTheme(force = false): Promise<void> {
         loadedForUserId = currentUserId
       }
     } catch {
-      /* 读失败时保持本机缓存或默认 f1，不阻断页面 */
+      /* 读失败时保持本机缓存或默认 classic，不阻断页面 */
     } finally {
       inflight = null
     }

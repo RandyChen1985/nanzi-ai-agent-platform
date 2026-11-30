@@ -30,9 +30,13 @@ def selector_source() -> str:
     return (ROOT / "frontend/src/components/personal/LoginThemeSelector.vue").read_text(encoding="utf-8")
 
 
-def test_login_supports_all_8_themes_with_f1_default():
+def test_login_supports_classic_default_and_tech_themes():
     themes = themes_source()
-    assert "export const DEFAULT_LOGIN_THEME: LoginThemeId = 'f1'" in themes
+    login = login_source()
+    assert "export const DEFAULT_LOGIN_THEME: LoginThemeId = 'classic'" in themes
+    assert "'classic'" in themes
+    assert "ClassicLoginStage" in login
+    assert "isClassicTheme" in login
     for theme_id in ("'f1'", "'f2'", "'f3'", "'f4'", "'g'", "'h'", "'i'", "'j'"):
         assert theme_id in themes
 

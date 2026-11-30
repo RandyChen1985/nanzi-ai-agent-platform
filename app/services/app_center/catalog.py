@@ -66,12 +66,29 @@ class AppRecord:
 _DEFAULT_APPS: Dict[str, AppRecord] = {
     "approval": AppRecord(
         app_id="approval",
-        name="审批中心",
+        name="智能审批中心",
         path="/dashboard/apps/approval",
         runtime_enabled=True,
         bound_agent_id=None,
         listing_status="published",
+        description="人机结合待办分流 · 外链 picc 工作台",
+        full_description=(
+            "挂载于应用中心的智能审批场景 App（picc）。"
+            "本期以独立 Vite 外链打开；SSO ticket 后置，需在 picc 侧配置门户 API Key 进入。"
+        ),
+        category="审批协作",
+        keywords=("审批", "待办", "催办", "流转", "报销", "picc", "智能审批"),
+        capabilities=("Agent", "事件"),
+        icon="approval",
+        tone="blue",
+        publisher="平台内置",
+        permissions_hint="打开后跳转 picc 外链；本期无 SSO，需在 picc 登录页配置门户 API Key。",
         sort_order=10,
+        app_type="external",
+        external_url=os.getenv("PICC_EXTERNAL_URL", "http://localhost:5188"),
+        open_mode="tab",
+        visibility_mode="all",
+        sso_enabled=False,
     ),
     "expense": AppRecord(
         app_id="expense",

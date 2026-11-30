@@ -645,13 +645,13 @@ def test_ui_mode_model_rejects_unknown_value():
 
 
 @pytest.mark.asyncio
-async def test_get_portal_prefs_defaults_login_theme_to_f1(monkeypatch):
+async def test_get_portal_prefs_defaults_login_theme_to_classic(monkeypatch):
     redis = FakeRedis()
     monkeypatch.setattr(portal_prefs, "get_redis", lambda: _resolved(redis))
 
     result = await portal_prefs.get_portal_prefs(user_info(), db=None)
 
-    assert result["data"]["login_theme"] == "f1"
+    assert result["data"]["login_theme"] == "classic"
 
 
 @pytest.mark.asyncio
@@ -661,7 +661,7 @@ async def test_get_portal_prefs_sanitizes_invalid_login_theme(monkeypatch):
 
     result = await portal_prefs.get_portal_prefs(user_info(), db=None)
 
-    assert result["data"]["login_theme"] == "f1"
+    assert result["data"]["login_theme"] == "classic"
 
 
 @pytest.mark.asyncio
@@ -671,7 +671,7 @@ async def test_get_portal_prefs_tolerates_null_login_theme_without_dropping_othe
 
     result = await portal_prefs.get_portal_prefs(user_info(), db=None)
 
-    assert result["data"]["login_theme"] == "f1"
+    assert result["data"]["login_theme"] == "classic"
     assert result["data"]["ui_mode"] == "pro"
     assert result["data"]["markdown_theme"] == "academic"
 
@@ -708,8 +708,8 @@ async def test_legacy_full_preference_update_does_not_wipe_login_theme(monkeypat
     assert saved["markdown_theme"] == "minimal"
 
 
-def test_login_theme_model_accepts_all_8_themes_and_rejects_unknown():
-    for theme in ("f1", "f2", "f3", "f4", "g", "h", "i", "j"):
+def test_login_theme_model_accepts_classic_and_tech_themes_and_rejects_unknown():
+    for theme in ("classic", "f1", "f2", "f3", "f4", "g", "h", "i", "j"):
         assert portal_prefs.LoginThemeUpdate(login_theme=theme).login_theme == theme
     with pytest.raises(ValidationError):
         portal_prefs.LoginThemeUpdate(login_theme="a")

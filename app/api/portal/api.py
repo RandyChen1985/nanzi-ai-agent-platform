@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from app.core.dependencies import require_admin, require_api_key
-from app.api.portal.endpoints import auth, audit, management, user_import, keys, dashboard, system, chat, metadata, agents, prompts, slash_commands, health, models, tools, script_tools, tool_bundles, ragflow, roles, menus, departments, mcp, mcp_changes, mcp_service, changelog, chat_feedback, examples, chatbi_briefs, chatbi_monitors, chatbi_export, skills, personal_skills, skill_gallery, memory, saved_reports, portal_prefs, quota, notifications, inbox, broadcast, data_portal, scenario_templates, workbench, langfuse, web_preview, access_requests, resource_square, chat_shares, file_shares, secrets, instances, event_ingress, app_center
+from app.api.portal.endpoints import auth, audit, management, user_import, keys, dashboard, system, chat, metadata, agents, prompts, slash_commands, health, models, tools, script_tools, tool_bundles, ragflow, roles, menus, departments, mcp, mcp_changes, mcp_service, changelog, chat_feedback, examples, chatbi_briefs, chatbi_monitors, chatbi_export, skills, personal_skills, skill_gallery, memory, saved_reports, portal_prefs, quota, notifications, inbox, broadcast, data_portal, scenario_templates, workbench, langfuse, web_preview, access_requests, resource_square, chat_shares, file_shares, secrets, instances, event_ingress, app_center, smart_approval
 
 portal_router = APIRouter()
 
@@ -172,4 +172,12 @@ portal_router.include_router(
     app_center.public_router,
     prefix="/app-center",
     tags=["应用中心"],
+)
+
+# 27. 智能审批中心领域 API（picc；fixture stub，weaver 可后续切换）
+portal_router.include_router(
+    smart_approval.router,
+    prefix="/apps/approval",
+    tags=["智能审批"],
+    dependencies=[Depends(require_api_key)],
 )

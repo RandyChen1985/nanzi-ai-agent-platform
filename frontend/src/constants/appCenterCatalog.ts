@@ -47,19 +47,21 @@ export const APP_CENTER_PINNED_STORAGE_PREFIX = "app-center-pinned-ids:"
 export const APP_CENTER_CATALOG: readonly AppCenterItem[] = [
   {
     id: "approval",
-    name: "审批中心",
-    description: "待办审批、催办与简易流转",
+    name: "智能审批中心",
+    description: "人机结合待办分流 · 外链 picc 工作台",
     fullDescription:
-      "集中查看待我处理的审批、催办与简易流转。当前为可替换壳：列表与操作为演示数据，审批正式业务另立专项。",
+      "挂载于应用中心的智能审批场景 App（picc）。本期以独立 Vite 外链打开；SSO ticket 后置，需在 picc 侧配置门户 API Key 进入。",
     category: "审批协作",
-    keywords: ["审批", "待办", "催办", "流转", "报销"],
+    keywords: ["审批", "待办", "催办", "流转", "报销", "picc", "智能审批"],
     status: "占位",
     capabilities: ["Agent", "事件"],
     publisher: "平台内置",
-    permissionsHint: "打开后可查看待办列表；通过 / 退回不会写入真实审批流。",
+    permissionsHint: "打开后跳转 picc 外链；本期无 SSO，需在 picc 登录页配置门户 API Key。",
     path: "/dashboard/apps/approval",
     tone: "blue",
     icon: "approval",
+    app_type: "external",
+    external_url: "http://localhost:5188",
   },
   {
     id: "expense",

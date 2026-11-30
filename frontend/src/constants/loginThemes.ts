@@ -1,8 +1,9 @@
-export type LoginThemeId = 'f1' | 'f2' | 'f3' | 'f4' | 'g' | 'h' | 'i' | 'j'
+export type LoginThemeId = 'classic' | 'f1' | 'f2' | 'f3' | 'f4' | 'g' | 'h' | 'i' | 'j'
 
-export type LoginThemeGroup = 'astrolabe' | 'editorial'
+export type LoginThemeGroup = 'classic' | 'astrolabe' | 'editorial'
 
 export type LoginPanelVariant =
+  | 'classic-card'   // 经典：重构前白底右侧登录卡 + 左侧轮播
   | 'split-mist'     // F1：穿界雾白侧舱（透明叠在 Canvas 亮半区）
   | 'optical-bezel'  // F2：双层光学玻璃外鞘 + 冰雾冷白内芯
   | 'titanium-card'  // F3：低眩光钛银灰亮卡
@@ -39,11 +40,13 @@ export interface LoginThemeMeta {
   }
 }
 
-export const DEFAULT_LOGIN_THEME: LoginThemeId = 'f1'
+export const DEFAULT_LOGIN_THEME: LoginThemeId = 'classic'
 
-export const LOGIN_THEME_STORAGE_KEY = 'nanzi_login_theme'
+/** v2：默认从 f1 改为 classic 后作废旧本机缓存，避免刷新仍停在旧默认 F1 */
+export const LOGIN_THEME_STORAGE_KEY = 'nanzi_login_theme_v2'
 
 export const VALID_LOGIN_THEMES: readonly LoginThemeId[] = [
+  'classic',
   'f1',
   'f2',
   'f3',
@@ -56,12 +59,35 @@ export const VALID_LOGIN_THEMES: readonly LoginThemeId[] = [
 
 export const LOGIN_THEMES: readonly LoginThemeMeta[] = [
   {
+    id: 'classic',
+    code: '经典',
+    name: '原版轮播主视觉',
+    group: 'classic',
+    groupLabel: '默认经典',
+    tagline: '重构前的轮播登录页，平台默认',
+    desc: '左侧三屏能力轮播 + 右侧白底登录卡，与升级前一致；想换科技风主题可在个人中心自选。',
+    isLightStage: false,
+    panelVariant: 'classic-card',
+    submitVariant: 'blue',
+    eyebrow: 'NanZi · Agent Platform',
+    headlineLines: ['一个入口，', '连接所有智能'],
+    description: '连接智能体、工具与知识，形成可协作、可扩展的智能生态。',
+    footerItems: ['AGENTS', 'TOOLS', 'KNOWLEDGE'],
+    preview: {
+      bg: 'linear-gradient(135deg, #0d0617 0%, #0b1830 55%, #020617 100%)',
+      accent: '#60a5fa',
+      secondary: '#a78bfa',
+      panelBg: '#ffffff',
+      isLight: false,
+    },
+  },
+  {
     id: 'f1',
     code: 'F1',
     name: '双面穿界星盘',
     group: 'astrolabe',
     groupLabel: '精密星盘系',
-    tagline: '星盘刻度穿透昼夜两面，默认推荐',
+    tagline: '星盘刻度穿透昼夜两面',
     desc: '深邃天文游标刻度直接穿过暗亮分界线，在右侧雾白登录区化作淡灰制图弧线同步旋转。',
     isLightStage: false,
     panelVariant: 'split-mist',

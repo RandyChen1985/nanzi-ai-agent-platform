@@ -19,6 +19,14 @@ async def enqueue_event_dispatch(event_id: str) -> None:
     await client.lpush(DISPATCH_QUEUE_KEY, event_id)
 
 
+async def dispatch_queue_length() -> int:
+    """Return ``LLEN`` of the dispatch queue; 0 when Redis is unavailable or empty."""
+    client = redis_mod.redis_client
+    if client is None:
+        return 0
+    return int(await client.llen(DISPATCH_QUEUE_KEY))
+
+
 async def dequeue_event_dispatch(timeout: int = 5) -> str | None:
     """Pop one ``event_id`` from the dispatch queue (BRPOP).
 

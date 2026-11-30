@@ -17,6 +17,12 @@ const savingThemeId = ref<LoginThemeId | null>(null)
 
 const groupedThemes = computed(() => [
   {
+    key: 'classic',
+    title: '默认经典',
+    subtitle: '重构前的轮播登录页；未设置偏好时全平台默认这一套',
+    items: LOGIN_THEMES.filter((t) => t.group === 'classic'),
+  },
+  {
     key: 'astrolabe',
     title: '精密星盘系',
     subtitle: '天文游标刻度与柔和亮色登录区融合，沉稳精密',
@@ -63,7 +69,7 @@ onMounted(() => {
       <div>
         <h2 class="text-lg font-bold text-gray-900">登录页风格</h2>
         <p class="mt-1 text-xs text-gray-500">
-          为你的账号定制登录页视觉主题（默认 F1 · 双面穿界星盘）。偏好会同步到 Redis，退出登录或换设备登录都会记住你的选择。
+          默认是「经典 · 原版轮播主视觉」；有个人喜好再换成下方科技风主题。偏好会同步到 Redis，退出登录或换设备都会记住。
         </p>
       </div>
       <button

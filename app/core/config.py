@@ -162,6 +162,31 @@ class Settings(BaseSettings):
     EXTERNAL_SQL_API_URL: Optional[str] = None
     EXTERNAL_SQL_API_KEY: Optional[str] = None
 
+    # 智能审批后端：auto | weaver | stub（见 app/services/approval/domain/factory.py）
+    SMART_APPROVAL_BACKEND: str = "auto"
+    # 泛微 / 流程中心 Portal（智能审批 Weaver 适配；与 Mozi KSYUN_OA_* 对齐）
+    # 缺省为空：模块可 import；真正发请求时由 WeaverPortalClient 校验并抛清错。
+    KSYUN_OA_AUTH_TOKEN: str = ""
+    KSYUN_OA_COMPANY_CODE: str = ""
+    KSYUN_OA_PCC_APP_ID: str = ""
+    KSYUN_OA_PCC_APP_SECRET: str = ""
+    KSYUN_OA_SSO_APP_ID: str = ""
+    KSYUN_OA_SSO_APP_SECRET: str = ""
+    KSYUN_OA_SSO_TRUSTED_HOSTS: str = ""  # 逗号分隔；空则 oa.ksyun.com,oa-test.ksyun.com
+    KSYUN_OA_PORTAL_BASE_URL: str = ""
+    KSYUN_OA_TODO_URL: str = ""
+    KSYUN_OA_TODO_LIST_URL: str = ""  # 兼容别名
+    KSYUN_OA_APPROVE_URL: str = ""
+    KSYUN_OA_REJECT_URL: str = ""
+    KSYUN_OA_DETAIL_URL: str = ""
+    KSYUN_OA_HTTP_TIMEOUT: float = 30.0
+    KSYUN_OA_TIMEOUT: float = 30.0  # 兼容别名
+    # 个人 OIDC 联调兜底（生产由 picc 每请求带 Header Oidc-Authorization）
+    KSYUN_OA_PORTAL_OIDC_AUTH: str = ""
+    KSYUN_OA_PORTAL_OIDC_MODE: str = "public"
+    # picc 外链（应用中心 approval）
+    PICC_EXTERNAL_URL: str = "http://localhost:5188"
+
     # Metadata & RAG
     METADATA_PROVIDER: str = "local" # local / ragflow
     RAGFLOW_API_URL: Optional[str] = None

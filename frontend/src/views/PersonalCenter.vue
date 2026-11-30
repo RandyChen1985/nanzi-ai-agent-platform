@@ -1266,7 +1266,7 @@ onMounted(() => {
                         </svg>
                         <span>界面偏好</span>
                     </button>
-                    <!-- 登录页风格：8 套主题可选，默认 F1，账号级存 Redis -->
+                    <!-- 登录页风格：经典默认 + 8 套科技风可选，账号级存 Redis -->
                     <button
                         type="button"
                         data-user-sub-tab="login-theme"
@@ -1812,7 +1812,7 @@ onMounted(() => {
                     </p>
                 </div>
 
-                <!-- 登录页风格：8 套主题选择（F1~F4、G~J，默认 F1），存 Redis -->
+                <!-- 登录页风格：经典默认 + F1~F4、G~J 科技风，存 Redis -->
                 <LoginThemeSelector
                     v-else-if="infoSubTab === 'login-theme'"
                     @toast="showToast"

@@ -15,6 +15,7 @@ import {
 } from '../constants/loginThemes'
 import { F3_SATELLITES } from '../utils/loginThemeRenderers'
 import LoginThemeBackdrop from '../components/login/LoginThemeBackdrop.vue'
+import ClassicLoginStage from '../components/login/ClassicLoginStage.vue'
 import BrowserUpgradeModal from '../components/login/BrowserUpgradeModal.vue'
 import { detectBrowser, isBrowserUpgradeDismissed, dismissBrowserUpgrade } from '../utils/browserDetect'
 import type { BrowserDetectResult } from '../utils/browserDetect'
@@ -25,11 +26,12 @@ const { branding, loadBranding, brandingReady } = useBranding()
 const { loginTheme, setLoginTheme } = useLoginTheme()
 
 // ---------------------------------------------------------------------------
-// 8 套登录页视觉主题（默认 f1 · 双面穿界星盘）
+// 登录页视觉主题：默认 classic（重构前轮播）+ 8 套科技风自选
 // 支持个人中心跳转 `/login?preview=<theme>` 进行全屏沉浸预览与一键应用。
 // ---------------------------------------------------------------------------
 const previewThemeOverride = ref<LoginThemeId | null>(null)
 const isPreviewMode = computed(() => previewThemeOverride.value !== null)
+const classicStageRef = ref<{ pauseForForm: () => void; resumeForForm: () => void } | null>(null)
 const applyingPreview = ref(false)
 const previewNotice = ref('')
 const previewNoticeTone = ref<'success' | 'warning' | 'error'>('success')
@@ -50,6 +52,7 @@ watch(() => route.query.preview, syncPreviewFromRoute, { immediate: true })
 
 const activeThemeId = computed<LoginThemeId>(() => previewThemeOverride.value ?? loginTheme.value)
 const activeThemeMeta = computed(() => LOGIN_THEME_MAP[activeThemeId.value])
+const isClassicTheme = computed(() => activeThemeId.value === 'classic')
 
 const selectPreviewTheme = (themeId: LoginThemeId) => {
     previewThemeOverride.value = themeId
@@ -155,6 +158,15 @@ const ssoEnabled = ref(false)
 const apiKey = ref('')
 const username = ref('')
 const password = ref('')
+
+const devLoginPrefill = ref<{ username: string; password: string } | null>(null)
+
+const applyDevLoginPrefill = () => {
+    const prefill = devLoginPrefill.value
+    if (!prefill) return
+    username.value = prefill.username
+    password.value = prefill.password
+}
 const error = ref('')
 const loading = ref(false)
 
@@ -197,7 +209,7 @@ const copyrightText = computed(() => (branding.value.copyright_text || '').trim(
 const showSsoFromBranding = computed(() => !branding.value.hide_login_sso)
 
 // Clear form when switching tabs
-watch(activeTab, () => {
+watch(activeTab, (tab) => {
     username.value = ''
     password.value = ''
     apiKey.value = ''
@@ -211,6 +223,9 @@ watch(activeTab, () => {
     registerError.value = ''
     registerUserNameError.value = ''
     resetNameCheck()
+    if (tab === 'password' && devLoginPrefill.value) {
+        applyDevLoginPrefill()
+    }
 })
 
 const isTwoFactorStep = ref(false)
@@ -596,10 +611,29 @@ const fetchPublicConfig = async () => {
                 const { setPlatformTimezone } = await import('@/utils/platformTimezone')
                 setPlatformTimezone(tz)
             }
+            const prefill = response.data.data?.dev_login_prefill
+            if (
+                prefill
+                && typeof prefill.username === 'string'
+                && prefill.username.trim()
+                && typeof prefill.password === 'string'
+                && prefill.password !== ''
+            ) {
+                devLoginPrefill.value = {
+                    username: prefill.username.trim(),
+                    password: prefill.password,
+                }
+            } else {
+                devLoginPrefill.value = null
+            }
             if (hideLoginApiKey.value && activeTab.value === 'apikey') {
                 activeTab.value = 'password'
             }
-            if (ssoEnabled.value && !branding.value.hide_login_sso) {
+            // 开发预填优先：有本地账号预填时停在「本地账号」，避免被 SSO 默认抢走。
+            if (devLoginPrefill.value) {
+                activeTab.value = 'password'
+                applyDevLoginPrefill()
+            } else if (ssoEnabled.value && !branding.value.hide_login_sso) {
                 activeTab.value = 'sso'
             }
         }
@@ -725,11 +759,16 @@ const handleLogin = async () => {
 <template>
   <div
     class="login-shell relative w-screen flex font-sans overflow-hidden"
-    :class="[`login-theme-${activeThemeId}`, activeThemeMeta.isLightStage ? 'is-light-stage' : 'is-dark-stage']"
+    :class="[
+      `login-theme-${activeThemeId}`,
+      activeThemeMeta.isLightStage ? 'is-light-stage' : 'is-dark-stage',
+      isClassicTheme ? 'bg-slate-900' : '',
+    ]"
     :data-login-theme="activeThemeId"
   >
-    <!-- 8 套主题统一 Canvas 视觉引擎 -->
+    <!-- 科技风主题 Canvas；经典主题左侧轮播在主布局里渲染 -->
     <LoginThemeBackdrop
+      v-if="!isClassicTheme"
       :theme="activeThemeId"
       :active-satellite="activeSatelliteIndex"
       :panel-width="panelPixelWidth"
@@ -796,12 +835,22 @@ const handleLogin = async () => {
     <div
       class="relative z-10 flex w-full h-full min-h-0"
       :class="[
-        isFloatingPanel ? 'lg:px-10 xl:px-12 lg:py-9 lg:gap-10 xl:gap-12' : '',
+        isClassicTheme ? '' : (isFloatingPanel ? 'lg:px-10 xl:px-12 lg:py-9 lg:gap-10 xl:gap-12' : ''),
         isFloatingPanel && isPreviewMode ? 'lg:pt-16' : '',
       ]"
     >
-      <!-- Left Section: Theme Visual Stage -->
+      <!-- 经典默认：重构前左侧轮播主视觉 -->
+      <ClassicLoginStage
+        v-if="isClassicTheme"
+        ref="classicStageRef"
+        :product-name="productName"
+        :login-subtitle="loginSubtitle"
+        :icon-url="iconUrl"
+      />
+
+      <!-- Left Section: Theme Visual Stage（科技风主题文案层） -->
       <div
+        v-else
         class="hidden lg:flex flex-1 min-w-0 relative flex-col justify-between pointer-events-none"
         :class="[
           isFloatingPanel ? 'py-2' : 'px-10 xl:px-14 py-10 xl:py-12',
@@ -960,20 +1009,26 @@ const handleLogin = async () => {
       <div
         ref="panelWrapRef"
         class="w-full lg:w-[420px] xl:w-[460px] h-full min-h-0 flex shrink-0 z-20"
-        :class="isFloatingPanel ? 'lg:items-center' : ''"
+        :class="[
+          isFloatingPanel && !isClassicTheme ? 'lg:items-center' : '',
+          isClassicTheme ? 'shadow-2xl' : '',
+        ]"
       >
         <div
           class="w-full min-h-0 flex"
           :class="[
             isBezelPanel ? `panel-bezel panel-bezel-${activeThemeMeta.panelVariant}` : '',
-            isFloatingPanel ? 'h-full lg:h-auto lg:max-h-full' : 'h-full',
+            isFloatingPanel && !isClassicTheme ? 'h-full lg:h-auto lg:max-h-full' : 'h-full',
           ]"
         >
           <!-- min-h-0 + overflow-y-auto：移动端注册表单高于视口时必须在面板内部滚动 -->
           <div
             class="login-panel-surface w-full min-h-0 overflow-y-auto flex flex-col bg-white relative"
-            :class="[`surface-${activeThemeMeta.panelVariant}`, isFloatingPanel ? 'max-h-full' : '']"
+            :class="[`surface-${activeThemeMeta.panelVariant}`, isFloatingPanel && !isClassicTheme ? 'max-h-full' : '']"
+            @focusin="classicStageRef?.pauseForForm()"
+            @focusout="classicStageRef?.resumeForForm()"
           >
+            <div v-if="isClassicTheme" class="h-1 w-full bg-blue-600 shrink-0" aria-hidden="true" />
             <!-- Mobile Header (Visible only on small screens) -->
             <div class="lg:hidden pt-8 px-6 pb-0 animate-fade-in shrink-0" :class="{ 'mt-10': isPreviewMode }">
               <div class="flex items-center gap-3 mb-2">
@@ -1399,7 +1454,8 @@ const handleLogin = async () => {
    会把面板底部裁掉；100dvh 跟随可视视口。不支持的浏览器保留 100vh 兜底。 */
 .login-shell { height: 100vh; height: 100dvh; }
 
-/* 8 套主题底色兜底（Canvas 首帧渲染前零白屏闪烁） */
+/* 主题底色兜底（Canvas / 经典轮播首帧渲染前零白屏闪烁） */
+.login-theme-classic { background: #0f172a; }
 .login-theme-f1 { background: #070d18; }
 .login-theme-f2 { background: #070b14; }
 .login-theme-f3 { background: #080d17; }
@@ -1430,6 +1486,9 @@ const handleLogin = async () => {
 }
 
 /* 右侧登录区按主题微调：消除深景亮卡突兀感 */
+.login-panel-surface.surface-classic-card {
+  box-shadow: none;
+}
 .login-panel-surface.surface-split-mist {
   background: rgba(242, 246, 252, 0.96);
 }

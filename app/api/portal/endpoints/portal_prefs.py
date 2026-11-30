@@ -43,9 +43,9 @@ MAX_QUESTION_CLICKS = 500  # 最多记录的问题点击 key 数
 GLOBAL_AGENT_AVATAR_KEY = "agent:branding:default_agent_avatar"
 # 给用户看的模式名称：403 的 detail 直接展示在前端 toast 里
 UI_MODE_LABELS = {"user": "用户模式", "pro": "专业模式"}
-# 登录页视觉风格白名单与默认值：8 套可选风格，默认 F1（双面穿界星盘）
-LOGIN_THEMES = ("f1", "f2", "f3", "f4", "g", "h", "i", "j")
-DEFAULT_LOGIN_THEME = "f1"
+# 登录页视觉风格白名单与默认值：经典原版 + 8 套科技风；未设置偏好时用经典
+LOGIN_THEMES = ("classic", "f1", "f2", "f3", "f4", "g", "h", "i", "j")
+DEFAULT_LOGIN_THEME = "classic"
 
 
 def _redis_key(user_id: int) -> str:
@@ -85,8 +85,8 @@ class PortalPrefs(BaseModel):
     # 空字符串 = 用户从未选过，读取时按角色给默认值（管理员 pro / 其他 user）。
     # 不用 Literal 是为了兼容历史 JSON 里可能出现的空值。
     ui_mode: str = Field(default="", description="界面模式：user（用户模式）/ pro（专业模式）")
-    # 登录页视觉风格偏好：存 Redis 供跨设备同步，未设置或历史脏值读取时回落默认 f1。
-    login_theme: str = Field(default=DEFAULT_LOGIN_THEME, description="登录页视觉风格：f1/f2/f3/f4/g/h/i/j，默认 f1")
+    # 登录页视觉风格偏好：存 Redis 供跨设备同步，未设置或历史脏值读取时回落默认 classic。
+    login_theme: str = Field(default=DEFAULT_LOGIN_THEME, description="登录页视觉风格：classic/f1/f2/f3/f4/g/h/i/j，默认 classic")
 
     @field_validator("login_theme", mode="before")
     @classmethod
@@ -148,12 +148,12 @@ class UiModeUpdate(BaseModel):
 
 
 class LoginThemeUpdate(BaseModel):
-    """登录页视觉风格（8 套主题，默认 f1）。
+    """登录页视觉风格（经典默认 + 8 套科技风）。
 
     走专用端点而非全量 PUT，避免旧页面回写覆盖其他偏好字段。
     """
 
-    login_theme: Literal["f1", "f2", "f3", "f4", "g", "h", "i", "j"]
+    login_theme: Literal["classic", "f1", "f2", "f3", "f4", "g", "h", "i", "j"]
 
     @field_validator("login_theme", mode="before")
     @classmethod
@@ -200,7 +200,7 @@ def _resolve_ui_mode(value: Any, role: Any, blocked: Any = None) -> str:
 
 
 def _resolve_login_theme(value: Any) -> str:
-    """登录页风格兜底：只认 8 个合法主题，空值或脏数据一律回落默认 f1。"""
+    """登录页风格兜底：只认白名单主题，空值或脏数据一律回落默认 classic。"""
     normalized = str(value or "").strip().lower()
     return normalized if normalized in LOGIN_THEMES else DEFAULT_LOGIN_THEME
 

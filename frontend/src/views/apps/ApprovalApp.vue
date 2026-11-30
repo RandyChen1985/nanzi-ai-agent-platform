@@ -13,123 +13,54 @@
           返回应用中心
         </button>
         <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">
-          审批中心（原型）
+          智能审批中心
         </h1>
         <p class="mt-1 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
-          后续将通过 Mozi/平台 Agent API 与事件通道闭环。当前仅示意应用壳与待办列表，无真实流转。
+          正式工作台已迁至独立 picc 外链应用。本期无应用中心 SSO；请在 picc 登录页配置门户 API Key 后使用。
         </p>
       </div>
       <span class="inline-flex shrink-0 items-center rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-        示意 · 未接线
+        外链 · SSO 后置
       </span>
     </header>
 
-    <section class="grid gap-2.5 sm:grid-cols-3">
-      <div
-        v-for="stat in stats"
-        :key="stat.label"
-        class="rounded-xl border border-gray-200/80 bg-white px-3.5 py-3 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
-      >
-        <div class="text-xs text-gray-400 dark:text-gray-500">{{ stat.label }}</div>
-        <div class="mt-1 text-xl font-bold text-gray-900 dark:text-gray-100">{{ stat.value }}</div>
-      </div>
-    </section>
-
-    <section class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-      <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-gray-800">
-        <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">待我处理</h2>
-        <span class="text-xs text-gray-400">{{ todos.length }} 条假数据</span>
-      </div>
-      <ul class="divide-y divide-gray-100 dark:divide-gray-800">
-        <li
-          v-for="item in todos"
-          :key="item.id"
-          class="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+    <section class="rounded-xl border border-gray-200/80 bg-white px-4 py-5 shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+      <p class="text-sm text-gray-600 dark:text-gray-300">
+        打开 picc：
+        <a
+          :href="piccUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-medium text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
         >
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="truncate text-sm font-medium text-gray-900 dark:text-gray-100">{{ item.title }}</span>
-              <span
-                class="rounded px-1.5 py-0.5 text-[11px] font-medium"
-                :class="item.urgent ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300' : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300'"
-              >
-                {{ item.urgent ? '加急' : item.type }}
-              </span>
-            </div>
-            <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-              {{ item.applicant }} · {{ item.amount }} · {{ item.submittedAt }}
-            </p>
-          </div>
-          <div class="flex shrink-0 gap-2">
-            <button
-              type="button"
-              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:border-blue-200 hover:text-blue-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-              @click="toast = `已记录「退回」示意：${item.title}`"
-            >
-              退回
-            </button>
-            <button
-              type="button"
-              class="rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
-              @click="toast = `已记录「通过」示意：${item.title}`"
-            >
-              通过
-            </button>
-          </div>
-        </li>
-      </ul>
+          {{ piccUrl }}
+        </a>
+      </p>
+      <p class="mt-2 text-xs text-gray-400 dark:text-gray-500">
+        可通过环境变量 <code class="rounded bg-gray-100 px-1 dark:bg-gray-800">VITE_PICC_EXTERNAL_URL</code>
+        覆盖；未配置时默认 <code class="rounded bg-gray-100 px-1 dark:bg-gray-800">http://localhost:5188</code>。
+      </p>
+      <div class="mt-4">
+        <a
+          :href="piccUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center rounded-lg bg-gray-900 px-3 py-2 text-sm font-semibold text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+        >
+          在新标签打开智能审批中心
+        </a>
+      </div>
     </section>
-
-    <p
-      v-if="toast"
-      class="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-300"
-      role="status"
-    >
-      {{ toast }}
-    </p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue"
 import { useRouter } from "vue-router"
 
 const router = useRouter()
-const toast = ref("")
 
-const stats = [
-  { label: "待处理", value: "3" },
-  { label: "今日已办（示意）", value: "5" },
-  { label: "超时催办", value: "1" },
-]
-
-const todos = [
-  {
-    id: "1",
-    title: "差旅报销 · 上海出差",
-    type: "费用",
-    urgent: false,
-    applicant: "张三",
-    amount: "¥2,480",
-    submittedAt: "今天 09:12",
-  },
-  {
-    id: "2",
-    title: "采购申请 · 办公显示器 ×2",
-    type: "采购",
-    urgent: true,
-    applicant: "李四",
-    amount: "¥3,600",
-    submittedAt: "昨天 16:40",
-  },
-  {
-    id: "3",
-    title: "请假 · 年假 2 天",
-    type: "人事",
-    urgent: false,
-    applicant: "王五",
-    amount: "—",
-    submittedAt: "昨天 11:05",
-  },
-]
+const piccUrl = (
+  (import.meta.env.VITE_PICC_EXTERNAL_URL as string | undefined)?.trim() ||
+  "http://localhost:5188"
+).replace(/\/$/, "") || "http://localhost:5188"
 </script>

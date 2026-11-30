@@ -107,7 +107,7 @@ def test_user_mode_menu_exposes_app_center():
 
 def test_catalog_seeds_primary_sample_apps():
     catalog = _read(CATALOG)
-    for needle in ("审批中心", "费用分析", "/dashboard/apps/approval", "/dashboard/apps/expense", "示意"):
+    for needle in ("智能审批中心", "费用分析", "/dashboard/apps/approval", "/dashboard/apps/expense", "示意"):
         assert needle in catalog
     for category in ("审批协作", "数据分析", "消息通知", "运维工具"):
         assert category in catalog
@@ -204,10 +204,10 @@ def test_detail_drawer_primary_cta_and_pin():
 
 def test_approval_stub_mentions_mozi_and_fake_todos():
     src = _read(APPROVAL)
-    assert "审批中心（原型）" in src
-    assert "Mozi/平台 Agent API" in src
-    assert "待我处理" in src
-    assert "差旅报销" in src
+    assert "智能审批中心" in src
+    assert "picc" in src
+    assert "localhost:5188" in src
+    assert "VITE_PICC_EXTERNAL_URL" in src
     assert "返回应用中心" in src
 
 
