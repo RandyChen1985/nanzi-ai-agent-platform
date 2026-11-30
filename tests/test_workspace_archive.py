@@ -507,3 +507,174 @@ def test_count_files_under_skips_symlinks_and_stops_above_limit(tmp_path):
     if hasattr(os, "mkfifo"):
         os.mkfifo(str(root / "pipe"))
         assert count_files_under(str(root)) == 4
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 中文文件名的编码还原（2026-11-30 实机排查后补）
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _make_raw_zip(path, name: str, data: bytes, encoding: str):
+    """手工构造一个「指定编码但没有 UTF-8 flag」的 zip。
+
+    ``zipfile`` 写包时对非 ASCII 名字一律按 UTF-8 编码并置 0x800 flag，造不出这类包，
+    所以退到字节层拼 local file header + central directory + EOCD。
+    """
+    import struct
+    import zlib
+
+    name_bytes = name.encode(encoding)
+    crc = zlib.crc32(data)
+    local = struct.pack(
+        "<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, 0, crc,
+        len(data), len(data), len(name_bytes), 0,
+    ) + name_bytes + data
+    central = struct.pack(
+        "<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, 0, 0, crc,
+        len(data), len(data), len(name_bytes), 0, 0, 0, 0, 0, 0,
+    ) + name_bytes
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local), 0)
+    path.write_bytes(local + central + eocd)
+    return path
+
+
+@pytest.mark.parametrize(
+    "encoding",
+    ["utf-8", "gbk"],
+    ids=["utf8_without_flag", "gbk_without_flag"],
+)
+def test_zip_chinese_name_without_utf8_flag(tmp_path, encoding):
+    """没设 UTF-8 flag 的中文名要能还原，两种主流编码都要对。
+
+    只试 GBK 的实现会把「UTF-8 字节但没设 flag」的包解成乱码且**不报错**
+    （实测「中文文件名.txt」→「Σ╕¡µûçµûçΣ╗╢σÉì.txt」），所以解码顺序必须是
+    UTF-8 → GB18030 → GBK：UTF-8 的续字节有结构约束，随机 GBK 字节很难碰巧合法。
+    """
+    from app.services.workspace_archive import extract_archive
+
+    archive = _make_raw_zip(tmp_path / "a.zip", "中文文件名.txt", b"hi", encoding)
+    target = tmp_path / "out"
+    target.mkdir()
+
+    extract_archive(archive_path=str(archive), target_dir=str(target), subdir="x")
+
+    assert sorted(p.name for p in (target / "x").iterdir()) == ["中文文件名.txt"]
+
+
+@pytest.mark.parametrize(
+    "encoding,fmt",
+    [("utf-8", tarfile.PAX_FORMAT), ("utf-8", tarfile.GNU_FORMAT),
+     ("gbk", tarfile.GNU_FORMAT), ("gbk", tarfile.PAX_FORMAT)],
+    ids=["utf8_pax", "utf8_gnu", "gbk_gnu", "gbk_pax"],
+)
+def test_tar_chinese_name_any_encoding(tmp_path, encoding, fmt):
+    """tar 成员名的中文还原。
+
+    ``tarfile`` 默认按 UTF-8 + surrogateescape 解：GBK 打包的 tar 会留下 ``\\udcXX``
+    代理字符，直接拿去建文件会抛 ``OSError: Operation not permitted``，表现为
+    「解压失败」而不是乱码（实测如此）。
+    """
+    from app.services.workspace_archive import extract_archive
+
+    archive = tmp_path / "a.tar"
+    with tarfile.open(archive, "w", format=fmt, encoding=encoding) as tf:
+        data = b"hi"
+        info = tarfile.TarInfo("中文文件名.txt")
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+
+    target = tmp_path / "out"
+    target.mkdir()
+    extract_archive(archive_path=str(archive), target_dir=str(target), subdir="x")
+
+    assert sorted(p.name for p in (target / "x").iterdir()) == ["中文文件名.txt"]
+
+
+def test_tar_gbk_chinese_directory_name(tmp_path):
+    """目录名同样要还原——不然文件会落到一串代理字符目录里。"""
+    from app.services.workspace_archive import extract_archive
+
+    archive = tmp_path / "a.tar.gz"
+    with tarfile.open(archive, "w:gz", format=tarfile.GNU_FORMAT, encoding="gbk") as tf:
+        data = b"x"
+        info = tarfile.TarInfo("季度报告/一月份.txt")
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+
+    target = tmp_path / "out"
+    target.mkdir()
+    extract_archive(archive_path=str(archive), target_dir=str(target), subdir="x")
+
+    assert (target / "x" / "季度报告" / "一月份.txt").read_bytes() == b"x"
+
+
+def test_member_name_decoding_tries_utf8_before_gbk():
+    """解码顺序的单元级锁：UTF-8 字节不能被 GBK 抢先解成乱码。"""
+    from app.services.workspace_archive import _decode_member_name
+
+    for text in ("中文文件名.txt", "报告.txt", "テスト資料.txt", "年度 总结.docx"):
+        assert _decode_member_name(text.encode("utf-8")) == text
+        assert _decode_member_name(text.encode("gbk")) == text
+
+
+def test_zip_gbk_chinese_directory_and_file(tmp_path):
+    """GBK 无 flag 的「中文目录 + 中文文件」也要整体还原。
+
+    目录条目和文件条目都得走解码，否则文件会落进一串乱码目录里。
+    """
+    import struct
+    import zlib
+    from app.services.workspace_archive import extract_archive
+
+    entries = [("季度报告/一月份.txt", b"x")]
+    local_parts, central_parts = [], []
+    offset = 0
+    for name, data in entries:
+        nb = name.encode("gbk")
+        crc = zlib.crc32(data)
+        local = struct.pack(
+            "<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, 0, crc,
+            len(data), len(data), len(nb), 0,
+        ) + nb + data
+        central_parts.append(struct.pack(
+            "<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, 0, 0, crc,
+            len(data), len(data), len(nb), 0, 0, 0, 0, 0, offset,
+        ) + nb)
+        local_parts.append(local)
+        offset += len(local)
+    body = b"".join(local_parts)
+    central = b"".join(central_parts)
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(body), 0)
+    archive = tmp_path / "a.zip"
+    archive.write_bytes(body + central + eocd)
+
+    target = tmp_path / "out"
+    target.mkdir()
+    extract_archive(archive_path=str(archive), target_dir=str(target), subdir="x")
+
+    assert (target / "x" / "季度报告" / "一月份.txt").read_bytes() == b"x"
+
+
+def test_skipped_member_reports_decoded_name(tmp_path):
+    """跳过原因里要显示解码后的名字，不能把 surrogate 代理字符抛给用户。"""
+    import io
+    import tarfile as _tarfile
+    from app.services.workspace_archive import extract_archive
+
+    archive = tmp_path / "a.tar"
+    with _tarfile.open(archive, "w", format=_tarfile.GNU_FORMAT, encoding="gbk") as tf:
+        data = b"x"
+        info = _tarfile.TarInfo("中文.txt")
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+
+    # 解到已存在同名文件的目录 → 触发 "exists" 跳过分支。
+    # 注意 subdir 要留空：给了子目录名而该目录已存在时会走「自动改名」分支，
+    # 新目录里没有同名文件，就测不到 skip 了。
+    target = tmp_path / "out"
+    target.mkdir()
+    (target / "中文.txt").write_bytes(b"old")
+
+    result = extract_archive(archive_path=str(archive), target_dir=str(target), subdir="")
+
+    skipped_names = [s.get("name") for s in getattr(result, "skipped", [])]
+    assert "中文.txt" in skipped_names, f"跳过原因里是 {skipped_names}，应为解码后的名字"

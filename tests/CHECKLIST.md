@@ -791,6 +791,18 @@ C7 落地时只走到「提交 → 待审批 → 批准」，剩下的路没走�
 **验证**：`pytest tests/frontend/test_chat_mobile_gesture_nav_contract.py`（**25 passed**，含「所有页能滑」「仅移动端」「不抢滚动/单击不误伤」）、`pytest tests/frontend -k "manifest or pwa or chat or dashboard or gesture or mobile or sfc"`（**758 passed / 1 skipped / 0 failed**）、`node tests/frontend/compile_vue_templates.cjs`（357 SFC / 0 problems）、`node tests/frontend/vue_sfc_build_check.cjs`（357/357）、`vue-tsc -b`（0 错误）。
 **未做**：未执行 `./dev.sh`；真机验收需在知识库 / 工作空间 / 智能体中心等页面各试一次左缘右滑。
 
+## 2026-11-30 工作区解压：修复中文文件名乱码 / 解压失败
+
+|---|---|---|---|
+| 中文名压缩包解压后可能乱码，或直接「解压失败」 | `app/services/workspace_archive.py`、`tests/test_workspace_archive.py`（+11 条，累计 34） | 两处编码还原都有洞。① **ZIP**：无 UTF-8 flag（0x800）时原实现只按 GBK 还原，而 GBK 几乎任意字节对都能解出汉字、**不报错**，于是「UTF-8 编码但没设 flag」的包被解成乱码——实测「中文文件名.txt」→「Σ╕¡µûçµûçΣ╗╢σÉì.txt」、「报告.txt」→「鎶ュ憡.txt」。② **TAR**：`tarfile` 默认按 UTF-8 + `surrogateescape` 解码，GBK 打包的 tar 会留下 `\udcXX` 代理字符，直接拿去建文件抛 `OSError: Operation not permitted`，表现为「解压失败」（不是乱码） |
+| 统一成「严格多编码试解」 | 同上 | 抽出 `_decode_member_name()`，按 **UTF-8 → GB18030 → GBK** 顺序严试。UTF-8 必须排第一：它的续字节有结构约束（必须是 `10xxxxxx`），随机 GBK 字节很难碰巧构成合法 UTF-8；反过来 GBK 太宽松，排前面就会把 UTF-8 名解成乱码且不报错。ZIP 侧把 cp437 的结果还原成原始字节后再走这套；TAR 侧新增 `_tar_member_filename()`，**只在名字里确实存在 `\udc80`–`\udcff` 代理字符时**才重新解码，正常名字原样返回（PAX/GNU 写的 UTF-8 包完全不受影响），并同时作用于目录条目与普通文件条目 |
+
+**保护力自证**：把解码顺序临时退回「只试 GBK」，三条 UTF-8 无 flag 的样本全部失败（乱码），新实现三条全对。端到端也验过：手工构造的「UTF-8 无 flag」与「GBK 无 flag」zip 都能解出 `中文文件名.txt`；`tar` / `tar.gz` 在 UTF-8+PAX、UTF-8+GNU、GBK+GNU、GBK+PAX 四种组合下均正确，含中文目录名（`季度报告/一月份.txt`）。
+
+**Review 补充（2 处 + 2 条用例）**：tar 分支里 `state.skip(member.name, …)` 还有两处没跟着归一（`exists` 与 `unreadable` 两个跳过原因），会把 `\udcXX` 代理字符直接抛进诊断信息给用户看；已统一改用解码后的 `member_name`，现在整个 tar 路径只有 `_tar_member_filename(member.name)` 这一处引用原始名。另补两条端到端用例：GBK 无 flag 的「中文目录 + 中文文件」（目录条目与文件条目都要还原，否则文件会落进乱码目录）、以及「跳过原因里显示的是解码后名字」。后者第一次写错在预建了 `target/x` 目录上——那会先走「子目录已存在则自动改名」分支，测不到 `exists`，改用 `subdir=""` 解到根目录才命中。
+
+**验证**：`pytest tests/test_workspace_archive.py`（**36 passed**）、`pytest tests/test_workspace_archive.py tests/test_skills_archive.py`（**55 passed**）、`pytest tests/api -k "fs or extract or workspace"`（**147 passed**）。
+
 ## 2026-11-30 安全：修复 SPA 静态兜底的路径穿越（未认证任意文件读取）
 
 |---|---|---|---|
