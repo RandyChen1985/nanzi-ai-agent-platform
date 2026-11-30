@@ -283,24 +283,72 @@
             </div>
           </div>
 
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
-            :disabled="!canCreateHere || uploading"
-            @click="fileInputRef?.click()"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4M7.5 8.5 12 4l4.5 4.5" />
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 16v3.5h15V16" />
-            </svg>
-            {{ uploading ? "上传中…" : "上传文件" }}
-          </button>
+          <!-- 上传：主按钮直接开文件选择器（老习惯不变），下拉里多出「上传文件夹」 -->
+          <div ref="uploadMenuRef" class="relative flex">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-l-lg bg-primary px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
+              :disabled="!canCreateHere || uploading"
+              @click="uploadMenuOpen = false; fileInputRef?.click()"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4M7.5 8.5 12 4l4.5 4.5" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 16v3.5h15V16" />
+              </svg>
+              {{ uploading ? "上传中…" : "上传文件" }}
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center justify-center rounded-r-lg border-l border-white/30 bg-primary px-1.5 text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="!canCreateHere || uploading"
+              :aria-expanded="uploadMenuOpen ? 'true' : 'false'"
+              aria-haspopup="menu"
+              title="更多上传方式：可上传整个文件夹"
+              @click.stop="toggleUploadMenu"
+            >
+              <ChevronDownIcon class="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <div
+              v-if="uploadMenuOpen"
+              role="menu"
+              class="absolute right-0 top-full z-30 mt-1 w-60 overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-800"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                class="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
+                @click="pickUploadFiles"
+              >
+                <span class="mt-0.5" aria-hidden="true">📄</span>
+                <span class="min-w-0">
+                  <span class="block font-semibold">上传文件</span>
+                  <span class="block text-[11px] text-gray-400">可多选；也可直接把文件拖进页面</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
+                :disabled="!supportsFolderUpload"
+                :title="supportsFolderUpload ? '' : '当前浏览器不支持选择文件夹，请压缩为 ZIP 后上传'"
+                @click="pickUploadFolder"
+              >
+                <span class="mt-0.5" aria-hidden="true">📁</span>
+                <span class="min-w-0">
+                  <span class="block font-semibold">上传文件夹</span>
+                  <span class="block text-[11px] text-gray-400">保留内部目录层级，空文件夹会跳过</span>
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
 
     <!-- 桌面端与移动端共用文件选择器（独立于 hidden md:block 区块之外，避免 iOS Safari 触发失效） -->
     <input ref="fileInputRef" type="file" multiple class="hidden" @change="onPickFiles" />
+    <!-- 文件夹选择器：webkitdirectory 让浏览器把整个目录树按「相对路径」交回来 -->
+    <input ref="folderInputRef" type="file" webkitdirectory directory multiple class="hidden" @change="onPickFolder" />
 
     <!-- 路径 + 搜索（桌面端 md 及以上显示；移动端已收进双行精简顶栏） -->
     <div class="hidden flex-wrap items-center gap-2 md:flex">
@@ -640,9 +688,10 @@
                   <span class="truncate">{{ relativeParentLabel(item.path) }}</span>
                 </template>
                 <template v-else>
-                  <span>{{ item.is_dir ? "文件夹" : formatSize(item.size) }}</span>
+                  <span v-if="sysDirHint(item)" class="truncate" :title="sysDirHint(item)">{{ sysDirHint(item) }}</span>
+                  <span v-else>{{ item.is_dir ? "文件夹" : formatSize(item.size) }}</span>
                   <span>·</span>
-                  <span class="truncate">{{ formatItemTime(item) }}</span>
+                  <span class="shrink-0">{{ formatItemTime(item) }}</span>
                 </template>
               </div>
             </div>
@@ -805,6 +854,13 @@
                 >
                   {{ relativeParentLabel(item.path) }}
                 </p>
+                <p
+                  v-else-if="sysDirHint(item)"
+                  class="mt-0.5 truncate pl-6 text-[10px] text-gray-400"
+                  :title="sysDirHint(item)"
+                >
+                  {{ sysDirHint(item) }}
+                </p>
               </div>
             </td>
             <td class="px-3 py-2 text-xs text-gray-500 dark:text-gray-400">
@@ -934,8 +990,9 @@
               <p v-if="inTrash" class="truncate text-xs font-medium text-gray-800 dark:text-gray-100">{{ parseTrashedFileName(item.name).displayName }}</p>
               <p v-else-if="isTrashRootItem(item)" class="truncate text-xs font-medium text-gray-800 dark:text-gray-100">回收站</p>
               <p v-else class="truncate text-xs font-medium text-gray-800 dark:text-gray-100">{{ displayFileName(item.name) }}</p>
-              <p class="mt-0.5 truncate text-[10px] text-gray-400">
+              <p class="mt-0.5 truncate text-[10px] text-gray-400" :title="sysDirHint(item) || undefined">
                 <template v-if="searchMode === 'all'">{{ relativeParentLabel(item.path) }}</template>
+                <template v-else-if="sysDirHint(item)">{{ sysDirHint(item) }}</template>
                 <template v-else>{{ item.is_dir ? "文件夹" : formatSize(item.size) }}</template>
               </p>
             </div>
@@ -1022,9 +1079,9 @@
         </div>
       </div>
       <ul class="max-h-28 space-y-1 overflow-y-auto">
-        <li v-for="task in snapshot.tasks" :key="task.id" class="flex items-center gap-2 text-[11px]">
-          <span class="min-w-0 flex-1 truncate text-gray-600 dark:text-gray-300" :title="task.storedName || task.name">
-            {{ task.name }}
+        <li v-for="task in visibleUploadTasks" :key="task.id" class="flex items-center gap-2 text-[11px]">
+          <span class="min-w-0 flex-1 truncate text-gray-600 dark:text-gray-300" :title="task.relativePath || task.storedName || task.name">
+            {{ task.relativePath || task.name }}
             <span v-if="task.storedName && task.storedName !== task.name" class="text-gray-400">
               → {{ task.storedName }}
             </span>
@@ -1046,6 +1103,9 @@
           >重试</button>
         </li>
       </ul>
+      <p v-if="uploadPanelHiddenNote" class="mt-1 text-[11px] text-gray-400">
+        {{ uploadPanelHiddenNote }}
+      </p>
     </div>
 
     <InputModal
@@ -1244,6 +1304,14 @@
             </button>
             <button
               type="button"
+              class="flex w-full items-center justify-between py-3 text-primary disabled:opacity-40"
+              :disabled="!canCreateHere || uploading || !supportsFolderUpload"
+              @click="mobileAddSheetOpen = false; pickUploadFolder()"
+            >
+              <span>上传文件夹到当前目录</span>
+            </button>
+            <button
+              type="button"
               class="flex w-full items-center justify-between py-3 text-gray-800 disabled:opacity-40 dark:text-gray-100"
               :disabled="!canCreateHere"
               @click="mobileAddSheetOpen = false; openCreate('dir')"
@@ -1405,6 +1473,7 @@ import { useWorkspaceCanvas } from "@/composables/chat/useWorkspaceCanvas"
 import ShareFileDialog from "@/components/ShareFileDialog.vue"
 import { useToast } from "@/composables/useToast"
 import { useWorkspaceUploadQueue } from "@/composables/useWorkspaceUploadQueue"
+import type { WorkspaceFolderUploadFile } from "@/composables/useWorkspaceUploadQueue"
 import { shouldAutoDismissUploads } from "@/utils/workspaceUploadQueue"
 import {
   buildWorkspaceActionEntries,
@@ -1425,6 +1494,7 @@ import {
   normalizeWorkspacePath,
   parentDirectoryOf,
 } from "@/utils/workspacePath"
+import { systemDirHintFor } from "@/utils/workspaceSystemDirs"
 import { displayFileName } from "@/utils/workspaceFileName"
 import { parseTrashedFileName } from "@/utils/workspaceFileName"
 import {
@@ -1553,6 +1623,16 @@ const keyword = ref("")
 const searchAll = ref(false)
 const recursiveItems = ref<FsItem[]>([])
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const folderInputRef = ref<HTMLInputElement | null>(null)
+const uploadMenuRef = ref<HTMLElement | null>(null)
+const uploadMenuOpen = ref(false)
+/**
+ * 浏览器是否支持选择文件夹。
+ *
+ * `webkitdirectory` 在旧 Safari / 部分内嵌 WebView 里不存在，此时点「上传文件夹」
+ * 会毫无反应；入口必须禁用并说明原因，而不是让用户以为是坏按钮。
+ */
+const supportsFolderUpload = ref(true)
 const viewMode = ref<ViewMode>(storedPrefs.viewMode || "list")
 const sortBy = ref<SortKey>(storedPrefs.sortBy || "mtime")
 const sortDir = ref<SortDir>(storedPrefs.sortDir || (sortBy.value === "name" ? "asc" : "desc"))
@@ -1706,6 +1786,14 @@ const onThumbError = (path: string) => {
 const isTrashRootItem = (item: FsItem) =>
   Boolean(userWorkspaceRoot.value) &&
   normalizeWorkspacePath(item.path) === normalizeWorkspacePath(`${userWorkspaceRoot.value}/.trash`)
+
+/**
+ * 系统保留目录的小字说明（`sessions` / `generated` / `sandbox` …）。
+ *
+ * 只有「本人工作区根的直接子目录」才有说明；项目子目录里用户自建的同名文件夹、
+ * 回收站里的同名条目都不会显示——判定逻辑在 `systemDirHintFor` 里。
+ */
+const sysDirHint = (item: FsItem) => systemDirHintFor(item, userWorkspaceRoot.value)
 
 /**
  * 系统保护目录判定：结合目录层级（只保护根级保留目录与用户工作区根目录），
@@ -2165,6 +2253,342 @@ const toggleSelectAllTrash = () => {
 const clearTrashSelection = () => selectedTrashPaths.clear()
 
 /* ---------------- 上传 ---------------- */
+
+/** 系统噪声：不进队列、不算进度分母（否则「传了 0 字节的 .DS_Store」会占满进度）。 */
+const UPLOAD_NOISE_BASENAMES = new Set([".ds_store", "thumbs.db", "desktop.ini"])
+const UPLOAD_NOISE_DIR_NAMES = new Set(["__macosx", ".git", "node_modules"])
+
+const isSystemNoisePath = (relativePath: string): boolean => {
+  const segments = relativePath.split("/").filter(Boolean)
+  if (!segments.length) return true
+  const base = segments[segments.length - 1]!.toLowerCase()
+  if (UPLOAD_NOISE_BASENAMES.has(base)) return true
+  return segments.some((segment) => UPLOAD_NOISE_DIR_NAMES.has(segment.toLowerCase()))
+}
+
+/**
+ * 隐藏目录/文件（`.github`、`.vscode`、`.idea`、`.next`、`.env` …）。
+ *
+ * 必须与后端同口径跳过：后端对以 `.` 开头的路径段一律 400（防 `.trash` 等保留目录），
+ * 前端只滤 3 个噪声名的话，上传一个普通代码项目文件夹会得到「一片 400 失败」，
+ * 而提示里的名字还不是用户自己起的目录名，用户无法自救。
+ */
+const isHiddenPath = (relativePath: string): boolean =>
+  relativePath
+    .split("/")
+    .filter(Boolean)
+    .some((segment) => segment.startsWith("."))
+
+/**
+ * 工作区根下由后端隐藏的系统保留目录（对齐 `HIDDEN_PRIVATE_ROOT_DIR_NAMES`）。
+ *
+ * 只在「当前目录就是本人工作区根」时才拦：`mysite/public/` 是用户自己的目录，必须放行。
+ * 不拦的后果比「少传几个文件」严重得多——`public` 在「我的目录」里根本列不出来，
+ * 上传成功却找不到，写进 `public/docs` 的文件还会被容器内的只读挂载遮住（等于丢文件）。
+ */
+const RESERVED_UPLOAD_TOP_DIR_NAMES = new Set(["public", "personal-skills"])
+
+const uploadingToPrivateRoot = computed(() => {
+  const root = normalizeWorkspacePath(userWorkspaceRoot.value || "")
+  const here = normalizeWorkspacePath(currentPath.value || "")
+  return Boolean(root) && Boolean(here) && root === here
+})
+
+/** 目录项本身就是保留目录（拖拽时在 entry 层判定，整棵跳过，不递归进去）。 */
+const isReservedTopDirName = (name: string, toPrivateRoot: boolean): boolean =>
+  toPrivateRoot && RESERVED_UPLOAD_TOP_DIR_NAMES.has(name)
+
+/**
+ * 相对路径的**首段**是否命中保留目录。
+ *
+ * 要求至少两段：单段路径是「根目录下的一个文件」，首段是文件名不是目录名，
+ * 不能误伤一个就叫 `public` 的文件。
+ */
+const isReservedTopDirPath = (relativePath: string, toPrivateRoot: boolean): boolean => {
+  if (!toPrivateRoot) return false
+  const segments = relativePath.split("/").filter(Boolean)
+  if (segments.length < 2) return false
+  return RESERVED_UPLOAD_TOP_DIR_NAMES.has(segments[0]!)
+}
+
+/** 进度面板最多渲染多少行：文件夹上传一次几千个文件，全量 v-for 会把渲染拖死。 */
+const UPLOAD_PANEL_MAX_ROWS = 200
+
+/**
+ * 进度面板实际渲染的任务。
+ *
+ * 超出上限时优先保留「需要用户处理 / 正在跑」的（失败、取消、进行中、排队），再用最近
+ * 完成的补满——否则截断后失败项被挤到榜尾看不见，用户会误以为整批都成功了。
+ * 未超过上限时原样返回，行为与截断前完全一致。
+ */
+const visibleUploadTasks = computed(() => {
+  const all = snapshot.value.tasks
+  if (all.length <= UPLOAD_PANEL_MAX_ROWS) return all
+  const pending = all.filter((task) => task.status !== "done")
+  const done = all.filter((task) => task.status === "done")
+  if (pending.length >= UPLOAD_PANEL_MAX_ROWS) return pending.slice(0, UPLOAD_PANEL_MAX_ROWS)
+  const room = UPLOAD_PANEL_MAX_ROWS - pending.length
+  return [...pending, ...done.slice(Math.max(0, done.length - room))]
+})
+
+const hiddenUploadTaskCount = computed(
+  () => snapshot.value.tasks.length - visibleUploadTasks.value.length,
+)
+
+/**
+ * 截断提示。
+ *
+ * 不写死「已完成」——任务数超过上限且多半是失败时，被隐藏的也可能包含失败项；
+ * 把失败数一并带上，用户才不会以为「没显示 = 没问题」。
+ */
+const uploadPanelHiddenNote = computed(() => {
+  const hidden = hiddenUploadTaskCount.value
+  if (hidden <= 0) return ""
+  const { total, failed } = snapshot.value.aggregate
+  return `另有 ${hidden} 个任务未显示（共 ${total} 个${failed > 0 ? `，其中失败 ${failed} 个` : ""}）`
+})
+
+/**
+ * 给 File 挂上相对路径。
+ *
+ * 队列与后端 `relative_path` 都读这个字段；File 实例本身可扩展，上传器仍拿到真实
+ * File（FormData 需要的是原生 File），所以不另包一层壳。
+ */
+const withRelativePath = (file: File, relativePath: string): WorkspaceFolderUploadFile => {
+  const wrapped = file as WorkspaceFolderUploadFile
+  wrapped.relativePath = relativePath
+  return wrapped
+}
+
+const toggleUploadMenu = () => {
+  recentOpen.value = false
+  createOpen.value = false
+  uploadMenuOpen.value = !uploadMenuOpen.value
+}
+
+const pickUploadFiles = () => {
+  uploadMenuOpen.value = false
+  fileInputRef.value?.click()
+}
+
+const pickUploadFolder = () => {
+  uploadMenuOpen.value = false
+  if (!supportsFolderUpload.value) {
+    showToast("当前浏览器不支持选择文件夹，请压缩为 ZIP 后上传，或先新建文件夹", "warning")
+    return
+  }
+  folderInputRef.value?.click()
+}
+
+/** 文件夹选择器回填：`webkitRelativePath` 就是相对路径（`website/src/App.vue`）。 */
+const onPickFolder = (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const picked = Array.from(input.files || [])
+  input.value = ""
+  if (!picked.length) {
+    // 选了一个只有空目录的文件夹（或浏览器没回填文件）时不能静默无反应
+    showToast("选中的文件夹里没有可上传的文件（空文件夹浏览器读不到）", "info")
+    return
+  }
+
+  // 部分浏览器（iOS Safari 旧版 / Firefox Android）有 webkitdirectory 属性但
+  // 不给 webkitRelativePath，此时只能退化成扁平上传——必须明确告诉用户层级丢了。
+  const withoutStructure = picked.filter(
+    (file) => !(file as File & { webkitRelativePath?: string }).webkitRelativePath,
+  ).length
+
+  const files: WorkspaceFolderUploadFile[] = []
+  // 落点是否就是本人工作区根：决定 public / personal-skills 要不要拦（见 isReservedTopDirPath）
+  const toPrivateRoot = uploadingToPrivateRoot.value
+  let skipped = 0
+  let hidden = 0
+  let reserved = 0
+  for (const file of picked) {
+    const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
+    if (isReservedTopDirPath(relative, toPrivateRoot)) {
+      reserved += 1
+      continue
+    }
+    // 先判系统噪声：`.DS_Store` / `.git` 也以 `.` 开头，落到 hidden 分支会给出
+    // 「已跳过 N 个隐藏文件（.env / .git 等）」这种和事实对不上的提示
+    if (isSystemNoisePath(relative)) {
+      skipped += 1
+      continue
+    }
+    if (isHiddenPath(relative)) {
+      hidden += 1
+      continue
+    }
+    files.push(withRelativePath(file, relative))
+  }
+  if (!files.length) {
+    const reason =
+      reserved > 0
+        ? `选中的文件夹名是系统保留目录（${[...RESERVED_UPLOAD_TOP_DIR_NAMES].join(" / ")}），请改名后再上传`
+        : hidden > 0 || skipped > 0
+          ? "选中的文件夹里只有隐藏文件或系统文件，没有可上传的内容"
+          : "没有选中文件"
+    showToast(reason, reserved > 0 ? "warning" : "info")
+    return
+  }
+  enqueue(files, currentPath.value)
+  if (withoutStructure === picked.length && picked.length > 1) {
+    showToast("当前浏览器读不到文件夹结构，这些文件会按普通文件上传（不保留目录）", "warning")
+  }
+  if (reserved > 0) {
+    showToast(`已跳过 ${reserved} 个系统保留目录下的文件（public / personal-skills 在列表里不可见）`, "info")
+  }
+  if (hidden > 0) showToast(`已跳过 ${hidden} 个隐藏文件（.env / .vscode 等）`, "info")
+  if (skipped > 0) showToast(`已跳过 ${skipped} 个系统文件（.DS_Store / node_modules 等）`, "info")
+}
+
+/** `readEntries` 每次最多回一批（Chrome 100 条），必须循环读到空数组为止。 */
+const readDirectoryEntries = (reader: any): Promise<any[]> =>
+  new Promise((resolve) => {
+    const collected: any[] = []
+    const readBatch = () => {
+      reader.readEntries(
+        (batch: any[]) => {
+          if (!batch.length) {
+            resolve(collected)
+            return
+          }
+          collected.push(...batch)
+          readBatch()
+        },
+        () => resolve(collected),
+      )
+    }
+    readBatch()
+  })
+
+interface DroppedCollection {
+  files: WorkspaceFolderUploadFile[]
+  emptyDirs: number
+  /** 系统噪声文件（.DS_Store / Thumbs.db / __MACOSX / node_modules …）。 */
+  skipped: number
+  /** 隐藏目录/文件（.github、.vscode …）：后端会 400，这里直接跳过。 */
+  hidden: number
+  /** 系统保留目录（public / personal-skills）：后端会 400，且列表里根本看不到。 */
+  reserved: number
+  /** 拖进来的东西不是文件（选中文字、书签链接等）。 */
+  nonFile: number
+}
+
+const collectEntryFiles = async (
+  entry: any,
+  prefix: string,
+  result: DroppedCollection,
+  toPrivateRoot: boolean,
+): Promise<void> => {
+  if (!entry) return
+  if (entry.isFile) {
+    const file = await new Promise<File | null>((resolve) => {
+      entry.file((picked: File) => resolve(picked), () => resolve(null))
+    })
+    if (!file) {
+      result.skipped += 1
+      return
+    }
+    const relative = `${prefix}${file.name}`
+    if (isSystemNoisePath(relative)) {
+      result.skipped += 1
+      return
+    }
+    if (isHiddenPath(relative)) {
+      result.hidden += 1
+      return
+    }
+    result.files.push(prefix ? withRelativePath(file, relative) : file)
+    return
+  }
+  if (!entry.isDirectory) return
+
+  const dirName = String(entry.name || "")
+  // 顶层（prefix 为空）命中系统保留目录名：整棵跳过，不递归进去——后端会 400，
+  // 而且就算写进去，这个目录在「我的目录」列表里也是隐藏的
+  if (!prefix && isReservedTopDirName(dirName, toPrivateRoot)) {
+    result.reserved += 1
+    return
+  }
+  // 整个隐藏目录一次计数：不递归进去，否则一个 .git 能刷出上千条提示
+  if (dirName.startsWith(".")) {
+    result.hidden += 1
+    return
+  }
+  if (UPLOAD_NOISE_DIR_NAMES.has(dirName.toLowerCase())) {
+    result.skipped += 1
+    return
+  }
+  const children = await readDirectoryEntries(entry.createReader())
+  if (!children.length) {
+    // 浏览器永远不会把空文件夹交给我们，这里只统计，用于上传后提示
+    result.emptyDirs += 1
+    return
+  }
+  for (const child of children) {
+    await collectEntryFiles(child, `${prefix}${dirName}/`, result, toPrivateRoot)
+  }
+}
+
+/** 拖拽内容展开：文件直取，文件夹递归展开成「带相对路径的文件列表」。 */
+const collectDroppedFiles = async (
+  dataTransfer: DataTransfer | null,
+  toPrivateRoot: boolean,
+): Promise<DroppedCollection> => {
+  const result: DroppedCollection = {
+    files: [],
+    emptyDirs: 0,
+    skipped: 0,
+    hidden: 0,
+    reserved: 0,
+    nonFile: 0,
+  }
+  if (!dataTransfer) return result
+
+  const items = Array.from(dataTransfer.items || [])
+  const supportsEntries =
+    items.length > 0 && typeof (items[0] as any)?.webkitGetAsEntry === "function"
+
+  // 必须在 drop 事件的**同步阶段**把每个 item 的 entry / file 全取出来：一旦进入 await，
+  // DataTransfer 就失效了（Chrome 在事件处理结束后清空 items，`getAsFile()` 返回 null），
+  // 「文件夹 + 文件」混拖时排在文件夹后面的文件会被静默丢成 skipped。
+  // FileSystemEntry / File 本身是独立对象，取出来之后异步读不受影响。
+  const snapshots: Array<{ entry: any | null; file: File | null }> = []
+  for (const item of items) {
+    const entry = supportsEntries ? (item as any).webkitGetAsEntry?.() ?? null : null
+    snapshots.push({ entry, file: entry ? null : item.getAsFile?.() ?? null })
+  }
+  if (!snapshots.length) {
+    for (const file of Array.from(dataTransfer.files || [])) {
+      snapshots.push({ entry: null, file })
+    }
+  }
+
+  for (const { entry, file } of snapshots) {
+    // 文件也走 collectEntryFiles：统一在那里做噪声过滤与相对路径拼装
+    if (entry?.isDirectory || entry?.isFile) {
+      await collectEntryFiles(entry, "", result, toPrivateRoot)
+      continue
+    }
+    if (!file) {
+      // 拖入的是选中文字 / 链接之类，不是「系统文件」，别混进同一个计数
+      result.nonFile += 1
+      continue
+    }
+    if (isSystemNoisePath(file.name)) {
+      result.skipped += 1
+      continue
+    }
+    if (isHiddenPath(file.name)) {
+      result.hidden += 1
+      continue
+    }
+    result.files.push(file)
+  }
+  return result
+}
+
 const onPickFiles = (event: Event) => {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
@@ -2189,12 +2613,20 @@ watch(uploading, (now, before) => {
     const renamed = doneTasks.filter((t) => t.storedName && t.storedName !== t.name)
     refreshCurrentView(true)
     if (shouldAutoDismissUploads(snapshot.value.aggregate)) {
+      // 文件夹上传时顶层目录名对用户更有意义（「已上传 34 个文件到 website/」）
+      const folderTop = doneTasks.find((task) => task.relativePath)?.relativePath?.split("/")[0]
+      const scopeSuffix = folderTop ? `到 ${folderTop}/` : ""
       if (renamed.length === 1) {
-        showToast(`已上传（重名自动存为 ${renamed[0]!.storedName}）`, "success")
+        showToast(
+          scopeSuffix
+            ? `已上传${scopeSuffix}（重名自动存为 ${renamed[0]!.storedName}）`
+            : `已上传（重名自动存为 ${renamed[0]!.storedName}）`,
+          "success",
+        )
       } else if (renamed.length > 1) {
-        showToast(`已上传 ${doneTasks.length} 个文件（其中 ${renamed.length} 个重名已自动加后缀）`, "success")
+        showToast(`已上传 ${doneTasks.length} 个文件${scopeSuffix}（其中 ${renamed.length} 个重名已自动加后缀）`, "success")
       } else if (doneTasks.length > 0) {
-        showToast(`已上传 ${doneTasks.length} 个文件`, "success")
+        showToast(`已上传 ${doneTasks.length} 个文件${scopeSuffix}`, "success")
       }
       clearFinished()
     }
@@ -2225,26 +2657,47 @@ const onDrop = (event: DragEvent) => {
     showToast("当前目录不支持上传", "warning")
     return
   }
-  const dtItems = Array.from(event.dataTransfer?.items || [])
-  let skippedDirs = 0
-  const files: File[] = []
-  if (dtItems.length && typeof (dtItems[0] as any)?.webkitGetAsEntry === "function") {
-    for (const item of dtItems) {
-      const entry = (item as any).webkitGetAsEntry?.()
-      if (entry?.isDirectory) {
-        skippedDirs += 1
-        continue
-      }
-      const file = item.getAsFile()
-      if (file) files.push(file)
+  const transfer = event.dataTransfer
+  // 目标目录必须在**投放瞬间**固定：展开上千个文件要好几秒，
+  // 期间用户点进别的目录时，整批文件不能落到新目录里。
+  const targetDir = currentPath.value
+  // 「是不是落在本人工作区根」同理要在投放瞬间取定，否则用户中途切目录会让
+  // public / personal-skills 的拦截口径与实际落点不一致。
+  const toPrivateRoot = uploadingToPrivateRoot.value
+  // 展开目录树是异步的（readEntries 分批回调），但 entry / file 已同步快照，
+  // 所以这里可以安全地 await。
+  void (async () => {
+    const collected = await collectDroppedFiles(transfer, toPrivateRoot)
+    if (collected.emptyDirs > 0) {
+      showToast(`已跳过 ${collected.emptyDirs} 个空文件夹（浏览器读不到空目录）`, "info")
     }
-  } else {
-    files.push(...Array.from(event.dataTransfer?.files || []))
-  }
-  if (skippedDirs > 0) {
-    showToast("暂不支持直接拖拽上传文件夹，请压缩为 ZIP 后上传或先新建文件夹", "warning")
-  }
-  if (files.length) enqueue(files, currentPath.value)
+    if (collected.reserved > 0) {
+      showToast(
+        `已跳过 ${collected.reserved} 个系统保留目录（${[...RESERVED_UPLOAD_TOP_DIR_NAMES].join(" / ")} 在列表里不可见）`,
+        "info",
+      )
+    }
+    if (collected.hidden > 0) {
+      showToast(`已跳过 ${collected.hidden} 个隐藏目录/文件（.git / .github / .env 等）`, "info")
+    }
+    if (collected.skipped > 0) {
+      showToast(`已跳过 ${collected.skipped} 个系统文件`, "info")
+    }
+    if (collected.nonFile > 0) {
+      showToast(`已忽略 ${collected.nonFile} 项非文件内容（文字 / 链接）`, "info")
+    }
+    if (!collected.files.length) {
+      const hasNotice =
+        collected.emptyDirs > 0 ||
+        collected.hidden > 0 ||
+        collected.skipped > 0 ||
+        collected.reserved > 0 ||
+        collected.nonFile > 0
+      if (!hasNotice) showToast("没有可上传的文件", "info")
+      return
+    }
+    enqueue(collected.files, targetDir)
+  })()
 }
 
 /* ---------------- 最近文件 ---------------- */
@@ -2331,6 +2784,7 @@ const onDocumentClick = (event: MouseEvent) => {
   const target = event.target as Node
   if (recentMenuRef.value && !recentMenuRef.value.contains(target)) recentOpen.value = false
   if (createMenuRef.value && !createMenuRef.value.contains(target)) createOpen.value = false
+  if (uploadMenuRef.value && !uploadMenuRef.value.contains(target)) uploadMenuOpen.value = false
   if (typeFilterRef.value && !typeFilterRef.value.contains(target)) typeFilterOpen.value = false
   if (contextMenuRef.value && !contextMenuRef.value.contains(target)) closeContextMenu()
 }
@@ -2338,6 +2792,7 @@ const onDocumentClick = (event: MouseEvent) => {
 const onRowActionsOpen = () => {
   recentOpen.value = false
   createOpen.value = false
+  uploadMenuOpen.value = false
   mobileAddSheetOpen.value = false
   mobileFilterSheetOpen.value = false
   closeContextMenu()
@@ -3279,6 +3734,11 @@ onMounted(() => {
   window.addEventListener("workspace-row-actions-open", onRowActionsOpen)
   window.addEventListener("scroll", closeContextMenu, true)
   window.addEventListener("resize", closeContextMenu)
+  try {
+    supportsFolderUpload.value = "webkitdirectory" in document.createElement("input")
+  } catch {
+    supportsFolderUpload.value = false
+  }
   const initialPath = typeof route.query.path === "string" ? route.query.path.trim() : ""
   if (initialPath === VIRTUAL_ROOT_URL_TOKEN) {
     void load("", { preferPublicRoot: true, syncUrl: false })
