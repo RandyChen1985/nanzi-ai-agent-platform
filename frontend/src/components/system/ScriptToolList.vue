@@ -482,6 +482,18 @@ async function runPreview() {
   }
 }
 
+// 移动端（<768px）主操作与行内更多 Bottom Sheet
+const showMobileActionsSheet = ref(false)
+const mobileActionScript = ref<ScriptTool | null>(null)
+const runMobileScriptAction = (action: 'reset' | 'copy' | 'delete') => {
+  const target = mobileActionScript.value
+  mobileActionScript.value = null
+  if (!target) return
+  if (action === 'reset') pendingReset.value = target
+  else if (action === 'copy') openCopy(target)
+  else if (target.source !== 'builtin' && !isFallback(target)) pendingDelete.value = target
+}
+
 onMounted(() => {
   load()
   // 点页面别处收起下拉；容器上有 @click.stop，点菜单内部不会误关
@@ -515,8 +527,42 @@ onBeforeUnmount(() => {
       <template v-else>部分内置脚本缺少库行（迁移未完整执行），这些行会禁用编辑/启停/试运行；其他已有库行的工具不受影响。</template>
     </div>
 
-    <!-- 筛选收进面板：来源/状态/分组三个下拉常驻会把搜索框挤窄，也占掉列表首屏 -->
-    <div class="flex flex-wrap items-center gap-2 px-4 py-3">
+    <!-- 移动端（<768px）1 行紧凑工具条：筛选与添加/导入导出走 Bottom Sheet -->
+    <div class="flex md:hidden items-center gap-1.5 px-3 py-2.5">
+      <input
+        v-model="searchQuery"
+        type="search"
+        placeholder="搜索脚本名称或描述..."
+        class="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+      />
+      <button
+        type="button"
+        class="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-medium shadow-sm transition-colors"
+        :class="activeFilterCount ? 'border-primary/40 bg-primary/5 text-primary' : 'border-gray-300 bg-white text-gray-700'"
+        @click="showFilterPanel = true"
+      >
+        筛选
+        <span
+          v-if="activeFilterCount"
+          class="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-white"
+        >{{ activeFilterCount }}</span>
+      </button>
+      <button
+        type="button"
+        class="flex h-[34px] w-[30px] shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-xs font-bold text-gray-500 shadow-sm"
+        title="查看脚本工具编写指南"
+        @click="helpVisible = true"
+      >?</button>
+      <button
+        v-if="props.canSave"
+        type="button"
+        class="shrink-0 rounded-lg bg-primary px-2.5 py-2 text-xs font-medium text-white shadow-sm hover:bg-primary-dark"
+        @click.stop="showMobileActionsSheet = true"
+      >+ 操作</button>
+    </div>
+
+    <!-- 桌面端（md 及以上）筛选与工具条保持原版 -->
+    <div class="hidden md:flex flex-wrap items-center gap-2 px-4 py-3">
       <input
         v-model="searchQuery"
         type="search"
@@ -718,7 +764,78 @@ onBeforeUnmount(() => {
       {{ hasFilters ? '没有匹配的脚本工具，试试清空筛选。' : '还没有脚本工具，点右上角「+ 添加脚本工具」新建一个，或先看「?」指南。' }}
     </div>
 
-    <table v-else class="w-full">
+    <!-- 移动端（<768px）脚本工具卡片流 -->
+    <div v-else>
+    <div class="md:hidden p-2.5 space-y-2.5 bg-gray-50/50">
+      <div
+        v-for="tool in filteredTools"
+        :key="`mobile-script-${tool.id || tool.name}`"
+        class="rounded-xl border border-gray-200/80 bg-white overflow-hidden shadow-2xs"
+        :class="tool.id && selectedIds.has(String(tool.id)) ? 'border-primary/40 ring-1 ring-primary/20' : ''"
+      >
+        <div class="p-3">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-start gap-2 min-w-0 flex-1">
+              <input
+                v-if="!isFallback(tool) && tool.id"
+                type="checkbox"
+                class="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-primary focus:ring-primary"
+                :checked="selectedIds.has(String(tool.id))"
+                :aria-label="`选择 ${tool.name}`"
+                @change="toggleOne(tool)"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-emerald-700">
+                    {{ (tool.language || 'python').toUpperCase() }}
+                  </span>
+                  <span class="font-mono text-[13px] font-semibold text-gray-900 break-all">{{ tool.name }}</span>
+                </div>
+                <div v-if="tool.display_name" class="mt-0.5 text-[11px] text-gray-500">{{ tool.display_name }}</div>
+                <div v-if="tool.description" class="mt-1 text-xs leading-relaxed text-gray-500 break-words">{{ tool.description }}</div>
+                <div class="mt-1 font-mono text-[11px] text-gray-400 break-all">参数：{{ paramSummary(tool) }}</div>
+                <div v-if="tool.requirements?.length" class="mt-0.5 font-mono text-[11px] text-amber-600 break-words">
+                  依赖：{{ tool.requirements.join('、') }}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="relative inline-flex h-5 w-[38px] shrink-0 items-center rounded-full transition-colors"
+              :class="tool.is_active ? 'bg-primary' : 'bg-gray-300'"
+              :disabled="!props.canSave || isFallback(tool)"
+              @click="toggleActive(tool)"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform"
+                :class="tool.is_active ? 'translate-x-[20px]' : 'translate-x-[2px]'"
+              />
+            </button>
+          </div>
+          <div class="mt-2 flex flex-wrap items-center gap-1.5">
+            <span
+              class="rounded px-1.5 py-0.5 text-[10px] font-bold"
+              :class="tool.source === 'builtin' ? 'bg-primary/5 text-primary-dark' : 'bg-orange-50 text-orange-700'"
+            >{{ tool.source === 'builtin' ? '内置' : '自定义' }}</span>
+            <span v-if="tool.is_overridden" class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">已覆盖</span>
+            <span v-if="tool.group_name" class="rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-medium text-slate-600">{{ tool.group_name }}</span>
+          </div>
+        </div>
+        <div v-if="props.canSave && !isFallback(tool)" class="grid grid-cols-3 divide-x divide-gray-100 border-t border-gray-100 bg-gray-50/60 text-xs font-medium">
+          <button type="button" class="flex items-center justify-center gap-1 py-2 text-emerald-600 hover:bg-emerald-50" @click="openPreview(tool)">
+            <span>试运行</span>
+          </button>
+          <button type="button" class="flex items-center justify-center gap-1 py-2 text-primary hover:bg-primary/5" @click="openEdit(tool)">
+            <span>编辑</span>
+          </button>
+          <button type="button" class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-100" @click="mobileActionScript = tool">
+            <span>更多</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <table class="hidden md:table w-full">
       <thead>
         <tr class="border-y border-gray-200 bg-gray-50">
           <th class="w-[40px] px-3 py-2.5">
@@ -845,6 +962,149 @@ onBeforeUnmount(() => {
         </tr>
       </tbody>
     </table>
+    </div>
+
+    <!-- 移动端脚本工具筛选 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="showFilterPanel"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="showFilterPanel = false"
+      >
+        <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-4">
+          <div class="mx-auto h-1 w-9 rounded-full bg-gray-300"></div>
+          <div class="flex items-center justify-between">
+            <h4 class="text-sm font-bold text-gray-900">筛选脚本工具</h4>
+            <button type="button" class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="showFilterPanel = false">关闭</button>
+          </div>
+          <div>
+            <p class="mb-1.5 text-xs font-semibold text-gray-500">来源</p>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'builtin', label: '内置' }, { value: 'custom', label: '自定义' }]"
+                :key="`msrc-${opt.value}`"
+                type="button"
+                class="rounded-lg border px-3 py-1.5 text-xs font-medium"
+                :class="sourceFilter === opt.value ? 'border-primary bg-primary/10 text-primary' : 'border-gray-200 bg-white text-gray-600'"
+                @click="sourceFilter = opt.value as any"
+              >{{ opt.label }}</button>
+            </div>
+          </div>
+          <div>
+            <p class="mb-1.5 text-xs font-semibold text-gray-500">状态</p>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'active', label: '启用' }, { value: 'inactive', label: '停用' }]"
+                :key="`mst-${opt.value}`"
+                type="button"
+                class="rounded-lg border px-3 py-1.5 text-xs font-medium"
+                :class="statusFilter === opt.value ? 'border-primary bg-primary/10 text-primary' : 'border-gray-200 bg-white text-gray-600'"
+                @click="statusFilter = opt.value as any"
+              >{{ opt.label }}</button>
+            </div>
+          </div>
+          <div v-if="groupTabCounts.groups.length || groupTabCounts.ungrouped > 0">
+            <p class="mb-1.5 text-xs font-semibold text-gray-500">业务分组</p>
+            <select
+              v-model="groupFilter"
+              class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs outline-none focus:border-primary"
+            >
+              <option value="all">全部分组（{{ groupTabCounts.total }}）</option>
+              <option v-if="groupTabCounts.ungrouped > 0" :value="UNGROUPED">未分组（{{ groupTabCounts.ungrouped }}）</option>
+              <option v-for="[name, count] in groupTabCounts.groups" :key="`msg-${name}`" :value="name">{{ name }}（{{ count }}）</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100">
+            <button type="button" class="rounded-lg border border-gray-300 py-2 text-xs font-semibold text-gray-700" @click="sourceFilter = 'all'; statusFilter = 'all'; groupFilter = 'all'; showFilterPanel = false">清除全部</button>
+            <button type="button" class="rounded-lg bg-primary py-2 text-xs font-semibold text-white" @click="showFilterPanel = false">应用筛选</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端脚本工具主操作 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="showMobileActionsSheet"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="showMobileActionsSheet = false"
+      >
+        <div class="w-full rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+          <div class="flex items-center justify-between pb-2.5 border-b border-gray-100">
+            <span class="text-sm font-bold text-gray-900">脚本工具操作</span>
+            <button type="button" class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="showMobileActionsSheet = false">关闭</button>
+          </div>
+          <div class="divide-y divide-gray-100 text-sm font-medium">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-primary disabled:text-gray-300"
+              :disabled="hasFallback || !capabilities || !capabilities.script_tool_supported"
+              @click="showMobileActionsSheet = false; openCreate()"
+            >
+              <span>+ 添加脚本工具</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-gray-700 disabled:text-gray-300"
+              :disabled="exportingBundle || exportIds.length === 0"
+              @click="showMobileActionsSheet = false; exportScriptTools()"
+            >
+              <span>{{ exportingBundle ? '导出中…' : `导出 JSON（${exportIds.length}）` }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-gray-700"
+              @click="showMobileActionsSheet = false; bundleImportVisible = true"
+            >
+              <span>导入 JSON</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端脚本工具单行更多 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileActionScript"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileActionScript = null"
+      >
+        <div class="w-full rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+          <div class="flex items-center justify-between pb-2.5 border-b border-gray-100">
+            <span class="font-mono text-sm font-bold text-gray-900 truncate pr-2">{{ mobileActionScript.name }}</span>
+            <button type="button" class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="mobileActionScript = null">关闭</button>
+          </div>
+          <div class="divide-y divide-gray-100 text-sm font-medium">
+            <button
+              v-if="mobileActionScript.is_overridden"
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-amber-700"
+              @click="runMobileScriptAction('reset')"
+            >
+              <span>恢复内置默认</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-gray-700"
+              @click="runMobileScriptAction('copy')"
+            >
+              <span>复制为新工具</span>
+            </button>
+            <button
+              v-if="mobileActionScript.source !== 'builtin'"
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-red-600"
+              @click="runMobileScriptAction('delete')"
+            >
+              <span>删除脚本工具</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <ScriptToolWizard
       ref="wizardRef"

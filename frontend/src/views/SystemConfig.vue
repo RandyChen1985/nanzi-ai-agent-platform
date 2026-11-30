@@ -3799,6 +3799,10 @@ const redisPattern = ref('*')
 const redisKeys = ref<{ name: string; type: string }[]>([])
 const redisKeysLoading = ref(false)
 const selectedRedisKey = ref<string | null>(null)
+const backToMobileRedisList = () => {
+  selectedRedisKey.value = null
+  redisKeyDetail.value = null
+}
 const redisKeyDetail = ref<{ name: string; type: string; ttl: number; value: any } | null>(null)
 const redisDetailLoading = ref(false)
 const showDeleteKeyConfirm = ref(false)
@@ -4192,12 +4196,12 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-4 sm:gap-6">
+  <div class="flex h-full min-h-0 flex-col gap-3 px-3 pt-2.5 sm:gap-6 sm:px-0 sm:pt-0">
     <div class="flex flex-shrink-0 flex-col gap-3">
-      <h1 class="text-xl font-semibold text-gray-900 sm:text-2xl">系统配置与诊断</h1>
+      <h1 class="hidden text-xl font-semibold text-gray-900 sm:block sm:text-2xl">系统配置与诊断</h1>
       <!-- Tabs：窄屏横向滚动，避免文字被挤成竖排；重播引导在滚动区之外，滚动时不会跟着滚走 -->
       <div class="-mx-1 flex items-center gap-2 px-1">
-        <div class="min-w-0 flex-1 overflow-x-auto" style="-webkit-overflow-scrolling: touch;">
+        <div class="min-w-0 flex-1 overflow-x-auto no-scrollbar" style="-webkit-overflow-scrolling: touch;">
           <div data-tour="sys-tabs" class="inline-flex min-w-full gap-1 rounded-lg bg-gray-100 p-1 sm:min-w-0">
           <button
             type="button"
@@ -4296,10 +4300,10 @@ onUnmounted(() => {
       </div>
 
         <!-- LOGS TAB -->
-       <div v-else-if="activeTab === 'logs' && userInfo?.role === 'admin'" class="space-y-6 h-full overflow-y-auto pb-12 custom-scrollbar">
-         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+       <div v-else-if="activeTab === 'logs' && userInfo?.role === 'admin'" class="space-y-4 sm:space-y-6 h-full overflow-y-auto overflow-x-hidden pb-12 custom-scrollbar">
+         <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
            <!-- Left: Config -->
-           <div class="bg-white shadow rounded-lg p-6 space-y-6">
+           <div class="bg-white shadow rounded-lg p-4 sm:p-6 space-y-5 sm:space-y-6">
              <div>
                <h3 class="text-lg font-medium text-gray-900 flex items-center">
                  <Cog6ToothIcon class="w-5 h-5 mr-2 text-primary" />
@@ -4355,26 +4359,50 @@ onUnmounted(() => {
            </div>
 
            <!-- Right: Partitions -->
-           <div class="bg-white shadow rounded-lg p-6 lg:col-span-2 flex flex-col justify-between">
-             <div class="mb-4 flex items-center justify-between">
-               <div>
-                 <h3 class="text-lg font-medium text-gray-900 flex items-center">
-                   <CircleStackIcon class="w-5 h-5 mr-2 text-primary" />
+           <div class="bg-white shadow rounded-lg p-4 sm:p-6 lg:col-span-2 flex flex-col justify-between">
+             <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+               <div class="min-w-0">
+                 <h3 class="text-base sm:text-lg font-medium text-gray-900 flex items-center">
+                   <CircleStackIcon class="w-5 h-5 mr-2 shrink-0 text-primary" />
                    日志表分区状态
                  </h3>
-                 <p class="text-sm text-gray-500 mt-1">显示目前已自动挂载的分区表（MySQL Range Partitions）</p>
+                 <p class="text-xs sm:text-sm text-gray-500 mt-1">显示目前已自动挂载的分区表（MySQL Range Partitions）</p>
                </div>
                <button
                  @click="fetchPartitions"
                  :disabled="loadingPartitions"
-                 class="inline-flex items-center px-3 py-1.5 border border-gray-300 rounded-md text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50"
+                 class="inline-flex shrink-0 items-center px-3 py-1.5 border border-gray-300 rounded-md text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50"
                >
                  <span v-if="loadingPartitions" class="animate-spin h-3.5 w-3.5 mr-1 border-2 border-gray-400 border-t-transparent rounded-full"></span>
                  刷新状态
                </button>
              </div>
 
-             <div class="overflow-x-auto flex-1 min-h-[300px]">
+             <!-- 移动端（<768px）分区状态卡片列表：消除 4 列宽表横滑 -->
+             <div class="md:hidden space-y-2.5 flex-1">
+               <div v-if="partitions.length === 0 && !loadingPartitions" class="py-10 text-center text-xs text-gray-400 italic">
+                 暂无分区数据（或系统运行在未分区单表模式下）
+               </div>
+               <div
+                 v-for="(p, index) in partitions"
+                 :key="`mobile-part-${index}`"
+                 class="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3 space-y-1.5"
+               >
+                 <div class="flex items-start justify-between gap-2">
+                   <span class="font-mono text-xs font-semibold text-gray-900 break-all">{{ p.table_name }}</span>
+                   <span class="inline-flex shrink-0 items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-primary/5 text-primary-dark border border-primary/10 font-mono">
+                     {{ p.partition_name }}
+                   </span>
+                 </div>
+                 <div class="flex items-center justify-between gap-2 text-xs text-gray-500">
+                   <span class="truncate">范围：{{ p.data_range }}</span>
+                   <span class="shrink-0 font-mono font-semibold text-gray-900 tabular-nums">{{ p.table_rows.toLocaleString() }} 行</span>
+                 </div>
+               </div>
+             </div>
+
+             <!-- 桌面端（md 及以上）保持原表格 -->
+             <div class="hidden md:block overflow-x-auto flex-1 min-h-[300px]">
                <table class="min-w-full divide-y divide-gray-100 text-sm">
                  <thead>
                    <tr class="text-left text-xs font-medium text-gray-500 whitespace-nowrap bg-gray-50">
@@ -4455,7 +4483,7 @@ onUnmounted(() => {
               </div>
             </div>
           </aside>
-          <div v-show="diagSection === 'diag'" class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto custom-scrollbar pb-6">
+          <div v-show="diagSection === 'diag'" class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden custom-scrollbar pb-6">
           <!-- 顶部：连接与能力检查区域（支持智能 Mini 摘要条折叠/展开） -->
           <div class="flex-shrink-0 transition-all duration-200">
             <!-- 状态 1：折叠态 Mini 状态胶囊栏 -->
@@ -4806,9 +4834,13 @@ onUnmounted(() => {
             </div>
 
             <!-- Tab: Redis Browser -->
-            <div v-else-if="diagSubTab === 'redis'" class="flex-1 flex flex-col gap-3 overflow-y-auto p-4 bg-gray-50/60 lg:flex-row lg:gap-0 lg:space-x-4 lg:overflow-hidden">
+            <!-- 窄屏 Master-Detail 切屏（max-h-68dvh 单层流畅滚动防长列表撑爆高度），lg 及以上恢复左右双栏 -->
+            <div v-else-if="diagSubTab === 'redis'" class="flex-1 flex flex-col gap-3 overflow-hidden p-3 sm:p-4 bg-gray-50/60 lg:flex-row lg:gap-0 lg:space-x-4">
               <!-- Left Column: Keys list -->
-              <div class="flex max-h-[45vh] min-h-[240px] w-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white p-3 shadow-xs lg:h-full lg:max-h-none lg:w-2/5">
+              <div
+                class="max-h-[68dvh] min-h-[240px] flex-1 w-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white p-3 shadow-xs lg:h-full lg:max-h-none lg:flex-none lg:w-2/5"
+                :class="selectedRedisKey ? 'hidden lg:flex' : 'flex'"
+              >
                 <!-- 一体化搜索栏 -->
                 <div class="mb-3 relative flex items-center flex-shrink-0">
                   <div class="pointer-events-none absolute inset-y-0 left-0 pl-3 flex items-center">
@@ -4893,7 +4925,7 @@ onUnmounted(() => {
                             @click.stop="confirmDeleteGroup(group)"
                             :disabled="deletingGroupLoading"
                             type="button"
-                            class="p-1 rounded-md text-gray-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200/60 transition-all opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                            class="p-1 rounded-md text-gray-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200/60 transition-all opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
                             :title="`清空「${group.id}」分组下的全部 ${group.keys.length} 个 Key`"
                           >
                             <TrashIcon class="h-3.5 w-3.5" />
@@ -4931,8 +4963,20 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <!-- Right Column: Key detail -->
-              <div class="flex min-h-[240px] flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white p-4 lg:h-full">
+              <!-- Right Column: Key detail（窄屏选中 Key 后全屏展示并带返回键） -->
+              <div
+                class="max-h-[68dvh] min-h-[240px] flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white p-3.5 sm:p-4 lg:h-full lg:max-h-none"
+                :class="selectedRedisKey ? 'flex' : 'hidden lg:flex'"
+              >
+                <div class="mb-2.5 flex items-center justify-between lg:hidden">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-100"
+                    @click="backToMobileRedisList"
+                  >
+                    ← Key 列表
+                  </button>
+                </div>
                 <div v-if="redisDetailLoading" class="flex-1 flex flex-col items-center justify-center">
                   <span class="animate-spin h-8 w-8 border-2 border-primary border-t-transparent rounded-full mb-2"></span>
                   <p class="text-gray-400 text-xs">正在加载详情...</p>
@@ -4980,7 +5024,7 @@ onUnmounted(() => {
           </div>
 
           <!-- 实例：多节点心跳（数据来自共享 Redis，15s 自动刷新） -->
-          <div v-show="diagSection === 'instances'" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto custom-scrollbar pb-6">
+          <div v-show="diagSection === 'instances'" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden custom-scrollbar pb-6">
             <InstanceNodesPanel @summary="onInstanceSummary" />
           </div>
 
@@ -4989,17 +5033,17 @@ onUnmounted(() => {
         </div>
 
       <!-- BRANDING TAB -->
-      <div v-else-if="activeTab === 'branding'" class="h-full overflow-y-auto pb-6 custom-scrollbar">
-        <div class="max-w-3xl space-y-6">
-          <div class="flex items-center justify-between bg-white shadow rounded-lg p-6">
-            <div>
-              <h3 class="text-lg font-bold text-gray-900">品牌个性化</h3>
-              <p class="text-sm text-gray-500 mt-1">开启后可自定义产品名称、登录页、图标与联系信息</p>
+      <div v-else-if="activeTab === 'branding'" class="h-full overflow-y-auto overflow-x-hidden pb-8 custom-scrollbar">
+        <div class="max-w-3xl space-y-4 sm:space-y-6">
+          <div class="flex items-center justify-between gap-3 bg-white shadow rounded-lg p-4 sm:p-6">
+            <div class="min-w-0">
+              <h3 class="text-base sm:text-lg font-bold text-gray-900">品牌个性化</h3>
+              <p class="text-xs sm:text-sm text-gray-500 mt-1">开启后可自定义产品名称、登录页、图标与联系信息</p>
             </div>
             <Switch v-model="brandingConfig.enabled" :disabled="!canSave" />
           </div>
 
-          <fieldset :disabled="!brandingConfig.enabled || !canSave" class="bg-white shadow rounded-lg p-6 space-y-5 disabled:opacity-60">
+          <fieldset :disabled="!brandingConfig.enabled || !canSave" class="bg-white shadow rounded-lg p-4 sm:p-6 space-y-5 disabled:opacity-60">
             <div>
               <label class="block text-sm font-medium text-gray-700 mb-1">产品名称</label>
               <input
@@ -5087,20 +5131,20 @@ onUnmounted(() => {
               @saved="onAppleTouchIconSaved"
             />
 
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 py-2 border-t border-gray-100">
-              <div>
+            <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
+              <div class="min-w-0">
                 <p class="text-sm font-medium text-gray-700">隐藏登录页 SSO</p>
                 <p class="text-xs text-gray-400">开启后登录页不再显示 SSO 登录 Tab</p>
               </div>
-              <Switch v-model="brandingConfig.hide_login_sso" />
+              <Switch v-model="brandingConfig.hide_login_sso" class="shrink-0" />
             </div>
 
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 py-2 border-t border-gray-100">
-              <div>
+            <div class="flex items-center justify-between gap-3 py-2 border-t border-gray-100">
+              <div class="min-w-0">
                 <p class="text-sm font-medium text-gray-700">隐藏版本号外链</p>
                 <p class="text-xs text-gray-400">开启后账户菜单「关于」里不再显示仓库外链、版本检测与更新日志入口</p>
               </div>
-              <Switch v-model="brandingConfig.hide_version_link" />
+              <Switch v-model="brandingConfig.hide_version_link" class="shrink-0" />
             </div>
 
             <div>
@@ -5129,7 +5173,7 @@ onUnmounted(() => {
             <button
               type="button"
               :disabled="brandingSaving || !canSave"
-              class="inline-flex items-center px-6 py-2 text-sm font-medium rounded-md text-white bg-primary hover:bg-primary/90 disabled:opacity-50"
+              class="inline-flex w-full sm:w-auto items-center justify-center px-6 py-2.5 sm:py-2 text-sm font-medium rounded-lg sm:rounded-md text-white bg-primary hover:bg-primary/90 disabled:opacity-50"
               @click="saveBrandingConfig"
             >
               {{ brandingSaving ? '保存中...' : '保存品牌配置' }}
@@ -5142,14 +5186,58 @@ onUnmounted(() => {
            移动端：整体一个滚动容器（左栏此时是横向选择条）。
            桌面端：左右两栏各自独立滚动，互不干扰——
            左侧分组列表再长也能自己滚到底，右侧切组定位也不会牵动左栏。 -->
-      <div v-else-if="activeTab === 'configs'" class="h-full overflow-y-auto custom-scrollbar md:overflow-hidden">
+      <div v-else-if="activeTab === 'configs'" class="h-full overflow-y-auto overflow-x-hidden custom-scrollbar md:overflow-hidden">
          <div v-if="configLoading" class="flex justify-center py-20">
              <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
          </div>
          <div v-else-if="!orderedCategories.length" class="py-10 text-center text-sm text-gray-400">暂无可用配置项</div>
          <div v-else class="md:grid md:h-full md:min-h-0 md:grid-cols-[220px_minmax(0,1fr)] md:gap-6">
-             <!-- 移动端：横向可滚动组选择条（含搜索入口） -->
-             <div class="flex items-center gap-2 overflow-x-auto pb-3 -mx-1 px-1 custom-scrollbar md:hidden">
+             <!-- 移动端（<768px）：全局参数搜索框 + 横向可滚动分组胶囊（补齐原桌面左栏丢失的搜索能力） -->
+             <div class="mb-2.5 space-y-2 md:hidden">
+                <div class="relative">
+                   <div class="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 shadow-2xs focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
+                      <MagnifyingGlassIcon class="h-4 w-4 shrink-0 text-gray-400" />
+                      <input
+                        v-model="configSearchQuery"
+                        type="search"
+                        placeholder="搜索全部参数名或说明…"
+                        class="w-full border-0 bg-transparent p-0 text-xs text-gray-700 placeholder:text-gray-400 focus:outline-none focus:ring-0"
+                        @focus="configSearchOpen = true"
+                        @blur="closeConfigSearchLater"
+                        @click="configSearchOpen = true"
+                      />
+                      <button
+                        v-if="configSearchQuery"
+                        type="button"
+                        @click="configSearchQuery = ''"
+                        class="shrink-0 text-gray-400 hover:text-gray-600 transition-colors"
+                        title="清空搜索"
+                      >
+                        <XMarkIcon class="h-4 w-4" />
+                      </button>
+                   </div>
+                   <div
+                     v-if="configSearchOpen && configSearchQuery"
+                     class="absolute left-0 right-0 z-30 mt-1 max-h-60 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl custom-scrollbar"
+                   >
+                      <template v-if="configSearchResults.length">
+                         <div
+                           v-for="res in configSearchResults"
+                           :key="`m-cfg-${res.item.key}`"
+                           class="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-primary/5 transition-colors"
+                           @mousedown.prevent="selectConfigSearchResult(res)"
+                         >
+                            <span class="min-w-0">
+                               <span class="block truncate font-mono font-medium text-gray-800">{{ res.item.key }}</span>
+                               <span class="block truncate text-[11px] text-gray-500">{{ configShortDescriptions[res.item.key] || res.item.description }}</span>
+                            </span>
+                            <span class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500">{{ getCategoryLabel(res.category) }}</span>
+                         </div>
+                      </template>
+                      <div v-else class="px-3 py-3 text-center text-xs text-gray-400">未找到匹配的参数</div>
+                   </div>
+                </div>
+                <div class="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1 no-scrollbar">
                 <button
                    v-for="cat in orderedCategories"
                    :key="cat"
@@ -5178,6 +5266,7 @@ onUnmounted(() => {
                       >{{ totalConfigCountFor(String(cat)) }}</span>
                    </div>
                 </button>
+                </div>
              </div>
              <!-- 桌面端：左侧组导航栏（独立滚动；nav 不再 sticky，否则超长列表的底部永远滚不到） -->
              <aside class="hidden md:block md:h-full md:min-h-0 md:overflow-y-auto custom-scrollbar">
@@ -5269,14 +5358,14 @@ onUnmounted(() => {
              </aside>
              <!-- 右侧：当前组内容（独立滚动容器 + 自己的 sticky 工具条） -->
              <div class="min-w-0 pb-28 md:h-full md:min-h-0 md:overflow-y-auto custom-scrollbar">
-             <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-white/95 px-1 py-2 backdrop-blur-sm">
+             <div data-config-toolbar data-tour="config-toolbar" class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 sm:gap-3 rounded-lg bg-white/95 px-2.5 sm:px-1 py-2 backdrop-blur-sm">
                <!-- 左侧：未保存状态指示 -->
-               <div class="flex items-center gap-2">
+               <div class="flex min-w-0 items-center gap-2">
                  <div
                    v-if="hasUnsavedConfigChanges"
                    class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-700"
                  >
-                   <span class="h-2 w-2 rounded-full bg-amber-500"></span>
+                   <span class="h-2 w-2 shrink-0 rounded-full bg-amber-500"></span>
                    <span>已修改 {{ unsavedConfigCount }} 项参数（未保存）</span>
                  </div>
                  <div v-else class="text-xs text-gray-400">
@@ -5285,7 +5374,7 @@ onUnmounted(() => {
                </div>
 
                <!-- 右侧：顶部常驻操作 -->
-               <div class="flex items-center gap-2">
+               <div class="flex shrink-0 items-center gap-2">
                  <template v-if="canSave">
                    <button
                      v-if="hasUnsavedConfigChanges"
@@ -5300,7 +5389,7 @@ onUnmounted(() => {
                      type="button"
                      :disabled="saving"
                      @click="saveConfigs"
-                     class="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-bold shadow-sm transition-all cursor-pointer"
+                     class="inline-flex items-center gap-1.5 rounded-md px-3 sm:px-3.5 py-1.5 text-xs font-bold shadow-sm transition-all cursor-pointer"
                      :class="hasUnsavedConfigChanges
                        ? 'bg-primary text-white hover:bg-primary/90 shadow-primary/20 ring-2 ring-primary/20'
                        : 'bg-gray-100 text-gray-500 hover:bg-gray-200 hover:text-gray-800'"
@@ -5310,25 +5399,26 @@ onUnmounted(() => {
                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                      </svg>
-                     <span>{{ saving ? '保存中...' : '保存变更 (⌘S)' }}</span>
+                     <span class="sm:hidden">{{ saving ? '保存中...' : '保存变更' }}</span>
+                     <span class="hidden sm:inline">{{ saving ? '保存中...' : '保存变更 (⌘S)' }}</span>
                    </button>
                  </template>
                </div>
              </div>
              <div v-for="category in [realizedActiveCategory]" :key="category" data-config-group-card class="bg-white shadow rounded-lg">
-                 <div class="flex items-center bg-gray-50 px-6 py-3 border-b border-gray-200 rounded-t-lg">
-                     <div class="p-1.5 mr-3 rounded-md border border-primary/15 bg-primary/10 text-primary">
+                 <div class="flex flex-wrap items-center gap-2 bg-gray-50 px-4 py-3 sm:px-6 border-b border-gray-200 rounded-t-lg">
+                     <div class="p-1.5 mr-1 sm:mr-2 rounded-md border border-primary/15 bg-primary/10 text-primary shrink-0">
                         <component :is="getCategoryIcon(String(category))" class="h-5 w-5" />
                      </div>
-                     <div class="min-w-0">
-                        <h3 class="text-base font-medium text-gray-800" :title="getCategoryLabel(String(category), false)">{{ getCategoryLabel(String(category)) }}</h3>
+                     <div class="min-w-0 flex-1">
+                        <h3 class="text-sm sm:text-base font-medium text-gray-800" :title="getCategoryLabel(String(category), false)">{{ getCategoryLabel(String(category)) }}</h3>
                         <p class="text-[11px] text-gray-500 truncate max-w-md">{{ getGroupSubtitle(String(category)) }}</p>
                      </div>
-                     <span class="ml-auto shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-500" :title="`共 ${totalConfigCountFor(String(category))} 项配置`">{{ totalConfigCountFor(String(category)) }} 项</span>
+                     <span class="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-500" :title="`共 ${totalConfigCountFor(String(category))} 项配置`">{{ totalConfigCountFor(String(category)) }} 项</span>
                      <button
                        v-if="String(category) === 'sandbox' && canSave && sandboxManageBackend"
                        type="button"
-                       class="ml-3 inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/30 bg-white px-3 py-1 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5"
+                       class="hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/30 bg-white px-2.5 sm:px-3 py-1 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5"
                        @click="openSandboxInstancesModal"
                      >
                        <ServerStackIcon v-if="sandboxManageBackend === 'k8s'" class="h-3.5 w-3.5" />
@@ -5342,7 +5432,7 @@ onUnmounted(() => {
                      <button
                        v-if="String(category) === 'email' && canSave"
                        type="button"
-                       class="ml-3 shrink-0 rounded-lg border border-primary/30 bg-white px-3 py-1 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+                       class="shrink-0 rounded-lg border border-primary/30 bg-white px-2.5 sm:px-3 py-1 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
                        :disabled="emailTestSending || !emailServiceEnabledSaved"
                        :title="emailServiceEnabledSaved
                          ? '使用已保存的配置，请先保存再测试'
@@ -5354,7 +5444,7 @@ onUnmounted(() => {
                  </div>
                  <div
                      id="config-group-body"
-                     class="p-6 divide-y divide-gray-100"
+                     class="p-4 sm:p-6 divide-y divide-gray-100"
                  >
                     <div v-if="category === 'agent'" class="bg-amber-50 border-l-4 border-amber-400 p-4 rounded-md text-sm text-amber-900 flex items-start space-x-2 mb-4">
                        <span class="text-amber-500 font-bold shrink-0">提示：</span>
@@ -7632,12 +7722,12 @@ onUnmounted(() => {
          >
            <div
              v-if="activeTab === 'configs' && hasUnsavedConfigChanges && canSave"
-             class="fixed bottom-6 left-1/2 z-[70] flex -translate-x-1/2 flex-wrap items-center gap-3 sm:gap-4 rounded-xl border border-slate-700/80 bg-slate-900 px-4 py-2.5 text-white shadow-xl"
+             class="fixed bottom-4 sm:bottom-6 left-1/2 z-[70] flex w-[calc(100vw-24px)] max-w-xl sm:w-auto sm:max-w-none -translate-x-1/2 items-center justify-between gap-2.5 sm:gap-4 rounded-xl border border-slate-700/80 bg-slate-900 px-3.5 sm:px-4 py-2.5 text-white shadow-xl mb-[env(safe-area-inset-bottom)] sm:mb-0"
            >
-             <div class="flex items-center gap-2">
+             <div class="flex min-w-0 items-center gap-2">
                <span class="h-2 w-2 shrink-0 rounded-full bg-amber-400"></span>
                <div class="text-xs font-medium text-slate-100 flex items-center gap-1.5 flex-wrap">
-                 <span>有 <strong class="text-amber-300 font-semibold tabular-nums">{{ unsavedConfigCount }}</strong> 项未保存修改</span>
+                 <span class="whitespace-nowrap">有 <strong class="text-amber-300 font-semibold tabular-nums">{{ unsavedConfigCount }}</strong> 项未保存<span class="hidden sm:inline">修改</span></span>
                  <div class="hidden md:flex items-center gap-1 max-w-xs overflow-hidden text-ellipsis whitespace-nowrap">
                    <span
                      v-for="cfg in changedConfigsList.slice(0, 2)"
@@ -7652,25 +7742,26 @@ onUnmounted(() => {
                </div>
              </div>
 
-             <div class="flex items-center gap-2 border-l border-white/15 pl-3 sm:pl-4">
+             <div class="flex shrink-0 items-center gap-1.5 sm:gap-2 border-l border-white/15 pl-2.5 sm:pl-4">
                <button
                  type="button"
-                 class="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
+                 class="whitespace-nowrap rounded-lg bg-white/10 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
                  @click="resetUnsavedConfigs"
                >
-                 放弃修改
+                 <span class="sm:hidden">放弃</span><span class="hidden sm:inline">放弃修改</span>
                </button>
                <button
                  type="button"
                  :disabled="saving"
-                 class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-dark transition-colors disabled:opacity-50 cursor-pointer"
+                 class="inline-flex whitespace-nowrap items-center gap-1.5 rounded-lg bg-primary px-3 sm:px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-dark transition-colors disabled:opacity-50 cursor-pointer"
                  @click="saveConfigs"
                >
                  <svg v-if="saving" class="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                  </svg>
-                 <span>{{ saving ? '保存中...' : '保存变更 (⌘S)' }}</span>
+                 <span class="sm:hidden">{{ saving ? '保存中...' : '保存变更' }}</span>
+                 <span class="hidden sm:inline">{{ saving ? '保存中...' : '保存变更 (⌘S)' }}</span>
                </button>
              </div>
            </div>

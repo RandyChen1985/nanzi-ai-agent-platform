@@ -324,8 +324,8 @@ onMounted(fetchConfig)
 </script>
 
 <template>
-  <div class="space-y-6 h-full overflow-y-auto pb-12 custom-scrollbar">
-    <div class="bg-white rounded-lg border border-gray-200 p-6">
+  <div class="space-y-4 sm:space-y-6 h-full overflow-y-auto overflow-x-hidden pb-12 custom-scrollbar">
+    <div class="bg-white rounded-lg border border-gray-200 p-4 sm:p-6">
       <div class="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h3 class="text-lg font-semibold text-gray-900">链路追踪</h3>
@@ -386,7 +386,7 @@ onMounted(fetchConfig)
       </div>
     </div>
 
-    <div class="bg-white rounded-lg border border-gray-200 p-6 space-y-5">
+    <div class="bg-white rounded-lg border border-gray-200 p-4 sm:p-6 space-y-5">
       <div class="flex items-start justify-between gap-4">
         <div>
           <div class="text-sm font-medium text-gray-900">总开关</div>
@@ -446,30 +446,32 @@ onMounted(fetchConfig)
 
       <div>
         <label class="block text-sm font-medium text-gray-700">Secret Key</label>
-        <div class="mt-1 flex flex-wrap items-center gap-3">
+        <div class="mt-1 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
           <input
             v-model="secretKeyInput"
             type="password"
             autocomplete="new-password"
             :placeholder="meta.has_secret_key ? '已保存（留空表示不修改）' : 'sk-lf-...'"
-            class="flex-1 min-w-[16rem] rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+            class="w-full sm:flex-1 sm:min-w-[16rem] rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             :disabled="!canSave"
           />
-          <span
-            class="text-xs"
-            :class="meta.has_secret_key ? 'text-green-600' : 'text-gray-400'"
-          >
-            {{ meta.has_secret_key ? '密钥已配置（加密存储，不回显）' : '尚未配置密钥' }}
-          </span>
-          <button
-            v-if="canSave && meta.has_secret_key"
-            type="button"
-            class="text-xs text-red-600 hover:underline"
-            :disabled="saving"
-            @click="clearSecret"
-          >
-            清除密钥
-          </button>
+          <div class="flex items-center justify-between gap-3 sm:justify-start">
+            <span
+              class="text-xs"
+              :class="meta.has_secret_key ? 'text-green-600' : 'text-gray-400'"
+            >
+              {{ meta.has_secret_key ? '密钥已配置（加密存储，不回显）' : '尚未配置密钥' }}
+            </span>
+            <button
+              v-if="canSave && meta.has_secret_key"
+              type="button"
+              class="shrink-0 text-xs text-red-600 hover:underline"
+              :disabled="saving"
+              @click="clearSecret"
+            >
+              清除密钥
+            </button>
+          </div>
         </div>
       </div>
 
@@ -546,41 +548,43 @@ onMounted(fetchConfig)
       </div>
       </template>
 
-      <div class="flex flex-wrap items-center gap-3 border-t border-gray-100 pt-4">
-        <button
-          type="button"
-          class="px-4 py-2 bg-primary text-white text-sm rounded-md hover:bg-primary-dark transition-colors disabled:opacity-50"
-          :disabled="!canSave || saving"
-          @click="save"
-        >
-          {{ saving ? '保存中...' : '保存配置' }}
-        </button>
-        <button
-          v-if="form.enabled"
-          type="button"
-          class="px-4 py-2 border border-gray-300 text-sm rounded-md text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
-          :disabled="testing"
-          @click="testConnection"
-        >
-          {{ testing ? '探测中...' : '测试连接' }}
-        </button>
-        <button
-          v-if="form.enabled && canSave"
-          type="button"
-          class="px-4 py-2 border border-gray-300 text-sm rounded-md text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
-          :disabled="selfChecking"
-          @click="sendSelfCheck"
-        >
-          {{ selfChecking ? '自检中...' : '发送测试 trace' }}
-        </button>
-        <button
-          type="button"
-          class="px-4 py-2 text-sm rounded-md text-gray-600 hover:bg-gray-50 transition-colors"
-          :disabled="loading"
-          @click="fetchConfig"
-        >
-          重新加载
-        </button>
+      <div class="flex flex-wrap items-center gap-2.5 sm:gap-3 border-t border-gray-100 pt-4">
+        <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-3">
+          <button
+            type="button"
+            class="whitespace-nowrap px-4 py-2 bg-primary text-white text-sm rounded-md hover:bg-primary-dark transition-colors disabled:opacity-50"
+            :disabled="!canSave || saving"
+            @click="save"
+          >
+            {{ saving ? '保存中...' : '保存配置' }}
+          </button>
+          <button
+            v-if="form.enabled"
+            type="button"
+            class="whitespace-nowrap px-4 py-2 border border-gray-300 text-sm rounded-md text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
+            :disabled="testing"
+            @click="testConnection"
+          >
+            {{ testing ? '探测中...' : '测试连接' }}
+          </button>
+          <button
+            v-if="form.enabled && canSave"
+            type="button"
+            class="whitespace-nowrap px-4 py-2 border border-gray-300 text-sm rounded-md text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
+            :disabled="selfChecking"
+            @click="sendSelfCheck"
+          >
+            {{ selfChecking ? '自检中...' : '发送测试 trace' }}
+          </button>
+          <button
+            type="button"
+            class="whitespace-nowrap px-4 py-2 border border-gray-200 sm:border-transparent text-sm rounded-md text-gray-600 hover:bg-gray-50 transition-colors"
+            :disabled="loading"
+            @click="fetchConfig"
+          >
+            重新加载
+          </button>
+        </div>
         <span v-if="form.enabled" class="text-xs text-gray-400">
           测试连接使用当前表单值，未保存的修改也会生效
         </span>

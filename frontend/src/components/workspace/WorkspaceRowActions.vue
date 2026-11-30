@@ -28,11 +28,12 @@
     </button>
 
     <Teleport to="body">
+      <!-- 桌面端（md 及以上）：跟随触发按钮的浮层菜单 -->
       <div
         v-if="open"
         ref="menuRef"
         :style="menuStyle"
-        class="fixed z-[1200] w-44 overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-800"
+        class="hidden md:block fixed z-[1200] w-44 overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-800"
         role="menu"
         @click.stop
       >
@@ -68,6 +69,56 @@
           </template>
         </template>
       </div>
+
+      <!-- 移动端（<768px）：全宽 Bottom Sheet 动作面板（大触控热区、零裁切、适配安全区） -->
+      <div
+        v-if="open"
+        ref="mobileSheetRef"
+        class="fixed inset-0 z-[1200] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        role="dialog"
+        aria-modal="true"
+        @click.self="closeMenu"
+      >
+        <div
+          class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900"
+          @click.stop
+        >
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-gray-100 dark:border-gray-800">
+            <span class="min-w-0 truncate text-sm font-bold text-gray-900 dark:text-gray-100">{{ sheetTitle }}</span>
+            <button
+              type="button"
+              class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+              @click="closeMenu"
+            >关闭</button>
+          </div>
+          <div class="divide-y divide-gray-100 dark:divide-gray-800">
+            <template v-for="entry in entries" :key="`mobile-${entry.key}`">
+              <div
+                v-if="entry.key === 'header'"
+                class="select-none py-2 text-[11px] font-bold text-primary/80 dark:text-primary/70"
+              >
+                <span aria-hidden="true">{{ entry.icon }}</span>
+                <span class="ml-1">{{ entry.label }}</span>
+              </div>
+              <button
+                v-else
+                type="button"
+                role="menuitem"
+                class="flex w-full items-center gap-2.5 py-3 text-left text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                :class="entry.danger
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-gray-800 dark:text-gray-100'"
+                :disabled="entry.disabled"
+                @click="run(entry.key)"
+              >
+                <span class="text-base leading-none" aria-hidden="true">{{ entry.icon }}</span>
+                <span class="min-w-0 flex-1 truncate">{{ entry.label }}</span>
+              </button>
+            </template>
+          </div>
+        </div>
+      </div>
     </Teleport>
   </div>
 </template>
@@ -81,6 +132,7 @@ import {
 } from "@/utils/workspaceActionEntries"
 import type { WorkspaceActionEntry, WorkspaceActionKey } from "@/utils/workspaceActionEntries"
 import { canPreviewWorkspaceFile } from "@/utils/workspaceFilePreview"
+import { displayFileName, parseTrashedFileName } from "@/utils/workspaceFileName"
 
 export type ManageRowActionKey =
   | WorkspaceActionKey
@@ -164,7 +216,14 @@ const instanceId = Symbol("workspace-row-actions")
 const open = ref(false)
 const triggerRef = ref<HTMLElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
+const mobileSheetRef = ref<HTMLElement | null>(null)
 const menuPos = ref<{ top: number; left: number }>({ top: 0, left: 0 })
+
+const sheetTitle = computed(() => {
+  if (props.isTrashRoot) return "回收站"
+  if (props.inTrash) return parseTrashedFileName(props.item.name).displayName
+  return displayFileName(props.item.name)
+})
 
 const menuStyle = computed(() => ({
   top: `${menuPos.value.top}px`,
@@ -335,13 +394,22 @@ const run = (key: ManageRowActionKey) => {
 const onDocumentClick = (event: MouseEvent) => {
   if (!open.value) return
   const target = event.target as Node | null
-  if (target && (triggerRef.value?.contains(target) || menuRef.value?.contains(target))) return
+  if (target && (triggerRef.value?.contains(target) || menuRef.value?.contains(target) || mobileSheetRef.value?.contains(target))) return
   open.value = false
 }
 
+const onWindowScroll = (event: Event) => {
+  if (!open.value) return
+  // 移动端（<768px）使用全屏固定 Bottom Sheet，不依赖触发按钮坐标，
+  // 避免 iOS Safari 抽屉滚动到边界发生穿透回弹时误关动作面板
+  if (typeof window !== "undefined" && window.innerWidth < 768) return
+  const target = event.target as Node | null
+  if (target && (menuRef.value?.contains(target) || mobileSheetRef.value?.contains(target))) return
+  closeMenu()
+}
+
 const onOtherMenuOpen = (event: Event) => {
-  const detail = (event as CustomEvent).detail
-  if (detail !== instanceId) closeMenu()
+  if ((event as CustomEvent).detail !== instanceId) closeMenu()
 }
 
 const onKeydown = (event: KeyboardEvent) => {
@@ -351,7 +419,7 @@ const onKeydown = (event: KeyboardEvent) => {
 onMounted(() => {
   document.addEventListener("click", onDocumentClick)
   window.addEventListener(MENU_OPEN_EVENT, onOtherMenuOpen)
-  window.addEventListener("scroll", closeMenu, true)
+  window.addEventListener("scroll", onWindowScroll, true)
   window.addEventListener("resize", closeMenu)
   document.addEventListener("keydown", onKeydown)
 })
@@ -359,7 +427,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener("click", onDocumentClick)
   window.removeEventListener(MENU_OPEN_EVENT, onOtherMenuOpen)
-  window.removeEventListener("scroll", closeMenu, true)
+  window.removeEventListener("scroll", onWindowScroll, true)
   window.removeEventListener("resize", closeMenu)
   document.removeEventListener("keydown", onKeydown)
 })

@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>聊天页移动端导航 · 第三轮：顶部下滑 + 左缘右滑双手势</title>
+<style>
+  :root {
+    --brand: #4f6ef7; --brand-ink: #2b3fd0;
+    --ink: #111827; --ink-2: #4b5563; --ink-3: #9ca3af;
+    --line: #e5e7eb; --line-2: #f1f3f5; --bg: #f6f7f9; --card: #fff;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: 30px 20px 72px; background: var(--bg); color: var(--ink);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.02em; }
+  .sub { margin: 0 0 18px; color: var(--ink-2); font-size: 13.5px; }
+  code { background: #eef1f6; border-radius: 4px; padding: 0 4px; font-size: 11.5px; color: var(--brand-ink); }
+
+  .facts { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); margin-bottom: 20px; }
+  .facts div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; color: var(--ink-2); }
+  .facts b { display: block; color: var(--ink); font-size: 12.5px; margin-bottom: 3px; }
+  .facts .ok { color: #0f9d58; font-weight: 700; }
+  .facts.warn div:first-child { border-color: #f3d0d0; background: #fffafa; }
+  .facts.warn div:first-child b { color: #b91c1c; }
+
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+  .tabs button {
+    border: 1px solid var(--line); background: var(--card); color: var(--ink-2);
+    border-radius: 999px; padding: 7px 15px; font-size: 13px; font-weight: 600; cursor: pointer; transition: all .16s;
+  }
+  .tabs button:hover { border-color: #c7cdd6; color: var(--ink); }
+  .tabs button[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .tabs .tag { display: inline-block; margin-left: 6px; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: #eef1f6; color: var(--ink-2); }
+  .tabs button[aria-selected="true"] .tag { background: #ffffff2e; color: #fff; }
+  .tabs .tag.now { background: #fee2e2; color: #b91c1c; }
+  .tabs button[aria-selected="true"] .tag.now { background: #ffffff33; color: #fecaca; }
+  .tabs .tag.rec { background: #e7f6ec; color: #0a7a44; }
+  .tabs button[aria-selected="true"] .tag.rec { background: #ffffff33; color: #d1fae5; }
+
+  .panel { display: none; } .panel.on { display: block; }
+  .panel-head { margin-bottom: 16px; }
+  .panel-head h2 { margin: 0 0 4px; font-size: 17px; }
+  .panel-head p { margin: 0; color: var(--ink-2); font-size: 13px; }
+
+  .scenes { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+  .scene { width: 375px; }
+  .scene-cap { display: flex; align-items: baseline; gap: 6px; margin: 0 0 10px 2px; font-size: 12px; color: var(--ink-2); font-weight: 600; }
+  .scene-cap i { font-style: normal; font-size: 10px; font-weight: 700; color: var(--brand); background: #eef1fe; border-radius: 4px; padding: 1px 5px; }
+  .scene-cap i.red { color: #b91c1c; background: #fee2e2; }
+  .scene-cap i.green { color: #0a7a44; background: #e7f6ec; }
+
+  .phone { width: 375px; height: 667px; background: #fff; border-radius: 26px; border: 1px solid #d6dae1;
+    box-shadow: 0 18px 44px -22px rgba(15,23,42,.38), 0 2px 6px rgba(15,23,42,.05); overflow: hidden; position: relative; }
+  .screen { position: absolute; inset: 0; display: flex; flex-direction: column; background: #fff; }
+
+  .statusbar { height: 28px; flex: none; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 18px; font-size: 11px; font-weight: 700; color: #111; }
+  .statusbar .bat { width: 18px; height: 9px; border: 1.2px solid #111; border-radius: 2.5px; position: relative; }
+  .statusbar .bat::after { content: ""; position: absolute; inset: 1.5px; right: 5px; background: #111; border-radius: 1px; }
+
+  .dashbar { height: 48px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 12px;
+    background: #fff; border-bottom: 1px solid #e5e7eb; }
+  .dashbar .sq { width: 32px; height: 32px; display: grid; place-items: center; color: #6b7280; border-radius: 8px; }
+  .dashbar .home { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 700; }
+  .dashbar .home svg { color: #6b7280; }
+  .dashbar .right { margin-left: auto; display: flex; align-items: center; color: #9ca3af; }
+  .dashbar .right .quit { font-size: 11px; font-weight: 600; color: #dc2626; background: #fef2f2; border-radius: 7px; padding: 3px 7px; }
+  .dashbar .right .sq { width: 28px; height: 28px; }
+
+  .handle-now { height: 10px; flex: none; display: flex; align-items: center; justify-content: center; background: #fff; }
+  .handle-now .grip { width: 32px; height: 4px; border-radius: 999px; background: #d1d5db; }
+
+  .appbar { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    border-bottom: 1px solid var(--line-2); background: #fff; }
+  .appbar .icon-btn { width: 32px; height: 32px; border-radius: 8px; color: #6b7280; display: grid; place-items: center; flex: none; }
+  .appbar .t1 { font-size: 13px; font-weight: 700; color: #1f2937; }
+  .appbar .t2 { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 4px; }
+  .appbar .ghost { width: 40px; height: 40px; display: grid; place-items: center; color: #9ca3af; }
+
+  .chat-body { flex: 1; min-height: 0; overflow: hidden; padding: 14px 16px 0; }
+  .crumb { font-size: 11px; color: #b9bcc4; margin-bottom: 6px; }
+  .hello { font-size: 26px; font-weight: 800; letter-spacing: -.02em; margin: 0 0 6px; }
+  .lead { font-size: 13.5px; color: #374151; margin: 0 0 16px; }
+  .sec { font-size: 11px; color: #b9bcc4; margin: 0 0 8px; display: flex; gap: 14px; }
+  .sec .gen { color: #d7dae0; }
+  .resume { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: #9ca3af; margin: -6px 0 16px; }
+  .resume b { font-weight: 600; color: #6b7280; }
+  .card { border: 1px solid var(--line-2); border-radius: 14px; padding: 12px 13px; box-shadow: 0 1px 2px rgba(15,23,42,.03); margin-bottom: 10px; }
+  .card .row1 { display: flex; align-items: center; gap: 9px; margin-bottom: 7px; }
+  .card .badge { width: 30px; height: 30px; border-radius: 9px; background: #eef1fe; color: var(--brand); display: grid; place-items: center; flex: none; }
+  .card .kind { font-size: 10.5px; color: #a7acb6; }
+  .card .name { font-size: 15px; font-weight: 700; margin-top: -1px; }
+  .card .desc { font-size: 12px; color: #6b7280; margin: 0 0 10px; }
+  .card .foot { border-top: 1px solid var(--line-2); padding-top: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: #9ca3af; }
+
+  .composer { flex: none; padding: 8px 12px 10px; background: #fff; }
+  .composer-box { border: 1px solid var(--line); border-radius: 18px; padding: 10px 12px 8px; box-shadow: 0 2px 10px -6px rgba(15,23,42,.3); }
+  .composer-ph { display: flex; align-items: center; justify-content: space-between; }
+  .composer-ph span:first-child { font-size: 14px; color: #9ca3af; }
+  .composer-ph .ctx { font-size: 10.5px; color: #6b7280; background: #f3f4f6; border: 1px solid var(--line-2); border-radius: 999px; padding: 2px 8px; display: flex; align-items: center; gap: 4px; }
+  .composer-ph .ctx i { width: 5px; height: 5px; border-radius: 50%; background: #34d399; }
+  .composer-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .composer-bar .plus { width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center; color: #6b7280; flex: none; }
+  .composer-bar .approve { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--brand); background: #eef1fe; border-radius: 999px; padding: 4px 9px; }
+  .composer-bar .spacer { flex: 1; }
+  .composer-bar .model { font-size: 11.5px; color: #374151; font-weight: 600; }
+  .composer-bar .send { width: 32px; height: 32px; border-radius: 999px; background: #93a8f9; display: grid; place-items: center; color: #fff; flex: none; }
+
+  /* 右侧账号把手（保持不变） */
+  .vhandle { position: absolute; right: 0; top: 50%; margin-top: -22px; z-index: 55; width: 10px; height: 44px; display: flex; align-items: center; justify-content: center; }
+  .vhandle .bar { width: 4px; height: 32px; border-radius: 999px; background: #d1d5db; }
+
+  /* 手势热区可视化 */
+  .hot { position: absolute; z-index: 58; pointer-events: none; }
+  .hot.left { left: 0; top: 28px; bottom: 0; width: 20px;
+    background: linear-gradient(90deg, rgba(79,110,247,.22), rgba(79,110,247,0));
+    border-right: 1px dashed rgba(79,110,247,.55); }
+  .hot.top { left: 0; right: 0; top: 28px; height: 16px;
+    background: linear-gradient(180deg, rgba(79,110,247,.22), rgba(79,110,247,0));
+    border-bottom: 1px dashed rgba(79,110,247,.55); }
+  .hot-label { position: absolute; z-index: 59; background: var(--brand); color: #fff;
+    font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px; white-space: nowrap; }
+
+  /* 手指 + 箭头 */
+  .finger { position: absolute; z-index: 59; width: 26px; height: 26px; border-radius: 50%;
+    background: rgba(17,24,39,.78); color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 800;
+    box-shadow: 0 4px 12px rgba(15,23,42,.3); }
+  .trail { position: absolute; z-index: 58; background: rgba(79,110,247,.35); border-radius: 999px; }
+
+  /* 侧栏（跟手露出） */
+  .sidebar { position: absolute; left: 0; top: 0; bottom: 0; background: #0f1115; color: #e5e7eb; z-index: 70; display: flex; flex-direction: column; overflow: hidden; }
+  .sidebar .brand { display: flex; align-items: center; gap: 8px; padding: 16px 14px 14px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+  .sidebar .brand .logo { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg, #6366f1, #a855f7); flex: none; }
+  .sidebar .mi { display: flex; align-items: center; gap: 11px; padding: 9px 14px; font-size: 13.5px; font-weight: 600; color: #f3f4f6; white-space: nowrap; }
+  .sidebar .mi .ic { width: 18px; display: grid; place-items: center; color: #d1d5db; flex: none; }
+  .sidebar .mi .chev { margin-left: auto; color: #6b7280; font-size: 12px; }
+  .sidebar .sep { margin: 8px 14px 4px; font-size: 11px; color: #6b7280; white-space: nowrap; }
+  .sidebar .conv { padding: 7px 14px; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #9ca3af; white-space: nowrap; }
+  .sidebar .conv .g { width: 14px; height: 14px; border-radius: 4px; background: #1f2937; flex: none; }
+  .scrim { position: absolute; inset: 0; background: rgba(17,24,39,.5); z-index: 65; }
+
+  .scene-tag { position: absolute; z-index: 80; right: 10px; background: rgba(17,24,39,.86); color: #fff;
+    font-size: 10px; font-weight: 600; padding: 3px 7px; border-radius: 6px; }
+
+  .notes { margin-top: 18px; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .note { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; }
+  .note h3 { margin: 0 0 8px; font-size: 12px; letter-spacing: .02em; color: var(--ink-3); text-transform: uppercase; }
+  .note ul { margin: 0; padding-left: 17px; font-size: 12.5px; color: var(--ink-2); }
+  .note li { margin-bottom: 5px; } .note li:last-child { margin-bottom: 0; }
+  .note.good { border-color: #cdebd9; background: #f7fdf9; } .note.good h3 { color: #0a7a44; }
+  .note.risk { border-color: #f3e3c3; background: #fffdf7; } .note.risk h3 { color: #b45309; }
+  .note.bad { border-color: #f6d5d5; background: #fffafa; } .note.bad h3 { color: #b91c1c; }
+
+  .verdict { margin-top: 24px; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+  .verdict h2 { margin: 0 0 10px; font-size: 16px; }
+  .verdict .pick { display: inline-flex; align-items: center; gap: 6px; background: #e7f6ec; color: #0a7a44; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 3px 10px; margin-bottom: 12px; }
+  .verdict table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 4px; }
+  .verdict th, .verdict td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+  .verdict th { font-size: 11px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .02em; }
+  .verdict td:first-child, .verdict th:first-child { white-space: nowrap; }
+  .verdict ol { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; color: var(--ink-2); }
+  .verdict li { margin-bottom: 5px; }
+  .verdict .alert { background: #fffafa; border: 1px solid #f3d0d0; border-radius: 10px; padding: 11px 13px; font-size: 12.5px; color: #7f1d1d; margin: 12px 0 0; }
+  .verdict .alert b { color: #b91c1c; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>聊天页移动端导航 · 第三轮：顶部下滑 + 左缘右滑</h1>
+  <p class="sub">按你的定稿方向做：<b>顶部下滑</b>和<b>左缘右滑</b>两个手势都能打开导航；右侧的「我的账号」把手保持不动；顶部那条 10px 把手去掉。</p>
+
+  <div class="facts">
+    <div><b>两个手势分别开什么</b>
+      建议不重复：<b>左缘右滑 → 直接开导航侧栏</b>（一步到位，最常用）；<b>顶部下滑 → 拉出平台顶栏</b>（主题 / 退出 / 面包屑还在这里）。两者都能“看到导航”，但一个省事、一个补全。</div>
+    <div><b>怎么在 iframe 上接管手势</b>
+      iframe 占满全屏，触摸事件进不去父页。做法是在 <code>Chat.vue</code> 里叠两条<b>透明热区</b>（左缘 20px、顶部 16px）盖在 iframe 上，只有落在热区里的触摸才由父页接管，其余照常透传给挂件。</div>
+    <div><b>复用现成状态</b>
+      侧栏 <code>showMobileSidebar</code>（<code>w-64</code> + <code>translate-x</code> 过渡已有）、顶栏 <code>chatChromeOpen</code>，都不需要新造状态机，只加“跟手位移”这一层。</div>
+  </div>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-panel="now">现状 <span class="tag now">10px</span></button>
+    <button role="tab" aria-selected="false" data-panel="left">左缘右滑 → 侧栏 <span class="tag rec">一步</span></button>
+    <button role="tab" aria-selected="false" data-panel="top">顶部下滑 → 顶栏</button>
+    <button role="tab" aria-selected="false" data-panel="both">两个手势并存 + 首次引导 <span class="tag rec">推荐</span></button>
+    <button role="tab" aria-selected="false" data-panel="risk">iOS 上要注意的坑</button>
+  </nav>
+
+  <main id="panels"></main>
+
+  <div class="verdict">
+    <h2>结论</h2>
+    <div class="pick">✓ 左缘右滑开侧栏（主）+ 顶部下滑拉顶栏（辅）+ 首次进入各提示一次</div>
+    <p style="margin:0 0 6px;font-size:13px;color:var(--ink-2)">
+      两个手势都跟手（拉多少露多少，松手按位移/速度吸附），都能到达导航；顶部那条 10px 把手和它旁边的平台顶栏默认态一并去掉，顶部只剩挂件自己的标题栏。
+    </p>
+    <table>
+      <thead><tr><th style="width:132px">手势</th><th style="width:104px">打开什么</th><th style="width:70px">步数</th><th style="width:96px">热区</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td><b>左缘右滑</b></td><td>导航侧栏（<code>w-64</code>）</td><td style="color:#0a7a44"><b>1</b></td><td>左缘 20px</td><td>跟手；位移 &gt; 35% 宽或快速滑动即展开</td></tr>
+        <tr><td><b>顶部下滑</b></td><td>平台顶栏（48px）</td><td>2</td><td>顶部 16px</td><td>跟手；位移 &gt; 24px 即吸附展开，否则回弹</td></tr>
+        <tr><td>右侧把手</td><td>我的账号</td><td>1</td><td>54×44</td><td><b>保持不变</b></td></tr>
+      </tbody>
+    </table>
+    <p style="margin:12px 0 4px;font-size:12px;color:var(--ink-2)"><b>落地步骤</b>（<code>Chat.vue</code> 一处 + <code>Dashboard.vue</code> 删把手，桌面端 0 行变化）：</p>
+    <ol>
+      <li><code>Chat.vue</code> 叠两条透明热区（<code>absolute left-0 w-5 h-full</code> / <code>absolute top-0 h-4 w-full</code>，<code>z</code> 高于 iframe），只在移动端 + <code>embedView === 'chat'</code> 时渲染；</li>
+      <li><code>touchstart</code> 记起点，<code>touchmove</code> 用 <code>passive: false</code> + <code>preventDefault()</code> 接管（挡住 iOS 下拉刷新），水平/垂直位移大于 8px 才判定为主方向；</li>
+      <li>跟手：侧栏 <code>transform: translateX(-100% → 0)</code>、顶栏 <code>height: 0 → 48px</code>，松手按位移阈值吸附；</li>
+      <li>手势结束通过 <code>CustomEvent</code> 或 <code>emit</code> 落到 <code>showMobileSidebar</code> / <code>chatChromeOpen</code>；</li>
+      <li>删掉 <code>Dashboard.vue</code> 里 <code>v-if="!showDashboardHeader"</code> 那条 10px 把手；</li>
+      <li>首次引导：<code>localStorage</code> 记一次标记，首次进入在左缘/顶缘各播 1.2s 的一次性动效，之后不再出现。</li>
+    </ol>
+    <div class="alert">
+      <b>必须提前确认的 iOS 约束</b>：Safari 里<b>屏幕最左缘 20px 内右滑 = 浏览器后退</b>，网页基本拦不住。所以左缘热区要想在 iOS 上稳定生效，通常得从<b>左缘内侧（约 24–64px）</b>起步，或者只在 Android / 微信内置浏览器 / PWA 里当主手势。这一点见「iOS 上要注意的坑」这一栏。
+    </div>
+  </div>
+</div>
+
+<script>
+const I = {
+  bars: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16" stroke-linecap="round"/></svg>',
+  home: '<svg width="17" height="17" viewBox="0 0 20 20" fill="currentColor"><path d="M10.7 2.3a1 1 0 00-1.4 0l-7 7a1 1 0 001.4 1.4L4 10.4V17a1 1 0 001 1h2a1 1 0 001-1v-2a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 001 1h2a1 1 0 001-1v-6.6l.3.3a1 1 0 001.4-1.4l-7-7z"/></svg>',
+  moon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" stroke-linejoin="round"/></svg>',
+  up: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14l8-8 8 8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  sidebar: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>',
+  grid: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>',
+  more: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>',
+  chart: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="12" width="4" height="8" rx="1"/><rect x="10" y="7" width="4" height="13" rx="1"/><rect x="16" y="10" width="4" height="10" rx="1"/></svg>',
+  book: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 5.5A2.5 2.5 0 016.5 3H19v18H6.5A2.5 2.5 0 014 18.5v-13z"/><path d="M19 16H6.5a2.5 2.5 0 000 5"/></svg>',
+  plus: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>',
+  send: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M6 11l6-6 6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  shield: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z" stroke-linejoin="round"/><path d="M9.5 12l1.8 1.8 3.4-3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  spark: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" stroke-linejoin="round"/></svg>',
+  clock: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2" stroke-linecap="round"/></svg>',
+  folder: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7.5A1.5 1.5 0 014.5 6H9l2 2h8.5A1.5 1.5 0 0121 9.5v8A1.5 1.5 0 0119.5 19h-15A1.5 1.5 0 013 17.5v-10z" stroke-linejoin="round"/></svg>',
+};
+
+const statusbar = () => `<div class="statusbar"><span>9:40</span><span style="display:flex;align-items:center;gap:4px">▮▮▮ WiFi<span class="bat"></span></span></div>`;
+const dashbar = () => `<div class="dashbar">
+  <span class="sq">${I.bars}</span><span class="home">${I.home} 智能助手</span>
+  <span class="right"><span class="sq">${I.moon}</span><span class="quit">退出</span><span class="sq">${I.up}</span></span></div>`;
+const handleNow = () => `<div class="handle-now"><span class="grip"></span></div>`;
+
+const appbar = () => `<div class="appbar">
+  <span class="icon-btn">${I.sidebar}</span>
+  <div style="min-width:0;flex:1"><div class="t1">EVS AI</div><div class="t2"><span>准备就绪</span><span>((•))</span></div></div>
+  <span class="ghost">${I.more}</span></div>`;
+
+const chatBody = () => `<div class="chat-body">
+  <div class="crumb">对话首页</div><h1 class="hello">早上好</h1>
+  <p class="lead">您好，admin！我是你的智能体助手，很高兴为您服务。</p>
+  <div class="resume"><b>继续</b> 上下文多少 <span>2 天前</span></div>
+  <div class="sec"><span>开始一件事</span><span class="gen">生成推荐</span></div>
+  <div class="card"><div class="row1"><span class="badge">${I.chart}</span><div><div class="kind">数据门户</div><div class="name">查一个数</div></div></div>
+    <p class="desc">用中文问清机房 PUE、负载与能耗趋势。</p><div class="foot"><span>打开数据门户</span><span>↗</span></div></div>
+  <div class="card"><div class="row1"><span class="badge">${I.book}</span><div><div class="kind">知识库</div><div class="name">找一份资料</div></div></div>
+    <p class="desc">从 SOP、手册和内部规范里找答案。</p><div class="foot"><span>打开知识库</span><span>↗</span></div></div>
+</div>`;
+
+const composer = () => `<div class="composer"><div class="composer-box">
+  <div class="composer-ph"><span>今天帮你做些什么？</span><span class="ctx"><i></i>0 / 512k</span></div>
+  <div class="composer-bar"><span class="plus">${I.plus}</span><span class="approve">${I.shield} 自动批准</span>
+    <span class="spacer"></span><span class="model">默认模型 ⌄</span><span class="send">${I.send}</span></div></div></div>`;
+
+const page = (o) => statusbar() + (o.dash ? dashbar() : '') + (o.handle ? handleNow() : '') + appbar() + chatBody() + composer();
+
+const sidebar = (widthPct) => {
+  const item = (ic, t, chev) => `<div class="mi"><span class="ic">${ic}</span>${t}${chev ? '<span class="chev">›</span>' : ''}</div>`;
+  return `<div class="sidebar" style="width:${widthPct}%">
+    <div class="brand"><span class="logo"></span>晋景·智能体平台</div>
+    ${item(I.grid, '新建会话')}${item(I.spark, '专家·技能·连接器', 1)}${item(I.clock, '定时任务')}
+    ${item(I.book, '知识库')}${item(I.folder, '工作空间')}${item(I.grid, '更多', 1)}
+    <div class="sep">会话列表（980）</div>
+    <div class="conv"><span class="g"></span>【TaskCenter 自动化…</div>
+    <div class="conv"><span class="g"></span>【TaskCenter 自动化…</div>
+    <div class="conv"><span class="g"></span>【TaskCenter 自动化…</div></div>`;
+};
+
+const acct = '<div class="vhandle"><span class="bar"></span></div>';
+
+/* 左缘热区 + 手指提示 */
+const leftHot = (opts) => {
+  const o = opts || {};
+  return `${o.show ? '<div class="hot left"></div>' : ''}
+  ${o.label ? `<span class="hot-label" style="left:24px;top:${o.labelTop || '398px'}">左缘热区 20px</span>` : ''}
+  ${o.fingerY ? `<span class="finger" style="left:${o.fingerX || 6}px;top:${o.fingerY}px">${o.arrow || '›'}</span>` : ''}
+  ${o.trail ? `<span class="trail" style="left:2px;top:${o.fingerY + 10}px;width:${o.trail}px;height:6px"></span>` : ''}`;
+};
+
+/* 顶部热区 + 手指提示 */
+const topHot = (opts) => {
+  const o = opts || {};
+  return `${o.show ? '<div class="hot top"></div>' : ''}
+  ${o.label ? `<span class="hot-label" style="left:50%;transform:translateX(-50%);top:${o.labelTop || '20px'}">顶缘热区 16px</span>` : ''}
+  ${o.finger ? `<span class="finger" style="left:50%;margin-left:-13px;top:${o.fingerTop || '18px'}">⌄</span>` : ''}`;
+};
+
+const phone = (inner) => `<div class="phone"><div class="screen">${inner}</div></div>`;
+
+const SCENES = {
+  now: [
+    { tag: '10px', bad: true, cap: '现状：顶部 10px 把手，到侧栏两跳',
+      html: phone(page({ handle: true }) + acct) },
+    { tag: '两跳', cap: '点把手 → 平台顶栏 → 再点 ☰',
+      html: phone(page({ dash: true }) + acct) },
+  ],
+  left: [
+    { tag: '起点', green: true, cap: '手指落在左缘 20px 内，右滑',
+      html: phone(page({}) + acct + leftHot({ show: true, label: true, fingerY: 430, fingerX: 2, arrow: '›' })) },
+    { tag: '跟手', cap: '拖动 40%：侧栏跟着手指出来，遮罩同步变暗',
+      html: phone(`<div class="scrim" style="opacity:.55"></div>` + sidebar(40) +
+        `<div class="scene-tag" style="top:44px">拖到 40%</div>` + acct) },
+    { tag: '展开', cap: '松手吸附到 256px（w-64），一侧按空白关闭',
+      html: phone(`<div class="scrim"></div>` + sidebar(68) + acct) },
+  ],
+  top: [
+    { tag: '起点', cap: '手指落在顶缘 16px，下滑',
+      html: phone(page({}) + acct + topHot({ show: true, label: true, finger: true, fingerTop: 32, labelTop: 64 })) },
+    { tag: '跟手', cap: '下拉 24px：顶栏露出一半，内容整体下移',
+      html: phone(`<div style="height:24px;flex:none;background:#fff;border-bottom:1px solid #e5e7eb;display:flex;align-items:center;justify-content:center;font-size:9px;color:#9ca3af">顶栏露出 24px / 48px</div>` +
+        page({}) + acct) },
+    { tag: '展开', cap: '松手吸附：完整 48px 平台顶栏',
+      html: phone(page({ dash: true }) + acct) },
+  ],
+  both: [
+    { tag: '首次', green: true, cap: '首次进入：左缘一个 ›、顶缘一个 ⌄，各播 1.2s 后消失',
+      html: phone(page({}) + acct +
+        leftHot({ show: true, fingerY: 430, fingerX: 2, arrow: '›' }) +
+        topHot({ show: true, finger: true, fingerTop: 32 }) +
+        `<span class="hot-label" style="left:30px;top:412px">→ 右滑开导航</span>
+         <span class="hot-label" style="left:50%;transform:translateX(-50%);top:64px">↓ 下滑显示顶栏</span>`) },
+    { tag: '之后', cap: '只留两条不可见的透明热区，界面上一根线都没有',
+      html: phone(page({}) + acct +
+        `<div class="scene-tag" style="top:44px">热区不可见 · 0 视觉元素</div>`) },
+    { tag: '两条路', cap: '左缘 → 侧栏（1 步）；顶缘 → 顶栏（再点 ☰）',
+      html: phone(`<div class="scrim"></div>` + sidebar(68) + acct) },
+  ],
+  risk: [
+    { tag: 'iOS', bad: true, cap: '左缘 0–20px：Safari 判为「后退」，网页拦不住',
+      html: phone(page({}) + acct +
+        `<div style="position:absolute;left:0;top:0;bottom:0;width:20px;background:rgba(220,38,38,.18);border-right:1px dashed rgba(220,38,38,.6);z-index:58"></div>
+         <span class="hot-label" style="left:26px;top:250px;background:#dc2626">Safari 后退区</span>`) },
+    { tag: '改法', green: true, cap: '热区从 24px 起、到 64px 止：避开系统手势区',
+      html: phone(page({}) + acct +
+        `<div style="position:absolute;left:24px;top:0;bottom:0;width:40px;background:rgba(15,157,88,.16);border-right:1px dashed rgba(15,157,88,.6);z-index:58"></div>
+         <span class="hot-label" style="left:70px;top:250px;background:#0f9d58">24–64px 可用区</span>`) },
+    { tag: '顶缘', green: true, cap: '顶缘下滑可用：touchmove 里 preventDefault 挡掉下拉刷新',
+      html: phone(page({}) + acct + topHot({ show: true, label: true, labelTop: 52 })) },
+  ],
+};
+
+const NOTES = {
+  now: `<div class="note bad"><h3>要改掉的部分</h3><ul>
+      <li>顶部 10px 把手 + 中间的 4×32 灰条，仍是在顶部留可见元素</li>
+      <li>到侧栏两跳：把手 → 顶栏 → ☰</li>
+    </ul></div>
+    <div class="note"><h3>保留的部分</h3><ul>
+      <li>右侧「我的账号」竖把手<b>不动</b>（本次完全不碰）</li>
+      <li>侧栏状态 <code>showMobileSidebar</code>、顶栏 <code>chatChromeOpen</code> 复用</li>
+    </ul></div>`,
+  left: `<div class="note good"><h3>好在哪</h3><ul>
+      <li><b>一步到导航</b>：不用先唤顶栏再点 ☰</li>
+      <li>跟手，拉多少露多少，跟 iOS 原生侧滑一致</li>
+      <li>左缘是「返回/抽屉」的通用语义位，符合用户既有肌肉记忆</li>
+      <li>侧栏状态与过渡现成，只加位移层</li>
+    </ul></div>
+    <div class="note risk"><h3>注意</h3><ul>
+      <li><b>iOS Safari 左缘 20px 内右滑是浏览器后退</b>，会被系统吃掉 → 见「iOS 上的坑」栏的改法</li>
+      <li>左缘热区会盖住挂件内容左侧 20px 的触摸，需确认挂件左侧 20px 没有可点元素</li>
+      <li>与挂件自己的「会话历史」（点 ◧ 打开的全屏白色列表）是两个东西，建议侧栏里加个小标区分</li>
+    </ul></div>`,
+  top: `<div class="note good"><h3>好在哪</h3><ul>
+      <li>顶部下拉 = 顶栏下来，是最自然的“顶部抽屉”模型</li>
+      <li>位移阈值小（24px）就能吸附，误触代价低</li>
+      <li>顶栏保留了主题 / 退出 / 面包屑，不至于丢功能</li>
+    </ul></div>
+    <div class="note risk"><h3>注意</h3><ul>
+      <li>仍是两跳（顶栏 → ☰），所以它定位是<b>补充</b>不是主入口</li>
+      <li>必须用 <code>passive:false</code> + <code>preventDefault</code> 挡掉 Safari 的下拉刷新，否则会变成刷页面</li>
+      <li>顶缘 16px 会吃掉挂件标题栏右上 ⋮ 的顶部一小块，建议热区只覆盖左侧 70% 宽度</li>
+    </ul></div>`,
+  both: `<div class="note good"><h3>为什么这样分工</h3><ul>
+      <li><b>左缘 → 侧栏</b>：日常最高频（切会话、进知识库/工作空间），一步到位</li>
+      <li><b>顶缘 → 顶栏</b>：低频但必要（主题、退出、面包屑），两跳可接受</li>
+      <li>都不占任何视觉空间，顶部彻底清爽</li>
+      <li>首次进入各提示一次（<code>localStorage</code> 记标记），之后永久安静</li>
+    </ul></div>
+    <div class="note"><h3>首次引导怎么做才不烦</h3><ul>
+      <li>两个提示错开 400ms 出现，各停 1.2s 自动消失，不挡操作（<code>pointer-events:none</code>）</li>
+      <li>只在「移动端 + chat 页 + 首次」三条同时满足时播一次</li>
+      <li>引导消失后热区仍然存在，不影响已学会的用户</li>
+    </ul></div>`,
+  risk: `<div class="note bad"><h3>iOS Safari 的硬约束</h3><ul>
+      <li><b>屏幕最左缘 20px 内右滑 = 浏览器后退</b>，网页的 <code>preventDefault</code> 在边缘基本无效，这是 WebKit 的系统手势优先级</li>
+      <li>所以“从左边缘起手”的右滑，在 iOS Safari 里大概率<b>直接退出页面</b></li>
+      <li>顶部下拉可以救：<code>touchmove</code> 里 <code>passive:false</code> + <code>preventDefault()</code> 能挡掉下拉刷新</li>
+    </ul></div>
+    <div class="note risk"><h3>三个可选改法</h3><ul>
+      <li><b>① 热区内移</b>：从 24px 起、到 64px 止（本栏第二张图），代价是要用户从“稍微靠里”起手</li>
+      <li><b>② 全屏右滑 + 起点判定</b>：任意位置右滑、起点 x &lt; 100px 即判定，Android/微信里体验最好，iOS 仍可能被抢</li>
+      <li><b>③ 分平台</b>：iOS 以顶缘下滑为主入口，左缘右滑作为加分项；Android/微信两者都给</li>
+    </ul></div>
+    <div class="note"><h3>建议</h3><ul>
+      <li>先按 <b>①热区内移</b> 做真机验证（iOS Safari + 微信 + Android Chrome 各测一遍）</li>
+      <li>如果 iOS 上热区内移仍被后退吃掉，就走 <b>③分平台</b>，把顶缘下滑做成 iOS 主入口</li>
+    </ul></div>`,
+};
+
+const panels = document.getElementById('panels');
+const TITLES = {
+  now: ['现状 · 顶部 10px 把手', '顶部一条 10px 白条 + 中间 4×32 灰条，点它唤出顶栏，再点 ☰ 进侧栏。'],
+  left: ['左缘右滑 → 导航侧栏', '手指落在左缘 20px 内向右滑，侧栏跟手滑出，松手按位移阈值吸附。一步直达导航。'],
+  top: ['顶部下滑 → 平台顶栏', '手指落在顶缘 16px 向下滑，顶栏高度跟手增长，松手吸附；顶栏里仍有 ☰ / 主题 / 退出。'],
+  both: ['两个手势并存 + 首次引导（推荐）', '左缘右滑开侧栏（主入口、一步），顶部下滑拉顶栏（补充、两跳）；首次进入各提示一次，之后只留不可见热区。'],
+  risk: ['iOS 上要注意的坑', 'Safari 的左缘后退手势会抢走右滑；顶部下拉则可以用 preventDefault 挡住刷新。这栏给出三种改法。'],
+};
+
+Object.keys(SCENES).forEach((k) => {
+  const [title, desc] = TITLES[k];
+  panels.insertAdjacentHTML('beforeend', `
+    <section class="panel ${k === 'now' ? 'on' : ''}" id="panel-${k}">
+      <div class="panel-head"><h2>${title}</h2><p>${desc}</p></div>
+      <div class="scenes">
+        ${SCENES[k].map((s) => `<div class="scene">
+          <div class="scene-cap"><i class="${s.bad ? 'red' : (s.green ? 'green' : '')}">${s.tag}</i>${s.cap}</div>
+          ${s.html}
+        </div>`).join('')}
+      </div>
+      <div class="notes">${NOTES[k]}</div>
+    </section>`);
+});
+
+document.querySelectorAll('.tabs button').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-selected', 'false'));
+    b.setAttribute('aria-selected', 'true');
+    document.querySelectorAll('.panel').forEach((p) => p.classList.remove('on'));
+    document.getElementById('panel-' + b.dataset.panel).classList.add('on');
+  });
+});
+</script>
+</body>
+</html>

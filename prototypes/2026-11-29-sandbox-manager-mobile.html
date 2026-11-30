@@ -1,0 +1,2092 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="方案对比" />
+  <title>安全沙箱管理 · 移动端响应式布局优化</title>
+  <style>
+    :root {
+      --bg-page: #f1f5f9;
+      --bg-card: #ffffff;
+      --bg-subtle: #f8fafc;
+      --bg-muted: #f1f5f9;
+      --border: #e2e8f0;
+      --border-soft: #eef2f6;
+      --text-main: #0f172a;
+      --text-body: #334155;
+      --text-muted: #64748b;
+      --text-faint: #94a3b8;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.08);
+      --primary-border: rgba(37, 99, 235, 0.24);
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-hover: #be123c;
+      --rose-bg: #fff1f2;
+      --rose-border: #fecdd3;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input { font-family: inherit; }
+
+    /* 顶部演示控制台 */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 10px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .proto-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .proto-badge {
+      background: #1e293b;
+      color: #93c5fd;
+      border: 1px solid #334155;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 11px;
+    }
+    .proto-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .proto-group-label {
+      color: #94a3b8;
+      font-size: 11px;
+      margin-left: 4px;
+    }
+    .proto-seg {
+      display: inline-flex;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .proto-seg button {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .proto-seg button.active {
+      background: var(--primary);
+      color: #fff;
+    }
+    .proto-seg button:hover:not(.active) {
+      color: #fff;
+    }
+
+    /* 说明条 */
+    .summary-strip {
+      max-width: 1360px;
+      margin: 18px auto 0;
+      padding: 0 20px;
+    }
+    .summary-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    }
+    @media (max-width: 960px) {
+      .summary-card { grid-template-columns: 1fr; }
+    }
+    .plan-note {
+      border-left: 3px solid var(--border);
+      padding-left: 12px;
+    }
+    .plan-note.is-bad { border-left-color: #f43f5e; }
+    .plan-note.is-rec { border-left-color: var(--primary); }
+    .plan-note.is-alt { border-left-color: #0ea5e9; }
+    .plan-note-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .tag-rec {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--primary);
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+    .tag-bad {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--rose);
+      background: var(--rose-bg);
+      border: 1px solid var(--rose-border);
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+    .tag-alt {
+      font-size: 10px;
+      font-weight: 700;
+      color: #0284c7;
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+    .plan-note p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    /* 展示舞台 */
+    .stage {
+      max-width: 1360px;
+      margin: 20px auto 40px;
+      padding: 0 20px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 28px;
+      align-items: flex-start;
+    }
+
+    /* 手机外壳容器 */
+    .phone-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .phone-col.hidden { display: none; }
+    .phone-caption {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 4px;
+    }
+    .phone-caption-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .phone-caption-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .phone-frame {
+      width: var(--phone-w, 375px);
+      height: var(--phone-h, 740px);
+      background: #0f172a;
+      border-radius: 38px;
+      padding: 10px;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+      position: relative;
+      transition: width 0.2s ease, height 0.2s ease;
+    }
+    .phone-screen {
+      width: 100%;
+      height: 100%;
+      background: #ffffff;
+      border-radius: 28px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* 模拟系统顶部状态栏 */
+    .ios-statusbar {
+      height: 26px;
+      flex-shrink: 0;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #0f172a;
+      border-bottom: 1px solid rgba(226, 232, 240, 0.4);
+      user-select: none;
+    }
+    .ios-statusbar.dark-backdrop {
+      background: #64748b;
+      color: #f8fafc;
+      border-bottom: none;
+    }
+    .ios-notch {
+      width: 74px;
+      height: 14px;
+      background: #0f172a;
+      border-radius: 999px;
+    }
+
+    /* ============================================================
+       现状复现（Bad State）样式：1:1 还原问题截图
+       ============================================================ */
+    .bad-backdrop {
+      flex: 1;
+      background: linear-gradient(180deg, #64748b 0%, #475569 100%);
+      padding: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .bad-modal {
+      width: 100%;
+      height: 86%;
+      background: #ffffff;
+      border-radius: 16px;
+      border: 1px solid #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 20px 40px rgba(15, 23, 42, 0.35);
+    }
+    .bad-header {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 16px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .bad-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .bad-header-right {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: #64748b;
+    }
+    .bad-kpi {
+      flex-shrink: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border-bottom: 1px solid #e2e8f0;
+      background: #f8fafc;
+    }
+    .bad-kpi-item {
+      padding: 10px 14px;
+      border-top: 1px solid #e2e8f0;
+      position: relative;
+    }
+    .bad-kpi-item:first-child {
+      border-top: none;
+      background: #ffffff;
+    }
+    .bad-kpi-item:first-child::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: var(--primary);
+    }
+    .bad-toolbar {
+      flex-shrink: 0;
+      padding: 10px 16px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .bad-callout {
+      position: absolute;
+      left: 14px;
+      right: 14px;
+      bottom: 14px;
+      background: rgba(15, 23, 42, 0.9);
+      color: #fecdd3;
+      border: 1px solid rgba(244, 63, 94, 0.45);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 11px;
+      line-height: 1.45;
+      backdrop-filter: blur(4px);
+    }
+
+    /* ============================================================
+       优化方案公共组件样式（方案 A & 方案 B）
+       ============================================================ */
+    .sb-app {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: #f8fafc;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* 顶栏：移动端两行紧凑设计 */
+    .sb-header {
+      flex-shrink: 0;
+      background: #ffffff;
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      z-index: 10;
+    }
+    .sb-header-row1 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .sb-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex: 1;
+    }
+    .sb-icon-box {
+      width: 30px;
+      height: 30px;
+      flex-shrink: 0;
+      border-radius: 8px;
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .sb-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-main);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.3;
+    }
+    .sb-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .sb-icon-btn {
+      height: 30px;
+      min-width: 30px;
+      padding: 0 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text-body);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .sb-icon-btn:hover { background: #f8fafc; border-color: #cbd5e1; }
+    .sb-icon-btn.square { padding: 0; width: 30px; color: var(--text-muted); }
+
+    .sb-header-row2 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .sb-scope-pill {
+      display: inline-flex;
+      align-items: center;
+      max-width: 58%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      border-radius: 999px;
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      padding: 1px 8px;
+    }
+    .sb-meta-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .sb-auto-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .sb-auto-check input {
+      width: 13px;
+      height: 13px;
+      accent-color: var(--primary);
+      margin: 0;
+    }
+
+    /* 主体单一滚动容器 */
+    .sb-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      background: #f8fafc;
+    }
+    .sb-scroll::-webkit-scrollbar { width: 5px; }
+    .sb-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+
+    /* 方案 A：2x2 紧致 KPI 网格（修正十字分割线） */
+    .kpi-grid-a {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #e2e8f0;
+      gap: 1px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .kpi-cell-a {
+      border: none;
+      background: #f8fafc;
+      padding: 9px 12px;
+      text-align: left;
+      cursor: pointer;
+      position: relative;
+      transition: background 0.15s;
+    }
+    .kpi-cell-a:hover { background: #ffffff; }
+    .kpi-cell-a.active { background: #ffffff; }
+    .kpi-cell-a.active::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: var(--primary);
+    }
+    .kpi-label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.3;
+    }
+    .kpi-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .kpi-val-row {
+      margin-top: 2px;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .kpi-num {
+      font-size: 18px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+    .kpi-sub {
+      font-size: 10px;
+      color: var(--text-faint);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 方案 B：4 列超紧凑单排数字条 */
+    .kpi-strip-b {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      background: #e2e8f0;
+      gap: 1px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .kpi-cell-b {
+      border: none;
+      background: #f8fafc;
+      padding: 8px 4px;
+      text-align: center;
+      cursor: pointer;
+      position: relative;
+      transition: background 0.15s;
+    }
+    .kpi-cell-b.active { background: #ffffff; }
+    .kpi-cell-b.active::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: var(--primary);
+    }
+    .kpi-cell-b .kpi-num { font-size: 17px; display: block; }
+    .kpi-cell-b .kpi-b-lbl {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* 吸顶工具栏（搜索 + 一键清理） */
+    .sb-toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 8;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(6px);
+      border-bottom: 1px solid var(--border-soft);
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .sb-search-box {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+    }
+    .sb-search-icon {
+      position: absolute;
+      left: 9px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-faint);
+      pointer-events: none;
+    }
+    .sb-search-input {
+      width: 100%;
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      padding: 0 10px 0 30px;
+      font-size: 12px;
+      color: var(--text-main);
+      outline: none;
+      transition: all 0.15s;
+    }
+    .sb-search-input:focus {
+      background: #ffffff;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+    }
+    .sb-clean-btn {
+      flex-shrink: 0;
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid var(--rose-border);
+      background: var(--rose-bg);
+      color: var(--rose);
+      padding: 0 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .sb-clean-btn:hover:not(:disabled) { background: #ffe4e6; }
+    .sb-clean-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* 批量选择提示条 */
+    .sb-batch-bar {
+      background: #eff6ff;
+      border-bottom: 1px solid #bfdbfe;
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 11.5px;
+      color: #1e40af;
+    }
+    .sb-batch-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sb-batch-btn {
+      flex: 1;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: var(--text-body);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .sb-batch-btn.danger {
+      border-color: var(--rose);
+      background: var(--rose);
+      color: #ffffff;
+    }
+    .sb-batch-btn.ghost {
+      flex: 0 0 auto;
+      padding: 0 10px;
+      color: var(--text-muted);
+    }
+
+    /* 全选轻条 */
+    .sb-list-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px 4px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .sb-select-all {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .sb-select-all input {
+      width: 14px;
+      height: 14px;
+      accent-color: var(--primary);
+      margin: 0;
+    }
+
+    /* 移动端实例卡片列表 */
+    .sb-card-list {
+      padding: 6px 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sb-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .sb-card.selected {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.25);
+    }
+    .sb-card-body {
+      padding: 11px 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sb-card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .sb-card-user {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .sb-card-user input {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--primary);
+      margin: 0;
+      flex-shrink: 0;
+    }
+    .sb-user-name {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-main);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sb-badges {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .pill-state {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 999px;
+      padding: 1.5px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .pill-state.ok { background: var(--emerald-bg); border-color: var(--emerald-border); color: var(--emerald); }
+    .pill-state.warn { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber); }
+    .pill-state.bad { background: var(--rose-bg); border-color: var(--rose-border); color: var(--rose); }
+    .pill-cat {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      padding: 1.5px 7px;
+      font-size: 10px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .pill-cat.managed { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary); }
+    .pill-cat.orphan { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber); }
+    .pill-cat.zombie { background: #f1f5f9; border-color: #cbd5e1; color: #475569; }
+
+    /* 容器标识行 */
+    .sb-ident {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .sb-cname-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+    .sb-cname {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-body);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sb-copy-btn {
+      flex-shrink: 0;
+      border: none;
+      background: transparent;
+      color: var(--text-faint);
+      padding: 2px;
+      border-radius: 4px;
+      cursor: pointer;
+      display: inline-flex;
+    }
+    .sb-copy-btn:hover { background: #f1f5f9; color: var(--primary); }
+    .sb-csub {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* 指标 2 列浅灰盒 */
+    .sb-metrics {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      background: #f8fafc;
+      border: 1px solid #eef2f6;
+      border-radius: 8px;
+      padding: 8px 9px;
+    }
+    .sb-metric-col {
+      min-width: 0;
+    }
+    .sb-metric-title {
+      font-size: 10px;
+      color: var(--text-faint);
+      margin-bottom: 2px;
+    }
+    .sb-metric-main {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-main);
+      line-height: 1.3;
+    }
+    .sb-metric-main.mono { font-family: var(--font-mono); font-size: 11.5px; }
+    .sb-metric-main.warn { color: var(--amber); }
+    .sb-metric-main.bad { color: var(--rose); }
+    .sb-metric-sub {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      line-height: 1.35;
+      margin-top: 2px;
+    }
+    .sb-metric-note {
+      font-size: 10px;
+      color: var(--text-faint);
+      line-height: 1.3;
+      margin-top: 2px;
+    }
+
+    /* 卡片底部 3 按钮操作条 */
+    .sb-card-actions {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr 1fr;
+      border-top: 1px solid #eef2f6;
+      background: #fcfcfd;
+    }
+    .sb-card-btn {
+      border: none;
+      border-right: 1px solid #eef2f6;
+      background: transparent;
+      height: 36px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-body);
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .sb-card-btn:last-child { border-right: none; }
+    .sb-card-btn:hover { background: #f1f5f9; }
+    .sb-card-btn.danger {
+      color: var(--rose);
+      font-weight: 600;
+    }
+    .sb-card-btn.danger:hover { background: var(--rose-bg); }
+
+    /* 底部极简状态栏 */
+    .sb-footer {
+      flex-shrink: 0;
+      background: #ffffff;
+      border-top: 1px solid var(--border);
+      padding: 7px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* 空状态 */
+    .sb-empty {
+      padding: 44px 20px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .sb-empty strong {
+      display: block;
+      font-size: 13.5px;
+      color: var(--text-main);
+      margin-bottom: 4px;
+    }
+
+    /* ============================================================
+       移动端全宽详情与日志抽屉
+       ============================================================ */
+    .sb-drawer {
+      position: absolute;
+      inset: 0;
+      z-index: 25;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .sb-drawer.open { transform: translateX(0); }
+    .sb-drawer-header {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: #ffffff;
+    }
+    .sb-drawer-back {
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: var(--text-body);
+      font-size: 12px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .sb-drawer-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .sb-kv-box {
+      display: grid;
+      grid-template-columns: 74px 1fr;
+      gap: 7px 10px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 11.5px;
+    }
+    .sb-kv-k { color: var(--text-muted); }
+    .sb-kv-v {
+      color: var(--text-main);
+      font-family: var(--font-mono);
+      word-break: break-all;
+    }
+    .sb-log-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .sb-log-pre {
+      margin: 0;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 11px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .sb-drawer-footer {
+      flex-shrink: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      background: #f8fafc;
+    }
+    .sb-btn-sec {
+      height: 36px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text-body);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sb-btn-danger {
+      height: 36px;
+      border-radius: 8px;
+      border: none;
+      background: var(--rose);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* 二次确认弹窗（手机内模拟） */
+    .sb-confirm-mask {
+      position: absolute;
+      inset: 0;
+      z-index: 35;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .sb-confirm-mask.open { display: flex; }
+    .sb-confirm-box {
+      width: 100%;
+      background: #ffffff;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      overflow: hidden;
+      box-shadow: 0 20px 40px rgba(15, 23, 42, 0.25);
+    }
+    .sb-confirm-body { padding: 16px; }
+    .sb-confirm-title { margin: 0; font-size: 14px; font-weight: 700; color: var(--text-main); }
+    .sb-confirm-desc { margin: 8px 0 0; font-size: 12px; color: var(--text-body); line-height: 1.55; }
+    .sb-confirm-warn {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--amber-bg);
+      border: 1px solid var(--amber-border);
+      color: #92400e;
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .sb-confirm-foot {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 10px 14px;
+      border-top: 1px solid var(--border-soft);
+      background: #f8fafc;
+    }
+
+    /* Toast */
+    .proto-toast {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: #0f172a;
+      color: #ffffff;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s;
+      z-index: 90;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.25);
+    }
+    .proto-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 顶部交互演示控制条 -->
+  <div class="proto-bar">
+    <div class="proto-bar-left">
+      <span class="proto-badge">移动端优化 · 交互原型</span>
+      <strong style="font-size:13px; color:#fff;">安全沙箱容器/Pod 管理弹层</strong>
+      <span style="color:#94a3b8;">（桌面端保持原 7 列弹窗不变，仅优化 &lt;768px 移动端视图）</span>
+    </div>
+    <div class="proto-controls">
+      <span class="proto-group-label">对比视角</span>
+      <div class="proto-seg" id="seg-view">
+        <button data-val="compare" class="active">三栏并排对比</button>
+        <button data-val="planA">仅看方案 A</button>
+        <button data-val="planB">仅看方案 B</button>
+      </div>
+
+      <span class="proto-group-label">机型宽度</span>
+      <div class="proto-seg" id="seg-width">
+        <button data-val="375" class="active">375px (SE/Mini)</button>
+        <button data-val="390">390px (主流)</button>
+        <button data-val="430">430px (Plus)</button>
+      </div>
+
+      <span class="proto-group-label">后端</span>
+      <div class="proto-seg" id="seg-backend">
+        <button data-val="docker" class="active">Docker</button>
+        <button data-val="k8s">K8s Pod</button>
+      </div>
+
+      <span class="proto-group-label">数据场景</span>
+      <div class="proto-seg" id="seg-dataset">
+        <button data-val="screenshot" class="active">截图同款 (2台)</button>
+        <button data-val="stress">压测混杂 (5台含孤儿/僵死)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 方案取舍说明条 -->
+  <div class="summary-strip">
+    <div class="summary-card">
+      <div class="plan-note is-bad">
+        <div class="plan-note-title">现状问题复现 <span class="tag-bad">当前线上</span></div>
+        <p>头部左右硬挤导致标题/副标题竖排占去半屏；4 块 <code>shrink-0</code> 叠满 86vh，列表主体被压成 0 高度；KPI 2×2 边框错位；桌面 7 列宽表在手机上难以操作。</p>
+      </div>
+      <div class="plan-note is-rec">
+        <div class="plan-note-title">方案 A：2×2 紧致 KPI + 卡片流 <span class="tag-rec">推荐</span></div>
+        <p>移动端全屏展开 + 两行紧凑顶栏（立省 ~200px）；KPI 保留语义副文案并修正十字分割线，和工具条、卡片列表共用单一滚动流（搜索条轻吸顶）；点击卡片可全屏滑出日志详情。</p>
+      </div>
+      <div class="plan-note is-alt">
+        <div class="plan-note-title">方案 B：4 列极简数字条 + 卡片流 <span class="tag-alt">更省高度</span></div>
+        <p>其余与方案 A 相同，但将 KPI 进一步压成 1 行 4 列纯数字切换条（省去约 52px 垂直空间），首屏能直接多露出半张实例卡片；代价是少了「注册表内活跃 / Exited」等副说明。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 手机展示区 -->
+  <div class="stage" id="stage">
+    <!-- 列 1：现状复现 -->
+    <div class="phone-col" id="col-bad">
+      <div class="phone-caption">
+        <div class="phone-caption-title">现状复现 <span class="tag-bad">问题态</span></div>
+        <div class="phone-caption-sub" data-size-label>375 × 740</div>
+      </div>
+      <div class="phone-frame">
+        <div class="phone-screen">
+          <div class="ios-statusbar dark-backdrop">
+            <span>19:32</span>
+            <div class="ios-notch"></div>
+            <span>5G 92%</span>
+          </div>
+          <div class="bad-backdrop">
+            <div class="bad-modal">
+              <div class="bad-header">
+                <div class="bad-header-left">
+                  <div class="sb-icon-box" style="width:36px;height:36px;">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>
+                  </div>
+                  <div style="min-width:0;">
+                    <div style="font-size:15px;font-weight:700;line-height:1.35;color:#0f172a;">Docker 沙箱容器管理</div>
+                    <div style="margin-top:4px;display:inline-block;border:1px solid rgba(37,99,235,.25);background:rgba(37,99,235,.06);color:#2563eb;border-radius:14px;padding:2px 8px;font-family:var(--font-mono);font-size:11px;line-height:1.35;">label: agentscope.workspace=true</div>
+                    <div style="margin-top:4px;font-size:11px;color:#64748b;line-height:1.45;">宿主机 Docker Daemon 实时视图（仅展示带平台标签的沙箱容器） · 最后刷新：19:32:31</div>
+                  </div>
+                </div>
+                <div class="bad-header-right">
+                  <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;"><input type="checkbox" style="margin:0;">15s 自动刷新</label>
+                  <button class="sb-icon-btn" style="height:28px;font-size:11px;">刷新</button>
+                  <button class="sb-icon-btn square" style="height:28px;width:28px;">✕</button>
+                </div>
+              </div>
+              <div class="bad-kpi">
+                <div class="bad-kpi-item">
+                  <div class="kpi-label">全部沙箱实例</div>
+                  <div class="kpi-val-row"><span class="kpi-num">2</span><span class="kpi-sub">总计</span></div>
+                </div>
+                <div class="bad-kpi-item">
+                  <div class="kpi-label"><span class="kpi-dot" style="background:#10b981;"></span>进程受管 · 运行中</div>
+                  <div class="kpi-val-row"><span class="kpi-num" style="color:#059669;">2</span><span class="kpi-sub">注册表内活跃</span></div>
+                </div>
+                <div class="bad-kpi-item">
+                  <div class="kpi-label"><span class="kpi-dot" style="background:#f59e0b;"></span>孤儿残留 · 运行中</div>
+                  <div class="kpi-val-row"><span class="kpi-num" style="color:#d97706;">0</span><span class="kpi-sub">脱离注册表</span></div>
+                </div>
+                <div class="bad-kpi-item">
+                  <div class="kpi-label"><span class="kpi-dot" style="background:#f43f5e;"></span>僵死 / 异常终态</div>
+                  <div class="kpi-val-row"><span class="kpi-num" style="color:#e11d48;">0</span><span class="kpi-sub">Exited / Dead / OOM</span></div>
+                </div>
+              </div>
+              <div class="bad-toolbar">
+                <div class="sb-search-box" style="width:240px;">
+                  <input class="sb-search-input" placeholder="搜索用户名、容器/Pod 名、ID 或技" disabled />
+                </div>
+              </div>
+            </div>
+            <div class="bad-callout">
+              ⚠ 头部 + KPI + 搜索框全为 <code>shrink-0</code>，列表主体空间被挤到 0px，在手机上根本看不到容器列表。
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 列 2：方案 A（推荐） -->
+    <div class="phone-col" id="col-planA">
+      <div class="phone-caption">
+        <div class="phone-caption-title">方案 A · 2×2 紧致 KPI <span class="tag-rec">推荐 · 可交互</span></div>
+        <div class="phone-caption-sub" data-size-label>375 × 740</div>
+      </div>
+      <div class="phone-frame">
+        <div class="phone-screen">
+          <div class="ios-statusbar">
+            <span>19:32</span>
+            <div class="ios-notch"></div>
+            <span>5G 92%</span>
+          </div>
+          <div class="sb-app" id="app-planA"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 列 3：方案 B（超紧凑数字条） -->
+    <div class="phone-col" id="col-planB">
+      <div class="phone-caption">
+        <div class="phone-caption-title">方案 B · 4 列单排数字条 <span class="tag-alt">更省高度 · 可交互</span></div>
+        <div class="phone-caption-sub" data-size-label>375 × 740</div>
+      </div>
+      <div class="phone-frame">
+        <div class="phone-screen">
+          <div class="ios-statusbar">
+            <span>19:32</span>
+            <div class="ios-notch"></div>
+            <span>5G 92%</span>
+          </div>
+          <div class="sb-app" id="app-planB"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="proto-toast" id="proto-toast"></div>
+
+  <script>
+    // 真实感模拟数据
+    const DATASETS = {
+      screenshot: {
+        docker: [
+          {
+            id: 'b23cbfa00a8a91d0e8c',
+            short_id: 'b23cbfa00a8a',
+            name: 'as_ws_demo2__8-a74120bacb36',
+            user_key: 'demo2__8',
+            skill_token: 'a74120bacb36',
+            image: 'agentscope-workspace:087addb4',
+            runtime_state: 'running',
+            state_detail: 'Up 54 minutes',
+            category: 'managed',
+            age_text: '54 分钟',
+            idle_sub: '86 分钟后空闲回收',
+            idle_note: '受管引用 · 阈值放宽 4×（基础 30 分钟）',
+            mem_text: '—',
+            res_sub: 'CPU — · PIDs —',
+            init_enabled: true,
+            created_at: '2026-11-29 18:38:14',
+            mounts: ['/data/workspaces/demo2__8 -> /workspace (rw)', '/data/skills/a74120bacb36 -> /skills (ro)'],
+            logs: '[18:38:15] tini v0.19.0 started (pid 1)\n[18:38:16] sandbox-gateway listening on 0.0.0.0:8080\n[18:39:02] exec bash: python3 scripts/parse_report.py\n[18:39:04] exit_code=0 elapsed=1.82s\n[19:12:41] heartbeat ok refcount=1',
+          },
+          {
+            id: '067ce2fbc34c21a904f',
+            short_id: '067ce2fbc34c',
+            name: 'as_ws_admin__1-054a72882fdd',
+            user_key: 'admin__1',
+            skill_token: '054a72882fdd',
+            image: 'agentscope-workspace:087addb4',
+            runtime_state: 'running',
+            state_detail: 'Up 4 minutes',
+            category: 'managed',
+            age_text: '4 分钟',
+            idle_sub: '116 分钟后空闲回收',
+            idle_note: '受管引用 · 阈值放宽 4×（基础 30 分钟）',
+            mem_text: '64 MiB / 2.00 GiB',
+            res_sub: 'CPU 0.1% · PIDs 3/512',
+            init_enabled: true,
+            created_at: '2026-11-29 19:28:09',
+            mounts: ['/data/workspaces/admin__1 -> /workspace (rw)', '/data/skills/054a72882fdd -> /skills (ro)'],
+            logs: '[19:28:10] tini v0.19.0 started (pid 1)\n[19:28:11] sandbox-gateway ready\n[19:29:44] read_file /workspace/quarterly_kpi.xlsx\n[19:31:55] heartbeat ok refcount=1',
+          },
+        ],
+        k8s: [
+          {
+            id: 'pod-as-ws-demo2-8-a74120',
+            short_id: 'uid-91c8e2a4',
+            name: 'as-ws-demo2-8-a74120bacb36',
+            user_key: 'demo2__8',
+            skill_token: 'a74120bacb36',
+            image: 'registry.internal/agentscope-ws:087addb',
+            runtime_state: 'Running',
+            state_detail: 'Running · 1/1',
+            category: 'managed',
+            age_text: '54 分钟',
+            idle_sub: '86 分钟后空闲回收',
+            idle_note: '受管引用 · 阈值放宽 4×（基础 30 分钟）',
+            mem_text: '128 MiB / 2.00 GiB',
+            res_sub: 'CPU 24m · PVC workspace-pvc',
+            node_or_host: 'k8s-worker-03 (10.244.3.81)',
+            created_at: '2026-11-29 18:38:14',
+            mounts: ['pvc:workspace-pvc/demo2__8 -> /workspace (rw)'],
+            logs: '[18:38:16] Pod scheduled on k8s-worker-03\n[18:38:19] sandbox-gateway ready on :8080\n[19:30:11] heartbeat ok refcount=1',
+          },
+          {
+            id: 'pod-as-ws-admin-1-054a72',
+            short_id: 'uid-34b0f71d',
+            name: 'as-ws-admin-1-054a72882fdd',
+            user_key: 'admin__1',
+            skill_token: '054a72882fdd',
+            image: 'registry.internal/agentscope-ws:087addb',
+            runtime_state: 'Running',
+            state_detail: 'Running · 1/1',
+            category: 'managed',
+            age_text: '4 分钟',
+            idle_sub: '116 分钟后空闲回收',
+            idle_note: '受管引用 · 阈值放宽 4×（基础 30 分钟）',
+            mem_text: '64 MiB / 2.00 GiB',
+            res_sub: 'CPU 8m · PVC workspace-pvc',
+            node_or_host: 'k8s-worker-01 (10.244.1.42)',
+            created_at: '2026-11-29 19:28:09',
+            mounts: ['pvc:workspace-pvc/admin__1 -> /workspace (rw)'],
+            logs: '[19:28:11] Pod ready\n[19:31:50] exec: ls -la /workspace',
+          },
+        ],
+      },
+      stress: {
+        docker: [
+          {
+            id: 'b23cbfa00a8a91d0e8c',
+            short_id: 'b23cbfa00a8a',
+            name: 'as_ws_demo2__8-a74120bacb36',
+            user_key: 'demo2__8',
+            skill_token: 'a74120bacb36',
+            image: 'agentscope-workspace:087addb4',
+            runtime_state: 'running',
+            state_detail: 'Up 54 minutes',
+            category: 'managed',
+            age_text: '54 分钟',
+            idle_sub: '86 分钟后空闲回收',
+            idle_note: '受管引用 · 阈值放宽 4×（基础 30 分钟）',
+            mem_text: '142 MiB / 2.00 GiB',
+            res_sub: 'CPU 1.4% · PIDs 6/512',
+            init_enabled: true,
+            created_at: '2026-11-29 18:38:14',
+            mounts: ['/data/workspaces/demo2__8 -> /workspace (rw)'],
+            logs: '[18:38:15] tini started\n[19:12:41] heartbeat ok refcount=1',
+          },
+          {
+            id: '067ce2fbc34c21a904f',
+            short_id: '067ce2fbc34c',
+            name: 'as_ws_admin__1-054a72882fdd',
+            user_key: 'admin__1',
+            skill_token: '054a72882fdd',
+            image: 'agentscope-workspace:087addb4',
+            runtime_state: 'running',
+            state_detail: 'Up 4 minutes',
+            category: 'managed',
+            age_text: '4 分钟',
+            idle_sub: '116 分钟后空闲回收',
+            idle_note: '受管引用 · 阈值放宽 4×（基础 30 分钟）',
+            mem_text: '64 MiB / 2.00 GiB',
+            res_sub: 'CPU 0.1% · PIDs 3/512',
+            init_enabled: true,
+            created_at: '2026-11-29 19:28:09',
+            mounts: ['/data/workspaces/admin__1 -> /workspace (rw)'],
+            logs: '[19:28:10] sandbox-gateway ready',
+          },
+          {
+            id: '9e88ac145b20ff21901',
+            short_id: '9e88ac145b20',
+            name: 'as_ws_chenxl__3-890c11f402aa',
+            user_key: 'chenxl__3',
+            skill_token: '890c11f402aa',
+            image: 'agentscope-workspace:087addb4',
+            runtime_state: 'running',
+            state_detail: 'Up 28 hours',
+            category: 'orphan',
+            age_text: '1 天 4 小时',
+            age_tone: 'warn',
+            idle_sub: '脱离进程注册表（待对账）',
+            idle_note: '',
+            mem_text: '318 MiB / 2.00 GiB',
+            res_sub: 'CPU 0.0% · PIDs 4/512',
+            init_enabled: true,
+            created_at: '2026-11-28 15:10:02',
+            mounts: ['/data/workspaces/chenxl__3 -> /workspace (rw)'],
+            logs: '[15:10:03] sandbox-gateway ready\n[15:42:11] peer disconnected (backend restarted)',
+          },
+          {
+            id: '4f102bc88e1102a74d1',
+            short_id: '4f102bc88e11',
+            name: 'as_ws_zhangwei__14-31fe89c01d',
+            user_key: 'zhangwei__14',
+            skill_token: '31fe89c01d',
+            image: 'agentscope-workspace:071c02a1',
+            runtime_state: 'running',
+            state_detail: 'Up 3 hours',
+            category: 'orphan',
+            age_text: '3 小时 12 分',
+            idle_sub: '脱离进程注册表（待对账）',
+            idle_note: '',
+            mem_text: '96 MiB / 2.00 GiB',
+            res_sub: 'CPU 0.2% · PIDs 2/512',
+            init_enabled: false,
+            created_at: '2026-11-29 16:20:00',
+            mounts: ['/data/workspaces/zhangwei__14 -> /workspace (rw)'],
+            logs: '[16:20:01] legacy container without tini',
+          },
+          {
+            id: 'c71aa902be8f00412c9',
+            short_id: 'c71aa902be8f',
+            name: 'as_ws_linna__22-7b4d22e91103',
+            user_key: 'linna__22',
+            skill_token: '7b4d22e91103',
+            image: 'agentscope-workspace:087addb4',
+            runtime_state: 'exited',
+            state_detail: 'Exited (137) · OOM',
+            category: 'zombie',
+            oom_killed: true,
+            age_text: '9 小时 45 分',
+            age_tone: 'bad',
+            idle_sub: '异常终态（可立即清理）',
+            idle_note: '',
+            mem_text: '— / 2.00 GiB',
+            res_sub: 'CPU — · PIDs —',
+            init_enabled: true,
+            created_at: '2026-11-29 09:47:10',
+            mounts: ['/data/workspaces/linna__22 -> /workspace (rw)'],
+            logs: '[09:50:12] python3 train_local.py\n[09:51:04] Memory cgroup out of memory: Killed process 142 (python3)\n[09:51:04] exit_code=137 (OOMKilled)',
+          },
+        ],
+        k8s: [
+          {
+            id: 'pod-1',
+            short_id: 'uid-91c8e2a4',
+            name: 'as-ws-demo2-8-a74120bacb36',
+            user_key: 'demo2__8',
+            skill_token: 'a74120bacb36',
+            image: 'registry.internal/agentscope-ws:087addb',
+            runtime_state: 'Running',
+            state_detail: 'Running · 1/1',
+            category: 'managed',
+            age_text: '54 分钟',
+            idle_sub: '86 分钟后空闲回收',
+            idle_note: '受管引用 · 阈值放宽 4×（基础 30 分钟）',
+            mem_text: '142 MiB / 2.00 GiB',
+            res_sub: 'CPU 24m · PVC workspace',
+            node_or_host: 'k8s-worker-03 (10.244.3.81)',
+            created_at: '2026-11-29 18:38:14',
+            mounts: ['pvc:workspace/demo2__8 -> /workspace'],
+            logs: '[18:38:19] sandbox-gateway ready',
+          },
+          {
+            id: 'pod-2',
+            short_id: 'uid-34b0f71d',
+            name: 'as-ws-admin-1-054a72882fdd',
+            user_key: 'admin__1',
+            skill_token: '054a72882fdd',
+            image: 'registry.internal/agentscope-ws:087addb',
+            runtime_state: 'Running',
+            state_detail: 'Running · 1/1',
+            category: 'managed',
+            age_text: '4 分钟',
+            idle_sub: '116 分钟后空闲回收',
+            idle_note: '受管引用 · 阈值放宽 4×（基础 30 分钟）',
+            mem_text: '64 MiB / 2.00 GiB',
+            res_sub: 'CPU 8m · PVC workspace',
+            node_or_host: 'k8s-worker-01 (10.244.1.42)',
+            created_at: '2026-11-29 19:28:09',
+            mounts: ['pvc:workspace/admin__1 -> /workspace'],
+            logs: '[19:28:11] Pod ready',
+          },
+          {
+            id: 'pod-3',
+            short_id: 'uid-77ac1209',
+            name: 'as-ws-chenxl-3-890c11f402aa',
+            user_key: 'chenxl__3',
+            skill_token: '890c11f402aa',
+            image: 'registry.internal/agentscope-ws:087addb',
+            runtime_state: 'Running',
+            state_detail: 'Running · 1/1',
+            category: 'orphan',
+            age_text: '1 天 4 小时',
+            age_tone: 'warn',
+            idle_sub: '脱离进程注册表（待对账）',
+            idle_note: '',
+            mem_text: '318 MiB / 2.00 GiB',
+            res_sub: 'CPU 2m · PVC workspace',
+            node_or_host: 'k8s-worker-02 (10.244.2.15)',
+            created_at: '2026-11-28 15:10:02',
+            mounts: ['pvc:workspace/chenxl__3 -> /workspace'],
+            logs: '[15:42:11] orphan pod detected after rolling update',
+          },
+          {
+            id: 'pod-4',
+            short_id: 'uid-e891cc03',
+            name: 'as-ws-linna-22-7b4d22e91103',
+            user_key: 'linna__22',
+            skill_token: '7b4d22e91103',
+            image: 'registry.internal/agentscope-ws:087addb',
+            runtime_state: 'Failed',
+            state_detail: 'OOMKilled · Failed',
+            category: 'zombie',
+            oom_killed: true,
+            age_text: '9 小时 45 分',
+            age_tone: 'bad',
+            idle_sub: '异常终态（可立即清理）',
+            idle_note: '',
+            mem_text: '— / 2.00 GiB',
+            res_sub: 'CPU — · PVC workspace',
+            node_or_host: 'k8s-worker-04 (10.244.4.19)',
+            created_at: '2026-11-29 09:47:10',
+            mounts: ['pvc:workspace/linna__22 -> /workspace'],
+            logs: '[09:51:04] OOMKilled (exit 137)',
+          },
+        ],
+      },
+    };
+
+    const globalCfg = {
+      view: 'compare',
+      width: 375,
+      backend: 'docker',
+      dataset: 'screenshot',
+    };
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('proto-toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    // 创建可交互的移动端沙箱管理实例
+    function createSandboxInstance(mountId, variant) {
+      const root = document.getElementById(mountId);
+      const state = {
+        items: [],
+        filter: 'all',
+        keyword: '',
+        selected: new Set(),
+        autoRefresh: false,
+        lastRefreshed: '19:32:31',
+        detailId: null,
+        confirm: null,
+      };
+
+      function resetData() {
+        const raw = DATASETS[globalCfg.dataset][globalCfg.backend];
+        state.items = raw.map(x => ({ ...x }));
+        state.filter = 'all';
+        state.keyword = '';
+        state.selected = new Set();
+        state.detailId = null;
+        state.confirm = null;
+        render();
+      }
+
+      function getSummary() {
+        const s = { all: state.items.length, managed: 0, orphan: 0, zombie: 0 };
+        state.items.forEach(i => { if (s[i.category] !== undefined) s[i.category]++; });
+        return s;
+      }
+
+      function getFiltered() {
+        const q = state.keyword.trim().toLowerCase();
+        return state.items.filter(i => {
+          if (state.filter !== 'all' && i.category !== state.filter) return false;
+          if (!q) return true;
+          return (
+            i.user_key.toLowerCase().includes(q) ||
+            i.name.toLowerCase().includes(q) ||
+            i.short_id.toLowerCase().includes(q) ||
+            i.skill_token.toLowerCase().includes(q)
+          );
+        });
+      }
+
+      function render() {
+        const isK8s = globalCfg.backend === 'k8s';
+        const sum = getSummary();
+        const staleCount = sum.orphan + sum.zombie;
+        const list = getFiltered();
+        const allSelected = list.length > 0 && list.every(i => state.selected.has(i.id));
+        const detailItem = state.detailId ? state.items.find(i => i.id === state.detailId) : null;
+
+        const kpiHtml = variant === 'planA'
+          ? `
+            <div class="kpi-grid-a">
+              <button type="button" class="kpi-cell-a ${state.filter === 'all' ? 'active' : ''}" data-filter="all">
+                <div class="kpi-label">全部沙箱实例</div>
+                <div class="kpi-val-row"><span class="kpi-num" style="color:#0f172a;">${sum.all}</span><span class="kpi-sub">总计</span></div>
+              </button>
+              <button type="button" class="kpi-cell-a ${state.filter === 'managed' ? 'active' : ''}" data-filter="managed">
+                <div class="kpi-label"><span class="kpi-dot" style="background:#10b981;"></span>进程受管 · 运行中</div>
+                <div class="kpi-val-row"><span class="kpi-num" style="color:#059669;">${sum.managed}</span><span class="kpi-sub">注册表内活跃</span></div>
+              </button>
+              <button type="button" class="kpi-cell-a ${state.filter === 'orphan' ? 'active' : ''}" data-filter="orphan">
+                <div class="kpi-label"><span class="kpi-dot" style="background:#f59e0b;"></span>孤儿残留 · 运行中</div>
+                <div class="kpi-val-row"><span class="kpi-num" style="color:#d97706;">${sum.orphan}</span><span class="kpi-sub">脱离注册表</span></div>
+              </button>
+              <button type="button" class="kpi-cell-a ${state.filter === 'zombie' ? 'active' : ''}" data-filter="zombie">
+                <div class="kpi-label"><span class="kpi-dot" style="background:#f43f5e;"></span>僵死 / 异常终态</div>
+                <div class="kpi-val-row"><span class="kpi-num" style="color:#e11d48;">${sum.zombie}</span><span class="kpi-sub">${isK8s ? 'Failed / Evicted' : 'Exited / OOM'}</span></div>
+              </button>
+            </div>
+          `
+          : `
+            <div class="kpi-strip-b">
+              <button type="button" class="kpi-cell-b ${state.filter === 'all' ? 'active' : ''}" data-filter="all">
+                <span class="kpi-num" style="color:#0f172a;">${sum.all}</span>
+                <span class="kpi-b-lbl">全部</span>
+              </button>
+              <button type="button" class="kpi-cell-b ${state.filter === 'managed' ? 'active' : ''}" data-filter="managed">
+                <span class="kpi-num" style="color:#059669;">${sum.managed}</span>
+                <span class="kpi-b-lbl"><span class="kpi-dot" style="background:#10b981;"></span>受管</span>
+              </button>
+              <button type="button" class="kpi-cell-b ${state.filter === 'orphan' ? 'active' : ''}" data-filter="orphan">
+                <span class="kpi-num" style="color:#d97706;">${sum.orphan}</span>
+                <span class="kpi-b-lbl"><span class="kpi-dot" style="background:#f59e0b;"></span>孤儿</span>
+              </button>
+              <button type="button" class="kpi-cell-b ${state.filter === 'zombie' ? 'active' : ''}" data-filter="zombie">
+                <span class="kpi-num" style="color:#e11d48;">${sum.zombie}</span>
+                <span class="kpi-b-lbl"><span class="kpi-dot" style="background:#f43f5e;"></span>僵死</span>
+              </button>
+            </div>
+          `;
+
+        const cardsHtml = list.length === 0
+          ? `<div class="sb-empty"><strong>当前筛选下没有沙箱实例</strong>可点击上方状态分组切换，或清空搜索关键词。</div>`
+          : `
+            <div class="sb-list-head">
+              <label class="sb-select-all">
+                <input type="checkbox" data-act="select-all" ${allSelected ? 'checked' : ''} />
+                <span>全选当前 (${list.length})</span>
+              </label>
+              <span>点击卡片底部操作</span>
+            </div>
+            <div class="sb-card-list">
+              ${list.map(item => {
+                const isSel = state.selected.has(item.id);
+                const stateTone = item.category === 'zombie' ? 'bad' : (item.category === 'orphan' ? 'ok' : 'ok');
+                const catLabel = item.category === 'managed' ? '进程受管' : (item.category === 'orphan' ? '孤儿残留' : '僵死终态');
+                return `
+                  <div class="sb-card ${isSel ? 'selected' : ''}">
+                    <div class="sb-card-body">
+                      <div class="sb-card-top">
+                        <label class="sb-card-user" style="cursor:pointer;">
+                          <input type="checkbox" data-act="toggle-one" data-id="${item.id}" ${isSel ? 'checked' : ''} />
+                          <span class="sb-user-name">${item.user_key}</span>
+                        </label>
+                        <div class="sb-badges">
+                          <span class="pill-state ${stateTone}">
+                            <span class="kpi-dot" style="background:${stateTone === 'bad' ? '#e11d48' : '#10b981'};"></span>
+                            ${item.state_detail}
+                          </span>
+                          <span class="pill-cat ${item.category}">${catLabel}</span>
+                        </div>
+                      </div>
+
+                      <div class="sb-ident">
+                        <div class="sb-cname-row">
+                          <span class="sb-cname" title="${item.name}">${item.name}</span>
+                          <button type="button" class="sb-copy-btn" data-act="copy" data-text="${item.name}" title="复制名称">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                          </button>
+                        </div>
+                        <div class="sb-csub">令牌 ${item.skill_token} · ${item.short_id} · ${item.image}</div>
+                      </div>
+
+                      <div class="sb-metrics">
+                        <div class="sb-metric-col">
+                          <div class="sb-metric-title">存活 / 回收</div>
+                          <div class="sb-metric-main ${item.age_tone || ''}">${item.age_text}</div>
+                          <div class="sb-metric-sub">${item.idle_sub}</div>
+                          ${item.idle_note ? `<div class="sb-metric-note">${item.idle_note}</div>` : ''}
+                        </div>
+                        <div class="sb-metric-col">
+                          <div class="sb-metric-title">资源占用</div>
+                          <div class="sb-metric-main mono">${item.mem_text}</div>
+                          <div class="sb-metric-sub">${item.res_sub}</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="sb-card-actions">
+                      <button type="button" class="sb-card-btn" data-act="detail" data-id="${item.id}">日志 / 详情</button>
+                      <button type="button" class="sb-card-btn" data-act="restart" data-id="${item.id}">重置</button>
+                      <button type="button" class="sb-card-btn danger" data-act="kill" data-id="${item.id}">Kill</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+
+        const batchHtml = state.selected.size > 0
+          ? `
+            <div class="sb-batch-bar">
+              <div>已勾选 <strong>${state.selected.size}</strong> 台（仅删运行壳，工作区文件完整保留）</div>
+              <div class="sb-batch-actions">
+                <button type="button" class="sb-batch-btn" data-act="batch-restart">批量重置</button>
+                <button type="button" class="sb-batch-btn danger" data-act="batch-kill">批量 Kill</button>
+                <button type="button" class="sb-batch-btn ghost" data-act="clear-sel">取消</button>
+              </div>
+            </div>
+          `
+          : '';
+
+        const drawerHtml = `
+          <div class="sb-drawer ${detailItem ? 'open' : ''}">
+            ${detailItem ? `
+              <div class="sb-drawer-header">
+                <button type="button" class="sb-drawer-back" data-act="close-detail">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 18l-6-6 6-6"/></svg>
+                  返回
+                </button>
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${detailItem.user_key} · ${isK8s ? 'Pod' : '容器'}详情</div>
+                  <div style="font-size:10.5px;color:#64748b;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${detailItem.name}</div>
+                </div>
+              </div>
+              <div class="sb-drawer-body">
+                <div class="sb-kv-box">
+                  <span class="sb-kv-k">运行状态</span>
+                  <span class="sb-kv-v">${detailItem.runtime_state}${detailItem.oom_killed ? ' <strong style="color:#e11d48;">[OOMKilled]</strong>' : ''}</span>
+                  <span class="sb-kv-k">归属用户</span>
+                  <span class="sb-kv-v">${detailItem.user_key}</span>
+                  <span class="sb-kv-k">技能令牌</span>
+                  <span class="sb-kv-v">${detailItem.skill_token}</span>
+                  <span class="sb-kv-k">镜像</span>
+                  <span class="sb-kv-v">${detailItem.image}</span>
+                  <span class="sb-kv-k">${isK8s ? '节点 / IP' : 'Init/PID1'}</span>
+                  <span class="sb-kv-v">${isK8s ? (detailItem.node_or_host || '—') : (detailItem.init_enabled ? '已启用 tini (Init=True)' : '未启用（旧容器）')}</span>
+                  <span class="sb-kv-k">创建时间</span>
+                  <span class="sb-kv-v">${detailItem.created_at}</span>
+                  <span class="sb-kv-k">挂载目录</span>
+                  <span class="sb-kv-v">${detailItem.mounts.join('<br>')}</span>
+                </div>
+                <div>
+                  <div class="sb-log-head">
+                    <span>最近日志（tail 120）</span>
+                    <button type="button" class="sb-icon-btn" style="height:24px;font-size:11px;padding:0 8px;" data-act="copy-logs">复制日志</button>
+                  </div>
+                  <pre class="sb-log-pre">${detailItem.logs}</pre>
+                </div>
+              </div>
+              <div class="sb-drawer-footer">
+                <button type="button" class="sb-btn-sec" data-act="restart" data-id="${detailItem.id}">销毁重置</button>
+                <button type="button" class="sb-btn-danger" data-act="kill" data-id="${detailItem.id}">强制 Kill 销毁</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+
+        const confirmHtml = `
+          <div class="sb-confirm-mask ${state.confirm ? 'open' : ''}">
+            ${state.confirm ? `
+              <div class="sb-confirm-box">
+                <div class="sb-confirm-body">
+                  <h4 class="sb-confirm-title">${state.confirm.title}</h4>
+                  <p class="sb-confirm-desc">${state.confirm.desc}</p>
+                  ${state.confirm.warn ? `<div class="sb-confirm-warn">${state.confirm.warn}</div>` : ''}
+                </div>
+                <div class="sb-confirm-foot">
+                  <button type="button" class="sb-icon-btn" style="height:32px;padding:0 12px;" data-act="confirm-cancel">取消</button>
+                  <button type="button" class="${state.confirm.danger ? 'sb-btn-danger' : 'sb-btn-sec'}" style="height:32px;padding:0 14px;${!state.confirm.danger ? 'background:#2563eb;color:#fff;border:none;' : ''}" data-act="confirm-ok">${state.confirm.okLabel}</button>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+
+        root.innerHTML = `
+          <!-- 两行紧凑顶栏 -->
+          <div class="sb-header">
+            <div class="sb-header-row1">
+              <div class="sb-title-wrap">
+                <div class="sb-icon-box">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>
+                </div>
+                <h3 class="sb-title">${isK8s ? 'Kubernetes 沙箱 Pod 管理' : 'Docker 沙箱容器管理'}</h3>
+              </div>
+              <div class="sb-header-actions">
+                <button type="button" class="sb-icon-btn" data-act="refresh" title="刷新">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
+                  <span>刷新</span>
+                </button>
+                <button type="button" class="sb-icon-btn square" data-act="close-modal" title="关闭">✕</button>
+              </div>
+            </div>
+            <div class="sb-header-row2">
+              <span class="sb-scope-pill" title="label: agentscope.workspace=true">${isK8s ? 'ns: agentscope-sandbox' : 'label: agentscope.workspace=true'}</span>
+              <div class="sb-meta-right">
+                <span>${state.lastRefreshed}</span>
+                <label class="sb-auto-check">
+                  <input type="checkbox" data-act="auto-refresh" ${state.autoRefresh ? 'checked' : ''} />
+                  <span>15s 刷新</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- 单一滚动主体：KPI + 吸顶工具栏 + 批量条 + 卡片列表 -->
+          <div class="sb-scroll">
+            ${kpiHtml}
+            <div class="sb-toolbar">
+              <div class="sb-search-box">
+                <svg class="sb-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                <input class="sb-search-input" type="search" placeholder="搜索用户、名称、ID 或令牌…" value="${state.keyword.replace(/"/g, '&quot;')}" data-act="search" />
+              </div>
+              <button type="button" class="sb-clean-btn" data-act="cleanup-stale" ${staleCount === 0 ? 'disabled' : ''}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2m2 0v14a2 2 0 01-2 2H8a2 2 0 01-2-2V6"/></svg>
+                <span>${staleCount > 0 ? `清理 (${staleCount})` : '无需清理'}</span>
+              </button>
+            </div>
+            ${batchHtml}
+            ${cardsHtml}
+          </div>
+
+          <!-- 极简底部栏 -->
+          <div class="sb-footer">
+            <span>显示 ${list.length} / ${state.items.length} 条</span>
+            <span>安全边界：保留用户工作区文件</span>
+          </div>
+
+          ${drawerHtml}
+          ${confirmHtml}
+        `;
+
+        // 绑定搜索输入
+        const searchEl = root.querySelector('[data-act="search"]');
+        if (searchEl) {
+          searchEl.addEventListener('input', e => {
+            state.keyword = e.target.value;
+            const pos = e.target.selectionStart;
+            render();
+            const nextInput = root.querySelector('[data-act="search"]');
+            if (nextInput) {
+              nextInput.focus();
+              nextInput.setSelectionRange(pos, pos);
+            }
+          });
+        }
+      }
+
+      root.addEventListener('click', e => {
+        const filterBtn = e.target.closest('[data-filter]');
+        if (filterBtn) {
+          state.filter = filterBtn.dataset.filter;
+          render();
+          return;
+        }
+        const actEl = e.target.closest('[data-act]');
+        if (!actEl) return;
+        const act = actEl.dataset.act;
+        const id = actEl.dataset.id;
+
+        if (act === 'refresh') {
+          const now = new Date();
+          state.lastRefreshed = now.toTimeString().slice(0, 8);
+          showToast('已刷新实时沙箱状态');
+          render();
+        } else if (act === 'close-modal') {
+          showToast('点击关闭弹层（原型中保持展示）');
+        } else if (act === 'copy') {
+          showToast(`已复制：${actEl.dataset.text}`);
+        } else if (act === 'copy-logs') {
+          showToast('已复制最近日志到剪贴板');
+        } else if (act === 'detail') {
+          state.detailId = id;
+          render();
+        } else if (act === 'close-detail') {
+          state.detailId = null;
+          render();
+        } else if (act === 'clear-sel') {
+          state.selected.clear();
+          render();
+        } else if (act === 'restart') {
+          const item = state.items.find(x => x.id === id);
+          if (!item) return;
+          state.confirm = {
+            title: globalCfg.backend === 'k8s' ? '重置沙箱 Pod' : '重置沙箱容器',
+            desc: `将销毁旧实例 ${item.name} 并清理缓存，用户下次使用时自动拉起全新实例（工作区文件保留）。`,
+            warn: item.category === 'managed' ? '该沙箱内当前正在运行的命令将被中断。' : '',
+            okLabel: '确认重置',
+            danger: false,
+            onOk: () => {
+              state.items = state.items.filter(x => x.id !== id);
+              state.selected.delete(id);
+              if (state.detailId === id) state.detailId = null;
+              showToast(`已重置 ${item.user_key} 的沙箱`);
+            },
+          };
+          render();
+        } else if (act === 'kill') {
+          const item = state.items.find(x => x.id === id);
+          if (!item) return;
+          state.confirm = {
+            title: '强制 Kill 并销毁沙箱',
+            desc: `确认销毁 ${item.user_key} 的沙箱 ${item.name}？用户工作区挂载文件完整保留。`,
+            warn: item.category === 'managed' ? '注意：该沙箱处于「进程受管 · 运行中」，销毁会中断正在执行的任务。' : '',
+            okLabel: '确认 Kill',
+            danger: true,
+            onOk: () => {
+              state.items = state.items.filter(x => x.id !== id);
+              state.selected.delete(id);
+              if (state.detailId === id) state.detailId = null;
+              showToast(`已销毁 ${item.user_key} 的沙箱`);
+            },
+          };
+          render();
+        } else if (act === 'cleanup-stale') {
+          const sum = getSummary();
+          state.confirm = {
+            title: '一键清理异常 / 孤儿沙箱',
+            desc: `将回收 ${sum.zombie} 台僵死实例与 ${sum.orphan} 台孤儿实例，所有「进程受管」的活跃沙箱不受影响。`,
+            warn: '清理后将同步回收孤儿技能目录，用户工作区文件完整保留。',
+            okLabel: `确认清理 (${sum.zombie + sum.orphan} 台)`,
+            danger: true,
+            onOk: () => {
+              const removed = state.items.filter(x => x.category !== 'managed').length;
+              state.items = state.items.filter(x => x.category === 'managed');
+              state.selected.clear();
+              showToast(`一键清理完成，共回收 ${removed} 台`);
+            },
+          };
+          render();
+        } else if (act === 'batch-restart' || act === 'batch-kill') {
+          const ids = Array.from(state.selected);
+          const isKill = act === 'batch-kill';
+          state.confirm = {
+            title: isKill ? `批量 Kill 销毁 ${ids.length} 台沙箱` : `批量重置 ${ids.length} 台沙箱`,
+            desc: `确认对已勾选的 ${ids.length} 台沙箱执行${isKill ? '销毁' : '重置'}？用户工作区文件完整保留。`,
+            warn: '',
+            okLabel: isKill ? `批量销毁 (${ids.length})` : `批量重置 (${ids.length})`,
+            danger: isKill,
+            onOk: () => {
+              state.items = state.items.filter(x => !state.selected.has(x.id));
+              state.selected.clear();
+              showToast(`${isKill ? '批量销毁' : '批量重置'}完成 (${ids.length} 台)`);
+            },
+          };
+          render();
+        } else if (act === 'confirm-cancel') {
+          state.confirm = null;
+          render();
+        } else if (act === 'confirm-ok') {
+          const fn = state.confirm && state.confirm.onOk;
+          state.confirm = null;
+          if (fn) fn();
+          render();
+        }
+      });
+
+      root.addEventListener('change', e => {
+        const act = e.target.dataset.act;
+        if (act === 'toggle-one') {
+          const id = e.target.dataset.id;
+          if (e.target.checked) state.selected.add(id);
+          else state.selected.delete(id);
+          render();
+        } else if (act === 'select-all') {
+          const list = getFiltered();
+          if (e.target.checked) list.forEach(i => state.selected.add(i.id));
+          else list.forEach(i => state.selected.delete(i.id));
+          render();
+        } else if (act === 'auto-refresh') {
+          state.autoRefresh = e.target.checked;
+          showToast(state.autoRefresh ? '已开启 15s 自动刷新' : '已关闭自动刷新');
+        }
+      });
+
+      resetData();
+      return { resetData };
+    }
+
+    const instA = createSandboxInstance('app-planA', 'planA');
+    const instB = createSandboxInstance('app-planB', 'planB');
+
+    function applyGlobalView() {
+      const colBad = document.getElementById('col-bad');
+      const colA = document.getElementById('col-planA');
+      const colB = document.getElementById('col-planB');
+      colBad.classList.toggle('hidden', globalCfg.view !== 'compare');
+      colA.classList.toggle('hidden', globalCfg.view === 'planB');
+      colB.classList.toggle('hidden', globalCfg.view === 'planA');
+
+      const hMap = { 375: 740, 390: 780, 430: 820 };
+      const h = hMap[globalCfg.width] || 740;
+      document.documentElement.style.setProperty('--phone-w', globalCfg.width + 'px');
+      document.documentElement.style.setProperty('--phone-h', h + 'px');
+      document.querySelectorAll('[data-size-label]').forEach(el => {
+        el.textContent = `${globalCfg.width} × ${h}`;
+      });
+    }
+
+    function bindSeg(id, key, reloadData = false) {
+      const el = document.getElementById(id);
+      el.addEventListener('click', e => {
+        const btn = e.target.closest('button[data-val]');
+        if (!btn) return;
+        el.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const val = btn.dataset.val;
+        globalCfg[key] = key === 'width' ? Number(val) : val;
+        applyGlobalView();
+        if (reloadData) {
+          instA.resetData();
+          instB.resetData();
+        }
+      });
+    }
+
+    bindSeg('seg-view', 'view', false);
+    bindSeg('seg-width', 'width', false);
+    bindSeg('seg-backend', 'backend', true);
+    bindSeg('seg-dataset', 'dataset', true);
+    applyGlobalView();
+  </script>
+</body>
+</html>
