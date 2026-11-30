@@ -56,3 +56,10 @@ def test_detail_import_draft_toast_copy():
     assert "use_ai: false" in src
     assert "importKeepEnabled" in src
     assert "保持当前启用状态" in src
+
+
+def test_detail_uses_product_confirm_not_native_window():
+    src = _read(DETAIL)
+    assert "useConfirm" in src
+    assert "window.confirm" not in src
+    assert "确认应用 Markdown 配置" in src

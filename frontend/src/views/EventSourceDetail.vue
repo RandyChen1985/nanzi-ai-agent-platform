@@ -19,6 +19,7 @@ import {
   type SourceMdPreviewResult,
 } from '../api/eventIngress'
 import Modal from '../components/Modal.vue'
+import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { copyToClipboard } from '../utils/clipboard'
 import {
@@ -39,6 +40,7 @@ type DetailTab = 'access' | 'mapping' | 'routes'
 const route = useRoute()
 const router = useRouter()
 const { showToast } = useToast()
+const { confirm } = useConfirm()
 
 const sourceId = computed(() => String(route.params.id || ''))
 const loading = ref(false)
@@ -350,7 +352,16 @@ async function saveBasics() {
 
 async function rotateSecret() {
   if (!source.value) return
-  if (!confirm('轮换后旧密钥立即失效，确认继续？')) return
+  if (
+    !(await confirm({
+      title: '轮换来源密钥',
+      message: '轮换后旧密钥立即失效，确认继续？',
+      danger: true,
+      confirmText: '确认轮换',
+    }))
+  ) {
+    return
+  }
   try {
     const out = await eventIngressApi.rotateSecret(source.value.id)
     rotatedSecret.value = out.secret
@@ -475,7 +486,15 @@ async function publishDraft() {
     showToast('请先用当前样例「试投校验」并看到通过，再发布——这是保证结果正确的硬门槛', 'error')
     return
   }
-  if (!confirm('试投已通过。发布后运行时将使用当前草稿映射，确认发布？')) return
+  if (
+    !(await confirm({
+      title: '发布映射',
+      message: '试投已通过。发布后运行时将使用当前草稿映射，确认发布？',
+      confirmText: '确认发布',
+    }))
+  ) {
+    return
+  }
   saving.value = true
   try {
     const mapping_draft = currentMappingDraft()
@@ -537,7 +556,16 @@ async function toggleRoute(row: EventRoute) {
 }
 
 async function deleteRoute(row: EventRoute) {
-  if (!confirm(`确认删除路由「${row.type_pattern}」？删除后不可恢复。`)) return
+  if (
+    !(await confirm({
+      title: '删除路由',
+      message: `确认删除路由「${row.type_pattern}」？删除后不可恢复。`,
+      danger: true,
+      confirmText: '确认删除',
+    }))
+  ) {
+    return
+  }
   saving.value = true
   try {
     await eventIngressApi.deleteRoute(row.id)
@@ -608,9 +636,12 @@ async function runExportMd() {
     return
   }
   if (exportIncludeSecret.value) {
-    const ok = confirm(
-      '将导出含明文密钥的配置文件。仅限本机使用，切勿提交到 Git 或发给他人。确认继续？',
-    )
+    const ok = await confirm({
+      title: '导出含明文密钥',
+      message: '将导出含明文密钥的配置文件。仅限本机使用，切勿提交到 Git 或发给他人。确认继续？',
+      danger: true,
+      confirmText: '确认导出',
+    })
     if (!ok) return
   }
   exportBusy.value = true
@@ -698,9 +729,12 @@ async function runImportApply() {
     return
   }
   if (
-    !confirm(
-      '确认写入？映射会进入草稿（不会自动发布），路由按文件内容更新或新建；文件未列出的既有路由不会删除。',
-    )
+    !(await confirm({
+      title: '确认应用 Markdown 配置',
+      message:
+        '确认写入？映射会进入草稿（不会自动发布），路由按文件内容更新或新建；文件未列出的既有路由不会删除。',
+      confirmText: '确认应用',
+    }))
   ) {
     return
   }

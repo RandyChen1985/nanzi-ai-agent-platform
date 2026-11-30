@@ -113,6 +113,7 @@ async def test_process_notifies_on_success(monkeypatch):
     async def persist(_session, ev, *, status, dispatch):
         ev.status = status
         ev.dispatch = dispatch
+        return True
 
     monkeypatch.setattr(dw, "_persist_dispatch", persist)
 
