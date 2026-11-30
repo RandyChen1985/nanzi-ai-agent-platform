@@ -746,15 +746,32 @@ async def serve_web_app_manifest():
     )
 
 
+def _resolve_dist_file(full_path: str) -> Optional[str]:
+    """把请求路径解析成 ``frontend_dist`` 内的真实文件；越界或非普通文件一律返回 None。
+
+    ``full_path`` 来自 ``{full_path:path}``，可以带 ``..``：直接 ``os.path.join`` 之后
+    再判 ``exists``，``..`` 会被文件系统解析掉，于是这个**没有登录依赖**的路由就等于
+    开放了未认证的任意文件读取（例如 ``/..%2f..%2fetc%2fpasswd``）。
+    ``realpath`` 同时消掉 ``..`` 与符号链接，再要求结果仍以 ``frontend_dist`` 开头，
+    才能拦得住「dist 里放一个指向外部的软链」这种绕过。
+    """
+    dist_real = os.path.realpath(frontend_dist)
+    candidate = os.path.realpath(os.path.join(dist_real, full_path))
+    if not candidate.startswith(dist_real + os.sep):
+        return None
+    return candidate if os.path.isfile(candidate) else None
+
+
 @app.get("/{full_path:path}")
 async def serve_spa(full_path: str):
     # Skip API routes (handled above)
     if full_path.startswith("api"):
          raise HTTPException(status_code=404, detail="API Not Found")
 
-    # Check if file exists in frontend_dist (for favicon.ico, favicon.png, etc.)
-    file_path = os.path.join(frontend_dist, full_path)
-    if os.path.exists(file_path) and os.path.isfile(file_path):
+    # 只放行 frontend_dist 内的真实文件（favicon.png / manifest.json 之类），
+    # 越界路径一律落到下面的 SPA fallback，见 _resolve_dist_file 的注释。
+    file_path = _resolve_dist_file(full_path)
+    if file_path:
         return FileResponse(file_path)
 
     # Serve index.html for all other routes (SPA)

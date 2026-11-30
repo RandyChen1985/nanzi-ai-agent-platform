@@ -791,6 +791,16 @@ C7 落地时只走到「提交 → 待审批 → 批准」，剩下的路没走�
 **验证**：`pytest tests/frontend/test_chat_mobile_gesture_nav_contract.py`（**25 passed**，含「所有页能滑」「仅移动端」「不抢滚动/单击不误伤」）、`pytest tests/frontend -k "manifest or pwa or chat or dashboard or gesture or mobile or sfc"`（**758 passed / 1 skipped / 0 failed**）、`node tests/frontend/compile_vue_templates.cjs`（357 SFC / 0 problems）、`node tests/frontend/vue_sfc_build_check.cjs`（357/357）、`vue-tsc -b`（0 错误）。
 **未做**：未执行 `./dev.sh`；真机验收需在知识库 / 工作空间 / 智能体中心等页面各试一次左缘右滑。
 
+## 2026-11-30 安全：修复 SPA 静态兜底的路径穿越（未认证任意文件读取）
+
+|---|---|---|---|
+| `serve_spa` 可被 `..` 穿出 frontend_dist，读部署机任意文件 | `app/main.py`、`tests/api/test_spa_static_path_traversal.py`（新增 10 条） | 原实现 `file_path = os.path.join(frontend_dist, full_path)` 后直接 `os.path.isfile` 返回：`join` 不归一化，但 `isfile` 会让文件系统把 `..` 解析掉，而 `{full_path:path}` 允许路径含 `..`。该路由**没有登录依赖**，于是 `/..%2f..%2fetc%2fpasswd` 就是一条未认证的任意文件读取 |
+| 用 realpath + 前缀校验收口 | 同上 | 抽出 `_resolve_dist_file(full_path)`：`realpath` 同时消掉 `..` 与**符号链接**，再要求结果以 `realpath(frontend_dist) + os.sep` 开头（带 `sep` 才能挡住 `/app/dist-evil` 这种同前缀兄弟目录），最后才 `isfile`。越界一律返回 `None`，落到原来的 SPA fallback 返回首页，`/share/*` 与 `/s/*` 的 `X-Robots-Tag` 逻辑不受影响 |
+
+**保护力自证**：用旧实现复跑同一组用例可复现漏洞——`os.path.join(dist, "../secret.txt")` 经 `isfile` 判定为 `True` 并成功读到 `top secret`；新实现对同一路径返回 `None`。用例覆盖 `../`、`../../etc/passwd`、`assets/../../`、`./../`、绝对路径 `/etc/passwd`、目录与不存在的文件、**dist 内指向外部的软链**、以及同前缀兄弟目录 `dist-evil`。
+
+**验证**：`pytest tests/api/test_spa_static_path_traversal.py`（**10 passed**）、`pytest tests/api -k "spa or static or traversal or manifest"`（**72 passed**）、`from app.main import app` 正常。
+
 ## 2026-11-30 PWA：修复「从主屏图标进入后点任意菜单就掉出全屏」
 
 |---|---|---|---|
