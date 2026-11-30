@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>聊天页移动端导航 · 顶部下滑改双击 · 与系统手势解耦</title>
+<style>
+  :root {
+    --brand: #4f6ef7; --brand-ink: #2b3fd0;
+    --ink: #111827; --ink-2: #4b5563; --ink-3: #9ca3af;
+    --line: #e5e7eb; --line-2: #f1f3f5; --bg: #f6f7f9; --card: #fff;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: 30px 20px 72px; background: var(--bg); color: var(--ink);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 23px; letter-spacing: -.02em; }
+  .sub { margin: 0 0 18px; color: var(--ink-2); font-size: 13.5px; }
+  code { background: #eef1f6; border-radius: 4px; padding: 0 4px; font-size: 11.5px; color: var(--brand-ink); }
+
+  .facts { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); margin-bottom: 20px; }
+  .facts div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; color: var(--ink-2); }
+  .facts b { display: block; color: var(--ink); font-size: 12.5px; margin-bottom: 3px; }
+  .facts .bad { color: #b91c1c; font-weight: 700; }
+  .facts .ok { color: #0f9d58; font-weight: 700; }
+
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+  .tabs button {
+    border: 1px solid var(--line); background: var(--card); color: var(--ink-2);
+    border-radius: 999px; padding: 7px 15px; font-size: 13px; font-weight: 600; cursor: pointer; transition: all .16s;
+  }
+  .tabs button:hover { border-color: #c7cdd6; color: var(--ink); }
+  .tabs button[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .tabs .tag { display: inline-block; margin-left: 6px; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: #eef1f6; color: var(--ink-2); }
+  .tabs button[aria-selected="true"] .tag { background: #ffffff2e; color: #fff; }
+  .tabs .tag.now { background: #fee2e2; color: #b91c1c; }
+  .tabs button[aria-selected="true"] .tag.now { background: #ffffff33; color: #fecaca; }
+  .tabs .tag.rec { background: #e7f6ec; color: #0a7a44; }
+  .tabs button[aria-selected="true"] .tag.rec { background: #ffffff33; color: #d1fae5; }
+
+  .panel { display: none; } .panel.on { display: block; }
+  .panel-head { margin-bottom: 16px; }
+  .panel-head h2 { margin: 0 0 4px; font-size: 17px; }
+  .panel-head p { margin: 0; color: var(--ink-2); font-size: 13px; }
+
+  .scenes { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+  .scene { width: 375px; }
+  .scene-cap { display: flex; align-items: baseline; gap: 6px; margin: 0 0 10px 2px; font-size: 12px; color: var(--ink-2); font-weight: 600; }
+  .scene-cap i { font-style: normal; font-size: 10px; font-weight: 700; color: var(--brand); background: #eef1fe; border-radius: 4px; padding: 1px 5px; }
+  .scene-cap i.red { color: #b91c1c; background: #fee2e2; }
+  .scene-cap i.green { color: #0a7a44; background: #e7f6ec; }
+
+  .phone { width: 375px; height: 667px; background: #fff; border-radius: 26px; border: 1px solid #d6dae1;
+    box-shadow: 0 18px 44px -22px rgba(15,23,42,.38), 0 2px 6px rgba(15,23,42,.05); overflow: hidden; position: relative; }
+  .screen { position: absolute; inset: 0; display: flex; flex-direction: column; background: #fff; }
+
+  .statusbar { height: 28px; flex: none; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 18px; font-size: 11px; font-weight: 700; color: #111; }
+  .statusbar .bat { width: 18px; height: 9px; border: 1.2px solid #111; border-radius: 2.5px; position: relative; }
+  .statusbar .bat::after { content: ""; position: absolute; inset: 1.5px; right: 5px; background: #111; border-radius: 1px; }
+
+  .dashbar { height: 48px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 12px;
+    background: #fff; border-bottom: 1px solid #e5e7eb; }
+  .dashbar .sq { width: 32px; height: 32px; display: grid; place-items: center; color: #6b7280; border-radius: 8px; }
+  .dashbar .home { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 700; }
+  .dashbar .home svg { color: #6b7280; }
+
+  .handle-now { height: 10px; flex: none; display: flex; align-items: center; justify-content: center; background: #fff; }
+  .handle-now .grip { width: 32px; height: 4px; border-radius: 999px; background: #d1d5db; }
+
+  .appbar { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    border-bottom: 1px solid var(--line-2); background: #fff; position: relative; }
+  .appbar .icon-btn { width: 32px; height: 32px; border-radius: 8px; color: #6b7280; display: grid; place-items: center; flex: none; }
+  .appbar .t1 { font-size: 13px; font-weight: 700; color: #1f2937; }
+  .appbar .t2 { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 4px; }
+  .appbar .ghost { width: 44px; height: 44px; display: grid; place-items: center; color: #9ca3af; }
+
+  .chat-body { flex: 1; min-height: 0; overflow: hidden; padding: 14px 16px 0; }
+  .crumb { font-size: 11px; color: #b9bcc4; margin-bottom: 6px; }
+  .hello { font-size: 26px; font-weight: 800; letter-spacing: -.02em; margin: 0 0 6px; }
+  .lead { font-size: 13.5px; color: #374151; margin: 0 0 16px; }
+  .sec { font-size: 11px; color: #b9bcc4; margin: 0 0 8px; display: flex; gap: 14px; }
+  .sec .gen { color: #d7dae0; }
+  .resume { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: #9ca3af; margin: -6px 0 16px; }
+  .resume b { font-weight: 600; color: #6b7280; }
+  .card { border: 1px solid var(--line-2); border-radius: 14px; padding: 12px 13px; box-shadow: 0 1px 2px rgba(15,23,42,.03); margin-bottom: 10px; }
+  .card .row1 { display: flex; align-items: center; gap: 9px; margin-bottom: 7px; }
+  .card .badge { width: 30px; height: 30px; border-radius: 9px; background: #eef1fe; color: var(--brand); display: grid; place-items: center; flex: none; }
+  .card .kind { font-size: 10.5px; color: #a7acb6; }
+  .card .name { font-size: 15px; font-weight: 700; margin-top: -1px; }
+  .card .desc { font-size: 12px; color: #6b7280; margin: 0 0 10px; }
+  .card .foot { border-top: 1px solid var(--line-2); padding-top: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: #9ca3af; }
+
+  .composer { flex: none; padding: 8px 12px 10px; background: #fff; }
+  .composer-box { border: 1px solid var(--line); border-radius: 18px; padding: 10px 12px 8px; box-shadow: 0 2px 10px -6px rgba(15,23,42,.3); }
+  .composer-ph { display: flex; align-items: center; justify-content: space-between; }
+  .composer-ph span:first-child { font-size: 14px; color: #9ca3af; }
+  .composer-ph .ctx { font-size: 10.5px; color: #6b7280; background: #f3f4f6; border: 1px solid var(--line-2); border-radius: 999px; padding: 2px 8px; display: flex; align-items: center; gap: 4px; }
+  .composer-ph .ctx i { width: 5px; height: 5px; border-radius: 50%; background: #34d399; }
+  .composer-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .composer-bar .plus { width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center; color: #6b7280; flex: none; }
+  .composer-bar .approve { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--brand); background: #eef1fe; border-radius: 999px; padding: 4px 9px; }
+  .composer-bar .spacer { flex: 1; }
+  .composer-bar .model { font-size: 11.5px; color: #374151; font-weight: 600; }
+  .composer-bar .send { width: 32px; height: 32px; border-radius: 999px; background: #93a8f9; display: grid; place-items: center; color: #fff; flex: none; }
+
+  /* 双击热区可视化 */
+  .tapzone { position: absolute; z-index: 58; border-radius: 10px; border: 1.5px dashed rgba(79,110,247,.85);
+    background: rgba(79,110,247,.10); pointer-events: none; }
+  .tapzone-label { position: absolute; z-index: 59; background: var(--brand); color: #fff;
+    font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+
+  /* 双击波纹 */
+  .ripple { position: absolute; z-index: 60; width: 34px; height: 34px; border-radius: 50%; margin: -17px 0 0 -17px;
+    border: 2px solid rgba(79,110,247,.85); background: rgba(79,110,247,.14); pointer-events: none;
+    animation: tap-pop 1.4s ease-out infinite; }
+  .ripple.d2 { animation-delay: .18s; }
+  @keyframes tap-pop {
+    0% { opacity: 0; transform: scale(.35); }
+    18% { opacity: 1; transform: scale(1); }
+    55% { opacity: .35; transform: scale(1.35); }
+    100% { opacity: 0; transform: scale(1.55); }
+  }
+
+  /* 系统手势冲突演示 */
+  .sysband { position: absolute; left: 0; right: 0; top: 0; height: 26px; z-index: 57;
+    background: repeating-linear-gradient(45deg, rgba(220,38,38,.16), rgba(220,38,38,.16) 5px, transparent 5px, transparent 10px);
+    border-bottom: 1px dashed rgba(220,38,38,.6); pointer-events: none; }
+  .syslabel { position: absolute; z-index: 59; background: #dc2626; color: #fff; font-size: 9.5px;
+    font-weight: 700; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+  .arrow-down { position: absolute; z-index: 59; left: 50%; transform: translateX(-50%);
+    color: #dc2626; font-size: 16px; font-weight: 800; }
+
+  /* 右侧账号把手 */
+  .vhandle { position: absolute; right: 0; top: 50%; margin-top: -22px; z-index: 55; width: 10px; height: 44px;
+    display: flex; align-items: center; justify-content: center; }
+  .vhandle .bar { width: 4px; height: 32px; border-radius: 999px; background: #d1d5db; }
+
+  /* 侧栏 */
+  .sidebar { position: absolute; left: 0; top: 0; bottom: 0; width: 68%; background: #0f1115; color: #e5e7eb; z-index: 70;
+    display: flex; flex-direction: column; }
+  .sidebar .brand { display: flex; align-items: center; gap: 8px; padding: 16px 14px 14px; font-size: 12.5px; font-weight: 700; }
+  .sidebar .brand .logo { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg, #6366f1, #a855f7); }
+  .sidebar .mi { display: flex; align-items: center; gap: 11px; padding: 9px 14px; font-size: 13.5px; font-weight: 600; color: #f3f4f6; }
+  .sidebar .mi .ic { width: 18px; display: grid; place-items: center; color: #d1d5db; }
+  .sidebar .mi .chev { margin-left: auto; color: #6b7280; font-size: 12px; }
+  .sidebar .sep { margin: 8px 14px 4px; font-size: 11px; color: #6b7280; }
+  .sidebar .conv { padding: 7px 14px; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #9ca3af; }
+  .sidebar .conv .g { width: 14px; height: 14px; border-radius: 4px; background: #1f2937; flex: none; }
+  .scrim { position: absolute; inset: 0; background: rgba(17,24,39,.5); z-index: 65; }
+
+  .scene-tag { position: absolute; z-index: 80; right: 10px; background: rgba(17,24,39,.86); color: #fff;
+    font-size: 10px; font-weight: 600; padding: 3px 7px; border-radius: 6px; }
+
+  .notes { margin-top: 18px; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .note { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; }
+  .note h3 { margin: 0 0 8px; font-size: 12px; letter-spacing: .02em; color: var(--ink-3); text-transform: uppercase; }
+  .note ul { margin: 0; padding-left: 17px; font-size: 12.5px; color: var(--ink-2); }
+  .note li { margin-bottom: 5px; } .note li:last-child { margin-bottom: 0; }
+  .note.good { border-color: #cdebd9; background: #f7fdf9; } .note.good h3 { color: #0a7a44; }
+  .note.risk { border-color: #f3e3c3; background: #fffdf7; } .note.risk h3 { color: #b45309; }
+  .note.bad { border-color: #f6d5d5; background: #fffafa; } .note.bad h3 { color: #b91c1c; }
+
+  .verdict { margin-top: 24px; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+  .verdict h2 { margin: 0 0 10px; font-size: 16px; }
+  .verdict .pick { display: inline-flex; align-items: center; gap: 6px; background: #e7f6ec; color: #0a7a44;
+    font-size: 12px; font-weight: 700; border-radius: 999px; padding: 3px 10px; margin-bottom: 12px; }
+  .verdict table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 4px; }
+  .verdict th, .verdict td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+  .verdict th { font-size: 11px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .02em; }
+  .verdict td:first-child, .verdict th:first-child { white-space: nowrap; }
+  .verdict ol { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; color: var(--ink-2); }
+  .verdict li { margin-bottom: 5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>聊天页移动端导航 · 顶部下滑 → 双击顶部区域</h1>
+  <p class="sub">下滑和系统手势硬碰：Safari 顶部下拉是刷新页面、Android 顶部下拉是通知栏，网页侧只能靠 <code>preventDefault</code> 勉强挡，一旦浏览器先接管就"滑不动"。<b>双击是 tap，不进系统手势池</b>，从根本上解耦。左缘右滑保持不变。</p>
+
+  <div class="facts">
+    <div><b>为什么下滑不可靠</b>
+      <span class="bad">系统手势优先级高于网页</span>。iOS Safari 顶缘下拉 = 刷新；Android 顶缘下拉 = 通知栏；微信内还会叠一层。我们只能抢"系统判定为滚动"的那部分，边缘起手时经常抢不到。</div>
+    <div><b>为什么双击稳</b>
+      <span class="ok">双击是两个 tap，不触发任何系统边缘手势</span>。唯一代价是等待第二次点击（约 300ms 判定窗口），但这块区域本来没有单击行为，不存在竞争。</div>
+    <div><b>双击区放在哪</b>
+      挂件标题栏的<b>中间段</b>：左侧 <code>◧</code>（会话历史，12–40px）和右侧 <code>⋮</code>（44px 宽）必须让开，两者之间那一段（约 64px ~ 屏宽-64px）既空又好点。</div>
+  </div>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-panel="now">现状（下滑） <span class="tag now">与系统冲突</span></button>
+    <button role="tab" aria-selected="false" data-panel="dbl">双击顶部区域 <span class="tag rec">推荐</span></button>
+    <button role="tab" aria-selected="false" data-panel="zone">双击热区与引导</button>
+    <button role="tab" aria-selected="false" data-panel="combo">与左缘右滑配合</button>
+    <button role="tab" aria-selected="false" data-panel="judge">取舍画像</button>
+  </nav>
+
+  <main id="panels"></main>
+
+  <div class="verdict">
+    <h2>结论</h2>
+    <div class="pick">✓ 顶部下滑 → 双击标题栏中间段；已展开时再双击即收起（toggle）</div>
+    <p style="margin:0 0 6px;font-size:13px;color:var(--ink-2)">
+      双击比下滑多一个优点：<b>天然是 toggle</b>。下滑只能"开"，关还得另找入口（这正是之前"滑出来关不掉"的根源）；双击同一个位置就能开/关，不需要第二条手势。
+    </p>
+    <table>
+      <thead><tr><th style="width:132px">入口</th><th style="width:96px">打开什么</th><th style="width:76px">关闭方式</th><th style="width:104px">系统冲突</th><th>可发现性</th></tr></thead>
+      <tbody>
+        <tr><td>顶部下滑（现状）</td><td>平台顶栏</td><td style="color:#b91c1c"><b>另找</b></td><td style="color:#b91c1c"><b>冲突（刷新/通知栏）</b></td><td>差</td></tr>
+        <tr><td><b>双击标题栏中间段</b></td><td>平台顶栏</td><td style="color:#0a7a44"><b>再双击</b></td><td style="color:#0a7a44"><b>无</b></td><td>差 → 靠首次引导</td></tr>
+        <tr><td>左缘右滑</td><td>导航侧栏</td><td>点遮罩</td><td>iOS 边缘后退会抢 0–20px</td><td>差 → 靠首次引导</td></tr>
+        <tr><td>顶栏右侧 <code>^</code></td><td>—（收起）</td><td>—</td><td>无</td><td>好（可见）</td></tr>
+      </tbody>
+    </table>
+    <p style="margin:12px 0 4px;font-size:12px;color:var(--ink-2)"><b>落地改动</b>（替换现有的顶缘下滑，其余保留）：</p>
+    <ol>
+      <li><code>Chat.vue</code> 删掉顶缘 16px 的下滑热区与 <code>nanzi-mobile-topbar-open/close</code> 的下滑判定；</li>
+      <li>新增双击热区：<code>left: 64px; right: 64px; top: 0; height: 48px</code>，监听 <code>click</code>，判两次间隔 &lt; 300ms 且位移 &lt; 10px；</li>
+      <li>事件改成 <code>nanzi-mobile-topbar-toggle</code> 一个即可（Dashboard 里 <code>chatChromeOpen = !chatChromeOpen</code>）；</li>
+      <li>首次引导文案由「↓ 下滑显示顶栏」改为「双击这里显示导航」，指向标题栏中间段；</li>
+      <li>顶栏上的「上滑收起」与右侧 <code>^</code> 按钮都保留，作为可见兜底。</li>
+    </ol>
+  </div>
+</div>
+
+<script>
+const I = {
+  bars: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16" stroke-linecap="round"/></svg>',
+  home: '<svg width="17" height="17" viewBox="0 0 20 20" fill="currentColor"><path d="M10.7 2.3a1 1 0 00-1.4 0l-7 7a1 1 0 001.4 1.4L4 10.4V17a1 1 0 001 1h2a1 1 0 001-1v-2a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 001 1h2a1 1 0 001-1v-6.6l.3.3a1 1 0 001.4-1.4l-7-7z"/></svg>',
+  moon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" stroke-linejoin="round"/></svg>',
+  up: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14l8-8 8 8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  sidebar: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>',
+  grid: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>',
+  more: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>',
+  chart: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="12" width="4" height="8" rx="1"/><rect x="10" y="7" width="4" height="13" rx="1"/><rect x="16" y="10" width="4" height="10" rx="1"/></svg>',
+  book: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 5.5A2.5 2.5 0 016.5 3H19v18H6.5A2.5 2.5 0 014 18.5v-13z"/><path d="M19 16H6.5a2.5 2.5 0 000 5"/></svg>',
+  plus: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>',
+  send: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M6 11l6-6 6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  shield: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z" stroke-linejoin="round"/><path d="M9.5 12l1.8 1.8 3.4-3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  spark: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" stroke-linejoin="round"/></svg>',
+  clock: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2" stroke-linecap="round"/></svg>',
+  folder: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7.5A1.5 1.5 0 014.5 6H9l2 2h8.5A1.5 1.5 0 0121 9.5v8A1.5 1.5 0 0119.5 19h-15A1.5 1.5 0 013 17.5v-10z" stroke-linejoin="round"/></svg>',
+};
+
+const statusbar = () => `<div class="statusbar"><span>11:20</span><span style="display:flex;align-items:center;gap:4px">▮▮▮ WiFi<span class="bat"></span></span></div>`;
+const dashbar = () => `<div class="dashbar">
+  <span class="sq">${I.bars}</span><span class="home">${I.home} 智能助手</span>
+  <span style="margin-left:auto;display:flex;align-items:center;color:#9ca3af">
+    <span class="sq">${I.moon}</span><span class="sq">${I.up}</span>
+  </span></div>`;
+
+const appbar = () => `<div class="appbar">
+  <span class="icon-btn">${I.sidebar}</span>
+  <div style="min-width:0;flex:1"><div class="t1">EVS AI</div><div class="t2"><span>准备就绪</span><span>((•))</span></div></div>
+  <span class="ghost">${I.more}</span></div>`;
+
+const chatBody = () => `<div class="chat-body">
+  <div class="crumb">对话首页</div>
+  <h1 class="hello">早上好</h1>
+  <p class="lead">您好，admin！我是你的智能体助手，很高兴为您服务。</p>
+  <div class="resume"><b>继续</b> 上下文多少 <span>2 天前</span></div>
+  <div class="sec"><span>开始一件事</span><span class="gen">生成推荐</span></div>
+  <div class="card"><div class="row1"><span class="badge">${I.book}</span><div><div class="kind">知识库</div><div class="name">找一份资料</div></div></div>
+    <p class="desc">从 SOP、手册和内部规范里找答案。</p><div class="foot"><span>打开知识库</span><span>↗</span></div></div>
+  <div class="card"><div class="row1"><span class="badge" style="background:#e8f1ff">${I.chart}</span><div><div class="kind">工作空间</div><div class="name">整理工作文件</div></div></div>
+  <p class="desc">浏览、上传并整理 AI 工作目录。</p><div class="foot"><span>打开工作空间</span><span>↗</span></div></div>
+  <div class="sec"><span>我的资源</span></div>
+  <div class="card"><div style="display:flex;gap:20px">
+    <div style="flex:1"><div class="kind">我的 Token</div><div class="name">73.43M <span style="font-size:10px;color:#9ca3af">本月</span></div></div>
+    <div style="flex:1"><div class="kind">我的技能</div><div class="name">12 <span style="font-size:10px;color:#9ca3af">个</span></div></div>
+  </div></div>
+</div>`;
+
+const composer = () => `<div class="composer"><div class="composer-box">
+  <div class="composer-ph"><span>今天帮你做些什么？</span><span class="ctx"><i></i>0 / 512k</span></div>
+  <div class="composer-bar"><span class="plus">${I.plus}</span><span class="approve">${I.shield} 自动批准</span>
+    <span class="spacer"></span><span class="model">默认模型 ⌄</span><span class="send">${I.send}</span></div></div></div>`;
+
+const page = (o) => statusbar() + (o.dash ? dashbar() : '') + (o.handle ? '<div class="handle-now"><span class="grip"></span></div>' : '') + appbar() + chatBody() + composer();
+const acct = '<div class="vhandle"><span class="bar"></span></div>';
+
+const phone = (inner) => `<div class="phone"><div class="screen">${inner}</div></div>`;
+
+const sidebar = () => {
+  const item = (ic, t, chev) => `<div class="mi"><span class="ic">${ic}</span>${t}${chev ? '<span class="chev">›</span>' : ''}</div>`;
+  return `<div class="scrim"></div><div class="sidebar">
+    <div class="brand"><span class="logo"></span>晋景·智能体平台</div>
+    ${item(I.grid, '新建会话')}${item(I.spark, '专家·技能·连接器', 1)}${item(I.clock, '定时任务')}
+    ${item(I.book, '知识库')}${item(I.folder, '工作空间')}${item(I.grid, '更多', 1)}
+    <div class="sep">会话列表（980）</div>
+    <div class="conv"><span class="g"></span>【TaskCenter 自动化…</div>
+    <div class="conv"><span class="g"></span>【TaskCenter 自动化…</div></div>`;
+};
+
+/* 双击热区：标题栏中间段 64px ~ 右侧 64px */
+const tapZone = (label) => `<div class="tapzone" style="left:64px;right:64px;top:28px;height:48px"></div>
+  ${label ? `<span class="tapzone-label" style="left:64px;top:80px">双击区（约 64px ~ 屏宽-64px）</span>` : ''}`;
+
+const SCENES = {
+  now: [
+    { tag: '冲突', red: true, cap: '从顶缘下滑：先被系统手势截走', 
+      html: phone(page({ handle: false }) + acct +
+        `<div class="sysband"></div>
+         <span class="syslabel" style="left:50%;transform:translateX(-50%);top:30px">系统：下拉刷新 / 通知栏</span>
+         <span class="arrow-down" style="top:52px">↓</span>`) },
+    { tag: '结果', red: true, cap: '滑不动，或者干脆把页面刷新了',
+      html: phone(page({ handle: false }) + acct +
+        `<div style="position:absolute;left:0;right:0;top:28px;z-index:57;padding:10px 14px;background:#fef2f2;border-bottom:1px solid #fecaca;font-size:11.5px;color:#b91c1c;font-weight:600">
+          正在刷新页面…（浏览器接管了这次下拉）
+        </div>`) },
+  ],
+  dbl: [
+    { tag: '双击', green: true, cap: '双击标题栏中间段：第一次、第二次点击的波纹',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<span class="ripple" style="left:210px;top:52px"></span>
+         <span class="ripple d2" style="left:210px;top:52px"></span>
+         <span class="scene-tag" style="top:88px">300ms 内两次 tap</span>`) },
+    { tag: '展开', green: true, cap: '顶栏出现（含 ☰ / 主题 / 收起）',
+      html: phone(page({ dash: true }) + acct) },
+    { tag: '再双击', cap: '同一个位置再双击 → 收起（天然 toggle）',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<span class="ripple" style="left:210px;top:52px"></span>
+         <span class="scene-tag" style="top:88px">再双击收起</span>`) },
+  ],
+  zone: [
+    { tag: '热区', green: true, cap: '双击区让开左侧会话历史按钮（12–40px）与右侧更多按钮（44px）',
+      html: phone(page({ handle: false }) + acct + tapZone(true) +
+        `<div style="position:absolute;left:8px;top:34px;width:40px;height:36px;border:1px dashed #f59e0b;border-radius:8px;z-index:58"></div>
+         <span class="syslabel" style="left:6px;top:74px;background:#f59e0b">◧ 会话历史</span>
+         <div style="position:absolute;right:6px;top:30px;width:44px;height:44px;border:1px dashed #f59e0b;border-radius:8px;z-index:58"></div>
+         <span class="syslabel" style="right:6px;top:78px;background:#f59e0b">⋮ 更多</span>`) },
+    { tag: '首次引导', green: true, cap: '第一次进入：在双击区中间浮一次「双击这里显示导航」',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<div style="position:absolute;left:50%;transform:translateX(-50%);top:36px;z-index:60;
+            background:rgba(79,110,247,.94);color:#fff;font-size:12px;font-weight:600;
+            padding:6px 14px;border-radius:999px;box-shadow:0 8px 20px -10px rgba(15,23,42,.6);white-space:nowrap">
+          双击这里显示导航
+        </div>`) },
+  ],
+  combo: [
+    { tag: '两个入口', green: true, cap: '双击顶部 → 顶栏；左缘右滑 → 导航侧栏',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<div style="position:absolute;left:0;top:48px;bottom:0;width:20px;background:linear-gradient(90deg,rgba(79,110,247,.2),transparent);border-right:1px dashed rgba(79,110,247,.5);z-index:57"></div>
+         <span class="tapzone-label" style="left:24px;top:300px">← 左缘右滑开侧栏</span>`) },
+    { tag: '侧栏', cap: '左缘右滑 → 平台导航侧栏（点遮罩关闭）',
+      html: phone(sidebar()) },
+    { tag: '顶栏', cap: '双击 → 平台顶栏（再双击 / 顶栏上滑 / ^ 按钮关闭）',
+      html: phone(page({ dash: true }) + acct) },
+  ],
+  judge: [
+    { tag: '双击', green: true, cap: '双击区在标题栏正中，单手拇指也够得到',
+      html: phone(page({ handle: false }) + acct + tapZone(false) +
+        `<span class="ripple" style="left:150px;top:52px"></span>
+         <span class="ripple d2" style="left:150px;top:52px"></span>`) },
+    { tag: '对比', cap: '下滑（要抢系统手势）vs 双击（不与系统竞争）',
+      html: phone(page({ dash: true }) + acct) },
+  ],
+};
+
+const NOTES = {
+  now: `<div class="note bad"><h3>为什么必须换掉</h3><ul>
+      <li>Safari 顶缘下拉 = <b>刷新页面</b>；Android 顶缘下拉 = <b>通知栏</b>；微信内还有一层</li>
+      <li>系统手势优先级高于网页，我们的 <code>preventDefault</code> 只在"系统判定为滚动"时才有效</li>
+      <li>实测就是「容易滑不动」，且失败时用户还可能把页面刷了</li>
+    </ul></div>
+    <div class="note"><h3>已经不是第一次踩</h3><ul>
+      <li>上一版把顶缘热区做成 16px + <code>touch-action: pan-x</code>，本质还是在跟系统抢</li>
+      <li>左缘右滑同样受 iOS 后退手势影响 —— 这是 Web 手势方案的共同天花板</li>
+    </ul></div>`,
+  dbl: `<div class="note good"><h3>好在哪</h3><ul>
+      <li><b>tap 不进系统手势池</b>：双击不会触发刷新、通知栏、返回，冲突彻底消失</li>
+      <li><b>天然 toggle</b>：同一个位置双击就能开/关，不用再设计第二条"收起手势"</li>
+      <li>标题栏中间段本来就是空白，单击没有功能，不存在竞争</li>
+      <li>位置在屏幕上半部，拇指/食指都好够</li>
+    </ul></div>
+    <div class="note risk"><h3>代价</h3><ul>
+      <li>判定窗口约 <b>300ms</b>：双击后顶栏出现会有轻微延迟（可接受，用户预期本来就是"点两下"）</li>
+      <li><b>可发现性最差</b>——双击是隐藏交互的典型，首次引导必须做</li>
+      <li>需要让开 <code>◧</code> 与 <code>⋮</code>，热区是"中间那段"而非整条标题栏</li>
+    </ul></div>`,
+  zone: `<div class="note good"><h3>热区怎么定</h3><ul>
+      <li>左边界 <b>64px</b>：让开 <code>◧</code>（12–40px）及其触摸扩展</li>
+      <li>右边界 <b>屏宽-64px</b>：让开 <code>⋮</code>（44×44、贴右）</li>
+      <li>高度 <b>48px</b>：整个标题栏高度，纵向命中范围足够</li>
+      <li>判定：两次 <code>click</code> 间隔 &lt; 300ms，且各自位移 &lt; 10px（防"滑动中误判双击"）</li>
+    </ul></div>
+    <div class="note"><h3>引导文案</h3><ul>
+      <li>由原来的「↓ 下滑显示顶栏」改为「<b>双击这里显示导航</b>」</li>
+      <li>提示气泡挂在双击区正中，2.6s 后消失，<code>pointer-events-none</code></li>
+      <li>左缘那条「→ 右滑打开导航」保持不变</li>
+    </ul></div>`,
+  combo: `<div class="note good"><h3>两个入口各司其职</h3><ul>
+      <li><b>双击顶部 → 平台顶栏</b>：主题 / 退出 / 面包屑 / ☰，低频但必要</li>
+      <li><b>左缘右滑 → 导航侧栏</b>：切会话、进知识库/工作空间，高频，一步到位</li>
+      <li>都不占任何可见空间，顶部保持干净</li>
+    </ul></div>
+    <div class="note risk"><h3>左缘那条仍有平台风险</h3><ul>
+      <li>iOS Safari 最左缘 20px 的右滑 = 浏览器后退，拦不住</li>
+      <li>建议：iOS 上把<b>双击</b>当唯一靠谱入口，左缘当加分项</li>
+      <li>兜底路径始终在：双击 → 顶栏 → 点 ☰ → 侧栏</li>
+    </ul></div>`,
+  judge: `<div class="note good"><h3>相比其他候选</h3><ul>
+      <li><b>长按</b>：同样无系统冲突，但要 0.8s 且松手才触发，比双击更慢更难发现</li>
+      <li><b>三指点击</b>：更隐蔽，且和系统辅助功能冲突</li>
+      <li><b>常驻可见按钮</b>：你已明确否掉（顶部不想留元素）</li>
+      <li><b>双击</b>：在"无冲突 / 无占位 / 速度"三者之间平衡最好</li>
+    </ul></div>
+    <div class="note"><h3>实现边界</h3><ul>
+      <li>只动 <code>Chat.vue</code>（删顶缘下滑热区、加双击热区）与 <code>Dashboard.vue</code>（事件从 open/close 合成 toggle）</li>
+      <li>顶栏本身的上滑收起、右侧 <code>^</code> 按钮<b>都保留</b>，作为可见兜底</li>
+      <li>桌面端 <code>lg:hidden</code> 罩住，0 行行为变化</li>
+    </ul></div>`,
+};
+
+const panels = document.getElementById('panels');
+const TITLES = {
+  now: ['现状 · 顶部下滑', '从屏幕顶缘向下滑唤出顶栏。问题是这条手势和 Safari 的下拉刷新、Android 的通知栏抢同一块区域，系统优先，经常滑不动。'],
+  dbl: ['双击标题栏中间段（推荐）', '双击「EVS AI」标题栏中间那段（让开左侧 ◧ 与右侧 ⋮）唤出顶栏；已展开时再双击即收起。tap 不参与系统手势竞争。'],
+  zone: ['双击热区与首次引导', '热区横向 64px ~ 屏宽-64px、纵向整个 48px 标题栏；首次进入在热区正中浮一次「双击这里显示导航」。'],
+  combo: ['与左缘右滑配合', '双击顶部管顶栏（低频），左缘右滑管侧栏（高频），两个入口都不占可见空间。'],
+  judge: ['取舍画像', '和长按、三指点击、常驻按钮放在一起比，双击在「无系统冲突 / 零占位 / 触发速度」之间最均衡。'],
+};
+
+Object.keys(SCENES).forEach((k) => {
+  const [title, desc] = TITLES[k];
+  panels.insertAdjacentHTML('beforeend', `
+    <section class="panel ${k === 'now' ? 'on' : ''}" id="panel-${k}">
+      <div class="panel-head"><h2>${title}</h2><p>${desc}</p></div>
+      <div class="scenes">
+        ${SCENES[k].map((s) => `<div class="scene">
+          <div class="scene-cap"><i class="${s.red ? 'red' : (s.green ? 'green' : '')}">${s.tag}</i>${s.cap}</div>
+          ${s.html}
+        </div>`).join('')}
+      </div>
+      <div class="notes">${NOTES[k]}</div>
+    </section>`);
+});
+
+document.querySelectorAll('.tabs button').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-selected', 'false'));
+    b.setAttribute('aria-selected', 'true');
+    document.querySelectorAll('.panel').forEach((p) => p.classList.remove('on'));
+    document.getElementById('panel-' + b.dataset.panel).classList.add('on');
+  });
+});
+</script>
+</body>
+</html>

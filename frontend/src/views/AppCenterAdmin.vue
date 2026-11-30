@@ -9,10 +9,8 @@ import { appCenterApi, type AppCenterAdminStats, type AppCenterRecord } from '..
 import { portalApi, type User } from '../api/portal'
 import { useToast } from '../composables/useToast'
 import AppCenterFlowGuideBanner from '../components/apps/AppCenterFlowGuideBanner.vue'
-import {
-  APP_CENTER_TONE_CLASS,
-  type AppCenterTone,
-} from '../constants/appCenterCatalog'
+import { formatAppCenterAuditLine } from '../utils/appCenterAuditCopy'
+import type { AppCenterAuditItem } from '../api/appCenter'
 
 type AdminTab = 'overview' | 'apps' | 'review' | 'users'
 type AppsFilter = 'all' | 'published' | 'draft' | 'unpublished'
@@ -48,7 +46,7 @@ const stats = ref<AppCenterAdminStats>({
   unpublished: 0,
   runtime_off: 0,
 })
-const auditItems = ref<{ id: number; app_id: string; action: string; user_name?: string | null; created_at?: string | null }[]>([])
+const auditItems = ref<AppCenterAuditItem[]>([])
 const users = ref<User[]>([])
 const usersLoading = ref(false)
 const query = ref('')
@@ -128,11 +126,6 @@ function listingBadgeClass(status: string | undefined): string {
   if (status === 'published') return 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300'
   if (status === 'unpublished') return 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
   return 'bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-300'
-}
-
-function toneClass(row: AppCenterRecord): string {
-  const tone = String(row.tone || 'slate') as AppCenterTone
-  return APP_CENTER_TONE_CLASS[tone]?.iconBg || APP_CENTER_TONE_CLASS.slate.iconBg
 }
 
 function visibilityHint(row: AppCenterRecord): string {
@@ -305,17 +298,19 @@ const handleAppAdminBannerAction = (type: 'register' | 'admin' | 'open-expense' 
   else if (type === 'refresh') void load()
 }
 
-function auditText(item: { action: string; app_id: string }): string {
-  const map: Record<string, string> = {
-    listing: '上架状态变更',
-    runtime: '运行启停',
-    binding: '能力绑定',
-    review: '审核',
-    create: '登记应用',
-    meta: '元数据更新',
-    publish_submit: '开发者提交审核',
-  }
-  return `${map[item.action] || item.action} · ${item.app_id}`
+function appDisplayName(appId: string): string {
+  const hit = items.value.find((row) => row.app_id === appId)
+  return (hit?.name || '').trim() || appId
+}
+
+function auditText(item: AppCenterAuditItem): string {
+  return formatAppCenterAuditLine({
+    action: item.action,
+    appId: item.app_id,
+    appName: appDisplayName(item.app_id),
+    detail: item.detail,
+    statusCode: item.status_code,
+  })
 }
 
 onMounted(() => {
@@ -326,9 +321,9 @@ onMounted(() => {
 
 <template>
   <div class="flex min-h-0 flex-col gap-4 lg:flex-row">
-    <!-- 左侧四栏导航 -->
-    <aside class="shrink-0 lg:w-44">
-      <header class="mb-3 flex items-center justify-between gap-2 lg:mb-4">
+    <!-- 左侧四栏：对齐发现页密度 -->
+    <aside class="shrink-0 lg:w-40">
+      <header class="mb-3 flex items-center justify-between gap-2 lg:mb-3">
         <div class="min-w-0">
           <h1 class="text-xl font-bold text-gray-900 dark:text-gray-100 sm:text-2xl">应用管理</h1>
           <p class="mt-0.5 hidden text-xs text-gray-500 sm:block">概览 · 应用 · 审核 · 成员</p>
@@ -343,39 +338,39 @@ onMounted(() => {
           显示指引
         </button>
       </header>
-      <nav class="flex gap-1 overflow-x-auto lg:flex-col lg:gap-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <nav class="flex gap-1 overflow-x-auto border-b border-gray-200 pb-px lg:flex-col lg:gap-0.5 lg:border-0 lg:pb-0 dark:border-gray-800 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <button
           v-for="t in ADMIN_TABS"
           :key="t.id"
           type="button"
-          class="flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm whitespace-nowrap transition-colors lg:w-full"
+          class="flex shrink-0 items-center gap-2 px-2.5 py-2 text-sm whitespace-nowrap transition-colors lg:w-full lg:rounded-lg"
           :class="
             adminTab === t.id
-              ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
-              : 'text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'
+              ? 'border-b-2 border-blue-600 font-semibold text-blue-700 lg:border-0 lg:bg-gray-100 lg:text-gray-900 dark:border-blue-400 dark:text-blue-300 dark:lg:bg-gray-800 dark:lg:text-gray-100'
+              : 'border-b-2 border-transparent text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100 lg:hover:bg-gray-50 dark:lg:hover:bg-gray-800/60'
           "
           @click="switchTab(t.id)"
         >
           <span class="min-w-0 flex-1 text-left">{{ t.label }}</span>
           <span
             v-if="t.id === 'review' && pendingCount"
-            class="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600"
+            class="rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300"
           >
             {{ pendingCount }}
           </span>
         </button>
       </nav>
-      <div class="mt-4 hidden gap-2 lg:flex lg:flex-col">
+      <div class="mt-3 hidden gap-1.5 lg:flex lg:flex-col">
         <button
           type="button"
-          class="rounded-xl bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          class="rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900"
           @click="openRegister"
         >
           登记应用
         </button>
         <button
           type="button"
-          class="rounded-xl border border-gray-200 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300"
+          class="rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
           :disabled="loading"
           @click="load"
         >
@@ -384,18 +379,18 @@ onMounted(() => {
       </div>
     </aside>
 
-    <div class="min-w-0 flex-1 space-y-4">
+    <div class="min-w-0 flex-1 space-y-3">
       <div class="flex flex-wrap items-center justify-end gap-2 lg:hidden">
         <button
           type="button"
-          class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          class="rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
           @click="openRegister"
         >
           登记应用
         </button>
         <button
           type="button"
-          class="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-600 dark:border-gray-700"
+          class="rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs text-gray-600 dark:border-gray-700"
           :disabled="loading"
           @click="load"
         >
@@ -412,98 +407,74 @@ onMounted(() => {
         />
       </div>
 
-      <div v-if="loading && !items.length" class="rounded-2xl border border-dashed border-gray-200 py-16 text-center text-sm text-gray-400">
+      <div v-if="loading && !items.length" class="rounded-xl border border-dashed border-gray-200 py-12 text-center text-sm text-gray-400">
         加载中…
       </div>
 
-      <!-- 概览 -->
+      <!-- 概览：一行数字 + 最近操作，不做仪表盘柱图 -->
       <template v-else-if="adminTab === 'overview'">
-        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div
-            v-for="card in [
-              { label: '应用总数', value: stats.total, tone: 'from-blue-500 to-violet-500' },
-              { label: '已上架', value: stats.published, tone: 'from-emerald-400 to-teal-500' },
-              { label: '待审核', value: stats.pending, tone: 'from-amber-400 to-orange-500' },
-              { label: '运行停用', value: stats.runtime_off, tone: 'from-slate-400 to-slate-600' },
-            ]"
-            :key="card.label"
-            class="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-950/40"
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm dark:border-gray-800 dark:bg-gray-900/40">
+          <span class="text-gray-500">共 <strong class="tabular-nums text-gray-900 dark:text-gray-100">{{ stats.total }}</strong> 个应用</span>
+          <span class="text-gray-500">已上架 <strong class="tabular-nums text-gray-900 dark:text-gray-100">{{ stats.published }}</strong></span>
+          <span class="text-gray-500">待审核 <strong class="tabular-nums text-gray-900 dark:text-gray-100">{{ stats.pending }}</strong></span>
+          <span class="text-gray-500">已下架 <strong class="tabular-nums text-gray-900 dark:text-gray-100">{{ stats.unpublished }}</strong></span>
+          <span class="text-gray-500">运行停用 <strong class="tabular-nums text-gray-900 dark:text-gray-100">{{ stats.runtime_off }}</strong></span>
+          <button
+            type="button"
+            class="ml-auto text-xs font-medium text-blue-600 hover:underline"
+            @click="switchTab(stats.pending ? 'review' : 'apps')"
           >
-            <div
-              class="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br text-xs font-bold text-white"
-              :class="card.tone"
-            >
-              {{ card.label.slice(0, 1) }}
-            </div>
-            <div class="text-2xl font-bold text-gray-900 dark:text-gray-100">{{ card.value }}</div>
-            <div class="mt-0.5 text-xs text-gray-500">{{ card.label }}</div>
-          </div>
+            {{ stats.pending ? '去处理审核 ›' : '去管理应用 ›' }}
+          </button>
         </div>
-        <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <div class="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-gray-950/40 lg:col-span-2">
-            <h4 class="mb-3 font-bold text-gray-900 dark:text-gray-100">状态分布</h4>
-            <div class="flex h-40 items-end gap-3">
-              <div
-                v-for="bar in [
-                  { label: '上架', value: stats.published, color: 'bg-emerald-400/80' },
-                  { label: '待审', value: stats.pending, color: 'bg-amber-400/80' },
-                  { label: '下架', value: stats.unpublished, color: 'bg-slate-300' },
-                ]"
-                :key="bar.label"
-                class="flex h-full flex-1 flex-col items-center justify-end gap-1.5"
-              >
-                <span class="text-xs text-gray-400">{{ bar.value }}</span>
-                <div
-                  class="w-full rounded-t-lg"
-                  :class="bar.color"
-                  :style="{ height: `${Math.max(8, stats.total ? (bar.value / stats.total) * 100 : 8)}%` }"
-                />
-                <span class="text-xs text-gray-400">{{ bar.label }}</span>
+        <div class="rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900/40">
+          <div class="flex items-center justify-between border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+            <h4 class="text-sm font-semibold text-gray-900 dark:text-gray-100">最近操作</h4>
+            <span class="text-[11px] text-gray-400">{{ auditItems.length ? `近 ${auditItems.length} 条` : '' }}</span>
+          </div>
+          <ul v-if="auditItems.length" class="divide-y divide-gray-50 dark:divide-gray-800">
+            <li
+              v-for="a in auditItems"
+              :key="a.id"
+              class="flex min-w-0 items-baseline gap-3 px-3.5 py-2 text-sm"
+            >
+              <div class="min-w-0 flex-1 truncate text-gray-800 dark:text-gray-200">{{ auditText(a) }}</div>
+              <div class="shrink-0 text-[11px] text-gray-400">
+                {{ a.user_name || '系统' }} · {{ a.created_at || '—' }}
               </div>
-            </div>
-          </div>
-          <div class="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
-            <h4 class="mb-3 font-bold text-gray-900 dark:text-gray-100">最近审计</h4>
-            <ul v-if="auditItems.length" class="space-y-3 text-sm">
-              <li v-for="a in auditItems" :key="a.id" class="min-w-0">
-                <div class="truncate font-medium text-gray-800 dark:text-gray-200">{{ auditText(a) }}</div>
-                <div class="text-xs text-gray-400">
-                  {{ a.user_name || '系统' }} · {{ a.created_at || '—' }}
-                </div>
-              </li>
-            </ul>
-            <p v-else class="py-8 text-center text-sm text-gray-400">暂无近期审计</p>
-          </div>
+            </li>
+          </ul>
+          <p v-else class="px-3.5 py-8 text-center text-sm text-gray-400">暂无近期操作</p>
         </div>
       </template>
 
       <!-- 应用管理 -->
       <template v-else-if="adminTab === 'apps'">
-        <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-950/40">
-          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 p-4 dark:border-gray-800">
-            <div class="flex flex-wrap gap-2">
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900/40">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-3 py-2.5 dark:border-gray-800">
+            <div class="flex flex-wrap gap-1">
               <button
                 v-for="chip in APPS_FILTERS"
                 :key="chip.key"
                 type="button"
-                class="rounded-full border px-3 py-1.5 text-xs transition"
+                class="rounded-md border px-2.5 py-1 text-xs font-medium transition"
                 :class="
                   appsFilter === chip.key
-                    ? 'border-transparent bg-blue-600 text-white'
-                    : 'border-gray-200 hover:border-blue-300 dark:border-gray-700'
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/40 dark:text-blue-300'
+                    : 'border-gray-200 text-gray-600 hover:border-gray-300 dark:border-gray-700 dark:text-gray-300'
                 "
                 @click="appsFilter = chip.key"
               >
                 {{ chip.label }} {{ filterCount(chip.key) }}
               </button>
             </div>
-            <label class="relative block w-full sm:w-56">
+            <label class="relative block w-full sm:w-52">
               <span class="sr-only">搜索名称或 app_id</span>
               <input
                 v-model="query"
                 type="search"
-                placeholder="搜索名称或 app_id"
-                class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-3 pr-3 text-sm dark:border-gray-700 dark:bg-gray-900"
+                placeholder="搜索名称或标识"
+                class="w-full rounded-lg border border-gray-200 bg-white py-1.5 pl-2.5 pr-2.5 text-sm dark:border-gray-700 dark:bg-gray-900"
               />
             </label>
           </div>
@@ -518,54 +489,44 @@ onMounted(() => {
             没有匹配的应用
           </div>
           <div v-else class="overflow-x-auto">
-            <table class="w-full min-w-[720px] text-sm">
+            <table class="w-full min-w-[680px] text-sm">
               <thead>
                 <tr class="border-b border-gray-100 text-left text-xs text-gray-400 dark:border-gray-800">
-                  <th class="px-5 py-3 font-medium">应用</th>
-                  <th class="hidden px-4 py-3 font-medium md:table-cell">开发者</th>
-                  <th class="hidden px-4 py-3 font-medium lg:table-cell">分类</th>
-                  <th class="px-4 py-3 font-medium">状态</th>
-                  <th class="px-5 py-3 text-right font-medium">操作</th>
+                  <th class="px-3.5 py-2 font-medium">应用</th>
+                  <th class="hidden px-3 py-2 font-medium md:table-cell">发布方</th>
+                  <th class="hidden px-3 py-2 font-medium lg:table-cell">分类</th>
+                  <th class="px-3 py-2 font-medium">状态</th>
+                  <th class="px-3.5 py-2 text-right font-medium">操作</th>
                 </tr>
               </thead>
               <tbody>
                 <tr
                   v-for="row in filteredApps"
                   :key="row.app_id"
-                  class="border-b border-gray-50 hover:bg-gray-50/60 dark:border-gray-900 dark:hover:bg-gray-900/40"
+                  class="border-b border-gray-50 hover:bg-gray-50/70 dark:border-gray-900 dark:hover:bg-gray-900/40"
                 >
-                  <td class="px-5 py-3">
-                    <div class="flex items-center gap-3">
-                      <span
-                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold"
-                        :class="toneClass(row)"
-                      >
-                        {{ (row.name || '?').slice(0, 1) }}
-                      </span>
-                      <div class="min-w-0">
-                        <div class="truncate font-medium text-gray-900 dark:text-gray-100">{{ row.name }}</div>
-                        <div class="font-mono text-[11px] text-gray-400">
-                          {{ row.version_label || row.app_id }}
-                        </div>
-                      </div>
+                  <td class="px-3.5 py-2.5">
+                    <div class="min-w-0">
+                      <div class="truncate font-medium text-gray-900 dark:text-gray-100">{{ row.name }}</div>
+                      <div class="truncate text-[11px] text-gray-400">{{ row.app_id }}</div>
                     </div>
                   </td>
-                  <td class="hidden px-4 py-3 text-gray-600 md:table-cell dark:text-gray-400">
+                  <td class="hidden px-3 py-2.5 text-gray-600 md:table-cell dark:text-gray-400">
                     {{ row.publisher || '—' }}
                   </td>
-                  <td class="hidden px-4 py-3 text-gray-600 lg:table-cell dark:text-gray-400">
+                  <td class="hidden px-3 py-2.5 text-gray-600 lg:table-cell dark:text-gray-400">
                     {{ row.category || '—' }}
                   </td>
-                  <td class="px-4 py-3">
-                    <span class="rounded-md px-2 py-0.5 text-xs font-medium" :class="listingBadgeClass(row.listing_status)">
+                  <td class="px-3 py-2.5">
+                    <span class="rounded px-1.5 py-0.5 text-xs font-medium" :class="listingBadgeClass(row.listing_status)">
                       {{ listingLabel(row.listing_status) }}
                     </span>
                   </td>
-                  <td class="px-5 py-3 text-right whitespace-nowrap">
+                  <td class="px-3.5 py-2.5 text-right whitespace-nowrap">
                     <template v-if="row.listing_status === 'draft'">
                       <button
                         type="button"
-                        class="mr-2 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
+                        class="mr-2 text-xs font-medium text-emerald-600 hover:underline disabled:opacity-50"
                         :disabled="!!actingId"
                         @click="reviewApp(row, 'approve')"
                       >
@@ -573,7 +534,7 @@ onMounted(() => {
                       </button>
                       <button
                         type="button"
-                        class="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-100 disabled:opacity-50"
+                        class="text-xs font-medium text-rose-600 hover:underline disabled:opacity-50"
                         :disabled="!!actingId"
                         @click="reviewApp(row, 'reject')"
                       >
@@ -583,7 +544,7 @@ onMounted(() => {
                     <template v-else-if="row.listing_status === 'published'">
                       <button
                         type="button"
-                        class="mr-2 rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-50"
+                        class="mr-2 text-xs font-medium text-gray-600 hover:underline disabled:opacity-50"
                         :disabled="!!actingId"
                         @click="setListingQuick(row, 'unpublished')"
                       >
@@ -591,7 +552,7 @@ onMounted(() => {
                       </button>
                       <button
                         type="button"
-                        class="rounded-lg px-3 py-1.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200 hover:bg-gray-50"
+                        class="text-xs font-medium text-blue-600 hover:underline"
                         @click="openConfig(row)"
                       >
                         配置
@@ -600,7 +561,7 @@ onMounted(() => {
                     <template v-else>
                       <button
                         type="button"
-                        class="mr-2 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-100 disabled:opacity-50"
+                        class="mr-2 text-xs font-medium text-blue-600 hover:underline disabled:opacity-50"
                         :disabled="!!actingId"
                         @click="setListingQuick(row, 'published')"
                       >
@@ -608,7 +569,7 @@ onMounted(() => {
                       </button>
                       <button
                         type="button"
-                        class="rounded-lg px-3 py-1.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200 hover:bg-gray-50"
+                        class="text-xs font-medium text-blue-600 hover:underline"
                         @click="openConfig(row)"
                       >
                         配置
@@ -624,105 +585,85 @@ onMounted(() => {
 
       <!-- 审核中心 -->
       <template v-else-if="adminTab === 'review'">
-        <div class="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-950/40">
-          <div class="mb-4 flex items-center justify-between">
-            <h4 class="font-bold text-gray-900 dark:text-gray-100">待审核应用</h4>
+        <div class="rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900/40">
+          <div class="flex items-center justify-between border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+            <h4 class="text-sm font-semibold text-gray-900 dark:text-gray-100">待审核</h4>
             <span class="text-xs text-gray-400">{{ pendingApps.length }} 个待处理</span>
           </div>
-          <div v-if="!pendingApps.length" class="py-14 text-center text-sm text-gray-400">
-            所有申请均已处理完毕
+          <div v-if="!pendingApps.length" class="px-3.5 py-10 text-center text-sm text-gray-400">
+            暂无待审申请
           </div>
-          <div
-            v-for="row in pendingApps"
-            :key="row.app_id"
-            class="mb-3 flex flex-col gap-4 rounded-2xl border border-gray-100 p-4 transition hover:border-blue-200 sm:flex-row sm:items-center dark:border-gray-800"
-          >
-            <div class="flex min-w-0 flex-1 items-center gap-4">
-              <span
-                class="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-sm font-bold"
-                :class="toneClass(row)"
-              >
-                {{ (row.name || '?').slice(0, 1) }}
-              </span>
-              <div class="min-w-0">
-                <div class="truncate font-semibold text-gray-900 dark:text-gray-100">
+          <ul v-else class="divide-y divide-gray-50 dark:divide-gray-800">
+            <li
+              v-for="row in pendingApps"
+              :key="row.app_id"
+              class="flex flex-col gap-2 px-3.5 py-3 sm:flex-row sm:items-center sm:gap-4"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm font-medium text-gray-900 dark:text-gray-100">
                   {{ row.name }}
-                  <span class="ml-1 text-xs font-normal text-gray-400">{{ row.version_label || row.app_id }}</span>
+                  <span class="ml-1 text-xs font-normal text-gray-400">{{ row.app_id }}</span>
                 </div>
-                <div class="mt-1 text-xs text-gray-500">
+                <div class="mt-0.5 text-xs text-gray-500">
                   {{ row.publisher || '—' }} · {{ row.category || '未分类' }}
+                  <template v-if="row.external_url"> · 外链</template>
+                  · {{ visibilityHint(row) }}
+                  · {{ row.sso_enabled !== false ? 'SSO 免登' : '需二次登录' }}
                 </div>
-                <div class="mt-2 flex flex-wrap gap-2">
-                  <span
-                    v-if="row.external_url"
-                    class="break-all rounded-md bg-gray-100 px-2 py-0.5 text-xs text-gray-600 dark:bg-gray-800"
-                  >
-                    {{ row.external_url }}
-                  </span>
-                  <span class="rounded-md bg-emerald-50 px-2 py-0.5 text-xs text-emerald-600">
-                    {{ visibilityHint(row) }}
-                  </span>
-                  <span
-                    class="rounded-md px-2 py-0.5 text-xs"
-                    :class="row.sso_enabled !== false ? 'bg-blue-50 text-blue-600' : 'bg-gray-100 text-gray-500'"
-                  >
-                    {{ row.sso_enabled !== false ? 'SSO 免登' : '需二次登录' }}
-                  </span>
-                </div>
-                <p class="mt-2 line-clamp-2 text-sm text-gray-600 dark:text-gray-400">
+                <p class="mt-1 line-clamp-1 text-xs text-gray-500">
                   {{ row.description || '无简介' }}
                 </p>
               </div>
-            </div>
-            <div class="flex shrink-0 gap-2 sm:flex-col md:flex-row">
-              <button
-                type="button"
-                class="h-9 rounded-xl bg-emerald-50 px-4 text-sm font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
-                :disabled="!!actingId"
-                @click="reviewApp(row, 'approve')"
-              >
-                通过
-              </button>
-              <button
-                type="button"
-                class="h-9 rounded-xl bg-rose-50 px-4 text-sm font-medium text-rose-600 hover:bg-rose-100 disabled:opacity-50"
-                :disabled="!!actingId"
-                @click="reviewApp(row, 'reject')"
-              >
-                拒绝
-              </button>
-            </div>
-          </div>
+              <div class="flex shrink-0 gap-3">
+                <button
+                  type="button"
+                  class="text-xs font-medium text-emerald-600 hover:underline disabled:opacity-50"
+                  :disabled="!!actingId"
+                  @click="reviewApp(row, 'approve')"
+                >
+                  通过
+                </button>
+                <button
+                  type="button"
+                  class="text-xs font-medium text-rose-600 hover:underline disabled:opacity-50"
+                  :disabled="!!actingId"
+                  @click="reviewApp(row, 'reject')"
+                >
+                  拒绝
+                </button>
+              </div>
+            </li>
+          </ul>
         </div>
       </template>
 
       <!-- 用户管理 -->
       <template v-else>
-        <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-950/40">
-          <div class="flex items-center justify-between border-b border-gray-100 p-4 dark:border-gray-800">
-            <h4 class="font-bold text-gray-900 dark:text-gray-100">
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900/40">
+          <div class="flex items-center justify-between border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+            <h4 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
               成员
               <span class="ml-1 text-xs font-normal text-gray-400">{{ users.length }} 人</span>
             </h4>
             <button
               type="button"
-              class="rounded-xl border border-gray-200 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 dark:border-gray-700"
+              class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-50 dark:border-gray-700"
               :disabled="usersLoading"
               @click="loadUsers"
             >
               {{ usersLoading ? '加载中…' : '刷新' }}
             </button>
           </div>
-          <div v-if="usersLoading && !users.length" class="py-12 text-center text-sm text-gray-400">加载成员…</div>
-          <div v-else-if="!users.length" class="py-12 text-center text-sm text-gray-400">暂无成员数据</div>
+          <div v-if="usersLoading && !users.length" class="py-10 text-center text-sm text-gray-400">加载成员…</div>
+          <div v-else-if="!users.length" class="py-10 text-center text-sm text-gray-400">暂无成员数据</div>
           <div v-else class="overflow-x-auto">
-            <table class="w-full min-w-[560px] text-sm">
+            <table class="w-full min-w-[520px] text-sm">
               <thead>
                 <tr class="border-b border-gray-100 text-left text-xs text-gray-400 dark:border-gray-800">
-                  <th class="px-5 py-3 font-medium">成员</th>
-                  <th class="hidden px-4 py-3 font-medium md:table-cell">邮箱</th>
-                  <th class="px-4 py-3 font-medium">角色</th>
-                  <th class="px-4 py-3 font-medium">状态</th>
+                  <th class="px-3.5 py-2 font-medium">成员</th>
+                  <th class="hidden px-3 py-2 font-medium md:table-cell">邮箱</th>
+                  <th class="px-3 py-2 font-medium">角色</th>
+                  <th class="px-3 py-2 font-medium">状态</th>
                 </tr>
               </thead>
               <tbody>
@@ -731,25 +672,16 @@ onMounted(() => {
                   :key="u.id"
                   class="border-b border-gray-50 dark:border-gray-900"
                 >
-                  <td class="px-5 py-3">
-                    <div class="flex items-center gap-3">
-                      <span class="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-slate-500 to-slate-700 text-xs font-bold text-white">
-                        {{ (u.real_name || u.user_name || '?').slice(0, 1) }}
-                      </span>
-                      <span class="font-medium text-gray-900 dark:text-gray-100">
-                        {{ u.real_name || u.user_name }}
-                      </span>
-                    </div>
+                  <td class="px-3.5 py-2.5 font-medium text-gray-900 dark:text-gray-100">
+                    {{ u.real_name || u.user_name }}
                   </td>
-                  <td class="hidden px-4 py-3 text-gray-600 md:table-cell dark:text-gray-400">
+                  <td class="hidden px-3 py-2.5 text-gray-600 md:table-cell dark:text-gray-400">
                     {{ u.email || '—' }}
                   </td>
-                  <td class="px-4 py-3">
-                    <span class="rounded-md bg-gray-100 px-2 py-0.5 text-xs text-gray-600 dark:bg-gray-800">
-                      {{ u.role || '—' }}
-                    </span>
+                  <td class="px-3 py-2.5 text-xs text-gray-600 dark:text-gray-400">
+                    {{ u.role || '—' }}
                   </td>
-                  <td class="px-4 py-3">
+                  <td class="px-3 py-2.5">
                     <span :class="u.is_active ? 'text-xs text-emerald-600' : 'text-xs text-gray-400'">
                       {{ u.is_active ? '启用中' : '已禁用' }}
                     </span>

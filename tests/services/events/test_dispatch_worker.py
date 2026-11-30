@@ -78,6 +78,7 @@ def _patch_process(monkeypatch, event, routes, *, source=None, claim=True):
     async def persist(_session, ev, *, status, dispatch):
         ev.status = status
         ev.dispatch = dispatch
+        return True
 
     monkeypatch.setattr(dw, "_persist_dispatch", persist)
     return session

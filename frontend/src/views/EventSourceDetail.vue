@@ -15,7 +15,11 @@ import {
   type DryRunResult,
   type EventRoute,
   type EventSource,
+  type SourceMdDocument,
+  type SourceMdPreviewResult,
 } from '../api/eventIngress'
+import Modal from '../components/Modal.vue'
+import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { copyToClipboard } from '../utils/clipboard'
 import {
@@ -36,6 +40,7 @@ type DetailTab = 'access' | 'mapping' | 'routes'
 const route = useRoute()
 const router = useRouter()
 const { showToast } = useToast()
+const { confirm } = useConfirm()
 
 const sourceId = computed(() => String(route.params.id || ''))
 const loading = ref(false)
@@ -72,6 +77,36 @@ const routeForm = ref({
   priority: 100,
   enabled: true,
   prompt_template: '',
+})
+
+/** 导出 / 导入 MD 面板 */
+const showExportMd = ref(false)
+const exportIncludeSecret = ref(false)
+const exportReadable = ref(true)
+const exportMarkdownText = ref('')
+const exportBusy = ref(false)
+
+const showImportMd = ref(false)
+const importMarkdownText = ref('')
+const importUseAi = ref(true)
+const importKeepEnabled = ref(true)
+const importBusy = ref(false)
+const importPreview = ref<SourceMdPreviewResult | null>(null)
+const importFileInput = ref<HTMLInputElement | null>(null)
+
+const previewDoc = computed(() => importPreview.value?.document ?? null)
+const previewVerifyHeader = computed(
+  () => previewDoc.value?.verify?.header || previewDoc.value?.verify_header || '—',
+)
+const previewVerifyPrefix = computed(() => {
+  const p = previewDoc.value?.verify?.prefix ?? previewDoc.value?.verify_prefix
+  return p === undefined || p === null || p === '' ? '（无前缀）' : String(p)
+})
+const previewRoutes = computed(() => previewDoc.value?.routes || [])
+const previewMappingKeys = computed(() => {
+  const m = previewDoc.value?.mapping
+  if (!m || typeof m !== 'object') return [] as string[]
+  return Object.keys(m)
 })
 
 function resetRouteForm() {
@@ -317,7 +352,16 @@ async function saveBasics() {
 
 async function rotateSecret() {
   if (!source.value) return
-  if (!confirm('轮换后旧密钥立即失效，确认继续？')) return
+  if (
+    !(await confirm({
+      title: '轮换来源密钥',
+      message: '轮换后旧密钥立即失效，确认继续？',
+      danger: true,
+      confirmText: '确认轮换',
+    }))
+  ) {
+    return
+  }
   try {
     const out = await eventIngressApi.rotateSecret(source.value.id)
     rotatedSecret.value = out.secret
@@ -442,7 +486,15 @@ async function publishDraft() {
     showToast('请先用当前样例「试投校验」并看到通过，再发布——这是保证结果正确的硬门槛', 'error')
     return
   }
-  if (!confirm('试投已通过。发布后运行时将使用当前草稿映射，确认发布？')) return
+  if (
+    !(await confirm({
+      title: '发布映射',
+      message: '试投已通过。发布后运行时将使用当前草稿映射，确认发布？',
+      confirmText: '确认发布',
+    }))
+  ) {
+    return
+  }
   saving.value = true
   try {
     const mapping_draft = currentMappingDraft()
@@ -504,7 +556,16 @@ async function toggleRoute(row: EventRoute) {
 }
 
 async function deleteRoute(row: EventRoute) {
-  if (!confirm(`确认删除路由「${row.type_pattern}」？删除后不可恢复。`)) return
+  if (
+    !(await confirm({
+      title: '删除路由',
+      message: `确认删除路由「${row.type_pattern}」？删除后不可恢复。`,
+      danger: true,
+      confirmText: '确认删除',
+    }))
+  ) {
+    return
+  }
   saving.value = true
   try {
     await eventIngressApi.deleteRoute(row.id)
@@ -515,6 +576,190 @@ async function deleteRoute(row: EventRoute) {
     showToast(e?.response?.data?.detail || '删除路由失败', 'error')
   } finally {
     saving.value = false
+  }
+}
+
+const canExportMd = computed(() => {
+  const s = source.value
+  if (!s) return false
+  return Boolean(s.mapping_spec || s.mapping_draft)
+})
+
+function portalErrorMessage(e: any, fallback: string): string {
+  const raw = e?.response?.data
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      return String(parsed?.message || parsed?.detail || raw)
+    } catch {
+      return raw || fallback
+    }
+  }
+  if (raw && typeof raw === 'object') {
+    return String(raw.message || raw.detail || fallback)
+  }
+  return e?.message || fallback
+}
+
+function openExportMd() {
+  exportIncludeSecret.value = false
+  exportReadable.value = true
+  exportMarkdownText.value = ''
+  showExportMd.value = true
+}
+
+function closeExportMd() {
+  showExportMd.value = false
+  exportMarkdownText.value = ''
+  exportBusy.value = false
+}
+
+function exportFileName(): string {
+  const key = source.value?.source_key || 'source'
+  return `event-source-${key}.md`
+}
+
+function downloadMarkdown(text: string, filename: string) {
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+async function runExportMd() {
+  if (!source.value) return
+  if (!canExportMd.value) {
+    showToast('请先到「映射」页保存映射草稿或发布映射，再导出', 'error')
+    return
+  }
+  if (exportIncludeSecret.value) {
+    const ok = await confirm({
+      title: '导出含明文密钥',
+      message: '将导出含明文密钥的配置文件。仅限本机使用，切勿提交到 Git 或发给他人。确认继续？',
+      danger: true,
+      confirmText: '确认导出',
+    })
+    if (!ok) return
+  }
+  exportBusy.value = true
+  try {
+    exportMarkdownText.value = await eventIngressApi.exportMarkdown(source.value.id, {
+      include_secret: exportIncludeSecret.value,
+      readable: exportReadable.value,
+    })
+    showToast('已生成 Markdown', 'success')
+  } catch (e: any) {
+    showToast(portalErrorMessage(e, '导出失败'), 'error')
+  } finally {
+    exportBusy.value = false
+  }
+}
+
+async function copyExportedMd() {
+  if (!exportMarkdownText.value) return
+  const ok = await copyToClipboard(exportMarkdownText.value)
+  showToast(ok ? '已复制 Markdown' : '复制失败', ok ? 'success' : 'error')
+}
+
+function downloadExportedMd() {
+  if (!exportMarkdownText.value) return
+  downloadMarkdown(exportMarkdownText.value, exportFileName())
+  showToast('已开始下载', 'success')
+}
+
+function openImportMd() {
+  importMarkdownText.value = ''
+  importUseAi.value = true
+  importKeepEnabled.value = true
+  importPreview.value = null
+  showImportMd.value = true
+}
+
+function closeImportMd() {
+  showImportMd.value = false
+  importMarkdownText.value = ''
+  importPreview.value = null
+  importBusy.value = false
+}
+
+function pickImportFile() {
+  importFileInput.value?.click()
+}
+
+async function onImportFileChange(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    importMarkdownText.value = await file.text()
+    importPreview.value = null
+  } catch {
+    showToast('读取文件失败', 'error')
+  }
+}
+
+async function runImportPreview() {
+  const md = importMarkdownText.value.trim()
+  if (!md) {
+    showToast('请先粘贴或选择 Markdown 文件', 'error')
+    return
+  }
+  importBusy.value = true
+  importPreview.value = null
+  try {
+    importPreview.value = await eventIngressApi.previewImport({
+      markdown: md,
+      use_ai: importUseAi.value,
+    })
+    showToast('已解析预览，请核对后确认应用', 'success')
+  } catch (e: any) {
+    showToast(portalErrorMessage(e, '预览失败'), 'error')
+  } finally {
+    importBusy.value = false
+  }
+}
+
+async function runImportApply() {
+  if (!importPreview.value) {
+    showToast('请先预览并核对配置', 'error')
+    return
+  }
+  if (
+    !(await confirm({
+      title: '确认应用 Markdown 配置',
+      message:
+        '确认写入？映射会进入草稿（不会自动发布），路由按文件内容更新或新建；文件未列出的既有路由不会删除。',
+      confirmText: '确认应用',
+    }))
+  ) {
+    return
+  }
+  importBusy.value = true
+  try {
+    // 以预览结构化结果为准，避免脏文稿在 apply 时再走一遍 LLM/解析失败。
+    const out = await eventIngressApi.applyImport({
+      document: importPreview.value.document as SourceMdDocument,
+      use_ai: false,
+      keep_enabled: importKeepEnabled.value,
+    })
+    const warnCount = (out.warnings || []).length
+    showToast(
+      warnCount
+        ? `已写入（${warnCount} 条提示）。映射已入草稿，请试投后发布`
+        : '映射已入草稿，请试投后发布',
+      'success',
+    )
+    closeImportMd()
+    await loadSource()
+    await loadRoutes()
+  } catch (e: any) {
+    showToast(portalErrorMessage(e, '应用失败'), 'error')
+  } finally {
+    importBusy.value = false
   }
 }
 
@@ -529,6 +774,11 @@ function dispatchLabel(mode: string) {
   }
   return mode
 }
+
+watch([exportIncludeSecret, exportReadable], () => {
+  // 选项变更后旧正文可能与开关不一致（尤其含密钥），强制重新生成。
+  exportMarkdownText.value = ''
+})
 
 watch(sourceId, async () => {
   rotatedSecret.value = null
@@ -566,12 +816,30 @@ onMounted(async () => {
             }}</span>
           </p>
         </div>
-        <router-link
-          :to="{ path: '/dashboard/inbound-events', query: source ? { source_key: source.source_key } : {} }"
-          class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
-        >
-          本源入站事件
-        </router-link>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors duration-150 hover:bg-gray-50 disabled:opacity-50"
+            :disabled="!source"
+            @click="openExportMd"
+          >
+            导出 MD
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors duration-150 hover:bg-gray-50 disabled:opacity-50"
+            :disabled="!source"
+            @click="openImportMd"
+          >
+            导入 MD
+          </button>
+          <router-link
+            :to="{ path: '/dashboard/inbound-events', query: source ? { source_key: source.source_key } : {} }"
+            class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+          >
+            本源入站事件
+          </router-link>
+        </div>
       </div>
     </div>
 
@@ -1162,5 +1430,219 @@ onMounted(async () => {
         </div>
       </section>
     </template>
+
+    <!-- 导出 MD -->
+    <Modal :show="showExportMd" title="导出 Markdown 配置" size="max-w-2xl" @close="closeExportMd">
+      <div class="space-y-4">
+        <p class="text-sm text-gray-600">
+          将当前来源的验签、映射与路由导出为一份 Markdown，便于备份或迁移。默认不含明文密钥。
+        </p>
+        <p
+          v-if="!canExportMd"
+          class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+        >
+          此来源还没有映射草稿或已发布映射。请先到「映射」页保存后再导出。
+        </p>
+        <label class="flex items-start gap-2 text-sm text-gray-800">
+          <input
+            v-model="exportReadable"
+            type="checkbox"
+            class="mt-0.5 rounded border-gray-300"
+          />
+          <span>附带可读说明正文（方便评审，不含密钥）</span>
+        </label>
+        <div
+          class="rounded-md border px-3 py-2.5 transition-colors duration-150"
+          :class="
+            exportIncludeSecret
+              ? 'border-amber-300 bg-amber-50'
+              : 'border-gray-200 bg-gray-50'
+          "
+        >
+          <label class="flex items-start gap-2 text-sm text-gray-800">
+            <input
+              v-model="exportIncludeSecret"
+              type="checkbox"
+              class="mt-0.5 rounded border-gray-300"
+            />
+            <span>
+              包含明文密钥（仅本机，勿提交 Git）
+              <span class="mt-1 block text-xs font-medium text-amber-800">
+                勾选后文件含可直接冒充本源的密钥。仅限本机调试，切勿提交仓库、贴到聊天或邮件。
+              </span>
+            </span>
+          </label>
+        </div>
+        <div v-if="exportMarkdownText" class="space-y-2">
+          <label class="block text-sm font-medium text-gray-700">预览</label>
+          <pre
+            class="max-h-64 overflow-auto rounded-md border border-gray-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 whitespace-pre-wrap break-words"
+          >{{ exportMarkdownText }}</pre>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            @click="closeExportMd"
+          >
+            关闭
+          </button>
+          <button
+            type="button"
+            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            :disabled="!exportMarkdownText"
+            @click="copyExportedMd"
+          >
+            复制
+          </button>
+          <button
+            type="button"
+            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            :disabled="!exportMarkdownText"
+            @click="downloadExportedMd"
+          >
+            下载
+          </button>
+          <button
+            type="button"
+            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            :disabled="exportBusy || !source || !canExportMd"
+            @click="runExportMd"
+          >
+            {{ exportBusy ? '生成中…' : exportMarkdownText ? '重新生成' : '生成 Markdown' }}
+          </button>
+        </div>
+      </template>
+    </Modal>
+
+    <!-- 导入 MD -->
+    <Modal :show="showImportMd" title="导入 Markdown 配置" size="max-w-2xl" @close="closeImportMd">
+      <div class="space-y-4">
+        <p class="text-sm text-gray-600">
+          粘贴或选择配置文件后先预览，确认无误再写入。映射只会进入草稿，需你试投通过后再发布。
+        </p>
+        <input
+          ref="importFileInput"
+          type="file"
+          accept=".md,text/markdown,text/plain"
+          class="hidden"
+          @change="onImportFileChange"
+        />
+        <div class="flex flex-wrap gap-2">
+          <button
+            type="button"
+            class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
+            @click="pickImportFile"
+          >
+            选择文件
+          </button>
+        </div>
+        <textarea
+          v-model="importMarkdownText"
+          rows="10"
+          placeholder="在此粘贴 event-source-….md 全文…"
+          class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs text-gray-800"
+          @input="importPreview = null"
+        />
+        <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+            <input v-model="importUseAi" type="checkbox" class="rounded border-gray-300" />
+            用 AI 整理半成品文稿（仍须通过格式校验）
+          </label>
+          <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+            <input v-model="importKeepEnabled" type="checkbox" class="rounded border-gray-300" />
+            保持当前启用状态（不跟文件里的启用开关）
+          </label>
+        </div>
+
+        <div
+          v-if="importPreview"
+          class="space-y-3 rounded-md border border-gray-200 bg-gray-50 p-3 transition-opacity duration-200"
+        >
+          <h3 class="text-sm font-semibold text-gray-900">预览将写入的内容</h3>
+          <dl class="grid gap-2 text-sm sm:grid-cols-2">
+            <div>
+              <dt class="text-xs text-gray-500">来源标识</dt>
+              <dd class="font-mono text-gray-900">{{ previewDoc?.source_key || '—' }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-gray-500">显示名称</dt>
+              <dd class="text-gray-900">{{ previewDoc?.name || '—' }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-gray-500">启用（文件内）</dt>
+              <dd class="text-gray-900">{{ previewDoc?.enabled ? '是' : '否' }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-gray-500">验签请求头</dt>
+              <dd class="font-mono text-gray-900">{{ previewVerifyHeader }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-gray-500">签名前缀</dt>
+              <dd class="font-mono text-gray-900">{{ previewVerifyPrefix }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-gray-500">映射字段</dt>
+              <dd class="text-gray-900">
+                {{ previewMappingKeys.length ? previewMappingKeys.join('、') : '—' }}
+              </dd>
+            </div>
+          </dl>
+          <div>
+            <p class="mb-1 text-xs font-medium text-gray-500">路由（{{ previewRoutes.length }}）</p>
+            <ul v-if="previewRoutes.length" class="space-y-1 text-sm text-gray-800">
+              <li
+                v-for="(r, idx) in previewRoutes"
+                :key="`${r.type_pattern}-${r.target_agent_id}-${idx}`"
+                class="rounded border border-gray-200 bg-white px-2 py-1.5 font-mono text-xs"
+              >
+                {{ r.type_pattern }} → {{ agentLabel(r.target_agent_id) }}
+                <span class="text-gray-500">
+                  · {{ dispatchLabel(String(r.dispatch_mode || 'direct')) }}
+                  · 优先级 {{ r.priority ?? 100 }}
+                  · {{ r.enabled === false ? '停用' : '启用' }}
+                </span>
+              </li>
+            </ul>
+            <p v-else class="text-sm text-gray-500">文件未声明路由</p>
+          </div>
+          <div v-if="(importPreview.warnings || []).length">
+            <p class="mb-1 text-xs font-medium text-amber-800">提示</p>
+            <ul class="list-inside list-disc space-y-0.5 text-sm text-amber-900">
+              <li v-for="(w, i) in importPreview.warnings" :key="i">{{ w }}</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            @click="closeImportMd"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            :disabled="importBusy || !importMarkdownText.trim()"
+            @click="runImportPreview"
+          >
+            {{ importBusy && !importPreview ? '解析中…' : '预览' }}
+          </button>
+          <button
+            type="button"
+            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            :disabled="importBusy || !importPreview"
+            @click="runImportApply"
+          >
+            {{ importBusy && importPreview ? '写入中…' : '确认应用' }}
+          </button>
+        </div>
+      </template>
+    </Modal>
   </div>
 </template>

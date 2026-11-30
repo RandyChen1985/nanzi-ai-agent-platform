@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { FolderIcon } from "@heroicons/vue/24/outline";
 import { ref, watch } from 'vue'
 import axios from '@/utils/axios'
 
@@ -25,6 +26,8 @@ const props = withDefaults(
     submitting?: boolean
     /** 解压场景允许留空 = 直接解到当前目录。 */
     allowEmptyName?: boolean
+    /** 仅选择目标目录模式（移动 / 复制到目录）：隐藏文件名输入框。 */
+    hideNameInput?: boolean
   }>(),
   {
     conversationId: null,
@@ -35,6 +38,7 @@ const props = withDefaults(
     defaultPath: null,
     submitting: false,
     allowEmptyName: false,
+    hideNameInput: false,
   },
 )
 
@@ -115,6 +119,11 @@ const selectDirectory = (directory: DirectoryItem) => {
 
 const submit = () => {
   if (props.submitting) return
+  if (props.hideNameInput) {
+    if (!currentPath.value) return
+    emit('save', { parentPath: currentPath.value, name: '' })
+    return
+  }
   const name = filename.value.trim()
   if (!name && !props.allowEmptyName) {
     errorMessage.value = `请输入${props.nameLabel}`
@@ -178,11 +187,11 @@ watch(
           class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-gray-700 hover:bg-primary/5 dark:text-gray-200 dark:hover:bg-primary/10"
           @click="selectDirectory(directory)"
         >
-          <span>📁</span><span class="truncate">{{ directory.name }}</span>
+          <FolderIcon class="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" /><span class="truncate">{{ directory.name }}</span>
         </button>
       </div>
 
-      <label class="mt-4 block text-xs font-semibold text-gray-700 dark:text-gray-200">
+      <label v-if="!hideNameInput" class="mt-4 block text-xs font-semibold text-gray-700 dark:text-gray-200">
         {{ nameLabel }}
         <input
           v-model="filename"

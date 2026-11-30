@@ -1,5 +1,18 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
+import {
+  UserIcon,
+  BellAlertIcon,
+  ChartBarIcon,
+  CloudIcon,
+  DocumentTextIcon,
+  MagnifyingGlassIcon,
+  PauseCircleIcon,
+  PlayCircleIcon,
+  ShieldCheckIcon,
+  SparklesIcon,
+  TrashIcon,
+} from "@heroicons/vue/24/outline";
+import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
 import { taskApi, type AgentTask, type TaskLog, type TaskExecutionHistoryItem } from '../api/task'
 import { agentApi, type AIAgent } from '../api/agent'
 import Modal from '../components/Modal.vue'
@@ -12,6 +25,7 @@ import {
   PencilSquareIcon,
   ClockIcon,
   PaperAirplaneIcon,
+  WrenchScrewdriverIcon,
 } from '@heroicons/vue/24/outline'
 import { useRoute, useRouter } from 'vue-router'
 import MetadataCronInspectionModal from '../components/metadata/MetadataCronInspectionModal.vue'
@@ -39,6 +53,7 @@ import type { ReasoningEffort } from '@/api/model'
 // 直接丢进 <p> 会显示成 ## / ** / | 的裸源码。只读模式不接引用面板与产物下载。
 import MessageRenderer from '@/components/MessageRenderer.vue'
 import '@/styles/messageMarkdownHost.css'
+import { parseChatLogQuery } from '@/utils/chatLogPresentation'
 
 const emptyResourceScope = (): TaskResourceScope => ({
   project_name: '',
@@ -139,10 +154,34 @@ const router = useRouter()
 const route = useRoute()
 
 // Auth & Permission
-const cachedUser = localStorage.getItem('user_info')
-const userInfo = ref(cachedUser ? JSON.parse(cachedUser) : null)
+const parseCachedUserInfo = () => {
+  try {
+    const raw = localStorage.getItem('user_info')
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+const userInfo = ref(parseCachedUserInfo())
+const currentUserId = computed(() => {
+  const raw = userInfo.value?.user_id ?? userInfo.value?.id
+  return raw === undefined || raw === null || raw === '' ? '' : String(raw)
+})
 const isTaskOwner = (task: AgentTask) =>
-  String(task.user_id) === String(userInfo.value?.user_id)
+  Boolean(currentUserId.value) && String(task.user_id) === currentUserId.value
+
+const extractApiError = (error: any, fallback: string): string => {
+  const data = error?.response?.data
+  const message = typeof data?.message === 'string' ? data.message.trim() : ''
+  if (message) return message
+  const detail = data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail.trim()
+  if (Array.isArray(detail) && detail.length > 0) {
+    const firstMsg = detail[0]?.msg
+    if (typeof firstMsg === 'string' && firstMsg.trim()) return firstMsg.trim()
+  }
+  return fallback
+}
 const canManage = computed(() => {
   if (props.personalOnly) return true
   if (!userInfo.value) return false
@@ -202,6 +241,8 @@ const agentTasksForFilter = computed(() =>
 const showCronInspectionModal = ref(false)
 
 let historyFilterTimer: number | undefined
+let historyRequestSeq = 0
+let suppressHistoryWatch = false
 const toApiDateTime = (value: string, endOfDay = false) => {
   const raw = String(value || '').trim()
   if (!raw) return undefined
@@ -217,6 +258,11 @@ const toApiDateTime = (value: string, endOfDay = false) => {
 
 const fetchExecutionHistory = async (reset = true) => {
   if (!showHistoryTab.value) return
+  if (reset && historyFilterTimer !== undefined) {
+    window.clearTimeout(historyFilterTimer)
+    historyFilterTimer = undefined
+  }
+  const seq = ++historyRequestSeq
   if (reset) {
     historyPage.value = 1
     historyItems.value = []
@@ -232,14 +278,18 @@ const fetchExecutionHistory = async (reset = true) => {
       start_at: toApiDateTime(historyStartAt.value),
       end_at: toApiDateTime(historyEndAt.value, true),
     })
+    if (seq !== historyRequestSeq) return
     const payload = res.data.data
     const items = payload?.items || []
     historyItems.value = reset ? items : [...historyItems.value, ...items]
     historyTotal.value = Number(payload?.total || 0)
   } catch (e: any) {
-    showToast(e?.response?.data?.detail || '获取执行记录失败', 'error')
+    if (seq !== historyRequestSeq) return
+    // 加载下一页失败时回滚页码，否则下次「加载更多」会跳过这一页
+    if (!reset) historyPage.value = Math.max(1, historyPage.value - 1)
+    showToast(extractApiError(e, '获取执行记录失败'), 'error')
   } finally {
-    historyLoading.value = false
+    if (seq === historyRequestSeq) historyLoading.value = false
   }
 }
 
@@ -264,6 +314,28 @@ const toggleHistoryExpand = (id: number) => {
   historyExpandedIds.value = next
 }
 
+/**
+ * 执行记录表摘要展示：
+ * 1) 有 summary 时，收起态剥离 Markdown 杂音方便扫读，展开态展示原文；
+ * 2) 无 summary 回退到 query 时，剥掉 TaskCenter 自动注入的全局规则样板前缀，只保留真实任务指令。
+ */
+const formatHistorySummary = (item: TaskExecutionHistoryItem, expanded = false): string => {
+  const rawSummary = String(item.summary || '').trim()
+  if (rawSummary) {
+    if (expanded) return rawSummary
+    const plain = rawSummary
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/[#*`>|_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return plain || rawSummary
+  }
+  const rawQuery = String(item.query || '').trim()
+  if (!rawQuery) return '—'
+  const parsed = parseChatLogQuery(rawQuery)
+  return parsed.displayText || rawQuery
+}
+
 const openTaskLogsFromHistory = (item: TaskExecutionHistoryItem) => {
   if (!item.task_id) {
     showToast('关联任务已删除，无法打开任务日志', 'error')
@@ -278,12 +350,16 @@ const openTaskLogsFromHistory = (item: TaskExecutionHistoryItem) => {
 }
 
 watch(mainViewTab, (tab) => {
+  mobileTaskFilterSheetOpen.value = false
+  mobileHistoryFilterSheetOpen.value = false
+  taskMenuId.value = null
   if (tab === 'history') void fetchExecutionHistory(true)
 })
 
 watch(
   [historyQ, historyStatus, historyTaskId, historyStartAt, historyEndAt],
   () => {
+    if (suppressHistoryWatch) return
     if (mainViewTab.value === 'history') scheduleHistoryReload()
   },
 )
@@ -387,7 +463,8 @@ const handleAgentDropdownOutsideClick = (e: MouseEvent) => {
     showAgentDropdown.value = false
   }
 }
-const loading = ref(false)
+const loading = ref(true)
+const saving = ref(false)
 const showEditModal = ref(false)
 const showPromptHelpModal = ref(false)
 const showConstraintsHelpModal = ref(false)
@@ -462,7 +539,8 @@ const editingTask = ref<Partial<AgentTask>>({})
 const taskTemplates = [
   {
     id: 'report',
-    icon: '📊',
+    icon: ChartBarIcon,
+    tone: 'text-primary',
     title: '每日 / 每周指标报表',
     desc: '查指定指标，出核心结论 + 关键数据，按周期推送。',
     name: '【指标】日报',
@@ -473,7 +551,8 @@ const taskTemplates = [
   },
   {
     id: 'inspection',
-    icon: '🚨',
+    icon: BellAlertIcon,
+    tone: 'text-amber-500',
     title: '阈值巡检 / 告警',
     desc: '异常显著标注，正常一句话简报，避免天天收长报告。',
     name: '【核心业务库】巡检',
@@ -484,7 +563,8 @@ const taskTemplates = [
   },
   {
     id: 'digest',
-    icon: '📝',
+    icon: DocumentTextIcon,
+    tone: 'text-emerald-600',
     title: '周期汇总简报',
     desc: '按「总体结论 → 分项明细 → 风险建议」结构输出周报。',
     name: '【运维组】周报',
@@ -495,7 +575,8 @@ const taskTemplates = [
   },
   {
     id: 'retro',
-    icon: '🔍',
+    icon: MagnifyingGlassIcon,
+    tone: 'text-sky-600',
     title: '失败盘点 / 质量复查',
     desc: '汇总本周失败记录，按原因分组并给改进建议。',
     name: '【定时任务】失败盘点',
@@ -506,7 +587,8 @@ const taskTemplates = [
   },
   {
     id: 'external',
-    icon: '🌤',
+    icon: CloudIcon,
+    tone: 'text-teal-600',
     title: '外部信息巡检',
     desc: '调用工具查天气 / 汇率 / 公告，整理成简报。',
     name: '【上海】天气与预警',
@@ -532,9 +614,22 @@ const startBlankTask = () => {
   showTemplatePicker.value = false
 }
 const closeEditModal = () => {
+  if (saving.value) return
+  notificationAvailabilitySeq += 1
+  personalNotificationLoading.value = false
   showEditModal.value = false
   showTemplatePicker.value = false
 }
+
+watch(agents, () => {
+  if (showEditModal.value && !editingTask.value.id && !editingTask.value.agent_id) {
+    const fallback = systemAgents.value[0]?.id || agents.value[0]?.id || ''
+    if (fallback) {
+      editingTask.value.agent_id = fallback
+      syncAgentTab()
+    }
+  }
+})
 const notificationChannelOptions = [
   { value: 'portal', label: '站内消息' },
   { value: 'dingtalk', label: '钉钉' },
@@ -579,6 +674,8 @@ const notificationChannelLabel = (channel: string) =>
 const notificationReadiness = ref<Record<string, { ready: boolean; reason: string }>>({})
 const personalNotificationConfigs = ref<Record<string, any>>({})
 const personalNotificationLoading = ref(false)
+/** 标记当前编辑会话中是否已成功拿到通知可用性数据；未就绪或接口全失败时禁止裁剪已有渠道，避免误删用户配置。 */
+const notificationAvailabilityLoaded = ref(false)
 const promptOverlapsNotificationChannels = computed(() => {
   const prompt = String(editingTask.value.prompt || '').toLowerCase()
   if (!prompt || !notificationChannels.value.length) return false
@@ -671,37 +768,66 @@ const pruneUnavailableNotificationChannels = () => {
     }
   }
 }
-const fetchNotificationReadiness = async () => {
+let notificationAvailabilitySeq = 0
+
+const fetchNotificationReadiness = async (): Promise<{ ok: boolean; channels: Record<string, { ready: boolean; reason: string }> }> => {
   try {
     const res = await axios.get('/api/portal/notifications/readiness')
-    notificationReadiness.value = res.data?.channels || {}
+    return { ok: true, channels: res.data?.channels || {} }
   } catch (error) {
     console.warn('Failed to load notification channel readiness', error)
-    notificationReadiness.value = {}
+    return { ok: false, channels: {} }
   }
 }
-const fetchPersonalNotificationConfigs = async () => {
-  personalNotificationLoading.value = true
+const fetchPersonalNotificationConfigs = async (): Promise<{
+  ok: boolean
+  configs: Record<string, any>
+  groups: Record<string, Array<{ id: number; name: string; is_enabled: boolean; is_default: boolean }>>
+}> => {
   try {
     const [configRes, groupsRes] = await Promise.all([
       axios.get('/api/portal/notifications/config'),
       // 群清单失败不影响主流程：下拉里只剩「默认群」，任务照样能保存
       axios.get('/api/portal/notifications/channels').catch(() => null),
     ])
-    personalNotificationConfigs.value = configRes.data || {}
-    channelGroupOptions.value = groupsRes?.data || {}
+    return {
+      ok: true,
+      configs: configRes.data || {},
+      groups: groupsRes?.data || {},
+    }
   } catch (error) {
     console.warn('Failed to load personal notification configs', error)
-    personalNotificationConfigs.value = {}
-  } finally {
-    personalNotificationLoading.value = false
+    return { ok: false, configs: {}, groups: {} }
   }
 }
 // 就绪判定（权威）与配置明细（兜底）一起取，再统一裁剪掉不可用的已选渠道——
-// 顺序不能反：readiness 未到位就裁剪会按兜底规则误删用户原本选中的渠道。
+// 顺序不能反：readiness 未到位就裁剪会按兜底规则误删用户原本选中的渠道；
+// 若两路接口均瞬时失败则不裁剪，避免把用户原配置静默清空；
+// 通过序号丢弃慢返回的旧弹窗响应，防止交叉污染。
 const refreshNotificationAvailability = async () => {
-  await Promise.all([fetchNotificationReadiness(), fetchPersonalNotificationConfigs()])
-  pruneUnavailableNotificationChannels()
+  const seq = ++notificationAvailabilitySeq
+  personalNotificationLoading.value = true
+  notificationAvailabilityLoaded.value = false
+  try {
+    const [readinessRes, configRes] = await Promise.all([
+      fetchNotificationReadiness(),
+      fetchPersonalNotificationConfigs(),
+    ])
+    if (seq !== notificationAvailabilitySeq) return
+    notificationReadiness.value = readinessRes.channels
+    personalNotificationConfigs.value = configRes.configs
+    if (configRes.ok) {
+      channelGroupOptions.value = configRes.groups
+    }
+    notificationAvailabilityLoaded.value = readinessRes.ok || configRes.ok
+    if (notificationAvailabilityLoaded.value) {
+      pruneUnavailableNotificationChannels()
+    }
+  } finally {
+    if (seq === notificationAvailabilitySeq) {
+      personalNotificationLoading.value = false
+    }
+  }
 }
 const openPersonalNotificationSettings = () => {
   if (props.embedded) return
@@ -878,6 +1004,14 @@ const currentViewMode = computed(() =>
 
 const handleWindowResize = () => {
   windowWidth.value = window.innerWidth
+  // 跨过 768px 分界线时把移动端浮层状态一起复位：
+  // 否则手机端点开的 ⋯ 抽屉/筛选抽屉被 md:hidden 藏起来后，taskMenuId 仍有值，
+  // 桌面端卡片行内下拉会「凭空」以展开态出现（缩回窄屏时又会自己弹开）。
+  if (window.innerWidth >= 768) {
+    mobileTaskFilterSheetOpen.value = false
+    mobileHistoryFilterSheetOpen.value = false
+    taskMenuId.value = null
+  }
 }
 
 /** runTaskNow 轮询相关定时器；卸载时统一清理，避免页面切走后仍叠加回调 */
@@ -1049,7 +1183,6 @@ const parseCronToUI = (expr: string) => {
     }
 }
 
-
 // 「高级」模式输入框直接绑定 editingTask.cron_expr，这里做即时校验：
 // 非法时把输入框本身标红，并在下方给出具体到字段的原因，而不是一句笼统的「格式不正确」
 const cronExprValidation = computed(() => {
@@ -1154,7 +1287,6 @@ const taskSectionIssues = computed(() =>
 
 /** 保存失败时展开出错的组并滚到可见——收起草稿里报错等于让用户找不到。 */
 
-
 // Filtered Tasks
 const scopedTasks = computed(() => {
   if (props.personalOnly) {
@@ -1169,6 +1301,17 @@ const taskTypeCounts = computed(() => ({
   saved_report: scopedTasks.value.filter(task => task.task_type === 'saved_report').length,
   metadata_inspection: scopedTasks.value.filter(task => task.task_type === 'metadata_inspection').length,
 }))
+
+const visibleTaskTypeTabs = computed(() => {
+  if (!props.personalOnly || taskTypeCounts.value.metadata_inspection > 0) return taskTypeTabs
+  return taskTypeTabs.filter((tab) => tab.value !== 'metadata_inspection')
+})
+
+watch(visibleTaskTypeTabs, (tabs) => {
+  if (!tabs.some((tab) => tab.value === taskTypeFilter.value)) {
+    taskTypeFilter.value = 'all'
+  }
+})
 
 const filteredTasks = computed(() => {
   let result = [...scopedTasks.value]
@@ -1293,11 +1436,29 @@ const confirmState = ref({ show: false, title: '', message: '', type: 'danger' a
 const fetchTasks = async (isSilent = false) => {
   if (!isSilent) loading.value = true
   try {
-    const [agentRes, reportRes] = await Promise.all([taskApi.list(), taskApi.listReportSubscriptions()])
-    tasks.value = [...(agentRes.data.data || []), ...(reportRes.data.data || [])]
-  } catch (e) {
-    if (!isSilent) showToast('获取任务列表失败', 'error')
-    console.error('Failed to fetch tasks', e)
+    const [agentRes, reportRes] = await Promise.allSettled([
+      taskApi.list(),
+      taskApi.listReportSubscriptions(),
+    ])
+    const agentOk = agentRes.status === 'fulfilled'
+    const reportOk = reportRes.status === 'fulfilled'
+    if (!agentOk && !reportOk) {
+      if (!isSilent) showToast(extractApiError(agentRes.reason, '获取任务列表失败'), 'error')
+      console.error('Failed to fetch tasks', agentRes.reason, reportRes.reason)
+      return
+    }
+    const existingAgents = tasks.value.filter((t) => t.task_type !== 'saved_report')
+    const existingReports = tasks.value.filter((t) => t.task_type === 'saved_report')
+    const nextAgents = agentOk ? (agentRes.value.data.data || []) : existingAgents
+    const nextReports = reportOk ? (reportRes.value.data.data || []) : existingReports
+    tasks.value = [...nextAgents, ...nextReports]
+    if (!agentOk) {
+      console.error('Failed to fetch agent tasks', agentRes.reason)
+      if (!isSilent) showToast('定时任务加载失败，已展示报表订阅', 'warning')
+    } else if (!reportOk) {
+      console.error('Failed to fetch report subscriptions', reportRes.reason)
+      if (!isSilent) showToast('报表订阅加载失败，已展示智能体任务', 'warning')
+    }
   } finally {
     loading.value = false
   }
@@ -1364,10 +1525,16 @@ const openEditModal = async (task: AgentTask) => {
 }
 
 const saveTask = async () => {
+  if (saving.value) return
+  if (personalNotificationLoading.value) {
+    showToast('正在检测通知渠道可用性，请稍后再保存', 'info')
+    return
+  }
   try {
     // 名称与提示词在后端是必填（422）；前端前移校验，否则收起态下报错位置不可见
+    const taskName = String(editingTask.value?.name || '').trim()
     const sectionIssues = resolveTaskSectionIssues({
-      name: String(editingTask.value?.name || ''),
+      name: taskName,
       prompt: String(editingTask.value?.prompt || ''),
       cronExpr: String(editingTask.value?.cron_expr || ''),
       cronValid: cronExprValidation.value.valid,
@@ -1375,11 +1542,19 @@ const saveTask = async () => {
     if (sectionIssues.issues.what) {
       expandSection('what')
       showToast(
-        String(editingTask.value?.name || '').trim()
-          ? '请填写「要做什么」'
-          : '请填写任务名称',
+        taskName ? '请填写「要做什么」' : '请填写任务名称',
         'error',
       )
+      return
+    }
+    if (taskName.length > 100) {
+      expandSection('what')
+      showToast('任务名称最多 100 个字符', 'error')
+      return
+    }
+    if (!String(editingTask.value?.agent_id || '').trim()) {
+      expandSection('what')
+      showToast('请选择执行智能体', 'error')
       return
     }
     // 非法表达式就地拦截：后端会返回 422，但原因埋在 detail 里，不如直接说明是哪一段错了
@@ -1394,7 +1569,10 @@ const saveTask = async () => {
       showToast(cronExprValidation.value.message, 'error')
       return
     }
-    pruneUnavailableNotificationChannels()
+    if (notificationAvailabilityLoaded.value) {
+      pruneUnavailableNotificationChannels()
+    }
+    saving.value = true
     const baseConfig =
       editingTask.value.config && typeof editingTask.value.config === 'object'
         ? { ...editingTask.value.config }
@@ -1465,7 +1643,7 @@ const saveTask = async () => {
     } else {
       delete baseConfig.resource_scope
     }
-    const payload = { ...editingTask.value, config: baseConfig }
+    const payload = { ...editingTask.value, name: taskName, config: baseConfig }
     if (editingTask.value.id) {
       await taskApi.update(editingTask.value.id, payload)
       showToast('更新成功')
@@ -1476,7 +1654,9 @@ const saveTask = async () => {
     showEditModal.value = false
     fetchTasks(true)
   } catch (e: any) {
-    showToast(e.response?.data?.message || '保存失败', 'error')
+    showToast(extractApiError(e, '保存失败'), 'error')
+  } finally {
+    saving.value = false
   }
 }
 
@@ -1496,7 +1676,7 @@ const toggleStatus = (task: AgentTask) => {
         fetchTasks(true)
         confirmState.value.show = false
       } catch (e) {
-        showToast('操作失败', 'error')
+        showToast(extractApiError(e, '操作失败'), 'error')
       }
     }
   }
@@ -1520,7 +1700,7 @@ const deleteTask = (task: AgentTask) => {
         fetchTasks(true)
         confirmState.value.show = false
       } catch (e) {
-        showToast('删除失败', 'error')
+        showToast(extractApiError(e, '删除失败'), 'error')
       }
     }
   }
@@ -1532,7 +1712,7 @@ const runTaskNow = async (task: AgentTask) => {
   try {
     if (task.task_type === 'saved_report') await taskApi.runReportSubscription(task.subscription_id!)
     else await taskApi.run(task.id)
-    showToast(`任务 已发送触发指令`, 'success')
+    showToast(`任务「${task.name}」已发送触发指令`, 'success')
     // Poll for status update for 5 seconds
     let attempts = 0
     const poll = trackRunNowTimer(window.setInterval(async () => {
@@ -1550,11 +1730,10 @@ const runTaskNow = async (task: AgentTask) => {
       runningTaskIds.value.delete(task.id)
     }, 5000))
   } catch (e) {
-    showToast('触发失败', 'error')
+    showToast(extractApiError(e, '触发失败'), 'error')
     runningTaskIds.value.delete(task.id)
   }
 }
-
 
 const openLogs = async (task: AgentTask) => {
   if (task.task_type === 'saved_report') {
@@ -1614,7 +1793,7 @@ const fetchLogs = async (append = false) => {
         logs.value = newItems
     }
     logsTotal.value = res.data.data.total
-  } catch (e) { showToast('获取日志失败', 'error') } finally { logsLoading.value = false }
+  } catch (e) { showToast(extractApiError(e, '获取日志失败'), 'error') } finally { logsLoading.value = false }
 }
 
 /** 历史抽屉：只看失败（打开这个抽屉最常见的原因就是「刚才那次怎么失败了」） */
@@ -1742,7 +1921,6 @@ const loadMoreLogs = () => {
     logsPage.value++
     fetchLogs(true)
 }
-
 
 // Detail State for Trace
 const selectedTraceId = ref<string | null>(null)
@@ -2106,6 +2284,19 @@ const clearSelection = () => {
   selectedTaskIds.value = new Set()
 }
 
+// 筛选条件变化或列表刷新后，自动剔除当前不可见的已选项，防止批量操作误伤隐藏任务
+watch(filteredTasks, (visibleList) => {
+  if (selectedTaskIds.value.size === 0) return
+  const visibleIds = new Set(visibleList.map((task) => task.id))
+  let changed = false
+  const next = new Set<number>()
+  for (const id of selectedTaskIds.value) {
+    if (visibleIds.has(id)) next.add(id)
+    else changed = true
+  }
+  if (changed) selectedTaskIds.value = next
+})
+
 const resetTaskFilters = () => {
   searchQuery.value = ''
   statusFilter.value = 'all'
@@ -2150,11 +2341,65 @@ const bulkToggleStatus = async (target: 0 | 1) => {
   showToast(`已${verb} ${ok} 个，失败 ${failed.length} 个：${failed.slice(0, 2).join('、')}${failed.length > 2 ? '…' : ''}`, 'warning')
 }
 
+// ── 移动端（<768px）方案 A Bottom Sheet 与紧凑标签 ───────────────────────────
+const mobileTaskFilterSheetOpen = ref(false)
+const mobileHistoryFilterSheetOpen = ref(false)
+const hasMobileHistoryFilter = computed(() =>
+  Boolean(historyStatus.value || historyTaskId.value || historyStartAt.value || historyEndAt.value),
+)
+const resetHistoryFilters = () => {
+  suppressHistoryWatch = true
+  historyStatus.value = ''
+  historyTaskId.value = ''
+  historyStartAt.value = ''
+  historyEndAt.value = ''
+  void nextTick(() => {
+    suppressHistoryWatch = false
+  })
+  if (mainViewTab.value === 'history') {
+    void fetchExecutionHistory(true)
+  }
+}
+const applyMobileHistoryFilter = () => {
+  mobileHistoryFilterSheetOpen.value = false
+  if (historyFilterTimer !== undefined) {
+    window.clearTimeout(historyFilterTimer)
+    historyFilterTimer = undefined
+    void fetchExecutionHistory(true)
+  }
+}
+const mobileTabShortLabel = (value: string) => {
+  if (value === 'all') return '全部'
+  if (value === 'agent') return '智能体'
+  if (value === 'saved_report') return '订阅'
+  if (value === 'metadata_inspection') return '巡检'
+  return value
+}
+const mobileHistoryStatusOptions = [
+  { value: '', label: '全部' },
+  { value: 'success', label: '成功' },
+  { value: 'failed', label: '失败' },
+  { value: 'awaiting_permission', label: '待确认' },
+  { value: 'awaiting_external_execution', label: '待外部执行' },
+  { value: 'no_tool_execution', label: '未调用工具' },
+  { value: 'denied', label: '已拒绝' },
+] as const
+
 // ── 行操作菜单（⋯）：把编辑 / 历史 / 删除从一排同级图标里收进来 ──────────────
 const taskMenuId = ref<number | null>(null)
+const mobileActionTask = computed(() => {
+  if (taskMenuId.value === null) return null
+  return (
+    filteredTasks.value.find((item) => item.id === taskMenuId.value) ||
+    tasks.value.find((item) => item.id === taskMenuId.value) ||
+    null
+  )
+})
 /** 列表末尾几行的菜单要向上弹：表格容器是 overflow-x-auto，向下展开会被容器底边裁掉 */
 const taskMenuOpensUp = ref(false)
 const toggleTaskMenu = (id: number, opensUp = false) => {
+  mobileTaskFilterSheetOpen.value = false
+  mobileHistoryFilterSheetOpen.value = false
   if (taskMenuId.value === id) {
     taskMenuId.value = null
     return
@@ -2173,6 +2418,17 @@ const closeTaskMenu = () => {
   taskMenuId.value = null
 }
 
+const runMobileTaskAction = (action: 'subscription' | 'edit' | 'logs' | 'inspection' | 'toggle' | 'delete') => {
+  const target = mobileActionTask.value
+  closeTaskMenu()
+  if (!target) return
+  if (action === 'subscription') openSavedReportSubscriptionSettings(target)
+  else if (action === 'edit') openEditModal(target)
+  else if (action === 'logs') openLogs(target)
+  else if (action === 'inspection') showCronInspectionModal.value = true
+  else if (action === 'toggle') void toggleStatus(target)
+  else if (action === 'delete') void deleteTask(target)
+}
 
 const logStatusMeta = (status: string | undefined) => {
   const value = String(status || '').toLowerCase()
@@ -2194,26 +2450,102 @@ const logStatusMeta = (status: string | undefined) => {
   return { label: '失败', class: 'bg-red-100 text-red-700' }
 }
 
+/** 执行记录移动端卡片的左侧强调色：与 logStatusMeta 的状态配色保持一致，只有真错误才标红 */
+const historyCardAccent = (status: string | undefined) => {
+  const value = String(status || '').toLowerCase()
+  if (value === 'success') return ''
+  if (value === 'awaiting_permission' || value === 'awaiting_external_execution') return 'border-l-[3px] border-l-amber-400'
+  if (value === 'rejected' || value === 'denied') return 'border-l-[3px] border-l-slate-300'
+  return 'border-l-[3px] border-l-red-500'
+}
+
 const metricValue = (value: number | undefined) => Number(value || 0)
 
-onMounted(async () => {
-  await Promise.all([fetchTasks(true), fetchAgents()])
-  const view = props.initialView || String(route.query.view || '')
+const applyRouteViewDeepLink = (viewParam: unknown) => {
+  const view = String(viewParam || '')
   if (view === 'history' && showHistoryTab.value) {
     mainViewTab.value = 'history'
+  } else if (view === 'tasks') {
+    mainViewTab.value = 'tasks'
   }
-  const taskId = props.initialTaskId ?? route.query.task_id
-  if (taskId) {
-    const target = tasks.value.find(task => String(task.id) === String(taskId))
-    if (target) openLogs(target)
-  }
+}
+
+const applyRouteTaskDeepLink = (taskIdParam: unknown) => {
+  if (!taskIdParam) return
+  const target = tasks.value.find(task => String(task.id) === String(taskIdParam))
+  if (target) openLogs(target)
+}
+
+const applyRouteDeepLink = (useInitialProps = false) => {
+  applyRouteViewDeepLink((useInitialProps ? props.initialView : undefined) || route.query.view)
+  applyRouteTaskDeepLink((useInitialProps ? props.initialTaskId : undefined) ?? route.query.task_id)
+}
+
+watch(
+  () => route.query.view,
+  (nextView) => {
+    if (nextView) applyRouteViewDeepLink(nextView)
+  },
+)
+
+watch(
+  () => route.query.task_id,
+  (nextTaskId) => {
+    if (nextTaskId && tasks.value.length > 0) applyRouteTaskDeepLink(nextTaskId)
+  },
+)
+
+onMounted(async () => {
+  await Promise.all([fetchTasks(false), fetchAgents()])
+  applyRouteDeepLink(true)
 })
 </script>
 
 <template>
-  <div ref="rootRef" class="space-y-5">
-    <!-- Header：标题一行；窄屏搜索通栏，状态+刷新并排，新建通栏 -->
-    <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+  <!-- 移动端使用 overflow-x-clip（不改变 overflow-y 计算值，不建立额外滚动上下文），
+       桌面端恢复 overflow-x-visible 确保表格/卡片行内 ⋯ 弹层零裁剪 -->
+  <div ref="rootRef" class="space-y-3 overflow-x-clip sm:space-y-5 md:overflow-x-visible">
+    <!-- 移动端（<768px）方案 A 精简 1 行工具条：隐藏重复 h1，搜索 + 筛选抽屉 + 新建同行，首屏瘦身 ~60% -->
+    <div v-if="mainViewTab === 'tasks'" class="flex items-center gap-1.5 md:hidden">
+      <div class="relative min-w-0 flex-1">
+        <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2.5">
+          <svg class="h-3.5 w-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+          </svg>
+        </span>
+        <input
+          v-model="searchQuery"
+          type="search"
+          placeholder="搜索任务名或指令…"
+          class="h-9 w-full rounded-lg border border-gray-200 bg-white pl-8 pr-2.5 text-xs text-gray-800 shadow-2xs outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20"
+        />
+      </div>
+      <button
+        type="button"
+        class="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold shadow-2xs transition-colors"
+        :class="statusFilter !== 'all'
+          ? 'border-primary/40 bg-primary/5 text-primary'
+          : 'border-gray-200 bg-white text-gray-600'"
+        @click.stop="mobileTaskFilterSheetOpen = true"
+      >
+        <span>筛选</span>
+        <span v-if="statusFilter !== 'all'" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
+      </button>
+      <button
+        v-if="canManage"
+        type="button"
+        class="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-primary px-3 text-xs font-bold text-white shadow-sm transition-colors hover:bg-primary-dark"
+        @click="openCreateModal"
+      >
+        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 4v16m8-8H4" />
+        </svg>
+        <span>新建</span>
+      </button>
+    </div>
+
+    <!-- Header（桌面端 md 及以上保持原样） -->
+    <div class="hidden flex-col gap-3 md:flex lg:flex-row lg:items-center lg:justify-between">
       <div class="flex items-center space-x-3">
         <h1
           class="font-bold text-gray-900"
@@ -2335,24 +2667,24 @@ onMounted(async () => {
     <!-- 概览：健康构成占比条 + 可点击计数；可折叠成一行，选择记在本地 -->
     <div
       v-if="mainViewTab === 'tasks' && !loading && statusSummary.total > 0"
-      class="rounded-xl border border-gray-200 bg-white px-4 shadow-sm transition-all"
+      class="rounded-xl border border-gray-200 bg-white px-3 shadow-sm transition-all sm:px-4"
       :class="overviewCollapsed ? 'py-2' : 'py-2.5'"
     >
       <!-- 收起态：一行说完，计数照样能点，不拿「省空间」换掉筛选能力 -->
-      <div v-if="overviewCollapsed" class="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <p class="text-sm font-bold text-gray-900">
+      <div v-if="overviewCollapsed" class="flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:gap-x-3">
+        <p class="text-xs font-bold text-gray-900 sm:text-sm">
           <template v-if="statusSummary.compact">共 {{ statusSummary.total }} 个任务</template>
           <template v-else>
             {{ statusSummary.onPct }}% 在运行
-            <span class="ml-1.5 text-[11px] font-semibold text-gray-400">共 {{ statusSummary.total }} 个</span>
+            <span class="ml-1 hidden text-[11px] font-semibold text-gray-400 sm:inline">共 {{ statusSummary.total }} 个</span>
           </template>
         </p>
-        <div class="flex flex-wrap items-center gap-1">
+        <div class="flex flex-wrap items-center gap-0.5 sm:gap-1">
           <button
             v-for="chip in statusChips"
             :key="'c-' + chip.key"
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs font-semibold transition-colors"
+            class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors sm:gap-1.5 sm:text-xs"
             :class="[
               statusFilter === chip.key
                 ? (chip.clickable ? 'cursor-pointer bg-gray-900 text-white' : 'cursor-default bg-gray-900 text-white')
@@ -2368,19 +2700,19 @@ onMounted(async () => {
             {{ chip.label }}
             <b
               v-if="chip.count > 0 || chip.clickable"
-              class="font-black tabular-nums"
+              class="font-bold tabular-nums"
               :class="statusFilter === chip.key ? 'text-white' : (chip.key === 'attn' ? 'text-red-600' : 'text-gray-900')"
             >{{ chip.count }}</b>
           </button>
         </div>
-        <div v-if="statusSummary.upcoming" class="ml-auto flex min-w-0 items-baseline gap-1.5 text-xs">
+        <div v-if="statusSummary.upcoming" class="ml-auto hidden min-w-0 items-baseline gap-1.5 text-xs md:flex">
           <span class="shrink-0 font-bold text-gray-400">下一次</span>
           <b class="shrink-0 font-bold tabular-nums text-primary">{{ nextRunCell(statusSummary.upcoming).text }}</b>
           <span class="truncate text-gray-400">{{ statusSummary.upcoming.name }}</span>
         </div>
         <button
           type="button"
-          class="shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-xs font-semibold text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700"
+          class="shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 sm:text-xs ml-auto md:ml-0"
           title="展开：看健康构成占比条"
           @click="toggleOverview"
         >展开 ⌄</button>
@@ -2396,7 +2728,7 @@ onMounted(async () => {
               共 {{ statusSummary.total }} 个任务
             </span>
           </p>
-          <div v-if="statusSummary.upcoming" class="ml-auto flex min-w-0 items-baseline gap-1.5 text-xs">
+          <div v-if="statusSummary.upcoming" class="flex min-w-0 max-w-full items-baseline gap-1.5 text-xs sm:ml-auto">
             <span class="shrink-0 font-bold text-gray-400">下一次</span>
             <b class="shrink-0 font-bold tabular-nums text-primary">{{ nextRunCell(statusSummary.upcoming).text }}</b>
             <span class="truncate text-gray-400">{{ statusSummary.upcoming.name }}</span>
@@ -2450,7 +2782,7 @@ onMounted(async () => {
             {{ chip.label }}
             <b
               v-if="chip.count > 0 || chip.clickable"
-              class="font-black tabular-nums"
+              class="font-bold tabular-nums"
               :class="statusFilter === chip.key ? 'text-white' : (chip.key === 'attn' ? 'text-red-600' : 'text-gray-900')"
             >{{ chip.count }}</b>
           </button>
@@ -2464,23 +2796,24 @@ onMounted(async () => {
       </template>
     </div>
 
-    <!-- 一级 tab：类型筛选 + 右侧「执行记录」入口（不再有第二层 pill 筛选） -->
+    <!-- 一级 tab：类型筛选 + 右侧「执行记录」入口（不再有第二层 pill 筛选；移动端短标签防「执行记录」滑出屏外） -->
     <div class="border-b border-gray-200 -mt-1">
-      <div class="flex items-center gap-1 overflow-x-auto -mb-px" style="-webkit-overflow-scrolling: touch;">
+      <div class="flex items-center gap-0.5 overflow-x-auto no-scrollbar -mb-px md:gap-1" style="-webkit-overflow-scrolling: touch;">
         <button
-          v-for="tab in taskTypeTabs"
+          v-for="tab in visibleTaskTypeTabs"
           :key="'main-' + tab.value"
           type="button"
-          class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors sm:px-4"
+          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-2 py-2 text-xs font-medium transition-colors md:gap-1.5 md:px-4 md:py-2.5 md:text-sm"
           :class="mainViewTab === 'tasks' && taskTypeFilter === tab.value
-            ? 'border-blue-600 text-blue-600'
+            ? 'border-primary text-primary'
             : 'border-transparent text-gray-500 hover:text-gray-700'"
           @click="taskTypeFilter = tab.value; mainViewTab = 'tasks'"
         >
-          <span>{{ tab.label }}</span>
+          <span class="md:hidden">{{ mobileTabShortLabel(tab.value) }}</span>
+          <span class="hidden md:inline">{{ tab.label }}</span>
           <span
-            class="min-w-5 rounded-full px-1.5 py-0.5 text-center text-[10px] font-semibold"
-            :class="mainViewTab === 'tasks' && taskTypeFilter === tab.value ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-500'"
+            class="min-w-4 rounded-full px-1 py-0.5 text-center text-[10px] font-semibold md:min-w-5 md:px-1.5"
+            :class="mainViewTab === 'tasks' && taskTypeFilter === tab.value ? 'bg-primary/10 text-primary-dark' : 'bg-gray-100 text-gray-500'"
           >
             {{ taskTypeCounts[tab.value] }}
           </span>
@@ -2489,19 +2822,70 @@ onMounted(async () => {
         <button
           v-if="showHistoryTab"
           type="button"
-          class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-sm font-medium transition-colors sm:px-4"
+          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-2 text-xs font-medium transition-colors md:gap-1.5 md:px-4 md:py-2.5 md:text-sm"
           :class="mainViewTab === 'history'
-            ? 'border-b-2 border-blue-600 text-blue-600'
-            : 'text-gray-500 hover:text-blue-700'"
+            ? 'border-b-2 border-primary text-primary'
+            : 'text-gray-500 hover:text-primary-dark'"
           title="查看全部任务的执行记录"
           @click="mainViewTab = 'history'"
-        >执行记录 →</button>
+        >执行记录<span class="hidden md:inline"> →</span></button>
       </div>
     </div>
 
-    <!-- 管理员全局执行记录 -->
-    <div v-if="mainViewTab === 'history' && showHistoryTab" class="space-y-4">
-      <div class="flex flex-col gap-2.5 rounded-xl border border-gray-200 bg-white p-3 shadow-sm lg:flex-row lg:flex-wrap lg:items-center">
+    <!-- 全局/个人执行记录 -->
+    <div v-if="mainViewTab === 'history' && showHistoryTab" class="space-y-3 sm:space-y-4">
+      <!-- 移动端（<768px）1 行精简工具条（消灭 7 行竖排筛选） -->
+      <div class="space-y-2 md:hidden">
+        <div class="flex items-center gap-1.5">
+          <div class="relative min-w-0 flex-1">
+            <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2.5">
+              <svg class="h-3.5 w-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+            </span>
+            <input
+              v-model="historyQ"
+              type="search"
+              placeholder="搜索任务名 / 摘要 / Trace…"
+              class="h-9 w-full rounded-lg border border-gray-200 bg-white pl-8 pr-2.5 text-xs text-gray-800 shadow-2xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+            />
+          </div>
+          <button
+            type="button"
+            class="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold shadow-2xs transition-colors"
+            :class="hasMobileHistoryFilter
+              ? 'border-primary/40 bg-primary/5 text-primary'
+              : 'border-gray-200 bg-white text-gray-600'"
+            @click.stop="mobileHistoryFilterSheetOpen = true"
+          >
+            <span>筛选</span>
+            <span v-if="hasMobileHistoryFilter" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 shadow-2xs"
+            title="刷新执行记录"
+            @click="fetchExecutionHistory(true)"
+          >
+            <svg class="h-4 w-4" :class="historyLoading ? 'animate-spin' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+        </div>
+        <div class="flex items-center justify-between px-0.5 text-[11px] text-gray-400">
+          <span>共 <b class="font-bold text-gray-600">{{ historyTotal }}</b> 条执行记录</span>
+          <button
+            v-if="hasMobileHistoryFilter"
+            type="button"
+            class="font-semibold text-primary"
+            @click="resetHistoryFilters"
+          >重置筛选</button>
+          <span v-else>点击摘要可展开全文</span>
+        </div>
+      </div>
+
+      <!-- 桌面端（md 及以上）保留原完整多维筛选栏 -->
+      <div class="hidden flex-col gap-2.5 rounded-xl border border-gray-200 bg-white p-3 shadow-sm md:flex lg:flex-row lg:flex-wrap lg:items-center">
         <div class="relative min-w-0 flex-1 lg:max-w-xs">
           <input
             v-model="historyQ"
@@ -2558,7 +2942,7 @@ onMounted(async () => {
 
       <div v-if="historyLoading && historyItems.length === 0" class="flex flex-col items-center justify-center py-20">
         <div class="mb-4 h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
-        <p class="text-sm text-gray-400">正在拉取全局执行记录...</p>
+        <p class="text-sm text-gray-400">{{ personalOnly ? '正在拉取执行记录...' : '正在拉取全局执行记录...' }}</p>
       </div>
       <div
         v-else-if="!historyItems.length"
@@ -2566,8 +2950,57 @@ onMounted(async () => {
       >
         暂无匹配的执行记录
       </div>
-      <div v-else class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-        <div class="overflow-x-auto">
+      <div v-else class="space-y-2.5 md:space-y-0 md:overflow-hidden md:rounded-xl md:border md:border-gray-200 md:bg-white md:shadow-sm">
+        <!-- 移动端（<768px）执行记录卡片流：彻底告别 9 列 960px 宽表横滑 -->
+        <div class="space-y-2.5 md:hidden">
+          <article
+            v-for="item in historyItems"
+            :key="`m-hist-${item.id}`"
+            class="rounded-xl border border-gray-200 bg-white p-3 shadow-2xs space-y-2"
+            :class="historyCardAccent(item.status)"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-[13px] font-bold text-gray-900">{{ item.task_name || '已删除任务' }}</p>
+                <div class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-gray-500">
+                  <span class="rounded bg-primary/5 px-1.5 py-0.5 text-[10px] font-bold text-primary">{{ item.agent_name || item.agent_id || '—' }}</span>
+                  <span v-if="!personalOnly && (item.creator_name || item.username)" class="text-gray-400">{{ item.creator_name || item.username }}</span>
+                  <span>{{ formatDate(item.created_at) }}</span>
+                  <span>· {{ formatDurationMs(item.execution_time_ms) }}</span>
+                </div>
+              </div>
+              <span class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold" :class="logStatusMeta(item.status).class">
+                {{ logStatusMeta(item.status).label }}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="block w-full rounded-lg bg-gray-50 px-2.5 py-2 text-left text-xs leading-relaxed text-gray-700"
+              @click="toggleHistoryExpand(item.id)"
+            >
+              <span :class="historyExpandedIds.has(item.id) ? 'whitespace-pre-wrap break-words' : 'line-clamp-2'">
+                {{ formatHistorySummary(item, historyExpandedIds.has(item.id)) }}
+              </span>
+            </button>
+            <div class="grid grid-cols-2 gap-2 pt-0.5">
+              <button
+                type="button"
+                class="rounded-lg border border-primary/25 bg-primary/5 py-1.5 font-mono text-[11px] font-bold text-primary disabled:opacity-40"
+                :disabled="!item.trace_id"
+                @click="item.trace_id && viewTrace(item.trace_id)"
+              >Trace {{ item.trace_id ? `${item.trace_id.split('-')[0]}…` : '—' }}</button>
+              <button
+                type="button"
+                class="rounded-lg border border-gray-200 bg-white py-1.5 text-[11px] font-bold text-gray-700 disabled:opacity-40"
+                :disabled="!item.task_id"
+                @click="openTaskLogsFromHistory(item)"
+              >查看任务日志</button>
+            </div>
+          </article>
+        </div>
+
+        <!-- 桌面端（md 及以上）保留原 9 列宽表 -->
+        <div class="hidden overflow-x-auto md:block">
           <table class="w-full min-w-[960px] table-fixed border-collapse text-left">
             <thead class="bg-gray-50/80">
               <tr>
@@ -2597,7 +3030,7 @@ onMounted(async () => {
                 <td class="px-4 py-3 text-xs text-gray-600">{{ item.creator_name || item.username || '—' }}</td>
                 <td class="px-4 py-3 text-xs text-gray-600 truncate" :title="item.agent_name || ''">{{ item.agent_name || item.agent_id || '—' }}</td>
                 <td class="px-4 py-3">
-                  <span class="rounded-full px-2 py-0.5 text-[9px] font-black" :class="logStatusMeta(item.status).class">
+                  <span class="rounded-full px-2 py-0.5 text-[9px] font-bold" :class="logStatusMeta(item.status).class">
                     {{ logStatusMeta(item.status).label }}
                   </span>
                 </td>
@@ -2618,8 +3051,8 @@ onMounted(async () => {
                     class="w-full text-left text-xs text-gray-600"
                     @click="toggleHistoryExpand(item.id)"
                   >
-                    <span :class="historyExpandedIds.has(item.id) ? '' : 'line-clamp-2'">
-                      {{ item.summary || item.query || '—' }}
+                    <span :class="historyExpandedIds.has(item.id) ? 'whitespace-pre-wrap break-words' : 'line-clamp-2'">
+                      {{ formatHistorySummary(item, historyExpandedIds.has(item.id)) }}
                     </span>
                   </button>
                 </td>
@@ -2708,10 +3141,10 @@ onMounted(async () => {
       >清空筛选</button>
     </div>
 
-    <!-- Grid View：auto-fill 自适应列宽，窄容器（个人中心约 900px）自动降 2 列，不再把徽章和开关挤出卡片 -->
+    <!-- Grid View：移动端单列防 320px 横溢；宽屏 auto-fill 自适应列宽 -->
     <div
       v-else-if="currentViewMode === 'grid'"
-      class="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3"
+      class="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(300px,1fr))]"
     >
       <article
         v-for="task in filteredTasks"
@@ -2735,44 +3168,44 @@ onMounted(async () => {
           <div class="relative shrink-0" data-task-menu>
             <button
               type="button"
-              class="-mr-1 -mt-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-base leading-none text-gray-300 transition-colors hover:bg-gray-100 hover:text-gray-700"
+              class="-mr-1 -mt-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-gray-200 bg-gray-50 text-base font-bold leading-none text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-800 md:h-6 md:w-6 md:rounded-md md:border-0 md:bg-transparent md:font-normal md:text-gray-300 md:hover:text-gray-700"
               title="更多操作"
               @click.stop="toggleTaskMenu(task.id)"
             >⋯</button>
             <div
               v-if="taskMenuId === task.id"
-              class="absolute right-0 top-full z-20 mt-1 w-36 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 text-left shadow-lg"
+              class="hidden md:block absolute right-0 top-full z-20 mt-1 w-36 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 text-left shadow-lg"
             >
               <!-- 报表订阅专属操作：订阅走自己的设置弹窗，且不按任务归属拦（与重构前一致） -->
               <button
                 v-if="task.task_type === 'saved_report'"
                 type="button"
-                class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                 @click="closeTaskMenu(); openSavedReportSubscriptionSettings(task)"
-              >订阅设置</button>
+              ><BellAlertIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />订阅设置</button>
               <button
                 v-else-if="canManageTask(task) && task.task_type !== 'metadata_inspection'"
                 type="button"
-                class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                 @click="closeTaskMenu(); openEditModal(task)"
-              >编辑任务</button>
+              ><PencilSquareIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />编辑任务</button>
               <button
                 type="button"
-                class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                 @click="closeTaskMenu(); openLogs(task)"
-              >{{ task.task_type === 'saved_report' ? '运行历史' : '执行历史' }}</button>
+              ><ClockIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ task.task_type === 'saved_report' ? '运行历史' : '执行历史' }}</button>
               <button
                 v-if="task.task_type === 'metadata_inspection' && userInfo?.role === 'admin'"
                 type="button"
-                class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                 @click="closeTaskMenu(); showCronInspectionModal = true"
-              >巡检配置</button>
+              ><WrenchScrewdriverIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />巡检配置</button>
               <button
                 v-if="canManageTask(task) && task.task_type !== 'metadata_inspection'"
                 type="button"
-                class="mt-0.5 block w-full cursor-pointer border-t border-gray-100 px-3 py-1.5 text-xs text-red-600 hover:bg-red-50"
+                class="mt-0.5 flex w-full cursor-pointer items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-red-600 hover:bg-red-50"
                 @click="closeTaskMenu(); deleteTask(task)"
-              >{{ task.task_type === 'saved_report' ? '删除订阅' : '删除任务' }}</button>
+              ><TrashIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ task.task_type === 'saved_report' ? '删除订阅' : '删除任务' }}</button>
             </div>
           </div>
         </div>
@@ -2784,17 +3217,17 @@ onMounted(async () => {
             <span class="cursor-help border-b border-dashed border-gray-300 font-semibold text-gray-700">{{ formatTaskSchedule(task.cron_expr) }}</span>
           </HoverTip>
           <span
-            class="rounded-full border px-2 py-0.5 text-[10px] font-black"
+            class="rounded-full border px-2 py-0.5 text-[10px] font-bold"
             :class="taskStatusMeta(task).class"
             :title="taskStatusTip(task)"
           >{{ taskStatusMeta(task).label }}</span>
           <span
             v-if="task.task_type === 'saved_report'"
-            class="rounded-full border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700"
+            class="rounded-full border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700"
           >报表订阅</span>
           <span
             v-else-if="task.task_type === 'metadata_inspection'"
-            class="rounded-full border border-purple-200 bg-purple-50 px-2 py-0.5 text-[10px] font-black text-purple-700"
+            class="rounded-full border border-primary/20 bg-primary/5 px-2 py-0.5 text-[10px] font-bold text-primary-dark"
           >元数据巡检</span>
         </div>
 
@@ -2804,7 +3237,7 @@ onMounted(async () => {
           v-if="taskScheduleMismatch(task)"
           class="line-clamp-2 rounded-md border border-amber-100 bg-amber-50 px-2 py-1 text-[11px] leading-snug text-amber-700"
           :title="taskScheduleMismatch(task)"
-        >⚠ {{ taskScheduleMismatch(task) }}</p>
+        >{{ taskScheduleMismatch(task) }}</p>
         <p
           v-else-if="task.last_error"
           class="line-clamp-2 rounded-md border border-red-100 bg-red-50 px-2 py-1 text-[11px] leading-snug text-red-700"
@@ -2816,12 +3249,12 @@ onMounted(async () => {
           class="flex items-center gap-1.5 text-[11px] text-gray-500"
           :title="'触发 ' + metricValue(task.trigger_count) + ' · 成功 ' + metricValue(task.success_count || task.run_count) + ' · 失败 ' + metricValue(task.failure_count) + ' · 跳过 ' + metricValue(task.skipped_count)"
         >
-          <span>运行 <b class="font-black text-gray-900">{{ taskMetricText(task).runs }}</b> 次</span>
+          <span>运行 <b class="font-bold text-gray-900">{{ taskMetricText(task).runs }}</b> 次</span>
           <span class="text-gray-300">·</span>
           <span>
             成功率
             <b
-              class="font-black"
+              class="font-bold"
               :class="taskRateIsLow(task) ? 'text-red-600' : 'text-gray-900'"
             >{{ taskMetricText(task).rate }}</b>
           </span>
@@ -2842,25 +3275,29 @@ onMounted(async () => {
           </div>
         </div>
 
-        <!-- 操作：主操作文字按钮 + 启停一处，其余进 ⋯ 菜单 -->
-        <div class="mt-auto flex items-center gap-1.5 border-t border-gray-100 pt-2">
+        <!-- 操作：移动端 3 格等宽大按钮方便触控，桌面端保持主次靠左/靠右
+             断点统一用 md（768px）：与卡片 ⋯ 的 32px 触控尺度和 Bottom Sheet 同属一套移动端形态 -->
+        <div
+          class="mt-auto grid gap-1.5 border-t border-gray-100 pt-2.5 md:flex md:items-center md:pt-2"
+          :class="canManageTask(task) ? 'grid-cols-3' : 'grid-cols-1'"
+        >
           <button
             v-if="canManageTask(task)"
             type="button"
-            class="rounded-md bg-primary px-2.5 py-1 text-[11px] font-bold text-white transition-colors hover:bg-primary-dark disabled:opacity-50"
+            class="whitespace-nowrap rounded-lg bg-primary px-2.5 py-2 text-xs font-bold text-white transition-colors hover:bg-primary-dark disabled:opacity-50 md:rounded-md md:py-1 md:text-[11px]"
             :disabled="runningTaskIds.has(task.id)"
             @click="runTaskNow(task)"
           >{{ runningTaskIds.has(task.id) ? '正在触发' : '立即执行' }}</button>
           <button
             type="button"
-            class="rounded-md border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-600 transition-colors hover:border-primary/40 hover:text-primary"
+            class="whitespace-nowrap rounded-lg border border-gray-200 px-2.5 py-2 text-xs font-semibold text-gray-700 transition-colors hover:border-primary/40 hover:text-primary md:rounded-md md:py-1 md:text-[11px] md:text-gray-600"
             @click="openLogs(task)"
           >历史</button>
-          <span class="flex-1"></span>
+          <span class="hidden flex-1 md:block"></span>
           <button
             v-if="canManageTask(task)"
             type="button"
-            class="rounded-md px-2 py-1 text-[11px] font-semibold text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800"
+            class="whitespace-nowrap rounded-lg border border-gray-200 bg-gray-50 px-2 py-2 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-800 md:rounded-md md:border-0 md:bg-transparent md:py-1 md:text-[11px] md:text-gray-500"
             :title="task.status === 1 ? '暂停后不再自动执行' : '恢复调度'"
             @click="toggleStatus(task)"
           >{{ task.status === 1 ? '暂停' : '恢复' }}</button>
@@ -2919,8 +3356,8 @@ onMounted(async () => {
             <tr
               v-for="task in filteredTasks"
               :key="task.id"
-              class="group transition-colors hover:bg-blue-50/30"
-              :class="selectedTaskIds.has(task.id) ? 'bg-blue-50/40' : ''"
+              class="group transition-colors hover:bg-primary/5"
+              :class="selectedTaskIds.has(task.id) ? 'bg-primary/5' : ''"
             >
               <td class="px-2 py-3 align-middle">
                 <input
@@ -2939,11 +3376,11 @@ onMounted(async () => {
                       <p class="truncate text-sm font-bold leading-5 text-gray-900 group-hover:text-primary" :title="task.name">{{ task.name }}</p>
                       <span
                         v-if="task.task_type === 'saved_report'"
-                        class="shrink-0 rounded-full border border-emerald-100 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-black text-emerald-700"
+                        class="shrink-0 rounded-full border border-emerald-100 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700"
                       >报表</span>
                       <span
                         v-else-if="task.task_type === 'metadata_inspection'"
-                        class="shrink-0 rounded-full border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[9px] font-black text-purple-700"
+                        class="shrink-0 rounded-full border border-primary/20 bg-primary/5 px-1.5 py-0.5 text-[9px] font-bold text-primary-dark"
                       >巡检</span>
                     </div>
                     <p class="mt-0.5 max-w-full truncate text-[11px] text-gray-400">
@@ -2962,7 +3399,7 @@ onMounted(async () => {
               </td>
               <td v-if="showRateColumn" class="px-3 py-3">
                 <span
-                  class="text-xs font-black tabular-nums"
+                  class="text-xs font-bold tabular-nums"
                   :class="taskRateIsLow(task) ? 'text-red-600' : 'text-gray-800'"
                 >{{ taskMetricText(task).rate }}</span>
               </td>
@@ -2978,7 +3415,7 @@ onMounted(async () => {
                 </div>
               </td>
               <td class="px-3 py-3">
-                <span class="rounded-full border px-2 py-0.5 text-[10px] font-black" :class="taskStatusMeta(task).class" :title="taskStatusTip(task)">
+                <span class="rounded-full border px-2 py-0.5 text-[10px] font-bold" :class="taskStatusMeta(task).class" :title="taskStatusTip(task)">
                   {{ taskStatusMeta(task).label }}
                 </span>
               </td>
@@ -3008,38 +3445,38 @@ onMounted(async () => {
                         <button
                           v-if="task.task_type === 'saved_report'"
                           type="button"
-                          class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                          class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                           @click="closeTaskMenu(); openSavedReportSubscriptionSettings(task)"
-                        >订阅设置</button>
+                        ><BellAlertIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />订阅设置</button>
                         <button
                           v-else-if="canManageTask(task) && task.task_type !== 'metadata_inspection'"
                           type="button"
-                          class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                          class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                           @click="closeTaskMenu(); openEditModal(task)"
-                        >编辑任务</button>
+                        ><PencilSquareIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />编辑任务</button>
                         <button
                           type="button"
-                          class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                          class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                           @click="closeTaskMenu(); openLogs(task)"
-                        >{{ task.task_type === 'saved_report' ? '运行历史' : '执行历史' }}</button>
+                        ><ClockIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ task.task_type === 'saved_report' ? '运行历史' : '执行历史' }}</button>
                       <button
                         v-if="task.task_type === 'metadata_inspection' && userInfo?.role === 'admin'"
                         type="button"
-                        class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                        class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                         @click="closeTaskMenu(); showCronInspectionModal = true"
-                      >巡检配置</button>
+                      ><WrenchScrewdriverIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />巡检配置</button>
                       <button
                         v-if="canManageTask(task)"
                         type="button"
-                        class="block w-full cursor-pointer px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                        class="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
                         @click="closeTaskMenu(); toggleStatus(task)"
-                      >{{ task.status === 1 ? '暂停调度' : '恢复调度' }}</button>
+                      ><PauseCircleIcon v-if="task.status === 1" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><PlayCircleIcon v-else class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ task.status === 1 ? '暂停调度' : '恢复调度' }}</button>
                       <button
                         v-if="canManageTask(task) && task.task_type !== 'metadata_inspection'"
                         type="button"
-                        class="mt-0.5 block w-full cursor-pointer border-t border-gray-100 px-3 py-1.5 text-xs text-red-600 hover:bg-red-50"
+                        class="mt-0.5 flex w-full cursor-pointer items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-red-600 hover:bg-red-50"
                         @click="closeTaskMenu(); deleteTask(task)"
-                      >{{ task.task_type === 'saved_report' ? '删除订阅' : '删除任务' }}</button>
+                      ><TrashIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ task.task_type === 'saved_report' ? '删除订阅' : '删除任务' }}</button>
                     </div>
                   </div>
                 </div>
@@ -3052,7 +3489,7 @@ onMounted(async () => {
     <!-- 批量操作条：勾选后浮出，串行调用现有单条接口并逐条汇总结果 -->
     <div
       v-if="selectedTaskIds.size > 0"
-      class="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-gray-900 px-4 py-2.5 text-xs text-white shadow-2xl"
+      class="fixed bottom-4 left-1/2 z-40 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-xl bg-gray-900 px-3.5 py-2.5 mb-[env(safe-area-inset-bottom)] text-xs text-white shadow-2xl sm:bottom-6 sm:gap-3 sm:px-4"
     >
       <span>已选 <b class="font-bold">{{ selectedTaskIds.size }}</b> 项</span>
       <button
@@ -3165,7 +3602,7 @@ onMounted(async () => {
                    <div class="bg-white p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col justify-between">
                       <div>
                          <div class="flex items-center gap-2 mb-2">
-                            <span class="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold">2</span>
+                            <span class="w-6 h-6 rounded-full bg-primary text-white flex items-center justify-center text-xs font-bold">2</span>
                             <h4 class="font-bold text-gray-900 text-sm">资源限定与安全审批</h4>
                          </div>
                          <p class="text-xs text-gray-500 leading-relaxed">
@@ -3181,7 +3618,7 @@ onMounted(async () => {
                    <div class="bg-white p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col justify-between">
                       <div>
                          <div class="flex items-center gap-2 mb-2">
-                            <span class="w-6 h-6 rounded-full bg-teal-600 text-white flex items-center justify-center text-xs font-bold">3</span>
+                            <span class="w-6 h-6 rounded-full bg-primary text-white flex items-center justify-center text-xs font-bold">3</span>
                             <h4 class="font-bold text-gray-900 text-sm">渠道分发与触达订阅</h4>
                          </div>
                          <p class="text-xs text-gray-500 leading-relaxed">
@@ -3197,7 +3634,7 @@ onMounted(async () => {
                    <div class="bg-white p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col justify-between">
                       <div>
                          <div class="flex items-center gap-2 mb-2">
-                            <span class="w-6 h-6 rounded-full bg-purple-600 text-white flex items-center justify-center text-xs font-bold">4</span>
+                            <span class="w-6 h-6 rounded-full bg-primary text-white flex items-center justify-center text-xs font-bold">4</span>
                             <h4 class="font-bold text-gray-900 text-sm">手动试跑与时序观测</h4>
                          </div>
                          <p class="text-xs text-gray-500 leading-relaxed">
@@ -3242,9 +3679,9 @@ onMounted(async () => {
                          每次调度执行时，系统在 <code>user_info</code> 中自动注入以下上下文元数据，智能体可通过这些标识识别定时自动化场景：
                       </p>
                       <div class="bg-gray-50 rounded-xl p-4 border border-gray-200 font-mono text-[11px] space-y-1.5">
-                         <div class="flex"><span class="text-blue-600 w-36 font-semibold">is_scheduled_task:</span><span class="text-emerald-600 font-bold">true</span><span class="text-gray-400 ml-auto">// 标识当前为定时自动化任务</span></div>
-                         <div class="flex"><span class="text-blue-600 w-36 font-semibold">task_name:</span><span class="text-emerald-600 font-bold">"数据巡检与周报"</span><span class="text-gray-400 ml-auto">// 当前执行的任务名称</span></div>
-                         <div class="flex"><span class="text-blue-600 w-36 font-semibold">user_id / role:</span><span class="text-emerald-600 font-bold">"admin" / "1"</span><span class="text-gray-400 ml-auto">// 模拟创建者的身份与权限</span></div>
+                         <div class="flex"><span class="text-primary w-36 font-semibold">is_scheduled_task:</span><span class="text-emerald-600 font-bold">true</span><span class="text-gray-400 ml-auto">// 标识当前为定时自动化任务</span></div>
+                         <div class="flex"><span class="text-primary w-36 font-semibold">task_name:</span><span class="text-emerald-600 font-bold">"数据巡检与周报"</span><span class="text-gray-400 ml-auto">// 当前执行的任务名称</span></div>
+                         <div class="flex"><span class="text-primary w-36 font-semibold">user_id / role:</span><span class="text-emerald-600 font-bold">"admin" / "1"</span><span class="text-gray-400 ml-auto">// 模拟创建者的身份与权限</span></div>
                       </div>
                       <div class="p-3.5 bg-amber-50/70 rounded-xl border border-amber-100 space-y-1 text-xs">
                          <span class="font-bold text-amber-900">结果导向输出原则</span>
@@ -3291,9 +3728,9 @@ onMounted(async () => {
       <div class="h-full flex flex-col">
         <!-- 方案 C：新建先选模板。模板只预填，每一栏选完都能改 -->
         <div v-if="showTemplatePicker" class="min-h-0 flex-1 space-y-3 overflow-y-auto px-1 p-1">
-          <div class="rounded-xl border border-blue-100 bg-blue-50/60 px-3 py-2.5">
-            <p class="text-xs font-bold text-blue-900">先选一个起点，再改对象和时间</p>
-            <p class="mt-1 text-[11px] leading-relaxed text-blue-700">
+          <div class="rounded-xl border border-primary/10 bg-primary/5 px-3 py-2.5">
+            <p class="text-xs font-bold text-primary-dark">先选一个起点，再改对象和时间</p>
+            <p class="mt-1 text-[11px] leading-relaxed text-primary-dark">
               选模板会预填任务名、执行时间、要做什么、输出要求和通知渠道；<b>【】里的内容需要你换成自己的对象</b>，其余都能继续改。
             </p>
           </div>
@@ -3302,20 +3739,20 @@ onMounted(async () => {
               v-for="tpl in taskTemplates"
               :key="tpl.id"
               type="button"
-              class="flex flex-col items-start gap-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left transition hover:-translate-y-px hover:border-blue-200 hover:bg-blue-50/40"
+              class="flex flex-col items-start gap-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left transition hover:-translate-y-px hover:border-primary/20 hover:bg-primary/5"
               @click="applyTaskTemplate(tpl)"
             >
-              <span class="text-base leading-none">{{ tpl.icon }}</span>
+              <component :is="tpl.icon" class="h-5 w-5" :class="tpl.tone" aria-hidden="true" />
               <span class="text-xs font-bold text-gray-800">{{ tpl.title }}</span>
               <span class="text-[10px] leading-relaxed text-gray-500">{{ tpl.desc }}</span>
-              <span class="mt-1 rounded border border-blue-100 bg-blue-50 px-1.5 py-0.5 text-[9px] font-semibold text-blue-700">{{ tpl.summary }}</span>
+              <span class="mt-1 rounded border border-primary/10 bg-primary/5 px-1.5 py-0.5 text-[9px] font-semibold text-primary-dark">{{ tpl.summary }}</span>
             </button>
             <button
               type="button"
               class="flex flex-col items-start gap-1 rounded-xl border border-dashed border-gray-300 bg-white px-3 py-2.5 text-left transition hover:border-gray-400 hover:bg-gray-50"
               @click="startBlankTask"
             >
-              <span class="text-base leading-none">✏️</span>
+              <PencilSquareIcon class="h-5 w-5 text-gray-400" aria-hidden="true" />
               <span class="text-xs font-bold text-gray-800">从空白开始</span>
               <span class="text-[10px] leading-relaxed text-gray-500">不预填任何内容，自己写全部字段。</span>
               <span class="mt-1 rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500">完全自定义</span>
@@ -3333,7 +3770,7 @@ onMounted(async () => {
                宽屏时挪到右侧粘性栏（见本区块下方 aside），窄屏才留在表单顶部 -->
           <div v-if="isMobile" class="rounded-xl border border-gray-100 bg-gray-50/70 px-3 py-2.5">
             <div class="mb-1 flex items-center gap-1.5">
-              <span class="text-[10px] font-black text-gray-400">📋 这个任务会这样跑</span>
+              <span class="text-[10px] font-bold text-gray-400">这个任务会这样跑</span>
               <span v-if="taskSummaryNext" class="ml-auto rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
                 下次 {{ taskSummaryNext }}
               </span>
@@ -3362,7 +3799,7 @@ onMounted(async () => {
           >
           <div>
             <label class="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-1">任务基本信息</label>
-            <input v-model="editingTask.name" placeholder="任务名称 (e.g. PUE日报)" class="w-full px-3 py-2 border rounded-xl outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" />
+            <input v-model="editingTask.name" maxlength="100" placeholder="任务名称 (e.g. PUE日报)" class="w-full px-3 py-2 border rounded-xl outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" />
           </div>
           
           <div>
@@ -3381,7 +3818,9 @@ onMounted(async () => {
                       class="h-full w-full object-cover"
                     />
                     <span v-else-if="selectedEditingAgent?.avatar_url" class="text-sm">{{ selectedEditingAgent?.avatar_url }}</span>
-                    <span v-else class="text-sm">{{ selectedEditingAgent && isMainAgent(selectedEditingAgent) ? '🌟' : (selectedEditingAgent?.is_system ? '🔒' : '👤') }}</span>
+                    <SparklesIcon v-else-if="selectedEditingAgent && isMainAgent(selectedEditingAgent)" class="h-4 w-4 text-amber-500" aria-hidden="true" />
+                    <ShieldCheckIcon v-else-if="selectedEditingAgent?.is_system" class="h-4 w-4 text-primary" aria-hidden="true" />
+                    <UserIcon v-else class="h-4 w-4 text-gray-400" aria-hidden="true" />
                   </div>
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5">
@@ -3394,7 +3833,7 @@ onMounted(async () => {
                       >MAIN</span>
                       <span
                         v-else-if="selectedEditingAgent?.is_system"
-                        class="shrink-0 rounded border border-blue-200 bg-blue-50 px-1 text-[8px] font-mono text-blue-600"
+                        class="shrink-0 rounded border border-primary/20 bg-primary/5 px-1 text-[8px] font-mono text-primary"
                       >SYSTEM</span>
                       <span
                         v-else-if="selectedEditingAgent"
@@ -3428,7 +3867,7 @@ onMounted(async () => {
                     class="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs font-semibold transition-all"
                     :class="
                       agentTab === 'system'
-                        ? 'bg-white text-blue-600 shadow-sm'
+                        ? 'bg-white text-primary shadow-sm'
                         : 'text-gray-500 hover:text-gray-700'
                     "
                     @click.stop="switchAgentTab('system')"
@@ -3439,7 +3878,7 @@ onMounted(async () => {
                     <span>系统智能体</span>
                     <span
                       class="rounded px-1 text-[9px] font-normal"
-                      :class="agentTab === 'system' ? 'bg-blue-50 text-blue-600' : 'bg-gray-200/70 text-gray-500'"
+                      :class="agentTab === 'system' ? 'bg-primary/5 text-primary' : 'bg-gray-200/70 text-gray-500'"
                     >{{ agentSearchQuery ? `${filteredSystemAgents.length}/${systemAgents.length}` : systemAgents.length }}</span>
                   </button>
 
@@ -3527,7 +3966,8 @@ onMounted(async () => {
                           class="h-full w-full object-cover"
                         />
                         <span v-else-if="agent.avatar_url" class="text-sm">{{ agent.avatar_url }}</span>
-                        <span v-else class="text-sm">{{ isMainAgent(agent) ? '🌟' : '🔒' }}</span>
+                        <SparklesIcon v-else-if="isMainAgent(agent)" class="h-4 w-4 text-amber-500" aria-hidden="true" />
+                        <ShieldCheckIcon v-else class="h-4 w-4 text-primary" aria-hidden="true" />
                       </div>
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center justify-between gap-2">
@@ -3542,7 +3982,7 @@ onMounted(async () => {
                             >MAIN</span>
                             <span
                               v-else
-                              class="rounded border border-blue-200 bg-blue-50 px-1 text-[8px] font-mono text-blue-600"
+                              class="rounded border border-primary/20 bg-primary/5 px-1 text-[8px] font-mono text-primary"
                             >SYSTEM</span>
                           </div>
                         </div>
@@ -3592,7 +4032,7 @@ onMounted(async () => {
                           class="h-full w-full object-cover"
                         />
                         <span v-else-if="agent.avatar_url" class="text-sm">{{ agent.avatar_url }}</span>
-                        <span v-else class="text-sm">👤</span>
+                        <UserIcon v-else class="h-4 w-4 text-gray-400" aria-hidden="true" />
                       </div>
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center justify-between gap-2">
@@ -3630,15 +4070,14 @@ onMounted(async () => {
             </div>
           </div>
 
-
           <div>
             <div class="mb-1 flex items-center gap-1.5">
-              <span class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-primary text-[10px] font-black text-white">1</span>
+              <span class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-primary text-[10px] font-bold text-white">1</span>
               <label class="text-xs font-bold text-gray-700">要做什么</label>
               <span class="text-[10px] font-bold text-gray-400">必填 · 执行指令</span>
               <button
                 type="button"
-                class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-gray-300 text-[10px] font-black text-gray-400 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-600"
+                class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-gray-300 text-[10px] font-bold text-gray-400 hover:border-primary hover:bg-primary/5 hover:text-primary"
                 title="查看填写示例"
                 aria-label="查看填写示例"
                 @click="showPromptHelpModal = true"
@@ -3669,7 +4108,7 @@ onMounted(async () => {
                       v-for="tpl in promptTemplates"
                       :key="tpl.title"
                       type="button"
-                      class="w-full px-3 py-2 text-left hover:bg-indigo-50/60 transition-colors"
+                      class="w-full px-3 py-2 text-left hover:bg-primary/5 transition-colors"
                       @click="applyPromptTemplate(tpl.text)"
                     >
                       <div class="text-xs font-semibold text-gray-700">{{ tpl.title }}</div>
@@ -3688,8 +4127,8 @@ onMounted(async () => {
                 />
               </div>
             </div>
-            <div class="mb-1.5 flex items-start gap-1.5 rounded-lg border border-blue-100 bg-blue-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-blue-800">
-              <span class="shrink-0 font-black">①</span>
+            <div class="mb-1.5 flex items-start gap-1.5 rounded-lg border border-primary/10 bg-primary/5 px-2.5 py-1.5 text-[11px] leading-relaxed text-primary-dark">
+              <span class="shrink-0 font-bold">①</span>
               <span>一句话说清<b>查什么、什么范围、要什么结果</b>。格式 / 篇幅 / 口径 / 不要图表请写第 2 栏，那边才会强制生效。</span>
             </div>
             <TaskPromptComposer
@@ -3731,19 +4170,19 @@ onMounted(async () => {
 
           <div>
             <div class="mb-1 flex items-center gap-1.5">
-              <span class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-gray-300 text-[10px] font-black text-white">2</span>
+              <span class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-gray-300 text-[10px] font-bold text-white">2</span>
               <label class="text-xs font-bold text-gray-700">输出有什么要求</label>
               <span class="text-[10px] font-bold text-gray-400">选填 · 任务约束，留空不影响任务</span>
               <button
                 type="button"
-                class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-gray-300 text-[10px] font-black text-gray-400 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-600"
+                class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-gray-300 text-[10px] font-bold text-gray-400 hover:border-primary hover:bg-primary/5 hover:text-primary"
                 title="查看填写说明与示例"
                 aria-label="查看填写说明与示例"
                 @click="showConstraintsHelpModal = true"
               >?</button>
             </div>
             <div class="mb-1.5 flex items-start gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-gray-600">
-              <span class="shrink-0 font-black text-gray-400">②</span>
+              <span class="shrink-0 font-bold text-gray-400">②</span>
               <span>只写<b>规矩</b>，不写任务。没有特别要求就<b>直接留空</b> —— 留空时任务行为与不加约束完全一致。</span>
             </div>
             <textarea
@@ -3759,11 +4198,11 @@ onMounted(async () => {
                 v-for="preset in constraintPresets"
                 :key="preset.label"
                 type="button"
-                class="inline-flex items-center gap-0.5 rounded-full border border-gray-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-gray-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+                class="inline-flex items-center gap-0.5 rounded-full border border-gray-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-gray-600 transition hover:border-primary/20 hover:bg-primary/5 hover:text-primary-dark"
                 :title="preset.text"
                 @click="appendConstraintPreset(preset.text)"
               >
-                <span class="font-black text-gray-400">+</span>{{ preset.label }}
+                <span class="font-bold text-gray-400">+</span>{{ preset.label }}
               </button>
             </div>
           </div>
@@ -3863,7 +4302,7 @@ onMounted(async () => {
                          class="shrink-0 inline-flex items-center gap-1 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-xs font-bold text-primary transition hover:bg-primary/10"
                          @click="openCronBuilder"
                        >
-                         🎛 可视化生成
+                          可视化生成
                        </button>
                    </div>
                    <p class="text-[10px] text-gray-400">请使用标准 Cron 表达式，或点击「可视化生成」按分钟 / 小时 / 日 / 月 / 周组合</p>
@@ -3872,15 +4311,15 @@ onMounted(async () => {
 
             <div
               class="mt-2 p-2.5 rounded-xl flex items-start space-x-2 border transition"
-              :class="cronExprValidation.valid ? 'bg-blue-50/50 border-blue-100/50' : 'bg-rose-50/60 border-rose-200'"
+              :class="cronExprValidation.valid ? 'bg-primary/5 border-primary/10' : 'bg-rose-50/60 border-rose-200'"
             >
               <span
                 class="text-xs mt-0.5 italic shrink-0"
-                :class="cronExprValidation.valid ? 'text-blue-500' : 'text-rose-500'"
+                :class="cronExprValidation.valid ? 'text-primary' : 'text-rose-500'"
               >{{ cronExprValidation.valid ? 'Auto-Translate:' : '⚠ 格式有误:' }}</span>
               <p
                 class="text-[11px] font-bold leading-relaxed"
-                :class="cronExprValidation.valid ? 'text-blue-700' : 'text-rose-600'"
+                :class="cronExprValidation.valid ? 'text-primary-dark' : 'text-rose-600'"
               >{{ cronDescription }}</p>
             </div>
 
@@ -3888,12 +4327,12 @@ onMounted(async () => {
               v-if="cronNextRuns.length"
               class="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-100 bg-emerald-50/70 px-2.5 py-2"
             >
-              <span class="text-[10px] font-black text-emerald-700">接下来三次运行</span>
+              <span class="text-[10px] font-bold text-emerald-700">接下来三次运行</span>
               <span
                 v-for="(run, index) in cronNextRuns"
                 :key="run"
                 class="rounded border border-emerald-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700"
-              >{{ run }}<span v-if="index === 0" class="ml-1 font-sans text-[9px] font-black text-emerald-500">下次</span></span>
+              >{{ run }}<span v-if="index === 0" class="ml-1 font-sans text-[9px] font-bold text-emerald-500">下次</span></span>
             </div>
           </div>
 
@@ -3904,7 +4343,7 @@ onMounted(async () => {
               :aria-expanded="showAdvancedRetry ? 'true' : 'false'"
               @click="showAdvancedRetry = !showAdvancedRetry"
             >
-              <span class="text-[10px] font-black text-gray-400">{{ showAdvancedRetry ? '▾' : '▸' }}</span>
+              <span class="text-[10px] font-bold text-gray-400">{{ showAdvancedRetry ? '▾' : '▸' }}</span>
               <span class="text-xs font-bold text-gray-400 uppercase tracking-widest">执行失败策略</span>
               <span class="text-[10px] text-gray-400">
                 {{ taskMaxRetries > 0 ? `失败重试 ${taskMaxRetries} 次 / 间隔 ${taskRetryDelayMinutes} 分钟` : '默认不重试' }}
@@ -3980,7 +4419,7 @@ onMounted(async () => {
                   :key="channel"
                   class="flex items-center gap-2"
                 >
-                  <span class="w-14 shrink-0 text-[10px] font-black text-gray-500">{{ notificationChannelLabel(channel) }}</span>
+                  <span class="w-14 shrink-0 text-[10px] font-bold text-gray-500">{{ notificationChannelLabel(channel) }}</span>
                   <select
                     v-model="notificationChannelGroups[channel]"
                     class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-700 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -4003,7 +4442,7 @@ onMounted(async () => {
                 <button
                   v-if="!embedded"
                   type="button"
-                  class="ml-1 font-black text-blue-600 underline underline-offset-2 hover:text-blue-700"
+                  class="ml-1 font-bold text-primary underline underline-offset-2 hover:text-primary-dark"
                   @click="openPersonalNotificationSettings"
                 >
                   去个人中心配置消息通知
@@ -4024,7 +4463,7 @@ onMounted(async () => {
         >
           <div class="rounded-xl border border-gray-200 bg-white px-3 py-2.5">
             <div class="mb-1 flex items-center gap-1.5">
-              <span class="text-[10px] font-black text-gray-400">📋 这个任务会这样跑</span>
+              <span class="text-[10px] font-bold text-gray-400">这个任务会这样跑</span>
               <span class="ml-auto text-[9px] font-bold text-gray-300">随填随更新</span>
             </div>
             <p class="text-xs leading-relaxed text-gray-600">
@@ -4070,9 +4509,14 @@ onMounted(async () => {
         </aside>
         </div>
 
-        <div v-if="!showTemplatePicker" class="flex justify-end space-x-3 pt-4 pb-safe-area border-t border-gray-50">
-          <button @click="closeEditModal" class="px-4 py-2 text-sm font-bold text-gray-400 hover:text-gray-600">取消</button>
-          <button @click="saveTask" class="px-8 py-2 bg-primary text-white rounded-xl shadow-lg shadow-primary/20 hover:bg-primary-dark transition-all font-bold text-sm">确认保存</button>
+        <div v-if="!showTemplatePicker" class="flex justify-end gap-2.5 pt-3.5 pb-[env(safe-area-inset-bottom)] border-t border-gray-50 md:gap-0 md:space-x-3 md:pt-4">
+          <button type="button" :disabled="saving" @click="closeEditModal" class="flex-1 rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-bold text-gray-500 hover:text-gray-700 disabled:opacity-50 md:flex-none md:rounded-none md:border-0 md:py-2 md:text-gray-400 md:hover:text-gray-600">取消</button>
+          <button
+            type="button"
+            :disabled="saving || personalNotificationLoading"
+            @click="saveTask"
+            class="flex-[1.6] px-6 py-2.5 bg-primary text-white rounded-xl shadow-lg shadow-primary/20 hover:bg-primary-dark transition-all font-bold text-sm disabled:cursor-not-allowed disabled:opacity-50 md:flex-none md:px-8 md:py-2"
+          >{{ saving ? '保存中...' : (personalNotificationLoading ? '检测渠道中...' : '确认保存') }}</button>
         </div>
       </div>
     </Modal>
@@ -4119,12 +4563,12 @@ onMounted(async () => {
         >
           <div class="mb-1.5 flex items-center justify-between gap-2">
             <div class="min-w-0">
-              <p class="text-xs font-black text-gray-800">{{ example.title }}</p>
+              <p class="text-xs font-bold text-gray-800">{{ example.title }}</p>
               <p class="mt-0.5 text-[10px] text-gray-400 line-clamp-1">{{ example.tip }}</p>
             </div>
             <button
               type="button"
-              class="shrink-0 rounded-lg bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-600 hover:bg-blue-100"
+              class="shrink-0 rounded-lg bg-primary/5 px-2 py-1 text-[10px] font-bold text-primary hover:bg-primary/10"
               @click="applyPromptExample(example.text)"
             >填入</button>
           </div>
@@ -4149,7 +4593,7 @@ onMounted(async () => {
           这里填写的内容会作为<b>高优先级约束</b>合并进智能体的系统提示词——当它与智能体自身的输出习惯（例如默认要求画图表、要求固定表格）冲突时，<b>以这里为准</b>。
         </p>
         <div class="overflow-hidden rounded-xl border border-gray-100">
-          <p class="border-b border-gray-100 bg-gray-50/70 px-2.5 py-1.5 text-xs font-black text-gray-800">同一件事，两栏分别写</p>
+          <p class="border-b border-gray-100 bg-gray-50/70 px-2.5 py-1.5 text-xs font-bold text-gray-800">同一件事，两栏分别写</p>
           <table class="w-full text-left text-[11px] leading-relaxed">
             <thead>
               <tr class="bg-gray-50/40 text-[10px] font-bold text-gray-400">
@@ -4183,7 +4627,7 @@ onMounted(async () => {
           </table>
         </div>
         <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-2.5 space-y-1.5">
-          <p class="text-xs font-black text-gray-800">可以用来约束什么</p>
+          <p class="text-xs font-bold text-gray-800">可以用来约束什么</p>
           <p class="text-[11px] leading-relaxed text-gray-600"><b>输出形态</b>：列表 / 表格 / 纯文本、禁止图表代码块、按移动端排版。</p>
           <p class="text-[11px] leading-relaxed text-gray-600"><b>业务口径</b>：指标定义、单位、时间口径、统计方式。</p>
           <p class="text-[11px] leading-relaxed text-gray-600"><b>数据范围</b>：只看哪些区域 / 业务线 / 数据集。</p>
@@ -4196,12 +4640,12 @@ onMounted(async () => {
         >
           <div class="mb-1.5 flex items-center justify-between gap-2">
             <div class="min-w-0">
-              <p class="text-xs font-black text-gray-800">{{ example.title }}</p>
+              <p class="text-xs font-bold text-gray-800">{{ example.title }}</p>
               <p class="mt-0.5 text-[10px] text-gray-400 line-clamp-1">{{ example.tip }}</p>
             </div>
             <button
               type="button"
-              class="shrink-0 rounded-lg bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-600 hover:bg-blue-100"
+              class="shrink-0 rounded-lg bg-primary/5 px-2 py-1 text-[10px] font-bold text-primary hover:bg-primary/10"
               @click="applyConstraintExample(example.text)"
             >填入</button>
           </div>
@@ -4227,9 +4671,14 @@ onMounted(async () => {
           class="relative flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl animate-slide-in-right"
           :class="isMobile ? 'max-w-none' : ''"
         >
-          <!-- 头部 -->
-          <div class="border-b border-gray-200 px-5 pb-2.5 pt-4">
+          <!-- 头部（移动端补安全区留白与紧凑边距） -->
+          <div class="border-b border-gray-200 px-3.5 pb-2.5 pt-[calc(0.875rem+env(safe-area-inset-top))] md:px-5 md:pt-4">
             <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="inline-flex h-7 items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2 text-xs font-semibold text-gray-600 md:hidden"
+                @click="showLogsDrawer = false"
+              >← 返回</button>
               <h2 class="text-[15px] font-extrabold tracking-tight text-gray-900">执行历史</h2>
               <button
                 type="button"
@@ -4249,48 +4698,50 @@ onMounted(async () => {
             </p>
           </div>
 
-          <!-- 概览 + 筛选 -->
-          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-gray-100 bg-[#fcfcfd] px-5 py-2">
-            <span class="text-[11.5px] text-gray-500">最近 <b class="font-extrabold tabular-nums text-gray-900">{{ logsSummary.loaded }}</b> 次</span>
-            <span class="h-3 w-px bg-gray-200"></span>
-            <span class="text-[11.5px] text-gray-500">成功 <b class="font-extrabold tabular-nums text-gray-900">{{ logsSummary.ok }}</b></span>
-            <span class="text-[11.5px] text-gray-500">
-              失败 <b class="font-extrabold tabular-nums" :class="logsSummary.fail ? 'text-red-600' : 'text-gray-900'">{{ logsSummary.fail }}</b>
-            </span>
-            <span class="h-3 w-px bg-gray-200"></span>
-            <span class="text-[11.5px] text-gray-500">平均耗时 <b class="font-extrabold tabular-nums text-gray-900">{{ logsSummary.avg }}</b></span>
-            <div class="ml-auto flex items-center gap-1">
+          <!-- 概览 + 筛选（移动端统计与操作自然分两行，不再 ml-auto 挤成一团） -->
+          <div class="flex flex-col gap-2 border-b border-gray-100 bg-[#fcfcfd] px-3.5 py-2 md:flex-row md:flex-wrap md:items-center md:gap-x-2.5 md:gap-y-1 md:px-5">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 md:gap-x-2.5">
+              <span class="text-[11.5px] text-gray-500">最近 <b class="font-extrabold tabular-nums text-gray-900">{{ logsSummary.loaded }}</b> 次</span>
+              <span class="h-3 w-px bg-gray-200"></span>
+              <span class="text-[11.5px] text-gray-500">成功 <b class="font-extrabold tabular-nums text-gray-900">{{ logsSummary.ok }}</b></span>
+              <span class="text-[11.5px] text-gray-500">
+                失败 <b class="font-extrabold tabular-nums" :class="logsSummary.fail ? 'text-red-600' : 'text-gray-900'">{{ logsSummary.fail }}</b>
+              </span>
+              <span class="h-3 w-px bg-gray-200"></span>
+              <span class="text-[11.5px] text-gray-500">平均耗时 <b class="font-extrabold tabular-nums text-gray-900">{{ logsSummary.avg }}</b></span>
+            </div>
+            <div class="flex items-center gap-1 overflow-x-auto no-scrollbar md:ml-auto md:overflow-x-visible">
               <button
                 type="button"
-                class="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors"
+                class="shrink-0 cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors"
                 :class="logsFilter === 'all' ? 'bg-gray-900 text-white' : 'text-gray-500 hover:bg-gray-100'"
                 @click="logsFilter = 'all'"
               >全部</button>
               <button
                 type="button"
-                class="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors disabled:cursor-default disabled:opacity-40"
+                class="shrink-0 cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors disabled:cursor-default disabled:opacity-40"
                 :class="logsFilter === 'fail' ? 'bg-gray-900 text-white' : 'text-gray-500 hover:bg-gray-100'"
                 :disabled="logsSummary.fail === 0"
                 @click="logsFilter = 'fail'"
               >只看失败 {{ logsSummary.fail }}</button>
-              <span class="mx-1 h-3 w-px bg-gray-200"></span>
+              <span class="mx-1 h-3 w-px shrink-0 bg-gray-200"></span>
               <button
                 type="button"
-                class="cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors"
-                :class="logsDensity === 'compact' ? 'bg-blue-50 text-primary' : 'text-gray-500 hover:bg-gray-100'"
+                class="shrink-0 cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors"
+                :class="logsDensity === 'compact' ? 'bg-primary/5 text-primary' : 'text-gray-500 hover:bg-gray-100'"
                 title="所有记录压成一行，一屏扫完（再点一次回到标准）"
                 @click="setLogsDensity('compact')"
               >⌃ 全部折叠</button>
               <button
                 type="button"
-                class="cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors"
-                :class="logsDensity === 'expanded' ? 'bg-blue-50 text-primary' : 'text-gray-500 hover:bg-gray-100'"
+                class="shrink-0 cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors"
+                :class="logsDensity === 'expanded' ? 'bg-primary/5 text-primary' : 'text-gray-500 hover:bg-gray-100'"
                 title="所有正文一次性展开（再点一次回到标准）"
                 @click="setLogsDensity('expanded')"
               >⌄ 全部展开</button>
               <button
                 type="button"
-                class="ml-1 cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors"
+                class="ml-1 shrink-0 cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors"
                 :class="showRawMarkdown ? 'bg-amber-100 text-amber-700' : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700'"
                 title="切换显示 markdown 原文，排查渲染问题用"
                 @click="showRawMarkdown = !showRawMarkdown"
@@ -4299,7 +4750,7 @@ onMounted(async () => {
           </div>
 
           <!-- 时间轴 -->
-          <div class="custom-scrollbar flex-1 overflow-y-auto px-5 pb-7 pt-3.5">
+          <div class="custom-scrollbar flex-1 overflow-y-auto overflow-x-hidden px-3.5 pb-[calc(1.75rem+env(safe-area-inset-bottom))] pt-3.5 md:overflow-x-auto md:px-5">
             <div v-if="logsLoading && logs.length === 0" class="flex flex-col items-center justify-center py-20">
               <div class="mb-4 h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
               <p class="text-sm text-gray-400">正在拉取审计轨迹...</p>
@@ -4375,17 +4826,17 @@ onMounted(async () => {
                         </div>
 
                         <!-- 正文：summary 是 markdown，必须渲染，不能当纯文本 -->
-                        <div class="relative rounded-[10px] border border-gray-200 bg-white px-3 py-2.5">
+                        <div class="relative min-w-0 max-w-full overflow-x-clip rounded-[10px] border border-gray-200 bg-white px-3 py-2.5 md:overflow-x-visible">
                           <div v-if="!(log as any).summary && !(log as any).query" class="text-xs text-gray-400">
                             （本次执行没有产出摘要）
                           </div>
                           <pre
                             v-else-if="showRawMarkdown"
-                            class="max-h-[132px] overflow-hidden whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-gray-600"
+                            class="max-h-[132px] max-w-full overflow-hidden whitespace-pre-wrap [overflow-wrap:anywhere] text-[11.5px] leading-relaxed text-gray-600"
                           >{{ (log as any).summary || (log as any).query }}</pre>
                           <div
                             v-else
-                            class="message-host log-md max-w-none break-words text-gray-800"
+                            class="message-host log-md min-w-0 max-w-full break-words text-gray-800"
                             :class="logShowsBody(log) ? '' : 'max-h-[132px] overflow-hidden'"
                           >
                             <MessageRenderer
@@ -4416,7 +4867,7 @@ onMounted(async () => {
                           >
                             <span v-if="(log as any).stepsLoading" class="h-3 w-3 animate-spin rounded-full border-2 border-primary/30 border-t-primary"></span>
                             执行步骤
-                            <span v-if="(log as any).steps?.length" class="rounded-full bg-gray-100 px-1 text-[10px] font-black text-gray-500">{{ (log as any).steps.length }}</span>
+                            <span v-if="(log as any).steps?.length" class="rounded-full bg-gray-100 px-1 text-[10px] font-bold text-gray-500">{{ (log as any).steps.length }}</span>
                             <span class="text-[9px]">{{ (log as any).isExpanded ? '⌃' : '⌄' }}</span>
                           </button>
                           <button
@@ -4427,7 +4878,7 @@ onMounted(async () => {
                         </div>
 
                         <!-- 执行步骤 -->
-                        <div v-show="(log as any).isExpanded" class="mt-2 border-l-2 border-blue-100 pl-2.5">
+                        <div v-show="(log as any).isExpanded" class="mt-2 border-l-2 border-primary/10 pl-2.5">
                           <div v-if="(log as any).stepsLoading" class="py-3">
                             <div class="flex animate-pulse items-center gap-1.5">
                               <div class="h-1 w-1 rounded-full bg-primary/40"></div>
@@ -4445,15 +4896,15 @@ onMounted(async () => {
                                 <span
                                   class="rounded px-1 py-px font-extrabold"
                                   :class="{
-                                    'bg-blue-100 text-blue-700': (step as any).event_type === 'thought',
-                                    'bg-purple-100 text-purple-700': (step as any).event_type === 'router',
+                                    'bg-primary/10 text-blue-700': (step as any).event_type === 'thought',
+                                    'bg-primary/10 text-primary-dark': (step as any).event_type === 'router',
                                     'bg-amber-100 text-amber-700': (step as any).event_type === 'tool_call',
                                     'bg-emerald-100 text-emerald-700': (step as any).event_type === 'synthesis' || (step as any).event_type === 'final_answer',
                                     'bg-red-100 text-red-700': (step as any).event_type === 'error',
                                   }"
                                 >{{ (step as any).event_type }}</span>
-                                <span v-if="(step as any).tool_name" class="font-mono font-bold text-gray-700">{{ (step as any).tool_name }}</span>
-                                <span class="ml-auto tabular-nums text-gray-400">{{ (step as any).execution_time_ms?.toFixed(0) }}ms</span>
+                                <span v-if="(step as any).tool_name" class="min-w-0 truncate font-mono font-bold text-gray-700">{{ (step as any).tool_name }}</span>
+                                <span class="ml-auto shrink-0 tabular-nums text-gray-400">{{ (step as any).execution_time_ms?.toFixed(0) }}ms</span>
                               </div>
                               <div class="line-clamp-2 text-[11px] leading-relaxed text-gray-500">
                                 {{ (step as any).tool_input ? (typeof (step as any).tool_input === 'string' ? (step as any).tool_input : JSON.stringify((step as any).tool_input)) : '' }}
@@ -4501,6 +4952,209 @@ onMounted(async () => {
     <Toast v-if="toastState.show" :message="toastState.message" :type="toastState.type" @close="toastState.show = false" />
     <ConfirmModal v-if="confirmState.show" :title="confirmState.title" :message="confirmState.message" :type="confirmState.type" @confirm="confirmState.onConfirm" @cancel="confirmState.show = false" />
 
+    <!-- 移动端（<768px）任务列表筛选与刷新 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileTaskFilterSheetOpen"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileTaskFilterSheetOpen = false"
+      >
+        <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-4">
+          <div class="mx-auto h-1 w-9 rounded-full bg-gray-300"></div>
+          <div class="flex items-center justify-between border-b border-gray-100 pb-2.5">
+            <h4 class="text-sm font-bold text-gray-900">筛选与操作</h4>
+            <button
+              type="button"
+              class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+              @click="mobileTaskFilterSheetOpen = false"
+            >关闭</button>
+          </div>
+          <div>
+            <p class="mb-2 text-xs font-bold text-gray-400">按任务状态</p>
+            <div class="grid grid-cols-2 gap-2">
+              <button
+                v-for="opt in [
+                  { value: 'all' as const, label: '全部状态' },
+                  { value: 'running' as const, label: '运行中' },
+                  { value: 'stopped' as const, label: '已暂停' },
+                  { value: 'attn' as const, label: '需处理 / 异常' },
+                ]"
+                :key="opt.value"
+                type="button"
+                class="rounded-xl border py-2.5 text-xs font-bold transition-colors"
+                :class="statusFilter === opt.value
+                  ? 'border-primary bg-primary text-white shadow-sm'
+                  : 'border-gray-200 bg-white text-gray-700'"
+                @click="statusFilter = opt.value; mobileTaskFilterSheetOpen = false"
+              >{{ opt.label }}</button>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="flex w-full items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-gray-50 py-2.5 text-xs font-bold text-gray-700"
+            @click="mobileTaskFilterSheetOpen = false; fetchTasks(false)"
+          >刷新任务列表</button>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端（<768px）执行记录多维筛选 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileHistoryFilterSheetOpen"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileHistoryFilterSheetOpen = false"
+      >
+        <div class="w-full max-h-[82dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-4">
+          <div class="mx-auto h-1 w-9 rounded-full bg-gray-300"></div>
+          <div class="flex items-center justify-between border-b border-gray-100 pb-2.5">
+            <h4 class="text-sm font-bold text-gray-900">筛选执行记录</h4>
+            <button
+              type="button"
+              class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+              @click="mobileHistoryFilterSheetOpen = false"
+            >关闭</button>
+          </div>
+          <div>
+            <p class="mb-2 text-xs font-bold text-gray-400">执行状态</p>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="opt in mobileHistoryStatusOptions"
+                :key="opt.value || 'all'"
+                type="button"
+                class="rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors"
+                :class="historyStatus === opt.value
+                  ? 'border-primary bg-primary text-white'
+                  : 'border-gray-200 bg-white text-gray-600'"
+                @click="historyStatus = opt.value"
+              >{{ opt.label }}</button>
+            </div>
+          </div>
+          <div>
+            <p class="mb-1.5 text-xs font-bold text-gray-400">关联任务</p>
+            <select
+              :value="historyTaskId === '' || historyTaskId === null || historyTaskId === undefined ? '' : String(historyTaskId)"
+              class="w-full min-w-0 max-w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 outline-none focus:border-primary"
+              @change="historyTaskId = ($event.target as HTMLSelectElement).value"
+            >
+              <option value="">任务：全部</option>
+              <option v-for="task in agentTasksForFilter" :key="`m-hf-${task.id}`" :value="String(task.id)">
+                {{ task.name }}
+              </option>
+            </select>
+          </div>
+          <div class="grid grid-cols-1 gap-2.5">
+            <div class="min-w-0">
+              <p class="mb-1 text-xs font-bold text-gray-400">开始时间</p>
+              <input
+                v-model="historyStartAt"
+                type="datetime-local"
+                class="w-full min-w-0 max-w-full appearance-none rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 outline-none focus:border-primary"
+              />
+            </div>
+            <div class="min-w-0">
+              <p class="mb-1 text-xs font-bold text-gray-400">结束时间</p>
+              <input
+                v-model="historyEndAt"
+                type="datetime-local"
+                class="w-full min-w-0 max-w-full appearance-none rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              class="rounded-xl border border-gray-200 bg-white py-2.5 text-xs font-bold text-gray-600"
+              @click="mobileHistoryFilterSheetOpen = false; resetHistoryFilters()"
+            >重置筛选</button>
+            <button
+              type="button"
+              class="rounded-xl bg-primary py-2.5 text-xs font-bold text-white"
+              @click="applyMobileHistoryFilter"
+            >完成</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端（<768px）任务卡片 ⋯ 动作 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileActionTask"
+        data-task-menu
+        class="fixed inset-0 z-[115] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="closeTaskMenu"
+      >
+        <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+          <div class="flex items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
+            <h4 class="min-w-0 flex-1 truncate text-sm font-bold text-gray-900">{{ mobileActionTask.name }}</h4>
+            <button
+              type="button"
+              class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+              @click="closeTaskMenu"
+            >关闭</button>
+          </div>
+          <div class="divide-y divide-gray-100 text-sm font-medium">
+            <button
+              v-if="mobileActionTask.task_type === 'saved_report'"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runMobileTaskAction('subscription')"
+            >
+              <BellAlertIcon class="h-4 w-4 shrink-0 text-gray-500" aria-hidden="true" />
+              <span>订阅设置</span>
+            </button>
+            <button
+              v-else-if="canManageTask(mobileActionTask) && mobileActionTask.task_type !== 'metadata_inspection'"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runMobileTaskAction('edit')"
+            >
+              <PencilSquareIcon class="h-4 w-4 shrink-0 text-gray-500" aria-hidden="true" />
+              <span>编辑任务</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runMobileTaskAction('logs')"
+            >
+              <ClockIcon class="h-4 w-4 shrink-0 text-gray-500" aria-hidden="true" />
+              <span>{{ mobileActionTask.task_type === 'saved_report' ? '运行历史' : '执行历史' }}</span>
+            </button>
+            <button
+              v-if="mobileActionTask.task_type === 'metadata_inspection' && userInfo?.role === 'admin'"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runMobileTaskAction('inspection')"
+            >
+              <WrenchScrewdriverIcon class="h-4 w-4 shrink-0 text-gray-500" aria-hidden="true" />
+              <span>巡检配置</span>
+            </button>
+            <button
+              v-if="canManageTask(mobileActionTask)"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runMobileTaskAction('toggle')"
+            >
+              <PauseCircleIcon v-if="mobileActionTask.status === 1" class="h-4 w-4 shrink-0 text-gray-500" aria-hidden="true" />
+              <PlayCircleIcon v-else class="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+              <span>{{ mobileActionTask.status === 1 ? '暂停自动调度' : '恢复自动调度' }}</span>
+            </button>
+            <button
+              v-if="canManageTask(mobileActionTask) && mobileActionTask.task_type !== 'metadata_inspection'"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-red-600"
+              @click="runMobileTaskAction('delete')"
+            >
+              <TrashIcon class="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{{ mobileActionTask.task_type === 'saved_report' ? '删除订阅' : '删除任务' }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- 元数据定时巡检专属配置与监控弹窗（仅 Admin 可用） -->
     <MetadataCronInspectionModal
       v-if="userInfo?.role === 'admin'"
@@ -4533,8 +5187,6 @@ onMounted(async () => {
   background-position: right 0.625rem center;
   background-size: 0.875rem;
 }
-@keyframes slide-in-right { from { transform: translateX(100%); } to { transform: translateX(0); } }
-.animate-slide-in-right { animation: slide-in-right 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
 
 .drawer-slide-enter-active, .drawer-slide-leave-active {
   transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);

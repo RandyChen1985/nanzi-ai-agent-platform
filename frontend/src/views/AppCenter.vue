@@ -1,42 +1,27 @@
 <template>
   <div class="flex h-full min-h-0 flex-col gap-4">
-    <!-- 顶栏：品牌信号 + 搜索 + 管理 -->
-    <header class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div class="min-w-0">
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="flex items-center gap-2.5">
-            <span
-              class="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 text-white shadow-sm"
-              aria-hidden="true"
-            >
-              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="3" y="3" width="7" height="7" rx="1.5" />
-                <rect x="14" y="3" width="7" height="7" rx="1.5" />
-                <rect x="3" y="14" width="7" height="7" rx="1.5" />
-                <rect x="14" y="14" width="7" height="7" rx="1.5" />
-              </svg>
-            </span>
-            <div>
-              <h1 class="text-xl font-bold tracking-normal text-gray-900 dark:text-gray-100 sm:text-2xl">应用中心</h1>
-              <p class="text-xs text-gray-500 dark:text-gray-400">企业应用统一入口</p>
-            </div>
-          </div>
-          <button
-            v-if="!showAppFlowGuide"
-            type="button"
-            class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-blue-600 hover:underline sm:inline"
-            title="重新在页面顶部显示流程引导"
-            @click="restoreAppFlowGuide"
-          >
-            显示指引
-          </button>
+    <!-- 顶栏：对齐任务调度台密度，少装饰 -->
+    <header class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+      <div class="flex min-w-0 items-center gap-3">
+        <div class="min-w-0">
+          <h1 class="text-xl font-bold text-gray-900 dark:text-gray-100 sm:text-2xl">应用中心</h1>
+          <p class="text-xs text-gray-500 dark:text-gray-400">企业应用统一入口</p>
         </div>
+        <button
+          v-if="!showAppFlowGuide"
+          type="button"
+          class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-blue-600 hover:underline sm:inline"
+          title="重新在页面顶部显示流程引导"
+          @click="restoreAppFlowGuide"
+        >
+          显示指引
+        </button>
       </div>
-      <div class="flex w-full items-center gap-2 sm:w-auto">
-        <label class="relative block min-w-0 flex-1 sm:w-72 sm:flex-none">
+      <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
+        <label class="relative block min-w-0 flex-1 sm:w-64 sm:flex-none">
           <span class="sr-only">搜索应用</span>
           <svg
-            class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
+            class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -49,13 +34,13 @@
           <input
             v-model.trim="query"
             type="search"
-            placeholder="搜索应用、发布方、分类…"
-            class="w-full rounded-full border border-transparent bg-gray-100 py-2 pl-9 pr-3 text-sm text-gray-800 shadow-xs placeholder:text-gray-400 focus:border-blue-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100 dark:focus:border-blue-600 dark:focus:ring-blue-900/40"
+            placeholder="搜索应用"
+            class="w-full rounded-lg border border-gray-200 bg-white py-1.5 pl-8 pr-3 text-sm text-gray-800 placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-100 dark:focus:border-blue-600 dark:focus:ring-blue-900/40"
           />
         </label>
         <button
           type="button"
-          class="shrink-0 rounded-full border border-gray-200 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
           :disabled="loading"
           title="刷新目录"
           @click="loadCatalog"
@@ -66,7 +51,7 @@
         </button>
         <button
           type="button"
-          class="hidden shrink-0 items-center gap-1 rounded-full border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 sm:inline-flex dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
+          class="hidden shrink-0 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 sm:inline-flex dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
           @click="startPublish"
         >
           发布应用
@@ -74,7 +59,7 @@
         <button
           v-if="canOpenAdmin"
           type="button"
-          class="hidden shrink-0 items-center gap-1 rounded-full border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 sm:inline-flex dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
+          class="hidden shrink-0 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 sm:inline-flex dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
           @click="router.push('/dashboard/app-center-admin')"
         >
           管理中心
@@ -125,37 +110,28 @@
             v-for="item in navItems"
             :key="item.key"
             type="button"
-            class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm transition-colors"
+            class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors"
             :class="
               categoryFilter === item.key
-                ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
-                : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100'
+                ? 'bg-gray-100 font-semibold text-gray-900 dark:bg-gray-800 dark:text-gray-100'
+                : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800/60 dark:hover:text-gray-100'
             "
             @click="categoryFilter = item.key"
           >
             <span class="min-w-0 flex-1 truncate text-left">{{ item.label }}</span>
-            <span
-              class="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
-              :class="
-                categoryFilter === item.key
-                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300'
-                  : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
-              "
-            >
+            <span class="shrink-0 text-[11px] tabular-nums text-gray-400">
               {{ item.count }}
             </span>
           </button>
         </nav>
-        <div
-          class="mt-6 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50 to-sky-50 p-4 dark:border-blue-900/40 dark:from-blue-950/30 dark:to-slate-900/40"
-        >
-          <div class="text-sm font-semibold text-gray-900 dark:text-gray-100">开发者入口</div>
-          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {{ isOnboarded ? '已入驻，可提交应用上架审核。' : '入驻后即可发布外链应用。' }}
+        <div class="mt-6 rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-800 dark:bg-gray-900/40">
+          <div class="text-sm font-semibold text-gray-900 dark:text-gray-100">开发者</div>
+          <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+            {{ isOnboarded ? '可提交应用上架审核。' : '入驻后可发布外链应用。' }}
           </p>
           <button
             type="button"
-            class="mt-3 w-full rounded-xl bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            class="mt-3 w-full rounded-lg bg-gray-900 py-1.5 text-xs font-medium text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900"
             @click="startPublish"
           >
             {{ isOnboarded ? '发布应用' : '开发者入驻' }}
@@ -163,7 +139,7 @@
           <button
             v-if="canOpenAdmin"
             type="button"
-            class="mt-2 w-full rounded-xl border border-blue-200 bg-white/70 py-2 text-sm font-medium text-blue-700 hover:bg-white dark:border-blue-800 dark:bg-transparent dark:text-blue-300"
+            class="mt-2 w-full rounded-lg border border-gray-200 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
             @click="router.push('/dashboard/app-center-admin')"
           >
             进入管理中心
@@ -171,18 +147,18 @@
         </div>
       </aside>
 
-      <main class="min-w-0 flex-1 space-y-6">
-        <!-- 移动端分类 chips -->
-        <div class="flex gap-2 overflow-x-auto pb-1 lg:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <main class="min-w-0 flex-1 space-y-5">
+        <!-- 移动端分类 -->
+        <div class="flex gap-1.5 overflow-x-auto border-b border-gray-200 pb-px lg:hidden dark:border-gray-800 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <button
             v-for="item in navItems"
             :key="`m-${item.key}`"
             type="button"
-            class="shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
+            class="shrink-0 border-b-2 px-2.5 py-2 text-xs font-medium transition-colors"
             :class="
               categoryFilter === item.key
-                ? 'border-transparent bg-blue-600 text-white'
-                : 'border-gray-200 bg-white text-gray-600 hover:border-blue-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300'
+                ? 'border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300'
+                : 'border-transparent text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
             "
             @click="categoryFilter = item.key"
           >
@@ -190,72 +166,51 @@
           </button>
         </div>
 
-        <!-- Hero 推荐（发现态且无搜索时） -->
+        <!-- 今日推荐：单行扁条 -->
         <section
-          v-if="showHero"
-          class="grid grid-cols-1 gap-4 md:grid-cols-3"
+          v-if="showHero && heroApp"
+          class="flex items-center gap-3 rounded-xl border border-gray-200 bg-white px-3 py-2.5 dark:border-gray-800 dark:bg-gray-900/40"
         >
-          <div
-            class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-blue-600 via-sky-600 to-cyan-500 text-white md:col-span-2"
-            :class="heroApp ? 'min-h-[11rem] sm:min-h-[13rem]' : 'min-h-[9rem]'"
+          <span
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+            :class="APP_CENTER_TONE_CLASS[heroApp.tone].iconBg"
           >
-            <div class="absolute inset-0 flex flex-col justify-between p-6 sm:p-8">
-              <div>
-                <span class="inline-block rounded-full bg-white/20 px-2.5 py-1 text-xs backdrop-blur-sm">今日推荐</span>
-                <h2 class="mt-3 text-2xl font-bold sm:text-3xl">{{ heroApp?.name || '企业场景应用' }}</h2>
-                <p class="mt-1 max-w-md text-sm text-white/80">
-                  {{ heroApp?.description || '发现并打开已上架的企业场景应用' }}
-                </p>
-              </div>
-              <button
-                v-if="heroApp"
-                type="button"
-                class="w-fit rounded-xl bg-white px-4 py-2 text-sm font-semibold text-blue-700 hover:bg-white/90"
-                @click="launchApp(heroApp)"
-              >
-                打开应用
-              </button>
+            <AppCenterIconGlyph :icon="heroApp.icon" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span class="text-[11px] font-medium text-gray-400">今日推荐</span>
+              <h2 class="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                {{ heroApp.name }}
+              </h2>
             </div>
+            <p class="mt-0.5 truncate text-xs text-gray-500">
+              {{ heroApp.description || '发现并打开已上架应用' }}
+            </p>
           </div>
-          <div class="grid grid-rows-2 gap-4">
-            <button
-              v-for="side in sideHeroApps"
-              :key="side.id"
-              type="button"
-              class="flex items-center gap-3 rounded-3xl border border-gray-100 bg-white p-4 text-left shadow-xs transition hover:shadow-md dark:border-gray-800 dark:bg-gray-900/50"
-              @click="openDetail(side)"
-            >
-              <span
-                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
-                :class="APP_CENTER_TONE_CLASS[side.tone].iconBg"
-              >
-                <AppCenterIconGlyph :icon="side.icon" />
-              </span>
-              <span class="min-w-0">
-                <span class="block truncate font-semibold text-gray-900 dark:text-gray-100">{{ side.name }}</span>
-                <span class="mt-0.5 block truncate text-xs text-gray-500">{{ side.description }}</span>
-              </span>
-            </button>
-            <div
-              v-if="sideHeroApps.length < 2"
-              class="rounded-3xl border border-dashed border-gray-200 bg-gray-50 p-4 text-xs text-gray-400 dark:border-gray-700 dark:bg-gray-900/30"
-            >
-              更多应用上架后会出现在这里
-            </div>
-          </div>
+          <button
+            type="button"
+            class="shrink-0 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+            @click="launchApp(heroApp)"
+          >
+            打开应用
+          </button>
         </section>
 
-        <!-- 主题 chips -->
-        <div class="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <!-- 能力/关键词筛选：仅当侧栏分类不够用时展示，避免和分类重复一排大胶囊 -->
+        <div
+          v-if="themeTags.length > 2"
+          class="flex gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           <button
             v-for="tag in themeTags"
             :key="tag"
             type="button"
-            class="shrink-0 rounded-full border px-3.5 py-2 text-xs font-medium transition-colors sm:text-sm"
+            class="shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
             :class="
               activeTheme === tag
-                ? 'border-transparent bg-blue-600 text-white'
-                : 'border-gray-200 bg-white text-gray-600 hover:border-blue-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300'
+                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/40 dark:text-blue-300'
+                : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300'
             "
             @click="activeTheme = tag"
           >
@@ -265,12 +220,12 @@
 
         <!-- 精选网格 -->
         <section>
-          <div class="mb-4 flex items-end justify-between">
-            <h3 class="text-lg font-bold text-gray-900 dark:text-gray-100">精选应用</h3>
+          <div class="mb-3 flex items-end justify-between">
+            <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">精选应用</h3>
             <button
               v-if="categoryFilter !== 'all' || query || activeTheme !== '全部'"
               type="button"
-              class="text-sm text-blue-600 hover:underline"
+              class="text-xs text-blue-600 hover:underline"
               @click="resetFilters"
             >
               查看全部 ›
@@ -279,7 +234,7 @@
 
           <div
             v-if="!filteredApps.length"
-            class="rounded-2xl border border-dashed border-gray-300 bg-gray-50 px-4 py-12 text-center dark:border-gray-700 dark:bg-gray-900/30"
+            class="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-10 text-center dark:border-gray-700 dark:bg-gray-900/30"
           >
             <p class="text-sm text-gray-500 dark:text-gray-400">
               <template v-if="query">没有匹配「{{ query }}」的应用</template>
@@ -307,23 +262,23 @@
 
           <div
             v-else
-            class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+            class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
           >
             <article
               v-for="app in filteredApps"
               :key="app.id"
-              class="group relative cursor-pointer rounded-2xl border border-gray-100 bg-white p-4 shadow-xs transition hover:shadow-md dark:border-gray-800 dark:bg-gray-900/40"
+              class="group relative cursor-pointer rounded-xl border border-gray-200 bg-white p-3.5 transition hover:border-blue-300 dark:border-gray-800 dark:bg-gray-900/40 dark:hover:border-blue-700"
               @click="openDetail(app)"
             >
               <button
                 type="button"
-                class="absolute right-3 top-3 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full text-gray-300 transition hover:text-amber-400"
+                class="absolute right-2.5 top-2.5 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md text-gray-300 transition hover:bg-gray-50 hover:text-amber-400 dark:hover:bg-gray-800"
                 :class="pinnedSet.has(app.id) ? 'text-amber-400' : ''"
                 :title="pinnedSet.has(app.id) ? '取消收藏' : '加入收藏'"
                 @click.stop="togglePin(app.id)"
               >
                 <svg
-                  class="h-4 w-4"
+                  class="h-3.5 w-3.5"
                   viewBox="0 0 24 24"
                   :fill="pinnedSet.has(app.id) ? 'currentColor' : 'none'"
                   stroke="currentColor"
@@ -336,13 +291,13 @@
 
               <div class="flex items-start gap-3">
                 <span
-                  class="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl"
+                  class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg"
                   :class="APP_CENTER_TONE_CLASS[app.tone].iconBg"
                 >
                   <AppCenterIconGlyph :icon="app.icon" />
                 </span>
                 <div class="min-w-0 pr-6">
-                  <h4 class="truncate font-semibold text-gray-900 transition group-hover:text-blue-600 dark:text-gray-100">
+                  <h4 class="truncate text-sm font-semibold text-gray-900 transition group-hover:text-blue-600 dark:text-gray-100">
                     {{ app.name }}
                   </h4>
                   <p class="mt-0.5 truncate text-xs text-gray-500">{{ app.publisher }}</p>
@@ -354,23 +309,27 @@
                     >
                       {{ app.status }}
                     </span>
-                    <span v-else-if="app.capabilities.length" class="text-blue-600">{{ app.capabilities[0] }}</span>
+                    <span v-else-if="app.capabilities.length">{{ app.capabilities[0] }}</span>
                     <span v-if="app.category">· {{ app.category }}</span>
                   </div>
                 </div>
               </div>
-              <p class="mt-3 line-clamp-2 h-10 text-xs leading-5 text-gray-500">
+              <p class="mt-2.5 line-clamp-2 h-9 text-xs leading-relaxed text-gray-500">
                 {{ app.description || app.fullDescription || '暂无简介' }}
               </p>
-              <div class="mt-4 flex items-center gap-2">
+              <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-2.5 dark:border-gray-800">
                 <button
                   type="button"
-                  class="flex-1 rounded-xl bg-blue-50 py-2 text-sm font-medium text-blue-600 transition hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/70"
+                  class="text-xs font-medium text-blue-600 hover:text-blue-800 dark:text-blue-400"
                   @click.stop="launchApp(app)"
                 >
                   打开
                 </button>
-                <span class="max-w-[40%] truncate text-xs text-gray-400" :title="entryHint(app)">
+                <span
+                  v-if="isExternalLaunch(app)"
+                  class="max-w-[55%] truncate text-[11px] text-gray-400"
+                  :title="entryHint(app)"
+                >
                   {{ entryHint(app) }}
                 </span>
               </div>
@@ -378,40 +337,31 @@
           </div>
         </section>
 
-        <!-- 三榜（数据不足时用现有目录近似） -->
+        <!-- 三榜：目录够多时再显示，避免和小网格重复刷屏 -->
         <section
-          v-if="showHero && catalog.length >= 2"
-          class="grid grid-cols-1 gap-4 md:grid-cols-3"
+          v-if="showHero && catalog.length >= 6"
+          class="grid grid-cols-1 gap-3 md:grid-cols-3"
         >
           <div
             v-for="board in rankBoards"
             :key="board.title"
-            class="rounded-3xl border border-gray-100 bg-white p-5 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
+            class="rounded-xl border border-gray-200 bg-white p-3.5 dark:border-gray-800 dark:bg-gray-900/40"
           >
-            <h4 class="mb-4 font-bold text-gray-900 dark:text-gray-100">{{ board.title }}</h4>
-            <ol class="space-y-3">
+            <h4 class="mb-2.5 text-xs font-semibold text-gray-500 dark:text-gray-400">{{ board.title }}</h4>
+            <ol class="space-y-1.5">
               <li
                 v-for="(app, idx) in board.items"
                 :key="`${board.title}-${app.id}`"
-                class="flex cursor-pointer items-center gap-3"
+                class="flex cursor-pointer items-center gap-2 rounded-md px-1 py-1 hover:bg-gray-50 dark:hover:bg-gray-800/60"
                 @click="openDetail(app)"
               >
                 <span
-                  class="w-5 text-center text-sm font-bold"
-                  :class="idx < 3 ? 'text-amber-500' : 'text-gray-300'"
+                  class="w-4 shrink-0 text-center text-xs font-semibold"
+                  :class="idx < 3 ? 'text-blue-600' : 'text-gray-400'"
                 >
                   {{ idx + 1 }}
                 </span>
-                <span
-                  class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-                  :class="APP_CENTER_TONE_CLASS[app.tone].iconBg"
-                >
-                  <AppCenterIconGlyph :icon="app.icon" />
-                </span>
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate text-sm font-medium text-gray-900 dark:text-gray-100">{{ app.name }}</span>
-                  <span class="block truncate text-xs text-gray-400">{{ app.publisher }}</span>
-                </span>
+                <span class="min-w-0 flex-1 truncate text-sm text-gray-800 dark:text-gray-200">{{ app.name }}</span>
               </li>
             </ol>
           </div>
@@ -562,16 +512,15 @@ const showHero = computed(
 )
 
 const heroApp = computed(() => {
+  const open = (a: AppCenterItem) => a.openable !== false && a.status !== "停用"
+  // 优先真实联调 / 平台样板，避免硬推示意壳
   const preferred =
-    catalog.value.find((a) => a.id === "expense" && a.openable !== false) ||
-    catalog.value.find((a) => a.openable !== false && a.status !== "停用") ||
+    catalog.value.find((a) => a.id === "platform-lab" && open(a)) ||
+    catalog.value.find((a) => a.app_type === "external" && open(a)) ||
+    catalog.value.find((a) => a.id === "expense" && open(a)) ||
+    catalog.value.find((a) => open(a)) ||
     catalog.value[0]
   return preferred || null
-})
-
-const sideHeroApps = computed(() => {
-  const heroId = heroApp.value?.id
-  return catalog.value.filter((a) => a.id !== heroId).slice(0, 2)
 })
 
 const rankBoards = computed(() => {

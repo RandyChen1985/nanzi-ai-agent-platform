@@ -1,158 +1,417 @@
 <template>
   <div class="min-h-screen bg-[#f6f7fb] text-gray-900">
+    <!-- 阅读进度：进度由正文列 .doc-col 的 scrollTop 计算，进度条固定在视口顶部 -->
+    <div v-if="phase === 'ready'" class="fixed inset-x-0 top-0 z-40 h-[2px] bg-transparent" aria-hidden="true">
+      <div class="h-full bg-primary transition-[width] duration-100" :style="{ width: `${readProgress}%` }"></div>
+    </div>
+
     <!-- 加载 -->
     <div v-if="phase === 'loading'" class="mx-auto flex min-h-screen max-w-[860px] flex-col gap-3 px-4 py-10">
+      <div class="flex items-center gap-2">
+        <div class="h-4 w-4 animate-pulse rounded-[5px] bg-gray-200"></div>
+        <div class="h-3 w-28 animate-pulse rounded bg-gray-200"></div>
+      </div>
       <div class="h-6 w-2/5 animate-pulse rounded-lg bg-gray-200"></div>
       <div class="h-3 w-1/4 animate-pulse rounded bg-gray-200"></div>
-      <div class="mt-6 h-24 animate-pulse rounded-2xl bg-white"></div>
+      <div class="mt-4 h-24 animate-pulse rounded-2xl bg-white"></div>
       <div class="h-40 animate-pulse rounded-2xl bg-white"></div>
       <p class="mt-2 text-center text-[11.5px] text-gray-400">正在加载分享内容…</p>
     </div>
 
     <!-- 失效 / 出错 -->
     <div v-else-if="phase === 'error'" class="grid min-h-screen place-items-center px-4">
-      <div class="w-full max-w-[420px] rounded-2xl border border-gray-100 bg-white px-6 py-9 text-center shadow-sm">
-        <div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-gray-100 text-gray-400">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.5" />
-          </svg>
-        </div>
-        <h1 class="text-[15px] font-extrabold text-gray-900">链接不存在或已失效</h1>
-        <p class="mt-1.5 text-[11.5px] leading-relaxed text-gray-400">
-          {{ errorMessage || '分享可能已被作废、已过期，或链接地址不完整。' }}
-        </p>
-      </div>
+      <ShareGoneCard
+        :message="errorMessage"
+        :owner-display="meta?.owner_display || ''"
+        @reload="reloadPage"
+      />
     </div>
 
     <!-- 需要密码 -->
     <div v-else-if="phase === 'locked'" class="grid min-h-screen place-items-center px-4">
-      <form class="w-full max-w-[400px] rounded-2xl border border-gray-100 bg-white px-6 py-7 shadow-sm" @submit.prevent="submitSecret">
-        <div class="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-primary/10 text-primary">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
-          </svg>
-        </div>
-        <h1 class="text-center text-[15px] font-extrabold text-gray-900">这是一个需要密码的分享</h1>
-        <p class="mt-1.5 line-clamp-2 text-center text-[11.5px] leading-relaxed text-gray-400">
-          {{ meta?.title || '对方给你分享了一段会话' }}
-        </p>
+      <ShareLockCard
+        :title="meta?.title || '对方给你分享了一段会话'"
+        :owner-display="meta?.owner_display || ''"
+        :expiry-label="expiryLabel"
+        submit-label="查看会话"
+        :error="unlockError"
+        :busy="unlocking"
+        @submit="onUnlock"
+      />
+    </div>
 
-        <input
-          v-model="secret"
-          type="password"
-          autocomplete="one-time-code"
-          placeholder="请输入访问密码"
-          class="mt-4 h-10 w-full rounded-[9px] border border-gray-200 px-3 text-center font-mono text-[14px] tracking-[0.18em] outline-none focus:border-primary"
-        />
-        <p v-if="unlockError" class="mt-2 text-center text-[11px] text-red-500">{{ unlockError }}</p>
-
-        <button
-          type="submit"
-          class="mt-3 h-10 w-full rounded-lg bg-primary text-[13px] font-bold text-white disabled:opacity-60"
-          :disabled="unlocking || !secret.trim()"
+    <!--
+      正文。
+      根容器锁成视口高度、右侧正文列自己滚：全局 `style.css` 给 html/body/#app 设了
+      `overflow-x: hidden`，body 因此成了滚动容器，`position: sticky` 找不到可滚动的
+      祖先会退化成普通定位——侧栏与顶栏就都不跟随了。把滚动关进这一列，sticky 才生效。
+    -->
+    <div v-else-if="phase === 'ready'" class="share-shell">
+      <div class="doc-layout" :class="`toc-${tocMode}`">
+        <!-- 左侧目录 -->
+        <aside
+          v-if="tocMode === 'expand' || tocMode === 'rail'"
+          class="toc-side border-r border-gray-200/70 bg-[#fbfcfe] px-3 py-4"
+          aria-label="会话目录"
+          @scroll.passive="hideRailTooltip"
         >
-          {{ unlocking ? '验证中…' : '查看会话' }}
-        </button>
-
-        <p v-if="meta?.owner_display" class="mt-3 text-center text-[10.5px] text-gray-400">
-          由 {{ meta.owner_display }} 分享<template v-if="meta?.expires_at"> · {{ expiryLabel }}</template>
-        </p>
-      </form>
-    </div>
-
-    <!-- 正文 -->
-    <div v-else-if="phase === 'ready'" class="pb-20">
-      <header class="sticky top-0 z-10 border-b border-gray-100 bg-white/85 backdrop-blur">
-        <div class="mx-auto max-w-[860px] px-4 py-3.5">
-          <div class="flex items-start gap-2">
-            <div class="min-w-0">
-              <h1 class="line-clamp-1 text-[14.5px] font-extrabold text-gray-900">{{ content?.title || '会话分享' }}</h1>
-              <p class="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-gray-400">
-                <span v-if="content?.agent_name">来自 {{ content.agent_name }}</span>
-                <span v-if="content?.agent_name">·</span>
-                <span>{{ messageTurns }} 轮问答</span>
-                <template v-if="conversationAt">
-                  <span>·</span>
-                  <span>对话时间 {{ formatShareDateTime(conversationAt) }}</span>
-                </template>
-                <span>·</span>
-                <span>{{ expiryLabel }}</span>
-              </p>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <main class="mx-auto max-w-[860px] px-4 py-5">
-        <div class="space-y-4">
-          <!-- 每轮上方打时间戳：同一轮的 user/assistant 共享同一个 created_at，
-               只在 user 侧显示一次，避免同一条时间出现两遍 -->
-          <div v-for="(message, index) in content?.messages || []" :key="index" class="flex flex-col gap-1" :class="message.role === 'user' ? 'items-end' : 'items-start'">
-            <span v-if="messageStamp(index)" class="px-1 text-[10px] leading-none text-gray-400">{{ messageStamp(index) }}</span>
-            <div class="flex w-full gap-2.5" :class="message.role === 'user' ? 'justify-end' : 'justify-start'">
-              <div v-if="message.role === 'assistant'" class="mt-1 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-primary/10 text-[10px] font-black text-primary">
-                AI
+          <div class="toc-overview rounded-xl border border-gray-200 bg-white px-2.5 py-2">
+            <dl class="space-y-px">
+              <div class="flex items-baseline justify-between gap-2 text-[10.5px] text-gray-500">
+                <dt>分享人</dt><dd class="font-bold text-gray-700">{{ meta?.owner_display || '—' }}</dd>
               </div>
-              <div
-                class="min-w-0"
-                :class="message.role === 'user'
-                  ? 'max-w-[85%] rounded-2xl rounded-br-md bg-primary px-3.5 py-2.5 text-[13px] leading-relaxed text-white whitespace-pre-wrap break-words'
-                  : 'max-w-[calc(100%-2rem)] flex-1 rounded-2xl rounded-bl-md border border-gray-100 bg-white px-3.5 py-3 shadow-sm'"
+              <div class="flex items-baseline justify-between gap-2 text-[10.5px] text-gray-500">
+                <dt>智能体</dt><dd class="truncate font-bold text-gray-700">{{ agentName || '—' }}</dd>
+              </div>
+              <div class="flex items-baseline justify-between gap-2 text-[10.5px] text-gray-500">
+                <dt>轮次</dt><dd class="font-bold text-gray-700">{{ turnSummary }}</dd>
+              </div>
+              <div class="flex items-baseline justify-between gap-2 text-[10.5px] text-gray-500">
+                <dt>对话时间</dt><dd class="font-bold text-gray-700">{{ conversationAtText || '—' }}</dd>
+              </div>
+              <div class="flex items-baseline justify-between gap-2 text-[10.5px] text-gray-500">
+                <dt>有效期</dt>
+                <dd class="font-bold" :class="expirySoon ? 'text-amber-700' : 'text-gray-700'">{{ expiryLabel }}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="toc-head mt-3 flex items-center justify-between gap-1.5 px-1 pb-1.5">
+            <span class="toc-head-title text-[10px] font-extrabold uppercase tracking-[0.08em] text-gray-400">问题导航</span>
+            <span class="flex items-center gap-1">
+              <button
+                type="button"
+                class="toc-btn"
+                title="改成悬浮目录（正文全宽，入口跟着滚动走）"
+                aria-label="改成悬浮目录"
+                @click="handleTocModeClick('float')"
               >
-                <div v-if="message.role === 'assistant'" class="markdown-body text-[13px] leading-relaxed text-gray-800">
-                  <MessageRenderer
-                    :content="message.content"
-                    theme="default"
-                    hide-quick-buttons
-                    :readonly="true"
-                  />
-                </div>
-                <template v-else>{{ message.content }}</template>
-              </div>
-            </div>
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2.4" y="3.4" width="11.2" height="3.6" rx="1.8" /><path d="M2.6 11.2h6.8" />
+                </svg>
+              </button>
+              <button type="button" class="toc-btn" title="收起目录" aria-label="收起目录为图标条" @click="handleTocModeClick('rail')">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2.4" /><path d="M6.3 2.6v10.8" /><path d="M4.7 6.4L3.1 8l1.6 1.6" />
+                </svg>
+              </button>
+            </span>
           </div>
-        </div>
 
-        <div v-if="(content?.messages || []).length === 0" class="py-16 text-center text-[12px] text-gray-400">
-          这个会话没有可展示的正文
-        </div>
-      </main>
+          <nav aria-label="问题导航">
+            <ol class="flex flex-col gap-px">
+              <li v-for="item in tocItems" :key="item.index">
+                <a
+                  :href="`#turn-${item.index}`"
+                  :data-q="item.summary"
+                  class="toc-item"
+                  :class="{ 'is-active': activeTurn === item.index }"
+                  @click.prevent="jumpToTurn(item.index)"
+                  @mouseenter="showRailTooltip($event, item.summary)"
+                  @focus="showRailTooltip($event, item.summary)"
+                  @mouseleave="hideRailTooltip"
+                  @blur="hideRailTooltip"
+                >
+                  <b class="toc-item-no">{{ item.index }}</b>
+                  <span class="toc-item-label">{{ item.label }}</span>
+                </a>
+              </li>
+            </ol>
+          </nav>
 
-      <footer class="fixed inset-x-0 bottom-0 border-t border-gray-100 bg-white/90 backdrop-blur">
-        <div class="mx-auto flex max-w-[860px] items-center justify-center gap-1.5 px-4 py-2.5 text-[10.5px] text-gray-400">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
-          </svg>
-          只读快照 · 内容在分享创建时冻结，不会随原会话更新
+          <div class="toc-rail-expand mt-2.5 flex justify-center">
+            <button type="button" class="toc-btn" title="展开目录" aria-label="展开目录" @click="handleTocModeClick('expand')">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8" />
+              </svg>
+            </button>
+          </div>
+        </aside>
+
+        <!-- 右侧正文（本列的滚动条才是页面滚动） -->
+        <div ref="docScroller" class="doc-col" @scroll.passive="handleDocScroll">
+          <header
+            ref="headEl"
+            class="sticky top-0 z-20 border-b border-gray-200/70 bg-[#f6f7fb]/90 backdrop-blur"
+            :data-head="headCollapsed ? 'collapsed' : 'expanded'"
+          >
+            <div class="relative mx-auto w-full max-w-[820px] px-5" :class="headCollapsed ? 'py-2' : 'py-3'">
+              <div class="flex items-start gap-2">
+                <div class="min-w-0 flex-1">
+                  <!-- 收起态：滚过一段距离后只剩一行，把垂直空间还给正文（用 v-show + @media print 确保同步打印必出完整头） -->
+                  <div v-show="headCollapsed" class="hd-mini">
+                    <img v-if="brandIconUrl" :src="brandIconUrl" alt="" class="h-4 w-4 shrink-0 rounded-[5px]" />
+                    <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
+                    <span class="hd-mini-title">{{ shareTitle }}</span>
+                  </div>
+
+                  <div v-show="!headCollapsed" class="hd-full">
+                    <ShareBrandBar padless>
+                      <template #meta>
+                        <span class="text-gray-300">·</span>
+                        <span class="text-[11px] text-gray-500">
+                          由 {{ meta?.owner_display || '匿名用户' }} 分享
+                        </span>
+                      </template>
+                    </ShareBrandBar>
+
+                    <h1 class="mt-1.5 text-[17px] font-extrabold leading-snug text-gray-900">
+                      {{ shareTitle }}
+                    </h1>
+
+                    <div class="mt-2 flex flex-wrap items-center gap-1.5">
+                      <span class="chip">{{ turns.length }} 轮问答</span>
+                      <span v-if="conversationAtText" class="chip">对话时间 {{ conversationAtText }}</span>
+                      <span class="chip" :class="expirySoon ? 'chip-warn' : ''" :title="expiryTitle">{{ expiryLabel }}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!--
+                  动作区固定在首行右侧：收起态也必须够得着目录，否则「目录完全收起 + 顶部收起」
+                  会让访客彻底没有打开目录的入口。窄屏（< 820px）无论历史偏好是否为 float，
+                  一律走顶栏目录入口，避免悬浮胶囊压挡靠右的用户气泡。
+                  「复制链接」只留在页脚——地址栏里就是这条链接，顶栏位置要留给目录与折叠。
+                -->
+                <div class="relative flex shrink-0 items-center gap-1.5 pt-0.5">
+                  <button
+                    v-if="showHeaderTocButton"
+                    type="button"
+                    class="toc-fab"
+                    :aria-expanded="floatingTocOpen"
+                    @click="floatingTocOpen = !floatingTocOpen"
+                  >
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                      <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8" />
+                    </svg>
+                    目录（{{ turns.length }}）
+                  </button>
+                  <button
+                    type="button"
+                    class="hd-toggle"
+                    :aria-expanded="!headCollapsed"
+                    :aria-label="headCollapsed ? '展开顶部信息' : '收起顶部信息'"
+                    :title="headCollapsed ? '展开顶部信息' : '收起顶部信息'"
+                    @click="toggleHeadCollapsed"
+                  >
+                    <svg
+                      width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                      stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
+                      :class="headCollapsed ? 'rotate-180' : ''"
+                    >
+                      <path d="M4 10l4-4 4 4" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 完全收起 / 窄屏：浮层挂在顶栏动作区下方，紧贴「目录」按钮 -->
+              <ShareTocPanel
+                v-if="showHeaderTocButton && floatingTocOpen"
+                class="toc-panel-header"
+                :items="tocItems"
+                :count="turns.length"
+                :active-turn="activeTurn"
+                :show-expand="!isNarrow"
+                @select="jumpToTurn"
+                @close="floatingTocOpen = false"
+                @expand="handleTocModeClick('expand')"
+              />
+            </div>
+          </header>
+
+          <!--
+            悬浮目录：跟着滚动走的胶囊入口。默认半透明（不抢正文注意力），hover / 聚焦 / 展开才高亮。
+            top 用头部实测高度算，头部收起变矮时胶囊会跟着上移，不会压在标题上。
+            窄屏时隐藏胶囊、统一走顶栏入口，避免压住右侧用户气泡。
+          -->
+          <div
+            v-if="!isNarrow && tocMode === 'float' && headHeight > 0"
+            class="toc-pill-wrap"
+            :style="{ top: `${headHeight + 8}px` }"
+          >
+            <button
+              type="button"
+              class="toc-pill"
+              :aria-expanded="floatingTocOpen"
+              aria-label="打开目录"
+              @click="floatingTocOpen = !floatingTocOpen"
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8" />
+              </svg>
+              目录（{{ turns.length }}）
+            </button>
+            <ShareTocPanel
+              v-if="floatingTocOpen"
+              class="toc-panel-float"
+              :items="tocItems"
+              :count="turns.length"
+              :active-turn="activeTurn"
+              :show-expand="!isNarrow"
+              @select="jumpToTurn"
+              @close="floatingTocOpen = false"
+              @expand="handleTocModeClick('expand')"
+            />
+          </div>
+
+          <main class="mx-auto w-full max-w-[820px] px-5 pb-4 pt-4">
+            <div class="space-y-3.5">
+              <article
+                v-for="turn in turns"
+                :id="`turn-${turn.index}`"
+                :key="turn.index"
+                :data-turn="turn.index"
+                :aria-label="`第 ${turn.index} 轮问答`"
+                class="turn scroll-mt-[132px]"
+                :style="{ scrollMarginTop: `${Math.max(headHeight + 16, 64)}px` }"
+              >
+                <!-- 轮次标记刻意做得很弱：默认只有一个浅灰编号，时间与复制 hover 才淡入 -->
+                <div class="turn-mark">
+                  <span class="turn-no">{{ turn.index }}</span>
+                  <span class="turn-time">{{ turnStamp(turn) }}</span>
+                  <span class="turn-acts">
+                    <button
+                      v-if="turn.question"
+                      type="button"
+                      class="turn-tool"
+                      @click="copyTurn(turn, 'question')"
+                    >{{ copied === `q-${turn.index}` ? '已复制' : '复制提问' }}</button>
+                    <button
+                      v-if="turn.answer"
+                      type="button"
+                      class="turn-tool"
+                      @click="copyTurn(turn, 'answer')"
+                    >{{ copied === `a-${turn.index}` ? '已复制' : '复制回答' }}</button>
+                  </span>
+                </div>
+
+                <div v-if="turn.question" class="msg-row msg-row-user">
+                  <div class="bubble-user">{{ turn.question }}</div>
+                  <div class="avatar-user" aria-hidden="true">{{ ownerInitial }}</div>
+                </div>
+
+                <div class="msg-row msg-row-ai">
+                  <div class="avatar-ai" aria-hidden="true">AI</div>
+                  <div class="bubble-ai">
+                    <div class="markdown-body text-[13.5px] leading-[1.75] text-gray-800">
+                      <MessageRenderer
+                        v-if="turn.answer"
+                        :content="turn.answer"
+                        theme="default"
+                        hide-quick-buttons
+                        :readonly="true"
+                      />
+                      <p v-else class="text-[12px] text-gray-400">这一轮没有回答正文</p>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <div v-if="turns.length === 0" class="py-16 text-center text-[12px] text-gray-400">
+              这个会话没有可展示的正文
+            </div>
+
+            <footer class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-[10.5px] text-gray-400">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
+              </svg>
+              <span>只读快照 · 冻结于 {{ shareCreatedAtText || '分享创建时' }}，不会随原会话更新</span>
+              <span class="ml-auto flex gap-1.5">
+                <button type="button" class="turn-tool" @click="printPage">打印 / 存为 PDF</button>
+                <button type="button" class="turn-tool" @click="copyLink">{{ copied === 'link' ? '已复制' : '复制链接' }}</button>
+              </span>
+            </footer>
+          </main>
         </div>
-      </footer>
+      </div>
     </div>
+
+    <!-- 图标条悬停摘要：fixed 定位放在滚动容器外，避免侧栏 overflow-y: auto 裁切气泡 -->
+    <div
+      v-if="phase === 'ready' && railTooltip && tocMode === 'rail' && !isNarrow"
+      class="rail-tooltip"
+      role="tooltip"
+      :style="{ top: `${railTooltip.top}px`, left: `${railTooltip.left}px` }"
+    >{{ railTooltip.text }}</div>
+
+    <!-- 防截屏水印：当前查看时间 + 分享人账号名（按条分享可开关，打印时隐藏） -->
+    <ShareWatermark
+      v-if="phase === 'ready'"
+      :owner-display="meta?.owner_display || ''"
+      :enabled="meta?.watermark_enabled !== false"
+    />
+
+    <!-- 回到顶部 -->
+    <button
+      v-if="phase === 'ready' && showBackTop"
+      type="button"
+      class="fixed bottom-6 right-6 z-30 grid h-10 w-10 place-items-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-lg hover:border-primary hover:text-primary"
+      aria-label="回到顶部"
+      @click="scrollToTop"
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 19V5M5 12l7-7 7 7" />
+      </svg>
+    </button>
   </div>
 </template>
 
 <script setup lang="ts">
 /**
- * 公开只读分享页。
+ * 公开只读分享页（方案 B：阅读器化）。
  *
  * 加载顺序刻意分三步：先取元信息（不带内容、不计数），再判断要不要密码，最后才取正文。
  * 令牌存 sessionStorage 而不是 URL query——URL 会进浏览器历史、Referer 和访问日志。
+ *
+ * 三个形态约束：
+ *
+ * 1. **固定浅色**：公开链接不跟随访客的系统主题，避免深色下 Markdown 对比度失控；
+ * 2. **访问态只走 sessionStorage**：第三方 iframe 里 localStorage 可能被拦，token 不能被它拖累；
+ *    目录折叠偏好是纯 UI 偏好，允许走 localStorage，读写失败一律静默降级；
+ * 3. **不上登录态依赖**：除 `MessageRenderer` 的 `readonly` 分支外，页面不请求任何需要鉴权的接口。
  */
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+
 import {
   fetchShareContent,
   fetchShareMeta,
   unlockShare,
   type ShareContent,
+  type ShareMessage,
   type ShareMeta,
 } from '@/api/chatShare'
+import ShareBrandBar from '@/components/share/ShareBrandBar.vue'
+import ShareGoneCard from '@/components/share/ShareGoneCard.vue'
+import ShareLockCard from '@/components/share/ShareLockCard.vue'
+import ShareTocPanel from '@/components/share/ShareTocPanel.vue'
+import ShareWatermark from '@/components/share/ShareWatermark.vue'
+import { useBranding } from '@/composables/useBranding'
+import { copyToClipboard } from '@/utils/clipboard'
 import { formatRemaining } from '@/utils/shareExpiry'
-import { formatShareDateTime, formatShareMessageStamp } from '@/utils/shareTime'
+import { installSharePageGuard } from '@/utils/sharePageGuard'
+import { formatShareDateTime, formatShareMessageStamp, parseShareTime } from '@/utils/shareTime'
+import {
+  readTocMode,
+  resolveDefaultTocMode,
+  writeTocMode,
+  type TocMode,
+} from '@/utils/shareReaderToc'
 
 // echarts / mermaid 体积大，渲染内核必须懒加载，不能压进分享页首屏包
 const MessageRenderer = defineAsyncComponent(() => import('@/components/MessageRenderer.vue'))
 
 type Phase = 'loading' | 'locked' | 'ready' | 'error'
+
+/** 一轮问答：把快照里的 user / assistant 两条消息折叠成一张卡。 */
+interface ShareTurn {
+  index: number
+  question: string
+  answer: string
+  created_at: string | null
+}
 
 const route = useRoute()
 const shareId = computed(() => String(route.params.shareId || ''))
@@ -160,43 +419,389 @@ const shareId = computed(() => String(route.params.shareId || ''))
 const phase = ref<Phase>('loading')
 const meta = ref<ShareMeta | null>(null)
 const content = ref<ShareContent | null>(null)
-const secret = ref('')
 const unlocking = ref(false)
 const unlockError = ref('')
 const errorMessage = ref('')
+const copied = ref('')
 
 const tokenKey = computed(() => `share_token:${shareId.value}`)
 
-const messageTurns = computed(() => {
-  const total = (content.value?.messages || []).filter((m) => m.role === 'user').length
-  return total || meta.value?.turn_count || 0
+/* ----------------------------- 品牌 ----------------------------- */
+const { branding, brandingReady, loadBranding } = useBranding()
+const brandName = computed(() => branding.value.product_name || 'NanZi AI Agent')
+/** 收起态只画 logo：品牌未就绪时用同尺寸占位，避免默认 logo 闪一下 */
+const brandIconUrl = computed(() => (brandingReady.value ? branding.value.icon_url || '' : ''))
+
+/* ----------------------------- 正文派生 ----------------------------- */
+const turns = computed<ShareTurn[]>(() => {
+  const out: ShareTurn[] = []
+  for (const message of content.value?.messages || []) {
+    if (message.role === 'user') {
+      out.push({
+        index: out.length + 1,
+        question: message.content,
+        answer: '',
+        created_at: message.created_at,
+      })
+      continue
+    }
+    // assistant：仅当上一轮尚无回答时并入；连续 assistant 或首条即为 assistant 时单独成轮，
+    // 否则第二段回答会覆盖丢弃前一段
+    const last = out[out.length - 1]
+    if (!last || last.answer) {
+      out.push({
+        index: out.length + 1,
+        question: '',
+        answer: message.content,
+        created_at: message.created_at,
+      })
+    } else {
+      last.answer = message.content
+    }
+  }
+  return out
 })
+
+const shareTitle = computed(() => content.value?.title || meta.value?.title || '会话分享')
+
+const agentName = computed(() => content.value?.agent_name || meta.value?.agent_name || '')
+
+/**
+ * 用户侧头像里的字：分享人显示名的首字。
+ *
+ * 分享快照里的 user 消息必然全部来自分享人本人（后端按 owner_user_id 过滤），
+ * 所以这里放首字而不是真实头像——`ShareMeta` 也没有头像字段。与聊天页一致：
+ * 用户消息右侧同样有头像，分享页缺一块会让左右失衡。
+ */
+const ownerInitial = computed(() => {
+  const name = String(meta.value?.owner_display || '').trim()
+  return name ? name.slice(0, 1) : '我'
+})
+
+const conversationAt = computed<string | null>(() => {
+  const first = (content.value?.messages || []).find((m) => m.created_at)
+  return first?.created_at || null
+})
+const conversationAtText = computed(() => formatShareDateTime(conversationAt.value))
+
+/** 会话时长：首条到最后一条消息，只用于目录里的「6 轮 · 41 分钟」。 */
+const turnSummary = computed(() => {
+  const list = content.value?.messages || []
+  const stamps = list
+    .map((m: ShareMessage) => parseShareTime(m.created_at))
+    .filter((value): value is Date => value !== null)
+  const first = stamps[0]
+  const last = stamps[stamps.length - 1]
+  if (!first || !last) return `${turns.value.length} 轮`
+  const spanMinutes = Math.round((last.getTime() - first.getTime()) / 60000)
+  if (spanMinutes < 1) return `${turns.value.length} 轮`
+  return `${turns.value.length} 轮 · ${spanMinutes} 分钟`
+})
+
+const shareCreatedAtText = computed(() => formatShareDateTime(meta.value?.created_at))
 
 const expiryLabel = computed(() => {
   if (!meta.value?.expires_at) return '永久有效'
   return formatRemaining(meta.value.expires_at)
 })
-
-// 会话的发生时间：取第一条消息的时刻（快照 content.created_at 是「分享创建时间」，
-// 不是对话发生的时间，两者可能差好几天，混用会让人误判这段对话是什么时候的）。
-const conversationAt = computed(() => {
-  const messages = content.value?.messages || []
-  const first = messages.find((m) => m.created_at)
-  return first?.created_at || null
+const expiryTitle = computed(() => {
+  const exact = formatShareDateTime(meta.value?.expires_at)
+  return exact ? `失效时间 ${exact}` : ''
+})
+/** 48 小时内到期就换琥珀色：访客可能刚收藏就失效，得让人看见。 */
+const expirySoon = computed(() => {
+  const target = parseShareTime(meta.value?.expires_at)
+  if (!target) return false
+  const diff = target.getTime() - Date.now()
+  return diff > 0 && diff <= 48 * 3600 * 1000
 })
 
-/** 消息时间标签：同一轮问答的 user/assistant 共享同一个 created_at，只在 user 侧显示。 */
-function messageStamp(index: number): string {
-  const messages = content.value?.messages || []
-  const current = messages[index]
-  if (!current || current.role !== 'user' || !current.created_at) return ''
-  const previous = messages
-    .slice(0, index)
-    .reverse()
-    .find((m) => m.created_at)
-  return formatShareMessageStamp(current.created_at, previous?.created_at)
+/** 消息时间标签：同一轮问答的 user/assistant 共享同一个 created_at，一轮只打一次。 */
+function turnStamp(turn: ShareTurn): string {
+  const previous = turns.value[turn.index - 2]?.created_at || null
+  return formatShareMessageStamp(turn.created_at, previous)
 }
 
+/* ----------------------------- 目录折叠 ----------------------------- */
+const tocMode = ref<TocMode>('expand')
+const floatingTocOpen = ref(false)
+
+/** 窄屏（< 820px）：侧栏被 CSS 隐藏，目录整体改成顶栏浮层，与 `hidden` 共用同一套 UI。 */
+const NARROW_MAX_WIDTH = 820
+const isNarrow = ref(false)
+
+function syncNarrow(): void {
+  isNarrow.value = typeof window !== 'undefined' && window.innerWidth < NARROW_MAX_WIDTH
+}
+
+interface TocItem {
+  index: number
+  label: string
+  summary: string
+}
+
+const tocItems = computed<TocItem[]>(() =>
+  turns.value.map((turn) => {
+    const question = (turn.question || '（无提问正文）').replace(/\s+/g, ' ').trim()
+    return {
+      index: turn.index,
+      label: question.length > 26 ? `${question.slice(0, 26)}…` : question,
+      summary: question.length > 56 ? `${question.slice(0, 56)}…` : question,
+    }
+  }),
+)
+
+function tocStorage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+function setTocMode(mode: TocMode): void {
+  tocMode.value = mode
+  floatingTocOpen.value = false
+  writeTocMode(mode, tocStorage())
+}
+
+/** 目录折叠记忆中「用户是否显式选过」：选过就不再被窗口宽度覆盖。 */
+let userChoseToc = false
+
+function handleTocModeClick(mode: TocMode): void {
+  userChoseToc = true
+  setTocMode(mode)
+}
+
+/* ----------------------------- 滚动与当前轮 ----------------------------- */
+const activeTurn = ref<number | null>(null)
+let observer: IntersectionObserver | null = null
+const readProgress = ref(0)
+const showBackTop = ref(false)
+
+/**
+ * 顶部信息可折叠：滚过 160px 自动收成一行（品牌 + 标题），滚回 60px 以内自动展开。
+ *
+ * 用户手动点过箭头就以手动为准（`headPinned`），直到滚回顶部才交还给自动——
+ * 否则「往上翻一点看标题」会被下一次滚动立刻收回去，手感像在跟页面打架。
+ */
+const headCollapsed = ref(false)
+let headPinned = false
+
+/** 正文列是唯一滚动容器；顶部折叠、进度条、回顶都读它的 scrollTop。 */
+const docScroller = ref<HTMLElement | null>(null)
+const headEl = ref<HTMLElement | null>(null)
+/** 头部实测高度：悬浮胶囊要贴在它下面；同时记录展开/收起态高度用于防折叠震荡 */
+const headHeight = ref(0)
+let expandedHeadHeight = 0
+let collapsedHeadHeight = 40
+let headResizeObserver: ResizeObserver | null = null
+
+/**
+ * 顶栏是否渲染「目录」按钮：
+ * - 完全收起（hidden）时显示；
+ * - 窄屏（< 820px）无论偏好是否为 float，统一走顶栏入口，避免悬浮胶囊压挡右侧用户气泡。
+ */
+const showHeaderTocButton = computed(() => tocMode.value === 'hidden' || isNarrow.value)
+
+/** 图标条悬停提示（fixed 定位，不与侧栏滚动冲突） */
+const railTooltip = ref<{ text: string; top: number; left: number } | null>(null)
+
+function showRailTooltip(event: Event, text: string): void {
+  if (tocMode.value !== 'rail' || isNarrow.value || !text) return
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  railTooltip.value = {
+    text,
+    top: Math.round(rect.top + rect.height / 2),
+    left: Math.round(rect.right + 10),
+  }
+}
+
+function hideRailTooltip(): void {
+  railTooltip.value = null
+}
+
+function syncHeadHeight(): void {
+  const height = headEl.value?.offsetHeight || 0
+  headHeight.value = height
+  if (height > 0) {
+    if (headCollapsed.value) collapsedHeadHeight = height
+    else expandedHeadHeight = height
+  }
+}
+
+function setHeadCollapsed(collapsed: boolean): void {
+  headCollapsed.value = collapsed
+}
+
+function toggleHeadCollapsed(): void {
+  headCollapsed.value = !headCollapsed.value
+  headPinned = true
+}
+
+function handleDocScroll(): void {
+  const el = docScroller.value
+  if (!el) return
+  const max = el.scrollHeight - el.clientHeight
+  readProgress.value = max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0
+  showBackTop.value = el.scrollTop > 240
+
+  // 防止短页面 / 长折行标题在折叠瞬间因内容变短导致 scrollTop 被夹紧回 < 60px，引起反复弹跳
+  const collapseDelta = Math.max(0, expandedHeadHeight - collapsedHeadHeight)
+  const canAutoCollapse = max > 160 + collapseDelta + 60
+
+  if (el.scrollTop < 40) headPinned = false
+  if (!headPinned) {
+    if (canAutoCollapse && el.scrollTop > 160) setHeadCollapsed(true)
+    else if (el.scrollTop < 60) setHeadCollapsed(false)
+  }
+}
+
+function scrollToTop(): void {
+  docScroller.value?.scrollTo({ top: 0, behavior: 'smooth' })
+  headPinned = false
+  setHeadCollapsed(false)
+}
+
+/**
+ * 浮层目录的关闭方式：点浮层外面、或按 Esc。
+ *
+ * 之前只有 ✕ 一个出口——点开之后想关掉必须精确点到那个 18px 的小按钮，
+ * 在窄屏上尤其难受。触发按钮本身不在这里处理（它自己 toggle）。
+ */
+function handleDocumentPointerDown(event: Event): void {
+  if (!floatingTocOpen.value) return
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (
+    target.closest('.toc-panel') ||
+    target.closest('.toc-fab') ||
+    target.closest('.toc-pill') ||
+    target.closest('.toc-side')
+  ) {
+    return
+  }
+  floatingTocOpen.value = false
+}
+
+function handleDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && floatingTocOpen.value) floatingTocOpen.value = false
+}
+
+async function jumpToTurn(index: number): Promise<void> {
+  floatingTocOpen.value = false
+  hideRailTooltip()
+  const target = document.getElementById(`turn-${index}`)
+  if (!target) return
+  const scroller = docScroller.value
+  if (scroller) {
+    // 顶部展开态直接跳到下方轮次时，中途触发自动折叠会让正文瞬间上移导致滚偏：
+    // 先预判是否会过折叠阈值，提前折好并重测头高再滚动。
+    const scrollerRect = scroller.getBoundingClientRect()
+    const initialOffset = Math.max(headHeight.value + 16, 64)
+    const initialNextTop = Math.max(
+      0,
+      scroller.scrollTop + (target.getBoundingClientRect().top - scrollerRect.top) - initialOffset,
+    )
+    const max = scroller.scrollHeight - scroller.clientHeight
+    const collapseDelta = Math.max(0, expandedHeadHeight - collapsedHeadHeight)
+    const canAutoCollapse = max > 160 + collapseDelta + 60
+    if (!headPinned && !headCollapsed.value && canAutoCollapse && initialNextTop > 160) {
+      setHeadCollapsed(true)
+      await nextTick()
+      syncHeadHeight()
+    }
+    const finalRect = target.getBoundingClientRect()
+    const finalScrollerRect = scroller.getBoundingClientRect()
+    const offset = Math.max(headHeight.value + 16, 64)
+    const nextTop = Math.max(
+      0,
+      scroller.scrollTop + (finalRect.top - finalScrollerRect.top) - offset,
+    )
+    scroller.scrollTo({ top: nextTop, behavior: 'smooth' })
+    return
+  }
+  target.scrollIntoView({ block: 'start', behavior: 'smooth' })
+}
+
+/** 目录高亮：只认进入视口中段的卡片，避免「跳到某轮后上下两轮同时高亮」。 */
+function setupTurnObserver(): void {
+  observer?.disconnect()
+  observer = null
+  if (typeof IntersectionObserver === 'undefined') return
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const index = Number((entry.target as HTMLElement).dataset.turn || 0)
+        if (index) activeTurn.value = index
+      }
+    },
+    {
+      root: docScroller.value || null,
+      // 吸顶头部会盖住视口顶部，用 rootMargin 把判定区间压到中间段
+      rootMargin: '-20% 0px -60% 0px',
+    },
+  )
+  document.querySelectorAll<HTMLElement>('[data-turn]').forEach((el) => observer?.observe(el))
+}
+
+/* ----------------------------- 复制 / 打印 ----------------------------- */
+async function copyText(text: string, marker: string): Promise<void> {
+  const ok = await copyToClipboard(text)
+  if (!ok) return
+  copied.value = marker
+  window.setTimeout(() => {
+    if (copied.value === marker) copied.value = ''
+  }, 1800)
+}
+
+function copyLink(): void {
+  void copyText(window.location.href, 'link')
+}
+
+function copyTurn(turn: ShareTurn, kind: 'question' | 'answer'): void {
+  const text = kind === 'question' ? turn.question : turn.answer
+  if (!text) return
+  void copyText(text, `${kind === 'question' ? 'q' : 'a'}-${turn.index}`)
+}
+
+async function printPage(): Promise<void> {
+  handleBeforePrint()
+  await nextTick()
+  window.print()
+}
+
+/**
+ * 打印前先把顶部展开：配合 `@media print` 强制显示 `.hd-full`、隐藏 `.hd-mini`，
+ * 无论通过按钮还是 Cmd/Ctrl+P 快捷键打印，纸上都能拿到完整标题与元信息。
+ */
+let headCollapsedBeforePrint: boolean | null = null
+let headPinnedBeforePrint = false
+
+function handleBeforePrint(): void {
+  if (headCollapsedBeforePrint === null) {
+    headCollapsedBeforePrint = headCollapsed.value
+    headPinnedBeforePrint = headPinned
+  }
+  headPinned = true
+  setHeadCollapsed(false)
+}
+
+function handleAfterPrint(): void {
+  if (headCollapsedBeforePrint === null) return
+  headPinned = headPinnedBeforePrint
+  setHeadCollapsed(headCollapsedBeforePrint)
+  headCollapsedBeforePrint = null
+}
+
+function reloadPage(): void {
+  window.location.reload()
+}
+
+/* ----------------------------- 加载流程 ----------------------------- */
 function readToken(): string {
   try {
     return sessionStorage.getItem(tokenKey.value) || ''
@@ -252,7 +857,7 @@ async function boot(): Promise<void> {
     return
   }
 
-  if (meta.value.access_mode === 'public') {
+  if (meta.value.access_mode === 'public' || meta.value.is_owner) {
     await loadContent()
     return
   }
@@ -266,28 +871,126 @@ async function boot(): Promise<void> {
   phase.value = 'locked'
 }
 
-async function submitSecret(): Promise<void> {
-  if (!secret.value.trim() || unlocking.value) return
+/**
+ * 密码卡片回传的密码。
+ *
+ * 输入框、显示/隐藏、大小写提示都由 `ShareLockCard` 自己管（文件分享页共用同一份），
+ * 这里只负责换令牌和决定去哪一态。
+ */
+async function onUnlock(secret: string): Promise<void> {
+  if (unlocking.value) return
   unlocking.value = true
   unlockError.value = ''
   try {
-    const result = await unlockShare(shareId.value, secret.value.trim())
+    const result = await unlockShare(shareId.value, secret)
     writeToken(result.token)
     await loadContent(result.token)
-    secret.value = ''
   } catch (error: any) {
     const status = error?.response?.status
-    unlockError.value =
-      status === 429 ? '尝试次数过多，请稍后再试'
-        : status === 404 ? '分享已失效'
-          : '密码不正确，请重新输入'
+    // 分享在这期间被作废/过期：留在密码卡片上没有意义，直接转到失效页
+    if (status === 404) {
+      markError('分享可能已被作废或已过期。')
+      return
+    }
+    unlockError.value = status === 429 ? '输错次数过多，请 10 分钟后再试' : '密码不正确，请重新输入'
   } finally {
     unlocking.value = false
   }
 }
 
+/* ----------------------------- 生命周期 ----------------------------- */
+/** 首屏按宽度 + 偏好定形态；窄屏再切宽屏时，用户没手动选过才跟随重算。 */
+function applyViewportTocMode(): void {
+  syncNarrow()
+  if (userChoseToc) return
+  tocMode.value = resolveDefaultTocMode(window.innerWidth, readTocMode(tocStorage()))
+}
+
+function handleResize(): void {
+  applyViewportTocMode()
+}
+
+watch(
+  () => content.value,
+  (value) => {
+    if (!value) return
+    void nextTick(() => {
+      setupTurnObserver()
+      syncHeadHeight()
+      headResizeObserver?.disconnect()
+      if (headResizeObserver && headEl.value) headResizeObserver.observe(headEl.value)
+    })
+  },
+)
+
+watch(
+  () => [content.value?.title, brandName.value] as const,
+  ([title, brand]) => {
+    if (!content.value) return
+    document.title = title ? `${title} - ${brand}` : brand
+  },
+  { immediate: true },
+)
+
+watch(
+  () => shareId.value,
+  (next, prev) => {
+    if (!next || next === prev) return
+    phase.value = 'loading'
+    meta.value = null
+    content.value = null
+    unlockError.value = ''
+    errorMessage.value = ''
+    activeTurn.value = null
+    readProgress.value = 0
+    showBackTop.value = false
+    headCollapsed.value = false
+    headPinned = false
+    headHeight.value = 0
+    expandedHeadHeight = 0
+    floatingTocOpen.value = false
+    hideRailTooltip()
+    void boot()
+  },
+)
+
+watch(
+  () => tocMode.value,
+  () => {
+    floatingTocOpen.value = false
+    hideRailTooltip()
+  },
+)
+
+let cleanupPageGuard: (() => void) | null = null
+
 onMounted(() => {
+  cleanupPageGuard = installSharePageGuard()
+  applyViewportTocMode()
+  void loadBranding()
+  window.addEventListener('resize', handleResize)
+  window.addEventListener('beforeprint', handleBeforePrint)
+  window.addEventListener('afterprint', handleAfterPrint)
+  document.addEventListener('pointerdown', handleDocumentPointerDown)
+  document.addEventListener('keydown', handleDocumentKeydown)
+  if (typeof ResizeObserver !== 'undefined') {
+    headResizeObserver = new ResizeObserver(() => syncHeadHeight())
+  }
   void boot()
+})
+
+onBeforeUnmount(() => {
+  cleanupPageGuard?.()
+  cleanupPageGuard = null
+  observer?.disconnect()
+  observer = null
+  window.removeEventListener('resize', handleResize)
+  window.removeEventListener('beforeprint', handleBeforePrint)
+  window.removeEventListener('afterprint', handleAfterPrint)
+  document.removeEventListener('pointerdown', handleDocumentPointerDown)
+  document.removeEventListener('keydown', handleDocumentKeydown)
+  headResizeObserver?.disconnect()
+  headResizeObserver = null
 })
 </script>
 
@@ -306,5 +1009,494 @@ onMounted(() => {
   border: 1px solid #e5e7eb;
   padding: 6px 10px;
   font-size: 12px;
+}
+
+/* ---------- 视口锁高 + 正文列自己滚：让 sticky 真正生效 ---------- */
+.share-shell {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+/* ---------- 双列布局：收成图标条 / 完全收起 / 悬浮时列宽必须跟着变 ---------- */
+.doc-layout {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  height: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  transition: grid-template-columns 0.2s ease;
+}
+.doc-layout.toc-rail {
+  grid-template-columns: 56px minmax(0, 1fr);
+}
+/* 收起 / 悬浮时侧栏是 v-if 移除的，网格只剩正文一列——这里必须切回单列，
+   否则正文会落进第 1 列（宽度 0）被压成竖排 */
+.doc-layout.toc-hidden,
+.doc-layout.toc-float {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 正文列：这一列的滚动条才是页面滚动 */
+.doc-col {
+  min-width: 0;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* 侧栏：整列常驻，自己滚（目录很长时不会撑开页面） */
+.toc-side {
+  height: 100%;
+  overflow-y: auto;
+}
+
+/* ---------- 悬浮目录胶囊：默认半透明，hover / 聚焦才高亮 ----------
+   类名不能叫 .toc-float：`.doc-layout` 在悬浮档上的类名就是 `toc-float`，
+   撞名会让整个布局套上胶囊样式（inline-flex + 999px 圆角 + 半透明白底）。 */
+.toc-pill-wrap {
+  position: sticky;
+  /* 高于 header(20)，避免内部 ShareTocPanel 被父级层叠上下文压级 */
+  z-index: 25;
+  display: flex;
+  align-items: flex-start;
+  height: 0;
+  justify-content: flex-end;
+  padding-right: 14px;
+}
+.toc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 5px 11px;
+  border: 1px solid #e5e9f0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 18px -12px rgba(16, 24, 40, 0.4);
+  opacity: 0.42;
+  transition: opacity 0.16s ease, border-color 0.16s, color 0.16s, background 0.16s;
+}
+.toc-pill:hover,
+.toc-pill:focus-visible,
+.toc-pill[aria-expanded='true'] {
+  opacity: 1;
+  border-color: #1677ff;
+  background: #fff;
+  color: #0958d9;
+}
+@media (max-width: 820px) {
+  .doc-layout,
+  .doc-layout.toc-expand,
+  .doc-layout.toc-rail,
+  .doc-layout.toc-hidden,
+  .doc-layout.toc-float {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .toc-side {
+    display: none;
+  }
+}
+
+/* ---------- 目录 ---------- */
+.toc-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 7px;
+  background: #fff;
+  color: #9ca3af;
+  cursor: pointer;
+}
+.toc-btn:hover {
+  border-color: #1677ff;
+  background: rgba(22, 119, 255, 0.08);
+  color: #0958d9;
+}
+
+.toc-item {
+  display: flex;
+  gap: 7px;
+  padding: 6px 8px;
+  border-left: 2px solid transparent;
+  border-radius: 8px;
+  color: #6b7280;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-decoration: none;
+}
+.toc-item b {
+  flex: 0 0 14px;
+  color: #9ca3af;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.toc-item span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.toc-item:hover {
+  background: rgba(22, 119, 255, 0.08);
+  color: #0958d9;
+}
+.toc-item.is-active {
+  border-left-color: #1677ff;
+  background: rgba(22, 119, 255, 0.08);
+  color: #0958d9;
+  font-weight: 600;
+}
+
+/* 图标条形态：只留序号，hover 浮出问题摘要 */
+.toc-rail .toc-overview,
+.toc-rail .toc-head-title,
+.toc-rail .toc-item-label {
+  display: none;
+}
+.toc-rail .toc-head {
+  justify-content: center;
+}
+.toc-rail .toc-head .toc-btn {
+  display: none;
+}
+.toc-rail .toc-side {
+  /* 保持可滚动：长会话在图标条模式下也能滚到底部轮次，悬停摘要由 fixed 浮层承担 */
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.toc-rail .toc-item {
+  position: relative;
+  justify-content: center;
+  gap: 0;
+  border-left: 0;
+  padding: 5px 0;
+}
+.toc-rail .toc-item b {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 1px solid #e5e7eb;
+  border-radius: 7px;
+  background: #fff;
+  font-size: 10.5px;
+}
+.toc-rail .toc-item.is-active b {
+  border-color: #1677ff;
+  background: #1677ff;
+  color: #fff;
+}
+.rail-tooltip {
+  position: fixed;
+  z-index: 40;
+  width: 212px;
+  padding: 7px 9px;
+  transform: translateY(-50%);
+  border: 1px solid #e5e7eb;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 12px 28px -14px rgba(16, 24, 40, 0.45);
+  color: #374151;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.55;
+  pointer-events: none;
+}
+.toc-rail-expand {
+  display: none;
+}
+.toc-rail .toc-rail-expand {
+  display: flex;
+}
+
+/* ---------- 顶栏控件 ---------- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2.5px 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 999px;
+  background: #fff;
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 600;
+}
+.chip-warn {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.toc-fab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 7px;
+  background: #fff;
+  color: #6b7280;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.toc-fab:hover {
+  border-color: #1677ff;
+  color: #0958d9;
+}
+
+/*
+  浮层目录的两种锚点：都紧贴各自的触发按钮，避免「点完还要把鼠标移半个屏幕」。
+  - 顶栏「目录」按钮 / 悬浮胶囊 → 各自容器的正下方右对齐
+*/
+.toc-panel-header {
+  position: absolute;
+  /* 对齐顶栏容器的 px-5 (20px) 动作区右缘，避免偏右贴边 */
+  right: 20px;
+  top: calc(100% + 8px);
+}
+.toc-panel-float {
+  position: absolute;
+  right: 12px;
+  top: 44px;
+}
+
+/* ---------- 每轮卡片里的复制按钮 ---------- */
+.turn-tool {
+  padding: 3.5px 9px;
+  border: 1px solid #e5e7eb;
+  border-radius: 7px;
+  background: #fff;
+  color: #6b7280;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.turn-tool:hover {
+  border-color: #1677ff;
+  color: #0958d9;
+}
+
+/* ---------- 打印 / 存为 PDF ---------- */
+/* ---------- 顶部折叠 ---------- */
+.hd-toggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #e5e9f0;
+  border-radius: 7px;
+  background: #fff;
+  color: #9ca3af;
+  cursor: pointer;
+}
+.hd-toggle:hover {
+  border-color: #1677ff;
+  background: rgba(22, 119, 255, 0.08);
+  color: #0958d9;
+}
+.hd-mini {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 22px;
+}
+.hd-mini-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #111827;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 轮次与气泡：与聊天页一致的左右对话 ---------- */
+.turn {
+  margin-bottom: 18px;
+}
+
+/* 轮次标记：默认只有一个浅灰编号。时间和复制按钮用 opacity 淡入而不是 display，
+   否则鼠标划过会因为元素出现/消失而抖一下 */
+.turn-mark {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 2px 5px;
+  min-height: 14px;
+  font-size: 10px;
+  color: #9ca3af;
+  font-variant-numeric: tabular-nums;
+}
+.turn-no {
+  font-weight: 800;
+  color: #c3cad6;
+  letter-spacing: 0.02em;
+}
+.turn-time,
+.turn-acts {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.turn-acts {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+.turn:hover .turn-time,
+.turn:hover .turn-acts,
+.turn:focus-within .turn-time,
+.turn:focus-within .turn-acts {
+  opacity: 1;
+}
+@media (hover: none) {
+  /* 触屏设备没有 hover，常显时间与复制入口 */
+  .turn-time,
+  .turn-acts {
+    opacity: 1;
+  }
+}
+
+.msg-row {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+}
+.msg-row + .msg-row {
+  margin-top: 8px;
+}
+.msg-row-user {
+  justify-content: flex-end;
+}
+
+.bubble-user {
+  max-width: 85%;
+  padding: 10px 14px;
+  border-radius: 16px 16px 6px 16px;
+  background: #1677ff;
+  color: #fff;
+  font-size: 13.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bubble-ai {
+  flex: 1;
+  min-width: 0;
+  max-width: calc(100% - 34px);
+  padding: 12px 14px;
+  border: 1px solid #eef0f5;
+  border-radius: 16px 16px 16px 6px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+}
+
+.avatar-ai,
+.avatar-user {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  margin-top: 4px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 800;
+  user-select: none;
+}
+.avatar-ai {
+  background: rgba(22, 119, 255, 0.1);
+  color: #0958d9;
+}
+/* 与聊天页一致：渐变蓝底 + 分享人首字 */
+.avatar-user {
+  background: linear-gradient(135deg, #60a5fa, #3b82f6);
+  color: #fff;
+  font-size: 11px;
+}
+
+@media print {
+  /* 打印时解除「视口锁高 + 列内滚动」，否则只会打出一屏 */
+  .share-shell {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .doc-layout {
+    display: block !important;
+    height: auto !important;
+  }
+  .doc-col {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .toc-pill-wrap {
+    display: none !important;
+  }
+  .hd-toggle {
+    display: none !important;
+  }
+  .hd-mini {
+    display: none !important;
+  }
+  .hd-full {
+    display: block !important;
+  }
+  .rail-tooltip {
+    display: none !important;
+  }
+  header {
+    position: static !important;
+    background: #fff !important;
+    backdrop-filter: none !important;
+  }
+  .turn-time {
+    opacity: 1;
+  }
+  .turn-acts {
+    display: none;
+  }
+  /* 打印时不保留任何浮层、固定定位与底色：气泡底色、进度条、回顶按钮都会脏页 */
+  .toc-side,
+  .toc-panel,
+  .toc-fab,
+  .turn-tool,
+  [aria-label='回到顶部'] {
+    display: none !important;
+  }
+  .doc-layout,
+  .doc-layout.toc-expand,
+  .doc-layout.toc-rail,
+  .doc-layout.toc-float {
+    display: block !important;
+  }
+  article {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    box-shadow: none !important;
+  }
+  :deep(.markdown-body table) {
+    display: table;
+    width: 100% !important;
+  }
+  :deep(.markdown-body th),
+  :deep(.markdown-body td) {
+    white-space: normal !important;
+  }
 }
 </style>

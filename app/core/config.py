@@ -98,6 +98,12 @@ class Settings(BaseSettings):
     DATABASE_POOL_TIMEOUT: int = 10
     # 建立 TCP 连接的超时（秒），MySQL(aiomysql) 与 PostgreSQL(psycopg) 都支持。
     DATABASE_CONNECT_TIMEOUT: int = 10
+    # 同步阻塞驱动（pymysql/psycopg 阻塞连接，如 APScheduler 的 SQLAlchemyJobStore）
+    # 单条语句的读/写超时（秒）。异步链路的等价保护是 TCP keepalive + 事件循环，
+    # 同步链路没有事件循环可打断，只能由驱动自己设超时：表被元数据锁挡住时（迁移脚本
+    # 的 ALTER 未提交），靠它把「无限期挂起」变成 N 秒后报错，由上层降级处理。
+    # 注意 libpq（PostgreSQL）没有 statement 级超时参数，pg 侧仅 connect_timeout 生效。
+    DATABASE_SYNC_READ_TIMEOUT: int = 15
     # TCP keepalive：aiomysql 0.3.x 的 connect() 没有 read_timeout 参数（那是
     # pymysql 的 API），半开连接无法靠「读超时」回收，只能让内核探测后断开。
     # 空闲 60s 开始探测，间隔 10s，连续 3 次无响应即关闭 socket；客户端 read 随即
@@ -155,6 +161,31 @@ class Settings(BaseSettings):
     # External SQL API
     EXTERNAL_SQL_API_URL: Optional[str] = None
     EXTERNAL_SQL_API_KEY: Optional[str] = None
+
+    # 智能审批后端：auto | weaver | stub（见 app/services/approval/domain/factory.py）
+    SMART_APPROVAL_BACKEND: str = "auto"
+    # 泛微 / 流程中心 Portal（智能审批 Weaver 适配；与 Mozi KSYUN_OA_* 对齐）
+    # 缺省为空：模块可 import；真正发请求时由 WeaverPortalClient 校验并抛清错。
+    KSYUN_OA_AUTH_TOKEN: str = ""
+    KSYUN_OA_COMPANY_CODE: str = ""
+    KSYUN_OA_PCC_APP_ID: str = ""
+    KSYUN_OA_PCC_APP_SECRET: str = ""
+    KSYUN_OA_SSO_APP_ID: str = ""
+    KSYUN_OA_SSO_APP_SECRET: str = ""
+    KSYUN_OA_SSO_TRUSTED_HOSTS: str = ""  # 逗号分隔；空则 oa.ksyun.com,oa-test.ksyun.com
+    KSYUN_OA_PORTAL_BASE_URL: str = ""
+    KSYUN_OA_TODO_URL: str = ""
+    KSYUN_OA_TODO_LIST_URL: str = ""  # 兼容别名
+    KSYUN_OA_APPROVE_URL: str = ""
+    KSYUN_OA_REJECT_URL: str = ""
+    KSYUN_OA_DETAIL_URL: str = ""
+    KSYUN_OA_HTTP_TIMEOUT: float = 30.0
+    KSYUN_OA_TIMEOUT: float = 30.0  # 兼容别名
+    # 个人 OIDC 联调兜底（生产由 picc 每请求带 Header Oidc-Authorization）
+    KSYUN_OA_PORTAL_OIDC_AUTH: str = ""
+    KSYUN_OA_PORTAL_OIDC_MODE: str = "public"
+    # picc 外链（应用中心 approval）
+    PICC_EXTERNAL_URL: str = "http://localhost:5188"
 
     # Metadata & RAG
     METADATA_PROVIDER: str = "local" # local / ragflow

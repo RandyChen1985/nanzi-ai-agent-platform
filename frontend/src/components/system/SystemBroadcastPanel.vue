@@ -315,12 +315,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto custom-scrollbar pb-6">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden custom-scrollbar pb-6">
     <!-- 顶部说明 -->
     <div class="rounded-xl border border-gray-200/80 bg-white px-4 py-3 shadow-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
-          <h2 class="text-sm font-black text-gray-800">站内信群发</h2>
+          <h2 class="text-sm font-bold text-gray-800">站内信群发</h2>
           <p class="mt-0.5 text-[11px] leading-relaxed text-gray-500">
             把同一条消息写入多个用户的门户消息中心（右上角铃铛）。
           </p>
@@ -336,7 +336,7 @@ onMounted(() => {
     <!-- 收件人：可折叠，折叠后只留一行范围摘要 -->
     <div class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs">
       <div class="flex flex-wrap items-center justify-between gap-2" :class="audienceCollapsed ? '' : 'mb-3'">
-        <h3 class="text-xs font-black uppercase tracking-widest text-gray-400">收件人</h3>
+        <h3 class="text-xs font-bold uppercase tracking-widest text-gray-400">收件人</h3>
         <div class="flex items-center gap-2">
           <span class="text-[11px] font-bold text-gray-600">{{ audienceSummary }}</span>
           <button
@@ -430,7 +430,7 @@ onMounted(() => {
 
     <!-- 消息内容 -->
     <div class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs">
-      <h3 class="mb-3 text-xs font-black uppercase tracking-widest text-gray-400">消息内容</h3>
+      <h3 class="mb-3 text-xs font-bold uppercase tracking-widest text-gray-400">消息内容</h3>
       <div class="space-y-3">
         <div>
           <label class="mb-1 block text-[11px] font-bold text-gray-600">标题</label>
@@ -454,7 +454,7 @@ onMounted(() => {
         </div>
         <div>
           <label class="mb-1 block text-[11px] font-bold text-gray-600">级别</label>
-          <div class="flex flex-wrap gap-2">
+          <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
             <label
               v-for="option in levelOptions"
               :key="option.value"
@@ -471,24 +471,26 @@ onMounted(() => {
     </div>
 
     <!-- 预览与发送 -->
-    <div class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs">
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          class="rounded-lg bg-gray-100 px-3 py-2 text-xs font-bold text-gray-600 hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!canPreview"
-          @click="runPreview"
-        >
-          {{ previewLoading ? "解析中…" : "预览命中人数" }}
-        </button>
-        <button
-          type="button"
-          class="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!canSend"
-          @click="openConfirm"
-        >
-          发送站内信
-        </button>
+    <div class="rounded-xl border border-gray-200/80 bg-white p-3.5 sm:p-4 shadow-xs">
+      <div class="flex flex-wrap items-center gap-2.5 sm:gap-2">
+        <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+          <button
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-gray-100 px-3 py-2 text-xs font-bold text-gray-600 hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!canPreview"
+            @click="runPreview"
+          >
+            {{ previewLoading ? "解析中…" : "预览命中人数" }}
+          </button>
+          <button
+            type="button"
+            class="whitespace-nowrap rounded-lg bg-primary px-3 py-2 text-xs font-bold text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!canSend"
+            @click="openConfirm"
+          >
+            发送站内信
+          </button>
+        </div>
         <span v-if="preview" class="text-[11px] font-bold" :class="preview.total ? 'text-emerald-600' : 'text-amber-600'">
           命中 {{ preview.total }} 个启用账号{{ preview.total ? "" : "（无人可发）" }}
         </span>
@@ -523,7 +525,7 @@ onMounted(() => {
     <!-- 历史发送记录 -->
     <div class="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs">
       <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h3 class="text-xs font-black uppercase tracking-widest text-gray-400">历史发送</h3>
+        <h3 class="text-xs font-bold uppercase tracking-widest text-gray-400">历史发送</h3>
         <div class="flex items-center gap-2">
           <span class="text-[11px] text-gray-400">共 {{ recordsTotal }} 次</span>
           <button
@@ -592,7 +594,7 @@ onMounted(() => {
       >
         <div class="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
           <div class="flex items-start justify-between gap-3">
-            <h3 class="min-w-0 text-sm font-black text-gray-800">{{ recordDetail.title }}</h3>
+            <h3 class="min-w-0 text-sm font-bold text-gray-800">{{ recordDetail.title }}</h3>
             <button
               type="button"
               class="shrink-0 rounded-full p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
@@ -630,7 +632,7 @@ onMounted(() => {
         @click.self="confirmOpen = false"
       >
         <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
-          <h3 class="text-sm font-black text-gray-800">确认发送站内信？</h3>
+          <h3 class="text-sm font-bold text-gray-800">确认发送站内信？</h3>
           <p class="mt-2 text-xs leading-relaxed text-gray-500">
             将向 <b class="text-gray-800">{{ preview?.total ?? 0 }}</b> 个启用账号写入这条消息，发送后不可撤回。
           </p>

@@ -11,8 +11,12 @@
  *   避免正文里的换行把文案撑成一大段。
  */
 
+export type ShareCopyKind = 'conversation' | 'file';
+
 export interface ShareCopyInput {
-  /** 会话主题（后端 title，可能为空）。 */
+  /** 分享类型：会话 / 文件（默认会话，兼容既有调用）。 */
+  kind?: ShareCopyKind;
+  /** 会话主题或文件名（可能为空）。 */
   title?: string | null;
   /** 分享地址，必填；为空时返回空串，调用方据此禁用复制。 */
   url: string;
@@ -22,16 +26,23 @@ export interface ShareCopyInput {
 
 /** 主题缺失时的兜底，避免出现「主题：」后面什么都没有。 */
 export const FALLBACK_SHARE_TITLE = '未命名会话';
+export const FALLBACK_FILE_SHARE_TITLE = '未命名文件';
 
 export function buildShareCopyText(input: ShareCopyInput): string {
   const url = String(input.url || '').trim();
   if (!url) return '';
 
+  const isFile = input.kind === 'file';
+  const fallback = isFile ? FALLBACK_FILE_SHARE_TITLE : FALLBACK_SHARE_TITLE;
   // 连续空白（含换行、制表）压成一个空格，防止多行主题破坏排版
-  const title = String(input.title || '').replace(/\s+/g, ' ').trim() || FALLBACK_SHARE_TITLE;
+  const title = String(input.title || '').replace(/\s+/g, ' ').trim() || fallback;
   const secret = String(input.secret || '').trim();
 
-  const lines = ['快来看我分享的会话', `主题：${title}`, `链接：${url}`];
+  const lines = [
+    isFile ? '快来看我分享的文件' : '快来看我分享的会话',
+    `${isFile ? '文件' : '主题'}：${title}`,
+    `链接：${url}`,
+  ];
   if (secret) lines.push(`密码：${secret}`);
   return lines.join('\n');
 }

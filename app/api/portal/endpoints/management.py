@@ -1345,6 +1345,27 @@ async def delete_user(
     )
     await db.execute(delete(McpServerShare).where(mcp_share_scope))
 
+    # 会话在线分享、文件在线分享与智能体分享请求同样不建物理外键（见各模型注释），
+    # 删除用户时必须一并清理，否则离职/已删账号发出的「永久有效」公开分享链接会继续在公网存活。
+    # 注意 ConversationShare / FileShare 的 owner_user_id 为 VARCHAR(64)，必须传 str(user_id)。
+    from app.models.agent_share import AgentShareRequest
+    from app.models.conversation_share import ConversationShare
+    from app.models.file_share import FileShare
+
+    user_id_str = str(user_id)
+    await db.execute(
+        delete(ConversationShare).where(ConversationShare.owner_user_id == user_id_str)
+    )
+    await db.execute(delete(FileShare).where(FileShare.owner_user_id == user_id_str))
+    await db.execute(
+        delete(AgentShareRequest).where(
+            or_(
+                AgentShareRequest.owner_user_id == user_id,
+                AgentShareRequest.recipient_user_id == user_id,
+            )
+        )
+    )
+
     # 个人 MCP：孤儿的服务行没人能再访问（归属校验按 user_id 全挡），
     # 但 server_name 是全局唯一索引，名字会被永久占用，别人起同名直接 400。
     # 因此随用户一起清掉；工具缓存表没有级联外键，必须自己先删。

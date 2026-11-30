@@ -182,7 +182,11 @@ def test_user_context_message_carries_brand_name():
 
 @pytest.mark.asyncio
 async def test_reset_icon_rewrites_icon_url_to_default():
-    """还原图标只重写 branding.icon_url，返回最新原始配置。"""
+    """还原图标：icon_url 回默认，桌面图标合成参数一并回默认。
+
+    后者是 2026-11-28 加的：还原图标却留着上一家品牌的配色/缩放很怪，
+    而「回默认参数」不该影响品牌其它字段，所以只写这两个键。
+    """
     with patch.object(
         BrandingSettingsService,
         "get_raw_settings",
@@ -193,10 +197,12 @@ async def test_reset_icon_rewrites_icon_url_to_default():
     ) as set_config:
         raw = await BrandingSettingsService.reset_icon(changed_by="tester")
 
-    set_config.assert_awaited_once()
-    args = set_config.await_args.args
-    kwargs = set_config.await_args.kwargs
-    assert args[0] == BrandingSettingsService.CONFIG_ICON_URL
-    assert args[1] == DEFAULT_ICON_URL
-    assert kwargs["changed_by"] == "tester"
+    written_keys = [call.args[0] for call in set_config.await_args_list]
+    assert written_keys == [
+        BrandingSettingsService.CONFIG_ICON_URL,
+        BrandingSettingsService.CONFIG_APPLE_TOUCH_PARAMS,
+    ], "还原只写图标与桌面图标参数，不碰品牌其它字段"
+    first_args = set_config.await_args_list[0].args
+    assert first_args[1] == DEFAULT_ICON_URL
+    assert set_config.await_args_list[0].kwargs["changed_by"] == "tester"
     assert raw["icon_url"] == DEFAULT_ICON_URL

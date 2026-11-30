@@ -13,7 +13,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Column, DateTime, Index, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Index, Integer, String, Text
 from sqlalchemy.dialects import mysql
 
 from app.core.orm import Base
@@ -38,6 +38,7 @@ class ConversationShare(Base):
     agent_name = Column(String(128), nullable=True, comment="分享时智能体显示名")
     title = Column(String(500), nullable=True, comment="会话标题（首轮提问截断）")
     access_mode = Column(String(16), nullable=False, default="secret", comment="public / secret")
+    watermark_enabled = Column(Boolean, nullable=False, default=True, comment="公开分享页是否展示防截屏水印")
     secret_cipher = Column(String(512), nullable=True, comment="访问密码密文（Fernet）")
     content_json = Column(_share_long_text(), nullable=True, comment="冻结的消息快照")
     message_count = Column(Integer, nullable=False, default=0, comment="消息条数")

@@ -214,14 +214,49 @@ interface ContentSegment {
       );
     }
 
+    const isHttpUrl = (val: string) => /^https?:\/\//i.test(String(val || '').trim());
+
+    /**
+     * `uploads/…` → `/static/uploads/…`：该目录由 `app/main.py` 无鉴权静态托管，
+     * 公开分享页的图片必须走这一步才能显示。
+     *
+     * 只读分支里单独放行这一条转换，其余重映射（`fs/preview` 要登录态）仍然跳过。
+     */
+    const remapUploadsToStatic = (html: string) =>
+      html.replace(/(src|href)=["']([^"']*)["']/gi, (match, attr, val) => {
+        if (!val.includes('uploads/') || isHttpUrl(val) || val.startsWith('data:')) {
+          return match;
+        }
+        const parts = val.split('uploads/');
+        const tail = parts[parts.length - 1];
+        // split 后末尾为空说明是 `uploads/` 结尾的目录引用，交给浏览器原样处理
+        if (!tail) return match;
+        return `${attr}="/static/uploads/${tail}"`;
+      });
+
+    /**
+     * 表格由外层容器负责横向滚动，并按列数注入移动端紧凑/卡片响应式类。
+     * 这是纯排版增强（不依赖登录态），只读模式与常规模式必须共用，否则聊天日志、
+     * 对话历史与公开分享页里的裸 `<table>` 在移动端会被 `min-width: 680px` 撑破屏幕。
+     */
+    const wrapResponsiveTables = (html: string) =>
+      html.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (table) => {
+        const responsiveTable = enhanceMarkdownTablesForMobile(table);
+        const hasMobileCardView = responsiveTable.includes('markdown-table-mobile-cards');
+        const toolbar = hasMobileCardView
+          ? '<div class="markdown-table-toolbar"><button type="button" class="markdown-table-view-toggle" aria-label="切换到卡片视图" aria-pressed="true" title="切换到卡片视图">卡片</button></div>'
+          : '';
+        const viewClass = hasMobileCardView ? ' markdown-table-view-table' : '';
+        return `<div class="markdown-table-scroll${viewClass}">${toolbar}${responsiveTable}</div>`;
+      });
+
     // 只读快照到此为止：后面的路径重映射（fs 预览要登录态）、产物下载按钮、
     // citation 角标兜底、路径「打开」链接，一律不能出现在公开页。
     if (props.readonly) {
-      return res;
+      return wrapResponsiveTables(remapUploadsToStatic(res));
     }
 
     // 智能将服务器物理绝对路径重映射为可加载的网络相对路径（uploads 转静态托管，其他绝对路径转 fs 预览 API）
-    const isHttpUrl = (val: string) => /^https?:\/\//i.test(String(val || '').trim());
     res = res.replace(/(src|href)=["']([^"']*)["']/gi, (match, attr, val) => {
       const resolvedGeneratedFileHref = resolveGeneratedFileHref(val);
       if (resolvedGeneratedFileHref !== val) {
@@ -299,15 +334,7 @@ interface ContentSegment {
     }
 
     // 表格由外层容器负责横向滚动，避免 table 自身 display:block 后出现右侧空白
-    res = res.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (table) => {
-      const responsiveTable = enhanceMarkdownTablesForMobile(table);
-      const hasMobileCardView = responsiveTable.includes('markdown-table-mobile-cards');
-      const toolbar = hasMobileCardView
-        ? '<div class="markdown-table-toolbar"><button type="button" class="markdown-table-view-toggle" aria-label="切换到卡片视图" aria-pressed="true" title="切换到卡片视图">卡片</button></div>'
-        : '';
-      const viewClass = hasMobileCardView ? ' markdown-table-view-table' : '';
-      return `<div class="markdown-table-scroll${viewClass}">${toolbar}${responsiveTable}</div>`;
-    });
+    res = wrapResponsiveTables(res);
 
     return res;
   };
@@ -567,7 +594,7 @@ const segments = computed<ContentSegment[]>(() => {
         } else {
           result.push({
             type: 'text',
-            content: renderMarkdown(`> ⚠️ **SQL Plan 解析失败**\n\n\`\`\`json\n${rawSqlPlan}\n\`\`\``),
+            content: renderMarkdown(`> ⚠ **SQL Plan 解析失败**\n\n\`\`\`json\n${rawSqlPlan}\n\`\`\``),
           });
         }
       }
@@ -602,7 +629,7 @@ const segments = computed<ContentSegment[]>(() => {
         const errorCode = parsed.error.code;
         result.push({
           type: 'text',
-          content: renderMarkdown(`> ⚠️ **图表配置解析失败**\n> 原因：${parsed.error.message}（${errorCode}）\n\n\`\`\`json\n${jsonStr}\n\`\`\``),
+          content: renderMarkdown(`> ⚠ **图表配置解析失败**\n> 原因：${parsed.error.message}（${errorCode}）\n\n\`\`\`json\n${jsonStr}\n\`\`\``),
         });
       }
     }
@@ -649,12 +676,12 @@ const segments = computed<ContentSegment[]>(() => {
 </script>
 
 <template>
-  <div :class="['message-renderer', `theme-${theme}`, 'space-y-4']" @click="handleContentClick">
-    <div v-for="(segment, idx) in segments" :key="idx">
+  <div :class="['message-renderer', `theme-${theme}`, 'space-y-4 min-w-0 max-w-full']" @click="handleContentClick">
+    <div v-for="(segment, idx) in segments" :key="idx" class="min-w-0 max-w-full">
       <div v-if="segment.type === 'thought'" class="thought-block group mb-6">
         <div class="flex items-center space-x-2 mb-2 text-slate-400">
           <div class="p-1 bg-slate-100 rounded"><svg class="w-3.5 h-3.5 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg></div>
-          <span class="text-[11px] font-black uppercase tracking-[0.2em]">Deep Reasoning</span>
+          <span class="text-[11px] font-bold uppercase tracking-[0.2em]">Deep Reasoning</span>
         </div>
         <div class="markdown-body thought-content pl-4 py-1 border-l-2 border-slate-200 text-slate-500/80 italic text-sm" v-html="segment.content"></div>
       </div>
@@ -680,7 +707,7 @@ const segments = computed<ContentSegment[]>(() => {
             :key="mode"
             @click="localChartTypes[idx] = mode"
             class="px-2 py-0.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded text-[10px] font-bold transition-colors"
-            :class="getActiveChartMode(segment, idx) === mode ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/20' : 'text-gray-400'"
+            :class="getActiveChartMode(segment, idx) === mode ? 'text-primary dark:text-primary bg-primary/5 dark:bg-primary-dark/20' : 'text-gray-400'"
             :title="chartModeTitle[mode]"
           >
             {{ getChartViewModeLabel(mode) }}
@@ -696,7 +723,7 @@ const segments = computed<ContentSegment[]>(() => {
                 <th
                   v-for="(column, columnIndex) in getChartTable(segment).columns"
                   :key="`${column}-${columnIndex}`"
-                  class="sticky top-0 bg-gray-50 dark:bg-gray-800 px-3 py-2 text-left font-black text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700 whitespace-nowrap"
+                  class="sticky top-0 bg-gray-50 dark:bg-gray-800 px-3 py-2 text-left font-bold text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700 whitespace-nowrap"
                 >
                   {{ column }}
                 </th>
@@ -738,9 +765,9 @@ const segments = computed<ContentSegment[]>(() => {
           v-if="readonly"
           class="max-h-[420px] overflow-auto rounded-xl border border-gray-200 bg-gray-50 p-3 text-[11.5px] leading-relaxed text-gray-700 dark:border-gray-700 dark:bg-gray-800/40 dark:text-gray-300"
         ><code>{{ segment.content }}</code></pre>
-        <div v-else class="p-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/50 dark:bg-blue-900/10 flex items-center justify-between shadow-sm">
+        <div v-else class="p-4 rounded-xl border border-primary/20 dark:border-primary-dark bg-primary/5 dark:bg-primary-dark/10 flex items-center justify-between shadow-sm">
           <div class="flex items-center space-x-3">
-            <div class="p-2 bg-blue-100 dark:bg-blue-900/30 rounded-lg text-blue-600 dark:text-blue-400">
+            <div class="p-2 bg-primary/10 dark:bg-primary-dark/30 rounded-lg text-primary dark:text-primary">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
             </div>
             <div>
@@ -750,7 +777,7 @@ const segments = computed<ContentSegment[]>(() => {
           </div>
           <button
             @click="emit('open-canvas', { type: 'html', title: segment.title || '', content: segment.content })"
-            class="px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-95 rounded-lg shadow-sm transition-all"
+            class="px-3 py-1.5 text-xs font-bold text-white bg-primary hover:bg-primary-dark active:scale-95 rounded-lg shadow-sm transition-all"
           >
             运行应用
           </button>
@@ -791,15 +818,15 @@ const segments = computed<ContentSegment[]>(() => {
           <summary class="analysis-summary">
             <div class="flex items-center justify-between w-full">
               <div class="flex items-center space-x-2">
-                <div class="p-1 bg-blue-500 rounded text-white shadow-sm shadow-blue-500/20">
+                <div class="p-1 bg-primary rounded text-white shadow-sm shadow-primary/20">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/>
                   </svg>
                 </div>
-                <span class="text-xs font-black text-gray-800 dark:text-gray-100 uppercase tracking-tight">{{ segment.title }}</span>
+                <span class="text-xs font-bold text-gray-800 dark:text-gray-100 uppercase tracking-tight">{{ segment.title }}</span>
               </div>
               <div class="flex items-center space-x-2">
-                <span class="text-[10px] font-bold text-gray-400 group-hover:text-blue-500 transition-colors">思维链路</span>
+                <span class="text-[10px] font-bold text-gray-400 group-hover:text-primary transition-colors">思维链路</span>
                 <svg class="w-4 h-4 text-gray-400 transform transition-transform duration-300 group-open:rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"/>
                 </svg>
@@ -929,7 +956,21 @@ const segments = computed<ContentSegment[]>(() => {
 
 .markdown-body :deep(.citation-badge) { display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: #3b82f6; background-color: #eff6ff; border: 1px solid #dbeafe; border-radius: 4px; padding: 0 4px; margin: 0 2px; cursor: pointer; vertical-align: super; transition: all 0.2s ease; }
 .markdown-body :deep(.citation-badge:hover) { background-color: #3b82f6; color: white; transform: scale(1.1); }
-.markdown-body { overflow-wrap: break-word; }
+.markdown-body { overflow-wrap: break-word; min-width: 0; max-width: 100%; }
+/* 低特异性兜底：未引入 messageMarkdownHost.css 的只读宿主（如公开分享页）也能横向滚动表格且不露出无样式切换按钮 */
+:where(.markdown-body) :deep(:where(.markdown-table-scroll)) {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+:where(.markdown-body) :deep(:where(.markdown-table-toolbar)) {
+  display: none;
+}
+@media print {
+  :where(.markdown-body) :deep(:where(.markdown-table-scroll)) {
+    overflow: visible;
+  }
+}
 .markdown-body :deep(ol) { list-style-type: decimal; padding-left: 1.5em; margin-bottom: 1em; }
 .markdown-body :deep(ul) { list-style-type: disc; padding-left: 1.5em; margin-bottom: 1em; }
 .markdown-body :deep(li) { margin-bottom: 0.35em; }

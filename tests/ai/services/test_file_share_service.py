@@ -232,6 +232,18 @@ def test_preview_headers_for_plain_images_carry_no_csp():
         assert headers["X-Content-Type-Options"] == "nosniff"
 
 
+def test_content_disposition_strips_ascii_control_characters():
+    """文件名若含 CR/LF/NUL 等控制字符必须被替换，避免响应头注入或 ASGI 校验 500。"""
+    from app.api.v1.endpoints.file_share import _content_disposition, _inline_disposition
+
+    for fn in (_content_disposition, _inline_disposition):
+        value = fn("bad\r\n\x00name.txt")
+        assert "\r" not in value
+        assert "\n" not in value
+        assert "\x00" not in value
+        assert 'filename="bad___name.txt"' in value
+
+
 # ---------------------------------------------------------------------------
 # 归属校验：workspace_root 是所有用户的共同父目录，「在 root 之内」≠「是本人的」
 # ---------------------------------------------------------------------------
@@ -453,3 +465,132 @@ async def test_create_share_without_path_or_artifact_is_rejected(tmp_path: Path,
 
     with pytest.raises(svc.FileShareTargetError, match="路径为空"):
         await svc.create_share(db=_fake_db(), user_info={"user_id": 1, "username": "admin"})
+
+
+async def test_create_share_accepts_root_level_relative_file(tmp_path: Path, monkeypatch):
+    """用户工作区根目录下的文件按相对路径传（如 report.pdf，不含斜杠）也应能正常分享。"""
+    root = tmp_path / "ws"
+    owner = _owner_key()
+    (root / owner).mkdir(parents=True)
+    target = root / owner / "report.pdf"
+    target.write_bytes(b"%PDF-1.4\nhello")
+    _fake_root(monkeypatch, root)
+    db = _fake_db()
+
+    row = await svc.create_share(
+        db,
+        user_info={"user_id": 1, "username": "admin"},
+        raw_path="report.pdf",
+    )
+    assert row.workspace_key == owner
+    assert row.rel_path == "report.pdf"
+
+
+def test_file_share_public_routes_support_head_for_probes():
+    """落地页下载前与缓存 token 复核都发 HEAD 探测：/raw 与 /download 必须同时注册 GET 与 HEAD。"""
+    from app.api.v1.endpoints.file_share import public_router
+
+    methods_by_path = {route.path: set(route.methods or ()) for route in public_router.routes}
+    assert {"GET", "HEAD"}.issubset(methods_by_path["/{share_id}/raw"])
+    assert {"GET", "HEAD"}.issubset(methods_by_path["/{share_id}/download"])
+
+
+def test_file_share_portal_serialize_includes_view_count():
+    """「我分享的文件链接」列表要展示浏览数与下载数，序列化不能漏掉 view_count / last_viewed_at。"""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from app.api.portal.endpoints.file_shares import _serialize
+
+    now = datetime(2026, 11, 29, 16, 0, 0)
+    row = SimpleNamespace(
+        share_id="abc123",
+        file_name="报表.xlsx",
+        file_ext=".xlsx",
+        file_size=1024,
+        mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        access_mode="public",
+        status="active",
+        expires_at=None,
+        created_at=now,
+        revoked_at=None,
+        view_count=7,
+        last_viewed_at=now,
+        download_count=3,
+        last_downloaded_at=now,
+    )
+    data = _serialize(row, None)
+    assert data["view_count"] == 7
+    assert data["last_viewed_at"] == now.isoformat()
+    assert data["download_count"] == 3
+
+
+async def test_file_share_unlock_converts_rate_limit_error(monkeypatch):
+    """文件分享复用会话分享限流时，必须转抛 FileShareRateLimitedError，不能裸抛 ShareRateLimitedError 炸 500。"""
+    from types import SimpleNamespace
+
+    from app.services import conversation_share_service as conv_share
+
+    fake_row = SimpleNamespace(
+        share_id="file-limit-1",
+        access_mode="secret",
+        status="active",
+        expires_at=None,
+        secret_cipher="cipher",
+    )
+
+    async def fake_get_share(_db, _share_id):
+        return fake_row
+
+    async def fake_assert_allowed(_share_id, _ip):
+        raise conv_share.ShareRateLimitedError("too many attempts")
+
+    monkeypatch.setattr(svc, "get_share", fake_get_share)
+    monkeypatch.setattr(conv_share, "assert_unlock_allowed", fake_assert_allowed)
+
+    with pytest.raises(svc.FileShareRateLimitedError):
+        await svc.unlock_share(
+            _fake_db(), share_id="file-limit-1", secret="123456", client_ip="127.0.0.1"
+        )
+
+
+async def test_file_share_create_and_meta_preserve_watermark_enabled(tmp_path: Path, monkeypatch):
+    """创建文件分享默认开启水印，显式传 False 时落库并透传给访客元信息与列表序列化。"""
+    from app.api.portal.endpoints.file_shares import _serialize
+
+    root = tmp_path / "ws"
+    owner = _owner_key()
+    (root / owner).mkdir(parents=True)
+    target = root / owner / "demo.md"
+    target.write_text("hello", encoding="utf-8")
+    _fake_root(monkeypatch, root)
+
+    row_default = await svc.create_share(
+        _fake_db(), user_info={"user_id": 1, "username": "admin"}, raw_path="demo.md"
+    )
+    assert row_default.watermark_enabled is True
+    assert svc.build_download_meta(row_default)["watermark_enabled"] is True
+    assert _serialize(row_default, None)["watermark_enabled"] is True
+
+    row_off = await svc.create_share(
+        _fake_db(),
+        user_info={"user_id": 1, "username": "admin"},
+        raw_path="demo.md",
+        watermark_enabled=False,
+    )
+    assert row_off.watermark_enabled is False
+    assert svc.build_download_meta(row_off)["watermark_enabled"] is False
+    assert _serialize(row_off, None)["watermark_enabled"] is False
+
+
+def test_watermark_enabled_migrations_cover_both_tables_on_both_dialects():
+    """MySQL V224 与 PG V124 必须同时为会话分享与文件分享表增加默认开启的 watermark_enabled 列。"""
+    root = Path(__file__).resolve().parents[3]
+    mysql_sql = (root / "db-prod/V224-add-share-watermark-enabled.sql").read_text(encoding="utf-8")
+    pg_sql = (root / "db-prod-pg/V124-add-share-watermark-enabled.sql").read_text(encoding="utf-8")
+
+    for table in ("ai_conversation_shares", "ai_file_shares"):
+        assert table in mysql_sql
+        assert table in pg_sql
+    assert "watermark_enabled` TINYINT(1) NOT NULL DEFAULT 1" in mysql_sql
+    assert '"watermark_enabled" BOOLEAN NOT NULL DEFAULT TRUE' in pg_sql

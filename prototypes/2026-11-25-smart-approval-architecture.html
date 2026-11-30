@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="prototype-kind" content="方案对比">
+<title>智能审批 · 场景想象与落地结构</title>
+<style>
+:root{
+  --ink:#0f172a;--muted:#64748b;--line:#dbe4f0;--soft:#f1f5f9;
+  --blue:#2563eb;--cyan:#0891b2;--green:#059669;--violet:#7c3aed;--amber:#d97706;--rose:#e11d48;
+  --panel:#fff;--ink2:#1e293b;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#070f1c;font-family:"IBM Plex Sans","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink)}
+.slide{display:none;position:absolute;inset:0;padding:2.8vh 3.4vw 4.6vh;background:linear-gradient(160deg,#f8fafc 0%,#eef2ff 48%,#f8fafc 100%);flex-direction:column;gap:12px}
+.slide.active{display:flex}
+.dark{color:#e2e8f0;background:radial-gradient(circle at 78% 12%,#312e81,transparent 34%),linear-gradient(145deg,#07111f,#0f172a 52%,#172554)}
+.kicker{font-size:11px;font-weight:800;letter-spacing:.16em;color:var(--blue);text-transform:uppercase}
+.dark .kicker{color:#67e8f9}
+h1{font-size:clamp(28px,3.6vw,46px);line-height:1.12;margin:6px 0;letter-spacing:-.03em}
+h2{font-size:clamp(20px,2.2vw,30px);line-height:1.22;margin:0}
+.sub{font-size:14px;color:var(--muted);margin:2px 0 0;line-height:1.45;max-width:70em}
+.dark .sub{color:#94a3b8}
+.footer{position:absolute;left:3.4vw;right:3.4vw;bottom:1.3vh;display:flex;justify-content:space-between;color:#94a3b8;font-size:11px}
+.row{display:grid;gap:12px;flex:1;min-height:0}
+.r2{grid-template-columns:1fr 1fr}
+.r3{grid-template-columns:1.1fr .9fr .9fr}
+.r23{grid-template-columns:1.15fr .85fr}
+.r32{grid-template-columns:.9fr 1.1fr}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;min-height:0;display:flex;flex-direction:column;gap:8px;box-shadow:0 1px 0 rgba(15,23,42,.03)}
+.dark .panel{background:rgba(15,23,42,.55);border-color:rgba(148,163,184,.22);color:#e2e8f0}
+.panel h3{margin:0;font-size:15px;color:var(--ink2)}
+.dark .panel h3{color:#f8fafc}
+.panel p,.panel li{margin:0;font-size:12.5px;line-height:1.45;color:var(--muted)}
+.dark .panel p,.dark .panel li{color:#94a3b8}
+.tag{display:inline-flex;align-items:center;gap:6px;width:fit-content;padding:3px 9px;border-radius:999px;font-size:10px;font-weight:800;background:#eef2ff;color:#3730a3}
+.tag.g{background:#ecfdf5;color:#047857}.tag.a{background:#fffbeb;color:#b45309}.tag.r{background:#fff1f2;color:#be123c}.tag.v{background:#f5f3ff;color:#6d28d9}
+.scene{display:grid;grid-template-columns:88px 1fr;gap:12px;align-items:start}
+.avatar{width:88px;height:88px;border-radius:18px;display:grid;place-items:center;font-weight:900;font-size:13px;letter-spacing:.04em;color:#fff}
+.avatar.fin{background:linear-gradient(145deg,#0ea5e9,#2563eb)}
+.avatar.mgr{background:linear-gradient(145deg,#8b5cf6,#4f46e5)}
+.avatar.sys{background:linear-gradient(145deg,#14b8a6,#0f766e)}
+.bubble{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#f8fafc;font-size:12.5px;line-height:1.45;color:var(--ink2)}
+.bubble b{color:var(--blue)}
+.chip{display:inline-flex;padding:2px 7px;border-radius:6px;background:#e2e8f0;font-size:10px;font-weight:700;margin-right:4px;color:#334155}
+.flow{display:flex;gap:6px;align-items:stretch}
+.flow .n{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px 8px;text-align:center;background:#fff;min-width:0}
+.flow .n b{display:block;font-size:12px}.flow .n span{display:block;font-size:10px;color:var(--muted);margin-top:4px;line-height:1.35}
+.flow .a{align-self:center;color:#94a3b8;font-weight:800}
+.svg-wrap{flex:1;min-height:0;border:1px solid var(--line);border-radius:14px;background:#fff;padding:8px 10px;display:flex}
+.svg-wrap svg{width:100%;height:100%;min-height:220px}
+.table{width:100%;border-collapse:collapse;font-size:12px}
+.table th,.table td{border-bottom:1px solid #eef2f6;padding:7px 8px;text-align:left;vertical-align:top}
+.table th{color:#475569;font-weight:700;background:#f8fafc}
+.metric{font-size:22px;font-weight:900;color:var(--blue);letter-spacing:-.03em}
+.mini{font-size:11px;color:var(--muted);line-height:1.4}
+.gate{border-left:4px solid var(--amber);padding:8px 10px;background:#fffbeb;border-radius:0 10px 10px 0}
+.gate.b{border-left-color:var(--blue);background:#eff6ff}
+.gate.g{border-left-color:var(--green);background:#ecfdf5}
+.gate.r{border-left-color:var(--rose);background:#fff1f2}
+.hero{display:grid;grid-template-columns:1.05fr .95fr;gap:16px;flex:1;min-height:0}
+.outline{border-left:2px solid rgba(103,232,249,.4);padding-left:18px;display:grid;gap:10px;align-content:center}
+.outline b{font-size:16px;color:#f8fafc}.outline p{margin:3px 0 0;color:#94a3b8;font-size:12px}
+.bar{height:4px;border-radius:99px;background:#e2e8f0;overflow:hidden}.bar>i{display:block;height:100%;background:linear-gradient(90deg,#2563eb,#06b6d4)}
+.stack{display:grid;gap:8px}
+.note{margin-top:auto;padding:8px 10px;border-radius:10px;background:#0f172a;color:#a5f3fc;font-family:ui-monospace,Menlo,monospace;font-size:11px;line-height:1.45}
+@media(max-width:980px){
+  html,body{overflow:auto}
+  .slide{position:relative;min-height:100vh;overflow:auto}
+  .hero,.r2,.r3,.r23,.r32,.scene{grid-template-columns:1fr}
+  .slide:not(.active){display:none}
+}
+@media print{
+  html,body{height:auto;overflow:visible}
+  .slide{display:flex!important;position:relative;min-height:100vh;page-break-after:always}
+}
+</style>
+</head>
+<body>
+
+<!-- 0 -->
+<section class="slide dark active">
+  <div class="kicker">SMART APPROVAL · SCENE FIRST</div>
+  <div class="hero">
+    <div>
+      <h1>别先画能力地图<br>先走进一张单</h1>
+      <p class="sub" style="color:#cbd5e1;max-width:34em">智能审批若只复述「填单/审核/审批」，永远落不了地。要用具体的人、具体的错、具体的闸门，倒逼 Agent · Skill · Tools 长什么样。</p>
+      <p style="margin-top:20px;color:#64748b;font-size:13px">2026-11-25 · 场景想象稿 · 可直接对着拆建设清单</p>
+    </div>
+    <div class="outline">
+      <div><b>01 两张真人场景</b><p>财务审核员 · 业务审批人</p></div>
+      <div><b>02 机器在哪一步该停</b><p>OCR 噪声 · 写回风险 · 落章责任</p></div>
+      <div><b>03 从场景长出契约</b><p>案卷 · 闸门 · 双执行面 · Skill 切片</p></div>
+      <div><b>04 平台怎么咬合</b><p>应用壳 · 事件 · 浏览器执行器</p></div>
+    </div>
+  </div>
+  <div class="footer"><span>场景优先 · 结构后置</span><span class="page-num"></span></div>
+</section>
+
+<!-- 1 场景：财务审核 -->
+<section class="slide">
+  <div class="kicker">01 · 场景 A · 审核</div>
+  <h2>14:20 · 财务小周打开一笔「客户招待费」</h2>
+  <p class="sub">她不是来「和 AI 聊天」的。她要在 3 分钟内决定：这张票能不能入账、字段要不要改、要不要退回。</p>
+  <div class="row r23">
+    <div class="panel">
+      <div class="scene">
+        <div class="avatar fin">FIN<br>审核</div>
+        <div class="stack">
+          <div class="bubble">单号 <b>BX-2026-11842</b> · 申请人 王磊 · 金额栏写着 <b>¥3,280.00</b> · 附件 2 张餐饮发票</div>
+          <div class="bubble">机器先甩出一张差异卡：OCR 合计 <b>¥3,250.00</b>（置信 0.61）· 勾稽：明细加总 ≠ 价税合计 · 税号校验位失败</div>
+          <div class="bubble">小周的真实动作：①点开原件看第二页角 ②把金额改成 3250 ③点「采纳 OCR 并写回」④批注「发票模糊，已人工核对」</div>
+        </div>
+      </div>
+      <div class="note">想象点：智能不替她「同意报销」，而是把「30 元差额 + 低置信」推到她眼前，并准备好写回意图。</div>
+    </div>
+    <div class="panel">
+      <span class="tag a">这一刻机器该有的零件</span>
+      <svg viewBox="0 0 360 280" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto">
+        <rect x="20" y="20" width="140" height="54" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="90" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="#1e3a8a">附件影像</text>
+        <text x="90" y="58" text-anchor="middle" font-size="10" fill="#64748b">原件 hash 可追</text>
+        <path d="M160 47 H190" stroke="#94a3b8" stroke-width="2" marker-end="url(#m)"/>
+        <rect x="190" y="20" width="150" height="54" rx="10" fill="#fff7ed" stroke="#fdba74"/>
+        <text x="265" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="#9a3412">OCR 假设层</text>
+        <text x="265" y="58" text-anchor="middle" font-size="10" fill="#64748b">字段+置信≠事实</text>
+        <path d="M265 74 V98" stroke="#94a3b8" stroke-width="2"/>
+        <rect x="170" y="98" width="170" height="54" rx="10" fill="#fef2f2" stroke="#fda4af"/>
+        <text x="255" y="120" text-anchor="middle" font-size="12" font-weight="700" fill="#9f1239">证据闸 · 必须人停</text>
+        <text x="255" y="138" text-anchor="middle" font-size="10" fill="#64748b">低置信 / 勾稽失败</text>
+        <path d="M255 152 V176" stroke="#94a3b8" stroke-width="2"/>
+        <rect x="150" y="176" width="190" height="54" rx="10" fill="#ecfdf5" stroke="#6ee7b7"/>
+        <text x="245" y="198" text-anchor="middle" font-size="12" font-weight="700" fill="#065f46">人采纳 → Write Intent</text>
+        <text x="245" y="216" text-anchor="middle" font-size="10" fill="#64748b">amount=3250 · 批注保留</text>
+        <path d="M245 230 V252" stroke="#94a3b8" stroke-width="2"/>
+        <rect x="120" y="252" width="230" height="22" rx="8" fill="#0f172a"/>
+        <text x="235" y="267" text-anchor="middle" font-size="10" fill="#a5f3fc">才允许 API 或 UI 写回</text>
+        <defs><marker id="m" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#94a3b8"/></marker></defs>
+      </svg>
+    </div>
+  </div>
+  <div class="footer"><span>场景 A · 审核员的三分钟</span><span class="page-num"></span></div>
+</section>
+
+<!-- 2 场景：审批 -->
+<section class="slide">
+  <div class="kicker">02 · 场景 B · 审批</div>
+  <h2>16:05 · 部门负责人老陈只想知道「我该不该签」</h2>
+  <p class="sub">他不会去对税号。他要的是：风险档、卡在哪条制度、财务有没有放过存疑点。</p>
+  <div class="row r32">
+    <div class="panel">
+      <span class="tag v">审批建议卡（想象物）</span>
+      <table class="table">
+        <tr><th width="28%">维度</th><th>机器主张</th><th>依据</th></tr>
+        <tr><td>分类</td><td>客户招待 · 餐饮</td><td>科目+发票类目</td></tr>
+        <tr><td>分级</td><td><span class="chip">中档</span> 需部门负责人</td><td>阈值：单笔≥3k</td></tr>
+        <tr><td>审核卷宗</td><td>金额已人工采纳 3250</td><td>小周 14:23 确认</td></tr>
+        <tr><td>风险</td><td>同商户 7 日内第 3 笔</td><td>主数据对照</td></tr>
+        <tr><td>建议动作</td><td><b>建议通过 · 附注关注频次</b></td><td>must_human=true</td></tr>
+      </table>
+      <div class="gate g" style="margin-top:8px"><b>落章闸</b> · 通过 / 驳回 / 退回补件 —— 按钮在人，不在 Agent</div>
+    </div>
+    <div class="panel">
+      <div class="scene">
+        <div class="avatar mgr">MGR<br>审批</div>
+        <div class="stack">
+          <div class="bubble">老陈扫一眼：财务已过证据闸 · 分级中档合理 · 「同商户第三笔」让他多问一句业务是否集中招待</div>
+          <div class="bubble">他点 <b>通过</b>，并手写「下次合并申请」。机器记录：决策记录绑卷宗 ID，而不是只存一句「已同意」。</div>
+        </div>
+      </div>
+      <div class="note" style="margin-top:auto">想象点：审批 Agent 的价值是「压缩认知」，不是「替领导签字」。</div>
+    </div>
+  </div>
+  <div class="footer"><span>场景 B · 审批人的九十秒</span><span class="page-num"></span></div>
+</section>
+
+<!-- 3 我补的：第三场景 卡死 -->
+<section class="slide">
+  <div class="kicker">03 · 场景 C · 我补的失败想象</div>
+  <h2>若没有闸门：Agent「好心」直接改单提交</h2>
+  <p class="sub">这是你们没明说、但一定会发生的事故。用来倒逼人机策略。</p>
+  <div class="row r3">
+    <div class="panel">
+      <span class="tag r">事故链</span>
+      <div class="flow" style="flex-direction:column;gap:8px">
+        <div class="n" style="text-align:left"><b>OCR 把 8 认成 3</b><span>置信 0.55 仍当真相</span></div>
+        <div class="a" style="text-align:center">↓</div>
+        <div class="n" style="text-align:left"><b>Computer-use 填表点提交</b><span>前端算完税，静默入库</span></div>
+        <div class="a" style="text-align:center">↓</div>
+        <div class="n" style="text-align:left"><b>审批人看到「已审核」</b><span>以为财务核过，一键通过</span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <span class="tag a">责任糊掉的地方</span>
+      <p>审计只能看到最终金额，看不到：OCR 原值、谁跳过证据闸、UI 脚本点了哪。</p>
+      <p style="margin-top:8px">对外：错账入账。对内：财务说「是 AI 写的」，研发说「是模型抽错」，无人认领。</p>
+      <div class="metric" style="margin-top:auto;font-size:18px;color:var(--rose)">自动写回 × 无采纳层 = 不可追责系统</div>
+    </div>
+    <div class="panel">
+      <span class="tag g">结构反制（我方主张）</span>
+      <p><b>1.</b> 低置信默认打断，不进 Write Intent</p>
+      <p><b>2.</b> UI Actuator 强制预览字段再点提交</p>
+      <p><b>3.</b> 审批卡必须露出「证据闸是否跳过」红标</p>
+      <p><b>4.</b> 每个数字带 provenance：ocr / human / form</p>
+      <div class="note" style="margin-top:auto">落地物：字段 provenance 枚举进卷宗 schema</div>
+    </div>
+  </div>
+  <div class="footer"><span>用事故想象钉死红线</span><span class="page-num"></span></div>
+</section>
+
+<!-- 4 流程三分：放进故事里 -->
+<section class="slide">
+  <div class="kicker">04 · 流程维度 · 嵌回故事</div>
+  <h2>三分法有用，但要回答「谁在哪一幕上台」</h2>
+  <div class="svg-wrap">
+    <svg viewBox="0 0 980 360" xmlns="http://www.w3.org/2000/svg">
+      <rect x="20" y="40" width="280" height="280" rx="16" fill="#f8fafc" stroke="#dbe4f0"/>
+      <text x="160" y="78" text-anchor="middle" font-size="16" font-weight="800" fill="#334155">填单 · 建构主张</text>
+      <text x="160" y="108" text-anchor="middle" font-size="12" fill="#64748b">本路线图可后置</text>
+      <rect x="50" y="130" width="220" height="70" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+      <text x="160" y="160" text-anchor="middle" font-size="13" font-weight="700" fill="#1e40af">王磊填单（未来）</text>
+      <text x="160" y="180" text-anchor="middle" font-size="11" fill="#64748b">预检缺项 · 不进主路径</text>
+      <rect x="50" y="220" width="220" height="70" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+      <text x="160" y="250" text-anchor="middle" font-size="13" font-weight="700" fill="#475569">今日：快照已存在</text>
+      <text x="160" y="270" text-anchor="middle" font-size="11" fill="#64748b">从 OA/事件直接进审核</text>
+
+      <rect x="350" y="40" width="280" height="280" rx="16" fill="#fffbeb" stroke="#fcd34d"/>
+      <text x="490" y="78" text-anchor="middle" font-size="16" font-weight="800" fill="#92400e">审核 · 求真合规</text>
+      <text x="490" y="108" text-anchor="middle" font-size="12" fill="#64748b">主战场 · 含改单</text>
+      <rect x="380" y="130" width="220" height="48" rx="10" fill="#fff" stroke="#fdba74"/>
+      <text x="490" y="160" text-anchor="middle" font-size="12" font-weight="700" fill="#9a3412">小周 + 证据闸 + OCR</text>
+      <rect x="380" y="190" width="220" height="48" rx="10" fill="#fff" stroke="#fdba74"/>
+      <text x="490" y="220" text-anchor="middle" font-size="12" font-weight="700" fill="#9a3412">Write Intent → API/UI</text>
+      <rect x="380" y="250" width="220" height="48" rx="10" fill="#fff" stroke="#fdba74"/>
+      <text x="490" y="280" text-anchor="middle" font-size="12" font-weight="700" fill="#9a3412">放行闸 → 交审批</text>
+
+      <rect x="680" y="40" width="280" height="280" rx="16" fill="#f5f3ff" stroke="#c4b5fd"/>
+      <text x="820" y="78" text-anchor="middle" font-size="16" font-weight="800" fill="#5b21b6">审批 · 授权决策</text>
+      <text x="820" y="108" text-anchor="middle" font-size="12" fill="#64748b">消费卷宗 · 不重做核查</text>
+      <rect x="710" y="150" width="220" height="70" rx="10" fill="#fff" stroke="#c4b5fd"/>
+      <text x="820" y="180" text-anchor="middle" font-size="12" font-weight="700" fill="#5b21b6">老陈 + 建议闸</text>
+      <text x="820" y="200" text-anchor="middle" font-size="11" fill="#64748b">分级分类 · 风险标签</text>
+      <rect x="710" y="240" width="220" height="50" rx="10" fill="#0f172a"/>
+      <text x="820" y="270" text-anchor="middle" font-size="12" font-weight="700" fill="#a5f3fc">落章闸 · 人签字</text>
+
+      <path d="M300 180 H350" stroke="#94a3b8" stroke-width="3"/>
+      <path d="M630 180 H680" stroke="#94a3b8" stroke-width="3"/>
+    </svg>
+  </div>
+  <div class="footer"><span>三分法 = 舞台分区，不是三个聊天机器人</span><span class="page-num"></span></div>
+</section>
+
+<!-- 5 双执行面：放进小周改金额 -->
+<section class="slide">
+  <div class="kicker">05 · 落地裂缝 · 你指出的两类写回</div>
+  <h2>小周要改金额时：系统到底给不给「可编程笔」？</h2>
+  <div class="row r2">
+    <div class="panel">
+      <span class="tag g">路径 A · 有写接口</span>
+      <div class="metric">Tool 直写</div>
+      <p>Intent：`PATCH /expense/BX-11842 {amount:3250, note:"…"}`</p>
+      <div class="gate b" style="margin-top:8px">人机：写回闸展示 diff → 确认 → 调 Tool → 回读详情</div>
+      <div class="mini" style="margin-top:auto">Agent 友好 · 可单测 · 审计=请求体。危险是静默写错——所以闸门更重要。</div>
+    </div>
+    <div class="panel">
+      <span class="tag a">路径 B · 只有页面真相</span>
+      <div class="metric" style="color:var(--amber)">Browser / Computer Use</div>
+      <p>前端算税额、校验后才亮「保存」。接口没有等价 patch。</p>
+      <div class="gate a" style="margin-top:8px">人机：预览将填控件 → 等待前端计算完成 → 点提交 → 回读列表状态</div>
+      <div class="mini" style="margin-top:auto">大脑仍是 Write Intent；UI 只是执行器。没有意图的点击脚本=无法换系统复用。</div>
+    </div>
+  </div>
+  <div class="panel" style="flex:0 0 auto">
+    <b style="font-size:13px">我补的落地判据（你未明说，但建设要钉）</b>
+    <div class="row r3" style="flex:0;margin-top:6px">
+      <div class="mini"><b>优先序</b><br>探测到 API 映射则禁 UI 提交</div>
+      <div class="mini"><b>成功</b><br>回读字段 == Intent，否则开失败闸</div>
+      <div class="mini"><b>权限</b><br>执行器身份=审核员会话，不是神权服务账号</div>
+    </div>
+  </div>
+  <div class="footer"><span>双执行面 · 同一意图</span><span class="page-num"></span></div>
+</section>
+
+<!-- 6 OCR 工程：字段状态机图 -->
+<section class="slide">
+  <div class="kicker">06 · OCR · 工程保障要长成状态机</div>
+  <h2>「识别不准」不是调模型就完，是字段生命周期</h2>
+  <div class="row r23">
+    <div class="svg-wrap">
+      <svg viewBox="0 0 560 300" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="ar" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#64748b"/></marker>
+        </defs>
+        <rect x="20" y="30" width="110" height="48" rx="10" fill="#e2e8f0"/><text x="75" y="58" text-anchor="middle" font-size="12" font-weight="700">raw_ocr</text>
+        <path d="M130 54 H170" stroke="#64748b" marker-end="url(#ar)"/>
+        <rect x="170" y="30" width="110" height="48" rx="10" fill="#dbeafe"/><text x="225" y="58" text-anchor="middle" font-size="12" font-weight="700">validated</text>
+        <path d="M280 54 H320" stroke="#64748b" marker-end="url(#ar)"/>
+        <rect x="320" y="18" width="120" height="36" rx="10" fill="#fecaca"/><text x="380" y="40" text-anchor="middle" font-size="11" font-weight="700">needs_human</text>
+        <rect x="320" y="62" width="120" height="36" rx="10" fill="#bbf7d0"/><text x="380" y="84" text-anchor="middle" font-size="11" font-weight="700">auto_ok</text>
+        <path d="M440 36 H480" stroke="#64748b" marker-end="url(#ar)"/>
+        <path d="M440 80 H480 V36" stroke="#64748b" fill="none" marker-end="url(#ar)"/>
+        <rect x="480" y="30" width="60" height="48" rx="10" fill="#064e3b"/><text x="510" y="58" text-anchor="middle" font-size="11" font-weight="700" fill="#a7f3d0">accepted</text>
+        <path d="M380 54 V130" stroke="#64748b" marker-end="url(#ar)"/>
+        <rect x="310" y="130" width="140" height="48" rx="10" fill="#0f172a"/><text x="380" y="158" text-anchor="middle" font-size="12" font-weight="700" fill="#a5f3fc">Write Intent</text>
+        <text x="40" y="180" font-size="12" fill="#64748b">校验层：清晰度门禁 · 价税勾稽 · 税号校验位 · 与表单 diff</text>
+        <text x="40" y="205" font-size="12" fill="#64748b">自动采纳仅限：高置信 ∩ 勾稽通过 ∩ 非金额敏感策略允许</text>
+        <text x="40" y="240" font-size="13" font-weight="700" fill="#be123c">红线：raw/needs_human 状态禁止进入任何 Actuator</text>
+        <text x="40" y="270" font-size="12" fill="#334155">卷宗保留：原件 hash · OCR JSON · 模型版本 · 谁点了采纳</text>
+      </svg>
+    </div>
+    <div class="panel">
+      <span class="tag a">对照小周那单</span>
+      <p>amount OCR=3250 conf=0.61 → <b>needs_human</b></p>
+      <p>tax_id 校验失败 → 同闸合并提示</p>
+      <p>小周改写/采纳后 → <b>accepted</b> + provenance=human</p>
+      <p>此时才生成 Intent 写回 3250</p>
+      <div class="note" style="margin-top:auto">Skill 不「相信 OCR」，只「呈现假设+校验」</div>
+    </div>
+  </div>
+  <div class="footer"><span>OCR = 假设生命周期</span><span class="page-num"></span></div>
+</section>
+
+<!-- 7 人机根本：闸门剧场 -->
+<section class="slide">
+  <div class="kicker">07 · 人机根本 · 我主张的交互原语</div>
+  <h2>审核/审批不是对话流，是「闯关」</h2>
+  <p class="sub">你强调人机是根本——我把它落成可画、可测的闸门对象，而不是「加个确认按钮」。</p>
+  <div class="row r2">
+    <div class="panel">
+      <span class="tag">闸门卡必备七件套</span>
+      <table class="table">
+        <tr><th>要素</th><th>小周证据闸示例</th></tr>
+        <tr><td>对象</td><td>字段 amount @ snapshot S12</td></tr>
+        <tr><td>机器主张</td><td>3250 · conf 0.61 · 勾稽失败</td></tr>
+        <tr><td>证据</td><td>页2 bbox · 原件预览</td></tr>
+        <tr><td>风险</td><td>若盲信将错账 30 元</td></tr>
+        <tr><td>人动作</td><td>采纳 / 改后采纳 / 驳回重传</td></tr>
+        <tr><td>后果</td><td>放行写回闸 or 卡住</td></tr>
+        <tr><td>审计</td><td>user=小周 · t=14:23 · ctx=…</td></tr>
+      </table>
+    </div>
+    <div class="panel">
+      <span class="tag v">介入等级 · 默认钉死</span>
+      <div class="stack">
+        <div class="gate b"><b>L2 审核改单</b> · 预填 Intent，人确认才执行</div>
+        <div class="gate a"><b>L2 UI 提交</b> · 永远预览，禁止静默点</div>
+        <div class="gate g"><b>L1–L2 审批</b> · 建议卡 + 人落章</div>
+        <div class="gate r"><b>禁止默认 L3 落章</b> · 除非制度明文窄带</div>
+      </div>
+      <div class="mini" style="margin-top:auto">打断 / 升级 / 并行：机器可后台跑 OCR，但控制权只在闸门交还时切换。</div>
+    </div>
+  </div>
+  <div class="footer"><span>人机 = 闸门状态机</span><span class="page-num"></span></div>
+</section>
+
+<!-- 8 从场景长出 Skill 切片：我的想象 -->
+<section class="slide">
+  <div class="kicker">08 · 能力不是按业务名堆 · 按「戏份」切</div>
+  <h2>同一张招待费，长出的 Skill / Tool 清单</h2>
+  <div class="row r3">
+    <div class="panel">
+      <span class="tag">读侧 Tools</span>
+      <p>· ocr.extract / validate / diff_form</p>
+      <p>· master.vendor_lookup</p>
+      <p>· policy.threshold_query</p>
+      <p>· case.load_snapshot</p>
+      <div class="mini" style="margin-top:auto">确定性、可 mock、输出进卷宗</div>
+    </div>
+    <div class="panel">
+      <span class="tag v">审核 Skills</span>
+      <p>· <b>skill.review.evidence_gate</b></p>
+      <p>组织 OCR 假设与打断</p>
+      <p>· <b>skill.review.write_intent</b></p>
+      <p>把人的采纳编成 Intent</p>
+      <p>· <b>skill.review.release</b></p>
+      <p>放行检查清单</p>
+    </div>
+    <div class="panel">
+      <span class="tag g">审批 Skills</span>
+      <p>· <b>skill.approve.advise</b></p>
+      <p>分级分类 + 建议卡</p>
+      <p>· 不加载写回 Tool</p>
+      <p>· 落章只走人机动作 API</p>
+      <div class="mini" style="margin-top:auto">审批 Agent 白名单 ≠ 审核 Agent</div>
+    </div>
+  </div>
+  <div class="panel" style="flex:0 0 auto">
+    <b style="font-size:13px">我补的建设顺序（仍非「第一期口号」，是依赖序）</b>
+    <div class="flow" style="margin-top:8px">
+      <div class="n"><b>1 卷宗+闸门对象</b><span>没它一切是聊天</span></div>
+      <div class="a">→</div>
+      <div class="n"><b>2 OCR 状态机</b><span>审核求真底座</span></div>
+      <div class="a">→</div>
+      <div class="n"><b>3 Intent+API 执行器</b><span>先打通友好路径</span></div>
+      <div class="a">→</div>
+      <div class="n"><b>4 UI 执行器</b><span>补前端独占系统</span></div>
+      <div class="a">→</div>
+      <div class="n"><b>5 审批建议卡</b><span>消费卷宗</span></div>
+    </div>
+  </div>
+  <div class="footer"><span>从戏份切能力</span><span class="page-num"></span></div>
+</section>
+
+<!-- 9 建议卡 schema：可落地契约 -->
+<section class="slide">
+  <div class="kicker">09 · 可编码契约 · 不然 Skill 无法验收</div>
+  <h2>建议卡 / 卷宗最小 JSON（对着场景可填）</h2>
+  <div class="row r2">
+    <div class="panel">
+      <span class="tag">BX-2026-11842 填一版</span>
+      <pre class="note" style="white-space:pre-wrap;margin:0;flex:1">{
+  "case_id": "BX-2026-11842",
+  "stage": "review",
+  "classification": ["客户招待","餐饮"],
+  "grade": {"overall":"medium","rule":"amount>=3000"},
+  "findings": [{
+    "type": "ocr_mismatch",
+    "severity": "high",
+    "claim": "form.amount=3280",
+    "evidence_refs": ["ocr.amount:3250@0.61"],
+    "status": "needs_human"
+  }],
+  "advice": null
+}</pre>
+    </div>
+    <div class="panel">
+      <span class="tag v">进入审批后</span>
+      <pre class="note" style="white-space:pre-wrap;margin:0;flex:1">{
+  "stage": "approve",
+  "findings": [{ "...": "已 accepted", "provenance": "human" }],
+  "advice": {
+    "action": "approve_with_note",
+    "confidence": 0.74,
+    "must_human": true,
+    "reasons": [
+      "财务已过证据闸",
+      "同商户7日第3笔"
+    ]
+  }
+}</pre>
+    </div>
+  </div>
+  <div class="footer"><span>没有 schema，就没有自动化测试与闸门 UI</span><span class="page-num"></span></div>
+</section>
+
+<!-- 10 平台咬合 -->
+<section class="slide">
+  <div class="kicker">10 · 和本平台怎么咬 · 带场景</div>
+  <h2>壳是应用中心「审批」页；脑是闸门运行时；手是 Tool/浏览器</h2>
+  <div class="svg-wrap">
+    <svg viewBox="0 0 960 320" xmlns="http://www.w3.org/2000/svg">
+      <rect x="30" y="30" width="200" height="260" rx="14" fill="#eef2ff" stroke="#c7d2fe"/>
+      <text x="130" y="60" text-anchor="middle" font-size="14" font-weight="800" fill="#3730a3">应用壳</text>
+      <text x="130" y="100" text-anchor="middle" font-size="11" fill="#4338ca">待办列表</text>
+      <text x="130" y="125" text-anchor="middle" font-size="11" fill="#4338ca">闸门卡 UI</text>
+      <text x="130" y="150" text-anchor="middle" font-size="11" fill="#4338ca">卷宗时间线</text>
+      <text x="130" y="190" text-anchor="middle" font-size="10" fill="#64748b">Approval 占位可演进</text>
+      <text x="130" y="250" text-anchor="middle" font-size="10" fill="#64748b">不负责判定真理</text>
+
+      <rect x="280" y="30" width="240" height="260" rx="14" fill="#ecfdf5" stroke="#6ee7b7"/>
+      <text x="400" y="60" text-anchor="middle" font-size="14" font-weight="800" fill="#065f46">运行时</text>
+      <text x="400" y="105" text-anchor="middle" font-size="12" fill="#047857">审核/审批 Agent</text>
+      <text x="400" y="130" text-anchor="middle" font-size="11" fill="#047857">Skill 白名单按环节</text>
+      <text x="400" y="155" text-anchor="middle" font-size="11" fill="#047857">挂起≈现有权限确认流</text>
+      <text x="400" y="200" text-anchor="middle" font-size="10" fill="#64748b">事件入站：OA 推单进审核</text>
+      <text x="400" y="250" text-anchor="middle" font-size="10" fill="#64748b">执行记录可追 case_id</text>
+
+      <rect x="570" y="30" width="360" height="120" rx="14" fill="#fff7ed" stroke="#fdba74"/>
+      <text x="750" y="60" text-anchor="middle" font-size="14" font-weight="800" fill="#9a3412">手 · API Actuator</text>
+      <text x="750" y="95" text-anchor="middle" font-size="12" fill="#9a3412">业务写接口 · Open API / MCP</text>
+      <text x="750" y="120" text-anchor="middle" font-size="11" fill="#64748b">小周改金额的友好路径</text>
+
+      <rect x="570" y="170" width="360" height="120" rx="14" fill="#fdf4ff" stroke="#e9d5ff"/>
+      <text x="750" y="200" text-anchor="middle" font-size="14" font-weight="800" fill="#6b21a8">手 · UI Actuator</text>
+      <text x="750" y="235" text-anchor="middle" font-size="12" fill="#6b21a8">服务端浏览器 / computer-use</text>
+      <text x="750" y="260" text-anchor="middle" font-size="11" fill="#64748b">前端独占计算时的补全路径</text>
+
+      <path d="M230 160 H280" stroke="#94a3b8" stroke-width="3"/>
+      <path d="M520 160 H570" stroke="#94a3b8" stroke-width="3"/>
+    </svg>
+  </div>
+  <div class="footer"><span>平台咬合 · 场景驱动</span><span class="page-num"></span></div>
+</section>
+
+<!-- 11 开放问题：我主动抛的，不是复读 -->
+<section class="slide">
+  <div class="kicker">11 · 我主动抛的结构问题（请你拍）</div>
+  <h2>下面这些，决定产品长相——不是在复述你的话</h2>
+  <div class="row r2">
+    <div class="panel">
+      <span class="tag a">Q1 · 闸门工作台形态</span>
+      <p><b>批处理：</b>一张待办里清完所有闸门再往下（适合财务小周连审 40 单）</p>
+      <p style="margin-top:8px"><b>嵌入式：</b>OA 原表单旁逐步副驾驶（适合老陈偶发审批）</p>
+      <div class="mini" style="margin-top:auto">我倾向：审核默认批处理工作台；审批默认嵌入建议卡。</div>
+    </div>
+    <div class="panel">
+      <span class="tag a">Q2 · 自动采纳边界</span>
+      <p>金额类是否永远 needs_human？税号/日期高置信可否 auto_ok？</p>
+      <p style="margin-top:8px">这决定 OCR Skill 的策略包，而不是模型选型。</p>
+      <div class="mini" style="margin-top:auto">我倾向：金额/税率默认人闸；格式类字段可自动。</div>
+    </div>
+    <div class="panel">
+      <span class="tag a">Q3 · 无 API 客户的承诺</span>
+      <p>UI Actuator 做到「半自动填关键字段」还是「全页像人点完」？</p>
+      <div class="mini" style="margin-top:auto">我倾向：先承诺半自动+回读；全页操作当例外适配器。</div>
+    </div>
+    <div class="panel">
+      <span class="tag a">Q4 · 与外部 OA 的主从</span>
+      <p>本平台是「智能副驾驶挂在 OA 旁」，还是「案卷主系统、OA 只推送」？</p>
+      <div class="mini" style="margin-top:auto">影响事件模型与写回权威源。</div>
+    </div>
+  </div>
+  <div class="footer"><span>用判断推进，而不是用复读提问</span><span class="page-num"></span></div>
+</section>
+
+<!-- 12 takeaway -->
+<section class="slide dark">
+  <div class="kicker">TAKEAWAY</div>
+  <h2>若只记住三句</h2>
+  <div class="row r3" style="margin-top:20px">
+    <div class="panel">
+      <div class="metric" style="color:#67e8f9">01</div>
+      <h3>先有戏，再有能力</h3>
+      <p>小周的三分钟、老陈的九十秒、盲提提交的事故——比能力地图更决定架构。</p>
+    </div>
+    <div class="panel">
+      <div class="metric" style="color:#67e8f9">02</div>
+      <h3>求真与授权分离</h3>
+      <p>审核过证据闸；审批只消费卷宗做落章。Agent 白名单按环节切开。</p>
+    </div>
+    <div class="panel">
+      <div class="metric" style="color:#67e8f9">03</div>
+      <h3>人机=闸门状态机</h3>
+      <p>OCR 假设→采纳→Intent→双执行器→回读。没有闸门的智能=不可追责自动化。</p>
+    </div>
+  </div>
+  <div style="margin-top:auto;padding-top:18px;border-top:1px solid rgba(255,255,255,.18);text-align:center;font-size:20px;font-weight:800;line-height:1.5">
+    下一页不该再是抽象定义——<span style="color:#67e8f9">该是闸门卡 UI 草图，对着 BX-11842 可点。</span>
+  </div>
+  <div class="footer"><span>场景 · 契约 · 追责</span><span class="page-num"></span></div>
+</section>
+
+<script>
+const slides=[...document.querySelectorAll('.slide')];
+const readPage=()=>{const m=location.hash.match(/^#s=(\d+)$/);if(m)return +m[1];return +(new URLSearchParams(location.search).get('page')||0)};
+let cur=Math.max(0,Math.min(slides.length-1,readPage()));
+function render(updateHash=true){
+  slides.forEach((s,i)=>{
+    s.classList.toggle('active',i===cur);
+    const n=s.querySelector('.page-num');
+    if(n)n.textContent=`${String(i).padStart(2,'0')} / ${String(slides.length-1).padStart(2,'0')}`;
+  });
+  document.title=`智能审批 · 场景想象与落地结构 · ${String(cur).padStart(2,'0')}`;
+  if(updateHash&&location.hash!==`#s=${cur}`)history.replaceState(null,'',`#s=${cur}`);
+}
+function go(n){cur=Math.max(0,Math.min(slides.length-1,cur+n));render()}
+addEventListener('hashchange',()=>{cur=Math.max(0,Math.min(slides.length-1,readPage()));render(false)});
+addEventListener('keydown',e=>{
+  if(['ArrowRight','ArrowDown',' ','PageDown'].includes(e.key))go(1);
+  if(['ArrowLeft','ArrowUp','PageUp'].includes(e.key))go(-1);
+  if(e.key==='Home'){cur=0;render()}
+  if(e.key==='End'){cur=slides.length-1;render()}
+  if(e.key.toLowerCase()==='f')document.documentElement.requestFullscreen?.();
+});
+addEventListener('click',e=>{
+  if(e.target.closest('a,button,input,textarea,select,pre'))return;
+  e.clientX>innerWidth*.55?go(1):go(-1);
+});
+render();
+</script>
+</body>
+</html>

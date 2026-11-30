@@ -35,15 +35,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, Set
 
 from sqlalchemy import select, update
 
 from app.core.orm import AsyncSessionLocal
 from app.models.event_ingress import EventRoute, EventSource, InboundEvent
-from app.services.events.dispatch_queue import dequeue_event_dispatch
+from app.services.events.dispatch_concurrency import compute_target_concurrency
+from app.services.events.dispatch_queue import dequeue_event_dispatch, dispatch_queue_length
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +132,9 @@ def classify_agent_run_status(run_result: Optional[dict[str, Any]]) -> str:
 
 _worker_task: Optional[asyncio.Task[None]] = None
 _stop_event = asyncio.Event()
+_in_flight: Set[asyncio.Task[None]] = set()
+_STOP_IN_FLIGHT_TIMEOUT_SEC = 5.0
+_LOOP_IDLE_SLEEP_SEC = 0.05
 
 _EVENT_PROMPT_FIELDS = (
     "id",
@@ -279,11 +284,33 @@ async def _persist_dispatch(
     *,
     status: str,
     dispatch: dict[str, Any],
-) -> None:
+) -> bool:
+    """Terminal (or fail-fast) write only while status is still ``dispatching``."""
+    stmt = (
+        update(InboundEvent)
+        .where(
+            InboundEvent.id == event.id,
+            InboundEvent.status == "dispatching",
+        )
+        .values(
+            status=status,
+            dispatch=dispatch,
+            updated_at=datetime.utcnow(),
+        )
+    )
+    result = await session.execute(stmt)
+    await session.commit()
+    rowcount = int(getattr(result, "rowcount", 0) or 0)
+    if rowcount == 0:
+        logger.warning(
+            "event dispatch: CAS persist lost for %s → %s (not dispatching)",
+            event.id,
+            status,
+        )
+        return False
     event.status = status
     event.dispatch = dispatch
-    event.updated_at = datetime.utcnow()
-    await session.commit()
+    return True
 
 
 def _utc_now_iso() -> str:
@@ -484,9 +511,11 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
                     "event dispatch: event %s disappeared after run", event_id_snap
                 )
                 return terminal
-            await _persist_dispatch(
+            persisted = await _persist_dispatch(
                 session, event, status=terminal, dispatch=dispatch
             )
+            if not persisted:
+                return terminal
         notif_id = await notify_event_dispatch_outcome(
             owner_user_id=owner_user_id_snap,
             event_id=event_id_snap,
@@ -518,6 +547,8 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
 
     outcome = classify_agent_run_status(run_result)
     agent_status = str(run_result.get("status") or "success")
+    raw_content = run_result.get("content")
+    content_text = "" if raw_content is None else str(raw_content)
     if outcome == "success":
         dispatch = {
             **base_dispatch,
@@ -526,7 +557,9 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             "run_id": run_result.get("trace_id") or run_result.get("run_id"),
             "agent_name": run_result.get("agent_name"),
             "agent_status": agent_status,
-            "summary": _truncate_summary(run_result.get("content")),
+            "summary": _truncate_summary(content_text),
+            # 全量正文：差旅结论卡等结构化 JSON 不能只靠 2000 字 summary
+            "content": content_text,
         }
         return await _finish("dispatched", dispatch)
 
@@ -538,7 +571,8 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             "run_id": run_result.get("trace_id") or run_result.get("run_id"),
             "agent_name": run_result.get("agent_name"),
             "agent_status": agent_status,
-            "summary": _truncate_summary(run_result.get("content")),
+            "summary": _truncate_summary(content_text),
+            "content": content_text,
             "error": f"agent status={agent_status}",
         }
         return await _finish("awaiting", dispatch)
@@ -549,35 +583,99 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
         "trace_id": run_result.get("trace_id"),
         "run_id": run_result.get("trace_id") or run_result.get("run_id"),
         "agent_status": agent_status,
-        "summary": _truncate_summary(run_result.get("content")),
+        "summary": _truncate_summary(content_text),
+        "content": content_text,
         "error": f"agent status={agent_status}",
     }
     return await _finish("failed", dispatch)
 
 
+def _discard_in_flight(task: asyncio.Task[None]) -> None:
+    _in_flight.discard(task)
+
+
+def _prune_in_flight() -> None:
+    for task in list(_in_flight):
+        if task.done():
+            _in_flight.discard(task)
+
+
+async def _run_one(event_id: str) -> None:
+    try:
+        await process_inbound_event(event_id)
+    except Exception as exc:  # noqa: BLE001 - keep slot / loop healthy
+        logger.error(
+            "event dispatch: unhandled error for %s: %s",
+            event_id,
+            exc,
+            exc_info=True,
+        )
+
+
 async def dispatch_worker_loop() -> None:
-    """Single-consumer loop: BRPOP event_id → process_inbound_event."""
+    """Elastic dispatcher: one loop, dynamic in-flight tasks up to ``target``."""
     logger.info("Event dispatch worker loop started")
+    target = 1
+    idle_since: Optional[float] = None
+    last_logged_target: Optional[int] = None
+
     while not _stop_event.is_set():
         try:
-            event_id = await dequeue_event_dispatch(timeout=DEQUEUE_TIMEOUT_SEC)
+            queue_len = await dispatch_queue_length()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("event dispatch: dequeue error: %s", exc, exc_info=True)
-            await asyncio.sleep(1)
-            continue
-
-        if event_id is None:
-            continue
-
-        try:
-            await process_inbound_event(event_id)
-        except Exception as exc:  # noqa: BLE001 - keep loop alive
-            logger.error(
-                "event dispatch: unhandled error for %s: %s",
-                event_id,
-                exc,
-                exc_info=True,
+            logger.warning(
+                "event dispatch: queue length error: %s", exc, exc_info=True
             )
+            queue_len = 0
+
+        now = time.monotonic()
+        if queue_len > 0:
+            idle_since = None
+            idle_seconds = 0.0
+        elif idle_since is None:
+            idle_since = now
+            idle_seconds = 0.0
+        else:
+            idle_seconds = now - idle_since
+
+        in_flight_n = len(_in_flight)
+        target = compute_target_concurrency(
+            queue_len,
+            current_target=target,
+            in_flight=in_flight_n,
+            idle_seconds=idle_seconds,
+        )
+        if target != last_logged_target:
+            logger.info(
+                "event dispatch: target=%s in_flight=%s queue_len=%s",
+                target,
+                in_flight_n,
+                queue_len,
+            )
+            last_logged_target = target
+
+        _prune_in_flight()
+        in_flight_n = len(_in_flight)
+
+        if in_flight_n < target:
+            try:
+                event_id = await dequeue_event_dispatch(timeout=DEQUEUE_TIMEOUT_SEC)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "event dispatch: dequeue error: %s", exc, exc_info=True
+                )
+                await asyncio.sleep(1)
+                continue
+
+            if event_id is not None:
+                task = asyncio.create_task(
+                    _run_one(event_id), name=f"event-dispatch-{event_id[:12]}"
+                )
+                _in_flight.add(task)
+                task.add_done_callback(_discard_in_flight)
+        else:
+            await asyncio.sleep(_LOOP_IDLE_SLEEP_SEC)
+
     logger.info("Event dispatch worker loop stopped")
 
 
@@ -598,20 +696,38 @@ def start_event_dispatch_worker() -> Optional[asyncio.Task[None]]:
 
 
 async def stop_event_dispatch_worker() -> None:
-    """Signal the loop to exit and await the task briefly."""
+    """Signal the loop to exit, then drain in-flight dispatch tasks."""
     global _worker_task
     if _worker_task is None:
         return
     _stop_event.set()
     try:
-        await asyncio.wait_for(_worker_task, timeout=5.0)
+        await asyncio.wait_for(_worker_task, timeout=_STOP_IN_FLIGHT_TIMEOUT_SEC)
     except asyncio.TimeoutError:
         _worker_task.cancel()
         try:
             await _worker_task
         except asyncio.CancelledError:
             pass
-        logger.warning("Event dispatch worker stop timed out; cancelled")
+        logger.warning("Event dispatch worker loop stop timed out; cancelled")
+
+    pending = [t for t in _in_flight if not t.done()]
+    if pending:
+        done, still_pending = await asyncio.wait(
+            pending,
+            timeout=_STOP_IN_FLIGHT_TIMEOUT_SEC,
+        )
+        for _ in done:
+            pass
+        for task in still_pending:
+            task.cancel()
+        if still_pending:
+            await asyncio.gather(*still_pending, return_exceptions=True)
+            logger.warning(
+                "event dispatch: cancelled %s in-flight task(s) on stop",
+                len(still_pending),
+            )
+    _in_flight.clear()
     _worker_task = None
     _stop_event.clear()
     logger.info("Event dispatch worker stopped")

@@ -124,6 +124,7 @@ from app.services.ai.runtime.agentscope.workspace import (
     get_workspace_offloader,
 )
 from app.services.ai.runtime.agentscope.k8s_workspace import K8sSandboxUnavailableError
+from app.services.ai.runtime.sandbox_errors import SandboxUnavailableError
 from app.services.ai.runtime.sandbox_degradation import (
     clear_sandbox_degraded,
     set_sandbox_degraded,
@@ -143,9 +144,14 @@ from app.services.ai.tool_capability import (
     resolve_tool_capabilities,
 )
 from app.services.ai.runtime.tool_loop_detector import ToolLoopDetector
-from app.services.ai.time_anchor import filter_redundant_time_tools
 
 logger = logging.getLogger(__name__)
+
+# AgentScope `_agent.py` 在「还有工具停在 ASKING」时构造的 Exit 占位文案。
+# 它来自框架、不是模型输出，被当成助手正文转发/落库就是一条纯垃圾回答。
+_AWAITING_PERMISSION_EXIT_TEXT = (
+    "I'm waiting for your permission or the external execution to finish."
+)
 
 
 _FILE_TOOL_OPERATIONS = {
@@ -375,10 +381,28 @@ def _build_file_tool_metadata(
         extension = os.path.splitext(raw_path)[1]
         if extension:
             metadata["file_extension"] = extension
+        output_data = output.get("data") if isinstance(output.get("data"), dict) else {}
         if document_type == "word" and tool_name.endswith("_read") and action == "read_content":
+            raw_start = output_data.get("start")
+            if raw_start is None:
+                raw_start = tool_args.get("start")
+            raw_limit = output_data.get("limit")
+            if raw_limit is None:
+                raw_limit = tool_args.get("limit")
             metadata["paragraph_range"] = {
-                "start": tool_args.get("start", 0),
-                "limit": tool_args.get("limit", 20),
+                "start": 0 if raw_start is None else raw_start,
+                "limit": 20 if raw_limit is None else raw_limit,
+            }
+        elif document_type == "word" and tool_name.endswith("_read") and action == "read_tables":
+            raw_start = output_data.get("start")
+            if raw_start is None:
+                raw_start = tool_args.get("start")
+            raw_limit = output_data.get("limit")
+            if raw_limit is None:
+                raw_limit = tool_args.get("limit")
+            metadata["table_range"] = {
+                "start": 0 if raw_start is None else raw_start,
+                "limit": 10 if raw_limit is None else raw_limit,
             }
         if document_type == "excel":
             if tool_args.get("sheet_name"):
@@ -463,6 +487,16 @@ def _is_strict_evidence_bufferable_chunk(chunk: Dict[str, Any]) -> bool:
     }:
         return True
     return not chunk_type and "content" in chunk
+
+
+def _is_subagent_handoff_interrupt_chunk(chunk: Dict[str, Any]) -> bool:
+    """是否为委派子代理经旁路队列发出的交接暂停事件（父轮次当场结束、不走主会话 resume）。"""
+    chunk_type = str(chunk.get("type") or "")
+    if chunk_type == "permission_required":
+        return bool(chunk.get("subagent") or chunk.get("source_agent_display_name"))
+    if chunk_type == "user_question":
+        return bool(chunk.get("source_agent_display_name") or chunk.get("source_agent_name"))
+    return False
 
 
 class _ForcedFirstToolChoiceModel:
@@ -1226,19 +1260,21 @@ class AssistantAgentRunner(BaseExecutor):
         from app.services.ai.memory_recall_policy import (
             looks_like_cross_session_recall_query,
         )
+        from app.utils.skill_metadata import extract_plain_user_query
 
+        plain_query = extract_plain_user_query(user_query)
         signal_contracts = (
-            (looks_like_strong_business_data_request(user_query), EvidenceType.INTERNAL_DATA),
+            (looks_like_strong_business_data_request(plain_query), EvidenceType.INTERNAL_DATA),
             (
-                looks_like_web_search_query(user_query)
-                or looks_like_dynamic_public_fact_query(user_query)
-                or looks_like_public_profile_lookup(user_query),
+                looks_like_web_search_query(plain_query)
+                or looks_like_dynamic_public_fact_query(plain_query)
+                or looks_like_public_profile_lookup(plain_query),
                 EvidenceType.PUBLIC_WEB,
             ),
-            (looks_like_runtime_diagnostic_query(user_query), EvidenceType.RUNTIME_STATE),
-            (looks_like_knowledge_query(user_query), EvidenceType.INTERNAL_KNOWLEDGE),
+            (looks_like_runtime_diagnostic_query(plain_query), EvidenceType.RUNTIME_STATE),
+            (looks_like_knowledge_query(plain_query), EvidenceType.INTERNAL_KNOWLEDGE),
             (
-                looks_like_cross_session_recall_query(user_query),
+                looks_like_cross_session_recall_query(plain_query),
                 EvidenceType.CONVERSATION_MEMORY,
             ),
         )
@@ -1352,11 +1388,14 @@ class AssistantAgentRunner(BaseExecutor):
         self,
         history: List[Dict[str, str]]
     ) -> AsyncGenerator[Dict[str, Any], None]:
+        from app.utils.skill_metadata import extract_plain_user_query
+
         user_query = self._current_user_query(history)
+        plain_user_query = extract_plain_user_query(user_query)
         grounding_enabled = self._grounding_enabled()
         run_data_guard = (
             grounding_enabled
-            and self._should_run_data_hallucination_guard(user_query)
+            and self._should_run_data_hallucination_guard(plain_user_query)
         )
         ctx = self._ensure_agent_context()
         shared_ledger = (
@@ -1373,7 +1412,7 @@ class AssistantAgentRunner(BaseExecutor):
         # 才能把正文里的引用反查回正确的切片，避免多次检索导致引用错配。
         new_turn_knowledge_citation_ledger(ctx)
         grounding_requirement = (
-            self._resolve_turn_grounding_requirement(user_query, ctx)
+            self._resolve_turn_grounding_requirement(plain_user_query, ctx)
             if grounding_enabled
             else FactRequirement(required=False, accepted_types=frozenset())
         )
@@ -1388,7 +1427,9 @@ class AssistantAgentRunner(BaseExecutor):
         chunks_buffer = []
         full_text = ""
         has_attempted_tool = False
-        interrupted = False
+        self_interrupted = False
+        subagent_handoff_interrupted = False
+        trace_start_index = len(self.trace_buffer)
         strict_tool_evidence_required = False
         strict_tool_evidence_types = frozenset()
         strict_evidence_contracts: tuple[dict[str, Any], ...] = ()
@@ -1400,7 +1441,10 @@ class AssistantAgentRunner(BaseExecutor):
 
         async for chunk in self._merge_agent_context_event_stream(self._execute_core(history), ctx):
             if is_interrupt_sse_chunk(chunk):
-                interrupted = True
+                if _is_subagent_handoff_interrupt_chunk(chunk):
+                    subagent_handoff_interrupted = True
+                else:
+                    self_interrupted = True
 
             if (
                 chunk.get("type") == "log"
@@ -1463,7 +1507,17 @@ class AssistantAgentRunner(BaseExecutor):
 
         # 权限确认/外部执行挂起时，当前轮尚未完成，不能提前把暂存文本判定为无证据。
         # 恢复入口会根据挂起的工具重新建立同一轮证据门禁。
-        if interrupted:
+        # 若因自身挂起丢弃了 chunks_buffer 中的暂存正文，同步清理未下发给用户的 synthesis 轨迹，
+        # 避免出现「轨迹有最终回答、对话区空白」的账目分裂。
+        if self_interrupted:
+            if chunks_buffer:
+                self._prune_unemitted_synthesis_traces(trace_start_index)
+            return
+
+        # 仅发生子代理旁路交接挂起时，父轮次当场结束（不走主会话 resume）。
+        # 若主助手未产出任何引导正文则直接结束，避免对着空文本误触发 grounding 降级文案；
+        # 若主助手已生成引导正文，则继续走完下方 grounding 审核，既不丢弃正文也不绕过反幻觉门禁。
+        if subagent_handoff_interrupted and not chunks_buffer and not full_text.strip():
             return
 
         should_intercept = (
@@ -1533,6 +1587,7 @@ class AssistantAgentRunner(BaseExecutor):
                         evaluated_requirement
                     ),
                 }
+                self._sync_downgraded_synthesis_trace(trace_start_index, guidance.content)
                 if grounding_block_mode == "stream_with_retraction":
                     yield {
                         "type": "retraction",
@@ -1626,6 +1681,54 @@ class AssistantAgentRunner(BaseExecutor):
 
         # 回答已完整产出，此刻才能判定模型真正引用了哪些知识库切片（工具路径引用量）。
         await self._record_knowledge_citation_metrics(full_text, ctx)
+
+    def _prune_unemitted_synthesis_traces(self, start_index: int) -> None:
+        """丢弃被严格缓冲拦截、未下发给用户的本轮 synthesis 轨迹。
+
+        仅作用于本轮（`start_index` 之后）且属于当前主助手自身（无 `subagent` 元数据）的
+        `event_type == "synthesis"` 步骤：0-token 步骤直接移除；若该步骤承载独立合成模型的
+        非零 Token（如 synthesis_fallback），保留计量但清除未下发正文并标注 suppressed。
+        """
+        if not self.trace_buffer or start_index >= len(self.trace_buffer):
+            return
+        kept = list(self.trace_buffer[:start_index])
+        for step in self.trace_buffer[start_index:]:
+            meta = getattr(step, "meta_info", None)
+            is_subagent_step = isinstance(meta, dict) and bool(meta.get("subagent"))
+            if getattr(step, "event_type", None) != "synthesis" or is_subagent_step:
+                kept.append(step)
+                continue
+            has_tokens = bool(
+                (getattr(step, "prompt_tokens", 0) or 0)
+                or (getattr(step, "completion_tokens", 0) or 0)
+                or (getattr(step, "total_tokens", 0) or 0)
+            )
+            if not has_tokens:
+                continue
+            step.tool_output = {"content": "", "suppressed_by_interrupt": True}
+            step.raw_log = ""
+            kept.append(step)
+        self.trace_buffer[:] = kept
+
+    def _sync_downgraded_synthesis_trace(
+        self,
+        start_index: int,
+        replacement_content: str,
+    ) -> None:
+        """grounding 门禁将正文降级替换为安全说明后，同步更新轨迹里的 synthesis 内容。"""
+        if not self.trace_buffer or start_index >= len(self.trace_buffer):
+            return
+        for idx in range(len(self.trace_buffer) - 1, start_index - 1, -1):
+            step = self.trace_buffer[idx]
+            meta = getattr(step, "meta_info", None)
+            is_subagent_step = isinstance(meta, dict) and bool(meta.get("subagent"))
+            if getattr(step, "event_type", None) == "synthesis" and not is_subagent_step:
+                step.tool_output = {
+                    "content": replacement_content,
+                    "grounding_downgraded": True,
+                }
+                step.raw_log = replacement_content
+                break
 
     async def _record_knowledge_citation_metrics(self, full_text: str, ctx: Any) -> None:
         """统计本轮回答里真正被引用的知识库切片。
@@ -1773,11 +1876,12 @@ class AssistantAgentRunner(BaseExecutor):
             user_query,
             prepend=not use_cache_layout,
         )
-        tools = filter_redundant_time_tools(tools, system_content)
 
         # 最后一道对齐：提示词里的「本轮可用工具」是 preflight 阶段算的，上面的
-        # 可复用结果裁剪 / 时间工具去重只改 tools。清单里留着调不到的工具会让模型
-        # 照着调用、撞 ghost tool 白名单白跑一轮，所以这里按最终 tools 重写该段。
+        # 可复用结果裁剪只改 tools。清单里留着调不到的工具会让模型照着调用、撞
+        # ghost tool 白名单白跑一轮，所以这里按最终 tools 重写该段。
+        # 注：不再因已注入时间锚点而移除 get_current_time / resolve_relative_dates，
+        # 避免与智能体自定义提示词冲突触发 ToolGuard 拦截报红（重复取时由 ToolLoopDetector 熔断兜底）。
         from app.services.ai.agent_prompts import prune_unregistered_tool_inventory
 
         system_content = prune_unregistered_tool_inventory(
@@ -1879,6 +1983,7 @@ class AssistantAgentRunner(BaseExecutor):
 
         from app.services.ai.runtime.agentscope.workspace import (
             append_session_workspace_sandbox_to_system_prompt,
+            normalize_runtime_messages_workspace_paths_for_sandbox,
         )
 
         system_content = await append_session_workspace_sandbox_to_system_prompt(
@@ -1899,6 +2004,12 @@ class AssistantAgentRunner(BaseExecutor):
                 runtime_messages,
                 HumanMessage(content=session_artifact_context),
             )
+        runtime_messages = await normalize_runtime_messages_workspace_paths_for_sandbox(
+            runtime_messages,
+            user_id=self._runtime_user_id(),
+            user_name=self._runtime_user_name(),
+            user_info=self.user_info,
+        )
         runtime_messages = normalize_messages_for_llm(runtime_messages)
 
         # --- ReAct Mode (With Tools) ---
@@ -1912,6 +2023,9 @@ class AssistantAgentRunner(BaseExecutor):
             tools_include_memory_search,
         )
         from app.services.memory_config_service import MemoryConfigService
+        from app.utils.skill_metadata import extract_plain_user_query
+
+        _preflight_user_query = extract_plain_user_query(user_query)
 
         memory_search_available = tools_include_memory_search(tools)
         recall_query_pending = False
@@ -1919,11 +2033,11 @@ class AssistantAgentRunner(BaseExecutor):
             try:
                 enabled = await MemoryConfigService.get_bool("memory_service_enabled", True)
                 recall_query_pending = enabled and looks_like_cross_session_recall_query(
-                    user_query
+                    _preflight_user_query
                 )
             except Exception:
                 recall_query_pending = looks_like_cross_session_recall_query(
-                    user_query
+                    _preflight_user_query
                 )
 
         native_system_content = system_content
@@ -1938,12 +2052,18 @@ class AssistantAgentRunner(BaseExecutor):
         # 模式 agent_tool_preflight_mode：off=关闭；soft=普通工具注入便签；hard=便签+首步强制调用。
         # 证据型只读工具即使在 soft 模式也必须首步取证，避免模型凭上下文直接生成动态事实。
         preflight_tool_choice = None
-        _preflight_user_query = user_query
         from app.services.ai.tool_nudge_policy import (
+            extract_active_skill_state,
             is_automatic_delivery_context,
             is_tool_meta_query,
             looks_like_explicit_user_question_request,
         )
+
+        (
+            _has_active_skills,
+            _has_full_preloaded_skill,
+            _summary_only_skill_ids,
+        ) = extract_active_skill_state(system_content)
 
         _preflight_ctx = self._ensure_agent_context()
         grounding_request_decision = self._resolve_grounding_request_decision(_preflight_user_query)
@@ -2027,9 +2147,13 @@ class AssistantAgentRunner(BaseExecutor):
                             force_first_call=True,
                         )
                     else:
-                        evidence_plan = resolve_tool_nudge_plan(
-                            _preflight_user_query,
-                            tools,
+                        evidence_plan = (
+                            None
+                            if _has_full_preloaded_skill
+                            else resolve_tool_nudge_plan(
+                                _preflight_user_query,
+                                tools,
+                            )
                         )
                         if evidence_plan is not None:
                             evidence_contracts = tuple(
@@ -2042,7 +2166,7 @@ class AssistantAgentRunner(BaseExecutor):
                             )
                         else:
                             tool_nudge = resolve_tool_nudge(
-                                user_query,
+                                _preflight_user_query,
                                 tools,
                                 available_sub_agent_names=available_sub_agent_names,
                                 sub_agent_candidates_by_capability=sub_agent_candidates_by_capability,
@@ -2057,6 +2181,9 @@ class AssistantAgentRunner(BaseExecutor):
                                     else None
                                 ),
                                 allow_explicit_question=interactive_question_allowed,
+                                has_active_skills=_has_active_skills,
+                                has_full_preloaded_skill=_has_full_preloaded_skill,
+                                summary_only_skill_ids=_summary_only_skill_ids,
                             )
                     if tool_nudge is None and grounding_requires_tool:
                         capability_name = next(
@@ -2634,7 +2761,14 @@ class AssistantAgentRunner(BaseExecutor):
                 ),
                 timeout=90.0,
             )
-        except (DockerSandboxUnavailableError, K8sSandboxUnavailableError, asyncio.TimeoutError) as exc:
+        except (
+            DockerSandboxUnavailableError,
+            K8sSandboxUnavailableError,
+            # 基类兜住 e2b / ssh / local 等其余策略的失败：它们此前静默返回 None，
+            # 会被当成"工作区已就绪"，导致 Bash 落回宿主执行。
+            SandboxUnavailableError,
+            asyncio.TimeoutError,
+        ) as exc:
             if isinstance(exc, asyncio.TimeoutError):
                 logger.warning(
                     "[agent] Sandbox workspace init timed out (conversation=%s); treating as unavailable: %s",
@@ -2979,6 +3113,13 @@ class AssistantAgentRunner(BaseExecutor):
             delta = sanitize_assistant_stream_text(str(getattr(event, "delta", "")))
             if not delta:
                 return
+            # AgentScope 在「还有工具停在 ASKING」时用 Exit 收尾，会把框架占位文案
+            # 「I'm waiting for your permission or the external execution to finish.」
+            # 当成助手正文吐出来。它不是模型产出，原样转发会成为本轮回答、还会连库。
+            # 正常路径下 permission_required 帧会让上面的事件循环提前 return，这里是
+            # 兜底（并发审批、快照被覆盖等情况）。
+            if delta.strip() == _AWAITING_PERMISSION_EXIT_TEXT:
+                return
             chunks = process_narration_events.on_text_delta(state, delta)
             if state.get("repetition_fused"):
                 close_stream = getattr(event_stream, "aclose", None)
@@ -3031,6 +3172,18 @@ class AssistantAgentRunner(BaseExecutor):
 
             if state.get("repetition_fused"):
                 break
+
+        # 兜底：正文里如果只剩下框架的「等待授权」占位语，说明这一轮其实停在
+        # ASKING 上、并没有真实产出（on_text_block_delta 已吞掉那句话，这里处理
+        # 它混在其他文本里或走了别的通道情况）。按中断收尾——不合成正文、不让
+        # 调用方把这份 AgentState 存回去（存回去会让下次恢复接着这份半死状态）。
+        if str(state.get("full_content") or "").strip() == _AWAITING_PERMISSION_EXIT_TEXT:
+            yield {
+                "type": "error",
+                "status": "error",
+                "content": "本轮在等待工具授权时提前结束，请重新发起该任务。",
+            }
+            return
 
         async for chunk in self._reconcile_reply_after_stream(
             agent=agent,
@@ -3439,7 +3592,6 @@ class AssistantAgentRunner(BaseExecutor):
 
         restored_state = AgentState.model_validate(pending.snapshot.agent_state)
         system_content = str(ctx.get("system_content", ""))
-        tools = filter_redundant_time_tools(tools, system_content)
 
         # 恢复挂起执行时 tools 重新按配置解析（不再经过可复用结果裁剪），而
         # system_content 来自快照，两边可能再次错位；同样以最终 tools 为准对齐。
@@ -3687,6 +3839,7 @@ class AssistantAgentRunner(BaseExecutor):
                 )
                 buffered_content: List[Dict[str, Any]] = []
                 grounding_candidate_text = ""
+                resume_trace_start_index = len(self.trace_buffer)
                 try:
                     async for chunk in self._stream_agentscope_native_events(
                         event_stream=agent.reply_stream(resume_event),
@@ -3750,6 +3903,9 @@ class AssistantAgentRunner(BaseExecutor):
                 # Resume 也必须更新同一份最终工具元数据；否则保存点可能继续
                 # 使用恢复前的旧摘要，把失败/中间结果带入下一轮上下文。
                 self._last_turn_tool_meta = state
+
+                if interrupted and buffered_content:
+                    self._prune_unemitted_synthesis_traces(resume_trace_start_index)
 
                 if (buffered_content or grounding_candidate_text) and not interrupted:
                     candidate_text = grounding_candidate_text or "".join(
@@ -3821,6 +3977,10 @@ class AssistantAgentRunner(BaseExecutor):
                                     evaluated_requirement
                                 ),
                             }
+                            self._sync_downgraded_synthesis_trace(
+                                resume_trace_start_index,
+                                guidance.content,
+                            )
                             if grounding_block_mode == "stream_with_retraction":
                                 yield {
                                     "type": "retraction",

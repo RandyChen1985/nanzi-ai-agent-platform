@@ -6,13 +6,16 @@
 ``db-prod-pg/V135-app-center-phase2-catalog-and-executions.sql``，
 商店分发字段
 ``db-prod/V236-app-center-storefront-fields.sql`` /
-``db-prod-pg/V136-app-center-storefront-fields.sql``。
+``db-prod-pg/V136-app-center-storefront-fields.sql``，开放安全字段
+``db-prod/V237-app-open-api-security.sql`` /
+``db-prod-pg/V137-app-open-api-security.sql``。
 
 ``listing_status``（发现）与 ``runtime_enabled``（运行）分立，见 ADR §3.6。
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
 from sqlalchemy import (
@@ -25,6 +28,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.types import TypeDecorator
 
 from app.core.orm import Base
 
@@ -36,6 +41,46 @@ VISIBILITY_MODES = ("all", "dept", "role")
 
 def _naive_utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class JsonText(TypeDecorator):
+    """JSON 文本：MySQL 落 TEXT，PostgreSQL 落 JSONB。
+
+    应用层统一用 JSON 字符串读写，避免 PG 把已序列化文本再包成 JSON 字符串。
+    """
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(JSONB())
+        return dialect.type_descriptor(Text())
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        parsed = value
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = value
+        if dialect.name == "postgresql":
+            return parsed
+        if isinstance(parsed, str):
+            return parsed
+        return json.dumps(parsed, ensure_ascii=False)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        return json.dumps(value, ensure_ascii=False)
 
 
 class AppCatalogEntry(Base):
@@ -73,6 +118,14 @@ class AppCatalogEntry(Base):
     visibility_scope = Column(String(256), nullable=True)
     sso_enabled = Column(Boolean, nullable=False, default=True)
     version_label = Column(String(32), nullable=True)
+    #: 已开通能力包 code 列表（JSON 数组）。NULL 视为未配置，读侧当 []。
+    open_capability_packs_json = Column(JsonText(), nullable=True)
+    #: 仅存哈希。明文不入库，也不进入 AppRecord。
+    app_secret_hash = Column(String(128), nullable=True)
+    #: 展示用前缀（明文前若干字符）。
+    app_secret_prefix = Column(String(16), nullable=True)
+    #: 机器调用 IP/CIDR 白名单（JSON 数组）。NULL 视为 []，空名单拒绝机器调用。
+    app_ip_allowlist_json = Column(JsonText(), nullable=True)
     sort_order = Column(Integer, nullable=False, default=100)
     created_at = Column(DateTime, nullable=False, default=_naive_utc_now)
     updated_at = Column(

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from app.core.dependencies import require_admin, require_api_key
-from app.api.portal.endpoints import auth, audit, management, user_import, keys, dashboard, system, chat, metadata, agents, prompts, slash_commands, health, models, tools, script_tools, tool_bundles, ragflow, roles, menus, departments, mcp, mcp_service, changelog, chat_feedback, examples, chatbi_briefs, chatbi_monitors, chatbi_export, skills, personal_skills, skill_gallery, memory, saved_reports, portal_prefs, quota, notifications, inbox, broadcast, data_portal, scenario_templates, workbench, langfuse, web_preview, access_requests, resource_square, chat_shares, file_shares, secrets, instances, event_ingress, app_center
+from app.api.portal.endpoints import auth, audit, management, user_import, keys, dashboard, system, chat, metadata, agents, prompts, slash_commands, health, models, tools, script_tools, tool_bundles, ragflow, roles, menus, departments, mcp, mcp_changes, mcp_service, changelog, chat_feedback, examples, chatbi_briefs, chatbi_monitors, chatbi_export, skills, personal_skills, skill_gallery, memory, saved_reports, portal_prefs, quota, notifications, inbox, broadcast, data_portal, scenario_templates, workbench, langfuse, web_preview, access_requests, resource_square, chat_shares, file_shares, secrets, instances, event_ingress, app_center, smart_approval
 
 portal_router = APIRouter()
 
@@ -88,6 +88,8 @@ portal_router.include_router(ragflow.router, prefix="/ragflow", tags=["RAGFlow�
 
 # 15. MCP 管理 (MCP Management)
 portal_router.include_router(mcp.router, prefix="/mcp", tags=["MCP管理"], dependencies=[Depends(require_api_key)])
+# 定义变更（探测 / 待办 / 应用 / 忽略）单独成模块，路由仍挂在 /mcp 下，前端路径不变。
+portal_router.include_router(mcp_changes.router, prefix="/mcp", tags=["MCP管理"], dependencies=[Depends(require_api_key)])
 portal_router.include_router(mcp_service.router, prefix="/mcp-service", tags=["MCP服务台"], dependencies=[Depends(require_api_key)])
 
 # 15.1 凭据中心 (Credential Center)
@@ -158,9 +160,24 @@ portal_router.include_router(
     tags=["应用中心"],
     dependencies=[Depends(require_api_key)],
 )
+# gate / invoke / 目录读 / 外链票：会话在端点内鉴权；已配置开放安全的机器调用使用
+# X-App-Id + X-App-Secret，不能再被路由组上的用户 API Key 挡在外面。
+portal_router.include_router(
+    app_center.open_call_router,
+    prefix="/app-center",
+    tags=["应用中心"],
+)
 # 外链 ticket→token：必须免鉴权，否则外链 App 无法完成 SSO 换票
 portal_router.include_router(
     app_center.public_router,
     prefix="/app-center",
     tags=["应用中心"],
+)
+
+# 27. 智能审批中心领域 API（picc；fixture stub，weaver 可后续切换）
+portal_router.include_router(
+    smart_approval.router,
+    prefix="/apps/approval",
+    tags=["智能审批"],
+    dependencies=[Depends(require_api_key)],
 )

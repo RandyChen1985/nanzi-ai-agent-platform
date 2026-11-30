@@ -1554,6 +1554,9 @@ async def get_public_config(
     # sso_login_type 是默认选中项（一定落在 enabled_types 里；全关时为 null）。
     sso_capabilities = sso_login_capabilities()
 
+    # 仅本机存在 `.local/credentials.json` 时下发预填；生产无此文件则字段为 null。
+    from app.services.dev_login_prefill import load_dev_login_prefill
+
     return {
         "status": "success",
         "data": {
@@ -1565,6 +1568,7 @@ async def get_public_config(
             "password_reset_available": password_reset_available,
             "platform_timezone": platform_timezone or DEFAULT_PLATFORM_TIMEZONE,
             PLATFORM_TIMEZONE_CONFIG_KEY: platform_timezone or DEFAULT_PLATFORM_TIMEZONE,
+            "dev_login_prefill": load_dev_login_prefill(),
         }
     }
 

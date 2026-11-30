@@ -63,12 +63,22 @@ def row_to_record(row: AppCatalogEntry) -> AppRecord:
             if getattr(row, "version_label", None)
             else None
         ),
+        open_capability_packs=_parse_json_list(getattr(row, "open_capability_packs_json", None)),
+        has_app_secret=bool(str(getattr(row, "app_secret_hash", None) or "").strip()),
+        app_secret_prefix=(
+            (str(getattr(row, "app_secret_prefix", None)).strip()[:16] or None)
+            if getattr(row, "app_secret_prefix", None)
+            else None
+        ),
+        app_ip_allowlist=_parse_json_list(getattr(row, "app_ip_allowlist_json", None)),
         sort_order=int(row.sort_order or 100),
     )
 
 
-def _parse_json_list(raw: Optional[str]) -> tuple:
-    if not raw:
+def _parse_json_list(raw: Any) -> tuple:
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(x) for x in raw)
+    if not raw or not isinstance(raw, str):
         return ()
     try:
         data = json.loads(raw)
@@ -80,7 +90,7 @@ def _parse_json_list(raw: Optional[str]) -> tuple:
 
 
 def record_to_public_dict(record: AppRecord) -> Dict[str, Any]:
-    """用户目录 / 管理列表共用字段。"""
+    """用户目录 / 管理列表共用字段。不含 ``app_secret_hash``。"""
     return {
         "app_id": record.app_id,
         "name": record.name,
@@ -107,6 +117,10 @@ def record_to_public_dict(record: AppRecord) -> Dict[str, Any]:
         "visibility_scope": record.visibility_scope,
         "sso_enabled": record.sso_enabled,
         "version_label": record.version_label,
+        "open_capability_packs": list(record.open_capability_packs or ()),
+        "has_app_secret": bool(record.has_app_secret),
+        "app_secret_prefix": record.app_secret_prefix,
+        "app_ip_allowlist": list(record.app_ip_allowlist or ()),
         "sort_order": record.sort_order,
     }
 
@@ -199,6 +213,50 @@ def _json_list(values: Optional[Sequence[str]]) -> Optional[str]:
     if not values:
         return None
     return json.dumps([str(v) for v in values], ensure_ascii=False)
+
+
+def _json_string_list(values: Any, field: str) -> str:
+    """显式写入的列表，空列表落 ``[]``（与「从未配置」的 NULL 区分）。"""
+    if values is None:
+        values = []
+    if isinstance(values, str) or not isinstance(values, (list, tuple)):
+        raise ValueError(f"{field} must be a list")
+    cleaned = [str(item).strip() for item in values if str(item).strip()]
+    return json.dumps(cleaned, ensure_ascii=False)
+
+
+class _Unset:
+    pass
+
+
+_UNSET = _Unset()
+
+
+def build_open_security_updates(
+    *,
+    open_capability_packs: Any = _UNSET,
+    app_ip_allowlist: Any = _UNSET,
+    app_secret_hash: Any = _UNSET,
+    app_secret_prefix: Any = _UNSET,
+) -> Dict[str, Any]:
+    """把开放安全入参收成列补丁。未传入的参数不出现在结果里。
+
+    哈希只写 ``app_secret_hash``，不进对外字段。
+    """
+    patches: Dict[str, Any] = {}
+    if open_capability_packs is not _UNSET:
+        patches["open_capability_packs_json"] = _json_string_list(
+            open_capability_packs, "open_capability_packs"
+        )
+    if app_ip_allowlist is not _UNSET:
+        patches["app_ip_allowlist_json"] = _json_string_list(app_ip_allowlist, "app_ip_allowlist")
+    if app_secret_hash is not _UNSET:
+        raw = "" if app_secret_hash is None else str(app_secret_hash).strip()
+        patches["app_secret_hash"] = raw or None
+    if app_secret_prefix is not _UNSET:
+        raw = "" if app_secret_prefix is None else str(app_secret_prefix).strip()
+        patches["app_secret_prefix"] = (raw[:16] or None) if raw else None
+    return patches
 
 
 _META_PATCH_KEYS = frozenset(
@@ -324,6 +382,30 @@ async def insert_catalog_row(
 async def insert_app(**kwargs: Any) -> AppRecord:
     """``insert_catalog_row`` 别名（管理端新建 App）。"""
     return await insert_catalog_row(**kwargs)
+
+
+_OPEN_SECURITY_KEYS = frozenset(
+    {"open_capability_packs", "app_ip_allowlist", "app_secret_hash", "app_secret_prefix"}
+)
+
+
+async def update_open_security_fields(app_id: str, **fields: Any) -> Optional[AppRecord]:
+    """更新能力包、IP 白名单、凭证哈希与前缀。
+
+    未传入的键保持原值。哈希只落 ``app_secret_hash`` 列；返回的 ``AppRecord``
+    只有 ``has_app_secret`` / ``app_secret_prefix``，不含哈希明文或摘要。
+    """
+    key = (app_id or "").strip()
+    if not key:
+        return None
+    unknown = set(fields) - _OPEN_SECURITY_KEYS
+    if unknown:
+        raise ValueError(f"unknown open security fields: {sorted(unknown)}")
+    patches = build_open_security_updates(**fields)
+    if not patches:
+        row = await fetch_row_by_app_id(key)
+        return row_to_record(row) if row is not None else None
+    return await _update_fields(key, **patches)
 
 
 async def update_meta_fields(app_id: str, **fields: Any) -> Optional[AppRecord]:

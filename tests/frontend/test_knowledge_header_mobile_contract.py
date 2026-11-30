@@ -105,7 +105,10 @@ def test_engine_status_hint_stays_short():
 def test_header_stacks_title_and_actions_until_desktop():
     source = _source()
 
-    # lg 以下标题与操作区上下堆叠：800px 左右并排会把操作区压成一条窄缝
-    assert "flex flex-col lg:flex-row lg:items-center justify-between gap-4" in source
+    # lg 以下标题与操作区默认上下堆叠：800px 左右并排会把操作区压成一条窄缝。
+    # 唯一例外是手机端（<768px）折叠态——那时标题只剩一行、操作区是三个 40px 图标按钮；
+    # 用 max-md: 收窄，保证 768–1023px 仍然堆叠。
+    assert "flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4" in source
+    assert ":class=\"heroCollapsed ? 'max-md:flex-row max-md:items-center max-md:gap-2 gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'\"" in source
     # 标题区可收缩，避免把操作区挤出容器
     assert "flex min-w-0 flex-col gap-1" in source

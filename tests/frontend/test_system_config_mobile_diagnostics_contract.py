@@ -73,11 +73,13 @@ def test_service_card_meta_strip_and_actions_wrap(page: str) -> None:
 
 
 def test_redis_browser_columns_stack_on_narrow_screens(page: str) -> None:
-    """两列各 ~150px 时键名只剩几个字，窄屏必须上下叠。"""
+    """窄屏切为 Master-Detail 双态切屏（告别上下嵌套双滚动），宽屏回到左右双栏。"""
     assert "lg:flex-row lg:gap-0 lg:space-x-4" in page
-    # 左列：窄屏整宽、有界高度（内部列表才滚得动），宽屏才回到 2/5 并撑满
-    assert "max-h-[45vh] min-h-[240px] w-full flex-col" in page
-    assert "lg:h-full lg:max-h-none lg:w-2/5" in page
+    # 窄屏通过 selectedRedisKey 互斥切换列表与详情，宽屏恢复 2/5 + flex-1 双栏
+    assert "backToMobileRedisList" in page
+    assert "selectedRedisKey ? 'hidden lg:flex' : 'flex'" in page
+    assert "selectedRedisKey ? 'flex' : 'hidden lg:flex'" in page
+    assert "lg:h-full lg:max-h-none lg:flex-none lg:w-2/5" in page
 
 
 def test_console_tabs_do_not_break_into_vertical_text(page: str) -> None:

@@ -25,10 +25,32 @@ def _read() -> str:
     return PAGE.read_text(encoding="utf-8")
 
 
+_GRID_ANCHOR = 'class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"'
+
+
 def _grid_block(source: str) -> str:
-    """卡片视图的模板片段：从 grid 容器到它的收尾，避免命中列表视图。"""
-    start = source.index('class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4"')
-    return source[start : start + 2600]
+    """卡片视图的模板片段：从 grid 容器按 <div> 配对截取整块，避免命中列表视图。
+
+    早先用固定 2600 字符窗口截断，模板里加几个属性就会把窗口外的媒体区切掉，
+    断言随之变成「找不到媒体区容器」这类假失败。这里按标签配对取真实边界。
+    """
+    anchor = source.index(_GRID_ANCHOR)
+    open_tag = source.rindex("<div", 0, anchor)
+    depth = 0
+    cursor = open_tag
+    while True:
+        next_open = source.find("<div", cursor)
+        next_close = source.find("</div>", cursor)
+        if next_close == -1:
+            raise AssertionError("卡片视图的 div 未闭合")
+        if next_open != -1 and next_open < next_close:
+            depth += 1
+            cursor = next_open + 4
+            continue
+        depth -= 1
+        cursor = next_close + len("</div>")
+        if depth == 0:
+            return source[open_tag:cursor]
 
 
 def test_grid_card_renders_real_thumbnail_for_images():
@@ -55,8 +77,8 @@ def test_thumbnail_falls_back_to_emoji_on_error():
     assert '@error="onThumbError(item.path)"' in grid
     assert "!thumbFailed[item.path]" in grid
     assert "const onThumbError = (path: string)" in source
-    # 回退分支保留 emoji（文件夹与其它类型都靠它）
-    assert 'fileEmoji(item.name)' in grid
+    # 回退分支保留类型图标（文件夹与其它类型都靠它，现在是 SVG 而非 emoji）
+    assert 'fileIcon(item.name, item.is_dir)' in grid
 
 
 def test_only_previewable_extensions_get_a_thumbnail():
@@ -76,10 +98,10 @@ def test_only_previewable_extensions_get_a_thumbnail():
 
 
 def test_media_area_keeps_card_heights_uniform():
-    """图片是 64px 高，文件夹与文档不能还是 32px，否则同一行卡片高低不齐。"""
+    """大图相册风：图片、文件夹与文档共用同一个 aspect-[4/3] 满宽媒体区，保证同一行卡片等高。"""
     grid = _grid_block(_read())
-    assert "h-16 w-full items-center justify-center overflow-hidden rounded-lg" in grid
-    # emoji 走同一个媒体区，不再单独占一行
-    media = re.search(r'class="mb-2 flex h-16.*?</div>', grid, re.S)
+    assert "aspect-[4/3] w-full" in grid
+    # 类型图标走同一个媒体区，不再单独占一行
+    media = re.search(r'class="relative flex aspect-\[4/3\].*?</div>', grid, re.S)
     assert media, "找不到媒体区容器"
-    assert 'fileEmoji(item.name)' in media.group(0)
+    assert 'fileIcon(item.name, item.is_dir)' in media.group(0)

@@ -10,6 +10,10 @@ from datetime import datetime
 from typing import Any, AsyncGenerator, Dict
 
 from app.schemas.agent import AgentExecutionStep
+from app.services.ai.model_override import (
+    resolve_effective_model_name,
+    session_model_override,
+)
 from app.services.ai.temperature import resolve_config_temperature
 from app.services.ai.chatbi_sql_user_messages import format_empty_filter_result_content, map_sql_tool_error_for_user
 from app.services.ai.executors.prompts import DataQueryPrompts
@@ -49,6 +53,36 @@ def _upgrade_to_federated_query_exc():
     return UpgradeToFederatedQuery
 
 
+def append_native_synthesis_trace(
+    runner: Any,
+    *,
+    state: DataRunState,
+    model_name: Any,
+) -> None:
+    """将已确认不会再被撤回的最终正文写入 synthesis 轨迹步骤。"""
+    if not state.full_content:
+        return
+    runner._increment_step()
+    runner.trace_buffer.append(
+        AgentExecutionStep(
+            step_number=runner.step_counter,
+            event_type="synthesis",
+            agent_name=runner.config.agent_name,
+            # 轨迹模型名走统一口径：裸读版本配置会让审计轨迹记成另一个模型
+            model=resolve_effective_model_name(
+                recorded_model=model_name,
+                session_model=session_model_override(),
+                config_model=runner.config.model_name,
+            ),
+            temperature=resolve_config_temperature(runner.config),
+            tool_output={"content": state.full_content},
+            raw_log=state.full_content,
+            execution_time_ms=(time.time() - state.start_synthesis) * 1000,
+            timestamp=datetime.fromtimestamp(state.start_synthesis),
+        )
+    )
+
+
 async def stream_agentscope_events(
     runner: Any,
     *,
@@ -59,6 +93,7 @@ async def stream_agentscope_events(
     state: DataRunState | None = None,
     stream_meta: Dict[str, Any] | None = None,
     emit_final_guard: bool = True,
+    record_synthesis_trace: bool = True,
     ) -> AsyncGenerator[Dict[str, Any], None]:
     state = state or DataRunState()
     stream_meta = stream_meta or {}
@@ -415,20 +450,26 @@ async def stream_agentscope_events(
                 tool_call_id=tool_id,
             )
             if question_event:
-                try:
-                    await persist_user_question_event(
-                        event=question_event,
-                        user_id=runner._runtime_user_id(),
-                        conversation_id=runner.conversation_id or "",
-                    )
-                except Exception:
-                    logger.exception("Failed to persist pending user question")
-                    yield {
-                        "type": "error",
-                        "status": "error",
-                        "content": "无法保存待回答问题，请稍后重试。",
-                    }
-                    return
+                # 委派子代理不在这里登记：它的会话 id 是 child_session_xxx，写进去是
+                # 一条永远没人能回答的 pending（用户看到、可点击的卡在父会话下）。
+                # 父侧 _persist_delegated_user_question 会登记到真正的会话；这里再写
+                # 一次还有反作用——写失败会把整条提问退化成 error 直接掐掉。
+                # 与 assistant_agent_runner 的 ask_user_question 分支保持同一口径。
+                if not runner._runtime_is_delegated_sub_agent():
+                    try:
+                        await persist_user_question_event(
+                            event=question_event,
+                            user_id=runner._runtime_user_id(),
+                            conversation_id=runner.conversation_id or "",
+                        )
+                    except Exception:
+                        logger.exception("Failed to persist pending user question")
+                        yield {
+                            "type": "error",
+                            "status": "error",
+                            "content": "无法保存待回答问题，请稍后重试。",
+                        }
+                        return
                 yield question_event
 
     def track_sql_plan_delta(delta: str) -> None:
@@ -574,20 +615,11 @@ async def stream_agentscope_events(
         if guard_emitted:
             return
 
-    if state.full_content:
-        runner._increment_step()
-        runner.trace_buffer.append(
-            AgentExecutionStep(
-                step_number=runner.step_counter,
-                event_type="synthesis",
-                agent_name=runner.config.agent_name,
-                model=getattr(native_model, "model", runner.config.model_name),
-                temperature=resolve_config_temperature(runner.config),
-                tool_output={"content": state.full_content},
-                raw_log=state.full_content,
-                execution_time_ms=(time.time() - state.start_synthesis) * 1000,
-                timestamp=datetime.fromtimestamp(state.start_synthesis),
-            )
+    if record_synthesis_trace and state.full_content:
+        append_native_synthesis_trace(
+            runner,
+            state=state,
+            model_name=getattr(native_model, "model", runner.config.model_name),
         )
 
 async def emit_final_guard(
@@ -608,10 +640,23 @@ async def emit_final_guard(
         or state.sql_sandbox_blocked
         or runner._is_schema_fatal(state)
     )
-    if state.full_content or state.ready_to_answer or not has_guard_condition:
+    # 曾撤回过临时正文且后续修复轮没有产出任何新回复时，不能因为 ready_to_answer 仍为 True
+    # 或常规 guard 条件已清空而静默返回，否则会导致前端与历史表空答。
+    retracted_without_reply = bool(state.provisional_content_retracted and not state.full_content)
+    if state.full_content or (
+        not retracted_without_reply and (state.ready_to_answer or not has_guard_condition)
+    ):
         return
-    guard_title = "阻止未查数回答"
-    guard_details = "模型在满足 ChatBI 查数顺序前尝试直接回答，已拦截该输出。"
+    guard_title = (
+        "修复轮未产出最终回复"
+        if retracted_without_reply and not has_guard_condition
+        else "阻止未查数回答"
+    )
+    guard_details = (
+        "上一轮临时回复已撤回，后续修复轮未产出可展示正文，已输出兜底提示。"
+        if retracted_without_reply and not has_guard_condition
+        else "模型在满足 ChatBI 查数顺序前尝试直接回答，已拦截该输出。"
+    )
     if runner._is_schema_fatal(state):
         _, content = runner._schema_fatal_response(state)
     elif (
@@ -780,6 +825,7 @@ async def retract_provisional_content_before_repair(
     )
     state.full_content = ""
     state.content_emitted = False
+    state.provisional_content_retracted = True
     state.current_text_block_emitted = False
     state.text_blocks_emitted_since_last_tool = 0
     # 撤回可见正文后重置正文时序；保留成功 SQL 时序，便于后续走「工具后无收口」合成。

@@ -59,6 +59,7 @@ function withRulePath(rule: LocatorRule | null, valuePath?: string | null): Loca
 }
 import { isAuthorizationHeader, planMcpAuthHeaders } from '@/utils/mcpAuthHeaders'
 import McpServerAgentsDrawer from './McpServerAgentsDrawer.vue'
+import McpDefinitionChangesDrawer from '../mcp/McpDefinitionChangesDrawer.vue'
 import ToolGroupTabs from './ToolGroupTabs.vue'
 import { ALL_GROUP_KEY, computeGroupTabs, type GroupableTool } from '@/utils/toolGroupTabs'
 import { buildJavaMcpSample, buildPythonMcpSample } from './mcpCodeSamples'
@@ -99,7 +100,6 @@ const myUserName = computed(() => String(userInfo.value?.user_name || ''))
 const namePrefix = computed(() =>
   buildMcpServerNamePrefix(props.scope, myUserId.value),
 )
-
 
 // 这个组件同时服务两个入口：系统管理的「平台 MCP」（scope=global）和
 // 个人中心的「我的 MCP」（scope=personal）。绑定语义完全不同——
@@ -152,7 +152,13 @@ function sortServers(list: any[]): any[] {
  * 右栏概览里的「值得处理」四项：点一下就把左栏切成对应筛选。
  * 它们不进后端（列表接口只有 scope 一个参数），纯前端过滤即可。
  */
-type McpTodoKey = 'offline' | 'unpublished' | 'stale-tools' | 'stale-sync'
+type McpTodoKey =
+  | 'offline'
+  | 'unpublished'
+  | 'stale-tools'
+  | 'stale-sync'
+  | 'definition-changed'
+  | 'probe-failing'
 const todoFilter = ref<McpTodoKey | ''>('')
 
 const MCP_TODO_LABELS: Record<McpTodoKey, string> = {
@@ -160,6 +166,10 @@ const MCP_TODO_LABELS: Record<McpTodoKey, string> = {
   unpublished: '一个工具都没发布',
   'stale-tools': '远端已失效',
   'stale-sync': '超过 7 天未同步',
+  'definition-changed': '工具定义有变更',
+  // 抄近路把 stale-sync 的判据换成「多久没探测」是错的：探测每天跑，那个待办会
+  // 永远为空，而标签还写着「未同步」。探测的问题单独成一项，语义才不串。
+  'probe-failing': '探测连不上远端',
 }
 
 const STALE_SYNC_MS = 7 * 24 * 60 * 60 * 1000
@@ -170,6 +180,11 @@ const matchesTodo = (server: any, key: McpTodoKey): boolean => {
     return server.enabled_status === 1 && Number(server.published_tool_count || 0) === 0
   }
   if (key === 'stale-tools') return Number(server.stale_tool_count || 0) > 0
+  if (key === 'definition-changed') return Number(server.pending_change_count || 0) > 0
+  if (key === 'probe-failing') {
+    return String(server.last_probe_status || '') === 'unreachable'
+      || Number(server.probe_failure_count || 0) >= 3
+  }
   const ts = server.last_sync_at ? new Date(server.last_sync_at).getTime() : 0
   return !ts || Date.now() - ts > STALE_SYNC_MS
 }
@@ -195,14 +210,11 @@ const serversMatchingFilters = computed(() => {
     // 两个都不存在，按备注或地址搜索一律 0 结果。
     const descMatch = (s.remark || '').toLowerCase().includes(query)
     const urlMatch = (s.sse_url || '').toLowerCase().includes(query)
-    const toolMatch = Array.isArray(s.tools) && s.tools.some((t: any) =>
-      (t.name || '').toLowerCase().includes(query) || (t.description || '').toLowerCase().includes(query)
-    )
     // 名字里只剩 base36 归属编码后，「谁建的」这条线索只能靠 owner 字段搜索补回来
     const ownerMatch =
       (s.owner_user_name || '').toLowerCase().includes(query) ||
       (s.owner_display_name || '').toLowerCase().includes(query)
-    return nameMatch || descMatch || urlMatch || toolMatch || ownerMatch
+    return nameMatch || descMatch || urlMatch || ownerMatch
   })
 })
 
@@ -282,6 +294,22 @@ watch(showMcpGroupTabs, (visible) => {
 })
 
 /**
+ * 点卡片分组徽标切到具体分组时：
+ * - 若页签栏已被手动收起且存在多个分组，自动展开页签栏以便随时切回「全部」；
+ * - 若全局仅 1 个分组（页签栏不会出现），立即归位「全部」，避免锁死在无出口的筛选态。
+ */
+watch(mcpGroupFilter, (next) => {
+  if (next === ALL_GROUP_KEY) return
+  if (!mcpGroupTabsAvailable.value) {
+    mcpGroupFilter.value = ALL_GROUP_KEY
+    return
+  }
+  if (!mcpGroupTabsVisible.value) {
+    mcpGroupTabsVisible.value = true
+  }
+})
+
+/**
  * 分组候选（「设置分组」弹窗与编辑表单共用的 datalist）。
  *
  * 必须从**全量**服务里取：`mcpGroupTabsData` 建立在 `serversMatchingFilters` 之上，
@@ -350,7 +378,14 @@ const mcpGroupDistribution = computed(() => {
 
 const mcpTodoCounts = computed(() => {
   const rows = serversMatchingFilters.value
-  return (['offline', 'unpublished', 'stale-tools', 'stale-sync'] as McpTodoKey[])
+  return ([
+    'definition-changed',
+    'probe-failing',
+    'offline',
+    'unpublished',
+    'stale-tools',
+    'stale-sync',
+  ] as McpTodoKey[])
     .map((key) => ({
       key,
       label: MCP_TODO_LABELS[key],
@@ -498,6 +533,75 @@ const selectedToolIds = ref<Set<string>>(new Set())
 const selectedServer = ref<any>(null)
 const tools = ref<any[]>([])
 const toolsLoading = ref(false)
+
+/* ---------------- 工具定义变更（自动探测发现，只读结果） ---------------- */
+
+const showChangesDrawer = ref(false)
+/** 当前服务下「定义已变更」的工具全名集合，工具行据此显示徽章 */
+const changedToolNames = ref<Set<string>>(new Set())
+
+/**
+ * 拉当前服务的待确认变更。
+ *
+ * 只取 tool_name 用于工具行徽章；明细在抽屉里（抽屉自己请求，避免把 before/after
+ * 全量塞进列表响应——一个服务几十条变更时那是几百 KB 的无用载荷）。
+ */
+const fetchDefinitionChanges = async (serverId: string) => {
+  try {
+    const res = await axios.get('/api/portal/mcp/changes', {
+      params: { server_id: serverId, status: 'pending', days: 90, limit: 200 },
+    })
+    if (selectedServer.value?.id !== serverId) return
+    const list = Array.isArray(res.data?.items) ? res.data.items : []
+    changedToolNames.value = new Set(list.map((item: any) => String(item.tool_name)))
+  } catch {
+    // 变更列表拉不到不该挡住工具列表：工具照常展示，只是不显示「定义已变更」徽章。
+    changedToolNames.value = new Set()
+  }
+}
+
+const pendingChangeCount = computed(() => Number(selectedServer.value?.pending_change_count || 0))
+
+/** 全平台待确认变更总数：提示条与页签角标都从服务列表的聚合字段来，不额外查库 */
+const totalPendingChanges = computed(() =>
+  servers.value.reduce((sum: number, server: any) => sum + Number(server.pending_change_count || 0), 0))
+
+const hasChangedTool = (tool: any) => changedToolNames.value.has(String(tool?.tool_name || ''))
+
+/**
+ * 进页面时看到提示条就够一次，关掉别再来烦。
+ * 与分组页签的收起状态同一个套路：认状态存本地，不问你第二遍。
+ */
+const DEFINITION_HINT_DISMISSED_KEY = 'mcp-console:definition-changes-hint-dismissed'
+const definitionHintDismissed = ref(false)
+try {
+  definitionHintDismissed.value = localStorage.getItem(DEFINITION_HINT_DISMISSED_KEY) === '1'
+} catch {
+  definitionHintDismissed.value = false
+}
+const dismissDefinitionHint = () => {
+  definitionHintDismissed.value = true
+  try {
+    localStorage.setItem(DEFINITION_HINT_DISMISSED_KEY, '1')
+  } catch {
+    // 隐私模式下写不进去：本次会话内仍然生效
+  }
+}
+
+const openChangesDrawer = () => {
+  if (!selectedServer.value?.id) return
+  showChangesDrawer.value = true
+}
+
+/** 抽屉里应用/忽略之后：卡片角标与工具行徽章都要跟着变 */
+const onDefinitionChangesUpdated = () => {
+  const id = selectedServer.value?.id
+  // fetchServers 内部会顺带刷新变更角标，不用再单独 fetchDefinitionChanges
+  fetchServers()
+  // 应用变更走的是「整服务 sync_tools」，工具的描述/参数/增删都变了——不刷新工具列表，
+  // 用户关掉抽屉后看到的还是旧定义，会以为没生效。
+  if (id) fetchTools(id)
+}
 /** 工具列表请求序号：快速切换服务时，旧响应不得覆盖新选中服务的工具。 */
 let toolsRequestSeq = 0
 
@@ -558,14 +662,17 @@ const clearToolSelection = () => {
   selectedToolIds.value = new Set()
 }
 
+const batchUpdating = ref(false)
+
 const batchUpdateStatus = async (published: boolean) => {
+  if (batchUpdating.value) return
   const targetServerId = selectedServer.value?.id
   const ids = tools.value
     .filter(tool => selectedToolIds.value.has(tool.id) && tool.is_available !== false)
     .map(tool => tool.id)
   if (!canManageSelectedTools.value || ids.length === 0) return
 
-  loading.value = true
+  batchUpdating.value = true
   try {
     // 并行请求里部分失败是常态（并发上限、单个工具被远端删除），不能因为一个失败
     // 就丢掉其余成功结果、也不刷新界面。allSettled + 统一刷新。
@@ -588,7 +695,7 @@ const batchUpdateStatus = async (published: boolean) => {
     }
     selectedToolIds.value.clear()
   } finally {
-    loading.value = false
+    batchUpdating.value = false
   }
 }
 
@@ -662,6 +769,20 @@ const verifyAddressChanged = computed(() => (
   && newServer.value.sse_url.trim() !== savedSseUrl.value
 ))
 
+const clearPendingAuthBinding = () => {
+  if (editingId.value) return
+  if ('header:Authorization' in pendingBindings.value) {
+    const next = { ...pendingBindings.value }
+    delete next['header:Authorization']
+    pendingBindings.value = next
+  }
+  mcpBinding.value = null
+  mcpBindingSecretId.value = null
+  mcpBindingPicked.value = null
+  mcpBindingValuePath.value = ''
+  mcpBindingNeedsField.value = false
+}
+
 const updateAuthorizationEnabled = (enabled: boolean) => {
   authorizationEnabled.value = enabled
   if (enabled) {
@@ -669,6 +790,7 @@ const updateAuthorizationEnabled = (enabled: boolean) => {
   } else {
     authorizationEditing.value = false
     authorizationToken.value = ''
+    clearPendingAuthBinding()
   }
 }
 
@@ -697,6 +819,9 @@ const handleAuthorizationInput = (event: Event) => {
 const authSource = ref<'token' | 'credential'>('token')
 
 watch(authSource, (mode) => {
+  if (mode === 'token') {
+    clearPendingAuthBinding()
+  }
   if (
     mode === 'token'
     && authorizationEnabled.value
@@ -732,6 +857,12 @@ type HeaderBinding = {
    * 不带回的话提示会消失，用户以为配的是全平台共用的。
    */
   owner_scope?: string
+  /**
+   * 后端该条绑定实际落库的是全局层（true）还是本人层（false）。
+   * 平台 MCP 上选个人凭据会被后端降级为 is_global=false，解绑时必须回传
+   * 这条记录真实的 is_global，否则传 true 会删除 0 行导致永远解不掉。
+   */
+  is_global?: boolean
   /**
    * 多值配法的组标识。有值说明这条规则是「多值凭据」一次保存生成的
    * （N 个参数共用同一条规则、各取不同字段），不是单值页逐条配的。
@@ -772,7 +903,6 @@ const pendingBindings = ref<Record<string, HeaderBinding>>({})
 /** 某个 header 名的绑定；槽位约定是 ``header:<名称>``。未保存的也算。 */
 const bindingOfHeader = (key: string): HeaderBinding | null =>
   headerBindings.value[`header:${key.trim()}`] || pendingBindings.value[`header:${key.trim()}`] || null
-
 
 /** 正在为哪个「其他 Header」挑凭据；非空时显示绑定弹窗。 */
 const headerBindSlot = ref<string | null>(null)
@@ -849,10 +979,13 @@ async function loadMcpBinding() {
   // 下一次保存就会带着它——单值凭据会被后端判成「没有可选字段」直接 400。
   mcpBindingValuePath.value = ''
   mcpBindingNeedsField.value = false
+  // 先清空再请求：请求失败时 catch 什么也不做，如果留着上一条服务的绑定表，
+  // 界面会把「服务 A 的凭据」当成「服务 B 的绑定」显示，解绑还会带着 A 的
+  // is_global 去删 B 的绑定（可能删掉全平台那一条）。
+  headerBindings.value = {}
+  slotRules.value = {}
   if (!editingId.value) {
-    // 不清的话，从「编辑服务 A」跳到「添加」时，新向导会显示 A 的 header 绑定
-    headerBindings.value = {}
-    slotRules.value = {}
+    // 从「编辑服务 A」跳到「添加」时，新向导不能显示 A 的 header 绑定
     return
   }
   try {
@@ -864,7 +997,11 @@ async function loadMcpBinding() {
     if (editingId.value !== requestedId) return
     const map: Record<string, HeaderBinding> = {}
     const rules: Record<string, HeaderBinding> = {}
-    for (const row of res.data?.data || []) {
+    // 全局层在前、个人层在后：同一槽位同时存在全局与个人绑定时，让个人层稳定覆盖全局层（与运行时优先级一致）
+    const sortedRows = [...(res.data?.data || [])].sort(
+      (a: any, b: any) => (a?.is_global ? 0 : 1) - (b?.is_global ? 0 : 1),
+    )
+    for (const row of sortedRows) {
       // 平台 MCP：管理员设的全局绑定要算「已绑定」，别人的个人绑定看不见。
       // 个人 MCP：只有自己绑的才算——这里的「全局」对它没有意义。
       if (!row.bound_by_me && !(isGlobalBinding.value && row.is_global)) continue
@@ -880,6 +1017,7 @@ async function loadMcpBinding() {
         // 缺了它，后面 `mcpBindingPicked = { ..., owner_scope: hit.owner_scope }`
         // 和 `openHeaderBind` 拿到的永远是 undefined，「只对你生效」的提示不出现。
         owner_scope: row.owner_scope,
+        is_global: Boolean(row.is_global),
         value_format: row.value_format || 'text',
         value_template: row.value_template || null,
         binding_group_id: row.binding_group_id || null,
@@ -927,21 +1065,31 @@ async function loadMcpBinding() {
  * ``valuePath``：只取凭据的某个字段。MCP 的 Header 值不在这个页面编辑，
  * 所以「取哪一部分」只能靠绑定记录表达。
  */
-async function writeBinding(slot: string, secretId: string | null, valuePath = '') {
+async function writeBinding(
+  slot: string,
+  secretId: string | null,
+  valuePath = '',
+  targetIsGlobal?: boolean,
+) {
   // 新建态：还没 id，无法落库。调用方负责写进 pendingBindings。
-  if (!editingId.value) return
+  if (!editingId.value) return null
   if (!secretId) {
-    await axios.delete('/api/portal/secrets/bindings', {
+    const resolvedIsGlobal =
+      typeof targetIsGlobal === 'boolean'
+        ? targetIsGlobal
+        : (typeof headerBindings.value[slot]?.is_global === 'boolean'
+            ? headerBindings.value[slot].is_global
+            : isGlobalBinding.value)
+    return axios.delete('/api/portal/secrets/bindings', {
       data: {
         consumer_type: 'mcp_server',
         consumer_id: editingId.value,
         slot,
-        is_global: isGlobalBinding.value,
+        is_global: resolvedIsGlobal,
       },
     })
-    return
   }
-  await axios.post('/api/portal/secrets/bindings', {
+  return axios.post('/api/portal/secrets/bindings', {
     secret_id: secretId,
     consumer_type: 'mcp_server',
     consumer_id: editingId.value,
@@ -997,11 +1145,16 @@ async function saveMcpBinding() {
 
   try {
     if (!mcpBindingSecretId.value) {
-      await writeBinding('header:Authorization', null)
-      mcpBinding.value = null
-      mcpBindingPicked.value = null
-      authSource.value = 'token'
-      showToast('已解除凭据绑定', 'success')
+      const res = await writeBinding('header:Authorization', null)
+      const removed = Number(res?.data?.data?.removed ?? 1)
+      if (removed === 0) {
+        showToast('未找到可解除的绑定，已刷新最新状态', 'warning')
+      } else {
+        mcpBinding.value = null
+        mcpBindingPicked.value = null
+        authSource.value = 'token'
+        showToast('已解除凭据绑定', 'success')
+      }
     } else {
       const picked = mcpBindingPicked.value
       if (!picked) throw new Error('请选择凭据')
@@ -1029,6 +1182,7 @@ function openHeaderBind(key: string) {
   const existing = bindingOfHeader(name)
   headerBindSecretId.value = existing?.secret_id || null
   headerBindValuePath.value = existing?.value_path || ''
+  headerBindNeedsField.value = false
   // 形态必须一起带上：新建态下重开这个弹窗、不换凭据直接点保存时，
   // saveHeaderBind 会拿 picked 的字段写进 pendingBindings——缺了就等于
   // 把已经选好的「结构化 + 模板」洗成一条裸标识。
@@ -1105,9 +1259,18 @@ async function saveHeaderBind() {
 
   try {
     const picked = headerBindSecretId.value ? headerBindPicked.value : null
-    await writeBinding(`header:${headerBindSlot.value}`, picked?.id || null, headerBindValuePath.value)
-    if (picked) showToast(`已为 ${headerBindSlot.value} 绑定凭据`, 'success')
-    else showToast('已解除绑定', 'success')
+    const res = await writeBinding(
+      `header:${headerBindSlot.value}`,
+      picked?.id || null,
+      headerBindValuePath.value,
+    )
+    if (picked) {
+      showToast(`已为 ${headerBindSlot.value} 绑定凭据`, 'success')
+    } else if (Number(res?.data?.data?.removed ?? 1) === 0) {
+      showToast('未找到可解除的绑定，已刷新最新状态', 'warning')
+    } else {
+      showToast('已解除绑定', 'success')
+    }
     headerBindSlot.value = null
     await loadMcpBinding()
   } catch (e: any) {
@@ -1169,6 +1332,15 @@ const removeHeaderPair = (index: number) => {
     pair.changed = true
     pair.editing = false
     return
+  }
+  const removedKey = pair?.key?.trim()
+  if (removedKey && !editingId.value) {
+    const slot = `header:${removedKey}`
+    if (slot in pendingBindings.value) {
+      const next = { ...pendingBindings.value }
+      delete next[slot]
+      pendingBindings.value = next
+    }
   }
   headerPairs.value.splice(index, 1)
   if (headerPairs.value.length === 0) addHeaderPair()
@@ -1418,12 +1590,16 @@ const toggleHeaderMode = () => {
   }
 }
 
+let serversRequestSeq = 0
+
 const fetchServers = async () => {
+  const seq = ++serversRequestSeq
   loading.value = true
   try {
     const res = await axios.get('/api/portal/mcp/servers', {
       params: { scope: props.scope }
     })
+    if (seq !== serversRequestSeq) return
     servers.value = Array.isArray(res.data) ? res.data : []
     reconcileSelectedServer()
     emit('server-count-changed', {
@@ -1431,15 +1607,20 @@ const fetchServers = async () => {
       count: servers.value.length,
     })
     serversLoaded.value = true
+    // 列表刷新后角标是新的，当前服务的工具徽章也要跟着刷新（只读平台页不发 403 请求）
+    if (canSave.value && canSyncMcp.value && selectedServer.value?.id) {
+      fetchDefinitionChanges(selectedServer.value.id)
+    }
     // 从「收到的分享」点「去我的 MCP 看看」时列表可能刚重建，加载完再落选中
     if (pendingFocusServerId && !tryResolvePendingFocus()) {
       settlePendingFocus(false)
     }
   } catch (e) {
+    if (seq !== serversRequestSeq) return
     settlePendingFocus(false)
     showToast(getApiErrorMessage(e, '获取 MCP 服务列表失败'), 'error')
   } finally {
-    loading.value = false
+    if (seq === serversRequestSeq) loading.value = false
   }
 }
 
@@ -1447,17 +1628,28 @@ const fetchServers = async () => {
 const isEchoTestServer = (server: any) =>
   String(server?.sse_url || '').includes('/mcp/echo/')
 
+/** 卡片时间的 tooltip：同步时间 + 探测时间一起给，避免两个时间在界面上打架 */
+const probeTimeHint = (server: any): string => {
+  const lines: string[] = []
+  if (server?.last_sync_at) lines.push(`最近同步：${new Date(server.last_sync_at).toLocaleString()}`)
+  if (server?.last_probe_at) {
+    lines.push(`最近检查远端定义：${new Date(server.last_probe_at).toLocaleString()}`)
+  }
+  if (server?.last_probe_error) lines.push(`最近一次探测失败：${server.last_probe_error}`)
+  return lines.join('\n')
+}
+
 /** 同步时间放完整时间会在窄卡片里挤成一坨：显示相对时间，完整值留给 title */
-function formatRelativeTime(value: string | null | undefined): string {
+function formatRelativeTime(value: string | null | undefined, verb = '同步'): string {
   if (!value) return ''
   const ts = new Date(value).getTime()
   if (Number.isNaN(ts)) return ''
   const diff = Date.now() - ts
-  if (diff < 60_000) return '刚刚同步'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前同步`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前同步`
-  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前同步`
-  return `${new Date(ts).toLocaleDateString('zh-CN')} 同步`
+  if (diff < 60_000) return `刚刚${verb}`
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前${verb}`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前${verb}`
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前${verb}`
+  return `${new Date(ts).toLocaleDateString('zh-CN')} ${verb}`
 }
 
 /** 参数名只做展示：坏 schema 不能把整个工具列表的渲染打断 */
@@ -1470,6 +1662,31 @@ function toolParamNames(tool: any): string[] {
     return properties && typeof properties === 'object' ? Object.keys(properties) : []
   } catch {
     return []
+  }
+}
+
+/**
+ * 参数 chip 的 `title`：完整 `parameter_schema` 原文。
+ *
+ * 只读用户没有测试台（点「在线测试」既看不到按钮，也拿不到执行权限），参数 chip
+ * 的悬停提示是他们唯一能看到「这个工具到底要什么入参」的地方，所以这里给全文而不是
+ * 摘要；同时它只放在 `title` 属性里——把长 JSON 铺在 chip 旁边会把工具行撑成一团。
+ * 坏 schema 也照原样给出来：能看到原文总比什么都没有强。
+ */
+function toolParameterSchemaTitle(tool: any): string {
+  const raw = tool?.parameter_schema
+  if (raw === null || raw === undefined || raw === '') return ''
+  if (typeof raw !== 'string') {
+    try {
+      return JSON.stringify(raw, null, 2)
+    } catch {
+      return ''
+    }
+  }
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
   }
 }
 
@@ -1571,7 +1788,6 @@ const draftUnboundNames = computed(() => [
   ...draftMissingRule.value,
 ])
 
-
 function credentialParamList(tool: any): string[] {
   const raw = tool?.credential_params
   if (!raw) return []
@@ -1614,7 +1830,10 @@ async function loadBindingsFor(serverId: string) {
     if (paramMarkTarget.value?.tool?.server_id !== serverId) return
     const map: Record<string, HeaderBinding> = {}
     const rules: Record<string, HeaderBinding> = {}
-    for (const row of res.data?.data || []) {
+    const sortedRows = [...(res.data?.data || [])].sort(
+      (a: any, b: any) => (a?.is_global ? 0 : 1) - (b?.is_global ? 0 : 1),
+    )
+    for (const row of sortedRows) {
       // 别人的个人绑定看不见；平台 MCP 还要把全局绑定算进来
       if (!row.bound_by_me && !(isGlobalBinding.value && row.is_global)) continue
       const entry: HeaderBinding = {
@@ -1629,6 +1848,7 @@ async function loadBindingsFor(serverId: string) {
         // 缺了它，后面 `mcpBindingPicked = { ..., owner_scope: hit.owner_scope }`
         // 和 `openHeaderBind` 拿到的永远是 undefined，「只对你生效」的提示不出现。
         owner_scope: row.owner_scope,
+        is_global: Boolean(row.is_global),
         value_format: row.value_format || 'text',
         value_template: row.value_template || null,
         // 和 loadMcpBinding 那份 entry 必须一个字不差：这两个函数读的是同一个接口，
@@ -1743,6 +1963,7 @@ function openParamBind(tool: any, name: string) {
   const existing = bindingOfSlot(paramSlot(tool, name))
   paramBindSecretId.value = existing?.secret_id || null
   paramBindValuePath.value = existing?.value_path || ''
+  paramBindNeedsField.value = false
   // 形态与作用域一起带上：重开弹窗时徽标要显示、个人凭据要提示「只对你生效」
   paramBindPicked.value = existing
     ? {
@@ -1789,18 +2010,25 @@ async function saveParamBind() {
       })
       showToast(`已为 ${ctx.name} 绑定凭据`, 'success')
     } else {
-      await axios.delete('/api/portal/secrets/bindings', {
+      const existing = bindingOfSlot(slot)
+      const resolvedIsGlobal =
+        typeof existing?.is_global === 'boolean' ? existing.is_global : isGlobalBinding.value
+      const res = await axios.delete('/api/portal/secrets/bindings', {
         data: {
           consumer_type: 'mcp_server',
           consumer_id: serverId,
           slot,
-          is_global: isGlobalBinding.value,
+          is_global: resolvedIsGlobal,
         },
       })
-      // 立刻清本地，别等 load——万一 load 失败，界面会一直显示已解绑的样子
-      delete headerBindings.value[slot]
-      delete pendingBindings.value[slot]
-      showToast(`已解除 ${ctx.name} 的绑定`, 'success')
+      if (Number(res?.data?.data?.removed ?? 1) === 0) {
+        showToast('未找到可解除的绑定，已刷新最新状态', 'warning')
+      } else {
+        // 立刻清本地，别等 load——万一 load 失败，界面会一直显示已解绑的样子
+        delete headerBindings.value[slot]
+        delete pendingBindings.value[slot]
+        showToast(`已解除 ${ctx.name} 的绑定`, 'success')
+      }
     }
     paramBindCtx.value = null
     // 按工具所属服务重载，不能用 loadMcpBinding（它认 editingId）
@@ -2385,9 +2613,13 @@ const closeWizard = () => {
 
 const openAddModal = (initialTab: 'manual' | 'json' = 'manual') => {
   // 这条路径也被页面级引导入口（市场/JSON 粘贴）调用，不只是按钮点击，
-  // 所以权限在函数里再兜一次：没有 create 码直接提示，不打开向导。
+  // 所以权限在函数里再兜一次：无 create 码或只读平台视图均直接提示，不打开向导。
   if (!canCreateMcp.value) {
     showToast('没有创建 MCP 服务的权限', 'error')
+    return
+  }
+  if (!canSave.value) {
+    showToast('平台 MCP 为只读，无法在此新建服务', 'warning')
     return
   }
   resetWizard()
@@ -2749,14 +2981,17 @@ const handleVerify = async (options?: { skipUserAssertion?: boolean }) => {
 const addServer = async (options?: { closeAfterSave?: boolean }) => {
   // 按钮已用 savingServer 禁用，这里再兜一层：双击/回车连发不能变成两次 POST/PUT。
   if (savingServer.value) return false
-  // 新建走 POST /servers（后端要求 create 码）；编辑走 PUT（要求 edit 码）。
-  // 按钮隐藏 + openAddModal 守卫已挡一层，这里再兜底，避免任何入口绕到 403。
+  // 新建走 POST /servers（后端要求 create 码）；编辑走 PUT（要求 edit 码）；平台视图需 admin（canSave）。
   if (!isEditing.value && !canCreateMcp.value) {
     showToast('没有创建 MCP 服务的权限', 'error')
     return false
   }
   if (isEditing.value && !canEditMcp.value) {
     showToast('没有编辑 MCP 服务的权限', 'error')
+    return false
+  }
+  if (!canSave.value) {
+    showToast('当前视图为只读，无法保存修改', 'error')
     return false
   }
   const suffixError = serverNameSuffixError.value
@@ -2823,13 +3058,53 @@ const addServer = async (options?: { closeAfterSave?: boolean }) => {
       return true
     }
 
+    // 发起 POST 前先按当前有效表单状态快照一份待写入凭据，避免保存过程中残留失效槽位或被关闭重置清空
+    const activeHeaderSlots = new Set(
+      headerPairs.value
+        .filter((pair) => !pair.removed && pair.key.trim())
+        .map((pair) => `header:${pair.key.trim()}`),
+    )
+    const pendingSnapshot: Record<string, HeaderBinding> = {}
+    for (const [slot, binding] of Object.entries(pendingBindings.value)) {
+      if (!binding?.secret_id) continue
+      // Authorization 有两条绑定入口：凭据中心单槽位，以及「自定义 Header」里手写
+      // 一行名为 Authorization 的 Header（saveHeaderBind 也写 pendingBindings）。
+      // 只认前一种会把后一种在保存时静默丢掉，所以两个条件取「或」。
+      const authorizationSlotActive =
+        (authorizationEnabled.value && authSource.value === 'credential')
+        || activeHeaderSlots.has(slot)
+      if (slot === 'header:Authorization') {
+        if (authorizationSlotActive) pendingSnapshot[slot] = binding
+      } else if (activeHeaderSlots.has(slot)) {
+        pendingSnapshot[slot] = binding
+      }
+    }
+
     const res = await axios.post('/api/portal/mcp/servers', payload)
     savedUserAssertionEnabled.value = Boolean(payload.user_assertion_enabled)
+    const newId = res.data?.id ? String(res.data.id) : ''
+    let boundCount = 0
+    if (newId) {
+      boundCount = await flushPendingBindings(newId, pendingSnapshot)
+      // 后端 POST /servers 内部首次同步早于凭据绑定落库；使用凭据中心鉴权新建时，
+      // 绑定完成后补一次同步，确保第 3 步工具列表与「一键全部发布」立即有数据。
+      if (boundCount > 0 && payload.enabled_status !== 0) {
+        try {
+          await axios.post(`/api/portal/mcp/servers/${newId}/sync`)
+        } catch (syncErr: any) {
+          // 不能只 console.warn：没有 sync 权限（403）或远端临时不通时，
+          // 用户看到的是一个「建好了但 0 个工具」的服务，必须说清原因和下一步。
+          const status = syncErr?.response?.status
+          showToast(
+            status === 403
+              ? '凭据已保存，但当前账号没有同步工具的权限，工具列表仍为空：请让管理员同步，或授予 element:mcp_management:sync'
+              : '凭据已保存，但首次同步工具失败，请在服务卡片上点「同步」重试',
+            status === 403 ? 'warning' : 'error',
+          )
+        }
+      }
+    }
     if (options?.closeAfterSave) {
-      // 补写必须在 closeWizard() 之前：它 → resetWizard() → 清空 pendingBindings，
-      // 先关就再也找不到「用户在这个向导里选过哪几条凭据」了。
-      const earlyId = res.data?.id
-      if (earlyId) await flushPendingBindings(String(earlyId))
       showToast(
         payload.user_assertion_enabled
           ? '已保存：用户身份传递已开启，签名密钥已生成；可在列表中编辑该服务测试连接'
@@ -2840,8 +3115,6 @@ const addServer = async (options?: { closeAfterSave?: boolean }) => {
       fetchServers()
       return true
     }
-    const newId = res.data?.id
-    if (newId) await flushPendingBindings(newId)
     showToast('添加成功', 'success')
     createdServer.value = res.data
     await fetchServers()
@@ -2857,12 +3130,17 @@ const addServer = async (options?: { closeAfterSave?: boolean }) => {
   }
 }
 
-/** 保存成功后，把新建态选的凭据真正绑上。 */
-async function flushPendingBindings(serverId: string) {
-  const entries = Object.entries(pendingBindings.value)
-  if (!entries.length) return
+/** 保存成功后，把新建态选的凭据真正绑上，返回成功写入的条数。 */
+async function flushPendingBindings(
+  serverId: string,
+  snapshot?: Record<string, HeaderBinding>,
+): Promise<number> {
+  const source = snapshot ?? pendingBindings.value
+  const entries = Object.entries(source)
+  if (!entries.length) return 0
   const failed: string[] = []
   const keep: Record<string, HeaderBinding> = {}
+  let succeeded = 0
   for (const [slot, binding] of entries) {
     try {
       await axios.post('/api/portal/secrets/bindings', {
@@ -2875,11 +3153,13 @@ async function flushPendingBindings(serverId: string) {
         value_path: binding.value_path || '',
         is_global: isGlobalBinding.value,
       })
+      succeeded += 1
     } catch {
       // 服务已经建好了，绑定失败不该让它回滚——但要让人知道，否则界面显示
       // 「已绑定」，实际调用却拿不到值。
       failed.push(slot.replace(/^header:/, ''))
-      // 失败的留在暂存里：清掉的话「哪些没绑上」既查不到也重试不了
+      // 失败的留在暂存里：目前向导里没有「重试」入口（关窗会走 resetWizard 清空），
+      // 留着是为了别在同一个会话里丢掉用户选过的凭据，真要重绑还是走编辑态。
       keep[slot] = binding
     }
   }
@@ -2889,6 +3169,7 @@ async function flushPendingBindings(serverId: string) {
   } else {
     showToast(`已绑定 ${entries.length} 条凭据`, 'success')
   }
+  return succeeded
 }
 
 /**
@@ -3104,10 +3385,16 @@ const selectServer = (server: any) => {
   // 先清空，避免新服务的标题下短暂展示上一个服务的工具；同时让旧请求失效。
   tools.value = []
   toolsRequestSeq += 1
+  changedToolNames.value = new Set()
   fetchTools(server.id)
-  fetchServerUsage(server.id).then((usage) => {
-    if (selectedServer.value?.id === server.id) selectedServerUsage.value = usage
-  })
+  // 用量统计与定义变更都是 admin-only 接口：只读时一次都不发，
+  // 否则每次选中服务都弹一条「获取 MCP 使用情况失败」，把只读浏览变成持续报错。
+  if (canSave.value) {
+    fetchDefinitionChanges(server.id)
+    fetchServerUsage(server.id).then((usage) => {
+      if (selectedServer.value?.id === server.id) selectedServerUsage.value = usage
+    })
+  }
 }
 
 const serverToolsPanelRef = ref<HTMLElement | null>(null)
@@ -3149,6 +3436,7 @@ const clearSelectedServer = () => {
 
 const togglePublish = async (tool: any) => {
   if (!canManageTool(tool)) return
+  const targetServerId = selectedServer.value?.id
   try {
     const newStatus = !tool.is_published
     await axios.put(`/api/portal/mcp/tools/${tool.id}/publish?published=${newStatus}`)
@@ -3156,9 +3444,9 @@ const togglePublish = async (tool: any) => {
     showToast(newStatus ? '工具已发布' : '工具已下线', 'success')
     // 列表卡片上的“N 已发布”来自 server 记录；只改 tool 会留下旧计数。
     fetchServers()
-    if (selectedServer.value) {
-      fetchServerUsage(selectedServer.value.id).then((usage) => {
-        if (selectedServer.value) selectedServerUsage.value = usage
+    if (targetServerId) {
+      fetchServerUsage(targetServerId).then((usage) => {
+        if (selectedServer.value?.id === targetServerId) selectedServerUsage.value = usage
       })
     }
   } catch (e) {
@@ -3185,7 +3473,7 @@ onMounted(fetchServers)
         href="https://modelscope.cn/mcp"
         target="_blank"
         rel="noopener noreferrer"
-        class="flex items-center gap-1.5 border-b border-gray-100 bg-gray-50/60 px-3 py-1.5 text-[11px] text-gray-500 transition-colors hover:text-indigo-600 dark:border-gray-800 dark:bg-gray-800/40 dark:text-gray-400 dark:hover:text-indigo-300 sm:px-4"
+        class="flex items-center gap-1.5 border-b border-gray-100 bg-gray-50/60 px-3 py-1.5 text-[11px] text-gray-500 transition-colors hover:text-primary dark:border-gray-800 dark:bg-gray-800/40 dark:text-gray-400 dark:hover:text-primary-hover sm:px-4"
       >
         <ShoppingBagIcon class="h-3.5 w-3.5 shrink-0" />
         <span class="truncate">去魔搭发现更多 MCP 服务</span>
@@ -3201,8 +3489,8 @@ onMounted(fetchServers)
         <div class="flex items-center justify-between gap-3">
           <div class="min-w-0 flex-1">
             <h4
-              class="flex items-center text-sm font-black transition-colors duration-300"
-              :class="props.scope === 'personal' ? 'text-emerald-400' : 'text-indigo-400'"
+              class="flex items-center text-sm font-bold transition-colors duration-300"
+              :class="props.scope === 'personal' ? 'text-emerald-400' : 'text-primary'"
             >
               <ShoppingBagIcon class="mr-1.5 h-4 w-4 shrink-0" />
               探索 MCP 市场
@@ -3217,7 +3505,7 @@ onMounted(fetchServers)
               target="_blank"
               rel="noopener noreferrer"
               class="inline-flex items-center rounded px-2.5 py-1 text-[10px] font-bold text-white shadow-sm transition-all duration-200 whitespace-nowrap"
-              :class="props.scope === 'personal' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-indigo-600 hover:bg-indigo-500'"
+              :class="props.scope === 'personal' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-primary hover:bg-primary'"
             >
               立即前往市场
               <MagnifyingGlassIcon class="ml-1 h-3 w-3" />
@@ -3234,7 +3522,7 @@ onMounted(fetchServers)
             <input
               v-model="searchQuery"
               type="search"
-              placeholder="搜索服务或工具..."
+              placeholder="搜索服务名、备注、地址或创建人..."
               class="h-8 w-full rounded-md border border-gray-200 bg-white pl-8 pr-7 text-xs leading-none text-gray-700 shadow-sm transition-all placeholder:text-gray-400 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
             />
             <button
@@ -3290,7 +3578,7 @@ onMounted(fetchServers)
                 <button
                   type="button"
                   @click="showAddDropdown = false; resetWizard(); showAddModal = true"
-                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-gray-700 transition-colors hover:bg-blue-50 hover:text-primary dark:text-gray-200 dark:hover:bg-gray-700"
+                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-gray-700 transition-colors hover:bg-primary/5 hover:text-primary dark:text-gray-200 dark:hover:bg-gray-700"
                 >
                   <PlusIcon class="h-4 w-4 text-primary shrink-0" />
                   <div class="min-w-0 flex-1">
@@ -3304,10 +3592,10 @@ onMounted(fetchServers)
                 <button
                   type="button"
                   @click="showAddDropdown = false; createEchoTestMcp()"
-                  class="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
+                  class="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-primary-dark transition-colors hover:bg-primary/5 dark:text-primary dark:hover:bg-primary-dark/40"
                   title="创建个人 Echo 测试 MCP；不会展示固定 Token 或用户身份签名原文"
                 >
-                  <BeakerIcon class="h-4 w-4 text-indigo-600 shrink-0" />
+                  <BeakerIcon class="h-4 w-4 text-primary shrink-0" />
                   <div class="min-w-0 flex-1">
                     <div>创建 Echo 测试 MCP</div>
                     <div class="text-[10px] font-normal text-gray-400">个人联调诊断服务</div>
@@ -3363,7 +3651,7 @@ onMounted(fetchServers)
                   v-if="canCreateMcp"
                   type="button"
                   @click="showAddDropdown = false; resetWizard(); showAddModal = true"
-                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-gray-700 transition-colors hover:bg-blue-50 hover:text-primary dark:text-gray-200 dark:hover:bg-gray-700"
+                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-gray-700 transition-colors hover:bg-primary/5 hover:text-primary dark:text-gray-200 dark:hover:bg-gray-700"
                 >
                   <PlusIcon class="h-4 w-4 text-primary shrink-0" />
                   <div class="min-w-0 flex-1">
@@ -3378,10 +3666,10 @@ onMounted(fetchServers)
                   v-if="canEditMcp"
                   type="button"
                   @click="showAddDropdown = false; createEchoTestMcp()"
-                  class="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
+                  class="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-primary-dark transition-colors hover:bg-primary/5 dark:text-primary dark:hover:bg-primary-dark/40"
                   title="创建平台内置 Echo 测试 MCP；不会展示固定 Token 或用户身份签名原文"
                 >
-                  <BeakerIcon class="h-4 w-4 text-indigo-600 shrink-0" />
+                  <BeakerIcon class="h-4 w-4 text-primary shrink-0" />
                   <div class="min-w-0 flex-1">
                     <div>创建 Echo 测试 MCP</div>
                     <div class="text-[10px] font-normal text-gray-400">平台内置联调诊断服务</div>
@@ -3408,13 +3696,13 @@ onMounted(fetchServers)
             type="button"
             class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] transition-colors"
             :class="onlyRunning
-              ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300'
+              ? 'border-primary/20 bg-primary/5 text-primary-dark dark:border-primary-dark dark:bg-primary-dark/40 dark:text-primary-hover'
               : 'border-gray-200 bg-white text-gray-500 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400'"
             :aria-pressed="onlyRunning"
             title="只显示已启用的 MCP 服务"
             @click="onlyRunning = !onlyRunning"
           >
-            <span class="h-1.5 w-1.5 rounded-full" :class="onlyRunning ? 'bg-indigo-500' : 'bg-gray-300'"></span>
+            <span class="h-1.5 w-1.5 rounded-full" :class="onlyRunning ? 'bg-primary' : 'bg-gray-300'"></span>
             仅运行中
           </button>
 
@@ -3454,7 +3742,7 @@ onMounted(fetchServers)
             :aria-label="mcpGroupTabsVisible ? '隐藏分组页签' : '显示分组页签'"
             @click="mcpGroupTabsVisible = !mcpGroupTabsVisible"
           >
-            <FolderIcon class="h-4 w-4" :class="mcpGroupTabsVisible ? 'text-indigo-500' : ''" />
+            <FolderIcon class="h-4 w-4" :class="mcpGroupTabsVisible ? 'text-primary' : ''" />
           </button>
 
           <!-- 卡片密度：55 个服务时紧凑模式一屏能多看一倍 -->
@@ -3466,9 +3754,39 @@ onMounted(fetchServers)
             :aria-label="cardDensity === 'compact' ? '切换为宽松视图' : '切换为紧凑视图'"
             @click="cardDensity = cardDensity === 'compact' ? 'comfy' : 'compact'"
           >
-            <TableCellsIcon class="h-4 w-4" :class="cardDensity === 'compact' ? 'text-indigo-500' : ''" />
+            <TableCellsIcon class="h-4 w-4" :class="cardDensity === 'compact' ? 'text-primary' : ''" />
           </button>
         </div>
+
+        <!-- 进页面就能看见的提示条：发现变更时出现一次，关掉不再烦 -->
+        <div
+          v-if="canSave && canSyncMcp && !definitionHintDismissed && totalPendingChanges > 0"
+          class="flex items-start gap-2 rounded-md border border-violet-200 bg-violet-50 px-2 py-1.5"
+        >
+          <svg class="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5.2l3.2 2" />
+          </svg>
+          <div class="min-w-0 flex-1">
+            <p class="text-[11px] leading-snug text-violet-900">
+              有 <strong>{{ totalPendingChanges }} 处工具定义变更</strong>待确认，探测只记录差异、未改动任何工具。
+            </p>
+            <button
+              type="button"
+              class="mt-0.5 text-[10px] font-bold text-violet-700 underline decoration-violet-300 underline-offset-2 hover:text-violet-900"
+              @click="todoFilter = 'definition-changed'"
+            >只看有变更的服务 →</button>
+          </div>
+          <button
+            type="button"
+            class="shrink-0 rounded p-0.5 text-violet-400 transition-colors hover:text-violet-700"
+            aria-label="收起变更提示"
+            @click="dismissDefinitionHint"
+          >
+            <XMarkIcon class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
       </div>
 
       <div class="custom-scrollbar max-h-[min(52vh,28rem)] flex-1 overflow-y-auto lg:max-h-none">
@@ -3489,11 +3807,11 @@ onMounted(fetchServers)
         </div>
         <div v-else-if="filteredServers.length === 0" class="p-8 text-center">
           <p class="text-xs text-gray-400">
-            {{ searchQuery ? '未找到匹配的 MCP 服务' : '没有运行中的 MCP 服务' }}
+            当前筛选条件下没有匹配的 MCP 服务
           </p>
           <button
             type="button"
-            @click="searchQuery = ''; onlyRunning = false"
+            @click="searchQuery = ''; onlyRunning = false; todoFilter = ''; mcpGroupFilter = ALL_GROUP_KEY"
             class="mt-2 text-[11px] font-medium text-primary hover:underline"
           >
             清空搜索与筛选
@@ -3537,7 +3855,7 @@ onMounted(fetchServers)
                 <div v-if="server.user_assertion_enabled || isEchoTestServer(server)" class="mt-1 flex flex-wrap items-center gap-1">
                   <span
                     v-if="server.user_assertion_enabled"
-                    class="inline-flex rounded border border-indigo-100 bg-indigo-50 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300"
+                    class="inline-flex rounded border border-primary/10 bg-primary/5 px-1.5 py-0.5 text-[9px] font-semibold text-primary-dark dark:border-primary/30 dark:bg-primary/10 dark:text-primary-hover"
                   >已启用用户身份签名</span>
                   <span
                     v-if="isEchoTestServer(server)"
@@ -3568,6 +3886,7 @@ onMounted(fetchServers)
                   :title="server.enabled_status === 1 ? '运行中' : '已禁用'"
                 ></span>
                 <Switch
+                  v-if="canSave"
                   :model-value="server.enabled_status === 1"
                   :disabled="!canSave || !canEditMcp || statusLoading[server.id]"
                   :loading="statusLoading[server.id]"
@@ -3575,6 +3894,7 @@ onMounted(fetchServers)
                   @update:model-value="handleServerStatusChange(server, $event)"
                 />
                 <button
+                  v-if="canSave"
                   type="button"
                   class="rounded p-1 text-gray-400 transition-all hover:bg-white hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:hover:bg-gray-800 dark:hover:text-gray-200"
                   :class="actionMenu?.server?.id === server.id
@@ -3637,10 +3957,20 @@ onMounted(fetchServers)
               >
                 已分享 {{ server.share_count }} 次
               </span>
+              <!-- 定义变更用紫色：amber 已被「未发布 / 远端已删除」占用，绿色是「已发布」，
+                   red 是错误。同一屏里颜色不能有两种含义。 -->
+              <span
+                v-if="canSave && canSyncMcp && Number(server.pending_change_count || 0) > 0"
+                class="cursor-help rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 font-bold text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300"
+                v-tooltip="`自动探测发现 ${server.pending_change_count} 处远端定义与本地不一致（描述、参数等）。这些差异只被记录下来，还没有改动任何工具；确认后才应用。`"
+              >{{ server.pending_change_count }} 项定义变更</span>
+              <!-- 显示「最近同步」而不是「最近检查」：这张卡上用户想判断的是
+                   「本地数据多新」，而探测时间只代表「系统看过」——后者放 tooltip 就够，
+                   占着右下角会让人误以为工具定义刚刚被更新过。 -->
               <span
                 v-if="server.last_sync_at && cardDensity !== 'compact'"
                 class="ml-auto shrink-0 text-gray-400"
-                :title="new Date(server.last_sync_at).toLocaleString()"
+                :title="probeTimeHint(server)"
               >{{ formatRelativeTime(server.last_sync_at) }}</span>
             </div>
 
@@ -3654,7 +3984,7 @@ onMounted(fetchServers)
                 <template v-else>还有 {{ unpublishedToolCount(server) }} 个工具未发布</template>
               </span>
               <button
-                v-if="canPublishMcp"
+                v-if="canSave && canPublishMcp"
                 type="button"
                 class="text-[10px] font-bold text-amber-700 underline decoration-amber-300 underline-offset-2 transition-colors hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-200"
                 @click.stop="goPublishServerTools(server)"
@@ -3686,7 +4016,7 @@ onMounted(fetchServers)
             <span class="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100 dark:bg-gray-800">
               <span
                 class="block h-full rounded-full"
-                :class="bar.muted ? 'bg-gray-300 dark:bg-gray-600' : 'bg-indigo-400'"
+                :class="bar.muted ? 'bg-gray-300 dark:bg-gray-600' : 'bg-primary'"
                 :style="{ width: `${bar.pct}%` }"
               ></span>
             </span>
@@ -3737,9 +4067,10 @@ onMounted(fetchServers)
             />
             <div class="min-w-0">
               <h3 class="truncate text-sm font-bold text-slate-800">{{ selectedServer.server_name }} 工具</h3>
-              <p class="mt-0.5 text-[10px] text-amber-600" v-if="!isSelectedServerEnabled">服务已禁用，工具暂不可测试、发布或下线</p>
+              <!-- 只读时「测试 / 发布 / 下线」三个入口本身就不存在，别再承诺这些操作 -->
+              <p class="mt-0.5 text-[10px] text-amber-600" v-if="!isSelectedServerEnabled">{{ canSave ? '服务已禁用，工具暂不可测试、发布或下线' : '服务已禁用，工具不可用' }}</p>
               <p class="mt-0.5 text-[10px] text-slate-500" v-else-if="selectedToolIds.size === 0">发布后的工具智能体才可见</p>
-              <p class="mt-0.5 text-[10px] font-black text-primary" v-else>已选中 {{ selectedToolIds.size }} 个项</p>
+              <p class="mt-0.5 text-[10px] font-bold text-primary" v-else>已选中 {{ selectedToolIds.size }} 个项</p>
               <div v-if="selectedServerUsage" class="mt-1">
                 <button
                   type="button"
@@ -3775,7 +4106,7 @@ onMounted(fetchServers)
               v-if="canSave"
               type="button"
               @click="openLogModal(selectedServer)"
-              class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-slate-500 shadow-sm transition-all hover:border-indigo-200 hover:bg-indigo-50/60 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-200 active:scale-[0.96]"
+              class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-slate-500 shadow-sm transition-all hover:border-primary/20 hover:bg-primary/5 hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 active:scale-[0.96]"
               v-tooltip="'查看该服务的出站调用日志'"
               aria-label="查看该服务的出站调用日志"
             >
@@ -3823,21 +4154,41 @@ onMounted(fetchServers)
               </svg>
               <span class="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-none text-white shadow-sm">{{ staleToolCount }}</span>
             </button>
+            <!-- 定义变更：自动探测发现远端与本地不一致时，入口就在这里 -->
+            <button
+              v-if="canSave && canSyncMcp"
+              type="button"
+              class="relative inline-flex h-8 items-center justify-center gap-1 rounded-lg border px-2 shadow-sm transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 active:scale-[0.96]"
+              :class="pendingChangeCount > 0
+                ? 'border-violet-200 bg-violet-50/70 text-violet-600 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700'
+                : 'border-gray-200 bg-white text-slate-400 hover:border-violet-200 hover:bg-violet-50/60 hover:text-violet-600'"
+              @click="openChangesDrawer"
+              v-tooltip="pendingChangeCount > 0
+                ? `该服务有 ${pendingChangeCount} 项工具定义变更待确认（探测只记录差异，未改动任何工具）`
+                : '查看工具定义变更历史（自动探测远端 tools/list 的差异）'"
+              :aria-label="`查看工具定义变更历史，待确认 ${pendingChangeCount} 项`"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5.2l3.2 2" />
+              </svg>
+              <span v-if="pendingChangeCount > 0" class="text-[11px] font-bold tabular-nums">{{ pendingChangeCount }}</span>
+            </button>
           </div>
         </div>
 
         <!-- 批量操作条：选中工具后独立成层，不与头部图标工具栏混排 -->
         <div
           v-if="canSave && canPublishMcp && selectedToolIds.size > 0"
-          class="flex flex-wrap items-center gap-2 border-b border-blue-100 bg-blue-50/70 px-3 py-2 sm:px-4 animate-fade-in"
+          class="flex flex-wrap items-center gap-2 border-b border-primary/10 bg-primary/5 px-3 py-2 sm:px-4 animate-fade-in"
         >
-          <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700">
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary-dark">
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 11l3 3L22 4" />
               <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
             </svg>
             批量操作
-            <span class="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">{{ selectedToolIds.size }}</span>
+            <span class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold text-primary-dark">{{ selectedToolIds.size }}</span>
           </span>
           <div class="ml-auto flex flex-wrap items-center gap-2">
             <button
@@ -3850,7 +4201,7 @@ onMounted(fetchServers)
             <button
               type="button"
               @click="batchUpdateStatus(true)"
-              :disabled="!canManageSelectedTools"
+              :disabled="!canManageSelectedTools || batchUpdating"
               class="inline-flex items-center gap-1.5 rounded-md bg-green-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm transition-all hover:bg-green-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -3862,7 +4213,7 @@ onMounted(fetchServers)
             <button
               type="button"
               @click="batchUpdateStatus(false)"
-              :disabled="!canManageSelectedTools"
+              :disabled="!canManageSelectedTools || batchUpdating"
               class="inline-flex items-center gap-1.5 rounded-md bg-slate-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm transition-all hover:bg-slate-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -3874,6 +4225,30 @@ onMounted(fetchServers)
               批量下线
             </button>
           </div>
+        </div>
+
+        <!-- 定义变更服务级提示条：探测发现差异时出现，一键进抽屉 -->
+        <div
+          v-if="canSave && canSyncMcp && pendingChangeCount > 0"
+          class="flex flex-col gap-2 border-b border-violet-200 bg-violet-50/80 px-3 py-2.5 animate-fade-in sm:flex-row sm:items-center sm:justify-between sm:px-4"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <svg class="h-4 w-4 shrink-0 text-violet-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5.2l3.2 2" />
+            </svg>
+            <span class="text-xs leading-snug text-violet-900">
+              自动探测发现该服务有 <strong class="text-violet-800">{{ pendingChangeCount }} 处工具定义变更</strong>待确认。
+              <span class="text-violet-700/80">探测只记录差异，没有改动任何工具。</span>
+            </span>
+          </div>
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center justify-center gap-1 rounded-md bg-violet-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition-all hover:bg-violet-700 active:scale-95"
+            @click="openChangesDrawer"
+          >
+            查看差异
+          </button>
         </div>
 
         <!-- 全待发布提示条（当服务启用且工具全部为待发布时展示） -->
@@ -3914,7 +4289,7 @@ onMounted(fetchServers)
               class="group flex min-w-0 flex-col gap-3 rounded-lg border p-3 transition-all sm:flex-row sm:items-start sm:justify-between sm:p-4"
               :class="[
                 canManageTool(tool) ? 'cursor-pointer' : 'cursor-default',
-                selectedToolIds.has(tool.id) ? 'border-primary bg-blue-50/50 shadow-sm' : 'border-gray-100 bg-gray-50/30 hover:border-primary/30'
+                selectedToolIds.has(tool.id) ? 'border-primary bg-primary/5 shadow-sm' : 'border-gray-100 bg-gray-50/30 hover:border-primary/30'
               ]"
             >
               <div class="flex min-w-0 flex-1 items-start pr-0 sm:pr-4">
@@ -3929,7 +4304,7 @@ onMounted(fetchServers)
                 <div class="min-w-0 flex-1">
                   <div class="mb-1 flex flex-wrap items-center gap-1.5">
                     <span class="text-sm font-bold text-gray-900 break-all">{{ tool.tool_name }}</span>
-                    <span v-if="tool.usage_count > 0" class="inline-flex items-center rounded bg-blue-100 px-1.5 py-0.5 text-[9px] font-medium text-blue-700" title="被智能体引用次数">
+                    <span v-if="tool.usage_count > 0" class="inline-flex items-center rounded bg-primary/10 px-1.5 py-0.5 text-[9px] font-medium text-primary-dark" title="被智能体引用次数">
                       <LinkIcon class="mr-0.5 h-3 w-3" />{{ tool.usage_count }}
                     </span>
                     <span v-if="!isSelectedServerEnabled" class="rounded border border-amber-100 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-tighter text-amber-600">服务已禁用</span>
@@ -3940,6 +4315,17 @@ onMounted(fetchServers)
                     >远端已删除</span>
                     <span v-else-if="tool.is_published" class="rounded border border-green-100 bg-green-50 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-tighter text-green-600">已发布</span>
                     <span v-else class="rounded border border-gray-200 bg-gray-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-tighter text-gray-400">待发布</span>
+                    <!-- 必须放在上面那条 v-if/v-else-if/v-else 四态链**之外**：中间插一个
+                         v-if 会把后面的 v-else-if / v-else 接到这个按钮上，结果是「定义
+                         已变更」一出现，发布状态徽标就消失；而服务禁用／远端已删除的工具
+                         又会同时显示矛盾的发布状态。 -->
+                    <button
+                      v-if="canSave && canSyncMcp && tool.is_available !== false && hasChangedTool(tool)"
+                      type="button"
+                      class="cursor-pointer rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-tighter text-violet-700 transition-colors hover:bg-violet-100"
+                      v-tooltip="'远端这份工具的定义与本地生效的不一致，正在等人工确认。点开看差异；确认前智能体仍按本地旧定义调用。'"
+                      @click.stop="openChangesDrawer"
+                    >定义已变更</button>
                   </div>
                   <p class="line-clamp-2 text-xs leading-relaxed text-gray-600 dark:text-gray-400">
                     {{ tool.tool_description || '暂无描述' }}
@@ -3948,7 +4334,7 @@ onMounted(fetchServers)
                     <button
                       v-if="canManageTool(tool) && canPublishMcp"
                       type="button"
-                      class="mr-1 inline-flex shrink-0 items-center gap-0.5 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[9px] font-medium text-indigo-600 hover:bg-indigo-100"
+                      class="mr-1 inline-flex shrink-0 items-center gap-0.5 rounded border border-primary/20 bg-primary/5 px-1.5 py-0.5 text-[9px] font-medium text-primary hover:bg-primary/10"
                       v-tooltip="'设置哪些参数的值由凭据中心提供'"
                       @click.stop="openParamMark(tool)"
                     >
@@ -3960,20 +4346,21 @@ onMounted(fetchServers)
                       :key="paramName"
                       role="button"
                       tabindex="0"
+                      :title="toolParameterSchemaTitle(tool)"
                       :class="[
                         'inline-flex items-center gap-0.5 rounded border px-1 text-[9px] transition-colors',
                         isCredentialParam(tool, paramName)
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                           : 'bg-white text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400',
                         canManageTool(tool) && canPublishMcp
-                          ? 'cursor-pointer hover:border-indigo-300 hover:text-indigo-600'
+                          ? 'cursor-pointer hover:border-primary/25 hover:text-primary'
                           : 'cursor-default',
                       ]"
                       v-tooltip="isCredentialParam(tool, paramName)
                         ? `${paramName} 的值由凭据中心提供，模型看不到它。点击打开参数设置。`
                         : (canManageTool(tool) && canPublishMcp
                             ? `点击打开参数设置，可把 ${paramName} 改为由凭据提供`
-                            : `${paramName}`)"
+                            : `${paramName}｜完整参数定义：${toolParameterSchemaTitle(tool)}`)"
                       @click.stop="openParamMark(tool, paramName)"
                       @keydown.enter.stop="openParamMark(tool, paramName)"
                     >
@@ -3987,7 +4374,7 @@ onMounted(fetchServers)
                 <button 
                   @click.stop="openTester(tool)"
                   :disabled="!canManageTool(tool)"
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-100 bg-white text-indigo-600 shadow-sm transition-all hover:border-indigo-200 hover:bg-indigo-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-200 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-40 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-primary/10 bg-white text-primary shadow-sm transition-all hover:border-primary/20 hover:bg-primary/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-40 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100"
                   v-tooltip="'在线测试'"
                   aria-label="在线测试"
                 >
@@ -4079,7 +4466,7 @@ onMounted(fetchServers)
               type="button"
               class="flex-1 py-1.5 text-center text-xs font-semibold rounded-md transition-colors flex items-center justify-center gap-1"
               :class="connectionInputTab === 'json'
-                ? 'bg-white shadow-sm text-indigo-700'
+                ? 'bg-white shadow-sm text-primary-dark'
                 : 'text-gray-500 hover:text-gray-700'"
               @click="connectionInputTab = 'json'"
             >
@@ -4102,7 +4489,7 @@ onMounted(fetchServers)
               class="w-full px-3 py-2 text-xs border border-gray-200 rounded-lg focus:ring-2 focus:ring-primary outline-none font-mono bg-white text-gray-800 disabled:bg-gray-100"
               @keydown.stop
             />
-            <p v-if="mcpJsonPasteHint" class="text-[10px] text-indigo-700 leading-snug">{{ mcpJsonPasteHint }}</p>
+            <p v-if="mcpJsonPasteHint" class="text-[10px] text-primary-dark leading-snug">{{ mcpJsonPasteHint }}</p>
             <p v-if="newServer.sse_url" class="text-[10px] text-gray-500 font-mono truncate" :title="newServer.sse_url">
               当前地址：{{ newServer.sse_url }}
             </p>
@@ -4123,14 +4510,14 @@ onMounted(fetchServers)
                  以为关掉 Header 就一起关掉了身份传递。 -->
             <div class="order-3 h-px shrink-0 bg-gray-300" aria-hidden="true"></div>
 
-            <div class="order-3 rounded-lg border border-indigo-100 bg-indigo-50/50 p-3">
+            <div class="order-3 rounded-lg border border-primary/10 bg-primary/5 p-3">
               <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5">
                     <label class="text-xs font-bold text-gray-700">开启用户身份传递</label>
                     <button
                       type="button"
-                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-indigo-300 text-[10px] font-bold text-indigo-600"
+                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/25 text-[10px] font-bold text-primary"
                       title="用户身份传递说明"
                       @click="openAuthHelp('开启用户身份传递', '开启后，系统会把当前登录用户和当前智能体生成短期签名 UserContext，通过 X-Nanzi-User-Assertion 发送给当前 MCP。关闭时完全沿用原有身份认证方式。')"
                     >?</button>
@@ -4138,7 +4525,7 @@ onMounted(fetchServers)
                   <p class="mt-1 text-[10px] leading-relaxed text-gray-500">
                     关闭时保持原有 MCP 调用方式；开启后仅为当前 MCP 增加签名用户身份。签名私钥由系统自动生成并加密保存，业务方只使用公钥验签。
                   </p>
-                  <p v-if="userAssertionPendingSave" class="mt-1 text-[10px] font-semibold leading-relaxed text-indigo-600">
+                  <p v-if="userAssertionPendingSave" class="mt-1 text-[10px] font-semibold leading-relaxed text-primary">
                     当前开关尚未保存：签名私钥在保存时才生成，未保存前无法发送带签名的连接测试。
                   </p>
                 </div>
@@ -4149,13 +4536,13 @@ onMounted(fetchServers)
                 />
               </div>
 
-              <div v-if="newServer.user_assertion_enabled" class="mt-4 space-y-3 border-t border-indigo-100 pt-3">
+              <div v-if="newServer.user_assertion_enabled" class="mt-4 space-y-3 border-t border-primary/10 pt-3">
                 <div>
                   <div class="mb-1 flex items-center gap-1.5">
                     <label class="text-[11px] font-semibold text-gray-700">MCP Audience（系统生成）</label>
                     <button
                       type="button"
-                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-indigo-300 text-[10px] font-bold text-indigo-600"
+                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/25 text-[10px] font-bold text-primary"
                       title="Audience 说明"
                       @click="openAuthHelp('MCP Audience 在哪里使用？', '系统会按当前 MCP 的 server_id 自动生成 Audience，例如 mcp:当前MCP的ID。业务方把这个只读值配置为验签时的 aud 期望值，用来防止其他 MCP 接受本 MCP 的身份断言。用户不需要填写。')"
                     >?</button>
@@ -4170,7 +4557,7 @@ onMounted(fetchServers)
                     <button
                       v-if="mcpAudienceValue !== '保存后由系统自动生成'"
                       type="button"
-                      class="shrink-0 rounded border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                      class="shrink-0 rounded border border-primary/20 bg-primary/5 px-2 py-1.5 text-[10px] font-semibold text-primary-dark hover:bg-primary/10"
                       aria-label="复制 Audience"
                       @click="copyMcpValue(mcpAudienceValue, 'Audience')"
                     >{{ copiedMcpValue === 'Audience' ? '已复制' : '复制 Audience' }}</button>
@@ -4182,7 +4569,7 @@ onMounted(fetchServers)
                     <label class="text-[11px] font-semibold text-gray-700">签名 Issuer（系统固定）</label>
                     <button
                       type="button"
-                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-indigo-300 text-[10px] font-bold text-indigo-600"
+                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/25 text-[10px] font-bold text-primary"
                       title="Issuer 说明"
                       @click="openAuthHelp('签名 Issuer 在哪里使用？', 'Issuer 表示这份用户身份签名由谁签发。系统固定使用 nanzi-platform。业务方把这个只读值配置为验签时的 iss 期望值，用户不需要填写。')"
                     >?</button>
@@ -4196,19 +4583,19 @@ onMounted(fetchServers)
                     />
                     <button
                       type="button"
-                      class="shrink-0 rounded border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                      class="shrink-0 rounded border border-primary/20 bg-primary/5 px-2 py-1.5 text-[10px] font-semibold text-primary-dark hover:bg-primary/10"
                       aria-label="复制 Issuer"
                       @click="copyMcpValue(mcpIssuerValue, 'Issuer')"
                     >{{ copiedMcpValue === 'Issuer' ? '已复制' : '复制 Issuer' }}</button>
                   </div>
                 </div>
 
-                <div class="rounded-md border border-indigo-100 bg-white/70 p-2.5 text-[10px] leading-relaxed text-gray-500">
+                <div class="rounded-md border border-primary/10 bg-white/70 p-2.5 text-[10px] leading-relaxed text-gray-500">
                   <div class="flex items-center gap-1.5 font-semibold text-gray-700">
                     <span>默认透传字段</span>
                     <button
                       type="button"
-                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-indigo-300 text-[10px] font-bold text-indigo-600"
+                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/25 text-[10px] font-bold text-primary"
                       title="默认透传字段说明"
                       @click="openPayloadHelp"
                     >?</button>
@@ -4216,12 +4603,12 @@ onMounted(fetchServers)
                   <p class="mt-1">用户身份结构为 user_context + custom_attributes，业务 MCP 通过验签后的 user_context.user_id 关联业务用户。</p>
                 </div>
 
-                <div class="rounded-md border border-indigo-100 bg-white/70 p-2.5 text-[10px] leading-relaxed text-gray-500">
+                <div class="rounded-md border border-primary/10 bg-white/70 p-2.5 text-[10px] leading-relaxed text-gray-500">
                   <div class="flex items-center gap-1.5 font-semibold text-gray-700">
                     <span>公钥获取地址（JWKS）</span>
                     <button
                       type="button"
-                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-indigo-300 text-[10px] font-bold text-indigo-600"
+                      class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/25 text-[10px] font-bold text-primary"
                       title="业务方如何使用"
                       @click="openAuthHelp('业务方如何使用公钥验签？', `业务 MCP 不需要获取或保存 NanZi 私钥，只需配置当前 MCP 的 JWKS 地址。示例：GET ${mcpJwksUrl || 'https://<NanZi域名>/.well-known/nanzi/mcp/<server_id>/jwks.json'}，缓存返回的公钥；收到 X-Nanzi-User-Assertion 后，根据 JWT Header 的 kid 选择公钥并验证签名，同时校验 iss、aud、exp、iat 和 jti。验签成功后，从 user_context.user_id 关联业务用户。例如：const userId = claims.user_context.user_id。关闭本开关的 MCP 不会发送这个 Header。`)"
                     >?</button>
@@ -4235,7 +4622,7 @@ onMounted(fetchServers)
                     />
                     <button
                       type="button"
-                      class="shrink-0 rounded border border-indigo-200 bg-indigo-50 px-2 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100"
+                      class="shrink-0 rounded border border-primary/20 bg-primary/5 px-2 py-1.5 font-semibold text-primary-dark hover:bg-primary/10"
                       aria-label="复制 JWKS 地址"
                       @click="copyJwksUrl"
                     >{{ copiedMcpValue === 'JWKS 地址' ? '已复制' : '复制 JWKS 地址' }}</button>
@@ -4243,14 +4630,14 @@ onMounted(fetchServers)
                   <p v-else class="mt-1">保存 MCP 后，系统会生成当前 MCP 专属地址；业务方访问该地址获取公钥。</p>
                 </div>
 
-                <div class="flex items-center justify-between gap-3 rounded-md border border-indigo-200 bg-indigo-50/70 p-2.5">
-                  <div class="min-w-0 text-[10px] leading-relaxed text-indigo-800">
+                <div class="flex items-center justify-between gap-3 rounded-md border border-primary/20 bg-primary/5 p-2.5">
+                  <div class="min-w-0 text-[10px] leading-relaxed text-primary-dark">
                     <div class="font-semibold">业务方接入示例</div>
                     <p>自动带入上面的 Audience、Issuer 和 JWKS 地址，生成可复制的验签示例。</p>
                   </div>
                   <button
                     type="button"
-                    class="shrink-0 rounded-lg bg-indigo-600 px-3 py-2 text-[10px] font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    class="shrink-0 rounded-lg bg-primary px-3 py-2 text-[10px] font-semibold text-white shadow-sm hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-50"
                     :disabled="!mcpJwksUrl"
                     @click="openMcpCodeModal"
                   >一键生成调用模拟代码</button>
@@ -4259,7 +4646,7 @@ onMounted(fetchServers)
             </div>
           
             <!-- Authorization：固定 Token 与凭据中心二选一 -->
-            <div v-if="connectionInputTab === 'manual' || isEditing" class="order-2 rounded-lg border border-indigo-100 bg-indigo-50/50 p-3">
+            <div v-if="connectionInputTab === 'manual' || isEditing" class="order-2 rounded-lg border border-primary/10 bg-primary/5 p-3">
               <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0">
                   <label class="block text-xs font-bold text-gray-700">Authorization</label>
@@ -4274,11 +4661,11 @@ onMounted(fetchServers)
 
               <template v-if="authorizationEnabled">
                 <!-- 来源二选一。新建时也能选凭据：先记在 pendingBindings，保存拿到 id 后补写 -->
-                <div class="mt-3 inline-flex rounded-lg bg-white p-0.5 ring-1 ring-indigo-100">
+                <div class="mt-3 inline-flex rounded-lg bg-white p-0.5 ring-1 ring-primary/10">
                   <button
                     type="button"
                     class="rounded-md px-2.5 py-1 text-[10px] font-semibold"
-                    :class="authSource === 'token' ? 'bg-indigo-600 text-white' : 'text-gray-600 hover:bg-gray-50'"
+                    :class="authSource === 'token' ? 'bg-primary text-white' : 'text-gray-600 hover:bg-gray-50'"
                     @click="authSource = 'token'"
                   >固定 Token</button>
                   <button
@@ -4292,30 +4679,30 @@ onMounted(fetchServers)
                 <!-- 固定 Token：服务级默认值，全平台共用 -->
                 <div v-if="authSource === 'token'" class="mt-3">
                   <div class="flex items-center gap-2">
-                    <span class="shrink-0 rounded border border-indigo-100 bg-white px-2 py-2 font-mono text-xs text-gray-500">Bearer</span>
+                    <span class="shrink-0 rounded border border-primary/10 bg-white px-2 py-2 font-mono text-xs text-gray-500">Bearer</span>
                     <input
-                      :value="authorizationEditing ? authorizationToken : '********'"
+                      :value="(authorizationEditing || !hasSavedAuthorizationToken) ? authorizationToken : '********'"
                       type="password"
-                      :readonly="isEditing && !authorizationEditing"
+                      :readonly="isEditing && hasSavedAuthorizationToken && !authorizationEditing"
                       placeholder="请输入 Token"
                       aria-label="Authorization Token"
                       class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-mono outline-none focus:ring-1 focus:ring-primary read-only:bg-gray-100"
                       @input="handleAuthorizationInput"
                     />
                     <button
-                      v-if="isEditing && !authorizationEditing"
+                      v-if="isEditing && hasSavedAuthorizationToken && !authorizationEditing"
                       type="button"
-                      class="shrink-0 rounded border border-indigo-200 bg-white px-2.5 py-2 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                      class="shrink-0 rounded border border-primary/20 bg-white px-2.5 py-2 text-[10px] font-semibold text-primary-dark hover:bg-primary/5"
                       @click="startAuthorizationEdit"
                     >编辑</button>
                     <button
-                      v-else-if="isEditing && authorizationEditing"
+                      v-else-if="isEditing && hasSavedAuthorizationToken && authorizationEditing"
                       type="button"
                       class="shrink-0 rounded border border-gray-200 bg-white px-2.5 py-2 text-[10px] font-semibold text-gray-600 hover:bg-gray-50"
                       @click="cancelAuthorizationEdit"
                     >取消</button>
                   </div>
-                  <p v-if="isEditing" class="mt-2 text-[10px] leading-relaxed text-amber-600">已配置 Token 不会回显；点击“编辑”后填写新 Token，保存后才会替换。</p>
+                  <p v-if="isEditing && hasSavedAuthorizationToken" class="mt-2 text-[10px] leading-relaxed text-amber-600">已配置 Token 不会回显；点击“编辑”后填写新 Token，保存后才会替换。</p>
                   <p v-if="verifyReusesSavedAuth && !authorizationEditing" class="mt-1 text-[10px] leading-relaxed text-gray-500">“连接并发现工具”与保存都会沿用已保存的 Token。</p>
                   <p v-if="verifyAddressChanged && !authorizationEditing" class="mt-1 text-[10px] leading-relaxed text-gray-500">地址已变更，测试与保存会继续沿用已保存的 Token；如需更换请点击“编辑”。</p>
                   <!-- 二选一必须诚实：还有绑定在，实际走的就不是这个 Token -->
@@ -4373,13 +4760,18 @@ onMounted(fetchServers)
                     绑定后只对你自己生效。需要先到「个人中心 → 我的凭据」建一条允许 MCP 场景的凭据。
                   </p>
 
-                  <!-- 平台服务：这条绑定只属于你自己，别说成「给全平台配好了」 -->
-                  <div v-if="scope === 'global'" class="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] leading-relaxed text-amber-800">
-                    <b>这是平台服务。</b>你绑的凭据只对<strong>你自己</strong>的调用生效，不会分发给其他人；
-                    他们仍会用上面的固定 Token，或者各自去「个人中心 → 我的 MCP → 平台服务」绑自己的。
-                    <template v-if="!authorizationToken && isEditing">
-                      如果你想让<strong>所有人</strong>共用一个 Token，请改用「固定 Token」。
-                    </template>
+                  <!-- 平台服务：按所选凭据作用域动态说明（系统共享凭据全平台生效；个人凭据仅本人可用） -->
+                  <div
+                    v-if="scope === 'global' && mcpBindingPicked?.owner_scope === 'system'"
+                    class="mt-2 rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[10px] leading-relaxed text-emerald-800"
+                  >
+                    <b>系统级全局绑定：</b>所选为系统共享凭据，保存后将作为全平台默认凭据对所有已授权用户的调用生效；个人用户仍可在「个人中心 → 我的 MCP → 平台服务」绑定自己的凭据覆盖。
+                  </div>
+                  <div
+                    v-else-if="scope === 'global' && !mcpPersonalScopeNotice"
+                    class="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] leading-relaxed text-amber-800"
+                  >
+                    <b>这是平台服务。</b>选择<strong>系统共享凭据</strong>将作为全局绑定对全平台生效；若选择你自己的<strong>个人凭据</strong>，则仅对你自己的调用生效（别人拿不到值）。
                   </div>
                 </div>
               </template>
@@ -4443,7 +4835,7 @@ onMounted(fetchServers)
                       >
                         <KeyIcon class="h-3.5 w-3.5" />
                       </button>
-                      <button type="button" class="shrink-0 rounded border border-indigo-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50" @click="editHeaderPair(index)">编辑</button>
+                      <button type="button" class="shrink-0 rounded border border-primary/20 bg-white px-2 py-1.5 text-[10px] font-semibold text-primary-dark hover:bg-primary/5" @click="editHeaderPair(index)">编辑</button>
                       <button type="button" class="shrink-0 p-1.5 text-gray-400 hover:text-red-500" aria-label="删除 Header" @click="removeHeaderPair(index)">
                         <TrashIcon class="h-4 w-4" />
                       </button>
@@ -4451,7 +4843,7 @@ onMounted(fetchServers)
                     <template v-else-if="pair.existing && pair.removed">
                       <span class="min-w-0 flex-1 text-xs text-gray-400 line-through">{{ pair.key }}</span>
                       <span class="flex-1 text-[10px] text-red-500">保存后删除</span>
-                      <button type="button" class="shrink-0 text-[10px] font-semibold text-indigo-700 hover:underline" @click="restoreHeaderPair(index)">撤销</button>
+                      <button type="button" class="shrink-0 text-[10px] font-semibold text-primary-dark hover:underline" @click="restoreHeaderPair(index)">撤销</button>
                     </template>
                     <template v-else>
                       <input v-model="pair.key" :readonly="pair.existing" placeholder="名称（如 X-Tenant）" class="min-w-0 flex-1 rounded border px-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-primary read-only:bg-gray-100" @input="pair.changed = true; authHeadersTouched = true" />
@@ -4627,10 +5019,12 @@ onMounted(fetchServers)
 
         <!-- Wizard Footer -->
         <div class="flex shrink-0 flex-col-reverse gap-3 border-t border-gray-100 bg-gray-50 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-6">
-          <button 
+          <button
             v-if="wizardStep !== 3"
-            @click="closeWizard" 
-            class="px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700"
+            type="button"
+            :disabled="savingServer"
+            @click="closeWizard"
+            class="px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             取消
           </button>
@@ -4649,7 +5043,7 @@ onMounted(fetchServers)
               v-if="wizardStep === 1 && connectionInputTab === 'json' && !isEditing"
               @click="applyMcpJsonPaste({ connect: true })" 
               :disabled="verifying"
-              class="flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-indigo-600/20 transition-all hover:bg-indigo-700 disabled:opacity-50 sm:px-6 sm:py-2"
+              class="flex items-center justify-center rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-indigo-600/20 transition-all hover:bg-primary-dark disabled:opacity-50 sm:px-6 sm:py-2"
             >
               <ArrowPathIcon v-if="verifying" class="mr-2 h-4 w-4 animate-spin" />
               {{ verifying ? '正在连接并发现工具...' : '解析并连接发现工具' }}
@@ -4742,7 +5136,7 @@ onMounted(fetchServers)
         class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700"
         @click="runServerAction('logs')"
       >
-        <DocumentTextIcon class="h-4 w-4 shrink-0 text-indigo-500" />
+        <DocumentTextIcon class="h-4 w-4 shrink-0 text-primary" />
         调用日志
       </button>
       <template v-if="canSave">
@@ -4859,7 +5253,7 @@ onMounted(fetchServers)
           <span class="font-semibold text-gray-700">嵌入位置</span>
           <span class="rounded bg-white px-2 py-0.5 font-mono text-gray-600 ring-1 ring-gray-200">HTTP 请求</span>
           <ArrowRightIcon class="h-3 w-3 shrink-0 text-gray-400" />
-          <span class="rounded bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700 ring-1 ring-indigo-200">① 认证中间件 / Filter（验签，失败直接 401）</span>
+          <span class="rounded bg-primary/5 px-2 py-0.5 font-semibold text-primary-dark ring-1 ring-primary/20">① 认证中间件 / Filter（验签，失败直接 401）</span>
           <ArrowRightIcon class="h-3 w-3 shrink-0 text-gray-400" />
           <span class="rounded bg-white px-2 py-0.5 font-mono text-gray-600 ring-1 ring-gray-200">② MCP 端点 /mcp</span>
           <ArrowRightIcon class="h-3 w-3 shrink-0 text-gray-400" />
@@ -4871,19 +5265,19 @@ onMounted(fetchServers)
             <button
               type="button"
               class="rounded-md px-3 py-1.5 text-xs font-semibold"
-              :class="mcpCodeLanguage === 'python' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-500 hover:bg-gray-100'"
+              :class="mcpCodeLanguage === 'python' ? 'bg-primary/10 text-primary-dark' : 'text-gray-500 hover:bg-gray-100'"
               @click="mcpCodeLanguage = 'python'"
             >Python</button>
             <button
               type="button"
               class="rounded-md px-3 py-1.5 text-xs font-semibold"
-              :class="mcpCodeLanguage === 'java' ? 'bg-indigo-100 text-indigo-700' : 'text-gray-500 hover:bg-gray-100'"
+              :class="mcpCodeLanguage === 'java' ? 'bg-primary/10 text-primary-dark' : 'text-gray-500 hover:bg-gray-100'"
               @click="mcpCodeLanguage = 'java'"
             >Java</button>
           </div>
           <button
             type="button"
-            class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+            class="rounded-lg border border-primary/20 bg-primary/5 px-3 py-1.5 text-xs font-semibold text-primary-dark hover:bg-primary/10"
             @click="copyMcpCode"
           >复制全部代码</button>
         </div>
@@ -4946,8 +5340,8 @@ onMounted(fetchServers)
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 bg-white text-gray-600">
-                <tr v-for="row in payloadFieldRows" :key="`${row.location}-${row.field}`" class="align-top hover:bg-indigo-50/30">
-                  <td class="whitespace-nowrap px-3 py-2 font-medium text-indigo-700">{{ row.location }}</td>
+                <tr v-for="row in payloadFieldRows" :key="`${row.location}-${row.field}`" class="align-top hover:bg-primary/5">
+                  <td class="whitespace-nowrap px-3 py-2 font-medium text-primary-dark">{{ row.location }}</td>
                   <td class="whitespace-nowrap px-3 py-2 font-mono text-gray-800">{{ row.field }}</td>
                   <td class="whitespace-nowrap px-3 py-2">{{ row.required }}</td>
                   <td class="px-3 py-2 leading-relaxed">{{ row.usage }}</td>
@@ -4961,8 +5355,8 @@ onMounted(fetchServers)
               <div class="font-semibold text-amber-900">过滤规则：不会透传的敏感字段</div>
               <p class="mt-1">password、token、api_key、authorization、cookie、secret、private_key、session_token 等敏感字段会自动过滤。</p>
             </div>
-            <div class="rounded-lg border border-blue-100 bg-blue-50/70 p-3">
-              <div class="font-semibold text-blue-900">当前版本暂不包含</div>
+            <div class="rounded-lg border border-primary/10 bg-primary/5 p-3">
+              <div class="font-semibold text-primary-dark">当前版本暂不包含</div>
               <p class="mt-1">当前第一期不传 `tenant_id`、`scope` 和完整权限树；业务权限仍由业务 MCP 自己判断。</p>
             </div>
           </div>
@@ -5054,6 +5448,15 @@ onMounted(fetchServers)
       @close="closeAgentUsageDrawer"
       @refresh="refreshSelectedServerUsage"
     />
+
+    <!-- 工具定义变更抽屉：看差异 + 决定，应用前不会改动任何工具 -->
+    <McpDefinitionChangesDrawer
+      :visible="showChangesDrawer"
+      :server-id="selectedServer?.id || ''"
+      :server-name="selectedServer?.server_name || ''"
+      @close="showChangesDrawer = false"
+      @changed="onDefinitionChangesUpdated"
+    />
   </div>
         <!-- 参数级凭据：像工具参数那样一张表里逐个选，一次提交 -->
         <Teleport to="body">
@@ -5087,7 +5490,7 @@ onMounted(fetchServers)
                   type="button"
                   class="-mb-px border-b-2 px-3 py-2 text-xs transition-colors"
                   :class="paramTab === tab
-                    ? 'border-indigo-600 font-semibold text-indigo-700'
+                    ? 'border-primary font-semibold text-primary-dark'
                     : 'border-transparent text-gray-500 hover:text-gray-700'"
                   @click="switchParamTab(tab)"
                 >
@@ -5138,7 +5541,7 @@ onMounted(fetchServers)
                       :key="name"
                       :class="[
                         'border-t border-gray-100',
-                        paramFocus === name ? 'bg-indigo-50/60' : '',
+                        paramFocus === name ? 'bg-primary/5' : '',
                       ]"
                     >
                       <td class="py-2 pr-3">
@@ -5177,7 +5580,7 @@ onMounted(fetchServers)
                             :title="multiManagedSlotOf(paramSlot(paramMarkTarget.tool, name))
                               ? '这个参数由「多值凭据」统一管理，来源不能在这里单独改。要调整请到多值凭据页整组修改。'
                               : ''"
-                            class="w-32 shrink-0 rounded-md border-gray-300 text-xs shadow-sm focus:border-indigo-500 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-400"
+                            class="w-32 shrink-0 rounded-md border-gray-300 text-xs shadow-sm focus:border-primary focus:ring-primary disabled:bg-gray-50 disabled:text-gray-400"
                           >
                             <option value="model">模型填写</option>
                             <option value="cred">固定凭据</option>
@@ -5190,7 +5593,7 @@ onMounted(fetchServers)
                                  结构被悄悄拆散——而且从这一页根本看不出来。 -->
                             <template v-if="multiManagedRuleOfSlot(paramSlot(paramMarkTarget.tool, name))">
                               <span
-                                class="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-medium text-indigo-700"
+                                class="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/20 bg-primary/5 px-2 py-1 text-[10px] font-medium text-primary-dark"
                                 title="这条规则由「多值凭据」一次性配置，组内所有参数共用同一条规则、各取不同字段。要改请到多值凭据页整组修改，在这里单独改会把它拆散。"
                               >
                                 由多值凭据统一管理{{
@@ -5202,7 +5605,7 @@ onMounted(fetchServers)
                               </span>
                               <span
                                 v-if="paramRuleDraft[name]"
-                                class="min-w-0 basis-full break-all text-[10px] text-indigo-600"
+                                class="min-w-0 basis-full break-all text-[10px] text-primary"
                               >{{ ruleSummary(paramRuleDraft[name]) }}</span>
                             </template>
                             <template v-else>
@@ -5232,7 +5635,7 @@ onMounted(fetchServers)
                                  组标识还在但语义已经散了，从这一页看不出来。 -->
                             <span
                               v-if="multiManagedFixedOfSlot(paramSlot(paramMarkTarget.tool, name))"
-                              class="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-medium text-indigo-700"
+                              class="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/20 bg-primary/5 px-2 py-1 text-[10px] font-medium text-primary-dark"
                               title="这条凭据由「多值凭据」一次性选好、供组内多个参数各取一个字段。要换请到多值凭据页整组换，在这里单独换会把它拆散。"
                             >
                               由多值凭据统一管理（{{ multiManagedFixedOfSlot(paramSlot(paramMarkTarget.tool, name))?.binding_group_size }} 个参数）
@@ -5320,7 +5723,7 @@ onMounted(fetchServers)
                        而那一页正文已经够长，塞进去会顶掉按钮 -->
                   <span
                     v-if="paramMultiManagedCount"
-                    class="ml-1.5 inline-flex items-center rounded bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-700"
+                    class="ml-1.5 inline-flex items-center rounded bg-primary/5 px-1.5 py-0.5 font-medium text-primary-dark"
                     :title="`${paramMultiManagedCount} 个参数由多值凭据统一管理（一条凭据供多个参数各取一个字段）。要改其中某个参数，请到「多值凭据」页整组修改；在这一页单独改会把组拆散。`"
                   >多值管理 {{ paramMultiManagedCount }}</span>
                   <span v-if="draftMissingCred.length" class="text-red-600">
@@ -5359,7 +5762,7 @@ onMounted(fetchServers)
                           ? `${paramMultiManagedCount} 个参数由多值凭据统一管理，保存不会改动它们`
                           : '')
                         : '没有改动可保存')"
-                    class="shrink-0 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                    class="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
                     :class="paramChangeCount ? 'ring-2 ring-amber-400 ring-offset-1' : ''"
                     @click="submitParamMark"
                   >
@@ -5514,6 +5917,5 @@ onMounted(fetchServers)
 </template>
 
 <style scoped>
-.animate-fade-in-up { animation: fadeInUp 0.3s ease-out; }
-@keyframes fadeInUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+
 </style>

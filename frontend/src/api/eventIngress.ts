@@ -84,6 +84,49 @@ export interface SecretRotateResult {
   follow_up?: string
 }
 
+/** 事件来源 MD 配置中的单条路由（预览 / 应用共用）。 */
+export interface SourceMdRouteDoc {
+  type_pattern: string
+  dispatch_mode?: DispatchMode | string
+  target_agent_id: string
+  priority?: number
+  enabled?: boolean
+  prompt_template?: string | null
+}
+
+/**
+ * 事件来源 MD 解析后的结构化文档。
+ * 后端可能以 frontmatter 扁平字段返回，也可能嵌套 verify；UI 两侧都兼容。
+ */
+export interface SourceMdDocument {
+  schema?: string
+  source_key: string
+  name: string
+  description?: string | null
+  enabled?: boolean
+  verify_header?: string
+  verify_prefix?: string | null
+  verify?: {
+    header?: string
+    prefix?: string | null
+    secret?: Record<string, any>
+  }
+  secret?: Record<string, any>
+  mapping?: Record<string, any> | null
+  routes?: SourceMdRouteDoc[]
+}
+
+export interface SourceMdPreviewResult {
+  document: SourceMdDocument
+  warnings: string[]
+}
+
+export interface SourceMdApplyResult {
+  source: EventSource
+  routes: EventRoute[]
+  warnings: string[]
+}
+
 type ListData<T> = { items: T[]; total: number }
 
 function unwrapData<T>(res: { data: { data: T } }): T {
@@ -171,6 +214,47 @@ export const eventIngressApi = {
   ) =>
     axios
       .post<{ data: DryRunResult }>(`/api/portal/event-sources/${id}/dry-run`, payload)
+      .then(unwrapData),
+
+  /** 导出为 Markdown 文本；默认脱敏密钥，readable 默认开。 */
+  exportMarkdown: (
+    id: string,
+    params?: { include_secret?: boolean; readable?: boolean },
+  ) =>
+    axios
+      .get<string>(`/api/portal/event-sources/${id}/export.md`, {
+        params: {
+          include_secret: params?.include_secret ? 1 : 0,
+          readable: params?.readable === false ? 0 : 1,
+        },
+        responseType: 'text',
+        transformResponse: [(data) => data],
+      })
+      .then((res) => {
+        const raw = res.data as unknown
+        if (typeof raw === 'string') return raw
+        if (raw && typeof raw === 'object' && 'data' in (raw as object)) {
+          const inner = (raw as { data: unknown }).data
+          if (typeof inner === 'string') return inner
+        }
+        return String(raw ?? '')
+      }),
+
+  /** 解析 MD 预览（不写库）。 */
+  previewImport: (payload: { markdown: string; use_ai?: boolean }) =>
+    axios
+      .post<{ data: SourceMdPreviewResult }>('/api/portal/event-sources/import/preview', payload)
+      .then(unwrapData),
+
+  /** 确认应用 MD：映射写入 draft，路由 upsert。 */
+  applyImport: (payload: {
+    markdown?: string
+    document?: SourceMdDocument
+    use_ai?: boolean
+    keep_enabled?: boolean
+  }) =>
+    axios
+      .post<{ data: SourceMdApplyResult }>('/api/portal/event-sources/import/apply', payload)
       .then(unwrapData),
 
   listRoutes: (params?: { source_key?: string; enabled?: boolean }) =>

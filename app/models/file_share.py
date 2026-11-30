@@ -25,7 +25,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Column, DateTime, Index, Integer, String
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Index, Integer, String
 
 from app.core.orm import Base
 
@@ -59,6 +59,7 @@ class FileShare(Base):
     )
     mime_type = Column(String(128), nullable=True, comment="下载时响应的媒体类型")
     access_mode = Column(String(16), nullable=False, default="secret", comment="public / secret")
+    watermark_enabled = Column(Boolean, nullable=False, default=True, comment="公开分享页是否展示防截屏水印")
     secret_cipher = Column(String(512), nullable=True, comment="访问密码密文（Fernet）")
     expires_at = Column(DateTime, nullable=True, comment="失效时间，NULL=永久")
     status = Column(String(16), nullable=False, default="active", comment="active / revoked")

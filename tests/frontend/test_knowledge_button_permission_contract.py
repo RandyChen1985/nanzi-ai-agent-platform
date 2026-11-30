@@ -62,8 +62,12 @@ def test_sync_button_requires_edit(page: str) -> None:
 
 
 def test_list_page_bulk_delete_requires_delete(page: str) -> None:
-    """批量删除要 canDelete：能管库不等于能删库。"""
-    assert 'v-if="librarySelectedCount && canDelete"' in page
+    """批量删除要 canDelete：能管库不等于能删库。
+
+    额外锁住视图限定：勾选入口（行首 checkbox）只存在于列表视图，
+    卡片视图（含手机强制卡片流）看不到「哪几个被选中」，不能再摆「批量删除（N）」。
+    """
+    assert 'v-if="librarySelectedCount && canDelete && effectiveLibraryView === \'list\'"' in page
 
 
 def test_tree_context_menu_skips_missing_datasets(page: str) -> None:

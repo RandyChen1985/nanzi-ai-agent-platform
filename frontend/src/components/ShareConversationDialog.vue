@@ -123,6 +123,7 @@
                   maxlength="32"
                   aria-label="访问密码"
                   class="h-9 flex-1 rounded-[9px] border border-gray-200 px-2.5 font-mono text-[13px] tracking-[0.14em] text-gray-800 outline-none focus:border-primary"
+                  @input="errorMessage = ''"
                 />
                 <button class="h-9 shrink-0 rounded-lg border border-gray-200 px-3 text-[12px] font-semibold text-gray-600" @click="secret = generateShareSecret()">
                   换一个
@@ -172,6 +173,27 @@
               </select>
             </div>
 
+            <div class="mt-3 flex items-center justify-between gap-3 rounded-[10px] border border-gray-200 bg-gray-50/60 px-3 py-2">
+              <div class="min-w-0">
+                <div class="text-[11.5px] font-bold text-gray-700">页面水印</div>
+                <p class="mt-0.5 text-[10.5px] text-gray-400">在分享页平铺查看时间与分享人账号，防止截屏外泄</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="watermarkEnabled"
+                aria-label="页面水印开关"
+                class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors"
+                :class="watermarkEnabled ? 'bg-primary' : 'bg-gray-300'"
+                @click="watermarkEnabled = !watermarkEnabled"
+              >
+                <span
+                  class="inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform"
+                  :class="watermarkEnabled ? 'translate-x-[18px]' : 'translate-x-[3px]'"
+                />
+              </button>
+            </div>
+
             <div class="mt-3 flex items-start gap-1.5 rounded-[9px] border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-800">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="mt-0.5 shrink-0">
                 <circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.5" />
@@ -194,7 +216,7 @@
               <button class="rounded-lg px-3 py-2 text-[12.5px] font-semibold text-gray-500 hover:bg-gray-100" @click="close">取消</button>
               <button
                 class="rounded-lg bg-primary px-4 py-2 text-[12.5px] font-semibold text-white disabled:opacity-60"
-                :disabled="submitting"
+                :disabled="submitting || customInvalid"
                 @click="submit"
               >
                 {{ submitting ? '创建中…' : '创建分享' }}
@@ -280,6 +302,7 @@ const expiryMode = ref<'preset' | 'custom' | 'permanent'>('preset')
 const presetValue = ref<ExpiryPresetValue>('7d')
 const customValue = ref<number | null>(null)
 const customUnit = ref<'hour' | 'day'>('day')
+const watermarkEnabled = ref(true)
 const submitting = ref(false)
 const errorMessage = ref('')
 const result = ref<ShareListItem | null>(null)
@@ -329,6 +352,7 @@ function reset(): void {
   presetValue.value = '7d'
   customValue.value = null
   customUnit.value = 'day'
+  watermarkEnabled.value = true
   submitting.value = false
   errorMessage.value = ''
   result.value = null
@@ -356,7 +380,7 @@ async function copy(text: string, kind: 'url' | 'secret' | 'all' = 'url'): Promi
   copied.value = kind
   emit('toast', '已复制到剪贴板', 'success')
   window.setTimeout(() => {
-    copied.value = ''
+    if (copied.value === kind) copied.value = ''
   }, 1800)
 }
 
@@ -382,7 +406,7 @@ async function copyShareInfo(): Promise<void> {
 
 function openPreview(): void {
   if (!result.value) return
-  window.open(result.value.url, '_blank', 'noopener')
+  window.open(result.value.url, '_blank', 'noopener,noreferrer')
 }
 
 async function submit(): Promise<void> {
@@ -412,6 +436,7 @@ async function submit(): Promise<void> {
         access_mode: accessMode.value,
         secret: accessMode.value === 'secret' ? secret.value.trim() : undefined,
         expiry,
+        watermark_enabled: watermarkEnabled.value,
       },
       props.authHeaders,
     )

@@ -91,6 +91,12 @@ from app.services.ai.tools.browser_tools import (
 from app.services.ai.tools.excel_document_tool import excel_document_read, excel_document_write
 from app.services.ai.tools.word_document_tool import word_document_read, word_document_write
 from app.services.ai.tools.generated_file_tool import publish_generated_file
+from app.services.ai.tools.platform_lab_diagnoser_tools import (
+    app_executions_lookup,
+    lab_call_logs_search,
+    lab_contract_lookup,
+    platform_audit_search,
+)
 from app.models.tool import SysApiTool
 from app.models.script_tool import SysScriptTool
 from app.services.ai.tools.script_tool_factory import ScriptToolFactory
@@ -472,6 +478,11 @@ class ToolRegistry:
         "word_document_read": word_document_read,
         "word_document_write": word_document_write,
         "publish_generated_file": publish_generated_file,
+        # Platform Lab 专用诊断（挂到 platform-lab-diagnoser 版本 tools）
+        "lab_call_logs_search": lab_call_logs_search,
+        "platform_audit_search": platform_audit_search,
+        "app_executions_lookup": app_executions_lookup,
+        "lab_contract_lookup": lab_contract_lookup,
     }
 
     # Cache for DB Tools

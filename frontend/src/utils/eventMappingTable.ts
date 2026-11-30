@@ -217,7 +217,9 @@ export function extractMappingPaths(draft: Record<string, unknown> | null | unde
     if (!text) return
     let found = false
     for (const m of text.matchAll(_TEMPLATE_PATH_RE)) {
-      out.add(normalizeMappingPath(m[1]))
+      const captured = m[1]
+      if (!captured) continue
+      out.add(normalizeMappingPath(captured))
       found = true
     }
     if (!found && !text.includes('{')) {
@@ -247,13 +249,16 @@ function setPathValue(root: Record<string, unknown>, path: string, value: unknow
   let cur: Record<string, unknown> = root
   for (let i = 0; i < segs.length - 1; i++) {
     const seg = segs[i]
+    if (!seg) continue
     const next = cur[seg]
     if (!isPlainObject(next)) {
       cur[seg] = {}
     }
     cur = cur[seg] as Record<string, unknown>
   }
-  cur[segs[segs.length - 1]] = value
+  const last = segs[segs.length - 1]
+  if (!last) return
+  cur[last] = value
 }
 
 function pathResolves(sample: unknown, path: string): boolean {

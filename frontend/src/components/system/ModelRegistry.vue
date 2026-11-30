@@ -169,8 +169,9 @@ const providerCatalog = [
 ]
 const supportedProviders = new Set(Object.keys(providerDefaultBaseUrls).concat(['azure', 'other']))
 const supportedTypes = new Set(['llm', 'embedding', 'multimodal'])
-const contextSizePresets = [32768, 65536, 131072, 262144]
-const outputTokenPresets = [8192, 16384, 32768, 65536]
+// 输入上下文与输出上限共用同一组快捷值：两列按钮集合、档位、顺序完全一致，
+// 视觉上左右对齐；最高覆盖到 1M（1048576）以适配长上下文模型。
+const tokenSizePresets = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
 const lastProvider = ref<string>('openai')
 const selectedProvider = computed(() =>
     providerCatalog.find((item) => item.value === String(modelForm.value.provider)) || providerCatalog[0]!
@@ -212,6 +213,8 @@ const clearModelFilters = () => {
 
 const formatTokenSize = (value?: number | null) => {
     if (!value) return ''
+    // 先判 M：1048576 同样是 1024 的整数倍，先走 K 分支会显示成 1024K
+    if (value >= 1048576 && value % 1048576 === 0) return `${value / 1048576}M`
     if (value >= 1024 && value % 1024 === 0) return `${value / 1024}K`
     return String(value)
 }
@@ -638,6 +641,22 @@ const closeFloatingMenus = () => {
     showModelPicker.value = false
 }
 
+// 移动端（<768px）筛选与行操作底部抽屉状态
+const showMobileModelFilterSheet = ref(false)
+const mobileActionModel = ref<AIModel | null>(null)
+const activeModelFilterCount = computed(() =>
+    (modelProviderFilter.value !== 'all' ? 1 : 0)
+    + (modelTypeFilter.value !== 'all' ? 1 : 0)
+    + (modelStatusFilter.value !== 'all' ? 1 : 0),
+)
+const runMobileModelAction = (action: 'clone' | 'delete') => {
+    const target = mobileActionModel.value
+    mobileActionModel.value = null
+    if (!target) return
+    if (action === 'clone') cloneModel(target)
+    else deleteModel(target)
+}
+
 // Expose refresh to parent if needed
 defineExpose({ refresh: fetchModels })
 
@@ -653,16 +672,46 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="registry-scroll h-full min-h-0 overflow-y-auto pb-6 p-1">
+  <div class="registry-scroll h-full min-h-0 overflow-y-auto overflow-x-hidden pb-6 p-1">
       <div class="bg-white shadow rounded-lg overflow-hidden">
-         <div class="p-4 border-b border-gray-100 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <h3 class="text-lg font-medium text-gray-900">AI 模型注册表</h3>
-            <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+         <div class="p-3 md:p-4 border-b border-gray-100 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <h3 class="hidden md:block text-lg font-medium text-gray-900">AI 模型注册表</h3>
+            <!-- 移动端（<768px）1 行紧凑工具条：3 个筛选下拉收进 Bottom Sheet，避免 6 行竖排吃掉半屏 -->
+            <div class="flex md:hidden items-center gap-1.5">
                 <input
                     v-model="modelSearchQuery"
                     type="search"
                     placeholder="搜索模型名称或 ID..."
-                    class="w-full sm:w-52 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                    class="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+                <button
+                    type="button"
+                    class="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-medium shadow-sm transition-colors"
+                    :class="activeModelFilterCount ? 'border-primary/40 bg-primary/5 text-primary' : 'border-gray-300 bg-white text-gray-700'"
+                    @click="showMobileModelFilterSheet = true"
+                >
+                    筛选
+                    <span
+                        v-if="activeModelFilterCount"
+                        class="inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-white"
+                    >{{ activeModelFilterCount }}</span>
+                </button>
+                <button
+                    v-if="canSave"
+                    type="button"
+                    @click="openModelModal()"
+                    class="shrink-0 px-2.5 py-2 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-dark transition-colors"
+                >
+                    + 添加
+                </button>
+            </div>
+            <!-- 桌面端（md 及以上）保持原工具条 -->
+            <div class="hidden md:flex md:flex-wrap md:items-center md:justify-end gap-2">
+                <input
+                    v-model="modelSearchQuery"
+                    type="search"
+                    placeholder="搜索模型名称或 ID..."
+                    class="w-52 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
                 />
                 <select v-model="modelProviderFilter" class="rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" title="按供应商筛选">
                     <option value="all">供应商：全部</option>
@@ -699,13 +748,97 @@ onBeforeUnmount(() => {
          </div>
          
          <div v-if="loadingModels && models.length === 0" class="p-8 text-center text-gray-400">加载中...</div>
-         <div v-else class="relative overflow-x-auto">
+         <div v-else class="relative">
          <div
             v-if="loadingModels"
             class="pointer-events-none absolute inset-0 z-10 bg-white/45"
             aria-busy="true"
             aria-label="正在刷新模型列表"
          ></div>
+
+         <!-- 移动端（<768px）模型卡片流：告别 1080px 宽表与粘性遮挡列 -->
+         <div class="md:hidden p-2.5 space-y-2.5 bg-gray-50/50">
+            <div v-if="filteredModels.length === 0" class="py-10 text-center text-gray-400 text-xs">
+                {{ hasModelFilters ? '暂无匹配模型' : '暂无模型配置' }}
+            </div>
+            <div
+                v-for="m in filteredModels"
+                :key="`mobile-model-${m.id}`"
+                class="rounded-xl border border-gray-200/80 bg-white overflow-hidden shadow-2xs"
+            >
+                <div class="p-3">
+                    <div class="flex items-start justify-between gap-2.5">
+                        <div class="min-w-0 flex-1">
+                            <div class="text-sm font-semibold text-gray-900 break-words leading-snug">{{ m.name }}</div>
+                            <div class="mt-0.5 text-[11px] text-gray-500 font-mono break-all">{{ m.model_id }}</div>
+                        </div>
+                        <button
+                            v-if="canSave"
+                            type="button"
+                            role="switch"
+                            :aria-checked="m.is_active"
+                            :title="m.is_active ? '禁用模型' : '启用模型'"
+                            class="inline-flex shrink-0 items-center"
+                            @click="requestStatusChange(m)"
+                        >
+                            <span class="status-switch" :class="m.is_active ? 'status-switch-on' : 'status-switch-off'">
+                                <span class="status-switch-knob"></span>
+                            </span>
+                        </button>
+                        <span v-else class="shrink-0 text-[11px] font-semibold" :class="m.is_active ? 'text-green-700' : 'text-gray-400'">
+                            {{ m.is_active ? '启用' : '停用' }}
+                        </span>
+                    </div>
+                    <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 font-semibold rounded-full bg-primary/5 text-primary-dark">
+                            <span class="provider-mini-icon" :style="{ backgroundColor: providerMeta(m.provider).color }">{{ providerMeta(m.provider).icon }}</span>
+                            {{ providerLabels[m.provider] || m.provider }}
+                        </span>
+                        <span class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-600">
+                            {{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? 'Multimodal' : m.type) }}
+                        </span>
+                        <span v-if="m.type !== 'embedding'" class="token-limit-badge">温度 {{ normalizeTemperature(m.temperature).toFixed(2) }}</span>
+                        <span v-if="m.context_size" class="token-limit-badge">输入 {{ formatTokenSize(m.context_size) }}</span>
+                        <span v-if="m.max_output_tokens" class="token-limit-badge">输出 {{ formatTokenSize(m.max_output_tokens) }}</span>
+                    </div>
+                </div>
+                <div v-if="canSave" class="grid grid-cols-4 divide-x divide-gray-100 border-t border-gray-100 bg-gray-50/60 text-xs font-medium">
+                    <button
+                        type="button"
+                        :disabled="testingModelId === m.id"
+                        class="flex items-center justify-center gap-1 py-2 text-primary hover:bg-primary/5 disabled:opacity-50"
+                        @click="testModel(m)"
+                    >
+                        <PlayIcon class="h-3.5 w-3.5" />
+                        <span>{{ testingModelId === m.id ? '测试中' : '测试' }}</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-700 hover:bg-gray-100"
+                        @click="openModelModal(m)"
+                    >
+                        <PencilSquareIcon class="h-3.5 w-3.5" />
+                        <span>编辑</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-700 hover:bg-gray-100"
+                        @click="openModelUsage(m)"
+                    >
+                        <span>关系</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center gap-1 py-2 text-gray-600 hover:bg-gray-100"
+                        @click="mobileActionModel = m"
+                    >
+                        <span>更多</span>
+                    </button>
+                </div>
+            </div>
+         </div>
+
+         <div class="hidden md:block overflow-x-auto">
          <table class="min-w-[1080px] w-full divide-y divide-gray-200">
             <thead class="bg-gray-50">
                 <tr>
@@ -731,17 +864,17 @@ onBeforeUnmount(() => {
                         </div>
                     </td>
                     <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                        <span class="inline-flex items-center gap-2 px-2.5 py-1 text-xs font-semibold rounded-full bg-blue-50 text-blue-800">
+                        <span class="inline-flex items-center gap-2 px-2.5 py-1 text-xs font-semibold rounded-full bg-primary/5 text-primary-dark">
                             <span class="provider-mini-icon" :style="{ backgroundColor: providerMeta(m.provider).color }">{{ providerMeta(m.provider).icon }}</span>
                             {{ providerLabels[m.provider] || m.provider }}
                         </span>
                     </td>
                     <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                         <span class="inline-flex items-center space-x-1.5 select-none">
-                            <svg v-if="m.type === 'multimodal'" class="w-4 h-4 text-purple-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" title="多模态模型">
+                            <svg v-if="m.type === 'multimodal'" class="w-4 h-4 text-primary flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" title="多模态模型">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                             </svg>
-                            <svg v-else class="w-4 h-4 text-blue-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" title="语言模型">
+                            <svg v-else class="w-4 h-4 text-primary flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" title="语言模型">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
                             </svg>
                             <span class="font-medium">{{ m.type === 'llm' ? 'LLM' : (m.type === 'multimodal' ? 'Multimodal' : m.type) }}</span>
@@ -768,7 +901,7 @@ onBeforeUnmount(() => {
                         <button
                             v-if="canSave"
                             type="button"
-                            class="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-50"
+                            class="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-primary-dark transition-colors hover:bg-primary/5"
                             title="查看模型使用关系"
                             @click="openModelUsage(m)"
                         >
@@ -785,7 +918,7 @@ onBeforeUnmount(() => {
                                 @click="testModel(m)" 
                                 :disabled="testingModelId === m.id"
                                 title="测试连接"
-                                class="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors disabled:opacity-50"
+                                class="p-1.5 text-primary hover:bg-primary/5 rounded-md transition-colors disabled:opacity-50"
                             >
                                 <svg v-if="testingModelId === m.id" class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -797,7 +930,7 @@ onBeforeUnmount(() => {
                             <button 
                                 @click="openModelModal(m)" 
                                 title="编辑模型"
-                                class="p-1.5 text-primary hover:bg-blue-50 rounded-md transition-colors"
+                                class="p-1.5 text-primary hover:bg-primary/5 rounded-md transition-colors"
                             >
                                 <PencilSquareIcon class="h-4 w-4" />
                             </button>
@@ -827,7 +960,99 @@ onBeforeUnmount(() => {
             </tbody>
          </table>
          </div>
+         </div>
       </div>
+
+      <!-- 移动端模型筛选 Bottom Sheet -->
+      <Teleport to="body">
+        <div
+            v-if="showMobileModelFilterSheet"
+            class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+            @click.self="showMobileModelFilterSheet = false"
+        >
+            <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-4">
+                <div class="mx-auto h-1 w-9 rounded-full bg-gray-300"></div>
+                <div class="flex items-center justify-between">
+                    <h4 class="text-sm font-bold text-gray-900">筛选模型</h4>
+                    <button type="button" class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="showMobileModelFilterSheet = false">关闭</button>
+                </div>
+                <div class="space-y-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-500 mb-1.5">供应商</label>
+                        <select v-model="modelProviderFilter" class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm outline-none focus:border-primary">
+                            <option value="all">供应商：全部</option>
+                            <option v-for="provider in providerCatalog" :key="`sheet-${provider.value}`" :value="provider.value">{{ provider.label }}</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-500 mb-1.5">类型</label>
+                        <div class="flex flex-wrap gap-1.5">
+                            <button
+                                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'llm', label: 'LLM' }, { value: 'embedding', label: 'Embedding' }, { value: 'multimodal', label: 'Multimodal' }]"
+                                :key="`mtype-${opt.value}`"
+                                type="button"
+                                class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+                                :class="modelTypeFilter === opt.value ? 'border-primary bg-primary/10 text-primary' : 'border-gray-200 bg-white text-gray-600'"
+                                @click="modelTypeFilter = opt.value"
+                            >{{ opt.label }}</button>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-500 mb-1.5">状态</label>
+                        <div class="flex flex-wrap gap-1.5">
+                            <button
+                                v-for="opt in [{ value: 'all', label: '全部' }, { value: 'active', label: '启用' }, { value: 'inactive', label: '停用' }]"
+                                :key="`mstat-${opt.value}`"
+                                type="button"
+                                class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+                                :class="modelStatusFilter === opt.value ? 'border-primary bg-primary/10 text-primary' : 'border-gray-200 bg-white text-gray-600'"
+                                @click="modelStatusFilter = opt.value"
+                            >{{ opt.label }}</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100">
+                    <button type="button" class="rounded-lg border border-gray-300 py-2 text-xs font-semibold text-gray-700" @click="clearModelFilters(); showMobileModelFilterSheet = false">重置筛选</button>
+                    <button type="button" class="rounded-lg bg-primary py-2 text-xs font-semibold text-white" @click="showMobileModelFilterSheet = false">应用筛选</button>
+                </div>
+            </div>
+        </div>
+      </Teleport>
+
+      <!-- 移动端模型行操作 Bottom Sheet -->
+      <Teleport to="body">
+        <div
+            v-if="mobileActionModel"
+            class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+            @click.self="mobileActionModel = null"
+        >
+            <div class="w-full rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+                <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+                <div class="flex items-center justify-between pb-2.5 border-b border-gray-100">
+                    <span class="text-sm font-bold text-gray-900 truncate pr-2">{{ mobileActionModel.name }}</span>
+                    <button type="button" class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600" @click="mobileActionModel = null">关闭</button>
+                </div>
+                <div class="divide-y divide-gray-100">
+                    <button
+                        type="button"
+                        class="flex w-full items-center gap-2.5 py-3 text-left text-sm font-medium text-gray-700"
+                        @click="runMobileModelAction('clone')"
+                    >
+                        <DocumentDuplicateIcon class="h-4 w-4 text-gray-500" />
+                        <span>复制模型</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="flex w-full items-center gap-2.5 py-3 text-left text-sm font-medium text-red-600"
+                        @click="runMobileModelAction('delete')"
+                    >
+                        <TrashIcon class="h-4 w-4 text-red-500" />
+                        <span>删除模型</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+      </Teleport>
 
       <!-- Model Modal (Moved inside component for self-containment) -->
       <Teleport to="body">
@@ -934,14 +1159,14 @@ onBeforeUnmount(() => {
                        <p class="text-xs text-gray-500 mt-1">用于系统界面展示，不影响实际 API 调用</p>
                     </div>
                     <template v-if="modelForm.type !== 'embedding'">
-                        <section class="mb-3 rounded-lg border border-blue-100 bg-blue-50/50 p-3">
+                        <section class="mb-3 rounded-lg border border-primary/10 bg-primary/5 p-3">
                             <div class="flex items-center justify-between gap-3">
                                 <div>
                                     <div class="flex items-center gap-1.5">
                                         <label class="block text-sm font-medium text-gray-700">模型温度 {{ normalizeTemperature(modelForm.temperature).toFixed(2) }}</label>
                                         <button
                                             type="button"
-                                            class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-blue-300 text-[10px] font-bold leading-none text-blue-600 hover:bg-blue-100"
+                                            class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-primary/25 text-[10px] font-bold leading-none text-primary hover:bg-primary/10"
                                             aria-label="查看温度参考"
                                             title="查看各家模型温度参考"
                                             @click="showTemperatureGuide = true"
@@ -949,7 +1174,7 @@ onBeforeUnmount(() => {
                                     </div>
                                     <p class="mt-1 text-xs text-gray-500">新建模型默认跟随全局温度，可按模型单独调整；测试连接会使用这里的值。</p>
                                 </div>
-                                <span class="shrink-0 text-xs text-blue-600">0～2</span>
+                                <span class="shrink-0 text-xs text-primary">0～2</span>
                             </div>
                             <input
                                 v-model.number="modelForm.temperature"
@@ -957,7 +1182,7 @@ onBeforeUnmount(() => {
                                 min="0"
                                 max="2"
                                 step="0.05"
-                                class="mt-3 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-blue-100 accent-blue-600"
+                                class="mt-3 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-primary/10 accent-primary"
                             />
                             <p class="mt-2 text-[11px] leading-4 text-gray-500">
                                 当前 {{ normalizeTemperature(modelForm.temperature).toFixed(2) }}：{{ getTemperatureGuidance(modelForm.temperature) }}
@@ -1070,7 +1295,7 @@ onBeforeUnmount(() => {
                                             <label class="block text-sm font-medium text-gray-700">输入上下文（可选）</label>
                                             <input v-model.number="modelForm.context_size" type="number" min="1" step="1" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" placeholder="使用供应商默认值" />
                                             <div class="token-preset-row">
-                                                <button v-for="size in contextSizePresets" :key="size" type="button" class="token-preset-button" :class="modelForm.context_size === size ? 'token-preset-button-active' : ''" @click="modelForm.context_size = size">{{ formatTokenSize(size) }}</button>
+                                                <button v-for="size in tokenSizePresets" :key="size" type="button" class="token-preset-button" :class="modelForm.context_size === size ? 'token-preset-button-active' : ''" @click="modelForm.context_size = size">{{ formatTokenSize(size) }}</button>
                                             </div>
                                             <p class="text-xs text-gray-500 mt-1">用于上下文压缩；留空使用运行时默认值</p>
                                         </div>
@@ -1078,7 +1303,7 @@ onBeforeUnmount(() => {
                                             <label class="block text-sm font-medium text-gray-700">输出上限（可选）</label>
                                             <input v-model.number="modelForm.max_output_tokens" type="number" min="1" step="1" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-primary focus:border-primary sm:text-sm" placeholder="使用供应商默认值" />
                                             <div class="token-preset-row">
-                                                <button v-for="size in outputTokenPresets" :key="size" type="button" class="token-preset-button" :class="modelForm.max_output_tokens === size ? 'token-preset-button-active' : ''" @click="modelForm.max_output_tokens = size">{{ formatTokenSize(size) }}</button>
+                                                <button v-for="size in tokenSizePresets" :key="size" type="button" class="token-preset-button" :class="modelForm.max_output_tokens === size ? 'token-preset-button-active' : ''" @click="modelForm.max_output_tokens = size">{{ formatTokenSize(size) }}</button>
                                             </div>
                                             <p class="text-xs text-gray-500 mt-1">发送为 API 的最大输出 token；留空使用供应商默认值</p>
                                         </div>
@@ -1095,7 +1320,7 @@ onBeforeUnmount(() => {
               
                 <div class="flex justify-end space-x-3 mt-6">
                     <button @click="showModelModal = false" class="px-4 py-2 border border-gray-300 rounded-md text-sm font-medium text-gray-700 hover:bg-gray-50">取消</button>
-                    <button type="button" @click="testCurrentModel" :disabled="testingFormModel || !String(modelForm.model_id || '').trim()" class="inline-flex items-center gap-2 px-4 py-2 border border-blue-200 rounded-md text-sm font-medium text-primary bg-blue-50 hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed">
+                    <button type="button" @click="testCurrentModel" :disabled="testingFormModel || !String(modelForm.model_id || '').trim()" class="inline-flex items-center gap-2 px-4 py-2 border border-primary/20 rounded-md text-sm font-medium text-primary bg-primary/5 hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed">
                         <svg v-if="testingFormModel" class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
                         {{ testingFormModel ? '测试中' : '测试连接' }}
                     </button>
@@ -1146,19 +1371,19 @@ onBeforeUnmount(() => {
                   <tr
                     v-for="reference in temperatureReference"
                     :key="reference.provider"
-                    :class="isCurrentTemperatureProvider(reference) ? 'bg-blue-50/70' : 'bg-white'"
+                    :class="isCurrentTemperatureProvider(reference) ? 'bg-primary/5' : 'bg-white'"
                   >
                     <td class="px-3 py-3 align-top font-semibold text-slate-800">
                       <span class="inline-flex items-center gap-1.5">
                         {{ reference.provider }}
-                        <span v-if="isCurrentTemperatureProvider(reference)" class="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">当前</span>
+                        <span v-if="isCurrentTemperatureProvider(reference)" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary-dark">当前</span>
                       </span>
                     </td>
                     <td class="px-3 py-3 align-top leading-5">{{ reference.range }}</td>
                     <td class="px-3 py-3 align-top leading-5">{{ reference.recommendation }}</td>
                     <td class="px-3 py-3 align-top leading-5">{{ reference.scenarios }}</td>
                     <td class="px-3 py-3 align-top">
-                      <a :href="reference.officialUrl" target="_blank" rel="noopener noreferrer" class="font-medium text-blue-600 hover:text-blue-800 hover:underline">官方文档</a>
+                      <a :href="reference.officialUrl" target="_blank" rel="noopener noreferrer" class="font-medium text-primary hover:text-primary-dark hover:underline">官方文档</a>
                     </td>
                   </tr>
                 </tbody>
@@ -1381,18 +1606,25 @@ onBeforeUnmount(() => {
 }
 
 .token-preset-row {
-  display: flex;
-  flex-wrap: wrap;
+  /* 固定 4 列栅格：输入上下文与输出上限两列档位完全一致，逐行对齐；
+     8 档分两行，窄弹窗（max-w-xl）下也不会挤压换行。 */
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.25rem;
   margin-top: 0.4rem;
 }
 
 .token-preset-button {
   border: 1px solid transparent;
-  border-radius: 9999px;
-  padding: 0.15rem 0.45rem;
-  color: rgb(51 65 85);
-  font-size: 0.75rem;
+  border-radius: 0.375rem;
+  padding: 0.1rem 0.2rem;
+  color: rgb(71 85 105);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .token-preset-button:hover,

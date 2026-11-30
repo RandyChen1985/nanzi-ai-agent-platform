@@ -472,7 +472,7 @@ onUnmounted(() => {
         >
           {{ option.label }}
         </button>
-        <div class="ml-auto flex items-center gap-2">
+        <div class="flex w-full items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end">
           <button
             type="button"
             class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition"
@@ -550,7 +550,7 @@ onUnmounted(() => {
                 <button
                   v-if="canSaveAlias"
                   type="button"
-                  class="text-gray-300 opacity-0 transition hover:text-primary group-hover:opacity-100"
+                  class="text-gray-400 opacity-100 transition hover:text-primary sm:text-gray-300 sm:opacity-0 sm:group-hover:opacity-100"
                   title="编辑别名"
                   @click="openAlias(item, $event)"
                 >
@@ -760,7 +760,7 @@ onUnmounted(() => {
         <ChevronDownIcon class="ml-auto h-4 w-4 text-gray-400 transition" :class="contractOpen ? 'rotate-180' : ''" />
       </button>
       <div v-if="contractOpen" class="border-t border-gray-100 px-3.5 py-3 text-xs leading-relaxed text-gray-600">
-        <div class="mb-2 flex items-start gap-1.5 rounded-lg bg-sky-50 px-2.5 py-2 text-[11.5px] text-sky-900">
+        <div class="mb-2 flex items-start gap-1.5 rounded-lg bg-sky-50 px-2.5 py-2 text-[11.5px] text-primary-dark">
           <InformationCircleIcon class="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <div>
             QPS / P95 / 5xx / 并发是<b>本节点</b>最近 60 秒的进程内指标；在线用户数是共享 Redis 里的<b>全平台</b>值，因此每个实例上显示的是同一个数。

@@ -252,8 +252,57 @@ class TestSecretCenterUsageHelp:
 
     def test_help_lists_all_four_real_injection_points(self):
         source = _read(self.CENTER)
-        for anchor in ["MCP 服务", "API 工具 · 请求头", "API 工具 · 参数位", "脚本工具 · 环境变量"]:
+        for anchor in ["MCP 服务", "API 工具 · 请求头", "API 工具 · 参数位", "脚本 · 两条通道"]:
             assert anchor in source, f"弹窗缺少场景：{anchor}"
+
+    def test_help_covers_both_script_channels_and_the_boundary(self):
+        """脚本那一条必须同时讲清 helper 用法与「值会离开平台」的边界。
+
+        只写「脚本可以用」会让人以为它也受域名白名单约束——前几项是平台代发，
+        脚本是自己发请求，这是两种完全不同的信任模型。
+        """
+        source = _read(self.CENTER)
+        assert "nanzi-credential get" in source
+        assert "nanzi-credential list" in source
+        assert "边界" in source
+        assert "拦不住它被打印或发到别处" in source
+
+    def test_help_has_a_code_usage_tab(self):
+        """弹窗要有「怎么在代码里用」这个页签。
+
+        只说「脚本可用」而不给能复制的命令，用户只能自己猜 helper 怎么调；
+        猜错了的报错是「没有这条凭据」，看着像权限问题，实际是用法问题。
+        """
+        source = _read(self.CENTER)
+        assert "usageHelpTab" in source, "弹窗缺少页签状态"
+        assert "会被用在哪里" in source
+        assert "怎么在代码里用" in source
+
+    def test_code_tab_covers_both_languages(self):
+        """bash 与 python 都要给，且必须是实测可用的形态。"""
+        source = _read(self.CENTER)
+        assert "nanzi-credential list" in source
+        assert "nanzi-credential get weather.api.key" in source
+        # python 侧走 subprocess，不是 os.environ——后者在 skill 里拿不到东西
+        assert "subprocess.run" in source
+        assert "SNIPPET_BASH" in source and "SNIPPET_PYTHON" in source
+
+    def test_code_tab_warns_skills_have_no_env_injection(self):
+        """必须讲明 skill 的脚本走 Bash、没有环境变量注入。
+
+        这是整条链路最容易被误解的一点：用户习惯性写 os.environ["KEY"]，
+        然后在 skill 里拿到空字符串且没有任何报错。
+        """
+        source = _read(self.CENTER)
+        assert "没有环境变量注入" in source
+        assert 'os.environ["MY_KEY"]' in source
+
+    def test_code_blocks_go_through_the_shared_component(self):
+        """代码块必须用 CodeSnippet，页面自己不许调复制工具（同上一条契约）。"""
+        source = _read(self.CENTER)
+        template = source[source.index("<template>") :]
+        assert "<CodeSnippet" in template
+        assert "copyToClipboard" not in source
 
     def test_help_says_scheduled_task_reuses_the_same_rule(self):
         """定时任务不是单独的注入点，它跑的就是内部那个工具/MCP 的通道。"""
@@ -289,8 +338,8 @@ class TestMcpWizardPendingBindings:
     def test_authorization_credential_tab_shown_while_creating(self):
         """二选一不能只在编辑态出现。"""
         source = _read(self.REGISTRY)
-        assert 'v-if="isEditing" class="mt-3 inline-flex rounded-lg bg-white p-0.5 ring-1 ring-indigo-100"' not in source
-        assert 'class="mt-3 inline-flex rounded-lg bg-white p-0.5 ring-1 ring-indigo-100"' in source
+        assert 'v-if="isEditing" class="mt-3 inline-flex rounded-lg bg-white p-0.5 ring-1 ring-primary/10"' not in source
+        assert 'class="mt-3 inline-flex rounded-lg bg-white p-0.5 ring-1 ring-primary/10"' in source
 
     def test_header_bind_does_not_require_saved_server(self):
         """每行 Header 的钥匙按钮以前只有已保存的行才有。"""
@@ -301,7 +350,10 @@ class TestMcpWizardPendingBindings:
 
     def test_pending_flushed_after_create(self):
         source = _read(self.REGISTRY)
-        assert "await flushPendingBindings(newId)" in source
+        # POST 拿到 id 之后立刻补写暂存绑定，并且用的是「发起请求前的那份快照」——
+        # 保存过程中用户关开关/删行会清 pendingBindings，直接读实时值会把绑定丢掉。
+        assert "flushPendingBindings(newId" in source
+        assert "pendingSnapshot" in source
 
     def test_binding_failure_does_not_rollback_server(self):
         """服务建好了但绑定失败，要明说，不能显示成「已绑定」。"""
@@ -645,27 +697,39 @@ class TestBindingEdgeCases:
         assert "已不在可选列表里" in source
 
     def test_close_after_save_flushes_pending_first(self):
-        """`closeAfterSave` 分支必须先把暂存绑定补写掉再关向导。
+        """补写暂存绑定必须早于 `closeWizard()`。
 
         `closeWizard()` → `resetWizard()` 会 `pendingBindings.value = {}`，
-        先关就再也找不到用户选过哪几条凭据了。
+        先关就再也找不到用户选过哪几条凭据了。现在补写被提到了 POST 之后、
+        分支判断之前（两条出口共用），所以这里断言的是「整段 addServer 里
+        补写早于任何 closeWizard」，比原来只覆盖 `closeAfterSave` 一条更严。
         """
         source = _read(ROOT / "frontend/src/components/system/McpServerRegistry.vue")
-        start = source.find("if (options?.closeAfterSave) {")
-        body = source[start:source.find("return true", start)]
-        flush_at = body.find("flushPendingBindings(")
-        # rfind：上面那段注释里也提到 closeWizard()，取真正调用的那次
-        close_at = body.rfind("closeWizard()")
-        assert flush_at != -1, "closeAfterSave 分支没有补写暂存绑定"
-        assert flush_at < close_at, "补写必须在 closeWizard 之前"
+        start = source.find("const addServer = async")
+        body = source[start:source.find("async function flushPendingBindings(")]
+        flush_at = body.find("flushPendingBindings(newId")
+        assert flush_at != -1, "addServer 没有补写暂存绑定"
+        # 用正则找真正的调用语句：注释里也会出现 ``closeWizard()`` 字样，直接 find 会误判
+        call = re.search(r"^\s*closeWizard\(\);", body, re.MULTILINE)
+        if call:
+            assert flush_at < call.start(), "补写必须在 closeWizard 之前"
 
     def test_new_wizard_does_not_inherit_previous_bindings(self):
-        """从「编辑 A」跳到「添加」，新向导不能显示 A 的 header 绑定。"""
+        """从「编辑 A」跳到「添加」，新向导不能显示 A 的 header 绑定。
+
+        清空点现在提到**请求之前、分支判断之外**：请求失败时 catch 不做事，
+        若只在 `!editingId` 分支里清，编辑 A 后打开 B 且 B 的绑定接口失败，
+        界面会继续显示 A 的凭据（解绑还会带着 A 的 is_global 去删 B 的绑定）。
+        """
         source = _read(ROOT / "frontend/src/components/system/McpServerRegistry.vue")
         start = source.find("async function loadMcpBinding(")
         body = source[start:source.find("\n}", start)]
-        head = body[:body.find("if (!editingId.value)")]
-        assert "headerBindings.value = {}" in body[body.find("if (!editingId.value)"):][:200]
+        clear_at = body.find("headerBindings.value = {}")
+        assert clear_at != -1, "loadMcpBinding 没有清空 headerBindings"
+        branch_at = body.find("if (!editingId.value)")
+        assert branch_at != -1
+        assert clear_at < branch_at, "清空必须早于 !editingId 分支（请求失败时也要清）"
+        assert "slotRules.value = {}" in body[:branch_at]
 
     def test_failed_flush_keeps_pending_for_retry(self):
         """补写失败要留在暂存里，否则只能到编辑态重新选一遍。"""
@@ -1009,7 +1073,7 @@ class TestBindingsGroupedByType:
     def test_each_type_has_its_own_colour(self):
         source = _read(ROOT / self.ADMIN)
         assert "BINDING_TYPE_STYLE" in source
-        for cls in ("bg-violet-50", "bg-sky-50", "bg-amber-50"):
+        for cls in ("bg-primary/5", "bg-sky-50", "bg-amber-50"):
             assert cls in source, cls
 
     def test_script_tool_label_is_correct(self):

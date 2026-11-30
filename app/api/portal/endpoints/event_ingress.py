@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +40,12 @@ from app.schemas.event_ingress import (
     MappingAssistRequest,
     MappingDraftSave,
     SecretRotateOut,
+    SourceMdDocumentPreview,
+    SourceMdImportApplyOut,
+    SourceMdImportApplyRequest,
+    SourceMdImportPreviewOut,
+    SourceMdImportPreviewRequest,
+    SourceMdRoutePreview,
 )
 from app.services.events.dispatch_queue import enqueue_event_dispatch
 from app.services.events.ingest_service import (
@@ -52,6 +58,14 @@ from app.services.events.ingest_service import (
 )
 from app.services.events.mapping_assist import MappingAssistError, suggest_mapping
 from app.services.events.mapping_engine import apply_mapping
+from app.services.events.source_md import (
+    SourceMdDocument,
+    SourceMdError,
+    document_from_orm,
+    dumps_source_md,
+    loads_source_md,
+)
+from app.services.events.source_md_ai import normalize_markdown, render_readable_body
 from app.services.events.verify import EventVerifyError, verify_hmac_sha256
 
 logger = logging.getLogger(__name__)
@@ -128,6 +142,121 @@ async def _match_routes(
     return [r for r in candidates if type_pattern_matches(event_type, r.type_pattern)]
 
 
+def _owner_user_id_from_admin(admin: Dict) -> Optional[int]:
+    owner_raw = admin.get("user_id") if isinstance(admin, dict) else None
+    if owner_raw is None and isinstance(admin, dict):
+        owner_raw = admin.get("id")
+    try:
+        return int(owner_raw) if owner_raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _document_to_preview(doc: SourceMdDocument) -> SourceMdDocumentPreview:
+    return SourceMdDocumentPreview(
+        source_key=doc.source_key,
+        name=doc.name,
+        description=doc.description,
+        enabled=doc.enabled,
+        verify_header=doc.verify_header,
+        verify_prefix=doc.verify_prefix,
+        secret=dict(doc.secret or {}),
+        mapping=dict(doc.mapping or {}),
+        routes=[
+            SourceMdRoutePreview(
+                type_pattern=r.type_pattern,
+                dispatch_mode=r.dispatch_mode,  # type: ignore[arg-type]
+                target_agent_id=r.target_agent_id,
+                priority=r.priority,
+                enabled=r.enabled,
+                prompt_template=r.prompt_template,
+            )
+            for r in doc.routes
+        ],
+    )
+
+
+def _flatten_document_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Accept flat preview shape or frontmatter-like ``verify`` nesting."""
+    payload = dict(raw)
+    verify = payload.get("verify")
+    if isinstance(verify, dict):
+        payload.setdefault("verify_header", verify.get("header") or "x-signature")
+        if "prefix" in verify and "verify_prefix" not in payload:
+            payload["verify_prefix"] = verify.get("prefix")
+        if "secret" in verify and "secret" not in payload:
+            payload["secret"] = verify.get("secret")
+    return payload
+
+
+async def _resolve_source_md_document(
+    *,
+    markdown: Optional[str],
+    document: Optional[Dict[str, Any]],
+    use_ai: bool,
+) -> SourceMdDocument:
+    if markdown and str(markdown).strip():
+        text = str(markdown)
+        if use_ai:
+            try:
+                text = await normalize_markdown(text)
+            except SourceMdError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            return loads_source_md(text)
+        except SourceMdError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if document and isinstance(document, dict):
+        try:
+            return SourceMdDocument.from_dict(_flatten_document_payload(document))
+        except SourceMdError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raise HTTPException(
+        status_code=400,
+        detail="markdown or document is required",
+    )
+
+
+async def _routes_for_source(db: AsyncSession, source_key: str) -> List[EventRoute]:
+    result = await db.execute(
+        select(EventRoute)
+        .where(EventRoute.source_key == source_key)
+        .order_by(EventRoute.priority.asc(), EventRoute.id.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def _source_by_key(
+    db: AsyncSession, source_key: str
+) -> Optional[EventSource]:
+    result = await db.execute(
+        select(EventSource).where(EventSource.source_key == source_key)
+    )
+    return result.scalar_one_or_none()
+
+
+def _route_align_key(source_key: str, type_pattern: str, target_agent_id: str) -> tuple:
+    return (source_key, type_pattern, target_agent_id)
+
+
+def _missing_route_warning(
+    existing: List[EventRoute], md_keys: set
+) -> Optional[str]:
+    orphan = [
+        r
+        for r in existing
+        if _route_align_key(
+            r.source_key or "", r.type_pattern, r.target_agent_id
+        )
+        not in md_keys
+    ]
+    if not orphan:
+        return None
+    return (
+        f"库中另有 {len(orphan)} 条路由未出现在 MD 中，应用时不会删除"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Event sources CRUD
 # ---------------------------------------------------------------------------
@@ -158,13 +287,6 @@ async def create_event_source(
     db: AsyncSession = Depends(get_db_session),
 ):
     verify_prefix = (payload.verify_prefix or "").strip() or None
-    owner_raw = admin.get("user_id") if isinstance(admin, dict) else None
-    if owner_raw is None and isinstance(admin, dict):
-        owner_raw = admin.get("id")
-    try:
-        owner_user_id = int(owner_raw) if owner_raw is not None else None
-    except (TypeError, ValueError):
-        owner_user_id = None
     row = EventSource(
         id=str(uuid.uuid4()),
         source_key=payload.source_key.strip(),
@@ -176,7 +298,7 @@ async def create_event_source(
         secret_ref=None,
         mapping_spec=None,
         mapping_draft=None,
-        owner_user_id=owner_user_id,
+        owner_user_id=_owner_user_id_from_admin(admin),
     )
     db.add(row)
     try:
@@ -189,6 +311,231 @@ async def create_event_source(
         ) from None
     await db.refresh(row)
     return {"data": _source_out(row).model_dump(mode="json")}
+
+
+@router.post("/event-sources/import/preview")
+async def preview_event_source_md(
+    payload: SourceMdImportPreviewRequest,
+    _admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Parse MD into a structured preview — no DB writes."""
+    doc = await _resolve_source_md_document(
+        markdown=payload.markdown,
+        document=None,
+        use_ai=payload.use_ai,
+    )
+    existing = await _source_by_key(db, doc.source_key)
+    warnings: List[str] = []
+    if existing is not None:
+        warnings.append(f"来源 `{doc.source_key}` 已存在，确认后将覆盖名称/验签/映射草稿等字段")
+        existing_routes = await _routes_for_source(db, doc.source_key)
+        md_keys = {
+            _route_align_key(doc.source_key, r.type_pattern, r.target_agent_id)
+            for r in doc.routes
+        }
+        miss = _missing_route_warning(existing_routes, md_keys)
+        if miss:
+            warnings.append(miss)
+    secret = doc.secret or {}
+    if secret.get("mode") == "plaintext" and secret.get("value"):
+        warnings.append("预览含明文密钥；确认应用后将写入 plaintext: 引用（仅开发/本机路径）")
+    warnings.append("映射将写入草稿，不会自动发布")
+
+    out = SourceMdImportPreviewOut(
+        document=_document_to_preview(doc),
+        warnings=warnings,
+        exists=existing is not None,
+        source_id=existing.id if existing is not None else None,
+    )
+    return {"data": out.model_dump(mode="json")}
+
+
+@router.post("/event-sources/import/apply")
+async def apply_event_source_md(
+    payload: SourceMdImportApplyRequest,
+    admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Upsert source + draft mapping + routes from MD / preview document."""
+    doc = await _resolve_source_md_document(
+        markdown=payload.markdown,
+        document=payload.document,
+        use_ai=payload.use_ai,
+    )
+    try:
+        mapping_spec_from_dict(doc.mapping)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail=f"invalid mapping: {exc}"
+        ) from exc
+
+    existing = await _source_by_key(db, doc.source_key)
+    created = existing is None
+    warnings: List[str] = []
+
+    verify_prefix = (doc.verify_prefix or "").strip() or None
+    if existing is None:
+        row = EventSource(
+            id=str(uuid.uuid4()),
+            source_key=doc.source_key.strip(),
+            name=doc.name.strip(),
+            description=doc.description,
+            enabled=bool(doc.enabled),
+            verify_header=doc.verify_header or "x-signature",
+            verify_prefix=verify_prefix,
+            secret_ref=None,
+            mapping_spec=None,
+            mapping_draft=dict(doc.mapping),
+            owner_user_id=_owner_user_id_from_admin(admin),
+        )
+        db.add(row)
+    else:
+        row = existing
+        row.name = doc.name.strip()
+        row.description = doc.description
+        if not payload.keep_enabled:
+            row.enabled = bool(doc.enabled)
+        row.verify_header = doc.verify_header or "x-signature"
+        row.verify_prefix = verify_prefix
+        row.mapping_draft = dict(doc.mapping)
+        row.updated_at = datetime.utcnow()
+
+    secret = doc.secret or {}
+    if secret.get("mode") == "plaintext":
+        value = secret.get("value")
+        if value is None or str(value) == "":
+            raise HTTPException(
+                status_code=400,
+                detail="secret.mode=plaintext requires a non-empty value",
+            )
+        row.secret_ref = f"{PLAINTEXT_SECRET_PREFIX}{value}"
+        warnings.append("已写入 plaintext: 密钥引用（开发路径）")
+
+    existing_routes = await _routes_for_source(db, doc.source_key)
+    by_key = {
+        _route_align_key(r.source_key or "", r.type_pattern, r.target_agent_id): r
+        for r in existing_routes
+    }
+    md_keys: set = set()
+    applied_routes: List[EventRoute] = []
+    for route_doc in doc.routes:
+        key = _route_align_key(
+            doc.source_key, route_doc.type_pattern, route_doc.target_agent_id
+        )
+        md_keys.add(key)
+        hit = by_key.get(key)
+        if hit is None:
+            hit = EventRoute(
+                id=str(uuid.uuid4()),
+                source_key=doc.source_key,
+                type_pattern=route_doc.type_pattern,
+                dispatch_mode=route_doc.dispatch_mode,
+                target_agent_id=route_doc.target_agent_id,
+                priority=route_doc.priority,
+                enabled=route_doc.enabled,
+                prompt_template=route_doc.prompt_template,
+            )
+            db.add(hit)
+        else:
+            hit.dispatch_mode = route_doc.dispatch_mode
+            hit.priority = route_doc.priority
+            hit.enabled = route_doc.enabled
+            hit.prompt_template = route_doc.prompt_template
+            hit.updated_at = datetime.utcnow()
+        applied_routes.append(hit)
+
+    miss = _missing_route_warning(existing_routes, md_keys)
+    if miss:
+        warnings.append(miss)
+    warnings.append("映射已写入草稿，请试投后发布")
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="source_key conflict during apply",
+        ) from None
+
+    await db.refresh(row)
+    for r in applied_routes:
+        await db.refresh(r)
+
+    out = SourceMdImportApplyOut(
+        source=_source_out(row),
+        routes=[_route_out(r) for r in applied_routes],
+        warnings=warnings,
+        created=created,
+    )
+    return {"data": out.model_dump(mode="json")}
+
+
+@router.get("/event-sources/{source_id}/export.md")
+async def export_event_source_md(
+    source_id: str,
+    include_secret: int = Query(0, ge=0, le=1),
+    readable: int = Query(1, ge=0, le=1),
+    _admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Export one source as Markdown (DB remains source of truth)."""
+    row = await _get_source_or_404(db, source_id)
+    mapping = row.mapping_spec or row.mapping_draft
+    if not mapping:
+        raise HTTPException(
+            status_code=400,
+            detail="source has no mapping_spec or mapping_draft to export",
+        )
+    routes = await _routes_for_source(db, row.source_key)
+    try:
+        doc = document_from_orm(
+            source_key=row.source_key,
+            name=row.name,
+            description=row.description,
+            enabled=bool(row.enabled),
+            verify_header=row.verify_header or "x-signature",
+            verify_prefix=row.verify_prefix,
+            secret_ref=row.secret_ref,
+            mapping=mapping,
+            routes=[
+                {
+                    "type_pattern": r.type_pattern,
+                    "dispatch_mode": r.dispatch_mode,
+                    "target_agent_id": r.target_agent_id,
+                    "priority": r.priority,
+                    "enabled": r.enabled,
+                    "prompt_template": r.prompt_template,
+                }
+                for r in routes
+            ],
+        )
+    except SourceMdError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if readable:
+        doc.body = await render_readable_body(doc)
+    else:
+        doc.body = ""
+
+    want_secret = bool(include_secret)
+    md = dumps_source_md(doc, include_secret=want_secret)
+    if want_secret:
+        logger.info(
+            "event_source_md_export_with_secret source_id=%s source_key=%s",
+            row.id,
+            row.source_key,
+        )
+
+    filename = f"event-source-{row.source_key}.md"
+    return Response(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
 
 
 @router.get("/event-sources/{source_id}")

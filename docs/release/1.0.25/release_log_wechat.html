@@ -1,0 +1,318 @@
+<!--
+  微信公众号排版 HTML — NanZi AI 智能体平台 v1.0.25.0
+  风格：深蓝渐变科技风（卡片式阴影、微渐变）
+  使用说明：
+  1. 复制下方 <section> 内全部内容，粘贴到微信公众平台编辑器「HTML」模式（或 135/秀米 等排版工具）
+  2. 封面图可在微信公众号后台直接使用 docs/release/1.0.25/release-cover-info.md 中的素材生成
+  3. 全部采用内联 style 样式，兼容微信图文排版规范
+-->
+
+<section style="box-sizing:border-box;max-width:760px;margin:0 auto;padding:0 2px;font-size:16px;color:#3f3f3f;line-height:1.8;letter-spacing:0.5px;text-align:justify;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue','PingFang SC','Hiragino Sans GB','Microsoft YaHei',Arial,sans-serif;word-break:break-word;overflow-wrap:break-word;">
+
+  <!-- 标题区：科技感深蓝微渐变 -->
+  <section style="margin:0 0 28px 0;padding:28px 18px 24px 18px;background:linear-gradient(135deg,#060c1f 0%,#0f172a 48%,#1e293b 100%);box-shadow:0 4px 24px rgba(6,182,212,0.15);border-radius:6px;text-align:left;">
+    <p style="margin:0 0 6px 0;font-size:12px;font-weight:normal;color:#38bdf8;line-height:1.4;letter-spacing:2px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">NANZI · RELEASE NOTES</p>
+    <p style="margin:0 0 10px 0;font-size:22px;font-weight:bold;color:#fafaf9;line-height:1.45;letter-spacing:0.5px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">NanZi 开源智能体平台 v1.0.25.0</p>
+    <p style="margin:0;font-size:14px;font-weight:normal;color:#cbd5e1;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">以底层优化、重构与技术债清理为主 · 整站视觉与设计系统统一 · 安全加固 · 工作区准备提速 · 测试与类型门禁落地</p>
+  </section>
+
+  <!-- 项目声明 -->
+  <section style="margin:0 0 22px 0;padding:0 0 18px 0;border-bottom:1px solid #e2e8f0;">
+    <p style="margin:0 0 10px 0;font-size:13px;font-weight:bold;color:#0f172a;line-height:1.5;letter-spacing:1px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">项目声明</p>
+    <p style="margin:0 0 8px 0;font-size:14px;color:#475569;line-height:1.85;text-align:justify;">
+      本项目为<strong style="color:#0f172a;">个人开源</strong>，供自由学习交流，遵循 MIT 开源协议，可自由分发与商用。
+    </p>
+    <p style="margin:0;font-size:14px;color:#475569;line-height:1.85;text-align:justify;">
+      「NanZi」取自我常用的网名「南孜」，寓「孜孜不倦」——持续学习、持续打磨生产级 AI 智能体技术栈。
+    </p>
+  </section>
+
+  <!-- 仓库链接 -->
+  <section style="margin:0 0 22px 0;padding:12px 0 12px 14px;border-left:3px solid #0284c7;background:#f0f9ff;border-radius:0 4px 4px 0;">
+    <p style="margin:0;font-size:14px;color:#0369a1;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      <strong style="color:#0c4a6e;">GitHub 仓库：</strong>
+      <a href="https://github.com/RandyChen1985/nanzi-ai-agent-platform" style="color:#0284c7;text-decoration:underline;word-break:break-all;">RandyChen1985/nanzi-ai-agent-platform</a>
+    </p>
+  </section>
+
+  <!-- 导语 -->
+  <section style="margin:0 0 24px 0;">
+    <p style="margin:0 0 14px 0;font-size:15px;color:#1e293b;line-height:1.9;">
+      NanZi 开源智能体平台发布 <strong style="color:#0f172a;">v1.0.25.0</strong> 版本。本版没有引入大型新功能，工作集中在<strong>底层优化、链路重构与技术债清理</strong>：修正人机确认（审批、提问、业务确认）的落库与恢复链路；重做工作区准备的计时与沙箱创建时机；关闭五处越权与逃逸入口；让测试套件与类型检查成为真实门禁。在此基础上补充了几项规模较小的能力——MCP 工具定义变更追踪、沙箱实例运维弹层、版本升级检测、脚本按需获取凭据与图片用量统计，并完成任务中心、聊天日志与登录页的界面重构与整站视觉统一。
+    </p>
+    <p style="margin:0;font-size:14px;color:#64748b;line-height:1.75;">
+      本次变更自 <code style="font-size:12px;background:#f1f5f9;padding:2px 6px;border-radius:3px;color:#334155;">777e1b73</code> 至 <code style="font-size:12px;background:#f1f5f9;padding:2px 6px;border-radius:3px;color:#334155;">9c98ad71</code>，共 <strong>86 个提交</strong>（76 个非 Merge 提交、10 个合并），变更 <strong>638 个文件</strong>，<strong>73,438 行新增</strong>、<strong>10,516 行删除</strong>。
+    </p>
+  </section>
+
+  <!-- 章节一：核心特性 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 10px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🚀 核心特性 (Key Features)
+    </p>
+    <p style="margin:0 0 16px 0;font-size:13px;color:#64748b;line-height:1.8;">
+      本版没有引入大型新功能，主要工作是把过去积累的缺陷与结构问题清掉，并完成几处界面重做。逐条修复见下一节。
+    </p>
+
+    <!-- 特性卡片 01 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #0284c7;padding-left:10px;">
+        01 · 工程治理：测试与类型检查成为真实门禁
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        本版没有引入新依赖，主要工作是让测试与类型检查真正生效，并清理长期存在的红色用例与静默失效的写法。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>测试套件可一次执行完成</strong>：此前 tests 目录除一个子目录外均缺少包标记，跨目录同名用例互相覆盖，收集阶段直接中断，只能拆成两段执行。本版补全包标记并统一导入路径，pytest tests/ 一次执行 16,872 项通过、13 项跳过、0 失败，用时约十分钟。</li>
+        <li><strong>清理长期失败的用例</strong>：修掉 8 条长期红色用例（MCP 同步 mock 失效、子代理授权口径、外部执行审计、时长格式化），修正 3 条口径过时的契约断言与 1 处调度器单例实例属性造成的顺序污染，并补回上一批改动引入的 10 条回归。</li>
+        <li><strong>类型检查改为真实门禁</strong>：仓库根配置是只含项目引用的空壳，执行 vue-tsc --noEmit 不检查任何文件却返回成功，此前的「类型通过」多为误判。本版统一改用 CI 同款的 vue-tsc -b，并把堆内存上限提高到 8192，区间内 CI 报出的类型错误已逐条修复。</li>
+        <li><strong>前端清理静默失效的写法</strong>：逐个核对模板类名后，移除 Tailwind 中不存在的档位（如 h-6.5、text-gray-650、border-gray-150 等，构建不报错但浏览器直接忽略）；流程指引抽成共享组件在七个页面复用，主色由 indigo 统一为 primary。</li>
+        <li><strong>依赖与构建口径保持不变</strong>：本版 requirements.txt 与 pyproject.toml 零变更，package.json 仅调整 build 与 typecheck 脚本，未新增运行时依赖；部署与镜像构建仍走原有打包命令。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：pytest tests/ 一次执行的结果统计、CI 中 Frontend Typecheck 通过记录、流程指引组件在多个页面复用后的样式、模型管理页对齐后的档位</p>
+      </section>
+    </section>
+
+    <!-- 特性卡片 02 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #8b5cf6;padding-left:10px;">
+        02 · 新增能力：定义变更、实例运维与用量统计
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        本版新增能力规模不大，集中在运维与开发者侧。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>MCP 工具定义变更追踪</strong>：新增服务级探测（每天巡检、手动探测、活跃会话热刷新）与「定义变更」页签，按类型记录差异并在人工确认后应用；探测本身不修改已生效的定义，存量服务首次探测以本地定义建立基线。</li>
+        <li><strong>沙箱实例运维弹层</strong>：在「参数配置 - 安全沙箱」下提供容器与 Pod 列表，按存活状态归类，支持日志查看、手动 Kill、重置与一键清理孤儿与僵死实例；操作前校验沙箱标签，不会触及其他容器。</li>
+        <li><strong>版本升级检测与更新日志</strong>：关于面板与代码托管平台的最新 tag 比对，支持手动与每日自动检查，更新内容可在平台内弹层查看；四段版本号与三段 tag 归一后比较。</li>
+        <li><strong>脚本按需获取凭据与图片用量统计</strong>：skill 脚本可通过短时票据按需取得凭据值，票据绑定用户、会话与部门，五分钟失效，值只经标准输出返回，日志与缓存中只记录凭据标识；Token 统计页新增图片用量页签，按天展示张数、上游折算 token、调用次数与耗时，并按智能体与用户分组。</li>
+        <li><strong>平台技能与平台 MCP 只读页签</strong>：两个页签对普通登录用户开放只读视图，地址、鉴权头、创建人账号与探测错误详情不对非管理员下发；导出、下载与绑定反查仍限管理员。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：MCP「定义变更」页签、沙箱实例运维弹层、关于面板的新版本提示、图片用量统计页签、平台 MCP 只读视图</p>
+      </section>
+    </section>
+
+    <!-- 特性卡片 03 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #10b981;padding-left:10px;">
+        03 · 整站视觉重构：去 AI 味与设计系统统一
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        本版前端做了一次范围较大的视觉重构，目标是消除多代风格并存与模板化观感。方案阶段审计了 49 个页面、351 个文件，落地改动 317 个文件。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>设计令牌与主色收敛</strong>：Tailwind 增加 xs 断点（480px）、4.5 间距、2xs 与 xs 阴影、圆角与动画关键帧等令牌；全站主按钮、激活页签与选中边框统一使用同一套品牌主色，语义绿、琥珀、红只保留给健康、警告与危险。此前各页面主色各自一套的情况不再出现，历史遗留的 indigo 配色只剩 4 处待清理。</li>
+        <li><strong>字重与排版阶梯</strong>：清理 font-black 等极端字重（本次删除三百余行），标题、正文与辅助文字按统一阶梯取值；同时移除把中文拉开的大写加宽字距写法，长任务名不再出现字距撑开的排版。</li>
+        <li><strong>图标与符号收敛</strong>：图标统一到 Heroicons 的 outline 系列，工作区文件按扩展名出图标；界面文案中的 emoji 与裸 Unicode 符号做了大批清理（数百处），信息层级不再靠表情符号表达。</li>
+        <li><strong>文案去模板感</strong>：撤掉 MCP 工具集与我的工作台的页头副标题与口号式文案；任务卡片不再显示只读的配置标记；登录页在只有一种登录方式时不再提示「选择」，副标题改为说明用途。</li>
+        <li><strong>组件抽取与页面重做</strong>：流程指引抽成共享外壳，在技能、MCP、知识、任务、智能体、示例、元数据七个页面复用；我的任务改为状态化列表并支持批量暂停恢复，执行历史与聊天日志重做，登录页重构并支持八套风格；工作空间页去掉 1200px 宽度上限，卡片按容器宽度自适应列数。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：改造前后的页面左右对照、统一后的主色与按钮、Heroicons 图标与文件类型图标、流程指引组件在多个页面复用、我的任务与聊天日志重构后的界面</p>
+      </section>
+    </section>
+
+  </section>
+
+  <!-- 章节二：问题修复 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 16px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🐛 问题修复 (Bug Fixes)
+    </p>
+
+    <section style="margin:0 0 16px 0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+      <p style="margin:0 0 10px 0;font-size:15px;font-weight:bold;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        ⏰ 调度、定时任务与 Cron
+      </p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">报表订阅在 PostgreSQL 下无法使用</strong>：统计语句对布尔值直接求和，MySQL 会隐式转换，PostgreSQL 直接报错，且逐行查询数据库。现改为按行计数并在一次查询中取回，语义保持一致。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">历史表达式不合法时无法保存并启用任务</strong>：同一处校验执行了两次，第二次读取的是数据库中的旧值。现在提交了新周期时只校验新值。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">任务长期停留在「执行中」</strong>：死进程遗留的执行锁只在启动时清理一次，错过之后没有第二次机会。现在纳入三十秒周期的对账任务，超时的锁会被回收。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">AI 侧「立即执行任务」始终失败</strong>：后台触发调用了实例上不存在的方法，异常被外层捕获后只输出一句提示。现改为正确调用，并在提示中指向执行历史。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">短结论被判定为投递失败</strong>：例如「已完成，无异常。」这类内容被当作被截断的半句，导致每次执行都发送告警。现在只拒绝停在逗号、冒号、省略号等续写标点上的短文本。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">保存任务后已配置的通知渠道被清空</strong>：可用性检测存在竞态，覆盖了外部渠道与群设置。现在检测带请求序号与完整加载状态，瞬时失败不再改动配置。</p>
+      <p style="margin:0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">站内任务通知跳转到错误页面</strong>：任务编号与轨迹编号混用，个人中心与管理员台的入口地址也不同。现在按界面模式与权限分流，并且只对任务编号传递深链参数。</p>
+    </section>
+
+    <section style="margin:0 0 16px 0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+      <p style="margin:0 0 10px 0;font-size:15px;font-weight:bold;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        💬 会话、时间线与交互
+      </p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">点击审批确认后输入框提前解锁</strong>：旧的历史同步轮询与旧流收尾会覆盖运行状态。现在按本轮令牌判定事件归属，延迟到达的收尾不再修改状态。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">审批恢复后步骤顺序错乱</strong>：恢复流清空了事件序号计数器，新事件从 1 重新编号并插入到审批前的步骤之前。现在恢复流只清空事件列表，保留计数器。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">审批轮次的正文与准备步骤丢失</strong>：恢复轮从空列表开始，只把后半段写回历史。现在两段快照按节点合并成一条完整回答，刷新后仍然完整。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">同一轮回答被模型读取两次</strong>：一条轨迹内留下多条助手快照，均进入模型上下文。现在同一轨迹只保留一条，正文按顺序幂等拼接。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">取消或断网后思考卡片持续闪烁</strong>：收尾逻辑只处理了部分记录，深度思考与过程旁白没有落定。现在统一收尾入口，并把挂起的步骤标记为已中断。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">第二个子智能体的内容并入第一个名下</strong>：顶层容器合并时缺少身份判定。现在按运行标识认领，工具结果也不会把已完成的卡片改回进行中。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">取消后立即开始新一轮时两个回合并发</strong>：取消时的锁释放被中断，锁留在缓存中直到过期，随后又被误删。现在保证释放流程完成，删除时校验令牌。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">刷新后权限卡持续转圈，输入框一直不可用</strong>：卡片拿不到过期时间，相关判定从未生效。现在过期时间随卡片下发，放弃或过期时在本地完成收尾。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">从工作空间「用 AI 分析」提问后必定弹出「会话仍在后台处理中」</strong>：首次确定用户身份被误判为切换用户，清空了草稿并中断在途流。现在只有两个身份都已确定且不同时才重置会话。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">新建会话时地址中保留上一条会话编号</strong>：清理参数只移除了一项。现在两项一并移除，新会话不会被带回上一轮。</p>
+      <p style="margin:0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">断线重放缺少早期工具调用</strong>：深度思考的心跳帧占满事件日志，早期记录被挤出。现在心跳不再写入日志，重放可以获取完整过程。</p>
+    </section>
+
+    <section style="margin:0 0 16px 0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+      <p style="margin:0 0 10px 0;font-size:15px;font-weight:bold;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        🔐 平台、权限与登录
+      </p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">编辑用户时看不到角色已授予的资源</strong>：页面只展示直接授予的部分，管理员重复勾选后会把继承权限写成直配，角色侧取消授权后该用户仍然保留。现在会显示并标注角色与全员已有的资源，禁止重复勾选，并提供按来源筛选。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">非管理员访问平台 MCP 被直接拒绝</strong>：接口对非管理员一律返回拒绝。现在提供只读视图，地址、鉴权头、创建人账号与探测错误详情不下发。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">服务归属使用不规范大小写可绕过管理员校验</strong>：归属判定只做字符串比较。现在统一归一化，非法值按最严格方式处理。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">本地执行环境可以读到平台密钥</strong>：本地策略下子进程完整继承宿主环境变量，执行一次查看环境的命令即可读到平台加密密钥、数据库口令与大模型密钥，家目录也指向宿主用户目录。现在只透传运行必需的系统变量，家目录指向会话工作区。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">文件与路径校验可被绕过</strong>：图片读取只做前缀比对，可跨用户读取或用软链读到宿主文件；批量下载能把工作区外的文件打进压缩包；工作区根配置为相对路径或根目录时，技能目录会被复制进代码仓库、删除操作作用在宿主根目录。现在图片按真实路径校验归属，下载逐个校验软链，工作区根配置非法值回退默认根并记录告警。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">命令拦截与沙箱降级存在绕过</strong>：命令替换、eval 调用、包装命令与查找命令的执行参数此前不在检查范围内，带组合短参数的强制删除命令会被判为放行；沙箱镜像启动失败时又被当作「工作区已就绪」，命令在宿主目录执行。现在这些写法一律纳入检查，非本地策略下工作区工具不可用，普通对话与 SQL 问答不受影响。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">技能清单在第二轮对话中被截断</strong>：清单按字符数硬切，个人技能排在末尾会最先被移除，模型因此报告「技能不存在」。现在清单使用独立配额、按整行淘汰，并补充「共 N 条，仅保留前 M 条，可用关键词收窄」的说明。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">已挂载或点名的技能被判定为平台使用问题</strong>：附加的平台提示被当作意图判据，模型转而检索平台文档。现在只根据用户原话判断意图，挂载与点名均按白名单执行。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">时间查询工具被判定为重复调用</strong>：注入时间锚点后会移除取时工具。现在工具正常注册，由调用次数熔断处理重复调用。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">页面刷新时品牌图标先显示默认图标</strong>：首帧只能按默认值渲染。现在本地保留品牌快照，没有快照时先显示同尺寸占位。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">iPhone 添加到主屏幕后仍显示默认图标</strong>：桌面图标是构建产物中的固定文件，运行时修改标签页图标对 iOS 无效。现在按品牌配置实时生成，并补充主屏应用名称与主题色。</p>
+    </section>
+
+    <section style="margin:0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+      <p style="margin:0 0 10px 0;font-size:15px;font-weight:bold;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        🛠️ 工具、沙箱与嵌入
+      </p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">工作区准备慢在哪里无法判断</strong>：此前只有一个总耗时，沙箱获取、技能播种与会话初始化各占多少全靠推断。现在拆成五段分别计时，单段超过三秒输出带分解的日志，准备卡片显示策略、技能数与沙箱来源。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">单个会话准备会阻塞其它会话</strong>：技能发现与技能快照播种的同步读写运行在事件循环中，一个会话的准备过程会带停同进程内其它会话的流式输出。现在这些操作改为在线程中执行，技能库扫描改用系统调用更少的方式，未命中的构建按缓存键合并为一次。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">页面已预热沙箱，本轮仍等待约十五秒</strong>：预热按全量技能创建了另一台容器，对话需要的那台从零新建。现在预热与对话使用同一技能身份。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">纯对话轮次仍等待十几秒</strong>：缓存中的沙箱记录被当作仍然存活，触发容器重建。现在只有三十秒内确认过存活才复用。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">沙箱孤儿容器未被清理</strong>：清理请求的筛选参数格式不正确，容器引擎每次返回参数错误，对账流程静默失效。现在改用正确格式，孤儿清理恢复生效，并为 K8s 补充存活探测。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">一台沙箱卡住会阻塞其它沙箱关闭</strong>：关闭超时被写死在函数定义中，修改配置不生效。现在调用时解析超时值，单台八秒超时并并发关闭。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">一键清理没有进行中反馈</strong>：后端逐台串行销毁，几十台需要几十秒且界面无变化。现在按钮显示进行中状态与已等待秒数，列表上方显示状态条，完成后提示回收台数与耗时。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">面板显示的空闲回收时间与配置不一致</strong>：被会话持有引用的沙箱按四倍阈值放宽，页面只显示放大后的数值。现在面板注明「受管引用 · 阈值放宽 4 倍」，与配置项描述一致。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">Office 工具缺少参数说明与可选动作，Word 表格无法读取</strong>：生成参数说明时丢失了工具签名中的枚举与默认值。现在完整保留枚举与说明，并新增整表读取与分页。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">浏览器上传工具调用时报导入错误</strong>：路径校验函数从错误的模块导入。现在改为正确来源，上传与下载恢复可用。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">沙箱中图片附件无法打开，复制消息带出系统元数据</strong>：沙箱与宿主对工作区路径的定义不一致。现在统一路径写法，复制时只包含正文。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">超限文件阻塞上传队列</strong>：预检失败仍占用并发名额，后续合法文件一直排队，上传按钮保持禁用。现在失败即释放名额。</p>
+      <p style="margin:0 0 6px 0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">移动文件时静默覆盖同名文件</strong>：移动操作不是独占的。现在同名会返回「已存在」，公共目录作为来源时直接拒绝。</p>
+      <p style="margin:0;font-size:14px;color:#334155;line-height:1.8;">· <strong style="color:#0f172a;">工作空间独立页上传进度显示为 5000%，公共目录面包屑跳转 404</strong>：进度计算重复乘百分数，面包屑按固定前缀拼接路径。现在按真实路径累加，进度归一。</p>
+    </section>
+
+  </section>
+
+  <!-- 章节三：数据库迁移清单 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 16px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🗄️ 数据库迁移清单
+    </p>
+
+    <p style="margin:0 0 10px 0;font-size:12px;color:#94a3b8;line-height:1.6;">📱 下方表格较宽，移动端可<b>左右滑动</b>查看完整内容</p>
+    <section style="margin:0 0 18px 0;overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid #e2e8f0;border-radius:4px;">
+      <table style="width:100%;min-width:680px;table-layout:fixed;border-collapse:collapse;font-size:13px;line-height:1.7;color:#334155;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <colgroup>
+          <col style="width:120px;">
+          <col style="width:320px;">
+          <col style="width:240px;">
+        </colgroup>
+        <thead>
+          <tr style="background:#0f172a;">
+            <th style="padding:10px;border:1px solid #1e293b;color:#e2e8f0;font-weight:bold;text-align:left;font-size:13px;">版本号</th>
+            <th style="padding:10px;border:1px solid #1e293b;color:#e2e8f0;font-weight:bold;text-align:left;font-size:13px;">变更内容</th>
+            <th style="padding:10px;border:1px solid #1e293b;color:#e2e8f0;font-weight:bold;text-align:left;font-size:13px;">迁移文件</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td style="padding:8px 10px;border:1px solid #e2e8f0;white-space:nowrap;font-family:Consolas,Monaco,monospace;font-weight:bold;color:#0284c7;vertical-align:top;">V223 / V123</td>
+            <td style="padding:8px 10px;border:1px solid #e2e8f0;vertical-align:top;">MCP 工具定义探测与变更留痕：服务表增加最近探测时间、探测状态、连续失败次数与失败原因；工具缓存表增加定义指纹与定义变更时间；新增变更记录表，只保存差异片段，同一改动去重后保留一条，人工确认后才应用</td>
+            <td style="padding:8px 10px;border:1px solid #e2e8f0;font-family:Consolas,Monaco,monospace;font-size:12px;color:#475569;vertical-align:top;word-break:break-all;">
+              MySQL: V223-mcp-definition-change-tracking.sql<br>
+              PG: V123-mcp-definition-change-tracking.sql
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <p style="margin:0;font-size:13px;color:#64748b;line-height:1.7;">
+      💡 升级提示：MySQL 执行 <code style="font-size:12px;background:#f1f5f9;padding:2px 4px;border-radius:2px;">bash db-prod/apply-sql.sh</code>，PostgreSQL 执行 <code style="font-size:12px;background:#f1f5f9;padding:2px 4px;border-radius:2px;">bash db-prod-pg/apply-sql.sh</code>，脚本包含幂等检查、断点续跑与结构校验。本版 <strong style="color:#b45309;">1 组迁移，按版本号顺序执行即可，无先后依赖</strong>；两套脚本不可混用。本版无预留编号，变更记录表由既有日志清理任务按天裁剪，不建触发式清理。
+    </p>
+  </section>
+
+  <!-- 章节四：平滑升级指南 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 16px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      📖 平滑升级指南 (Upgrade Guide)
+    </p>
+    <p style="margin:0 0 14px 0;font-size:14px;color:#334155;line-height:1.8;">
+      按以下步骤可升级至 <strong style="color:#0f172a;">v1.0.25.0</strong>。本版新增 1 组数据库迁移，需要先执行迁移再启动服务；本版无依赖升级。
+    </p>
+
+    <section style="margin:0 0 18px 0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+      <p style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        方式一：源码拉取升级（开发与虚机部署）
+      </p>
+      <section style="margin:0;padding:12px;background:#0f172a;border-radius:4px;color:#e2e8f0;font-family:Consolas,Monaco,monospace;font-size:12px;line-height:1.7;overflow-x:auto;-webkit-overflow-scrolling:touch;">
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 1. 同步拉取主分支最新代码</p>
+        <p style="margin:0 0 8px 0;color:#38bdf8;">git fetch origin &amp;&amp; git checkout main &amp;&amp; git pull origin main</p>
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 2. 执行数据库结构迁移 (MySQL / PG)</p>
+        <p style="margin:0 0 8px 0;color:#38bdf8;">bash db-prod/apply-sql.sh  # PG: bash db-prod-pg/apply-sql.sh</p>
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 3. 更新依赖环境并启动本地服务（本版无依赖升级）</p>
+        <p style="margin:0;color:#38bdf8;">poetry install --no-root &amp;&amp; ./dev.sh</p>
+      </section>
+    </section>
+
+    <section style="margin:0 0 18px 0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+      <p style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        方式二：Docker 容器化升级（生产环境推荐）
+      </p>
+      <section style="margin:0;padding:12px;background:#0f172a;border-radius:4px;color:#e2e8f0;font-family:Consolas,Monaco,monospace;font-size:12px;line-height:1.7;overflow-x:auto;-webkit-overflow-scrolling:touch;">
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 1. 执行数据库增量升级 (宿主或临时容器)</p>
+        <p style="margin:0 0 8px 0;color:#38bdf8;">bash db-prod/apply-sql.sh  # PG: bash db-prod-pg/apply-sql.sh</p>
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 2. 导入官方 Release 镜像归档（x86_64 / ARM64 按架构选择）</p>
+        <p style="margin:0 0 8px 0;color:#38bdf8;">docker load -i nanzi-ai-agent_1.0.25.0_linux-amd64_*.tar</p>
+        <p style="margin:0 0 8px 0;color:#38bdf8;">docker load -i nanzi-ai-agent_1.0.25.0_linux-arm64_*.tar</p>
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 3. 重启容器服务</p>
+        <p style="margin:0;color:#38bdf8;">./start-nanzi-ai-agent.sh</p>
+      </section>
+    </section>
+
+    <section style="margin:0 0 12px 0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;">
+      <p style="margin:0 0 8px 0;font-size:15px;font-weight:bold;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        方式三：升级后自检
+      </p>
+      <section style="margin:0;padding:12px;background:#0f172a;border-radius:4px;color:#e2e8f0;font-family:Consolas,Monaco,monospace;font-size:12px;line-height:1.7;overflow-x:auto;-webkit-overflow-scrolling:touch;">
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 1. 确认迁移已应用（定义变更表已存在）</p>
+        <p style="margin:0 0 8px 0;color:#38bdf8;">bash db-prod/apply-sql.sh  # 重复执行会跳过已应用的版本</p>
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 2. 打开 MCP 管理页，对任一服务执行「立即探测」，确认「定义变更」页签能显示结果</p>
+        <p style="margin:0 0 8px 0;color:#38bdf8;"># 3. 在凭据中心打开脚本通道的两道开关，用 skill 脚本取一次值</p>
+        <p style="margin:0 0 4px 0;color:#94a3b8;"># 4. 打开「系统配置与诊断-安全沙箱」的实例弹层，确认容器列表与一键清理可用</p>
+        <p style="margin:0;color:#38bdf8;"># 5. 发送一条纯对话，确认「工作区准备」中的沙箱状态为按需拉起</p>
+      </section>
+    </section>
+
+    <p style="margin:0;font-size:13px;color:#64748b;line-height:1.7;">
+      ✅ 升级后请依次确认：① 关于面板可以检查到新版本，更新日志在弹层中可读；② 平台技能与平台 MCP 页签对普通账号可见且为只读；③ 点击审批确认后输入框不会提前解锁；④ 我的任务显示四种状态与成功率；⑤ 聊天日志标注了 AI 回复所属的智能体；⑥ 前端类型检查使用 npm run typecheck。
+    </p>
+  </section>
+
+  <!-- 统计指标卡片 -->
+  <section style="margin:0 0 28px 0;padding:16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;">
+    <p style="margin:0 0 10px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.5;">📊 版本统计速览 (Release Metrics)</p>
+    <div style="font-size:13px;color:#475569;line-height:1.9;">
+      <div>• <strong>版本编号</strong>：v1.0.25.0</div>
+      <div>• <strong>Commit 范围</strong>：<code style="background:#e2e8f0;padding:1px 4px;border-radius:2px;">777e1b73</code> ... <code style="background:#e2e8f0;padding:1px 4px;border-radius:2px;">9c98ad71</code>（v1.0.24 发布点之后）</div>
+      <div>• <strong>累计提交</strong>：86 个 Commits（76 个非 Merge 提交、10 个合并 PR：#334 ~ #343）</div>
+      <div>• <strong>变更文件</strong>：638 个文件（+73,438 行新增，-10,516 行删除）</div>
+      <div>• <strong>数据库迁移</strong>：MySQL V223（1 组）/ PG V123（1 组）</div>
+      <div>• <strong>依赖升级</strong>：本版无依赖变更（仅前端 build 与 typecheck 脚本口径调整）</div>
+      <div>• <strong>测试覆盖</strong>：全量 pytest tests/ 16,872 项通过（13 项跳过、0 失败）；前端最近一次全量 5,654 项通过（1 项跳过）</div>
+      <div>• <strong>质量门禁</strong>：统一使用 CI 同款 vue-tsc -b，本版退出码 0；根目录 vue-tsc --noEmit 的误判已在 CI 与本地口径上纠正</div>
+    </div>
+  </section>
+
+  <!-- 结语区 -->
+  <section style="margin:24px 0 10px 0;text-align:center;">
+    <p style="margin:0 0 8px 0;font-size:15px;color:#0f172a;font-weight:bold;">
+      感谢每一位在生产级 AI 方向持续投入的开发者。
+    </p>
+    <p style="margin:0;font-size:13.5px;color:#64748b;line-height:1.8;">
+      欢迎在 GitHub 关注项目，参与社群交流与代码共建。
+    </p>
+  </section>
+
+</section>

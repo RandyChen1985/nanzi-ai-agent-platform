@@ -122,7 +122,7 @@ def test_ordinary_notification_opens_markdown_detail_while_saved_report_jumps():
     assert "notification-detail-body" in bell
     assert '<CanvasMarkdownRenderer' in bell
     assert ":content=\"detailContent\"" in bell
-    assert "⭐ 固化报表" in bell
+    assert "⭐ 固化报表" in bell, "固化报表类通知要带星标，和普通站内消息区分"
     assert "openNotification" in bell
     assert "detailItem.value = item" in bell
     assert "if (!isSavedReportNotification(item)) {\n    closeNotifications();\n  }" in bell
@@ -142,3 +142,17 @@ def test_notification_detail_renders_mermaid_and_echarts_via_canvas_markdown():
     assert "chart|echarts|json" in renderer
     assert "mermaid" in renderer
     assert "graph|flowchart|sequenceDiagram" in renderer
+
+
+def test_task_notification_routes_non_admin_and_user_mode_to_my_tasks():
+    """用户模式或缺少 menu:task_center 的普通用户点任务通知不能跳 /dashboard/tasks 撞守卫。"""
+    bell = (ROOT / "frontend/src/components/PortalNotificationBell.vue").read_text(encoding="utf-8")
+
+    assert "resolveTaskCenterRoutePath" in bell
+    assert "extractNumericTaskId" in bell
+    assert '"/dashboard/my-tasks"' in bell
+    assert '"/dashboard/tasks"' in bell
+    assert "menu:task_center" in bell
+    assert "resolveInitialUiMode" in bell
+    assert "getCachedUiModeBlocked" in bell
+    assert "useUiMode" in bell

@@ -10,6 +10,7 @@ import inspect
 import json
 import logging
 import os
+import shlex
 import re
 import shutil
 import tempfile
@@ -23,6 +24,7 @@ from app.services.ai.runtime.agentscope.build_progress import BuildStageTimer
 from app.services.ai.runtime.agentscope.tool_timeout import (
     apply_sandbox_gateway_timeout,
 )
+from app.services.ai.runtime.sandbox_errors import SandboxUnavailableError
 from app.services.ai.tools.registry import AGENTSCOPE_BUILTIN_TOOL_ALIASES
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,9 @@ _k8s_workspace_cache: dict[str, Any] = {}
 _k8s_workspace_refcounts: dict[str, int] = {}
 _k8s_workspace_locks: dict[str, asyncio.Lock] = {}
 _k8s_workspace_last_used: dict[str, float] = {}
+#: 最近一次确认「K8s 沙箱 Pod 确实还在运行」的探测时间（monotonic），见
+#: :data:`K8S_WORKSPACE_ALIVE_PROBE_TTL_SECONDS`。
+_k8s_workspace_verified_at: dict[str, float] = {}
 _k8s_workspace_reaper_task: asyncio.Task[None] | None = None
 _workspace_sandbox_refs: dict[str, str] = {}
 #: 未命中的工作区准备按 cache_key 单飞（见 :func:`_await_workspace_build`）：preflight
@@ -196,6 +201,13 @@ DOCKER_WORKSPACE_ALIVE_PROBE_TTL_SECONDS = 30.0
 #: 单次存活探测的超时（秒）。探测发生在 ``cache_key`` 锁内，daemon 卡住时不能让它
 #: 把该沙箱上所有请求一起拖死：超时按「还活着」处理，宁可多跑一盘 404 也不锁死。
 DOCKER_WORKSPACE_ALIVE_PROBE_TIMEOUT_SECONDS = 5.0
+#: K8s 缓存命中沙箱的存活探测 TTL 与单次探测超时（与 Docker 侧同口径）。
+K8S_WORKSPACE_ALIVE_PROBE_TTL_SECONDS = 30.0
+K8S_WORKSPACE_ALIVE_PROBE_TIMEOUT_SECONDS = 5.0
+#: 进程优雅退出（shutdown）时并发关闭单个沙箱的超时上限（秒）。
+#: ``docker stop`` 默认只给 10 秒宽限期，Linux 下单个 Docker 容器 close() 还要
+#: 执行 ``chown -R``（最长 10s），串行关闭极易被 SIGKILL 打断并遗留孤儿容器。
+SANDBOX_SHUTDOWN_CLOSE_TIMEOUT_SECONDS = 8.0
 K8S_WORKSPACE_IDLE_SECONDS = 900.0
 K8S_WORKSPACE_REAPER_INTERVAL_SECONDS = 60.0
 
@@ -230,20 +242,23 @@ async def resolve_effective_sandbox_idle_seconds(*, default_seconds: float) -> f
 _effective_sandbox_idle_seconds = resolve_effective_sandbox_idle_seconds
 
 
-class DockerSandboxUnavailableError(RuntimeError):
+class DockerSandboxUnavailableError(SandboxUnavailableError):
     """Docker 沙箱未能初始化，调用方不得回退到宿主 Bash。"""
 
     def __init__(
         self,
         message: str,
         *,
+        policy: str = "docker",
         reason_code: str = "docker_workspace_start_failed",
         user_message: str | None = None,
     ) -> None:
-        super().__init__(message)
-        self.reason_code = reason_code
-        self.user_message = user_message or (
-            "Docker 沙箱不可用，Bash 未执行。请检查 Docker daemon、镜像和权限。"
+        super().__init__(
+            message,
+            policy=policy,
+            reason_code=reason_code,
+            user_message=user_message
+            or "Docker 沙箱不可用，Bash 未执行。请检查 Docker daemon、镜像和权限。",
         )
 
 
@@ -445,11 +460,143 @@ def discover_platform_skill_paths(
     return paths
 
 
+#: 后台配置的 ``agentscope_workspace_root`` 绝不能**恰好等于**的系统目录。
+#:
+#: 拦的不是"越权读写"（那由 ``fs_access`` 负责），而是"工作区根本身就选在系统目录"：
+#: 一旦踩中，技能播种与会话目录会直接写进 ``/`` 或 ``/etc``，空闲回收还会对着系统
+#: 目录做 rmtree。``/app`` 只在这里拦——它的子孙（容器内默认的
+#: ``/app/data/agent_workspaces``）是合法值。
+_PROTECTED_WORKSPACE_ROOT_EXACT = frozenset(
+    {
+        "/",
+        "/Applications",
+        "/Library",
+        "/System",
+        "/Users",
+        "/app",
+        "/bin",
+        "/boot",
+        "/data",
+        "/dev",
+        "/etc",
+        "/home",
+        "/lib",
+        "/lib64",
+        "/media",
+        "/mnt",
+        "/opt",
+        "/private",
+        "/proc",
+        "/root",
+        "/run",
+        "/sbin",
+        "/srv",
+        "/sys",
+        "/tmp",
+        "/usr",
+        "/var",
+        "/workspace",
+    }
+)
+
+#: 绝不允许工作区根落在其**内部**的系统目录（比上面更严：子孙也不许）。
+#:
+#: ``/var`` 与 ``/private`` 刻意只出现在上面的 exact 名单里：macOS 的 ``/tmp``、
+#: ``/var/folders`` 经 realpath 解析后都在 ``/private`` 下，若列为前缀会把测试临时
+#: 目录、正常部署路径一并误杀。
+_PROTECTED_WORKSPACE_ROOT_PREFIXES = (
+    "/Applications",
+    "/Library",
+    "/System",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/proc",
+    "/root",
+    "/sbin",
+    "/sys",
+    "/usr",
+)
+
+
+def _repository_root_dir() -> str:
+    """平台代码根目录（``workspace.py`` 往上 5 层到仓库根）。"""
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), *[os.pardir] * 5))
+
+
+#: 已经就"配置值非法"告警过的原始值。
+#:
+#: ``resolve_workspace_root()`` 在每次构建会话工作区时都会被调用，若配置一直非法，
+#: 逐次打 error 日志会把日志刷满。这里只对**第一次**见到的非法值告警；集合本身有
+#: 上限，避免长期运行下无限增长。
+_WARNED_BAD_WORKSPACE_ROOTS: set[str] = set()
+_WARNED_BAD_WORKSPACE_ROOTS_LIMIT = 16
+
+
+def workspace_root_config_error(raw: Any) -> str | None:
+    """校验后台配置的工作区根，返回错误原因；合法时返回 ``None``。
+
+    历史实现是 ``os.path.abspath(str(raw))`` 照单全收，于是：
+
+    * 配成相对路径 ``20`` 得到 ``<cwd>/20``——单测把 ``ConfigService.get`` 一刀切
+      成返回 ``"20"`` 时，技能快照就被 copytree 进了仓库根（仓库根 ``./20/admin__1/``
+      就是这么来的）；
+    * 配成 ``/`` 得到根目录，后续 ``makedirs`` / 写入直接落到宿主根。
+
+    这类值必须忽略并回退 ``default_workspace_root()``，绝不能"照配执行"。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return "空值"
+    if any(char in text for char in ("\n", "\r", "\t", "\0")):
+        return "包含控制字符或换行"
+    if not os.path.isabs(text):
+        return "不是绝对路径"
+    # 同时看"字面规范路径"与"解引用软链接后的路径"：前者给出可读的拒绝理由
+    # （`/etc` 不会被 macOS 解析成 `/private/etc` 而误导管理员），后者防软链接绕过。
+    literal = os.path.normpath(os.path.abspath(text))
+    resolved = os.path.normpath(os.path.realpath(text))
+    for candidate in (literal, resolved):
+        if candidate in _PROTECTED_WORKSPACE_ROOT_EXACT:
+            return "指向系统敏感目录"
+        for prefix in _PROTECTED_WORKSPACE_ROOT_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + os.sep):
+                return f"位于系统目录 {prefix} 下"
+    repository_root = os.path.normpath(os.path.realpath(_repository_root_dir()))
+    for candidate in {literal, resolved}:
+        if candidate == repository_root:
+            return "指向平台代码根目录"
+        if repository_root.startswith(candidate + os.sep):
+            return "是平台代码根目录的上级目录"
+    if len([part for part in literal.split(os.sep) if part]) < 2:
+        return "层级过浅"
+    return None
+
+
 async def resolve_workspace_root(*, ensure_exists: bool = True) -> str:
     try:
         from app.services.config_service import ConfigService
 
         raw = await ConfigService.get("agentscope_workspace_root")
+        if raw:
+            # 先校验再 abspath：非法值（相对路径、系统根、代码根）一律回退默认根。
+            config_error = workspace_root_config_error(raw)
+            if config_error:
+                if str(raw) not in _WARNED_BAD_WORKSPACE_ROOTS:
+                    if len(_WARNED_BAD_WORKSPACE_ROOTS) >= _WARNED_BAD_WORKSPACE_ROOTS_LIMIT:
+                        _WARNED_BAD_WORKSPACE_ROOTS.clear()
+                    _WARNED_BAD_WORKSPACE_ROOTS.add(str(raw))
+                    logger.error(
+                        "[workspace] 忽略非法的 agentscope_workspace_root=%r（%s），"
+                        "回退默认工作区根 %s。请在系统配置中填写部署时真实存在的绝对路径。",
+                        raw,
+                        config_error,
+                        default_workspace_root(),
+                    )
+                raw = None
         if raw:
             configured = os.path.abspath(str(raw))
             # 个人技能源由 default_workspace_root() 拼接（不读该配置），二者不一致时
@@ -2914,6 +3061,18 @@ def _sandbox_workspace_id_pattern(user_key: str) -> str:
     return rf"(?:{'|'.join(sorted(variants))})"
 
 
+def _docker_workspace_label_filters() -> dict[str, list[str]]:
+    """构造符合 Docker Engine API 规范的容器标签过滤条件。
+
+    Docker ``/containers/json`` 的 ``filters`` 要求 ``map[string][]string``，而
+    ``aiodocker.containers.DockerContainers.list`` 不会调用 ``clean_filters``，
+    若传入标量字符串 ``{"label": "agentscope.workspace=true"}`` 会被直接序列化
+    成非数组 JSON，Docker Daemon 100% 返回 400 Bad Request，导致孤儿清理与标签
+    反查全部失效。因此这里始终返回单元素列表。
+    """
+    return {"label": ["agentscope.workspace=true"]}
+
+
 async def _docker_sandbox_container_names(
     client: Any,
     *,
@@ -2955,10 +3114,10 @@ async def _docker_sandbox_container_names(
     pattern = _sandbox_workspace_id_pattern(user_key)
     try:
         listed = await client.containers.list(
-            all=True, filters={"label": "agentscope.workspace=true"}
+            all=True, filters=_docker_workspace_label_filters()
         )
     except Exception as exc:  # noqa: BLE001
-        logger.debug("[workspace] Docker label scan for %s failed: %s", user_key, exc)
+        logger.warning("[workspace] Docker label scan for %s failed: %s", user_key, exc)
         listed = []
     # 标签扫描命中的容器按创建时间倒序：技能集合变了之后，**最新**的那台才是当前技能
     # 集合对应的沙箱；没有 Created 字段（老 API/测试替身）时保持列表原序。
@@ -3047,12 +3206,12 @@ def _resolve_sandbox_user_key(
 
 
 async def _docker_workspace_container_alive(workspace: Any) -> bool:
-    """容器是否**真的**还在；只把 404 判成「不在」。
+    """容器是否**真的**在运行；404 或非运行/僵死态（Exited/Dead/OOMKilled/Paused）判成「不在」。
 
-    ``is_alive`` 不反映外部删除（``docker rm`` / daemon prune / OOM / 别的实例
-    ``create_or_replace``），所以这里问一次 Docker。其它异常一律判「还在」：探测本身
-    失败（daemon 抖动、超时、权限）不该触发重建——重建会 ``create_or_replace`` 掉一台
-    可能好着的容器，代价远大于多跑一盘 404。
+    ``is_alive`` 不反映外部删除、OOMKill 或异常退出（``docker rm`` / daemon prune /
+    OOM / 别的实例 ``create_or_replace``），所以这里问一次 Docker 并检查 ``State``。
+    其它异常一律判「还在」：探测本身失败（daemon 抖动、超时、权限）不该触发重建——
+    重建会 ``create_or_replace`` 掉一台可能好着的容器，代价远大于多跑一盘 404。
     """
     container = getattr(workspace, "_container", None)
     show = getattr(container, "show", None)
@@ -3061,9 +3220,20 @@ async def _docker_workspace_container_alive(workspace: Any) -> bool:
     try:
         result = show()
         if inspect.isawaitable(result):
-            await asyncio.wait_for(
+            details = await asyncio.wait_for(
                 result, timeout=DOCKER_WORKSPACE_ALIVE_PROBE_TIMEOUT_SECONDS
             )
+        else:
+            details = result
+        if isinstance(details, dict):
+            state = details.get("State")
+            if isinstance(state, dict):
+                if state.get("Dead") is True or state.get("OOMKilled") is True:
+                    return False
+                if state.get("Paused") is True:
+                    return False
+                if "Running" in state and not state.get("Running"):
+                    return False
         return True
     except asyncio.TimeoutError:
         logger.debug("[workspace] container liveness probe timed out (treated as alive)")
@@ -3268,6 +3438,76 @@ async def _evict_docker_workspace_cache_entry(
     return 1 if sandbox_ws is not None else 0
 
 
+async def _k8s_workspace_pod_alive(workspace: Any) -> bool:
+    """K8s 沙箱 Pod 是否**真的**还在运行；404 / Terminating / 终态判成「不在」。
+
+    与 :func:`_docker_workspace_container_alive` 同口径：``is_alive`` 只是进程内
+    布尔属性，Pod 被驱逐（Evicted）、节点重启、OOM 进入 Failed 或被人工删除后它仍为
+    True。只有拿到明确的非空 ``pod_name`` 时才发集群读请求；集群不可达、无凭据或超时
+    一律保守按「还活着」处理，避免抖动时误重建。
+    """
+    raw_pod_name = getattr(workspace, "_pod_name", None)
+    if not isinstance(raw_pod_name, str) or not raw_pod_name.strip():
+        raw_pod_name = getattr(workspace, "pod_name", None)
+    if not isinstance(raw_pod_name, str) or not raw_pod_name.strip():
+        return getattr(workspace, "is_alive", True) is not False
+    pod_name = raw_pod_name.strip()
+
+    raw_namespace = getattr(workspace, "_namespace", None)
+    if not isinstance(raw_namespace, str) or not raw_namespace.strip():
+        raw_namespace = getattr(workspace, "namespace", None)
+    if isinstance(raw_namespace, str) and raw_namespace.strip():
+        namespace = raw_namespace.strip()
+    else:
+        from app.services.ai.runtime.agentscope.k8s_workspace import (
+            resolve_sandbox_namespace,
+        )
+
+        namespace = resolve_sandbox_namespace(None)
+
+    try:
+        from app.services.ai.runtime.agentscope.k8s_workspace import (
+            read_k8s_sandbox_pod,
+        )
+
+        info = await asyncio.wait_for(
+            read_k8s_sandbox_pod(namespace=namespace, pod_name=pod_name),
+            timeout=K8S_WORKSPACE_ALIVE_PROBE_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.debug("[workspace] k8s pod liveness probe timed out (treated as alive)")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "[workspace] k8s pod liveness probe failed (treated as alive): %s", exc
+        )
+        return True
+
+    if not isinstance(info, dict) or not info.get("available"):
+        return True
+    if info.get("found") is False:
+        return False
+    if info.get("deleting") is True:
+        return False
+    phase = str(info.get("phase") or "").strip()
+    if phase in {"Failed", "Succeeded", "Unknown"}:
+        return False
+    return True
+
+
+def _k8s_sandbox_confirmed_alive(cache_key: str) -> bool:
+    """缓存里的 K8s 沙箱是否**刚被确认还活着**（存活探测窗口之内）。
+
+    与 :func:`_docker_sandbox_confirmed_alive` 保持同口径：刚创建或最近
+    :data:`K8S_WORKSPACE_ALIVE_PROBE_TTL_SECONDS` 内探测存活才允许构建路径直接复用，
+    否则走惰性代理，避免过期条目在纯对话首 token 前当场重建 Pod。
+    """
+    verified_at = _k8s_workspace_verified_at.get(cache_key, 0.0)
+    if not verified_at:
+        return False
+    return (time.monotonic() - verified_at) < K8S_WORKSPACE_ALIVE_PROBE_TTL_SECONDS
+
+
 async def _acquire_k8s_workspace(
     *,
     root: str,
@@ -3278,11 +3518,27 @@ async def _acquire_k8s_workspace(
 
     与 Docker 侧同一约定：Pod 名与 subPath 技能目录都带技能集合令牌，物理沙箱与缓存
     条目一一对应（否则第二个集合会 ``_ensure_pod`` 掉第一个集合正在用的 Pod）。
+    命中缓存时按 :data:`K8S_WORKSPACE_ALIVE_PROBE_TTL_SECONDS` 做一次存在性与运行态
+    探测，Pod 被驱逐/删除/进入 Failed 时就地逐出并重建。
     """
     cache_key = _k8s_workspace_cache_key(root, user_key, skill_paths)
     lock = _k8s_workspace_locks.setdefault(cache_key, asyncio.Lock())
+    stale: tuple[Any, list[Any]] | None = None
     async with lock:
         workspace = _k8s_workspace_cache.get(cache_key)
+        if workspace is not None and getattr(workspace, "is_alive", True) is not False:
+            now = time.monotonic()
+            verified_at = _k8s_workspace_verified_at.get(cache_key, 0.0)
+            if now - verified_at >= K8S_WORKSPACE_ALIVE_PROBE_TTL_SECONDS:
+                if await _k8s_workspace_pod_alive(workspace):
+                    _k8s_workspace_verified_at[cache_key] = now
+                else:
+                    logger.warning(
+                        "[workspace] K8s 沙箱 Pod 已不存在或进入异常终态，逐出并重建: %s",
+                        cache_key,
+                    )
+                    stale = _drop_k8s_workspace_entry_locked(cache_key)
+                    workspace = None
         if workspace is None or getattr(workspace, "is_alive", True) is False:
             workspace = await _policy_k8s_workspace(
                 skill_paths,
@@ -3292,10 +3548,23 @@ async def _acquire_k8s_workspace(
             )
             _k8s_workspace_cache[cache_key] = workspace
             _k8s_workspace_refcounts[cache_key] = 0
+            _k8s_workspace_verified_at[cache_key] = time.monotonic()
         _k8s_workspace_refcounts[cache_key] = (
             _k8s_workspace_refcounts.get(cache_key, 0) + 1
         )
         _k8s_workspace_last_used[cache_key] = time.monotonic()
+
+    if stale is not None:
+        stale_sandbox, stale_pairs = stale
+        closed_ids: set[int] = set()
+        to_close: list[Any] = [stale_sandbox]
+        for cached in stale_pairs:
+            to_close.extend(_normalize_workspace_pair(cached))
+        for item in to_close:
+            if item is None or id(item) in closed_ids:
+                continue
+            closed_ids.add(id(item))
+            await _close_workspace_safely(item, reason="k8s pod disappeared or unhealthy")
     return workspace, cache_key
 
 
@@ -3307,6 +3576,7 @@ def _drop_k8s_workspace_entry_locked(cache_key: str) -> tuple[Any, list[Any]]:
     sandbox = _k8s_workspace_cache.pop(cache_key, None)
     _k8s_workspace_refcounts.pop(cache_key, None)
     _k8s_workspace_last_used.pop(cache_key, None)
+    _k8s_workspace_verified_at.pop(cache_key, None)
     pairs: list[Any] = []
     for workspace_cache_key, sandbox_ref in list(_workspace_sandbox_refs.items()):
         if sandbox_ref != cache_key:
@@ -3707,10 +3977,16 @@ def _prune_idle_workspace_locks() -> int:
 #: 进程看来同样"无人认领"。多副本部署必须把 ``sandbox_orphan_reconcile`` 设为 false
 #: （或先把活跃沙箱注册表搬到 Redis），否则副本之间会互删正在使用的沙箱。
 SANDBOX_ORPHAN_RECONCILE_KEY = "sandbox_orphan_reconcile"
-#: 只有创建时间超过它才允许回收：新建中的沙箱（含另一路并发刚拉起的）绝不动。
+#: 只有创建时间超过它才允许回收运行中的孤儿沙箱：新建中的沙箱（含另一路并发刚拉起的）绝不动。
 SANDBOX_ORPHAN_MIN_AGE_SECONDS = 1800.0
 #: 对账周期：与空闲回收同一循环，但按更长的间隔执行（默认 10 分钟）。
 SANDBOX_ORPHAN_RECONCILE_INTERVAL_SECONDS = 600.0
+#: 明确进入终态的僵死沙箱（Docker Exited/Dead，K8s Failed/Succeeded/Unknown）回收前的宽限期（秒）。
+SANDBOX_ZOMBIE_TERMINAL_MIN_AGE_SECONDS = 60.0
+#: Docker 卡在 Created（尚未启动）超过该时长视为启动失败僵死容器（秒）。
+SANDBOX_ZOMBIE_CREATED_MIN_AGE_SECONDS = 300.0
+#: K8s 沙箱 Pod 卡在 Pending 超过该时长视为调度/拉镜像/挂载失败僵死 Pod（秒）。
+SANDBOX_K8S_PENDING_ZOMBIE_SECONDS = 600.0
 
 
 async def _orphan_reconcile_enabled() -> bool:
@@ -3742,6 +4018,94 @@ def _live_sandbox_workspace_ids(cache: dict[str, Any]) -> set[str]:
     return workspace_ids
 
 
+def _snapshot_cached_sandboxes(
+    cache: dict[str, Any],
+    last_used_map: dict[str, float],
+) -> dict[str, list[tuple[str, float | None, str | None]]]:
+    """快照本进程缓存条目：``workspace_id -> [(cache_key, last_used, container_id), ...]``。
+
+    供对账清理僵死沙箱时做并发防误删校验：若扫描与逐出之间已有请求并发重建了
+    新沙箱（``last_used`` 变化或容器 ID 变化），绝不能把刚建好的新沙箱误逐出。
+    """
+    snapshot: dict[str, list[tuple[str, float | None, str | None]]] = {}
+    for cache_key, workspace in list(cache.items()):
+        wid = getattr(workspace, "_platform_workspace_id", None) or getattr(
+            workspace, "workspace_id", None
+        )
+        if not wid:
+            continue
+        container_id = getattr(workspace, "_platform_container_id", None)
+        if not container_id:
+            container_obj = getattr(workspace, "_container", None)
+            raw_cid = getattr(container_obj, "id", None)
+            container_id = str(raw_cid) if isinstance(raw_cid, str) and raw_cid else None
+        snapshot.setdefault(str(wid), []).append(
+            (cache_key, last_used_map.get(cache_key), container_id)
+        )
+    return snapshot
+
+
+async def _is_sandbox_policy_active(expected_policy: str) -> bool:
+    """尽力判断当前生效的沙箱策略是否为 ``expected_policy``（用于降噪非当前策略的连接告警）。"""
+    try:
+        from app.services.config_service import (
+            ConfigService,
+            resolve_effective_sandbox_policy,
+        )
+
+        effective = resolve_effective_sandbox_policy(
+            await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL),
+            SANDBOX_POLICY_LOCAL,
+        )
+        return effective == expected_policy
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _docker_container_zombie_reason(
+    raw: Any,
+    *,
+    age: float,
+    terminal_min_age: float = SANDBOX_ZOMBIE_TERMINAL_MIN_AGE_SECONDS,
+    created_min_age: float = SANDBOX_ZOMBIE_CREATED_MIN_AGE_SECONDS,
+) -> str | None:
+    """判断 Docker 容器列表项是否处于明确的僵死/异常终态。
+
+    ``/containers/json`` 返回的 ``State`` 为小写状态字符串（如 ``running``、
+    ``exited``、``dead``、``created``）。已终止或长期未启动的容器无论是否在进程
+    缓存中都无法继续服务，清理它们在多副本部署下同样安全。
+    """
+    if not isinstance(raw, dict):
+        return None
+    state = str(raw.get("State") or "").strip().lower()
+    if state in {"exited", "dead"} and age >= terminal_min_age:
+        return f"state={state}"
+    if state == "created" and age >= created_min_age:
+        return "state=created_stuck"
+    return None
+
+
+def _k8s_pod_zombie_reason(
+    pod: Any,
+    *,
+    age: float,
+    terminal_min_age: float = SANDBOX_ZOMBIE_TERMINAL_MIN_AGE_SECONDS,
+    pending_min_age: float = SANDBOX_K8S_PENDING_ZOMBIE_SECONDS,
+) -> str | None:
+    """判断 K8s Pod 是否处于明确的僵死/异常终态（含 Evicted 与卡死 Pending）。"""
+    metadata = getattr(pod, "metadata", None)
+    if getattr(metadata, "deletion_timestamp", None):
+        return None
+    status = getattr(pod, "status", None)
+    phase = str(getattr(status, "phase", "") or "").strip()
+    if phase in {"Failed", "Succeeded", "Unknown"} and age >= terminal_min_age:
+        reason = str(getattr(status, "reason", "") or "").strip()
+        return f"phase={phase}({reason})" if reason else f"phase={phase}"
+    if phase == "Pending" and age >= pending_min_age:
+        return "phase=Pending_stuck"
+    return None
+
+
 def _container_label(container: Any, key: str) -> str:
     """从 aiodocker 容器对象上读一个 label（兼容测试替身与真实返回）。"""
     raw = getattr(container, "_container", None)
@@ -3762,8 +4126,18 @@ async def reconcile_orphan_docker_workspaces(
     *,
     min_age_seconds: float = SANDBOX_ORPHAN_MIN_AGE_SECONDS,
     now: float | None = None,
+    reclaim_running_orphans: bool = True,
+    zombie_terminal_min_age_seconds: float = SANDBOX_ZOMBIE_TERMINAL_MIN_AGE_SECONDS,
+    zombie_created_min_age_seconds: float = SANDBOX_ZOMBIE_CREATED_MIN_AGE_SECONDS,
 ) -> int:
-    """回收本进程不再认知的 Docker 沙箱容器，返回回收数量。
+    """回收孤儿与僵死 Docker 沙箱容器，返回回收数量。
+
+    覆盖两类目标：
+    1. **僵死/异常终态容器**（``exited`` / ``dead`` / 卡死 ``created``）：无论是否仍在
+       进程注册表中、无论 ``reclaim_running_orphans`` 是否开启都直接清理，并同步摘除
+       本进程缓存条目；
+    2. **运行中孤儿容器**：仅在 ``reclaim_running_orphans=True`` 时回收不在本进程
+       注册表且物理创建超过 ``min_age_seconds`` 的容器。
 
     任何一步失败都只告警：对账是尽力而为的清理，绝不能影响正常的沙箱创建与回收。
     """
@@ -3774,15 +4148,21 @@ async def reconcile_orphan_docker_workspaces(
         return 0
 
     current = time.time() if now is None else now
-    live_ids = _live_sandbox_workspace_ids(_docker_workspace_cache)
+    cached_snapshot = _snapshot_cached_sandboxes(
+        _docker_workspace_cache, _docker_workspace_last_used
+    )
+    live_ids = set(cached_snapshot.keys())
     client: Any | None = None
     try:
         client = aiodocker.Docker()
         listed = await client.containers.list(
-            all=True, filters={"label": "agentscope.workspace=true"}
+            all=True, filters=_docker_workspace_label_filters()
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("[workspace] orphan container scan failed: %s", exc)
+        if await _is_sandbox_policy_active(SANDBOX_POLICY_DOCKER):
+            logger.warning("[workspace] orphan container scan failed: %s", exc)
+        else:
+            logger.debug("[workspace] orphan container scan skipped (docker unavailable): %s", exc)
         if client is not None:
             with contextlib.suppress(Exception):
                 await client.close()
@@ -3792,7 +4172,7 @@ async def reconcile_orphan_docker_workspaces(
     try:
         for item in listed or []:
             workspace_id = _container_label(item, "agentscope.workspace.id")
-            if not workspace_id or workspace_id in live_ids:
+            if not workspace_id:
                 continue
             raw = getattr(item, "_container", None)
             try:
@@ -3800,25 +4180,63 @@ async def reconcile_orphan_docker_workspaces(
             except (TypeError, ValueError):
                 created = 0.0
             # 拿不到创建时间就保守跳过：宁可留一台孤儿，也不能误删刚拉起的沙箱。
-            if created <= 0 or current - created < min_age_seconds:
+            if created <= 0:
                 continue
+            age = current - created
+            zombie_reason = _docker_container_zombie_reason(
+                raw,
+                age=age,
+                terminal_min_age=zombie_terminal_min_age_seconds,
+                created_min_age=zombie_created_min_age_seconds,
+            )
+            is_running_orphan = (
+                reclaim_running_orphans
+                and workspace_id not in live_ids
+                and age >= min_age_seconds
+            )
+            if not zombie_reason and not is_running_orphan:
+                continue
+
+            evicted = 0
+            if zombie_reason and workspace_id in cached_snapshot:
+                item_id = str(getattr(item, "id", "") or "")
+                for key, expected_last_used, cached_cid in cached_snapshot[workspace_id]:
+                    # 缓存若指向另一台容器 ID（已被并发重建），绝不误逐出新容器
+                    if cached_cid and item_id and cached_cid != item_id:
+                        continue
+                    evicted += await _evict_docker_workspace_cache_entry(
+                        key,
+                        reason=f"docker sandbox zombie ({zombie_reason})",
+                        expected_last_used=expected_last_used,
+                    )
+
             name = _container_name(item)
+            deleted_ok = False
             try:
+                # item.delete() 按容器 ID 删除，即使并发重建了同名新容器也绝不会误删新容器
                 await item.delete(force=True)
+                deleted_ok = True
             except Exception as exc:  # noqa: BLE001
-                if getattr(exc, "status", None) != 404:
+                if getattr(exc, "status", None) == 404:
+                    deleted_ok = evicted > 0
+                else:
                     logger.warning(
-                        "[workspace] Failed to reclaim orphan container %s: %s",
+                        "[workspace] Failed to reclaim %s container %s: %s",
+                        "zombie" if zombie_reason else "orphan",
                         name,
                         exc,
                     )
+                    continue
+            if not deleted_ok and evicted == 0:
                 continue
             removed += 1
             logger.warning(
-                "[workspace] Reclaimed orphan docker sandbox container=%s workspace_id=%s age=%.0fs",
+                "[workspace] Reclaimed %s docker sandbox container=%s workspace_id=%s age=%.0fs%s",
+                "zombie" if zombie_reason else "orphan",
                 name,
                 workspace_id,
-                current - created,
+                age,
+                f" ({zombie_reason})" if zombie_reason else "",
             )
             # 容器没了，它在宿主机上的技能集合目录也成了孤儿。对账不经过逐出函数，
             # 而目录回收只挂在逐出路径上，这里必须显式补一次，否则进程每重启一轮就
@@ -3837,8 +4255,11 @@ async def reconcile_orphan_k8s_workspaces(
     *,
     min_age_seconds: float = SANDBOX_ORPHAN_MIN_AGE_SECONDS,
     now: float | None = None,
+    reclaim_running_orphans: bool = True,
+    zombie_terminal_min_age_seconds: float = SANDBOX_ZOMBIE_TERMINAL_MIN_AGE_SECONDS,
+    zombie_pending_min_age_seconds: float = SANDBOX_K8S_PENDING_ZOMBIE_SECONDS,
 ) -> int:
-    """回收本进程不再认知的 K8s 沙箱 Pod，返回回收数量（语义同 Docker 版）。"""
+    """回收孤儿与僵死 K8s 沙箱 Pod，返回回收数量（语义同 Docker 版）。"""
     try:
         from kubernetes_asyncio import client as k8s_client
         from kubernetes_asyncio import config as k8s_async_config
@@ -3865,7 +4286,10 @@ async def reconcile_orphan_k8s_workspaces(
             return 0
 
     current = time.time() if now is None else now
-    live_ids = _live_sandbox_workspace_ids(_k8s_workspace_cache)
+    cached_snapshot = _snapshot_cached_sandboxes(
+        _k8s_workspace_cache, _k8s_workspace_last_used
+    )
+    live_ids = set(cached_snapshot.keys())
     removed = 0
     try:
         async with k8s_client.ApiClient() as api_client:
@@ -3879,30 +4303,92 @@ async def reconcile_orphan_k8s_workspaces(
                 labels = getattr(metadata, "labels", None) or {}
                 workspace_id = str(labels.get("agentscope.workspace.id") or "")
                 pod_name = str(getattr(metadata, "name", "") or "")
-                if not pod_name or not workspace_id or workspace_id in live_ids:
+                if not pod_name or not workspace_id:
                     continue
                 try:
                     created = float(metadata.creation_timestamp.timestamp())
                 except Exception:  # noqa: BLE001
                     created = 0.0
-                if created <= 0 or current - created < min_age_seconds:
+                if created <= 0:
                     continue
+                age = current - created
+                zombie_reason = _k8s_pod_zombie_reason(
+                    pod,
+                    age=age,
+                    terminal_min_age=zombie_terminal_min_age_seconds,
+                    pending_min_age=zombie_pending_min_age_seconds,
+                )
+                is_running_orphan = (
+                    reclaim_running_orphans
+                    and workspace_id not in live_ids
+                    and age >= min_age_seconds
+                )
+                if not zombie_reason and not is_running_orphan:
+                    continue
+
+                evicted = 0
+                replaced_concurrently = False
+                if zombie_reason and workspace_id in cached_snapshot:
+                    for key, expected_last_used, _cached_cid in cached_snapshot[
+                        workspace_id
+                    ]:
+                        evicted_one = await _evict_k8s_workspace_cache_entry(
+                            key,
+                            reason=f"k8s sandbox zombie ({zombie_reason})",
+                            expected_last_used=expected_last_used,
+                        )
+                        evicted += evicted_one
+                        if evicted_one == 0 and key in _k8s_workspace_cache:
+                            replaced_concurrently = True
+                # 并发重建已将同名 Pod 换成全新活条目：绝不能再按 pod_name 误删新 Pod
+                if replaced_concurrently:
+                    continue
+
+                deleted_ok = False
+                pod_uid = getattr(metadata, "uid", None)
+                delete_kwargs: dict[str, Any] = {
+                    "name": pod_name,
+                    "namespace": namespace,
+                }
+                if isinstance(pod_uid, str) and pod_uid.strip():
+                    # 原子校验 Pod UID，防止扫描与删除之间并发重建同名新 Pod 被误删
+                    delete_kwargs["body"] = k8s_client.V1DeleteOptions(
+                        preconditions=k8s_client.V1Preconditions(uid=pod_uid.strip())
+                    )
                 try:
-                    await core_v1.delete_namespaced_pod(
-                        name=pod_name, namespace=namespace
-                    )
+                    try:
+                        await core_v1.delete_namespaced_pod(**delete_kwargs)
+                    except TypeError:
+                        # 兼容仅接受 (name, namespace) 的简化测试替身
+                        delete_kwargs.pop("body", None)
+                        await core_v1.delete_namespaced_pod(**delete_kwargs)
+                    deleted_ok = True
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "[workspace] Failed to reclaim orphan pod %s: %s", pod_name, exc
-                    )
+                    status_code = getattr(exc, "status", None)
+                    if status_code == 404:
+                        deleted_ok = evicted > 0
+                    elif status_code in (409, 412):
+                        # UID precondition 失败：同名 Pod 已被并发重建，安全跳过
+                        continue
+                    else:
+                        logger.warning(
+                            "[workspace] Failed to reclaim %s pod %s: %s",
+                            "zombie" if zombie_reason else "orphan",
+                            pod_name,
+                            exc,
+                        )
+                        continue
+                if not deleted_ok and evicted == 0:
                     continue
                 removed += 1
                 logger.warning(
-                    "[workspace] Reclaimed orphan k8s sandbox pod=%s namespace=%s workspace_id=%s age=%.0fs",
+                    "[workspace] Reclaimed %s k8s sandbox pod=%s namespace=%s workspace_id=%s age=%.0fs%s",
+                    "zombie" if zombie_reason else "orphan",
                     pod_name,
                     namespace,
                     workspace_id,
-                    current - created,
+                    age,
+                    f" ({zombie_reason})" if zombie_reason else "",
                 )
                 # 同上：Pod 没了，它的技能集合目录也要跟着回收（K8s 用 PVC 内路径）。
                 await _reclaim_orphan_sandbox_skills_dir_for_workspace_id(
@@ -3911,6 +4397,49 @@ async def reconcile_orphan_k8s_workspaces(
     except Exception as exc:  # noqa: BLE001
         logger.warning("[workspace] orphan pod scan failed: %s", exc)
     return removed
+
+
+async def _evict_cached_workspaces_on_shutdown(
+    cache_keys: list[str],
+    evict_fn: Callable[..., Awaitable[int]],
+    *,
+    backend_label: str,
+    timeout_seconds: float | None = None,
+) -> None:
+    """并发关闭本进程缓存的沙箱，单台带超时保护，避免串行清理超过容器退出宽限期。
+
+    ``timeout_seconds`` 默认「调用时」再取 :data:`SANDBOX_SHUTDOWN_CLOSE_TIMEOUT_SECONDS`，
+    不能写成 ``timeout_seconds: float = SANDBOX_SHUTDOWN_CLOSE_TIMEOUT_SECONDS``：默认参数
+    在函数定义时求值，会把导入瞬间的常量钉死，之后改常量、改配置乃至测试 monkeypatch
+    都不再生效（曾导致关停并发保护用例实测卡满 5s 才返回）。
+    """
+    if not cache_keys:
+        return
+    if timeout_seconds is None:
+        timeout_seconds = SANDBOX_SHUTDOWN_CLOSE_TIMEOUT_SECONDS
+
+    async def _evict_one(key: str) -> None:
+        try:
+            await asyncio.wait_for(
+                evict_fn(key, reason="application shutdown"),
+                timeout=timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[workspace] Timed out closing %s workspace on shutdown (%.1fs): %s",
+                backend_label,
+                timeout_seconds,
+                key,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[workspace] Failed closing %s workspace on shutdown (%s): %s",
+                backend_label,
+                key,
+                exc,
+            )
+
+    await asyncio.gather(*(_evict_one(key) for key in cache_keys))
 
 
 async def _docker_workspace_reaper_loop(
@@ -3938,6 +4467,9 @@ async def _docker_workspace_reaper_loop(
         try:
             if await _orphan_reconcile_enabled():
                 await reconcile_orphan_docker_workspaces()
+            else:
+                # 多副本关闭运行中孤儿回收时，仍安全清理明确终态/卡死的僵死容器
+                await reconcile_orphan_docker_workspaces(reclaim_running_orphans=False)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
@@ -3965,7 +4497,7 @@ def start_docker_workspace_reaper(
 
 
 async def stop_docker_workspace_reaper() -> None:
-    """Stop the idle reaper and close remaining cached Docker workspaces."""
+    """Stop the idle reaper and close remaining cached Docker workspaces concurrently."""
     global _docker_workspace_reaper_task
     task = _docker_workspace_reaper_task
     _docker_workspace_reaper_task = None
@@ -3976,11 +4508,11 @@ async def stop_docker_workspace_reaper() -> None:
         except asyncio.CancelledError:
             pass
 
-    for cache_key in list(_docker_workspace_cache):
-        await _evict_docker_workspace_cache_entry(
-            cache_key,
-            reason="application shutdown",
-        )
+    await _evict_cached_workspaces_on_shutdown(
+        list(_docker_workspace_cache),
+        _evict_docker_workspace_cache_entry,
+        backend_label="Docker",
+    )
 
 
 async def _k8s_workspace_reaper_loop(
@@ -4008,6 +4540,9 @@ async def _k8s_workspace_reaper_loop(
         try:
             if await _orphan_reconcile_enabled():
                 await reconcile_orphan_k8s_workspaces()
+            else:
+                # 多副本关闭运行中孤儿回收时，仍安全清理明确终态/卡死的僵死 Pod
+                await reconcile_orphan_k8s_workspaces(reclaim_running_orphans=False)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
@@ -4035,7 +4570,7 @@ def start_k8s_workspace_reaper(
 
 
 async def stop_k8s_workspace_reaper() -> None:
-    """Stop the K8s idle reaper and close remaining cached K8s workspaces."""
+    """Stop the K8s idle reaper and close remaining cached K8s workspaces concurrently."""
     global _k8s_workspace_reaper_task
     task = _k8s_workspace_reaper_task
     _k8s_workspace_reaper_task = None
@@ -4046,11 +4581,11 @@ async def stop_k8s_workspace_reaper() -> None:
         except asyncio.CancelledError:
             pass
 
-    for cache_key in list(_k8s_workspace_cache):
-        await _evict_k8s_workspace_cache_entry(
-            cache_key,
-            reason="application shutdown",
-        )
+    await _evict_cached_workspaces_on_shutdown(
+        list(_k8s_workspace_cache),
+        _evict_k8s_workspace_cache_entry,
+        backend_label="K8s",
+    )
 
 
 async def _policy_e2b_workspace(
@@ -4780,8 +5315,11 @@ async def get_local_workspace(
     ``conversation_id`` is available; either element may be ``None``:
       - local policy            -> ``(None, LocalWorkspace)``
       - docker/e2b/ssh policy   -> ``(sandbox_ws, LocalWorkspace)``
-      - no id                   -> ``None``
-      - Docker init failure     -> ``DockerSandboxUnavailableError`` (fail-closed)
+      - no id + local           -> ``None``（local 本就没有沙箱）
+      - no id + 远端沙箱策略    -> ``SandboxUnavailableError``（fail-closed，调用方降级）
+      - Docker/K8s init failure -> ``DockerSandboxUnavailableError`` / ``K8sSandboxUnavailableError``
+      - e2b/ssh init failure    -> ``SandboxUnavailableError``
+      - local init failure      -> ``None``（保持历史容错，bind 侧只拦文件工具）
 
     ``prepare_trace``：传入一个空 :class:`WorkspacePrepareTrace` 即可拿到分段耗时与
     关键事实（谁慢、沙箱是新建还是复用）；不传则完全不记录，行为与改造前一致。
@@ -4808,6 +5346,23 @@ async def get_local_workspace(
                 "K8s sandbox requires a conversation_id",
                 reason_code="k8s_workspace_start_failed",
                 user_message="缺少会话 ID，K8S 沙箱未启动，代码未执行。",
+            )
+        if sandbox_policy_is_sandbox(policy_without_conversation) and (
+            policy_without_conversation
+            not in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S)
+        ):
+            # e2b / ssh：此前与 local 一起落到下面的 ``return None``。但 local 返回
+            # None 是"本来就没有沙箱"，而远端沙箱返回 None 会被调用方当成"工作区
+            # 已就绪"，最后只能由 bind 抛出一句语焉不详的"沙箱未就绪"。这里与
+            # docker/k8s 对齐：明确说清是缺会话 ID，让调用方走统一降级分支。
+            raise SandboxUnavailableError(
+                f"{policy_without_conversation} sandbox requires a conversation_id",
+                policy=policy_without_conversation,
+                reason_code=f"{policy_without_conversation}_workspace_start_failed",
+                user_message=(
+                    f"缺少会话 ID，{str(policy_without_conversation).upper()} 沙箱未启动，"
+                    "Bash 未执行（已降级为仅文件工具）。"
+                ),
             )
         return None
 
@@ -4976,7 +5531,13 @@ async def get_local_workspace(
                     elif policy == SANDBOX_POLICY_K8S:
                         k_key = _k8s_workspace_cache_key(root, sandbox_user_key, skill_paths)
                         existing_k8s = _k8s_workspace_cache.get(k_key)
-                        if existing_k8s is not None and getattr(existing_k8s, "is_alive", True) is not False:
+                        # 与 Docker 侧同口径：必须刚确认 Pod 存活才直接复用，否则交惰性代理，
+                        # 避免缓存里留着已驱逐/已删除的 Pod 时在纯对话首 token 前触发重建。
+                        if (
+                            existing_k8s is not None
+                            and getattr(existing_k8s, "is_alive", True) is not False
+                            and _k8s_sandbox_confirmed_alive(k_key)
+                        ):
                             is_already_alive = True
 
                     if lazy_sandbox and not is_already_alive:
@@ -5037,6 +5598,10 @@ async def get_local_workspace(
                 workdir=workdir,
                 skill_paths=skill_paths,
             )
+            # 上游 LocalWorkspace 没有 conversation_id 属性：必须显式挂上，否则
+            # 脚本凭据通道（_ScriptCredentialBashNativeTool）与脚本工具（_bind_script_tool_spec）
+            # 都会拿到 None，导致脚本凭据每次都因 no-conversation-id 静默跳过注入。
+            local_ws.conversation_id = str(conversation_id or "").strip()
             if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S) and sandbox_user_key:
                 local_ws.workspace_user_root = os.path.join(root, sandbox_user_key)
                 if sandbox_ws is not None and not isinstance(sandbox_ws, LazySandboxWorkspaceProxy):
@@ -5087,7 +5652,25 @@ async def get_local_workspace(
                     str(exc),
                     reason_code="k8s_workspace_start_failed",
                 ) from exc
-            return None
+            if policy == SANDBOX_POLICY_LOCAL:
+                # local 策略没有沙箱可兜底：宿主的 LocalWorkspace 起不来时保持历史
+                # 行为（返回 None），交由 bind 按 local 语义只拦文件工具，Bash 仍可用。
+                # 这里若改成抛异常，local 模式的容错反而变差。
+                return None
+            # e2b / ssh：此前同样静默 ``return None``，而调用方把 ``None`` 当成
+            # "工作区已就绪"（照常清空降级标记）。若智能体只挂了 Bash、没有文件工具
+            # 去触发 PermissionError，用户命令就会以平台后端的 cwd 直接执行——
+            # 与"沙箱不可用绝不退回宿主执行"的承诺相反。这里必须 fail-closed，
+            # 交给调用方的统一降级分支处理（见 SandboxUnavailableError）。
+            raise SandboxUnavailableError(
+                str(exc),
+                policy=policy,
+                reason_code=f"{policy}_workspace_start_failed",
+                user_message=(
+                    f"{str(policy).upper()} 沙箱不可用，命令未执行。"
+                    "请检查沙箱配置或联系管理员。"
+                ),
+            ) from exc
 
         pair = (sandbox_ws, local_ws)
         _workspace_cache[cache_key] = pair
@@ -5390,9 +5973,10 @@ async def stop_docker_workspace(
     # 1. 逐出进程内缓存
     await _evict_all_workspaces_for_user(sandbox_user_key, reason="user requested container stop")
 
-    # 2. 尝试停止 Docker 实体容器
-    #    一个用户可能有多台沙箱（每技能集合一台），容器名带令牌，因此按标签反查全部候选
-    #    并逐台停掉——只按 `<user_key>` 拼一个名字会漏掉真正在跑的那台。
+    # 2. 强制删除 Docker 实体容器（与 K8s stop_k8s_workspace 删 Pod 对齐）
+    #    用户工作区文件持久化在宿主机 bind mount 中，只 stop 不 delete 会在宿主机上留下
+    #    Exited 僵死容器占用容器名与容器层；一个用户可能有多台（每技能集合一台），按标签
+    #    反查全部候选并逐台彻底移除。
     try:
         import aiodocker
         client = aiodocker.Docker()
@@ -5402,14 +5986,11 @@ async def stop_docker_workspace(
             ):
                 try:
                     container = await client.containers.get(container_name)
-                    details = await container.show()
-                    state = details.get("State") if isinstance(details, dict) else {}
-                    if state.get("Running"):
-                        await container.stop()
+                    await container.delete(force=True)
                 except Exception as exc:  # noqa: BLE001
                     if getattr(exc, "status", None) != 404:
                         logger.warning(
-                            "[workspace] Failed to stop container %s: %s",
+                            "[workspace] Failed to remove container %s during stop: %s",
                             container_name,
                             exc,
                         )
@@ -6374,6 +6955,7 @@ async def build_host_only_workspace(
         user_info,
     )
     local_ws = LocalWorkspace(workdir=workdir, skill_paths=skill_paths)
+    local_ws.conversation_id = str(conversation_id or "").strip()
     await local_ws.initialize()
     return local_ws
 
@@ -6457,6 +7039,7 @@ def clear_workspace_cache() -> None:
     _k8s_workspace_refcounts.clear()
     _k8s_workspace_locks.clear()
     _k8s_workspace_last_used.clear()
+    _k8s_workspace_verified_at.clear()
     # 用户级准备锁只保护同步的目录准备动作，不会被长期持有；这里一并清掉，
     # 避免测试/长生命周期进程里按路径无限累积。
     _sandbox_host_prepare_locks.clear()
@@ -6521,6 +7104,13 @@ async def append_session_workspace_sandbox_to_system_prompt(
         user_name=user_name,
         user_info=user_info,
     )
+    user_workspace_root = resolve_user_workspace_root(
+        root=root,
+        user_id=user_id,
+        user_name=user_name,
+        user_info=user_info,
+    )
+    uploads_dir = os.path.join(user_workspace_root, "uploads") if user_workspace_root else None
     from app.services.config_service import ConfigService, resolve_effective_sandbox_policy
 
     try:
@@ -6541,9 +7131,10 @@ async def append_session_workspace_sandbox_to_system_prompt(
         sandbox_logical_root = None
     logical_session_workdir = None
     logical_docs_dir = None
+    logical_uploads_dir = None
     logical_public_docs_dir = None
     if sandbox_logical_root:
-        # 只有 docker/k8s 把宿主用户工作区（docs/sessions）挂进沙箱；e2b/ssh 的
+        # 只有 docker/k8s 把宿主用户工作区（docs/sessions/uploads）挂进沙箱；e2b/ssh 的
         # `<root>/docs`、`<root>/sessions/<id>` 并不存在，不能在提示词里声称。
         if effective_policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
             logical_session_workdir = os.path.join(
@@ -6552,6 +7143,7 @@ async def append_session_workspace_sandbox_to_system_prompt(
                 os.path.basename(session_workdir),
             )
             logical_docs_dir = os.path.join(sandbox_logical_root, USER_DOCS_DIR_NAME)
+            logical_uploads_dir = os.path.join(sandbox_logical_root, "uploads")
             # K8s 适配器固定挂载 subPath docs（k8s_workspace.py 传 public_docs_mounted=True），
             # 与目录清单 resource_catalog_tools 的判定保持一致；否则同一轮里提示词会说
             # 「公共 docs 未挂载」而目录清单说已挂载，模型无所适从。
@@ -6587,6 +7179,8 @@ async def append_session_workspace_sandbox_to_system_prompt(
         logical_session_workdir=logical_session_workdir,
         logical_docs_dir=logical_docs_dir,
         logical_public_docs_dir=logical_public_docs_dir,
+        uploads_dir=uploads_dir,
+        logical_uploads_dir=logical_uploads_dir,
         public_skills_path=public_skills_path,
         personal_skills_path=personal_skills_path,
         sandbox_skills_dir=sandbox_skills_dir,
@@ -7066,6 +7660,10 @@ class _SandboxLogicalWorkspaceNativeTool:
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
         return getattr(self._native_tool, attribute)
 
     def _map(self, tool_input: Mapping[str, Any]) -> dict[str, Any]:
@@ -7515,6 +8113,10 @@ class _WorkspaceFileAccessNativeTool:
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
         return getattr(self._native_tool, attribute)
 
     def _map(self, tool_input: Mapping[str, Any]) -> dict[str, Any]:
@@ -7645,8 +8247,282 @@ class _WorkspaceFileAccessNativeTool:
         return generator(self._map(tool_input))
 
 
+SANDBOX_BASH_PATH_HEALING_HINT = (
+    "\n\n[沙箱路径提示] 当前 Bash 运行在隔离沙箱中（工作区根目录为 /workspace），"
+    "宿主机 /app/data/... 路径在容器内不可见。"
+    "本人上传附件请使用 /workspace/uploads/...，文档请使用 /workspace/docs/...；"
+    "平台公共文档请改用 Read/Glob/Grep 工具读取。"
+)
+
+_SANDBOX_BASH_NOT_FOUND_MARKERS = (
+    "no such file or directory",
+    "filenotfounderror",
+    "cannot access",
+    "cannot open",
+    "not found",
+)
+
+
+def _host_workspace_aliases(host_root: str) -> tuple[str, ...]:
+    """收集当前用户宿主工作区可能出现的前缀别名（严格限定本人 user_key，按最长优先）。"""
+    cleaned = str(host_root or "").strip()
+    if not cleaned:
+        return ()
+    candidates: list[str] = []
+    for raw in (os.path.abspath(cleaned), os.path.realpath(cleaned)):
+        normalized = raw.rstrip("/\\")
+        if normalized and normalized not in candidates:
+            candidates.append(normalized)
+    # 兼容本地开发宿主路径与容器化 `/app/data/agent_workspaces/<user_key>` 混写场景，
+    # 仅映射当前用户自己的 user_key，绝不扩大到他人工作区或公共目录。
+    marker = "/agent_workspaces/"
+    for item in list(candidates):
+        normalized_slash = item.replace("\\", "/")
+        idx = normalized_slash.find(marker)
+        if idx != -1:
+            tail = normalized_slash[idx + len(marker) :].strip("/")
+            if tail and "/" not in tail:
+                docker_alias = f"/app/data/agent_workspaces/{tail}"
+                if docker_alias not in candidates:
+                    candidates.append(docker_alias)
+    candidates.sort(key=len, reverse=True)
+    return tuple(candidates)
+
+
+def rewrite_host_workspace_paths_to_sandbox(
+    text: str,
+    *,
+    host_root: str,
+    logical_root: str = DOCKER_WORKSPACE_LOGICAL_ROOT,
+) -> tuple[str, bool]:
+    """将文本中出现的当前用户宿主工作区精确前缀改写为沙箱逻辑根（默认 ``/workspace``）。
+
+    采用前后边界约束，避免 ``agent_workspaces/ddd_1`` 误匹配 ``agent_workspaces/ddd_15``，
+    且只替换当前用户自己的工作区根，不会触碰他人目录或公共目录。
+    """
+    source = str(text or "")
+    if not source or not host_root:
+        return source, False
+    target_root = (logical_root or DOCKER_WORKSPACE_LOGICAL_ROOT).rstrip("/") or "/workspace"
+    rewritten = source
+    changed = False
+    for alias in _host_workspace_aliases(host_root):
+        if alias == target_root or alias not in rewritten:
+            continue
+        pattern = re.compile(
+            r"(?<![A-Za-z0-9_.\-/])"
+            + re.escape(alias)
+            + r"(?=/|\s|['\"`;|&)>\]}）。，、,]|$)"
+        )
+        updated, count = pattern.subn(target_root, rewritten)
+        if count > 0:
+            rewritten = updated
+            changed = True
+    return rewritten, changed
+
+
+def _rewrite_attachment_text_for_sandbox(
+    text: str,
+    *,
+    host_root: str,
+    logical_root: str = DOCKER_WORKSPACE_LOGICAL_ROOT,
+) -> tuple[str, bool]:
+    """将用户消息中当前用户附件的宿主绝对路径规范为沙箱统一工作区路径。"""
+    rewritten, changed = rewrite_host_workspace_paths_to_sandbox(
+        text,
+        host_root=host_root,
+        logical_root=logical_root,
+    )
+    if not changed:
+        return text, False
+    target_root = (logical_root or DOCKER_WORKSPACE_LOGICAL_ROOT).rstrip("/") or "/workspace"
+    rewritten = rewritten.replace(
+        f"其安全托管后的服务器绝对路径是：{target_root}/",
+        f"其工作区统一路径是（Bash 与文件/文档工具通用）：{target_root}/",
+    )
+    return rewritten, True
+
+
+async def normalize_runtime_messages_workspace_paths_for_sandbox(
+    messages: list[Any],
+    *,
+    user_id: int | str | None,
+    user_name: str | None = None,
+    user_info: dict[str, Any] | None = None,
+) -> list[Any]:
+    """在 Docker/K8s 沙箱模式下，将进 LLM 的 HumanMessage 内本人宿主路径规范为 ``/workspace/...``。
+
+    不修改数据库历史，仅返回供本轮模型消费的消息列表副本；local / e2b / ssh 策略下原样返回。
+    """
+    if not messages:
+        return list(messages or [])
+    from app.services.config_service import ConfigService, resolve_effective_sandbox_policy
+
+    try:
+        effective_policy = resolve_effective_sandbox_policy(
+            await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL),
+            SANDBOX_POLICY_LOCAL,
+        )
+    except Exception:  # noqa: BLE001 - 配置读取异常时安全降级
+        return list(messages)
+
+    if effective_policy not in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
+        return list(messages)
+
+    try:
+        root = await resolve_workspace_root()
+    except Exception:  # noqa: BLE001
+        root = default_workspace_root()
+    try:
+        host_root = resolve_user_workspace_root(
+            root=root,
+            user_id=user_id,
+            user_name=user_name,
+            user_info=user_info,
+        )
+    except Exception:  # noqa: BLE001
+        # 身份缺失时 require_user_id 会 fail-closed 抛 MissingUserIdentityError。
+        # 这里只做「提示词里的附件路径改写」，没有任何权限收益，不该把整条执行链
+        # 打死（ChatBI/委派等内部路径本就可能没有 user_info）；无身份就不改写。
+        return list(messages)
+    if not host_root:
+        return list(messages)
+
+    logical_root = DOCKER_WORKSPACE_LOGICAL_ROOT
+    normalized_list: list[Any] = []
+    for msg in messages:
+        msg_type = str(getattr(msg, "type", "") or "").lower()
+        if not msg_type:
+            # 平台自带的兼容消息类（app.services.ai.runtime.agentscope.compat）只有 content，
+            # 没有 langchain 的 `type` 属性；只按 type 判断会让这段改写对真实运行时的消息
+            # 完全空转（测试也只有在用 langchain 类时才会「通过」）。
+            msg_type = type(msg).__name__.lower().removesuffix("message")
+        if msg_type != "human":
+            normalized_list.append(msg)
+            continue
+        content = getattr(msg, "content", None)
+        if isinstance(content, str):
+            updated, changed = _rewrite_attachment_text_for_sandbox(
+                content,
+                host_root=host_root,
+                logical_root=logical_root,
+            )
+            if changed:
+                model_copy = getattr(msg, "model_copy", None)
+                normalized_list.append(
+                    model_copy(update={"content": updated})
+                    if callable(model_copy)
+                    else type(msg)(content=updated)
+                )
+            else:
+                normalized_list.append(msg)
+            continue
+        if isinstance(content, list):
+            any_changed = False
+            new_blocks = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                    updated_text, block_changed = _rewrite_attachment_text_for_sandbox(
+                        block["text"],
+                        host_root=host_root,
+                        logical_root=logical_root,
+                    )
+                    if block_changed:
+                        any_changed = True
+                        new_blocks.append({**block, "text": updated_text})
+                        continue
+                new_blocks.append(block)
+            if any_changed:
+                model_copy = getattr(msg, "model_copy", None)
+                normalized_list.append(
+                    model_copy(update={"content": new_blocks})
+                    if callable(model_copy)
+                    else type(msg)(content=new_blocks)
+                )
+            else:
+                normalized_list.append(msg)
+            continue
+        normalized_list.append(msg)
+    return normalized_list
+
+
+def enhance_sandbox_bash_error_message(
+    text: str,
+    *,
+    command: str = "",
+) -> str:
+    """当沙箱 Bash 报错文件不存在且命令含宿主机 ``/app/data/`` 路径时，追加精准容器路径提示。"""
+    raw = str(text or "")
+    if not raw or "[沙箱路径提示]" in raw:
+        return raw
+    if "/app/data" not in str(command or "") and "/agent_workspaces/" not in str(command or ""):
+        return raw
+    lower = raw.lower()
+    if any(marker in lower for marker in _SANDBOX_BASH_NOT_FOUND_MARKERS):
+        return f"{raw}{SANDBOX_BASH_PATH_HEALING_HINT}"
+    return raw
+
+
+def _augment_sandbox_bash_chunk(chunk: Any, *, command: str) -> Any:
+    if isinstance(chunk, str):
+        return enhance_sandbox_bash_error_message(chunk, command=command)
+    content = getattr(chunk, "content", None)
+    if isinstance(content, str):
+        updated = enhance_sandbox_bash_error_message(content, command=command)
+        if updated != content:
+            model_copy = getattr(chunk, "model_copy", None)
+            if callable(model_copy):
+                return model_copy(update={"content": updated})
+            try:
+                setattr(chunk, "content", updated)
+            except Exception:
+                pass
+        return chunk
+    if isinstance(content, list):
+        changed = False
+        new_blocks = []
+        for block in content:
+            text_val = getattr(block, "text", None)
+            if isinstance(text_val, str):
+                updated_text = enhance_sandbox_bash_error_message(text_val, command=command)
+                if updated_text != text_val:
+                    changed = True
+                    model_copy = getattr(block, "model_copy", None)
+                    if callable(model_copy):
+                        new_blocks.append(model_copy(update={"text": updated_text}))
+                        continue
+                    try:
+                        block_copy = copy.copy(block)
+                        setattr(block_copy, "text", updated_text)
+                        new_blocks.append(block_copy)
+                        continue
+                    except Exception:
+                        pass
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                updated_text = enhance_sandbox_bash_error_message(block["text"], command=command)
+                if updated_text != block["text"]:
+                    changed = True
+                    new_blocks.append({**block, "text": updated_text})
+                    continue
+            new_blocks.append(block)
+        if changed:
+            model_copy = getattr(chunk, "model_copy", None)
+            if callable(model_copy):
+                return model_copy(update={"content": new_blocks})
+            try:
+                setattr(chunk, "content", new_blocks)
+            except Exception:
+                pass
+    return chunk
+
+
+async def _wrap_sandbox_bash_stream(stream: Any, *, command: str) -> Any:
+    async for chunk in stream:
+        yield _augment_sandbox_bash_chunk(chunk, command=command)
+
+
 class _SandboxSessionBashNativeTool:
-    """Keep Docker Bash's default cwd aligned with the current session."""
+    """Keep Docker/K8s Bash's cwd aligned with the current session and auto-rewrite host workspace paths."""
 
     def __init__(self, native_tool: Any, host_root: str, session_workdir: str) -> None:
         self._native_tool = native_tool
@@ -7655,6 +8531,10 @@ class _SandboxSessionBashNativeTool:
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
         return getattr(self._native_tool, attribute)
 
     def _default_cwd(self) -> str:
@@ -7664,19 +8544,556 @@ class _SandboxSessionBashNativeTool:
     def _map_cwd(self, cwd: Any) -> Any:
         if not cwd:
             return self._default_cwd()
-        raw = str(cwd)
+        raw, _ = rewrite_host_workspace_paths_to_sandbox(
+            str(cwd),
+            host_root=self._host_root,
+            logical_root=DOCKER_WORKSPACE_LOGICAL_ROOT,
+        )
         logical_root = DOCKER_WORKSPACE_LOGICAL_ROOT
         if raw == logical_root or raw.startswith(f"{logical_root}/"):
             return raw[len(logical_root):].lstrip("/\\") or "."
         return raw
 
+    def _rewrite_command(self, command: Any) -> tuple[Any, bool]:
+        if not isinstance(command, str) or not command:
+            return command, False
+        return rewrite_host_workspace_paths_to_sandbox(
+            command,
+            host_root=self._host_root,
+            logical_root=DOCKER_WORKSPACE_LOGICAL_ROOT,
+        )
+
     async def __call__(self, **kwargs: Any) -> Any:
         mapped = dict(kwargs)
         mapped["cwd"] = self._map_cwd(mapped.get("cwd"))
+        raw_command = mapped.get("command")
+        rewritten_cmd, cmd_changed = self._rewrite_command(raw_command)
+        if cmd_changed:
+            logger.info(
+                "[workspace] Rewrote current-user host workspace prefix to %s in sandbox Bash command",
+                DOCKER_WORKSPACE_LOGICAL_ROOT,
+            )
+            mapped["command"] = rewritten_cmd
+        effective_command = str(mapped.get("command") or "")
         result = self._native_tool(**mapped)
         if inspect.isawaitable(result):
             result = await result
+        if inspect.isasyncgen(result):
+            return _wrap_sandbox_bash_stream(result, command=effective_command)
+        return _augment_sandbox_bash_chunk(result, command=effective_command)
+
+
+#: 票据文件名前缀。带上 jti 才能让同一会话的并行 Bash 互不覆盖。
+TICKET_FILE_PREFIX = "ticket."
+
+#: helper 目录名，与 sandbox_helper.DIR_NAME 保持一致（这里避免循环导入而写字面量）。
+DIR_NAME_FOR_HELPER = ".nanzi"
+
+#: 注入没成功时导出的诊断变量。没有它，取不到凭据的唯一表现就是
+#: `nanzi-credential: command not found`——用户会去查 PATH、查安装，全都不对。
+#: 跑一句 `echo $NANZI_CREDENTIAL_STATUS` 就能看到真正的原因。
+CREDENTIAL_STATUS_VAR = "NANZI_CREDENTIAL_STATUS"
+
+
+class _ScriptCredentialBashContext:
+    """一次带凭据的 Bash 执行的全部状态。"""
+
+    __slots__ = (
+        "jti",
+        "platform_url",
+        "ticket_path",
+        "workdir",
+        "registered",
+        "peek_broken",
+    )
+
+    def __init__(
+        self, *, jti: str, platform_url: str, ticket_path: str, workdir: str
+    ) -> None:
+        self.jti = jti
+        self.platform_url = platform_url
+        self.ticket_path = ticket_path
+        self.workdir = workdir
+        #: 已解密登记过的 key，避免每个 chunk 重复查一遍。
+        self.registered: set[str] = set()
+        #: Redis 读失败过一次就不再逐 chunk 重试：输出有多少块就会刷多少条告警，
+        #: 而脱敏本来也拿不到值了，重复尝试没有收益。
+        self.peek_broken = False
+
+
+class _ScriptCredentialBashNativeTool:
+    """在 Bash 命令前后接上「按需取凭据」的 helper。
+
+    为什么是一层包装而不是改各自的实现：Bash 有两条路径——沙箱（MCP bash）与本机
+    （宿主子进程），两者命令都在 ``kwargs["command"]``，装配时统一包一次，口径不会漂移。
+
+    **四条踩过的坑，改这里之前先读完**：
+
+    1. **返回值是异步生成器，不是 await 出来的结果**。``await tool(command=...)``
+       拿到的仍是一个**尚未开始执行的** async generator（``LocalWorkspace`` 的 Bash
+       与沙箱 MCP Bash 都是这个形态）。所以清理票据必须放进生成器内部的
+       ``finally``——放在 ``__call__`` 里会在命令真正跑起来之前就删票，脚本一取
+       凭据就是「票据不存在」。
+    2. **chunk 的正文是 ``list[TextBlock]``**，不是 ``str``。只认 ``str`` 会让脱敏
+       在真实结构上永远命中不了，明文静默进模型上下文。
+    3. **路径要在「命令的视角」里**。沙箱命令看到的是 ``/workspace/<会话目录>``，
+       宿主绝对路径在容器里不存在。
+    4. **票据文件按 jti 命名**。同一会话可能并行跑两条 Bash，共用一个固定文件名会
+       互删——慢的那条中途丢票，并且消费记录会挂到另一条上导致漏脱敏。
+    """
+
+    def __init__(
+        self,
+        native_tool: Any,
+        *,
+        workdir: str | None,
+        host_root: str | None,
+        sandboxed: bool,
+        user_info: Any,
+        conversation_id: str | None,
+    ) -> None:
+        self._native_tool = native_tool
+        self._workdir = workdir
+        self._host_root = host_root
+        self._sandboxed = sandboxed
+        self._user_info = user_info
+        self._conversation_id = conversation_id
+        self.name = getattr(native_tool, "name", "")
+
+    def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
+        return getattr(self._native_tool, attribute)
+
+    # ── 身份与路径 ────────────────────────────────────────────────
+
+    def _resolved_conversation_id(self) -> str:
+        """取当前会话 id：优先用绑定时传入的，缺省时从运行时 AgentContext 兜底。"""
+        cid = str(self._conversation_id or "").strip()
+        if cid:
+            return cid
+        try:
+            from app.core.context import get_current_agent_context
+
+            agent_ctx = get_current_agent_context()
+            if agent_ctx is not None:
+                return str(getattr(agent_ctx, "conversation_id", "") or "").strip()
+        except Exception:  # noqa: BLE001 - 上下文不可读时按缺失处理
+            pass
+        return ""
+
+    def _identity(self) -> tuple[str, str, str] | None:
+        """(user_id, conversation_id, dept_code)。缺前两个就签不出票，跳过注入。
+
+        ``dept_code`` 必须一起带上：部门授权的系统级凭据只在它非空时才匹配得上，
+        丢了它这类凭据在脚本里「列不出来也取不到」。
+        """
+        info = self._user_info
+        if not isinstance(info, dict):
+            return None
+        user_id = str(info.get("user_id") or info.get("id") or "")
+        conversation_id = self._resolved_conversation_id()
+        if not user_id or not conversation_id or not self._workdir:
+            return None
+        return user_id, conversation_id, str(info.get("dept_code") or "")
+
+    def _helper_dir_in_command_view(self) -> str | None:
+        """helper 目录在**命令执行时**的路径。
+
+        沙箱：``/workspace`` 下与会话目录的相对位置相同（Docker 与 K8s 的沙箱内根
+        都是 ``/workspace``，宿主根只用于换算）。本机：直接用宿主绝对路径。
+        """
+        from app.services.secrets.sandbox_helper import DIR_NAME
+
+        workdir = self._workdir
+        if not workdir:
+            return None
+        if not self._sandboxed:
+            return os.path.join(workdir, DIR_NAME)
+        if not self._host_root:
+            # 换算不出容器内位置时宁可不注入：猜一个错路径会让每条命令多一行
+            # "command not found"。
+            return None
+        try:
+            relative = os.path.relpath(
+                os.path.abspath(workdir), os.path.abspath(self._host_root)
+            )
+        except ValueError:
+            return None
+        if relative == ".":
+            return f"{DOCKER_WORKSPACE_LOGICAL_ROOT}/{DIR_NAME}"
+        if relative.startswith(".."):
+            return None
+        return f"{DOCKER_WORKSPACE_LOGICAL_ROOT}/{relative}/{DIR_NAME}"
+
+    def _skip_reason(self) -> str | None:
+        """不能注入的原因；``None`` 表示可以注入。"""
+        info = self._user_info
+        if not isinstance(info, dict):
+            return "no-user-info"
+        if not str(info.get("user_id") or info.get("id") or ""):
+            return "no-user-id"
+        if not self._resolved_conversation_id():
+            return "no-conversation-id"
+        if not self._workdir:
+            return "no-workdir"
+        return None
+
+    def _record_status(self, reason: str) -> None:
+        """把注入失败的原因落到工作区 ``.nanzi/last-error.txt``。
+
+        为什么落文件而不只写日志：这个功能失效时用户看到的唯一现象就是
+        ``command not found``，会误以为是「没装这个命令」；而平台日志在服务端，
+        用户未必看得到。落盘之后 ``cat .nanzi/last-error.txt`` 就能看到原因，
+        不用去猜，也不用依赖模型照指令执行。
+        """
+        if not self._workdir:
+            return
+        try:
+            directory = os.path.join(self._workdir, DIR_NAME_FOR_HELPER)
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            with open(
+                os.path.join(directory, "last-error.txt"), "w", encoding="utf-8"
+            ) as handle:
+                handle.write(f"{self._timestamp()} {reason}\n")
+        except OSError as exc:  # noqa: BLE001 - 落盘失败只能记日志
+            logger.warning("[ScriptCredential] 写诊断文件失败: %s", exc)
+
+    @staticmethod
+    def _timestamp() -> str:
+        from datetime import datetime
+
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # ── 准备 / 清理 ───────────────────────────────────────────────
+
+    async def _prepare(
+        self, identity: tuple[str, str, str], helper_dir: str
+    ) -> tuple[_ScriptCredentialBashContext | None, str]:
+        """签票 + 写 helper。任何一步失败都返回 None（命令按原样执行）。"""
+        from app.services.secrets.sandbox_helper import (
+            resolve_platform_url,
+            write_credential_helper,
+        )
+        from app.services.secrets.sandbox_ticket import issue_ticket, verify_ticket
+
+        user_id, conversation_id, dept_code = identity
+        try:
+            platform_url = await resolve_platform_url(sandboxed=self._sandboxed)
+            ticket = issue_ticket(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                dept_code=dept_code,
+                sandbox_id=(
+                    ""
+                    if not self._sandboxed
+                    else str(getattr(self._native_tool, "sandbox_id", "") or "")
+                ),
+            )
+            claims = verify_ticket(ticket)
+            if claims is None:
+                logger.warning("[ScriptCredential] 刚签发的票据验签失败，跳过注入")
+                return None, "ticket-verify-failed"
+            written = write_credential_helper(
+                self._workdir or "",
+                ticket=ticket,
+                platform_url=platform_url,
+                ticket_name=f"{TICKET_FILE_PREFIX}{claims.jti}",
+            )
+        except Exception as exc:  # noqa: BLE001 - 不能因为取凭据拦住无关命令
+            logger.warning(
+                "[ScriptCredential] 准备取凭据的 helper 失败，本次命令按原样执行: %s", exc
+            )
+            # 原因串要短且能一眼认出类型；详细栈在服务端日志里。
+            return None, f"{type(exc).__name__}:{str(exc)[:120]}"
+
+        return _ScriptCredentialBashContext(
+            jti=claims.jti,
+            platform_url=platform_url,
+            ticket_path=str(written.ticket_path),
+            workdir=self._workdir or "",
+        ), ""
+
+    def _decorate(
+        self, command: str, helper_dir: str, ctx: _ScriptCredentialBashContext
+    ) -> str:
+        # **票据路径必须是「命令视角」的**，不能用 ctx.ticket_path（宿主绝对路径）：
+        # 沙箱里只挂载了 /workspace，宿主路径在容器中不存在，helper 会报「票据
+        # 不存在」——而且这个错看起来像权限问题，排查方向会被带偏。
+        # ctx.ticket_path 留给宿主侧的 _cleanup 删文件用。
+        # **helper 目录用 `$(pwd)` 现算，并兼容子目录 `cwd` 与跨目录 `cwd`。**
+        # 1. 常规（无 cwd）：初始 cwd 就是会话目录，`$(pwd)/.nanzi` 直接命中；
+        # 2. 子目录 cwd（如 skills/xxx）：沿父目录向上回溯找到 `.nanzi`；
+        # 3. 沙箱跨目录 cwd（如 /tmp）：若可换算出容器内 `/workspace/.../.nanzi`，作为最后兜底。
+        fallback_view = ""
+        if self._sandboxed:
+            view_dir = self._helper_dir_in_command_view()
+            if view_dir and view_dir.startswith(f"{DOCKER_WORKSPACE_LOGICAL_ROOT}/"):
+                fallback_view = (
+                    f'if [ ! -d "$NANZI_H" ] && [ -d {shlex.quote(view_dir)} ]; then '
+                    f"NANZI_H={shlex.quote(view_dir)}; fi; "
+                )
+        # 全部用 if/then/fi，不用 `[ -d x ] || { ...; }`：后者在候选都不存在时
+        # 返回非零，用户脚本若带 `set -e` 会被这行前缀直接打断。取凭据找不到
+        # helper 只该让 helper 报错，不该让本来无关的命令失败。
+        prelude = (
+            'NANZI_H="$(pwd)/.nanzi"; '
+            'if [ ! -d "$NANZI_H" ]; then NANZI_D="$(pwd)"; '
+            'while [ "$NANZI_D" != "/" ] && [ -n "$NANZI_D" ]; do '
+            'if [ -d "$NANZI_D/.nanzi" ]; then NANZI_H="$NANZI_D/.nanzi"; break; fi; '
+            'NANZI_D="$(dirname "$NANZI_D")"; done; fi; '
+            f"{fallback_view}"
+            f"export NANZI_PLATFORM_URL={shlex.quote(ctx.platform_url)}; "
+            f'export NANZI_TICKET_FILE="$NANZI_H/{TICKET_FILE_PREFIX}{ctx.jti}"; '
+            'export PATH="$NANZI_H:$PATH";'
+        )
+        return f"{prelude}\n{command}"
+
+    async def _cleanup(self, ctx: _ScriptCredentialBashContext) -> None:
+        """删票 + 清掉这次执行在 Redis 里留下的取用记录。
+
+        异常只记日志：命令结果比清理更要紧。记录里只有 key 名、没有值，即便删失败
+        也只是留 900 秒的 TTL，不构成泄漏；但不清会让「本次执行取过什么」在 Redis
+        里滞留，排查时容易把两次执行看串。
+        """
+        from app.services.secrets.sandbox_helper import remove_ticket_file
+        from app.services.secrets.sandbox_ticket import take_consumed_keys
+
+        try:
+            remove_ticket_file(ctx.ticket_path)
+        except OSError as exc:  # noqa: BLE001
+            logger.warning("[ScriptCredential] 删除票据失败: %s", exc)
+        try:
+            await take_consumed_keys(ctx.jti)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ScriptCredential] 清理取用记录失败: %s", exc)
+
+    # ── 执行 ─────────────────────────────────────────────────────
+
+    async def __call__(self, **kwargs: Any) -> Any:
+        command = kwargs.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return await self._invoke_plain(kwargs)
+
+        reason = self._skip_reason()
+        if reason is not None:
+            self._record_status(reason)
+            return await self._invoke_plain(_with_credential_status(kwargs, reason))
+
+        identity = self._identity()
+        if identity is None:  # pragma: no cover - 与 _skip_reason 同源
+            return await self._invoke_plain(
+                _with_credential_status(kwargs, "no-identity")
+            )
+        helper_dir = os.path.join(self._workdir or "", DIR_NAME_FOR_HELPER)
+
+        ctx, prepare_error = await self._prepare(identity, helper_dir)
+        if ctx is None:
+            reason = f"prepare-failed:{prepare_error}"
+            self._record_status(reason)
+            return await self._invoke_plain(_with_credential_status(kwargs, reason))
+
+        decorated = dict(kwargs)
+        decorated["command"] = self._decorate(command, helper_dir, ctx)
+
+        try:
+            result = self._native_tool(**decorated)
+            if inspect.isawaitable(result):
+                result = await result
+        except BaseException:
+            await self._cleanup(ctx)
+            raise
+
+        # 流式：清理与脱敏都必须在生成器内部——此刻命令还没开始跑。
+        if inspect.isasyncgen(result):
+            return self._stream_with_redaction(result, ctx)
+
+        try:
+            return await _redact_result(result, ctx)
+        finally:
+            await self._cleanup(ctx)
+
+    async def _invoke_plain(self, kwargs: dict[str, Any]) -> Any:
+        result = self._native_tool(**kwargs)
+        if inspect.isawaitable(result):
+            result = await result
         return result
+
+    def _stream_with_redaction(
+        self, agen: Any, ctx: _ScriptCredentialBashContext
+    ) -> Any:
+        cleanup = self._cleanup  # bound 方法，供生成器内部 await
+
+        async def _stream() -> Any:
+            from app.services.secrets.redact import (
+                injected_values,
+                merge_injected,
+                redact_text,
+                reset_injected,
+            )
+
+            # 快照 + 恢复：这里清的是整条执行流共用的 ContextVar，直接 reset 会把
+            # 同一执行流里先前登记的其它凭据值一并抹掉。
+            before = injected_values()
+            try:
+                async with contextlib.aclosing(agen):
+                    async for chunk in agen:
+                        await _register_consumed_values(ctx)
+                        if isinstance(chunk, str):
+                            # 裸字符串没法就地改，只能换一个 yield 出去。
+                            chunk = redact_text(chunk, where="Bash")
+                        else:
+                            _redact_chunk_inplace(chunk)
+                        yield chunk
+            finally:
+                reset_injected()
+                merge_injected(before)
+                await cleanup(ctx)
+
+        return _stream()
+
+
+def _with_credential_status(kwargs: dict[str, Any], reason: str) -> dict[str, Any]:
+    """给没法注入 helper 的命令加一个诊断变量。
+
+    命令仍然照常执行（不能因为取凭据失败就拦住无关命令），但会把原因挂在
+    ``$NANZI_CREDENTIAL_STATUS`` 上：否则用户能看到的唯一线索就是
+    ``nanzi-credential: command not found``，而那个提示会把人引向「是不是没装」。
+    """
+    command = kwargs.get("command")
+    if not isinstance(command, str):
+        return kwargs
+    decorated = dict(kwargs)
+    decorated["command"] = (
+        f"export {CREDENTIAL_STATUS_VAR}={shlex.quote(reason)};\n{command}"
+    )
+    return decorated
+
+
+async def _register_consumed_values(ctx: _ScriptCredentialBashContext) -> None:
+    """把这张票**到目前为止**取过的凭据值登记进掩码集合（幂等）。
+
+    为什么每个 chunk 前都要刷一次：消费记录是脚本调用 helper 时才写进去的，而输出
+    是边跑边流出来的。只在整个流结束后才登记，值早就 yield 给上层了。
+
+    为什么不用「取走即删」：流还没结束，后面可能还有值要登记。真正的删除在
+    ``take_consumed_keys``（由清理阶段调用，这里不碰）。
+    """
+    from app.services.secrets.redact import register_injected
+    from app.services.secrets.sandbox_ticket import peek_consumed_keys
+
+    if ctx.peek_broken:
+        return
+    try:
+        entries = await peek_consumed_keys(ctx.jti)
+    except Exception as exc:  # noqa: BLE001 - 脱敏是补强，不能阻断输出
+        ctx.peek_broken = True
+        logger.warning(
+            "[ScriptCredential] 读取取用记录失败，本次执行不再尝试脱敏: %s", exc
+        )
+        return
+
+    fresh = [
+        entry
+        for entry in entries
+        if entry.get("key") and entry["key"] not in ctx.registered
+    ]
+    if not fresh:
+        return
+
+    from app.services.secrets.policy import SCENE_SANDBOX_SCRIPT
+    from app.services.secrets.resolver import secret_resolver
+
+    for entry in fresh:
+        # 先标记再取值：单条失败不该让后面每个 chunk 都重试一遍它。
+        ctx.registered.add(entry["key"])
+        try:
+            resolved = await secret_resolver.resolve_by_key(
+                user_id=entry.get("user_id") or "",
+                secret_key=entry["key"],
+                scene=SCENE_SANDBOX_SCRIPT,
+                conversation_id=entry.get("conversation_id") or None,
+                dept_code=entry.get("dept_code") or None,
+                record_usage=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[ScriptCredential] 复现凭据值失败 key=%s: %s", entry["key"], exc
+            )
+            continue
+        if resolved.ok and resolved.value is not None:
+            register_injected(resolved.value.reveal())
+
+
+def _chunk_text_targets(chunk: Any) -> list[Any]:
+    """列出 chunk 里所有「带 text 属性的对象」，用来就地改写。
+
+    AgentScope 2.x 的工具输出是 ``ToolChunk(content=[TextBlock, ...])``，正文在
+    ``TextBlock.text`` 里。同时兼容裸 ``str``（测试替身与部分后端）。
+    """
+    if isinstance(chunk, str):
+        return [chunk]
+    content = getattr(chunk, "content", None)
+    if isinstance(content, list):
+        return [
+            block
+            for block in content
+            if isinstance(getattr(block, "text", None), str)
+        ]
+    if isinstance(content, str):
+        return [content]  # 由 _redact_chunk_inplace 回写 chunk.content
+    if isinstance(getattr(chunk, "text", None), str):
+        return [chunk]
+    return []
+
+
+def _redact_chunk_inplace(chunk: Any) -> None:
+    """就地掩码一个 chunk（改写 ``TextBlock.text``）。
+
+    **已知边界**：值若被切在两个 chunk 之间，任何单块都不完整，扫不到。实际输出里
+    TextBlock 基本是完整段落，跨块切断属于极端情况；这里拦的是「整段 print 出来」。
+    """
+    from app.services.secrets.redact import redact_text
+
+    for target in _chunk_text_targets(chunk):
+        if isinstance(target, str):
+            # chunk.content 本身是字符串（不是 TextBlock）：只能回写到对象上。
+            masked = redact_text(target, where="Bash")
+            if masked != target and getattr(chunk, "content", None) is target:
+                try:
+                    chunk.content = masked
+                except (AttributeError, TypeError, ValueError):
+                    pass
+            continue
+        masked = redact_text(target.text, where="Bash")
+        if masked != target.text:
+            try:
+                target.text = masked
+            except (AttributeError, TypeError, ValueError):
+                pass
+
+
+async def _redact_result(result: Any, ctx: _ScriptCredentialBashContext) -> Any:
+    """非流式结果的一次性脱敏。就地改对象，尽量不改变调用方拿到的类型。"""
+    from app.services.secrets.redact import (
+        injected_values,
+        merge_injected,
+        redact_text,
+        reset_injected,
+    )
+
+    before = injected_values()
+    try:
+        await _register_consumed_values(ctx)
+        if isinstance(result, str):
+            return redact_text(result, where="Bash")
+        _redact_chunk_inplace(result)
+        return result
+    finally:
+        reset_injected()
+        merge_injected(before)
 
 
 class _CanonicalWorkspaceNativeTool:
@@ -7687,6 +9104,10 @@ class _CanonicalWorkspaceNativeTool:
         self.name = name
 
     def __getattr__(self, attribute: str) -> Any:
+        # 少这个判断，任何在 `_native_tool` 赋值前发生的属性访问（深拷贝、pickle
+        # 还原、调试器打印）都会在这里无限递归到 RecursionError。
+        if attribute in ("_native_tool", "__setstate__", "__deepcopy__"):
+            raise AttributeError(attribute)
         return getattr(self._native_tool, attribute)
 
     def __call__(self, **kwargs: Any) -> Any:
@@ -7999,6 +9420,34 @@ def _bind_script_tool_spec(
     return replace(spec, callable=_invoke_script_tool)
 
 
+async def _effective_policy_for_tool_binding() -> str:
+    """当前生效的沙箱策略，仅供 ``bind_configured_tools_to_workspace`` 分流用。
+
+    读取失败一律按 ``local`` 处理：这条路径只在"工作区拿不到"的异常场景上用到，
+    此时把 local 当作默认是保守选择（local 分支本身不做任何宿主回退，只是保持
+    历史行为）；真正的安全兜底在 ``get_local_workspace`` 里——非 local 策略的
+    失败会抛 ``SandboxUnavailableError``，根本走不到这里。
+    """
+    try:
+        from app.services.config_service import (
+            ConfigService,
+            resolve_effective_sandbox_policy,
+        )
+
+        raw = await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL)
+        policy = resolve_effective_sandbox_policy(raw, SANDBOX_POLICY_LOCAL)
+        # 未识别的取值不能当成沙箱：`sandbox_policy` 是自由文本配置，误配（历史测试里
+        # 就出现过把 ConfigService.get 一律 mock 成数字的情况）会让会话走到
+        # 「非 local 却没有工作区」的 fail-closed 分支，整站不可用。只有真正的沙箱
+        # 策略才允许进入非 local 分支。
+        return policy if sandbox_policy_is_sandbox(policy) else SANDBOX_POLICY_LOCAL
+    except Exception as exc:  # noqa: BLE001 - 配置不可用按 local 处理
+        logger.warning(
+            "[workspace] 读取 sandbox_policy 失败，工具绑定按 local 处理: %s", exc
+        )
+        return SANDBOX_POLICY_LOCAL
+
+
 async def bind_configured_tools_to_workspace(
     workspace: Any,
     tool_specs: list[Any] | None,
@@ -8019,13 +9468,41 @@ async def bind_configured_tools_to_workspace(
     """
     specs = list(tool_specs or [])
     if workspace is None:
-        if any(
-            _workspace_native_name_for_spec(spec)
-            in DOCKER_WORKSPACE_FILE_TOOL_NAMES
+        # ``workspace is None`` 有两种完全不同的含义，必须按当前沙箱策略区分：
+        #
+        # 1) **local 策略**：本来就没有沙箱工作区，"宿主本地执行"正是它的语义。
+        #    历史行为是只拦文件工具（它们需要 LocalWorkspace 才能安全落盘），
+        #    Bash 照旧可用。这里保持原样——否则 local 模式下没有 conversation_id
+        #    的会话（``get_local_workspace`` 对 local 直接 return None）里，
+        #    凡挂了 Bash 的智能体都会整轮报错。
+        #
+        # 2) **非 local 策略**：用户明确要求了沙箱，此时拿到 None 说明沙箱没建立
+        #    起来（e2b/ssh 初始化失败等）。绝不能把 Bash 交回平台后端执行，否则
+        #    用户命令会以 /app 为 cwd 跑在宿主 root 下，还能读到后端全部环境变量。
+        file_tool_blocked = any(
+            _workspace_native_name_for_spec(spec) in DOCKER_WORKSPACE_FILE_TOOL_NAMES
             for spec in specs
-        ):
+        )
+        policy = await _effective_policy_for_tool_binding()
+        if policy == SANDBOX_POLICY_LOCAL:
+            if file_tool_blocked:
+                raise PermissionError(
+                    "文件访问被拒绝：宿主工作区不可用，文件工具未执行"
+                )
+            return specs
+        blocked = sorted(
+            {
+                native_name
+                for native_name in (
+                    _workspace_native_name_for_spec(spec) for spec in specs
+                )
+                if native_name in WORKSPACE_BUILTIN_TOOL_NAMES
+            }
+        )
+        if blocked:
             raise PermissionError(
-                "文件访问被拒绝：宿主工作区不可用，文件工具未执行"
+                f"工作区访问被拒绝：{policy} 沙箱未就绪，以下工具未执行："
+                + "、".join(blocked)
             )
         return specs
     if not specs:
@@ -8189,6 +9666,25 @@ async def bind_configured_tools_to_workspace(
                 workspace_tool,
                 sandbox_host_root,
                 local_ws.workdir,
+            )
+        if native_name == "Bash" and workspace_tool is not None:
+            # 脚本通道：给每条 Bash 命令接上「按需取凭据」的 helper。放在 canonical
+            # 包装之前，是为了让 name / description / schema 的补全照旧只做一次。
+            # 沙箱与本机两条路径共用这一层，口径不会漂移。
+            workspace_tool = _ScriptCredentialBashNativeTool(
+                workspace_tool,
+                # 沙箱策略下 local_ws 可能是 None，但沙箱必然挂了某个宿主目录
+                # （sandbox_host_root → /workspace）。没有 workdir 兜底，整个脚本
+                # 取凭据能力在沙箱里会**静默失效**——而沙箱正是主要使用场景。
+                workdir=getattr(local_ws, "workdir", None) or sandbox_host_root,
+                # 沙箱：session 目录相对宿主工作区根的位置，用来换算容器内路径。
+                host_root=sandbox_host_root,
+                sandboxed=sandbox_ws is not None,
+                user_info=user_info,
+                conversation_id=(
+                    getattr(local_ws, "conversation_id", None)
+                    or getattr(workspace, "conversation_id", None)
+                ),
             )
         if (
             native_name == "Bash"
