@@ -72,6 +72,136 @@ const navScrimStyle = computed(() => {
   return { opacity: String(Math.min(1, Math.max(0, navSwipeProgress.value))), transition: "none" };
 });
 
+/* ── 移动端左缘右滑开侧栏：非 chat 页面共用 ─────────────────────────────────
+ * 为什么这里和 Chat.vue 各有一份判定，而不是抽成一个 composable：
+ * chat 页整页是 iframe，触摸一落进去就归 iframe 的文档处理，父页收不到，所以那边
+ * 必须在 iframe 之上**叠两条透明热区**；而其它页面没有 iframe，触摸本来就在父页，
+ * 直接在根容器上监听即可，不必再盖热区、也不会挡内容。两处的差异是触发方式，
+ * 判定参数（左缘宽度 / 主轴锁定 / 吸附比例）保持一致，手感才对得上。
+ * 桌面端双重隔离：只监听 touch 事件（鼠标拖动不产生），外面还有 isMobile 守卫。
+ */
+const EDGE_SWIPE_ZONE = 64;     // 左缘起手宽度，与 Chat.vue 的 0–64px 对齐
+const EDGE_SWIPE_SLOP = 10;     // 主轴判定死区，避免手指抖动
+const EDGE_SWIPE_RATIO = 0.35;  // 拖过侧栏宽度 35% 即吸附展开
+const EDGE_SWIPE_WIDTH = 256;   // 侧栏 mobile 宽度 w-64
+
+let edgeStartX = 0;
+let edgeStartY = 0;
+let edgeActive = false;
+let edgeAxisLocked = false;
+/**
+ * 跟手进度按帧播报：ProMotion / 120Hz 屏上一个 touchmove 序列的触发频率会高于 60Hz，
+ * 不去重就会每帧更新两次响应式状态。Chat.vue 那边同一套参数也是这么做的。
+ * `edgePendingProgress` 保存最新值，松手判定读它而不是读 `navSwipeProgress`——
+ * 后者可能还停在上一帧。
+ */
+let edgeFrame = 0;
+let edgePendingProgress = 0;
+
+const emitEdgeProgress = (progress: number) => {
+  edgePendingProgress = progress;
+  if (edgeFrame) return;
+  edgeFrame = requestAnimationFrame(() => {
+    edgeFrame = 0;
+    navSwipeProgress.value = edgePendingProgress;
+  });
+};
+
+/**
+ * chat 页交给 Chat.vue 处理（否则热区里的触摸冒泡上来会重复触发）；
+ * 侧栏已经打开时也不接管，那时收起靠点遮罩。
+ */
+const edgeSwipeEnabled = computed(
+  () => isMobile.value && !isChatRoute.value && !showMobileSidebar.value,
+);
+
+const finishEdgeSwipe = (open: boolean) => {
+  edgeActive = false;
+  edgeAxisLocked = false;
+  // 必须先掐掉排队的帧：否则它会把刚复位的 -1 又顶成拖动中的值，
+  // 透明遮罩就会一直挂在页面上（Chat.vue 那边踩过同样的坑）。
+  if (edgeFrame) {
+    cancelAnimationFrame(edgeFrame);
+    edgeFrame = 0;
+  }
+  edgePendingProgress = 0;
+  navSwipeProgress.value = -1;
+  showMobileSidebar.value = open;
+};
+
+/**
+ * 页面上已有浮层盖住时不要接管左缘手势。
+ *
+ * 不是所有浮层都 Teleport 到 body：知识库的左导航 Sheet 就是页面内的
+ * `fixed inset-0 z-[100]` 遮罩（`KnowledgeBaseManagement.vue`），触摸会一路冒泡到本组件。
+ * 不挡住的话，用户在抽屉上向左滑会同时把平台侧栏打开——而侧栏 z-50 被抽屉压住看不见，
+ * 等抽屉关掉之后侧栏才突然冒出来。
+ * 判定依据：命中元素或祖先里有 `position: fixed`（浮层遮罩 / 抽屉面板都满足；
+ * 顶栏、内容区都是 relative，不会误判）。
+ */
+const isCoveredByOverlay = (target: EventTarget | null): boolean => {
+  let node = target as HTMLElement | null;
+  while (node && node !== document.body) {
+    if (window.getComputedStyle(node).position === "fixed") return true;
+    node = node.parentElement;
+  }
+  return false;
+};
+
+const onEdgeSwipeStart = (event: TouchEvent) => {
+  if (!edgeSwipeEnabled.value) return;
+  const touch = event.touches[0];
+  if (event.touches.length !== 1 || !touch) return;
+  // 只接管左缘起手：页面内部的横滑区域（时间轴、分页）不该被抢
+  if (touch.clientX > EDGE_SWIPE_ZONE) return;
+  // 有浮层盖着就别接管，见 isCoveredByOverlay 的注释
+  if (isCoveredByOverlay(event.target)) return;
+  edgeStartX = touch.clientX;
+  edgeStartY = touch.clientY;
+  edgeAxisLocked = false;
+  edgeActive = true;
+};
+
+const onEdgeSwipeMove = (event: TouchEvent) => {
+  if (!edgeActive) return;
+  const touch = event.touches[0];
+  if (event.touches.length !== 1 || !touch) return;
+  const dx = touch.clientX - edgeStartX;
+  const dy = touch.clientY - edgeStartY;
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+
+  if (!edgeAxisLocked) {
+    // 死区内先不表态，早期斜抖不能直接判死
+    if (absDx < EDGE_SWIPE_SLOP && absDy < EDGE_SWIPE_SLOP) return;
+    if (absDy > absDx) {
+      // 明确是纵向 → 让给内容滚动，并把跟手进度归零（否则会留下一层透明遮罩）
+      finishEdgeSwipe(false);
+      return;
+    }
+    edgeAxisLocked = true;
+  }
+
+  if (dx <= 0) {
+    emitEdgeProgress(0);
+    return;
+  }
+  // 水平方向已锁定：阻止浏览器把这次滑动当成滚动
+  if (event.cancelable) event.preventDefault();
+  emitEdgeProgress(Math.min(1, dx / EDGE_SWIPE_WIDTH));
+};
+
+const onEdgeSwipeEnd = () => {
+  if (!edgeActive) return;
+  // 主轴没锁定过 = 只是在左缘点了一下，不改侧栏状态
+  if (!edgeAxisLocked) {
+    edgeActive = false;
+    return;
+  }
+  // 读 pending 而不是 navSwipeProgress：后者可能还停在上一帧
+  finishEdgeSwipe(edgePendingProgress >= EDGE_SWIPE_RATIO);
+};
+
 /**
  * 接 Chat.vue 的手势播报（它持有 iframe，手工放热区）。
  * 三个事件：
@@ -854,6 +984,10 @@ onMounted(() => {
   <div
     class="h-screen bg-gray-50 flex overflow-hidden relative"
     :style="{ height: 'var(--app-height, 100dvh)' }"
+    @touchstart.passive="onEdgeSwipeStart"
+    @touchmove="onEdgeSwipeMove"
+    @touchend="onEdgeSwipeEnd"
+    @touchcancel="onEdgeSwipeEnd"
   >
     <!-- Mobile Overlay -->
     <div 

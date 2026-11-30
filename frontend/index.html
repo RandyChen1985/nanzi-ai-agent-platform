@@ -9,7 +9,14 @@
       主屏 Web App：从桌面图标打开时全屏、不再出 Safari 地址栏。
       桌面图标本身由后端 /apple-touch-icon.png 按品牌开关分流（前端改不了 iOS 抓取时机），
       桌面名称与状态栏颜色由 useBranding 跟随品牌配置运行时覆盖。
+
+      manifest 是「站内向任意页面跳转后还留在全屏」的关键：iOS 用它的 scope 判断当前
+      路径是否仍属于这个 Web App，超出 scope 就用 Safari 打开（于是冒出地址栏和底部
+      工具栏）。这里 scope 必须是 "/"——只写起始路径会让 /dashboard/chat 之外的页面
+      全部被判为站外，实测「点任意菜单都掉出全屏」就是这么来的。
+      详见 frontend/public/manifest.json。
     -->
+    <link rel="manifest" href="/manifest.json" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
