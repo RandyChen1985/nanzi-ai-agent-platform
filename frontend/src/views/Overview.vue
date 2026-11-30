@@ -173,9 +173,11 @@
       </div>
 
       <DashboardAlertStrip
-        v-if="apiFailed > 0"
-        :count="apiFailed"
-        :subjects="failureSubjects"
+        v-if="apiFailed > 0 || toolFailedCount > 0"
+        :api-count="apiFailed"
+        :api-subjects="apiFailureSubjects"
+        :tool-count="toolFailedCount"
+        :tool-subjects="toolFailureSubjects"
         :scope="rangeScope"
         :period-label="rangeName"
       />
@@ -205,7 +207,7 @@
                       <span class="h-1 w-1 shrink-0 rounded-full bg-red-500"></span>
                       <span class="shrink-0 font-mono text-gray-700">{{ err.tool || '未知工具' }}</span>
                       <span class="min-w-0 flex-1 truncate text-gray-400">{{ err.message || '执行失败' }}</span>
-                      <span class="shrink-0 text-gray-400">{{ formatClock(err.time) }}</span>
+                      <span class="shrink-0 text-gray-400" :title="formatClock(err.time)">{{ formatRelativeTime(err.time, nowTick) }}</span>
                     </button>
                   </div>
                 </div>
@@ -306,9 +308,11 @@
       </div>
 
       <DashboardAlertStrip
-        v-if="apiFailed > 0"
-        :count="apiFailed"
-        :subjects="failureSubjects"
+        v-if="apiFailed > 0 || toolFailedCount > 0"
+        :api-count="apiFailed"
+        :api-subjects="apiFailureSubjects"
+        :tool-count="toolFailedCount"
+        :tool-subjects="toolFailureSubjects"
         :scope="rangeScope"
         :period-label="rangeName"
       />
@@ -338,7 +342,7 @@
                       <span class="h-1 w-1 shrink-0 rounded-full bg-red-500"></span>
                       <span class="shrink-0 font-mono text-gray-700">{{ err.tool || '未知工具' }}</span>
                       <span class="min-w-0 flex-1 truncate text-gray-400">{{ err.message || '执行失败' }}</span>
-                      <span class="shrink-0 text-gray-400">{{ formatClock(err.time) }}</span>
+                      <span class="shrink-0 text-gray-400" :title="formatClock(err.time)">{{ formatRelativeTime(err.time, nowTick) }}</span>
                     </button>
                   </div>
                 </div>
@@ -483,6 +487,7 @@ import DeploymentChecklist from "../components/system/DeploymentChecklist.vue";
 import DateRangePicker from "@/components/common/DateRangePicker.vue";
 import { formatTokenCompact } from "@/utils/tokenFormat";
 import { buildRangePresets, formatDayKey, startOfDay } from "@/utils/dateRange";
+import { formatRelativeTime } from "@/utils/date";
 
 const router = useRouter();
 const API_BASE = "";
@@ -750,7 +755,19 @@ const LATENCY_THRESHOLD = 5000;
 
 const apiTotal = computed(() => Number(stats.value?.api_calls?.total || 0));
 const apiSuccess = computed(() => Number(stats.value?.api_calls?.success || 0));
-const apiFailed = computed(() => Math.max(apiTotal.value - apiSuccess.value, 0));
+
+/**
+ * 失败数取后端 `errors`（HTTP ≥ 400）。
+ *
+ * 原来拿 `total - success` 反推，而 success 只算 2xx，于是 304/302 这些正常响应
+ * 也被读成失败——「今日 1 次调用失败」经常是这么来的，用户却根本没调过接口。
+ * 老响应缺该字段时回落到差值，避免前后端部署顺序不一致时报错。
+ */
+const apiFailed = computed(() => {
+  const reported = stats.value?.api_calls?.errors;
+  if (reported !== undefined && reported !== null) return Number(reported);
+  return Math.max(apiTotal.value - apiSuccess.value, 0);
+});
 const successPercent = computed(() => Number(stats.value?.success_rate || 0));
 
 const totalUsers = computed(() => Number(stats.value?.total_users || 0));
@@ -787,13 +804,40 @@ const maxLatency = computed(() =>
 
 const recentErrors = computed(() => (agentStats.value?.recent_errors || []).slice(0, 3));
 
-/** 失败集中在哪些工具：只说「12 次失败」用户还得自己翻日志 */
-const failureSubjects = computed(() => {
-  const names = recentErrors.value
-    .map((item: any) => item?.tool)
-    .filter((name: unknown): name is string => Boolean(name));
-  return [...new Set(names)].slice(0, 2).join(" 与 ");
-});
+/** 把前几个名字拼成「A 与 B」：去重、去空，避免拼出「与 」这种残句 */
+const joinSubjects = (names: unknown[], limit = 2): string => {
+  const unique = [
+    ...new Set(
+      names
+        .map((name) => (typeof name === "string" ? name.trim() : ""))
+        .filter(Boolean),
+    ),
+  ];
+  return unique.slice(0, limit).join(" 与 ");
+};
+
+/**
+ * 失败集中在哪些接口。
+ *
+ * 黄条原来只给一个次数，用户会把它读成「我的智能体挂了」；这些 4xx 多数来自
+ * 页面自身的请求，把 endpoint 一起给出来才说得清。
+ */
+const apiFailureSubjects = computed(() =>
+  joinSubjects((stats.value?.api_failures || []).map((item: any) => item?.endpoint)),
+);
+
+/**
+ * 工具执行失败次数与对象同源：都取后端在**当前区间内**聚合的 error_stats。
+ *
+ * 早先次数用接口 4xx、对象用全时段轨迹失败的工具名，于是出现
+ * 「今日 1 次调用失败，集中在 sub_agent_call 与 Bash」这种不可能成立的文案。
+ */
+const toolFailedCount = computed(() =>
+  Number(agentStats.value?.error_stats?.failed_calls || 0),
+);
+const toolFailureSubjects = computed(() =>
+  joinSubjects((agentStats.value?.error_stats?.tools || []).map((item: any) => item?.name)),
+);
 
 const healthKpis = computed(() => {
   const rate = toolSuccessRate.value;
@@ -834,13 +878,20 @@ const tokenBarItems = computed(() =>
 const apiKeyActive = computed(() => stats.value?.api_key_status === "active");
 const apiKeyLabel = computed(() => (apiKeyActive.value ? "正常" : "已禁用"));
 
-/** 列表里只显示时分，日期换行反而让一列变高 */
+/** 精确时刻（HH:mm），只作悬停提示：常显会让「昨天/上周」的失败看起来像今天 */
 const formatClock = (iso?: string | null) => {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 };
+
+/**
+ * 相对时间按「渲染那一刻」计算。页面挂在首屏不动时，一条十分钟前的失败会一直
+ * 显示「刚刚」；30 秒推一次，让「刚刚 → 1 分钟前」自己走。
+ */
+const nowTick = ref(Date.now());
+let relativeTimeTimer: ReturnType<typeof setInterval> | null = null;
 
 /** 异常条的出口：有具体 trace 就直达那一条，否则落到调试页列表 */
 const openFailureDetails = () => {
@@ -865,7 +916,15 @@ const loadUserInfo = () => {
 
 onMounted(async () => {
   loadUserInfo();
+  relativeTimeTimer = setInterval(() => {
+    nowTick.value = Date.now();
+  }, 30_000);
   await refreshData();
+});
+
+onUnmounted(() => {
+  if (relativeTimeTimer) clearInterval(relativeTimeTimer);
+  relativeTimeTimer = null;
 });
 </script>
 
