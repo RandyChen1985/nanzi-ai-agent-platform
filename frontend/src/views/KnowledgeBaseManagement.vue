@@ -4145,9 +4145,9 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </div>
 
     <!-- Header Section -->
+    <!-- base 里没有 gap-4：折叠态必须自己带上，否则 768–1023px 堆叠时两块会贴在一起（HEAD 是 gap-4） -->
     <div
       class="hero-surface flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4"
-      <!-- base 里没有 gap-4：折叠态必须自己带上，否则 768–1023px 堆叠时两块会贴在一起（HEAD 是 gap-4） -->
       :class="heroCollapsed ? 'max-md:flex-row max-md:items-center max-md:gap-2 gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'"
     >
       <!-- 书架剪影：贴着卡片下沿的一排书脊，只在视觉上交代「这里放的是知识库」 -->
