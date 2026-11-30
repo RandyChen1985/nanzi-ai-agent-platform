@@ -775,6 +775,35 @@ C7 落地时只走到「提交 → 待审批 → 批准」，剩下的路没走�
 **回归**：新增契约 **5 项**；`-k "dashboard or sidebar or chat or navigation"` **477 passed / 1 skipped**；SFC 模板编译 **277 files / 0 problems**；`vue-tsc --noEmit` **0 错误**。
 **未做**：未执行 `./dev.sh`（服务启停由用户在控制台执行）；未做真机窄屏手工验收。
 
+## 2026-11-30 左缘右滑：从「只有 chat 页能滑」扩到所有页面
+
+|---|---|---|---|
+| 同一 app 里 chat 页靠滑、别的页只能点 ☰，两套肌肉记忆打架 | `frontend/src/views/Dashboard.vue`、`tests/frontend/test_chat_mobile_gesture_nav_contract.py`（新增 3 条） | 左缘手势原本写在 `Chat.vue`（chat 页整页是 iframe，必须在 iframe 之上叠透明热区，否则触摸归 iframe 文档处理、父页收不到）。非 chat 页没有 iframe，触摸本来就在父页，因此直接在 Dashboard 根容器上监听 `touchstart/touchmove/touchend` 即可，不必再盖热区、也不会挡内容 |
+| 判定参数与 chat 页保持一致 | 同上 | `EDGE_SWIPE_ZONE=64`（左缘起手宽度，对齐 Chat.vue 的 0–64px）、`EDGE_SWIPE_SLOP=10`（主轴死区）、`EDGE_SWIPE_RATIO=0.35`（拖过 35% 吸附）、`EDGE_SWIPE_WIDTH=256`（侧栏 w-64）；复用同一套 `navSwipeProgress` 跟手与遮罩 |
+| 不重复触发、不抢滚动、单击不误伤 | 同上 | ① `edgeSwipeEnabled` 里排掉 `isChatRoute`（chat 页由 Chat.vue 负责，热区触摸会冒泡到根容器）与 `showMobileSidebar`（已展开时收起靠点遮罩）；② 主轴锁定时 `absDy > absDx` 直接放弃并把进度归零，垂直滚动不受影响；③ `onEdgeSwipeEnd` 里未锁定主轴的单击直接返回，不改侧栏状态 |
+| 桌面端零影响 | 同上 | 双保险：只监听 `touch*` 事件（鼠标拖动不产生）+ `isMobile` 守卫；契约里额外断言根容器没有 `mouse` / `pointerdown` 监听。附带收益：PWA 全屏容器里没有浏览器「左缘后退」手势，这条手势比在 Safari 里更稳 |
+
+**Review 修复（第二轮 · 跟手进度按帧播报）**：Dashboard 版的左缘手势原本每个 `touchmove` 都直接写 `navSwipeProgress`，而 Chat.vue 用的是 rAF 节流——120Hz（ProMotion）屏上 touchmove 频率高于 60Hz，不去重会每帧更新两次响应式状态。补 `emitEdgeProgress()` 按帧播报，并新增 `edgePendingProgress` 保存最新值：**松手判定必须读 pending 而不是读可能落后一帧的 `navSwipeProgress`**，否则快速轻扫会被判成没滑够。同时 `finishEdgeSwipe` 里必须先 `cancelAnimationFrame(edgeFrame)`——排队的帧若在复位之后才执行，会把刚清掉的 `-1` 又顶成拖动中的值，透明遮罩就永久挂在页面上（Chat.vue 那边踩过同样的坑）。
+**Review 复核（两项风险点，结论均为安全）**：① 「浮层拦截」是否漏检——`views/` 下 16 处 `absolute inset-0` 逐一核对，全是卡片内 spinner / 局部 loading 遮罩，没有全屏浮层，且 `EmbedChat` 的那几处在 iframe 内部、父页收不到；② 是否会误判——没有任何 view 用 `fixed` 做根容器，顶栏与内容区都是 `relative`，左缘 64px 内也没有 `fixed` 的局部元素（唯一的 `EmbedChat.vue:506` 在 iframe 内）。
+
+**Review 修复（页面内浮层与手势冲突）**：不是所有浮层都 Teleport 到 body——知识库的左导航 Sheet 就是页面内的 `fixed inset-0 z-[100]` 遮罩（`KnowledgeBaseManagement.vue:4362`），触摸会一路冒泡到 Dashboard 根容器。原本在抽屉上左滑会**同时**把平台侧栏打开（侧栏 `z-50` 被抽屉压住看不见），等抽屉关掉之后侧栏才突然冒出来。新增 `isCoveredByOverlay()`：命中元素或其祖先里存在 `position: fixed` 时不接管（浮层遮罩与抽屉面板都满足；顶栏与内容区都是 `relative`，不会误判），且该判断放在左缘坐标检查**之后**，避免每次触摸都做无用的样式计算。
+
+**验证**：`pytest tests/frontend/test_chat_mobile_gesture_nav_contract.py`（**25 passed**，含「所有页能滑」「仅移动端」「不抢滚动/单击不误伤」）、`pytest tests/frontend -k "manifest or pwa or chat or dashboard or gesture or mobile or sfc"`（**758 passed / 1 skipped / 0 failed**）、`node tests/frontend/compile_vue_templates.cjs`（357 SFC / 0 problems）、`node tests/frontend/vue_sfc_build_check.cjs`（357/357）、`vue-tsc -b`（0 错误）。
+**未做**：未执行 `./dev.sh`；真机验收需在知识库 / 工作空间 / 智能体中心等页面各试一次左缘右滑。
+
+## 2026-11-30 PWA：修复「从主屏图标进入后点任意菜单就掉出全屏」
+
+|---|---|---|---|
+| 主屏图标打开是全屏，点侧栏任意菜单后冒出 Safari 地址栏与底部工具栏 | `frontend/public/manifest.json`（新增）、`frontend/index.html`、`app/main.py`、`tests/frontend/test_pwa_manifest_contract.py`（新增 6 条） | **不是我们给不同页面做了不同设置**：侧栏内置页面走的是 `router-link`（`SidebarMenuLink.vue` 只在 `node_type === 'external'` 时才用 `target="_blank"`），SPA 跳转本身不会离开容器。真正原因是**项目原本没有任何 manifest**，只有 `apple-mobile-web-app-capable` meta，iOS 于是只能用极窄的默认作用域（基本就是起始页本身），于是 `/dashboard/chat` 之外的每个路由都被判成「站外」，交给 Safari 打开 |
+| 补 manifest，把 scope 放到根路径 | 同上 | 新增 `frontend/public/manifest.json`：`scope: "/"`（关键，覆盖全部 `/dashboard/*`）、`display: "standalone"`、`start_url: "/dashboard/chat"`（相对路径，换域名不失效）、`id: "/"`、两个 icon（180×180 / 512×512，复用现有 `apple-touch-icon.png` 与 `favicon.png`）；`index.html` 补 `<link rel="manifest" href="/manifest.json" />` |
+| 后端要以 manifest 类型返回且不缓存 | `app/main.py` | 新增 `GET /manifest.json` 路由，`media_type="application/manifest+json"` + `no-store`：返回 `text/html` 时 iOS 会整份忽略，被缓存住则会继续用旧 scope 行为。（SPA fallback 原本也能吐出这个文件，但 Content-Type 会退化成 `application/json`、且带不走 no-store） |
+| 老 iOS 仍只认 meta | 同上 | `apple-mobile-web-app-capable` / `-status-bar-style` / `-title` 三个 meta 全部保留，与 manifest 并存 |
+
+**关键操作（iOS 会长期缓存旧 manifest）**：改完必须 **删除桌面图标 → 重新访问站点 → 重新「添加到主屏幕」**，否则仍在用旧的窄作用域。
+
+**验证**：`pytest tests/frontend/test_pwa_manifest_contract.py`（**6 passed**，核心断言 `scope == "/"`）、`pytest tests/frontend -k "manifest or pwa or chat or dashboard or mobile or sfc"`（**753 passed / 1 skipped / 0 failed**）、`node tests/frontend/compile_vue_templates.cjs`（357 SFC / 0 problems）、`node tests/frontend/vue_sfc_build_check.cjs`（357/357）、`from app.main import app` 确认 `/manifest.json` 路由已注册。
+**未做**：未执行 `./dev.sh`；真机验收需重新添加主屏图标后，从图标进入再点侧栏任意菜单，应全程无地址栏。
+
 ## 2026-11-30 智能体中心：修复「手机上卡在横滚表格切不回来」
 
 |---|---|---|---|

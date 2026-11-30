@@ -323,3 +323,94 @@ def test_hint_flag_fallback_keeps_hinting_when_storage_is_blocked() -> None:
     block = block[: block.index("const writeHintFlag")]
     assert "return false;" in block
     assert "return true;" not in block, "读不到时不要装作已学会"
+
+
+def test_left_edge_swipe_works_on_every_page() -> None:
+    """左缘右滑在**所有页面**都能开侧栏，不只是 chat 页。
+
+    之前只有 chat 页能滑（手势写在 Chat.vue 里），别的页面只能点 ☰ ——同一 app 里
+    「滑」和「点」两套肌肉记忆会打架。非 chat 页没有 iframe，触摸本来就在父页，
+    直接在 Dashboard 根容器上监听即可，不必再盖透明热区。
+    """
+    dashboard = _read(DASHBOARD)
+
+    # 根容器上挂了触摸监听
+    assert '@touchstart.passive="onEdgeSwipeStart"' in dashboard
+    assert '@touchmove="onEdgeSwipeMove"' in dashboard
+    assert '@touchend="onEdgeSwipeEnd"' in dashboard
+
+    # 只接管左缘起手（页面内部的横滑区域不该被抢）
+    assert "const EDGE_SWIPE_ZONE = 64;" in dashboard
+    assert "if (touch.clientX > EDGE_SWIPE_ZONE) return;" in dashboard
+
+    # chat 页排除，避免和 Chat.vue 的热区重复触发
+    assert "!isChatRoute.value" in dashboard
+
+
+def test_edge_swipe_is_mobile_only() -> None:
+    """桌面端零影响：只监听 touch 事件（鼠标拖动不产生），外面还有 isMobile 守卫。"""
+    dashboard = _read(DASHBOARD)
+    block = dashboard[dashboard.index("const edgeSwipeEnabled"):]
+    block = block[: block.index("const finishEdgeSwipe")]
+    assert "isMobile.value" in block, "缺少 isMobile 守卫"
+
+    # 桌面端不会派发 touch 事件；确认没有监听 mouse/pointer 造成误触发
+    root = dashboard[dashboard.index('class="h-screen bg-gray-50 flex overflow-hidden relative"'):]
+    root = root[: root.index("<!-- Mobile Overlay -->")]
+    assert "mouse" not in root.lower()
+    assert "pointerdown" not in root
+
+
+def test_edge_swipe_does_not_steal_vertical_scroll_or_taps() -> None:
+    """主轴锁定：垂直手势让给滚动；没锁定主轴的单击不改侧栏状态。"""
+    dashboard = _read(DASHBOARD)
+    move = dashboard[dashboard.index("const onEdgeSwipeMove"):]
+    move = move[: move.index("const onEdgeSwipeEnd")]
+    assert "if (absDy > absDx) {" in move
+    assert "finishEdgeSwipe(false)" in move
+    assert "if (event.cancelable) event.preventDefault();" in move
+
+    end = dashboard[dashboard.index("const onEdgeSwipeEnd"):]
+    end = end[: end.index("/**\n * 接 Chat.vue 的手势播报")]
+    assert "if (!edgeAxisLocked) {" in end, "单击左缘不应改动侧栏状态"
+
+
+def test_edge_swipe_is_blocked_by_page_overlays() -> None:
+    """页面内的抽屉/弹窗打开时不能接管左缘手势。
+
+    不是所有浮层都 Teleport 到 body：知识库左导航 Sheet 是页面内的
+    `fixed inset-0 z-[100]` 遮罩，触摸会冒泡到 Dashboard 根容器。不挡住的话，
+    在抽屉上左滑会同时打开平台侧栏（侧栏 z-50 被抽屉压住看不见），
+    等抽屉关掉之后侧栏才突然冒出来。
+    """
+    dashboard = _read(DASHBOARD)
+    assert "const isCoveredByOverlay" in dashboard
+    block = dashboard[dashboard.index("const isCoveredByOverlay"):]
+    block = block[: block.index("const onEdgeSwipeStart")]
+    assert 'getComputedStyle(node).position === "fixed"' in block
+
+    start = dashboard[dashboard.index("const onEdgeSwipeStart"):]
+    start = start[: start.index("const onEdgeSwipeMove")]
+    assert "if (isCoveredByOverlay(event.target)) return;" in start
+
+
+def test_edge_swipe_progress_is_frame_throttled_and_frame_is_cancelled() -> None:
+    """跟手进度按帧播报，且收尾必须掐掉排队中的帧。
+
+    120Hz 屏上 touchmove 频率高于 60Hz，不去重会每帧更新两次响应式状态（Chat.vue 那边
+    同一套参数也是按帧做的）。更关键的是收尾：排队的帧若在复位之后才执行，会把刚清掉的
+    -1 又顶成拖动中的值，透明遮罩就永久挂在页面上了。
+    """
+    dashboard = _read(DASHBOARD)
+    assert "const emitEdgeProgress" in dashboard
+    assert "requestAnimationFrame" in dashboard
+
+    finish = dashboard[dashboard.index("const finishEdgeSwipe"):]
+    finish = finish[: finish.index("const isCoveredByOverlay")]
+    assert "cancelAnimationFrame(edgeFrame)" in finish
+    assert "navSwipeProgress.value = -1" in finish
+
+    # 松手判定要读最新值（pending），不是可能落后一帧的 navSwipeProgress
+    end = dashboard[dashboard.index("const onEdgeSwipeEnd"):]
+    end = end[: end.index("/**\n * 接 Chat.vue 的手势播报")]
+    assert "edgePendingProgress >= EDGE_SWIPE_RATIO" in end
