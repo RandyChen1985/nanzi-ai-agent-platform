@@ -7,11 +7,18 @@ from typing import Optional
 
 
 def get_data_base_dir() -> str:
+    """平台数据根（唯一口径：绝对化 + 解引用软链 + normpath）。
+
+    必须 realpath：浏览列表下发、可写判定、授权比对拿到的路径都经
+    ``normalize_fs_path()`` 解引用过软链，data 根若返回未解引用的逻辑路径
+    （例如部署把 ``data`` 软链到别的盘），管理员/用户访问 data 下任意目录都会被判
+    「安全越权」或「只读」。无软链时结果与之前完全一致。
+    """
     base = "/app/data"
     if not os.path.exists(base):
         base = os.path.abspath("data")
     os.makedirs(base, exist_ok=True)
-    return os.path.normpath(base)
+    return os.path.normpath(os.path.realpath(base))
 
 
 def _is_under_base(normalized_path: str, normalized_base: str) -> bool:

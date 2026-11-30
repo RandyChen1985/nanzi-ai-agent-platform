@@ -48,12 +48,19 @@
             v-for="link in quickNavLinks"
             :key="`m-nav-${link.key}`"
             type="button"
-            class="shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
+            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
             :class="link.active
               ? 'border-primary bg-primary text-white shadow-2xs'
               : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
-            @click="navigate(link.path)"
-          >{{ link.label }}</button>
+            @click="onQuickNavClick(link)"
+          >
+            <span>{{ link.label }}</span>
+            <span
+              v-if="link.preferPublic"
+              class="rounded-full border px-1 text-[10px] font-semibold leading-4"
+              :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+            >只读</span>
+          </button>
         </div>
         <button
           type="button"
@@ -148,6 +155,26 @@
       </div>
     </div>
 
+    <!-- 公共资源只读标识（移动端）：平台统一维护，普通用户只能看和下载 -->
+    <div
+      v-if="showPublicReadonlyBadge"
+      class="flex items-start gap-1.5 rounded-xl border border-sky-200/80 bg-sky-50/80 px-2.5 py-2 text-[11px] leading-snug text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-200 md:hidden"
+    >
+      <span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-600/10 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 dark:bg-sky-400/10 dark:text-sky-300">
+        <LockClosedIcon class="h-3 w-3" aria-hidden="true" />只读
+      </span>
+      <span class="min-w-0 flex-1">
+        {{ scope === "admin_all" ? "平台统一维护，管理员可在目录内维护内容。" : "平台统一维护，只能查看与下载；需要修改请先「复制到我的目录」。" }}
+      </span>
+      <button
+        v-if="adminWorkspacesRoot"
+        type="button"
+        class="shrink-0 rounded-md border border-sky-300/70 bg-white/70 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:border-sky-800 dark:bg-sky-900/40 dark:text-sky-200"
+        title="浏览全部用户的私有工作区（管理员）"
+        @click="navigate(adminWorkspacesRoot)"
+      >全部用户 →</button>
+    </div>
+
     <!-- 桌面端（md 及以上）标题卡：沿用知识库/数据源的 hero 配方（右上淡蓝光晕 + 底部剪影 + 两端渐隐） -->
     <!-- 不写 overflow-hidden：HeroSilhouette 自己处理底部圆角裁切，
          父级一裁就会切断「最近 / 新建」这两个下拉（面板看起来像被削平）。
@@ -159,7 +186,7 @@
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-xl font-bold tracking-tight text-gray-900 dark:text-gray-100 sm:text-2xl">工作空间</h1>
             <button
-              v-if="usageStats"
+              v-if="usageStats && !isPublicDir"
               type="button"
               class="inline-flex items-center gap-1 rounded-full border border-gray-200/80 bg-white/80 px-2.5 py-0.5 text-[11px] text-gray-500 transition-colors hover:border-primary/40 hover:text-primary dark:border-gray-700 dark:bg-gray-800/80 dark:text-gray-400"
               :title="`已用 ${formatSize(usageStats.total_bytes)}（${usageStats.file_count} 个文件），回收站 ${formatSize(usageStats.trash_bytes)} · 点击刷新统计`"
@@ -169,9 +196,16 @@
               <span class="text-gray-300 dark:text-gray-600">·</span>
               <span>{{ usageStats.file_count }} 文件</span>
             </button>
+            <span
+              v-if="isPublicDir"
+              class="inline-flex items-center gap-1 rounded-full border border-sky-200/80 bg-sky-50/80 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-300"
+            >
+              <LockClosedIcon class="h-3 w-3" aria-hidden="true" />只读
+            </span>
           </div>
           <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            AI 干活时的文件都放这里：上传的资料、生成的报告、会话中间产物，都能直接打开看。
+            <template v-if="isPublicDir">平台统一维护的公共资料：所有人只读，可查看、下载或复制到我的目录。</template>
+            <template v-else>AI 干活时的文件都放这里：上传的资料、生成的报告、会话中间产物，都能直接打开看。</template>
           </p>
         </div>
 
@@ -334,12 +368,19 @@
         v-for="link in quickNavLinks"
         :key="link.key"
         type="button"
-        class="rounded-full border px-3 py-1 text-xs transition-colors"
+        class="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs transition-colors"
         :class="link.active
           ? 'border-primary bg-primary text-white'
           : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
-        @click="navigate(link.path)"
-      >{{ link.label }}</button>
+        @click="onQuickNavClick(link)"
+      >
+        <span>{{ link.label }}</span>
+        <span
+          v-if="link.preferPublic"
+          class="rounded-full border px-1 text-[10px] font-semibold leading-4"
+          :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+        >只读</span>
+      </button>
 
       <button
         v-if="inTrash"
@@ -432,6 +473,27 @@
       </div>
     </div>
 
+    <!-- 公共资源只读标识（桌面端）：只读区，避免用户误以为能改公共内容 -->
+    <div
+      v-if="showPublicReadonlyBadge"
+      class="hidden flex-wrap items-center gap-2 rounded-xl border border-sky-200/80 bg-sky-50/80 px-3 py-2 text-xs text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-200 md:flex"
+    >
+      <span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-600/10 px-2 py-0.5 text-[11px] font-bold text-sky-700 dark:bg-sky-400/10 dark:text-sky-300">
+        <LockClosedIcon class="h-3.5 w-3.5" aria-hidden="true" />只读
+      </span>
+      <span class="min-w-0 flex-1">
+        <template v-if="scope === 'admin_all'">公共资源由平台统一维护，管理员可在公共目录内维护内容。</template>
+        <template v-else>公共资源由平台统一维护，所有人只能查看与下载；需要修改请先「复制到我的目录」。</template>
+      </span>
+      <button
+        v-if="adminWorkspacesRoot"
+        type="button"
+        class="shrink-0 rounded-lg border border-sky-300/70 bg-white/70 px-2 py-1 text-[11px] font-semibold text-sky-800 transition-colors hover:border-sky-400 hover:text-sky-900 dark:border-sky-800 dark:bg-sky-900/40 dark:text-sky-200"
+        title="浏览全部用户的私有工作区（管理员）"
+        @click="navigate(adminWorkspacesRoot)"
+      >全部用户工作区 →</button>
+    </div>
+
     <!-- 批量操作条（常规目录：桌面端显示在顶部，移动端升级为吸底操作栏） -->
     <div
       v-if="selectedPaths.size && !inTrash"
@@ -496,7 +558,7 @@
         </div>
         <div v-else-if="!visibleItems.length" class="flex flex-col items-center gap-2 px-4 py-12 text-center text-xs text-gray-400">
           <span>
-            {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : "这个目录还是空的，点右上角「+ 操作」上传试试" }}
+            {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，点右上角「+ 操作」上传试试" }}
           </span>
           <button
             v-if="loadFailed"
@@ -587,7 +649,7 @@
 
             <div class="shrink-0" @click.stop>
               <WorkspaceRowActions
-                v-if="!isVirtualRoot"
+                v-if="!isVirtualRoot || searchMode === 'all'"
                 :item="item"
                 :in-trash="inTrash"
                 :is-trash-root="isTrashRootItem(item)"
@@ -672,7 +734,7 @@
             <td colspan="5" class="px-3 py-10 text-center text-xs text-gray-400">
               <div class="flex flex-col items-center gap-2">
                 <span>
-                  {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : "这个目录还是空的，上传一个文件试试" }}
+                  {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，上传一个文件试试" }}
                 </span>
                 <button
                   v-if="loadFailed"
@@ -752,7 +814,7 @@
             <td class="px-3 py-2" @dblclick.stop>
               <div class="flex justify-end">
                 <WorkspaceRowActions
-                  v-if="!isVirtualRoot"
+                  v-if="!isVirtualRoot || searchMode === 'all'"
                   :item="item"
                   :in-trash="inTrash"
                   :is-trash-root="isTrashRootItem(item)"
@@ -796,7 +858,7 @@
       </p>
       <div v-else-if="!visibleItems.length" class="flex flex-col items-center gap-2 py-10 text-center text-xs text-gray-400">
         <span>
-          {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : "这个目录还是空的，上传一个文件试试" }}
+          {{ loadFailed ? "目录读取失败，请重试" : keyword ? "没有匹配的文件" : typeFilter !== "all" ? `当前目录没有「${activeTypeFilter.label}」类型的文件` : inTrash ? "回收站是空的" : isPublicDir ? "公共资源里还没有可展示的内容" : "这个目录还是空的，上传一个文件试试" }}
         </span>
         <button
           v-if="loadFailed"
@@ -884,7 +946,7 @@
               @dblclick.stop
             >
               <WorkspaceRowActions
-                v-if="!isVirtualRoot"
+                v-if="!isVirtualRoot || searchMode === 'all'"
                 :item="item"
                 :in-trash="inTrash"
                 :is-trash-root="isTrashRootItem(item)"
@@ -1333,6 +1395,7 @@ import {
   DocumentTextIcon,
   FolderIcon,
   FolderPlusIcon,
+  LockClosedIcon,
   PhotoIcon,
   Squares2X2Icon,
   TableCellsIcon,
@@ -1356,6 +1419,7 @@ import {
   WORKSPACE_ROOT_PROTECTED_NAMES,
   buildWorkspaceBreadcrumbs,
   formatRelativeWorkspacePath,
+  inferDataBaseDir,
   isProtectedWorkspaceEntry,
   isWithinDirectory,
   normalizeWorkspacePath,
@@ -1464,6 +1528,20 @@ const parentPath = ref("")
 const userWorkspaceRoot = ref("")
 const isRoot = ref(true)
 const isVirtualRoot = ref(false)
+/**
+ * 当前视图是否为「公共资源」（平台公共只读目录）。
+ *
+ * 与 `isVirtualRoot` 分开：虚拟根是「授权根汇总」（文件选择器 / 抽屉用，有意包含本人私有根），
+ * 公共资源是后端 `prefer=public_root` 专门返回的纯公共根视图，两者不能再混用同一份数据。
+ */
+const isPublicDir = ref(false)
+/**
+ * 当前视图是从哪个入口落进来的（空 path 的偏好）。
+ *
+ * 只记 `public_root`：公共资源视图的 `current_path` 就是 data 根，与「授权根汇总」
+ * 在 URL/路径上无法区分，刷新时不带上同一偏好就会退回汇总视图（私有根又会混进来）。
+ */
+const currentPrefer = ref<"" | "public_root">("")
 const writable = ref(false)
 const scope = ref<"user_scoped" | "admin_all">("user_scoped")
 const loading = ref(false)
@@ -1732,26 +1810,56 @@ const pathSegments = computed(() => {
 
 const currentLabel = computed(() => pathSegments.value[pathSegments.value.length - 1]?.label || "我的目录")
 
-const quickNavLinks = computed(() => {
+type QuickNavLink = {
+  key: string
+  label: string
+  path: string
+  /** 「公共资源」专用：空 path 走 `prefer=public_root`，只取平台公共根。 */
+  preferPublic?: boolean
+  active?: boolean
+}
+
+const quickNavLinks = computed<QuickNavLink[]>(() => {
   const root = userWorkspaceRoot.value
   if (!root) return []
   const normCurrent = normalizeWorkspacePath(currentPath.value)
-  const isAtPublicRoot = isVirtualRoot.value || (scope.value === "admin_all" && isRoot.value)
+  // 公共资源认后端标记的公共视图；旧虚拟根（文件选择器语义 / 老书签落在 data 根）也算，
+  // 否则管理员直接浏览 data 根时四个 chip 全不点亮。
+  const isAtPublicRoot = isPublicDir.value || isVirtualRoot.value
   return [
     { key: "home", label: "我的目录", path: root },
     { key: "docs", label: "我的文档", path: `${root}/docs` },
     { key: "uploads", label: "上传目录", path: `${root}/uploads` },
     { key: "trash", label: "回收站", path: `${root}/.trash` },
-    { key: "public", label: "公共资源", path: "" },
+    { key: "public", label: "公共资源", path: "", preferPublic: true },
   ].map((link) => ({
     ...link,
     active:
       searchMode.value !== "all" &&
-      (link.key === "public"
+      (link.preferPublic
         ? isAtPublicRoot
         : !isAtPublicRoot && normCurrent === normalizeWorkspacePath(link.path)),
   }))
 })
+
+/** 公共资源是只读区：需要改内容必须先复制到我的目录。 */
+const showPublicReadonlyBadge = computed(() => isPublicDir.value)
+
+/** 管理员在公共资源视图额外给出「全部用户工作区」入口，避免改造后丢失原有的全量浏览能力。 */
+const adminWorkspacesRoot = computed(() => {
+  if (scope.value !== "admin_all") return ""
+  const dataBase = inferDataBaseDir(userWorkspaceRoot.value)
+  return dataBase ? `${dataBase}/agent_workspaces` : ""
+})
+
+const onQuickNavClick = (link: QuickNavLink) => {
+  closeContextMenu()
+  if (link.preferPublic) {
+    void load("", { preferPublicRoot: true })
+    return
+  }
+  navigate(link.path)
+}
 
 const formatSize = (bytes: number) => {
   if (!bytes) return "-"
@@ -1851,12 +1959,14 @@ const syncPathToUrl = (targetPath: string, virtualRoot: boolean, mode: "push" | 
 /**
  * 读取目录。
  *
- * `preferUserRoot` 只用于首屏：把空 path 交给后端解析成「本人私有工作区」
- * （`GET /chat/fs/list?prefer=user_root`），不必先拿虚拟根再二次跳转。
- * 「公共资源」入口走默认空 path，拿到的就是授权根汇总。
+ * `preferUserRoot` / `preferPublicRoot` 只用于入口落点，把空 path 交给后端解析：
+ * - `prefer=user_root` → 本人私有工作区（「我的目录」首屏）；
+ * - `prefer=public_root` → 平台公共根汇总（「公共资源」，只含只读公共目录）。
+ * 都不传时保持历史语义：空 path 拿「授权根汇总」（文件选择器 / 聊天抽屉在用）。
  */
 type LoadOptions = {
   preferUserRoot?: boolean
+  preferPublicRoot?: boolean
   preserveSearch?: boolean
   syncUrl?: boolean
   urlMode?: "push" | "replace"
@@ -1878,6 +1988,7 @@ const loadInner = async (path: string, options: LoadOptions) => {
   try {
     const params: Record<string, string> = { path }
     if (options.preferUserRoot) params.prefer = "user_root"
+    if (options.preferPublicRoot) params.prefer = "public_root"
     const res = await axios.get("/api/v1/chat/fs/list", { params })
     if (seq !== loadSeq) return
     const data = res.data?.data
@@ -1886,6 +1997,8 @@ const loadInner = async (path: string, options: LoadOptions) => {
     parentPath.value = data.parent_path || ""
     isRoot.value = Boolean(data.is_root)
     isVirtualRoot.value = Boolean(data.is_virtual_root)
+    isPublicDir.value = Boolean(data.is_public_dir)
+    currentPrefer.value = options.preferPublicRoot ? "public_root" : ""
     writable.value = Boolean(data.writable)
     scope.value = data.scope === "admin_all" ? "admin_all" : "user_scoped"
     items.value = Array.isArray(data.items) ? data.items : []
@@ -1924,7 +2037,12 @@ const loadInner = async (path: string, options: LoadOptions) => {
  * 「等到这次读取真的完成」，而不是「这次调用被丢弃」。
  */
 const load = (path = "", options: LoadOptions = {}): Promise<void> => {
-  const normTargetKey = `${options.preferUserRoot ? "prefer:" : ""}${normalizeWorkspacePath(path)}`
+  const preferKey = options.preferUserRoot
+    ? "prefer-user:"
+    : options.preferPublicRoot
+      ? "prefer-public:"
+      : ""
+  const normTargetKey = `${preferKey}${normalizeWorkspacePath(path)}`
   if (inflightLoad && inflightLoad.key === normTargetKey) return inflightLoad.promise
   const promise = loadInner(path, options)
   inflightLoad = { key: normTargetKey, promise }
@@ -1936,9 +2054,13 @@ const load = (path = "", options: LoadOptions = {}): Promise<void> => {
 }
 
 const navigate = (path: string | null | undefined) => {
-  // 空字符串是「公共资源」虚拟根的合法目标，只有 null/undefined 才忽略。
+  // 空字符串是「公共资源」的合法目标，只有 null/undefined 才忽略。
   if (path === null || path === undefined) return
   closeContextMenu()
+  if (!path) {
+    void load("", { preferPublicRoot: true })
+    return
+  }
   void load(path)
 }
 
@@ -1946,10 +2068,12 @@ const navigate = (path: string | null | undefined) => {
 const runRecursiveSearch = async (kw: string) => {
   const seq = ++searchSeq
   searching.value = true
+  const params: Record<string, any> = { q: kw, path: currentPath.value, max_results: 100 }
+  // 公共资源视图内的「含子目录」搜索不能落到授权根汇总上，
+  // 否则会返回本人私有目录里的同名称文件，用户在公共资源页却找不到它。
+  if (isPublicDir.value) params.scope = "public"
   try {
-    const res = await axios.get("/api/v1/chat/fs/search", {
-      params: { q: kw, path: currentPath.value, max_results: 100 },
-    })
+    const res = await axios.get("/api/v1/chat/fs/search", { params })
     if (seq !== searchSeq) return
     const payload = res.data?.data
     const found = payload?.items
@@ -1990,7 +2114,13 @@ const refreshCurrentView = (forceUsage = false) => {
     void runRecursiveSearch(keyword.value.trim())
     return
   }
-  void load(currentPath.value, { preserveSearch: true, syncUrl: false })
+  void load(currentPath.value, {
+    preserveSearch: true,
+    syncUrl: false,
+    // 公共资源视图的 currentPath 就是 data 根，不带 prefer 会被后端当成「授权根汇总」，
+    // 刷新后自己的私有工作区又混进公共资源里。刷新必须延续入口语义。
+    preferPublicRoot: currentPrefer.value === "public_root",
+  })
 }
 
 /**
@@ -2004,7 +2134,11 @@ const refreshCurrentViewAsync = async () => {
     await runRecursiveSearch(keyword.value.trim())
     return
   }
-  await load(currentPath.value, { preserveSearch: true, syncUrl: false })
+  await load(currentPath.value, {
+    preserveSearch: true,
+    syncUrl: false,
+    preferPublicRoot: currentPrefer.value === "public_root",
+  })
 }
 
 /* ---------------- 选择 ---------------- */
@@ -3118,8 +3252,10 @@ watch(
     if (syncingUrlPath) return
     const target = typeof nextQueryPath === "string" ? nextQueryPath.trim() : ""
     if (target === VIRTUAL_ROOT_URL_TOKEN) {
-      if (!isVirtualRoot.value) {
-        void load("", { syncUrl: false })
+      // 只认「已经是公共资源根视图」这一种情况；公共根的子目录（isPublicDir=true 但
+      // isVirtualRoot=false）在浏览器后退到这里时必须真的回退，否则地址栏和列表对不上。
+      if (!(isVirtualRoot.value && isPublicDir.value)) {
+        void load("", { preferPublicRoot: true, syncUrl: false })
       }
       return
     }
@@ -3145,7 +3281,7 @@ onMounted(() => {
   window.addEventListener("resize", closeContextMenu)
   const initialPath = typeof route.query.path === "string" ? route.query.path.trim() : ""
   if (initialPath === VIRTUAL_ROOT_URL_TOKEN) {
-    void load("", { syncUrl: false })
+    void load("", { preferPublicRoot: true, syncUrl: false })
   } else if (initialPath) {
     void load(initialPath, { syncUrl: false, fallbackToHomeOnError: true })
   } else {

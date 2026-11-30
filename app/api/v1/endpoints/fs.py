@@ -25,9 +25,11 @@ from app.utils.fs_access import (
     USER_WORKSPACE_RESERVED_DIR_NAMES,
     assert_path_allowed,
     assert_path_writable,
+    canonical_fs_path,
     get_allowed_fs_roots,
     get_platform_skills_root,
     get_public_fs_roots,
+    get_public_path_prefixes,
     get_user_docs_dir,
     get_user_private_workspace_root,
     get_user_sessions_dir,
@@ -141,6 +143,10 @@ class FileListResponse(BaseModel):
     writable: bool = Field(False, description="当前目录是否允许新建文件/文件夹")
     user_workspace_root: Optional[str] = Field(None, description="当前用户私有工作区根路径")
     is_virtual_root: bool = Field(False, description="是否为授权根目录汇总视图（非真实单一路径目录）")
+    is_public_dir: bool = Field(
+        False,
+        description="当前是否处于公共资源（平台只读目录）视图，前端据此展示只读标识",
+    )
 
 
 class FileSearchResponse(BaseModel):
@@ -270,7 +276,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
         raise HTTPException(status_code=500, detail=f"读取目录失败: {str(exc)}") from exc
 
     private_root = get_user_private_workspace_root(user_info)
-    if private_root and os.path.normpath(target_path) == os.path.normpath(private_root):
+    if private_root and _same_path(target_path, private_root):
         trash_path = os.path.join(private_root, TRASH_DIR_NAME)
         if not any(i.path == trash_path for i in items):
             try:
@@ -327,6 +333,48 @@ def _list_virtual_root_entries(user_info: Dict[str, Any]) -> List[FileItem]:
     return items
 
 
+def _same_path(left: str, right: str) -> bool:
+    """路径相等判定：两侧统一 realpath 口径后再比。
+
+    `assert_path_allowed()` 返回的路径已解引用软链，而 `agent_workspaces/<user_key>`
+    这类路径是直接拼接出来的；data 根是软链时混比会静默失配（回收站入口消失、
+    保留目录不再自动创建），所以比较一律走这里。
+    """
+    return canonical_fs_path(left) == canonical_fs_path(right)
+
+
+def _list_public_root_entries() -> List[FileItem]:
+    """「公共资源」根视图：只含平台公共只读根（branding / docs / skills …）。
+
+    与 `_list_virtual_root_entries()`（文件选择器、聊天抽屉使用的「授权根汇总」）分开：
+    汇总视图有意包含本人私有工作区根，直接拿来当公共资源展示，普通用户会在
+    「公共资源」里看到自己的 `demo2__8`，管理员则看到整个 data 根，语义与受众都不对。
+    """
+    items: List[FileItem] = []
+    for root in get_public_fs_roots(get_base_dir()):
+        if not os.path.isdir(root):
+            continue
+        try:
+            stat = os.stat(root)
+            items.append(
+                FileItem(
+                    name=os.path.basename(root),
+                    path=root,
+                    is_dir=True,
+                    size=0,
+                    mtime=stat.st_mtime,
+                    is_user_workspace=False,
+                    is_public=True,
+                    # 公共根不提供上传/新建入口；普通用户无写权限，管理员进入子目录后可维护。
+                    readonly=True,
+                )
+            )
+        except OSError:
+            continue
+    items.sort(key=lambda item: item.name.lower())
+    return items
+
+
 def _contains_parent_path_segment(path: str | None) -> bool:
     if not path:
         return False
@@ -372,9 +420,12 @@ def _validate_new_entry_basename(name: str) -> str:
 )
 async def list_files(
     path: Optional[str] = Query(None, description="要浏览的绝对路径，如果不传默认返回授权根目录"),
-    prefer: Optional[Literal["user_root"]] = Query(
+    prefer: Optional[Literal["user_root", "public_root"]] = Query(
         None,
-        description="默认落点偏好：user_root 表示 path 为空时直接解析到本人私有工作区（工作空间页首屏用）。",
+        description=(
+            "path 为空时的落点偏好：user_root=本人私有工作区（工作空间页「我的目录」首屏），"
+            "public_root=平台公共根汇总（工作空间页「公共资源」，只含只读公共目录）。"
+        ),
     ),
     user_info: Dict[str, Any] = Depends(require_api_key)
 ):
@@ -385,6 +436,21 @@ async def list_files(
             status_code=403,
             detail="安全越权拦截：禁止访问安全根目录以外的文件系统空间。",
         )
+
+    # 工作空间页「公共资源」：只要平台公共根，绝不掺入任何人的私有工作区。
+    # 空 path 的默认语义（授权根汇总）保持不变——文件选择器、保存对话框、聊天抽屉都在用。
+    if prefer == "public_root" and is_fs_virtual_root(path, base_dir):
+        return StandardResponse(data=FileListResponse(
+            current_path=base_dir,
+            parent_path=None,
+            is_root=True,
+            scope="admin_all" if is_fs_admin(user_info) else "user_scoped",
+            items=_list_public_root_entries(),
+            writable=False,
+            user_workspace_root=_user_workspace_root_for_response(user_info),
+            is_virtual_root=True,
+            is_public_dir=True,
+        ))
 
     # 工作空间页首屏：带 prefer=user_root 且未指定 path 时，直接落本人私有工作区，
     # 不再返回「授权根汇总」。文件选择器 / 保存对话框 / 聊天抽屉都不传这个参数，
@@ -419,17 +485,17 @@ async def list_files(
     target_path = assert_path_allowed(path or base_dir, user_info)
     private_root = get_user_private_workspace_root(user_info)
     if private_root:
-        trash_path = os.path.normpath(os.path.join(private_root, TRASH_DIR_NAME))
-        if os.path.normpath(target_path) == trash_path:
+        trash_path = os.path.join(private_root, TRASH_DIR_NAME)
+        if _same_path(target_path, trash_path):
             os.makedirs(trash_path, exist_ok=True)
     uploads_path = get_user_uploads_dir(user_info)
-    if uploads_path and os.path.normpath(target_path) == os.path.normpath(uploads_path):
+    if uploads_path and _same_path(target_path, uploads_path):
         os.makedirs(uploads_path, mode=0o700, exist_ok=True)
     docs_path = get_user_docs_dir(user_info)
-    if docs_path and os.path.normpath(target_path) == os.path.normpath(docs_path):
+    if docs_path and _same_path(target_path, docs_path):
         os.makedirs(docs_path, mode=0o700, exist_ok=True)
     sessions_path = get_user_sessions_dir(user_info)
-    if sessions_path and os.path.normpath(target_path) == os.path.normpath(sessions_path):
+    if sessions_path and _same_path(target_path, sessions_path):
         os.makedirs(sessions_path, mode=0o700, exist_ok=True)
     if not os.path.exists(target_path) and private_root:
         if is_session_workdir_path(private_root, target_path):
@@ -449,9 +515,11 @@ async def list_files(
         is_root=is_root,
         scope=scope,
         items=_list_directory_entries(target_path, user_info),
-        writable=is_path_writable(target_path, user_info) and not _is_any_trash_path(target_path, user_info) and not (is_fs_admin(user_info) and target_path == get_base_dir()),
+        writable=is_path_writable(target_path, user_info) and not _is_any_trash_path(target_path, user_info) and not (is_fs_admin(user_info) and _same_path(target_path, get_base_dir())),
         user_workspace_root=_user_workspace_root_for_response(user_info),
         is_virtual_root=False,
+        # 公共根及其子目录一律标记，前端据此持续显示只读标识。
+        is_public_dir=is_public_fs_path(target_path),
     ))
 
 
@@ -1070,9 +1138,12 @@ def _is_protected_root_entry(norm_path: str, user_info: Dict[str, Any]) -> bool:
 
     只拦截根级结构，不误伤用户在项目子目录下自建的同名 `docs`/`uploads` 等目录。
     """
-    norm_base = os.path.normpath(get_base_dir())
-    workspaces_root = os.path.normpath(os.path.join(norm_base, "agent_workspaces"))
-    public_roots = {os.path.normpath(root) for root in get_public_fs_roots(norm_base)}
+    norm_base = canonical_fs_path(get_base_dir())
+    # agent_workspaces 自身也可能是挂载软链：用 realpath 口径，和 _resolve_owner_workspace_root 一致，
+    # 否则「任意用户工作区根不可删改」这一层会整体失效。
+    workspaces_root = _workspaces_root_realpath()
+    # 与 is_public_fs_path 同源（含被展示层去重隐藏的 data/skills 占位），保护范围不能比判定窄。
+    public_roots = {os.path.normpath(root) for root in get_public_path_prefixes(norm_base)}
 
     if norm_path in {norm_base, workspaces_root} or norm_path in public_roots:
         return True
@@ -1748,6 +1819,10 @@ async def search_files(
     q: str = Query(..., min_length=1, max_length=100, description="搜索关键词"),
     path: Optional[str] = Query(None, description="搜索起始目录，默认在全部授权目录内搜索"),
     max_results: int = Query(80, ge=1, le=200, description="最大返回条数"),
+    scope: Optional[Literal["public"]] = Query(
+        None,
+        description="范围限定：public=只在平台公共根内搜索（工作空间页「公共资源」视图用）",
+    ),
     user_info: Dict[str, Any] = Depends(require_api_key),
 ):
     keyword = q.strip().lower()
@@ -1755,22 +1830,40 @@ async def search_files(
         raise HTTPException(status_code=400, detail="搜索关键词不能为空。")
 
     base_dir = get_base_dir()
-    # 非管理员在虚拟根（data 根）下搜索时，应遍历全部授权目录而非 data 根本身
-    if path and is_fs_virtual_root(path, base_dir) and not is_fs_admin(user_info):
-        path = None
-
-    if path:
-        search_roots = [assert_path_allowed(os.path.abspath(path), user_info)]
-        search_root_label = search_roots[0]
-    elif is_fs_admin(user_info):
-        search_roots = [get_base_dir()]
-        search_root_label = search_roots[0]
+    if scope == "public":
+        # 「公共资源」视图里的搜索只能命中公共资源本身：走授权根汇总去搜，
+        # 会把本人私有目录里的同名文件一起返回，用户在公共资源页却点不到它。
+        if path and not is_fs_virtual_root(path, base_dir):
+            if not is_public_fs_path(path):
+                raise HTTPException(
+                    status_code=400,
+                    detail="公共范围搜索只能限定在平台公共目录内。",
+                )
+            search_roots = [assert_path_allowed(os.path.abspath(path), user_info)]
+        else:
+            search_roots = [root for root in get_public_fs_roots(base_dir) if os.path.isdir(root)]
+        search_root_label = base_dir
     else:
-        search_roots = [root for root in get_allowed_fs_roots(user_info) if os.path.isdir(root)]
-        search_root_label = get_base_dir()
+        # 非管理员在虚拟根（data 根）下搜索时，应遍历全部授权目录而非 data 根本身
+        if path and is_fs_virtual_root(path, base_dir) and not is_fs_admin(user_info):
+            path = None
+
+        if path:
+            search_roots = [assert_path_allowed(os.path.abspath(path), user_info)]
+            search_root_label = search_roots[0]
+        elif is_fs_admin(user_info):
+            search_roots = [get_base_dir()]
+            search_root_label = search_roots[0]
+        else:
+            search_roots = [root for root in get_allowed_fs_roots(user_info) if os.path.isdir(root)]
+            search_root_label = get_base_dir()
 
     if not search_roots:
         raise HTTPException(status_code=404, detail="没有可搜索的授权目录。")
+
+    # 公共范围搜索只能命中公共资源：`os.walk` 默认会跟进软链目录，
+    # 公共目录里若挂了指向私有区的软链，命中会被当成公共结果返回。
+    only_public = scope == "public"
 
     def _search_files_sync() -> tuple[List[FileItem], bool]:
         found: List[FileItem] = []
@@ -1783,6 +1876,11 @@ async def search_files(
                 if not is_path_allowed(norm_root, user_info):
                     dirs[:] = []
                     continue
+                if only_public and not is_public_fs_path(norm_root):
+                    dirs[:] = []
+                    continue
+                if only_public:
+                    dirs[:] = [d for d in dirs if is_public_fs_path(os.path.join(root, d))]
 
                 dirs[:] = sorted(
                     d

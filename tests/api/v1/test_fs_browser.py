@@ -1368,3 +1368,134 @@ async def test_forbidden_platform_skill_hidden_in_list_and_search(
         admin_names = [item["name"] for item in admin_list.json()["data"]["items"]]
         assert "public-alpha-skill" in admin_names
         assert "secret-beta-skill" in admin_names
+
+
+@pytest.mark.asyncio
+async def test_list_prefer_public_root_returns_only_public_roots(db_session, valid_api_key):
+    """「公共资源」只列平台公共根：本人私有工作区不能混进只读公共视图。
+
+    回归点：该入口以前复用空 path 的「授权根汇总」，普通用户会在公共资源里
+    看到自己的 `demo2__8`，管理员则看到整个 data 根。
+    """
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        private_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        assert private_root
+
+        resp = await client.get(
+            "/api/v1/chat/fs/list",
+            params={"prefer": "public_root"},
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["is_virtual_root"] is True
+        assert data["is_public_dir"] is True
+        assert data["writable"] is False
+        assert data["items"], "公共资源至少应返回一个公共根目录"
+
+        item_paths = [os.path.normpath(item["path"]) for item in data["items"]]
+        assert private_root not in item_paths, "公共资源里不能出现本人私有工作区根"
+        assert all(item["is_public"] for item in data["items"])
+        assert all(item["is_user_workspace"] is False for item in data["items"])
+
+        # 空 path 的历史语义（授权根汇总）必须保持不变：文件选择器 / 聊天抽屉仍在用
+        legacy_resp = await client.get(
+            "/api/v1/chat/fs/list",
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert legacy_resp.status_code == 200, legacy_resp.text
+        legacy_data = legacy_resp.json()["data"]
+        assert legacy_data["is_virtual_root"] is True
+        assert legacy_data["is_public_dir"] is False
+        legacy_paths = [os.path.normpath(item["path"]) for item in legacy_data["items"]]
+        assert private_root in legacy_paths
+
+
+@pytest.mark.asyncio
+async def test_list_prefer_public_root_applies_to_admin(db_session, admin_api_key):
+    """管理员公共资源视图同样只含公共根，不再顺带把 data 根（含 agent_workspaces）列出来。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get(
+            "/api/v1/chat/fs/list",
+            params={"prefer": "public_root"},
+            headers={"X-API-Key": admin_api_key},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["is_virtual_root"] is True
+        assert data["is_public_dir"] is True
+        assert data["scope"] == "admin_all"
+
+        names = [item["name"] for item in data["items"]]
+        assert "agent_workspaces" not in names
+        assert all(item["is_public"] for item in data["items"])
+
+
+@pytest.mark.asyncio
+async def test_list_marks_public_dir_and_search_scope_public(db_session, valid_api_key):
+    """进入公共根子目录仍标记 is_public_dir；scope=public 的搜索不返回私有目录命中。"""
+    base = get_data_base_dir()
+    docs_dir = os.path.join(base, "docs")
+    os.makedirs(docs_dir, exist_ok=True)
+    marker = f"public-scope-{uuid.uuid4().hex[:8]}"
+    public_file = os.path.join(docs_dir, f"{marker}.md")
+    private_file = ""
+    with open(public_file, "w", encoding="utf-8") as handle:
+        handle.write("public")
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            me_resp = await client.get(
+                "/api/portal/auth/me",
+                headers={"X-API-Key": valid_api_key},
+            )
+            private_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+            os.makedirs(private_root, exist_ok=True)
+            private_file = os.path.join(private_root, f"{marker}.md")
+            with open(private_file, "w", encoding="utf-8") as handle:
+                handle.write("private")
+
+            public_resp = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"path": docs_dir},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert public_resp.status_code == 200, public_resp.text
+            assert public_resp.json()["data"]["is_public_dir"] is True
+
+            own_resp = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"path": private_root},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert own_resp.status_code == 200, own_resp.text
+            assert own_resp.json()["data"]["is_public_dir"] is False
+
+            searched = await client.get(
+                "/api/v1/chat/fs/search",
+                params={"q": marker, "scope": "public"},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert searched.status_code == 200, searched.text
+            found_paths = [
+                os.path.normpath(item["path"]) for item in searched.json()["data"]["items"]
+            ]
+            assert os.path.normpath(public_file) in found_paths
+            assert os.path.normpath(private_file) not in found_paths
+
+            # 公共范围搜索只认公共根：拿私有目录当搜索起点必须被拒（不能变成"搜他人私有目录"）
+            denied = await client.get(
+                "/api/v1/chat/fs/search",
+                params={"q": marker, "path": private_root, "scope": "public"},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert denied.status_code == 400, denied.text
+    finally:
+        # 测试连的是真实 data 目录：写进去的文件必须清掉，否则会污染「公共资源 → docs」
+        for path in (public_file, private_file):
+            if path and os.path.exists(path):
+                os.remove(path)
