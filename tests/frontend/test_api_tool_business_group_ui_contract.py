@@ -212,10 +212,20 @@ def test_registry_offers_group_view_toggle():
 
 
 def test_group_view_reuses_the_very_same_row_markup():
-    """两种视图必须共用同一份行标记：写两套迟早漂移（列数、操作按钮不一致）。"""
+    """两种视图必须共用同一份分组数据源，行标记只允许「桌面表格 + 移动端卡片」两份。
+
+    原断言数的是 `v-for="t in group.tools"` 的总数（当时只有桌面表格一份）。后来加了
+    移动端卡片流（`md:hidden`），总数变 2 就红了——但「写两套」（分组视图 / 列表视图
+    各写一份业务行）这件事并没有发生：分组仍只遍历一次 `displayGroups`，两处 `group.tools`
+    是同一容器里的响应式两套渲染。所以断言下沉到「分组数据源唯一 + 行标记最多两份」。
+    """
     source = _source(REGISTRY)
-    assert source.count('v-for="t in group.tools"') == 1
     assert "displayGroups" in source
+    assert source.count('v-for="group in displayGroups"') == 1, "分组只渲染一次（数据源唯一）"
+    assert source.count('<tr v-for="t in group.tools"') == 1, "桌面表格行只写一份"
+    assert source.count('v-for="t in group.tools"') == 2, (
+        "只允许桌面表格 + 移动端卡片各一份；出现第三份说明视图又各写了一套行标记"
+    )
 
 
 def test_group_view_expands_groups_while_searching():
