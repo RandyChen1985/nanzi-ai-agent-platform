@@ -58,7 +58,8 @@ export function buildIntegrationBashScript(opts: IntegrationScriptOpts): string 
     '  exit 2',
     'fi',
     '',
-    'SIG=$(printf %s "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk \'{print $2}\')',
+    // 兼容 macOS stdin 裸 hex 与「HMAC-SHA256(...)= hex」两种 openssl 输出
+    "SIG=$(printf %s \"$BODY\" | openssl dgst -sha256 -hmac \"$SECRET\" | awk '{print $NF}')",
     'HDR_VALUE="${PREFIX}${SIG}"',
     '',
     'echo "==> 入站 POST $INGEST_URL"',

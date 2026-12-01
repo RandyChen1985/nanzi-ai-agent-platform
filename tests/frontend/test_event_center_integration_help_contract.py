@@ -44,6 +44,7 @@ def test_integration_guide_builder_covers_ingest_and_outcome():
     assert "state: 'cancelled'" in src or 'state: "cancelled"' in src
     assert "state: 'claimed'" not in src and 'state: "claimed"' not in src
     assert "openssl dgst -sha256 -hmac" in src
+    assert "print $NF" in src  # macOS stdin 裸 hex 兼容
     assert "来源 IP 未在允许范围内" in src
     assert "0.0.0.0/0" in src  # FAQ 明确勿写成 CIDR
     assert "event_id" in src

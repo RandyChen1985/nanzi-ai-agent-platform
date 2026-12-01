@@ -70,6 +70,7 @@ function assertIncludes(label, text, needles) {
 
 assertIncludes('bash', bash, [
   'openssl dgst -sha256 -hmac',
+  "awk '{print $NF}'",
   'Authorization: Bearer',
   '/api/v1/events/in/demo-oa-approval',
   '入站验签失败（401）',
@@ -103,6 +104,20 @@ if (shSyn.status !== 0) {
 const pySyn = spawnSync('python3', ['-m', 'py_compile', pyPath], { encoding: 'utf8' })
 if (pySyn.status !== 0) {
   console.error('py_compile failed', pySyn.stderr)
+  process.exit(1)
+}
+
+// openssl 签名非空（防 awk $2 在裸 hex 下取空 → 永远 401）
+const sigScript = [
+  'BODY=\'{"id":"x"}\'',
+  'SECRET=\'unit-test-secret\'',
+  'SIG=$(printf %s "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk \'{print $NF}\')',
+  'echo -n "$SIG"',
+  'test $(printf %s "$SIG" | wc -c | tr -d " ") -eq 64',
+].join('; ')
+const sigCheck = spawnSync('bash', ['-lc', sigScript], { encoding: 'utf8' })
+if (sigCheck.status !== 0 || !(sigCheck.stdout || '').trim()) {
+  console.error('openssl SIG empty or bad', sigCheck)
   process.exit(1)
 }
 

@@ -184,7 +184,8 @@ function curlSection(opts: {
     "BODY='{\"id\":\"demo-1\",\"message\":\"hello from partner\"}'",
     `SECRET='${SOURCE_SECRET_PLACEHOLDER}'`,
     prefixExpr,
-    'SIG=$(printf %s "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk \'{print $2}\')',
+    // 兼容 macOS stdin 裸 hex 与「HMAC-SHA256(...)= hex」两种 openssl 输出
+    "SIG=$(printf %s \"$BODY\" | openssl dgst -sha256 -hmac \"$SECRET\" | awk '{print $NF}')",
     `curl -sS -X POST '${ingestUrl}' \\`,
     `  -H 'Content-Type: application/json' \\`,
     `  -H '${verifyHeader}: '"\${PREFIX}\${SIG}" \\`,
