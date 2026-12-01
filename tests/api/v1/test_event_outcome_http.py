@@ -271,3 +271,84 @@ async def test_get_event_outcome_200_writes_log(
         assert row.http_status == 200
         assert row.event_status == "queued"
         assert row.source_key == SHOP_KEY
+
+
+DENY_KEY = f"evt_http_deny_{uuid.uuid4().hex[:10]}"
+ALLOW_KEY = f"evt_http_allow_{uuid.uuid4().hex[:10]}"
+SHARED_SECRET = f"shared-{uuid.uuid4().hex}"
+DUP_EVENT_ID = str(uuid.uuid4())
+
+
+@pytest.fixture
+async def seeded_shared_bearer_any_of_allow():
+    """Two sources, same Bearer: deny-all vs 0.0.0.0 allow; event on allow source."""
+    deny_id = str(uuid.uuid4())
+    allow_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as session:
+        session.add(
+            EventSource(
+                id=deny_id,
+                source_key=DENY_KEY,
+                name="outcome-http-deny",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref=f"plaintext:{SHARED_SECRET}",
+                ip_policy_json=None,
+            )
+        )
+        session.add(
+            EventSource(
+                id=allow_id,
+                source_key=ALLOW_KEY,
+                name="outcome-http-allow",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref=f"plaintext:{SHARED_SECRET}",
+                ip_policy_json=ALLOW_ALL_IP,
+            )
+        )
+        session.add(
+            InboundEvent(
+                id=DUP_EVENT_ID,
+                source_key=ALLOW_KEY,
+                external_id=f"ext-{DUP_EVENT_ID[:8]}",
+                type="order.paid",
+                status="queued",
+                route_hits=["route-allow"],
+                dispatch={"route_id": "route-allow", "attempts": 0},
+            )
+        )
+        await session.commit()
+    try:
+        yield DUP_EVENT_ID
+    finally:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                delete(EventOutcomeQueryLog).where(
+                    EventOutcomeQueryLog.event_id == DUP_EVENT_ID
+                )
+            )
+            await session.execute(
+                delete(InboundEvent).where(InboundEvent.id == DUP_EVENT_ID)
+            )
+            await session.execute(
+                delete(EventSource).where(
+                    EventSource.source_key.in_([DENY_KEY, ALLOW_KEY])
+                )
+            )
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_get_event_outcome_shared_bearer_any_of_ip_allow_200(
+    client: AsyncClient, seeded_shared_bearer_any_of_allow: str
+):
+    """Same Bearer on deny + allow sources: any-of IP allow → 200 for allow-source event."""
+    resp = await client.get(
+        f"/api/v1/events/{seeded_shared_bearer_any_of_allow}",
+        headers={"Authorization": f"Bearer {SHARED_SECRET}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["event"] == seeded_shared_bearer_any_of_allow
+    assert body["routed"] == ["route-allow"]

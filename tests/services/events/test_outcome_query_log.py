@@ -80,3 +80,37 @@ async def test_record_outcome_query_inserts_row(seeded_source):
             )
         )
         await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_record_outcome_query_swallows_commit_failure(monkeypatch):
+    from app.services.events.outcome_query_log import record_outcome_query
+
+    class _FailingLogSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def add(self, _row):
+            pass
+
+        async def commit(self):
+            raise RuntimeError("simulated commit failure")
+
+    monkeypatch.setattr(
+        "app.services.events.outcome_query_log.AsyncSessionLocal",
+        _FailingLogSession,
+    )
+
+    async with AsyncSessionLocal() as session:
+        await record_outcome_query(
+            session,
+            event_id=EVENT_ID,
+            source_key=SOURCE_KEY,
+            http_status=200,
+            event_status="queued",
+            client_ip="127.0.0.1",
+            user_agent="pytest",
+        )
