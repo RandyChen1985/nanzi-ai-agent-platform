@@ -1,8 +1,8 @@
 """MCP 出站地址策略。
 
-产品口径：**允许连接内网 / 本机 MCP**（很多部署把 MCP 放在同一内网），因此这里
-不拦截 RFC1918、loopback 等私网地址；但仍然拒绝那些几乎只可能被用来做 SSRF 的
-目标与写法：
+默认**拒绝连接内网 / 本机 MCP**（SSRF 防护）；管理员可通过
+``MCP_OUTBOUND_ALLOW_PRIVATE_NETWORK`` 显式放行（内网部署常见）。仍然拒绝那些几乎
+只可能被用来做 SSRF 的目标与写法：
 
 - 非 http/https scheme（file/gopher/dict 等）；
 - URL 里内嵌账号密码（会进日志、也可能被转发给第三方）；
@@ -10,9 +10,9 @@
   ``metadata.google.internal`` 等）——这类地址不是业务 MCP，拿到就足以窃取实例凭据；
 - 原始控制字符、空白、反斜杠（解析歧义，可能被不同 HTTP 栈解释成不同主机）。
 
-只按「字面 host」判断，不做 DNS 解析：私网既然放行，DNS 解析结果本身不能作为
-安全边界；真正的边界是网络出口策略 / 目标服务鉴权。这里的目标是把明显的误用与
-最危险的元数据地址挡在录入阶段。
+字面 host 阶段先做一层校验；域名在真正出站前还会经
+``outbound_host_guard.guard_mcp_outbound_url_after_dns`` 做 DNS 全量解析后的复检，
+堵住解析到元数据 / 私网的 rebinding。
 """
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ from urllib.parse import urlsplit
 MAX_MCP_URL_LENGTH = 2048
 
 _ALLOWED_SCHEMES = {"http", "https"}
+_LOOPBACK_HOSTNAMES = frozenset(
+    {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+)
 _BLOCKED_HOSTNAMES = {
     "metadata",
     "metadata.google.internal",
@@ -31,7 +34,7 @@ _BLOCKED_HOSTNAMES = {
     "instance-data",
     "instance-data.ec2.internal",
 }
-# 只拦「元数据 / link-local / 组播 / 未指定」；私网与 loopback 明确放行。
+# 元数据 / link-local / 组播 / 未指定；私网与 loopback 由 allow_private 决定。
 _BLOCKED_IP_NETWORKS = (
     ipaddress.ip_network("169.254.0.0/16"),  # IPv4 link-local（含云元数据）
     ipaddress.ip_network("fe80::/10"),  # IPv6 link-local
@@ -116,8 +119,12 @@ def _ip_is_blocked(ip: "ipaddress._BaseAddress") -> bool:
     return False
 
 
-def validate_mcp_outbound_url(value: str) -> str:
+def validate_mcp_outbound_url(value: str, *, allow_private: bool | None = None) -> str:
     """校验并返回规范化后的 MCP 地址；不合法时抛 ``McpUrlPolicyError``。"""
+    if allow_private is None:
+        from app.services.mcp.outbound_host_guard import mcp_outbound_allows_private_network
+
+        allow_private = mcp_outbound_allows_private_network()
     raw = str(value or "").strip()
     if not raw:
         raise McpUrlPolicyError("MCP 服务地址不能为空")
@@ -150,9 +157,18 @@ def validate_mcp_outbound_url(value: str) -> str:
         raise McpUrlPolicyError("MCP 服务地址缺少主机名")
     if hostname in _BLOCKED_HOSTNAMES:
         raise McpUrlPolicyError("MCP 服务地址不能指向云元数据服务")
+    if not allow_private and hostname in _LOOPBACK_HOSTNAMES:
+        raise McpUrlPolicyError("MCP 服务地址不能指向内网、回环、保留段或云元数据地址")
 
     ip = _parse_literal_ip(hostname)
-    if ip is not None and _ip_is_blocked(ip):
-        raise McpUrlPolicyError("MCP 服务地址不能指向云元数据或不可用地址")
+    if ip is not None:
+        from app.services.mcp.outbound_host_guard import ip_is_blocked_for_mcp_outbound
+
+        if ip_is_blocked_for_mcp_outbound(ip, allow_private=allow_private):
+            if allow_private:
+                raise McpUrlPolicyError("MCP 服务地址不能指向云元数据或不可用地址")
+            raise McpUrlPolicyError(
+                "MCP 服务地址不能指向内网、回环、保留段或云元数据地址"
+            )
 
     return raw

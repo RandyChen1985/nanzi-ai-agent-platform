@@ -30,8 +30,8 @@ def test_event_ingress_api_has_md_helpers():
 
 def test_detail_has_export_import_entry_points():
     src = _read(DETAIL)
-    assert "导出 MD" in src
-    assert "导入 MD" in src
+    assert "导出配置 Markdown" in src
+    assert "导入配置 Markdown" in src
     assert "openExportMd" in src
     assert "openImportMd" in src
     assert "eventIngressApi.exportMarkdown" in src

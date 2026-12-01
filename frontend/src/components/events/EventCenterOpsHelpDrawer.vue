@@ -1,101 +1,138 @@
 <script setup lang="ts">
 /**
- * 事件中心 · 平台操作帮助（管理员）。
- * 与对外对接 Markdown 分离：本面板讲「在本平台点哪里」。
+ * 事件中心 · 帮助
+ * Tab1：我怎么配（白话三步）
+ * Tab2：给对方看的对接说明（正文可读 + 复制/下载）
  */
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { copyToClipboard } from '../../utils/clipboard'
+import {
+  buildGenericIntegrationMarkdown,
+  buildSourceIntegrationMarkdown,
+  downloadIntegrationMarkdown,
+  integrationGuideFilename,
+  type EventIntegrationSourceContext,
+} from '../../utils/eventIntegrationGuide'
+import { useToast } from '../../composables/useToast'
 
 const props = defineProps<{
   open: boolean
-  /** 当前来源详情上下文（工作台打开时可空） */
+  /** 当前来源详情上下文（工作台打开时可空 → 通用对接说明） */
   sourceId?: string | null
   sourceKey?: string | null
   sourceName?: string | null
+  verifyHeader?: string | null
+  verifyPrefix?: string | null
+  /** 打开时直接落到「给对方看的对接说明」 */
+  startOnDocs?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
   (
     e: 'action',
-    type:
-      | 'create'
-      | 'mapping'
-      | 'routes'
-      | 'dry-run'
-      | 'inbound'
-      | 'export-generic'
-      | 'export-source'
-      | 'import-md',
+    type: 'create' | 'create-template' | 'inbound' | 'open-source',
   ): void
 }>()
 
-const hasSource = computed(() => Boolean(props.sourceId))
+type HelpTab = 'setup' | 'docs'
 
-const steps = computed(() => {
-  const srcHint = hasSource.value
-    ? `当前来源：${props.sourceName || props.sourceKey || props.sourceId}`
-    : '先在「事件来源」选一条进入配置，或新建来源'
-  return [
-    {
-      step: 1,
-      title: '登记事件来源',
-      desc: '创建 source_key、显示名称与验签头；轮换密钥后把明文密钥交给对接方（只出现一次）。',
-      action: 'create' as const,
-      actionText: '新建来源',
-      hint: srcHint,
-    },
-    {
-      step: 2,
-      title: '配置映射',
-      desc: '贴对方 Webhook 报文，用「AI 填写对照表」或「导入 MD」生成草稿；保存草稿后勿忘试投再发布。',
-      action: 'mapping' as const,
-      actionText: hasSource.value ? '打开映射' : '先选来源',
-      secondary: 'import-md' as const,
-      secondaryText: '导入 MD',
-    },
-    {
-      step: 3,
-      title: '配置路由',
-      desc: '按 type_pattern 绑定目标智能体（指定执行或编排协作）。',
-      action: 'routes' as const,
-      actionText: hasSource.value ? '打开路由' : '先选来源',
-    },
-    {
-      step: 4,
-      title: '试投校验',
-      desc: '在映射页用样例做试投，确认验签、字段与路由命中后再接生产流量。',
-      action: 'dry-run' as const,
-      actionText: hasSource.value ? '去试投' : '先选来源',
-    },
-    {
-      step: 5,
-      title: '观测入站与结局',
-      desc: '「入站事件」查看排队/派发/失败；详情中的派发结局含 summary 与 run_id。对接方则轮询公开 outcome API。',
-      action: 'inbound' as const,
-      actionText: '入站事件',
-    },
-    {
-      step: 6,
-      title: '失败重放',
-      desc: '对失败或排队中的事件一键重放，结合结局与审计排障。',
-      action: 'inbound' as const,
-      actionText: '去入站列表',
-    },
-  ]
+const { showToast } = useToast()
+const activeTab = ref<HelpTab>('setup')
+const docsMarkdown = ref('')
+
+const hasSource = computed(() => Boolean(props.sourceId && props.sourceKey))
+
+const sourceContext = computed<EventIntegrationSourceContext | null>(() => {
+  if (!props.sourceKey) return null
+  return {
+    name: props.sourceName || props.sourceKey,
+    source_key: props.sourceKey,
+    verify_header: (props.verifyHeader || 'x-signature').trim() || 'x-signature',
+    verify_prefix: props.verifyPrefix ?? null,
+  }
 })
 
-function onAction(
-  type:
-    | 'create'
-    | 'mapping'
-    | 'routes'
-    | 'dry-run'
-    | 'inbound'
-    | 'export-generic'
-    | 'export-source'
-    | 'import-md',
-) {
-  emit('action', type)
+const docsTitle = computed(() =>
+  hasSource.value ? '本源对接说明' : '通用对接说明',
+)
+
+const docsFilename = computed(() =>
+  integrationGuideFilename(hasSource.value ? props.sourceKey : null),
+)
+
+watch(
+  () => [props.open, props.sourceKey, props.sourceName, props.verifyHeader, props.verifyPrefix] as const,
+  ([open]) => {
+    if (!open) return
+    if (hasSource.value && sourceContext.value) {
+      docsMarkdown.value = buildSourceIntegrationMarkdown(sourceContext.value)
+    } else {
+      docsMarkdown.value = buildGenericIntegrationMarkdown()
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.open,
+  (open) => {
+    if (open) activeTab.value = props.startOnDocs ? 'docs' : 'setup'
+  },
+)
+
+const setupSteps = computed(() => [
+  {
+    step: 1,
+    title: '新建一个事件来源',
+    desc: '手填名称与标识，或用「配置模板」改几处占位符就创建。创建后系统会给你入站地址和密钥。',
+    action: 'create' as const,
+    actionText: '新建来源',
+    secondary: 'create-template' as const,
+    secondaryText: '从配置模板开始',
+  },
+  {
+    step: 2,
+    title: '配映射、试投，再发布',
+    desc: hasSource.value
+      ? `打开「${props.sourceName || props.sourceKey}」：粘贴对方样例报文 → 填对照表 → 试投通过 → 发布映射。未发布前生产流量不会按新映射跑。`
+      : '进入某一来源详情：粘贴对方样例报文 → 填对照表 → 试投通过 → 发布映射。未发布前生产流量不会按新映射跑。',
+    action: 'open-source' as const,
+    actionText: hasSource.value ? '打开当前来源' : '先去选一个来源',
+  },
+  {
+    step: 3,
+    title: '把对接说明发给对方',
+    desc: '切换到「给对方看的对接说明」，复制或下载 Markdown 发给外部开发者。平台不主动回调，对方用密钥轮询结局。',
+    action: null,
+    actionText: '查看对接说明',
+    goDocs: true,
+  },
+])
+
+function onSetupAction(step: (typeof setupSteps.value)[number]) {
+  if (step.goDocs) {
+    activeTab.value = 'docs'
+    return
+  }
+  if (!step.action) return
+  if (step.action === 'open-source' && !hasSource.value) {
+    emit('close')
+    return
+  }
+  emit('action', step.action)
+}
+
+async function copyDocs() {
+  if (!docsMarkdown.value) return
+  const ok = await copyToClipboard(docsMarkdown.value)
+  showToast(ok ? '已复制对接说明' : '复制失败', ok ? 'success' : 'error')
+}
+
+function downloadDocs() {
+  if (!docsMarkdown.value) return
+  downloadIntegrationMarkdown(docsFilename.value, docsMarkdown.value)
+  showToast('已开始下载', 'success')
 }
 </script>
 
@@ -112,7 +149,7 @@ function onAction(
         <button
           type="button"
           class="absolute inset-0 bg-black/30 backdrop-blur-[1px]"
-          aria-label="关闭平台操作帮助"
+          aria-label="关闭帮助"
           @click="emit('close')"
         />
         <aside
@@ -124,10 +161,10 @@ function onAction(
                 id="event-ops-help-title"
                 class="text-base font-bold text-gray-900 dark:text-gray-100"
               >
-                平台操作帮助
+                帮助
               </h2>
               <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                管理员：在本平台如何配通事件中心。给外部开发者请导出对接文档。
+                把对方系统的回调接到这里，并查到智能体跑完的结果。
               </p>
             </div>
             <button
@@ -140,21 +177,47 @@ function onAction(
             </button>
           </div>
 
-          <div class="flex-1 space-y-3 overflow-y-auto px-5 py-4">
-            <div
-              class="rounded-xl border border-orange-100 bg-gradient-to-r from-orange-50/80 to-amber-50/40 px-3 py-2 text-xs text-orange-900"
-            >
-              与「导出/导入 MD」配置交换不同：本面板管操作路径；HTTP 入站与查结局协议见对接 Markdown。
+          <div class="border-b border-gray-100 px-5 pt-3 dark:border-gray-800">
+            <div class="flex gap-1 rounded-lg bg-gray-100 p-1 dark:bg-gray-800">
+              <button
+                type="button"
+                class="flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
+                :class="
+                  activeTab === 'setup'
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-900 dark:text-gray-100'
+                    : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                "
+                @click="activeTab = 'setup'"
+              >
+                我怎么配
+              </button>
+              <button
+                type="button"
+                class="flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
+                :class="
+                  activeTab === 'docs'
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-900 dark:text-gray-100'
+                    : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                "
+                @click="activeTab = 'docs'"
+              >
+                给对方看的对接说明
+              </button>
             </div>
+            <p class="mt-2 pb-3 text-[11px] text-gray-400">
+              「配置 Markdown」用来在平台创建/改来源；「对接说明」只讲对方怎么推事件、怎么查结果。
+            </p>
+          </div>
 
+          <div v-if="activeTab === 'setup'" class="flex-1 space-y-3 overflow-y-auto px-5 py-4">
             <article
-              v-for="item in steps"
+              v-for="item in setupSteps"
               :key="item.step"
               class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-900"
             >
               <div class="flex items-start gap-3">
                 <span
-                  class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-orange-600 text-xs font-bold text-white"
+                  class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white"
                 >
                   {{ item.step }}
                 </span>
@@ -165,32 +228,19 @@ function onAction(
                   <p class="mt-1 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
                     {{ item.desc }}
                   </p>
-                  <p
-                    v-if="item.hint"
-                    class="mt-1 text-[11px] text-gray-400"
-                  >
-                    {{ item.hint }}
-                  </p>
                   <div class="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      class="rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-                      :disabled="
-                        (item.action === 'mapping' ||
-                          item.action === 'routes' ||
-                          item.action === 'dry-run') &&
-                        !hasSource
-                      "
-                      @click="onAction(item.action)"
+                      class="rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                      @click="onSetupAction(item)"
                     >
                       {{ item.actionText }}
                     </button>
                     <button
                       v-if="item.secondary"
                       type="button"
-                      class="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
-                      :disabled="!hasSource"
-                      @click="onAction(item.secondary)"
+                      class="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                      @click="emit('action', item.secondary)"
                     >
                       {{ item.secondaryText }}
                     </button>
@@ -200,28 +250,34 @@ function onAction(
             </article>
           </div>
 
-          <div class="space-y-2 border-t border-gray-100 px-5 py-4 dark:border-gray-800">
-            <p class="text-xs font-medium text-gray-700 dark:text-gray-300">给对接方</p>
-            <div class="flex flex-wrap gap-2">
+          <div v-else class="flex min-h-0 flex-1 flex-col">
+            <div class="border-b border-gray-100 px-5 py-3 dark:border-gray-800">
+              <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ docsTitle }}</h3>
+              <p class="mt-0.5 text-[11px] text-gray-400">
+                密钥只用占位符，不会写入明文。发给对方后请单独安全传递真实密钥。
+              </p>
+            </div>
+            <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+              <pre
+                class="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-gray-800 dark:text-gray-200"
+              >{{ docsMarkdown }}</pre>
+            </div>
+            <div class="flex flex-wrap gap-2 border-t border-gray-100 px-5 py-4 dark:border-gray-800">
+              <button
+                type="button"
+                class="rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                @click="copyDocs"
+              >
+                复制对接说明
+              </button>
               <button
                 type="button"
                 class="rounded-md border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
-                @click="onAction('export-generic')"
+                @click="downloadDocs"
               >
-                导出通用对接手册
-              </button>
-              <button
-                type="button"
-                class="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-                :disabled="!hasSource"
-                @click="onAction('export-source')"
-              >
-                导出本源对接文档
+                下载 Markdown
               </button>
             </div>
-            <p class="text-[11px] text-gray-400">
-              仅复制/下载 Markdown；不含明文密钥。公开分享链接后续再做。
-            </p>
           </div>
         </aside>
       </div>

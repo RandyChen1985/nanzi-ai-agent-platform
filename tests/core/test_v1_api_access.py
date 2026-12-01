@@ -42,7 +42,7 @@ def test_is_v1_api_whitelisted():
 
     assert is_v1_api_whitelisted("/api/v1/chat/completions") is True
     assert is_v1_api_whitelisted("/api/v1/chatbi/sql/execute") is False
-    assert is_v1_api_whitelisted("/api/v1/tasks/123") is True
+    assert is_v1_api_whitelisted("/api/v1/tasks/123") is False
     assert is_v1_api_whitelisted("/api/v1/embed/tickets") is True
     assert is_v1_api_whitelisted("/api/v1/embed/tickets/exchange") is True
     assert is_v1_api_whitelisted("/api/v1/sandbox/docker/workspace/ensure") is True

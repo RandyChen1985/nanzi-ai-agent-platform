@@ -9,12 +9,13 @@
  * 判定顺序（与前端调用方约定）：
  *   1. `source` 必须是直接父窗口或自身窗口——这一条不依赖任何配置，永远生效；
  *   2. origin 与自身同源 → 信任（门户壳的同源 iframe）；
- *   3. 票据下发了 `allowed_origins` → 必须命中白名单（含 `*`）；
- *   4. 未下发白名单 → 放行但标记 `unverified`，由调用方告警并提示接入方补配置。
+ *   3. 票据下发了 `allowed_origins` → origin 必须命中**显式**白名单项（字面量 `*` 不算命中）；
+ *   4. 未下发白名单 → 返回 `trusted: false, unverified: true`；非高危 postMessage 仍可经
+ *      `hostMessagePassesTrustGate` 放行，**不得**用 `trusted: true` 与 `unverified` 组合放行
+ *      `INIT_CONFIG` / `CLEAR_SESSION` / `SEND_COMMAND` 等高危指令。
  *
- * 第 4 条是刻意的向后兼容：存量接入可能从未传过 `allowed_origins`，直接拒绝会让
- * 所有挂件在白名单落地前失效。真正收紧的做法是后端 `embed_require_allowed_origins`
- * 开关（签发时强制），而不是前端静默改行为。
+ * 存量接入未配 `allowed_origins` 时，主题/同步类低危消息仍可工作；切账号、清会话、发命令
+ * 必须补白名单。后端 `embed_require_allowed_origins` 可在签发侧强制。
  */
 
 /** 归一化为 `scheme://host[:port]`；空串/非法值返回空串。 */
@@ -41,8 +42,31 @@ export interface HostMessageTrustInput {
 
 export interface HostMessageTrustResult {
   trusted: boolean
-  /** 放行，但来源未经过白名单校验（调用方应告警一次） */
+  /** 来源未经过白名单校验（调用方应告警一次）；与 trusted 同时为 true 的兼容放行已取消 */
   unverified: boolean
+}
+
+/** 未校验来源时不得接受的 postMessage 类型（token / 会话 / 命令注入面）。 */
+export const EMBED_HOST_HIGH_RISK_POST_MESSAGE_TYPES = new Set([
+  'INIT_CONFIG',
+  'CLEAR_SESSION',
+  'RESET_SESSION',
+  'SEND_COMMAND',
+])
+
+/** 在 `evaluateHostMessageTrust` 之后、处理具体 type 之前调用。 */
+export const hostMessagePassesTrustGate = (
+  verdict: HostMessageTrustResult,
+  messageType: string | undefined,
+): boolean => {
+  if (verdict.trusted && !verdict.unverified) return true
+  if (!verdict.trusted && !verdict.unverified) return false
+  if (verdict.unverified) {
+    const type = String(messageType ?? '').trim()
+    if (type && EMBED_HOST_HIGH_RISK_POST_MESSAGE_TYPES.has(type)) return false
+    return true
+  }
+  return false
 }
 
 export const evaluateHostMessageTrust = (
@@ -56,15 +80,15 @@ export const evaluateHostMessageTrust = (
     return { trusted: true, unverified: false }
   }
 
-  const allowed = (input.allowedOrigins || [])
-    .map((item) => (String(item).trim() === "*" ? "*" : parseOrigin(String(item))))
-    .filter(Boolean)
+  const rawAllowed = input.allowedOrigins || []
+  const hasConfiguredWhitelist = rawAllowed.some((item) => String(item).trim())
+  const allowed = rawAllowed.map((item) => parseOrigin(String(item))).filter(Boolean)
 
-  if (allowed.length > 0) {
-    return { trusted: allowed.includes("*") || allowed.includes(origin), unverified: false }
+  if (hasConfiguredWhitelist) {
+    return { trusted: allowed.includes(origin), unverified: false }
   }
 
-  return { trusted: true, unverified: true }
+  return { trusted: false, unverified: true }
 }
 
 /**

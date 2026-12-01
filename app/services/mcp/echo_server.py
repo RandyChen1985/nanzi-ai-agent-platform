@@ -26,6 +26,10 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.models.mcp import McpServer
+from app.services.mcp.echo_security import (
+    echo_mcp_auth_settings,
+    echo_mcp_token_verifier,
+)
 from app.services.mcp.mcp_auth_policy import (
     load_mcp_private_key,
     resolve_mcp_auth_headers,
@@ -301,9 +305,14 @@ def get_echo_transport_security() -> TransportSecuritySettings:
     return _ECHO_TRANSPORT_SECURITY
 
 
+_echo_transport_auth = echo_mcp_auth_settings()
+_echo_transport_verifier = echo_mcp_token_verifier()
+
 echo_mcp = MCPServer(
     ECHO_SERVER_NAME,
     instructions="用于验证 NanZi MCP 协议和用户身份透传，不执行任何业务操作。",
+    token_verifier=_echo_transport_verifier,
+    auth=_echo_transport_auth,
 )
 
 

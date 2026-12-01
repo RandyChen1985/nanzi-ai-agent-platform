@@ -61,9 +61,9 @@ async def test_user_profile_access(db_session):
         # Adjusted for StandardResponse wrapper
         assert data["data"]["username"] == target_name
         assert data["data"]["id"] == target_user_obj.id
-        # Key should be visible (user -> user) or hidden? 
-        # Current logic: only hide if target is admin. So user -> user shows key (per your instruction) or we default hide?
-        # Assuming current logic only hides admin key.
+        assert data["data"]["api_key"] is None
+        assert data["data"]["permissions"] == []
+        assert data["data"]["roles"] == []
 
         # 5. Verify Access Allowed (Self)
         resp = await client.get(
@@ -105,8 +105,9 @@ async def test_user_profile_access(db_session):
         assert resp.status_code == 200
         data = resp.json()
         assert data["data"]["username"] == admin_name
-        # Assert API Key is hidden/None
         assert data["data"]["api_key"] is None
+        assert data["data"]["permissions"] == []
+        assert data["data"]["roles"] == []
 
     # Cleanup
     # Note: If tests fail before this, rows remain. 

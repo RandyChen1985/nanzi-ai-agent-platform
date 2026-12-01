@@ -249,7 +249,7 @@ def test_metadata_ips_are_blocked_in_mapped_form(url):
     ["http://[::ffff:127.0.0.1]:8080/mcp", "http://127.0.0.1:8080/mcp", "http://10.0.0.5/mcp"],
 )
 def test_private_and_loopback_stay_allowed(url):
-    assert validate_mcp_outbound_url(url) == url
+    assert validate_mcp_outbound_url(url, allow_private=True) == url
 
 
 # --------------------------------------------------------------------------- #

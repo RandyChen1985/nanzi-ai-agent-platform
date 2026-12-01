@@ -23,7 +23,6 @@ import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { copyToClipboard } from '../utils/clipboard'
 import EventCenterOpsHelpDrawer from '../components/events/EventCenterOpsHelpDrawer.vue'
-import EventIntegrationGuideExportModal from '../components/events/EventIntegrationGuideExportModal.vue'
 import {
   PLATFORM_MAPPING_FIELDS,
   buildSampleSkeletonFromDraft,
@@ -62,57 +61,26 @@ const syncingFromRows = ref(false)
 const showAdvancedJson = ref(false)
 const showOutcomeHelp = ref(false)
 const showOpsHelp = ref(false)
-const guideExportOpen = ref(false)
-const guideExportMode = ref<'generic' | 'source'>('source')
+const opsHelpStartOnDocs = ref(false)
 
-const integrationSourceContext = computed(() => {
-  if (!source.value) return null
-  return {
-    name: source.value.name || source.value.source_key,
-    source_key: source.value.source_key,
-    verify_header: verifyHeader.value || source.value.verify_header || 'x-signature',
-    verify_prefix: verifyPrefix.value || source.value.verify_prefix || '',
-  }
-})
-
-function openSourceGuideExport() {
-  guideExportMode.value = 'source'
-  guideExportOpen.value = true
+function openOpsHelp(startOnDocs = false) {
+  opsHelpStartOnDocs.value = startOnDocs
+  showOpsHelp.value = true
 }
 
-function openGenericGuideExport() {
-  guideExportMode.value = 'generic'
-  guideExportOpen.value = true
+function closeOpsHelp() {
+  showOpsHelp.value = false
+  opsHelpStartOnDocs.value = false
 }
 
-function handleOpsHelpAction(
-  type:
-    | 'create'
-    | 'mapping'
-    | 'routes'
-    | 'dry-run'
-    | 'inbound'
-    | 'export-generic'
-    | 'export-source'
-    | 'import-md',
-) {
-  if (type === 'create') {
-    showOpsHelp.value = false
+function handleOpsHelpAction(type: 'create' | 'create-template' | 'inbound' | 'open-source') {
+  if (type === 'create' || type === 'create-template') {
+    closeOpsHelp()
     router.push('/dashboard/event-sources')
     return
   }
-  if (type === 'mapping' || type === 'dry-run') {
-    showOpsHelp.value = false
-    activeTab.value = 'mapping'
-    return
-  }
-  if (type === 'routes') {
-    showOpsHelp.value = false
-    activeTab.value = 'routes'
-    return
-  }
   if (type === 'inbound') {
-    showOpsHelp.value = false
+    closeOpsHelp()
     router.push({
       path: '/dashboard/event-sources',
       query: {
@@ -122,17 +90,9 @@ function handleOpsHelpAction(
     })
     return
   }
-  if (type === 'import-md') {
-    showOpsHelp.value = false
-    openImportMd()
-    return
-  }
-  if (type === 'export-generic') {
-    openGenericGuideExport()
-    return
-  }
-  if (type === 'export-source') {
-    openSourceGuideExport()
+  if (type === 'open-source') {
+    closeOpsHelp()
+    activeTab.value = 'mapping'
   }
 }
 
@@ -164,7 +124,7 @@ const exportBusy = ref(false)
 
 const showImportMd = ref(false)
 const importMarkdownText = ref('')
-const importUseAi = ref(true)
+const importUseAi = ref(false)
 const importKeepEnabled = ref(true)
 const importBusy = ref(false)
 const importPreview = ref<SourceMdPreviewResult | null>(null)
@@ -748,7 +708,7 @@ function downloadExportedMd() {
 
 function openImportMd() {
   importMarkdownText.value = ''
-  importUseAi.value = true
+  importUseAi.value = false
   importKeepEnabled.value = true
   importPreview.value = null
   showImportMd.value = true
@@ -896,9 +856,9 @@ onMounted(async () => {
           <button
             type="button"
             class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors duration-150 hover:bg-gray-50"
-            @click="showOpsHelp = true"
+            @click="openOpsHelp(false)"
           >
-            平台操作帮助
+            帮助
           </button>
           <button
             type="button"
@@ -906,7 +866,7 @@ onMounted(async () => {
             :disabled="!source"
             @click="openExportMd"
           >
-            导出 MD
+            导出配置 Markdown
           </button>
           <button
             type="button"
@@ -914,7 +874,7 @@ onMounted(async () => {
             :disabled="!source"
             @click="openImportMd"
           >
-            导入 MD
+            导入配置 Markdown
           </button>
           <router-link
             :to="{ path: '/dashboard/inbound-events', query: source ? { source_key: source.source_key } : {} }"
@@ -990,9 +950,9 @@ onMounted(async () => {
             <button
               type="button"
               class="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
-              @click="openSourceGuideExport"
+              @click="openOpsHelp(true)"
             >
-              导出本源对接文档
+              查看对接说明
             </button>
             <button
               type="button"
@@ -1018,7 +978,7 @@ onMounted(async () => {
               查询：<code class="font-mono">GET /api/v1/events/{'{event}'}</code>
             </li>
             <li>示例：<code class="font-mono">GET {{ outcomeQueryExample }}</code></li>
-            <li>完整步骤、字段说明与 curl：点「导出本源对接文档」。</li>
+            <li>完整步骤、字段说明与 curl：点「查看对接说明」或顶栏「帮助」。</li>
           </ul>
         </div>
 
@@ -1522,11 +1482,11 @@ onMounted(async () => {
       </section>
     </template>
 
-    <!-- 导出 MD -->
-    <Modal :show="showExportMd" title="导出 Markdown 配置" size="max-w-2xl" @close="closeExportMd">
+    <!-- 导出配置 Markdown -->
+    <Modal :show="showExportMd" title="导出配置 Markdown" size="max-w-2xl" @close="closeExportMd">
       <div class="space-y-4">
         <p class="text-sm text-gray-600">
-          将当前来源的验签、映射与路由导出为一份 Markdown，便于备份或迁移。默认不含明文密钥。
+          将当前来源的验签、映射与路由导出为一份「配置 Markdown」，便于备份或迁移。默认不含明文密钥。这与「对接说明」不同：对接说明只讲对方怎么推事件、怎么查结果。
         </p>
         <p
           v-if="!canExportMd"
@@ -1608,11 +1568,11 @@ onMounted(async () => {
       </template>
     </Modal>
 
-    <!-- 导入 MD -->
-    <Modal :show="showImportMd" title="导入 Markdown 配置" size="max-w-2xl" @close="closeImportMd">
+    <!-- 导入配置 Markdown -->
+    <Modal :show="showImportMd" title="导入配置 Markdown" size="max-w-2xl" @close="closeImportMd">
       <div class="space-y-4">
         <p class="text-sm text-gray-600">
-          粘贴或选择配置文件后先预览，确认无误再写入。映射只会进入草稿，需你试投通过后再发布。
+          粘贴或选择「配置 Markdown」后先预览，确认无误再写入。映射只会进入草稿，需你试投通过后再发布。
         </p>
         <input
           ref="importFileInput"
@@ -1640,7 +1600,7 @@ onMounted(async () => {
         <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           <label class="inline-flex items-center gap-2 text-sm text-gray-700">
             <input v-model="importUseAi" type="checkbox" class="rounded border-gray-300" />
-            用 AI 整理半成品文稿（仍须通过格式校验）
+            用 AI 整理半成品文稿（仅当你贴的是草稿时勾选）
           </label>
           <label class="inline-flex items-center gap-2 text-sm text-gray-700">
             <input v-model="importKeepEnabled" type="checkbox" class="rounded border-gray-300" />
@@ -1741,14 +1701,11 @@ onMounted(async () => {
       :source-id="source?.id"
       :source-key="source?.source_key"
       :source-name="source?.name"
-      @close="showOpsHelp = false"
+      :verify-header="verifyHeader || source?.verify_header"
+      :verify-prefix="verifyPrefix || source?.verify_prefix"
+      :start-on-docs="opsHelpStartOnDocs"
+      @close="closeOpsHelp"
       @action="handleOpsHelpAction"
-    />
-    <EventIntegrationGuideExportModal
-      :open="guideExportOpen"
-      :mode="guideExportMode"
-      :source="integrationSourceContext"
-      @close="guideExportOpen = false"
     />
   </div>
 </template>

@@ -301,7 +301,11 @@ async def test_chatbi_checkauth_passes_explicit_dataset_name(monkeypatch):
     monkeypatch.setattr(chatbi, "execute_sql_query_core", fake_execute_sql_query_core)
 
     with patch.dict("os.environ", {"SQL_EXECUTION_MODE": "local"}):
-        await chatbi.chatbi_sql_checkauth(body, db=AsyncMock())
+        await chatbi.chatbi_sql_checkauth(
+            body,
+            db=AsyncMock(),
+            caller={"user_name": "alice", "role": "user"},
+        )
 
     assert captured["dataset_name"] == "sales_dataset"
     assert captured["auth_check_only"] is True

@@ -2,7 +2,7 @@
 
 2026-11 排查发现的两类残留：
 
-- `localStorage.nanzi_mcp_recent_tokens` 明文保存 MCP 会话令牌，登出后仍在；
+- `sessionStorage.nanzi_mcp_recent_tokens` 明文保存 MCP 会话令牌，登出后须清理；
 - `sessionStorage` 里的嵌入会话令牌（`nzi_embed_personal_session_token:*`）
   以前完全不在清理范围内。
 
@@ -90,7 +90,7 @@ def test_identity_scoped_storage_is_cleared_and_device_preferences_are_kept():
         """
 local.setItem('user_info', '{"id":1}');
 local.setItem('nav_snapshot_v1', '{}');
-local.setItem('nanzi_mcp_recent_tokens', '[]');
+session.setItem('nanzi_mcp_recent_tokens', '[]');
 local.setItem('workbench_pinned_agent_ids', '[]');
 local.setItem('app-center-pinned-ids', '["legacy"]');
 local.setItem('app-center-pinned-ids:42', '["expense"]');
@@ -118,7 +118,6 @@ return { local: local.dump(), session: session.dump() };
     for key in (
         "user_info",
         "nav_snapshot_v1",
-        "nanzi_mcp_recent_tokens",
         "workbench_pinned_agent_ids",
         "app-center-pinned-ids",
         "app-center-pinned-ids:42",
@@ -130,6 +129,7 @@ return { local: local.dump(), session: session.dump() };
         assert key not in local, f"登出后仍残留 {key}"
 
     for key in (
+        "nanzi_mcp_recent_tokens",
         "nzi_embed_personal_session_token",
         "nzi_embed_personal_session_token:inst-2",
         "dismiss_pwd_banner_7",

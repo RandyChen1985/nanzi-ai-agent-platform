@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: List[str] = ["*"]
     APP_PUBLIC_URL: Optional[str] = None
 
+    # Echo MCP（/mcp/echo）入站：生产默认不挂载，须显式开启；开启后传输层要求 Bearer。
+    ECHO_MCP_ENABLED: bool = False
+    # 可选运维密钥；与 Echo 固定 Token、Platform OAuth 并列放行，便于探活与自动化。
+    ECHO_MCP_INTERNAL_BEARER: Optional[str] = None
+
     # 沙箱镜像**构建期**的镜像源（由 docker_template_patch 读取，不影响运行时）。
     # 不填 = 用内置默认（国内走清华）；显式填 off = 退回官方 apt 源 / PyPI。
     # 做成配置项而不是只认进程环境变量：本项目习惯把配置写 .env，而
@@ -130,6 +135,16 @@ class Settings(BaseSettings):
     AUDIT_USE_REDIS_QUEUE: bool = True
     MCP_RATE_LIMIT_CLIENT_PER_MINUTE: int = 120
     MCP_RATE_LIMIT_USER_PER_MINUTE: int = 60
+    # 默认拒绝 MCP 出站连内网/回环；内网一体部署时显式打开。
+    MCP_OUTBOUND_ALLOW_PRIVATE_NETWORK: bool = False
+    # `/internal` 仅接受本机或私网来源（127.0.0.1 永远放行）。
+    INTERNAL_ALLOW_PRIVATE_ONLY: bool = True
+    # 非生产可选：沙箱 helper 请求须带 X-Nanzi-Internal-Gate 与此值一致。
+    INTERNAL_GATE_SECRET: Optional[str] = None
+
+    # ChatBI sql/checkauth：默认要求登录/API Key，关闭后仅限内网兼容（仍有限流 + 统一拒绝）。
+    CHATBI_CHECKAUTH_REQUIRE_AUTH: bool = True
+    CHATBI_CHECKAUTH_RATE_LIMIT_PER_MINUTE: int = 30
 
     # 工作空间「上传到此目录」单文件上限（MB）。
     # 调大前需同步确认磁盘配额；若前置了反向代理，还需对齐其 body 上限。
@@ -198,7 +213,8 @@ class Settings(BaseSettings):
 
     # SSO Configuration
     SSO_API_URL: str = "https://yovole.net/api/v1/user/check/login"
-    SSO_ACCESS_TOKEN: str = "laplace"
+    SSO_ACCESS_TOKEN: str = ""
+    SSO_TLS_VERIFY: bool = True
     SSO_REQUEST_SYSTEM: str = "NANZI_AI_AGENT_PLATFORM"
     SSO_REQUEST_BUSINESS: str = "USER-LOGIN"
     SSO_TIMEOUT: int = 30
@@ -325,8 +341,25 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+
+def _warn_sso_access_token_in_production(settings_obj: Settings) -> None:
+    if not settings_obj.is_production:
+        return
+    if (settings_obj.SSO_ACCESS_TOKEN or "").strip():
+        return
+    ad_on = (settings_obj.SSO_LOGIN_AD or "").strip().lower() != "off"
+    local_on = (settings_obj.SSO_LOGIN_LOCAL or "").strip().lower() != "off"
+    if ad_on or local_on:
+        logger.error(
+            "生产环境已开启 SSO 登录方式，但 SSO_ACCESS_TOKEN 未配置；"
+            "请在环境变量中设置 SSO_ACCESS_TOKEN"
+        )
+
+
 @lru_cache()
 def get_settings():
-    return Settings()
+    settings_obj = Settings()
+    _warn_sso_access_token_in_production(settings_obj)
+    return settings_obj
 
 settings = get_settings()

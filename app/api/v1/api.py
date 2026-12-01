@@ -16,7 +16,7 @@ from app.api.v1.endpoints import (
     event_ingest,
 )
 
-# API Key + `verify_v1_api_access`（`chatbi.public_router` / `embed.public_router` 单独挂在下方，不经此依赖）
+# API Key + `verify_v1_api_access`（`embed.public_router` 等单独挂在下方；`chatbi.public_router` 仅 sql/checkauth，默认端点内强制 Key）
 v1_secured = APIRouter(dependencies=[Depends(require_api_key), Depends(verify_v1_api_access)])
 
 v1_secured.include_router(chat.router, prefix="/chat", tags=["V1 智能体对话"])

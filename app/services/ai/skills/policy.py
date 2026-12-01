@@ -5,8 +5,9 @@
 以及**原生文件工具（Read/Glob/Grep）与 /api/v1/chat/fs 的读判定**。
 
 读判定（``app/utils/fs_access.py``）是同步函数，而禁用集合要查库（异步），所以这里额外维护
-一个进程内、带短 TTL 的**同步读缓存**：异步版本查到后写入，同步版本只读缓存，
-**未命中按放行处理**（与加这道闸之前的行为完全一致），避免把 fs 判定变成会抛异常的路径。
+一个进程内、带短 TTL 的**同步读缓存**：异步版本查到后写入，同步版本优先读缓存；
+对**平台技能根下的技能正文路径**，未命中会先尝试同步回源，仍拿不到集合则 **fail-closed**
+拒绝读取（与写平台库的 ``platform_admin`` 同向：宁可少放行也不能多放行）。
 
 **来源口径（scope）**：禁用只针对"平台发布的那一份"公共技能，个人技能与公共技能可能同名
 （见 ``app/utils/skill_metadata.is_personal_skill_attachment``），因此凡是"取禁用集合/判禁用"
@@ -16,6 +17,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import logging
 import threading
 import time
@@ -39,6 +42,7 @@ FORBIDDEN_SKILL_CACHE_TTL_SECONDS = 60.0
 # 不节流等于把一次权限查询放大成每个工具调用一次。
 FORBIDDEN_SKILL_CACHE_REFRESH_SECONDS = 10.0
 _FORBIDDEN_SKILL_CACHE_MAX_ENTRIES = 512
+_SYNC_BACKFILL_TIMEOUT_SECONDS = 10.0
 
 # key = 规范化后的 user_id 字符串；value = (写入时刻 monotonic, 禁用技能 id 集合)
 _forbidden_skill_cache: "OrderedDict[str, Tuple[float, frozenset[str]]]" = OrderedDict()
@@ -206,14 +210,43 @@ def get_cached_forbidden_skill_ids(
     key = _scoped_cache_key(user_id, agent_id, scope)
     entry = _read_cached_entry(key)
     if entry is None:
-        # 未命中即放行，这条日志是排查"为什么没拦住"的唯一线索。
-        # 用 DEBUG 而非 WARNING：文件工具每次读都会走到这里，未预热是正常状态，
-        # 打成 WARNING 会把日志刷满（查询失败那条仍是 logger.exception 的 ERROR 级）。
-        logger.debug(
-            "[forbidden] fs read-cache miss for user %s; read guard fails open", key
-        )
+        logger.debug("[forbidden] fs read-cache miss for user %s", key)
         return None
     return entry[1]
+
+
+def _blocking_prime_forbidden_skill_cache(
+    user_id: Any,
+    agent_id: Any = None,
+    scope: Any = None,
+) -> None:
+    """同步读路径上的缓存回源：在独立线程里跑异步权限查询，尽力写入缓存。
+
+    处在事件循环内时不能 ``asyncio.run``，因此单独开线程；失败只打日志，由调用方
+    fail-closed。
+    """
+
+    async def _refresh() -> None:
+        await get_forbidden_skill_ids(user_id, agent_id, scope=scope)
+
+    try:
+        try:
+            asyncio.get_running_loop()
+            in_async = True
+        except RuntimeError:
+            in_async = False
+
+        if in_async:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(asyncio.run, _refresh())
+                future.result(timeout=_SYNC_BACKFILL_TIMEOUT_SECONDS)
+        else:
+            asyncio.run(_refresh())
+    except Exception:
+        logger.warning(
+            "[forbidden] Sync forbidden-skill cache backfill failed; read guard may fail closed",
+            exc_info=True,
+        )
 
 
 def is_platform_skill_id_forbidden(
@@ -227,10 +260,7 @@ def is_platform_skill_id_forbidden(
     ``scope`` 传 ``personal`` 时恒为 ``False``（个人技能不属于公共禁用集合，同名公共技能的
     禁用状态不连坐）：连缓存都不查，免得读到公共那一维的结果。
 
-    **fail-open**：拿不到集合（未预热 / 已过期 / 查询失败）一律按"未禁用"处理。这个函数处在
-    原生文件工具与文件浏览器接口的热路径上，把"权限服务抖动或尚未预热"解释成"所有技能目录
-    都读不到"，会把合法功能（技能脚本、未禁技能的 SKILL.md）一起打死——禁用是收口措施，
-    不该成为新的可用性单点。
+    对平台技能根下的正文判定：**缓存未命中先同步回源；仍拿不到集合则 fail-closed**（按禁用处理）。
     """
     if is_personal_skill_scope(scope):
         logger.debug(
@@ -241,9 +271,22 @@ def is_platform_skill_id_forbidden(
     if not clean_id:
         return False
     user_id = resolve_user_id_from_user_info(user_info) or _resolve_current_user_id()
+    if not user_id:
+        logger.warning(
+            "[forbidden] No user identity for platform skill read guard; failing closed skill_id=%s",
+            clean_id,
+        )
+        return True
     skill_ids = get_cached_forbidden_skill_ids(user_id, agent_id, scope)
     if skill_ids is None:
-        return False
+        _blocking_prime_forbidden_skill_cache(user_id, agent_id, scope)
+        skill_ids = get_cached_forbidden_skill_ids(user_id, agent_id, scope)
+    if skill_ids is None:
+        logger.warning(
+            "[forbidden] Skill read guard cache still cold after backfill; failing closed skill_id=%s",
+            clean_id,
+        )
+        return True
     return clean_id in skill_ids
 
 
@@ -286,8 +329,9 @@ async def prime_forbidden_skill_cache(
         await get_forbidden_skill_ids(user_id, resolved_agent, scope=scope)
     except Exception:
         # get_forbidden_skill_ids 自身已吞掉查询异常；这里只兜住身份解析都失败的情况
-        logger.debug(
-            "[forbidden] Cache priming failed; fs read guard stays fail-open", exc_info=True
+        logger.warning(
+            "[forbidden] Cache priming failed; platform skill reads may fail closed until retry",
+            exc_info=True,
         )
 
 

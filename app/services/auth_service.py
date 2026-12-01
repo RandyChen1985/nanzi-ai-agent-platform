@@ -380,27 +380,30 @@ class AuthService:
 
     @staticmethod
     async def _login_guard_redis():
-        """获取 Redis 连接；不可用时返回 None。
+        """获取 Redis 连接；登录暴力破解防护不可用时报错（fail-closed）。"""
+        from app.core.rate_limit import RateLimitUnavailableError
 
-        登录限流必须是 fail-open：Redis 抖动或未配置时如果抛错，
-        会把整个平台变成谁都登不进来。
-        """
         try:
-            return await get_redis()
+            redis = await get_redis()
         except Exception as exc:
-            logger.warning("登录失败计数暂不可用，本次跳过限流: %s", exc)
-            return None
+            logger.warning("登录失败计数暂不可用: %s", exc)
+            raise RateLimitUnavailableError("login guard redis unavailable") from exc
+        if not redis:
+            raise RateLimitUnavailableError("login guard redis unavailable")
+        return redis
 
     @staticmethod
     async def get_login_failure_count(username: str) -> int:
+        from app.core.rate_limit import RateLimitUnavailableError
+
         redis = await AuthService._login_guard_redis()
-        if not redis:
-            return 0
         try:
             value = await redis.get(AuthService._login_failure_key(username))
+        except RateLimitUnavailableError:
+            raise
         except Exception as exc:
             logger.warning("读取登录失败次数失败: %s", exc)
-            return 0
+            raise RateLimitUnavailableError("login guard redis read failed") from exc
         if value is None:
             return 0
         text = value.decode("utf-8") if isinstance(value, bytes) else str(value)
@@ -417,10 +420,10 @@ class AuthService:
 
     @staticmethod
     async def record_login_failure(username: str) -> int:
-        """记录一次登录失败，返回累计次数（Redis 不可用时返回 0）。"""
+        """记录一次登录失败，返回累计次数（Redis 不可用时 fail-closed）。"""
+        from app.core.rate_limit import RateLimitUnavailableError
+
         redis = await AuthService._login_guard_redis()
-        if not redis:
-            return 0
         key = AuthService._login_failure_key(username)
         try:
             count = int(await redis.incr(key))
@@ -434,14 +437,20 @@ class AuthService:
                 except Exception:
                     pass
             return count
+        except RateLimitUnavailableError:
+            raise
         except Exception as exc:
             logger.warning("记录登录失败次数失败: %s", exc)
-            return 0
+            raise RateLimitUnavailableError("login guard redis write failed") from exc
 
     @staticmethod
     async def clear_login_failures(username: str) -> None:
-        """登录成功后清零失败计数。"""
-        redis = await AuthService._login_guard_redis()
+        """登录成功后清零失败计数（Redis 不可用时 fail-open，不阻断已成功登录）。"""
+        try:
+            redis = await get_redis()
+        except Exception as exc:
+            logger.warning("清除登录失败次数时 Redis 不可用: %s", exc)
+            return
         if not redis:
             return
         try:
@@ -1049,7 +1058,7 @@ class AuthService:
     async def resolve_user_by_username(username: str, db: AsyncSession) -> Optional[Dict]:
         """
         按登录名解析启用用户，返回与 verify_api_key 一致的业务字段（不含 api_key）。
-        供无需 API Key 的受控接口（如 ChatBI sql/checkauth）使用。
+        供 ChatBI sql/checkauth 等按 Body username 解析用户的链路使用（默认仍要求 API Key）。
         """
         name = (username or "").strip()
         if not name:
@@ -1099,7 +1108,14 @@ class AuthService:
                 redis = await get_redis()
                 if redis:
                     await redis.delete(cache_key)
-            
+
+            try:
+                await AuthService.revoke_sessions_for_user(user_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "重置 API Key 后吊销会话失败 user_id=%s: %s", user_id, exc
+                )
+
             return api_key
         except Exception:
             await session.rollback()
@@ -1437,6 +1453,15 @@ class AuthService:
             )
             return {"status": "fail", "message": "该登录方式已被管理员关闭，请换一种方式登录"}
 
+        if not (settings.SSO_ACCESS_TOKEN or "").strip():
+            logger.error(
+                "SSO_ACCESS_TOKEN 未配置，拒绝 SSO 认证: userName=%s", username
+            )
+            return {
+                "status": "fail",
+                "message": "登录服务未正确配置，请联系管理员",
+            }
+
         api_request = {
             'requestSystem': settings.SSO_REQUEST_SYSTEM,
             'requestBusiness': settings.SSO_REQUEST_BUSINESS,
@@ -1461,7 +1486,9 @@ class AuthService:
         started_at = time.perf_counter()
 
         try:
-            async with httpx.AsyncClient(timeout=settings.SSO_TIMEOUT, verify=False) as client:
+            async with httpx.AsyncClient(
+                timeout=settings.SSO_TIMEOUT, verify=settings.SSO_TLS_VERIFY
+            ) as client:
                 response = await client.post(settings.SSO_API_URL, headers=headers, json=api_request)
                 elapsed_ms = (time.perf_counter() - started_at) * 1000
                 if response.status_code != 200:

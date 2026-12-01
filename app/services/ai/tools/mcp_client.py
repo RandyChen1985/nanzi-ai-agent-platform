@@ -903,13 +903,16 @@ class McpClientService:
                 async with creation_lock:
                     if cache_key not in cls._sessions:
                         server = await cls._load_server(server_id)
-                        from app.services.mcp.url_policy import (
-                            McpUrlPolicyError,
-                            validate_mcp_outbound_url,
-                        )
+                        from app.services.mcp.url_policy import McpUrlPolicyError
 
                         try:
-                            validated_url = validate_mcp_outbound_url(server.sse_url)
+                            from app.services.mcp.outbound_host_guard import (
+                                guard_mcp_outbound_url_after_dns,
+                            )
+
+                            validated_url = await guard_mcp_outbound_url_after_dns(
+                                server.sse_url
+                            )
                         except McpUrlPolicyError as exc:
                             raise ValueError(f"MCP 服务地址不合法: {exc}") from exc
                         headers = auth_headers if auth_headers is not None else resolve_mcp_auth_headers(server)

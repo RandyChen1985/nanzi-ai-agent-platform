@@ -152,6 +152,18 @@ def _owner_user_id_from_admin(admin: Dict) -> Optional[int]:
         return None
 
 
+def _mask_document_secret_for_preview(secret: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Align with default MD export: never echo ``secret.value`` on preview API."""
+    raw = dict(secret or {})
+    if raw.get("mode") == "plaintext" and raw.get("value"):
+        return {"mode": "ref", "hint": "configured"}
+    redacted = dict(raw)
+    redacted.pop("value", None)
+    if redacted.get("mode") == "plaintext":
+        return {"mode": "ref", "hint": "configured"}
+    return redacted or {"mode": "ref", "hint": "missing"}
+
+
 def _document_to_preview(doc: SourceMdDocument) -> SourceMdDocumentPreview:
     return SourceMdDocumentPreview(
         source_key=doc.source_key,
@@ -160,7 +172,7 @@ def _document_to_preview(doc: SourceMdDocument) -> SourceMdDocumentPreview:
         enabled=doc.enabled,
         verify_header=doc.verify_header,
         verify_prefix=doc.verify_prefix,
-        secret=dict(doc.secret or {}),
+        secret=_mask_document_secret_for_preview(doc.secret),
         mapping=dict(doc.mapping or {}),
         routes=[
             SourceMdRoutePreview(

@@ -5,6 +5,14 @@ from app.api.portal.endpoints.auth import PasswordChangeRequest, change_password
 from app.api.portal.endpoints.management import SetPasswordRequest, set_user_password
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from tests.api.portal.portal_same_site_request import DEFAULT_PORTAL_NETLOC, portal_http_request
+
+
+@pytest.fixture(autouse=True)
+def _align_portal_same_site_netloc():
+    with patch("app.core.same_site.portal_expected_netloc", return_value=DEFAULT_PORTAL_NETLOC):
+        yield
+
 def test_password_complexity_rules():
     """测试等保密码复杂度规则（长度 8-32，必须包含大写/小写/数字/特殊字符中的至少 3 种，无空格，不含用户名）"""
     # 1. 长度不足 8 位
@@ -71,9 +79,10 @@ async def test_change_password_complexity_endpoint():
     # 弱密码被拦截
     with pytest.raises(HTTPException) as exc_info:
         await change_password(
+            http_request=portal_http_request(),
             request=PasswordChangeRequest(password="alice12345"),
             user=user,
-            db=mock_db
+            db=mock_db,
         )
     assert exc_info.value.status_code == 400
 
@@ -81,9 +90,10 @@ async def test_change_password_complexity_endpoint():
     with patch.object(AuthService, "set_user_password", new_callable=AsyncMock) as mock_set:
         mock_set.return_value = True
         res = await change_password(
+            http_request=portal_http_request(),
             request=PasswordChangeRequest(password="Secr3t!2026"),
             user=user,
-            db=mock_db
+            db=mock_db,
         )
         assert res["status"] == "success"
         mock_set.assert_called_once()

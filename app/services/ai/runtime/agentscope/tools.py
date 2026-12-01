@@ -2364,12 +2364,11 @@ async def enforce_tool_forbidden(
         return None
 
     if not user_id:
-        # 「查不到身份」此前是静默放行：与查询失败的 fail-closed 行为相反，又没有任何痕迹，
-        # 线上无法区分「没禁」和「没身份所以没查」。至少留下可告警的日志。
         logger.warning(
-            "[forbidden] No user identity when enforcing tool blacklist for tool=%s; allowing",
+            "[forbidden] No user identity when enforcing tool blacklist for tool=%s; denying",
             tool_name,
         )
+        return _missing_user_identity_for_forbidden_decision()
 
     if user_id:
         try:
@@ -2442,12 +2441,11 @@ async def _enforce_command_blacklist(tool_name: str, tool_input: dict[str, Any],
         return None
 
     if not user_id:
-        # 身份缺失是静默放行，必须留痕，否则无法区分「没禁」与「没查」
         logger.warning(
-            "[forbidden] No user identity when enforcing command blacklist for tool=%s; allowing",
+            "[forbidden] No user identity when enforcing command blacklist for tool=%s; denying",
             tool_name,
         )
-        return None
+        return _missing_user_identity_for_forbidden_decision()
 
     from agentscope.permission import PermissionBehavior, PermissionDecision
 
@@ -2481,6 +2479,21 @@ def _permission_policy_unavailable_decision() -> Any:
         behavior=PermissionBehavior.DENY,
         message="安全策略暂时无法验证，工具调用已拒绝，请稍后重试。",
         decision_reason="user_permission_policy_unavailable",
+        bypass_immune=True,
+    )
+
+
+def _missing_user_identity_for_forbidden_decision() -> Any:
+    """身份缺失时无法核对 forbidden_tools / 命令黑名单，必须 fail-closed。
+
+    明确白名单：``agent_ctx.is_admin`` 在调用方已提前返回 None，不会落到这里。
+    """
+    from agentscope.permission import PermissionBehavior, PermissionDecision
+
+    return PermissionDecision(
+        behavior=PermissionBehavior.DENY,
+        message="安全策略无法确认用户身份，工具调用已拒绝。",
+        decision_reason="missing_user_identity_for_forbidden_policy",
         bypass_immune=True,
     )
 

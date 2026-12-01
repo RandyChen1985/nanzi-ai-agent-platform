@@ -1,5 +1,16 @@
 import pytest
+
+pytestmark = pytest.mark.no_infrastructure
+
 from unittest.mock import AsyncMock, MagicMock, patch
+
+from tests.api.portal.portal_same_site_request import DEFAULT_PORTAL_NETLOC, portal_http_request
+
+
+@pytest.fixture(autouse=True)
+def _align_portal_same_site_netloc():
+    with patch("app.core.same_site.portal_expected_netloc", return_value=DEFAULT_PORTAL_NETLOC):
+        yield
 from fastapi import HTTPException, Response
 from app.api.portal.endpoints.auth import ResetMyApiKeyRequest, reset_my_api_key
 from app.services.auth_service import AuthService
@@ -29,7 +40,7 @@ async def test_reset_my_api_key_without_2fa():
     # 1. 未传密码 -> 400
     with pytest.raises(HTTPException) as exc_info:
         await reset_my_api_key(
-            http_request=MagicMock(),
+            http_request=portal_http_request(),
             request=ResetMyApiKeyRequest(),
             response=response,
             user=user_info,
@@ -42,7 +53,7 @@ async def test_reset_my_api_key_without_2fa():
     with patch.object(AuthService, "verify_password_hash", return_value=False):
         with pytest.raises(HTTPException) as exc_info:
             await reset_my_api_key(
-                http_request=MagicMock(),
+                http_request=portal_http_request(),
                 request=ResetMyApiKeyRequest(password="WrongPass123!"),
                 response=response,
                 user=user_info,
@@ -51,19 +62,23 @@ async def test_reset_my_api_key_without_2fa():
         assert exc_info.value.status_code == 400
         assert "登录密码错误" in exc_info.value.detail
 
-    # 3. 密码正确 -> 重置成功
+    # 3. 密码正确 -> 重置成功（须先吊销其他会话，再为当前请求续签 Cookie）
     with patch.object(AuthService, "verify_password_hash", return_value=True):
         with patch.object(AuthService, "reset_api_key", new_callable=AsyncMock, return_value="NEW_API_KEY_123"):
-            with patch.object(AuthService, "register_online_state", new_callable=AsyncMock):
-                res = await reset_my_api_key(
-                    http_request=MagicMock(),
-                    request=ResetMyApiKeyRequest(password="CorrectPass123!"),
-                    response=response,
-                    user=user_info,
-                    db=mock_db
-                )
-                assert res["status"] == "success"
-                assert res["api_key"] == "NEW_API_KEY_123"
+            with patch.object(
+                AuthService, "revoke_sessions_for_user", new_callable=AsyncMock
+            ) as revoke:
+                with patch.object(AuthService, "register_online_state", new_callable=AsyncMock):
+                    res = await reset_my_api_key(
+                        http_request=portal_http_request(),
+                        request=ResetMyApiKeyRequest(password="CorrectPass123!"),
+                        response=response,
+                        user=user_info,
+                        db=mock_db,
+                    )
+                    assert res["status"] == "success"
+                    assert res["api_key"] == "NEW_API_KEY_123"
+                    revoke.assert_awaited_once_with(10)
 
 @pytest.mark.asyncio
 async def test_reset_my_api_key_with_2fa():
@@ -90,7 +105,7 @@ async def test_reset_my_api_key_with_2fa():
             with patch.object(AuthService, "reset_api_key", new_callable=AsyncMock, return_value="NEW_KEY_BY_2FA"):
                 with patch.object(AuthService, "register_online_state", new_callable=AsyncMock):
                     res = await reset_my_api_key(
-                        http_request=MagicMock(),
+                        http_request=portal_http_request(),
                         request=ResetMyApiKeyRequest(code="123456"),
                         response=response,
                         user=user_info,
@@ -104,7 +119,7 @@ async def test_reset_my_api_key_with_2fa():
         with patch.object(TotpService, "verify_code", return_value=False):
             with pytest.raises(HTTPException) as exc_info:
                 await reset_my_api_key(
-                    http_request=MagicMock(),
+                    http_request=portal_http_request(),
                     request=ResetMyApiKeyRequest(code="000000"),
                     response=response,
                     user=user_info,
@@ -118,7 +133,7 @@ async def test_reset_my_api_key_with_2fa():
         with patch.object(AuthService, "reset_api_key", new_callable=AsyncMock, return_value="NEW_KEY_BY_PWD"):
             with patch.object(AuthService, "register_online_state", new_callable=AsyncMock):
                 res = await reset_my_api_key(
-                    http_request=MagicMock(),
+                    http_request=portal_http_request(),
                     request=ResetMyApiKeyRequest(password="CorrectPass123!"),
                     response=response,
                     user=user_info,

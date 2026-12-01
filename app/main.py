@@ -36,6 +36,7 @@ import os
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from app.core.orm import get_db_session
+from app.services.mcp.echo_security import is_echo_mcp_mounted
 from app.services.mcp.echo_server import (
     EchoServerIdMiddleware,
     echo_mcp_http_app,
@@ -228,8 +229,12 @@ async def lifespan(app: FastAPI):
 
     # Mounted Starlette 子应用不会自动执行自己的 lifespan；显式托管
     # FastMCP 的 session manager，否则首次请求会报 Task group 未初始化。
-    async with echo_mcp_lifespan(), platform_mcp_lifespan():
-        yield
+    async with platform_mcp_lifespan():
+        if is_echo_mcp_mounted():
+            async with echo_mcp_lifespan():
+                yield
+        else:
+            yield
     # Shutdown
     # 先 flush 追踪（此时数据库/Redis 连接仍在），避免进程退出丢最后一批 span。
     try:
@@ -607,8 +612,9 @@ from app.core.request_metrics import RequestMetricsMiddleware  # noqa: E402
 
 app.add_middleware(RequestMetricsMiddleware)
 
-# 内置 Echo MCP：平台实例供所有智能体挂载；个人实例把 server_id 编进路径复用同一端点。
-app.mount("/mcp/echo", EchoServerIdMiddleware(echo_mcp_http_app()))
+# 内置 Echo MCP：非生产默认开放；生产须 ECHO_MCP_ENABLED=true，且传输层要求 Bearer。
+if is_echo_mcp_mounted():
+    app.mount("/mcp/echo", EchoServerIdMiddleware(echo_mcp_http_app()))
 app.mount("/mcp", platform_mcp_http_app())
 
 # Platform MCP 的 OAuth2/OIDC discovery 与授权端点必须位于 SPA catch-all 之前，

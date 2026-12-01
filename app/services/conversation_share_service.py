@@ -709,36 +709,56 @@ def _unlock_global_fail_key(share_id: str) -> str:
 async def assert_unlock_allowed(share_id: str, client_ip: str) -> None:
     """解锁前置检查：单 IP 或该分享全局窗口内失败次数达到上限即拒绝。
 
-    Redis 不可用时 **fail-open**：宁可少一层限流，也不能让正常访客打不开分享页。
+    Redis 不可用时 **fail-closed**：不得在无计数能力时放行密码爆破。
     """
+    from app.core.rate_limit import RateLimitUnavailableError
     from app.core.redis import get_redis
 
-    redis = await get_redis()
+    try:
+        redis = await get_redis()
+    except Exception as exc:
+        logger.warning("分享解锁限流不可用: %s", exc)
+        raise RateLimitUnavailableError("share unlock guard unavailable") from exc
     if redis is None:
-        return
-    raw = await redis.get(_unlock_fail_key(share_id, client_ip))
-    if raw is not None and int(raw or 0) >= UNLOCK_FAIL_LIMIT:
-        raise ShareRateLimitedError("too many attempts")
-    global_raw = await redis.get(_unlock_global_fail_key(share_id))
-    if global_raw is not None and int(global_raw or 0) >= UNLOCK_GLOBAL_FAIL_LIMIT:
-        raise ShareRateLimitedError("too many attempts")
+        raise RateLimitUnavailableError("share unlock guard unavailable")
+    try:
+        raw = await redis.get(_unlock_fail_key(share_id, client_ip))
+        if raw is not None and int(raw or 0) >= UNLOCK_FAIL_LIMIT:
+            raise ShareRateLimitedError("too many attempts")
+        global_raw = await redis.get(_unlock_global_fail_key(share_id))
+        if global_raw is not None and int(global_raw or 0) >= UNLOCK_GLOBAL_FAIL_LIMIT:
+            raise ShareRateLimitedError("too many attempts")
+    except ShareRateLimitedError:
+        raise
+    except Exception as exc:
+        logger.warning("分享解锁限流检查失败: %s", exc)
+        raise RateLimitUnavailableError("share unlock guard read failed") from exc
 
 
 async def register_unlock_failure(share_id: str, client_ip: str) -> None:
     """记一次解锁失败：同时累加单 IP 与分享级全局计数，首次挂窗口期，之后不续期。"""
+    from app.core.rate_limit import RateLimitUnavailableError
     from app.core.redis import get_redis
 
-    redis = await get_redis()
+    try:
+        redis = await get_redis()
+    except Exception as exc:
+        logger.warning("分享解锁失败计数不可用: %s", exc)
+        raise RateLimitUnavailableError("share unlock guard unavailable") from exc
     if redis is None:
-        return
-    ip_key = _unlock_fail_key(share_id, client_ip)
-    count = await redis.incr(ip_key)
-    if count == 1:
-        await redis.expire(ip_key, UNLOCK_FAIL_WINDOW_SECONDS)
-    global_key = _unlock_global_fail_key(share_id)
-    global_count = await redis.incr(global_key)
-    if global_count == 1:
-        await redis.expire(global_key, UNLOCK_FAIL_WINDOW_SECONDS)
+        raise RateLimitUnavailableError("share unlock guard unavailable")
+    try:
+        ip_key = _unlock_fail_key(share_id, client_ip)
+        count = await redis.incr(ip_key)
+        if count == 1:
+            await redis.expire(ip_key, UNLOCK_FAIL_WINDOW_SECONDS)
+        global_key = _unlock_global_fail_key(share_id)
+        global_count = await redis.incr(global_key)
+        if global_count == 1:
+            await redis.expire(global_key, UNLOCK_FAIL_WINDOW_SECONDS)
+    except Exception as exc:
+        logger.warning("分享解锁失败计数写入失败: %s", exc)
+        raise RateLimitUnavailableError("share unlock guard write failed") from exc
 
 
 async def clear_unlock_failures(share_id: str, client_ip: str) -> None:

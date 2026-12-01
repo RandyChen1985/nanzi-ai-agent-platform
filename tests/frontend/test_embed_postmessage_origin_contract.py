@@ -70,13 +70,14 @@ def test_embed_personal_rejects_messages_and_targets_known_origin():
 
     # 守卫抽成了独立函数，但调用必须先于任何字段读取
     handle_tail = src.split("const handleHostMessage = (event: MessageEvent) => {", 1)[1]
-    guard_pos = handle_tail.index("if (!isTrustedHostMessage(event)) return;")
+    guard_pos = handle_tail.index("if (!isTrustedHostMessage(event))")
     payload_pos = handle_tail.index("const data = event.data")
     assert guard_pos < payload_pos, "来源校验必须在读取 event.data 之前"
 
     guard_fn = src.split("const isTrustedHostMessage = (event: MessageEvent): boolean => {", 1)[1]
     assert "verdict.trusted" in guard_fn
-    assert "hostOriginUnverifiedWarned.value" in guard_fn
+    assert "hostMessagePassesTrustGate" in src
+    assert "hostOriginUnverifiedWarned.value" in src
     assert '"*"' not in src
 
 
@@ -94,7 +95,27 @@ def test_debugger_targets_same_origin_and_keeps_its_check():
 
 
 def test_trust_util_documents_the_unverified_fallback():
-    """未配置白名单时是「兼容放行 + 标记 unverified」，不是静默信任。"""
+    """未配置白名单时标记 unverified，且不得 trusted:true 与 unverified 同时放行高危。"""
     src = _src(TRUST_UTIL)
+    assert "hostMessagePassesTrustGate" in src
     assert "unverified: true" in src
+    assert "trusted: true, unverified: true" not in src
     assert "embed_require_allowed_origins" in src, "收紧开关的出口要写在注释里，避免被误认为已完成"
+
+
+def test_embed_chat_gates_high_risk_postmessage_by_trust_util():
+    src = _src(EMBED_CHAT)
+    assert "hostMessagePassesTrustGate" in src
+    handle_tail = src.split("const handlePostMessage = (event: MessageEvent) => {", 1)[1]
+    gate_pos = handle_tail.index("hostMessagePassesTrustGate(")
+    switch_pos = handle_tail.index('case "INIT_CONFIG":')
+    assert gate_pos < switch_pos, "高危分支前必须过 trust gate"
+
+
+def test_embed_personal_gates_high_risk_postmessage_by_trust_util():
+    src = _src(EMBED_PERSONAL)
+    assert "hostMessagePassesTrustGate" in src
+    handle_tail = src.split("const handleHostMessage = (event: MessageEvent) => {", 1)[1]
+    gate_pos = handle_tail.index("hostMessagePassesTrustGate(")
+    switch_pos = handle_tail.index('case "INIT_CONFIG":')
+    assert gate_pos < switch_pos

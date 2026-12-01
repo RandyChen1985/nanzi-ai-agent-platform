@@ -277,8 +277,8 @@ def is_forbidden_platform_skill_path(
 ) -> bool:
     """路径是否落在"当前用户被禁用"的公共技能目录下（管理员恒为 False）。
 
-    同步判定，依赖 policy 侧的进程内缓存；拿不到禁用集合时按放行处理（fail-open），
-    与加这道闸之前的行为一致——详见 ``policy.is_platform_skill_id_forbidden``。
+    同步判定，依赖 policy 侧的进程内缓存；对技能正文路径，拿不到禁用集合时
+    fail-closed——详见 ``policy.is_platform_skill_id_forbidden``。
     """
     if is_fs_admin(user_info):
         return False

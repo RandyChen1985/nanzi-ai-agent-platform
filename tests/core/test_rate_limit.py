@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.core import rate_limit
-from app.core.rate_limit import hit_rate_limit, reset_rate_limit
+from app.core.rate_limit import RateLimitUnavailableError, hit_rate_limit, reset_rate_limit
 
 pytestmark = pytest.mark.no_infrastructure
 
@@ -116,3 +116,18 @@ async def test_reset_clears_counter(monkeypatch):
     await hit_rate_limit("k", 1)
     await reset_rate_limit("k")
     assert redis.deleted == ["k"]
+
+
+async def test_fail_closed_when_redis_missing_raises(monkeypatch):
+    async def _none():
+        return None
+
+    monkeypatch.setattr(rate_limit, "get_redis", _none)
+    with pytest.raises(RateLimitUnavailableError):
+        await hit_rate_limit("k", 1, fail_closed=True)
+
+
+async def test_fail_closed_when_redis_raises(monkeypatch):
+    _patch(monkeypatch, FakeRedis(fail=True))
+    with pytest.raises(RateLimitUnavailableError):
+        await hit_rate_limit("k", 1, fail_closed=True)

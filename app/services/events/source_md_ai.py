@@ -229,7 +229,7 @@ async def render_readable_body(doc: SourceMdDocument) -> str:
             f"- 入站：`POST /api/v1/events/in/{doc.source_key}`",
             "- 查结局：`GET /api/v1/events/{event}`，`Authorization: Bearer <来源密钥>`",
             "- 平台**不**主动回调对方 URL；对接方用入站应答中的 `event` 轮询 `runs[].summary`。",
-            "- 完整 curl 与字段说明：事件中心「导出本源对接文档」（与本配置 MD 分离）。",
+            "- 完整 curl 与字段说明：事件中心「帮助 → 给对方看的对接说明」（与本「配置 Markdown」分离）。",
             "",
         ]
     )

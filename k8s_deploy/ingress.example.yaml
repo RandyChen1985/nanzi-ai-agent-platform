@@ -9,6 +9,15 @@ metadata:
     app.kubernetes.io/name: nanzi-ai-agent
     app.kubernetes.io/component: ingress
   annotations:
+    # ⚠️ 公网 Ingress 必须阻断 /internal/*（沙箱脚本凭据回连，见 app/main.py）。
+    # 票据不是唯一防护——网关层应只允许集群内 / 沙箱网段访问该前缀。
+    # 若整站 Ingress 面向公网，可取消下列注释（ingress-nginx）：
+    # nginx.ingress.kubernetes.io/server-snippet: |
+    #   location ^~ /internal/ {
+    #     deny all;
+    #     return 403;
+    #   }
+    # 更稳妥：单独建仅内网 class 的 Ingress 承载 /internal，或 NetworkPolicy 限制来源。
     # SSE、长时间 Agent 请求和浏览器人工接管需要较长连接超时。
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"

@@ -144,11 +144,8 @@ def test_deny_override_wiring_is_contractually_present():
 
 
 @pytest.mark.asyncio
-async def test_missing_identity_warns_for_tool_and_command(monkeypatch, caplog):
-    """身份缺失此前静默放行：必须留痕，否则线上无法区分「没禁」与「没身份所以没查」。
-
-    降级方向本身不变（仍然是放行），只要求可观测。
-    """
+async def test_missing_identity_denies_tool_and_command_blacklist(monkeypatch, caplog):
+    """身份缺失时不能 fail-open：无法核对 forbidden_tools / 命令黑名单必须 DENY。"""
     from app.services.ai.runtime.agentscope import tools as tools_mod
 
     monkeypatch.setattr("app.core.context.get_current_agent_context", lambda: None)
@@ -159,11 +156,35 @@ async def test_missing_identity_warns_for_tool_and_command(monkeypatch, caplog):
             "Bash", {"command": "cat /etc/passwd"}, None
         )
 
-    assert tool_decision is None, "身份缺失仍然放行（不改变原有降级方向）"
-    assert command_decision is None
+    assert tool_decision is not None
+    assert tool_decision.behavior == PermissionBehavior.DENY
+    assert tool_decision.bypass_immune is True
+    assert tool_decision.decision_reason == "missing_user_identity_for_forbidden_policy"
+    assert command_decision is not None
+    assert command_decision.behavior == PermissionBehavior.DENY
+    assert command_decision.decision_reason == "missing_user_identity_for_forbidden_policy"
     messages = [record.getMessage() for record in caplog.records]
     assert any("No user identity" in m and "tool blacklist" in m for m in messages)
     assert any("No user identity" in m and "command blacklist" in m for m in messages)
+
+
+@pytest.mark.asyncio
+async def test_missing_identity_admin_whitelist_still_bypasses_blacklist(monkeypatch):
+    """明确白名单：会话上下文标为 admin 时仍不查黑名单（与既有管理侧约定一致）。"""
+    from app.services.ai.runtime.agentscope import tools as tools_mod
+
+    admin_ctx = SimpleNamespace(user_id=1, agent_id="a1", is_admin=True)
+    monkeypatch.setattr(
+        "app.core.context.get_current_agent_context", lambda: admin_ctx
+    )
+
+    tool_decision = await tools_mod.enforce_tool_forbidden("Bash")
+    command_decision = await tools_mod.enforce_command_forbidden(
+        "Bash", {"command": "cat /etc/passwd"}, None
+    )
+
+    assert tool_decision is None
+    assert command_decision is None
 
 
 def test_identity_fallback_reads_the_key_production_actually_sets():

@@ -689,7 +689,7 @@ const RECENT_TOKENS_STORAGE_KEY = 'nanzi_mcp_recent_tokens'
 
 const loadPersistedTokens = (): Array<{ token: string; label: string; time: string; expiresAt: number }> => {
   try {
-    const raw = localStorage.getItem(RECENT_TOKENS_STORAGE_KEY)
+    const raw = sessionStorage.getItem(RECENT_TOKENS_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (Array.isArray(parsed)) {
@@ -704,7 +704,7 @@ const sessionRecentTokens = ref<Array<{ token: string; label: string; time: stri
 
 const savePersistedTokens = () => {
   try {
-    localStorage.setItem(RECENT_TOKENS_STORAGE_KEY, JSON.stringify(sessionRecentTokens.value))
+    sessionStorage.setItem(RECENT_TOKENS_STORAGE_KEY, JSON.stringify(sessionRecentTokens.value))
   } catch {}
 }
 

@@ -153,7 +153,7 @@ async def test_export_redacts_secret_by_default(
     assert "外部对接（查结局）" in body
     assert f"/api/v1/events/in/{source_key}" in body
     assert "不**主动回调" in body or "不主动回调" in body
-    assert "导出本源对接文档" in body
+    assert "给对方看的对接说明" in body
     parsed = loads_source_md(body)
     assert parsed.secret.get("mode") == "ref"
     assert parsed.mapping["external_id"] == "$.data.id"
@@ -178,6 +178,9 @@ async def test_import_preview_parses_without_write(
     assert data["document"]["mapping"]["type_template"] == "oa.approval.{$.data.action}"
     assert len(data["document"]["routes"]) == 1
     assert any("草稿" in w for w in data["warnings"])
+    assert "whsec_md_test" not in resp.text
+    assert data["document"]["secret"] == {"mode": "ref", "hint": "configured"}
+    assert "value" not in data["document"]["secret"]
 
     # Preview must not create the source.
     listed = await client.get(PREFIX, headers=_admin(admin_api_key))

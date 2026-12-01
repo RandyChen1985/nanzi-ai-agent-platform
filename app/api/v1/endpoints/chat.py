@@ -261,11 +261,23 @@ async def download_generated_file(
     else:
         content_disposition_type = "attachment"
 
+    from app.services import file_share_service as share_service
+
+    headers: Dict[str, str] = {}
+    if content_disposition_type == "inline":
+        fn_lower = artifact.filename.lower()
+        mime_lower = (artifact.mime_type or "").lower()
+        if fn_lower.endswith((".html", ".htm")) or mime_lower == "text/html":
+            headers["Content-Security-Policy"] = share_service.HTML_SANDBOX_CSP
+        elif fn_lower.endswith(".svg") or mime_lower == "image/svg+xml":
+            headers["Content-Security-Policy"] = share_service.SVG_SANDBOX_CSP
+
     return FileResponse(
         artifact.path,
         media_type=artifact.mime_type,
         filename=artifact.filename,
         content_disposition_type=content_disposition_type,
+        headers=headers or None,
     )
 
 

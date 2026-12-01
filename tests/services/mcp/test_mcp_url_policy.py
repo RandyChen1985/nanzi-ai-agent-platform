@@ -1,4 +1,4 @@
-"""MCP 出站地址策略：私网放行；非法 scheme / 元数据地址 / 歧义写法必须拒绝。"""
+"""MCP 出站地址策略：默认拒私网；非法 scheme / 元数据 / 歧义写法必须拒绝。"""
 from __future__ import annotations
 
 import pytest
@@ -23,8 +23,21 @@ pytestmark = pytest.mark.no_infrastructure
     ],
 )
 def test_private_and_loopback_addresses_are_allowed(url):
-    """产品口径：内网/本机 MCP 必须可用。"""
-    assert validate_mcp_outbound_url(url) == url
+    """管理员开关打开后内网/本机 MCP 可用。"""
+    assert validate_mcp_outbound_url(url, allow_private=True) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://10.20.30.40:8080/mcp",
+        "http://127.0.0.1:8001/mcp/echo/abc",
+        "http://localhost:3000/mcp",
+    ],
+)
+def test_private_and_loopback_rejected_by_default(url):
+    with pytest.raises(McpUrlPolicyError, match="内网|回环"):
+        validate_mcp_outbound_url(url, allow_private=False)
 
 
 @pytest.mark.parametrize(
@@ -71,8 +84,8 @@ def test_write_model_rejects_metadata_url_but_accepts_private_one():
             sse_url="http://169.254.169.254/latest/meta-data",
         )
 
-    request = McpServerWrite(
-        server_name="intranet",
-        sse_url="http://10.0.0.5:8080/mcp",
-    )
-    assert request.sse_url == "http://10.0.0.5:8080/mcp"
+    with pytest.raises(ValueError, match="内网|回环"):
+        McpServerWrite(
+            server_name="intranet",
+            sse_url="http://10.0.0.5:8080/mcp",
+        )
