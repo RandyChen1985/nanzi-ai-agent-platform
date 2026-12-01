@@ -1,6 +1,12 @@
 import axios from '../utils/axios'
 
 export type DispatchMode = 'direct' | 'orchestrated'
+export type IpPolicyAction = 'allow' | 'deny'
+
+export interface IpPolicyRule {
+  pattern: string
+  action: IpPolicyAction
+}
 
 export interface EventSource {
   id: string
@@ -17,6 +23,8 @@ export interface EventSource {
   mapping_draft?: Record<string, any> | null
   /** Platform user used when the dispatch worker calls the target agent. */
   owner_user_id?: number | null
+  /** null / [] = 未配置，入站与查结局均拒绝。 */
+  ip_policy?: IpPolicyRule[] | null
   created_at?: string | null
   updated_at?: string | null
 }
@@ -160,6 +168,7 @@ export const eventIngressApi = {
       enabled: boolean
       verify_header: string
       verify_prefix: string | null
+      ip_policy: IpPolicyRule[] | null
     }>,
   ) =>
     axios
