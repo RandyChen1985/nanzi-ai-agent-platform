@@ -55,20 +55,21 @@ _event_source_bearer = HTTPBearer(
 _INGEST_DESCRIPTION = """
 外部业务系统把事实推进平台。
 
-**流程：** 验签 → 确定性映射成标准事件 → 幂等落库 → 匹配路由 → 异步入队。  
+**流程：** IP 策略 → 验签 → 确定性映射成标准事件 → 幂等落库 → 匹配路由 → 异步入队。  
 **不**在同步路径调用智能体 / 大模型；办完后用「查结局」接口轮询。
 
 ### 鉴权
 - **不要**带平台 `X-API-Key`
 - 请求头带 HMAC（默认名 `x-signature`，以来源配置为准）
 - 签名材料 = 来源密钥 + **原始 body 字节**（HMAC-SHA256 hex；可配置 `sha256=` 前缀）
+- 客户端 IP 须在来源 IP 策略允许范围内（空策略拒绝；`0.0.0.0` 放行全部 IPv4）
 
 ### 对接步骤
-1. 门户登记来源，复制入站地址，轮换并保存密钥  
+1. 门户登记来源，配置 IP 策略，复制入站地址，轮换并保存密钥  
 2. `POST` 本接口，应答里记下 `event`（兼容字段 `event_id`）  
 3. 隔一段时间 `GET /api/v1/events/{event}` + `Authorization: Bearer <同一把密钥>` 查结局  
 
-平台**不提供**主动回调对方 URL。
+平台**不提供**主动回调对方 URL。完整 curl / 字段说明见事件中心「帮助 → 给对方看的对接说明」。
 """
 
 _OUTCOME_DESCRIPTION = """
@@ -77,18 +78,21 @@ _OUTCOME_DESCRIPTION = """
 ### 鉴权
 - `Authorization: Bearer <来源密钥>`（与入站 HMAC 用的同一把）
 - **不要**带平台 `X-API-Key`
+- 客户端 IP 同样受来源 IP 策略约束
 
 ### 状态口径（`runs[].state`）
 | state | 含义 |
 | --- | --- |
-| `queued` | 已入队，智能体尚未跑完 |
-| `done` | 成功；看 `summary` |
+| `queued` | 已入队或派发中，智能体尚未跑完 |
+| `paused` | 执行中途暂停（如 awaiting_*）；看 `error` |
+| `done` | 成功终态；看 `summary`（常为完整 JSON 字符串） |
 | `cancelled` | 失败终态；看 `error` |
 
 ### 错误
 | HTTP | 何时 |
 | --- | --- |
 | 401 | 无 Bearer / 密钥不对 |
+| 403 | Bearer 有效但来源 IP 不在允许范围内 |
 | 404 | 没有这条事件，或事件不属于该密钥对应来源（与「不存在」同形，避免枚举） |
 """
 

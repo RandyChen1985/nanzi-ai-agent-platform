@@ -98,17 +98,17 @@ const setupSteps = computed(() => [
   },
   {
     step: 2,
-    title: '配映射、试投，再发布',
+    title: '配映射、IP、试投，再发布',
     desc: hasSource.value
-      ? `打开「${props.sourceName || props.sourceKey}」：粘贴对方样例报文 → 填对照表 → 试投通过 → 发布映射。未发布前生产流量不会按新映射跑。`
-      : '进入某一来源详情：粘贴对方样例报文 → 填对照表 → 试投通过 → 发布映射。未发布前生产流量不会按新映射跑。',
+      ? `打开「${props.sourceName || props.sourceKey}」：粘贴对方样例报文 → 填对照表 → 试投通过 → 发布映射；并在「IP 策略」放行对方出口（或设 0.0.0.0）。未发布前生产流量不会按新映射跑。`
+      : '进入某一来源详情：粘贴对方样例报文 → 填对照表 → 试投通过 → 发布映射；并在「IP 策略」放行对方出口（或设 0.0.0.0）。未发布前生产流量不会按新映射跑。',
     action: 'open-source' as const,
     actionText: hasSource.value ? '打开当前来源' : '先去选一个来源',
   },
   {
     step: 3,
     title: '把对接说明发给对方',
-    desc: '切换到「给对方看的对接说明」，复制或下载 Markdown 发给外部开发者。平台不主动回调，对方用密钥轮询结局。',
+    desc: '切换到「给对方看的对接说明」，复制或下载 Markdown 发给外部开发者。平台不主动回调；对方用同一把密钥轮询结局，等到 runs[].state=done 再读 summary。',
     action: null,
     actionText: '查看对接说明',
     goDocs: true,

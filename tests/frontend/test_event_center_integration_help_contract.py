@@ -37,6 +37,31 @@ def test_integration_guide_builder_covers_ingest_and_outcome():
     assert "IP 策略" in src
     assert "0.0.0.0" in src
     assert "403" in src
+    # V1 对外状态须对齐 build_event_outcome（无 claimed）
+    assert "state: 'queued'" in src or 'state: "queued"' in src
+    assert "state: 'paused'" in src or 'state: "paused"' in src
+    assert "state: 'done'" in src or 'state: "done"' in src
+    assert "state: 'cancelled'" in src or 'state: "cancelled"' in src
+    assert "state: 'claimed'" not in src and 'state: "claimed"' not in src
+    assert "openssl dgst -sha256 -hmac" in src
+    assert "来源 IP 未在允许范围内" in src
+    assert "0.0.0.0/0" in src  # FAQ 明确勿写成 CIDR
+    assert "event_id" in src
+    # 文档占位 URL 不得被 encodeURIComponent 弄脏
+    assert "docsOutcomePath" in src or "docsOutcomeUrl" in src
+    assert "%3Cevent_id%3E" not in src
+    assert "buildOutcomeUrl(EVENT_ID_PLACEHOLDER" not in src
+    assert "buildOutcomePath(EVENT_ID_PLACEHOLDER" not in src
+    assert "/api/v1/events/<event_id>" in src
+    assert "/api/v1/events/{event}" not in src
+
+
+def test_ops_help_setup_mentions_ip_and_done_summary():
+    drawer = _read(DRAWER)
+    assert "IP 策略" in drawer or "IP" in drawer
+    assert "0.0.0.0" in drawer
+    assert "done" in drawer
+    assert "summary" in drawer
 
 
 def test_ops_help_drawer_dual_tabs_and_readable_docs():
@@ -86,12 +111,19 @@ def test_workbench_create_uses_config_templates():
     assert "createMode" in sources
     assert "openCreate('markdown')" in sources
     assert "applyMdPreset" in sources
+    assert "if (!preset) return" in sources
     assert "EVENT_SOURCE_MD_PRESETS" in sources
     assert "createMdUseAi = ref(false)" in sources
     assert "runCreateMdPreview" in sources
     assert "runCreateMdApply" in sources
     assert "create-template" in sources
     assert "粘贴 Markdown" not in sources
+
+
+def test_detail_move_ip_policy_guards_undefined_row():
+    detail = _read(DETAIL)
+    assert "function moveIpPolicyRule" in detail
+    assert "if (!row) return" in detail
 
 
 def test_event_source_md_templates_contain_schema():
@@ -128,3 +160,6 @@ def test_readable_config_md_mentions_outcome_loop():
     assert "不**主动回调" in body or "不主动回调" in body
     assert "给对方看的对接说明" in body
     assert "配置 Markdown" in body
+    assert "IP 策略" in body
+    assert "paused" in body
+    assert "无 `claimed`" in body
