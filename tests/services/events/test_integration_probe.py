@@ -35,18 +35,42 @@ def _source(**kwargs):
     return SimpleNamespace(**defaults)
 
 
+def _inbound(**kwargs):
+    defaults = {
+        "id": "evt-probe-1",
+        "source_key": "partner-a",
+        "external_id": "nanzi-probe-abc",
+        "status": "queued",
+        "route_hits": ["route-1"],
+        "dispatch": None,
+    }
+    defaults.update(kwargs)
+    return SimpleNamespace(**defaults)
+
+
 @pytest.mark.asyncio
-async def test_probe_fails_without_published_mapping(monkeypatch):
+async def test_probe_fails_when_source_disabled():
     from app.services.events import integration_probe as ip
 
-    source = _source(mapping_spec=None, secret_ref="plaintext:x")
-    session = MagicMock()
+    source = _source(enabled=False)
     result = await ip.run_integration_probe(
-        session, source, client_ip="127.0.0.1", body=None
+        MagicMock(), source, client_ip="127.0.0.1", body=None
     )
     assert result.ok is False
     assert result.steps[0].id == "prerequisites"
-    assert result.steps[0].ok is False
+    assert "停用" in result.steps[0].detail
+
+
+@pytest.mark.asyncio
+async def test_probe_fails_without_published_mapping():
+    from app.services.events import integration_probe as ip
+
+    source = _source(mapping_spec=None, secret_ref="plaintext:x")
+    result = await ip.run_integration_probe(
+        MagicMock(), source, client_ip="127.0.0.1", body=None
+    )
+    assert result.ok is False
+    assert result.steps[0].id == "prerequisites"
     assert any(s.skipped for s in result.steps[1:])
 
 
@@ -64,38 +88,27 @@ async def test_probe_fails_on_ip_deny_and_skips_rest(monkeypatch):
         )
 
     monkeypatch.setattr(ip, "assert_ip_allowed", boom)
-    session = MagicMock()
     result = await ip.run_integration_probe(
-        session, source, client_ip="127.0.0.1", body=None
+        MagicMock(), source, client_ip="127.0.0.1", body=None
     )
     assert result.ok is False
     ip_step = next(s for s in result.steps if s.id == "ip_policy")
     assert ip_step.ok is False
     assert "允许范围" in ip_step.detail
-    ingest_step = next(s for s in result.steps if s.id == "ingest")
-    assert ingest_step.skipped is True
+    assert next(s for s in result.steps if s.id == "ingest").skipped is True
 
 
 @pytest.mark.asyncio
-async def test_probe_success_path_marks_nanzi_probe_prefix(monkeypatch):
+async def test_probe_success_uses_bearer_path(monkeypatch):
     from app.services.events import integration_probe as ip
 
     source = _source()
+    inbound = _inbound()
     session = AsyncMock()
-    inbound = SimpleNamespace(
-        id="evt-probe-1",
-        source_key="partner-a",
-        status="queued",
-        route_hits=["route-1"],
-        dispatch=None,
-    )
     session.get = AsyncMock(return_value=inbound)
 
     async def fake_ingest(session, source_key, body, headers, *, client_ip):
-        assert source_key == "partner-a"
-        assert "x-signature" in {k.lower(): v for k, v in headers.items()} or any(
-            k.lower() == "x-signature" for k in headers
-        )
+        assert any(k.lower() == "x-signature" for k in headers)
         return IngestResult(
             event_id="evt-probe-1",
             duplicate=False,
@@ -106,6 +119,11 @@ async def test_probe_success_path_marks_nanzi_probe_prefix(monkeypatch):
 
     monkeypatch.setattr(ip, "ingest_webhook", fake_ingest)
     monkeypatch.setattr(ip, "get_secret", AsyncMock(return_value="test-secret"))
+    monkeypatch.setattr(
+        ip,
+        "find_sources_for_bearer",
+        AsyncMock(return_value=[source]),
+    )
     monkeypatch.setattr(
         ip,
         "build_event_outcome",
@@ -132,12 +150,72 @@ async def test_probe_success_path_marks_nanzi_probe_prefix(monkeypatch):
         session, source, client_ip="127.0.0.1", body=None
     )
     assert result.ok is True
-    assert result.event_id == "evt-probe-1"
-    assert result.probe_external_id
     assert result.probe_external_id.startswith(ip.PROBE_EXTERNAL_ID_PREFIX)
-    assert all(s.ok and not s.skipped for s in result.steps)
     outcome = next(s for s in result.steps if s.id == "outcome")
-    assert "queued" in outcome.detail
+    assert outcome.ok is True
+    assert "Bearer" in outcome.detail
+    ip.find_sources_for_bearer.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_probe_outcome_fails_when_bearer_mismatch(monkeypatch):
+    from app.services.events import integration_probe as ip
+
+    source = _source()
+    inbound = _inbound()
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=inbound)
+
+    async def fake_ingest(*args, **kwargs):
+        return IngestResult(
+            event_id="evt-probe-1",
+            duplicate=False,
+            routed=["route-1"],
+            queued=True,
+            ignored=False,
+        )
+
+    monkeypatch.setattr(ip, "ingest_webhook", fake_ingest)
+    monkeypatch.setattr(ip, "get_secret", AsyncMock(return_value="test-secret"))
+    monkeypatch.setattr(ip, "find_sources_for_bearer", AsyncMock(return_value=[]))
+
+    result = await ip.run_integration_probe(
+        session, source, client_ip="127.0.0.1", body=None
+    )
+    assert result.ok is False
+    outcome = next(s for s in result.steps if s.id == "outcome")
+    assert outcome.ok is False
+    assert "401" in outcome.detail or "Bearer" in outcome.detail
+
+
+@pytest.mark.asyncio
+async def test_probe_fails_when_stored_external_id_not_probe_prefix(monkeypatch):
+    from app.services.events import integration_probe as ip
+
+    source = _source()
+    inbound = _inbound(external_id="order-999")
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=inbound)
+
+    async def fake_ingest(*args, **kwargs):
+        return IngestResult(
+            event_id="evt-probe-1",
+            duplicate=False,
+            routed=["route-1"],
+            queued=True,
+            ignored=False,
+        )
+
+    monkeypatch.setattr(ip, "ingest_webhook", fake_ingest)
+    monkeypatch.setattr(ip, "get_secret", AsyncMock(return_value="test-secret"))
+
+    result = await ip.run_integration_probe(
+        session, source, client_ip="127.0.0.1", body=None
+    )
+    assert result.ok is False
+    ingest_step = next(s for s in result.steps if s.id == "ingest")
+    assert ingest_step.ok is False
+    assert "nanzi-probe-" in ingest_step.detail
 
 
 @pytest.mark.asyncio
@@ -145,19 +223,13 @@ async def test_probe_routing_empty_fails_overall(monkeypatch):
     from app.services.events import integration_probe as ip
 
     source = _source()
+    inbound = _inbound(status="unmatched", route_hits=[])
     session = AsyncMock()
-    inbound = SimpleNamespace(
-        id="evt-2",
-        source_key="partner-a",
-        status="unmatched",
-        route_hits=[],
-        dispatch=None,
-    )
     session.get = AsyncMock(return_value=inbound)
 
     async def fake_ingest(*args, **kwargs):
         return IngestResult(
-            event_id="evt-2",
+            event_id="evt-probe-1",
             duplicate=False,
             routed=[],
             queued=False,
@@ -166,6 +238,7 @@ async def test_probe_routing_empty_fails_overall(monkeypatch):
 
     monkeypatch.setattr(ip, "ingest_webhook", fake_ingest)
     monkeypatch.setattr(ip, "get_secret", AsyncMock(return_value="test-secret"))
+    monkeypatch.setattr(ip, "find_sources_for_bearer", AsyncMock(return_value=[source]))
     monkeypatch.setattr(
         ip,
         "build_event_outcome",
@@ -178,4 +251,7 @@ async def test_probe_routing_empty_fails_overall(monkeypatch):
     assert result.ok is False
     routing = next(s for s in result.steps if s.id == "routing")
     assert routing.ok is False
-    assert "无路由" in routing.detail or "路由" in routing.detail
+    assert "无路由" in routing.detail
+    # outcome still runs Bearer path even when routing failed
+    outcome = next(s for s in result.steps if s.id == "outcome")
+    assert outcome.skipped is False

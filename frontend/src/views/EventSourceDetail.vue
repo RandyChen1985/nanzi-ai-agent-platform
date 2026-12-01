@@ -1140,7 +1140,8 @@ onMounted(async () => {
               <button
                 type="button"
                 class="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-                :disabled="probeLoading || !source"
+                :disabled="probeLoading || !source || source.enabled === false"
+                :title="source && source.enabled === false ? '来源已停用，请先启用' : undefined"
                 @click="runIntegrationProbe"
               >
                 {{ probeLoading ? '验通中…' : '一键验通' }}

@@ -22,6 +22,8 @@ def test_detail_has_probe_and_script_actions():
     assert "buildIntegrationBashScript" in src
     assert "integrationProbe" in src
     assert "门户 IP" in src or "出口" in src
+    assert "source.enabled === false" in src
+    assert "来源已停用" in src
 
 
 def test_api_client_has_integration_probe():
