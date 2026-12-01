@@ -671,6 +671,13 @@ class AgentScopeResumeHandler:
                 runtime_model_info
             )
 
+            # 恢复轮是新请求协程，contextvar 里没有上一轮的 AgentContext。这里必须把快照里
+            # 落盘的「本轮知识库证据」原样恢复（含显式空列表），否则 runner 会回落到
+            # 会话级 knowledge_dataset_ids（含历史附件），让无关追问被误判成「用户这轮选了库」。
+            restored_current_turn_kb_ids = getattr(
+                pending.snapshot, "current_turn_knowledge_dataset_ids", None
+            )
+
             await AgentContextManager.setup_context(
                 config=runner.config,
                 execution_options=dict(getattr(runner, "execution_options", {}) or {}),
@@ -679,6 +686,11 @@ class AgentScopeResumeHandler:
                 conversation_id=(
                     getattr(runner, "conversation_id", None)
                     or pending.snapshot.conversation_id
+                ),
+                current_turn_knowledge_dataset_ids=(
+                    list(restored_current_turn_kb_ids)
+                    if restored_current_turn_kb_ids is not None
+                    else None
                 ),
                 trace_buffer=getattr(runner, "trace_buffer", None) or [],
                 runtime_model_info=runtime_context_metadata,

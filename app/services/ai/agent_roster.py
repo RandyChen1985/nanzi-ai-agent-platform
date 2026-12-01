@@ -181,6 +181,23 @@ async def resolve_delegable_system_agents_for_user(
 
 
 
+#: 通讯录进入紧凑模式的候选数量阈值：超过该数量时改为单行紧凑索引，避免 System Prompt 膨胀。
+COMPACT_ROSTER_THRESHOLD = 15
+#: 紧凑模式下单条职责描述的字符上限（常规模式保持原有全文，避免静默丢描述）。
+SUB_AGENT_COMPACT_DESC_MAX_CHARS = 80
+#: 单条「专长摘要」在通讯录里的字符上限。
+SUB_AGENT_HINT_MAX_CHARS = 120
+
+
+def _clip_roster_text(text: Any, limit: int) -> str:
+    cleaned = " ".join(str(text or "").split()).strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[:limit].rstrip() + "…"
+
+
 def build_sub_agents_context(
     delegable_agents: Iterable[Any],
     *,
@@ -203,21 +220,41 @@ def build_sub_agents_context(
         delegation_depth=delegation_depth,
     )
 
+    compact_mode = len(agents) > COMPACT_ROSTER_THRESHOLD
     sub_agent_lines = []
     for agent in agents:
         display = getattr(agent, "display_name", None) or getattr(agent, "name", "")
-        desc = getattr(agent, "description", None) or "无描述"
+        raw_desc = getattr(agent, "description", None) or "无描述"
         caps = ", ".join(getattr(agent, "capabilities", None) or [])
-        sub_agent_lines.append(
-            f"- **标识 (agent_name)**: `{agent.name}` (展示名: {display})\n"
-            f"  **职责描述**: {desc}\n"
-            f"  **核心能力**: [{caps}]"
-        )
+        hint = _clip_roster_text(getattr(agent, "_delegation_hint", None), SUB_AGENT_HINT_MAX_CHARS)
+        if compact_mode:
+            desc = _clip_roster_text(raw_desc, SUB_AGENT_COMPACT_DESC_MAX_CHARS) or "无描述"
+            suffix = f" | 专长: {hint}" if hint else ""
+            sub_agent_lines.append(
+                f"- `{agent.name}` ({display}) | 能力:[{caps}] | {desc}{suffix}"
+            )
+        else:
+            # 常规模式不改写职责描述：它是既有提示词契约的一部分，压缩只在紧凑模式做。
+            desc = raw_desc
+            block = (
+                f"- **标识 (agent_name)**: `{agent.name}` (展示名: {display})\n"
+                f"  **职责描述**: {desc}\n"
+                f"  **核心能力**: [{caps}]"
+            )
+            if hint:
+                block += f"\n  **专长摘要**: {hint}"
+            sub_agent_lines.append(block)
     if not sub_agent_lines:
         return team_block
+    joiner = "\n" if compact_mode else "\n\n"
     roster = (
         "## 可委派子智能体清单 (可用通讯录)\n"
         "当且仅当你使用 `sub_agent_call` 工具时，可以通过传入 `agent_name`（标识）来调用以下已启用的智能体：\n\n"
-        + "\n\n".join(sub_agent_lines)
+        + joiner.join(sub_agent_lines)
     )
+    if compact_mode:
+        roster += (
+            f"\n\n（当前共 {len(agents)} 个可委派智能体，已切换为紧凑视图；"
+            "如需按关键词或能力查看完整职责描述，可调用 `list_available_agents(keyword=..., capability=...)`。）"
+        )
     return f"{team_block}\n\n{roster}" if team_block else roster

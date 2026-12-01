@@ -159,7 +159,7 @@ defineExpose({ reload: load })
         调用
         <strong class="ml-0.5 tabular-nums text-gray-800 dark:text-gray-100">{{ summary?.total_calls ?? 0 }}</strong>
         次 · 成功率
-        <strong class="ml-0.5 tabular-nums text-emerald-600 dark:text-emerald-400">{{ summary?.success_rate ?? 100 }}%</strong>
+        <strong class="ml-0.5 tabular-nums text-emerald-600 dark:text-emerald-400">{{ summary?.success_rate != null ? `${summary.success_rate}%` : '—' }}</strong>
         <template v-if="(summary?.failed_calls || 0) > 0">
           · 失败
           <strong class="ml-0.5 tabular-nums text-rose-600 dark:text-rose-400">{{ summary?.failed_calls }}</strong>
@@ -180,7 +180,7 @@ defineExpose({ reload: load })
         <span>
           成功率
           <strong class="ml-0.5 text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-            {{ summary?.success_rate ?? 100 }}%
+            {{ summary?.success_rate != null ? `${summary.success_rate}%` : '—' }}
           </strong>
         </span>
         <span>

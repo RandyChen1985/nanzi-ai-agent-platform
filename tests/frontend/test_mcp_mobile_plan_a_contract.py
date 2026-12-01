@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 
@@ -53,6 +54,9 @@ def test_mcp_shell_and_call_summary_mobile_compact():
     # 跨断点必须跟随：只在挂载时判一次会让窄屏一直停在单行、宽屏反过来卡在折叠态
     assert "addEventListener?.('change', handlePhoneBreakpoint)" in summary
     assert "removeEventListener?.('change', handlePhoneBreakpoint)" in summary
+    # 接口未返回/失败时折叠摘要不能误显示成 100%
+    assert "summary?.success_rate ?? 100" not in summary
+    assert "summary?.success_rate != null ? `${summary.success_rate}%` : '—'" in summary
 
 
 def test_mcp_shell_hides_header_entirely_on_mobile_by_product_decision():
@@ -100,8 +104,10 @@ def test_mcp_registry_mobile_plan_a_sheets_and_detail_controls():
     assert 'v-if="mobileTodoCounts.length > 0 || todoFilter"' in src
     assert 'v-if="todoFilter && !mobileTodoCounts.some((item) => item.key === todoFilter)"' in src
 
-    # Bottom Sheet：锁 body 滚动 + 每个 dialog 都有 aria-labelledby（否则读屏只剩「对话框」）
+    # Bottom Sheet：锁 body 滚动（含手机端卡片 ⋯ 菜单）+ 每个 dialog 都有 aria-labelledby 与焦点面板 id
     assert "const anyMobileSheetOpen = computed(" in src
+    assert "(Boolean(actionMenu.value) && isPhoneViewport.value)" in src
+    assert 'id="mcp-action-sheet-panel"' in src
     assert "document.body.style.overflow = 'hidden'" in src
     assert "releaseBodyScrollLock()" in src
     for title_id in (
@@ -119,13 +125,19 @@ def test_mcp_registry_mobile_plan_a_sheets_and_detail_controls():
 def test_mcp_tool_tester_copy_buttons_visible_on_touch():
     src = _read(TESTER)
     assert "<Teleport to=\"body\">" in src
-    # 3 处复制按钮均需移动端常显、桌面端 hover 显
-    assert src.count("opacity-100") >= 3
-    assert "md:group-hover/curl:opacity-100" in src
-    assert "md:group-hover/request:opacity-100" in src
-    assert "md:group-hover/result:opacity-100" in src
+    # 3 处复制按钮均需各自具备移动端常显 `opacity-100` 与桌面隐藏 `md:opacity-0`（不可被单按钮凑数）
+    for group in ("curl", "request", "result"):
+        match = re.search(
+            rf'class="[^"]*md:group-hover/{group}:opacity-100[^"]*"',
+            src,
+        )
+        assert match is not None, f"缺少 {group} 复制按钮的 hover 显隐类"
+        tokens = set(match.group(0).split('class="', 1)[1].rstrip('"').split())
+        assert "opacity-100" in tokens, f"{group} 复制按钮缺少触屏常显 opacity-100"
+        assert "md:opacity-0" in tokens, f"{group} 复制按钮缺少桌面隐藏 md:opacity-0"
     assert "env(safe-area-inset-bottom)" in src
     assert "handleTesterKeydown" in src
+    assert "event.preventDefault()" in src
 
 
 def test_mcp_logs_compact_metrics_and_modal_mobile_filters():
@@ -154,6 +166,7 @@ def test_mcp_definition_changes_mobile_cards_and_stacked_diff():
     # 桌面筛选行：pills 组用 md:contents 直接参与外层 flex（display:contents 用在 flex item 上合法），
     # 第二轮筛选组用 md:flex-1 吃掉剩余宽度，否则「共 N 条记录」的 ml-auto 无处可推。
     assert '<div class="flex items-center gap-2 md:contents">' in tab
+    assert 'aria-label="刷新变更记录"' in tab
     assert "md:flex md:flex-1" in tab
     assert '<span class="ml-auto text-[11px] text-gray-400">' in tab
 

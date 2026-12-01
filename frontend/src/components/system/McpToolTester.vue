@@ -142,6 +142,7 @@ const clearCopyTimers = () => {
 
 const handleTesterKeydown = (event: KeyboardEvent) => {
   if (!props.isOpen || event.key !== 'Escape' || event.defaultPrevented) return
+  event.preventDefault()
   event.stopPropagation()
   emit('close')
 }

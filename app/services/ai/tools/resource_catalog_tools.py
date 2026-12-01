@@ -420,7 +420,7 @@ def _agent_item(agent: Any, *, current_agent_id: Optional[str] = None) -> dict[s
     agent_id = str(getattr(agent, "id", "") or "")
     is_current = bool(current_agent_id and agent_id == str(current_agent_id))
     is_system = bool(getattr(agent, "is_system", False))
-    return {
+    item: dict[str, Any] = {
         "agent_name": getattr(agent, "name", "") or "",
         "display_name": getattr(agent, "display_name", "") or getattr(agent, "name", "") or "",
         "description": getattr(agent, "description", "") or "",
@@ -430,20 +430,29 @@ def _agent_item(agent: Any, *, current_agent_id: Optional[str] = None) -> dict[s
         # 模型据此刻度说明「这是你自己的智能体，已被本智能体授权调用」。
         "is_mine": not is_system,
     }
+    hint = str(getattr(agent, "_delegation_hint", None) or "").strip()
+    if hint:
+        item["delegation_hint"] = hint
+    return item
 
 
 @tool
-async def list_available_agents() -> str:
+async def list_available_agents(
+    keyword: Optional[str] = None,
+    capability: Optional[str] = None,
+) -> str:
     """列出智能体目录：本智能体当前可委派的，以及用户本人有访问权限的（含 agent_name、展示名称、职责描述、核心能力、当前会话标识 is_current 与来源标识 is_mine）。
 
     使用规则：
     - 当用户问「我有哪些智能体」「能调用哪些专家」「可用智能体列表」「我有那些智能体权限」时调用。
-    - 在需要委派子任务前，若需查询或确认可委派的智能体标识 (agent_name) 与核心能力，可调用此工具。
+    - 在需要委派子任务前，若需查询或确认可委派的智能体标识 (agent_name) 与核心能力，可调用此工具；专家较多时可用 ``keyword``（匹配标识/展示名/职责描述/能力）或 ``capability``（如 ``data_query``、``knowledge_base``）精准筛选。
     - 返回体分两段：`items` 是**当前可直接调用**的可委派智能体，委派工具只能调用其中出现的标识；
       `blocked` 是用户本人有访问权限、但当前调不了的（附 blocked_reason：no_tool / self /
       main_agent / not_in_allowlist / not_ready）。
     - 「我有那些智能体权限」看 `accessible_count` 与 `blocked`；「我能委派哪些」只看 `items`
-      与 `delegable_count`。两个问题不要混着答。
+      与 `delegable_count`。两个问题不要混着答。带 `keyword` / `capability` 筛选时
+      `items` 与 `blocked` 只含命中项，但 `accessible_count` 仍是全量口径
+      （`filtered=true` 且附 `total_delegable_count` / `total_accessible_count`）。
     - 平台系统级智能体需要在角色权限里被授予访问权才会出现；用户自建智能体**默认不可委派**，
       只有被显式加入本智能体的「调度范围」后才出现（此时带 `is_mine=true`）。
     - 若本智能体**没有启用委派工具**，`delegation_available=false`：要明确告诉用户「当前无法委派」，
@@ -451,10 +460,40 @@ async def list_available_agents() -> str:
     - 返回体含 scope/items/count；当前对话的智能体若在列则标注 is_current=true。
     - 空目录时返回体附带 note 说明原因，必须据此向用户解释（例如「你没被分配可委派的系统级智能体」或
       「调度名单为空」），不要简化成「你没有任何智能体」。
+
+    Args:
+        keyword: 可选。按 agent_name / display_name / description / capabilities 模糊匹配（不区分大小写）。
+        capability: 可选。按核心能力标签精确过滤（如 data_query、knowledge_base，不区分大小写）。
     """
     ctx = get_current_agent_context()
     if not ctx or not ctx.user_id:
         return "无法识别当前用户，拒绝列出可用智能体。"
+
+    needle = str(keyword or "").strip().lower()
+    cap_filter = str(capability or "").strip().lower()
+
+    def _matches_agent_filters(entry: dict[str, Any]) -> bool:
+        if cap_filter:
+            caps = {
+                str(c or "").strip().lower()
+                for c in (entry.get("capabilities") or [])
+                if str(c or "").strip()
+            }
+            if cap_filter not in caps:
+                return False
+        if needle:
+            haystack = " ".join(
+                [
+                    str(entry.get("agent_name") or ""),
+                    str(entry.get("display_name") or ""),
+                    str(entry.get("description") or ""),
+                    str(entry.get("delegation_hint") or ""),
+                    " ".join(str(c or "") for c in (entry.get("capabilities") or [])),
+                ]
+            ).lower()
+            if needle not in haystack:
+                return False
+        return True
 
     try:
         from app.services.ai.agent_manager import AgentManagerService
@@ -517,12 +556,12 @@ async def list_available_agents() -> str:
             )
             allowlist_ids = {str(a or "").strip() for a in (allowlist or []) if str(a or "").strip()}
 
-            items = [_agent_item(a, current_agent_id=current_agent_id) for a in available_agents]
+            all_items = [_agent_item(a, current_agent_id=current_agent_id) for a in available_agents]
             delegable_ids = {str(getattr(a, "id", "")) for a in available_agents}
 
             # 「有权限但现在调不了」单独分组：模型直接调 items，别从 blocked 里挑；
             # 用户问「我有那些智能体权限」时，blocked 才是答案的主体。
-            blocked: list[dict[str, Any]] = []
+            all_blocked: list[dict[str, Any]] = []
             for agent in accessible_agents:
                 agent_id = str(getattr(agent, "id", ""))
                 if agent_id in delegable_ids:
@@ -543,7 +582,11 @@ async def list_available_agents() -> str:
                     reason, explain = "not_ready", "运行不就绪（缺发布版本或所需资源）"
                 entry["blocked_reason"] = reason
                 entry["blocked_explain"] = explain
-                blocked.append(entry)
+                all_blocked.append(entry)
+
+            has_filters = bool(needle or cap_filter)
+            items = [entry for entry in all_items if _matches_agent_filters(entry)] if has_filters else all_items
+            blocked = [entry for entry in all_blocked if _matches_agent_filters(entry)] if has_filters else all_blocked
 
             payload: dict[str, Any] = {
                 "scope": "delegable_agents",
@@ -552,14 +595,32 @@ async def list_available_agents() -> str:
                 "items": items,
                 "count": len(items),
                 "delegable_count": len(items),
-                "accessible_count": len(items) + len(blocked),
+                # accessible_count 恒为「本人有权限」的全量口径，不随筛选缩水：
+                # 模型回答「我有那些智能体权限」时照它读，不能因为一次 keyword
+                # 筛选就把授权总数答小。
+                "accessible_count": len(all_items) + len(all_blocked),
                 "blocked": blocked,
+                "blocked_count": len(blocked),
             }
+            if has_filters:
+                payload["filtered"] = True
+                payload["total_delegable_count"] = len(all_items)
+                payload["total_accessible_count"] = len(all_items) + len(all_blocked)
             if not items:
+                if has_filters and all_items:
+                    filter_parts = []
+                    if keyword:
+                        filter_parts.append(f"keyword={keyword!r}")
+                    if capability:
+                        filter_parts.append(f"capability={capability!r}")
+                    payload["note"] = (
+                        f"按筛选条件（{', '.join(filter_parts)}）未匹配到可委派智能体；"
+                        f"当前共有 {len(all_items)} 个可委派智能体，可去掉筛选条件重新调用 list_available_agents 查看全量。"
+                    )
                 # 空目录必须自带原因。只给 {"items": [], "count": 0} 时，模型很容易把它
                 # 转述成「你没有任何智能体」，与智能体中心里用户自建的条目直接冲突——
                 # 页面上有 3 个、对话里说 0 个。note 让模型能照着解释「为什么是 0」。
-                if not delegation_available:
+                elif not delegation_available:
                     payload["note"] = (
                         "本智能体未启用委派工具（sub_agent_call / sub_agent_batch_call），"
                         "当前无法委派任何子智能体。blocked 中列出的是你本人有访问权限的智能体，"

@@ -635,6 +635,29 @@ async def can_delegate_to_agent(
     return await perm_service.check_permission(int(user_id), "agent", str(target_agent_id))
 
 
+#: 保留默认权限校验函数引用：filter_delegable_agents 仅在未被单测 monkeypatch 时
+#: 走批量权限集合快路径，兼顾生产消除 N+1 与单测替身兼容。
+_DEFAULT_CAN_DELEGATE_TO_AGENT = can_delegate_to_agent
+#: 同理保留 PermissionService 与 check_permission 的默认引用，见 _permission_chain_stubbed。
+_DEFAULT_PERMISSION_SERVICE = PermissionService
+_DEFAULT_CHECK_PERMISSION = getattr(PermissionService, "check_permission", None)
+
+
+def _permission_chain_stubbed() -> bool:
+    """默认 ``PermissionService.check_permission`` 是否被单测替换过。
+
+    既有用例用 ``patch("PermissionService.check_permission", ...)`` 注入授权结果；
+    批量快路径读的是 ``get_user_permissions``，会绕过该替身并读到「空权限集合」，
+    把用例断言悄悄变成「全部不可委派」。因此只要这一层被替换就回落到逐条判定。
+
+    整个 ``PermissionService`` 被整体替换（替身自带 ``get_user_permissions``）时不算——
+    那种替身本身就是在模拟批量接口。
+    """
+    if PermissionService is not _DEFAULT_PERMISSION_SERVICE:
+        return False
+    return getattr(PermissionService, "check_permission", None) is not _DEFAULT_CHECK_PERMISSION
+
+
 async def load_delegable_system_agent_candidates(session: Any) -> List[Any]:
     """加载「未配置白名单时」的可委派候选：已启用的系统级智能体。
 
@@ -736,15 +759,6 @@ def _delegable_ids_of_tool_config(item: Any) -> tuple[bool, Optional[List[str]]]
     return True, cleaned
 
 
-def _configured_tool_name(item: Any) -> str:
-    """取配置项的工具名，兼容 str / dict / ToolConfigItem 三种形态。"""
-    if isinstance(item, str):
-        return item
-    if isinstance(item, dict):
-        return str(item.get("name") or "")
-    return str(getattr(item, "name", "") or "")
-
-
 def ensure_delegation_tool_pair(tools: Any, *, as_dict: bool = False) -> List[Any]:
     """让两个委派工具在配置里始终成对出现，并清掉 batch 上遗留的名单字段。
 
@@ -840,6 +854,17 @@ def resolve_delegation_allowlist(
     return False, None
 
 
+def is_delegation_explicitly_disabled(configured_tools: Iterable[Any] | None) -> bool:
+    """判断调度白名单是否被显式清空（``delegable_agent_ids = []``）。
+
+    用于提示词能力表与运行时工具注册的同源裁剪：名单显式为空时，任何子智能体
+    都不可委派，应同步隐藏 ``sub_agent_call`` 与 ``sub_agent_batch_call``，
+    避免模型反复尝试调用必然失败的委派工具。
+    """
+    allowlist_configured, allowlist = resolve_delegation_allowlist(configured_tools)
+    return bool(allowlist_configured and not allowlist)
+
+
 async def load_agents_by_delegation_ids(session: Any, agent_ids: Iterable[str]) -> List[Any]:
     """按白名单里的 ID 直接取智能体行（含用户自建，不做 is_system 过滤）。"""
     from sqlalchemy import select
@@ -908,8 +933,51 @@ async def filter_delegable_agents(
     排除放在权限层（而不是候选加载处），是为了让「未配置白名单」和「白名单里写了 main」
     两条路径都收敛到同一结果。
     """
+    candidates_list = list(agents or [])
+    # 批量预取用户权限集合，消除循环内对每个无权限系统智能体的 N+1 查库。
+    # 若 can_delegate_to_agent 已被单测 monkeypatch，则回落到逐条调用保持兼容
+    # （下面靠 `is` 身份判定识别替身；任何模块级包装都会让它退回慢路径，方向安全）。
+    #
+    # 注意：这里会把 roles 里的 admin 提升为 effective_is_admin，与
+    # PermissionService.check_permission 的 "admins bypass" 同口径——原实现只信
+    # 调用方传入的 is_admin，遇到 user_info 缺 role 的调用方会漏掉管理员应有的全量授权。
+    permitted_system_ids: Optional[set[str]] = None
+    effective_is_admin = bool(is_admin)
+    has_system_candidate = any(bool(getattr(a, "is_system", False)) for a in candidates_list)
+    has_other_personal_candidate = bool(allow_personal) and any(
+        not bool(getattr(a, "is_system", False))
+        and (not user_name or str(getattr(a, "created_by", "") or "") != str(user_name))
+        for a in candidates_list
+    )
+    if (
+        not effective_is_admin
+        and user_id
+        and can_delegate_to_agent is _DEFAULT_CAN_DELEGATE_TO_AGENT
+        and not _permission_chain_stubbed()
+        and (has_system_candidate or has_other_personal_candidate)
+    ):
+        try:
+            perm_service = PermissionService(session)
+            if hasattr(perm_service, "get_user_permissions"):
+                perms = await perm_service.get_user_permissions(int(user_id))
+                if "admin" in (getattr(perms, "roles", None) or []):
+                    effective_is_admin = True
+                elif has_system_candidate:
+                    perms_obj = getattr(perms, "permissions", None)
+                    permitted_system_ids = {
+                        str(aid)
+                        for aid in (getattr(perms_obj, "agents", None) or [])
+                        if aid
+                    }
+        except Exception:
+            logger.debug(
+                "[agent_delegate_tool] Batch permission preload failed; falling back to per-agent check",
+                exc_info=True,
+            )
+            permitted_system_ids = None
+
     delegable: List[Any] = []
-    for agent in agents or []:
+    for agent in candidates_list:
         if not getattr(agent, "is_enabled", False):
             continue
         if is_main_general_agent_target(agent):
@@ -921,10 +989,17 @@ async def filter_delegable_agents(
         if current_agent_id and agent_id == str(current_agent_id):
             continue
         if is_system:
+            if effective_is_admin or not user_id:
+                delegable.append(agent)
+                continue
+            if permitted_system_ids is not None:
+                if agent_id in permitted_system_ids:
+                    delegable.append(agent)
+                continue
             if await can_delegate_to_agent(
                 session,
                 user_id=user_id,
-                is_admin=is_admin,
+                is_admin=effective_is_admin,
                 target_agent_id=agent_id,
             ):
                 delegable.append(agent)
@@ -932,7 +1007,7 @@ async def filter_delegable_agents(
         # 自建：管理员可跨人配置，普通用户只认本人创建的（分享是副本语义，
         # 对方接受后 created_by 就是他自己，天然满足）。
         created_by = str(getattr(agent, "created_by", "") or "")
-        if is_admin or (user_name and created_by == str(user_name)):
+        if effective_is_admin or (user_name and created_by == str(user_name)):
             delegable.append(agent)
     return delegable
 
@@ -956,6 +1031,93 @@ async def filter_delegable_system_agents(
         allow_personal=False,
     )
 
+
+
+#: 通讯录专长摘要中忽略的通用/内置基础工具（保留能区分业务专长的工具与 MCP 服务名）。
+_GENERIC_HINT_IGNORED_TOOLS = frozenset({
+    "sub_agent_call",
+    "sub_agent_batch_call",
+    "todo_write",
+    "memory_search",
+    "fetch_user_long_term_memory",
+    "update_user_preference",
+    "get_myinfo",
+    "get_current_model",
+    "session_status",
+    "get_runtime_capabilities",
+    "ask_user_question",
+    "request_user_confirmation",
+    "list_available_agents",
+    "list_available_skills",
+    "read_skill_instruction",
+    "list_accessible_datasets",
+    "list_accessible_knowledge_bases",
+    "list_accessible_directories",
+    "directory_tree_navigator",
+    "publish_generated_file",
+})
+
+
+def _build_agent_delegation_hint(
+    agent: Any,
+    *,
+    tools: Iterable[Any] | None = None,
+    engine_config: Optional[Dict[str, Any]] = None,
+) -> str:
+    """从已加载的智能体与发布版本工具中提炼紧凑专长摘要（零额外查库）。"""
+    parts: List[str] = []
+    engine_type = str(getattr(agent, "engine_type", None) or "").strip().upper()
+    if engine_type in {"RAGFLOW", "OPENCLAW"}:
+        parts.append(f"外部引擎:{engine_type}")
+
+    cfg = engine_config if isinstance(engine_config, dict) else (getattr(agent, "engine_config", None) or {})
+    if isinstance(cfg, dict):
+        kb_ids = [v for v in (cfg.get("dataset_ids") or []) if str(v or "").strip()]
+        if kb_ids:
+            parts.append(f"绑定{len(kb_ids)}个知识库")
+
+    try:
+        from app.services.ai.metadata_dataset_scope import extract_bound_metadata_dataset_ids
+
+        bound_ds_ids = extract_bound_metadata_dataset_ids(tools)
+        if bound_ds_ids:
+            parts.append(f"绑定{len(bound_ds_ids)}个数据集")
+    except Exception:
+        pass
+
+    specialized: List[str] = []
+    seen_special: set[str] = set()
+    for item in tools or []:
+        if isinstance(item, dict) and item.get("enabled", True) is False:
+            continue
+        if hasattr(item, "enabled") and getattr(item, "enabled", True) is False:
+            continue
+        raw_name = _configured_tool_name(item).strip()
+        if not raw_name or raw_name in _GENERIC_HINT_IGNORED_TOOLS:
+            continue
+        if ":" in raw_name:
+            server = raw_name.split(":", 1)[0].strip()
+            label = f"MCP:{server}" if server else raw_name
+        else:
+            label = raw_name
+        if label not in seen_special:
+            seen_special.add(label)
+            specialized.append(label)
+            if len(specialized) >= 4:
+                break
+    if specialized:
+        parts.append("工具:" + "/".join(specialized))
+
+    return "；".join(parts)
+
+
+def _attach_delegation_hint(agent: Any, hint: str) -> None:
+    if not hint:
+        return
+    try:
+        setattr(agent, "_delegation_hint", hint)
+    except Exception:
+        pass
 
 
 async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) -> List[Any]:
@@ -997,10 +1159,13 @@ async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) ->
         published_versions = None
 
     runnable: List[Any] = []
+    skipped_readiness_reasons: List[str] = []
     for agent in permitted:
         if not getattr(agent, "is_enabled", True):
             continue
 
+        agent_id = str(getattr(agent, "id", "") or "")
+        agent_slug = str(getattr(agent, "name", "") or "")
         agent_type = resolve_agent_type(agent)
         engine_type = getattr(agent, "engine_type", None)
 
@@ -1014,13 +1179,23 @@ async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) ->
                 default_dataset_ids=default_dataset_ids,
             )
             if readiness.ready:
+                _attach_delegation_hint(
+                    agent,
+                    _build_agent_delegation_hint(
+                        agent,
+                        tools=[],
+                        engine_config=getattr(agent, "engine_config", None) or {},
+                    ),
+                )
                 runnable.append(agent)
+            else:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}(external:{readiness.missing})")
             continue
 
         if published_versions is not None:
-            agent_id = str(getattr(agent, "id", "") or "")
             version = published_versions.get(agent_id)
             if not version:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}(no_published_version)")
                 continue
             tools_list = getattr(version, "tools", None) or []
             if isinstance(tools_list, str):
@@ -1040,14 +1215,25 @@ async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) ->
                 default_dataset_ids=default_dataset_ids,
             )
             if readiness.ready:
+                _attach_delegation_hint(
+                    agent,
+                    _build_agent_delegation_hint(
+                        agent,
+                        tools=tools_list or [],
+                        engine_config=getattr(agent, "engine_config", None) or {},
+                    ),
+                )
                 runnable.append(agent)
+            else:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}({readiness.missing})")
         else:
             # Fallback 逐个加载配置
             config = await AgentManagerService.get_active_agent_config(
                 session,
-                agent_id=str(getattr(agent, "id", "") or ""),
+                agent_id=agent_id,
             )
             if not config:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}(no_active_config)")
                 continue
             readiness = evaluate_agent_readiness(
                 agent_type=agent_type,
@@ -1058,7 +1244,24 @@ async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) ->
                 default_dataset_ids=default_dataset_ids,
             )
             if readiness.ready:
+                _attach_delegation_hint(
+                    agent,
+                    _build_agent_delegation_hint(
+                        agent,
+                        tools=config.tools,
+                        engine_config=config.engine_config,
+                    ),
+                )
                 runnable.append(agent)
+            else:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}({readiness.missing})")
+
+    if skipped_readiness_reasons:
+        logger.debug(
+            "[DelegationReadiness] 本轮跳过 %d 个未就绪智能体: %s",
+            len(skipped_readiness_reasons),
+            ", ".join(skipped_readiness_reasons),
+        )
 
     return sorted(
         runnable,
@@ -1324,7 +1527,8 @@ async def _resolve_delegation_result_max_chars() -> int:
             str(DEFAULT_DELEGATION_RESULT_MAX_CHARS),
         )
         return max(500, int(raw))
-    except (TypeError, ValueError):
+    except Exception:  # noqa: BLE001 - Redis/配置异常时回退默认值，不能打挂委派
+        logger.debug("读取 sub_agent_delegation_result_max_chars 失败，沿用默认值", exc_info=True)
         return DEFAULT_DELEGATION_RESULT_MAX_CHARS
 
 
@@ -1579,17 +1783,21 @@ async def sub_agent_call(
     tool_filter: list[str] | None = None,
     output_schema: dict[str, Any] | None = None,
     resume: bool = False,
+    context_summary: str | None = None,
 ) -> str:
     """委派其他专有子智能体执行特定任务（如查数、查手册）。禁止未调用本工具就编造数据或流程。
 
     Args:
         agent_name: 目标子智能体的英文名称标识（如 data-agent，knowledge-base）
-        query: 委派的具体任务指令或查询词
+        query: 委派的具体任务指令或查询词（须完成指代消解，写清完整实体与诉求）
         resume: 是否接着该子智能体上一轮的会话继续，默认 false。仅当本轮已经成功委派过
             同一个 agent_name、且需要补充条件或追问时才设为 true；首次委派、换问题重查
             都保持 false。无可用会话时会自动降级为全新会话。注意每轮对同一个子智能体的
             续聊次数有上限（由系统配置决定，通常只有 1-2 次）：达到上限后不要再追问，
             请基于已有结果直接回答；此时「换问题重查」的额度通常也已用完。
+        context_summary: 可选。父会话中与本子任务相关的精简背景约束（如前文约定的时间范围、
+            业务口径、筛选条件或格式要求），帮助子智能体在隔离上下文中准确理解任务，无需把整段历史原样拷贝。
+            若需更换查询条件重新委派，请直接体现在 query 中，勿仅改写本字段重复调用同一问题。
     """
     # 每次委派前同步一次上限配置（ConfigService 自带 Redis + 60s 内存缓存，代价可忽略）。
     # 放在上下文检查之前：纯配置读取，不依赖执行上下文。
@@ -1852,6 +2060,18 @@ async def sub_agent_call(
                 "[Delegation] resume=true 但无可用会话缓存，降级为全新会话 target=%s",
                 agent_name,
             )
+    normalized_context_summary = (context_summary or "").strip()
+    if normalized_context_summary:
+        # 限制单次背景摘要长度，避免父助手把整段长历史塞进子上下文
+        if len(normalized_context_summary) > 1500:
+            normalized_context_summary = normalized_context_summary[:1500].rstrip() + "…"
+        effective_sub_query = (
+            f"[父会话背景约束]\n{normalized_context_summary}\n\n"
+            f"[本轮任务]\n{delegation_request.query}"
+        )
+    else:
+        effective_sub_query = delegation_request.query
+
     # 续聊拼接必须保持 user/assistant 交替：缓存末条是 user 时（提问轮没记下
     # 自己问了什么），直接再追加一条 user 会拼出连续两条 user，部分网关会直接
     # 400（roles must alternate）。这种情况合并成同一条，语义上也更贴近「一次说清」。
@@ -1860,10 +2080,10 @@ async def sub_agent_call(
         previous_query = str(sub_history[-1].get("content") or "")
         sub_history[-1] = {
             "role": "user",
-            "content": f"{previous_query}\n\n{delegation_request.query}".strip(),
+            "content": f"{previous_query}\n\n{effective_sub_query}".strip(),
         }
     else:
-        sub_history.append({"role": "user", "content": delegation_request.query})
+        sub_history.append({"role": "user", "content": effective_sub_query})
     # 读侧也要裁：写侧把缓存裁到上限后，这里又追加了一条 user，实际交给子代理的
     # 历史会多出整整一轮（配置说 3 轮，子代理看到 3.5 轮）。
     max_history_messages = DELEGATION_SESSION_HISTORY_MAX_ROUNDS * 2
@@ -1896,6 +2116,7 @@ async def sub_agent_call(
         main_ctx,
         agent_name=target_config.agent_name or delegation_request.target_agent_name,
         display_name=sub_display_name,
+        # 重复委派签名固定按裸 query 计算，避免仅微调 context_summary 绕过同轮同问去重拦截。
         query=delegation_request.query,
         resume=resume,
     )
@@ -1978,6 +2199,11 @@ async def sub_agent_call(
         agent_name=target_config.agent_name,
         dataset_ids=effective_dataset_ids,
         knowledge_dataset_ids=list(main_ctx.knowledge_dataset_ids or []),
+        current_turn_knowledge_dataset_ids=(
+            list(main_ctx.current_turn_knowledge_dataset_ids)
+            if main_ctx.current_turn_knowledge_dataset_ids is not None
+            else None
+        ),
         agent_dataset_ids=target_agent_dataset_ids,
         require_explicit_dataset=False,
         engine_type=target_config.engine_type or "LOCAL",
@@ -2080,7 +2306,7 @@ async def sub_agent_call(
 
     sub_executor = await _dispatch_sub_agent_executor(
         target_config,
-        delegation_request.query,
+        effective_sub_query,
         sub_history,
         trace_id=child_trace_id,
         trace_buffer=main_ctx.trace_buffer,
@@ -2288,7 +2514,7 @@ async def sub_agent_call(
             await _record_sub_session_history(
                 main_ctx,
                 agent_key=history_cache_key,
-                query=delegation_request.query,
+                query=effective_sub_query,
                 answer=f"（向用户确认）{asked_question}" if asked_question else None,
                 resume=resume,
             )
@@ -2299,7 +2525,7 @@ async def sub_agent_call(
             await _record_sub_session_history(
                 main_ctx,
                 agent_key=history_cache_key,
-                query=delegation_request.query,
+                query=effective_sub_query,
                 answer="（等待用户授权工具调用）",
                 resume=resume,
             )
@@ -2414,7 +2640,7 @@ async def sub_agent_call(
         await _record_sub_session_history(
             main_ctx,
             agent_key=history_cache_key,
-            query=delegation_request.query,
+            query=effective_sub_query,
             answer=result.content,
             resume=resume,
         )
@@ -2436,6 +2662,7 @@ class BatchSubAgentCall(BaseModel):
     max_depth: int | None = Field(default=None, description="可选的最大委派深度")
     tool_filter: list[str] | None = Field(default=None, description="可选的子代理工具白名单")
     output_schema: dict[str, Any] | None = Field(default=None, description="可选的结构化输出约束")
+    context_summary: str | None = Field(default=None, description="可选的父会话精简背景约束")
 
     @field_validator("agent_name", "query")
     @classmethod

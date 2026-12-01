@@ -3498,11 +3498,16 @@ const clearSelectedServer = () => {
   toolsRequestSeq += 1
 }
 
-/** 任一移动端 Bottom Sheet 打开时锁 body 滚动。
+/** 任一移动端 Bottom Sheet 打开时锁 body 滚动（含手机端卡片 ⋯ 菜单，桌面端行内菜单不锁）。
  *  这些 Sheet 是 `fixed inset-0`，没有滚动锁时在 iOS/Android 上手指在上半屏拖动，
  *  背后的服务列表会跟着一起滚，视觉上像是弹层「漏」了。 */
+const isPhoneViewport = ref(false)
 const anyMobileSheetOpen = computed(
-  () => mobileFilterSheetOpen.value || mobileAddSheetOpen.value || mobileDetailMoreOpen.value,
+  () =>
+    mobileFilterSheetOpen.value ||
+    mobileAddSheetOpen.value ||
+    mobileDetailMoreOpen.value ||
+    (Boolean(actionMenu.value) && isPhoneViewport.value),
 )
 let previousBodyOverflow: string | null = null
 const releaseBodyScrollLock = () => {
@@ -3525,7 +3530,9 @@ watch(anyMobileSheetOpen, async (open) => {
       ? 'mcp-add-sheet-panel'
       : mobileDetailMoreOpen.value
         ? 'mcp-detail-more-sheet-panel'
-        : ''
+        : actionMenu.value && isPhoneViewport.value
+          ? 'mcp-action-sheet-panel'
+          : ''
   if (!panelId) return
   await nextTick()
   const panel = document.getElementById(panelId)
@@ -3546,7 +3553,8 @@ const handleRegistryKeydown = (event: KeyboardEvent) => {
 }
 
 let mobileMediaQuery: MediaQueryList | null = null
-const handleBreakpointChange = () => {
+const handleBreakpointChange = (event?: MediaQueryListEvent) => {
+  isPhoneViewport.value = event ? event.matches : Boolean(mobileMediaQuery?.matches)
   resetMobileOverlays()
   closeActionMenu()
 }
@@ -3587,6 +3595,7 @@ onMounted(() => {
   document.addEventListener('keydown', handleRegistryKeydown)
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     mobileMediaQuery = window.matchMedia('(max-width: 767px)')
+    isPhoneViewport.value = mobileMediaQuery.matches
     mobileMediaQuery.addEventListener?.('change', handleBreakpointChange)
   }
 })
@@ -5526,10 +5535,12 @@ onUnmounted(() => {
         @click.self="closeActionMenu"
       >
         <div
+          id="mcp-action-sheet-panel"
+          tabindex="-1"
           role="dialog"
           aria-modal="true"
           aria-labelledby="mcp-action-sheet-title"
-          class="w-full rounded-t-2xl bg-white px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900"
+          class="w-full rounded-t-2xl bg-white px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl focus:outline-none dark:bg-gray-900"
         >
           <div class="mx-auto mb-3 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
           <div class="mb-2 flex items-center justify-between gap-2 border-b border-gray-100 pb-2.5 dark:border-gray-800">

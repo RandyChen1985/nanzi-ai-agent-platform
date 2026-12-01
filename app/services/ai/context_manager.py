@@ -203,6 +203,7 @@ class AgentContextManager:
         api_key: Optional[str] = None,
         conversation_id: Optional[str] = None,
         knowledge_dataset_ids: Optional[List[str]] = None,
+        current_turn_knowledge_dataset_ids: Optional[List[str]] = None,
         agent_dataset_ids: Optional[List[str]] = None,
         metadata_dataset_ids: Optional[List[str]] = None,
         bound_metadata_dataset_ids: Optional[List[str]] = None,
@@ -290,6 +291,15 @@ class AgentContextManager:
         request_dataset_ids = (
             [] if bound_only else merge_dataset_id_sources(knowledge_dataset_ids)
         )
+        current_turn_kb_ids = (
+            []
+            if bound_only
+            else (
+                merge_dataset_id_sources(current_turn_knowledge_dataset_ids)
+                if current_turn_knowledge_dataset_ids is not None
+                else None
+            )
+        )
         previous_context = get_current_agent_context()
         previous_agent_dataset_ids = (
             previous_context.agent_dataset_ids
@@ -350,6 +360,7 @@ class AgentContextManager:
             agent_version=config.agent_version,
             dataset_ids=effective_dataset_ids,
             knowledge_dataset_ids=request_dataset_ids,
+            current_turn_knowledge_dataset_ids=current_turn_kb_ids,
             agent_dataset_ids=configured_agent_dataset_ids,
             metadata_dataset_ids=list(metadata_dataset_ids or []),
             bound_metadata_dataset_ids=list(bound_metadata_dataset_ids or []),

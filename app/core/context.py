@@ -1,5 +1,6 @@
 from contextvars import ContextVar
-from typing import Dict, Any, Optional, List
+from dataclasses import dataclass
+from typing import Dict, Any, Optional, List, Tuple
 from pydantic import BaseModel, Field
 
 # 请求级执行选项（模型/思考/温度等覆盖值），随本轮请求或定时任务下发。
@@ -53,6 +54,57 @@ def reset_tool_runtime_override(token: Any) -> None:
         # token 跨上下文 reset 会抛错，退化为清空，避免污染后续调用。
         tool_runtime_override_context.set(None)
 
+@dataclass(frozen=True)
+class DelegableAgentSnapshot:
+    """可委派智能体的轻量纯数据快照，彻底脱离 SQLAlchemy Session。
+
+    仅拷贝预检/路由/通讯录消费到的列字段，避免将 detached ORM 实例挂在
+    ``AgentContext`` 上导致后续属性访问触发 ``DetachedInstanceError``。
+    """
+
+    id: str
+    name: str
+    display_name: str = ""
+    description: str = ""
+    capabilities: Tuple[str, ...] = ()
+    sort_order: int = 0
+    delegation_hint: str = ""
+
+    @property
+    def _delegation_hint(self) -> str:
+        """兼容通讯录/目录消费侧读取 `_delegation_hint` 的既有口径。"""
+        return self.delegation_hint
+
+
+def snapshot_delegable_agent(agent: Any) -> DelegableAgentSnapshot:
+    """把 ORM 行 / dict / SimpleNamespace / 已有快照收敛为只读纯数据快照。"""
+    if isinstance(agent, DelegableAgentSnapshot):
+        return agent
+    getter = (
+        (lambda k, d=None: agent.get(k, d))
+        if isinstance(agent, dict)
+        else (lambda k, d=None: getattr(agent, k, d))
+    )
+    raw_caps = getter("capabilities", ()) or ()
+    caps = tuple(str(c).strip() for c in raw_caps if str(c or "").strip())
+    raw_sort = getter("sort_order", 0)
+    try:
+        sort_order = int(raw_sort or 0)
+    except (TypeError, ValueError):
+        sort_order = 0
+    return DelegableAgentSnapshot(
+        id=str(getter("id", "") or ""),
+        name=str(getter("name", "") or ""),
+        display_name=str(getter("display_name", "") or ""),
+        description=str(getter("description", "") or ""),
+        capabilities=caps,
+        sort_order=sort_order,
+        delegation_hint=str(
+            getter("_delegation_hint", "") or getter("delegation_hint", "") or ""
+        ),
+    )
+
+
 # Define a ContextVar to hold the current executing agent's context
 class AgentContext(BaseModel):
     agent_id: str
@@ -61,7 +113,11 @@ class AgentContext(BaseModel):
     dataset_ids: List[str] = Field(default_factory=list)
     knowledge_dataset_ids: List[str] = Field(
         default_factory=list,
-        description="本轮请求结构化传入的知识库 dataset ID（EmbedChat/API）",
+        description="本轮请求结构化传入或从历史消息继承的知识库 dataset ID",
+    )
+    current_turn_knowledge_dataset_ids: Optional[List[str]] = Field(
+        default=None,
+        description="仅本轮显式选定/挂载的知识库 dataset ID（不含历史消息附件继承；None 表示调用方未单独区分）",
     )
     agent_dataset_ids: List[str] = Field(
         default_factory=list,
@@ -136,6 +192,11 @@ class AgentContext(BaseModel):
     #: 字段，batch 并行时多个子代理同时请求工具授权，后到的会直接覆盖前一张卡——
     #: 前一个子代理永远等不到确认、就此挂死。与提问卡同理，同一时刻只放行一张。
     delegation_pending_permissions: Dict[str, str] = Field(default_factory=dict)
+    #: 本轮已解析的可委派智能体纯数据快照（由 AssembleStep._fetch_roster 写入，供
+    #: AssistantAgentRunner 执行前预检复用，避免同一轮重复查库与权限计算）。
+    #: 快照在写入时已通过 ``snapshot_delegable_agent`` 转为只读 dataclass，不持有
+    #: SQLAlchemy ORM 行；上下文被重建（如 resume 路径）时该字段为空，调用方自动回落查库。
+    delegable_agents_snapshot: Optional[List[Any]] = Field(default=None, exclude=True)
 
     # Runtime tool approval (inherited by sub_agent_call delegation)
     permission_options: Dict[str, Any] = Field(default_factory=dict)

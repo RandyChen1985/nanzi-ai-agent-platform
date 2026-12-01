@@ -62,7 +62,7 @@ def test_call_summary_can_be_collapsed():
     """调用概览整卡可折叠，与内部「明细」是两个互不干扰的开关。"""
     source = _read(CALL_SUMMARY)
     assert "const collapsed = ref(false)" in source
-    assert "collapsed = !collapsed" in source
+    assert "toggleCollapsed" in source
     # 折叠时指标、明细按钮、明细块都要一起收起
     assert 'v-if="!collapsed"' in source
     assert 'v-if="hasCalls && !collapsed"' in source

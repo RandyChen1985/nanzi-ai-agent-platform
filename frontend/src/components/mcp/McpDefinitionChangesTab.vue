@@ -354,6 +354,16 @@ defineExpose({ refresh: refreshAll })
         </div>
         <button
           type="button"
+          class="inline-flex shrink-0 items-center justify-center rounded-md border border-gray-300 bg-white p-1.5 text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60 md:hidden"
+          :disabled="loading"
+          aria-label="刷新变更记录"
+          title="刷新"
+          @click="refreshAll"
+        >
+          <ArrowPathIcon class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
+        </button>
+        <button
+          type="button"
           class="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-semibold transition-colors md:hidden"
           :class="mobileExtraFilterCount > 0 ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-gray-300 bg-white text-slate-600'"
           :aria-expanded="mobileFiltersOpen"
@@ -406,7 +416,7 @@ defineExpose({ refresh: refreshAll })
 
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-[11.5px] text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60"
+          class="hidden items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-[11.5px] text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60 md:inline-flex"
           :disabled="loading"
           @click="refreshAll"
         >

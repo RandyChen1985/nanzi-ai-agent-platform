@@ -34,6 +34,12 @@ class PendingAgentScopeSnapshot:
     # 确认后才可能把授权结果交回父会话继续，而不是在内部子会话里自生自灭。
     # 主会话自身的确认没有这一层，一律为空 dict（旧快照读回同样落到空 dict）。
     delegation: dict[str, Any] = field(default_factory=dict)
+    # 挂起那一刻的「本轮知识库证据」（用户手选/会话固定/最后一条 user 消息附件）。
+    # 恢复轮（授权确认、外部执行提交）是新的请求协程，contextvar 里没有上一轮的
+    # AgentContext；不把这份证据随快照落盘，恢复后只能回落到会话级的
+    # ``knowledge_dataset_ids``（含历史附件），「仅本轮证据可打开知识库路由」的口径就断了。
+    # 旧快照没有该字段读回为 None，与历史行为一致（由调用方决定是否回落）。
+    current_turn_knowledge_dataset_ids: list[str] | None = None
     created_at: float = field(default_factory=time.time)
 
     def is_expired(self, now: float | None = None) -> bool:
@@ -222,6 +228,11 @@ class PendingAgentScopeStore:
                 runner_context=dict(data.get("runner_context") or {}),
                 evidence_receipts=list(data.get("evidence_receipts") or []),
                 delegation=dict(data.get("delegation") or {}),
+                current_turn_knowledge_dataset_ids=(
+                    [str(item) for item in data["current_turn_knowledge_dataset_ids"]]
+                    if isinstance(data.get("current_turn_knowledge_dataset_ids"), list)
+                    else None
+                ),
                 created_at=float(data.get("created_at", time.time())),
             )
         except Exception as exc:

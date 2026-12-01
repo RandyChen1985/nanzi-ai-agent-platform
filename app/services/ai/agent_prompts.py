@@ -624,18 +624,19 @@ class AgentServicePrompts:
             if "sub_agent_call" in tool_names or "sub_agent_batch_call" in tool_names:
                 tool_names.add("sub_agent_call")
                 tool_names.add("sub_agent_batch_call")
-            # 调度白名单被显式清空（`delegable_agent_ids = []`）时委派实际不可用：
-            # 能力表不能继续写「必须委派」，否则提示词与运行时相反，模型会对着一个
-            # 必然被拒的工具反复尝试。
+
+        # 无论 tool_names 来自配置推导还是外部传入 runtime_tool_names，
+        # 只要调度白名单被显式清空（delegable_agent_ids = []），委派实际不可用，
+        # 能力表必须同步隐藏，避免提示词与运行时口径漂移。
+        if agent_config and (
+            "sub_agent_call" in tool_names or "sub_agent_batch_call" in tool_names
+        ):
             try:
                 from app.services.ai.tools.agent_delegate_tool import (
-                    resolve_delegation_allowlist,
+                    is_delegation_explicitly_disabled,
                 )
 
-                allowlist_configured, allowlist = resolve_delegation_allowlist(
-                    getattr(agent_config, "tools", None)
-                )
-                if allowlist_configured and not allowlist:
+                if is_delegation_explicitly_disabled(getattr(agent_config, "tools", None)):
                     tool_names.discard("sub_agent_call")
                     tool_names.discard("sub_agent_batch_call")
             except Exception:
