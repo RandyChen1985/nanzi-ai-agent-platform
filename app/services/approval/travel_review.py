@@ -1,6 +1,8 @@
 """差旅审核结论卡：固定检查清单（Rule）+ LLM 语义合并 + 代码汇总。
 
 第一期钉死出差申请（``workflowId=63``）。``suggested_action`` 只建议，不自动 submit。
+Rule 函数与 ``merge_travel_review_card`` 供工具/显式降级使用；**产品主路径**以 Agent
+挂载技能后输出的完整结论卡为准，服务侧不得静默把 Rule 结果当真相源。
 详见 ``docs/superpowers/specs/2026-11-27-travel-review-checklist-design.md``。
 """
 
@@ -612,19 +614,45 @@ def build_detail_digest(detail: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def agent_travel_review_card_is_complete(card: Mapping[str, Any] | None) -> bool:
+    """Agent 完整结论卡：结构合法且 checks 可展示（非空且非全 skip）。"""
+    if not isinstance(card, Mapping):
+        return False
+    if str(card.get("decision") or "").strip() not in DECISIONS:
+        return False
+    if not isinstance(card.get("source"), dict):
+        return False
+    checks = card.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return False
+    for item in checks:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("result") or "").strip().lower() not in {"", "skip"}:
+            return True
+    return False
+
+
 def build_agent_prompt_payload(
     detail: Mapping[str, Any],
     *,
     rule_checks: list[dict[str, Any]] | None = None,
+    prefetch_rules: bool = True,
 ) -> dict[str, Any]:
     view = normalize_travel_detail(detail)
-    rules = rule_checks if rule_checks is not None else run_travel_rule_checks(view)
+    if rule_checks is not None:
+        rules = rule_checks
+    elif prefetch_rules:
+        rules = run_travel_rule_checks(view)
+    else:
+        rules = None
     llm_ids = ["purpose_quality"]
-    if any(c.get("id") == "prior_reject" and c.get("result") == "fail" for c in rules):
+    if rules and any(
+        c.get("id") == "prior_reject" and c.get("result") == "fail" for c in rules
+    ):
         llm_ids.append("reject_addressed")
-    return {
+    out: dict[str, Any] = {
         "detail_digest": build_detail_digest(detail),
-        "rule_checks": rules,
         "llm_check_ids": llm_ids,
         "output_schema": {
             "checks": [{"id": "purpose_quality|reject_addressed", "result": "pass|warn|fail|skip", "note": "..."}],
@@ -632,6 +660,9 @@ def build_agent_prompt_payload(
             "suggested_comment": "建议批注",
         },
     }
+    if rules is not None:
+        out["rule_checks"] = rules
+    return out
 
 
 def validate_travel_review_card(card: dict[str, Any]) -> dict[str, Any]:
@@ -690,17 +721,26 @@ def validate_travel_review_card(card: dict[str, Any]) -> dict[str, Any]:
 
 
 def parse_agent_partial_json(text: str) -> dict[str, Any]:
-    """解析 Agent 语义片段（允许只有 checks/headline/comment）。"""
+    """解析 Agent 语义片段（允许只有 checks/headline/comment）。
+
+    兼容 markdown 围栏与前后说明文字：能抽出 JSON 对象即采信。
+    """
     raw = (text or "").strip()
     if not raw:
         raise TravelReviewParseError("Agent 输出为空")
-    m = _FENCE_RE.search(raw)
-    if m:
-        raw = m.group(1).strip()
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise TravelReviewParseError("Agent 输出不是合法 JSON") from exc
+    from app.services.events.agent_output import coerce_json_object_text
+
+    pure = coerce_json_object_text(raw)
+    if pure is None:
+        m = _FENCE_RE.search(raw)
+        if m:
+            raw = m.group(1).strip()
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise TravelReviewParseError("Agent 输出不是合法 JSON") from exc
+    else:
+        data = json.loads(pure)
     if not isinstance(data, dict):
         raise TravelReviewParseError("Agent JSON 根必须是对象")
     return data
@@ -723,9 +763,20 @@ def parse_agent_review_json(text: str) -> dict[str, Any]:
     raise TravelReviewParseError("Agent 输出不是完整结论卡；请使用 merge_travel_review_card")
 
 
-def build_travel_review_card(detail: dict[str, Any]) -> dict[str, Any]:
-    """仅 Rule + 汇总出卡（Agent 失败或联调时的稳定路径）。"""
-    return merge_travel_review_card(detail, agent_partial=None)
+def build_travel_review_card(
+    detail: dict[str, Any],
+    *,
+    degraded: bool = False,
+) -> dict[str, Any]:
+    """Rule 汇总出卡；``degraded=True`` 时标记显式降级（非 Agent 完整自治）。"""
+    card = merge_travel_review_card(detail, agent_partial=None)
+    if degraded:
+        card["degraded"] = True
+        source = dict(card.get("source") or {})
+        source["degraded"] = True
+        source["engine"] = "rule"
+        card["source"] = source
+    return card
 
 
 def checks_summary_text(checks: list[dict[str, Any]] | None) -> str:

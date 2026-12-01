@@ -2363,6 +2363,7 @@ const availableTools: Array<{ name: string; description: string; isSystem: boole
     description: "AgentScope Bash：执行 shell 命令，运行时替代旧 exec_command",
     isSystem: true,
   },
+  // get_weaver_workflow_detail：系统「工具管理」sys_api_tools 种子，经 toolApi.list() 进入勾选清单（对标 jira_search）
   {
     name: "list_process",
     description: "列出当前系统进程及 CPU、内存占用",

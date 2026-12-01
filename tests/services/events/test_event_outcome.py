@@ -51,6 +51,55 @@ def test_done_includes_summary():
     assert run["run"] == "tr-1"
 
 
+def test_done_summary_prefers_full_content_over_truncated_summary():
+    full = '{"decision":"pass","headline":"' + ("很长" * 1200) + '","source":{"request_id":"1"}}'
+    truncated = full[:2000]
+    assert len(truncated) < len(full)
+    out = build_event_outcome(
+        _ev(
+            status="dispatched",
+            dispatch={
+                "route_id": "route-a",
+                "run_id": "tr-full",
+                "summary": truncated,
+                "content": full,
+                "finished_at": "2026-11-19T04:00:00Z",
+                "attempts": 1,
+            },
+        )
+    )
+    summary = out["runs"][0]["summary"]
+    assert summary is not None
+    assert len(summary) >= len(full) - 20  # 可紧凑化，但不得截断丢尾
+    assert '"decision":"pass"' in summary.replace(" ", "")
+    # 门户可直接 json.loads
+    import json
+
+    data = json.loads(summary)
+    assert data["decision"] == "pass"
+
+
+def test_done_summary_strips_markdown_fence_to_pure_json():
+    fenced = '说明一下\n```json\n{"decision":"pass","source":{"request_id":"9"}}\n```\n完'
+    out = build_event_outcome(
+        _ev(
+            status="dispatched",
+            dispatch={
+                "route_id": "route-a",
+                "run_id": "tr-fence",
+                "summary": fenced,
+                "content": fenced,
+                "attempts": 1,
+            },
+        )
+    )
+    import json
+
+    data = json.loads(out["runs"][0]["summary"])
+    assert data["decision"] == "pass"
+    assert data["source"]["request_id"] == "9"
+
+
 def test_failed_maps_to_cancelled():
     out = build_event_outcome(
         _ev(

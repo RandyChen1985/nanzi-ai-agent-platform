@@ -44,6 +44,7 @@ from sqlalchemy import select, update
 
 from app.core.orm import AsyncSessionLocal
 from app.models.event_ingress import EventRoute, EventSource, InboundEvent
+from app.services.events.agent_output import persist_agent_output_text
 from app.services.events.dispatch_concurrency import compute_target_concurrency
 from app.services.events.dispatch_queue import dequeue_event_dispatch, dispatch_queue_length
 
@@ -51,12 +52,12 @@ logger = logging.getLogger(__name__)
 
 MAX_DISPATCH_ATTEMPTS = 3
 DEQUEUE_TIMEOUT_SEC = 5
-_SUMMARY_MAX = 2000
 
 _SUCCESS_AGENT_STATUSES = frozenset({"success", "ok", "done", "completed"})
+# 事件中心无人值守：工具确认没有人点，不能标成「等待中」装作还会继续
+_UNATTENDED_FAIL_AGENT_STATUSES = frozenset({"awaiting_permission"})
 _AWAITING_AGENT_STATUSES = frozenset(
     {
-        "awaiting_permission",
         "awaiting_user",
         "awaiting_external_execution",
         "pending",
@@ -66,13 +67,6 @@ _AWAITING_AGENT_STATUSES = frozenset(
 
 class EventDispatchIdentityError(ValueError):
     """Raised when event dispatch has no valid source owner identity."""
-
-
-def _truncate_summary(text: Optional[str]) -> str:
-    raw = (text or "").strip()
-    if len(raw) <= _SUMMARY_MAX:
-        return raw
-    return raw[:_SUMMARY_MAX]
 
 
 def resolve_event_dispatch_user_info(
@@ -118,10 +112,13 @@ def classify_agent_run_status(run_result: Optional[dict[str, Any]]) -> str:
     """Map agent result status → success | awaiting | error.
 
     Missing status defaults to success (legacy mocks / older agents).
+    ``awaiting_permission`` → error：事件派发无人值守，不能落成可恢复的等待态。
     """
     raw = str((run_result or {}).get("status") or "success").strip().lower()
     if raw in _SUCCESS_AGENT_STATUSES:
         return "success"
+    if raw in _UNATTENDED_FAIL_AGENT_STATUSES:
+        return "error"
     if raw in _AWAITING_AGENT_STATUSES or raw.startswith("awaiting"):
         return "awaiting"
     if raw in {"error", "failed", "cancelled", "canceled"}:
@@ -207,12 +204,14 @@ async def run_event_agent(
         **resolve_event_dispatch_user_info(owner_user_id),
         "dispatch_mode": dispatch_mode,
     }
+    # 事件中心无人值守：对齐定时任务默认 allow，避免 Bash/exec_command 卡在 awaiting_permission
     result = await agent_service.chat_completion(
         messages=[{"role": "user", "content": prompt}],
         agent_id=agent_id,
         conversation_id=conversation_id,
         user_info=user_info,
         enable_multi_agent=True,
+        permission_options={"approval_mode": "allow"},
     )
     out: dict[str, Any] = dict(result or {})
     out.setdefault("conversation_id", conversation_id)
@@ -548,7 +547,10 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
     outcome = classify_agent_run_status(run_result)
     agent_status = str(run_result.get("status") or "success")
     raw_content = run_result.get("content")
-    content_text = "" if raw_content is None else str(raw_content)
+    # 不截断；若是 JSON 对象（含 markdown 围栏）则落成纯 JSON，供 V1/门户直接解析
+    content_text = persist_agent_output_text(
+        "" if raw_content is None else str(raw_content)
+    )
     if outcome == "success":
         dispatch = {
             **base_dispatch,
@@ -557,8 +559,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             "run_id": run_result.get("trace_id") or run_result.get("run_id"),
             "agent_name": run_result.get("agent_name"),
             "agent_status": agent_status,
-            "summary": _truncate_summary(content_text),
-            # 全量正文：差旅结论卡等结构化 JSON 不能只靠 2000 字 summary
+            "summary": content_text,
             "content": content_text,
         }
         return await _finish("dispatched", dispatch)
@@ -571,21 +572,28 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             "run_id": run_result.get("trace_id") or run_result.get("run_id"),
             "agent_name": run_result.get("agent_name"),
             "agent_status": agent_status,
-            "summary": _truncate_summary(content_text),
+            "summary": content_text,
             "content": content_text,
             "error": f"agent status={agent_status}",
         }
         return await _finish("awaiting", dispatch)
 
+    if agent_status.lower() in _UNATTENDED_FAIL_AGENT_STATUSES:
+        err = (
+            "事件派发无人值守，工具需确认时无法继续"
+            f"（agent status={agent_status}）"
+        )
+    else:
+        err = f"agent status={agent_status}"
     dispatch = {
         **base_dispatch,
         "conversation_id": run_result.get("conversation_id"),
         "trace_id": run_result.get("trace_id"),
         "run_id": run_result.get("trace_id") or run_result.get("run_id"),
         "agent_status": agent_status,
-        "summary": _truncate_summary(content_text),
+        "summary": content_text,
         "content": content_text,
-        "error": f"agent status={agent_status}",
+        "error": err,
     }
     return await _finish("failed", dispatch)
 

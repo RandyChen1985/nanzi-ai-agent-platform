@@ -20,6 +20,7 @@ import { useToast } from '../composables/useToast'
 import EventCenterFlowGuideBanner from '../components/events/EventCenterFlowGuideBanner.vue'
 import EventCenterOpsHelpDrawer from '../components/events/EventCenterOpsHelpDrawer.vue'
 import { EVENT_SOURCE_MD_PRESETS } from '../utils/eventSourceMdTemplates'
+import { formatInPlatformTimezone } from '@/utils/platformTimezone'
 
 type WorkTab = 'sources' | 'inbound'
 type CreateMode = 'form' | 'markdown'
@@ -120,7 +121,7 @@ const STATUS_OPTIONS = [
   { value: 'failed', label: '失败' },
   { value: 'unmatched', label: '未匹配' },
   { value: 'received', label: '已接收' },
-  { value: 'awaiting', label: '等待中' },
+  { value: 'awaiting', label: '待介入' },
   { value: 'dispatching', label: '派发中' },
 ]
 
@@ -130,12 +131,27 @@ const STATUS_LABEL: Record<string, string> = {
   failed: '失败',
   unmatched: '未匹配',
   received: '已接收',
-  awaiting: '等待中',
+  awaiting: '待介入',
   dispatching: '派发中',
 }
 
 function statusLabel(status: string) {
   return STATUS_LABEL[status] || status || '—'
+}
+
+/** 派发结局区：有明确错误时不要再显示「待介入/等待」造成矛盾 */
+function dispatchOutcomeStatusLabel(detail: { status?: string; dispatch?: Record<string, unknown> | null }) {
+  const status = String(detail?.status || '')
+  const dispatch = detail?.dispatch || null
+  const agentStatus = String(dispatch?.agent_status || '')
+  const err = String(dispatch?.error || '').trim()
+  if (agentStatus === 'awaiting_permission' || /awaiting_permission/i.test(err)) {
+    return '失败'
+  }
+  if (status === 'awaiting' && err) {
+    return '待介入（已中止）'
+  }
+  return statusLabel(status)
 }
 
 function statusClass(status: string) {
@@ -148,7 +164,7 @@ function statusClass(status: string) {
 }
 
 function canReplay(status: string) {
-  return status === 'failed' || status === 'queued'
+  return status === 'failed' || status === 'queued' || status === 'awaiting'
 }
 
 function syncTabFromRoute() {
@@ -383,11 +399,24 @@ async function replay(row: InboundEvent) {
 
 function formatTime(value?: string | null) {
   if (!value) return '—'
-  try {
-    return new Date(value).toLocaleString()
-  } catch {
-    return value
-  }
+  const raw = String(value).trim()
+  if (!raw) return '—'
+  // 事件中心 created_at / updated_at 由 datetime.utcnow() 写入（naive UTC）。
+  // 无 Z/偏移时若按浏览器本地墙钟解析，东八区会少 8 小时。
+  const hasOffset = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw)
+  const normalized = hasOffset
+    ? raw
+    : `${raw.includes('T') ? raw : raw.replace(' ', 'T')}Z`
+  return formatInPlatformTimezone(normalized, { second: '2-digit' }) || raw
+}
+
+/** 同单再请求只推 updated_at：与首次差到秒级才提示，避免无意义重复。 */
+function hasDistinctFirstInbound(row: {
+  created_at?: string | null
+  updated_at?: string | null
+}) {
+  if (!row.created_at || !row.updated_at) return false
+  return formatTime(row.created_at) !== formatTime(row.updated_at)
 }
 
 watch(
@@ -703,7 +732,7 @@ onMounted(() => {
             <table class="min-w-full divide-y divide-gray-100 dark:divide-gray-800">
               <thead>
                 <tr class="text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                  <th class="px-4 py-3">时间</th>
+                  <th class="px-4 py-3">最近活动</th>
                   <th class="px-4 py-3">来源</th>
                   <th class="px-4 py-3">类型</th>
                   <th class="px-4 py-3">外部编号</th>
@@ -714,7 +743,13 @@ onMounted(() => {
               <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
                 <tr v-for="row in items" :key="row.id" class="hover:bg-gray-50/80 dark:hover:bg-gray-900/50">
                   <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-600 dark:text-gray-300">
-                    {{ formatTime(row.created_at) }}
+                    {{ formatTime(row.updated_at || row.created_at) }}
+                    <p
+                      v-if="hasDistinctFirstInbound(row)"
+                      class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400"
+                    >
+                      首次 {{ formatTime(row.created_at) }}
+                    </p>
                   </td>
                   <td class="px-4 py-3 font-mono text-xs text-gray-700 dark:text-gray-200">{{ row.source_key }}</td>
                   <td class="px-4 py-3 text-sm text-gray-800 dark:text-gray-100">{{ row.type }}</td>
@@ -1043,7 +1078,11 @@ onMounted(() => {
               <div class="break-all font-mono text-xs">{{ detail.external_id }}</div>
             </div>
             <div>
-              <span class="text-xs text-gray-500">时间</span>
+              <span class="text-xs text-gray-500">最近活动</span>
+              <div>{{ formatTime(detail.updated_at || detail.created_at) }}</div>
+            </div>
+            <div>
+              <span class="text-xs text-gray-500">首次入站</span>
               <div>{{ formatTime(detail.created_at) }}</div>
             </div>
           </div>
@@ -1056,7 +1095,7 @@ onMounted(() => {
             <div class="grid grid-cols-2 gap-2 text-sm">
               <div>
                 <span class="text-xs text-gray-500">状态</span>
-                <div>{{ statusLabel(detail.status) }}</div>
+                <div>{{ dispatchOutcomeStatusLabel(detail) }}</div>
               </div>
               <div>
                 <span class="text-xs text-gray-500">运行编号</span>

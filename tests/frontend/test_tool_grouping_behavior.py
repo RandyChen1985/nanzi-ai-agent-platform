@@ -78,7 +78,7 @@ const names = [
   'excel_document_write', 'word_document_read',
   'sub_agent_dispatch',
   'send_email', 'dingtalk_notify',
-  'jira_issue', 'feishu_doc',
+  'jira_issue', 'feishu_doc', 'get_weaver_workflow_detail',
   'save_preference', 'memory_recall', 'unknown_thing', '',
 ];
 const out = {};
@@ -89,6 +89,8 @@ return out;
 
     assert result["read_file"] == "system"
     assert result["exec_command"] == "system"
+    assert result["get_weaver_workflow_detail"] == "data_fetch", "泛微取数归数据获取"
+    assert result["jira_issue"] == "office"
     assert result["directory_tree_navigator"] == "system"
     assert result["code_syntax_linter"] == "system"
     # `search_github_repos` 走 `search_` 前缀 → system（不是 knowledge/web）

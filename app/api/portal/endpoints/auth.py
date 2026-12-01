@@ -467,6 +467,15 @@ async def login(
     
     # 1. API Key Login
     if request.api_key:
+        from app.services.config_service import ConfigService
+
+        # 与登录页 Tab 同源开关：隐藏即整体禁用，避免只藏 UI、接口仍可撞库。
+        if await ConfigService.get("hide_login_apikey") == "true":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="已关闭 API Key 登录，请使用账号密码或 SSO",
+            )
+
         client_ip = AuthService.resolve_rate_limit_source(http_request)
         try:
             locked = await AuthService.is_api_key_login_locked(

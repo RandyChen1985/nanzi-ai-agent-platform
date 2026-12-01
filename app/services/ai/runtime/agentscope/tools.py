@@ -157,6 +157,7 @@ READ_ONLY_TOOL_NAMES = {
     "read_file",
     "read_image",
     "recognize_invoice",
+    "get_weaver_workflow_detail",
     "search_text",
     "list_process",
     "list_available_skills",

@@ -32,6 +32,13 @@ def _agent_summary(*, comment: str = "不允许去") -> str:
             "confidence": "high",
             "headline": "退回需处理",
             "reasons": [{"code": "prior_reject", "text": comment, "severity": "trail"}],
+            "checks": [
+                {
+                    "id": "prior_reject",
+                    "result": "fail",
+                    "note": comment,
+                }
+            ],
             "field_checks": [],
             "suggested_comment": comment,
             "source": {
@@ -123,7 +130,9 @@ async def test_advance_review_run_event_agent_path(detail_data: dict[str, Any]):
     assert processed == ["evt-real-1"]
     assert len(ingested) == 1
     assert ingested[0]["run_id"] == run_id
-    assert client.calls == ["2107180"]
+    # 完整 Agent 卡：全程不预拉 OA
+    assert client.calls == []
+    assert "field_values" not in ingested[0]["detail"]
 
     polled = runner.get_review_run("case_2107180", run_id)
     assert polled["status"] == "succeeded"
@@ -294,9 +303,8 @@ async def test_advance_succeeds_on_later_poll_after_pending(
 
 @pytest.mark.asyncio
 async def test_advance_fails_without_agent_output_or_fallback(
-    detail_data: dict[str, Any], monkeypatch
+    detail_data: dict[str, Any],
 ):
-    monkeypatch.delenv("TRAVEL_REVIEW_RULES_FALLBACK", raising=False)
     store = ReviewRunStore()
     client = _FakeClient(detail_data)
 
@@ -322,17 +330,16 @@ async def test_advance_fails_without_agent_output_or_fallback(
         oidc=PortalOidcHeaders(authorization="Bearer x", authorization_mode="public"),
     )
     done = await runner.advance_review_run(started["run_id"])
-    # 清单主路径：Agent 输出不可解析时，有详情则 Rule-only 出卡并 succeeded
-    assert done["status"] == "succeeded"
-    assert isinstance(done.get("review_content"), dict)
-    assert done["review_content"].get("checks")
+    # 无完整 Agent 卡 → 失败；事件中心不做 Rule 降级出卡
+    assert done["status"] == "failed"
+    assert done.get("review_content") is None
+    assert client.calls == []
 
 
 @pytest.mark.asyncio
-async def test_advance_rules_fallback_when_env_set(
-    detail_data: dict[str, Any], monkeypatch
+async def test_advance_fails_when_agent_dispatch_empty(
+    detail_data: dict[str, Any],
 ):
-    monkeypatch.setenv("TRAVEL_REVIEW_RULES_FALLBACK", "1")
     store = ReviewRunStore()
     client = _FakeClient(detail_data)
 
@@ -359,8 +366,47 @@ async def test_advance_rules_fallback_when_env_set(
         oidc=PortalOidcHeaders(authorization="Bearer x", authorization_mode="public"),
     )
     done = await runner.advance_review_run(started["run_id"])
-    assert done["status"] == "succeeded"
-    assert done["review_content"]["decision"] == "challenge"
+    assert done["status"] == "failed"
+    assert done.get("review_content") is None
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_start_does_not_prefetch_oa_detail_into_ingest(
+    detail_data: dict[str, Any],
+):
+    """启动/试跑只入站 request_id；不得 call_detail_api 把表单塞进事件。"""
+    store = ReviewRunStore()
+    client = _FakeClient(detail_data)
+    ingested: list[dict[str, Any]] = []
+
+    async def fake_ingest(*, request_id: str, detail: dict, run_id: str, **_kw: Any) -> str:
+        ingested.append({"request_id": request_id, "run_id": run_id, "detail": dict(detail)})
+        return f"evt-{run_id}"
+
+    runner = ReviewRunner(
+        store=store,
+        client_factory=lambda: client,
+        event_ingest=fake_ingest,
+        event_process=lambda _eid: _dispatch_ok(_eid),
+        dispatch_loader=lambda _eid: _empty_dispatch(),
+    )
+    started = await runner.start_review_run(
+        case_id="case_2107180",
+        request_id="2107180",
+        oidc=PortalOidcHeaders(authorization="Bearer x", authorization_mode="public"),
+    )
+    assert started["status"] == "pending"
+    assert client.calls == []
+    assert len(ingested) == 1
+    detail = ingested[0]["detail"]
+    assert detail.get("request_id") == "2107180" or detail.get("requestid") == "2107180"
+    assert "field_values" not in detail
+    assert "合作伙伴大会" not in json.dumps(detail, ensure_ascii=False)
+
+
+async def _empty_dispatch() -> dict[str, Any]:
+    return {}
 
 
 @pytest.mark.asyncio
@@ -371,7 +417,7 @@ async def test_trial_runs_ingest_on_start(detail_data: dict[str, Any]):
 
     async def fake_ingest(*, request_id: str, detail: dict, run_id: str, user_id: int | None = None) -> str:
         ingest_calls.append(f"{request_id}:{run_id}:{user_id}")
-        _ = detail
+        assert "field_values" not in detail
         return f"evt-{run_id}"
 
     async def noop_process(_eid: str) -> str:
@@ -399,7 +445,7 @@ async def test_trial_runs_ingest_on_start(detail_data: dict[str, Any]):
     assert len(ingest_calls) == 1
     assert ingest_calls[0].startswith("2107180:tr_")
     assert ingest_calls[0].endswith(":7")
-    assert client.calls == ["2107180"]
+    assert client.calls == []
 
 
 @pytest.mark.asyncio
@@ -468,7 +514,9 @@ async def test_start_ingests_through_real_session_with_user_id(
         captured["owner"] = owner_user_id
         captured["enqueue"] = enqueue
         captured["force"] = force
-        assert detail["requestid"] == "2107180"
+        captured["detail"] = dict(detail)
+        assert detail.get("request_id") == "2107180" or detail.get("requestid") == "2107180"
+        assert "field_values" not in detail
         return "evt-from-db"
 
     class _SessionCM:
@@ -498,3 +546,28 @@ async def test_start_ingests_through_real_session_with_user_id(
     assert captured["request_id"] == "2107180"
     assert captured["run_id"] == started["run_id"]
     assert captured["enqueue"] is True
+
+
+def test_public_event_id_hides_evt_underscore_placeholder():
+    """trial-runs / review/runs 对外 event_id 须为入站 UUID，不得泄漏 evt_ 占位。"""
+    assert ReviewRunner._public_event_id(None) is None
+    assert ReviewRunner._public_event_id("") is None
+    assert ReviewRunner._public_event_id("evt_tr_abc") is None
+    assert (
+        ReviewRunner._public_event_id("1d891df9-2f87-410d-8bbb-7d7cab3f29a2")
+        == "1d891df9-2f87-410d-8bbb-7d7cab3f29a2"
+    )
+    # 历史测试假 id 用 evt- 连字符，仍视为已入站键
+    assert ReviewRunner._public_event_id("evt-tr_abc") == "evt-tr_abc"
+    pub = ReviewRunner._public(
+        {
+            "run_id": "tr_x",
+            "case_id": "c1",
+            "request_id": "1",
+            "status": "pending",
+            "review_content": None,
+            "event_id": "evt_tr_x",
+            "error": None,
+        }
+    )
+    assert pub["event_id"] is None

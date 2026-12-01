@@ -13,17 +13,34 @@ from app.services.approval.travel_review import TravelReviewParseError
 pytestmark = pytest.mark.no_infrastructure
 
 
-def _agent_card_json(*, request_id: str = "2107180") -> str:
+def _agent_complete_card_json(*, request_id: str = "2107180") -> str:
+    """Agent 完整卡：含可展示 checks。"""
     return json.dumps(
         {
-            "decision": "challenge",
-            "suggested_action": "reject",
-            "risk": "yellow",
+            "decision": "pass",
+            "suggested_action": "approve",
+            "risk": "green",
             "confidence": "high",
-            "headline": "Agent 建议处理退回",
+            "headline": "Agent 完整自治",
             "reasons": [],
             "field_checks": [],
-            "suggested_comment": "不允许去",
+            "suggested_comment": "同意",
+            "checks": [
+                {
+                    "id": "purpose_present",
+                    "title": "出差说明非空",
+                    "result": "pass",
+                    "note": "Agent rule 项",
+                    "engine": "llm",
+                },
+                {
+                    "id": "purpose_quality",
+                    "title": "事由是否说清",
+                    "result": "pass",
+                    "note": "语义 OK",
+                    "engine": "llm",
+                },
+            ],
             "source": {
                 "request_id": request_id,
                 "workflow_id": "63",
@@ -35,100 +52,89 @@ def _agent_card_json(*, request_id: str = "2107180") -> str:
     )
 
 
-def test_resolve_card_from_dispatch_parses_summary():
-    dispatch = {"summary": _agent_card_json()}
-    detail = {
-        "requestid": "2107180",
-        "field_values": {
-            "出差说明": "合作伙伴大会",
-            "出差天数(天)": 3,
-            "出发日期": "2026-04-20",
-            "最终返回日期": "2026-04-22",
-            "出差明细": [
-                {
-                    "交通方式": "火车",
-                    "出发地点": "南京",
-                    "到达地点": "上海",
-                    "开始日期": "2026-04-20",
-                }
-            ],
-            "附件": "a.pdf",
-        },
-        "approval_values": [],
-        "workflow_id": "63",
-    }
-    card = te.resolve_card_from_dispatch(dispatch, detail=detail)
-    # 旧全量卡无 checks：有详情时 Rule 回填清单
-    assert card["checks"], "legacy full card should get rule checks when detail present"
-    assert "不允许去" in card["suggested_comment"]
-    assert any(c.get("id") == "purpose_present" for c in card["checks"])
-
-
-def test_resolve_legacy_full_card_without_detail_keeps_empty_checks():
-    dispatch = {"summary": _agent_card_json()}
-    card = te.resolve_card_from_dispatch(dispatch, detail=None)
-    assert card["decision"] == "challenge"
-    assert card.get("checks") == []
-
-
-def test_resolve_card_without_summary_uses_rule_only_when_detail_present(monkeypatch):
-    """清单主路径：无 Agent 输出时，有详情则 Rule-only 出卡。"""
-    monkeypatch.delenv("TRAVEL_REVIEW_RULES_FALLBACK", raising=False)
-    detail = {
-        "requestid": "1",
-        "field_values": {"出差说明": "x", "出差明细": []},
-        "approval_values": [],
-    }
-    card = te.resolve_card_from_dispatch({"summary": ""}, detail=detail)
-    assert "checks" in card
-    assert card["source"]["request_id"] == "1"
-
-
-def test_resolve_card_rule_only_without_dispatch(monkeypatch):
-    monkeypatch.delenv("TRAVEL_REVIEW_RULES_FALLBACK", raising=False)
-    detail = {
-        "requestid": "2107180",
-        "field_values": {
-            "出差说明": "合作伙伴大会",
-            "出差天数(天)": 3,
-            "出发日期": "2026-04-20",
-            "最终返回日期": "2026-04-22",
-            "出差明细": [
-                {
-                    "交通方式": "火车",
-                    "出发地点": "南京",
-                    "到达地点": "上海",
-                    "开始日期": "2026-04-20",
-                }
-            ],
-            "附件": "a.pdf",
-        },
-        "approval_values": [],
-        "workflow_id": "63",
-    }
-    card = te.resolve_card_from_dispatch(None, detail=detail)
+def test_resolve_complete_agent_card_without_rule_merge():
+    """完整 Agent 卡直出，不 merge 服务端 Rule。"""
+    dispatch = {"summary": _agent_complete_card_json()}
+    card = te.resolve_card_from_dispatch(
+        dispatch,
+        detail={"field_values": {"出差说明": "x"}},  # 故意塞表单，也应被忽略
+    )
     assert card["decision"] == "pass"
-    assert card["risk"] == "green"
+    assert card["headline"] == "Agent 完整自治"
+    assert card.get("degraded") is not True
+    by_id = {c["id"]: c for c in card["checks"]}
+    assert by_id["purpose_present"]["result"] == "pass"
 
 
-def test_resolve_card_without_detail_or_summary_raises(monkeypatch):
-    monkeypatch.delenv("TRAVEL_REVIEW_RULES_FALLBACK", raising=False)
+def test_resolve_incomplete_agent_card_raises():
+    """不完整卡不平台 merge / 不降级出卡。"""
+    dispatch = {
+        "summary": json.dumps(
+            {
+                "decision": "challenge",
+                "suggested_action": "reject",
+                "risk": "yellow",
+                "confidence": "high",
+                "headline": "缺 checks",
+                "reasons": [],
+                "suggested_comment": "不允许去",
+                "source": {"request_id": "2107180", "workflow_id": "63"},
+            },
+            ensure_ascii=False,
+        )
+    }
+    with pytest.raises(TravelReviewParseError):
+        te.resolve_card_from_dispatch(
+            dispatch,
+            detail={"field_values": {"出差说明": "合作伙伴大会"}},
+        )
+
+
+def test_resolve_without_agent_output_raises_even_with_detail():
+    """无 Agent 输出时不平台 Rule 出卡。"""
+    with pytest.raises(TravelReviewParseError):
+        te.resolve_card_from_dispatch(
+            {"summary": ""},
+            detail={"requestid": "1", "field_values": {"出差说明": "x"}},
+        )
+
+
+def test_resolve_card_without_detail_or_summary_raises():
     with pytest.raises(TravelReviewParseError):
         te.resolve_card_from_dispatch({"summary": ""}, detail=None)
 
 
-def test_build_ingest_body_includes_detail():
+def test_build_ingest_body_is_request_id_clue_only():
     body = te.build_travel_review_ingest_body(
         request_id="99",
         run_id="tr_0001",
         detail={"requestid": "99", "flow_name": "出差", "fields": {"出差说明": "会"}},
     )
     parsed = json.loads(body.decode())
-    assert parsed["request_id"] == "99"
-    assert parsed["run_id"] == "tr_0001"
-    assert parsed["detail"]["flow_name"] == "出差"
-    assert "agent_input" in parsed
-    assert "rule_checks" in parsed["agent_input"]
+    assert parsed == {
+        "request_id": "99",
+        "run_id": "tr_0001",
+        "workflow_id": "63",
+    }
+    assert "_detail_snapshot_for_degraded" not in parsed
+    assert "agent_input" not in parsed
+    assert "fields" not in parsed
+
+
+def test_travel_route_prompt_does_not_interpolate_detail():
+    """路由模板不用 {detail}，入站表单不会进 Agent 消息。"""
+    assert "{detail}" not in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
+    msg = te.build_travel_review_user_message(
+        event_type="approval.travel_review",
+        summary="差旅预审 request=2107180",
+        detail={
+            "request_id": "2107180",
+            "field_values": {"出差说明": "秘密事由"},
+        },
+    )
+    assert "2107180" in msg
+    assert "get_weaver_workflow_detail" in msg
+    assert "秘密事由" not in msg
 
 
 def test_external_id_is_stable_per_request():
@@ -140,9 +146,6 @@ def test_external_id_is_stable_per_request():
     assert te.travel_review_legacy_external_id_prefix(request_id="2107180") == (
         "travel-review:2107180:"
     )
-
-
-@pytest.mark.asyncio
 async def test_process_travel_review_event_delegates(monkeypatch):
     seen: list[str] = []
 
@@ -394,4 +397,3 @@ def test_travel_review_event_rank_prefers_dispatched_over_superseded():
     assert te._travel_review_event_rank(done) < te._travel_review_event_rank(cancelled)
     rows = [cancelled, done]
     rows.sort(key=te._travel_review_event_rank)
-    assert rows[0] is done

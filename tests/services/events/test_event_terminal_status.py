@@ -53,14 +53,14 @@ def test_error_status_outcome_is_not_done():
 def test_classify_agent_run_status():
     assert dw.classify_agent_run_status({"status": "success"}) == "success"
     assert dw.classify_agent_run_status({"status": "OK"}) == "success"
-    assert dw.classify_agent_run_status({"status": "awaiting_permission"}) == "awaiting"
+    assert dw.classify_agent_run_status({"status": "awaiting_permission"}) == "error"
     assert dw.classify_agent_run_status({"status": "awaiting_user"}) == "awaiting"
     assert dw.classify_agent_run_status({"status": "error"}) == "error"
     assert dw.classify_agent_run_status({}) == "success"  # missing → treat as success
 
 
 @pytest.mark.asyncio
-async def test_awaiting_permission_persists_awaiting_not_dispatched(monkeypatch):
+async def test_awaiting_permission_persists_failed_not_dispatched(monkeypatch):
     event = SimpleNamespace(
         id="evt-1",
         source_key="erp",
@@ -112,10 +112,12 @@ async def test_awaiting_permission_persists_awaiting_not_dispatched(monkeypatch)
     monkeypatch.setattr(dw, "_persist_dispatch", persist)
 
     status = await dw.process_inbound_event("evt-1")
-    assert status == "awaiting"
-    assert event.status == "awaiting"
+    assert status == "failed"
+    assert event.status == "failed"
     assert event.status != "dispatched"
+    assert event.status != "awaiting"
     outcome = build_event_outcome(event)
+    assert outcome["runs"][0]["state"] == "cancelled"
     assert outcome["runs"][0]["state"] != "done"
 
 

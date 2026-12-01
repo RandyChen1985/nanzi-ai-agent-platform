@@ -2582,7 +2582,7 @@ remote（推荐用于独立部署）：平台不直接连接业务数据库，�
 local（适用于同一平台可直连数据库）：平台使用本地已配置的数据源连接池直接执行 SQL，不调用远程 SQL 服务。请确保数据库连接已在本平台的数据源管理中配置完成；remote 专用的 URL、API Key 和数据源 ID 在此模式下不会生效。
 
 切换模式并保存后，新的 SQL 查询才会按对应路径执行。`,
-    'hide_login_apikey': '关闭登录页的 API Key (访问凭证) 选项卡。开启后登录页将不再展示 API Key 快捷登录 Tab，仅展示本地账号或 SSO。',
+    'hide_login_apikey': '关闭并禁用登录页的 API Key 登录。开启后登录页不展示该 Tab，且接口也会拒绝用 api_key 换会话；X-API-Key 接口鉴权不受影响。',
     'password_expire_days': '用户密码修改的有效间隔天数（天）。个人中心将根据此间隔展示距上次修改已过天数与剩余有效天数，只能输入纯数字，默认 30 天。',
     'platform_timezone': '平台业务时区（IANA）。用于定时任务、当前时间锚点与前端时间展示。默认 Asia/Shanghai。修改后会刷新缓存并尝试重载调度器。外部数据库服务器时区不受此项控制。',
     'agentscope_inject_runtime_state': '向 Agent 上下文注入运行时状态（当前时间、任务态、上下文占用等）。时区跟随「平台业务时区」。关闭后不注入 hint，不影响工具权限与 HITL。',
@@ -3396,7 +3396,7 @@ const handleDatasetSelect = (val: string | string[]) => {
 
 /** 左侧简短说明；右侧控件下方仍用 item.description 展示详细备注 */
 const configShortDescriptions: Record<string, string> = {
-  hide_login_apikey: '关闭登录页的 API Key 选项卡。开启后登录页仅展示账号密码或 SSO 登录。',
+  hide_login_apikey: '关闭并禁用登录页的 API Key 登录。开启后不展示该 Tab，接口也拒绝 api_key 换会话。',
   password_expire_days: '密码修改有效间隔天数（天）。个人中心将依据此天数提醒用户及时更新密码。默认 30 天。',
   user_registration_enabled: '账号自主注册申请开关。开启后登录页显示「申请账号」入口，注册申请须管理员审核通过后才能登录。',
   resource_square_show_datasets: '是否在「我的工作台 › 资源广场」展示数据集目录。关闭后普通用户看不到数据集卡片，只能由管理员手工授权。',
@@ -6788,7 +6788,7 @@ onUnmounted(() => {
                                  ></span>
                                </button>
                                <span class="text-xs font-medium" :class="item.value === 'true' ? 'text-primary font-semibold' : 'text-gray-500'">
-                                 {{ item.value === 'true' ? '开启（隐藏 API Key 选项卡）' : '关闭（显示 API Key 选项卡）' }}
+                                 {{ item.value === 'true' ? '开启（隐藏并禁用 API Key 登录）' : '关闭（允许 API Key 登录）' }}
                                </span>
                              </div>
                              <p

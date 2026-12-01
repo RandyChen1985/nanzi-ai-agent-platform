@@ -55,6 +55,7 @@ from app.services.ai.tools.user_confirmation_tools import request_user_confirmat
 from app.services.ai.tools.user_question_tools import ask_user_question
 from app.services.ai.tools.image_generation_tool import edit_image, generate_image
 from app.services.ai.tools.invoice_recognition_tool import recognize_invoice
+from app.services.ai.tools.weaver_workflow_detail_tool import get_weaver_workflow_detail
 from app.services.ai.tools.session_status import get_runtime_capabilities, session_status
 from app.services.ai.tools.agent_delegate_tool import sub_agent_call, sub_agent_batch_call
 from app.services.ai.tools.todo_tools import todo_write
@@ -203,6 +204,7 @@ TOOL_EVIDENCE_TYPES = {
     "read_file": frozenset({EvidenceType.USER_FILE}),
     "read_image": frozenset({EvidenceType.USER_FILE}),
     "recognize_invoice": frozenset({EvidenceType.USER_FILE}),
+    "get_weaver_workflow_detail": frozenset({EvidenceType.INTERNAL_DATA}),
     "search_text": frozenset({EvidenceType.USER_FILE}),
     "excel_document_read": frozenset({EvidenceType.USER_FILE}),
     "word_document_read": frozenset({EvidenceType.USER_FILE}),
@@ -254,6 +256,7 @@ TOOL_EVIDENCE_POLICY: dict[str, str] = {
     "read_file": "allow_empty_success",
     "read_image": "allow_empty_success",
     "recognize_invoice": "allow_empty_success",
+    "get_weaver_workflow_detail": "structured_success",
     "search_text": "allow_empty_success",
     "excel_document_read": "allow_empty_success",
     "word_document_read": "allow_empty_success",
@@ -407,6 +410,7 @@ class ToolRegistry:
         "read_file": read_file,
         "read_image": read_image,
         "recognize_invoice": recognize_invoice,
+        "get_weaver_workflow_detail": get_weaver_workflow_detail,
         # 出图 / 改图：受 image_generation_enabled 总开关门禁（见 CONFIG_GATED_TOOLS）
         "generate_image": generate_image,
         "edit_image": edit_image,

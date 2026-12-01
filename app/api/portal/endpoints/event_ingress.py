@@ -1044,7 +1044,8 @@ async def list_inbound_events(
         filters.append(InboundEvent.status == status_filter)
 
     count_stmt = select(func.count()).select_from(InboundEvent)
-    list_stmt = select(InboundEvent).order_by(InboundEvent.created_at.desc())
+    # 同单幂等复用只推 updated_at；按最近活动倒序，再请求的行会浮到前面
+    list_stmt = select(InboundEvent).order_by(InboundEvent.updated_at.desc())
     for f in filters:
         count_stmt = count_stmt.where(f)
         list_stmt = list_stmt.where(f)

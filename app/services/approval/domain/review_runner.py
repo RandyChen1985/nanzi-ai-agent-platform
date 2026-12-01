@@ -1,10 +1,9 @@
 """差旅预审 run：事件中心入站 → worker 异步派发 → 客户端轮询结论卡。
 
-主路径：启动时读 Portal、入站 ``approval.travel_review`` 并入队；
-advance / GET 只读 ``dispatch``，**不**同步 ``process_inbound_event``
-（避免抢跑 Agent、拖垮 HTTP）。picc 反复轮询即可。
+主路径：启动只入站 ``request_id``；取数由 Agent 调
+``get_weaver_workflow_detail``。本模块**不** ``call_detail_api``、不做 OA
+降级拉单。advance / GET 只读 ``dispatch``，不内联 ``process_inbound_event``。
 单测可注入 ``event_process`` 模拟派发。
-规则出卡仅在 ``TRAVEL_REVIEW_RULES_FALLBACK=1`` 时作兜底。
 """
 
 from __future__ import annotations
@@ -20,12 +19,10 @@ from typing import Any, Awaitable, Callable, Mapping, Optional
 from app.services.approval import travel_events as te
 from app.services.approval.domain.queueing import case_id_for_request
 from app.services.approval.travel_review import TravelReviewParseError
-from app.services.approval.weaver.client import assert_portal_success
 from app.services.approval.weaver.oidc import PortalOidcHeaders
 
 logger = logging.getLogger(__name__)
 
-ClientFactory = Callable[[], Any]
 EventIngestFn = Callable[..., Awaitable[str]]
 EventProcessFn = Callable[[str], Awaitable[Optional[str]]]
 DispatchLoaderFn = Callable[[str], Awaitable[Optional[dict[str, Any]]]]
@@ -72,6 +69,12 @@ def _dispatch_terminal_failure(dispatch: Mapping[str, Any] | None) -> bool:
         return True
     status = str(dispatch.get("agent_status") or "").strip().lower()
     return status in {"failed", "error", "cancelled"}
+
+
+def _lean_ingest_detail(request_id: str) -> dict[str, Any]:
+    """入站只带取数线索；表单留给 Agent 工具。"""
+    rid = str(request_id or "").strip()
+    return {"request_id": rid, "requestid": rid, "workflow_id": "63"}
 
 
 class ReviewRunStore:
@@ -129,7 +132,7 @@ class ReviewRunner:
         self,
         *,
         store: ReviewRunStore | None = None,
-        client_factory: ClientFactory | None = None,
+        client_factory: Any = None,
         event_ingest: EventIngestFn | None = None,
         event_process: EventProcessFn | None = None,
         dispatch_loader: DispatchLoaderFn | None = None,
@@ -137,8 +140,8 @@ class ReviewRunner:
         poll_attempts: int | None = None,
         poll_interval_s: float | None = None,
     ) -> None:
+        _ = client_factory  # 兼容旧调用签名；取数归 Agent 工具，此处不再拉 OA
         self._store = store or _DEFAULT_STORE
-        self._client_factory = client_factory
         self._event_ingest = event_ingest
         self._event_process = event_process or te.process_travel_review_event
         self._dispatch_loader = dispatch_loader or te.load_event_dispatch
@@ -173,13 +176,6 @@ class ReviewRunner:
             )
         )
 
-    def _client(self) -> Any:
-        if self._client_factory is not None:
-            return self._client_factory()
-        from app.services.approval.domain import weaver_gateway as gateway
-
-        return gateway.build_weaver_client()
-
     async def start_review_run(
         self,
         *,
@@ -191,6 +187,7 @@ class ReviewRunner:
         detail_snapshot: dict[str, Any] | None = None,
         user_id: int | None = None,
     ) -> dict[str, Any]:
+        _ = detail_snapshot  # 兼容旧签名；事件中心不包装表单
         run_id = self._store.new_run_id()
         supplied = (event_id or "").strip()
         eid = supplied or f"evt_{run_id}"
@@ -207,8 +204,6 @@ class ReviewRunner:
             "force": bool(force),
             "_oidc": oidc,
         }
-        if detail_snapshot is not None:
-            rec["_detail"] = dict(detail_snapshot)
         self._store.put(run_id, rec)
         if not supplied or supplied.startswith("evt_"):
             await self._bootstrap_pending(rec)
@@ -221,35 +216,15 @@ class ReviewRunner:
             raise KeyError(run_id)
         return self._public(rec)
 
-    async def _load_detail(
-        self, *, request_id: str, oidc: Any, rec: dict[str, Any]
-    ) -> dict[str, Any]:
-        cached = rec.get("_detail")
-        if isinstance(cached, dict) and cached:
-            return cached
-        client = self._client()
-        raw = await client.call_detail_api(business_key=request_id, oidc=oidc)
-        data = assert_portal_success(raw)
-        if not isinstance(data, dict):
-            data = {}
-        data.setdefault("requestid", request_id)
-        rec["_detail"] = data
-        return data
-
     async def _bootstrap_pending(self, rec: dict[str, Any]) -> None:
-        """试跑/启动时读 Portal 详情并入站，失败留待 advance 再试。"""
+        """试跑/启动：lean 入站（仅 request_id），不预拉 OA。"""
         run_id = str(rec.get("run_id") or "")
         request_id = str(rec.get("request_id") or "")
         try:
-            detail = await self._load_detail(
-                request_id=request_id,
-                oidc=rec.get("_oidc"),
-                rec=rec,
-            )
             event_id = await self._ensure_ingested(
                 run_id=run_id,
                 request_id=request_id,
-                detail=detail,
+                detail=_lean_ingest_detail(request_id),
             )
             rec["event_id"] = event_id
         except Exception as exc:  # noqa: BLE001
@@ -275,30 +250,27 @@ class ReviewRunner:
         dispatch = (state or {}).get("dispatch")
         if not isinstance(dispatch, dict):
             dispatch = None
-        detail = rec.get("_detail") if isinstance(rec.get("_detail"), dict) else {}
-        if _dispatch_has_blob(dispatch) or (
+        request_id = str(rec.get("request_id") or "")
+        need_card = _dispatch_has_blob(dispatch) or (
             status == "dispatched" and _dispatch_has_blob(dispatch)
-        ):
+        )
+        if need_card or _dispatch_terminal_failure(dispatch) or status == "failed":
             try:
-                card = te.resolve_card_from_dispatch(dispatch, detail=detail)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "travel review run %s hydrate parse failed: %s",
-                    rec.get("run_id"),
-                    exc,
+                card = self._resolve_dispatch_card(
+                    dispatch=dispatch,
+                    request_id=request_id,
                 )
-                return
-            rec["status"] = "succeeded"
-            rec["review_content"] = card
-            rec["error"] = None
-            return
-        if _dispatch_terminal_failure(dispatch) or status == "failed":
-            try:
-                card = te.resolve_card_from_dispatch(dispatch, detail=detail)
                 rec["status"] = "succeeded"
                 rec["review_content"] = card
                 rec["error"] = None
             except Exception as exc:  # noqa: BLE001
+                if need_card:
+                    logger.warning(
+                        "travel review run %s hydrate parse failed: %s",
+                        rec.get("run_id"),
+                        exc,
+                    )
+                    return
                 rec["status"] = "failed"
                 rec["review_content"] = None
                 rec["error"] = str(exc)[:500]
@@ -393,15 +365,32 @@ class ReviewRunner:
                 )
         return status, dispatch
 
+    def _resolve_dispatch_card(
+        self,
+        *,
+        dispatch: Mapping[str, Any] | None,
+        request_id: str,
+    ) -> dict[str, Any]:
+        """只解析 Agent 结局；不包装详情、不拉 OA。"""
+        _ = request_id
+        return te.resolve_card_from_dispatch(dispatch)
+
     async def _complete_via_agent_event(
-        self, *, event_id: str, detail: dict[str, Any]
+        self,
+        *,
+        event_id: str,
+        request_id: str,
     ) -> Optional[dict[str, Any]]:
         """解析结论卡；派发仍在进行时返回 ``None``（run 保持 pending）。"""
         process_status, dispatch = await self._await_dispatch(event_id)
         if _dispatch_has_blob(dispatch):
-            return te.resolve_card_from_dispatch(dispatch, detail=detail)
+            return self._resolve_dispatch_card(
+                dispatch=dispatch, request_id=request_id
+            )
         if _dispatch_terminal_failure(dispatch) or process_status == "failed":
-            return te.resolve_card_from_dispatch(dispatch, detail=detail)
+            return self._resolve_dispatch_card(
+                dispatch=dispatch, request_id=request_id
+            )
         # claim lost / 仍在 dispatching：留给后续 GET 继续等
         if process_status is None or process_status in {
             "queued",
@@ -409,7 +398,9 @@ class ReviewRunner:
             "dispatching",
         }:
             return None
-        return te.resolve_card_from_dispatch(dispatch, detail=detail)
+        return self._resolve_dispatch_card(
+            dispatch=dispatch, request_id=request_id
+        )
 
     async def advance_review_run(self, run_id: str) -> dict[str, Any]:
         rec = self._store.get(run_id)
@@ -418,20 +409,16 @@ class ReviewRunner:
         if str(rec.get("status")) != "pending":
             return self._public(rec)
 
-        oidc = rec.get("_oidc")
         request_id = str(rec.get("request_id") or "")
         try:
-            detail = await self._load_detail(
-                request_id=request_id, oidc=oidc, rec=rec
-            )
             event_id = await self._ensure_ingested(
                 run_id=run_id,
                 request_id=request_id,
-                detail=detail,
+                detail=_lean_ingest_detail(request_id),
             )
             card = await self._complete_via_agent_event(
                 event_id=event_id,
-                detail=detail,
+                request_id=request_id,
             )
             if card is None:
                 # worker 仍在跑：保持 pending，不写 error
@@ -475,6 +462,14 @@ class ReviewRunner:
         return {"runs": runs, "count": len(runs), "request_ids": seen}
 
     @staticmethod
+    def _public_event_id(raw: Any) -> str | None:
+        """对外只暴露真实入站 UUID；``evt_{run_id}`` 占位符对 picc 查结局无用。"""
+        s = str(raw or "").strip()
+        if not s or s.startswith("evt_"):
+            return None
+        return s
+
+    @staticmethod
     def _public(rec: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "run_id": rec["run_id"],
@@ -482,7 +477,7 @@ class ReviewRunner:
             "request_id": rec.get("request_id"),
             "status": rec["status"],
             "review_content": rec.get("review_content"),
-            "event_id": rec.get("event_id"),
+            "event_id": ReviewRunner._public_event_id(rec.get("event_id")),
             "error": rec.get("error"),
         }
 

@@ -1,10 +1,10 @@
 """差旅审核 · 事件中心入站与 Agent 结论卡解析。
 
-主路径：确保来源 ``approval-travel-review`` 与路由指向
-``sys-agent-travel-review``，写入 ``approval.travel_review`` 入站事件并入队。
-``process_inbound_event`` 之后从 ``dispatch.summary`` 解析 v0.1 JSON。
+事件中心只做枢纽：入站带 ``request_id`` 线索 → 派发 Agent → 读回
+``dispatch.summary``。**不包装表单、不跑规则、不降级出卡**。
 
-仅当 ``TRAVEL_REVIEW_RULES_FALLBACK=1`` 时，Agent 失败才回退规则卡。
+取数：Agent 工具 ``get_weaver_workflow_detail``；逻辑：技能
+``travel-review-checklist``。服务侧只认 Agent 完整结论卡。
 """
 
 from __future__ import annotations
@@ -22,13 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.approval.travel_review import (
     TravelReviewParseError,
-    build_agent_prompt_payload,
-    build_travel_review_card,
-    merge_travel_review_card,
-    parse_agent_partial_json,
+    agent_travel_review_card_is_complete,
     parse_agent_review_json,
-    run_travel_rule_checks,
-    normalize_travel_detail,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,26 +33,24 @@ TRAVEL_REVIEW_EVENT_TYPE = "approval.travel_review"
 TRAVEL_REVIEW_SOURCE_ID = "src-approval-travel-review"
 TRAVEL_REVIEW_ROUTE_ID = "route-approval-travel-review"
 TRAVEL_REVIEW_AGENT_ID_DEFAULT = "sys-agent-travel-review"
+# 路由消息不用 ``{detail}``，避免入站快照进 Agent；取数靠工具。不改派发 runtime。
 TRAVEL_REVIEW_PROMPT_TEMPLATE = (
-    "你是差旅预审助手。平台已完成确定性检查（见输入 JSON 的 agent_input.rule_checks，只读，禁止改写其 result）。\n"
-    "请仅评价 agent_input.llm_check_ids 中的语义项，并给出 headline 与 suggested_comment。\n"
-    "只输出一个 JSON 对象，不要 Markdown 围栏以外的文字。格式：\n"
-    '{"checks":[{"id":"purpose_quality|reject_addressed","result":"pass|warn|fail|skip","note":"..."}],'
-    '"headline":"...","suggested_comment":"..."}\n'
-    "禁止发明目录外的检查 id；禁止输出 decision/risk（由平台汇总）。\n"
+    "你是差旅预审助手。已挂载技能 travel-review-checklist。\n\n"
+    "**必须先调用** 平台工具 `get_weaver_workflow_detail(request_id)` 取流程详情；"
+    "request_id 见外部单号（去掉 `travel-review:` 前缀）或摘要中的 request=。\n"
+    "**再执行**技能脚本 `python scripts/run_travel_rule_checks.py`（入参为工具返回的 detail；"
+    "用 Bash/exec_command）。只采信脚本 `rule_checks` 与 `llm_check_ids`；禁止改写 rule 项。\n"
+    "仅对 `llm_check_ids` 语义项判定；禁止发明固定目录外的 check id。\n"
+    "合并后输出完整差旅预审结论卡 JSON（不要 Markdown 围栏以外的文字）。\n"
+    "必填：decision、suggested_action、risk、confidence、headline、suggested_comment、checks、reasons、source。\n"
     "类型：{type}\n"
+    "外部单号：{external_id}\n"
     "摘要：{summary}\n"
-    "输入 JSON（请重点使用 agent_input）：{detail}"
 )
 _REENQUEUE_STATUSES = frozenset({"queued", "received"})
 _RESET_ON_FORCE_STATUSES = frozenset(
     {"failed", "awaiting", "dispatching", "unmatched", "dispatched"}
 )
-
-
-def rules_fallback_enabled() -> bool:
-    raw = str(os.environ.get("TRAVEL_REVIEW_RULES_FALLBACK") or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
 
 
 def travel_review_agent_id() -> str:
@@ -111,33 +104,19 @@ def build_travel_review_ingest_body(
     detail: Mapping[str, Any],
     run_id: str,
 ) -> bytes:
-    """入站 body：保留 portal ``detail`` 供 runner；附带 ``agent_input`` 供提示词聚焦。"""
-    detail_dict = dict(detail)
+    """入站 body：只带单号线索。不包装表单 / 快照 / 预计算规则。"""
+    detail_dict = dict(detail) if isinstance(detail, Mapping) else {}
+    workflow_id = str(
+        detail_dict.get("workflow_id")
+        or detail_dict.get("workflowId")
+        or "63"
+    ).strip() or "63"
     payload = {
         "request_id": request_id,
         "run_id": run_id,
-        "workflow_id": detail_dict.get("workflow_id")
-        or detail_dict.get("workflowId")
-        or "63",
-        "detail": detail_dict,
-        "agent_input": build_agent_prompt_payload(detail_dict),
+        "workflow_id": workflow_id,
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-
-def _checks_usable(card: Mapping[str, Any] | None) -> bool:
-    """结论卡是否已有可展示的检查项（非空且非全 skip）。"""
-    if not isinstance(card, Mapping):
-        return False
-    checks = card.get("checks")
-    if not isinstance(checks, list) or not checks:
-        return False
-    for item in checks:
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("result") or "").strip().lower() not in {"", "skip"}:
-            return True
-    return False
 
 
 def resolve_card_from_dispatch(
@@ -145,18 +124,11 @@ def resolve_card_from_dispatch(
     *,
     detail: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """从派发结局解析结论卡并与 Rule checks 合并。
+    """只采信 Agent 完整结论卡。不 merge Rule、不平台降级出卡。
 
-    优先 ``content`` / ``summary``：完整卡或语义 partial 均可。
-    旧版完整卡若 ``checks`` 为空且有详情，用 Rule 回填清单后再汇总。
-    Agent 失败时：有详情则 **始终** Rule-only 出卡（检查清单主路径）；
-    ``TRAVEL_REVIEW_RULES_FALLBACK=0`` 且无详情时才抛错。
+    ``detail`` 保留参数兼容旧调用，**忽略**（逻辑不在事件中心）。
     """
-    detail_dict = dict(detail) if isinstance(detail, Mapping) else None
-    rule_checks = None
-    if detail_dict is not None:
-        rule_checks = run_travel_rule_checks(normalize_travel_detail(detail_dict))
-
+    _ = detail
     blobs: list[str] = []
     if isinstance(dispatch, Mapping):
         for key in ("content", "agent_content", "summary"):
@@ -168,42 +140,15 @@ def resolve_card_from_dispatch(
     for blob in blobs:
         try:
             full = parse_agent_review_json(blob)
-            # 旧 Agent 全量卡常无 checks：有详情时补 Rule 清单，避免 UI 空白
-            if detail_dict is not None and not _checks_usable(full):
-                partial = {
-                    "headline": full.get("headline"),
-                    "suggested_comment": full.get("suggested_comment"),
-                    "checks": [
-                        c
-                        for c in (full.get("checks") or [])
-                        if isinstance(c, dict)
-                    ],
-                }
-                return merge_travel_review_card(
-                    detail_dict, rule_checks=rule_checks, agent_partial=partial
-                )
+        except TravelReviewParseError as exc:
+            last_exc = exc
+            continue
+        if agent_travel_review_card_is_complete(full):
             return full
-        except TravelReviewParseError as exc:
-            last_exc = exc
-        if detail_dict is None:
-            continue
-        try:
-            partial = parse_agent_partial_json(blob)
-            return merge_travel_review_card(
-                detail_dict, rule_checks=rule_checks, agent_partial=partial
-            )
-        except TravelReviewParseError as exc:
-            last_exc = exc
-            continue
-
-    # Rule-only：有详情则成功出卡（清单设计下 Rule 为必留真相源）
-    if detail_dict is not None:
-        return build_travel_review_card(detail_dict)
+        last_exc = TravelReviewParseError("Agent 输出不是完整结论卡")
 
     if last_exc is not None:
         raise last_exc
-    if rules_fallback_enabled():
-        raise TravelReviewParseError("无详情，无法规则出卡")
     raise TravelReviewParseError("事件派发未返回可解析的 Agent 结论卡")
 
 
@@ -213,12 +158,21 @@ def build_travel_review_user_message(
     summary: str,
     detail: Mapping[str, Any],
 ) -> str:
-    """构造派发给 Agent 的用户消息（摘要 + rule_checks，非整包噪声）。"""
-    payload = build_agent_prompt_payload(detail)
+    """构造差旅用户消息（单测/契约用）：与路由模板同口径。"""
+    detail_dict = dict(detail) if isinstance(detail, Mapping) else {}
+    request_id = str(
+        detail_dict.get("request_id")
+        or detail_dict.get("requestId")
+        or detail_dict.get("business_key")
+        or ""
+    ).strip()
+    external_id = (
+        travel_review_external_id(request_id=request_id) if request_id else ""
+    )
     return TRAVEL_REVIEW_PROMPT_TEMPLATE.format(
         type=event_type,
         summary=summary,
-        detail=json.dumps(payload, ensure_ascii=False),
+        external_id=external_id,
     )
 
 
@@ -375,7 +329,10 @@ def _fill_route(route: Any, *, agent_id: str) -> None:
     route.enabled = True
     if not str(getattr(route, "dispatch_mode", None) or "").strip():
         route.dispatch_mode = "direct"
-    if not str(getattr(route, "prompt_template", None) or "").strip():
+    # 平台自有差旅路由：始终对齐当前模板（去掉 {detail}，避免入站快照进 Agent）。
+    if str(getattr(route, "id", "") or "") == TRAVEL_REVIEW_ROUTE_ID:
+        route.prompt_template = TRAVEL_REVIEW_PROMPT_TEMPLATE
+    elif not str(getattr(route, "prompt_template", None) or "").strip():
         route.prompt_template = TRAVEL_REVIEW_PROMPT_TEMPLATE
     # 种子行的目标跟着 TRAVEL_REVIEW_AGENT_ID；别人建的同类型路由不改目标。
     if str(getattr(route, "id", "") or "") == TRAVEL_REVIEW_ROUTE_ID or not str(

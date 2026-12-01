@@ -6,6 +6,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.event_ingress import EventSource
+from app.services.events.agent_output import outcome_run_summary
 from app.services.events.ingest_service import (
     ENCRYPTED_SECRET_PREFIX,
     PLAINTEXT_SECRET_PREFIX,
@@ -85,11 +86,12 @@ def build_event_outcome(event: Any) -> dict[str, Any]:
 
     paused: list[Any] = []
     if status == "dispatched":
-        state, summary, err, events = "done", dispatch.get("summary"), None, []
+        # V1 summary 必须给全量可解析正文（优先 content），不得用 2000 字截断版
+        state, summary, err, events = "done", outcome_run_summary(dispatch), None, []
     elif status == "awaiting":
         # ADR §10：awaiting_* 不得映射为 done
         state = "paused"
-        summary = dispatch.get("summary")
+        summary = outcome_run_summary(dispatch)
         err = error or dispatch.get("agent_status")
         events = None
         paused = [str(run_id)]

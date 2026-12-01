@@ -189,6 +189,38 @@ async def test_dispatch_persists_summary_and_finished_at(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_dispatch_persists_full_json_without_truncation(monkeypatch):
+    event = _event(route_hits=["route-direct"])
+    route = _route(id="route-direct", target_agent_id="agent-x")
+    huge = '{"decision":"pass","headline":"' + ("差旅" * 1500) + '","source":{"request_id":"1"}}'
+    assert len(huge) > 2000
+    fenced = f"```json\n{huge}\n```"
+
+    async def fake_run(agent_id, prompt, *, dispatch_mode, owner_user_id):
+        return {
+            "agent_id": agent_id,
+            "trace_id": "tr-json",
+            "conversation_id": "c-json",
+            "content": fenced,
+            "status": "success",
+        }
+
+    monkeypatch.setattr(dw, "run_event_agent", fake_run)
+    _patch_process(monkeypatch, event, [route])
+
+    status = await dw.process_inbound_event("evt-1")
+    assert status == "dispatched"
+    summary = event.dispatch["summary"]
+    content = event.dispatch["content"]
+    assert summary == content
+    assert len(summary) > 2000
+    assert not summary.strip().startswith("```")
+    import json
+
+    assert json.loads(summary)["decision"] == "pass"
+
+
+@pytest.mark.asyncio
 async def test_orchestrated_records_mode_same_call_path(monkeypatch):
     event = _event(route_hits=["route-orch"])
     route = _route(
@@ -295,6 +327,7 @@ async def test_run_event_agent_calls_chat_completion(monkeypatch):
     assert user_info["role"] == "user"
     assert user_info["user_id"] == 42
     assert user_info.get("is_event_dispatch") is True
+    assert kwargs.get("permission_options") == {"approval_mode": "allow"}
 
 
 def test_resolve_event_dispatch_user_info_refuses_zero():
@@ -310,7 +343,8 @@ def test_resolve_event_dispatch_user_info_refuses_zero():
 
 
 @pytest.mark.asyncio
-async def test_awaiting_permission_not_marked_dispatched(monkeypatch):
+async def test_awaiting_permission_marked_failed_not_waiting(monkeypatch):
+    """事件无人值守：工具确认应落失败，不能标 awaiting/等待中。"""
     event = _event(route_hits=["route-x"])
     route = _route(id="route-x", target_agent_id="agent-x")
 
@@ -327,9 +361,12 @@ async def test_awaiting_permission_not_marked_dispatched(monkeypatch):
     _patch_process(monkeypatch, event, [route])
 
     status = await dw.process_inbound_event("evt-1")
-    assert status == "awaiting"
-    assert event.status == "awaiting"
+    assert status == "failed"
+    assert event.status == "failed"
+    assert event.status != "awaiting"
+    assert event.status != "dispatched"
     assert event.dispatch.get("agent_status") == "awaiting_permission"
+    assert "无人值守" in str(event.dispatch.get("error") or "")
 
 
 @pytest.mark.asyncio
