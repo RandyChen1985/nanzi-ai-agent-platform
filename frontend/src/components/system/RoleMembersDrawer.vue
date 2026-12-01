@@ -251,7 +251,7 @@
       class="fixed inset-0 z-[9995] bg-black/50 flex items-center justify-center p-4"
       @click.self="closePasswordDialog"
     >
-      <form @submit.prevent="submitPassword" class="bg-white rounded-xl shadow-2xl w-full max-w-sm p-5">
+      <form @submit.prevent="submitPassword" class="bg-white rounded-xl shadow-2xl w-full max-w-lg p-5">
         <h3 class="text-base font-bold text-gray-900">重置登录密码</h3>
         <p class="mt-1 text-xs text-gray-500">
           为 <b class="text-gray-800">{{ passwordTarget?.user_name }}</b> 设置新密码。

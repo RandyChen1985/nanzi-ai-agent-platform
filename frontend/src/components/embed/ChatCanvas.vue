@@ -1600,7 +1600,7 @@ const overlayBackdropClass = computed(() =>
           class="fixed inset-0 z-[320] flex items-center justify-center bg-black/30 p-4"
           @click.self="cancelCodeRun"
         >
-          <div class="w-full max-w-sm rounded-xl bg-white p-5 shadow-2xl dark:bg-gray-800">
+          <div class="w-full max-w-lg rounded-xl bg-white p-5 shadow-2xl dark:bg-gray-800">
             <h3 class="text-sm font-bold text-gray-900 dark:text-gray-100">确认运行代码</h3>
             <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">
               这段 {{ data?.langName || '脚本' }} 将在当前会话工作区执行，最长 60 秒。是否继续？
