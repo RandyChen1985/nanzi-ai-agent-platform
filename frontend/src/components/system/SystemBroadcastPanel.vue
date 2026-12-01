@@ -631,7 +631,7 @@ onMounted(() => {
         class="fixed inset-0 z-[280] flex items-center justify-center bg-black/35 p-4 backdrop-blur-[1px]"
         @click.self="confirmOpen = false"
       >
-        <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
+        <div class="w-full max-w-lg max-h-[calc(var(--app-height,100dvh)-2rem)] overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
           <h3 class="text-sm font-bold text-gray-800">确认发送站内信？</h3>
           <p class="mt-2 text-xs leading-relaxed text-gray-500">
             将向 <b class="text-gray-800">{{ preview?.total ?? 0 }}</b> 个启用账号写入这条消息，发送后不可撤回。

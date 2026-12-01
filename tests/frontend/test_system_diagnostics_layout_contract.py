@@ -136,6 +136,8 @@ def test_redis_browser_keeps_key_list_and_detail_side_by_side():
     browser = block[block.index("<!-- Tab: Redis Browser -->"):]
 
     assert "<!-- Left Column: Keys list -->" in browser
-    assert "<!-- Right Column: Key detail -->" in browser
+    # 前缀匹配：注释里补了「（窄屏选中 Key 后全屏展示并带返回键）」这类说明，
+    # 锁整串会把文档改动判成布局回归
+    assert "<!-- Right Column: Key detail" in browser
     assert "fetchRedisKeyDetail" in browser
     assert "formatRedisValue" in browser

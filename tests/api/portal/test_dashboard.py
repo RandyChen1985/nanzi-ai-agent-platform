@@ -36,6 +36,8 @@ async def test_admin_stats_default(client: AsyncClient, admin_api_key: str):
     assert "total" in data["api_calls"]
     assert "success" in data["api_calls"]
     assert "errors" in data["api_calls"]
+    # 失败集中在哪些接口：概览告警条靠它把「接口失败」与「工具失败」分开说
+    assert isinstance(data["api_failures"], list)
 
 
 @pytest.mark.asyncio
@@ -81,6 +83,8 @@ async def test_user_stats_default(client: AsyncClient, valid_api_key: str):
     
     # Check api_calls structure
     assert data["api_calls"]["period"] == "today"
+    assert "errors" in data["api_calls"], "失败数由后端按 ≥400 口径给出，前端不再用 total-success 反推"
+    assert isinstance(data["api_failures"], list)
 
 
 @pytest.mark.asyncio

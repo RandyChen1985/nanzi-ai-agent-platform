@@ -41,7 +41,7 @@
               role="dialog"
               aria-modal="true"
               aria-labelledby="browser-close-session-title"
-              class="w-full max-w-sm rounded-xl border border-gray-200 bg-white p-4 shadow-2xl dark:border-gray-700 dark:bg-gray-900"
+              class="w-full max-w-lg rounded-xl border border-gray-200 bg-white p-4 shadow-2xl dark:border-gray-700 dark:bg-gray-900"
             >
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">

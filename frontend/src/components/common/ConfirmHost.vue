@@ -37,7 +37,7 @@ watch(
       @keydown.esc="settle(false)"
     >
       <div
-        class="w-full max-w-md rounded-xl bg-white p-5 shadow-xl"
+        class="w-full max-w-lg max-h-[calc(var(--app-height,100dvh)-2rem)] overflow-y-auto rounded-xl bg-white p-5 shadow-xl"
         role="dialog"
         aria-modal="true"
         :aria-label="state.title || '确认操作'"

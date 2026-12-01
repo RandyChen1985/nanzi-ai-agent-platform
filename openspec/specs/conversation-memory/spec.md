@@ -42,3 +42,27 @@ TBD - created by archiving change implement-server-side-memory. Update Purpose a
 -   **Then** 系统应完全按照请求中的 `messages` 列表进行处理 (无状态模式)
 -   **And** 不应与 Redis 历史存储进行任何交互
 
+### Requirement: 无状态模式的能力边界 (Stateless Capability Boundary)
+无状态请求**不提供会话级工作区能力**：没有会话 ID 就没有会话工作目录，因此没有文件工具的落盘根与路径边界。
+系统必须 (MUST) 在拿不到工作区时 fail-closed，绝不把文件工具退回平台后端进程的工作目录执行。
+
+#### Scenario: 无状态请求且智能体未挂载文件工具
+-   **Given** 请求不带 `conversation_id`
+-   **And** 目标智能体的工具集不包含 `Read` / `Write` / `Edit` / `Glob` / `Grep`
+-   **Then** 本轮正常执行，行为等同单轮问答（没有多轮记忆）
+-   **And** 不创建会话目录、不占用会话运行锁
+
+#### Scenario: local 策略下的无状态请求携带文件工具
+-   **Given** 生效的 `sandbox_policy` 为 `local`
+-   **And** 目标智能体挂载了 `Read` / `Write` / `Edit` / `Glob` / `Grep` 中任意一个
+-   **When** 请求不带 `conversation_id`
+-   **Then** 系统必须在工具绑定阶段拒绝本轮请求，错误信息为 `文件访问被拒绝：宿主工作区不可用，文件工具未执行`
+-   **And** 不得以平台后端进程的 cwd、平台代码目录或任何默认目录代替会话工作区执行文件操作
+
+#### Scenario: 沙箱策略下的无状态请求
+-   **Given** 生效的 `sandbox_policy` 为 `docker` / `k8s` / `e2b` / `ssh`
+-   **When** 请求不带 `conversation_id`
+-   **Then** 系统必须把沙箱按不可用处理并 fail-closed（原因统一为缺少会话 ID）
+-   **And** 本轮降级为宿主工作区：使用一次性临时会话目录，`Read` / `Write` / `Edit` / `Glob` / `Grep` 可用，但该目录不跨轮延续
+-   **And** `Bash` 与脚本工具必须在本轮移除，不得退回平台后端进程执行
+

@@ -25,9 +25,11 @@ from app.utils.fs_access import (
     USER_WORKSPACE_RESERVED_DIR_NAMES,
     assert_path_allowed,
     assert_path_writable,
+    canonical_fs_path,
     get_allowed_fs_roots,
     get_platform_skills_root,
     get_public_fs_roots,
+    get_public_path_prefixes,
     get_user_docs_dir,
     get_user_private_workspace_root,
     get_user_sessions_dir,
@@ -82,8 +84,39 @@ SEARCH_SKIP_DIR_NAMES = frozenset({
 SEARCH_MAX_SCANNED_NODES = 50_000
 BATCH_DOWNLOAD_MAX_FILES = 2000
 BATCH_DOWNLOAD_MAX_BYTES = 500 * 1024 * 1024
+# 私有工作区根下「只在沙箱内部使用」的目录：对用户在「我的目录」里没有可操作价值，列表里隐藏。
+# - public/：容器内 /workspace/public/docs 的**只读挂载点**，内容来自 data/docs，
+#   宿主侧这个目录永远是空的（二次挂载把内容遮住了）；用户往里放文件既看不到也读不到。
+# - personal-skills/：历史布局遗留（新版本的个人技能源是 skills/，见 _personal_skills_dir）。
+# 隐藏作用于列表、递归搜索与**文件夹上传**：既然用户看不到，就绝不能让它变成「上传成功了却找不到」。
+# 单看某个路径（?path=.../public 直达、删除/移动等操作）仍照旧可用，不拦。
+HIDDEN_PRIVATE_ROOT_DIR_NAMES = frozenset({"public", "personal-skills"})
+
+# 单段文件名/目录名上限：Linux 的 NAME_MAX=255 是**字节**语义（EXT4 / XFS / overlayfs 一致），
+# 不是字符数。新建条目（create-entry）与文件夹上传必须共用同一个常量与同一条校验，
+# 否则会口径分裂成「网页上能建出来的目录名，文件夹上传时反而被 400 拒掉」
+# （按字符判 200 时，70 个中文字的目录名 = 210 字节：建得出来，却传不进去）。
+MAX_PATH_SEGMENT_BYTES = 255
+
+# 文件夹上传：相对路径的最大层级。深度上限防深层嵌套把目录树撑坏。
+MAX_UPLOAD_RELATIVE_DEPTH = 20
+# 相对路径总长上限：20 层 × 255 字节也够不到 PATH_MAX(4096)，卡在 1024 是为了
+# 在建目录之前就给出 400 而不是让 os.makedirs 抛 ENAMETOOLONG → 500。
+MAX_UPLOAD_RELATIVE_PATH_LEN = 1024
 USAGE_CACHE_TTL_SECONDS = 30.0
 _workspace_usage_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
+# 写入口（上传 / 新建 / 复制）判「目录文件数已满」用的短缓存。
+#
+# 单文件上传时每个请求扫一次 parent 子树无所谓；文件夹上传是**一个文件一个请求**，
+# 5000 个文件的目录就会把同一棵子树遍历 5000 次（O(N²)，实测大文件夹明显变慢）。
+# 缓存 1 秒足以覆盖一批连续请求（前端队列并发 3，单文件间隔远小于 1 秒）。
+#
+# 代价是「何时触发 413」最多滞后 1 秒：上限本身不变，只是刚删完大量文件后可能还拒一次。
+_UPLOAD_DIR_COUNT_TTL_SECONDS = 1.0
+# 条目上限：超过就整体清空，避免长期运行后按目录无界增长
+_UPLOAD_DIR_COUNT_CACHE_MAX_ENTRIES = 4096
+_upload_dir_count_cache: Dict[str, tuple[float, int]] = {}
+_upload_dir_count_lock = threading.Lock()
 _trash_meta_lock = threading.Lock()
 
 
@@ -97,6 +130,32 @@ def _invalidate_usage_cache(path_or_root: Optional[str] = None) -> None:
         _workspace_usage_cache.pop(owner_root, None)
     else:
         _workspace_usage_cache.pop(os.path.normpath(path_or_root), None)
+
+
+def _count_files_for_limit(directory: str) -> int:
+    """判「目录文件数上限」用的计数，1 秒内同一目录复用上一次结果。
+
+    文件夹上传是「一个文件一个请求」，每个请求都全量遍历父目录子树的话，
+    N 个文件就变成 N 次遍历（O(N²)）。这里按目录做 1 秒短缓存，把一批连续请求
+    摊平成接近一次遍历；口径（父目录累计、不跟随软链）与 `count_files_under` 完全一致。
+
+    调用方必须放进线程池（本函数会做真实磁盘遍历）。
+    """
+    key = os.path.normpath(str(directory or ""))
+    if not key:
+        return 0
+    now = time.monotonic()
+    with _upload_dir_count_lock:
+        cached = _upload_dir_count_cache.get(key)
+    if cached is not None and (now - cached[0]) < _UPLOAD_DIR_COUNT_TTL_SECONDS:
+        return cached[1]
+
+    counted = count_files_under(key, stop_above=MAX_FILES_PER_DIRECTORY)
+    with _upload_dir_count_lock:
+        if len(_upload_dir_count_cache) >= _UPLOAD_DIR_COUNT_CACHE_MAX_ENTRIES:
+            _upload_dir_count_cache.clear()
+        _upload_dir_count_cache[key] = (now, counted)
+    return counted
 WORKSPACE_BROWSER_TYPE_FILTERS = frozenset({
     "all",
     "folder",
@@ -141,6 +200,10 @@ class FileListResponse(BaseModel):
     writable: bool = Field(False, description="当前目录是否允许新建文件/文件夹")
     user_workspace_root: Optional[str] = Field(None, description="当前用户私有工作区根路径")
     is_virtual_root: bool = Field(False, description="是否为授权根目录汇总视图（非真实单一路径目录）")
+    is_public_dir: bool = Field(
+        False,
+        description="当前是否处于公共资源（平台只读目录）视图，前端据此展示只读标识",
+    )
 
 
 class FileSearchResponse(BaseModel):
@@ -239,11 +302,17 @@ def _is_any_trash_path(path: str, user_info: Dict[str, Any] | None = None) -> bo
 
 def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List[FileItem]:
     items: List[FileItem] = []
+    # 私有根（本人或他人的）下的沙箱内部目录一律不展示，见 _is_user_workspace_root_dir
+    hide_internal_dirs = _is_user_workspace_root_dir(target_path)
     try:
         with os.scandir(target_path) as entries:
             for entry in entries:
                 if entry.name.startswith("."):
                     continue
+                # 私有根下的沙箱内部目录（public 空挂载点 / personal-skills 历史布局）不对用户展示
+                if hide_internal_dirs and entry.name in HIDDEN_PRIVATE_ROOT_DIR_NAMES:
+                    if entry.is_dir():
+                        continue
                 if is_forbidden_platform_skill_path(entry.path, user_info):
                     continue
                 try:
@@ -270,7 +339,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
         raise HTTPException(status_code=500, detail=f"读取目录失败: {str(exc)}") from exc
 
     private_root = get_user_private_workspace_root(user_info)
-    if private_root and os.path.normpath(target_path) == os.path.normpath(private_root):
+    if private_root and _same_path(target_path, private_root):
         trash_path = os.path.join(private_root, TRASH_DIR_NAME)
         if not any(i.path == trash_path for i in items):
             try:
@@ -327,6 +396,65 @@ def _list_virtual_root_entries(user_info: Dict[str, Any]) -> List[FileItem]:
     return items
 
 
+def _same_path(left: str, right: str) -> bool:
+    """路径相等判定：两侧统一 realpath 口径后再比。
+
+    `assert_path_allowed()` 返回的路径已解引用软链，而 `agent_workspaces/<user_key>`
+    这类路径是直接拼接出来的；data 根是软链时混比会静默失配（回收站入口消失、
+    保留目录不再自动创建），所以比较一律走这里。
+    """
+    return canonical_fs_path(left) == canonical_fs_path(right)
+
+
+def _is_user_workspace_root_dir(target_path: str) -> bool:
+    """是否是**某个**用户的工作区根（`<agent_workspaces>/<user_key>`）。
+
+    判定口径是「父目录就是 agent_workspaces 根」，所以对本人根和他人根同时成立：
+    沙箱内部目录（`public` / `personal-skills`）的隐藏与上传拦截必须对两边一致，
+    否则普通用户看不到的目录、管理员在「全部用户工作区」里却看得到，排查问题时两边对不上。
+    """
+    try:
+        from app.services.ai.runtime.agentscope.workspace import default_workspace_root
+
+        parent = os.path.dirname(os.path.normpath(canonical_fs_path(target_path)))
+        return _same_path(parent, default_workspace_root())
+    except Exception:
+        # 解析失败时宁可不隐藏：隐藏是展示优化，不该因配置异常把用户的目录藏掉
+        return False
+
+
+def _list_public_root_entries() -> List[FileItem]:
+    """「公共资源」根视图：只含平台公共只读根（branding / docs / skills …）。
+
+    与 `_list_virtual_root_entries()`（文件选择器、聊天抽屉使用的「授权根汇总」）分开：
+    汇总视图有意包含本人私有工作区根，直接拿来当公共资源展示，普通用户会在
+    「公共资源」里看到自己的 `demo2__8`，管理员则看到整个 data 根，语义与受众都不对。
+    """
+    items: List[FileItem] = []
+    for root in get_public_fs_roots(get_base_dir()):
+        if not os.path.isdir(root):
+            continue
+        try:
+            stat = os.stat(root)
+            items.append(
+                FileItem(
+                    name=os.path.basename(root),
+                    path=root,
+                    is_dir=True,
+                    size=0,
+                    mtime=stat.st_mtime,
+                    is_user_workspace=False,
+                    is_public=True,
+                    # 公共根不提供上传/新建入口；普通用户无写权限，管理员进入子目录后可维护。
+                    readonly=True,
+                )
+            )
+        except OSError:
+            continue
+    items.sort(key=lambda item: item.name.lower())
+    return items
+
+
 def _contains_parent_path_segment(path: str | None) -> bool:
     if not path:
         return False
@@ -350,6 +478,25 @@ def _user_workspace_root_for_response(user_info: Dict[str, Any]) -> Optional[str
     return get_user_private_workspace_root(user_info)
 
 
+def _validate_path_segment_name(segment: str, *, label: str = "名称") -> None:
+    """路径单段名校验（新建条目与文件夹上传共用，`MAX_PATH_SEGMENT_BYTES`）。
+
+    - 长度按 UTF-8 **字节**判：Linux 的 NAME_MAX=255 是字节语义，按字符判会让
+      「86 个中文字的目录名」在 macOS 上看起来能过、到生产容器里 ENAMETOOLONG → 500；
+      更糟的是与另一处口径不同，会出现「建得出来却传不进去」的目录名。
+    - 控制字符（含 NUL）会让 os.makedirs / open 抛 ValueError → 500，必须在建目录前挡住。
+    """
+    try:
+        encoded = segment.encode("utf-8")
+    except UnicodeEncodeError:
+        # 孤立代理项等无法编码的字符：落盘一定会失败，直接 400 而不是 500
+        raise HTTPException(status_code=400, detail=f"{label}含非法字符。") from None
+    if len(encoded) > MAX_PATH_SEGMENT_BYTES:
+        raise HTTPException(status_code=400, detail=f"{label}过长。")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in segment):
+        raise HTTPException(status_code=400, detail=f"{label}含非法控制字符。")
+
+
 def _validate_new_entry_basename(name: str) -> str:
     cleaned = name.strip()
     if not cleaned:
@@ -360,8 +507,7 @@ def _validate_new_entry_basename(name: str) -> str:
         raise HTTPException(status_code=400, detail="不能以 . 开头。")
     if "/" in cleaned or "\\" in cleaned:
         raise HTTPException(status_code=400, detail="名称不能包含路径分隔符。")
-    if len(cleaned) > 200:
-        raise HTTPException(status_code=400, detail="名称过长。")
+    _validate_path_segment_name(cleaned)
     return cleaned
 
 
@@ -372,9 +518,12 @@ def _validate_new_entry_basename(name: str) -> str:
 )
 async def list_files(
     path: Optional[str] = Query(None, description="要浏览的绝对路径，如果不传默认返回授权根目录"),
-    prefer: Optional[Literal["user_root"]] = Query(
+    prefer: Optional[Literal["user_root", "public_root"]] = Query(
         None,
-        description="默认落点偏好：user_root 表示 path 为空时直接解析到本人私有工作区（工作空间页首屏用）。",
+        description=(
+            "path 为空时的落点偏好：user_root=本人私有工作区（工作空间页「我的目录」首屏），"
+            "public_root=平台公共根汇总（工作空间页「公共资源」，只含只读公共目录）。"
+        ),
     ),
     user_info: Dict[str, Any] = Depends(require_api_key)
 ):
@@ -385,6 +534,21 @@ async def list_files(
             status_code=403,
             detail="安全越权拦截：禁止访问安全根目录以外的文件系统空间。",
         )
+
+    # 工作空间页「公共资源」：只要平台公共根，绝不掺入任何人的私有工作区。
+    # 空 path 的默认语义（授权根汇总）保持不变——文件选择器、保存对话框、聊天抽屉都在用。
+    if prefer == "public_root" and is_fs_virtual_root(path, base_dir):
+        return StandardResponse(data=FileListResponse(
+            current_path=base_dir,
+            parent_path=None,
+            is_root=True,
+            scope="admin_all" if is_fs_admin(user_info) else "user_scoped",
+            items=_list_public_root_entries(),
+            writable=False,
+            user_workspace_root=_user_workspace_root_for_response(user_info),
+            is_virtual_root=True,
+            is_public_dir=True,
+        ))
 
     # 工作空间页首屏：带 prefer=user_root 且未指定 path 时，直接落本人私有工作区，
     # 不再返回「授权根汇总」。文件选择器 / 保存对话框 / 聊天抽屉都不传这个参数，
@@ -419,17 +583,17 @@ async def list_files(
     target_path = assert_path_allowed(path or base_dir, user_info)
     private_root = get_user_private_workspace_root(user_info)
     if private_root:
-        trash_path = os.path.normpath(os.path.join(private_root, TRASH_DIR_NAME))
-        if os.path.normpath(target_path) == trash_path:
+        trash_path = os.path.join(private_root, TRASH_DIR_NAME)
+        if _same_path(target_path, trash_path):
             os.makedirs(trash_path, exist_ok=True)
     uploads_path = get_user_uploads_dir(user_info)
-    if uploads_path and os.path.normpath(target_path) == os.path.normpath(uploads_path):
+    if uploads_path and _same_path(target_path, uploads_path):
         os.makedirs(uploads_path, mode=0o700, exist_ok=True)
     docs_path = get_user_docs_dir(user_info)
-    if docs_path and os.path.normpath(target_path) == os.path.normpath(docs_path):
+    if docs_path and _same_path(target_path, docs_path):
         os.makedirs(docs_path, mode=0o700, exist_ok=True)
     sessions_path = get_user_sessions_dir(user_info)
-    if sessions_path and os.path.normpath(target_path) == os.path.normpath(sessions_path):
+    if sessions_path and _same_path(target_path, sessions_path):
         os.makedirs(sessions_path, mode=0o700, exist_ok=True)
     if not os.path.exists(target_path) and private_root:
         if is_session_workdir_path(private_root, target_path):
@@ -449,9 +613,11 @@ async def list_files(
         is_root=is_root,
         scope=scope,
         items=_list_directory_entries(target_path, user_info),
-        writable=is_path_writable(target_path, user_info) and not _is_any_trash_path(target_path, user_info) and not (is_fs_admin(user_info) and target_path == get_base_dir()),
+        writable=is_path_writable(target_path, user_info) and not _is_any_trash_path(target_path, user_info) and not (is_fs_admin(user_info) and _same_path(target_path, get_base_dir())),
         user_workspace_root=_user_workspace_root_for_response(user_info),
         is_virtual_root=False,
+        # 公共根及其子目录一律标记，前端据此持续显示只读标识。
+        is_public_dir=is_public_fs_path(target_path),
     ))
 
 
@@ -837,9 +1003,7 @@ async def create_fs_entry(
 
     # 新建文件同样占目录的文件个数预算（目录立不占文件预算）。
     if body.kind == "file":
-        existing_files = await asyncio.to_thread(
-            count_files_under, parent_writable, stop_above=MAX_FILES_PER_DIRECTORY
-        )
+        existing_files = await asyncio.to_thread(_count_files_for_limit, parent_writable)
         if existing_files + 1 > MAX_FILES_PER_DIRECTORY:
             raise HTTPException(
                 status_code=413,
@@ -907,6 +1071,125 @@ def _format_size_limit(limit_bytes: int) -> str:
     if limit_bytes >= 1024 * 1024 * 1024:
         return f"{max(1, limit_bytes // (1024 * 1024 * 1024))}GB"
     return f"{max(1, limit_bytes // (1024 * 1024))}MB"
+
+
+def _is_path_within(child: str, parent: str) -> bool:
+    """child 是否在 parent 之内（含相等）；两侧都 realpath，防软链把写入引到别处。"""
+    try:
+        parent_real = os.path.realpath(parent)
+        return os.path.commonpath((os.path.realpath(child), parent_real)) == parent_real
+    except ValueError:
+        return False
+
+
+def _resolve_upload_target_dir(
+    parent: str,
+    relative_path: Optional[str],
+    *,
+    reserved_top_names: frozenset[str] = frozenset(),
+) -> tuple[str, List[str]]:
+    """把「文件夹上传」的相对**目录**解析成落盘目录，并逐级创建缺失目录。
+
+    `relative_path` 只表示目录（不含文件名）：文件名以 multipart 的 filename 为准，
+    否则「路径最后一段」与「上传文件名」不一致时无法判断该信谁。
+
+    安全边界（每一条都是真实攻击面）：
+    - 只接受相对路径：绝对路径、Windows 盘符、``..``、``.``、空段、以 ``.`` 开头的段
+      （隐藏目录 / ``.trash``）一律拒绝；
+    - ``parent`` 是用户工作区根时，``reserved_top_names`` 里的**首段**目录名拒绝：
+      ``public`` 是容器内只读挂载点（写进去等于丢文件），``personal-skills`` 是历史布局，
+      两者在「我的目录」列表里本身就被隐藏了，放进来用户既看不到也删不掉；
+    - 逐级创建，**每一级都 realpath 校验仍落在父目录内**：父目录里若已有指向外部的
+      软链目录（``parent/x -> /etc``），直接 join 就会把文件写到系统目录里；
+    - 已存在的同名条目不是目录、或本身是软链时拒绝，不覆盖、不跟随；
+    - 层级上限 + 单段名长度上限（与 create-entry 共用 `_validate_path_segment_name`）。
+    """
+    parent_real = os.path.realpath(parent)
+    # 只把反斜杠归一成斜杠；不做 strip()——`name `（尾随空格）是合法目录名，
+    # 用 strip 会静默改名，用户看到服务端目录名和本地不一致。
+    raw = str(relative_path or "").replace("\\", "/")
+    if not raw.strip():
+        return parent_real, []
+
+    # 只挡真正的 Windows 绝对路径（`C:/x`、`C:\\x`）：POSIX 下 `a:b` 是合法文件名，
+    # 早先按 `^[a-zA-Z]:` 判会把它误拒。
+    if raw.startswith("/") or re.match(r"^[a-zA-Z]:[\\/]", raw):
+        raise HTTPException(status_code=400, detail="文件夹上传的路径必须是相对路径。")
+
+    parts = [seg for seg in raw.strip("/").split("/") if seg]
+    if not parts:
+        return parent_real, []
+    if len(parts) > MAX_UPLOAD_RELATIVE_DEPTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"文件夹层级过深（最多 {MAX_UPLOAD_RELATIVE_DEPTH} 层）。",
+        )
+    if reserved_top_names and parts[0] in reserved_top_names:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"「{parts[0]}」是系统保留目录，不能作为上传目标。"
+                "它是沙箱内部用的目录，放进去的文件在文件浏览器里看不到；"
+                "请先在本地把这个文件夹改名（例如 my-project）再整体上传。"
+            ),
+        )
+    for seg in parts:
+        if seg in (".", "..") or seg.startswith("."):
+            raise HTTPException(status_code=400, detail=f"文件夹名不合法：{seg}")
+        _validate_path_segment_name(seg, label="文件夹名")
+    if sum(len(seg.encode("utf-8", "surrogatepass")) + 1 for seg in parts) > MAX_UPLOAD_RELATIVE_PATH_LEN:
+        raise HTTPException(status_code=400, detail="上传路径过长。")
+
+    current = parent_real
+    created: List[str] = []
+    try:
+        for seg in parts:
+            current = os.path.join(current, seg)
+            if os.path.lexists(current):
+                if os.path.islink(current) or not os.path.isdir(current):
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"目标路径已存在同名文件或软链，无法写入：{seg}",
+                    )
+            else:
+                os.makedirs(current, mode=0o700, exist_ok=True)
+                created.append(current)
+            if not _is_path_within(current, parent_real):
+                raise HTTPException(
+                    status_code=403,
+                    detail="安全越权拦截：上传路径超出当前目录。",
+                )
+    except HTTPException:
+        # 失败回滚：只删本次自己建出来的空目录（已存在的目录一律不碰）
+        for path in reversed(created):
+            try:
+                os.rmdir(path)
+            except OSError:
+                break
+        raise
+    except OSError as exc:
+        for path in reversed(created):
+            try:
+                os.rmdir(path)
+            except OSError:
+                break
+        raise HTTPException(status_code=500, detail=f"创建上传目录失败: {exc}") from exc
+
+    return os.path.normpath(current), created
+
+
+def _prune_created_dirs(created: List[str]) -> None:
+    """删掉**本次上传自己创建**的空目录（由深到浅）。
+
+    只动 `created` 里的路径，绝不从目标目录一路 rmdir 到父目录：那样会把用户本来就有
+    的空目录一起删掉（上传一个超大文件失败，就删了人家建好的 `site/assets/`）。
+    `rmdir` 遇到非空即失败并停止——并发场景下别的请求刚写进文件时不会误删。
+    """
+    for path in reversed(created):
+        try:
+            os.rmdir(path)
+        except OSError:
+            break
 
 
 def _resolve_writable_dir_path(path: str, user_info: Dict[str, Any]) -> str:
@@ -1070,9 +1353,12 @@ def _is_protected_root_entry(norm_path: str, user_info: Dict[str, Any]) -> bool:
 
     只拦截根级结构，不误伤用户在项目子目录下自建的同名 `docs`/`uploads` 等目录。
     """
-    norm_base = os.path.normpath(get_base_dir())
-    workspaces_root = os.path.normpath(os.path.join(norm_base, "agent_workspaces"))
-    public_roots = {os.path.normpath(root) for root in get_public_fs_roots(norm_base)}
+    norm_base = canonical_fs_path(get_base_dir())
+    # agent_workspaces 自身也可能是挂载软链：用 realpath 口径，和 _resolve_owner_workspace_root 一致，
+    # 否则「任意用户工作区根不可删改」这一层会整体失效。
+    workspaces_root = _workspaces_root_realpath()
+    # 与 is_public_fs_path 同源（含被展示层去重隐藏的 data/skills 占位），保护范围不能比判定窄。
+    public_roots = {os.path.normpath(root) for root in get_public_path_prefixes(norm_base)}
 
     if norm_path in {norm_base, workspaces_root} or norm_path in public_roots:
         return True
@@ -1521,9 +1807,7 @@ async def copy_to_workspace(
             detail=f"文件大小超出 {_format_size_limit(_workspace_upload_max_bytes())} 上限",
         )
 
-    existing_files = await asyncio.to_thread(
-        count_files_under, target_dir, stop_above=MAX_FILES_PER_DIRECTORY
-    )
+    existing_files = await asyncio.to_thread(_count_files_for_limit, target_dir)
     if existing_files + 1 > MAX_FILES_PER_DIRECTORY:
         raise HTTPException(
             status_code=413,
@@ -1577,6 +1861,14 @@ async def copy_to_workspace(
 )
 async def upload_to_workspace(
     parent_path: str = Query(..., description="目标目录绝对路径"),
+    relative_path: Optional[str] = Query(
+        None,
+        description=(
+            "文件夹上传时该文件**所在目录**相对 parent_path 的路径（如 `website/src`，不含文件名）。"
+            "缺省等于直接上传到 parent_path；服务端逐级创建缺失目录并校验路径不出父目录。"
+            "文件名始终取 multipart 的 filename，两者不会互相覆盖。"
+        ),
+    ),
     file: UploadFile = File(...),
     user_info: Dict[str, Any] = Depends(require_api_key),
 ):
@@ -1586,7 +1878,8 @@ async def upload_to_workspace(
     if _is_any_trash_path(parent, user_info):
         raise HTTPException(status_code=403, detail="不能上传文件到回收站。")
 
-    # 扩展名校验必须早于任何写盘动作，避免「先落盘再拒绝」留下垃圾文件
+    # 扩展名与文件数校验都要**早于建目录**：403 / 413 是最常见的拒绝分支，
+    # 先逐级 makedirs 再拒绝会让被拒的请求在工作区里凭空留下一个空文件夹。
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext in FORBIDDEN_UPLOAD_EXTENSIONS:
         raise HTTPException(status_code=403, detail=f"禁止上传该类型文件: {ext}")
@@ -1596,9 +1889,7 @@ async def upload_to_workspace(
 
     # 文件个数按「目录累计」判：单文件上传没有次数限制，不判累计就等于没有上限
     # （循环上传一万个小文件，体积上限一次都不会触发，但 inode 会被吃光）。
-    existing_files = await asyncio.to_thread(
-        count_files_under, parent, stop_above=MAX_FILES_PER_DIRECTORY
-    )
+    existing_files = await asyncio.to_thread(_count_files_for_limit, parent)
     if existing_files + 1 > MAX_FILES_PER_DIRECTORY:
         raise HTTPException(
             status_code=413,
@@ -1608,9 +1899,41 @@ async def upload_to_workspace(
             ),
         )
 
+    # 文件夹上传：把相对路径解析成真实落盘目录（逐级建目录 + 软链/穿越防护）。
+    # `created_dirs` 是本次新建的目录，任何后续失败都只回滚这一份，绝不动用户既有目录。
+    # parent 正好是用户工作区根时，public / personal-skills 不能当上传目标：列表里已经隐藏了，
+    # 写进 public/docs 的内容在容器内还会被平台只读挂载遮住（等于丢文件）。
+    reserved_top_names = (
+        HIDDEN_PRIVATE_ROOT_DIR_NAMES if _is_user_workspace_root_dir(parent) else frozenset()
+    )
+    # 建目录/realpath 是阻塞 IO，跟上方 _count_files_for_limit、下方 open_upload_storage_file 一样进线程池
+    target_dir, created_dirs = await asyncio.to_thread(
+        _resolve_upload_target_dir, parent, relative_path, reserved_top_names=reserved_top_names
+    )
+    if _is_any_trash_path(target_dir, user_info):
+        await asyncio.to_thread(_prune_created_dirs, created_dirs)
+        raise HTTPException(status_code=403, detail="不能上传文件到回收站。")
+
     try:
-        target, handle = await asyncio.to_thread(open_upload_storage_file, parent, original_name)
+        target, handle = await asyncio.to_thread(open_upload_storage_file, target_dir, original_name)
+    except FileNotFoundError:
+        # 并发上传同一个新目录时，另一请求失败回滚会把「刚建好、还没写文件」的目录删掉。
+        # 重建前必须复校验仍在父目录内：这个窄窗口里目录若被换成软链，直接 open 就写到外面去了。
+        if not _is_path_within(target_dir, parent):
+            await asyncio.to_thread(_prune_created_dirs, created_dirs)
+            raise HTTPException(
+                status_code=403, detail="安全越权拦截：上传路径超出当前目录。"
+            )
+        try:
+            await asyncio.to_thread(os.makedirs, target_dir, mode=0o700, exist_ok=True)
+            target, handle = await asyncio.to_thread(
+                open_upload_storage_file, target_dir, original_name
+            )
+        except OSError as exc:
+            await asyncio.to_thread(_prune_created_dirs, created_dirs)
+            raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
     except OSError as exc:
+        await asyncio.to_thread(_prune_created_dirs, created_dirs)
         raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
 
     stored_name = os.path.basename(target)
@@ -1630,13 +1953,14 @@ async def upload_to_workspace(
             await asyncio.to_thread(handle.write, chunk)
         await asyncio.to_thread(handle.flush)
     except HTTPException:
-        # 超限即中止，并且不留下半截文件
+        # 超限即中止，并且不留下半截文件，也不留下这次新建的空目录
         if not handle.closed:
             await asyncio.to_thread(handle.close)
         try:
             os.remove(target)
         except OSError:
             pass
+        await asyncio.to_thread(_prune_created_dirs, created_dirs)
         raise
     except OSError as exc:
         if not handle.closed:
@@ -1645,6 +1969,7 @@ async def upload_to_workspace(
             os.remove(target)
         except OSError:
             pass
+        await asyncio.to_thread(_prune_created_dirs, created_dirs)
         raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
     finally:
         if not handle.closed:
@@ -1748,6 +2073,10 @@ async def search_files(
     q: str = Query(..., min_length=1, max_length=100, description="搜索关键词"),
     path: Optional[str] = Query(None, description="搜索起始目录，默认在全部授权目录内搜索"),
     max_results: int = Query(80, ge=1, le=200, description="最大返回条数"),
+    scope: Optional[Literal["public"]] = Query(
+        None,
+        description="范围限定：public=只在平台公共根内搜索（工作空间页「公共资源」视图用）",
+    ),
     user_info: Dict[str, Any] = Depends(require_api_key),
 ):
     keyword = q.strip().lower()
@@ -1755,22 +2084,40 @@ async def search_files(
         raise HTTPException(status_code=400, detail="搜索关键词不能为空。")
 
     base_dir = get_base_dir()
-    # 非管理员在虚拟根（data 根）下搜索时，应遍历全部授权目录而非 data 根本身
-    if path and is_fs_virtual_root(path, base_dir) and not is_fs_admin(user_info):
-        path = None
-
-    if path:
-        search_roots = [assert_path_allowed(os.path.abspath(path), user_info)]
-        search_root_label = search_roots[0]
-    elif is_fs_admin(user_info):
-        search_roots = [get_base_dir()]
-        search_root_label = search_roots[0]
+    if scope == "public":
+        # 「公共资源」视图里的搜索只能命中公共资源本身：走授权根汇总去搜，
+        # 会把本人私有目录里的同名文件一起返回，用户在公共资源页却点不到它。
+        if path and not is_fs_virtual_root(path, base_dir):
+            if not is_public_fs_path(path):
+                raise HTTPException(
+                    status_code=400,
+                    detail="公共范围搜索只能限定在平台公共目录内。",
+                )
+            search_roots = [assert_path_allowed(os.path.abspath(path), user_info)]
+        else:
+            search_roots = [root for root in get_public_fs_roots(base_dir) if os.path.isdir(root)]
+        search_root_label = base_dir
     else:
-        search_roots = [root for root in get_allowed_fs_roots(user_info) if os.path.isdir(root)]
-        search_root_label = get_base_dir()
+        # 非管理员在虚拟根（data 根）下搜索时，应遍历全部授权目录而非 data 根本身
+        if path and is_fs_virtual_root(path, base_dir) and not is_fs_admin(user_info):
+            path = None
+
+        if path:
+            search_roots = [assert_path_allowed(os.path.abspath(path), user_info)]
+            search_root_label = search_roots[0]
+        elif is_fs_admin(user_info):
+            search_roots = [get_base_dir()]
+            search_root_label = search_roots[0]
+        else:
+            search_roots = [root for root in get_allowed_fs_roots(user_info) if os.path.isdir(root)]
+            search_root_label = get_base_dir()
 
     if not search_roots:
         raise HTTPException(status_code=404, detail="没有可搜索的授权目录。")
+
+    # 公共范围搜索只能命中公共资源：`os.walk` 默认会跟进软链目录，
+    # 公共目录里若挂了指向私有区的软链，命中会被当成公共结果返回。
+    only_public = scope == "public"
 
     def _search_files_sync() -> tuple[List[FileItem], bool]:
         found: List[FileItem] = []
@@ -1783,12 +2130,23 @@ async def search_files(
                 if not is_path_allowed(norm_root, user_info):
                     dirs[:] = []
                     continue
+                if only_public and not is_public_fs_path(norm_root):
+                    dirs[:] = []
+                    continue
+                if only_public:
+                    dirs[:] = [d for d in dirs if is_public_fs_path(os.path.join(root, d))]
 
                 dirs[:] = sorted(
                     d
                     for d in dirs
                     if not d.startswith(".")
                     and d not in SEARCH_SKIP_DIR_NAMES
+                    # 列表里隐藏的沙箱内部目录，搜索也不能命中：否则「搜得到、列不出」，
+                    # 点进去还得手拼 ?path=。只在名字命中时才做父目录判定，避免每个目录都 realpath。
+                    and not (
+                        d in HIDDEN_PRIVATE_ROOT_DIR_NAMES
+                        and _is_user_workspace_root_dir(norm_root)
+                    )
                     and not is_forbidden_platform_skill_path(os.path.join(root, d), user_info)
                 )
 

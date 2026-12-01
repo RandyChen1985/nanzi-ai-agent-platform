@@ -35,7 +35,9 @@ def page() -> str:
 def test_strip_can_be_dismissed(component: str) -> None:
     """条上要有真的关闭按钮，点了整条消失。"""
     assert 'aria-label="关闭失败提示"' in component
-    assert 'v-if="!dismissed"' in component
+    # 渲染条件里除了「没被关掉」，还要「确实有失败」——否则关掉后仍会因为
+    # 一个空条重新出现
+    assert 'v-if="!dismissed && (apiCount > 0 || toolCount > 0)"' in component
     assert "const dismiss = () => {" in component
     assert "@click=\"dismiss\"" in component
 

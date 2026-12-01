@@ -1292,7 +1292,7 @@
           class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9995]"
           @click.self="closeConfirmDialog"
       >
-          <div class="bg-white rounded-xl p-6 w-full max-w-md shadow-2xl" role="dialog" aria-modal="true">
+          <div class="bg-white rounded-xl p-6 w-full max-w-lg shadow-2xl" role="dialog" aria-modal="true">
               <div class="flex items-start gap-3">
                   <div
                       :class="confirmDialog.tone === 'danger' ? 'bg-red-50 text-red-500' : 'bg-primary/5 text-primary'"
@@ -1329,7 +1329,7 @@
     <!-- Delete Confirmation Dialog -->
     <Teleport to="body">
       <div v-if="showDeleteDialog" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9990]" @click.self="showDeleteDialog = false">
-        <div class="bg-white rounded-lg p-6 w-full max-w-md">
+        <div class="bg-white rounded-lg p-6 w-full max-w-lg">
           <h2 class="text-xl font-bold mb-4 text-red-600">确认删除</h2>
           <p class="text-gray-700 mb-6">确定要删除角色 <strong>{{ roleToDelete?.name }}</strong> 吗？<br><span class="text-sm text-gray-500">删除后，关联该角色的用户将失去相关权限。</span></p>
           <div class="flex justify-end gap-3">

@@ -6,6 +6,9 @@ import {
 } from '@/utils/workspaceUploadQueue'
 import { uploadToWorkspaceDir } from '@/utils/workspaceFilePreview'
 
+/** 选中的文件；文件夹上传时带相对路径（`website/src/App.vue`）。 */
+export type WorkspaceFolderUploadFile = File & { relativePath?: string }
+
 const EMPTY_SNAPSHOT: WorkspaceUploadSnapshot = {
   tasks: [],
   aggregate: {
@@ -37,6 +40,7 @@ export function useWorkspaceUploadQueue(options?: { maxBytes?: number }) {
       maxBytes: configuredMaxBytes,
       upload: (file, uploadOptions) =>
         uploadToWorkspaceDir(uploadOptions.parentPath, file as File, {
+          relativePath: uploadOptions.relativePath,
           onProgress: uploadOptions.onProgress,
           onCommit: uploadOptions.onCommit,
           signal: uploadOptions.signal,
@@ -56,7 +60,8 @@ export function useWorkspaceUploadQueue(options?: { maxBytes?: number }) {
 
   return {
     snapshot,
-    enqueue: (files: File[], parentPath: string) => ensure().enqueue(files, parentPath),
+    enqueue: (files: WorkspaceFolderUploadFile[], parentPath: string) =>
+      ensure().enqueue(files, parentPath),
     cancel: (taskId: string) => queue.value?.cancel(taskId),
     retry: (taskId: string) => queue.value?.retry(taskId),
     clearCompleted: () => queue.value?.clearCompleted(),

@@ -976,7 +976,7 @@
         @click="showAllTagsModal = false"
       >
         <div 
-          class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 max-w-sm w-full p-4 shadow-xl transform transition-all space-y-4"
+          class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 max-w-lg w-full p-4 shadow-xl transform transition-all space-y-4"
           @click.stop
         >
           <div class="flex items-center justify-between">
