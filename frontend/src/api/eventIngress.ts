@@ -58,6 +58,19 @@ export interface InboundEvent {
   raw_preview?: string | null
   created_at?: string | null
   updated_at?: string | null
+  outcome_query_count?: number
+  outcome_query_last_at?: string | null
+}
+
+export interface OutcomeQueryLog {
+  id: string
+  http_status: number
+  deny_reason?: string | null
+  matched_rule?: string | null
+  event_status?: string | null
+  client_ip?: string | null
+  user_agent?: string | null
+  created_at?: string | null
 }
 
 export interface MappingAssistResult {
@@ -311,6 +324,14 @@ export const eventIngressApi = {
 
   getInboundEvent: (id: string) =>
     axios.get<{ data: InboundEvent }>(`/api/portal/inbound-events/${id}`).then(unwrapData),
+
+  listOutcomeQueries: (eventId: string, params?: { page?: number; size?: number }) =>
+    axios
+      .get<{ data: ListData<OutcomeQueryLog> }>(
+        `/api/portal/inbound-events/${encodeURIComponent(eventId)}/outcome-queries`,
+        { params },
+      )
+      .then(unwrapData),
 
   replayInboundEvent: (id: string) =>
     axios

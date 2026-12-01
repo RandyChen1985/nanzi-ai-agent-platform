@@ -163,6 +163,21 @@ def test_api_helper_dispatch_labels_and_ingest_builder():
     assert "/api/portal/event-sources" in api
     assert "/api/portal/event-routes" in api
     assert "/api/portal/inbound-events" in api
+    assert "listOutcomeQueries" in api
+    assert "OutcomeQueryLog" in api
+    assert "outcome_query_count" in api
+    assert "/outcome-queries" in api
+
+
+def test_inbound_detail_outcome_query_timeline():
+    """入站详情抽屉展示查结局访问时间线；列表行轻提示查询次数。"""
+    sources = _read(SOURCES)
+    assert "查结局记录" in sources
+    assert "对方还没有用密钥轮询过这条事件的结局" in sources
+    assert "已查结局" in sources
+    assert "listOutcomeQueries" in sources
+    assert "outcome_query_count" in sources
+    assert "outcomeQueryResultLabel" in sources
 
 
 def test_inbound_status_select_matches_source_key_input_height():
