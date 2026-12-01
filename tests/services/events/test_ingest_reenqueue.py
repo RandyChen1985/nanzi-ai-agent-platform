@@ -12,6 +12,9 @@ from app.services.events import ingest_service as ing
 
 pytestmark = pytest.mark.no_infrastructure
 
+_ALLOW_ALL_IP_POLICY = [{"pattern": "0.0.0.0", "action": "allow"}]
+_CLIENT_IP = "127.0.0.1"
+
 
 @pytest.mark.asyncio
 async def test_duplicate_still_queued_reenqueues(monkeypatch):
@@ -32,6 +35,7 @@ async def test_duplicate_still_queued_reenqueues(monkeypatch):
             "external_id": "data.id",
             "type_template": "order.{data.kind}",
         },
+        ip_policy_json=_ALLOW_ALL_IP_POLICY,
     )
 
     session = MagicMock()
@@ -56,6 +60,7 @@ async def test_duplicate_still_queued_reenqueues(monkeypatch):
         "erp",
         body,
         {"x-signature": "unused"},
+        client_ip=_CLIENT_IP,
     )
 
     assert isinstance(result, IngestResult)
@@ -84,6 +89,7 @@ async def test_duplicate_already_dispatched_does_not_reenqueue(monkeypatch):
             "external_id": "data.id",
             "type_template": "order.{data.kind}",
         },
+        ip_policy_json=_ALLOW_ALL_IP_POLICY,
     )
 
     session = MagicMock()
@@ -98,7 +104,11 @@ async def test_duplicate_already_dispatched_does_not_reenqueue(monkeypatch):
 
     body = b'{"data":{"id":"ord-2","kind":"paid"}}'
     result = await ing.ingest_webhook(
-        session, "erp", body, {"x-signature": "unused"}
+        session,
+        "erp",
+        body,
+        {"x-signature": "unused"},
+        client_ip=_CLIENT_IP,
     )
     assert result.duplicate is True
     assert result.queued is False
@@ -118,6 +128,7 @@ async def test_enqueue_failure_after_commit_leaves_queued(monkeypatch):
             "external_id": "data.id",
             "type_template": "order.{data.kind}",
         },
+        ip_policy_json=_ALLOW_ALL_IP_POLICY,
     )
     route = SimpleNamespace(id="route-a")
 
@@ -148,7 +159,11 @@ async def test_enqueue_failure_after_commit_leaves_queued(monkeypatch):
 
     body = b'{"data":{"id":"ord-new","kind":"paid"}}'
     result = await ing.ingest_webhook(
-        session, "erp", body, {"x-signature": "unused"}
+        session,
+        "erp",
+        body,
+        {"x-signature": "unused"},
+        client_ip=_CLIENT_IP,
     )
 
     assert result.queued is False  # enqueue failed

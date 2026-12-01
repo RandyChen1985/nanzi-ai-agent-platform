@@ -55,6 +55,7 @@ async def seeded_source_and_route():
                 verify_prefix=None,
                 secret_ref=f"plaintext:{SECRET}",
                 mapping_spec=_mapping_spec(),
+                ip_policy_json=[{"pattern": "0.0.0.0", "action": "allow"}],
             )
         )
         session.add(
@@ -206,6 +207,33 @@ async def test_ingest_ping_ignored_no_enqueue(
     assert data["queued"] is False
     assert data["event_id"] is None
     enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ingest_empty_ip_policy_403(client: AsyncClient, seeded_source_and_route):
+    async with AsyncSessionLocal() as session:
+        row = (
+            await session.execute(
+                select(EventSource).where(EventSource.source_key == SOURCE_KEY)
+            )
+        ).scalar_one()
+        row.ip_policy_json = None
+        await session.commit()
+
+    body = json.dumps(
+        {"data": {"id": "ord-ip-deny", "kind": "paid", "note": "n"}}
+    ).encode("utf-8")
+    resp = await client.post(
+        f"/api/v1/events/in/{SOURCE_KEY}",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            VERIFY_HEADER: _sign(body),
+        },
+    )
+    assert resp.status_code == 403, resp.text
+    detail = resp.json()["detail"]
+    assert "not allowed" in detail.lower() or "未在允许范围内" in detail
 
 
 @pytest.mark.asyncio
