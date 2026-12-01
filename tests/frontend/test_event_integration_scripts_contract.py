@@ -23,6 +23,7 @@ def test_bash_and_python_script_builders_exist():
     assert "buildIntegrationBashScript" in src
     assert "buildIntegrationPythonScript" in src
     assert "openssl dgst -sha256 -hmac" in src
+    assert "print $NF" in src  # 兼容裸 hex / HMAC-SHA256(...)= hex
     assert "Authorization: Bearer" in src
     assert "/api/v1/events/in/" in src
     assert "SOURCE_SECRET_PLACEHOLDER" in src
@@ -37,6 +38,7 @@ def test_bash_and_python_script_builders_exist():
     assert "whsec_" not in src
     guide = _read(GUIDE)
     assert "SOURCE_SECRET_PLACEHOLDER = '<SOURCE_SECRET>'" in guide
+    assert "print $NF" in guide
 
 
 def test_guide_has_three_step_script_summary():
