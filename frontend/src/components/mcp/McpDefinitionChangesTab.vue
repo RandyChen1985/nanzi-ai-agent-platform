@@ -75,6 +75,15 @@ const statusFilter = ref<StatusFilter>('pending')
 const serverFilter = ref('')
 const kindFilter = ref('')
 const days = ref(7)
+/** 移动端默认收起次要下拉筛选（服务/类型/时间），保留 1 行状态横滑 + 筛选开关 */
+const mobileFiltersOpen = ref(false)
+const mobileExtraFilterCount = computed(() => {
+  let n = 0
+  if (serverFilter.value) n += 1
+  if (kindFilter.value) n += 1
+  if (days.value !== 7) n += 1
+  return n
+})
 
 const KIND_LABELS: Record<string, string> = {
   description_changed: '描述变更',
@@ -268,9 +277,29 @@ defineExpose({ refresh: refreshAll })
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col gap-3">
-    <!-- 四张统计卡：第一张回答「要不要现在处理」，最后一张回答「有没有服务根本没被盯着」 -->
-    <div class="grid shrink-0 grid-cols-2 gap-2.5 lg:grid-cols-4">
+  <div class="flex min-h-0 flex-1 flex-col gap-2.5 md:gap-3">
+    <!-- 移动端 1 行 4 列紧凑统计条（释放首屏高度） -->
+    <div class="grid shrink-0 grid-cols-4 divide-x divide-gray-100 rounded-lg border border-gray-200 bg-white text-center shadow-xs md:hidden">
+      <div class="px-1 py-2">
+        <div class="text-[10px] text-gray-400">待确认</div>
+        <div class="mt-0.5 text-sm font-extrabold tabular-nums text-violet-700">{{ pendingCount }}</div>
+      </div>
+      <div class="px-1 py-2">
+        <div class="text-[10px] text-gray-400">破坏性</div>
+        <div class="mt-0.5 text-sm font-extrabold tabular-nums text-red-600">{{ breakingPending }}</div>
+      </div>
+      <div class="px-1 py-2">
+        <div class="text-[10px] text-gray-400">已应用</div>
+        <div class="mt-0.5 text-sm font-extrabold tabular-nums text-slate-700">{{ counts.applied }}</div>
+      </div>
+      <div class="px-1 py-2">
+        <div class="text-[10px] text-gray-400">覆盖</div>
+        <div class="mt-0.5 text-sm font-extrabold tabular-nums text-slate-700">{{ probeCoverage.covered }}/{{ probeCoverage.total }}</div>
+      </div>
+    </div>
+
+    <!-- 桌面端四张统计卡：第一张回答「要不要现在处理」，最后一张回答「有没有服务根本没被盯着」 -->
+    <div class="hidden shrink-0 grid-cols-2 gap-2.5 md:grid lg:grid-cols-4">
       <div class="rounded-lg border border-gray-200 bg-white px-3.5 py-2.5 shadow-xs">
         <div class="flex items-center gap-1.5 text-[10px] text-gray-500">
           <ClockIcon class="h-3 w-3 text-violet-500" />待确认变更
@@ -302,72 +331,96 @@ defineExpose({ refresh: refreshAll })
     </div>
 
     <!-- 筛选条 -->
-    <div class="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-xs">
-      <div class="inline-flex rounded-md border border-gray-200 bg-gray-100/80 p-0.5">
+    <div class="flex shrink-0 flex-col gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-xs md:flex-row md:flex-wrap md:items-center">
+      <div class="flex items-center gap-2 md:contents">
+        <div class="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] md:flex-none [&::-webkit-scrollbar]:hidden">
+          <div class="inline-flex shrink-0 rounded-md border border-gray-200 bg-gray-100/80 p-0.5">
+            <button
+              v-for="option in [
+                { key: 'pending', label: '待确认' },
+                { key: 'applied', label: '已应用' },
+                { key: 'dismissed', label: '已忽略' },
+                { key: 'all', label: '全部' },
+              ]"
+              :key="option.key"
+              type="button"
+              class="shrink-0 whitespace-nowrap rounded px-2.5 py-1 text-[11.5px] font-semibold transition-colors"
+              :class="statusFilter === option.key
+                ? (option.key === 'pending' ? 'bg-violet-600 text-white shadow-xs' : 'bg-white text-slate-800 shadow-xs')
+                : 'text-gray-500 hover:text-slate-800'"
+              @click="statusFilter = option.key as StatusFilter"
+            >{{ option.label }}<template v-if="option.key === 'pending' && pendingCount"> {{ pendingCount }}</template></button>
+          </div>
+        </div>
         <button
-          v-for="option in [
-            { key: 'pending', label: '待确认' },
-            { key: 'applied', label: '已应用' },
-            { key: 'dismissed', label: '已忽略' },
-            { key: 'all', label: '全部' },
-          ]"
-          :key="option.key"
           type="button"
-          class="rounded px-2.5 py-1 text-[11.5px] font-semibold transition-colors"
-          :class="statusFilter === option.key
-            ? (option.key === 'pending' ? 'bg-violet-600 text-white shadow-xs' : 'bg-white text-slate-800 shadow-xs')
-            : 'text-gray-500 hover:text-slate-800'"
-          @click="statusFilter = option.key as StatusFilter"
-        >{{ option.label }}<template v-if="option.key === 'pending' && pendingCount"> {{ pendingCount }}</template></button>
+          class="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-semibold transition-colors md:hidden"
+          :class="mobileExtraFilterCount > 0 ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-gray-300 bg-white text-slate-600'"
+          :aria-expanded="mobileFiltersOpen"
+          @click="mobileFiltersOpen = !mobileFiltersOpen"
+        >
+          筛选
+          <span
+            v-if="mobileExtraFilterCount > 0"
+            class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-violet-600 px-1 text-[10px] font-bold text-white"
+          >{{ mobileExtraFilterCount }}</span>
+        </button>
       </div>
 
-      <select
-        v-model="serverFilter"
-        class="rounded-md border border-gray-300 bg-white py-1 pl-2 pr-6 text-[11.5px] text-slate-700 focus:border-violet-400 focus:outline-none focus:ring-1 focus:ring-violet-300"
-        aria-label="按服务筛选"
+      <!-- md:flex-1 让这一行吃掉整行剩余宽度，否则「共 N 条记录」的 ml-auto 在内容宽度
+           容器里没有可分配空间，桌面端会从行尾漂到「刷新」按钮右边紧贴。 -->
+      <div
+        class="flex-wrap items-center gap-2 md:flex md:flex-1"
+        :class="mobileFiltersOpen ? 'flex' : 'hidden'"
       >
-        <option value="">全部服务</option>
-        <option v-for="server in serverOptions" :key="server.id" :value="server.id">{{ server.name }}</option>
-      </select>
+        <select
+          v-model="serverFilter"
+          class="w-full rounded-md border border-gray-300 bg-white py-1 pl-2 pr-6 text-[11.5px] text-slate-700 focus:border-violet-400 focus:outline-none focus:ring-1 focus:ring-violet-300 md:w-auto"
+          aria-label="按服务筛选"
+        >
+          <option value="">全部服务</option>
+          <option v-for="server in serverOptions" :key="server.id" :value="server.id">{{ server.name }}</option>
+        </select>
 
-      <select
-        v-model="kindFilter"
-        class="rounded-md border border-gray-300 bg-white py-1 pl-2 pr-6 text-[11.5px] text-slate-700 focus:border-violet-400 focus:outline-none focus:ring-1 focus:ring-violet-300"
-        aria-label="按变更类型筛选"
-      >
-        <option value="">全部类型</option>
-        <option value="description">描述变更</option>
-        <option value="param">参数变更</option>
-        <option value="tool">工具增删与标注</option>
-      </select>
+        <select
+          v-model="kindFilter"
+          class="min-w-0 flex-1 rounded-md border border-gray-300 bg-white py-1 pl-2 pr-6 text-[11.5px] text-slate-700 focus:border-violet-400 focus:outline-none focus:ring-1 focus:ring-violet-300 md:flex-none"
+          aria-label="按变更类型筛选"
+        >
+          <option value="">全部类型</option>
+          <option value="description">描述变更</option>
+          <option value="param">参数变更</option>
+          <option value="tool">工具增删与标注</option>
+        </select>
 
-      <select
-        v-model.number="days"
-        class="rounded-md border border-gray-300 bg-white py-1 pl-2 pr-6 text-[11.5px] text-slate-700 focus:border-violet-400 focus:outline-none focus:ring-1 focus:ring-violet-300"
-        aria-label="时间范围"
-      >
-        <option :value="7">近 7 天</option>
-        <option :value="30">近 30 天</option>
-        <option :value="90">近 90 天</option>
-        <option :value="365">近一年</option>
-      </select>
+        <select
+          v-model.number="days"
+          class="min-w-0 flex-1 rounded-md border border-gray-300 bg-white py-1 pl-2 pr-6 text-[11.5px] text-slate-700 focus:border-violet-400 focus:outline-none focus:ring-1 focus:ring-violet-300 md:flex-none"
+          aria-label="时间范围"
+        >
+          <option :value="7">近 7 天</option>
+          <option :value="30">近 30 天</option>
+          <option :value="90">近 90 天</option>
+          <option :value="365">近一年</option>
+        </select>
 
-      <button
-        type="button"
-        class="inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-[11.5px] text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60"
-        :disabled="loading"
-        @click="refreshAll"
-      >
-        <ArrowPathIcon class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />刷新
-      </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-[11.5px] text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60"
+          :disabled="loading"
+          @click="refreshAll"
+        >
+          <ArrowPathIcon class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />刷新
+        </button>
 
-      <span class="ml-auto text-[11px] text-gray-400">{{ total }} 条记录</span>
+        <span class="ml-auto text-[11px] text-gray-400">{{ total }} 条记录</span>
+      </div>
     </div>
 
-    <!-- 表格 -->
+    <!-- 表格（桌面 7 列宽表 / 移动端原生变更卡片流） -->
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-xs">
       <div
-        class="grid shrink-0 items-center gap-2.5 border-b border-gray-200 bg-gray-50 px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-gray-500"
+        class="hidden shrink-0 items-center gap-2.5 border-b border-gray-200 bg-gray-50 px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-gray-500 md:grid"
         style="grid-template-columns: 22px 170px 230px minmax(150px, 1fr) 90px 80px 92px"
       >
         <span></span>
@@ -381,13 +434,59 @@ defineExpose({ refresh: refreshAll })
 
       <div class="min-h-0 flex-1 overflow-y-auto">
         <div v-if="loading && !items.length" class="py-12 text-center text-xs text-gray-400">加载中…</div>
-        <div v-else-if="!items.length" class="py-12 text-center text-xs text-gray-400">
+        <div v-else-if="!items.length" class="px-4 py-12 text-center text-xs text-gray-400">
           该筛选下没有记录。夜间巡检每天 04:30 比对一次远端 tools/list；也可以在服务内抽屉里点「立即探测」。
         </div>
 
         <div v-for="item in items" :key="item.id" class="border-b border-gray-100 last:border-b-0">
+          <!-- 移动端卡片行：零裁切、全宽阅读 -->
           <div
-            class="grid cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-[12px] transition-colors hover:bg-gray-50"
+            class="flex cursor-pointer items-start gap-2.5 px-3 py-2.5 transition-colors md:hidden"
+            :class="item.status === 'pending' ? 'bg-violet-50/35' : 'bg-white'"
+            @click="toggleExpand(item.id)"
+          >
+            <input
+              v-if="item.status === 'pending'"
+              type="checkbox"
+              class="mt-1 h-4 w-4 shrink-0 rounded border-gray-300 text-violet-600 focus:ring-violet-400"
+              :checked="picked.has(item.id)"
+              :aria-label="`选择 ${item.tool_short_name}`"
+              @click.stop
+              @change="togglePick(item.id)"
+            />
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="flex min-w-0 items-center gap-1">
+                  <component
+                    :is="expanded.has(item.id) ? ChevronDownIcon : ChevronRightIcon"
+                    class="h-3.5 w-3.5 shrink-0 text-gray-400"
+                  />
+                  <span class="truncate font-mono text-xs font-bold text-slate-800">{{ item.tool_short_name }}</span>
+                </span>
+                <span class="shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-bold" :class="SEVERITY_META[item.severity]?.cls">
+                  {{ SEVERITY_META[item.severity]?.label || item.severity }}
+                </span>
+              </div>
+              <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
+                <span class="truncate font-mono">{{ item.server_name || item.server_id }}</span>
+                <span class="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[9px] font-semibold text-violet-700">
+                  {{ KIND_LABELS[item.change_kind] || item.change_kind }}
+                </span>
+                <span
+                  class="rounded px-1.5 py-0.5 text-[9px] font-semibold"
+                  :class="item.status === 'pending'
+                    ? 'bg-violet-100 text-violet-700'
+                    : (item.status === 'applied' ? 'bg-emerald-50 text-emerald-600' : 'bg-gray-100 text-gray-500')"
+                >{{ STATUS_LABELS[item.status] }}</span>
+                <span class="ml-auto tabular-nums text-gray-400">{{ formatTime(item.detected_at) }}</span>
+              </div>
+              <p class="mt-1 text-xs leading-snug text-slate-600">{{ item.summary }}</p>
+            </div>
+          </div>
+
+          <!-- 桌面端 7 列行 -->
+          <div
+            class="hidden cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-[12px] transition-colors hover:bg-gray-50 md:grid"
             :class="item.status === 'pending' ? 'bg-violet-50/30' : ''"
             style="grid-template-columns: 22px 170px 230px minmax(150px, 1fr) 90px 80px 92px"
             @click="toggleExpand(item.id)"
@@ -433,18 +532,18 @@ defineExpose({ refresh: refreshAll })
             <span class="text-[10.5px] tabular-nums text-gray-400">{{ formatTime(item.detected_at) }}</span>
           </div>
 
-          <div v-if="expanded.has(item.id)" class="border-b border-gray-100 bg-gray-50/60 px-3.5 py-3 pl-12">
+          <div v-if="expanded.has(item.id)" class="border-b border-gray-100 bg-gray-50/60 px-3 py-3 md:px-3.5 md:pl-12">
             <McpDefinitionChangeDetail :change="item" />
-            <div v-if="item.status === 'pending'" class="mt-2 flex gap-2">
+            <div v-if="item.status === 'pending'" class="mt-2.5 grid grid-cols-2 gap-2 md:flex">
               <button
                 type="button"
-                class="rounded border border-violet-300 bg-violet-600 px-2 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-wait disabled:opacity-60"
+                class="rounded-md border border-violet-300 bg-violet-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-wait disabled:opacity-60 md:rounded md:px-2 md:py-1 md:text-[11px]"
                 :disabled="acting"
                 @click="applyChange([item.id])"
               >应用这一项</button>
               <button
                 type="button"
-                class="rounded border border-gray-300 bg-white px-2 py-1 text-[11px] text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60"
+                class="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60 md:rounded md:px-2 md:py-1 md:text-[11px]"
                 :disabled="acting"
                 @click="dismissChange([item.id])"
               >忽略</button>
@@ -456,22 +555,24 @@ defineExpose({ refresh: refreshAll })
         </div>
       </div>
 
-      <div class="flex shrink-0 items-center gap-2 border-t border-gray-200 bg-gray-50 px-3.5 py-2 text-[11.5px] text-gray-600">
-        <span>
-          已选 <b class="text-slate-800">{{ picked.size }}</b> 项<template v-if="pickedBreaking.length">（含 <span class="text-red-600">{{ pickedBreaking.length }} 项破坏性</span>）</template>
-        </span>
-        <button v-if="statusFilter === 'pending'" type="button" class="text-violet-600 hover:underline" @click="pickAll">全选本页</button>
-        <button v-if="picked.size" type="button" class="text-gray-400 hover:underline" @click="picked = new Set()">清空</button>
-        <div class="ml-auto flex gap-2">
+      <div class="flex shrink-0 flex-col gap-2 border-t border-gray-200 bg-gray-50 px-3 py-2.5 text-[11.5px] text-gray-600 md:flex-row md:items-center md:px-3.5 md:py-2">
+        <div class="flex items-center gap-2">
+          <span>
+            已选 <b class="text-slate-800">{{ picked.size }}</b> 项<template v-if="pickedBreaking.length">（含 <span class="text-red-600">{{ pickedBreaking.length }} 项破坏性</span>）</template>
+          </span>
+          <button v-if="statusFilter === 'pending'" type="button" class="text-violet-600 hover:underline" @click="pickAll">全选本页</button>
+          <button v-if="picked.size" type="button" class="text-gray-400 hover:underline" @click="picked = new Set()">清空</button>
+        </div>
+        <div class="grid grid-cols-2 gap-2 md:ml-auto md:flex">
           <button
             type="button"
-            class="rounded border border-gray-300 bg-white px-2.5 py-1 text-[11.5px] text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 md:rounded md:py-1 md:text-[11.5px]"
             :disabled="!picked.size || acting"
             @click="dismissChange(Array.from(picked))"
           >忽略所选</button>
           <button
             type="button"
-            class="rounded border border-violet-300 bg-violet-600 px-2.5 py-1 text-[11.5px] font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-md border border-violet-300 bg-violet-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50 md:rounded md:py-1 md:text-[11.5px]"
             :disabled="!picked.size || acting"
             @click="applyChange(Array.from(picked))"
           >应用所选</button>

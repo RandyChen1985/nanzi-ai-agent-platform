@@ -221,8 +221,34 @@ onMounted(() => {
 
 <template>
   <div class="flex flex-col h-full overflow-hidden bg-white rounded-xl border border-gray-200 shadow-xs">
-    <!-- 顶部大盘指标卡 -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 px-6 py-4 bg-slate-50/60 border-b border-gray-200 shrink-0">
+    <!-- 移动端 1 行 4 列紧凑指标条（释放首屏高度给日志流） -->
+    <div class="grid shrink-0 grid-cols-4 divide-x divide-gray-100 border-b border-gray-200 bg-white text-center md:hidden">
+      <div class="px-1 py-2">
+        <div class="text-[10px] text-gray-400">调用量</div>
+        <div class="mt-0.5 text-sm font-bold tabular-nums text-gray-900">{{ metrics.total_calls.toLocaleString() }}</div>
+      </div>
+      <div class="px-1 py-2">
+        <div class="text-[10px] text-gray-400">成功率</div>
+        <div
+          class="mt-0.5 text-sm font-bold tabular-nums"
+          :class="metrics.success_rate >= 95 ? 'text-emerald-600' : metrics.success_rate >= 80 ? 'text-amber-600' : 'text-rose-600'"
+        >{{ metrics.success_rate }}%</div>
+      </div>
+      <div class="px-1 py-2">
+        <div class="text-[10px] text-gray-400">平均耗时</div>
+        <div class="mt-0.5 text-sm font-bold tabular-nums text-primary">{{ metrics.avg_latency_ms }}<span class="text-[9px] font-normal text-gray-400">ms</span></div>
+      </div>
+      <div class="px-1 py-2">
+        <div class="text-[10px] text-gray-400">失败</div>
+        <div
+          class="mt-0.5 text-sm font-bold tabular-nums"
+          :class="metrics.failed_calls > 0 ? 'text-rose-600' : 'text-gray-700'"
+        >{{ metrics.failed_calls }}</div>
+      </div>
+    </div>
+
+    <!-- 桌面端大盘指标卡 -->
+    <div class="hidden md:grid md:grid-cols-4 gap-3 px-6 py-4 bg-slate-50/60 border-b border-gray-200 shrink-0">
       <div class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-2xs">
         <div class="flex items-center justify-between">
           <span class="text-xs font-medium text-gray-500">周期调用总量</span>
@@ -428,7 +454,7 @@ onMounted(() => {
     </div>
 
     <!-- 流水列表区（可滚动） -->
-    <div class="flex-1 overflow-y-auto bg-slate-50/50 p-4">
+    <div class="flex-1 overflow-y-auto bg-slate-50/50 p-2.5 sm:p-4">
       <div v-if="loading && logs.length === 0" class="flex flex-col items-center justify-center h-64 text-gray-400">
         <ArrowPathIcon class="h-8 w-8 animate-spin text-primary mb-2" />
         <p class="text-xs">正在查询 MCP 出站审计记录...</p>
@@ -503,17 +529,17 @@ onMounted(() => {
             </div>
 
             <!-- 右侧时间与调用方摘要 -->
-            <div class="flex items-center gap-4 text-xs text-gray-500">
-              <div class="text-right">
+            <div class="flex w-full items-center justify-between gap-3 border-t border-gray-100 pt-2 text-xs text-gray-500 sm:w-auto sm:justify-end sm:gap-4 sm:border-t-0 sm:pt-0">
+              <div class="min-w-0 text-left sm:text-right">
                 <div class="font-mono text-gray-700 text-xs">{{ formatTime(item.created_at) }}</div>
-                <div class="text-[11px] text-gray-400 mt-0.5">
+                <div class="mt-0.5 truncate text-[11px] text-gray-400">
                   <span v-if="item.agent_name || item.agent_id" class="mr-1">Agent: {{ item.agent_name || item.agent_id?.substring(0, 8) }}</span>
                   <span v-if="item.user_name || item.user_id">User: {{ item.user_name || item.user_id?.substring(0, 8) }}</span>
                 </div>
               </div>
               <button
                 type="button"
-                class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-50 font-medium transition-colors"
+                class="shrink-0 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-50 font-medium transition-colors"
               >
                 {{ expandedRowIds.has(item.id) ? '收起明细' : '查看明细' }}
               </button>
@@ -616,9 +642,9 @@ onMounted(() => {
     </div>
 
     <!-- 底栏分页控制条 -->
-    <div class="px-6 py-3.5 border-t border-gray-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-white px-3 py-2.5 sm:px-6 sm:py-3.5">
       <div class="text-xs text-gray-500">
-        共 <span class="font-bold text-gray-800">{{ total }}</span> 条全平台审计日志，当前第 {{ page }} / {{ totalPages }} 页
+        共 <span class="font-bold text-gray-800">{{ total }}</span> 条<span class="hidden sm:inline">全平台审计日志，当前第 {{ page }} / {{ totalPages }} 页</span>
       </div>
 
       <div class="flex items-center gap-2">

@@ -1,0 +1,2173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MCP 工具集（/dashboard/mcp）· 移动端响应式优化方案对比</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --border: #e2e8f0;
+      --border-soft: #f1f5f9;
+      --text: #0f172a;
+      --text-2: #475569;
+      --text-3: #94a3b8;
+      --primary: #4f46e5;
+      --primary-dark: #4338ca;
+      --primary-soft: #eef2ff;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --rose: #e11d48;
+      --rose-soft: #fff1f2;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Inter", sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 顶部原型控制台 */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+    }
+    .proto-header-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .proto-title-wrap h1 {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .proto-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .proto-title-wrap p {
+      font-size: 12px;
+      color: var(--text-2);
+      margin-top: 2px;
+    }
+
+    .scene-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      background: #e2e8f0;
+      padding: 4px;
+      border-radius: 10px;
+    }
+    .scene-tab {
+      border: 0;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .scene-tab:hover { color: var(--text); }
+    .scene-tab.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+
+    /* 摘要说明条 */
+    .summary-strip {
+      max-width: 1440px;
+      margin: 14px auto 0;
+      padding: 0 20px;
+    }
+    .summary-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .summary-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .pill-bad { background: var(--rose-soft); color: var(--rose); border: 1px solid #fecdd3; }
+    .pill-a { background: var(--primary-soft); color: var(--primary-dark); border: 1px solid #c7d2fe; }
+    .pill-b { background: var(--emerald-soft); color: var(--emerald); border: 1px solid #a7f3d0; }
+    .hint-text { color: var(--text-2); font-size: 12px; }
+
+    /* 三屏并排区 */
+    .stage {
+      max-width: 1440px;
+      margin: 16px auto 32px;
+      padding: 0 20px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(360px, 410px));
+      justify-content: center;
+      gap: 22px;
+      align-items: start;
+    }
+    @media (max-width: 1220px) {
+      .stage { grid-template-columns: repeat(auto-fit, minmax(360px, 396px)); }
+    }
+
+    .column-head {
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .column-title {
+      font-size: 14px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .tag-rec {
+      font-size: 10px;
+      font-weight: 700;
+      background: var(--primary);
+      color: #fff;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .tag-curr {
+      font-size: 10px;
+      font-weight: 700;
+      background: #fee2e2;
+      color: #b91c1c;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .tag-alt {
+      font-size: 10px;
+      font-weight: 700;
+      background: #d1fae5;
+      color: #047857;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .column-sub {
+      font-size: 11px;
+      color: var(--text-2);
+      margin-bottom: 10px;
+      min-height: 32px;
+    }
+
+    /* 手机边框 390 x 760 模拟视口 */
+    .phone-frame {
+      width: 390px;
+      max-width: 100%;
+      height: 760px;
+      background: #f8fafc;
+      border-radius: 34px;
+      border: 9px solid #0f172a;
+      box-shadow: 0 20px 45px -15px rgba(15, 23, 42, 0.25);
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    .phone-status {
+      height: 28px;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #0f172a;
+      flex-shrink: 0;
+    }
+    .phone-appbar {
+      height: 44px;
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      flex-shrink: 0;
+    }
+    .appbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .hamburger {
+      width: 28px; height: 28px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      display: grid; place-items: center;
+      font-size: 13px; color: #475569; background: #fff;
+    }
+    .appbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: #64748b;
+    }
+    .avatar-dot {
+      width: 24px; height: 24px;
+      border-radius: 999px;
+      background: #4f46e5;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+    }
+
+    .phone-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+    .scroll-area {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .scroll-area::-webkit-scrollbar { width: 4px; }
+    .scroll-area::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+
+    /* 通用 UI 原子样式 */
+    .pad-0 { padding: 0; }
+    .pad-sm { padding: 8px 12px; }
+    .pad-card { padding: 10px 12px; }
+
+    .h1-dup {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 0 4px;
+    }
+    .h1-dup span.t { font-size: 18px; font-weight: 800; }
+    .h1-dup span.b {
+      font-size: 10px; font-weight: 700;
+      background: var(--primary-soft); color: var(--primary-dark);
+      padding: 2px 7px; border-radius: 999px;
+    }
+
+    .scope-tabs {
+      display: flex;
+      align-items: center;
+      overflow-x: auto;
+      border-bottom: 1px solid #e2e8f0;
+      background: #fff;
+      scrollbar-width: none;
+      flex-shrink: 0;
+    }
+    .scope-tabs::-webkit-scrollbar { display: none; }
+    .scope-tab {
+      flex-shrink: 0;
+      border: 0;
+      background: transparent;
+      padding: 9px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #64748b;
+      border-bottom: 2px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .scope-tab.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 700; }
+    .scope-tab.active-violet { color: var(--violet); border-bottom-color: var(--violet); font-weight: 700; }
+    .cnt-pill {
+      font-size: 10px; font-weight: 700;
+      padding: 1px 6px; border-radius: 999px;
+      background: #f1f5f9; color: #475569;
+    }
+    .scope-tab.active .cnt-pill { background: var(--primary-soft); color: var(--primary); }
+
+    .chips-row {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex-shrink: 0;
+    }
+    .chips-row::-webkit-scrollbar { display: none; }
+    .chip {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      color: #475569;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .chip.active-em { background: var(--emerald); color: #fff; border-color: var(--emerald); }
+    .chip.active-pri { background: var(--primary-soft); color: var(--primary-dark); border-color: #c7d2fe; }
+    .chip.active-amber { background: var(--amber-soft); color: #b45309; border-color: #fde68a; }
+    .chip.active-violet { background: var(--violet-soft); color: var(--violet); border-color: #ddd6fe; }
+
+    .card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 5px;
+      white-space: nowrap;
+    }
+    .b-gray { background: #f1f5f9; color: #475569; }
+    .b-green { background: #dcfce7; color: #15803d; }
+    .b-amber { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+    .b-violet { background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe; }
+    .b-rose { background: #ffe4e6; color: #be123c; border: 1px solid #fecdd3; }
+    .b-pri { background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe; }
+
+    .btn {
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #334155;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 6px 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: all 0.12s;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-pri { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-em { background: var(--emerald); color: #fff; border-color: var(--emerald); }
+    .btn-violet { background: var(--violet); color: #fff; border-color: var(--violet); }
+    .btn-rose { background: #fff; color: var(--rose); border-color: #fecdd3; }
+    .btn-ghost { background: #f8fafc; border-color: #e2e8f0; color: #475569; }
+    .btn-icon { width: 32px; height: 32px; padding: 0; }
+    .btn-icon-sm { width: 28px; height: 28px; padding: 0; }
+
+    .switch {
+      width: 30px; height: 17px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      position: relative;
+      display: inline-block;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .switch.on { background: var(--primary); }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px; left: 2px;
+      width: 13px; height: 13px;
+      border-radius: 999px;
+      background: #fff;
+      transition: transform 0.15s;
+    }
+    .switch.on::after { transform: translateX(13px); }
+
+    .search-input {
+      width: 100%;
+      height: 32px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 0 10px 0 28px;
+      font-size: 12px;
+      background: #fff;
+      color: var(--text);
+      outline: none;
+    }
+    .search-wrap {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+    }
+    .search-ico {
+      position: absolute;
+      left: 8px; top: 50%;
+      transform: translateY(-50%);
+      font-size: 12px; color: #94a3b8;
+      pointer-events: none;
+    }
+
+    /* 痛点标注红气泡 */
+    .bug-note {
+      background: #fff1f2;
+      border: 1px dashed #fda4af;
+      color: #9f1239;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 10.5px;
+      line-height: 1.4;
+      margin: 6px 8px;
+    }
+    .bug-note b { color: #be123c; }
+    .good-note {
+      background: #eef2ff;
+      border: 1px dashed #a5b4fc;
+      color: #3730a3;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 10.5px;
+      line-height: 1.4;
+      margin: 6px 0;
+    }
+
+    /* 手机内部 Bottom Sheet */
+    .sheet-mask {
+      position: absolute;
+      inset: 0;
+      z-index: 40;
+      background: rgba(15, 23, 42, 0.45);
+      display: none;
+      align-items: flex-end;
+    }
+    .sheet-mask.open { display: flex; }
+    .sheet-panel {
+      width: 100%;
+      background: #fff;
+      border-radius: 18px 18px 0 0;
+      padding: 10px 14px 18px;
+      box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.18);
+      max-height: 78%;
+      overflow-y: auto;
+      animation: slideUp 0.16s ease-out;
+    }
+    @keyframes slideUp {
+      from { transform: translateY(18px); opacity: 0.6; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .sheet-handle {
+      width: 36px; height: 4px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      margin: 0 auto 10px;
+    }
+    .sheet-title {
+      font-size: 13px;
+      font-weight: 800;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sheet-item {
+      width: 100%;
+      border: 0;
+      background: #fff;
+      padding: 11px 10px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #1e293b;
+      cursor: pointer;
+      text-align: left;
+    }
+    .sheet-item:hover { background: #f8fafc; }
+    .sheet-item.danger { color: var(--rose); }
+    .sheet-item small { display: block; font-size: 11px; font-weight: 400; color: #64748b; }
+
+    /* 现状里的桌面悬空菜单复现 */
+    .desktop-popover {
+      position: absolute;
+      right: 14px;
+      top: 295px;
+      width: 176px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      box-shadow: 0 12px 24px rgba(15, 23, 42, 0.16);
+      padding: 4px;
+      z-index: 30;
+      display: none;
+    }
+    .desktop-popover.open { display: block; }
+    .desktop-popover button {
+      width: 100%; border: 0; background: transparent; text-align: left;
+      padding: 6px 8px; font-size: 11px; font-weight: 600; color: #334155;
+      border-radius: 6px; cursor: pointer;
+    }
+    .desktop-popover button:hover { background: #f1f5f9; }
+
+    /* 底部对比表 */
+    .compare-wrap {
+      max-width: 1440px;
+      margin: 0 auto 48px;
+      padding: 0 20px;
+    }
+    .compare-box {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .compare-box h2 {
+      font-size: 14px;
+      font-weight: 800;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fafc;
+    }
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .compare-table th, .compare-table td {
+      padding: 10px 14px;
+      border-bottom: 1px solid #f1f5f9;
+      text-align: left;
+      vertical-align: top;
+    }
+    .compare-table th {
+      background: #f8fafc;
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+    }
+    .compare-table tr:last-child td { border-bottom: 0; }
+    .mono { font-family: var(--mono); }
+    .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .scene-view { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
+    .scene-view.active { display: flex; }
+
+    /* 代码块 */
+    .code-box {
+      position: relative;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      line-height: 1.5;
+      overflow-x: auto;
+    }
+    .copy-btn-vis {
+      position: absolute;
+      top: 6px; right: 6px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #e2e8f0;
+      border-radius: 6px;
+      font-size: 10px;
+      padding: 3px 7px;
+      cursor: pointer;
+    }
+    .copy-btn-hidden {
+      position: absolute;
+      top: 6px; right: 6px;
+      border: 1px dashed #fda4af;
+      background: rgba(225, 29, 72, 0.2);
+      color: #fda4af;
+      border-radius: 6px;
+      font-size: 9.5px;
+      padding: 2px 6px;
+      pointer-events: none;
+    }
+
+    /* 7 列固定宽表（现状复现） */
+    .broken-grid {
+      display: grid;
+      grid-template-columns: 20px 130px 180px 140px 70px 64px 80px;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 10px;
+      font-size: 11px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+
+    /* Toast */
+    .proto-toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: #0f172a;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 16px;
+      border-radius: 999px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.25);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s;
+      z-index: 99;
+    }
+    .proto-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <header class="proto-header">
+    <div class="proto-header-inner">
+      <div class="proto-title-wrap">
+        <h1>
+          MCP 工具集（/dashboard/mcp）移动端优化原型
+          <span class="proto-badge">390px 三屏交互对比</span>
+        </h1>
+        <p>覆盖平台/我的 MCP 列表、工具详情、测试台与调用日志、定义变更、分享与平台凭据 5 大高频场景 · 桌面端零回归</p>
+      </div>
+      <div class="scene-tabs" role="tablist" aria-label="原型场景切换">
+        <button class="scene-tab active" data-scene="list" onclick="switchScene('list')">1. 服务列表</button>
+        <button class="scene-tab" data-scene="detail" onclick="switchScene('detail')">2. 详情与工具</button>
+        <button class="scene-tab" data-scene="tester" onclick="switchScene('tester')">3. 测试台与日志</button>
+        <button class="scene-tab" data-scene="changes" onclick="switchScene('changes')">4. 定义变更</button>
+        <button class="scene-tab" data-scene="shares" onclick="switchScene('shares')">5. 分享与凭据</button>
+      </div>
+    </div>
+  </header>
+
+  <section class="summary-strip">
+    <div class="summary-card">
+      <div class="summary-pills">
+        <span class="pill pill-bad">现状核心痛点：52vh 硬锁高度 / 工具栏折 3 行 / 详情 4 个无字图标 / 测试台复制按钮手机不可见 / 定义变更 890px 表格被裁 4 列</span>
+        <span class="pill pill-a">方案 A（推荐）：1 行工具栏 + Bottom Sheet + 待办预警条 + 卡片流，与技能工作台/任务中心同体系</span>
+        <span class="pill pill-b">方案 B：胶囊直出少弹窗 + 超紧凑文字药丸</span>
+      </div>
+      <span class="hint-text">提示：三台手机内的按钮、筛选抽屉、`⋯` 菜单、开关、折叠条均可直接点击体验</span>
+    </div>
+  </section>
+
+  <main class="stage">
+    <!-- ==================== 左列：现状复现 ==================== -->
+    <section>
+      <div class="column-head">
+        <div class="column-title">现状复现（当前线上） <span class="tag-curr">痛点定位</span></div>
+      </div>
+      <p class="column-sub" id="sub-curr">外层贴边 + 重复大标题 + 52vh 硬限高度 + 24px 难按分裂箭头 + 桌面 192px 悬空菜单。</p>
+
+      <div class="phone-frame" id="phone-curr">
+        <div class="phone-status"><span>21:58</span><span>5G · 92%</span></div>
+        <div class="phone-appbar">
+          <div class="appbar-left"><span class="hamburger">☰</span><span>MCP 工具集</span></div>
+          <div class="appbar-right"><span>管理员</span><span class="avatar-dot">陈</span></div>
+        </div>
+
+        <div class="phone-body">
+          <!-- 场景 1：现状服务列表 -->
+          <div class="scene-view active" data-scene-view="list">
+            <div style="padding:0; display:flex; flex-direction:column; flex:1; min-height:0; background:#f8fafc;">
+              <div class="h1-dup" style="padding:8px 4px 2px;">
+                <span class="t">MCP 工具集</span>
+                <span class="b">Model Context Protocol</span>
+              </div>
+              <div class="scope-tabs">
+                <button class="scope-tab">平台 MCP <span class="cnt-pill">18</span></button>
+                <button class="scope-tab active">我的 MCP <span class="cnt-pill">6</span></button>
+                <button class="scope-tab">审计日志</button>
+                <button class="scope-tab">定义变更</button>
+              </div>
+              <div style="padding:6px 4px 0; display:flex; flex-direction:column; gap:6px; flex:1; min-height:0;">
+                <div class="chips-row">
+                  <span class="chip active-em">我的 MCP</span>
+                  <span class="chip">收到的分享 <span class="cnt-pill">2</span></span>
+                  <span class="chip">我的分享</span>
+                  <span class="chip">平台服务</span>
+                </div>
+                <!-- 默认展开的调用概览 -->
+                <div class="card" style="padding:8px 10px; font-size:11px;">
+                  <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                    <b>调用概览</b>
+                    <span class="b-gray badge">近 24 小时</span>
+                    <span class="b-green badge">近 7 天</span>
+                    <span class="b-gray badge">近 30 天</span>
+                    <span style="margin-left:auto; color:#94a3b8;">⌃</span>
+                  </div>
+                  <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; color:#64748b;">
+                    <span>调用 <b style="color:#0f172a; font-size:13px;">128</b> 次</span>
+                    <span>成功率 <b style="color:#059669; font-size:13px;">98.4%</b></span>
+                    <span>失败 <b style="color:#e11d48; font-size:13px;">2</b> 次</span>
+                    <span>平均耗时 <b style="color:#0f172a; font-size:13px;">412</b> ms</span>
+                  </div>
+                </div>
+
+                <!-- 列表容器：模拟 52vh 硬锁 + 多行工具条 -->
+                <div class="card" style="display:flex; flex-direction:column; overflow:hidden; flex:1; min-height:0;">
+                  <div style="padding:5px 10px; font-size:10.5px; color:#64748b; background:#f8fafc; border-bottom:1px solid #f1f5f9; display:flex; justify-content:space-between;">
+                    <span>🛍 去魔搭发现更多 MCP 服务</span><span>→</span>
+                  </div>
+                  <div style="padding:8px 10px; background:#f8fafc; border-bottom:1px solid #e2e8f0; display:flex; flex-direction:column; gap:6px;">
+                    <div style="display:flex; gap:6px; align-items:center;">
+                      <div class="search-wrap">
+                        <span class="search-ico">🔍</span>
+                        <input class="search-input" placeholder="搜索服务名、备注、地址..." readonly />
+                      </div>
+                      <div style="display:inline-flex; height:32px; border-radius:6px; overflow:hidden; flex-shrink:0;">
+                        <button class="btn btn-em" style="border-radius:0; border:0; padding:0 8px;">+ 添加</button>
+                        <button class="btn btn-em" style="border-radius:0; border:0; border-left:1px solid rgba(255,255,255,0.25); padding:0 5px;" onclick="toast('现状：右侧下拉箭头仅 22px 宽，手指极易误点「添加」')">▾</button>
+                      </div>
+                    </div>
+                    <!-- 挤成 2 行 -->
+                    <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center; font-size:11px;">
+                      <span class="btn" style="padding:3px 7px; font-size:10.5px;">● 仅运行中</span>
+                      <span class="btn" style="padding:3px 7px; font-size:10.5px;">默认排序 ▾</span>
+                      <span style="margin-left:auto; font-size:10px; color:#94a3b8;">6 / 6 个服务</span>
+                      <span class="btn btn-icon-sm">📁</span>
+                      <span class="btn btn-icon-sm">▦</span>
+                    </div>
+                  </div>
+                  <!-- 被压得只剩不到 200px 的滚动列表 + 52vh 留白 -->
+                  <div class="scroll-area" style="max-height:190px; border-bottom:1px dashed #fda4af;">
+                    <div style="padding:10px; border-bottom:1px solid #f1f5f9;">
+                      <div style="display:flex; justify-content:space-between; gap:6px;">
+                        <div style="min-width:0; flex:1;">
+                          <div style="display:flex; align-items:center; gap:5px;">
+                            <b class="trunc" style="font-size:13px;">priv-1a-jira-ops-prod</b>
+                            <span class="badge b-violet">研发效能</span>
+                          </div>
+                          <p style="font-size:10.5px; color:#64748b; margin-top:2px;">Jira 工单检索与状态流转服务</p>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:5px;">
+                          <span class="switch on"></span>
+                          <button class="btn btn-icon-sm" onclick="toggleEl('curr-pop')">⋯</button>
+                        </div>
+                      </div>
+                      <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">
+                        <span class="badge b-gray">12 工具</span>
+                        <span class="badge b-amber">未发布 · 智能体不可见</span>
+                        <span class="badge b-violet">2 项定义变更</span>
+                      </div>
+                    </div>
+                    <div style="padding:10px;">
+                      <div style="display:flex; justify-content:space-between; gap:6px;">
+                        <b class="trunc" style="font-size:13px;">priv-1a-github-mcp</b>
+                        <div style="display:flex; align-items:center; gap:5px;">
+                          <span class="switch on"></span>
+                          <button class="btn btn-icon-sm" onclick="toggleEl('curr-pop')">⋯</button>
+                        </div>
+                      </div>
+                      <div style="display:flex; gap:4px; margin-top:6px;">
+                        <span class="badge b-gray">8 工具</span>
+                        <span class="badge b-green">8 已发布</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="bug-note">
+                    <b>① 顶部 6 层堆叠：</b>重复大标题 + Tab + 二级胶囊 + 展开态概览 + 外链条 + 两行工具栏，首屏仅露 1.5 张卡。<br />
+                    <b>② `max-h-[52vh]` 锁死：</b>列表被截断；桌面右栏「值得处理」待办在手机直接消失。<br />
+                    <b>③ 卡片 `⋯`：</b>点开是 176px 悬空小浮层，难按易偏。
+                  </div>
+                </div>
+              </div>
+              <div class="desktop-popover" id="curr-pop">
+                <button onclick="toggleEl('curr-pop'); toast('现状：176px 桌面小浮层贴边')">↗ 分享给同事</button>
+                <button onclick="toggleEl('curr-pop')">📄 调用日志</button>
+                <button onclick="toggleEl('curr-pop')">📁 设置分组</button>
+                <button onclick="toggleEl('curr-pop')">✎ 编辑配置</button>
+                <button onclick="toggleEl('curr-pop')">↻ 同步工具</button>
+                <button style="color:#e11d48;" onclick="toggleEl('curr-pop')">🗑 删除服务</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 2：现状服务详情与工具 -->
+          <div class="scene-view" data-scene-view="detail">
+            <div class="scroll-area" style="padding:6px;">
+              <div class="card" style="overflow:hidden;">
+                <div style="background:#f8fafc; padding:10px; border-bottom:1px solid #e2e8f0;">
+                  <div style="display:flex; align-items:flex-start; gap:6px;">
+                    <button class="btn btn-icon-sm" style="border:0; background:transparent;">‹</button>
+                    <input type="checkbox" style="margin-top:5px;" />
+                    <div style="min-width:0; flex:1;">
+                      <b style="font-size:13px;" class="trunc">pub-1-jira-ops-prod 工具</b>
+                      <div style="font-size:10px; color:#64748b; margin-top:2px;">发布后的工具智能体才可见</div>
+                      <div style="font-size:10px; color:#475569; margin-top:2px;">绑定 4 个智能体 · <span style="color:#059669;">生效 3 个</span> · 6 个版本 查看 ›</div>
+                      <div class="mono trunc" style="font-size:9.5px; color:#94a3b8; margin-top:2px;">🔗 https://mcp.internal.corp/jira/sse</div>
+                    </div>
+                  </div>
+                  <!-- 4 个裸图标无文字 -->
+                  <div style="display:flex; gap:8px; margin-top:8px; padding-left:28px;">
+                    <button class="btn btn-icon" onclick="toast('现状：纯图标靠 hover tooltip，手机根本猜不出是什么')">📄</button>
+                    <button class="btn btn-icon" onclick="toast('现状：同步远端工具（无文字）')">↻</button>
+                    <button class="btn btn-icon" style="border-color:#fde68a; background:#fffbeb; color:#d97706; position:relative;" onclick="toast('现状：清理远端已删除（无文字）')">🗑<span style="position:absolute; top:-5px; right:-5px; background:#f59e0b; color:#fff; font-size:9px; border-radius:999px; padding:0 4px;">2</span></button>
+                    <button class="btn" style="height:32px; border-color:#ddd6fe; background:#f5f3ff; color:#6d28d9;" onclick="toast('现状：定义变更（无文字）')">🕒 2</button>
+                  </div>
+                </div>
+
+                <!-- 两条横幅堆叠 -->
+                <div style="background:#f5f3ff; border-bottom:1px solid #ddd6fe; padding:8px 10px; font-size:11px; color:#4c1d95;">
+                  自动探测发现该服务有 <b>2 处工具定义变更</b>待确认。
+                  <button class="btn btn-violet" style="width:100%; margin-top:6px;">查看差异</button>
+                </div>
+
+                <div style="padding:10px; display:flex; flex-direction:column; gap:8px;">
+                  <div class="card" style="padding:10px; background:#fafafa;">
+                    <div style="display:flex; gap:8px;">
+                      <input type="checkbox" style="margin-top:3px;" />
+                      <div style="min-width:0; flex:1;">
+                        <div style="display:flex; flex-wrap:wrap; gap:4px; align-items:center;">
+                          <b class="mono" style="font-size:12.5px;">jira_search_issues</b>
+                          <span class="badge b-pri">🔗 3</span>
+                          <span class="badge b-green">已发布</span>
+                          <span class="badge b-violet">定义已变更</span>
+                        </div>
+                        <p style="font-size:11px; color:#64748b; margin-top:3px;">按 JQL、项目键、经办人与状态检索 Jira 工单并返回分页详情。</p>
+                        <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">
+                          <span class="badge b-pri">🔑 参数设置 1</span>
+                          <span class="badge b-gray mono">jql</span>
+                          <span class="badge b-gray mono">project_key</span>
+                          <span class="badge b-gray mono">status</span>
+                          <span class="badge b-gray mono">assignee</span>
+                          <span class="badge b-gray mono">max_results</span>
+                          <span class="badge b-gray mono">expand_fields</span>
+                          <span class="badge b-green mono">🔑 api_token</span>
+                        </div>
+                      </div>
+                    </div>
+                    <!-- 仅 28x28 纯图标 -->
+                    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+                      <button class="btn btn-icon-sm" style="color:var(--primary);" onclick="toast('现状：仅 28×28px 烧杯图标，无文字且难按中')">🧪</button>
+                      <button class="btn btn-icon-sm" onclick="toast('现状：仅 28×28px 眼睛图标，分不清是查看还是下线')">🙈</button>
+                    </div>
+                  </div>
+
+                  <div class="bug-note" style="margin:0;">
+                    <b>① 顶栏 4 颗裸图标：</b>手机无 hover 提示，用户分不清哪颗是日志、清理、定义变更。<br />
+                    <b>② 工具操作 28px 纯图标：</b>「测试」和「下线」缩在右下角小方块里，极易误触且无文字语义。<br />
+                    <b>③ 7+ 参数全部摊开：</b>单张工具卡拉长近半屏。
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 3：现状测试台与日志 -->
+          <div class="scene-view" data-scene-view="tester">
+            <div class="scroll-area" style="padding:8px; display:flex; flex-direction:column; gap:10px;">
+              <!-- 工具测试台局部复现 -->
+              <div class="card" style="overflow:hidden;">
+                <div style="padding:10px 12px; background:#f8fafc; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+                  <b style="font-size:12.5px;">🧪 工具测试台 · 调用详情 / curl</b>
+                  <span style="color:#94a3b8;">✕</span>
+                </div>
+                <div style="padding:12px;">
+                  <div style="font-size:11px; font-weight:700; color:#64748b; margin-bottom:5px;">CURL 请求 / 响应结果</div>
+                  <div class="code-box">
+                    <span class="copy-btn-hidden">opacity-0（手机不可见！）</span>
+curl -X POST https://mcp.corp/jira/sse \
+  -H "Authorization: Bearer ***" \
+  -d '{"method":"tools/call","params":{"name":"jira_search_issues"}}'
+                  </div>
+                  <div class="bug-note" style="margin:8px 0 0;">
+                    <b>真实触屏 Bug：</b>`McpToolTester.vue` 中 curl / 请求参数 / 响应结果 <b>3 处复制按钮全是 `opacity-0 group-hover:opacity-100`</b>，手机无法 hover，永远点不到复制！
+                  </div>
+                </div>
+              </div>
+
+              <!-- 单服务日志弹窗复现 -->
+              <div class="card" style="overflow:hidden;">
+                <div style="padding:10px 12px; background:#f8fafc; border-bottom:1px solid #e2e8f0;">
+                  <b style="font-size:12.5px;">📄 单服务日志弹窗（McpServerLogModal）</b>
+                  <div style="font-size:10px; color:#64748b;">未做任何窄屏折叠</div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:8px; background:#f8fafc; border-bottom:1px solid #e2e8f0;">
+                  <div class="card" style="padding:8px;"><div style="font-size:10px; color:#64748b;">周期调用量</div><b style="font-size:18px;">1,284</b></div>
+                  <div class="card" style="padding:8px;"><div style="font-size:10px; color:#64748b;">调用成功率</div><b style="font-size:18px; color:#059669;">98.2%</b></div>
+                  <div class="card" style="padding:8px;"><div style="font-size:10px; color:#64748b;">平均耗时</div><b style="font-size:18px; color:#4f46e5;">380</b><span style="font-size:10px;">ms</span></div>
+                  <div class="card" style="padding:8px;"><div style="font-size:10px; color:#64748b;">调用失败数</div><b style="font-size:18px; color:#e11d48;">23</b></div>
+                </div>
+                <div style="padding:8px; display:flex; flex-wrap:wrap; gap:5px; border-bottom:1px solid #e2e8f0;">
+                  <span class="badge b-gray">近 24 小时</span>
+                  <span class="badge b-gray">近 7 天</span>
+                  <span class="badge b-gray">近 30 天</span>
+                  <span class="badge b-gray">全部</span>
+                  <input class="search-input" style="height:26px; width:140px; padding-left:8px;" placeholder="按工具名称过滤..." readonly />
+                  <span class="btn" style="padding:3px 6px; font-size:10px;">全部状态 ▾</span>
+                  <span class="btn" style="padding:3px 6px; font-size:10px;">筛选</span>
+                  <span class="btn" style="padding:3px 6px; font-size:10px;">↻ 刷新数据</span>
+                </div>
+                <div class="bug-note">
+                  <b>头重脚轻：</b>2×2 大指标卡（~145px）+ 折成 3 行的筛选条（~100px），弹窗 88vh 顶部被吃掉大半，下面日志几乎滚不动。
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 4：现状定义变更 -->
+          <div class="scene-view" data-scene-view="changes">
+            <div class="scope-tabs">
+              <button class="scope-tab">平台 MCP</button>
+              <button class="scope-tab">我的 MCP</button>
+              <button class="scope-tab">审计日志</button>
+              <button class="scope-tab active-violet">定义变更</button>
+            </div>
+            <div style="padding:8px; display:flex; flex-direction:column; gap:8px; flex:1; min-height:0; overflow:hidden;">
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; flex-shrink:0;">
+                <div class="card" style="padding:7px 9px;"><div style="font-size:10px; color:#64748b;">待确认变更</div><b style="font-size:17px; color:#6d28d9;">5</b></div>
+                <div class="card" style="padding:7px 9px;"><div style="font-size:10px; color:#64748b;">破坏性待确认</div><b style="font-size:17px; color:#dc2626;">2</b></div>
+                <div class="card" style="padding:7px 9px;"><div style="font-size:10px; color:#64748b;">已应用</div><b style="font-size:17px;">14</b></div>
+                <div class="card" style="padding:7px 9px;"><div style="font-size:10px; color:#64748b;">探测覆盖</div><b style="font-size:17px;">16/18</b></div>
+              </div>
+              <div class="card" style="padding:6px 8px; display:flex; flex-wrap:wrap; gap:4px; font-size:10.5px; flex-shrink:0;">
+                <span class="badge b-violet">待确认 5</span>
+                <span class="badge b-gray">已应用</span>
+                <span class="badge b-gray">已忽略</span>
+                <span class="badge b-gray">全部</span>
+                <span class="btn" style="padding:2px 6px; font-size:10px;">全部服务 ▾</span>
+                <span class="btn" style="padding:2px 6px; font-size:10px;">全部类型 ▾</span>
+                <span class="btn" style="padding:2px 6px; font-size:10px;">近 7 天 ▾</span>
+              </div>
+              <!-- 硬编码 890px 网格被 overflow-hidden 直接裁断 -->
+              <div class="card" style="overflow:hidden; flex:1; min-height:0; display:flex; flex-direction:column; position:relative;">
+                <div style="position:absolute; right:0; top:0; bottom:38px; width:26px; background:linear-gradient(90deg, transparent, rgba(225,29,72,0.22)); pointer-events:none; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:800; color:#be123c; writing-mode:vertical-rl;">被裁切 4 列</div>
+                <div class="broken-grid" style="background:#f8fafc; font-size:10px; font-weight:700; color:#64748b;">
+                  <span></span><span>服务</span><span>工具 / 类型</span><span>变更摘要</span><span>严重度</span><span>状态</span><span>时间</span>
+                </div>
+                <div class="broken-grid" style="background:#faf5ff;">
+                  <input type="checkbox" checked />
+                  <span class="mono trunc">pub-1-jira-ops</span>
+                  <span class="mono trunc"><b>jira_search</b> 必填</span>
+                  <span class="trunc">jql 改为必填</span>
+                  <span>破坏性</span>
+                  <span>待确认</span>
+                  <span>12/01</span>
+                </div>
+                <div class="broken-grid" style="background:#faf5ff;">
+                  <input type="checkbox" />
+                  <span class="mono trunc">pub-1-feishu</span>
+                  <span class="mono trunc"><b>send_msg</b> 删除参数</span>
+                  <span class="trunc">移除 urgent 字段</span>
+                  <span>破坏性</span>
+                  <span>待确认</span>
+                  <span>12/01</span>
+                </div>
+                <div class="bug-note" style="margin:8px;">
+                  <b>严重布局崩溃：</b>7 列 `grid-template-columns` 硬编码 ~890px 且外层 `overflow-hidden` 无法滚动，「变更摘要 / 严重度 / 状态 / 时间」全部被裁掉！底栏也横向溢出。
+                </div>
+                <div style="margin-top:auto; padding:6px 8px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; gap:6px; font-size:10.5px; white-space:nowrap; overflow:hidden;">
+                  <span>已选 <b>1</b> 项（含 1 项破坏性）</span>
+                  <span style="color:#7c3aed;">全选</span>
+                  <button class="btn" style="padding:2px 6px; font-size:10px;">忽略所选</button>
+                  <button class="btn btn-violet" style="padding:2px 6px; font-size:10px;">应用所选</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 5：现状分享与凭据 -->
+          <div class="scene-view" data-scene-view="shares">
+            <div class="scroll-area" style="padding:8px; display:flex; flex-direction:column; gap:10px;">
+              <div style="font-size:11px; font-weight:700; color:#64748b;">收到的分享（ReceivedMcpSharesPanel）</div>
+              <div class="card" style="padding:12px;">
+                <!-- 复现标题被右侧 3 颗按钮挤成窄条 -->
+                <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px;">
+                  <div style="min-width:0;">
+                    <b style="font-size:13px; display:block;" class="trunc">priv-8-feishu-doc-reader</b>
+                    <span class="badge b-amber" style="margin-top:3px;">待处理</span>
+                    <p style="font-size:10.5px; color:#64748b; margin-top:4px;">来自 张敏 · 今天 14:20</p>
+                    <p class="mono trunc" style="font-size:9.5px; color:#94a3b8; margin-top:3px;">https://mcp.corp/feishu...</p>
+                  </div>
+                  <div style="display:flex; flex-shrink:0; gap:4px;">
+                    <button class="btn" style="padding:4px 6px; font-size:10.5px; color:#047857; border-color:#a7f3d0;">拒绝</button>
+                    <button class="btn" style="padding:4px 6px; font-size:10.5px;">自定义安装</button>
+                    <button class="btn btn-em" style="padding:4px 6px; font-size:10.5px;">接受并安装</button>
+                  </div>
+                </div>
+              </div>
+              <div class="bug-note" style="margin:0;">
+                <b>左右严重挤压：</b>3 颗 `shrink-0` 按钮吃掉 215px，左侧服务名、分享人、备注和 URL 只剩 ~120px 宽，服务名被截成半截。
+              </div>
+
+              <div style="font-size:11px; font-weight:700; color:#64748b; margin-top:4px;">平台服务凭据（PlatformMcpCredentialPanel）</div>
+              <div class="card" style="padding:10px; background:#f8fafc; font-size:11px; color:#475569; line-height:1.5;">
+                <b>平台服务由管理员统一配置。</b>这里绑的凭据只对<b>你自己</b>的调用生效，会盖过管理员配的固定 Token，其他人不受影响。想让所有人共用一个值，可以请管理员绑一条系统级凭据到同一个位置……
+              </div>
+              <div class="card" style="padding:10px; display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                <div style="min-width:140px; flex:1;">
+                  <b style="font-size:13px;">pub-1-github-enterprise</b>
+                  <div style="font-size:10.5px; color:#94a3b8;">企业代码库 PR 与 Issue 检索</div>
+                </div>
+                <span class="badge b-gray">使用管理员配的 Token</span>
+                <button class="btn" style="padding:4px 8px;">绑定我的凭据</button>
+                <button class="btn" style="padding:4px 8px;">规则</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 中列：方案 A（推荐） ==================== -->
+    <section>
+      <div class="column-head">
+        <div class="column-title">方案 A：主次分层 + Bottom Sheet <span class="tag-rec">推荐</span></div>
+      </div>
+      <p class="column-sub" id="sub-a">与技能工作台 / 任务中心完全统一：去重标题、1 行工具栏、待办预警直达、全宽 Bottom Sheet、明确文字操作栏。</p>
+
+      <div class="phone-frame" id="phone-a" style="border-color:#312e81;">
+        <div class="phone-status"><span>21:58</span><span>5G · 92%</span></div>
+        <div class="phone-appbar">
+          <div class="appbar-left"><span class="hamburger">☰</span><span>MCP 工具集</span></div>
+          <div class="appbar-right"><span style="color:var(--primary); font-weight:700;">方案 A</span><span class="avatar-dot">陈</span></div>
+        </div>
+
+        <div class="phone-body">
+          <!-- 场景 1：方案 A 服务列表 -->
+          <div class="scene-view active" data-scene-view="list">
+            <div class="scope-tabs">
+              <button class="scope-tab" onclick="setScopeA(this, 'global')">平台 MCP <span class="cnt-pill">18</span></button>
+              <button class="scope-tab active" onclick="setScopeA(this, 'personal')">我的 MCP <span class="cnt-pill">6</span></button>
+              <button class="scope-tab" onclick="switchScene('tester')">审计日志</button>
+              <button class="scope-tab" onclick="switchScene('changes')">定义变更 <span class="cnt-pill" style="background:#f5f3ff; color:#6d28d9;">5</span></button>
+            </div>
+
+            <div style="padding:8px 12px 0; display:flex; flex-direction:column; gap:7px; flex-shrink:0;">
+              <!-- 二级视图胶囊 -->
+              <div class="chips-row">
+                <span class="chip active-em">我的 MCP</span>
+                <span class="chip" onclick="switchScene('shares')">收到的分享 <span class="cnt-pill" style="background:#fef3c7; color:#b45309;">2</span></span>
+                <span class="chip" onclick="switchScene('shares')">我的分享</span>
+                <span class="chip" onclick="switchScene('shares')">平台凭据</span>
+              </div>
+
+              <!-- 移动端默认折叠成 1 行摘要的调用概览（点击可展开） -->
+              <div class="card" style="padding:7px 10px; cursor:pointer;" onclick="toggleSummaryA()">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:11px;">
+                  <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                    <span style="font-weight:700; color:#334155;">近 7 天</span>
+                    <span style="color:#64748b;">调用 <b style="color:#0f172a;">128</b> · 成功 <b style="color:#059669;">98.4%</b> · 失败 <b style="color:#e11d48;">2</b></span>
+                  </div>
+                  <span id="summary-a-arrow" style="font-size:11px; color:#64748b; flex-shrink:0;">展开 ⌄</span>
+                </div>
+                <div id="summary-a-detail" style="display:none; margin-top:8px; padding-top:8px; border-top:1px solid #f1f5f9;">
+                  <div style="display:flex; gap:4px; margin-bottom:6px;">
+                    <span class="badge b-gray">近 24 小时</span>
+                    <span class="badge b-green">近 7 天</span>
+                    <span class="badge b-gray">近 30 天</span>
+                  </div>
+                  <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center;">
+                    <div style="background:#f8fafc; border-radius:6px; padding:4px;"><div style="font-size:9.5px; color:#64748b;">总量</div><b style="font-size:12px;">128</b></div>
+                    <div style="background:#f8fafc; border-radius:6px; padding:4px;"><div style="font-size:9.5px; color:#64748b;">成功率</div><b style="font-size:12px; color:#059669;">98.4%</b></div>
+                    <div style="background:#f8fafc; border-radius:6px; padding:4px;"><div style="font-size:9.5px; color:#64748b;">失败</div><b style="font-size:12px; color:#e11d48;">2</b></div>
+                    <div style="background:#f8fafc; border-radius:6px; padding:4px;"><div style="font-size:9.5px; color:#64748b;">耗时</div><b style="font-size:12px;">412ms</b></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 1 行主工具栏：搜索 + 筛选/排序抽屉 + 新建抽屉 -->
+              <div style="display:flex; gap:6px; align-items:center;">
+                <div class="search-wrap">
+                  <span class="search-ico">🔍</span>
+                  <input class="search-input" id="search-a" placeholder="搜索服务、备注或创建人..." oninput="filterListA()" />
+                </div>
+                <button class="btn" style="height:32px; padding:0 9px; position:relative;" onclick="openSheet('sheet-a-filter')">
+                  ⚙ 筛选
+                  <span id="filter-a-dot" style="display:none; width:6px; height:6px; border-radius:999px; background:var(--primary); position:absolute; top:4px; right:4px;"></span>
+                </button>
+                <button class="btn btn-em" style="height:32px; padding:0 10px;" onclick="openSheet('sheet-a-add')">+ 添加</button>
+              </div>
+
+              <!-- 找回桌面右栏丢失的「值得处理」待办预警横滑条 -->
+              <div class="chips-row" style="padding-bottom:2px;">
+                <span class="chip active-pri" id="todo-a-all" onclick="setTodoA('all')">全部 6</span>
+                <span class="chip" id="todo-a-unpub" onclick="setTodoA('unpub')" style="border-color:#fde68a; color:#b45309; background:#fffbeb;">⚠ 未发布 1</span>
+                <span class="chip" id="todo-a-changed" onclick="setTodoA('changed')" style="border-color:#ddd6fe; color:#6d28d9; background:#f5f3ff;">🕒 定义变更 1</span>
+                <span class="chip" id="todo-a-offline" onclick="setTodoA('offline')">● 已禁用 1</span>
+                <span class="chip" onclick="toast('已切到分组「研发效能」')">📁 研发效能 3</span>
+              </div>
+            </div>
+
+            <!-- 吃满剩余全高（取消 52vh 硬锁） -->
+            <div class="scroll-area" style="padding:8px 12px 14px; display:flex; flex-direction:column; gap:8px;" id="list-a-cards">
+              <!-- Card 1 -->
+              <div class="card" data-tag="unpub changed" style="padding:11px 12px; cursor:pointer;" onclick="switchScene('detail')">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <div style="display:flex; align-items:center; gap:6px; min-width:0; flex:1;">
+                    <span style="width:7px; height:7px; border-radius:999px; background:#10b981; flex-shrink:0;"></span>
+                    <b class="trunc" style="font-size:13.5px;">priv-1a-jira-ops-prod</b>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;" onclick="event.stopPropagation()">
+                    <span class="switch on" onclick="this.classList.toggle('on'); toast('已切换服务启停状态')"></span>
+                    <button class="btn btn-icon-sm" style="width:30px; height:30px;" onclick="openSheet('sheet-a-card')">⋯</button>
+                  </div>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:5px;">
+                  <span class="badge b-violet">研发效能</span>
+                  <span class="badge b-gray">12 工具</span>
+                  <span class="badge b-amber">0/12 已发布</span>
+                  <span class="badge b-violet">2 项变更</span>
+                  <span style="margin-left:auto; font-size:10px; color:#94a3b8;">10 分钟前</span>
+                </div>
+                <p style="font-size:11px; color:#64748b; margin-top:5px;" class="trunc">Jira 工单检索与状态流转服务</p>
+                <div style="margin-top:7px; padding-top:6px; border-top:1px solid #f1f5f9; display:flex; align-items:center; justify-content:space-between; font-size:11px;">
+                  <span style="color:#b45309;">工具未发布，智能体不可见</span>
+                  <span style="color:var(--primary); font-weight:700;">去发布 →</span>
+                </div>
+              </div>
+
+              <!-- Card 2 -->
+              <div class="card" data-tag="ok" style="padding:11px 12px; cursor:pointer;" onclick="switchScene('detail')">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <div style="display:flex; align-items:center; gap:6px; min-width:0; flex:1;">
+                    <span style="width:7px; height:7px; border-radius:999px; background:#10b981; flex-shrink:0;"></span>
+                    <b class="trunc" style="font-size:13.5px;">priv-1a-github-mcp</b>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;" onclick="event.stopPropagation()">
+                    <span class="switch on" onclick="this.classList.toggle('on')"></span>
+                    <button class="btn btn-icon-sm" style="width:30px; height:30px;" onclick="openSheet('sheet-a-card')">⋯</button>
+                  </div>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:5px;">
+                  <span class="badge b-violet">研发效能</span>
+                  <span class="badge b-gray">8 工具</span>
+                  <span class="badge b-green">8 已发布</span>
+                  <span class="badge b-pri">已分享 2 次</span>
+                  <span style="margin-left:auto; font-size:10px; color:#94a3b8;">2 小时前</span>
+                </div>
+                <p style="font-size:11px; color:#64748b; margin-top:5px;" class="trunc">GitHub PR 评审、Issue 查询与分支比对</p>
+              </div>
+
+              <!-- Card 3 -->
+              <div class="card" data-tag="offline" style="padding:11px 12px; cursor:pointer;" onclick="switchScene('detail')">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <div style="display:flex; align-items:center; gap:6px; min-width:0; flex:1;">
+                    <span style="width:7px; height:7px; border-radius:999px; background:#cbd5e1; flex-shrink:0;"></span>
+                    <b class="trunc" style="font-size:13.5px; color:#64748b;">priv-1a-legacy-erp</b>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;" onclick="event.stopPropagation()">
+                    <span class="switch" onclick="this.classList.toggle('on')"></span>
+                    <button class="btn btn-icon-sm" style="width:30px; height:30px;" onclick="openSheet('sheet-a-card')">⋯</button>
+                  </div>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:5px;">
+                  <span class="badge b-gray">未分组</span>
+                  <span class="badge b-gray">5 工具</span>
+                  <span class="badge b-gray">服务已禁用</span>
+                  <span style="margin-left:auto; font-size:10px; color:#94a3b8;">3 天前</span>
+                </div>
+              </div>
+
+              <!-- Card 4 -->
+              <div class="card" data-tag="ok" style="padding:11px 12px; cursor:pointer;" onclick="switchScene('detail')">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <div style="display:flex; align-items:center; gap:6px; min-width:0; flex:1;">
+                    <span style="width:7px; height:7px; border-radius:999px; background:#10b981; flex-shrink:0;"></span>
+                    <b class="trunc" style="font-size:13.5px;">priv-1a-feishu-calendar</b>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;" onclick="event.stopPropagation()">
+                    <span class="switch on" onclick="this.classList.toggle('on')"></span>
+                    <button class="btn btn-icon-sm" style="width:30px; height:30px;" onclick="openSheet('sheet-a-card')">⋯</button>
+                  </div>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:5px;">
+                  <span class="badge b-violet">办公协同</span>
+                  <span class="badge b-gray">6 工具</span>
+                  <span class="badge b-green">6 已发布</span>
+                  <span style="margin-left:auto; font-size:10px; color:#94a3b8;">昨天</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 2：方案 A 服务详情与工具 -->
+          <div class="scene-view" data-scene-view="detail">
+            <!-- 顶部清晰返回条 + 主动作同步 + 更多菜单 -->
+            <div style="background:#fff; border-bottom:1px solid #e2e8f0; padding:8px 12px; flex-shrink:0;">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                <button class="btn btn-ghost" style="padding:5px 9px; font-size:12px;" onclick="switchScene('list')">← 服务列表</button>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <button class="btn btn-pri" style="padding:5px 10px;" onclick="toast('正在重新同步远端工具列表…')">↻ 同步</button>
+                  <button class="btn" style="padding:5px 9px; position:relative;" onclick="openSheet('sheet-a-detail-more')">
+                    ⋯ 更多
+                    <span style="position:absolute; top:-4px; right:-4px; background:#7c3aed; color:#fff; font-size:9px; font-weight:700; padding:0 4px; border-radius:999px;">2</span>
+                  </button>
+                </div>
+              </div>
+              <div style="margin-top:8px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <b style="font-size:14.5px;" class="trunc">pub-1-jira-ops-prod</b>
+                  <span class="badge b-green">10 / 12 已发布</span>
+                </div>
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px; font-size:11px; color:#64748b;">
+                  <span onclick="toast('打开「绑定智能体」全屏抽屉')" style="cursor:pointer;">绑定 <b>4</b> 智能体 · <span style="color:#059669;">生效 3</span> ›</span>
+                  <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; color:var(--primary); font-weight:600;">
+                    <input type="checkbox" id="chk-all-a" onchange="toggleBatchA(this.checked)" /> 全选批量
+                  </label>
+                </div>
+                <div class="mono trunc" style="font-size:10px; color:#94a3b8; margin-top:3px;">🔗 https://mcp.internal.corp/jira/sse</div>
+              </div>
+            </div>
+
+            <!-- 合并后的轻量预警条（仅 1 行） -->
+            <div style="background:#f5f3ff; border-bottom:1px solid #ddd6fe; padding:7px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11px; color:#4c1d95; flex-shrink:0;">
+              <span>🕒 发现 <b>2 处</b>工具定义变更待确认</span>
+              <button class="btn btn-violet" style="padding:3px 9px; font-size:11px;" onclick="switchScene('changes')">查看差异</button>
+            </div>
+
+            <!-- 工具卡片流 -->
+            <div class="scroll-area" style="padding:10px 12px 16px; display:flex; flex-direction:column; gap:9px;">
+              <!-- Tool 1 -->
+              <div class="card" style="padding:11px 12px;">
+                <div style="display:flex; align-items:flex-start; gap:8px;">
+                  <input type="checkbox" class="tool-chk-a" style="margin-top:3px;" onchange="syncBatchA()" />
+                  <div style="min-width:0; flex:1;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                      <b class="mono" style="font-size:13px; word-break:break-all;">jira_search_issues</b>
+                      <span class="badge b-green">已发布</span>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:4px;">
+                      <span class="badge b-pri">🔗 引用 3</span>
+                      <span class="badge b-violet" style="cursor:pointer;" onclick="switchScene('changes')">定义已变更 ›</span>
+                      <span class="badge b-pri" style="cursor:pointer;" onclick="toast('打开参数凭据标记弹窗')">🔑 参数设置 1</span>
+                    </div>
+                    <p style="font-size:11.5px; color:#475569; margin-top:5px;">按 JQL、项目键、经办人与状态检索 Jira 工单并返回分页详情。</p>
+                    <!-- 参数超过 4 个自动折叠 -->
+                    <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">
+                      <span class="badge b-gray mono">jql</span>
+                      <span class="badge b-gray mono">project_key</span>
+                      <span class="badge b-gray mono">status</span>
+                      <span class="badge b-green mono">🔑 api_token</span>
+                      <span class="badge b-pri" style="cursor:pointer;" onclick="this.textContent='assignee · max_results · expand_fields'">+3 参数</span>
+                    </div>
+                  </div>
+                </div>
+                <!-- 底部 2 格等宽带文字按钮（36px 高触屏友好） -->
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; padding-top:9px; border-top:1px solid #f1f5f9;">
+                  <button class="btn" style="height:34px; color:var(--primary); border-color:#c7d2fe; background:#eef2ff;" onclick="switchScene('tester')">🧪 在线测试</button>
+                  <button class="btn" style="height:34px;" onclick="toast('已下线 jira_search_issues')">🙈 下线工具</button>
+                </div>
+              </div>
+
+              <!-- Tool 2 -->
+              <div class="card" style="padding:11px 12px;">
+                <div style="display:flex; align-items:flex-start; gap:8px;">
+                  <input type="checkbox" class="tool-chk-a" style="margin-top:3px;" onchange="syncBatchA()" />
+                  <div style="min-width:0; flex:1;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                      <b class="mono" style="font-size:13px; word-break:break-all;">jira_create_comment</b>
+                      <span class="badge b-amber">待发布</span>
+                    </div>
+                    <p style="font-size:11.5px; color:#475569; margin-top:4px;">向指定 Jira 工单追加评论并可附带 @提及成员。</p>
+                    <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">
+                      <span class="badge b-gray mono">issue_key</span>
+                      <span class="badge b-gray mono">body</span>
+                    </div>
+                  </div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; padding-top:9px; border-top:1px solid #f1f5f9;">
+                  <button class="btn" style="height:34px; color:var(--primary); border-color:#c7d2fe; background:#eef2ff;" onclick="switchScene('tester')">🧪 在线测试</button>
+                  <button class="btn btn-pri" style="height:34px;" onclick="toast('已发布 jira_create_comment')">👁 发布工具</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 勾选后底部吸底安全区批量条 -->
+            <div id="batch-bar-a" style="display:none; background:#fff; border-top:1px solid #c7d2fe; padding:9px 12px 14px; box-shadow:0 -4px 16px rgba(15,23,42,0.08); flex-shrink:0;">
+              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:7px; font-size:11.5px;">
+                <span>已选 <b id="batch-cnt-a" style="color:var(--primary);">0</b> 个工具</span>
+                <button style="border:0; background:none; color:#64748b; font-size:11px; cursor:pointer;" onclick="clearBatchA()">取消选择</button>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                <button class="btn btn-em" style="height:34px;" onclick="toast('批量发布成功'); clearBatchA()">批量发布</button>
+                <button class="btn" style="height:34px; background:#475569; color:#fff; border-color:#475569;" onclick="toast('批量下线成功'); clearBatchA()">批量下线</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 3：方案 A 测试台与日志 -->
+          <div class="scene-view" data-scene-view="tester">
+            <div class="scroll-area" style="padding:10px 12px; display:flex; flex-direction:column; gap:10px;">
+              <!-- 工具测试台：常显复制 + 紧凑头部 -->
+              <div class="card" style="overflow:hidden;">
+                <div style="padding:9px 12px; background:#f8fafc; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+                  <b style="font-size:12.5px;">🧪 工具测试台 · jira_search_issues</b>
+                  <span class="badge b-green">Success</span>
+                </div>
+                <div class="scope-tabs" style="padding:0 8px;">
+                  <button class="scope-tab" style="padding:7px 10px;">参数输入</button>
+                  <button class="scope-tab active" style="padding:7px 10px;">调用详情</button>
+                  <button class="scope-tab" style="padding:7px 10px;">curl 请求</button>
+                </div>
+                <div style="padding:10px 12px;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+                    <span style="font-size:11px; font-weight:700; color:#475569;">响应结果 (JSON)</span>
+                    <span style="font-size:10px; color:#059669; font-weight:600;">✓ 触屏常显复制</span>
+                  </div>
+                  <div class="code-box">
+                    <button class="copy-btn-vis" onclick="toast('已复制 JSON 响应到剪贴板')">📋 复制</button>
+{
+  "total": 12,
+  "issues": [
+    { "key": "OPS-418", "status": "In Progress" }
+  ]
+}
+                  </div>
+                </div>
+              </div>
+
+              <!-- 审计日志 / 单服务日志：1 行 4 列精简指标 + 1 行筛选 -->
+              <div class="card" style="overflow:hidden;">
+                <div style="padding:9px 12px; background:#f8fafc; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+                  <b style="font-size:12.5px;">📄 调用审计日志（全局 & 单服务统一）</b>
+                  <span style="font-size:10.5px; color:#64748b;">近 7 天</span>
+                </div>
+                <!-- 1 行 4 列紧凑指标条（仅 54px 高） -->
+                <div style="display:grid; grid-template-columns:repeat(4,1fr); border-bottom:1px solid #e2e8f0; background:#fff; text-align:center;">
+                  <div style="padding:7px 4px; border-right:1px solid #f1f5f9;"><div style="font-size:9.5px; color:#64748b;">调用量</div><b style="font-size:13.5px;">1,284</b></div>
+                  <div style="padding:7px 4px; border-right:1px solid #f1f5f9;"><div style="font-size:9.5px; color:#64748b;">成功率</div><b style="font-size:13.5px; color:#059669;">98.2%</b></div>
+                  <div style="padding:7px 4px; border-right:1px solid #f1f5f9;"><div style="font-size:9.5px; color:#64748b;">耗时</div><b style="font-size:13.5px; color:#4f46e5;">380ms</b></div>
+                  <div style="padding:7px 4px;"><div style="font-size:9.5px; color:#64748b;">失败</div><b style="font-size:13.5px; color:#e11d48;">23</b></div>
+                </div>
+                <!-- 1 行筛选条 -->
+                <div style="padding:8px 10px; display:flex; gap:6px; border-bottom:1px solid #f1f5f9;">
+                  <div class="search-wrap"><span class="search-ico">🔍</span><input class="search-input" style="height:30px;" placeholder="按工具名过滤..." /></div>
+                  <button class="btn" style="height:30px;" onclick="openSheet('sheet-a-log-filter')">筛选 ▾</button>
+                  <button class="btn btn-icon-sm" style="height:30px; width:30px;" onclick="toast('已刷新日志')">↻</button>
+                </div>
+                <!-- 清晰日志卡片 -->
+                <div style="padding:8px 10px; display:flex; flex-direction:column; gap:7px; background:#f8fafc;">
+                  <div class="card" style="padding:9px 10px; cursor:pointer;" onclick="toggleEl('log-a-exp1')">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                      <div style="display:flex; align-items:center; gap:5px; min-width:0;">
+                        <span class="badge b-green">成功</span>
+                        <b class="mono trunc" style="font-size:12px;">jira_search_issues</b>
+                      </div>
+                      <span class="badge b-green mono">214ms</span>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; font-size:10.5px; color:#64748b; margin-top:5px;">
+                      <span>pub-1-jira-ops · 研发助手</span>
+                      <span>21:40:12 ⌄</span>
+                    </div>
+                    <div id="log-a-exp1" style="display:none; margin-top:8px; padding-top:8px; border-top:1px solid #f1f5f9;">
+                      <div style="display:flex; justify-content:space-between; font-size:10px; color:#64748b; margin-bottom:4px;">
+                        <span class="mono">Trace: tr_89f2a10c</span>
+                        <span style="color:var(--primary); font-weight:600;" onclick="event.stopPropagation(); toast('已复制 Trace ID')">复制 Trace</span>
+                      </div>
+                      <div class="code-box" style="font-size:10px; padding:7px;">{"jql":"project = OPS ORDER BY updated DESC"}</div>
+                    </div>
+                  </div>
+
+                  <div class="card" style="padding:9px 10px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                      <div style="display:flex; align-items:center; gap:5px; min-width:0;">
+                        <span class="badge b-rose">失败</span>
+                        <b class="mono trunc" style="font-size:12px;">feishu_send_card</b>
+                      </div>
+                      <span class="badge b-rose mono">3021ms</span>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; font-size:10.5px; color:#64748b; margin-top:5px;">
+                      <span>pub-1-feishu · 值班机器人</span>
+                      <span>21:18:05 ⌄</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 4：方案 A 定义变更 -->
+          <div class="scene-view" data-scene-view="changes">
+            <div class="scope-tabs">
+              <button class="scope-tab" onclick="switchScene('list')">平台 MCP</button>
+              <button class="scope-tab" onclick="switchScene('list')">我的 MCP</button>
+              <button class="scope-tab" onclick="switchScene('tester')">审计日志</button>
+              <button class="scope-tab active-violet">定义变更 <span class="cnt-pill" style="background:#f5f3ff; color:#6d28d9;">5</span></button>
+            </div>
+            <!-- 1 行 4 列紧凑统计 -->
+            <div style="display:grid; grid-template-columns:repeat(4,1fr); background:#fff; border-bottom:1px solid #e2e8f0; text-align:center; flex-shrink:0;">
+              <div style="padding:7px 2px; border-right:1px solid #f1f5f9;"><div style="font-size:9.5px; color:#64748b;">待确认</div><b style="font-size:14px; color:#6d28d9;">5</b></div>
+              <div style="padding:7px 2px; border-right:1px solid #f1f5f9;"><div style="font-size:9.5px; color:#64748b;">破坏性</div><b style="font-size:14px; color:#dc2626;">2</b></div>
+              <div style="padding:7px 2px; border-right:1px solid #f1f5f9;"><div style="font-size:9.5px; color:#64748b;">已应用</div><b style="font-size:14px;">14</b></div>
+              <div style="padding:7px 2px;"><div style="font-size:9.5px; color:#64748b;">覆盖</div><b style="font-size:14px;">16/18</b></div>
+            </div>
+            <!-- 1 行状态分段 + 筛选按钮 -->
+            <div style="padding:8px 12px; display:flex; align-items:center; gap:6px; background:#fff; border-bottom:1px solid #e2e8f0; flex-shrink:0;">
+              <div class="chips-row" style="flex:1;">
+                <span class="chip active-violet">待确认 5</span>
+                <span class="chip">已应用</span>
+                <span class="chip">已忽略</span>
+                <span class="chip">全部</span>
+              </div>
+              <button class="btn" style="padding:4px 8px; flex-shrink:0;" onclick="openSheet('sheet-a-change-filter')">筛选 ▾</button>
+            </div>
+
+            <!-- 移动端变更卡片流（完全替代 890px 7 列宽表） -->
+            <div class="scroll-area" style="padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
+              <!-- 变更卡片 1（展开上下 Diff 块） -->
+              <div class="card" style="overflow:hidden; border-color:#ddd6fe;">
+                <div style="padding:10px 11px; background:#faf5ff; cursor:pointer;" onclick="toggleEl('diff-a-1')">
+                  <div style="display:flex; align-items:flex-start; gap:8px;">
+                    <input type="checkbox" checked style="margin-top:3px;" onclick="event.stopPropagation()" />
+                    <div style="min-width:0; flex:1;">
+                      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                        <b class="mono trunc" style="font-size:12.5px;">jira_search_issues</b>
+                        <span class="badge b-rose">破坏性</span>
+                      </div>
+                      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:4px; font-size:10.5px; color:#64748b;">
+                        <span class="mono">pub-1-jira-ops</span>
+                        <span class="badge b-violet">必填变化</span>
+                        <span style="margin-left:auto;">12/01 04:30</span>
+                      </div>
+                      <p style="font-size:11.5px; color:#334155; margin-top:5px;">参数 <code class="mono">project_key</code> 由可选变为必填</p>
+                    </div>
+                  </div>
+                </div>
+                <!-- 上下双块 Diff（告别 3 列挤压） -->
+                <div id="diff-a-1" style="padding:10px 11px; border-top:1px solid #ede9fe; background:#fff; display:flex; flex-direction:column; gap:6px; font-size:11px;">
+                  <div style="background:#fff1f2; border:1px solid #fecdd3; border-radius:7px; padding:6px 8px;">
+                    <div style="font-size:9.5px; font-weight:700; color:#be123c;">之前（本地生效）</div>
+                    <div class="mono" style="color:#9f1239; text-decoration:line-through; margin-top:2px;">project_key · 必填：否 · 类型：string</div>
+                  </div>
+                  <div style="background:#f5f3ff; border:1px solid #ddd6fe; border-radius:7px; padding:6px 8px;">
+                    <div style="font-size:9.5px; font-weight:700; color:#6d28d9;">之后（远端探测）</div>
+                    <div class="mono" style="color:#4c1d95; font-weight:700; margin-top:2px;">project_key · 必填：是 · 类型：string</div>
+                  </div>
+                  <div style="font-size:10px; color:#dc2626;">⚠ 已发布的智能体下次调用可能失败</div>
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:2px;">
+                    <button class="btn" style="height:32px;" onclick="toast('已忽略该项变更')">忽略</button>
+                    <button class="btn btn-violet" style="height:32px;" onclick="toast('将弹出破坏性变更二次确认')">应用这一项</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 变更卡片 2 -->
+              <div class="card" style="padding:10px 11px;">
+                <div style="display:flex; align-items:flex-start; gap:8px;">
+                  <input type="checkbox" style="margin-top:3px;" />
+                  <div style="min-width:0; flex:1;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                      <b class="mono trunc" style="font-size:12.5px;">feishu_send_card</b>
+                      <span class="badge b-amber">需留意</span>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:4px; font-size:10.5px; color:#64748b;">
+                      <span class="mono">pub-1-feishu</span>
+                      <span class="badge b-violet">描述变更</span>
+                      <span style="margin-left:auto;">12/01 04:30</span>
+                    </div>
+                    <p style="font-size:11.5px; color:#334155; margin-top:5px;">工具描述新增频率限制说明（每分钟 30 次）</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 防溢出的两行底栏批量操作 -->
+            <div style="background:#fff; border-top:1px solid #e2e8f0; padding:8px 12px 13px; flex-shrink:0;">
+              <div style="display:flex; align-items:center; justify-content:space-between; font-size:11px; margin-bottom:7px;">
+                <span>已选 <b>1</b> 项（含 <b style="color:#dc2626;">1 破坏性</b>）</span>
+                <div style="display:flex; gap:10px;">
+                  <span style="color:var(--violet); font-weight:600; cursor:pointer;" onclick="toast('已全选本页待确认项')">全选</span>
+                  <span style="color:#94a3b8; cursor:pointer;" onclick="toast('已清空勾选')">清空</span>
+                </div>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                <button class="btn" style="height:34px;" onclick="toast('已忽略所选变更')">忽略所选</button>
+                <button class="btn btn-violet" style="height:34px;" onclick="toast('将弹出破坏性确认框并同步')">应用所选</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 5：方案 A 分享与凭据 -->
+          <div class="scene-view" data-scene-view="shares">
+            <div class="scroll-area" style="padding:10px 12px; display:flex; flex-direction:column; gap:10px;">
+              <div style="display:flex; align-items:center; justify-content:space-between;">
+                <span style="font-size:12px; font-weight:800;">收到的分享</span>
+                <div style="display:flex; gap:4px;">
+                  <span class="badge b-green">待处理 2</span>
+                  <span class="badge b-gray">全部</span>
+                </div>
+              </div>
+              <!-- 上下结构：标题信息吃满 100% 宽度，底部等宽操作栏 -->
+              <div class="card" style="padding:12px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                  <b class="trunc" style="font-size:13.5px;">priv-8-feishu-doc-reader</b>
+                  <span class="badge b-amber">待处理</span>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:4px; align-items:center;">
+                  <span style="font-size:11px; color:#64748b;">来自 <b>张敏</b> · 今天 14:20</span>
+                  <span class="badge b-amber">未携带凭证</span>
+                </div>
+                <p style="font-size:11.5px; color:#475569; margin-top:5px;">飞书云文档全文读取与知识库目录检索</p>
+                <p class="mono trunc" style="font-size:10px; color:#94a3b8; margin-top:4px;">https://mcp.internal.corp/feishu/doc/sse</p>
+                <div style="background:#f8fafc; border-radius:7px; padding:6px 8px; font-size:11px; color:#475569; margin-top:6px;">
+                  附言：周报汇总很好用，记得绑一下你自己的飞书 Token。
+                </div>
+                <!-- 移动端等宽触控栏：主操作独立突出，次操作并排 -->
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-top:10px; padding-top:9px; border-top:1px solid #f1f5f9;">
+                  <button class="btn" style="height:34px; color:#047857; border-color:#a7f3d0;" onclick="toast('已拒绝该分享')">拒绝</button>
+                  <button class="btn" style="height:34px;" onclick="toast('打开自定义安装向导')">自定义安装</button>
+                </div>
+                <button class="btn btn-em" style="width:100%; height:36px; margin-top:7px;" onclick="toast('已接受并安装到我的 MCP')">接受并安装到我的 MCP</button>
+              </div>
+
+              <!-- 平台服务凭据 -->
+              <div style="display:flex; align-items:center; justify-content:space-between; margin-top:4px;">
+                <span style="font-size:12px; font-weight:800;">平台服务 · 个人凭据</span>
+                <button style="border:0; background:none; font-size:11px; color:var(--primary); cursor:pointer;" onclick="toggleEl('cred-tip-a')">说明 ⓘ</button>
+              </div>
+              <div id="cred-tip-a" style="display:none; background:#f8fafc; border:1px solid #e2e8f0; border-radius:9px; padding:8px 10px; font-size:11px; color:#475569;">
+                这里绑的凭据仅对你自己的调用生效，会覆盖管理员配的固定 Token。
+              </div>
+              <div class="card" style="padding:11px 12px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                  <b class="trunc" style="font-size:13.5px;">pub-1-github-enterprise</b>
+                  <span class="badge b-gray">管理员默认 Token</span>
+                </div>
+                <p style="font-size:11px; color:#64748b; margin-top:3px;">企业代码库 PR 与 Issue 检索</p>
+                <div style="display:grid; grid-template-columns:1fr auto; gap:8px; margin-top:9px; padding-top:8px; border-top:1px solid #f1f5f9;">
+                  <button class="btn btn-em" style="height:34px;" onclick="toast('打开绑定个人凭据弹窗')">🔑 绑定我的凭据</button>
+                  <button class="btn" style="height:34px; padding:0 12px;" onclick="toast('打开凭据匹配规则编辑器')">匹配规则</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 方案 A 专属 Bottom Sheets -->
+          <div class="sheet-mask" id="sheet-a-filter" onclick="closeSheet('sheet-a-filter')">
+            <div class="sheet-panel" onclick="event.stopPropagation()">
+              <div class="sheet-handle"></div>
+              <div class="sheet-title"><span>筛选与视图选项</span><button class="btn btn-ghost" style="padding:3px 8px;" onclick="closeSheet('sheet-a-filter')">完成</button></div>
+              <div style="display:flex; flex-direction:column; gap:12px; font-size:12px;">
+                <div style="display:flex; align-items:center; justify-content:space-between;">
+                  <span><b>仅显示运行中服务</b><small style="display:block; color:#64748b;">隐藏已禁用的 MCP</small></span>
+                  <span class="switch" id="sw-running-a" onclick="this.classList.toggle('on'); document.getElementById('filter-a-dot').style.display=this.classList.contains('on')?'block':'none'; toast('已更新运行中筛选')"></span>
+                </div>
+                <div>
+                  <div style="font-weight:700; margin-bottom:6px;">排序方式</div>
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                    <button class="btn btn-pri" onclick="toast('排序：默认（运行中优先）')">默认排序</button>
+                    <button class="btn" onclick="toast('排序：最近同步')">最近同步</button>
+                    <button class="btn" onclick="toast('排序：按名称')">按名称</button>
+                    <button class="btn" onclick="toast('排序：工具数最多')">工具数</button>
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; justify-content:space-between;">
+                  <span><b>紧凑卡片密度</b><small style="display:block; color:#64748b;">隐藏备注与同步时间，一屏多看一倍</small></span>
+                  <span class="switch" onclick="this.classList.toggle('on'); toast('已切换卡片密度')"></span>
+                </div>
+                <div style="display:flex; align-items:center; justify-content:space-between;">
+                  <span><b>探索魔搭 MCP 市场</b><small style="display:block; color:#64748b;">modelscope.cn/mcp 外链入口</small></span>
+                  <button class="btn" onclick="toast('打开魔搭 MCP 市场')">前往 →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sheet-mask" id="sheet-a-add" onclick="closeSheet('sheet-a-add')">
+            <div class="sheet-panel" onclick="event.stopPropagation()">
+              <div class="sheet-handle"></div>
+              <div class="sheet-title"><span>添加 MCP 服务</span><button class="btn btn-ghost" style="padding:3px 8px;" onclick="closeSheet('sheet-a-add')">取消</button></div>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-add'); toast('打开 3 步连接向导（手动 / JSON 粘贴）')">
+                <span style="font-size:18px;">➕</span>
+                <span>添加自定义 MCP 服务<small>支持 SSE / Streamable HTTP 或粘贴 mcpServers JSON</small></span>
+              </button>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-add'); toast('正在一键创建 Echo 联调测试 MCP…')">
+                <span style="font-size:18px;">🧪</span>
+                <span>创建 Echo 测试 MCP<small>内置联调诊断服务，无需外部依赖</small></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sheet-mask" id="sheet-a-card" onclick="closeSheet('sheet-a-card')">
+            <div class="sheet-panel" onclick="event.stopPropagation()">
+              <div class="sheet-handle"></div>
+              <div class="sheet-title"><span>priv-1a-jira-ops-prod</span><button class="btn btn-ghost" style="padding:3px 8px;" onclick="closeSheet('sheet-a-card')">关闭</button></div>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-card'); toast('打开分享给同事弹窗')"><span>↗</span><span>分享给同事</span></button>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-card'); switchScene('tester')"><span>📄</span><span>查看出站调用日志</span></button>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-card'); toast('打开设置业务分组弹窗')"><span>📁</span><span>设置业务分组</span></button>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-card'); toast('打开编辑配置向导')"><span>✎</span><span>编辑连接配置</span></button>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-card'); toast('正在同步远端工具…')"><span>↻</span><span>重新同步工具</span></button>
+              <button class="sheet-item danger" onclick="closeSheet('sheet-a-card'); toast('弹出删除服务二次确认')"><span>🗑</span><span>删除该 MCP 服务</span></button>
+            </div>
+          </div>
+
+          <div class="sheet-mask" id="sheet-a-detail-more" onclick="closeSheet('sheet-a-detail-more')">
+            <div class="sheet-panel" onclick="event.stopPropagation()">
+              <div class="sheet-handle"></div>
+              <div class="sheet-title"><span>服务操作 · pub-1-jira-ops-prod</span><button class="btn btn-ghost" style="padding:3px 8px;" onclick="closeSheet('sheet-a-detail-more')">关闭</button></div>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-detail-more'); switchScene('changes')"><span>🕒</span><span>工具定义变更（2 项待确认）<small>查看自动探测发现的远端差异</small></span></button>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-detail-more'); switchScene('tester')"><span>📄</span><span>出站调用日志<small>查看调用成功率、耗时与入参出参</small></span></button>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-detail-more'); toast('弹出清理 2 个远端已删除工具确认框')"><span>🧹</span><span>清理远端已删除工具（2）<small>移除远端已下架的失效记录</small></span></button>
+              <button class="sheet-item" onclick="closeSheet('sheet-a-detail-more'); toast('打开编辑连接配置')"><span>✎</span><span>编辑服务配置</span></button>
+            </div>
+          </div>
+
+          <div class="sheet-mask" id="sheet-a-log-filter" onclick="closeSheet('sheet-a-log-filter')">
+            <div class="sheet-panel" onclick="event.stopPropagation()">
+              <div class="sheet-handle"></div>
+              <div class="sheet-title"><span>日志筛选条件</span><button class="btn btn-pri" style="padding:3px 10px;" onclick="closeSheet('sheet-a-log-filter'); toast('已应用日志筛选')">应用</button></div>
+              <div style="display:flex; flex-direction:column; gap:10px; font-size:12px;">
+                <div>
+                  <div style="font-weight:700; margin-bottom:5px;">时间范围</div>
+                  <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+                    <button class="btn">近 24 小时</button>
+                    <button class="btn btn-pri">近 7 天</button>
+                    <button class="btn">近 30 天</button>
+                  </div>
+                </div>
+                <div>
+                  <div style="font-weight:700; margin-bottom:5px;">执行状态</div>
+                  <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+                    <button class="btn btn-pri">全部</button>
+                    <button class="btn">仅成功</button>
+                    <button class="btn">仅失败</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sheet-mask" id="sheet-a-change-filter" onclick="closeSheet('sheet-a-change-filter')">
+            <div class="sheet-panel" onclick="event.stopPropagation()">
+              <div class="sheet-handle"></div>
+              <div class="sheet-title"><span>定义变更筛选</span><button class="btn btn-violet" style="padding:3px 10px;" onclick="closeSheet('sheet-a-change-filter'); toast('已应用变更筛选')">应用</button></div>
+              <div style="display:flex; flex-direction:column; gap:10px; font-size:12px;">
+                <div>
+                  <div style="font-weight:700; margin-bottom:5px;">变更类型</div>
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                    <button class="btn btn-violet">全部类型</button>
+                    <button class="btn">参数变更</button>
+                    <button class="btn">描述变更</button>
+                    <button class="btn">工具增删</button>
+                  </div>
+                </div>
+                <div>
+                  <div style="font-weight:700; margin-bottom:5px;">时间范围</div>
+                  <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+                    <button class="btn btn-violet">近 7 天</button>
+                    <button class="btn">近 30 天</button>
+                    <button class="btn">近 90 天</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 右列：方案 B（备选） ==================== -->
+    <section>
+      <div class="column-head">
+        <div class="column-title">方案 B：胶囊直出 + 极简高密度 <span class="tag-alt">备选对比</span></div>
+      </div>
+      <p class="column-sub" id="sub-b">少弹窗、少层级：筛选与操作直接横向胶囊露在主屏，一屏容纳更多条目，但顶栏占用略高且右侧紧凑按钮热区较小。</p>
+
+      <div class="phone-frame" id="phone-b" style="border-color:#065f46;">
+        <div class="phone-status"><span>21:58</span><span>5G · 92%</span></div>
+        <div class="phone-appbar">
+          <div class="appbar-left"><span class="hamburger">☰</span><span>MCP 工具集</span></div>
+          <div class="appbar-right"><span style="color:var(--emerald); font-weight:700;">方案 B</span><span class="avatar-dot" style="background:var(--emerald);">陈</span></div>
+        </div>
+
+        <div class="phone-body">
+          <!-- 场景 1：方案 B 服务列表 -->
+          <div class="scene-view active" data-scene-view="list">
+            <div class="scope-tabs">
+              <button class="scope-tab">平台 MCP <span class="cnt-pill">18</span></button>
+              <button class="scope-tab active">我的 MCP <span class="cnt-pill">6</span></button>
+              <button class="scope-tab" onclick="switchScene('tester')">审计</button>
+              <button class="scope-tab" onclick="switchScene('changes')">变更 <span class="cnt-pill">5</span></button>
+            </div>
+            <div style="padding:8px 10px 6px; background:#fff; border-bottom:1px solid #e2e8f0; display:flex; flex-direction:column; gap:6px; flex-shrink:0;">
+              <div class="chips-row">
+                <span class="chip active-em">我的 MCP</span>
+                <span class="chip" onclick="switchScene('shares')">收到 2</span>
+                <span class="chip" onclick="switchScene('shares')">发出</span>
+                <span class="chip" onclick="switchScene('shares')">平台凭据</span>
+              </div>
+              <!-- 搜索 + 两个直出按钮 -->
+              <div style="display:flex; gap:5px;">
+                <div class="search-wrap"><span class="search-ico">🔍</span><input class="search-input" placeholder="搜索 MCP 服务..." /></div>
+                <button class="btn btn-em" style="height:32px; padding:0 8px;" onclick="toast('直接进入新建向导')">+ 新建</button>
+                <button class="btn" style="height:32px; padding:0 7px;" onclick="toast('一键创建 Echo 测试 MCP')">🧪</button>
+              </div>
+              <!-- 筛选全部做成横滑胶囊直出 -->
+              <div class="chips-row">
+                <span class="chip active-pri" onclick="this.classList.toggle('active-pri')">● 仅运行中</span>
+                <span class="chip" onclick="toast('切换排序：默认 → 最近同步 → 工具数')">↕ 默认排序</span>
+                <span class="chip" style="color:#b45309; border-color:#fde68a;">未发布 1</span>
+                <span class="chip" style="color:#6d28d9; border-color:#ddd6fe;">变更 1</span>
+                <span class="chip" onclick="toast('切换紧凑模式')">▦ 紧凑</span>
+              </div>
+            </div>
+            <div class="scroll-area" style="padding:8px 10px; display:flex; flex-direction:column; gap:6px;">
+              <!-- 更紧凑的单行高密度卡片 -->
+              <div class="card" style="padding:9px 10px; cursor:pointer;" onclick="switchScene('detail')">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                  <b class="trunc" style="font-size:13px;">● priv-1a-jira-ops-prod</b>
+                  <span class="switch on" onclick="event.stopPropagation(); this.classList.toggle('on')"></span>
+                </div>
+                <div style="display:flex; gap:4px; margin-top:4px; flex-wrap:wrap;">
+                  <span class="badge b-violet">研发效能</span>
+                  <span class="badge b-amber">0/12 已发布</span>
+                  <span class="badge b-violet">2 变更</span>
+                  <span style="margin-left:auto; font-size:10px; color:var(--primary); font-weight:700;" onclick="event.stopPropagation(); toast('展开行内快捷操作')">操作 ▾</span>
+                </div>
+              </div>
+              <div class="card" style="padding:9px 10px; cursor:pointer;" onclick="switchScene('detail')">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                  <b class="trunc" style="font-size:13px;">● priv-1a-github-mcp</b>
+                  <span class="switch on" onclick="event.stopPropagation(); this.classList.toggle('on')"></span>
+                </div>
+                <div style="display:flex; gap:4px; margin-top:4px;">
+                  <span class="badge b-violet">研发效能</span>
+                  <span class="badge b-green">8/8 已发布</span>
+                  <span style="margin-left:auto; font-size:10px; color:#94a3b8;">2h 前</span>
+                </div>
+              </div>
+              <div class="card" style="padding:9px 10px; cursor:pointer;" onclick="switchScene('detail')">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                  <b class="trunc" style="font-size:13px; color:#64748b;">○ priv-1a-legacy-erp</b>
+                  <span class="switch" onclick="event.stopPropagation(); this.classList.toggle('on')"></span>
+                </div>
+                <div style="display:flex; gap:4px; margin-top:4px;">
+                  <span class="badge b-gray">未分组</span>
+                  <span class="badge b-gray">已禁用</span>
+                  <span style="margin-left:auto; font-size:10px; color:#94a3b8;">3d 前</span>
+                </div>
+              </div>
+              <div class="card" style="padding:9px 10px; cursor:pointer;" onclick="switchScene('detail')">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                  <b class="trunc" style="font-size:13px;">● priv-1a-feishu-calendar</b>
+                  <span class="switch on" onclick="event.stopPropagation(); this.classList.toggle('on')"></span>
+                </div>
+                <div style="display:flex; gap:4px; margin-top:4px;">
+                  <span class="badge b-violet">办公协同</span>
+                  <span class="badge b-green">6/6 已发布</span>
+                  <span style="margin-left:auto; font-size:10px; color:#94a3b8;">昨天</span>
+                </div>
+              </div>
+              <div class="good-note" style="background:#ecfdf5; border-color:#6ee7b7; color:#065f46;">
+                <b>方案 B 特点：</b>不弹筛选抽屉，靠横滑胶囊 1 步直点；缺点是操作多时仍需左右滑找入口，且与技能工作台/任务中心的 Bottom Sheet 交互语言略有差异。
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 2：方案 B 服务详情与工具 -->
+          <div class="scene-view" data-scene-view="detail">
+            <div style="background:#fff; border-bottom:1px solid #e2e8f0; padding:8px 10px; flex-shrink:0;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button class="btn btn-ghost" style="padding:4px 7px;" onclick="switchScene('list')">←</button>
+                <b class="trunc" style="font-size:13.5px; flex:1;">pub-1-jira-ops-prod</b>
+                <span class="badge b-green">10/12</span>
+              </div>
+              <!-- 4 颗带短文字药丸横滑直出 -->
+              <div class="chips-row" style="margin-top:7px;">
+                <span class="chip active-pri" onclick="toast('同步远端工具')">↻ 同步</span>
+                <span class="chip" onclick="switchScene('tester')">📄 日志</span>
+                <span class="chip active-violet" onclick="switchScene('changes')">🕒 变更 2</span>
+                <span class="chip active-amber" onclick="toast('清理 2 个已删除工具')">🧹 清理 2</span>
+                <span class="chip" onclick="toast('查看 4 个绑定智能体')">🤖 智能体 4</span>
+              </div>
+            </div>
+            <div class="scroll-area" style="padding:8px 10px; display:flex; flex-direction:column; gap:7px;">
+              <!-- 右侧紧凑文字标签按钮 -->
+              <div class="card" style="padding:9px 10px; display:flex; align-items:flex-start; justify-content:space-between; gap:8px;">
+                <div style="min-width:0; flex:1;">
+                  <div style="display:flex; flex-wrap:wrap; gap:4px; align-items:center;">
+                    <b class="mono" style="font-size:12px;">jira_search_issues</b>
+                    <span class="badge b-green">已发布</span>
+                  </div>
+                  <p style="font-size:11px; color:#64748b; margin-top:3px;" class="trunc">按 JQL、项目键、经办人检索 Jira 工单</p>
+                  <div style="font-size:10px; color:#94a3b8; margin-top:3px;">7 个参数 · 1 凭据参数</div>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:4px; flex-shrink:0;">
+                  <button class="btn" style="padding:3px 8px; font-size:10.5px; color:var(--primary);" onclick="switchScene('tester')">测试</button>
+                  <button class="btn" style="padding:3px 8px; font-size:10.5px;" onclick="toast('已下线')">下线</button>
+                </div>
+              </div>
+
+              <div class="card" style="padding:9px 10px; display:flex; align-items:flex-start; justify-content:space-between; gap:8px;">
+                <div style="min-width:0; flex:1;">
+                  <div style="display:flex; flex-wrap:wrap; gap:4px; align-items:center;">
+                    <b class="mono" style="font-size:12px;">jira_create_comment</b>
+                    <span class="badge b-amber">待发布</span>
+                  </div>
+                  <p style="font-size:11px; color:#64748b; margin-top:3px;" class="trunc">向指定 Jira 工单追加评论并可附带 @提及</p>
+                  <div style="font-size:10px; color:#94a3b8; margin-top:3px;">2 个参数</div>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:4px; flex-shrink:0;">
+                  <button class="btn" style="padding:3px 8px; font-size:10.5px; color:var(--primary);" onclick="switchScene('tester')">测试</button>
+                  <button class="btn btn-pri" style="padding:3px 8px; font-size:10.5px;" onclick="toast('已发布')">发布</button>
+                </div>
+              </div>
+              <div class="good-note" style="background:#ecfdf5; border-color:#6ee7b7; color:#065f46;">
+                <b>对比：</b>一屏比方案 A 多放 ~1.5 个工具，但右侧纵向小按钮（约 48×24px）大拇指误触率高于方案 A 的底部等宽按钮。
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 3：方案 B 测试台与日志 -->
+          <div class="scene-view" data-scene-view="tester">
+            <div class="scroll-area" style="padding:8px 10px; display:flex; flex-direction:column; gap:8px;">
+              <div class="card" style="padding:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <b style="font-size:12px;">🧪 测试台（标题栏固定复制）</b>
+                  <button class="btn" style="padding:3px 8px; font-size:10.5px;" onclick="toast('已复制响应内容')">📋 复制结果</button>
+                </div>
+                <div class="code-box">{"total": 12, "issues": [{"key": "OPS-418"}]}</div>
+              </div>
+              <div class="card" style="overflow:hidden;">
+                <div style="padding:8px 10px; background:#f8fafc; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; font-size:11px;">
+                  <span>总 <b>1,284</b> · 胜 <b style="color:#059669;">98.2%</b> · 错 <b style="color:#e11d48;">23</b></span>
+                  <span>380ms</span>
+                </div>
+                <div style="padding:7px 10px; display:flex; gap:5px; overflow-x:auto; border-bottom:1px solid #f1f5f9;">
+                  <span class="chip active-pri">近 7 天</span>
+                  <span class="chip">近 24h</span>
+                  <span class="chip">仅失败</span>
+                  <span class="chip">全部服务</span>
+                </div>
+                <div style="padding:8px 10px; font-size:11.5px;">
+                  <div style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid #f1f5f9;">
+                    <span class="mono"><b>✓ jira_search_issues</b></span>
+                    <span style="color:#64748b;">214ms · 21:40</span>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; padding:6px 0;">
+                    <span class="mono" style="color:#be123c;"><b>✕ feishu_send_card</b></span>
+                    <span style="color:#be123c;">3021ms · 21:18</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 4：方案 B 定义变更 -->
+          <div class="scene-view" data-scene-view="changes">
+            <div class="scope-tabs">
+              <button class="scope-tab" onclick="switchScene('list')">平台</button>
+              <button class="scope-tab" onclick="switchScene('list')">我的</button>
+              <button class="scope-tab" onclick="switchScene('tester')">审计</button>
+              <button class="scope-tab active-violet">定义变更 5</button>
+            </div>
+            <div style="padding:7px 10px; background:#fff; border-bottom:1px solid #e2e8f0; display:flex; flex-direction:column; gap:6px; flex-shrink:0;">
+              <div style="font-size:11px; color:#475569;">待确认 <b style="color:#6d28d9;">5</b>（破坏性 <b style="color:#dc2626;">2</b>）· 覆盖 <b>16/18</b></div>
+              <div class="chips-row">
+                <span class="chip active-violet">待确认</span>
+                <span class="chip">已应用</span>
+                <span class="chip">全部服务 ▾</span>
+                <span class="chip">参数变更 ▾</span>
+                <span class="chip">近 7 天 ▾</span>
+              </div>
+            </div>
+            <div class="scroll-area" style="padding:8px 10px;">
+              <!-- 横滑紧凑表 -->
+              <div class="card" style="overflow-x:auto;">
+                <div style="min-width:540px;">
+                  <div style="display:grid; grid-template-columns:22px 110px 140px 1fr 66px 70px; gap:6px; padding:7px 8px; background:#f8fafc; font-size:10px; font-weight:700; color:#64748b; border-bottom:1px solid #e2e8f0;">
+                    <span></span><span>服务</span><span>工具</span><span>变更摘要</span><span>严重度</span><span>时间</span>
+                  </div>
+                  <div style="display:grid; grid-template-columns:22px 110px 140px 1fr 66px 70px; gap:6px; padding:8px; background:#faf5ff; font-size:11px; border-bottom:1px solid #f1f5f9;">
+                    <input type="checkbox" checked />
+                    <span class="mono trunc">pub-1-jira</span>
+                    <b class="mono trunc">jira_search</b>
+                    <span class="trunc">project_key 变必填</span>
+                    <span class="badge b-rose">破坏性</span>
+                    <span>12/01</span>
+                  </div>
+                  <div style="display:grid; grid-template-columns:22px 110px 140px 1fr 66px 70px; gap:6px; padding:8px; font-size:11px;">
+                    <input type="checkbox" />
+                    <span class="mono trunc">pub-1-feishu</span>
+                    <b class="mono trunc">send_card</b>
+                    <span class="trunc">描述新增频控说明</span>
+                    <span class="badge b-amber">需留意</span>
+                    <span>12/01</span>
+                  </div>
+                </div>
+              </div>
+              <div class="good-note" style="background:#ecfdf5; border-color:#6ee7b7; color:#065f46; margin-top:8px;">
+                <b>对比：</b>加 `overflow-x-auto` 改动最小，但手机上仍需左右拖拽才能看到「严重度/时间」，体验不如方案 A 的原生卡片流。
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 5：方案 B 分享与凭据 -->
+          <div class="scene-view" data-scene-view="shares">
+            <div class="scroll-area" style="padding:8px 10px; display:flex; flex-direction:column; gap:8px;">
+              <div class="card" style="padding:10px;">
+                <div style="display:flex; justify-content:space-between; gap:6px;">
+                  <b class="trunc" style="font-size:13px;">priv-8-feishu-doc-reader</b>
+                  <span class="badge b-amber">待处理</span>
+                </div>
+                <p style="font-size:11px; color:#64748b; margin-top:3px;">张敏 · 今天 14:20 · 未携带凭证</p>
+                <!-- 3 按钮同一行等宽 -->
+                <div style="display:grid; grid-template-columns:auto 1fr 1fr; gap:5px; margin-top:8px;">
+                  <button class="btn" style="padding:5px 8px; color:#047857;">拒绝</button>
+                  <button class="btn" style="padding:5px 6px;">自定义</button>
+                  <button class="btn btn-em" style="padding:5px 6px;">接受安装</button>
+                </div>
+              </div>
+              <div class="card" style="padding:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                  <div style="min-width:0;">
+                    <b class="trunc" style="font-size:13px; display:block;">pub-1-github-enterprise</b>
+                    <span style="font-size:10.5px; color:#64748b;">管理员默认 Token</span>
+                  </div>
+                  <div style="display:flex; gap:5px; flex-shrink:0;">
+                    <button class="btn btn-em" style="padding:4px 8px;">绑定</button>
+                    <button class="btn" style="padding:4px 8px;">规则</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 方案对比总结矩阵 -->
+  <section class="compare-wrap">
+    <div class="compare-box">
+      <h2>方案对比与改动范围总览（桌面端 100% 保持原样，守住全部 MCP 契约测试）</h2>
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th style="width:17%;">优化模块</th>
+            <th style="width:27%;">现状痛点（390px 实测）</th>
+            <th style="width:31%;">方案 A（推荐：分层 + Bottom Sheet）</th>
+            <th style="width:25%;">方案 B（备选：胶囊直出）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>1. 页面外壳与列表高度</b><br /><span class="mono" style="font-size:10.5px; color:#64748b;">McpManagement / McpServerRegistry / McpCallSummary</span></td>
+            <td>独立页贴边且重复展示大标题；`McpCallSummary` 默认展开 3 行；列表硬写 `max-h-[min(52vh,28rem)]` 截断滚动；桌面右栏「值得处理」待办在手机完全隐藏。</td>
+            <td>移动端隐藏重复大标题、补 `px-3 pt-2.5` 留白；概览默认收为 1 行摘要条（点击展开）；列表取消 `52vh` 限制吃满视口；顶部补 1 行可横滑「待办预警条」找回未发布/定义变更直达。</td>
+            <td>保留单行数字概览，筛选/排序/密度全做顶部横滑胶囊直出，少一次抽屉点击，但顶部固定区多占 ~40px。</td>
+          </tr>
+          <tr>
+            <td><b>2. 服务列表工具栏与菜单</b><br /><span class="mono" style="font-size:10.5px; color:#64748b;">McpServerRegistry.vue</span></td>
+            <td>工具栏 5 个控件折成 3 行；分裂式「添加 ▾」下拉箭头仅 ~22px 极难按；卡片 `⋯` 菜单是 192px 桌面悬空浮层。</td>
+            <td>收为 1 行（搜索 + 筛选/排序 Bottom Sheet + `+ 添加` Bottom Sheet）；卡片 `⋯` 在 `&lt;768px` 升级 `&lt;Teleport&gt;` 全宽 Bottom Sheet，大拇指零误触。</td>
+            <td>「+ 新建」与「🧪 Echo」拆成双按钮，筛选直接横滑胶囊；卡片操作行内展开。</td>
+          </tr>
+          <tr>
+            <td><b>3. 服务详情与工具卡片</b><br /><span class="mono" style="font-size:10.5px; color:#64748b;">McpServerRegistry.vue</span></td>
+            <td>返回键仅裸箭头；顶栏 4 颗操作（日志/同步/清理/变更）全靠 hover tooltip 手机不可读；工具卡片「测试/下线」仅 28×28px 纯图标；多参数铺满半屏。</td>
+            <td>顶栏改「`← 服务列表` + 主动作 `↻ 同步` + `⋯ 更多` Bottom Sheet（带变更角标）」；工具卡片底部改 **2 格等宽带文字触控按钮**（34px 高），超 4 个参数折叠 `+N`；批量条吸底留安全区。</td>
+            <td>顶栏 4 个操作改横滑短文字药丸；工具右侧放纵向紧凑文字小按钮（一屏多看 ~1 条但热区较小）。</td>
+          </tr>
+          <tr>
+            <td><b>4. 工具测试台与调用日志</b><br /><span class="mono" style="font-size:10.5px; color:#64748b;">McpToolTester / McpAuditLogTab / McpServerLogModal</span></td>
+            <td>`McpToolTester` 3 处复制按钮全为 `opacity-0 group-hover:opacity-100`，手机永远点不到；`McpServerLogModal` 零移动端适配（2×2 大指标 + 3 行筛选吃光视口）。</td>
+            <td>测试台 3 处复制按钮改触屏常显（`opacity-100 md:opacity-0 md:group-hover:...`）+ 安全区底栏；审计 Tab 与单服务日志弹窗统一改 **1 行 4 列紧凑指标条 + 1 行搜索/筛选抽屉**。</td>
+            <td>测试台复制放标题栏；日志筛选用横滑胶囊，少一层筛选抽屉。</td>
+          </tr>
+          <tr>
+            <td><b>5. 定义变更（Tab & 抽屉）</b><br /><span class="mono" style="font-size:10.5px; color:#64748b;">McpDefinitionChangesTab / Drawer / Detail</span></td>
+            <td>7 列 `grid-template-columns` 硬编码 ~890px 且 `overflow-hidden` 直接裁切右侧 4 列；底栏无换行横向溢出；Detail 3 列 Diff 表在手机挤成竖排。</td>
+            <td>`&lt;768px` 彻底切为**变更卡片流**，展开后采用**上下双块「旧定义 → 新定义」Diff**，底栏改两行等宽批量按钮，零横滑零裁切。</td>
+            <td>给 7 列宽表套 `overflow-x-auto` 横向滚动，改动小但仍需左右拖拽看严重度。</td>
+          </tr>
+          <tr>
+            <td><b>6. 分享与平台服务凭据</b><br /><span class="mono" style="font-size:10.5px; color:#64748b;">Received/SentMcpSharesPanel / PlatformMcpCredentialPanel</span></td>
+            <td>收到的分享 3 颗 `shrink-0` 按钮吃掉 215px 把标题挤成窄条；我的分享状态胶囊折行；平台凭据顶部大段说明占屏过高、卡片按钮换行凌乱。</td>
+            <td>收到的分享改上下布局（信息全宽 + 底部主次分明等宽按钮）；我的分享筛选改单行横滑；平台凭据说明折叠成 `说明 ⓘ`，卡片按钮底部对齐。</td>
+            <td>收到的分享 3 按钮放底部同一行；凭据卡片右对齐缩成短词「绑定 / 规则」。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="proto-toast" id="proto-toast"></div>
+
+  <script>
+    const SCENE_SUBS = {
+      list: {
+        curr: '外层贴边 + 重复大标题 + 52vh 硬限高度 + 24px 难按分裂箭头 + 桌面 192px 悬空菜单。',
+        a: '与技能工作台 / 任务中心同体系：去重标题、1 行工具栏、待办预警直达、全宽 Bottom Sheet。',
+        b: '少弹窗：筛选与新建直接露在顶部横滑胶囊，一屏密度略高但顶栏占用比方案 A 多 ~40px。'
+      },
+      detail: {
+        curr: '顶栏 4 颗纯图标无 hover 可读性，工具右下角仅 28×28px 纯图标，多参数铺满半屏。',
+        a: '明确「← 服务列表」+「↻ 同步」+「⋯ 更多」抽屉；工具底栏 2 格等宽带文字触控按钮，参数自动折叠。',
+        b: '顶栏 4 颗改短文字横滑药丸，工具右侧紧凑纵向文字按钮，一屏多放 1 条但热区较小。'
+      },
+      tester: {
+        curr: '测试台 3 处复制按钮 opacity-0 手机永远不可见；单服务日志弹窗 2×2 大指标 + 3 行筛选吃光高度。',
+        a: '测试台复制按钮触屏常显 + 安全区底栏；审计 Tab 与单服务日志弹窗统一 1 行 4 列指标 + 1 行筛选抽屉。',
+        b: '测试台复制移至标题栏，日志筛选以横滑胶囊直接切换。'
+      },
+      changes: {
+        curr: '890px 硬编码 7 列网格 + overflow-hidden 直接裁掉右侧 4 列，底栏批量按钮横向溢出。',
+        a: '<768px 原生变更卡片流 + 上下双块「旧 → 新」Diff 卡片 + 两行等宽批量操作底栏，零横滑。',
+        b: '外层补 overflow-x-auto 允许横向拖拽表格，改动成本最小但阅读仍需左右滑。'
+      },
+      shares: {
+        curr: '收到的分享 3 颗按钮吃掉 215px 把服务名挤成窄条；平台凭据顶部大段说明占屏过高。',
+        a: '收到的分享改上下全宽布局 + 等宽触控按钮；平台凭据说明可折叠，底部按钮规整对齐。',
+        b: '底部三按钮同行压缩文案；平台凭据保留紧凑同行短按钮。'
+      }
+    };
+
+    function switchScene(scene) {
+      document.querySelectorAll('.scene-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.scene === scene);
+      });
+      document.querySelectorAll('.scene-view').forEach(view => {
+        view.classList.toggle('active', view.dataset.sceneView === scene);
+      });
+      const sub = SCENE_SUBS[scene];
+      if (sub) {
+        document.getElementById('sub-curr').textContent = sub.curr;
+        document.getElementById('sub-a').textContent = sub.a;
+        document.getElementById('sub-b').textContent = sub.b;
+      }
+      document.querySelectorAll('.sheet-mask.open').forEach(el => el.classList.remove('open'));
+      const pop = document.getElementById('curr-pop');
+      if (pop) pop.classList.remove('open');
+    }
+
+    let toastTimer = null;
+    function toast(msg) {
+      const el = document.getElementById('proto-toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    function openSheet(id) {
+      document.querySelectorAll('.sheet-mask.open').forEach(el => el.classList.remove('open'));
+      const el = document.getElementById(id);
+      if (el) el.classList.add('open');
+    }
+    function closeSheet(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove('open');
+    }
+
+    function toggleEl(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (el.classList.contains('desktop-popover')) {
+        el.classList.toggle('open');
+      } else {
+        el.style.display = el.style.display === 'none' ? '' : 'none';
+      }
+    }
+
+    function toggleSummaryA() {
+      const d = document.getElementById('summary-a-detail');
+      const a = document.getElementById('summary-a-arrow');
+      const open = d.style.display === 'none';
+      d.style.display = open ? 'block' : 'none';
+      a.textContent = open ? '收起 ⌃' : '展开 ⌄';
+    }
+
+    function setScopeA(btn, scope) {
+      btn.parentElement.querySelectorAll('.scope-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      toast(scope === 'global' ? '已切到「平台 MCP」（非管理员自动只读）' : '已切到「我的 MCP」');
+    }
+
+    let currentTodoA = 'all';
+    function setTodoA(key) {
+      currentTodoA = key;
+      ['all', 'unpub', 'changed', 'offline'].forEach(k => {
+        const el = document.getElementById('todo-a-' + k);
+        if (el) el.classList.toggle('active-pri', k === key);
+      });
+      filterListA();
+    }
+
+    function filterListA() {
+      const q = (document.getElementById('search-a').value || '').trim().toLowerCase();
+      document.querySelectorAll('#list-a-cards > .card').forEach(card => {
+        const tag = card.dataset.tag || '';
+        const text = card.textContent.toLowerCase();
+        const hitTodo = currentTodoA === 'all' || tag.includes(currentTodoA);
+        const hitQ = !q || text.includes(q);
+        card.style.display = hitTodo && hitQ ? '' : 'none';
+      });
+    }
+
+    function toggleBatchA(checked) {
+      document.querySelectorAll('.tool-chk-a').forEach(c => { c.checked = checked; });
+      syncBatchA();
+    }
+    function syncBatchA() {
+      const checked = document.querySelectorAll('.tool-chk-a:checked').length;
+      const bar = document.getElementById('batch-bar-a');
+      document.getElementById('batch-cnt-a').textContent = String(checked);
+      bar.style.display = checked > 0 ? 'block' : 'none';
+    }
+    function clearBatchA() {
+      const all = document.getElementById('chk-all-a');
+      if (all) all.checked = false;
+      toggleBatchA(false);
+    }
+  </script>
+</body>
+</html>

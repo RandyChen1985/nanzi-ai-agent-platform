@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import axios from '@/utils/axios'
 import { copyToClipboard } from '@/utils/clipboard'
 import { useToast } from '@/composables/useToast'
@@ -140,7 +140,17 @@ const clearCopyTimers = () => {
   }
 }
 
-onUnmounted(clearCopyTimers)
+const handleTesterKeydown = (event: KeyboardEvent) => {
+  if (!props.isOpen || event.key !== 'Escape' || event.defaultPrevented) return
+  event.stopPropagation()
+  emit('close')
+}
+
+onMounted(() => document.addEventListener('keydown', handleTesterKeydown))
+onUnmounted(() => {
+  document.removeEventListener('keydown', handleTesterKeydown)
+  clearCopyTimers()
+})
 
 watch([() => props.tool, () => props.isOpen], () => {
   executeSeq += 1
@@ -413,85 +423,86 @@ const executeTool = async () => {
 </script>
 
 <template>
-  <div v-if="isOpen" class="fixed inset-0 z-[70] flex justify-end">
-    <!-- Backdrop -->
-    <div class="absolute inset-0 bg-gray-900/20 backdrop-blur-sm transition-opacity" @click="emit('close')"></div>
+  <Teleport to="body">
+    <div v-if="isOpen" class="fixed inset-0 z-[100] flex justify-end">
+      <!-- Backdrop -->
+      <div class="absolute inset-0 bg-gray-900/20 backdrop-blur-sm transition-opacity" @click="emit('close')"></div>
 
-    <!-- Drawer -->
-    <div class="relative w-full max-w-md bg-white h-full shadow-2xl flex flex-col animate-slide-in-right">
-      <div class="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-        <h3 class="text-sm font-bold text-gray-800 flex items-center">
-          <BeakerIcon class="w-4 h-4 mr-2 text-primary" />
-          工具测试台
-        </h3>
-        <button @click="emit('close')" class="p-1 text-gray-400 hover:text-gray-600 rounded-md">
-          <XMarkIcon class="w-5 h-5" />
-        </button>
-      </div>
-
-      <div class="p-6 border-b border-gray-100">
-        <h2 class="text-lg font-bold text-gray-900 mb-1">{{ tool.tool_name }}</h2>
-        <p class="text-xs text-gray-500 italic">{{ tool.tool_description || '暂无描述' }}</p>
-      </div>
-
-      <div class="px-6 pt-4 border-b border-gray-100">
-        <div class="flex gap-5" role="tablist" aria-label="工具测试内容">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === 'input'"
-            class="pb-3 text-sm font-semibold border-b-2 transition-colors"
-            :class="activeTab === 'input' ? 'text-primary border-primary' : 'text-gray-400 border-transparent hover:text-gray-600'"
-            @click="activeTab = 'input'"
-          >参数输入</button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === 'details'"
-            class="pb-3 text-sm font-semibold border-b-2 transition-colors"
-            :class="activeTab === 'details' ? 'text-primary border-primary' : 'text-gray-400 border-transparent hover:text-gray-600'"
-            @click="activeTab = 'details'"
-          >调用详情</button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === 'curl'"
-            class="pb-3 text-sm font-semibold border-b-2 transition-colors"
-            :class="activeTab === 'curl' ? 'text-primary border-primary' : 'text-gray-400 border-transparent hover:text-gray-600'"
-            @click="activeTab = 'curl'"
-          >curl 请求</button>
+      <!-- Drawer -->
+      <div class="relative flex h-full w-full max-w-md flex-col bg-white shadow-2xl animate-slide-in-right">
+        <div class="flex items-center justify-between border-b border-gray-100 bg-gray-50/50 p-3.5 sm:p-4">
+          <h3 class="flex items-center text-sm font-bold text-gray-800">
+            <BeakerIcon class="mr-2 h-4 w-4 text-primary" />
+            工具测试台
+          </h3>
+          <button @click="emit('close')" class="rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
+            <XMarkIcon class="h-5 w-5" />
+          </button>
         </div>
-      </div>
 
-      <div class="flex-1 overflow-y-auto p-6 space-y-6 custom-scrollbar">
-        <!-- curl 片段 -->
-        <div v-if="activeTab === 'curl'" class="space-y-4">
-          <div class="flex items-center justify-between">
-            <h4 class="text-xs font-bold text-gray-500 uppercase tracking-wider">curl 请求</h4>
+        <div class="border-b border-gray-100 px-4 py-3.5 sm:p-6">
+          <h2 class="mb-1 break-all text-base font-bold text-gray-900 sm:text-lg">{{ tool.tool_name }}</h2>
+          <p class="text-xs italic text-gray-500">{{ tool.tool_description || '暂无描述' }}</p>
+        </div>
+
+        <div class="border-b border-gray-100 px-4 pt-3 sm:px-6 sm:pt-4">
+          <div class="flex gap-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist" aria-label="工具测试内容">
             <button
               type="button"
-              class="text-[11px] font-medium text-primary hover:underline disabled:opacity-50"
-              :disabled="curlLoading"
-              @click="loadCurlSnippet"
-            >{{ curlLoading ? '生成中…' : '按当前参数重新生成' }}</button>
-          </div>
-
-          <div v-if="curlError" class="rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-600">
-            {{ curlError }}
-          </div>
-
-          <div v-else-if="curlLoading && !curlSnippet" class="text-xs text-gray-400 italic">
-            正在生成…
-          </div>
-
-          <div v-else-if="curlSnippet" class="group/curl relative rounded-lg border border-slate-800 bg-slate-900 overflow-hidden">
+              role="tab"
+              :aria-selected="activeTab === 'input'"
+              class="shrink-0 whitespace-nowrap border-b-2 pb-2.5 text-sm font-semibold transition-colors sm:pb-3"
+              :class="activeTab === 'input' ? 'border-primary text-primary' : 'border-transparent text-gray-400 hover:text-gray-600'"
+              @click="activeTab = 'input'"
+            >参数输入</button>
             <button
               type="button"
-              class="absolute top-2 right-2 z-10 inline-flex items-center justify-center rounded-md border border-slate-700 bg-slate-800/90 p-1.5 text-slate-300 shadow-sm opacity-0 transition-all group-hover/curl:opacity-100 focus:opacity-100 hover:bg-slate-700 hover:text-white"
-              title="复制 curl"
-              aria-label="复制 curl"
-              @click="handleCopyCurl"
-            >
+              role="tab"
+              :aria-selected="activeTab === 'details'"
+              class="shrink-0 whitespace-nowrap border-b-2 pb-2.5 text-sm font-semibold transition-colors sm:pb-3"
+              :class="activeTab === 'details' ? 'border-primary text-primary' : 'border-transparent text-gray-400 hover:text-gray-600'"
+              @click="activeTab = 'details'"
+            >调用详情</button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="activeTab === 'curl'"
+              class="shrink-0 whitespace-nowrap border-b-2 pb-2.5 text-sm font-semibold transition-colors sm:pb-3"
+              :class="activeTab === 'curl' ? 'border-primary text-primary' : 'border-transparent text-gray-400 hover:text-gray-600'"
+              @click="activeTab = 'curl'"
+            >curl 请求</button>
+          </div>
+        </div>
+
+        <div class="custom-scrollbar flex-1 space-y-5 overflow-y-auto p-4 sm:space-y-6 sm:p-6">
+          <!-- curl 片段 -->
+          <div v-if="activeTab === 'curl'" class="space-y-4">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-gray-500">curl 请求</h4>
+              <button
+                type="button"
+                class="text-[11px] font-medium text-primary hover:underline disabled:opacity-50"
+                :disabled="curlLoading"
+                @click="loadCurlSnippet"
+              >{{ curlLoading ? '生成中…' : '按当前参数重新生成' }}</button>
+            </div>
+
+            <div v-if="curlError" class="rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-600">
+              {{ curlError }}
+            </div>
+
+            <div v-else-if="curlLoading && !curlSnippet" class="text-xs italic text-gray-400">
+              正在生成…
+            </div>
+
+            <div v-else-if="curlSnippet" class="group/curl relative overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
+              <button
+                type="button"
+                class="absolute right-2 top-2 z-10 inline-flex items-center justify-center rounded-md border border-slate-700 bg-slate-800/90 p-1.5 text-slate-300 opacity-100 shadow-sm transition-all hover:bg-slate-700 hover:text-white focus:opacity-100 md:opacity-0 md:group-hover/curl:opacity-100"
+                title="复制 curl"
+                aria-label="复制 curl"
+                @click="handleCopyCurl"
+              >
               <CheckIcon v-if="curlCopied" class="w-3.5 h-3.5 text-emerald-400" />
               <DocumentDuplicateIcon v-else class="w-3.5 h-3.5" />
             </button>
@@ -592,7 +603,7 @@ const executeTool = async () => {
             <div class="group/request relative rounded-lg border border-slate-800 bg-slate-900 overflow-hidden">
               <button
                 type="button"
-                class="absolute top-2 right-2 z-10 inline-flex items-center justify-center rounded-md border border-slate-700 bg-slate-800/90 p-1.5 text-slate-300 shadow-sm opacity-0 transition-all group-hover/request:opacity-100 focus:opacity-100 hover:bg-slate-700 hover:text-white"
+                class="absolute top-2 right-2 z-10 inline-flex items-center justify-center rounded-md border border-slate-700 bg-slate-800/90 p-1.5 text-slate-300 opacity-100 shadow-sm transition-all md:opacity-0 md:group-hover/request:opacity-100 focus:opacity-100 hover:bg-slate-700 hover:text-white"
                 title="复制请求参数"
                 aria-label="复制请求参数"
                 @click="handleCopyRequest"
@@ -639,7 +650,7 @@ const executeTool = async () => {
           >
             <button
               type="button"
-              class="absolute top-2 right-2 z-10 inline-flex items-center justify-center rounded-md border p-1.5 shadow-sm transition-all opacity-0 group-hover/result:opacity-100 focus:opacity-100"
+              class="absolute top-2 right-2 z-10 inline-flex items-center justify-center rounded-md border p-1.5 opacity-100 shadow-sm transition-all md:opacity-0 md:group-hover/result:opacity-100 focus:opacity-100"
               :class="error || formattedResult.kind === 'markdown'
                 ? 'bg-white/95 border-gray-200 text-gray-500 hover:text-primary hover:bg-gray-50'
                 : 'bg-slate-800/90 border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700'"
@@ -671,23 +682,24 @@ const executeTool = async () => {
         </div>
       </div>
 
-      <div class="p-4 border-t border-gray-100 bg-gray-50 flex justify-end">
+      <div class="flex justify-end border-t border-gray-100 bg-gray-50 px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-4">
         <button
           v-if="canExecuteMcp"
           @click="executeTool"
           :disabled="loading"
-          class="w-full px-4 py-2 bg-primary text-white rounded-lg shadow-lg shadow-primary/20 hover:bg-primary-dark transition-all flex justify-center items-center font-bold text-sm disabled:opacity-70 disabled:cursor-not-allowed"
+          class="flex w-full items-center justify-center rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-primary/20 transition-all hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-70 sm:py-2"
         >
-          <svg v-if="loading" class="animate-spin h-4 w-4 mr-2 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+          <svg v-if="loading" class="mr-2 h-4 w-4 animate-spin text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
           </svg>
-          <PlayIcon v-else class="w-4 h-4 mr-2" />
+          <PlayIcon v-else class="mr-2 h-4 w-4" />
           运行测试
         </button>
       </div>
     </div>
   </div>
+  </Teleport>
 </template>
 
 <style scoped>

@@ -144,10 +144,10 @@ onMounted(() => void load())
       <div
         v-for="item in items"
         :key="item.id"
-        class="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm transition-colors dark:border-gray-800 dark:bg-gray-900"
+        class="rounded-2xl border border-gray-100 bg-white p-3.5 shadow-sm transition-colors dark:border-gray-800 dark:bg-gray-900 sm:p-4"
       >
-        <div class="flex items-start justify-between gap-3">
-          <div class="min-w-0">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div class="min-w-0 flex-1">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
               <h3 class="truncate text-sm font-bold text-gray-900 dark:text-gray-100">{{ item.server_name }}</h3>
               <span
@@ -169,29 +169,31 @@ onMounted(() => void load())
               {{ item.message }}
             </p>
           </div>
-          <div class="flex shrink-0 items-center gap-1.5">
+          <div class="flex w-full shrink-0 flex-col gap-2 border-t border-gray-100 pt-2.5 dark:border-gray-800 sm:w-auto sm:flex-row sm:items-center sm:gap-1.5 sm:border-t-0 sm:pt-0">
             <template v-if="item.status === 'PENDING'">
+              <div class="grid grid-cols-2 gap-2 sm:contents">
+                <button
+                  type="button"
+                  :disabled="actingId === item.id"
+                  class="rounded-lg border border-emerald-200 px-2.5 py-2 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-900/30 sm:py-1"
+                  @click="requestReject(item)"
+                >
+                  拒绝
+                </button>
+                <button
+                  type="button"
+                  :disabled="actingId === item.id"
+                  class="rounded-lg border border-gray-200 px-2.5 py-2 text-xs text-gray-600 transition-colors hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:border-emerald-700 dark:hover:text-emerald-300 sm:py-1"
+                  title="安装前可以改服务名、备注和地址"
+                  @click="wizardShare = item"
+                >
+                  自定义安装
+                </button>
+              </div>
               <button
                 type="button"
                 :disabled="actingId === item.id"
-                class="rounded-lg border border-emerald-200 px-2.5 py-1 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-900/30"
-                @click="requestReject(item)"
-              >
-                拒绝
-              </button>
-              <button
-                type="button"
-                :disabled="actingId === item.id"
-                class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-600 transition-colors hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:border-emerald-700 dark:hover:text-emerald-300"
-                title="安装前可以改服务名、备注和地址"
-                @click="wizardShare = item"
-              >
-                自定义安装
-              </button>
-              <button
-                type="button"
-                :disabled="actingId === item.id"
-                class="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                class="w-full rounded-lg bg-emerald-600 px-2.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:py-1 sm:font-medium"
                 title="按分享内容直接安装到我的 MCP"
                 @click="accept(item)"
               >
@@ -201,7 +203,7 @@ onMounted(() => void load())
             <button
               v-else-if="item.status === 'ACCEPTED' && item.accepted_server_id"
               type="button"
-              class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-600 transition-colors hover:border-emerald-300 hover:text-emerald-700 dark:border-gray-700 dark:text-gray-300 dark:hover:border-emerald-700 dark:hover:text-emerald-300"
+              class="w-full rounded-lg border border-gray-200 px-2.5 py-2 text-xs text-gray-600 transition-colors hover:border-emerald-300 hover:text-emerald-700 dark:border-gray-700 dark:text-gray-300 dark:hover:border-emerald-700 dark:hover:text-emerald-300 sm:w-auto sm:py-1"
               @click="emit('go-mine', item.accepted_server_id || item.source_server_id)"
             >
               去我的 MCP 看看

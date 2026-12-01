@@ -83,12 +83,12 @@ onMounted(() => void load())
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col gap-3">
-    <div class="flex flex-wrap items-center gap-1.5">
+    <div class="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible [&::-webkit-scrollbar]:hidden">
       <button
         v-for="item in filters"
         :key="item.key"
         type="button"
-        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors"
+        class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs transition-colors"
         :class="filter === item.key
           ? 'border-emerald-600 bg-emerald-600 text-white'
           : 'border-gray-200 bg-white text-gray-600 hover:border-emerald-200 hover:text-emerald-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:border-emerald-800 dark:hover:text-emerald-400'"
@@ -143,7 +143,7 @@ onMounted(() => void load())
           v-if="item.status === 'PENDING'"
           type="button"
           :disabled="withdrawId === item.id"
-          class="shrink-0 rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-600 transition-colors hover:border-red-300 hover:text-red-600 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:border-red-800 dark:hover:text-red-400"
+          class="w-full shrink-0 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs text-gray-600 transition-colors hover:border-red-300 hover:text-red-600 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:border-red-800 dark:hover:text-red-400 sm:w-auto sm:py-1"
           @click="requestWithdraw(item)"
         >
           {{ withdrawId === item.id ? '撤回中…' : '撤回' }}

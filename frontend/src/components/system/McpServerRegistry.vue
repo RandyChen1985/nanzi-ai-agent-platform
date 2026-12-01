@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, watch, computed, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, watch, computed, nextTick } from 'vue'
 import axios from '@/utils/axios'
 import { copyToClipboard } from '@/utils/clipboard'
 import { useToast } from '@/composables/useToast'
@@ -2446,10 +2446,72 @@ async function submitParamMark() {
   }
 }
 
-/** 卡片「⋯」操作菜单：fixed 定位，避免被列表滚动容器裁掉 */
+/** 卡片「⋯」操作菜单：桌面 fixed 浮层，移动端升级全宽 Bottom Sheet */
 const actionMenu = ref<{ server: any; x: number; top: number | null; bottom: number | null } | null>(null)
 
+/** 移动端方案 A 专属 Bottom Sheet 状态（互斥） */
+const mobileFilterSheetOpen = ref(false)
+const mobileAddSheetOpen = ref(false)
+const mobileDetailMoreOpen = ref(false)
+/** 移动端工具卡片超过 4 个参数时按工具 ID 展开 */
+const expandedParamTools = ref<Set<string>>(new Set())
+
+const isToolParamsExpanded = (toolId: string) => expandedParamTools.value.has(toolId)
+const toggleToolParamsExpanded = (toolId: string) => {
+  const next = new Set(expandedParamTools.value)
+  if (next.has(toolId)) next.delete(toolId)
+  else next.add(toolId)
+  expandedParamTools.value = next
+}
+
+const mobileActiveFilterCount = computed(() => {
+  let count = 0
+  if (onlyRunning.value) count += 1
+  if (sortBy.value !== 'default') count += 1
+  if (todoFilter.value) count += 1
+  if (mcpGroupFilter.value !== ALL_GROUP_KEY) count += 1
+  return count
+})
+
+/** 移动端待办预警条：只读用户隐藏 admin-only 的定义变更/探测失败待办。
+ *  卡片徽标对只读成员是隐藏的（见 test_mcp_definition_changes_contract /
+ *  test_platform_readonly_contract 两份契约），若这里仍列出来，点进去筛完看不到任何
+ *  解释性徽标，等于给了一条走不通的入口。桌面右栏暂未加同一层过滤，属已知口径差异。 */
+const mobileTodoCounts = computed(() =>
+  mcpTodoCounts.value.filter((item) => {
+    if (item.key === 'definition-changed') return canSave.value && canSyncMcp.value
+    if (item.key === 'probe-failing') return canSave.value
+    return true
+  }),
+)
+
+const resetMobileOverlays = () => {
+  mobileFilterSheetOpen.value = false
+  mobileAddSheetOpen.value = false
+  mobileDetailMoreOpen.value = false
+  showAddDropdown.value = false
+}
+
+const openMobileFilterSheet = () => {
+  closeActionMenu()
+  resetMobileOverlays()
+  mobileFilterSheetOpen.value = true
+}
+
+const openMobileAddSheet = () => {
+  closeActionMenu()
+  resetMobileOverlays()
+  mobileAddSheetOpen.value = true
+}
+
+const openMobileDetailMore = () => {
+  closeActionMenu()
+  resetMobileOverlays()
+  mobileDetailMoreOpen.value = true
+}
+
 function openActionMenu(event: MouseEvent, server: any) {
+  resetMobileOverlays()
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const width = 192
   const x = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
@@ -3426,13 +3488,79 @@ const goPublishServerTools = (server: any) => {
 
 /** 移动端从工具详情返回服务列表 */
 const clearSelectedServer = () => {
+  resetMobileOverlays()
   selectedServer.value = null
   selectedServerUsage.value = null
   showAgentUsageDrawer.value = false
   tools.value = []
   selectedToolIds.value = new Set()
+  expandedParamTools.value = new Set()
   toolsRequestSeq += 1
 }
+
+/** 任一移动端 Bottom Sheet 打开时锁 body 滚动。
+ *  这些 Sheet 是 `fixed inset-0`，没有滚动锁时在 iOS/Android 上手指在上半屏拖动，
+ *  背后的服务列表会跟着一起滚，视觉上像是弹层「漏」了。 */
+const anyMobileSheetOpen = computed(
+  () => mobileFilterSheetOpen.value || mobileAddSheetOpen.value || mobileDetailMoreOpen.value,
+)
+let previousBodyOverflow: string | null = null
+const releaseBodyScrollLock = () => {
+  if (typeof document === 'undefined' || previousBodyOverflow === null) return
+  document.body.style.overflow = previousBodyOverflow
+  previousBodyOverflow = null
+}
+watch(anyMobileSheetOpen, async (open) => {
+  if (typeof document === 'undefined') return
+  if (!open) {
+    releaseBodyScrollLock()
+    return
+  }
+  if (previousBodyOverflow === null) previousBodyOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  // 焦点必须进面板：否则键盘 Tab 会继续在遮罩后面的搜索框/开关/卡片之间游走。
+  const panelId = mobileFilterSheetOpen.value
+    ? 'mcp-filter-sheet-panel'
+    : mobileAddSheetOpen.value
+      ? 'mcp-add-sheet-panel'
+      : mobileDetailMoreOpen.value
+        ? 'mcp-detail-more-sheet-panel'
+        : ''
+  if (!panelId) return
+  await nextTick()
+  const panel = document.getElementById(panelId)
+  if (panel && typeof (panel as HTMLElement).focus === 'function') {
+    ;(panel as HTMLElement).focus()
+  }
+})
+
+const handleRegistryKeydown = (event: KeyboardEvent) => {
+  if (event.key !== 'Escape') return
+  // 与 McpToolTester / McpDefinitionChangesDrawer 同口径：上层 ConfirmModal 在捕获阶段
+  // 已经 preventDefault 时不要连带关掉下面这一层 Sheet。
+  if (event.defaultPrevented) return
+  if (mobileFilterSheetOpen.value || mobileAddSheetOpen.value || mobileDetailMoreOpen.value || actionMenu.value || showAddDropdown.value) {
+    resetMobileOverlays()
+    closeActionMenu()
+  }
+}
+
+let mobileMediaQuery: MediaQueryList | null = null
+const handleBreakpointChange = () => {
+  resetMobileOverlays()
+  closeActionMenu()
+}
+
+watch(() => props.scope, () => {
+  resetMobileOverlays()
+  closeActionMenu()
+  expandedParamTools.value = new Set()
+})
+
+watch(() => selectedServer.value?.id, () => {
+  mobileDetailMoreOpen.value = false
+  expandedParamTools.value = new Set()
+})
 
 const togglePublish = async (tool: any) => {
   if (!canManageTool(tool)) return
@@ -3454,26 +3582,39 @@ const togglePublish = async (tool: any) => {
   }
 }
 
-onMounted(fetchServers)
+onMounted(() => {
+  fetchServers()
+  document.addEventListener('keydown', handleRegistryKeydown)
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mobileMediaQuery = window.matchMedia('(max-width: 767px)')
+    mobileMediaQuery.addEventListener?.('change', handleBreakpointChange)
+  }
+})
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', handleRegistryKeydown)
+  mobileMediaQuery?.removeEventListener?.('change', handleBreakpointChange)
+  releaseBodyScrollLock()
+})
 </script>
 
 <template>
-  <div class="flex h-full min-h-[28rem] min-w-0 flex-col gap-3 lg:min-h-0 lg:flex-row lg:gap-6">
+  <div class="flex h-full min-h-0 min-w-0 flex-col gap-3 max-md:gap-2.5 md:min-h-[28rem] lg:flex-row lg:gap-6 lg:min-h-0">
     <!-- Left: Server List — 移动端选中服务后隐藏，避免左右挤成一条 -->
     <div
-      class="flex w-full flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm lg:w-[360px] lg:shrink-0 xl:w-[400px]"
+      class="flex min-h-0 flex-1 w-full flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm lg:flex-none lg:w-[360px] lg:shrink-0 xl:w-[400px]"
       :class="selectedServer ? 'hidden lg:flex' : 'flex'"
     >
       <!--
         市场入口：有服务时收成一行链接，低频外链不该占列表首屏；
-        列表为空时才展开成引导卡。
+        列表为空时才展开成引导卡；移动端有服务时收纳到筛选抽屉底部。
       -->
       <a
         v-if="!loading && servers.length > 0"
         href="https://modelscope.cn/mcp"
         target="_blank"
         rel="noopener noreferrer"
-        class="flex items-center gap-1.5 border-b border-gray-100 bg-gray-50/60 px-3 py-1.5 text-[11px] text-gray-500 transition-colors hover:text-primary dark:border-gray-800 dark:bg-gray-800/40 dark:text-gray-400 dark:hover:text-primary-hover sm:px-4"
+        class="hidden md:flex items-center gap-1.5 border-b border-gray-100 bg-gray-50/60 px-3 py-1.5 text-[11px] text-gray-500 transition-colors hover:text-primary dark:border-gray-800 dark:bg-gray-800/40 dark:text-gray-400 dark:hover:text-primary-hover sm:px-4"
       >
         <ShoppingBagIcon class="h-3.5 w-3.5 shrink-0" />
         <span class="truncate">去魔搭发现更多 MCP 服务</span>
@@ -3540,12 +3681,44 @@ onMounted(fetchServers)
             只读
           </span>
 
+          <!-- 移动端筛选/排序/密度抽屉触发器（桌面端使用下方完整工具条） -->
+          <button
+            type="button"
+            class="relative inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition-colors md:hidden"
+            :class="mobileActiveFilterCount > 0
+              ? 'border-primary/30 bg-primary/5 text-primary-dark dark:border-primary/40 dark:bg-primary/15 dark:text-primary-hover'
+              : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+            aria-label="打开筛选与视图选项"
+            @click="openMobileFilterSheet"
+          >
+            <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+            </svg>
+            <span>筛选</span>
+            <span
+              v-if="mobileActiveFilterCount > 0"
+              class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-white"
+            >{{ mobileActiveFilterCount }}</span>
+          </button>
+
           <!-- 新建服务 -->
           <div v-if="canSave" class="relative ml-auto flex shrink-0 items-center">
+            <!-- 移动端单按钮弹出添加 Bottom Sheet，替代难按的 22px 分裂小箭头 -->
+            <button
+              v-if="(props.scope === 'personal' && canCreateMcp) || (props.scope !== 'personal' && (canCreateMcp || canEditMcp))"
+              type="button"
+              class="inline-flex h-8 items-center justify-center rounded-md px-2.5 text-[11px] font-bold leading-none text-white shadow-sm transition-all md:hidden"
+              :class="props.scope === 'personal' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-primary hover:bg-primary-dark'"
+              @click="openMobileAddSheet"
+            >
+              <PlusIcon class="mr-1 h-3.5 w-3.5 shrink-0" />
+              <span>添加</span>
+            </button>
+
             <!-- 个人 MCP: 添加 + 创建 Echo 测试（同一 create 码收敛） -->
             <div
               v-if="props.scope === 'personal' && canCreateMcp"
-              class="relative inline-flex h-8 items-stretch rounded-md shadow-sm"
+              class="relative hidden h-8 items-stretch rounded-md shadow-sm md:inline-flex"
             >
               <button
                 type="button"
@@ -3611,7 +3784,7 @@ onMounted(fetchServers)
                  没有 edit 时下拉里没有可选项，留一个空箭头等于噪音。 -->
             <div
               v-else-if="props.scope !== 'personal' && (canCreateMcp || canEditMcp)"
-              class="relative inline-flex h-8 items-stretch rounded-md shadow-sm"
+              class="relative hidden h-8 items-stretch rounded-md shadow-sm md:inline-flex"
             >
               <button
                 v-if="canCreateMcp"
@@ -3690,8 +3863,52 @@ onMounted(fetchServers)
           />
         </div>
 
-        <!-- 第二行：筛选 + 排序 + 当前条数。固定两行，避免窄左栏把新建挤到下一行 -->
-        <div class="flex flex-wrap items-center gap-2">
+        <!-- 移动端/窄平板待办预警横滑条：与桌面右栏（hidden lg:flex）严格互补；
+             当 todoFilter 激活时始终保留出口，防止唯一待办消除后整条消失导致筛选锁死 -->
+        <div
+          v-if="mobileTodoCounts.length > 0 || todoFilter"
+          class="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden"
+        >
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors"
+            :class="!todoFilter
+              ? 'border-primary/30 bg-primary/10 text-primary-dark dark:border-primary/40 dark:bg-primary/20 dark:text-primary-hover'
+              : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+            @click="todoFilter = ''"
+          >
+            全部
+          </button>
+          <button
+            v-if="todoFilter && !mobileTodoCounts.some((item) => item.key === todoFilter)"
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400 bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+            @click="todoFilter = ''"
+          >
+            {{ todoFilterLabel }}
+            <XMarkIcon class="h-3 w-3" />
+          </button>
+          <button
+            v-for="todo in mobileTodoCounts"
+            :key="todo.key"
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors"
+            :class="todoFilter === todo.key
+              ? (todo.key === 'definition-changed'
+                ? 'border-violet-500 bg-violet-600 text-white'
+                : 'border-amber-400 bg-amber-500 text-white')
+              : (todo.key === 'definition-changed'
+                ? 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300'
+                : 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300')"
+            @click="toggleTodoFilter(todo.key)"
+          >
+            {{ todo.label }}
+            <span class="font-bold tabular-nums">{{ todo.count }}</span>
+          </button>
+        </div>
+
+        <!-- 第二行：筛选 + 排序 + 当前条数。固定两行，避免窄左栏把新建挤到下一行；移动端收纳进筛选 Bottom Sheet -->
+        <div class="hidden flex-wrap items-center gap-2 md:flex">
           <button
             type="button"
             class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] transition-colors"
@@ -3789,7 +4006,7 @@ onMounted(fetchServers)
 
       </div>
 
-      <div class="custom-scrollbar max-h-[min(52vh,28rem)] flex-1 overflow-y-auto lg:max-h-none">
+      <div class="custom-scrollbar min-h-0 flex-1 overflow-y-auto">
         <!-- 骨架屏：列表高度不跳，比单个 spinner 更少突兀 -->
         <div v-if="loading" class="space-y-2 p-3">
           <div
@@ -3896,7 +4113,7 @@ onMounted(fetchServers)
                 <button
                   v-if="canSave"
                   type="button"
-                  class="rounded p-1 text-gray-400 transition-all hover:bg-white hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:hover:bg-gray-800 dark:hover:text-gray-200"
+                  class="rounded p-2.5 text-gray-400 transition-all hover:bg-white hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:hover:bg-gray-800 dark:hover:text-gray-200 lg:p-1"
                   :class="actionMenu?.server?.id === server.id
                     ? 'bg-gray-100 text-gray-600 opacity-100 dark:bg-gray-800 dark:text-gray-200'
                     : 'opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100'"
@@ -3998,7 +4215,7 @@ onMounted(fetchServers)
     <!-- Right: Tool List — 移动端仅在选中服务后展示 -->
     <div
       ref="serverToolsPanelRef"
-      class="flex min-h-[22rem] min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm lg:min-h-0"
+      class="flex min-h-[20rem] min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm md:min-h-[22rem] lg:min-h-0"
       :class="selectedServer ? 'flex' : 'hidden lg:flex'"
     >
       <div v-if="!selectedServer" class="flex flex-1 flex-col items-center justify-center px-6 py-8 text-gray-400">
@@ -4047,11 +4264,56 @@ onMounted(fetchServers)
       </div>
       
       <template v-else>
-        <div class="flex flex-col gap-3 border-b border-gray-200 bg-slate-50 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+        <!-- 移动端顶部导航条：返回列表 + 主动作同步 + 更多 Bottom Sheet（带变更/失效角标） -->
+        <div class="flex items-center justify-between gap-2 border-b border-gray-200 bg-white px-3 py-2 dark:border-gray-800 dark:bg-gray-900 md:hidden">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-xs font-semibold text-gray-700 active:scale-[0.98] dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+            aria-label="返回服务列表"
+            @click="clearSelectedServer"
+          >
+            <ChevronLeftIcon class="h-4 w-4" />
+            <span>服务列表</span>
+          </button>
+          <div class="flex items-center gap-1.5">
+            <button
+              v-if="canSave && canSyncMcp"
+              type="button"
+              @click="syncTools(selectedServer.id)"
+              :disabled="syncLoading[selectedServer.id]"
+              class="inline-flex h-9 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-60 md:h-8"
+            >
+              <ArrowPathIcon class="h-3.5 w-3.5" :class="syncLoading[selectedServer.id] ? 'animate-spin' : ''" />
+              <span>{{ syncLoading[selectedServer.id] ? '同步中' : '同步' }}</span>
+            </button>
+            <button
+              v-if="canSave"
+              type="button"
+              class="relative inline-flex h-9 items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-700 shadow-sm active:scale-[0.98] dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 md:h-8"
+              aria-label="更多服务操作"
+              @click="openMobileDetailMore"
+            >
+              <EllipsisHorizontalIcon class="h-4 w-4" />
+              <span>更多</span>
+              <span
+                v-if="canSyncMcp && pendingChangeCount > 0"
+                class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-violet-600 px-1 text-[9px] font-bold leading-none text-white"
+                :title="`${pendingChangeCount} 项工具定义变更待确认`"
+              >{{ pendingChangeCount }}</span>
+              <span
+                v-if="canDeleteMcp && staleToolCount > 0"
+                class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-none text-white"
+                :title="`${staleToolCount} 个工具已从远端消失`"
+              >{{ staleToolCount }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-3 max-md:gap-2.5 border-b border-gray-200 bg-slate-50 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
           <div class="flex min-w-0 flex-1 items-start gap-2">
             <button
               type="button"
-              class="-ml-1 mt-0.5 rounded-md p-1.5 text-gray-500 hover:bg-white hover:text-gray-800 lg:hidden"
+              class="-ml-1 mt-0.5 hidden rounded-md p-1.5 text-gray-500 hover:bg-white hover:text-gray-800 md:inline-flex lg:hidden"
               aria-label="返回服务列表"
               @click="clearSelectedServer"
             >
@@ -4065,7 +4327,7 @@ onMounted(fetchServers)
               @change="toggleSelectAll"
               class="mr-1 mt-1 h-4 w-4 rounded border-gray-400 text-primary focus:ring-primary sm:mr-2" 
             />
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <h3 class="truncate text-sm font-bold text-slate-800">{{ selectedServer.server_name }} 工具</h3>
               <!-- 只读时「测试 / 发布 / 下线」三个入口本身就不存在，别再承诺这些操作 -->
               <p class="mt-0.5 text-[10px] text-amber-600" v-if="!isSelectedServerEnabled">{{ canSave ? '服务已禁用，工具暂不可测试、发布或下线' : '服务已禁用，工具不可用' }}</p>
@@ -4101,7 +4363,7 @@ onMounted(fetchServers)
             </div>
           </div>
           
-          <div class="flex flex-wrap items-center gap-2 pl-8 sm:max-w-[60%] sm:justify-end sm:pl-0">
+          <div class="hidden flex-wrap items-center gap-2 md:flex sm:max-w-[60%] sm:justify-end">
             <button
               v-if="canSave"
               type="button"
@@ -4177,10 +4439,10 @@ onMounted(fetchServers)
           </div>
         </div>
 
-        <!-- 批量操作条：选中工具后独立成层，不与头部图标工具栏混排 -->
+        <!-- 批量操作条：桌面端位于头部下方；移动端改放底部吸底并留安全区 -->
         <div
           v-if="canSave && canPublishMcp && selectedToolIds.size > 0"
-          class="flex flex-wrap items-center gap-2 border-b border-primary/10 bg-primary/5 px-3 py-2 sm:px-4 animate-fade-in"
+          class="hidden flex-wrap items-center gap-2 border-b border-primary/10 bg-primary/5 px-3 py-2 md:flex sm:px-4 animate-fade-in"
         >
           <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary-dark">
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -4342,13 +4604,14 @@ onMounted(fetchServers)
                       参数设置<span v-if="credentialParamList(tool).length"> {{ credentialParamList(tool).length }}</span>
                     </button>
                     <code
-                      v-for="paramName in toolParamNames(tool)"
+                      v-for="(paramName, paramIdx) in toolParamNames(tool)"
                       :key="paramName"
                       role="button"
                       tabindex="0"
                       :title="toolParameterSchemaTitle(tool)"
                       :class="[
-                        'inline-flex items-center gap-0.5 rounded border px-1 text-[9px] transition-colors',
+                        'items-center gap-0.5 rounded border px-1 text-[9px] transition-colors',
+                        paramIdx >= 4 && !isToolParamsExpanded(tool.id) ? 'hidden md:inline-flex' : 'inline-flex',
                         isCredentialParam(tool, paramName)
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                           : 'bg-white text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400',
@@ -4367,10 +4630,19 @@ onMounted(fetchServers)
                       <KeyIcon v-if="isCredentialParam(tool, paramName)" class="h-2.5 w-2.5" />
                       {{ paramName }}
                     </code>
+                    <button
+                      v-if="toolParamNames(tool).length > 4"
+                      type="button"
+                      class="inline-flex items-center rounded border border-primary/20 bg-primary/5 px-1.5 py-0.5 text-[9px] font-semibold text-primary md:hidden"
+                      @click.stop="toggleToolParamsExpanded(tool.id)"
+                    >
+                      {{ isToolParamsExpanded(tool.id) ? '收起参数' : `+${toolParamNames(tool).length - 4} 参数` }}
+                    </button>
                   </div>
                 </div>
               </div>
-              <div v-if="canSave" class="flex shrink-0 flex-row items-center justify-end gap-2 sm:flex-col sm:items-end sm:space-y-0 sm:gap-2">
+              <!-- 桌面端：右侧紧凑图标操作 -->
+              <div v-if="canSave" class="hidden shrink-0 flex-row items-center justify-end gap-2 md:flex sm:flex-col sm:items-end sm:space-y-0 sm:gap-2">
                 <button 
                   @click.stop="openTester(tool)"
                   :disabled="!canManageTool(tool)"
@@ -4406,7 +4678,70 @@ onMounted(fetchServers)
                   </svg>
                 </button>
               </div>
+              <!-- 移动端：底部 2 格等宽带文字触控按钮，告别 28px 纯图标盲点 -->
+              <div
+                v-if="canSave"
+                class="grid grid-cols-2 gap-2 border-t border-gray-100 pt-2.5 dark:border-gray-800 md:hidden"
+              >
+                <button
+                  type="button"
+                  @click.stop="openTester(tool)"
+                  :disabled="!canManageTool(tool)"
+                  class="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-primary/20 bg-primary/5 text-xs font-semibold text-primary-dark transition-colors active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-primary/30 dark:bg-primary/15 dark:text-primary-hover"
+                >
+                  <BeakerIcon class="h-3.5 w-3.5" />
+                  <span>在线测试</span>
+                </button>
+                <button
+                  type="button"
+                  @click.stop="togglePublish(tool)"
+                  :disabled="!canManageTool(tool) || !canPublishMcp"
+                  class="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                  :class="tool.is_published
+                    ? 'border-gray-200 bg-white text-gray-700 hover:border-red-200 hover:text-red-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200'
+                    : 'border-transparent bg-primary text-white hover:bg-primary-dark'"
+                >
+                  <span>{{ tool.is_published ? '下线工具' : '发布工具' }}</span>
+                </button>
+              </div>
             </div>
+          </div>
+        </div>
+
+        <!-- 移动端吸底批量操作条（含安全区留白） -->
+        <div
+          v-if="canSave && canPublishMcp && selectedToolIds.size > 0"
+          class="shrink-0 border-t border-primary/20 bg-white px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(15,23,42,0.06)] dark:border-gray-800 dark:bg-gray-900 md:hidden"
+        >
+          <div class="mb-2 flex items-center justify-between text-xs">
+            <span class="font-semibold text-slate-700 dark:text-gray-200">
+              已选 <span class="text-primary">{{ selectedToolIds.size }}</span> 个工具
+            </span>
+            <button
+              type="button"
+              @click="clearToolSelection"
+              class="text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-gray-400"
+            >
+              取消选择
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              @click="batchUpdateStatus(true)"
+              :disabled="!canManageSelectedTools || batchUpdating"
+              class="inline-flex h-9 items-center justify-center rounded-lg bg-green-600 text-xs font-bold text-white shadow-sm active:scale-[0.98] disabled:opacity-50"
+            >
+              批量发布
+            </button>
+            <button
+              type="button"
+              @click="batchUpdateStatus(false)"
+              :disabled="!canManageSelectedTools || batchUpdating"
+              class="inline-flex h-9 items-center justify-center rounded-lg bg-slate-600 text-xs font-bold text-white shadow-sm active:scale-[0.98] disabled:opacity-50"
+            >
+              批量下线
+            </button>
           </div>
         </div>
       </template>
@@ -5109,11 +5444,11 @@ onMounted(fetchServers)
       </div>
     </div>
 
-    <!-- 服务卡片「⋯」操作菜单：fixed 定位，避免被列表滚动容器裁剪 -->
-    <div v-if="actionMenu" class="fixed inset-0 z-[60]" @click="closeActionMenu"></div>
+    <!-- 服务卡片「⋯」操作菜单：桌面端 fixed 浮层，移动端切为全宽 Bottom Sheet -->
+    <div v-if="actionMenu" class="fixed inset-0 z-[60] hidden md:block" @click="closeActionMenu"></div>
     <div
       v-if="actionMenu"
-      class="fixed z-[61] w-48 rounded-xl border border-gray-100 bg-white p-1 shadow-xl ring-1 ring-black/5 dark:border-gray-700 dark:bg-gray-800"
+      class="fixed z-[61] hidden w-48 rounded-xl border border-gray-100 bg-white p-1 shadow-xl ring-1 ring-black/5 dark:border-gray-700 dark:bg-gray-800 md:block"
       :style="actionMenu.top !== null
         ? { left: `${actionMenu.x}px`, top: `${actionMenu.top}px` }
         : { left: `${actionMenu.x}px`, bottom: `${actionMenu.bottom}px` }"
@@ -5182,6 +5517,335 @@ onMounted(fetchServers)
         </button>
       </template>
     </div>
+
+    <!-- 移动端卡片「⋯」Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="actionMenu"
+        class="fixed inset-0 z-[100] flex items-end bg-slate-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="closeActionMenu"
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mcp-action-sheet-title"
+          class="w-full rounded-t-2xl bg-white px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900"
+        >
+          <div class="mx-auto mb-3 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="mb-2 flex items-center justify-between gap-2 border-b border-gray-100 pb-2.5 dark:border-gray-800">
+            <span id="mcp-action-sheet-title" class="truncate text-sm font-bold text-gray-900 dark:text-gray-100">{{ actionMenu.server?.server_name }}</span>
+            <button type="button" class="rounded-md px-2 py-1 text-xs text-gray-500 hover:bg-gray-100" @click="closeActionMenu">关闭</button>
+          </div>
+          <div class="space-y-1">
+            <button
+              v-if="props.scope === 'personal' && !isEchoTestServer(actionMenu.server)"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800"
+              @click="runServerAction('share')"
+            >
+              <svg class="h-4 w-4 shrink-0 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v13" />
+              </svg>
+              分享给同事
+            </button>
+            <button
+              v-if="canSave"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800"
+              @click="runServerAction('logs')"
+            >
+              <DocumentTextIcon class="h-4 w-4 shrink-0 text-primary" />
+              查看调用日志
+            </button>
+            <button
+              v-if="canSave && canEditMcp"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800"
+              @click="runServerAction('group')"
+            >
+              <FolderIcon class="h-4 w-4 shrink-0 text-violet-500" />
+              设置业务分组
+            </button>
+            <button
+              v-if="canSave && canEditMcp"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800"
+              @click="runServerAction('edit')"
+            >
+              <PencilSquareIcon class="h-4 w-4 shrink-0 text-gray-500" />
+              编辑连接配置
+            </button>
+            <button
+              v-if="canSave && canSyncMcp"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800"
+              @click="runServerAction('sync')"
+            >
+              <ArrowPathIcon
+                class="h-4 w-4 shrink-0 text-gray-500"
+                :class="actionMenu?.server && syncLoading[actionMenu.server.id] ? 'animate-spin' : ''"
+              />
+              重新同步工具
+            </button>
+            <button
+              v-if="canSave && canDeleteMcp"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
+              @click="runServerAction('delete')"
+            >
+              <TrashIcon class="h-4 w-4 shrink-0" />
+              删除该服务
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端「筛选与视图选项」Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileFilterSheetOpen"
+        class="fixed inset-0 z-[100] flex items-end bg-slate-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileFilterSheetOpen = false"
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          id="mcp-filter-sheet-panel"
+          aria-labelledby="mcp-filter-sheet-title"
+          tabindex="-1"
+          class="focus:outline-none max-h-[82dvh] w-full overflow-y-auto rounded-t-2xl bg-white px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900"
+        >
+          <div class="mx-auto mb-3 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="mb-3 flex items-center justify-between border-b border-gray-100 pb-2.5 dark:border-gray-800">
+            <div>
+              <h3 id="mcp-filter-sheet-title" class="text-sm font-bold text-gray-900 dark:text-gray-100">筛选与视图选项</h3>
+              <p class="text-[11px] text-gray-400">当前显示 {{ filteredServers.length }} / {{ servers.length }} 个服务</p>
+            </div>
+            <button
+              type="button"
+              class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white"
+              @click="mobileFilterSheetOpen = false"
+            >
+              完成
+            </button>
+          </div>
+
+          <div class="space-y-4 text-xs">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <div class="font-semibold text-gray-800 dark:text-gray-100">仅显示运行中服务</div>
+                <div class="text-[11px] text-gray-400">隐藏已禁用的 MCP 服务</div>
+              </div>
+              <Switch
+                :model-value="onlyRunning"
+                aria-label="仅显示运行中服务"
+                @update:model-value="onlyRunning = $event"
+              />
+            </div>
+
+            <div>
+              <div class="mb-2 font-semibold text-gray-800 dark:text-gray-100">排序方式</div>
+              <div class="grid grid-cols-2 gap-2">
+                <button
+                  v-for="opt in [
+                    { key: 'default', label: '默认排序' },
+                    { key: 'recent', label: '最近同步' },
+                    { key: 'name', label: '按名称' },
+                    { key: 'tools', label: '工具数最多' },
+                  ]"
+                  :key="opt.key"
+                  type="button"
+                  class="rounded-lg border px-3 py-2 text-xs font-semibold transition-colors"
+                  :class="sortBy === opt.key
+                    ? 'border-primary bg-primary/10 text-primary-dark dark:border-primary dark:bg-primary/20 dark:text-primary-hover'
+                    : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+                  @click="sortBy = opt.key as ServerSortKey"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="mcpGroupTabsAvailable" class="flex items-center justify-between gap-3">
+              <div>
+                <div class="font-semibold text-gray-800 dark:text-gray-100">显示业务分组页签</div>
+                <div class="text-[11px] text-gray-400">按业务域快速切换服务分组</div>
+              </div>
+              <Switch
+                :model-value="mcpGroupTabsVisible"
+                aria-label="显示业务分组页签"
+                @update:model-value="mcpGroupTabsVisible = $event"
+              />
+            </div>
+
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <div class="font-semibold text-gray-800 dark:text-gray-100">紧凑卡片密度</div>
+                <div class="text-[11px] text-gray-400">隐藏备注与同步时间，一屏显示更多服务</div>
+              </div>
+              <Switch
+                :model-value="cardDensity === 'compact'"
+                aria-label="切换紧凑卡片密度"
+                @update:model-value="cardDensity = $event ? 'compact' : 'comfy'"
+              />
+            </div>
+
+            <div v-if="mobileActiveFilterCount > 0" class="pt-1">
+              <button
+                type="button"
+                class="w-full rounded-lg border border-gray-200 bg-gray-50 py-2 text-xs font-semibold text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                @click="onlyRunning = false; sortBy = 'default'; todoFilter = ''; mcpGroupFilter = ALL_GROUP_KEY"
+              >
+                重置筛选条件
+              </button>
+            </div>
+
+            <div class="border-t border-gray-100 pt-3 dark:border-gray-800">
+              <a
+                href="https://modelscope.cn/mcp"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-xs font-semibold text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+              >
+                <span class="flex items-center gap-2">
+                  <ShoppingBagIcon class="h-4 w-4 text-primary" />
+                  去魔搭发现更多 MCP 服务
+                </span>
+                <span aria-hidden="true">→</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端「添加 MCP 服务」Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileAddSheetOpen && canSave"
+        class="fixed inset-0 z-[100] flex items-end bg-slate-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileAddSheetOpen = false"
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          id="mcp-add-sheet-panel"
+          aria-labelledby="mcp-add-sheet-title"
+          tabindex="-1"
+          class="focus:outline-none w-full rounded-t-2xl bg-white px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900"
+        >
+          <div class="mx-auto mb-3 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="mb-2 flex items-center justify-between border-b border-gray-100 pb-2.5 dark:border-gray-800">
+            <h3 id="mcp-add-sheet-title" class="text-sm font-bold text-gray-900 dark:text-gray-100">添加 MCP 服务</h3>
+            <button type="button" class="rounded-md px-2 py-1 text-xs text-gray-500 hover:bg-gray-100" @click="mobileAddSheetOpen = false">取消</button>
+          </div>
+          <div class="space-y-1.5">
+            <button
+              v-if="canCreateMcp"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-colors hover:bg-gray-50 dark:hover:bg-gray-800"
+              @click="mobileAddSheetOpen = false; resetWizard(); showAddModal = true"
+            >
+              <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <PlusIcon class="h-5 w-5" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <div class="text-sm font-semibold text-gray-900 dark:text-gray-100">添加自定义 MCP 服务</div>
+                <div class="text-[11px] text-gray-500">支持 SSE / Streamable HTTP 或粘贴 mcpServers JSON</div>
+              </div>
+            </button>
+            <button
+              v-if="(props.scope === 'personal' && canCreateMcp) || (props.scope !== 'personal' && canEditMcp)"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-colors hover:bg-gray-50 dark:hover:bg-gray-800"
+              @click="mobileAddSheetOpen = false; createEchoTestMcp()"
+            >
+              <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400">
+                <BeakerIcon class="h-5 w-5" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <div class="text-sm font-semibold text-gray-900 dark:text-gray-100">创建 Echo 测试 MCP</div>
+                <div class="text-[11px] text-gray-500">{{ props.scope === 'personal' ? '个人联调诊断服务' : '平台内置联调诊断服务' }}</div>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端「服务详情更多操作」Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="mobileDetailMoreOpen && selectedServer && canSave"
+        class="fixed inset-0 z-[100] flex items-end bg-slate-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileDetailMoreOpen = false"
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          id="mcp-detail-more-sheet-panel"
+          aria-labelledby="mcp-detail-more-sheet-title"
+          tabindex="-1"
+          class="focus:outline-none w-full rounded-t-2xl bg-white px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900"
+        >
+          <div class="mx-auto mb-3 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="mb-2 flex items-center justify-between gap-2 border-b border-gray-100 pb-2.5 dark:border-gray-800">
+            <span id="mcp-detail-more-sheet-title" class="truncate text-sm font-bold text-gray-900 dark:text-gray-100">{{ selectedServer.server_name }}</span>
+            <button type="button" class="rounded-md px-2 py-1 text-xs text-gray-500 hover:bg-gray-100" @click="mobileDetailMoreOpen = false">关闭</button>
+          </div>
+          <div class="space-y-1">
+            <button
+              v-if="canSyncMcp"
+              type="button"
+              class="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800"
+              @click="mobileDetailMoreOpen = false; openChangesDrawer()"
+            >
+              <span class="flex items-center gap-3">
+                <svg class="h-4 w-4 shrink-0 text-violet-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7v5.2l3.2 2" />
+                </svg>
+                工具定义变更
+              </span>
+              <span
+                v-if="pendingChangeCount > 0"
+                class="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-bold text-violet-700"
+              >{{ pendingChangeCount }} 项待确认</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800"
+              @click="mobileDetailMoreOpen = false; openLogModal(selectedServer)"
+            >
+              <DocumentTextIcon class="h-4 w-4 shrink-0 text-primary" />
+              查看出站调用日志
+            </button>
+            <button
+              v-if="canDeleteMcp && staleToolCount > 0"
+              type="button"
+              class="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-500/10"
+              @click="mobileDetailMoreOpen = false; showCleanupConfirm = true"
+            >
+              <span class="flex items-center gap-3">
+                <TrashIcon class="h-4 w-4 shrink-0" />
+                清理远端已删除工具
+              </span>
+              <span class="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-700">{{ staleToolCount }} 个</span>
+            </button>
+            <button
+              v-if="canEditMcp"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800"
+              @click="mobileDetailMoreOpen = false; openEditModal(selectedServer)"
+            >
+              <PencilSquareIcon class="h-4 w-4 shrink-0 text-gray-500" />
+              编辑服务配置
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 分组候选：卡片「⋯ → 设置分组」与编辑/新建表单共用同一份，两处不会给出不同建议 -->
     <datalist id="mcp-group-name-options">
