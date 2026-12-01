@@ -400,7 +400,9 @@ const disposeSkillDrawerChart = () => {
 }
 
 const renderSkillDrawerChart = () => {
-  if (!skillDrawerChartRef.value) return
+  // 移动端详情抽屉默认停留在「文档 / 代码」Tab，图表容器处于 display:none（0x0）；
+  // 避免在 0 宽 DOM 上初始化 ECharts 报 warning 或布局塌陷，等切到「文件树与统计」后再初始化
+  if (!skillDrawerChartRef.value || skillDrawerChartRef.value.clientWidth === 0) return
   const { dates, values } = activeSkillTrend.value
   if (!skillDrawerChartInstance) {
     skillDrawerChartInstance = echarts.init(skillDrawerChartRef.value)
@@ -822,6 +824,7 @@ const fetchPublicationQueue = async (silent = false) => {
 
 const openPublicationReview = async () => {
   if (!canAccessPlatformWorkspace.value) return
+  resetMobileOverlays()
   activeWorkspaceTab.value = 'review'
   activeScope.value = 'global'
   await fetchPublicationQueue()
@@ -866,6 +869,7 @@ const openPublications = async () => {
     showToast('「已发布 / 下架管理」仅平台技能管理员可用', 'warning')
     return
   }
+  resetMobileOverlays()
   activeWorkspaceTab.value = 'publications'
   activeScope.value = 'global'
   await fetchPublications()
@@ -1497,6 +1501,7 @@ const openSkillDetail = async (skillId: string) => {
   selectedFilePath.value = 'SKILL.md'
   selectedDirectoryPath.value = ''
   editorMode.value = 'preview'
+  mobileDrawerTab.value = 'editor'
   showDrawer.value = true
   disposeSkillDrawerChart()
   await Promise.all([fetchSkillDetail(skillId), loadSkillDrawerStats()])
@@ -1568,10 +1573,14 @@ const loadFileContent = async (skillId: string, filePath: string) => {
 // 选中某个文件进行编辑
 const selectFileForEdit = async (path: string) => {
   // 已经是当前文件：无需切换，避免误弹「切换将丢失修改」并真的重载丢弃编辑
-  if (path === selectedFilePath.value) return
+  if (path === selectedFilePath.value) {
+    mobileDrawerTab.value = 'editor'
+    return
+  }
 
   const doSelect = async () => {
     selectedFilePath.value = path
+    mobileDrawerTab.value = 'editor'
     // 只读模式恒为预览：没有写权限时不该切到 textarea
     editorMode.value = platformSkillReadonly.value
       ? 'preview'
@@ -1688,7 +1697,12 @@ const requestCloseDrawer = () => {
 }
 
 const handleDrawerKeydown = (e: KeyboardEvent) => {
-  if (e.key !== 'Escape' || !showDrawer.value) return
+  if (e.key !== 'Escape') return
+  if (mobileToolsSheetOpen.value || mobileCreateSheetOpen.value || actionMenu.value) {
+    resetMobileOverlays()
+    return
+  }
+  if (!showDrawer.value) return
   if (confirmState.value.show || showCreateModal.value || showImportModal.value || showCreateAssetModal.value || showStatsModal.value || showHelpModal.value || showBindingsModal.value) {
     return
   }
@@ -2201,6 +2215,10 @@ onMounted(() => {
   fetchShareMenuCounts()
   document.addEventListener('click', closeContextMenu)
   document.addEventListener('keydown', handleDrawerKeydown)
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mobileBreakpointMql = window.matchMedia('(max-width: 767px)')
+    mobileBreakpointMql.addEventListener('change', onMobileBreakpointChange)
+  }
 })
 
 watch(
@@ -2230,6 +2248,8 @@ watch(
 onUnmounted(() => {
   document.removeEventListener('click', closeContextMenu)
   document.removeEventListener('keydown', handleDrawerKeydown)
+  mobileBreakpointMql?.removeEventListener('change', onMobileBreakpointChange)
+  mobileBreakpointMql = null
   disposeSkillDrawerChart()
   if (distChartInstance) {
     distChartInstance.dispose()
@@ -2243,9 +2263,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div :class="personalOnly ? 'space-y-5' : 'space-y-4'">
-    <!-- Header：只剩标题与说明入口 -->
-    <div class="flex flex-wrap items-center gap-3">
+  <div
+    :class="personalOnly
+      ? 'space-y-4 sm:space-y-5 overflow-x-clip md:overflow-x-visible'
+      : 'space-y-3 px-3 pt-2.5 sm:space-y-4 sm:px-0 sm:pt-0 overflow-x-clip md:overflow-x-visible'"
+  >
+    <!-- Header：只剩标题与说明入口（移动端隐藏重复大标题，由顶部导航栏承载） -->
+    <div class="hidden flex-wrap items-center gap-3 sm:flex">
       <div class="flex min-w-0 items-center gap-2.5">
         <h1
           class="font-bold tracking-normal text-gray-900"
@@ -2292,63 +2316,63 @@ onUnmounted(() => {
     >
       <button
         id="tab-global-skills"
-        @click="activeWorkspaceTab = 'global'; activeScope = 'global'"
-        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
+        @click="activeWorkspaceTab = 'global'; activeScope = 'global'; mobileToolsSheetOpen = false; mobileCreateSheetOpen = false"
+        class="flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-2.5 py-2 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm"
         :class="activeWorkspaceTab === 'global' ? 'border-primary text-primary font-semibold' : 'border-transparent text-gray-500 hover:text-gray-700'"
       >
-        <svg class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="hidden h-3.5 w-3.5 shrink-0 sm:block sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z" />
         </svg>
         平台技能
-        <span class="ml-1 px-1.5 py-0.5 text-[10px] rounded-full font-semibold" :class="activeWorkspaceTab === 'global' ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500'">{{ skills.length }}</span>
+        <span class="px-1.5 py-0.5 text-[10px] rounded-full font-semibold sm:ml-1" :class="activeWorkspaceTab === 'global' ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500'">{{ skills.length }}</span>
       </button>
       <button
         id="tab-personal-skills"
-        @click="activeWorkspaceTab = 'personal'; activeScope = 'personal'"
-        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
+        @click="activeWorkspaceTab = 'personal'; activeScope = 'personal'; mobileToolsSheetOpen = false; mobileCreateSheetOpen = false"
+        class="flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-2.5 py-2 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm"
         :class="activeWorkspaceTab === 'personal' ? 'border-primary text-primary font-semibold' : 'border-transparent text-gray-500 hover:text-gray-700'"
       >
-        <svg class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="hidden h-3.5 w-3.5 shrink-0 sm:block sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
         </svg>
         我的技能
-        <span class="ml-1 px-1.5 py-0.5 text-[10px] rounded-full font-semibold" :class="activeWorkspaceTab === 'personal' ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500'">{{ personalSkills.length }}</span>
+        <span class="px-1.5 py-0.5 text-[10px] rounded-full font-semibold sm:ml-1" :class="activeWorkspaceTab === 'personal' ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500'">{{ personalSkills.length }}</span>
       </button>
       <button
         v-if="canManagePlatformSkills"
         id="tab-skill-publication-review"
         type="button"
         @click="openPublicationReview"
-        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
+        class="flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-2.5 py-2 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm"
         :class="activeWorkspaceTab === 'review' ? 'border-primary text-primary font-semibold' : 'border-transparent text-gray-500 hover:text-gray-700'"
       >
-        <svg class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="hidden h-3.5 w-3.5 shrink-0 sm:block sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.5-2.5A8.5 8.5 0 1112 3.5a8.5 8.5 0 018.5 8.5z" />
         </svg>
         待审核
-        <span class="ml-1 px-1.5 py-0.5 text-[10px] rounded-full font-semibold" :class="activeWorkspaceTab === 'review' ? 'bg-primary/10 text-primary' : publicationQueue.length ? 'bg-amber-100 text-amber-700' : 'bg-gray-100 text-gray-500'">{{ publicationQueue.length }}</span>
+        <span class="px-1.5 py-0.5 text-[10px] rounded-full font-semibold sm:ml-1" :class="activeWorkspaceTab === 'review' ? 'bg-primary/10 text-primary' : publicationQueue.length ? 'bg-amber-100 text-amber-700' : 'bg-gray-100 text-gray-500'">{{ publicationQueue.length }}</span>
       </button>
       <button
         v-if="canManagePlatformSkills"
         id="tab-skill-publications"
         type="button"
         @click="openPublications"
-        class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
+        class="flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-2.5 py-2 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm"
         :class="activeWorkspaceTab === 'publications' ? 'border-primary text-primary font-semibold' : 'border-transparent text-gray-500 hover:text-gray-700'"
       >
-        <svg class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="hidden h-3.5 w-3.5 shrink-0 sm:block sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
         </svg>
         已发布
-        <span class="ml-1 px-1.5 py-0.5 text-[10px] rounded-full font-semibold" :class="activeWorkspaceTab === 'publications' ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500'">{{ publications.length }}</span>
+        <span class="px-1.5 py-0.5 text-[10px] rounded-full font-semibold sm:ml-1" :class="activeWorkspaceTab === 'publications' ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500'">{{ publications.length }}</span>
       </button>
     </div>
 
     <!-- 已发布 / 下架管理面板：一条记录 = 一个已上线的版本，下架即回收其可见性 -->
-    <div v-if="activeWorkspaceTab === 'publications' && canAccessPlatformWorkspace" class="rounded-xl border border-gray-200 bg-white p-5 shadow-xs">
-      <div class="mb-4 flex items-start justify-between gap-3 border-b border-gray-100 pb-3">
-        <div>
-          <h2 class="text-lg font-bold text-gray-900">已发布 / 下架管理</h2>
+    <div v-if="activeWorkspaceTab === 'publications' && canAccessPlatformWorkspace" class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-xs sm:p-5">
+      <div class="mb-3 flex flex-wrap items-start justify-between gap-2.5 border-b border-gray-100 pb-3 sm:mb-4 sm:gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="text-base font-bold text-gray-900 sm:text-lg">已发布 / 下架管理</h2>
           <p class="mt-1 text-xs text-gray-500">这里列出已上线到平台技能库的版本；下架会收回该版本对全体用户的可见性，个人源技能与历史发布记录保留。</p>
         </div>
         <div class="flex shrink-0 items-center gap-2">
@@ -2370,8 +2394,40 @@ onUnmounted(() => {
       <div v-else-if="publications.length === 0" class="rounded-xl border border-dashed border-gray-200 py-8 text-center text-sm text-gray-400">
         当前没有已发布的平台技能版本
       </div>
-      <div v-else class="overflow-x-auto">
-        <table class="min-w-full divide-y divide-gray-200 text-left">
+      <template v-else>
+        <!-- 移动端（<768px）已发布卡片流：告别 6 列宽表横滑 -->
+        <div class="space-y-2.5 md:hidden">
+          <article
+            v-for="item in publications"
+            :key="`m-pub-${item.version_id}`"
+            class="rounded-xl border border-gray-200 bg-gray-50/40 p-3 space-y-2"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm font-bold text-gray-900">{{ item.name || item.skill_id }}</div>
+                <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                  <span class="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary-dark">v{{ item.version_number ?? '—' }}</span>
+                  <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">已发布</span>
+                  <span class="truncate font-mono text-[10px] text-gray-400">{{ item.platform_skill_id || '—' }}</span>
+                </div>
+              </div>
+            </div>
+            <p class="line-clamp-2 text-xs text-gray-500">{{ item.description || '暂无描述' }}</p>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400">
+              <span>{{ item.file_count ?? 0 }} 个文件 · 来源 {{ item.skill_id }}</span>
+              <span>{{ formatPublishedAt(item.published_at) }}</span>
+            </div>
+            <button
+              type="button"
+              class="w-full rounded-lg border border-red-200 bg-white py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50"
+              @click="startRevokePublication(item)"
+            >下架该版本</button>
+          </article>
+        </div>
+
+        <!-- 桌面端（md 及以上）保留原 6 列宽表 -->
+        <div class="hidden overflow-x-auto md:block">
+          <table class="min-w-full divide-y divide-gray-200 text-left">
           <thead class="bg-gray-50/70 text-xs font-bold text-gray-500 uppercase tracking-wider select-none">
             <tr>
               <th class="px-4 py-3">技能名称与描述</th>
@@ -2409,16 +2465,17 @@ onUnmounted(() => {
           </tbody>
         </table>
       </div>
+      </template>
     </div>
 
-    <!-- 管理员发布审核面板 -->
-    <div v-if="activeWorkspaceTab === 'review' && canAccessPlatformWorkspace" class="rounded-2xl border border-primary/20 bg-white p-5 shadow-sm">
-      <div class="mb-4 flex items-start justify-between gap-3 border-b border-gray-100 pb-3">
-        <div>
-          <h2 class="text-lg font-bold text-gray-900">发布审核</h2>
+    <!-- 管理员发布审核面板（<lg 升级 Master-Detail 切屏，避免上下割裂） -->
+    <div v-if="activeWorkspaceTab === 'review' && canAccessPlatformWorkspace" class="rounded-2xl border border-primary/20 bg-white p-3.5 shadow-sm sm:p-5">
+      <div class="mb-3 flex items-start justify-between gap-3 border-b border-gray-100 pb-3 sm:mb-4">
+        <div class="min-w-0">
+          <h2 class="text-base font-bold text-gray-900 sm:text-lg">发布审核</h2>
           <p class="mt-1 text-xs text-gray-500">通过后会复制为平台技能，个人技能不会被删除或自动替换。</p>
         </div>
-        <button type="button" class="rounded-lg px-2 py-1 text-xs text-gray-500 hover:bg-gray-100" @click="closePublicationReview">
+        <button type="button" class="shrink-0 rounded-lg px-2 py-1 text-xs text-gray-500 hover:bg-gray-100" @click="closePublicationReview">
           返回平台技能
         </button>
       </div>
@@ -2428,7 +2485,7 @@ onUnmounted(() => {
         当前没有待审核的个人技能发布申请
       </div>
       <div v-else class="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)] xl:grid-cols-[340px_minmax(0,1fr)]">
-        <div class="space-y-2">
+        <div class="space-y-2" :class="activePublicationReview ? 'hidden lg:block' : 'block'">
           <button
             v-for="item in publicationQueue"
             :key="item.version_id"
@@ -2445,7 +2502,15 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <div v-if="activePublicationReview" class="rounded-xl border border-gray-200 bg-gray-50/60 p-4">
+        <div v-if="activePublicationReview" class="rounded-xl border border-gray-200 bg-gray-50/60 p-3 sm:p-4">
+          <div class="mb-2.5 flex items-center gap-2 lg:hidden">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-700"
+              @click="activePublicationReview = null"
+            >← 待审列表</button>
+            <span class="min-w-0 flex-1 truncate text-xs text-gray-400">审核详情</span>
+          </div>
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <h3 class="truncate text-base font-bold text-gray-900">{{ activePublicationReview.name }}</h3>
@@ -2460,7 +2525,7 @@ onUnmounted(() => {
           <!-- 包内文件浏览：此前只渲染 SKILL.md，scripts/ 里的可执行代码在无人查看的
                情况下就能被批准发布进公共技能库，与「审查文件 Diff 与代码合规性」的文案不符。 -->
           <div class="mt-3 grid gap-3 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.3fr)]">
-            <div class="max-h-72 overflow-auto rounded-lg border border-gray-200 bg-white p-2">
+            <div class="max-h-56 overflow-auto rounded-lg border border-gray-200 bg-white p-2 sm:max-h-72">
               <div
                 v-if="!activePublicationReview.file_tree?.length"
                 class="p-3 text-center text-[11px] text-gray-400"
@@ -2479,7 +2544,7 @@ onUnmounted(() => {
                 <span class="truncate font-mono text-[11px] text-gray-500">{{ publicationReviewFilePath || '未选择文件' }}</span>
                 <span v-if="publicationReviewFileLoading" class="shrink-0 text-[10px] text-gray-400">读取中…</span>
               </div>
-              <pre class="max-h-72 overflow-auto rounded-lg bg-slate-900 p-3 text-[11px] leading-relaxed text-slate-100">{{ publicationReviewFileContent || '（该文件为空或不可预览）' }}</pre>
+              <pre class="max-h-64 overflow-auto rounded-lg bg-slate-900 p-3 text-[11px] leading-relaxed text-slate-100 sm:max-h-72">{{ publicationReviewFileContent || '（该文件为空或不可预览）' }}</pre>
             </div>
           </div>
           <textarea
@@ -2488,12 +2553,12 @@ onUnmounted(() => {
             class="mt-3 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/10"
             placeholder="驳回时填写原因；通过时可留空"
           />
-          <div class="mt-3 flex justify-end gap-2">
-            <button type="button" class="rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50" :disabled="publicationReviewAction" @click="rejectPublicationReview">驳回</button>
+          <div class="mt-3 grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+            <button type="button" class="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50" :disabled="publicationReviewAction" @click="rejectPublicationReview">驳回</button>
             <button type="button" class="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50" :disabled="publicationReviewAction" @click="approvePublicationReview">通过并发布</button>
           </div>
         </div>
-        <div v-else class="flex min-h-32 items-center justify-center rounded-xl border border-dashed border-gray-200 text-sm text-gray-400">
+        <div v-else class="hidden min-h-32 items-center justify-center rounded-xl border border-dashed border-gray-200 text-sm text-gray-400 lg:flex">
           请选择左侧申请查看详情
         </div>
       </div>
@@ -2538,7 +2603,43 @@ onUnmounted(() => {
           @open-skill="openSharedSkill"
         />
         <template v-else>
-          <div v-if="showSkillList" class="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <!-- 移动端（<768px）方案 A 精简 1 行工具条：搜索 + 排序/统计/刷新抽屉 + 新建/导入抽屉 -->
+          <div v-if="showSkillList" class="flex items-center gap-1.5 md:hidden">
+            <div class="relative min-w-0 flex-1">
+              <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2.5">
+                <svg class="h-3.5 w-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+              </span>
+              <input
+                v-model="searchQuery"
+                type="search"
+                placeholder="搜索技能名、ID 或描述…"
+                class="h-9 w-full rounded-lg border border-gray-200 bg-white pl-8 pr-2.5 text-xs text-gray-800 shadow-2xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+              />
+            </div>
+            <button
+              type="button"
+              class="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-600 shadow-2xs"
+              @click.stop="openMobileToolsSheet"
+            >
+              <span>筛选</span>
+            </button>
+            <button
+              v-if="activeScope === 'personal' || canManagePlatformSkills"
+              type="button"
+              class="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-primary px-3 text-xs font-bold text-white shadow-sm hover:bg-primary-dark"
+              @click.stop="openMobileCreateSheet"
+            >
+              <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 4v16m8-8H4" />
+              </svg>
+              <span>新建</span>
+            </button>
+          </div>
+
+          <!-- 桌面端（md 及以上）保留原完整工具栏 -->
+          <div v-if="showSkillList" class="hidden flex-col gap-3 md:flex sm:flex-row sm:items-center">
             <div class="relative min-w-0 flex-1">
               <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
                 <svg class="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2781,8 +2882,8 @@ onUnmounted(() => {
     <!-- 卡片视图 -->
     <div
       v-else-if="viewMode === 'card'"
-      class="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3"
-      :class="personalOnly ? 'gap-6' : ''"
+      class="grid grid-cols-1 gap-3 sm:gap-5 md:grid-cols-2 xl:grid-cols-3"
+      :class="personalOnly ? 'sm:gap-6' : ''"
     >
       <!-- 磨砂玻璃质感卡片 -->
       <div 
@@ -2796,14 +2897,14 @@ onUnmounted(() => {
         @click="openSkillDetail(skill.id)"
         class="group relative flex flex-col cursor-pointer rounded-xl border border-gray-200 bg-white transition-all duration-150 hover:border-gray-300 hover:shadow-md"
         :class="[
-          personalOnly ? 'p-6' : 'p-5',
+          personalOnly ? 'p-4 sm:p-6' : 'p-3.5 sm:p-5',
           !isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : '',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2',
         ]"
       >
         <!-- 卡片顶部 -->
-        <div class="flex items-start justify-between gap-3">
-          <div class="flex min-w-0 items-center space-x-3">
+        <div class="flex items-start justify-between gap-2.5 sm:gap-3">
+          <div class="flex min-w-0 items-start space-x-2.5 sm:items-center sm:space-x-3">
             <div
               class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
             >
@@ -2811,9 +2912,9 @@ onUnmounted(() => {
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
               </svg>
             </div>
-            <div class="min-w-0">
-              <div class="flex items-center gap-1.5">
-                <h3 class="truncate font-bold text-gray-800 transition-colors group-hover:text-primary">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-1.5">
+                <h3 class="w-full truncate text-sm font-bold text-gray-800 transition-colors group-hover:text-primary sm:w-auto sm:text-base">
                   {{ skill.name }}
                 </h3>
                 <!-- Scope 徽章：个人中心全是个人技能，不再重复标「个人」 -->
@@ -2837,7 +2938,7 @@ onUnmounted(() => {
                   {{ publicationBadgeLabel(skill) }}
                 </span>
               </div>
-              <p class="mt-0.5 font-mono text-[10px] uppercase tracking-wider text-gray-400">
+              <p class="mt-0.5 truncate font-mono text-[10px] uppercase tracking-wider text-gray-400">
                 ID: {{ skill.id }}
               </p>
               <p
@@ -2961,8 +3062,78 @@ onUnmounted(() => {
     </div>
 
     <!-- 列表视图 -->
-    <div v-else class="bg-white border border-gray-200 rounded-2xl shadow-sm overflow-hidden">
-      <div class="overflow-x-auto">
+    <div v-else class="space-y-2.5 md:space-y-0 md:bg-white md:border md:border-gray-200 md:rounded-2xl md:shadow-sm md:overflow-hidden">
+      <div class="space-y-2.5 md:hidden">
+        <div
+          v-for="skill in sortedSkills"
+          :key="`m-list-${skill.id}`"
+          class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-2xs transition-colors active:bg-gray-50"
+          :class="!isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : ''"
+          @click="openSkillDetail(skill.id)"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-sm font-bold text-gray-900">{{ skill.name }}</div>
+              <div class="mt-1 flex flex-wrap items-center gap-1">
+                <span
+                  v-if="skill.scope === 'personal' && !personalOnly"
+                  class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-700"
+                >个人</span>
+                <span
+                  v-else-if="skill.scope !== 'personal'"
+                  class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold text-primary-dark"
+                >平台</span>
+                <span
+                  v-if="!isSkillEnabled(skill.enabled)"
+                  class="rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
+                >已禁用</span>
+                <span
+                  v-if="skill.scope === 'personal' && skill.publication_status && skill.publication_status !== 'UNPUBLISHED'"
+                  class="rounded-full px-1.5 py-0.5 text-[9px] font-semibold"
+                  :class="publicationBadgeClass(skill.publication_status)"
+                >{{ publicationBadgeLabel(skill) }}</span>
+                <span class="truncate font-mono text-[10px] text-gray-400">{{ skill.id }}</span>
+              </div>
+            </div>
+            <div
+              v-if="skill.scope === 'personal' || canManagePlatformSkills"
+              class="flex shrink-0 items-center gap-2"
+              @click.stop
+            >
+              <label class="relative inline-flex cursor-pointer items-center">
+                <input
+                  type="checkbox"
+                  :checked="isSkillEnabled(skill.enabled)"
+                  class="peer sr-only"
+                  @change="toggleSkillStatus(skill)"
+                />
+                <div class="peer h-4 w-7 rounded-full bg-gray-200 after:absolute after:left-[2px] after:top-[2px] after:h-3 after:w-3 after:rounded-full after:border after:border-gray-300 after:bg-white after:transition-all after:content-[''] peer-checked:bg-primary peer-checked:after:translate-x-full peer-checked:after:border-white dark:bg-gray-700"></div>
+              </label>
+              <button
+                type="button"
+                class="rounded-lg border border-gray-200 bg-gray-50 p-1.5 text-gray-600"
+                :aria-label="`${skill.name} 的更多操作`"
+                @click.stop="openActionMenu($event, skill)"
+              >
+                <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24">
+                  <circle cx="5" cy="12" r="1.6" />
+                  <circle cx="12" cy="12" r="1.6" />
+                  <circle cx="19" cy="12" r="1.6" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <p class="mt-2 line-clamp-2 text-xs leading-relaxed text-gray-500">{{ skill.description || '暂无描述' }}</p>
+          <div class="mt-2.5 flex items-center justify-between border-t border-gray-100 pt-2 text-[11px] text-gray-400">
+            <span class="truncate font-mono">{{ formatModifiedAt(skill.modified_at) }}</span>
+            <span class="shrink-0 font-semibold text-primary">
+              {{ skill.scope === 'personal' || canManagePlatformSkills ? '配置 →' : '查看 →' }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hidden overflow-x-auto md:block">
         <table class="min-w-full divide-y divide-gray-200 text-left">
           <thead class="bg-gray-50/70 text-xs font-bold text-gray-500 uppercase tracking-wider select-none">
             <tr>
@@ -3528,31 +3699,36 @@ onUnmounted(() => {
         @click="requestCloseDrawer"
       ></div>
 
-      <!-- 抽屉主体 -->
-      <div class="absolute inset-y-0 right-0 pl-10 max-w-full flex">
+      <!-- 抽屉主体：移动端 100vw 全屏去除 pl-10 左缝，桌面保留 pl-10 -->
+      <div class="absolute inset-y-0 right-0 flex max-w-full pl-0 lg:pl-10">
         <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="skill-drawer-title"
         class="w-screen max-w-6xl bg-white shadow-2xl flex flex-col h-full border-l border-gray-200 animate-slide-in"
       >
-          <!-- 抽屉头部 -->
-          <div class="px-6 py-4 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
-            <div class="flex items-center space-x-3 min-w-0">
-              <div class="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center flex-shrink-0">
+          <!-- 抽屉头部（移动端补安全区留白与返回按钮） -->
+          <div class="flex items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3.5 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] sm:px-6 sm:py-4">
+            <div class="flex items-center gap-2.5 min-w-0 sm:gap-3">
+              <button
+                type="button"
+                class="inline-flex h-8 shrink-0 items-center rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-600 lg:hidden"
+                @click="requestCloseDrawer"
+              >← 返回</button>
+              <div class="hidden h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary sm:flex">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
                 </svg>
               </div>
               <div class="min-w-0">
-                <h2 id="skill-drawer-title" class="text-lg font-bold text-gray-800 truncate">{{ activeSkillName }}</h2>
-                <p class="text-xs text-gray-500 font-mono truncate">ID: {{ activeSkillId }}</p>
+                <h2 id="skill-drawer-title" class="truncate text-sm font-bold text-gray-800 sm:text-lg">{{ activeSkillName }}</h2>
+                <p class="truncate font-mono text-[11px] text-gray-500 sm:text-xs">ID: {{ activeSkillId }}</p>
               </div>
             </div>
             
             <button 
               @click="requestCloseDrawer"
-              class="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors"
+              class="shrink-0 p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors"
             >
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -3560,10 +3736,31 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <!-- 抽屉主要内容，左右分栏 -->
-          <div class="flex-1 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden min-h-0 bg-slate-50 dark:bg-gray-900">
+          <!-- 移动端（<lg）双 Tab 切屏条：告别 60vh/40vh 上下硬劈双重滚动 -->
+          <div class="shrink-0 border-b border-gray-200 bg-white px-3.5 py-2 lg:hidden">
+            <div class="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1">
+              <button
+                type="button"
+                class="rounded-lg py-1.5 text-xs font-bold transition-all"
+                :class="mobileDrawerTab === 'editor' ? 'bg-white text-primary shadow-xs' : 'text-gray-500'"
+                @click="mobileDrawerTab = 'editor'"
+              >文档 / 代码</button>
+              <button
+                type="button"
+                class="rounded-lg py-1.5 text-xs font-bold transition-all"
+                :class="mobileDrawerTab === 'files' ? 'bg-white text-primary shadow-xs' : 'text-gray-500'"
+                @click="mobileDrawerTab = 'files'"
+              >文件树与统计</button>
+            </div>
+          </div>
+
+          <!-- 抽屉主要内容：移动端全屏切屏单栏，桌面端 lg 及以上左右双栏 -->
+          <div class="flex-1 flex flex-col lg:flex-row overflow-hidden min-h-0 bg-slate-50 dark:bg-gray-900">
             <!-- 左侧：在线编辑器 -->
-            <div class="flex-[1.8] h-[60vh] lg:h-auto flex flex-col border-b lg:border-b-0 lg:border-r border-gray-200 p-3 sm:p-5 bg-white dark:bg-gray-800 overflow-hidden min-h-0">
+            <div
+              class="flex-1 lg:flex-[1.8] flex-col border-gray-200 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-5 lg:border-r bg-white dark:bg-gray-800 overflow-hidden min-h-0"
+              :class="mobileDrawerTab === 'editor' ? 'flex' : 'hidden lg:flex'"
+            >
               <div v-if="fetchingDetail" class="flex-1 flex flex-col items-center justify-center py-20">
                 <div class="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
                 <p class="text-xs text-gray-400 mt-3 font-medium">载入文件内容...</p>
@@ -3631,7 +3828,7 @@ onUnmounted(() => {
                   <button
                     type="button"
                     @click="copyEditorContent"
-                    class="absolute top-1.5 right-2 p-1.5 text-gray-400 bg-white/90 dark:bg-gray-700/90 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-primary rounded-md opacity-0 group-hover/editor:opacity-100 transition-all z-10 shadow-sm border border-gray-100 dark:border-gray-600"
+                    class="absolute top-1.5 right-2 p-1.5 text-gray-400 bg-white/90 dark:bg-gray-700/90 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-primary rounded-md opacity-100 md:opacity-0 md:group-hover/editor:opacity-100 transition-all z-10 shadow-sm border border-gray-100 dark:border-gray-600"
                     title="复制内容"
                     aria-label="复制内容"
                   >
@@ -3677,8 +3874,11 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- 右侧：文件资产与脚本上传 (占据 35%) -->
-            <div class="flex-1 h-[40vh] lg:h-auto flex flex-col p-4 sm:p-6 overflow-y-auto bg-white dark:bg-gray-800">
+            <!-- 右侧：文件资产与脚本上传 (移动端切屏全屏，桌面占据 35%) -->
+            <div
+              class="flex-1 flex-col p-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 overflow-y-auto bg-white dark:bg-gray-800 min-h-0"
+              :class="mobileDrawerTab === 'files' ? 'flex' : 'hidden lg:flex'"
+            >
               <!-- 隐藏的物理资产上传接收器 -->
               <input 
                 type="file" 
@@ -4079,10 +4279,10 @@ onUnmounted(() => {
           role="dialog"
           aria-modal="true"
           aria-labelledby="skill-stats-title"
-          class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full p-6 border border-gray-200 flex flex-col max-h-[90vh]"
+          class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full p-4 sm:p-6 border border-gray-200 flex flex-col max-h-[90dvh]"
         >
-        <div class="flex items-center justify-between border-b border-gray-100 pb-4 mb-4 select-none shrink-0">
-          <h2 id="skill-stats-title" class="text-xl font-bold text-gray-800 flex items-center gap-2">
+        <div class="flex items-center justify-between border-b border-gray-100 pb-3 mb-3 sm:pb-4 sm:mb-4 select-none shrink-0">
+          <h2 id="skill-stats-title" class="text-base sm:text-xl font-bold text-gray-800 flex items-center gap-2">
             <svg class="w-5 h-5 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
             </svg>
@@ -4272,11 +4472,11 @@ onUnmounted(() => {
   </div>
 
   <!-- 卡片「⋯」操作菜单 -->
-  <div v-if="actionMenu" class="fixed inset-0 z-[60]" @click="closeActionMenu"></div>
+  <div v-if="actionMenu" class="hidden md:block fixed inset-0 z-[60]" @click="closeActionMenu"></div>
   <div
     v-if="actionMenu"
     role="menu"
-    class="fixed z-[61] w-44 overflow-hidden rounded-xl border border-gray-100 bg-white py-1 shadow-xl"
+    class="hidden md:block fixed z-[61] w-44 overflow-hidden rounded-xl border border-gray-100 bg-white py-1 shadow-xl"
     :style="actionMenu.top !== null
       ? { left: `${actionMenu.x}px`, top: `${actionMenu.top}px` }
       : { left: `${actionMenu.x}px`, bottom: `${actionMenu.bottom}px` }"
@@ -4371,6 +4571,218 @@ onUnmounted(() => {
       删除技能
     </button>
   </div>
+
+  <!-- 移动端（<768px）卡片「⋯」Bottom Sheet 操作面板 -->
+  <Teleport to="body">
+    <div
+      v-if="actionMenu"
+      class="fixed inset-0 z-[115] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+      @click.self="closeActionMenu"
+    >
+      <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+        <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+        <div class="flex items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
+          <div class="min-w-0 flex-1">
+            <h4 class="truncate text-sm font-bold text-gray-900">{{ actionMenu.skill.name || actionMenu.skill.id }}</h4>
+            <p class="truncate font-mono text-[10px] text-gray-400">{{ actionMenu.skill.id }}</p>
+          </div>
+          <button
+            type="button"
+            class="shrink-0 rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+            @click="closeActionMenu"
+          >关闭</button>
+        </div>
+        <div class="divide-y divide-gray-100 text-sm font-medium">
+          <button
+            v-if="actionMenu.skill.scope === 'personal'"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+            @click="runSkillAction('share')"
+          >
+            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v13" />
+            </svg>
+            <span>分享给同事</span>
+          </button>
+          <button
+            v-if="actionMenu.skill.scope === 'personal' && !isSkillSubmissionPending(actionMenu.skill)"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+            @click="runSkillAction('submit')"
+          >
+            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+            </svg>
+            <span>{{ skillPublicationActionLabel(actionMenu.skill.publication_status) }}</span>
+          </button>
+          <button
+            v-else-if="actionMenu.skill.scope === 'personal'"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-amber-700"
+            @click="runSkillAction('withdraw')"
+          >
+            <svg class="h-4 w-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+            </svg>
+            <span>撤销审核</span>
+          </button>
+          <button
+            v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+            @click="runSkillAction('export')"
+          >
+            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0 0l-4-4m4 4l4-4" />
+            </svg>
+            <span>导出 zip</span>
+          </button>
+          <button
+            v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+            @click="runSkillAction('rename')"
+          >
+            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+            </svg>
+            <span>重命名</span>
+          </button>
+          <button
+            v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+            @click="runSkillAction('group')"
+          >
+            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
+            </svg>
+            <span>设置分组</span>
+          </button>
+          <button
+            v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3 text-left text-red-600"
+            @click="runSkillAction('delete')"
+          >
+            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+            </svg>
+            <span>删除技能</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- 移动端（<768px）排序 / 统计 / 刷新 Bottom Sheet -->
+  <Teleport to="body">
+    <div
+      v-if="mobileToolsSheetOpen"
+      class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+      @click.self="mobileToolsSheetOpen = false"
+    >
+      <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-4">
+        <div class="mx-auto h-1 w-9 rounded-full bg-gray-300"></div>
+        <div class="flex items-center justify-between border-b border-gray-100 pb-2.5">
+          <h4 class="text-sm font-bold text-gray-900">排序与工具</h4>
+          <button
+            type="button"
+            class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+            @click="mobileToolsSheetOpen = false"
+          >关闭</button>
+        </div>
+        <div>
+          <p class="mb-2 text-xs font-bold text-gray-400">排序方式</p>
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              class="rounded-xl border py-2.5 text-xs font-bold transition-colors"
+              :class="skillSortBy === 'name' ? 'border-primary bg-primary text-white' : 'border-gray-200 bg-white text-gray-700'"
+              @click="skillSortBy = 'name'"
+            >按名称</button>
+            <button
+              type="button"
+              class="rounded-xl border py-2.5 text-xs font-bold transition-colors"
+              :class="skillSortBy === 'time' ? 'border-primary bg-primary text-white' : 'border-gray-200 bg-white text-gray-700'"
+              @click="skillSortBy = 'time'"
+            >按更新时间</button>
+          </div>
+          <button
+            type="button"
+            class="mt-2 flex w-full items-center justify-between rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-xs font-semibold text-gray-700"
+            @click="toggleSkillSortOrder"
+          >
+            <span>排序方向</span>
+            <span class="font-bold text-primary">{{ skillSortOrder === 'asc' ? '升序 ↑（点击切换）' : '降序 ↓（点击切换）' }}</span>
+          </button>
+        </div>
+        <div class="divide-y divide-gray-100 border-t border-gray-100 text-sm font-medium">
+          <button
+            v-if="!personalOnly"
+            type="button"
+            class="flex w-full items-center justify-between py-3 text-gray-800"
+            @click="mobileToolsSheetOpen = false; openStatsModal()"
+          >
+            <span>查看调用统计与分布</span>
+          </button>
+          <button
+            type="button"
+            class="flex w-full items-center justify-between py-3 text-gray-800 disabled:opacity-50"
+            :disabled="refreshingList"
+            @click="mobileToolsSheetOpen = false; refreshSkillLists()"
+          >
+            <span>{{ refreshingList ? '正在刷新…' : '刷新技能列表' }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- 移动端（<768px）新建 / 导入 Bottom Sheet -->
+  <Teleport to="body">
+    <div
+      v-if="mobileCreateSheetOpen"
+      class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+      @click.self="mobileCreateSheetOpen = false"
+    >
+      <div class="w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+        <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+        <div class="flex items-center justify-between border-b border-gray-100 pb-2.5">
+          <h4 class="text-sm font-bold text-gray-900">
+            {{ activeScope === 'personal' ? '新建或导入（我的技能）' : '新建或导入（平台技能）' }}
+          </h4>
+          <button
+            type="button"
+            class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+            @click="mobileCreateSheetOpen = false"
+          >关闭</button>
+        </div>
+        <div class="divide-y divide-gray-100 text-sm font-medium">
+          <button
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3.5 text-left text-primary"
+            @click="mobileCreateSheetOpen = false; openCreateModal()"
+          >
+            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+            </svg>
+            <span>空白新建技能</span>
+          </button>
+          <button
+            type="button"
+            class="flex w-full items-center gap-2.5 py-3.5 text-left text-gray-800"
+            @click="mobileCreateSheetOpen = false; openImportModal()"
+          >
+            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+            </svg>
+            <span>导入技能压缩包（Zip / Tar）</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 
   <!-- 设置分组弹窗：只改 SKILL.md 里的一行，正文不碰。
        必须 Teleport 到 body：祖先一旦带 transform（卡片 hover 的 -translate-y 就是），
@@ -4479,6 +4891,14 @@ onUnmounted(() => {
   background: #f8fafc;
   border-bottom: 1px solid #e2e8f0;
   flex-shrink: 0;
+}
+
+@media (max-width: 639px) {
+  .skill-editor-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+  }
 }
 
 .skill-editor-file-info {
