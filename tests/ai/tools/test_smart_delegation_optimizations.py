@@ -207,7 +207,7 @@ async def test_expert_team_lead_resolves_delegation_info_and_reuses_context_snap
             "app.services.ai.agent_roster.resolve_delegable_system_agents_for_user",
             AsyncMock(side_effect=AssertionError("不应在快照可用时重新查库")),
         ):
-            aliases, cap_map = await runner._resolve_available_sub_agent_delegation_info()
+            aliases, cap_map, alias_map = await runner._resolve_available_sub_agent_delegation_info()
     finally:
         set_agent_context(None)
 
@@ -215,6 +215,9 @@ async def test_expert_team_lead_resolves_delegation_info_and_reuses_context_snap
     assert "ops-data" in aliases
     assert "运维数据专家" in aliases
     assert cap_map == {"data_query": ["ops-data"]}
+    # 别名 → 规范英文标识：显式点名按身份去重，中文/下划线变体不会再被算成多个目标
+    assert alias_map["ops-data"] == "ops-data"
+    assert alias_map["运维数据专家"] == "ops-data"
 
 
 def test_build_sub_agents_context_renders_hint_and_switches_to_compact_mode():
@@ -720,3 +723,220 @@ async def test_filter_delegable_agents_promotes_admin_role_for_personal_only_can
 
     assert [a.id for a in allowed] == ["personal-other"]
     mock_get_perms.assert_awaited_once_with(9)
+
+
+# ---------------------------------------------------------------------------
+# 显式点名委派：别名必须按「智能体身份」折叠，否定句不得反向强推
+# ---------------------------------------------------------------------------
+
+
+def test_explicit_single_sub_agent_alias_variants_collapse_to_one_target():
+    """同一智能体的英文名 / 下划线变体 / 中文展示名命中时只能算 1 个目标。
+
+    否则「让 chat-bi 查一下」会被误判成多目标并强推 sub_agent_batch_call，
+    对同一专家重复派发（其中一路还会被同轮同问去重拦掉）。
+    """
+    from app.services.ai.tool_nudge_policy import _resolve_explicit_sub_agent_targets
+    from app.services.ai.tools.agent_delegate_tool import (
+        delegable_agent_alias_map,
+        delegable_agent_name_aliases,
+    )
+
+    agent = SimpleNamespace(name="chat-bi", display_name="数智分析")
+    names = delegable_agent_name_aliases([agent])
+    alias_map = delegable_agent_alias_map([agent])
+
+    assert _resolve_explicit_sub_agent_targets(
+        "让 chat-bi 查一下上个月销售额", names, alias_map=alias_map
+    ) == ["chat-bi"]
+    assert _resolve_explicit_sub_agent_targets(
+        "让数智分析(chat-bi)查一下销售额", names, alias_map=alias_map
+    ) == ["chat-bi"]
+    assert _resolve_explicit_sub_agent_targets(
+        "让 chat_bi 查一下销售额", names, alias_map=alias_map
+    ) == ["chat-bi"]
+    assert _resolve_explicit_sub_agent_targets(
+        "让数智分析查一下销售额", names, alias_map=alias_map
+    ) == ["chat-bi"]
+
+    # 真正的多专家点名仍要识别成 2 个目标（批量委派语义不能丢）
+    other = SimpleNamespace(name="finance-expense", display_name="财务专家")
+    names_two = delegable_agent_name_aliases([agent, other])
+    map_two = delegable_agent_alias_map([agent, other])
+    assert _resolve_explicit_sub_agent_targets(
+        "分别让 chat-bi 和 finance-expense 查一下", names_two, alias_map=map_two
+    ) == ["chat-bi", "finance-expense"]
+
+    # 没有 alias_map 的旧调用方：至少按 `-`/`_` 归一身份去重，不再重复计数
+    assert len(_resolve_explicit_sub_agent_targets("让 chat-bi 查一下", {"chat-bi", "chat_bi"})) == 1
+
+    # 只传 alias_map（不传别名集合）也要能命中
+    assert _resolve_explicit_sub_agent_targets("让 chat-bi 查一下", None, alias_map=alias_map) == ["chat-bi"]
+
+    # 多目标顺序按「智能体身份的最小命中位置」还原：中文名先出现时不能被后面的英文别名顶到后面
+    assert _resolve_explicit_sub_agent_targets(
+        "分别让数智分析和财务专家查一下（其中数智分析就是chat-bi）",
+        names_two,
+        alias_map=map_two,
+    ) == ["chat-bi", "finance-expense"]
+
+
+def test_explicit_sub_agent_nudge_respects_negation():
+    """用户喊停时不得强推委派（与 Office / 图片 nudge 的否定守卫同口径）。"""
+    from app.services.ai.tool_nudge_policy import _resolve_explicit_sub_agent_targets
+    from app.services.ai.tools.agent_delegate_tool import (
+        delegable_agent_alias_map,
+        delegable_agent_name_aliases,
+    )
+
+    agent = SimpleNamespace(name="chat-bi", display_name="数智分析")
+    names = delegable_agent_name_aliases([agent])
+    alias_map = delegable_agent_alias_map([agent])
+
+    for query in (
+        "不要让 chat-bi 查，你自己估算一个数就行",
+        "不用调用 chat-bi，按常识解释即可",
+        "别让 chat-bi 查了",
+        "无需委派 chat-bi，直接回答",
+        "不要交给 chat-bi，你自己算",
+        "不要再调用 chat-bi 了",
+        "不要重复委派 chat-bi",
+        "do not call chat-bi, just answer",
+        "don't delegate to chat-bi",
+    ):
+        assert _resolve_explicit_sub_agent_targets(query, names, alias_map=alias_map) == [], query
+
+    # 只否定了「自己估算」，真正要求委派 → 不能误伤
+    assert _resolve_explicit_sub_agent_targets(
+        "不要自己估算，让 chat-bi 查一下", names, alias_map=alias_map
+    ) == ["chat-bi"]
+    # 否定的是「问我」而不是委派动作 → 后面的显式委派不能被一刀切掉
+    assert _resolve_explicit_sub_agent_targets(
+        "不要问我细节，直接让 chat-bi 查一下", names, alias_map=alias_map
+    ) == ["chat-bi"]
+    # 「分别」不能被当成「别」否定
+    assert _resolve_explicit_sub_agent_targets(
+        "分别让数智分析查一下", names, alias_map=alias_map
+    ) == ["chat-bi"]
+
+
+# ---------------------------------------------------------------------------
+# 工具便签必须落在 System Prompt 尾部，不能打穿可缓存前缀
+# ---------------------------------------------------------------------------
+
+
+def test_tool_nudge_is_appended_after_stable_prefix():
+    """nudge 追加到末尾：stable prefix 逐字节不变，便签位置在动态段之后。"""
+    import inspect
+
+    assembled = assemble_system_prompt(
+        PromptAssemblyInput(
+            agent_system_prompt="Agent prompt",
+            agent_config=SimpleNamespace(tools=[]),
+            engine_type="LOCAL",
+            skills_injection=[],
+            skills_already_loaded=True,
+            skills_dir="skills",
+            layout_mode="enabled",
+            cache_boundary_enabled=True,
+            cache_reorder_enabled=False,
+        )
+    )
+    nudge = "【本轮工具优先】必须先调用 sub_agent_call 获取真实数据。"
+
+    merged = AssistantAgentRunner._append_tool_nudge(assembled.full_text, nudge)
+
+    assert merged.startswith(assembled.stable_prefix)
+    assert merged == f"{assembled.full_text}\n\n{nudge}"
+
+    # 源码层守卫：不允许再把便签拼到 system 内容最前面
+    source = inspect.getsource(AssistantAgentRunner)
+    assert 'f"{tool_nudge.message}\\n\\n{native_system_content}"' not in source
+    assert 'f"{fallback_nudge.message}\\n\\n{native_system_content}"' not in source
+    # 跨会话回忆的纠偏提示同样不能拼在稳定前缀前面
+    assert 'f"{MEMORY_SEARCH_CORRECTION_MSG}\\n\\n"' not in source
+
+
+# ---------------------------------------------------------------------------
+# 委派执行复用本轮白名单/权限/就绪快照，不再逐路重跑三层解析
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_call_reuses_delegable_snapshot_without_full_resolution():
+    """快照命中目标时不应再跑 resolve_delegable_agent_stages（batch 每路都进来的重查询）。"""
+    from app.core.context import DelegableAgentSnapshot
+
+    target_cfg = ChatConfig(
+        agent_id="agent-bi",
+        agent_name="chat-bi",
+        agent_display_name="数据专家",
+        model_name="gpt-4o",
+        temperature=0.3,
+        system_prompt="bi",
+        tools=[],
+        capabilities=["data_query"],
+    )
+
+    class FakeExecutor:
+        async def execute(self, history):
+            yield {"content": "快照命中，已执行"}
+
+    ctx = AgentContext(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        user_id=1,
+        is_admin=True,
+        conversation_id="conv-snapshot-1",
+        delegable_agents_snapshot=[
+            DelegableAgentSnapshot(id="agent-bi", name="chat-bi", display_name="数据专家")
+        ],
+    )
+    set_agent_context(ctx)
+    fake_db_cm = MagicMock()
+    fake_db_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+    fake_db_cm.__aexit__ = AsyncMock(return_value=False)
+    fake_store = MagicMock(save=AsyncMock(), load=AsyncMock(return_value=[]))
+    try:
+        with (
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.refresh_delegation_limits_from_config",
+                AsyncMock(),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_timeout_seconds",
+                AsyncMock(return_value=60.0),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_result_max_chars",
+                AsyncMock(return_value=8000),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AsyncSessionLocal",
+                return_value=fake_db_cm,
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AgentManagerService.get_active_agent_config",
+                AsyncMock(return_value=target_cfg),
+            ) as mock_get_active_config,
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.resolve_delegable_agent_stages",
+                AsyncMock(side_effect=AssertionError("快照命中时不应重新做三层解析")),
+            ) as mock_stages,
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._dispatch_sub_agent_executor",
+                AsyncMock(return_value=FakeExecutor()),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.DelegationSessionStore.from_runtime",
+                AsyncMock(return_value=fake_store),
+            ),
+        ):
+            out = await sub_agent_call.func(agent_name="数据专家", query="汇总华东区销售额")
+    finally:
+        set_agent_context(None)
+
+    assert "快照命中，已执行" in out
+    mock_stages.assert_not_awaited()
+    # 快路径只查目标生效配置；caller（用于白名单）延后到未命中分支，这里不应被查
+    mock_get_active_config.assert_awaited_once()

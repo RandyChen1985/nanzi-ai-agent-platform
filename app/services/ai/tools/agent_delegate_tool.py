@@ -1407,6 +1407,24 @@ def delegable_agent_name_aliases(agents: Iterable[Any]) -> set[str]:
     return aliases
 
 
+def delegable_agent_alias_map(agents: Iterable[Any]) -> Dict[str, str]:
+    """别名 → 规范英文 `agent.name` 的映射（同一智能体多别名指向同一身份）。
+
+    显式点名识别必须按**身份**去重：`chat-bi`、`chat_bi`、中文展示名三个别名都指向
+    同一个智能体，若按别名串去重，「让 chat-bi 查一下」会被误判成两个目标，进而
+    强推 `sub_agent_batch_call` 对同一专家重复派发（一路还会被同轮同问去重拦掉）。
+    """
+    mapping: Dict[str, str] = {}
+    for agent in agents or []:
+        canonical = str(getattr(agent, "name", None) or "").strip()
+        if not canonical:
+            continue
+        for alias in delegable_agent_name_aliases([agent]):
+            if alias:
+                mapping.setdefault(alias, canonical)
+    return mapping
+
+
 def finalize_delegation_output(
     full_output: str,
     *,
@@ -1860,16 +1878,11 @@ async def sub_agent_call(
     # 2. 校验目标智能体是否存在并加载配置
     target_config = None
     async with AsyncSessionLocal() as session:
-        # 调度白名单来自「当前智能体生效版本」的工具配置。主助手在运行时会隐式挂载
-        # sub_agent_call，只有 tools 里真实存在该项才认白名单，否则一律按未配置处理
-        # （= 系统级全量），保证老智能体的行为不变。
-        caller_config = await AgentManagerService.get_active_agent_config(
-            session, agent_id=str(main_ctx.agent_id)
-        )
-        # 名单只有一份：串行与批量委派都从 sub_agent_call 读（batch 上的历史字段兜底）。
-        allowlist_configured, allowlist = resolve_delegation_allowlist(
-            getattr(caller_config, "tools", None) if caller_config else None
-        )
+        # 白名单只在「快照未命中、需要完整三层解析」时才会被用到（含其错误分支的文案），
+        # 所以延后到 fallback 分支再查 main 的生效配置：快照命中时 batch 的每一路都能
+        # 省掉这次多余的配置查询。
+        allowlist_configured = False
+        allowlist: Optional[List[str]] = None
         caller_user_name = str((main_ctx.user_dimensions or {}).get("user_name") or "") or None
 
         # 自委派用上下文里的标识直接比对，不再回查 AIAgent 行：
@@ -1907,25 +1920,87 @@ async def sub_agent_call(
                 error_code="main_agent_not_delegable",
             ).to_tool_text()
 
-        # 三层结果都要：可委派的、通过权限但未就绪的、连权限都没过的，分别对应三种错误。
-        candidate_agents, permitted_agents, delegable_agents = await resolve_delegable_agent_stages(
-            session,
-            user_id=main_ctx.user_id,
-            is_admin=main_ctx.is_admin,
-            user_name=caller_user_name,
-            current_agent_id=main_ctx.agent_id,
-            allowlist_configured=allowlist_configured,
-            allowlist=allowlist,
+        # 快路径：本轮 AssembleStep 已把「白名单 ∧ 权限 ∧ 就绪」三层结果算好并挂在
+        # AgentContext 快照上。命中目标时直接复用，省掉一次全表候选 + 权限 + 全部已发布
+        # 版本批量查询（batch 的每一路都会走到这里，串行委派同样受益）。
+        # 只在「快照非空且命中」时启用：未命中仍走完整三层解析，保留 not_ready /
+        # permission_denied / not_in_allowlist / not_found 的精确错误码。
+        snapshot_agents = list(getattr(main_ctx, "delegable_agents_snapshot", None) or [])
+        matched_agent = (
+            next((a for a in snapshot_agents if _matches_requested_agent(a, agent_name)), None)
+            if snapshot_agents
+            else None
         )
+        candidate_agents: List[Any] = []
+        permitted_agents: List[Any] = []
+        delegable_agents: List[Any] = []
 
-        # 名字可能和上下文里的 agent_name 不同（同一智能体被改名、或按别名调用），
-        # 所以还要拿候选行按 id 再比一次，否则「调自己」会被当成「无权访问」。
-        self_by_candidate = next(
-            (a for a in candidate_agents if _matches_requested_agent(a, agent_name)),
-            None,
-        )
-        if self_by_candidate is not None and str(
-            getattr(self_by_candidate, "id", "")
+        if matched_agent is not None:
+            # 使用匹配到的正确的英文标识名重新加载配置
+            target_config = await AgentManagerService.get_active_agent_config(
+                session, agent_name=matched_agent.name
+            )
+            if not target_config:
+                # 快照与生效配置短暂不一致（刚下线 / 切换了发布版本）：回退完整解析，
+                # 由后面的错误分支给出准确原因，避免把「未就绪」误报成「未找到」。
+                matched_agent = None
+
+        if matched_agent is None:
+            # 调度白名单来自「当前智能体生效版本」的工具配置。主助手在运行时会隐式挂载
+            # sub_agent_call，只有 tools 里真实存在该项才认白名单，否则一律按未配置处理
+            # （= 系统级全量），保证老智能体的行为不变。
+            caller_config = await AgentManagerService.get_active_agent_config(
+                session, agent_id=str(main_ctx.agent_id)
+            )
+            # 名单只有一份：串行与批量委派都从 sub_agent_call 读（batch 上的历史字段兜底）。
+            allowlist_configured, allowlist = resolve_delegation_allowlist(
+                getattr(caller_config, "tools", None) if caller_config else None
+            )
+
+            # 三层结果都要：可委派的、通过权限但未就绪的、连权限都没过的，分别对应三种错误。
+            candidate_agents, permitted_agents, delegable_agents = await resolve_delegable_agent_stages(
+                session,
+                user_id=main_ctx.user_id,
+                is_admin=main_ctx.is_admin,
+                user_name=caller_user_name,
+                current_agent_id=main_ctx.agent_id,
+                allowlist_configured=allowlist_configured,
+                allowlist=allowlist,
+            )
+
+            # 名字可能和上下文里的 agent_name 不同（同一智能体被改名、或按别名调用），
+            # 所以还要拿候选行按 id 再比一次，否则「调自己」会被当成「无权访问」。
+            self_by_candidate = next(
+                (a for a in candidate_agents if _matches_requested_agent(a, agent_name)),
+                None,
+            )
+            if self_by_candidate is not None and str(
+                getattr(self_by_candidate, "id", "")
+            ) == str(main_ctx.agent_id):
+                return SubAgentResult(
+                    status=SubAgentResultStatus.FAILED,
+                    target_agent_name=(agent_name or "").strip() or None,
+                    content="错误：主智能体无法委派调用自身。",
+                    run_id=run_id,
+                    parent_trace_id=parent_trace_id,
+                    parent_conversation_id=main_ctx.conversation_id,
+                    error_code="self_delegation",
+                ).to_tool_text()
+
+            for a in delegable_agents:
+                if _matches_requested_agent(a, agent_name):
+                    matched_agent = a
+                    break
+
+            if matched_agent is not None:
+                # 使用匹配到的正确的英文标识名重新加载配置
+                target_config = await AgentManagerService.get_active_agent_config(
+                    session, agent_name=matched_agent.name
+                )
+
+        # [CR Fix] 阻止自委派 (matched_agent.id == main_ctx.agent_id)
+        if matched_agent is not None and target_config and str(
+            target_config.agent_id
         ) == str(main_ctx.agent_id):
             return SubAgentResult(
                 status=SubAgentResultStatus.FAILED,
@@ -1936,29 +2011,6 @@ async def sub_agent_call(
                 parent_conversation_id=main_ctx.conversation_id,
                 error_code="self_delegation",
             ).to_tool_text()
-
-        matched_agent = None
-
-        for a in delegable_agents:
-            if _matches_requested_agent(a, agent_name):
-                matched_agent = a
-                break
-
-        if matched_agent:
-            # 使用匹配到的正确的英文标识名重新加载配置
-            target_config = await AgentManagerService.get_active_agent_config(session, agent_name=matched_agent.name)
-
-            # [CR Fix] 阻止自委派 (matched_agent.id == main_ctx.agent_id)
-            if target_config and str(target_config.agent_id) == str(main_ctx.agent_id):
-                return SubAgentResult(
-                    status=SubAgentResultStatus.FAILED,
-                    target_agent_name=(agent_name or "").strip() or None,
-                    content="错误：主智能体无法委派调用自身。",
-                    run_id=run_id,
-                    parent_trace_id=parent_trace_id,
-                    parent_conversation_id=main_ctx.conversation_id,
-                    error_code="self_delegation",
-                ).to_tool_text()
 
         if not target_config:
             unavailable_match = next(

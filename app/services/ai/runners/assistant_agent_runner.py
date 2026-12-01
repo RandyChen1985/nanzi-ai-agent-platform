@@ -739,8 +739,11 @@ class AssistantAgentRunner(BaseExecutor):
             if names
         }
 
-    async def _resolve_available_sub_agent_delegation_info(self) -> tuple[Optional[Set[str]], Dict[str, List[str]]]:
+    async def _resolve_available_sub_agent_delegation_info(
+        self,
+    ) -> tuple[Optional[Set[str]], Dict[str, List[str]], Dict[str, str]]:
         from app.services.ai.tools.agent_delegate_tool import (
+            delegable_agent_alias_map,
             delegable_agent_name_aliases,
             has_delegation_tool,
             is_delegation_explicitly_disabled,
@@ -749,9 +752,9 @@ class AssistantAgentRunner(BaseExecutor):
         # 所有具备委派能力的智能体（主助手 + 配置了 sub_agent_call 的专家团主专家）
         # 均应拿到可用成员别名与能力映射，使显式点名/批量委派预检对专家团同样生效。
         if not has_delegation_tool(self.config):
-            return None, {}
+            return None, {}, {}
         if is_delegation_explicitly_disabled(getattr(self.config, "tools", None)):
-            return set(), {}
+            return set(), {}, {}
         try:
             # 优先复用本轮 AssembleStep._fetch_roster 已解析并挂到上下文的快照，
             # 避免同一轮重复查库和权限校验。
@@ -784,14 +787,30 @@ class AssistantAgentRunner(BaseExecutor):
             return (
                 delegable_agent_name_aliases(delegable_agents),
                 self._build_sub_agent_candidates_by_capability(delegable_agents),
+                delegable_agent_alias_map(delegable_agents),
             )
         except Exception as exc:
             logger.warning("[AssistantAgentRunner] Failed to resolve sub-agent availability: %s", exc)
-            return None, {}
+            return None, {}, {}
 
     async def _resolve_available_sub_agent_names(self) -> Optional[Set[str]]:
-        names, _ = await self._resolve_available_sub_agent_delegation_info()
+        names, _, _ = await self._resolve_available_sub_agent_delegation_info()
         return names
+
+    @staticmethod
+    def _append_tool_nudge(system_content: str, message: str) -> str:
+        """把工具便签追加到 System Prompt **末尾**，而不是拼在最前面。
+
+        稳定前缀（平台规则 + 智能体发布提示词）必须保持从第 0 个字符开始一致，否则
+        每一轮命中 nudge（查数、知识库、显式点名、todo、Office 等）都会让供应商的
+        prefix cache 整段失效。追加到末尾既保住可缓存前缀，也贴合长上下文里
+        「末尾内容注意力更强」的阅读习惯。
+        """
+        nudge = str(message or "").strip()
+        if not nudge:
+            return system_content
+        base = str(system_content or "").rstrip()
+        return f"{base}\n\n{nudge}" if base else nudge
 
     async def _prefetch_auto_delegation_knowledge_catalog(self, user_query: str) -> None:
         """在自动委派主链路下，仅对命中知识库候分词的请求按需预取授权知识库目录。
@@ -2108,9 +2127,9 @@ class AssistantAgentRunner(BaseExecutor):
 
         native_system_content = system_content
         if recall_query_pending:
-            native_system_content = (
-                f"{MEMORY_SEARCH_CORRECTION_MSG}\n\n"
-                f"{native_system_content}"
+            # 与工具便签同口径：追加到 System Prompt 末尾，别把可缓存的稳定前缀打穿。
+            native_system_content = self._append_tool_nudge(
+                native_system_content, MEMORY_SEARCH_CORRECTION_MSG
             )
 
         # 工具预检（Tool Preflight）：由本轮已绑定工具的 name+description 与问题相关度驱动，
@@ -2197,6 +2216,7 @@ class AssistantAgentRunner(BaseExecutor):
                     (
                         available_sub_agent_names,
                         sub_agent_candidates_by_capability,
+                        available_sub_agent_alias_map,
                     ) = await self._resolve_available_sub_agent_delegation_info()
                     matching_retry_tool = self._select_grounding_retry_tool(
                         tools,
@@ -2236,6 +2256,7 @@ class AssistantAgentRunner(BaseExecutor):
                                 _preflight_user_query,
                                 tools,
                                 available_sub_agent_names=available_sub_agent_names,
+                                available_sub_agent_alias_map=available_sub_agent_alias_map,
                                 sub_agent_candidates_by_capability=sub_agent_candidates_by_capability,
                                 semantic_intent=getattr(self.turn_decision, "semantic_intent", None),
                                 semantic_confidence=getattr(self.turn_decision, "semantic_confidence", None),
@@ -2311,7 +2332,9 @@ class AssistantAgentRunner(BaseExecutor):
                                 force_first_call=True,
                             )
                     if tool_nudge is not None:
-                        native_system_content = f"{tool_nudge.message}\n\n{native_system_content}"
+                        native_system_content = self._append_tool_nudge(
+                            native_system_content, tool_nudge.message
+                        )
                         force_applied = False
                         if (
                             grounding_requires_tool
@@ -2368,8 +2391,8 @@ class AssistantAgentRunner(BaseExecutor):
                 tools,
             )
             if fallback_nudge is not None:
-                native_system_content = (
-                    f"{fallback_nudge.message}\n\n{native_system_content}"
+                native_system_content = self._append_tool_nudge(
+                    native_system_content, fallback_nudge.message
                 )
                 preflight_tool_choice = self._build_preflight_tool_choice(
                     fallback_nudge.recommended_force_mode()
