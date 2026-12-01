@@ -1,4 +1,4 @@
-"""门户 Cookie 写操作的同源提交校验（对齐 MCP OAuth 确认，门户更严：双缺拒绝）。"""
+"""门户 Cookie 写与 MCP OAuth 确认：同源提交均要求 Origin 或 Referer（双缺拒绝）。"""
 
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -71,11 +71,18 @@ def test_same_site_submission_portal_accepts_matching_referer_only():
     )
 
 
-def test_same_site_submission_mcp_allows_missing_headers():
-    """MCP OAuth 表单：双缺时仍放行（与历史行为一致）。"""
+def test_same_site_submission_mcp_rejects_when_both_headers_missing():
     from app.core.same_site import same_site_submission
 
-    assert same_site_submission(_req({}), "mcp.example.com", require_origin_or_referer=False) is True
+    assert same_site_submission(_req({}), "mcp.example.com", require_origin_or_referer=True) is False
+
+
+def test_mcp_platform_same_site_requires_origin_or_referer(monkeypatch):
+    from app.api import mcp_platform
+
+    monkeypatch.setattr(mcp_platform, "_base_url", lambda: "https://mcp.example.com")
+    assert mcp_platform._same_site_submission(_req({})) is False
+    assert mcp_platform._same_site_submission(_req({"origin": "https://mcp.example.com"})) is True
 
 
 @pytest.mark.asyncio

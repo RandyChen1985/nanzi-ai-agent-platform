@@ -8,20 +8,23 @@ from app.services.ai.tools.system_tools import validate_url, system_http_request
 
 def test_validate_url_safe():
     """测试合法的外部 URL"""
-    with patch("socket.gethostbyname", return_value="8.8.8.8"):
+    with patch(
+        "app.services.ai.tools.outbound_http_guard.resolve_host_addresses",
+        return_value=["8.8.8.8"],
+    ):
         assert validate_url("https://www.google.com") is True
+
 
 def test_validate_url_internal_ip():
     """测试拦截内网 IP"""
-    with patch("socket.gethostbyname", return_value="192.168.1.1"):
-        with pytest.raises(ValueError, match="restricted"):
-            validate_url("http://internal-service/api")
+    with pytest.raises(ValueError, match="restricted"):
+        validate_url("http://192.168.1.1/api")
+
 
 def test_validate_url_loopback():
     """测试拦截回环地址"""
-    with patch("socket.gethostbyname", return_value="127.0.0.1"):
-        with pytest.raises(ValueError, match="restricted"):
-            validate_url("http://localhost:8000")
+    with pytest.raises(ValueError, match="localhost|回环|禁止|内网"):
+        validate_url("http://localhost:8000")
 
 def test_validate_url_invalid():
     """测试不合法的 URL"""
@@ -33,18 +36,20 @@ def test_validate_url_invalid():
 @pytest.mark.asyncio
 async def test_system_http_request_success():
     """测试正常的 HTTP 请求"""
-    with patch("app.services.ai.tools.system_tools.validate_url", return_value=True), \
-         patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        
-        mock_get.return_value = httpx.Response(200, json={"status": "ok"})
-        
+    with patch("app.services.ai.tools.system_tools.validate_url", return_value=True), patch(
+        "app.services.ai.tools.outbound_http_guard.send_outbound_http_request",
+        new_callable=AsyncMock,
+    ) as mock_send:
+
+        mock_send.return_value = httpx.Response(200, json={"status": "ok"})
+
         result = await system_http_request.ainvoke({
             "method": "GET",
             "url": "https://api.github.com/zen"
         })
-        
+
         assert "ok" in result
-        mock_get.assert_called_once()
+        mock_send.assert_called_once()
 
 @pytest.mark.asyncio
 async def test_system_http_request_ssrf_blocked():
@@ -62,17 +67,19 @@ async def test_system_http_request_ssrf_blocked():
 @pytest.mark.asyncio
 async def test_system_http_request_post():
     """测试 POST 请求"""
-    with patch("app.services.ai.tools.system_tools.validate_url", return_value=True), \
-         patch("httpx.AsyncClient.request", new_callable=AsyncMock) as mock_request:
-        
-        mock_request.return_value = httpx.Response(201, content="Created")
-        
+    with patch("app.services.ai.tools.system_tools.validate_url", return_value=True), patch(
+        "app.services.ai.tools.outbound_http_guard.send_outbound_http_request",
+        new_callable=AsyncMock,
+    ) as mock_send:
+
+        mock_send.return_value = httpx.Response(201, content="Created")
+
         result = await system_http_request.ainvoke({
             "method": "POST",
             "url": "https://api.test.com/v1",
             "body": {"key": "val"}
         })
-        
+
         assert "Created" in result
-        args, kwargs = mock_request.call_args
+        _args, kwargs = mock_send.call_args
         assert kwargs["json"] == {"key": "val"}

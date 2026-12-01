@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.api.internal.access_guard import enforce_internal_request_access
-from app.core.rate_limit import hit_rate_limit
+from app.core.rate_limit import RateLimitUnavailableError, hit_rate_limit
 from app.services.secrets.injection import denial_hint, denial_text
 from app.services.secrets.policy import SCENE_SANDBOX_SCRIPT
 from app.services.secrets.redact import register_injected
@@ -76,8 +76,9 @@ async def get_script_credential(
             f"script-cred:{claims.jti}",
             RATE_LIMIT_PER_TICKET,
             RATE_LIMIT_WINDOW_SECONDS,
+            fail_closed=True,
         )
-    except Exception as exc:  # noqa: BLE001 - 限流异常 fail-closed
+    except RateLimitUnavailableError as exc:
         logger.warning("[ScriptCredential] 限流检查失败: %s", exc)
         return _fail(
             503,
@@ -166,8 +167,9 @@ async def list_script_credentials(
             f"script-cred:{claims.jti}",
             RATE_LIMIT_PER_TICKET,
             RATE_LIMIT_WINDOW_SECONDS,
+            fail_closed=True,
         )
-    except Exception as exc:  # noqa: BLE001 - 限流异常 fail-closed
+    except RateLimitUnavailableError as exc:
         logger.warning("[ScriptCredential] 限流检查失败(list): %s", exc)
         return _fail(
             503,

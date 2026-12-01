@@ -96,12 +96,12 @@ async def _read_form(request: Request) -> dict[str, str]:
 def _same_site_submission(request: Request) -> bool:
     """授权确认是「带着用户登录态的一次写操作」，必须来自本站页面。
 
-    逻辑委托 ``app.core.same_site``：仅当带了 Origin/Referer 时校验同源（双缺放行）。
+    逻辑委托 ``app.core.same_site``：与门户 Cookie 写操作一致，Origin/Referer 双缺直接拒绝。
     """
     from app.core.same_site import same_site_submission
 
     expected_netloc = urlsplit(_base_url()).netloc
-    return same_site_submission(request, expected_netloc, require_origin_or_referer=False)
+    return same_site_submission(request, expected_netloc, require_origin_or_referer=True)
 
 
 def _basic_credentials(request: Request) -> tuple[str | None, str | None]:

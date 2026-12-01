@@ -17,6 +17,15 @@ logger = logging.getLogger(__name__)
 
 # --- Configuration & Client ---
 
+
+def _jira_verify_ssl() -> bool:
+    """默认校验 TLS；内网自签可用 JIRA_VERIFY_SSL=false 关闭。"""
+    raw = (os.getenv("JIRA_VERIFY_SSL") or "true").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return True
+
+
 def get_jira_client() -> Optional[Jira]:
     """Factory to create an authenticated Jira client."""
     url = os.getenv("JIRA_URL")
@@ -32,7 +41,7 @@ def get_jira_client() -> Optional[Jira]:
             url=url,
             username=username,
             password=password,
-            verify_ssl=False
+            verify_ssl=_jira_verify_ssl(),
         )
     except Exception as e:
         logger.error(f"Failed to initialize Jira client: {e}")
