@@ -34,6 +34,9 @@ def test_integration_guide_builder_covers_ingest_and_outcome():
     assert "Authorization: Bearer" in src
     # 密钥不得以明文示例写入（占位符除外）
     assert "whsec_" not in src
+    assert "IP 策略" in src
+    assert "0.0.0.0" in src
+    assert "403" in src
 
 
 def test_ops_help_drawer_dual_tabs_and_readable_docs():
@@ -47,8 +50,14 @@ def test_ops_help_drawer_dual_tabs_and_readable_docs():
     assert "buildGenericIntegrationMarkdown" in drawer
     assert "buildSourceIntegrationMarkdown" in drawer
     assert "docsMarkdown" in drawer
+    assert "docsHtml" in drawer
+    assert "renderMarkdown" in drawer
+    assert 'v-html="docsHtml"' in drawer
+    assert "markdown-body" in drawer
     assert "复制对接说明" in drawer
     assert "create-template" in drawer
+    # 正文用网页 Markdown 渲染，不再把 docsMarkdown 塞进等宽 <pre>
+    assert "{{ docsMarkdown }}" not in drawer
     # 不再用内部元话语堆六个编号导出按钮
     assert "导出通用对接手册" not in drawer
     assert "导出本源对接文档" not in drawer

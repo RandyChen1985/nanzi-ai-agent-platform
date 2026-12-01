@@ -97,6 +97,14 @@ def test_not_in_user_mode_five_entries():
     assert "事件中心" not in menu
 
 
+def test_detail_has_ip_policy_tab():
+    text = _read(DETAIL)
+    assert "ip_policy" in text
+    assert "IP 策略" in text
+    assert "未配置 IP" in text
+    assert "0.0.0.0" in text
+
+
 def test_detail_page_key_copy_and_ingest_url():
     detail = _read(DETAIL)
     assert "AI 填写对照表" in detail or "根据样例" in detail
@@ -155,3 +163,35 @@ def test_api_helper_dispatch_labels_and_ingest_builder():
     assert "/api/portal/event-sources" in api
     assert "/api/portal/event-routes" in api
     assert "/api/portal/inbound-events" in api
+    assert "listOutcomeQueries" in api
+    assert "OutcomeQueryLog" in api
+    assert "outcome_query_count" in api
+    assert "/outcome-queries" in api
+
+
+def test_inbound_detail_outcome_query_timeline():
+    """入站详情抽屉展示查结局访问时间线；列表行轻提示查询次数。"""
+    sources = _read(SOURCES)
+    assert "查结局记录" in sources
+    assert "对方还没有用密钥轮询过这条事件的结局" in sources
+    assert "已查结局" in sources
+    assert "listOutcomeQueries" in sources
+    assert "outcome_query_count" in sources
+    assert "outcomeQueryResultLabel" in sources
+
+
+def test_inbound_status_select_matches_source_key_input_height():
+    """入站筛选「状态」select 须与「来源标识」input 同高（38px），对齐任务调度台做法。"""
+    sources = _read(SOURCES)
+    assert "event-inbound-filter-select" in sources
+    assert 'v-model="statusFilter"' in sources
+    start = sources.index('v-model="statusFilter"')
+    tag = sources[start : sources.index(">", start)]
+    assert "event-inbound-filter-select" in tag
+    assert "py-2" not in tag
+    css_start = sources.index(".event-inbound-filter-select {")
+    block = sources[css_start : sources.index("}", css_start)]
+    assert "height: 38px;" in block
+    assert "appearance: none;" in block
+    assert "-webkit-appearance: none;" in block
+    assert "padding: 0 2rem 0 0.75rem;" in block

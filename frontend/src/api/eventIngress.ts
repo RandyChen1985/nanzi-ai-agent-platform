@@ -1,6 +1,12 @@
 import axios from '../utils/axios'
 
 export type DispatchMode = 'direct' | 'orchestrated'
+export type IpPolicyAction = 'allow' | 'deny'
+
+export interface IpPolicyRule {
+  pattern: string
+  action: IpPolicyAction
+}
 
 export interface EventSource {
   id: string
@@ -17,6 +23,8 @@ export interface EventSource {
   mapping_draft?: Record<string, any> | null
   /** Platform user used when the dispatch worker calls the target agent. */
   owner_user_id?: number | null
+  /** null / [] = 未配置，入站与查结局均拒绝。 */
+  ip_policy?: IpPolicyRule[] | null
   created_at?: string | null
   updated_at?: string | null
 }
@@ -50,6 +58,19 @@ export interface InboundEvent {
   raw_preview?: string | null
   created_at?: string | null
   updated_at?: string | null
+  outcome_query_count?: number
+  outcome_query_last_at?: string | null
+}
+
+export interface OutcomeQueryLog {
+  id: string
+  http_status: number
+  deny_reason?: string | null
+  matched_rule?: string | null
+  event_status?: string | null
+  client_ip?: string | null
+  user_agent?: string | null
+  created_at?: string | null
 }
 
 export interface MappingAssistResult {
@@ -160,6 +181,7 @@ export const eventIngressApi = {
       enabled: boolean
       verify_header: string
       verify_prefix: string | null
+      ip_policy: IpPolicyRule[] | null
     }>,
   ) =>
     axios
@@ -302,6 +324,14 @@ export const eventIngressApi = {
 
   getInboundEvent: (id: string) =>
     axios.get<{ data: InboundEvent }>(`/api/portal/inbound-events/${id}`).then(unwrapData),
+
+  listOutcomeQueries: (eventId: string, params?: { page?: number; size?: number }) =>
+    axios
+      .get<{ data: ListData<OutcomeQueryLog> }>(
+        `/api/portal/inbound-events/${encodeURIComponent(eventId)}/outcome-queries`,
+        { params },
+      )
+      .then(unwrapData),
 
   replayInboundEvent: (id: string) =>
     axios

@@ -13,7 +13,9 @@ import {
   integrationGuideFilename,
   type EventIntegrationSourceContext,
 } from '../../utils/eventIntegrationGuide'
+import { renderMarkdown } from '../../utils/markdown'
 import { useToast } from '../../composables/useToast'
+import '../../styles/messageMarkdownHost.css'
 
 const props = defineProps<{
   open: boolean
@@ -60,6 +62,9 @@ const docsTitle = computed(() =>
 const docsFilename = computed(() =>
   integrationGuideFilename(hasSource.value ? props.sourceKey : null),
 )
+
+/** 抽屉内用网页 Markdown 阅读；复制/下载仍用原文。 */
+const docsHtml = computed(() => renderMarkdown(docsMarkdown.value || ''))
 
 watch(
   () => [props.open, props.sourceKey, props.sourceName, props.verifyHeader, props.verifyPrefix] as const,
@@ -257,10 +262,12 @@ function downloadDocs() {
                 密钥只用占位符，不会写入明文。发给对方后请单独安全传递真实密钥。
               </p>
             </div>
-            <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
-              <pre
-                class="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-gray-800 dark:text-gray-200"
-              >{{ docsMarkdown }}</pre>
+            <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div
+                class="message-host event-help-docs text-sm text-gray-800 dark:text-gray-200"
+              >
+                <div class="markdown-body max-w-none break-words" v-html="docsHtml" />
+              </div>
             </div>
             <div class="flex flex-wrap gap-2 border-t border-gray-100 px-5 py-4 dark:border-gray-800">
               <button
@@ -301,5 +308,28 @@ function downloadDocs() {
 .event-ops-help-enter-from aside,
 .event-ops-help-leave-to aside {
   transform: translateX(100%);
+}
+
+/* 帮助抽屉里的对接说明：比聊天正文略紧一点，标题用正文色而非品牌蓝 */
+.event-help-docs :deep(.markdown-body) {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.event-help-docs :deep(.markdown-body h1),
+.event-help-docs :deep(.markdown-body h2),
+.event-help-docs :deep(.markdown-body h3) {
+  color: inherit;
+  margin-top: 1.15em;
+}
+.event-help-docs :deep(.markdown-body h1:first-child),
+.event-help-docs :deep(.markdown-body h2:first-child),
+.event-help-docs :deep(.markdown-body h3:first-child) {
+  margin-top: 0;
+}
+.event-help-docs :deep(.markdown-body pre) {
+  font-size: 11px;
+}
+.dark .event-help-docs :deep(.markdown-body) {
+  color: #e5e7eb;
 }
 </style>

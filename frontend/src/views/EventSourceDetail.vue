@@ -15,6 +15,7 @@ import {
   type DryRunResult,
   type EventRoute,
   type EventSource,
+  type IpPolicyRule,
   type SourceMdDocument,
   type SourceMdPreviewResult,
 } from '../api/eventIngress'
@@ -36,7 +37,7 @@ import {
   type MappingTableRow,
 } from '../utils/eventMappingTable'
 
-type DetailTab = 'access' | 'mapping' | 'routes'
+type DetailTab = 'access' | 'mapping' | 'routes' | 'ip_policy'
 
 const route = useRoute()
 const router = useRouter()
@@ -180,7 +181,10 @@ function closeRouteForm() {
   editingRouteId.value = null
 }
 
-const TAB_QUERY_KEYS: DetailTab[] = ['access', 'mapping', 'routes']
+const TAB_QUERY_KEYS: DetailTab[] = ['access', 'mapping', 'routes', 'ip_policy']
+
+const ipPolicyRules = ref<IpPolicyRule[]>([])
+const ipPolicyFieldErrors = ref<Record<number, string>>({})
 
 const activeTab = computed<DetailTab>({
   get() {
@@ -328,6 +332,7 @@ async function loadSource() {
     verifyPrefix.value = row.verify_prefix || ''
     const draft = row.mapping_draft || row.mapping_spec
     applyDraftToEditors(draft || undefined)
+    syncIpPolicyFromSource(row)
   } catch (e: any) {
     showToast(e?.response?.data?.detail || '加载来源失败', 'error')
   } finally {
@@ -620,6 +625,112 @@ const canExportMd = computed(() => {
   if (!s) return false
   return Boolean(s.mapping_spec || s.mapping_draft)
 })
+
+function syncIpPolicyFromSource(row: EventSource | null | undefined) {
+  const raw = row?.ip_policy
+  ipPolicyRules.value = Array.isArray(raw)
+    ? raw.map((r) => ({ pattern: r.pattern, action: r.action === 'deny' ? 'deny' : 'allow' }))
+    : []
+  ipPolicyFieldErrors.value = {}
+}
+
+function validateIpPolicyPattern(pattern: string): string | null {
+  const p = pattern.trim()
+  if (!p) return '请填写 IP 或通配 pattern'
+  if (p === '0.0.0.0') return null
+  const parts = p.split('.')
+  if (parts.length !== 4) return '须为四段，如 10.10.*.* 或 1.2.3.4'
+  let seenWildcard = false
+  for (const part of parts) {
+    if (part === '*') {
+      seenWildcard = true
+      continue
+    }
+    if (seenWildcard) return '通配符后不能再写具体数字'
+    if (!/^\d+$/.test(part)) return '每段须为 0–255 或 *'
+    const n = Number(part)
+    if (n < 0 || n > 255) return '每段须为 0–255 或 *'
+  }
+  return null
+}
+
+function addIpPolicyRule() {
+  ipPolicyRules.value.push({ pattern: '', action: 'allow' })
+}
+
+function removeIpPolicyRule(index: number) {
+  ipPolicyRules.value.splice(index, 1)
+  const next: Record<number, string> = {}
+  for (const [k, v] of Object.entries(ipPolicyFieldErrors.value)) {
+    const i = Number(k)
+    if (i < index) next[i] = v
+    else if (i > index) next[i - 1] = v
+  }
+  ipPolicyFieldErrors.value = next
+}
+
+function moveIpPolicyRule(index: number, delta: -1 | 1) {
+  const target = index + delta
+  if (target < 0 || target >= ipPolicyRules.value.length) return
+  const copy = [...ipPolicyRules.value]
+  const [row] = copy.splice(index, 1)
+  copy.splice(target, 0, row)
+  ipPolicyRules.value = copy
+  ipPolicyFieldErrors.value = {}
+}
+
+function setAllowAllIpPolicy() {
+  ipPolicyRules.value = [{ pattern: '0.0.0.0', action: 'allow' }]
+  ipPolicyFieldErrors.value = {}
+}
+
+function validateIpPolicyForm(): boolean {
+  const errors: Record<number, string> = {}
+  ipPolicyRules.value.forEach((row, index) => {
+    const msg = validateIpPolicyPattern(row.pattern)
+    if (msg) errors[index] = msg
+  })
+  ipPolicyFieldErrors.value = errors
+  return Object.keys(errors).length === 0
+}
+
+async function saveIpPolicy() {
+  if (!source.value) return
+  if (!validateIpPolicyForm()) {
+    showToast('请修正标红的 pattern 后再保存', 'error')
+    return
+  }
+  const payload: IpPolicyRule[] | null = ipPolicyRules.value.length
+    ? ipPolicyRules.value.map((r) => ({
+        pattern: r.pattern.trim(),
+        action: r.action,
+      }))
+    : null
+  if (!payload) {
+    if (
+      !(await confirm({
+        title: '清空 IP 策略',
+        message: '删光后入站和查结局都会被拒绝。确认保存？',
+        danger: true,
+        confirmText: '确认保存',
+      }))
+    ) {
+      return
+    }
+  }
+  saving.value = true
+  try {
+    source.value = await eventIngressApi.updateSource(source.value.id, {
+      ip_policy: payload,
+    })
+    syncIpPolicyFromSource(source.value)
+    showToast('已保存 IP 策略', 'success')
+  } catch (e: any) {
+    showToast(portalErrorMessage(e, '保存 IP 策略失败'), 'error')
+  } finally {
+    saving.value = false
+  }
+}
 
 function portalErrorMessage(e: any, fallback: string): string {
   const raw = e?.response?.data
@@ -917,6 +1028,14 @@ onMounted(async () => {
               @click="activeTab = 'routes'"
             >
               路由
+            </button>
+            <button
+              type="button"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
+              :class="activeTab === 'ip_policy' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+              @click="activeTab = 'ip_policy'"
+            >
+              IP 策略
             </button>
           </div>
         </div>
@@ -1332,8 +1451,147 @@ onMounted(async () => {
         </div>
       </section>
 
+      <!-- IP 策略 -->
+      <section
+        v-else-if="activeTab === 'ip_policy'"
+        class="space-y-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm"
+      >
+        <div>
+          <h2 class="text-base font-semibold text-gray-900">IP 策略</h2>
+          <p class="mt-1 text-sm text-gray-500">
+            自上而下，先匹配先生效；扫完没命中则拒绝。入站与查结局共用。
+          </p>
+        </div>
+
+        <div
+          v-if="!ipPolicyRules.length"
+          class="rounded-md border border-amber-200 bg-amber-50 px-4 py-6 text-center"
+        >
+          <p class="text-sm text-amber-950">未配置 IP，入站和查结局都会被拒绝。</p>
+          <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              @click="addIpPolicyRule"
+            >
+              添加规则
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              @click="setAllowAllIpPolicy"
+            >
+              放行全部（0.0.0.0 允许）
+            </button>
+          </div>
+        </div>
+
+        <template v-else>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              @click="addIpPolicyRule"
+            >
+              添加规则
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              @click="setAllowAllIpPolicy"
+            >
+              放行全部（0.0.0.0 允许）
+            </button>
+          </div>
+
+          <div class="overflow-hidden rounded-md border border-gray-200">
+            <table class="min-w-full divide-y divide-gray-200 text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">顺序</th>
+                  <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">IP / 通配</th>
+                  <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">动作</th>
+                  <th class="px-3 py-2 text-right text-xs font-semibold text-gray-500">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100 bg-white">
+                <tr v-for="(rule, index) in ipPolicyRules" :key="index">
+                  <td class="px-3 py-2 text-gray-600">{{ index + 1 }}</td>
+                  <td class="px-3 py-2">
+                    <input
+                      v-model="rule.pattern"
+                      type="text"
+                      placeholder="如 10.10.*.* 或 1.2.3.4"
+                      class="w-full min-w-[10rem] rounded-md border px-2 py-1.5 font-mono text-xs"
+                      :class="
+                        ipPolicyFieldErrors[index]
+                          ? 'border-red-400 bg-red-50'
+                          : 'border-gray-300'
+                      "
+                      @input="delete ipPolicyFieldErrors[index]"
+                    />
+                    <p v-if="ipPolicyFieldErrors[index]" class="mt-1 text-xs text-red-700">
+                      {{ ipPolicyFieldErrors[index] }}
+                    </p>
+                  </td>
+                  <td class="px-3 py-2">
+                    <select
+                      v-model="rule.action"
+                      class="rounded-md border border-gray-300 px-2 py-1.5 text-sm"
+                    >
+                      <option value="allow">允许</option>
+                      <option value="deny">拒绝</option>
+                    </select>
+                  </td>
+                  <td class="px-3 py-2 text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      class="mr-2 text-xs text-gray-600 hover:text-gray-900 disabled:opacity-40"
+                      :disabled="index === 0"
+                      @click="moveIpPolicyRule(index, -1)"
+                    >
+                      上移
+                    </button>
+                    <button
+                      type="button"
+                      class="mr-2 text-xs text-gray-600 hover:text-gray-900 disabled:opacity-40"
+                      :disabled="index >= ipPolicyRules.length - 1"
+                      @click="moveIpPolicyRule(index, 1)"
+                    >
+                      下移
+                    </button>
+                    <button
+                      type="button"
+                      class="text-xs text-red-600 hover:text-red-800"
+                      @click="removeIpPolicyRule(index)"
+                    >
+                      删除
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+
+        <div class="flex flex-wrap items-center gap-2 border-t border-gray-100 pt-4">
+          <button
+            type="button"
+            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            :disabled="saving"
+            @click="saveIpPolicy"
+          >
+            保存 IP 策略
+          </button>
+          <p class="text-xs text-gray-500">
+            支持单 IP、<code class="font-mono">10.10.*.*</code>、<code class="font-mono">0.0.0.0</code>
+            放行全部 IPv4。
+          </p>
+        </div>
+      </section>
+
       <!-- 路由 -->
-      <section v-else class="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+      <section v-else-if="activeTab === 'routes'" class="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 class="text-base font-semibold text-gray-900">派发路由</h2>

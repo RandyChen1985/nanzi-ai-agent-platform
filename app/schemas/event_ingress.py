@@ -44,6 +44,12 @@ class IngestResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 DispatchMode = Literal["direct", "orchestrated"]
+IpPolicyAction = Literal["allow", "deny"]
+
+
+class IpPolicyRule(BaseModel):
+    pattern: str = Field(..., min_length=1)
+    action: IpPolicyAction
 
 
 class EventSourceCreate(BaseModel):
@@ -62,6 +68,7 @@ class EventSourceUpdate(BaseModel):
     enabled: Optional[bool] = None
     verify_header: Optional[str] = Field(default=None, max_length=64)
     verify_prefix: Optional[str] = Field(default=None, max_length=32)
+    ip_policy: Optional[List[IpPolicyRule]] = None
 
 
 class EventSourceOut(BaseModel):
@@ -76,6 +83,8 @@ class EventSourceOut(BaseModel):
     secret_ref: Optional[str] = None
     mapping_spec: Optional[Dict[str, Any]] = None
     mapping_draft: Optional[Dict[str, Any]] = None
+    #: Portal field; persisted as ``ip_policy_json`` on the ORM row.
+    ip_policy: Optional[List[IpPolicyRule]] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -281,12 +290,32 @@ class InboundEventOut(BaseModel):
     raw_preview: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    outcome_query_count: int = 0
+    outcome_query_last_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 
 
 class InboundEventListData(BaseModel):
     items: List[InboundEventOut]
+    total: int
+
+
+class OutcomeQueryLogOut(BaseModel):
+    id: str
+    http_status: int
+    deny_reason: Optional[str] = None
+    matched_rule: Optional[str] = None
+    event_status: Optional[str] = None
+    client_ip: Optional[str] = None
+    user_agent: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+class OutcomeQueryLogListData(BaseModel):
+    items: List[OutcomeQueryLogOut]
     total: int
 
 

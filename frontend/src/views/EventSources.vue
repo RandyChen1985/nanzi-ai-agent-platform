@@ -11,6 +11,7 @@ import {
   eventIngressApi,
   type EventSource,
   type InboundEvent,
+  type OutcomeQueryLog,
   type SourceMdDocument,
   type SourceMdPreviewResult,
 } from '../api/eventIngress'
@@ -108,6 +109,8 @@ const sourceKey = ref('')
 const statusFilter = ref('')
 const detail = ref<InboundEvent | null>(null)
 const detailLoading = ref(false)
+const outcomeQueries = ref<OutcomeQueryLog[]>([])
+const outcomeQueriesLoading = ref(false)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 const enabledCount = computed(() => sources.value.filter((s) => s.enabled).length)
@@ -326,11 +329,38 @@ function applyFilters() {
   void loadEvents()
 }
 
+function clearDetail() {
+  detail.value = null
+  outcomeQueries.value = []
+}
+
+function outcomeQueryResultLabel(log: OutcomeQueryLog): string {
+  if (log.http_status === 200) return '成功'
+  if (log.http_status === 404) return '事件不存在'
+  if (log.http_status === 403) return 'IP 未允许'
+  return `HTTP ${log.http_status}`
+}
+
+async function loadOutcomeQueries(eventId: string) {
+  outcomeQueriesLoading.value = true
+  outcomeQueries.value = []
+  try {
+    const data = await eventIngressApi.listOutcomeQueries(eventId, { page: 1, size: 50 })
+    outcomeQueries.value = data.items || []
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '加载查结局记录失败', 'error')
+  } finally {
+    outcomeQueriesLoading.value = false
+  }
+}
+
 async function openDetail(row: InboundEvent) {
   detailLoading.value = true
   detail.value = null
+  outcomeQueries.value = []
   try {
     detail.value = await eventIngressApi.getInboundEvent(row.id)
+    void loadOutcomeQueries(row.id)
   } catch (e: any) {
     showToast(e?.response?.data?.detail || '加载详情失败', 'error')
   } finally {
@@ -635,7 +665,7 @@ onMounted(() => {
             <label class="mb-1 block text-xs font-medium text-gray-500">状态</label>
             <select
               v-model="statusFilter"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              class="event-inbound-filter-select w-full rounded-lg border border-gray-200 bg-white text-sm text-gray-800 outline-none transition-colors focus:border-blue-300 focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
             >
               <option v-for="opt in STATUS_OPTIONS" :key="opt.value || 'all'" :value="opt.value">
                 {{ opt.label }}
@@ -702,6 +732,12 @@ onMounted(() => {
                     >
                       {{ statusLabel(row.status) }}
                     </span>
+                    <p
+                      v-if="(row.outcome_query_count ?? 0) > 0"
+                      class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400"
+                    >
+                      已查结局 {{ row.outcome_query_count }} 次
+                    </p>
                   </td>
                   <td class="whitespace-nowrap px-4 py-3 text-right text-sm">
                     <button
@@ -968,7 +1004,7 @@ onMounted(() => {
     <div
       v-if="detail || detailLoading"
       class="fixed inset-0 z-40 flex items-center justify-center bg-gray-900/40 p-4"
-      @click.self="detail = null"
+      @click.self="clearDetail()"
     >
       <div class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-xl dark:bg-gray-950">
         <div class="flex items-center justify-between border-b border-gray-100 px-5 py-4 dark:border-gray-800">
@@ -976,7 +1012,7 @@ onMounted(() => {
             <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">事件详情</h2>
             <p v-if="detail" class="mt-0.5 text-xs text-gray-500">{{ statusLabel(detail.status) }}</p>
           </div>
-          <button type="button" class="rounded-lg px-2 py-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600" @click="detail = null">
+          <button type="button" class="rounded-lg px-2 py-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600" @click="clearDetail()">
             ✕
           </button>
         </div>
@@ -1045,6 +1081,45 @@ onMounted(() => {
               </div>
             </div>
           </div>
+          <div class="rounded-xl border border-gray-100 bg-gray-50 p-3 dark:border-gray-800 dark:bg-gray-900/50">
+            <div class="mb-2 text-sm font-semibold text-gray-800 dark:text-gray-100">查结局记录</div>
+            <p
+              v-if="outcomeQueriesLoading"
+              class="text-sm text-gray-500 dark:text-gray-400"
+            >
+              加载中…
+            </p>
+            <p
+              v-else-if="(detail.outcome_query_count ?? 0) === 0 && outcomeQueries.length === 0"
+              class="text-sm text-gray-500 dark:text-gray-400"
+            >
+              对方还没有用密钥轮询过这条事件的结局。
+            </p>
+            <div v-else class="overflow-x-auto">
+              <table class="min-w-full text-left text-xs">
+                <thead class="text-gray-500">
+                  <tr>
+                    <th class="pb-1 pr-3 font-medium">时间</th>
+                    <th class="pb-1 pr-3 font-medium">结果</th>
+                    <th class="pb-1 pr-3 font-medium">当时事件状态</th>
+                    <th class="pb-1 pr-3 font-medium">来源 IP</th>
+                    <th class="pb-1 font-medium">命中规则</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-200/80 dark:divide-gray-700/80">
+                  <tr v-for="log in outcomeQueries" :key="log.id" class="text-gray-800 dark:text-gray-100">
+                    <td class="whitespace-nowrap py-1.5 pr-3 text-gray-600 dark:text-gray-300">
+                      {{ formatTime(log.created_at) }}
+                    </td>
+                    <td class="py-1.5 pr-3">{{ outcomeQueryResultLabel(log) }}</td>
+                    <td class="py-1.5 pr-3">{{ log.event_status ? statusLabel(log.event_status) : '—' }}</td>
+                    <td class="py-1.5 pr-3 font-mono">{{ log.client_ip || '—' }}</td>
+                    <td class="py-1.5 font-mono text-gray-600 dark:text-gray-300">{{ log.matched_rule || '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
           <details>
             <summary class="cursor-pointer text-xs text-gray-500">技术明细</summary>
             <div class="mt-2 space-y-2">
@@ -1074,7 +1149,7 @@ onMounted(() => {
             <button
               type="button"
               class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-              @click="detail = null"
+              @click="clearDetail()"
             >
               关闭
             </button>
@@ -1090,3 +1165,22 @@ onMounted(() => {
     />
   </div>
 </template>
+
+<style scoped>
+/*
+ * 入站筛选「状态」原生 select：与左侧「来源标识」输入框同高（py-2 + text-sm ≈ 38px）。
+ * 关掉 UA 箭头与默认内边距，避免比 input 矮一截。
+ */
+.event-inbound-filter-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 38px;
+  padding: 0 2rem 0 0.75rem;
+  line-height: 1.25rem;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280' stroke-width='2'><path stroke-linecap='round' stroke-linejoin='round' d='M6 9l6 6 6-6'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 0.625rem center;
+  background-size: 0.875rem;
+}
+</style>

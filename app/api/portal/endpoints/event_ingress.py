@@ -21,7 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import require_admin
 from app.core.orm import get_db_session
-from app.models.event_ingress import EventRoute, EventSource, InboundEvent
+from app.models.event_ingress import (
+    EventOutcomeQueryLog,
+    EventRoute,
+    EventSource,
+    InboundEvent,
+)
 from app.schemas.event_ingress import (
     DryRunMappedEvent,
     DryRunOut,
@@ -34,8 +39,11 @@ from app.schemas.event_ingress import (
     EventSourceListData,
     EventSourceOut,
     EventSourceUpdate,
+    IpPolicyRule,
     InboundEventListData,
     InboundEventOut,
+    OutcomeQueryLogListData,
+    OutcomeQueryLogOut,
     MappingAssistOut,
     MappingAssistRequest,
     MappingDraftSave,
@@ -92,9 +100,18 @@ def mask_secret_ref_for_api(secret_ref: Optional[str]) -> Optional[str]:
     return secret_ref
 
 
+def _map_ip_policy(json_val: Any) -> Optional[List[IpPolicyRule]]:
+    if json_val is None:
+        return None
+    if not isinstance(json_val, list):
+        return None
+    return [IpPolicyRule.model_validate(entry) for entry in json_val]
+
+
 def _source_out(row: EventSource) -> EventSourceOut:
     out = EventSourceOut.model_validate(row)
     out.secret_ref = mask_secret_ref_for_api(row.secret_ref)
+    out.ip_policy = _map_ip_policy(row.ip_policy_json)
     return out
 
 
@@ -102,8 +119,45 @@ def _route_out(row: EventRoute) -> EventRouteOut:
     return EventRouteOut.model_validate(row)
 
 
-def _event_out(row: InboundEvent) -> InboundEventOut:
-    return InboundEventOut.model_validate(row)
+def _event_out(
+    row: InboundEvent,
+    *,
+    outcome_query_count: int = 0,
+    outcome_query_last_at: Optional[datetime] = None,
+) -> InboundEventOut:
+    out = InboundEventOut.model_validate(row)
+    out.outcome_query_count = outcome_query_count
+    out.outcome_query_last_at = outcome_query_last_at
+    return out
+
+
+async def _outcome_query_counts_by_event_ids(
+    db: AsyncSession, event_ids: List[str]
+) -> Dict[str, int]:
+    if not event_ids:
+        return {}
+    result = await db.execute(
+        select(EventOutcomeQueryLog.event_id, func.count())
+        .where(EventOutcomeQueryLog.event_id.in_(event_ids))
+        .group_by(EventOutcomeQueryLog.event_id)
+    )
+    return {str(eid): int(cnt) for eid, cnt in result.all() if eid is not None}
+
+
+async def _outcome_query_stats_for_event(
+    db: AsyncSession, event_id: str
+) -> tuple[int, Optional[datetime]]:
+    row = (
+        await db.execute(
+            select(
+                func.count(EventOutcomeQueryLog.id),
+                func.max(EventOutcomeQueryLog.created_at),
+            ).where(EventOutcomeQueryLog.event_id == event_id)
+        )
+    ).one()
+    count = int(row[0] or 0)
+    last_at = row[1]
+    return count, last_at
 
 
 async def _get_source_or_404(db: AsyncSession, source_id: str) -> EventSource:
@@ -572,6 +626,17 @@ async def update_event_source(
     if "verify_prefix" in data:
         raw_prefix = data["verify_prefix"]
         data["verify_prefix"] = (raw_prefix or "").strip() or None
+    if "ip_policy" in data:
+        from app.services.events.ip_policy import normalize_ip_policy
+
+        try:
+            raw_policy = data.pop("ip_policy")
+            if raw_policy is None:
+                data["ip_policy_json"] = None
+            else:
+                data["ip_policy_json"] = normalize_ip_policy(raw_policy)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     for key, value in data.items():
         setattr(row, key, value)
     row.updated_at = datetime.utcnow()
@@ -990,9 +1055,13 @@ async def list_inbound_events(
             await db.execute(list_stmt.offset((page - 1) * size).limit(size))
         ).scalars().all()
     )
+    counts = await _outcome_query_counts_by_event_ids(db, [r.id for r in rows])
     return {
         "data": InboundEventListData(
-            items=[_event_out(r) for r in rows],
+            items=[
+                _event_out(r, outcome_query_count=counts.get(r.id, 0))
+                for r in rows
+            ],
             total=total,
         ).model_dump(mode="json")
     }
@@ -1005,7 +1074,44 @@ async def get_inbound_event(
     db: AsyncSession = Depends(get_db_session),
 ):
     row = await _get_event_or_404(db, event_id)
-    return {"data": _event_out(row).model_dump(mode="json")}
+    oq_count, oq_last = await _outcome_query_stats_for_event(db, event_id)
+    return {
+        "data": _event_out(
+            row,
+            outcome_query_count=oq_count,
+            outcome_query_last_at=oq_last,
+        ).model_dump(mode="json")
+    }
+
+
+@router.get("/inbound-events/{event_id}/outcome-queries")
+async def list_outcome_queries(
+    event_id: str,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    _admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    await _get_event_or_404(db, event_id)
+    filters = [EventOutcomeQueryLog.event_id == event_id]
+    count_stmt = select(func.count()).select_from(EventOutcomeQueryLog).where(*filters)
+    list_stmt = (
+        select(EventOutcomeQueryLog)
+        .where(*filters)
+        .order_by(EventOutcomeQueryLog.created_at.desc())
+    )
+    total = int((await db.execute(count_stmt)).scalar_one())
+    rows = list(
+        (
+            await db.execute(list_stmt.offset((page - 1) * size).limit(size))
+        ).scalars().all()
+    )
+    return {
+        "data": OutcomeQueryLogListData(
+            items=[OutcomeQueryLogOut.model_validate(r) for r in rows],
+            total=total,
+        ).model_dump(mode="json")
+    }
 
 
 @router.post("/inbound-events/{event_id}/replay")

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.event_ingress import EventRoute, EventSource, InboundEvent
 from app.schemas.event_ingress import IngestResult
 from app.services.events.dispatch_queue import enqueue_event_dispatch
+from app.services.events.ip_policy import assert_ip_allowed
 from app.services.events.mapping_engine import MappingSpec, StandardEvent, apply_mapping
 from app.services.events.verify import EventVerifyError, verify_hmac_sha256
 from app.utils.masking import mask_sensitive_data
@@ -206,15 +207,20 @@ async def ingest_webhook(
     source_key: str,
     body: bytes,
     headers: Mapping[str, str],
+    *,
+    client_ip: str,
 ) -> IngestResult:
     """Verify, map, persist idempotently, match routes, enqueue at most once.
 
     Raises:
         EventSourceNotFound: missing or disabled source.
+        IpPolicyError: client IP not allowed by source ``ip_policy_json``.
         EventVerifyError: bad / missing signature or unresolvable secret.
         ValueError: body is not JSON object or mapping_spec invalid / missing external_id.
     """
     source = await _load_enabled_source(session, source_key)
+
+    assert_ip_allowed(client_ip, source.ip_policy_json)
 
     secret_ref = source.secret_ref or ""
     if not secret_ref:

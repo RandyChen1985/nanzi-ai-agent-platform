@@ -158,6 +158,54 @@ async def test_event_source_crud(
 
 
 @pytest.mark.asyncio
+async def test_event_source_ip_policy_patch_and_get(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    source_key = f"{_TAG}_src_ip_policy"
+    created = (
+        await client.post(
+            PREFIX_SOURCES,
+            headers=_admin(admin_api_key),
+            json={"source_key": source_key, "name": "IP Policy Source"},
+        )
+    )
+    assert created.status_code == 200, created.text
+    body = created.json()["data"]
+    assert body.get("ip_policy") is None
+
+    source_id = body["id"]
+    patch_ok = await client.patch(
+        f"{PREFIX_SOURCES}/{source_id}",
+        headers=_admin(admin_api_key),
+        json={
+            "ip_policy": [
+                {"pattern": "10.10.*.*", "action": "allow"},
+                {"pattern": "1.2.3.4", "action": "deny"},
+            ],
+        },
+    )
+    assert patch_ok.status_code == 200, patch_ok.text
+    patched = patch_ok.json()["data"]
+    assert patched["ip_policy"] == [
+        {"pattern": "10.10.*.*", "action": "allow"},
+        {"pattern": "1.2.3.4", "action": "deny"},
+    ]
+
+    got = await client.get(
+        f"{PREFIX_SOURCES}/{source_id}", headers=_admin(admin_api_key)
+    )
+    assert got.status_code == 200
+    assert got.json()["data"]["ip_policy"] == patched["ip_policy"]
+
+    bad = await client.patch(
+        f"{PREFIX_SOURCES}/{source_id}",
+        headers=_admin(admin_api_key),
+        json={"ip_policy": [{"pattern": "10.*.1.1", "action": "allow"}]},
+    )
+    assert bad.status_code == 400
+
+
+@pytest.mark.asyncio
 async def test_secret_rotate_returns_plaintext_once(
     client: AsyncClient, admin_api_key: str, cleanup_event_ingress
 ):

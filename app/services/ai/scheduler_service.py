@@ -74,6 +74,8 @@ SCHEDULER_RECONCILE_INTERVAL_SEC = 30
 
 # 站内信保留天数：随每日 system_audit_log_maintenance 任务一并清理，写死为 30 天
 PORTAL_NOTIFICATION_RETENTION_DAYS = 30
+# 事件结局查询审计：同上维护任务，写死 30 天（独立于 audit_log_retention_days）
+OUTCOME_QUERY_LOG_RETENTION_DAYS = 30
 
 # 执行期互斥锁：短 TTL + 周期心跳续期，进程存活期间不掉锁，崩溃/重启后最多 180 秒自动解锁
 _TASK_EXEC_LOCK_PREFIX = "lock:task_exec:"
@@ -1287,6 +1289,19 @@ async def _system_audit_log_maintenance_job():
 
             mcp_deleted = await prune_mcp_outbound_audit_logs(retention_days)
             res = {**res, "sys_mcp_outbound_audit_logs": {"deleted_rows": mcp_deleted}}
+            try:
+                from app.services.events.outcome_query_log import prune_outcome_query_logs
+
+                oq_deleted = await prune_outcome_query_logs(
+                    db_session, OUTCOME_QUERY_LOG_RETENTION_DAYS
+                )
+                res = {**res, "ai_event_outcome_query_logs": {"deleted_rows": oq_deleted}}
+            except Exception as oq_err:
+                await db_session.rollback()
+                logger.warning(
+                    "⚠️ Failed to prune expired outcome query logs: %s", oq_err
+                )
+                res = {**res, "ai_event_outcome_query_logs": {"error": str(oq_err)}}
             # 站内信同样按保留期清理（保留天数写死，不随审计日志配置变化）。
             # 复用同一任务与同一分布式锁：站内信清理失败不应中断分区与审计清理。
             try:
