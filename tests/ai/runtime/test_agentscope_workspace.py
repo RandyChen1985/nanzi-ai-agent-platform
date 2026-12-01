@@ -3298,6 +3298,108 @@ def _ledger(workdir):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+# ── 预铺之后 AgentScope 不得再把技能拷一遍 ──────────────────────────
+
+
+def test_agentscope_initialize_double_copies_when_handed_skill_paths(tmp_path):
+    """机制：把 ``skill_paths`` 交给宿主 ``LocalWorkspace.initialize()`` 就会拷第二遍。
+
+    平台预铺只写自己的账本（会话根 ``.session_skills.json``），而 AgentScope 的 hash
+    跳过读的是 ``skills/.seed/.index``——平台从不写它，于是它认为快照是空的；按
+    frontmatter name 算出的目录名已被平台占着，只能改名 ``<name>_1`` 再完整复制一份
+    （实测每会话 21 → 43 个技能目录、1.6MB → 3.2MB）。本用例钉住这个机制，配合下面的
+    构造契约一起防回归。
+    """
+    import asyncio
+
+    from agentscope.workspace import LocalWorkspace
+
+    source = tmp_path / "public"
+    skill = _write_session_skill(source, "brainstorming", name="头脑风暴")
+    workdir = tmp_path / "session"
+    _seed_session_skills(workdir, [skill])
+
+    asyncio.run(
+        LocalWorkspace(workdir=str(workdir), skill_paths=[str(skill)]).initialize()
+    )
+
+    assert _seed_skill_dirs(workdir) == ["头脑风暴", "头脑风暴_1"], (
+        "传了 skill_paths 却只有一份：AgentScope 的跳过口径变了，"
+        "需要重新核对平台侧为什么不再产生 <name>_1"
+    )
+
+
+def test_host_local_workspace_is_built_without_skill_paths():
+    """契约：宿主 ``LocalWorkspace`` 一律用 ``skill_paths=[]`` 构造。
+
+    技能已由 :func:`_preseed_session_skills` 真实复制进 ``skills/.seed``，再传路径只会
+    多出上面那个用例演示的整份冗余拷贝。两个构造点（:func:`get_local_workspace` 与沙箱
+    降级用的 host-only 路径）都必须守住这条，否则每个新会话的技能磁盘 IO 直接翻倍。
+    """
+    import inspect
+    import re
+
+    from app.services.ai.runtime.agentscope import workspace as ws_mod
+
+    source = inspect.getsource(ws_mod)
+    calls = re.findall(r"LocalWorkspace\((?:[^()]|\([^()]*\))*\)", source)
+    assert calls, "没有找到 LocalWorkspace 构造点，正则或实现已变，需重新核对"
+    for call in calls:
+        assert "skill_paths=[]" in call, (
+            f"宿主 LocalWorkspace 构造不得传入 skill_paths（会导致二次全量拷贝）: {call}"
+        )
+
+
+def test_preseed_parallel_copy_keeps_dedupe_and_name_conflict_rules(tmp_path):
+    """并发落盘不得改变规划口径：同名技能各占一个目录、同内容技能只留一份。
+
+    这一段原先是「串行循环边算边拷」，改成「串行规划 + 线程池落盘」后最容易出的错，是
+    规划期没把本批次已占用的目录名/哈希算进影子集合——那样两个同名技能会抢同一个目标
+    目录（后拷的覆盖先拷的），或同内容的第二个技能被再拷一份出来。
+    """
+    source = tmp_path / "public"
+    first = _write_session_skill(source, "alpha", name="同名", body="v1")
+    second = _write_session_skill(source, "beta", name="同名", body="v2")
+    duplicate = _write_session_skill(source, "gamma", name="同名", body="v1")
+
+    workdir = tmp_path / "session"
+    _seed_session_skills(workdir, [first, second, duplicate])
+
+    assert _seed_skill_dirs(workdir) == ["同名", "同名_1"]
+    ledger = _ledger(workdir)["skills"]
+    assert ledger["同名"]["skill_id"] == "alpha"
+    assert ledger["同名_1"]["skill_id"] == "beta"
+    assert ledger["同名_1"]["skill_name"] == "同名 (1)"
+
+
+def test_materialize_skill_copies_isolates_single_task_failure(tmp_path):
+    """线程池里一个技能失败不能连累同批次其它技能（等价于串行的 per-skill ``continue``）。"""
+    from app.services.ai.runtime.agentscope.workspace import (
+        _SkillCopyTask,
+        _materialize_skill_copies,
+    )
+
+    source = tmp_path / "public"
+    good = _write_session_skill(source, "good", name="好技能")
+    bad = _write_session_skill(source, "bad", name="坏技能")
+
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    # 目标父路径被一个普通文件占着：copytree 必然失败，用来模拟"某一个技能拷不动"
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+
+    tasks = [
+        _SkillCopyTask("new", str(good), str(seed / "好技能"), "好技能", "h1", "good", "好技能"),
+        _SkillCopyTask("new", str(bad), str(blocker / "坏技能"), "坏技能", "h2", "bad", "坏技能"),
+    ]
+    outcomes = _materialize_skill_copies(tasks)
+
+    assert outcomes[0] is None
+    assert isinstance(outcomes[1], str) and outcomes[1]
+    assert (seed / "好技能" / "SKILL.md").is_file()
+
+
 def _write_partition(workdir, name, *, partition="default"):
     """造一个 AgentScope 装备出来的分区（带它自己的 ``.index``）。"""
     part = workdir / "skills" / partition
