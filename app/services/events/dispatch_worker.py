@@ -620,9 +620,59 @@ async def _run_one(event_id: str) -> None:
         )
 
 
+async def reclaim_orphaned_dispatching_on_startup() -> int:
+    """进程刚起来时内存 in-flight 为空：库里仍 ``dispatching`` 的一律当孤儿打回 queued 并入队。
+
+    热重载 / 杀进程常见：claim 已成 dispatching，worker 死了，V1 却把 dispatching 伪装成
+    queued，picc 一直 poll 不到结论。启动时自愈，不依赖 900s travel reclaim。
+    """
+    from app.services.events.dispatch_queue import enqueue_event_dispatch
+
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(InboundEvent).where(InboundEvent.status == "dispatching")
+        )
+        rows = list(result.scalars().all())
+        if not rows:
+            return 0
+        ids: list[str] = []
+        now = datetime.utcnow()
+        for event in rows:
+            eid = str(event.id)
+            event.status = "queued"
+            event.dispatch = None
+            event.updated_at = now
+            ids.append(eid)
+        await session.commit()
+
+    enqueued = 0
+    for eid in ids:
+        try:
+            await enqueue_event_dispatch(eid)
+            enqueued += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "event dispatch: startup reclaim enqueue failed for %s: %s",
+                eid,
+                exc,
+            )
+    logger.warning(
+        "event dispatch: startup reclaim dispatching→queued count=%s enqueued=%s",
+        len(ids),
+        enqueued,
+    )
+    return len(ids)
+
+
 async def dispatch_worker_loop() -> None:
     """Elastic dispatcher: one loop, dynamic in-flight tasks up to ``target``."""
     logger.info("Event dispatch worker loop started")
+    try:
+        await reclaim_orphaned_dispatching_on_startup()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "event dispatch: startup orphan reclaim failed: %s", exc, exc_info=True
+        )
     target = 1
     idle_since: Optional[float] = None
     last_logged_target: Optional[int] = None
