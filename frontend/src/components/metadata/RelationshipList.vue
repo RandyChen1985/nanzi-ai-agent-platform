@@ -1048,7 +1048,7 @@ onMounted(() => {
         @click.self="deleteId = null"
       >
         <div
-          class="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden border border-gray-100 transform transition-all animate-fade-in-up"
+          class="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 transform transition-all animate-fade-in-up"
         >
           <div class="p-6 text-center">
             <div
@@ -1098,7 +1098,7 @@ onMounted(() => {
         @click.self="showBatchDeleteModal = false"
       >
         <div
-          class="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden border border-gray-100 transform transition-all animate-fade-in-up"
+          class="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 transform transition-all animate-fade-in-up"
         >
           <div class="p-6 text-center">
             <div

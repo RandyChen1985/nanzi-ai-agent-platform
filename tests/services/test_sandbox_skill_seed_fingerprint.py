@@ -517,7 +517,10 @@ async def test_docker_container_lookup_uses_agentscope_labels(tmp_path):
             ]
 
         async def list(self, **kwargs):
-            assert kwargs.get("filters") == {"label": "agentscope.workspace=true"}
+            # Docker /containers/json 的 filters 是 map[string][]string，aiodocker 不会
+            # 归一化标量：传字符串会被序列化成非数组 JSON，Docker Daemon 直接 400，
+            # 孤儿清理与标签反查全部失效。这里必须是单元素列表。
+            assert kwargs.get("filters") == {"label": ["agentscope.workspace=true"]}
             return self.listed
 
     class FakeClient:

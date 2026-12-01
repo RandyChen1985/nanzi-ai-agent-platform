@@ -54,3 +54,41 @@ export function shortTime(value: string | null | undefined): string {
   if (date.toDateString() === yesterday.toDateString()) return `昨天 ${hh}:${mm}`
   return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${hh}:${mm}`
 }
+
+/**
+ * 短列表用的相对时间：刚刚 / N 分钟前 / N 小时前 / 昨天 HH:mm / MM-DD HH:mm。
+ *
+ * 概览的「最近失败」原来只渲染 `HH:mm`。接口返回的是无时区的本地时间戳，
+ * 于是一条上周的失败和刚刚发生的长得一模一样——用户看到「15:52」会以为今天
+ * 下午又挂了一次。相对时间把「不是今天」写进文案本身；需要精确时刻时由调用方
+ * 用 `title` 悬停展示。
+ *
+ * `now` 可注入：页面开着不动时「刚刚」会一直停在刚刚，调用方按定时器重算即可。
+ */
+export function formatRelativeTime(
+  value: string | null | undefined,
+  now: number = Date.now(),
+): string {
+  if (!value) return ''
+  // 兼容 `YYYY-MM-DD HH:MM:SS`：Safari 对空格分隔的串会直接返回 Invalid Date
+  const date = new Date(value.includes('T') ? value : value.replace(' ', 'T'))
+  if (Number.isNaN(date.getTime())) return ''
+
+  const diff = now - date.getTime()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+
+  // 未来时间（时钟漂移、服务端稍快）按「刚刚」处理，不显示「-3 分钟前」
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+
+  const today = new Date(now)
+  const yesterday = new Date(now)
+  yesterday.setDate(today.getDate() - 1)
+  if (date.toDateString() === yesterday.toDateString()) return `昨天 ${clock}`
+
+  const monthDay = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  if (date.getFullYear() === today.getFullYear()) return `${monthDay} ${clock}`
+  return `${date.getFullYear()}-${monthDay} ${clock}`
+}

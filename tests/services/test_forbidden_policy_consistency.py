@@ -271,7 +271,10 @@ def test_snapshot_index_records_skill_id():
     assert "skill_id = os.path.basename(os.path.normpath(skill_path))" in source, (
         "必须从技能目录推出来源 id"
     )
-    assert '"skill_id": skill_id' in source, "索引条目必须记录来源技能 id"
+    # 落盘改成「串行规划 + 线程池执行」后，skill_id 随拷贝任务带到提交阶段才写进账本：
+    # 新增条目写进 dict、同源改版就地刷新原条目——两条路径都必须落这个字段。
+    assert '"skill_id": task.skill_id' in source, "索引条目必须记录来源技能 id"
+    assert 'entry["skill_id"] = task.skill_id' in source, "同源改版也必须刷新来源技能 id"
     # 账本读取统一收在 _read_session_skills_ledger 里（新位置 + 老位置 skills/.skills 回退）
     assert '"skill_id": str(entry.get("skill_id", ""))' in source, "读取索引时必须保留该字段"
 

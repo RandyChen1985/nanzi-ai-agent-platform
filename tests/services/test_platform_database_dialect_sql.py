@@ -232,9 +232,20 @@ async def test_scheduler_job_store_uses_selected_sync_database_url():
     fake_job_store = MagicMock()
     postgresql_url = "postgresql+psycopg://postgres:secret@localhost:5432/nanzi_demo"
 
+    # 启动链加超时兜底（93bd550a）后，jobstore 连接串必须自带 connect_timeout：
+    # 同步驱动在事件循环线程里执行，库不可达时会无限期挂住整个启动流程。
+    # 假 settings 因此还要给 DATABASE_CONNECT_TIMEOUT 与 normalized_database_type
+    # （pg 分支不加 read/write_timeout——libpq 没有这两个参数）。
+    fake_settings = SimpleNamespace(
+        DATABASE_SYNC_URL=postgresql_url,
+        MYSQL_POOL_RECYCLE=1800,
+        DATABASE_CONNECT_TIMEOUT=10,
+        normalized_database_type="postgresql",
+    )
+
     with patch(
         "app.services.ai.scheduler_service.settings",
-        SimpleNamespace(DATABASE_SYNC_URL=postgresql_url, MYSQL_POOL_RECYCLE=1800),
+        fake_settings,
     ), patch(
         "app.services.ai.scheduler_service.SQLAlchemyJobStore",
         return_value=fake_job_store,
@@ -249,7 +260,7 @@ async def test_scheduler_job_store_uses_selected_sync_database_url():
     # jobstore 是长持有连接的同步 engine：必须显式带上 pool_pre_ping/recycle，
     # 否则 MySQL 侧连接失效后调度会静默停摆（recycle 取自配置，可运维调整）。
     create_job_store.assert_called_once_with(
-        url=postgresql_url,
+        url=f"{postgresql_url}?connect_timeout=10",
         tablename="ai_agent_scheduler_jobs",
         engine_options={"pool_pre_ping": True, "pool_recycle": 1800},
     )

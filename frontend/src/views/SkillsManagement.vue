@@ -3780,7 +3780,7 @@ onUnmounted(() => {
           role="dialog"
           aria-modal="true"
           aria-labelledby="skill-asset-title"
-          class="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-5 border border-gray-200"
+          class="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-5 border border-gray-200"
         >
         <div class="flex items-center justify-between mb-4">
           <h2 id="skill-asset-title" class="text-base font-bold text-gray-800">
@@ -4312,7 +4312,7 @@ onUnmounted(() => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="skill-group-title"
-        class="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl"
+        class="w-full max-w-lg rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl"
       >
         <h2 id="skill-group-title" class="mb-1 flex items-center gap-2 text-base font-bold text-gray-800">
           设置业务分组

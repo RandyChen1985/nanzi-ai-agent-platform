@@ -435,4 +435,53 @@ const flush = async () => {
   queue.destroy()
 }
 
+
+// --- 12. 快照指纹：状态变化不能被漏推（committing → canceled 曾同名碰撞） ---
+{
+  const clock = makeClock()
+  const { upload, calls } = makeUploader()
+  const queue = createWorkspaceUploadQueue({
+    upload, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+  })
+  let notifications = 0
+  queue.subscribe(() => { notifications += 1 })
+  queue.enqueue([fakeFile('big.bin', 1000)], '/ws')
+
+  calls[0].options.onProgress({ loaded: 1000, total: 1000 })
+  calls[0].options.onCommit()
+  const before = notifications
+  queue.cancel('upload_1')
+
+  check('写好盘（committing 100%）时取消，订阅者必须收到通知', () => {
+    assert.equal(fileAt(queue, 0).status, 'canceled')
+    assert.ok(notifications > before, '状态从 committing 变成 canceled 却没通知订阅者')
+  })
+
+  check('进度事件本身不再逐条推 UI（刷新交给 400ms 定时器）', () => {
+    const pending = notifications
+    calls[0]?.options?.onProgress?.({ loaded: 1, total: 1000 })
+    assert.equal(notifications, pending, '进度事件不应直接推 UI')
+  })
+
+  queue.destroy()
+}
+
+// --- 13. 大文件夹：任务上千时面板只需要前 N 条（可见列表在视图层截断） ---
+{
+  const clock = makeClock()
+  const { upload } = makeUploader()
+  const queue = createWorkspaceUploadQueue({
+    upload, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+  })
+  const many = Array.from({ length: 300 }, (_, i) => fakeFile(`f${i}.txt`, 10))
+  queue.enqueue(many, '/ws')
+
+  check('300 个文件入队：快照仍完整（截断只发生在渲染层）', () => {
+    assert.equal(queue.snapshot().tasks.length, 300)
+    assert.equal(queue.snapshot().aggregate.total, 300)
+  })
+
+  queue.destroy()
+}
+
 console.log(`工作空间上传队列行为测试全部通过（${passed} 项）`)

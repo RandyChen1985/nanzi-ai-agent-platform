@@ -267,7 +267,15 @@ def test_reader_controls_live_in_the_tab_bar_not_the_header():
     for marker in ("zoomReader", "readerScalePercent", "toggleReaderNarrow"):
         assert marker not in header, f"{marker} 不该出现在顶栏"
 
-    tab_bar_at = source.index('class="relative px-4 py-2 border-b')
+    tab_bar_at = source.index('class="px-4 py-2 border-b')
     assert source.index("zoomReader(-0.1)") > tab_bar_at, "控件应位于页签栏"
-    # 绝对定位：否则会把中间那组页签推离居中位置
-    assert "absolute right-3 flex items-center" in source[tab_bar_at : tab_bar_at + 2400]
+    # 布局：视图切换靠左、字号/行宽靠右（用户要求「效果预览/源代码居左、放大缩小居右」）。
+    # 早先是「页签居中 + 控件绝对定位到右侧」，中间留白随窗口宽度漂移、页签看起来忽左忽右，
+    # 现在两端对齐：页签是 flex 首个子元素，控件在 `ml-auto` 的右组里。
+    tab_bar = source[tab_bar_at : tab_bar_at + 2600]
+    assert "justify-between" in tab_bar, "页签栏应两端对齐"
+    assert "ml-auto flex shrink-0 items-center" in tab_bar, "字号/行宽控件应在右侧组"
+    assert "absolute right-3" not in tab_bar, "不再用绝对定位撑右"
+    assert tab_bar.index("效果预览") < tab_bar.index("ml-auto flex shrink-0 items-center"), (
+        "视图切换要在右侧组之前（靠左）"
+    )

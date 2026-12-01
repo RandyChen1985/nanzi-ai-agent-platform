@@ -201,7 +201,8 @@ def test_group_hint_separates_group_from_tags(view: str) -> None:
 
 def test_modals_are_height_capped_and_scrollable(view: str) -> None:
     """两个弹窗都要：容器限高、body 内部滚动、头尾不参与滚动。"""
-    assert view.count("max-h-[calc(100vh-2rem)]") == 2
+    # 只数表单弹窗那个组合：确认框也有自己的限高类，按 `max-h` 子串数会串味
+    assert view.count("my-auto flex max-h-[calc(100vh-2rem)]") == 2
     assert view.count("min-h-0 flex-1 space-y-4 overflow-y-auto") == 2
     assert view.count("flex shrink-0 justify-end gap-3 border-t border-gray-100 bg-gray-50 px-6 py-3") == 2
     # 外层允许滚动：极端情况（超小屏 + 长标签）仍能滚到按钮
@@ -214,8 +215,15 @@ def test_modals_put_paired_fields_on_one_row(view: str) -> None:
     每个弹窗 2 处两列栅格（身份行 + 分组/标签行），新建与编辑共 4 处。
     """
     assert view.count("grid grid-cols-1 gap-4 sm:grid-cols-2") == 4
-    # 不再回到「max-w-lg 且整块 overflow-hidden」的老样子
-    assert "shadow-2xl w-full max-w-lg overflow-hidden" not in view
+    # 表单弹窗保持「宽体 + 限高可滚」：原本这条断言写的是「整文件不得出现
+    # `shadow-2xl w-full max-w-lg overflow-hidden`」，但表单弹窗早已改成 max-w-2xl，
+    # 该子串只剩「误伤同文件里删除/同步确认框」这个副作用。改成直接钉住要保护的形态。
+    assert (
+        view.count("my-auto flex max-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col overflow-hidden") == 2
+    )
+    # 同文件的 3 个确认框（批量删除 / 删除 / 同步）也要限高：它们曾回到「max-w-lg + overflow-hidden
+    # 且无限高」的原形——正是「看不到确定按钮」那个问题的形态。
+    assert view.count("max-h-[calc(var(--app-height,100dvh)-2rem)]") == 3
 
 
 def test_data_source_can_only_be_picked(view: str) -> None:

@@ -88,7 +88,8 @@ def test_alert_strip_is_only_rendered_when_calls_failed() -> None:
     source = _overview()
 
     assert source.count('<DashboardAlertStrip') == 2
-    assert source.count('v-if="apiFailed > 0"') == 2
+    # 接口 4xx 与工具执行失败是两类读数，任一 > 0 才提示
+    assert source.count('v-if="apiFailed > 0 || toolFailedCount > 0"') == 2
 
 
 def test_admin_view_keeps_platform_metrics_and_user_view_does_not() -> None:

@@ -2583,7 +2583,7 @@ onMounted(() => {
             class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
             @click.self="deleteTarget = null"
           >
-            <div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+            <div class="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
               <h3 class="text-base font-semibold text-gray-900">删除凭据？</h3>
               <p class="mt-1 text-xs text-gray-500">
                 <code>{{ deleteTarget.secret_key }}</code> 会被删除。

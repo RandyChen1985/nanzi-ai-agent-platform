@@ -2916,7 +2916,7 @@ onUnmounted(() => {
       @click.self="cancelCreateEntry"
     >
       <div
-        class="w-full max-w-sm rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4"
+        class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4"
         @click.stop
       >
         <h3 class="text-sm font-bold text-gray-800 dark:text-gray-100 mb-3">
@@ -2956,7 +2956,7 @@ onUnmounted(() => {
 
   <Teleport to="body">
     <div v-if="renameDialog" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="renameDialog = null">
-      <div class="w-full max-w-sm rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
+      <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-3">重命名</h3>
         <input v-model="renameDialog.name" type="text" class="w-full px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 focus:outline-none focus:ring-2 focus:ring-primary/30">
         <div class="mt-4 flex justify-end gap-2">
@@ -2969,7 +2969,7 @@ onUnmounted(() => {
 
   <Teleport to="body">
     <div v-if="deleteTarget" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="deleteTarget = null">
-      <div class="w-full max-w-sm rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
+      <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-2" :class="deleteTarget.isPublic ? 'text-red-600' : ''">{{ deleteTarget.isPublic ? '永久删除？' : '移入回收站？' }}</h3>
         <p class="text-xs text-gray-500 mb-1">{{ deleteTarget.name }}</p>
         <p v-if="deleteTarget.isPublic" class="text-xs text-red-500 mb-4"> 该文件属于公共目录，将被<strong>永久删除</strong>，不可恢复。</p>
@@ -2984,7 +2984,7 @@ onUnmounted(() => {
 
   <Teleport to="body">
     <div v-if="purgeTarget" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="purgeTarget = null">
-      <div class="w-full max-w-sm rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
+      <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-2 text-red-600">永久删除？</h3>
         <p class="text-xs text-gray-500 mb-4">{{ formatTrashItemName(purgeTarget.name) }} — 删除后无法恢复。</p>
         <div class="flex justify-end gap-2">
@@ -2997,7 +2997,7 @@ onUnmounted(() => {
 
   <Teleport to="body">
     <div v-if="emptyTrashConfirm" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="emptyTrashConfirm = false">
-      <div class="w-full max-w-sm rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
+      <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-2 text-red-600">清空回收站？</h3>
         <p class="text-xs text-gray-500 mb-4">将永久删除回收站内的全部文件和文件夹，此操作无法撤销。</p>
         <div class="flex justify-end gap-2">

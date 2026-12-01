@@ -8404,7 +8404,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
           role="dialog"
           aria-modal="true"
           aria-labelledby="agent-group-title"
-          class="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl"
+          class="w-full max-w-lg rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl"
         >
           <h2 id="agent-group-title" class="mb-1 text-base font-bold text-gray-800">
             设置业务分组

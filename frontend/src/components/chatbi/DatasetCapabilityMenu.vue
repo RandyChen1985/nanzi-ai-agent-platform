@@ -557,7 +557,7 @@
 
     <teleport to="body">
       <div v-if="showDeleteSubscriptionConfirm" class="fixed inset-0 z-[270] flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]" @click.self="!savedReportSubscriptionDeleting && (showDeleteSubscriptionConfirm = false)">
-        <div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl dark:bg-gray-950">
+        <div class="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl dark:bg-gray-950">
           <div class="flex items-start gap-3">
             <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600 dark:bg-red-950/30"><ExclamationTriangleIcon class="h-5 w-5" aria-hidden="true" /></div>
             <div class="min-w-0">

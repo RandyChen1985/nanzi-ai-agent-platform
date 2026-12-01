@@ -64,6 +64,8 @@ sequenceDiagram
 
 - 无则 `generateNewConversation()`
 - 持久化：`localStorage` 键 `yovole_embed_conv_id`
+- **平台不签发、不补发**：会话 ID 全权由调用方生成（前端 `crypto.randomUUID()`，定时任务 `task_conv_*` 等无人值守入口例外）
+- **不传的后果**（无状态模式）：没有多轮记忆、没有会话工作区、不占会话运行锁；若目标智能体挂了 `Read`/`Write`/`Edit`/`Glob`/`Grep`，`local` 策略下本轮在工具绑定阶段直接失败，`docker`/`k8s` 降级为一次性临时工作区。口径见 `openspec/specs/conversation-memory/spec.md`「无状态模式的能力边界」
 - **切换 / 新建会话前**：对**即将离开**的 `conversation_id` 调用 `POST /api/v1/chat/conversation/{id}/finalize`，强制刷新跨会话摘要（跳过防抖）；实现见 `frontend/src/utils/conversationFinalize.ts`（Embed / Agent 调试均已接入）
 
 ### 1.4 鉴权
@@ -178,6 +180,8 @@ flowchart LR
 3. 按照 Token 预算与最大轮数进行滑动窗口裁剪（`_window_for_context`）。
 4. 触发溢出滑动压缩（`_maybe_compact_overflow`），超限时生成 `context_summarized` 阶段性摘要与持久化事件。
 5. 自动富化技能元数据（`enrich_messages_with_skill_meta`）。
+
+没有 `conversation_id` 时（无状态模式）：跳过上述 1、2、4 这些依赖 Redis 历史的动作，只按请求的 `messages` 处理。此时**也没有会话工作区**——如果目标智能体挂了文件工具，`local` 策略会在工具绑定阶段整体拒绝本轮（见 6.2 与 `openspec/specs/conversation-memory/spec.md`「无状态模式的能力边界」）。
 
 #### Redis Key 设计
 
@@ -554,6 +558,7 @@ session summary 写入成功后，会由 `DailySummaryService.refresh_for_date(u
 5. **有工具**：`Agent(name, model, toolkit, react_config).reply_stream()` → `map_standard_agentscope_event()` 映射 SSE
 6. **数据反幻觉 Guard**（主助手 + 默认 Main 智能委派）：流结束后若无工具尝试且输出像编造内部业务数据，拦截并 yield `quick:/switch_agent_expert` 切换链接
 7. ASK 工具挂起：`REQUIRE_USER_CONFIRM` → 用户确认后 `UserConfirmResultEvent` 恢复
+8. **会话工作区绑定**：`get_local_workspace()` 的 `(sandbox_ws, local_ws)` 交给 `bind_configured_tools_to_workspace()`，把 Read/Write/Edit/Glob/Grep 换成绑到会话 workdir 的版本，并套一层公私路径校验。`conversation_id` 为空时 `local` 策略拿到 `workspace=None`，只要工具集含文件工具就直接抛 `PermissionError("文件访问被拒绝：宿主工作区不可用，文件工具未执行")`，整轮以 error 帧结束；`docker`/`k8s`/`e2b`/`ssh` 则先 fail-closed，再由 runner 降级为一次性临时宿主工作区（去掉 Bash 与脚本工具）
 
 ### 6.3 DataQueryExecutor → DataAgentRunner
 

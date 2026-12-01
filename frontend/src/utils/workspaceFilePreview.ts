@@ -546,6 +546,8 @@ export async function emptyWorkspaceTrash(trashPath?: string) {
 }
 
 export interface WorkspaceUploadTransportOptions {
+  /** 文件夹上传时该文件相对 `parentPath` 的路径（含文件名）；扁平上传不传。 */
+  relativePath?: string | null
   /** 进度回调。快链路下 axios 可能只触发一次（浏览器把数据写入 socket 缓冲区即算完成）。 */
   onProgress?: (payload: { loaded: number; total?: number }) => void
   /** 请求体已发送完毕，进入等待服务端落盘的阶段。 */
@@ -561,8 +563,17 @@ export async function uploadToWorkspaceDir(
 ) {
   const form = new FormData()
   form.append('file', file)
+  // relativePath 是「含文件名的相对路径」（队列展示用），传给后端的是它的目录部分：
+  // 文件名一律以 multipart 的 filename 为准，两边不会互相覆盖。
+  const relativeDir = String(options?.relativePath || '')
+    .split('/')
+    .slice(0, -1)
+    .join('/')
   return axios.post('/api/v1/chat/fs/upload', form, {
-    params: { parent_path: parentPath },
+    params: {
+      parent_path: parentPath,
+      ...(relativeDir ? { relative_path: relativeDir } : {}),
+    },
     signal: options?.signal,
     // 大文件落盘可能远超默认 60s：此处不设超时，交由用户取消或服务端 413 终止
     timeout: 0,

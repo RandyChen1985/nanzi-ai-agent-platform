@@ -3146,7 +3146,7 @@ onUnmounted(() => {
           aria-modal="true"
           aria-labelledby="resource-whitelist-confirm-title"
         >
-          <div class="w-full max-w-md rounded-2xl bg-white shadow-2xl">
+          <div class="w-full max-w-lg rounded-2xl bg-white shadow-2xl">
             <div class="flex items-start justify-between border-b border-slate-100 px-6 py-5">
               <div>
                 <h2 id="resource-whitelist-confirm-title" class="text-lg font-semibold text-slate-800">确认禁止全部资源</h2>
