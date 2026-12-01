@@ -392,3 +392,35 @@ async def test_start_worker_respects_disable_env(monkeypatch):
     monkeypatch.setattr(dw, "_worker_task", None)
     task = dw.start_event_dispatch_worker()
     assert task is None
+
+
+@pytest.mark.asyncio
+async def test_startup_reclaim_orphaned_dispatching(monkeypatch):
+    """进程重启后库里仍 dispatching 的事件应打回 queued 并入队。"""
+    orphan = _event(id="evt-orphan", status="dispatching", route_hits=["route-x"])
+    enqueued: list[str] = []
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [orphan]
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
+
+    async def fake_enqueue(eid: str):
+        enqueued.append(eid)
+
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.enqueue_event_dispatch",
+        fake_enqueue,
+    )
+
+    n = await dw.reclaim_orphaned_dispatching_on_startup()
+    assert n == 1
+    assert orphan.status == "queued"
+    assert orphan.dispatch is None
+    assert enqueued == ["evt-orphan"]
+    session.commit.assert_awaited()

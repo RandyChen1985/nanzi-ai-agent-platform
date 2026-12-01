@@ -335,6 +335,25 @@ async def get_event_outcome(
             detail="没有这条事件",
         )
 
+    # 差旅等无人值守：查结局时顺便 kick/回收 dispatching 孤儿，避免 V1 长期伪装 queued
+    status_now = str(getattr(event, "status", "") or "")
+    if status_now in {"queued", "dispatching", "awaiting"}:
+        try:
+            from app.services.approval import travel_events as te
+
+            if (
+                str(event.source_key or "") == te.TRAVEL_REVIEW_SOURCE_KEY
+                or str(event.type or "") == te.TRAVEL_REVIEW_EVENT_TYPE
+            ):
+                await te.kick_travel_review_dispatch(event.id)
+                await db.refresh(event)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "event outcome: travel kick/reclaim failed for %s: %s",
+                event_id,
+                exc,
+            )
+
     await record_outcome_query(
         db,
         event_id=event_id,
