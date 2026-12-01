@@ -9,19 +9,24 @@
 
 ## 采用方案（2026-11-30 演进）
 
-顶栏在「移动端 + chat 路由」下默认收起。**唤出入口从「10px 把手」改成了手势热区**：
+顶栏在「移动端 + chat 路由」下默认收起。**唤出入口从「10px 把手」改成了手势**：
 
 - 原先留 10px 高的布局内把手（中间一条 4×32 灰条）。实测热区远小于 44px、又毫无
   可点暗示，且到侧栏要「把手 → 顶栏 → ☰」两跳，因此移除；
-- 现在由 `Chat.vue`（iframe 持有方）在挂件之上叠两条**完全透明**的热区：
-  左缘右滑直接开导航侧栏、顶缘下滑拉出本页顶栏；
+- 现在只剩 `Chat.vue`（iframe 持有方）叠的**一条**透明左缘热区：右滑直接开导航侧栏；
+  它必须留在父页——跟手驱动侧栏 transform 要求触摸从父页元素起手；
+- 顶栏的唤出入口是**双击挂件标题栏**，判定在挂件内部（`EmbedChat.handleHeaderTap`），
+  postMessage 回宿主后由 `Chat.vue` 广播 `nanzi-mobile-topbar-toggle`。
+  这条入口原先也是宿主盖在标题栏中间段的透明热区，2026-12-01 因「退出 / 进行中的会话
+  两个真按钮被压住」改成现在的形态；
 - 顶栏右侧保留显式「收起顶栏」按钮，收回到默认态；
 - 桌面端、以及其它任何 dashboard 页面完全不受影响（条件里带 `!isMobile`、
   chat 之外的路由恒为显示）；
 - 换页、跨断点时回到收起态，避免把上一次的唤出状态带到下一屏。
 
-两条热区都必须避开挂件自己的点击热区：顶缘只覆盖左侧 70%（让开右上角 ⋮），
-左缘从 24px 起（既让开挂件标题栏的 ◧，也避开 iOS Safari 的左缘后退手势带）。
+热区必须避开挂件自己的可点区域：左缘覆盖整条边缘 0–64px（iOS 最左 20px 的后退手势带
+拦不住，只能让系统吃掉），纵向从标题栏下 48px 起，**底边再抬到输入区之上**
+（`composerHeight`，挂件实测上报），否则它会盖住输入框左下的「+」号。
 """
 
 import re
@@ -58,7 +63,7 @@ def test_header_hides_only_for_mobile_chat_route():
 
 
 def test_collapsed_state_can_still_expand_the_header():
-    """收起态必须仍有「展开」入口——现在由顶缘下滑手势触发，不再是可见把手。"""
+    """收起态必须仍有「展开」入口——现在是双击挂件标题栏，不再是可见把手。"""
     source = _normalized()
     chat = (ROOT / "frontend/src/views/Chat.vue").read_text(encoding="utf-8")
 
@@ -74,14 +79,26 @@ def test_collapsed_state_can_still_expand_the_header():
 
 
 def test_gesture_hotspots_do_not_cover_the_widget_header_controls():
-    """热区不能盖住挂件自己的按钮：顶缘让开右上 ⋮，左缘让开标题栏 ◧ 与 iOS 后退带。"""
-    chat = (ROOT / "frontend/src/views/Chat.vue").read_text(encoding="utf-8")
+    """热区不能盖住挂件自己的按钮：左缘让开标题栏 ◧ 与 iOS 后退带，标题栏整条不再覆盖。
 
-    # 双击区：标题栏中间段，左右各让开 64px（◧ 与 ⋮ 都不被吃掉）
-    assert "left: 64px; right: 64px; top: 0; height: 48px;" in chat
+    标题栏那条双击热区（`left:64px; right:64px; top:0; height:48px`）已经移除：
+    它虽然左右让开了 ◧ 与 ⋮，却把中间段的「退出」与「进行中的会话」两个真按钮一起吃掉了
+    （用户反馈「移动端退出按钮以及查看进行中的任务都无法点击」）。双击判定改由挂件
+    自己监听（`EmbedChat.handleHeaderTap`）后 postMessage 回宿主，宿主广播
+    `nanzi-mobile-topbar-toggle`，标题栏内控件全部恢复可点。
+    """
+    chat = (ROOT / "frontend/src/views/Chat.vue").read_text(encoding="utf-8")
+    embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+
+    # 宿主的标题栏热区必须保持移除（回归判据）
+    assert "left: 64px; right: 64px; top: 0; height: 48px;" not in chat
+    # 双击能力不能跟着丢：挂件接管判定，宿主转发
+    assert '@click="handleHeaderTap"' in embed
+    assert "data.type === 'TOGGLE_TOPBAR'" in chat
+    assert "new CustomEvent('nanzi-mobile-topbar-toggle')" in chat
     # 左缘：铺满整条边缘（用户要从最边缘起手），但纵向让开挂件标题栏的 ◧
     assert "left: 0; width: 64px; top: 48px" in chat
-    # 两条热区都是透明层，不带可见样式
+    # 热区都是透明层，不带可见样式
     block = chat[chat.index("移动端手势热区") : chat.index("移动端「我的账号」把手")]
     for noisy in ("bg-", "border-", "shadow-"):
         assert noisy not in block

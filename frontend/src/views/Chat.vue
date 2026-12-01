@@ -37,10 +37,18 @@
     <!--
       移动端手势热区（完全透明、不可见）：
         · 左缘右滑 → 打开平台导航侧栏
-        · 顶缘下滑 → 拉出平台顶栏
-      为什么用覆盖层而不是在 window 上监听：触摸一旦落在 iframe 上，后续 touchmove 归
-      iframe 自己的文档处理，父页收不到；只有起点落在父页元素上，整条触摸序列才留在父页。
-      热区只占很小一块，其余区域的触摸照常透传给挂件。
+        · 双击挂件标题栏 → 开/关平台顶栏（**不在这一层做**：双击判定已搬进挂件，
+          `EmbedChat.handleHeaderTap` → postMessage `TOGGLE_TOPBAR` → 这里广播事件，
+          因为覆盖层会连标题栏里的真按钮一起吃掉，见下方注释）
+      为什么左缘这条必须留在父页：触摸一旦落在 iframe 上，后续 touchmove 归 iframe
+      自己的文档处理，父页收不到；只有起点落在父页元素上，整条触摸序列才留在父页，
+      侧栏的跟手 transform 才有数据可用。
+      代价（已知，尚未解决）：左侧 64px 条带内的触摸由父页接管，这一条带里的
+      ① 挂件控件（x < 64px 的可点元素）收不到 click，② 纵向滑动滚不动消息列表
+      （`touch-action: pan-y` 让给的是父页滚动，而父页没有可滚内容）。
+      输入区已经按实测高度让位（`composerHeight`），所以 + 号恢复正常；其余控件
+      与纵向滚动只能靠「把左缘手势也搬进挂件（触摸从 iframe 内起手）」根治，
+      见 CHECKLIST 里的已知残留，属后续工作。
     -->
     <template v-if="embedView === 'chat'">
       <!--
@@ -51,10 +59,15 @@
         touch-action: pan-y 只把垂直滚动让给浏览器，水平方向留给我们的右滑。
         纵向从 48px（挂件标题栏 h-12）之下才开始：挂件标题栏左侧的 ◧（会话历史）实际
         占 12–40px，热区若从顶部铺下来会盖掉它，表现为「点历史图标没反应」。
+        底边抬到挂件输入区之上（composerHeight，由挂件实测上报）：输入框左下的「+」号
+        实测占 25–57px、正好整块落在 0–64px 里，热区铺到底会把点击吃掉，表现为「移动端
+        加号点不开」——同一个洞也盖住 + 菜单左起那一段与输入框左端。消息区仍然可以
+        左缘右滑开侧栏。
       -->
       <div
         class="absolute z-30 lg:hidden"
-        style="left: 0; width: 64px; top: 48px; bottom: 0; touch-action: pan-y;"
+        style="left: 0; width: 64px; top: 48px; touch-action: pan-y;"
+        :style="{ bottom: `${composerHeight}px` }"
         aria-hidden="true"
         @touchstart="onNavEdgeTouchStart"
         @touchmove="onNavEdgeTouchMove"
@@ -62,20 +75,18 @@
         @touchcancel="onNavEdgeTouchEnd"
       ></div>
       <!--
-        双击热区：挂件标题栏（h-12）的**中间段**，用来开/关平台顶栏。
-        为什么是双击而不是顶缘下滑：下拉与系统手势硬碰——iOS Safari 顶缘下拉是刷新页面、
-        Android 是通知栏、微信内还叠一层，系统优先级更高，实测「经常滑不动」。
-        双击是两个 tap，不参与任何系统边缘手势，冲突从根上消失；而且天然是 toggle，
-        同一个位置再双击即可收起，不必再设计第二条「收起手势」。
-        左右各让开 64px：左侧 ◧（会话历史）占 12–40px、右侧 ⋮ 是 44×44 贴右，
-        热区若铺满会把这两个按钮吃掉。
+        双击热区**已移除**（原先是标题栏中间段 `left:64px; right:64px; top:0; height:48px`
+        的一层透明 div）。它确实能收双击，但把挂件标题栏里的两个真按钮一起吃掉了：
+        「退出」（切回自动路由）与「进行中的会话」都在 64px 之后、⋮ 之前，点击被父页吞掉、
+        挂件收不到 click，用户反馈「移动端退出按钮和查看进行中的任务都点不了」。
+        为什么仍用「双击」而不是顶缘下滑：下拉与系统手势硬碰——iOS Safari 顶缘下拉是刷新
+        页面、Android 是通知栏、微信内还叠一层，系统优先级更高，实测「经常滑不动」；
+        双击是两个 tap，不参与系统边缘手势竞争，且天然是 toggle。
+        双击不需要跟手，所以判定搬进了挂件（`EmbedChat` 的 `handleHeaderTap`），
+        判定完 `postMessage({type:'TOGGLE_TOPBAR'})` 回来，这里转发成
+        `nanzi-mobile-topbar-toggle` —— 与原先广播的是同一个事件，Dashboard 无改动。
+        左缘热区仍然只能留在父页：它要跟手驱动侧栏 transform，触摸必须从父页起手。
       -->
-      <div
-        class="absolute z-30 lg:hidden"
-        style="left: 64px; right: 64px; top: 0; height: 48px; touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
-        aria-hidden="true"
-        @click="onHeaderDoubleTap"
-      ></div>
     </template>
 
     <!--
@@ -175,22 +186,28 @@ const isInitTimedOut = ref(false);
 const widgetReady = ref(false);
 /** 挂件当前停在哪一屏：chat（对话）/ personal（我的账号）。 */
 const embedView = ref<'chat' | 'personal'>('chat');
+/**
+ * 挂件输入区在它自己视口里占掉的高度（px），由挂件经 postMessage 上报。
+ *
+ * 移动端左缘手势热区的底边要抬到这条线之上：热区叠在 iframe 之上、宽 0–64px、
+ * 一直铺到视口底，正好盖住输入框左下的「+」号（实测占 25–57px），点击被热区吃掉，
+ * 用户看到的就是「+ 号点不开」。初值 0 表示挂件还没报到数——这时保持原来的全高手势，
+ * 宁可手势优先，不可瞎让位。
+ */
+const composerHeight = ref(0);
 
-/* ── 移动端手势：左缘右滑开导航 / 顶缘下滑拉顶栏 ──────────────────────────
+/* ── 移动端手势：左缘右滑开导航 / 双击标题栏开顶栏 ────────────────────────
  * 手势只负责「判定 + 播报」，真正的侧栏/顶栏状态在 Dashboard.vue 手里：
  *   nanzi-mobile-nav-swipe  { progress: 0~1 }  拖动中逐帧播报，用于跟手
  *   nanzi-mobile-nav-end    { open: boolean }  松手吸附结果
- *   nanzi-mobile-topbar-toggle                 双击标题栏中间段，请求开/关顶栏
+ *   nanzi-mobile-topbar-toggle                 请求开/关顶栏（双击判定在挂件里做，
+ *                                               见 handleMessage 的 TOGGLE_TOPBAR）
  * 用 window 自定义事件而不是 provide/inject：Chat.vue 是 router-view 的子组件，
  * 拿不到 Dashboard 的实例，事件是这两个兄弟模块之间最轻的耦合。
  */
 const NAV_SWIPE_WIDTH = 256;    // 与侧栏 mobile 宽度 w-64 对齐
 const NAV_OPEN_RATIO = 0.35;    // 水平拖过 35% 宽即吸附展开
 const GESTURE_SLOP = 10;        // 方向判定死区，避免手指抖动
-/** 双击判定窗口：两次 click 间隔上限 */
-const DOUBLE_TAP_WINDOW = 300;
-/** 双击判定：两次点击的落点偏移上限（防「滑动中被误判成双击」） */
-const DOUBLE_TAP_SLOP = 10;
 
 let navStartX = 0;
 let navStartY = 0;
@@ -266,9 +283,59 @@ const onNavEdgeTouchMove = (event: TouchEvent) => {
     emitNavSwipe(Math.min(1, dx / NAV_SWIPE_WIDTH));
 };
 
-const onNavEdgeTouchEnd = () => {
+/**
+ * 把落点在热区内的「轻点」转发给挂件。
+ *
+ * 热区是叠在 iframe 之上的父页元素：触摸从它起手之后整条序列都归父页，iframe 收不到
+ * 任何事件——于是 x < 64px 那条竖带里的挂件控件（弹窗行、全屏遮罩、输入框左端…）
+ * 全都点不动，连「点遮罩关闭弹窗」都失效。逐个给控件让位治不完（挂件里浮层还在长），
+ * 这里兜一层：**只处理没有演变成滑动的轻点**，用同源 `contentDocument.elementFromPoint`
+ * 找到挂件在那个坐标上的真实元素，补发一次带坐标的 click。
+ *
+ * 为什么用 `dispatchEvent(MouseEvent)` 而不是 `el.click()`：`click()` 的落点固定是
+ * (0,0)，挂件里凡是按坐标判定的逻辑（例如标题栏双击的 10px 容差）会被骗成「同一位置
+ * 连点两下」，直接误触发顶栏切换。
+ *
+ * 已知边界（可接受）：合成事件的 `isTrusted === false`，对**需要用户激活**的控件
+ * （`<input type="file">` 弹系统选择器、`<select>` 展开下拉）无效。
+ */
+const forwardTapToWidget = (clientX: number, clientY: number) => {
+    const frame = chatFrame.value;
+    // 跨域 iframe 拿不到 contentDocument：直接放弃（本项目挂件同源，正常走不到这里）
+    const doc = frame?.contentDocument;
+    if (!frame || !doc) return;
+    const rect = frame.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
+    const target = doc.elementFromPoint(x, y);
+    if (!target) return;
+    // 用挂件自己的构造器，事件归属文档一致，处理器读到的坐标也仍是挂件坐标系
+    // （`contentWindow` 的类型只有 Window，全局构造器要显式并到 typeof globalThis 上）
+    const frameWindow = frame.contentWindow as (Window & typeof globalThis) | null;
+    const MouseEventCtor = frameWindow?.MouseEvent ?? MouseEvent;
+    target.dispatchEvent(new MouseEventCtor('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+        view: frameWindow,
+    }));
+};
+
+const onNavEdgeTouchEnd = (event: TouchEvent) => {
     if (!navActive) return;
-    finishNavGesture(navProgress >= NAV_OPEN_RATIO);
+    const touch = event.changedTouches?.[0];
+    // 轻点：没锁成水平滑动，位移还在死区内。垂直滚动会在 touchmove 里提前收尾
+    // （navActive 已被置 false），走不到这里。
+    const isTap = event.type === 'touchend'
+        && Boolean(touch)
+        && !navAxisLocked
+        && Math.abs(touch!.clientX - navStartX) < GESTURE_SLOP
+        && Math.abs(touch!.clientY - navStartY) < GESTURE_SLOP;
+    const open = navProgress >= NAV_OPEN_RATIO;
+    finishNavGesture(open);
+    if (isTap && !open && touch) forwardTapToWidget(touch.clientX, touch.clientY);
 };
 
 /**
@@ -325,32 +392,6 @@ const dismissTopHint = () => {
     writeHintFlag(GESTURE_HINT_TOP_KEY);
 };
 
-let lastTapAt = 0;
-let lastTapX = 0;
-let lastTapY = 0;
-
-/**
- * 标题栏中间段的双击：开/关平台顶栏（toggle）。
- * 用 click 而不是 touch：移动端 tap 也会派发 click，一套逻辑同时覆盖触摸与鼠标，
- * 且 `width=device-width` 的页面没有历史遗留的 300ms 点击延迟。
- */
-const onHeaderDoubleTap = (event: MouseEvent) => {
-    const now = Date.now();
-    const withinWindow = now - lastTapAt <= DOUBLE_TAP_WINDOW;
-    const nearLast = Math.abs(event.clientX - lastTapX) <= DOUBLE_TAP_SLOP
-        && Math.abs(event.clientY - lastTapY) <= DOUBLE_TAP_SLOP;
-    if (withinWindow && nearLast) {
-        // 消费掉这次配对，避免三连击被判定成「两次双击」
-        lastTapAt = 0;
-        // 双击真的生效了 = 学会了，顶部那条提示可以退休
-        dismissTopHint();
-        window.dispatchEvent(new CustomEvent('nanzi-mobile-topbar-toggle'));
-        return;
-    }
-    lastTapAt = now;
-    lastTapX = event.clientX;
-    lastTapY = event.clientY;
-};
 let timeoutTimer: any = null;
 /** 挂件主动新开会话后清 URL 钉选时，跳过一次 query watch 触发的 INIT，避免重复初始化 */
 let skipNextQueryInit = false;
@@ -383,6 +424,10 @@ const parseSavedReportDetailTab = (value: unknown): SavedReportOpenRequest["deta
 };
 
 const initChat = () => {
+    // 每次重建 iframe 都先把让位高度清 0（= 热区恢复整条全高）：新挂件加载期间
+    // 沿用上一次的旧值只会在下方留一块白丢的手势区，且新挂件挂载后不一定会再报一次
+    // （鉴权失败时输入区根本不渲染）。
+    composerHeight.value = 0;
     // 基础路径。两个标记都要透传给挂件：
     // - preview=1：预览对话，开干净的临时会话（不落盘）；
     // - new=1：用户模式「新建任务」，开干净的正式会话（正常落盘）。
@@ -575,6 +620,43 @@ const handleMessage = (event: MessageEvent) => {
     if (data.source === 'nanzi-agent-embed' && data.type === 'NANZI_WIDGET_READY') {
         widgetReady.value = true;
         sendInitConfig();
+        return;
+    }
+
+    // 挂件上报「双击了标题栏」：转发成 Dashboard 已监听的窗口事件。
+    // 双击判定为什么在挂件里做：宿主原来靠一层盖在标题栏中间段上的透明热区收双击，
+    // 那层热区把挂件标题栏的「退出」「进行中的会话」两个真按钮一起吃掉了（点了没反应）。
+    // 双击不需要跟手，挂件自己收得到 click，判定完回来这里广播，Dashboard 无需改动。
+    // 顶部那条新手提示的退休条件也在这里：双击真的生效了 = 学会了。
+    if (data.source === 'nanzi-agent-embed' && data.type === 'TOGGLE_TOPBAR') {
+        // 断点必须在**做布局决策的这一侧**再判一次：挂件用 `window.innerWidth`（iframe 宽）
+        // 预过滤，而桌面端侧栏展开时 iframe 会窄于 1024px —— 1280px 的桌面窗口里挂件会
+        // 误以为自己是移动端。桌面双击标题栏本不该切顶栏（顶栏恒开），更不该顺手把
+        // 「顶部引导已学会」这条 localStorage 标记写掉。
+        if (!window.matchMedia('(max-width: 1023px)').matches) return;
+        dismissTopHint();
+        window.dispatchEvent(new CustomEvent('nanzi-mobile-topbar-toggle'));
+        return;
+    }
+
+    // 挂件上报「输入区在它视口里占掉的高度」：移动端左缘手势热区据此把底边抬起来。
+    // 热区是叠在 iframe 之上的一层透明 div（触摸只有落在父页元素上才留得住手势），
+    // 铺满整条左边缘到视口底部，正好把挂件输入框左下的「+」号盖住——+ 号实测占
+    // 25–57px，全在 0–64px 热区里，点下去事件被热区吞掉，挂件里的 button 收不到
+    // click。用户反馈「移动端输入框下的 + 号点不开」即此。
+    // `0` 是合法值：表示「挂件当前没有输入区，不需要让位」，此时热区恢复整条全高。
+    if (data.source === 'nanzi-agent-embed' && data.type === 'COMPOSER_HEIGHT') {
+        const height = Number(data.height);
+        if (Number.isFinite(height) && height >= 0) {
+            // 参照系必须是 **iframe 自身高度**，不是整窗：移动端平台顶栏会吃掉一部分
+            // window.innerHeight，用整窗算上限会低估可用空间，把热区压得过短。
+            const frameHeight = chatFrame.value?.clientHeight || window.innerHeight;
+            // 至少给左缘手势留 80px 可用带（标题栏 48px 之下）：没有下限时一个异常
+            // 上报值就能把热区压成 0 高，手势「静默死亡」且没有任何报错。
+            const maxKeepOpen = Math.max(0, frameHeight - 48 - 80);
+            composerHeight.value = Math.min(Math.round(height), maxKeepOpen);
+        }
+        return;
     }
 };
 

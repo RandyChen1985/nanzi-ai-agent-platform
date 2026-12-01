@@ -2798,6 +2798,15 @@ const triggerFileInput = () => {
   fileInputRef.value?.click();
 };
 
+/**
+ * 加号菜单向上弹出，会伸进宿主移动端「左缘手势热区」覆盖的范围。
+ *
+ * 那层热区叠在 iframe 之上、宽 `0–64px`（原本一直铺到视口底）：输入区本身已由挂件按
+ * 实测高度上报让位（见 EmbedChat 的 `reportComposerHeight`），但菜单是 `absolute` 浮层，
+ * 不改变输入区尺寸，热区不会跟着退 —— 菜单左侧那约 39px（图标一带）就点不动了。
+ * 所以在开合时补一条「浮层变了」的通知，挂件据此把 `[data-composer-overlay]` 的顶边
+ * 也纳入让位高度。
+ */
 watch(showPlusMenu, (open) => {
   if (!open) {
     showImageParamPop.value = false;
@@ -2808,6 +2817,7 @@ watch(showPlusMenu, (open) => {
     showExpertCascade.value = false;
     showDataKnowledgeCascade.value = false;
   }
+  window.dispatchEvent(new CustomEvent("nanzi:composer-overlay-changed"));
 });
 
 const isImage = isImageAttachment;
@@ -3727,7 +3737,7 @@ defineExpose({
                       leave-from-class="transform opacity-100 scale-100"
                       leave-to-class="transform opacity-0 scale-95"
                     >
-                        <div v-if="showPlusMenu" class="absolute bottom-full left-0 mb-2 z-50">
+                        <div v-if="showPlusMenu" data-composer-overlay class="absolute bottom-full left-0 mb-2 z-50">
                             <div class="relative">
                                 <div v-show="!(isMobileViewport && showImageParamPop)" class="w-52 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 py-1.5 animate-fade-in-up">
                                     <!-- Data Portal -->

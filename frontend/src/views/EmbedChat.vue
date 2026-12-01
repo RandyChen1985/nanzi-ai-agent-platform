@@ -101,8 +101,19 @@
       </Transition>
 
       <!-- Dynamic Header Status (New) -->
+      <!--
+        移动端「双击标题栏开/关平台顶栏」在这里判定，而不是像原来那样由宿主 Chat.vue
+        叠一层透明热区盖在标题栏中间段上：那层热区挡住了标题栏里的「退出」「进行中会话」
+        两个真按钮（用户反馈「移动端退出按钮和查看进行中的任务都点不了」）。
+        双击不需要跟手，挂件自己收得到 click，判定完 postMessage 通知宿主即可，
+        于是标题栏里的控件全部恢复可点。
+        touch-action: manipulation 是必须的：iOS Safari 下没有它，双击不可交互元素会
+        触发整页缩放（index.html 的 user-scalable=no 在 iOS 10+ 被忽略）。
+      -->
       <div
         class="h-12 border-b border-gray-100 dark:border-gray-800 bg-white/80 dark:bg-gray-900/80 backdrop-blur-md px-4 flex items-center justify-between z-30 flex-shrink-0"
+        style="touch-action: manipulation;"
+        @click="handleHeaderTap"
       >
         <div class="flex items-center space-x-2 min-w-0">
           <div class="relative group inline-flex items-center flex-shrink-0">
@@ -408,7 +419,7 @@
                 leave-from-class="transform opacity-100 scale-100"
                 leave-to-class="transform opacity-0 scale-95"
               >
-                <div v-if="showHeaderMore" class="absolute top-full right-0 z-50 mt-2 origin-top-right">
+                <div v-if="showHeaderMore" class="absolute top-full right-0 z-50 mt-2 origin-top-right" data-header-popover>
                   <div class="w-52 rounded-xl border border-gray-200 bg-white py-1.5 shadow-xl dark:border-gray-700 dark:bg-gray-800">
                     <button
                       type="button"
@@ -1449,7 +1460,9 @@
     />
 
     <!-- Input Area -->
-    <div v-if="hasPermission && !urlAgentAccessError" class="flex-shrink-0 bg-white dark:bg-gray-900 relative z-20">
+    <!-- ref 供 reportComposerHeight 量高：宿主移动端左缘手势热区要按这个高度让位，
+         否则会盖住输入框左下的「+」号（详见脚本里 reportComposerHeight 的注释）。 -->
+    <div v-if="hasPermission && !urlAgentAccessError" ref="inputAreaRef" class="flex-shrink-0 bg-white dark:bg-gray-900 relative z-20">
       <div
         v-if="quotaBannerMessage"
         class="px-4 py-2 text-xs border-b"
@@ -9997,6 +10010,160 @@ const postMessageToHost = (payload: any) => {
     }),
   );
 };
+
+/**
+ * 上报「输入区在挂件视口里占掉的高度」，宿主据此给输入区让位。
+ *
+ * 为什么必须有这条上报：宿主 `Chat.vue` 的移动端左缘手势热区是**叠在 iframe 之上**的
+ * 一层透明 div（`left:0; width:64px; top:48px`，触摸只有落在父页元素上整条手势序列才
+ * 留得住，见该文件的详细取舍）。它把输入框左下的「+」号整块盖住了——+ 号实测占
+ * 25–57px，正好落在 0–64px 里，于是点击被宿主吞掉、挂件里的 button 根本收不到 click，
+ * 表现为「移动端点加号没反应」（同一个洞也盖住了 + 菜单左起那一段和输入框左端）。
+ *
+ * 为什么用实测值而不是写死常量：附件 chip、图像参数标签、多行输入、软键盘弹出都会
+ * 改变这块的高度，写死一个数必然在某个状态下重新压到控件上。
+ * 用 `innerHeight - rect.top` 而不是 `offsetHeight`：需要让开的是「从输入区顶边到视口
+ * 底边」的整段，容器自身的 padding/margin 与键盘引起的视口收缩都算在里面。
+ */
+const inputAreaRef = ref<HTMLElement | null>(null);
+let composerHeightObserver: ResizeObserver | null = null;
+let composerHeightFrame = 0;
+let reportedComposerHeight = -1;
+
+const reportComposerHeight = () => {
+  if (composerHeightFrame) return;
+  composerHeightFrame = requestAnimationFrame(() => {
+    composerHeightFrame = 0;
+    // 只有被宿主 iframe 嵌入时才需要上报（直开 /embed/chat 没有宿主热区可让位）；
+    // 直开时 parent === self，发出去只会绕回自己的 message 监听器，白跑一遍校验。
+    if (window.parent === window) return;
+    const el = inputAreaRef.value;
+    if (!el) return;
+    // 零尺寸守卫：元素不在布局里（首帧、`display:none` 祖先、bFCache 恢复）时
+    // getBoundingClientRect 全零，会让 top=0 → 上报「整个视口都是输入区」，
+    // 宿主把热区压成一条窄缝。宁可不报，等下一次 ResizeObserver 回调纠正。
+    const areaRect = el.getBoundingClientRect();
+    if (!areaRect.height) return;
+    // 输入区自身顶边，再取所有「向上弹出的输入区浮层」（加号菜单等，带
+    // `data-composer-overlay`）的顶边里更靠上的那个：浮层同样会被宿主热区压住左缘。
+    let top = areaRect.top;
+    document.querySelectorAll<HTMLElement>("[data-composer-overlay]").forEach((overlay) => {
+      const rect = overlay.getBoundingClientRect();
+      if (rect.height > 0) top = Math.min(top, rect.top);
+    });
+    const height = Math.round(window.innerHeight - top);
+    if (!Number.isFinite(height) || height <= 0) return;
+    // 同值不重报：流式生成时输入区每秒可能量几十次，没必要刷宿主
+    if (height === reportedComposerHeight) return;
+    reportedComposerHeight = height;
+    postMessageToHost({ type: "COMPOSER_HEIGHT", height });
+  });
+};
+
+/**
+ * 输入区浮层（加号菜单）开合：`absolute` 浮层不改变输入区尺寸，ResizeObserver 收不到，
+ * 靠 ChatInput 播报的这条事件补测一次。展开动画是 `scale-95 → scale-100`，动画中间量到
+ * 的顶边偏低，所以等动画结束再补一帧。
+ */
+let composerOverlayRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const handleComposerOverlayChanged = () => {
+  reportComposerHeight();
+  if (composerOverlayRetryTimer) clearTimeout(composerOverlayRetryTimer);
+  composerOverlayRetryTimer = setTimeout(() => {
+    composerOverlayRetryTimer = null;
+    reportComposerHeight();
+  }, 220);
+};
+
+watch(inputAreaRef, (el, prev) => {
+  if (prev) composerHeightObserver?.unobserve(prev);
+  composerHeightObserver?.disconnect();
+  composerHeightObserver = null;
+  if (!el) {
+    // 输入区消失（鉴权失败、权限被收回、切走视图）：必须显式报 0，告诉宿主
+    // 「这里没有输入区，不需要让位」。不报的话宿主的 composerHeight 会一直停在
+    // 上一次的值，左缘手势永久少掉那一截可用高度。
+    if (window.parent !== window && reportedComposerHeight !== 0) {
+      reportedComposerHeight = 0;
+      postMessageToHost({ type: "COMPOSER_HEIGHT", height: 0 });
+    }
+    return;
+  }
+  composerHeightObserver = new ResizeObserver(reportComposerHeight);
+  composerHeightObserver.observe(el);
+  reportComposerHeight();
+});
+
+onMounted(() => {
+  // 转屏 / 软键盘弹出会让视口高度变化，但输入区自身尺寸不一定变 → 单独补一次测量
+  window.addEventListener("resize", reportComposerHeight);
+  window.addEventListener("orientationchange", reportComposerHeight);
+  window.addEventListener("nanzi:composer-overlay-changed", handleComposerOverlayChanged);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("resize", reportComposerHeight);
+  window.removeEventListener("orientationchange", reportComposerHeight);
+  window.removeEventListener("nanzi:composer-overlay-changed", handleComposerOverlayChanged);
+  composerHeightObserver?.disconnect();
+  composerHeightObserver = null;
+  if (composerHeightFrame) {
+    cancelAnimationFrame(composerHeightFrame);
+    composerHeightFrame = 0;
+  }
+  if (composerOverlayRetryTimer) {
+    clearTimeout(composerOverlayRetryTimer);
+    composerOverlayRetryTimer = null;
+  }
+});
+
+/**
+ * 移动端「双击挂件标题栏 → 开/关平台顶栏」。
+ *
+ * 为什么搬进挂件：原方案是宿主 `Chat.vue` 在标题栏中间段叠一层透明热区（`left:64px;
+ * right:64px; top:0; height:48px; z-30`）盖在 iframe 上，靠它收双击。但那层热区同时
+ * 把标题栏里的**真按钮**一起吃掉了——「退出」（`switchToAuto`）与「进行中的会话」
+ * （`toggleActiveRuns`）都落在 64px 之后、⋮ 之前，点击被宿主吞掉、挂件收不到 click，
+ * 用户看到的就是「这两个都点不了」。
+ *
+ * 双击不需要跟手（不像左缘右滑要驱动侧栏 transform），挂件自己完全收得到 click，
+ * 判定完 `postMessage` 通知宿主即可：宿主侧只需转发成它原来就有的
+ * `nanzi-mobile-topbar-toggle` 窗口事件（Dashboard 监听它切 `chatChromeOpen`）。
+ * 这样标题栏内的所有控件都恢复可点，宿主也不必再叠一层。
+ *
+ * 判定口径与原来的宿主实现一致（300ms 窗口 + 10px 落点容差），并排除按钮自身：
+ * 连点「退出」两下不能被当成「双击标题栏」。
+ */
+const HEADER_DOUBLE_TAP_WINDOW = 300;
+const HEADER_DOUBLE_TAP_SLOP = 10;
+/** 与宿主热区的断点一致（`lg:hidden` = <1024px），否则 640–1023px 的窄窗会丢掉这个入口 */
+const isHostGestureWidth = computed(() => windowWidth.value < 1024);
+let headerLastTapAt = 0;
+let headerLastTapX = 0;
+let headerLastTapY = 0;
+
+const handleHeaderTap = (event: MouseEvent) => {
+  // 未被嵌入（直开 /embed/chat）时没有平台顶栏可切，不必上报
+  if (!isHostGestureWidth.value || window.parent === window) return;
+  const target = event.target as HTMLElement | null;
+  // `[data-header-popover]`：header 里挂的浮层（进行中会话）本身在 header 的 DOM 内，
+  // 浮层里的标题/分组文字不是按钮，双击它们不该被当成「双击标题栏」。
+  if (target?.closest("button, a, input, textarea, select, [role='button'], [data-header-popover]")) return;
+  const now = Date.now();
+  const nearLast =
+    Math.abs(event.clientX - headerLastTapX) <= HEADER_DOUBLE_TAP_SLOP &&
+    Math.abs(event.clientY - headerLastTapY) <= HEADER_DOUBLE_TAP_SLOP;
+  if (now - headerLastTapAt <= HEADER_DOUBLE_TAP_WINDOW && nearLast) {
+    // 消费掉这次配对，避免三连击被判定成「两次双击」
+    headerLastTapAt = 0;
+    postMessageToHost({ type: "TOGGLE_TOPBAR" });
+    return;
+  }
+  headerLastTapAt = now;
+  headerLastTapX = event.clientX;
+  headerLastTapY = event.clientY;
+};
+
 /**
  * 会话建立 / 切换时把会话 ID 同步给宿主。
  *
