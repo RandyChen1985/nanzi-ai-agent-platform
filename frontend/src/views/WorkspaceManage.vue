@@ -336,7 +336,7 @@
                 <span class="mt-0.5" aria-hidden="true">📁</span>
                 <span class="min-w-0">
                   <span class="block font-semibold">上传文件夹</span>
-                  <span class="block text-[11px] text-gray-400">保留内部目录层级，空文件夹会跳过</span>
+                  <span class="block text-[11px] text-gray-400">保留内部目录层级；也可直接把文件夹拖进来（无确认框）</span>
                 </span>
               </button>
             </div>
@@ -2377,7 +2377,21 @@ const pickUploadFolder = () => {
     showToast("当前浏览器不支持选择文件夹，请压缩为 ZIP 后上传，或先新建文件夹", "warning")
     return
   }
-  folderInputRef.value?.click()
+  // 浏览器对目录选择器有**强制**安全确认框（Chrome/Edge 的「将 N 个文件上传到此网站？」），
+  // 没有任何 API 能关掉它。先把「接下来会弹什么、为什么弹」讲清楚再交出去，否则用户看到
+  // 一个来源不明的原生弹窗，很容易直接点取消，还以为是我们出了问题。
+  confirmAction.value = {
+    title: "上传文件夹",
+    message:
+      "点「继续选择」后，浏览器会先弹窗确认「将文件上传到此网站」，选「上传」即可开始。\n" +
+      "这是浏览器的安全检查，平台只读取你选中的这一个文件夹。\n\n" +
+      "小提示：直接把文件夹拖进页面不会出现这个确认框。",
+    confirmText: "继续选择",
+    type: "primary",
+    run: async () => {
+      folderInputRef.value?.click()
+    },
+  }
 }
 
 /** 文件夹选择器回填：`webkitRelativePath` 就是相对路径（`website/src/App.vue`）。 */

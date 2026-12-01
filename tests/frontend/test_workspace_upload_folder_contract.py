@@ -231,3 +231,20 @@ def test_reserved_dir_lists_match_frontend_and_backend():
     assert frontend_names == backend_names, (
         f"前端 {sorted(frontend_names)} 与后端 {sorted(backend_names)} 的保留目录名单不一致"
     )
+
+
+def test_folder_pick_explains_browser_confirm_dialog():
+    """浏览器对 webkitdirectory 的确认框是强制的（JS 关不掉），必须先讲清楚再弹。
+
+    用户反馈（截图）：「上传文件夹的确认，咋是个 alert」——原生提示无法去掉，
+    但可以让用户在它出现前就知道它是什么、该点哪个按钮，并告知拖拽没有这个确认框。
+    """
+    text = _read(PAGE)
+    assert "浏览器的安全检查" in text
+    assert "继续选择" in text, "前置说明弹窗的确认按钮文案"
+    assert "直接把文件夹拖进页面不会出现这个确认框" in text
+    assert "也可直接把文件夹拖进来（无确认框）" in text, "菜单项要给出无确认框的替代路径"
+    # 说明弹窗必须在真正打开选择器之前（confirmAction.run 里才 click）
+    pick_block = text.split("const pickUploadFolder = () => {", 1)[1].split("\n}", 1)[0]
+    assert "confirmAction.value = {" in pick_block
+    assert pick_block.index("confirmAction.value = {") < pick_block.index("folderInputRef.value?.click()")
