@@ -1,0 +1,1537 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="prototype-kind" content="方案对比" />
+<title>Token 统计 · 算力审计看板重构与暗色/移动端适配原型</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+
+  :root {
+    --bg-canvas: #f5f7fa;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f8fafc;
+    --bg-muted: #f1f5f9;
+    --bg-hover: #f8fafc;
+    --border: #e5e9f0;
+    --border-soft: #eef2f6;
+    --border-strong: #d5dce6;
+    --ink-1: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+
+    --brand: #1677ff;
+    --brand-hover: #0958d9;
+    --brand-soft: #eff6ff;
+    --brand-border: #bfdbfe;
+    --brand-grad-start: #f5f9ff;
+    --brand-grad-end: #ffffff;
+
+    --out: #e11d48;
+    --out-soft: #fff1f2;
+    --out-border: #fecdd3;
+
+    --ok: #059669;
+    --ok-soft: #ecfdf5;
+    --ok-border: #a7f3d0;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --warn-border: #fde68a;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --violet: #7c3aed;
+    --amber-grad-start: #fffcf2;
+
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-hover: 0 4px 14px rgba(15, 23, 42, 0.06);
+    --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.14);
+
+    --chart-grid: #edf2f7;
+    --chart-axis: #94a3b8;
+
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  .theme-dark {
+    --bg-canvas: #0b0f19;
+    --bg-surface: #111827;
+    --bg-subtle: #161f32;
+    --bg-muted: #1e293b;
+    --bg-hover: #1a2438;
+    --border: #232f45;
+    --border-soft: #1b2538;
+    --border-strong: #334155;
+    --ink-1: #f1f5f9;
+    --ink-2: #cbd5e1;
+    --ink-3: #94a3b8;
+    --ink-4: #64748b;
+
+    --brand: #3b82f6;
+    --brand-hover: #60a5fa;
+    --brand-soft: rgba(59, 130, 246, 0.14);
+    --brand-border: rgba(96, 165, 250, 0.32);
+    --brand-grad-start: #132038;
+    --brand-grad-end: #111827;
+
+    --out: #fb7185;
+    --out-soft: rgba(244, 63, 94, 0.15);
+    --out-border: rgba(251, 113, 133, 0.3);
+
+    --ok: #34d399;
+    --ok-soft: rgba(16, 185, 129, 0.14);
+    --ok-border: rgba(52, 211, 153, 0.28);
+    --warn: #fbbf24;
+    --warn-soft: rgba(245, 158, 11, 0.14);
+    --warn-border: rgba(251, 191, 36, 0.28);
+    --danger: #f87171;
+    --danger-soft: rgba(239, 68, 68, 0.14);
+    --violet: #a78bfa;
+    --amber-grad-start: #231d12;
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.36);
+    --shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.55);
+
+    --chart-grid: #1e293b;
+    --chart-axis: #64748b;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background: #eef2f6;
+    color: var(--ink-1);
+    font-size: 13.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    transition: background .2s ease;
+  }
+  body.theme-dark { background: #060911; }
+
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: none; padding: 0; }
+  .mono { font-family: var(--font-mono); }
+  .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+  svg.ico { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  svg.ico-sm { width: 13.5px; height: 13.5px; }
+
+  /* ==================== 顶部评审控制台 ==================== */
+  .deck-bar {
+    position: sticky;
+    top: 0;
+    z-index: 90;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .theme-dark .deck-bar { background: rgba(17, 24, 39, 0.92); }
+  .deck-bar-inner {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .deck-brand { display: flex; align-items: center; gap: 9px; margin-right: 4px; }
+  .deck-logo {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: #0b0f19; color: #fff;
+    display: grid; place-items: center;
+    font-weight: 700; font-size: 12px;
+  }
+  .theme-dark .deck-logo { background: #1677ff; }
+  .deck-brand b { display: block; font-size: 13px; font-weight: 650; line-height: 1.2; }
+  .deck-brand small { display: block; font-size: 11px; color: var(--ink-3); }
+
+  .seg-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    background: var(--bg-muted);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+  }
+  .seg-btn {
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-3);
+    white-space: nowrap;
+    transition: all .15s ease;
+  }
+  .seg-btn:hover { color: var(--ink-1); }
+  .seg-btn.active {
+    background: var(--bg-surface);
+    color: var(--brand);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+  .deck-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .plan-note-bar {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 8px 20px;
+    border-top: 1px solid var(--border-soft);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--ink-3);
+    flex-wrap: wrap;
+  }
+  .plan-note-bar strong { color: var(--ink-1); }
+  .plan-tag {
+    display: inline-flex; align-items: center;
+    padding: 2px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 650;
+    background: var(--brand-soft); color: var(--brand);
+    border: 1px solid var(--brand-border);
+    white-space: nowrap;
+  }
+
+  /* ==================== 舞台容器 ==================== */
+  .stage-wrap { padding: 20px 20px 64px; display: flex; justify-content: center; }
+  .stage {
+    width: 100%;
+    max-width: 1360px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+    transition: max-width .25s ease, border-radius .25s ease;
+  }
+  .stage.is-mobile {
+    max-width: 406px;
+    border-radius: 34px;
+    border: 8px solid #1e293b;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25);
+  }
+  .theme-dark .stage.is-mobile { border-color: #334155; }
+  .mobile-notch {
+    display: none; height: 26px; background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-soft);
+    align-items: center; justify-content: space-between;
+    padding: 0 18px; font-size: 11px; font-weight: 600; color: var(--ink-2);
+  }
+  .stage.is-mobile .mobile-notch { display: flex; }
+
+  .app-shell { display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: 780px; }
+  .stage.is-mobile .app-shell { grid-template-columns: minmax(0, 1fr); min-height: 720px; }
+
+  .mock-sidebar {
+    background: #0b0f19; color: #94a3b8; padding: 16px 12px;
+    display: flex; flex-direction: column; gap: 18px;
+    border-right: 1px solid rgba(255,255,255,0.06);
+  }
+  .stage.is-mobile .mock-sidebar { display: none; }
+  .sb-brand { display: flex; align-items: center; gap: 9px; padding: 4px 8px; color: #f8fafc; font-weight: 700; font-size: 14px; }
+  .sb-logo { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(135deg, #1677ff, #38bdf8); display: grid; place-items: center; font-size: 12px; color: #fff; }
+  .sb-group-title { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #475569; padding: 0 10px 6px; }
+  .sb-item { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: #94a3b8; margin-bottom: 2px; }
+  .sb-item.active { background: rgba(22, 119, 255, 0.16); color: #8ec5ff; font-weight: 600; }
+
+  .mobile-app-header {
+    display: none; height: 46px; padding: 0 14px;
+    background: var(--bg-surface); border-bottom: 1px solid var(--border);
+    align-items: center; justify-content: space-between;
+  }
+  .stage.is-mobile .mobile-app-header { display: flex; }
+
+  .main-pane { padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .stage.is-mobile .main-pane { padding: 14px 12px 24px; gap: 12px; }
+
+  /* ==================== 页头 + 二级 Tab ==================== */
+  .ts-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .ts-title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .ts-title { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
+  .stage.is-mobile .ts-title { font-size: 18px; }
+  .ts-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .stage.is-mobile .ts-toolbar { width: 100%; justify-content: space-between; }
+
+  .range-pills {
+    display: inline-flex; align-items: center; background: var(--bg-surface);
+    border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 2px;
+    box-shadow: var(--shadow-card);
+  }
+  .range-btn {
+    padding: 5px 10px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    color: var(--ink-3); white-space: nowrap; transition: all .14s;
+  }
+  .stage.is-mobile .range-btn { padding: 5px 8px; font-size: 11.5px; }
+  .range-btn:hover { color: var(--ink-1); }
+  .range-btn.active { background: var(--brand-soft); color: var(--brand); }
+
+  .action-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 34px; padding: 0 11px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--bg-surface);
+    box-shadow: var(--shadow-card); font-size: 12px; font-weight: 600;
+    color: var(--ink-2); white-space: nowrap; transition: all .14s;
+  }
+  .action-btn:hover { border-color: var(--brand-border); color: var(--brand); background: var(--bg-hover); }
+  .stage.is-mobile .action-btn .btn-lbl { display: none; }
+
+  .page-tabs {
+    display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); gap: 10px; flex-wrap: wrap;
+  }
+  .page-tabs-left { display: flex; align-items: center; gap: 4px; }
+  .page-tab {
+    padding: 9px 14px; font-size: 13px; font-weight: 600; color: var(--ink-3);
+    border-bottom: 2px solid transparent; margin-bottom: -1px;
+    display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+    transition: color .14s;
+  }
+  .page-tab:hover { color: var(--ink-1); }
+  .page-tab.active { color: var(--ink-1); border-bottom-color: var(--brand); font-weight: 700; }
+  .tab-chip {
+    font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 999px;
+    background: var(--bg-muted); color: var(--ink-3); white-space: nowrap;
+  }
+  .page-tab.active .tab-chip { background: var(--brand-soft); color: var(--brand); }
+  .page-tab.is-amber.active { border-bottom-color: var(--warn); }
+  .page-tab.is-amber.active .tab-chip { background: var(--warn-soft); color: var(--warn); }
+
+  /* ==================== KPI 脉搏带（严格防折行） ==================== */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: minmax(300px, 1.85fr) repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 1140px) {
+    .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .kpi-grid .hero-card { grid-column: 1 / -1; }
+  }
+  .stage.is-mobile .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stage.is-mobile .kpi-grid .hero-card { grid-column: 1 / -1; }
+  .stage.is-mobile .kpi-grid .mini-card-wide { grid-column: 1 / -1; }
+
+  .hero-card {
+    position: relative;
+    background: linear-gradient(135deg, var(--brand-grad-start) 0%, var(--brand-grad-end) 68%);
+    border: 1px solid var(--brand-border);
+    border-radius: var(--radius-lg);
+    padding: 13px 16px 13px 18px;
+    box-shadow: var(--shadow-card);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+    min-width: 0;
+  }
+  .hero-card.is-amber {
+    background: linear-gradient(135deg, var(--amber-grad-start) 0%, var(--brand-grad-end) 68%);
+    border-color: var(--warn-border);
+  }
+  .hero-card::before {
+    content: ""; position: absolute; left: 0; top: 13px; bottom: 13px;
+    width: 3.5px; border-radius: 0 3px 3px 0; background: var(--brand);
+  }
+  .hero-card.is-amber::before { background: var(--warn); }
+
+  .hero-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+  .hero-label { font-size: 12px; font-weight: 600; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hero-main { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; min-width: 0; }
+  .hero-big { font-size: 32px; font-weight: 750; line-height: 1; letter-spacing: -0.03em; color: var(--ink-1); white-space: nowrap; flex-shrink: 0; }
+  .hero-big small { font-size: 14px; font-weight: 600; color: var(--ink-3); margin-left: 3px; }
+  .hero-side { text-align: right; font-size: 11.5px; color: var(--ink-3); line-height: 1.5; white-space: nowrap; flex-shrink: 0; }
+  .hero-side strong { color: var(--ink-1); font-weight: 650; }
+
+  .split-foot { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--border); }
+  .split-labels { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; white-space: nowrap; }
+  .split-bar { display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: var(--bg-muted); gap: 1.5px; }
+
+  .mini-card {
+    background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 13px 15px; box-shadow: var(--shadow-card);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
+    text-align: left; min-width: 0; transition: all .15s;
+  }
+  .mini-card.clickable:hover { border-color: var(--brand-border); box-shadow: var(--shadow-hover); transform: translateY(-1px); }
+  .mini-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+  .mini-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink-3); white-space: nowrap; min-width: 0; }
+  .mini-label span { overflow: hidden; text-overflow: ellipsis; }
+  .mini-val { font-size: 22px; font-weight: 750; letter-spacing: -0.02em; color: var(--ink-1); line-height: 1.15; white-space: nowrap; }
+  .stage.is-mobile .mini-val { font-size: 19px; }
+  .mini-val small { font-size: 12px; font-weight: 600; color: var(--ink-3); margin-left: 2px; }
+  .mini-foot { font-size: 11px; color: var(--ink-4); display: flex; align-items: center; justify-content: space-between; gap: 6px; white-space: nowrap; }
+  .mini-foot span { overflow: hidden; text-overflow: ellipsis; }
+
+  /* ==================== 卡片与徽章 ==================== */
+  .card {
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: var(--radius-lg); box-shadow: var(--shadow-card); overflow: hidden;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 13px 18px; border-bottom: 1px solid var(--border-soft); flex-wrap: wrap;
+  }
+  .stage.is-mobile .card-head { padding: 11px 14px; }
+  .card-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .card-title { margin: 0; font-size: 14px; font-weight: 650; color: var(--ink-1); white-space: nowrap; }
+  .card-body { padding: 16px 18px; }
+  .stage.is-mobile .card-body { padding: 12px 14px; }
+
+  .pill {
+    display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 650; white-space: nowrap; flex-shrink: 0;
+  }
+  .pill-brand { background: var(--brand-soft); color: var(--brand); }
+  .pill-out { background: var(--out-soft); color: var(--out); }
+  .pill-ok { background: var(--ok-soft); color: var(--ok); }
+  .pill-warn { background: var(--warn-soft); color: var(--warn); }
+  .pill-danger { background: var(--danger-soft); color: var(--danger); }
+  .pill-neutral { background: var(--bg-muted); color: var(--ink-3); }
+
+  /* ==================== 趋势图 ==================== */
+  .chart-tabs { display: inline-flex; background: var(--bg-muted); padding: 2px; border-radius: 8px; gap: 2px; }
+  .chart-tab { padding: 4px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); white-space: nowrap; }
+  .chart-tab.active { background: var(--bg-surface); color: var(--brand); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+  .chart-summary { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; font-size: 12px; color: var(--ink-3); }
+  .chart-stat { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .legend-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .chart-box { position: relative; width: 100%; height: 232px; }
+  .stage.is-mobile .chart-box { height: 188px; }
+  .chart-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  .chart-tooltip {
+    position: absolute; pointer-events: none; background: var(--bg-surface);
+    border: 1px solid var(--border-strong); border-radius: 9px; padding: 9px 11px;
+    box-shadow: var(--shadow-pop); font-size: 11.5px; color: var(--ink-2);
+    min-width: 170px; z-index: 20; display: none;
+  }
+  .chart-tooltip.show { display: block; }
+  .tt-title { font-weight: 700; color: var(--ink-1); margin-bottom: 5px; font-size: 12px; }
+  .tt-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; }
+
+  /* ==================== 搜索与表格 ==================== */
+  .table-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .search-input {
+    height: 31px; padding: 0 10px 0 28px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg-subtle);
+    font-size: 12px; color: var(--ink-1); width: 196px; outline: none;
+  }
+  .stage.is-mobile .search-input { width: 140px; }
+  .search-input:focus { border-color: var(--brand); background: var(--bg-surface); }
+  .search-wrap { position: relative; display: inline-flex; align-items: center; }
+  .search-wrap svg { position: absolute; left: 9px; color: var(--ink-4); pointer-events: none; }
+
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table.ts-table { width: 100%; border-collapse: collapse; min-width: 620px; }
+  .stage.is-mobile table.ts-table { display: none; }
+  .ts-table th {
+    text-align: left; padding: 0 12px 10px 0; font-size: 11px; font-weight: 650;
+    color: var(--ink-4); border-bottom: 1px solid var(--border-soft); white-space: nowrap;
+  }
+  .ts-table th.is-right, .ts-table td.is-right { text-align: right; }
+  .sort-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 650; color: var(--ink-4); white-space: nowrap; }
+  .sort-btn:hover, .sort-btn.active { color: var(--brand); }
+  .ts-table tbody tr { border-bottom: 1px solid var(--border-soft); transition: background .12s; cursor: pointer; }
+  .ts-table tbody tr:last-child { border-bottom: 0; }
+  .ts-table tbody tr:hover { background: var(--bg-hover); }
+  .ts-table td { padding: 11px 12px 11px 0; font-size: 12.5px; color: var(--ink-2); vertical-align: middle; }
+
+  .name-cell { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .badge-ico {
+    width: 28px; height: 28px; border-radius: 8px; background: var(--brand-soft);
+    color: var(--brand); display: grid; place-items: center; font-size: 11.5px; font-weight: 700; flex-shrink: 0;
+  }
+  .share-cell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .share-bar { width: 92px; height: 6px; border-radius: 999px; background: var(--bg-muted); overflow: hidden; display: flex; gap: 1px; }
+  .share-bar .seg-in { background: var(--brand); height: 100%; }
+  .share-bar .seg-out { background: var(--out); height: 100%; }
+
+  /* 移动端卡片列表 */
+  .mobile-cards { display: none; flex-direction: column; gap: 10px; }
+  .stage.is-mobile .mobile-cards { display: flex; }
+  .m-card {
+    padding: 11px 12px; border-radius: 11px; background: var(--bg-subtle);
+    border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 8px;
+    text-align: left;
+  }
+  .m-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; font-size: 11px; color: var(--ink-3); }
+  .m-grid-3 b { display: block; font-size: 12.5px; color: var(--ink-1); margin-top: 1px; }
+
+  /* 图片用量精简口径条 */
+  .notice-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 14px; border-radius: 12px;
+    background: var(--warn-soft); border: 1px solid var(--warn-border);
+    font-size: 12px; color: var(--ink-2); flex-wrap: wrap;
+  }
+  .theme-dark .notice-bar { color: #fef3c7; }
+  .notice-bar strong { color: var(--ink-1); }
+  .theme-dark .notice-bar strong { color: #fff; }
+
+  /* 方案 B 内部子标签 */
+  .card-sub-tabs { display: inline-flex; gap: 2px; background: var(--bg-muted); padding: 2px; border-radius: 8px; }
+  .card-sub-tab { padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; color: var(--ink-3); white-space: nowrap; }
+  .card-sub-tab.active { background: var(--bg-surface); color: var(--brand); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+
+  /* 抽屉与 Toast */
+  .drawer-backdrop {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.42);
+    z-index: 120; display: none; justify-content: flex-end;
+  }
+  .drawer-backdrop.open { display: flex; }
+  .drawer {
+    width: min(460px, 100vw); height: 100%; background: var(--bg-surface);
+    border-left: 1px solid var(--border); box-shadow: var(--shadow-pop);
+    display: flex; flex-direction: column;
+  }
+  .drawer-head { padding: 15px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  .drawer-body { padding: 16px 18px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+  .rec-item {
+    padding: 11px 12px; border-radius: 10px; background: var(--bg-subtle);
+    border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+  }
+  .toast {
+    position: fixed; bottom: 22px; right: 22px; z-index: 150;
+    background: #0f172a; color: #f8fafc; padding: 10px 15px; border-radius: 10px;
+    font-size: 12.5px; font-weight: 500; box-shadow: var(--shadow-pop);
+    opacity: 0; transform: translateY(10px); pointer-events: none; transition: all .2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<header class="deck-bar">
+  <div class="deck-bar-inner">
+    <div class="deck-brand">
+      <div class="deck-logo">NZ</div>
+      <div>
+        <b>Token 统计 · 重构方案评审</b>
+        <small>支持切换「大模型 Token / 图片用量」、趋势视角、表头排序与消耗明细钻取</small>
+      </div>
+    </div>
+
+    <div class="seg-group" role="tablist">
+      <button class="seg-btn active" data-plan="A" onclick="setPlan('A')">方案 A · 算力审计看板（推荐）</button>
+      <button class="seg-btn" data-plan="B" onclick="setPlan('B')">方案 B · 分栏明细工作台</button>
+    </div>
+
+    <div class="deck-right">
+      <div class="seg-group">
+        <button class="seg-btn active" data-role="admin" onclick="setRole('admin')">管理员</button>
+        <button class="seg-btn" data-role="user" onclick="setRole('user')">普通用户</button>
+      </div>
+      <div class="seg-group">
+        <button class="seg-btn active" data-vp="desktop" onclick="setViewport('desktop')">桌面端</button>
+        <button class="seg-btn" data-vp="mobile" onclick="setViewport('mobile')">移动端 390px</button>
+      </div>
+      <div class="seg-group">
+        <button class="seg-btn active" data-theme="light" onclick="setTheme('light')">浅色</button>
+        <button class="seg-btn" data-theme="dark" onclick="setTheme('dark')">暗色</button>
+      </div>
+    </div>
+  </div>
+  <div class="plan-note-bar" id="planNoteBar"></div>
+</header>
+
+<div class="stage-wrap">
+  <div class="stage" id="stage">
+    <div class="mobile-notch">
+      <span>09:41</span>
+      <span>5G · 92%</span>
+    </div>
+
+    <div class="app-shell">
+      <aside class="mock-sidebar">
+        <div class="sb-brand"><div class="sb-logo">N</div><span>南子智能体平台</span></div>
+        <div>
+          <div class="sb-group-title">分析与监控</div>
+          <div class="sb-item">
+            <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>系统概览</span>
+          </div>
+          <div class="sb-item active">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+            <span>Token 统计</span>
+          </div>
+          <div class="sb-item">
+            <svg class="ico" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>智能体调试</span>
+          </div>
+          <div class="sb-item">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span>审计日志</span>
+          </div>
+        </div>
+      </aside>
+
+      <div style="min-width:0; display:flex; flex-direction:column;">
+        <div class="mobile-app-header">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <svg class="ico" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            <strong style="font-size:14px;">Token 统计</strong>
+          </div>
+          <span class="pill pill-brand num" id="mobileRangeChip">近 7 天</span>
+        </div>
+
+        <main class="main-pane" id="mainPane"></main>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 右侧消耗明细抽屉（复用后端 /token-stats/records） -->
+<div class="drawer-backdrop" id="drawerBackdrop" onclick="closeDrawer()">
+  <div class="drawer" onclick="event.stopPropagation()">
+    <div class="drawer-head">
+      <strong id="drawerTitle" style="font-size:14px;">消耗明细</strong>
+      <button onclick="closeDrawer()" style="padding:4px;color:var(--ink-3)">
+        <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const RANGES = {
+  "7d": {
+    label: "近 7 天",
+    span: "2026-11-26 ~ 2026-12-02",
+    trends: [
+      { d: "11-26", prompt: 820000, comp: 265000, calls: 214 },
+      { d: "11-27", prompt: 1060000, comp: 342000, calls: 268 },
+      { d: "11-28", prompt: 640000, comp: 198000, calls: 172 },
+      { d: "11-29", prompt: 510000, comp: 162000, calls: 148 },
+      { d: "11-30", prompt: 1290000, comp: 418000, calls: 312 },
+      { d: "12-01", prompt: 1410000, comp: 486000, calls: 338 },
+      { d: "12-02", prompt: 960000, comp: 312000, calls: 242 }
+    ],
+    agents: [
+      { id: "ag-ops", name: "运维告警排障 Agent", calls: 524, prompt: 2180000, comp: 685000 },
+      { id: "ag-fin", name: "企业财报分析助手", calls: 418, prompt: 1840000, comp: 590000 },
+      { id: "ag-law", name: "合同合规审查助手", calls: 296, prompt: 1260000, comp: 412000 },
+      { id: "ag-cr",  name: "研发代码评审助手", calls: 248, prompt: 890000,  comp: 318000 },
+      { id: "ag-cs",  name: "客户工单分诊助手", calls: 208, prompt: 520000,  comp: 178000 }
+    ],
+    users: [
+      { username: "chenxiaolong", real: "陈小龙", short: "小龙", calls: 412, prompt: 1860000, comp: 590000 },
+      { username: "linzhixia",    real: "林知夏", short: "知夏", calls: 368, prompt: 1620000, comp: 540000 },
+      { username: "zhoumingyuan", real: "周明远", short: "明远", calls: 324, prompt: 1380000, comp: 425000 },
+      { username: "suwanqing",    real: "苏婉清", short: "婉清", calls: 298, prompt: 1090000, comp: 368000 },
+      { username: "gujingxing",   real: "顾景行", short: "景行", calls: 292, prompt: 740000,  comp: 260000 }
+    ],
+    images: {
+      summary: { images: 46, requested: 49, failed: 3, calls: 34, upstream_tokens: 184200, missing: 4, avgMs: 11400 },
+      trends: [
+        { d: "11-26", ok: 5, fail: 0 },
+        { d: "11-27", ok: 8, fail: 1 },
+        { d: "11-28", ok: 4, fail: 0 },
+        { d: "11-29", ok: 3, fail: 0 },
+        { d: "11-30", ok: 10, fail: 1 },
+        { d: "12-01", ok: 9, fail: 1 },
+        { d: "12-02", ok: 7, fail: 0 }
+      ],
+      byAgent: [
+        { label: "营销海报视觉助手", images: 24, requested: 25, failed: 1, calls: 16, upstream: 112000, missing: 1, avgMs: 12100, last: "12-02 09:28" },
+        { label: "产品原型草图助手", images: 14, requested: 16, failed: 2, calls: 11, upstream: 72200,  missing: 1, avgMs: 10800, last: "12-02 08:54" },
+        { label: "通用智能助手",     images: 8,  requested: 8,  failed: 0, calls: 7,  upstream: 0,      missing: 2, avgMs: 9900,  last: "12-01 18:12" }
+      ],
+      byUser: [
+        { label: "林知夏 (linzhixia)",    images: 22, requested: 23, failed: 1, calls: 15, upstream: 98400, missing: 1, avgMs: 11800, last: "12-02 09:28" },
+        { label: "陈小龙 (chenxiaolong)", images: 15, requested: 17, failed: 2, calls: 12, upstream: 64200, missing: 2, avgMs: 11200, last: "12-02 08:54" },
+        { label: "苏婉清 (suwanqing)",    images: 9,  requested: 9,  failed: 0, calls: 7,  upstream: 21600, missing: 1, avgMs: 10400, last: "12-01 17:40" }
+      ]
+    }
+  },
+  "30d": {
+    label: "近 30 天",
+    span: "2026-11-03 ~ 2026-12-02",
+    trends: [
+      { d: "11-05", prompt: 2680000, comp: 840000, calls: 690 },
+      { d: "11-10", prompt: 3420000, comp: 1120000, calls: 860 },
+      { d: "11-15", prompt: 2910000, comp: 960000, calls: 740 },
+      { d: "11-20", prompt: 4180000, comp: 1380000, calls: 1040 },
+      { d: "11-25", prompt: 3860000, comp: 1240000, calls: 980 },
+      { d: "11-30", prompt: 4520000, comp: 1490000, calls: 1120 },
+      { d: "12-02", prompt: 3290000, comp: 1080000, calls: 830 }
+    ],
+    agents: [
+      { id: "ag-ops", name: "运维告警排障 Agent", calls: 2140, prompt: 8420000, comp: 2680000 },
+      { id: "ag-fin", name: "企业财报分析助手", calls: 1720, prompt: 7180000, comp: 2340000 },
+      { id: "ag-law", name: "合同合规审查助手", calls: 1180, prompt: 4860000, comp: 1590000 },
+      { id: "ag-cr",  name: "研发代码评审助手", calls: 840,  prompt: 2940000, comp: 1020000 },
+      { id: "ag-cs",  name: "客户工单分诊助手", calls: 380,  prompt: 1460000, comp: 480000 }
+    ],
+    users: [
+      { username: "chenxiaolong", real: "陈小龙", short: "小龙", calls: 1620, prompt: 6920000, comp: 2210000 },
+      { username: "linzhixia",    real: "林知夏", short: "知夏", calls: 1480, prompt: 6180000, comp: 2040000 },
+      { username: "zhoumingyuan", real: "周明远", short: "明远", calls: 1210, prompt: 4940000, comp: 1580000 },
+      { username: "suwanqing",    real: "苏婉清", short: "婉清", calls: 1040, prompt: 3980000, comp: 1320000 },
+      { username: "gujingxing",   real: "顾景行", short: "景行", calls: 910,  prompt: 2840000, comp: 960000 }
+    ],
+    images: {
+      summary: { images: 184, requested: 196, failed: 12, calls: 138, upstream_tokens: 742000, missing: 14, avgMs: 11900 },
+      trends: [
+        { d: "11-05", ok: 21, fail: 2 },
+        { d: "11-10", ok: 28, fail: 1 },
+        { d: "11-15", ok: 24, fail: 2 },
+        { d: "11-20", ok: 34, fail: 3 },
+        { d: "11-25", ok: 29, fail: 1 },
+        { d: "11-30", ok: 31, fail: 2 },
+        { d: "12-02", ok: 17, fail: 1 }
+      ],
+      byAgent: [
+        { label: "营销海报视觉助手", images: 96, requested: 102, failed: 6, calls: 68, upstream: 448000, missing: 4, avgMs: 12300, last: "12-02 09:28" },
+        { label: "产品原型草图助手", images: 58, requested: 62,  failed: 4, calls: 46, upstream: 294000, missing: 4, avgMs: 11400, last: "12-02 08:54" },
+        { label: "通用智能助手",     images: 30, requested: 32,  failed: 2, calls: 24, upstream: 0,      missing: 6, avgMs: 10200, last: "12-01 18:12" }
+      ],
+      byUser: [
+        { label: "林知夏 (linzhixia)",    images: 88, requested: 93, failed: 5, calls: 62, upstream: 392000, missing: 5, avgMs: 12000, last: "12-02 09:28" },
+        { label: "陈小龙 (chenxiaolong)", images: 62, requested: 67, failed: 5, calls: 49, upstream: 256000, missing: 6, avgMs: 11700, last: "12-02 08:54" },
+        { label: "苏婉清 (suwanqing)",    images: 34, requested: 36, failed: 2, calls: 27, upstream: 94000,  missing: 3, avgMs: 10900, last: "12-01 17:40" }
+      ]
+    }
+  }
+};
+
+const RECORDS = [
+  { id: 9012, time: "12-02 09:38", agent: "运维告警排障 Agent", model: "qwen3-max", prompt: 18420, comp: 3120, status: "success" },
+  { id: 9011, time: "12-02 09:24", agent: "企业财报分析助手",   model: "deepseek-v3.2", prompt: 14200, comp: 4680, status: "success" },
+  { id: 9010, time: "12-02 09:11", agent: "合同合规审查助手",   model: "qwen3-max", prompt: 26840, comp: 5120, status: "success" },
+  { id: 9009, time: "12-02 08:52", agent: "运维告警排障 Agent", model: "qwen3-max", prompt: 9640,  comp: 1480, status: "error" },
+  { id: 9008, time: "12-02 08:36", agent: "研发代码评审助手",   model: "claude-sonnet", prompt: 11800, comp: 3890, status: "success" }
+];
+
+const state = {
+  plan: "A",
+  role: "admin",
+  viewport: "desktop",
+  theme: "light",
+  range: "7d",
+  activeTab: "token",     // token | image
+  trendTab: "stack",      // stack | calls | avg
+  agentSort: "total",     // total | prompt | comp | avg | calls
+  agentDir: "desc",
+  agentQuery: "",
+  userSort: "total",
+  userDir: "desc",
+  userQuery: "",
+  planBListTab: "agents", // agents | users | records
+  imgGroupBy: "agent",    // agent | user
+  imgNoticeOpen: false
+};
+
+const PLAN_NOTES = {
+  A: `<span class="plan-tag">方案 A · 推荐</span><span><strong>算力审计看板（与系统概览同源设计系统）</strong>：去掉低效环形饼图并入可排序智能体宽表；趋势图拆出「输入/输出堆叠、交互频次、均次消耗」三视角；复用后端 <code>/token-stats/records</code> 增加点击钻取抽屉与账单导出，图片用量 Tab 同步升级。</span>`,
+  B: `<span class="plan-tag">方案 B · 紧致审计</span><span><strong>分栏明细工作台</strong>：保留顶部算力脉搏带 + 趋势主画布，将「智能体排行 / 用户账单 / 逐条交互明细」收在同一张主卡片内切 Tab 浏览，页面总高度压缩 ~40%，便于高频对照排查高耗 Case。</span>`
+};
+
+function fmtToken(n) {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + "M";
+  if (n >= 1_000) return Math.round(n / 1_000) + "K";
+  return String(n);
+}
+function fmtMs(ms) { return ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : ms + "ms"; }
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+function setPlan(p) { state.plan = p; document.querySelectorAll("[data-plan]").forEach(b => b.classList.toggle("active", b.dataset.plan === p)); render(); }
+function setRole(r) {
+  state.role = r;
+  if (r === "user" && state.imgGroupBy === "user") state.imgGroupBy = "agent";
+  if (r === "user" && state.planBListTab === "users") state.planBListTab = "agents";
+  document.querySelectorAll("[data-role]").forEach(b => b.classList.toggle("active", b.dataset.role === r));
+  render();
+}
+function setViewport(vp) { state.viewport = vp; document.querySelectorAll("[data-vp]").forEach(b => b.classList.toggle("active", b.dataset.vp === vp)); document.getElementById("stage").classList.toggle("is-mobile", vp === "mobile"); render(); }
+function setTheme(t) { state.theme = t; document.querySelectorAll("[data-theme]").forEach(b => b.classList.toggle("active", b.dataset.theme === t)); document.body.classList.toggle("theme-dark", t === "dark"); render(); }
+function setRange(k) { state.range = k; render(); showToast(`已切换统计区间：${RANGES[k].label}`); }
+function setActiveTab(t) { state.activeTab = t; render(); }
+function setTrendTab(t) { state.trendTab = t; render(); }
+function setPlanBListTab(t) { state.planBListTab = t; render(); }
+function setImgGroupBy(g) { state.imgGroupBy = g; render(); }
+function toggleImgNotice() { state.imgNoticeOpen = !state.imgNoticeOpen; render(); }
+
+function toggleSort(kind, key) {
+  const sk = kind === "agent" ? "agentSort" : "userSort";
+  const sd = kind === "agent" ? "agentDir" : "userDir";
+  if (state[sk] === key) state[sd] = state[sd] === "desc" ? "asc" : "desc";
+  else { state[sk] = key; state[sd] = "desc"; }
+  render();
+}
+
+function getScopedData() {
+  const raw = RANGES[state.range];
+  const factor = state.role === "admin" ? 1 : 0.24;
+  const scale = n => Math.max(1, Math.round(n * factor));
+  const trends = raw.trends.map(t => ({
+    d: t.d,
+    prompt: scale(t.prompt),
+    comp: scale(t.comp),
+    calls: scale(t.calls)
+  }));
+  const agents = raw.agents.slice(0, state.role === "admin" ? 5 : 3).map(a => {
+    const prompt = scale(a.prompt), comp = scale(a.comp), calls = scale(a.calls);
+    const total = prompt + comp;
+    return { ...a, prompt, comp, total, calls, avg: Math.round(total / Math.max(calls, 1)) };
+  });
+  const totalPrompt = agents.reduce((s, a) => s + a.prompt, 0);
+  const totalComp = agents.reduce((s, a) => s + a.comp, 0);
+  const totalTokens = totalPrompt + totalComp;
+  const totalCalls = agents.reduce((s, a) => s + a.calls, 0);
+  const users = raw.users.map(u => {
+    const total = u.prompt + u.comp;
+    return { ...u, total, avg: Math.round(total / Math.max(u.calls, 1)) };
+  });
+  const userSum = users.reduce((s, u) => s + u.total, 0) || 1;
+  users.forEach(u => { u.ratio = +(u.total / userSum * 100).toFixed(1); });
+
+  return {
+    label: raw.label,
+    span: raw.span,
+    trends,
+    agents,
+    users,
+    images: raw.images,
+    summary: {
+      prompt: totalPrompt,
+      comp: totalComp,
+      total: totalTokens,
+      calls: totalCalls,
+      avg: Math.round(totalTokens / Math.max(totalCalls, 1)),
+      promptPct: Math.round(totalPrompt / Math.max(totalTokens, 1) * 100),
+      activeUsers: state.role === "admin" ? users.length : 1
+    }
+  };
+}
+
+// ==================== 组件渲染 ====================
+function renderHeader(d) {
+  document.getElementById("mobileRangeChip").textContent = d.label;
+  return `
+    <div class="ts-header">
+      <div class="ts-title-row">
+        <h1 class="ts-title">Token 统计</h1>
+        <span class="pill pill-neutral num">${d.span}</span>
+      </div>
+      <div class="ts-toolbar">
+        <div class="range-pills">
+          <button class="range-btn ${state.range === "7d" ? "active" : ""}" onclick="setRange('7d')">近 7 天</button>
+          <button class="range-btn ${state.range === "30d" ? "active" : ""}" onclick="setRange('30d')">近 30 天</button>
+          <button class="range-btn" onclick="showToast('展开共享 DateRangePicker 日历面板（最多 90 天）')">自定义…</button>
+        </div>
+        <button class="action-btn" onclick="showToast('已导出当前区间账单 CSV')">
+          <svg class="ico ico-sm" style="color:var(--brand)" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
+          <span class="btn-lbl">导出 CSV</span>
+        </button>
+        <button class="action-btn" onclick="showToast('已刷新全部统计数据')">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
+          <span class="btn-lbl">刷新</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="page-tabs">
+      <div class="page-tabs-left" role="tablist">
+        <button class="page-tab ${state.activeTab === "token" ? "active" : ""}" onclick="setActiveTab('token')">
+          <span>大模型 Token</span>
+          <span class="tab-chip num">${fmtToken(d.summary.total)}</span>
+        </button>
+        <button class="page-tab is-amber ${state.activeTab === "image" ? "active" : ""}" onclick="setActiveTab('image')">
+          <span>图片用量</span>
+          <span class="tab-chip num">${d.images.summary.images} 张</span>
+        </button>
+      </div>
+      ${state.activeTab === "token" ? `
+        <button class="action-btn" style="height:28px;font-size:11.5px;margin-bottom:5px;" onclick="openRecordsDrawer()">
+          <span>查看逐条明细</span>
+          <span>→</span>
+        </button>
+      ` : ""}
+    </div>
+  `;
+}
+
+function renderTokenKpis(d) {
+  const s = d.summary;
+  const compPct = 100 - s.promptPct;
+  const daysCount = d.trends.length || 1;
+  const dailyAvg = Math.round(s.total / daysCount);
+  const peakDay = [...d.trends].sort((a, b) => (b.prompt + b.comp) - (a.prompt + a.comp))[0];
+
+  return `
+    <section class="kpi-grid">
+      <!-- 主角卡：防折行两行结构 + 输入/输出双色比例条 -->
+      <div class="hero-card">
+        <div class="hero-head">
+          <span class="hero-label">Token 总消耗</span>
+          <span class="pill pill-brand num">入 ${s.promptPct}% · 出 ${compPct}%</span>
+        </div>
+        <div class="hero-main">
+          <div class="hero-big num">${fmtToken(s.total)}</div>
+          <div class="hero-side num">
+            <div>精确 <strong>${s.total.toLocaleString()}</strong></div>
+            <div>日均 <strong>${fmtToken(dailyAvg)}</strong></div>
+          </div>
+        </div>
+        <div class="split-foot">
+          <div class="split-labels num">
+            <span style="color:var(--brand);font-weight:600">输入 ${fmtToken(s.prompt)}</span>
+            <span style="color:var(--out);font-weight:600">输出 ${fmtToken(s.comp)}</span>
+          </div>
+          <div class="split-bar">
+            <span style="width:${s.promptPct}%;background:var(--brand)"></span>
+            <span style="width:${compPct}%;background:var(--out)"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="mini-card">
+        <div class="mini-head">
+          <span class="mini-label">
+            <svg class="ico ico-sm" style="color:var(--brand)" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>对话交互</span>
+          </span>
+        </div>
+        <div class="mini-val num">${s.calls.toLocaleString()}</div>
+        <div class="mini-foot num">
+          <span>会话发起次数</span>
+          <span>日均 ${Math.round(s.calls / daysCount)} 次</span>
+        </div>
+      </div>
+
+      <div class="mini-card">
+        <div class="mini-head">
+          <span class="mini-label">
+            <svg class="ico ico-sm" style="color:var(--warn)" viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+            <span>均次消耗</span>
+          </span>
+        </div>
+        <div class="mini-val num">${fmtToken(s.avg)}<small>/ 次</small></div>
+        <div class="mini-foot num">
+          <span>峰值日 ${peakDay.d}</span>
+          <span>${fmtToken(peakDay.prompt + peakDay.comp)}</span>
+        </div>
+      </div>
+
+      <button class="mini-card clickable mini-card-wide" onclick="openRecordsDrawer()">
+        <div class="mini-head">
+          <span class="mini-label">
+            <svg class="ico ico-sm" style="color:var(--ok)" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>${state.role === "admin" ? "活跃智能体 / 用户" : "活跃智能体"}</span>
+          </span>
+          <span style="color:var(--brand);font-size:12px;">明细 →</span>
+        </div>
+        <div class="mini-val num">
+          ${d.agents.length}${state.role === "admin" ? `<small>/ ${s.activeUsers} 人</small>` : `<small>个</small>`}
+        </div>
+        <div class="mini-foot">
+          <span>区间内有消耗记录</span>
+          <span>点击查逐条账单</span>
+        </div>
+      </button>
+    </section>
+  `;
+}
+
+function renderTokenTrend(d) {
+  const pts = d.trends;
+  const tab = state.trendTab;
+  const W = 740, H = 212;
+  const pad = { l: 46, r: 16, t: 16, b: 26 };
+  const iw = W - pad.l - pad.r;
+  const ih = H - pad.t - pad.b;
+
+  const totals = pts.map(p => p.prompt + p.comp);
+  const avgs = pts.map(p => Math.round((p.prompt + p.comp) / Math.max(p.calls, 1)));
+  const maxVal = tab === "stack" ? Math.max(...totals, 1) * 1.15
+               : tab === "calls" ? Math.max(...pts.map(p => p.calls), 1) * 1.18
+               : Math.max(...avgs, 1) * 1.18;
+
+  const xAt = i => pad.l + (i + 0.5) * (iw / pts.length);
+  const yAt = v => pad.t + ih - (v / maxVal) * ih;
+
+  const grid = [0, 0.25, 0.5, 0.75, 1].map(r => {
+    const y = pad.t + ih * (1 - r);
+    const val = Math.round(maxVal * r);
+    const lbl = tab === "calls" ? val : fmtToken(val);
+    return `
+      <line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="var(--chart-grid)" stroke-dasharray="${r === 0 ? "" : "3 3"}" />
+      <text x="${pad.l - 7}" y="${y + 3}" text-anchor="end" font-size="10" fill="var(--chart-axis)" class="num">${lbl}</text>
+    `;
+  }).join("");
+
+  const xLbls = pts.map((p, i) => `
+    <text x="${xAt(i)}" y="${H - 6}" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="num">${p.d}</text>
+  `).join("");
+
+  let bodySvg = "";
+  const barW = Math.min(34, (iw / pts.length) * 0.46);
+  if (tab === "stack") {
+    bodySvg = pts.map((p, i) => {
+      const cx = xAt(i) - barW / 2;
+      const hIn = (p.prompt / maxVal) * ih;
+      const hOut = (p.comp / maxVal) * ih;
+      const yIn = pad.t + ih - hIn;
+      const yOut = yIn - hOut;
+      return `
+        <rect x="${cx}" y="${yIn}" width="${barW}" height="${hIn}" fill="var(--brand)" rx="2" opacity="0.88" />
+        <rect x="${cx}" y="${yOut}" width="${barW}" height="${hOut}" fill="var(--out)" rx="3" opacity="0.9" />
+      `;
+    }).join("");
+  } else {
+    const vals = tab === "calls" ? pts.map(p => p.calls) : avgs;
+    const color = tab === "calls" ? "var(--ok)" : "var(--warn)";
+    const path = vals.map((v, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+    const area = `${path} L${xAt(vals.length - 1).toFixed(1)},${(pad.t + ih).toFixed(1)} L${xAt(0).toFixed(1)},${(pad.t + ih).toFixed(1)} Z`;
+    bodySvg = `
+      <path d="${area}" fill="${color}" opacity="0.14" />
+      <path d="${path}" fill="none" stroke="${color}" stroke-width="2.4" />
+      ${vals.map((v, i) => `<circle cx="${xAt(i)}" cy="${yAt(v)}" r="3.5" fill="${color}" stroke="var(--bg-surface)" stroke-width="1.8" />`).join("")}
+    `;
+  }
+
+  const hoverBands = pts.map((p, i) => {
+    const bw = iw / pts.length;
+    return `<rect x="${pad.l + i * bw}" y="${pad.t}" width="${bw}" height="${ih}" fill="transparent" onmouseenter="showTokenTip(event, ${i})" onmouseleave="hideTokenTip()" />`;
+  }).join("");
+
+  const maxAvg = Math.max(...avgs);
+  const maxCalls = Math.max(...pts.map(p => p.calls));
+
+  return `
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title-wrap">
+          <h3 class="card-title">消耗趋势分析</h3>
+          <span class="pill pill-neutral num">${d.label}</span>
+        </div>
+        <div class="chart-tabs" role="tablist">
+          <button class="chart-tab ${tab === "stack" ? "active" : ""}" onclick="setTrendTab('stack')">输入 / 输出堆叠</button>
+          <button class="chart-tab ${tab === "calls" ? "active" : ""}" onclick="setTrendTab('calls')">交互频次</button>
+          <button class="chart-tab ${tab === "avg" ? "active" : ""}" onclick="setTrendTab('avg')">均次消耗</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="chart-summary num">
+          ${tab === "stack" ? `
+            <span class="chart-stat"><i class="legend-dot" style="background:var(--brand)"></i>输入 Token</span>
+            <span class="chart-stat"><i class="legend-dot" style="background:var(--out)"></i>输出 Token</span>
+            <span class="chart-stat">单日峰值 <strong style="color:var(--ink-1)">${fmtToken(Math.max(...totals))}</strong></span>
+          ` : tab === "calls" ? `
+            <span class="chart-stat"><i class="legend-dot" style="background:var(--ok)"></i>每日交互次数 · 峰值 <strong style="color:var(--ink-1)">${maxCalls} 次</strong></span>
+          ` : `
+            <span class="chart-stat"><i class="legend-dot" style="background:var(--warn)"></i>每日均次 Token · 峰值 <strong style="color:var(--warn)">${fmtToken(maxAvg)} / 次</strong>（快速排查上下文膨胀）</span>
+          `}
+        </div>
+        <div class="chart-box" id="trendBox">
+          <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+            ${grid}
+            ${bodySvg}
+            ${xLbls}
+            ${hoverBands}
+          </svg>
+          <div class="chart-tooltip" id="trendTip"></div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function showTokenTip(e, i) {
+  const d = getScopedData();
+  const p = d.trends[i];
+  const box = document.getElementById("trendBox");
+  const tip = document.getElementById("trendTip");
+  if (!box || !tip || !p) return;
+  const total = p.prompt + p.comp;
+  const avg = Math.round(total / Math.max(p.calls, 1));
+  tip.innerHTML = `
+    <div class="tt-title num">${p.d}</div>
+    <div class="tt-row"><span>总消耗</span><strong class="num">${fmtToken(total)}</strong></div>
+    <div class="tt-row"><span style="color:var(--brand)">输入 Token</span><strong class="num">${fmtToken(p.prompt)}</strong></div>
+    <div class="tt-row"><span style="color:var(--out)">输出 Token</span><strong class="num">${fmtToken(p.comp)}</strong></div>
+    <div class="tt-row"><span>交互 / 均次</span><strong class="num">${p.calls} 次 · ${fmtToken(avg)}</strong></div>
+  `;
+  const rect = box.getBoundingClientRect();
+  let left = e.clientX - rect.left + 12;
+  if (left + 185 > rect.width) left = e.clientX - rect.left - 185;
+  tip.style.left = Math.max(6, left) + "px";
+  tip.style.top = "10px";
+  tip.classList.add("show");
+}
+function hideTokenTip() { const tip = document.getElementById("trendTip"); if (tip) tip.classList.remove("show"); }
+
+function renderAgentsTableBody(d) {
+  const q = state.agentQuery.trim().toLowerCase();
+  const totalAll = d.summary.total || 1;
+  const rows = d.agents
+    .filter(a => !q || a.name.toLowerCase().includes(q))
+    .sort((a, b) => {
+      const diff = a[state.agentSort] - b[state.agentSort];
+      return state.agentDir === "desc" ? -diff : diff;
+    });
+  const mark = k => state.agentSort === k ? (state.agentDir === "desc" ? "↓" : "↑") : "↕";
+
+  return `
+    <div class="table-wrap">
+      <table class="ts-table">
+        <thead>
+          <tr>
+            <th>智能体</th>
+            <th class="is-right"><button class="sort-btn ${state.agentSort === "calls" ? "active" : ""}" onclick="toggleSort('agent','calls')">交互 ${mark("calls")}</button></th>
+            <th class="is-right"><button class="sort-btn ${state.agentSort === "prompt" ? "active" : ""}" onclick="toggleSort('agent','prompt')">输入 ${mark("prompt")}</button></th>
+            <th class="is-right"><button class="sort-btn ${state.agentSort === "comp" ? "active" : ""}" onclick="toggleSort('agent','comp')">输出 ${mark("comp")}</button></th>
+            <th class="is-right"><button class="sort-btn ${state.agentSort === "avg" ? "active" : ""}" onclick="toggleSort('agent','avg')">均次 ${mark("avg")}</button></th>
+            <th class="is-right"><button class="sort-btn ${state.agentSort === "total" ? "active" : ""}" onclick="toggleSort('agent','total')">合计 / 占比 ${mark("total")}</button></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map(a => {
+            const pct = (a.total / totalAll) * 100;
+            const inPct = Math.round((a.prompt / Math.max(a.total, 1)) * 100);
+            return `
+              <tr onclick="openRecordsDrawer('${a.name}')">
+                <td>
+                  <div class="name-cell">
+                    <span class="badge-ico">${a.name.slice(0,1)}</span>
+                    <span style="font-weight:600;color:var(--ink-1)">${a.name}</span>
+                  </div>
+                </td>
+                <td class="is-right num">${a.calls.toLocaleString()}</td>
+                <td class="is-right num" style="color:var(--brand)">${fmtToken(a.prompt)}</td>
+                <td class="is-right num" style="color:var(--out)">${fmtToken(a.comp)}</td>
+                <td class="is-right num">${fmtToken(a.avg)}</td>
+                <td class="is-right">
+                  <div class="share-cell">
+                    <div class="share-bar" title="占总消耗 ${pct.toFixed(1)}%（输入 ${inPct}% / 输出 ${100-inPct}%）">
+                      <span class="seg-in" style="width:${(pct * inPct / 100).toFixed(1)}%"></span>
+                      <span class="seg-out" style="width:${(pct * (100 - inPct) / 100).toFixed(1)}%"></span>
+                    </div>
+                    <strong class="num" style="min-width:52px;color:var(--ink-1)">${fmtToken(a.total)}</strong>
+                    <span class="num" style="min-width:38px;font-size:11px;color:var(--ink-4)">${pct.toFixed(1)}%</span>
+                  </div>
+                </td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="mobile-cards">
+      ${rows.map(a => {
+        const pct = (a.total / totalAll) * 100;
+        return `
+          <button class="m-card" onclick="openRecordsDrawer('${a.name}')">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <strong style="font-size:13px;color:var(--ink-1)">${a.name}</strong>
+              <span class="pill pill-brand num">${fmtToken(a.total)} · ${pct.toFixed(1)}%</span>
+            </div>
+            <div class="m-grid-3 num">
+              <div>输入<b style="color:var(--brand)">${fmtToken(a.prompt)}</b></div>
+              <div>输出<b style="color:var(--out)">${fmtToken(a.comp)}</b></div>
+              <div>交互 / 均次<b>${a.calls} · ${fmtToken(a.avg)}</b></div>
+            </div>
+          </button>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function renderUsersTableBody(d) {
+  const q = state.userQuery.trim().toLowerCase();
+  const rows = d.users
+    .filter(u => !q || u.username.toLowerCase().includes(q) || u.real.toLowerCase().includes(q))
+    .sort((a, b) => {
+      const diff = a[state.userSort] - b[state.userSort];
+      return state.userDir === "desc" ? -diff : diff;
+    });
+  const mark = k => state.userSort === k ? (state.userDir === "desc" ? "↓" : "↑") : "↕";
+
+  return `
+    <div class="table-wrap">
+      <table class="ts-table">
+        <thead>
+          <tr>
+            <th>用户 / 账号</th>
+            <th class="is-right"><button class="sort-btn ${state.userSort === "calls" ? "active" : ""}" onclick="toggleSort('user','calls')">交互 ${mark("calls")}</button></th>
+            <th class="is-right"><button class="sort-btn ${state.userSort === "prompt" ? "active" : ""}" onclick="toggleSort('user','prompt')">输入 ${mark("prompt")}</button></th>
+            <th class="is-right"><button class="sort-btn ${state.userSort === "comp" ? "active" : ""}" onclick="toggleSort('user','comp')">输出 ${mark("comp")}</button></th>
+            <th class="is-right"><button class="sort-btn ${state.userSort === "avg" ? "active" : ""}" onclick="toggleSort('user','avg')">均次 ${mark("avg")}</button></th>
+            <th class="is-right"><button class="sort-btn ${state.userSort === "total" ? "active" : ""}" onclick="toggleSort('user','total')">合计 / 占比 ${mark("total")}</button></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map(u => {
+            const inPct = Math.round((u.prompt / Math.max(u.total, 1)) * 100);
+            return `
+              <tr onclick="openRecordsDrawer('', '${u.real}')">
+                <td>
+                  <div class="name-cell">
+                    <span class="badge-ico">${u.short}</span>
+                    <div>
+                      <div style="font-weight:600;color:var(--ink-1)">${u.real}</div>
+                      <div class="mono" style="font-size:11px;color:var(--ink-4)">${u.username}</div>
+                    </div>
+                  </div>
+                </td>
+                <td class="is-right num">${u.calls.toLocaleString()}</td>
+                <td class="is-right num" style="color:var(--brand)">${fmtToken(u.prompt)}</td>
+                <td class="is-right num" style="color:var(--out)">${fmtToken(u.comp)}</td>
+                <td class="is-right num">${fmtToken(u.avg)}</td>
+                <td class="is-right">
+                  <div class="share-cell">
+                    <div class="share-bar">
+                      <span class="seg-in" style="width:${(u.ratio * inPct / 100).toFixed(1)}%"></span>
+                      <span class="seg-out" style="width:${(u.ratio * (100 - inPct) / 100).toFixed(1)}%"></span>
+                    </div>
+                    <strong class="num" style="min-width:52px;color:var(--ink-1)">${fmtToken(u.total)}</strong>
+                    <span class="num" style="min-width:38px;font-size:11px;color:var(--ink-4)">${u.ratio}%</span>
+                  </div>
+                </td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="mobile-cards">
+      ${rows.map(u => `
+        <button class="m-card" onclick="openRecordsDrawer('', '${u.real}')">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <strong style="font-size:13px;color:var(--ink-1)">${u.real}</strong>
+              <span class="mono" style="font-size:11px;color:var(--ink-4);margin-left:6px">${u.username}</span>
+            </div>
+            <span class="pill pill-brand num">${fmtToken(u.total)} · ${u.ratio}%</span>
+          </div>
+          <div class="m-grid-3 num">
+            <div>输入<b style="color:var(--brand)">${fmtToken(u.prompt)}</b></div>
+            <div>输出<b style="color:var(--out)">${fmtToken(u.comp)}</b></div>
+            <div>交互 / 均次<b>${u.calls} · ${fmtToken(u.avg)}</b></div>
+          </div>
+        </button>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderRecordsInline() {
+  return `
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${RECORDS.map(r => `
+        <div class="rec-item">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong style="color:var(--ink-1)">${r.agent}</strong>
+              <span class="pill pill-neutral mono">${r.model}</span>
+              <span class="pill ${r.status === "success" ? "pill-ok" : "pill-danger"}">${r.status === "success" ? "成功" : "失败"}</span>
+            </div>
+            <span class="num" style="color:var(--ink-4);font-size:11.5px;">${r.time}</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;" class="num">
+            <span>输入 <strong style="color:var(--brand)">${r.prompt.toLocaleString()}</strong> · 输出 <strong style="color:var(--out)">${r.comp.toLocaleString()}</strong></span>
+            <span>合计 <strong style="color:var(--ink-1)">${(r.prompt + r.comp).toLocaleString()}</strong></span>
+          </div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderImageTab(d) {
+  const img = d.images;
+  const s = img.summary;
+  const successRate = ((s.images / Math.max(s.requested, 1)) * 100).toFixed(1);
+  const rows = state.imgGroupBy === "user" && state.role === "admin" ? img.byUser : img.byAgent;
+
+  // 按天出图柱状图
+  const W = 740, H = 190, pad = { l: 38, r: 16, t: 14, b: 26 };
+  const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
+  const maxY = Math.max(...img.trends.map(t => t.ok + t.fail), 5) * 1.2;
+  const bw = Math.min(28, (iw / img.trends.length) * 0.42);
+  const xAt = i => pad.l + (i + 0.5) * (iw / img.trends.length);
+
+  return `
+    <!-- 精简 1 行口径条，可按需展开 -->
+    <div class="notice-bar">
+      <span>生图/改图统计<strong>不并入</strong>大模型 Token 与月度配额；上游未返回 usage 单独计数（不按 0 算）。</span>
+      <button style="color:var(--warn);font-weight:650;white-space:nowrap;" onclick="toggleImgNotice()">${state.imgNoticeOpen ? "收起说明" : "口径说明 ⓘ"}</button>
+      ${state.imgNoticeOpen ? `<div style="width:100%;font-size:11.5px;color:var(--ink-3);padding-top:4px;border-top:1px dashed var(--warn-border)">数据源取自执行轨迹的 <span class="mono">meta_info.image_usage</span>，页面汇总与 CSV 导出共用同一套后端聚合函数。</div>` : ""}
+    </div>
+
+    <section class="kpi-grid">
+      <div class="hero-card is-amber">
+        <div class="hero-head">
+          <span class="hero-label">出图张数</span>
+          <span class="pill ${s.failed > 0 ? "pill-warn" : "pill-ok"} num">成图率 ${successRate}%</span>
+        </div>
+        <div class="hero-main">
+          <div class="hero-big num">${s.images}<small>张</small></div>
+          <div class="hero-side num">
+            <div>请求 <strong>${s.requested}</strong> 张</div>
+            <div>失败 <strong style="color:${s.failed > 0 ? "var(--danger)" : "var(--ok)"}">${s.failed}</strong> 张</div>
+          </div>
+        </div>
+        <div class="split-foot">
+          <div class="split-bar">
+            <span style="width:${successRate}%;background:var(--warn)"></span>
+            <span style="width:${(100 - Number(successRate)).toFixed(1)}%;background:var(--danger)"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="mini-card">
+        <div class="mini-head"><span class="mini-label">上游折算 Token</span></div>
+        <div class="mini-val num">${fmtToken(s.upstream_tokens)}</div>
+        <div class="mini-foot">
+          <span>按网关 usage 累加</span>
+          ${s.missing > 0 ? `<span style="color:var(--warn);font-weight:600">${s.missing} 次未返回</span>` : ""}
+        </div>
+      </div>
+
+      <div class="mini-card">
+        <div class="mini-head"><span class="mini-label">工具调用次数</span></div>
+        <div class="mini-val num">${s.calls}<small>次</small></div>
+        <div class="mini-foot"><span>生图 + 改图合计</span></div>
+      </div>
+
+      <div class="mini-card mini-card-wide">
+        <div class="mini-head"><span class="mini-label">平均单次耗时</span></div>
+        <div class="mini-val num">${fmtMs(s.avgMs)}</div>
+        <div class="mini-foot"><span>含上游生成与回传</span></div>
+      </div>
+    </section>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title-wrap">
+          <h3 class="card-title">按天出图趋势</h3>
+          <span class="pill pill-warn num">${d.label}</span>
+        </div>
+        <div class="chart-summary" style="margin:0;font-size:11.5px;">
+          <span class="chart-stat"><i class="legend-dot" style="background:var(--warn)"></i>成功</span>
+          <span class="chart-stat"><i class="legend-dot" style="background:var(--danger)"></i>失败</span>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="chart-box" style="height:190px;">
+          <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+            ${[0, 0.5, 1].map(r => {
+              const y = pad.t + ih * (1 - r);
+              return `<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="var(--chart-grid)" stroke-dasharray="${r===0?"":"3 3"}" />
+                      <text x="${pad.l - 7}" y="${y + 3}" text-anchor="end" font-size="10" fill="var(--chart-axis)" class="num">${Math.round(maxY * r)}</text>`;
+            }).join("")}
+            ${img.trends.map((t, i) => {
+              const x = xAt(i) - bw / 2;
+              const hOk = (t.ok / maxY) * ih;
+              const hF = (t.fail / maxY) * ih;
+              return `
+                <rect x="${x}" y="${pad.t + ih - hOk}" width="${bw}" height="${hOk}" fill="var(--warn)" rx="3" />
+                ${t.fail > 0 ? `<rect x="${x}" y="${pad.t + ih - hOk - hF}" width="${bw}" height="${hF}" fill="var(--danger)" rx="2" />` : ""}
+                <text x="${xAt(i)}" y="${H - 6}" text-anchor="middle" font-size="10.5" fill="var(--chart-axis)" class="num">${t.d}</text>
+              `;
+            }).join("")}
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title-wrap">
+          <h3 class="card-title">图片用量明细</h3>
+          <span class="pill pill-neutral">按${state.imgGroupBy === "user" ? "用户" : "智能体"}聚合</span>
+        </div>
+        <div class="table-tools">
+          <div class="chart-tabs">
+            <button class="chart-tab ${state.imgGroupBy === "agent" ? "active" : ""}" onclick="setImgGroupBy('agent')">按智能体</button>
+            ${state.role === "admin" ? `<button class="chart-tab ${state.imgGroupBy === "user" ? "active" : ""}" onclick="setImgGroupBy('user')">按用户</button>` : ""}
+          </div>
+        </div>
+      </div>
+      <div class="card-body" style="padding-top:12px;">
+        <div class="table-wrap">
+          <table class="ts-table">
+            <thead>
+              <tr>
+                <th>${state.imgGroupBy === "user" ? "用户" : "智能体"}</th>
+                <th class="is-right">出图 / 请求</th>
+                <th class="is-right">上游 Token</th>
+                <th class="is-right">调用</th>
+                <th class="is-right">平均耗时</th>
+                <th class="is-right">最近一次</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(r => `
+                <tr>
+                  <td style="font-weight:600;color:var(--ink-1)">${r.label}</td>
+                  <td class="is-right num"><strong>${r.images}</strong> / ${r.requested}${r.failed > 0 ? ` <span style="color:var(--danger);font-size:11px">失败 ${r.failed}</span>` : ""}</td>
+                  <td class="is-right num">${r.upstream > 0 ? fmtToken(r.upstream) : `<span style="color:var(--warn);font-size:11.5px;font-weight:600">上游未返回</span>`}</td>
+                  <td class="is-right num">${r.calls}${r.missing > 0 ? ` <span style="color:var(--warn);font-size:11px">(${r.missing}无量)</span>` : ""}</td>
+                  <td class="is-right num">${fmtMs(r.avgMs)}</td>
+                  <td class="is-right num" style="color:var(--ink-4)">${r.last}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="mobile-cards">
+          ${rows.map(r => `
+            <div class="m-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="font-size:13px;color:var(--ink-1)">${r.label}</strong>
+                <span class="pill pill-warn num">${r.images} / ${r.requested} 张</span>
+              </div>
+              <div class="m-grid-3 num">
+                <div>上游 Token<b>${r.upstream > 0 ? fmtToken(r.upstream) : "未返回"}</b></div>
+                <div>调用 / 均耗<b>${r.calls} · ${fmtMs(r.avgMs)}</b></div>
+                <div>最近一次<b>${r.last.slice(6)}</b></div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ==================== 抽屉 ====================
+function openRecordsDrawer(agentFilter = "", userFilter = "") {
+  const title = agentFilter ? `消耗明细 · ${agentFilter}`
+              : userFilter ? `消耗明细 · ${userFilter}`
+              : "逐条 Token 消耗明细";
+  const list = agentFilter ? RECORDS.filter(r => r.agent === agentFilter) : RECORDS;
+  document.getElementById("drawerTitle").textContent = title;
+  document.getElementById("drawerBody").innerHTML = `
+    <div style="font-size:12px;color:var(--ink-3)">
+      直接复用后端现有 <span class="mono">/api/portal/dashboard/token-stats/records</span> 接口，支持按会话粒度定位具体高耗请求与模型。
+    </div>
+    ${list.map(r => `
+      <div class="rec-item">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong style="color:var(--ink-1)">${r.agent}</strong>
+          <span class="pill ${r.status === "success" ? "pill-ok" : "pill-danger"}">${r.status === "success" ? "成功" : "失败"}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-3);">
+          <span class="mono">${r.model}</span>
+          <span class="num">${r.time}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;padding-top:4px;border-top:1px dashed var(--border);" class="num">
+          <span>输入 <b style="color:var(--brand)">${r.prompt.toLocaleString()}</b> · 输出 <b style="color:var(--out)">${r.comp.toLocaleString()}</b></span>
+          <span>合计 <b style="color:var(--ink-1)">${(r.prompt + r.comp).toLocaleString()}</b></span>
+        </div>
+      </div>
+    `).join("")}
+  `;
+  document.getElementById("drawerBackdrop").classList.add("open");
+}
+function closeDrawer() { document.getElementById("drawerBackdrop").classList.remove("open"); }
+
+// ==================== 主渲染 ====================
+function render() {
+  document.getElementById("planNoteBar").innerHTML = PLAN_NOTES[state.plan];
+  const d = getScopedData();
+  const main = document.getElementById("mainPane");
+
+  if (state.activeTab === "image") {
+    main.innerHTML = `${renderHeader(d)}${renderImageTab(d)}`;
+    return;
+  }
+
+  if (state.plan === "A") {
+    main.innerHTML = `
+      ${renderHeader(d)}
+      ${renderTokenKpis(d)}
+      ${renderTokenTrend(d)}
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title-wrap">
+            <h3 class="card-title">智能体算力消耗排行</h3>
+            <span class="pill pill-neutral">占比条合一 · 点击查明细</span>
+          </div>
+          <div class="table-tools">
+            <div class="search-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input class="search-input" placeholder="筛选智能体…" value="${state.agentQuery}" oninput="state.agentQuery=this.value;render();" />
+            </div>
+          </div>
+        </div>
+        <div class="card-body" style="padding-top:12px;">
+          ${renderAgentsTableBody(d)}
+        </div>
+      </div>
+
+      ${state.role === "admin" ? `
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title-wrap">
+              <h3 class="card-title">系统用户算力审计账单</h3>
+              <span class="pill pill-neutral num">共 ${d.users.length} 位活跃用户</span>
+            </div>
+            <div class="table-tools">
+              <div class="search-wrap">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="search-input" placeholder="搜索账号或姓名…" value="${state.userQuery}" oninput="state.userQuery=this.value;render();" />
+              </div>
+            </div>
+          </div>
+          <div class="card-body" style="padding-top:12px;">
+            ${renderUsersTableBody(d)}
+          </div>
+        </div>
+      ` : ""}
+    `;
+  } else {
+    const t = state.planBListTab;
+    main.innerHTML = `
+      ${renderHeader(d)}
+      ${renderTokenKpis(d)}
+      ${renderTokenTrend(d)}
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-sub-tabs">
+            <button class="card-sub-tab ${t === "agents" ? "active" : ""}" onclick="setPlanBListTab('agents')">智能体排行 (${d.agents.length})</button>
+            ${state.role === "admin" ? `<button class="card-sub-tab ${t === "users" ? "active" : ""}" onclick="setPlanBListTab('users')">用户账单 (${d.users.length})</button>` : ""}
+            <button class="card-sub-tab ${t === "records" ? "active" : ""}" onclick="setPlanBListTab('records')">逐条消耗明细</button>
+          </div>
+          <div class="table-tools">
+            ${t !== "records" ? `
+              <div class="search-wrap">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="search-input" placeholder="${t === "agents" ? "筛选智能体…" : "搜索账号或姓名…"}"
+                  value="${t === "agents" ? state.agentQuery : state.userQuery}"
+                  oninput="state[state.planBListTab==='agents'?'agentQuery':'userQuery']=this.value;render();" />
+              </div>
+            ` : `<span class="pill pill-neutral">复用 /token-stats/records</span>`}
+          </div>
+        </div>
+        <div class="card-body" style="padding-top:12px;">
+          ${t === "agents" ? renderAgentsTableBody(d) : t === "users" ? renderUsersTableBody(d) : renderRecordsInline()}
+        </div>
+      </div>
+    `;
+  }
+}
+
+render();
+</script>
+</body>
+</html>
