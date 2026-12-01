@@ -22,7 +22,8 @@ from app.services.events.ingest_service import (
     EventSourceNotFound,
     ingest_webhook,
 )
-from app.services.events.ip_policy import IpPolicyError
+from app.services.events.ip_policy import IpPolicyError, evaluate_ip_policy
+from app.services.events.outcome_query_log import record_outcome_query
 from app.services.events.verify import EventVerifyError
 
 logger = logging.getLogger(__name__)
@@ -245,11 +246,13 @@ def _bearer_token(
             },
         },
         401: {"description": "无 Bearer 或密钥无效"},
+        403: {"description": "Bearer 有效但来源 IP 不在允许范围内"},
         404: {"description": "没有这条事件（含非本源）"},
     },
 )
 async def get_event_outcome(
     event_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db_session),
     credentials: Annotated[
         Optional[HTTPAuthorizationCredentials], Depends(_event_source_bearer)
@@ -274,13 +277,67 @@ async def get_event_outcome(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="unauthorized",
         )
-    allowed = {s.source_key for s in sources}
+
+    client_ip = AuthService.resolve_client_ip(request)
+    user_agent = (request.headers.get("user-agent") or "")[:512]
+
+    allowed_sources: list[tuple] = []
+    last_deny: tuple | None = None
+    for source in sources:
+        ok, rule = evaluate_ip_policy(client_ip, source.ip_policy_json)
+        if ok:
+            allowed_sources.append((source, rule))
+        elif last_deny is None:
+            last_deny = (source, rule)
+
+    if not allowed_sources:
+        deny_source, deny_rule = last_deny or (sources[0], "unconfigured")
+        await record_outcome_query(
+            db,
+            event_id=event_id,
+            source_key=deny_source.source_key,
+            http_status=403,
+            deny_reason="ip_denied",
+            matched_rule=deny_rule,
+            client_ip=client_ip,
+            user_agent=user_agent,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="来源 IP 未在允许范围内",
+        )
+
+    allowed_keys = {s.source_key for s, _ in allowed_sources}
     event = (
         await db.execute(select(InboundEvent).where(InboundEvent.id == event_id))
     ).scalar_one_or_none()
-    if event is None or event.source_key not in allowed:
+    if event is None or event.source_key not in allowed_keys:
+        log_source_key = (
+            event.source_key
+            if event is not None
+            else allowed_sources[0][0].source_key
+        )
+        await record_outcome_query(
+            db,
+            event_id=event_id,
+            source_key=log_source_key,
+            http_status=404,
+            event_status=getattr(event, "status", None),
+            client_ip=client_ip,
+            user_agent=user_agent,
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="没有这条事件",
         )
+
+    await record_outcome_query(
+        db,
+        event_id=event_id,
+        source_key=event.source_key,
+        http_status=200,
+        event_status=event.status,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
     return build_event_outcome(event)
