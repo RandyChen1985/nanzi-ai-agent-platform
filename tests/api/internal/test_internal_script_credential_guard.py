@@ -68,11 +68,13 @@ def test_non_prod_requires_gate_when_secret_configured(monkeypatch):
 @pytest.mark.asyncio
 async def test_script_credential_rate_limit_fail_closed():
     from app.api.internal import script_credential as sc
+    from app.core.rate_limit import RateLimitUnavailableError
 
-    claims = SimpleNamespace(jti="jti-1", user_id="1", conversation_id="c1")
+    claims = SimpleNamespace(jti="jti-1", user_id="1", conversation_id="c1", dept_code="")
+    mock_hit = AsyncMock(side_effect=RateLimitUnavailableError("redis down"))
     with (
         patch.object(sc, "verify_ticket", return_value=claims),
-        patch.object(sc, "hit_rate_limit", AsyncMock(side_effect=RuntimeError("redis"))),
+        patch.object(sc, "hit_rate_limit", mock_hit),
     ):
         resp = await sc.get_script_credential(
             _request(),
@@ -82,3 +84,40 @@ async def test_script_credential_rate_limit_fail_closed():
     assert resp.status_code == 503
     body = resp.body.decode()
     assert "限流" in body or "rate" in body.lower()
+    mock_hit.assert_awaited_once()
+    _, kwargs = mock_hit.await_args
+    assert kwargs.get("fail_closed") is True
+
+
+@pytest.mark.asyncio
+async def test_script_credential_list_rate_limit_fail_closed():
+    from app.api.internal import script_credential as sc
+    from app.core.rate_limit import RateLimitUnavailableError
+
+    claims = SimpleNamespace(jti="jti-2", user_id="1", conversation_id="c1", dept_code="")
+    mock_hit = AsyncMock(side_effect=RateLimitUnavailableError("redis down"))
+    with (
+        patch.object(sc, "verify_ticket", return_value=claims),
+        patch.object(sc, "hit_rate_limit", mock_hit),
+        patch.object(
+            sc.secret_resolver,
+            "list_keys_for_script",
+            AsyncMock(return_value=[]),
+        ),
+        patch.object(sc.secret_resolver, "script_channel_open", AsyncMock(return_value=True)),
+    ):
+        resp = await sc.list_script_credentials(
+            _request(),
+            x_nanzi_ticket="ticket",
+        )
+    assert resp.status_code == 503
+    _, kwargs = mock_hit.await_args
+    assert kwargs.get("fail_closed") is True
+
+
+def test_script_credential_hit_rate_limit_uses_fail_closed_flag():
+    from pathlib import Path
+
+    src = Path("app/api/internal/script_credential.py").read_text(encoding="utf-8")
+    assert src.count("fail_closed=True") >= 2
+    assert "RateLimitUnavailableError" in src

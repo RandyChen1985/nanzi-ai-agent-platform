@@ -27,6 +27,10 @@ from app.services.ai.tools.parameter_schema import (
 from app.services.ai.tools.tool_credentials import unresolved_credential_headers
 from app.services.secrets.injection import apply_api_tool_bindings, apply_api_tool_param_bindings
 from app.services.secrets.redact import redact_value
+from app.services.ai.tools.outbound_http_guard import (
+    send_outbound_http_request,
+    validate_agent_outbound_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -462,28 +466,42 @@ class GenericApiToolFactory:
                 )
                 request.headers.update(signature_headers)
                 headers = dict(request.headers)
+                signed_url = str(request.url)
+                validate_agent_outbound_url(signed_url)
                 if capture is not None:
                     capture.update({
                         "method": method,
-                        "url": str(request.url),
+                        "url": signed_url,
                         "headers": dict(headers),
                         "query": dict(remaining_params) if method == "GET" else {},
                         "body": remaining_params if method != "GET" else None,
                     })
-                if method == "GET":
-                    response = await client.get(str(request.url), headers=headers)
-                else:
-                    response = await client.request(
-                        method,
-                        str(request.url),
-                        content=request.content,
-                        headers=headers,
-                    )
+                response = await send_outbound_http_request(
+                    client,
+                    method,
+                    signed_url,
+                    content=request.content,
+                    headers=headers,
+                )
             elif method == "GET":
-                response = await client.get(url, params=remaining_params, headers=headers)
+                outbound_url = str(httpx.URL(url, params=remaining_params))
+                validate_agent_outbound_url(outbound_url)
+                response = await send_outbound_http_request(
+                    client,
+                    "GET",
+                    url,
+                    params=remaining_params,
+                    headers=headers,
+                )
             elif method in ["POST", "PUT", "PATCH", "DELETE"]:
-                # Default to JSON body for non-GET
-                response = await client.request(method, url, json=remaining_params, headers=headers)
+                validate_agent_outbound_url(url)
+                response = await send_outbound_http_request(
+                    client,
+                    method,
+                    url,
+                    json=remaining_params,
+                    headers=headers,
+                )
             else:
                 raise UnsupportedMethodError(method)
 

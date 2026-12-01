@@ -467,12 +467,41 @@ async def login(
     
     # 1. API Key Login
     if request.api_key:
+        client_ip = AuthService.resolve_rate_limit_source(http_request)
+        try:
+            locked = await AuthService.is_api_key_login_locked(
+                request.api_key, client_ip
+            )
+        except RateLimitUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="登录保护暂不可用，请稍后再试",
+            ) from exc
+        if locked:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "登录失败次数过多，请在 "
+                    f"{AuthService.LOGIN_FAILURE_WINDOW_SECONDS // 60} 分钟后重试"
+                ),
+            )
+
         user = await AuthService.verify_api_key(request.api_key, db=db)
         if not user:
+            try:
+                await AuthService.record_api_key_login_failure(
+                    request.api_key, client_ip
+                )
+            except RateLimitUnavailableError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="登录保护暂不可用，请稍后再试",
+                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="无效的 API Key"
             )
+        await AuthService.clear_api_key_login_failures(request.api_key, client_ip)
         user_id = int(user["user_id"])
         if await _user_requires_two_factor(user, user_id, db):
             return await _two_factor_required_login_payload(user_id, user)

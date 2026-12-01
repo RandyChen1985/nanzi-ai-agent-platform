@@ -465,8 +465,10 @@ async def web_renderer_and_snapshot(url: str) -> str:
                 user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             )
             page = await context.new_page()
-            
-            await page.goto(url, wait_until="networkidle", timeout=25000)
+
+            from app.services.ai.tools.outbound_http_guard import goto_public_page
+
+            await goto_public_page(page, url, wait_until="networkidle", timeout=25000)
             await page.screenshot(path=snapshot_path, full_page=False)
             
             html_content = await page.content()
@@ -540,8 +542,12 @@ async def fetch_static_web_url(url: str) -> str:
         headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
+        from app.services.ai.tools.outbound_http_guard import send_outbound_http_request
+
         async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
-            response = await client.get(url, headers=headers, follow_redirects=True)
+            response = await send_outbound_http_request(
+                client, "GET", url, headers=headers
+            )
             
             # 1. 应对 JSON 数据接口
             content_type = response.headers.get("Content-Type", "").lower()
@@ -637,13 +643,14 @@ def _parse_baidu_serp_html(html_content: str, max_results: int) -> List[Dict[str
 async def _extract_content_from_baidu_link(baidu_link: str) -> Optional[dict]:
     try:
         import httpx
-        from app.services.ai.tools.system_tools import validate_url
+        from app.services.ai.tools.outbound_http_guard import send_outbound_http_request
 
         headers = {"User-Agent": _BAIDU_SEARCH_USER_AGENT}
         async with httpx.AsyncClient(timeout=6.0, trust_env=False) as client:
-            response = await client.get(baidu_link, headers=headers, follow_redirects=True)
+            response = await send_outbound_http_request(
+                client, "GET", baidu_link, headers=headers
+            )
             real_url = str(response.url)
-            validate_url(real_url)
 
             soup = BeautifulSoup(response.text, "html.parser")
             for script_or_style in soup(["script", "style", "header", "footer", "nav", "iframe"]):
@@ -732,7 +739,11 @@ async def web_search_baidu_raw(query: str, max_results: int = 3) -> List[Dict[st
                 user_agent=_BAIDU_SEARCH_USER_AGENT,
             )
             page = await context.new_page()
-            await page.goto(search_url, wait_until="domcontentloaded", timeout=20000)
+            from app.services.ai.tools.outbound_http_guard import goto_public_page
+
+            await goto_public_page(
+                page, search_url, wait_until="domcontentloaded", timeout=20000
+            )
             try:
                 await page.wait_for_selector("#content_left", timeout=8000)
             except Exception as select_err:
@@ -766,8 +777,12 @@ async def web_search_baidu_http_raw(
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
     try:
-        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=True) as client:
-            response = await client.get(search_url, headers=headers)
+        from app.services.ai.tools.outbound_http_guard import send_outbound_http_request
+
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+            response = await send_outbound_http_request(
+                client, "GET", search_url, headers=headers
+            )
             response.raise_for_status()
             html_content = response.text
     except Exception as e:
@@ -909,8 +924,12 @@ async def web_search_bing_http_raw(
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
     try:
-        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=True) as client:
-            response = await client.get(search_url, headers=headers)
+        from app.services.ai.tools.outbound_http_guard import send_outbound_http_request
+
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+            response = await send_outbound_http_request(
+                client, "GET", search_url, headers=headers
+            )
             response.raise_for_status()
             html_content = response.text
     except Exception as e:

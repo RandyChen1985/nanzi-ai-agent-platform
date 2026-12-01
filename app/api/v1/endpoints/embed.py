@@ -12,7 +12,7 @@ from app.services.wechat_miniprogram_service import (
     warn_if_new_account_burst,
 )
 from app.schemas.response import StandardResponse
-from app.core.rate_limit import hit_rate_limit
+from app.core.rate_limit import RateLimitUnavailableError, hit_rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +32,12 @@ MINIPROGRAM_APPID_RATE_LIMIT_PER_MINUTE = 600
 
 
 async def _enforce_rate_limit(key: str, limit: int) -> None:
-    """超限直接 429。调用点必须在业务 try 之外——HTTPException 也是 Exception。"""
-    if await hit_rate_limit(key, limit):
-        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+    """超限直接 429；Redis 不可用 fail-closed → 503。调用点必须在业务 try 之外。"""
+    try:
+        if await hit_rate_limit(key, limit, fail_closed=True):
+            raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+    except RateLimitUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="访问保护暂不可用，请稍后再试") from exc
 
 
 class CreateTicketRequest(BaseModel):

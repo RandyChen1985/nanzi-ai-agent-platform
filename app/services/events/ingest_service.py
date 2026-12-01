@@ -22,6 +22,7 @@ from app.schemas.event_ingress import IngestResult
 from app.services.events.dispatch_queue import enqueue_event_dispatch
 from app.services.events.mapping_engine import MappingSpec, StandardEvent, apply_mapping
 from app.services.events.verify import EventVerifyError, verify_hmac_sha256
+from app.utils.masking import mask_sensitive_data
 
 logger = logging.getLogger(__name__)
 
@@ -146,9 +147,12 @@ def _raw_preview(body: bytes) -> str:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
         text = body.decode("utf-8", errors="replace")
-    if len(text) <= _RAW_PREVIEW_MAX:
-        return text
-    return text[:_RAW_PREVIEW_MAX]
+    masked = mask_sensitive_data(text)
+    if not isinstance(masked, str):
+        masked = json.dumps(masked, ensure_ascii=False)
+    if len(masked) <= _RAW_PREVIEW_MAX:
+        return masked
+    return masked[:_RAW_PREVIEW_MAX]
 
 
 async def _load_enabled_source(

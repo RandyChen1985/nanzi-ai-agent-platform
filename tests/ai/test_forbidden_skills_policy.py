@@ -168,12 +168,16 @@ async def test_policy_is_disabled_for_admins():
 
 
 @pytest.mark.asyncio
-async def test_policy_failure_degrades_instead_of_raising():
-    """策略不可用时不抛异常：与 list_skill_metas 的降级风格一致（返回空集合）。"""
-    from app.services.ai.skills.policy import get_forbidden_skill_ids
+async def test_policy_failure_raises_fail_closed():
+    """策略查询失败须 fail-closed，与命令/工具侧 CommandPolicyUnavailable 同向。"""
+    from app.services.ai.skills.policy import (
+        ForbiddenSkillPolicyUnavailable,
+        get_forbidden_skill_ids,
+    )
 
     with patch("app.core.orm.AsyncSessionLocal", side_effect=RuntimeError("db down")):
-        assert await get_forbidden_skill_ids(1) == set()
+        with pytest.raises(ForbiddenSkillPolicyUnavailable):
+            await get_forbidden_skill_ids(1)
 
 
 @pytest.mark.asyncio

@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.app_open_access import require_app_caller
 from app.core.dependencies import get_current_user, require_admin
 from app.core.orm import get_db_session
-from app.core.rate_limit import hit_rate_limit
+from app.core.rate_limit import RateLimitUnavailableError, hit_rate_limit
 from app.services.auth_service import AuthService
 from app.models.app_catalog import (
     APP_TYPES,
@@ -425,10 +425,18 @@ async def exchange_external_token(request: Request, body: ExternalTokenRequest):
     **安全**：返回的 ``act_`` **不能**直接调任意 Portal API；须立刻调用
     ``POST /external-session`` 升成 HttpOnly ``portal_session``，并吊销 ``act_``。
     """
-    if await hit_rate_limit(
-        _client_rate_key(request, "app_center:external_token"),
-        _EXTERNAL_TOKEN_RATE_LIMIT,
-    ):
+    try:
+        over_limit = await hit_rate_limit(
+            _client_rate_key(request, "app_center:external_token"),
+            _EXTERNAL_TOKEN_RATE_LIMIT,
+            fail_closed=True,
+        )
+    except RateLimitUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "rate_limit_unavailable", "message": "访问保护暂不可用，请稍后再试"},
+        ) from exc
+    if over_limit:
         raise HTTPException(
             status_code=429,
             detail={"code": "rate_limited", "message": "换票过于频繁，请稍后再试"},
@@ -459,10 +467,18 @@ async def bootstrap_external_session(
     外链前端不得把 ``act_`` 当长期 Bearer 存 localStorage；正确路径是换票后立刻
     调本接口，之后只靠 Cookie 访问门户 API（与密码登录同一会话模型）。
     """
-    if await hit_rate_limit(
-        _client_rate_key(request, "app_center:external_session"),
-        _EXTERNAL_SESSION_RATE_LIMIT,
-    ):
+    try:
+        over_limit = await hit_rate_limit(
+            _client_rate_key(request, "app_center:external_session"),
+            _EXTERNAL_SESSION_RATE_LIMIT,
+            fail_closed=True,
+        )
+    except RateLimitUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "rate_limit_unavailable", "message": "访问保护暂不可用，请稍后再试"},
+        ) from exc
+    if over_limit:
         raise HTTPException(
             status_code=429,
             detail={"code": "rate_limited", "message": "会话升级过于频繁，请稍后再试"},

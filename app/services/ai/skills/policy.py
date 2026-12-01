@@ -1,6 +1,7 @@
 """禁用公共技能：策略集合读取、同步读缓存与显式挂载过滤。
 
-与 ``forbidden_tools`` 同源：都从 ``ResourcePermission`` 读、都跳过 admin、失败降级不抛。
+与 ``forbidden_tools`` / 命令黑名单同源：都从 ``ResourcePermission`` 读、都跳过 admin；
+权限查询失败抛 ``ForbiddenSkillPolicyUnavailable``（fail-closed，与 ``CommandPolicyUnavailable`` 同向）。
 差异只在于拦截点更多——注入（清单/扫描/点名）、工具读写、会话工作区物化、显式挂载，
 以及**原生文件工具（Read/Glob/Grep）与 /api/v1/chat/fs 的读判定**。
 
@@ -33,6 +34,10 @@ from app.utils.skill_metadata import (
 logger = logging.getLogger(__name__)
 
 FORBIDDEN_SKILL_RESOURCE_TYPE = "forbidden_skill"
+
+
+class ForbiddenSkillPolicyUnavailable(RuntimeError):
+    """禁用技能策略查询失败：调用方应 fail-closed（与 ``CommandPolicyUnavailable`` 同向）。"""
 
 # 同步读缓存的绝对有效期（秒）。它只是"最后一次异步查询结果"的副本，而每个真正的
 # 判定边界（会话开始、/api/v1/chat/fs 请求、原生文件工具调用）都会先异步刷新一遍
@@ -327,8 +332,12 @@ async def prime_forbidden_skill_cache(
         return
     try:
         await get_forbidden_skill_ids(user_id, resolved_agent, scope=scope)
+    except ForbiddenSkillPolicyUnavailable:
+        logger.warning(
+            "[forbidden] Cache priming failed; platform skill reads may fail closed until retry",
+            exc_info=True,
+        )
     except Exception:
-        # get_forbidden_skill_ids 自身已吞掉查询异常；这里只兜住身份解析都失败的情况
         logger.warning(
             "[forbidden] Cache priming failed; platform skill reads may fail closed until retry",
             exc_info=True,
@@ -342,9 +351,8 @@ async def get_forbidden_skill_ids(
 
     - 管理员不受限（与工具禁用一致：``roles`` 含 admin 或 ctx.is_admin 直接放行）
     - 无用户身份时返回空集合，但**留 warning 日志**（否则无法区分"没禁"与"没身份所以没查"）
-    - 查询失败返回空集合 + error 日志。这里刻意**不**跟随工具/命令侧的 fail-closed：
-      工具拒绝的是"这一次调用"，代价有限；技能侧一旦 fail-closed，权限服务抖动会让该用户
-      **整个技能清单**不可用，代价与收益不对称。方向不同是刻意的取舍，用 error 级别保证可告警。
+    - 查询失败抛 ``ForbiddenSkillPolicyUnavailable``（与工具/命令侧 fail-closed 一致）；
+      失败**不写缓存**，避免把空集合锁进 TTL。UI 列表等入口可自行 catch 后降级展示。
     - ``scope="personal"`` 走个人口径：禁用集合是"平台发布的那一份"的清单，个人技能永远不在
       其中，因此**直接返回空集且不查库**——个人技能不能用公共技能 id 去查禁用集合/白名单，
       同名时会把公共技能的禁用状态串到个人技能上。空集同时写进个人维缓存，让同步读判定
@@ -396,11 +404,12 @@ async def get_forbidden_skill_ids(
         # 失败**不写缓存**，让下一次调用真实重试，而不是把"空集合"锁在 TTL 里。
         remember_forbidden_skill_ids(user_id, forbidden, agent_id, scope)
         return forbidden
-    except Exception:
+    except Exception as exc:
         logger.exception(
-            "[forbidden] Failed to resolve forbidden skills for user %s; failing open", user_id
+            "[forbidden] Failed to resolve forbidden skills for user %s; policy unavailable",
+            user_id,
         )
-        return set()
+        raise ForbiddenSkillPolicyUnavailable(str(exc)) from exc
 
 
 def drop_forbidden_skill_items(

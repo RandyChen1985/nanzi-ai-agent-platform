@@ -11,7 +11,7 @@ services:
     env_file:
       - .env
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     volumes:
       # 请将下面的 /path/to/your/oracle/instantclient 替换为您宿主机上实际的 Oracle 客户端路径
       - /app/nanzi-aiagent/lib/instantclient_19_30:/opt/oracle/instantclient
@@ -78,7 +78,8 @@ services:
       # 不填则使用后端代码默认值；一旦填写，SSO_API_URL 必须是绝对地址——
       # 用户列表接口由它派生（同域不同 path），写成相对路径会在启动后抛 ValueError。
       - SSO_API_URL=${SSO_API_URL:-https://yovole.net/api/v1/user/check/login}
-      - SSO_ACCESS_TOKEN=${SSO_ACCESS_TOKEN:-laplace}
+      # 勿使用 laplace 等弱默认：生产须显式配置 SSO_ACCESS_TOKEN
+      - SSO_ACCESS_TOKEN=${SSO_ACCESS_TOKEN:-}
       - SSO_REQUEST_SYSTEM=${SSO_REQUEST_SYSTEM:-NANZI_AI_AGENT_PLATFORM}
       - SSO_REQUEST_BUSINESS=${SSO_REQUEST_BUSINESS:-USER-LOGIN}
       - SSO_TIMEOUT=${SSO_TIMEOUT:-30}

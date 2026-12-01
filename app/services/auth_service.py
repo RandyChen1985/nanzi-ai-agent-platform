@@ -458,6 +458,122 @@ class AuthService:
         except Exception as exc:
             logger.warning("清除登录失败次数失败: %s", exc)
 
+    # --- API Key 登录暴力破解防护 ---
+    # 与密码登录共用阈值/窗口；键名用 Key 指纹（不落明文）+ 可选可信来源地址。
+
+    @staticmethod
+    def api_key_login_fingerprint(api_key: str) -> str:
+        manager = get_api_key_manager()
+        return manager.hash_api_key(api_key or "")
+
+    @staticmethod
+    def _api_key_login_failure_key(fingerprint: str) -> str:
+        return f"auth:api_key_login_fail:{(fingerprint or '').strip()}"
+
+    @staticmethod
+    def _api_key_login_ip_key(client_ip: str) -> str:
+        return f"auth:api_key_login_ip:{(client_ip or 'unknown').strip()}"
+
+    @staticmethod
+    async def _read_guard_failure_count(redis_key: str) -> int:
+        from app.core.rate_limit import RateLimitUnavailableError
+
+        redis = await AuthService._login_guard_redis()
+        try:
+            value = await redis.get(redis_key)
+        except RateLimitUnavailableError:
+            raise
+        except Exception as exc:
+            logger.warning("读取 API Key 登录失败次数失败: %s", exc)
+            raise RateLimitUnavailableError("api key login guard redis read failed") from exc
+        if value is None:
+            return 0
+        text = value.decode("utf-8") if isinstance(value, bytes) else str(value)
+        try:
+            return int(text)
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    async def _incr_guard_failure(redis_key: str) -> int:
+        from app.core.rate_limit import RateLimitUnavailableError
+
+        redis = await AuthService._login_guard_redis()
+        try:
+            count = int(await redis.incr(redis_key))
+            if count == 1:
+                await redis.expire(redis_key, AuthService.LOGIN_FAILURE_WINDOW_SECONDS)
+            elif hasattr(redis, "ttl"):
+                try:
+                    ttl = await redis.ttl(redis_key)
+                    if ttl == -1:
+                        await redis.expire(redis_key, AuthService.LOGIN_FAILURE_WINDOW_SECONDS)
+                except Exception:
+                    pass
+            return count
+        except RateLimitUnavailableError:
+            raise
+        except Exception as exc:
+            logger.warning("记录 API Key 登录失败次数失败: %s", exc)
+            raise RateLimitUnavailableError("api key login guard redis write failed") from exc
+
+    @staticmethod
+    async def is_api_key_login_locked(
+        api_key: str, client_ip: Optional[str] = None
+    ) -> bool:
+        fp_key = AuthService._api_key_login_failure_key(
+            AuthService.api_key_login_fingerprint(api_key)
+        )
+        if (
+            await AuthService._read_guard_failure_count(fp_key)
+            >= AuthService.LOGIN_FAILURE_LIMIT
+        ):
+            return True
+        if not client_ip:
+            return False
+        ip_key = AuthService._api_key_login_ip_key(client_ip)
+        return (
+            await AuthService._read_guard_failure_count(ip_key)
+            >= AuthService.LOGIN_FAILURE_LIMIT
+        )
+
+    @staticmethod
+    async def record_api_key_login_failure(
+        api_key: str, client_ip: Optional[str] = None
+    ) -> None:
+        fp_key = AuthService._api_key_login_failure_key(
+            AuthService.api_key_login_fingerprint(api_key)
+        )
+        await AuthService._incr_guard_failure(fp_key)
+        if client_ip:
+            await AuthService._incr_guard_failure(
+                AuthService._api_key_login_ip_key(client_ip)
+            )
+
+    @staticmethod
+    async def clear_api_key_login_failures(
+        api_key: str, client_ip: Optional[str] = None
+    ) -> None:
+        try:
+            redis = await get_redis()
+        except Exception as exc:
+            logger.warning("清除 API Key 登录失败次数时 Redis 不可用: %s", exc)
+            return
+        if not redis:
+            return
+        keys = [
+            AuthService._api_key_login_failure_key(
+                AuthService.api_key_login_fingerprint(api_key)
+            )
+        ]
+        if client_ip:
+            keys.append(AuthService._api_key_login_ip_key(client_ip))
+        for key in keys:
+            try:
+                await redis.delete(key)
+            except Exception as exc:
+                logger.warning("清除 API Key 登录失败次数失败 key=%s: %s", key, exc)
+
     # --- 注册申请限流 ---
     # 注册是公开接口（无鉴权），防止被脚本刷满待审核列表。三层结构：
     #   ① 账号名 3 次/小时 —— 拓扑无关，主力；

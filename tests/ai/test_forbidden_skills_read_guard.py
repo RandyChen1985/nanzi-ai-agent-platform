@@ -268,10 +268,13 @@ async def test_query_failure_fails_closed_on_skill_body(skills_root, caplog, mon
     monkeypatch.setattr(
         skill_policy, "_blocking_prime_forbidden_skill_cache", lambda *_a, **_k: None
     )
+    from app.services.ai.skills.policy import ForbiddenSkillPolicyUnavailable
+
     with patch("app.core.orm.AsyncSessionLocal", side_effect=RuntimeError("db down")), caplog.at_level(
         logging.ERROR, logger="app.services.ai.skills.policy"
     ):
-        assert await skill_policy.get_forbidden_skill_ids(1) == set()
+        with pytest.raises(ForbiddenSkillPolicyUnavailable):
+            await skill_policy.get_forbidden_skill_ids(1)
 
     assert any(
         "Failed to resolve forbidden skills" in record.getMessage() for record in caplog.records
@@ -282,10 +285,9 @@ async def test_query_failure_fails_closed_on_skill_body(skills_root, caplog, mon
 
 @pytest.mark.asyncio
 async def test_failed_refresh_keeps_the_last_known_set(skills_root):
-    """已经拿到过的禁用集合不会因为一次查询失败就被清空。
+    """已经拿到过的禁用集合不会因为一次查询失败就被清空或覆写。
 
-    这是刻意的取舍：若失败即写空集合，那么"让权限查询失败"就成了一条自我解禁的路径。
-    失败只保留旧值（最多活到 TTL 到期），冷缓存才走"未命中即放行"。
+    刷新失败会抛 ``ForbiddenSkillPolicyUnavailable`` 且不写缓存，同步读路径仍可用上次成功结果。
     """
     with patch("app.core.orm.AsyncSessionLocal", return_value=_fake_session()), _permission_patch(
         ["gamma"]
@@ -293,7 +295,8 @@ async def test_failed_refresh_keeps_the_last_known_set(skills_root):
         await skill_policy.get_forbidden_skill_ids(1)
 
     with patch("app.core.orm.AsyncSessionLocal", side_effect=RuntimeError("db down")):
-        await skill_policy.get_forbidden_skill_ids(1)
+        with pytest.raises(skill_policy.ForbiddenSkillPolicyUnavailable):
+            await skill_policy.get_forbidden_skill_ids(1)
 
     assert skill_policy.get_cached_forbidden_skill_ids(1) == frozenset({"gamma"})
     assert fs_access.is_runtime_path_allowed(str(skills_root / "gamma" / "SKILL.md"), USER_INFO) is False

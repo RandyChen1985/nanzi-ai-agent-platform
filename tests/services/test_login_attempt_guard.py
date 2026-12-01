@@ -120,4 +120,7 @@ async def test_password_login_endpoint_actually_enforces_lockout():
     assert "AuthService.is_login_locked" in source
     assert "AuthService.record_login_failure" in source
     assert "AuthService.clear_login_failures" in source
+    assert "AuthService.is_api_key_login_locked" in source
+    assert "AuthService.record_api_key_login_failure" in source
+    assert "AuthService.clear_api_key_login_failures" in source
     assert "RateLimitUnavailableError" in source

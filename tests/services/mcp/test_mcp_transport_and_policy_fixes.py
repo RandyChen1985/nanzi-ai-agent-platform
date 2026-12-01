@@ -285,9 +285,11 @@ def test_same_site_submission_rejects_null_origin(monkeypatch):
     from app.api import mcp_platform
 
     monkeypatch.setattr(mcp_platform, "_base_url", lambda: "https://mcp.example.com")
+    req_missing = SimpleNamespace(headers={})
     req_null = SimpleNamespace(headers={"origin": "null"})
     req_evil = SimpleNamespace(headers={"origin": "https://evil.example.com"})
     req_ok = SimpleNamespace(headers={"origin": "https://mcp.example.com"})
+    assert mcp_platform._same_site_submission(req_missing) is False
     assert mcp_platform._same_site_submission(req_null) is False
     assert mcp_platform._same_site_submission(req_evil) is False
     assert mcp_platform._same_site_submission(req_ok) is True

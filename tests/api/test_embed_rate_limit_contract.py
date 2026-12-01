@@ -25,8 +25,11 @@ def _src() -> str:
 
 def test_rate_limit_helper_returns_429():
     src = _src()
-    assert "from app.core.rate_limit import hit_rate_limit" in src
+    assert "hit_rate_limit" in src
+    assert "RateLimitUnavailableError" in src
+    assert "fail_closed=True" in src
     assert "status_code=429" in src
+    assert "status_code=503" in src
 
 
 def test_ticket_creation_is_rate_limited_before_try():
