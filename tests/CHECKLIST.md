@@ -1759,3 +1759,9 @@ C7 落地时只走到「提交 → 待审批 → 批准」，剩下的路没走�
 | 项 | 主要文件 | 说明 | 验证 | 日期 |
 |---|---|---|---|---|
 | 画布（Markdown/HTML 预览）页签栏两端对齐 | 前端：`frontend/src/components/embed/ChatCanvas.vue`；测试：`tests/frontend/test_canvas_share_and_reader_contract.py`（同步布局断言） | **需求来源（用户截图）**：「canvas 的这个，效果和预览、源码的这个居左显示，放大缩小的居右显示」。**原状**：页签栏 `justify-center` 让「效果预览 / 源代码」居中，字号/行宽控件用 `absolute right-3` 撑到右侧——中间留白随窗口宽度漂移，页签看起来忽左忽右；两个控件分属两套定位机制。**改法**：容器改 `justify-between`；视图切换成为 flex 首个子元素（靠左）；保存按钮与字号/行宽收进 `ml-auto flex shrink-0` 右组（缩放去掉绝对定位回到正常流），右组内部顺序为「保存 → A−/100%/A+ → ↔」。**验证**：既有契约「阅读控件必须在页签栏而非顶栏」改为钉住新形态（`justify-between` + 右组 + 不再 absolute + 页签在右组之前）；`tests/frontend -k canvas` **100 passed / 1 skipped**；前端契约全量通过；`vue-tsc -b` exit 0。**未做**：未跑 `./dev.sh`，实际观感待重启后验收。 | 2026-12-01 |
+
+## 2026-12-01 全量测试基线：同步两条「产品已改、测试未跟上」的用例
+
+| 项 | 主要文件 | 说明 | 验证 | 日期 |
+|---|---|---|---|---|
+| 后端全量 2 条基线失败同步 | `tests/services/test_platform_database_dialect_sql.py`、`tests/services/test_sandbox_skill_seed_fingerprint.py` | **背景**：PR #349 合并后跑全量（17163 passed / 13 skipped / **2 failed**），用 `git merge-base --is-ancestor` 确认两个引入提交（`93bd550a` 启动链超时兜底、`e29b4af5` Docker 孤儿清理）都是合并前 main 的祖先——属既有失败，与本次改动无关，但会把基线染红。**① 调度 jobstore**：产品侧 `_build_jobstore_url()` 现在读 `settings.DATABASE_CONNECT_TIMEOUT`（拼 `connect_timeout`）与 `settings.normalized_database_type`（pg 分支不加 pymysql 专属的 read/write_timeout），而测试的假 `SimpleNamespace` 只给了 `DATABASE_SYNC_URL`/`MYSQL_POOL_RECYCLE` → `AttributeError`；补齐两个字段并断言 URL 带上 `?connect_timeout=10`。**② Docker 标签过滤**：Docker `/containers/json` 的 `filters` 是 `map[string][]string`，aiodocker 不像 docker-py 那样调 `clean_filters`，传标量字符串会被序列化成非数组 JSON、Daemon 直接 400（孤儿清理与标签反查全失效），产品侧新增 `_docker_workspace_label_filters()` 恒返回单元素列表；测试断言从字符串改为 `{"label": ["agentscope.workspace=true"]}`。产品代码零改动。**验证**：两个文件 **76 passed**；后端全量复跑 0 failed。 | 2026-12-01 |
