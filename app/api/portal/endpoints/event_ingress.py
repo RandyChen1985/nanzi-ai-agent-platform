@@ -34,6 +34,7 @@ from app.schemas.event_ingress import (
     EventSourceListData,
     EventSourceOut,
     EventSourceUpdate,
+    IpPolicyRule,
     InboundEventListData,
     InboundEventOut,
     MappingAssistOut,
@@ -92,9 +93,18 @@ def mask_secret_ref_for_api(secret_ref: Optional[str]) -> Optional[str]:
     return secret_ref
 
 
+def _map_ip_policy(json_val: Any) -> Optional[List[IpPolicyRule]]:
+    if json_val is None:
+        return None
+    if not isinstance(json_val, list):
+        return None
+    return [IpPolicyRule.model_validate(entry) for entry in json_val]
+
+
 def _source_out(row: EventSource) -> EventSourceOut:
     out = EventSourceOut.model_validate(row)
     out.secret_ref = mask_secret_ref_for_api(row.secret_ref)
+    out.ip_policy = _map_ip_policy(row.ip_policy_json)
     return out
 
 
@@ -572,6 +582,17 @@ async def update_event_source(
     if "verify_prefix" in data:
         raw_prefix = data["verify_prefix"]
         data["verify_prefix"] = (raw_prefix or "").strip() or None
+    if "ip_policy" in data:
+        from app.services.events.ip_policy import normalize_ip_policy
+
+        try:
+            raw_policy = data.pop("ip_policy")
+            if raw_policy is None:
+                data["ip_policy_json"] = None
+            else:
+                data["ip_policy_json"] = normalize_ip_policy(raw_policy)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     for key, value in data.items():
         setattr(row, key, value)
     row.updated_at = datetime.utcnow()
