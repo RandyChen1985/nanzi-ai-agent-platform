@@ -84,3 +84,4 @@ def test_assert_ip_allowed_pass_and_deny():
     err = exc_info.value
     assert err.code == "ip_denied"
     assert err.matched_rule == "default_deny"
+    assert err.message == "来源 IP 未在允许范围内"

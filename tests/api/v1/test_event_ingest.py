@@ -232,8 +232,7 @@ async def test_ingest_empty_ip_policy_403(client: AsyncClient, seeded_source_and
         },
     )
     assert resp.status_code == 403, resp.text
-    detail = resp.json()["detail"]
-    assert "not allowed" in detail.lower() or "未在允许范围内" in detail
+    assert resp.json()["detail"] == "来源 IP 未在允许范围内"
 
 
 @pytest.mark.asyncio

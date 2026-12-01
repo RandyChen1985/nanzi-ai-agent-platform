@@ -113,8 +113,6 @@ const outcomeQueries = ref<OutcomeQueryLog[]>([])
 const outcomeQueriesLoading = ref(false)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
-const enabledCount = computed(() => sources.value.filter((s) => s.enabled).length)
-
 const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
   { value: 'queued', label: '排队中' },
@@ -459,8 +457,9 @@ function handleOpsHelpAction(type: 'create' | 'create-template' | 'inbound' | 'o
 
 onMounted(() => {
   syncTabFromRoute()
+  // 直达 ?tab=inbound 也要拉来源，顶 Tab「事件来源」徽标才不是 0
+  void loadSources()
   if (activeTab.value === 'inbound') void loadEvents()
-  else void loadSources()
 })
 </script>
 
@@ -541,7 +540,7 @@ onMounted(() => {
               : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
           "
         >
-          {{ sources.length || enabledCount || 0 }}
+          {{ sources.length }}
         </span>
       </button>
       <button

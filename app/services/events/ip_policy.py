@@ -132,6 +132,6 @@ def assert_ip_allowed(client_ip: str, policy: list | None) -> str:
 
     raise IpPolicyError(
         code="ip_denied",
-        message="client IP is not allowed by source policy",
+        message="来源 IP 未在允许范围内",
         matched_rule=matched_rule,
     )
