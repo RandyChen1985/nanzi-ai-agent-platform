@@ -940,3 +940,416 @@ async def test_sub_agent_call_reuses_delegable_snapshot_without_full_resolution(
     mock_stages.assert_not_awaited()
     # 快路径只查目标生效配置；caller（用于白名单）延后到未命中分支，这里不应被查
     mock_get_active_config.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# 委派执行深水区修复：并发审批冲突 / bound_only 隔离 / 附件与浏览器透传 / batch 协议 / 重试回滚
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_concurrent_permission_request_returns_error_and_rolls_back_attempt():
+    """并发第二路审批被单槽拦截时必须返回 error（不可伪装成等待授权），并退回签名与次数。"""
+    import asyncio
+    from app.core.context import DelegableAgentSnapshot
+    from app.services.ai.tools.agent_delegate_tool import (
+        PERMISSION_PENDING_SUB_AGENT_RESULT_MESSAGE,
+        _consume_sub_agent_stream,
+    )
+
+    # 1. 流消费层：已有一路占用审批卡时，第二路必须以 error 终止并标出 concurrent_card_rejected
+    eq = asyncio.Queue()
+    stream_ctx = AgentContext(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        event_queue=eq,
+        delegation_pending_permissions={"subrun_other": "pending"},
+    )
+    out_state: dict = {}
+
+    async def second_stream():
+        yield {"type": "permission_required", "permission_request_id": "perm_2"}
+
+    text, interrupt = await _consume_sub_agent_stream(
+        second_stream(),
+        main_ctx=stream_ctx,
+        sub_display_name="运维专家",
+        subagent_metadata={"display_name": "运维专家", "run_id": "subrun_second"},
+        out_state=out_state,
+    )
+    assert interrupt == "error"
+    assert "同一时刻只允许一张审批卡" in text
+    assert out_state.get("concurrent_card_rejected") is True
+    assert eq.empty()
+
+    # 2. 端到端 sub_agent_call：返回真实拒绝文案（不冒充已弹窗等待授权），并退回签名与次数
+    target_cfg = ChatConfig(
+        agent_id="agent-ops",
+        agent_name="ops-expert",
+        agent_display_name="运维专家",
+        model_name="gpt-4o",
+        temperature=0.3,
+        system_prompt="ops",
+        tools=[],
+        capabilities=["general"],
+    )
+
+    class FakePermExecutor:
+        async def execute(self, history):
+            yield {"type": "permission_required", "permission_request_id": "perm_2"}
+
+    main_ctx = AgentContext(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        user_id=1,
+        is_admin=True,
+        conversation_id="conv-perm-conflict",
+        delegation_pending_permissions={"subrun_other": "pending"},
+        delegable_agents_snapshot=[
+            DelegableAgentSnapshot(id="agent-ops", name="ops-expert", display_name="运维专家")
+        ],
+    )
+    set_agent_context(main_ctx)
+    fake_db_cm = MagicMock()
+    fake_db_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+    fake_db_cm.__aexit__ = AsyncMock(return_value=False)
+    try:
+        with (
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.refresh_delegation_limits_from_config",
+                AsyncMock(),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_timeout_seconds",
+                AsyncMock(return_value=60.0),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_result_max_chars",
+                AsyncMock(return_value=8000),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AsyncSessionLocal",
+                return_value=fake_db_cm,
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AgentManagerService.get_active_agent_config",
+                AsyncMock(return_value=target_cfg),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._dispatch_sub_agent_executor",
+                AsyncMock(return_value=FakePermExecutor()),
+            ),
+        ):
+            out = await sub_agent_call.func(agent_name="ops-expert", query="重启测试服务")
+    finally:
+        set_agent_context(None)
+
+    assert "同一时刻只允许一张审批卡" in out
+    assert not out.startswith(PERMISSION_PENDING_SUB_AGENT_RESULT_MESSAGE)
+    # 并发占位被拒：签名和次数均已回滚，允许稍后重委派同一任务
+    assert main_ctx.delegation_call_counts == {}
+    assert main_ctx.delegation_agent_call_counts == {}
+
+
+@pytest.mark.asyncio
+async def test_bound_only_sub_agent_isolates_dataset_ids_and_inherits_rag_params():
+    """bound_only 知识库子智能体不得混入主会话 dataset_ids，并应归一化透传嵌套 rag_params。"""
+    from app.core.context import DelegableAgentSnapshot, get_current_agent_context
+    from app.services.ai.knowledge_utils import resolve_bound_dataset_ids
+
+    kb_hr = "a" * 32
+    kb_main_other = "b" * 32
+    kb_main_selected = "c" * 32
+
+    target_cfg = ChatConfig(
+        agent_id="agent-hr-kb",
+        agent_name="hr-kb",
+        agent_display_name="HR制度专家",
+        model_name="gpt-4o",
+        temperature=0.2,
+        system_prompt="hr",
+        tools=[],
+        capabilities=["knowledge_base"],
+        engine_config={
+            "scope_gate": "bound_only",
+            "dataset_ids": [kb_hr],
+            "rag_params": {"similarity_threshold": 0.45, "top_k": 8},
+        },
+    )
+
+    observed: dict = {}
+
+    class CapturingExecutor:
+        async def execute(self, history):
+            sub_ctx = get_current_agent_context()
+            observed["dataset_ids"] = list(sub_ctx.dataset_ids)
+            observed["knowledge_dataset_ids"] = list(sub_ctx.knowledge_dataset_ids)
+            observed["current_turn_kb"] = list(sub_ctx.current_turn_knowledge_dataset_ids or [])
+            observed["engine_dataset_ids"] = list((sub_ctx.engine_config or {}).get("dataset_ids") or [])
+            observed["rag_params"] = dict(sub_ctx.rag_params or {})
+            observed["resolved_bound"] = resolve_bound_dataset_ids()
+            yield {"content": "年假规定已查到"}
+
+    main_ctx = AgentContext(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        user_id=1,
+        is_admin=True,
+        conversation_id="conv-bound-only",
+        dataset_ids=[kb_main_other, kb_main_selected],
+        knowledge_dataset_ids=[kb_main_selected],
+        current_turn_knowledge_dataset_ids=[kb_main_selected],
+        delegable_agents_snapshot=[
+            DelegableAgentSnapshot(id="agent-hr-kb", name="hr-kb", display_name="HR制度专家")
+        ],
+    )
+    set_agent_context(main_ctx)
+    fake_db_cm = MagicMock()
+    fake_db_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+    fake_db_cm.__aexit__ = AsyncMock(return_value=False)
+    fake_store = MagicMock(save=AsyncMock(), load=AsyncMock(return_value=[]))
+    try:
+        with (
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.refresh_delegation_limits_from_config",
+                AsyncMock(),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_timeout_seconds",
+                AsyncMock(return_value=60.0),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_result_max_chars",
+                AsyncMock(return_value=8000),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AsyncSessionLocal",
+                return_value=fake_db_cm,
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AgentManagerService.get_active_agent_config",
+                AsyncMock(return_value=target_cfg),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._dispatch_sub_agent_executor",
+                AsyncMock(return_value=CapturingExecutor()),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.DelegationSessionStore.from_runtime",
+                AsyncMock(return_value=fake_store),
+            ),
+        ):
+            out = await sub_agent_call.func(agent_name="hr-kb", query="年假有几天")
+    finally:
+        set_agent_context(None)
+
+    assert "年假规定已查到" in out
+    assert observed["dataset_ids"] == [kb_hr]
+    assert observed["engine_dataset_ids"] == [kb_hr]
+    assert observed["knowledge_dataset_ids"] == []
+    assert observed["current_turn_kb"] == []
+    assert observed["resolved_bound"] == [kb_hr]
+    assert observed["rag_params"]["similarity_threshold"] == 0.45
+    assert observed["rag_params"]["top_k"] == 8
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_inherits_attachments_and_batch_syncs_browser_session_id():
+    """sub_ctx 应透传附件白名单与 browser_session_id，且 batch 执行的新 browser_session_id 须回写 main_ctx。"""
+    import asyncio
+    from app.core.context import DelegableAgentSnapshot, get_current_agent_context
+    from app.services.ai.tools.agent_delegate_tool import sub_agent_batch_call
+
+    target_cfg = ChatConfig(
+        agent_id="agent-doc",
+        agent_name="doc-analyst",
+        agent_display_name="文档分析专家",
+        model_name="gpt-4o",
+        temperature=0.2,
+        system_prompt="doc",
+        tools=[],
+        capabilities=["general"],
+    )
+
+    captured: dict = {}
+
+    class BrowserAndDocExecutor:
+        async def execute(self, history):
+            sub_ctx = get_current_agent_context()
+            captured["authorized_attachments"] = list(sub_ctx.authorized_attachment_paths)
+            captured["current_turn_attachments"] = list(sub_ctx.current_turn_attachment_paths)
+            captured["inherited_browser_sid"] = sub_ctx.browser_session_id
+            yield {"type": "browser_session", "session_id": "bs_child_new"}
+            yield {"content": "附件解析完成"}
+
+    eq = asyncio.Queue()
+    main_ctx = AgentContext(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        user_id=1,
+        is_admin=True,
+        conversation_id="conv-attach-batch",
+        event_queue=eq,
+        authorized_attachment_paths=["/uploads/report.xlsx", "/uploads/old.pdf"],
+        current_turn_attachment_paths=["/uploads/report.xlsx"],
+        browser_session_id="bs_parent_init",
+        delegable_agents_snapshot=[
+            DelegableAgentSnapshot(id="agent-doc", name="doc-analyst", display_name="文档分析专家")
+        ],
+    )
+    set_agent_context(main_ctx)
+    fake_db_cm = MagicMock()
+    fake_db_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+    fake_db_cm.__aexit__ = AsyncMock(return_value=False)
+    fake_store = MagicMock(save=AsyncMock(), load=AsyncMock(return_value=[]))
+    try:
+        with (
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.refresh_delegation_limits_from_config",
+                AsyncMock(),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_timeout_seconds",
+                AsyncMock(return_value=60.0),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_result_max_chars",
+                AsyncMock(return_value=8000),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AsyncSessionLocal",
+                return_value=fake_db_cm,
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AgentManagerService.get_active_agent_config",
+                AsyncMock(return_value=target_cfg),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._dispatch_sub_agent_executor",
+                AsyncMock(return_value=BrowserAndDocExecutor()),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.DelegationSessionStore.from_runtime",
+                AsyncMock(return_value=fake_store),
+            ),
+        ):
+            raw = await sub_agent_batch_call.ainvoke(
+                {"calls": [{"agent_name": "doc-analyst", "query": "解析上传的报表"}]}
+            )
+    finally:
+        set_agent_context(None)
+
+    assert "附件解析完成" in raw
+    assert captured["authorized_attachments"] == ["/uploads/report.xlsx", "/uploads/old.pdf"]
+    assert captured["current_turn_attachments"] == ["/uploads/report.xlsx"]
+    assert captured["inherited_browser_sid"] == "bs_parent_init"
+    # batch 子协程产出的新 browser_session_id 必须回写到真正的 main_ctx，而非留在临时副本上
+    assert main_ctx.browser_session_id == "bs_child_new"
+
+
+@pytest.mark.asyncio
+async def test_batch_permission_required_names_target_and_uses_permission_hint():
+    """批量委派中子代理停在工具授权时，单路须点名 agent_name，batch hint 须指向授权确认卡。"""
+    import asyncio
+    import json
+    from app.core.context import DelegableAgentSnapshot
+    from app.services.ai.tools.agent_delegate_tool import sub_agent_batch_call
+
+    target_cfg = ChatConfig(
+        agent_id="agent-ops",
+        agent_name="ops-expert",
+        agent_display_name="运维专家",
+        model_name="gpt-4o",
+        temperature=0.2,
+        system_prompt="ops",
+        tools=[],
+        capabilities=["general"],
+    )
+
+    class PermPauseExecutor:
+        async def execute(self, history):
+            yield {"content": "已完成日志初查。"}
+            yield {"type": "permission_required", "permission_request_id": "perm_batch_1"}
+
+    main_ctx = AgentContext(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        user_id=1,
+        is_admin=True,
+        conversation_id="conv-batch-perm",
+        event_queue=asyncio.Queue(),
+        delegable_agents_snapshot=[
+            DelegableAgentSnapshot(id="agent-ops", name="ops-expert", display_name="运维专家")
+        ],
+    )
+    set_agent_context(main_ctx)
+    fake_db_cm = MagicMock()
+    fake_db_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+    fake_db_cm.__aexit__ = AsyncMock(return_value=False)
+    fake_store = MagicMock(save=AsyncMock(), load=AsyncMock(return_value=[]))
+    try:
+        with (
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.refresh_delegation_limits_from_config",
+                AsyncMock(),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_timeout_seconds",
+                AsyncMock(return_value=60.0),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_result_max_chars",
+                AsyncMock(return_value=8000),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AsyncSessionLocal",
+                return_value=fake_db_cm,
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AgentManagerService.get_active_agent_config",
+                AsyncMock(return_value=target_cfg),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._dispatch_sub_agent_executor",
+                AsyncMock(return_value=PermPauseExecutor()),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.DelegationSessionStore.from_runtime",
+                AsyncMock(return_value=fake_store),
+            ),
+        ):
+            payload = json.loads(
+                await sub_agent_batch_call.ainvoke(
+                    {"calls": [{"agent_name": "ops-expert", "query": "清理过期日志"}]}
+                )
+            )
+    finally:
+        set_agent_context(None)
+
+    assert payload["waiting_user_count"] == 1
+    assert "ops-expert" in payload["results"][0]["content"]
+    assert "已完成日志初查。" in payload["results"][0]["content"]
+    assert "授权确认卡" in payload["hint"]
+    assert "提问卡" not in payload["hint"]
+
+
+def test_rollback_delegation_attempt_allows_retry_while_keeping_agent_cap():
+    """超时/异常回滚同问 signature 但保留每子代理总次数，既可重试一次又不突破每轮上限。"""
+    from app.services.ai.tools.agent_delegate_tool import (
+        _record_delegation_attempt,
+        _rollback_delegation_attempt,
+    )
+
+    ctx = AgentContext(agent_id="sys-agent-chat", agent_name="main", user_id=1)
+    assert _record_delegation_attempt(ctx, agent_name="chat-bi", display_name="数智分析", query="查销售额") is None
+    # 模拟超时退回 signature（不退回 agent_counts）
+    _rollback_delegation_attempt(ctx, agent_name="chat-bi", query="查销售额", rollback_agent_count=False)
+    assert ctx.delegation_call_counts == {}
+    assert ctx.delegation_agent_call_counts["chat_bi"] == 1
+    # 同轮可合法重试一次相同 query
+    assert _record_delegation_attempt(ctx, agent_name="chat-bi", display_name="数智分析", query="查销售额") is None
+    assert ctx.delegation_agent_call_counts["chat_bi"] == 2
+    # 再次退回 signature 后仍会被每子代理默认 2 次上限拦住，防死循环
+    _rollback_delegation_attempt(ctx, agent_name="chat-bi", query="查销售额", rollback_agent_count=False)
+    blocked = _record_delegation_attempt(ctx, agent_name="chat-bi", display_name="数智分析", query="查销售额")
+    assert blocked is not None and "最多" in blocked
