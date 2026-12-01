@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 _ALLOW_ALL_SENTINEL = "0.0.0.0"
 _VALID_ACTIONS = frozenset({"allow", "deny"})
 
@@ -113,7 +111,10 @@ def evaluate_ip_policy(
     for rule in policy:
         pattern = str(rule.get("pattern", ""))
         action = str(rule.get("action", "")).lower()
-        if not _pattern_matches(pattern, client_ip):
+        try:
+            if not _pattern_matches(pattern, client_ip):
+                continue
+        except (ValueError, TypeError):
             continue
         summary = f"{action}:{pattern}"
         if action == "allow":
