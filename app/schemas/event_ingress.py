@@ -290,12 +290,32 @@ class InboundEventOut(BaseModel):
     raw_preview: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    outcome_query_count: int = 0
+    outcome_query_last_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 
 
 class InboundEventListData(BaseModel):
     items: List[InboundEventOut]
+    total: int
+
+
+class OutcomeQueryLogOut(BaseModel):
+    id: str
+    http_status: int
+    deny_reason: Optional[str] = None
+    matched_rule: Optional[str] = None
+    event_status: Optional[str] = None
+    client_ip: Optional[str] = None
+    user_agent: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+class OutcomeQueryLogListData(BaseModel):
+    items: List[OutcomeQueryLogOut]
     total: int
 
 
