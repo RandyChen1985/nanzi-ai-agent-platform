@@ -63,6 +63,11 @@ async def test_invalid_api_key_records_failure_and_locks():
 
     with (
         _patch_redis(redis),
+        patch(
+            "app.services.config_service.ConfigService.get",
+            new_callable=AsyncMock,
+            return_value="false",
+        ),
         patch.object(AuthService, "verify_api_key", new_callable=AsyncMock, return_value=None),
     ):
         for _ in range(AuthService.LOGIN_FAILURE_LIMIT):
@@ -89,6 +94,11 @@ async def test_invalid_api_key_records_failure_and_locks():
 async def test_api_key_login_redis_unavailable_returns_503():
     with (
         _patch_redis(None),
+        patch(
+            "app.services.config_service.ConfigService.get",
+            new_callable=AsyncMock,
+            return_value="false",
+        ),
         patch.object(AuthService, "verify_api_key", new_callable=AsyncMock, return_value=None),
     ):
         with pytest.raises(HTTPException) as exc:
@@ -122,6 +132,11 @@ async def test_successful_api_key_login_clears_failure_counters():
 
     with (
         _patch_redis(redis),
+        patch(
+            "app.services.config_service.ConfigService.get",
+            new_callable=AsyncMock,
+            return_value="false",
+        ),
         patch.object(AuthService, "verify_api_key", new_callable=AsyncMock, return_value=user),
         patch(
             "app.api.portal.endpoints.auth._issue_portal_session_cookie",

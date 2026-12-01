@@ -6,6 +6,7 @@ import pytest
 
 from app.services.approval.travel_review import (
     TravelReviewParseError,
+    agent_travel_review_card_is_complete,
     build_travel_review_card,
     parse_agent_review_json,
     validate_travel_review_card,
@@ -137,6 +138,40 @@ def test_parse_agent_json_accepts_fenced_block():
     assert card["decision"] == "pass"
 
 
+def test_parse_agent_json_accepts_prose_wrapped_object():
+    raw = (
+        "以下是结论卡：\n"
+        '{"decision":"pass","suggested_action":"approve","risk":"green","confidence":"high",'
+        '"headline":"行程完整","reasons":[],"field_checks":[],'
+        '"suggested_comment":"建议批准",'
+        '"source":{"request_id":"1","workflow_id":"63","node_id":"","flow_name":"x"}}\n'
+        "请门户采用。"
+    )
+    card = parse_agent_review_json(raw)
+    assert card["decision"] == "pass"
+
+
 def test_parse_agent_json_rejects_garbage():
     with pytest.raises(TravelReviewParseError):
         parse_agent_review_json("我觉得可以批")
+
+
+def test_agent_card_complete_requires_usable_checks():
+    base = {
+        "decision": "pass",
+        "source": {"request_id": "1", "workflow_id": "63", "node_id": "", "flow_name": "x"},
+        "checks": [],
+    }
+    assert agent_travel_review_card_is_complete(base) is False
+    base["checks"] = [{"id": "purpose_present", "result": "pass", "note": ""}]
+    assert agent_travel_review_card_is_complete(base) is True
+
+
+def test_build_travel_review_card_degraded_marker():
+    card = build_travel_review_card(
+        {"requestid": "1", "field_values": {"出差说明": "x", "出差明细": []}, "approval_values": []},
+        degraded=True,
+    )
+    assert card.get("degraded") is True
+    assert card["source"].get("degraded") is True
+    assert card["source"].get("engine") == "rule"

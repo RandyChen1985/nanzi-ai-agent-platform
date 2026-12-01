@@ -138,6 +138,10 @@ def test_sources_and_inbound_pages_exist_with_actions():
     assert "failed" in sources
     assert "queued" in sources
     assert "派发结局" in sources
+    assert "dispatchOutcomeStatusLabel" in sources
+    assert "待介入" in sources
+    assert "等待中" not in sources  # 无人值守有错时不再用「等待中」糊弄
+    assert "status === 'awaiting'" in sources or 'status === "awaiting"' in sources
     assert "detail.dispatch.summary" in sources
     assert "detail.dispatch.run_id" in sources
     assert "detail.dispatch.attempts" in sources
@@ -189,6 +193,47 @@ def test_inbound_detail_outcome_query_timeline():
     assert "listOutcomeQueries" in sources
     assert "outcome_query_count" in sources
     assert "outcomeQueryResultLabel" in sources
+
+
+def test_inbound_event_time_treats_utcnow_naive_as_utc():
+    """入站「时间」不得把 utcnow naive 当浏览器本地墙钟。
+
+    事件中心写入用 ``datetime.utcnow()``（无时区的 UTC）。若前端
+    ``new Date(iso).toLocaleString()``，在东八区会少显示 8 小时。
+    须按 UTC 解析后再格式化为平台时区。
+    """
+    sources = _read(SOURCES)
+    assert "formatInPlatformTimezone" in sources
+    assert "from '@/utils/platformTimezone'" in sources or 'from "@/utils/platformTimezone"' in sources
+    start = sources.index("function formatTime")
+    after = sources.find("\nfunction ", start + 1)
+    if after < 0:
+        after = sources.index("\nwatch(", start)
+    fmt = sources[start:after]
+    assert "return new Date(value).toLocaleString()" not in fmt
+    assert "formatInPlatformTimezone(normalized" in fmt
+    assert "}Z`" in fmt or '}Z`' in fmt
+
+
+def test_inbound_list_shows_recent_activity_not_only_created_at():
+    """入站列表主时间用最近活动；与首次不同时补「首次」小字；详情并排两字段。
+
+    同单幂等复用只改 updated_at，若列表只亮 created_at，再请求完全看不出来。
+    """
+    sources = _read(SOURCES)
+    assert ">最近活动<" in sources
+    assert "hasDistinctFirstInbound" in sources
+    assert "formatTime(row.updated_at || row.created_at)" in sources
+    assert "首次 {{ formatTime(row.created_at) }}" in sources
+    assert "首次入站" in sources
+    assert "formatTime(detail.updated_at || detail.created_at)" in sources
+    assert "formatTime(detail.created_at)" in sources
+    # 列表主单元格不得只绑 created_at
+    list_chunk = sources.split(">最近活动<", 1)[1].split("共 {{ total }}", 1)[0]
+    assert "formatTime(row.updated_at || row.created_at)" in list_chunk
+    assert "{{ formatTime(row.created_at) }}" not in list_chunk.replace(
+        "首次 {{ formatTime(row.created_at) }}", ""
+    )
 
 
 def test_inbound_status_select_matches_source_key_input_height():

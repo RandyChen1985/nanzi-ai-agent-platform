@@ -194,6 +194,8 @@ BUILTIN_TOOL_DESCRIPTIONS: dict[str, str] = {
     # 子代理
     "sub_agent_call": "调用单个子代理并等待结果",
     "sub_agent_batch_call": "批量调用子代理",
+    # OA / 泛微 / 差旅
+    "get_weaver_workflow_detail": "按 requestId 拉取泛微/OA 流程详情（身份凭据）",
     # 文档与看板
     "word_document_read": "读取 Word 文档内容",
     "word_document_write": "生成或修改 Word 文档",

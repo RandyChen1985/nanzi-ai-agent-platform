@@ -30,7 +30,11 @@ async def test_login_api_key_with_2fa_returns_pending_not_cookie():
         "two_factor_enabled": True,
     }
 
-    with patch.object(
+    with patch(
+        "app.services.config_service.ConfigService.get",
+        new_callable=AsyncMock,
+        return_value="false",
+    ), patch.object(
         AuthService, "verify_api_key", new_callable=AsyncMock, return_value=user
     ), patch.object(
         AuthService,

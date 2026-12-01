@@ -257,9 +257,6 @@ class SmartApprovalDomainService:
     def _get_review_runner(self) -> ReviewRunner:
         if self._review_runner is not None:
             return self._review_runner
-        client = self._client
-        if client is not None:
-            return ReviewRunner(client_factory=lambda: client)
         return get_default_review_runner()
 
     async def start_review_run(
@@ -333,47 +330,8 @@ class SmartApprovalDomainService:
             user_id=resolve_owner_user_id(user, explicit=user_id),
         )
 
-    @staticmethod
-    def _portal_detail_from_event(event: Any) -> Optional[dict[str, Any]]:
-        """从入站事件 body 取出 portal 读单详情，供 Rule 回填 checks。"""
-        raw = getattr(event, "detail", None)
-        if raw is None:
-            return None
-        if isinstance(raw, (bytes, bytearray)):
-            raw = raw.decode("utf-8", errors="replace")
-        parsed: Any
-        if isinstance(raw, str):
-            text = raw.strip()
-            if not text:
-                return None
-            try:
-                parsed = json.loads(text)
-            except json.JSONDecodeError:
-                return None
-        elif isinstance(raw, Mapping):
-            parsed = dict(raw)
-        else:
-            return None
-        if not isinstance(parsed, Mapping):
-            return None
-        nested = parsed.get("detail")
-        if isinstance(nested, Mapping):
-            return dict(nested)
-        # 兼容 body 本身即详情
-        keys = set(parsed.keys())
-        if keys & {
-            "field_values",
-            "fields",
-            "approval_values",
-            "approval_trail",
-            "requestid",
-            "request_id",
-        }:
-            return dict(parsed)
-        return None
-
     async def _load_travel_review_card(self, request_id: str) -> Optional[dict[str, Any]]:
-        """读已有出差预审结论卡（含 Rule 回填 checks）；无结论返回 ``None``。"""
+        """读已有出差预审结论卡（只认 Agent 完整卡）；无结论返回 ``None``。"""
         rid = str(request_id or "").strip()
         if not rid:
             return None
@@ -396,8 +354,7 @@ class SmartApprovalDomainService:
                 return None
             if not te._dispatch_blob_present(dispatch):  # noqa: SLF001
                 return None
-            detail = self._portal_detail_from_event(event)
-            return te.resolve_card_from_dispatch(dispatch, detail=detail)
+            return te.resolve_card_from_dispatch(dispatch)
         except Exception as exc:  # noqa: BLE001
             logger.warning("travel card load failed for %s: %s", rid, exc)
             return None

@@ -33,6 +33,7 @@ export const TOOL_GROUP_BUSINESS_ICON = '🔌'
 /** 内置工具的能力域（顺序即展示顺序）。 */
 export const TOOL_CAPABILITY_GROUPS: readonly ToolCapabilityGroupDef[] = [
   { key: 'chatbi', label: 'ChatBI 数据分析', icon: '📊' },
+  { key: 'data_fetch', label: '数据获取', icon: '📥' },
   { key: 'knowledge', label: '知识库检索 (RAG)', icon: '📖' },
   { key: 'web', label: '联网搜索', icon: '🌐' },
   { key: 'browser', label: '浏览器自动化', icon: '🧭' },
@@ -65,6 +66,8 @@ export function capabilityKeyOf(toolName: unknown): string {
   if (name.startsWith('browser_') || name.includes('browser')) return 'browser'
   if (name.includes('sub_agent')) return 'delegation'
   if (includesAny(name, ['sql', 'dataset', 'bi_', 'olap'])) return 'chatbi'
+  // 外部系统取数（泛微/OA 流程详情等）→ 数据获取，不要塞进办公协作
+  if (includesAny(name, ['weaver', 'workflow_detail', 'get_weaver'])) return 'data_fetch'
   if (startsWithAny(name, ['excel_document', 'word_document'])) return 'office'
   if (
     includesAny(name, ['knowledge', '_rag', 'rag_', 'ragflow', 'kb_', 'document'])
