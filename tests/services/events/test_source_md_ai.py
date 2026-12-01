@@ -134,3 +134,6 @@ async def test_render_readable_body_contains_source_key():
     assert "外部对接（查结局）" in body
     assert "/api/v1/events/" in body
     assert "给对方看的对接说明" in body
+    assert "IP 策略" in body
+    assert "paused" in body
+    assert "无 `claimed`" in body

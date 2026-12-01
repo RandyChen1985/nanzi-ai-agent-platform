@@ -17,11 +17,16 @@ export interface EventIntegrationSourceContext {
   origin?: string
 }
 
+/**
+ * V1 `runs[].state` 对外口径，须与
+ * `app/services/events/event_outcome.build_event_outcome` 一致。
+ * 不要写内部 DB 状态名（dispatching 等）。
+ */
 export const EVENT_OUTCOME_STATE_ROWS: Array<{ state: string; meaning: string }> = [
-  { state: 'queued', meaning: '已入队，等待派发' },
-  { state: 'claimed', meaning: 'Worker 已领取，智能体执行中' },
-  { state: 'done', meaning: '派发成功；看 summary 取最终摘要' },
-  { state: 'cancelled', meaning: '失败终态（含重试用尽）' },
+  { state: 'queued', meaning: '已入队或派发中，智能体尚未跑完' },
+  { state: 'paused', meaning: '执行中途暂停（如 awaiting_*）；看 error / agent_status' },
+  { state: 'done', meaning: '派发成功终态；读 summary 取最终正文' },
+  { state: 'cancelled', meaning: '失败终态（含重试用尽）；看 error' },
 ]
 
 function normalizePrefix(prefix?: string | null): string {
@@ -38,7 +43,7 @@ function baseSectionsIntro(): string[] {
     '## 闭环一览',
     '',
     '```text',
-    'POST /api/v1/events/in/{source_key}  →  200 { event, duplicate, routed }',
+    'POST /api/v1/events/in/{source_key}  →  200 { event, event_id, duplicate, routed }',
     '… 平台异步映射、路由、派发智能体 …',
     'GET  /api/v1/events/{event}          →  200 eventOutcome（含 runs[].summary）',
     '     Authorization: Bearer <来源密钥>',
@@ -46,7 +51,7 @@ function baseSectionsIntro(): string[] {
     '',
     '**平台不提供主动回调对方 URL。** 对接方须用入站应答里的 `event` 编号轮询结局。',
     '',
-    '> **IP 策略**：须在事件来源详情配置 IP 策略后，对方才能入站与查结局；支持单 IP、`10.10.*.*` 通配，或用 `0.0.0.0` 放行全部 IPv4。未配置时请求返回 **403**。',
+    '> **IP 策略**：管理员须在事件来源详情配置 IP 策略后，对方才能入站与查结局；支持单 IP、`10.10.*.*` 通配，或用 `0.0.0.0`（不是 CIDR）放行全部 IPv4。未配置或 IP 未命中 allow 时返回 **403**「来源 IP 未在允许范围内」。',
     '',
   ]
 }
@@ -58,8 +63,9 @@ function authAndParamsSection(generic: boolean): string[] {
       '',
       '- `source_key`（来源键）',
       '- 验签请求头名与可选前缀（如 `sha256=`）',
-      '- 来源 HMAC 密钥（仅在创建/轮换时出示一次）',
+      '- 来源 HMAC 密钥（仅在创建/轮换时出示一次；查结局 Bearer 用同一把）',
       '- 平台站点 Origin（拼完整 Webhook URL）',
+      '- 确认己方出口 IP 已写入该来源 IP 策略（或管理员已设 `0.0.0.0` 放行）',
       '',
     ]
   }
@@ -67,6 +73,8 @@ function authAndParamsSection(generic: boolean): string[] {
     '## 本源身份',
     '',
     '请向平台管理员确认本源密钥（创建或轮换时出示）。**切勿把密钥提交到 Git 或写进公开文档。**',
+    '',
+    '入站 HMAC 与查结局 Bearer 使用**同一把**来源密钥。出口 IP 须已在本源 IP 策略中允许。',
     '',
   ]
 }
@@ -86,13 +94,15 @@ function ingestSection(opts: {
     `- **验签头**：\`${verifyHeader}\``,
     `- **验签前缀**：${verifyPrefixLabel}`,
     '- **Body**：对方系统的 JSON 报文（平台按已发布映射抽取字段）',
+    '- **不要**带平台 `X-API-Key`',
     '',
-    '验签：对原始 body 做 HMAC-SHA256，按前缀拼到验签头（无前缀则直接放 hex/签名串，以管理员配置为准）。',
+    '验签：对**原始 body 字节**做 HMAC-SHA256（hex），再按前缀拼到验签头（无前缀则直接放签名串，以管理员配置为准）。',
     '',
     '成功应答关键字段：',
     '',
     '- `event`：平台事件编号（后续查结局用）',
-    '- `routed`：命中的路由名列表',
+    '- `event_id`：与 `event` 同值的兼容字段',
+    '- `routed`：命中的路由 id 列表',
     '- `duplicate`：是否幂等重复',
     '',
   ]
@@ -114,10 +124,11 @@ function outcomeSection(outcomeExampleUrl: string): string[] {
     '| --- | --- |',
     '| `event` | 平台事件 id |',
     '| `routed` | 命中路由 |',
+    '| `paused` | 暂停中的 run id 列表（`paused` 状态时有值） |',
     '| `runs[].state` | 见下表 |',
-    '| `runs[].summary` | 智能体最终正文摘要（成功后可读） |',
-    '| `runs[].error` | 失败原因 |',
-    '| `runs[].finishedAt` | 终态时间 |',
+    '| `runs[].summary` | 智能体最终正文（`done` 后可读；常为 JSON 字符串） |',
+    '| `runs[].error` | 失败 / 暂停原因 |',
+    '| `runs[].finishedAt` | 终态时间（ISO） |',
     '',
     '### `runs[].state`',
     '',
@@ -125,7 +136,11 @@ function outcomeSection(outcomeExampleUrl: string): string[] {
     '| --- | --- |',
     ...EVENT_OUTCOME_STATE_ROWS.map((r) => `| \`${r.state}\` | ${r.meaning} |`),
     '',
-    '建议：入站成功后隔数秒开始轮询；`state` 为 `done` / `cancelled` 或 `runs` 已终态后再停。',
+    '### 轮询建议',
+    '',
+    '1. 入站成功后先隔 **2～5 秒** 再查，之后可指数退避（如 5s → 10s → 20s），设上限。',
+    '2. 当 `runs[].state` 为 `done` 或 `cancelled` 时停止；`paused` 需人工/业务介入，不要当成成功。',
+    '3. `done` 时优先解析 `runs[].summary`（可能是完整 JSON 字符串）；为空则稍后再查一次。',
     '',
   ]
 }
@@ -134,27 +149,55 @@ function curlSection(opts: {
   ingestUrl: string
   outcomeExampleUrl: string
   verifyHeader: string
+  verifyPrefix: string
 }): string[] {
-  const { ingestUrl, outcomeExampleUrl, verifyHeader } = opts
+  const { ingestUrl, outcomeExampleUrl, verifyHeader, verifyPrefix } = opts
+  const prefixExpr = verifyPrefix
+    ? `PREFIX='${verifyPrefix}'`
+    : "PREFIX=''  # 无前缀则留空"
   return [
     '## 3. curl 示例',
     '',
-    '### 入站',
+    '### 入站（含 HMAC 计算）',
     '',
     '```bash',
+    "BODY='{\"id\":\"demo-1\",\"message\":\"hello from partner\"}'",
+    `SECRET='${SOURCE_SECRET_PLACEHOLDER}'`,
+    prefixExpr,
+    'SIG=$(printf %s "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk \'{print $2}\')',
     `curl -sS -X POST '${ingestUrl}' \\`,
     `  -H 'Content-Type: application/json' \\`,
-    `  -H '${verifyHeader}: ${SOURCE_SECRET_PLACEHOLDER}' \\`,
-    `  -d '{"id":"demo-1","message":"hello from partner"}'`,
+    `  -H '${verifyHeader}: '"\${PREFIX}\${SIG}" \\`,
+    '  -d "$BODY"',
     '```',
     '',
-    '> 注意：上例验签头值为占位。真实对接须按管理员约定计算 HMAC（头里通常是签名，不是裸密钥）。',
+    '> 上例中 `SECRET` 为占位。头里放的是 **HMAC 签名**，不是裸密钥。',
     '',
     '### 查结局',
     '',
     '```bash',
+    `# 将 <event_id> 换成入站应答里的 event`,
     `curl -sS '${outcomeExampleUrl}' \\`,
     `  -H 'Authorization: Bearer ${SOURCE_SECRET_PLACEHOLDER}'`,
+    '```',
+    '',
+    '期望终态示例（字段可能更多）：',
+    '',
+    '```json',
+    '{',
+    '  "event": "<event_id>",',
+    '  "routed": ["<route_id>"],',
+    '  "paused": [],',
+    '  "runs": [{',
+    '    "run": "<run_or_trace_id>",',
+    '    "rule": "<route_id>",',
+    '    "state": "done",',
+    '    "attempts": 1,',
+    '    "error": null,',
+    '    "finishedAt": "2026-12-01T12:00:00Z",',
+    '    "summary": "{\\"decision\\":\\"pass\\",\\"headline\\":\\"...\\"}"',
+    '  }]',
+    '}',
     '```',
     '',
   ]
@@ -166,14 +209,19 @@ function troubleshootingSection(): string[] {
     '',
     '| 现象 | 可能原因 |',
     '| --- | --- |',
-    '| 401 / 验签失败 | 密钥错误、未按 raw body 签名、前缀不一致 |',
+    '| **403**「来源 IP 未在允许范围内」 | 来源未配 IP 策略、出口 IP 未 allow；全放行须用 `0.0.0.0`（不要写 `0.0.0.0/0`） |',
+    '| 401 / 验签失败 | 密钥错误、未按 raw body 签名、前缀不一致、把裸密钥塞进了验签头 |',
+    '| 查结局 401 | Bearer 缺失/错误；误用了平台 `X-API-Key` |',
     '| 入站成功但无路由 | 映射未发布、type 未命中路由、路由停用 |',
     '| 查结局 404 | event 号错误、用了其它来源密钥 |',
-    '| summary 为空 | 仍在执行中；稍后再查 |',
+    '| `state=queued` 很久 | Worker/智能体仍在执行；继续轮询 |',
+    '| `state=paused` | 无人值守卡住或需确认；联系管理员看派发详情 |',
+    '| `state=done` 但 summary 为空 | 偶发尚未落库完；再查一次；仍空则联系管理员 |',
+    '| `state=cancelled` | 派发失败；读 `runs[].error` |',
     '',
     '---',
     '',
-    '_由 NanZi 事件中心页面导出。配置交换请使用「导出/导入 MD」；本文件仅描述 HTTP 对接与结果查询。_',
+    '_由 NanZi 事件中心页面导出。配置交换请使用「导出/导入配置 Markdown」；本文件仅描述 HTTP 对接与结果查询。_',
     '',
   ]
 }
@@ -197,6 +245,7 @@ export function buildGenericIntegrationMarkdown(origin = typeof window !== 'unde
       ingestUrl,
       outcomeExampleUrl,
       verifyHeader: '{verify_header}',
+      verifyPrefix: '{verify_prefix}',
     }),
     ...troubleshootingSection(),
   ].join('\n')
@@ -208,6 +257,7 @@ export function buildSourceIntegrationMarkdown(source: EventIntegrationSourceCon
   const ingestUrl = buildIngestUrl(source.source_key, origin)
   const outcomeExampleUrl = buildOutcomeUrl(EVENT_ID_PLACEHOLDER, origin)
   const verifyPrefixLabel = normalizePrefix(source.verify_prefix)
+  const verifyPrefix = (source.verify_prefix || '').trim()
   return [
     ...baseSectionsIntro(),
     `## 本源：${source.name}`,
@@ -229,6 +279,7 @@ export function buildSourceIntegrationMarkdown(source: EventIntegrationSourceCon
       ingestUrl,
       outcomeExampleUrl,
       verifyHeader: source.verify_header,
+      verifyPrefix,
     }),
     ...troubleshootingSection(),
   ].join('\n')

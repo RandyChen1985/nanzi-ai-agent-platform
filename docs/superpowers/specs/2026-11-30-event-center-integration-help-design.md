@@ -2,8 +2,8 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 状态 | 已确认，实现中 |
-| 日期 | 2026-11-30 |
+| 状态 | 已实现；2026-12-01 按实测纠偏结局状态表与 IP/403 FAQ |
+| 日期 | 2026-11-30（纠偏 2026-12-01） |
 | 范围 | 事件中心：平台操作帮助面板；通用/本源对接 Markdown 复制与下载；不新增公开分享链接 |
 
 ## 1. 目标
@@ -41,9 +41,11 @@
 
 闭环：`POST 入站 → 应答 event →（异步）→ GET /api/v1/events/{event}`（Bearer=来源密钥）。
 
-通用手册：概念、需向管理员索取的参数、入站与验签、查结局字段、`runs[].state`/`summary`、常见错误、curl 占位模板。
+通用手册：概念、需向管理员索取的参数、入站与验签、查结局字段、`runs[].state`/`summary`、常见错误、curl（含 HMAC）模板。
 
 本源专属：填入 `name`/`source_key`/完整 ingest URL/验签头与前缀/查结局示例 URL；密钥写 `<SOURCE_SECRET>`。
+
+`runs[].state` 对外只写：`queued` / `paused` / `done` / `cancelled`（对齐 `build_event_outcome`）。FAQ 须覆盖 IP **403**。
 
 ## 5. 管理员面板
 
