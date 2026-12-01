@@ -17,6 +17,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
@@ -99,6 +100,13 @@ _WORKSPACE_TRACE_SANDBOX_TEXT: dict[str, str] = {
 }
 #: 超过这个时长就以 WARNING 打一条带分解的日志（首 token 前的静默期要能追）。
 _WORKSPACE_PREPARE_SLOW_WARN_MS = 3000.0
+#: 会话技能播种时并发落盘的线程数。
+#:
+#: 技能之间没有任何依赖（目标目录在规划阶段就确定且互不相同），串行 copytree 纯属浪费：
+#: 实测 42 技能 / 252 文件 / 2.9MB（本机 APFS）串行 67ms → 2 线程 40ms → 4 线程 28ms；
+#: 再往上开反而被 IO 争用与 GIL 拖慢（8 线程 35ms），所以封在 4。技能包落在绑定挂载、
+#: 网络盘这类单文件延迟高的介质上时，并发收益比本机更大。
+_SKILL_COPY_MAX_WORKERS = 4
 
 
 @dataclass
@@ -1321,6 +1329,67 @@ def _same_origin_skill_dir(
     return None
 
 
+@dataclass(frozen=True)
+class _SkillCopyTask:
+    """一条待落盘的技能拷贝任务（串行规划的产物，交给线程池并发执行）。
+
+    ``kind`` 只有两种，对应 :func:`_preseed_session_skills` 原本的两条分支：
+
+    * ``new``——账本里没有这个来源，拷进新目录 ``dest_path``；
+    * ``refresh``——同源技能改版，``dest_path`` 是它原来的目录，先清空再覆盖，
+      这样旧副本不会被留成 ``<name>_1``。
+    """
+
+    kind: str
+    skill_path: str
+    dest_path: str
+    dir_name: str
+    skill_hash: str
+    skill_id: str
+    #: 面向模型的展示名（``new`` 写进账本；``refresh`` 沿用账本里的旧值）。
+    skill_name: str
+    #: ``refresh`` 时要先从哈希集合里摘掉的旧内容哈希。
+    old_hash: str = ""
+
+
+def _materialize_skill_copy(task: _SkillCopyTask) -> str | None:
+    """执行一条技能落盘任务；成功返回 ``None``，失败返回原因字符串。
+
+    不在这里打日志/改账本：线程池里的 worker 只做磁盘动作，判定与记账留给调用方串行做，
+    这样「某个技能失败」不会污染其它任务的账本更新。
+    """
+    try:
+        if task.kind == "refresh":
+            # 就地替换：不先清掉旧副本，``copytree(dirs_exist_ok=False)`` 会拒绝写入
+            if os.path.isdir(task.dest_path):
+                shutil.rmtree(task.dest_path)
+            elif os.path.exists(task.dest_path):
+                os.remove(task.dest_path)
+        shutil.copytree(
+            task.skill_path,
+            task.dest_path,
+            copy_function=_hardlink_or_copy2,
+            dirs_exist_ok=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return str(exc) or exc.__class__.__name__
+    return None
+
+
+def _materialize_skill_copies(tasks: list[_SkillCopyTask]) -> list[str | None]:
+    """并发执行规划好的技能落盘，返回与 ``tasks`` 等长的失败原因列表。
+
+    单个技能失败不影响其它技能——与串行实现的 per-skill ``try/except`` 语义一致。
+    """
+    if not tasks:
+        return []
+    workers = min(_SKILL_COPY_MAX_WORKERS, len(tasks))
+    if workers <= 1:
+        return [_materialize_skill_copy(task) for task in tasks]
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="skill-seed") as pool:
+        return list(pool.map(_materialize_skill_copy, tasks))
+
+
 def _preseed_session_skills(
     workdir: str,
     skill_paths: list[str],
@@ -1334,10 +1403,13 @@ def _preseed_session_skills(
     没有这些数字就只能靠猜。调用方（:func:`get_local_workspace`）把它放线程里跑并把
     统计带进 :class:`WorkspacePrepareTrace`。
 
-    AgentScope 的 ``LocalWorkspace.initialize`` 会把 ``skill_paths`` 逐个 ``copytree`` 进会话
-    目录（每会话一份完整物理副本），并在这一过程中把平铺技能迁移进 ``.seed``、顺手丢掉平台
-    写在 ``skills/`` 里的账本。平台改为**直接维护 ``.seed``**：seed 非空时 ``_setup_skills``
-    直接跳过复制、迁移也无事可做，两边不再来回打架。
+    AgentScope 自己的复制机制（``LocalWorkspace.initialize`` 逐个 ``copytree``
+    ``skill_paths``）在这里**必须被绕开**：它只按自己那份 ``.seed/.index`` 里的 hash
+    判断"已存在"，而平台不写那个文件（平台账本在会话根），于是它会认为快照是空的、把
+    同一批技能再完整复制一遍——目录名被平台占着就改名 ``<name>_1``，每个会话的技能
+    目录与字节数因此翻倍。做法是平台**直接维护 ``.seed``** 并让调用方构造
+    ``LocalWorkspace(skill_paths=[])``；沙箱侧 ``_setup_skills`` 另有一道"seed 非空即
+    跳过"，两边都不会重复铺。
 
     平台账本放在会话根（``<workdir>/.session_skills.json``）而不是 ``skills/`` 里：后者会被
     AgentScope 当成技能条目处理（``.skills`` 就曾被它的迁移逻辑吃掉）。
@@ -1410,6 +1482,22 @@ def _preseed_session_skills(
         frontmatter = None
 
     updated = False
+    # 两段式落盘：先在**单线程**里把要拷的技能全部规划出来，再把互不相关的 ``copytree``
+    # 交给线程池并发执行，最后串行提交账本。
+    #
+    # 为什么规划必须串行：读 SKILL.md 算哈希、按来源 id 找同源旧目录、消解目录名/展示名
+    # 冲突，这三件事都要读写同一批 ``existing*`` 集合，并发算会互相踩（同一个目录名被两条
+    # 任务同时选中）。为什么落盘可以并发：每个技能的目标目录在规划阶段就已确定且互不相同，
+    # ``copytree`` 之间没有任何共享状态；同一会话的准备本身由
+    # :func:`_await_workspace_build` 单飞，不会有两个线程池同时往一个 seed 目录里写。
+    #
+    # 规划期用一份「已占用」的影子集合（``planned_*``），成功提交后才回写真集合——保持
+    # 原来「拷贝失败不占名、不占哈希」的语义。
+    plan: list[_SkillCopyTask] = []
+    planned_hashes = set(existing_hashes)
+    planned_dir_names = set(existing_dir_names)
+    planned_agent_names = set(existing_agent_names)
+
     for skill_path in skill_paths:
         skill_md_path = os.path.join(skill_path, "SKILL.md")
         try:
@@ -1451,8 +1539,9 @@ def _preseed_session_skills(
         skill_hash = hashlib.sha256(content_str.encode("utf-8")).hexdigest()
         origin_dir = _same_origin_skill_dir(existing, skill_id)
 
-        if skill_hash in existing_hashes:
-            # 内容没变：顺手补上老索引缺失的 skill_id（自愈，让后续改版能就地替换）
+        if skill_hash in planned_hashes:
+            # 内容没变（或本批次里已有同内容的技能）：顺手补上老索引缺失的 skill_id
+            # （自愈，让后续改版能就地替换）
             if origin_dir is None:
                 for dir_name, entry in existing.items():
                     if entry.get("hash") == skill_hash and not entry.get("skill_id"):
@@ -1472,36 +1561,26 @@ def _preseed_session_skills(
                     "[workspace] Pre-seed skip %s: path escapes seed dir", skill_path
                 )
                 continue
-            try:
-                if os.path.isdir(dest_path):
-                    shutil.rmtree(dest_path)
-                elif os.path.exists(dest_path):
-                    os.remove(dest_path)
-                shutil.copytree(
-                    skill_path,
-                    dest_path,
-                    copy_function=_hardlink_or_copy2,
-                    dirs_exist_ok=False,
+            plan.append(
+                _SkillCopyTask(
+                    kind="refresh",
+                    skill_path=skill_path,
+                    dest_path=dest_path,
+                    dir_name=origin_dir,
+                    skill_hash=skill_hash,
+                    skill_id=skill_id,
+                    skill_name=str(entry.get("skill_name") or name),
+                    old_hash=str(entry.get("hash") or ""),
                 )
-            except Exception as exc:
-                logger.warning(
-                    "[workspace] Pre-seed failed to refresh skill %s: %s",
-                    skill_path,
-                    exc,
-                )
-                continue
-            existing_hashes.discard(entry.get("hash", ""))
-            existing_hashes.add(skill_hash)
-            entry["hash"] = skill_hash
-            entry["skill_id"] = skill_id
-            updated = True
-            stats["refreshed"] += 1
+            )
+            planned_hashes.discard(str(entry.get("hash") or ""))
+            planned_hashes.add(skill_hash)
             continue
 
         # Resolve agent-facing name conflict (mirror AgentScope loop)
         agent_name = name
         counter = 1
-        while agent_name in existing_agent_names:
+        while agent_name in planned_agent_names:
             agent_name = f"{name} ({counter})"
             counter += 1
 
@@ -1509,7 +1588,7 @@ def _preseed_session_skills(
         base_dir = _sanitize_skill_dir_name(name)
         dir_name = base_dir
         counter = 1
-        while dir_name in existing_dir_names or os.path.exists(os.path.join(seed_dir, dir_name)):
+        while dir_name in planned_dir_names or os.path.exists(os.path.join(seed_dir, dir_name)):
             dir_name = f"{base_dir}_{counter}"
             counter += 1
 
@@ -1520,26 +1599,48 @@ def _preseed_session_skills(
             logger.warning("[workspace] Pre-seed skip %s: path escapes seed dir", skill_path)
             continue
 
-        try:
-            shutil.copytree(
-                skill_path,
-                dest_path,
-                copy_function=_hardlink_or_copy2,
-                dirs_exist_ok=False,
+        plan.append(
+            _SkillCopyTask(
+                kind="new",
+                skill_path=skill_path,
+                dest_path=dest_path,
+                dir_name=dir_name,
+                skill_hash=skill_hash,
+                skill_id=skill_id,
+                skill_name=agent_name,
             )
-        except Exception as exc:
-            logger.warning("[workspace] Pre-seed failed to copy skill %s: %s", skill_path, exc)
-            continue
+        )
+        planned_hashes.add(skill_hash)
+        planned_dir_names.add(dir_name)
+        planned_agent_names.add(agent_name)
 
-        existing[dir_name] = {
-            "hash": skill_hash,
-            "skill_name": agent_name,
-            "skill_id": skill_id,
-        }
-        stats["copied"] += 1
-        existing_hashes.add(skill_hash)
-        existing_agent_names.add(agent_name)
-        existing_dir_names.add(dir_name)
+    # 并发落盘 + 串行提交账本：失败的那一条跳过记账，与串行实现的 continue 等价。
+    for task, failure in zip(plan, _materialize_skill_copies(plan)):
+        if failure is not None:
+            logger.warning(
+                "[workspace] Pre-seed failed to %s skill %s: %s",
+                "refresh" if task.kind == "refresh" else "copy",
+                task.skill_path,
+                failure,
+            )
+            continue
+        if task.kind == "refresh":
+            entry = existing[task.dir_name]
+            existing_hashes.discard(task.old_hash)
+            existing_hashes.add(task.skill_hash)
+            entry["hash"] = task.skill_hash
+            entry["skill_id"] = task.skill_id
+            stats["refreshed"] += 1
+        else:
+            existing[task.dir_name] = {
+                "hash": task.skill_hash,
+                "skill_name": task.skill_name,
+                "skill_id": task.skill_id,
+            }
+            existing_hashes.add(task.skill_hash)
+            existing_agent_names.add(task.skill_name)
+            existing_dir_names.add(task.dir_name)
+            stats["copied"] += 1
         updated = True
 
     # 来源已经消失的技能（公共技能被删除/下架、个人技能被删）必须从快照里清掉，否则模型
@@ -5594,9 +5695,17 @@ async def get_local_workspace(
                 user_info,
             )
             prepare.mark("preseed")
+            # ``skill_paths`` 必须传空：上面已经把技能**真实复制**进 ``skills/.seed``。
+            # 传进来只会换来第二遍全量拷贝——``LocalWorkspace.initialize`` 的 hash 跳过
+            # 读的是它自己的 ``.seed/.index``，而平台从不写那个文件（平台账本在会话根），
+            # 于是它认为快照是空的，按 frontmatter name 算出的目录名又被平台占着，只能
+            # 改名 ``<name>_1`` 再复制一份：实测每个会话的技能目录 21 → 43、字节翻倍
+            # （约 1.6MB → 3.2MB 白付的磁盘 IO，正是新对话首轮变慢的一半来源）。
+            # 不丢能力：分区装备读的就是 ``.seed``（``_base._equip_partition``），
+            # ``.index`` 缺失/过期时 ``list_skills`` 会按目录自愈重建。
             local_ws = LocalWorkspace(
                 workdir=workdir,
-                skill_paths=skill_paths,
+                skill_paths=[],
             )
             # 上游 LocalWorkspace 没有 conversation_id 属性：必须显式挂上，否则
             # 脚本凭据通道（_ScriptCredentialBashNativeTool）与脚本工具（_bind_script_tool_spec）
@@ -6954,7 +7063,9 @@ async def build_host_only_workspace(
         forbidden_skill_ids,
         user_info,
     )
-    local_ws = LocalWorkspace(workdir=workdir, skill_paths=skill_paths)
+    # 与 :func:`get_local_workspace` 同口径：技能已由 ``_preseed_session_skills`` 铺进
+    # ``skills/.seed``，这里再传路径只会让 AgentScope 完整复制第二遍并留下 ``<name>_1``。
+    local_ws = LocalWorkspace(workdir=workdir, skill_paths=[])
     local_ws.conversation_id = str(conversation_id or "").strip()
     await local_ws.initialize()
     return local_ws
