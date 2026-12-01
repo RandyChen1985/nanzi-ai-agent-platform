@@ -67,6 +67,7 @@ function portalErrorMessage(e: any, fallback: string) {
 
 function applyMdPreset(presetId: string) {
   const preset = mdPresets.find((p) => p.id === presetId) || mdPresets[0]
+  if (!preset) return
   createMdPresetId.value = preset.id
   createMdText.value = preset.markdown
   createMdPreview.value = null

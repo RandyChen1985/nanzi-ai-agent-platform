@@ -103,12 +103,19 @@ def test_workbench_create_uses_config_templates():
     assert "createMode" in sources
     assert "openCreate('markdown')" in sources
     assert "applyMdPreset" in sources
+    assert "if (!preset) return" in sources
     assert "EVENT_SOURCE_MD_PRESETS" in sources
     assert "createMdUseAi = ref(false)" in sources
     assert "runCreateMdPreview" in sources
     assert "runCreateMdApply" in sources
     assert "create-template" in sources
     assert "粘贴 Markdown" not in sources
+
+
+def test_detail_move_ip_policy_guards_undefined_row():
+    detail = _read(DETAIL)
+    assert "function moveIpPolicyRule" in detail
+    assert "if (!row) return" in detail
 
 
 def test_event_source_md_templates_contain_schema():

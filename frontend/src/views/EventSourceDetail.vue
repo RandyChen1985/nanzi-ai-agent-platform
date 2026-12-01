@@ -674,6 +674,7 @@ function moveIpPolicyRule(index: number, delta: -1 | 1) {
   if (target < 0 || target >= ipPolicyRules.value.length) return
   const copy = [...ipPolicyRules.value]
   const [row] = copy.splice(index, 1)
+  if (!row) return
   copy.splice(target, 0, row)
   ipPolicyRules.value = copy
   ipPolicyFieldErrors.value = {}
