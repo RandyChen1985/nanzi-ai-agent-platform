@@ -2820,6 +2820,15 @@ watch(showPlusMenu, (open) => {
   window.dispatchEvent(new CustomEvent("nanzi:composer-overlay-changed"));
 });
 
+// 斜杠命令面板与模型选择面板同样向上弹出、可能落入宿主左缘 64px 热区（含搜索输入框），
+// 开合时一并通知宿主更新让位高度。
+watch(
+  [showCommandMenu, showModelDropdown, () => filteredCommands.value.length],
+  () => {
+    window.dispatchEvent(new CustomEvent("nanzi:composer-overlay-changed"));
+  },
+);
+
 const isImage = isImageAttachment;
 
 const openImagePreview = (url: string) => {
@@ -3134,6 +3143,7 @@ defineExpose({
 
             <div
               v-if="showCommandMenu && filteredCommands.length > 0 && !isInteractionLocked"
+              data-composer-overlay
               class="absolute bottom-full left-0 right-0 z-[100] mb-2 flex max-h-72 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl animate-fade-in-up dark:border-gray-700 dark:bg-gray-800 sm:max-w-sm"
             >
               <div class="flex items-center justify-between border-b border-gray-100 bg-gray-50 px-3 py-2 dark:border-gray-600 dark:bg-gray-700">
@@ -4957,6 +4967,7 @@ defineExpose({
                     <transition name="slide-up">
                         <div
                           v-show="showModelDropdown"
+                          data-composer-overlay
                           class="z-50 overflow-hidden bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl"
                           :class="isMobileViewport
                             ? 'fixed max-h-[min(70vh,420px)]'

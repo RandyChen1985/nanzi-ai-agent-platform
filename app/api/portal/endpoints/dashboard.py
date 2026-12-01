@@ -626,10 +626,11 @@ async def get_agent_stats(
     )
     
     # For non-admin users, filter by user through trace_id
+    # 子查询历史记录下界放宽 1 天：避免对话在 23:59 发起、工具在次日 00:00 失败时被漏算
     if not admin_flag:
         user_trace_ids = select(AgentExecutionHistory.trace_id).where(
             AgentExecutionHistory.username == user_name,
-            AgentExecutionHistory.created_at >= range_start,
+            AgentExecutionHistory.created_at >= range_start - timedelta(days=1),
             AgentExecutionHistory.created_at <= range_end,
         )
         stmt_err = stmt_err.where(AgentExecutionTrace.trace_id.in_(user_trace_ids))
@@ -641,7 +642,8 @@ async def get_agent_stats(
         if msg and len(msg) > 100: msg = msg[:100] + "..."
         recent_errors.append({
             "trace_id": r.trace_id, "tool": r.tool_name, "message": msg,
-            "time": r.created_at.isoformat() if r.created_at else None
+            # 附加服务端本地时区偏移，避免容器 UTC 与浏览器 UTC+8 产生 8 小时相对时间偏差
+            "time": r.created_at.astimezone().isoformat() if r.created_at else None
         })
 
     # 4.1 区间内失败工具聚合
@@ -663,7 +665,7 @@ async def get_agent_stats(
             AgentExecutionTrace.trace_id.in_(
                 select(AgentExecutionHistory.trace_id).where(
                     AgentExecutionHistory.username == user_name,
-                    AgentExecutionHistory.created_at >= range_start,
+                    AgentExecutionHistory.created_at >= range_start - timedelta(days=1),
                     AgentExecutionHistory.created_at <= range_end,
                 )
             )

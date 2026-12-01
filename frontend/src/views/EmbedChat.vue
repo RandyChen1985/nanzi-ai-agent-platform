@@ -111,7 +111,7 @@
         触发整页缩放（index.html 的 user-scalable=no 在 iOS 10+ 被忽略）。
       -->
       <div
-        class="h-12 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 px-4 flex items-center justify-between z-30 flex-shrink-0"
+        class="h-12 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 px-4 flex items-center justify-between z-30 flex-shrink-0 select-none"
         style="touch-action: manipulation;"
         @click="handleHeaderTap"
       >
@@ -239,6 +239,7 @@
                             </span>
                         </button>
                         <ActiveRunsPopover
+                            v-if="!isMobile"
                             :open="showActiveRuns"
                             :items="activeRunViews"
                             :loading="activeRunsLoading"

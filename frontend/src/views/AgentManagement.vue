@@ -1674,11 +1674,19 @@ const orphanAgents = computed(() => agents.value.filter((a) => a.owner_active ==
 /* ---------------- 页头状态胶囊 ----------------
  * 顶部不再只有「共 N 个」，也不再让两条警示条各占一行：
  * 待完善 / 审核中 / 已停用压成胶囊挂在标题行内，对应计数为 0 时整颗不渲染；
+ * 计数跟随当前工作区视图（我的智能体 / 全部），避免管理员切「我的」时与列表数量错位；
  * 明细与处置按钮统一进下方那条「N 个智能体需要处理」。
  */
-const unreadyCount = computed(() => agents.value.filter((a) => !a.readiness_ready).length)
-const reviewCount = computed(() => agents.value.filter((a) => isPendingReview(a)).length)
-const disabledCount = computed(() => agents.value.filter((a) => !a.is_enabled).length)
+const tabScopedAgents = computed(() => {
+  if (workspaceTab.value === 'mine') {
+    const me = userInfo.value?.user_name
+    return me ? agents.value.filter((a) => a.created_by === me) : agents.value
+  }
+  return agents.value
+})
+const unreadyCount = computed(() => tabScopedAgents.value.filter((a) => !a.readiness_ready).length)
+const reviewCount = computed(() => tabScopedAgents.value.filter((a) => isPendingReview(a)).length)
+const disabledCount = computed(() => tabScopedAgents.value.filter((a) => (a.is_enabled ?? true) === false).length)
 
 /** 需要处理：未就绪 / 权属人停用 / 配置异常 / 审核中，按智能体去重 */
 const attentionAgentIds = computed(() => {
@@ -3188,11 +3196,12 @@ const groupedTools = computed<ToolGroup[]>(() =>
   })),
 );
 
-const fetchAgents = async () => {
+const fetchAgents = async (): Promise<boolean> => {
   loading.value = true;
   try {
     const res = await agentApi.listAgents();
     agents.value = res.data || [];
+    return true;
   } catch (error: any) {
     console.error("Failed to fetch agents", error);
     // 显示用户友好的错误信息
@@ -3201,6 +3210,7 @@ const fetchAgents = async () => {
     showToast(errorMessage, "error");
     // 确保数据为空数组，避免渲染问题
     agents.value = [];
+    return false;
   } finally {
     loading.value = false;
   }
@@ -3216,13 +3226,15 @@ const refreshAgentLists = async () => {
   if (refreshingAgents.value) return;
   refreshingAgents.value = true;
   try {
-    await Promise.all([
+    const [agentsOk] = await Promise.all([
       fetchAgents(),
       fetchPendingSystemCount(),
       refreshShareCounts(),
       fetchAssignedAgents(),
     ]);
-    showToast("智能体列表已刷新", "success");
+    if (agentsOk) {
+      showToast("智能体列表已刷新", "success");
+    }
   } catch (error: any) {
     showToast(error?.response?.data?.detail || "刷新智能体列表失败", "error");
   } finally {
@@ -5373,7 +5385,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
               type="button"
               class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-100"
               title="只看待完善的智能体"
-              @click="readinessFilter = 'unready'"
+              @click="statusFilter = 'all'; readinessFilter = 'unready'"
             >
               待完善 <span class="tabular-nums">{{ unreadyCount }}</span>
             </button>
@@ -5398,7 +5410,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
               type="button"
               class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-gray-200 bg-gray-100 px-2.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-200"
               title="只看已停用的智能体"
-              @click="statusFilter = 'disabled'"
+              @click="readinessFilter = 'all'; statusFilter = 'disabled'"
             >
               已停用 <span class="tabular-nums">{{ disabledCount }}</span>
             </button>

@@ -567,22 +567,24 @@ const revokeSubmitting = ref(false)
 const REVOKE_COMMENT_MAX = 200
 
 // 获取平台技能列表
-const fetchSkills = async () => {
+const fetchSkills = async (): Promise<boolean> => {
   beginListLoading()
   try {
     const response = await axios.get('/api/portal/skills')
     if (response.data && response.data.status === 'success') {
       skills.value = (response.data.data || []).map((s: Skill) => ({ ...s, scope: 'global' as const }))
     }
+    return true
   } catch (e: any) {
     showToast(e.response?.data?.detail || '获取平台技能列表失败', 'error')
+    return false
   } finally {
     endListLoading()
   }
 }
 
 // 获取个人技能列表
-const fetchPersonalSkills = async () => {
+const fetchPersonalSkills = async (): Promise<boolean> => {
   // 个人页首屏此前不参与 loading，会先闪一次「还没有个人技能」空状态
   beginListLoading()
   try {
@@ -598,9 +600,11 @@ const fetchPersonalSkills = async () => {
         }
       }))
     }
+    return true
   } catch (e: any) {
     console.warn('获取个人技能失败', e)
     showToast(e.response?.data?.detail || '获取个人技能列表失败', 'error')
+    return false
   } finally {
     endListLoading()
   }
@@ -630,19 +634,28 @@ const refreshingList = ref(false)
 const refreshSkillLists = async () => {
   if (refreshingList.value) return
   refreshingList.value = true
+  // 快照刷新发起前的详情会话标识：若列表刷新期间用户在抽屉内切换了文件或技能，
+  // 绝不能再调 fetchSkillDetail 作废刚发出的 loadFileContent（否则会出现跨文件覆盖）。
+  const startDetailToken = detailToken
+  const startSkillId = activeSkillId.value
   try {
-    const tasks: Promise<unknown>[] = [fetchPersonalSkills(), fetchShareMenuCounts()]
+    const coreTasks: Promise<boolean>[] = [fetchPersonalSkills()]
+    const auxTasks: Promise<unknown>[] = [fetchShareMenuCounts()]
     if (!props.personalOnly) {
-      tasks.push(fetchSkills())
+      coreTasks.push(fetchSkills())
       if (canManagePlatformSkills.value) {
-        tasks.push(fetchSkillBindings(), fetchPublicationQueue(true), fetchPublications(true))
+        auxTasks.push(fetchSkillBindings(), fetchPublicationQueue(true), fetchPublications(true))
       }
     }
-    await Promise.all(tasks)
-    // 抽屉开着就顺手同步元信息与文件树；preserveEditing 保证编辑区里没保存的内容不被冲掉
-    if (showDrawer.value && activeSkillId.value) {
+    const [coreResults] = await Promise.all([Promise.all(coreTasks), Promise.all(auxTasks)])
+    if (coreResults.some((ok) => !ok)) {
+      return
+    }
+    // 抽屉开着且期间未发生切技能/切文件操作时才同步：有未保存编辑时 preserveEditing，
+    // 未修改时一并同步磁盘最新正文（并加 skipIfDirty 防止请求等待期间开始编辑被回写覆盖）。
+    if (showDrawer.value && activeSkillId.value && activeSkillId.value === startSkillId && detailToken === startDetailToken) {
       await Promise.all([
-        fetchSkillDetail(activeSkillId.value, { preserveEditing: true }),
+        fetchSkillDetail(activeSkillId.value, { preserveEditing: hasUnsavedChanges.value, skipIfDirty: true }),
         ...(props.personalOnly ? [] : [loadSkillDrawerStats()]),
       ])
     }
@@ -654,10 +667,51 @@ const refreshSkillLists = async () => {
   }
 }
 
+/** 移动端（<768px）方案 A 底部抽屉与详情工作台双 Tab 状态 */
+const mobileToolsSheetOpen = ref(false)
+const mobileCreateSheetOpen = ref(false)
+const mobileDrawerTab = ref<'editor' | 'files'>('editor')
+
+const resetMobileOverlays = () => {
+  mobileToolsSheetOpen.value = false
+  mobileCreateSheetOpen.value = false
+  actionMenu.value = null
+}
+
+const openMobileToolsSheet = () => {
+  mobileCreateSheetOpen.value = false
+  actionMenu.value = null
+  mobileToolsSheetOpen.value = true
+}
+
+const openMobileCreateSheet = () => {
+  mobileToolsSheetOpen.value = false
+  actionMenu.value = null
+  mobileCreateSheetOpen.value = true
+}
+
+let mobileBreakpointMql: MediaQueryList | null = null
+const onMobileBreakpointChange = () => {
+  resetMobileOverlays()
+}
+
+watch(mobileDrawerTab, (tab) => {
+  if (tab === 'files' && showDrawer.value) {
+    void nextTick(() => {
+      if (activeSkill30DayTotal.value > 0 || activeSkillAllTimeTotal.value > 0) {
+        renderSkillDrawerChart()
+        skillDrawerChartInstance?.resize()
+      }
+    })
+  }
+})
+
 /** 卡片「更多」操作菜单：fixed 定位，避免被卡片/网格裁切 */
 const actionMenu = ref<{ skill: Skill; x: number; top: number | null; bottom: number | null } | null>(null)
 
 const openActionMenu = (event: MouseEvent, skill: Skill) => {
+  mobileToolsSheetOpen.value = false
+  mobileCreateSheetOpen.value = false
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const menuWidth = 176
   const x = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))
@@ -1508,7 +1562,7 @@ const openSkillDetail = async (skillId: string) => {
 }
 
 // 获取详情 (包含加载选中的文件内容)
-const fetchSkillDetail = async (skillId: string, options: { preserveEditing?: boolean } = {}) => {
+const fetchSkillDetail = async (skillId: string, options: { preserveEditing?: boolean; skipIfDirty?: boolean } = {}) => {
   const token = invalidateDetailRequests()
   fetchingDetail.value = true
   try {
@@ -1525,8 +1579,8 @@ const fetchSkillDetail = async (skillId: string, options: { preserveEditing?: bo
       activeSkillDesc.value = data.description
       fileTree.value = data.file_tree || []
 
-      if (options.preserveEditing) {
-        // 仅刷新文件树与元信息：新建资产 / 上传后不应清掉用户正在编辑的内容
+      if (options.preserveEditing || (options.skipIfDirty && hasUnsavedChanges.value)) {
+        // 仅刷新文件树与元信息：新建资产 / 上传后或刷新在途用户开始编辑时不应清掉未保存内容
       } else if (selectedFilePath.value === 'SKILL.md') {
         // 默认加载 SKILL.md
         editingContent.value = data.skill_md_content || ''
@@ -1539,7 +1593,10 @@ const fetchSkillDetail = async (skillId: string, options: { preserveEditing?: bo
   } catch (e: any) {
     if (token !== detailToken) return
     showToast(e.response?.data?.detail || '获取技能详情失败', 'error')
-    showDrawer.value = false
+    // 保编辑刷新失败时绝不能强制关闭抽屉，否则用户未保存内容会直接丢失
+    if (!options.preserveEditing && !(options.skipIfDirty && hasUnsavedChanges.value)) {
+      showDrawer.value = false
+    }
   } finally {
     if (token === detailToken) fetchingDetail.value = false
   }
@@ -4519,7 +4576,7 @@ onUnmounted(() => {
       撤销审核
     </button>
     <button
-      v-if="activeScope === 'personal' || canManagePlatformSkills"
+      v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50"
@@ -4531,7 +4588,7 @@ onUnmounted(() => {
       导出 zip
     </button>
     <button
-      v-if="activeScope === 'personal' || canManagePlatformSkills"
+      v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50"
@@ -4543,7 +4600,7 @@ onUnmounted(() => {
       重命名
     </button>
     <button
-      v-if="activeScope === 'personal' || canManagePlatformSkills"
+      v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50"
@@ -4555,11 +4612,11 @@ onUnmounted(() => {
       设置分组
     </button>
     <div
-      v-if="activeScope === 'personal' || canManagePlatformSkills"
+      v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
       class="my-1 border-t border-gray-100"
     ></div>
     <button
-      v-if="activeScope === 'personal' || canManagePlatformSkills"
+      v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-red-600 transition-colors hover:bg-red-50"

@@ -72,8 +72,8 @@ const toggleMaximize = async () => {
     <transition name="modal">
       <div
         v-if="show"
-        class="fixed inset-0 flex justify-center p-3 sm:p-4"
-        :class="mobileSheet ? 'items-end p-0 md:items-center md:p-4' : 'items-center'"
+        class="fixed inset-0 flex justify-center"
+        :class="mobileSheet ? 'items-end p-0 md:items-center md:p-4' : 'items-center p-3 sm:p-4'"
         :style="{ zIndex: resolvedZIndex }"
       >
         <!-- Backdrop -->
@@ -81,14 +81,14 @@ const toggleMaximize = async () => {
         
         <!-- Modal Container -->
         <div 
-          class="relative flex max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100vh-2rem)] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl transition-all duration-300"
+          class="relative flex w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl transition-all duration-300"
           :class="[
             isMaximized
               ? 'max-w-none h-[calc(100dvh-1.5rem)] sm:h-[calc(100vh-2rem)]'
               : (size || 'max-w-md'),
             mobileSheet
-              ? 'rounded-b-none pb-[env(safe-area-inset-bottom)] max-md:max-h-[92dvh] md:rounded-2xl md:pb-0'
-              : '',
+              ? 'rounded-b-none pb-[env(safe-area-inset-bottom)] max-md:max-w-none max-md:max-h-[92dvh] md:rounded-2xl md:pb-0 md:max-h-[calc(100vh-2rem)]'
+              : 'max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100vh-2rem)]',
           ]"
         >
           <!-- Header -->

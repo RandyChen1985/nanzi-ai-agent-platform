@@ -9,8 +9,9 @@
       <path d="M12 17h.01" />
     </svg>
     <span class="min-w-0">
+      {{ periodLabel }}
       <template v-if="apiCount > 0">
-        {{ periodLabel }} <strong class="font-bold tabular-nums">{{ apiCount }}</strong> 次接口请求失败<span v-if="apiSubjects">（<span class="font-mono">{{ apiSubjects }}</span>）</span>
+        <strong class="font-bold tabular-nums">{{ apiCount }}</strong> 次接口请求失败<span v-if="apiSubjects">（<span class="font-mono">{{ apiSubjects }}</span>）</span>
       </template>
       <span v-if="apiCount > 0 && toolCount > 0" class="mx-1.5 text-amber-400" aria-hidden="true">·</span>
       <template v-if="toolCount > 0">

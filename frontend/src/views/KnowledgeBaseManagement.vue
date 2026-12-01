@@ -4356,13 +4356,16 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     <div class="relative flex flex-col lg:flex-row min-h-[calc(100vh-16rem)] items-stretch rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
       
       <!-- Left Side: Knowledge base & Document tree navigation -->
-      <!-- 手机端（<768px）抽屉遮罩：点空白关闭，桌面端不渲染 -->
-      <div
-        v-if="isPhone && !navCollapsed"
-        class="fixed inset-0 z-[100] bg-gray-900/45 backdrop-blur-[1px] md:hidden"
-        @click="navCollapsed = true"
-      ></div>
-      <section
+      <!-- 手机端（<768px）抽屉遮罩与抽屉本体必须一起 Teleport 到 body：
+           桌面端 :disabled="!isPhone" 保持原 DOM 位置（228px 左栏）零回归；
+           手机端两者同处 body 根层叠上下文，z-[110] 抽屉稳压 z-[100] 遮罩，且不落入 Dashboard 触摸冒泡链。 -->
+      <Teleport to="body" :disabled="!isPhone">
+        <div
+          v-if="isPhone && !navCollapsed"
+          class="fixed inset-0 z-[100] bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+          @click="navCollapsed = true"
+        ></div>
+        <section
         v-show="!navCollapsed"
         class="flex-shrink-0 flex-col overflow-hidden"
         :class="isPhone
@@ -4728,7 +4731,8 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
             </div>
           </div>
         </div>
-      </section>
+        </section>
+      </Teleport>
 
       <!-- 库节点右键菜单：树里不再挂悬停按钮 -->
       <div
@@ -5043,8 +5047,8 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
             </div>
           </div>
 
-            <!-- 给工作区一个明确的高度区间：父级是流式布局，不夹住的话列表不会内部滚动 -->
-            <div class="flex flex-1 flex-col min-h-0 max-h-[calc(100vh-19rem)] md:min-h-[460px]">
+            <!-- 给工作区一个明确的高度区间（仅桌面生效）：手机端走自然流，避免小屏/横屏下列表被压成 0 高 -->
+            <div class="flex flex-1 flex-col min-h-0 md:max-h-[calc(100vh-19rem)] md:min-h-[460px]">
             <DocWorkspace
               ref="workspaceRef"
               :docs="workspaceDocs"
@@ -6867,8 +6871,8 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
               >
                 ×
               </button>
-              <div class="grid grid-cols-2 gap-2 pr-4 pt-1 md:grid-cols-3">
-                <div class="col-span-1">
+              <div class="grid grid-cols-1 gap-2 pr-4 pt-1 md:grid-cols-3">
+                <div class="md:col-span-1">
                   <input 
                     v-model="q.label" 
                     class="w-full border border-gray-200 rounded-lg px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary" 
@@ -6876,7 +6880,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
                     maxlength="15" 
                   />
                 </div>
-                <div class="col-span-2">
+                <div class="md:col-span-2">
                   <input 
                     v-model="q.query" 
                     class="w-full border border-gray-200 rounded-lg px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary" 

@@ -100,7 +100,7 @@
       只有那个 × 是 pointer-events-auto。
     -->
     <transition name="gesture-hint">
-      <div v-if="navHintVisible || topHintVisible" class="pointer-events-none absolute inset-0 z-40 lg:hidden">
+      <div v-if="embedView === 'chat' && (navHintVisible || topHintVisible)" class="pointer-events-none absolute inset-0 z-40 lg:hidden">
         <div v-if="navHintVisible" class="gesture-hint-left">
           <span class="flex items-center gap-1.5" aria-hidden="true">
             <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
@@ -195,6 +195,19 @@ const embedView = ref<'chat' | 'personal'>('chat');
  * 宁可手势优先，不可瞎让位。
  */
 const composerHeight = ref(0);
+/** 挂件上报的原始输入区高度：iframe 尺寸变化（软键盘收起/转屏/顶栏开关）时按最新容器高度重算截断 */
+let rawComposerHeight = 0;
+let frameResizeObserver: ResizeObserver | null = null;
+
+const syncClampedComposerHeight = () => {
+    if (rawComposerHeight <= 0) {
+        composerHeight.value = 0;
+        return;
+    }
+    const frameHeight = chatFrame.value?.clientHeight || window.innerHeight;
+    const maxKeepOpen = Math.max(0, frameHeight - 48 - 80);
+    composerHeight.value = Math.min(Math.round(rawComposerHeight), maxKeepOpen);
+};
 
 /* ── 移动端手势：左缘右滑开导航 / 双击标题栏开顶栏 ────────────────────────
  * 手势只负责「判定 + 播报」，真正的侧栏/顶栏状态在 Dashboard.vue 手里：
@@ -279,7 +292,7 @@ const onNavEdgeTouchMove = (event: TouchEvent) => {
     }
 
     if (dx <= 0) { emitNavSwipe(0); return; }
-    event.preventDefault();
+    if (event.cancelable) event.preventDefault();
     emitNavSwipe(Math.min(1, dx / NAV_SWIPE_WIDTH));
 };
 
@@ -381,13 +394,11 @@ const maybeShowGestureHint = () => {
 };
 
 const dismissNavHint = () => {
-    if (!navHintVisible.value) return;
     navHintVisible.value = false;
     writeHintFlag(GESTURE_HINT_NAV_KEY);
 };
 
 const dismissTopHint = () => {
-    if (!topHintVisible.value) return;
     topHintVisible.value = false;
     writeHintFlag(GESTURE_HINT_TOP_KEY);
 };
@@ -427,6 +438,7 @@ const initChat = () => {
     // 每次重建 iframe 都先把让位高度清 0（= 热区恢复整条全高）：新挂件加载期间
     // 沿用上一次的旧值只会在下方留一块白丢的手势区，且新挂件挂载后不一定会再报一次
     // （鉴权失败时输入区根本不渲染）。
+    rawComposerHeight = 0;
     composerHeight.value = 0;
     // 基础路径。两个标记都要透传给挂件：
     // - preview=1：预览对话，开干净的临时会话（不落盘）；
@@ -580,7 +592,7 @@ const handleMessage = (event: MessageEvent) => {
     // 向它 postMessage，不校验 source 就等于把「切视图/清置顶」这些动作开放给任意页面。
     const frame = chatFrame.value?.contentWindow;
     if (!frame || event.source !== frame) return;
-    if (event.origin && event.origin !== window.location.origin) return;
+    if (event.origin !== window.location.origin) return;
 
     const data = event.data;
     if (!data || typeof data !== 'object') return;
@@ -648,6 +660,7 @@ const handleMessage = (event: MessageEvent) => {
     if (data.source === 'nanzi-agent-embed' && data.type === 'COMPOSER_HEIGHT') {
         const height = Number(data.height);
         if (Number.isFinite(height) && height >= 0) {
+            rawComposerHeight = height;
             // 参照系必须是 **iframe 自身高度**，不是整窗：移动端平台顶栏会吃掉一部分
             // window.innerHeight，用整窗算上限会低估可用空间，把热区压得过短。
             const frameHeight = chatFrame.value?.clientHeight || window.innerHeight;
@@ -659,6 +672,15 @@ const handleMessage = (event: MessageEvent) => {
         return;
     }
 };
+
+watch(chatFrame, (el) => {
+    frameResizeObserver?.disconnect();
+    frameResizeObserver = null;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    frameResizeObserver = new ResizeObserver(syncClampedComposerHeight);
+    frameResizeObserver.observe(el);
+    syncClampedComposerHeight();
+});
 
 onMounted(() => {
     window.addEventListener('message', handleMessage);
@@ -706,6 +728,8 @@ onUnmounted(() => {
     // 所以卸载也必须收尾。
     if (navActive) finishNavGesture(false);
     if (navFrame) cancelAnimationFrame(navFrame);
+    frameResizeObserver?.disconnect();
+    frameResizeObserver = null;
     if (gestureHintBootTimer) {
         clearTimeout(gestureHintBootTimer);
         gestureHintBootTimer = null;

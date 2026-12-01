@@ -878,12 +878,16 @@ const tokenBarItems = computed(() =>
 const apiKeyActive = computed(() => stats.value?.api_key_status === "active");
 const apiKeyLabel = computed(() => (apiKeyActive.value ? "正常" : "已禁用"));
 
-/** 精确时刻（HH:mm），只作悬停提示：常显会让「昨天/上周」的失败看起来像今天 */
+/** 精确时刻（YYYY-MM-DD HH:mm:ss），作悬停提示：常显会让「昨天/上周」的失败看起来像今天 */
 const formatClock = (iso?: string | null) => {
   if (!iso) return "";
-  const date = new Date(iso);
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(iso.trim())
+    ? `${iso.trim()}T00:00:00`
+    : (iso.includes("T") ? iso : iso.replace(" ", "T"));
+  const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return "";
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 };
 
 /**

@@ -70,8 +70,11 @@ export function formatRelativeTime(
   now: number = Date.now(),
 ): string {
   if (!value) return ''
-  // 兼容 `YYYY-MM-DD HH:MM:SS`：Safari 对空格分隔的串会直接返回 Invalid Date
-  const date = new Date(value.includes('T') ? value : value.replace(' ', 'T'))
+  // 兼容 `YYYY-MM-DD HH:MM:SS`（Safari 不认空格）与纯日期 `YYYY-MM-DD`（防按 UTC 00:00 解析偏移）
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(value.trim())
+    ? `${value.trim()}T00:00:00`
+    : (value.includes('T') ? value : value.replace(' ', 'T'))
+  const date = new Date(normalized)
   if (Number.isNaN(date.getTime())) return ''
 
   const diff = now - date.getTime()
