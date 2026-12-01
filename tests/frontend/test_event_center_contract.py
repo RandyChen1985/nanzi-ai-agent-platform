@@ -169,6 +169,17 @@ def test_api_helper_dispatch_labels_and_ingest_builder():
     assert "/outcome-queries" in api
 
 
+def test_sources_tab_badge_loads_even_on_inbound_entry():
+    """直达 ?tab=inbound 时也要拉来源列表，避免顶 Tab 显示「事件来源 0」。"""
+    sources = _read(SOURCES)
+    # onMounted 无论当前 Tab 都 loadSources（徽标用 sources.length）
+    on_mounted = sources.split("onMounted(", 1)[1].split("})", 1)[0]
+    assert "loadSources()" in on_mounted
+    assert "sources.length" in sources
+    # 徽标不再用「空数组时回落 0」掩盖未加载
+    assert "sources.length || enabledCount || 0" not in sources
+
+
 def test_inbound_detail_outcome_query_timeline():
     """入站详情抽屉展示查结局访问时间线；列表行轻提示查询次数。"""
     sources = _read(SOURCES)
