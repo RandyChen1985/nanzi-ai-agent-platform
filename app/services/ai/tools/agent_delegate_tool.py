@@ -2421,8 +2421,16 @@ async def sub_agent_call(
     original_ctx = get_current_agent_context()
     original_execution_options = dict(execution_options_context.get() or {})
 
+    # 外部引擎（如 RAGExecutor）直接读取 self.config.engine_config 而非 sub_ctx，
+    # 必须把已按 bound_only / 主上下文归并好的 sub_engine_config 同步到副本上，且不污染原配置。
+    dispatch_target_config = (
+        target_config.model_copy(update={"engine_config": sub_engine_config})
+        if hasattr(target_config, "model_copy")
+        else target_config
+    )
+
     sub_executor = await _dispatch_sub_agent_executor(
-        target_config,
+        dispatch_target_config,
         effective_sub_query,
         sub_history,
         trace_id=child_trace_id,
@@ -2430,7 +2438,7 @@ async def sub_agent_call(
         permission_options=sub_permission_options,
         user_info=user_info,
         conversation_id=child_session_id,
-        turn_decision=TurnDecision.for_direct_agent_selection(target_config),
+        turn_decision=TurnDecision.for_direct_agent_selection(dispatch_target_config),
         parent_execution_options=original_execution_options,
     )
 

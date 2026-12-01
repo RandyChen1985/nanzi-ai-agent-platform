@@ -578,6 +578,11 @@ async def list_available_agents(
                     )
                 elif allowlist_configured and agent_id not in allowlist_ids:
                     reason, explain = "not_in_allowlist", "不在本智能体的「调度范围」内"
+                elif not bool(getattr(agent, "is_system", False)) and not allowlist_configured:
+                    reason, explain = (
+                        "not_in_allowlist",
+                        "自建智能体默认不参与全局委派，如需委派请加入本智能体的「调度范围」",
+                    )
                 else:
                     reason, explain = "not_ready", "运行不就绪（缺发布版本或所需资源）"
                 entry["blocked_reason"] = reason

@@ -1353,3 +1353,152 @@ def test_rollback_delegation_attempt_allows_retry_while_keeping_agent_cap():
     _rollback_delegation_attempt(ctx, agent_name="chat-bi", query="查销售额", rollback_agent_count=False)
     blocked = _record_delegation_attempt(ctx, agent_name="chat-bi", display_name="数智分析", query="查销售额")
     assert blocked is not None and "最多" in blocked
+
+
+@pytest.mark.asyncio
+async def test_ragflow_sub_agent_dispatch_receives_merged_sub_engine_config():
+    """外部引擎（如 RAGExecutor）读 self.config.engine_config，dispatch 必须拿到归一化后的 sub_engine_config。"""
+    from app.core.context import DelegableAgentSnapshot
+
+    kb_main = "a" * 32
+    kb_sub = "b" * 32
+    original_engine_cfg = {"dataset_ids": [kb_sub], "chat_id": "rag-1"}
+    target_cfg = ChatConfig(
+        agent_id="agent-rag",
+        agent_name="rag-expert",
+        agent_display_name="知识库专家",
+        model_name="gpt-4o",
+        temperature=0.2,
+        system_prompt="rag",
+        tools=[],
+        capabilities=["knowledge_base"],
+        engine_type="RAGFLOW",
+        engine_config=dict(original_engine_cfg),
+    )
+
+    dispatched_configs: list = []
+
+    class FakeRagExecutor:
+        async def execute(self, history):
+            yield {"content": "检索完成"}
+
+    async def fake_dispatch(cfg, *args, **kwargs):
+        dispatched_configs.append(cfg)
+        return FakeRagExecutor()
+
+    main_ctx = AgentContext(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        user_id=1,
+        is_admin=True,
+        conversation_id="conv-rag-dispatch",
+        dataset_ids=[kb_main],
+        delegable_agents_snapshot=[
+            DelegableAgentSnapshot(id="agent-rag", name="rag-expert", display_name="知识库专家")
+        ],
+    )
+    set_agent_context(main_ctx)
+    fake_db_cm = MagicMock()
+    fake_db_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+    fake_db_cm.__aexit__ = AsyncMock(return_value=False)
+    fake_store = MagicMock(save=AsyncMock(), load=AsyncMock(return_value=[]))
+    try:
+        with (
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.refresh_delegation_limits_from_config",
+                AsyncMock(),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_timeout_seconds",
+                AsyncMock(return_value=60.0),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._resolve_delegation_result_max_chars",
+                AsyncMock(return_value=8000),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AsyncSessionLocal",
+                return_value=fake_db_cm,
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.AgentManagerService.get_active_agent_config",
+                AsyncMock(return_value=target_cfg),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool._dispatch_sub_agent_executor",
+                side_effect=fake_dispatch,
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.DelegationSessionStore.from_runtime",
+                AsyncMock(return_value=fake_store),
+            ),
+        ):
+            out = await sub_agent_call.func(agent_name="rag-expert", query="查内部制度")
+    finally:
+        set_agent_context(None)
+
+    assert "检索完成" in out
+    assert len(dispatched_configs) == 1
+    assert set(dispatched_configs[0].engine_config["dataset_ids"]) == {kb_main, kb_sub}
+    # 原配置对象不得被就地污染
+    assert target_cfg.engine_config["dataset_ids"] == [kb_sub]
+
+
+@pytest.mark.asyncio
+async def test_list_available_agents_marks_personal_agent_as_not_in_allowlist_not_not_ready():
+    """未配置白名单时，用户已发布的自建智能体应标为 not_in_allowlist，不能误报 not_ready。"""
+    import json
+    from app.services.ai.tools.resource_catalog_tools import list_available_agents
+
+    caller_config = SimpleNamespace(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        tools=[],
+    )
+    personal_agent = SimpleNamespace(
+        id="personal-1",
+        name="my-bot",
+        display_name="我的个人助手",
+        description="自建专才",
+        capabilities=["general"],
+        is_system=False,
+        is_enabled=True,
+        created_by="alice",
+    )
+    ctx = AgentContext(
+        agent_id="sys-agent-chat",
+        agent_name="main",
+        user_id=7,
+        is_admin=False,
+        user_dimensions={"user_name": "alice"},
+    )
+    fake_db_cm = MagicMock()
+    fake_db_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+    fake_db_cm.__aexit__ = AsyncMock(return_value=False)
+    set_agent_context(ctx)
+    try:
+        with (
+            patch(
+                "app.services.ai.tools.resource_catalog_tools.AsyncSessionLocal",
+                return_value=fake_db_cm,
+            ),
+            patch(
+                "app.services.ai.agent_manager.AgentManagerService.get_active_agent_config",
+                AsyncMock(return_value=caller_config),
+            ),
+            patch(
+                "app.services.ai.agent_roster.resolve_delegable_system_agents_for_user",
+                AsyncMock(return_value=[]),
+            ),
+            patch(
+                "app.services.ai.tools.agent_delegate_tool.resolve_accessible_agents_for_user",
+                AsyncMock(return_value=[personal_agent]),
+            ),
+        ):
+            payload = json.loads(await list_available_agents.ainvoke({}))
+    finally:
+        set_agent_context(None)
+
+    assert payload["blocked_count"] == 1
+    assert payload["blocked"][0]["blocked_reason"] == "not_in_allowlist"
+    assert "自建智能体默认不参与全局委派" in payload["blocked"][0]["blocked_explain"]
