@@ -47,11 +47,19 @@ def test_integration_guide_builder_covers_ingest_and_outcome():
     assert "来源 IP 未在允许范围内" in src
     assert "0.0.0.0/0" in src  # FAQ 明确勿写成 CIDR
     assert "event_id" in src
+    # 文档占位 URL 不得被 encodeURIComponent 弄脏
+    assert "docsOutcomePath" in src or "docsOutcomeUrl" in src
+    assert "%3Cevent_id%3E" not in src
+    assert "buildOutcomeUrl(EVENT_ID_PLACEHOLDER" not in src
+    assert "buildOutcomePath(EVENT_ID_PLACEHOLDER" not in src
+    assert "/api/v1/events/<event_id>" in src
+    assert "/api/v1/events/{event}" not in src
 
 
 def test_ops_help_setup_mentions_ip_and_done_summary():
     drawer = _read(DRAWER)
     assert "IP 策略" in drawer or "IP" in drawer
+    assert "0.0.0.0" in drawer
     assert "done" in drawer
     assert "summary" in drawer
 

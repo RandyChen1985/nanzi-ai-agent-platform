@@ -3,10 +3,22 @@
  * 与「来源配置 MD 导入/导出」分离：本模块只描述 HTTP 入站与结局查询闭环。
  */
 
-import { buildIngestUrl, buildOutcomePath, buildOutcomeUrl } from '../api/eventIngress'
+import { buildIngestUrl } from '../api/eventIngress'
 
 export const SOURCE_SECRET_PLACEHOLDER = '<SOURCE_SECRET>'
 export const EVENT_ID_PLACEHOLDER = '<event_id>'
+
+/** 文档占位路径：不要走 encodeURIComponent，否则 `<event_id>` 会变成 `%3C…%3E`。 */
+function docsOutcomePath(eventId: string = EVENT_ID_PLACEHOLDER): string {
+  return `/api/v1/events/${eventId}`
+}
+
+function docsOutcomeUrl(
+  origin: string,
+  eventId: string = EVENT_ID_PLACEHOLDER,
+): string {
+  return `${origin}${docsOutcomePath(eventId)}`
+}
 
 export interface EventIntegrationSourceContext {
   name: string
@@ -45,7 +57,7 @@ function baseSectionsIntro(): string[] {
     '```text',
     'POST /api/v1/events/in/{source_key}  →  200 { event, event_id, duplicate, routed }',
     '… 平台异步映射、路由、派发智能体 …',
-    'GET  /api/v1/events/{event}          →  200 eventOutcome（含 runs[].summary）',
+    'GET  /api/v1/events/<event_id>       →  200 eventOutcome（含 runs[].summary）',
     '     Authorization: Bearer <来源密钥>',
     '```',
     '',
@@ -112,7 +124,7 @@ function outcomeSection(outcomeExampleUrl: string): string[] {
   return [
     '## 2. 查询最终结果（outcome）',
     '',
-    `- **方法 / 路径**：\`GET ${buildOutcomePath(EVENT_ID_PLACEHOLDER)}\``,
+    `- **方法 / 路径**：\`GET ${docsOutcomePath()}\``,
     `- **示例**：\`${outcomeExampleUrl}\``,
     `- **鉴权**：\`Authorization: Bearer ${SOURCE_SECRET_PLACEHOLDER}\``,
     '',
@@ -230,7 +242,7 @@ function troubleshootingSection(): string[] {
 export function buildGenericIntegrationMarkdown(origin = typeof window !== 'undefined' ? window.location.origin : 'https://example.com'): string {
   const sourceKey = '{source_key}'
   const ingestUrl = `${origin}/api/v1/events/in/${sourceKey}`
-  const outcomeExampleUrl = buildOutcomeUrl(EVENT_ID_PLACEHOLDER, origin)
+  const outcomeExampleUrl = docsOutcomeUrl(origin)
   return [
     ...baseSectionsIntro(),
     ...authAndParamsSection(true),
@@ -255,7 +267,7 @@ export function buildGenericIntegrationMarkdown(origin = typeof window !== 'unde
 export function buildSourceIntegrationMarkdown(source: EventIntegrationSourceContext): string {
   const origin = source.origin || (typeof window !== 'undefined' ? window.location.origin : 'https://example.com')
   const ingestUrl = buildIngestUrl(source.source_key, origin)
-  const outcomeExampleUrl = buildOutcomeUrl(EVENT_ID_PLACEHOLDER, origin)
+  const outcomeExampleUrl = docsOutcomeUrl(origin)
   const verifyPrefixLabel = normalizePrefix(source.verify_prefix)
   const verifyPrefix = (source.verify_prefix || '').trim()
   return [
