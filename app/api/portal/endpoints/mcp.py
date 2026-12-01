@@ -985,8 +985,18 @@ async def verify_mcp_server(
             ),
         )
 
+    from app.services.mcp.outbound_host_guard import (
+        guard_mcp_outbound_url_after_dns,
+    )
+    from app.services.mcp.url_policy import McpUrlPolicyError
+
+    try:
+        guarded_url = await guard_mcp_outbound_url_after_dns(data.sse_url)
+    except McpUrlPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     temp_id = f"verify_{uuid.uuid4().hex[:8]}"
-    McpClientService._sessions[temp_id] = McpSseSession(temp_id, data.sse_url, auth_headers)
+    McpClientService._sessions[temp_id] = McpSseSession(temp_id, guarded_url, auth_headers)
 
     try:
         tools = await McpClientService.list_remote_tools(temp_id)

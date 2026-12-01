@@ -1,10 +1,11 @@
-"""登录失败次数达到阈值后应临时锁定，且 Redis 故障不能阻塞正常登录。"""
+"""登录失败次数达到阈值后应临时锁定；Redis 不可用时登录防护须 fail-closed。"""
 
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.core.rate_limit import RateLimitUnavailableError
 from app.services.auth_service import AuthService
 
 
@@ -85,25 +86,29 @@ async def test_username_key_is_normalized_and_case_insensitive():
 
 
 @pytest.mark.asyncio
-async def test_missing_redis_fails_open():
-    """Redis 未配置时不能因为限流把所有人挡在门外。"""
+async def test_missing_redis_fails_closed_on_lock_check():
+    """Redis 未配置时不得静默放行暴力尝试。"""
     with _patch_redis(None):
-        assert await AuthService.is_login_locked("alice") is False
-        assert await AuthService.record_login_failure("alice") == 0
+        with pytest.raises(RateLimitUnavailableError):
+            await AuthService.is_login_locked("alice")
+        with pytest.raises(RateLimitUnavailableError):
+            await AuthService.record_login_failure("alice")
         await AuthService.clear_login_failures("alice")
 
 
 @pytest.mark.asyncio
-async def test_redis_error_fails_open():
-    """Redis 抖动同样必须 fail-open，否则会演变成全站无法登录。"""
+async def test_redis_error_fails_closed_on_lock_check():
+    """Redis 抖动时锁定检查必须拒绝而非放行。"""
     broken = AsyncMock()
     broken.get = AsyncMock(side_effect=RuntimeError("redis down"))
     broken.incr = AsyncMock(side_effect=RuntimeError("redis down"))
     broken.delete = AsyncMock(side_effect=RuntimeError("redis down"))
 
     with _patch_redis(broken):
-        assert await AuthService.is_login_locked("alice") is False
-        assert await AuthService.record_login_failure("alice") == 0
+        with pytest.raises(RateLimitUnavailableError):
+            await AuthService.is_login_locked("alice")
+        with pytest.raises(RateLimitUnavailableError):
+            await AuthService.record_login_failure("alice")
         await AuthService.clear_login_failures("alice")
 
 
@@ -115,3 +120,4 @@ async def test_password_login_endpoint_actually_enforces_lockout():
     assert "AuthService.is_login_locked" in source
     assert "AuthService.record_login_failure" in source
     assert "AuthService.clear_login_failures" in source
+    assert "RateLimitUnavailableError" in source

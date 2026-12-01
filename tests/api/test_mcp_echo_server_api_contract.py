@@ -40,14 +40,15 @@ def test_echo_creation_contract_is_global_idempotent_and_write_only():
     assert "user_assertion_private_key_encrypted" not in mcp.McpServerResponse.model_fields
 
 
-def test_main_mounts_echo_streamable_http_mcp():
+def test_main_mounts_echo_streamable_http_mcp_when_enabled():
     source = Path("app/main.py").read_text(encoding="utf-8")
 
     # mcp 2.x：端点参数挪到 streamable_http_app()，统一走封装工厂
     assert "echo_mcp_http_app()" in source
     assert 'app.mount("/mcp/echo"' in source
     assert "echo_mcp_lifespan" in source
-    assert "async with echo_mcp_lifespan()" in source
+    assert "is_echo_mcp_mounted()" in source
+    assert "if is_echo_mcp_mounted():" in source
 
 
 def test_echo_transport_security_reads_app_public_url():

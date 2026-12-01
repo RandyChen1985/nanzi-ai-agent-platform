@@ -2702,8 +2702,10 @@ import agentAvatarUrl from "@/assets/nanzi-agent-avatar.svg";
 import { isSkillEnabled } from '@/utils/skillEnabled'
 import {
   evaluateHostMessageTrust,
+  hostMessagePassesTrustGate,
   resolveHostTargetOrigin,
   parseOrigin,
+  type HostMessageTrustResult,
 } from '@/utils/embedHostTrust'
 
 // 已加载失败的候选头像地址，避免「全局形象也坏了」时在两层兜底之间来回触发 error 死循环。
@@ -9931,8 +9933,8 @@ const addCommand = async () => {
 //
 //   三条约束：① 只接受**直接父窗口**（或自身窗口）发来的消息——跨窗口广播是最容易
 //   被忽视的入口；② 票据下发了 `allowed_origins` 时，origin 必须命中，没有例外；
-//   ③ 票据未配置白名单时保持历史兼容（放行父窗口），但会告警一次并回传
-//   `ORIGIN_UNVERIFIED`，提示接入方补白名单。
+//   ③ 票据未配置白名单时仅放行低危 postMessage；高危须经白名单或同源，并告警
+//   一次且回传 `ORIGIN_UNVERIFIED`，提示接入方补白名单。
 const hostAllowedOrigins = ref<string[]>([]);
 const hostOriginUnverifiedWarned = ref(false);
 
@@ -9951,13 +9953,8 @@ const selfOrigin = (): string => {
  * 判定逻辑在 `@/utils/embedHostTrust`（纯函数，有 Node 行为测试）：这里只负责把
  * `event.source` 的比较结果与当前白名单喂进去，并在「未校验」时告警一次。
  */
-const isTrustedHostMessage = (event: MessageEvent): boolean => {
+const resolveHostMessageVerdict = (event: MessageEvent): HostMessageTrustResult | null => {
   const parent = window.parent;
-  // `event.source` 是 WindowProxy，跨域也可直接比较同一性。
-  //
-  // 除了 `parent`，也接受 `top`：宿主把自己的页面再套一层 iframe（门户 → CRM 页 →
-  // 挂件）时，有些实现会用顶层窗口直接给深层 iframe 发消息，此时 source 是 top。
-  // 这不降低安全性——origin 校验仍然照常进行，只是不把「谁发的」限制得过窄。
   const fromParentWindow =
     !parent ||
     !event.source ||
@@ -9965,21 +9962,28 @@ const isTrustedHostMessage = (event: MessageEvent): boolean => {
     event.source === window ||
     event.source === window.top;
 
-  const verdict = evaluateHostMessageTrust({
+  return evaluateHostMessageTrust({
     origin: event.origin || "",
     fromParentWindow,
     selfOrigin: selfOrigin(),
     allowedOrigins: hostAllowedOrigins.value,
   });
-  if (!verdict.trusted) return false;
+};
 
-  if (verdict.unverified && !hostOriginUnverifiedWarned.value) {
-    hostOriginUnverifiedWarned.value = true;
-    console.warn(
-      "[Embed] 宿主未配置 allowed_origins，postMessage 来源未校验。请在签发 Ticket 时传入该参数。",
-    );
-    postMessageToHost({ type: "ORIGIN_UNVERIFIED", origin: event.origin });
-  }
+const warnHostOriginUnverifiedOnce = (event: MessageEvent, verdict: HostMessageTrustResult) => {
+  if (!verdict.unverified || hostOriginUnverifiedWarned.value) return;
+  hostOriginUnverifiedWarned.value = true;
+  console.warn(
+    "[Embed] 宿主未配置 allowed_origins，postMessage 来源未校验。请在签发 Ticket 时传入该参数。",
+  );
+  postMessageToHost({ type: "ORIGIN_UNVERIFIED", origin: event.origin });
+};
+
+/** 父窗口与 origin 初筛：须在读取 `event.data` 之前调用。 */
+const isTrustedHostMessage = (event: MessageEvent): boolean => {
+  const verdict = resolveHostMessageVerdict(event);
+  if (!verdict) return false;
+  if (!verdict.trusted && !verdict.unverified) return false;
   return true;
 };
 
@@ -10404,11 +10408,21 @@ const handlePostMessage = (event: MessageEvent) => {
     console.warn("[Embed] 已忽略不可信来源的 postMessage:", event.origin);
     return;
   }
+  const verdict = resolveHostMessageVerdict(event);
+  if (!verdict) return;
   if (event.origin) {
     lastHostMessageOrigin.value = event.origin;
   }
   const data = event.data;
   if (!data || typeof data !== "object") return;
+  const messageType = typeof (data as { type?: unknown }).type === "string"
+    ? String((data as { type: string }).type)
+    : undefined;
+  if (!hostMessagePassesTrustGate(verdict, messageType)) {
+    console.warn("[Embed] 已忽略未校验来源的高危 postMessage:", messageType, event.origin);
+    return;
+  }
+  warnHostOriginUnverifiedOnce(event, verdict);
   const messageInstanceId = normalizeEmbedInstanceId(data.instance_id);
   if (
     messageInstanceId &&

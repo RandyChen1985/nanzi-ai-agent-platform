@@ -96,24 +96,12 @@ async def _read_form(request: Request) -> dict[str, str]:
 def _same_site_submission(request: Request) -> bool:
     """授权确认是「带着用户登录态的一次写操作」，必须来自本站页面。
 
-    整个仓库没有 CSRF token 机制，登录态 cookie 又是 ``SameSite=Lax``：跨站表单
-    POST 默认不带 cookie（挡住主要攻击链），但浏览器对「2 分钟内新写入的 Lax
-    cookie」有 Lax+POST 例外，那段时间里仍可能被跨站自动提交。这里补一道同源判断：
-    只要请求带了 Origin/Referer，就必须与当前 issuer 同源。
+    逻辑委托 ``app.core.same_site``：仅当带了 Origin/Referer 时校验同源（双缺放行）。
     """
-    base = _base_url()
-    expected_netloc = urlsplit(base).netloc
-    candidates = [request.headers.get("origin"), request.headers.get("referer")]
-    for value in candidates:
-        if not value:
-            continue
-        try:
-            netloc = urlsplit(str(value)).netloc
-        except ValueError:
-            return False
-        if not netloc or netloc != expected_netloc:
-            return False
-    return True
+    from app.core.same_site import same_site_submission
+
+    expected_netloc = urlsplit(_base_url()).netloc
+    return same_site_submission(request, expected_netloc, require_origin_or_referer=False)
 
 
 def _basic_credentials(request: Request) -> tuple[str | None, str | None]:

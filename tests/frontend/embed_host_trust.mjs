@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 
 import {
   evaluateHostMessageTrust,
+  hostMessagePassesTrustGate,
   parseOrigin,
   resolveHostTargetOrigin,
 } from '../../frontend/src/utils/embedHostTrust.ts'
@@ -40,17 +41,17 @@ assert.deepEqual(trust({ origin: SELF, allowedOrigins: [] }), {
   unverified: false,
 })
 
-// --- 4. 白名单命中：信任 ---
+// --- 4. 白名单命中：信任（字面量 * 不算命中，必须显式 origin） ---
 assert.deepEqual(trust({ allowedOrigins: [HOST] }), { trusted: true, unverified: false })
-assert.deepEqual(trust({ allowedOrigins: ['*'] }), { trusted: true, unverified: false })
+assert.deepEqual(trust({ allowedOrigins: ['*'] }), { trusted: false, unverified: false })
 
 // --- 5. 白名单存在但未命中：拒绝（含同为父窗口的情况） ---
 assert.equal(trust({ origin: EVIL, allowedOrigins: [HOST] }).trusted, false)
 // 白名单项带路径/斜杠也要能被归一化后命中
 assert.equal(trust({ allowedOrigins: ['https://crm.example.com/'] }).trusted, true)
 
-// --- 6. 未配置白名单：兼容放行，但标记 unverified（调用方告警 + 提示补配置） ---
-assert.deepEqual(trust({ allowedOrigins: [] }), { trusted: true, unverified: true })
+// --- 6. 未配置白名单：不得 trusted:true；标记 unverified，高危指令由调用方拒绝 ---
+assert.deepEqual(trust({ allowedOrigins: [] }), { trusted: false, unverified: true })
 
 // --- 7. 回传 targetOrigin 的选择顺序 ---
 assert.equal(
@@ -97,5 +98,13 @@ assert.equal(parseOrigin('https://a.example.com:8443/x'), 'https://a.example.com
 assert.equal(parseOrigin('null'), '')
 assert.equal(parseOrigin(''), '')
 assert.equal(parseOrigin('not a url'), '')
+
+// --- 9. 高危指令：未校验来源时不得放行 ---
+const unverified = trust({ allowedOrigins: [] })
+assert.equal(hostMessagePassesTrustGate(unverified, 'INIT_CONFIG'), false)
+assert.equal(hostMessagePassesTrustGate(unverified, 'CLEAR_SESSION'), false)
+assert.equal(hostMessagePassesTrustGate(unverified, 'SEND_COMMAND'), false)
+assert.equal(hostMessagePassesTrustGate(unverified, 'SET_THEME'), true)
+assert.equal(hostMessagePassesTrustGate(trust({ allowedOrigins: [HOST] }), 'INIT_CONFIG'), true)
 
 console.log('embed_host_trust: all assertions passed')

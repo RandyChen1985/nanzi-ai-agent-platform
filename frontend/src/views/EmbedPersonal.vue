@@ -185,7 +185,13 @@
 import { onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import axios from "../utils/axios";
-import { evaluateHostMessageTrust, resolveHostTargetOrigin, parseOrigin } from "@/utils/embedHostTrust";
+import {
+  evaluateHostMessageTrust,
+  hostMessagePassesTrustGate,
+  resolveHostTargetOrigin,
+  parseOrigin,
+  type HostMessageTrustResult,
+} from "@/utils/embedHostTrust";
 import PersonalCenter from "./PersonalCenter.vue";
 
 /**
@@ -609,45 +615,61 @@ const applyTicketFromHost = async (ticket: string) => {
 /** 来源守卫：只接受父窗口发来、且 origin 可信（同源或命中票据白名单）的消息。
  *
  * 消息里能带 ticket / 短期会话令牌，来源不校验等于允许任意嵌了本页的站点改身份。
- * 「未配置白名单」按历史兼容放行，但会告警一次并回传 ORIGIN_UNVERIFIED。 */
-const isTrustedHostMessage = (event: MessageEvent): boolean => {
+ * 未配置白名单时不接受高危指令，低危可兼容；并告警一次且回传 ORIGIN_UNVERIFIED。 */
+const resolveHostMessageVerdict = (event: MessageEvent): HostMessageTrustResult | null => {
   const parent = window.parent;
-  // 除 parent 外也接受 top：宿主再套一层 iframe 时，有的实现由顶层窗口直发消息。
-  // origin 校验照常进行，这里只是不把「谁发的」限制得过窄。
   const fromParentWindow =
     !parent ||
     !event.source ||
     event.source === parent ||
     event.source === window ||
     event.source === window.top;
-  const verdict = evaluateHostMessageTrust({
+  return evaluateHostMessageTrust({
     origin: event.origin || "",
     fromParentWindow,
     selfOrigin: selfOrigin(),
     allowedOrigins: hostAllowedOrigins.value,
   });
-  if (!verdict.trusted) {
-    console.warn("[EmbedPersonal] 已忽略不可信来源的 postMessage:", event.origin);
-    return false;
-  }
-  if (verdict.unverified && !hostOriginUnverifiedWarned.value) {
-    hostOriginUnverifiedWarned.value = true;
-    console.warn(
-      "[EmbedPersonal] 宿主未配置 allowed_origins，postMessage 来源未校验。请在签发 Ticket 时传入该参数。",
-    );
-    postMessageToHost({ type: "ORIGIN_UNVERIFIED", origin: event.origin });
-  }
+};
+
+const warnHostOriginUnverifiedOnce = (event: MessageEvent, verdict: HostMessageTrustResult) => {
+  if (!verdict.unverified || hostOriginUnverifiedWarned.value) return;
+  hostOriginUnverifiedWarned.value = true;
+  console.warn(
+    "[EmbedPersonal] 宿主未配置 allowed_origins，postMessage 来源未校验。请在签发 Ticket 时传入该参数。",
+  );
+  postMessageToHost({ type: "ORIGIN_UNVERIFIED", origin: event.origin });
+};
+
+const isTrustedHostMessage = (event: MessageEvent): boolean => {
+  const verdict = resolveHostMessageVerdict(event);
+  if (!verdict) return false;
+  if (!verdict.trusted && !verdict.unverified) return false;
   return true;
 };
 
 const handleHostMessage = (event: MessageEvent) => {
-  if (!isTrustedHostMessage(event)) return;
+  if (!isTrustedHostMessage(event)) {
+    console.warn("[EmbedPersonal] 已忽略不可信来源的 postMessage:", event.origin);
+    return;
+  }
+  const verdict = resolveHostMessageVerdict(event);
+  if (!verdict) return;
   if (event.origin) {
     lastHostMessageOrigin.value = event.origin;
   }
 
   const data = event.data;
   if (!data || typeof data !== "object") return;
+
+  const messageType = typeof (data as { type?: unknown }).type === "string"
+    ? String((data as { type: string }).type)
+    : undefined;
+  if (!hostMessagePassesTrustGate(verdict, messageType)) {
+    console.warn("[EmbedPersonal] 已忽略未校验来源的高危 postMessage:", messageType, event.origin);
+    return;
+  }
+  warnHostOriginUnverifiedOnce(event, verdict);
 
   const messageInstanceId = normalizeInstanceId((data as any).instance_id);
   if (messageInstanceId && instanceId.value && messageInstanceId !== instanceId.value) {

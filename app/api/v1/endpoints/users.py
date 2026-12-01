@@ -25,7 +25,7 @@ class UserProfile(BaseModel):
     response_model=StandardResponse[UserProfile],
     dependencies=[Depends(verify_v1_api_access)],
     summary="获取用户信息",
-    description="获取当前或指定用户的详细信息（包括角色和权限）。展示 API Key。",
+    description="获取当前用户档案；查他人仅返回公开字段，明文 Key 需 admin 或 element:user:view_key。",
     responses={
         404: {"description": "用户未找到"},
         403: {"description": "无权限"}
@@ -61,29 +61,41 @@ async def get_user_profile(
     # Security: Do not expose profile of disabled users
     if user.status != 1:
         raise HTTPException(status_code=403, detail="User account is disabled")
-        
-    # 2. Get Permissions
-    service = PermissionService(db)
-    perms_resp = await service.get_user_permissions(user.id)
-    
-    # Flatten permissions for simple list view
-    flat_permissions = []
-    if perms_resp.permissions:
-        p_dict = perms_resp.permissions.model_dump()
-        for r_type, r_ids in p_dict.items():
-            for r_id in r_ids:
-                flat_permissions.append(f"{r_type}:{r_id}")
 
-    # 3. Get Decrypted API Key
     from app.services.auth_service import AuthService
-    
-    # Security Rule: Hide API Key if a normal user queries an admin
+
+    current_user_id = int(current_user["user_id"])
     current_user_role = current_user.get("role", "user")
-    should_hide_key = (current_user_role != "admin" and user.role == "admin")
-    
-    api_key = None
-    if not should_hide_key:
+    is_self = user.id == current_user_id
+
+    service = PermissionService(db)
+    roles: List[str] = []
+    flat_permissions: List[str] = []
+    api_key: Optional[str] = None
+
+    if is_self:
+        perms_resp = await service.get_user_permissions(user.id)
+        roles = perms_resp.roles
+        if perms_resp.permissions:
+            p_dict = perms_resp.permissions.model_dump()
+            for r_type, r_ids in p_dict.items():
+                for r_id in r_ids:
+                    flat_permissions.append(f"{r_type}:{r_id}")
         api_key = await AuthService.get_decrypted_api_key(user.id, db)
+    else:
+        can_view_key = current_user_role == "admin" or await service.check_permission(
+            current_user_id, "element", "element:user:view_key"
+        )
+        if can_view_key:
+            api_key = await AuthService.get_decrypted_api_key(user.id, db)
+        if current_user_role == "admin":
+            perms_resp = await service.get_user_permissions(user.id)
+            roles = perms_resp.roles
+            if perms_resp.permissions:
+                p_dict = perms_resp.permissions.model_dump()
+                for r_type, r_ids in p_dict.items():
+                    for r_id in r_ids:
+                        flat_permissions.append(f"{r_type}:{r_id}")
     
     # Construct Response
     data = UserProfile(
@@ -93,8 +105,8 @@ async def get_user_profile(
         role=user.role,
         status=user.status,
         api_key=api_key,
-        roles=perms_resp.roles,
-        permissions=flat_permissions
+        roles=roles,
+        permissions=flat_permissions,
     )
     
     return StandardResponse(data=data)

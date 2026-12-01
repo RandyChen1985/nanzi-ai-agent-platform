@@ -1,7 +1,7 @@
 """MCP 管理类出站操作的轻量限流。
 
 `/verify`、`/sync` 会主动连接用户指定的地址，是最容易被用来做端口探测/打满连接池的
-入口。这里用 Redis 做一分钟固定窗口限流；Redis 不可用时 fail-open，保持可用性优先。
+入口。这里用 Redis 做一分钟固定窗口限流；Redis 不可用时 fail-closed，拒绝管理类出站操作。
 """
 from __future__ import annotations
 
@@ -34,7 +34,10 @@ async def enforce_mcp_management_rate_limit(
 
         redis = await get_redis()
         if redis is None:
-            return
+            raise HTTPException(
+                status_code=503,
+                detail="操作频率保护暂不可用，请稍后再试",
+            )
         window = int(time.time() // window_seconds)
         key = f"mcp_mgmt_rate_limit:{action}:{user_id}:{window}"
         current = await redis.incr(key)
@@ -47,6 +50,9 @@ async def enforce_mcp_management_rate_limit(
             )
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001 - 限流不可用时不能阻断主流程
+    except Exception as exc:  # noqa: BLE001 - 安全敏感限流须 fail-closed
         logger.warning("MCP management rate limit check failed: %s", exc)
-        return
+        raise HTTPException(
+            status_code=503,
+            detail="操作频率保护暂不可用，请稍后再试",
+        ) from exc

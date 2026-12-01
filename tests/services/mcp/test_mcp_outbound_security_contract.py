@@ -30,6 +30,11 @@ def test_management_outbound_actions_are_rate_limited():
         assert action in ENDPOINT
 
 
+def test_verify_and_client_use_dns_outbound_guard():
+    assert "guard_mcp_outbound_url_after_dns" in ENDPOINT
+    assert "guard_mcp_outbound_url_after_dns" in CLIENT
+
+
 def test_sync_uses_a_server_row_lock_and_force_guard():
     assert "with_for_update()" in CLIENT
     assert "McpSyncGuardError" in CLIENT

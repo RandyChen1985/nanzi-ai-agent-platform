@@ -7,7 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import avatar_assets
 from app.core.config import settings
 from app.core.dependencies import require_api_key, is_secure_request as _is_secure_request
+from app.core.same_site import require_portal_same_site
 from app.core.orm import get_db_session
+from app.core.rate_limit import RateLimitUnavailableError
 from app.core.redis import get_redis
 from app.services.auth_service import AuthService, sso_login_capabilities
 
@@ -58,6 +60,26 @@ async def _issue_portal_session_cookie(
         await AuthService.register_online_state(credential, user)
 
     return issued
+
+
+async def _two_factor_required_login_payload(user_id: int, user: dict) -> dict:
+    two_factor_token = await AuthService.create_2fa_pending_token(user_id)
+    return {
+        "status": "two_factor_required",
+        "data": {
+            "two_factor_required": True,
+            "two_factor_token": two_factor_token,
+            "user_name": user["user_name"],
+            "real_name": user.get("real_name") or user["user_name"],
+        },
+    }
+
+
+async def _user_requires_two_factor(user: dict, user_id: int, db: AsyncSession) -> bool:
+    flagged = user.get("two_factor_enabled")
+    if flagged is not None:
+        return bool(flagged)
+    return await AuthService.get_user_2fa_status(user_id, db=db)
 
 
 # 嵌入会话 Cookie：独立于 portal_session，避免顶掉用户自己的门户登录态。
@@ -396,6 +418,9 @@ async def sso_login(
     if result["status"] == "success":
         user = result["user"]
         user_id = int(user["user_id"])
+        if user.get("two_factor_enabled"):
+            return await _two_factor_required_login_payload(user_id, user)
+
         api_key = await AuthService.get_decrypted_api_key(user_id, db=db)
         
         if not api_key:
@@ -448,6 +473,9 @@ async def login(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="无效的 API Key"
             )
+        user_id = int(user["user_id"])
+        if await _user_requires_two_factor(user, user_id, db):
+            return await _two_factor_required_login_payload(user_id, user)
         api_key = request.api_key
         # 下发会话凭据（开关开启时为不透明会话令牌）；verify_api_key 已预热过缓存
         api_key = await _issue_portal_session_cookie(
@@ -464,7 +492,14 @@ async def login(
     # 2. Password Login
     elif request.username and request.password:
         # 在线暴力破解防护：失败次数达到阈值后在本窗口内直接拒绝
-        if await AuthService.is_login_locked(request.username):
+        try:
+            locked = await AuthService.is_login_locked(request.username)
+        except RateLimitUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="登录保护暂不可用，请稍后再试",
+            ) from exc
+        if locked:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=(
@@ -483,24 +518,20 @@ async def login(
         
         result = await AuthService.verify_user_password(request.username, password, db=db)
         if result["status"] == "fail":
-            await AuthService.record_login_failure(request.username)
+            try:
+                await AuthService.record_login_failure(request.username)
+            except RateLimitUnavailableError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="登录保护暂不可用，请稍后再试",
+                ) from exc
         if result["status"] == "success":
             await AuthService.clear_login_failures(request.username)
             user = result["user"]
             user_id = int(user["user_id"])
 
-            # 2FA 检查：若开启了 Google 二次验证，不下发正式 Session Cookie，返回临时票据
             if user.get("two_factor_enabled"):
-                two_factor_token = await AuthService.create_2fa_pending_token(user_id)
-                return {
-                    "status": "two_factor_required",
-                    "data": {
-                        "two_factor_required": True,
-                        "two_factor_token": two_factor_token,
-                        "user_name": user["user_name"],
-                        "real_name": user.get("real_name") or user["user_name"]
-                    }
-                }
+                return await _two_factor_required_login_payload(user_id, user)
 
             api_key = await AuthService.get_decrypted_api_key(user_id, db=db)
             
@@ -607,13 +638,15 @@ class PasswordChangeRequest(BaseModel):
 
 @router.put("/password", summary="修改密码")
 async def change_password(
+    http_request: Request,
     request: PasswordChangeRequest,
     user: dict = Depends(require_api_key),
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
 ):
     """
     修改当前用户密码
     """
+    await require_portal_same_site(http_request)
     user_id = int(user["user_id"])
     username = user.get("user_name")
     
@@ -1083,6 +1116,7 @@ async def check_my_email_available(
 
 @router.patch("/me/profile", summary="更新我的资料")
 async def update_my_profile(
+    http_request: Request,
     request: ProfileUpdateRequest,
     user: Dict = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
@@ -1096,6 +1130,7 @@ async def update_my_profile(
     注意：`auth.router` 是唯一没有整组挂 `require_api_key` 的 router，
     所以这里的 `Depends(require_api_key)` 是**显式且必需**的，漏掉就是公开接口。
     """
+    await require_portal_same_site(http_request)
     from sqlalchemy.exc import IntegrityError
 
     from app.models.user import User
@@ -1281,13 +1316,15 @@ async def setup_two_factor(
 
 @router.post("/2fa/enable", summary="确认开启两步验证")
 async def enable_two_factor(
+    http_request: Request,
     request: EnableTwoFactorRequest,
     user: dict = Depends(require_api_key),
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
 ):
     """
     提交手机 Google 身份验证器生成的 6 位动态码，验证成功后正式启用 2FA
     """
+    await require_portal_same_site(http_request)
     from app.services.totp_service import TotpService
     user_id = int(user["user_id"])
     secret = await AuthService.get_2fa_setup_cache(user_id)
@@ -1312,13 +1349,15 @@ async def enable_two_factor(
 
 @router.post("/2fa/disable", summary="关闭两步验证")
 async def disable_two_factor(
+    http_request: Request,
     request: DisableTwoFactorRequest,
     user: dict = Depends(require_api_key),
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
 ):
     """
     关闭两步验证 (需校验动态码或当前登录密码)
     """
+    await require_portal_same_site(http_request)
     from app.services.totp_service import TotpService
     from app.models.user import User
     user_id = int(user["user_id"])
@@ -1445,13 +1484,14 @@ async def reset_my_api_key(
     request: ResetMyApiKeyRequest,
     response: Response,
     user: dict = Depends(require_api_key),
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
 ):
     """
     当前用户重置个人 API Key：
     - 若未开启两步验证，必须校验当前登录密码；
     - 若已开启两步验证，可通过当前登录密码或 Google 动态验证码（二选一）校验。
     """
+    await require_portal_same_site(http_request)
     from app.services.totp_service import TotpService
     from app.models.user import User
 
@@ -1505,9 +1545,13 @@ async def reset_my_api_key(
     if not new_api_key:
         raise HTTPException(status_code=500, detail="重置 API Key 失败")
 
+    try:
+        await AuthService.revoke_sessions_for_user(user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("重置 API Key 后吊销会话失败 user_id=%s: %s", user_id, exc)
+
     # 同步更新当前会话 Cookie（开关开启时为不透明会话令牌）。
-    # 响应体仍返回真实新 Key：重置是显式的低频操作，用户需要它去配置外部集成；
-    # 重置 API Key 不等同于登出，因此不退出现有会话。
+    # 响应体仍返回真实新 Key：重置是显式的低频操作，用户需要它去配置外部集成。
     await _issue_portal_session_cookie(
         http_request, response, user_id, user, db, new_api_key
     )

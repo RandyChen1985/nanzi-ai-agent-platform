@@ -6,9 +6,7 @@
 「管理员发现账号被盗 → 重置 Key / 代设密码」之后，对方手里的会话仍然能用，
 重置等于没重置。
 
-注意：用户**自助**重置 API Key 是唯一例外，它刻意不退出现有会话（重置后会把
-新 Key 重新写进当前 Cookie，见 `auth.py` 中该端点的说明与
-`tests/api/portal/test_reset_my_api_key.py`），本文件不覆盖该路径。
+自助重置路径见 `tests/api/portal/test_reset_my_api_key.py`（吊销其他会话后为当前请求续签 Cookie）。
 """
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch

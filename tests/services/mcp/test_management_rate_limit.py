@@ -1,4 +1,4 @@
-"""MCP 管理操作限流：超阈值 429，Redis 不可用时 fail-open。"""
+"""MCP 管理操作限流：超阈值 429，Redis 不可用时 fail-closed 503。"""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
@@ -44,7 +44,18 @@ async def test_limit_is_scoped_per_user():
 
 
 @pytest.mark.asyncio
-async def test_redis_unavailable_fails_open():
+async def test_redis_unavailable_fails_closed():
     with patch("app.core.redis.get_redis", AsyncMock(return_value=None)):
-        for _ in range(100):
+        with pytest.raises(HTTPException) as exc:
             await enforce_mcp_management_rate_limit(7, "verify")
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_redis_error_fails_closed():
+    broken = AsyncMock()
+    broken.incr = AsyncMock(side_effect=RuntimeError("redis down"))
+    with patch("app.core.redis.get_redis", AsyncMock(return_value=broken)):
+        with pytest.raises(HTTPException) as exc:
+            await enforce_mcp_management_rate_limit(7, "verify")
+    assert exc.value.status_code == 503

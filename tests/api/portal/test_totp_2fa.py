@@ -1,6 +1,14 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi import HTTPException
+
+from tests.api.portal.portal_same_site_request import DEFAULT_PORTAL_NETLOC, portal_http_request
+
+
+@pytest.fixture(autouse=True)
+def _align_portal_same_site_netloc():
+    with patch("app.core.same_site.portal_expected_netloc", return_value=DEFAULT_PORTAL_NETLOC):
+        yield
 from app.services.totp_service import TotpService
 from app.services.auth_service import AuthService
 from app.api.portal.endpoints.auth import (
@@ -71,7 +79,12 @@ async def test_2fa_enable_flow_success_and_failure():
          patch("app.services.auth_service.AuthService.enable_user_2fa", new_callable=AsyncMock) as mock_enable, \
          patch("app.services.auth_service.AuthService.clear_2fa_setup_cache", new_callable=AsyncMock):
         req = EnableTwoFactorRequest(code=correct_code)
-        res = await enable_two_factor(request=req, user=mock_user, db=mock_db)
+        res = await enable_two_factor(
+            http_request=portal_http_request(),
+            request=req,
+            user=mock_user,
+            db=mock_db,
+        )
         assert res["status"] == "success"
         mock_enable.assert_awaited_once_with(1001, secret, db=mock_db)
 
@@ -79,7 +92,12 @@ async def test_2fa_enable_flow_success_and_failure():
     with patch("app.services.auth_service.AuthService.get_2fa_setup_cache", new_callable=AsyncMock, return_value=secret):
         req_wrong = EnableTwoFactorRequest(code="000000" if correct_code != "000000" else "111111")
         with pytest.raises(HTTPException) as exc_info:
-            await enable_two_factor(request=req_wrong, user=mock_user, db=mock_db)
+            await enable_two_factor(
+                http_request=portal_http_request(),
+                request=req_wrong,
+                user=mock_user,
+                db=mock_db,
+            )
         assert exc_info.value.status_code == 400
 
 @pytest.mark.asyncio
@@ -97,7 +115,12 @@ async def test_2fa_disable_flow():
     with patch("app.services.auth_service.AuthService.verify_password_hash", return_value=True), \
          patch("app.services.auth_service.AuthService.disable_user_2fa", new_callable=AsyncMock) as mock_disable:
         req = DisableTwoFactorRequest(password="secret_pass")
-        res = await disable_two_factor(request=req, user=mock_user, db=mock_db)
+        res = await disable_two_factor(
+            http_request=portal_http_request(),
+            request=req,
+            user=mock_user,
+            db=mock_db,
+        )
         assert res["status"] == "success"
         mock_disable.assert_awaited_once_with(1001, db=mock_db)
 

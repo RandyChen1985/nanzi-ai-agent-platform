@@ -69,7 +69,12 @@ def test_main_uses_normalized_flag_everywhere():
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
     "rel",
-    ["k8s_deploy/configmap.yaml", "k8s_deploy/install.sh", "docker/docker-compose.ai-agent.yml"],
+    [
+        "k8s_deploy/configmap.yaml",
+        "k8s_deploy/install.sh",
+        "docker/docker-compose.ai-agent.yml",
+        "docker/docker-compose.yml",
+    ],
 )
 def test_production_templates_use_full_word(rel):
     text = (ROOT / rel).read_text(encoding="utf-8")

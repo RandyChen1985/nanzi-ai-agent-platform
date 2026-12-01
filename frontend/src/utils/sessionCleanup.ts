@@ -23,8 +23,6 @@ const USER_SCOPED_LOCAL_KEYS = [
   'yovole_token',
   'yovole_embed_agent_avatar',
   NAV_SNAPSHOT_STORAGE_KEY,
-  // MCP 服务台生成的会话令牌：明文 token + 过期时间，换号后不能留给下一个人
-  'nanzi_mcp_recent_tokens',
   // 个人工作台固定的智能体
   'workbench_pinned_agent_ids',
   // 数据集能力菜单的折叠状态（按用户操作历史产生）
@@ -44,7 +42,11 @@ const USER_SCOPED_LOCAL_PREFIXES = [
   'app-center-pinned-ids:',
 ]
 
-const USER_SCOPED_SESSION_KEYS = ['nanzi.login.visual.initial-slide']
+const USER_SCOPED_SESSION_KEYS = [
+  'nanzi.login.visual.initial-slide',
+  // MCP 服务台生成的会话令牌：仅本 tab sessionStorage，登出须清
+  'nanzi_mcp_recent_tokens',
+]
 
 const USER_SCOPED_SESSION_PREFIXES = [
   // 嵌入页（EmbedPersonal）持久化的嵌入会话令牌

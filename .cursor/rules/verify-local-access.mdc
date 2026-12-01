@@ -1,0 +1,22 @@
+---
+description: 让用户去测本地功能前，Agent 必须先自己确认服务可访问
+alwaysApply: true
+---
+
+# 本地访问先自检（必须遵守）
+
+给用户样例、说「去测」、或声称本地环境可用之前：
+
+1. 先 `curl` / `./dev.sh status`（或浏览器）确认目标页与接口真的通。
+2. 不通就自己拉起，再复测到 200 后再告知用户。
+3. 禁止在未探活时默认「服务应该还在」或甩给用户「请先启动」。
+
+## 后台启动注意
+
+Agent Shell 收尾会杀掉同进程组子进程；`./dev.sh -d` 的 `nohup` 不够。须用**新会话**拉起，例如：
+
+```bash
+python3 -c "import subprocess; subprocess.Popen(['./dev.sh','-d'], cwd='…', stdin=subprocess.DEVNULL, stdout=open('/tmp/nanzi-dev-detached.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
+```
+
+拉起后确认 `ps` 里 uvicorn 的 PPID 为 `1`（launchd），并再隔十几秒复测一次仍 200。

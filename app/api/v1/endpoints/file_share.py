@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.rate_limit import RateLimitUnavailableError
 from app.core.orm import get_db_session
 from app.schemas.response import StandardResponse
 from app.services import file_share_service as share_service
@@ -93,6 +94,10 @@ async def unlock_share(
     except share_service.FileShareRateLimitedError as exc:
         raise HTTPException(
             status_code=429, detail="尝试次数过多，请稍后再试", headers=NOINDEX_HEADERS
+        ) from exc
+    except RateLimitUnavailableError as exc:
+        raise HTTPException(
+            status_code=503, detail="访问保护暂不可用，请稍后再试", headers=NOINDEX_HEADERS
         ) from exc
     except share_service.FileShareAccessDeniedError as exc:
         raise HTTPException(

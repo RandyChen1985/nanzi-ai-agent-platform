@@ -17,6 +17,8 @@ from app.services.task_center_service import TaskCenterService
 from app.schemas.response import StandardResponse, ListResponse
 from app.models.saved_report import PortalSavedReport, PortalSavedReportRun, PortalSavedReportSubscription
 from app.models.task import AgentScheduledTask
+
+TASK_MANAGE_ELEMENT = "element:task:manage"
 from app.models.user import User
 from app.services.resource_scope_normalizer import (
     has_any_resource,
@@ -162,6 +164,7 @@ async def create_task(
     """
     raw_user_id = user_info.get("user_id") or user_info.get("id")
     user_id = int(raw_user_id) if raw_user_id is not None else None
+    await _check_task_access(db, user_info, for_create=True)
     await _ensure_agent_selectable(db, user_info, task_in.agent_id)
     owner_info = await _task_owner_info(db, user_id)
     config = await _sanitize_task_config(db, owner_info, task_in.config)
@@ -376,12 +379,37 @@ async def list_execution_history(
     )
 
 
-def _check_task_ownership(task: AgentScheduledTask, user_info: Dict[str, Any]) -> None:
+async def _check_task_access(
+    db: AsyncSession,
+    user_info: Dict[str, Any],
+    task: AgentScheduledTask | None = None,
+    *,
+    for_create: bool = False,
+) -> None:
+    """与 Portal TaskCenter 对齐：本人任务可自助；管他人任务需 ``element:task:manage``。"""
     if user_info.get("role") == "admin":
         return
+    if for_create:
+        return
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
     raw_user_id = user_info.get("user_id") or user_info.get("id")
-    if raw_user_id is None or int(task.user_id) != int(raw_user_id):
-        raise HTTPException(status_code=403, detail="Permission denied")
+    if raw_user_id is not None and int(task.user_id) == int(raw_user_id):
+        return
+
+    from app.services.permission_service import PermissionService
+
+    user_id = int(raw_user_id)
+    has_manage = await PermissionService(db).check_permission(
+        user_id, "element", TASK_MANAGE_ELEMENT
+    )
+    if has_manage:
+        return
+    raise HTTPException(
+        status_code=403,
+        detail=f"Permission required: {TASK_MANAGE_ELEMENT}",
+    )
 
 
 @router.get("/{task_id}", response_model=StandardResponse[TaskResponse])
@@ -397,7 +425,7 @@ async def get_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     
-    _check_task_ownership(task, user_info)
+    await _check_task_access(db, user_info, task=task)
     return StandardResponse(data=TaskResponse.from_orm(task))
 
 @router.patch("/{task_id}", response_model=StandardResponse[TaskResponse])
@@ -414,7 +442,7 @@ async def update_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     
-    _check_task_ownership(task, user_info)
+    await _check_task_access(db, user_info, task=task)
 
     payload = task_in.model_dump(exclude_unset=True)
     agent_changed = bool(payload.get("agent_id")) and payload["agent_id"] != task.agent_id
@@ -446,7 +474,7 @@ async def delete_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     
-    _check_task_ownership(task, user_info)
+    await _check_task_access(db, user_info, task=task)
         
     await TaskCenterService.delete_task(db, task_id)
     return StandardResponse(data={"success": True})
@@ -466,7 +494,7 @@ async def run_task_immediately(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     
-    _check_task_ownership(task, user_info)
+    await _check_task_access(db, user_info, task=task)
     
     # Trigger async（保活强引用 + 异常日志）
     spawn_background_task(
@@ -491,7 +519,7 @@ async def get_task_logs(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     
-    _check_task_ownership(task, user_info)
+    await _check_task_access(db, user_info, task=task)
         
     logs, total = await TaskCenterService.get_task_logs(db, task_id, page, page_size)
     items = [TaskLogResponse.from_orm(l) for l in logs]

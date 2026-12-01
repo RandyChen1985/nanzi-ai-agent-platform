@@ -9,7 +9,7 @@
   不做前缀匹配——``alpha_1`` / 非 ASCII 名字不会被 ``alpha`` 误伤；
 - 会话快照目录（用户工作区 ``skills/``）的目录名是 ``sanitize(SKILL.md 的 name)``，
   与技能 id 无关，因此不参与本判定；
-- 拿不到禁用集合（未预热 / 已过期 / 查询异常）一律放行（fail-open），
+- 平台技能根下的正文路径：缓存未命中时先尝试同步回源；仍拿不到集合则 fail-closed 拒绝读取；
   管理员与个人技能完全不受影响。
 """
 
@@ -212,29 +212,62 @@ def test_same_named_personal_skill_is_unaffected(skills_root):
 
 
 # --------------------------------------------------------------------------- #
-# 3. 拿不到禁用集合时 fail-open + 日志
+# 3. 拿不到禁用集合时 fail-closed（平台技能正文路径）
 # --------------------------------------------------------------------------- #
 
 
-def test_cache_miss_fails_open_with_a_log(skills_root, caplog):
-    with caplog.at_level(logging.DEBUG, logger="app.services.ai.skills.policy"):
-        assert fs_access.is_runtime_path_allowed(str(skills_root / "gamma" / "SKILL.md"), USER_INFO)
+def test_cache_miss_fails_closed_on_skill_body_path(skills_root, caplog, monkeypatch):
+    """技能正文在公共技能根下：冷缓存且回源失败时必须拒绝，不能 fail-open。"""
+    monkeypatch.setattr(
+        skill_policy, "_blocking_prime_forbidden_skill_cache", lambda *_a, **_k: None
+    )
+    with caplog.at_level(logging.WARNING, logger="app.services.ai.skills.policy"):
+        allowed = fs_access.is_runtime_path_allowed(
+            str(skills_root / "gamma" / "SKILL.md"), USER_INFO
+        )
 
-    assert any("read-cache miss" in record.getMessage() for record in caplog.records)
+    assert allowed is False
+    assert any("failing closed" in record.getMessage() for record in caplog.records)
 
 
-def test_expired_cache_fails_open(skills_root):
+def test_cache_miss_still_allows_skills_root_listing(skills_root, monkeypatch):
+    """技能根本身不属于任何 skill_id，冷缓存不应把列目录一起打死。"""
+    monkeypatch.setattr(
+        skill_policy, "_blocking_prime_forbidden_skill_cache", lambda *_a, **_k: None
+    )
+    assert fs_access.is_runtime_path_allowed(str(skills_root), USER_INFO) is True
+
+
+def test_expired_cache_fails_closed_when_backfill_unavailable(skills_root, monkeypatch):
     skill_policy.remember_forbidden_skill_ids(1, {"gamma"})
     assert fs_access.is_runtime_path_allowed(str(skills_root / "gamma" / "SKILL.md"), USER_INFO) is False
 
     with patch.object(skill_policy, "FORBIDDEN_SKILL_CACHE_TTL_SECONDS", -1.0):
         assert skill_policy.get_cached_forbidden_skill_ids(1) is None
-        assert fs_access.is_runtime_path_allowed(str(skills_root / "gamma" / "SKILL.md"), USER_INFO)
+        monkeypatch.setattr(
+            skill_policy, "_blocking_prime_forbidden_skill_cache", lambda *_a, **_k: None
+        )
+        assert fs_access.is_runtime_path_allowed(str(skills_root / "gamma" / "SKILL.md"), USER_INFO) is False
+        assert fs_access.is_runtime_path_allowed(str(skills_root / "alpha" / "SKILL.md"), USER_INFO) is False
 
 
 @pytest.mark.asyncio
-async def test_query_failure_logs_and_never_fails_closed_globally(skills_root, caplog):
-    """查询异常 + 冷缓存 → 放行（与修复前一致），且留 ERROR 日志。"""
+async def test_cache_miss_sync_backfill_unblocks_allowed_skill(skills_root):
+    """同步回源成功时应恢复精确判定，而不是一直 fail-closed。"""
+    skill_policy.clear_forbidden_skill_cache()
+    with patch("app.core.orm.AsyncSessionLocal", return_value=_fake_session()), _permission_patch(
+        ["gamma"]
+    ):
+        assert fs_access.is_runtime_path_allowed(str(skills_root / "gamma" / "SKILL.md"), USER_INFO) is False
+        assert fs_access.is_runtime_path_allowed(str(skills_root / "alpha" / "SKILL.md"), USER_INFO) is True
+
+
+@pytest.mark.asyncio
+async def test_query_failure_fails_closed_on_skill_body(skills_root, caplog, monkeypatch):
+    """查询异常 + 冷缓存 → 平台技能正文拒绝读取，且留 ERROR 日志。"""
+    monkeypatch.setattr(
+        skill_policy, "_blocking_prime_forbidden_skill_cache", lambda *_a, **_k: None
+    )
     with patch("app.core.orm.AsyncSessionLocal", side_effect=RuntimeError("db down")), caplog.at_level(
         logging.ERROR, logger="app.services.ai.skills.policy"
     ):
@@ -243,9 +276,8 @@ async def test_query_failure_logs_and_never_fails_closed_globally(skills_root, c
     assert any(
         "Failed to resolve forbidden skills" in record.getMessage() for record in caplog.records
     )
-    # 失败不写缓存：未命中 → 放行，且下一轮会真实重试
     assert skill_policy.get_cached_forbidden_skill_ids(1) is None
-    assert fs_access.is_runtime_path_allowed(str(skills_root / "gamma" / "SKILL.md"), USER_INFO)
+    assert fs_access.is_runtime_path_allowed(str(skills_root / "gamma" / "SKILL.md"), USER_INFO) is False
 
 
 @pytest.mark.asyncio

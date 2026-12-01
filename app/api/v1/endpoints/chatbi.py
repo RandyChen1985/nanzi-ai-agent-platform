@@ -11,6 +11,11 @@ from app.core.dependencies import require_api_key
 from app.core.orm import get_db_session
 from app.schemas.response import StandardResponse
 from app.services.auth_service import AuthService
+from app.services.chatbi_checkauth_security import (
+    assert_checkauth_subject_allowed,
+    chatbi_checkauth_gate,
+    deny_checkauth_uniformly,
+)
 from app.services.ai.chatbi_sql_query_binding import (
     normalize_sql_identifier,
     resolve_table_bindings_from_db,
@@ -35,7 +40,7 @@ router = APIRouter()
 """需 API Key + `verify_v1_api_access` 的 ChatBI 路由（与 `app/api/v1/api.py` 中 secured 子路由挂载）。"""
 
 public_router = APIRouter()
-"""无需 API Key：`sql/checkauth` 通过 Body `username` 解析用户后做权限校验（见 `api.py` 单独挂载）。"""
+"""默认仍挂在无全局 Key 的路由树；`CHATBI_CHECKAUTH_REQUIRE_AUTH=true` 时端点内强制 API Key。"""
 
 
 class ChatBiSqlExecuteRequest(BaseModel):
@@ -368,7 +373,8 @@ async def chatbi_sql_execute(
     summary="校验 ChatBI SQL 权限（不执行）",
     description=(
         "**校验流程**\n\n"
-        "- 无需 API Key，按 Body 中的 `username` 解析平台用户。\n"
+        "- 默认要求 API Key（`CHATBI_CHECKAUTH_REQUIRE_AUTH`）；关闭后仅限内网兼容，仍有限流。\n"
+        "- 按 Body 中的 `username` 解析平台用户（非管理员只能校验本人）。\n"
         "- 校验数据集是否存在。\n"
         "- 校验 SQL 涉及的物理表是否在该用户可访问范围内。\n"
         "- 若数据集开启行级权限，则按用户维度与角色尝试重写 SQL。\n"
@@ -379,10 +385,12 @@ async def chatbi_sql_execute(
 async def chatbi_sql_checkauth(
     body: ChatBiSqlCheckAuthRequest,
     db: AsyncSession = Depends(get_db_session),
+    caller: Optional[Dict[str, Any]] = Depends(chatbi_checkauth_gate),
 ):
+    assert_checkauth_subject_allowed(caller, body.username)
     user_info = await AuthService.resolve_user_by_username(body.username, db)
     if not user_info:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在或已禁用")
+        deny_checkauth_uniformly()
 
     user_id = int(user_info["user_id"])
     user_dimensions = await build_sql_user_dimensions(db, user_info, user_id)

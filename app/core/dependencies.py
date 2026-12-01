@@ -201,7 +201,11 @@ async def verify_v1_api_access(
     Enforce permission check for V1 External APIs.
     Checks if the user has explicit 'api' permission for the current endpoint.
     """
-    from app.core.v1_api_access import is_v1_api_whitelisted, resolve_v1_api_resource_id
+    from app.core.v1_api_access import (
+        is_v1_api_whitelisted,
+        is_v1_task_api_path,
+        resolve_v1_api_resource_id,
+    )
 
     if not request.scope.get("route"):
         return user_info
@@ -210,6 +214,10 @@ async def verify_v1_api_access(
 
     # Whitelist Core Endpoints (Allow all authenticated users)
     if is_v1_api_whitelisted(path_template) or is_v1_api_whitelisted(request.url.path):
+        return user_info
+
+    # 定时任务：不经可分配 api 资源校验；写操作在 tasks 端点内校验 element:task:manage / 本人自助。
+    if is_v1_task_api_path(path_template) or is_v1_task_api_path(request.url.path):
         return user_info
 
     try:

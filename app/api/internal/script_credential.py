@@ -22,6 +22,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.api.internal.access_guard import enforce_internal_request_access
 from app.core.rate_limit import hit_rate_limit
 from app.services.secrets.injection import denial_hint, denial_text
 from app.services.secrets.policy import SCENE_SANDBOX_SCRIPT
@@ -61,6 +62,10 @@ async def get_script_credential(
     payload: ScriptCredentialRequest,
     x_nanzi_ticket: str | None = Header(default=None, alias="X-Nanzi-Ticket"),
 ) -> JSONResponse:
+    denied = enforce_internal_request_access(request)
+    if denied is not None:
+        return denied
+
     claims = verify_ticket(x_nanzi_ticket)
     if claims is None:
         # 过期 / 伪造 / 缺失都归一类：区分它们只对攻击者有用。
@@ -72,8 +77,13 @@ async def get_script_credential(
             RATE_LIMIT_PER_TICKET,
             RATE_LIMIT_WINDOW_SECONDS,
         )
-    except Exception:  # noqa: BLE001 - 限流自己坏了不该把功能打挂
-        over_limit = False
+    except Exception as exc:  # noqa: BLE001 - 限流异常 fail-closed
+        logger.warning("[ScriptCredential] 限流检查失败: %s", exc)
+        return _fail(
+            503,
+            "限流服务暂不可用，请稍后重试",
+            deny="rate_limit_unavailable",
+        )
     if over_limit:
         logger.warning(
             "[ScriptCredential] 票据超限 jti=%s user=%s conv=%s",
@@ -143,6 +153,10 @@ async def list_script_credentials(
     没有它，脚本作者只能靠猜标识拼写，猜错的提示是「没有这条凭据」——看着像权限
     问题，实际是名字写错。过滤口径与 get 完全一致，不会出现「列出来了却取不到」。
     """
+    denied = enforce_internal_request_access(request)
+    if denied is not None:
+        return denied
+
     claims = verify_ticket(x_nanzi_ticket)
     if claims is None:
         return _fail(401, "票据无效或已过期，请重新执行命令", deny="ticket_invalid")
@@ -153,8 +167,13 @@ async def list_script_credentials(
             RATE_LIMIT_PER_TICKET,
             RATE_LIMIT_WINDOW_SECONDS,
         )
-    except Exception:  # noqa: BLE001 - 限流自己坏了不该把功能打挂
-        over_limit = False
+    except Exception as exc:  # noqa: BLE001 - 限流异常 fail-closed
+        logger.warning("[ScriptCredential] 限流检查失败(list): %s", exc)
+        return _fail(
+            503,
+            "限流服务暂不可用，请稍后重试",
+            deny="rate_limit_unavailable",
+        )
     if over_limit:
         logger.warning(
             "[ScriptCredential] 票据超限(list) jti=%s user=%s conv=%s",

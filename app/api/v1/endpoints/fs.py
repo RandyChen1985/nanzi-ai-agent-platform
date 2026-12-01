@@ -53,16 +53,16 @@ async def _prime_forbidden_skill_cache(
 ) -> None:
     """文件系统接口的前置预热：被禁技能的读判定是同步函数，只能读进程内缓存。
 
-    不带这层预热时，用户直接调 /api/v1/chat/fs/* 会落在"缓存未命中即放行"的窗口里，
-    被禁技能的 SKILL.md 仍然读得到。依赖对象与各端点自身的 require_api_key 相同，
-    FastAPI 复用同一份认证结果（不会重复认证）；查询失败只降级放行，不阻断接口。
+    不带这层预热时，同步读判定会走缓存 miss → 同步回源 → 仍失败则 fail-closed，
+    平台技能正文不会被「未禁用」误放行。依赖对象与各端点自身的 require_api_key 相同，
+    FastAPI 复用同一份认证结果（不会重复认证）。
     """
     try:
         from app.services.ai.skills.policy import prime_forbidden_skill_cache
 
-        await prime_forbidden_skill_cache(user_info=user_info)
+        await prime_forbidden_skill_cache(user_info=user_info, max_age_seconds=0)
     except Exception:
-        logger.debug("[fs] priming forbidden skill cache failed", exc_info=True)
+        logger.warning("[fs] priming forbidden skill cache failed", exc_info=True)
 
 
 router = APIRouter(dependencies=[Depends(_prime_forbidden_skill_cache)])

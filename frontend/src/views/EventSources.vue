@@ -11,15 +11,22 @@ import {
   eventIngressApi,
   type EventSource,
   type InboundEvent,
+  type SourceMdDocument,
+  type SourceMdPreviewResult,
 } from '../api/eventIngress'
+import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import EventCenterFlowGuideBanner from '../components/events/EventCenterFlowGuideBanner.vue'
+import EventCenterOpsHelpDrawer from '../components/events/EventCenterOpsHelpDrawer.vue'
+import { EVENT_SOURCE_MD_PRESETS } from '../utils/eventSourceMdTemplates'
 
 type WorkTab = 'sources' | 'inbound'
+type CreateMode = 'form' | 'markdown'
 
 const route = useRoute()
 const router = useRouter()
 const { showToast } = useToast()
+const { confirm } = useConfirm()
 
 const activeTab = ref<WorkTab>('sources')
 
@@ -27,6 +34,13 @@ const loadingSources = ref(false)
 const sources = ref<EventSource[]>([])
 const showCreate = ref(false)
 const creating = ref(false)
+const createMode = ref<CreateMode>('form')
+const createMdText = ref('')
+const createMdUseAi = ref(false)
+const createMdBusy = ref(false)
+const createMdPreview = ref<SourceMdPreviewResult | null>(null)
+const createMdFileInput = ref<HTMLInputElement | null>(null)
+const createMdPresetId = ref('starter')
 const form = ref({
   source_key: '',
   name: '',
@@ -34,6 +48,56 @@ const form = ref({
   verify_header: 'x-signature',
   enabled: true,
 })
+
+const createPreviewDoc = computed(() => createMdPreview.value?.document ?? null)
+const createPreviewRoutes = computed(() => {
+  const routes = createPreviewDoc.value?.routes
+  return Array.isArray(routes) ? routes : []
+})
+const mdPresets = EVENT_SOURCE_MD_PRESETS
+
+function portalErrorMessage(e: any, fallback: string) {
+  const detail = e?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (typeof e?.message === 'string' && e.message.trim()) return e.message
+  return fallback
+}
+
+function applyMdPreset(presetId: string) {
+  const preset = mdPresets.find((p) => p.id === presetId) || mdPresets[0]
+  createMdPresetId.value = preset.id
+  createMdText.value = preset.markdown
+  createMdPreview.value = null
+}
+
+function resetCreateForm() {
+  form.value = {
+    source_key: '',
+    name: '',
+    description: '',
+    verify_header: 'x-signature',
+    enabled: true,
+  }
+  createMode.value = 'form'
+  createMdUseAi.value = false
+  createMdPreview.value = null
+  createMdBusy.value = false
+  applyMdPreset('starter')
+}
+
+function openCreate(mode: CreateMode = 'form') {
+  resetCreateForm()
+  createMode.value = mode
+  if (mode === 'markdown') {
+    applyMdPreset('starter')
+  }
+  showCreate.value = true
+}
+
+function closeCreate() {
+  showCreate.value = false
+  resetCreateForm()
+}
 
 const loadingEvents = ref(false)
 const items = ref<InboundEvent[]>([])
@@ -137,20 +201,87 @@ async function createSource() {
       enabled: form.value.enabled,
     })
     showToast('已创建事件来源', 'success')
-    showCreate.value = false
-    form.value = {
-      source_key: '',
-      name: '',
-      description: '',
-      verify_header: 'x-signature',
-      enabled: true,
-    }
+    closeCreate()
     await loadSources()
     void router.push(`/dashboard/event-sources/${created.id}`)
   } catch (e: any) {
     showToast(e?.response?.data?.detail || '创建失败', 'error')
   } finally {
     creating.value = false
+  }
+}
+
+async function onCreateMdFileChange(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    createMdText.value = await file.text()
+    createMdPreview.value = null
+  } catch {
+    showToast('读取文件失败', 'error')
+  }
+}
+
+async function runCreateMdPreview() {
+  const md = createMdText.value.trim()
+  if (!md) {
+    showToast('请先粘贴或选择 Markdown 文件', 'error')
+    return
+  }
+  createMdBusy.value = true
+  createMdPreview.value = null
+  try {
+    createMdPreview.value = await eventIngressApi.previewImport({
+      markdown: md,
+      use_ai: createMdUseAi.value,
+    })
+    showToast('已解析预览，请核对后创建', 'success')
+  } catch (e: any) {
+    showToast(portalErrorMessage(e, '预览失败'), 'error')
+  } finally {
+    createMdBusy.value = false
+  }
+}
+
+async function runCreateMdApply() {
+  if (!createMdPreview.value) {
+    showToast('请先预览并核对配置', 'error')
+    return
+  }
+  if (
+    !(await confirm({
+      title: '用配置模板创建来源',
+      message:
+        '确认创建？映射会进入草稿（不会自动发布），路由按文件内容写入。创建后可继续试投与发布。',
+      confirmText: '确认创建',
+    }))
+  ) {
+    return
+  }
+  createMdBusy.value = true
+  try {
+    const out = await eventIngressApi.applyImport({
+      document: createMdPreview.value.document as SourceMdDocument,
+      use_ai: false,
+      keep_enabled: false,
+    })
+    const warnCount = (out.warnings || []).length
+    showToast(
+      warnCount
+        ? `已创建（${warnCount} 条提示）。映射已入草稿，请试投后发布`
+        : '已创建，映射已入草稿，请试投后发布',
+      'success',
+    )
+    const sid = out.source?.id
+    closeCreate()
+    await loadSources()
+    if (sid) void router.push(`/dashboard/event-sources/${sid}`)
+  } catch (e: any) {
+    showToast(portalErrorMessage(e, '创建失败'), 'error')
+  } finally {
+    createMdBusy.value = false
   }
 }
 
@@ -261,7 +392,7 @@ const restoreEventFlowGuide = () => {
 
 const handleEventBannerAction = (type: 'create' | 'inbound' | 'sources') => {
   if (type === 'create') {
-    showCreate.value = true
+    openCreate('form')
     return
   }
   if (type === 'inbound') {
@@ -269,6 +400,31 @@ const handleEventBannerAction = (type: 'create' | 'inbound' | 'sources') => {
     return
   }
   setTab('sources')
+}
+
+const showOpsHelp = ref(false)
+
+function handleOpsHelpAction(type: 'create' | 'create-template' | 'inbound' | 'open-source') {
+  if (type === 'create') {
+    showOpsHelp.value = false
+    openCreate('form')
+    return
+  }
+  if (type === 'create-template') {
+    showOpsHelp.value = false
+    openCreate('markdown')
+    return
+  }
+  if (type === 'inbound') {
+    showOpsHelp.value = false
+    setTab('inbound')
+    return
+  }
+  if (type === 'open-source') {
+    showOpsHelp.value = false
+    setTab('sources')
+    return
+  }
 }
 
 onMounted(() => {
@@ -289,6 +445,13 @@ onMounted(() => {
       </div>
       <div class="flex items-center gap-2">
         <button
+          type="button"
+          class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
+          @click="showOpsHelp = true"
+        >
+          帮助
+        </button>
+        <button
           v-if="!showEventFlowGuide"
           type="button"
           class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-blue-600 hover:underline sm:inline"
@@ -301,7 +464,7 @@ onMounted(() => {
           v-if="activeTab === 'sources'"
           type="button"
           class="inline-flex items-center rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
-          @click="showCreate = true"
+          @click="openCreate('form')"
         >
           新建来源
         </button>
@@ -379,14 +542,23 @@ onMounted(() => {
         class="mx-4 my-6 rounded-xl border border-dashed border-gray-200 py-12 text-center dark:border-gray-700"
       >
         <p class="text-sm text-gray-500 dark:text-gray-400">还没有事件来源</p>
-        <p class="mt-1 text-xs text-gray-400">登记 Webhook 来源后，即可配置映射与试投</p>
-        <button
-          type="button"
-          class="mt-4 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-          @click="showCreate = true"
-        >
-          新建来源
-        </button>
+        <p class="mt-1 text-xs text-gray-400">先新建一个来源，再配映射、试投，并把对接说明发给对方</p>
+        <div class="mt-4 flex flex-col items-center gap-2">
+          <button
+            type="button"
+            class="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+            @click="openCreate('form')"
+          >
+            新建来源
+          </button>
+          <button
+            type="button"
+            class="text-xs font-medium text-blue-600 underline-offset-2 hover:underline"
+            @click="openCreate('markdown')"
+          >
+            从配置模板开始
+          </button>
+        </div>
       </div>
       <div v-else class="overflow-x-auto">
         <table class="min-w-full divide-y divide-gray-100 dark:divide-gray-800">
@@ -579,73 +751,215 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- 新建来源 -->
+    <!-- 新建来源：表单 / Markdown -->
     <div
       v-if="showCreate"
       class="fixed inset-0 z-40 flex items-center justify-center bg-gray-900/40 p-4"
-      @click.self="showCreate = false"
+      @click.self="closeCreate"
     >
-      <div class="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-xl dark:bg-gray-950">
+      <div
+        class="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-xl dark:bg-gray-950"
+        :class="createMode === 'markdown' ? 'max-w-2xl' : 'max-w-lg'"
+      >
         <div class="border-b border-gray-100 px-5 py-4 dark:border-gray-800">
           <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">新建事件来源</h2>
-          <p class="mt-0.5 text-xs text-gray-500">创建后在配置页完成映射与试投</p>
+          <p class="mt-0.5 text-xs text-gray-500">
+            {{
+              createMode === 'markdown'
+                ? '改模板里的占位符，预览通过后再创建；映射会进草稿'
+                : '手填基本信息，创建后再到详情页配映射与试投'
+            }}
+          </p>
+          <div class="mt-3 flex gap-1 rounded-lg bg-gray-100 p-1 dark:bg-gray-900">
+            <button
+              type="button"
+              class="flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
+              :class="
+                createMode === 'form'
+                  ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-800 dark:text-gray-100'
+                  : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+              "
+              @click="createMode = 'form'; createMdPreview = null"
+            >
+              手填基本信息
+            </button>
+            <button
+              type="button"
+              class="flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
+              :class="
+                createMode === 'markdown'
+                  ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-800 dark:text-gray-100'
+                  : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+              "
+              @click="createMode = 'markdown'; applyMdPreset(createMdPresetId || 'starter')"
+            >
+              用配置模板
+            </button>
+          </div>
         </div>
-        <div class="space-y-4 px-5 py-4">
-          <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">来源标识</label>
-            <input
-              v-model="form.source_key"
-              type="text"
-              placeholder="如 erp-orders"
-              class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
-            />
-            <p class="mt-1 text-xs text-gray-400">写入入站地址，创建后请勿轻易改名</p>
+
+        <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <div v-if="createMode === 'form'" class="space-y-4">
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">来源标识</label>
+              <input
+                v-model="form.source_key"
+                type="text"
+                placeholder="如 erp-orders"
+                class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              />
+              <p class="mt-1 text-xs text-gray-400">写入入站地址，创建后请勿轻易改名</p>
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">显示名称</label>
+              <input
+                v-model="form.name"
+                type="text"
+                class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">说明</label>
+              <textarea
+                v-model="form.description"
+                rows="2"
+                class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">验签头</label>
+              <input
+                v-model="form.verify_header"
+                type="text"
+                class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              />
+            </div>
+            <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="form.enabled" type="checkbox" class="rounded border-gray-300 text-blue-600" />
+              创建后立即启用
+            </label>
           </div>
-          <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">显示名称</label>
+
+          <div v-else class="space-y-4">
             <input
-              v-model="form.name"
-              type="text"
-              class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              ref="createMdFileInput"
+              type="file"
+              accept=".md,text/markdown,text/plain"
+              class="hidden"
+              @change="onCreateMdFileChange"
             />
-          </div>
-          <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">说明</label>
+            <div>
+              <p class="mb-1.5 text-xs font-medium text-gray-500">选一个起点（点一下整份替换）</p>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  v-for="preset in mdPresets"
+                  :key="preset.id"
+                  type="button"
+                  class="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+                  :class="
+                    createMdPresetId === preset.id
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-400 dark:bg-blue-950/40 dark:text-blue-200'
+                      : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-300'
+                  "
+                  :title="preset.description"
+                  @click="applyMdPreset(preset.id)"
+                >
+                  {{ preset.label }}
+                </button>
+                <button
+                  type="button"
+                  class="rounded-full border border-dashed border-gray-300 px-3 py-1 text-xs text-gray-500 hover:border-gray-400 dark:border-gray-600"
+                  @click="createMdFileInput?.click()"
+                >
+                  从文件载入…
+                </button>
+              </div>
+            </div>
             <textarea
-              v-model="form.description"
-              rows="2"
-              class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              v-model="createMdText"
+              rows="12"
+              placeholder="配置 Markdown…"
+              class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs text-gray-800 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100"
+              @input="createMdPreview = null"
             />
+            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="createMdUseAi" type="checkbox" class="rounded border-gray-300" />
+              用 AI 整理半成品文稿（仅当你贴的是草稿时勾选）
+            </label>
+
+            <div
+              v-if="createMdPreview"
+              class="space-y-3 rounded-md border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-900/60"
+            >
+              <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">预览将创建的内容</h3>
+              <dl class="grid gap-2 text-sm sm:grid-cols-2">
+                <div>
+                  <dt class="text-xs text-gray-500">来源标识</dt>
+                  <dd class="font-mono text-gray-900 dark:text-gray-100">
+                    {{ createPreviewDoc?.source_key || '—' }}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-gray-500">显示名称</dt>
+                  <dd class="text-gray-900 dark:text-gray-100">{{ createPreviewDoc?.name || '—' }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-gray-500">启用</dt>
+                  <dd class="text-gray-900 dark:text-gray-100">
+                    {{ createPreviewDoc?.enabled ? '是' : '否' }}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-gray-500">路由</dt>
+                  <dd class="text-gray-900 dark:text-gray-100">{{ createPreviewRoutes.length }} 条</dd>
+                </div>
+              </dl>
+              <div v-if="(createMdPreview.warnings || []).length">
+                <p class="mb-1 text-xs font-medium text-amber-800 dark:text-amber-200">提示</p>
+                <ul class="list-inside list-disc space-y-0.5 text-sm text-amber-900 dark:text-amber-100">
+                  <li v-for="(w, i) in createMdPreview.warnings" :key="i">{{ w }}</li>
+                </ul>
+              </div>
+            </div>
           </div>
-          <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">验签头</label>
-            <input
-              v-model="form.verify_header"
-              type="text"
-              class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
-            />
-          </div>
-          <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-            <input v-model="form.enabled" type="checkbox" class="rounded border-gray-300 text-blue-600" />
-            创建后立即启用
-          </label>
         </div>
-        <div class="flex justify-end gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3 dark:border-gray-800 dark:bg-gray-900/50">
+
+        <div class="flex flex-wrap justify-end gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3 dark:border-gray-800 dark:bg-gray-900/50">
           <button
             type="button"
             class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-            @click="showCreate = false"
+            @click="closeCreate"
           >
             取消
           </button>
-          <button
-            type="button"
-            class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-            :disabled="creating"
-            @click="createSource"
-          >
-            {{ creating ? '创建中…' : '创建' }}
-          </button>
+          <template v-if="createMode === 'form'">
+            <button
+              type="button"
+              class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              :disabled="creating"
+              @click="createSource"
+            >
+              {{ creating ? '创建中…' : '创建' }}
+            </button>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200"
+              :disabled="createMdBusy || !createMdText.trim()"
+              @click="runCreateMdPreview"
+            >
+              {{ createMdBusy && !createMdPreview ? '解析中…' : '预览' }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              :disabled="createMdBusy || !createMdPreview"
+              @click="runCreateMdApply"
+            >
+              {{ createMdBusy && createMdPreview ? '创建中…' : '确认创建' }}
+            </button>
+          </template>
         </div>
       </div>
     </div>
@@ -768,5 +1082,11 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <EventCenterOpsHelpDrawer
+      :open="showOpsHelp"
+      @close="showOpsHelp = false"
+      @action="handleOpsHelpAction"
+    />
   </div>
 </template>

@@ -118,8 +118,6 @@ def _match_v1_route_path(request: Request) -> str | None:
 def is_v1_api_whitelisted(path: str) -> bool:
     if "/chat" in path and not path.startswith(f"{V1_API_PREFIX}/chatbi"):
         return True
-    if "/tasks" in path:
-        return True
     if "/embed" in path:
         return True
     if "/sandbox/docker/workspace" in path:
@@ -132,6 +130,15 @@ def is_v1_api_whitelisted(path: str) -> bool:
     if path.startswith(f"{V1_API_PREFIX}/admin/sandbox/"):
         return True
     return False
+
+
+def is_v1_task_api_path(path: str) -> bool:
+    """定时任务 API 前缀（精确前缀，避免子串误伤其它路由）。
+
+    这些端点不在 ``ASSIGNABLE_V1_API_RESOURCES`` 中，不采用可分配的 ``api`` 资源权限；
+    已登录用户可到达端点后，由 ``tasks`` 路由内 ``element:task:manage`` 与任务归属共同把关。
+    """
+    return path.startswith(f"{V1_API_PREFIX}/tasks")
 
 
 def build_api_permission_alias_map(app: FastAPI) -> dict[str, str]:
