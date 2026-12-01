@@ -1671,9 +1671,10 @@ watch(configIssueItems, (list) => {
 /** 权属人已停用的智能体：管理员需要主动转交，否则会变成没人能动的孤儿。 */
 const orphanAgents = computed(() => agents.value.filter((a) => a.owner_active === false));
 
-/* ---------------- 方案 A：页头状态摘要 ----------------
+/* ---------------- 页头状态胶囊 ----------------
  * 顶部不再只有「共 N 个」，也不再让两条警示条各占一行：
- * 先把「有多少需要处理」压成一行文字，再在下方用一条提示说清是哪几类、怎么处理。
+ * 待完善 / 审核中 / 已停用压成胶囊挂在标题行内，对应计数为 0 时整颗不渲染；
+ * 明细与处置按钮统一进下方那条「N 个智能体需要处理」。
  */
 const unreadyCount = computed(() => agents.value.filter((a) => !a.readiness_ready).length)
 const reviewCount = computed(() => agents.value.filter((a) => isPendingReview(a)).length)
@@ -3202,6 +3203,30 @@ const fetchAgents = async () => {
     agents.value = [];
   } finally {
     loading.value = false;
+  }
+};
+
+/**
+ * 手动刷新：智能体配置会被对话里的 AI、外部任务或多人协作改掉，
+ * 列表、待审计数、分享角标与「分配给我」都可能过期，用一个入口统一重取。
+ */
+const refreshingAgents = ref(false);
+
+const refreshAgentLists = async () => {
+  if (refreshingAgents.value) return;
+  refreshingAgents.value = true;
+  try {
+    await Promise.all([
+      fetchAgents(),
+      fetchPendingSystemCount(),
+      refreshShareCounts(),
+      fetchAssignedAgents(),
+    ]);
+    showToast("智能体列表已刷新", "success");
+  } catch (error: any) {
+    showToast(error?.response?.data?.detail || "刷新智能体列表失败", "error");
+  } finally {
+    refreshingAgents.value = false;
   }
 };
 
@@ -5314,9 +5339,9 @@ const formatSkillCountLabel = (agent: AIAgent) => {
 <template>
   <div class="space-y-4 sm:space-y-5">
     <!-- 第 1 行：标题 + 主操作固定右上。主操作不再和筛选共用一行，
-         所以宽度再窄「新建智能体」也不会被单独挤到第二行。
-         方案 A：标题下补一行状态摘要（待完善 / 审核中 / 已停用），
-         「?」与「显示指引」收进右侧动作区，不再和主操作一起摊在标题旁。 -->
+         所以宽度再窄「新建」也不会被单独挤到第二行。
+         状态摘要（待完善 / 审核中 / 已停用）以按需胶囊挂在标题行内，
+         全 0 时不渲染；「?」与「显示指引」收进右侧动作区，不再和主操作一起摊在标题旁。 -->
     <!-- 窄屏纵向堆叠：标题 + 右侧两个按钮并排时，375px 宽度下按钮区抢走
          大半，标题被压断、状态摘要被挤成一个字一行。移动端改成标题在上、
          按钮另起一行。 -->
@@ -5336,15 +5361,49 @@ const formatSkillCountLabel = (agent: AIAgent) => {
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093M12 17h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </button>
+          <!-- 状态摘要在标题行里以胶囊出现，且只在对应计数 > 0 时渲染：
+               三项全 0 时整组消失，页头回到「标题 + 共 N 个」一行。
+               明细与处置按钮仍交给下方「N 个智能体需要处理」，这里只做快捷筛选。 -->
+          <span
+            v-if="workspaceTab === 'mine' || workspaceTab === 'all'"
+            class="flex flex-wrap gap-1.5 items-center"
+          >
+            <button
+              v-if="unreadyCount > 0"
+              type="button"
+              class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-100"
+              title="只看待完善的智能体"
+              @click="readinessFilter = 'unready'"
+            >
+              待完善 <span class="tabular-nums">{{ unreadyCount }}</span>
+            </button>
+            <!-- 审核中：管理员点开「发布审核」抽屉看申请；普通用户没有这层面板，只读展示 -->
+            <button
+              v-if="reviewCount > 0 && canReviewSystem"
+              type="button"
+              class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-100"
+              title="查看待审核的「发布为系统级」申请"
+              @click="openSystemReview"
+            >
+              审核中 <span class="tabular-nums">{{ reviewCount }}</span>
+            </button>
+            <span
+              v-else-if="reviewCount > 0"
+              class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-amber-200/70 bg-amber-50/60 px-2.5 text-xs font-semibold text-amber-700"
+            >
+              审核中 <span class="tabular-nums">{{ reviewCount }}</span>
+            </span>
+            <button
+              v-if="disabledCount > 0"
+              type="button"
+              class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-gray-200 bg-gray-100 px-2.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-200"
+              title="只看已停用的智能体"
+              @click="statusFilter = 'disabled'"
+            >
+              已停用 <span class="tabular-nums">{{ disabledCount }}</span>
+            </button>
+          </span>
         </div>
-        <!-- 状态摘要替代两条警示条里的「有多少」，明细统一进下方合并提示 -->
-        <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
-          <span>待完善 <b class="font-semibold tabular-nums text-gray-700">{{ unreadyCount }}</b></span>
-          <span class="text-gray-300">·</span>
-          <span>审核中 <b class="font-semibold tabular-nums text-gray-700">{{ reviewCount }}</b></span>
-          <span class="text-gray-300">·</span>
-          <span>已停用 <b class="font-semibold tabular-nums text-gray-700">{{ disabledCount }}</b></span>
-        </p>
       </div>
 
       <!-- 桌面一行：显示指引 / 发布审核 / 新建。
@@ -5481,6 +5540,29 @@ const formatSkillCountLabel = (agent: AIAgent) => {
            跟在批量 / 视图切换之后（页头第一行只留高频动作）。
            这一行同样绝对不能加 overflow-x-auto——滚动容器会把 absolute
            定位的面板裁掉，点筛选会看起来「打不开」。 -->
+      <!-- 手动刷新：智能体被对话里的 AI / 外部任务改过时前端收不到通知，
+           放在「筛选」之前、与它同排，只服务于智能体列表（分享视图有自己的面板）。
+           纯图标按钮：文案只留在 title / aria-label 里，与旁边的视图切换同款方形。 -->
+      <button
+        v-if="workspaceTab === 'mine' || workspaceTab === 'all'"
+        type="button"
+        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 shadow-sm transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-60"
+        title="刷新智能体列表（重新读取配置与计数）"
+        aria-label="刷新智能体列表"
+        :disabled="refreshingAgents"
+        @click="refreshAgentLists"
+      >
+        <svg
+          class="h-4 w-4"
+          :class="{ 'animate-spin': refreshingAgents }"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+        >
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        </svg>
+      </button>
+
       <!-- 窄屏不放筛选：这一行要装「搜索 + 审核 + 新建」三颗，
            筛选是低频动作且条件有 9 项，留到桌面用 -->
       <div

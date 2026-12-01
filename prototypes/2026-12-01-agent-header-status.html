@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>智能体中心 · 页头状态摘要的四种替代方案</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+  :root {
+    --brand: #1677ff;
+    --brand-soft: rgba(22, 119, 255, .1);
+    --brand-hover: #0f63e0;
+    --amber: #b45309;
+    --amber-soft: #fffbeb;
+    --line: #e5e9f0;
+    --font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; padding: 0 0 64px;
+    font-family: var(--font); background: #eef2f7; color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page-head { max-width: 1120px; margin: 0 auto; padding: 34px 24px 10px; }
+  .page-head h1 { margin: 0 0 10px; font-size: 23px; letter-spacing: -.02em; }
+  .page-head p { margin: 0; max-width: 860px; font-size: 13.5px; line-height: 1.8; color: #5b6675; }
+  .page-head p b { color: #334155; }
+  .meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 600; background: #fff; border: 1px solid var(--line); color: #475569;
+  }
+  .tag.brand { background: var(--brand-soft); border-color: rgba(22,119,255,.25); color: #1663d6; }
+  .tag.amber { background: var(--amber-soft); border-color: #fde68a; color: var(--amber); }
+
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; display: grid; gap: 16px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; }
+  section > h2 { margin: 0 0 4px; font-size: 14.5px; }
+  section > .hint { margin: 0 0 14px; font-size: 12.5px; line-height: 1.7; color: #64748b; }
+
+  /* ---------- 上方控制条 ---------- */
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .seg { display: inline-flex; padding: 3px; gap: 3px; background: #eef2f7; border-radius: 10px; }
+  .seg button {
+    border: 1px solid transparent; background: none; font-family: inherit; cursor: pointer;
+    padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: #64748b;
+  }
+  .seg button.on { background: #fff; border-color: var(--line); color: var(--brand); box-shadow: 0 1px 2px rgba(15,23,42,.06); }
+  .seg-label { font-size: 12.5px; color: #64748b; }
+
+  /* ---------- 复刻真实的页头（智能体中心） ---------- */
+  .stage { padding: 0; overflow: hidden; }
+  .stage-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 20px; background: #f8fafc; border-bottom: 1px solid var(--line);
+    font-size: 12.5px; color: #64748b;
+  }
+  .stage-bar b { color: #334155; }
+  .screen { padding: 22px 24px 26px; background: #f7f9fc; }
+
+  .hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .hero-left { min-width: 0; }
+  .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .title-row h1 { margin: 0; font-size: 23px; font-weight: 700; letter-spacing: -.02em; white-space: nowrap; }
+  .total { font-size: 12.5px; font-weight: 600; color: #64748b; }
+  .qbtn {
+    display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+    border-radius: 999px; border: 0; background: none; color: #94a3b8; cursor: pointer; font-size: 14px;
+  }
+  .qbtn:hover { background: #eef2f7; color: #475569; }
+  .hero-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 13px;
+    border-radius: 10px; border: 1px solid var(--line); background: #fff; color: #334155;
+    font-size: 13px; font-family: inherit; cursor: pointer;
+  }
+  .btn:hover { border-color: #cbd5e1; background: #f8fafc; }
+  .split { display: inline-flex; position: relative; }
+  .split .main {
+    display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px;
+    border-radius: 10px 0 0 10px; border: 1px solid var(--brand); background: var(--brand);
+    color: #fff; font-size: 13px; font-weight: 600; font-family: inherit; cursor: pointer;
+  }
+  .split .main:hover { background: var(--brand-hover); border-color: var(--brand-hover); }
+  .split .caret {
+    display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 36px;
+    border-radius: 0 10px 10px 0; border: 1px solid var(--brand); border-left: 1px solid rgba(255,255,255,.35);
+    background: var(--brand); color: #fff; font-family: inherit; cursor: pointer;
+  }
+  .split .caret:hover { background: var(--brand-hover); }
+
+  /* 现状那一行：用户觉得「不美观」的对象 */
+  .legacy-line { margin-top: 6px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #64748b; }
+  .legacy-line b { color: #334155; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .legacy-line .dot { color: #cbd5e1; }
+  .legacy-outline { outline: 2px dashed #f59e0b; outline-offset: 6px; border-radius: 6px; }
+
+  /* 方案 A：有值才出现的小胶囊，挂在标题行内 */
+  .chip-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
+    border-radius: 999px; border: 1px solid #fde68a; background: var(--amber-soft);
+    color: var(--amber); font-size: 12px; font-weight: 600; font-family: inherit; cursor: pointer;
+  }
+  .chip:hover { background: #fef3c7; }
+  .chip.gray { border-color: var(--line); background: #f1f5f9; color: #475569; }
+  .chip.gray:hover { background: #e2e8f0; }
+  .chip .n { font-variant-numeric: tabular-nums; }
+
+  /* 方案 B：并进「共 N 个」那句话 */
+  .inline-counts { font-size: 12.5px; color: #64748b; }
+  .inline-counts b { color: #334155; font-variant-numeric: tabular-nums; }
+  .inline-counts .dot { color: #cbd5e1; margin: 0 2px; }
+
+  /* 方案 D：右侧「状态」按钮 + 浮层 */
+  .status-wrap { position: relative; }
+  .status-btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px;
+    border-radius: 10px; border: 1px solid #fde68a; background: var(--amber-soft);
+    color: var(--amber); font-size: 13px; font-weight: 600; font-family: inherit; cursor: pointer;
+  }
+  .status-btn.clean { border-color: var(--line); background: #fff; color: #64748b; }
+  .status-dot { width: 7px; height: 7px; border-radius: 999px; background: #f59e0b; }
+  .status-btn.clean .status-dot { background: #cbd5e1; }
+  .pop {
+    position: absolute; top: 42px; right: 0; z-index: 30; width: 250px; padding: 6px;
+    background: #fff; border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, .14);
+  }
+  .pop-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
+    padding: 9px 10px; border: 0; border-radius: 10px; background: none; cursor: pointer;
+    font-family: inherit; font-size: 13px; color: #1e293b; text-align: left;
+  }
+  .pop-item:hover { background: #f1f5f9; }
+  .pop-item span:last-child { font-variant-numeric: tabular-nums; font-weight: 700; color: #334155; }
+  .pop-sep { height: 1px; background: var(--line); margin: 5px 8px; }
+
+  /* 第 2 行：搜索 / 批量 / 视图 / 刷新 / 筛选（与现状一致，方便看整体观感） */
+  .row2 { margin-top: 16px; display: flex; align-items: center; gap: 10px; }
+  .search {
+    flex: 1; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px;
+    background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; color: #94a3b8; font-size: 13px;
+  }
+  .search .ico { font-size: 13px; }
+  .pill-group { display: inline-flex; padding: 2px; gap: 2px; background: #e6ebf2; border: 1px solid #cbd5e1; border-radius: 10px; }
+  .pill-group button {
+    border: 1px solid transparent; background: none; font-family: inherit; cursor: pointer;
+    padding: 6px 10px; border-radius: 7px; font-size: 12.5px; color: #64748b;
+  }
+  .pill-group button.on { background: #fff; border-color: var(--line); color: var(--brand); box-shadow: 0 1px 2px rgba(15,23,42,.06); }
+  .icon-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 10px;
+    border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; color: #475569;
+    font-size: 12.5px; font-family: inherit; cursor: pointer;
+  }
+  .icon-btn:hover { background: #f8fafc; color: var(--brand); border-color: rgba(22,119,255,.35); }
+
+  /* 页签 + 分组 */
+  .tabs { margin-top: 18px; display: flex; align-items: center; gap: 18px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .tab { font-size: 13.5px; font-weight: 600; color: #64748b; padding: 5px 10px; border-radius: 8px; cursor: pointer; border: 0; background: none; font-family: inherit; }
+  .tab.on { background: var(--brand-soft); color: var(--brand); }
+  .tab .badge { display: inline-flex; min-width: 18px; height: 18px; align-items: center; justify-content: center; margin-left: 5px; padding: 0 5px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 10.5px; font-weight: 700; }
+  .tabs .right { margin-left: auto; font-size: 12.5px; color: #64748b; cursor: pointer; }
+  .groups { margin-top: 12px; display: flex; align-items: center; gap: 18px; font-size: 12.5px; color: #64748b; }
+  .groups .g { cursor: pointer; padding: 4px 2px; border-bottom: 2px solid transparent; }
+  .groups .g.on { color: var(--brand); font-weight: 600; border-bottom-color: var(--brand); }
+  .groups .g b { font-variant-numeric: tabular-nums; }
+
+  /* 合并提示条（方案 C 以它为主角） */
+  .alert {
+    margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 14px; border: 1px solid #fde68a; background: rgba(255, 251, 235, .8); border-radius: 12px;
+  }
+  .alert-main { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; color: #92400e; font-weight: 600; }
+  .alert-detail { font-size: 12px; font-weight: 400; color: var(--amber); }
+  .alert-actions { display: flex; align-items: center; gap: 4px; }
+  .alert-actions button {
+    border: 0; background: none; font-family: inherit; cursor: pointer;
+    padding: 4px 8px; border-radius: 7px; font-size: 12px; font-weight: 500; color: #92400e;
+  }
+  .alert-actions button:hover { background: #fef3c7; }
+  .alert.ring { outline: 2px solid #f59e0b; outline-offset: 3px; }
+
+  .cards { margin-top: 18px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .card .avatar { width: 34px; height: 34px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; background: var(--brand-soft); color: var(--brand); }
+  .card-top { display: flex; align-items: center; gap: 10px; }
+  .card-name { font-size: 14px; font-weight: 700; }
+  .card-sub { font-size: 11.5px; color: #94a3b8; margin-top: 3px; }
+  .card-state { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #16a34a; font-weight: 600; }
+  .card-state .d { width: 6px; height: 6px; border-radius: 999px; background: #16a34a; }
+  .card-state.warn { color: var(--amber); }
+  .card-state.warn .d { background: #f59e0b; }
+  .card-body { margin-top: 10px; font-size: 12.5px; line-height: 1.7; color: #64748b; }
+
+  /* 方案说明 */
+  .opts { display: grid; gap: 12px; }
+  .opt { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .opt-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .opt-head b { font-size: 13.5px; }
+  .opt p { margin: 0; font-size: 12.5px; line-height: 1.75; color: #5b6675; }
+  .opt ul { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; line-height: 1.8; color: #5b6675; }
+  .pick { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; background: var(--brand-soft); color: #1663d6; font-size: 11px; font-weight: 700; }
+  .rec { outline: 2px solid rgba(22, 119, 255, .35); }
+  .diff { margin-top: 8px; font-size: 12px; color: #94a3b8; }
+  .diff code { background: #f1f5f9; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: 11.5px; color: #475569; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>智能体中心 · 页头「待完善 / 审核中 / 已停用」怎么摆</h1>
+  <p>
+    现状如红框：标题下面固定挂一行 <b>待完善 0 · 审核中 0 · 已停用 0</b>，即使三项全 0 也照样占一行，
+    和标题、「共 N 个」挤在一起，看着像一串没用的数字。下面四种替代方案都用同一份页头骨架，
+    差别只在「这组状态数字放哪儿、什么时候出现、能不能点」。
+  </p>
+  <div class="meta">
+    <span class="tag brand">页面：智能体中心</span>
+    <span class="tag">方案对比 · 4 选 1</span>
+    <span class="tag amber">可切换数据态：有问题 / 全部正常</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <section class="controls">
+    <span class="seg-label">看哪个方案</span>
+    <div class="seg" id="scheme-seg">
+      <button data-scheme="cur" class="on">现状</button>
+      <button data-scheme="a">方案 A</button>
+      <button data-scheme="b">方案 B</button>
+      <button data-scheme="c">方案 C</button>
+      <button data-scheme="d">方案 D</button>
+    </div>
+    <span class="seg-label" style="margin-left:8px">数据态</span>
+    <div class="seg" id="state-seg">
+      <button data-state="issues" class="on">有 2 个需要处理</button>
+      <button data-state="clean">全部正常（全 0）</button>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-bar">
+      <span id="stage-title">现状</span>
+      <span id="stage-note"></span>
+    </div>
+    <div class="screen">
+
+      <!-- ================= 现状 ================= -->
+      <div class="scheme" data-scheme="cur">
+        <div class="hero">
+          <div class="hero-left">
+            <div class="title-row">
+              <h1>智能体中心</h1>
+              <span class="total">共 <span data-total>6</span> 个</span>
+              <button class="qbtn" title="智能体调度与托管说明">?</button>
+            </div>
+            <p class="legacy-line legacy-outline">
+              <span>待完善 <b data-unready>1</b></span>
+              <span class="dot">·</span>
+              <span>审核中 <b data-review>1</b></span>
+              <span class="dot">·</span>
+              <span>已停用 <b data-disabled>2</b></span>
+            </p>
+          </div>
+          <div class="hero-right">
+            <button class="btn">⚡ 显示指引</button>
+            <span class="split">
+              <button class="main">＋ 新建</button>
+              <button class="caret">▾</button>
+            </span>
+          </div>
+        </div>
+        <p class="diff" style="margin-top:10px">
+          问题：三项全 0 时这一行仍然存在，等于用一整行去说「没有异常」；有值时它也只是数字，点不动，和下方橙色提示条重复。
+        </p>
+      </div>
+
+      <!-- ================= 方案 A ================= -->
+      <div class="scheme" data-scheme="a" hidden>
+        <div class="hero">
+          <div class="hero-left">
+            <div class="title-row">
+              <h1>智能体中心</h1>
+              <span class="total">共 <span data-total>6</span> 个</span>
+              <button class="qbtn" title="智能体调度与托管说明">?</button>
+              <span class="chip-row" data-when="issues">
+                <button class="chip" data-goto="unready">⚠ 待完善 <span class="n" data-unready>1</span></button>
+                <button class="chip" data-goto="review">审核中 <span class="n" data-review>1</span></button>
+                <button class="chip gray" data-goto="disabled">已停用 <span class="n" data-disabled>2</span></button>
+              </span>
+            </div>
+          </div>
+          <div class="hero-right">
+            <button class="btn">⚡ 显示指引</button>
+            <span class="split">
+              <button class="main">＋ 新建</button>
+              <button class="caret">▾</button>
+            </span>
+          </div>
+        </div>
+        <p class="diff">
+          全 0 时这三个胶囊整个消失，标题行只剩「智能体中心 共 6 个 ?」；
+          有值时才出现，且点一下就应用对应筛选（等价于现在的「只看待完善」）。
+        </p>
+      </div>
+
+      <!-- ================= 方案 B ================= -->
+      <div class="scheme" data-scheme="b" hidden>
+        <div class="hero">
+          <div class="hero-left">
+            <div class="title-row">
+              <h1>智能体中心</h1>
+              <span class="inline-counts">
+                共 <b data-total>6</b> 个<span data-when="issues"><span class="dot">·</span>待完善 <b data-unready>1</b><span class="dot">·</span>审核中 <b data-review>1</b><span class="dot">·</span>已停用 <b data-disabled>2</b></span>
+              </span>
+              <button class="qbtn" title="智能体调度与托管说明">?</button>
+            </div>
+          </div>
+          <div class="hero-right">
+            <button class="btn">⚡ 显示指引</button>
+            <span class="split">
+              <button class="main">＋ 新建</button>
+              <button class="caret">▾</button>
+            </span>
+          </div>
+        </div>
+        <p class="diff">
+          不新增行，把三项并进「共 N 个」这句：省一行、视觉最紧凑；但数字全 0 时消失、有值时句子变长，
+          窄屏容易折行，且仍然不可点。
+        </p>
+      </div>
+
+      <!-- ================= 方案 C ================= -->
+      <div class="scheme" data-scheme="c" hidden>
+        <div class="hero">
+          <div class="hero-left">
+            <div class="title-row">
+              <h1>智能体中心</h1>
+              <span class="total">共 <span data-total>6</span> 个</span>
+              <button class="qbtn" title="智能体调度与托管说明">?</button>
+            </div>
+          </div>
+          <div class="hero-right">
+            <button class="btn">⚡ 显示指引</button>
+            <span class="split">
+              <button class="main">＋ 新建</button>
+              <button class="caret">▾</button>
+            </span>
+          </div>
+        </div>
+        <p class="diff">
+          页头完全不放状态数字，交给下方那条「2 个智能体需要处理」的合并提示条来说（它已经包含待完善 / 审核中 / 配置异常）；
+          全 0 时提示条本来就不渲染，页头永远只有标题。代价：审核中这类信息要往下看一条。
+        </p>
+      </div>
+
+      <!-- ================= 方案 D ================= -->
+      <div class="scheme" data-scheme="d" hidden>
+        <div class="hero">
+          <div class="hero-left">
+            <div class="title-row">
+              <h1>智能体中心</h1>
+              <span class="total">共 <span data-total>6</span> 个</span>
+              <button class="qbtn" title="智能体调度与托管说明">?</button>
+            </div>
+          </div>
+          <div class="hero-right">
+            <button class="btn">⚡ 显示指引</button>
+            <span class="status-wrap">
+              <button class="status-btn" id="status-btn">
+                <span class="status-dot"></span>状态 <span data-need>2</span> ▾
+              </button>
+              <div class="pop" id="status-pop" hidden>
+                <button class="pop-item"><span>待完善</span><span data-unready>1</span></button>
+                <button class="pop-item"><span>审核中</span><span data-review>1</span></button>
+                <div class="pop-sep"></div>
+                <button class="pop-item"><span>已停用</span><span data-disabled>2</span></button>
+                <button class="pop-item"><span>全部正常</span><span>—</span></button>
+              </div>
+            </span>
+            <span class="split">
+              <button class="main">＋ 新建</button>
+              <button class="caret">▾</button>
+            </span>
+          </div>
+        </div>
+        <p class="diff">
+          页头只留一颗「状态 N」按钮，明细收进浮层：最干净、最不占位；但要多点一次才看到数字，问题会被藏起来。
+        </p>
+      </div>
+
+      <!-- ===== 下面是所有方案共用的第 2 行 / 页签 / 分组 / 卡片，保证观感真实 ===== -->
+      <div class="row2">
+        <div class="search"><span class="ico">🔍</span>搜索名称或标识符…</div>
+        <span class="pill-group">
+          <button>批量</button>
+          <button class="on">▦</button>
+          <button>☰</button>
+        </span>
+        <button class="icon-btn">⟳ 刷新</button>
+        <button class="icon-btn">▽ 筛选</button>
+      </div>
+
+      <div class="alert" id="alert-bar" data-when="issues">
+        <div class="alert-main">
+          ⚠ 2 个智能体需要处理
+          <span class="alert-detail">1 个待完善 · 1 个审核中 · 1 处配置异常</span>
+        </div>
+        <div class="alert-actions">
+          <button>只看待完善</button>
+          <button>查看配置异常</button>
+          <button>知道了</button>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab on">我的智能体</button>
+        <button class="tab">分配给我 <span class="badge">5</span></button>
+        <button class="tab">分享给我</button>
+        <button class="tab">我分享的</button>
+        <button class="tab">⛬ 专家团 <span class="badge" style="background:#e2e8f0;color:#475569">0</span></button>
+        <span class="right">⌃ 隐藏分组</span>
+      </div>
+
+      <div class="groups">
+        <span class="g on">全部 <b>6</b></span>
+        <span class="g">网络安全 <b>2</b></span>
+        <span class="g">未分组 <b>4</b></span>
+      </div>
+
+      <div class="cards">
+        <div class="card">
+          <div class="card-top">
+            <span class="avatar">◈</span>
+            <div>
+              <div class="card-name">DS-Token 平台管理</div>
+              <div class="card-sub">通用助手 · NanZi</div>
+            </div>
+            <span class="card-state"><span class="d"></span>已启用</span>
+          </div>
+          <div class="card-body">负责管理 ds token 平台，包括用户查询、token 使用日志与额度汇总。</div>
+        </div>
+        <div class="card">
+          <div class="card-top">
+            <span class="avatar">◈</span>
+            <div>
+              <div class="card-name">LibreNMS 智能体助手</div>
+              <div class="card-sub">网络安全 · NanZi</div>
+            </div>
+            <span class="card-state warn"><span class="d"></span>待完善</span>
+          </div>
+          <div class="card-body">基于自动发现的网络监控系统（NMS），专门用于设备清单、可用性与端口流量查询。</div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <section>
+    <h2>四个方案怎么选</h2>
+    <p class="hint">共同前提：三项全 0 时不该占位置——这是你这次反馈的核心。差别在「有值时」怎么露出来。</p>
+    <div class="opts">
+
+      <div class="opt rec">
+        <div class="opt-head"><b>方案 A · 有值才出现的胶囊，挂在标题行内</b><span class="pick">建议</span></div>
+        <p>
+          待完善 / 审核中 / 已停用压成三颗小胶囊，接在「共 6 个」后面；全 0 时整组不渲染。
+          胶囊可点，等价于现在的「只看待完善」，等于顺手把这一行变成了筛选快捷入口。
+        </p>
+        <ul>
+          <li>好处：页头从两行回到一行；有异常才占位；信息能直接点。</li>
+          <li>代价：极窄屏（&lt; 375px）可能与「?」一起折行，需要 <code>flex-wrap</code> 兜底。</li>
+          <li>实现：删掉现有那行 <code>&lt;p&gt;</code>，改成标题行内的条件渲染胶囊；三个计数 computed 原样复用。</li>
+        </ul>
+      </div>
+
+      <div class="opt">
+        <div class="opt-head"><b>方案 B · 并进「共 N 个」那一句</b></div>
+        <p>不新增元素，只在原文案后面追加「· 待完善 1 · 审核中 1 · 已停用 2」。改动用一行模板即可。</p>
+        <ul>
+          <li>好处：最省事、零新组件、视觉最紧凑。</li>
+          <li>代价：句子会变长，窄屏折行；数字仍不可点，也没解决「和提示条重复」。</li>
+        </ul>
+      </div>
+
+      <div class="opt">
+        <div class="opt-head"><b>方案 C · 页头不展示，全交给橙色提示条</b></div>
+        <p>页头只留「共 6 个」，状态信息由下方「N 个智能体需要处理」承担（它已经有明细和操作按钮）。</p>
+        <ul>
+          <li>好处：重复信息一次性消灭，页头最干净；有问题时视线自然落到黄色条。</li>
+          <li>代价：「审核中」目前只在提示条里带一句，且提示条默认收起明细，卖点略弱。</li>
+        </ul>
+      </div>
+
+      <div class="opt">
+        <div class="opt-head"><b>方案 D · 右侧「状态 N」按钮 + 浮层</b></div>
+        <p>页头右上多一颗胶囊按钮，点开浮层看三项明细，浮层项可点跳筛选。</p>
+        <ul>
+          <li>好处：页头最安静，状态与「显示指引 / 新建」同属动作区，位置统一。</li>
+          <li>代价：数字多一次点击才能看到，异常容易被忽略；浮层定位要处理遮挡（页面已有类似经验）。</li>
+        </ul>
+      </div>
+
+    </div>
+    <p class="diff" style="margin-top:14px">
+      如果目标是「安静但有信号」，选 <b>A</b>；如果目标是「页头只留标题」，选 <b>C</b>；<b>A + C</b> 也可以叠加（页头胶囊只留待完善/审核中，其余明细交给提示条）。
+      你定了方向我再动 <code>frontend/src/views/AgentManagement.vue</code> 的实现。
+    </p>
+  </section>
+
+</div>
+
+<script>
+  const schemes = document.querySelectorAll('.scheme');
+  const stageTitle = document.getElementById('stage-title');
+  const stageNote = document.getElementById('stage-note');
+  const NOTES = {
+    cur: '现状：固定一行，全 0 也在',
+    a: '方案 A：有值才出现的小胶囊，可点筛选',
+    b: '方案 B：并进「共 N 个」这句话',
+    c: '方案 C：页头不放，交给下方提示条',
+    d: '方案 D：右侧「状态」按钮 + 浮层'
+  };
+
+  let scheme = 'cur';
+  let state = 'issues';
+
+  const DATA = {
+    issues: { total: 6, unready: 1, review: 1, disabled: 2 },
+    clean: { total: 6, unready: 0, review: 0, disabled: 0 }
+  };
+
+  function render() {
+    // 方案切换
+    schemes.forEach((el) => { el.hidden = el.dataset.scheme !== scheme; });
+    document.querySelectorAll('#scheme-seg button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.scheme === scheme);
+    });
+    stageTitle.textContent = NOTES[scheme];
+    stageNote.textContent = state === 'clean' ? '全 0：三项都没有异常' : '数据态：2 个智能体需要处理';
+
+    // 数据态
+    const d = DATA[state];
+    document.querySelectorAll('[data-total]').forEach((el) => { el.textContent = d.total; });
+    document.querySelectorAll('[data-unready]').forEach((el) => { el.textContent = d.unready; });
+    document.querySelectorAll('[data-review]').forEach((el) => { el.textContent = d.review; });
+    document.querySelectorAll('[data-disabled]').forEach((el) => { el.textContent = d.disabled; });
+    document.querySelectorAll('[data-need]').forEach((el) => { el.textContent = d.unready + d.review; });
+
+    // 有值才出现的块 / 全 0 时才需要的替身
+    document.querySelectorAll('[data-when="issues"]').forEach((el) => {
+      el.hidden = d.unready + d.review + d.disabled === 0;
+    });
+
+    // 方案 D 的按钮在「全 0」时转灰态
+    const statusBtn = document.getElementById('status-btn');
+    if (statusBtn) {
+      const hasIssue = d.unready + d.review > 0;
+      statusBtn.classList.toggle('clean', !hasIssue);
+      statusBtn.innerHTML = '<span class="status-dot"></span>状态 '
+        + (hasIssue ? '<span>' + (d.unready + d.review) + '</span>' : '正常')
+        + ' ▾';
+      statusBtn.disabled = false;
+    }
+
+    // 提示条：方案 C 才高亮（它是该方案的信息主体）
+    const alertBar = document.getElementById('alert-bar');
+    alertBar.hidden = d.unready + d.review === 0;
+    alertBar.classList.toggle('ring', scheme === 'c' && !alertBar.hidden);
+
+    // 打开浮层时不跟着重渲染关掉
+    if (scheme !== 'd') {
+      const pop = document.getElementById('status-pop');
+      if (pop) pop.hidden = true;
+    }
+  }
+
+  document.getElementById('scheme-seg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-scheme]');
+    if (!b) return;
+    scheme = b.dataset.scheme;
+    render();
+  });
+
+  document.getElementById('state-seg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-state]');
+    if (!b) return;
+    state = b.dataset.state;
+    document.querySelectorAll('#state-seg button').forEach((x) => {
+      x.classList.toggle('on', x.dataset.state === state);
+    });
+    render();
+  });
+
+  // 方案 D：浮层开合（点外部关闭）
+  document.getElementById('status-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = document.getElementById('status-pop');
+    pop.hidden = !pop.hidden;
+  });
+  document.getElementById('status-pop').addEventListener('click', (e) => {
+    const item = e.target.closest('.pop-item');
+    if (!item) return;
+    document.getElementById('status-pop').hidden = true;
+    item.style.background = '#eef2f7';
+    setTimeout(() => { item.style.background = ''; }, 220);
+  });
+  document.addEventListener('click', () => {
+    const pop = document.getElementById('status-pop');
+    if (pop) pop.hidden = true;
+  });
+
+  // 方案 A 的胶囊：演示「点了就筛选」
+  document.querySelectorAll('.chip[data-goto]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      chip.style.background = '#fef3c7';
+      setTimeout(() => { chip.style.background = ''; }, 220);
+      const bar = document.getElementById('alert-bar');
+      bar.hidden = false;
+      bar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
+
+  render();
+</script>
+</body>
+</html>

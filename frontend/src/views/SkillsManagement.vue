@@ -619,6 +619,39 @@ const fetchShareMenuCounts = async () => {
   }
 }
 
+/**
+ * 手动刷新：技能本体是磁盘上的目录 + `SKILL.md`，AI 对话、git pull、外部编辑器
+ * 改完之后前端收不到任何通知，列表与文件树只能靠用户主动重取。
+ */
+const refreshingList = ref(false)
+
+const refreshSkillLists = async () => {
+  if (refreshingList.value) return
+  refreshingList.value = true
+  try {
+    const tasks: Promise<unknown>[] = [fetchPersonalSkills(), fetchShareMenuCounts()]
+    if (!props.personalOnly) {
+      tasks.push(fetchSkills())
+      if (canManagePlatformSkills.value) {
+        tasks.push(fetchSkillBindings(), fetchPublicationQueue(true), fetchPublications(true))
+      }
+    }
+    await Promise.all(tasks)
+    // 抽屉开着就顺手同步元信息与文件树；preserveEditing 保证编辑区里没保存的内容不被冲掉
+    if (showDrawer.value && activeSkillId.value) {
+      await Promise.all([
+        fetchSkillDetail(activeSkillId.value, { preserveEditing: true }),
+        ...(props.personalOnly ? [] : [loadSkillDrawerStats()]),
+      ])
+    }
+    showToast('技能列表已刷新', 'success')
+  } catch (e: any) {
+    showToast(e?.response?.data?.detail || '刷新技能列表失败', 'error')
+  } finally {
+    refreshingList.value = false
+  }
+}
+
 /** 卡片「更多」操作菜单：fixed 定位，避免被卡片/网格裁切 */
 const actionMenu = ref<{ skill: Skill; x: number; top: number | null; bottom: number | null } | null>(null)
 
@@ -640,7 +673,9 @@ const closeActionMenu = () => {
   actionMenu.value = null
 }
 
-const runSkillAction = (action: 'share' | 'export' | 'rename' | 'group' | 'delete') => {
+type SkillMenuAction = 'share' | 'export' | 'rename' | 'group' | 'submit' | 'withdraw' | 'delete'
+
+const runSkillAction = (action: SkillMenuAction) => {
   const skill = actionMenu.value?.skill
   closeActionMenu()
   if (!skill) return
@@ -649,6 +684,8 @@ const runSkillAction = (action: 'share' | 'export' | 'rename' | 'group' | 'delet
   else if (action === 'export') exportSkill(skill.id, scope)
   else if (action === 'rename') renameSkill(skill.id, scope)
   else if (action === 'group') openGroupDialog(skill)
+  else if (action === 'submit') submitSkillPublication(skill)
+  else if (action === 'withdraw') withdrawSkillPublication(skill)
   else deleteSkill(skill.id)
 }
 
@@ -2590,6 +2627,27 @@ onUnmounted(() => {
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
                   </svg>
                 </button>
+
+                <!-- 手动刷新：技能被 AI / git / 外部编辑器改过时，前端收不到通知。
+                     与统计按钮同款方形图标按钮，文案只留在 title / aria-label 里。 -->
+                <button
+                  type="button"
+                  class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 shadow-sm transition-all hover:bg-gray-50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
+                  title="刷新列表（重新读取技能目录与文件树）"
+                  aria-label="刷新技能列表"
+                  :disabled="refreshingList"
+                  @click="refreshSkillLists"
+                >
+                  <svg
+                    class="h-4 w-4 text-gray-500"
+                    :class="{ 'animate-spin': refreshingList }"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                  </svg>
+                </button>
               </div>
 
               <!-- 只读平台视图（无 element:skills:admin）不渲染任何创建入口：整块分裂按钮 + 下拉一起隐藏 -->
@@ -2608,7 +2666,7 @@ onUnmounted(() => {
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
                     </svg>
-                    新建<span class="hidden sm:inline">技能</span>
+                    新建
                     <span class="hidden rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-medium lg:inline">{{ activeScope === 'personal' ? '个人' : '平台' }}</span>
                   </button>
                   <button
@@ -2999,38 +3057,28 @@ onUnmounted(() => {
                 </div>
               </td>
               <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop>
-                <div class="flex items-center justify-center space-x-2 whitespace-nowrap">
-                  <button
-                    v-if="skill.scope === 'personal' && skill.publication_status === 'PENDING'"
-                    type="button"
-                    @click="withdrawSkillPublication(skill)"
-                    class="rounded-lg border border-amber-200 px-2 py-1.5 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-50 whitespace-nowrap shrink-0"
-                  >
-                    撤销审核
-                  </button>
-                  <button
-                    v-if="skill.scope === 'personal'"
-                    type="button"
-                    @click="openShareDialog(skill)"
-                    class="rounded-lg border border-primary/20 px-2 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/5 whitespace-nowrap shrink-0"
-                    title="分享给同事（对方接受后会复制一份到他的个人技能）"
-                  >
-                    分享
-                  </button>
+                <div class="flex items-center justify-center gap-2 whitespace-nowrap">
+                  <!-- 列表行只留一个主操作（配置 / 查看），其余收进「⋯」，
+                       与卡片视图同一套菜单，发布、分享、导出、重命名、分组、删除都在里面 -->
                   <button 
                     @click="openSkillDetail(skill.id)"
                     class="px-3 py-1.5 text-xs font-semibold border border-primary/20 text-primary hover:bg-primary/5 hover:border-primary/25 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     {{ skill.scope === 'personal' || canManagePlatformSkills ? '配置' : '查看' }}
                   </button>
-                  <button 
+                  <button
                     v-if="skill.scope === 'personal' || canManagePlatformSkills"
-                    @click="deleteSkill(skill.id)"
-                    class="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                    title="注销并彻底删除技能目录"
+                    type="button"
+                    @click.stop="openActionMenu($event, skill)"
+                    class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus-visible:bg-gray-100 focus-visible:text-gray-600"
+                    :class="actionMenu?.skill?.id === skill.id ? 'bg-gray-100 text-gray-600' : ''"
+                    :aria-label="`${skill.name} 的更多操作`"
+                    :aria-expanded="actionMenu?.skill?.id === skill.id"
                   >
-                    <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                    <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24">
+                      <circle cx="5" cy="12" r="1.6" />
+                      <circle cx="12" cy="12" r="1.6" />
+                      <circle cx="19" cy="12" r="1.6" />
                     </svg>
                   </button>
                 </div>
@@ -4244,6 +4292,31 @@ onUnmounted(() => {
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v13" />
       </svg>
       分享给同事
+    </button>
+    <!-- 发布相关：列表 / 卡片共用同一个菜单，避免列表里出现「看不到提交入口」的断头路 -->
+    <button
+      v-if="actionMenu.skill.scope === 'personal' && !isSkillSubmissionPending(actionMenu.skill)"
+      type="button"
+      role="menuitem"
+      class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50"
+      @click="runSkillAction('submit')"
+    >
+      <svg class="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+      </svg>
+      {{ skillPublicationActionLabel(actionMenu.skill.publication_status) }}
+    </button>
+    <button
+      v-else-if="actionMenu.skill.scope === 'personal'"
+      type="button"
+      role="menuitem"
+      class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-amber-700 transition-colors hover:bg-amber-50"
+      @click="runSkillAction('withdraw')"
+    >
+      <svg class="h-4 w-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+      </svg>
+      撤销审核
     </button>
     <button
       v-if="activeScope === 'personal' || canManagePlatformSkills"

@@ -453,7 +453,44 @@ def test_desktop_header_keeps_create_but_narrow_hides_it():
     assert 'aria-controls="agent-search-row"' not in bar
     assert 'aria-label="筛选"' not in bar
 
-    # 短文案只作用于移动端，桌面保留全称（新建那半句已随组件搬走）
+    # 主操作文案只写「新建」：页面标题、按钮上下文都已经在说智能体，不再重复一遍
     create_btn = Path("frontend/src/components/agent/AgentCreateButton.vue").read_text()
-    assert '新建<span class="hidden sm:inline">智能体</span>' in create_btn
+    assert "新建" in create_btn
+    assert "智能体</span>" not in create_btn, "按钮里不该再跟一个「智能体」"
     assert '<span class="hidden sm:inline">筛选</span>' in page
+
+
+def test_refresh_button_sits_right_before_the_filter():
+    """第 2 行的「刷新」紧挨在「筛选」前面。
+
+    智能体配置会被对话里的 AI、外部任务或多人协作改掉，前端收不到通知，
+    刷新要把列表、待审计数、分享角标与「分配给我」一起重取，并防重入。
+    """
+    page = Path("frontend/src/views/AgentManagement.vue").read_text()
+
+    row_start = page.index("<!-- 第 2 行：搜索独占一栏")
+    row = page[row_start : page.index("<!-- 智能体 5 步全流程指引", row_start)]
+    refresh_at = row.index('aria-label="刷新智能体列表"')
+    filter_at = row.index('aria-label="筛选"')
+    assert refresh_at < filter_at, "刷新要排在筛选之前"
+
+    handler = page.split("const refreshAgentLists", 1)[1].split("\n};", 1)[0]
+    assert "refreshingAgents" in handler, "刷新必须防重入"
+    for call in (
+        "fetchAgents()",
+        "fetchPendingSystemCount()",
+        "refreshShareCounts()",
+        "fetchAssignedAgents()",
+    ):
+        assert call in handler, f"{call} 应随刷新一起重取"
+
+
+def test_refresh_button_is_icon_only():
+    """刷新只留图标：文案交回 title / aria-label，按钮与视图切换同款方形。"""
+    page = Path("frontend/src/views/AgentManagement.vue").read_text()
+    start = page.index('aria-label="刷新智能体列表"')
+    tag = page[page.rindex("<button", 0, start) : start]
+    assert "h-9 w-9" in tag, "方形图标按钮"
+    body = page[start : page.index("</button>", start)]
+    assert "<svg" in body, "图标要在"
+    assert "span" not in body, "按钮里不能再有可见文字"
