@@ -15,6 +15,7 @@ import {
   type DryRunResult,
   type EventRoute,
   type EventSource,
+  type IntegrationProbeResult,
   type IpPolicyRule,
   type SourceMdDocument,
   type SourceMdPreviewResult,
@@ -24,6 +25,10 @@ import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { copyToClipboard } from '../utils/clipboard'
 import EventCenterOpsHelpDrawer from '../components/events/EventCenterOpsHelpDrawer.vue'
+import {
+  buildIntegrationBashScript,
+  buildIntegrationPythonScript,
+} from '../utils/eventIntegrationScripts'
 import {
   PLATFORM_MAPPING_FIELDS,
   buildSampleSkeletonFromDraft,
@@ -63,6 +68,8 @@ const showAdvancedJson = ref(false)
 const showOutcomeHelp = ref(false)
 const showOpsHelp = ref(false)
 const opsHelpStartOnDocs = ref(false)
+const probeLoading = ref(false)
+const probeResult = ref<IntegrationProbeResult | null>(null)
 
 function openOpsHelp(startOnDocs = false) {
   opsHelpStartOnDocs.value = startOnDocs
@@ -371,6 +378,68 @@ async function copyIngestUrl() {
 async function copyOutcomeCurl() {
   const ok = await copyToClipboard(buildOutcomeCurlTemplate())
   showToast(ok ? '已复制查结局 curl 模板' : '复制失败', ok ? 'success' : 'error')
+}
+
+function integrationScriptOpts() {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://example.com'
+  return {
+    origin,
+    sourceKey: source.value?.source_key || '',
+    verifyHeader: verifyHeader.value.trim() || 'x-signature',
+    verifyPrefix: verifyPrefix.value,
+    sampleBodyJson: sampleBodyText.value.trim() || undefined,
+  }
+}
+
+async function copyIntegrationBashScript() {
+  if (!source.value?.source_key) return
+  const ok = await copyToClipboard(buildIntegrationBashScript(integrationScriptOpts()))
+  showToast(ok ? '已复制对接 bash 脚本' : '复制失败', ok ? 'success' : 'error')
+}
+
+function downloadIntegrationBashScript() {
+  if (!source.value?.source_key) return
+  const text = buildIntegrationBashScript(integrationScriptOpts())
+  const blob = new Blob([text], { type: 'text/x-sh;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `nanzi-event-${source.value.source_key}-probe.sh`
+  a.click()
+  URL.revokeObjectURL(url)
+  showToast('已下载对接脚本', 'success')
+}
+
+async function copyIntegrationPythonScript() {
+  if (!source.value?.source_key) return
+  const ok = await copyToClipboard(buildIntegrationPythonScript(integrationScriptOpts()))
+  showToast(ok ? '已复制对接 Python 脚本' : '复制失败', ok ? 'success' : 'error')
+}
+
+async function runIntegrationProbe() {
+  if (!source.value) return
+  probeLoading.value = true
+  probeResult.value = null
+  try {
+    let body: Record<string, unknown> | undefined
+    try {
+      body = JSON.parse(sampleBodyText.value || '{}') as Record<string, unknown>
+    } catch {
+      body = undefined
+    }
+    probeResult.value = await eventIngressApi.integrationProbe(
+      source.value.id,
+      body ? { body } : {},
+    )
+    showToast(
+      probeResult.value.ok ? '验通通过' : '验通未全部通过，请看步骤说明',
+      probeResult.value.ok ? 'success' : 'error',
+    )
+  } catch (e: any) {
+    showToast(portalErrorMessage(e, '一键验通失败'), 'error')
+  } finally {
+    probeLoading.value = false
+  }
 }
 
 async function saveBasics() {
@@ -1066,6 +1135,62 @@ onMounted(async () => {
             <code class="font-mono">Authorization: Bearer &lt;密钥&gt;</code>
             轮询；平台不提供主动回调。
           </p>
+          <div class="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                :disabled="probeLoading || !source"
+                @click="runIntegrationProbe"
+              >
+                {{ probeLoading ? '验通中…' : '一键验通' }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                @click="copyIntegrationBashScript"
+              >
+                复制对接脚本
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                @click="downloadIntegrationBashScript"
+              >
+                下载 .sh
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                @click="copyIntegrationPythonScript"
+              >
+                复制 Python 脚本
+              </button>
+            </div>
+            <p class="mt-2 text-xs text-slate-600">
+              一键验通走平台侧签名/IP/路由/查结局；门户 IP 可能与对接方出口不同，对方请用脚本在本机再跑一遍（
+              <code class="font-mono">SECRET=…</code>
+              ）。
+            </p>
+            <ul v-if="probeResult" class="mt-2 space-y-1.5">
+              <li
+                v-for="step in probeResult.steps"
+                :key="step.id"
+                class="rounded border px-2 py-1.5 text-xs"
+                :class="
+                  step.skipped
+                    ? 'border-gray-200 bg-white text-gray-500'
+                    : step.ok
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-rose-200 bg-rose-50 text-rose-900'
+                "
+              >
+                <span class="font-semibold">{{ step.title }}</span>
+                <span class="ml-1">{{ step.skipped ? '（跳过）' : step.ok ? '通过' : '未通过' }}</span>
+                <p class="mt-0.5 opacity-90">{{ step.detail }}</p>
+              </li>
+            </ul>
+          </div>
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
