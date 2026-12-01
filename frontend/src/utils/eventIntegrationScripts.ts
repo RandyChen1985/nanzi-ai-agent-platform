@@ -1,0 +1,177 @@
+/**
+ * 事件中心对接可运行脚本（给外部开发者本机执行）。
+ * 默认密钥占位，禁止写入明文。
+ */
+
+import { SOURCE_SECRET_PLACEHOLDER } from './eventIntegrationGuide'
+
+export interface IntegrationScriptOpts {
+  origin: string
+  sourceKey: string
+  verifyHeader: string
+  verifyPrefix?: string | null
+  /** 已是 JSON 文本；缺省用 demo body */
+  sampleBodyJson?: string
+  pollTimeoutSec?: number
+}
+
+function defaultBodyJson(): string {
+  return '{"id":"demo-1","message":"hello from partner"}'
+}
+
+function prefixShellAssign(prefix?: string | null): string {
+  const p = (prefix || '').trim()
+  return p ? `PREFIX='${p}'` : "PREFIX=''  # 无前缀则留空"
+}
+
+/** bash：HMAC 入站 → 解析 event_id → 轮询结局至终态或超时。 */
+export function buildIntegrationBashScript(opts: IntegrationScriptOpts): string {
+  const {
+    origin,
+    sourceKey,
+    verifyHeader,
+    verifyPrefix,
+    sampleBodyJson,
+    pollTimeoutSec = 120,
+  } = opts
+  const ingestUrl = `${origin}/api/v1/events/in/${sourceKey}`
+  const body = (sampleBodyJson || defaultBodyJson()).replace(/'/g, `'\\''`)
+  return [
+    '#!/usr/bin/env bash',
+    '# NanZi 事件中心 · 对接自检脚本（改 SECRET 后在本机运行）',
+    'set -euo pipefail',
+    '',
+    `ORIGIN='${origin}'`,
+    `INGEST_URL='${ingestUrl}'`,
+    `SECRET="\${SECRET:-${SOURCE_SECRET_PLACEHOLDER}}"`,
+    prefixShellAssign(verifyPrefix),
+    `VERIFY_HEADER='${verifyHeader}'`,
+    `POLL_TIMEOUT='${pollTimeoutSec}'`,
+    `BODY='${body}'`,
+    '',
+    `if [[ "$SECRET" == "${SOURCE_SECRET_PLACEHOLDER}" || -z "$SECRET" ]]; then`,
+    '  echo "请设置环境变量 SECRET=你的来源密钥（与查结局 Bearer 同一把）" >&2',
+    '  exit 2',
+    'fi',
+    '',
+    'SIG=$(printf %s "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk \'{print $2}\')',
+    'HDR_VALUE="${PREFIX}${SIG}"',
+    '',
+    'echo "==> 入站 POST $INGEST_URL"',
+    'INGEST_RESP=$(curl -sS -X POST "$INGEST_URL" \\',
+    '  -H "Content-Type: application/json" \\',
+    '  -H "${VERIFY_HEADER}: ${HDR_VALUE}" \\',
+    '  -d "$BODY")',
+    'echo "$INGEST_RESP"',
+    '',
+    'EVENT_ID=$(printf %s "$INGEST_RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get(\'event\') or d.get(\'event_id\') or (d.get(\'data\') or {}).get(\'event\') or \'\')" 2>/dev/null || true)',
+    'if [[ -z "$EVENT_ID" ]]; then',
+    '  echo "未能解析 event_id，请检查入站应答与验签/IP" >&2',
+    '  exit 1',
+    'fi',
+    'echo "==> event_id=$EVENT_ID"',
+    '',
+    'OUTCOME_URL="$ORIGIN/api/v1/events/$EVENT_ID"',
+    'DEADLINE=$((SECONDS + POLL_TIMEOUT))',
+    'STATE=""',
+    'while (( SECONDS < DEADLINE )); do',
+    '  OUT=$(curl -sS "$OUTCOME_URL" -H "Authorization: Bearer $SECRET" || true)',
+    '  STATE=$(printf %s "$OUT" | python3 -c "import sys,json; d=json.load(sys.stdin); runs=(d.get(\'runs\') or (d.get(\'data\') or {}).get(\'runs\') or [{}]); print((runs[0] or {}).get(\'state\') or \'\')" 2>/dev/null || true)',
+    '  echo "    poll state=${STATE:-?}"',
+    '  case "$STATE" in',
+    '    done|failed|cancelled|paused) break ;;',
+    '  esac',
+    '  sleep 2',
+    'done',
+    '',
+    'echo "==> 最终 state=${STATE:-timeout}"',
+    'if [[ "$STATE" == "done" || "$STATE" == "cancelled" || "$STATE" == "paused" || "$STATE" == "failed" ]]; then',
+    '  exit 0',
+    'fi',
+    'echo "轮询超时（${POLL_TIMEOUT}s）。入站与查结局鉴权可能已通，智能体仍在跑。" >&2',
+    'exit 3',
+    '',
+  ].join('\n')
+}
+
+/** 同等行为的 Python 脚本（可选附带）。 */
+export function buildIntegrationPythonScript(opts: IntegrationScriptOpts): string {
+  const {
+    origin,
+    sourceKey,
+    verifyHeader,
+    verifyPrefix,
+    sampleBodyJson,
+    pollTimeoutSec = 120,
+  } = opts
+  const ingestUrl = `${origin}/api/v1/events/in/${sourceKey}`
+  const prefix = (verifyPrefix || '').trim()
+  const bodyJson = sampleBodyJson || defaultBodyJson()
+  return [
+    '#!/usr/bin/env python3',
+    '# NanZi 事件中心 · 对接自检脚本（改 SECRET 后在本机运行）',
+    'from __future__ import annotations',
+    '',
+    'import hashlib',
+    'import hmac',
+    'import json',
+    'import os',
+    'import sys',
+    'import time',
+    'import urllib.error',
+    'import urllib.request',
+    '',
+    `ORIGIN = ${JSON.stringify(origin)}`,
+    `INGEST_URL = ${JSON.stringify(ingestUrl)}`,
+    `VERIFY_HEADER = ${JSON.stringify(verifyHeader)}`,
+    `PREFIX = ${JSON.stringify(prefix)}`,
+    `BODY = json.loads(${JSON.stringify(bodyJson)})`,
+    `POLL_TIMEOUT = ${Number(pollTimeoutSec)}`,
+    `SECRET = os.environ.get("SECRET", ${JSON.stringify(SOURCE_SECRET_PLACEHOLDER)})`,
+    '',
+    `if SECRET in ("", ${JSON.stringify(SOURCE_SECRET_PLACEHOLDER)}):`,
+    '    print("请设置环境变量 SECRET=你的来源密钥", file=sys.stderr)',
+    '    sys.exit(2)',
+    '',
+    'raw = json.dumps(BODY, ensure_ascii=False, separators=(",", ":")).encode("utf-8")',
+    'sig = hmac.new(SECRET.encode("utf-8"), raw, hashlib.sha256).hexdigest()',
+    'headers = {"Content-Type": "application/json", VERIFY_HEADER: f"{PREFIX}{sig}"}',
+    'req = urllib.request.Request(INGEST_URL, data=raw, headers=headers, method="POST")',
+    'print("==> 入站 POST", INGEST_URL)',
+    'try:',
+    '    with urllib.request.urlopen(req, timeout=60) as resp:',
+    '        ingest = json.loads(resp.read().decode("utf-8"))',
+    'except urllib.error.HTTPError as e:',
+    '    print(e.read().decode("utf-8", errors="replace"), file=sys.stderr)',
+    '    raise',
+    'print(json.dumps(ingest, ensure_ascii=False))',
+    'event_id = ingest.get("event") or ingest.get("event_id") or (ingest.get("data") or {}).get("event")',
+    'if not event_id:',
+    '    print("未能解析 event_id", file=sys.stderr)',
+    '    sys.exit(1)',
+    'print("==> event_id=", event_id)',
+    '',
+    'outcome_url = f"{ORIGIN}/api/v1/events/{event_id}"',
+    'deadline = time.time() + POLL_TIMEOUT',
+    'state = ""',
+    'while time.time() < deadline:',
+    '    oreq = urllib.request.Request(',
+    '        outcome_url, headers={"Authorization": f"Bearer {SECRET}"}, method="GET"',
+    '    )',
+    '    with urllib.request.urlopen(oreq, timeout=60) as resp:',
+    '        outcome = json.loads(resp.read().decode("utf-8"))',
+    '    runs = outcome.get("runs") or (outcome.get("data") or {}).get("runs") or [{}]',
+    '    state = (runs[0] or {}).get("state") or ""',
+    '    print("    poll state=", state or "?")',
+    '    if state in {"done", "failed", "cancelled", "paused"}:',
+    '        break',
+    '    time.sleep(2)',
+    '',
+    'print("==> 最终 state=", state or "timeout")',
+    'if state in {"done", "failed", "cancelled", "paused"}:',
+    '    sys.exit(0)',
+    'print("轮询超时；入站与查结局鉴权可能已通", file=sys.stderr)',
+    'sys.exit(3)',
+    '',
+  ].join('\n')
+}
