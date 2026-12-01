@@ -98,6 +98,21 @@ export interface DryRunResult {
   queued: boolean
 }
 
+export interface IntegrationProbeStep {
+  id: string
+  ok: boolean
+  title: string
+  detail: string
+  skipped?: boolean
+}
+
+export interface IntegrationProbeResult {
+  ok: boolean
+  steps: IntegrationProbeStep[]
+  event_id?: string | null
+  probe_external_id?: string | null
+}
+
 export interface SecretRotateResult {
   secret: string
   secret_ref: string
@@ -236,6 +251,15 @@ export const eventIngressApi = {
   ) =>
     axios
       .post<{ data: DryRunResult }>(`/api/portal/event-sources/${id}/dry-run`, payload)
+      .then(unwrapData),
+
+  /** 管理员一键验通：IP / 入站 / 路由 / 查结局（不等待 Agent done）。 */
+  integrationProbe: (id: string, payload?: { body?: Record<string, any> }) =>
+    axios
+      .post<{ data: IntegrationProbeResult }>(
+        `/api/portal/event-sources/${id}/integration-probe`,
+        payload || {},
+      )
       .then(unwrapData),
 
   /** 导出为 Markdown 文本；默认脱敏密钥，readable 默认开。 */

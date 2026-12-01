@@ -164,6 +164,27 @@ class DryRunOut(BaseModel):
     queued: bool = False
 
 
+class IntegrationProbeRequest(BaseModel):
+    """Optional body override for admin 一键验通；默认由服务构造 nanzi-probe-* 载荷。"""
+
+    body: Optional[Dict[str, Any]] = None
+
+
+class IntegrationProbeStepOut(BaseModel):
+    id: str
+    ok: bool
+    title: str
+    detail: str
+    skipped: bool = False
+
+
+class IntegrationProbeOut(BaseModel):
+    ok: bool
+    steps: List[IntegrationProbeStepOut] = Field(default_factory=list)
+    event_id: Optional[str] = None
+    probe_external_id: Optional[str] = None
+
+
 # ---------------------------------------------------------------------------
 # Portal: event routes
 # ---------------------------------------------------------------------------

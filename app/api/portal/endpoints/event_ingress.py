@@ -14,13 +14,14 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import require_admin
 from app.core.orm import get_db_session
+from app.services.auth_service import AuthService
 from app.models.event_ingress import (
     EventOutcomeQueryLog,
     EventRoute,
@@ -31,6 +32,9 @@ from app.schemas.event_ingress import (
     DryRunMappedEvent,
     DryRunOut,
     DryRunRequest,
+    IntegrationProbeOut,
+    IntegrationProbeRequest,
+    IntegrationProbeStepOut,
     EventRouteCreate,
     EventRouteListData,
     EventRouteOut,
@@ -56,6 +60,7 @@ from app.schemas.event_ingress import (
     SourceMdRoutePreview,
 )
 from app.services.events.dispatch_queue import enqueue_event_dispatch
+from app.services.events.integration_probe import run_integration_probe
 from app.services.events.ingest_service import (
     ENCRYPTED_SECRET_PREFIX,
     PLAINTEXT_SECRET_PREFIX,
@@ -929,6 +934,39 @@ async def dry_run_event_source(
             queued=queued,
         ).model_dump()
     }
+
+
+@router.post("/event-sources/{source_id}/integration-probe")
+async def probe_event_source_integration(
+    source_id: str,
+    request: Request,
+    payload: Optional[IntegrationProbeRequest] = None,
+    _admin: Dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """管理员一键验通：IP / HMAC 入站 / 路由 / 查结局（不等待 Agent done）。"""
+    row = await _get_source_or_404(db, source_id)
+    client_ip = AuthService.resolve_client_ip(request)
+    body = payload.body if payload is not None else None
+    result = await run_integration_probe(
+        db, row, client_ip=client_ip, body=body
+    )
+    out = IntegrationProbeOut(
+        ok=result.ok,
+        event_id=result.event_id,
+        probe_external_id=result.probe_external_id,
+        steps=[
+            IntegrationProbeStepOut(
+                id=s.id,
+                ok=s.ok,
+                title=s.title,
+                detail=s.detail,
+                skipped=s.skipped,
+            )
+            for s in result.steps
+        ],
+    )
+    return {"data": out.model_dump(mode="json")}
 
 
 # ---------------------------------------------------------------------------

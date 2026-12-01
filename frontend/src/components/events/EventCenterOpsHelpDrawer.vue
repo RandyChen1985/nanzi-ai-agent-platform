@@ -13,6 +13,7 @@ import {
   integrationGuideFilename,
   type EventIntegrationSourceContext,
 } from '../../utils/eventIntegrationGuide'
+import { buildIntegrationBashScript } from '../../utils/eventIntegrationScripts'
 import { renderMarkdown } from '../../utils/markdown'
 import { useToast } from '../../composables/useToast'
 import '../../styles/messageMarkdownHost.css'
@@ -138,6 +139,22 @@ function downloadDocs() {
   if (!docsMarkdown.value) return
   downloadIntegrationMarkdown(docsFilename.value, docsMarkdown.value)
   showToast('已开始下载', 'success')
+}
+
+async function copyProbeScript() {
+  if (!props.sourceKey) {
+    showToast('请在来源详情打开帮助后再复制本源脚本', 'error')
+    return
+  }
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://example.com'
+  const text = buildIntegrationBashScript({
+    origin,
+    sourceKey: props.sourceKey,
+    verifyHeader: (props.verifyHeader || 'x-signature').trim() || 'x-signature',
+    verifyPrefix: props.verifyPrefix ?? null,
+  })
+  const ok = await copyToClipboard(text)
+  showToast(ok ? '已复制对接脚本' : '复制失败', ok ? 'success' : 'error')
 }
 </script>
 
@@ -283,6 +300,14 @@ function downloadDocs() {
                 @click="downloadDocs"
               >
                 下载 Markdown
+              </button>
+              <button
+                v-if="hasSource"
+                type="button"
+                class="rounded-md border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                @click="copyProbeScript"
+              >
+                复制对接脚本
               </button>
             </div>
           </div>
