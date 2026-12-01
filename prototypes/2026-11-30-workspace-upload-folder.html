@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>工作空间 · 上传文件夹（入口菜单 + 目录树进度）</title>
+<style>
+  :root {
+    --brand: #1677ff;
+    --brand-soft: rgba(22, 119, 255, 0.1);
+    --brand-hover: #0f63e0;
+    --danger: #dc2626;
+    --amber: #b45309;
+    --radius-card: 16px;
+    --line: #e5e9f0;
+    --font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; padding: 0 0 60px;
+    font-family: var(--font); background: #eef2f7; color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page-head { max-width: 1080px; margin: 0 auto; padding: 34px 24px 8px; }
+  .page-head h1 { margin: 0 0 8px; font-size: 23px; letter-spacing: -0.02em; }
+  .page-head p { margin: 0; max-width: 780px; font-size: 13.5px; line-height: 1.75; color: #5b6675; }
+  .page-head .meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+         font-size: 11.5px; font-weight: 600; background: #fff; border: 1px solid var(--line); color: #475569; }
+  .tag.brand { background: var(--brand-soft); border-color: rgba(22,119,255,.25); color: #1663d6; }
+
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; display: grid; gap: 18px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: var(--radius-card); padding: 18px 20px; }
+  section > h2 { margin: 0 0 4px; font-size: 14.5px; }
+  section > .hint { margin: 0 0 14px; font-size: 12.5px; line-height: 1.7; color: #64748b; }
+
+  /* ---------- 工具条（复刻工作空间 hero 右侧按钮组） ---------- */
+  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tbtn {
+    display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px;
+    border-radius: 10px; border: 1px solid var(--line); background: #fff; color: #334155;
+    font-size: 13px; font-family: inherit; cursor: pointer;
+  }
+  .tbtn:hover { border-color: #cbd5e1; background: #f8fafc; }
+  .split { display: inline-flex; position: relative; }
+  .split .main {
+    display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px;
+    border-radius: 10px 0 0 10px; border: 1px solid var(--brand); background: var(--brand);
+    color: #fff; font-size: 13px; font-weight: 600; font-family: inherit; cursor: pointer;
+  }
+  .split .main:hover { background: var(--brand-hover); border-color: var(--brand-hover); }
+  .split .caret {
+    display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 34px;
+    border-radius: 0 10px 10px 0; border: 1px solid var(--brand); border-left: 1px solid rgba(255,255,255,.35);
+    background: var(--brand); color: #fff; cursor: pointer;
+  }
+  .split .caret:hover { background: var(--brand-hover); }
+  .menu {
+    position: absolute; top: 40px; right: 0; z-index: 20; width: 236px; padding: 5px;
+    background: #fff; border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, .14);
+  }
+  .menu-item {
+    display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 9px 10px;
+    border: 0; border-radius: 10px; background: none; text-align: left; cursor: pointer;
+    font-family: inherit; color: #1e293b;
+  }
+  .menu-item:hover { background: #f1f5f9; }
+  .menu-item .ico { font-size: 15px; line-height: 1.2; }
+  .menu-item b { display: block; font-size: 12.5px; }
+  .menu-item small { display: block; margin-top: 2px; font-size: 11px; color: #7c8898; }
+  .menu-item.main { background: rgba(22,119,255,.06); }
+  .menu-item.main:hover { background: rgba(22,119,255,.12); }
+
+  /* ---------- 上传进度面板（复刻现有 上传进度） ---------- */
+  .panel { border: 1px solid var(--line); background: #f8fafc; border-radius: 14px; padding: 12px 14px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: #334155; }
+  .panel-head .agg { display: flex; align-items: center; gap: 8px; }
+  .panel-head .agg b { font-variant-numeric: tabular-nums; }
+  .linkish { border: 0; background: none; padding: 0; font-family: inherit; font-size: 12px; color: #64748b; cursor: pointer; }
+  .linkish:hover { color: #0f172a; text-decoration: underline; }
+  .bar { height: 5px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin: 9px 0 11px; }
+  .bar > i { display: block; height: 100%; background: var(--brand); border-radius: 999px; transition: width .3s; }
+  .tasks { list-style: none; margin: 0; padding: 0; max-height: 208px; overflow-y: auto; display: grid; gap: 5px; }
+  .task { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: #475569; }
+  .task .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task .name em { font-style: normal; color: #94a3b8; }
+  .task .state { flex-shrink: 0; color: #94a3b8; font-variant-numeric: tabular-nums; }
+  .task.failed .state { color: var(--danger); }
+  .task.done .state { color: #15803d; }
+  .task .mini {
+    flex-shrink: 0; border: 0; background: none; padding: 0; font-family: inherit;
+    font-size: 11.5px; color: #64748b; cursor: pointer; text-decoration: underline;
+  }
+  .folder-head {
+    display: flex; align-items: center; gap: 7px; margin: 12px 0 6px;
+    font-size: 12px; color: #334155; font-weight: 600;
+  }
+  .folder-head .count { font-weight: 500; color: #94a3b8; }
+
+  /* ---------- 边界态 ---------- */
+  .notes { display: grid; gap: 9px; }
+  .note { display: flex; gap: 9px; padding: 9px 11px; border-radius: 11px; font-size: 12px; line-height: 1.65; }
+  .note.warn { background: #fffbeb; border: 1px solid #fde68a; color: var(--amber); }
+  .note.info { background: #f1f7ff; border: 1px solid #cfe3ff; color: #1652a3; }
+  .note.danger { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; }
+  .note b { font-weight: 700; }
+
+  /* ---------- 移动端 sheet ---------- */
+  .phone {
+    width: 320px; border-radius: 26px; border: 1px solid var(--line); overflow: hidden;
+    background: #f8fafc; box-shadow: 0 18px 40px rgba(15,23,42,.10);
+  }
+  .phone .bar-top { height: 44px; background: #fff; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 12px; color: #64748b; }
+  .phone .body { padding: 12px; display: grid; gap: 8px; min-height: 210px; }
+  .mock-row { height: 30px; border-radius: 8px; background: #fff; border: 1px solid var(--line); }
+  .sheet { background: #fff; border-top: 1px solid var(--line); padding: 10px 12px 14px; }
+  .sheet h4 { margin: 0 0 8px; font-size: 12px; color: #94a3b8; font-weight: 600; letter-spacing: .04em; }
+  .sheet .sitem { display: flex; align-items: center; gap: 9px; padding: 11px 8px; border-radius: 10px; font-size: 13px; }
+  .sheet .sitem:hover { background: #f1f5f9; }
+  .sheet .sitem small { margin-left: auto; font-size: 11px; color: #94a3b8; }
+  .two-col { display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-start; }
+  .two-col > .col { flex: 1; min-width: 280px; }
+  .kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 12px; font-size: 12px; color: #475569; }
+  .kv b { color: #0f172a; font-weight: 600; }
+  .drag-mask {
+    border: 2px dashed var(--brand); background: rgba(22,119,255,.06); border-radius: 14px;
+    padding: 26px; text-align: center; color: #1663d6; font-size: 13px; font-weight: 600;
+  }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>工作空间 · 上传文件夹</h1>
+  <p>
+    需求：工作区现在只能上传文件（<code>&lt;input type="file" multiple&gt;</code>，拖拽目录会被跳过并提示「请压缩为 ZIP」）。
+    选定方案 A：「上传」入口下面加菜单，支持<b>上传文件夹</b>，服务端保留目录层级。本原型只演示交互与边界态，未改实现代码。
+  </p>
+  <div class="meta">
+    <span class="tag brand">原型 · 待确认</span>
+    <span class="tag">入口：分段按钮 + 下拉菜单</span>
+    <span class="tag">后端：/upload 增加 relative_path</span>
+    <span class="tag">目录树进度</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <!-- 1. 入口 -->
+  <section>
+    <h2>① 入口：「上传」主按钮 + 下拉菜单</h2>
+    <p class="hint">主按钮仍然是「上传文件」，点它直接开文件选择器，老习惯不变；右侧箭头展开菜单，多出「上传文件夹」。与旁边「新建」的下拉保持同一套观感。</p>
+    <div class="toolbar">
+      <button class="tbtn" type="button">刷新</button>
+      <button class="tbtn" type="button">最近</button>
+      <button class="tbtn" type="button">新建 ▾</button>
+      <div class="split">
+        <button class="main" type="button" id="uploadMain">⬆ 上传文件</button>
+        <button class="caret" type="button" id="uploadCaret" aria-label="更多上传方式">▾</button>
+        <div class="menu" id="uploadMenu" hidden>
+          <button class="menu-item main" type="button" data-pick="files">
+            <span class="ico">📄</span>
+            <span><b>上传文件</b><small>可多选；也可直接把文件拖进页面</small></span>
+          </button>
+          <button class="menu-item" type="button" data-pick="folder">
+            <span class="ico">📁</span>
+            <span><b>上传文件夹</b><small>保留内部目录层级，空文件夹不会上传</small></span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="kv" style="margin-top:14px">
+      <b>禁用条件</b><span>与现在一致：公共资源 / 回收站 / 无写权限的目录，整个入口置灰（<code>canCreateHere</code>）。</span>
+      <b>移动端</b><span>收进「+ 操作」底部弹层，同样两项。</span>
+    </div>
+  </section>
+
+  <!-- 2. 上传中 -->
+  <section>
+    <h2>② 上传文件夹时的进度面板（展开态演示）</h2>
+    <p class="hint">沿用现有「上传进度」面板，只在文件夹场景多一行来源信息 + 相对路径展示，任务仍然逐文件可取消 / 重试。</p>
+    <div class="panel">
+      <div class="panel-head">
+        <span>上传进度 <span class="agg"><b>12 / 34</b> 个文件 · <b>8.6 MB / 20.4 MB</b></span></span>
+        <span class="agg">
+          <button class="linkish" type="button">清除已完成</button>
+          <button class="linkish" type="button">取消全部</button>
+        </span>
+      </div>
+      <div class="bar"><i style="width:42%"></i></div>
+      <div class="folder-head">📁 website <span class="count">· 34 个文件 · 保留层级</span></div>
+      <ul class="tasks">
+        <li class="task done"><span class="name">website/src/App.vue</span><span class="state">完成</span></li>
+        <li class="task done"><span class="name">website/src/main.ts</span><span class="state">完成</span></li>
+        <li class="task done"><span class="name">website/public/logo.png</span><span class="state">完成</span></li>
+        <li class="task"><span class="name">website/src/components/Header.vue</span><span class="state">64%</span><button class="mini" type="button">取消</button></li>
+        <li class="task"><span class="name">website/docs/guide.md</span><span class="state">排队中</span><button class="mini" type="button">取消</button></li>
+        <li class="task"><span class="name">website/docs/faq.md <em>→ faq_1a2b.md</em></span><span class="state">排队中</span><button class="mini" type="button">取消</button></li>
+        <li class="task failed"><span class="name">website/assets/report.pdf</span><span class="state">超出单文件上限</span><button class="mini" type="button">重试</button></li>
+      </ul>
+    </div>
+    <div class="notes" style="margin-top:12px">
+      <div class="note info"><span>ℹ️</span><span><b>重名自动加后缀</b>：目标目录已有同名文件时沿用现有逻辑（<code>faq → faq_1a2b.md</code>），并在完成后 toast 提示多少个被改名。</span></div>
+      <div class="note info"><span>ℹ️</span><span><b>单个文件失败不中断整批</b>：超大 / 被禁扩展名（.exe 等）单独标红，其余继续；「重试」只重传该文件。</span></div>
+    </div>
+  </section>
+
+  <!-- 3. 边界态 -->
+  <section>
+    <h2>③ 边界态与提示文案</h2>
+    <div class="notes">
+      <div class="note warn">
+        <span>⚠️</span>
+        <span><b>空文件夹不会被上传</b>：浏览器只枚举文件，`webkitdirectory` 拿不到空目录。选中的文件夹里有 2 个空子目录时，提示「已上传 34 个文件（2 个空文件夹已跳过）」；确实需要空目录请用「新建文件夹」。</span>
+      </div>
+      <div class="note warn">
+        <span>⚠️</span>
+        <span><b>噪声文件自动过滤</b>：`.DS_Store`、`Thumbs.db`、`__MACOSX/`、`desktop.ini` 直接跳过，不占用队列，也不写进进度分母。</span>
+      </div>
+      <div class="note danger">
+        <span>⛔</span>
+        <span><b>数量 / 深度上限</b>：目标目录累计文件数上限沿用现有 <code>MAX_FILES_PER_DIRECTORY</code>，目录深度上限新增（建议 20 层）。超限时整批拒绝并提示「目标目录最多存放 N 个文件，本次将新增 1,240 个」。</span>
+      </div>
+      <div class="note info">
+        <span>ℹ️</span>
+        <span><b>拖拽文件夹</b>：拖入文件夹时遮罩文案改成分「松开即可上传 <b>1 个文件夹</b>（34 个文件）」；拖入多个文件夹累加，文件与文件夹可混拖。</span>
+      </div>
+      <div class="note info">
+        <span>ℹ️</span>
+        <span><b>不支持文件夹上传的旧前端</b>：后端新字段可选，老客户端不传 `relative_path`，行为与现在完全一致。</span>
+      </div>
+    </div>
+    <div class="drag-mask" style="margin-top:14px">松开即可上传 1 个文件夹（34 个文件）到「我的目录」</div>
+  </section>
+
+  <!-- 4. 移动端 -->
+  <section>
+    <h2>④ 移动端：「+ 操作」底部弹层</h2>
+    <div class="two-col">
+      <div class="col">
+        <p class="hint" style="margin-bottom:10px">移动端没有 hero 按钮组，上传入口在「+ 操作」弹层里，加一项「上传文件夹」即可，文案与桌面一致。</p>
+        <div class="phone">
+          <div class="bar-top"><span>工作空间</span><span>+ 操作</span></div>
+          <div class="body">
+            <div class="mock-row"></div>
+            <div class="mock-row"></div>
+            <div class="mock-row"></div>
+          </div>
+          <div class="sheet">
+            <h4>添加到当前目录</h4>
+            <div class="sitem">📄 上传文件 <small>可多选</small></div>
+            <div class="sitem">📁 上传文件夹 <small>保留层级</small></div>
+            <div class="sitem">🗂 新建文件夹</div>
+            <div class="sitem">📝 新建文件</div>
+          </div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kv">
+          <b>入口文案</b><span>上传文件 / 上传文件夹（不用「上传目录」，避免与快捷导航里的「上传目录」混淆）</span>
+          <b>相对路径</b><span>队列里显示 <code>website/src/App.vue</code>，悬停显示目标绝对路径</span>
+          <b>完成后</b><span>刷新当前目录并 toast：「已上传 34 个文件到 website/」</span>
+          <b>失败重试</b><span>沿用队列的重试按钮，只重传失败项</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  const caret = document.getElementById('uploadCaret');
+  const menu = document.getElementById('uploadMenu');
+  const main = document.getElementById('uploadMain');
+  document.addEventListener('click', (event) => {
+    if (menu.hidden) return;
+    if (caret.contains(event.target) || menu.contains(event.target)) return;
+    menu.hidden = true;
+  });
+  caret.addEventListener('click', (event) => {
+    event.stopPropagation();
+    menu.hidden = !menu.hidden;
+  });
+  menu.querySelectorAll('.menu-item').forEach((item) => {
+    item.addEventListener('click', () => {
+      menu.hidden = true;
+      const label = item.querySelector('b').textContent;
+      main.textContent = `⬆ ${label}`;
+      main.dataset.mode = item.dataset.pick;
+    });
+  });
+</script>
+</body>
+</html>

@@ -33,6 +33,12 @@ export interface WorkspaceUploadTask {
   speedBps: number | null
   remainingSeconds: number | null
   parentPath: string
+  /**
+   * 文件夹上传时该文件相对 `parentPath` 的路径（含文件名，`website/src/app.ts`）。
+   *
+   * 队列展示与后端 `relative_path` 都用它；扁平上传时为 null。
+   */
+  relativePath: string | null
 }
 
 export interface WorkspaceUploadAggregate {
@@ -51,6 +57,16 @@ export interface WorkspaceUploadSnapshot {
   aggregate: WorkspaceUploadAggregate
 }
 
+/** 快照指纹里用的状态码：每个状态必须互不相同（见 snapshotFingerprint）。 */
+const UPLOAD_STATUS_CODES: Record<WorkspaceUploadStatus, number> = {
+  queued: 1,
+  transferring: 2,
+  committing: 3,
+  done: 4,
+  failed: 5,
+  canceled: 6,
+}
+
 /** 进度回调载荷：与 axios onUploadProgress 的 ProgressEvent 结构兼容。 */
 export interface WorkspaceUploadProgressPayload {
   loaded: number
@@ -60,6 +76,8 @@ export interface WorkspaceUploadProgressPayload {
 export interface WorkspaceUploadOptions {
   /** 目标目录绝对路径。 */
   parentPath: string
+  /** 文件夹上传时的相对路径；扁平上传为 null。 */
+  relativePath: string | null
   onProgress: (payload: WorkspaceUploadProgressPayload) => void
   /** 请求体已发送完毕、开始等待服务端落盘与响应。 */
   onCommit: () => void
@@ -70,6 +88,8 @@ export interface UploadableFile {
   name: string
   size: number
   type?: string
+  /** 文件夹上传时的相对路径（含文件名）；扁平上传不传。 */
+  relativePath?: string
 }
 
 export type WorkspaceUploadFn = (
@@ -177,7 +197,8 @@ export function createWorkspaceUploadQueue(
   let seq = 0
   let timerId: any = null
   let destroyed = false
-  let lastPushed = ''
+  /** 上一次推给 UI 的快照指纹；见 snapshotFingerprint()。 */
+  let lastFingerprint = ''
 
   const snapshot = (): WorkspaceUploadSnapshot => {
     const list = [...tasks.values()]
@@ -198,11 +219,37 @@ export function createWorkspaceUploadQueue(
     }
   }
 
+  /**
+   * 快照指纹：判断「这一轮是否真有变化、要不要推给 UI」。
+   *
+   * 原先直接 `JSON.stringify(整个快照)` 做去重：文件夹上传几千个文件时，每次都构造
+   * 几百 KB 的字符串再逐字符比较，主线程被白白拖住。这里只做数值累加，零分配。
+   *
+   * 状态必须用**完整枚举**映射成不同数字，不能取 `status[0]`：`committing` 与
+   * `canceled` 首字母都是 `c`，而两者 percent 都可能停在 100、其余字段相同——
+   * 那样「写好盘时点取消」会被判成"没变化"，UI 永远停在「写入中…」。
+   * 指纹碰撞最多漏推一次（下一次变化会补上），但状态位不允许留这种同名碰撞。
+   */
+  const snapshotFingerprint = (): string => {
+    let acc = tasks.size
+    for (const task of tasks.values()) {
+      acc =
+        (acc * 31 +
+          UPLOAD_STATUS_CODES[task.status] +
+          task.percent +
+          task.loadedBytes +
+          (task.storedName ? task.storedName.length : 0) +
+          (task.error ? task.error.length + 11 : 0)) %
+        2147483647
+    }
+    return `${tasks.size}:${acc}`
+  }
+
   const notify = () => {
     if (destroyed) return
-    const serialized = JSON.stringify(snapshot())
-    if (serialized === lastPushed) return
-    lastPushed = serialized
+    const fingerprint = snapshotFingerprint()
+    if (fingerprint === lastFingerprint) return
+    lastFingerprint = fingerprint
     for (const listener of listeners) {
       try {
         listener()
@@ -328,6 +375,7 @@ export function createWorkspaceUploadQueue(
 
     Promise.resolve(      upload(file, {
         parentPath: task.parentPath,
+        relativePath: task.relativePath,
         signal: controller.signal,
         onProgress: (payload) => {
           const loaded = Math.max(0, Number(payload?.loaded) || 0)
@@ -335,7 +383,9 @@ export function createWorkspaceUploadQueue(
           lastLoaded.set(task.id, loaded)
           task.loadedBytes = total > 0 ? Math.min(loaded, total) : loaded
           task.percent = toPercent(task.loadedBytes, total || task.size)
-          notify()
+          // 进度事件一秒可能几十次，每次都推 UI 要遍历全部任务；刷新节奏本来就由
+          // 400ms 定时器保证（见文件头注释），这里只更新字段，由 tickRates 统一推。
+          ensureTimer()
         },
         onCommit: () => {
           if (task.status !== 'transferring') return
@@ -393,6 +443,9 @@ export function createWorkspaceUploadQueue(
         speedBps: null,
         remainingSeconds: null,
         parentPath,
+        // 不做 trim()：`name ` 尾随/前导空格是合法目录名，trim 会静默改名，
+        // 用户看到服务端目录名和本地不一致（后端 `_resolve_upload_target_dir` 也刻意不 strip）。
+        relativePath: typeof file?.relativePath === 'string' && file.relativePath ? file.relativePath : null,
       }
       tasks.set(task.id, task)
       files.set(task.id, file)

@@ -2475,7 +2475,7 @@
         class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9990]"
         @click.self="closeBatchStatusDialog"
       >
-        <div class="bg-white rounded-lg p-6 w-full max-w-md shadow-xl text-center">
+        <div class="bg-white rounded-lg p-6 w-full max-w-lg shadow-xl text-center">
           <div
             class="p-3 rounded-full inline-block mb-4"
             :class="
@@ -2623,7 +2623,7 @@
         class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9990] px-4"
         @click.self="closeRejectDialog"
       >
-        <div class="bg-white rounded-lg p-6 w-full max-w-md shadow-xl text-center">
+        <div class="bg-white rounded-lg p-6 w-full max-w-lg shadow-xl text-center">
           <div class="p-3 rounded-full inline-block mb-4 bg-red-100 text-red-600">
             <svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
@@ -2668,7 +2668,7 @@
         @click.self="showDeleteDialog = false"
       >
         <div
-          class="bg-white rounded-lg p-6 w-full max-w-md shadow-xl text-center"
+          class="bg-white rounded-lg p-6 w-full max-w-lg shadow-xl text-center"
         >
           <div class="p-3 bg-red-100 rounded-full inline-block mb-4 text-red-600">
             <TrashIcon class="w-8 h-8" />
@@ -2770,7 +2770,7 @@
         class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9990]"
         @click.self="closeBatchResetDialog"
       >
-        <div class="bg-white rounded-lg p-6 w-full max-w-md shadow-xl text-center">
+        <div class="bg-white rounded-lg p-6 w-full max-w-lg shadow-xl text-center">
           <div class="p-3 rounded-full inline-block mb-4 bg-amber-100 text-amber-600">
             <svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path
@@ -2939,7 +2939,7 @@
         @click.self="closeDisable2FADialog"
       >
         <div
-          class="bg-white rounded-xl p-6 w-full max-w-md shadow-2xl text-center"
+          class="bg-white rounded-xl p-6 w-full max-w-lg shadow-2xl text-center"
         >
           <div class="w-12 h-12 bg-rose-50 text-rose-600 rounded-full flex items-center justify-center mx-auto mb-3">
             <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">

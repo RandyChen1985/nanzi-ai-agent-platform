@@ -84,6 +84,17 @@ def is_fs_admin(user_info: dict[str, Any] | None) -> bool:
     return str(user_info.get("role") or "").strip().lower() == "admin"
 
 
+def canonical_fs_path(path: str) -> str:
+    """路径比较与授权判定的唯一口径：绝对化 → 解引用软链 → normpath。
+
+    浏览列表里下发的 ``path`` 全部来自 ``normalize_fs_path()``（已解引用），
+    任何拿未解引用路径（例如直接拼接出来的 ``agent_workspaces/<user_key>``）与之比较的地方，
+    在 data 根或工作区根是软链的部署上都会静默失配——表现为回收站入口消失、
+    工作区整片被误判只读。比较两侧都过这个函数，就不会再踩。
+    """
+    return os.path.normpath(os.path.realpath(str(path or "")))
+
+
 def get_public_data_roots(base: str | None = None) -> list[str]:
     data_base = base or get_data_base_dir()
     roots: list[str] = []
@@ -95,11 +106,30 @@ def get_public_data_roots(base: str | None = None) -> list[str]:
 
 
 def get_public_fs_roots(base: str | None = None) -> list[str]:
-    """Public browse roots: data subdirs plus configured platform skills dir."""
-    roots = get_public_data_roots(base)
+    """Public browse roots: data subdirs plus configured platform skills dir.
+
+    两点口径要求，缺一个都会让「公共资源」直接错给用户看：
+
+    1. **同名根只留一个，``SKILLS_DIR`` 优先**。本地开发或 ``data/skills`` 未挂载时，
+       ``SKILLS_DIR`` 会回退到 ``~/.agents/skills``，此时 ``data/skills``（空占位）与技能库
+       同名，不去重的话列表里会并排出现两个都叫 ``skills`` 的目录，用户只能靠点进去猜。
+    2. **返回 realpath**。列表/可写判定拿到的路径都经 ``normalize_fs_path()`` 解引用过软链，
+       这里不过一遍 realpath，data 根是软链时公共根会与授权判定全线失配。
+    """
+    roots: list[str] = []
+    seen_names: set[str] = set()
     skills_root = get_platform_skills_root()
-    if skills_root and skills_root not in roots:
-        roots.append(skills_root)
+    if skills_root:
+        canonical_skills = canonical_fs_path(skills_root)
+        roots.append(canonical_skills)
+        seen_names.add(os.path.basename(canonical_skills))
+    for root in get_public_data_roots(base):
+        canonical = canonical_fs_path(root)
+        name = os.path.basename(canonical)
+        if name in seen_names:
+            continue
+        seen_names.add(name)
+        roots.append(canonical)
     return sorted(set(roots))
 
 
@@ -122,7 +152,10 @@ def get_user_private_workspace_root(user_info: dict[str, Any] | None) -> str | N
     if user_id is None:
         return None
     user_key = resolve_workspace_user_key(user_id=user_id, user_name=user_name)
-    return os.path.normpath(os.path.join(default_workspace_root(), user_key))
+    # 统一 realpath 口径：列表/search/可写判定里的目标路径都经 `normalize_fs_path()` 解引用过软链，
+    # 这里不解引用的话，data 根或 agent_workspaces 是软链的部署会与目录内条目失配
+    # （表现为「我的目录」不出现回收站入口、整片目录被误判只读；前端 user_workspace_root 也来自这里）。
+    return canonical_fs_path(os.path.join(default_workspace_root(), user_key))
 
 
 def get_user_uploads_dir(user_info: dict[str, Any] | None) -> str | None:
@@ -181,11 +214,19 @@ def get_user_sandbox_dir(user_info: dict[str, Any] | None) -> str | None:
 
 
 def get_allowed_fs_roots(user_info: dict[str, Any] | None) -> list[str]:
+    """可访问根集合（canonical、物理目录不重复）。
+
+    公共根用 `get_public_access_roots()` 而不是展示用的 `get_public_fs_roots()`：
+    后者同名只留一个，若拿来当访问集合，回退场景下 `data/skills` 会变成
+    「判定为公共但读不到」（`is_public_fs_path` 为 True、`is_path_allowed` 为 False），
+    点进去直接 403。逻辑别名只进判定集合（`get_public_path_prefixes`），不进这里，
+    否则「授权根汇总」（文件选择器 / 聊天抽屉）会把同一物理目录列两遍。
+    """
     data_base = get_data_base_dir()
     if is_fs_admin(user_info):
         return [data_base]
 
-    roots = get_public_fs_roots(data_base)
+    roots = get_public_access_roots(data_base)
     private_root = get_user_private_workspace_root(user_info)
     if private_root:
         roots.append(private_root)
@@ -330,10 +371,18 @@ def is_runtime_path_writable(
 
 
 def is_fs_virtual_root(path: str | None, base: str | None = None) -> bool:
+    """是否「授权根汇总」目标：空 path，或指向 data 根本身。
+
+    逻辑前缀与真实路径都认：`get_data_base_dir()` 已统一 realpath，但旧书签、外部集成
+    仍可能给未解引用的 `<repo>/data` 这类逻辑路径；只认真实路径会让 `prefer=*` 的
+    空值短路失效，并把「data 根」当成一个普通目录去鉴权。
+    """
     data_base = base or get_data_base_dir()
     if not path:
         return True
-    return os.path.normpath(path) == os.path.normpath(data_base)
+    if os.path.normpath(path) == os.path.normpath(data_base):
+        return True
+    return canonical_fs_path(path) == canonical_fs_path(data_base)
 
 
 def normalize_fs_path(path: str, base: str | None = None) -> str | None:
@@ -354,15 +403,18 @@ def normalize_fs_path(path: str, base: str | None = None) -> str | None:
         if os.path.isdir(data_skills):
             return os.path.normpath(os.path.realpath(data_skills))
 
+    # 与 `get_public_fs_roots()` 同口径：技能根可能是软链（~/.agents/skills），
+    # 不解引用的话这里返回 None，公共技能目录会整片变成「无权访问」。
+    real_skills_root = canonical_fs_path(skills_root)
     candidate = os.path.realpath(os.path.abspath(raw_path))
-    if candidate == skills_root or candidate.startswith(skills_root + os.sep):
+    if candidate == real_skills_root or candidate.startswith(real_skills_root + os.sep):
         return os.path.normpath(candidate)
 
     if not os.path.isabs(raw_path):
         joined = os.path.normpath(
-            os.path.realpath(os.path.join(skills_root, raw_path.lstrip("./")))
+            os.path.realpath(os.path.join(real_skills_root, raw_path.lstrip("./")))
         )
-        if joined == skills_root or joined.startswith(skills_root + os.sep):
+        if joined == real_skills_root or joined.startswith(real_skills_root + os.sep):
             return joined
     return None
 
@@ -372,21 +424,62 @@ def is_public_fs_path(path: str | None, base: str | None = None) -> bool:
     if not path:
         return False
     data_base = base or get_data_base_dir()
+    prefixes = get_public_path_prefixes(data_base)
     under_base = normalize_under_base(path, data_base)
     if under_base:
-        for root in get_public_fs_roots(data_base):
-            norm_root = os.path.normpath(root)
-            if under_base == norm_root or under_base.startswith(norm_root + os.sep):
-                return True
+        # 逻辑前缀与解引用后的真实路径都试：软链部署下前缀集合是真实路径，只看 under_base 永不命中。
+        for candidate in (under_base, canonical_fs_path(under_base)):
+            for root in prefixes:
+                if candidate == root or candidate.startswith(root + os.sep):
+                    return True
 
     normalized = normalize_fs_path(path, base)
     if not normalized:
         return False
-    for root in get_public_fs_roots(base):
-        norm_root = os.path.normpath(root)
-        if normalized == norm_root or normalized.startswith(norm_root + os.sep):
+    for root in get_public_path_prefixes(base):
+        if normalized == root or normalized.startswith(root + os.sep):
             return True
     return False
+
+
+def get_public_path_prefixes(base: str | None = None) -> list[str]:
+    """判定「这条路径算不算公共资源」用的前缀集合（逻辑路径与真实路径**两套都在**）。
+
+    与 `get_public_fs_roots()` 的区别：后者是**展示**用的根列表，同名只保留一个；
+    这里要把 data 下所有公共子目录都算上（包括与 `SKILLS_DIR` 同名的空占位）。
+    否则回退场景（本地开发 / data/skills 未挂载）下 `data/skills` 会被判成非公共：
+    管理员看它的删除菜单从「永久删除」变成「移入回收站」，点下去又被保护逻辑 400。
+
+    为什么两套口径都留：data 根是软链时，`under_base` 这类逻辑路径（旧书签、外部集成拼的
+    `<repo>/data/docs/...`）与真实路径不是同一个字符串。只留真实路径会把「公共目录里挂的
+    软链」整片判成无权访问（`data/docs/platform -> 外部目录` 这条能力是代码里明写支持的）；
+    只留逻辑路径则在软链部署下把授权根比空。无软链时两套字符串相同，set 自动合并。
+    """
+    raw_roots = list(get_public_data_roots(base))
+    skills_root = get_platform_skills_root()
+    if skills_root:
+        raw_roots.append(skills_root)
+    roots: list[str] = []
+    for root in raw_roots:
+        roots.append(os.path.normpath(root))
+        roots.append(canonical_fs_path(root))
+    return sorted(set(roots))
+
+
+def get_public_access_roots(base: str | None = None) -> list[str]:
+    """可访问公共根（canonical、**不按名字去重**，但不含逻辑别名）。
+
+    与两个兄弟函数的区别：
+    - `get_public_fs_roots()`：展示用，同名只留一个（`data/skills` 会被 SKILLS_DIR 顶掉）；
+    - `get_public_path_prefixes()`：判定用，逻辑路径与真实路径两套都留；
+    - 本函数：授权用，真实路径一套、物理目录不重复——直接塞双口径会让「授权根汇总」
+      （文件选择器 / 聊天抽屉）把同一目录列两遍。
+    """
+    roots = [canonical_fs_path(root) for root in get_public_data_roots(base)]
+    skills_root = get_platform_skills_root()
+    if skills_root:
+        roots.append(canonical_fs_path(skills_root))
+    return sorted(set(roots))
 
 
 def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
@@ -416,9 +509,19 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
     if under_base:
         if is_other_user_workspace_path(under_base, user_info):
             return False
-        for root in get_allowed_fs_roots(user_info):
-            if under_base == root or under_base.startswith(root + os.sep):
-                return True
+        # 两套口径都要试：`under_base` 是逻辑路径（保留"公共目录里挂软链"的支持），
+        # `canonical` 是解引用后的真实路径（data 根自身是软链时授权根就是真实路径）。
+        # 只留后者会把「data/docs 下的软链」整片判成无权访问；只留前者则在软链部署下全挂。
+        # 前缀集合本身也是双口径的，两边分别匹配即可，不需要 alias 进授权根列表
+        # （那会让虚拟根把同一物理目录列两遍）。
+        prefixes = get_public_path_prefixes()
+        private_root = get_user_private_workspace_root(user_info)
+        if private_root:
+            prefixes.append(private_root)
+        for candidate in (under_base, canonical_fs_path(under_base)):
+            for root in prefixes:
+                if candidate == root or candidate.startswith(root + os.sep):
+                    return True
 
     return False
 
@@ -506,7 +609,7 @@ def is_other_user_workspace_path(path: str, user_info: dict[str, Any] | None) ->
     normalized = normalize_fs_path(path)
     if not normalized:
         return False
-    workspaces_root = os.path.normpath(
+    workspaces_root = canonical_fs_path(
         os.path.join(get_data_base_dir(), "agent_workspaces")
     )
     if not (normalized == workspaces_root or normalized.startswith(workspaces_root + os.sep)):

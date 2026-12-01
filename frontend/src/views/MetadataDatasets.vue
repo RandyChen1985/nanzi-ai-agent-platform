@@ -2109,7 +2109,7 @@ onMounted(async () => {
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
         @click.self="!batchDeleting && (showBatchDeleteModal = false)"
       >
-        <div class="w-full max-w-md overflow-hidden rounded-xl border border-gray-100 bg-white shadow-2xl">
+        <div class="w-full max-w-lg max-h-[calc(var(--app-height,100dvh)-2rem)] overflow-y-auto rounded-xl border border-gray-100 bg-white shadow-2xl">
           <div class="p-6">
             <div class="mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-red-100 bg-red-50">
               <svg class="h-7 w-7 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
@@ -2153,7 +2153,7 @@ onMounted(async () => {
     <!-- Delete Confirmation Modal -->
     <Teleport to="body">
       <div v-if="showDeleteModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" @click.self="showDeleteModal = false">
-        <div class="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden border border-gray-100 transform transition-all animate-fade-in-up">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[calc(var(--app-height,100dvh)-2rem)] overflow-y-auto border border-gray-100 transform transition-all animate-fade-in-up">
           <div class="p-6 text-center">
              <div class="w-16 h-16 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-100">
                 <svg class="w-8 h-8 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
@@ -2175,7 +2175,7 @@ onMounted(async () => {
     <!-- Sync Confirmation Modal -->
     <Teleport to="body">
       <div v-if="showSyncConfirmModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" @click.self="showSyncConfirmModal = false">
-        <div class="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden border border-gray-100 transform transition-all animate-fade-in-up">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[calc(var(--app-height,100dvh)-2rem)] overflow-y-auto border border-gray-100 transform transition-all animate-fade-in-up">
           <div class="p-6 text-center">
              <div class="w-16 h-16 bg-primary/5 rounded-full flex items-center justify-center mx-auto mb-4 border border-primary/10">
                 <svg class="w-8 h-8 text-primary" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>

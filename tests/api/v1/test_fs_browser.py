@@ -2,6 +2,7 @@ import pytest
 import os
 import json
 import shutil
+import tempfile
 import uuid
 from httpx import AsyncClient, ASGITransport
 from app.main import app
@@ -1368,3 +1369,636 @@ async def test_forbidden_platform_skill_hidden_in_list_and_search(
         admin_names = [item["name"] for item in admin_list.json()["data"]["items"]]
         assert "public-alpha-skill" in admin_names
         assert "secret-beta-skill" in admin_names
+
+
+@pytest.mark.asyncio
+async def test_list_prefer_public_root_returns_only_public_roots(db_session, valid_api_key):
+    """「公共资源」只列平台公共根：本人私有工作区不能混进只读公共视图。
+
+    回归点：该入口以前复用空 path 的「授权根汇总」，普通用户会在公共资源里
+    看到自己的 `demo2__8`，管理员则看到整个 data 根。
+    """
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        private_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        assert private_root
+
+        resp = await client.get(
+            "/api/v1/chat/fs/list",
+            params={"prefer": "public_root"},
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["is_virtual_root"] is True
+        assert data["is_public_dir"] is True
+        assert data["writable"] is False
+        assert data["items"], "公共资源至少应返回一个公共根目录"
+
+        item_paths = [os.path.normpath(item["path"]) for item in data["items"]]
+        assert private_root not in item_paths, "公共资源里不能出现本人私有工作区根"
+        assert all(item["is_public"] for item in data["items"])
+        assert all(item["is_user_workspace"] is False for item in data["items"])
+
+        # 空 path 的历史语义（授权根汇总）必须保持不变：文件选择器 / 聊天抽屉仍在用
+        legacy_resp = await client.get(
+            "/api/v1/chat/fs/list",
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert legacy_resp.status_code == 200, legacy_resp.text
+        legacy_data = legacy_resp.json()["data"]
+        assert legacy_data["is_virtual_root"] is True
+        assert legacy_data["is_public_dir"] is False
+        legacy_paths = [os.path.normpath(item["path"]) for item in legacy_data["items"]]
+        assert private_root in legacy_paths
+
+
+@pytest.mark.asyncio
+async def test_list_prefer_public_root_applies_to_admin(db_session, admin_api_key):
+    """管理员公共资源视图同样只含公共根，不再顺带把 data 根（含 agent_workspaces）列出来。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get(
+            "/api/v1/chat/fs/list",
+            params={"prefer": "public_root"},
+            headers={"X-API-Key": admin_api_key},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["is_virtual_root"] is True
+        assert data["is_public_dir"] is True
+        assert data["scope"] == "admin_all"
+
+        names = [item["name"] for item in data["items"]]
+        assert "agent_workspaces" not in names
+        assert all(item["is_public"] for item in data["items"])
+
+
+@pytest.mark.asyncio
+async def test_list_marks_public_dir_and_search_scope_public(db_session, valid_api_key):
+    """进入公共根子目录仍标记 is_public_dir；scope=public 的搜索不返回私有目录命中。"""
+    base = get_data_base_dir()
+    docs_dir = os.path.join(base, "docs")
+    os.makedirs(docs_dir, exist_ok=True)
+    marker = f"public-scope-{uuid.uuid4().hex[:8]}"
+    public_file = os.path.join(docs_dir, f"{marker}.md")
+    private_file = ""
+    with open(public_file, "w", encoding="utf-8") as handle:
+        handle.write("public")
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            me_resp = await client.get(
+                "/api/portal/auth/me",
+                headers={"X-API-Key": valid_api_key},
+            )
+            private_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+            os.makedirs(private_root, exist_ok=True)
+            private_file = os.path.join(private_root, f"{marker}.md")
+            with open(private_file, "w", encoding="utf-8") as handle:
+                handle.write("private")
+
+            public_resp = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"path": docs_dir},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert public_resp.status_code == 200, public_resp.text
+            assert public_resp.json()["data"]["is_public_dir"] is True
+
+            own_resp = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"path": private_root},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert own_resp.status_code == 200, own_resp.text
+            assert own_resp.json()["data"]["is_public_dir"] is False
+
+            searched = await client.get(
+                "/api/v1/chat/fs/search",
+                params={"q": marker, "scope": "public"},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert searched.status_code == 200, searched.text
+            found_paths = [
+                os.path.normpath(item["path"]) for item in searched.json()["data"]["items"]
+            ]
+            assert os.path.normpath(public_file) in found_paths
+            assert os.path.normpath(private_file) not in found_paths
+
+            # 公共范围搜索只认公共根：拿私有目录当搜索起点必须被拒（不能变成"搜他人私有目录"）
+            denied = await client.get(
+                "/api/v1/chat/fs/search",
+                params={"q": marker, "path": private_root, "scope": "public"},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert denied.status_code == 400, denied.text
+    finally:
+        # 测试连的是真实 data 目录：写进去的文件必须清掉，否则会污染「公共资源 → docs」
+        for path in (public_file, private_file):
+            if path and os.path.exists(path):
+                os.remove(path)
+
+
+@pytest.mark.asyncio
+async def test_upload_relative_path_keeps_folder_structure(db_session, valid_api_key):
+    """文件夹上传：relative_path 逐级建目录，文件落在对应层级，响应回真实路径。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        folder = f"folder-upload-{uuid.uuid4().hex[:8]}"
+        try:
+            resp = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={
+                    "parent_path": workspace_root,
+                    "relative_path": f"{folder}/src",
+                },
+                files={"file": ("app.ts", b"console.log(1)\n", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp.status_code == 200, resp.text
+            data = resp.json()["data"]
+            expected = os.path.join(workspace_root, folder, "src", "app.ts")
+            assert os.path.normpath(data["path"]) == os.path.normpath(expected)
+            assert os.path.isfile(expected)
+            assert data["name"] == "app.ts"
+
+            # 不传 relative_path 时行为与之前完全一致（扁平落盘）
+            flat = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": os.path.join(workspace_root, folder)},
+                files={"file": ("flat.txt", b"flat", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert flat.status_code == 200, flat.text
+            assert os.path.isfile(os.path.join(workspace_root, folder, "flat.txt"))
+        finally:
+            shutil.rmtree(os.path.join(workspace_root, folder), ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_upload_relative_path_rejects_escape_symlink_and_too_deep(db_session, valid_api_key):
+    """relative_path 的边界：穿越 / 绝对路径 / 隐藏目录 / 层级过深 / 软链目录一律拒绝。"""
+    outside_dir = tempfile.mkdtemp(prefix="upload-escape-")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        link_name = f"escape-{uuid.uuid4().hex[:8]}"
+        os.symlink(outside_dir, os.path.join(workspace_root, link_name))
+        try:
+            cases = [
+                ("../../evil", 400),
+                ("/etc/evil", 400),
+                (".hidden/evil", 400),
+                ("/".join(["deep"] * 21), 400),
+                ("bad\x00name", 400),
+                ("x" * 256, 400),
+                ("/".join(["p" * 60] * 20), 400),
+                (link_name, 409),
+                # 系统保留目录不能当上传目标：它们在工作区列表里本来就是隐藏的，
+                # 写进 public/docs 还会被容器内的只读挂载遮住（等于丢文件）
+                ("public", 400),
+                ("public/docs", 400),
+                ("personal-skills", 400),
+            ]
+            for relative_path, expected_status in cases:
+                resp = await client.post(
+                    "/api/v1/chat/fs/upload",
+                    params={"parent_path": workspace_root, "relative_path": relative_path},
+                    files={"file": ("evil.txt", b"evil", "text/plain")},
+                    headers={"X-API-Key": valid_api_key},
+                )
+                assert resp.status_code == expected_status, (relative_path, resp.text)
+            # 软链目标目录里绝不能出现文件
+            assert os.listdir(outside_dir) == []
+        finally:
+            link_path = os.path.join(workspace_root, link_name)
+            if os.path.islink(link_path):
+                os.unlink(link_path)
+            shutil.rmtree(outside_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_upload_rejected_request_leaves_no_empty_dir(db_session, valid_api_key):
+    """被拒绝的上传不能在工作区留空目录（403/413 必须在建目录之前判掉）。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        folder = f"noleak-{uuid.uuid4().hex[:8]}"
+        try:
+            resp = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": f"{folder}/scripts"},
+                files={"file": ("build.sh", b"#!/bin/sh\n", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp.status_code == 403, resp.text
+            assert not os.path.exists(os.path.join(workspace_root, folder)), (
+                "被扩展名校验拒绝的上传仍创建了目录"
+            )
+        finally:
+            shutil.rmtree(os.path.join(workspace_root, folder), ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_upload_oversize_file_leaves_no_empty_dir(db_session, valid_api_key, monkeypatch):
+    """落盘阶段才失败的 413（单文件超限）也不能留下这次新建的空目录。"""
+    from app.api.v1.endpoints import fs as fs_module
+
+    monkeypatch.setattr(fs_module, "_workspace_upload_max_bytes", lambda: 16)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        folder = f"oversize-{uuid.uuid4().hex[:8]}"
+        try:
+            resp = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": f"{folder}/assets"},
+                files={"file": ("big.bin", b"x" * 64, "application/octet-stream")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp.status_code == 413, resp.text
+            assert not os.path.exists(os.path.join(workspace_root, folder)), (
+                "单文件超限被拒后仍留下了空目录"
+            )
+        finally:
+            shutil.rmtree(os.path.join(workspace_root, folder), ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_list_hides_internal_sandbox_dirs_in_private_root(db_session, valid_api_key):
+    """私有根下的 public / personal-skills 是沙箱内部目录，列表里隐藏但 URL 直达仍可用。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        created = []
+        try:
+            for name in ("public", "personal-skills"):
+                path = os.path.join(workspace_root, name)
+                if not os.path.isdir(path):
+                    os.makedirs(path, exist_ok=True)
+                    created.append(path)
+            marker = f"keep-{uuid.uuid4().hex[:8]}"
+            os.makedirs(os.path.join(workspace_root, marker), exist_ok=True)
+            created.append(os.path.join(workspace_root, marker))
+
+            resp = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"path": workspace_root},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp.status_code == 200, resp.text
+            names = {item["name"] for item in resp.json()["data"]["items"]}
+            assert "public" not in names, "public 是空挂载点，不该出现在「我的目录」"
+            assert "personal-skills" not in names, "personal-skills 是历史布局，不该出现"
+            assert marker in names, "正常目录不能被误过滤"
+
+            # 隐藏只作用于列表：直接按路径浏览仍然可用（AI 会在容器里用到 public/docs）
+            direct = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"path": os.path.join(workspace_root, "public")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert direct.status_code == 200, direct.text
+        finally:
+            for path in created:
+                shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_upload_failure_keeps_preexisting_empty_dirs(db_session, valid_api_key, monkeypatch):
+    """上传失败只回滚本次新建的目录，用户原有的空目录一个都不能删。"""
+    from app.api.v1.endpoints import fs as fs_module
+
+    monkeypatch.setattr(fs_module, "_workspace_upload_max_bytes", lambda: 16)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        top_dir = os.path.join(workspace_root, f"pre-{uuid.uuid4().hex[:8]}")
+        preexisting = os.path.join(top_dir, "assets")
+        os.makedirs(preexisting, exist_ok=True)
+        try:
+            resp = await client.post(
+                "/api/v1/chat/fs/upload",
+                # 复用用户已经建好的空目录：上传失败后它必须还在
+                params={
+                    "parent_path": workspace_root,
+                    "relative_path": os.path.relpath(preexisting, workspace_root),
+                },
+                files={"file": ("big.bin", b"x" * 64, "application/octet-stream")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp.status_code == 413, resp.text
+            assert os.path.isdir(preexisting), "上传失败把用户原有的空目录删掉了"
+        finally:
+            shutil.rmtree(top_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_upload_segment_length_matches_create_entry(db_session, valid_api_key):
+    """段长口径必须与 create-entry 一致：建得出来的目录名，文件夹上传也必须传得进去。
+
+    回归的背景：create-entry 曾按**字符**判 200，文件夹上传按**字节**判 200，
+    70 个中文字的目录名（210 字节）能建出来却传不进去，中文用户必踩。
+    """
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        name70 = "文" * 70  # 70 字符 / 210 字节：NAME_MAX(255 字节) 之内，两边都必须放行
+        too_long = "文" * 90  # 270 字节：NAME_MAX 之外，两边都必须 400（而不是 500）
+        created = []
+        try:
+            create_ok = await client.post(
+                "/api/v1/chat/fs/create-entry",
+                json={"parent_path": workspace_root, "name": name70, "kind": "dir"},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert create_ok.status_code == 200, create_ok.text
+            created.append(os.path.join(workspace_root, name70))
+
+            upload_ok = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": name70},
+                files={"file": ("a.txt", b"hi", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert upload_ok.status_code == 200, (
+                "create-entry 能建出来的目录名，文件夹上传却被拒：" + upload_ok.text
+            )
+            assert os.path.isfile(os.path.join(workspace_root, name70, "a.txt"))
+
+            create_too_long = await client.post(
+                "/api/v1/chat/fs/create-entry",
+                json={"parent_path": workspace_root, "name": too_long, "kind": "dir"},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert create_too_long.status_code == 400, create_too_long.text
+
+            upload_too_long = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": too_long},
+                files={"file": ("a.txt", b"hi", "text/plain")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert upload_too_long.status_code == 400, upload_too_long.text
+        finally:
+            for path in created:
+                shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_upload_reserved_top_dir_only_blocked_at_private_root(db_session, valid_api_key):
+    """保留名只拦「工作区根的直接子目录」：用户自己的 `<项目>/public/` 必须放行。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        project = f"proj-{uuid.uuid4().hex[:8]}"
+        project_dir = os.path.join(workspace_root, project)
+        os.makedirs(project_dir, exist_ok=True)
+        try:
+            # 根下的 public：拒绝（列表里也看不到，写进 public/docs 还会被容器只读挂载遮住）
+            at_root = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": workspace_root, "relative_path": "public"},
+                files={"file": ("index.html", b"<html/>", "text/html")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert at_root.status_code == 400, at_root.text
+
+            # 项目目录下的 public：是用户自己的目录，必须能传
+            nested = await client.post(
+                "/api/v1/chat/fs/upload",
+                params={"parent_path": project_dir, "relative_path": "public"},
+                files={"file": ("index.html", b"<html/>", "text/html")},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert nested.status_code == 200, nested.text
+            assert os.path.isfile(os.path.join(project_dir, "public", "index.html"))
+        finally:
+            shutil.rmtree(project_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_admin_view_hides_internal_dirs_in_other_user_root(
+    db_session, valid_api_key, admin_api_key
+):
+    """管理员浏览他人工作区时也要隐藏沙箱内部目录，两边看到的东西必须一致。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        created = []
+        try:
+            for name in ("public", "personal-skills"):
+                path = os.path.join(workspace_root, name)
+                if not os.path.isdir(path):
+                    os.makedirs(path, exist_ok=True)
+                    created.append(path)
+            marker = f"admin-look-{uuid.uuid4().hex[:8]}"
+            os.makedirs(os.path.join(workspace_root, marker), exist_ok=True)
+            created.append(os.path.join(workspace_root, marker))
+
+            resp = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"path": workspace_root},
+                headers={"X-API-Key": admin_api_key},
+            )
+            assert resp.status_code == 200, resp.text
+            names = {item["name"] for item in resp.json()["data"]["items"]}
+            assert "public" not in names, "管理员在普通用户根下仍看到了 public"
+            assert "personal-skills" not in names
+            assert marker in names
+        finally:
+            for path in created:
+                shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_search_skips_hidden_internal_dirs_in_private_root(db_session, valid_api_key):
+    """列表里隐藏的内部目录，搜索也不能命中（否则「搜得到、列不出」）。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        marker = f"hiddenprobe{uuid.uuid4().hex[:8]}"
+        inside = os.path.join(workspace_root, "personal-skills")
+        created_dir = not os.path.isdir(inside)
+        target = os.path.join(inside, marker)
+        try:
+            os.makedirs(inside, exist_ok=True)
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write("probe")
+            resp = await client.get(
+                "/api/v1/chat/fs/search",
+                params={"q": marker, "path": workspace_root},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert resp.status_code == 200, resp.text
+            paths = [item["path"] for item in resp.json()["data"]["items"]]
+            assert all("personal-skills" not in path for path in paths), paths
+        finally:
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+            if created_dir:
+                shutil.rmtree(inside, ignore_errors=True)
+
+
+def test_dir_file_count_is_cached_for_a_second(monkeypatch):
+    """同一目录的文件数在 1 秒内复用：文件夹上传的 N 个请求不该各扫一遍子树。
+
+    口径不变（仍是父目录累计、不跟随软链、stop_above 提前返回），只是把「多久重算一次」
+    从「每个请求」放宽到「每秒一次」；代价是刚删完大量文件后最多 1 秒内仍可能拒 413。
+    """
+    from app.api.v1.endpoints import fs as fs_module
+
+    calls = []
+
+    def fake_count(directory, *, stop_above=None):
+        calls.append(directory)
+        return 7
+
+    fs_module._upload_dir_count_cache.clear()
+    monkeypatch.setattr(fs_module, "count_files_under", fake_count)
+    target = tempfile.mkdtemp(prefix="count-cache-")
+    other = os.path.join(target, "sub")
+    os.makedirs(other)
+    try:
+        assert fs_module._count_files_for_limit(target) == 7
+        assert fs_module._count_files_for_limit(target) == 7
+        assert len(calls) == 1, "同一目录 1 秒内应复用缓存，而不是每个文件重扫一遍"
+
+        assert fs_module._count_files_for_limit(other) == 7
+        assert len(calls) == 2, "不同目录必须各算各的"
+
+        monkeypatch.setattr(fs_module, "_UPLOAD_DIR_COUNT_TTL_SECONDS", 0.0)
+        assert fs_module._count_files_for_limit(target) == 7
+        assert len(calls) == 3, "TTL 过期后必须重新计数（否则删完文件会一直拒上传）"
+    finally:
+        fs_module._upload_dir_count_cache.clear()
+        shutil.rmtree(target, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_folder_upload_scans_dir_count_once_per_second(db_session, valid_api_key, monkeypatch):
+    """端到端：文件夹上传 3 个文件只触发一次目录计数（O(N²) → O(N)）。"""
+    from app.api.v1.endpoints import fs as fs_module
+
+    calls = []
+    real_count = fs_module.count_files_under
+
+    def counting(directory, *, stop_above=None):
+        calls.append(directory)
+        return real_count(directory, stop_above=stop_above)
+
+    fs_module._upload_dir_count_cache.clear()
+    monkeypatch.setattr(fs_module, "count_files_under", counting)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        folder = f"count-once-{uuid.uuid4().hex[:8]}"
+        try:
+            for name in ("a.txt", "b.txt", "c.txt"):
+                resp = await client.post(
+                    "/api/v1/chat/fs/upload",
+                    params={"parent_path": workspace_root, "relative_path": folder},
+                    files={"file": (name, b"x", "text/plain")},
+                    headers={"X-API-Key": valid_api_key},
+                )
+                assert resp.status_code == 200, resp.text
+            assert len(calls) == 1, f"同一目录被重复扫描 {len(calls)} 次（应为 1）"
+        finally:
+            fs_module._upload_dir_count_cache.clear()
+            shutil.rmtree(os.path.join(workspace_root, folder), ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_folder_upload_to_same_new_dir(db_session, valid_api_key):
+    """并发上传到同一个「还不存在」的目录：全部成功、文件齐全、不留半成品目录。
+
+    真实场景是前端队列并发 3 往同一个新文件夹里写。这里断言两件事：
+    ① 并发的 makedirs 不会互相踩（一个建、另一个看到已存在）；
+    ② 计数缓存在并发下不会让上限判定崩掉，也不会把目录建乱。
+    """
+    import asyncio
+
+    from app.api.v1.endpoints import fs as fs_module
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        me_resp = await client.get(
+            "/api/portal/auth/me",
+            headers={"X-API-Key": valid_api_key},
+        )
+        workspace_root = os.path.normpath(get_user_private_workspace_root(me_resp.json()["data"]))
+        os.makedirs(workspace_root, exist_ok=True)
+        folder = f"concurrent-{uuid.uuid4().hex[:8]}"
+        names = [f"part{i}.txt" for i in range(6)]
+        fs_module._upload_dir_count_cache.clear()
+        try:
+            responses = await asyncio.gather(
+                *[
+                    client.post(
+                        "/api/v1/chat/fs/upload",
+                        params={
+                            "parent_path": workspace_root,
+                            "relative_path": f"{folder}/assets",
+                        },
+                        files={"file": (name, b"x", "text/plain")},
+                        headers={"X-API-Key": valid_api_key},
+                    )
+                    for name in names
+                ]
+            )
+            assert [r.status_code for r in responses] == [200] * len(names), [
+                (r.status_code, r.text) for r in responses
+            ]
+            landed = os.path.join(workspace_root, folder, "assets")
+            assert sorted(os.listdir(landed)) == sorted(names)
+        finally:
+            fs_module._upload_dir_count_cache.clear()
+            shutil.rmtree(os.path.join(workspace_root, folder), ignore_errors=True)

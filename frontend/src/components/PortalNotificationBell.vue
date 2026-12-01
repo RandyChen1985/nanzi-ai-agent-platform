@@ -622,7 +622,7 @@ defineExpose({ open: openFromExternal, toggle });
     </teleport>
 
     <teleport to="body"><div v-if="deleteMode" class="fixed inset-0 z-[280] flex items-center justify-center bg-black/35 p-4 backdrop-blur-[1px]" @click.self="closeDeleteConfirm">
-      <div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+      <div class="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
         <h3 class="text-sm font-bold text-gray-800">{{ deleteMode === 'read' ? '确认清空已读消息？' : '确认删除这条消息？' }}</h3>
         <p class="mt-2 text-xs leading-relaxed text-gray-500">{{ deleteMode === 'read' ? '所有已读站内消息将被永久删除，未读消息不受影响。' : '只会删除这条站内消息，不会删除关联报表和运行历史。' }}</p>
         <p v-if="deleteTarget" class="mt-2 truncate rounded-lg bg-gray-50 px-3 py-2 text-xs font-bold text-gray-700">{{ deleteTarget.title }}</p>

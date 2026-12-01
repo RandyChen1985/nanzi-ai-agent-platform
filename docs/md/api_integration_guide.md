@@ -37,11 +37,13 @@ graph TD
   - `messages`: 对话历史
   - `agent_id`: **不传** 或 `null` (表示直接进入默认 Main 的智能委派流程)
   - `enable_multi_agent`: **可选** (Boolean)，默认为 `true`。开启后，Main 可以同时调度多个专家处理相互独立的子任务。
+  - `conversation_id`: **可选** (String)，会话 ID，建议传客户端生成的 UUID（如 `crypto.randomUUID()`）。它同时是多轮记忆键、会话工作区目录名和会话运行锁键；**不传即进入无状态模式**：每轮独立、没有工作区能力，详见 [2.4 会话 ID、无状态模式与工作区能力](#24-会话-id无状态模式与工作区能力)。
 - **请求示例**:
   ```json
   {
     "messages": [{"role": "user", "content": "帮我查询一下机房 PUE，并看看相关的节能制度文档"}],
     "enable_multi_agent": true,
+    "conversation_id": "8f1c2b7e-4d3a-4f6b-9d21-3c5e7a9b0d12",
     "stream": true
   }
   ```
@@ -56,11 +58,13 @@ graph TD
 - **场景**: 明确知道需要使用哪个 Agent，或者在开发调试特定 Agent 时使用。
 - **参数**:
   - `agent_id`: **必填** (例如 `sys-agent-chatbi`)
+  - `conversation_id`: **可选** (String)，语义与 2.1 相同；多轮对话与工作区能力都依赖它。
 - **请求示例**:
   ```json
   {
     "agent_id": "sys-agent-chatbi",
     "messages": [{"role": "user", "content": "查询用户表"}],
+    "conversation_id": "8f1c2b7e-4d3a-4f6b-9d21-3c5e7a9b0d12",
     "stream": true
   }
   ```
@@ -93,6 +97,32 @@ POST /api/v1/chat/code-executions/{execution_id}/stop
 ```
 
 停止请求需带同一 `conversation_id`。当前默认单次超时 60 秒、输出上限 100 KB，执行在用户私有工作区内完成。语言别名、状态值、路径安全和工作区文件规则见 [代码画布与工作区执行指南](code_canvas_and_workspace_guide.md)。
+
+### 2.4 会话 ID、无状态模式与工作区能力
+
+`conversation_id` 由**调用方生成**（平台不签发、不补发），它在后端同时担任四个角色：
+
+| 角色 | 说明 |
+| --- | --- |
+| 多轮记忆键 | Redis `conversation:{user_id}:{conversation_id}:history` 等键的组成部分，TTL 30 天 |
+| 会话工作区目录 | `<workspace_root>/<user_key>/sessions/<conversation_id>`（沙箱内为 `/workspace/sessions/<conversation_id>`） |
+| 会话运行锁 | 同一会话内的请求串行执行；不同会话互不影响 |
+| 观测关联 | 执行历史、产物、Token 统计、流事件都按它归档；`/chat/cancel`、`run-status` 也都要求它 |
+
+**不传 `conversation_id` 也能发起请求，但会进入无状态模式**，能力按下面三档变化：
+
+| 条件 | 结果 |
+| --- | --- |
+| 任意沙箱策略 + 智能体未挂载 `Read`/`Write`/`Edit`/`Glob`/`Grep` | 正常执行，等同单轮问答：没有多轮记忆、不占会话锁、不创建工作区目录 |
+| `docker` / `k8s` / `e2b` / `ssh` + 智能体挂载了文件工具 | 沙箱按不可用处理并 fail-closed，本轮降级为宿主工作区：使用**一次性临时目录**，文件工具可用但目录不跨轮延续；`Bash` 与脚本工具在本轮移除 |
+| `local` + 智能体挂载了文件工具 | 本轮直接失败：`文件访问被拒绝：宿主工作区不可用，文件工具未执行`（`local` 没有沙箱可降级，也不会退回平台后端目录执行文件操作） |
+
+两条实践建议：
+
+- **需要多轮对话或文件读写时，必须自己生成并复用同一个 `conversation_id`**（每次"新会话"换一个新 UUID），否则会踩到上表的第二、三档；
+- 会话 ID 与当前 API Key 的用户绑定：往**只属于其他用户**的会话里写入会被拒绝（403 `该会话不属于当前用户`），同一会话跨用户读取也按用户隔离。
+
+上表的边界已在规格中定稿，不要在调用侧假设"没会话也能读写文件"；完整约定见 `openspec/specs/conversation-memory/spec.md` 的「无状态模式的能力边界」。
 
 ## 3. 系统智能体 (System Agents)
 
@@ -234,9 +264,12 @@ curl -X POST http://localhost:8001/api/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "messages": [{"role": "user", "content": "帮我查下机房A昨天的PUE趋势"}],
+    "conversation_id": "8f1c2b7e-4d3a-4f6b-9d21-3c5e7a9b0d12",
     "stream": true
   }'
 ```
+
+> `conversation_id` 省略时可照常调用（单轮问答），但没有多轮记忆；若该智能体挂了文件工具，`local` 策略下本轮会直接失败，`docker`/`k8s` 则降级为一次性临时工作区。详见 [2.4 会话 ID、无状态模式与工作区能力](#24-会话-id无状态模式与工作区能力)。
 
 **Response (SSE Stream Snippets)**:
 ```text

@@ -579,7 +579,7 @@ onUnmounted(() => {
       class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30 backdrop-blur-[1px]"
       @click.self="memoryToDelete = null"
     >
-      <div class="w-full max-w-sm rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
+      <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-2 text-red-600 dark:text-red-400">清除会话记忆</h3>
         <p class="text-xs text-gray-500 dark:text-gray-400 mb-4 leading-relaxed">
           确定清除该会话的记忆摘要及 Redis 中的历史聊天记录？清除后，该会话的历史事实将不会自动注入未来的会话上下文。此操作无法撤销。
@@ -598,7 +598,7 @@ onUnmounted(() => {
       class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30 backdrop-blur-[1px]"
       @click.self="showClearAllConfirm = false"
     >
-      <div class="w-full max-w-sm rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
+      <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-2 text-red-600 dark:text-red-400">一键清除所有记忆</h3>
         <p class="text-xs text-gray-500 dark:text-gray-400 mb-4 leading-relaxed">
           确定清除全部会话记忆？将删除所有会话摘要、每日摘要及 Redis 中的历史聊天记录。清除后，这些历史事实将不再自动注入未来的会话上下文。此操作无法撤销。

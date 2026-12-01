@@ -1971,7 +1971,7 @@ onMounted(load)
             class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
             @click.self="disableTarget = null"
           >
-            <div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+            <div class="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
               <h3 class="text-base font-semibold text-gray-900">强制停用？</h3>
               <p class="mt-1 text-xs leading-relaxed text-gray-500">
                 <code>{{ disableTarget.secret_key }}</code> 会立即对所有使用者失效；<strong>可以恢复</strong>，恢复后原有授权与绑定继续有效。
@@ -2001,7 +2001,7 @@ onMounted(load)
             class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
             @click.self="deleteTarget = null"
           >
-            <div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+            <div class="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
               <h3 class="text-base font-semibold text-gray-900">删除凭据？</h3>
               <p class="mt-1 text-xs leading-relaxed text-gray-500">
                 <code>{{ deleteTarget.secret_key }}</code> 会被<strong>彻底删除</strong>，这条记录无法找回。

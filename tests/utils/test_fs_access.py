@@ -360,3 +360,126 @@ def test_is_public_fs_path(tmp_path, monkeypatch):
     assert is_public_fs_path(user_ws) is False
     assert is_public_fs_path(os.path.join(user_ws, "docs", "note.md")) is False
     assert is_public_fs_path(None) is False
+
+
+def test_public_fs_roots_dedupe_same_name_and_prefer_skills_dir(tmp_path, monkeypatch):
+    """同名公共根只保留一个：SKILLS_DIR 回退到 ~/.agents/skills 时不能出现两个 skills。"""
+    base = str(tmp_path / "data")
+    data_skills = os.path.join(base, "skills")
+    home_skills = os.path.join(str(tmp_path / "home-skills"), "skills")
+    os.makedirs(data_skills, exist_ok=True)
+    os.makedirs(home_skills, exist_ok=True)
+    # data/skills 里放个文件，用来确认被保留的不是这个空占位目录
+    with open(os.path.join(data_skills, "placeholder.txt"), "w", encoding="utf-8") as handle:
+        handle.write("placeholder")
+
+    monkeypatch.setattr("app.utils.fs_access.get_data_base_dir", lambda: base)
+    monkeypatch.setattr("app.utils.fs_paths.get_data_base_dir", lambda: base)
+    monkeypatch.setattr("app.utils.fs_access.get_platform_skills_root", lambda: home_skills)
+
+    from app.utils.fs_access import get_public_fs_roots
+
+    roots = get_public_fs_roots()
+    names = [os.path.basename(root) for root in roots]
+    assert names.count("skills") == 1
+    assert os.path.normpath(home_skills) in [os.path.normpath(root) for root in roots]
+    assert os.path.normpath(data_skills) not in [os.path.normpath(root) for root in roots]
+
+
+def test_private_workspace_root_is_realpath_and_writable(tmp_path, monkeypatch):
+    """data 根是软链时：私有根必须返回 realpath，且目录内写入判定仍为可写。"""
+    real_base = tmp_path / "data-real"
+    link_base = tmp_path / "data"
+    private_dir = real_base / "agent_workspaces" / "alice__1"
+    private_dir.mkdir(parents=True)
+    link_base.symlink_to(real_base, target_is_directory=True)
+
+    monkeypatch.setattr("app.utils.fs_access.get_data_base_dir", lambda: str(link_base))
+    monkeypatch.setattr("app.utils.fs_paths.get_data_base_dir", lambda: str(link_base))
+    monkeypatch.setattr("app.utils.fs_access.get_platform_skills_root", lambda: None)
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.default_workspace_root",
+        lambda: str(link_base / "agent_workspaces"),
+    )
+
+    from app.utils.fs_access import get_user_private_workspace_root
+
+    user_info = {"user_id": 1, "user_name": "alice", "role": "user"}
+    root = get_user_private_workspace_root(user_info)
+    assert root == os.path.normpath(os.path.realpath(private_dir))
+
+    target = os.path.join(root, "note.txt")
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("note")
+    assert is_path_allowed(target, user_info) is True
+    assert is_path_writable(target, user_info) is True
+    assert is_path_writable(root, user_info) is True
+
+
+def _patch_fs_roots(monkeypatch, data_base: str, skills_root: str | None = None) -> None:
+    monkeypatch.setattr("app.utils.fs_access.get_data_base_dir", lambda: data_base)
+    monkeypatch.setattr("app.utils.fs_paths.get_data_base_dir", lambda: data_base)
+    monkeypatch.setattr("app.utils.fs_access.get_platform_skills_root", lambda: skills_root)
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.default_workspace_root",
+        lambda: os.path.join(data_base, "agent_workspaces"),
+    )
+
+
+def test_public_dir_symlink_stays_accessible_for_regular_user(tmp_path, monkeypatch):
+    """公共目录里挂的软链（data/docs/platform -> 外部）普通用户仍要能进。
+
+    回归点：授权根改成 realpath 口径后，第 2 段只剩真实路径比较，
+    under_base 的逻辑前缀失配 → 公共目录内的软链整片 403（该能力是代码里明写支持的）。
+    """
+    data = os.path.realpath(str(tmp_path / "data"))
+    docs = os.path.join(data, "docs")
+    outside = os.path.realpath(str(tmp_path / "outside"))
+    os.makedirs(docs, exist_ok=True)
+    os.makedirs(outside, exist_ok=True)
+    link = os.path.join(docs, "platform")
+    if not os.path.lexists(link):
+        os.symlink(outside, link)
+    with open(os.path.join(outside, "manual.md"), "w", encoding="utf-8") as handle:
+        handle.write("manual")
+
+    _patch_fs_roots(monkeypatch, data)
+    user_info = {"user_id": 1, "user_name": "alice", "role": "user"}
+    assert is_path_allowed(link, user_info) is True
+    assert is_path_allowed(os.path.join(link, "manual.md"), user_info) is True
+
+
+def test_same_name_skills_root_accessible_public_and_not_duplicated(tmp_path, monkeypatch):
+    """skills 同名时（SKILLS_DIR 回退）：判定为公共就必须读得到，且授权根不能重复同一物理目录。"""
+    data = os.path.realpath(str(tmp_path / "data"))
+    data_skills = os.path.join(data, "skills")
+    home_skills = os.path.join(str(tmp_path / "home-skills"), "skills")
+    os.makedirs(os.path.join(data_skills, "inner"), exist_ok=True)
+    os.makedirs(home_skills, exist_ok=True)
+
+    _patch_fs_roots(monkeypatch, data, home_skills)
+    user_info = {"user_id": 1, "user_name": "alice", "role": "user"}
+
+    assert is_public_fs_path(data_skills) is True
+    assert is_path_allowed(data_skills, user_info) is True
+
+    from app.utils.fs_access import get_allowed_fs_roots
+
+    roots = get_allowed_fs_roots(user_info)
+    real_roots = [os.path.realpath(root) for root in roots]
+    assert len(set(real_roots)) == len(real_roots), "授权根不能出现同一物理目录的两个别名"
+    assert os.path.normpath(data_skills) in [os.path.normpath(root) for root in roots]
+
+
+def test_logical_data_base_counts_as_virtual_root(tmp_path, monkeypatch):
+    """data 根是软链时，旧书签给的逻辑 data 根也必须认成虚拟根（prefer 判空短路依赖它）。"""
+    real = os.path.realpath(str(tmp_path / "data-real"))
+    os.makedirs(os.path.join(real, "docs"), exist_ok=True)
+    link = os.path.join(str(tmp_path), "data")
+    if not os.path.lexists(link):
+        os.symlink(real, link)
+
+    _patch_fs_roots(monkeypatch, real)
+    assert is_fs_virtual_root(real) is True
+    assert is_fs_virtual_root(link) is True
+    assert is_fs_virtual_root(os.path.join(link, "docs")) is False

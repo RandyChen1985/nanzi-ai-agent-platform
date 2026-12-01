@@ -84,6 +84,44 @@ def _resolve_token_stats_range(
     return start, end, span_days
 
 
+async def _load_api_failure_endpoints(
+    db: AsyncSession,
+    *,
+    range_start: datetime,
+    range_end: datetime,
+    user_name: Optional[str] = None,
+    limit: int = 2,
+) -> List[Dict[str, Any]]:
+    """区间内失败请求（HTTP ≥ 400）按 endpoint 聚合，取前几名。
+
+    概览黄条只报一个数字时，用户会把它读成「我调用的智能体失败了」；实际上
+    这类 4xx 多数来自页面自身的请求（列表校验、空路径、过期 token）。把
+    endpoint 一并给出来，才能让人判断「这跟我的对话无关」。
+    """
+    normalized_limit = min(max(int(limit), 1), 10)
+    stmt = (
+        select(
+            AccessLog.endpoint,
+            func.count().label("failures"),
+        )
+        .where(
+            AccessLog.created_at >= range_start,
+            AccessLog.created_at <= range_end,
+            AccessLog.status_code >= 400,
+        )
+        .group_by(AccessLog.endpoint)
+        .order_by(desc("failures"), AccessLog.endpoint)
+        .limit(normalized_limit)
+    )
+    if user_name:
+        stmt = stmt.where(AccessLog.user_name == user_name)
+
+    return [
+        {"endpoint": row.endpoint, "count": int(row.failures or 0)}
+        for row in (await db.execute(stmt)).all()
+    ]
+
+
 def _resolve_stats_window(
     period: str = "today",
     start_date: Optional[str] = None,
@@ -189,7 +227,15 @@ async def get_admin_stats(
     if not admin_flag:
         stmt_tokens = stmt_tokens.where(AgentExecutionHistory.username == user_name)
     tokens_row = (await db.execute(stmt_tokens)).one()
-    
+
+    # 失败集中在哪些接口：黄条要靠它区分「接口请求失败」与「工具执行失败」
+    failure_endpoints = await _load_api_failure_endpoints(
+        db,
+        range_start=range_start,
+        range_end=range_end,
+        user_name=None if admin_flag else user_name,
+    )
+
     result = {
         "api_calls": {
             "period": period,
@@ -197,6 +243,7 @@ async def get_admin_stats(
             "success": success_count,
             "errors": error_count
         },
+        "api_failures": failure_endpoints,
         "avg_response_time": round(avg_time, 2),
         "success_rate": round(success_rate, 2),
         "error_rate": round(error_rate, 2),
@@ -233,6 +280,8 @@ async def get_user_stats(
         func.count().label("total"),
         func.avg(AccessLog.process_time_ms).label("avg_time"),
         func.sum(case(((AccessLog.status_code >= 200) & (AccessLog.status_code < 300), 1), else_=0)).label("success"),
+        # 失败只认 ≥400：前端原本拿 total - success 计算，把 304/302 也算成了失败
+        func.sum(case((AccessLog.status_code >= 400, 1), else_=0)).label("errors"),
         func.max(AccessLog.created_at).label("last_call")
     ).where(
         AccessLog.user_name == user_name,
@@ -244,6 +293,7 @@ async def get_user_stats(
     total_calls = row.total or 0
     avg_time = float(row.avg_time) if row.avg_time else 0
     success_count = row.success or 0
+    error_count = int(row.errors or 0)
     last_call = row.last_call
     
     success_rate = (success_count / total_calls * 100) if total_calls > 0 else 0
@@ -260,13 +310,22 @@ async def get_user_stats(
     )
     tokens_row = (await db.execute(stmt_tokens)).one()
 
+    failure_endpoints = await _load_api_failure_endpoints(
+        db,
+        range_start=range_start,
+        range_end=range_end,
+        user_name=user_name,
+    )
+
     return {
         "api_key_status": api_key_status,
         "api_calls": {
             "period": period,
             "total": total_calls,
-            "success": success_count
+            "success": success_count,
+            "errors": error_count,
         },
+        "api_failures": failure_endpoints,
         "avg_response_time": round(avg_time, 2),
         "success_rate": round(success_rate, 2),
         "last_call_time": last_call.isoformat() if last_call else None,
@@ -557,12 +616,21 @@ async def get_agent_stats(
         })
         
     # 4. Recent Errors
-    stmt_err = select(AgentExecutionTrace).where(AgentExecutionTrace.status == 'error')
+    #
+    # 必须跟着区间走：原来只按 status 取全表最近 5 条，于是选「今日」也会看到
+    # 上周的失败，而列表里只渲染时分，读起来就成了「今天 15:52 又挂了一次」。
+    stmt_err = select(AgentExecutionTrace).where(
+        AgentExecutionTrace.status == 'error',
+        AgentExecutionTrace.created_at >= range_start,
+        AgentExecutionTrace.created_at <= range_end,
+    )
     
     # For non-admin users, filter by user through trace_id
     if not admin_flag:
         user_trace_ids = select(AgentExecutionHistory.trace_id).where(
-            AgentExecutionHistory.username == user_name
+            AgentExecutionHistory.username == user_name,
+            AgentExecutionHistory.created_at >= range_start,
+            AgentExecutionHistory.created_at <= range_end,
         )
         stmt_err = stmt_err.where(AgentExecutionTrace.trace_id.in_(user_trace_ids))
         
@@ -575,6 +643,44 @@ async def get_agent_stats(
             "trace_id": r.trace_id, "tool": r.tool_name, "message": msg,
             "time": r.created_at.isoformat() if r.created_at else None
         })
+
+    # 4.1 区间内失败工具聚合
+    #
+    # 黄条原先拿「接口 4xx 数」配这段工具名，出现「今日 1 次调用失败，集中在
+    # sub_agent_call 与 Bash」——1 次失败不可能集中在两个工具上。次数与工具名
+    # 必须来自同一个窗口、同一份数据。
+    stmt_err_tools = select(
+        AgentExecutionTrace.tool_name,
+        func.count().label("failures"),
+    ).where(
+        AgentExecutionTrace.event_type == 'tool_call',
+        AgentExecutionTrace.status == 'error',
+        AgentExecutionTrace.created_at >= range_start,
+        AgentExecutionTrace.created_at <= range_end,
+    )
+    if not admin_flag:
+        stmt_err_tools = stmt_err_tools.where(
+            AgentExecutionTrace.trace_id.in_(
+                select(AgentExecutionHistory.trace_id).where(
+                    AgentExecutionHistory.username == user_name,
+                    AgentExecutionHistory.created_at >= range_start,
+                    AgentExecutionHistory.created_at <= range_end,
+                )
+            )
+        )
+    stmt_err_tools = (
+        stmt_err_tools
+        .group_by(AgentExecutionTrace.tool_name)
+        .order_by(desc("failures"), AgentExecutionTrace.tool_name)
+    )
+    error_tool_rows = (await db.execute(stmt_err_tools)).all()
+    error_stats = {
+        "failed_calls": sum(int(row.failures or 0) for row in error_tool_rows),
+        "tools": [
+            {"name": row.tool_name or "未知工具", "count": int(row.failures or 0)}
+            for row in error_tool_rows[:3]
+        ],
+    }
         
     # 5. Agent Performance
     stmt_perf = select(
@@ -624,6 +730,7 @@ async def get_agent_stats(
         "tool_usage": tool_usage,
         "performance_trend": performance_trend,
         "recent_errors": recent_errors,
+        "error_stats": error_stats,
         "agent_performance": agent_performance
     }
 
