@@ -48,6 +48,8 @@ class EventSource(Base):
     mapping_draft = Column(JSON, nullable=True)
     #: 来源所有者；异步派发 Agent 时作为会话用户身份（对齐定时任务 owner）
     owner_user_id = Column(Integer, nullable=True)
+    #: 有序 IP 策略 [{pattern,action}]；空/NULL=未配置拒绝
+    ip_policy_json = Column(JSON, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(
         DateTime,
@@ -139,4 +141,27 @@ class EventRoute(Base):
             "priority",
         ),
         Index("idx_event_routes_target", "target_agent_id"),
+    )
+
+
+class EventOutcomeQueryLog(Base):
+    """事件结局查询访问审计（Bearer 鉴权后、非 401）。"""
+
+    __tablename__ = "ai_event_outcome_query_logs"
+
+    id = Column(String(36), primary_key=True)
+    event_id = Column(String(36), nullable=True)
+    source_key = Column(String(64), nullable=True)
+    http_status = Column(Integer, nullable=False)
+    deny_reason = Column(String(32), nullable=True)
+    matched_rule = Column(String(128), nullable=True)
+    event_status = Column(String(32), nullable=True)
+    client_ip = Column(String(64), nullable=True)
+    user_agent = Column(String(512), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index("idx_outcome_query_event_created", "event_id", "created_at"),
+        Index("idx_outcome_query_source_created", "source_key", "created_at"),
+        Index("idx_outcome_query_created", "created_at"),
     )

@@ -62,3 +62,13 @@ def test_inbound_event_unique_constraint_and_route_defaults():
     assert EventRoute.__table__.c.dispatch_mode.server_default.arg == "direct"
     assert EventRoute.__table__.c.priority.server_default.arg == "100"
     assert EventRoute.__table__.c.source_key.nullable is True
+
+
+def test_event_source_has_ip_policy_json():
+    assert hasattr(EventSource, "ip_policy_json")
+
+
+def test_outcome_query_log_model():
+    from app.models.event_ingress import EventOutcomeQueryLog
+
+    assert EventOutcomeQueryLog.__tablename__ == "ai_event_outcome_query_logs"
