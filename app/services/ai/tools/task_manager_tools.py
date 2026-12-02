@@ -90,7 +90,7 @@ async def create_recurring_task(
 @tool
 async def get_my_tasks() -> str:
     """
-    List all active scheduled tasks owned by the current user.
+    List scheduled tasks owned by the current user (both running and paused).
     """
     ctx = get_current_agent_context()
     if not ctx or not ctx.user_id:
@@ -98,9 +98,10 @@ async def get_my_tasks() -> str:
 
     try:
         async with AsyncSessionLocal() as db:
-            tasks = await TaskCenterService.list_tasks(db, user_id=ctx.user_id, is_admin=ctx.is_admin)
+            # 「我的任务」严格按当前用户过滤，即使是管理员也不混入其他用户的任务
+            tasks = await TaskCenterService.list_tasks(db, user_id=ctx.user_id, is_admin=False)
             if not tasks:
-                return "You have no active scheduled tasks."
+                return "You have no scheduled tasks."
             
             result = []
             for t in tasks:

@@ -105,12 +105,17 @@ async def create_chatbi_monitor(
         visibility="private",
         status="active",
     )
+    from app.services.platform_timezone import (
+        get_cached_platform_timezone,
+        to_naive_platform_datetime,
+    )
+
     subscription = PortalSavedReportSubscription(
         report_id=report_id,
         user_id=int(user_id),
         schedule_type=body.schedule_type,
         cron_expr=cron_expr,
-        timezone="Asia/Shanghai",
+        timezone=get_cached_platform_timezone(),
         params={},
         notify_on_success=body.notify_on_success,
         notify_on_failure=True,
@@ -123,11 +128,13 @@ async def create_chatbi_monitor(
     await db.flush()
     from app.services.ai.scheduler_service import scheduler_service
     await scheduler_service.upsert_saved_report_subscription(subscription)
-    subscription.next_run_at = scheduler_service.get_saved_report_subscription_next_run_time(
-        subscription.id,
-        cron_expr=subscription.cron_expr,
-        status=subscription.status,
-        timezone_name=getattr(subscription, "timezone", None),
+    subscription.next_run_at = to_naive_platform_datetime(
+        scheduler_service.get_saved_report_subscription_next_run_time(
+            subscription.id,
+            cron_expr=subscription.cron_expr,
+            status=subscription.status,
+            timezone_name=getattr(subscription, "timezone", None),
+        )
     )
     return StandardResponse(data={
         "report_id": report_id,

@@ -25,7 +25,10 @@ from app.models.saved_report import (
     PortalSavedReportSubscription,
 )
 from app.services.cron_compat import to_apscheduler_crontab
-from app.services.platform_timezone import get_cached_platform_timezone
+from app.services.platform_timezone import (
+    get_cached_platform_timezone,
+    platform_now_naive,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +74,8 @@ DEFAULT_TASK_RETRY_DELAY_SEC = 300
 MIN_TASK_RETRY_DELAY_SEC = 60
 MAX_TASK_RETRY_DELAY_SEC = 3600
 SCHEDULER_RECONCILE_INTERVAL_SEC = 30
+# 系统级每日维护任务容忍重启/短时阻塞的 misfire 宽限期（秒）；APScheduler 默认仅 1s，极易整天漏跑
+SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC = 3600
 
 # 站内信保留天数：随每日 system_audit_log_maintenance 任务一并清理，写死为 30 天
 PORTAL_NOTIFICATION_RETENTION_DAYS = 30
@@ -78,6 +83,10 @@ PORTAL_NOTIFICATION_RETENTION_DAYS = 30
 # 执行期互斥锁：短 TTL + 周期心跳续期，进程存活期间不掉锁，崩溃/重启后最多 180 秒自动解锁
 _TASK_EXEC_LOCK_PREFIX = "lock:task_exec:"
 _SAVED_REPORT_LOCK_PREFIX = "lock:saved_report_sub:"
+# 调度器 Leader 租约锁：防止多副本或 uvicorn --workers > 1 同时拉起 APScheduler 争夺同一 JobStore
+_SCHEDULER_LEADER_LOCK_KEY = "lock:scheduler_leader"
+_SCHEDULER_LEADER_LOCK_TTL_SEC = 45
+_SCHEDULER_LEADER_RETRY_INTERVAL_SEC = 15
 _TASK_EXEC_LOCK_TTL_BUFFER_SEC = 300
 _TASK_EXEC_LOCK_HEARTBEAT_TTL_SEC = 180
 _TASK_EXEC_LOCK_RENEW_INTERVAL_SEC = 60
@@ -92,6 +101,8 @@ _RENEW_LOCK_SCRIPT = (
 
 #: 后台异步任务强引用集合：避免 Python GC 回收未完成任务，并记录未捕获异常。
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
+#: 本进程当前正在执行中的定时任务 ID 集合，防止 Redis 抖动时僵尸清理误杀本节点活任务。
+_LOCAL_RUNNING_TASK_IDS: set[int] = set()
 
 
 def spawn_background_task(coro: Any, *, label: str = "background_task") -> asyncio.Task:
@@ -209,7 +220,13 @@ async def _release_redis_lock(lock_key: str, token: Optional[str], *, label: str
         logger.warning("Failed to release execution lock for %s: %s", label, unlock_err)
 
 
-def _start_lock_heartbeat(lock_key: str, token: Optional[str], ttl_sec: int) -> Optional[asyncio.Task]:
+def _start_lock_heartbeat(
+    lock_key: str,
+    token: Optional[str],
+    ttl_sec: int,
+    *,
+    on_lost: Optional[Any] = None,
+) -> Optional[asyncio.Task]:
     if not token:
         return None
     interval = max(10, min(_TASK_EXEC_LOCK_RENEW_INTERVAL_SEC, max(10, ttl_sec // 3)))
@@ -227,6 +244,11 @@ def _start_lock_heartbeat(lock_key: str, token: Optional[str], ttl_sec: int) -> 
                     lock_key,
                     ttl_sec,
                 )
+                if callable(on_lost):
+                    try:
+                        await on_lost()
+                    except Exception as cb_err:  # noqa: BLE001
+                        logger.warning("Lock lost callback failed for %s: %s", lock_key, cb_err)
                 return
 
     return asyncio.create_task(_loop())
@@ -262,7 +284,7 @@ def _task_permission_options(config: Optional[Dict[str, Any]] = None) -> Dict[st
 
 
 def _now_iso() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return platform_now_naive().isoformat(timespec="seconds")
 
 
 def _task_config(task: AgentScheduledTask) -> Dict[str, Any]:
@@ -344,8 +366,12 @@ async def _mark_task_failure(
     *,
     trace_id: Optional[str],
     error: str,
+    increment_trigger: bool = False,
 ) -> Dict[str, Any]:
     metrics = _task_metrics(task)
+    if increment_trigger:
+        metrics["trigger_count"] += 1
+        metrics["last_started_at"] = _now_iso()
     metrics["failure_count"] += 1
     metrics["consecutive_failures"] += 1
     metrics["health_status"] = "error" if metrics["consecutive_failures"] >= 3 else "warning"
@@ -432,14 +458,21 @@ def _build_scheduled_task_prompt(
     prompt: str,
     notification_channels: Optional[List[str]] = None,
     notification_channel_groups: Optional[Dict[str, int]] = None,
+    requires_tool_execution: bool = True,
 ) -> str:
     from app.services.task_notification_channels import build_notification_delivery_supplement
 
+    tool_rule = (
+        "2. 工具驱动执行：若任务涉及数据查询、系统交互或业务计算，必须立即发起真正的工具调用 (Tool Call) 收集数据。\n"
+        "3. 结果生成要求：只有在所有必要的工具调用执行成功并获取数据后，才能整理最终的分析结论。\n"
+        if requires_tool_execution
+        else "2. 直接交付执行：按任务要求直接生成清晰、完整的业务结果；如任务确需外部数据再按需调用工具。\n"
+        "3. 结果生成要求：确保最终输出内容完整、可直接交付阅读。\n"
+    )
     global_rules = (
         "【🌐 TaskCenter 自动化全局执行规则】\n"
         "1. 无人值守模式：本次为后台自动触发运行，严禁向用户询问确认、索要参数或输出“准备开始/执行思路”等无意义聊天话术。\n"
-        "2. 工具驱动执行：若任务涉及数据查询、系统交互或业务计算，必须立即发起真正的工具调用 (Tool Call) 收集数据。\n"
-        "3. 结果生成要求：只有在所有必要的工具调用执行成功并获取数据后，才能整理最终的分析结论。\n"
+        f"{tool_rule}"
         "4. 最终可见正文只交付结果：只输出面向终端用户的业务结论（含必要的标题、表格、建议）；"
         "禁止在正文中输出中间思考、执行规划、自我独白或工具过程复盘"
         "（如 “I'll / Let me / I need to / 我先 / 让我 / 接下来我要…”、缺少车站信息时如何兜底等叙述）。"
@@ -726,9 +759,11 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
         return
 
     lock_heartbeat = _start_lock_heartbeat(lock_key, lock_token, lock_ttl)
+    _LOCAL_RUNNING_TASK_IDS.add(task_id_snapshot)
     try:
 
-        # ── 阶段 1.1：用户/Agent 元数据 + 标记「已开始」（短连接，写后即释放）──
+        # ── 阶段 1.1：用户/Agent 元数据 + 活跃性/权限复核 + 标记「已开始」（短连接，写后即释放）──
+        is_metadata_inspection = task_config.get("task_type") == "metadata_inspection"
         async with AsyncSessionLocal() as session:
             # 阶段 0 结束后的 task 已 detached/expired，需重新按 id 查询以绑定本连接，
             # 供下面的 _mark_task_* helper（内部会访问 task.config）使用。
@@ -741,30 +776,44 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                 logger.error(f"Task {task_id} disappeared before execution; aborting.")
                 return
 
-            # 3. User Impersonation
+            # 3. User Impersonation + 状态校验
             user_stmt = select(User).where(User.id == task_user_id)
             user_result = await session.execute(user_stmt)
             user = user_result.scalar_one_or_none()
 
             if not user:
                 logger.error(f"Task {task_id} failed: User {task_user_id} not found.")
+                err_msg = f"任务用户不存在：{task_user_id}"
                 metrics = await _mark_task_failure(
                     session,
                     phase1_task,
                     trace_id=None,
-                    error=f"任务用户不存在：{task_user_id}",
+                    error=err_msg,
+                    increment_trigger=True,
                 )
                 if _should_alert_failure(metrics):
-                    await _send_task_failure_alert(task_user_id, phase1_task, trace_id=None, error=f"任务用户不存在：{task_user_id}", metrics=metrics)
+                    await _send_task_failure_alert(task_user_id, phase1_task, trace_id=None, error=err_msg, metrics=metrics)
                 return
 
-            # 3.1 Fetch Agent Name for Forced Routing
-            from app.models.agent import AIAgent
-            agent_stmt = select(AIAgent.display_name).where(AIAgent.id == task_agent_id)
-            agent_res = await session.execute(agent_stmt)
-            agent_display_name = agent_res.scalar_one_or_none() or task_agent_id
+            user_status = getattr(user, "status", 1)
+            if isinstance(user_status, int) and not isinstance(user_status, bool) and user_status != 1:
+                logger.warning(f"Task {task_id} blocked: User {task_user_id} is inactive (status={user_status}).")
+                err_msg = f"任务所有者账号已停用：{user.user_name or task_user_id}"
+                metrics = await _mark_task_failure(
+                    session,
+                    phase1_task,
+                    trace_id=None,
+                    error=err_msg,
+                    increment_trigger=True,
+                )
+                if _should_alert_failure(metrics):
+                    await _send_task_failure_alert(task_user_id, phase1_task, trace_id=None, error=err_msg, metrics=metrics)
+                return
+
+            from app.services.task_execution_options import requires_tool_execution_from_task_config
 
             task_constraints = _task_constraints_from_config(task_config)
+            requires_tool_execution = requires_tool_execution_from_task_config(task_config)
             user_info = {
                 "user_id": user.id,
                 "user_name": user.user_name,
@@ -780,10 +829,66 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                 "is_scheduled_task": True,
                 "quick_suggestions_forbidden": True,
                 "task_name": task_name,
-                "requires_tool_execution": True,
+                "requires_tool_execution": requires_tool_execution,
             }
             if task_constraints:
                 user_info["task_constraints"] = task_constraints
+
+            # 3.1 Fetch & Validate Agent (防止已停用/删除/撤权智能体静默回退到主助手或越权执行)
+            if is_metadata_inspection:
+                agent_display_name = task_agent_id or "系统巡检引擎"
+            else:
+                from app.models.agent import AIAgent
+                from app.services.ai.agent_manager import AgentManagerService
+
+                agent_stmt = select(AIAgent).where(AIAgent.id == task_agent_id)
+                agent_obj = (await session.execute(agent_stmt)).scalar_one_or_none()
+                if agent_obj is None:
+                    err_msg = f"绑定的智能体不存在或已被删除：{task_agent_id}"
+                    logger.warning(f"Task {task_id} blocked: {err_msg}")
+                    metrics = await _mark_task_failure(
+                        session,
+                        phase1_task,
+                        trace_id=None,
+                        error=err_msg,
+                        increment_trigger=True,
+                    )
+                    if _should_alert_failure(metrics):
+                        await _send_task_failure_alert(task_user_id, phase1_task, trace_id=None, error=err_msg, metrics=metrics)
+                    return
+
+                if not bool(getattr(agent_obj, "is_enabled", True)):
+                    err_msg = f"绑定的智能体已停用：{agent_obj.display_name or task_agent_id}"
+                    logger.warning(f"Task {task_id} blocked: {err_msg}")
+                    metrics = await _mark_task_failure(
+                        session,
+                        phase1_task,
+                        trace_id=None,
+                        error=err_msg,
+                        increment_trigger=True,
+                    )
+                    if _should_alert_failure(metrics):
+                        await _send_task_failure_alert(task_user_id, phase1_task, trace_id=None, error=err_msg, metrics=metrics)
+                    return
+
+                if user.role != "admin":
+                    allowed_agents = await AgentManagerService.list_allowed_agents(session, user=user_info)
+                    allowed_ids = {str(item.id) for item in allowed_agents}
+                    if str(task_agent_id) not in allowed_ids:
+                        err_msg = f"任务所有者已无权使用该智能体：{agent_obj.display_name or task_agent_id}"
+                        logger.warning(f"Task {task_id} blocked: {err_msg}")
+                        metrics = await _mark_task_failure(
+                            session,
+                            phase1_task,
+                            trace_id=None,
+                            error=err_msg,
+                            increment_trigger=True,
+                        )
+                        if _should_alert_failure(metrics):
+                            await _send_task_failure_alert(task_user_id, phase1_task, trace_id=None, error=err_msg, metrics=metrics)
+                        return
+
+                agent_display_name = agent_obj.display_name or task_agent_id
 
             # 4. Execute via Agent Service
             # 标记「已开始」并提交（_mark_task_attempt_started 内部会 commit），
@@ -919,7 +1024,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                             .where(AgentScheduledTask.id == task_id_snapshot)
                             .values(
                                 last_run_id=trace_id,
-                                last_run_at=datetime.now(),
+                                last_run_at=platform_now_naive(),
                                 run_count=AgentScheduledTask.run_count + 1,
                             )
                         )
@@ -953,7 +1058,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
 
                 body_lines = [
                     f"- **任务名称**：{task_name}",
-                    f"- **巡检时间**：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+                    f"- **巡检时间**：{platform_now_naive().strftime('%Y-%m-%d %H:%M:%S')}",
                     f"- **巡检结论**：{inspection_summary or inspection_error}",
                 ]
                 if not inspection_error:
@@ -1079,6 +1184,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
             task_prompt,
             notification_channels=notification_channels,
             notification_channel_groups=notification_channel_groups,
+            requires_tool_execution=requires_tool_execution,
         )
         run_conversation_id = _new_task_run_conversation_id(task_conversation_id)
 
@@ -1179,7 +1285,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                 .where(AgentScheduledTask.id == task_id_snapshot)
                 .values(
                     last_run_id=trace_id,
-                    last_run_at=datetime.now(),
+                    last_run_at=platform_now_naive(),
                     run_count=AgentScheduledTask.run_count + 1
                 )
             )
@@ -1238,6 +1344,7 @@ async def _scheduled_task_wrapper(task_id: int, is_manual: bool = False, retry_a
                         metrics=delivery_metrics, kind="delivery",
                     )
     finally:
+        _LOCAL_RUNNING_TASK_IDS.discard(task_id_snapshot)
         await _stop_lock_heartbeat(lock_heartbeat)
         await _release_task_execution_lock(task_id_snapshot, lock_token)
 
@@ -1249,20 +1356,24 @@ async def _system_audit_log_maintenance_job():
     logger.info("⏰ Starting system audit log partition maintenance job...")
 
     # 分布式锁（分钟级 key + nx=True + TTL）：避免多副本同时触发重复执行分区扩容/清理。
-    # 与 _system_memory_consolidation_job / _system_knowledge_metrics_sync_job 保持一致写法。
+    # 与 _system_memory_consolidation_job / _system_knowledge_metrics_sync_job 保持一致：
+    # Redis 不可用时降级放行，防止日志分区漏扩导致写审计日志报错。
     lock_key = (
         f"lock:system_audit_log_maintenance:"
-        f"{datetime.now().strftime('%Y%m%d%H%M')}"
+        f"{platform_now_naive().strftime('%Y%m%d%H%M')}"
     )
-    try:
-        if not await redis.redis_client.set(lock_key, "locked", ex=3600, nx=True):
+    if redis.redis_client is not None:
+        try:
+            if not await redis.redis_client.set(lock_key, "locked", ex=3600, nx=True):
+                logger.warning(
+                    "⏩ System audit log maintenance skipped: lock already acquired by another node."
+                )
+                return
+        except Exception as lock_err:
             logger.warning(
-                "⏩ System audit log maintenance skipped: lock already acquired by another node."
+                "System audit log maintenance: redis lock unavailable, running without lock: %s",
+                lock_err,
             )
-            return
-    except Exception as lock_err:
-        logger.warning(f"Failed to acquire redis lock: {lock_err}")
-        return
 
     try:
         from app.services.partition_service import PartitionService
@@ -1310,7 +1421,7 @@ async def _system_memory_consolidation_job():
     logger.info("⏰ Starting system memory consolidation job...")
     
     # 1. 分布式锁 (ex=3600 nx=True)
-    lock_key = f"lock:system_memory_consolidation:{datetime.now().strftime('%Y%m%d%H%M')}"
+    lock_key = f"lock:system_memory_consolidation:{platform_now_naive().strftime('%Y%m%d%H%M')}"
     if redis.redis_client is not None:
         try:
             if not await redis.redis_client.set(lock_key, "locked", ex=3600, nx=True):
@@ -1354,7 +1465,7 @@ async def _system_knowledge_metrics_sync_job():
     """
     logger.info("⏰ Starting system knowledge metrics sync job...")
     
-    lock_key = f"lock:system_knowledge_metrics_sync:{datetime.now().strftime('%Y%m%d%H%M')}"
+    lock_key = f"lock:system_knowledge_metrics_sync:{platform_now_naive().strftime('%Y%m%d%H%M')}"
     # 判空是必须的：不判的话 redis_client 为 None 时 .set 抛 AttributeError，被下面
     # except 接住后「碰巧」放行——行为是对的，但每天白打一条 warning，且语义靠意外成立。
     if redis.redis_client is not None:
@@ -1409,7 +1520,7 @@ async def _system_mcp_definition_probe_job():
     """
     logger.info("⏰ Starting MCP definition probe job...")
 
-    lock_key = f"lock:system_mcp_definition_probe:{datetime.now().strftime('%Y%m%d%H%M')}"
+    lock_key = f"lock:system_mcp_definition_probe:{platform_now_naive().strftime('%Y%m%d%H%M')}"
     if redis.redis_client is not None:
         try:
             if not await redis.redis_client.set(lock_key, "locked", ex=1800, nx=True):
@@ -1471,7 +1582,7 @@ async def _system_third_party_user_sync_job():
     """系统级定时任务：从第三方数据源同步用户。"""
     logger.info("⏰ Starting third-party user sync job...")
 
-    lock_key = f"lock:system_third_party_user_sync:{datetime.now().strftime('%Y%m%d%H%M')}"
+    lock_key = f"lock:system_third_party_user_sync:{platform_now_naive().strftime('%Y%m%d%H%M')}"
     if redis.redis_client is not None:
         try:
             if not await redis.redis_client.set(lock_key, "locked", ex=3600, nx=True):
@@ -1506,12 +1617,21 @@ async def _system_third_party_user_sync_job():
 
 async def _system_scheduler_reconcile_job():
     """从共享任务库对账，接收关闭本地 scheduler 的 API 节点写入。"""
+    # 先对账平台时区：若其他 API 节点修改了 platform_timezone，异步重启调度器使 Cron 生效
+    tz_reloading = False
     try:
-        await scheduler_service.reload_tasks()
-        await scheduler_service.reload_saved_report_subscriptions()
-        logger.info("🔄 Scheduler task definitions reconciled from database.")
+        tz_reloading = await scheduler_service.reconcile_platform_timezone()
     except Exception as exc:
-        logger.warning("Failed to reconcile scheduler task definitions: %s", exc, exc_info=True)
+        logger.warning("Failed to reconcile platform timezone: %s", exc, exc_info=True)
+
+    if not tz_reloading:
+        try:
+            await scheduler_service.reload_tasks()
+            await scheduler_service.reload_saved_report_subscriptions()
+            await scheduler_service.reschedule_third_party_user_sync()
+            logger.info("🔄 Scheduler task definitions reconciled from database.")
+        except Exception as exc:
+            logger.warning("Failed to reconcile scheduler task definitions: %s", exc, exc_info=True)
     # 残留 running 状态也必须周期清理：只在 start() 里清一次时，重启那次清理几乎
     # 必然被「死进程残留的锁还没到期」挡掉，之后再没有第二次机会，任务状态会永远
     # 停在「执行中」。这里每 30 秒重试，锁 TTL 到期后的下一轮就能收拾掉。
@@ -1558,11 +1678,27 @@ async def _saved_report_subscription_wrapper(subscription_id: int, is_manual: bo
         for channel in subscription.external_channels or []:
             sender = senders.get(channel)
             if sender:
-                ok, error = await sender(db, user_id, title, content)
-                if not ok:
-                    logger.warning("Saved report external notification failed: channel=%s error=%s", channel, error)
+                try:
+                    ok, error = await sender(db, user_id, title, content)
+                    if not ok:
+                        logger.warning("Saved report external notification failed: channel=%s error=%s", channel, error)
+                except Exception as ext_exc:  # noqa: BLE001 - 单渠道失败不阻断其余渠道
+                    logger.warning("Saved report external notification raised: channel=%s error=%s", channel, ext_exc)
+                    # 防止前序渠道查库异常污染共享会话，影响后续渠道
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
 
     try:
+        # ── 阶段 1（短连接）：校验、执行报表、提交运行状态与告警状态，随后立即归还连接 ──
+        executed_ok = False
+        subscription = None
+        report = None
+        user = None
+        run = None
+        alert_evaluation = None
+
         async with AsyncSessionLocal() as db:
             subscription = (await db.execute(select(PortalSavedReportSubscription).where(
                 PortalSavedReportSubscription.id == subscription_id
@@ -1578,6 +1714,12 @@ async def _saved_report_subscription_wrapper(subscription_id: int, is_manual: bo
                 subscription.last_error = "报表所有权或订阅用户状态已失效"
                 await db.commit()
                 return
+
+            # 提前快照纯标量字段：若 _execute_saved_report_impl 内部异常导致会话失效/对象过期，
+            # 防止在 except 分支读取 ORM 属性时触发同步懒加载（MissingGreenlet）
+            report_id_snapshot = report.id
+            report_title_snapshot = report.title
+            user_id_snapshot = user.id
 
             user_info = {
                 "user_id": str(user.id), "user_name": user.user_name, "real_name": user.real_name,
@@ -1596,7 +1738,7 @@ async def _saved_report_subscription_wrapper(subscription_id: int, is_manual: bo
                     PortalSavedReportRun.task_id == subscription.id,
                 ).order_by(PortalSavedReportRun.id.desc()).limit(1))).scalar_one_or_none()
                 subscription.last_run_id = run.id if run else None
-                subscription.last_run_at = datetime.now()
+                subscription.last_run_at = platform_now_naive()
                 subscription.consecutive_failures = 0
                 subscription.last_error = None
                 from app.services.saved_report_subscription_service import evaluate_alert_condition
@@ -1606,89 +1748,141 @@ async def _saved_report_subscription_wrapper(subscription_id: int, is_manual: bo
                     getattr(subscription, "alert_state", None),
                 )
                 subscription.alert_state = alert_evaluation.next_state
-                # 先提交报表执行结果与告警状态，避免后续 AI 摘要/外部通知耗时拖长主事务
+                # 先提交报表执行结果与告警状态，随后离开 with 块归还连接，避免 AI 摘要/外部推送占着连接池
                 await db.commit()
-
-                if subscription.notify_on_success and alert_evaluation.hit:
-                    try:
-                        digest = build_deterministic_digest(report, run, subscription.params or {})
-                        digest = await enrich_digest_with_ai(
-                            digest,
-                            enabled=bool(getattr(subscription, "ai_analysis_enabled", True)),
-                            analysis_instruction=getattr(subscription, "analysis_instruction", None),
-                        )
-                        public_base = await get_app_public_url()
-                        report_url = (
-                            f"{public_base}/dashboard/chat?dataset_portal=1&report_id={report.id}&run_id={run.id}"
-                            if public_base and run else ""
-                        )
-                        async with db.begin_nested():
-                            title, content = render_mobile_markdown(digest, report_url, "inbox")
-                            await PortalNotificationService.create(
-                                db, user_id=user.id, title=title, content=content, level="success",
-                                resource_type="saved_report_run", resource_id=str(run.id) if run else None,
-                                metadata={
-                                    "report_id": report.id,
-                                    "report_title": report.title,
-                                    "subscription_id": subscription.id,
-                                    "digest_mode": digest.get("generation_mode"),
-                                    "trigger_evidence": alert_evaluation.evidence,
-                                },
-                            )
-                            if run:
-                                db.add(PortalSavedReportDigestDelivery(
-                                    run_id=run.id, subscription_id=subscription.id, channel="inbox",
-                                    digest_payload=digest, trigger_evidence=alert_evaluation.evidence,
-                                    title=title, content=content, status="success",
-                                    ai_status=digest.get("ai_status") or "disabled", sent_at=datetime.now(),
-                                ))
-                            senders = {
-                                "dingtalk": NotificationService.send_dingtalk,
-                                "wechat_work": NotificationService.send_wechat_work,
-                                "feishu": NotificationService.send_feishu,
-                                "email": NotificationService.send_email,
-                            }
-                            for channel in subscription.external_channels or []:
-                                sender = senders.get(channel)
-                                if sender is None:
-                                    continue
-                                channel_title, channel_content = render_mobile_markdown(digest, report_url, channel)
-                                ok, error = await sender(db, user.id, channel_title, channel_content)
-                                if run:
-                                    db.add(PortalSavedReportDigestDelivery(
-                                        run_id=run.id, subscription_id=subscription.id, channel=channel,
-                                        digest_payload=digest, trigger_evidence=alert_evaluation.evidence,
-                                        title=channel_title, content=channel_content,
-                                        status="success" if ok else "failed",
-                                        error_message=None if ok else error,
-                                        ai_status=digest.get("ai_status") or "disabled",
-                                        sent_at=datetime.now(),
-                                    ))
-                                if not ok:
-                                    logger.warning("Saved report digest delivery failed: channel=%s error=%s", channel, error)
-                        await db.commit()
-                    except Exception as digest_error:
-                        logger.exception("Saved report digest generation or audit failed: %s", type(digest_error).__name__)
+                executed_ok = True
             except Exception as exc:
-                subscription.last_run_at = datetime.now()
-                subscription.consecutive_failures = int(subscription.consecutive_failures or 0) + 1
-                subscription.last_error = str(getattr(exc, "detail", exc))[:10000]
+                # 先清理可能被 _execute_saved_report_impl 内部异常标脏的事务，避免下面查询/落库 PendingRollbackError
+                failure_err = str(getattr(exc, "detail", exc))[:10000]
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                fresh_sub = (await db.execute(select(PortalSavedReportSubscription).where(
+                    PortalSavedReportSubscription.id == subscription_id
+                ))).scalar_one_or_none()
+                if fresh_sub is None:
+                    return
+                fresh_sub.last_run_at = platform_now_naive()
+                fresh_sub.consecutive_failures = int(fresh_sub.consecutive_failures or 0) + 1
+                fresh_sub.last_error = failure_err
                 run = (await db.execute(select(PortalSavedReportRun).where(
-                    PortalSavedReportRun.report_id == report.id,
-                    PortalSavedReportRun.task_id == subscription.id,
+                    PortalSavedReportRun.report_id == report_id_snapshot,
+                    PortalSavedReportRun.task_id == fresh_sub.id,
                 ).order_by(PortalSavedReportRun.id.desc()).limit(1))).scalar_one_or_none()
-                subscription.last_run_id = run.id if run else None
-                title = f"报表运行失败：{report.title}"
-                failure_content = f"触发方式：{trigger_label}\n{subscription.last_error}"
+                fresh_sub.last_run_id = run.id if run else None
+                title = f"报表运行失败：{report_title_snapshot}"
+                failure_content = f"触发方式：{trigger_label}\n{fresh_sub.last_error}"
                 await PortalNotificationService.create(
-                    db, user_id=user.id, title=title,
+                    db, user_id=user_id_snapshot, title=title,
                     content=failure_content, level="error", resource_type="saved_report_run",
                     resource_id=str(run.id) if run else None,
-                    metadata={"report_id": report.id, "report_title": report.title, "subscription_id": subscription.id},
+                    metadata={"report_id": report_id_snapshot, "report_title": report_title_snapshot, "subscription_id": fresh_sub.id},
                 )
-                if subscription.notify_on_failure:
-                    await send_external(db, subscription, user.id, title, failure_content, failure=True)
+                # 先持久化失败状态与站内信，再走外部告警，避免外部渠道查库异常回滚失败记录
                 await db.commit()
+                if fresh_sub.notify_on_failure:
+                    async with AsyncSessionLocal() as alert_db:
+                        await send_external(alert_db, fresh_sub, user_id_snapshot, title, failure_content, failure=True)
+                return
+
+        # ── 阶段 2（无 DB 连接）：构建简报并调用 AI 摘要，绝不持有数据库连接 ──
+        if executed_ok and subscription is not None and report is not None and user is not None and alert_evaluation is not None:
+            if subscription.notify_on_success and alert_evaluation.hit:
+                try:
+                    digest = build_deterministic_digest(report, run, subscription.params or {})
+                    digest = await enrich_digest_with_ai(
+                        digest,
+                        enabled=bool(getattr(subscription, "ai_analysis_enabled", True)),
+                        analysis_instruction=getattr(subscription, "analysis_instruction", None),
+                    )
+                    public_base = await get_app_public_url()
+                    report_url = (
+                        f"{public_base}/dashboard/chat?dataset_portal=1&report_id={report.id}&run_id={run.id}"
+                        if public_base and run else ""
+                    )
+
+                    # ── 阶段 3（短连接 + 逐渠道隔离）：单渠道异常绝不回滚站内信或其余渠道 ──
+                    async with AsyncSessionLocal() as delivery_db:
+                        try:
+                            async with delivery_db.begin_nested():
+                                title, content = render_mobile_markdown(digest, report_url, "inbox")
+                                await PortalNotificationService.create(
+                                    delivery_db, user_id=user.id, title=title, content=content, level="success",
+                                    resource_type="saved_report_run", resource_id=str(run.id) if run else None,
+                                    metadata={
+                                        "report_id": report.id,
+                                        "report_title": report.title,
+                                        "subscription_id": subscription.id,
+                                        "digest_mode": digest.get("generation_mode"),
+                                        "trigger_evidence": alert_evaluation.evidence,
+                                    },
+                                )
+                                if run:
+                                    delivery_db.add(PortalSavedReportDigestDelivery(
+                                        run_id=run.id, subscription_id=subscription.id, channel="inbox",
+                                        digest_payload=digest, trigger_evidence=alert_evaluation.evidence,
+                                        title=title, content=content, status="success",
+                                        ai_status=digest.get("ai_status") or "disabled", sent_at=platform_now_naive(),
+                                    ))
+                            await delivery_db.commit()
+                        except Exception as inbox_error:
+                            logger.exception("Saved report inbox digest delivery failed: %s", type(inbox_error).__name__)
+                            try:
+                                await delivery_db.rollback()
+                            except Exception:
+                                pass
+
+                        senders = {
+                            "dingtalk": NotificationService.send_dingtalk,
+                            "wechat_work": NotificationService.send_wechat_work,
+                            "feishu": NotificationService.send_feishu,
+                            "email": NotificationService.send_email,
+                        }
+                        for channel in subscription.external_channels or []:
+                            sender = senders.get(channel)
+                            if sender is None:
+                                continue
+                            channel_title, channel_content = render_mobile_markdown(digest, report_url, channel)
+                            try:
+                                ok, error = await sender(delivery_db, user.id, channel_title, channel_content)
+                            except Exception as channel_exc:  # noqa: BLE001 - 单渠道异常隔离
+                                ok, error = False, str(channel_exc)
+                                logger.warning(
+                                    "Saved report digest external sender raised: channel=%s error=%s",
+                                    channel, channel_exc,
+                                )
+                                # 清理可能被 sender 内部查询污染的事务状态（前序已 commit，不影响已提交记录）
+                                try:
+                                    await delivery_db.rollback()
+                                except Exception:
+                                    pass
+                            if not ok:
+                                logger.warning("Saved report digest delivery failed: channel=%s error=%s", channel, error)
+                            if run:
+                                try:
+                                    async with delivery_db.begin_nested():
+                                        delivery_db.add(PortalSavedReportDigestDelivery(
+                                            run_id=run.id, subscription_id=subscription.id, channel=channel,
+                                            digest_payload=digest, trigger_evidence=alert_evaluation.evidence,
+                                            title=channel_title, content=channel_content,
+                                            status="success" if ok else "failed",
+                                            error_message=None if ok else error,
+                                            ai_status=digest.get("ai_status") or "disabled",
+                                            sent_at=platform_now_naive(),
+                                        ))
+                                    await delivery_db.commit()
+                                except Exception as audit_exc:
+                                    logger.warning(
+                                        "Saved report digest audit write failed: channel=%s error=%s",
+                                        channel, audit_exc,
+                                    )
+                                    try:
+                                        await delivery_db.rollback()
+                                    except Exception:
+                                        pass
+                except Exception as digest_error:
+                    logger.exception("Saved report digest generation or audit failed: %s", type(digest_error).__name__)
     finally:
         await _stop_lock_heartbeat(lock_heartbeat)
         await _release_redis_lock(
@@ -1740,129 +1934,264 @@ def _build_jobstore_url() -> str:
 class TaskSchedulerService:
     _instance = None
     _scheduler: Optional[AsyncIOScheduler] = None
+    _leader_lock_token: Optional[str] = None
+    _leader_heartbeat: Optional[asyncio.Task] = None
+    _standby_task: Optional[asyncio.Task] = None
+    _reconcile_jobs_cache: Optional[Dict[str, Any]] = None
+    _tz_reloading: bool = False
+    _stopping: bool = False
 
     def __new__(cls):
         if cls._instance is None:
             cls._instance = super(TaskSchedulerService, cls).__new__(cls)
         return cls._instance
 
-    async def start(self):
+    async def _stop_standby_loop(self) -> None:
+        task = self._standby_task
+        self._standby_task = None
+        if task is not None and not task.done():
+            current = asyncio.current_task()
+            if task is not current:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+    def _ensure_standby_loop(self) -> None:
+        """抢锁失败后进入 Standby 待命：滚动发布或主节点崩溃后自动接管 Leader。"""
+        if self._stopping:
+            return
+        if self._standby_task is not None and not self._standby_task.done():
+            return
+
+        async def _standby_loop() -> None:
+            while not self._stopping:
+                await asyncio.sleep(_SCHEDULER_LEADER_RETRY_INTERVAL_SEC)
+                if self._stopping:
+                    return
+                if self._scheduler and self._scheduler.running:
+                    return
+                try:
+                    await self.start(_from_standby=True)
+                    if self._scheduler and self._scheduler.running:
+                        logger.info("✅ Standby 节点已接管调度器 Leader 租约并成功启动 APScheduler。")
+                        return
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Standby 节点尝试接管调度器失败，将继续重试: %s", exc, exc_info=True)
+
+        self._standby_task = asyncio.create_task(_standby_loop())
+
+    async def _on_leader_lock_lost(self) -> None:
+        """Leader 租约丢失（如 Redis 重启/网络分区）时立刻停用本地调度器并切回 Standby，杜绝脑裂双跑。"""
+        logger.error(
+            "⚠️ 调度器 Leader 租约丢失（%s），立即停止本地 APScheduler 并切回 Standby 待命模式。",
+            _SCHEDULER_LEADER_LOCK_KEY,
+        )
+        self._leader_lock_token = None
+        self._leader_heartbeat = None
+        if self._scheduler:
+            try:
+                if self._scheduler.running:
+                    self._scheduler.shutdown(wait=False)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Shutdown scheduler after losing leader lock failed: %s", exc)
+            self._scheduler = None
+        if not self._stopping:
+            self._ensure_standby_loop()
+
+    async def _release_leader_lock(self) -> None:
+        await _stop_lock_heartbeat(self._leader_heartbeat)
+        self._leader_heartbeat = None
+        if self._leader_lock_token:
+            await _release_redis_lock(
+                _SCHEDULER_LEADER_LOCK_KEY,
+                self._leader_lock_token,
+                label="scheduler_leader",
+            )
+            self._leader_lock_token = None
+
+    async def start(self, *, _from_standby: bool = False, _from_reload: bool = False):
+        if not _from_standby and not _from_reload:
+            self._stopping = False
+        if self._stopping:
+            return
         if self._scheduler and self._scheduler.running:
             return
 
-        # jobstore 是同步驱动：连接串必须自带 connect/read 超时，否则库不可达或
-        # 表被元数据锁挡住时会在事件循环线程里无限期等待（详见 _build_jobstore_url）。
-        db_url = _build_jobstore_url()
-        # Use a custom table name to ensure a clean slate and match project conventions
-        job_stores = {
-            # jobstore 是同步 engine，且会长期持有连接：MySQL 重启或 wait_timeout
-            # 到点后旧连接失效且不会自愈（默认没有 pre_ping/recycle），表现为
-            # 调度任务静默停摆。这里与主库保持同样的回收策略。
-            'default': SQLAlchemyJobStore(
-                url=db_url,
-                tablename='ai_agent_scheduler_jobs',
-                engine_options={
-                    "pool_pre_ping": True,
-                    "pool_recycle": settings.MYSQL_POOL_RECYCLE,
-                },
-            )
-        }
-        from pytz import timezone
-        from app.services.platform_timezone import get_cached_platform_timezone, refresh_platform_timezone
-
-        # 这次读库是启动链上的第二个挂起点：它读 system_configs，库被元数据锁挡住时
-        # 会一直等下去。调用方（lifespan）虽然也有 deadline，但这里先自己掐表，
-        # 让「卡在读配置」这件事有独立的、语义明确的日志，而不是笼统的装载超时。
-        try:
-            await asyncio.wait_for(refresh_platform_timezone(), timeout=5)
-        except asyncio.TimeoutError:
+        # 多副本 / 滚动发布 / uvicorn --workers > 1 防双跑保护：
+        # 仅持有 Leader 租约锁的实例拉起 APScheduler；未抢到锁时转入 Standby 定期重试接管，
+        # 避免 K8s RollingUpdate 或单机崩溃重启后陷入永久无调度器状态。
+        # 无 Redis 时 _acquire_redis_lock 返回空串降级放行，保证单实例正常启动。
+        leader_token = await _acquire_redis_lock(
+            _SCHEDULER_LEADER_LOCK_KEY,
+            _SCHEDULER_LEADER_LOCK_TTL_SEC,
+            label="scheduler_leader",
+        )
+        if leader_token is None:
             logger.warning(
-                "刷新平台时区超时（5s），调度器沿用上一次缓存的时区继续装载，"
-                "请检查主库 system_configs 是否被锁或不可达。"
+                "⏳ 调度器 Leader 租约（%s）当前由其他存活节点持有，本节点进入 Standby 待命模式"
+                "（每 %ss 重试接管；若非滚动发布/高可用部署，请检查是否多节点同时开启了 TASK_SCHEDULER_ENABLED=true）。",
+                _SCHEDULER_LEADER_LOCK_KEY,
+                _SCHEDULER_LEADER_RETRY_INTERVAL_SEC,
             )
-        except Exception as exc:
-            logger.warning("Failed to refresh platform timezone before scheduler start: %s", exc)
+            if not _from_standby and not self._stopping:
+                self._ensure_standby_loop()
+            return
 
-        tz = timezone(get_cached_platform_timezone())
-
-        # 先启动局部实例、成功后再挂到 self 上：start() 内部会同步建表（jobstore
-        # start），一旦它超时/报错，self._scheduler 保持 None，shutdown 路径不会再去
-        # 碰一个半初始化的调度器（sync shutdown 同样会同步访问 jobstore）。
-        scheduler = AsyncIOScheduler(jobstores=job_stores, timezone=tz)
-        boot_started = time.monotonic()
-        scheduler.start()
-        self._scheduler = scheduler
-        logger.info(
-            "⏱️ APScheduler 启动完成（jobstore 建连/建表就绪）耗时 %.2fs",
-            time.monotonic() - boot_started,
+        self._leader_lock_token = leader_token or None
+        self._leader_heartbeat = _start_lock_heartbeat(
+            _SCHEDULER_LEADER_LOCK_KEY,
+            leader_token,
+            _SCHEDULER_LEADER_LOCK_TTL_SEC,
+            on_lost=self._on_leader_lock_lost,
         )
 
-        # 注册系统日志与分区清理常驻任务，每日凌晨 2:00 运行
-        self._scheduler.add_job(
-            _system_audit_log_maintenance_job,
-            CronTrigger(hour=2, minute=0, timezone=tz),
-            id="system_audit_log_maintenance",
-            replace_existing=True
-        )
+        try:
+            # jobstore 是同步驱动：连接串必须自带 connect/read 超时，否则库不可达或
+            # 表被元数据锁挡住时会在事件循环线程里无限期等待（详见 _build_jobstore_url）。
+            db_url = _build_jobstore_url()
+            # Use a custom table name to ensure a clean slate and match project conventions
+            job_stores = {
+                # jobstore 是同步 engine，且会长期持有连接：MySQL 重启或 wait_timeout
+                # 到点后旧连接失效且不会自愈（默认没有 pre_ping/recycle），表现为
+                # 调度任务静默停摆。这里与主库保持同样的回收策略。
+                'default': SQLAlchemyJobStore(
+                    url=db_url,
+                    tablename='ai_agent_scheduler_jobs',
+                    engine_options={
+                        "pool_pre_ping": True,
+                        "pool_recycle": settings.MYSQL_POOL_RECYCLE,
+                    },
+                )
+            }
+            from pytz import timezone
+            from app.services.platform_timezone import get_cached_platform_timezone, refresh_platform_timezone
 
-        # 注册系统记忆降噪合并任务，每日凌晨 3:00 运行
-        self._scheduler.add_job(
-            _system_memory_consolidation_job,
-            CronTrigger(hour=3, minute=0, timezone=tz),
-            id="system_memory_consolidation",
-            replace_existing=True
-        )
+            # 这次读库是启动链上的第二个挂起点：它读 system_configs，库被元数据锁挡住时
+            # 会一直等下去。调用方（lifespan）虽然也有 deadline，但这里先自己掐表，
+            # 让「卡在读配置」这件事有独立的、语义明确的日志，而不是笼统的装载超时。
+            try:
+                await asyncio.wait_for(refresh_platform_timezone(), timeout=5)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "刷新平台时区超时（5s），调度器沿用上一次缓存的时区继续装载，"
+                    "请检查主库 system_configs 是否被锁或不可达。"
+                )
+            except Exception as exc:
+                logger.warning("Failed to refresh platform timezone before scheduler start: %s", exc)
 
-        # 注册知识库运营数据归并同步任务，每日凌晨 3:30 运行
-        self._scheduler.add_job(
-            _system_knowledge_metrics_sync_job,
-            CronTrigger(hour=3, minute=30, timezone=tz),
-            id="system_knowledge_metrics_sync",
-            replace_existing=True
-        )
+            tz = timezone(get_cached_platform_timezone())
 
-        # 注册平台版本检测任务，每日凌晨 4:00 运行
-        # （错开上面三条常驻任务，别在同一个时间窗口抢外部请求与 DB IO）
-        self._scheduler.add_job(
-            _system_update_check_job,
-            CronTrigger(hour=4, minute=0, timezone=tz),
-            id="system_update_check",
-            replace_existing=True
-        )
+            # 启动前再次确认尚未进入停止流程（防止 stop() 与 refresh_platform_timezone 并发交错）
+            if self._stopping:
+                await self._release_leader_lock()
+                return
 
-        # 注册 MCP 工具定义探测任务，每日凌晨 4:30 运行
-        # 只读探测：发现远端定义与本地不一致时写变更记录 + 通知管理员，不改动任何工具。
-        self._scheduler.add_job(
-            _system_mcp_definition_probe_job,
-            CronTrigger(hour=4, minute=30, timezone=tz),
-            id="system_mcp_definition_probe",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-        )
+            # 先启动局部实例、成功后再挂到 self 上：start() 内部会同步建表（jobstore
+            # start），一旦它超时/报错，self._scheduler 保持 None，shutdown 路径不会再去
+            # 碰一个半初始化的调度器（sync shutdown 同样会同步访问 jobstore）。
+            scheduler = AsyncIOScheduler(jobstores=job_stores, timezone=tz)
+            boot_started = time.monotonic()
+            scheduler.start()
+            self._scheduler = scheduler
+            logger.info(
+                "⏱️ APScheduler 启动完成（jobstore 建连/建表就绪）耗时 %.2fs",
+                time.monotonic() - boot_started,
+            )
 
-        # API 节点可能关闭本地调度器；由唯一的启用节点定期从任务库对账，
-        # 让新增、修改、停用和删除在不重启调度节点的情况下最终生效。
-        self._scheduler.add_job(
-            _system_scheduler_reconcile_job,
-            IntervalTrigger(seconds=SCHEDULER_RECONCILE_INTERVAL_SEC, timezone=tz),
-            id="system_scheduler_reconcile",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-        )
+            # 注册系统日志与分区清理常驻任务，每日凌晨 2:00 运行
+            self._scheduler.add_job(
+                _system_audit_log_maintenance_job,
+                CronTrigger(hour=2, minute=0, timezone=tz),
+                id="system_audit_log_maintenance",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
+            )
 
-        await self.reschedule_third_party_user_sync()
+            # 注册系统记忆降噪合并任务，每日凌晨 3:00 运行
+            self._scheduler.add_job(
+                _system_memory_consolidation_job,
+                CronTrigger(hour=3, minute=0, timezone=tz),
+                id="system_memory_consolidation",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
+            )
 
-        now = datetime.now(tz)
-        logger.info(
-            "🚀 Agent Task Scheduler started (tz=%s). Current Scheduler Time: %s",
-            get_cached_platform_timezone(),
-            now,
-        )
-        await self.reload_tasks()
-        await self.reload_saved_report_subscriptions()
-        await self._cleanup_stale_running_tasks()
+            # 注册知识库运营数据归并同步任务，每日凌晨 3:30 运行
+            self._scheduler.add_job(
+                _system_knowledge_metrics_sync_job,
+                CronTrigger(hour=3, minute=30, timezone=tz),
+                id="system_knowledge_metrics_sync",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
+            )
+
+            # 注册平台版本检测任务，每日凌晨 4:00 运行
+            # （错开上面三条常驻任务，别在同一个时间窗口抢外部请求与 DB IO）
+            self._scheduler.add_job(
+                _system_update_check_job,
+                CronTrigger(hour=4, minute=0, timezone=tz),
+                id="system_update_check",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
+            )
+
+            # 注册 MCP 工具定义探测任务，每日凌晨 4:30 运行
+            # 只读探测：发现远端定义与本地不一致时写变更记录 + 通知管理员，不改动任何工具。
+            self._scheduler.add_job(
+                _system_mcp_definition_probe_job,
+                CronTrigger(hour=4, minute=30, timezone=tz),
+                id="system_mcp_definition_probe",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
+            )
+
+            # API 节点可能关闭本地调度器；由唯一的启用节点定期从任务库对账，
+            # 让新增、修改、停用和删除在不重启调度节点的情况下最终生效。
+            self._scheduler.add_job(
+                _system_scheduler_reconcile_job,
+                IntervalTrigger(seconds=SCHEDULER_RECONCILE_INTERVAL_SEC, timezone=tz),
+                id="system_scheduler_reconcile",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=SCHEDULER_RECONCILE_INTERVAL_SEC,
+            )
+
+            await self.reschedule_third_party_user_sync()
+
+            now = datetime.now(tz)
+            logger.info(
+                "🚀 Agent Task Scheduler started (tz=%s). Current Scheduler Time: %s",
+                get_cached_platform_timezone(),
+                now,
+            )
+            await self.reload_tasks()
+            await self.reload_saved_report_subscriptions()
+            await self._cleanup_stale_running_tasks()
+        except BaseException:
+            # 捕获 BaseException（包含 Python 3.11 的 asyncio.CancelledError），
+            # 确保启动超时取消时也能立即释放 Leader 租约与心跳任务。
+            if self._scheduler:
+                try:
+                    if self._scheduler.running:
+                        self._scheduler.shutdown(wait=False)
+                except Exception:
+                    pass
+                self._scheduler = None
+            await self._release_leader_lock()
+            raise
 
     async def _cleanup_stale_running_tasks(self):
         """清理残留的 running 状态：进程崩溃/重启会让 metrics 永远停在「正在执行」。
@@ -1870,8 +2199,14 @@ class TaskSchedulerService:
         启动时调一次，之后由 30 秒周期的对账 Job 反复调用——只清一次的话，重启那次
         几乎总会被「死进程的锁还没到期」挡掉，之后再无人收拾。
 
-        若 Redis 执行锁仍被持有（本节点正在跑，或其他节点正在跑）则视为真在执行，跳过。
+        安全边界：
+        - 本进程正在执行的任务（_LOCAL_RUNNING_TASK_IDS）绝不误杀；
+        - Redis 不可用或查询锁异常时跳过清理（30 秒后重试），绝不把抖动当成无锁而误杀正常长任务。
         """
+        if redis.redis_client is None:
+            logger.debug("Skipping stale running task cleanup: Redis unavailable.")
+            return
+
         try:
             async with AsyncSessionLocal() as session:
                 result = await session.execute(select(AgentScheduledTask))
@@ -1881,12 +2216,18 @@ class TaskSchedulerService:
                     metrics = _task_metrics(task)
                     if metrics.get("last_status") != "running":
                         continue
-                    if redis.redis_client is not None:
-                        try:
-                            if await redis.redis_client.get(_task_execution_lock_key(task.id)):
-                                continue  # 其他节点正在执行
-                        except Exception:
-                            pass
+                    if task.id in _LOCAL_RUNNING_TASK_IDS:
+                        continue  # 本节点正在执行
+                    try:
+                        if await redis.redis_client.get(_task_execution_lock_key(task.id)):
+                            continue  # 本节点或其他节点正在执行
+                    except Exception as lock_err:
+                        logger.warning(
+                            "Skip stale running cleanup for task %s: failed to inspect Redis lock: %s",
+                            task.id,
+                            lock_err,
+                        )
+                        continue
                     metrics["last_status"] = "failed"
                     metrics["last_message"] = "执行被中断"
                     metrics["last_error"] = "检测到服务重启，上一次执行未正常结束"
@@ -1898,74 +2239,147 @@ class TaskSchedulerService:
         except Exception as exc:
             logger.warning("Failed to clean up stale running tasks: %s", exc, exc_info=True)
 
-    async def stop(self):
+    async def _shutdown_local_scheduler(self) -> None:
         if self._scheduler:
             if self._scheduler.running:
-                self._scheduler.shutdown()
+                self._scheduler.shutdown(wait=False)
             self._scheduler = None
             logger.info("🛑 Agent Task Scheduler stopped.")
+        await self._release_leader_lock()
+
+    async def stop(self):
+        self._stopping = True
+        await self._stop_standby_loop()
+        await self._shutdown_local_scheduler()
 
     async def apply_platform_timezone_change(self) -> None:
         """Reboot scheduler so Cron jobs pick up the new platform timezone."""
-        if not self._scheduler:
+        if not self._scheduler or self._tz_reloading or self._stopping:
             return
-        logger.info(
-            "♻️ Reloading scheduler after platform timezone change → %s",
-            get_cached_platform_timezone(),
+        self._tz_reloading = True
+        try:
+            logger.info(
+                "♻️ Reloading scheduler after platform timezone change → %s",
+                get_cached_platform_timezone(),
+            )
+            await self._shutdown_local_scheduler()
+            if self._stopping:
+                return
+            await self.start(_from_reload=True)
+        finally:
+            self._tz_reloading = False
+
+    async def reconcile_platform_timezone(self) -> bool:
+        """对账数据库中的平台时区：多节点下若非调度节点修改了时区，异步重载本调度器。"""
+        if not self._scheduler or self._tz_reloading or self._stopping:
+            return False
+
+        from app.services.config_service import ConfigService
+        from app.services.platform_timezone import (
+            DEFAULT_PLATFORM_TIMEZONE,
+            PLATFORM_TIMEZONE_CONFIG_KEY,
+            set_cached_platform_timezone,
+            validate_timezone_name,
         )
-        await self.stop()
-        await self.start()
+        from app.services.ai.time_anchor import get_default_timezone
+
+        raw = await ConfigService.get(PLATFORM_TIMEZONE_CONFIG_KEY, DEFAULT_PLATFORM_TIMEZONE)
+        desired_tz = validate_timezone_name(raw, fallback=DEFAULT_PLATFORM_TIMEZONE)
+        tz_obj = getattr(self._scheduler, "timezone", None)
+        raw_zone = getattr(tz_obj, "zone", None) or getattr(tz_obj, "key", None)
+        if isinstance(raw_zone, str) and raw_zone:
+            current_tz = raw_zone
+        elif isinstance(tz_obj, str) and tz_obj:
+            current_tz = tz_obj
+        else:
+            current_tz = get_cached_platform_timezone()
+        if desired_tz == current_tz and desired_tz == get_cached_platform_timezone():
+            return False
+
+        set_cached_platform_timezone(desired_tz)
+        get_default_timezone.cache_clear()
+        logger.info(
+            "🌍 Detected platform timezone change in database (%s → %s), scheduling reload.",
+            current_tz,
+            desired_tz,
+        )
+        spawn_background_task(
+            self.apply_platform_timezone_change(),
+            label="reconcile_platform_timezone",
+        )
+        return True
 
     async def reload_tasks(self):
         if not self._scheduler:
             return
 
+        # 一次性读取当前全部 Job 快照，消除 N+1 同步 SQLAlchemyJobStore 查询对事件循环的阻塞
+        existing_jobs = {job.id: job for job in self._scheduler.get_jobs()}
         active_task_ids = set()
-        async with AsyncSessionLocal() as session:
-            stmt = select(AgentScheduledTask).where(AgentScheduledTask.status == 1)
-            result = await session.execute(stmt)
-            tasks = result.scalars().all()
-            for task in tasks:
-                active_task_ids.add(task.id)
-                await self._add_job_to_memory(task)
+        prev_cache = self._reconcile_jobs_cache
+        self._reconcile_jobs_cache = existing_jobs
+        try:
+            async with AsyncSessionLocal() as session:
+                stmt = select(AgentScheduledTask).where(AgentScheduledTask.status == 1)
+                result = await session.execute(stmt)
+                tasks = result.scalars().all()
+                for task in tasks:
+                    active_task_ids.add(task.id)
+                    await self._add_job_to_memory(task)
+        finally:
+            self._reconcile_jobs_cache = prev_cache
 
-        for job in list(self._scheduler.get_jobs()):
-            task_id = _task_id_from_job_id(job.id)
+        for job_id in list(existing_jobs.keys()):
+            task_id = _task_id_from_job_id(job_id)
             if task_id is not None and task_id not in active_task_ids:
-                self._scheduler.remove_job(job.id)
+                if self._scheduler.get_job(job_id):
+                    self._scheduler.remove_job(job_id)
         logger.info(f"Loaded {len(tasks)} active tasks into scheduler.")
 
     async def reload_saved_report_subscriptions(self):
         if not self._scheduler:
             return
 
+        existing_jobs = {job.id: job for job in self._scheduler.get_jobs()}
         active_subscription_ids = set()
-        async with AsyncSessionLocal() as session:
-            result = await session.execute(select(PortalSavedReportSubscription).where(
-                PortalSavedReportSubscription.status == "active"
-            ))
-            subscriptions = result.scalars().all()
-            for subscription in subscriptions:
-                active_subscription_ids.add(subscription.id)
-                try:
-                    await self.upsert_saved_report_subscription(subscription)
-                except Exception as e:
-                    # 单条订阅装载失败不得中断其余订阅（曾经会让后续订阅全部不排期，
-                    # 甚至在 start() 里冒泡导致应用启动失败）
-                    logger.error(
-                        f"❌ Failed to schedule subscription {subscription.id}: {e}", exc_info=True
-                    )
+        prev_cache = self._reconcile_jobs_cache
+        self._reconcile_jobs_cache = existing_jobs
+        try:
+            async with AsyncSessionLocal() as session:
+                result = await session.execute(select(PortalSavedReportSubscription).where(
+                    PortalSavedReportSubscription.status == "active"
+                ))
+                subscriptions = result.scalars().all()
+                for subscription in subscriptions:
+                    active_subscription_ids.add(subscription.id)
+                    try:
+                        await self.upsert_saved_report_subscription(subscription)
+                    except Exception as e:
+                        # 单条订阅装载失败不得中断其余订阅（曾经会让后续订阅全部不排期，
+                        # 甚至在 start() 里冒泡导致应用启动失败）
+                        logger.error(
+                            f"❌ Failed to schedule subscription {subscription.id}: {e}", exc_info=True
+                        )
+        finally:
+            self._reconcile_jobs_cache = prev_cache
 
-        for job in list(self._scheduler.get_jobs()):
-            subscription_id = _saved_report_subscription_id_from_job_id(job.id)
+        for job_id in list(existing_jobs.keys()):
+            subscription_id = _saved_report_subscription_id_from_job_id(job_id)
             if subscription_id is not None and subscription_id not in active_subscription_ids:
-                self._scheduler.remove_job(job.id)
+                if self._scheduler.get_job(job_id):
+                    self._scheduler.remove_job(job_id)
         logger.info("Loaded %s active saved report subscriptions into scheduler.", len(subscriptions))
 
     async def upsert_saved_report_subscription(self, subscription: PortalSavedReportSubscription):
         if not self._scheduler:
             return
         job_id = f"saved_report_subscription_{subscription.id}"
+        jobs_cache = self._reconcile_jobs_cache
+        existing_job = (
+            jobs_cache.get(job_id)
+            if jobs_cache is not None
+            else self._scheduler.get_job(job_id)
+        )
         try:
             trigger = CronTrigger.from_crontab(
                 to_apscheduler_crontab(subscription.cron_expr),
@@ -1978,10 +2392,9 @@ class TaskSchedulerService:
                 f"❌ Subscription {subscription.id} has invalid cron_expr '{subscription.cron_expr}': {e}. "
                 f"Skipping scheduling. Please fix the cron expression in the subscription settings."
             )
-            if self._scheduler.get_job(job_id):
+            if existing_job:
                 self._scheduler.remove_job(job_id)
             return
-        existing_job = self._scheduler.get_job(job_id)
         if existing_job and subscription.status == "active" and repr(existing_job.trigger) == repr(trigger):
             return
         if existing_job:
@@ -2036,8 +2449,14 @@ class TaskSchedulerService:
     async def _add_job_to_memory(self, task: AgentScheduledTask):
         if not self._scheduler:
             return
-            
+
         job_id = f"task_{task.id}"
+        jobs_cache = self._reconcile_jobs_cache
+        existing_job = (
+            jobs_cache.get(job_id)
+            if jobs_cache is not None
+            else self._scheduler.get_job(job_id)
+        )
         try:
             trigger = CronTrigger.from_crontab(
                 to_apscheduler_crontab(task.cron_expr),
@@ -2048,9 +2467,14 @@ class TaskSchedulerService:
                 f"❌ Task {task.id} ('{task.name}') has invalid cron_expr '{task.cron_expr}': {e}. "
                 f"Skipping scheduling. Please fix the cron expression in the task configuration."
             )
+            # 摘除可能残留的旧 Job 及重试 Job，避免任务配置失效后仍按旧排期执行
+            has_any_task_job = jobs_cache is None or any(
+                _task_id_from_job_id(jid) == task.id for jid in jobs_cache
+            )
+            if has_any_task_job:
+                await self.remove_task(task.id)
             return
 
-        existing_job = self._scheduler.get_job(job_id)
         if existing_job and repr(existing_job.trigger) == repr(trigger):
             return
 
@@ -2115,7 +2539,7 @@ class TaskSchedulerService:
         return None
 
     async def reschedule_third_party_user_sync(self, config=None):
-        """根据第三方用户同步配置注册/移除定时任务。"""
+        """根据第三方用户同步配置注册/移除定时任务（幂等，供启动与 30s 对账调用）。"""
         if not self._scheduler:
             return
 
@@ -2124,24 +2548,36 @@ class TaskSchedulerService:
 
         tz = timezone(get_cached_platform_timezone())
         job_id = "system_third_party_user_sync"
-
-        if self._scheduler.get_job(job_id):
-            self._scheduler.remove_job(job_id)
+        existing_job = self._scheduler.get_job(job_id)
 
         cfg = config or await UserSyncService.get_config()
         if not cfg.enabled or cfg.schedule == "off":
-            logger.info("Third-party user sync scheduler: disabled")
+            if existing_job:
+                self._scheduler.remove_job(job_id)
+                logger.info("Third-party user sync scheduler: disabled (removed job)")
             return
 
         cron_kwargs = UserSyncService.schedule_to_cron(cfg.schedule)
         if not cron_kwargs:
+            if existing_job:
+                self._scheduler.remove_job(job_id)
             return
+
+        trigger = CronTrigger(timezone=tz, **cron_kwargs)
+        if existing_job and repr(existing_job.trigger) == repr(trigger):
+            return
+
+        if existing_job:
+            self._scheduler.remove_job(job_id)
 
         self._scheduler.add_job(
             _system_third_party_user_sync_job,
-            CronTrigger(timezone=tz, **cron_kwargs),
+            trigger,
             id=job_id,
             replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
         )
         logger.info("Third-party user sync scheduler registered: schedule=%s", cfg.schedule)
 
