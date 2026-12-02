@@ -2770,7 +2770,6 @@ OpenAI、DeepSeek、Claude 等大模型具备 KV 提示词缓存（Prompt Cache�
 若接入的网关会「缓冲整个响应后再一次性下发」，静默间隔可能等于完整生成时长，此时需要适当调大（上限 300 秒，再大则重试来不及执行）。
 若模型在思考阶段不输出任何中间内容（部分推理模型），也需要相应调大。`,
     'multimodal_model_name': '会话当前模型不支持识图时，用该默认多模态模型解析本轮图片为文字，再交给原模型继续回答。留空则直接提示用户当前模型不支持图片理解。',
-    'agent_max_iterations': 'ReAct 智能体单次对话的最大思考与工具调用轮数限制。建议设定在 10-20 之间，过小可能导致任务未完成便终止，过大可能因死循环消耗过多 Token。',
     'agent_max_toolcall_timeout': '单次 Agent 工具调用的全局超时时间（秒），默认 180 秒，范围 1-3600；版本级配置优先于全局配置。',
     'agent_tool_loop_global_limit': '单次对话所有工具调用的总次数上限，默认 50 次，范围 1-3600，用于防止工具循环空转。任务清单（todo_write）这类只记录进展、不向外取数的记账工具不占这个额度。',
     'agent_max_context_turns': '智能体能够保留的最大历史上下文轮数。设置合理的值能防止发送给大模型的消息体过长，从而节约 Token 并加速模型响应。',
@@ -2779,7 +2778,6 @@ OpenAI、DeepSeek、Claude 等大模型具备 KV 提示词缓存（Prompt Cache�
     'external_sql_data_source': `远程 SQL 服务使用的默认数据源 ID。
 
 如果 AI 调用工具时传入了实际的 data_source，会优先使用 AI 传入的 data_source；只有工具没有传入数据源时，才使用这里配置的默认值。请填写远程 NanZi 数据服务平台中已配置的数据源标识，例如 default_clickhouse、mysql_oa。`,
-    'data_api_timeout_seconds': '查数接口执行物理数据库查询时的最大等待超时。若查询的数据量非常大（如报表统计），可适当调大此值。',
     'schema_api_timeout_seconds': '平台抓取或读取数据库 Schema 结构信息时的超时时间，通常设为 10 秒即可。',
     'metadata_provider': '定义系统通过何种途径获取数据库表和字段的描述信息。local 表示直接读取本地手工填写的元数据字典，ragflow 表示通过语义检索自动从知识库获取描述。',
     'ragflow_api_url': '对接的 RAGFlow 语义检索平台后端 API 服务地址。',
@@ -2830,7 +2828,6 @@ local（适用于同一平台可直连数据库）：平台使用本地已配置
     'agentscope_inject_runtime_state': '向 Agent 上下文注入运行时状态（当前时间、任务态、上下文占用等）。时区跟随「平台业务时区」。关闭后不注入 hint，不影响工具权限与 HITL。',
     'agentscope_inject_time_interval_hours': '时间字段重复注入的最小间隔（小时）。仅在开启运行时状态注入时生效。默认 0.5（约 30 分钟）。',
     'chatbi_sample_knowledge_base': 'ChatBI 经验库在 RAGFlow 中自动创建和同步对应的知识库 ID（由系统自动校验与测试连接生成，不可手动修改）。',
-    'chatbi_sample_top_k': '检索用户提问时召回的最相似问答案例（Few-shot）最大限制条数。值越大参考条数越多，但会占据更多的 Prompt 上下文。',
     'chatbi_sample_similarity_threshold': `【匹配相似度阈值 (chatbi_sample_similarity_threshold)】
 这个参数是一个过滤器（门槛），用来决定什么样的历史查数案例（Few-shot）“足够相似”，可以用来参考。
 
@@ -2866,7 +2863,6 @@ local（适用于同一平台可直连数据库）：平台使用本地已配置
     'embedchat_watermark_style': '水印的文字样式方案。可以选择【用户名 + 时间戳】或【自定义文字 + 时间戳】（两者均会自动附加当前时间戳）。',
     'embedchat_watermark_text': '当水印样式为【自定义文字 + 时间戳】时，在对话背景中平铺显示的自定义文本，末尾会自动追加时间戳。',
     'yovole_sso_enabled': '控制是否启用 Yovole SSO 统一登录。关闭后，登录页面的 SSO 登录将隐藏，且用户管理中的 SSO 同步按钮也将隐藏。',
-    'audit_log_retention_days': '系统操作审计日志与智能体步骤级追踪 Trace 记录的物理保留天数。超出期限的整月历史分区会被自动 Drop 秒级清理以回收空间。',
     'embed_api_url': '全局 Embedding 服务的 API 接口网关地址。可从上方「从模型管理加载」快捷填入；在本地模式（metadata_provider = local）下用于本地元数据与经验案例向量计算，记忆摘要向量也使用此配置。',
     'embed_api_key': '用于调用全局 Embedding 服务的身份验证 Key。从模型管理加载时无法自动填入（脱敏）；若所选模型已在模型管理配置密钥，此处可留空由运行时解析。',
     'embed_model_name': '全局 Embedding 服务的模型名称。可从「从模型管理加载」填入 model_id（例如 bge-m3）。',
@@ -3024,7 +3020,42 @@ cat ~/.ssh/nanzi_sandbox_key.pub | ssh -p <端口> <用户名>@<主机IP> "mkdir
    - 常见原因 C：复制时丢失了末尾换行符或缺少首尾 BEGIN/END 标识。
 2. Permission denied (publickey)：
    - 检查远端主机对应用户的 ~/.ssh 权限是否为 700，authorized_keys 权限是否为 600；
-   - 检查远端 /etc/ssh/sshd_config 中的 PubkeyAuthentication 是否设置为 yes。`
+   - 检查远端 /etc/ssh/sshd_config 中的 PubkeyAuthentication 是否设置为 yes。`,
+    'agent_max_iterations': `【这个上限管什么】
+智能体一轮里最多「思考 → 调用工具 → 再思考」多少次，到顶就强制收尾、把已有结果交给用户。
+
+* 调小：能防死循环烧 Token，但多步任务会被中途截断（表现是「答到一半就停了」）。
+* 调大：给复杂任务留余量，代价是模型可能绕圈、白花 Token。
+
+经验区间 10-20：默认值足够跑常规多工具任务，只在确有多步长任务时才往上调。`,
+    'data_api_timeout_seconds': `【为什么不是越大越好】
+平台调用「数据查数接口」等待 SQL 结果的上限。
+
+* 慢查询、大表聚合、跨库联表容易超过默认值；
+* 但接口前面通常还有网关 / 反向代理，它们往往先超时——平台还在等、网关已经断了，
+  用户看到的是「查数失败」，而日志里两处超时时间对不上。
+
+调大时请把网关侧超时一起放大。`,
+    'intent_recognition_prompt': `【改动会影响所有会话】
+意图识别阶段的系统提示词：模型据此判断「用户想干什么」，再决定路由到哪个智能体。
+
+* 改完请用几条典型问法验证路由结果，尤其是相近意图的两三个智能体；
+* 这里只描述「怎么判断意图」，各智能体的能力边界写在它们自己的提示词里。`,
+    'router_system_prompt': `【候选变了就要同步】
+智能路由器的系统提示词（泛化语义匹配版）：描述各个候选智能体分别适合什么场景。
+
+* 新增或下线智能体后要同步更新，否则新智能体可能永远选不中；
+* 描述要写「用户会怎么问」，而不是照抄智能体名称。`,
+    'audit_log_retention_days': `【保留期与磁盘的取舍】
+系统审计日志与智能体步骤 Trace 的保留天数，超期分区会被整月清理。
+
+* Trace 体积随时间线性增长，保留期越长占用的库越大；
+* 除合规要求外，只保留排障需要的时间窗即可。`,
+    'chatbi_sample_top_k': `【条数 × 注入成本】
+ChatBI 优质案例检索返回的条数：越多参考越充分，但注入 Prompt 的 Token 也越多。
+
+* 案例质量比数量重要：先保证沉淀的案例正确，再考虑调大；
+* 调大后留意首字延迟与单轮成本的变化。`,
   }
   if (key === 'sandbox_policy') return sandboxPolicyTip.value
   return tips[key] || ''
@@ -3698,6 +3729,56 @@ const configShortDescriptions: Record<string, string> = {
   image_prompt_prefix: '生图提示词前缀，只作用于从零画（改图不叠加）。',
   image_api_format_edit: '改图打到哪条端点、怎么传图。点「？」看三档格式的路径与差异。',
   image_model_edit: '留空跟随生图模型；填了就单独用这个模型跑改图。',
+
+  // 平台 / 调度
+  platform_timezone: '平台业务时区（IANA），影响定时任务、当前时间与时间展示。',
+  sandbox_auto_warm: '打开或新建会话时自动预热沙箱；关闭后需手动启动。',
+  sandbox_idle_time: '沙箱空闲多久自动回收（分钟，默认 30）。',
+  sandbox_orphan_reconcile: '回收进程重启后遗留的孤儿沙箱；多副本部署须关闭，否则会互删在用的沙箱。',
+  // 智能体 / 委派
+  agent_max_iterations: '智能体一轮里最多「思考 → 调工具」多少轮，防死循环。',
+  agent_chat_producer_hard_timeout_seconds: '整轮对话的总时长兜底（秒），超时取消本轮并释放会话锁；0 表示关闭。',
+  delegation_max_batch_calls: '一次并行委派最多几个子任务（默认 4）；调大会放大并发与 token 消耗。',
+  delegation_max_calls_per_agent: '同一轮里对同一个子智能体的调用次数上限（默认 2）。',
+  intent_recognition_prompt: '意图识别阶段的系统提示词，决定路由到哪个智能体。',
+  router_system_prompt: '智能路由器的系统提示词，描述各候选智能体的适用场景。',
+  // Embedding
+  embed_api_url: '全局 Embedding 服务地址，用于本地 HNSW 元数据与案例相似度计算。',
+  embed_dimensions: 'Embedding 向量维度，必须与 Redis 索引维度一致。',
+  // 邮件
+  email_service_enabled: '平台邮件总开关；关闭后不发任何邮件，也不阻塞审核主流程。',
+  email_smtp_host: 'SMTP 服务器地址，如 smtp.example.com 或内网中继地址。',
+  email_smtp_port: 'SMTP 端口：SSL 常用 465，STARTTLS 常用 587，内网中继常用 25。',
+  email_smtp_security: '加密方式：ssl（直连）/ starttls（先明文再升级）/ none（内网中继，不安全）。',
+  email_smtp_user: 'SMTP 登录账号；免认证内网中继请留空（密码也要留空）。',
+  // 知识库
+  knowledge_base_enabled: '知识库总开关；关闭后管理、检索测试与智能体检索工具都不可用。',
+  knowledge_ragflow_api_url: 'RAGFlow 服务地址；知识库问答检索始终用这一节的参数。',
+  knowledge_ragflow_dataset_ids: '默认绑定的知识库 ID（可多选），为智能体问答召回背景文档。',
+  knowledge_ragflow_similarity_threshold: '常规知识库检索的相似度阈值（0-1，建议 0.20），低于它的结果被过滤。',
+  knowledge_ragflow_vector_weight: '常规知识库检索里向量相似度的权重（0-1，建议 0.30），其余归关键词匹配。',
+  knowledge_ragflow_metadata_top_k: '知识库问答最多召回多少条片段；越大越费 Token。',
+  knowledge_scope_gate_enabled: '可检索库较多且用户没指定范围时，先让用户确认检索范围。',
+  knowledge_scope_gate_threshold: '参与检索的库数超过该值才提示确认范围（默认 5）。',
+  knowledge_scope_gate_ranked_limit: '范围确认卡里「最相关库」展示几个（默认 3）。',
+  knowledge_quota_max_datasets_per_user: '每个用户最多可创建的知识库数（0 或负数不限，默认 50）。',
+  knowledge_quota_max_documents_per_dataset: '单个知识库最多可上传多少文档（0 或负数不限，默认 2000）。',
+  // ChatBI / 元数据
+  chatbi_sample_similarity_threshold: 'ChatBI 经验库的相似度阈值（0-1，建议 0.4），低于它的案例不注入。',
+  chatbi_sample_vector_similarity_weight: 'ChatBI 经验库检索的向量权重（0-1，建议 0.85），其余归全文检索。',
+  chatbi_sample_top_k: 'ChatBI 优质案例检索返回的条数；越多参考越足、越费 Token。',
+  chatbi_sample_knowledge_base: '存放点赞沉淀的优质 SQL 案例的 RAGFlow 数据集 ID。',
+  metadata_provider: '元数据提供者：local（本地管理）/ ragflow（语义检索）。',
+  ragflow_similarity_threshold: 'RAGFlow 语义检索的最低相似度（0-1），越低召回越多但越不精准。',
+  ragflow_vector_weight: 'RAGFlow 混合检索里的向量权重（0-1），其余归全文检索。',
+  ragflow_metadata_top_k: 'RAGFlow 元数据检索返回的 Top K，决定 AI 能看到多少表结构。',
+  // 其他
+  data_api_timeout_seconds: '调用数据查数接口等待 SQL 结果的上限（秒）。',
+  audit_log_retention_days: '系统日志与智能体步骤 Trace 的保留天数。',
+  yovole_sso_enabled: '启用 Yovole SSO 统一登录；关闭后登录页 SSO 与用户同步入口隐藏。',
+  miniprogram_enabled: '开启微信小程序微端自动开户与签票。',
+  embedchat_watermark_style: '水印样式：用户名 + 时间戳，或自定义文字 + 时间戳。',
+  embedchat_watermark_text: '水印自定义文字（仍会自动附加当前时间戳）。',
 }
 
 const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
