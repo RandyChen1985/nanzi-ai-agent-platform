@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 class PromptLayoutConfig:
     """System-prompt layout rollout settings resolved from system configuration."""
 
-    mode: str = "legacy"
-    rollout_percent: int = 0
+    mode: str = "enabled"
+    rollout_percent: int = 100
 
 
 @dataclass(frozen=True)
@@ -177,6 +177,19 @@ def resolve_effective_prompt_tool_names(
     if names & {"sub_agent_call", "sub_agent_batch_call"}:
         names.update({"sub_agent_call", "sub_agent_batch_call"})
 
+    # 调度白名单显式清空（delegable_agent_ids = []）时委派实际不可用：
+    # 与运行时工具注册同源裁剪，避免能力表继续展示「必须调用 sub_agent_call」。
+    try:
+        from app.services.ai.tools.agent_delegate_tool import (
+            is_delegation_explicitly_disabled,
+        )
+
+        if is_delegation_explicitly_disabled(getattr(agent_config, "tools", None)):
+            names.discard("sub_agent_call")
+            names.discard("sub_agent_batch_call")
+    except Exception:
+        pass
+
     return names
 
 
@@ -261,8 +274,22 @@ async def resolve_prompt_assembler_flags() -> tuple[bool, bool]:
 
 
 def _normalize_prompt_layout_mode(value: Any) -> str:
+    """规范化内部渲染布局态：支持 enabled / observe / legacy（灰度未命中回退态）。"""
     mode = str(value or "").strip().lower()
     return mode if mode in {"legacy", "observe", "enabled"} else "legacy"
+
+
+def _normalize_configured_prompt_layout_mode(value: Any) -> str:
+    """规范化系统配置中的布局策略：对外仅保留 enabled 与 observe。
+
+    除 ``observe`` 外的任何取值（含已下线的 ``legacy``、空值与非法值）都按
+    ``enabled`` 处理；灰度比例是否跟着抬到 100% 由
+    :func:`resolve_prompt_layout_config` 按「是否显式保存过 enabled」判定。
+    """
+    mode = str(value or "").strip().lower()
+    if mode == "observe":
+        return "observe"
+    return "enabled"
 
 
 def _normalize_prompt_cache_rollout_percent(value: Any) -> int:
@@ -279,22 +306,36 @@ def _normalize_prompt_cache_rollout_percent(value: Any) -> int:
 
 
 async def resolve_prompt_layout_config() -> PromptLayoutConfig:
-    """Read the explicit layout rollout settings without altering legacy flags.
+    """读取提示词布局与灰度比例配置，并对存量配置做无迁移兼容。
 
-    An invalid or missing value fails closed to the legacy layout.  In
-    particular, an explicit ``legacy`` value is never overridden by the older
-    cache-boundary/cache-reorder booleans.
+    布局策略**只有两个对外取值**：``enabled``（默认）与 ``observe``。``legacy``
+    已在界面上整体下线，因此这里不再保留它的「传统布局」语义：
+
+    - 历史存量的 ``legacy``（以及空值 / 非法值）一律按 ``enabled`` + ``100%``
+      生效——旧环境曾经用 ``legacy`` 做回退，若继续把它的 rollout 原样保留，
+      ``legacy + 20`` 这类残留配置会变成「20% 会话偷偷跑新布局」，比全量更难排查；
+    - 只有**显式保存为 ``enabled``** 的配置才尊重
+      ``agent_prompt_cache_rollout_percent``，其中显式拉回 ``0%`` 仍作为紧急熔断刹车；
+    - ``observe`` 只观测不发新布局，rollout 仅随快照记录。
     """
     import asyncio
 
     from app.services.config_service import ConfigService
 
     mode_raw, rollout_raw = await asyncio.gather(
-        ConfigService.get("agent_prompt_layout_mode", "legacy"),
-        ConfigService.get("agent_prompt_cache_rollout_percent", "0"),
+        ConfigService.get("agent_prompt_layout_mode", "enabled"),
+        ConfigService.get("agent_prompt_cache_rollout_percent", "100"),
     )
+    raw_mode_text = str(mode_raw or "").strip().lower()
+    if raw_mode_text not in {"enabled", "observe"}:
+        # legacy 已下线：不保留任何回退语义，统一兼容成全量启用。
+        if raw_mode_text != "legacy":
+            logger.warning(
+                "[PromptLayout] 非法布局配置 mode=%r，按 enabled + 100%% 生效", mode_raw
+            )
+        return PromptLayoutConfig(mode="enabled", rollout_percent=100)
     return PromptLayoutConfig(
-        mode=_normalize_prompt_layout_mode(mode_raw),
+        mode=_normalize_configured_prompt_layout_mode(raw_mode_text),
         rollout_percent=_normalize_prompt_cache_rollout_percent(rollout_raw),
     )
 
@@ -306,17 +347,20 @@ def should_use_prompt_cache_layout(
 ) -> bool:
     """Choose the enabled layout deterministically for one conversation.
 
-    Empty conversation identifiers deliberately stay on the legacy layout so
-    callers cannot accidentally make a non-sticky rollout decision.
+    When rollout is 100%, every request (including stateless / background turns
+    without a conversation_id) uses the enabled layout. Partial rollouts still
+    require a non-empty conversation_id so bucketing remains sticky.
     """
     if _normalize_prompt_layout_mode(mode) != "enabled":
         return False
     percent = _normalize_prompt_cache_rollout_percent(rollout_percent)
-    conversation_key = str(conversation_id or "").strip()
-    if not conversation_key or percent <= 0:
+    if percent <= 0:
         return False
     if percent >= 100:
         return True
+    conversation_key = str(conversation_id or "").strip()
+    if not conversation_key:
+        return False
     bucket = int.from_bytes(
         hashlib.sha256(conversation_key.encode("utf-8")).digest()[:8],
         byteorder="big",
@@ -442,8 +486,7 @@ def assemble_system_prompt(params: PromptAssemblyInput) -> AssembledSystemPrompt
 
     stack_without_platform = _build_stack_without_platform(params)
     platform_global = _platform_global_only(params)
-    if params.sub_agents_context:
-        platform_global = _join_blocks([platform_global, params.sub_agents_context])
+    sub_agents_ctx = (params.sub_agents_context or "").strip()
     agent_db = (params.agent_system_prompt or "").strip()
 
     dynamic_sections = [
@@ -469,6 +512,10 @@ def assemble_system_prompt(params: PromptAssemblyInput) -> AssembledSystemPrompt
                         skills_dir=params.skills_dir,
                     ),
                 ),
+                # 通讯录随团队/授权成员变化而变，必须落在 boundary 之后：放进稳定前缀
+                # 会让任意一次成员调整都把整段可缓存前缀打穿（enabled 布局同样把它
+                # 当作 dynamic section）。
+                ("sub_agents_context", sub_agents_ctx),
                 (
                     "task_constraints",
                     AgentServicePrompts.task_constraints_block(params.task_constraints),
@@ -508,6 +555,7 @@ def assemble_system_prompt(params: PromptAssemblyInput) -> AssembledSystemPrompt
             source="skill",
         ),
         PromptSection("agent_system_prompt", 70, params.agent_system_prompt, stability="stable", source="agent"),
+        PromptSection("sub_agents_context", 75, sub_agents_ctx, source="sub_agents"),
         PromptSection(
             "task_constraints",
             80,
@@ -546,16 +594,13 @@ def assemble_system_prompt(params: PromptAssemblyInput) -> AssembledSystemPrompt
 
     if (params.engine_type or "LOCAL") == "LOCAL":
         if params.cache_boundary_enabled and platform_global and stack_without_platform:
-            full_text = f"{platform_global}{NANZI_PROMPT_CACHE_BOUNDARY}{stack_without_platform}"
+            # 通讯录与 agent 提示词一样属于「会变的动态内容」，只能落在 boundary 之后。
+            tail = _join_blocks([sub_agents_ctx, stack_without_platform])
+            full_text = f"{platform_global}{NANZI_PROMPT_CACHE_BOUNDARY}{tail}"
         else:
-            full_text = AgentServicePrompts.prepend_platform_global_system_prompt(
-                stack_without_platform or None,
-                agent_config=params.agent_config,
-                quick_suggestions_forbidden=params.quick_suggestions_forbidden,
-                runtime_tool_names=params.runtime_tool_names,
-            )
+            full_text = _join_blocks([platform_global, sub_agents_ctx, stack_without_platform])
     else:
-        full_text = stack_without_platform
+        full_text = _join_blocks([sub_agents_ctx, stack_without_platform])
 
     # legacy 非重排分支的 full_text 不经过 dynamic_sections，必须在此单独追加任务约束。
     # 追加放在 if/else 之后，让 LOCAL 与非 LOCAL（RAGFlow / OpenClaw）引擎行为一致；

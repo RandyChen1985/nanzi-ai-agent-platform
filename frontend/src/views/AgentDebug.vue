@@ -108,6 +108,9 @@ import { useContextCompactions } from "@/composables/useContextCompactions";
 import { buildQuotaStatusMarkdown } from "@/utils/quotaDisplay";
 import {
   buildSkillFlowBadges,
+  resolveSkillScopeFromFile,
+  skillScopeDisplayLabel,
+  skillScopeShortTag,
   summarizeSkillFlowBadges,
   type SkillFlowBadge,
 } from "@/utils/skillFlowBadges";
@@ -1711,6 +1714,7 @@ interface SkillMeta {
   id: string;
   name: string;
   description?: string;
+  scope?: string;
 }
 
 interface ChatFile {
@@ -1719,6 +1723,7 @@ interface ChatFile {
   filename: string;
   size: number;
   ext: string;
+  scope?: string;
   skillMeta?: SkillMeta;
   memoryMeta?: any[];
 }
@@ -5316,7 +5321,14 @@ onUnmounted(() => {
 
                 <!-- Attached Files In Bubble -->
                 <div v-if="msg.files && msg.files.length > 0" class="mt-2 space-y-2 border-t border-white/20 pt-2">
-                    <div v-for="(file, fIdx) in msg.files" :key="fIdx" class="flex items-center bg-white/10 rounded-lg p-1.5 max-w-xs select-none">
+                    <div
+                      v-for="(file, fIdx) in msg.files"
+                      :key="fIdx"
+                      class="flex items-center rounded-lg p-1.5 max-w-xs select-none"
+                      :class="file.type === 'skill' && resolveSkillScopeFromFile(file) === 'personal'
+                        ? 'bg-emerald-500/25 border border-emerald-200/40'
+                        : 'bg-white/10'"
+                    >
                         <!-- Image Thumb -->
                         <AttachmentImageThumb
                           v-if="isImageFile(file)"
@@ -5336,11 +5348,19 @@ onUnmounted(() => {
                         <!-- File Icon -->
                         <div v-else class="w-8 h-8 rounded bg-white/20 flex items-center justify-center text-white text-sm flex-shrink-0 mr-2"><DocumentIcon class="h-4 w-4" aria-hidden="true" /></div>
                         <div class="flex-1 min-w-0 flex flex-col">
-                            <span v-if="file.type === 'skill' || file.type === 'knowledge_base' || file.type === 'metadata_dataset' || file.type === 'memory'" class="text-xs font-bold text-white truncate">{{ file.filename }}</span>
+                            <div v-if="file.type === 'skill'" class="flex items-center gap-1 min-w-0">
+                              <span class="text-xs font-bold text-white truncate">{{ file.filename }}</span>
+                              <span
+                                v-if="skillScopeShortTag(resolveSkillScopeFromFile(file))"
+                                class="shrink-0 rounded px-1 py-px text-[8.5px] font-semibold leading-none text-white"
+                                :class="resolveSkillScopeFromFile(file) === 'personal' ? 'bg-emerald-500/90' : 'bg-white/25'"
+                              >{{ skillScopeShortTag(resolveSkillScopeFromFile(file)) }}</span>
+                            </div>
+                            <span v-else-if="file.type === 'knowledge_base' || file.type === 'metadata_dataset' || file.type === 'memory'" class="text-xs font-bold text-white truncate">{{ file.filename }}</span>
                             <a v-else :href="file.url" target="_blank" class="text-xs font-bold text-white hover:underline truncate">{{ file.filename }}</a>
-                            <span class="text-[9px] text-white/70 font-mono">
+                            <span class="text-[9px] text-white/75 font-mono">
                                 {{
-                                    file.type === 'skill' ? '生态技能' :
+                                    file.type === 'skill' ? skillScopeDisplayLabel(resolveSkillScopeFromFile(file)) :
                                     file.type === 'knowledge_base' ? '知识库' :
                                     file.type === 'metadata_dataset' ? '数据集' :
                                     file.type === 'memory' ? '记忆记录' :

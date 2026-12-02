@@ -18,6 +18,7 @@ from app.services.ai.runtime.agentscope.compat import (
     SystemMessage,
 )
 from app.schemas.agent import ChatConfig, AgentExecutionStep
+from app.core.context import get_current_agent_context
 from app.core.orm import AsyncSessionLocal
 from app.services.ai.tools.registry import ToolRegistry
 from app.services.ai.config import AgentConfigProvider
@@ -643,12 +644,14 @@ class AssistantAgentRunner(BaseExecutor):
         semantic_intent = str(self.turn_decision.semantic_intent or "").strip().upper()
         if self.turn_decision.turn_kind == "data_query" or semantic_intent == IntentType.DATA_QUERY.value:
             return True
-        if self.turn_decision.turn_kind == "general" and semantic_intent in {
-            "",
-            IntentType.GENERAL.value,
-            IntentType.UNKNOWN.value,
-        }:
-            return False
+        if self.turn_decision.turn_kind == "general":
+            # 仅在真正做过外层语义分类且明确判为通用/未知时提前退出；
+            # 主助手自动委派链路 (provenance == "automatic_delegation") 未跑外层路由，
+            # semantic_intent 为空，需继续按强业务查数词兜底检查，防止无 DB 时编造数据。
+            if semantic_intent in {IntentType.GENERAL.value, IntentType.UNKNOWN.value}:
+                return False
+            if semantic_intent == "" and self.turn_decision.provenance != "automatic_delegation":
+                return False
         return looks_like_strong_business_data_request(user_query)
 
     @staticmethod
@@ -736,39 +739,124 @@ class AssistantAgentRunner(BaseExecutor):
             if names
         }
 
-    async def _resolve_available_sub_agent_delegation_info(self) -> tuple[Optional[Set[str]], Dict[str, List[str]]]:
-        if not is_main_general_agent(self.config):
-            return None, {}
-        try:
-            from app.services.ai.agent_roster import (
-                resolve_delegable_system_agents_for_user,
-            )
-            from app.services.ai.tools.agent_delegate_tool import (
-                delegable_agent_name_aliases,
-            )
+    async def _resolve_available_sub_agent_delegation_info(
+        self,
+    ) -> tuple[Optional[Set[str]], Dict[str, List[str]], Dict[str, str]]:
+        from app.services.ai.tools.agent_delegate_tool import (
+            delegable_agent_alias_map,
+            delegable_agent_name_aliases,
+            has_delegation_tool,
+            is_delegation_explicitly_disabled,
+        )
 
-            async with AsyncSessionLocal() as session:
-                # 与目录/专家清单/通讯录共用同一出口；走 UI 可见性口径会因拿不到 user
-                # 而恒空，导致别名集合与能力候选都为空、模型挑不到委派目标。
-                # configured_tools 让调度白名单在这里同样生效——否则别名集合会放过
-                # 被白名单挡掉的智能体，模型以为能调、实际必被拒。
-                delegable_agents = await resolve_delegable_system_agents_for_user(
-                    session,
-                    user_info=self.user_info,
-                    current_agent_id=self.config.agent_id,
-                    configured_tools=getattr(self.config, "tools", None),
+        # 所有具备委派能力的智能体（主助手 + 配置了 sub_agent_call 的专家团主专家）
+        # 均应拿到可用成员别名与能力映射，使显式点名/批量委派预检对专家团同样生效。
+        if not has_delegation_tool(self.config):
+            return None, {}, {}
+        if is_delegation_explicitly_disabled(getattr(self.config, "tools", None)):
+            return set(), {}, {}
+        try:
+            # 优先复用本轮 AssembleStep._fetch_roster 已解析并挂到上下文的快照，
+            # 避免同一轮重复查库和权限校验。
+            current_ctx = get_current_agent_context()
+            snapshot = (
+                getattr(current_ctx, "delegable_agents_snapshot", None)
+                if current_ctx is not None
+                and str(getattr(current_ctx, "agent_id", "") or "")
+                == str(getattr(self.config, "agent_id", "") or "")
+                else None
+            )
+            if snapshot is not None:
+                delegable_agents = list(snapshot)
+            else:
+                from app.services.ai.agent_roster import (
+                    resolve_delegable_system_agents_for_user,
                 )
+
+                async with AsyncSessionLocal() as session:
+                    # 与目录/专家清单/通讯录共用同一出口；走 UI 可见性口径会因拿不到 user
+                    # 而恒空，导致别名集合与能力候选都为空、模型挑不到委派目标。
+                    # configured_tools 让调度白名单在这里同样生效——否则别名集合会放过
+                    # 被白名单挡掉的智能体，模型以为能调、实际必被拒。
+                    delegable_agents = await resolve_delegable_system_agents_for_user(
+                        session,
+                        user_info=self.user_info,
+                        current_agent_id=self.config.agent_id,
+                        configured_tools=getattr(self.config, "tools", None),
+                    )
             return (
                 delegable_agent_name_aliases(delegable_agents),
                 self._build_sub_agent_candidates_by_capability(delegable_agents),
+                delegable_agent_alias_map(delegable_agents),
             )
         except Exception as exc:
             logger.warning("[AssistantAgentRunner] Failed to resolve sub-agent availability: %s", exc)
-            return None, {}
+            return None, {}, {}
 
     async def _resolve_available_sub_agent_names(self) -> Optional[Set[str]]:
-        names, _ = await self._resolve_available_sub_agent_delegation_info()
+        names, _, _ = await self._resolve_available_sub_agent_delegation_info()
         return names
+
+    @staticmethod
+    def _append_tool_nudge(system_content: str, message: str) -> str:
+        """把工具便签追加到 System Prompt **末尾**，而不是拼在最前面。
+
+        稳定前缀（平台规则 + 智能体发布提示词）必须保持从第 0 个字符开始一致，否则
+        每一轮命中 nudge（查数、知识库、显式点名、todo、Office 等）都会让供应商的
+        prefix cache 整段失效。追加到末尾既保住可缓存前缀，也贴合长上下文里
+        「末尾内容注意力更强」的阅读习惯。
+        """
+        nudge = str(message or "").strip()
+        if not nudge:
+            return system_content
+        base = str(system_content or "").rstrip()
+        return f"{base}\n\n{nudge}" if base else nudge
+
+    async def _prefetch_auto_delegation_knowledge_catalog(self, user_query: str) -> None:
+        """在自动委派主链路下，仅对命中知识库候分词的请求按需预取授权知识库目录。
+
+        避免绕过授权目录的高置信匹配而仅凭泛化词误委派知识库子代理，同时对非知识库请求保持零 DB 开销。
+        本轮会在 ``_execute_raw``（外层接地门禁）与 ``_execute_core``（内层预检）各调一次，
+        幂等键按 ``plain_query`` 绑定，第二次命中即直接返回。
+        """
+        from app.utils.skill_metadata import extract_plain_user_query
+
+        plain_query = extract_plain_user_query(user_query)
+        if getattr(self, "_cached_knowledge_catalog_query", None) == plain_query:
+            return
+        if self.turn_decision is None:
+            # 路由结论还没就绪时**不能**写幂等键：否则同一个 query 后续调用会被永久跳过，
+            # 目录永远加载不到。这里只作废旧目录，等 turn_decision 就绪后重新判定。
+            self._cached_knowledge_catalog = None
+            return
+        self._cached_knowledge_catalog_query = plain_query
+        self._cached_knowledge_catalog = None
+        if (
+            self.turn_decision.provenance != "automatic_delegation"
+            or getattr(self.turn_decision, "knowledge_catalog_status", None)
+        ):
+            return
+        if not looks_like_knowledge_query(plain_query):
+            return
+        user_info = self.user_info or {}
+        raw_uid = user_info.get("user_id") or user_info.get("id")
+        if raw_uid is None:
+            return
+        try:
+            uid = int(raw_uid)
+        except (TypeError, ValueError):
+            return
+        try:
+            from app.services.ai.knowledge_catalog import load_authorized_knowledge_catalog
+
+            self._cached_knowledge_catalog = await load_authorized_knowledge_catalog(
+                user_id=uid,
+                user_name=user_info.get("user_name") or user_info.get("username"),
+                is_admin=user_info.get("role") == "admin",
+            )
+        except Exception as exc:
+            logger.debug("[AssistantAgentRunner] Prefetch knowledge catalog skipped: %s", exc)
+            self._cached_knowledge_catalog = None
 
     def _resolve_grounding_request_decision(self, user_query: str) -> RequestDecision:
         if self.turn_decision is not None:
@@ -777,6 +865,23 @@ class AssistantAgentRunner(BaseExecutor):
                 return decision
             if decision.source not in {RequestSource.UNKNOWN, RequestSource.GENERAL}:
                 return decision
+            current_ctx = get_current_agent_context()
+            # 「本轮显式知识库上下文」严格只认本轮证据（本轮请求手选/会话固定知识库，
+            # 或最后一条 user 消息的知识库附件），不得把历史消息里曾经挂过的知识库附件
+            # 当成本轮强开知识库路由的信号（见 request_decision.py 契约）。
+            # 智能体发布版本绑定的库属于**能力**而非本轮证据，由 ``has_knowledge_binding`` 表达。
+            if current_ctx is None:
+                has_explicit_knowledge_context = False
+            elif getattr(current_ctx, "current_turn_knowledge_dataset_ids", None) is not None:
+                has_explicit_knowledge_context = bool(
+                    current_ctx.current_turn_knowledge_dataset_ids
+                )
+            else:
+                # 兼容未经过 AssembleStep 直接构造 AgentContext 的调用/单测
+                has_explicit_knowledge_context = bool(
+                    getattr(current_ctx, "knowledge_dataset_ids", None)
+                )
+            knowledge_catalog = getattr(self, "_cached_knowledge_catalog", None)
             inferred = resolve_request_decision(
                 user_query,
                 semantic_intent=self.turn_decision.semantic_intent,
@@ -790,16 +895,21 @@ class AssistantAgentRunner(BaseExecutor):
                 needs_fresh_data=self.turn_decision.needs_fresh_data,
                 max_age_seconds=self.turn_decision.max_age_seconds,
                 requires_source_timestamp=self.turn_decision.requires_source_timestamp,
+                has_explicit_knowledge_context=has_explicit_knowledge_context,
+                knowledge_catalog=knowledge_catalog,
             )
             if inferred.source is not RequestSource.UNKNOWN:
                 return inferred
-            if self._is_direct_agent_selection() and looks_like_strong_business_data_request(
-                user_query
-            ):
+            is_auto_delegation = self.turn_decision.provenance == "automatic_delegation"
+            if (
+                self._is_direct_agent_selection() or is_auto_delegation
+            ) and looks_like_strong_business_data_request(user_query):
                 return resolve_request_decision(
                     user_query,
                     semantic_intent=IntentType.DATA_QUERY,
                     semantic_confidence=1.0,
+                    has_explicit_knowledge_context=has_explicit_knowledge_context,
+                    knowledge_catalog=knowledge_catalog,
                 )
             return decision
         return RequestDecision(
@@ -1383,6 +1493,9 @@ class AssistantAgentRunner(BaseExecutor):
         # 本轮知识库引用编号台账：工具用它发放整轮全局唯一的 [ID:n]，回答收尾时
         # 才能把正文里的引用反查回正确的切片，避免多次检索导致引用错配。
         new_turn_knowledge_citation_ledger(ctx)
+        # 在外层计算 grounding_requirement 之前先完成自动委派知识库目录按需预取，
+        # 保证外层接地门禁与内层 _execute_core 预检使用完全一致的目录证据。
+        await self._prefetch_auto_delegation_knowledge_catalog(plain_user_query)
         grounding_requirement = (
             self._resolve_turn_grounding_requirement(plain_user_query, ctx)
             if grounding_enabled
@@ -2014,9 +2127,9 @@ class AssistantAgentRunner(BaseExecutor):
 
         native_system_content = system_content
         if recall_query_pending:
-            native_system_content = (
-                f"{MEMORY_SEARCH_CORRECTION_MSG}\n\n"
-                f"{native_system_content}"
+            # 与工具便签同口径：追加到 System Prompt 末尾，别把可缓存的稳定前缀打穿。
+            native_system_content = self._append_tool_nudge(
+                native_system_content, MEMORY_SEARCH_CORRECTION_MSG
             )
 
         # 工具预检（Tool Preflight）：由本轮已绑定工具的 name+description 与问题相关度驱动，
@@ -2038,6 +2151,7 @@ class AssistantAgentRunner(BaseExecutor):
         ) = extract_active_skill_state(system_content)
 
         _preflight_ctx = self._ensure_agent_context()
+        await self._prefetch_auto_delegation_knowledge_catalog(_preflight_user_query)
         grounding_request_decision = self._resolve_grounding_request_decision(_preflight_user_query)
         grounding_enabled = self._grounding_enabled()
         turn_grounding_requirement = (
@@ -2102,6 +2216,7 @@ class AssistantAgentRunner(BaseExecutor):
                     (
                         available_sub_agent_names,
                         sub_agent_candidates_by_capability,
+                        available_sub_agent_alias_map,
                     ) = await self._resolve_available_sub_agent_delegation_info()
                     matching_retry_tool = self._select_grounding_retry_tool(
                         tools,
@@ -2141,6 +2256,7 @@ class AssistantAgentRunner(BaseExecutor):
                                 _preflight_user_query,
                                 tools,
                                 available_sub_agent_names=available_sub_agent_names,
+                                available_sub_agent_alias_map=available_sub_agent_alias_map,
                                 sub_agent_candidates_by_capability=sub_agent_candidates_by_capability,
                                 semantic_intent=getattr(self.turn_decision, "semantic_intent", None),
                                 semantic_confidence=getattr(self.turn_decision, "semantic_confidence", None),
@@ -2216,7 +2332,9 @@ class AssistantAgentRunner(BaseExecutor):
                                 force_first_call=True,
                             )
                     if tool_nudge is not None:
-                        native_system_content = f"{tool_nudge.message}\n\n{native_system_content}"
+                        native_system_content = self._append_tool_nudge(
+                            native_system_content, tool_nudge.message
+                        )
                         force_applied = False
                         if (
                             grounding_requires_tool
@@ -2273,8 +2391,8 @@ class AssistantAgentRunner(BaseExecutor):
                 tools,
             )
             if fallback_nudge is not None:
-                native_system_content = (
-                    f"{fallback_nudge.message}\n\n{native_system_content}"
+                native_system_content = self._append_tool_nudge(
+                    native_system_content, fallback_nudge.message
                 )
                 preflight_tool_choice = self._build_preflight_tool_choice(
                     fallback_nudge.recommended_force_mode()
@@ -3580,22 +3698,41 @@ class AssistantAgentRunner(BaseExecutor):
         return agent, tools, native_model, state
 
     async def _resolve_runtime_tools_from_config(self) -> List[RuntimeToolSpec]:
-        configured_tools = self.config.tools or []
+        from app.services.ai.tools.agent_delegate_tool import (
+            DELEGATION_BATCH_TOOL_NAME,
+            DELEGATION_TOOL_NAME,
+            _configured_tool_name,
+            is_delegation_explicitly_disabled,
+        )
+
+        raw_configured_tools = list(self.config.tools or [])
+        delegation_disabled = is_delegation_explicitly_disabled(raw_configured_tools)
+        configured_tools = (
+            [
+                item
+                for item in raw_configured_tools
+                if _configured_tool_name(item)
+                not in {DELEGATION_TOOL_NAME, DELEGATION_BATCH_TOOL_NAME}
+            ]
+            if delegation_disabled
+            else raw_configured_tools
+        )
         provider = RegistryToolProvider(
             legacy_converter=runtime_tool_spec_from_legacy_tool,
             evidence_attacher=ToolRegistry._attach_evidence_metadata,
         )
         system_tools = list(ToolRegistry.get_system_implicit_tools())
         if is_main_general_agent(self.config):
-            sub_agent_tool = await provider.get_implicit_tool("sub_agent_call")
-            if sub_agent_tool:
-                system_tools.append(sub_agent_tool)
-                batch_sub_agent_tool = await provider.get_implicit_tool("sub_agent_batch_call")
-                if batch_sub_agent_tool:
-                    system_tools.append(batch_sub_agent_tool)
-                todo_tool = await provider.get_implicit_tool("todo_write")
-                if todo_tool:
-                    system_tools.append(todo_tool)
+            if not delegation_disabled:
+                sub_agent_tool = await provider.get_implicit_tool("sub_agent_call")
+                if sub_agent_tool:
+                    system_tools.append(sub_agent_tool)
+                    batch_sub_agent_tool = await provider.get_implicit_tool("sub_agent_batch_call")
+                    if batch_sub_agent_tool:
+                        system_tools.append(batch_sub_agent_tool)
+            todo_tool = await provider.get_implicit_tool("todo_write")
+            if todo_tool:
+                system_tools.append(todo_tool)
         resolved = await resolve_tool_capabilities(
             configured_tools,
             implicit_tools=system_tools,

@@ -221,10 +221,19 @@ const handleBannerAction = (action: 'add' | 'marketplace') => {
 <template>
   <div
     class="flex flex-col space-y-4"
-    :class="personalOnly ? 'min-h-0' : 'h-full overflow-hidden'"
+    :class="[
+      personalOnly ? 'min-h-0' : 'h-full overflow-hidden px-3 pt-2.5 sm:px-0 sm:pt-0',
+      'max-md:space-y-2.5',
+    ]"
   >
-    <!-- Header：标题 + 徽章一行，说明另起一行，避免右栏 max-width 把末尾「生态」挤断 -->
-    <div class="flex flex-shrink-0 flex-col gap-1">
+    <!-- Header：标题 + 徽章一行。
+         独立页在移动端整块隐藏（页面名已在手机顶栏，重复大标题纯占高度）。产品口径：
+         手机端不提供「设计规范」与「显示指引」入口——流程指引横幅关掉后要恢复，
+         请在桌面端操作；个人中心复用（personalOnly）时 header 始终显示。 -->
+    <div
+      class="flex-shrink-0 flex-col gap-1"
+      :class="personalOnly ? 'flex' : 'hidden md:flex'"
+    >
       <div class="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
         <h1
           class="font-bold tracking-tight text-gray-900 dark:text-white"
@@ -289,15 +298,15 @@ const handleBannerAction = (action: 'add' | 'marketplace') => {
         id="tab-global-mcp"
         type="button"
         @click="activeScope = 'global'"
-        class="flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors"
+        class="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors md:gap-2 md:px-4 md:py-2.5 md:text-sm"
         :class="activeScope === 'global' ? 'border-primary font-semibold text-primary dark:border-primary dark:text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
       >
-        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="h-3.5 w-3.5 md:h-4 md:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
         </svg>
         <span>平台 MCP</span>
         <span
-          class="inline-flex items-center justify-center rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums transition-colors"
+          class="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors md:px-2 md:text-xs"
           :class="activeScope === 'global' ? 'bg-primary/10 text-primary dark:bg-primary-dark/50 dark:text-primary-hover' : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'"
         >
           {{ serverCounts.global }}
@@ -307,15 +316,15 @@ const handleBannerAction = (action: 'add' | 'marketplace') => {
         id="tab-personal-mcp"
         type="button"
         @click="activeScope = 'personal'"
-        class="flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors"
+        class="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors md:gap-2 md:px-4 md:py-2.5 md:text-sm"
         :class="activeScope === 'personal' ? 'border-primary font-semibold text-primary dark:border-primary dark:text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
       >
-        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="h-3.5 w-3.5 md:h-4 md:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
         </svg>
         <span>我的 MCP</span>
         <span
-          class="inline-flex items-center justify-center rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums transition-colors"
+          class="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors md:px-2 md:text-xs"
           :class="activeScope === 'personal' ? 'bg-primary/10 text-primary dark:bg-primary-dark/50 dark:text-primary-hover' : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'"
         >
           {{ serverCounts.personal }}
@@ -326,10 +335,10 @@ const handleBannerAction = (action: 'add' | 'marketplace') => {
         id="tab-audit-logs"
         type="button"
         @click="activeScope = 'audit'"
-        class="flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors"
+        class="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors md:gap-2 md:px-4 md:py-2.5 md:text-sm"
         :class="activeScope === 'audit' ? 'border-primary font-semibold text-primary dark:border-primary dark:text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
       >
-        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="h-3.5 w-3.5 md:h-4 md:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
         </svg>
         审计日志
@@ -340,10 +349,10 @@ const handleBannerAction = (action: 'add' | 'marketplace') => {
         id="tab-definition-changes"
         type="button"
         @click="activeScope = 'changes'"
-        class="flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors"
+        class="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors md:gap-2 md:px-4 md:py-2.5 md:text-sm"
         :class="activeScope === 'changes' ? 'border-violet-600 font-semibold text-violet-600 dark:border-violet-400 dark:text-violet-400' : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
       >
-        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="h-3.5 w-3.5 md:h-4 md:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
         <span>定义变更</span>
@@ -484,12 +493,12 @@ const handleBannerAction = (action: 'add' | 'marketplace') => {
           </div>
 
           <!-- Tabs -->
-          <div class="flex border-b border-gray-200 bg-white px-6">
+          <div class="flex overflow-x-auto border-b border-gray-200 bg-white px-4 [scrollbar-width:none] md:px-6 [&::-webkit-scrollbar]:hidden">
              <button 
                v-for="tab in ['flow', 'protocols', 'security']" 
                :key="tab"
                @click="activeHelpTab = tab as any"
-               class="px-4 py-3 text-sm font-medium border-b-2 transition-colors cursor-pointer"
+               class="shrink-0 whitespace-nowrap px-3 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer md:px-4 md:py-3 md:text-sm"
                :class="activeHelpTab === tab ? 'border-primary text-primary-dark' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'"
              >
                {{ tab === 'flow' ? '全流程指引 (Workflow)' :

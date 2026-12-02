@@ -22,8 +22,10 @@ from app.services.resource_scope_normalizer import (
     has_any_resource,
     normalize_resource_scope_for_user,
 )
+from app.services.platform_timezone import to_naive_platform_datetime
 from app.services.task_execution_options import (
     normalize_reasoning_effort,
+    normalize_requires_tool_execution,
     normalize_temperature,
     normalize_thinking_enable,
 )
@@ -139,6 +141,12 @@ async def _sanitize_task_config(
             sanitized.pop("temperature", None)
         else:
             sanitized["temperature"] = temperature
+    if "requires_tool_execution" in sanitized:
+        requires_tool = normalize_requires_tool_execution(sanitized.get("requires_tool_execution"))
+        if requires_tool is None:
+            sanitized.pop("requires_tool_execution", None)
+        else:
+            sanitized["requires_tool_execution"] = requires_tool
     if "resource_scope" not in sanitized:
         return sanitized
     normalized = await normalize_resource_scope_for_user(
@@ -301,11 +309,13 @@ async def update_report_subscription_status(subscription_id: int, payload: Dict[
     from app.services.ai.scheduler_service import scheduler_service
     if row.status == "active":
         await scheduler_service.upsert_saved_report_subscription(row)
-        row.next_run_at = scheduler_service.get_saved_report_subscription_next_run_time(
-            row.id,
-            cron_expr=row.cron_expr,
-            status=row.status,
-            timezone_name=row.timezone,
+        row.next_run_at = to_naive_platform_datetime(
+            scheduler_service.get_saved_report_subscription_next_run_time(
+                row.id,
+                cron_expr=row.cron_expr,
+                status=row.status,
+                timezone_name=row.timezone,
+            )
         )
     else:
         await scheduler_service.remove_saved_report_subscription(row.id)

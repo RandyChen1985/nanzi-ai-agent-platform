@@ -1105,6 +1105,68 @@ _SELF_AGENT_NAMES = frozenset({
     "通用智能体",
 })
 
+#: 显式点名子代理的否定守卫：用户明确喊停时不得再强推委派。
+#:
+#: 只收「否定词 + 动作词/让字」的组合，不用裸「不要」——否则
+#: 「不要自己估算，让 chat-bi 查」这种真正要求委派的句子会被误伤。
+#: 与 `_OFFICE_NEGATION_TERMS` / `_IMAGE_NEGATION_TERMS` 同层口径：
+#: 命中即放弃强推，是否委派交回模型按通讯录自行判断。
+_EXPLICIT_SUB_AGENT_NEGATION_TERMS = (
+    "不要调用", "别调用", "不用调用", "不调用", "无需调用", "请勿调用",
+    "不必调用", "不需要调用", "不要使用", "别使用", "不用使用", "请勿使用",
+    "不要委派", "别委派", "不用委派", "无需委派", "请勿委派", "不必委派",
+    "不要让", "别让", "不用让", "无需让", "请勿让", "不必让",
+    "不要叫", "别叫", "不用叫", "无需叫",
+    "不要找", "别找", "不用找", "无需找",
+    "不要问", "别问", "不用问", "无需问",
+    "不要交给", "别交给", "不用交给", "无需交给", "请勿交给", "不必交给",
+    "不要点名", "别点名", "不用点名", "无需点名",
+)
+
+
+def _normalize_sub_agent_identity(value: Any) -> str:
+    """智能体**身份**归一：仅用于去重（大小写与 `-`/`_` 不敏感）。
+
+    不能直接拿别名串当身份：同一个智能体的 `chat-bi` / `chat_bi` / 中文展示名
+    是三个别名，若按别名去重，单次点名会被当成多个目标。
+    """
+    return str(value or "").strip().lower().replace("-", "_")
+
+
+#: 含「别」但**不是**否定语义的常见词。判定否定前先剔除，
+#: 否则「分别让 A 和 B 各查一次」会因子串「别让」被误判成用户喊停。
+_NON_NEGATION_BIE_WORDS = (
+    "分别", "区别", "鉴别", "识别", "特别", "个别", "告别", "差别",
+    "级别", "性别", "类别", "离别", "别处", "别人", "别的", "别样",
+)
+
+#: 问的是「用户自己 / 细节」，不构成对委派的否定：
+#: 「不要问我细节，直接让 chat-bi 查」仍应强推委派，不能被一刀切掉。
+_NON_NEGATION_QUESTION_PHRASES = ("问我", "问一下我", "问我本人", "问用户")
+
+#: 否定词与动作词之间常夹的副词（「不要再调用」「别去找」），检测前剔除。
+_NEGATION_FILLER_ADVERBS = ("重复", "再", "去", "先", "又")
+
+#: 英文否定：do not / don't / no need to / never + 动作词（允许中间 0~2 个词）。
+_EXPLICIT_SUB_AGENT_NEGATION_EN_RE = re.compile(
+    r"(?:do\s+not|don'?t|no\s+need\s+to|never)\s+(?:\w+[\s,]+){0,2}"
+    r"(?:call|delegate|ask|use|consult)",
+    re.IGNORECASE,
+)
+
+
+def _contains_explicit_sub_agent_negation(normalized_query: str) -> bool:
+    """用户是否在明确否定委派（只看「否定词 + 动作词」的组合，不认裸「不要」）。"""
+    sanitized = normalized_query
+    for word in (*_NON_NEGATION_BIE_WORDS, *_NON_NEGATION_QUESTION_PHRASES):
+        sanitized = sanitized.replace(word, "  ")
+    # 副词直接删掉（而不是换成空格）：「不要再调用」要能落到「不要调用」这个组合词上。
+    for adverb in _NEGATION_FILLER_ADVERBS:
+        sanitized = sanitized.replace(adverb, "")
+    if _contains_any(sanitized, _EXPLICIT_SUB_AGENT_NEGATION_TERMS):
+        return True
+    return _EXPLICIT_SUB_AGENT_NEGATION_EN_RE.search(normalized_query) is not None
+
 
 def _contains_any(text: str, terms: tuple[str, ...]) -> bool:
     return any(term and term in text for term in terms)
@@ -1133,13 +1195,28 @@ def _contains_sub_agent_alias(query: str, alias: str) -> bool:
 def _resolve_explicit_sub_agent_targets(
     query: str,
     available_sub_agent_names: Optional[Set[str]],
+    *,
+    alias_map: Optional[Mapping[str, str]] = None,
 ) -> List[str]:
-    """用户点名一个或多个可用子代理时，按其在 query 中的出现顺序返回规范名称列表。"""
-    if not available_sub_agent_names:
+    """用户点名一个或多个可用子代理时，按出现顺序返回**规范名称**列表。
+
+    ``available_sub_agent_names`` 是别名集合（同一智能体的英文名、`-`/`_` 变体与
+    中文展示名都在里面）；``alias_map`` 提供「别名 → 规范英文 name」。去重按
+    **智能体身份**做，所以「让 chat-bi 查…」只会产出 1 个目标，不会因为
+    `chat-bi` / `chat_bi` / `数智分析` 三个别名同时命中而被误判成批量委派。
+
+    ``alias_map`` 为空时回退为「别名即规范名」（兼容旧调用方 / 单测），此时仍按
+    `-`/`_` 归一身份去重，但识别不出中文展示名与英文名指向同一智能体。
+    """
+    if not available_sub_agent_names and not alias_map:
         return []
 
     normalized_query = (query or "").strip().lower()
     if not _contains_any(normalized_query, _EXPLICIT_SUB_AGENT_ACTION_TERMS):
+        return []
+    # 否定守卫与 Office / 图片 nudge 同层：句中出现「让/调用 + 子代理名」但用户是在
+    # 喊停时，不强推委派，把决定权还给模型（否则会反向逼模型去调被否定的专家）。
+    if _contains_explicit_sub_agent_negation(normalized_query):
         return []
 
     query_variants = {
@@ -1148,38 +1225,54 @@ def _resolve_explicit_sub_agent_targets(
         normalized_query.replace("-", "_"),
     }
 
-    matched_targets: List[tuple[int, str]] = []
-    seen: Set[str] = set()
+    # 别名来源 = 可用别名集合 ∪ alias_map 的 key：两个入口任一提供即可工作。
+    alias_source: Set[str] = {
+        str(alias or "").strip()
+        for alias in (available_sub_agent_names or ())
+        if str(alias or "").strip()
+    }
+    if alias_map:
+        alias_source.update(
+            str(key or "").strip() for key in alias_map.keys() if str(key or "").strip()
+        )
 
-    for candidate in sorted(available_sub_agent_names, key=lambda item: len(str(item)), reverse=True):
-        canonical = str(candidate or "").strip()
-        if not canonical or canonical in seen:
+    # 按**智能体身份**聚合所有别名的最小命中位置：同一智能体可能同时以中文名与英文名
+    # 出现（「数智分析（即 chat-bi）」），只看先遍历到的别名会把多目标顺序排错。
+    identity_positions: dict[str, int] = {}
+    identity_canonical: dict[str, str] = {}
+    for alias in alias_source:
+        canonical = str((alias_map or {}).get(alias) or alias).strip()
+        identity = _normalize_sub_agent_identity(canonical)
+        if not identity or canonical.lower() in _SELF_AGENT_NAMES:
             continue
-        if canonical.lower() in _SELF_AGENT_NAMES:
-            continue
-        aliases = _sub_agent_aliases(canonical)
-
-        min_pos = -1
         for query_variant in query_variants:
-            for alias in aliases:
-                if _contains_sub_agent_alias(query_variant, alias):
-                    pos = query_variant.find(alias)
-                    if pos != -1 and (min_pos == -1 or pos < min_pos):
-                        min_pos = pos
-        if min_pos != -1:
-            matched_targets.append((min_pos, canonical))
-            seen.add(canonical)
+            for candidate_alias in _sub_agent_aliases(alias):
+                if not _contains_sub_agent_alias(query_variant, candidate_alias):
+                    continue
+                pos = query_variant.find(candidate_alias)
+                if pos == -1:
+                    continue
+                previous = identity_positions.get(identity)
+                if previous is None or pos < previous:
+                    identity_positions[identity] = pos
+                identity_canonical.setdefault(identity, canonical)
 
-    matched_targets.sort(key=lambda x: x[0])
-    return [target for _, target in matched_targets]
+    ordered = sorted(identity_positions.items(), key=lambda item: item[1])
+    return [identity_canonical[identity] for identity, _ in ordered]
 
 
 def _resolve_explicit_sub_agent_target(
     query: str,
     available_sub_agent_names: Optional[Set[str]],
+    *,
+    alias_map: Optional[Mapping[str, str]] = None,
 ) -> Optional[str]:
     """用户点名某个可用子代理时，返回其规范名称（兼容单目标）。"""
-    targets = _resolve_explicit_sub_agent_targets(query, available_sub_agent_names)
+    targets = _resolve_explicit_sub_agent_targets(
+        query,
+        available_sub_agent_names,
+        alias_map=alias_map,
+    )
     return targets[0] if targets else None
 
 
@@ -1377,6 +1470,7 @@ def resolve_tool_nudge(
     min_score: float = 0.25,
     exclude_tools: Optional[Set[str]] = None,
     available_sub_agent_names: Optional[Set[str]] = None,
+    available_sub_agent_alias_map: Optional[Mapping[str, str]] = None,
     sub_agent_candidates_by_capability: Optional[Mapping[str, Any]] = None,
     sub_agent_targets_by_capability: Optional[Mapping[str, Any]] = None,
     semantic_intent: Any = None,
@@ -1461,7 +1555,11 @@ def resolve_tool_nudge(
     sub_agent_tool = next((t for t in (tools or []) if getattr(t, "name", "") == "sub_agent_call"), None)
     batch_sub_agent_tool = next((t for t in (tools or []) if getattr(t, "name", "") == "sub_agent_batch_call"), None)
     if sub_agent_tool or batch_sub_agent_tool:
-        explicit_sub_agents = _resolve_explicit_sub_agent_targets(query, available_sub_agent_names)
+        explicit_sub_agents = _resolve_explicit_sub_agent_targets(
+            query,
+            available_sub_agent_names,
+            alias_map=available_sub_agent_alias_map,
+        )
         has_batch_terms = _contains_any((query or "").strip().lower(), _BATCH_DELEGATION_TERMS)
         if (len(explicit_sub_agents) >= 2 or (len(explicit_sub_agents) >= 1 and has_batch_terms)) and batch_sub_agent_tool:
             return ToolNudge(

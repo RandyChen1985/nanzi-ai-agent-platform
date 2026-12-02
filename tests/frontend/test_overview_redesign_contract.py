@@ -131,3 +131,49 @@ def test_every_mini_metric_card_passes_an_icon_color() -> None:
     for expected in ('icon-color="#7c3aed"', 'icon-color="#ea580c"',
                      'icon-color="#2563eb"', 'icon-color="#059669"'):
         assert source.count(expected) == 2, expected
+
+
+def test_overview_plan_a_merges_realtime_trends_and_removes_duplicate_core_metrics() -> None:
+    """方案 A：移除重复的「核心指标」独立卡片，把 24h 请求趋势与耗时趋势合一请回首屏。"""
+    source = _overview()
+
+    assert "<CoreMetricsPanel" not in source
+    assert "<AgentTokenBars" not in source
+    assert "<RequestTrendChart" not in source
+    assert source.count("<RealtimeTrendCard") == 2
+
+    trend_card = (DASHBOARD / "RealtimeTrendCard.vue").read_text(encoding="utf-8")
+    assert "近 24h 实时窗口" in trend_card
+    assert "<LatencyTrendPanel" in trend_card
+    assert "请求量" in trend_card and "执行耗时" in trend_card and "双轴对照" in trend_card
+
+
+def test_hero_card_prevents_label_and_badge_wrapping_and_shows_dual_bars() -> None:
+    """主角卡顶行独占整宽且标题与状态胶囊禁止折行，底行内置双健康条。"""
+    hero = (DASHBOARD / "MetricHeroCard.vue").read_text(encoding="utf-8")
+
+    assert "whitespace-nowrap" in hero
+    assert "secondaryPercent" in hero
+    assert "secondaryBarLabel" in hero
+    assert "avgLatencyMs" in hero
+
+
+def test_agent_table_merges_performance_and_tokens_with_sorting_and_mobile_cards() -> None:
+    """智能体性能与 Token 合并为可排序宽表，且移动端自动降级为紧凑卡片。"""
+    table = (DASHBOARD / "AgentPerformanceTable.vue").read_text(encoding="utf-8")
+
+    assert "toggleSort('calls')" in table
+    assert "toggleSort('avgLatency')" in table
+    assert "toggleSort('successRate')" in table
+    assert "toggleSort('tokens')" in table
+    assert "hidden overflow-x-auto md:block" in table
+    assert "md:hidden" in table
+
+
+def test_recent_calls_card_supports_error_only_filter() -> None:
+    """最近调用卡片支持一键过滤异常调用（HTTP >= 400）。"""
+    calls = (DASHBOARD / "RecentCallsCard.vue").read_text(encoding="utf-8")
+
+    assert "仅异常" in calls
+    assert "status_code || 0) >= 400" in calls
+

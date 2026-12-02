@@ -39,12 +39,14 @@ import EmailConfigModal from "../components/agent/EmailConfigModal.vue";
 import WeChatWorkConfigModal from "../components/agent/WeChatWorkConfigModal.vue";
 import FeishuConfigModal from "../components/agent/FeishuConfigModal.vue";
 import AgentCreateButton from "../components/agent/AgentCreateButton.vue";
+import AgentMobileFilterSheet from "../components/agent/AgentMobileFilterSheet.vue";
 import AgentFlowGuideBanner from "../components/agent/AgentFlowGuideBanner.vue";
 import MessageRenderer from "../components/MessageRenderer.vue";
 import type { MarkdownTheme } from "@/types/markdownTheme";
 import axios from "@/utils/axios";
 import { createUuid } from "../utils/conversationId";
 import { useAgentNameAvailability } from "@/composables/useAgentNameAvailability";
+import { useBodyScrollLock } from "@/composables/useBodyScrollLock";
 import { copyToClipboard } from "../utils/clipboard";
 import { groupToolsForDisplay } from "../utils/toolGrouping";
 import { getTemperatureGuidance } from "../utils/temperatureGuidance";
@@ -1674,11 +1676,19 @@ const orphanAgents = computed(() => agents.value.filter((a) => a.owner_active ==
 /* ---------------- 页头状态胶囊 ----------------
  * 顶部不再只有「共 N 个」，也不再让两条警示条各占一行：
  * 待完善 / 审核中 / 已停用压成胶囊挂在标题行内，对应计数为 0 时整颗不渲染；
+ * 计数跟随当前工作区视图（我的智能体 / 全部），避免管理员切「我的」时与列表数量错位；
  * 明细与处置按钮统一进下方那条「N 个智能体需要处理」。
  */
-const unreadyCount = computed(() => agents.value.filter((a) => !a.readiness_ready).length)
-const reviewCount = computed(() => agents.value.filter((a) => isPendingReview(a)).length)
-const disabledCount = computed(() => agents.value.filter((a) => !a.is_enabled).length)
+const tabScopedAgents = computed(() => {
+  if (workspaceTab.value === 'mine') {
+    const me = userInfo.value?.user_name
+    return me ? agents.value.filter((a) => a.created_by === me) : agents.value
+  }
+  return agents.value
+})
+const unreadyCount = computed(() => tabScopedAgents.value.filter((a) => !a.readiness_ready).length)
+const reviewCount = computed(() => tabScopedAgents.value.filter((a) => isPendingReview(a)).length)
+const disabledCount = computed(() => tabScopedAgents.value.filter((a) => (a.is_enabled ?? true) === false).length)
 
 /** 需要处理：未就绪 / 权属人停用 / 配置异常 / 审核中，按智能体去重 */
 const attentionAgentIds = computed(() => {
@@ -3188,11 +3198,12 @@ const groupedTools = computed<ToolGroup[]>(() =>
   })),
 );
 
-const fetchAgents = async () => {
+const fetchAgents = async (): Promise<boolean> => {
   loading.value = true;
   try {
     const res = await agentApi.listAgents();
     agents.value = res.data || [];
+    return true;
   } catch (error: any) {
     console.error("Failed to fetch agents", error);
     // 显示用户友好的错误信息
@@ -3201,6 +3212,7 @@ const fetchAgents = async () => {
     showToast(errorMessage, "error");
     // 确保数据为空数组，避免渲染问题
     agents.value = [];
+    return false;
   } finally {
     loading.value = false;
   }
@@ -3216,13 +3228,15 @@ const refreshAgentLists = async () => {
   if (refreshingAgents.value) return;
   refreshingAgents.value = true;
   try {
-    await Promise.all([
+    const [agentsOk] = await Promise.all([
       fetchAgents(),
       fetchPendingSystemCount(),
       refreshShareCounts(),
       fetchAssignedAgents(),
     ]);
-    showToast("智能体列表已刷新", "success");
+    if (agentsOk) {
+      showToast("智能体列表已刷新", "success");
+    }
   } catch (error: any) {
     showToast(error?.response?.data?.detail || "刷新智能体列表失败", "error");
   } finally {
@@ -5240,9 +5254,31 @@ const batchSetEnabled = async (enabled: boolean) => {
 }
 
 const openCardMenuId = ref<string | null>(null)
+/** 移动端方案 A Bottom Sheet 状态（互斥） */
+const mobileFilterSheetOpen = ref(false)
+const cardMenuSheetPanelRef = ref<HTMLElement | null>(null)
+
+const activeMobileMenuAgent = computed(() => {
+  if (!openCardMenuId.value) return null
+  return filteredAgents.value.find((a) => a.id === openCardMenuId.value)
+    ?? agents.value.find((a) => a.id === openCardMenuId.value)
+    ?? null
+})
+
+const resetMobileOverlays = () => {
+  mobileFilterSheetOpen.value = false
+  filterPanelOpen.value = false
+}
+
+const openMobileFilterSheet = () => {
+  closeCardMenus()
+  mobileFilterSheetOpen.value = true
+}
+
 const toggleCardMenu = (agentId: string, e?: Event) => {
   e?.stopPropagation()
   closeReadinessPopover()
+  mobileFilterSheetOpen.value = false
   openCardMenuId.value = openCardMenuId.value === agentId ? null : agentId
 }
 
@@ -5261,6 +5297,73 @@ const closeCardMenus = () => {
   activeReadinessPopoverAgentId.value = null
   // 列表视图的「更多」菜单也归这里统一关，避免滚动/点别处后残留
   openRowMenuId.value = null
+}
+
+const handleAgentPageKeydown = (event: KeyboardEvent) => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (mobileFilterSheetOpen.value || openCardMenuId.value || filterPanelOpen.value) {
+    event.preventDefault()
+    resetMobileOverlays()
+    closeCardMenus()
+  }
+}
+
+type MobileCardAction =
+  | 'preview'
+  | 'edit'
+  | 'group'
+  | 'duplicate'
+  | 'share'
+  | 'transfer'
+  | 'system-publish'
+  | 'system-apply'
+  | 'system-cancel'
+  | 'system-unpublish'
+  | 'system-history'
+  | 'delete'
+
+const runMobileCardAction = (action: MobileCardAction) => {
+  const target = activeMobileMenuAgent.value
+  closeCardMenus()
+  if (!target) return
+  switch (action) {
+    case 'preview':
+      openPreview(target)
+      break
+    case 'edit':
+      openAgentModal(target)
+      break
+    case 'group':
+      openAgentGroupDialog(target)
+      break
+    case 'duplicate':
+      openDuplicateModal(target)
+      break
+    case 'share':
+      openShare(target)
+      break
+    case 'transfer':
+      openTransferOwner(target)
+      break
+    case 'system-publish':
+      openSystemPublish(target, 'publish')
+      break
+    case 'system-apply':
+      openSystemPublish(target, 'apply')
+      break
+    case 'system-cancel':
+      cancelSystemRequest(target)
+      break
+    case 'system-unpublish':
+      openSystemUnpublish(target)
+      break
+    case 'system-history':
+      openSystemHistory(target)
+      break
+    case 'delete':
+      handleDeleteAgent(target)
+      break
+  }
 }
 
 onMounted(() => {
@@ -5294,15 +5397,42 @@ const isMobile = computed(() => windowWidth.value < 768);
 const effectiveViewMode = computed<'grid' | 'list'>(() => (isMobile.value ? 'grid' : viewMode.value));
 const handleResize = () => { windowWidth.value = window.innerWidth; };
 
+const anyMobileSheetOpen = computed(
+  () => isMobile.value && (mobileFilterSheetOpen.value || Boolean(activeMobileMenuAgent.value)),
+)
+
+useBodyScrollLock(anyMobileSheetOpen)
+
+watch(
+  () => Boolean(activeMobileMenuAgent.value) && isMobile.value,
+  (opened) => {
+    if (opened) {
+      void nextTick(() => cardMenuSheetPanelRef.value?.focus())
+    }
+  },
+)
+
+watch(isMobile, () => {
+  resetMobileOverlays()
+  closeCardMenus()
+})
+
+watch(workspaceTab, () => {
+  resetMobileOverlays()
+  closeCardMenus()
+})
+
 onMounted(() => {
   window.addEventListener('resize', handleResize);
   window.addEventListener('resize', updateScrollHints);
+  document.addEventListener('keydown', handleAgentPageKeydown);
   void nextTick(updateScrollHints);
 });
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize);
   window.removeEventListener('resize', updateScrollHints);
+  document.removeEventListener('keydown', handleAgentPageKeydown);
   document.removeEventListener('click', closeCardMenus);
   clearDuplicateNameTimer();
 });
@@ -5337,18 +5467,19 @@ const formatSkillCountLabel = (agent: AIAgent) => {
 </script>
 
 <template>
-  <div class="space-y-4 sm:space-y-5">
+  <div class="space-y-3 px-3 py-2.5 sm:space-y-5 sm:p-0">
     <!-- 第 1 行：标题 + 主操作固定右上。主操作不再和筛选共用一行，
          所以宽度再窄「新建」也不会被单独挤到第二行。
          状态摘要（待完善 / 审核中 / 已停用）以按需胶囊挂在标题行内，
          全 0 时不渲染；「?」与「显示指引」收进右侧动作区，不再和主操作一起摊在标题旁。 -->
-    <!-- 窄屏纵向堆叠：标题 + 右侧两个按钮并排时，375px 宽度下按钮区抢走
-         大半，标题被压断、状态摘要被挤成一个字一行。移动端改成标题在上、
-         按钮另起一行。 -->
+    <!-- 窄屏纵向堆叠：移动端隐藏与手机顶栏重复的大标题，仅保留紧凑状态胶囊摘要行 -->
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <h1 class="shrink-0 whitespace-nowrap text-xl font-bold text-gray-900 sm:text-2xl">智能体中心</h1>
+          <h1
+            class="shrink-0 whitespace-nowrap text-xl font-bold text-gray-900 sm:text-2xl"
+            :class="isMobile ? 'hidden' : ''"
+          >智能体中心</h1>
           <span class="shrink-0 text-xs font-medium text-gray-500">共 {{ headerAgentCount }} 个</span>
           <!-- 说明入口只作为附注：无边框、灰色小图标 -->
           <button
@@ -5373,7 +5504,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
               type="button"
               class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-100"
               title="只看待完善的智能体"
-              @click="readinessFilter = 'unready'"
+              @click="statusFilter = 'all'; readinessFilter = 'unready'"
             >
               待完善 <span class="tabular-nums">{{ unreadyCount }}</span>
             </button>
@@ -5398,7 +5529,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
               type="button"
               class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-gray-200 bg-gray-100 px-2.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-200"
               title="只看已停用的智能体"
-              @click="statusFilter = 'disabled'"
+              @click="readinessFilter = 'all'; statusFilter = 'disabled'"
             >
               已停用 <span class="tabular-nums">{{ disabledCount }}</span>
             </button>
@@ -5410,7 +5541,10 @@ const formatSkillCountLabel = (agent: AIAgent) => {
            窄屏只留低频入口，新建与发布审核都下移到第 2 行（与搜索框同一行）。
            这里不能加 overflow-x-auto：新建组与筛选面板都是 absolute 定位，
            滚动容器会把它们裁掉，看起来像点不动。放不下时用 flex-wrap 兜底。 -->
-      <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap sm:gap-2">
+      <div
+        class="flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap sm:gap-2"
+        :class="windowWidth < 640 ? 'hidden' : ''"
+      >
         <button
           v-if="!showAgentFlowGuide"
           type="button"
@@ -5540,11 +5674,9 @@ const formatSkillCountLabel = (agent: AIAgent) => {
            跟在批量 / 视图切换之后（页头第一行只留高频动作）。
            这一行同样绝对不能加 overflow-x-auto——滚动容器会把 absolute
            定位的面板裁掉，点筛选会看起来「打不开」。 -->
-      <!-- 手动刷新：智能体被对话里的 AI / 外部任务改过时前端收不到通知，
-           放在「筛选」之前、与它同排，只服务于智能体列表（分享视图有自己的面板）。
-           纯图标按钮：文案只留在 title / aria-label 里，与旁边的视图切换同款方形。 -->
+      <!-- 手动刷新：桌面端独立方形按钮；移动端收纳进筛选 Bottom Sheet 释放搜索行宽度 -->
       <button
-        v-if="workspaceTab === 'mine' || workspaceTab === 'all'"
+        v-if="!isMobile && (workspaceTab === 'mine' || workspaceTab === 'all')"
         type="button"
         class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 shadow-sm transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-60"
         title="刷新智能体列表（重新读取配置与计数）"
@@ -5563,8 +5695,26 @@ const formatSkillCountLabel = (agent: AIAgent) => {
         </svg>
       </button>
 
-      <!-- 窄屏不放筛选：这一行要装「搜索 + 审核 + 新建」三颗，
-           筛选是低频动作且条件有 9 项，留到桌面用 -->
+      <!-- 移动端：找回全部 9 项高级筛选（紧凑图标按钮 + 数字角标，不挤占 390px 管理员搜索行宽度） -->
+      <button
+        v-if="isMobile && (workspaceTab === 'mine' || workspaceTab === 'all')"
+        type="button"
+        class="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-white shadow-sm transition-colors"
+        :class="activeFilterCount > 0 ? 'border-primary bg-primary/5 text-primary' : 'border-gray-300 text-gray-700'"
+        title="高级筛选（状态/类型/引擎/团队等）"
+        aria-label="打开高级筛选"
+        @click.stop="openMobileFilterSheet"
+      >
+        <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+        </svg>
+        <span
+          v-if="activeFilterCount > 0"
+          class="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-white"
+        >{{ activeFilterCount }}</span>
+      </button>
+
+      <!-- 窄屏不放筛选下拉面板：桌面端走此处 9 项下拉面板，移动端由上方漏斗图标弹出 Bottom Sheet -->
       <div
         v-if="!isMobile && (workspaceTab === 'mine' || workspaceTab === 'all')"
         class="relative shrink-0"
@@ -5743,10 +5893,12 @@ const formatSkillCountLabel = (agent: AIAgent) => {
         </span>
       </button>
 
-      <!-- 窄屏：与「搜索框 + 审核」同一行，页头那颗此时不渲染 -->
+      <!-- 窄屏：与「搜索框 + 审核」同一行，开启 mobile-sheet 弹出全宽新建 Bottom Sheet -->
       <AgentCreateButton
         v-if="isMobile"
+        mobile-sheet
         class="shrink-0"
+        @open="closeReadinessPopover"
         @create="startAgentCreation"
         @template="router.push('/dashboard/scenario-templates')"
       />
@@ -5800,7 +5952,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
           </span>
           <span class="hidden truncate text-xs text-amber-700 sm:inline">{{ attentionSummaryText }}</span>
         </div>
-        <div class="flex shrink-0 items-center gap-1">
+        <div class="flex flex-wrap items-center gap-1 sm:shrink-0 sm:flex-nowrap">
           <button
             v-if="unreadyCount"
             type="button"
@@ -6210,19 +6362,39 @@ const formatSkillCountLabel = (agent: AIAgent) => {
             </div>
           </div>
 
-          <div class="mt-auto flex flex-wrap items-center justify-between gap-2 pt-3">
-            <button
-              type="button"
-              class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs text-gray-600 transition hover:bg-gray-50"
-              title="打开「配置与发布」，在工具里给 sub_agent_call 勾选可委派的子智能体"
-              @click="openTeamScopeConfigurator(team)"
-            >
-              配置调度范围
-            </button>
+          <div class="mt-auto flex flex-col gap-2 border-t border-gray-100 pt-3 md:flex-row md:flex-wrap md:items-center md:justify-between md:border-t-0">
+            <div class="grid grid-cols-2 gap-2 md:contents">
+              <button
+                type="button"
+                class="rounded-lg border border-gray-300 px-3 py-2 text-xs font-medium text-gray-600 transition hover:bg-gray-50 md:py-1.5 md:font-normal"
+                title="打开「配置与发布」，在工具里给 sub_agent_call 勾选可委派的子智能体"
+                @click="openTeamScopeConfigurator(team)"
+              >
+                配置调度范围
+              </button>
+              <button
+                type="button"
+                class="rounded-lg border px-3 py-2 text-xs font-medium transition md:hidden"
+                :class="
+                  isTeamEditable(team)
+                    ? 'border-gray-300 text-gray-600 hover:bg-gray-50'
+                    : 'cursor-not-allowed border-gray-200 text-gray-300'
+                "
+                :disabled="!isTeamEditable(team)"
+                :title="
+                  isTeamEditable(team)
+                    ? '改团名称、介绍与成员'
+                    : '只有所有者或管理员可以修改专家团'
+                "
+                @click="isTeamEditable(team) && openTeamEditor(team)"
+              >
+                编辑专家团
+              </button>
+            </div>
             <div class="flex gap-2">
               <button
                 type="button"
-                class="rounded-lg border px-3 py-1.5 text-xs transition"
+                class="hidden rounded-lg border px-3 py-1.5 text-xs transition md:inline-flex"
                 :class="
                   isTeamEditable(team)
                     ? 'border-gray-300 text-gray-600 hover:bg-gray-50'
@@ -6240,7 +6412,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
               </button>
               <button
                 type="button"
-                class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-primary/90"
+                class="w-full rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white transition hover:bg-primary/90 md:w-auto md:py-1.5"
                 @click="openTeamChat(team)"
               >
                 进入团队对话
@@ -6332,7 +6504,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
     </div>
 
     <!-- Agents Grid / List View -->
-    <div v-else :class="effectiveViewMode === 'grid' ? 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6' : 'space-y-3'">
+    <div v-else :class="effectiveViewMode === 'grid' ? 'grid grid-cols-1 gap-3.5 md:grid-cols-2 md:gap-6 lg:grid-cols-3' : 'space-y-3'">
       <template v-if="effectiveViewMode === 'grid'">
         <div
           v-for="agent in filteredAgents"
@@ -6391,7 +6563,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
         <!-- Card Header：身份 + 一行状态（就绪度 / 类型 / 引擎），开关固定在右上。
              原先把「类型」「引擎」「就绪度」做成三枚彩色小 pill 并排，一张卡上只剩颜色在抢注意力；
              现在状态用一个圆点表达，其余降为同一行灰色文字。 -->
-        <div class="p-5 pb-0 flex items-start justify-between gap-3" :class="batchMode ? 'pl-10' : ''">
+        <div class="flex items-start justify-between gap-3 p-3.5 pb-0 md:p-5 md:pb-0" :class="batchMode ? 'pl-10' : ''">
           <div class="flex items-center space-x-3 min-w-0 flex-1">
             <div
               class="w-11 h-11 rounded-xl flex items-center justify-center text-xl shadow-inner border border-gray-100 overflow-hidden shrink-0"
@@ -6601,7 +6773,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
         </div>
 
         <!-- Description -->
-        <div class="px-5 pb-4 pt-3 flex-1 flex flex-col">
+        <div class="flex flex-1 flex-col px-3.5 pb-3 pt-2.5 md:px-5 md:pb-4 md:pt-3">
           <p
             v-if="agent.description"
             class="text-sm text-gray-600 leading-relaxed line-clamp-2"
@@ -6740,11 +6912,11 @@ const formatSkillCountLabel = (agent: AIAgent) => {
           </div>
 
           <div class="flex shrink-0 items-center gap-2">
-            <!-- 外置快捷预览对话：保留在动作区，收成图标避免和归属信息抢空间 -->
+            <!-- 外置快捷预览对话：保留在动作区，移动端补足 40×40px 触控热区，桌面仍为 p-1.5 -->
             <button
               type="button"
               @click.stop="openPreview(agent)"
-              class="rounded-lg border border-transparent p-1.5 text-gray-400 transition-colors hover:border-gray-200 hover:bg-white hover:text-primary cursor-pointer"
+              class="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-transparent text-gray-400 transition-colors hover:border-gray-200 hover:bg-white hover:text-primary md:min-h-0 md:min-w-0 md:p-1.5 cursor-pointer"
               title="预览对话"
             >
               <ChatBubbleLeftRightIcon class="w-4 h-4" />
@@ -6752,7 +6924,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
             <div class="relative">
               <button
                 @click="toggleCardMenu(agent.id, $event)"
-                class="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-white border border-transparent hover:border-gray-200 transition-colors cursor-pointer"
+                class="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-gray-400 hover:text-gray-700 hover:bg-white border border-transparent hover:border-gray-200 md:min-h-0 md:min-w-0 md:p-1.5 transition-colors cursor-pointer"
                 title="更多操作"
               >
                 <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
@@ -6760,7 +6932,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
                 </svg>
               </button>
               <div
-                v-if="openCardMenuId === agent.id"
+                v-if="openCardMenuId === agent.id && !isMobile"
                 class="absolute right-0 bottom-full z-30 mb-1 w-44 overflow-hidden rounded-xl border border-gray-100 bg-white py-1 shadow-xl"
               >
                 <button
@@ -7334,10 +7506,11 @@ const formatSkillCountLabel = (agent: AIAgent) => {
       v-if="showAgentModal && isEditingAgent"
       :title="isEditingAgent ? '编辑智能体' : '新建智能体'"
       size="max-w-4xl sm:h-[min(84vh,820px)]"
+      mobile-sheet
       @close="showAgentModal = false"
     >
       <template #footer>
-        <div class="flex items-center justify-between gap-3">
+        <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
           <!-- 改动散在四页里，底部给总数 + 一键跳到下一处，避免「改完不知道改了几处」 -->
           <div class="flex min-w-0 items-center text-xs">
             <button
@@ -7353,8 +7526,8 @@ const formatSkillCountLabel = (agent: AIAgent) => {
             </button>
             <span v-else class="text-gray-400">暂无修改</span>
           </div>
-          <div class="flex shrink-0 items-center gap-3">
-            <button @click="showAgentModal = false" class="px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700">取消</button>
+          <div class="grid shrink-0 grid-cols-2 items-center gap-2 sm:flex sm:gap-3">
+            <button @click="showAgentModal = false" class="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 sm:border-0 sm:text-gray-500 sm:hover:bg-transparent sm:hover:text-gray-700">取消</button>
             <button @click="saveAgent(false)" class="rounded-lg bg-primary px-6 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-dark">保存修改</button>
           </div>
         </div>
@@ -7386,14 +7559,14 @@ const formatSkillCountLabel = (agent: AIAgent) => {
             ref="agentFormTopAnchor"
             class="sticky -top-4 z-10 -mx-4 -mt-4 border-b border-gray-100 bg-white px-4 pb-1.5 pt-2 sm:-top-6 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-2.5"
           >
-            <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="智能体配置分组">
+            <div class="flex flex-nowrap items-center gap-1.5 overflow-x-auto [scrollbar-width:none] sm:flex-wrap sm:overflow-visible [&::-webkit-scrollbar]:hidden" role="tablist" aria-label="智能体配置分组">
               <button
                 v-for="tab in agentFormTabs"
                 :key="tab.key"
                 type="button"
                 role="tab"
                 :aria-selected="agentFormTab === tab.key"
-                class="relative rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
+                class="relative shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
                 :class="
                   agentFormTab === tab.key
                     ? 'bg-primary/10 text-primary'
@@ -8989,5 +9162,189 @@ const formatSkillCountLabel = (agent: AIAgent) => {
         </div>
       </template>
     </Modal>
+
+    <!-- 移动端「高级筛选」Bottom Sheet（独立子组件，避免主视图重复 v-model） -->
+    <AgentMobileFilterSheet
+      :open="mobileFilterSheetOpen && isMobile"
+      v-model:status-filter="statusFilter"
+      v-model:type-filter="typeFilter"
+      v-model:engine-filter="engineFilter"
+      v-model:readiness-filter="readinessFilter"
+      v-model:source-filter="sourceFilter"
+      v-model:owner-filter="ownerFilter"
+      v-model:team-lead-filter="teamLeadFilter"
+      v-model:sub-agent-filter="subAgentFilter"
+      v-model:team-filter="teamFilter"
+      :team-filter-options="teamFilterOptions"
+      :filtered-count="filteredAgents.length"
+      :refreshing="refreshingAgents"
+      @close="mobileFilterSheetOpen = false"
+      @reset="clearAllAgentFilters"
+      @refresh="refreshAgentLists"
+    />
+
+    <!-- 移动端卡片「⋯」全宽分组 Bottom Sheet -->
+    <Teleport to="body">
+      <div
+        v-if="activeMobileMenuAgent && isMobile"
+        class="fixed inset-0 z-[100] flex items-end bg-slate-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="closeCardMenus()"
+      >
+        <div
+          ref="cardMenuSheetPanelRef"
+          id="agent-card-menu-sheet-panel"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="agent-card-menu-sheet-title"
+          tabindex="-1"
+          class="max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-white px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl outline-none"
+          @click.stop
+        >
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300"></div>
+          <div class="mb-2 flex items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
+            <span id="agent-card-menu-sheet-title" class="truncate text-sm font-bold text-gray-900">{{ activeMobileMenuAgent.display_name }}</span>
+            <button type="button" class="shrink-0 rounded-md px-2 py-1 text-xs text-gray-500" @click="closeCardMenus()">关闭</button>
+          </div>
+          <div class="space-y-1">
+            <button
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50"
+              @click="runMobileCardAction('preview')"
+            >
+              <ChatBubbleLeftRightIcon class="h-4 w-4 text-gray-400" />
+              预览对话
+            </button>
+            <button
+              v-if="activeMobileMenuAgent.is_editable !== false && !isPendingReview(activeMobileMenuAgent)"
+              v-has-perm="'element:agent:edit'"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50"
+              @click="runMobileCardAction('edit')"
+            >
+              <PencilSquareIcon class="h-4 w-4 text-gray-400" />
+              编辑智能体
+            </button>
+            <button
+              v-if="activeMobileMenuAgent.is_editable !== false"
+              v-has-perm="'element:agent:edit'"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50"
+              @click="runMobileCardAction('group')"
+            >
+              <FolderIcon class="h-4 w-4 text-gray-400" />
+              设置分组
+            </button>
+            <button
+              v-has-perm="'element:agent:create'"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50"
+              @click="runMobileCardAction('duplicate')"
+            >
+              <DocumentDuplicateIcon class="h-4 w-4 text-gray-400" />
+              复制智能体
+            </button>
+            <button
+              v-if="canShareAgent(activeMobileMenuAgent)"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50"
+              @click="runMobileCardAction('share')"
+            >
+              <svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342A6.002 6.002 0 0014 18a6 6 0 100-12 6.002 6.002 0 00-5.316 4.658L4 13l4.684.342z" />
+              </svg>
+              分享给同事
+            </button>
+            <button
+              v-if="canTransferOwner(activeMobileMenuAgent)"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50"
+              @click="runMobileCardAction('transfer')"
+            >
+              <svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+              </svg>
+              变更权属人
+            </button>
+
+            <template v-if="systemCardAction(activeMobileMenuAgent) || canViewSystemHistory(activeMobileMenuAgent)">
+              <div class="my-1 border-t border-gray-100"></div>
+              <button
+                v-if="systemCardAction(activeMobileMenuAgent) === 'publish'"
+                type="button"
+                class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+                @click="runMobileCardAction('system-publish')"
+              >
+                <svg class="h-4 w-4 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+                发布为系统级
+              </button>
+              <button
+                v-if="systemCardAction(activeMobileMenuAgent) === 'apply'"
+                type="button"
+                class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-primary-dark hover:bg-primary/5"
+                @click="runMobileCardAction('system-apply')"
+              >
+                <svg class="h-4 w-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+                </svg>
+                申请发布为系统级
+              </button>
+              <button
+                v-if="systemCardAction(activeMobileMenuAgent) === 'cancel'"
+                type="button"
+                class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-amber-700 hover:bg-amber-50"
+                @click="runMobileCardAction('system-cancel')"
+              >
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+                </svg>
+                撤回发布申请
+              </button>
+              <button
+                v-if="systemCardAction(activeMobileMenuAgent) === 'unpublish'"
+                type="button"
+                class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-red-50"
+                @click="runMobileCardAction('system-unpublish')"
+              >
+                <TrashIcon class="h-4 w-4" />
+                下架（取消系统级）
+              </button>
+              <button
+                v-if="canViewSystemHistory(activeMobileMenuAgent)"
+                type="button"
+                class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50"
+                @click="runMobileCardAction('system-history')"
+              >
+                <svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
+                </svg>
+                发布历史
+              </button>
+            </template>
+
+            <template
+              v-if="
+                !activeMobileMenuAgent.is_system &&
+                !isMainAgent(activeMobileMenuAgent) &&
+                activeMobileMenuAgent.is_editable !== false &&
+                !isPendingReview(activeMobileMenuAgent)
+              "
+            >
+              <div class="my-1 border-t border-gray-100"></div>
+              <button
+                v-has-perm="'element:agent:delete'"
+                type="button"
+                class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-red-50"
+                @click="runMobileCardAction('delete')"
+              >
+                <TrashIcon class="h-4 w-4" />
+                删除该智能体
+              </button>
+            </template>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

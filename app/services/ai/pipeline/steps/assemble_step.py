@@ -113,11 +113,19 @@ class AssembleStep(BasePipelineStep):
 
         if agent_config:
             from app.services.ai.context_manager import AgentContextManager
-            from app.services.ai.knowledge_utils import merge_request_knowledge_dataset_ids
+            from app.services.ai.knowledge_utils import (
+                collect_current_turn_knowledge_dataset_ids_from_messages,
+                merge_dataset_id_sources,
+                merge_request_knowledge_dataset_ids,
+            )
 
             request_knowledge_dataset_ids = merge_request_knowledge_dataset_ids(
                 context.knowledge_dataset_ids,
                 context.messages,
+            )
+            current_turn_knowledge_dataset_ids = merge_dataset_id_sources(
+                context.knowledge_dataset_ids,
+                collect_current_turn_knowledge_dataset_ids_from_messages(context.messages or []),
             )
             engine_cfg = getattr(agent_config, "engine_config", None) or {}
             configured_agent_dataset_ids = list(
@@ -171,6 +179,7 @@ class AssembleStep(BasePipelineStep):
                 api_key=context.api_key,
                 conversation_id=context.conversation_id,
                 knowledge_dataset_ids=request_knowledge_dataset_ids,
+                current_turn_knowledge_dataset_ids=current_turn_knowledge_dataset_ids,
                 agent_dataset_ids=configured_agent_dataset_ids,
                 metadata_dataset_ids=context.metadata_dataset_ids,
                 bound_metadata_dataset_ids=_bound_metadata_ids,
@@ -235,6 +244,22 @@ class AssembleStep(BasePipelineStep):
             if preflight_ctx is not None:
                 context.ltm_profile = getattr(preflight_ctx, "ltm_profile", None)
                 context.ltm_loaded_data = getattr(preflight_ctx, "ltm_loaded_data", None)
+                if getattr(preflight_ctx, "roster_loaded", False):
+                    from app.core.context import get_current_agent_context, snapshot_delegable_agent
+
+                    _active_ctx = get_current_agent_context()
+                    if _active_ctx is not None:
+                        try:
+                            _active_ctx.delegable_agents_snapshot = [
+                                snapshot_delegable_agent(agent)
+                                for agent in (getattr(preflight_ctx, "delegable_agents", None) or [])
+                            ]
+                        except Exception:
+                            logger.debug(
+                                "[AssembleStep] Snapshot delegable agents failed; runner will fallback to DB",
+                                exc_info=True,
+                            )
+                            _active_ctx.delegable_agents_snapshot = None
 
         skills_injection = getattr(preflight_ctx, "skills_injection", []) if preflight_ctx else []
         effective_prompt_tool_names = (

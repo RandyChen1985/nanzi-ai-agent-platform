@@ -836,7 +836,10 @@ async def test_recent_session_skill_carries_over_as_summary_on_followup(tmp_path
         assert len(second) == 1
         assert "monthly-audit" in second[0]
         assert "未预载；执行前必须调用 read_skill_instruction" in second[0]
-        assert any("延续上一轮技能" in item[2] for item in logs)
+        # 文案形如「延续上一轮个人/平台技能「月度对账流程」(…scope=…)」，作用域标签是后加的信息量，
+        # 且与 injector._LOG_DETAILS_SCOPE_PREFIX_RE 的解析口径一致；这里锁「走了延续路径 + 带技能名」，
+        # 不锁具体作用域（技能落在全局目录还是个人目录不影响本契约）。
+        assert any("延续上一轮" in item[2] and "「月度对账流程」" in item[2] for item in logs)
 
         # 问候/无关新话题不应误延续
         greeting = await SkillInjector.inject_skills(

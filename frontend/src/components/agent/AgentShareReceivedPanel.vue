@@ -321,11 +321,14 @@ const reject = async (record: AgentShareRecord) => {
             </p>
           </div>
 
-          <div v-if="record.status === 'PENDING'" class="flex shrink-0 gap-1.5">
+          <div
+            v-if="record.status === 'PENDING'"
+            class="flex w-full shrink-0 gap-2 pt-2 border-t border-gray-100 sm:w-auto sm:gap-1.5 sm:pt-0 sm:border-0"
+          >
             <button
               type="button"
               :disabled="actingId === record.id"
-              class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+              class="flex-1 sm:flex-none rounded-lg border border-gray-300 px-3 py-2 sm:py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50"
               @click="reject(record)"
             >
               拒绝
@@ -333,7 +336,7 @@ const reject = async (record: AgentShareRecord) => {
             <button
               type="button"
               :disabled="actingId === record.id"
-              class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50"
+              class="flex-1 sm:flex-none rounded-lg bg-primary px-3 py-2 sm:py-1.5 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50"
               @click="openNaming(record)"
             >
               接受
@@ -361,10 +364,10 @@ const reject = async (record: AgentShareRecord) => {
             />
           </div>
           <p v-if="acceptError" class="mt-2 text-xs text-red-600">{{ acceptError }}</p>
-          <div class="mt-2 flex justify-end gap-2">
+          <div class="mt-2.5 flex justify-end gap-2">
             <button
               type="button"
-              class="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+              class="flex-1 sm:flex-none rounded-lg border border-gray-300 bg-white px-3 py-2 sm:py-1.5 text-xs text-gray-700 hover:bg-gray-50"
               @click="naming = null"
             >
               取消
@@ -372,7 +375,7 @@ const reject = async (record: AgentShareRecord) => {
             <button
               type="button"
               :disabled="actingId === record.id"
-              class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50"
+              class="flex-1 sm:flex-none rounded-lg bg-primary px-3 py-2 sm:py-1.5 text-xs font-semibold text-white hover:bg-primary-dark disabled:opacity-50"
               @click="submitAccept"
             >
               确认接受

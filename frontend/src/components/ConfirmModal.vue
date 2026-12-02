@@ -72,9 +72,9 @@ onUnmounted(() => {
       <!-- 限高可滚：文案较长（多段说明）时小屏会把按钮挤出视口，整体可滚比裁掉按钮更安全
            （数据集弹窗当年就踩过「看不到确定按钮」这个坑） -->
       <div
-        class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg overflow-y-auto max-h-[calc(var(--app-height,100dvh)-2rem)] scale-100 transition-transform duration-200"
+        class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg flex flex-col overflow-hidden max-h-[calc(var(--app-height,100dvh)-2rem)] scale-100 transition-transform duration-200"
       >
-        <div class="p-6 text-center">
+        <div class="min-h-0 flex-1 overflow-y-auto p-6 text-center">
           <div class="mx-auto flex items-center justify-center h-12 w-12 rounded-full mb-4" :class="{
             'bg-red-100 text-red-600': type === 'danger',
             'bg-primary/10 text-blue-600': type === 'primary',
@@ -89,11 +89,11 @@ onUnmounted(() => {
           <div v-if="$slots.default" class="mt-3 text-left">
             <slot />
           </div>
-          <!-- 长文案左对齐（居中会让每一行都参差不齐），短文案仍居中保持原有的紧凑观感 -->
+          <!-- 长文案或含多行换行时左对齐（居中会让每一行都参差不齐），单行短文案仍居中保持紧凑观感 -->
           <p
             v-else-if="message"
-            class="text-sm leading-relaxed text-gray-500 dark:text-gray-400 mt-2 whitespace-pre-line"
-            :class="message.length > 40 ? 'text-left' : 'text-center'"
+            class="text-sm leading-relaxed text-gray-500 dark:text-gray-400 mt-2 whitespace-pre-line break-words"
+            :class="(message.length > 40 || message.includes('\n')) ? 'text-left' : 'text-center'"
           >{{ message }}</p>
           <div v-if="details?.length" class="mt-3 text-left">
             <p class="mb-1 text-xs font-semibold text-gray-500 dark:text-gray-400">
@@ -114,7 +114,7 @@ onUnmounted(() => {
             </button>
           </div>
         </div>
-        <div class="bg-gray-50 dark:bg-gray-900/50 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse">
+        <div class="shrink-0 bg-gray-50 dark:bg-gray-900/50 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse">
           <button
             ref="confirmButtonRef"
             @click="!loading && $emit('confirm')"

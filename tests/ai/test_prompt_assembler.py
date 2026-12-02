@@ -63,10 +63,57 @@ async def test_resolve_prompt_layout_config_fails_closed_for_out_of_range_or_non
 
 
 @pytest.mark.asyncio
-async def test_resolve_prompt_layout_config_fails_closed_for_invalid_values(monkeypatch):
+async def test_resolve_prompt_layout_config_retires_legacy_and_invalid_modes_to_full_rollout(
+    monkeypatch,
+):
+    """legacy 已下线：历史 legacy / 空值 / 非法值一律兼容成 enabled + 100%。
+
+    关键点：``legacy + 非零 rollout`` 这类历史残留（旧界面隐藏滑块但不重置值，
+    「enabled→20→保存→legacy→保存」会留下它）**不能**继续按原比例生效，否则等于
+    在管理员不知情的情况下把新布局放到一部分会话上；要么全量、要么（显式 enabled
+    并拉 0%）完全不生效，不允许中间态。
+    """
+    cases = [
+        {"agent_prompt_layout_mode": "legacy", "agent_prompt_cache_rollout_percent": "0"},
+        {"agent_prompt_layout_mode": "legacy", "agent_prompt_cache_rollout_percent": "20"},
+        {"agent_prompt_layout_mode": "legacy", "agent_prompt_cache_rollout_percent": "100"},
+        {"agent_prompt_layout_mode": "unsupported", "agent_prompt_cache_rollout_percent": "Infinity"},
+        {"agent_prompt_layout_mode": "", "agent_prompt_cache_rollout_percent": "0"},
+    ]
+
+    for values in cases:
+
+        async def fake_get(key, default=None, _values=values):
+            return _values.get(key, default)
+
+        monkeypatch.setattr("app.services.config_service.ConfigService.get", fake_get)
+
+        config = await resolve_prompt_layout_config()
+
+        assert config == PromptLayoutConfig("enabled", 100), values
+        assert (
+            should_use_prompt_cache_layout(config.mode, config.rollout_percent, "conversation-a")
+            is True
+        ), values
+
+
+@pytest.mark.asyncio
+async def test_resolve_prompt_layout_config_defaults_to_enabled_and_full_rollout(monkeypatch):
+    async def fake_get(key, default=None):
+        return default
+
+    monkeypatch.setattr("app.services.config_service.ConfigService.get", fake_get)
+
+    assert await resolve_prompt_layout_config() == PromptLayoutConfig("enabled", 100)
+
+
+@pytest.mark.asyncio
+async def test_resolve_prompt_layout_config_auto_upgrades_legacy_zero_rollout_without_db_migration(
+    monkeypatch,
+):
     values = {
-        "agent_prompt_layout_mode": "unsupported",
-        "agent_prompt_cache_rollout_percent": "Infinity",
+        "agent_prompt_layout_mode": "legacy",
+        "agent_prompt_cache_rollout_percent": "0",
     }
 
     async def fake_get(key, default=None):
@@ -76,18 +123,28 @@ async def test_resolve_prompt_layout_config_fails_closed_for_invalid_values(monk
 
     config = await resolve_prompt_layout_config()
 
-    assert config.mode == "legacy"
-    assert config.rollout_percent == 0
+    assert config == PromptLayoutConfig("enabled", 100)
+    assert should_use_prompt_cache_layout(config.mode, config.rollout_percent, "conversation-a") is True
 
 
 @pytest.mark.asyncio
-async def test_resolve_prompt_layout_config_defaults_to_legacy_and_zero(monkeypatch):
+async def test_resolve_prompt_layout_config_keeps_explicit_enabled_zero_as_circuit_breaker(
+    monkeypatch,
+):
+    values = {
+        "agent_prompt_layout_mode": "enabled",
+        "agent_prompt_cache_rollout_percent": "0",
+    }
+
     async def fake_get(key, default=None):
-        return default
+        return values.get(key, default)
 
     monkeypatch.setattr("app.services.config_service.ConfigService.get", fake_get)
 
-    assert await resolve_prompt_layout_config() == PromptLayoutConfig()
+    config = await resolve_prompt_layout_config()
+
+    assert config == PromptLayoutConfig("enabled", 0)
+    assert should_use_prompt_cache_layout(config.mode, config.rollout_percent, "conversation-a") is False
 
 
 @pytest.mark.asyncio
@@ -114,9 +171,9 @@ async def test_resolve_prompt_layout_config_reads_new_values_concurrently(monkey
 
 
 @pytest.mark.asyncio
-async def test_explicit_legacy_layout_cannot_be_enabled_by_old_boolean_flags(monkeypatch):
+async def test_explicit_observe_layout_cannot_be_enabled_by_old_boolean_flags(monkeypatch):
     values = {
-        "agent_prompt_layout_mode": "legacy",
+        "agent_prompt_layout_mode": "observe",
         "agent_prompt_cache_rollout_percent": "100",
         "agent_prompt_cache_boundary_enabled": "true",
         "agent_prompt_cache_reorder_enabled": "true",
@@ -129,6 +186,7 @@ async def test_explicit_legacy_layout_cannot_be_enabled_by_old_boolean_flags(mon
 
     config = await resolve_prompt_layout_config()
 
+    assert config.mode == "observe"
     assert await resolve_prompt_assembler_flags() == (True, True)
     assert should_use_prompt_cache_layout(config.mode, config.rollout_percent, "conversation-a") is False
 
@@ -137,14 +195,15 @@ def test_prompt_layout_config_is_immutable():
     config = PromptLayoutConfig()
 
     with pytest.raises(FrozenInstanceError):
-        config.mode = "enabled"
+        config.mode = "observe"
 
 
-def test_prompt_layout_uses_enabled_session_bucket_and_fails_closed_without_conversation():
+def test_prompt_layout_uses_enabled_session_bucket_and_supports_stateless_at_full_rollout():
     assert should_use_prompt_cache_layout("enabled", 100, "conversation-a") is True
+    assert should_use_prompt_cache_layout("enabled", 100, "") is True
+    assert should_use_prompt_cache_layout("enabled", 50, "") is False
     assert should_use_prompt_cache_layout("enabled", 0, "conversation-a") is False
     assert should_use_prompt_cache_layout("observe", 100, "conversation-a") is False
-    assert should_use_prompt_cache_layout("enabled", 100, "") is False
 
 
 def test_prompt_layout_session_bucket_is_deterministic():

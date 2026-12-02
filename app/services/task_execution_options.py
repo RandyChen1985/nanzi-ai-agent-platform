@@ -11,6 +11,7 @@ RESOURCE_SCOPE_KEY = "resource_scope"
 THINKING_ENABLE_KEY = "thinking_enable"
 REASONING_EFFORT_KEY = "reasoning_effort"
 TEMPERATURE_KEY = "temperature"
+REQUIRES_TOOL_EXECUTION_KEY = "requires_tool_execution"
 VALID_APPROVAL_MODES = frozenset({"ask", "allow", "deny"})
 VALID_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
 DEFAULT_APPROVAL_MODE = "allow"
@@ -33,6 +34,22 @@ def normalize_model_id(raw: Any) -> Optional[str]:
 def normalize_thinking_enable(raw: Any) -> Optional[bool]:
     """只接受任务 UI 写入的布尔覆盖值，不把字符串隐式转换成布尔值。"""
     return raw if isinstance(raw, bool) else None
+
+
+def normalize_requires_tool_execution(raw: Any) -> Optional[bool]:
+    """只接受布尔覆盖值；未显式提供时返回 None（由调用方采用默认 True）。"""
+    return raw if isinstance(raw, bool) else None
+
+
+def requires_tool_execution_from_task_config(config: Optional[Mapping[str, Any]]) -> bool:
+    """是否强制要求自动任务至少产生一次真实工具调用。
+
+    默认为 True（保持向后兼容，防止查数/巡检类任务空口编造结果）；
+    当任务显式配置 ``requires_tool_execution: false`` 时放行纯文本生成/提醒类任务。
+    """
+    cfg = config if isinstance(config, Mapping) else {}
+    parsed = normalize_requires_tool_execution(cfg.get(REQUIRES_TOOL_EXECUTION_KEY))
+    return True if parsed is None else parsed
 
 
 def normalize_reasoning_effort(raw: Any) -> Optional[str]:

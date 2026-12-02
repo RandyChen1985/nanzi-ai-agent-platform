@@ -1,19 +1,23 @@
 export type SkillFlowBadgeKind = "manual" | "enabled" | "candidate";
+export type SkillFlowScope = "personal" | "global";
 
 export interface SkillFlowBadge {
   key: string;
   label: string;
   description?: string;
   kind: SkillFlowBadgeKind;
+  scope?: SkillFlowScope;
 }
 
 export interface SkillFlowSourceFile {
   type?: string;
   filename: string;
+  scope?: string;
   skillMeta?: {
     id?: string;
     name?: string;
     description?: string;
+    scope?: string;
   };
 }
 
@@ -21,6 +25,34 @@ export interface SkillFlowSourceLog {
   id?: string | number;
   title?: string;
   details?: string;
+  skill_scope?: string;
+}
+
+export function normalizeSkillScope(raw?: string | null): SkillFlowScope | undefined {
+  const value = String(raw || "").trim().toLowerCase();
+  if (!value) return undefined;
+  if (value === "personal" || value === "private" || value === "user") return "personal";
+  if (value === "global" || value === "public" || value === "platform") return "global";
+  return undefined;
+}
+
+export function resolveSkillScopeFromFile(
+  file?: { scope?: string | null; skillMeta?: { scope?: string | null } | null } | null,
+): SkillFlowScope | undefined {
+  if (!file) return undefined;
+  return normalizeSkillScope(file.scope) ?? normalizeSkillScope(file.skillMeta?.scope);
+}
+
+export function skillScopeDisplayLabel(scope?: SkillFlowScope): string {
+  if (scope === "personal") return "个人技能";
+  if (scope === "global") return "平台技能";
+  return "生态技能";
+}
+
+export function skillScopeShortTag(scope?: SkillFlowScope): string {
+  if (scope === "personal") return "个人";
+  if (scope === "global") return "平台";
+  return "";
 }
 
 // 界面与日志统一称「技能」。旧快照（process_timeline 随消息持久化，不会重写）里仍是
@@ -49,20 +81,38 @@ const stripKnownPrefix = (title: string, prefixes: string[]): string | null => {
 
 const extractFlowNameFromDetails = (details?: string): string | null => {
   const match = String(details || "").match(
-    /已识别候选(?:技能|流程)「([^」]+)」|已启用(?:技能|流程)「([^」]+)」/,
+    /已识别候选(?:个人|平台)?(?:技能|流程)「([^」]+)」|已启用(?:个人|平台)?(?:技能|流程)「([^」]+)」/,
   );
   return normalizeSkillLabel(match?.[1] || match?.[2] || "");
 };
 
+const LOG_DETAILS_SCOPE_PREFIX_RE = /(?:匹配|候选|挂载|固定|上一轮)(个人|平台)技能「/;
+
+const extractScopeFromLog = (log: SkillFlowSourceLog): SkillFlowScope | undefined => {
+  const direct = normalizeSkillScope(log.skill_scope);
+  if (direct) return direct;
+  const details = String(log.details || "");
+  // 优先认程序生成的结构化 scope=...，避免技能名自身含「个人技能/平台技能」时误判
+  if (details.includes("scope=personal")) return "personal";
+  if (details.includes("scope=global")) return "global";
+  const prefixMatch = details.match(LOG_DETAILS_SCOPE_PREFIX_RE);
+  if (prefixMatch) {
+    return prefixMatch[1] === "个人" ? "personal" : "global";
+  }
+  return undefined;
+};
+
 const extractLogBadge = (log: SkillFlowSourceLog): SkillFlowBadge | null => {
   const title = String(log.title || "").trim();
+  const scope = extractScopeFromLog(log);
   const enabledName = stripKnownPrefix(title, ENABLED_FLOW_PREFIXES);
   if (enabledName) {
     return {
-      key: `enabled:${normalizedKey(enabledName)}`,
+      key: `enabled:${scope || "any"}:${normalizedKey(enabledName)}`,
       label: enabledName,
       description: log.details,
       kind: "enabled",
+      scope,
     };
   }
 
@@ -70,10 +120,11 @@ const extractLogBadge = (log: SkillFlowSourceLog): SkillFlowBadge | null => {
     || extractFlowNameFromDetails(log.details);
   if (candidateName) {
     return {
-      key: `candidate:${normalizedKey(candidateName)}`,
+      key: `candidate:${scope || "any"}:${normalizedKey(candidateName)}`,
       label: candidateName,
       description: log.details,
       kind: "candidate",
+      scope,
     };
   }
 
@@ -85,12 +136,28 @@ export function buildSkillFlowBadges(
   logs: SkillFlowSourceLog[] = [],
 ): SkillFlowBadge[] {
   const badges: SkillFlowBadge[] = [];
-  const seen = new Set<string>();
 
   const addBadge = (badge: SkillFlowBadge) => {
-    const key = normalizedKey(badge.label);
-    if (!key || seen.has(key)) return;
-    seen.add(key);
+    const labelKey = normalizedKey(badge.label);
+    if (!labelKey) return;
+
+    // 同一名称：
+    // - 两者均有明确 scope 且不同（如显式双挂个人版+平台版）→ 分别展示，不吞并；
+    // - 相同 scope，或其中之一无 scope（兼容历史快照/旧日志）→ 合并并保留更完整的 scope。
+    const existingIdx = badges.findIndex((existing) => {
+      if (normalizedKey(existing.label) !== labelKey) return false;
+      if (existing.scope && badge.scope && existing.scope !== badge.scope) return false;
+      return true;
+    });
+    if (existingIdx >= 0) {
+      // noUncheckedIndexedAccess 下 `badges[idx]` 是 `SkillFlowBadge | undefined`，
+      // 直接 spread 会让 key 退化成可选而通不过类型检查。
+      const existing = badges[existingIdx];
+      if (existing && !existing.scope && badge.scope) {
+        badges[existingIdx] = { ...existing, scope: badge.scope };
+      }
+      return;
+    }
     badges.push(badge);
   };
 
@@ -99,11 +166,13 @@ export function buildSkillFlowBadges(
     .forEach((file) => {
       const label = normalizeSkillLabel(file.filename || file.skillMeta?.name || "");
       if (!label) return;
+      const scope = resolveSkillScopeFromFile(file);
       addBadge({
-        key: `manual:${file.skillMeta?.id || normalizedKey(label)}`,
+        key: `manual:${scope || "any"}:${file.skillMeta?.id || normalizedKey(label)}`,
         label,
         description: file.skillMeta?.description,
         kind: "manual",
+        scope,
       });
     });
 

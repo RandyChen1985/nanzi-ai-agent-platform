@@ -238,6 +238,8 @@ export function createWorkspaceUploadQueue(
           UPLOAD_STATUS_CODES[task.status] +
           task.percent +
           task.loadedBytes +
+          (task.speedBps ?? -1) * 7 +
+          (task.remainingSeconds ?? -1) * 13 +
           (task.storedName ? task.storedName.length : 0) +
           (task.error ? task.error.length + 11 : 0)) %
         2147483647
@@ -366,8 +368,16 @@ export function createWorkspaceUploadQueue(
     ensureTimer()
 
     const settle = (apply: () => void) => {
+      // 取消后立即重试时，controllers 里已换成新一轮的 controller；
+      // 过期旧请求的异步 settle 必须直接丢弃，否则会删掉新 controller 并篡改新任务状态。
+      if (controllers.get(task.id) !== controller) return
       controllers.delete(task.id)
       apply()
+      if (task.status === 'done') {
+        files.delete(task.id)
+        rateBuckets.delete(task.id)
+        lastLoaded.delete(task.id)
+      }
       stopTimerIfIdle()
       notify()
       pump()
@@ -378,6 +388,7 @@ export function createWorkspaceUploadQueue(
         relativePath: task.relativePath,
         signal: controller.signal,
         onProgress: (payload) => {
+          if (controllers.get(task.id) !== controller) return
           const loaded = Math.max(0, Number(payload?.loaded) || 0)
           const total = Number(payload?.total) || task.size || 0
           lastLoaded.set(task.id, loaded)
@@ -388,7 +399,7 @@ export function createWorkspaceUploadQueue(
           ensureTimer()
         },
         onCommit: () => {
-          if (task.status !== 'transferring') return
+          if (controllers.get(task.id) !== controller || task.status !== 'transferring') return
           task.status = 'committing'
           task.percent = 100
           task.speedBps = null

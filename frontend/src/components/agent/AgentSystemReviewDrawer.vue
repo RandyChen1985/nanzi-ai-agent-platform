@@ -315,19 +315,20 @@ const reject = async () => {
               <p v-else-if="!detail" class="text-xs text-slate-400">从左侧选择一条申请。</p>
 
               <div v-else class="space-y-3">
-                <div class="flex items-start gap-3">
+                <div class="flex items-start gap-2.5 sm:gap-3">
                   <button
                     type="button"
-                    class="-ml-1 shrink-0 rounded-md px-1.5 py-1 text-slate-500 transition-colors hover:bg-slate-100 md:hidden"
+                    class="-ml-1 inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 md:hidden"
                     aria-label="返回待审列表"
                     @click="selectedId = ''"
                   >
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
                     </svg>
+                    <span>返回</span>
                   </button>
                   <div class="min-w-0">
-                    <p class="truncate text-lg font-semibold text-slate-900">{{ detail.agent_name }}</p>
+                    <p class="truncate text-base sm:text-lg font-semibold text-slate-900">{{ detail.agent_name }}</p>
                     <p class="mt-1 text-xs text-slate-500">
                       申请人 {{ detail.requested_by_name || '—' }} ·
                       提交于 {{ formatTime(detail.requested_at) }} ·
@@ -354,7 +355,7 @@ const reject = async () => {
                     <div class="border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600">
                       元数据
                     </div>
-                    <dl class="grid grid-cols-[88px_1fr] gap-x-3 gap-y-1.5 px-3 py-2 text-xs">
+                    <dl class="grid grid-cols-[72px_1fr] sm:grid-cols-[88px_1fr] gap-x-3 gap-y-1.5 px-3 py-2 text-xs">
                       <dt class="text-slate-400">显示名称</dt>
                       <dd class="break-all text-slate-700">{{ detail.snapshot.agent?.display_name }}</dd>
                       <dt class="text-slate-400">标识符</dt>
@@ -370,7 +371,7 @@ const reject = async () => {
                     <div class="border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600">
                       版本 v{{ detail.snapshot.version.version_number }} · 模型与工具
                     </div>
-                    <dl class="grid grid-cols-[88px_1fr] gap-x-3 gap-y-1.5 px-3 py-2 text-xs">
+                    <dl class="grid grid-cols-[72px_1fr] sm:grid-cols-[88px_1fr] gap-x-3 gap-y-1.5 px-3 py-2 text-xs">
                       <dt class="text-slate-400">模型</dt>
                       <dd class="text-slate-700">
                         {{ detail.snapshot.version.model_name || '—' }} · 温度
@@ -432,7 +433,7 @@ const reject = async () => {
 
             <div
               v-if="detail"
-              class="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-white px-4 py-3 sm:px-5"
+              class="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-white px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3"
             >
               <span class="mr-auto basis-full text-[11px] leading-relaxed text-slate-400 sm:basis-auto">
                 <template v-if="detail.agent_missing">

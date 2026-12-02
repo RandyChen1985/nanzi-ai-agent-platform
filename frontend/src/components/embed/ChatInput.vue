@@ -22,6 +22,11 @@ import ContextCompactionTimeline from "@/components/chat/ContextCompactionTimeli
 import { formatContextTokens, type ContextUsage } from "@/composables/useContextUsage";
 import { isUserVisibleContextCompaction } from "@/composables/useContextCompactions";
 import { isImageAttachment } from "@/utils/attachmentImages";
+import {
+  resolveSkillScopeFromFile,
+  skillScopeDisplayLabel,
+  skillScopeShortTag,
+} from "@/utils/skillFlowBadges";
 import { DATASET_PORTAL_SYSTEM_COMMAND_ID, KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID } from "@/constants/datasetPortalCommand";
 import { getTemperatureGuidance } from "@/utils/temperatureGuidance";
 import {
@@ -2541,6 +2546,16 @@ const attachedSkillIds = computed(() =>
     .map((f) => String(f.url)),
 );
 
+const attachedSkills = computed(() =>
+  uploadedFiles.value
+    .filter((f) => f.type === "skill")
+    .map((f) => ({
+      id: String(f.url || f.skillMeta?.id || ""),
+      name: String(f.skillMeta?.name || f.filename || ""),
+      scope: resolveSkillScopeFromFile(f) ?? "global",
+    })),
+);
+
 /** 本轮已挂载的元数据集 / 知识库：只读派生，写入统一走 sessionMountChips */
 const attachedMetadataDatasetIds = computed(() => readMetadataDatasetIds(uploadedFiles.value));
 const attachedKnowledgeBaseIds = computed(() => readKnowledgeBaseIds(uploadedFiles.value));
@@ -2820,6 +2835,15 @@ watch(showPlusMenu, (open) => {
   window.dispatchEvent(new CustomEvent("nanzi:composer-overlay-changed"));
 });
 
+// 斜杠命令面板与模型选择面板同样向上弹出、可能落入宿主左缘 64px 热区（含搜索输入框），
+// 开合时一并通知宿主更新让位高度。
+watch(
+  [showCommandMenu, showModelDropdown, () => filteredCommands.value.length],
+  () => {
+    window.dispatchEvent(new CustomEvent("nanzi:composer-overlay-changed"));
+  },
+);
+
 const isImage = isImageAttachment;
 
 const openImagePreview = (url: string) => {
@@ -3058,7 +3082,16 @@ defineExpose({
         <!-- Attachments Preview Bar -->
         <div v-if="uploadedFiles.filter(f => f.type !== 'knowledge_settings').length > 0" class="flex flex-wrap gap-2 px-1 mb-2 max-h-36 overflow-y-auto no-scrollbar py-1">
             <template v-for="(file, idx) in uploadedFiles" :key="idx">
-              <div v-if="file.type !== 'knowledge_settings'" class="relative flex items-center group bg-gray-100/80 dark:bg-gray-800/80 border border-gray-200/30 dark:border-gray-700/30 rounded-lg p-1.5 pr-8 max-w-[200px] transition-all hover:bg-white dark:hover:bg-gray-800 hover:shadow-sm" :title="file.type === 'metadata_dataset' ? `已选择本轮数据集【${file.filename}】，本次提问将优先锁定在此范围内检索。` : ''">
+              <div
+                v-if="file.type !== 'knowledge_settings'"
+                class="relative flex items-center group border rounded-lg p-1.5 pr-8 max-w-[220px] transition-all hover:shadow-sm"
+                :class="file.type === 'skill' && resolveSkillScopeFromFile(file) === 'personal'
+                  ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/60'
+                  : file.type === 'skill' && resolveSkillScopeFromFile(file) === 'global'
+                    ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-200/80 dark:border-blue-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/60'
+                    : 'bg-gray-100/80 dark:bg-gray-800/80 border-gray-200/30 dark:border-gray-700/30 hover:bg-white dark:hover:bg-gray-800'"
+                :title="file.type === 'metadata_dataset' ? `已选择本轮数据集【${file.filename}】，本次提问将优先锁定在此范围内检索。` : (file.type === 'skill' ? `${skillScopeDisplayLabel(resolveSkillScopeFromFile(file))}：${file.skillMeta?.name || file.filename} (${file.url})` : '')"
+              >
                   <!-- Image Preview -->
                   <AttachmentImageThumb
                     v-if="isImage(file)"
@@ -3072,7 +3105,15 @@ defineExpose({
                   <!-- Knowledge Base Icon -->
                   <div v-else-if="file.type === 'knowledge_base'" class="w-8 h-8 rounded bg-emerald-500/10 dark:bg-emerald-500/20 flex items-center justify-center text-emerald-500 text-sm flex-shrink-0 mr-2"><BookOpenIcon class="h-4 w-4" aria-hidden="true" /></div>
                   <!-- Skill Icon -->
-                  <div v-else-if="file.type === 'skill'" class="w-8 h-8 rounded bg-amber-500/10 dark:bg-amber-500/20 flex items-center justify-center text-amber-500 text-sm flex-shrink-0 mr-2 font-mono"><Cog6ToothIcon class="h-4 w-4" aria-hidden="true" /></div>
+                  <div
+                    v-else-if="file.type === 'skill'"
+                    class="w-8 h-8 rounded flex items-center justify-center text-sm flex-shrink-0 mr-2 font-mono"
+                    :class="resolveSkillScopeFromFile(file) === 'personal'
+                      ? 'bg-emerald-600/15 dark:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300'
+                      : resolveSkillScopeFromFile(file) === 'global'
+                        ? 'bg-blue-600/15 dark:bg-blue-500/25 text-blue-600 dark:text-blue-300'
+                        : 'bg-amber-500/10 dark:bg-amber-500/20 text-amber-500'"
+                  ><Cog6ToothIcon class="h-4 w-4" aria-hidden="true" /></div>
                   <!-- Memory Icon -->
                   <div v-else-if="file.type === 'memory'" class="w-8 h-8 rounded bg-primary/10 dark:bg-primary/20 flex items-center justify-center text-primary text-sm flex-shrink-0 mr-2"><CircleStackIcon class="h-4 w-4" aria-hidden="true" /></div>
                   <!-- Server File Icon -->
@@ -3083,10 +3124,24 @@ defineExpose({
                   <div v-else class="w-8 h-8 rounded bg-primary/10 dark:bg-primary/20 flex items-center justify-center text-primary text-sm flex-shrink-0 mr-2"><DocumentIcon class="h-4 w-4" aria-hidden="true" /></div>
                   <!-- Metadata -->
                   <div class="flex-1 min-w-0 flex flex-col">
-                      <span class="text-xs font-bold text-gray-700 dark:text-gray-200 truncate">{{ file.filename }}</span>
-                      <span class="text-[9px] text-gray-400 font-mono">
+                      <div class="flex items-center gap-1 min-w-0">
+                        <span class="text-xs font-bold text-gray-700 dark:text-gray-200 truncate">{{ file.filename }}</span>
+                        <span
+                          v-if="file.type === 'skill' && skillScopeShortTag(resolveSkillScopeFromFile(file))"
+                          class="shrink-0 rounded px-1 py-px text-[8.5px] font-semibold leading-none text-white"
+                          :class="resolveSkillScopeFromFile(file) === 'personal' ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-blue-600 dark:bg-blue-500'"
+                        >{{ skillScopeShortTag(resolveSkillScopeFromFile(file)) }}</span>
+                      </div>
+                      <span
+                        class="text-[9px] font-mono"
+                        :class="file.type === 'skill' && resolveSkillScopeFromFile(file) === 'personal'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : file.type === 'skill' && resolveSkillScopeFromFile(file) === 'global'
+                            ? 'text-blue-700 dark:text-blue-300'
+                            : 'text-gray-400'"
+                      >
                           {{ 
-                            file.type === 'skill' ? '生态技能' : 
+                            file.type === 'skill' ? skillScopeDisplayLabel(resolveSkillScopeFromFile(file)) :
                             file.type === 'knowledge_base' ? '知识库' : 
                             file.type === 'metadata_dataset' ? '数据集' :
                             file.type === 'memory' ? '记忆记录' : 
@@ -3134,6 +3189,7 @@ defineExpose({
 
             <div
               v-if="showCommandMenu && filteredCommands.length > 0 && !isInteractionLocked"
+              data-composer-overlay
               class="absolute bottom-full left-0 right-0 z-[100] mb-2 flex max-h-72 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl animate-fade-in-up dark:border-gray-700 dark:bg-gray-800 sm:max-w-sm"
             >
               <div class="flex items-center justify-between border-b border-gray-100 bg-gray-50 px-3 py-2 dark:border-gray-600 dark:bg-gray-700">
@@ -3963,6 +4019,7 @@ defineExpose({
                                     fill-height
                                     :agent-id="agentId"
                                     :attached-skill-ids="attachedSkillIds"
+                                    :attached-skills="attachedSkills"
                                     @select="mountSkillFromCascade"
                                   />
                                 </div>
@@ -4468,6 +4525,7 @@ defineExpose({
                                 full-width
                                 :agent-id="agentId"
                                 :attached-skill-ids="attachedSkillIds"
+                                :attached-skills="attachedSkills"
                                 @select="mountSkillFromCascade"
                               />
                             </div>
@@ -4957,6 +5015,7 @@ defineExpose({
                     <transition name="slide-up">
                         <div
                           v-show="showModelDropdown"
+                          data-composer-overlay
                           class="z-50 overflow-hidden bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl"
                           :class="isMobileViewport
                             ? 'fixed max-h-[min(70vh,420px)]'

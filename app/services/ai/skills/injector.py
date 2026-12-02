@@ -5,6 +5,7 @@ import asyncio
 from collections import OrderedDict
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -187,12 +188,46 @@ class SkillInjector:
         return False
 
     @staticmethod
+    def _canonical_skill_scope(scope: Optional[str]) -> str:
+        normalized = normalize_skill_scope(scope, source="skill_injector")
+        if is_personal_skill_scope(normalized):
+            return "personal"
+        return "global"
+
+    @staticmethod
+    def _scope_display_label(scope: Optional[str]) -> str:
+        return "个人技能" if SkillInjector._canonical_skill_scope(scope) == "personal" else "平台技能"
+
+    _LOG_DETAILS_SCOPE_PREFIX_RE = re.compile(
+        r"(?:匹配|候选|挂载|固定|上一轮)(个人|平台)技能「"
+    )
+
+    @staticmethod
+    def _extract_scope_from_details(details: str) -> Optional[str]:
+        """从日志详情中提取技能来源。
+
+        必须先看程序写入的结构化标记 ``scope=personal`` / ``scope=global``，
+        再回退到固定前缀模式（如 ``匹配个人技能「``），避免技能名本身含
+        「个人技能」或「平台技能」字样时产生误判。
+        """
+        text = str(details or "")
+        if "scope=personal" in text:
+            return "personal"
+        if "scope=global" in text:
+            return "global"
+        match = SkillInjector._LOG_DETAILS_SCOPE_PREFIX_RE.search(text)
+        if match:
+            return "personal" if match.group(1) == "个人" else "global"
+        return None
+
+    @staticmethod
     def build_skill_injection(
         *,
         skill_name: str,
         skill_id: str,
         description: str,
         full_instruction: Optional[str] = None,
+        scope: Optional[str] = None,
     ) -> str:
         if full_instruction:
             return AgentServicePrompts.skill_full_instruction_block(
@@ -200,11 +235,13 @@ class SkillInjector:
                 skill_id,
                 description,
                 full_instruction,
+                scope=scope,
             )
         return AgentServicePrompts.skill_summary_injection_block(
             skill_name,
             skill_id,
             description,
+            scope=scope,
         )
 
     @staticmethod
@@ -215,6 +252,7 @@ class SkillInjector:
             f"已识别候选技能「{skill_name}」(ID: {skill_id})。"
             "当前仅加载技能摘要；若本轮确需执行，系统会读取完整技能说明后再处理。"
         )
+        detected_scope = SkillInjector._extract_scope_from_details(details)
         is_full_enabled = (
             "已预载完整" in details
             or "可直接按该技能执行" in details
@@ -222,27 +260,39 @@ class SkillInjector:
             or "可直接按该流程执行" in details
         )
         if is_full_enabled:
-            return {
+            chunk: Dict[str, Any] = {
                 "type": "log",
                 "id": f"skill_enabled_{skill_id}",
                 "title": f"已启用技能: {skill_name}",
                 "details": details,
                 "status": "success",
             }
+            if detected_scope:
+                chunk["skill_scope"] = detected_scope
+            return chunk
 
         user_facing_details = details
         if "read_skill_instruction" in user_facing_details:
+            scope_prefix = (
+                "个人技能"
+                if detected_scope == "personal"
+                else ("平台技能" if detected_scope == "global" else "技能")
+            )
+            scope_suffix = f" · scope={detected_scope}" if detected_scope else ""
             user_facing_details = (
-                f"已识别候选技能「{skill_name}」(ID: {skill_id})。"
+                f"已识别候选{scope_prefix}「{skill_name}」(ID: {skill_id}{scope_suffix})。"
                 "当前仅加载技能摘要；若本轮确需执行，系统会读取完整技能说明后再处理。"
             )
-        return {
+        chunk = {
             "type": "log",
             "id": f"skill_candidate_{skill_id}",
             "title": f"已识别候选技能: {skill_name}",
             "details": user_facing_details,
             "status": "success",
         }
+        if detected_scope:
+            chunk["skill_scope"] = detected_scope
+        return chunk
 
     @classmethod
     def resolve_mount_meta(
@@ -493,6 +543,9 @@ class SkillInjector:
         active_skills = cls.drop_disabled_skill_items(active_skills, user_info)
 
         mounted_skill_ids = {s.get("url") for s in active_skills if s.get("url")}
+        # 记录本轮显式挂载技能的 (id, scope, name)，用于口头点名阶段识别同源/跨作用域同名，
+        # 防止用户显式挂载平台版后又在同轮被口头点名自动塞入个人版。
+        mounted_skill_records: List[Tuple[str, str, str]] = []
         # 真正被本轮激活的技能集合（用于统计与会话追问延续）：
         # 显式挂载、口头点名、以及高置信预载全文的扫描技能计入激活；仅摘要候选不计入。
         activated_skill_ids: List[str] = []
@@ -608,18 +661,23 @@ class SkillInjector:
                     if full_instruction:
                         full_loaded_count += 1
 
+                mounted_scope = cls._canonical_skill_scope(skill_scope)
+                mounted_scope_label = cls._scope_display_label(mounted_scope)
+                mounted_skill_records.append((str(skill_id), mounted_scope, str(skill_name or "")))
                 skills_injection.append(
                     cls.build_skill_injection(
                         skill_name=skill_name,
                         skill_id=skill_id,
                         description=description,
                         full_instruction=full_instruction,
+                        scope=mounted_scope,
                     )
                 )
                 activated_skill_ids.append(str(skill_id))
                 logger.info(
-                    "[Skills] Matched mounted skill %s (%s).",
+                    "[Skills] Matched mounted skill %s (scope=%s, %s).",
                     skill_id,
+                    mounted_scope,
                     "full instruction preloaded" if full_instruction else "summary only",
                 )
                 # 会话固定技能（不在单条消息 files 中）或因上限降级为仅摘要的挂载技能，
@@ -631,15 +689,33 @@ class SkillInjector:
                 ):
                     if full_instruction:
                         details_msg = (
-                            f"已加载会话固定技能「{skill_name}」(ID: {skill_id})。"
+                            f"已加载会话固定{mounted_scope_label}「{skill_name}」(ID: {skill_id} · scope={mounted_scope})。"
                             "已预载完整 SKILL.md 指令，本轮可直接按该技能执行。"
                         )
                     else:
                         details_msg = (
-                            f"已加载挂载技能「{skill_name}」(ID: {skill_id})摘要。"
+                            f"已加载挂载{mounted_scope_label}「{skill_name}」(ID: {skill_id} · scope={mounted_scope})摘要。"
                             "受单轮预载数量上限约束，正文未预载；执行前将通过 read_skill_instruction 读取全文。"
                         )
                     skills_log_callback(skill_id, skill_name, details_msg)
+
+        lineage_loaded = False
+        lineage_cache: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None
+
+        async def _get_lineage() -> Optional[Dict[str, Dict[str, Dict[str, Any]]]]:
+            nonlocal lineage_loaded, lineage_cache
+            if not lineage_loaded:
+                lineage_loaded = True
+                try:
+                    from app.services.skill_publication_service import (
+                        load_user_published_skill_lineage_safe,
+                    )
+
+                    lineage_cache = await load_user_published_skill_lineage_safe(user_info)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("[Skills] 加载发布血缘失败，回退按名称折叠: %s", exc)
+                    lineage_cache = None
+            return lineage_cache
 
         # 仅当「有效的会话固定技能范围」存在时才跳过口头点名：
         # 1) 显式挂载了 A、同时在提问里口头点名 B → 两者都应注入（不因挂载 A 而丢掉 B）；
@@ -650,6 +726,8 @@ class SkillInjector:
         if clean_user_query and not has_active_scoped_skills:
             try:
                 from app.services.ai.skill_resolver import (
+                    _lineage_family_key,
+                    _normalize as _normalize_skill_text,
                     load_skill_md_content,
                     resolve_skills_from_query,
                     skill_filter_kwargs_from_config,
@@ -657,16 +735,60 @@ class SkillInjector:
 
                 skill_filter = skill_filter_kwargs_from_config(agent_config)
                 skill_filter["excluded_skill_ids"] = forbidden_skill_ids
+                lineage = await _get_lineage()
+
+                mounted_family_keys: Set[str] = set()
+                mounted_name_scopes: Dict[str, Set[str]] = {}
+                for m_id, m_scope, m_name in mounted_skill_records:
+                    fam = _lineage_family_key({"id": m_id, "scope": m_scope}, lineage)
+                    if fam:
+                        mounted_family_keys.add(fam)
+                    m_name_key = _normalize_skill_text(m_name)
+                    if len(m_name_key) >= 2:
+                        mounted_name_scopes.setdefault(m_name_key, set()).add(m_scope)
+
                 for skill_meta in resolve_skills_from_query(
                     clean_user_query,
                     user_info=user_info,
+                    lineage=lineage,
                     **skill_filter,
                 ):
                     skill_id = skill_meta.get("id")
                     if not skill_id or skill_id in mounted_skill_ids:
                         continue
+                    resolved_scope = cls._canonical_skill_scope(skill_meta.get("scope"))
+                    resolved_family = _lineage_family_key(
+                        {"id": str(skill_id), "scope": resolved_scope},
+                        lineage,
+                    )
+                    if resolved_family and resolved_family in mounted_family_keys:
+                        logger.debug(
+                            "[Skills] Skip auto-resolved sibling %s (scope=%s): same lineage already explicitly mounted.",
+                            skill_id,
+                            resolved_scope,
+                        )
+                        continue
+                    resolved_name_key = _normalize_skill_text(skill_meta.get("name") or "")
+                    if (
+                        len(resolved_name_key) >= 2
+                        and resolved_name_key in mounted_name_scopes
+                        and any(s != resolved_scope for s in mounted_name_scopes[resolved_name_key])
+                    ):
+                        logger.debug(
+                            "[Skills] Skip auto-resolved sibling %s (scope=%s): same-name skill already explicitly mounted.",
+                            skill_id,
+                            resolved_scope,
+                        )
+                        continue
                     skill_name = skill_meta.get("name") or skill_id
                     description = skill_meta.get("description") or ""
+                    resolved_scope_label = cls._scope_display_label(resolved_scope)
+                    folded_ids = skill_meta.get("folded_sibling_ids") or []
+                    fold_hint = (
+                        f"；已自动折叠同源副本 {', '.join(str(x) for x in folded_ids)}"
+                        if folded_ids
+                        else ""
+                    )
                     full_instruction = None
                     if cls.should_preload_skill_full_instruction(
                         match_source=str(skill_meta.get("match_source") or "mention"),
@@ -690,21 +812,27 @@ class SkillInjector:
                             skill_id=skill_id,
                             description=description,
                             full_instruction=full_instruction,
+                            scope=resolved_scope,
                         )
                     )
                     mounted_skill_ids.add(skill_id)
                     activated_skill_ids.append(str(skill_id))
                     logger.info(
-                        "[Skills] Auto-resolved skill %s from query (%s).",
+                        "[Skills] Auto-resolved skill %s from query (scope=%s, %s).",
                         skill_id,
+                        resolved_scope,
                         "full instruction preloaded" if full_instruction else "summary only",
                     )
                     if skills_log_callback:
-                        details_msg = ""
                         if full_instruction:
                             details_msg = (
-                                f"已从本轮问题匹配「{skill_name}」(ID: {skill_id})。"
+                                f"已从本轮问题匹配{resolved_scope_label}「{skill_name}」(ID: {skill_id} · scope={resolved_scope}{fold_hint})。"
                                 "已预载完整 SKILL.md 指令，本轮可直接按该技能执行。"
+                            )
+                        else:
+                            details_msg = (
+                                f"已识别候选{resolved_scope_label}「{skill_name}」(ID: {skill_id} · scope={resolved_scope}{fold_hint})。"
+                                "当前仅加载技能摘要；若本轮确需执行，系统会读取完整技能说明后再处理。"
                             )
                         skills_log_callback(skill_id, skill_name, details_msg)
             except Exception as resolve_err:
@@ -753,12 +881,14 @@ class SkillInjector:
 
                         scanned_skills = []
                         if should_scan_skills_for_query(clean_user_query):
+                            lineage = await _get_lineage()
                             scanned_skills = scan_relevant_skills(
                                 clean_user_query,
                                 user_info=user_info,
                                 exclude_ids=mounted_skill_ids,
                                 max_results=max_scan_results,
                                 min_score=min_score,
+                                lineage=lineage,
                                 **skill_filter,
                             )
                         scanned_skills = scanned_skills[:max_scan_results]
@@ -770,6 +900,14 @@ class SkillInjector:
                             skill_name = skill_meta.get("name") or skill_id
                             description = skill_meta.get("description") or ""
                             match_score = skill_meta.get("match_score")
+                            scanned_scope = cls._canonical_skill_scope(skill_meta.get("scope"))
+                            scanned_scope_label = cls._scope_display_label(scanned_scope)
+                            folded_ids = skill_meta.get("folded_sibling_ids") or []
+                            fold_hint = (
+                                f"；已自动折叠同源副本 {', '.join(str(x) for x in folded_ids)}"
+                                if folded_ids
+                                else ""
+                            )
                             full_instruction = None
                             if cls.should_preload_skill_full_instruction(
                                 match_source=str(skill_meta.get("match_source") or "scan"),
@@ -793,14 +931,16 @@ class SkillInjector:
                                     skill_id=skill_id,
                                     description=description,
                                     full_instruction=full_instruction,
+                                    scope=scanned_scope,
                                 )
                             )
                             mounted_skill_ids.add(skill_id)
                             if full_instruction:
                                 activated_skill_ids.append(str(skill_id))
                             logger.info(
-                                "[Skills] Scanned skill %s from query (score=%s, %s).",
+                                "[Skills] Scanned skill %s from query (scope=%s, score=%s, %s).",
                                 skill_id,
+                                scanned_scope,
                                 match_score,
                                 "full instruction preloaded"
                                 if full_instruction
@@ -814,12 +954,12 @@ class SkillInjector:
                                 )
                                 if full_instruction:
                                     details_msg = (
-                                        f"已根据本轮问题扫描技能库并匹配「{skill_name}」(ID: {skill_id}){score_hint}。"
+                                        f"已根据本轮问题扫描技能库并匹配{scanned_scope_label}「{skill_name}」(ID: {skill_id} · scope={scanned_scope}{fold_hint}){score_hint}。"
                                         "已预载完整 SKILL.md 指令，本轮可直接按该技能执行。"
                                     )
                                 else:
                                     details_msg = (
-                                        f"已根据本轮问题扫描技能库并匹配「{skill_name}」(ID: {skill_id}){score_hint}。"
+                                        f"已根据本轮问题扫描技能库并匹配{scanned_scope_label}「{skill_name}」(ID: {skill_id} · scope={scanned_scope}{fold_hint}){score_hint}。"
                                         f"已注入摘要；模型须调用 read_skill_instruction 读取 SKILL.md 全文后再执行。"
                                     )
                                 skills_log_callback(skill_id, skill_name, details_msg)
@@ -854,25 +994,29 @@ class SkillInjector:
                             continue
                         skill_name = meta.get("name") or skill_id
                         description = meta.get("description") or ""
+                        followup_scope = cls._canonical_skill_scope(meta.get("scope"))
+                        followup_scope_label = cls._scope_display_label(followup_scope)
                         skills_injection.append(
                             cls.build_skill_injection(
                                 skill_name=skill_name,
                                 skill_id=skill_id,
                                 description=description,
                                 full_instruction=None,
+                                scope=followup_scope,
                             )
                         )
                         mounted_skill_ids.add(skill_id)
                         logger.info(
-                            "[Skills] Carried over recent session skill %s (summary only) for follow-up.",
+                            "[Skills] Carried over recent session skill %s (scope=%s, summary only) for follow-up.",
                             skill_id,
+                            followup_scope,
                         )
                         if skills_log_callback:
                             skills_log_callback(
                                 skill_id,
                                 skill_name,
                                 (
-                                    f"检测到紧邻追问，延续上一轮技能「{skill_name}」(ID: {skill_id})摘要；"
+                                    f"检测到紧邻追问，延续上一轮{followup_scope_label}「{skill_name}」(ID: {skill_id} · scope={followup_scope})摘要；"
                                     "若本轮需继续按该技能执行，模型将调用 read_skill_instruction 读取全文。"
                                 ),
                             )

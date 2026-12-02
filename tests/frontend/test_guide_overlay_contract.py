@@ -135,11 +135,6 @@ def test_every_full_screen_overlay_sits_inside_a_teleport():
             # 时引用了这串 class），不是真实节点，不能算违规。
             if line.strip().startswith(("*", "//", "/*", "<!--")):
                 continue
-            # 移动端页面内抽屉遮罩（`md:hidden`）必须留在页面内：Dashboard 的左缘手势
-            # 拦截 `isCoveredByOverlay()` 依赖事件从页面内冒泡，Teleport 到 body 会切断
-            # 这条链路，反而制造新 bug。它只在手机端渲染，也不承担「遮满桌面视口」的职责。
-            if "md:hidden" in line:
-                continue
             prefix = text[: match.start()]
             if prefix.count("<Teleport") <= prefix.count("</Teleport>"):
                 missing.append(f"{path.relative_to(ROOT)}:{prefix.count(chr(10)) + 1}")
@@ -202,11 +197,6 @@ def _unteleported_masked_overlays(paths):
             # 拖拽守护层：`v-if="isResizing"` + `cursor-col-resize` 的透明拦截层，
             # 用于拖拽时屏蔽 iframe/文本选择，没有蒙层、不承担遮挡职责。
             if "cursor-col-resize" in cls or "cursor-row-resize" in cls:
-                continue
-            # 移动端页面内抽屉遮罩（`md:hidden`）：Teleport 到 body 会切断 Dashboard
-            # 左缘手势拦截所依赖的页面内冒泡（见 `isCoveredByOverlay`），桌面端又不渲染，
-            # 因此这类全屏层不该被要求 Teleport。
-            if "md:hidden" in cls:
                 continue
             prefix = text[: match.start()]
             # `Teleport` 与 `teleport` 都是合法写法，必须大小写不敏感地统计——

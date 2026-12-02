@@ -97,8 +97,9 @@ onUnmounted(() => document.removeEventListener('keydown', handleKeydown, true))
 </script>
 
 <template>
-  <div v-if="visible" class="fixed inset-0 z-[70] flex justify-end">
-    <div class="absolute inset-0 bg-gray-900/30 backdrop-blur-sm" @click="emit('close')"></div>
+  <Teleport to="body">
+    <div v-if="visible" class="fixed inset-0 z-[100] flex justify-end">
+      <div class="absolute inset-0 bg-gray-900/30 backdrop-blur-sm" @click="emit('close')"></div>
 
     <div
       role="dialog"
@@ -194,11 +195,12 @@ onUnmounted(() => document.removeEventListener('keydown', handleKeydown, true))
         </ul>
       </div>
 
-      <p class="border-t border-gray-100 bg-slate-50/60 px-4 py-2.5 text-[10px] leading-relaxed text-slate-400">
+      <p class="border-t border-gray-100 bg-slate-50/60 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-[10px] leading-relaxed text-slate-400">
         「生效」= 智能体已启用、版本已发布，且勾选了该服务已发布的工具；停用服务或下线工具后，这些智能体将立即不可用。
       </p>
     </div>
   </div>
+  </Teleport>
 </template>
 
 <style scoped>

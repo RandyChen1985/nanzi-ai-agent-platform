@@ -506,29 +506,63 @@ async def list_available_skills(
         allowed = list(getattr(ctx, "skills", None) or []) if ctx else []
         forbidden_skill_ids = await get_forbidden_skill_ids()
 
+        from app.services.skill_publication_service import (
+            load_user_published_skill_lineage_safe,
+        )
+
         metas = list_skill_metas(
             user_info=user_info,
             skills_custom=skills_custom,
             allowed_global_skills=allowed if skills_custom else None,
             excluded_skill_ids=forbidden_skill_ids,
         )
+        lineage = await load_user_published_skill_lineage_safe(user_info)
+        personal_to_platform = lineage.get("personal_to_platform") or {}
+        platform_to_personal = lineage.get("platform_to_personal") or {}
+
         visible = []
         for meta in metas:
             if not is_skill_enabled(meta):
                 continue
-            visible.append(
-                {
-                    "id": meta.get("id"),
-                    "name": meta.get("name") or meta.get("id"),
-                    "description": meta.get("description") or "",
-                    "scope": meta.get("scope") or "global",
-                }
-            )
+            skill_id = str(meta.get("id") or "")
+            scope = meta.get("scope") or "global"
+            entry: dict[str, Any] = {
+                "id": skill_id,
+                "name": meta.get("name") or skill_id,
+                "description": meta.get("description") or "",
+                "scope": scope,
+            }
+            if scope == "personal":
+                pub_info = personal_to_platform.get(skill_id)
+                if pub_info:
+                    entry["published_platform_skill_id"] = pub_info["platform_skill_id"]
+                    if pub_info.get("publication_version") is not None:
+                        entry["published_version"] = pub_info["publication_version"]
+            else:
+                src_info = platform_to_personal.get(skill_id)
+                if src_info:
+                    entry["source_personal_skill_id"] = src_info["source_personal_skill_id"]
+                    if src_info.get("publication_version") is not None:
+                        entry["publication_version"] = src_info["publication_version"]
+            visible.append(entry)
 
         needle = str(keyword or "").strip().lower()
         page_size = _coerce_skill_list_limit(limit)
         matched = [item for item in visible if _skill_matches_keyword(item, needle)]
+        # 个人技能排在同源平台技能之前，降低模型默认误选旧版平台副本的概率
+        matched.sort(key=lambda item: 0 if item.get("scope") == "personal" else 1)
         page = matched[:page_size]
+
+        page_personal_ids = {
+            str(item.get("id") or "")
+            for item in page
+            if item.get("scope") == "personal" and item.get("id")
+        }
+        has_sibling_pair = any(
+            item.get("scope") == "global"
+            and item.get("source_personal_skill_id") in page_personal_ids
+            for item in page
+        )
 
         payload: dict = {
             "total": len(matched),
@@ -538,17 +572,25 @@ async def list_available_skills(
         }
         if needle:
             payload["keyword"] = needle
+        notes: list[str] = []
         if payload["truncated"]:
-            payload["note"] = (
+            notes.append(
                 f"另有 {len(matched) - len(page)} 个技能未展示；请用 keyword 收窄或调大 "
                 f"limit（最大 {_SKILL_LIST_LIMIT_MAX}）再查，未展示不等于不存在。"
             )
         elif not matched:
-            payload["note"] = (
+            notes.append(
                 f"没有技能匹配 keyword={needle!r}；可去掉 keyword 查看全部技能。"
                 if needle
                 else "当前会话没有可见技能。"
             )
+        if has_sibling_pair:
+            notes.append(
+                "带 source_personal_skill_id 的平台技能由当前用户的个人技能发布生成；"
+                "除非用户明确要求使用平台/线上版，否则优先选用对应的 scope=personal 版本。"
+            )
+        if notes:
+            payload["note"] = " ".join(notes)
         return json.dumps(payload, ensure_ascii=False)
     except Exception as e:
         return f"错误：列出技能失败，原因: {str(e)}"

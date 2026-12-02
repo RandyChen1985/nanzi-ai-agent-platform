@@ -140,9 +140,22 @@ const finishEdgeSwipe = (open: boolean) => {
  * 顶栏、内容区都是 relative，不会误判）。
  */
 const isCoveredByOverlay = (target: EventTarget | null): boolean => {
-  let node = target as HTMLElement | null;
+  let node = (target instanceof Element ? target : (target as Node | null)?.parentElement) as HTMLElement | null;
   while (node && node !== document.body) {
     if (window.getComputedStyle(node).position === "fixed") return true;
+    node = node.parentElement;
+  }
+  return false;
+};
+
+/** 触摸链路内是否存在已经向右滚出的横向滚动容器：用户右滑归位时不应被抢成打开侧栏 */
+const isInsideHorizontalScroller = (target: EventTarget | null): boolean => {
+  let node = (target instanceof Element ? target : (target as Node | null)?.parentElement) as HTMLElement | null;
+  while (node && node !== document.body) {
+    if (node.scrollLeft > 0 && node.scrollWidth > node.clientWidth) {
+      const overflowX = window.getComputedStyle(node).overflowX;
+      if (overflowX === "auto" || overflowX === "scroll") return true;
+    }
     node = node.parentElement;
   }
   return false;
@@ -156,6 +169,8 @@ const onEdgeSwipeStart = (event: TouchEvent) => {
   if (touch.clientX > EDGE_SWIPE_ZONE) return;
   // 有浮层盖着就别接管，见 isCoveredByOverlay 的注释
   if (isCoveredByOverlay(event.target)) return;
+  // 横向滚动容器尚未滚回最左端时，右滑先还给容器本身
+  if (isInsideHorizontalScroller(event.target)) return;
   edgeStartX = touch.clientX;
   edgeStartY = touch.clientY;
   edgeAxisLocked = false;
@@ -233,10 +248,26 @@ const handleTopbarToggle = () => {
  * 只判定 touchend 的纵向位移、不 preventDefault，所以点 ☰ / 通知 / 主题这些按钮不受影响。
  */
 let headerTouchStartY = 0;
+let headerSwipeArmed = false;
 const onHeaderTouchStart = (event: TouchEvent) => {
-  headerTouchStartY = event.touches[0]?.clientY ?? 0;
+  const target = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement;
+  const headerEl = event.currentTarget as HTMLElement | null;
+  const touch = event.touches[0];
+  // 铃铛通知面板直接渲染在 header 子树内：在通知列表里向上滑翻页不能把整个顶栏连带通知一起关掉
+  if (!touch || target?.closest(".notification-panel")) {
+    headerSwipeArmed = false;
+    return;
+  }
+  if (headerEl && touch.clientY > headerEl.getBoundingClientRect().bottom + 4) {
+    headerSwipeArmed = false;
+    return;
+  }
+  headerTouchStartY = touch.clientY;
+  headerSwipeArmed = true;
 };
 const onHeaderTouchEnd = (event: TouchEvent) => {
+  if (!headerSwipeArmed) return;
+  headerSwipeArmed = false;
   if (!isMobile.value || !isChatRoute.value) return;
   const dy = (event.changedTouches[0]?.clientY ?? headerTouchStartY) - headerTouchStartY;
   if (dy <= -24) chatChromeOpen.value = false;
@@ -747,6 +778,8 @@ onUnmounted(() => {
 
 // 监听路由变化，移动端下自动收起侧边栏
 watch(() => route.path, async () => {
+  // 路由切换时立刻掐掉在途手势与排队 rAF，避免下一帧把遮罩顶回半开状态
+  finishEdgeSwipe(false);
   await nextTick();
   if (dashboardContentRef.value) {
     dashboardContentRef.value.scrollTop = 0;
@@ -798,6 +831,7 @@ const toggleSidebar = () => {
 /** 跨越断点时同步移动端标记；切回桌面态顺带收起抽屉 */
 const handleBreakpointChange = (event: MediaQueryListEvent) => {
   isMobile.value = !event.matches;
+  finishEdgeSwipe(false);
   if (!isMobile.value) {
     showMobileSidebar.value = false;
   }
@@ -815,6 +849,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  finishEdgeSwipe(false);
   window.removeEventListener('nanzi-mobile-nav-swipe', handleNavSwipe);
   window.removeEventListener('nanzi-mobile-nav-end', handleNavEnd);
   window.removeEventListener('nanzi-mobile-topbar-toggle', handleTopbarToggle);
@@ -994,7 +1029,7 @@ onMounted(() => {
       v-if="isMobile && (showMobileSidebar || navSwipeProgress >= 0)" 
       class="fixed inset-0 bg-black/50 z-40 transition-opacity backdrop-blur-sm"
       :style="navScrimStyle"
-      @click="showMobileSidebar = false"
+      @click="finishEdgeSwipe(false)"
     ></div>
 
     <!-- Sidebar -->

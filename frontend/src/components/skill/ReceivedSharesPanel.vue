@@ -182,9 +182,9 @@ onMounted(() => {
       <article
         v-for="item in items"
         :key="item.id"
-        class="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm transition-colors hover:border-primary/20 dark:border-gray-700 dark:bg-gray-900"
+        class="rounded-2xl border border-gray-200 bg-white p-3.5 shadow-sm transition-colors hover:border-primary/20 sm:p-4 dark:border-gray-700 dark:bg-gray-900"
       >
-        <div class="flex items-start justify-between gap-3">
+        <div class="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
               <h3 class="truncate font-bold text-gray-900 dark:text-gray-100">{{ item.name }}</h3>
@@ -198,13 +198,13 @@ onMounted(() => {
               <span class="font-mono text-[10px] text-gray-400 dark:text-gray-500">（{{ item.source_skill_id }}）</span>
             </p>
           </div>
-          <div class="shrink-0 text-right text-[11px] text-gray-400 dark:text-gray-500">
+          <div class="flex shrink-0 flex-wrap items-center gap-x-2 text-[11px] text-gray-400 sm:block sm:text-right dark:text-gray-500">
             <div>{{ item.file_count ?? 0 }} 个文件 · {{ formatSize(item.total_size) }}</div>
             <div>{{ formatDateTime(item.created_at) }}</div>
           </div>
         </div>
 
-        <p class="mt-3 line-clamp-2 text-sm text-gray-600 dark:text-gray-300">{{ item.description || '暂无描述' }}</p>
+        <p class="mt-2.5 line-clamp-2 text-xs leading-relaxed text-gray-600 sm:mt-3 sm:text-sm dark:text-gray-300">{{ item.description || '暂无描述' }}</p>
         <blockquote
           v-if="item.message"
           class="mt-2 rounded-lg border-l-2 border-primary/20 bg-primary/5 px-3 py-1.5 text-xs text-primary-dark dark:border-primary-dark dark:bg-primary-dark/30 dark:text-primary-hover"
@@ -212,11 +212,14 @@ onMounted(() => {
           {{ item.message }}
         </blockquote>
 
-        <div class="mt-3 flex items-center justify-end gap-2">
+        <div
+          class="mt-3 gap-2"
+          :class="item.status === 'PENDING' ? 'grid grid-cols-[1fr_1.8fr] sm:flex sm:items-center sm:justify-end' : 'flex items-center justify-end'"
+        >
           <template v-if="item.status === 'PENDING'">
             <button
               type="button"
-              class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+              class="rounded-lg border border-gray-200 px-3 py-2 text-xs text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-50 sm:py-1.5 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
               :disabled="actingId === item.id"
               @click="requestReject(item)"
             >
@@ -224,7 +227,7 @@ onMounted(() => {
             </button>
             <button
               type="button"
-              class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+              class="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 sm:py-1.5"
               :disabled="actingId === item.id"
               @click="accept(item)"
             >
@@ -234,7 +237,7 @@ onMounted(() => {
           <button
             v-else-if="item.accepted_skill_id"
             type="button"
-            class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300 dark:hover:bg-emerald-900/40"
+            class="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 sm:w-auto sm:py-1.5 dark:border-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300 dark:hover:bg-emerald-900/40"
             @click="emit('go-mine', item.accepted_skill_id || item.source_skill_id)"
           >
             去我的技能看看（{{ item.accepted_skill_id }}）

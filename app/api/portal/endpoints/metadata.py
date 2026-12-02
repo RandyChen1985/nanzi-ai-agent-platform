@@ -1728,7 +1728,11 @@ async def get_cron_inspection_config(conn: AsyncSession = Depends(get_db_session
         task.id, cron_expr=task.cron_expr, status=task.status
     )
     task_cfg = task.config if isinstance(task.config, dict) else {}
-    metrics = task_cfg.get("metrics", {})
+    # 调度器统一写入 config["task_metrics"]；向下兼容历史可能残留的 config["metrics"]
+    metrics = task_cfg.get("task_metrics")
+    if not isinstance(metrics, dict):
+        legacy_metrics = task_cfg.get("metrics")
+        metrics = legacy_metrics if isinstance(legacy_metrics, dict) else {}
     channels = list(task_cfg.get("notification_channels") or ["portal"])
     if "portal" not in channels:
         channels.insert(0, "portal")
@@ -1795,12 +1799,26 @@ async def update_cron_inspection_config(
     }
 
     if task:
-        existing_metrics = (task.config or {}).get("metrics", {}) if isinstance(task.config, dict) else {}
-        task_config["metrics"] = existing_metrics
+        existing_cfg = dict(task.config) if isinstance(task.config, dict) else {}
+        existing_metrics = existing_cfg.get("task_metrics")
+        if not isinstance(existing_metrics, dict):
+            legacy_metrics = existing_cfg.get("metrics")
+            existing_metrics = legacy_metrics if isinstance(legacy_metrics, dict) else None
+        # 保留既有任务配置（超时、重试、task_metrics 等），避免保存巡检配置时抹掉调度指标
+        merged_config = {
+            **existing_cfg,
+            "task_type": "metadata_inspection",
+            "is_system": True,
+            "notification_channels": channels,
+        }
+        merged_config.pop("metrics", None)
+        if existing_metrics is not None:
+            merged_config["task_metrics"] = existing_metrics
         task.cron_expr = payload.cron_expr.strip()
         task.status = 1 if payload.enabled else 0
-        task.config = task_config
-        task.updated_at = datetime.now()
+        task.config = merged_config
+        from app.services.platform_timezone import platform_now_naive
+        task.updated_at = platform_now_naive()
         await conn.commit()
         await conn.refresh(task)
     else:
@@ -1824,7 +1842,10 @@ async def update_cron_inspection_config(
     next_run = scheduler_service.get_next_run_time(
         task.id, cron_expr=task.cron_expr, status=task.status
     )
-    metrics = (task.config or {}).get("metrics", {}) if isinstance(task.config, dict) else {}
+    saved_cfg = task.config if isinstance(task.config, dict) else {}
+    metrics = saved_cfg.get("task_metrics")
+    if not isinstance(metrics, dict):
+        metrics = {}
 
     return CronInspectionConfigResponse(
         enabled=(task.status == 1),

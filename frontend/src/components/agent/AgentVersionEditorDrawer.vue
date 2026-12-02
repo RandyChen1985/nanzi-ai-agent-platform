@@ -668,10 +668,10 @@ const externalCreationMissingFields = computed(() => {
 
       <div class="absolute inset-y-0 right-0 w-full max-w-4xl bg-white shadow-2xl flex flex-col version-editor-drawer">
         <!-- Header -->
-        <div class="px-6 py-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between flex-shrink-0">
+        <div class="px-3.5 py-3 sm:px-6 sm:py-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between gap-2 flex-shrink-0">
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
-              <h2 class="text-lg font-bold text-gray-900 truncate">
+              <h2 class="text-base sm:text-lg font-bold text-gray-900 truncate">
                 {{ isCreatingAgent ? '新建智能体' : `版本配置 · V${versionForm.version_number || 'New'}` }}
               </h2>
               <span class="text-[10px] font-bold px-2 py-0.5 rounded-full border" :class="versionStatusClass">
@@ -686,7 +686,8 @@ const externalCreationMissingFields = computed(() => {
           <button
             type="button"
             @click="emit('close')"
-            class="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors"
+            class="shrink-0 p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors"
+            aria-label="关闭版本配置"
           >
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -695,7 +696,7 @@ const externalCreationMissingFields = computed(() => {
         </div>
 
         <!-- Stepper -->
-        <div class="px-6 py-3 border-b border-gray-100 bg-white flex-shrink-0">
+        <div class="px-3.5 py-2.5 sm:px-6 sm:py-3 border-b border-gray-100 bg-white flex-shrink-0">
           <!-- 移动端：整条步骤条换成「当前步骤 + 进度点」。
                原来那一排按钮在 375px 下每个只剩十几个像素宽，标题被压成
                一个字一行（智能体信息竖着排下来），比没有还难读。 -->
@@ -782,7 +783,7 @@ const externalCreationMissingFields = computed(() => {
         </div>
 
         <!-- Body -->
-        <div class="flex-1 overflow-y-auto min-h-0 px-6 py-5 version-editor-body">
+        <div class="flex-1 overflow-y-auto min-h-0 px-3.5 py-4 sm:px-6 sm:py-5 version-editor-body">
           <!-- Step 1: Agent information (first-time creation only) -->
           <div v-if="versionConfigStep === 'agent'" class="space-y-5 max-w-3xl">
             <div>
@@ -2008,57 +2009,70 @@ const externalCreationMissingFields = computed(() => {
           </div>
         </div>
 
-        <!-- Footer -->
-        <div class="px-6 py-4 border-t border-gray-200 bg-gray-50 flex items-center justify-between gap-3 flex-shrink-0">
-          <div v-if="!canEditVersion" class="text-xs text-amber-700 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-100">
+        <!-- Footer：移动端改为两行吸底 + 安全区，避免 390px 下最后一步多按钮冲出右边界 -->
+        <div class="px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4 border-t border-gray-200 bg-gray-50 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3 flex-shrink-0">
+          <div v-if="!canEditVersion" class="w-full sm:w-auto text-xs text-amber-700 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-100">
             <template v-if="selectedAgent?.can_edit_versions === false">只读模式：当前账号无编辑权限</template>
             <template v-else-if="versionForm.status === 'PUBLISHED'">当前为已发布版本，如需修改请克隆新版本</template>
             <template v-else>当前版本不可编辑</template>
           </div>
-          <div v-else class="flex-1">
+          <div
+            v-else-if="externalCreationMissingFields.length > 0 || versionConfigIncompleteHint || (isLastStep() && !canPublishLocalVersion && agentForm.engine_type === 'LOCAL')"
+            class="w-full sm:flex-1 space-y-1"
+          >
             <p v-if="externalCreationMissingFields.length > 0" class="text-xs font-medium text-amber-700">
               请先填写：{{ externalCreationMissingFields.join('、') }}
             </p>
             <p v-else-if="versionConfigIncompleteHint" class="text-xs font-medium text-amber-700">
               {{ versionConfigIncompleteHint }}
             </p>
+            <!-- 系统级所有者在这里只能存草稿，不给一句引导会在页脚卡住：
+                 卡片上有说明，但用户进到编辑器里就看不到了 -->
+            <p
+              v-if="isLastStep() && !canPublishLocalVersion && agentForm.engine_type === 'LOCAL'"
+              class="text-[11px] leading-snug text-gray-500"
+            >
+              系统级智能体的线上基线由管理员变更：保存草稿后到「配置与发布」里提交上线申请。
+            </p>
           </div>
+          <div v-else class="hidden sm:block sm:flex-1"></div>
 
-          <div class="flex items-center gap-2">
-            <button type="button" @click="emit('close')" class="px-4 py-2 text-sm text-gray-500 hover:text-gray-700 font-medium">取消</button>
-            <button v-if="!isFirstStep()" type="button" @click="emit('prevStep')" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-white font-medium text-gray-700">上一步</button>
+          <div class="flex flex-wrap sm:flex-nowrap w-full sm:w-auto items-center justify-end gap-2">
+            <button
+              type="button"
+              @click="emit('close')"
+              class="shrink-0 px-3 py-2 sm:px-4 text-sm text-gray-500 hover:text-gray-700 font-medium whitespace-nowrap"
+            >取消</button>
+            <button
+              v-if="!isFirstStep()"
+              type="button"
+              @click="emit('prevStep')"
+              class="flex-auto sm:flex-none px-3 py-2 sm:px-4 text-sm border border-gray-200 bg-white rounded-lg hover:bg-gray-50 font-medium text-gray-700 text-center whitespace-nowrap"
+            >上一步</button>
             <button
               v-if="!isLastStep()"
               type="button"
               @click="emit('nextStep')"
               :disabled="!isCurrentStepComplete()"
-              class="px-5 py-2 text-sm bg-primary text-white rounded-lg hover:bg-primary-dark font-medium shadow-sm disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none"
+              class="flex-auto sm:flex-none px-4 py-2 sm:px-5 text-sm bg-primary text-white rounded-lg hover:bg-primary-dark font-medium shadow-sm disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none text-center whitespace-nowrap"
             >下一步</button>
             <button
               v-if="isLastStep() && canEditVersion && (!versionForm.id || versionForm.status === 'DRAFT') && !canPublishLocalVersion"
               type="button"
               :disabled="externalCreationMissingFields.length > 0"
               @click="emit('save')"
-              class="px-6 py-2 text-sm bg-primary text-white rounded-lg hover:bg-primary-dark font-medium shadow-sm disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none"
+              class="flex-auto sm:flex-none px-4 py-2 sm:px-6 text-sm bg-primary text-white rounded-lg hover:bg-primary-dark font-medium shadow-sm disabled:cursor-not-allowed disabled:bg-gray-300 disabled:shadow-none text-center whitespace-nowrap"
             >{{ isCreatingAgent && agentForm.engine_type !== 'LOCAL' ? `创建 ${agentForm.engine_type === 'RAGFLOW' ? 'RAGFlow' : 'OpenClaw'} 智能体` : isCreatingAgent ? '创建智能体与 V1 草稿' : versionForm.id ? '更新草稿' : '保存为草稿' }}</button>
-            <!-- 系统级所有者在这里只能存草稿，不给一句引导会在页脚卡住：
-                 卡片上有说明，但用户进到编辑器里就看不到了 -->
-            <span
-              v-if="isLastStep() && canEditVersion && !canPublishLocalVersion && agentForm.engine_type === 'LOCAL'"
-              class="max-w-[18rem] text-[11px] leading-snug text-gray-500"
-            >
-              系统级智能体的线上基线由管理员变更：保存草稿后到「配置与发布」里提交上线申请。
-            </span>
             <template v-if="isLastStep() && canPublishLocalVersion">
               <button
                 type="button"
                 @click="emit('save')"
-                class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-white font-medium text-gray-700"
+                class="flex-auto sm:flex-none px-3 py-2 sm:px-4 text-sm border border-gray-200 bg-white rounded-lg hover:bg-gray-50 font-medium text-gray-700 text-center whitespace-nowrap"
               >保存草稿</button>
               <button
                 type="button"
                 @click="emit('publish')"
-                class="px-6 py-2 text-sm bg-primary text-white rounded-lg hover:bg-primary-dark font-medium shadow-sm"
+                class="flex-auto sm:flex-none px-4 py-2 sm:px-6 text-sm bg-primary text-white rounded-lg hover:bg-primary-dark font-medium shadow-sm text-center whitespace-nowrap"
               >保存并发布</button>
             </template>
           </div>
@@ -2288,6 +2302,7 @@ const externalCreationMissingFields = computed(() => {
     title="🎨 AI 消息排版样式效果预览"
     size="max-w-4xl"
     z-index="10000"
+    mobile-sheet
     @close="showThemePreviewHelp = false"
   >
     <div class="space-y-4">

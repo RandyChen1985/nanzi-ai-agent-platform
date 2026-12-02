@@ -59,10 +59,23 @@
           <span
             v-for="skill in skillBadges"
             :key="skill.key"
-            class="rounded-full border border-gray-200 bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+            class="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-bold"
+            :class="skill.scope === 'personal'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300'
+              : skill.scope === 'global'
+                ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-300'
+                : 'border-gray-200 bg-gray-100 text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
             :title="skill.description"
           >
-            {{ skill.label }}
+            <span
+              v-if="skill.scope === 'personal'"
+              class="rounded-full bg-emerald-600 px-1 py-px text-[8.5px] font-semibold leading-none text-white dark:bg-emerald-500"
+            >个人</span>
+            <span
+              v-else-if="skill.scope === 'global'"
+              class="rounded-full bg-blue-600 px-1 py-px text-[8.5px] font-semibold leading-none text-white dark:bg-blue-500"
+            >平台</span>
+            <span>{{ skill.label }}</span>
           </span>
         </div>
         <div

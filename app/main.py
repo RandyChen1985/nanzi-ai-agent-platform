@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Cookie, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html, get_redoc_html
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.exceptions import RequestValidationError # Import Validation Error
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -735,12 +735,67 @@ async def serve_web_app_manifest():
     一起冒出来）。实测「从主屏打开后点任意菜单都掉出全屏」就是缺这份 manifest 导致的。
     另外 Content-Type 必须是 manifest 类型——返回 ``text/html`` 时 iOS 会整份忽略。
     """
+    import json as _json
+
     manifest_file = os.path.join(frontend_dist, "manifest.json")
     if not os.path.exists(manifest_file):
         raise HTTPException(status_code=404, detail="Not Found")
-    # no-store：改了 scope 要能立刻生效，否则 iOS 会继续用旧行为。
-    return FileResponse(
-        manifest_file,
+
+    try:
+        with open(manifest_file, "r", encoding="utf-8") as fh:
+            manifest_data = _json.load(fh)
+    except Exception:
+        return FileResponse(
+            manifest_file,
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+
+    # 开启自定义品牌时动态同步主屏应用名与品牌图标，与 /apple-touch-icon.png 保持一致
+    try:
+        raw = await BrandingSettingsService.get_raw_settings()
+        if bool(raw.get("enabled")):
+            product_name = str(raw.get("product_name") or "").strip()
+            if product_name:
+                manifest_data["name"] = product_name
+                manifest_data["short_name"] = product_name[:12]
+            icon_url = str(raw.get("icon_url") or "").strip()
+            if icon_url.startswith("/branding/"):
+                lower_url = icon_url.split("?", 1)[0].lower()
+                if lower_url.endswith(".svg"):
+                    icon_type, icon_sizes = "image/svg+xml", "any"
+                elif lower_url.endswith(".webp"):
+                    icon_type, icon_sizes = "image/webp", "512x512"
+                elif lower_url.endswith((".jpg", ".jpeg")):
+                    icon_type, icon_sizes = "image/jpeg", "512x512"
+                else:
+                    icon_type, icon_sizes = "image/png", "512x512"
+                manifest_data["icons"] = [
+                    {
+                        "src": "/apple-touch-icon.png",
+                        "sizes": "180x180",
+                        "type": "image/png",
+                        "purpose": "any",
+                    },
+                    {
+                        "src": "/icon-192.png",
+                        "sizes": "192x192",
+                        "type": "image/png",
+                        "purpose": "any",
+                    },
+                    {
+                        "src": icon_url,
+                        "sizes": icon_sizes,
+                        "type": icon_type,
+                        "purpose": "any",
+                    },
+                ]
+    except Exception:
+        pass
+
+    # no-store：改了 scope 或品牌要能立刻生效，否则 iOS 会继续用旧行为。
+    return Response(
+        content=_json.dumps(manifest_data, ensure_ascii=False),
         media_type="application/manifest+json",
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
     )
@@ -755,8 +810,13 @@ def _resolve_dist_file(full_path: str) -> Optional[str]:
     ``realpath`` 同时消掉 ``..`` 与符号链接，再要求结果仍以 ``frontend_dist`` 开头，
     才能拦得住「dist 里放一个指向外部的软链」这种绕过。
     """
+    if "\x00" in full_path:
+        return None
     dist_real = os.path.realpath(frontend_dist)
-    candidate = os.path.realpath(os.path.join(dist_real, full_path))
+    try:
+        candidate = os.path.realpath(os.path.join(dist_real, full_path))
+    except ValueError:
+        return None
     if not candidate.startswith(dist_real + os.sep):
         return None
     return candidate if os.path.isfile(candidate) else None

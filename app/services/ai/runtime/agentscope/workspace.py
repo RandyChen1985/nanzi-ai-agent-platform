@@ -1360,11 +1360,48 @@ def _materialize_skill_copy(task: _SkillCopyTask) -> str | None:
     """
     try:
         if task.kind == "refresh":
-            # 就地替换：不先清掉旧副本，``copytree(dirs_exist_ok=False)`` 会拒绝写入
-            if os.path.isdir(task.dest_path):
-                shutil.rmtree(task.dest_path)
-            elif os.path.exists(task.dest_path):
-                os.remove(task.dest_path)
+            # 先拷进同级隐藏临时目录再交换，确保 copytree 中途失败时旧副本完好无损：
+            # 否则先 rmtree 再 copytree 失败，账本还留着旧 hash、磁盘目录却已清空，
+            # 下次命中旧 hash 会被永久跳过、技能彻底消失。
+            parent_dir = os.path.dirname(task.dest_path)
+            suffix = uuid.uuid4().hex[:8]
+            staging_path = os.path.join(parent_dir, f".refresh_tmp_{task.dir_name}_{suffix}")
+            backup_path = os.path.join(parent_dir, f".refresh_old_{task.dir_name}_{suffix}")
+            try:
+                shutil.copytree(
+                    task.skill_path,
+                    staging_path,
+                    copy_function=_hardlink_or_copy2,
+                    dirs_exist_ok=False,
+                )
+            except Exception:
+                shutil.rmtree(staging_path, ignore_errors=True)
+                raise
+
+            moved_old = False
+            try:
+                if os.path.lexists(task.dest_path):
+                    os.rename(task.dest_path, backup_path)
+                    moved_old = True
+                os.rename(staging_path, task.dest_path)
+            except Exception:
+                shutil.rmtree(staging_path, ignore_errors=True)
+                if moved_old and not os.path.lexists(task.dest_path) and os.path.lexists(backup_path):
+                    try:
+                        os.rename(backup_path, task.dest_path)
+                    except OSError:
+                        pass
+                raise
+            if moved_old:
+                if os.path.isdir(backup_path) and not os.path.islink(backup_path):
+                    shutil.rmtree(backup_path, ignore_errors=True)
+                else:
+                    try:
+                        os.remove(backup_path)
+                    except OSError:
+                        pass
+            return None
+
         shutil.copytree(
             task.skill_path,
             task.dest_path,
@@ -1497,6 +1534,9 @@ def _preseed_session_skills(
     planned_hashes = set(existing_hashes)
     planned_dir_names = set(existing_dir_names)
     planned_agent_names = set(existing_agent_names)
+    # 防止同一批次内两个同 skill_id（例如平台技能与同 id 个人技能）同时规划为
+    # 指向同一 origin_dir 的 refresh 任务，导致线程池并发踩踏同一目录。
+    planned_origin_dirs: set[str] = set()
 
     for skill_path in skill_paths:
         skill_md_path = os.path.join(skill_path, "SKILL.md")
@@ -1550,7 +1590,7 @@ def _preseed_session_skills(
                         break
             continue
 
-        if origin_dir is not None:
+        if origin_dir is not None and origin_dir not in planned_origin_dirs:
             # 同一个技能改版：复用原目录名就地替换，避免旧副本变成 <name>_1 留在清单里
             entry = existing[origin_dir]
             dest_path = os.path.join(seed_dir, origin_dir)
@@ -1573,6 +1613,7 @@ def _preseed_session_skills(
                     old_hash=str(entry.get("hash") or ""),
                 )
             )
+            planned_origin_dirs.add(origin_dir)
             planned_hashes.discard(str(entry.get("hash") or ""))
             planned_hashes.add(skill_hash)
             continue

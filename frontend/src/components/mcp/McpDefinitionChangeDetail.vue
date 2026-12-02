@@ -123,31 +123,56 @@ const formatTime = (value?: string | null) => {
       </div>
     </div>
 
-    <table v-else-if="isParamKind" class="w-full text-[11px]">
-      <thead>
-        <tr class="text-left text-[9px] uppercase tracking-wider text-slate-400">
-          <th class="w-24 pb-1 font-bold">字段</th>
-          <th class="pb-1 font-bold">之前</th>
-          <th class="pb-1 font-bold">之后</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="row in diffRows" :key="row.label">
-          <td class="py-0.5 pr-2 align-top text-slate-500">{{ row.label }}</td>
-          <td class="py-0.5 pr-2 align-top font-mono" :class="row.changed ? 'text-red-600 line-through' : 'text-slate-500'">
-            {{ row.before }}
-          </td>
-          <td class="py-0.5 align-top font-mono" :class="row.changed ? 'font-bold text-violet-700' : 'text-slate-500'">
-            {{ row.after }}
-          </td>
-        </tr>
-        <tr v-if="!diffRows.length">
-          <td colspan="3" class="py-1 text-slate-400">
-            参数 <span class="font-mono">{{ paramName || '（未命名）' }}</span> 的结构已变化
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <template v-else-if="isParamKind">
+      <!-- 移动端：上下双块 Diff 卡片，告别 3 列表格把 JSON 挤成竖排 -->
+      <div class="space-y-1.5 text-[11px] md:hidden">
+        <div
+          v-for="row in diffRows"
+          :key="`m-${row.label}`"
+          class="rounded-lg border border-gray-200 bg-white p-2"
+        >
+          <div class="mb-1 text-[10px] font-bold text-slate-500">{{ row.label }}</div>
+          <div class="space-y-1">
+            <div class="rounded bg-rose-50/70 px-2 py-1 font-mono text-[10.5px] break-all" :class="row.changed ? 'text-red-600 line-through' : 'text-slate-500'">
+              <span class="mr-1 font-sans text-[9px] font-bold text-slate-400">之前</span>{{ row.before }}
+            </div>
+            <div class="rounded bg-violet-50/70 px-2 py-1 font-mono text-[10.5px] break-all" :class="row.changed ? 'font-bold text-violet-700' : 'text-slate-600'">
+              <span class="mr-1 font-sans text-[9px] font-bold text-violet-500">之后</span>{{ row.after }}
+            </div>
+          </div>
+        </div>
+        <p v-if="!diffRows.length" class="py-1 text-slate-400">
+          参数 <span class="font-mono">{{ paramName || '（未命名）' }}</span> 的结构已变化
+        </p>
+      </div>
+
+      <!-- 桌面端：保持原有三列对比表 -->
+      <table class="hidden w-full text-[11px] md:table">
+        <thead>
+          <tr class="text-left text-[9px] uppercase tracking-wider text-slate-400">
+            <th class="w-24 pb-1 font-bold">字段</th>
+            <th class="pb-1 font-bold">之前</th>
+            <th class="pb-1 font-bold">之后</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in diffRows" :key="row.label">
+            <td class="py-0.5 pr-2 align-top text-slate-500">{{ row.label }}</td>
+            <td class="py-0.5 pr-2 align-top font-mono" :class="row.changed ? 'text-red-600 line-through' : 'text-slate-500'">
+              {{ row.before }}
+            </td>
+            <td class="py-0.5 align-top font-mono" :class="row.changed ? 'font-bold text-violet-700' : 'text-slate-500'">
+              {{ row.after }}
+            </td>
+          </tr>
+          <tr v-if="!diffRows.length">
+            <td colspan="3" class="py-1 text-slate-400">
+              参数 <span class="font-mono">{{ paramName || '（未命名）' }}</span> 的结构已变化
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </template>
 
     <p v-else class="text-[11px] text-slate-500">{{ change.summary }}</p>
 

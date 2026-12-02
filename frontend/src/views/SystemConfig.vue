@@ -3,6 +3,14 @@ import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue'
 import axios from '@/utils/axios'
 import { getTemperatureGuidance, temperatureScaleGuidance } from '../utils/temperatureGuidance'
 import { isMultimodalModelType } from '../utils/modelSelect'
+import {
+  PROMPT_LAYOUT_MODE_KEY,
+  PROMPT_LAYOUT_ROLLOUT_KEY,
+  collectLegacyLayoutSyncKeys,
+  normalizeLayoutMode,
+  normalizePromptLayoutConfig,
+  normalizeRolloutPercentForSave,
+} from '../utils/promptLayout'
 import { DEFAULT_ICON_URL as DEFAULT_BRANDING_ICON } from '@/constants/branding'
 import { useToast } from '../composables/useToast'
 import { useUser } from '../composables/useUser'
@@ -1295,6 +1303,10 @@ const parseJson = (val: string) => {
 const originalConfigs = ref<{ [key: string]: string }>({})
 const configLoading = ref(false)
 const saving = ref(false)
+// 记录加载时是否把老库遗留的 agent_prompt_layout_mode='legacy' 归一成了 'enabled'：
+// 若管理员随后修改灰度比例（如拉到 0% 紧急刹车）并保存，必须把 mode='enabled' 一并落库，
+// 否则库里仍残留 legacy + 0%，刷新后又会被无迁移兼容逻辑自动抬回 100%。
+const legacyLayoutNormalizedOnLoad = ref(false)
 const brandingSaving = ref(false)
 const brandingIconUploading = ref(false)
 const showSecrets = ref<{ [key: string]: boolean }>({})
@@ -1593,8 +1605,28 @@ const fetchConfigs = async () => {
     const res = await axios.get('/api/portal/system/configs')
     configGroups.value = res.data
     originalConfigs.value = {}
+    legacyLayoutNormalizedOnLoad.value = false
     for (const cat in res.data) {
-        res.data[cat].forEach((item: ConfigItem) => {
+        const groupItems: ConfigItem[] = res.data[cat] || []
+        // 归一规则集中在 utils/promptLayout.ts（与后端 resolve_prompt_layout_config 同口径，
+        // 由 prompt_layout_probe.cjs 真跑验证）：legacy 已下线，历史 legacy/空/非法值一律
+        // 按 enabled + 100% 展示；只有显式 enabled 才保留灰度（含 0% 紧急刹车）。
+        const rawModeItem = groupItems.find((x: ConfigItem) => x.key === PROMPT_LAYOUT_MODE_KEY)
+        const rawRolloutItem = groupItems.find((x: ConfigItem) => x.key === PROMPT_LAYOUT_ROLLOUT_KEY)
+        const normalizedLayout = rawModeItem
+          ? normalizePromptLayoutConfig(rawModeItem.value, rawRolloutItem?.value)
+          : null
+        if (normalizedLayout?.legacyNormalized) {
+          // 库里仍是已下线的 mode：保存时必须把 mode 一起落库，否则「拉 0% 刹车」会被下一次归一顶回 100%
+          legacyLayoutNormalizedOnLoad.value = true
+        }
+        groupItems.forEach((item: ConfigItem) => {
+            if (item.key === PROMPT_LAYOUT_MODE_KEY && normalizedLayout) {
+              item.value = normalizedLayout.mode
+            }
+            if (item.key === PROMPT_LAYOUT_ROLLOUT_KEY && normalizedLayout) {
+              item.value = normalizedLayout.rollout
+            }
             if (item.key === 'agent_max_toolcall_timeout') {
               item.value = String(getAgentToolcallTimeoutValue(item))
             }
@@ -1651,10 +1683,32 @@ const normalizeImageSizeItems = () => {
   }
 }
 
+/**
+ * 保存前收敛布局配置：
+ * - 灰度输入框被清空或输入非数字时回落到保存前原值（而非静默写成 0% 关掉新布局），
+ *   小数/越界则四舍五入并 clamp 到 0–100；
+ * - 布局模式复用 utils/promptLayout.ts 单一事实源归一。
+ */
+const normalizePromptLayoutItems = () => {
+  for (const cat in configGroups.value) {
+    const items = configGroups.value[cat]
+    if (!items) continue
+    items.forEach((item: ConfigItem) => {
+      if (item.key === PROMPT_LAYOUT_ROLLOUT_KEY) {
+        item.value = normalizeRolloutPercentForSave(item.value, originalConfigs.value[item.key])
+      }
+      if (item.key === PROMPT_LAYOUT_MODE_KEY) {
+        item.value = normalizeLayoutMode(item.value)
+      }
+    })
+  }
+}
+
 const saveConfigs = async () => {
   saving.value = true
   try {
     normalizeImageSizeItems()
+    normalizePromptLayoutItems()
     const updates: ConfigItem[] = []
     for (const cat in configGroups.value) {
       const items = configGroups.value[cat]
@@ -1671,6 +1725,24 @@ const saveConfigs = async () => {
         saving.value = false
         return
     }
+    const autoSyncedLayoutKeys: string[] = []
+    const missingLegacySyncKeys = collectLegacyLayoutSyncKeys(
+      updates.map((x) => x.key),
+      legacyLayoutNormalizedOnLoad.value,
+    )
+    if (missingLegacySyncKeys.length > 0) {
+      // 跨分组找，不要硬编码 'agent'：老库 legacy+0 归一成 enabled+100% 后，无论管理员
+      // 只改 rollout（如拉 0% 紧急刹车）还是只改 mode（如切 observe），都必须成对补推
+      // 另一项归一值落库，防止残留旧值在下次刷新或切换时静默关掉新布局。
+      const allItems = Object.values(configGroups.value).flat()
+      for (const syncKey of missingLegacySyncKeys) {
+        const targetItem = allItems.find((x: ConfigItem) => x.key === syncKey)
+        if (targetItem) {
+          updates.push(targetItem)
+          autoSyncedLayoutKeys.push(syncKey)
+        }
+      }
+    }
     const { data } = await axios.put('/api/portal/system/configs', { updates })
     // 后端会跳过一部分更新（典型是密钥框里回显的脱敏串原样提交回来——写进去会把
     // 真实密钥覆盖成 "abc****wxyz"，所以服务层保留了旧值）。只报「成功」的话，
@@ -1681,11 +1753,29 @@ const saveConfigs = async () => {
     const reallySaved = Array.isArray(data?.updated)
       ? data.updated.length
       : Math.max(0, updates.length - skipped.length)
-    if (skipped.length) {
+    const legacyLayoutPairKeys = new Set([PROMPT_LAYOUT_MODE_KEY, PROMPT_LAYOUT_ROLLOUT_KEY])
+    const onlyLegacyPairSkipped =
+      autoSyncedLayoutKeys.length > 0 &&
+      skipped.length > 0 &&
+      skipped.every((x) => legacyLayoutPairKeys.has(x.key))
+    if (skipped.length && !onlyLegacyPairSkipped) {
       const names = skipped.map((x) => x.key).join('、')
       showToast(
         `已更新 ${reallySaved} 项；${names} 未改动（${skipped[0]?.reason || '值没有变化'}）`,
         'warning'
+      )
+    } else if (onlyLegacyPairSkipped) {
+      // 老库 legacy 归一成对落库时，其中一项可能恰好与库里原值相同（如 legacy+20 显式保存 20%
+      // 或 legacy+100 切换模式补推 100%），后端按无变化跳过属于预期，避免弹出误导性警告。
+      showToast(
+        `已保存提示词布局配置（已同步落库 ${autoSyncedLayoutKeys.join('、')}，当前策略与灰度比例已生效）`,
+        'success'
+      )
+    } else if (autoSyncedLayoutKeys.length > 0) {
+      // 自动补推了成对布局配置，后端 updated 会多一项：说明白是哪一项，避免「只改 1 项却提示 2 项」
+      showToast(
+        `成功更新 ${reallySaved} 项配置（已同步写入 ${autoSyncedLayoutKeys.join('、')}）`,
+        'success'
       )
     } else {
       showToast(`成功更新 ${reallySaved} 项配置`, 'success')
@@ -2458,31 +2548,26 @@ const getCategoryTip = (key: string) => {
     'agent_prompt_layout_mode': `【提示词缓存优化核心原理】
 OpenAI、DeepSeek、Claude 等大模型具备 KV 提示词缓存（Prompt Cache）能力：当发给模型的 System Prompt 从第一个 Token 开始有足够长（通常需 >1024 Tokens）且完全一致的公共前缀时，命中的 Token 计费可降低 50%~90%，且首字响应延迟（TTFT）大幅缩短。
 
-【三种模式详细解析与排布举例】
+【两种模式详细解析与排布举例】
 
-1⃣ legacy（传统兼容模式）：
-* 排布举例：[当前时间锚点] ➔ [本轮路由快照] ➔ [平台固定规则 5K] ➔ [智能体发布提示词 10K]
-* 为什么命中率低：因为把每秒都在变化的“时间”或每轮都在变化的“路由快照”放在了最头部，导致发送给大模型的第一个字符永远在变，彻底打碎服务端的 KV 缓存，多轮对话命中率通常为 0%。
-* 适用场景：极端异常时的全局紧急回退兜底。
-
-2⃣ observe（仅观测基线模式）：
-* 排布举例：保持与 legacy 完全一致的传统排布发送，业务逻辑 0 变动、0 风险。
-* 核心作用：打通并记录大模型供应商真实返回的 cached_tokens / cache_read 命中字段，在调用明细弹框与后台日志中呈现真实命中数据。
-* 适用场景：新功能上线前观察当前环境的基线缓存命中水平，作为优化前的对照组。
-
-3⃣ enabled（启用稳定前缀优化模式）：
+1⃣ enabled（启用稳定前缀优化模式，默认推荐）：
 * 排布举例：
   ┌─ 稳定前缀层（命中缓存金矿，~15K Tokens 保持绝对一致）
   │   ├── 平台固定规则与格式规范
   │   └── 智能体发布版本 System Prompt
   └─ 动态后缀层（后置追加，变化不打断头部缓存）
-      ├── 动态时间锚点
+      ├── 动态时间锚点与运行时能力清单
       ├── 用户画像与个性化记忆
-      └── 本轮执行路由快照与上下文
+      └── 本轮执行路由快照与委派通讯录
 * 效果举例：
   - 第 1 轮问答：模型加载并建立稳定前缀缓存；
   - 第 2 轮及后续追问：由于前面 15K 内容完全一致，模型瞬间命中缓存！响应大幅提速，Token 计费显著减免。
-* 灰度配合：选择 enabled 后，可配合下方的 rollout_percent 滑块按会话哈希百分比灰度放量（如先放 20% 验证稳定性，再逐步拉至 100%）。`,
+* 灰度配合：配合下方的 rollout_percent 滑块按会话哈希百分比灰度放量（默认 100% 全量生效；如需紧急回退可拉至 0%）。
+
+2⃣ observe（仅观测基线模式）：
+* 排布举例：保持传统顺序发送，业务逻辑 0 变动。
+* 核心作用：打通并记录大模型供应商真实返回的 cached_tokens / cache_read 命中字段，在调用明细弹框与后台日志中呈现真实命中数据，作为优化前后的对照组。
+* 说明：历史环境中曾保存为 legacy 的配置会自动按 enabled（100%）生效，无需手工迁移。`,
     'agent_prompt_cache_rollout_percent': `【大白话通俗解释】
 把这个百分比想象成一个「流量阀门」：
 上面的模式是「总开关（要选为 enabled 才能开阀）」，这个百分比就是「控制放行多少水流（0% ~ 100%）」。
@@ -3436,7 +3521,7 @@ const configShortDescriptions: Record<string, string> = {
   sandbox_ssh_password: 'ssh 策略密码认证的登录密码（敏感信息），仅在认证方式为 password 时使用。',
   sandbox_ssh_private_key: 'ssh 策略私钥认证的私钥内容（敏感信息），仅在认证方式为 key 时使用。',
   sandbox_ssh_remote_workdir: 'ssh 策略远程沙箱的工作目录（默认 /workspace），由平台自动创建 data/skills/sessions 等子目录。',
-  agent_prompt_layout_mode: '提示词缓存布局策略：legacy（传统布局）、observe（仅观测命中指标）、enabled（全量启用优化）。',
+  agent_prompt_layout_mode: '提示词缓存布局策略：enabled（启用稳定前缀缓存优化，默认）、observe（仅观测命中指标）。',
   agent_prompt_cache_rollout_percent: '提示词缓存灰度生效比例（0-100%），基于会话哈希分桶控制新布局灰度。',
 }
 
@@ -3445,7 +3530,7 @@ const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
   let list = [...items]
   if (category === 'agent') {
     const layoutModeItem = list.find(x => x.key === 'agent_prompt_layout_mode')
-    const layoutMode = (layoutModeItem?.value ?? 'legacy').trim()
+    const layoutMode = (layoutModeItem?.value ?? 'enabled').trim()
     if (layoutMode !== 'enabled') {
       list = list.filter(x => x.key !== 'agent_prompt_cache_rollout_percent')
     }
@@ -5558,9 +5643,8 @@ onUnmounted(() => {
                         <div class="md:col-span-2 relative">
                           <div v-if="item.key === 'agent_prompt_layout_mode'">
                               <select v-model="item.value" :disabled="isConfigItemDisabled(String(category), item)" class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 p-2 disabled:opacity-70 disabled:cursor-not-allowed">
-                                 <option value="legacy">legacy (传统布局：动态内容前置，按原逻辑拼装)</option>
-                                 <option value="observe">observe (仅观测：保持传统布局发送，仅统计供应商命中指标)</option>
                                  <option value="enabled">enabled (启用优化：按灰度比例启用稳定层前置缓存布局)</option>
+                                 <option value="observe">observe (仅观测：保持传统布局发送，仅统计供应商命中指标)</option>
                               </select>
                           </div>
                           <div v-else-if="isBooleanFlag(item)">
