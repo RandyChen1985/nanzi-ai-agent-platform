@@ -99,9 +99,29 @@ API_FORMAT_OPENAI_IMAGES = "openai_images"
 API_FORMAT_OPENAI_CHAT = "openai_chat"
 API_FORMATS = (API_FORMAT_OPENAI_IMAGES, API_FORMAT_OPENAI_CHAT)
 
+#: 改图专用协议：``/images/edits`` 的两种叫法。
+#:
+#: 生图协议（``image_api_format``）与改图协议（``image_api_format_edit``）是两件事：
+#: 前者决定「从零画」打到哪条端点，后者决定「在原图上改」怎么把图交给上游。两条路
+#: 都可以有多个互不兼容的实现，所以必须分开配。
+#:
+#: * ``openai_images_edits``：OpenAI 官方编辑端点，``multipart/form-data`` 上传图片文件；
+#: * ``qwen_images_edits``：通义千问（百炼 qwen-image）兼容格式，JSON 的 ``input.messages``。
+API_FORMAT_EDIT_OPENAI_IMAGES = "openai_images_edits"
+API_FORMAT_EDIT_QWEN_IMAGES = "qwen_images_edits"
+#: 改图协议可选值。默认是聊天格式——升级到本版本不改变任何既有行为。
+EDIT_API_FORMATS = (
+    API_FORMAT_OPENAI_CHAT,
+    API_FORMAT_EDIT_OPENAI_IMAGES,
+    API_FORMAT_EDIT_QWEN_IMAGES,
+)
+
 DEFAULT_CONFIG: dict[str, str] = {
     SWITCH_KEY: "0",
     "image_api_format": API_FORMAT_OPENAI_IMAGES,
+    # 改图协议与改图模型：协议默认沿用聊天格式；模型留空表示跟随生图模型。
+    "image_api_format_edit": API_FORMAT_OPENAI_CHAT,
+    "image_model_edit": "",
     "image_api_base_url": "",
     "image_api_key": "",
     "image_model": "",
@@ -165,6 +185,17 @@ def normalize_api_format(raw: Any) -> str:
     """
     value = str(raw or "").strip().lower()
     return value if value in API_FORMATS else API_FORMAT_OPENAI_IMAGES
+
+
+def normalize_edit_api_format(raw: Any) -> str:
+    """把改图协议收敛成三档之一。
+
+    与生图相反，这里认不出来回落到**聊天格式**：它是唯一不依赖额外端点/插件的实现
+    （图片就放在 messages 里），也是最保守的默认值。回落成 ``/images/edits`` 会让
+    一个填错的值直接变成「每次改图都 404」，而管理员根本不知道是自己填错了。
+    """
+    value = str(raw or "").strip().lower()
+    return value if value in EDIT_API_FORMATS else API_FORMAT_OPENAI_CHAT
 
 
 def _as_bool_flag(raw: Any) -> bool:
@@ -265,7 +296,23 @@ async def load_image_generation_config() -> dict[str, Any]:
         ),
         "max_images_per_call": max_images,
         "prompt_prefix": str(raw.get("image_prompt_prefix") or "").strip(),
+        # 改图协议与改图模型：模型空串表示「跟随生图模型」，由 resolve_edit_model 回退。
+        "edit_api_format": normalize_edit_api_format(raw.get("image_api_format_edit")),
+        "edit_model": str(raw.get("image_model_edit") or "").strip(),
     }
+
+
+def resolve_edit_model(config: dict[str, Any]) -> tuple[str, str]:
+    """算出改图实际使用的模型，并说明来源：``("Qwen-Image-2.1-Turbo", "follow"|"custom")``。
+
+    「留空即跟随」是这次配置的显式语义：管理员不给改图单独指定模型时，改图应当跟着
+    生图模型走，而不是报「模型为空」。把来源一起交出去，是为了让设置页能显示
+    「跟随生图模型」还是「已单独指定」——两者在排查「改了模型怎么没生效」时完全不同。
+    """
+    custom = str(config.get("edit_model") or "").strip()
+    if custom:
+        return custom, "custom"
+    return str(config.get("model") or "").strip(), "follow"
 
 
 def _chat_completions_url(base_url: str) -> str:
@@ -572,11 +619,25 @@ async def _request_once(
     *,
     url: str,
     headers: dict[str, str],
-    body: dict[str, Any],
+    body: dict[str, Any] | None,
     timeout: float,
+    files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
+    form: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    """发一次 POST。
+
+    默认发 JSON（生图与聊天协议）；``files`` / ``form`` 非空时改发
+    ``multipart/form-data``——OpenAI 官方的 ``/images/edits`` 就只认这个格式，
+    把图片当二进制文件上传，而不是塞进 JSON 的 base64 字段。
+    """
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-        async with client.stream("POST", url, headers=headers, json=body) as response:
+        if files or form:
+            request = client.stream(
+                "POST", url, headers=headers, files=files or [], data=form or {}
+            )
+        else:
+            request = client.stream("POST", url, headers=headers, json=body)
+        async with request as response:
             if response.status_code >= 400:
                 # 原文回给模型：它看到「401 密钥无效」才能直接告诉用户去改配置，
                 # 比工具内部吞掉、只报一句「生成失败」有用得多。分类交给异常类型，
@@ -599,8 +660,10 @@ async def _post_generate(
     *,
     url: str,
     headers: dict[str, str],
-    body: dict[str, Any],
+    body: dict[str, Any] | None = None,
     timeout: float,
+    files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
+    form: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """发请求，**只在确定不会重复出图时**重试一次。
 
@@ -619,7 +682,14 @@ async def _post_generate(
     """
 
     async def _attempt() -> dict[str, Any]:
-        return await _request_once(url=url, headers=headers, body=body, timeout=timeout)
+        return await _request_once(
+            url=url,
+            headers=headers,
+            body=body,
+            timeout=timeout,
+            files=files,
+            form=form,
+        )
 
     def _timeout_error(exc: Exception, note: str = "") -> _TransientError:
         # 读/写超时：请求已经送到上游，重发会重复计费，只报错不重试。
@@ -695,6 +765,14 @@ def _images_generations_url(base_url: str) -> str:
     if base.endswith("/images/generations"):
         return base
     return f"{base}/images/generations"
+
+
+def _images_edits_url(base_url: str) -> str:
+    """拼出图像编辑接口地址（OpenAI multipart 与通义千问格式共用同一条路径）。"""
+    base = base_url.rstrip("/")
+    if base.endswith("/images/edits"):
+        return base
+    return f"{base}/images/edits"
 
 
 def _extract_image_api_payload(payload: dict[str, Any]) -> list[tuple[str, bytes, str]]:
@@ -1016,6 +1094,302 @@ async def request_image_once(
         # 上游给了 usage 就带出来（多数图像端点不给，给的时候通常是 chat 协议网关折算的
         # 图片 token）；调用方只用来记账，不参与出图逻辑。
         "usage": _normalize_upstream_usage(payload.get("usage")),
+    }
+
+
+#: 改图两档 ``/images/edits`` 协议的请求体差异集中在这里，调用方只看
+#: ``request_image_edit`` 一个入口。
+_EDIT_EXT_BY_MIME = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+
+
+def _multipart_image_fields(
+    source_images: list[tuple[str, bytes]],
+) -> list[tuple[str, tuple[str, bytes, str]]]:
+    """把主图/参考图摊成 multipart 的文件字段。
+
+    字段名按 OpenAI 的数组语义：单图用 ``image``，多图必须用 ``image[]``——官方文档里
+    ``image`` 的类型是「file 或 file 数组」，数组写成 ``image[]`` 重复出现；若多图仍用
+    同名的 ``image``，多数实现只会取第一张，第二张被静默丢掉（用户拿到一张没参考到风格
+    的图，还以为模型不听话）。顺序即语义：第一张主图，其余只作参考。
+    """
+    field = "image" if len(source_images) == 1 else "image[]"
+    files: list[tuple[str, tuple[str, bytes, str]]] = []
+    for index, (mime, data) in enumerate(source_images):
+        ext = _EDIT_EXT_BY_MIME.get(mime, "png")
+        files.append((field, (f"image{index}.{ext}", data, mime)))
+    return files
+
+
+async def _request_edit_openai_images(
+    *,
+    config: dict[str, Any],
+    prompt: str,
+    source_images: list[tuple[str, bytes]],
+    api_key: str,
+    size: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """OpenAI 官方编辑端点：``multipart/form-data``，图片以文件上传。
+
+    与生图的 JSON 请求是两套完全不同的编码方式，所以单独一个函数而不是给
+    ``request_image_once`` 加分支——那边所有逻辑都建立在「body 是 JSON」之上。
+    """
+    form: dict[str, str] = {
+        "model": config["model"],
+        "prompt": prompt,
+        "n": "1",
+        # 刻意不传 response_format：GPT Image 系列（gpt-image-1/1.5/2…）在
+        # /images/edits 上不接受这个参数，传了直接 400 Unknown parameter；它们本来就
+        # 固定返回 base64。dall-e 系与兼容网关不传也能拿到 b64_json 或 url，
+        # 解析侧两种都吃（见 _extract_edit_output）。生图分支同样没有传。
+    }
+    if size:
+        form["size"] = size
+    return await _post_generate(
+        url=_images_edits_url(config["api_base_url"]),
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout,
+        files=_multipart_image_fields(source_images),
+        form=form,
+    )
+
+
+async def _request_edit_qwen_images(
+    *,
+    config: dict[str, Any],
+    prompt: str,
+    source_images: list[tuple[str, bytes]],
+    api_key: str,
+    size: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """通义千问（百炼 qwen-image）兼容格式：JSON 的 ``input.messages``。
+
+    与 OpenAI 字段是两套方言：图片放在 ``content[].image``（收 ``data:`` URL），
+    指令放在同一数组的 ``{"text": ...}``，输出尺寸写在 ``parameters.size`` 且用
+    ``宽*高``（星号，不是 ``x``）。
+    """
+    content: list[dict[str, Any]] = []
+    for mime, data in source_images:
+        content.append(
+            {"image": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}
+        )
+    content.append({"text": prompt})
+    parameters: dict[str, Any] = {
+        "n": 1,
+        # 这两个是百炼的默认行为开关：关掉水印与提示词扩写，测试与产出才可比。
+        "watermark": False,
+        "prompt_extend": False,
+    }
+    if size:
+        parameters["size"] = size.replace("x", "*")
+    return await _post_generate(
+        url=_images_edits_url(config["api_base_url"]),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        body={
+            "model": config["model"],
+            "input": {"messages": [{"role": "user", "content": content}]},
+            "parameters": parameters,
+        },
+        timeout=timeout,
+    )
+
+
+def _extract_dashscope_image_urls(payload: dict[str, Any]) -> list[str]:
+    """直连百炼原生响应时取图：``output.choices[].message.content[].image``。
+
+    走 New-API/One-API 中转时拿到的是 OpenAI 形状（``data[]``），这条用不上；但
+    「通义千问格式」这个名字意味着有人会直连百炼，多兼容一种形状比让用户对着
+    「图像模型没有返回图片」干瞪眼便宜。
+    """
+    output = payload.get("output")
+    if not isinstance(output, dict):
+        return []
+    urls: list[str] = []
+    for choice in output.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        message = choice.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for part in content or []:
+            image = part.get("image") if isinstance(part, dict) else None
+            if isinstance(image, str) and image:
+                urls.append(image)
+    return urls
+
+
+async def _extract_edit_output(payload: dict[str, Any], timeout: float) -> tuple[str, bytes]:
+    """从 ``/images/edits`` 响应里取第一张图。
+
+    两档 edits 协议共用 ``{"data": [{"b64_json"| "url"}]}`` 的形状，所以解析只有一份；
+    外链要下载，失败原因必须攒下来——此时图已经出了、钱已经花了。
+    """
+    download_errors: list[str] = []
+    for candidate_mime, candidate_data, remote in _extract_image_api_payload(payload):
+        if remote:
+            try:
+                return await _download_image_bytes(remote, timeout)
+            except _DownloadError as exc:
+                logger.warning("[edit_image] 外链图片下载失败：%s", exc)
+                download_errors.append(str(exc))
+                continue
+        return candidate_mime, candidate_data
+    # OpenAI 形状没有图时，再试百炼原生形状（直连 DashScope 的返回）
+    for remote in _extract_dashscope_image_urls(payload):
+        if remote.startswith("data:"):
+            parsed = _parse_data_url(remote)
+            if parsed:
+                return parsed
+            continue
+        try:
+            return await _download_image_bytes(remote, timeout)
+        except _DownloadError as exc:
+            logger.warning("[edit_image] 百炼返回的外链下载失败：%s", exc)
+            download_errors.append(str(exc))
+    if download_errors:
+        raise ValueError(
+            "图片已经生成，但平台没能把它取回来（"
+            + "；".join(download_errors[:2])
+            + "）。这次调用已经产生费用；请确认网关返回的图片地址能从平台服务器访问，"
+            "或把网关配置成直接返回 base64。"
+        )
+    reply = _response_text(payload)
+    raise ValueError(
+        "图像模型没有返回图片"
+        + (f"，它的回复是：{reply[:400]}" if reply else "，也没有给出说明")
+    )
+
+
+class EditProtocolError(ValueError):
+    """改图协议层的错误：文案已经翻译成「该改什么」，上层不要再用关键词二次改写。
+
+    ``preview_image_edit`` 对外层 ``ValueError`` 有一套「看起来像模型不支持改图就换模型」
+    的兜底判断（按关键词匹配异常文案）。协议层给出的精准提示（端点不存在、网关没解析
+    multipart 的 model、模型无可用渠道）若被那套判断二次包装，用户会被引导去换模型，
+    而真正该做的是改协议或改网关配置。用一个专门类型把这两类错误分开。
+    """
+
+
+def _describe_edit_upstream_error(exc: ImageUpstreamError, api_format: str) -> str | None:
+    """把 edits 端点的上游错误翻译成「该改什么」的话。
+
+    通用文案（``ImageUpstreamError``）已经区分了 401/404/429/5xx，但改图这条路上有三类
+    错误特别容易误导人，值得单独说清：网关没解析出 multipart 的 model（看着像参数没填）、
+    上游根本没有 ``/images/edits`` 端点（看着像模型不支持）、模型没有可用渠道。
+
+    **认不出就返回 None**，不要硬翻译成协议问题：``do_request_failed`` / ``unsupported``
+    这类是「模型不能吃图输入」，上层 ``preview_image_edit`` 会把它引导到「换一个模型」。
+    若这里也包成协议错误，那条引导就永远走不到，用户会一直去翻协议配置。
+    """
+    text = str(exc)
+    lowered = text.lower()
+    if api_format == API_FORMAT_EDIT_OPENAI_IMAGES and (
+        "未指定模型名称" in text
+        or "model name cannot be empty" in lowered
+        or "model name not specified" in lowered
+    ):
+        return (
+            f"改图接口没有收到模型名（HTTP {exc.status_code}）：请求已按 OpenAI 原生格式"
+            f"以 multipart 上传，但网关似乎没有解析出 model 字段。请升级网关，"
+            f"或把「改图协议」改用「OpenAI 聊天格式」。原文：{exc.body[:300]}"
+        )
+    if "panic detected" in lowered or "new_api_panic" in lowered:
+        # 网关适配器在「这个模型不走这条改图协议」时会空指针崩掉（实测见过），
+        # 500 原文对用户毫无意义，必须翻译成「换个协议或换模型」。
+        return (
+            f"网关处理这次改图请求时内部报错（HTTP {exc.status_code}）："
+            f"多半是这个模型不支持该改图协议。请换一个能吃图输入的模型、"
+            f"或把「改图协议」改用其它档位；反复出现请让网关管理员确认渠道配置。"
+            f"原文：{exc.body[:300]}"
+        )
+    if api_format == API_FORMAT_EDIT_QWEN_IMAGES and (
+        "无可用渠道" in text or "no available channel" in lowered
+    ):
+        return (
+            f"该改图模型在当前分组下没有可用渠道（HTTP {exc.status_code}）："
+            f"通义千问格式需要网关为这个模型启用对应渠道（任务插件）。"
+            f"请让管理员在网关侧配置，或改用其它改图协议。原文：{exc.body[:300]}"
+        )
+    if exc.status_code == 404:
+        return (
+            f"该地址没有图像编辑端点（HTTP 404）：请确认 API 地址拼起来是 "
+            f"「{{地址}}/images/edits」，且该网关/上游确实实现了这个端点。"
+            f"原文：{exc.body[:300]}"
+        )
+    return None
+
+
+async def request_image_edit(
+    *,
+    config: dict[str, Any],
+    prompt: str,
+    source_images: list[tuple[str, bytes]],
+    api_key: str,
+    size: str = "",
+) -> dict[str, Any]:
+    """按 ``config['edit_api_format']`` 发一次改图请求，返回 ``{mime, data, model, ...}``。
+
+    三档协议的分派点：聊天格式复用生图那条「图片塞 messages」的路径，两档
+    ``/images/edits`` 分别走 multipart 与通义千问 JSON。调用方（``edit_image`` 工具与
+    「测试改图」）只关心结果，不关心用哪条协议。
+
+    ``size`` 留空表示跟随原图比例——这是改图的常规用法；三档协议下都由调用方决定传不传。
+    """
+    if not source_images:
+        raise ValueError("改图必须提供原图")
+
+    fmt = normalize_edit_api_format(config.get("edit_api_format"))
+    timeout = float(config["timeout"])
+    started = time.monotonic()
+
+    if fmt == API_FORMAT_OPENAI_CHAT:
+        result = await request_image_once(
+            config={**config, "api_format": API_FORMAT_OPENAI_CHAT},
+            prompt=prompt,
+            size=size,
+            api_key=api_key,
+            source_images=source_images,
+        )
+        return {**result, "api_format": fmt}
+
+    try:
+        if fmt == API_FORMAT_EDIT_OPENAI_IMAGES:
+            payload = await _request_edit_openai_images(
+                config=config,
+                prompt=prompt,
+                source_images=source_images,
+                api_key=api_key,
+                size=size,
+                timeout=timeout,
+            )
+        else:
+            payload = await _request_edit_qwen_images(
+                config=config,
+                prompt=prompt,
+                source_images=source_images,
+                api_key=api_key,
+                size=size,
+                timeout=timeout,
+            )
+    except ImageUpstreamError as exc:
+        hint = _describe_edit_upstream_error(exc, fmt)
+        if hint is None:
+            # 非协议特异的报错（模型不能吃图输入、鉴权、限流…）原样抛出，
+            # 让 preview_image_edit 按「能力问题 / 连通性问题」去引导。
+            raise
+        raise EditProtocolError(hint) from exc
+
+    mime, data = await _extract_edit_output(payload, timeout)
+    return {
+        "mime": mime or "image/png",
+        "data": data,
+        "model": str(payload.get("model") or "").strip(),
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "usage": _normalize_upstream_usage(payload.get("usage")),
+        "api_format": fmt,
     }
 
 
@@ -1553,6 +1927,11 @@ async def edit_image(
             ),
         }
 
+    # 改图模型留空时跟随生图模型：把回退后的值写回 config，后面的「缺哪项」检查与
+    # 请求体都用同一份口径，避免出现「生图模型配了、改图却报缺模型」的鬼故事。
+    edit_model, _ = resolve_edit_model(config)
+    config = {**config, "model": edit_model}
+
     missing = [
         label
         for key, label in _FIELD_LABELS.items()
@@ -1650,7 +2029,7 @@ async def edit_image(
     # 叠到改图的指令上会跟「保持主体不变」打架——用户要的是改一处，
     # 不是让整张图被重新描述一遍。改图的指令就是 instruction 本身。
     try:
-        generated = await request_image_once(
+        generated = await request_image_edit(
             config=config,
             prompt=text,
             size=target_size,
@@ -1890,6 +2269,7 @@ async def preview_image_edit(
     api_format: str | None = None,
     enabled: bool | None = None,
     timeout_seconds: float | None = None,
+    fallback_model: str | None = None,
 ) -> dict[str, Any]:
     """「系统设置 → 图像生成 → 测试改图」用的一次性调用：**不落盘、不发布产物**。
 
@@ -1899,6 +2279,9 @@ async def preview_image_edit(
 
     用内置样图，指令固定为换背景——改动肉眼可验。错误按「是不是改图能力问题」分成
     两类回给设置页：能力问题要引导去换模型，其余按普通连通性错误处理。
+
+    返回值里 ``api_format`` 是**实际生效**的改图协议，``model_source`` 说明改图模型是
+    「跟随生图」还是「单独指定」——设置页靠这两项说清「这次到底按哪套配置跑的」。
     """
     config = _apply_preview_overrides(
         await load_image_generation_config(),
@@ -1913,13 +2296,29 @@ async def preview_image_edit(
     effective_base = str(base_url or "").strip().rstrip("/") or config["api_base_url"]
     if not effective_base:
         raise ValueError("请先填写 API 地址")
-    effective_model = str(model or "").strip() or config["model"]
+    # 模型同样支持「界面上改了还没保存就测」，三种入参必须分开处理：
+    #   model=None      → 界面没动这一项，按库里配置走（含「跟随」回退）；
+    #   model="xxx"     → 界面指定了模型（含从列表选的），用它；
+    #   model=""（空串）→ 界面点了「跟随生图」但还没保存，用界面上当前的生图模型回退。
+    # 少了第三种就会踩坑：库里原先配了自定义改图模型，界面清空后测试仍用旧模型，
+    # 结果徽标还显示「改图指定」，用户会以为自己的清空没生效。
+    requested_model = None if model is None else str(model).strip()
+    if requested_model:
+        effective_model, model_source = requested_model, "custom"
+    elif model is not None:
+        effective_model = str(fallback_model or "").strip() or config["model"]
+        model_source = "follow"
+    else:
+        effective_model, model_source = resolve_edit_model(config)
     if not effective_model:
-        raise ValueError("请先填写或选择图像模型")
+        raise ValueError("请先填写或选择图像模型（改图模型留空时会跟随生图模型）")
 
-    # 与 edit_image 一致：改图固定走聊天接口。入参留着只为兼容调用方，
-    # 传什么都不影响——格式配置管生图，管不到改图。
-    effective_format = API_FORMAT_OPENAI_CHAT
+    # 协议三档都真正生效：测的就是界面上选的那一档。认不出的值忽略（与测试生成同口径），
+    # 否则一次手滑就把测试结论换成另一条端点的。
+    effective_format = config["edit_api_format"]
+    raw_format = str(api_format or "").strip()
+    if raw_format in EDIT_API_FORMATS:
+        effective_format = raw_format
 
     raw_key = str(api_key or "").strip()
     if raw_key and "****" in raw_key:
@@ -1934,18 +2333,22 @@ async def preview_image_edit(
     instruction = "把背景换成浅蓝色，主体保持不变"
 
     try:
-        generated = await request_image_once(
+        generated = await request_image_edit(
             config={
                 **config,
                 "api_base_url": effective_base,
                 "model": effective_model,
-                "api_format": effective_format,
+                "edit_api_format": effective_format,
             },
             prompt=instruction,
             size=target_size,
             api_key=effective_key,
             source_images=[("image/png", sample)],
         )
+    except EditProtocolError:
+        # 协议层已经翻译过（端点不存在 / 网关没解析 multipart / 无可用渠道），
+        # 再进下面的关键词判断只会把它改写成「换个模型」，把排查方向带偏。
+        raise
     except (_TransientError, PermissionError, ValueError) as exc:
         message = str(exc)
         lowered = message.lower()
@@ -1992,6 +2395,9 @@ async def preview_image_edit(
         "size": f"{width}x{height}" if width and height else "跟随原图",
         "model": generated["model"] or effective_model,
         "api_format": effective_format,
+        # 模型来源：follow=跟随生图模型，custom=单独指定。设置页据此显示徽标，
+        # 排查「换了改图模型怎么没生效」时这是第一眼要看的东西。
+        "model_source": model_source,
         "bytes": len(data),
         "elapsed_ms": generated["elapsed_ms"],
         "instruction": instruction,

@@ -41,6 +41,9 @@ BASE_CONFIG = {
     "image_timeout_seconds": "30",
     "image_max_images_per_call": "1",
     "image_prompt_prefix": "",
+    # 改图协议与改图模型：协议默认聊天格式，模型留空 = 跟随生图模型。
+    "image_api_format_edit": "openai_chat",
+    "image_model_edit": "",
 }
 
 
@@ -138,6 +141,15 @@ def _chat_response(*, model: str = "upstream-name") -> dict:
                 }
             }
         ],
+    }
+
+
+def _images_api_response(*, model: str = "upstream-name") -> dict:
+    """``/images/edits`` 的响应形状：图片在 ``data[].b64_json``。"""
+    return {
+        "created": 1795073851,
+        "model": model,
+        "data": [{"b64_json": _PNG_B64, "url": None, "revised_prompt": None}],
     }
 
 
@@ -470,13 +482,13 @@ async def test_publishes_as_new_artifact(
     assert "download_url" in result["image"]
 
 
-async def test_preview_edit_pins_chat_endpoint(
+async def test_preview_edit_uses_edit_protocol_not_generation_format(
     patch_config, patch_context, monkeypatch
 ):
-    """「测试改图」也要无视生图格式——它和 edit_image 是同一条路径。
+    """改图协议取 ``image_api_format_edit``，与生图的 ``image_api_format`` 无关。
 
-    这条曾经会抛「请把接口格式改为 openai_chat」，而默认格式正是 openai_images，
-    于是设置页那个按钮在默认配置下永远点不亮。
+    两个配置分开之后最容易踩的坑就是「改图跟着生图格式跑」：这里让生图走原生图像接口
+    （``openai_images``）、改图保持默认聊天格式，断言改图请求仍打到 ``/chat/completions``。
     """
     patch_config({"image_api_format": "openai_images", "image_model": "test-image-model"})
     seen: list[str] = []
@@ -490,7 +502,280 @@ async def test_preview_edit_pins_chat_endpoint(
 
     assert result["supports_edit"] is True
     assert result["api_format"] == "openai_chat"
+    # 改图模型留空 = 跟随生图模型，来源要回给设置页（界面据此显示徽标）。
+    assert result["model_source"] == "follow"
     assert seen and seen[0].endswith("/chat/completions")
+
+
+async def test_preview_edit_sends_openai_multipart(
+    patch_config, patch_context, monkeypatch
+):
+    """选 ``openai_images_edits`` 时必须按 OpenAI 官方口径发 multipart。
+
+    这条协议与生图的 JSON 请求是两套编码：图片要是**文件字段**，不是塞进 JSON 的
+    base64 字符串。发错编码的表现是网关报「没收到模型名/图片」，很难反推。
+    """
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_images_api_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await tools.preview_image_edit()
+
+    request = requests[0]
+    assert str(request.url).endswith("/images/edits")
+    assert request.headers.get("content-type", "").startswith("multipart/form-data")
+    body = request.content
+    for field in (b'name="image"', b'name="prompt"', b'name="model"'):
+        assert field in body
+    # 不能传 response_format：GPT Image 系列在 /images/edits 上不认它，传了直接
+    # 400 Unknown parameter（生图分支同样不传）。
+    assert b'name="response_format"' not in body
+    assert result["api_format"] == "openai_images_edits"
+    assert result["supports_edit"] is True
+
+
+async def test_multipart_uses_image_array_for_multiple_images(
+    patch_config, workspace, patch_context, captured_artifacts, monkeypatch
+):
+    """多图必须用 ``image[]``：同名的多个 ``image`` 字段多数实现只取第一张（参考图丢失）。"""
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_images_api_response())
+
+    _patch_http(monkeypatch, handler)
+    main = _make_source(workspace, name="main.png")
+    reference = _make_source(workspace, name="ref.png")
+
+    result = await _call_edit(
+        image=str(main), instruction="把背景换成浅蓝色", reference=str(reference)
+    )
+
+    assert result["ok"] is True
+    body = requests[0].content
+    assert body.count(b'name="image[]"') == 2
+    assert b'name="image"' not in body.replace(b'name="image[]"', b"")
+
+
+async def test_single_image_keeps_plain_image_field(
+    patch_config, patch_context, monkeypatch
+):
+    """单图保持 ``image``（不是 ``image[]``），这是 OpenAI 的标量写法。"""
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_images_api_response())
+
+    _patch_http(monkeypatch, handler)
+    await tools.preview_image_edit()
+
+    body = requests[0].content
+    assert b'name="image"' in body
+    assert b'name="image[]"' not in body
+
+
+async def test_qwen_native_response_shape_is_parsed(
+    patch_config, patch_context, monkeypatch
+):
+    """直连百炼时响应是 ``output.choices[].message.content[].image``，也要能取到图。"""
+    patch_config({"image_api_format_edit": "qwen_images_edits"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "output": {
+                    "choices": [
+                        {"message": {"content": [{"image": f"data:image/png;base64,{_PNG_B64}"}]}}
+                    ]
+                }
+            },
+        )
+
+    _patch_http(monkeypatch, handler)
+    result = await tools.preview_image_edit()
+
+    assert result["supports_edit"] is True
+    assert result["api_format"] == "qwen_images_edits"
+
+
+async def test_preview_edit_empty_model_means_follow_with_ui_model(
+    patch_config, patch_context, monkeypatch
+):
+    """界面点「跟随生图」但没保存（传空串）时，用界面当前生图模型，而不是库里旧配置。"""
+    patch_config({"image_model": "saved-gen-model", "image_model_edit": "saved-edit-model"})
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=_chat_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await tools.preview_image_edit(model="", fallback_model="unsaved-gen-model")
+
+    assert bodies[0]["model"] == "unsaved-gen-model"
+    assert result["model_source"] == "follow"
+
+
+async def test_preview_edit_omitted_model_uses_saved_config(
+    patch_config, patch_context, monkeypatch
+):
+    """没传 model（界面没动这一项）时按库里配置走，包括「已单独指定」。"""
+    patch_config({"image_model": "saved-gen-model", "image_model_edit": "saved-edit-model"})
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=_chat_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await tools.preview_image_edit()
+
+    assert bodies[0]["model"] == "saved-edit-model"
+    assert result["model_source"] == "custom"
+
+
+async def test_protocol_error_is_not_rewrapped_as_unsupported_model(
+    patch_config, patch_context, monkeypatch
+):
+    """协议层的精准提示不能被「这个模型不支持改图」的关键词兜底二次改写。"""
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404,
+            json={"error": {"message": "Not Found: upstream error, endpoint unsupported"}},
+        )
+
+    _patch_http(monkeypatch, handler)
+    with pytest.raises(ValueError) as excinfo:
+        await tools.preview_image_edit()
+
+    text = str(excinfo.value)
+    assert "没有图像编辑端点" in text
+    assert "看起来不支持改图" not in text
+
+
+async def test_preview_edit_sends_qwen_input_messages(
+    patch_config, patch_context, monkeypatch
+):
+    """选 ``qwen_images_edits`` 时用百炼方言：``input.messages[].content[].image``。"""
+    patch_config({"image_api_format_edit": "qwen_images_edits"})
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=_images_api_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await tools.preview_image_edit()
+
+    content = bodies[0]["input"]["messages"][0]["content"]
+    assert content[0]["image"].startswith("data:image/png;base64,")
+    assert content[-1]["text"] == "把背景换成浅蓝色，主体保持不变"
+    assert bodies[0]["parameters"]["n"] == 1
+    assert result["api_format"] == "qwen_images_edits"
+
+
+async def test_preview_edit_honours_unsaved_format_override(
+    patch_config, patch_context, monkeypatch
+):
+    """界面上改了改图协议还没保存就点测试：测的必须是界面上那一档。"""
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json=_chat_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await tools.preview_image_edit(api_format="openai_chat")
+
+    assert result["api_format"] == "openai_chat"
+    assert seen and seen[0].endswith("/chat/completions")
+
+
+async def test_preview_edit_ignores_unknown_format_override(
+    patch_config, patch_context, monkeypatch
+):
+    """认不出的协议值不能覆盖配置——否则一次手滑就把测试换到另一条端点上。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_chat_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await tools.preview_image_edit(api_format="gemini_native")
+
+    assert result["api_format"] == "openai_chat"
+
+
+async def test_edit_model_follows_generation_model_when_empty(
+    patch_config, workspace, patch_context, captured_artifacts, monkeypatch
+):
+    """``image_model_edit`` 留空时改图用生图模型——不能因此报「缺少模型」。"""
+    patch_config({"image_model": "gen-model", "image_model_edit": ""})
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=_chat_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await _call_edit(
+        image=str(_make_source(workspace)), instruction="把背景换成浅蓝色"
+    )
+
+    assert result["ok"] is True
+    assert bodies[0]["model"] == "gen-model"
+
+
+async def test_edit_model_uses_custom_edit_model(
+    patch_config, workspace, patch_context, captured_artifacts, monkeypatch
+):
+    """指定了改图模型就用它，生图模型不参与。"""
+    patch_config({"image_model": "gen-model", "image_model_edit": "edit-model"})
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=_chat_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await _call_edit(
+        image=str(_make_source(workspace)), instruction="把背景换成浅蓝色"
+    )
+
+    assert result["ok"] is True
+    assert bodies[0]["model"] == "edit-model"
+
+
+async def test_edit_image_uses_configured_edit_protocol(
+    patch_config, workspace, patch_context, captured_artifacts, monkeypatch
+):
+    """工具层同样按改图协议分发：配成 multipart 时真的发 multipart。"""
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_images_api_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await _call_edit(
+        image=str(_make_source(workspace)), instruction="把背景换成浅蓝色"
+    )
+
+    assert result["ok"] is True
+    assert str(requests[0].url).endswith("/images/edits")
+    assert requests[0].headers.get("content-type", "").startswith("multipart/form-data")
 
 
 async def test_preview_edit_sends_sample_image(patch_config, patch_context, monkeypatch):
@@ -508,6 +793,100 @@ async def test_preview_edit_sends_sample_image(patch_config, patch_context, monk
     assert isinstance(content, list) and len(content) == 2
     assert content[1]["type"] == "image_url"
     assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+# ══════════════════ 协议相关错误文案 ══════════════════
+
+
+async def test_multipart_model_not_parsed_points_at_gateway(
+    patch_config, patch_context, monkeypatch
+):
+    """网关没解析出 multipart 里的 model 时，要指出「换个协议或升级网关」而不是干报 400。"""
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400, json={"error": {"message": "未指定模型名称，模型名称不能为空"}}
+        )
+
+    _patch_http(monkeypatch, handler)
+    with pytest.raises(ValueError, match="没有收到模型名"):
+        await tools.preview_image_edit()
+
+
+async def test_qwen_no_channel_error_points_at_gateway_channel(
+    patch_config, patch_context, monkeypatch
+):
+    """通义格式报「无可用渠道」时，要说清是网关侧渠道没配，而不是模型不支持改图。"""
+    patch_config({"image_api_format_edit": "qwen_images_edits"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            503,
+            json={
+                "error": {
+                    "message": "分组 default 下模型 qwen-image-edit 无可用渠道",
+                }
+            },
+        )
+
+    _patch_http(monkeypatch, handler)
+    with pytest.raises(ValueError, match="没有可用渠道"):
+        await tools.preview_image_edit()
+
+
+async def test_model_capability_error_still_guides_model_switch(
+    patch_config, patch_context, monkeypatch
+):
+    """改图协议下遇到「模型不能吃图输入」仍要给换模型的引导，不能被当协议错误。
+
+    ``do_request_failed`` 这类是能力问题：翻译成「端点/协议不对」会把用户带去翻配置，
+    而真正该做的是换模型。所以协议层认不出时必须把原错误交回上层兜底。
+    """
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": {"code": "do_request_failed"}})
+
+    _patch_http(monkeypatch, handler)
+    with pytest.raises(ValueError, match="不支持改图"):
+        await tools.preview_image_edit()
+
+
+async def test_gateway_panic_is_translated_not_dumped(
+    patch_config, patch_context, monkeypatch
+):
+    """网关适配器空指针崩溃（500 panic）要翻成「换个协议或换个模型」。"""
+    patch_config({"image_api_format_edit": "qwen_images_edits"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            json={
+                "error": {
+                    "message": "Panic detected, error: runtime error: invalid memory address",
+                    "type": "new_api_panic",
+                }
+            },
+        )
+
+    _patch_http(monkeypatch, handler)
+    with pytest.raises(ValueError, match="内部报错"):
+        await tools.preview_image_edit()
+
+
+async def test_missing_edits_endpoint_says_endpoint_not_model(
+    patch_config, patch_context, monkeypatch
+):
+    """404 是「这个地址没有编辑端点」，别让人误以为要换模型。"""
+    patch_config({"image_api_format_edit": "openai_images_edits"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"message": "Not Found"}})
+
+    _patch_http(monkeypatch, handler)
+    with pytest.raises(ValueError, match="没有图像编辑端点"):
+        await tools.preview_image_edit()
 
 
 # ══════════════════ 参考图（第二张） ══════════════════

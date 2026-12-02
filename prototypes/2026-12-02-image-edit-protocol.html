@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="prototype-kind" content="方案对比">
+<title>图像配置 · 生图与改图分开配，新增改图协议与改图模型</title>
+<style>
+  :root{
+    --g50:#f9fafb; --g100:#f3f4f6; --g200:#e5e7eb; --g300:#d1d5db; --g400:#9ca3af;
+    --g500:#6b7280; --g600:#4b5563; --g700:#374151; --g800:#1f2937; --g900:#111827;
+    --pri:#2563eb; --pri50:#eff6ff; --pri100:#dbeafe; --pri700:#1d4ed8;
+    --teal50:#ecfeff; --teal100:#cffafe; --teal700:#0e7490;
+    --em50:#ecfdf5; --em200:#a7f3d0; --em700:#047857;
+    --am50:#fffbeb; --am200:#fde68a; --am700:#b45309;
+    --rose50:#fff1f2; --rose200:#fecdd3; --rose700:#be123c;
+    --slate900:#0f172a;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    background:#f5f6f8;color:var(--g900);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;
+  }
+  code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  button{font:inherit;cursor:pointer;border:none;background:none;color:inherit}
+  input,select{font:inherit}
+  svg{display:block}
+
+  .page{max-width:1280px;margin:0 auto;padding:22px 24px 80px}
+  .proto-head h1{font-size:20px;margin:0 0 8px;font-weight:650;letter-spacing:-.01em}
+  .proto-head p{margin:0;color:var(--g500);font-size:12.5px;line-height:1.8;max-width:980px}
+  .proto-head b{color:var(--g700);font-weight:600}
+  .banner{
+    margin-top:12px;display:flex;gap:8px;align-items:flex-start;border:1px solid var(--g200);
+    background:#fff;border-radius:10px;padding:10px 12px;font-size:12px;color:var(--g600);line-height:1.7;
+  }
+  .banner .k{flex:none;border-radius:5px;background:var(--g100);color:var(--g500);font-size:10.5px;padding:2px 6px;margin-top:1px}
+
+  /* ── 方案切换 ── */
+  .tabs{display:flex;gap:8px;margin:18px 0 14px;flex-wrap:wrap}
+  .tab{display:flex;align-items:center;gap:8px;border:1px solid var(--g200);background:#fff;border-radius:10px;padding:8px 14px;font-size:12.5px;color:var(--g600);transition:.14s}
+  .tab:hover{border-color:var(--g300);color:var(--g800)}
+  .tab .no{display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;border-radius:5px;background:var(--g100);font-size:10.5px;font-weight:700;color:var(--g500)}
+  .tab.on{border-color:var(--slate900);background:var(--slate900);color:#fff}
+  .tab.on .no{background:rgba(255,255,255,.18);color:#fff}
+  .scene{display:none}
+  .scene.on{display:block}
+  .plan-note{margin:0 0 10px;font-size:12px;color:var(--g500)}
+  .plan-note b{color:var(--g700)}
+
+  /* ── 设置窗口 ── */
+  .win{background:#fff;border:1px solid var(--g200);border-radius:14px;overflow:hidden;box-shadow:0 1px 2px rgba(15,23,42,.04),0 10px 28px -18px rgba(15,23,42,.18)}
+  .win-bar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--g200);background:var(--g50)}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--g300)}
+  .win-bar .name{font-size:12px;color:var(--g500)}
+  .win-body{display:flex;min-height:520px}
+
+  .side{width:186px;flex:none;border-right:1px solid var(--g200);padding:12px 8px;background:var(--g50)}
+  .side-title{font-size:10.5px;color:var(--g400);padding:4px 8px 8px;letter-spacing:.04em}
+  .side-item{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;font-size:12.5px;color:var(--g600)}
+  .side-item .ico{width:14px;height:14px;border-radius:4px;background:var(--g200)}
+  .side-item.on{background:#fff;border:1px solid var(--g200);color:var(--g900);font-weight:600}
+  .side-item.on .ico{background:var(--pri)}
+
+  .main{flex:1;min-width:0;padding:18px 20px 24px}
+  .page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--g200)}
+  .page-head h2{margin:0;font-size:15px;font-weight:650}
+  .page-head p{margin:3px 0 0;font-size:11.5px;color:var(--g500);line-height:1.7}
+  .switch{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;color:var(--g600)}
+  .switch .track{width:34px;height:19px;border-radius:999px;background:var(--em700);position:relative;transition:.15s}
+  .switch .track::after{content:"";position:absolute;top:2px;left:17px;width:15px;height:15px;border-radius:50%;background:#fff;transition:.15s}
+  .switch.off .track{background:var(--g300)}
+  .switch.off .track::after{left:2px}
+
+  /* ── 卡片 ── */
+  .card{border:1px solid var(--g200);border-radius:12px;margin-top:14px;background:#fff}
+  .card.plain{border-style:dashed;background:var(--g50)}
+  .card-head{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--g200);background:var(--g50);border-radius:12px 12px 0 0}
+  .card-head h3{margin:0;font-size:13px;font-weight:650}
+  .card-head .sub{font-size:11px;color:var(--g400)}
+  .card-body{padding:6px 14px 14px}
+  .badge{display:inline-flex;align-items:center;gap:4px;border-radius:5px;padding:1.5px 7px;font-size:10.5px;font-weight:600;letter-spacing:.01em}
+  .badge.gen{background:var(--pri50);color:var(--pri700);border:1px solid var(--pri100)}
+  .badge.edit{background:var(--teal50);color:var(--teal700);border:1px solid var(--teal100)}
+  .badge.shared{background:var(--g100);color:var(--g600);border:1px solid var(--g200)}
+  .badge.ok{background:var(--em50);color:var(--em700);border:1px solid var(--em200)}
+  .badge.warn{background:var(--am50);color:var(--am700);border:1px solid var(--am200)}
+  .badge.bad{background:var(--rose50);color:var(--rose700);border:1px solid var(--rose200)}
+
+  /* ── 表单行 ── */
+  .row{display:grid;grid-template-columns:270px minmax(0,1fr);gap:16px;padding:13px 0;border-bottom:1px dashed var(--g200)}
+  .row:last-child{border-bottom:none}
+  .row .label .k{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;color:var(--g400)}
+  .row .label .t{display:flex;align-items:center;gap:6px;margin-top:1px;font-size:12.5px;font-weight:600;color:var(--g800)}
+  .row .label .d{margin-top:3px;font-size:11px;color:var(--g500);line-height:1.65}
+  .ctl{display:flex;flex-direction:column;gap:6px;min-width:0}
+  .input{width:100%;border:1px solid var(--g300);border-radius:8px;padding:8px 10px;font-size:12.5px;background:#fff;color:var(--g800)}
+  .input:disabled{background:var(--g50);color:var(--g400)}
+  .input.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px}
+  .mini{font-size:10.5px;color:var(--g400);line-height:1.6}
+  .inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--g300);background:#fff;border-radius:8px;padding:6px 11px;font-size:12px;color:var(--g700);transition:.14s}
+  .btn:hover{border-color:var(--g400);background:var(--g50)}
+  .btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}
+  .btn.pri:hover{background:var(--pri700);border-color:var(--pri700)}
+  .btn.ghost{border-color:transparent;background:var(--g100)}
+
+  /* ── 格式下拉 ── */
+  .fmt{position:relative}
+  .fmt-btn{width:100%;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border:1px solid var(--g300);border-radius:9px;padding:9px 11px;background:#fff;text-align:left}
+  .fmt-btn:hover{border-color:var(--g400)}
+  .fmt-btn .tt{display:block;font-size:12.5px;font-weight:600;color:var(--g900)}
+  .fmt-btn .pp{display:block;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;color:var(--g500);margin-top:2px;word-break:break-all}
+  .fmt-btn .caret{color:var(--g400);font-size:12px;line-height:1;margin-top:5px;flex:none}
+  .fmt-pop{display:none;position:absolute;z-index:60;left:0;right:0;top:calc(100% + 6px);background:#fff;border:1px solid var(--g200);border-radius:10px;box-shadow:0 12px 30px -12px rgba(15,23,42,.28);overflow:hidden}
+  .fmt.open .fmt-pop{display:block}
+  .fmt-opt{padding:10px 12px;border-bottom:1px solid var(--g100);cursor:pointer}
+  .fmt-opt:last-child{border-bottom:none}
+  .fmt-opt:hover,.fmt-opt.on{background:var(--pri50)}
+  .fmt-opt .head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .fmt-opt .tt{font-size:12.5px;font-weight:600}
+  .fmt-opt .pp{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;color:var(--g500);margin-top:3px;word-break:break-all}
+  .fmt-opt .nt{margin-top:3px;font-size:10.5px;color:var(--g500);line-height:1.6}
+  .fmt-cur{margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:10.5px;color:var(--g500)}
+  .fmt-cur code{background:var(--g100);border-radius:4px;padding:1px 5px;font-size:10.5px;color:var(--g700)}
+
+  /* ── 模型选择 ── */
+  .model-pick{display:flex;gap:8px}
+  .model-pick .input{flex:1;min-width:0}
+  .follow{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--g600);border:1px solid var(--g200);background:var(--g50);border-radius:8px;padding:6px 10px;white-space:nowrap}
+
+  /* ── 测试面板 ── */
+  .test-tabs{display:flex;gap:6px;padding:10px 14px 0}
+  .tt-tab{border:1px solid var(--g200);border-bottom:none;background:var(--g50);border-radius:8px 8px 0 0;padding:6px 12px;font-size:12px;color:var(--g500)}
+  .tt-tab.on{background:#fff;color:var(--g900);font-weight:600;border-color:var(--g200)}
+  .test-body{padding:12px 14px 14px;border-top:1px solid var(--g200);display:none}
+  .test-body.on{display:block}
+  .test-bar{display:flex;gap:8px}
+  .test-bar .input{flex:1}
+  .result{margin-top:12px;display:flex;gap:12px;align-items:flex-start;border:1px solid var(--g200);border-radius:10px;padding:10px;background:var(--g50)}
+  /* 作者样式里的 display:flex 会盖掉 [hidden] 的 display:none，必须显式兜住 */
+  .result[hidden]{display:none}
+  .thumb{width:132px;height:132px;flex:none;border:1px solid var(--g200);border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .thumb .ph{font-size:10px;color:var(--g400);text-align:center;padding:6px}
+  .meta{font-size:11px;color:var(--g600);line-height:1.85;min-width:0}
+  .meta .k{color:var(--g500)}
+  .meta .v{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--g900);word-break:break-all}
+  .meta .tip{margin-top:4px;font-size:10.5px;line-height:1.7}
+  .meta .tip.ok{color:var(--em700)}
+  .meta .tip.warn{color:var(--am700)}
+  .meta .tip.bad{color:var(--rose700)}
+
+  /* ── 二级 Tab（方案 B） ── */
+  .sub-tabs{display:flex;gap:6px;margin:0 0 12px;border-bottom:1px solid var(--g200)}
+  .sub-tab{padding:8px 14px;font-size:12.5px;color:var(--g500);border-bottom:2px solid transparent;border-radius:6px 6px 0 0}
+  .sub-tab.on{color:var(--slate900);border-bottom-color:var(--slate900);font-weight:600;background:var(--g50)}
+  .sub-scene{display:none}
+  .sub-scene.on{display:block}
+  .ro-strip{display:flex;gap:14px;flex-wrap:wrap;border:1px solid var(--g200);background:var(--g50);border-radius:10px;padding:9px 12px;font-size:11px;color:var(--g500);margin-bottom:4px}
+  .ro-strip b{color:var(--g700);font-weight:600}
+
+  /* ── 方案 C 的紧凑列表 ── */
+  .compact .row{grid-template-columns:1fr;gap:8px;padding:11px 0}
+  .compact .label .t{font-size:12px}
+  .compact .ph{font-size:10.5px;color:var(--g400)}
+
+  /* ── 文档区 ── */
+  .doc{margin-top:24px;background:#fff;border:1px solid var(--g200);border-radius:14px;padding:20px 22px}
+  .doc h2{font-size:14px;margin:22px 0 10px;font-weight:650}
+  .doc h2:first-child{margin-top:0}
+  .doc p{font-size:12.5px;color:var(--g600);line-height:1.8;margin:0 0 10px}
+  .doc table{width:100%;border-collapse:collapse;font-size:12px}
+  .doc th,.doc td{border:1px solid var(--g200);padding:8px 10px;text-align:left;vertical-align:top;line-height:1.65}
+  .doc th{background:var(--g50);font-weight:600;color:var(--g700);font-size:11.5px}
+  .doc td code{background:var(--g100);border-radius:4px;padding:1px 5px;font-size:11px}
+  .doc ul,.doc ol{margin:0 0 10px;padding-left:20px;font-size:12.5px;color:var(--g600);line-height:1.85}
+  .doc li{margin:2px 0}
+  .doc li b{color:var(--g800)}
+  .ask{border-left:2px solid var(--pri);background:var(--pri50);border-radius:0 8px 8px 0;padding:10px 12px;font-size:12px;color:var(--g700);line-height:1.8}
+  .ask b{color:var(--pri700)}
+
+  @media (max-width:900px){
+    .row{grid-template-columns:1fr}
+    .side{display:none}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="proto-head">
+    <h1>图像配置 · 生图与改图分开配，并新增「改图协议 / 改图模型」</h1>
+    <p>
+      需求：① 新增 <code>image_api_format_edit</code>（改图协议：<b>chat/completions</b> / <b>/images/edits（OpenAI 标准 multipart）</b> / <b>/images/edits（通义千问标准 JSON）</b>）与
+      <code>image_model_edit</code>（改图模型，留空跟随生图模型，同样支持从列表选择）；
+      ② 设置页把「生图」「改图」标清楚，别让人再猜哪个字段管哪件事；③ <code>edit_image</code> 工具与设置页的「测试改图」都按新协议分发。
+    </p>
+    <div class="banner">
+      <span class="k">做法</span>
+      <div>
+        配置页要能表达三档改图协议：<code>openai_chat</code>（<code>/chat/completions</code>）、<code>openai_images_edits</code>（<code>/images/edits</code> · multipart）、<code>qwen_images_edits</code>（<code>/images/edits</code> · <code>input.messages</code>）。
+        平台按接口规范实现，界面<b>不标注网关可用性</b>——能不能通由「测试改图」的真实调用回答。默认值取 <code>openai_chat</code>，保证升级后行为不变。
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs" id="planTabs">
+    <button class="tab on" data-plan="A"><span class="no">A</span>分区卡片：共用连接 + 生图卡 / 改图卡</button>
+    <button class="tab" data-plan="B"><span class="no">B</span>二级 Tab：生图 | 改图</button>
+    <button class="tab" data-plan="C"><span class="no">C</span>最小改动：只加字段 + 徽标</button>
+  </nav>
+
+  <!-- ══════════════ 方案 A ══════════════ -->
+  <section class="scene on" id="sceneA">
+    <p class="plan-note"><b>方案 A（推荐）</b>：把「地址 / 密钥 / 超时」抽成一张共用卡，生图与改图各一张卡，只放各自差异项。改图卡里的协议下拉给出每档的端点与传参形态；测试面板两个 tab 与两张卡一一对应。</p>
+    <div class="win">
+      <div class="win-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="name">系统设置 · 图像生成</span></div>
+      <div class="win-body">
+        <aside class="side">
+          <div class="side-title">系统设置</div>
+          <div class="side-item"><span class="ico"></span>常规</div>
+          <div class="side-item on"><span class="ico"></span>图像生成</div>
+          <div class="side-item"><span class="ico"></span>大模型</div>
+          <div class="side-item"><span class="ico"></span>知识库</div>
+          <div class="side-item"><span class="ico"></span>MCP 服务</div>
+          <div class="side-item"><span class="ico"></span>安全策略</div>
+        </aside>
+        <div class="main">
+          <div class="page-head">
+            <div>
+              <h2>图像生成</h2>
+              <p>生图与改图共用同一套 API 地址、密钥和超时；<b>协议与模型各配各的</b>。</p>
+            </div>
+            <button class="switch" data-action="toggle-switch"><span class="track"></span>总开关 · 已开启</button>
+          </div>
+
+          <!-- 共用连接 -->
+          <div class="card">
+            <div class="card-head">
+              <h3>连接</h3><span class="badge shared">生图 / 改图共用</span>
+              <span class="sub">改一次，两边同时生效</span>
+            </div>
+            <div class="card-body">
+              <div class="row">
+                <div class="label">
+                  <div class="k">image_api_base_url</div>
+                  <div class="t">API 地址 <span class="badge shared">共用</span></div>
+                  <div class="d">OpenAI 兼容地址，含版本号前缀、末尾不带斜杠。协议路径由下面两处格式各自拼接。</div>
+                </div>
+                <div class="ctl">
+                  <input class="input mono" value="https://ds-api.yovole.com/v1">
+                  <div class="mini">生图 → <code>{地址}/images/generations</code> 或 <code>/chat/completions</code>；改图 → 见「改图」卡。</div>
+                </div>
+              </div>
+              <div class="row">
+                <div class="label">
+                  <div class="k">image_api_key</div>
+                  <div class="t">API 密钥 <span class="badge shared">共用</span></div>
+                  <div class="d">按 <code>is_secret</code> 脱敏显示，读取侧兼容密文与历史明文。</div>
+                </div>
+                <div class="ctl">
+                  <input class="input mono" value="sk-OSK••••••••••••••Ca7d">
+                  <div class="mini">测试与真实调用都从这里取；密钥只在后端解密，不下发浏览器。</div>
+                </div>
+              </div>
+              <div class="row">
+                <div class="label">
+                  <div class="k">image_timeout_seconds</div>
+                  <div class="t">单次超时（秒） <span class="badge shared">共用</span></div>
+                  <div class="d">改图通常比生图慢一半，偏小会把正常的改图请求判成失败。</div>
+                </div>
+                <div class="ctl">
+                  <input class="input" value="120">
+                  <div class="mini">改图通常比生图慢；这里偏小会把正常请求判成超时。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 生图 -->
+          <div class="card">
+            <div class="card-head">
+              <h3>生图</h3><span class="badge gen">generate_image</span>
+              <span class="sub">从零画一张</span>
+            </div>
+            <div class="card-body">
+              <div class="row">
+                <div class="label">
+                  <div class="k">image_api_format</div>
+                  <div class="t">接口格式 <span class="badge gen">生图</span></div>
+                  <div class="d">不带图的请求才用它：决定打到原生图像接口还是聊天接口。</div>
+                </div>
+                <div class="ctl">
+                  <div class="fmt" data-fmt="gen">
+                    <button class="fmt-btn" data-action="fmt-toggle">
+                      <span>
+                        <span class="tt" data-fmt-title>原生 OpenAI 图像格式</span>
+                        <span class="pp" data-fmt-path>POST {API 地址}/images/generations</span>
+                      </span>
+                      <span class="caret">▾</span>
+                    </button>
+                    <div class="fmt-pop" data-fmt-pop></div>
+                    <div class="fmt-cur">当前：<code>openai_images</code><span class="badge shared">默认</span></div>
+                  </div>
+                </div>
+              </div>
+              <div class="row">
+                <div class="label">
+                  <div class="k">image_model</div>
+                  <div class="t">生图模型 <span class="badge gen">生图</span></div>
+                  <div class="d">从网关模型列表里选；只有图像模型可点选，也允许手填。</div>
+                </div>
+                <div class="ctl">
+                  <div class="model-pick">
+                    <input class="input mono" value="Qwen-Image-2.1-Turbo">
+                    <button class="btn" data-action="open-models" data-target="gen">从列表选择</button>
+                  </div>
+                  <div class="mini">实测：<code>Qwen-Image-2.1-Turbo</code> 与 <code>kolors</code> 可出图。</div>
+                </div>
+              </div>
+              <div class="row">
+                <div class="label">
+                  <div class="k">image_default_size / image_allowed_sizes</div>
+                  <div class="t">默认尺寸 · 允许分辨率 <span class="badge gen">生图</span></div>
+                  <div class="d">原生图像格式下 size 是正式参数；聊天格式下尺寸写错会被静默忽略，所以白名单必须有。</div>
+                </div>
+                <div class="ctl">
+                  <div class="inline">
+                    <input class="input mono" style="max-width:140px" value="1024x1024">
+                    <span class="mini">允许：1024×1024 · 1328×1328 · 1664×928 · 928×1664</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 改图 -->
+          <div class="card">
+            <div class="card-head">
+              <h3>改图</h3><span class="badge edit">edit_image</span>
+              <span class="sub">在原图上改，需要能吃图输入的多模态模型</span>
+            </div>
+            <div class="card-body">
+              <div class="row">
+                <div class="label">
+                  <div class="k">image_api_format_edit</div>
+                  <div class="t">改图协议 <span class="badge edit">改图</span><span class="badge shared">新增</span></div>
+                  <div class="d">改图走哪条端点、怎么传图。三档按各家网关支持的接口规范并列，选中即按该档发请求。</div>
+                </div>
+                <div class="ctl">
+                  <div class="fmt" data-fmt="edit">
+                    <button class="fmt-btn" data-action="fmt-toggle">
+                      <span>
+                        <span class="tt" data-fmt-title>OpenAI 聊天格式（图片塞 messages）</span>
+                        <span class="pp" data-fmt-path>POST {API 地址}/chat/completions</span>
+                      </span>
+                      <span class="caret">▾</span>
+                    </button>
+                    <div class="fmt-pop" data-fmt-pop></div>
+                    <div class="fmt-cur">当前：<code>openai_chat</code><span class="badge shared">默认</span></div>
+                  </div>
+                  <div class="mini">切换后，下面「测试改图」立即按新协议真调一次——不用先保存。</div>
+                </div>
+              </div>
+              <div class="row">
+                <div class="label">
+                  <div class="k">image_model_edit</div>
+                  <div class="t">改图模型 <span class="badge edit">改图</span><span class="badge shared">新增</span></div>
+                  <div class="d">留空 = 跟随生图模型；填了就用它。改图模型必须能接收图片输入。</div>
+                </div>
+                <div class="ctl">
+                  <div class="model-pick">
+                    <input class="input mono" value="" placeholder="跟随生图模型：Qwen-Image-2.1-Turbo" disabled>
+                    <button class="btn ghost" data-action="follow-model" data-target="edit">跟随生图</button>
+                    <button class="btn" data-action="open-models" data-target="edit">指定模型</button>
+                  </div>
+                  <div class="mini">实测：<code>kolors</code> 只能文生图，改图会 500 <code>do_request_failed</code>；<code>Qwen-Image-2.1-Turbo</code> 可改图。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 测试 -->
+          <div class="card">
+            <div class="card-head">
+              <h3>测试</h3>
+              <span class="sub">真调一次，不落库、不计入统计</span>
+            </div>
+            <div class="test-tabs">
+              <button class="tt-tab on" data-action="test-tab" data-tab="gen">测试生成 · 生图</button>
+              <button class="tt-tab" data-action="test-tab" data-tab="edit">测试改图 · 改图</button>
+            </div>
+            <div class="test-body on" data-test-body="gen">
+              <div class="test-bar">
+                <input class="input" value="一只戴圆框眼镜、正在敲键盘的橘猫，扁平插画风格，纯色背景">
+                <button class="btn pri" data-action="run-gen">生成</button>
+              </div>
+              <div class="mini" style="margin-top:6px">用「生图」卡的格式与模型；结果里会写明实际生效的协议。</div>
+              <div class="result" data-result="gen" hidden>
+                <div class="thumb"><div class="ph">预览图<br>（成功后才显示）</div></div>
+                <div class="meta">
+                  <div><span class="k">尺寸：</span><span class="v">512×512</span> <span class="k">（请求 512x512）</span></div>
+                  <div><span class="k">耗时：</span><span class="v">1.3 s</span>　<span class="k">大小：</span><span class="v">204.7 KB</span></div>
+                  <div><span class="k">模型：</span><span class="v">Qwen-Image-2.1-Turbo</span> <span class="badge gen">生图配置</span></div>
+                  <div><span class="k">协议：</span><span class="v" data-res-fmt>原生 OpenAI 图像格式（images/generations）· openai_images</span></div>
+                  <div class="tip ok">测试通过。这张图只用于预览，未保存为产物。</div>
+                </div>
+              </div>
+            </div>
+            <div class="test-body" data-test-body="edit">
+              <div class="test-bar">
+                <div class="input" style="display:flex;align-items:center;gap:8px;color:var(--g500)">
+                  <span style="border:1px solid var(--g200);border-radius:6px;background:var(--g50);padding:2px 6px;font-size:10.5px">内置样图 256×256</span>
+                  指令：把背景换成浅蓝色，主体保持不变
+                </div>
+                <button class="btn pri" data-action="run-edit">测试改图</button>
+              </div>
+              <div class="mini" style="margin-top:6px">用「改图」卡的协议与模型；样图与指令固定，方便横向比较模型。</div>
+              <div class="result" data-result="edit" hidden>
+                <div class="thumb"><div class="ph">改图结果<br>（成功后才显示）</div></div>
+                <div class="meta">
+                  <div data-ok-only><span class="k">输出：</span><span class="v">1024×1024</span>　<span class="k">耗时：</span><span class="v">4.6 s</span>　<span class="k">大小：</span><span class="v">598.8 KB</span></div>
+                  <div><span class="k">模型：</span><span class="v">Qwen-Image-2.1-Turbo</span> <span class="badge edit">改图配置 · 跟随生图</span></div>
+                  <div><span class="k">协议：</span><span class="v" data-res-fmt>OpenAI 聊天格式（chat/completions）· openai_chat</span></div>
+                  <div class="tip ok" data-res-tip>测试通过：这张图确实基于样图修改（主体保留、背景变浅蓝）。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ 方案 B ══════════════ -->
+  <section class="scene" id="sceneB">
+    <p class="plan-note"><b>方案 B</b>：配置页顶部加二级 Tab「生图 | 改图」，一次只显示一侧的字段。好处是改图场景下屏幕更干净；代价是「地址 / 密钥」在改图页只能看不能改（要切回生图页），且未来再加能力还得再加 Tab。</p>
+    <div class="win">
+      <div class="win-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="name">系统设置 · 图像生成</span></div>
+      <div class="win-body">
+        <aside class="side">
+          <div class="side-title">系统设置</div>
+          <div class="side-item"><span class="ico"></span>常规</div>
+          <div class="side-item on"><span class="ico"></span>图像生成</div>
+          <div class="side-item"><span class="ico"></span>大模型</div>
+          <div class="side-item"><span class="ico"></span>知识库</div>
+          <div class="side-item"><span class="ico"></span>安全策略</div>
+        </aside>
+        <div class="main">
+          <div class="page-head">
+            <div>
+              <h2>图像生成</h2>
+              <p>左侧切「生图 / 改图」，只显示相干字段。</p>
+            </div>
+            <button class="switch" data-action="toggle-switch"><span class="track"></span>总开关 · 已开启</button>
+          </div>
+
+          <div class="sub-tabs">
+            <button class="sub-tab on" data-action="sub-tab" data-sub="gen">生图 · generate_image</button>
+            <button class="sub-tab" data-action="sub-tab" data-sub="edit">改图 · edit_image</button>
+          </div>
+
+          <div class="sub-scene on" data-sub-scene="gen">
+            <div class="ro-strip"><span>连接：<b>https://ds-api.yovole.com/v1</b></span><span>密钥：<b>sk-OSK••••Ca7d</b></span><span>超时：<b>120s</b></span></div>
+            <div class="card plain">
+              <div class="card-body">
+                <div class="row">
+                  <div class="label"><div class="k">image_api_format</div><div class="t">接口格式 <span class="badge gen">生图</span></div><div class="d">不带图时用哪条端点。</div></div>
+                  <div class="ctl">
+                    <div class="fmt" data-fmt="genB">
+                      <button class="fmt-btn" data-action="fmt-toggle">
+                        <span><span class="tt" data-fmt-title>原生 OpenAI 图像格式</span><span class="pp" data-fmt-path>POST {API 地址}/images/generations</span></span>
+                        <span class="caret">▾</span>
+                      </button>
+                      <div class="fmt-pop" data-fmt-pop></div>
+                      <div class="fmt-cur">当前：<code>openai_images</code><span class="badge shared">默认</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="label"><div class="k">image_model</div><div class="t">生图模型 <span class="badge gen">生图</span></div><div class="d">从模型列表选，可手填。</div></div>
+                  <div class="ctl"><div class="model-pick"><input class="input mono" value="Qwen-Image-2.1-Turbo"><button class="btn" data-action="open-models" data-target="genB">从列表选择</button></div></div>
+                </div>
+                <div class="row">
+                  <div class="label"><div class="k">image_default_size</div><div class="t">默认尺寸 · 白名单 <span class="badge gen">生图</span></div><div class="d">size 只在原生图像格式下生效。</div></div>
+                  <div class="ctl"><input class="input mono" value="1024x1024"></div>
+                </div>
+              </div>
+            </div>
+            <div class="card" style="margin-top:12px">
+              <div class="card-body" style="padding-top:12px">
+                <div class="test-bar"><input class="input" value="一只戴圆框眼镜、正在敲键盘的橘猫，扁平插画风格，纯色背景"><button class="btn pri" data-action="run-gen">测试生成</button></div>
+                <div class="result" data-result="gen" hidden>
+                  <div class="thumb"><div class="ph">预览图</div></div>
+                  <div class="meta">
+                    <div><span class="k">尺寸：</span><span class="v">512×512</span>　<span class="k">耗时：</span><span class="v">1.3 s</span></div>
+                    <div><span class="k">模型：</span><span class="v">Qwen-Image-2.1-Turbo</span></div>
+                    <div><span class="k">协议：</span><span class="v" data-res-fmt>原生 OpenAI 图像格式（images/generations）· openai_images</span></div>
+                    <div class="tip ok">测试通过，未保存为产物。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-scene" data-sub-scene="edit">
+            <div class="ro-strip"><span>连接沿用生图页：<b>https://ds-api.yovole.com/v1</b></span><span>要改去「生图」页</span></div>
+            <div class="card plain">
+              <div class="card-body">
+                <div class="row">
+                  <div class="label"><div class="k">image_api_format_edit</div><div class="t">改图协议 <span class="badge edit">改图</span><span class="badge shared">新增</span></div><div class="d">三档端点，按自家网关支持情况选择；选中哪档就按哪档规范发请求。</div></div>
+                  <div class="ctl">
+                    <div class="fmt" data-fmt="editB">
+                      <button class="fmt-btn" data-action="fmt-toggle">
+                        <span><span class="tt" data-fmt-title>OpenAI 聊天格式（图片塞 messages）</span><span class="pp" data-fmt-path>POST {API 地址}/chat/completions</span></span>
+                        <span class="caret">▾</span>
+                      </button>
+                      <div class="fmt-pop" data-fmt-pop></div>
+                      <div class="fmt-cur">当前：<code>openai_chat</code><span class="badge shared">默认</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="label"><div class="k">image_model_edit</div><div class="t">改图模型 <span class="badge edit">改图</span><span class="badge shared">新增</span></div><div class="d">留空跟随生图模型。</div></div>
+                  <div class="ctl">
+                    <div class="model-pick">
+                      <input class="input mono" value="" placeholder="跟随生图模型：Qwen-Image-2.1-Turbo" disabled>
+                      <button class="btn ghost" data-action="follow-model" data-target="editB">跟随生图</button>
+                      <button class="btn" data-action="open-models" data-target="editB">指定模型</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="card" style="margin-top:12px">
+              <div class="card-body" style="padding-top:12px">
+                <div class="test-bar">
+                  <div class="input" style="display:flex;align-items:center;gap:8px;color:var(--g500)">
+                    <span style="border:1px solid var(--g200);border-radius:6px;background:var(--g50);padding:2px 6px;font-size:10.5px">内置样图</span>把背景换成浅蓝色，主体保持不变
+                  </div>
+                  <button class="btn pri" data-action="run-edit">测试改图</button>
+                </div>
+                <div class="result" data-result="edit" hidden>
+                  <div class="thumb"><div class="ph">改图结果</div></div>
+                  <div class="meta">
+                    <div data-ok-only><span class="k">输出：</span><span class="v">1024×1024</span>　<span class="k">耗时：</span><span class="v">4.6 s</span></div>
+                    <div><span class="k">模型：</span><span class="v">Qwen-Image-2.1-Turbo</span></div>
+                    <div><span class="k">协议：</span><span class="v" data-res-fmt>OpenAI 聊天格式（chat/completions）· openai_chat</span></div>
+                    <div class="tip ok" data-res-tip>测试通过：主体保留、背景变浅蓝。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ 方案 C ══════════════ -->
+  <section class="scene" id="sceneC">
+    <p class="plan-note"><b>方案 C</b>：不动布局，只在字段名旁加「生图 / 改图」徽标，并把两个新字段插进现有列表。改动最小、最快落地；但 11 个字段平铺一屏，新管理员仍要逐条读说明才能分清。</p>
+    <div class="win">
+      <div class="win-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="name">系统设置 · 图像生成</span></div>
+      <div class="win-body">
+        <aside class="side">
+          <div class="side-title">系统设置</div>
+          <div class="side-item"><span class="ico"></span>常规</div>
+          <div class="side-item on"><span class="ico"></span>图像生成</div>
+          <div class="side-item"><span class="ico"></span>大模型</div>
+          <div class="side-item"><span class="ico"></span>安全策略</div>
+        </aside>
+        <div class="main compact">
+          <div class="page-head">
+            <div><h2>图像生成</h2><p>字段顺序不变，仅补两枚徽标与两个新字段。</p></div>
+            <button class="switch" data-action="toggle-switch"><span class="track"></span>总开关 · 已开启</button>
+          </div>
+          <div class="card plain" style="margin-top:14px">
+            <div class="card-body">
+              <div class="row"><div class="label"><div class="k">image_api_format</div><div class="t">接口格式 <span class="badge gen">生图</span></div></div><div class="ctl"><input class="input mono" value="openai_images"></div></div>
+              <div class="row"><div class="label"><div class="k">image_api_base_url</div><div class="t">API 地址 <span class="badge shared">共用</span></div></div><div class="ctl"><input class="input mono" value="https://ds-api.yovole.com/v1"></div></div>
+              <div class="row"><div class="label"><div class="k">image_api_key</div><div class="t">API 密钥 <span class="badge shared">共用</span></div></div><div class="ctl"><input class="input mono" value="sk-OSK••••Ca7d"></div></div>
+              <div class="row"><div class="label"><div class="k">image_model</div><div class="t">生图模型 <span class="badge gen">生图</span></div></div><div class="ctl"><input class="input mono" value="Qwen-Image-2.1-Turbo"></div></div>
+              <div class="row"><div class="label"><div class="k">image_api_format_edit</div><div class="t">改图协议 <span class="badge edit">改图</span><span class="badge shared">新增</span></div></div><div class="ctl"><div class="fmt" data-fmt="editC"><button class="fmt-btn" data-action="fmt-toggle"><span><span class="tt" data-fmt-title>OpenAI 聊天格式（图片塞 messages）</span><span class="pp" data-fmt-path>POST {API 地址}/chat/completions</span></span><span class="caret">▾</span></button><div class="fmt-pop" data-fmt-pop></div><div class="fmt-cur">当前：<code>openai_chat</code><span class="badge shared">默认</span></div></div></div></div>
+              <div class="row"><div class="label"><div class="k">image_model_edit</div><div class="t">改图模型 <span class="badge edit">改图</span><span class="badge shared">新增</span></div></div><div class="ctl"><div class="model-pick"><input class="input mono" value="" placeholder="跟随生图模型：Qwen-Image-2.1-Turbo" disabled><button class="btn ghost" data-action="follow-model" data-target="editC">跟随生图</button><button class="btn" data-action="open-models" data-target="editC">指定模型</button></div></div></div>
+              <div class="row"><div class="label"><div class="k">image_default_size</div><div class="t">默认尺寸 <span class="badge gen">生图</span></div></div><div class="ctl"><input class="input mono" value="1024x1024"></div></div>
+              <div class="row"><div class="label"><div class="k">image_timeout_seconds</div><div class="t">单次超时 <span class="badge shared">共用</span></div></div><div class="ctl"><input class="input" value="120"></div></div>
+            </div>
+          </div>
+          <div class="card" style="margin-top:12px">
+            <div class="card-body" style="padding-top:12px">
+              <div class="test-bar">
+                <input class="input" value="一只戴圆框眼镜、正在敲键盘的橘猫">
+                <button class="btn" data-action="run-gen">测试生成 <span class="badge gen">生图</span></button>
+                <button class="btn" data-action="run-edit">测试改图 <span class="badge edit">改图</span></button>
+              </div>
+              <div class="result" data-result="edit" hidden>
+                <div class="thumb"><div class="ph">改图结果</div></div>
+                <div class="meta">
+                  <div><span class="k">模型：</span><span class="v">Qwen-Image-2.1-Turbo</span></div>
+                  <div><span class="k">协议：</span><span class="v" data-res-fmt>OpenAI 聊天格式（chat/completions）· openai_chat</span></div>
+                  <div class="tip ok" data-res-tip>测试通过。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ 文档区 ══════════════ -->
+  <section class="doc">
+    <h2>① 新增的两个配置项</h2>
+    <table>
+      <thead><tr><th style="width:190px">配置键</th><th style="width:150px">默认值</th><th>取值与语义</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>image_api_format_edit</code></td>
+          <td><code>openai_chat</code></td>
+          <td>
+            <code>openai_chat</code> = <code>POST {地址}/chat/completions</code>，JSON，图以 <code>data:image/png;base64,…</code> 放进 <code>messages[].content[].image_url</code>（<b>当前行为，默认值保证升级不变</b>）；<br>
+            <code>openai_images_edits</code> = <code>POST {地址}/images/edits</code>，<b>multipart/form-data</b>（image 文件 + prompt + model + n + size + response_format），OpenAI 官方口径；<br>
+            <code>qwen_images_edits</code> = <code>POST {地址}/images/edits</code>，<b>JSON</b> <code>{model, input:{messages:[{role,content:[{image},{text}]}]}, parameters}</code>，通义千问 / 百炼口径。
+          </td>
+        </tr>
+        <tr>
+          <td><code>image_model_edit</code></td>
+          <td><code>""</code>（跟随 <code>image_model</code>）</td>
+          <td>空 = 用生图模型；非空 = 改图单独用这个模型。选择交互与 <code>image_model</code> 一致：从 <code>/v1/models</code> 拉列表、只让图像模型可点、允许手填。</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>两项都要进 <code>DEFAULT_CONFIG</code> 与数据库种子（MySQL <code>V2xx</code> / PostgreSQL <code>V1xx</code> 各一条迁移），否则 <code>load_image_generation_config()</code> 读不到、设置页也不渲染。</p>
+
+    <h2>② 三档改图协议的请求形态（实现依据）</h2>
+    <table>
+      <thead><tr><th style="width:210px">协议</th><th>请求形态与实现要点</th></tr></thead>
+      <tbody>
+        <tr><td><code>openai_chat</code>（默认）</td><td>JSON <code>{model, messages:[...], stream:false}</code>；图片转 <code>data:image/png;base64,…</code> 放进 <code>messages[0].content[].image_url</code>；一次一张，<code>size</code> 是真参数。</td></tr>
+        <tr><td><code>openai_images_edits</code></td><td><code>multipart/form-data</code>：<code>image</code> 文件 + <code>prompt</code> + <code>model</code> + <code>n</code> + <code>size</code> + <code>response_format</code>，可带 <code>mask</code>；响应取 <code>data[0].b64_json</code> 或 <code>data[0].url</code>。</td></tr>
+        <tr><td><code>qwen_images_edits</code></td><td>JSON <code>{model, input:{messages:[{role:"user",content:[{image},{text}]}]}, parameters:{n, watermark, prompt_extend}}</code>；<code>image</code> 收 <code>data:</code> URL；响应同样取 <code>data[0]</code>。</td></tr>
+      </tbody>
+    </table>
+    <p><b>评审背景（不进入配置界面）：</b>本网关今天的实测是「聊天格式通、<code>/images/edits</code> 的 multipart 被网关拦在 400（未解析出 model）、通义格式的 <code>qwen-image-edit</code> 由任务插件认领但暂无渠道（503）」。这属于<b>网关侧条件</b>，配置页不承担「可用 / 不可用」的判断——平台按接口规范实现三档，能不能通由「测试改图」的真实调用回答。</p>
+
+    <h2>③ 实现要点（确认后再动手）</h2>
+    <ul>
+      <li><b>后端读取</b>：<code>load_image_generation_config()</code> 增加 <code>edit_api_format</code>（归一，缺省回落 <code>openai_chat</code>）与 <code>edit_model</code>（空则回落 <code>model</code>）。</li>
+      <li><b>请求层</b>：新增 <code>request_image_edit(config, prompt, source_images, ...)</code>，按 <code>edit_api_format</code> 分三条路径；响应统一解析 <code>data[0].b64_json</code> / <code>data[0].url</code>（multipart 与千问格式都长这样）。</li>
+      <li><b>工具层</b>：<code>edit_image</code> 改调新函数；改图失败文案按协议区分（400 未指定模型 → 提示网关 multipart 不支持；503 → 提示任务插件无渠道；404 → 上游无该端点）。</li>
+      <li><b>测试端点</b>：<code>POST /configs/image-generation/test-edit</code> 的入参增加 <code>api_format</code>（已存在，改为真正生效）与 <code>model</code>；返回补 <code>api_format</code> / <code>configured_api_format</code> / <code>model_source</code>（跟随或指定）。</li>
+      <li><b>前端</b>：新增两个字段的渲染分支；分区或二级 Tab 布局；测试面板两个 tab；协议选中后显示一行形态说明（路径 + 传参），不标注网关可用性。</li>
+      <li><b>兼容</b>：默认 <code>openai_chat</code> + 模型留空 = 与今天行为完全一致，升级后不需要改任何配置。</li>
+    </ul>
+
+    <h2>④ 选项里给管理员看的一行说明（不带可用性判断）</h2>
+    <table>
+      <thead><tr><th style="width:210px">选项</th><th>说明文案</th></tr></thead>
+      <tbody>
+        <tr><td>OpenAI 聊天格式</td><td>图片转 base64 放进消息里。兼容性最广，一次出一张。</td></tr>
+        <tr><td>OpenAI 原生图像格式（multipart）</td><td>走 <code>/images/edits</code>，图片以文件上传，可带 mask、可指定 <code>response_format</code>。</td></tr>
+        <tr><td>通义千问格式</td><td>走 <code>/images/edits</code> 的 <code>input.messages</code> 结构，适配百炼 qwen-image 系列编辑模型。</td></tr>
+      </tbody>
+    </table>
+    <p>选到哪一档就按哪一档的规范发请求；连通性交给「测试改图」用真实调用回答，界面不预判。</p>
+
+    <h2>⑤ 还需要你拍板的几点</h2>
+    <div class="ask">
+      <b>1.</b> 布局选 A（分区卡片）还是 B（二级 Tab）？我倾向 A：共用项只出现一次，改图卡自带协议/模型，测试与配置一一对应。<br>
+      <b>2.</b> 改图协议默认值用 <code>openai_chat</code>（等于保持现状）还是 <code>openai_images_edits</code>？默认值只代表「未配置时的行为」，与网关是否支持无关；我建议前者，避免升级后新部署的「测试改图」默认就报错。
+      <b>3.</b> <code>image_model_edit</code> 用「留空=跟随」还是显式一个「跟随生图模型」开关（开关本质还是写空值，但界面更明确）？原型里做的是开关式。<br>
+      <b>4.</b> 生图格式的已有值 <code>openai_images</code> 是否也改名为 <code>openai_images_generations</code>，跟改图三档命名对齐？改名要迁移存量数据，我建议<b>不改</b>，只在界面文案里说清。
+      <b>5.</b> 除这三档之外，要不要再预留一档原生 Gemini（<code>generateContent</code> 图像编辑）？我建议本次不做，等真有渠道再接。
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  // ── 协议选项（两条卡各自维护，文案共用） ─────────────────────
+  var GEN_FORMATS = {
+    openai_images: {
+      title: '原生 OpenAI 图像格式',
+      path: 'POST {API 地址}/images/generations',
+      note: '生图专用接口：size / n 是正式参数，参数写错会明确报错',
+      isDefault: true
+    },
+    openai_chat: {
+      title: 'OpenAI 聊天格式',
+      path: 'POST {API 地址}/chat/completions',
+      note: '兼容性最广；一次只出一张，尺寸格式写错会被静默忽略',
+      isDefault: false
+    }
+  };
+
+  var EDIT_FORMATS = {
+    openai_chat: {
+      title: 'OpenAI 聊天格式（图片塞 messages）',
+      path: 'POST {API 地址}/chat/completions',
+      note: '图片转 base64 放进 messages[].content[].image_url；一次一张',
+      isDefault: true
+    },
+    openai_images_edits: {
+      title: 'OpenAI 原生图像格式（multipart 上传）',
+      path: 'POST {API 地址}/images/edits',
+      note: 'image 以文件上传 + prompt + model + n + size + response_format，支持 mask',
+      isDefault: false
+    },
+    qwen_images_edits: {
+      title: '通义千问格式（input.messages）',
+      path: 'POST {API 地址}/images/edits',
+      note: 'JSON {model, input:{messages:[{role,content:[{image},{text}]}]}, parameters}，百炼 qwen-image 口径',
+      isDefault: false
+    }
+  };
+
+  var EDIT_HINTS = {
+    openai_chat: {
+      cls: 'ok',
+      text: '测试通过。改图结果只用于预览，未保存为产物。'
+    },
+    openai_images_edits: {
+      cls: 'bad',
+      text: '测试失败：上游返回的错误会原样展示在这里（示例：400 缺少 model 参数）。'
+    },
+    qwen_images_edits: {
+      cls: 'bad',
+      text: '测试失败：上游返回的错误会原样展示在这里（示例：503 无可用渠道）。'
+    }
+  };
+
+  var state = {
+    gen: 'openai_images',
+    genB: 'openai_images',
+    edit: 'openai_chat',
+    editB: 'openai_chat',
+    editC: 'openai_chat'
+  };
+
+  function fmtMap(key) {
+    return key.indexOf('edit') === 0 ? EDIT_FORMATS : GEN_FORMATS;
+  }
+
+  /** 按当前选中的改图协议渲染「测试改图」结果态（成功 / 400 / 503 三种文案）。 */
+  function applyEditResult(scope) {
+    var fmtKey = state[scope.getAttribute('data-fmt')] || 'openai_chat';
+    var scene = scope.closest('.scene');
+    var result = scene ? scene.querySelector('[data-result="edit"]') : null;
+    if (!result) return;
+    var hint = EDIT_HINTS[fmtKey] || EDIT_HINTS.openai_chat;
+    var ok = hint.cls === 'ok';
+    // 失败态不能还挂着「输出 1024×1024 / 耗时 4.6s」——那看起来像既失败又出了图
+    result.querySelectorAll('[data-ok-only]').forEach(function (node) { node.hidden = !ok; });
+    var ph = result.querySelector('.thumb .ph');
+    if (ph) ph.textContent = ok ? '改图结果' : '未出图';
+    var fmtLabelEl = result.querySelector('[data-res-fmt]');
+    if (fmtLabelEl) {
+      fmtLabelEl.textContent = EDIT_FORMATS[fmtKey].title + ' · ' + fmtKey;
+    }
+    var tipEl = result.querySelector('[data-res-tip]');
+    if (tipEl) {
+      tipEl.className = 'tip ' + hint.cls;
+      tipEl.textContent = hint.text;
+    }
+    result.hidden = false;
+  }
+
+  function esc(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function renderPop(scope) {
+    var key = scope.getAttribute('data-fmt');
+    var current = state[key];
+    var map = fmtMap(key);
+    var pop = scope.querySelector('[data-fmt-pop]');
+    var html = Object.keys(map).map(function (value) {
+      var opt = map[value];
+      var on = value === current ? ' on' : '';
+      return '<div class="fmt-opt' + on + '" data-action="fmt-pick" data-value="' + value + '">' +
+        '<div class="head"><span class="tt">' + esc(opt.title) + '</span>' +
+        (opt.isDefault ? '<span class="badge shared">默认</span>' : '') + '</div>' +
+        '<div class="pp">' + esc(opt.path) + '</div>' +
+        '<div class="nt">' + esc(opt.note) + '</div></div>';
+    }).join('');
+    pop.innerHTML = html;
+  }
+
+  function renderScope(scope) {
+    var key = scope.getAttribute('data-fmt');
+    var current = state[key];
+    var opt = fmtMap(key)[current];
+    var title = scope.querySelector('[data-fmt-title]');
+    var path = scope.querySelector('[data-fmt-path]');
+    var cur = scope.querySelector('.fmt-cur');
+    if (title) title.textContent = opt.title;
+    if (path) path.textContent = opt.path;
+    if (cur) {
+      cur.innerHTML = '当前：<code>' + current + '</code>' + (opt.isDefault ? '<span class="badge shared">默认</span>' : '');
+    }
+    renderPop(scope);
+  }
+
+  document.querySelectorAll('[data-fmt]').forEach(renderScope);
+
+  // ── 方案 / 测试 / 二级 Tab ──────────────────────────────
+  function activatePlan(plan) {
+    var tab = document.querySelector('#planTabs .tab[data-plan="' + plan + '"]');
+    if (!tab) return;
+    document.querySelectorAll('#planTabs .tab').forEach(function (node) {
+      node.classList.toggle('on', node === tab);
+    });
+    document.querySelectorAll('.scene').forEach(function (node) {
+      node.classList.toggle('on', node.id === 'scene' + plan);
+    });
+  }
+
+  document.getElementById('planTabs').addEventListener('click', function (event) {
+    var tab = event.target.closest('[data-plan]');
+    if (!tab) return;
+    var plan = tab.getAttribute('data-plan');
+    activatePlan(plan);
+    if (history.replaceState) history.replaceState(null, '', '#' + plan);
+  });
+
+  document.addEventListener('click', function (event) {
+    var action = event.target.closest('[data-action]');
+    if (!action) {
+      document.querySelectorAll('.fmt.open').forEach(function (node) {
+        if (!node.contains(event.target)) node.classList.remove('open');
+      });
+      return;
+    }
+    var kind = action.getAttribute('data-action');
+
+    if (kind === 'fmt-toggle') {
+      var scope = action.closest('[data-fmt]');
+      scope.classList.toggle('open');
+      return;
+    }
+    if (kind === 'fmt-pick') {
+      var scope2 = action.closest('[data-fmt]');
+      state[scope2.getAttribute('data-fmt')] = action.getAttribute('data-value');
+      scope2.classList.remove('open');
+      renderScope(scope2);
+      return;
+    }
+    if (kind === 'test-tab') {
+      var which = action.getAttribute('data-tab');
+      var card = action.closest('.card');
+      card.querySelectorAll('.tt-tab').forEach(function (node) {
+        node.classList.toggle('on', node === action);
+      });
+      card.querySelectorAll('[data-test-body]').forEach(function (node) {
+        node.classList.toggle('on', node.getAttribute('data-test-body') === which);
+      });
+      return;
+    }
+    if (kind === 'sub-tab') {
+      var sub = action.getAttribute('data-sub');
+      var win = action.closest('.win');
+      win.querySelectorAll('.sub-tab').forEach(function (node) {
+        node.classList.toggle('on', node === action);
+      });
+      win.querySelectorAll('[data-sub-scene]').forEach(function (node) {
+        node.classList.toggle('on', node.getAttribute('data-sub-scene') === sub);
+      });
+      return;
+    }
+    if (kind === 'toggle-switch') {
+      action.classList.toggle('off');
+      var label = action.lastChild;
+      var on = !action.classList.contains('off');
+      if (label) label.textContent = '总开关 · ' + (on ? '已开启' : '已关闭');
+      return;
+    }
+    if (kind === 'follow-model') {
+      var pick = action.closest('.model-pick');
+      var input = pick.querySelector('input');
+      input.value = '';
+      input.disabled = true;
+      input.placeholder = '跟随生图模型：Qwen-Image-2.1-Turbo';
+      return;
+    }
+    if (kind === 'open-models') {
+      var pick2 = action.closest('.model-pick');
+      var input2 = pick2.querySelector('input');
+      input2.disabled = false;
+      if (!input2.value) input2.value = 'Qwen-Image-2.1-Turbo';
+      input2.placeholder = '';
+      input2.focus();
+      return;
+    }
+    if (kind === 'run-gen') {
+      var genCard = action.closest('.card') || action.closest('.scene');
+      var genResult = genCard.querySelector('[data-result="gen"]');
+      if (genResult) genResult.hidden = false;
+      return;
+    }
+    if (kind === 'run-edit') {
+      var scope3 = action.closest('.scene').querySelector('[data-fmt^="edit"]');
+      if (scope3) applyEditResult(scope3);
+      return;
+    }
+  });
+  // 直达链接：#A / #B / #C 切方案；#B-edit 落在改图 Tab；#demo 展开结果态；#fail 展开报错态
+  (function bootFromHash() {
+    var hash = (location.hash || '').replace('#', '');
+    var plan = (hash.match(/^([ABC])/i) || [])[1];
+    activatePlan((plan || 'A').toUpperCase());
+    if (/-(edit|gen)/i.test(hash)) {
+      var which = hash.indexOf('-edit') >= 0 ? 'edit' : 'gen';
+      var sub = document.querySelector('.scene.on [data-sub-scene="' + which + '"]')
+        || document.querySelector('[data-test-body="' + which + '"]');
+      if (sub) {
+        var win = sub.closest('.win') || sub.closest('.card');
+        var active = win.querySelector('[data-sub="' + which + '"], [data-tab="' + which + '"]');
+        if (active) active.click();
+      }
+    }
+    // #fail：展开「上游报错」时的结果态（错误展示设计，与协议可用性无关）
+    if (hash.toLowerCase().indexOf('fail') >= 0) {
+      var editScope = document.querySelector('.scene.on [data-fmt^="edit"]');
+      if (editScope) {
+        state[editScope.getAttribute('data-fmt')] = 'openai_images_edits';
+        renderScope(editScope);
+        var win = editScope.closest('.win');
+        var editTab = win && win.querySelector('[data-tab="edit"]');
+        if (editTab) editTab.click();
+        applyEditResult(editScope);
+      }
+    }
+    // #open：直接展开「改图协议」下拉，方便评审看三档选项
+    if (hash.toLowerCase().indexOf('open') >= 0) {
+      document.querySelectorAll('.scene.on [data-fmt^="edit"]').forEach(function (node) {
+        node.classList.add('open');
+      });
+    }
+    if (hash.toLowerCase().indexOf('demo') >= 0) {
+      document.querySelectorAll('[data-result]').forEach(function (node) { node.hidden = false; });
+    }
+  })();
+
+})();
+</script>
+</body>
+</html>

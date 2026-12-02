@@ -268,6 +268,114 @@ def test_system_config_has_edit_test_button():
     assert "imageEditTestError" in text
 
 
+def test_system_config_test_results_show_image_format():
+    """两次测试的结果都要把「跑了哪条协议」写出来，并区分模型来源。
+
+    改图协议现在有三档、且与生图格式完全独立。结果块若只写「协议：chat」而不写这次
+    用的是哪套配置，用户改完配置再测一遍、看到同样的图，会以为配置没生效。
+    """
+    text = SYSTEM_CONFIG.read_text(encoding="utf-8")
+
+    # 协议展示统一走一个函数：原始值 + 中文名 + 路径，缺一项都得回头翻下拉框
+    assert "const imageFormatLabel = (" in text
+    assert "imageTestResult.api_format" in text
+    assert "imageFormatLabel(imageTestResult.api_format)" in text
+
+    # 改图结果：实际协议 + 模型来源（跟随生图 / 改图指定）
+    assert "imageEditTestResult.api_format" in text
+    assert "imageFormatLabel(imageEditTestResult.api_format)" in text
+    assert "imageEditTestResult.model_source" in text
+    assert "改图指定" in text and "跟随生图" in text
+
+    # 两个新配置项的渲染分支都要在
+    assert "image_api_format_edit" in text
+    assert "image_model_edit" in text
+    assert "IMAGE_EDIT_FORMAT_OPTIONS" in text
+
+
+def test_image_group_is_split_into_shared_generation_edit_sections():
+    """图像分组必须分成「连接 / 生图 / 改图」，并给出字段级作用域徽标。
+
+    11 个字段平铺一屏时，管理员判断不出「改这个会不会影响另一边」——分区标题说明
+    「这一段」，徽标说明「这一项」，两者一起才能不看描述就选对。
+    """
+    text = SYSTEM_CONFIG.read_text(encoding="utf-8")
+
+    assert "const IMAGE_SECTION_OF" in text
+    assert "title: '连接'" in text
+    assert "title: '生图'" in text
+    assert "title: '改图'" in text
+    assert "imageSectionOf(item.key, String(category))" in text
+
+    assert "const IMAGE_SCOPE_BADGE" in text
+    assert "imageScopeBadgeOf(item.key, String(category))" in text
+
+    # 排序：共用连接在生图/改图之前，改图两项排在最后
+    order_start = text.index("// 按「总闸 → 连接（共用） → 生图 → 改图」排")
+    order_block = text[order_start : order_start + 1000]
+    assert order_block.index("image_api_base_url") < order_block.index("image_api_format")
+    assert order_block.index("image_api_format") < order_block.index("image_api_format_edit")
+
+
+def test_image_config_details_live_in_explanation_modal():
+    """行内只留一句话摘要，完整说明与格式对照放进「？」弹层。
+
+    图像分组有十几个字段，每条都铺四五行描述等于没人读；但格式差异（端点、传参、
+    失败表现）又不能删——挪到「？」弹层里，两边的诉求才能同时满足。
+    """
+    text = SYSTEM_CONFIG.read_text(encoding="utf-8")
+
+    # 行内摘要：两个格式键各有一句话，并指路「？」
+    assert "看两种格式的路径与差异" in text
+    assert "看三档格式的路径与差异" in text
+
+    # 弹层：格式对照块 + 数据源
+    assert "const imageFormatDetailOf" in text
+    assert "可选格式对照" in text
+    assert "imageFormatDetailOf(activeExplanationItem.key)" in text
+
+
+def test_model_picker_hint_matches_the_target_field():
+    """模型弹窗里的提示要按「给哪个字段选」区分生图 / 改图，别都写死「测试生成」。"""
+    text = SYSTEM_CONFIG.read_text(encoding="utf-8")
+    assert "imageModelTargetKey === 'image_model_edit' ? '测试改图' : '测试生成'" in text
+
+
+def test_edit_format_copy_does_not_claim_mask_support():
+    """平台没开放 mask 参数，说明文案（含库里 description 与下拉 note）都不能声称支持。"""
+    text = SYSTEM_CONFIG.read_text(encoding="utf-8")
+    assert "可带 mask" not in text
+
+    root = Path(__file__).resolve().parents[2]
+    for sql in ("db-prod/V225-add-image-edit-configs.sql", "db-prod-pg/V125-add-image-edit-configs.sql"):
+        body = (root / sql).read_text(encoding="utf-8")
+        assert "支持 mask" not in body, sql
+        assert "multipart 上传图片文件" in body, sql
+
+
+def test_edit_model_uses_follow_or_custom():
+    """改图模型要能「跟随生图」也能「单独指定」，不能用一句说明糊过去。"""
+    text = SYSTEM_CONFIG.read_text(encoding="utf-8")
+    assert "followGenerationModel" in text
+    assert "imageEditModelPlaceholder" in text
+    assert "openImageModelModal('image_model_edit')" in text
+
+
+def test_edit_test_uses_edit_protocol_and_model():
+    """「测试改图」必须用改图协议与改图模型，不能还传生图那两项。"""
+    text = SYSTEM_CONFIG.read_text(encoding="utf-8")
+    start = text.index("const runImageEditTest = async")
+    end = text.index("const runImageTest = async", start)
+    body = text[start:end]
+    assert "image_api_format_edit" in body
+    assert "image_model_edit" in body
+    # 模型要原样传（空串=跟随），并带界面当前生图模型做回退；
+    # 把空串转成 null 会让「清空自定义改图模型后测试」仍用库里旧模型。
+    assert "model: imageGroupValueOf('image_model_edit')" in body
+    assert "fallback_model: imageGroupValueOf('image_model')" in body
+    assert "image_api_format" not in body.replace("image_api_format_edit", "")
+
+
 def test_edit_upload_failure_keeps_draft(chat_input: str):
     """上传失败不能进入改图模式，也不能清掉用户刚选的图。
 

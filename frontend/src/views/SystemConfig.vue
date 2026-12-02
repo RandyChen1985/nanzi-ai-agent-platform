@@ -2044,10 +2044,14 @@ const imageEditTestResult = ref<{
   bytes: number
   elapsed_ms: number
   instruction: string
+  /** 实际生效的改图协议：三档都可能，由 image_api_format_edit 决定。 */
+  api_format?: string
+  /** 模型来源：follow=跟随生图模型，custom=单独指定。 */
+  model_source?: 'follow' | 'custom'
 } | null>(null)
 
-// 曾经按「接口格式是不是 openai_chat」把测试按钮置灰，现在不需要了：
-// 改图的协议是写死的聊天接口（见 request_image_once），和生图用哪个端点无关。
+/** 测试面板当前看的是哪一页：生图 / 改图。两个结果块互斥展示，避免误读成同一张图。 */
+const imageTestTab = ref<'gen' | 'edit'>('gen')
 
 /** 白名单字符串 → 数组，供测试接口覆盖用（后端会再归一一次尺寸写法）。 */
 const imageAllowedSizesForTest = (): string[] =>
@@ -2095,8 +2099,14 @@ const runImageEditTest = async () => {
       '/api/portal/system/configs/image-generation/test-edit',
       {
         base_url: imageGroupValueOf('image_api_base_url') || null,
-        model: imageGroupValueOf('image_model') || null,
-        api_format: imageGroupValueOf('image_api_format') || null,
+        // 改图模型原样传（空串 = 界面上点了「跟随生图」但还没保存）。不能把空串转成
+        // null：那等于「这一项没动」，后端会用库里旧的自定义改图模型去测，界面却显示跟随。
+        model: imageGroupValueOf('image_model_edit'),
+        // 跟随态要回退到「界面上当前的生图模型」，而不是库里的——否则改完生图模型
+        // 没保存就点测试，测的还是旧模型。
+        fallback_model: imageGroupValueOf('image_model') || null,
+        // 改图协议取它自己那一项：生图的格式管不到改图，这是两个独立配置
+        api_format: imageGroupValueOf('image_api_format_edit') || null,
         api_key: isConfigItemModified('image_api_key')
           ? imageGroupValueOf('image_api_key') || null
           : null,
@@ -2184,15 +2194,30 @@ const onImageTestEnter = (event: KeyboardEvent) => {
   void runImageTest()
 }
 
-const imageModelField = () =>
-  (configGroups.value['image'] || []).find((x) => x.key === 'image_model')
+/** 模型弹窗这次要写回哪个配置项：生图模型或改图模型。 */
+const imageModelTargetKey = ref<'image_model' | 'image_model_edit'>('image_model')
 
-const openImageModelModal = () => {
-  imageModelSelected.value = imageModelField()?.value?.trim() || ''
+const imageModelField = (key: string = imageModelTargetKey.value) =>
+  (configGroups.value['image'] || []).find((x) => x.key === key)
+
+/** 改图模型的占位文案：把当前跟随的生图模型写出来，比一句「留空即跟随」有用。 */
+const imageEditModelPlaceholder = computed(() => {
+  const gen = imageGroupValueOf('image_model')
+  return gen ? `留空即跟随生图模型：${gen}` : '留空即跟随生图模型'
+})
+
+const openImageModelModal = (targetKey: 'image_model' | 'image_model_edit' = 'image_model') => {
+  imageModelTargetKey.value = targetKey
+  imageModelSelected.value = imageModelField(targetKey)?.value?.trim() || ''
   imageModelSearch.value = ''
   imageModelFilter.value = 'all'
   showImageModelModal.value = true
   void loadImageModels()
+}
+
+/** 清空改图模型 = 跟随生图模型（后端 resolve_edit_model 按同一语义回退）。 */
+const followGenerationModel = (item: ConfigItem) => {
+  item.value = ''
 }
 
 const closeImageModelModal = () => {
@@ -2241,16 +2266,27 @@ const applyImageModel = () => {
   // 列表里非图像模型已经点不了，能走到这里的只有两条路：手填，或打开弹窗前就是旧值。
   // 两者都只提示不拦截——手填本来就是「名字认不出的出图模型」的唯一出路。
   if (!isImageModelId(target)) {
-    showToast(`已填入「${target}」：它的名字不像图像模型，请用「测试生成」确认能出图`, 'warning')
+    // 改图模型要用「测试改图」验证，指向「测试生成」等于让人排错排到另一条链路上。
+    const probe = imageModelTargetKey.value === 'image_model_edit' ? '测试改图' : '测试生成'
+    showToast(`已填入「${target}」：它的名字不像图像模型，请用「${probe}」确认能出图`, 'warning')
   }
 }
 
 /** 分辨率白名单的候选：配置里已有的 + 常用尺寸，合成可点选的胶囊。 */
 // ── 图像分组：接口格式下拉 ──────────────────────────────────
 //
+/** 协议选项的统一形状：两个下拉（生图 / 改图）共用同一套渲染逻辑。 */
+type ImageFormatOption = {
+  value: string
+  title: string
+  badge?: string
+  path: string
+  note: string
+}
+
 // 两种协议是网关对不同上游暴露的不同入口，同一个模型未必都支持，所以必须让管理员
 // 显式声明。选项同时给出「格式名 + 请求路径 + 行为差异」——只写名字判断不出来。
-const IMAGE_FORMAT_OPTIONS = [
+const IMAGE_FORMAT_OPTIONS: ImageFormatOption[] = [
   {
     value: 'openai_images',
     title: '原生 OpenAI 图像格式',
@@ -2265,19 +2301,144 @@ const IMAGE_FORMAT_OPTIONS = [
     path: 'POST {API 地址}/chat/completions',
     note: '兼容性最广、模型 id 宽松匹配 · 一次只能一张 · 尺寸格式不对会被静默忽略',
   },
-] as const
+]
 
-const imageFormatOpen = ref(false)
+/**
+ * 改图协议的三档选项。
+ *
+ * 与生图协议分开维护：改图是「把图交给上游」的方式，生图是「从零画一条 prompt」，
+ * 两者可用的端点集合并不相同（改图还要额外考虑能不能接收图片输入）。三档都按各自
+ * 接口规范实现，界面只描述「打哪条端点、怎么传图」，不替管理员判断网关支不支持——
+ * 那是「测试改图」用真实调用回答的问题。
+ */
+const IMAGE_EDIT_FORMAT_OPTIONS: ImageFormatOption[] = [
+  {
+    value: 'openai_chat',
+    title: 'OpenAI 聊天格式（图片塞 messages）',
+    badge: '默认',
+    path: 'POST {API 地址}/chat/completions',
+    note: '图片转 base64 放进 messages[].content[].image_url · 兼容性最广、一次出一张',
+  },
+  {
+    value: 'openai_images_edits',
+    title: 'OpenAI 原生图像格式（multipart 上传）',
+    badge: '',
+    path: 'POST {API 地址}/images/edits',
+    note: 'image 以文件上传 + prompt + model + n + size，按 OpenAI 官方编辑端点规范编码',
+  },
+  {
+    value: 'qwen_images_edits',
+    title: '通义千问格式（input.messages）',
+    badge: '',
+    path: 'POST {API 地址}/images/edits',
+    note: 'JSON {model, input:{messages:[{role,content:[{image},{text}]}]}, parameters}，面向百炼 qwen-image 编辑模型',
+  },
+]
 
-const imageFormatCurrent = computed(() => {
-  const item = (configGroups.value['image'] || []).find((x) => x.key === 'image_api_format')
-  const value = String(item?.value ?? '').trim() || 'openai_images'
-  return IMAGE_FORMAT_OPTIONS.find((o) => o.value === value) || IMAGE_FORMAT_OPTIONS[0]
-})
+/**
+ * 图像分组的分区标题：按配置键标记「这一段管什么」。
+ *
+ * 只是给界面读的，不影响排序（排序仍是 order 数组的事）。放在这里而不是模板里，
+ * 是因为同一个标题要在「标题行 + 徽标 + 说明」三处读同一个对象。
+ */
+const IMAGE_SECTION_OF: Record<string, { title: string; caps: string; note: string }> = {
+  image_api_base_url: {
+    title: '连接',
+    caps: '生图 / 改图共用',
+    note: '地址、密钥、超时改一次两边同时生效',
+  },
+  image_api_format: {
+    title: '生图',
+    caps: 'generate_image',
+    note: '从零画一张',
+  },
+  image_api_format_edit: {
+    title: '改图',
+    caps: 'edit_image',
+    note: '在原图上改，需要能吃图输入的模型',
+  },
+}
+
+/**
+ * 字段级「管哪件事」徽标：生图 / 改图 / 共用。
+ *
+ * 分区标题说明的是「这一段」，徽标说明的是「这一项」——两者一起看，才不用逐条读描述
+ * 就能判断「改这个会不会影响另一边」。
+ */
+const IMAGE_SCOPE_BADGE: Record<string, { text: string; cls: string }> = {
+  image_api_base_url: { text: '共用', cls: 'bg-gray-100 text-gray-600' },
+  image_api_key: { text: '共用', cls: 'bg-gray-100 text-gray-600' },
+  image_timeout_seconds: { text: '共用', cls: 'bg-gray-100 text-gray-600' },
+  image_api_format: { text: '生图', cls: 'bg-primary/10 text-primary' },
+  image_model: { text: '生图', cls: 'bg-primary/10 text-primary' },
+  image_default_size: { text: '生图', cls: 'bg-primary/10 text-primary' },
+  image_allowed_sizes: { text: '生图', cls: 'bg-primary/10 text-primary' },
+  image_max_images_per_call: { text: '生图', cls: 'bg-primary/10 text-primary' },
+  image_prompt_prefix: { text: '生图', cls: 'bg-primary/10 text-primary' },
+  image_api_format_edit: { text: '改图', cls: 'bg-teal-50 text-teal-700' },
+  image_model_edit: { text: '改图', cls: 'bg-teal-50 text-teal-700' },
+}
+
+const imageScopeBadgeOf = (key: string, category: string) =>
+  category === 'image' ? IMAGE_SCOPE_BADGE[key] || null : null
+
+/** 取某项所属分区的标题（非图像分组返回 null，不插入任何标题）。 */
+const imageSectionOf = (key: string, category: string) =>
+  category === 'image' ? IMAGE_SECTION_OF[key] || null : null
+
+/** 当前打开的下拉是哪一项（键名）。两个格式下拉共用一份状态，避免互相串开。 */
+const imageFormatOpenKey = ref<string | null>(null)
+
+/** 某个配置项该用哪套协议选项。 */
+const imageFormatOptionsOf = (item: ConfigItem): ImageFormatOption[] =>
+  item.key === 'image_api_format_edit' ? IMAGE_EDIT_FORMAT_OPTIONS : IMAGE_FORMAT_OPTIONS
+
+/** 兜底项：两套选项数组都不为空，但类型层面 ``options[0]`` 可能是 undefined。 */
+const FALLBACK_FORMAT_OPTION: ImageFormatOption = {
+  value: '',
+  title: '未设置',
+  path: '',
+  note: '',
+}
+
+/** 某个配置项当前选中的协议（坏值/空值回落第一项，与后端归一后的行为一致）。 */
+const imageFormatCurrentOf = (item: ConfigItem): ImageFormatOption => {
+  const options = imageFormatOptionsOf(item)
+  const value = String(item?.value ?? '').trim()
+  return options.find((o) => o.value === value) || options[0] || FALLBACK_FORMAT_OPTION
+}
+
+/**
+ * 协议值 → 一句能直接读的说明。
+ *
+ * 测试结果里两种写法都得给：`openai_chat` 能跟配置项对上号，中文名 + 路径说明这次
+ * 请求实际打到了哪个端点。少了路径，排查「图为什么和上次不一样」时还得回头翻设置页。
+ */
+const imageFormatLabel = (value?: string | null): string => {
+  const raw = String(value || '').trim()
+  if (!raw) return '未设置'
+  const option =
+    IMAGE_FORMAT_OPTIONS.find((o) => o.value === raw) ||
+    IMAGE_EDIT_FORMAT_OPTIONS.find((o) => o.value === raw)
+  if (!option) return raw
+  return `${option.title}（${option.path.replace(/^POST\s+/, '')}）· ${option.value}`
+}
 
 const selectImageFormat = (item: ConfigItem, value: string) => {
   item.value = value
-  imageFormatOpen.value = false
+  imageFormatOpenKey.value = null
+}
+
+/**
+ * 「？」弹层里的格式对照：把每一档的端点、传参与行为差异摊开。
+ *
+ * 行内只说「点『？』看差异」，详细内容放这里——格式选错的表现往往是 404、参数被静默
+ * 忽略或模型不认，光看名字判断不出来，必须在同一个地方摆齐路径与传参方式。
+ */
+const imageFormatDetailOf = (key: string): ImageFormatOption[] => {
+  if (key === 'image_api_format') return IMAGE_FORMAT_OPTIONS
+  if (key === 'image_api_format_edit') return IMAGE_EDIT_FORMAT_OPTIONS
+  return []
 }
 
 // 512x512 是最小的一档（图标 / 预览图够用），放在最前保持「由小到大」的阅读顺序。
@@ -3523,6 +3684,20 @@ const configShortDescriptions: Record<string, string> = {
   sandbox_ssh_remote_workdir: 'ssh 策略远程沙箱的工作目录（默认 /workspace），由平台自动创建 data/skills/sessions 等子目录。',
   agent_prompt_layout_mode: '提示词缓存布局策略：enabled（启用稳定前缀缓存优化，默认）、observe（仅观测命中指标）。',
   agent_prompt_cache_rollout_percent: '提示词缓存灰度生效比例（0-100%），基于会话哈希分桶控制新布局灰度。',
+  // 图像分组：库里的 description 是给「？」弹层与接口消费者看的完整说明，
+  // 行内只留一句话——否则 11 个字段平铺一屏，每条都是四五行，等于没人读。
+  image_generation_enabled: '关闭后生图 / 改图工具都不会下发给智能体。',
+  image_api_base_url: 'OpenAI 兼容地址（含 /v1），生图与改图共用。',
+  image_api_key: '按 is_secret 脱敏展示；读取侧兼容密文与历史明文。',
+  image_timeout_seconds: '单次请求超时（秒）；改图通常比生图慢，别设太小。',
+  image_api_format: '生图打到哪条端点。点「？」看两种格式的路径与差异。',
+  image_model: '必须是网关返回的模型 id；可从列表选也可手填。',
+  image_default_size: '生图默认尺寸，必须落在下面的允许列表里。',
+  image_allowed_sizes: '可出图尺寸白名单，模型只能从中挑。',
+  image_max_images_per_call: '单次最多出图张数，每张单独计费。',
+  image_prompt_prefix: '生图提示词前缀，只作用于从零画（改图不叠加）。',
+  image_api_format_edit: '改图打到哪条端点、怎么传图。点「？」看三档格式的路径与差异。',
+  image_model_edit: '留空跟随生图模型；填了就单独用这个模型跑改图。',
 }
 
 const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
@@ -3571,19 +3746,24 @@ const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
     if (!enabled) {
       list = list.filter(x => x.key === 'image_generation_enabled')
     }
-    // 按「先总闸、再连接、后行为」排：管理员从上到下填一遍就能用。
+    // 按「总闸 → 连接（共用） → 生图 → 改图」排：管理员从上到下填一遍就能用，
+    // 且「哪几项是两边共用的」由顺序本身表达，不需要再读描述。
     const order = [
       'image_generation_enabled',
-      // 先定协议再定地址：地址要按格式拼 /images/generations 或 /chat/completions
-      'image_api_format',
+      // 连接：生图与改图共用地址、密钥、超时
       'image_api_base_url',
       'image_api_key',
+      'image_timeout_seconds',
+      // 生图：协议、模型、尺寸与行为
+      'image_api_format',
       'image_model',
       'image_default_size',
       'image_allowed_sizes',
       'image_max_images_per_call',
-      'image_timeout_seconds',
-      'image_prompt_prefix'
+      'image_prompt_prefix',
+      // 改图：协议与模型（模型留空跟随生图模型）
+      'image_api_format_edit',
+      'image_model_edit'
     ]
     list.sort((a, b) => {
       const idxA = order.indexOf(a.key)
@@ -4231,7 +4411,7 @@ const replaySystemTour = async () => {
 
 /** 点空白处收起接口格式下拉（触发器与选项都带了 @click.stop）。 */
 const handleImageFormatOutsideClick = () => {
-  if (imageFormatOpen.value) imageFormatOpen.value = false
+  if (imageFormatOpenKey.value) imageFormatOpenKey.value = null
 }
 
 onMounted(async () => {
@@ -5572,6 +5752,15 @@ onUnmounted(() => {
                       item.key === 'knowledge_scope_gate_ranked_limit' ? 'scope-gate-config-group rounded-b-xl border-x border-b border-gray-200/80 bg-gray-50/60 px-4 pt-3 pb-4 -mx-4 !mt-0' : '',
                       highlightedConfigKey === item.key ? 'ring-2 ring-primary/60 rounded-xl shadow-lg bg-primary/5 scroll-mt-24 -mx-1 px-1' : ''
                     ]">
+                      <!-- 分区标题（只对图像分组生效）：把「哪些字段两边共用、哪些只管生图 / 改图」写在字段前面 -->
+                      <div
+                        v-if="imageSectionOf(item.key, String(category))"
+                        class="md:col-span-3 -mb-1 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-4 first:border-t-0 first:pt-0"
+                      >
+                        <span class="text-[13px] font-semibold text-gray-800">{{ imageSectionOf(item.key, String(category))?.title }}</span>
+                        <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500">{{ imageSectionOf(item.key, String(category))?.caps }}</span>
+                        <span class="text-[11px] text-gray-400">{{ imageSectionOf(item.key, String(category))?.note }}</span>
+                      </div>
                       <div v-if="item.key === 'knowledge_scope_gate_enabled'" class="md:col-span-3 -mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-gray-800">
                         <ServerIcon class="h-4 w-4 shrink-0 text-primary" />
                         <span>知识库检索范围确认</span>
@@ -5619,6 +5808,11 @@ onUnmounted(() => {
                                    <path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 5.25h.008v.008H12v-.008Z" />
                                 </svg>
                              </button>
+                             <span
+                                v-if="imageScopeBadgeOf(item.key, String(category))"
+                                class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none"
+                                :class="imageScopeBadgeOf(item.key, String(category))?.cls"
+                             >{{ imageScopeBadgeOf(item.key, String(category))?.text }}</span>
                              <span v-if="isConfigItemModified(item.key)" class="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 leading-none">
                                 <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
                                 已修改
@@ -6380,33 +6574,33 @@ onUnmounted(() => {
                               </div>
                             </div>
                           </div>
-                          <div v-else-if="item.key === 'image_api_format'" class="space-y-2">
+                          <div v-else-if="item.key === 'image_api_format' || item.key === 'image_api_format_edit'" class="space-y-2">
                             <!-- 自定义下拉而非原生 select：原生 option 只能放纯文本，
                                  而这两种协议必须同时看到「格式名 + 请求路径」才判断得出该选哪个。 -->
                             <div class="relative max-w-md">
                               <button
                                 type="button"
                                 :disabled="isConfigItemDisabled(String(category), item)"
-                                :aria-expanded="imageFormatOpen"
+                                :aria-expanded="imageFormatOpenKey === item.key"
                                 class="flex w-full items-center gap-2 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-left transition-colors hover:border-gray-400 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-70"
-                                :class="imageFormatOpen ? 'border-primary ring-1 ring-primary' : ''"
-                                @click.stop="imageFormatOpen = !imageFormatOpen"
+                                :class="imageFormatOpenKey === item.key ? 'border-primary ring-1 ring-primary' : ''"
+                                @click.stop="imageFormatOpenKey = imageFormatOpenKey === item.key ? null : item.key"
                               >
                                 <span class="min-w-0 flex-1">
                                   <span class="flex items-center gap-1.5 text-[13px] font-semibold text-gray-800">
-                                    {{ imageFormatCurrent.title }}
+                                    {{ imageFormatCurrentOf(item).title }}
                                     <span
-                                      v-if="imageFormatCurrent.badge"
+                                      v-if="imageFormatCurrentOf(item).badge"
                                       class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-700"
-                                    >{{ imageFormatCurrent.badge }}</span>
+                                    >{{ imageFormatCurrentOf(item).badge }}</span>
                                   </span>
                                   <span class="mt-0.5 block truncate font-mono text-[10.5px] text-gray-400">
-                                    {{ imageFormatCurrent.path }}
+                                    {{ imageFormatCurrentOf(item).path }}
                                   </span>
                                 </span>
                                 <svg
                                   class="h-3.5 w-3.5 flex-none text-gray-400 transition-transform"
-                                  :class="imageFormatOpen ? 'rotate-180' : ''"
+                                  :class="imageFormatOpenKey === item.key ? 'rotate-180' : ''"
                                   viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
                                 >
                                   <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
@@ -6414,11 +6608,11 @@ onUnmounted(() => {
                               </button>
 
                               <div
-                                v-if="imageFormatOpen"
+                                v-if="imageFormatOpenKey === item.key"
                                 class="absolute left-0 right-0 top-full z-30 mt-1 rounded-xl border border-gray-200 bg-white p-1 shadow-xl"
                               >
                                 <button
-                                  v-for="opt in IMAGE_FORMAT_OPTIONS"
+                                  v-for="opt in imageFormatOptionsOf(item)"
                                   :key="opt.value"
                                   type="button"
                                   class="block w-full rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-gray-50"
@@ -6440,10 +6634,11 @@ onUnmounted(() => {
                                 </button>
                               </div>
                             </div>
-                            <p class="text-[11px] leading-relaxed text-gray-500">
-                              选错格式的典型症状：<strong>404</strong>（路径不对）、<strong>Model mismatch</strong> 或
-                              <strong>No available channel</strong>（该渠道不支持这个协议），以及「出图了但尺寸/张数没生效」。
-                              改完点下方「测试生成」立刻验证，不用进对话试。
+                            <p v-if="item.key === 'image_api_format'" class="text-[11px] leading-relaxed text-gray-500">
+                              点下方「测试生成」立刻验证：<strong>404</strong> 是路径不对，<strong>No available channel</strong> 是该渠道不支持这个协议。
+                            </p>
+                            <p v-else class="text-[11px] leading-relaxed text-gray-500">
+                              点下方「测试改图」立刻验证；三档互不影响，与生图格式也无关。
                             </p>
                           </div>
                           <div v-else-if="item.key === 'image_model'" class="space-y-2">
@@ -6460,7 +6655,7 @@ onUnmounted(() => {
                                    :disabled="isConfigItemDisabled(String(category), item)"
                                    class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-primary/30 bg-white px-3 py-2 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
                                    title="调用 GET {API 地址}/models 拉取列表后点选，比手打稳"
-                                   @click="openImageModelModal"
+                                   @click="openImageModelModal()"
                                 >
                                    <PhotoIcon class="h-3.5 w-3.5" />
                                    从列表选择
@@ -6469,6 +6664,40 @@ onUnmounted(() => {
                              <p class="text-[11px] leading-relaxed text-gray-500">
                                 必须与 <code class="font-mono">GET {API 地址}/models</code> 返回的 id 完全一致——手打差一个字母就 404。
                              </p>
+                          </div>
+                          <div v-else-if="item.key === 'image_model_edit'" class="space-y-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                v-model="item.value"
+                                :disabled="isConfigItemDisabled(String(category), item)"
+                                :placeholder="imageEditModelPlaceholder"
+                                class="shadow-sm focus:ring-primary focus:border-primary block w-full min-w-[12rem] flex-1 border-gray-300 rounded-md bg-white font-mono disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed sm:text-sm"
+                              />
+                              <button
+                                type="button"
+                                :disabled="isConfigItemDisabled(String(category), item)"
+                                class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                title="清空此项：改图跟随生图模型 image_model"
+                                @click="followGenerationModel(item)"
+                              >
+                                跟随生图
+                              </button>
+                              <button
+                                type="button"
+                                :disabled="isConfigItemDisabled(String(category), item)"
+                                class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-primary/30 bg-white px-3 py-2 text-xs font-medium text-primary shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+                                title="调用 GET {API 地址}/models 拉取列表后点选，比手打稳"
+                                @click="openImageModelModal('image_model_edit')"
+                              >
+                                <PhotoIcon class="h-3.5 w-3.5" />
+                                指定模型
+                              </button>
+                            </div>
+                            <p class="text-[11px] leading-relaxed text-gray-500">
+                              留空 = 跟随上面的生图模型；填了就单独用它跑改图。改图模型必须能接收图片输入——
+                              只支持文生图的模型（如某些 kolors 部署）会让改图失败，用「测试改图」验证一次即可。
+                            </p>
                           </div>
                           <div v-else-if="item.key === 'image_default_size'" class="space-y-2">
                             <!-- 下拉而不是文本框：这个值必须落在白名单里，自由输入只会造出
@@ -7683,98 +7912,146 @@ onUnmounted(() => {
                        </div>
                    </div>
 
-                    <!-- 测试生成：走和工具完全相同的请求路径，真跑一次但不落库 -->
+                    <!-- 测试：走和工具完全相同的请求路径，真跑一次但不落库。
+                         两个 tab 与上方「生图 / 改图」两张卡一一对应——两个结果同时闪出来
+                         时用户分不清哪张对应哪次点击。 -->
                     <div
                       v-if="category === 'image' && imageGroupEnabled"
                       class="mt-2 rounded-xl border border-gray-200 bg-slate-50/60 p-4"
                     >
                       <div class="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                        <span class="text-sm font-semibold text-gray-900">测试生成</span>
+                        <span class="text-sm font-semibold text-gray-900">测试</span>
                         <span class="text-[11px] text-gray-500">用当前填写的配置真实调一次，<strong class="text-gray-700">不落库、不计入统计</strong></span>
                         <!-- 只读账号：按钮是禁用的，但不说原因等于让人反复点。 -->
                         <span v-if="!canSave" class="text-[11px] text-amber-700">
                           当前账号没有「保存配置」权限（element:system:config_save），无法发起真实调用
                         </span>
                       </div>
-                      <div class="flex flex-wrap items-center gap-2">
-                        <input
-                          v-model="imageTestPrompt"
-                          type="text"
-                          :disabled="imageTestLoading"
-                          placeholder="描述想生成的画面，例如：一只戴圆框眼镜、正在敲键盘的橘猫"
-                          class="min-w-[12rem] flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 placeholder-gray-400 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary disabled:bg-gray-50 disabled:opacity-70"
-                          @keydown.enter="onImageTestEnter"
-                        />
+
+                      <div class="flex gap-1 border-b border-gray-200">
                         <button
                           type="button"
-                          :disabled="imageTestLoading || !canSave"
-                          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-50"
-                          @click="runImageTest"
+                          class="inline-flex items-center gap-1.5 rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-medium transition-colors"
+                          :class="imageTestTab === 'gen' ? 'border-gray-200 bg-white text-gray-900' : 'border-transparent text-gray-500 hover:text-gray-700'"
+                          @click="imageTestTab = 'gen'"
                         >
-                          <span v-if="imageTestLoading" class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/60 border-t-transparent"></span>
-                          <svg v-else xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="h-3.5 w-3.5">
-                            <path d="M11.3 1.05a.75.75 0 01.55.9l-1.2 4.8h4.1a.75.75 0 01.58 1.22l-7.2 8.9a.75.75 0 01-1.33-.62l1.2-4.8h-4.1a.75.75 0 01-.58-1.22l7.2-8.9a.75.75 0 01.78-.28z" />
-                          </svg>
-                          {{ imageTestLoading ? '生成中…' : '生成' }}
+                          测试生成
+                          <span class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary">生图</span>
                         </button>
                         <button
                           type="button"
-                          :disabled="imageEditTestLoading || !canSave"
-                          title="用内置样图验证这个模型能不能改图"
-                          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-                          @click="runImageEditTest"
+                          class="inline-flex items-center gap-1.5 rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-medium transition-colors"
+                          :class="imageTestTab === 'edit' ? 'border-gray-200 bg-white text-gray-900' : 'border-transparent text-gray-500 hover:text-gray-700'"
+                          @click="imageTestTab = 'edit'"
                         >
-                          <span v-if="imageEditTestLoading" class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-gray-400 border-t-transparent"></span>
-                          <svg v-else xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="h-3.5 w-3.5">
-                            <path d="M13.5 3a.75.75 0 01.75.75V6h2.25a.75.75 0 010 1.5H14.25v2.25a.75.75 0 01-1.5 0V7.5H10.5a.75.75 0 010-1.5h2.25V3.75A.75.75 0 0113.5 3zM2 12a.75.75 0 01.75-.75h6.5a.75.75 0 010 1.5h-6.5A.75.75 0 012 12z" />
-                          </svg>
-                          {{ imageEditTestLoading ? '测试中…' : '测试改图' }}
+                          测试改图
+                          <span class="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-teal-700">改图</span>
                         </button>
                       </div>
 
-                      <p class="mt-2 text-[11px] leading-relaxed text-gray-500">
-                        「测试改图」用一张内置样图跑一次真改图（把背景换成浅蓝色），验证当前模型能不能接收图片输入——只支持文生图的模型这里会失败。改图固定走 <code class="font-mono">/chat/completions</code>，与上方的接口格式无关。
-                      </p>
+                      <!-- 生图测试：用 image_api_format + image_model -->
+                      <div v-show="imageTestTab === 'gen'" class="pt-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <input
+                            v-model="imageTestPrompt"
+                            type="text"
+                            :disabled="imageTestLoading"
+                            placeholder="描述想生成的画面，例如：一只戴圆框眼镜、正在敲键盘的橘猫"
+                            class="min-w-[12rem] flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 placeholder-gray-400 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary disabled:bg-gray-50 disabled:opacity-70"
+                            @keydown.enter="onImageTestEnter"
+                          />
+                          <button
+                            type="button"
+                            :disabled="imageTestLoading || !canSave"
+                            class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-50"
+                            @click="runImageTest"
+                          >
+                            <span v-if="imageTestLoading" class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/60 border-t-transparent"></span>
+                            <svg v-else xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="h-3.5 w-3.5">
+                              <path d="M11.3 1.05a.75.75 0 01.55.9l-1.2 4.8h4.1a.75.75 0 01.58 1.22l-7.2 8.9a.75.75 0 01-1.33-.62l1.2-4.8h-4.1a.75.75 0 01-.58-1.22l7.2-8.9a.75.75 0 01.78-.28z" />
+                            </svg>
+                            {{ imageTestLoading ? '生成中…' : '生成' }}
+                          </button>
+                        </div>
+                        <p class="mt-2 text-[11px] leading-relaxed text-gray-500">
+                          用「生图」那张卡的协议与模型真实调一次；结果里写明实际生效的协议。切换协议不用先保存。
+                        </p>
 
-                      <p v-if="imageTestError" class="mt-2 break-all rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] leading-relaxed text-rose-700">
-                        {{ imageTestError }}
-                      </p>
+                        <p v-if="imageTestError" class="mt-2 break-all rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] leading-relaxed text-rose-700">
+                          {{ imageTestError }}
+                        </p>
 
-                      <div v-if="imageTestResult" class="mt-3 flex flex-wrap items-start gap-3">
-                        <img
-                          :src="imageTestResult.image"
-                          :alt="imageTestPrompt"
-                          class="max-h-52 w-auto rounded-lg border border-gray-200 bg-white object-contain shadow-sm"
-                        />
-                        <div class="min-w-[9rem] space-y-1 text-[11px] text-gray-600">
-                          <div>尺寸：<span class="font-mono text-gray-800">{{ imageTestResult.width || '?' }}×{{ imageTestResult.height || '?' }}</span><span class="ml-1 text-gray-400">（请求 {{ imageTestResult.size }}）</span></div>
-                          <div>耗时：<span class="font-mono text-gray-800">{{ (imageTestResult.elapsed_ms / 1000).toFixed(1) }}s</span>　大小：<span class="font-mono text-gray-800">{{ formatBytes(imageTestResult.bytes) }}</span></div>
-                          <div class="break-all">模型：<span class="font-mono text-gray-800">{{ imageTestResult.model }}</span></div>
-                          <!-- 协议决定出图体积与画质，也是排查「这次出来的图和上次不一样」时第一个该看的字段 -->
-                          <div v-if="imageTestResult.api_format">协议：<span class="font-mono text-gray-800">{{ imageTestResult.api_format === 'openai_chat' ? '聊天接口（chat/completions）' : '原生图像接口（images/generations）' }}</span></div>
-                          <p class="pt-1 text-[10px] leading-relaxed text-emerald-700">测试通过。这张图只用于预览，未保存为产物。</p>
+                        <div v-if="imageTestResult" class="mt-3 flex flex-wrap items-start gap-3">
+                          <img
+                            :src="imageTestResult.image"
+                            :alt="imageTestPrompt"
+                            class="max-h-52 w-auto rounded-lg border border-gray-200 bg-white object-contain shadow-sm"
+                          />
+                          <div class="min-w-[9rem] space-y-1 text-[11px] text-gray-600">
+                            <div>尺寸：<span class="font-mono text-gray-800">{{ imageTestResult.width || '?' }}×{{ imageTestResult.height || '?' }}</span><span class="ml-1 text-gray-400">（请求 {{ imageTestResult.size }}）</span></div>
+                            <div>耗时：<span class="font-mono text-gray-800">{{ (imageTestResult.elapsed_ms / 1000).toFixed(1) }}s</span>　大小：<span class="font-mono text-gray-800">{{ formatBytes(imageTestResult.bytes) }}</span></div>
+                            <div class="break-all">模型：<span class="font-mono text-gray-800">{{ imageTestResult.model }}</span></div>
+                            <!-- 协议决定出图体积与画质，也是排查「这次出来的图和上次不一样」时第一个该看的字段 -->
+                            <div v-if="imageTestResult.api_format" class="break-all">协议：<span class="font-mono text-gray-800">{{ imageFormatLabel(imageTestResult.api_format) }}</span></div>
+                            <p class="pt-1 text-[10px] leading-relaxed text-emerald-700">测试通过。这张图只用于预览，未保存为产物。</p>
+                          </div>
                         </div>
                       </div>
 
-                      <!-- 改图测试结果单独一块：与生成结果并列会让人误以为是同一张图 -->
-                      <p v-if="imageEditTestError" class="mt-2 break-all rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] leading-relaxed text-rose-700">
-                        {{ imageEditTestError }}
-                      </p>
-                      <div v-if="imageEditTestResult" class="mt-3 flex flex-wrap items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
-                        <img
-                          :src="imageEditTestResult.image"
-                          alt="改图测试结果"
-                          class="max-h-40 w-auto rounded-lg border border-emerald-200 bg-white object-contain shadow-sm"
-                        />
-                        <div class="min-w-[9rem] space-y-1 text-[11px] text-gray-600">
-                          <div class="text-[12px] font-semibold text-emerald-700">✓ 这个模型可以改图</div>
-                          <div>输出：<span class="font-mono text-gray-800">{{ imageEditTestResult.width || '?' }}×{{ imageEditTestResult.height || '?' }}</span></div>
-                          <div>耗时：<span class="font-mono text-gray-800">{{ (imageEditTestResult.elapsed_ms / 1000).toFixed(1) }}s</span>　大小：<span class="font-mono text-gray-800">{{ formatBytes(imageEditTestResult.bytes) }}</span></div>
-                          <div class="break-all">模型：<span class="font-mono text-gray-800">{{ imageEditTestResult.model }}</span></div>
-                          <p class="pt-1 text-[10px] leading-relaxed text-gray-500">
-                            指令：{{ imageEditTestResult.instruction }}<br>
-                            现在可以到智能体配置里勾选 <code class="font-mono">edit_image</code> 了。
-                          </p>
+                      <!-- 改图测试：用 image_api_format_edit + image_model_edit -->
+                      <div v-show="imageTestTab === 'edit'" class="pt-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <div class="flex min-w-[12rem] flex-1 items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-500">
+                            <span class="shrink-0 rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[10px]">内置样图 256×256</span>
+                            <span class="truncate">把背景换成浅蓝色，主体保持不变</span>
+                          </div>
+                          <button
+                            type="button"
+                            :disabled="imageEditTestLoading || !canSave"
+                            title="用内置样图验证这套改图配置能不能真的改图"
+                            class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-50"
+                            @click="runImageEditTest"
+                          >
+                            <span v-if="imageEditTestLoading" class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/60 border-t-transparent"></span>
+                            <svg v-else xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="h-3.5 w-3.5">
+                              <path d="M13.5 3a.75.75 0 01.75.75V6h2.25a.75.75 0 010 1.5H14.25v2.25a.75.75 0 01-1.5 0V7.5H10.5a.75.75 0 010-1.5h2.25V3.75A.75.75 0 0113.5 3zM2 12a.75.75 0 01.75-.75h6.5a.75.75 0 010 1.5h-6.5A.75.75 0 012 12z" />
+                            </svg>
+                            {{ imageEditTestLoading ? '测试中…' : '测试改图' }}
+                          </button>
+                        </div>
+                        <p class="mt-2 text-[11px] leading-relaxed text-gray-500">
+                          用「改图」那张卡的协议与模型跑内置样图：样图与指令固定，方便横向比较模型。
+                          改图模型留空时跟随生图模型；只支持文生图的模型会在这里失败。
+                        </p>
+
+                        <p v-if="imageEditTestError" class="mt-2 break-all rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] leading-relaxed text-rose-700">
+                          {{ imageEditTestError }}
+                        </p>
+                        <div v-if="imageEditTestResult" class="mt-3 flex flex-wrap items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
+                          <img
+                            :src="imageEditTestResult.image"
+                            alt="改图测试结果"
+                            class="max-h-40 w-auto rounded-lg border border-emerald-200 bg-white object-contain shadow-sm"
+                          />
+                          <div class="min-w-[9rem] space-y-1 text-[11px] text-gray-600">
+                            <div class="text-[12px] font-semibold text-emerald-700">✓ 这个模型可以改图</div>
+                            <div>输出：<span class="font-mono text-gray-800">{{ imageEditTestResult.width || '?' }}×{{ imageEditTestResult.height || '?' }}</span></div>
+                            <div>耗时：<span class="font-mono text-gray-800">{{ (imageEditTestResult.elapsed_ms / 1000).toFixed(1) }}s</span>　大小：<span class="font-mono text-gray-800">{{ formatBytes(imageEditTestResult.bytes) }}</span></div>
+                            <div class="break-all">
+                              模型：<span class="font-mono text-gray-800">{{ imageEditTestResult.model }}</span>
+                              <span
+                                v-if="imageEditTestResult.model_source === 'custom'"
+                                class="ml-1 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium text-teal-700"
+                              >改图指定</span>
+                              <span v-else class="ml-1 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">跟随生图</span>
+                            </div>
+                            <!-- 三档改图协议都可能命中，这里显示的是这次真跑的那一档 -->
+                            <div v-if="imageEditTestResult.api_format" class="break-all">协议：<span class="font-mono text-gray-800">{{ imageFormatLabel(imageEditTestResult.api_format) }}</span></div>
+                            <p class="pt-1 text-[10px] leading-relaxed text-gray-500">
+                              指令：{{ imageEditTestResult.instruction }}<br>
+                              现在可以到智能体配置里勾选 <code class="font-mono">edit_image</code> 了。
+                            </p>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -8179,6 +8456,26 @@ onUnmounted(() => {
             </p>
           </div>
           
+          <!-- 图像协议：行内只留一句话，每档的端点与传参摊在这里 -->
+          <div v-if="imageFormatDetailOf(activeExplanationItem.key).length" class="space-y-2">
+            <span class="text-xs font-bold text-gray-400 uppercase tracking-wider font-mono">可选格式对照</span>
+            <div class="space-y-2">
+              <div
+                v-for="opt in imageFormatDetailOf(activeExplanationItem.key)"
+                :key="opt.value"
+                class="rounded-xl border border-gray-200 bg-gray-50/70 p-3"
+              >
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-xs font-semibold text-gray-800">{{ opt.title }}</span>
+                  <code class="rounded bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-gray-600">{{ opt.value }}</code>
+                  <span v-if="opt.badge" class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-700">{{ opt.badge }}</span>
+                </div>
+                <div class="mt-1 font-mono text-[11px] text-gray-500">{{ opt.path }}</div>
+                <div class="mt-1 text-[11px] leading-relaxed text-gray-600">{{ opt.note }}</div>
+              </div>
+            </div>
+          </div>
+
           <!-- Category specific tips -->
           <div class="space-y-2" v-if="getCategoryTip(activeExplanationItem.key)">
             <span class="text-xs font-bold text-gray-400 uppercase tracking-wider font-mono">使用建议与配置指引</span>
@@ -8494,7 +8791,7 @@ onUnmounted(() => {
             <div class="font-semibold">这个网关里没识别到图像生成模型</div>
             <div class="mt-1">
               下面按名称置灰了（它们都不是出图模型）。请直接在上方「模型 id」输入框手填网关文档里的出图模型名，
-              再用本页的「测试生成」验证能不能出图。
+              再用「{{ imageModelTargetKey === 'image_model_edit' ? '测试改图' : '测试生成' }}」验证能不能出图。
             </div>
           </div>
           <!-- 非图像模型置灰禁选：这个框填的是 image_model，选错了不会当场报错，
