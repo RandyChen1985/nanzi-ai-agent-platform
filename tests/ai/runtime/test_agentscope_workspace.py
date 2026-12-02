@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from unittest.mock import AsyncMock
 
 import pytest
@@ -42,6 +43,55 @@ def test_resolve_workspace_user_key_uses_name_and_id():
 def test_resolve_workspace_user_key_falls_back_to_id_only():
     key = resolve_workspace_user_key(user_id="user/1", user_name=None)
     assert key == "user_1"
+
+
+def test_resolve_workspace_user_key_is_stable_for_cjk_only_name():
+    """纯中文 user_name 清洗后为空，必须落**稳定**占位而不是随机后缀。
+
+    随机兜底会让同一用户每个会话/定时任务都落到新的 ``user_<random>__<id>``
+    目录：沙箱缓存键（含 workdir）永不命中、每次重建容器，磁盘上的技能副本与
+    sessions 目录只增不减，用户自己也看不到上一轮的 docs/uploads。
+    """
+    first = resolve_workspace_user_key(user_id=42, user_name="张三")
+    second = resolve_workspace_user_key(user_id=42, user_name="张三")
+
+    assert first == second
+    assert re.fullmatch(
+        rf"user_[0-9a-f]{{8}}{WORKSPACE_USER_KEY_SEP}42", first
+    ), first
+
+
+def test_resolve_workspace_user_key_distinguishes_different_cjk_names():
+    zhangsan = resolve_workspace_user_key(user_id=42, user_name="张三")
+    lisi = resolve_workspace_user_key(user_id=43, user_name="李四")
+
+    # 占位不能退化成常量：否则所有中文账号的目录前缀都一样，只剩 id 后缀可区分
+    assert zhangsan.split(WORKSPACE_USER_KEY_SEP)[0] != lisi.split(
+        WORKSPACE_USER_KEY_SEP
+    )[0]
+
+
+def test_resolve_workspace_user_key_keeps_ascii_part_when_mixed_with_cjk():
+    # 清洗后还有合法字符就走原名（既有行为不变），不引入哈希
+    key = resolve_workspace_user_key(user_id=42, user_name="张三丰abc")
+    assert key == f"abc{WORKSPACE_USER_KEY_SEP}42"
+
+
+def test_resolve_workspace_user_key_does_not_normalize_underscores():
+    """下划线是名字的**合法内容**，不得被归一化/折叠。
+
+    ``WORKSPACE_USER_KEY_SEP`` 恰好就是 ``"__"``，但全链路没有任何按它反向解析的
+    代码——user_key 自始至终只当不透明字符串用（拼路径、拼缓存键、拼容器/Pod 名）。
+    这条用例锁住「不做归一化」这个前提：若将来有人为了「让目录名好看」加一段
+    ``strip("_")`` / ``re.sub("_+", "_")`` / 按 ``__`` 拆分的逻辑，``zhang__san``
+    与 ``zhang_san`` 就会并成同一个键，两个人悄悄共用一个工作区。
+    """
+    doubled = resolve_workspace_user_key(user_id=42, user_name="zhang__san")
+    single = resolve_workspace_user_key(user_id=42, user_name="zhang_san")
+
+    assert doubled == f"zhang__san{WORKSPACE_USER_KEY_SEP}42"
+    assert single == f"zhang_san{WORKSPACE_USER_KEY_SEP}42"
+    assert doubled != single
 
 
 @pytest.mark.asyncio

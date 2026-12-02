@@ -318,10 +318,27 @@ DockerMountMapping = tuple[str, str | None, str]
 DOCKER_CONTAINER_ONLY_PATH_PREFIXES = ("/tmp", "/proc", "/sys", "/dev", "/root")
 
 
+def _stable_key_part(value: str, fallback_prefix: str) -> str:
+    """清洗后一个合法字符都不剩时的**稳定**占位名：``<prefix>_<sha256 前 8 位>``。
+
+    这里绝对不能退回 ``uuid4``。清洗后为空最常见的来源是**纯中文账号名**
+    （``re.sub`` 把「张三」整段抹成空串），而 user_key 是要落盘、拼进容器/Pod
+    名、并作为工作区缓存键的身份片段：每次调用给一个新随机值，等于同一个用户
+    每开一次会话就换一个新工作区——沙箱缓存永不命中、每次重建容器，会话目录与
+    技能副本在磁盘上只增不减，用户自己也看不到上一轮的 docs/uploads，连删除会话
+    都会因为路径重算而打空。
+
+    用内容哈希代替随机：同一名字永远得到同一目录，且不把中文写进容器/Pod 名
+    （K8s 的 DNS-1123 不允许非 ASCII 字符）。
+    """
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:8]
+    return f"{fallback_prefix}_{digest}"
+
+
 def _clean_key_part(value: str | None, fallback_prefix: str) -> str:
     raw = value or f"{fallback_prefix}_{uuid.uuid4().hex[:12]}"
     cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")
-    return cleaned or f"{fallback_prefix}_{uuid.uuid4().hex[:12]}"
+    return cleaned or _stable_key_part(raw, fallback_prefix)
 
 
 def extract_workspace_identity(
