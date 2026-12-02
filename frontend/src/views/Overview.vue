@@ -619,7 +619,7 @@
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="truncate font-mono text-xs font-semibold text-gray-800 dark:text-slate-100">{{ err.tool || '未知工具' }}</span>
-                <span class="shrink-0 text-[11px] text-gray-400 dark:text-slate-400">{{ formatRelativeTime(err.time, nowTick) }}</span>
+                <span class="shrink-0 text-[11px] text-gray-400 dark:text-slate-400" :title="formatClock(err.time)">{{ formatRelativeTime(err.time, nowTick) }}</span>
               </div>
               <p class="mt-1 line-clamp-2 text-xs text-gray-500 dark:text-slate-400">{{ err.message || '执行失败' }}</p>
             </button>

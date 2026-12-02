@@ -24,7 +24,7 @@ from app.models.saved_report import (
     PortalSavedReportRun,
     PortalSavedReportSubscription,
 )
-from app.services.cron_compat import to_apscheduler_crontab
+from app.services.cron_compat import to_apscheduler_crontab, validate_standard_crontab
 from app.services.platform_timezone import (
     get_cached_platform_timezone,
     platform_now_naive,
@@ -2458,6 +2458,10 @@ class TaskSchedulerService:
             else self._scheduler.get_job(job_id)
         )
         try:
+            # 先走平台口径校验（5 段 + 「日」与「周」不得同时限定）：APScheduler 会接受
+            # `0 0 1 * 1` 这类表达式并按 AND 语义排期，结果几乎永不触发且不报错。
+            # 老库里遗留的这类任务必须落到下面的清理分支，而不是继续占着一个假排期。
+            validate_standard_crontab(task.cron_expr)
             trigger = CronTrigger.from_crontab(
                 to_apscheduler_crontab(task.cron_expr),
                 timezone=get_cached_platform_timezone(),

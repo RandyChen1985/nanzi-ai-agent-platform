@@ -150,8 +150,11 @@ export function buildSkillFlowBadges(
       return true;
     });
     if (existingIdx >= 0) {
-      if (!badges[existingIdx].scope && badge.scope) {
-        badges[existingIdx] = { ...badges[existingIdx], scope: badge.scope };
+      // noUncheckedIndexedAccess 下 `badges[idx]` 是 `SkillFlowBadge | undefined`，
+      // 直接 spread 会让 key 退化成可选而通不过类型检查。
+      const existing = badges[existingIdx];
+      if (existing && !existing.scope && badge.scope) {
+        badges[existingIdx] = { ...existing, scope: badge.scope };
       }
       return;
     }

@@ -135,10 +135,14 @@ def test_lineage_folds_renamed_personal_sibling_and_frees_scan_slot(tmp_path, mo
 
     ids = [item["id"] for item in results]
     assert len(ids) == 2
-    assert ids[0] == "log-triage"
+    # 折叠的语义是「同源只留一份、且留个人版」，不是「个人版一定排第一」：
+    # 这条 query 里 `public-sql-audit-9f8e7d6c` 的描述整体覆盖了查询词（0.92 高于 log-triage 的
+    # 0.70），它是**另一条独立候选**，排在前面是词面打分的结果，与本用例要验的血缘折叠无关。
+    assert "log-triage" in ids
     assert "public-log-triage-a1b2c3d4" not in ids
     assert "public-sql-audit-9f8e7d6c" in ids
-    assert results[0].get("folded_sibling_ids") == ["public-log-triage-a1b2c3d4"]
+    log_triage = next(item for item in results if item["id"] == "log-triage")
+    assert log_triage.get("folded_sibling_ids") == ["public-log-triage-a1b2c3d4"]
 
 
 def test_prompt_blocks_and_log_chunk_include_scope_metadata():

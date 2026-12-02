@@ -81,7 +81,11 @@ def test_refresh_button_sits_between_stats_and_create():
 
     handler = source.split("const refreshSkillLists", 1)[1].split("\n}\n", 1)[0]
     assert "refreshingList" in handler, "刷新必须防重入"
-    assert "preserveEditing: true" in handler, "刷新不能冲掉编辑区里未保存的内容"
+    # 旧实现无条件 `preserveEditing: true`；现在按脏态判定，语义更强——有未保存改动时保编辑态，
+    # 没有改动时顺便把磁盘最新正文同步进来。`skipIfDirty` 守的是「请求在途期间用户才开始编辑」
+    # 这个窗口，两者缺一都会把编辑区内容冲掉。
+    assert "preserveEditing: hasUnsavedChanges.value" in handler, "刷新不能冲掉编辑区里未保存的内容"
+    assert "skipIfDirty: true" in handler, "请求在途期间开始编辑也不得被回写覆盖"
 
 
 def test_refresh_button_is_icon_only():
