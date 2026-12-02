@@ -59,13 +59,23 @@ def test_tour_has_ten_steps_in_agreed_order():
 
 
 def test_every_tour_step_has_a_rendered_anchor():
-    selectors = re.findall(r'data-tour="([a-z-]+)"', _tour_steps_source())
+    """每一步的锚点都必须真的渲染在页面里。
 
-    assert selectors == STEP_IDS
+    锚点允许写成逗号列表（同一功能在桌面/移动落在不同元素上，例如「会话历史」在桌面是顶栏按钮、
+    在移动端收在「⋯ 更多」里）：主锚点（第一个）决定步骤身份与顺序，其余作为回退，同样必须存在。
+    """
+    raw_selectors = re.findall(r"selector: '([^']+)'", _tour_steps_source())
+    assert len(raw_selectors) == len(STEP_IDS), f"步骤数与约定不符：{raw_selectors}"
 
     ui = _ui_source()
-    for anchor in selectors:
-        assert f'data-tour="{anchor}"' in ui, f"锚点 {anchor} 没有渲染在页面里"
+    for index, raw in enumerate(raw_selectors):
+        anchors = re.findall(r'\[data-tour="([a-z-]+)"\]', raw)
+        assert anchors, f"第 {index} 步没有 data-tour 锚点：{raw}"
+        assert anchors[0] == STEP_IDS[index], (
+            f"第 {index} 步的主锚点应为 {STEP_IDS[index]}，实际 {anchors[0]}"
+        )
+        for anchor in anchors:
+            assert f'data-tour="{anchor}"' in ui, f"锚点 {anchor} 没有渲染在页面里"
 
 
 def test_chat_tour_is_mounted_in_embedchat():
