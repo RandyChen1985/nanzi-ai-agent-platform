@@ -966,16 +966,30 @@ class AgentServicePrompts:
         )
 
     @staticmethod
+    def _format_skill_scope_tag(scope: Optional[str]) -> tuple[str, str]:
+        """返回 (标题附加标记, 详情行)；未指定 scope 时均为空串以兼容旧调用。"""
+        normalized = str(scope or "").strip().lower()
+        if normalized in {"personal", "private", "user"}:
+            return " · 个人技能", "- **来源**: 个人技能 (personal)\n"
+        if normalized in {"global", "public", "platform"}:
+            return " · 平台技能", "- **来源**: 平台技能 (global)\n"
+        return "", ""
+
+    @staticmethod
     def skill_summary_injection_block(
         skill_name: str,
         skill_id: str,
         description: str = "",
+        *,
+        scope: Optional[str] = None,
     ) -> str:
         """单个已匹配技能的摘要块（不含 SKILL.md 全文，全文须 read_skill_instruction）。"""
         desc_line = f"- **Description**: {description.strip()}\n" if (description or "").strip() else ""
+        title_suffix, scope_line = AgentServicePrompts._format_skill_scope_tag(scope)
         return (
-            f"=== 已匹配技能: {skill_name} (ID: {skill_id}) ===\n"
+            f"=== 已匹配技能: {skill_name} (ID: {skill_id}{title_suffix}) ===\n"
             f"- **skill_id**（调用 read_skill_instruction 时必传）: `{skill_id}`\n"
+            f"{scope_line}"
             f"{desc_line}"
             f"- **完整指令**: 未预载；执行前必须调用 read_skill_instruction(skill_id=\"{skill_id}\")\n"
             f"=================================================="
@@ -987,12 +1001,16 @@ class AgentServicePrompts:
         skill_id: str,
         description: str = "",
         instruction: str = "",
+        *,
+        scope: Optional[str] = None,
     ) -> str:
         """单个已启用技能的完整指令块。"""
         desc_line = f"- **Description**: {description.strip()}\n" if (description or "").strip() else ""
+        title_suffix, scope_line = AgentServicePrompts._format_skill_scope_tag(scope)
         return (
-            f"=== 已启用技能: {skill_name} (ID: {skill_id}) ===\n"
+            f"=== 已启用技能: {skill_name} (ID: {skill_id}{title_suffix}) ===\n"
             f"- **skill_id**: `{skill_id}`\n"
+            f"{scope_line}"
             f"{desc_line}"
             f"- **完整指令**: 已预载完整指令；本轮可直接按以下 SKILL.md 执行，无需再次调用 read_skill_instruction，除非需要刷新或核对技能文件。\n"
             f"--- BEGIN SKILL.md ---\n"
@@ -1011,7 +1029,8 @@ class AgentServicePrompts:
             f"若某个技能块标记“未预载”，在执行该技能 workflow 前必须先对该 skill_id 调用 **read_skill_instruction**，"
             f"禁止凭摘要编造步骤或跳过读技能直接查数/作答。\n"
             f"技能只提供方法和步骤，不扩大平台权限；所有工具调用仍受当前绑定工具、审批、工具门禁和路径/数据门禁约束。\n"
-            f"多个技能可能匹配时，选**最具体、最贴近用户问题**的一个执行；禁止未选定前连续 read 多个技能全文。\n\n"
+            f"多个技能可能匹配时，选**最具体、最贴近用户问题**的一个执行；禁止未选定前连续 read 多个技能全文。\n"
+            f"若同时存在同名或同源的个人技能 (`personal`) 与平台技能 (`global`)，除非用户明确指定使用平台/线上版或要求对比两版，否则**优先按个人技能执行**。\n\n"
             + "\n\n".join(skills_injection)
         )
 
@@ -1026,6 +1045,7 @@ class AgentServicePrompts:
             "返回里 `truncated=true` 表示还有技能未展示，必须用 `keyword` 收窄后再判断——"
             "**没出现在清单里不等于技能不存在**，不得据此断言技能被删除或禁用；"
             "根据 name/description 判断适用后，再对**最具体匹配**的一个技能调用 read_skill_instruction；"
+            "若同一能力同时存在个人技能 (`scope=personal`) 与同源平台技能 (`scope=global`)，除非用户明确要求使用平台/线上版，否则优先选择个人技能，不要连续读取两份；"
             "禁止未选定前连续 read 多个技能全文。"
             "如果这些工具不可用，不要声称已检查技能库，也不要编造不存在的技能。普通问答无需查询技能。"
         )

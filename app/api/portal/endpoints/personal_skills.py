@@ -163,9 +163,25 @@ async def list_personal_skills(
     except Exception as exc:  # 分享标注失败不该让整个「我的技能」列表不可用
         logger.warning("[PersonalSkills] Failed to annotate shares: %s", exc)
         annotations = {"shared_from": {}, "share_counts": {}}
+    published_by_personal_id: dict = {}
+    try:
+        uid_raw = user.get("user_id") or user.get("id")
+        if uid_raw is not None:
+            from app.services.skill_publication_service import get_user_published_skill_lineage
+
+            lineage = await get_user_published_skill_lineage(session, user_id=int(uid_raw))
+            published_by_personal_id = lineage.get("personal_to_platform") or {}
+    except Exception as exc:  # 发布血缘标注失败不影响个人技能列表
+        logger.debug("[PersonalSkills] Failed to annotate publication lineage: %s", exc)
     for meta in skills_list:
-        meta["shared_from"] = annotations["shared_from"].get(meta.get("id"))
-        meta["share_count"] = annotations["share_counts"].get(meta.get("id"), 0)
+        skill_id = meta.get("id")
+        meta["shared_from"] = annotations["shared_from"].get(skill_id)
+        meta["share_count"] = annotations["share_counts"].get(skill_id, 0)
+        pub_info = published_by_personal_id.get(skill_id)
+        if pub_info:
+            meta["platform_skill_id"] = pub_info.get("platform_skill_id")
+            if pub_info.get("publication_version") is not None:
+                meta["publication_version"] = pub_info.get("publication_version")
     return {"status": "success", "data": skills_list}
 
 

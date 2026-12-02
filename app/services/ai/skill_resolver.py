@@ -748,6 +748,122 @@ def should_scan_skills_for_query(user_query: str) -> bool:
     return True
 
 
+_EXPLICIT_GLOBAL_SCOPE_RE = re.compile(
+    r"(?:平台版(?!本)|平台技能|全局版(?!本)|全局技能|公共版(?!本)|公共技能|线上平台版|线上技能|platform\s*skill|global\s*skill)",
+    re.I,
+)
+_EXPLICIT_PERSONAL_SCOPE_RE = re.compile(
+    r"(?:个人版(?!本)|个人技能|私有版(?!本)|私有技能|我的技能|草稿版(?!本)|personal\s*skill)",
+    re.I,
+)
+
+
+def detect_query_scope_preference(
+    user_query: str,
+    *,
+    metas: Optional[List[Dict[str, str]]] = None,
+) -> str:
+    """判断本轮自然语言是否显式指定了平台/全局版技能；未指定时默认个人版优先。"""
+    query = extract_plain_user_query(user_query)
+    if not query:
+        return SCOPE_PERSONAL
+
+    query_lower = query.lower()
+    if metas:
+        for meta in metas:
+            if (meta.get("scope") or SCOPE_GLOBAL) != SCOPE_GLOBAL:
+                continue
+            skill_id = str(meta.get("id") or "").strip().lower()
+            # 用户直接写出完整平台发布 ID（如 public-xxx-12345678）视为显式指向平台版
+            if skill_id.startswith("public-") and skill_id in query_lower:
+                return SCOPE_GLOBAL
+
+    wants_global = bool(_EXPLICIT_GLOBAL_SCOPE_RE.search(query))
+    wants_personal = bool(_EXPLICIT_PERSONAL_SCOPE_RE.search(query))
+    if wants_global and not wants_personal:
+        return SCOPE_GLOBAL
+    return SCOPE_PERSONAL
+
+
+def _lineage_family_key(
+    meta: Dict[str, str],
+    lineage: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
+) -> Optional[str]:
+    """根据发布血缘返回统一的同源家族键；未命中返回 None。"""
+    if not lineage or not isinstance(lineage, dict):
+        return None
+    skill_id = str(meta.get("id") or "").strip()
+    if not skill_id:
+        return None
+    scope = str(meta.get("scope") or SCOPE_GLOBAL).strip().lower()
+    if scope == SCOPE_PERSONAL:
+        info = (lineage.get("personal_to_platform") or {}).get(skill_id)
+        if info:
+            return f"pub:{skill_id}"
+        return None
+    info = (lineage.get("platform_to_personal") or {}).get(skill_id)
+    if info and info.get("source_personal_skill_id"):
+        return f"pub:{info['source_personal_skill_id']}"
+    return None
+
+
+def deduplicate_sibling_skills(
+    scored: List[tuple[float, Dict[str, str]]],
+    *,
+    lineage: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
+    prefer_scope: str = SCOPE_PERSONAL,
+) -> List[tuple[float, Dict[str, str], List[str]]]:
+    """对候选技能按优先级排序并折叠同源/跨作用域同名技能，返回 ``(score, meta, folded_ids)``。
+
+    折叠原则：
+    1. 按 ``(score, 是否命中 prefer_scope)`` 降序排，确保同分时优先保留目标作用域（默认个人版）；
+    2. 同一发布血缘（即使私有版已改名）只保留排第一的那一份；
+    3. 同一规范化名称且处于**不同作用域**（personal vs global）的副本只保留排第一的那一份；
+       同作用域内不同 ID 技能不折叠，避免误伤。
+    """
+    ordered = sorted(
+        scored,
+        key=lambda item: (
+            item[0],
+            1 if (item[1].get("scope") or SCOPE_GLOBAL) == prefer_scope else 0,
+        ),
+        reverse=True,
+    )
+
+    kept: List[tuple[float, Dict[str, str], List[str]]] = []
+    seen_ids: Set[str] = set()
+    lineage_owner: Dict[str, int] = {}
+    name_owner_by_scope: Dict[str, tuple[str, int]] = {}
+
+    for score, meta in ordered:
+        skill_id = str(meta.get("id") or "").strip()
+        if not skill_id or skill_id in seen_ids:
+            continue
+        seen_ids.add(skill_id)
+
+        scope = str(meta.get("scope") or SCOPE_GLOBAL).strip().lower()
+        family_key = _lineage_family_key(meta, lineage)
+        if family_key and family_key in lineage_owner:
+            kept[lineage_owner[family_key]][2].append(skill_id)
+            continue
+
+        name_key = _normalize(meta.get("name") or "")
+        if len(name_key) >= 2 and name_key in name_owner_by_scope:
+            owner_scope, owner_idx = name_owner_by_scope[name_key]
+            if owner_scope != scope:
+                kept[owner_idx][2].append(skill_id)
+                continue
+
+        idx = len(kept)
+        kept.append((score, meta, []))
+        if family_key:
+            lineage_owner[family_key] = idx
+        if len(name_key) >= 2 and name_key not in name_owner_by_scope:
+            name_owner_by_scope[name_key] = (scope, idx)
+
+    return kept
+
+
 def scan_relevant_skills(
     user_query: str,
     *,
@@ -758,11 +874,12 @@ def scan_relevant_skills(
     skills_custom: bool = False,
     allowed_global_skills: Optional[List[str]] = None,
     excluded_skill_ids: Optional[Iterable[str]] = None,
+    lineage: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
     """扫描技能库，按关键词相关度返回候选技能（流程化自动匹配，非语义向量）。
 
     在每轮用户提问后、挂载/口头解析均未命中时由 AgentService 调用。
-    个人技能（scope=personal）相关度加权 +0.05，优先被匹配。
+    个人技能（scope=personal）相关度加权 +0.05，并在截断前折叠同源/跨作用域同名副本。
     """
     query = extract_plain_user_query(user_query)
     if not query or not should_scan_skills_for_query(query):
@@ -777,6 +894,7 @@ def scan_relevant_skills(
     if not metas:
         return []
 
+    prefer_scope = detect_query_scope_preference(query, metas=metas)
     excluded = exclude_ids or set()
     scored: List[tuple[float, Dict[str, str]]] = []
     for meta in metas:
@@ -787,18 +905,24 @@ def scan_relevant_skills(
         if not is_skill_enabled(meta):
             continue
         score = lexical_relevance_score(query, meta)
-        # 个人技能加权，鼓励优先匹配用户自定义技能
-        if meta.get("scope") == SCOPE_PERSONAL and score > 0:
+        # 优先作用域加权（默认个人技能 +0.05；显式提到平台版则不压过平台版）
+        if (meta.get("scope") or SCOPE_GLOBAL) == prefer_scope and score > 0:
             score = min(1.0, score + 0.05)
         if score >= min_score:
             scored.append((score, meta))
 
-    scored.sort(key=lambda item: item[0], reverse=True)
+    deduped = deduplicate_sibling_skills(
+        scored,
+        lineage=lineage,
+        prefer_scope=prefer_scope,
+    )
     results: List[Dict[str, Any]] = []
-    for score, meta in scored:
+    for score, meta, folded_ids in deduped:
         item = dict(meta)
         item["match_score"] = round(score, 3)
         item["match_source"] = "scan"
+        if folded_ids:
+            item["folded_sibling_ids"] = folded_ids
         results.append(item)
         if len(results) >= max_results:
             break
@@ -813,10 +937,12 @@ def resolve_skills_from_query(
     skills_custom: bool = False,
     allowed_global_skills: Optional[List[str]] = None,
     excluded_skill_ids: Optional[Iterable[str]] = None,
+    lineage: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
     """从用户问题中解析技能引用并按 name/id 匹配可用技能。
 
     例如「使用用户列表查询技能查询一次」→ 匹配 name 含「用户列表查询」的技能。
+    当同时存在个人版与同源/同名平台版时，默认优先个人版并折叠另一副本（除非用户显式要求平台版）。
     """
     query = extract_plain_user_query(user_query)
     if not query:
@@ -835,6 +961,7 @@ def resolve_skills_from_query(
     if not metas:
         return []
 
+    prefer_scope = detect_query_scope_preference(query, metas=metas)
     scored: List[tuple[float, Dict[str, str]]] = []
     for hint in hints:
         for meta in metas:
@@ -855,17 +982,18 @@ def resolve_skills_from_query(
             if (len(name_n) >= 2 and name_n in query_n) or (len(id_n) >= 2 and id_n in query_n):
                 scored.append((0.75, meta))
 
-    scored.sort(key=lambda item: item[0], reverse=True)
-    seen_ids: set[str] = set()
+    deduped = deduplicate_sibling_skills(
+        scored,
+        lineage=lineage,
+        prefer_scope=prefer_scope,
+    )
     results: List[Dict[str, Any]] = []
-    for score, meta in scored:
-        skill_id = meta["id"]
-        if skill_id in seen_ids:
-            continue
-        seen_ids.add(skill_id)
+    for score, meta, folded_ids in deduped:
         item = dict(meta)
         item["match_source"] = "mention"
         item["match_score"] = round(score, 3)
+        if folded_ids:
+            item["folded_sibling_ids"] = folded_ids
         results.append(item)
         if len(results) >= max_results:
             break

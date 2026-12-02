@@ -11,14 +11,24 @@ export interface SkillItem {
   description?: string
   path?: string
   scope?: 'global' | 'personal'
+  /** 个人技能若已发布到平台，后端返回的对应平台技能 ID，用于识别同源双挂 */
+  platform_skill_id?: string | null
   /** 后端清单接口下发：被管理员禁用的公共技能不可挂载（个人技能不带该字段） */
   forbidden?: boolean
+}
+
+export interface AttachedSkillSummary {
+  id: string
+  name?: string
+  scope?: 'global' | 'personal' | string
 }
 
 const props = withDefaults(
   defineProps<{
     /** 已挂载到输入框的技能 ID */
     attachedSkillIds?: string[]
+    /** 已挂载技能摘要（含 scope/name），用于跨 Tab 识别同名/同源双挂并温和提示 */
+    attachedSkills?: AttachedSkillSummary[]
     /**
      * 当前会话有效智能体 ID。有值时按该智能体已发布版本的 skills_custom / skills
      * 过滤「平台技能」列表；个人技能始终全量展示。
@@ -31,7 +41,7 @@ const props = withDefaults(
     /** 桌面侧栏浮层：高度铺满左侧加号菜单，上下对齐 */
     fillHeight?: boolean
   }>(),
-  { attachedSkillIds: () => [], agentId: null, compact: false, fullWidth: false, fillHeight: false },
+  { attachedSkillIds: () => [], attachedSkills: () => [], agentId: null, compact: false, fullWidth: false, fillHeight: false },
 )
 
 const emit = defineEmits<{
@@ -151,6 +161,41 @@ const loadSkillsList = async () => {
   }
 }
 
+const normalizeSkillNameKey = (value?: string | null) =>
+  String(value || '').replace(' (技能)', '').trim().toLowerCase()
+
+const normalizeSkillScopeValue = (value?: string | null): 'personal' | 'global' =>
+  String(value || '').trim().toLowerCase() === 'personal' ? 'personal' : 'global'
+
+const hasAttachedSiblingScope = (skill: SkillItem): boolean => {
+  if (attachedIdSet.value.has(skill.id)) return false
+  const targetScope = normalizeSkillScopeValue(skill.scope)
+  const targetNameKey = normalizeSkillNameKey(skill.name)
+
+  // 从当前已加载的个人技能里反查发布血缘：platform_skill_id -> personal_id
+  const linkedPersonalIds = new Set<string>()
+  const linkedPlatformIds = new Set<string>()
+  if (targetScope === 'personal' && skill.platform_skill_id) {
+    linkedPlatformIds.add(String(skill.platform_skill_id))
+  }
+  if (targetScope === 'global') {
+    for (const p of personalSkillsList.value) {
+      if (p.platform_skill_id && String(p.platform_skill_id) === skill.id) {
+        linkedPersonalIds.add(p.id)
+      }
+    }
+  }
+
+  for (const item of props.attachedSkills || []) {
+    if (!item || item.id === skill.id) continue
+    const itemScope = normalizeSkillScopeValue(item.scope)
+    if (itemScope === targetScope) continue
+    if (linkedPlatformIds.has(item.id) || linkedPersonalIds.has(item.id)) return true
+    if (targetNameKey && normalizeSkillNameKey(item.name) === targetNameKey) return true
+  }
+  return false
+}
+
 const mountSkill = (skill: SkillItem) => {
   if (attachedIdSet.value.has(skill.id)) {
     showToast('该技能已挂载，请勿重复挂载', 'warning')
@@ -163,7 +208,15 @@ const mountSkill = (skill: SkillItem) => {
     showToast(forbiddenSkillReason(skill), 'warning')
     return
   }
+  const dualScope = hasAttachedSiblingScope(skill)
   emit('select', skill)
+  if (dualScope) {
+    showToast(
+      `已同时挂载「${skill.name || skill.id}」的个人版与平台版；如只需测其中一版，可在输入框移除多余卡片`,
+      'warning',
+    )
+    return
+  }
   showToast('已挂载至输入框', 'success')
 }
 
@@ -319,6 +372,10 @@ void loadSkillsList()
               v-else-if="isSkillForbidden(skill)"
               class="shrink-0 px-1 py-px text-[9px] font-semibold rounded bg-red-50 text-red-600 dark:bg-red-950/40 dark:text-red-400"
             >{{ FORBIDDEN_SKILL_BADGE }}</span>
+            <span
+              v-else-if="hasAttachedSiblingScope(skill)"
+              class="shrink-0 px-1 py-px text-[9px] font-semibold rounded bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+            >已挂另一版本</span>
           </div>
           <p class="text-[10px] text-gray-400 dark:text-gray-500 mt-0.5 line-clamp-2 leading-snug">
             {{ skill.description || '暂无描述' }}
