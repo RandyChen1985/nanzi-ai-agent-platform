@@ -235,13 +235,18 @@ def test_session_snapshot_is_a_real_copy_not_a_hardlink(tmp_path):
 
 
 def test_snapshot_copy_helper_no_longer_links():
-    """源码级契约：硬链接会让会话快照与源技能共享 inode，必须已改成真实复制。"""
-    source = Path(
-        "app/services/ai/runtime/agentscope/workspace.py"
-    ).read_text(encoding="utf-8")
-    helper = source.split("def _hardlink_or_copy2")[1].split("def _forbidden_skill_hashes")[0]
+    """源码级契约：硬链接会让沙箱技能副本与源技能共享 inode，必须已改成真实复制。
 
-    # 注释里会解释"历史上用过 os.link"，所以只断言没有实际调用
+    用 ``inspect.getsource`` 精确取函数体：此前按 ``def _forbidden_skill_hashes`` 切片，
+    该函数已随会话技能物化链路删除，切片会一路取到文件末尾（断言假绿/误炸）。
+    """
+    import inspect
+
+    from app.services.ai.runtime.agentscope.workspace import _hardlink_or_copy2
+
+    helper = inspect.getsource(_hardlink_or_copy2)
+
+    # docstring 里会解释"历史上用过 os.link"，所以只断言没有实际调用
     assert "os.link(" not in helper
     assert "shutil.copy2(" in helper
 

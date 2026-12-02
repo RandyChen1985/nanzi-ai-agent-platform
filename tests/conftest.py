@@ -805,8 +805,9 @@ def _isolate_agent_workspace_root(monkeypatch):
     ``ConfigService.get`` 一刀切成 ``AsyncMock(return_value="20")``（本意只是想给
     ``max_history_messages`` 一个值），而 ``resolve_workspace_root()`` 当时对配置值
     没有任何校验，``os.path.abspath("20")`` 就把工作区根算成了 ``<仓库>/20``；
-    紧随其后的 ``_preseed_session_skills`` 又把 42 份平台技能 copytree 进去，
-    最终在仓库根留下 ``./20/admin__1/sessions/conversation-1/skills/.seed``。
+    紧随其后的会话技能播种（``_preseed_session_skills``，该链路现已整体下线）又把 42 份
+    平台技能 copytree 进去，最终在仓库根留下
+    ``./20/admin__1/sessions/conversation-1/skills/.seed``。
 
     真正的修复在 ``workspace_root_config_error()``：``resolve_workspace_root()``
     读到非法配置值（相对路径、系统根、代码根）时会拒绝并回退到

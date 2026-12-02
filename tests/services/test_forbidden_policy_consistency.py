@@ -250,34 +250,25 @@ def test_sanitize_leaves_unrelated_paragraphs_untouched():
 
 
 # ---------------------------------------------------------------------------
-# 7. 会话快照清理不得连坐个人技能
+# 7. 会话技能副本不再物化
 # ---------------------------------------------------------------------------
 
-def test_snapshot_pruning_requires_matching_skill_id():
-    """逐字节复制平台技能的个人技能不能被一起删（个人技能永不受限）。"""
-    from app.services.ai.runtime.agentscope.workspace import _entry_is_forbidden
+def test_session_skills_are_no_longer_materialized():
+    """新契约：生产不再把技能复制进会话目录，也不再维护会话技能账本。
 
-    assert _entry_is_forbidden({"hash": "h", "skill_id": "my-personal-copy"}, {"gamma"}) is False
-    assert _entry_is_forbidden({"hash": "h", "skill_id": "gamma"}, {"gamma"}) is True
-    # 旧索引没有 skill_id 字段：回退哈希判定，与改动前一致（不会漏清理）
-    assert _entry_is_forbidden({"hash": "h"}, {"gamma"}) is True
-    assert _entry_is_forbidden({"hash": "h", "skill_id": "gamma"}, set()) is False
-
-
-def test_snapshot_index_records_skill_id():
-    """播种时必须把来源 skill_id 写进索引，否则上面的复核没有依据。"""
+    技能正文由 ``read_skill_instruction`` / 系统提示预载提供；沙箱技能根是
+    ``<用户工作区>/sandbox/skills-<令牌>``，与会话目录无关。若将来接回会话级物化，
+    必须先重做「禁用技能反向清理」与「快照变化即失效分区」两条治理逻辑，因此这里
+    用源码契约钉住"当前没有这条路"。
+    """
     source = (ROOT / "app/services/ai/runtime/agentscope/workspace.py").read_text(encoding="utf-8")
-    # 来源 id 统一由一个变量推出（同源改版替换也复用它），不再在写入处内联表达式
-    assert "skill_id = os.path.basename(os.path.normpath(skill_path))" in source, (
-        "必须从技能目录推出来源 id"
+    assert "_preseed_session_skills" not in source, (
+        "会话技能播种已下线：接回前请先补禁用技能的反向清理与分区失效逻辑"
     )
-    # 落盘改成「串行规划 + 线程池执行」后，skill_id 随拷贝任务带到提交阶段才写进账本：
-    # 新增条目写进 dict、同源改版就地刷新原条目——两条路径都必须落这个字段。
-    assert '"skill_id": task.skill_id' in source, "索引条目必须记录来源技能 id"
-    assert 'entry["skill_id"] = task.skill_id' in source, "同源改版也必须刷新来源技能 id"
-    # 账本读取统一收在 _read_session_skills_ledger 里（新位置 + 老位置 skills/.skills 回退）
-    assert '"skill_id": str(entry.get("skill_id", ""))' in source, "读取索引时必须保留该字段"
-
+    assert ".session_skills.json" not in source, "会话技能账本已下线"
+    assert "LocalWorkspace(" in source and "skill_paths=[]" in source, (
+        "宿主 LocalWorkspace 仍必须传空 skill_paths（唯一防二次复制的闸门）"
+    )
 
 # ---------------------------------------------------------------------------
 # 8. model 白名单也必须限定作用域
