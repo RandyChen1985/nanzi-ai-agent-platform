@@ -31,15 +31,17 @@ export const TOUR_STEPS: TourStep[] = [
   },
   {
     id: 'history-toggle',
-    selector: '[data-tour="history-toggle"]',
+    // 桌面端是顶栏的历史按钮；移动端顶栏只留「⋯」，历史收在「更多」弹层里，
+    // 于是这一关的锚点同时接受「更多」按钮（逗号选择器取第一个命中的）。
+    selector: '[data-tour="history-toggle"], [data-tour="header-more"]',
     title: '会话历史',
-    body: '点这里展开或收起历史会话，可以搜索、切换和置顶；快捷键 ⌘H / Ctrl+H。',
+    body: '展开历史会话，可以搜索、切换和置顶。桌面端也可以把鼠标移到画布左缘微把手，或按 ⌘H / Ctrl+H；移动端在右上角 ⋯ 里。',
   },
   {
     id: 'header-actions',
     selector: '[data-tour="header-actions"]',
     title: '全局工具',
-    body: '快捷指令、帮助、设置、服务器浏览都在这里。设置里可以改主题、模型和功能开关。',
+    body: '这里是全局工具区：桌面端是会话历史 + 设置下拉，移动端统一收在右上角 ⋯ 里；设置里可改主题、模型与功能开关，也能进服务端浏览器、全屏与帮助。',
   },
   {
     id: 'welcome-cards',

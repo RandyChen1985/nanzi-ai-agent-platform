@@ -1,0 +1,2514 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>EmbedChat · 打开历史图标占位优化方案对比</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+  :root {
+    --brand: #3b82f6;
+    --brand-ink: #1d4ed8;
+    --brand-soft: rgba(59, 130, 246, .10);
+    --brand-border: rgba(59, 130, 246, .24);
+    --ink: #0f172a;
+    --ink-2: #475569;
+    --ink-3: #94a3b8;
+    --ink-4: #cbd5e1;
+    --line: #e5e7eb;
+    --line-soft: #f1f5f9;
+    --bg: #eef2f6;
+    --surface: #ffffff;
+    --red: #dc2626;
+    --red-soft: #fef2f2;
+    --green: #059669;
+    --green-soft: #ecfdf5;
+    --amber: #b45309;
+    --amber-soft: #fffbeb;
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  body {
+    margin: 0;
+    padding: 0 0 68px;
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ── 页头说明区 ── */
+  .page-head {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 28px 24px 14px;
+  }
+  .page-head h1 {
+    margin: 0 0 8px;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+  }
+  .page-head p {
+    margin: 0;
+    max-width: 920px;
+    font-size: 13.5px;
+    line-height: 1.75;
+    color: var(--ink-2);
+  }
+  .page-head p b { color: var(--ink); }
+  .meta-row {
+    margin-top: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .pill-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: #fff;
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+  .pill-tag.brand { background: var(--brand-soft); border-color: var(--brand-border); color: var(--brand-ink); }
+  .pill-tag.red { background: var(--red-soft); border-color: #fecaca; color: var(--red); }
+  .pill-tag.green { background: var(--green-soft); border-color: #a7f3d0; color: var(--green); }
+
+  /* ── 主体容器 ── */
+  .wrap {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: grid;
+    gap: 16px;
+  }
+
+  /* ── 控制台面板 ── */
+  .control-card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .scheme-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .scheme-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border-radius: 11px;
+    border: 1px solid var(--line);
+    background: #f8fafc;
+    color: var(--ink-2);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all .15s ease;
+  }
+  .scheme-tab:hover {
+    border-color: #cbd5e1;
+    background: #fff;
+    color: var(--ink);
+  }
+  .scheme-tab.active {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, .14);
+  }
+  .scheme-tab .badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: #e2e8f0;
+    color: #475569;
+  }
+  .scheme-tab.active .badge { background: rgba(255,255,255,.18); color: #fff; }
+  .scheme-tab .badge.now { background: #fee2e2; color: var(--red); }
+  .scheme-tab.active .badge.now { background: rgba(248,113,113,.28); color: #fecaca; }
+  .scheme-tab .badge.rec { background: #dcfce7; color: #15803d; }
+  .scheme-tab.active .badge.rec { background: rgba(52,211,153,.24); color: #a7f3d0; }
+
+  .toolbar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line-soft);
+  }
+  .toolbar-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .ctrl-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-3);
+  }
+  .seg {
+    display: inline-flex;
+    padding: 3px;
+    gap: 2px;
+    background: #eef2f6;
+    border-radius: 9px;
+  }
+  .seg button {
+    border: 1px solid transparent;
+    background: transparent;
+    padding: 4px 11px;
+    border-radius: 7px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+    cursor: pointer;
+    transition: all .14s;
+  }
+  .seg button.on {
+    background: #fff;
+    border-color: var(--line);
+    color: var(--brand-ink);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .06);
+  }
+  .toggle-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: #fff;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+    cursor: pointer;
+    transition: all .14s;
+  }
+  .toggle-chip:hover { border-color: #cbd5e1; color: var(--ink); }
+  .toggle-chip.on { background: var(--brand-soft); border-color: var(--brand-border); color: var(--brand-ink); }
+  .toggle-chip .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #cbd5e1;
+  }
+  .toggle-chip.on .dot { background: var(--brand); }
+
+  /* ── 方案解说条 ── */
+  .scheme-brief {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: #f8fafc;
+    border: 1px solid var(--line);
+  }
+  .scheme-brief-main {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1;
+  }
+  .scheme-brief-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .scheme-brief-desc {
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--ink-2);
+  }
+  .scheme-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .metric-box {
+    padding: 6px 11px;
+    border-radius: 9px;
+    background: #fff;
+    border: 1px solid var(--line);
+    text-align: center;
+    min-width: 92px;
+  }
+  .metric-box .k { font-size: 10.5px; color: var(--ink-3); }
+  .metric-box .v { font-size: 13px; font-weight: 700; color: var(--ink); margin-top: 1px; }
+  .metric-box .v.good { color: var(--green); }
+  .metric-box .v.bad { color: var(--red); }
+
+  /* ── 交互画布舞台 ── */
+  .stage-shell {
+    background: #dfe5ee;
+    border: 1px solid #cfd8e4;
+    border-radius: 18px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .stage-hint-bar {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: #475569;
+  }
+  .stage-hint-bar kbd {
+    display: inline-block;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid #cbd5e1;
+    background: #fff;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: #334155;
+  }
+
+  /* ── 模拟平台外框（可选开启，检验双重侧栏冲突） ── */
+  .viewport-frame {
+    width: 100%;
+    max-width: 1136px;
+    height: 670px;
+    background: #fff;
+    border-radius: 14px;
+    border: 1px solid #cbd5e1;
+    box-shadow: 0 18px 44px -18px rgba(15, 23, 42, .22), 0 2px 6px rgba(15, 23, 42, .05);
+    overflow: hidden;
+    display: flex;
+    position: relative;
+    transition: max-width .28s cubic-bezier(.16, 1, .3, 1);
+  }
+  .viewport-frame.w-narrow { max-width: 440px; }
+  .viewport-frame.w-mobile { max-width: 375px; border-radius: 26px; }
+
+  /* 可选的平台左侧导航 rail（用于演示内嵌在平台时的冲突感） */
+  .host-rail {
+    width: 54px;
+    flex-shrink: 0;
+    background: #f8fafc;
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 0;
+    gap: 8px;
+  }
+  .host-rail .host-logo {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #2563eb, #4f46e5);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 800;
+    display: grid;
+    place-items: center;
+    margin-bottom: 6px;
+  }
+  .host-rail .host-item {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    color: #94a3b8;
+  }
+  .host-rail .host-item.on {
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+  }
+  .host-rail .host-collapse {
+    margin-top: auto;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    color: #94a3b8;
+    border: 1px dashed #cbd5e1;
+  }
+
+  /* ── EmbedChat 本体 ── */
+  .embed-app {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    position: relative;
+    background: #fff;
+    overflow: hidden;
+  }
+
+  /* ── 左侧完整历史侧栏（真实交互） ── */
+  .history-sidebar {
+    width: 0;
+    flex-shrink: 0;
+    background: #fff;
+    border-right: 0 solid var(--line);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width .24s cubic-bezier(.16, 1, .3, 1), border-right-width .24s;
+    z-index: 25;
+  }
+  .history-sidebar.open {
+    width: 268px;
+    border-right-width: 1px;
+  }
+  .viewport-frame.w-narrow .history-sidebar.open,
+  .viewport-frame.w-mobile .history-sidebar.open {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 276px;
+    box-shadow: 12px 0 32px rgba(15, 23, 42, .16);
+  }
+  .sidebar-scrim {
+    display: none;
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 23, 42, .32);
+    backdrop-filter: blur(1px);
+    z-index: 22;
+  }
+  .viewport-frame.w-narrow .sidebar-scrim.show,
+  .viewport-frame.w-mobile .sidebar-scrim.show {
+    display: block;
+  }
+
+  .sb-head {
+    height: 48px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--line-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .sb-head-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .sb-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #1e293b;
+  }
+  .sb-btn-icon {
+    width: 28px;
+    height: 28px;
+    border: 0;
+    background: transparent;
+    border-radius: 7px;
+    color: #64748b;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: all .14s;
+  }
+  .sb-btn-icon:hover { background: #f1f5f9; color: #0f172a; }
+  .sb-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 10px 12px 6px;
+  }
+  .sb-tab {
+    border: 0;
+    background: transparent;
+    padding: 5px 9px;
+    border-radius: 7px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748b;
+    cursor: pointer;
+  }
+  .sb-tab.on { background: var(--brand-soft); color: var(--brand-ink); }
+  .sb-search {
+    margin: 4px 12px 8px;
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: #f8fafc;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: #94a3b8;
+    font-size: 12px;
+  }
+  .sb-new {
+    margin: 0 12px 10px;
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid var(--brand-border);
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .sb-new:hover { background: rgba(59, 130, 246, .16); }
+  .sb-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 8px 12px;
+  }
+  .sb-group-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #94a3b8;
+    padding: 8px 8px 4px;
+  }
+  .sb-item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    border-radius: 8px;
+    padding: 8px 9px;
+    text-align: left;
+    font-family: inherit;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    transition: background .12s;
+  }
+  .sb-item:hover { background: #f8fafc; }
+  .sb-item.active { background: var(--brand-soft); }
+  .sb-item-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1e293b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sb-item.active .sb-item-title { color: var(--brand-ink); }
+  .sb-item-meta {
+    font-size: 11px;
+    color: #94a3b8;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* ── EmbedChat 主列 ── */
+  .embed-main {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    background: #fff;
+  }
+
+  /* ── 顶栏（精准复刻 EmbedChat h-12） ── */
+  .chat-header {
+    height: 48px;
+    flex-shrink: 0;
+    border-bottom: 1px solid #f1f5f9;
+    background: #fff;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+    z-index: 20;
+    user-select: none;
+  }
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .header-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* 现状红框标尺覆盖层 */
+  .legacy-measure-box {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 48px;
+    height: 48px;
+    border: 2px solid #ef4444;
+    background: rgba(239, 68, 68, .08);
+    pointer-events: none;
+    z-index: 40;
+  }
+  .legacy-measure-tag {
+    position: absolute;
+    left: 4px;
+    top: 52px;
+    background: #ef4444;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 5px;
+    white-space: nowrap;
+    box-shadow: 0 4px 10px rgba(239, 68, 68, .28);
+    pointer-events: none;
+    z-index: 40;
+  }
+  .legacy-measure-tag::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 16px;
+    width: 8px;
+    height: 8px;
+    background: #ef4444;
+    transform: rotate(45deg);
+  }
+  .align-guide-line {
+    position: absolute;
+    left: 16px;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    border-left: 1.5px dashed rgba(37, 99, 235, .45);
+    pointer-events: none;
+    z-index: 35;
+  }
+
+  /* 通用图标按钮 */
+  .hdr-icon-btn {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #9ca3af;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all .14s;
+    flex-shrink: 0;
+  }
+  .hdr-icon-btn:hover {
+    background: #f3f4f6;
+    color: var(--brand);
+  }
+  .hdr-icon-btn.on {
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+  /* 现状的左侧历史按钮（完全复刻 EmbedChat.vue L120-132） */
+  .legacy-history-btn {
+    padding: 6px;
+    margin-left: -4px;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #6b7280;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all .14s;
+  }
+  .legacy-history-btn:hover { background: #f3f4f6; color: var(--brand); }
+  .legacy-history-btn.on { background: var(--brand-soft); color: var(--brand); }
+
+  /* 标题与副标题 */
+  .brand-stack {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .brand-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    line-height: 1.2;
+  }
+  .brand-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: #1f2937;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand-sub-row {
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: #9ca3af;
+    line-height: 1.2;
+  }
+  .radio-mini {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    color: #9ca3af;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    padding: 0;
+  }
+  .radio-mini:hover { background: #f3f4f6; color: var(--brand); }
+
+  /* ── 方案 A：归队右侧工具栏，加细竖线区分 ── */
+  .hdr-divider {
+    width: 1px;
+    height: 14px;
+    background: #e5e7eb;
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+  .scheme-a-btn {
+    position: relative;
+    height: 30px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #64748b;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all .14s;
+  }
+  .scheme-a-btn:hover { background: #f3f4f6; color: var(--brand); }
+  .scheme-a-btn.on { background: var(--brand-soft); color: var(--brand-ink); }
+  .scheme-a-btn.icon-only { width: 32px; height: 32px; padding: 0; justify-content: center; }
+
+  /* ── 方案 B：左缘极简竖灰把手（Edge Handle） ── */
+  .edge-handle-zone {
+    position: absolute;
+    left: 0;
+    top: 48px;
+    bottom: 92px;
+    width: 22px;
+    z-index: 24;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    pointer-events: auto;
+  }
+  .edge-handle-btn {
+    position: relative;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    width: 20px;
+    height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    cursor: pointer;
+    outline: none;
+  }
+  /* 默认态：一道极轻量的 4×36 竖灰线，延续移动端右侧「我的账号」同语言 */
+  .edge-bar {
+    margin-left: 4px;
+    width: 4px;
+    height: 36px;
+    border-radius: 999px;
+    background: #cbd5e1;
+    transition: all .18s cubic-bezier(.16, 1, .3, 1);
+  }
+  .edge-handle-zone:hover .edge-bar,
+  .edge-handle-btn:focus-visible .edge-bar {
+    opacity: 0;
+    transform: scaleY(.5);
+  }
+  /* 悬停态：优雅舒展出带图标的小贴片 */
+  .edge-pill {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translate(-10px, -50%);
+    opacity: 0;
+    pointer-events: none;
+    height: 34px;
+    padding: 0 11px 0 9px;
+    border-radius: 0 999px 999px 0;
+    border: 1px solid #e2e8f0;
+    border-left: 0;
+    background: #fff;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, .10);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #334155;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: all .2s cubic-bezier(.16, 1, .3, 1);
+  }
+  .edge-handle-zone:hover .edge-pill,
+  .edge-handle-btn:focus-visible .edge-pill,
+  .edge-handle-zone.peek .edge-pill {
+    opacity: 1;
+    transform: translate(0, -50%);
+    pointer-events: auto;
+  }
+  .edge-handle-zone.peek .edge-bar { opacity: 0; }
+  .edge-pill:hover {
+    color: var(--brand-ink);
+    border-color: var(--brand-border);
+    background: #f8fbff;
+  }
+  .edge-pill kbd {
+    font-size: 10px;
+    font-weight: 600;
+    color: #94a3b8;
+    background: #f1f5f9;
+    padding: 1px 4px;
+    border-radius: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  /* ── 方案 C：紧凑内嵌标题旁微触发 ── */
+  .inline-history-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1px solid #e5e7eb;
+    background: #f8fafc;
+    color: #64748b;
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all .14s;
+    flex-shrink: 0;
+  }
+  .inline-history-chip:hover {
+    border-color: var(--brand-border);
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+  }
+  .inline-history-chip.on {
+    border-color: var(--brand-border);
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+  }
+  .inline-history-subbtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 19px;
+    padding: 0 5px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: #94a3b8;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all .14s;
+  }
+  .inline-history-subbtn:hover,
+  .inline-history-subbtn.on {
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+  }
+
+  /* ── 方案 D：右侧轻浮层 Popover（近期会话速切 + 一键展开完整侧栏） ── */
+  .pop-wrap { position: relative; display: inline-flex; align-items: center; }
+  .history-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 300px;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    box-shadow: 0 18px 42px -10px rgba(15, 23, 42, .18), 0 2px 6px rgba(15, 23, 42, .05);
+    z-index: 50;
+    overflow: hidden;
+    animation: popIn .15s cubic-bezier(.16, 1, .3, 1);
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: translateY(-6px) scale(.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .pop-head {
+    padding: 10px 12px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #f1f5f9;
+  }
+  .pop-head-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #1e293b;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pop-new-btn {
+    border: 0;
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .pop-new-btn:hover { background: rgba(59, 130, 246, .18); }
+  .pop-list {
+    padding: 6px;
+    max-height: 250px;
+    overflow-y: auto;
+  }
+  .pop-item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    border-radius: 9px;
+    padding: 8px 9px;
+    text-align: left;
+    font-family: inherit;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    transition: background .12s;
+  }
+  .pop-item:hover { background: #f8fafc; }
+  .pop-item.active { background: var(--brand-soft); }
+  .pop-item-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1e293b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pop-item.active .pop-item-name { color: var(--brand-ink); }
+  .pop-item-time { font-size: 11px; color: #94a3b8; flex-shrink: 0; }
+  .pop-foot {
+    padding: 8px 10px;
+    border-top: 1px solid #f1f5f9;
+    background: #f8fafc;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .pop-expand-btn {
+    border: 0;
+    background: transparent;
+    color: var(--brand-ink);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 5px;
+    border-radius: 6px;
+  }
+  .pop-expand-btn:hover { background: var(--brand-soft); }
+
+  /* ── 方案 B+：设置下拉菜单（收拢对话设置 / 全屏 / 查看帮助） ── */
+  .settings-menu-wrap { position: relative; display: inline-flex; align-items: center; }
+  .settings-dropdown {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 196px;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 5px;
+    box-shadow: 0 16px 36px -10px rgba(15, 23, 42, .18), 0 2px 6px rgba(15, 23, 42, .05);
+    z-index: 55;
+    animation: popIn .14s cubic-bezier(.16, 1, .3, 1);
+  }
+  .settings-menu-item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #334155;
+    cursor: pointer;
+    text-align: left;
+    transition: all .12s;
+  }
+  .settings-menu-item:hover {
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+  }
+  .settings-menu-item svg { color: #64748b; flex-shrink: 0; }
+  .settings-menu-item:hover svg { color: var(--brand-ink); }
+  .settings-menu-item .menu-meta {
+    margin-left: auto;
+    font-size: 10.5px;
+    color: #94a3b8;
+    font-weight: 600;
+  }
+  .settings-menu-item .menu-dot {
+    margin-left: auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #10b981;
+  }
+  .settings-menu-sep {
+    height: 1px;
+    background: #f1f5f9;
+    margin: 4px 6px;
+  }
+  .hdr-icon-btn.menu-open > .tip { opacity: 0 !important; }
+  .hdr-icon-btn .caret-mini {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    width: 8px;
+    height: 8px;
+    color: #94a3b8;
+  }
+  .hdr-icon-btn:hover .caret-mini,
+  .hdr-icon-btn.on .caret-mini { color: currentColor; }
+
+  .hdr-icon-btn .status-dot {
+    position: absolute;
+    right: 4px;
+    top: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #10b981;
+    box-shadow: 0 0 0 1.5px #fff;
+  }
+
+  /* ── Tooltip ── */
+  .tip {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%) translateY(-2px);
+    background: rgba(15, 23, 42, .92);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 3px 8px;
+    border-radius: 6px;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: all .14s;
+    z-index: 60;
+  }
+  .tip.left { left: 0; transform: translateY(-2px); }
+  .tip.right { left: auto; right: 0; transform: translateY(-2px); }
+  button:hover > .tip { opacity: 1; transform: translateX(-50%) translateY(0); }
+  button:hover > .tip.left,
+  button:hover > .tip.right { transform: translateY(0); }
+
+  /* ── 主体区域（精准复刻截图里的欢迎页） ── */
+  .chat-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 26px 24px 12px;
+  }
+  .welcome-inner {
+    max-width: 960px;
+    margin: 0 auto;
+  }
+  .wl-kicker {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .12em;
+    color: #cbd5e1;
+  }
+  .wl-hello {
+    margin: 6px 0 0;
+    font-size: 32px;
+    font-weight: 800;
+    letter-spacing: -.04em;
+    color: #111827;
+  }
+  .wl-desc {
+    margin: 8px 0 0;
+    font-size: 13.5px;
+    color: #6b7280;
+  }
+  .wl-continue {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+    color: #9ca3af;
+  }
+  .wl-continue .lbl { color: #cbd5e1; font-weight: 700; }
+  .wl-continue button {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font-family: inherit;
+    font-size: 11px;
+    color: #4b5563;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .wl-continue button:hover { color: var(--brand); }
+
+  .sec-row {
+    margin-top: 26px;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10.5px;
+    color: #cbd5e1;
+  }
+  .sec-row b { font-weight: 700; letter-spacing: .08em; }
+  .sec-row .spacer { flex: 1; }
+  .cards-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .viewport-frame.w-narrow .cards-grid,
+  .viewport-frame.w-mobile .cards-grid {
+    grid-template-columns: 1fr;
+  }
+  .wl-card {
+    border: 1px solid #f1f5f9;
+    border-radius: 16px;
+    background: #fff;
+    padding: 16px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, .03);
+    display: flex;
+    flex-direction: column;
+    min-height: 126px;
+  }
+  .wl-card-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+  }
+  .wl-card-ico {
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: rgba(59, 130, 246, .09);
+    color: #3b82f6;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .wl-card-k { font-size: 9.5px; font-weight: 700; color: #cbd5e1; }
+  .wl-card-t { font-size: 14.5px; font-weight: 700; color: #1f2937; margin-top: 2px; }
+  .wl-card-d { font-size: 11.5px; color: #9ca3af; margin-top: 3px; line-height: 1.5; }
+  .wl-card-foot {
+    margin-top: auto;
+    padding-top: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: #9ca3af;
+  }
+
+  .res-strip {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border: 1px solid #f1f5f9;
+    border-radius: 14px;
+    background: #fff;
+    overflow: hidden;
+  }
+  .viewport-frame.w-narrow .res-strip,
+  .viewport-frame.w-mobile .res-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .res-cell {
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-right: 1px solid #f8fafc;
+  }
+  .res-cell:last-child { border-right: 0; }
+  .res-badge {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .res-label { font-size: 10px; color: #94a3b8; }
+  .res-val { font-size: 15px; font-weight: 800; color: #111827; margin-top: 1px; }
+  .res-val span { font-size: 10.5px; font-weight: 500; color: #9ca3af; margin-left: 2px; }
+
+  /* ── 进行中对话视图 ── */
+  .thread-inner {
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding-bottom: 16px;
+  }
+  .msg-user {
+    align-self: flex-end;
+    max-width: 78%;
+    background: #eff6ff;
+    border: 1px solid #dbeafe;
+    color: #1e293b;
+    padding: 10px 14px;
+    border-radius: 14px 14px 4px 14px;
+    font-size: 13.5px;
+    line-height: 1.6;
+  }
+  .msg-ai {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 13.5px;
+    line-height: 1.7;
+    color: #1f2937;
+  }
+  .msg-ai-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: #94a3b8;
+  }
+  .msg-ai-card {
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    padding: 12px 14px;
+    background: #fafafa;
+    font-size: 12.5px;
+    color: #374151;
+  }
+  .msg-ai-card ul { margin: 6px 0 0; padding-left: 18px; }
+  .msg-ai-card li { margin: 3px 0; }
+
+  /* ── 底部输入框（精准复刻截图） ── */
+  .composer-wrap {
+    flex-shrink: 0;
+    padding: 8px 16px 14px;
+    background: #fff;
+  }
+  .composer-box {
+    border: 1px solid #e5e7eb;
+    border-radius: 16px;
+    padding: 11px 14px 9px;
+    background: #fff;
+    box-shadow: 0 2px 10px -6px rgba(15, 23, 42, .18);
+  }
+  .composer-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .composer-ph {
+    font-size: 13px;
+    color: #9ca3af;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ctx-pill {
+    flex-shrink: 0;
+    font-size: 10.5px;
+    color: #6b7280;
+    background: #f8fafc;
+    border: 1px solid #e5e7eb;
+    border-radius: 999px;
+    padding: 2px 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .ctx-pill i {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #10b981;
+  }
+  .composer-bar {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .c-plus {
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    color: #6b7280;
+  }
+  .c-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #4b5563;
+    padding: 4px 8px;
+    border-radius: 999px;
+  }
+  .c-pill.blue {
+    background: #eff6ff;
+    color: #2563eb;
+    border: 1px solid #dbeafe;
+  }
+  .c-spacer { flex: 1; }
+  .c-model { font-size: 11.5px; color: #4b5563; font-weight: 600; }
+  .c-send {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    background: #93c5fd;
+    color: #fff;
+    display: grid;
+    place-items: center;
+  }
+
+  /* ── 横向对比表 ── */
+  .compare-card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 18px 20px;
+  }
+  .compare-card h2 {
+    margin: 0 0 4px;
+    font-size: 15px;
+  }
+  .compare-card .sub {
+    margin: 0 0 14px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+  .table-wrap { overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line-soft);
+    vertical-align: top;
+    line-height: 1.55;
+  }
+  th {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink-3);
+    background: #f8fafc;
+  }
+  tr.row-active td { background: #f0f7ff; }
+  tr:hover td { background: #f8fafc; }
+  tr.row-active:hover td { background: #e8f2ff; }
+  .tbl-jump {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+  }
+  .tbl-jump:hover { color: var(--brand-ink); text-decoration: underline; }
+  .score-good { color: var(--green); font-weight: 700; }
+  .score-mid { color: var(--amber); font-weight: 600; }
+  .score-bad { color: var(--red); font-weight: 700; }
+
+  /* ── 底部提示 toast ── */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%) translateY(14px);
+    background: rgba(15, 23, 42, .92);
+    color: #fff;
+    padding: 8px 14px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    transition: all .2s;
+    z-index: 99;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* 移动端视口里隐藏桌面专属按钮 */
+  .viewport-frame.w-mobile .desktop-only { display: none !important; }
+  .mobile-only { display: none !important; }
+  .viewport-frame.w-mobile .mobile-only:not([hidden]) { display: inline-flex !important; }
+</style>
+</head>
+<body>
+
+<header class="page-head">
+  <h1>EmbedChat · 「打开历史」图标占位优化方案</h1>
+  <p>
+    现状把 <b>展开会话历史</b> 按钮（<code>◧</code>）独立摆在顶栏最左侧、<code>NanZi AI</code> 品牌标题之前，连同左右留白吃掉了左上角整块 <b>48×48px</b> 区域。最新融合的 <b>方案 B+</b> 保留左缘极简微把手，同时把低频的 <b>「服务端浏览器」「全屏模式」「查看帮助」全部收进「对话设置 ⚙」下拉菜单</b>，原全屏位置换上 <b>「会话历史」</b> 按钮——桌面顶栏从 5 图标极致精简为 <b>2~3 个图标</b>，同时兼得「左缘就近拉」与「右上角显式点」双入口。
+  </p>
+  <div class="meta-row">
+    <span class="pill-tag red">原痛点：左上角独立占位 48×48px</span>
+    <span class="pill-tag brand">当前聚焦：方案 B+（左缘微把手 + 设置下拉收拢浏览器/全屏/帮助 + 原全屏位放历史）</span>
+    <span class="pill-tag green">桌面顶栏 5 → 2~3 图标 · 全方案支持 ⌘H</span>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- 控制台 -->
+  <section class="control-card">
+    <div class="scheme-tabs" role="tablist" aria-label="方案切换">
+      <button class="scheme-tab active" data-scheme="Bplus" role="tab">
+        <span>方案 B+ · 左缘把手 + 顶栏收拢</span>
+        <span class="badge rec">新 · 融合定案</span>
+      </button>
+      <button class="scheme-tab" data-scheme="current" role="tab">
+        <span>现状对照</span>
+        <span class="badge now">占位 48px</span>
+      </button>
+      <button class="scheme-tab" data-scheme="B" role="tab">
+        <span>方案 B · 纯左缘微把手</span>
+        <span class="badge">初版</span>
+      </button>
+      <button class="scheme-tab" data-scheme="A" role="tab">
+        <span>方案 A · 归队右侧工具栏</span>
+        <span class="badge">对比</span>
+      </button>
+      <button class="scheme-tab" data-scheme="C" role="tab">
+        <span>方案 C · 收拢到标题旁</span>
+        <span class="badge">对比</span>
+      </button>
+      <button class="scheme-tab" data-scheme="D" role="tab">
+        <span>方案 D · 右侧速切浮层</span>
+        <span class="badge">对比</span>
+      </button>
+    </div>
+
+    <div class="toolbar-row">
+      <div class="toolbar-group">
+        <span class="ctrl-label">画布场景</span>
+        <div class="seg" id="sceneSeg">
+          <button class="on" data-scene="welcome">对话首页</button>
+          <button data-scene="chat">进行中对话</button>
+        </div>
+
+        <span class="ctrl-label" style="margin-left: 6px;">容器宽度</span>
+        <div class="seg" id="widthSeg">
+          <button class="on" data-width="desktop">桌面宽屏</button>
+          <button data-width="narrow">侧边嵌入 (440px)</button>
+          <button data-width="mobile">移动端 (375px)</button>
+        </div>
+      </div>
+
+      <div class="toolbar-group">
+        <!-- 方案 A 专属子选项：图标形态 -->
+        <div id="subOptA" class="toolbar-group" hidden>
+          <span class="ctrl-label">右侧形态</span>
+          <div class="seg" id="styleASeg">
+            <button class="on" data-a-style="icon">纯图标</button>
+            <button data-a-style="pill">图标 + 历史</button>
+          </div>
+        </div>
+        <!-- 方案 B / B+ 专属子选项：演示悬停展开态 -->
+        <div id="subOptB" class="toolbar-group">
+          <button type="button" class="toggle-chip" id="toggleBPeek">
+            <span class="dot"></span>
+            <span>预览左缘悬停展开</span>
+          </button>
+          <button type="button" class="toggle-chip" id="toggleSettingsDemo" hidden>
+            <span class="dot"></span>
+            <span>展开设置下拉菜单</span>
+          </button>
+          <button type="button" class="toggle-chip on" id="toggleShortcutBtn" hidden title="快捷指令折叠时顶栏才显示此按钮">
+            <span class="dot"></span>
+            <span>显示快捷指令图标</span>
+          </button>
+        </div>
+        <!-- 方案 C 专属子选项：挂主标题还是副标题 -->
+        <div id="subOptC" class="toolbar-group" hidden>
+          <span class="ctrl-label">内嵌位置</span>
+          <div class="seg" id="styleCSeg">
+            <button class="on" data-c-style="title">主标题旁微胶囊</button>
+            <button data-c-style="sub">副标题行（与信号同排）</button>
+          </div>
+        </div>
+        <!-- 现状专属标尺 -->
+        <div id="subOptCurrent" class="toolbar-group" hidden>
+          <button type="button" class="toggle-chip on" id="toggleRuler">
+            <span class="dot"></span>
+            <span>显示 48px 占位红框</span>
+          </button>
+        </div>
+
+        <button type="button" class="toggle-chip" id="toggleHostRail" title="模拟嵌入在平台左侧导航旁的效果">
+          <span class="dot"></span>
+          <span>模拟平台左导航</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 动态方案说明条 -->
+    <div class="scheme-brief" id="schemeBrief">
+      <div class="scheme-brief-main">
+        <div class="scheme-brief-title" id="briefTitle"></div>
+        <div class="scheme-brief-desc" id="briefDesc"></div>
+      </div>
+      <div class="scheme-metrics" id="briefMetrics"></div>
+    </div>
+  </section>
+
+  <!-- 交互舞台 -->
+  <section class="stage-shell">
+    <div class="stage-hint-bar">
+      <span>可以直接点击界面中的 <b>历史入口</b> 体验展开/收起；或按 <kbd>⌘</kbd>+<kbd>H</kbd> / <kbd>Ctrl</kbd>+<kbd>H</kbd> 触发当前方案。</span>
+      <span id="stateIndicator">当前状态：历史侧栏已收起</span>
+    </div>
+
+    <div class="viewport-frame" id="viewportFrame">
+      <!-- 模拟平台外层左导航（可开关） -->
+      <aside class="host-rail" id="hostRail" hidden aria-label="平台外层导航模拟">
+        <div class="host-logo">NZ</div>
+        <div class="host-item on" title="智能对话">
+          <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 10h8M8 14h5m-7 6 3.5-2H18a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3Z"/></svg>
+        </div>
+        <div class="host-item" title="智能体">
+          <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h.01M15 9h.01M9 15h6"/></svg>
+        </div>
+        <div class="host-item" title="知识库">
+          <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 19.5V5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 19.5Z"/></svg>
+        </div>
+        <div class="host-collapse" title="平台导航收起按钮">
+          <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+        </div>
+      </aside>
+
+      <!-- EmbedChat 本体 -->
+      <div class="embed-app">
+        <div class="sidebar-scrim" id="sidebarScrim"></div>
+
+        <!-- 历史侧栏（复刻 ChatHistorySidebar.vue） -->
+        <aside class="history-sidebar" id="historySidebar" aria-label="会话历史侧栏">
+          <div class="sb-head">
+            <div class="sb-head-left">
+              <button type="button" class="sb-btn-icon" id="closeSidebarBtn" title="关闭侧边栏">
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
+              </button>
+              <svg width="15" height="15" fill="none" stroke="#3b82f6" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+              <span class="sb-title">会话历史</span>
+            </div>
+            <button type="button" class="sb-btn-icon" title="刷新会话历史" onclick="showToast('已刷新会话历史')">
+              <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 0 0 4.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 0 1-15.357-2m15.357 2H15"/></svg>
+            </button>
+          </div>
+          <div class="sb-tabs">
+            <button type="button" class="sb-tab on">会话历史</button>
+            <button type="button" class="sb-tab" onclick="showToast('切换至「我分享的」页签')">我分享的</button>
+          </div>
+          <div class="sb-search">
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="m20 20-3.5-3.5"/></svg>
+            <span>搜索会话标题或内容…</span>
+          </div>
+          <button type="button" class="sb-new" id="sbNewChatBtn">
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
+            <span>开启新对话</span>
+          </button>
+          <div class="sb-list" id="sbList"></div>
+        </aside>
+
+        <!-- 主画布列 -->
+        <div class="embed-main">
+          <!-- 现状红框与左缘对齐参考线 -->
+          <div class="legacy-measure-box" id="legacyMeasureBox" hidden></div>
+          <div class="legacy-measure-tag" id="legacyMeasureTag" hidden>左侧独立占位 48×48px（标题右移）</div>
+          <div class="align-guide-line" id="alignGuideLine" hidden></div>
+
+          <!-- 方案 B：左缘极简微把手（悬停展开） -->
+          <div class="edge-handle-zone" id="edgeHandleZone" hidden>
+            <button type="button" class="edge-handle-btn" id="edgeHandleBtn" aria-label="展开会话历史">
+              <span class="edge-bar"></span>
+              <span class="edge-pill">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+                <span>历史</span>
+                <kbd>⌘H</kbd>
+              </span>
+            </button>
+          </div>
+
+          <!-- EmbedChat 顶栏 -->
+          <header class="chat-header">
+            <div class="header-left">
+              <!-- 【现状】最左侧独立历史图标 -->
+              <button
+                type="button"
+                class="legacy-history-btn"
+                id="btnLegacyHistory"
+                hidden
+                aria-label="展开会话历史"
+              >
+                <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <rect x="3" y="3" width="18" height="18" rx="3" stroke-width="1.8" />
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 3v18" />
+                </svg>
+                <span class="tip left">展开会话历史 (⌘H)</span>
+              </button>
+
+              <!-- 品牌与状态 -->
+              <div class="brand-stack">
+                <div class="brand-title-row">
+                  <span class="brand-name" id="headerBrandTitle">NanZi AI</span>
+
+                  <!-- 【方案 C1】主标题右侧紧凑微胶囊 -->
+                  <button
+                    type="button"
+                    class="inline-history-chip"
+                    id="btnSchemeCTitle"
+                    hidden
+                    aria-label="展开会话历史"
+                  >
+                    <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+                    <span>历史</span>
+                  </button>
+                </div>
+                <div class="brand-sub-row">
+                  <span id="headerSubStatus">准备就绪</span>
+                  <button type="button" class="radio-mini" title="进行中的会话" onclick="showToast('当前无后台运行中的会话')">
+                    <svg width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+                      <circle cx="12" cy="12" r="2" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+                    </svg>
+                  </button>
+
+                  <!-- 【方案 C2】副标题行与信号波同排的微入口 -->
+                  <button
+                    type="button"
+                    class="inline-history-subbtn"
+                    id="btnSchemeCSub"
+                    hidden
+                    aria-label="展开会话历史"
+                  >
+                    <span style="color:#e2e8f0;margin-right:2px;">·</span>
+                    <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+                    <span>历史</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 顶栏右侧操作组 -->
+            <div class="header-right">
+              <!-- 【方案 A】归队右侧工具栏最左位（+ 细竖线分隔） -->
+              <button
+                type="button"
+                class="scheme-a-btn icon-only"
+                id="btnSchemeA"
+                hidden
+                aria-label="会话历史"
+              >
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+                </svg>
+                <span class="scheme-a-label" hidden>历史</span>
+                <span class="tip">会话历史 (⌘H)</span>
+              </button>
+              <span class="hdr-divider desktop-only" id="dividerSchemeA" hidden></span>
+
+              <!-- 【方案 B 移动端兜底】移动端左缘被平台手势占用，顶栏右侧提供轻入口 -->
+              <button
+                type="button"
+                class="hdr-icon-btn mobile-only"
+                id="btnSchemeBMobile"
+                hidden
+                aria-label="会话历史"
+              >
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+                </svg>
+              </button>
+
+              <!-- 【方案 D】右侧速切历史下拉 Popover -->
+              <div class="pop-wrap" id="wrapSchemeD" hidden>
+                <button
+                  type="button"
+                  class="scheme-a-btn icon-only"
+                  id="btnSchemeD"
+                  aria-label="近期会话历史"
+                >
+                  <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+                  </svg>
+                  <span class="tip">近期会话 (⌘H)</span>
+                </button>
+                <div class="history-popover" id="historyPopover" hidden>
+                  <div class="pop-head">
+                    <span class="pop-head-title">
+                      <svg width="13.5" height="13.5" fill="none" stroke="#3b82f6" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+                      近期会话
+                    </span>
+                    <button type="button" class="pop-new-btn" id="popNewChatBtn">+ 新对话</button>
+                  </div>
+                  <div class="pop-list" id="popList"></div>
+                  <div class="pop-foot">
+                    <span style="font-size:11px;color:#94a3b8;">共 18 条会话</span>
+                    <button type="button" class="pop-expand-btn" id="popExpandSidebarBtn">
+                      <span>展开完整侧栏（筛选/分享）</span>
+                      <span>→</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <span class="hdr-divider desktop-only" id="dividerSchemeD" hidden></span>
+
+              <!-- 【方案 B+】原全屏位置放「会话历史」图标（桌面/嵌入/移动端统一显式入口） -->
+              <button
+                type="button"
+                class="hdr-icon-btn"
+                id="btnSchemeBplusHistory"
+                hidden
+                aria-label="会话历史"
+              >
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+                </svg>
+                <span class="tip">会话历史 (⌘H)</span>
+              </button>
+
+              <!-- 原有右侧 5 个工具按钮（方案 B+ 中全屏和帮助收进设置下拉菜单） -->
+              <button type="button" class="hdr-icon-btn desktop-only" id="btnFullscreenStandalone" aria-label="全屏模式" onclick="toggleFullscreenMock()">
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0-5 5M4 16v4m0 0h4m-4 0 5-5m11 5-5-5m5 5v-4m0 4h-4"/></svg>
+                <span class="tip">全屏模式</span>
+              </button>
+              <button type="button" class="hdr-icon-btn desktop-only" id="btnShortcutsStandalone" aria-label="显示快捷指令" onclick="showToast('展开快捷指令栏')">
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path stroke-linecap="round" stroke-linejoin="round" d="m8 9 3 3-3 3m5 0h3"/></svg>
+                <span class="tip">显示快捷指令</span>
+              </button>
+              <button type="button" class="hdr-icon-btn desktop-only" id="btnHelpStandalone" aria-label="查看帮助" onclick="showToast('打开帮助说明')">
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+                <span class="tip">查看帮助</span>
+              </button>
+
+              <!-- 传统单独设置按钮（非 B+ 方案显示） -->
+              <button type="button" class="hdr-icon-btn desktop-only" id="btnSettingsStandalone" aria-label="对话设置" onclick="showToast('打开对话设置')">
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z"/><circle cx="12" cy="12" r="3"/></svg>
+                <span class="tip">对话设置</span>
+              </button>
+
+              <!-- 【方案 B+】对话设置下拉菜单（收拢：对话设置 / 服务端浏览器 / 全屏模式 / 查看帮助） -->
+              <div class="settings-menu-wrap desktop-only" id="wrapSettingsMenu" hidden>
+                <button
+                  type="button"
+                  class="hdr-icon-btn"
+                  id="btnSettingsMenu"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-label="设置与更多"
+                >
+                  <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  <svg class="caret-mini" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+                  <span class="status-dot" id="settingsMenuBadge" title="反幻觉校验或服务端浏览器运行中"></span>
+                  <span class="tip right">对话设置与更多</span>
+                </button>
+                <div class="settings-dropdown" id="settingsDropdown" role="menu" hidden>
+                  <button type="button" class="settings-menu-item" role="menuitem" id="menuItemSettings">
+                    <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <span>对话设置</span>
+                    <span class="menu-dot" title="反幻觉校验已开启"></span>
+                  </button>
+                  <button type="button" class="settings-menu-item" role="menuitem" id="menuItemBrowser">
+                    <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path stroke-linecap="round" d="M3 8h18M7 6h.01M10 6h.01"/></svg>
+                    <span>服务端浏览器</span>
+                    <span class="menu-dot" id="menuBrowserDot" hidden title="已打开"></span>
+                    <span class="menu-meta" id="menuBrowserBadge"></span>
+                  </button>
+                  <button type="button" class="settings-menu-item" role="menuitem" id="menuItemFullscreen">
+                    <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0-5 5M4 16v4m0 0h4m-4 0 5-5m11 5-5-5m5 5v-4m0 4h-4"/></svg>
+                    <span id="menuFullscreenLabel">全屏模式</span>
+                    <span class="menu-meta" id="menuFullscreenBadge"></span>
+                  </button>
+                  <div class="settings-menu-sep"></div>
+                  <button type="button" class="settings-menu-item" role="menuitem" id="menuItemHelp">
+                    <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+                    <span>查看帮助</span>
+                  </button>
+                </div>
+              </div>
+
+              <button type="button" class="hdr-icon-btn desktop-only" id="btnBrowserStandalone" aria-label="打开服务端浏览器" onclick="showToast('打开服务端浏览器')">
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path stroke-linecap="round" d="M3 8h18M7 6h.01M10 6h.01"/></svg>
+                <span class="tip right">打开服务端浏览器</span>
+              </button>
+
+              <!-- 移动端「更多」按钮 -->
+              <button type="button" class="hdr-icon-btn mobile-only" aria-label="更多" onclick="showToast('打开移动端「更多」菜单')">
+                <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <!-- 主体内容：欢迎首页 vs 对话中 -->
+          <div class="chat-scroll">
+            <!-- 场景 1：欢迎首页（复刻截图） -->
+            <div class="welcome-inner" id="sceneWelcome">
+              <div class="wl-kicker">对话首页</div>
+              <h2 class="wl-hello">上午好</h2>
+              <p class="wl-desc">您好，admin！我是你的智能体助手，很高兴为您服务。</p>
+              <div class="wl-continue">
+                <span class="lbl">继续</span>
+                <button type="button" id="continueLastBtn">我有哪些技能可用啊</button>
+                <span>20 分钟前</span>
+              </div>
+
+              <div class="sec-row">
+                <b>开始一件事</b>
+                <span>点卡片开始</span>
+                <span class="spacer"></span>
+                <span>基于近 3 天会话</span>
+                <span>✦ 生成推荐</span>
+              </div>
+              <div class="cards-grid">
+                <div class="wl-card">
+                  <div class="wl-card-top">
+                    <div class="wl-card-ico">
+                      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3v18h18M8 17v-5m4 5V8m4 9v-3"/></svg>
+                    </div>
+                    <div>
+                      <div class="wl-card-k">数据门户</div>
+                      <div class="wl-card-t">查一个数</div>
+                      <div class="wl-card-d">用中文问清机房 PUE、负载与能耗趋势。</div>
+                    </div>
+                  </div>
+                  <div class="wl-card-foot"><span>打开数据门户</span><span>↗</span></div>
+                </div>
+
+                <div class="wl-card">
+                  <div class="wl-card-top">
+                    <div class="wl-card-ico">
+                      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+                    </div>
+                    <div>
+                      <div class="wl-card-k">知识库</div>
+                      <div class="wl-card-t">找一份资料</div>
+                      <div class="wl-card-d">从 SOP、手册和内部规范里找答案。</div>
+                    </div>
+                  </div>
+                  <div class="wl-card-foot"><span>打开知识库</span><span>↗</span></div>
+                </div>
+
+                <div class="wl-card">
+                  <div class="wl-card-top">
+                    <div class="wl-card-ico">
+                      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path stroke-linecap="round" d="M8 20h8m-4-4v4"/></svg>
+                    </div>
+                    <div>
+                      <div class="wl-card-k">工作空间</div>
+                      <div class="wl-card-t">整理工作文件</div>
+                      <div class="wl-card-d">浏览、上传并整理 AI 工作目录。</div>
+                    </div>
+                  </div>
+                  <div class="wl-card-foot"><span>打开工作空间</span><span>↗</span></div>
+                </div>
+              </div>
+
+              <div class="sec-row" style="margin-top: 22px;">
+                <b>我的资源</b>
+                <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 0 0 4.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 0 1-15.357-2m15.357 2H15"/></svg>
+              </div>
+              <div class="res-strip">
+                <div class="res-cell">
+                  <div class="res-badge" style="background:#ecfdf5;color:#10b981;">⚡</div>
+                  <div><div class="res-label">我的 Token</div><div class="res-val">211K<span>本月</span></div></div>
+                </div>
+                <div class="res-cell">
+                  <div class="res-badge" style="background:#fffbeb;color:#f59e0b;">✦</div>
+                  <div><div class="res-label">我的技能</div><div class="res-val">3<span>个</span></div></div>
+                </div>
+                <div class="res-cell">
+                  <div class="res-badge" style="background:#eff6ff;color:#3b82f6;">⌘</div>
+                  <div><div class="res-label">我的 MCP</div><div class="res-val">6<span>个服务</span></div></div>
+                </div>
+                <div class="res-cell">
+                  <div class="res-badge" style="background:#fef2f2;color:#f43f5e;">☑</div>
+                  <div><div class="res-label">我的任务</div><div class="res-val">1<span>个</span></div></div>
+                </div>
+                <div class="res-cell">
+                  <div class="res-badge" style="background:#eff6ff;color:#2563eb;">🔔</div>
+                  <div><div class="res-label">我的站内消息</div><div class="res-val">0<span>条未读</span></div></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 场景 2：进行中对话 -->
+            <div class="thread-inner" id="sceneChat" hidden>
+              <div class="msg-user" id="activeChatPrompt">我有哪些技能可用啊？</div>
+              <div class="msg-ai">
+                <div class="msg-ai-meta">
+                  <b style="color:#334155;">NanZi AI</b>
+                  <span>·</span>
+                  <span>刚刚</span>
+                </div>
+                <div>你当前已启用 <b>3 项个人技能</b> 与 <b>6 项平台共享技能</b>，在输入框键入 <code>/</code> 即可直接调用：</div>
+                <div class="msg-ai-card">
+                  <b>常用技能清单</b>
+                  <ul>
+                    <li><b>能耗异常巡检</b>（平台）——自动比对机房 PUE 与近 7 天基线，输出异常节点。</li>
+                    <li><b>会议纪要助手</b>（个人）——从会议记录自动提取决策结论、行动项与截止时间。</li>
+                    <li><b>周报生成与润色</b>（个人）——按项目维度汇总本周任务产出与下周计划。</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 底部输入区 -->
+          <div class="composer-wrap">
+            <div class="composer-box">
+              <div class="composer-top">
+                <span class="composer-ph">今天帮你做些什么？ @ 选择专家或文件，/ 调用技能与指令</span>
+                <span class="ctx-pill"><i></i> 0 / 1024k</span>
+              </div>
+              <div class="composer-bar">
+                <span class="c-plus">+</span>
+                <span class="c-pill">⚡ 智能委派 ⌄</span>
+                <span class="c-pill blue">🛡 自动批准 ⌄</span>
+                <span class="c-spacer"></span>
+                <span class="c-model">默认模型 ⌄</span>
+                <span class="c-send">↑</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 横向方案对比表 -->
+  <section class="compare-card">
+    <h2>方案横向取舍对比</h2>
+    <p class="sub">点击第一列方案名可直接切到上方交互预览。核心权衡在 <b>左侧零占位</b>、<b>点哪开哪的动线一致</b> 与 <b>改造成本</b> 三者之间。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:170px;">方案</th>
+            <th style="width:105px;">左上角占位</th>
+            <th style="width:130px;">平台内嵌冲突</th>
+            <th style="width:140px;">空间动线</th>
+            <th>核心优势与取舍</th>
+            <th style="width:110px;">改造成本</th>
+          </tr>
+        </thead>
+        <tbody id="compareTbody">
+          <tr data-row="Bplus" class="row-active">
+            <td><button class="tbl-jump" data-jump="Bplus">方案 B+ · 左缘把手 + 顶栏收拢</button></td>
+            <td><span class="score-good">0px（右侧仅剩 2~3 图标）</span></td>
+            <td><span class="score-good">完全消除</span></td>
+            <td><span class="score-good">双入口（左拉 + 右点）</span></td>
+            <td><b>最新融合定案</b>：桌面端保留左缘 4×36 极简微把手（同侧就近），同时把「服务端浏览器」「全屏模式」「查看帮助」全部收进「对话设置 ⚙」下拉菜单，原全屏位放「历史」图标——桌面常态仅留 2 个图标，窄窗 440px 也极其清爽。</td>
+            <td><span class="score-good">低（模板 + 轻下拉）</span></td>
+          </tr>
+          <tr data-row="current">
+            <td><button class="tbl-jump" data-jump="current">现状对照</button></td>
+            <td><span class="score-bad">48×48px</span></td>
+            <td><span class="score-bad">高（双侧栏图标）</span></td>
+            <td>同侧一致</td>
+            <td>标题被硬顶右移，左上角空荡；与平台导航侧栏紧挨时极易误点。</td>
+            <td>—</td>
+          </tr>
+          <tr data-row="B">
+            <td><button class="tbl-jump" data-jump="B">方案 B · 纯左缘微把手</button></td>
+            <td><span class="score-good">0px（顶栏 0 新增）</span></td>
+            <td><span class="score-good">极低（轻灰线）</span></td>
+            <td><span class="score-good">完美同侧（从哪拉从哪出）</span></td>
+            <td>延续移动端右侧「我的账号」同款 4×36 竖灰线设计语言，悬停展开「历史 ⌘H」微贴片；新用户首次发现略弱于显式按钮。</td>
+            <td><span class="score-mid">低（新增左缘组件）</span></td>
+          </tr>
+          <tr data-row="A">
+            <td><button class="tbl-jump" data-jump="A">方案 A · 归队右侧</button></td>
+            <td><span class="score-good">0px</span></td>
+            <td><span class="score-good">完全消除</span></td>
+            <td><span class="score-mid">右点左出（轻微跨屏）</span></td>
+            <td>顶栏回到「左身份 / 右操作」经典二分，但右侧图标会增加到 6 个，侧边嵌入 440px 下偏满。</td>
+            <td><span class="score-good">极低（仅改模板）</span></td>
+          </tr>
+          <tr data-row="C">
+            <td><button class="tbl-jump" data-jump="C">方案 C · 收拢标题旁</button></td>
+            <td><span class="score-good">0px（标题顶格）</span></td>
+            <td><span class="score-good">消除</span></td>
+            <td><span class="score-good">同侧就近</span></td>
+            <td>标题终于顶格左对齐，历史压缩成 20px 高微胶囊紧跟在标题或副标题后，与「进行中会话」信号图标同体量；标题很长（锁定长名专家）时略挤。</td>
+            <td><span class="score-good">极低</span></td>
+          </tr>
+          <tr data-row="D">
+            <td><button class="tbl-jump" data-jump="D">方案 D · 速切浮层</button></td>
+            <td><span class="score-good">0px</span></td>
+            <td><span class="score-good">完全消除</span></td>
+            <td><span class="score-good">就地展开（不跨屏）</span></td>
+            <td>点右上角先弹轻巧的近期会话浮层（切会话不推挤画布），需要搜索/筛选/分享管理时再点底部展开完整侧栏。</td>
+            <td><span class="score-mid">中（新增轻量浮层）</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const CONVERSATIONS = [
+  { id: 'c1', group: '今天', title: '我有哪些技能可用啊', time: '20 分钟前', prompt: '我有哪些技能可用啊？' },
+  { id: 'c2', group: '今天', title: '查一下 3 号机房本周 PUE 异常波动', time: '2 小时前', prompt: '帮我查一下 3 号机房本周 PUE 为什么在周二下午突然升到 1.42？' },
+  { id: 'c3', group: '昨天', title: '梳理数据库慢查询治理 SOP', time: '昨天 17:40', prompt: '基于知识库里的运维规范，帮我整理一份 MySQL 慢查询排查 SOP。' },
+  { id: 'c4', group: '近 7 天', title: 'Q4 季度能耗分析周报模板', time: '3 天前', prompt: '把工作空间里的能耗数据汇总成 Q4 周报模板。' },
+  { id: 'c5', group: '近 7 天', title: 'MCP 平台服务接入权限清单核对', time: '5 天前', prompt: '帮我核对当前已启用的 6 个 MCP 服务权限边界。' },
+];
+
+const SCHEMES = {
+  Bplus: {
+    title: '方案 B+ · 左缘极简微把手 + 顶栏极致收拢（融合定案）',
+    desc: '桌面/嵌入态保留左缘 4×36px 竖灰微把手（悬停展开「历史 ⌘H」就近拉出侧栏），同时把「服务端浏览器」「全屏模式」「查看帮助」全部收进「对话设置 ⚙」下拉菜单，原全屏位置换上显式的「会话历史」图标。顶栏右侧从 5 个图标精简为仅 2~3 个，彻底清爽且兼顾双入口。',
+    metrics: [
+      { k: '左上角占位', v: '0 px', cls: 'good' },
+      { k: '右侧图标数', v: '2~3 个（原 5 个）', cls: 'good' },
+      { k: '历史入口', v: '左缘 + 右上双入口', cls: 'good' },
+    ],
+  },
+  current: {
+    title: '现状对照 · 顶栏最左侧独立 ◧ 按钮',
+    desc: '图标本身虽只有 16px，但配合左右 padding 与间距占据了左上角 48×48px 独立方块，导致品牌标题整体右偏、与主体左缘失齐；嵌入平台时还紧挨平台左侧导航折叠图标。',
+    metrics: [
+      { k: '左上角占位', v: '48 × 48px', cls: 'bad' },
+      { k: '标题对齐', v: '右偏 32px', cls: 'bad' },
+      { k: '触发动线', v: '左点左出', cls: '' },
+    ],
+  },
+  A: {
+    title: '方案 A · 归队右侧工具栏（用细竖线分隔层级）',
+    desc: '把历史按钮从左侧移到右侧工具栏最左位，用 1px 浅灰竖线与「全屏/设置/浏览器」等系统工具隔开，换用与侧栏头部一致的时钟历史图标。左上角彻底释放，但右侧会增加到 6 个图标。',
+    metrics: [
+      { k: '左上角占位', v: '0 px', cls: 'good' },
+      { k: '动线成本', v: '右点左出', cls: '' },
+      { k: '右侧图标数', v: '6 个（偏多）', cls: '' },
+    ],
+  },
+  B: {
+    title: '方案 B · 纯左缘极简微把手（Edge Handle 初版）',
+    desc: '顶栏完全不放历史图标，仅在主画布左边缘居中放置一条 4×36px 浅灰竖线，鼠标靠近即舒展成「历史 ⌘H」小贴片；移动端因左缘被平台手势占用，退回顶栏右侧小图标。',
+    metrics: [
+      { k: '顶栏新增占位', v: '0 px', cls: 'good' },
+      { k: '视觉干扰', v: '近乎隐形', cls: 'good' },
+      { k: '触发动线', v: '左拉左出', cls: 'good' },
+    ],
+  },
+  C: {
+    title: '方案 C · 收拢到标题区右侧（微胶囊 / 副标题同行）',
+    desc: '保持历史入口在左侧就近操作，但不再抢占品牌名之前的独立列位！让 NanZi AI 顶格左对齐，将历史压缩成一个 20px 高的小微胶囊放在主标题右侧（或与「准备就绪 ((o))」同排放在副标题行），整体紧凑成一个身份+状态组。',
+    metrics: [
+      { k: '左上角占位', v: '0 px', cls: 'good' },
+      { k: '触发动线', v: '同侧就近', cls: 'good' },
+      { k: '视觉体量', v: '极小紧凑', cls: 'good' },
+    ],
+  },
+  D: {
+    title: '方案 D · 右侧速切浮层 + 一键展开完整侧栏',
+    desc: '把图标放到右侧工具栏，但点击不再直接跨屏推开左侧 270px 大侧栏，而是就地弹出一个轻巧的「近期会话」浮层（覆盖 80% 快速切换需求且不挤压画布），底部提供「展开完整侧栏」直达筛选/批量删除/我分享的。',
+    metrics: [
+      { k: '左上角占位', v: '0 px', cls: 'good' },
+      { k: '触发动线', v: '就地弹出', cls: 'good' },
+      { k: '画布推挤', v: '零推挤', cls: 'good' },
+    ],
+  },
+};
+
+const state = {
+  scheme: 'Bplus',
+  scene: 'welcome',
+  width: 'desktop',
+  styleA: 'icon',
+  styleC: 'title',
+  bPeek: false,
+  showRuler: true,
+  showHostRail: false,
+  showShortcutBtn: true,
+  sidebarOpen: false,
+  popoverOpen: false,
+  settingsMenuOpen: false,
+  isFullscreen: false,
+  isBrowserOpen: false,
+  activeConvId: 'c1',
+};
+
+const $ = (id) => document.getElementById(id);
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+}
+
+function toggleFullscreenMock() {
+  state.isFullscreen = !state.isFullscreen;
+  state.settingsMenuOpen = false;
+  syncUI();
+  showToast(state.isFullscreen ? '已进入全屏模式' : '已退出全屏模式');
+}
+
+function renderLists() {
+  // 侧栏列表
+  const sbList = $('sbList');
+  const groups = {};
+  CONVERSATIONS.forEach((c) => {
+    (groups[c.group] ||= []).push(c);
+  });
+  sbList.innerHTML = Object.entries(groups).map(([g, items]) => `
+    <div class="sb-group-label">${g}</div>
+    ${items.map((c) => `
+      <button type="button" class="sb-item ${c.id === state.activeConvId && state.scene === 'chat' ? 'active' : ''}" data-conv="${c.id}">
+        <span class="sb-item-title">${c.title}</span>
+        <span class="sb-item-meta"><span>NanZi AI</span><span>${c.time}</span></span>
+      </button>
+    `).join('')}
+  `).join('');
+
+  // 方案 D 浮层列表
+  const popList = $('popList');
+  popList.innerHTML = CONVERSATIONS.map((c) => `
+    <button type="button" class="pop-item ${c.id === state.activeConvId && state.scene === 'chat' ? 'active' : ''}" data-conv="${c.id}">
+      <span class="pop-item-name">${c.title}</span>
+      <span class="pop-item-time">${c.time}</span>
+    </button>
+  `).join('');
+
+  document.querySelectorAll('[data-conv]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-conv');
+      const conv = CONVERSATIONS.find((x) => x.id === id);
+      if (!conv) return;
+      state.activeConvId = id;
+      state.scene = 'chat';
+      $('activeChatPrompt').textContent = conv.prompt;
+      state.popoverOpen = false;
+      if (state.width !== 'desktop') state.sidebarOpen = false;
+      syncUI();
+      showToast(`已切换到会话：「${conv.title}」`);
+    });
+  });
+}
+
+function syncUI() {
+  const isBplus = state.scheme === 'Bplus';
+  const hasEdgeHandle = state.scheme === 'B' || isBplus;
+
+  // Tab 高亮
+  document.querySelectorAll('.scheme-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.scheme === state.scheme);
+  });
+  document.querySelectorAll('#compareTbody tr').forEach((tr) => {
+    tr.classList.toggle('row-active', tr.dataset.row === state.scheme);
+  });
+
+  // 场景 & 宽度
+  document.querySelectorAll('#sceneSeg button').forEach((b) => b.classList.toggle('on', b.dataset.scene === state.scene));
+  document.querySelectorAll('#widthSeg button').forEach((b) => b.classList.toggle('on', b.dataset.width === state.width));
+  $('sceneWelcome').hidden = state.scene !== 'welcome';
+  $('sceneChat').hidden = state.scene !== 'chat';
+
+  const vf = $('viewportFrame');
+  vf.classList.toggle('w-narrow', state.width === 'narrow');
+  vf.classList.toggle('w-mobile', state.width === 'mobile');
+
+  // 模拟平台外层左导航（移动端关闭以贴近实际）
+  $('hostRail').hidden = !state.showHostRail || state.width === 'mobile';
+  $('toggleHostRail').classList.toggle('on', state.showHostRail);
+
+  // 方案专属子控件
+  $('subOptCurrent').hidden = state.scheme !== 'current';
+  $('subOptA').hidden = state.scheme !== 'A';
+  $('subOptB').hidden = !hasEdgeHandle;
+  $('toggleSettingsDemo').hidden = !isBplus || state.width === 'mobile';
+  $('toggleSettingsDemo').classList.toggle('on', state.settingsMenuOpen);
+  $('toggleShortcutBtn').hidden = !isBplus || state.width === 'mobile';
+  $('toggleShortcutBtn').classList.toggle('on', state.showShortcutBtn);
+  $('subOptC').hidden = state.scheme !== 'C';
+
+  // 解说条
+  const info = SCHEMES[state.scheme];
+  $('briefTitle').textContent = info.title;
+  $('briefDesc').textContent = info.desc;
+  $('briefMetrics').innerHTML = info.metrics.map((m) => `
+    <div class="metric-box">
+      <div class="k">${m.k}</div>
+      <div class="v ${m.cls}">${m.v}</div>
+    </div>
+  `).join('');
+
+  // 控制各个历史入口显隐
+  $('btnLegacyHistory').hidden = state.scheme !== 'current';
+  $('legacyMeasureBox').hidden = !(state.scheme === 'current' && state.showRuler && !state.sidebarOpen);
+  $('legacyMeasureTag').hidden = !(state.scheme === 'current' && state.showRuler && !state.sidebarOpen);
+  $('alignGuideLine').hidden = !(state.scheme === 'current' && state.showRuler && !state.sidebarOpen);
+  $('toggleRuler').classList.toggle('on', state.showRuler);
+
+  // 方案 A
+  const showA = state.scheme === 'A';
+  const btnA = $('btnSchemeA');
+  btnA.hidden = !showA;
+  $('dividerSchemeA').hidden = !showA;
+  const isAPill = state.styleA === 'pill' && state.width !== 'mobile';
+  btnA.classList.toggle('icon-only', !isAPill);
+  btnA.querySelector('.scheme-a-label').hidden = !isAPill;
+  btnA.classList.toggle('on', state.sidebarOpen);
+  document.querySelectorAll('#styleASeg button').forEach((b) => b.classList.toggle('on', b.dataset.aStyle === state.styleA));
+
+  // 方案 B / B+：左缘极简微把手
+  const edgeZone = $('edgeHandleZone');
+  edgeZone.hidden = !(hasEdgeHandle && !state.sidebarOpen && state.width !== 'mobile');
+  edgeZone.classList.toggle('peek', state.bPeek);
+  $('toggleBPeek').classList.toggle('on', state.bPeek);
+  // 纯方案 B 的移动端兜底入口（方案 B+ 已在原全屏位常驻历史按钮，桌面/移动端通用）
+  $('btnSchemeBMobile').hidden = state.scheme !== 'B';
+  $('btnSchemeBMobile').classList.toggle('on', state.sidebarOpen);
+
+  // 方案 B+：顶栏右侧极致精简（原全屏位放历史 + 浏览器/全屏/帮助全收进设置下拉）
+  $('btnSchemeBplusHistory').hidden = !isBplus;
+  $('btnSchemeBplusHistory').classList.toggle('on', state.sidebarOpen);
+  $('btnFullscreenStandalone').hidden = isBplus;
+  $('btnHelpStandalone').hidden = isBplus;
+  $('btnSettingsStandalone').hidden = isBplus;
+  $('btnBrowserStandalone').hidden = isBplus;
+  $('wrapSettingsMenu').hidden = !isBplus;
+  $('btnShortcutsStandalone').hidden = isBplus && !state.showShortcutBtn;
+
+  // 设置下拉菜单状态
+  const settingsOpen = isBplus && state.settingsMenuOpen && state.width !== 'mobile';
+  $('settingsDropdown').hidden = !settingsOpen;
+  $('btnSettingsMenu').classList.toggle('on', settingsOpen);
+  $('btnSettingsMenu').classList.toggle('menu-open', settingsOpen);
+  $('btnSettingsMenu').setAttribute('aria-expanded', String(settingsOpen));
+  $('menuFullscreenLabel').textContent = state.isFullscreen ? '退出全屏' : '全屏模式';
+  $('menuFullscreenBadge').textContent = state.isFullscreen ? '已开启' : '';
+  $('menuBrowserDot').hidden = !state.isBrowserOpen;
+  $('menuBrowserBadge').textContent = state.isBrowserOpen ? '运行中' : '';
+
+  // 方案 C
+  const showC = state.scheme === 'C';
+  $('btnSchemeCTitle').hidden = !(showC && state.styleC === 'title');
+  $('btnSchemeCSub').hidden = !(showC && state.styleC === 'sub');
+  $('btnSchemeCTitle').classList.toggle('on', state.sidebarOpen);
+  $('btnSchemeCSub').classList.toggle('on', state.sidebarOpen);
+  document.querySelectorAll('#styleCSeg button').forEach((b) => b.classList.toggle('on', b.dataset.cStyle === state.styleC));
+
+  // 方案 D
+  const showD = state.scheme === 'D';
+  $('wrapSchemeD').hidden = !showD;
+  $('dividerSchemeD').hidden = !showD;
+  $('historyPopover').hidden = !(showD && state.popoverOpen);
+  $('btnSchemeD').classList.toggle('on', state.popoverOpen || state.sidebarOpen);
+
+  // 现状按钮激活态
+  $('btnLegacyHistory').classList.toggle('on', state.sidebarOpen);
+
+  // 侧栏与遮罩
+  $('historySidebar').classList.toggle('open', state.sidebarOpen);
+  $('sidebarScrim').classList.toggle('show', state.sidebarOpen);
+
+  // 顶部状态指示
+  const st = settingsOpen
+    ? '当前状态：已展开「对话设置 ⚙」下拉菜单（含服务端浏览器、全屏模式与查看帮助）'
+    : state.popoverOpen
+      ? '当前状态：速切历史浮层已展开（不推挤画布）'
+      : state.sidebarOpen
+        ? '当前状态：完整历史侧栏已展开'
+        : '当前状态：历史已收起';
+  $('stateIndicator').textContent = st;
+
+  renderLists();
+}
+
+function toggleHistoryTrigger() {
+  state.settingsMenuOpen = false;
+  if (state.scheme === 'D') {
+    if (state.sidebarOpen) {
+      state.sidebarOpen = false;
+      state.popoverOpen = false;
+    } else {
+      state.popoverOpen = !state.popoverOpen;
+    }
+  } else {
+    state.popoverOpen = false;
+    state.sidebarOpen = !state.sidebarOpen;
+  }
+  syncUI();
+}
+
+// 绑定事件
+document.querySelectorAll('.scheme-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.scheme = btn.dataset.scheme;
+    state.popoverOpen = false;
+    state.settingsMenuOpen = false;
+    syncUI();
+  });
+});
+
+document.querySelectorAll('[data-jump]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.scheme = btn.dataset.jump;
+    state.popoverOpen = false;
+    state.settingsMenuOpen = false;
+    syncUI();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+});
+
+document.querySelectorAll('#sceneSeg button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.scene = btn.dataset.scene;
+    syncUI();
+  });
+});
+
+document.querySelectorAll('#widthSeg button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.width = btn.dataset.width;
+    if (state.width === 'mobile') state.settingsMenuOpen = false;
+    syncUI();
+  });
+});
+
+document.querySelectorAll('#styleASeg button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.styleA = btn.dataset.aStyle;
+    syncUI();
+  });
+});
+
+document.querySelectorAll('#styleCSeg button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.styleC = btn.dataset.cStyle;
+    syncUI();
+  });
+});
+
+$('toggleBPeek').addEventListener('click', () => {
+  state.bPeek = !state.bPeek;
+  syncUI();
+});
+
+$('toggleSettingsDemo').addEventListener('click', (e) => {
+  e.stopPropagation();
+  state.settingsMenuOpen = !state.settingsMenuOpen;
+  syncUI();
+});
+
+$('toggleShortcutBtn').addEventListener('click', () => {
+  state.showShortcutBtn = !state.showShortcutBtn;
+  syncUI();
+});
+
+$('toggleRuler').addEventListener('click', () => {
+  state.showRuler = !state.showRuler;
+  syncUI();
+});
+
+$('toggleHostRail').addEventListener('click', () => {
+  state.showHostRail = !state.showHostRail;
+  syncUI();
+});
+
+// 各方案历史入口点击
+['btnLegacyHistory', 'btnSchemeA', 'edgeHandleBtn', 'btnSchemeBMobile', 'btnSchemeBplusHistory', 'btnSchemeCTitle', 'btnSchemeCSub', 'btnSchemeD'].forEach((id) => {
+  $(id).addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleHistoryTrigger();
+  });
+});
+
+// 方案 B+ 设置下拉菜单交互
+$('btnSettingsMenu').addEventListener('click', (e) => {
+  e.stopPropagation();
+  state.settingsMenuOpen = !state.settingsMenuOpen;
+  syncUI();
+});
+$('menuItemSettings').addEventListener('click', () => {
+  state.settingsMenuOpen = false;
+  syncUI();
+  showToast('打开「对话设置」弹窗（反幻觉校验已开启）');
+});
+$('menuItemBrowser').addEventListener('click', () => {
+  state.isBrowserOpen = !state.isBrowserOpen;
+  state.settingsMenuOpen = false;
+  syncUI();
+  showToast(state.isBrowserOpen ? '已打开服务端浏览器面板' : '已关闭服务端浏览器面板');
+});
+$('menuItemFullscreen').addEventListener('click', () => {
+  toggleFullscreenMock();
+});
+$('menuItemHelp').addEventListener('click', () => {
+  state.settingsMenuOpen = false;
+  syncUI();
+  showToast('打开「查看帮助」弹窗');
+});
+
+$('closeSidebarBtn').addEventListener('click', () => {
+  state.sidebarOpen = false;
+  syncUI();
+});
+
+$('sidebarScrim').addEventListener('click', () => {
+  state.sidebarOpen = false;
+  syncUI();
+});
+
+$('popExpandSidebarBtn').addEventListener('click', () => {
+  state.popoverOpen = false;
+  state.sidebarOpen = true;
+  syncUI();
+});
+
+const startNewChat = () => {
+  state.scene = 'welcome';
+  state.popoverOpen = false;
+  if (state.width !== 'desktop') state.sidebarOpen = false;
+  syncUI();
+  showToast('已新建空白对话');
+};
+$('sbNewChatBtn').addEventListener('click', startNewChat);
+$('popNewChatBtn').addEventListener('click', startNewChat);
+
+$('continueLastBtn').addEventListener('click', () => {
+  state.activeConvId = 'c1';
+  state.scene = 'chat';
+  $('activeChatPrompt').textContent = CONVERSATIONS[0].prompt;
+  syncUI();
+});
+
+// 点击空白处收起浮层与设置下拉菜单
+document.addEventListener('click', (e) => {
+  let changed = false;
+  if (state.popoverOpen && !$('wrapSchemeD').contains(e.target)) {
+    state.popoverOpen = false;
+    changed = true;
+  }
+  if (state.settingsMenuOpen && !$('wrapSettingsMenu').contains(e.target)) {
+    state.settingsMenuOpen = false;
+    changed = true;
+  }
+  if (changed) syncUI();
+});
+
+// ⌘H / Ctrl+H 快捷键 & Esc
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'h') {
+    e.preventDefault();
+    toggleHistoryTrigger();
+    showToast('已通过 ⌘H 切换历史面板');
+  } else if (e.key === 'Escape' && (state.popoverOpen || state.sidebarOpen || state.settingsMenuOpen)) {
+    state.popoverOpen = false;
+    state.sidebarOpen = false;
+    state.settingsMenuOpen = false;
+    syncUI();
+  }
+});
+
+syncUI();
+</script>
+</body>
+</html>
