@@ -106,21 +106,23 @@ def patch_context(monkeypatch):
 
 
 @pytest.fixture
-def captured_artifacts(monkeypatch):
+def captured_artifacts(monkeypatch, workspace):
     recorded: list[dict] = []
 
-    async def _fake_publish(source_path, filename, **kwargs):
+    async def _fake_register(*, source_path, filename, **kwargs):
         recorded.append({"source_path": source_path, "filename": filename, **kwargs})
         return SimpleNamespace(
             artifact_id="b" * 32,
             token="tok",
             filename=filename,
             mime_type="image/png",
-            size=len(_PNG_HEAD),
+            size=Path(source_path).stat().st_size,
             download_url=f"https://host/api/v1/chat/generated-files/{'b' * 32}?token=tok",
         )
 
-    monkeypatch.setattr(tools, "publish", _fake_publish)
+    # 图片现在直写工作区 generated/ 再登记产物（register_artifact 不复制文件），
+    # 所以拦截点从 publish 换成 register_artifact。
+    monkeypatch.setattr(tools, "register_artifact", _fake_register)
     return recorded
 
 
@@ -480,6 +482,39 @@ async def test_publishes_as_new_artifact(
     # 原图不能被覆盖 —— 否则用户改坏了回不去。
     assert source.read_bytes() == original
     assert "download_url" in result["image"]
+
+    # 返回值要给出工作区路径，且文件名不带随机前缀（模型得能原样复述）：
+    # path 相对工作区，可直接当下一次 image 参数；full_path 是宿主机绝对路径。
+    rel = result["image"]["path"]
+    assert rel.startswith("generated/generated-image-")
+    saved = workspace.user_dir / rel
+    assert saved.is_file()
+    assert saved.read_bytes() == _PNG_HEAD
+    assert result["image"]["full_path"] == str(saved)
+    # 登记的就是这个工作区文件本身（register_artifact 不复制），不是另一份副本
+    assert Path(captured_artifacts[0]["source_path"]) == saved
+
+
+async def test_edit_accepts_logical_workspace_path(
+    patch_config, workspace, patch_context, captured_artifacts, monkeypatch
+):
+    """模型把 full_path（``/workspace/generated/...``）传回来也要能读到。
+
+    docker/k8s 下这是容器里唯一可打开的写法：宿主绝对路径在容器内不存在。所以
+    返回的 full_path 必须能反向喂回 edit_image，否则「完整路径」等于废字段。
+    """
+    seeded = workspace.user_dir / "generated" / "seed.png"
+    seeded.write_bytes(_PNG_HEAD)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_chat_response())
+
+    _patch_http(monkeypatch, handler)
+    result = await _call_edit(
+        image="/workspace/generated/seed.png", instruction="把背景换成浅蓝色"
+    )
+
+    assert result["ok"] is True, result
 
 
 async def test_preview_edit_uses_edit_protocol_not_generation_format(

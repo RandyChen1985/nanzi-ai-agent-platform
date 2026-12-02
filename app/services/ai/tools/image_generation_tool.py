@@ -23,7 +23,6 @@ import binascii
 import json
 import logging
 import re
-import tempfile
 import time
 import urllib.parse
 import uuid
@@ -35,11 +34,14 @@ import httpx
 
 from app.core.context import get_current_agent_context, get_execution_option
 from app.services.ai.tools.generated_file_service import (
-    publish,
+    register_artifact,
     resolve_delegation_parent_scope,
 )
 from app.services.ai.tools.tool_compat import tool
-from app.services.config_service import ConfigService
+from app.services.config_service import (
+    ConfigService,
+    resolve_effective_sandbox_policy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1401,7 +1403,13 @@ async def _publish_image(
     index: int,
     requested_size: str,
 ) -> dict[str, Any]:
-    """落盘并登记成产物，返回给模型/前端看的图片描述。"""
+    """把图片写进用户工作区并登记成产物，返回给模型/前端看的描述。
+
+    刻意**直接写** ``<工作区>/<user_key>/generated/``，而不是「先落临时文件再复制」：
+    产物登记（``register_artifact``）本来就只写一条指向工作区文件的元信息、不复制内容，
+    先复制一遍纯属多一次 IO。更要紧的是文件名不带随机前缀——返回值里的 ``path``
+    模型能原样复述，下一次改图或沙箱脚本可以直接用它，不必再走一遍 HTTP 下载。
+    """
     extension = ".png"
     if "jpeg" in mime or "jpg" in mime:
         extension = ".jpg"
@@ -1415,31 +1423,82 @@ async def _publish_image(
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     filename = f"generated-image-{stamp}-{index + 1}-{uuid.uuid4().hex[:6]}{extension}"
 
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix=extension, delete=False) as handle:
-            handle.write(data)
-            tmp_path = Path(handle.name)
+    from app.services.ai.runtime.agentscope.workspace import (
+        resolve_workspace_root,
+        resolve_workspace_user_key,
+    )
 
+    user_name = (getattr(context, "user_dimensions", None) or {}).get("user_name")
+    try:
+        root = Path(await resolve_workspace_root()).resolve()
+        user_key = resolve_workspace_user_key(
+            user_id=getattr(context, "user_id", None),
+            user_name=user_name,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"无法定位用户工作区：{_error_text(exc)}") from exc
+    if not user_key:
+        raise ValueError("无法确认当前用户的工作区，图片不能保存。")
+
+    target_dir = root / user_key / "generated"
+    await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
+    target = target_dir / filename
+    # 同一秒、同一 index、同一 6 位随机仍可能撞名（概率极低）；撞了就换后缀，
+    # 绝不覆盖用户已有的成品。
+    suffix = 1
+    while await asyncio.to_thread(target.exists):
+        target = target_dir / f"{Path(filename).stem}-{suffix}{extension}"
+        suffix += 1
+
+    await asyncio.to_thread(target.write_bytes, data)
+    try:
         parent_conversation_id, parent_trace_id, _run_id = resolve_delegation_parent_scope(
             context
         )
-        artifact = await publish(
-            tmp_path,
-            filename,
+        artifact = await register_artifact(
+            source_path=target,
+            filename=target.name,
             owner_user_id=context.user_id,
-            user_name=(getattr(context, "user_dimensions", None) or {}).get("user_name"),
+            artifact_type="image",
             conversation_id=getattr(context, "conversation_id", None),
             parent_conversation_id=parent_conversation_id,
             parent_trace_id=parent_trace_id,
-            artifact_type="image",
         )
-    finally:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:  # pragma: no cover - 清理失败不影响出图结果
-                logger.warning("[generate_image] 临时文件清理失败: %s", tmp_path)
+    except Exception:
+        # 登记失败就别在工作区留一个「磁盘上能看到、产物列表里却没有」的孤儿文件
+        try:
+            await asyncio.to_thread(target.unlink, True)
+        except OSError:  # pragma: no cover - 清理失败不影响错误上抛
+            logger.warning("[image_generation] 清理未登记图片失败: %s", target)
+        raise
+
+    rel_path = f"generated/{target.name}"
+    full_path = str(target)
+    host_path: str | None = None
+    try:
+        from app.services.ai.runtime.agentscope.workspace import (
+            DOCKER_WORKSPACE_LOGICAL_ROOT,
+            SANDBOX_POLICY_DOCKER,
+            SANDBOX_POLICY_K8S,
+            resolve_sandbox_logical_root,
+        )
+
+        policy_values = await ConfigService.get_many(
+            {"sandbox_policy": "local"}
+        )
+        policy = resolve_effective_sandbox_policy(
+            policy_values.get("sandbox_policy"), "local"
+        )
+        if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
+            logical_root = (
+                await resolve_sandbox_logical_root(policy) or DOCKER_WORKSPACE_LOGICAL_ROOT
+            )
+            full_path = f"{logical_root.rstrip('/')}/{rel_path}"
+            host_path = str(target)
+        # e2b / ssh 只同步技能副本、不挂载用户工作区：沙箱里本来就没有这个文件，
+        # 给逻辑路径是假的「能打开」，所以回宿主绝对路径，并在 hint 里说明。
+    except Exception:  # noqa: BLE001 - 策略读不到就按 local 处理，不影响出图
+        logger.warning("[image_generation] 读取沙箱策略失败，full_path 按宿主路径返回")
 
     width, height = _image_dimensions(data)
     parsed_ok = bool(width and height)
@@ -1456,8 +1515,18 @@ async def _publish_image(
         "size": artifact.size or len(data),
         "width": width,
         "height": height,
+        # 工作区相对路径：模型可原样复述，也能直接当 edit_image 的 image 参数
+        # （_read_source_image 会把相对路径拼到当前用户工作区下）。
+        "path": rel_path,
+        # 完整路径必须按**当前执行环境**给，否则沙箱里打不开：docker/k8s 把宿主用户
+        # 工作区挂到 /workspace，容器内看不到宿主绝对路径；local 策略反过来，Bash 就在
+        # 宿主机上。统一走 resolve_sandbox_logical_root，别在这里硬编码 /workspace。
+        "full_path": full_path,
         "download_url": artifact.download_url,
     }
+    if host_path and host_path != full_path:
+        # 沙箱策略下才有两个地址：full_path 是容器里能打开的，host_path 是服务器上的真实位置
+        payload["host_path"] = host_path
     if not parsed_ok:
         payload["size_estimated"] = True
     # requested_size 为空表示「没指定尺寸、跟随原图」，这时不存在「要的和给的不一致」。
@@ -1675,6 +1744,11 @@ async def generate_image(
         "hint": (
             "图片已保存为平台产物。请在最终回答里用 markdown 图片语法引用 download_url "
             "（形如 ![描述](download_url)），不要改写或猜测这个地址。"
+            "每张图的 path 是它在用户工作区里的相对路径（generated/ 开头）："
+            "后续要用别的工具或脚本处理这张图，直接传这个 path，不要去拼文件名。"
+            "full_path 是当前执行环境里能直接打开的完整路径（local 下是服务器绝对路径，"
+            "docker/k8s 下是 /workspace 挂载路径）；host_path 只在两者不同时给出。"
+            "只有 local / docker / k8s 会挂载用户工作区，e2b 与 ssh 沙箱内看不到这些文件。"
         ),
     }
     mismatched = [img["actual_size"] for img in images if img.get("actual_size")]
@@ -2097,7 +2171,8 @@ async def edit_image(
         "note": (
             "这是基于原图修改的结果，原图没有被覆盖。"
             "用 markdown 图片语法引用 download_url，并说明改了什么、什么没变。"
-            "若这张还要接着改，把它的 download_url 作为下一次 image 参数传进来。"
+            "若这张还要接着改，把它的 path（工作区相对路径）作为下一次 image 参数传进来，"
+            "比 download_url 少一次下载；需要完整路径时用 full_path。"
         ),
     }
     if published.get("actual_size"):

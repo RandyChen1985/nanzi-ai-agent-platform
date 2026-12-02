@@ -72,11 +72,35 @@ def patch_config(monkeypatch):
 
 
 @pytest.fixture
-def captured_artifacts(monkeypatch):
-    """拦下产物发布，记录登记参数。"""
+def workspace(tmp_path, monkeypatch):
+    """把工作区根指到 tmp_path：图片会被直接写进 ``<root>/tester__7/generated/``，
+    不指走就会写进开发机真实工作区（历史上这里留过一堆 1x1 测试图）。"""
+    root = tmp_path / "agent_workspaces"
+    user_dir = root / "tester__7"
+    (user_dir / "generated").mkdir(parents=True)
+
+    async def _root(*, ensure_exists: bool = True):
+        return str(root)
+
+    def _user_key(*, user_id, user_name=None):
+        return "tester__7"
+
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root", _root
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_user_key",
+        _user_key,
+    )
+    return SimpleNamespace(root=root, user_dir=user_dir)
+
+
+@pytest.fixture
+def captured_artifacts(monkeypatch, workspace):
+    """拦下产物登记，记录参数。依赖 workspace：登记前图片已直写工作区。"""
     recorded: list[dict] = []
 
-    async def _fake_publish(source_path, filename, **kwargs):
+    async def _fake_register(*, source_path, filename, **kwargs):
         recorded.append({"source_path": source_path, "filename": filename, **kwargs})
         # 按扩展名推断 mime，跟真实 register_artifact 的行为一致：写死 image/png 会
         # 让「网关回 jpg」这类用例测不出问题。
@@ -91,11 +115,11 @@ def captured_artifacts(monkeypatch):
             token="tok",
             filename=filename,
             mime_type=mime,
-            size=len(_PNG_1PX),
+            size=Path(source_path).stat().st_size,
             download_url=f"https://host/api/v1/chat/generated-files/{'a' * 32}?token=tok",
         )
 
-    monkeypatch.setattr(tools, "publish", _fake_publish)
+    monkeypatch.setattr(tools, "register_artifact", _fake_register)
     return recorded
 
 
@@ -316,7 +340,7 @@ async def test_no_user_size_keeps_model_choice(
 
 
 async def test_success_returns_published_image(
-    patch_config, patch_context, captured_artifacts, monkeypatch
+    patch_config, patch_context, workspace, captured_artifacts, monkeypatch
 ):
     seen: list[dict] = []
 
@@ -336,6 +360,12 @@ async def test_success_returns_published_image(
     assert result["size_mismatch"] is True
     assert "1664x928" in result["note"]
     assert image["download_url"].startswith("https://host/api/v1/chat/generated-files/")
+    # 工作区相对路径：文件名不带随机前缀，模型能原样复述、传给下一个工具或脚本
+    assert image["path"].startswith("generated/generated-image-")
+    assert (workspace.user_dir / image["path"]).is_file()
+    # full_path 是宿主机绝对路径，指向同一个文件
+    assert image["full_path"] == str(workspace.user_dir / image["path"])
+    assert Path(image["full_path"]).is_file()
     assert result["model"]
 
     body = seen[0]
@@ -345,6 +375,46 @@ async def test_success_returns_published_image(
     assert body["messages"][0]["content"] == "一只戴眼镜的橘猫"
 
     assert captured_artifacts, "产物必须被发布，否则前端拿不到下载链接"
+
+
+async def test_full_path_follows_sandbox_logical_root(
+    patch_config, patch_context, workspace, captured_artifacts, monkeypatch
+):
+    """docker/k8s 下 full_path 必须是挂载路径：宿主绝对路径在容器里根本打不开。
+
+    平台把宿主用户工作区挂到 /workspace，容器内 `/app/data/agent_workspaces/...`
+    是不存在的目录——把宿主路径当「完整地址」交给模型，脚本必然报文件找不到。
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_image_response())
+
+    _patch_http(monkeypatch, handler)
+    patch_config({"sandbox_policy": "docker"})
+    result = await tools.generate_image.ainvoke({"prompt": "一只橘猫", "n": 1})
+
+    image = result["images"][0]
+    assert image["full_path"] == f"/workspace/{image['path']}"
+    # 服务器上的真实位置另给一份，排查时才需要它
+    assert image["host_path"] == str(workspace.user_dir / image["path"])
+    assert image["full_path"] != image["host_path"]
+
+
+async def test_local_policy_full_path_is_host_path(
+    patch_config, patch_context, workspace, captured_artifacts, monkeypatch
+):
+    """local 策略下 Bash 就在宿主机，full_path 用宿主绝对路径，且不重复给 host_path。"""
+
+    def handler(request: httpx.Response) -> httpx.Response:
+        return httpx.Response(200, json=_image_response())
+
+    _patch_http(monkeypatch, handler)
+    patch_config({"sandbox_policy": "local"})
+    result = await tools.generate_image.ainvoke({"prompt": "一只橘猫", "n": 1})
+
+    image = result["images"][0]
+    assert image["full_path"] == str(workspace.user_dir / image["path"])
+    assert "host_path" not in image
 
 
 async def test_default_size_used_when_not_specified(
