@@ -722,7 +722,12 @@ async def list_my_publication_summaries(
     user_id: int,
     skill_ids: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    query = select(SkillPublication).where(SkillPublication.source_user_id == int(user_id))
+    query = (
+        select(SkillPublication)
+        .where(SkillPublication.source_user_id == int(user_id))
+        # 与 get_publication_history 同一口径：重复谱系时稳定取最近更新的那条
+        .order_by(desc(SkillPublication.updated_at))
+    )
     if skill_ids:
         query = query.where(SkillPublication.source_personal_skill_id.in_(skill_ids))
     result = await session.execute(query)
@@ -907,6 +912,69 @@ async def list_published_publications(session: AsyncSession) -> list[dict[str, A
     ]
 
 
+async def list_publication_lineages(session: AsyncSession) -> list[dict[str, Any]]:
+    """列出**曾经发布过**的谱系（含已下架），每条谱系一行、取最新版本。
+
+    与 ``list_published_publications`` 的区别只在范围：
+
+    * 那个函数回答「现在线上一共有什么、能下架哪个」，所以只列当前 APPROVED 版本；
+    * 这个函数回答「历史上发布过什么」，已下架的谱系也要在——否则技能一下架，
+      管理员就从列表里彻底找不到它，连历史都点不进去。
+
+    只统计出现过 APPROVED 的谱系：从未审核通过的（PENDING / 全程 REJECTED）属于
+    「待审核」和作者侧，不该混进发布记录里。
+    """
+
+    result = await session.execute(
+        select(SkillPublicationVersion, SkillPublication)
+        .join(SkillPublication, SkillPublication.id == SkillPublicationVersion.publication_id)
+        .where(
+            SkillPublicationVersion.status.in_(["APPROVED", "SUPERSEDED", "REVOKED"]),
+        )
+        .order_by(
+            desc(SkillPublication.updated_at),
+            desc(SkillPublicationVersion.version_number),
+        )
+    )
+
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for version, publication in result.all():
+        if publication.id in seen:
+            continue
+        seen.add(publication.id)
+
+        online = (
+            version.status == "APPROVED"
+            and publication.current_version == version.version_number
+        )
+        items.append(
+            {
+                "publication_id": publication.id,
+                "version_id": version.id,
+                "skill_id": publication.source_personal_skill_id,
+                "platform_skill_id": publication.platform_skill_id,
+                "name": publication.name,
+                "description": publication.description or "",
+                "publication_status": (
+                    "PUBLISHED"
+                    if online
+                    else ("REVOKED" if version.status == "REVOKED" else "HISTORY")
+                ),
+                "version_number": version.version_number,
+                "source_user_id": publication.source_user_id,
+                "submitted_by": version.submitted_by,
+                "published_at": _iso(version.published_at),
+                "reviewed_by": version.reviewed_by,
+                "file_count": version.file_count,
+                "total_size": version.total_size,
+                # 下架时刻写在 reviewed_at（revoke 复用该列），只在 REVOKED 时对外给
+                "revoked_at": _iso(version.reviewed_at) if version.status == "REVOKED" else None,
+            }
+        )
+    return items
+
+
 def _assert_current_published(version: SkillPublicationVersion, publication: SkillPublication) -> None:
     """下架前的状态校验：只有「当前已发布版本」能下架，其余一律 409（而不是 500）。"""
     if version.status == "REVOKED":
@@ -1045,6 +1113,10 @@ async def mark_platform_skill_publications_revoked(
     for version in versions.scalars().all():
         version.status = "REVOKED"
         version.reviewed_at = now
+        # 与 revoke_published_version 保持一致：这三条置 REVOKED 的写路径（下架、
+        # 删除平台技能、删除账号）都必须让 reviewed_by 指向本次操作人（或 None），
+        # 否则历史读侧无法判断「审核人」是否已被覆盖，会把人名归错。
+        version.reviewed_by = actor_user_id
         version.materialized_path = None
         if comment and not (version.review_comment or "").strip():
             version.review_comment = comment
@@ -1210,3 +1282,263 @@ async def load_user_published_skill_lineage_safe(
         while len(_published_lineage_cache) > _LINEAGE_CACHE_MAX_ENTRIES:
             _published_lineage_cache.popitem(last=False)
     return lineage
+
+
+# --------------------------------------------------------------------------- #
+# 发布历史：把版本行展开成审核时间线
+#
+# 只读出口。数据全部来自既有的 skill_publication_versions —— 一次提交就是一行，
+# 状态与各阶段时间戳把「谁在什么时候做了什么」完整保留，因此不需要新表、也不改状态机。
+# --------------------------------------------------------------------------- #
+
+HISTORY_ACTION_SUBMITTED = "SUBMITTED"
+HISTORY_ACTION_APPROVED = "APPROVED"
+HISTORY_ACTION_REJECTED = "REJECTED"
+HISTORY_ACTION_WITHDRAWN = "WITHDRAWN"
+HISTORY_ACTION_REVOKED = "REVOKED"
+
+#: 操作人查不到时的兜底文案（用户被删后外键置 NULL，或数据被人工改坏）。
+DELETED_ACTOR_NAME = "已注销用户"
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _event(
+    version: SkillPublicationVersion,
+    *,
+    action: str,
+    at: datetime | None,
+    actor_id: int | None,
+    actor_role: str,
+    comment: str | None,
+    members: dict[int, str],
+    note: str | None = None,
+    actor_name: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "action": action,
+        "version_number": int(getattr(version, "version_number", 0) or 0),
+        "at": _iso(at),
+        "actor_id": actor_id,
+        "actor_name": actor_name if actor_name is not None else _actor_display_name(actor_id, members),
+        "actor_role": actor_role,
+        "comment": comment or None,
+        # 供界面说明「这条事件的操作人为什么不可信 / 为空」；正常事件为 None
+        "note": note,
+        # 快照元数据跟着事件走：历史里要能说清「当时提了多少文件、多大」
+        "file_count": int(getattr(version, "file_count", 0) or 0),
+        "total_size": int(getattr(version, "total_size", 0) or 0),
+        "content_sha256": getattr(version, "content_sha256", None) or None,
+    }
+
+
+def _actor_display_name(actor_id: int | None, members: dict[int, str]) -> str:
+    if actor_id is None:
+        return DELETED_ACTOR_NAME
+    return members.get(int(actor_id)) or DELETED_ACTOR_NAME
+
+
+def build_publication_events(
+    versions: list[SkillPublicationVersion],
+    *,
+    members: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """把版本行展开成按时间倒序的事件列表（纯函数，便于单测）。
+
+    每个版本最多产生三条事件：
+
+    * ``SUBMITTED`` —— 提交审核（``submitted_at`` / ``submitted_by``）
+    * ``APPROVED``  —— 审核通过并发布（``published_at`` / ``reviewed_by``）。
+      已下架、已被新版本取代的版本**仍保留**这条：历史要说清它曾经上线过。
+      注意：下架会就地覆盖同一行的 ``reviewed_by`` / ``reviewed_at``（模型没有独立的
+      revoked 列），因此 REVOKED 版本的通过事件不输出操作人（``actor_name="—"``），
+      改用 ``note`` 说明记录已被覆盖——否则会把「周敏审核通过」显示成「陈立审核通过」。
+    * ``REJECTED`` / ``WITHDRAWN`` / ``REVOKED`` —— 终态事件，时间分别取
+      ``reviewed_at`` / ``withdrawn_at`` / ``reviewed_at``（下架时该列写过下架时刻）。
+
+    ``SUPERSEDED`` 不单独产生事件：它没有自己的时间戳，且「被谁取代」由同一谱系里
+    更高版本的 APPROVED 事件即可读出，硬造一条只会让时间线出现无法解释的重复。
+    """
+
+    members = members or {}
+    events: list[dict[str, Any]] = []
+
+    for version in versions:
+        status = getattr(version, "status", None)
+        submitted_at = getattr(version, "submitted_at", None)
+        published_at = getattr(version, "published_at", None)
+        reviewed_at = getattr(version, "reviewed_at", None)
+        withdrawn_at = getattr(version, "withdrawn_at", None)
+        review_comment = getattr(version, "review_comment", None)
+
+        if submitted_at:
+            events.append(
+                _event(
+                    version,
+                    action=HISTORY_ACTION_SUBMITTED,
+                    at=submitted_at,
+                    actor_id=getattr(version, "submitted_by", None),
+                    actor_role="作者",
+                    comment=None,
+                    members=members,
+                )
+            )
+
+        if published_at:
+            # 下架会就地改写同一行的 reviewed_by/reviewed_at（模型里没有独立的 revoked 列），
+            # 所以 REVOKED 版本的「审核人」此刻指向下架管理员，不是当初批准发布的人。
+            # 宁可显示「—」并说明原因，也不要把发布归因给下架操作者。
+            revoked_after_publish = status == "REVOKED"
+            events.append(
+                _event(
+                    version,
+                    action=HISTORY_ACTION_APPROVED,
+                    at=published_at,
+                    actor_id=None if revoked_after_publish else getattr(version, "reviewed_by", None),
+                    actor_role="审核员",
+                    comment=None,
+                    members=members,
+                    note=(
+                        "该版本已被下架，审核人记录可能已被下架操作覆盖"
+                        if revoked_after_publish
+                        else None
+                    ),
+                    actor_name="—" if revoked_after_publish else None,
+                )
+            )
+
+        if status == "REJECTED" and reviewed_at:
+            events.append(
+                _event(
+                    version,
+                    action=HISTORY_ACTION_REJECTED,
+                    at=reviewed_at,
+                    actor_id=getattr(version, "reviewed_by", None),
+                    actor_role="审核员",
+                    comment=review_comment,
+                    members=members,
+                )
+            )
+        elif status == "WITHDRAWN" and withdrawn_at:
+            events.append(
+                _event(
+                    version,
+                    action=HISTORY_ACTION_WITHDRAWN,
+                    at=withdrawn_at,
+                    actor_id=getattr(version, "withdrawn_by", None),
+                    actor_role="作者",
+                    comment=None,
+                    members=members,
+                )
+            )
+        elif status == "REVOKED" and reviewed_at:
+            # 下架人可能为空：删除账号导致的系统下架会显式把 reviewed_by 置 None
+            revoker_id = getattr(version, "reviewed_by", None)
+            events.append(
+                _event(
+                    version,
+                    action=HISTORY_ACTION_REVOKED,
+                    at=reviewed_at,
+                    actor_id=revoker_id,
+                    actor_role="系统" if revoker_id is None else "管理员",
+                    comment=review_comment,
+                    members=members,
+                    actor_name="系统" if revoker_id is None else None,
+                )
+            )
+
+    # 倒序：同一时刻（比如通过并发布的 published_at == reviewed_at）按版本号大的在前
+    events.sort(
+        key=lambda e: (e["at"] or "", e["version_number"]),
+        reverse=True,
+    )
+    return events
+
+
+async def _actor_names_by_id(session: AsyncSession, actor_ids: set[int]) -> dict[int, str]:
+    """批量取操作人显示名：优先 real_name，没有则退回登录名。
+
+    单独一次 ``IN`` 查询而不是 join 进版本查询：一条谱系的版本往往由同两三个人反复操作，
+    逐版本 join 会把同样的用户行重复拉几遍。
+    """
+
+    ids = sorted({int(i) for i in actor_ids if i is not None})
+    if not ids:
+        return {}
+    result = await session.execute(
+        select(User.id, User.real_name, User.user_name).where(User.id.in_(ids))
+    )
+    names: dict[int, str] = {}
+    for user_id, real_name, user_name in result.all():
+        names[int(user_id)] = (real_name or user_name or "").strip() or DELETED_ACTOR_NAME
+    return names
+
+
+async def get_publication_history(
+    session: AsyncSession,
+    *,
+    user_id: int | None = None,
+    skill_id: str | None = None,
+    publication_id: str | None = None,
+) -> dict[str, Any]:
+    """读取一条发布谱系的时间线。
+
+    两种定位方式：
+
+    * ``user_id`` + ``skill_id``：作者看自己的个人技能（端点固定传当前登录用户，
+      因此不可能读到别人的谱系）；
+    * ``publication_id``：管理员按已发布记录查看任意谱系。
+
+    找不到谱系时抛 ``PublicationNotFoundError``（由端点映射成 404）。
+    """
+
+    query = select(SkillPublication)
+    if publication_id:
+        query = query.where(SkillPublication.id == publication_id)
+    else:
+        if not skill_id:
+            raise PublicationNotFoundError("publication history requires skill_id")
+        query = query.where(SkillPublication.source_personal_skill_id == skill_id)
+        if user_id is not None:
+            query = query.where(SkillPublication.source_user_id == int(user_id))
+
+    # 库上没有 (user_id, skill_id) 唯一约束：人工改库或早期并发可能留下重复谱系。
+    # 固定取最近更新的那条，避免历史在重复数据之间随机串条。
+    query = query.order_by(desc(SkillPublication.updated_at))
+
+    publication = (await session.execute(query)).scalars().first()
+    if publication is None:
+        raise PublicationNotFoundError("publication not found")
+
+    versions = await _versions_for_publication(session, publication.id)
+
+    actor_ids: set[int] = set()
+    for version in versions:
+        for attr in ("submitted_by", "reviewed_by", "withdrawn_by"):
+            value = getattr(version, attr, None)
+            if value is not None:
+                actor_ids.add(int(value))
+
+    members = await _actor_names_by_id(session, actor_ids)
+    events = build_publication_events(versions, members=members)
+
+    pending_version = next(
+        (
+            int(version.version_number)
+            for version in versions
+            if getattr(version, "status", None) == "PENDING"
+        ),
+        None,
+    )
+
+    return {
+        "publication_id": publication.id,
+        "skill_id": publication.source_personal_skill_id,
+        "platform_skill_id": publication.platform_skill_id,
+        "name": publication.name,
+        "current_version": publication.current_version,
+        "pending_version": pending_version,
+        "events": events,
+    }

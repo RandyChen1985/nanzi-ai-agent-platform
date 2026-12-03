@@ -503,6 +503,9 @@ async def test_mark_platform_skill_publications_revoked_marks_active_lineage(tmp
     assert version.status == "REVOKED"
     assert version.materialized_path is None
     assert version.review_comment == "平台技能目录已被删除"
+    # 删除平台技能同样是一次「下架」：审计字段必须指向操作人，
+    # 否则历史里会把原审核人误当成下架人
+    assert version.reviewed_by == 1
 
 
 @pytest.mark.asyncio

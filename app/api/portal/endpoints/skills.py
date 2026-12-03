@@ -40,8 +40,10 @@ from app.services.skill_publication_service import (
     PublicationNotFoundError,
     SnapshotFileError,
     approve_publication,
+    get_publication_history,
     get_publication_version,
     list_pending_publications,
+    list_publication_lineages,
     list_published_publications,
     read_snapshot_text_file,
     reject_publication,
@@ -423,15 +425,48 @@ async def reject_skill_publication_request(
 
 @router.get("/publications", summary="列出当前已发布的平台技能（供下架使用）")
 async def list_publications(
+    include_revoked: bool = Query(
+        False,
+        description="true 时返回「曾经发布过」的谱系（含已下架），用于查看历史",
+    ),
     user: Dict = Depends(skill_publication_reviewer),
     session: AsyncSession = Depends(get_db_session),
 ):
-    """列出**当前已发布**的公共技能，权限沿用技能管理端的 ``element:skills:admin``。
+    """列出平台技能发布记录，权限沿用 ``element:skills:admin``。
 
-    只返回「当前线上版本」那一条：``SUPERSEDED`` 历史版本、已驳回/已撤销/已下架的版本都
-    不在可下架范围内，列出来只会让管理员点了得到 409。
+    默认只返回「当前线上版本」那一条：``SUPERSEDED`` 历史版本、已驳回/已撤销/已下架的
+    版本都不在可下架范围内，列出来只会让管理员点了得到 409。
+
+    ``include_revoked=true`` 换成另一套视图：每条**曾经发布过**的谱系一行（含已下架），
+    用于「技能下架后仍能点开历史」。两个视图都只读，不改变任何状态判定。
     """
-    return {"status": "success", "data": {"items": await list_published_publications(session)}}
+    if include_revoked:
+        items = await list_publication_lineages(session)
+    else:
+        items = await list_published_publications(session)
+    return {"status": "success", "data": {"items": items}}
+
+
+@router.get("/publication-history", summary="查看任意平台技能的发布/审核历史")
+async def get_skill_publication_history(
+    publication_id: str = Query(..., description="发布谱系 ID（已发布列表里的 publication_id）"),
+    user: Dict = Depends(skill_publication_reviewer),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """管理员视角：按 ``publication_id`` 查看任意作者的谱系时间线。
+
+    用 ``publication_id`` 而不是 ``skill_id`` 定位：个人技能 ID 只在作者自己的目录里唯一，
+    不同用户可以有同名技能；只有谱系 ID 能精确指向「这一条发布记录」。
+    权限沿用 ``element:skills:admin``，与「待审核 / 已发布」一致。
+    """
+    try:
+        data = await get_publication_history(session, publication_id=publication_id)
+        return {"status": "success", "data": data}
+    except PublicationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        logger.error("[Skills] Failed to load publication history %s: %s", publication_id, exc)
+        raise HTTPException(status_code=500, detail="获取技能发布历史失败")
 
 
 @router.post("/publications/{version_id}/revoke", summary="下架已发布的平台技能")

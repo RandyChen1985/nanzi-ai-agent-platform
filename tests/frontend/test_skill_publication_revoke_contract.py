@@ -46,8 +46,9 @@ def _function_body(name: str, end_marker: str) -> str:
 
 def test_published_list_uses_frozen_endpoint_and_permission_scope():
     source = _source()
-    # 列表接口与冻结契约一致
-    assert "axios.get('/api/portal/skills/publications')" in source
+    # 列表接口与冻结契约一致；`include_revoked` 是后加的可选查询参数，
+    # 默认不传时服务端仍走「仅在线版本」，因此路径匹配放宽到不带右括号的形式
+    assert "axios.get('/api/portal/skills/publications'" in source
     assert "response.data.data?.items || []" in source
     # 入口挂在平台技能管理视图上：仍用现有权限口径，个人技能页不可达
     assert 'id="tab-skill-publications"' in source

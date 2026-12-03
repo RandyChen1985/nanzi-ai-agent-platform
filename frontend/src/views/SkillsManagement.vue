@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import SkillFlowGuideBanner from '../components/skill/SkillFlowGuideBanner.vue'
 import SkillPersonalMenu from '../components/skill/SkillPersonalMenu.vue'
 import SkillShareDialog from '../components/skill/SkillShareDialog.vue'
+import SkillPublicationHistoryDrawer from '../components/skill/SkillPublicationHistoryDrawer.vue'
 import ReceivedSharesPanel from '../components/skill/ReceivedSharesPanel.vue'
 import SentSharesPanel from '../components/skill/SentSharesPanel.vue'
 import axios from '../utils/axios'
@@ -108,6 +109,8 @@ interface PublishedPublication {
   reviewed_by?: number | null
   file_count?: number
   total_size?: number
+  /** 下架时刻（仅 publication_status=REVOKED 时有值） */
+  revoked_at?: string | null
 }
 
 /** 技能工作台的视图分区：global=平台技能、personal=我的技能、review=待审核、publications=已发布（下架管理）。 */
@@ -591,14 +594,17 @@ const fetchPersonalSkills = async (): Promise<boolean> => {
     const response = await axios.get('/api/portal/skills/personal')
     if (response.data && response.data.status === 'success') {
       personalSkills.value = (response.data.data || []).map((s: Skill) => ({ ...s, scope: 'personal' as const }))
+      let summaryFailed = false
       await Promise.all(personalSkills.value.map(async (skill) => {
         try {
           const statusResponse = await axios.get(`/api/portal/skills/personal/${skill.id}/publication-status`)
           Object.assign(skill, statusResponse.data?.data || {})
         } catch (statusError) {
+          summaryFailed = true
           console.warn(`Failed to load publication status for ${skill.id}`, statusError)
         }
       }))
+      publicationSummaryUnavailable.value = summaryFailed
     }
     return true
   } catch (e: any) {
@@ -729,7 +735,7 @@ const closeActionMenu = () => {
   actionMenu.value = null
 }
 
-type SkillMenuAction = 'share' | 'export' | 'rename' | 'group' | 'submit' | 'withdraw' | 'delete'
+type SkillMenuAction = 'share' | 'export' | 'rename' | 'group' | 'submit' | 'withdraw' | 'history' | 'delete'
 
 const runSkillAction = (action: SkillMenuAction) => {
   const skill = actionMenu.value?.skill
@@ -742,7 +748,72 @@ const runSkillAction = (action: SkillMenuAction) => {
   else if (action === 'group') openGroupDialog(skill)
   else if (action === 'submit') submitSkillPublication(skill)
   else if (action === 'withdraw') withdrawSkillPublication(skill)
+  else if (action === 'history') openSkillPublicationHistory(skill)
   else deleteSkill(skill.id)
+}
+
+/**
+ * 发布历史抽屉的目标。
+ *
+ * 两种视角共用同一个抽屉：
+ *   - 作者：从「我的技能」的「⋯」菜单点进来，按 skill_id 查自己的谱系；
+ *   - 管理员：从「已发布」列表点「历史」，按 publication_id 查任意作者的谱系
+ *     （个人技能 ID 只在作者目录里唯一，不能用来跨用户定位）。
+ */
+const publicationHistoryTarget = ref<{
+  skillId: string | null
+  publicationId: string | null
+  name: string | null
+  adminMode: boolean
+} | null>(null)
+
+/** 发布摘要整体拉取失败：此时无法判断某技能有无谱系，入口按「显示」处理（fail-open）。 */
+const publicationSummaryUnavailable = ref(false)
+
+/**
+ * 是否有发布谱系：没有就不显示「发布历史」菜单项——点开永远是空状态，属于噪音。
+ * 口径：`publication_status` 有值且不是 `UNPUBLISHED`，或已有平台技能 ID。
+ * 摘要接口失败时无法判断，宁可显示入口（点开是空态）也别让有历史的技能点不到。
+ */
+const hasPublicationLineage = (skill: Skill): boolean => {
+  if (publicationSummaryUnavailable.value) return true
+  if (skill.publication_status && skill.publication_status !== 'UNPUBLISHED') return true
+  return !!skill.platform_skill_id
+}
+
+/** 已发布列表的状态文案/配色：`PUBLISHED / REVOKED / 其他（历史版本）` 三分支。 */
+const publicationStatusLabel = (item: PublishedPublication): string => {
+  if (item.publication_status === 'PUBLISHED') return '已发布'
+  if (item.publication_status === 'REVOKED') return '已下架'
+  return '历史版本'
+}
+
+const publicationStatusClass = (item: PublishedPublication): string => {
+  if (item.publication_status === 'PUBLISHED') return 'bg-emerald-50 text-emerald-700'
+  if (item.publication_status === 'REVOKED') return 'bg-orange-100 text-orange-700'
+  return 'bg-gray-100 text-gray-600'
+}
+
+const openSkillPublicationHistory = (skill: Skill) => {
+  publicationHistoryTarget.value = {
+    skillId: skill.id,
+    publicationId: null,
+    name: skill.name || skill.id,
+    adminMode: false,
+  }
+}
+
+const openPublishedSkillHistory = (item: PublishedPublication) => {
+  publicationHistoryTarget.value = {
+    skillId: item.skill_id || null,
+    publicationId: item.publication_id || null,
+    name: item.name || item.skill_id || null,
+    adminMode: true,
+  }
+}
+
+const closePublicationHistory = () => {
+  publicationHistoryTarget.value = null
 }
 
 /**
@@ -899,10 +970,19 @@ const closePublicationReview = () => {
  * `silent` 供首屏预取使用（tab 上的数量角标）：与审核队列不同，这里的失败不该在用户
  * 还没进入该分区时就弹错。
  */
+/**
+ * 「已发布」面板的两种视图：默认只看当前在线版本（可下架范围）；
+ * 打开「含已下架」后列出曾经发布过的谱系，用于点开历史——技能下架后会从在线视图消失，
+ * 没有这个开关，管理员就再也找不到那条谱系的入口。
+ */
+const showRevokedPublications = ref(false)
+
 const fetchPublications = async (silent = false) => {
   publicationsLoading.value = true
   try {
-    const response = await axios.get('/api/portal/skills/publications')
+    const response = await axios.get('/api/portal/skills/publications', {
+      params: showRevokedPublications.value ? { include_revoked: true } : undefined,
+    })
     if (response.data?.status === 'success') {
       publications.value = response.data.data?.items || []
     } else if (!silent) {
@@ -915,6 +995,11 @@ const fetchPublications = async (silent = false) => {
   } finally {
     publicationsLoading.value = false
   }
+}
+
+const toggleRevokedPublications = async () => {
+  showRevokedPublications.value = !showRevokedPublications.value
+  await fetchPublications()
 }
 
 /** 打开「已发布 / 下架管理」分区（仅平台技能管理员，个人技能页不可达）。 */
@@ -930,9 +1015,17 @@ const openPublications = async () => {
 }
 
 const closePublications = () => {
+  // 返回平台技能时回到默认视图：下次进来先看「仅在线」，避免把已下架行当成可下架对象
+  showRevokedPublications.value = false
   activeWorkspaceTab.value = 'global'
   activeScope.value = 'global'
 }
+
+// 顶部一级 tab 是另一条离开面板的路径：从那里切走同样要复位，
+// 否则下次点「已发布」进来的仍是「含已下架」，与「返回平台技能」的行为不一致。
+watch(activeWorkspaceTab, (tab) => {
+  if (tab !== 'publications') showRevokedPublications.value = false
+})
 
 /**
  * 第一步：确认弹窗。下架会立即收回该版本对全体用户的可见性，属于不可轻率的线上操作，
@@ -2430,9 +2523,22 @@ onUnmounted(() => {
       <div class="mb-3 flex flex-wrap items-start justify-between gap-2.5 border-b border-gray-100 pb-3 sm:mb-4 sm:gap-3">
         <div class="min-w-0 flex-1">
           <h2 class="text-base font-bold text-gray-900 sm:text-lg">已发布 / 下架管理</h2>
-          <p class="mt-1 text-xs text-gray-500">这里列出已上线到平台技能库的版本；下架会收回该版本对全体用户的可见性，个人源技能与历史发布记录保留。</p>
+          <p class="mt-1 text-xs text-gray-500">这里列出已上线到平台技能库的版本；下架会收回该版本对全体用户的可见性，个人源技能与历史发布记录保留。切到「含已下架」可查看已下架谱系的历史。</p>
         </div>
         <div class="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            class="rounded-lg border px-2.5 py-1 text-xs transition-colors"
+            :class="showRevokedPublications
+              ? 'border-primary bg-primary/5 text-primary-dark'
+              : 'border-gray-200 text-gray-600 hover:bg-gray-50'"
+            :title="showRevokedPublications
+              ? '当前包含已下架谱系，点击只看在线版本'
+              : '当前只看在线版本，点击把已下架谱系也列出来（可点历史）'"
+            @click="toggleRevokedPublications"
+          >
+            {{ showRevokedPublications ? '含已下架' : '仅在线' }}
+          </button>
           <button
             type="button"
             class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-600 transition-colors hover:bg-gray-50"
@@ -2449,7 +2555,7 @@ onUnmounted(() => {
 
       <div v-if="publicationsLoading" class="py-8 text-center text-sm text-gray-400">加载已发布技能...</div>
       <div v-else-if="publications.length === 0" class="rounded-xl border border-dashed border-gray-200 py-8 text-center text-sm text-gray-400">
-        当前没有已发布的平台技能版本
+        {{ showRevokedPublications ? '还没有任何发布记录' : '当前没有已发布的平台技能版本，切到「含已下架」可查看历史发布记录' }}
       </div>
       <template v-else>
         <!-- 移动端（<768px）已发布卡片流：告别 6 列宽表横滑 -->
@@ -2464,7 +2570,10 @@ onUnmounted(() => {
                 <div class="truncate text-sm font-bold text-gray-900">{{ item.name || item.skill_id }}</div>
                 <div class="mt-1 flex flex-wrap items-center gap-1.5">
                   <span class="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary-dark">v{{ item.version_number ?? '—' }}</span>
-                  <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">已发布</span>
+                  <span
+                    class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                    :class="publicationStatusClass(item)"
+                  >{{ publicationStatusLabel(item) }}</span>
                   <span class="truncate font-mono text-[10px] text-gray-400">{{ item.platform_skill_id || '—' }}</span>
                 </div>
               </div>
@@ -2474,21 +2583,30 @@ onUnmounted(() => {
               <span>{{ item.file_count ?? 0 }} 个文件 · 来源 {{ item.skill_id }}</span>
               <span>{{ formatPublishedAt(item.published_at) }}</span>
             </div>
-            <button
-              type="button"
-              class="w-full rounded-lg border border-red-200 bg-white py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50"
-              @click="startRevokePublication(item)"
-            >下架该版本</button>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="flex-1 rounded-lg border border-gray-200 bg-white py-2 text-xs font-semibold text-gray-700 transition-colors hover:border-primary hover:text-primary"
+                @click="openPublishedSkillHistory(item)"
+              >发布历史</button>
+              <button
+                v-if="item.publication_status === 'PUBLISHED'"
+                type="button"
+                class="flex-1 rounded-lg border border-red-200 bg-white py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50"
+                @click="startRevokePublication(item)"
+              >下架该版本</button>
+            </div>
           </article>
         </div>
 
-        <!-- 桌面端（md 及以上）保留原 6 列宽表 -->
+        <!-- 桌面端（md 及以上）保留宽表（含状态列共 7 列） -->
         <div class="hidden overflow-x-auto md:block">
           <table class="min-w-full divide-y divide-gray-200 text-left">
           <thead class="bg-gray-50/70 text-xs font-bold text-gray-500 uppercase tracking-wider select-none">
             <tr>
               <th class="px-4 py-3">技能名称与描述</th>
               <th class="px-4 py-3 text-center">版本</th>
+              <th class="px-4 py-3 text-center">状态</th>
               <th class="px-4 py-3 text-center">平台技能 ID</th>
               <th class="px-4 py-3 text-center">文件</th>
               <th class="px-4 py-3 text-center">发布时间</th>
@@ -2504,19 +2622,38 @@ onUnmounted(() => {
               </td>
               <td class="px-4 py-3 text-center whitespace-nowrap">
                 <span class="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary-dark">v{{ item.version_number ?? '—' }}</span>
-                <div class="mt-1 text-[10px] font-semibold text-emerald-600">已发布</div>
+              </td>
+              <td class="px-4 py-3 text-center whitespace-nowrap">
+                <span
+                  class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  :class="publicationStatusClass(item)"
+                >{{ publicationStatusLabel(item) }}</span>
+                <div v-if="item.revoked_at" class="mt-1 text-[10px] text-gray-400">
+                  {{ formatPublishedAt(item.revoked_at) }}
+                </div>
               </td>
               <td class="px-4 py-3 text-center font-mono text-xs text-gray-500">{{ item.platform_skill_id || '—' }}</td>
               <td class="px-4 py-3 text-center text-xs text-gray-500 whitespace-nowrap">{{ item.file_count ?? 0 }} 个</td>
               <td class="px-4 py-3 text-center text-xs text-gray-500 whitespace-nowrap">{{ formatPublishedAt(item.published_at) }}</td>
               <td class="px-4 py-3 text-center whitespace-nowrap">
-                <button
-                  type="button"
-                  class="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50"
-                  @click="startRevokePublication(item)"
-                >
-                  下架
-                </button>
+                <div class="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-700 transition-colors hover:border-primary hover:text-primary"
+                    :title="`查看「${item.name || item.skill_id}」的发布历史`"
+                    @click="openPublishedSkillHistory(item)"
+                  >
+                    历史
+                  </button>
+                  <button
+                    v-if="item.publication_status === 'PUBLISHED'"
+                    type="button"
+                    class="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50"
+                    @click="startRevokePublication(item)"
+                  >
+                    下架
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -4575,6 +4712,23 @@ onUnmounted(() => {
       </svg>
       撤销审核
     </button>
+    <!-- 发布历史：只读。个人技能才有「个人 → 平台」的谱系，平台技能的历史从「已发布」列表进 -->
+    <button
+      v-if="actionMenu.skill.scope === 'personal' && hasPublicationLineage(actionMenu.skill)"
+      type="button"
+      role="menuitem"
+      class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50"
+      @click="runSkillAction('history')"
+    >
+      <svg class="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+      发布历史
+    </button>
+    <div
+      v-if="actionMenu.skill.scope === 'personal'"
+      class="my-1 border-t border-gray-200"
+    ></div>
     <button
       v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
       type="button"
@@ -4613,7 +4767,7 @@ onUnmounted(() => {
     </button>
     <div
       v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
-      class="my-1 border-t border-gray-100"
+      class="my-1 border-t border-gray-200"
     ></div>
     <button
       v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
@@ -4649,84 +4803,106 @@ onUnmounted(() => {
             @click="closeActionMenu"
           >关闭</button>
         </div>
-        <div class="divide-y divide-gray-100 text-sm font-medium">
-          <button
+        <div class="space-y-2 text-sm font-medium">
+          <div v-if="actionMenu.skill.scope === 'personal'" class="divide-y divide-gray-100">
+            <button
+              v-if="actionMenu.skill.scope === 'personal'"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runSkillAction('share')"
+            >
+              <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v13" />
+              </svg>
+              <span>分享给同事</span>
+            </button>
+            <button
+              v-if="actionMenu.skill.scope === 'personal' && !isSkillSubmissionPending(actionMenu.skill)"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runSkillAction('submit')"
+            >
+              <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+              </svg>
+              <span>{{ skillPublicationActionLabel(actionMenu.skill.publication_status) }}</span>
+            </button>
+            <button
+              v-else-if="actionMenu.skill.scope === 'personal'"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-amber-700"
+              @click="runSkillAction('withdraw')"
+            >
+              <svg class="h-4 w-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+              </svg>
+              <span>撤销审核</span>
+            </button>
+            <button
+              v-if="actionMenu.skill.scope === 'personal' && hasPublicationLineage(actionMenu.skill)"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runSkillAction('history')"
+            >
+              <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span>发布历史</span>
+            </button>
+          </div>
+          <div
             v-if="actionMenu.skill.scope === 'personal'"
-            type="button"
-            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
-            @click="runSkillAction('share')"
-          >
-            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v13" />
-            </svg>
-            <span>分享给同事</span>
-          </button>
-          <button
-            v-if="actionMenu.skill.scope === 'personal' && !isSkillSubmissionPending(actionMenu.skill)"
-            type="button"
-            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
-            @click="runSkillAction('submit')"
-          >
-            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-            </svg>
-            <span>{{ skillPublicationActionLabel(actionMenu.skill.publication_status) }}</span>
-          </button>
-          <button
-            v-else-if="actionMenu.skill.scope === 'personal'"
-            type="button"
-            class="flex w-full items-center gap-2.5 py-3 text-left text-amber-700"
-            @click="runSkillAction('withdraw')"
-          >
-            <svg class="h-4 w-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
-            </svg>
-            <span>撤销审核</span>
-          </button>
-          <button
-            v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
-            type="button"
-            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
-            @click="runSkillAction('export')"
-          >
-            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0 0l-4-4m4 4l4-4" />
-            </svg>
-            <span>导出 zip</span>
-          </button>
-          <button
-            v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
-            type="button"
-            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
-            @click="runSkillAction('rename')"
-          >
-            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-            </svg>
-            <span>重命名</span>
-          </button>
-          <button
-            v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
-            type="button"
-            class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
-            @click="runSkillAction('group')"
-          >
-            <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
-            </svg>
-            <span>设置分组</span>
-          </button>
-          <button
-            v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
-            type="button"
-            class="flex w-full items-center gap-2.5 py-3 text-left text-red-600"
-            @click="runSkillAction('delete')"
-          >
-            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
-            <span>删除技能</span>
-          </button>
+            class="border-t border-gray-200"
+          ></div>
+          <div class="divide-y divide-gray-100">
+            <button
+              v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runSkillAction('export')"
+            >
+              <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0 0l-4-4m4 4l4-4" />
+              </svg>
+              <span>导出 zip</span>
+            </button>
+            <button
+              v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runSkillAction('rename')"
+            >
+              <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+              </svg>
+              <span>重命名</span>
+            </button>
+            <button
+              v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
+              @click="runSkillAction('group')"
+            >
+              <svg class="h-4 w-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
+              </svg>
+              <span>设置分组</span>
+            </button>
+          </div>
+          <div class="border-t border-gray-200"></div>
+          <div>
+            <button
+              v-if="actionMenu.skill.scope === 'personal' || canManagePlatformSkills"
+              type="button"
+              class="flex w-full items-center gap-2.5 py-3 text-left text-red-600"
+              @click="runSkillAction('delete')"
+            >
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+              <span>删除技能</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -4906,6 +5082,16 @@ onUnmounted(() => {
     @close="shareDialogSkill = null"
     @sent="handleShareChanged"
     @view-sent="shareDialogSkill = null; personalMenu = 'sent'"
+  />
+
+  <!-- 发布历史：作者从「⋯」菜单进、管理员从「已发布」列表进，共用这一个只读抽屉 -->
+  <SkillPublicationHistoryDrawer
+    :is-open="!!publicationHistoryTarget"
+    :skill-id="publicationHistoryTarget?.skillId || null"
+    :skill-name="publicationHistoryTarget?.name || null"
+    :publication-id="publicationHistoryTarget?.publicationId || null"
+    :admin-mode="!!publicationHistoryTarget?.adminMode"
+    @close="closePublicationHistory"
   />
 </template>
 
