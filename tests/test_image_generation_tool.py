@@ -366,6 +366,8 @@ async def test_success_returns_published_image(
     # full_path 是宿主机绝对路径，指向同一个文件
     assert image["full_path"] == str(workspace.user_dir / image["path"])
     assert Path(image["full_path"]).is_file()
+    # 让模型把路径写进正文：用户看得到，这一行也会随助手消息留在历史里
+    assert "文件：<path>" in result["hint"]
     assert result["model"]
 
     body = seen[0]

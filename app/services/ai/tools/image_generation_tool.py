@@ -1749,6 +1749,8 @@ async def generate_image(
             "full_path 是当前执行环境里能直接打开的完整路径（local 下是服务器绝对路径，"
             "docker/k8s 下是 /workspace 挂载路径）；host_path 只在两者不同时给出。"
             "只有 local / docker / k8s 会挂载用户工作区，e2b 与 ssh 沙箱内看不到这些文件。"
+            "回答末尾为每张图另起一行写「文件：<path>」（用返回值里的 path 原文，"
+            "不要写 full_path——那会把服务器内部路径暴露给终端用户），让用户知道文件在哪。"
         ),
     }
     mismatched = [img["actual_size"] for img in images if img.get("actual_size")]
@@ -2173,6 +2175,8 @@ async def edit_image(
             "用 markdown 图片语法引用 download_url，并说明改了什么、什么没变。"
             "若这张还要接着改，把它的 path（工作区相对路径）作为下一次 image 参数传进来，"
             "比 download_url 少一次下载；需要完整路径时用 full_path。"
+            "回答末尾另起一行写「文件：<path>」（只写 path，不要写 full_path），"
+            "让用户知道文件在哪。"
         ),
     }
     if published.get("actual_size"):

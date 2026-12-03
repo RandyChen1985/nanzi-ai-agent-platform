@@ -491,6 +491,8 @@ async def test_publishes_as_new_artifact(
     assert saved.is_file()
     assert saved.read_bytes() == _PNG_HEAD
     assert result["image"]["full_path"] == str(saved)
+    # 改图同样要求把路径写进正文
+    assert "文件：<path>" in result["note"]
     # 登记的就是这个工作区文件本身（register_artifact 不复制），不是另一份副本
     assert Path(captured_artifacts[0]["source_path"]) == saved
 
