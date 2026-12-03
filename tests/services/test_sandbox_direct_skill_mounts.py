@@ -1326,7 +1326,7 @@ async def test_exec_docker_terminal_fallback_rejects_without_deleting_unowned_an
 async def test_acquire_docker_defers_same_token_rebuild_when_busy_and_rebuilds_after_finish(
     tmp_path, monkeypatch
 ):
-    """同令牌仅技能正文/inode 变动且沙箱正在跑任务时，_acquire 必须暂缓重建以免中断任务，任务完后再重建。"""
+    """同令牌且仅技能文件内容变动（目录 inode 不变）时，_acquire 必须暂缓重建以免中断任务，任务完后再重建。"""
     public_root = tmp_path / "public_skills"
     s_a = _make_skill(public_root, "skill-a", body="v1")
     ws_root = tmp_path / "agent_workspaces"
@@ -1364,13 +1364,11 @@ async def test_acquire_docker_defers_same_token_rebuild_when_busy_and_rebuilds_a
     )
     assert lifecycle == ["create:1"]
 
-    # 替换目录触发同令牌指纹过期
-    staged = public_root / ".staged-a"
-    backup = public_root / ".backup-a"
-    _make_skill(public_root, ".staged-a", body="v2")
-    os.replace(s_a, backup)
-    os.replace(staged, s_a)
-    shutil.rmtree(backup, ignore_errors=True)
+    # 原地改写 SKILL.md（目录 inode 不变）：容器里那份只读挂载仍能读到旧内容，
+    # 这类变化才允许"暂缓重建"，因此这里必须走原地写而不是 os.replace 换目录。
+    (s_a / "SKILL.md").write_text(
+        "---\nname: skill-a\ndescription: test\n---\nv2\n", encoding="utf-8"
+    )
 
     # 正在执行任务期间，另一会话来 acquire 必须暂缓重建，复用 w1 不中断任务
     async with ws._sandbox_activity_heartbeat(cache_key=key1):
@@ -1386,6 +1384,121 @@ async def test_acquire_docker_defers_same_token_rebuild_when_busy_and_rebuilds_a
     )
     assert w3 is not w1
     assert lifecycle == ["create:1", "close:1", "create:2"]
+
+
+@pytest.mark.asyncio
+async def test_acquire_docker_never_kills_running_sandbox_on_dir_replaced(
+    tmp_path, monkeypatch
+):
+    """公共技能目录被整体替换（发布新版本 os.replace / 下架 rmtree）时，只要沙箱里有进行中
+    任务就**不得重建**：Docker 新容器与旧容器同名，create_or_replace 会先 stop+delete 同名
+    容器，等于强杀正在跑的任务。此时暂缓重建（旧容器里该技能挂载已空、任务结束后的下一次
+    请求会重建恢复），并保证任务结束后确实重建到位。"""
+    public_root = tmp_path / "public_skills"
+    s_a = _make_skill(public_root, "skill-a", body="v1")
+    ws_root = tmp_path / "agent_workspaces"
+    ws_root.mkdir()
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(type(settings), "SKILLS_DIR", property(lambda self: str(public_root)))
+    monkeypatch.setattr("app.utils.fs_access.get_platform_skills_root", lambda: str(public_root))
+
+    lifecycle: list[str] = []
+    build_seq = {"n": 0}
+
+    async def _fake_policy_docker(skill_paths, **kwargs):
+        build_seq["n"] += 1
+        idx = build_seq["n"]
+        lifecycle.append(f"create:{idx}")
+        layout = ws._skill_paths_cache_token(skill_paths)
+        fp = ws._selected_public_skills_fingerprint(skill_paths, layout)
+
+        async def _close():
+            lifecycle.append(f"close:{idx}")
+
+        return SimpleNamespace(
+            is_alive=True,
+            _platform_sandbox_skills_direct_mounted=True,
+            _platform_sandbox_direct_skills_fingerprint=fp,
+            close=_close,
+        )
+
+    monkeypatch.setattr(ws, "_policy_docker_workspace", _fake_policy_docker)
+
+    w1, key1 = await ws._acquire_docker_workspace(
+        root=str(ws_root), user_key="u__1", skill_paths=[str(s_a)]
+    )
+    assert lifecycle == ["create:1"]
+    assert ws._sandbox_direct_skill_inodes[key1] == {"skill-a": os.stat(s_a).st_ino}
+
+    # 模拟 materialize_snapshot：os.replace 换目录 + 删备份 → 旧 inode 内容不复存在，
+    # 旧容器里那份只读挂载此刻已是空目录
+    staged = public_root / ".staged-a"
+    backup = public_root / ".backup-a"
+    _make_skill(public_root, ".staged-a", body="v2")
+    os.replace(s_a, backup)
+    os.replace(staged, s_a)
+    shutil.rmtree(backup, ignore_errors=True)
+
+    assert ws._public_skill_dirs_replaced(key1, [str(s_a)]), "目录被替换后必须判为已换"
+
+    # 关键契约：任务进行中绝不重建 → 不 stop/delete 同名旧容器
+    async with ws._sandbox_activity_heartbeat(cache_key=key1):
+        w2, _ = await ws._acquire_docker_workspace(
+            root=str(ws_root), user_key="u__1", skill_paths=[str(s_a)]
+        )
+        assert w2 is w1, "有进行中任务时不得重建（否则会强杀同名容器）"
+        assert lifecycle == ["create:1"], "任务期间不得出现 close/create"
+
+    # 任务结束后指纹仍持续判定过期 → 下一次取用必须重建并恢复正确技能内容
+    w3, _ = await ws._acquire_docker_workspace(
+        root=str(ws_root), user_key="u__1", skill_paths=[str(s_a)]
+    )
+    assert w3 is not w1
+    assert lifecycle == ["create:1", "close:1", "create:2"]
+    assert ws._sandbox_direct_skill_inodes[key1] == {"skill-a": os.stat(s_a).st_ino}
+
+
+def test_public_skill_dirs_replaced_never_returns_true_without_record():
+    """没有 inode 记录（未直挂 / 旧缓存 / 进程刚重启）时一律 False，避免引入重建风暴。"""
+    assert ws._public_skill_dirs_replaced("::no-such-key::", ["/nonexistent/skill"]) is False
+
+
+def test_public_skill_dirs_replaced_detects_replace_and_skips_content_only_change(
+    tmp_path, monkeypatch
+):
+    """原地改文件内容（inode 不变）不算"目录已换"，否则每次内容改动都会重建容器；
+    目录被替换或从集合里消失才算，因为那两种情况下容器里的挂载点已经空了。"""
+    public_root = tmp_path / "public_skills"
+    s_a = _make_skill(public_root, "skill-a", body="v1")
+    monkeypatch.setattr(
+        "app.utils.fs_access.get_platform_skills_root", lambda: str(public_root)
+    )
+
+    key = f"{os.path.abspath(str(tmp_path))}::u__1::aaaa1111aaaa::docker"
+    ws._sandbox_direct_skill_inodes[key] = ws._public_skill_dir_inodes([str(s_a)])
+
+    # 1) 原地改内容：inode 不变 → 不重建（保留"暂缓重建"的前提条件）
+    (s_a / "SKILL.md").write_text(
+        "---\nname: skill-a\ndescription: test\n---\nv2\n", encoding="utf-8"
+    )
+    assert ws._public_skill_dirs_replaced(key, [str(s_a)]) is False
+
+    # 2) 目录整体替换（发布新版本的实际做法）：inode 变 → 必须重建
+    staged = public_root / ".staged-a"
+    _make_skill(public_root, ".staged-a", body="v3")
+    os.replace(s_a, public_root / ".old-a")
+    os.replace(staged, s_a)
+    assert ws._public_skill_dirs_replaced(key, [str(s_a)]) is True
+
+    # 3) 记录过的技能从集合里消失（下架/删除）：同样算已换
+    ws._sandbox_direct_skill_inodes[key] = {"skill-a": os.stat(s_a).st_ino}
+    shutil.rmtree(s_a, ignore_errors=True)
+    assert ws._public_skill_dirs_replaced(key, []) is True
+
+    # 4) 没有任何 inode 记录（未直挂 / 旧缓存 / 进程刚重启）→ 放行，不引入重建风暴
+    assert ws._public_skill_dirs_replaced("::no-such-key::", [str(s_a)]) is False
 
 
 @pytest.mark.asyncio
