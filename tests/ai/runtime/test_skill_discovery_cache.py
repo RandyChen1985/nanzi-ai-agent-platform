@@ -61,6 +61,40 @@ def test_second_call_hits_cache(skills_root):
     assert after["misses"] == before["misses"]
 
 
+def test_dot_prefixed_directories_are_never_skills(skills_root):
+    """以 ``.`` 开头的目录不算技能：与 platform_skill_id_set / validate_skill_id 同口径。
+
+    这些目录只可能来自「手工拷进技能库的隐藏目录」或「发布流程的临时/备份目录」
+    （``materialize_snapshot`` 用 ``mkdtemp(prefix=".<id>-")`` 直接建在 SKILLS_DIR 下）。
+    若被扫进技能集合，技能列表会冒出幽灵项、令牌抖动还会连带触发沙箱重建。
+    """
+    _make_skill(skills_root, ".alpha-backup-abc123")
+    _make_skill(skills_root, ".tmp-staged")
+    ws.invalidate_skill_discovery_cache(reason="test dot dirs")
+
+    names = [p.rsplit("/", 1)[-1] for p in ws.discover_platform_skill_paths()]
+
+    assert names == ["alpha", "beta"], f"隐藏目录不得进入技能集合，实际: {names}"
+    # 与另一处判"公共技能 ID 集合"的口径必须一致，否则 .seed 副本识别会分叉
+    from app.services.ai import skill_resolver
+
+    assert skill_resolver.platform_skill_id_set() == {"alpha", "beta"}
+
+
+def test_dot_dir_appearing_mid_publish_does_not_leak_into_token(skills_root):
+    """发布过程中临时目录闪现（复制快照到 staged）不得改变技能集合令牌。"""
+    baseline_token = ws._skill_paths_cache_token(
+        ws.discover_platform_skill_paths()
+    )
+    # 模拟 materialize_snapshot 的 staged 目录：带完整 SKILL.md，但随时会被 rename 走
+    _make_skill(skills_root, ".alpha-9f8e7d")
+    ws.invalidate_skill_discovery_cache(reason="test mid publish")
+
+    assert (
+        ws._skill_paths_cache_token(ws.discover_platform_skill_paths()) == baseline_token
+    ), "临时目录不能让令牌抖动，否则会引发无谓的沙箱重建"
+
+
 def test_cached_list_is_copied(skills_root):
     """调用方可能就地改列表（快照核对会排序/过滤），不能改到缓存里那份。"""
     first = ws.discover_platform_skill_paths()
