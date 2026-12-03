@@ -14,6 +14,7 @@ import shlex
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -384,6 +385,87 @@ def default_workspace_root() -> str:
     return os.path.abspath("data/agent_workspaces")
 
 
+#: 技能发现的进程内缓存 TTL。
+#:
+#: 发现一次要 scandir 技能库 + 逐个 SKILL.md 读 8KB 解析 frontmatter，而它在**每次**
+#: ``get_local_workspace`` 里都会跑（缓存命中也要跑，因为要拿 ``skill_paths`` 去核对
+#: 沙箱里的技能快照）。慢盘上（PVC / 网络盘）这一步实测能到 7 秒级，且每轮对话要走
+#: 两次（preflight 预热 + 构建段）。
+#:
+#: 取 5 秒而不是更长：管理员禁用技能后，沙箱里最多还能跑 5 秒旧集合——权限口径
+#: 上留个短窗口可以接受，但不宜再放大；5 秒仍足以覆盖「一轮里 preflight + 构建段」
+#: 的两次调用。写操作另有显式失效（见
+#: :func:`invalidate_skill_discovery_cache`），加上目录 mtime 参与缓存键，增删技能
+#: 是立刻生效的。
+_SKILL_DISCOVERY_TTL_SECONDS = 5.0
+
+_skill_discovery_cache: dict[tuple[Any, ...], tuple[float, list[str]]] = {}
+_skill_discovery_lock = threading.Lock()
+_skill_discovery_hits = 0
+_skill_discovery_misses = 0
+
+
+def invalidate_skill_discovery_cache(*, reason: str = "") -> None:
+    """技能库被写过之后调用：下一次发现必须重新扫盘。
+
+    没有它，禁用/启用技能后最多要等一个 TTL 才进沙箱——权限改动不该有这种延迟，
+    所以 ``toggle_skill_enabled_in_file`` 这类写入口会主动清一次。
+    """
+    global _skill_discovery_cache
+    with _skill_discovery_lock:
+        if _skill_discovery_cache:
+            logger.debug(
+                "[workspace] 技能发现缓存失效（%s），丢弃 %d 项",
+                reason or "未注明原因",
+                len(_skill_discovery_cache),
+            )
+        _skill_discovery_cache = {}
+
+
+def skill_discovery_cache_stats() -> dict[str, int]:
+    """命中率快照：排查「技能发现为什么慢」时比日志好使。"""
+    with _skill_discovery_lock:
+        return {
+            "hits": _skill_discovery_hits,
+            "misses": _skill_discovery_misses,
+            "entries": len(_skill_discovery_cache),
+        }
+
+
+def _dir_mtime_ns(path: str | None) -> int:
+    """目录 mtime（纳秒）；取不到按 0。
+
+    增删技能目录会改父目录 mtime，所以它进缓存键就等于「增删即失效」，
+    不必依赖写入口逐个记得清缓存。内容修改不动目录 mtime，由 TTL 与显式失效兜。
+    """
+    if not path:
+        return 0
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _skill_discovery_key(
+    *,
+    skills_root: str,
+    personal_dir: str | None,
+    skills_custom: bool,
+    allowlist: set[str] | None,
+    forbidden: set[str],
+) -> tuple[Any, ...]:
+    # 白名单/禁用集都参与键：同一进程里不同智能体的技能范围不同，缓存不能串。
+    return (
+        os.path.abspath(skills_root),
+        _dir_mtime_ns(skills_root),
+        personal_dir or "",
+        _dir_mtime_ns(personal_dir),
+        bool(skills_custom),
+        tuple(sorted(allowlist or ())),
+        tuple(sorted(forbidden)),
+    )
+
+
 def discover_platform_skill_paths(
     user_info: dict[str, Any] | None = None,
     *,
@@ -397,7 +479,12 @@ def discover_platform_skill_paths(
     personal skills are always appended (if enabled).
 
     forbidden_skill_ids 是权限侧的禁用集合：同样只作用于全局技能，个人技能不受影响。
+
+    结果带一个短 TTL 的进程内缓存（见 ``_SKILL_DISCOVERY_TTL_SECONDS``）：这个函数在
+    每次 ``get_local_workspace`` 都会被执行，慢盘上一次就要数秒。
     """
+    global _skill_discovery_hits, _skill_discovery_misses
+
     try:
         from app.core.config import settings
 
@@ -415,6 +502,54 @@ def discover_platform_skill_paths(
     if skills_custom:
         allowlist = {str(s).strip() for s in (allowed_global_skills or []) if str(s).strip()}
 
+    # 个人技能目录是纯路径推导（不读盘），提前算出来参与缓存键。
+    personal_dir: str | None = None
+    if user_info:
+        try:
+            from app.services.ai.skill_resolver import get_user_personal_skills_dir
+
+            personal_dir = get_user_personal_skills_dir(user_info) or None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[workspace] Failed to resolve personal skills dir: %s", exc)
+            personal_dir = None
+
+    cache_key = _skill_discovery_key(
+        skills_root=skills_root,
+        personal_dir=personal_dir,
+        skills_custom=skills_custom,
+        allowlist=allowlist,
+        forbidden=forbidden,
+    )
+    now = time.monotonic()
+    with _skill_discovery_lock:
+        cached = _skill_discovery_cache.get(cache_key)
+        if cached is not None and now - cached[0] < _SKILL_DISCOVERY_TTL_SECONDS:
+            _skill_discovery_hits += 1
+            # 拷贝一份再返回：调用方（沙箱快照核对、提示词拼装）可能就地改这个列表，
+            # 缓存里那份不能被带着变。
+            return list(cached[1])
+        _skill_discovery_misses += 1
+
+    paths = _scan_skill_paths(
+        skills_root=skills_root,
+        personal_dir=personal_dir,
+        allowlist=allowlist,
+        forbidden=forbidden,
+    )
+
+    with _skill_discovery_lock:
+        _skill_discovery_cache[cache_key] = (now, list(paths))
+    return paths
+
+
+def _scan_skill_paths(
+    *,
+    skills_root: str,
+    personal_dir: str | None,
+    allowlist: set[str] | None,
+    forbidden: set[str],
+) -> list[str]:
+    """真正的扫盘逻辑：与加缓存前逐行一致，单独拆出来便于缓存层包在外面。"""
     paths: list[str] = []
     from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter
 
@@ -447,27 +582,23 @@ def discover_platform_skill_paths(
         paths.append(os.path.abspath(entry.path))
 
     # 追加用户个人技能路径
-    if user_info:
+    if personal_dir and os.path.isdir(personal_dir):
         try:
-            from app.services.ai.skill_resolver import get_user_personal_skills_dir
+            # 个人技能源需兼容历史遗留的 .seed 布局：否则这些技能不会进入
+            # skill_paths，AgentScope 既不会预铺、也不会把它们注入模型上下文
+            # （比"列表为空"更严重——模型会以为自己没有这个技能）。
+            from app.services.ai.skill_resolver import iter_personal_skill_dirs
 
-            personal_dir = get_user_personal_skills_dir(user_info)
-            if personal_dir and os.path.isdir(personal_dir):
-                # 个人技能源需兼容历史遗留的 .seed 布局：否则这些技能不会进入
-                # skill_paths，AgentScope 既不会预铺、也不会把它们注入模型上下文
-                # （比"列表为空"更严重——模型会以为自己没有这个技能）。
-                from app.services.ai.skill_resolver import iter_personal_skill_dirs
-
-                for entry, skill_dir in iter_personal_skill_dirs(personal_dir):
-                    skill_md = os.path.join(skill_dir, "SKILL.md")
-                    if not os.path.isfile(skill_md):
-                        continue
-                    meta = parse_skill_frontmatter(entry, skill_md)
-                    if not is_skill_enabled(meta):
-                        continue
-                    abs_path = os.path.abspath(skill_dir)
-                    if abs_path not in paths:
-                        paths.append(abs_path)
+            for entry, skill_dir in iter_personal_skill_dirs(personal_dir):
+                skill_md = os.path.join(skill_dir, "SKILL.md")
+                if not os.path.isfile(skill_md):
+                    continue
+                meta = parse_skill_frontmatter(entry, skill_md)
+                if not is_skill_enabled(meta):
+                    continue
+                abs_path = os.path.abspath(skill_dir)
+                if abs_path not in paths:
+                    paths.append(abs_path)
         except Exception as exc:
             logger.debug("[workspace] Failed to load personal skill paths: %s", exc)
 

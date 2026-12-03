@@ -1264,10 +1264,14 @@ async def test_permission_and_frontmatter_disable_both_change_skill_set_token(en
     )
     assert ws._skill_paths_cache_token(forbidden) != baseline, "权限禁用必须改变令牌"
 
-    (env["public"] / "pub-a" / "SKILL.md").write_text(
-        "---\nname: pub-a\ndescription: d\nenabled: false\n---\n\nbody\n",
-        encoding="utf-8",
-    )
+    # 走管理端真实写入口（toggle 内部会清技能发现缓存）。直接 write_text 绕过了
+    # 失效钩子，会在 TTL 窗口内读到旧集合——那属于「绕过平台改文件」的极端情况，
+    # 契约见 tests/ai/runtime/test_skill_discovery_cache.py。
+    from app.utils.skill_metadata import toggle_skill_enabled_in_file
+
+    assert toggle_skill_enabled_in_file(
+        str(env["public"] / "pub-a" / "SKILL.md"), False
+    ) is True
     disabled = ws.discover_platform_skill_paths(user_info=None)
     assert ws._skill_paths_cache_token(disabled) != baseline, (
         "管理端 enabled=false 必须改变令牌，否则禁用后沙箱身份不变"
