@@ -629,6 +629,17 @@ async def edit_personal_skill_file(
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(req.content)
+        if os.path.basename(file_path).upper() == "SKILL.md":
+            # 技能发现缓存有 60 秒 TTL，而编辑 SKILL.md 可能顺手改掉 enabled：
+            # 不清缓存，被禁用的技能在窗口内还能被沙箱拉起来执行。
+            try:
+                from app.services.ai.runtime.agentscope.workspace import (
+                    invalidate_skill_discovery_cache,
+                )
+
+                invalidate_skill_discovery_cache(reason="edit_skill_md")
+            except Exception:  # noqa: BLE001 - 缓存失效失败不该让保存报错
+                pass
         return {"status": "success", "message": "保存成功"}
     except HTTPException:
         raise

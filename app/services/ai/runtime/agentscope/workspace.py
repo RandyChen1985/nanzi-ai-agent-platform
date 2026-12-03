@@ -392,12 +392,12 @@ def default_workspace_root() -> str:
 #: 沙箱里的技能快照）。慢盘上（PVC / 网络盘）这一步实测能到 7 秒级，且每轮对话要走
 #: 两次（preflight 预热 + 构建段）。
 #:
-#: 取 5 秒而不是更长：管理员禁用技能后，沙箱里最多还能跑 5 秒旧集合——权限口径
-#: 上留个短窗口可以接受，但不宜再放大；5 秒仍足以覆盖「一轮里 preflight + 构建段」
-#: 的两次调用。写操作另有显式失效（见
-#: :func:`invalidate_skill_discovery_cache`），加上目录 mtime 参与缓存键，增删技能
-#: 是立刻生效的。
-_SKILL_DISCOVERY_TTL_SECONDS = 5.0
+#: 取 60 秒：人的打字间隔通常远超 5 秒，TTL 太短等于每轮都 miss（只省下同一轮里
+#: preflight + 构建段两次调用中的一次）。技能集合的三条变化路径都已覆盖：
+#: 增删技能目录走目录 mtime（参与缓存键，立即失效）、启停走
+#: :func:`invalidate_skill_discovery_cache`（写入口主动清）、编辑 SKILL.md 的平台与
+#: 个人两个端点也接了失效钩子。所以这个 TTL 只兜底「绕过平台直接改文件」的极端情况。
+_SKILL_DISCOVERY_TTL_SECONDS = 60.0
 
 _skill_discovery_cache: dict[tuple[Any, ...], tuple[float, list[str]]] = {}
 _skill_discovery_lock = threading.Lock()

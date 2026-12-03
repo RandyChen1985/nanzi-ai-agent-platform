@@ -164,3 +164,22 @@ def test_toggle_enabled_invalidates_cache(skills_root):
 
     # 禁用后立刻不可见，不必等 TTL
     assert [p.rsplit("/", 1)[-1] for p in ws.discover_platform_skill_paths()] == ["alpha"]
+
+
+def test_skill_md_edit_endpoints_invalidate_cache():
+    """编辑 SKILL.md 的两个端点必须清缓存：TTL 放大到 60 秒后，它们就是权限时效的闸门。
+
+    技能集合的三条变化路径：增删目录（mtime 自动失效）、启停（toggle 主动清）、
+    编辑 SKILL.md（平台 / 个人两个端点主动清）。少了最后一条，管理员在网页编辑器里
+    把 enabled 改成 false，沙箱最长还能跑 60 秒旧集合。
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    for rel in (
+        "app/api/portal/endpoints/skills.py",
+        "app/api/portal/endpoints/personal_skills.py",
+    ):
+        source = (root / rel).read_text(encoding="utf-8")
+        assert "invalidate_skill_discovery_cache" in source, rel
+        assert 'reason="edit_skill_md"' in source, rel
