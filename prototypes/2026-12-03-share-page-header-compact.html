@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="prototype-kind" content="方案对比">
+<title>分享页 · 压缩顶部头部占用，扩大预览区</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --muted: #64748b;
+    --faint: #94a3b8;
+    --line: #e2e8f0;
+    --line-soft: #eef2f7;
+    --brand: #2563eb;
+    --brand-soft: #eff4ff;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    --warn-line: #fde68a;
+    --paper: #ffffff;
+    --shell: #f6f7fb;
+    --stage: #eef1f6;
+    --news-navy: #0f2a5c;
+    --news-orange: #c2410c;
+    --radius: 12px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { margin: 0; }
+
+  body {
+    background: #f1f3f8;
+    color: var(--ink);
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 1.5;
+    padding: 28px 24px 64px;
+  }
+
+  .wrap { max-width: 1240px; margin: 0 auto; }
+
+  /* ---------- 页头 ---------- */
+  .page-head h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+  }
+  .page-head p {
+    margin: 6px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+    max-width: 880px;
+  }
+  .page-head strong { color: var(--ink); }
+  .page-head .num {
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    color: #b91c1c;
+  }
+
+  /* ---------- tab ---------- */
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 18px 0 16px;
+  }
+  .tab {
+    appearance: none;
+    border: 1px solid #dbe2ec;
+    background: #fff;
+    color: #475569;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 7px 13px;
+    border-radius: 9px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: all .15s ease;
+  }
+  .tab:hover { border-color: #c3cfe0; color: var(--ink); }
+  .tab .h {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+  }
+  .tab.on {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #fff;
+  }
+  .tab.on .h { color: #cbd5e1; }
+  .tab .dot {
+    width: 6px; height: 6px; border-radius: 999px;
+    background: currentColor; opacity: .45;
+  }
+  .tab.on .dot { opacity: 1; background: #7dd3fc; }
+
+  /* ---------- 布局 ---------- */
+  .panel[hidden] { display: none; }
+  .panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 316px;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 1080px) {
+    .panel { grid-template-columns: minmax(0, 1fr); }
+    body { padding: 22px 16px 48px; }
+  }
+
+  .stage {
+    background: var(--stage);
+    border: 1px solid #e3e8f0;
+    border-radius: 14px;
+    padding: 18px;
+    display: flex;
+    justify-content: center;
+  }
+
+  /* ---------- 浏览器窗口 ---------- */
+  .browser {
+    width: 900px;
+    max-width: 100%;
+    border-radius: 11px;
+    overflow: hidden;
+    box-shadow: 0 12px 34px -16px rgba(15, 23, 42, .35), 0 2px 6px rgba(15, 23, 42, .06);
+    background: var(--paper);
+    display: flex;
+    flex-direction: column;
+  }
+  .chrome {
+    height: 34px;
+    flex: 0 0 34px;
+    background: #dfe4ec;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px;
+    border-bottom: 1px solid #cfd7e3;
+  }
+  .lights { display: flex; gap: 5px; }
+  .lights i { width: 9px; height: 9px; border-radius: 999px; display: block; }
+  .lights i:nth-child(1) { background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .url {
+    flex: 1;
+    height: 20px;
+    border-radius: 6px;
+    background: #f6f8fb;
+    border: 1px solid #d3dae5;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 9px;
+    font-size: 10.5px;
+    color: #475569;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .url svg { flex: 0 0 auto; }
+
+  .viewport {
+    position: relative;
+    height: 528px;
+    background: var(--paper);
+    display: flex;
+    flex-direction: column;
+    /* 顶部高度标注要浮到窗口 chrome 上，这里不能裁；圆角由 .browser 兜。 */
+    overflow: visible;
+  }
+
+  /* ---------- 顶部区域测量标注 ---------- */
+  .measure {
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    z-index: 20;
+    pointer-events: none;
+    border: 1.5px dashed rgba(185, 28, 28, .55);
+    border-top: 0;
+  }
+  .measure-tag {
+    position: absolute;
+    left: 10px;
+    right: auto;
+    top: -30px;
+    background: #b91c1c;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: .02em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 2px 6px rgba(185, 28, 28, .28);
+    white-space: nowrap;
+  }
+  .measure-split {
+    position: absolute;
+    left: 0; right: 0;
+    border-top: 1px dashed rgba(185, 28, 28, .38);
+  }
+
+  /* ---------- 现状：品牌条 / 文件头 / 工具条 ---------- */
+  .bar { flex: 0 0 auto; background: #fff; }
+
+  .bar-brand {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand-mark {
+    width: 17px; height: 17px; border-radius: 5px;
+    background: var(--brand);
+    color: #fff;
+    display: grid; place-items: center;
+    font-size: 10px; font-weight: 900;
+    flex: 0 0 auto;
+  }
+  .brand-name { font-size: 11.5px; font-weight: 800; color: #374151; }
+  .badge-readonly {
+    font-size: 9.5px; font-weight: 800; letter-spacing: .03em;
+    color: var(--brand); background: var(--brand-soft);
+    border-radius: 999px; padding: 1px 6px;
+  }
+  .grow { flex: 1 1 auto; }
+
+  .btn {
+    appearance: none; border: 1px solid #dbe2ec; background: #fff;
+    font: inherit; cursor: pointer;
+    border-radius: 7px;
+    display: inline-flex; align-items: center; gap: 5px;
+    white-space: nowrap;
+  }
+  .btn-ghost { font-size: 11px; font-weight: 700; color: #475569; padding: 4px 9px; }
+  .btn-ghost:hover { border-color: #c3cfe0; color: var(--ink); }
+  .btn-primary {
+    border: 0; background: var(--brand); color: #fff;
+    font-size: 11.5px; font-weight: 700; padding: 5px 11px;
+  }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-icon { padding: 4px 6px; color: #475569; }
+  .btn-icon:hover { border-color: #c3cfe0; color: var(--ink); }
+
+  .bar-file {
+    height: 68px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 8px 14px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .file-glyph {
+    width: 34px; height: 34px; border-radius: 9px;
+    background: #f1f5f9; display: grid; place-items: center;
+    font-size: 15px; flex: 0 0 auto;
+  }
+  .file-name {
+    margin: 0;
+    font-size: 14px; font-weight: 800; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+  .chip {
+    font-size: 10.5px; color: #475569;
+    background: #f1f5f9; border-radius: 5px; padding: 1px 6px;
+    font-weight: 600; white-space: nowrap;
+  }
+  .chip-warn { color: var(--warn); background: var(--warn-soft); border: 1px solid var(--warn-line); }
+  .file-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+
+  .bar-tools {
+    height: 30px;
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 14px;
+    background: #fbfcfe;
+    border-bottom: 1px solid var(--line);
+    font-size: 10.5px; color: var(--muted);
+  }
+
+  /* ---------- PDF 预览区 ---------- */
+  .pdf-shell {
+    flex: 1 1 auto;
+    min-height: 0;
+    background: #3f3f46;
+    display: flex;
+    flex-direction: column;
+  }
+  .pdf-toolbar {
+    flex: 0 0 38px;
+    height: 38px;
+    background: #2f3037;
+    color: #e4e4e7;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px;
+    font-size: 11px;
+  }
+  .pdf-toolbar .pt-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 300px; }
+  .pdf-toolbar .sp { flex: 1 1 auto; }
+  .pdf-tool {
+    display: inline-flex; align-items: center; gap: 3px;
+    height: 22px; padding: 0 6px; border-radius: 5px;
+    background: rgba(255,255,255,.08);
+    font-size: 10.5px; color: #e4e4e7; white-space: nowrap;
+  }
+  .pdf-scroll {
+    flex: 1 1 auto; min-height: 0;
+    overflow: auto;
+    background: #52525b;
+    padding: 14px 0 0;
+  }
+  .pdf-page {
+    width: 520px;
+    max-width: calc(100% - 40px);
+    margin: 0 auto;
+    background: #fff;
+    box-shadow: 0 4px 18px rgba(0,0,0,.3);
+    padding: 22px 24px 30px;
+  }
+
+  /* ---------- PDF 内容（模拟真实日报） ---------- */
+  .news-head {
+    display: flex; align-items: baseline; gap: 8px;
+    font-size: 9px; color: #94a3b8;
+    border-bottom: 1px solid #e2e8f0;
+    padding-bottom: 6px;
+  }
+  .news-head .right { margin-left: auto; }
+  .news-hero {
+    margin-top: 12px;
+    background: var(--news-navy);
+    color: #fff;
+    padding: 18px 20px 16px;
+    border-radius: 2px;
+  }
+  .news-hero h2 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: .06em; }
+  .news-hero p { margin: 8px 0 0; font-size: 10.5px; color: #c7d2fe; letter-spacing: .02em; }
+  .news-strap {
+    margin-top: 14px;
+    display: flex;
+    background: var(--news-orange);
+    color: #fff;
+  }
+  .news-strap .k { font-size: 10px; font-weight: 800; padding: 5px 10px; background: rgba(0,0,0,.16); white-space: nowrap; }
+  .news-strap .v { font-size: 10.5px; font-weight: 700; letter-spacing: .14em; padding: 5px 12px; white-space: nowrap; }
+  .news-p { margin: 12px 0 0; font-size: 10.5px; line-height: 1.85; color: #334155; }
+  .news-p b { color: var(--ink); }
+  .news-sec {
+    margin-top: 16px;
+    display: flex; align-items: center; gap: 7px;
+    font-size: 13px; font-weight: 800; color: var(--news-navy);
+    border-bottom: 1px solid #dbe4f0;
+    padding-bottom: 5px;
+  }
+  .news-sec .idx { font-size: 11px; color: #fff; background: var(--news-navy); padding: 1px 5px; border-radius: 2px; }
+  .news-item { margin: 9px 0 0; font-size: 10.5px; line-height: 1.8; color: #334155; }
+  .news-item b { color: var(--news-navy); }
+
+  /* ---------- 方案 A：单行 ---------- */
+  .a-bar {
+    height: 52px;
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 0 12px;
+    background: #fff;
+    border-bottom: 1px solid var(--line);
+  }
+  .a-bar .brand-mark { width: 16px; height: 16px; font-size: 9px; }
+  .a-file { min-width: 0; flex: 1 1 auto; }
+  .a-name {
+    margin: 0;
+    font-size: 13.5px; font-weight: 800;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .a-meta {
+    margin: 1px 0 0;
+    font-size: 10.5px; color: var(--faint);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    display: flex; align-items: center; gap: 5px;
+  }
+  .a-meta .dotsep { color: #cbd5e1; }
+  .a-meta .warn { color: var(--warn); font-weight: 700; display: inline-flex; align-items: center; gap: 3px; }
+  .a-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+
+  .menu {
+    position: absolute;
+    top: 46px;
+    right: 8px;
+    z-index: 40;
+    width: 196px;
+    background: #fff;
+    border: 1px solid #dbe2ec;
+    border-radius: 10px;
+    box-shadow: 0 14px 34px -14px rgba(15,23,42,.42);
+    padding: 4px;
+  }
+  .menu[hidden] { display: none; }
+  .menu button {
+    width: 100%;
+    appearance: none; border: 0; background: transparent;
+    font: inherit; font-size: 11.5px; font-weight: 600; color: #334155;
+    text-align: left;
+    padding: 6px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .menu button:hover { background: #f1f5f9; }
+  .menu .sep { height: 1px; background: var(--line-soft); margin: 4px 2px; }
+  .menu .meta-line {
+    padding: 6px 8px 4px;
+    font-size: 10.5px; color: var(--faint); line-height: 1.6;
+  }
+
+  /* ---------- 方案 B：沉浸悬浮 ---------- */
+  .b-viewport { position: relative; }
+  .b-pill {
+    position: absolute;
+    z-index: 30;
+    background: rgba(255,255,255,.94);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(15,23,42,.08);
+    border-radius: 10px;
+    box-shadow: 0 8px 22px -12px rgba(15,23,42,.35);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    color: var(--ink);
+  }
+  .b-pill.tl { left: 12px; top: 12px; max-width: 430px; }
+  .b-pill.tr { right: 12px; top: 12px; gap: 5px; }
+  .b-pill .b-name {
+    font-weight: 800; font-size: 12px;
+    max-width: 210px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .b-pill .b-kind { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
+  .b-detail {
+    position: absolute;
+    left: 0; top: calc(100% + 6px);
+    width: 268px;
+    background: #fff;
+    border: 1px solid #dbe2ec;
+    border-radius: 10px;
+    box-shadow: 0 14px 34px -14px rgba(15,23,42,.42);
+    padding: 9px 10px;
+    font-size: 10.5px;
+    color: #475569;
+    line-height: 1.7;
+    display: none;
+  }
+  .b-pill.tl:hover .b-detail { display: block; }
+  .b-detail .row { display: flex; gap: 8px; }
+  .b-detail .row .k { color: var(--faint); flex: 0 0 62px; }
+  .b-detail .row .v { color: #334155; font-weight: 600; }
+  .b-detail .hint { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line-soft); color: var(--faint); }
+  .b-toast {
+    position: absolute;
+    left: 50%;
+    top: 12px;
+    transform: translateX(-50%);
+    z-index: 25;
+    background: rgba(15,23,42,.82);
+    color: #fff;
+    font-size: 10.5px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    white-space: nowrap;
+    box-shadow: 0 8px 20px -10px rgba(15,23,42,.5);
+  }
+  .b-toast b { color: #fde68a; }
+
+  /* ---------- 方案 A+：可折叠沉浸 ---------- */
+  .viewport-ap .a-bar {
+    transition: height .24s ease, opacity .16s ease;
+  }
+  .viewport-ap.immersive .a-bar {
+    height: 0;
+    opacity: 0;
+    overflow: hidden;
+    border-bottom-color: transparent;
+    pointer-events: none;
+  }
+  .ap-pill {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-6px);
+    transition: opacity .22s ease, transform .22s ease;
+  }
+  .viewport-ap.immersive .ap-pill {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+  /* 折叠后闲置 2 秒自动变淡，尽量减少对 PDF 阅读器工具栏的遮挡 */
+  .viewport-ap.immersive.idle .ap-pill { opacity: .22; }
+  .viewport-ap.immersive.idle .ap-pill:hover { opacity: 1; }
+
+  /* ---------- 方案 C：双行紧凑 ---------- */
+  .c-brand {
+    height: 34px;
+    flex: 0 0 auto;
+    display: flex; align-items: center; gap: 7px;
+    padding: 0 12px;
+    background: #fff;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .c-brand .brand-name { font-size: 11px; }
+  .c-brand .badge-readonly { font-size: 9px; padding: 0 5px; }
+  .c-file {
+    height: 50px;
+    flex: 0 0 auto;
+    display: flex; align-items: center; gap: 9px;
+    padding: 0 12px;
+    background: #fff;
+    border-bottom: 1px solid var(--line);
+  }
+  .c-file .file-glyph { width: 28px; height: 28px; border-radius: 8px; font-size: 13px; }
+  .c-file .a-name { font-size: 13px; }
+  .c-file .a-meta { font-size: 10.5px; }
+  .c-file .file-actions { margin-left: auto; }
+
+  /* ---------- 说明卡 ---------- */
+  .note {
+    background: #fff;
+    border: 1px solid #e3e8f0;
+    border-radius: 14px;
+    padding: 16px 16px 14px;
+    position: sticky;
+    top: 20px;
+  }
+  .note h2 {
+    margin: 0 0 3px;
+    font-size: 14.5px;
+    font-weight: 800;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .note .tag {
+    font-size: 9.5px; font-weight: 800; letter-spacing: .03em;
+    padding: 1px 6px; border-radius: 999px;
+    background: var(--brand-soft); color: var(--brand);
+  }
+  .note .tag.best { background: #ecfdf5; color: #047857; }
+  .note .lede {
+    margin: 6px 0 0;
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+  .stats {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin: 12px 0 0;
+  }
+  .stat {
+    border: 1px solid var(--line-soft);
+    border-radius: 9px;
+    padding: 8px 9px;
+    background: #fbfcfe;
+  }
+  .stat .k { font-size: 10px; color: var(--faint); font-weight: 700; }
+  .stat .v { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin-top: 1px; }
+  .stat .v small { font-size: 10.5px; font-weight: 700; color: var(--muted); margin-left: 2px; }
+  .stat .v.up { color: #047857; }
+  .stat .v.down { color: #b91c1c; }
+
+  .list { margin: 12px 0 0; padding: 0; list-style: none; }
+  .list li {
+    position: relative;
+    padding-left: 14px;
+    font-size: 11.5px;
+    color: #334155;
+    line-height: 1.65;
+    margin-top: 6px;
+  }
+  .list li::before {
+    content: "";
+    position: absolute;
+    left: 2px; top: 7px;
+    width: 4px; height: 4px; border-radius: 99px;
+    background: #cbd5e1;
+  }
+  .list li b { color: var(--ink); }
+  .list li .no::before { background: #fca5a5; }
+
+  .tradeoff {
+    margin-top: 12px;
+    border-top: 1px dashed var(--line);
+    padding-top: 10px;
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+  .tradeoff b { color: var(--ink); }
+  .tradeoff .warn { color: var(--warn); font-weight: 700; }
+
+  .foot {
+    margin-top: 22px;
+    font-size: 11.5px;
+    color: var(--faint);
+    line-height: 1.7;
+  }
+  .foot b { color: var(--muted); }
+  .kbd {
+    display: inline-block;
+    border: 1px solid #dbe2ec;
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: 0 4px;
+    font-size: 10px;
+    color: var(--muted);
+    background: #fff;
+  }
+  @media (max-width: 1080px) {
+    .note { position: static; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page-head">
+    <h1>文件分享页 · 顶部头部压缩</h1>
+    <p>
+      现状（截图）：品牌条 <strong>40px</strong> + 文件头 <strong>68px</strong> + 预览工具条 <strong>30px</strong>
+      = <strong class="num">138px</strong> 全压在预览区上方，PDF 本身还有浏览器阅读器工具栏；三条白底 + 三条分隔线，信息密度低。
+      下面五套方案都保持「能看出是谁发出的链接 + 能下载 + 能看分享信息」这三件事，只压缩排布；
+      A+ 在 A 的基础上加了「一键收成浮层」，两种形态同一套信息。
+    </p>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab" data-panel="p-current" role="tab"><span class="dot"></span>现状（基线）<span class="h">138px</span></button>
+    <button class="tab" data-panel="p-a" role="tab"><span class="dot"></span>方案 A · 单行合并<span class="h">52px</span></button>
+    <button class="tab on" data-panel="p-ap" role="tab"><span class="dot"></span>方案 A+ · 可折叠沉浸<span class="h">52 ⇄ 0px</span></button>
+    <button class="tab" data-panel="p-b" role="tab"><span class="dot"></span>方案 B · 沉浸悬浮<span class="h">0px</span></button>
+    <button class="tab" data-panel="p-c" role="tab"><span class="dot"></span>方案 C · 双行紧凑<span class="h">84px</span></button>
+  </nav>
+
+  <!-- ============================================================ 现状 -->
+  <section class="panel" id="p-current" role="tabpanel" hidden>
+    <div class="stage">
+      <div class="browser">
+        <div class="chrome">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="url">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 017 0v3"/></svg>
+            nanzi.example.com/s/8f3a2c1d
+          </span>
+        </div>
+        <div class="viewport">
+          <div class="measure" style="height:138px">
+            <div class="measure-split" style="top:40px"></div>
+            <div class="measure-split" style="top:108px"></div>
+            <div class="measure-tag">顶部 138px（138 / 528 可见高度）</div>
+          </div>
+
+          <div class="bar bar-brand">
+            <span class="brand-mark">N</span>
+            <span class="brand-name">NanZi · 智能体平台</span>
+            <span class="badge-readonly">只读分享</span>
+            <span class="grow"></span>
+            <button class="btn btn-ghost">复制链接</button>
+          </div>
+
+          <header class="bar bar-file">
+            <span class="file-glyph">📄</span>
+            <div style="min-width:0;flex:1 1 auto">
+              <p class="file-name">AI 新闻日报_2026-12-03.pdf</p>
+              <div class="chips">
+                <span class="chip">PDF</span>
+                <span class="chip">96.6 KB</span>
+                <span class="chip">由 王晓明 分享</span>
+                <span class="chip chip-warn">⏳ 6 天后过期</span>
+              </div>
+            </div>
+            <div class="file-actions">
+              <button class="btn btn-primary">下载</button>
+            </div>
+          </header>
+
+          <div class="bar bar-tools">
+            <span>PDF</span>
+            <span class="grow"></span>
+            <button class="btn btn-ghost">在新窗口打开</button>
+          </div>
+
+          <div class="pdf-shell">
+            <div class="pdf-toolbar">
+              <span class="pdf-tool" aria-label="菜单"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>
+              <span class="pt-title">AI 新闻日报 2026-12-03</span>
+              <span class="sp"></span>
+              <span class="pdf-tool">1 / 2</span>
+              <span class="pdf-tool">100%</span>
+              <span class="sp"></span>
+              <span class="pdf-tool" aria-label="批注"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></span>
+              <span class="pdf-tool" aria-label="旋转"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 019-9 9 9 0 018 5"/><path d="M21 3v5h-5"/></svg></span>
+              <span class="pdf-tool" aria-label="下载"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg></span>
+              <span class="pdf-tool" aria-label="打印"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 17h12v4H6z"/></svg></span>
+            </div>
+            <div class="pdf-scroll">
+              <div class="pdf-page" data-news></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="note">
+      <h2>现状（基线）</h2>
+      <p class="lede">三条独立白底横条，各自的 border-b 叠在一起；品牌条只有 logo、名称和一个按钮，横向大量留白。</p>
+      <div class="stats">
+        <div class="stat"><div class="k">顶部占用</div><div class="v down">138<small>px</small></div></div>
+        <div class="stat"><div class="k">预览区可用</div><div class="v">390<small>px</small></div></div>
+      </div>
+      <ul class="list">
+        <li>品牌条 40px：只有「NanZi · 智能体平台 + 只读分享 + 复制链接」</li>
+        <li>文件头 68px：34px 图标 + 文件名 + 4 个 chip + 下载</li>
+        <li>工具条 30px：整行只有一个「PDF」和一个按钮</li>
+        <li class="no">PDF 还要再叠一条 38px 的浏览器阅读器工具栏</li>
+      </ul>
+      <div class="tradeoff">
+        切到方案 A 看同样的内容能多出多少。<b>基线数据按截图与代码样式估算</b>，实现时以实测为准。
+      </div>
+    </aside>
+  </section>
+
+  <!-- ============================================================ 方案 A -->
+  <section class="panel" id="p-a" role="tabpanel" hidden>
+    <div class="stage">
+      <div class="browser">
+        <div class="chrome">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="url">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 017 0v3"/></svg>
+            nanzi.example.com/s/8f3a2c1d
+          </span>
+        </div>
+        <div class="viewport">
+          <div class="measure" style="height:52px">
+            <div class="measure-tag">顶部 52px（-86px）</div>
+          </div>
+
+          <div class="a-bar" data-menu-root>
+            <span class="brand-mark">N</span>
+            <div class="a-file">
+              <p class="a-name" title="AI 新闻日报_2026-12-03.pdf">AI 新闻日报_2026-12-03.pdf</p>
+              <p class="a-meta">
+                <span>PDF</span><span class="dotsep">·</span>
+                <span>96.6 KB</span><span class="dotsep">·</span>
+                <span>由 王晓明 分享</span><span class="dotsep">·</span>
+                <span class="warn">⏳ 6 天后过期</span>
+              </p>
+            </div>
+            <div class="a-actions">
+              <button class="btn btn-primary" title="下载">↓ 下载</button>
+              <button class="btn btn-icon" data-menu-toggle aria-haspopup="menu" aria-label="更多操作">⋮</button>
+            </div>
+            <div class="menu" data-menu hidden>
+              <button data-copy>复制链接</button>
+              <button>在新窗口打开</button>
+              <div class="sep"></div>
+              <div class="meta-line">
+                只读快照 · 冻结于 2026-12-03 16:49<br>
+                本链接将于 2026-12-10 16:49 失效
+              </div>
+            </div>
+          </div>
+
+          <div class="pdf-shell">
+            <div class="pdf-toolbar">
+              <span class="pdf-tool" aria-label="菜单"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>
+              <span class="pt-title">AI 新闻日报 2026-12-03</span>
+              <span class="sp"></span>
+              <span class="pdf-tool">1 / 2</span>
+              <span class="pdf-tool">100%</span>
+              <span class="sp"></span>
+              <span class="pdf-tool" aria-label="批注"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></span>
+              <span class="pdf-tool" aria-label="旋转"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 019-9 9 9 0 018 5"/><path d="M21 3v5h-5"/></svg></span>
+              <span class="pdf-tool" aria-label="下载"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg></span>
+              <span class="pdf-tool" aria-label="打印"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 17h12v4H6z"/></svg></span>
+            </div>
+            <div class="pdf-scroll">
+              <div class="pdf-page" data-news></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="note">
+      <h2>方案 A · 单行合并<span class="tag">基线</span></h2>
+      <p class="lede">品牌条、文件头、工具条压成一条 52px 工具栏：logo + 文件名 + 元信息 + 下载 + 更多。</p>
+      <div class="stats">
+        <div class="stat"><div class="k">顶部占用</div><div class="v up">52<small>px</small></div></div>
+        <div class="stat"><div class="k">预览区净增</div><div class="v up">+86<small>px</small></div></div>
+      </div>
+      <ul class="list">
+        <li><b>一行承载全部身份信息</b>：logo 即「这是 NanZi 的链接」，徽标改为 hover 提示</li>
+        <li><b>默认只露关键元信息</b>：类型、大小、分享人、过期；冻结时间与失效时刻进 ⋮</li>
+        <li><b>次要操作收进 ⋮</b>：复制链接、在新窗口打开</li>
+        <li>窄屏（&lt; 900px）自动把「由 X 分享」与过期文案折成 ⏳ 图标 + tooltip</li>
+      </ul>
+      <div class="tradeoff">
+        <b>取舍：</b>少了一行「只读分享」徽标的常驻可见性，用 logo + ⋮ 里的快照信息补偿。
+        <span class="warn">风险最低</span>，改动集中在一个组件内。
+      </div>
+    </aside>
+  </section>
+
+  <!-- ============================================================ 方案 A+ -->
+  <section class="panel" id="p-ap" role="tabpanel">
+    <div class="stage">
+      <div class="browser">
+        <div class="chrome">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="url">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 017 0v3"/></svg>
+            nanzi.example.com/s/8f3a2c1d
+          </span>
+        </div>
+        <div class="viewport viewport-ap" id="ap-viewport">
+          <div class="measure" data-ap-measure style="height:52px">
+            <div class="measure-tag" data-ap-tag>顶部 52px ⇄ 可折叠</div>
+          </div>
+
+          <!-- 展开态：A 的单行条 + 收起按钮 -->
+          <div class="a-bar" data-menu-root>
+            <span class="brand-mark">N</span>
+            <div class="a-file">
+              <p class="a-name" title="AI 新闻日报_2026-12-03.pdf">AI 新闻日报_2026-12-03.pdf</p>
+              <p class="a-meta">
+                <span>PDF</span><span class="dotsep">·</span>
+                <span>96.6 KB</span><span class="dotsep">·</span>
+                <span>由 王晓明 分享</span><span class="dotsep">·</span>
+                <span class="warn">⏳ 6 天后过期</span>
+              </p>
+            </div>
+            <div class="a-actions">
+              <button class="btn btn-primary" title="下载">↓ 下载</button>
+              <button class="btn btn-icon" data-ap-immersive="on" title="收起顶部栏，沉浸查看" aria-label="收起顶部栏">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 15l6-6 6 6"/><path d="M4 20h16"/></svg>
+              </button>
+              <button class="btn btn-icon" data-menu-toggle aria-haspopup="menu" aria-label="更多操作">⋮</button>
+            </div>
+            <div class="menu" data-menu hidden>
+              <button data-copy>复制链接</button>
+              <button>在新窗口打开</button>
+              <div class="sep"></div>
+              <div class="meta-line">
+                只读快照 · 冻结于 2026-12-03 16:49<br>
+                本链接将于 2026-12-10 16:49 失效
+              </div>
+            </div>
+          </div>
+
+          <!-- 折叠态：B 的浮层（文件胶囊 + 操作胶囊） -->
+          <div class="b-pill ap-pill tl">
+            <span class="brand-mark">N</span>
+            <span class="b-name">AI 新闻日报_2026-12-03.pdf</span>
+            <span class="b-kind">PDF · 96.6 KB</span>
+            <div class="b-detail">
+              <div class="row"><span class="k">来源</span><span class="v">NanZi · 智能体平台</span></div>
+              <div class="row"><span class="k">分享人</span><span class="v">王晓明</span></div>
+              <div class="row"><span class="k">冻结于</span><span class="v">2026-12-03 16:49</span></div>
+              <div class="row"><span class="k">失效于</span><span class="v">2026-12-10 16:49</span></div>
+              <div class="hint">只读快照：访客只能看和下载，不能改。</div>
+            </div>
+          </div>
+          <div class="b-pill ap-pill tr">
+            <button class="btn btn-ghost" data-copy>复制链接</button>
+            <button class="btn btn-primary">↓ 下载</button>
+            <button class="btn btn-icon" data-ap-immersive="off" title="展开顶部栏" aria-label="展开顶部栏">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 9l6 6 6-6"/><path d="M4 20h16"/></svg>
+            </button>
+          </div>
+
+          <div class="pdf-shell">
+            <div class="pdf-toolbar">
+              <span class="pdf-tool" aria-label="菜单"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>
+              <span class="pt-title">AI 新闻日报 2026-12-03</span>
+              <span class="sp"></span>
+              <span class="pdf-tool">1 / 2</span>
+              <span class="pdf-tool">100%</span>
+              <span class="sp"></span>
+              <span class="pdf-tool" aria-label="批注"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></span>
+              <span class="pdf-tool" aria-label="旋转"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 019-9 9 9 0 018 5"/><path d="M21 3v5h-5"/></svg></span>
+              <span class="pdf-tool" aria-label="下载"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg></span>
+              <span class="pdf-tool" aria-label="打印"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 17h12v4H6z"/></svg></span>
+            </div>
+            <div class="pdf-scroll">
+              <div class="pdf-page" data-news></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="note">
+      <h2>方案 A+ · 可折叠沉浸<span class="tag best">推荐</span></h2>
+      <p class="lede">A 的 52px 单行条是默认态；右上「收起」一键折成 B 的浮层，内容区全屏，再点「展开」还原。</p>
+      <div class="stats">
+        <div class="stat"><div class="k">展开态</div><div class="v up">52<small>px</small></div></div>
+        <div class="stat"><div class="k">折叠态</div><div class="v up">0<small>px</small></div></div>
+      </div>
+      <ul class="list">
+        <li><b>默认仍是 A</b>：第一次进来信息完整、可读，不改变现有习惯</li>
+        <li><b>一键折叠</b>：顶栏 52px 收到 0（240ms 过渡），文件信息变成左上胶囊</li>
+        <li><b>遮挡最小化</b>：折叠后 2 秒无操作胶囊自动变淡到 22%，鼠标移回顶部淡入</li>
+        <li><b>偏好记忆</b>：折叠状态写 localStorage，下次打开保持</li>
+        <li>文件胶囊 hover 仍有来源 / 分享人 / 冻结 / 失效四行详情</li>
+      </ul>
+      <div class="tradeoff">
+        <b>取舍：</b>多一个状态与一个入口按钮，但两种需求（「先看清是谁发的」vs「赶紧看内容」）都满足，
+        <span class="warn">比纯 B 更稳</span>。
+        <br><br>
+        <b>真实 iframe 注意：</b>PDF / HTML 预览是 iframe，折叠后胶囊会盖住浏览器阅读器工具栏两端。
+        落地建议二选一：① 折叠态给 iframe 让位 36px（不遮挡，顶部不是 0）；② 自动变淡（如本原型）。
+      </div>
+    </aside>
+  </section>
+
+  <!-- ============================================================ 方案 B -->
+  <section class="panel" id="p-b" role="tabpanel" hidden>
+    <div class="stage">
+      <div class="browser">
+        <div class="chrome">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="url">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 017 0v3"/></svg>
+            nanzi.example.com/s/8f3a2c1d
+          </span>
+        </div>
+        <div class="viewport b-viewport">
+          <div class="measure" style="height:0; border:0">
+            <div class="measure-tag" style="top:-30px; bottom:auto">顶部 0px · 悬浮</div>
+          </div>
+
+          <div class="b-pill tl">
+            <span class="brand-mark">N</span>
+            <span class="b-name">AI 新闻日报_2026-12-03.pdf</span>
+            <span class="b-kind">PDF · 96.6 KB</span>
+            <div class="b-detail">
+              <div class="row"><span class="k">来源</span><span class="v">NanZi · 智能体平台</span></div>
+              <div class="row"><span class="k">分享人</span><span class="v">王晓明</span></div>
+              <div class="row"><span class="k">冻结于</span><span class="v">2026-12-03 16:49</span></div>
+              <div class="row"><span class="k">失效于</span><span class="v">2026-12-10 16:49</span></div>
+              <div class="hint">只读快照：访客只能看和下载，不能改。</div>
+            </div>
+          </div>
+
+          <div class="b-pill tr">
+            <button class="btn btn-ghost" data-copy>复制链接</button>
+            <button class="btn btn-primary">↓ 下载</button>
+            <button class="btn btn-icon" aria-label="更多">⋮</button>
+          </div>
+
+          <div class="b-toast">只读快照 · 本链接 <b>6 天后</b>失效</div>
+
+          <div class="pdf-shell" style="height:100%">
+            <div class="pdf-toolbar">
+              <span class="pdf-tool" aria-label="菜单"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>
+              <span class="pt-title">AI 新闻日报 2026-12-03</span>
+              <span class="sp"></span>
+              <span class="pdf-tool">1 / 2</span>
+              <span class="pdf-tool">100%</span>
+              <span class="sp"></span>
+              <span class="pdf-tool" aria-label="批注"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></span>
+              <span class="pdf-tool" aria-label="旋转"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 019-9 9 9 0 018 5"/><path d="M21 3v5h-5"/></svg></span>
+              <span class="pdf-tool" aria-label="下载"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg></span>
+              <span class="pdf-tool" aria-label="打印"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 17h12v4H6z"/></svg></span>
+            </div>
+            <div class="pdf-scroll">
+              <div class="pdf-page" data-news style="margin-top:46px"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="note">
+      <h2>方案 B · 沉浸悬浮</h2>
+      <p class="lede">顶部不再占任何高度：文件信息做成左上悬浮胶囊（hover 展开完整分享信息），操作在右上悬浮。</p>
+      <div class="stats">
+        <div class="stat"><div class="k">顶部占用</div><div class="v up">0<small>px</small></div></div>
+        <div class="stat"><div class="k">预览区净增</div><div class="v up">+138<small>px</small></div></div>
+      </div>
+      <ul class="list">
+        <li><b>内容区最大</b>：适合 PDF / 大图这类「就想赶紧看东西」的场景</li>
+        <li><b>信任信息不丢</b>：胶囊常驻品牌与文件名，hover 展开来源/分享人/冻结/失效四行</li>
+        <li>首次进入给 3 秒 toast 提示只读与失效时间，之后不再打扰</li>
+        <li class="no">悬浮元素会遮挡内容左上角；PDF 页面滚动时压住正文，需要额外留白</li>
+      </ul>
+      <div class="tradeoff">
+        <b>取舍：</b>信息从「一眼可见」变成「移上去才可见」，
+        <span class="warn">对「这是谁发的、能看多久」的信任建立有损失</span>，更适合内部/高频使用场景。
+      </div>
+    </aside>
+  </section>
+
+  <!-- ============================================================ 方案 C -->
+  <section class="panel" id="p-c" role="tabpanel" hidden>
+    <div class="stage">
+      <div class="browser">
+        <div class="chrome">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="url">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 017 0v3"/></svg>
+            nanzi.example.com/s/8f3a2c1d
+          </span>
+        </div>
+        <div class="viewport">
+          <div class="measure" style="height:84px">
+            <div class="measure-split" style="top:34px"></div>
+            <div class="measure-tag">顶部 84px（-54px）</div>
+          </div>
+
+          <div class="c-brand">
+            <span class="brand-mark">N</span>
+            <span class="brand-name">NanZi · 智能体平台</span>
+            <span class="badge-readonly">只读分享</span>
+            <span class="grow"></span>
+            <button class="btn btn-ghost" data-copy>复制链接</button>
+            <button class="btn btn-ghost">在新窗口打开</button>
+          </div>
+
+          <div class="c-file">
+            <span class="file-glyph">📄</span>
+            <span class="a-name">AI 新闻日报_2026-12-03.pdf</span>
+            <span class="a-meta">
+              <span>PDF</span><span class="dotsep">·</span>
+              <span>96.6 KB</span><span class="dotsep">·</span>
+              <span>由 王晓明 分享</span><span class="dotsep">·</span>
+              <span class="warn">⏳ 6 天后过期</span>
+            </span>
+            <div class="file-actions">
+              <button class="btn btn-primary">↓ 下载</button>
+            </div>
+          </div>
+
+          <div class="pdf-shell">
+            <div class="pdf-toolbar">
+              <span class="pdf-tool" aria-label="菜单"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>
+              <span class="pt-title">AI 新闻日报 2026-12-03</span>
+              <span class="sp"></span>
+              <span class="pdf-tool">1 / 2</span>
+              <span class="pdf-tool">100%</span>
+              <span class="sp"></span>
+              <span class="pdf-tool" aria-label="批注"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></span>
+              <span class="pdf-tool" aria-label="旋转"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 019-9 9 9 0 018 5"/><path d="M21 3v5h-5"/></svg></span>
+              <span class="pdf-tool" aria-label="下载"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg></span>
+              <span class="pdf-tool" aria-label="打印"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 17h12v4H6z"/></svg></span>
+            </div>
+            <div class="pdf-scroll">
+              <div class="pdf-page" data-news></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="note">
+      <h2>方案 C · 双行紧凑</h2>
+      <p class="lede">保留品牌条（34px，只留 logo + 名称 + 徽标 + 两个文字按钮），文件头与工具条合并成 50px。</p>
+      <div class="stats">
+        <div class="stat"><div class="k">顶部占用</div><div class="v">84<small>px</small></div></div>
+        <div class="stat"><div class="k">预览区净增</div><div class="v up">+54<small>px</small></div></div>
+      </div>
+      <ul class="list">
+        <li><b>品牌与来源仍常驻</b>：「NanZi · 智能体平台 + 只读分享」一行可见</li>
+        <li>「复制链接 / 在新窗口打开」从工具条上移到品牌行，右对齐</li>
+        <li>文件行保留图标 + 文件名 + 元信息 + 下载</li>
+        <li>比 A 多 32px，但对外分享时品牌辨识度最高</li>
+      </ul>
+      <div class="tradeoff">
+        <b>取舍：</b>收益最小（-54px），但对外链接的「平台背书」最完整；
+        如果分享页要给外部客户看，这版最稳。
+      </div>
+    </aside>
+  </section>
+
+  <p class="foot">
+    说明：<b>高度数字按现有 Tailwind 样式估算</b>（品牌条 py-2.5 + 16px 内容 ≈ 40；文件头 pt-1/pb-2.5 + 34px 图标 ≈ 68；工具条 py-1.5 + 10.5px 文字 ≈ 30）。
+    方案 A / C 仍需处理「复制链接」「在新窗口打开」在窄屏下的折叠；方案 B 需要给 PDF/图片内容加左侧安全区，避免悬浮胶囊压字。
+    点击 <span class="kbd">⋮</span> 可看菜单展开效果；方案 A+ 右上「收起」图标可直接体验折叠/展开，鼠标移到折叠后的左上胶囊看详情。
+  </p>
+</div>
+
+<script>
+  // 四套方案共用的 PDF 内容（模拟真实日报排版）
+  const NEWS_HTML = `
+    <div class="news-head">
+      <span>AI 新闻日报 · 2026 年 12 月 3 日</span>
+      <span class="right">NanZi 智能体平台 · 信息整理</span>
+    </div>
+    <div class="news-hero">
+      <h2>AI 新闻日报</h2>
+      <p>2026 年 12 月 3 日 · 星期四 · 北京时间</p>
+    </div>
+    <div class="news-strap">
+      <span class="k">今日三条主线</span>
+      <span class="v">巨头开源 · 在轨算力 · 监管落地</span>
+    </div>
+    <p class="news-p">
+      今日 AI 领域新闻密度较高，主线集中在三处：<b>亚马逊首次发布万亿参数级开源权重模型</b>；OpenAI 与 Google
+      同日推进新一代模型；算力侧出现向在轨延伸的实质性计划。与此同时，美国州级诉讼与欧盟禁令在 24 小时内
+      先后落地，监管从「规则制定」转入「执行」阶段。以下按主题整理，涉及具体参数与定价的条目建议以厂商官
+      方公告为准。
+    </p>
+    <div class="news-sec"><span class="idx">01</span>今日头条</div>
+    <p class="news-item">
+      <b>1. 亚马逊发布首个自研开源权重模型 Ergo</b><br>
+      1.1T 参数（1.1 万亿）MoE 架构，每 token 激活 55B，支持 100 万 token 上下文，权重已上传 Hugging Face。
+      Artificial Analysis 智能指数 38 分，为目前美国最强开源模型，仅次于 Kimi K3.1 Pro。Bedrock 定价为每百万
+      输入 / 输出 token 1 美元 / 3 美元。
+    </p>
+    <p class="news-item">
+      <b>2. 欧盟 AI 法案首例禁令生效</b><br>
+      针对实时生物识别在公共场景的部署，首个执法决定落地，涉及两家安防服务商，罚款按全球营收比例计算。
+    </p>
+    <div class="news-sec"><span class="idx">02</span>算力与基础设施</div>
+    <p class="news-item">
+      在轨算力计划公布阶段性时间表：首批 12 颗计算卫星进入总装，目标 2027 年提供 4 PFLOPS 在轨推理能力。
+    </p>
+  `;
+
+  document.querySelectorAll('[data-news]').forEach(el => { el.innerHTML = NEWS_HTML; });
+
+  // tab 切换
+  document.querySelectorAll('.tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t === tab));
+      document.querySelectorAll('.panel').forEach(p => {
+        p.hidden = p.id !== tab.dataset.panel;
+      });
+    });
+  });
+
+  // ⋮ 菜单（方案 A）
+  document.querySelectorAll('[data-menu-toggle]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const root = btn.closest('[data-menu-root]');
+      const menu = root && root.querySelector('[data-menu]');
+      if (!menu) return;
+      const willOpen = menu.hidden;
+      document.querySelectorAll('[data-menu]').forEach(m => { m.hidden = true; });
+      menu.hidden = !willOpen;
+    });
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest('[data-menu]')) {
+      document.querySelectorAll('[data-menu]').forEach(m => { m.hidden = true; });
+    }
+  });
+
+  // ---- 方案 A+：顶栏 ⇄ 浮层折叠 ----
+  const apViewport = document.getElementById('ap-viewport');
+  const apMeasure = apViewport ? apViewport.querySelector('[data-ap-measure]') : null;
+  const apTag = apViewport ? apViewport.querySelector('[data-ap-tag]') : null;
+  let apIdleTimer = null;
+
+  function apMarkActive() {
+    if (!apViewport) return;
+    apViewport.classList.remove('idle');
+    clearTimeout(apIdleTimer);
+    if (apViewport.classList.contains('immersive')) {
+      apIdleTimer = setTimeout(() => apViewport.classList.add('idle'), 2000);
+    }
+  }
+
+  function apSetImmersive(on, persist) {
+    if (!apViewport) return;
+    apViewport.classList.toggle('immersive', on);
+    if (apMeasure) apMeasure.style.height = on ? '0px' : '52px';
+    if (apTag) apTag.textContent = on ? '顶部 0px · 已折叠为浮层' : '顶部 52px ⇄ 可折叠';
+    if (persist) {
+      try { localStorage.setItem('share.header.immersive', on ? '1' : '0'); } catch (e) {}
+    }
+    apMarkActive();
+  }
+
+  document.querySelectorAll('[data-ap-immersive]').forEach(btn => {
+    btn.addEventListener('click', () => apSetImmersive(btn.dataset.apImmersive === 'on', true));
+  });
+
+  if (apViewport) {
+    apViewport.addEventListener('mousemove', e => {
+      if (!apViewport.classList.contains('immersive')) return;
+      const rect = apViewport.getBoundingClientRect();
+      if (e.clientY - rect.top < 96) apMarkActive();
+    });
+  }
+
+  // 初始态：URL 参数 > localStorage > 默认展开
+  const apParam = new URLSearchParams(location.search).get('immersive');
+  let apInitial = false;
+  if (apParam === '1') apInitial = true;
+  else if (apParam !== '0') {
+    try { apInitial = localStorage.getItem('share.header.immersive') === '1'; } catch (e) {}
+  }
+  apSetImmersive(apInitial, false);
+
+  // 支持 ?v=current|a|ap|b|c 直接打开某一套方案（方便截图与发给别人对照）
+  const wanted = new URLSearchParams(location.search).get('v');
+  if (wanted) {
+    const tab = document.querySelector('.tab[data-panel="p-' + wanted + '"]');
+    if (tab) tab.click();
+  }
+
+  // 复制链接反馈（原型演示）
+  document.querySelectorAll('[data-copy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const old = btn.textContent;
+      btn.textContent = '已复制';
+      setTimeout(() => { btn.textContent = old; }, 1400);
+    });
+  });
+</script>
+</body>
+</html>
