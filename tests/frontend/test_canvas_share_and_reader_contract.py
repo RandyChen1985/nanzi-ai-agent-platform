@@ -267,7 +267,9 @@ def test_reader_controls_live_in_the_tab_bar_not_the_header():
     for marker in ("zoomReader", "readerScalePercent", "toggleReaderNarrow"):
         assert marker not in header, f"{marker} 不该出现在顶栏"
 
-    tab_bar_at = source.index('class="px-4 py-2 border-b')
+    # 页签栏容器的锚点跟随移动端收紧（`px-3 sm:px-4` + `flex-wrap`）同步，
+    # 否则会误命中下面「代码块」那层 `px-4 py-2 border-b ...` 容器而假失败。
+    tab_bar_at = source.index('class="px-3 sm:px-4 py-2 border-b border-gray-100/50')
     assert source.index("zoomReader(-0.1)") > tab_bar_at, "控件应位于页签栏"
     # 布局：视图切换靠左、字号/行宽靠右（用户要求「效果预览/源代码居左、放大缩小居右」）。
     # 早先是「页签居中 + 控件绝对定位到右侧」，中间留白随窗口宽度漂移、页签看起来忽左忽右，

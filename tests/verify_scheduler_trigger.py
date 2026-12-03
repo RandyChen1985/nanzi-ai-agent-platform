@@ -3,7 +3,7 @@ import unittest
 import uuid
 import logging
 from datetime import datetime
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, or_
 from app.core.orm import AsyncSessionLocal
 
 # 强制导入所有模型以注册到 SQLAlchemy
@@ -13,7 +13,10 @@ from app.models.audit import AgentExecutionHistory, AgentExecutionTrace
 from app.models.task import AgentScheduledTask
 from app.models.permission import UserRoleRelation # 解决之前的报错
 
-from app.services.ai.scheduler_service import scheduler_service
+from app.services.ai.scheduler_service import (
+    _task_run_conversation_prefix,
+    scheduler_service,
+)
 from apscheduler.triggers.interval import IntervalTrigger
 
 class TestSchedulerIntegration(unittest.TestCase):
@@ -68,13 +71,19 @@ class TestSchedulerIntegration(unittest.TestCase):
                 print("⏳ 调度器已切换为 5 秒间隔模式，正在监控数据库...")
 
                 triggered = False
+                run_prefix = _task_run_conversation_prefix(test_conv_id)
                 for i in range(20): # 最多等 20 秒
                     await asyncio.sleep(1)
                     
-                    # 检查执行历史
-                    history_stmt = select(AgentExecutionHistory).where(AgentExecutionHistory.conversation_id == test_conv_id)
+                    # 调度器每次触发会生成隔离会话 ID（{prefix}_run_{hex}），需与 TaskCenterService 保持一致
+                    history_stmt = select(AgentExecutionHistory).where(
+                        or_(
+                            AgentExecutionHistory.conversation_id == test_conv_id,
+                            AgentExecutionHistory.conversation_id.like(f"{run_prefix}_run_%"),
+                        )
+                    )
                     history_res = await session.execute(history_stmt)
-                    history_item = history_res.scalar()
+                    history_item = history_res.scalars().first()
 
                     if history_item:
                         print(f"\n✨ [第 {i} 秒] 检测到触发！")

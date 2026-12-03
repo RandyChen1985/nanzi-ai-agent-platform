@@ -130,8 +130,8 @@ def test_modals_become_bottom_sheets_only_when_opted_in():
     modal = _read(MODAL)
     assert "mobileSheet?: boolean" in modal
     assert "mobileSheet: false" in modal
-    assert ":class=\"mobileSheet ? 'items-end p-0 md:items-center md:p-4' : 'items-center'\"" in modal
-    assert "'rounded-b-none pb-[env(safe-area-inset-bottom)] max-md:max-h-[92dvh] md:rounded-2xl md:pb-0'" in modal
+    assert ":class=\"mobileSheet ? 'items-end p-0 md:items-center md:p-4' : 'items-center p-3 sm:p-4'\"" in modal
+    assert "'rounded-b-none pb-[env(safe-area-inset-bottom)] max-md:max-w-none max-md:max-h-[92dvh] md:rounded-2xl md:pb-0 md:max-h-[calc(100vh-2rem)]'" in modal
 
     src = _read(KB_PAGE)
     # 知识库页 11 个弹窗全部启用

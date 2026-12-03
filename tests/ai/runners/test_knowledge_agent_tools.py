@@ -321,8 +321,8 @@ async def test_knowledge_agent_runner_prompt_layout_stable_before_dynamic():
 
 
 @pytest.mark.asyncio
-async def test_knowledge_agent_runner_prompt_layout_legacy_preserves_traditional_order():
-    """legacy 布局必须还原传统前置顺序：TURN_SYSTEM_HINT/路由在稳定系统提示之前。"""
+async def test_knowledge_agent_runner_prompt_layout_observe_preserves_traditional_order():
+    """observe 布局必须保留传统前置顺序：TURN_SYSTEM_HINT/路由在稳定系统提示之前。"""
     from app.services.ai.turn_decision import TurnDecision
 
     config = ChatConfig(
@@ -342,10 +342,9 @@ async def test_knowledge_agent_runner_prompt_layout_legacy_preserves_traditional
     )
     runner = KnowledgeAgentRunner(
         config=config,
-        trace_id="t-legacy",
+        trace_id="t-observe",
         trace_buffer=[],
         turn_decision=turn_decision,
-        # 不传 conversation_id：应回到 legacy，不误入 enabled 桶。
     )
 
     captured_system_contents = []
@@ -370,9 +369,9 @@ async def test_knowledge_agent_runner_prompt_layout_legacy_preserves_traditional
 
     async def fake_config_get(key, default=None):
         if key == "agent_prompt_layout_mode":
-            return "legacy"
+            return "observe"
         if key == "agent_prompt_cache_rollout_percent":
-            return "0"
+            return "100"
         return "5"
 
     with patch(

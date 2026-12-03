@@ -77,8 +77,9 @@ def test_confirm_modal_is_height_capped_and_scrollable():
 
 def test_long_message_is_left_aligned_short_is_centered():
     text = _read(CONFIRM)
-    assert "message.length > 40 ? 'text-left' : 'text-center'" in text
+    assert "(message.length > 40 || message.includes('\\n')) ? 'text-left' : 'text-center'" in text
     assert "leading-relaxed" in text, "多行说明需要更松的行高"
+    assert "break-words" in text, "长路径或无空格文本必须自动换行"
 
 
 def test_use_confirm_host_uses_the_same_width():

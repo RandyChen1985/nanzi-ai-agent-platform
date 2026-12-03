@@ -49,11 +49,21 @@ def normalize_under_base(path: str, base: Optional[str] = None) -> Optional[str]
         parts = path.split("agent_workspaces/")
         path = os.path.join(normalized_base, "agent_workspaces", parts[-1])
 
-    # 2. 兼容性：若输入为 Docker 下的绝对路径 /app/data，但本地开发使用工作区 data，则将其重映射为本地路径
+    # 2. 兼容性：若输入为 Docker 下的绝对路径 /app/data，或逻辑 data 根（data 根为软链部署时的
+    #    旧书签 `<repo>/data/...`），重映射到真实的 normalized_base 下（保留后段，不提前解引用
+    #    子目录内挂的合法软链如 data/docs/platform）。
     if path.startswith("/app/data/"):
         path = os.path.join(normalized_base, path[len("/app/data/"):])
     elif path == "/app/data":
         path = normalized_base
+    else:
+        logical_local_data = os.path.normpath(os.path.abspath("data"))
+        if logical_local_data != normalized_base and os.path.normpath(os.path.realpath(logical_local_data)) == normalized_base:
+            norm_input = os.path.normpath(os.path.abspath(path)) if os.path.isabs(path) else ""
+            if norm_input == logical_local_data:
+                path = normalized_base
+            elif norm_input.startswith(logical_local_data + os.sep):
+                path = os.path.join(normalized_base, norm_input[len(logical_local_data) + len(os.sep):])
         
     # 2. 兼容性：如果输入的是相对路径，尝试拼接在 base_dir 之下
     target_abs = os.path.abspath(path)

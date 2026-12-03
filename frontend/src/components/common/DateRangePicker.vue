@@ -5,7 +5,10 @@
     <button
       type="button"
       class="flex h-9 items-center gap-2 rounded-xl border bg-white px-2.5 text-left shadow-sm transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
-      :class="open ? 'border-primary ring-2 ring-primary/15' : 'border-gray-200 hover:border-primary/40'"
+      :class="[
+        open ? 'border-primary ring-2 ring-primary/15' : 'border-gray-200 hover:border-primary/40',
+        quietClasses,
+      ]"
       :disabled="disabled"
       aria-haspopup="dialog"
       :aria-expanded="open"
@@ -202,11 +205,18 @@ const props = withDefaults(
     /** 展示哪些快捷项（见 buildRangePresets 的 key），默认今日/近 N 天/本月/上月 */
     presetKeys?: string[];
     disabled?: boolean;
+    /**
+     * 页头「安静化」：常态降到 55% 透明度，悬停或键盘聚焦才恢复 100%。
+     * 默认关闭——本组件被概览/Token 统计/知识指标三处共用，只有需要把视觉
+     * 权重让给主数字的页头才显式开；日历弹层不跟着变淡（只在触发器上生效）。
+     */
+    quiet?: boolean;
   }>(),
   {
     maxDays: 90,
     minDate: "",
     disabled: false,
+    quiet: false,
   }
 );
 
@@ -226,6 +236,20 @@ const draftStart = ref("");
 const draftEnd = ref("");
 const hoverKey = ref("");
 const error = ref("");
+
+/**
+ * 安静化 class（opt-in）：只挂在触发器上。
+ *
+ * - 触屏没有 hover，若不回退成常显，55% 的按钮在手机上等于隐形，故补
+ *   `[@media(hover:none)]:opacity-100`；键盘用户靠 focus-visible 恢复。
+ * - 面板打开时不降：此时边框与 ring 是"正在交互"的提示，跟着变淡会显得像被禁用；
+ *   而且鼠标移到面板上看日历时光标会离开触发器，只靠 hover 恢复不住。
+ */
+const quietClasses = computed(() =>
+  props.quiet && !open.value
+    ? "opacity-[0.55] hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+    : "",
+);
 
 const todayKey = computed(() => formatDayKey(today.value));
 const minKey = computed(() => props.minDate || formatDayKey(addDays(today.value, -365)));

@@ -100,7 +100,19 @@ def test_structural_colors_use_translucent_gray_not_theme_vars():
 #: - `本会话已授权`：语义徽标，绿色就是「这次没弹确认」的信息本身；
 #: - `text-red-` / `amber`：失败与换模提示，必须被立刻看见；
 #: - `rgb(239 68 68)`：轨道失败节点，同上。
-_SATURATION_ALLOWLIST = ("copiedKey", "本会话已授权", "text-red-", "amber", "rgb(239 68 68)")
+#: - 两条 `blue-*`：技能**作用域**徽标（个人=翠绿 / 平台=蓝）。这是用户明确要求的
+#:   「一眼区分个人版与平台版，不要再被同名副本骗」的语义色，与「本会话已授权」同类；
+#:   只放开徽标里那两颗前缀胶囊，其余位置仍受中性灰约束，徽标块本身另由
+#:   `test_skill_badge_is_neutral`（禁 purple + 必须有灰边框）继续守着。
+_SATURATION_ALLOWLIST = (
+    "copiedKey",
+    "本会话已授权",
+    "text-red-",
+    "amber",
+    "rgb(239 68 68)",
+    "border-blue-200 bg-blue-50 text-blue-700",
+    "bg-blue-600 px-1 py-px text-[8.5px]",
+)
 
 
 def test_thinking_surface_stays_neutral_grey():

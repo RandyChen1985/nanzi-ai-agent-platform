@@ -2057,7 +2057,12 @@ async def put_saved_report_subscription(report_id: str, body: SavedReportSubscri
         raise HTTPException(status_code=400, detail="通知渠道无效")
     row = await _subscription_for_report(db, report_id)
     if row is None:
-        row = PortalSavedReportSubscription(report_id=report_id, user_id=user_id)
+        from app.services.platform_timezone import get_cached_platform_timezone
+        row = PortalSavedReportSubscription(
+            report_id=report_id,
+            user_id=user_id,
+            timezone=get_cached_platform_timezone(),
+        )
         db.add(row)
     row.schedule_type = body.schedule_type
     row.cron_expr = cron_expr
@@ -2079,14 +2084,17 @@ async def put_saved_report_subscription(report_id: str, body: SavedReportSubscri
     row.last_error = None
     await db.flush()
     from app.services.ai.scheduler_service import scheduler_service
+    from app.services.platform_timezone import to_naive_platform_datetime
     await scheduler_service.upsert_saved_report_subscription(row)
     # 传 cron/status：关闭本地 scheduler 的节点上不传就恒得 None，随后 flush 会把
     # 已算好的 next_run_at 清成 NULL（原本只是不刷新，现在会清空落库）
-    row.next_run_at = scheduler_service.get_saved_report_subscription_next_run_time(
-        row.id,
-        cron_expr=row.cron_expr,
-        status=row.status,
-        timezone_name=getattr(row, "timezone", None),
+    row.next_run_at = to_naive_platform_datetime(
+        scheduler_service.get_saved_report_subscription_next_run_time(
+            row.id,
+            cron_expr=row.cron_expr,
+            status=row.status,
+            timezone_name=getattr(row, "timezone", None),
+        )
     )
     await db.flush()
     return StandardResponse(data=_saved_report_subscription_data(row))
@@ -2114,14 +2122,17 @@ async def resume_saved_report_subscription(report_id: str, user_info=Depends(req
         raise HTTPException(status_code=404, detail="订阅不存在")
     row.status = "active"
     from app.services.ai.scheduler_service import scheduler_service
+    from app.services.platform_timezone import to_naive_platform_datetime
     await scheduler_service.upsert_saved_report_subscription(row)
     # 传 cron/status：关闭本地 scheduler 的节点上不传就恒得 None，随后 flush 会把
     # 已算好的 next_run_at 清成 NULL（原本只是不刷新，现在会清空落库）
-    row.next_run_at = scheduler_service.get_saved_report_subscription_next_run_time(
-        row.id,
-        cron_expr=row.cron_expr,
-        status=row.status,
-        timezone_name=getattr(row, "timezone", None),
+    row.next_run_at = to_naive_platform_datetime(
+        scheduler_service.get_saved_report_subscription_next_run_time(
+            row.id,
+            cron_expr=row.cron_expr,
+            status=row.status,
+            timezone_name=getattr(row, "timezone", None),
+        )
     )
     await db.flush()
     return StandardResponse(data=_saved_report_subscription_data(row))

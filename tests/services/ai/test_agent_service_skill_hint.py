@@ -464,7 +464,12 @@ async def test_chat_stream_injects_skill_discovery_hint_into_system_prompt():
     assert "list_available_skills" in captured["system_prompt"]
     assert "read_skill_instruction" in captured["system_prompt"]
     assert "扫描该目录下各技能的 SKILL.md" not in captured["system_prompt"]
-    assert captured["system_prompt"].endswith("Base prompt")
+    # 布局收敛到「稳定前缀 → 动态段」后（legacy 已下线，见 prompt_assembler 的 stable_sections），
+    # 技能发现提示属于动态段、排在 agent_system_prompt 之后；这里锁的是「提示在、且不打断稳定前缀」，
+    # 不再要求 system prompt 以 base prompt 结尾（那是 legacy 栈的 prepend 顺序）。
+    prompt = captured["system_prompt"]
+    assert prompt.count("Base prompt") == 1
+    assert prompt.index("Base prompt") < prompt.index("Skill Discovery Hint")
 
 
 @pytest.mark.asyncio

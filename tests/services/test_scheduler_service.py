@@ -194,8 +194,39 @@ async def test_scheduler_lifecycle():
         if scheduler_service._scheduler and scheduler_service._scheduler.running:
             await scheduler_service.stop()
 
+@pytest.fixture
+async def seed_test_agent():
+    """确保 test_agent 存在且启用，供执行期智能体校验通过。"""
+    from app.models.agent import AIAgent
+
+    async with AsyncSessionLocal() as session:
+        agent = (await session.execute(select(AIAgent).where(AIAgent.id == "test_agent"))).scalar_one_or_none()
+        created = False
+        if agent is None:
+            agent = AIAgent(
+                id="test_agent",
+                name="test_agent",
+                display_name="test_agent",
+                is_enabled=True,
+                is_system=True,
+            )
+            session.add(agent)
+            await session.commit()
+            created = True
+        elif not agent.is_enabled:
+            agent.is_enabled = True
+            await session.commit()
+    try:
+        yield agent
+    finally:
+        if created:
+            async with AsyncSessionLocal() as session:
+                await session.execute(delete(AIAgent).where(AIAgent.id == "test_agent"))
+                await session.commit()
+
+
 @pytest.mark.asyncio
-async def test_upsert_and_run_task(seed_data, cleanup_tasks):
+async def test_upsert_and_run_task(seed_data, seed_test_agent, cleanup_tasks):
     """Test adding a task and manually running it."""
     async with AsyncSessionLocal() as session:
         # Get test user
@@ -227,8 +258,11 @@ async def test_upsert_and_run_task(seed_data, cleanup_tasks):
             job = scheduler_service._scheduler.get_job(f"task_{task.id}")
             assert job is not None
             
-            # Mock agent_service
-            with patch("app.services.ai.agent_service.agent_service.chat_completion", new_callable=AsyncMock) as mock_chat:
+            # Mock agent_service & allowed agents
+            with patch(
+                "app.services.ai.agent_manager.AgentManagerService.list_allowed_agents",
+                new=AsyncMock(return_value=[seed_test_agent]),
+            ), patch("app.services.ai.agent_service.agent_service.chat_completion", new_callable=AsyncMock) as mock_chat:
                 mock_chat.return_value = {"content": "Mocked Response"}
                 
                 # Run manually
@@ -262,7 +296,7 @@ async def test_upsert_and_run_task(seed_data, cleanup_tasks):
             await scheduler_service.stop()
 
 @pytest.mark.asyncio
-async def test_manual_task_busy_does_not_update_run_metadata(seed_data, cleanup_tasks):
+async def test_manual_task_busy_does_not_update_run_metadata(seed_data, seed_test_agent, cleanup_tasks):
     """A busy conversation response means the task did not actually execute."""
     async with AsyncSessionLocal() as session:
         res = await session.execute(select(User).where(User.user_name == "test_user"))
@@ -281,7 +315,10 @@ async def test_manual_task_busy_does_not_update_run_metadata(seed_data, cleanup_
         await session.commit()
         await session.refresh(task)
 
-        with patch("app.services.ai.agent_service.agent_service.chat_completion", new_callable=AsyncMock) as mock_chat:
+        with patch(
+            "app.services.ai.agent_manager.AgentManagerService.list_allowed_agents",
+            new=AsyncMock(return_value=[seed_test_agent]),
+        ), patch("app.services.ai.agent_service.agent_service.chat_completion", new_callable=AsyncMock) as mock_chat:
             mock_chat.return_value = {
                 "trace_id": "busy-trace",
                 "status": "error",

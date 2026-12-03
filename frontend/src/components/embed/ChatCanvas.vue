@@ -1517,26 +1517,26 @@ const overlayBackdropClass = computed(() =>
            布局：视图切换（效果预览 / 源代码）靠左，字号 / 行宽与保存靠右。
            早先是「页签居中 + 缩放绝对定位到右侧」，中间留白随窗口宽度漂移，
            页签看起来忽左忽右；改成两端对齐后位置稳定。 -->
-      <div v-if="isHtmlContent || isMarkdownContent || isFileViewerTextPreview" class="px-4 py-2 border-b border-gray-100/50 dark:border-gray-700/50 bg-slate-50/50 dark:bg-gray-900/10 flex-shrink-0 flex items-center justify-between gap-2">
-        <div class="bg-gray-100/80 dark:bg-gray-900 p-0.5 rounded-lg flex space-x-1 w-full max-w-[240px] border border-gray-200/20 shadow-inner">
+      <div v-if="isHtmlContent || isMarkdownContent || isFileViewerTextPreview" class="px-3 sm:px-4 py-2 border-b border-gray-100/50 dark:border-gray-700/50 bg-slate-50/50 dark:bg-gray-900/10 flex-shrink-0 flex flex-wrap items-center justify-between gap-2">
+        <div class="bg-gray-100/80 dark:bg-gray-900 p-0.5 rounded-lg flex space-x-1 min-w-0 flex-1 max-w-[240px] border border-gray-200/20 shadow-inner">
           <button
             @click="activeTab = 'preview'"
-            class="flex-1 py-1 text-[11px] font-bold rounded-md transition-all duration-200 flex items-center justify-center space-x-1"
+            class="flex-1 py-1 px-2 text-[11px] font-bold rounded-md transition-all duration-200 flex items-center justify-center space-x-1 whitespace-nowrap"
             :class="activeTab === 'preview'
               ? 'bg-white dark:bg-gray-800 text-gray-800 dark:text-white shadow-xs border border-gray-200/10'
               : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
           >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
             <span>效果预览</span>
           </button>
           <button
             @click="activeTab = 'code'"
-            class="flex-1 py-1 text-[11px] font-bold rounded-md transition-all duration-200 flex items-center justify-center space-x-1"
+            class="flex-1 py-1 px-2 text-[11px] font-bold rounded-md transition-all duration-200 flex items-center justify-center space-x-1 whitespace-nowrap"
             :class="activeTab === 'code'
               ? 'bg-white dark:bg-gray-800 text-gray-800 dark:text-white shadow-xs border border-gray-200/10'
               : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
           >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/></svg>
             <span>源代码</span>
           </button>
         </div>

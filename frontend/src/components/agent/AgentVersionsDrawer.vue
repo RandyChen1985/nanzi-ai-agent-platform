@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import type { AIAgent, AIAgentVersion } from '../../api/agent';
 import { agentApi, agentSystemApi } from '../../api/agent';
 import { useToast } from '../../composables/useToast';
+import { useBodyScrollLock } from '../../composables/useBodyScrollLock';
 import ConfirmModal from '../ConfirmModal.vue';
 import AgentVersionDiffModal from './AgentVersionDiffModal.vue';
 import { TrashIcon } from '@heroicons/vue/24/outline';
@@ -91,6 +92,84 @@ const archivedVersions = computed(() => versions.value.filter((v) => v.status ==
 const showArchived = ref(false);
 const diffVersion = ref<AIAgentVersion | null>(null);
 const publishedVersion = computed(() => findPublishedAgentVersion(versions.value));
+const mobileVersionMenu = ref<AIAgentVersion | null>(null);
+const mobileVersionSheetPanelRef = ref<HTMLElement | null>(null);
+
+useBodyScrollLock(() => Boolean(mobileVersionMenu.value));
+
+watch(
+  () => Boolean(mobileVersionMenu.value),
+  (opened) => {
+    if (opened) {
+      void nextTick(() => mobileVersionSheetPanelRef.value?.focus());
+    }
+  },
+);
+
+const openMobileVersionMenu = (version: AIAgentVersion) => {
+  mobileVersionMenu.value = version;
+};
+
+const closeMobileVersionMenu = () => {
+  mobileVersionMenu.value = null;
+};
+
+const hasMobileMoreActions = (version: AIAgentVersion) => {
+  if (version.status === 'PUBLISHED') return false;
+  const canDiff = Boolean(publishedVersion.value);
+  const canEdit = props.agent?.can_edit_versions !== false;
+  return canDiff || canEdit;
+};
+
+const runMobileVersionAction = (action: 'diff' | 'clone' | 'delete') => {
+  const target = mobileVersionMenu.value;
+  mobileVersionMenu.value = null;
+  if (!target) return;
+  if (action === 'diff') openDiff(target);
+  else if (action === 'clone') emit('create-version', target);
+  else if (action === 'delete') requestDeleteVersion(target);
+};
+
+// 冒泡阶段监听 Escape，避免抢占 ConfirmModal（捕获阶段）；仅在抽屉打开期间挂载
+const handleVersionDrawerKeydown = (event: KeyboardEvent) => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  if (mobileVersionMenu.value) {
+    event.preventDefault();
+    mobileVersionMenu.value = null;
+  }
+};
+
+let keydownListening = false;
+const setKeydownListening = (active: boolean) => {
+  if (typeof document === 'undefined') return;
+  if (active && !keydownListening) {
+    document.addEventListener('keydown', handleVersionDrawerKeydown);
+    keydownListening = true;
+  } else if (!active && keydownListening) {
+    document.removeEventListener('keydown', handleVersionDrawerKeydown);
+    keydownListening = false;
+  }
+};
+
+let desktopMq: MediaQueryList | null = null;
+const handleDesktopBreakpointChange = (event: MediaQueryListEvent) => {
+  if (event.matches) {
+    mobileVersionMenu.value = null;
+  }
+};
+
+onMounted(() => {
+  if (props.isOpen) setKeydownListening(true);
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    desktopMq = window.matchMedia('(min-width: 640px)');
+    desktopMq.addEventListener('change', handleDesktopBreakpointChange);
+  }
+});
+
+onUnmounted(() => {
+  setKeydownListening(false);
+  desktopMq?.removeEventListener('change', handleDesktopBreakpointChange);
+});
 
 const openDiff = (version: AIAgentVersion) => {
   const pair = getAgentVersionDiffPair(versions.value, version.id);
@@ -154,10 +233,12 @@ const confirmDeleteVersion = async () => {
 
 // Watch open state to load data
 watch(() => props.isOpen, (newVal) => {
+    setKeydownListening(newVal);
     if (newVal && props.agent) {
         loadVersions();
     } else if (!newVal) {
         closeDiff();
+        closeMobileVersionMenu();
     }
 });
 </script>
@@ -175,26 +256,39 @@ watch(() => props.isOpen, (newVal) => {
           @click="emit('close')"
         ></div>
 
-        <div class="fixed inset-y-0 right-0 pl-10 max-w-full flex">
-          <div class="w-screen max-w-md transform transition-all ease-in-out duration-300 sm:duration-500">
-            <div class="h-full flex flex-col bg-white shadow-xl overflow-y-scroll">
+        <div class="fixed inset-y-0 right-0 pl-0 sm:pl-10 max-w-full flex">
+          <div class="w-screen max-w-full sm:max-w-md transform transition-all ease-in-out duration-300 sm:duration-500">
+            <div class="h-full flex flex-col bg-white shadow-xl overflow-y-auto">
             
               <!-- Header -->
-              <div class="px-4 py-6 bg-gray-50 border-b border-gray-200 sm:px-6">
-                <div class="flex items-start justify-between">
-                  <div>
-                    <h2 class="text-lg font-medium text-gray-900">配置与发布</h2>
-                    <p class="mt-1 text-sm text-gray-500" v-if="agent">
+              <div class="px-3.5 py-3 bg-gray-50 border-b border-gray-200 sm:px-6 sm:py-6">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2">
+                      <button
+                        type="button"
+                        @click="emit('close')"
+                        class="sm:hidden inline-flex items-center gap-1 -ml-1 px-1.5 py-1 rounded-md text-xs font-medium text-gray-600 hover:bg-gray-200/70 shrink-0"
+                        aria-label="返回列表"
+                      >
+                        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
+                        </svg>
+                        <span>返回</span>
+                      </button>
+                      <h2 class="text-base sm:text-lg font-medium text-gray-900 truncate">配置与发布</h2>
+                    </div>
+                    <p class="mt-1 text-xs sm:text-sm text-gray-500 truncate" v-if="agent">
                        {{ agent.display_name }} ({{ agent.name }})
                     </p>
                   </div>
-                  <div class="ml-3 h-7 flex items-center">
+                  <div class="hidden sm:flex ml-2 h-7 items-center shrink-0">
                     <button 
                       @click="emit('close')"
-                      class="bg-white rounded-md text-gray-400 hover:text-gray-500 focus:outline-none"
+                      class="bg-white rounded-md text-gray-400 hover:text-gray-500 focus:outline-none p-1"
                     >
                       <span class="sr-only">Close panel</span>
-                      <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <svg class="h-5 w-5 sm:h-6 sm:w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
                       </svg>
                     </button>
@@ -203,9 +297,9 @@ watch(() => props.isOpen, (newVal) => {
               </div>
 
               <!-- Content -->
-              <div class="relative flex-1 px-4 py-6 sm:px-6">
+              <div class="relative flex-1 px-3.5 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-6">
                   <!-- RAGFlow Managed Mode Warning -->
-                  <div v-if="agent?.engine_type === 'RAGFLOW'" class="bg-primary/5 border border-primary/10 rounded-lg p-4 mb-6">
+                  <div v-if="agent?.engine_type === 'RAGFLOW'" class="bg-primary/5 border border-primary/10 rounded-lg p-3.5 sm:p-4 mb-4 sm:mb-6">
                       <div class="flex">
                           <div class="flex-shrink-0">
                               <svg class="h-5 w-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -230,7 +324,7 @@ watch(() => props.isOpen, (newVal) => {
                   </div>
 
                   <!-- Actions (Hidden for RAGFlow) -->
-                  <div v-if="agent?.engine_type !== 'RAGFLOW'" class="flex justify-between items-center mb-6">
+                  <div v-if="agent?.engine_type !== 'RAGFLOW'" class="flex flex-wrap justify-between items-center gap-2 mb-4 sm:mb-6">
                       <div class="flex items-center">
                            <label class="flex items-center space-x-2 text-sm text-gray-500 cursor-pointer select-none">
                               <input type="checkbox" v-model="showArchived" class="form-checkbox h-4 w-4 text-primary rounded border-gray-300 focus:ring-primary" />
@@ -254,9 +348,9 @@ watch(() => props.isOpen, (newVal) => {
                       加载中...
                   </div>
 
-                  <div v-else class="space-y-4">
+                  <div v-else class="space-y-3 sm:space-y-4">
                       <!-- Active List -->
-                      <div v-for="v in activeVersions" :key="v.id" class="bg-white border rounded-lg p-4 shadow-sm hover:border-primary transition-colors relative">
+                      <div v-for="v in activeVersions" :key="v.id" class="bg-white border rounded-lg p-3.5 sm:p-4 shadow-sm hover:border-primary transition-colors relative">
                           <div class="flex justify-between items-start">
                                <!-- Left Content: Added flex-1 and min-w-0 to handle long text -->
                                <div class="flex-1 min-w-0">
@@ -277,8 +371,8 @@ watch(() => props.isOpen, (newVal) => {
                                   </div>
                                </div>
                              
-                               <!-- Right Actions: Added flex-shrink-0 and ml-4 to prevent squeezing -->
-                               <div class="flex flex-col space-y-2 ml-4 flex-shrink-0">
+                               <!-- Desktop Right Actions: 桌面端原样保留竖排动作 -->
+                               <div class="hidden sm:flex flex-col space-y-2 ml-4 flex-shrink-0">
                                    <button 
                                       @click="emit('edit-version', v)"
                                       class="text-xs text-primary hover:text-primary-dark font-medium"
@@ -335,6 +429,60 @@ watch(() => props.isOpen, (newVal) => {
                                    </button>
                                </div>
                           </div>
+
+                          <!-- Mobile Bottom Action Bar: 3+1 等宽触控栏（40px 热区），更多操作收进 Bottom Sheet -->
+                          <div class="mt-3 pt-2.5 border-t border-gray-100 flex items-center gap-1.5 sm:hidden">
+                              <button
+                                  type="button"
+                                  @click="emit('edit-version', v)"
+                                  class="flex-1 min-h-[40px] px-2 rounded-lg border border-gray-200 bg-white text-xs font-medium text-gray-700 active:bg-gray-50 whitespace-nowrap"
+                              >
+                                  {{ v.status === 'PUBLISHED' ? '查看' : '编辑' }}
+                              </button>
+                              <button
+                                  type="button"
+                                  @click="goDebug(v)"
+                                  class="flex-1 min-h-[40px] px-2 rounded-lg border border-primary/20 bg-primary/5 text-xs font-medium text-primary active:bg-primary/10 whitespace-nowrap"
+                              >
+                                  去调试
+                              </button>
+                              <button
+                                  v-if="v.status === 'DRAFT' && agent?.can_publish_version !== false"
+                                  type="button"
+                                  @click="publishVersion(v)"
+                                  class="flex-1 min-h-[40px] px-2 rounded-lg bg-emerald-600 text-xs font-semibold text-white active:bg-emerald-700 whitespace-nowrap"
+                              >
+                                  发布上线
+                              </button>
+                              <button
+                                  v-else-if="canRequestRelease(v)"
+                                  type="button"
+                                  @click="requestRelease(v)"
+                                  :disabled="submittingRelease === v.id"
+                                  class="flex-1 min-h-[40px] px-2 rounded-lg bg-emerald-600 text-xs font-semibold text-white active:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                              >
+                                  {{ submittingRelease === v.id ? '提交中…' : '申请上线' }}
+                              </button>
+                              <button
+                                  v-else-if="v.status === 'PUBLISHED' && agent?.can_edit_versions !== false"
+                                  type="button"
+                                  @click="emit('create-version', v)"
+                                  class="flex-1 min-h-[40px] px-2 rounded-lg border border-gray-200 bg-white text-xs font-medium text-primary active:bg-gray-50 whitespace-nowrap"
+                              >
+                                  克隆
+                              </button>
+                              <button
+                                  v-if="hasMobileMoreActions(v)"
+                                  type="button"
+                                  @click="openMobileVersionMenu(v)"
+                                  class="w-10 h-10 shrink-0 rounded-lg border border-gray-200 bg-white text-gray-500 active:bg-gray-50 flex items-center justify-center"
+                                  :aria-label="`V${v.version_number} 更多操作`"
+                              >
+                                  <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                                      <path d="M6 10a2 2 0 11-4 0 2 2 0 014 0zM12 10a2 2 0 11-4 0 2 2 0 014 0zM16 12a2 2 0 100-4 2 2 0 000 4z" />
+                                  </svg>
+                              </button>
+                          </div>
                       </div>
 
                       <!-- Archived List -->
@@ -348,11 +496,13 @@ watch(() => props.isOpen, (newVal) => {
                               </div>
                           </div>
 
-                          <div v-for="v in archivedVersions" :key="v.id" class="bg-gray-50 border border-gray-200 rounded-lg p-3 opacity-75 hover:opacity-100 transition-opacity">
-                               <div class="flex justify-between items-center">
-                                  <span class="text-sm font-medium text-gray-600">V{{ v.version_number }}</span>
-                                  <span class="text-xs text-gray-400">{{ new Date(v.created_at).toLocaleDateString() }}</span>
-                                   <div class="flex items-center space-x-3">
+                          <div v-for="v in archivedVersions" :key="v.id" class="bg-gray-50 border border-gray-200 rounded-lg p-3 opacity-85 sm:opacity-75 hover:opacity-100 transition-opacity">
+                               <div class="flex flex-col gap-2 sm:flex-row sm:justify-between sm:items-center">
+                                  <div class="flex items-center justify-between sm:justify-start sm:gap-3">
+                                      <span class="text-sm font-medium text-gray-600">V{{ v.version_number }}</span>
+                                      <span class="text-xs text-gray-400">{{ new Date(v.created_at).toLocaleDateString() }}</span>
+                                  </div>
+                                   <div class="flex items-center justify-end space-x-3 border-t border-gray-200/70 pt-2 sm:border-0 sm:pt-0">
                                       <button 
                                           @click="emit('edit-version', v)"
                                           class="text-xs text-gray-500 hover:text-primary"
@@ -392,6 +542,83 @@ watch(() => props.isOpen, (newVal) => {
               </div>
 
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mobile Version More Actions Bottom Sheet -->
+      <div
+        v-if="mobileVersionMenu"
+        class="fixed inset-0 z-[130] flex items-end bg-slate-900/40 sm:hidden"
+        @click.self="closeMobileVersionMenu"
+      >
+        <div
+          ref="mobileVersionSheetPanelRef"
+          id="agent-version-menu-sheet-panel"
+          class="w-full rounded-t-2xl bg-white shadow-2xl overscroll-contain pb-[max(0.75rem,env(safe-area-inset-bottom))] outline-none"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="agent-version-menu-sheet-title"
+          tabindex="-1"
+        >
+          <div class="flex justify-center pt-2.5 pb-1">
+            <div class="h-1 w-9 rounded-full bg-gray-300"></div>
+          </div>
+          <div class="px-4 pb-2.5 pt-1 border-b border-gray-100 flex items-center justify-between">
+            <div class="min-w-0">
+              <p id="agent-version-menu-sheet-title" class="text-sm font-semibold text-gray-900 truncate">
+                版本 V{{ mobileVersionMenu.version_number }}
+              </p>
+              <p class="text-[11px] text-gray-400">选择更多操作</p>
+            </div>
+            <button
+              type="button"
+              @click="closeMobileVersionMenu"
+              class="rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+              aria-label="关闭菜单"
+            >
+              <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <div class="divide-y divide-gray-100 px-2 py-1">
+            <button
+              v-if="publishedVersion && mobileVersionMenu.status !== 'PUBLISHED'"
+              type="button"
+              @click="runMobileVersionAction('diff')"
+              class="w-full flex items-center justify-between px-3 py-3 text-left text-sm font-medium text-gray-800 active:bg-gray-50 rounded-lg"
+            >
+              <span>与当前线上对比（Diff）</span>
+              <span class="text-xs text-gray-400">V{{ publishedVersion.version_number }}</span>
+            </button>
+            <button
+              v-if="agent?.can_edit_versions !== false"
+              type="button"
+              @click="runMobileVersionAction('clone')"
+              class="w-full flex items-center justify-between px-3 py-3 text-left text-sm font-medium text-gray-800 active:bg-gray-50 rounded-lg"
+            >
+              <span>克隆为新版本</span>
+              <span class="text-xs text-gray-400">基于此配置</span>
+            </button>
+            <button
+              v-if="mobileVersionMenu.status === 'DRAFT' && agent?.can_edit_versions !== false"
+              type="button"
+              @click="runMobileVersionAction('delete')"
+              class="w-full flex items-center gap-2 px-3 py-3 text-left text-sm font-medium text-red-600 active:bg-red-50 rounded-lg"
+            >
+              <TrashIcon class="w-4 h-4" />
+              <span>删除此草稿版本</span>
+            </button>
+          </div>
+          <div class="px-3 pt-2">
+            <button
+              type="button"
+              @click="closeMobileVersionMenu"
+              class="w-full rounded-xl bg-gray-100 py-2.5 text-sm font-medium text-gray-700 active:bg-gray-200"
+            >
+              取消
+            </button>
           </div>
         </div>
       </div>

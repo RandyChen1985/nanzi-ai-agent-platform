@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="prototype-kind" content="方案对比">
+<title>页头操作区 · 常态降透明度与悬停高亮方案对比</title>
+<style>
+  :root{
+    --bg:#f4f5f7; --card:#fff; --line:#e6e8ee; --line-strong:#d9dde6;
+    --text:#111827; --sub:#4b5563; --muted:#8b93a1; --brand:#2563eb;
+    --q:.55; --shadow:0 1px 2px rgba(16,24,40,.05);
+    --shadow-hover:0 2px 6px rgba(16,24,40,.10);
+  }
+  body.dark{
+    --bg:#0b1220; --card:#0f172a; --line:#1e293b; --line-strong:#334155;
+    --text:#e2e8f0; --sub:#cbd5e1; --muted:#8fa0b6; --brand:#60a5fa;
+    --shadow:0 1px 2px rgba(0,0,0,.35);
+    --shadow-hover:0 3px 10px rgba(0,0,0,.5);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased; padding:0 0 64px;
+    transition:background .2s ease,color .2s ease;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:26px 20px 0}
+
+  /* ---------- 文档头 ---------- */
+  .doc-head h1{margin:0;font-size:22px;letter-spacing:-.01em}
+  .doc-head p.lead{margin:8px 0 0;color:var(--sub);font-size:13.5px;line-height:1.7;max-width:860px}
+  .doc-head p.lead b{color:var(--text)}
+  .doc-head .hint{margin-top:6px;font-size:12.5px;color:var(--muted)}
+
+  /* ---------- 控制条 ---------- */
+  .controls{
+    position:sticky;top:0;z-index:30;margin:18px 0 22px;
+    display:flex;flex-wrap:wrap;align-items:center;gap:16px 22px;
+    background:color-mix(in srgb,var(--bg) 88%,transparent);
+    backdrop-filter:saturate(140%) blur(10px);
+    border:1px solid var(--line);border-radius:14px;padding:12px 16px;
+  }
+  body.dark .controls{background:rgba(11,18,32,.85)}
+  .ctl{display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--sub)}
+  .ctl-label{font-weight:600;color:var(--text)}
+  input[type=range]{width:150px;accent-color:var(--brand)}
+  .ctl output{font-variant-numeric:tabular-nums;font-weight:700;color:var(--brand);min-width:38px;text-align:right}
+  .switch{display:inline-flex;align-items:center;gap:7px;cursor:pointer;user-select:none}
+  .switch input{accent-color:var(--brand);width:15px;height:15px;cursor:pointer}
+  .btn-ghost{
+    height:30px;padding:0 12px;border-radius:9px;border:1px solid var(--line);
+    background:var(--card);color:var(--sub);font-size:12.5px;font-weight:600;cursor:pointer;
+    transition:border-color .15s,color .15s,background .15s;
+  }
+  .btn-ghost:hover{border-color:var(--brand);color:var(--brand)}
+  .btn-ghost.on{background:var(--brand);border-color:var(--brand);color:#fff}
+
+  /* ---------- 方案卡 ---------- */
+  .scheme{
+    border:1px solid var(--line);border-radius:16px;background:var(--card);
+    padding:16px 18px 14px;margin-bottom:18px;box-shadow:var(--shadow);
+  }
+  .scheme-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px 12px;margin-bottom:4px}
+  .tag{
+    font-size:11px;font-weight:800;letter-spacing:.04em;padding:2px 8px;border-radius:6px;
+    background:rgba(37,99,235,.1);color:var(--brand);
+  }
+  .tag.now{background:rgba(107,114,128,.12);color:var(--muted)}
+  .scheme-head h2{margin:0;font-size:15px;letter-spacing:-.005em}
+  .scheme-head .desc{margin:0;font-size:12.5px;color:var(--muted);flex:1 1 420px;line-height:1.6}
+  .stage{
+    margin:12px 0 10px;padding:14px 16px;border-radius:12px;
+    background:color-mix(in srgb,var(--bg) 70%,var(--card));
+    border:1px dashed var(--line);
+  }
+  body.dark .stage{background:rgba(15,23,42,.55)}
+  .impl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11.5px;color:var(--muted)}
+  .impl code{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;
+    background:color-mix(in srgb,var(--bg) 65%,var(--card));
+    border:1px solid var(--line);border-radius:6px;padding:3px 7px;color:var(--sub);
+  }
+  body.dark .impl code{background:rgba(2,6,23,.6)}
+  .verdict{margin-left:auto;font-size:11.5px;color:var(--muted)}
+  .verdict b{color:var(--text)}
+
+  /* ---------- 复刻的页面头（两个页面各一份） ---------- */
+  .ph{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+  .ph + .ph{margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
+  .ph-title{display:flex;align-items:center;gap:10px;min-width:0}
+  .ph-title h1{margin:0;font-size:19px;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
+  .chip{
+    font-size:11px;font-weight:600;color:var(--muted);background:color-mix(in srgb,var(--bg) 55%,var(--card));
+    border-radius:999px;padding:2px 9px;white-space:nowrap;font-variant-numeric:tabular-nums;
+  }
+  body.dark .chip{background:rgba(30,41,59,.9)}
+  .chip-green{
+    display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;
+    color:#059669;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.25);
+    border-radius:999px;padding:2px 9px;
+  }
+  .chip-green i{width:6px;height:6px;border-radius:999px;background:#10b981;box-shadow:0 0 0 3px rgba(16,185,129,.2)}
+
+  .toolbar{position:relative;display:flex;align-items:center;gap:8px;flex-shrink:0}
+
+  /* 日期区间胶囊（复刻 DateRangePicker 触发器） */
+  .range{
+    display:flex;align-items:center;gap:8px;height:36px;padding:0 10px 0 6px;
+    border:1px solid var(--line);background:var(--card);border-radius:12px;
+    box-shadow:var(--shadow);cursor:pointer;font:inherit;
+    transition:opacity .16s ease,border-color .16s ease,box-shadow .16s ease,background .16s ease,color .16s ease;
+  }
+  .range .cal{
+    width:24px;height:24px;border-radius:8px;background:rgba(37,99,235,.1);color:var(--brand);
+    display:grid;place-items:center;flex-shrink:0;transition:background .16s ease,opacity .16s ease;
+  }
+  .range .txt{display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;min-width:88px}
+  .range .txt b{font-size:12.5px;font-weight:700;color:var(--text)}
+  .range .txt small{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .range .caret{color:var(--muted);display:grid;place-items:center}
+
+  /* 普通动作按钮（导出 / 刷新） */
+  .abtn{
+    display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 13px;
+    border:1px solid var(--line);background:var(--card);border-radius:12px;box-shadow:var(--shadow);
+    font:inherit;font-size:13px;font-weight:600;color:var(--sub);cursor:pointer;
+    transition:opacity .16s ease,border-color .16s ease,box-shadow .16s ease,background .16s ease,color .16s ease;
+  }
+  .abtn svg{color:var(--brand)}
+  .abtn.split{padding-right:8px}
+  .abtn.split .sep{width:1px;height:20px;background:var(--line);margin:0 6px}
+  .abtn.split .caret{color:var(--muted);display:grid;place-items:center}
+
+  /* ---------- 现状：全亮（线上形态） ---------- */
+  .m-now .range:hover{border-color:rgba(37,99,235,.4)}
+  .m-now .abtn:hover{border-color:rgba(37,99,235,.4);background:color-mix(in srgb,var(--bg) 45%,var(--card))}
+
+  /* ---------- 方案 A：整块半透明，悬停恢复 ---------- */
+  .m-a .range,.m-a .abtn{opacity:var(--q)}
+  .m-a .range:hover,.m-a .abtn:hover,
+  .m-a .range:focus-visible,.m-a .abtn:focus-visible{opacity:1}
+  .m-a .range:focus-visible,.m-a .abtn:focus-visible{outline:2px solid rgba(37,99,235,.35);outline-offset:2px}
+  .m-a .range:hover{border-color:rgba(37,99,235,.4)}
+  .m-a .abtn:hover{border-color:rgba(37,99,235,.4)}
+
+  /* ---------- 方案 B：幽灵描边，悬停才浮现底与框 ---------- */
+  .m-b .range,.m-b .abtn{
+    background:transparent;border-color:transparent;box-shadow:none;color:var(--muted);
+  }
+  .m-b .range .txt b{color:var(--sub)}
+  .m-b .range .cal{background:transparent}
+  .m-b .range .cal svg{opacity:.75}
+  .m-b .range:hover,.m-b .abtn:hover,
+  .m-b .range:focus-visible,.m-b .abtn:focus-visible{
+    background:var(--card);border-color:var(--line-strong);box-shadow:var(--shadow-hover);color:var(--sub);
+  }
+  .m-b .range:hover .cal,.m-b .range:focus-visible .cal{background:rgba(37,99,235,.1)}
+  .m-b .range:hover .txt b,.m-b .range:focus-visible .txt b{color:var(--text)}
+  .m-b .range:focus-visible,.m-b .abtn:focus-visible{outline:2px solid rgba(37,99,235,.35);outline-offset:2px}
+
+  /* ---------- 方案 C：整组悬挂，鼠标进组即恢复 ---------- */
+  .m-c .toolbar{opacity:var(--q);transition:opacity .16s ease}
+  .m-c .toolbar:hover,.m-c .toolbar:focus-within{opacity:1}
+  .m-c .range:hover,.m-c .abtn:hover{border-color:rgba(37,99,235,.4);box-shadow:var(--shadow-hover)}
+  .m-c .range:focus-visible,.m-c .abtn:focus-visible{outline:2px solid rgba(37,99,235,.35);outline-offset:2px}
+
+  /* 强制高亮（对照用） */
+  body.force .range,body.force .abtn,body.force .toolbar{opacity:1 !important}
+
+  /* 触屏无 hover：B 方案必须回退成常显，否则按钮等于隐形 */
+  @media (hover:none){
+    .m-b .range,.m-b .abtn{background:var(--card);border-color:var(--line);box-shadow:var(--shadow);color:var(--sub)}
+    .m-b .range .cal{background:rgba(37,99,235,.1)}
+    .m-a .range,.m-a .abtn,.m-c .toolbar{opacity:1}
+  }
+
+  /* 截图里的红框标注 */
+  body.mark .toolbar{outline:2px solid #ef4444;outline-offset:7px;border-radius:14px}
+
+  /* ---------- 底部结论 ---------- */
+  .footer{
+    margin-top:6px;border:1px solid var(--line);border-radius:16px;background:var(--card);
+    padding:16px 18px;box-shadow:var(--shadow);
+  }
+  .footer h2{margin:0 0 10px;font-size:14px}
+  .footer ul{margin:0;padding-left:18px;font-size:12.5px;line-height:1.85;color:var(--sub)}
+  .footer li b{color:var(--text)}
+  .footer code{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;
+    background:color-mix(in srgb,var(--bg) 65%,var(--card));border:1px solid var(--line);
+    border-radius:5px;padding:1px 5px;
+  }
+  body.dark .footer code{background:rgba(2,6,23,.6)}
+  .kbd{border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:11px;color:var(--muted)}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+  <div class="doc-head">
+    <h1>页头操作区：常态降低透明度，悬停才高亮</h1>
+    <p class="lead">
+      Token 统计分析 / 系统概览（及同源的用量指标页）右上角那一组 <b>日期区间 + 导出 CSV + 刷新</b>，
+      现在常态是全亮的白底描边按钮，视觉权重和主数字抢注意力。这个原型把三种「安静化」做法摆在一起对比：<b>整块半透明</b>、<b>幽灵描边</b>、<b>整组悬挂</b>。
+    </p>
+    <p class="hint">鼠标移到任意按钮上即可看到高亮效果 · 拖动滑块可实时调常态不透明度 · 勾选「强制高亮」可对照未降透明时的样子。</p>
+  </div>
+
+  <!-- 控制条 -->
+  <div class="controls">
+    <div class="ctl">
+      <span class="ctl-label">常态不透明度</span>
+      <input id="opacity" type="range" min="30" max="100" step="1" value="55">
+      <output id="opacityOut">55%</output>
+    </div>
+    <label class="switch"><input id="force" type="checkbox"> 强制高亮（看原始形态）</label>
+    <label class="switch"><input id="mark" type="checkbox"> 标注红框（对应你截图）</label>
+    <button class="btn-ghost" id="themeBtn" type="button">切换暗色</button>
+    <span class="ctl" style="margin-left:auto;color:var(--muted);font-size:11.5px">滑块作用于方案 A / C（B 是幽灵形态，不用透明度）</span>
+  </div>
+
+  <!-- 现状 -->
+  <section class="scheme m-now">
+    <div class="scheme-head">
+      <span class="tag now">现状</span>
+      <h2>线上形态：常态全亮</h2>
+      <p class="desc">白底 + 1px 描边 + 轻阴影，和下方 KPI 卡片同一种「实体卡片」语言，所以三个按钮在首屏和主数字抢视觉。</p>
+    </div>
+    <div class="stage">
+      <div class="ph">
+        <div class="ph-title"><h1>Token 统计分析</h1><span class="chip">2026-11-26 ~ 2026-12-02</span></div>
+        <div class="toolbar">
+          <button class="range" type="button">
+            <span class="cal"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+            <span class="txt"><b>最近 7 天</b><small>11/26 – 12/02</small></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <button class="abtn" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>导出 CSV</button>
+          <button class="abtn" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>刷新</button>
+        </div>
+      </div>
+      <div class="ph">
+        <div class="ph-title"><h1>系统概览</h1><span class="chip-green"><i></i>2 人在线</span></div>
+        <div class="toolbar">
+          <button class="range" type="button">
+            <span class="cal"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+            <span class="txt"><b>今日</b><small>12/02</small></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <button class="abtn split" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>刷新
+            <span class="sep"></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="impl">
+      <code>border-gray-200 bg-white shadow-sm</code>
+      <span class="verdict">取舍：<b>现状</b>，不改代码就没有风险，但视觉噪音维持原样。</span>
+    </div>
+  </section>
+
+  <!-- 方案 A -->
+  <section class="scheme m-a">
+    <div class="scheme-head">
+      <span class="tag">方案 A</span>
+      <h2>整块半透明，悬停恢复</h2>
+      <p class="desc">每个按钮常态 <b>opacity 55%</b>（可调），鼠标移上去就恢复 100%，同时保留原有描边与阴影。改动最小，一处 class 即可。</p>
+    </div>
+    <div class="stage">
+      <div class="ph">
+        <div class="ph-title"><h1>Token 统计分析</h1><span class="chip">2026-11-26 ~ 2026-12-02</span></div>
+        <div class="toolbar">
+          <button class="range" type="button">
+            <span class="cal"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+            <span class="txt"><b>最近 7 天</b><small>11/26 – 12/02</small></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <button class="abtn" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>导出 CSV</button>
+          <button class="abtn" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>刷新</button>
+        </div>
+      </div>
+      <div class="ph">
+        <div class="ph-title"><h1>系统概览</h1><span class="chip-green"><i></i>2 人在线</span></div>
+        <div class="toolbar">
+          <button class="range" type="button">
+            <span class="cal"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+            <span class="txt"><b>今日</b><small>12/02</small></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <button class="abtn split" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>刷新
+            <span class="sep"></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="impl">
+      <code>opacity-[0.55] hover:opacity-100 focus-visible:opacity-100 transition-opacity</code>
+      <span class="verdict">取舍：<b>最好落地</b>；但悬停前每个按钮仍是「白底卡片」，只是整体变淡。</span>
+    </div>
+  </section>
+
+  <!-- 方案 B -->
+  <section class="scheme m-b">
+    <div class="scheme-head">
+      <span class="tag">方案 B</span>
+      <h2>幽灵描边，悬停才浮现</h2>
+      <p class="desc">常态 <b>无底色、无边框、无阴影</b>，只剩灰字与蓝色图标；悬停时才升起白底 + 描边 + 阴影，像从卡片里浮出来。视觉最安静。</p>
+    </div>
+    <div class="stage">
+      <div class="ph">
+        <div class="ph-title"><h1>Token 统计分析</h1><span class="chip">2026-11-26 ~ 2026-12-02</span></div>
+        <div class="toolbar">
+          <button class="range" type="button">
+            <span class="cal"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+            <span class="txt"><b>最近 7 天</b><small>11/26 – 12/02</small></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <button class="abtn" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>导出 CSV</button>
+          <button class="abtn" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>刷新</button>
+        </div>
+      </div>
+      <div class="ph">
+        <div class="ph-title"><h1>系统概览</h1><span class="chip-green"><i></i>2 人在线</span></div>
+        <div class="toolbar">
+          <button class="range" type="button">
+            <span class="cal"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+            <span class="txt"><b>今日</b><small>12/02</small></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <button class="abtn split" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>刷新
+            <span class="sep"></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="impl">
+      <code>border-transparent bg-transparent shadow-none hover:bg-white hover:border-gray-200 hover:shadow-sm</code>
+      <span class="verdict">取舍：<b>最安静</b>；悬停前「看不出可点」，触屏无 hover（已在 <code>@media (hover:none)</code> 回退成常显）。</span>
+    </div>
+  </section>
+
+  <!-- 方案 C -->
+  <section class="scheme m-c">
+    <div class="scheme-head">
+      <span class="tag">方案 C</span>
+      <h2>整组悬挂，进组即恢复</h2>
+      <p class="desc">按<b>整组</b>降透明度（<code>--q</code>），鼠标进入这一组就整组亮起，组内逐个再轻微加深。避免「从日期跳到刷新」时一个个灰下去又亮起来。</p>
+    </div>
+    <div class="stage">
+      <div class="ph">
+        <div class="ph-title"><h1>Token 统计分析</h1><span class="chip">2026-11-26 ~ 2026-12-02</span></div>
+        <div class="toolbar">
+          <button class="range" type="button">
+            <span class="cal"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+            <span class="txt"><b>最近 7 天</b><small>11/26 – 12/02</small></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <button class="abtn" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>导出 CSV</button>
+          <button class="abtn" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>刷新</button>
+        </div>
+      </div>
+      <div class="ph">
+        <div class="ph-title"><h1>系统概览</h1><span class="chip-green"><i></i>2 人在线</span></div>
+        <div class="toolbar">
+          <button class="range" type="button">
+            <span class="cal"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+            <span class="txt"><b>今日</b><small>12/02</small></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <button class="abtn split" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>刷新
+            <span class="sep"></span>
+            <span class="caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="impl">
+      <code>.toolbar{opacity:.55} .toolbar:hover,.toolbar:focus-within{opacity:1}</code>
+      <span class="verdict">取舍：<b>体验最顺</b>；但整组是一个视觉整体，组内三颗白底之间仍有边界感。</span>
+    </div>
+  </section>
+
+  <div class="footer">
+    <h2>选型提示（我看代码后的判断）</h2>
+    <ul>
+      <li><b>动手成本</b>：A 只需给 3 个按钮加 <code>opacity-[0.55] hover:opacity-100</code>；C 要包一层 <code>group</code>；B 要改按钮常态的 <code>bg/border/shadow</code>，改动最"重"但效果最安静。</li>
+      <li><b>可读性红线</b>：不透明度低于 <b>45%</b> 时，浅灰背景上「导出 CSV / 刷新」的文字开始发虚；建议 50%–60%。键盘用户靠 <code>focus-visible</code> 恢复 100%，这点三套方案都保留了。</li>
+      <li><b>影响面</b>：日期胶囊是共享组件 <code>frontend/src/components/common/DateRangePicker.vue</code>，全站只有 3 处在用（<code>Overview.vue</code> / <code>TokenStats.vue</code> / <code>KnowledgeMetrics.vue</code>）。要局部生效就给它加一个 <code>quiet</code> prop，别全局改。</li>
+      <li><b>触屏设备</b>：没有 hover，B 会让按钮"隐形"，所以原型里已加 <code>@media (hover:none)</code> 回退；A / C 在触屏上建议直接保持全亮。</li>
+      <li><b>暗色模式</b>：暗底下半透明会显得更淡，同一套数值建议比亮色高 10%，或用 <code>dark:opacity-70</code>。</li>
+      <li><b>动效</b>：统一 <code>transition-opacity duration-150</code>，别超过 200ms，否则鼠标划过时会有"糊"的滞后感。</li>
+    </ul>
+
+    <h2 style="margin:18px 0 8px">落地记录（2026-12-02 · 已按方案 A 实现）</h2>
+    <ul>
+      <li><b>不透明度</b>：定为 <code>55%</code>，未做成用户可配项（改动面小、够用）。</li>
+      <li><b>日期胶囊</b>：共享组件 <code>DateRangePicker.vue</code> 新增 opt-in 的 <code>quiet</code> prop，只作用于触发器；<b>日历面板打开时不降</b>——此时边框与 ring 是"正在交互"的提示，跟着变淡会像被禁用，而且鼠标移进面板后 hover 也留不住。</li>
+      <li><b>系统概览</b>：刷新 + 更多是一个整体，按<b>整组</b>降透明度（内部两颗按钮不各自降，否则透明度会叠加），配 <code>focus-within</code> 让键盘同样能点亮。</li>
+      <li><b>触屏</b>：<code>[@media(hover:none)]:opacity-100</code> 已确认能被 Tailwind 3.4 编译出 <code>@media(hover:none){opacity:1}</code> 且排在普通工具类之后，手机上是常显。</li>
+      <li><b>三页统一</b>：知识库运营分析 <code>KnowledgeMetrics.vue</code> 用的是同一个日期组件，第二轮也补上 <code>quiet</code>（日期胶囊 + 刷新按钮），与 Token 统计、系统概览同一口径。</li>
+    </ul>
+  </div>
+
+</div>
+
+<script>
+  const root = document.documentElement;
+  const opacity = document.getElementById('opacity');
+  const opacityOut = document.getElementById('opacityOut');
+  const force = document.getElementById('force');
+  const mark = document.getElementById('mark');
+  const themeBtn = document.getElementById('themeBtn');
+
+  function syncOpacity(){
+    const v = Number(opacity.value);
+    root.style.setProperty('--q', (v / 100).toFixed(2));
+    opacityOut.textContent = v + '%';
+  }
+  opacity.addEventListener('input', syncOpacity);
+  syncOpacity();
+
+  force.addEventListener('change', () => document.body.classList.toggle('force', force.checked));
+  mark.addEventListener('change', () => document.body.classList.toggle('mark', mark.checked));
+  themeBtn.addEventListener('click', () => {
+    const dark = document.body.classList.toggle('dark');
+    themeBtn.textContent = dark ? '切换亮色' : '切换暗色';
+  });
+</script>
+</body>
+</html>

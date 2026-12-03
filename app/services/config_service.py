@@ -105,6 +105,11 @@ def resolve_effective_sandbox_policy(
 # 因为不同渠道文档里写的不是一个符号，管理员照着抄进来很常见。
 _IMAGE_SIZE_SHAPE_RE = re.compile(r"^\d{2,5}\s*[xX*×]\s*\d{2,5}$")
 
+#: 图像接口格式的可选值。与 ``image_generation_tool`` 的同名常量保持同一口径：
+#: 生图两档、改图三档（改图默认那档就是生图的聊天格式）。
+_IMAGE_FORMATS = frozenset({"openai_images", "openai_chat"})
+_IMAGE_EDIT_FORMATS = frozenset({"openai_chat", "openai_images_edits", "qwen_images_edits"})
+
 
 def validate_config_update(key: str, value: str) -> None:
     """校验系统配置更新是否合法。"""
@@ -148,6 +153,16 @@ def validate_config_update(key: str, value: str) -> None:
             int(str(value or "").strip())
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{key} 必须是整数（填 0 表示不限）") from exc
+    elif key in ("image_api_format", "image_api_format_edit"):
+        # 协议值只在界面下拉里选，但接口能被直接调；存进一个后端认不出的值，
+        # 读取侧会静默回落默认协议，管理员看到的是「我明明选了 X」却跑的是 Y。
+        allowed = (
+            _IMAGE_EDIT_FORMATS if key == "image_api_format_edit" else _IMAGE_FORMATS
+        )
+        if str(value or "").strip() not in allowed:
+            raise ValueError(
+                f"{key} 仅允许：{'、'.join(sorted(allowed))}"
+            )
     elif key == "image_allowed_sizes":
         # 空白名单在后端语义是「不限制尺寸」（load_image_generation_config 用它当白名单，
         # 空集合被当成「随便传」）。管理员清空通常只是想重填，但保存下去就整条放行了，

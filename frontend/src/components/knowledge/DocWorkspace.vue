@@ -48,14 +48,14 @@
           v-for="chip in statusChips"
           :key="chip.key"
           type="button"
-          class="flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] transition-colors"
+          class="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1 text-[11px] transition-colors"
           :class="status === chip.key
             ? 'border-primary bg-primary/5 text-primary'
             : 'border-gray-200 text-gray-500 hover:border-gray-300 hover:text-gray-700'"
           :title="chip.title"
           @click="toggleStatus(chip.key)"
         >
-          <span class="h-1.5 w-1.5 rounded-full" :class="chip.dot" />
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="chip.dot" />
           {{ chip.label }}
           <span class="font-semibold">{{ chip.count }}</span>
         </button>
@@ -80,17 +80,17 @@
     <div class="no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-gray-100 px-3 py-1.5 text-[11px] text-gray-500 md:flex-wrap md:overflow-visible md:px-4">
       <button
         type="button"
-        class="rounded px-1 py-0.5 hover:bg-gray-100 hover:text-gray-700"
+        class="shrink-0 whitespace-nowrap rounded px-1 py-0.5 hover:bg-gray-100 hover:text-gray-700"
         :class="!folder ? 'font-semibold text-gray-700' : ''"
         @click="openFolder('')"
       >
         全部文件
       </button>
       <template v-for="(item, index) in breadcrumb" :key="item.path">
-        <span class="text-gray-300">/</span>
+        <span class="shrink-0 text-gray-300">/</span>
         <button
           type="button"
-          class="max-w-[180px] truncate rounded px-1 py-0.5"
+          class="max-w-[180px] shrink-0 truncate whitespace-nowrap rounded px-1 py-0.5"
           :class="index === breadcrumb.length - 1 ? 'font-semibold text-gray-700' : 'hover:bg-gray-100 hover:text-gray-700'"
           @click="openFolder(item.path)"
         >
@@ -109,10 +109,10 @@
       <button
         v-if="folder"
         type="button"
-        class="flex items-center gap-1 rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] text-gray-500 transition-colors hover:border-primary hover:text-primary"
+        class="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] text-gray-500 transition-colors hover:border-primary hover:text-primary"
         @click="openFolder(parentPath)"
       >
-        <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+        <svg class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
         </svg>
         上一级
@@ -120,7 +120,7 @@
       <button
         v-if="folder"
         type="button"
-        class="rounded-full border px-2.5 py-1 text-[11px] transition-colors"
+        class="shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition-colors"
         :class="folder === '__unclassified__'
           ? 'border-primary bg-primary/5 font-semibold text-primary'
           : 'border-gray-200 bg-white text-gray-500 hover:border-gray-300'"
@@ -134,7 +134,7 @@
         v-for="node in subFolders"
         :key="node.path"
         type="button"
-        class="flex items-center gap-1 rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] text-gray-600 transition-colors hover:border-primary hover:text-primary"
+        class="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] text-gray-600 transition-colors hover:border-primary hover:text-primary"
         :class="dragOverPath === node.path ? 'border-primary bg-primary/5 text-primary' : ''"
         :title="folderCountHint(node.path)"
         :data-folder-path="node.path"
@@ -154,7 +154,7 @@
       <button
         v-if="!folder && unclassifiedCount > 0"
         type="button"
-        class="flex items-center gap-1 rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] text-gray-500 transition-colors hover:border-primary hover:text-primary"
+        class="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] text-gray-500 transition-colors hover:border-primary hover:text-primary"
         @click="openFolder(UNCLASSIFIED)"
       >
         未分类
@@ -162,7 +162,7 @@
       </button>
 
       <!-- 文件夹自身的管理：树行没了，操作挂到「当前打开的文件夹」上 -->
-      <span v-if="folder && folder !== UNCLASSIFIED && canArrangeDocs" class="flex items-center gap-0.5">
+      <span v-if="folder && folder !== UNCLASSIFIED && canArrangeDocs" class="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
           class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
@@ -198,7 +198,7 @@
       <button
         v-if="canArrangeDocs && !creating"
         type="button"
-        class="rounded-full border border-dashed border-gray-300 px-2.5 py-1 text-[11px] text-gray-400 transition-colors hover:border-primary hover:text-primary"
+        class="shrink-0 whitespace-nowrap rounded-full border border-dashed border-gray-300 px-2.5 py-1 text-[11px] text-gray-400 transition-colors hover:border-primary hover:text-primary"
         @click="startCreate(folder === UNCLASSIFIED ? '' : folder)"
       >
         + 新建文件夹
@@ -241,11 +241,11 @@
       v-if="selectedIds.length"
       class="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto text-xs max-md:fixed max-md:inset-x-2.5 max-md:bottom-[calc(0.5rem+env(safe-area-inset-bottom))] max-md:z-30 max-md:rounded-xl max-md:border max-md:border-primary/25 max-md:bg-white max-md:px-3 max-md:py-2 max-md:shadow-[0_10px_28px_rgba(15,23,42,0.2)] md:flex-wrap md:gap-2 md:border-b md:border-primary/20 md:bg-primary/5 md:px-4 md:py-1.5"
     >
-      <span class="font-medium text-primary">已选 {{ selectedIds.length }} 份</span>
+      <span class="shrink-0 whitespace-nowrap font-medium text-primary">已选 {{ selectedIds.length }} 份</span>
       <button
         v-if="canParse"
         type="button"
-        class="rounded-md px-2 py-1 text-gray-600 hover:bg-white hover:text-primary"
+        class="shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-gray-600 hover:bg-white hover:text-primary"
         @click="emit('bulk-parse', selectedIds)"
       >
         批量解析
@@ -253,7 +253,7 @@
       <button
         v-if="canManage"
         type="button"
-        class="rounded-md px-2 py-1 text-gray-600 hover:bg-white hover:text-primary disabled:opacity-40"
+        class="shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-gray-600 hover:bg-white hover:text-primary disabled:opacity-40"
         :disabled="bulkEnabledBusy"
         title="选中的文档重新参与检索召回（切片仍保留）"
         @click="emit('bulk-toggle-enabled', { ids: selectedIds, enabled: true })"
@@ -261,7 +261,7 @@
       <button
         v-if="canManage"
         type="button"
-        class="rounded-md px-2 py-1 text-gray-600 hover:bg-white hover:text-primary disabled:opacity-40"
+        class="shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-gray-600 hover:bg-white hover:text-primary disabled:opacity-40"
         :disabled="bulkEnabledBusy"
         title="选中的文档停用：切片不删，但不再被召回"
         @click="emit('bulk-toggle-enabled', { ids: selectedIds, enabled: false })"
@@ -269,7 +269,7 @@
       <button
         v-if="canManage"
         type="button"
-        class="rounded-md px-2 py-1 text-gray-600 hover:bg-white hover:text-primary"
+        class="shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-gray-600 hover:bg-white hover:text-primary"
         @click="emit('bulk-move')"
       >
         移动到…
@@ -277,12 +277,12 @@
       <button
         v-if="canDeleteDoc"
         type="button"
-        class="rounded-md px-2 py-1 text-red-600 hover:bg-white"
+        class="shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-red-600 hover:bg-white"
         @click="emit('bulk-delete', selectedIds)"
       >
         删除
       </button>
-      <button type="button" class="ml-auto rounded-md px-2 py-1 text-gray-500 hover:bg-white" @click="clearSelection">
+      <button type="button" class="ml-auto shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-gray-500 hover:bg-white" @click="clearSelection">
         取消选择
       </button>
     </div>

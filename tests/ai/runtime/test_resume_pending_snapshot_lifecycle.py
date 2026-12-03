@@ -152,3 +152,154 @@ async def test_completed_resume_consumes_the_snapshot_inside_the_lock(monkeypatc
     )
     assert events.index("pop") > last_chunk_at, "必须在恢复流跑完之后才消费"
     assert events.index("pop") < events.index("run_status"), "消费必须早于终态帧"
+
+
+async def test_pending_snapshot_round_trip_keeps_current_turn_knowledge_ids():
+    """本轮知识库证据必须能随快照落盘/读回；旧快照缺字段读回 None（回落历史行为）。"""
+    import json
+    from dataclasses import asdict
+
+    from app.services.ai.runtime.agentscope.pending_store import PendingAgentScopeStore
+
+    snapshot = PendingAgentScopeSnapshot(
+        request_id="req-kb",
+        kind="permission",
+        user_id="u1",
+        conversation_id="c1",
+        trace_id="trace-1",
+        reply_id="reply-1",
+        agent_name="GeneralAgent",
+        tool_call={},
+        agent_state={},
+        stream_state={},
+        runner_context={},
+        current_turn_knowledge_dataset_ids=["kb-1", "kb-2"],
+    )
+
+    restored = PendingAgentScopeStore._from_dict(json.loads(json.dumps(asdict(snapshot))))
+    assert restored is not None
+    assert restored.current_turn_knowledge_dataset_ids == ["kb-1", "kb-2"]
+
+    legacy_payload = asdict(snapshot)
+    legacy_payload.pop("current_turn_knowledge_dataset_ids")
+    legacy = PendingAgentScopeStore._from_dict(legacy_payload)
+    assert legacy is not None
+    assert legacy.current_turn_knowledge_dataset_ids is None
+
+
+@pytest.mark.asyncio
+async def test_resume_restore_carries_snapshot_current_turn_knowledge_ids(monkeypatch):
+    """恢复轮必须原样恢复快照里的本轮证据：显式空列表也要保持为空，不回落会话级宽口径。"""
+    from app.services.ai.context_manager import AgentContextManager
+    from app.services.ai.runtime.agentscope.resume import AgentScopeResumeHandler
+
+    captured: dict = {}
+
+    async def _fake_setup_context(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(AgentContextManager, "setup_context", _fake_setup_context)
+
+    class _FakeAgentService:
+        async def _resolve_runtime_model_info_safe(self, **kwargs):
+            return None
+
+        async def _runtime_context_metadata(self, *args, **kwargs):
+            return None
+
+    def _runner() -> SimpleNamespace:
+        return SimpleNamespace(
+            config=SimpleNamespace(agent_id="a1"),
+            user_info={"api_key": "k"},
+            conversation_id="c1",
+            trace_buffer=[],
+            execution_options={},
+        )
+
+    def _snapshot(current_turn):
+        return PendingAgentScopeSnapshot(
+            request_id="req-kb",
+            kind="permission",
+            user_id="u1",
+            conversation_id="c1",
+            trace_id="trace-1",
+            reply_id="reply-1",
+            agent_name="GeneralAgent",
+            tool_call={},
+            agent_state={},
+            stream_state={},
+            runner_context={},
+            current_turn_knowledge_dataset_ids=current_turn,
+        )
+
+    for expected in (["kb-1"], []):
+        captured.clear()
+        pending = SimpleNamespace(snapshot=_snapshot(expected), state={})
+        await AgentScopeResumeHandler.restore_runner_execution_context(
+            _FakeAgentService(), _runner(), pending
+        )
+        assert captured["current_turn_knowledge_dataset_ids"] == expected
+
+    # 快照里就是 None（旧快照缺字段 / 落盘时未区分）时保持 None，交给 has_explicit_knowledge_context 的回落分支
+    captured.clear()
+    old_snapshot = _snapshot(None)
+    await AgentScopeResumeHandler.restore_runner_execution_context(
+        _FakeAgentService(), _runner(), SimpleNamespace(snapshot=old_snapshot, state={})
+    )
+    assert captured["current_turn_knowledge_dataset_ids"] is None
+
+
+@pytest.mark.asyncio
+async def test_permission_confirmation_snapshot_captures_current_turn_knowledge_ids(monkeypatch):
+    """挂起快照必须带上挂起那一刻的本轮知识库证据，供恢复轮原样还原。"""
+    from app.core.context import AgentContext, set_agent_context
+    from app.services.ai.runtime.agentscope import confirmations as confirmations_module
+
+    registered: dict = {}
+
+    async def _register(snapshot):
+        registered["snapshot"] = snapshot
+        return snapshot
+
+    async def _noop_prune():
+        return None
+
+    monkeypatch.setattr(confirmations_module.pending_agentscope_store, "register", _register)
+    monkeypatch.setattr(
+        confirmations_module.pending_agentscope_confirmations, "prune", _noop_prune
+    )
+
+    async def _register_once(current_turn):
+        registered.clear()
+        set_agent_context(
+            AgentContext(
+                agent_id="a1",
+                agent_name="main",
+                user_id=1,
+                current_turn_knowledge_dataset_ids=current_turn,
+            )
+        )
+        try:
+            return await confirmations_module.pending_agentscope_confirmations.register(
+                kind="permission",
+                agent=SimpleNamespace(state={}),
+                runner=SimpleNamespace(_evidence_ledger=None),
+                tools=[],
+                native_model=None,
+                tool_call={"id": "call_1", "name": "bash", "input": {}},
+                reply_id="reply-1",
+                trace_id="trace-1",
+                user_id="1",
+                conversation_id="c1",
+                agent_name="main",
+            )
+        finally:
+            set_agent_context(None)
+
+    request = await _register_once(["kb-9"])
+    assert registered["snapshot"].current_turn_knowledge_dataset_ids == ["kb-9"]
+    assert request.snapshot.current_turn_knowledge_dataset_ids == ["kb-9"]
+
+    # 落盘时不区分（None）→ 快照保持 None，不做任何猜测
+    await _register_once(None)
+    assert registered["snapshot"].current_turn_knowledge_dataset_ids is None

@@ -434,6 +434,10 @@ def resolve_bound_dataset_ids(
                 constrained = [dataset_id for dataset_id in explicit_ids if dataset_id in allowed]
                 return constrained or list(bound)
         return explicit_ids
+    # 「仅检索绑定库」：即使未传 explicit_tool_ids，也严禁落到主会话带进来的
+    # knowledge_dataset_ids / dataset_ids，必须钉死在智能体自己的绑定库上。
+    if ctx is not None and _bound_only_enabled(ctx):
+        return normalize_dataset_ids(ctx.agent_dataset_ids)
     if ctx and ctx.knowledge_dataset_ids:
         return list(ctx.knowledge_dataset_ids)
     if ctx and ctx.dataset_ids:

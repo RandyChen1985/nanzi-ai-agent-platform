@@ -7,6 +7,7 @@
     ></div>
     <div
       v-if="open"
+      data-header-popover
       class="z-50"
       :class="[
         align === 'left' ? 'origin-top-left' : 'origin-top-right',

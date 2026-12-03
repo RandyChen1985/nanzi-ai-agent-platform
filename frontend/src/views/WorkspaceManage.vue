@@ -200,11 +200,14 @@
               v-if="isPublicDir"
               class="inline-flex items-center gap-1 rounded-full border border-sky-200/80 bg-sky-50/80 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-300"
             >
-              <LockClosedIcon class="h-3 w-3" aria-hidden="true" />只读
+              <LockClosedIcon class="h-3 w-3" aria-hidden="true" />{{ scope === "admin_all" ? "公共目录" : "只读" }}
             </span>
           </div>
           <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            <template v-if="isPublicDir">平台统一维护的公共资料：所有人只读，可查看、下载或复制到我的目录。</template>
+            <template v-if="isPublicDir">
+              <template v-if="scope === 'admin_all'">平台统一维护的公共资料：普通用户只读，管理员可进入子目录维护内容。</template>
+              <template v-else>平台统一维护的公共资料：所有人只读，可查看、下载或复制到我的目录。</template>
+            </template>
             <template v-else>AI 干活时的文件都放这里：上传的资料、生成的报告、会话中间产物，都能直接打开看。</template>
           </p>
         </div>
@@ -2418,7 +2421,8 @@ const onPickFolder = (event: Event) => {
   let hidden = 0
   let reserved = 0
   for (const file of picked) {
-    const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
+    const rawRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || ""
+    const relative = rawRel || file.name
     if (isReservedTopDirPath(relative, toPrivateRoot)) {
       reserved += 1
       continue
@@ -2433,7 +2437,8 @@ const onPickFolder = (event: Event) => {
       hidden += 1
       continue
     }
-    files.push(withRelativePath(file, relative))
+    // 浏览器不支持 webkitRelativePath（或不含目录分隔符）时按普通文件入队，不伪造单段 relativePath
+    files.push(rawRel.includes("/") ? withRelativePath(file, rawRel) : file)
   }
   if (!files.length) {
     const reason =
@@ -2525,13 +2530,14 @@ const collectEntryFiles = async (
     result.reserved += 1
     return
   }
-  // 整个隐藏目录一次计数：不递归进去，否则一个 .git 能刷出上千条提示
-  if (dirName.startsWith(".")) {
-    result.hidden += 1
-    return
-  }
+  // 与 onPickFolder 保持一致：先判系统噪声目录（含 .git / node_modules），再判其他隐藏目录
   if (UPLOAD_NOISE_DIR_NAMES.has(dirName.toLowerCase())) {
     result.skipped += 1
+    return
+  }
+  // 整个隐藏目录一次计数：不递归进去，否则一个 .vscode / .github 能刷出上千条提示
+  if (dirName.startsWith(".")) {
+    result.hidden += 1
     return
   }
   const children = await readDirectoryEntries(entry.createReader())
@@ -2627,9 +2633,21 @@ watch(uploading, (now, before) => {
     const renamed = doneTasks.filter((t) => t.storedName && t.storedName !== t.name)
     refreshCurrentView(true)
     if (shouldAutoDismissUploads(snapshot.value.aggregate)) {
-      // 文件夹上传时顶层目录名对用户更有意义（「已上传 34 个文件到 website/」）
-      const folderTop = doneTasks.find((task) => task.relativePath)?.relativePath?.split("/")[0]
-      const scopeSuffix = folderTop ? `到 ${folderTop}/` : ""
+      // 文件夹上传时顶层目录名对用户更有意义（「已上传 34 个文件到 website/」）；
+      // 仅单一顶层目录时拼接目录名，拖拽多个目录时去重汇总，避免把全部数量错报到第一个目录名上。
+      const folderTops = Array.from(
+        new Set(
+          doneTasks
+            .map((task) => (task.relativePath?.includes("/") ? task.relativePath.split("/")[0] : ""))
+            .filter(Boolean),
+        ),
+      )
+      const scopeSuffix =
+        folderTops.length === 1
+          ? `到 ${folderTops[0]}/`
+          : folderTops.length > 1
+            ? `到 ${folderTops.length} 个文件夹`
+            : ""
       if (renamed.length === 1) {
         showToast(
           scopeSuffix
@@ -2663,12 +2681,17 @@ const onDragLeave = (event: DragEvent) => {
   dragDepth = Math.max(0, dragDepth - 1)
   if (dragDepth === 0) dragging.value = false
 }
+let scanningDrop = false
 const onDrop = (event: DragEvent) => {
   dragDepth = 0
   dragging.value = false
   if (!event.dataTransfer?.types.includes("Files")) return
   if (!canCreateHere.value) {
     showToast("当前目录不支持上传", "warning")
+    return
+  }
+  if (scanningDrop) {
+    showToast("正在扫描上一个拖入的文件夹，请稍候…", "info")
     return
   }
   const transfer = event.dataTransfer
@@ -2680,37 +2703,42 @@ const onDrop = (event: DragEvent) => {
   const toPrivateRoot = uploadingToPrivateRoot.value
   // 展开目录树是异步的（readEntries 分批回调），但 entry / file 已同步快照，
   // 所以这里可以安全地 await。
+  scanningDrop = true
   void (async () => {
-    const collected = await collectDroppedFiles(transfer, toPrivateRoot)
-    if (collected.emptyDirs > 0) {
-      showToast(`已跳过 ${collected.emptyDirs} 个空文件夹（浏览器读不到空目录）`, "info")
+    try {
+      const collected = await collectDroppedFiles(transfer, toPrivateRoot)
+      if (collected.emptyDirs > 0) {
+        showToast(`已跳过 ${collected.emptyDirs} 个空文件夹（浏览器读不到空目录）`, "info")
+      }
+      if (collected.reserved > 0) {
+        showToast(
+          `已跳过 ${collected.reserved} 个系统保留目录（${[...RESERVED_UPLOAD_TOP_DIR_NAMES].join(" / ")} 在列表里不可见）`,
+          "info",
+        )
+      }
+      if (collected.hidden > 0) {
+        showToast(`已跳过 ${collected.hidden} 个隐藏目录/文件（.git / .github / .env 等）`, "info")
+      }
+      if (collected.skipped > 0) {
+        showToast(`已跳过 ${collected.skipped} 个系统文件`, "info")
+      }
+      if (collected.nonFile > 0) {
+        showToast(`已忽略 ${collected.nonFile} 项非文件内容（文字 / 链接）`, "info")
+      }
+      if (!collected.files.length) {
+        const hasNotice =
+          collected.emptyDirs > 0 ||
+          collected.hidden > 0 ||
+          collected.skipped > 0 ||
+          collected.reserved > 0 ||
+          collected.nonFile > 0
+        if (!hasNotice) showToast("没有可上传的文件", "info")
+        return
+      }
+      enqueue(collected.files, targetDir)
+    } finally {
+      scanningDrop = false
     }
-    if (collected.reserved > 0) {
-      showToast(
-        `已跳过 ${collected.reserved} 个系统保留目录（${[...RESERVED_UPLOAD_TOP_DIR_NAMES].join(" / ")} 在列表里不可见）`,
-        "info",
-      )
-    }
-    if (collected.hidden > 0) {
-      showToast(`已跳过 ${collected.hidden} 个隐藏目录/文件（.git / .github / .env 等）`, "info")
-    }
-    if (collected.skipped > 0) {
-      showToast(`已跳过 ${collected.skipped} 个系统文件`, "info")
-    }
-    if (collected.nonFile > 0) {
-      showToast(`已忽略 ${collected.nonFile} 项非文件内容（文字 / 链接）`, "info")
-    }
-    if (!collected.files.length) {
-      const hasNotice =
-        collected.emptyDirs > 0 ||
-        collected.hidden > 0 ||
-        collected.skipped > 0 ||
-        collected.reserved > 0 ||
-        collected.nonFile > 0
-      if (!hasNotice) showToast("没有可上传的文件", "info")
-      return
-    }
-    enqueue(collected.files, targetDir)
   })()
 }
 

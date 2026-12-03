@@ -1938,6 +1938,7 @@ async def upload_to_workspace(
 
     stored_name = os.path.basename(target)
     written = 0
+    completed = False
     try:
         # 分块流式落盘：内存占用与文件大小无关，写盘放线程池避免大文件阻塞事件循环
         while True:
@@ -1952,28 +1953,25 @@ async def upload_to_workspace(
                 )
             await asyncio.to_thread(handle.write, chunk)
         await asyncio.to_thread(handle.flush)
+        completed = True
     except HTTPException:
-        # 超限即中止，并且不留下半截文件，也不留下这次新建的空目录
-        if not handle.closed:
-            await asyncio.to_thread(handle.close)
-        try:
-            os.remove(target)
-        except OSError:
-            pass
-        await asyncio.to_thread(_prune_created_dirs, created_dirs)
         raise
     except OSError as exc:
-        if not handle.closed:
-            await asyncio.to_thread(handle.close)
-        try:
-            os.remove(target)
-        except OSError:
-            pass
-        await asyncio.to_thread(_prune_created_dirs, created_dirs)
         raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
     finally:
         if not handle.closed:
-            await asyncio.to_thread(handle.close)
+            try:
+                handle.close()
+            except (OSError, ValueError, RuntimeError):
+                pass
+        if not completed:
+            # 无论超限(413)、IO 错误还是前端取消上传(ClientDisconnect / CancelledError)，
+            # 只要未完整落盘就必须清理半截文件与本次新建的空目录。
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+            _prune_created_dirs(created_dirs)
 
     stat = os.stat(target)
     _invalidate_usage_cache(target)

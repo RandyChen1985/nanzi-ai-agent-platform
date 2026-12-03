@@ -10,7 +10,7 @@
  * sync_tools() 本来就是整批覆盖语义，硬做局部应用会多出一条写路径、最终和凭据槽
  * 清理对不上。所以有破坏性变更时，确认框里必须说清「未勾选的项也会一起同步」。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import axios from '@/utils/axios'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
@@ -336,11 +336,22 @@ watch(
   },
   { immediate: true },
 )
+const handleDrawerKeydown = (event: KeyboardEvent) => {
+  if (!props.visible || event.key !== 'Escape' || event.defaultPrevented) return
+  event.stopPropagation()
+  emit('close')
+}
+
+// 必须用冒泡阶段：ConfirmModal 在捕获阶段先消费 Escape（preventDefault + stopPropagation），
+// 若此处用捕获阶段会先于 ConfirmModal 触发，导致按 Esc 时误关抽屉却把确认框留在屏幕上。
+onMounted(() => document.addEventListener('keydown', handleDrawerKeydown))
+onUnmounted(() => document.removeEventListener('keydown', handleDrawerKeydown))
 </script>
 
 <template>
-  <div v-if="visible" class="fixed inset-0 z-[70] flex justify-end" role="dialog" aria-modal="true" aria-labelledby="mcp-definition-changes-title">
-    <div class="absolute inset-0 bg-gray-900/30 backdrop-blur-sm" @click="emit('close')"></div>
+  <Teleport to="body">
+    <div v-if="visible" class="fixed inset-0 z-[100] flex justify-end" role="dialog" aria-modal="true" aria-labelledby="mcp-definition-changes-title">
+      <div class="absolute inset-0 bg-gray-900/30 backdrop-blur-sm" @click="emit('close')"></div>
 
     <div class="relative flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl animate-slide-in-right">
       <div class="flex items-start justify-between gap-3 border-b border-gray-100 bg-gray-50/60 p-4">
@@ -447,19 +458,19 @@ watch(
                 </button>
               </div>
 
-              <div v-if="expanded.has(item.id)" class="border-t border-gray-100 bg-gray-50/60 px-3 py-3 pl-9">
+              <div v-if="expanded.has(item.id)" class="border-t border-gray-100 bg-gray-50/60 px-3 py-3 sm:pl-9">
                 <McpDefinitionChangeDetail :change="item" />
 
-                <div v-if="item.status === 'pending' && canManage" class="mt-2 flex gap-2">
+                <div v-if="item.status === 'pending' && canManage" class="mt-2.5 grid grid-cols-2 gap-2 sm:flex">
                   <button
                     type="button"
-                    class="rounded border border-violet-300 bg-violet-600 px-2 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-wait disabled:opacity-60"
+                    class="rounded-md border border-violet-300 bg-violet-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-wait disabled:opacity-60 sm:rounded sm:px-2 sm:py-1 sm:text-[11px]"
                     :disabled="acting"
                     @click="applyChange([item.id])"
                   >应用这一项</button>
                   <button
                     type="button"
-                    class="rounded border border-gray-300 bg-white px-2 py-1 text-[11px] text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60"
+                    class="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60 sm:rounded sm:px-2 sm:py-1 sm:text-[11px]"
                     :disabled="acting"
                     @click="dismissChange([item.id])"
                   >忽略</button>
@@ -476,24 +487,24 @@ watch(
         </div>
       </div>
 
-      <div class="flex items-center gap-2 border-t border-gray-100 bg-gray-50/60 px-4 py-2.5 text-[11px]">
-        <template v-if="canManage">
+      <div class="flex flex-col gap-2 border-t border-gray-100 bg-gray-50/60 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-[11px] sm:flex-row sm:items-center sm:py-2.5">
+        <div v-if="canManage" class="flex items-center gap-2">
           <span class="text-slate-500">
             已选 <b class="text-slate-700">{{ picked.size }}</b> 项<template v-if="pickedBreaking.length">（含 <span class="text-red-600">{{ pickedBreaking.length }} 项破坏性</span>）</template>
           </span>
           <button type="button" class="text-violet-600 hover:underline" @click="pickAllPending">全选待确认</button>
           <button v-if="picked.size" type="button" class="text-slate-400 hover:underline" @click="clearPicked">清空</button>
-        </template>
-        <div v-if="canManage" class="ml-auto flex gap-2">
+        </div>
+        <div v-if="canManage" class="grid grid-cols-2 gap-2 sm:ml-auto sm:flex">
           <button
             type="button"
-            class="rounded border border-gray-300 bg-white px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded sm:py-1 sm:text-[11px]"
             :disabled="!picked.size || acting"
             @click="dismissChange(Array.from(picked))"
           >忽略所选</button>
           <button
             type="button"
-            class="rounded border border-violet-300 bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-md border border-violet-300 bg-violet-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded sm:py-1 sm:text-[11px]"
             :disabled="!picked.size || acting"
             @click="applyChange(Array.from(picked))"
           >应用所选</button>
@@ -502,4 +513,5 @@ watch(
       </div>
     </div>
   </div>
+  </Teleport>
 </template>

@@ -52,10 +52,13 @@ async def test_enabled_high_percent_uses_cache_layout():
 
 
 @pytest.mark.asyncio
-async def test_enabled_empty_conversation_stays_legacy():
-    # 空 conversation_id 不进入灰度，避免非粘性 rollout 决策。
+async def test_enabled_full_rollout_applies_without_conversation_and_partial_stays_sticky():
+    # 100% 全量开启时，无 conversation_id 的请求同样启用新布局；
+    # 部分灰度（如 50%）下空 conversation_id 不进桶，避免非粘性分流。
     runner = _StubExecutor(conversation_id="")
     with _patch_layout("enabled", 100):
+        assert await runner._using_cache_layout() is True
+    with _patch_layout("enabled", 50):
         assert await runner._using_cache_layout() is False
 
 

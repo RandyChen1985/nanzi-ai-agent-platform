@@ -179,12 +179,14 @@ const withdraw = async (record: AgentShareRecord) => {
             </p>
           </div>
 
-          <div class="flex shrink-0 gap-1.5">
+          <div
+            v-if="record.status === 'PENDING'"
+            class="flex w-full shrink-0 gap-2 pt-2 border-t border-gray-100 sm:w-auto sm:gap-1.5 sm:pt-0 sm:border-0"
+          >
             <button
-              v-if="record.status === 'PENDING'"
               type="button"
               :disabled="actingId === record.id"
-              class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+              class="w-full sm:w-auto rounded-lg border border-gray-300 px-3 py-2 sm:py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50"
               @click="withdraw(record)"
             >
               撤回

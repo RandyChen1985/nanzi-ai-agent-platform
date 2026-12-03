@@ -128,14 +128,14 @@ onMounted(() => {
 
 <template>
   <div class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex flex-wrap items-center gap-1 rounded-lg border border-gray-200 bg-gray-100/60 p-0.5 dark:border-gray-700 dark:bg-gray-800/60">
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-lg border border-gray-200 bg-gray-100/60 p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-none sm:flex-wrap dark:border-gray-700 dark:bg-gray-800/60">
         <button
           v-for="item in filters"
           :key="item.key || 'all'"
           type="button"
-          class="rounded-md px-2.5 py-1.5 text-xs font-medium transition-all"
-          :class="filter === item.key ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'"
+          class="shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-all"
+          :class="filter === item.key ? 'bg-white text-primary shadow-sm dark:bg-gray-900' : 'text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'"
           @click="load(item.key)"
         >
           {{ item.label }}
@@ -144,7 +144,7 @@ onMounted(() => {
       </div>
       <button
         type="button"
-        class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-600 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+        class="shrink-0 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-600 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
         :disabled="loading"
         @click="load()"
       >
@@ -174,8 +174,58 @@ onMounted(() => {
       <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">在「我的技能」卡片上点分享按钮，就能发给指定同事。</p>
     </div>
 
-    <div v-else class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-900">
-      <div class="overflow-x-auto">
+    <div v-else class="space-y-2.5 md:space-y-0 md:overflow-hidden md:rounded-2xl md:border md:border-gray-200 md:bg-white md:shadow-sm md:dark:border-gray-700 md:dark:bg-gray-900">
+      <!-- 移动端（<768px）我的分享卡片流：告别 6 列宽表横滑 -->
+      <div class="space-y-2.5 md:hidden">
+        <article
+          v-for="item in items"
+          :key="`m-sent-${item.id}`"
+          class="rounded-2xl border border-gray-200 bg-white p-3.5 shadow-2xs space-y-2 dark:border-gray-700 dark:bg-gray-900"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <button
+                type="button"
+                class="block max-w-full truncate text-left text-sm font-bold text-gray-900 hover:text-primary dark:text-gray-100 dark:hover:text-primary"
+                @click="emit('open-skill', item.source_skill_id)"
+              >{{ item.name }}</button>
+              <p class="mt-0.5 truncate font-mono text-[10px] text-gray-400 dark:text-gray-500">{{ item.source_skill_id }}</p>
+            </div>
+            <span
+              class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+              :class="shareStatusMeta(item.status).badgeClass"
+            >{{ shareStatusMeta(item.status).label }}</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500 dark:text-gray-400">
+            <span>接收人：<b class="font-semibold text-gray-800 dark:text-gray-200">{{ targetName(item) }}</b> <span v-if="item.target_user_name" class="text-[11px] text-gray-400">@{{ item.target_user_name }}</span></span>
+            <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ formatDateTime(item.created_at) }}</span>
+          </div>
+          <p v-if="item.accepted_skill_id" class="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+            已安装为 → {{ item.accepted_skill_id }}
+          </p>
+          <blockquote
+            v-if="item.message"
+            class="rounded-lg border-l-2 border-primary/20 bg-gray-50 px-2.5 py-1.5 text-xs text-gray-600 dark:border-primary-dark dark:bg-gray-800/70 dark:text-gray-300"
+          >{{ item.message }}</blockquote>
+          <div class="pt-0.5">
+            <button
+              v-if="item.status === 'PENDING'"
+              type="button"
+              class="w-full rounded-lg border border-red-200 py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-900/30"
+              :disabled="actingId === item.id"
+              @click="requestWithdraw(item)"
+            >
+              {{ actingId === item.id ? '处理中...' : '撤回分享' }}
+            </button>
+            <div v-else-if="item.responded_at" class="text-right text-[11px] text-gray-400 dark:text-gray-500">
+              响应于 {{ formatDateTime(item.responded_at) }}
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- 桌面端（md 及以上）保留原 6 列宽表 -->
+      <div class="hidden overflow-x-auto md:block">
         <table class="min-w-full divide-y divide-gray-200 text-left text-sm dark:divide-gray-700">
           <thead class="bg-gray-50/70 text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:bg-gray-800/70 dark:text-gray-400">
             <tr>

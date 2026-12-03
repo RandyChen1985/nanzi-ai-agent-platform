@@ -114,3 +114,28 @@ def test_admin_only_panel_stays_gated_by_role():
     source = _normalized()
 
     assert 'v-if="userInfo?.role === \'admin\'"' in source or "v-if=\"userInfo?.role === 'admin'\"" in source
+
+
+def test_token_stats_plan_a_removes_pie_chart_and_adds_multi_view_trends():
+    """方案 A：移除低信息密度环形饼图，趋势图拆为堆叠/频次/均次三视角。"""
+    source = _source()
+
+    assert "PieChart" not in source
+    assert "agentChartOption" not in source
+    assert "输入 / 输出堆叠" in source
+    assert "交互频次" in source
+    assert "均次消耗" in source
+
+
+def test_token_stats_plan_a_supports_sorting_search_export_and_records_drawer():
+    """方案 A：智能体与用户账单支持搜索、表头排序、移动端卡片、CSV 导出及逐条明细抽屉。"""
+    source = _source()
+    drawer = (ROOT / "frontend/src/components/usage/TokenRecordsDrawer.vue").read_text(encoding="utf-8")
+
+    assert "toggleAgentSort(" in source
+    assert "toggleUserSort(" in source
+    assert "exportTokenCsv" in source
+    assert "<TokenRecordsDrawer" in source
+    assert "md:hidden" in source
+    assert "/api/portal/dashboard/token-stats/records" in drawer
+

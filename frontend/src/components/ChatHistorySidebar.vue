@@ -362,7 +362,7 @@ defineExpose({ reloadShares: () => sharesPanelRef.value?.reload?.() });
     >
       <!-- Header -->
       <div
-        class="h-12 px-3.5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between bg-white/80 dark:bg-gray-900/80 backdrop-blur-md flex-shrink-0"
+        class="h-12 px-3.5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between bg-white dark:bg-gray-900 flex-shrink-0"
       >
         <div class="flex items-center gap-2">
           <button

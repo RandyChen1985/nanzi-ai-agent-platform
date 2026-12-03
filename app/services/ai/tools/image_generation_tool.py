@@ -23,7 +23,6 @@ import binascii
 import json
 import logging
 import re
-import tempfile
 import time
 import urllib.parse
 import uuid
@@ -35,11 +34,14 @@ import httpx
 
 from app.core.context import get_current_agent_context, get_execution_option
 from app.services.ai.tools.generated_file_service import (
-    publish,
+    register_artifact,
     resolve_delegation_parent_scope,
 )
 from app.services.ai.tools.tool_compat import tool
-from app.services.config_service import ConfigService
+from app.services.config_service import (
+    ConfigService,
+    resolve_effective_sandbox_policy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,9 +101,29 @@ API_FORMAT_OPENAI_IMAGES = "openai_images"
 API_FORMAT_OPENAI_CHAT = "openai_chat"
 API_FORMATS = (API_FORMAT_OPENAI_IMAGES, API_FORMAT_OPENAI_CHAT)
 
+#: 改图专用协议：``/images/edits`` 的两种叫法。
+#:
+#: 生图协议（``image_api_format``）与改图协议（``image_api_format_edit``）是两件事：
+#: 前者决定「从零画」打到哪条端点，后者决定「在原图上改」怎么把图交给上游。两条路
+#: 都可以有多个互不兼容的实现，所以必须分开配。
+#:
+#: * ``openai_images_edits``：OpenAI 官方编辑端点，``multipart/form-data`` 上传图片文件；
+#: * ``qwen_images_edits``：通义千问（百炼 qwen-image）兼容格式，JSON 的 ``input.messages``。
+API_FORMAT_EDIT_OPENAI_IMAGES = "openai_images_edits"
+API_FORMAT_EDIT_QWEN_IMAGES = "qwen_images_edits"
+#: 改图协议可选值。默认是聊天格式——升级到本版本不改变任何既有行为。
+EDIT_API_FORMATS = (
+    API_FORMAT_OPENAI_CHAT,
+    API_FORMAT_EDIT_OPENAI_IMAGES,
+    API_FORMAT_EDIT_QWEN_IMAGES,
+)
+
 DEFAULT_CONFIG: dict[str, str] = {
     SWITCH_KEY: "0",
     "image_api_format": API_FORMAT_OPENAI_IMAGES,
+    # 改图协议与改图模型：协议默认沿用聊天格式；模型留空表示跟随生图模型。
+    "image_api_format_edit": API_FORMAT_OPENAI_CHAT,
+    "image_model_edit": "",
     "image_api_base_url": "",
     "image_api_key": "",
     "image_model": "",
@@ -165,6 +187,17 @@ def normalize_api_format(raw: Any) -> str:
     """
     value = str(raw or "").strip().lower()
     return value if value in API_FORMATS else API_FORMAT_OPENAI_IMAGES
+
+
+def normalize_edit_api_format(raw: Any) -> str:
+    """把改图协议收敛成三档之一。
+
+    与生图相反，这里认不出来回落到**聊天格式**：它是唯一不依赖额外端点/插件的实现
+    （图片就放在 messages 里），也是最保守的默认值。回落成 ``/images/edits`` 会让
+    一个填错的值直接变成「每次改图都 404」，而管理员根本不知道是自己填错了。
+    """
+    value = str(raw or "").strip().lower()
+    return value if value in EDIT_API_FORMATS else API_FORMAT_OPENAI_CHAT
 
 
 def _as_bool_flag(raw: Any) -> bool:
@@ -265,7 +298,23 @@ async def load_image_generation_config() -> dict[str, Any]:
         ),
         "max_images_per_call": max_images,
         "prompt_prefix": str(raw.get("image_prompt_prefix") or "").strip(),
+        # 改图协议与改图模型：模型空串表示「跟随生图模型」，由 resolve_edit_model 回退。
+        "edit_api_format": normalize_edit_api_format(raw.get("image_api_format_edit")),
+        "edit_model": str(raw.get("image_model_edit") or "").strip(),
     }
+
+
+def resolve_edit_model(config: dict[str, Any]) -> tuple[str, str]:
+    """算出改图实际使用的模型，并说明来源：``("Qwen-Image-2.1-Turbo", "follow"|"custom")``。
+
+    「留空即跟随」是这次配置的显式语义：管理员不给改图单独指定模型时，改图应当跟着
+    生图模型走，而不是报「模型为空」。把来源一起交出去，是为了让设置页能显示
+    「跟随生图模型」还是「已单独指定」——两者在排查「改了模型怎么没生效」时完全不同。
+    """
+    custom = str(config.get("edit_model") or "").strip()
+    if custom:
+        return custom, "custom"
+    return str(config.get("model") or "").strip(), "follow"
 
 
 def _chat_completions_url(base_url: str) -> str:
@@ -572,11 +621,25 @@ async def _request_once(
     *,
     url: str,
     headers: dict[str, str],
-    body: dict[str, Any],
+    body: dict[str, Any] | None,
     timeout: float,
+    files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
+    form: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    """发一次 POST。
+
+    默认发 JSON（生图与聊天协议）；``files`` / ``form`` 非空时改发
+    ``multipart/form-data``——OpenAI 官方的 ``/images/edits`` 就只认这个格式，
+    把图片当二进制文件上传，而不是塞进 JSON 的 base64 字段。
+    """
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-        async with client.stream("POST", url, headers=headers, json=body) as response:
+        if files or form:
+            request = client.stream(
+                "POST", url, headers=headers, files=files or [], data=form or {}
+            )
+        else:
+            request = client.stream("POST", url, headers=headers, json=body)
+        async with request as response:
             if response.status_code >= 400:
                 # 原文回给模型：它看到「401 密钥无效」才能直接告诉用户去改配置，
                 # 比工具内部吞掉、只报一句「生成失败」有用得多。分类交给异常类型，
@@ -599,8 +662,10 @@ async def _post_generate(
     *,
     url: str,
     headers: dict[str, str],
-    body: dict[str, Any],
+    body: dict[str, Any] | None = None,
     timeout: float,
+    files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
+    form: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """发请求，**只在确定不会重复出图时**重试一次。
 
@@ -619,7 +684,14 @@ async def _post_generate(
     """
 
     async def _attempt() -> dict[str, Any]:
-        return await _request_once(url=url, headers=headers, body=body, timeout=timeout)
+        return await _request_once(
+            url=url,
+            headers=headers,
+            body=body,
+            timeout=timeout,
+            files=files,
+            form=form,
+        )
 
     def _timeout_error(exc: Exception, note: str = "") -> _TransientError:
         # 读/写超时：请求已经送到上游，重发会重复计费，只报错不重试。
@@ -695,6 +767,14 @@ def _images_generations_url(base_url: str) -> str:
     if base.endswith("/images/generations"):
         return base
     return f"{base}/images/generations"
+
+
+def _images_edits_url(base_url: str) -> str:
+    """拼出图像编辑接口地址（OpenAI multipart 与通义千问格式共用同一条路径）。"""
+    base = base_url.rstrip("/")
+    if base.endswith("/images/edits"):
+        return base
+    return f"{base}/images/edits"
 
 
 def _extract_image_api_payload(payload: dict[str, Any]) -> list[tuple[str, bytes, str]]:
@@ -1019,6 +1099,302 @@ async def request_image_once(
     }
 
 
+#: 改图两档 ``/images/edits`` 协议的请求体差异集中在这里，调用方只看
+#: ``request_image_edit`` 一个入口。
+_EDIT_EXT_BY_MIME = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+
+
+def _multipart_image_fields(
+    source_images: list[tuple[str, bytes]],
+) -> list[tuple[str, tuple[str, bytes, str]]]:
+    """把主图/参考图摊成 multipart 的文件字段。
+
+    字段名按 OpenAI 的数组语义：单图用 ``image``，多图必须用 ``image[]``——官方文档里
+    ``image`` 的类型是「file 或 file 数组」，数组写成 ``image[]`` 重复出现；若多图仍用
+    同名的 ``image``，多数实现只会取第一张，第二张被静默丢掉（用户拿到一张没参考到风格
+    的图，还以为模型不听话）。顺序即语义：第一张主图，其余只作参考。
+    """
+    field = "image" if len(source_images) == 1 else "image[]"
+    files: list[tuple[str, tuple[str, bytes, str]]] = []
+    for index, (mime, data) in enumerate(source_images):
+        ext = _EDIT_EXT_BY_MIME.get(mime, "png")
+        files.append((field, (f"image{index}.{ext}", data, mime)))
+    return files
+
+
+async def _request_edit_openai_images(
+    *,
+    config: dict[str, Any],
+    prompt: str,
+    source_images: list[tuple[str, bytes]],
+    api_key: str,
+    size: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """OpenAI 官方编辑端点：``multipart/form-data``，图片以文件上传。
+
+    与生图的 JSON 请求是两套完全不同的编码方式，所以单独一个函数而不是给
+    ``request_image_once`` 加分支——那边所有逻辑都建立在「body 是 JSON」之上。
+    """
+    form: dict[str, str] = {
+        "model": config["model"],
+        "prompt": prompt,
+        "n": "1",
+        # 刻意不传 response_format：GPT Image 系列（gpt-image-1/1.5/2…）在
+        # /images/edits 上不接受这个参数，传了直接 400 Unknown parameter；它们本来就
+        # 固定返回 base64。dall-e 系与兼容网关不传也能拿到 b64_json 或 url，
+        # 解析侧两种都吃（见 _extract_edit_output）。生图分支同样没有传。
+    }
+    if size:
+        form["size"] = size
+    return await _post_generate(
+        url=_images_edits_url(config["api_base_url"]),
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout,
+        files=_multipart_image_fields(source_images),
+        form=form,
+    )
+
+
+async def _request_edit_qwen_images(
+    *,
+    config: dict[str, Any],
+    prompt: str,
+    source_images: list[tuple[str, bytes]],
+    api_key: str,
+    size: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """通义千问（百炼 qwen-image）兼容格式：JSON 的 ``input.messages``。
+
+    与 OpenAI 字段是两套方言：图片放在 ``content[].image``（收 ``data:`` URL），
+    指令放在同一数组的 ``{"text": ...}``，输出尺寸写在 ``parameters.size`` 且用
+    ``宽*高``（星号，不是 ``x``）。
+    """
+    content: list[dict[str, Any]] = []
+    for mime, data in source_images:
+        content.append(
+            {"image": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}
+        )
+    content.append({"text": prompt})
+    parameters: dict[str, Any] = {
+        "n": 1,
+        # 这两个是百炼的默认行为开关：关掉水印与提示词扩写，测试与产出才可比。
+        "watermark": False,
+        "prompt_extend": False,
+    }
+    if size:
+        parameters["size"] = size.replace("x", "*")
+    return await _post_generate(
+        url=_images_edits_url(config["api_base_url"]),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        body={
+            "model": config["model"],
+            "input": {"messages": [{"role": "user", "content": content}]},
+            "parameters": parameters,
+        },
+        timeout=timeout,
+    )
+
+
+def _extract_dashscope_image_urls(payload: dict[str, Any]) -> list[str]:
+    """直连百炼原生响应时取图：``output.choices[].message.content[].image``。
+
+    走 New-API/One-API 中转时拿到的是 OpenAI 形状（``data[]``），这条用不上；但
+    「通义千问格式」这个名字意味着有人会直连百炼，多兼容一种形状比让用户对着
+    「图像模型没有返回图片」干瞪眼便宜。
+    """
+    output = payload.get("output")
+    if not isinstance(output, dict):
+        return []
+    urls: list[str] = []
+    for choice in output.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        message = choice.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for part in content or []:
+            image = part.get("image") if isinstance(part, dict) else None
+            if isinstance(image, str) and image:
+                urls.append(image)
+    return urls
+
+
+async def _extract_edit_output(payload: dict[str, Any], timeout: float) -> tuple[str, bytes]:
+    """从 ``/images/edits`` 响应里取第一张图。
+
+    两档 edits 协议共用 ``{"data": [{"b64_json"| "url"}]}`` 的形状，所以解析只有一份；
+    外链要下载，失败原因必须攒下来——此时图已经出了、钱已经花了。
+    """
+    download_errors: list[str] = []
+    for candidate_mime, candidate_data, remote in _extract_image_api_payload(payload):
+        if remote:
+            try:
+                return await _download_image_bytes(remote, timeout)
+            except _DownloadError as exc:
+                logger.warning("[edit_image] 外链图片下载失败：%s", exc)
+                download_errors.append(str(exc))
+                continue
+        return candidate_mime, candidate_data
+    # OpenAI 形状没有图时，再试百炼原生形状（直连 DashScope 的返回）
+    for remote in _extract_dashscope_image_urls(payload):
+        if remote.startswith("data:"):
+            parsed = _parse_data_url(remote)
+            if parsed:
+                return parsed
+            continue
+        try:
+            return await _download_image_bytes(remote, timeout)
+        except _DownloadError as exc:
+            logger.warning("[edit_image] 百炼返回的外链下载失败：%s", exc)
+            download_errors.append(str(exc))
+    if download_errors:
+        raise ValueError(
+            "图片已经生成，但平台没能把它取回来（"
+            + "；".join(download_errors[:2])
+            + "）。这次调用已经产生费用；请确认网关返回的图片地址能从平台服务器访问，"
+            "或把网关配置成直接返回 base64。"
+        )
+    reply = _response_text(payload)
+    raise ValueError(
+        "图像模型没有返回图片"
+        + (f"，它的回复是：{reply[:400]}" if reply else "，也没有给出说明")
+    )
+
+
+class EditProtocolError(ValueError):
+    """改图协议层的错误：文案已经翻译成「该改什么」，上层不要再用关键词二次改写。
+
+    ``preview_image_edit`` 对外层 ``ValueError`` 有一套「看起来像模型不支持改图就换模型」
+    的兜底判断（按关键词匹配异常文案）。协议层给出的精准提示（端点不存在、网关没解析
+    multipart 的 model、模型无可用渠道）若被那套判断二次包装，用户会被引导去换模型，
+    而真正该做的是改协议或改网关配置。用一个专门类型把这两类错误分开。
+    """
+
+
+def _describe_edit_upstream_error(exc: ImageUpstreamError, api_format: str) -> str | None:
+    """把 edits 端点的上游错误翻译成「该改什么」的话。
+
+    通用文案（``ImageUpstreamError``）已经区分了 401/404/429/5xx，但改图这条路上有三类
+    错误特别容易误导人，值得单独说清：网关没解析出 multipart 的 model（看着像参数没填）、
+    上游根本没有 ``/images/edits`` 端点（看着像模型不支持）、模型没有可用渠道。
+
+    **认不出就返回 None**，不要硬翻译成协议问题：``do_request_failed`` / ``unsupported``
+    这类是「模型不能吃图输入」，上层 ``preview_image_edit`` 会把它引导到「换一个模型」。
+    若这里也包成协议错误，那条引导就永远走不到，用户会一直去翻协议配置。
+    """
+    text = str(exc)
+    lowered = text.lower()
+    if api_format == API_FORMAT_EDIT_OPENAI_IMAGES and (
+        "未指定模型名称" in text
+        or "model name cannot be empty" in lowered
+        or "model name not specified" in lowered
+    ):
+        return (
+            f"改图接口没有收到模型名（HTTP {exc.status_code}）：请求已按 OpenAI 原生格式"
+            f"以 multipart 上传，但网关似乎没有解析出 model 字段。请升级网关，"
+            f"或把「改图协议」改用「OpenAI 聊天格式」。原文：{exc.body[:300]}"
+        )
+    if "panic detected" in lowered or "new_api_panic" in lowered:
+        # 网关适配器在「这个模型不走这条改图协议」时会空指针崩掉（实测见过），
+        # 500 原文对用户毫无意义，必须翻译成「换个协议或换模型」。
+        return (
+            f"网关处理这次改图请求时内部报错（HTTP {exc.status_code}）："
+            f"多半是这个模型不支持该改图协议。请换一个能吃图输入的模型、"
+            f"或把「改图协议」改用其它档位；反复出现请让网关管理员确认渠道配置。"
+            f"原文：{exc.body[:300]}"
+        )
+    if api_format == API_FORMAT_EDIT_QWEN_IMAGES and (
+        "无可用渠道" in text or "no available channel" in lowered
+    ):
+        return (
+            f"该改图模型在当前分组下没有可用渠道（HTTP {exc.status_code}）："
+            f"通义千问格式需要网关为这个模型启用对应渠道（任务插件）。"
+            f"请让管理员在网关侧配置，或改用其它改图协议。原文：{exc.body[:300]}"
+        )
+    if exc.status_code == 404:
+        return (
+            f"该地址没有图像编辑端点（HTTP 404）：请确认 API 地址拼起来是 "
+            f"「{{地址}}/images/edits」，且该网关/上游确实实现了这个端点。"
+            f"原文：{exc.body[:300]}"
+        )
+    return None
+
+
+async def request_image_edit(
+    *,
+    config: dict[str, Any],
+    prompt: str,
+    source_images: list[tuple[str, bytes]],
+    api_key: str,
+    size: str = "",
+) -> dict[str, Any]:
+    """按 ``config['edit_api_format']`` 发一次改图请求，返回 ``{mime, data, model, ...}``。
+
+    三档协议的分派点：聊天格式复用生图那条「图片塞 messages」的路径，两档
+    ``/images/edits`` 分别走 multipart 与通义千问 JSON。调用方（``edit_image`` 工具与
+    「测试改图」）只关心结果，不关心用哪条协议。
+
+    ``size`` 留空表示跟随原图比例——这是改图的常规用法；三档协议下都由调用方决定传不传。
+    """
+    if not source_images:
+        raise ValueError("改图必须提供原图")
+
+    fmt = normalize_edit_api_format(config.get("edit_api_format"))
+    timeout = float(config["timeout"])
+    started = time.monotonic()
+
+    if fmt == API_FORMAT_OPENAI_CHAT:
+        result = await request_image_once(
+            config={**config, "api_format": API_FORMAT_OPENAI_CHAT},
+            prompt=prompt,
+            size=size,
+            api_key=api_key,
+            source_images=source_images,
+        )
+        return {**result, "api_format": fmt}
+
+    try:
+        if fmt == API_FORMAT_EDIT_OPENAI_IMAGES:
+            payload = await _request_edit_openai_images(
+                config=config,
+                prompt=prompt,
+                source_images=source_images,
+                api_key=api_key,
+                size=size,
+                timeout=timeout,
+            )
+        else:
+            payload = await _request_edit_qwen_images(
+                config=config,
+                prompt=prompt,
+                source_images=source_images,
+                api_key=api_key,
+                size=size,
+                timeout=timeout,
+            )
+    except ImageUpstreamError as exc:
+        hint = _describe_edit_upstream_error(exc, fmt)
+        if hint is None:
+            # 非协议特异的报错（模型不能吃图输入、鉴权、限流…）原样抛出，
+            # 让 preview_image_edit 按「能力问题 / 连通性问题」去引导。
+            raise
+        raise EditProtocolError(hint) from exc
+
+    mime, data = await _extract_edit_output(payload, timeout)
+    return {
+        "mime": mime or "image/png",
+        "data": data,
+        "model": str(payload.get("model") or "").strip(),
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "usage": _normalize_upstream_usage(payload.get("usage")),
+        "api_format": fmt,
+    }
+
+
 async def _publish_image(
     mime: str,
     data: bytes,
@@ -1027,7 +1403,13 @@ async def _publish_image(
     index: int,
     requested_size: str,
 ) -> dict[str, Any]:
-    """落盘并登记成产物，返回给模型/前端看的图片描述。"""
+    """把图片写进用户工作区并登记成产物，返回给模型/前端看的描述。
+
+    刻意**直接写** ``<工作区>/<user_key>/generated/``，而不是「先落临时文件再复制」：
+    产物登记（``register_artifact``）本来就只写一条指向工作区文件的元信息、不复制内容，
+    先复制一遍纯属多一次 IO。更要紧的是文件名不带随机前缀——返回值里的 ``path``
+    模型能原样复述，下一次改图或沙箱脚本可以直接用它，不必再走一遍 HTTP 下载。
+    """
     extension = ".png"
     if "jpeg" in mime or "jpg" in mime:
         extension = ".jpg"
@@ -1041,31 +1423,82 @@ async def _publish_image(
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     filename = f"generated-image-{stamp}-{index + 1}-{uuid.uuid4().hex[:6]}{extension}"
 
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix=extension, delete=False) as handle:
-            handle.write(data)
-            tmp_path = Path(handle.name)
+    from app.services.ai.runtime.agentscope.workspace import (
+        resolve_workspace_root,
+        resolve_workspace_user_key,
+    )
 
+    user_name = (getattr(context, "user_dimensions", None) or {}).get("user_name")
+    try:
+        root = Path(await resolve_workspace_root()).resolve()
+        user_key = resolve_workspace_user_key(
+            user_id=getattr(context, "user_id", None),
+            user_name=user_name,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"无法定位用户工作区：{_error_text(exc)}") from exc
+    if not user_key:
+        raise ValueError("无法确认当前用户的工作区，图片不能保存。")
+
+    target_dir = root / user_key / "generated"
+    await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
+    target = target_dir / filename
+    # 同一秒、同一 index、同一 6 位随机仍可能撞名（概率极低）；撞了就换后缀，
+    # 绝不覆盖用户已有的成品。
+    suffix = 1
+    while await asyncio.to_thread(target.exists):
+        target = target_dir / f"{Path(filename).stem}-{suffix}{extension}"
+        suffix += 1
+
+    await asyncio.to_thread(target.write_bytes, data)
+    try:
         parent_conversation_id, parent_trace_id, _run_id = resolve_delegation_parent_scope(
             context
         )
-        artifact = await publish(
-            tmp_path,
-            filename,
+        artifact = await register_artifact(
+            source_path=target,
+            filename=target.name,
             owner_user_id=context.user_id,
-            user_name=(getattr(context, "user_dimensions", None) or {}).get("user_name"),
+            artifact_type="image",
             conversation_id=getattr(context, "conversation_id", None),
             parent_conversation_id=parent_conversation_id,
             parent_trace_id=parent_trace_id,
-            artifact_type="image",
         )
-    finally:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:  # pragma: no cover - 清理失败不影响出图结果
-                logger.warning("[generate_image] 临时文件清理失败: %s", tmp_path)
+    except Exception:
+        # 登记失败就别在工作区留一个「磁盘上能看到、产物列表里却没有」的孤儿文件
+        try:
+            await asyncio.to_thread(target.unlink, True)
+        except OSError:  # pragma: no cover - 清理失败不影响错误上抛
+            logger.warning("[image_generation] 清理未登记图片失败: %s", target)
+        raise
+
+    rel_path = f"generated/{target.name}"
+    full_path = str(target)
+    host_path: str | None = None
+    try:
+        from app.services.ai.runtime.agentscope.workspace import (
+            DOCKER_WORKSPACE_LOGICAL_ROOT,
+            SANDBOX_POLICY_DOCKER,
+            SANDBOX_POLICY_K8S,
+            resolve_sandbox_logical_root,
+        )
+
+        policy_values = await ConfigService.get_many(
+            {"sandbox_policy": "local"}
+        )
+        policy = resolve_effective_sandbox_policy(
+            policy_values.get("sandbox_policy"), "local"
+        )
+        if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
+            logical_root = (
+                await resolve_sandbox_logical_root(policy) or DOCKER_WORKSPACE_LOGICAL_ROOT
+            )
+            full_path = f"{logical_root.rstrip('/')}/{rel_path}"
+            host_path = str(target)
+        # e2b / ssh 只同步技能副本、不挂载用户工作区：沙箱里本来就没有这个文件，
+        # 给逻辑路径是假的「能打开」，所以回宿主绝对路径，并在 hint 里说明。
+    except Exception:  # noqa: BLE001 - 策略读不到就按 local 处理，不影响出图
+        logger.warning("[image_generation] 读取沙箱策略失败，full_path 按宿主路径返回")
 
     width, height = _image_dimensions(data)
     parsed_ok = bool(width and height)
@@ -1082,8 +1515,18 @@ async def _publish_image(
         "size": artifact.size or len(data),
         "width": width,
         "height": height,
+        # 工作区相对路径：模型可原样复述，也能直接当 edit_image 的 image 参数
+        # （_read_source_image 会把相对路径拼到当前用户工作区下）。
+        "path": rel_path,
+        # 完整路径必须按**当前执行环境**给，否则沙箱里打不开：docker/k8s 把宿主用户
+        # 工作区挂到 /workspace，容器内看不到宿主绝对路径；local 策略反过来，Bash 就在
+        # 宿主机上。统一走 resolve_sandbox_logical_root，别在这里硬编码 /workspace。
+        "full_path": full_path,
         "download_url": artifact.download_url,
     }
+    if host_path and host_path != full_path:
+        # 沙箱策略下才有两个地址：full_path 是容器里能打开的，host_path 是服务器上的真实位置
+        payload["host_path"] = host_path
     if not parsed_ok:
         payload["size_estimated"] = True
     # requested_size 为空表示「没指定尺寸、跟随原图」，这时不存在「要的和给的不一致」。
@@ -1301,6 +1744,14 @@ async def generate_image(
         "hint": (
             "图片已保存为平台产物。请在最终回答里用 markdown 图片语法引用 download_url "
             "（形如 ![描述](download_url)），不要改写或猜测这个地址。"
+            "每张图的 path 是相对**用户工作区根**的路径（generated/ 开头），"
+            "不是相对当前会话目录 sessions/<id>/；模型别自己往前面拼目录。"
+            "后续要用别的工具或脚本处理这张图，直接传这个 path，不要去拼文件名。"
+            "full_path 是当前执行环境里能直接打开的完整路径（local 下是服务器绝对路径，"
+            "docker/k8s 下是 /workspace 挂载路径）；host_path 只在两者不同时给出。"
+            "只有 local / docker / k8s 会挂载用户工作区，e2b 与 ssh 沙箱内看不到这些文件。"
+            "回答末尾为每张图另起一行写「文件：<path>」（用返回值里的 path 原文，"
+            "不要写 full_path——那会把服务器内部路径暴露给终端用户），让用户知道文件在哪。"
         ),
     }
     mismatched = [img["actual_size"] for img in images if img.get("actual_size")]
@@ -1553,6 +2004,11 @@ async def edit_image(
             ),
         }
 
+    # 改图模型留空时跟随生图模型：把回退后的值写回 config，后面的「缺哪项」检查与
+    # 请求体都用同一份口径，避免出现「生图模型配了、改图却报缺模型」的鬼故事。
+    edit_model, _ = resolve_edit_model(config)
+    config = {**config, "model": edit_model}
+
     missing = [
         label
         for key, label in _FIELD_LABELS.items()
@@ -1650,7 +2106,7 @@ async def edit_image(
     # 叠到改图的指令上会跟「保持主体不变」打架——用户要的是改一处，
     # 不是让整张图被重新描述一遍。改图的指令就是 instruction 本身。
     try:
-        generated = await request_image_once(
+        generated = await request_image_edit(
             config=config,
             prompt=text,
             size=target_size,
@@ -1717,8 +2173,12 @@ async def edit_image(
         ),
         "note": (
             "这是基于原图修改的结果，原图没有被覆盖。"
+            "path 是相对用户工作区根的路径，不是相对 sessions/<id>/。"
             "用 markdown 图片语法引用 download_url，并说明改了什么、什么没变。"
-            "若这张还要接着改，把它的 download_url 作为下一次 image 参数传进来。"
+            "若这张还要接着改，把它的 path（工作区相对路径）作为下一次 image 参数传进来，"
+            "比 download_url 少一次下载；需要完整路径时用 full_path。"
+            "回答末尾另起一行写「文件：<path>」（只写 path，不要写 full_path），"
+            "让用户知道文件在哪。"
         ),
     }
     if published.get("actual_size"):
@@ -1890,6 +2350,7 @@ async def preview_image_edit(
     api_format: str | None = None,
     enabled: bool | None = None,
     timeout_seconds: float | None = None,
+    fallback_model: str | None = None,
 ) -> dict[str, Any]:
     """「系统设置 → 图像生成 → 测试改图」用的一次性调用：**不落盘、不发布产物**。
 
@@ -1899,6 +2360,9 @@ async def preview_image_edit(
 
     用内置样图，指令固定为换背景——改动肉眼可验。错误按「是不是改图能力问题」分成
     两类回给设置页：能力问题要引导去换模型，其余按普通连通性错误处理。
+
+    返回值里 ``api_format`` 是**实际生效**的改图协议，``model_source`` 说明改图模型是
+    「跟随生图」还是「单独指定」——设置页靠这两项说清「这次到底按哪套配置跑的」。
     """
     config = _apply_preview_overrides(
         await load_image_generation_config(),
@@ -1913,13 +2377,29 @@ async def preview_image_edit(
     effective_base = str(base_url or "").strip().rstrip("/") or config["api_base_url"]
     if not effective_base:
         raise ValueError("请先填写 API 地址")
-    effective_model = str(model or "").strip() or config["model"]
+    # 模型同样支持「界面上改了还没保存就测」，三种入参必须分开处理：
+    #   model=None      → 界面没动这一项，按库里配置走（含「跟随」回退）；
+    #   model="xxx"     → 界面指定了模型（含从列表选的），用它；
+    #   model=""（空串）→ 界面点了「跟随生图」但还没保存，用界面上当前的生图模型回退。
+    # 少了第三种就会踩坑：库里原先配了自定义改图模型，界面清空后测试仍用旧模型，
+    # 结果徽标还显示「改图指定」，用户会以为自己的清空没生效。
+    requested_model = None if model is None else str(model).strip()
+    if requested_model:
+        effective_model, model_source = requested_model, "custom"
+    elif model is not None:
+        effective_model = str(fallback_model or "").strip() or config["model"]
+        model_source = "follow"
+    else:
+        effective_model, model_source = resolve_edit_model(config)
     if not effective_model:
-        raise ValueError("请先填写或选择图像模型")
+        raise ValueError("请先填写或选择图像模型（改图模型留空时会跟随生图模型）")
 
-    # 与 edit_image 一致：改图固定走聊天接口。入参留着只为兼容调用方，
-    # 传什么都不影响——格式配置管生图，管不到改图。
-    effective_format = API_FORMAT_OPENAI_CHAT
+    # 协议三档都真正生效：测的就是界面上选的那一档。认不出的值忽略（与测试生成同口径），
+    # 否则一次手滑就把测试结论换成另一条端点的。
+    effective_format = config["edit_api_format"]
+    raw_format = str(api_format or "").strip()
+    if raw_format in EDIT_API_FORMATS:
+        effective_format = raw_format
 
     raw_key = str(api_key or "").strip()
     if raw_key and "****" in raw_key:
@@ -1934,18 +2414,22 @@ async def preview_image_edit(
     instruction = "把背景换成浅蓝色，主体保持不变"
 
     try:
-        generated = await request_image_once(
+        generated = await request_image_edit(
             config={
                 **config,
                 "api_base_url": effective_base,
                 "model": effective_model,
-                "api_format": effective_format,
+                "edit_api_format": effective_format,
             },
             prompt=instruction,
             size=target_size,
             api_key=effective_key,
             source_images=[("image/png", sample)],
         )
+    except EditProtocolError:
+        # 协议层已经翻译过（端点不存在 / 网关没解析 multipart / 无可用渠道），
+        # 再进下面的关键词判断只会把它改写成「换个模型」，把排查方向带偏。
+        raise
     except (_TransientError, PermissionError, ValueError) as exc:
         message = str(exc)
         lowered = message.lower()
@@ -1992,6 +2476,9 @@ async def preview_image_edit(
         "size": f"{width}x{height}" if width and height else "跟随原图",
         "model": generated["model"] or effective_model,
         "api_format": effective_format,
+        # 模型来源：follow=跟随生图模型，custom=单独指定。设置页据此显示徽标，
+        # 排查「换了改图模型怎么没生效」时这是第一眼要看的东西。
+        "model_source": model_source,
         "bytes": len(data),
         "elapsed_ms": generated["elapsed_ms"],
         "instruction": instruction,

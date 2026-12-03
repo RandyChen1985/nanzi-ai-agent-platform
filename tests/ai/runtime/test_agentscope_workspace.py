@@ -1,5 +1,5 @@
-import json
 import os
+import re
 from unittest.mock import AsyncMock
 
 import pytest
@@ -42,6 +42,55 @@ def test_resolve_workspace_user_key_uses_name_and_id():
 def test_resolve_workspace_user_key_falls_back_to_id_only():
     key = resolve_workspace_user_key(user_id="user/1", user_name=None)
     assert key == "user_1"
+
+
+def test_resolve_workspace_user_key_is_stable_for_cjk_only_name():
+    """纯中文 user_name 清洗后为空，必须落**稳定**占位而不是随机后缀。
+
+    随机兜底会让同一用户每个会话/定时任务都落到新的 ``user_<random>__<id>``
+    目录：沙箱缓存键（含 workdir）永不命中、每次重建容器，磁盘上的技能副本与
+    sessions 目录只增不减，用户自己也看不到上一轮的 docs/uploads。
+    """
+    first = resolve_workspace_user_key(user_id=42, user_name="张三")
+    second = resolve_workspace_user_key(user_id=42, user_name="张三")
+
+    assert first == second
+    assert re.fullmatch(
+        rf"user_[0-9a-f]{{8}}{WORKSPACE_USER_KEY_SEP}42", first
+    ), first
+
+
+def test_resolve_workspace_user_key_distinguishes_different_cjk_names():
+    zhangsan = resolve_workspace_user_key(user_id=42, user_name="张三")
+    lisi = resolve_workspace_user_key(user_id=43, user_name="李四")
+
+    # 占位不能退化成常量：否则所有中文账号的目录前缀都一样，只剩 id 后缀可区分
+    assert zhangsan.split(WORKSPACE_USER_KEY_SEP)[0] != lisi.split(
+        WORKSPACE_USER_KEY_SEP
+    )[0]
+
+
+def test_resolve_workspace_user_key_keeps_ascii_part_when_mixed_with_cjk():
+    # 清洗后还有合法字符就走原名（既有行为不变），不引入哈希
+    key = resolve_workspace_user_key(user_id=42, user_name="张三丰abc")
+    assert key == f"abc{WORKSPACE_USER_KEY_SEP}42"
+
+
+def test_resolve_workspace_user_key_does_not_normalize_underscores():
+    """下划线是名字的**合法内容**，不得被归一化/折叠。
+
+    ``WORKSPACE_USER_KEY_SEP`` 恰好就是 ``"__"``，但全链路没有任何按它反向解析的
+    代码——user_key 自始至终只当不透明字符串用（拼路径、拼缓存键、拼容器/Pod 名）。
+    这条用例锁住「不做归一化」这个前提：若将来有人为了「让目录名好看」加一段
+    ``strip("_")`` / ``re.sub("_+", "_")`` / 按 ``__`` 拆分的逻辑，``zhang__san``
+    与 ``zhang_san`` 就会并成同一个键，两个人悄悄共用一个工作区。
+    """
+    doubled = resolve_workspace_user_key(user_id=42, user_name="zhang__san")
+    single = resolve_workspace_user_key(user_id=42, user_name="zhang_san")
+
+    assert doubled == f"zhang__san{WORKSPACE_USER_KEY_SEP}42"
+    assert single == f"zhang_san{WORKSPACE_USER_KEY_SEP}42"
+    assert doubled != single
 
 
 @pytest.mark.asyncio
@@ -3260,81 +3309,16 @@ async def test_e2b_workspace_uses_page_overrides_and_falls_back_for_masked_key(m
     assert kwargs["timeout_seconds"] == 45
 
 
-def _write_session_skill(root, dirname, *, body="v1", name=None):
-    """造一个最小技能源目录，用于会话预铺用例。"""
-    skill_dir = root / dirname
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    front = f"name: {name}\n" if name else ""
-    (skill_dir / "SKILL.md").write_text(
-        f"---\n{front}description: demo\n---\nbody {body}\n",
-        encoding="utf-8",
-    )
-    return skill_dir
-
-
-def _seed_session_skills(workdir, paths, **kwargs):
-    from app.services.ai.runtime.agentscope.workspace import _preseed_session_skills
-
-    _preseed_session_skills(str(workdir), [str(path) for path in paths], **kwargs)
-
-
-def _seed_skill_dirs(workdir):
-    """平台快照目录（``skills/.seed``）里的技能条目。"""
-    seed_dir = workdir / "skills" / ".seed"
-    if not seed_dir.is_dir():
-        return []
-    return sorted(
-        path.name
-        for path in seed_dir.iterdir()
-        if path.is_dir() and not path.name.startswith(".")
-    )
-
-
-def _ledger(workdir):
-    """平台账本（会话根，刻意不在 ``skills/`` 里）。"""
-    path = workdir / ".session_skills.json"
-    if not path.is_file():
-        return {}
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 # ── 预铺之后 AgentScope 不得再把技能拷一遍 ──────────────────────────
-
-
-def test_agentscope_initialize_double_copies_when_handed_skill_paths(tmp_path):
-    """机制：把 ``skill_paths`` 交给宿主 ``LocalWorkspace.initialize()`` 就会拷第二遍。
-
-    平台预铺只写自己的账本（会话根 ``.session_skills.json``），而 AgentScope 的 hash
-    跳过读的是 ``skills/.seed/.index``——平台从不写它，于是它认为快照是空的；按
-    frontmatter name 算出的目录名已被平台占着，只能改名 ``<name>_1`` 再完整复制一份
-    （实测每会话 21 → 43 个技能目录、1.6MB → 3.2MB）。本用例钉住这个机制，配合下面的
-    构造契约一起防回归。
-    """
-    import asyncio
-
-    from agentscope.workspace import LocalWorkspace
-
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "brainstorming", name="头脑风暴")
-    workdir = tmp_path / "session"
-    _seed_session_skills(workdir, [skill])
-
-    asyncio.run(
-        LocalWorkspace(workdir=str(workdir), skill_paths=[str(skill)]).initialize()
-    )
-
-    assert _seed_skill_dirs(workdir) == ["头脑风暴", "头脑风暴_1"], (
-        "传了 skill_paths 却只有一份：AgentScope 的跳过口径变了，"
-        "需要重新核对平台侧为什么不再产生 <name>_1"
-    )
 
 
 def test_host_local_workspace_is_built_without_skill_paths():
     """契约：宿主 ``LocalWorkspace`` 一律用 ``skill_paths=[]`` 构造。
 
-    技能已由 :func:`_preseed_session_skills` 真实复制进 ``skills/.seed``，再传路径只会
-    多出上面那个用例演示的整份冗余拷贝。两个构造点（:func:`get_local_workspace` 与沙箱
-    降级用的 host-only 路径）都必须守住这条，否则每个新会话的技能磁盘 IO 直接翻倍。
+    会话技能副本已不再物化（见 :func:`get_local_workspace`）；若把 ``skill_paths`` 传给
+    ``LocalWorkspace.initialize``，AgentScope 仍会按自己的 ``.seed/.index`` 判重并做一遍全量
+    复制，等于把「每会话一份副本」的成本又付一次。两个构造点（:func:`get_local_workspace`
+    与沙箱降级用的 host-only 路径）都必须守住这条。
     """
     import inspect
     import re
@@ -3350,252 +3334,3 @@ def test_host_local_workspace_is_built_without_skill_paths():
         )
 
 
-def test_preseed_parallel_copy_keeps_dedupe_and_name_conflict_rules(tmp_path):
-    """并发落盘不得改变规划口径：同名技能各占一个目录、同内容技能只留一份。
-
-    这一段原先是「串行循环边算边拷」，改成「串行规划 + 线程池落盘」后最容易出的错，是
-    规划期没把本批次已占用的目录名/哈希算进影子集合——那样两个同名技能会抢同一个目标
-    目录（后拷的覆盖先拷的），或同内容的第二个技能被再拷一份出来。
-    """
-    source = tmp_path / "public"
-    first = _write_session_skill(source, "alpha", name="同名", body="v1")
-    second = _write_session_skill(source, "beta", name="同名", body="v2")
-    duplicate = _write_session_skill(source, "gamma", name="同名", body="v1")
-
-    workdir = tmp_path / "session"
-    _seed_session_skills(workdir, [first, second, duplicate])
-
-    assert _seed_skill_dirs(workdir) == ["同名", "同名_1"]
-    ledger = _ledger(workdir)["skills"]
-    assert ledger["同名"]["skill_id"] == "alpha"
-    assert ledger["同名_1"]["skill_id"] == "beta"
-    assert ledger["同名_1"]["skill_name"] == "同名 (1)"
-
-
-def test_materialize_skill_copies_isolates_single_task_failure(tmp_path):
-    """线程池里一个技能失败不能连累同批次其它技能（等价于串行的 per-skill ``continue``）。"""
-    from app.services.ai.runtime.agentscope.workspace import (
-        _SkillCopyTask,
-        _materialize_skill_copies,
-    )
-
-    source = tmp_path / "public"
-    good = _write_session_skill(source, "good", name="好技能")
-    bad = _write_session_skill(source, "bad", name="坏技能")
-
-    seed = tmp_path / "seed"
-    seed.mkdir()
-    # 目标父路径被一个普通文件占着：copytree 必然失败，用来模拟"某一个技能拷不动"
-    blocker = tmp_path / "blocker"
-    blocker.write_text("not a directory", encoding="utf-8")
-
-    tasks = [
-        _SkillCopyTask("new", str(good), str(seed / "好技能"), "好技能", "h1", "good", "好技能"),
-        _SkillCopyTask("new", str(bad), str(blocker / "坏技能"), "坏技能", "h2", "bad", "坏技能"),
-    ]
-    outcomes = _materialize_skill_copies(tasks)
-
-    assert outcomes[0] is None
-    assert isinstance(outcomes[1], str) and outcomes[1]
-    assert (seed / "好技能" / "SKILL.md").is_file()
-
-
-def _write_partition(workdir, name, *, partition="default"):
-    """造一个 AgentScope 装备出来的分区（带它自己的 ``.index``）。"""
-    part = workdir / "skills" / partition
-    skill_dir = part / name
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    (skill_dir / "SKILL.md").write_text("partition copy", encoding="utf-8")
-    (part / ".index").write_text("{}", encoding="utf-8")
-    return part
-
-
-def test_preseed_writes_seed_and_session_root_ledger(tmp_path):
-    """快照落 ``.seed``（AgentScope 的 seed 模板），账本落会话根、不进 ``skills/``。"""
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "brainstorming", name="头脑风暴")
-    workdir = tmp_path / "session"
-
-    _seed_session_skills(workdir, [skill])
-
-    assert _seed_skill_dirs(workdir) == ["头脑风暴"]
-    assert not (workdir / "skills" / ".skills").exists()
-    assert _ledger(workdir)["skills"]["头脑风暴"]["skill_id"] == "brainstorming"
-
-
-def test_preseed_replaces_same_origin_skill_in_place(tmp_path):
-    """技能改版就地替换：否则旧副本会以 <name>_1 留在快照里，模型同时看到两份。"""
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "brainstorming", name="头脑风暴")
-    workdir = tmp_path / "session"
-
-    _seed_session_skills(workdir, [skill])
-    assert _seed_skill_dirs(workdir) == ["头脑风暴"]
-
-    (skill / "SKILL.md").write_text(
-        "---\nname: 头脑风暴\ndescription: demo\n---\nbody v2 is longer\n",
-        encoding="utf-8",
-    )
-    _seed_session_skills(workdir, [skill])
-
-    assert _seed_skill_dirs(workdir) == ["头脑风暴"]
-    seeded_md = (workdir / "skills" / ".seed" / "头脑风暴" / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
-    assert "body v2 is longer" in seeded_md
-    assert _ledger(workdir)["skills"]["头脑风暴"]["skill_id"] == "brainstorming"
-
-
-def test_preseed_backfills_skill_id_for_unchanged_skill(tmp_path):
-    """老账本没有 skill_id：内容未变时也要补上，否则以后改版仍会继续堆副本。"""
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "alpha", name="alpha")
-    workdir = tmp_path / "session"
-    _seed_session_skills(workdir, [skill])
-
-    ledger_path = workdir / ".session_skills.json"
-    blob = json.loads(ledger_path.read_text(encoding="utf-8"))
-    blob["skills"]["alpha"]["skill_id"] = ""
-    ledger_path.write_text(json.dumps(blob, ensure_ascii=False), encoding="utf-8")
-
-    _seed_session_skills(workdir, [skill])
-
-    blob = json.loads(ledger_path.read_text(encoding="utf-8"))
-    assert blob["skills"]["alpha"]["skill_id"] == "alpha"
-
-
-def test_preseed_migrates_flat_layout_into_seed(tmp_path):
-    """老会话是平铺布局：平台自己搬进 ``.seed`` 并清掉旧账本，AgentScope 就不必再迁移。
-
-    这里故意用一条**对不上内容**的老账本（``hash`` 是编的）验证边界：搬移照常完成、不抛
-    异常；因为既没命中哈希也拿不到 ``skill_id``，技能会多留一份 ``alpha_1`` 副本——这是
-    "账本损坏只能重建"的已知代价。内容能对上的正常路径见
-    ``test_preseed_migrates_flat_layout_with_real_legacy_ledger``。
-    """
-    workdir = tmp_path / "session"
-    flat = workdir / "skills" / "alpha"
-    flat.mkdir(parents=True)
-    (flat / "SKILL.md").write_text(
-        "---\nname: alpha\ndescription: demo\n---\nbody\n", encoding="utf-8"
-    )
-    legacy_index = workdir / "skills" / ".skills"
-    legacy_index.write_text(
-        json.dumps({"skills": {"alpha": {"hash": "old", "skill_name": "alpha"}}}),
-        encoding="utf-8",
-    )
-
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "alpha", name="alpha")
-    _seed_session_skills(workdir, [skill])
-
-    assert not flat.exists()
-    assert not legacy_index.exists()
-    assert (workdir / "skills" / ".seed" / "alpha" / "SKILL.md").is_file()
-    assert (workdir / "skills" / ".seed" / "alpha_1" / "SKILL.md").is_file()
-
-
-def test_preseed_reads_legacy_ledger_for_unchanged_skill(tmp_path):
-    """老账本还在 ``skills/.skills``：要读得回来，别把已铺技能当成新增再复制一份。"""
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "alpha", name="alpha")
-    workdir = tmp_path / "session"
-    _seed_session_skills(workdir, [skill])
-
-    # 还原成老会话的样子：账本在 skills/.skills，技能内容不变
-    ledger = json.loads((workdir / ".session_skills.json").read_text(encoding="utf-8"))
-    (workdir / "skills" / ".skills").write_text(
-        json.dumps(ledger, ensure_ascii=False), encoding="utf-8"
-    )
-    (workdir / ".session_skills.json").unlink()
-
-    _seed_session_skills(workdir, [skill])
-
-    assert _seed_skill_dirs(workdir) == ["alpha"]
-    assert _ledger(workdir)["skills"]["alpha"]["skill_id"] == "alpha"
-
-
-def test_preseed_drops_stale_partition_when_snapshot_changes(tmp_path):
-    """分区是 ``.seed`` 的整份副本：快照一变它就过期，平台顺手删掉（当前无人读，只省磁盘）。"""
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "alpha", name="alpha")
-    workdir = tmp_path / "session"
-    _seed_session_skills(workdir, [skill])
-    partition = _write_partition(workdir, "alpha")
-    assert (partition / ".index").is_file()
-
-    (skill / "SKILL.md").write_text(
-        "---\nname: alpha\ndescription: demo\n---\nbody v2\n", encoding="utf-8"
-    )
-    _seed_session_skills(workdir, [skill])
-
-    assert not partition.exists()
-
-
-def test_preseed_keeps_partition_when_nothing_changes(tmp_path):
-    """没有任何变化时保持幂等：不重写账本，也不动 AgentScope 的分区。"""
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "alpha", name="alpha")
-    workdir = tmp_path / "session"
-    _seed_session_skills(workdir, [skill])
-    partition = _write_partition(workdir, "alpha")
-    ledger_path = workdir / ".session_skills.json"
-    before = ledger_path.read_text(encoding="utf-8")
-
-    _seed_session_skills(workdir, [skill])
-
-    assert partition.exists()
-    assert ledger_path.read_text(encoding="utf-8") == before
-
-
-
-def test_preseed_migrates_flat_layout_with_real_legacy_ledger(tmp_path):
-    """最真实的存量形态：平铺 + 老账本（hash 真实、缺 skill_id）。
-
-    搬进 ``.seed`` 后差集应命中同一内容 → 回填 skill_id，且**不产生** ``<name>_1`` 副本。
-    """
-    import shutil
-
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "alpha", name="alpha")
-    workdir = tmp_path / "session"
-    _seed_session_skills(workdir, [skill])
-
-    # 还原成老会话形态：.seed/alpha 挪回平铺，账本挪去 skills/.skills 并抹掉 skill_id
-    shutil.move(
-        str(workdir / "skills" / ".seed" / "alpha"),
-        str(workdir / "skills" / "alpha"),
-    )
-    ledger = json.loads((workdir / ".session_skills.json").read_text(encoding="utf-8"))
-    ledger["skills"]["alpha"]["skill_id"] = ""
-    (workdir / "skills" / ".skills").write_text(
-        json.dumps(ledger, ensure_ascii=False), encoding="utf-8"
-    )
-    (workdir / ".session_skills.json").unlink()
-
-    _seed_session_skills(workdir, [skill])
-
-    assert _seed_skill_dirs(workdir) == ["alpha"]
-    assert not (workdir / "skills" / ".skills").exists()
-    assert _ledger(workdir)["skills"]["alpha"]["skill_id"] == "alpha"
-
-
-def test_preseed_avoids_collision_with_unindexed_seed_dir(tmp_path):
-    """``.seed`` 里存在账本没记录的目录（账本损坏/被清）时不能硬往上写。
-
-    直接复制会撞上 ``copytree`` 的 ``File exists``，技能静默不更新；应当顺延目录名，
-    并把新目录登记进账本。
-    """
-    source = tmp_path / "public"
-    skill = _write_session_skill(source, "alpha", name="alpha")
-    workdir = tmp_path / "session"
-    orphan = workdir / "skills" / ".seed" / "alpha"
-    orphan.mkdir(parents=True)
-    (orphan / "SKILL.md").write_text("orphan", encoding="utf-8")
-
-    _seed_session_skills(workdir, [skill])
-
-    assert (
-        workdir / "skills" / ".seed" / "alpha" / "SKILL.md"
-    ).read_text(encoding="utf-8") == "orphan"
-    assert (workdir / "skills" / ".seed" / "alpha_1" / "SKILL.md").is_file()
-    assert _ledger(workdir)["skills"]["alpha_1"]["skill_id"] == "alpha"

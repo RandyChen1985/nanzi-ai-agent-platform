@@ -82,6 +82,8 @@ const servers = ref<McpTarget[]>([])
 const tools = ref<ToolTarget[]>([])
 const loading = ref(false)
 const error = ref('')
+/** 移动端默认折叠顶部说明，避免 4 行说明把列表挤出首屏 */
+const mobileGuideOpen = ref(false)
 
 /** 正在绑定谁：MCP 服务固定一个槽位，API 工具按 header 名逐槽位绑。 */
 const editing = ref<
@@ -397,7 +399,23 @@ onMounted(load)
 
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto">
-    <div class="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-700">
+    <!-- 移动端折叠说明条 -->
+    <div class="mb-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 md:hidden">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-semibold text-slate-800">平台服务 · 个人凭据覆盖</span>
+        <button
+          type="button"
+          class="shrink-0 text-[11px] font-semibold text-primary"
+          @click="mobileGuideOpen = !mobileGuideOpen"
+        >{{ mobileGuideOpen ? '收起说明' : '说明 ⓘ' }}</button>
+      </div>
+      <p v-if="mobileGuideOpen" class="mt-1.5 leading-relaxed text-slate-600">
+        这里绑的凭据只对<strong>你自己</strong>的调用生效，会盖过管理员配的固定 Token，其他人不受影响。
+      </p>
+    </div>
+
+    <!-- 桌面端完整说明卡 -->
+    <div class="mb-3 hidden rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-700 md:block">
       <b>平台服务由管理员统一配置。</b>这里绑的凭据只对<strong>你自己</strong>的调用生效，
       会盖过管理员配的固定 Token，其他人不受影响。想让所有人共用一个值，
       可以请管理员绑一条<strong>系统级凭据</strong>到同一个位置——那样能轮换，
@@ -487,22 +505,22 @@ onMounted(load)
             </div>
 
             <!-- 单槽位：按实际唯一槽位操作，兼容非 Authorization 单自定义头或单参数槽位 -->
-            <template v-else>
+            <div v-else class="grid w-full grid-cols-[1fr_auto] gap-2 border-t border-gray-100 pt-2 sm:contents">
               <button
                 type="button"
-                class="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                class="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 sm:py-1 sm:font-normal"
                 @click="openBindMcp(item, singleSlotOf(item))"
               >{{ singleBindingOf(item) ? '更换凭据' : '绑定我的凭据' }}</button>
               <button
                 type="button"
-                class="shrink-0 rounded-lg border px-2.5 py-1 text-xs"
+                class="shrink-0 rounded-lg border px-3 py-1.5 text-xs sm:px-2.5 sm:py-1"
                 :class="item.rules?.[singleSlotOf(item)]
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
                   : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'"
                 :title="item.rules?.[singleSlotOf(item)]?.rule_summary || '配一条规则，按你的身份自动选凭据'"
                 @click="openLocatorFor('mcp', item, singleSlotOf(item))"
               >{{ item.rules?.[singleSlotOf(item)] ? '改规则' : '规则' }}</button>
-            </template>
+            </div>
           </li>
         </ul>
       </section>

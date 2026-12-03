@@ -172,9 +172,12 @@ def test_desktop_active_runs_entry_sits_next_to_subtitle():
     """入口放在副标题「准备就绪」后面（用户指定位置），且比头部其他按钮更小。"""
     source = EMBED_CHAT.read_text(encoding="utf-8")
     subtitle_at = source.index('class="text-[11px] text-gray-400')
-    fullscreen_at = source.index("<!-- Fullscreen Button (desktop only) -->")
-    assert subtitle_at < fullscreen_at
-    block = source[subtitle_at:fullscreen_at]
+    # 切片终点用右侧工具组的锚点（`data-tour="header-actions"`），不再依赖某颗按钮前的注释：
+    # 顶栏改版后「全屏」已收进设置下拉，原注释 `<!-- Fullscreen Button (desktop only) -->`
+    # 随按钮一起消失，锚点跟着失效（断言本身要保的是「入口在副标题行里」）。
+    actions_at = source.index('data-tour="header-actions"')
+    assert subtitle_at < actions_at
+    block = source[subtitle_at:actions_at]
 
     assert 'ref="activeRunsRef"' in block, "桌面入口不在副标题行内"
     assert "h-3.5 w-3.5" in block, "入口图标未缩小"

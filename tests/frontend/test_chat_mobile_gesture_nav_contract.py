@@ -1,20 +1,23 @@
-"""契约：聊天页移动端「左缘右滑开导航 / 顶缘下滑拉顶栏」两条手势。
+"""契约：聊天页移动端「左缘右滑开导航 / 双击标题栏开顶栏」。
 
-背景与取舍（2026-11-30 定稿）：
+背景与取舍（2026-11-30 定稿，2026-12-01 两轮回归修复后更新）：
 
 * 原先 `/dashboard/chat` 移动端顶栏收起后靠一条 **10px 高、中间 4×32 灰条** 的把手
   唤出顶栏。热区远小于 44px、且毫无可点暗示，到侧栏还要「把手 → 顶栏 → ☰」两跳。
-* 改成两条**完全透明的手势热区**，叠在 iframe 之上：
-  - 左缘右滑 → 直接打开导航侧栏（一步）
-  - 顶缘下滑 → 拉出平台顶栏（顶栏里仍有 ☰ / 主题 / 退出）
-* 顶部不再留任何可见元素；右侧「我的账号」把手保持不动。
+* 顶栏入口最终定为**双击挂件标题栏**（顶缘下滑会与 iOS 刷新 / Android 通知栏抢系统手势），
+  且**判定放在挂件内部**（`EmbedChat.handleHeaderTap`）：宿主原来叠在标题栏中间段的
+  透明热区会把「退出」「进行中的会话」两个真按钮一起吃掉。
+* 只有**左缘一条**还留在宿主（`Chat.vue`）：它必须跟手驱动侧栏 transform，触摸得从
+  父页元素起手。
 
-两个必须锁死的细节：
+必须锁死的细节：
 
-1. **左缘热区从 24px 起、到 64px 止**。iOS Safari 把屏幕最左缘 20px 内的右滑判成
-   「浏览器后退」，网页侧 `preventDefault` 拦不住，只能避开这条系统手势带。
-2. **顶缘热区只覆盖左侧 70% 宽度**。右上角 ⋮ 是 44×44、距顶 2px，热区若铺满会把它的
-   顶部边缘吃掉，表现为「点更多没反应」。
+1. **左缘热区覆盖整条边缘 0–64px**。曾经从 24px 起（想避开 iOS 后退带），结果用户从
+   最边缘起手时手指落点还在 iframe 上，手势收不到；iOS 上 0–20px 会被系统后退吃掉、
+   无从接管，20–64px 仍可用。
+2. **左缘热区的底边必须抬到挂件输入区之上**（`composerHeight`，挂件实测上报）：
+   否则它盖住输入框左下的「+」号（实测 25–57px），点击被父页吞掉。
+3. **标题栏不得有任何宿主覆盖层**：双击改在挂件里判定并 postMessage 回宿主。
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ pytestmark = pytest.mark.no_infrastructure
 ROOT = Path(__file__).resolve().parents[2]
 CHAT = ROOT / "frontend/src/views/Chat.vue"
 DASHBOARD = ROOT / "frontend/src/views/Dashboard.vue"
+EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+CHAT_INPUT = ROOT / "frontend/src/components/embed/ChatInput.vue"
 
 
 def _read(path: Path) -> str:
@@ -47,34 +52,63 @@ def test_left_edge_hotspot_covers_the_whole_edge() -> None:
     assert "iOS Safari 会把最左缘 20px 内的右滑判成" in chat, "iOS 的系统手势带要在注释里交代"
 
 
-def test_header_double_tap_zone_avoids_both_buttons() -> None:
-    """双击热区是标题栏中间段，左右各让开 64px：◧ 与 ⋮ 都不能被吃掉。
+def test_header_double_tap_is_judged_inside_the_widget() -> None:
+    """双击标题栏开顶栏的判定必须留在挂件里，宿主不能再叠一层透明热区。
 
-    顶栏入口曾用「顶缘下滑」，但下拉与系统手势硬碰（Safari 刷新 / Android 通知栏），
-    实测经常滑不动，改成双击——tap 不参与系统边缘手势竞争，且天然是 toggle。
+    **回归（2026-12-01 用户反馈「移动端退出按钮以及查看进行中的任务都无法点击」）**：
+    宿主原来在标题栏中间段叠了一层 `left:64px; right:64px; top:0; height:48px` 的透明
+    div 收双击（为了左右让开 ◧ 与 ⋮）。但挂件标题栏里的「退出」（切回自动路由）与
+    「进行中的会话」两个**真按钮**正好落在 64px 之后、⋮ 之前，点击被父页吞掉，
+    挂件收不到 click —— 与「+ 号点不开」是同一个根因（父页透明热区盖在 iframe 上）。
+
+    修法：双击不需要跟手，判定搬进挂件（`EmbedChat.handleHeaderTap`），判定完
+    `postMessage({type:'TOGGLE_TOPBAR'})` 回宿主，宿主转发成 Dashboard 已监听的
+    `nanzi-mobile-topbar-toggle`。标题栏内所有控件随之恢复可点。
     """
     chat = _read(CHAT)
-    assert "left: 64px; right: 64px; top: 0; height: 48px;" in chat
-    assert "左侧 ◧（会话历史）占 12–40px、右侧 ⋮ 是 44×44 贴右" in chat
-    # 必须显式禁掉双击缩放：index.html 的 user-scalable=no 在 iOS 10+ Safari 会被忽略，
-    # 否则用户在标题栏双击会把页面整块放大
-    assert "touch-action: manipulation" in chat
-    # 48px 高的透明热区被点时不该闪一条灰带
-    assert "-webkit-tap-highlight-color: transparent" in chat
-    # 顶缘下滑那套必须彻底清掉，否则又回去跟系统抢
+    embed = _read(EMBED_CHAT)
+
+    # ① 宿主不能再有盖住标题栏的那层热区
+    assert "left: 64px; right: 64px; top: 0; height: 48px;" not in chat, "宿主又把标题栏热区加回来了"
+    assert '@click="onHeaderDoubleTap"' not in chat, "宿主侧双击判定应已移除"
+    # ② 宿主收到消息后要原样广播给 Dashboard（事件名不变，Dashboard 零改动）
+    tail = chat[chat.index("data.type === 'TOGGLE_TOPBAR'"):]
+    tail = tail[: tail.index("data.type === 'COMPOSER_HEIGHT'")]
+    assert "dismissTopHint();" in tail, "双击生效后顶部引导要退休"
+    assert "new CustomEvent('nanzi-mobile-topbar-toggle')" in tail
+
+    # ③ 挂件侧：标题栏挂 click 判定 + 上报；判定要排除按钮
+    assert '@click="handleHeaderTap"' in embed, "挂件标题栏没有接管双击判定"
+    assert 'type: "TOGGLE_TOPBAR"' in embed, "挂件没有上报双击"
+    assert "select, [role='button'], [data-header-popover]\")" in embed, (
+        "连点「退出」两下（或双击 header 内浮层的标题）不能被当成双击标题栏"
+    )
+    assert "data-header-popover" in (ROOT / "frontend/src/components/chat/ActiveRunsPopover.vue").read_text(
+        encoding="utf-8"
+    ), "进行中会话浮层没有标 data-header-popover，双击浮层文字会误切顶栏"
+    # ④ 双击缩放要显式禁掉：index.html 的 user-scalable=no 在 iOS 10+ Safari 会被忽略
+    header = embed[embed.index("Dynamic Header Status"):]
+    header = header[: header.index("</div>")]
+    assert "touch-action: manipulation" in header, "标题栏没有禁掉双击缩放"
+    # ⑤ 顶缘下滑那套必须彻底清掉，否则又回去跟系统抢
     assert "onTopEdgeTouchStart" not in chat
     assert "TOP_OPEN_THRESHOLD" not in chat
 
 
 def test_hotspots_are_invisible_and_mobile_only() -> None:
-    """两条热区不能有可见样式，且只在移动端渲染；账号页（personal）要让位。"""
+    """剩下的热区不能有可见样式，且只在移动端渲染；账号页（personal）要让位。
+
+    双击那层已被移除（它压住了挂件标题栏的「退出」「进行中的会话」按钮），
+    现在只有左缘一条真热区 —— 它必须留在父页：跟手驱动侧栏 transform 要求触摸
+    从父页元素起手，落在 iframe 上的序列父页收不到。
+    """
     chat = _read(CHAT)
     start = chat.index("移动端手势热区")
-    # 只截两条热区本身：后面还有引导层（也带 lg:hidden），不能算进来
+    # 只截热区本身：后面还有引导层（也带 lg:hidden），不能算进来
     block = chat[start : chat.index("新手提示：两条各自独立")]
-    assert block.count("lg:hidden") == 2, "两条热区都要 lg:hidden（桌面端不叠）"
-    # 两条热区都是纯手势热区，对辅助技术隐藏（双击语义对读屏是「单击即激活」，不能暴露成按钮）
-    assert block.count('aria-hidden="true"') == 2
+    assert block.count("lg:hidden") == 1, "现在只剩左缘一条热区（双击那层必须保持移除）"
+    # 纯手势热区，对辅助技术隐藏（读屏语义上它不该是个按钮）
+    assert block.count('aria-hidden="true"') == 1
     # 不允许出现背景色 / 边框 / 阴影之类的可见样式
     for noisy in ("bg-", "border-", "shadow-", "rounded-"):
         assert noisy not in block, f"热区里出现了可见样式 {noisy}"
@@ -139,8 +173,10 @@ def test_thresholds_are_explicit() -> None:
     chat = _read(CHAT)
     assert "const NAV_SWIPE_WIDTH = 256" in chat  # 与侧栏 w-64 对齐
     assert "const NAV_OPEN_RATIO = 0.35" in chat
-    assert "const DOUBLE_TAP_WINDOW = 300" in chat
-    assert "const DOUBLE_TAP_SLOP = 10" in chat
+    # 双击阈值已随判定搬进挂件（宿主那层热区移除后，宿主侧不再持有这两个常量）
+    embed = _read(EMBED_CHAT)
+    assert "const HEADER_DOUBLE_TAP_WINDOW = 300" in embed
+    assert "const HEADER_DOUBLE_TAP_SLOP = 10" in embed
 
 
 def test_left_hotspot_starts_below_the_widget_header() -> None:
@@ -149,8 +185,70 @@ def test_left_hotspot_starts_below_the_widget_header() -> None:
     热区若从顶部铺下来会盖掉它的右半边，用户点历史图标会没反应（实测推演过）。
     """
     chat = _read(CHAT)
-    assert "top: 48px; bottom: 0; touch-action: pan-y" in chat
+    assert "top: 48px; touch-action: pan-y" in chat
     assert "热区若从顶部铺下来会盖掉它" in chat
+    # 底边不再是写死的 0：见下一条用例（要给输入区的 + 号让位）
+    assert "bottom: 0; touch-action: pan-y" not in chat
+
+
+def test_left_hotspot_yields_to_the_composer_plus_button() -> None:
+    """左缘热区底边必须抬到挂件输入区之上，否则移动端「+」号点不开。
+
+    **实测根因（2026-12-01 用户反馈「输入框下的 + 号点不开了」）**：热区是叠在 iframe
+    之上的一层透明 div，宽 0–64px、从标题栏底一直铺到视口底。挂件输入框左下的 + 号
+    实测占 **25–57px**（外层 px-3 12px + 卡片 padding 12px + 1px 边框，按钮 w-8 = 32px），
+    整块落在 0–64px 里；触摸落在父页热区上之后整条触摸序列都留在父页，iframe 里的
+    button 收不到 click，热区又没有 tap 转发 —— 点下去毫无反应。
+    同一个洞还盖住 + 菜单左起那一段与输入框左端（点左边缘不聚焦）。
+
+    **修法**：热区底边改成绑定 `composerHeight`，由挂件用 ResizeObserver 实测上报
+    （`COMPOSER_HEIGHT`）。写死常量会随附件 chip / 图像参数标签 / 多行输入 / 软键盘
+    失效，所以必须是实测值。
+    """
+    chat = _read(CHAT)
+    embed = _read(EMBED_CHAT)
+
+    # ① 宿主：有状态、有收消息分支、模板用动态底边
+    assert "const composerHeight = ref(0)" in chat, "宿主没有保存挂件上报的输入区高度"
+    assert "data.type === 'COMPOSER_HEIGHT'" in chat, "宿主没处理挂件的输入区高度上报"
+    assert ':style="{ bottom: `${composerHeight}px` }"' in chat, "热区底边没有绑定到输入区高度"
+    assert "25–57px" in chat, "为什么必须让位的实测数字要写在注释里"
+
+    # ② 降级安全：NaN / 负数必须丢弃；0 是合法值（表示「没有输入区」）；
+    #    上限要按 iframe 自身高度算，且必须给手势留一条最小可用带（否则热区被压成 0 高，
+    #    手势「静默死亡」，用户只会觉得「左滑时好时坏」）。
+    guard = chat[chat.index("data.type === 'COMPOSER_HEIGHT'"):]
+    guard = guard[: guard.index("};")]
+    assert "Number.isFinite(height) && height >= 0" in guard, "0/负值/NaN 的处置不对"
+    assert "chatFrame.value?.clientHeight" in guard, "上限参照物应是 iframe 高度，不是整窗"
+    assert "frameHeight - 48 - 80" in guard, "热区没有最小可用带下限保护"
+
+    # ③ 挂件：实测上报（而不是写死），并在尺寸/视口变化时补测
+    assert 'ref="inputAreaRef"' in embed, "输入区容器没有 ref，量不到高度"
+    assert 'type: "COMPOSER_HEIGHT"' in embed, "挂件没有上报输入区高度"
+    assert "new ResizeObserver(reportComposerHeight)" in embed, "输入区变高（chip/多行）后没有重报"
+    assert 'window.addEventListener("resize", reportComposerHeight)' in embed, "转屏/软键盘后没有重测"
+    assert "height === reportedComposerHeight" in embed, "同值重复上报没有去抖"
+
+
+def test_plus_menu_also_pushes_the_hotspot_up() -> None:
+    """加号菜单向上弹出时，热区要退到菜单顶部之上。
+
+    菜单是 `absolute` 浮层，不改变输入区尺寸 → ResizeObserver 收不到，热区仍停在输入区
+    顶边，于是菜单左侧约 39px（图标一带）被热区压住，看起来「菜单里的项点不动」。
+    链路：`ChatInput` 给菜单挂 `data-composer-overlay` 并在开合时播报
+    `nanzi:composer-overlay-changed` → 挂件把浮层顶边纳入让位高度 → 宿主收到更小的
+    `COMPOSER_HEIGHT`。
+    """
+    chat_input = _read(CHAT_INPUT)
+    embed = _read(EMBED_CHAT)
+    assert 'v-if="showPlusMenu" data-composer-overlay' in chat_input, "+ 菜单没有标记成让位浮层"
+    assert 'new CustomEvent("nanzi:composer-overlay-changed")' in chat_input, "没有播报浮层开合"
+    assert 'document.querySelectorAll<HTMLElement>("[data-composer-overlay]")' in embed, (
+        "挂件没有把浮层顶边纳入让位高度"
+    )
+    assert 'window.addEventListener("nanzi:composer-overlay-changed"' in embed, "挂件没有监听浮层开合"
+    assert 'window.removeEventListener("nanzi:composer-overlay-changed"' in embed, "监听没有注销"
 
 
 def test_dropping_the_gesture_always_notifies_the_host() -> None:
@@ -223,8 +321,8 @@ def test_gesture_hint_waits_for_the_user_instead_of_a_timer() -> None:
     finish = finish[: finish.index("const onNavEdgeTouchStart")]
     assert "if (open) dismissNavHint();" in finish
 
-    tap = chat[chat.index("const onHeaderDoubleTap"):]
-    tap = tap[: tap.index("let timeoutTimer") if "let timeoutTimer" in tap else len(tap)]
+    tap = chat[chat.index("data.type === 'TOGGLE_TOPBAR'"):]
+    tap = tap[: tap.index("data.type === 'COMPOSER_HEIGHT'")]
     assert "dismissTopHint();" in tap
 
     # ③ 用户主动关：× 按钮存在，且气泡本身不吃事件（否则挡双击）
@@ -303,14 +401,18 @@ def test_axis_is_locked_instead_of_aborted_early() -> None:
 
 
 def test_double_tap_window_and_slop_are_guarded() -> None:
-    """双击判定要有时间窗与位移上限，否则「滑动中连点」会被误判成双击。"""
-    chat = _read(CHAT)
-    assert "const DOUBLE_TAP_WINDOW = 300;" in chat
-    assert "const DOUBLE_TAP_SLOP = 10;" in chat
-    body = chat[chat.index("const onHeaderDoubleTap"):]
-    body = body[: body.index("let navStartX") if "let navStartX" in body else body.index("let timeoutTimer")]
-    assert "withinWindow && nearLast" in body
-    assert "lastTapAt = 0;" in body, "配对成功后要消费掉，避免三连击算成两次双击"
+    """双击判定要有时间窗与位移上限，否则「滑动中连点」会被误判成双击。
+
+    判定已随标题栏热区一起搬进挂件（宿主那层盖住「退出」的真按钮，必须移除），
+    口径不变：300ms 窗口 + 10px 落点容差，配对成功后消费掉。
+    """
+    embed = _read(EMBED_CHAT)
+    assert "const HEADER_DOUBLE_TAP_WINDOW = 300;" in embed
+    assert "const HEADER_DOUBLE_TAP_SLOP = 10;" in embed
+    body = embed[embed.index("const handleHeaderTap"):]
+    body = body[: body.index("会话建立 / 切换时把会话 ID 同步给宿主")]
+    assert "now - headerLastTapAt <= HEADER_DOUBLE_TAP_WINDOW" in body
+    assert "headerLastTapAt = 0;" in body, "配对成功后要消费掉，避免三连击算成两次双击"
 
 
 def test_hint_flag_fallback_keeps_hinting_when_storage_is_blocked() -> None:
@@ -414,3 +516,64 @@ def test_edge_swipe_progress_is_frame_throttled_and_frame_is_cancelled() -> None
     end = dashboard[dashboard.index("const onEdgeSwipeEnd"):]
     end = end[: end.index("/**\n * 接 Chat.vue 的手势播报")]
     assert "edgePendingProgress >= EDGE_SWIPE_RATIO" in end
+
+
+def test_topbar_toggle_respects_the_host_breakpoint() -> None:
+    """顶栏 toggle 必须在宿主侧按**顶层视口**再判一次断点。
+
+    挂件用 `window.innerWidth`（iframe 宽度）预过滤：桌面端侧栏展开后 iframe 会窄于
+    1024px，1280px 的桌面窗口里挂件会误以为自己是移动端。桌面双击标题栏本不该切顶栏，
+    更不该顺手把「顶部引导已学会」这条 localStorage 标记写掉。
+    """
+    chat = _read(CHAT)
+    branch = chat[chat.index("data.type === 'TOGGLE_TOPBAR'"):]
+    branch = branch[: branch.index("};")]
+    assert "window.matchMedia('(max-width: 1023px)').matches" in branch, "宿主侧没有断点守卫"
+    # 守卫必须早于副作用
+    assert branch.index("matchMedia") < branch.index("dismissTopHint();")
+
+    embed = _read(EMBED_CHAT)
+    assert "const isHostGestureWidth = computed(() => windowWidth.value < 1024)" in embed, (
+        "挂件预过滤的断点必须与宿主 lg:hidden（<1024px）对齐，改成 <640 会静默丢掉 640–1023px 的入口"
+    )
+
+
+def test_composer_height_is_reset_when_the_widget_reloads() -> None:
+    """重建 iframe 与「输入区消失」两种情况下，让位高度都要回落。
+
+    否则宿主会一直按上一次的值给热区让位：新挂件鉴权失败时输入区根本不渲染，
+    永远不会再报一次，那截手势高度就白丢了。
+    """
+    chat = _read(CHAT)
+    init = chat[chat.index("const initChat = () => {"):]
+    init = init[: init.index("const embedQuery")]
+    assert "composerHeight.value = 0" in init, "重建 iframe 前没有复位让位高度"
+
+    embed = _read(EMBED_CHAT)
+    watch_block = embed[embed.index("watch(inputAreaRef"):]
+    watch_block = watch_block[: watch_block.index("onMounted(")]
+    assert "reportedComposerHeight = 0" in watch_block, "输入区卸载时没有上报 0"
+    assert 'postMessageToHost({ type: "COMPOSER_HEIGHT", height: 0 })' in watch_block
+
+
+def test_hotspot_forwards_light_taps_into_the_widget() -> None:
+    """落在左缘热区里的**轻点**必须转发给挂件。
+
+    热区从父页起手后整条触摸序列都归父页，iframe 收不到事件——x < 64px 那条竖带里的
+    挂件控件（弹窗行、全屏遮罩、输入框左端）全点不动，连「点遮罩关闭」都失效。
+    逐个给控件让位治不完，故兜一层：只处理「没演变成滑动的轻点」，用同源
+    `contentDocument.elementFromPoint` 找回真实元素并补发带坐标的 click。
+    """
+    chat = _read(CHAT)
+    assert "const forwardTapToWidget" in chat, "缺失轻点转发的实现"
+    assert "frame?.contentDocument" in chat, "转发必须走同源 contentDocument（跨域直接放弃）"
+    assert "doc.elementFromPoint(x, y)" in chat, "没有在挂件文档里定位落点元素"
+    # 必须补发带坐标的 click：`el.click()` 的 (0,0) 会让挂件里按坐标判定的双击逻辑误触发
+    assert "new MouseEventCtor('click'" in chat
+    assert "clientX: x" in chat and "clientY: y" in chat
+
+    end = chat[chat.index("const onNavEdgeTouchEnd"):]
+    end = end[: end.index("新手提示：两条手势各一条提示")]
+    assert "!navAxisLocked" in end, "轻点判定没有排除「已锁成水平滑动」的情况"
+    assert "event.type === 'touchend'" in end, "touchcancel 也会被当成轻点转发"
+    assert "if (isTap && !open && touch) forwardTapToWidget" in end, "轻点没有接到转发上"

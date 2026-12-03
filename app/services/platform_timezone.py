@@ -118,6 +118,25 @@ def platform_now() -> datetime:
     return datetime.now(tz)
 
 
+def platform_now_naive() -> datetime:
+    """Naive wall-clock 'now' in the platform business timezone.
+
+    用于写入无时区数据库列（MySQL DATETIME / PostgreSQL TIMESTAMP WITHOUT TIME ZONE）
+    以及与平台业务时区对齐的 ISO 时间戳和分布式锁分钟键，避免受容器系统 TZ 影响。
+    """
+    return platform_now().replace(tzinfo=None)
+
+
+def to_naive_platform_datetime(value: Optional[datetime]) -> Optional[datetime]:
+    """将带时区的 datetime 换算到平台业务时区后剥离 tzinfo；naive 值原样返回。"""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value
+    tz = get_platform_tzinfo()
+    return value.astimezone(tz).replace(tzinfo=None)
+
+
 def format_platform_datetime(
     value: Optional[datetime],
     *,

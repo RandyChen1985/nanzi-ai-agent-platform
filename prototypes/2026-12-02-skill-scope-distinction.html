@@ -1,0 +1,2048 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="交互原型" />
+  <title>技能区分 · 个人版与平台版聊天体验优化原型</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-muted: #f3f4f6;
+      --surface-subtle: #f9fafb;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --primary: #2563eb;
+      --primary-soft: rgba(37, 99, 235, 0.1);
+      --primary-border: rgba(37, 99, 235, 0.25);
+      --personal: #059669;
+      --personal-bg: #ecfdf5;
+      --personal-border: #a7f3d0;
+      --personal-text: #047857;
+      --global: #2563eb;
+      --global-bg: #eff6ff;
+      --global-border: #bfdbfe;
+      --global-text: #1d4ed8;
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --amber-text: #b45309;
+      --danger: #dc2626;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --bubble-user: #2563eb;
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+      --shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.14);
+      --radius: 12px;
+    }
+
+    body.dark {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-muted: #1f2937;
+      --surface-subtle: #161f31;
+      --border: #263144;
+      --border-strong: #374151;
+      --text: #f3f4f6;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-soft: rgba(59, 130, 246, 0.18);
+      --primary-border: rgba(59, 130, 246, 0.35);
+      --personal: #10b981;
+      --personal-bg: rgba(16, 185, 129, 0.14);
+      --personal-border: rgba(16, 185, 129, 0.35);
+      --personal-text: #6ee7b7;
+      --global: #60a5fa;
+      --global-bg: rgba(59, 130, 246, 0.15);
+      --global-border: rgba(96, 165, 250, 0.35);
+      --global-text: #93c5fd;
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.15);
+      --amber-border: rgba(245, 158, 11, 0.35);
+      --amber-text: #fcd34d;
+      --danger: #f87171;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+      --danger-border: rgba(248, 113, 113, 0.35);
+      --bubble-user: #1d4ed8;
+      --code-bg: #020617;
+      --code-text: #e2e8f0;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+      --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #059669, #2563eb);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .topbar-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-muted);
+      padding: 3px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+
+    .segmented button {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    .segmented button.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .segmented button.active.is-before {
+      color: var(--danger);
+    }
+
+    .segmented button.active.is-after {
+      color: var(--personal);
+    }
+
+    .btn-ghost {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      border-radius: 9px;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+
+    .nav-tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      flex-wrap: wrap;
+    }
+
+    .nav-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 7px 14px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    .nav-tab:hover {
+      background: var(--surface-muted);
+      color: var(--text);
+    }
+
+    .nav-tab.active {
+      background: var(--surface);
+      color: var(--primary);
+      border-color: var(--primary-border);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .panel {
+      display: none;
+    }
+
+    .panel.active {
+      display: block;
+    }
+
+    /* Scenario bar */
+    .scenario-bar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    @media (max-width: 1024px) {
+      .scenario-bar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .scenario-card {
+      text-align: left;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: 12px;
+      padding: 12px 14px;
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .scenario-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+
+    .scenario-card.active {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px var(--primary-soft);
+    }
+
+    .scenario-tag {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .scenario-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .scenario-desc {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    /* Workspace layout */
+    .split-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(340px, 0.95fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 1080px) {
+      .split-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface-subtle);
+    }
+
+    .card-header h2 {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+
+    .pill-personal {
+      background: var(--personal-bg);
+      color: var(--personal-text);
+      border-color: var(--personal-border);
+    }
+
+    .pill-global {
+      background: var(--global-bg);
+      color: var(--global-text);
+      border-color: var(--global-border);
+    }
+
+    .pill-amber {
+      background: var(--amber-bg);
+      color: var(--amber-text);
+      border-color: var(--amber-border);
+    }
+
+    .pill-danger {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: var(--danger-border);
+    }
+
+    .pill-muted {
+      background: var(--surface-muted);
+      color: var(--text-secondary);
+      border-color: var(--border);
+    }
+
+    /* Banner alert */
+    .callout {
+      margin: 14px 16px 0;
+      padding: 10px 13px;
+      border-radius: 10px;
+      font-size: 12px;
+      line-height: 1.55;
+      border: 1px solid var(--border);
+    }
+
+    .callout.is-before {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--text);
+    }
+
+    .callout.is-after {
+      background: var(--personal-bg);
+      border-color: var(--personal-border);
+      color: var(--text);
+    }
+
+    .callout strong {
+      font-weight: 700;
+    }
+
+    /* Chat area */
+    .chat-body {
+      padding: 18px 18px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-height: 410px;
+    }
+
+    .msg-row {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    .msg-row.user {
+      justify-content: flex-end;
+    }
+
+    .avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .avatar.ai {
+      background: linear-gradient(135deg, #2563eb, #0ea5e9);
+      color: #fff;
+    }
+
+    .avatar.me {
+      background: #10b981;
+      color: #fff;
+    }
+
+    .user-bubble {
+      background: var(--bubble-user);
+      color: #fff;
+      border-radius: 14px 4px 14px 14px;
+      padding: 10px 14px;
+      max-width: 82%;
+      font-size: 13.5px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .bubble-files {
+      margin-top: 9px;
+      padding-top: 9px;
+      border-top: 1px solid rgba(255, 255, 255, 0.22);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .bubble-file-card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(255, 255, 255, 0.13);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 9px;
+      padding: 6px 9px;
+    }
+
+    .bubble-file-card.scope-personal {
+      background: rgba(16, 185, 129, 0.25);
+      border-color: rgba(167, 243, 208, 0.45);
+    }
+
+    .bubble-file-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.2);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+
+    .bubble-file-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .bubble-file-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .bubble-file-sub {
+      font-size: 10.5px;
+      color: rgba(255, 255, 255, 0.82);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .mini-white-tag {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.22);
+      color: #fff;
+    }
+
+    .mini-white-tag.personal {
+      background: rgba(16, 185, 129, 0.9);
+      color: #fff;
+    }
+
+    /* AI timeline & response */
+    .ai-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .timeline-box {
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .timeline-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .skill-badge-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 6px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .skill-badge-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
+    }
+
+    .skill-badge-chip.personal {
+      background: var(--personal-bg);
+      border-color: var(--personal-border);
+      color: var(--personal-text);
+    }
+
+    .skill-badge-chip.global {
+      background: var(--global-bg);
+      border-color: var(--global-border);
+      color: var(--global-text);
+    }
+
+    .scope-dot {
+      font-size: 9.5px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-weight: 700;
+    }
+
+    .scope-dot.personal {
+      background: var(--personal);
+      color: #fff;
+    }
+
+    .scope-dot.global {
+      background: var(--global);
+      color: #fff;
+    }
+
+    .tl-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-left: 10px;
+      border-left: 2px solid var(--border);
+      margin-left: 5px;
+    }
+
+    .tl-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+
+    .tl-item.warn {
+      border-color: var(--danger-border);
+      background: var(--danger-bg);
+    }
+
+    .tl-item-title {
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+
+    .tl-item-detail {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    .ai-answer {
+      font-size: 13.5px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      line-height: 1.65;
+    }
+
+    /* Composer */
+    .composer-wrap {
+      border-top: 1px solid var(--border);
+      padding: 12px 16px 14px;
+      background: var(--surface-subtle);
+      position: relative;
+    }
+
+    .chip-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .input-chip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px 26px 6px 8px;
+      max-width: 230px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .input-chip.personal {
+      border-color: var(--personal-border);
+      background: var(--personal-bg);
+    }
+
+    .input-chip.global {
+      border-color: var(--global-border);
+      background: var(--global-bg);
+    }
+
+    .chip-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .chip-icon.legacy {
+      background: var(--amber-bg);
+      color: var(--amber);
+    }
+
+    .chip-icon.personal {
+      background: var(--personal);
+      color: #fff;
+    }
+
+    .chip-icon.global {
+      background: var(--global);
+      color: #fff;
+    }
+
+    .chip-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .chip-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chip-sub {
+      font-size: 10px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .chip-remove {
+      position: absolute;
+      right: 5px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      border: 0;
+      background: var(--surface-muted);
+      color: var(--text-muted);
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .chip-remove:hover {
+      background: var(--danger);
+      color: #fff;
+    }
+
+    .composer-box {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      border-radius: 14px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .composer-text {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .composer-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .btn-primary {
+      border: 0;
+      background: var(--primary);
+      color: #fff;
+      border-radius: 9px;
+      padding: 6px 14px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.06);
+    }
+
+    /* Cascade menu popover */
+    .cascade-menu {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: 12px;
+      box-shadow: var(--shadow-md);
+      padding: 10px;
+      margin-bottom: 12px;
+    }
+
+    .cascade-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      background: var(--surface-muted);
+      padding: 3px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+    }
+
+    .cascade-tab {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 5px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .cascade-tab.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .cascade-tab.active.personal {
+      color: var(--personal);
+    }
+
+    .cascade-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .cascade-item {
+      width: 100%;
+      text-align: left;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      border-radius: 9px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      transition: all 0.14s ease;
+    }
+
+    .cascade-item:hover:not(:disabled) {
+      border-color: var(--primary);
+      background: var(--surface);
+    }
+
+    .cascade-item:disabled {
+      opacity: 0.58;
+      cursor: default;
+    }
+
+    .cascade-avatar {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: #fff;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .cascade-avatar.personal {
+      background: var(--personal);
+    }
+
+    .cascade-avatar.global {
+      background: var(--global);
+    }
+
+    .cascade-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .cascade-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .cascade-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .cascade-desc {
+      margin: 2px 0 0;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Right inspector */
+    .inspector-body {
+      padding: 14px 16px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .inspector-section-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin: 0 0 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .code-block {
+      margin: 0;
+      background: var(--code-bg);
+      color: var(--code-text);
+      border-radius: 10px;
+      padding: 12px 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.55;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+
+    .hl-good {
+      color: #6ee7b7;
+      font-weight: 700;
+    }
+
+    .hl-bad {
+      color: #fca5a5;
+      font-weight: 700;
+    }
+
+    .hl-info {
+      color: #93c5fd;
+      font-weight: 700;
+    }
+
+    .hl-warn {
+      color: #fcd34d;
+      font-weight: 700;
+    }
+
+    .diff-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .diff-list li {
+      font-size: 12px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+    }
+
+    .diff-list li strong {
+      color: var(--text);
+    }
+
+    /* Spec tab */
+    .spec-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    @media (max-width: 960px) {
+      .spec-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .compare-box {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .compare-row {
+      display: grid;
+      grid-template-columns: 64px 1fr;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .compare-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+
+    /* Matrix table */
+    .matrix-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+
+    .matrix-table th,
+    .matrix-table td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .matrix-table th {
+      background: var(--surface-subtle);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-secondary);
+    }
+
+    .matrix-table tr:last-child td {
+      border-bottom: 0;
+    }
+
+    /* Toast */
+    .toast-stack {
+      position: fixed;
+      top: 70px;
+      right: 24px;
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      min-width: 260px;
+      max-width: 390px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--primary);
+      border-radius: 10px;
+      padding: 10px 13px;
+      font-size: 12.5px;
+      box-shadow: var(--shadow-lg);
+      animation: slideIn 0.2s ease;
+    }
+
+    .toast.warning {
+      border-left-color: var(--amber);
+      background: var(--amber-bg);
+      border-color: var(--amber-border);
+    }
+
+    .toast.success {
+      border-left-color: var(--personal);
+    }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(-6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="toast-stack" id="toastStack"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">SK</div>
+      <div>
+        <h1>个人技能与平台技能 · 聊天区分与同源去重优化原型</h1>
+        <p>覆盖 5 项全套优化：Prompt 注入 scope、口头/扫描同源折叠与个人优先、发布血缘识别、聊天 UI 区分、双挂轻提示</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <div class="segmented" role="group" aria-label="方案前后对比">
+        <button id="btnModeBefore" class="is-before" onclick="setMode('before')">改造前（现状）</button>
+        <button id="btnModeAfter" class="active is-after" onclick="setMode('after')">改造后（优化方案）</button>
+      </div>
+      <button class="btn-ghost" id="btnTheme" onclick="toggleTheme()">🌙 深色模式</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-tab="interactive" onclick="switchTab('interactive')">1. 聊天交互与 Prompt 透视</button>
+      <button class="nav-tab" data-tab="ui-spec" onclick="switchTab('ui-spec')">2. 四处前端视觉对比</button>
+      <button class="nav-tab" data-tab="rules" onclick="switchTab('rules')">3. 后端全链路策略矩阵</button>
+    </nav>
+
+    <!-- TAB 1: Interactive Demo -->
+    <section class="panel active" id="panel-interactive">
+      <div class="scenario-bar" id="scenarioBar"></div>
+
+      <div class="split-layout">
+        <!-- Left: Chat preview -->
+        <div class="card">
+          <div class="card-header">
+            <h2>
+              <span>聊天会话预览（作者本人视角：陈晓龙）</span>
+              <span id="modeBadge" class="pill pill-personal">优化后</span>
+            </h2>
+            <span class="pill pill-muted">同源技能：日志排障助手（个人 v2 草稿 / 平台 v1 已发布）</span>
+          </div>
+
+          <div id="scenarioCallout" class="callout is-after"></div>
+
+          <div class="chat-body" id="chatBody"></div>
+
+          <div class="composer-wrap">
+            <!-- Interactive Cascade Menu (only expanded in mount scenario or toggle) -->
+            <div id="cascadeContainer" style="display: none;">
+              <div class="cascade-menu">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <span style="font-size:12px;font-weight:700;">技能选择菜单（点击下方任意项体验挂载与双挂提示）</span>
+                  <button class="btn-ghost" style="padding:3px 8px;font-size:11px;" onclick="resetMounted()">重置挂载</button>
+                </div>
+                <div class="cascade-tabs">
+                  <button class="cascade-tab active" id="cascadeTabGlobal" onclick="setCascadeTab('global')">平台 (2)</button>
+                  <button class="cascade-tab personal" id="cascadeTabPersonal" onclick="setCascadeTab('personal')">我的 (2)</button>
+                </div>
+                <div class="cascade-list" id="cascadeList"></div>
+              </div>
+            </div>
+
+            <div class="chip-bar" id="composerChips"></div>
+
+            <div class="composer-box">
+              <div class="composer-text" id="composerPromptText"></div>
+              <div class="composer-actions">
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <button class="btn-ghost" id="btnToggleMenu" onclick="toggleCascadeMenu()">＋ 挂载技能</button>
+                  <span style="font-size:11px;color:var(--text-muted);" id="composerHint"></span>
+                </div>
+                <button class="btn-primary" onclick="simulateSend()">模拟发送刷新预览</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Runtime & Prompt Inspector -->
+        <div class="card">
+          <div class="card-header">
+            <h2>后端运行时与模型视角透视</h2>
+            <span class="pill pill-global" id="inspectorTag">System Prompt + Tool</span>
+          </div>
+          <div class="inspector-body">
+            <div>
+              <div class="inspector-section-title">
+                <span>关键变化摘要</span>
+              </div>
+              <ul class="diff-list" id="inspectorDiffs"></ul>
+            </div>
+
+            <div>
+              <div class="inspector-section-title">
+                <span id="codeTitle1">注入到 System Prompt 的 [Active Skills Loaded]</span>
+                <span class="pill pill-muted" id="codeMeta1"></span>
+              </div>
+              <pre class="code-block" id="codeBlock1"></pre>
+            </div>
+
+            <div>
+              <div class="inspector-section-title">
+                <span id="codeTitle2">list_available_skills 工具返回 JSON</span>
+                <span class="pill pill-muted" id="codeMeta2"></span>
+              </div>
+              <pre class="code-block" id="codeBlock2"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: UI Spec Comparison -->
+    <section class="panel" id="panel-ui-spec">
+      <div class="spec-grid">
+        <!-- 1. Input Chips -->
+        <div class="card">
+          <div class="card-header">
+            <h2>① 输入框待发送技能 Chip（ChatInput.vue）</h2>
+            <span class="pill pill-personal">色系 + 来源文案区分</span>
+          </div>
+          <div class="compare-box">
+            <div class="compare-row">
+              <span class="compare-label">改造前</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <div class="input-chip">
+                  <div class="chip-icon legacy">⚙</div>
+                  <div class="chip-meta">
+                    <span class="chip-name">日志排障助手 (技能)</span>
+                    <span class="chip-sub">生态技能</span>
+                  </div>
+                </div>
+                <div class="input-chip">
+                  <div class="chip-icon legacy">⚙</div>
+                  <div class="chip-meta">
+                    <span class="chip-name">日志排障助手 (技能)</span>
+                    <span class="chip-sub">生态技能</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="compare-row">
+              <span class="compare-label">改造后</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <div class="input-chip personal">
+                  <div class="chip-icon personal">个</div>
+                  <div class="chip-meta">
+                    <span class="chip-name">日志排障助手</span>
+                    <span class="chip-sub" style="color:var(--personal-text);">个人技能 · log-triage</span>
+                  </div>
+                </div>
+                <div class="input-chip global">
+                  <div class="chip-icon global">平</div>
+                  <div class="chip-meta">
+                    <span class="chip-name">日志排障助手</span>
+                    <span class="chip-sub" style="color:var(--global-text);">平台技能 · v1</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p style="margin:0;font-size:12px;color:var(--text-muted);">
+              说明：个人技能沿用技能中心一致的翠绿色（emerald），平台技能用主色蓝（blue），并把副标题「生态技能」细化为「个人技能 / 平台技能」。
+            </p>
+          </div>
+        </div>
+
+        <!-- 2. Message Bubble Attachment -->
+        <div class="card">
+          <div class="card-header">
+            <h2>② 已发送用户气泡附件卡片（EmbedChat.vue）</h2>
+            <span class="pill pill-global">历史消息兼容</span>
+          </div>
+          <div class="compare-box">
+            <div class="compare-row">
+              <span class="compare-label">改造前</span>
+              <div class="user-bubble" style="max-width:100%;">
+                帮我按日志排障助手查一下网关 502
+                <div class="bubble-files">
+                  <div class="bubble-file-card">
+                    <div class="bubble-file-icon">⚙</div>
+                    <div class="bubble-file-meta">
+                      <span class="bubble-file-name">日志排障助手 (技能)</span>
+                      <span class="bubble-file-sub">生态技能</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="compare-row">
+              <span class="compare-label">改造后</span>
+              <div class="user-bubble" style="max-width:100%;">
+                帮我按日志排障助手查一下网关 502
+                <div class="bubble-files">
+                  <div class="bubble-file-card scope-personal">
+                    <div class="bubble-file-icon">⚙</div>
+                    <div class="bubble-file-meta">
+                      <span class="bubble-file-name">日志排障助手 <span class="mini-white-tag personal">个人</span></span>
+                      <span class="bubble-file-sub">个人技能 · log-triage</span>
+                    </div>
+                  </div>
+                  <div class="bubble-file-card">
+                    <div class="bubble-file-icon">⚙</div>
+                    <div class="bubble-file-meta">
+                      <span class="bubble-file-name">日志排障助手 <span class="mini-white-tag">平台</span></span>
+                      <span class="bubble-file-sub">平台技能 · public-log-triage-a1b2c3d4</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p style="margin:0;font-size:12px;color:var(--text-muted);">
+              说明：老历史消息没有 <code>scope</code> 字段时平滑回退为「平台技能 / 生态技能」，不影响旧记录渲染。
+            </p>
+          </div>
+        </div>
+
+        <!-- 3. Execution Timeline Skill Badges -->
+        <div class="card">
+          <div class="card-header">
+            <h2>③ 执行轨迹顶部技能徽标（ChatExecutionTimeline.vue）</h2>
+            <span class="pill pill-personal">按 scope+name 区分</span>
+          </div>
+          <div class="compare-box">
+            <div class="compare-row">
+              <span class="compare-label">改造前</span>
+              <div class="skill-badge-bar">
+                <span>✦ 本轮已启用技能：</span>
+                <span class="skill-badge-chip">日志排障助手</span>
+              </div>
+            </div>
+            <div class="compare-row">
+              <span class="compare-label">改造后（单命中个人）</span>
+              <div class="skill-badge-bar">
+                <span>✦ 本轮已启用技能：</span>
+                <span class="skill-badge-chip personal"><span class="scope-dot personal">个人</span> 日志排障助手</span>
+              </div>
+            </div>
+            <div class="compare-row">
+              <span class="compare-label">改造后（显式双挂对比）</span>
+              <div class="skill-badge-bar">
+                <span>✦ 本轮已加载生态技能：</span>
+                <span class="skill-badge-chip personal"><span class="scope-dot personal">个人</span> 日志排障助手</span>
+                <span class="skill-badge-chip global"><span class="scope-dot global">平台</span> 日志排障助手</span>
+              </div>
+            </div>
+            <p style="margin:0;font-size:12px;color:var(--text-muted);">
+              说明：<code>skillFlowBadges.ts</code> 去重键从纯 <code>label</code> 升级为 <code>scope + label</code>，日志标题与明细解析来源标记，既兼容老快照，又能一眼看出跑的是哪一版。
+            </p>
+          </div>
+        </div>
+
+        <!-- 4. Dual Mount Soft Toast -->
+        <div class="card">
+          <div class="card-header">
+            <h2>④ 手动双挂温和提示（SkillCascadeMenu.vue）</h2>
+            <span class="pill pill-amber">不阻断，只提醒</span>
+          </div>
+          <div class="compare-box">
+            <div class="toast warning" style="position:static;box-shadow:none;max-width:100%;animation:none;">
+              <strong>已同时挂载「日志排障助手」的个人版与平台版</strong><br />
+              <span style="font-size:11.5px;color:var(--text-secondary);">两份技能将一并注入（均标注来源）；若只需测试其中一版，可在输入框移除多余卡片。</span>
+            </div>
+            <p style="margin:0;font-size:12px;color:var(--text-muted);">
+              触发条件：用户在「平台」与「我的」两个 Tab 中挂载了<strong>同名或同发布血缘</strong>的另一份技能（不同 ID）。保留挂载自由（支持版本对比），但给出清晰反馈避免误操作。
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Backend Policy Matrix -->
+    <section class="panel" id="panel-rules">
+      <div class="card">
+        <div class="card-header">
+          <h2>后端全链路策略矩阵（发布血缘 + 个人优先 + 来源透传）</h2>
+          <span class="pill pill-global">不破坏其他用户与现有白名单语义</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="matrix-table">
+            <thead>
+              <tr>
+                <th style="width:170px;">触发链路</th>
+                <th style="width:230px;">改造前问题</th>
+                <th>改造后行为（针对作者本人）</th>
+                <th style="width:190px;">如何测试线上平台版？</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>① 口头点名</strong><br /><code>resolve_skills_from_query</code></td>
+                <td>全局排第 1 预载全文，个人排第 2 只塞摘要；一次注入两份同名技能，顺序倒挂且双倍计数。</td>
+                <td>
+                  1. 默认给 <code>personal</code> 加权优先；<br />
+                  2. 若用户明确说「平台版 / 全局版」或直接写出 <code>public-...</code> ID，则优先平台版；<br />
+                  3. 对<strong>同发布血缘或同名</strong>的另一版本做折叠，仅返回 1 份最匹配技能。
+                </td>
+                <td>口头说「用平台版日志排障助手」或直接从「平台」Tab 挂载。</td>
+              </tr>
+              <tr>
+                <td><strong>② 关键词自动扫描</strong><br /><code>scan_relevant_skills</code></td>
+                <td><code>max_results &gt; 1</code> 时，个人版 + 同源全局版占掉 2 个名额，挤掉其他相关技能。</td>
+                <td>保持个人版 +0.05 优先；在选取 Top-K 前按<strong>发布血缘 / 规范化名称</strong>去重折叠，不重复占坑。</td>
+                <td>手动挂载或口头指定平台版。</td>
+              </tr>
+              <tr>
+                <td><strong>③ 模型主动探索</strong><br /><code>list_available_skills</code></td>
+                <td>同时返回两条一模一样的 <code>name/description</code>，模型不知选谁，常多调一轮读取或选到旧版。</td>
+                <td>
+                  查询当前用户的发布血缘映射（<code>skill_publications</code> + <code>SKILL.md</code> 元数据）：<br />
+                  • 两条都保留可见（或带清晰血缘标注），平台版附带 <code>published_from_personal_id</code> 与 <code>publication_version</code>；<br />
+                  • 个人版附带 <code>published_platform_skill_id</code> 与 <code>published_version</code>；<br />
+                  • 并在 <code>note</code> 与系统提示词明确：「同名/同源技能默认优先使用 <code>scope=personal</code>」。
+                </td>
+                <td>模型可见两份完整血缘，用户要求测线上版时可直接读 <code>public-...</code>。</td>
+              </tr>
+              <tr>
+                <td><strong>④ Prompt 技能注入块</strong><br /><code>AgentServicePrompts</code></td>
+                <td>注入块只有 <code>skill_name</code> 与 <code>skill_id</code>，无 <code>scope</code> 标识，模型分不清哪份是个人开发版。</td>
+                <td>
+                  每个技能块显式写入 <code>- **来源**: 个人技能 (personal)</code> 或 <code>平台技能 (global)</code>；<br />
+                  头部规则明确：同时存在同源/同名技能且用户未指定平台版时，优先按个人版执行。
+                </td>
+                <td>显式双挂对比时，模型可清晰引用两份来源差异。</td>
+              </tr>
+              <tr>
+                <td><strong>⑤ 手动挂载 &amp; UI 反馈</strong><br /><code>SkillCascadeMenu</code> + <code>ChatInput</code> + <code>Timeline</code></td>
+                <td>输入框 Chip、消息气泡、顶部徽标、时间线日志均不区分个人/平台；双挂无提示。</td>
+                <td>
+                  1. 输入框 Chip 与消息气泡区分「个人技能（绿）」/「平台技能（蓝）」；<br />
+                  2. 时间线日志与顶部徽标带来源标，双挂同名不再被错误合并；<br />
+                  3. 同名/同源双挂弹温和 Toast 提醒。
+                </td>
+                <td>在「平台」Tab 点选挂载即可，界面清晰标为蓝色「平台」。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      mode: 'after',       // 'before' | 'after'
+      activeTab: 'interactive',
+      scenario: 'mention', // 'mention' | 'manual' | 'scan' | 'discover'
+      cascadeTab: 'global',
+      menuOpen: false,
+      mounted: [
+        { id: 'log-triage', name: '日志排障助手', scope: 'personal', desc: '按最新 v2 规则排查网关 502 与上游超时（含链路追踪）', linkedId: 'public-log-triage-a1b2c3d4', version: 'v2 草稿' }
+      ],
+    };
+
+    const CATALOG = {
+      global: [
+        {
+          id: 'public-log-triage-a1b2c3d4',
+          name: '日志排障助手',
+          scope: 'global',
+          desc: '排查网关 502 与上游超时（平台已发布 v1）',
+          linkedId: 'log-triage',
+          version: 'v1',
+        },
+        {
+          id: 'public-sql-audit-9f8e7d6c',
+          name: 'SQL 慢查询诊断',
+          scope: 'global',
+          desc: '分析 MySQL 慢查询日志并给出索引优化建议',
+          linkedId: null,
+          version: 'v3',
+        },
+      ],
+      personal: [
+        {
+          id: 'log-triage',
+          name: '日志排障助手',
+          scope: 'personal',
+          desc: '按最新 v2 规则排查网关 502 与上游超时（含链路追踪，尚未提交审核）',
+          linkedId: 'public-log-triage-a1b2c3d4',
+          version: 'v2 草稿',
+        },
+        {
+          id: 'weekly-release-note',
+          name: '周报与发版纪要',
+          scope: 'personal',
+          desc: '汇总本周 PR 与线上变更，生成研发周报',
+          linkedId: null,
+          version: '私有',
+        },
+      ],
+    };
+
+    const SCENARIOS = [
+      {
+        id: 'mention',
+        tag: '场景 A · 痛点最高',
+        title: '口头点名技能',
+        desc: '说「用一下日志排障助手技能」，观察是否倒挂加载旧的平台版',
+      },
+      {
+        id: 'manual',
+        tag: '场景 B · 可交互操作',
+        title: '输入框手动挂载 / 双挂',
+        desc: '打开技能菜单亲自挂个人版 + 平台版，体验 UI 区分与轻提示',
+      },
+      {
+        id: 'scan',
+        tag: '场景 C · 自动扫描',
+        title: '关键词扫描（max_results=2）',
+        desc: '自动扫描不让同源两份占满名额，优先个人版并释放第 2 名额',
+      },
+      {
+        id: 'discover',
+        tag: '场景 D · 模型探索',
+        title: 'list_available_skills 血缘标注',
+        desc: '模型查全量技能库时看到清晰的血缘关系与个人优先规则',
+      },
+    ];
+
+    function showToast(title, desc, type = 'success') {
+      const stack = document.getElementById('toastStack');
+      const el = document.createElement('div');
+      el.className = `toast ${type}`;
+      el.innerHTML = `<strong>${title}</strong>${desc ? `<div style="margin-top:3px;font-size:11.5px;color:var(--text-secondary);">${desc}</div>` : ''}`;
+      stack.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transition = 'opacity 0.25s ease';
+        setTimeout(() => el.remove(), 260);
+      }, 3600);
+    }
+
+    function toggleTheme() {
+      const dark = document.body.classList.toggle('dark');
+      document.getElementById('btnTheme').textContent = dark ? '☀️ 浅色模式' : '🌙 深色模式';
+    }
+
+    function switchTab(tab) {
+      state.activeTab = tab;
+      document.querySelectorAll('.nav-tab').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === tab);
+      });
+      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+      document.getElementById(`panel-${tab}`).classList.add('active');
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      document.getElementById('btnModeBefore').classList.toggle('active', mode === 'before');
+      document.getElementById('btnModeAfter').classList.toggle('active', mode === 'after');
+      renderInteractive();
+    }
+
+    function selectScenario(id) {
+      state.scenario = id;
+      state.menuOpen = id === 'manual';
+      renderInteractive();
+    }
+
+    function toggleCascadeMenu() {
+      state.menuOpen = !state.menuOpen;
+      renderCascadeMenu();
+    }
+
+    function setCascadeTab(tab) {
+      state.cascadeTab = tab;
+      renderCascadeMenu();
+    }
+
+    function resetMounted() {
+      state.mounted = [CATALOG.personal[0]];
+      showToast('已重置挂载列表', '当前仅挂载个人版「日志排障助手」', 'success');
+      renderInteractive();
+    }
+
+    function mountSkill(scope, id) {
+      const item = CATALOG[scope].find((s) => s.id === id);
+      if (!item) return;
+      if (state.mounted.some((m) => m.id === id)) return;
+
+      const sibling = state.mounted.find(
+        (m) => m.scope !== item.scope && (m.id === item.linkedId || m.name === item.name),
+      );
+      state.mounted.push(item);
+
+      if (state.mode === 'after' && sibling) {
+        showToast(
+          `已同时挂载「${item.name}」的个人版与平台版`,
+          '两份技能都会带来源标识注入；如只需测其中一版，可在输入框点 × 移除另一张卡片。',
+          'warning',
+        );
+      } else {
+        showToast(
+          `已挂载${item.scope === 'personal' ? '个人技能' : '平台技能'}「${item.name}」`,
+          `ID: ${item.id}`,
+          'success',
+        );
+      }
+
+      if (state.scenario !== 'manual') {
+        state.scenario = 'manual';
+      }
+      renderInteractive();
+    }
+
+    function removeMounted(id) {
+      state.mounted = state.mounted.filter((m) => m.id !== id);
+      renderInteractive();
+    }
+
+    function simulateSend() {
+      showToast(
+        '已按当前状态刷新会话预览',
+        state.mode === 'after'
+          ? '右侧已同步展示最新的 System Prompt 注入块与工具输出'
+          : '当前处于「改造前」对比模式，可切到「改造后」看差异',
+        'success',
+      );
+      renderInteractive();
+    }
+
+    function renderScenarioBar() {
+      const bar = document.getElementById('scenarioBar');
+      bar.innerHTML = SCENARIOS.map(
+        (s) => `
+          <button class="scenario-card ${state.scenario === s.id ? 'active' : ''}" onclick="selectScenario('${s.id}')">
+            <span class="scenario-tag">${s.tag}</span>
+            <span class="scenario-title">${s.title}</span>
+            <span class="scenario-desc">${s.desc}</span>
+          </button>
+        `,
+      ).join('');
+    }
+
+    function renderCascadeMenu() {
+      const container = document.getElementById('cascadeContainer');
+      container.style.display = state.menuOpen ? 'block' : 'none';
+      document.getElementById('btnToggleMenu').textContent = state.menuOpen ? '▾ 收起技能菜单' : '＋ 挂载技能';
+      if (!state.menuOpen) return;
+
+      document.getElementById('cascadeTabGlobal').classList.toggle('active', state.cascadeTab === 'global');
+      document.getElementById('cascadeTabPersonal').classList.toggle('active', state.cascadeTab === 'personal');
+
+      const list = CATALOG[state.cascadeTab];
+      const attachedIds = new Set(state.mounted.map((m) => m.id));
+      document.getElementById('cascadeList').innerHTML = list
+        .map((s) => {
+          const isAttached = attachedIds.has(s.id);
+          const hasOtherVersion = state.mounted.some(
+            (m) => m.scope !== s.scope && (m.id === s.linkedId || m.name === s.name),
+          );
+          return `
+            <button class="cascade-item" ${isAttached ? 'disabled' : ''} onclick="mountSkill('${s.scope}', '${s.id}')">
+              <div class="cascade-avatar ${s.scope}">${s.name.charAt(0)}</div>
+              <div class="cascade-info">
+                <div class="cascade-row">
+                  <span class="cascade-title">${s.name}</span>
+                  <span class="pill ${s.scope === 'personal' ? 'pill-personal' : 'pill-global'}" style="padding:1px 6px;font-size:10px;">
+                    ${s.scope === 'personal' ? '个人' : '平台 ' + s.version}
+                  </span>
+                  ${isAttached ? '<span class="pill pill-muted" style="padding:1px 6px;font-size:10px;">已挂载</span>' : ''}
+                  ${!isAttached && hasOtherVersion && state.mode === 'after' ? '<span class="pill pill-amber" style="padding:1px 6px;font-size:10px;">已挂另一版本</span>' : ''}
+                </div>
+                <p class="cascade-desc">${s.desc}</p>
+              </div>
+            </button>
+          `;
+        })
+        .join('');
+    }
+
+    function renderComposer() {
+      const chips = document.getElementById('composerChips');
+      const promptMap = {
+        mention: '用一下「日志排障助手」技能，帮我查一下刚才网关 502 的根因。',
+        manual: '按挂载的技能流程排查一下今天 06:40 华东网关的 502 告警。',
+        scan: '华东集群刚才网关 502 和慢查询同时报警，按排障规范排查一下。',
+        discover: '你现在有哪些和日志排障相关的技能？帮我选一个最合适的来查 502。',
+      };
+      document.getElementById('composerPromptText').textContent = promptMap[state.scenario];
+      document.getElementById('composerHint').textContent =
+        state.scenario === 'manual'
+          ? '试试切换「平台 / 我的」同时挂两份同名技能'
+          : '可点「＋ 挂载技能」切到手动挂载交互演示';
+
+      const activeChips = state.scenario === 'manual' ? state.mounted : [];
+      if (!activeChips.length) {
+        chips.innerHTML = '';
+        return;
+      }
+
+      chips.innerHTML = activeChips
+        .map((m) => {
+          if (state.mode === 'before') {
+            return `
+              <div class="input-chip">
+                <div class="chip-icon legacy">⚙</div>
+                <div class="chip-meta">
+                  <span class="chip-name">${m.name} (技能)</span>
+                  <span class="chip-sub">生态技能</span>
+                </div>
+                <button class="chip-remove" onclick="removeMounted('${m.id}')" title="移除">×</button>
+              </div>
+            `;
+          }
+          const isPersonal = m.scope === 'personal';
+          return `
+            <div class="input-chip ${m.scope}">
+              <div class="chip-icon ${m.scope}">${isPersonal ? '个' : '平'}</div>
+              <div class="chip-meta">
+                <span class="chip-name">${m.name}</span>
+                <span class="chip-sub" style="color:${isPersonal ? 'var(--personal-text)' : 'var(--global-text)'};">
+                  ${isPersonal ? '个人技能' : '平台技能'} · ${m.version}
+                </span>
+              </div>
+              <button class="chip-remove" onclick="removeMounted('${m.id}')" title="移除">×</button>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    function buildScenarioView() {
+      const isAfter = state.mode === 'after';
+      const sc = state.scenario;
+
+      if (sc === 'mention') {
+        if (!isAfter) {
+          return {
+            callout: '<strong>现状痛点：</strong>口头点名没有给个人技能加权，且按 ID 去重返回 Top 2 → <strong>平台旧版 v1 排第 1 预载全文，个人新版 v2 排第 2 只塞摘要</strong>！作者自测反而跑了旧版，前端徽标还看不出来。',
+            userText: '用一下「日志排障助手」技能，帮我查一下刚才网关 502 的根因。',
+            userFiles: [],
+            badgeNotice: '本轮已启用技能：',
+            badges: [{ label: '日志排障助手', scope: null }],
+            logs: [
+              { title: '已启用技能: 日志排障助手', detail: '已从本轮问题匹配「日志排障助手」(ID: public-log-triage-a1b2c3d4)。已预载完整 SKILL.md 指令，本轮可直接按该技能执行。', warn: true },
+              { title: '已识别候选技能: 日志排障助手', detail: '已识别候选技能「日志排障助手」(ID: log-triage)。当前仅加载技能摘要；若本轮确需执行，系统会读取完整技能说明后再处理。', warn: true },
+            ],
+            answer: '（按平台旧版 v1 流程执行，未执行作者刚在私有版 v2 新增的链路追踪步骤；且模型看到第二条“未预载”提示，额外多调了一次 <code>read_skill_instruction("log-triage")</code>。）',
+            diffs: [
+              '<strong>顺序倒挂</strong>：平台版排第 1 抢占全文预载名额，作者自己的私有开发版沦为摘要。',
+              '<strong>重复注入</strong>：System Prompt 塞进两份同名块，且均无 <code>scope</code> 标识，模型一头雾水。',
+              '<strong>UI 盲区</strong>：顶部徽标按名字去重只显示一个「日志排障助手」，看不出跑了平台旧版。',
+            ],
+            codeMeta1: '2 个块 · 1 全文(平台) + 1 摘要(个人)',
+            code1: `[Active Skills Loaded]\n...（无个人/平台优先级说明）...\n\n<span class="hl-bad">=== 已启用技能: 日志排障助手 (ID: public-log-triage-a1b2c3d4) ===</span>\n- **skill_id**: \`public-log-triage-a1b2c3d4\`\n- **完整指令**: 已预载完整指令（v1 旧版）\n--- BEGIN SKILL.md ---\n... 旧版 v1 步骤 ...\n--- END SKILL.md ---\n\n<span class="hl-warn">=== 已匹配技能: 日志排障助手 (ID: log-triage) ===</span>\n- **skill_id**: \`log-triage\`\n- **完整指令**: 未预载；执行前必须调用 read_skill_instruction(skill_id="log-triage")`,
+            codeMeta2: '同名两条无血缘提示',
+            code2: `{\n  "total": 4, "returned": 4, "truncated": false,\n  "skills": [\n    { "id": "public-log-triage-a1b2c3d4", "name": "日志排障助手", "scope": "global" },\n    { "id": "log-triage", "name": "日志排障助手", "scope": "personal" }\n  ]\n}`,
+          };
+        }
+        return {
+          callout: '<strong>优化效果：</strong>口头点名自动识别发布血缘与 <code>personal</code> 优先，<strong>折叠掉同源平台旧版</strong>，只预载个人开发版 v2 全文；Prompt、时间线与顶部徽标全部清晰标出「个人」。',
+          userText: '用一下「日志排障助手」技能，帮我查一下刚才网关 502 的根因。',
+          userFiles: [],
+          badgeNotice: '本轮已启用技能：',
+          badges: [{ label: '日志排障助手', scope: 'personal' }],
+          logs: [
+            { title: '已启用技能: 日志排障助手（个人）', detail: '已从本轮问题匹配个人技能「日志排障助手」(ID: log-triage · scope=personal；已自动折叠同源平台版 public-log-triage-a1b2c3d4)。已预载完整 SKILL.md 指令。', warn: false },
+          ],
+          answer: '已按你的个人版「日志排障助手（v2 草稿）」执行完网关日志 + 链路追踪排查，定位到上游支付服务连接池耗尽导致 502。',
+          diffs: [
+            '<strong>个人版优先</strong>：口头点名默认优先 <code>personal</code>（除非口头明确说“平台版/全局版”或直接给 <code>public-...</code> ID）。',
+            '<strong>同源折叠去重</strong>：通过发布血缘识别同源全局版并折叠，只注入 1 份，不浪费上下文与激活统计。',
+            '<strong>来源全透传</strong>：Prompt 块与前端徽标均明确标出「个人」，自测零歧义。',
+          ],
+          codeMeta1: '1 个块 · 仅个人开发版全文',
+          code1: `[Active Skills Loaded]\n<span class="hl-info">若同时存在同名/同源的个人技能 (personal) 与平台技能 (global)，且用户未指定平台版，优先使用个人技能。</span>\n\n<span class="hl-good">=== 已启用技能: 日志排障助手 (ID: log-triage · 个人技能) ===</span>\n- **skill_id**: \`log-triage\`\n<span class="hl-good">- **来源**: 个人技能 (personal)</span>\n- **完整指令**: 已预载完整指令；本轮可直接按以下 SKILL.md 执行。\n--- BEGIN SKILL.md ---\n... 新版 v2 步骤（含链路追踪） ...\n--- END SKILL.md ---`,
+          codeMeta2: '带血缘标注 + note 引导',
+          code2: `{\n  "total": 4, "returned": 4, "truncated": false,\n  "skills": [\n    {\n      "id": "log-triage", "name": "日志排障助手", "scope": "personal",\n      <span class="hl-good">"published_platform_skill_id": "public-log-triage-a1b2c3d4", "published_version": 1</span>\n    },\n    {\n      "id": "public-log-triage-a1b2c3d4", "name": "日志排障助手", "scope": "global",\n      <span class="hl-info">"source_personal_skill_id": "log-triage", "publication_version": 1</span>\n    }\n  ],\n  <span class="hl-good">"note": "部分平台技能与您的个人技能同源，未明确要求线上平台版时优先选用 scope=personal。"</span>\n}`,
+        };
+      }
+
+      if (sc === 'manual') {
+        const files = state.mounted;
+        const hasBoth = files.some((f) => f.scope === 'personal') && files.some((f) => f.scope === 'global');
+        if (!isAfter) {
+          return {
+            callout: '<strong>现状痛点：</strong>在输入框和消息气泡里，个人版和平台版长得一模一样（都是橙色齿轮 +「生态技能」）；如果两个 Tab 都点过，顶部徽标还会按名字合并成一个，用户完全不知道挂了双份。',
+            userText: '按挂载的技能流程排查一下今天 06:40 华东网关的 502 告警。',
+            userFiles: files,
+            badgeNotice: files.length ? '本轮已加载生态技能：' : '',
+            badges: [...new Map(files.map((f) => [f.name, { label: f.name, scope: null }])).values()],
+            logs: files.map((f, idx) => ({
+              title: idx === 0 ? `已启用技能: ${f.name}` : `已识别候选技能: ${f.name}`,
+              detail: idx === 0
+                ? `已加载挂载技能「${f.name}」(ID: ${f.id})。已预载完整 SKILL.md 指令。`
+                : `已加载挂载技能「${f.name}」(ID: ${f.id})摘要。受单轮预载数量上限约束，正文未预载。`,
+              warn: hasBoth,
+            })),
+            answer: files.length
+              ? '已按挂载技能执行（但提示词与界面都没有标注个人/平台来源）。'
+              : '（当前未挂载任何技能，可点击上方菜单挂载。）',
+            diffs: [
+              '<strong>卡片无来源</strong>：输入框 Chip 与消息气泡均只显示「生态技能」。',
+              '<strong>徽标吞并</strong>：同时挂载个人版+平台版时，<code>skillFlowBadges</code> 按名字去重只显示 1 个徽标。',
+              '<strong>双挂无提醒</strong>：跨 Tab 误挂两个同名技能没有任何提示。',
+            ],
+            codeMeta1: `${files.length} 个挂载块（无 scope）`,
+            code1: files.length
+              ? `[Active Skills Loaded]\n\n` + files.map((f, i) => `=== ${i === 0 ? '已启用技能' : '已匹配技能'}: ${f.name} (ID: ${f.id}) ===\n- **skill_id**: \`${f.id}\`\n- **完整指令**: ${i === 0 ? '已预载完整指令' : '未预载'}`).join('\n\n')
+              : '（未挂载技能）',
+            codeMeta2: '仅展示手动挂载交互',
+            code2: JSON.stringify({ mounted_skills: files.map((f) => ({ id: f.id, name: f.name })) }, null, 2),
+          };
+        }
+
+        return {
+          callout: hasBoth
+            ? '<strong>优化效果（当前已双挂对比）：</strong>输入框、气泡卡片、顶部徽标和 System Prompt 全部用「翠绿·个人 / 蓝色·平台」清晰区分，既不阻断对比测试，又绝不会搞混！'
+            : '<strong>优化效果：</strong>点击下方技能菜单试试切换「平台 / 我的」Tab 挂载另一版本，即可触发<strong>温和双挂 Toast 提示</strong>并实时看到对比效果。',
+          userText: '按挂载的技能流程排查一下今天 06:40 华东网关的 502 告警。',
+          userFiles: files,
+          badgeNotice: files.length ? '本轮已加载技能：' : '',
+          badges: files.map((f) => ({ label: f.name, scope: f.scope })),
+          logs: files.map((f, idx) => ({
+            title: `${idx === 0 ? '已启用技能' : '已识别候选技能'}: ${f.name}（${f.scope === 'personal' ? '个人' : '平台'}）`,
+            detail: `已加载挂载${f.scope === 'personal' ? '个人' : '平台'}技能「${f.name}」(ID: ${f.id} · scope=${f.scope})。${idx === 0 ? '已预载完整 SKILL.md 指令。' : '受预载上限约束仅注入摘要，可按需读取全文。'}`,
+            warn: false,
+          })),
+          answer: files.length
+            ? hasBoth
+              ? '已同时识别你显式挂载的<strong>个人版（log-triage）</strong>与<strong>平台版（public-log-triage-a1b2c3d4）</strong>，均带来源标识，可按个人版执行或对比两版差异。'
+              : `已按显式挂载的<strong>${files[0].scope === 'personal' ? '个人技能' : '平台技能'}「${files[0].name}」</strong>完成排查。`
+            : '（当前未挂载任何技能，可点击下方「技能选择菜单」挂载体验。）',
+          diffs: [
+            '<strong>视觉一眼区分</strong>：个人版翠绿标、平台版主色蓝标，贯穿输入框 Chip → 气泡卡片 → 时间线徽标。',
+            '<strong>允许显式对比</strong>：用户手动在「平台」Tab 挂平台版时完全尊重用户选择，不做隐藏。',
+            '<strong>温和防呆提示</strong>：跨 Tab 挂载同名/同源另一版本时弹 Toast 提醒，不打断操作。',
+          ],
+          codeMeta1: `${files.length} 个挂载块（带 scope）`,
+          code1: files.length
+            ? `[Active Skills Loaded]\n\n` + files.map((f, i) => `<span class="${f.scope === 'personal' ? 'hl-good' : 'hl-info'}">=== ${i === 0 ? '已启用技能' : '已匹配技能'}: ${f.name} (ID: ${f.id} · ${f.scope === 'personal' ? '个人技能' : '平台技能'}) ===</span>\n- **skill_id**: \`${f.id}\`\n- **来源**: ${f.scope === 'personal' ? '个人技能 (personal)' : '平台技能 (global)'}\n- **完整指令**: ${i === 0 ? '已预载完整指令' : '未预载'}`).join('\n\n')
+            : '（未挂载技能）',
+          codeMeta2: '挂载附件结构（含 scope）',
+          code2: JSON.stringify({ mounted_skills: files.map((f) => ({ id: f.id, name: f.name, scope: f.scope })) }, null, 2),
+        };
+      }
+
+      if (sc === 'scan') {
+        if (!isAfter) {
+          return {
+            callout: '<strong>现状痛点：</strong>当系统配置 <code>skill_auto_scan_max_results=2</code> 时，个人版（0.97 分）和同源平台版（0.92 分）<strong>把 2 个名额全占满了</strong>，导致真正相关的第 2 个技能「SQL 慢查询诊断（0.71 分）」被直接挤掉！',
+            userText: '华东集群刚才网关 502 和慢查询同时报警，按排障规范排查一下。',
+            userFiles: [],
+            badgeNotice: '本轮关联技能：',
+            badges: [{ label: '日志排障助手', scope: null }],
+            logs: [
+              { title: '已启用技能: 日志排障助手', detail: '已扫描匹配「日志排障助手」(ID: log-triage，相关度 0.97)。已预载完整 SKILL.md 指令。', warn: false },
+              { title: '已识别候选技能: 日志排障助手', detail: '已扫描匹配「日志排障助手」(ID: public-log-triage-a1b2c3d4，相关度 0.92)。已注入摘要。', warn: true },
+            ],
+            answer: '（只看到了两个「日志排障助手」，「SQL 慢查询诊断」技能没能进入候选。）',
+            diffs: [
+              '<strong>名额浪费</strong>：同源两份占满 Top-2，挤掉其他高相关技能。',
+              '<strong>冗余候选</strong>：第 2 条同源平台版毫无增量信息。',
+            ],
+            codeMeta1: 'Top 2 全是同一技能',
+            code1: `[Active Skills Loaded]\n\n=== 已启用技能: 日志排障助手 (ID: log-triage) === (score=0.97)\n...\n<span class="hl-bad">=== 已匹配技能: 日志排障助手 (ID: public-log-triage-a1b2c3d4) === (score=0.92)</span>\n（SQL 慢查询诊断 0.71 被挤出 Top 2）`,
+            codeMeta2: 'scan_relevant_skills 排序截断',
+            code2: `[\n  { "id": "log-triage", "score": 0.97, "scope": "personal" },\n  <span class="hl-bad">{ "id": "public-log-triage-a1b2c3d4", "score": 0.92, "scope": "global" }</span>\n  // public-sql-audit-9f8e7d6c (0.71) 被截断丢弃\n]`,
+          };
+        }
+        return {
+          callout: '<strong>优化效果：</strong>自动扫描在截断 Top-K 之前执行<strong>同源/同名去重折叠</strong>（保留高分个人版），第 2 个名额顺利释放给「SQL 慢查询诊断」！',
+          userText: '华东集群刚才网关 502 和慢查询同时报警，按排障规范排查一下。',
+          userFiles: [],
+          badgeNotice: '本轮关联技能：',
+          badges: [
+            { label: '日志排障助手', scope: 'personal' },
+            { label: 'SQL 慢查询诊断', scope: 'global' },
+          ],
+          logs: [
+            { title: '已启用技能: 日志排障助手（个人）', detail: '已扫描匹配个人技能「日志排障助手」(ID: log-triage，相关度 0.97；已折叠同源平台版)。已预载完整指令。', warn: false },
+            { title: '已识别候选技能: SQL 慢查询诊断（平台）', detail: '已扫描匹配平台技能「SQL 慢查询诊断」(ID: public-sql-audit-9f8e7d6c，相关度 0.71)。已注入摘要。', warn: false },
+          ],
+          answer: '已先按个人版「日志排障助手」定位网关 502，同时参考平台技能「SQL 慢查询诊断」同步排查慢查询根因。',
+          diffs: [
+            '<strong>名额释放</strong>：折叠同源重复项后，第 2 个高相关技能成功召回。',
+            '<strong>个人优先</strong>：同源中依然稳定命中作者最新的个人开发版。',
+          ],
+          codeMeta1: '2 个互补技能 · 各标来源',
+          code1: `[Active Skills Loaded]\n\n<span class="hl-good">=== 已启用技能: 日志排障助手 (ID: log-triage · 个人技能) ===</span>\n- **来源**: 个人技能 (personal)\n- **完整指令**: 已预载完整指令\n\n<span class="hl-info">=== 已匹配技能: SQL 慢查询诊断 (ID: public-sql-audit-9f8e7d6c · 平台技能) ===</span>\n- **来源**: 平台技能 (global)\n- **完整指令**: 未预载；按需调用 read_skill_instruction`,
+          codeMeta2: '同源折叠后的 scan 结果',
+          code2: `[\n  <span class="hl-good">{ "id": "log-triage", "score": 0.97, "scope": "personal" }</span>,\n  <span class="hl-info">{ "id": "public-sql-audit-9f8e7d6c", "score": 0.71, "scope": "global" }</span>\n  // 同源 public-log-triage-a1b2c3d4 已在 Top-K 前折叠\n]`,
+        };
+      }
+
+      // discover
+      if (!isAfter) {
+        return {
+          callout: '<strong>现状痛点：</strong>模型调用 <code>list_available_skills</code> 看到两条一模一样的名称与描述，没有发布血缘也没有优先级提示，容易盲选平台旧版或两个都调用 <code>read_skill_instruction</code> 浪费一轮。',
+          userText: '你现在有哪些和日志排障相关的技能？帮我选一个最合适的来查 502。',
+          userFiles: [],
+          badgeNotice: '',
+          badges: [],
+          logs: [
+            { title: '调用工具: list_available_skills(keyword="日志排障")', detail: '返回 2 条同名技能，无血缘关联字段。', warn: true },
+            { title: '调用工具: read_skill_instruction("public-log-triage-a1b2c3d4")', detail: '模型随机选择了排在第一位的平台旧版。', warn: true },
+            { title: '调用工具: read_skill_instruction("log-triage")', detail: '模型发现还有一条同名，又额外读了一次个人版。', warn: true },
+          ],
+          answer: '我查到两个都叫「日志排障助手」的技能，不确定你要用哪一个，两个我都读了一遍……',
+          diffs: [
+            '<strong>缺少血缘</strong>：即使私有版改名（如「日志排障 v2」），也看不出它和平台版的关系。',
+            '<strong>多花 Tool Call</strong>：模型容易连续读两遍或选错旧版。',
+          ],
+          codeMeta1: 'Skill Discovery Hint（无优先级规则）',
+          code1: `[Skill Discovery Hint]\n根据 name/description 判断适用后，再对最具体匹配的一个技能调用 read_skill_instruction；\n<span class="hl-bad">（未说明 personal 与 global 同源时该如何选择）</span>`,
+          codeMeta2: 'list_available_skills 原始返回',
+          code2: `{\n  "total": 2, "returned": 2, "truncated": false,\n  "skills": [\n    { "id": "public-log-triage-a1b2c3d4", "name": "日志排障助手", "description": "...", "scope": "global" },\n    { "id": "log-triage", "name": "日志排障助手", "description": "...", "scope": "personal" }\n  ]\n}`,
+        };
+      }
+
+      return {
+        callout: '<strong>优化效果：</strong>借助 <code>skill_publications</code> 发布血缘表与 <code>SKILL.md</code> 发布元数据，<code>list_available_skills</code> 精确标注同源关联与版本号，并把 <code>personal</code> 优先规则写进 <code>note</code> 与 <code>Skill Discovery Hint</code>。',
+        userText: '你现在有哪些和日志排障相关的技能？帮我选一个最合适的来查 502。',
+        userFiles: [],
+        badgeNotice: '本轮已启用技能：',
+        badges: [{ label: '日志排障助手', scope: 'personal' }],
+        logs: [
+          { title: '调用工具: list_available_skills(keyword="日志排障")', detail: '识别到 log-triage（个人）与 public-log-triage-a1b2c3d4（平台 v1）为同源发布关系。', warn: false },
+          { title: '调用工具: read_skill_instruction("log-triage")', detail: '按个人优先原则，直接一次选中并读取个人开发版（v2 草稿）。', warn: false },
+        ],
+        answer: '查到你名下的「日志排障助手」有<strong>个人开发版（<code>log-triage</code>）</strong>以及它已发布的<strong>平台版 v1（<code>public-log-triage-a1b2c3d4</code>）</strong>。默认已选用你的个人最新版帮你排查 502（如需验证线上平台 v1 可随时告诉我）。',
+        diffs: [
+          '<strong>精准血缘</strong>：即便私有版已改名，仍通过 <code>skill_publications</code> 精准关联平台版与版本号。',
+          '<strong>零多余调用</strong>：模型一次命中 <code>personal</code> 版，同时能准确向用户解释两版关系。',
+        ],
+        codeMeta1: 'Skill Discovery Hint（新增优先级规则）',
+        code1: `[Skill Discovery Hint]\n根据 name/description 判断适用后，再对最具体匹配的一个技能调用 read_skill_instruction；\n<span class="hl-good">若同一能力同时存在个人技能 (scope=personal) 与同源平台技能 (scope=global)，除非用户明确要求使用平台/线上版，否则优先选择个人技能，无需连续读取两份。</span>`,
+        codeMeta2: 'list_available_skills 血缘增强返回',
+        code2: `{\n  "total": 2, "returned": 2, "truncated": false,\n  "skills": [\n    {\n      "id": "log-triage",\n      "name": "日志排障助手",\n      "scope": "personal",\n      <span class="hl-good">"published_platform_skill_id": "public-log-triage-a1b2c3d4",</span>\n      <span class="hl-good">"published_version": 1</span>\n    },\n    {\n      "id": "public-log-triage-a1b2c3d4",\n      "name": "日志排障助手",\n      "scope": "global",\n      <span class="hl-info">"source_personal_skill_id": "log-triage",</span>\n      <span class="hl-info">"publication_version": 1</span>\n    }\n  ],\n  <span class="hl-good">"note": "带 source_personal_skill_id 的平台技能由您的个人技能发布生成；未指定平台版时优先使用对应的 scope=personal 版本。"</span>\n}`,
+      };
+    }
+
+    function renderInteractive() {
+      renderScenarioBar();
+      const data = buildScenarioView();
+      const isAfter = state.mode === 'after';
+
+      const badge = document.getElementById('modeBadge');
+      badge.textContent = isAfter ? '优化后' : '改造前（现状）';
+      badge.className = `pill ${isAfter ? 'pill-personal' : 'pill-danger'}`;
+
+      const callout = document.getElementById('scenarioCallout');
+      callout.className = `callout ${isAfter ? 'is-after' : 'is-before'}`;
+      callout.innerHTML = data.callout;
+
+      // Render User Files in Bubble
+      const filesHtml = data.userFiles.length
+        ? `<div class="bubble-files">${data.userFiles
+            .map((f) => {
+              if (!isAfter) {
+                return `
+                  <div class="bubble-file-card">
+                    <div class="bubble-file-icon">⚙</div>
+                    <div class="bubble-file-meta">
+                      <span class="bubble-file-name">${f.name} (技能)</span>
+                      <span class="bubble-file-sub">生态技能</span>
+                    </div>
+                  </div>
+                `;
+              }
+              const isP = f.scope === 'personal';
+              return `
+                <div class="bubble-file-card ${isP ? 'scope-personal' : ''}">
+                  <div class="bubble-file-icon">⚙</div>
+                  <div class="bubble-file-meta">
+                    <span class="bubble-file-name">${f.name} <span class="mini-white-tag ${isP ? 'personal' : ''}">${isP ? '个人' : '平台'}</span></span>
+                    <span class="bubble-file-sub">${isP ? '个人技能' : '平台技能'} · ${f.id}</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}</div>`
+        : '';
+
+      // Render Badges
+      const badgesHtml = data.badges.length
+        ? `<div class="skill-badge-bar">
+            <span>✦ ${data.badgeNotice || '本轮关联技能：'}</span>
+            ${data.badges
+              .map((b) => {
+                if (!b.scope) {
+                  return `<span class="skill-badge-chip">${b.label}</span>`;
+                }
+                return `<span class="skill-badge-chip ${b.scope}"><span class="scope-dot ${b.scope}">${b.scope === 'personal' ? '个人' : '平台'}</span> ${b.label}</span>`;
+              })
+              .join('')}
+          </div>`
+        : '';
+
+      // Render Logs
+      const logsHtml = data.logs
+        .map(
+          (l) => `
+            <div class="tl-item ${l.warn ? 'warn' : ''}">
+              <div class="tl-item-title">
+                <span>${l.title}</span>
+                <span class="pill ${l.warn ? 'pill-danger' : 'pill-personal'}" style="padding:1px 6px;font-size:10px;">${l.warn ? '问题点' : '正常'}</span>
+              </div>
+              <div class="tl-item-detail">${l.detail}</div>
+            </div>
+          `,
+        )
+        .join('');
+
+      document.getElementById('chatBody').innerHTML = `
+        <div class="msg-row user">
+          <div class="user-bubble">
+            ${data.userText}
+            ${filesHtml}
+          </div>
+          <div class="avatar me">陈</div>
+        </div>
+        <div class="msg-row">
+          <div class="avatar ai">AI</div>
+          <div class="ai-col">
+            <div class="timeline-box">
+              <div class="timeline-head">
+                <span>执行过程与技能轨迹</span>
+                <span>耗时 1.4s</span>
+              </div>
+              ${badgesHtml}
+              <div class="tl-list">${logsHtml}</div>
+            </div>
+            <div class="ai-answer">${data.answer}</div>
+          </div>
+        </div>
+      `;
+
+      // Right Inspector
+      document.getElementById('inspectorDiffs').innerHTML = data.diffs.map((d) => `<li>${d}</li>`).join('');
+      document.getElementById('codeMeta1').textContent = data.codeMeta1;
+      document.getElementById('codeBlock1').innerHTML = data.code1;
+      document.getElementById('codeMeta2').textContent = data.codeMeta2;
+      document.getElementById('codeBlock2').innerHTML = data.code2;
+
+      renderCascadeMenu();
+      renderComposer();
+    }
+
+    renderInteractive();
+  </script>
+</body>
+</html>

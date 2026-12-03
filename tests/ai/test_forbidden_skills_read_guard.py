@@ -111,14 +111,13 @@ def test_platform_skill_directory_name_is_the_skill_id(skills_root):
 
 
 def test_session_snapshot_directories_are_not_treated_as_skill_ids(tmp_path, skills_root):
-    """会话快照目录名是 sanitize(SKILL.md 的 name)（还可能是 name_1），与技能 id 无关。
+    """历史会话快照目录名（sanitize(name)，可能是 name_1）与技能 id 无关。
 
-    它位于用户工作区的 skills/ 下，不在平台技能根下，所以不会被"按技能 id 拒绝"的判定命中；
-    那批残留由 workspace 侧按内容哈希清理（见 _prune_stale_session_skills）。
+    会话技能副本已不再物化（见 ``workspace.get_local_workspace``），但历史会话目录仍在
+    磁盘上：它位于用户工作区的 ``skills/`` 下、不在平台技能根下，因此不会被"按技能 id
+    拒绝"的判定命中。
     """
-    from app.services.ai.runtime.agentscope.workspace import _sanitize_skill_dir_name
-
-    snapshot_dir_name = _sanitize_skill_dir_name("数据分析 / 报表")
+    snapshot_dir_name = "数据分析 _ 报表"
     snapshot_path = (
         tmp_path / "agent_workspaces" / "alice__1" / "sessions" / "conv-1" / "skills"
         / snapshot_dir_name / "SKILL.md"

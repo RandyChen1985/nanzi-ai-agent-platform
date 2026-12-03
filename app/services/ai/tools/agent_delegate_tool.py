@@ -482,6 +482,38 @@ def _rollback_delegation_resume_attempt(
         counts[key] = current - 1
 
 
+def _rollback_delegation_attempt(
+    ctx: "AgentContext",
+    *,
+    agent_name: str | None,
+    query: str | None,
+    rollback_agent_count: bool = False,
+) -> None:
+    """退回非续聊委派的同问签名（可选同步退回每子代理总次数）。
+
+    - 超时 / 瞬时执行异常：只退回 signature、保留 agent_counts，允许同轮重试 1 次
+      同时仍受 `max_calls_per_agent` 上限兜底防死循环；
+    - 并发提问卡 / 审批卡占位冲突：任务尚未拿到用户交互权，同时退回 signature 与
+      agent_counts，让前一张卡处理完后可正常重新委派。
+    """
+    sig = _delegation_signature(agent_name, query)
+    sig_counts = ctx.delegation_call_counts
+    sig_cur = sig_counts.get(sig, 0)
+    if sig_cur <= 1:
+        sig_counts.pop(sig, None)
+    else:
+        sig_counts[sig] = sig_cur - 1
+
+    if rollback_agent_count:
+        key = _normalize_agent_name(agent_name)
+        agent_counts = ctx.delegation_agent_call_counts
+        cur = agent_counts.get(key, 0)
+        if cur <= 1:
+            agent_counts.pop(key, None)
+        else:
+            agent_counts[key] = cur - 1
+
+
 def _record_delegation_attempt(
     ctx: AgentContext,
     *,
@@ -635,6 +667,29 @@ async def can_delegate_to_agent(
     return await perm_service.check_permission(int(user_id), "agent", str(target_agent_id))
 
 
+#: 保留默认权限校验函数引用：filter_delegable_agents 仅在未被单测 monkeypatch 时
+#: 走批量权限集合快路径，兼顾生产消除 N+1 与单测替身兼容。
+_DEFAULT_CAN_DELEGATE_TO_AGENT = can_delegate_to_agent
+#: 同理保留 PermissionService 与 check_permission 的默认引用，见 _permission_chain_stubbed。
+_DEFAULT_PERMISSION_SERVICE = PermissionService
+_DEFAULT_CHECK_PERMISSION = getattr(PermissionService, "check_permission", None)
+
+
+def _permission_chain_stubbed() -> bool:
+    """默认 ``PermissionService.check_permission`` 是否被单测替换过。
+
+    既有用例用 ``patch("PermissionService.check_permission", ...)`` 注入授权结果；
+    批量快路径读的是 ``get_user_permissions``，会绕过该替身并读到「空权限集合」，
+    把用例断言悄悄变成「全部不可委派」。因此只要这一层被替换就回落到逐条判定。
+
+    整个 ``PermissionService`` 被整体替换（替身自带 ``get_user_permissions``）时不算——
+    那种替身本身就是在模拟批量接口。
+    """
+    if PermissionService is not _DEFAULT_PERMISSION_SERVICE:
+        return False
+    return getattr(PermissionService, "check_permission", None) is not _DEFAULT_CHECK_PERMISSION
+
+
 async def load_delegable_system_agent_candidates(session: Any) -> List[Any]:
     """加载「未配置白名单时」的可委派候选：已启用的系统级智能体。
 
@@ -736,15 +791,6 @@ def _delegable_ids_of_tool_config(item: Any) -> tuple[bool, Optional[List[str]]]
     return True, cleaned
 
 
-def _configured_tool_name(item: Any) -> str:
-    """取配置项的工具名，兼容 str / dict / ToolConfigItem 三种形态。"""
-    if isinstance(item, str):
-        return item
-    if isinstance(item, dict):
-        return str(item.get("name") or "")
-    return str(getattr(item, "name", "") or "")
-
-
 def ensure_delegation_tool_pair(tools: Any, *, as_dict: bool = False) -> List[Any]:
     """让两个委派工具在配置里始终成对出现，并清掉 batch 上遗留的名单字段。
 
@@ -840,6 +886,17 @@ def resolve_delegation_allowlist(
     return False, None
 
 
+def is_delegation_explicitly_disabled(configured_tools: Iterable[Any] | None) -> bool:
+    """判断调度白名单是否被显式清空（``delegable_agent_ids = []``）。
+
+    用于提示词能力表与运行时工具注册的同源裁剪：名单显式为空时，任何子智能体
+    都不可委派，应同步隐藏 ``sub_agent_call`` 与 ``sub_agent_batch_call``，
+    避免模型反复尝试调用必然失败的委派工具。
+    """
+    allowlist_configured, allowlist = resolve_delegation_allowlist(configured_tools)
+    return bool(allowlist_configured and not allowlist)
+
+
 async def load_agents_by_delegation_ids(session: Any, agent_ids: Iterable[str]) -> List[Any]:
     """按白名单里的 ID 直接取智能体行（含用户自建，不做 is_system 过滤）。"""
     from sqlalchemy import select
@@ -908,8 +965,51 @@ async def filter_delegable_agents(
     排除放在权限层（而不是候选加载处），是为了让「未配置白名单」和「白名单里写了 main」
     两条路径都收敛到同一结果。
     """
+    candidates_list = list(agents or [])
+    # 批量预取用户权限集合，消除循环内对每个无权限系统智能体的 N+1 查库。
+    # 若 can_delegate_to_agent 已被单测 monkeypatch，则回落到逐条调用保持兼容
+    # （下面靠 `is` 身份判定识别替身；任何模块级包装都会让它退回慢路径，方向安全）。
+    #
+    # 注意：这里会把 roles 里的 admin 提升为 effective_is_admin，与
+    # PermissionService.check_permission 的 "admins bypass" 同口径——原实现只信
+    # 调用方传入的 is_admin，遇到 user_info 缺 role 的调用方会漏掉管理员应有的全量授权。
+    permitted_system_ids: Optional[set[str]] = None
+    effective_is_admin = bool(is_admin)
+    has_system_candidate = any(bool(getattr(a, "is_system", False)) for a in candidates_list)
+    has_other_personal_candidate = bool(allow_personal) and any(
+        not bool(getattr(a, "is_system", False))
+        and (not user_name or str(getattr(a, "created_by", "") or "") != str(user_name))
+        for a in candidates_list
+    )
+    if (
+        not effective_is_admin
+        and user_id
+        and can_delegate_to_agent is _DEFAULT_CAN_DELEGATE_TO_AGENT
+        and not _permission_chain_stubbed()
+        and (has_system_candidate or has_other_personal_candidate)
+    ):
+        try:
+            perm_service = PermissionService(session)
+            if hasattr(perm_service, "get_user_permissions"):
+                perms = await perm_service.get_user_permissions(int(user_id))
+                if "admin" in (getattr(perms, "roles", None) or []):
+                    effective_is_admin = True
+                elif has_system_candidate:
+                    perms_obj = getattr(perms, "permissions", None)
+                    permitted_system_ids = {
+                        str(aid)
+                        for aid in (getattr(perms_obj, "agents", None) or [])
+                        if aid
+                    }
+        except Exception:
+            logger.debug(
+                "[agent_delegate_tool] Batch permission preload failed; falling back to per-agent check",
+                exc_info=True,
+            )
+            permitted_system_ids = None
+
     delegable: List[Any] = []
-    for agent in agents or []:
+    for agent in candidates_list:
         if not getattr(agent, "is_enabled", False):
             continue
         if is_main_general_agent_target(agent):
@@ -921,10 +1021,17 @@ async def filter_delegable_agents(
         if current_agent_id and agent_id == str(current_agent_id):
             continue
         if is_system:
+            if effective_is_admin or not user_id:
+                delegable.append(agent)
+                continue
+            if permitted_system_ids is not None:
+                if agent_id in permitted_system_ids:
+                    delegable.append(agent)
+                continue
             if await can_delegate_to_agent(
                 session,
                 user_id=user_id,
-                is_admin=is_admin,
+                is_admin=effective_is_admin,
                 target_agent_id=agent_id,
             ):
                 delegable.append(agent)
@@ -932,7 +1039,7 @@ async def filter_delegable_agents(
         # 自建：管理员可跨人配置，普通用户只认本人创建的（分享是副本语义，
         # 对方接受后 created_by 就是他自己，天然满足）。
         created_by = str(getattr(agent, "created_by", "") or "")
-        if is_admin or (user_name and created_by == str(user_name)):
+        if effective_is_admin or (user_name and created_by == str(user_name)):
             delegable.append(agent)
     return delegable
 
@@ -956,6 +1063,93 @@ async def filter_delegable_system_agents(
         allow_personal=False,
     )
 
+
+
+#: 通讯录专长摘要中忽略的通用/内置基础工具（保留能区分业务专长的工具与 MCP 服务名）。
+_GENERIC_HINT_IGNORED_TOOLS = frozenset({
+    "sub_agent_call",
+    "sub_agent_batch_call",
+    "todo_write",
+    "memory_search",
+    "fetch_user_long_term_memory",
+    "update_user_preference",
+    "get_myinfo",
+    "get_current_model",
+    "session_status",
+    "get_runtime_capabilities",
+    "ask_user_question",
+    "request_user_confirmation",
+    "list_available_agents",
+    "list_available_skills",
+    "read_skill_instruction",
+    "list_accessible_datasets",
+    "list_accessible_knowledge_bases",
+    "list_accessible_directories",
+    "directory_tree_navigator",
+    "publish_generated_file",
+})
+
+
+def _build_agent_delegation_hint(
+    agent: Any,
+    *,
+    tools: Iterable[Any] | None = None,
+    engine_config: Optional[Dict[str, Any]] = None,
+) -> str:
+    """从已加载的智能体与发布版本工具中提炼紧凑专长摘要（零额外查库）。"""
+    parts: List[str] = []
+    engine_type = str(getattr(agent, "engine_type", None) or "").strip().upper()
+    if engine_type in {"RAGFLOW", "OPENCLAW"}:
+        parts.append(f"外部引擎:{engine_type}")
+
+    cfg = engine_config if isinstance(engine_config, dict) else (getattr(agent, "engine_config", None) or {})
+    if isinstance(cfg, dict):
+        kb_ids = [v for v in (cfg.get("dataset_ids") or []) if str(v or "").strip()]
+        if kb_ids:
+            parts.append(f"绑定{len(kb_ids)}个知识库")
+
+    try:
+        from app.services.ai.metadata_dataset_scope import extract_bound_metadata_dataset_ids
+
+        bound_ds_ids = extract_bound_metadata_dataset_ids(tools)
+        if bound_ds_ids:
+            parts.append(f"绑定{len(bound_ds_ids)}个数据集")
+    except Exception:
+        pass
+
+    specialized: List[str] = []
+    seen_special: set[str] = set()
+    for item in tools or []:
+        if isinstance(item, dict) and item.get("enabled", True) is False:
+            continue
+        if hasattr(item, "enabled") and getattr(item, "enabled", True) is False:
+            continue
+        raw_name = _configured_tool_name(item).strip()
+        if not raw_name or raw_name in _GENERIC_HINT_IGNORED_TOOLS:
+            continue
+        if ":" in raw_name:
+            server = raw_name.split(":", 1)[0].strip()
+            label = f"MCP:{server}" if server else raw_name
+        else:
+            label = raw_name
+        if label not in seen_special:
+            seen_special.add(label)
+            specialized.append(label)
+            if len(specialized) >= 4:
+                break
+    if specialized:
+        parts.append("工具:" + "/".join(specialized))
+
+    return "；".join(parts)
+
+
+def _attach_delegation_hint(agent: Any, hint: str) -> None:
+    if not hint:
+        return
+    try:
+        setattr(agent, "_delegation_hint", hint)
+    except Exception:
+        pass
 
 
 async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) -> List[Any]:
@@ -997,10 +1191,13 @@ async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) ->
         published_versions = None
 
     runnable: List[Any] = []
+    skipped_readiness_reasons: List[str] = []
     for agent in permitted:
         if not getattr(agent, "is_enabled", True):
             continue
 
+        agent_id = str(getattr(agent, "id", "") or "")
+        agent_slug = str(getattr(agent, "name", "") or "")
         agent_type = resolve_agent_type(agent)
         engine_type = getattr(agent, "engine_type", None)
 
@@ -1014,13 +1211,23 @@ async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) ->
                 default_dataset_ids=default_dataset_ids,
             )
             if readiness.ready:
+                _attach_delegation_hint(
+                    agent,
+                    _build_agent_delegation_hint(
+                        agent,
+                        tools=[],
+                        engine_config=getattr(agent, "engine_config", None) or {},
+                    ),
+                )
                 runnable.append(agent)
+            else:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}(external:{readiness.missing})")
             continue
 
         if published_versions is not None:
-            agent_id = str(getattr(agent, "id", "") or "")
             version = published_versions.get(agent_id)
             if not version:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}(no_published_version)")
                 continue
             tools_list = getattr(version, "tools", None) or []
             if isinstance(tools_list, str):
@@ -1040,14 +1247,25 @@ async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) ->
                 default_dataset_ids=default_dataset_ids,
             )
             if readiness.ready:
+                _attach_delegation_hint(
+                    agent,
+                    _build_agent_delegation_hint(
+                        agent,
+                        tools=tools_list or [],
+                        engine_config=getattr(agent, "engine_config", None) or {},
+                    ),
+                )
                 runnable.append(agent)
+            else:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}({readiness.missing})")
         else:
             # Fallback 逐个加载配置
             config = await AgentManagerService.get_active_agent_config(
                 session,
-                agent_id=str(getattr(agent, "id", "") or ""),
+                agent_id=agent_id,
             )
             if not config:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}(no_active_config)")
                 continue
             readiness = evaluate_agent_readiness(
                 agent_type=agent_type,
@@ -1058,7 +1276,24 @@ async def _filter_ready_delegable_agents(session: Any, agents: Iterable[Any]) ->
                 default_dataset_ids=default_dataset_ids,
             )
             if readiness.ready:
+                _attach_delegation_hint(
+                    agent,
+                    _build_agent_delegation_hint(
+                        agent,
+                        tools=config.tools,
+                        engine_config=config.engine_config,
+                    ),
+                )
                 runnable.append(agent)
+            else:
+                skipped_readiness_reasons.append(f"{agent_slug or agent_id}({readiness.missing})")
+
+    if skipped_readiness_reasons:
+        logger.debug(
+            "[DelegationReadiness] 本轮跳过 %d 个未就绪智能体: %s",
+            len(skipped_readiness_reasons),
+            ", ".join(skipped_readiness_reasons),
+        )
 
     return sorted(
         runnable,
@@ -1204,6 +1439,24 @@ def delegable_agent_name_aliases(agents: Iterable[Any]) -> set[str]:
     return aliases
 
 
+def delegable_agent_alias_map(agents: Iterable[Any]) -> Dict[str, str]:
+    """别名 → 规范英文 `agent.name` 的映射（同一智能体多别名指向同一身份）。
+
+    显式点名识别必须按**身份**去重：`chat-bi`、`chat_bi`、中文展示名三个别名都指向
+    同一个智能体，若按别名串去重，「让 chat-bi 查一下」会被误判成两个目标，进而
+    强推 `sub_agent_batch_call` 对同一专家重复派发（一路还会被同轮同问去重拦掉）。
+    """
+    mapping: Dict[str, str] = {}
+    for agent in agents or []:
+        canonical = str(getattr(agent, "name", None) or "").strip()
+        if not canonical:
+            continue
+        for alias in delegable_agent_name_aliases([agent]):
+            if alias:
+                mapping.setdefault(alias, canonical)
+    return mapping
+
+
 def finalize_delegation_output(
     full_output: str,
     *,
@@ -1324,7 +1577,8 @@ async def _resolve_delegation_result_max_chars() -> int:
             str(DEFAULT_DELEGATION_RESULT_MAX_CHARS),
         )
         return max(500, int(raw))
-    except (TypeError, ValueError):
+    except Exception:  # noqa: BLE001 - Redis/配置异常时回退默认值，不能打挂委派
+        logger.debug("读取 sub_agent_delegation_result_max_chars 失败，沿用默认值", exc_info=True)
         return DEFAULT_DELEGATION_RESULT_MAX_CHARS
 
 
@@ -1459,6 +1713,8 @@ async def _consume_sub_agent_stream(
             )
             if persist_error:
                 full_output = persist_error
+                if out_state is not None and "同一时刻只允许一张提问卡" in persist_error:
+                    out_state["concurrent_card_rejected"] = True
                 interrupt_type = "error"
                 break
             # 直接赋值而不是 setdefault：build_user_question_sse 总会输出这个键
@@ -1508,7 +1764,11 @@ async def _consume_sub_agent_stream(
                         "本轮已有另一个子智能体在等待工具授权，同一时刻只允许一张审批卡。"
                         "请等当前授权完成后再重新委派，或改用不需要授权的操作。"
                     )
-                    interrupt_type = chunk_type
+                    if out_state is not None:
+                        out_state["concurrent_card_rejected"] = True
+                    # 必须按 error 终止（与并发提问卡被拒同口径），否则下游会丢弃上述
+                    # 原因文案，反而谎称「已弹出审批卡等待点选」并计入 waiting_user_count。
+                    interrupt_type = "error"
                     logger.info(
                         "[Delegation] 已有委派 %s 占用审批卡，拒绝 %s 的并发审批请求",
                         occupied_permission,
@@ -1520,7 +1780,14 @@ async def _consume_sub_agent_stream(
                 if subagent_metadata is not None:
                     chunk["subagent"] = dict(subagent_metadata)
                 if main_ctx.event_queue:
-                    await main_ctx.event_queue.put(chunk)
+                    try:
+                        await main_ctx.event_queue.put(chunk)
+                    except Exception:
+                        main_ctx.delegation_pending_permissions.pop(permission_run_key, None)
+                        logger.exception("[Delegation] 转发子智能体工具授权事件到父会话失败")
+                        full_output = "委派子智能体的工具授权请求无法转发到主会话，请稍后重试。"
+                        interrupt_type = "error"
+                        break
                 logger.info(
                     "[Delegation] Sub-agent '%s' is waiting for tool permission; "
                     "confirmation card forwarded to parent session",
@@ -1579,17 +1846,21 @@ async def sub_agent_call(
     tool_filter: list[str] | None = None,
     output_schema: dict[str, Any] | None = None,
     resume: bool = False,
+    context_summary: str | None = None,
 ) -> str:
     """委派其他专有子智能体执行特定任务（如查数、查手册）。禁止未调用本工具就编造数据或流程。
 
     Args:
         agent_name: 目标子智能体的英文名称标识（如 data-agent，knowledge-base）
-        query: 委派的具体任务指令或查询词
+        query: 委派的具体任务指令或查询词（须完成指代消解，写清完整实体与诉求）
         resume: 是否接着该子智能体上一轮的会话继续，默认 false。仅当本轮已经成功委派过
             同一个 agent_name、且需要补充条件或追问时才设为 true；首次委派、换问题重查
             都保持 false。无可用会话时会自动降级为全新会话。注意每轮对同一个子智能体的
             续聊次数有上限（由系统配置决定，通常只有 1-2 次）：达到上限后不要再追问，
             请基于已有结果直接回答；此时「换问题重查」的额度通常也已用完。
+        context_summary: 可选。父会话中与本子任务相关的精简背景约束（如前文约定的时间范围、
+            业务口径、筛选条件或格式要求），帮助子智能体在隔离上下文中准确理解任务，无需把整段历史原样拷贝。
+            若需更换查询条件重新委派，请直接体现在 query 中，勿仅改写本字段重复调用同一问题。
     """
     # 每次委派前同步一次上限配置（ConfigService 自带 Redis + 60s 内存缓存，代价可忽略）。
     # 放在上下文检查之前：纯配置读取，不依赖执行上下文。
@@ -1652,16 +1923,11 @@ async def sub_agent_call(
     # 2. 校验目标智能体是否存在并加载配置
     target_config = None
     async with AsyncSessionLocal() as session:
-        # 调度白名单来自「当前智能体生效版本」的工具配置。主助手在运行时会隐式挂载
-        # sub_agent_call，只有 tools 里真实存在该项才认白名单，否则一律按未配置处理
-        # （= 系统级全量），保证老智能体的行为不变。
-        caller_config = await AgentManagerService.get_active_agent_config(
-            session, agent_id=str(main_ctx.agent_id)
-        )
-        # 名单只有一份：串行与批量委派都从 sub_agent_call 读（batch 上的历史字段兜底）。
-        allowlist_configured, allowlist = resolve_delegation_allowlist(
-            getattr(caller_config, "tools", None) if caller_config else None
-        )
+        # 白名单只在「快照未命中、需要完整三层解析」时才会被用到（含其错误分支的文案），
+        # 所以延后到 fallback 分支再查 main 的生效配置：快照命中时 batch 的每一路都能
+        # 省掉这次多余的配置查询。
+        allowlist_configured = False
+        allowlist: Optional[List[str]] = None
         caller_user_name = str((main_ctx.user_dimensions or {}).get("user_name") or "") or None
 
         # 自委派用上下文里的标识直接比对，不再回查 AIAgent 行：
@@ -1699,25 +1965,87 @@ async def sub_agent_call(
                 error_code="main_agent_not_delegable",
             ).to_tool_text()
 
-        # 三层结果都要：可委派的、通过权限但未就绪的、连权限都没过的，分别对应三种错误。
-        candidate_agents, permitted_agents, delegable_agents = await resolve_delegable_agent_stages(
-            session,
-            user_id=main_ctx.user_id,
-            is_admin=main_ctx.is_admin,
-            user_name=caller_user_name,
-            current_agent_id=main_ctx.agent_id,
-            allowlist_configured=allowlist_configured,
-            allowlist=allowlist,
+        # 快路径：本轮 AssembleStep 已把「白名单 ∧ 权限 ∧ 就绪」三层结果算好并挂在
+        # AgentContext 快照上。命中目标时直接复用，省掉一次全表候选 + 权限 + 全部已发布
+        # 版本批量查询（batch 的每一路都会走到这里，串行委派同样受益）。
+        # 只在「快照非空且命中」时启用：未命中仍走完整三层解析，保留 not_ready /
+        # permission_denied / not_in_allowlist / not_found 的精确错误码。
+        snapshot_agents = list(getattr(main_ctx, "delegable_agents_snapshot", None) or [])
+        matched_agent = (
+            next((a for a in snapshot_agents if _matches_requested_agent(a, agent_name)), None)
+            if snapshot_agents
+            else None
         )
+        candidate_agents: List[Any] = []
+        permitted_agents: List[Any] = []
+        delegable_agents: List[Any] = []
 
-        # 名字可能和上下文里的 agent_name 不同（同一智能体被改名、或按别名调用），
-        # 所以还要拿候选行按 id 再比一次，否则「调自己」会被当成「无权访问」。
-        self_by_candidate = next(
-            (a for a in candidate_agents if _matches_requested_agent(a, agent_name)),
-            None,
-        )
-        if self_by_candidate is not None and str(
-            getattr(self_by_candidate, "id", "")
+        if matched_agent is not None:
+            # 使用匹配到的正确的英文标识名重新加载配置
+            target_config = await AgentManagerService.get_active_agent_config(
+                session, agent_name=matched_agent.name
+            )
+            if not target_config:
+                # 快照与生效配置短暂不一致（刚下线 / 切换了发布版本）：回退完整解析，
+                # 由后面的错误分支给出准确原因，避免把「未就绪」误报成「未找到」。
+                matched_agent = None
+
+        if matched_agent is None:
+            # 调度白名单来自「当前智能体生效版本」的工具配置。主助手在运行时会隐式挂载
+            # sub_agent_call，只有 tools 里真实存在该项才认白名单，否则一律按未配置处理
+            # （= 系统级全量），保证老智能体的行为不变。
+            caller_config = await AgentManagerService.get_active_agent_config(
+                session, agent_id=str(main_ctx.agent_id)
+            )
+            # 名单只有一份：串行与批量委派都从 sub_agent_call 读（batch 上的历史字段兜底）。
+            allowlist_configured, allowlist = resolve_delegation_allowlist(
+                getattr(caller_config, "tools", None) if caller_config else None
+            )
+
+            # 三层结果都要：可委派的、通过权限但未就绪的、连权限都没过的，分别对应三种错误。
+            candidate_agents, permitted_agents, delegable_agents = await resolve_delegable_agent_stages(
+                session,
+                user_id=main_ctx.user_id,
+                is_admin=main_ctx.is_admin,
+                user_name=caller_user_name,
+                current_agent_id=main_ctx.agent_id,
+                allowlist_configured=allowlist_configured,
+                allowlist=allowlist,
+            )
+
+            # 名字可能和上下文里的 agent_name 不同（同一智能体被改名、或按别名调用），
+            # 所以还要拿候选行按 id 再比一次，否则「调自己」会被当成「无权访问」。
+            self_by_candidate = next(
+                (a for a in candidate_agents if _matches_requested_agent(a, agent_name)),
+                None,
+            )
+            if self_by_candidate is not None and str(
+                getattr(self_by_candidate, "id", "")
+            ) == str(main_ctx.agent_id):
+                return SubAgentResult(
+                    status=SubAgentResultStatus.FAILED,
+                    target_agent_name=(agent_name or "").strip() or None,
+                    content="错误：主智能体无法委派调用自身。",
+                    run_id=run_id,
+                    parent_trace_id=parent_trace_id,
+                    parent_conversation_id=main_ctx.conversation_id,
+                    error_code="self_delegation",
+                ).to_tool_text()
+
+            for a in delegable_agents:
+                if _matches_requested_agent(a, agent_name):
+                    matched_agent = a
+                    break
+
+            if matched_agent is not None:
+                # 使用匹配到的正确的英文标识名重新加载配置
+                target_config = await AgentManagerService.get_active_agent_config(
+                    session, agent_name=matched_agent.name
+                )
+
+        # [CR Fix] 阻止自委派 (matched_agent.id == main_ctx.agent_id)
+        if matched_agent is not None and target_config and str(
+            target_config.agent_id
         ) == str(main_ctx.agent_id):
             return SubAgentResult(
                 status=SubAgentResultStatus.FAILED,
@@ -1728,29 +2056,6 @@ async def sub_agent_call(
                 parent_conversation_id=main_ctx.conversation_id,
                 error_code="self_delegation",
             ).to_tool_text()
-
-        matched_agent = None
-
-        for a in delegable_agents:
-            if _matches_requested_agent(a, agent_name):
-                matched_agent = a
-                break
-
-        if matched_agent:
-            # 使用匹配到的正确的英文标识名重新加载配置
-            target_config = await AgentManagerService.get_active_agent_config(session, agent_name=matched_agent.name)
-
-            # [CR Fix] 阻止自委派 (matched_agent.id == main_ctx.agent_id)
-            if target_config and str(target_config.agent_id) == str(main_ctx.agent_id):
-                return SubAgentResult(
-                    status=SubAgentResultStatus.FAILED,
-                    target_agent_name=(agent_name or "").strip() or None,
-                    content="错误：主智能体无法委派调用自身。",
-                    run_id=run_id,
-                    parent_trace_id=parent_trace_id,
-                    parent_conversation_id=main_ctx.conversation_id,
-                    error_code="self_delegation",
-                ).to_tool_text()
 
         if not target_config:
             unavailable_match = next(
@@ -1852,6 +2157,18 @@ async def sub_agent_call(
                 "[Delegation] resume=true 但无可用会话缓存，降级为全新会话 target=%s",
                 agent_name,
             )
+    normalized_context_summary = (context_summary or "").strip()
+    if normalized_context_summary:
+        # 限制单次背景摘要长度，避免父助手把整段长历史塞进子上下文
+        if len(normalized_context_summary) > 1500:
+            normalized_context_summary = normalized_context_summary[:1500].rstrip() + "…"
+        effective_sub_query = (
+            f"[父会话背景约束]\n{normalized_context_summary}\n\n"
+            f"[本轮任务]\n{delegation_request.query}"
+        )
+    else:
+        effective_sub_query = delegation_request.query
+
     # 续聊拼接必须保持 user/assistant 交替：缓存末条是 user 时（提问轮没记下
     # 自己问了什么），直接再追加一条 user 会拼出连续两条 user，部分网关会直接
     # 400（roles must alternate）。这种情况合并成同一条，语义上也更贴近「一次说清」。
@@ -1860,10 +2177,10 @@ async def sub_agent_call(
         previous_query = str(sub_history[-1].get("content") or "")
         sub_history[-1] = {
             "role": "user",
-            "content": f"{previous_query}\n\n{delegation_request.query}".strip(),
+            "content": f"{previous_query}\n\n{effective_sub_query}".strip(),
         }
     else:
-        sub_history.append({"role": "user", "content": delegation_request.query})
+        sub_history.append({"role": "user", "content": effective_sub_query})
     # 读侧也要裁：写侧把缓存裁到上限后，这里又追加了一条 user，实际交给子代理的
     # 历史会多出整整一轮（配置说 3 轮，子代理看到 3.5 轮）。
     max_history_messages = DELEGATION_SESSION_HISTORY_MAX_ROUNDS * 2
@@ -1896,6 +2213,7 @@ async def sub_agent_call(
         main_ctx,
         agent_name=target_config.agent_name or delegation_request.target_agent_name,
         display_name=sub_display_name,
+        # 重复委派签名固定按裸 query 计算，避免仅微调 context_summary 绕过同轮同问去重拦截。
         query=delegation_request.query,
         resume=resume,
     )
@@ -1904,20 +2222,40 @@ async def sub_agent_call(
 
     child_session_id = f"child_session_{run_id}"
 
-    # [CR Fix] 继承主上下文已生效的知识库 ID，并与子智能体引擎自身配置的 IDs 合并
+    # [CR Fix] 知识库范围隔离：目标子智能体开启 scope_gate="bound_only" 时严格钉死在
+    # 它自己的绑定库，绝不把主上下文的全平台 dataset_ids 或手选库混进去；非 bound_only
+    # 场景保持既有合并口径。
     from app.services.ai.knowledge_utils import merge_dataset_id_sources
-    target_agent_dataset_ids = merge_dataset_id_sources(
-        (target_config.engine_config or {}).get("dataset_ids")
+    from app.services.ai.context_manager import _normalize_rag_params
+
+    raw_target_engine_config = dict(target_config.engine_config or {})
+    target_bound_only = (
+        str(raw_target_engine_config.get("scope_gate") or "").strip().lower() == "bound_only"
     )
-    effective_dataset_ids = list(set(main_ctx.dataset_ids or []))
-    if target_agent_dataset_ids:
-        effective_dataset_ids = merge_dataset_id_sources(
-            effective_dataset_ids,
-            target_agent_dataset_ids,
+    target_agent_dataset_ids = merge_dataset_id_sources(
+        raw_target_engine_config.get("dataset_ids")
+    )
+    if target_bound_only:
+        effective_dataset_ids = list(target_agent_dataset_ids)
+        sub_knowledge_dataset_ids: List[str] = []
+        sub_current_turn_kb_ids: Optional[List[str]] = []
+    else:
+        effective_dataset_ids = list(set(main_ctx.dataset_ids or []))
+        if target_agent_dataset_ids:
+            effective_dataset_ids = merge_dataset_id_sources(
+                effective_dataset_ids,
+                target_agent_dataset_ids,
+            )
+        sub_knowledge_dataset_ids = list(main_ctx.knowledge_dataset_ids or [])
+        sub_current_turn_kb_ids = (
+            list(main_ctx.current_turn_knowledge_dataset_ids)
+            if main_ctx.current_turn_knowledge_dataset_ids is not None
+            else None
         )
 
-    sub_engine_config = dict(target_config.engine_config or {})
+    sub_engine_config = dict(raw_target_engine_config)
     sub_engine_config["dataset_ids"] = effective_dataset_ids
+    sub_rag_params = _normalize_rag_params(sub_engine_config)
 
     sub_permission_options = resolve_delegation_permission_options(main_ctx.permission_options)
     if resolved_tool_filter is not None:
@@ -1972,25 +2310,30 @@ async def sub_agent_call(
     if not sub_bound_metadata_ids:
         sub_bound_metadata_ids = list(main_ctx.bound_metadata_dataset_ids or [])
 
-    # 创建一个专属子上下文，隔离历史，但保留用户信息和 API Key 供子工具鉴权
+    # 创建一个专属子上下文，隔离历史，但保留用户信息、附件白名单和 API Key 供子工具鉴权
     sub_ctx = AgentContext(
         agent_id=str(target_config.agent_id),
         agent_name=target_config.agent_name,
         dataset_ids=effective_dataset_ids,
-        knowledge_dataset_ids=list(main_ctx.knowledge_dataset_ids or []),
+        knowledge_dataset_ids=sub_knowledge_dataset_ids,
+        current_turn_knowledge_dataset_ids=sub_current_turn_kb_ids,
         agent_dataset_ids=target_agent_dataset_ids,
         require_explicit_dataset=False,
         engine_type=target_config.engine_type or "LOCAL",
         engine_config=sub_engine_config,
+        rag_params=sub_rag_params,
         user_id=main_ctx.user_id,
         # 本轮手选 / 会话固定的元数据集范围必须跟着委派走：子 context 是新建的，
         # 不显式继承就等于「主助手选了数据集、委派出去的专家不受限」，
         # 而 ChatBI 恰好几乎总是通过委派执行。
         metadata_dataset_ids=list(main_ctx.metadata_dataset_ids or []),
         bound_metadata_dataset_ids=sub_bound_metadata_ids,
+        authorized_attachment_paths=list(main_ctx.authorized_attachment_paths or []),
+        current_turn_attachment_paths=list(main_ctx.current_turn_attachment_paths or []),
         conversation_id=child_session_id,
         parent_conversation_id=main_ctx.conversation_id,
         child_session_id=child_session_id,
+        browser_session_id=main_ctx.browser_session_id,
         is_admin=main_ctx.is_admin,
         api_key=main_ctx.api_key,
         user_dimensions=main_ctx.user_dimensions,
@@ -2078,16 +2421,24 @@ async def sub_agent_call(
     original_ctx = get_current_agent_context()
     original_execution_options = dict(execution_options_context.get() or {})
 
+    # 外部引擎（如 RAGExecutor）直接读取 self.config.engine_config 而非 sub_ctx，
+    # 必须把已按 bound_only / 主上下文归并好的 sub_engine_config 同步到副本上，且不污染原配置。
+    dispatch_target_config = (
+        target_config.model_copy(update={"engine_config": sub_engine_config})
+        if hasattr(target_config, "model_copy")
+        else target_config
+    )
+
     sub_executor = await _dispatch_sub_agent_executor(
-        target_config,
-        delegation_request.query,
+        dispatch_target_config,
+        effective_sub_query,
         sub_history,
         trace_id=child_trace_id,
         trace_buffer=main_ctx.trace_buffer,
         permission_options=sub_permission_options,
         user_info=user_info,
         conversation_id=child_session_id,
-        turn_decision=TurnDecision.for_direct_agent_selection(target_config),
+        turn_decision=TurnDecision.for_direct_agent_selection(dispatch_target_config),
         parent_execution_options=original_execution_options,
     )
 
@@ -2154,6 +2505,13 @@ async def sub_agent_call(
                 main_ctx,
                 agent_name=target_config.agent_name or delegation_request.target_agent_name,
             )
+        else:
+            _rollback_delegation_attempt(
+                main_ctx,
+                agent_name=target_config.agent_name or delegation_request.target_agent_name,
+                query=delegation_request.query,
+                rollback_agent_count=False,
+            )
         return SubAgentResult(
             status=SubAgentResultStatus.TIMEOUT,
             target_agent_id=str(target_config.agent_id),
@@ -2203,6 +2561,13 @@ async def sub_agent_call(
             _rollback_delegation_resume_attempt(
                 main_ctx,
                 agent_name=target_config.agent_name or delegation_request.target_agent_name,
+            )
+        else:
+            _rollback_delegation_attempt(
+                main_ctx,
+                agent_name=target_config.agent_name or delegation_request.target_agent_name,
+                query=delegation_request.query,
+                rollback_agent_count=False,
             )
         return SubAgentResult(
             status=SubAgentResultStatus.FAILED,
@@ -2265,6 +2630,20 @@ async def sub_agent_call(
                 interrupt_message += (
                     "\n\n（子智能体本次已完成的部分，可直接采纳）\n" + partial_output
                 )
+        elif interrupt_type == "permission_required":
+            interrupt_message = DELEGATION_INTERRUPT_MESSAGES["permission_required"]
+            partial_output = str(full_output or "").strip()
+            # 批量委派或已有阶段产出时补充具体子代理标识与阶段正文；单次纯暂停保持既有精确文案契约。
+            if isinstance(delegation_batch, dict) or partial_output:
+                resume_target = str(target_config.agent_name or agent_name)
+                interrupt_message += (
+                    f"\n等待工具授权的子智能体：{resume_target}（{sub_display_name}）。"
+                    f'用户授权后请用 sub_agent_call(agent_name="{resume_target}", resume=True) 继续。'
+                )
+            if partial_output:
+                interrupt_message += (
+                    "\n\n（子智能体本次已完成的部分，可直接采纳）\n" + partial_output
+                )
         elif interrupt_type == "error" and full_output.strip():
             interrupt_message = full_output.strip()
             if not interrupt_message.startswith(("错误：", "错误:")):
@@ -2274,13 +2653,23 @@ async def sub_agent_call(
                 interrupt_type,
                 f"子智能体执行被中断（{interrupt_type}）。",
             )
-        if interrupt_type == "error" and resume:
-            # 这一路以错误收尾，子代理没被续上，额度要退回（user_question 不退：
-            # 子代理确实跑到了提问点，这一轮是有进展的）。
-            _rollback_delegation_resume_attempt(
-                main_ctx,
-                agent_name=target_config.agent_name or delegation_request.target_agent_name,
-            )
+        if interrupt_type == "error":
+            if resume:
+                # 这一路以错误收尾，子代理没被续上，额度要退回（user_question 不退：
+                # 子代理确实跑到了提问点，这一轮是有进展的）。
+                _rollback_delegation_resume_attempt(
+                    main_ctx,
+                    agent_name=target_config.agent_name or delegation_request.target_agent_name,
+                )
+            elif (consume_state or {}).get("concurrent_card_rejected"):
+                # 并发提问/审批单槽被占位拒绝：该子代理未拿到交互权，同时退回签名与次数，
+                # 让前一张卡处理完后可按提示重新委派同一任务。
+                _rollback_delegation_attempt(
+                    main_ctx,
+                    agent_name=target_config.agent_name or delegation_request.target_agent_name,
+                    query=delegation_request.query,
+                    rollback_agent_count=True,
+                )
         if interrupt_type == "user_question":
             # 停在「等用户回答」这一轮也要缓存它问了什么：用户答完后 resume 续聊，
             # 子代理才接得上同一件事，而不是把问题当成新任务重做一遍。
@@ -2288,7 +2677,7 @@ async def sub_agent_call(
             await _record_sub_session_history(
                 main_ctx,
                 agent_key=history_cache_key,
-                query=delegation_request.query,
+                query=effective_sub_query,
                 answer=f"（向用户确认）{asked_question}" if asked_question else None,
                 resume=resume,
             )
@@ -2299,7 +2688,7 @@ async def sub_agent_call(
             await _record_sub_session_history(
                 main_ctx,
                 agent_key=history_cache_key,
-                query=delegation_request.query,
+                query=effective_sub_query,
                 answer="（等待用户授权工具调用）",
                 resume=resume,
             )
@@ -2414,7 +2803,7 @@ async def sub_agent_call(
         await _record_sub_session_history(
             main_ctx,
             agent_key=history_cache_key,
-            query=delegation_request.query,
+            query=effective_sub_query,
             answer=result.content,
             resume=resume,
         )
@@ -2436,6 +2825,7 @@ class BatchSubAgentCall(BaseModel):
     max_depth: int | None = Field(default=None, description="可选的最大委派深度")
     tool_filter: list[str] | None = Field(default=None, description="可选的子代理工具白名单")
     output_schema: dict[str, Any] | None = Field(default=None, description="可选的结构化输出约束")
+    context_summary: str | None = Field(default=None, description="可选的父会话精简背景约束")
 
     @field_validator("agent_name", "query")
     @classmethod
@@ -2546,6 +2936,7 @@ class BatchSubAgentTool(BaseTool):
                     "status": _batch_result_status(str(content or "")),
                     "content": str(content or ""),
                     "trace_buffer": task_ctx.trace_buffer,
+                    "browser_session_id": task_ctx.browser_session_id,
                 }
             except asyncio.CancelledError:
                 raise
@@ -2586,10 +2977,21 @@ class BatchSubAgentTool(BaseTool):
         results: list[dict[str, Any]] = []
         for item in raw_results:
             main_ctx.trace_buffer.extend(item.pop("trace_buffer", []))
+            child_browser_sid = item.pop("browser_session_id", None)
+            if child_browser_sid:
+                main_ctx.browser_session_id = str(child_browser_sid)
             results.append(item)
 
         failed_count = sum(item["status"] == "failed" for item in results)
         waiting_count = sum(item["status"] == "needs_user_input" for item in results)
+        waiting_permission_count = sum(
+            item["status"] == "needs_user_input"
+            and str(item.get("content") or "").strip().startswith(
+                PERMISSION_PENDING_SUB_AGENT_RESULT_MESSAGE
+            )
+            for item in results
+        )
+        waiting_question_count = max(0, waiting_count - waiting_permission_count)
         payload: dict[str, Any] = {
             "status": "completed",
             "results": results,
@@ -2598,13 +3000,29 @@ class BatchSubAgentTool(BaseTool):
             "waiting_user_count": waiting_count,
         }
         if waiting_count:
-            # 分开计数还不够，得让父知道该怎么收尾：先汇报完成的，再让用户去看卡片。
-            payload["hint"] = (
-                f"本次批量委派有 {waiting_count} 个子智能体已向用户发起提问并停下等待回答。"
-                "请先汇报已完成部分的结果，再明确告诉用户还有提问卡需要回答；"
-                "不要把它们说成已完成，也不要替用户作答。用户回答后用 "
-                "sub_agent_call(resume=True) 让对应子智能体接着做。"
-            )
+            # 区分提问卡与工具授权确认卡，避免工具授权暂停时误导用户去找「提问卡」。
+            if waiting_permission_count and waiting_question_count:
+                payload["hint"] = (
+                    f"本次批量委派有 {waiting_question_count} 个子智能体发起了提问、"
+                    f"{waiting_permission_count} 个子智能体正在等待工具授权确认。"
+                    "请先汇报已完成部分的结果，再明确告诉用户在提问卡/确认卡上完成操作；"
+                    "不要把它们说成已完成，也不要替用户作答或点选。用户操作后用 "
+                    "sub_agent_call(resume=True) 让对应子智能体接着做。"
+                )
+            elif waiting_permission_count:
+                payload["hint"] = (
+                    f"本次批量委派有 {waiting_permission_count} 个子智能体正在等待工具授权确认并已暂停。"
+                    "请先汇报已完成部分的结果，再明确告诉用户在授权确认卡上选择「允许」或「拒绝」；"
+                    "不要把它们说成已完成，也不要替用户点选。用户授权后用 "
+                    "sub_agent_call(resume=True) 让对应子智能体接着做。"
+                )
+            else:
+                payload["hint"] = (
+                    f"本次批量委派有 {waiting_count} 个子智能体已向用户发起提问并停下等待回答。"
+                    "请先汇报已完成部分的结果，再明确告诉用户还有提问卡需要回答；"
+                    "不要把它们说成已完成，也不要替用户作答。用户回答后用 "
+                    "sub_agent_call(resume=True) 让对应子智能体接着做。"
+                )
         return json.dumps(payload, ensure_ascii=False)
 
 

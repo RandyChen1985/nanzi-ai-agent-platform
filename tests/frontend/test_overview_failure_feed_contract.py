@@ -144,8 +144,11 @@ def test_alert_strip_shows_when_either_kind_failed() -> None:
 def test_failure_feed_uses_relative_time_with_exact_time_on_hover() -> None:
     page = _read(OVERVIEW)
 
-    assert page.count("formatRelativeTime(err.time, nowTick)") == 2
-    assert page.count(':title="formatClock(err.time)"') == 2
+    # 3 处：重构后「最近失败」在原两处（告警条展开区 / 首屏失败列表）之外，新增了
+    # 「最近失败轨迹」卡片（点击直开 trace 抽屉），同样必须相对时间 + 悬停看精确时刻。
+    # 数量锁死是为了防回潮——任何新增的失败读数都带上这两条，不许再退回裸 HH:mm。
+    assert page.count("formatRelativeTime(err.time, nowTick)") == 3
+    assert page.count(':title="formatClock(err.time)"') == 3
     assert "import { formatRelativeTime } from" in page
 
 

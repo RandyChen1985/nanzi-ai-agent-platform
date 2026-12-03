@@ -2911,7 +2911,7 @@ onMounted(async () => {
           class="task-filter-select max-w-full rounded-lg border border-gray-300 bg-white text-sm outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 lg:max-w-xs"
         >
           <option value="">任务：全部</option>
-          <option v-for="task in agentTasksForFilter" :key="task.id" :value="task.id">
+          <option v-for="task in agentTasksForFilter" :key="task.id" :value="String(task.id)">
             {{ task.name }}
           </option>
         </select>

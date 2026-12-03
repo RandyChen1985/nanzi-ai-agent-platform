@@ -180,6 +180,35 @@ def validate_safe_path(path: str) -> str:
     """
     translated, extra_allowed_prefix = _translate_logical_workspace_path_sync(path)
     abs_path = os.path.abspath(translated)
+    # 相对路径的第二候选：用户工作区根。
+    #
+    # 出图/改图返回的 ``path`` 是「相对用户工作区根」的（``generated/xxx.png``），但模型
+    # 在对话里把自己当成在会话目录里干活，很容易拼成 ``sessions/<cid>/generated/xxx.png``
+    # ——线上实测就这么错过一次，白跑一轮 Bash 找文件。这里按「cwd 版本不存在就试工作区根」
+    # 兜一层：模型拼错也能读到，且候选仍限制在当前用户工作区内（后面 commonpath 会再校验）。
+    if not os.path.exists(abs_path):
+        _user_root = _resolve_current_user_workspace_root_sync()
+        if _user_root and not os.path.isabs(translated):
+            _candidate = os.path.abspath(os.path.join(_user_root, translated))
+            if os.path.exists(_candidate):
+                abs_path = _candidate
+        elif _user_root and _is_path_inside_root(abs_path, _user_root):
+            # 另一种已知错拼：把「相对工作区根」的路径拼进了会话目录
+            # （``<user_key>/sessions/<cid>/generated/x.png``）。实测模型就是这么错的。
+            # 只纠正这一种形态：确认原路径不存在、剥掉 sessions/<cid>/ 后仍在当前用户
+            # 工作区内且文件存在，才采用——不做任何模糊搜索，避免读到别的同名文件。
+            _marker = os.sep + "sessions" + os.sep
+            _head, _sep, _tail = abs_path.partition(_marker)
+            if _sep and os.sep in _tail:
+                _rest = _tail.split(os.sep, 1)[1]
+                _candidate = os.path.abspath(os.path.join(_user_root, _rest))
+                if _rest and _is_path_inside_root(_candidate, _user_root) and os.path.exists(
+                    _candidate
+                ):
+                    logger.info(
+                        "[fs] 纠正会话目录错拼路径: %s -> %s", abs_path, _candidate
+                    )
+                    abs_path = _candidate
 
     # 获得当前项目的绝对路径和典型的 docker 挂载路径
     project_root = os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))))
@@ -506,29 +535,63 @@ async def list_available_skills(
         allowed = list(getattr(ctx, "skills", None) or []) if ctx else []
         forbidden_skill_ids = await get_forbidden_skill_ids()
 
+        from app.services.skill_publication_service import (
+            load_user_published_skill_lineage_safe,
+        )
+
         metas = list_skill_metas(
             user_info=user_info,
             skills_custom=skills_custom,
             allowed_global_skills=allowed if skills_custom else None,
             excluded_skill_ids=forbidden_skill_ids,
         )
+        lineage = await load_user_published_skill_lineage_safe(user_info)
+        personal_to_platform = lineage.get("personal_to_platform") or {}
+        platform_to_personal = lineage.get("platform_to_personal") or {}
+
         visible = []
         for meta in metas:
             if not is_skill_enabled(meta):
                 continue
-            visible.append(
-                {
-                    "id": meta.get("id"),
-                    "name": meta.get("name") or meta.get("id"),
-                    "description": meta.get("description") or "",
-                    "scope": meta.get("scope") or "global",
-                }
-            )
+            skill_id = str(meta.get("id") or "")
+            scope = meta.get("scope") or "global"
+            entry: dict[str, Any] = {
+                "id": skill_id,
+                "name": meta.get("name") or skill_id,
+                "description": meta.get("description") or "",
+                "scope": scope,
+            }
+            if scope == "personal":
+                pub_info = personal_to_platform.get(skill_id)
+                if pub_info:
+                    entry["published_platform_skill_id"] = pub_info["platform_skill_id"]
+                    if pub_info.get("publication_version") is not None:
+                        entry["published_version"] = pub_info["publication_version"]
+            else:
+                src_info = platform_to_personal.get(skill_id)
+                if src_info:
+                    entry["source_personal_skill_id"] = src_info["source_personal_skill_id"]
+                    if src_info.get("publication_version") is not None:
+                        entry["publication_version"] = src_info["publication_version"]
+            visible.append(entry)
 
         needle = str(keyword or "").strip().lower()
         page_size = _coerce_skill_list_limit(limit)
         matched = [item for item in visible if _skill_matches_keyword(item, needle)]
+        # 个人技能排在同源平台技能之前，降低模型默认误选旧版平台副本的概率
+        matched.sort(key=lambda item: 0 if item.get("scope") == "personal" else 1)
         page = matched[:page_size]
+
+        page_personal_ids = {
+            str(item.get("id") or "")
+            for item in page
+            if item.get("scope") == "personal" and item.get("id")
+        }
+        has_sibling_pair = any(
+            item.get("scope") == "global"
+            and item.get("source_personal_skill_id") in page_personal_ids
+            for item in page
+        )
 
         payload: dict = {
             "total": len(matched),
@@ -538,17 +601,25 @@ async def list_available_skills(
         }
         if needle:
             payload["keyword"] = needle
+        notes: list[str] = []
         if payload["truncated"]:
-            payload["note"] = (
+            notes.append(
                 f"另有 {len(matched) - len(page)} 个技能未展示；请用 keyword 收窄或调大 "
                 f"limit（最大 {_SKILL_LIST_LIMIT_MAX}）再查，未展示不等于不存在。"
             )
         elif not matched:
-            payload["note"] = (
+            notes.append(
                 f"没有技能匹配 keyword={needle!r}；可去掉 keyword 查看全部技能。"
                 if needle
                 else "当前会话没有可见技能。"
             )
+        if has_sibling_pair:
+            notes.append(
+                "带 source_personal_skill_id 的平台技能由当前用户的个人技能发布生成；"
+                "除非用户明确要求使用平台/线上版，否则优先选用对应的 scope=personal 版本。"
+            )
+        if notes:
+            payload["note"] = " ".join(notes)
         return json.dumps(payload, ensure_ascii=False)
     except Exception as e:
         return f"错误：列出技能失败，原因: {str(e)}"

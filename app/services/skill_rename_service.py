@@ -146,6 +146,9 @@ async def sync_publication_lineage(
                 version.materialized_path, old_skill_id, new_skill_id
             )
         await session.commit()
+        from app.services.skill_publication_service import clear_published_skill_lineage_cache
+
+        clear_published_skill_lineage_cache()
         return len(publications)
 
     # 个人技能 ID 只是用户自己的命名空间：用户 A 与用户 B 都可能有 ``demo``，
@@ -170,6 +173,9 @@ async def sync_publication_lineage(
         publication.source_personal_skill_id = new_skill_id
     if publications:
         await session.commit()
+        from app.services.skill_publication_service import clear_published_skill_lineage_cache
+
+        clear_published_skill_lineage_cache(owner_user_id)
     return len(publications)
 
 

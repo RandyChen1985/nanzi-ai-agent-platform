@@ -805,7 +805,7 @@ async def test_preflight_failure_keeps_current_turn_evidence_gate_fail_closed():
     ), patch.object(
         runner,
         "_resolve_available_sub_agent_delegation_info",
-        AsyncMock(return_value=(set(), {})),
+        AsyncMock(return_value=(set(), {}, {})),
     ), patch(
         "app.services.config_service.ConfigService.get",
         AsyncMock(

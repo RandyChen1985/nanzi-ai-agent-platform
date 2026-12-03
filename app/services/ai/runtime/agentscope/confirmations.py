@@ -147,6 +147,11 @@ class PendingAgentScopeConfirmationRegistry:
             serialized_stream_state = {"value": serialized_stream_state}
         if not isinstance(serialized_runner_context, dict):
             serialized_runner_context = {"value": serialized_runner_context}
+        # 「本轮知识库证据」必须随快照落盘：恢复轮是新请求协程，contextvar 里没有上一轮的
+        # AgentContext，只有快照能把「用户这一轮选/挂了哪个库」带给恢复后的 runner。
+        from app.core.context import get_current_agent_context
+
+        active_ctx = get_current_agent_context()
         snapshot = PendingAgentScopeSnapshot(
             request_id=request_id,
             kind=kind,
@@ -165,6 +170,12 @@ class PendingAgentScopeConfirmationRegistry:
                 else []
             ),
             delegation=dict(delegation or {}),
+            current_turn_knowledge_dataset_ids=(
+                list(active_ctx.current_turn_knowledge_dataset_ids)
+                if active_ctx is not None
+                and active_ctx.current_turn_knowledge_dataset_ids is not None
+                else None
+            ),
         )
         await pending_agentscope_store.register(snapshot)
         request = PendingAgentScopeConfirmation(

@@ -1,7 +1,7 @@
 <template>
-  <div class="relative h-[168px] w-full">
-    <v-chart v-if="hasData" :option="option" autoresize />
-    <div v-else class="absolute inset-0 flex items-center justify-center text-[11.5px] text-gray-300">
+  <div class="relative w-full" :class="heightClass">
+    <v-chart v-if="hasData" class="h-full w-full" :option="option" autoresize />
+    <div v-else class="absolute inset-0 flex items-center justify-center text-[11.5px] text-gray-400 dark:text-slate-500">
       暂无趋势数据
     </div>
   </div>
@@ -34,9 +34,7 @@ use([
 /**
  * 执行耗时趋势。
  *
- * 24 小时里有大段无调用的时段（值为 0），原来直接把 y 轴拉到峰值，曲线被压成
- * 两根竖刺。这里三处调整让它可读：
- * 1. 面积渐变给曲线一点体量，不至于细得看不见；
+ * 1. 面积渐变给曲线体量，低流量时段不至于细得看不见；
  * 2. 画一条阈值虚线，超过它的时段用底色标出来——「什么时候变慢」一眼可见；
  * 3. 峰值直接标注数值，不用回看 y 轴。
  */
@@ -46,8 +44,14 @@ const props = withDefaults(
     /** 超过该耗时视为异常，默认 5000ms */
     threshold?: number
     lineColor?: string
+    /** 允许嵌入不同画布时调整高度 */
+    heightClass?: string
   }>(),
-  { threshold: 5000, lineColor: '#f59e0b' },
+  {
+    threshold: 5000,
+    lineColor: '#d97706',
+    heightClass: 'h-[220px] sm:h-[240px]',
+  },
 )
 
 const hasData = computed(() => (props.points?.length ?? 0) > 0)
@@ -81,36 +85,40 @@ const option = computed(() => {
   const values = points.map((item) => Number(item.avg_ms) || 0)
 
   return {
-    animationDuration: 400,
-    grid: { left: 4, right: 8, top: 16, bottom: 20, containLabel: true },
+    animationDuration: 350,
+    grid: { left: 6, right: 12, top: 20, bottom: 22, containLabel: true },
     tooltip: {
       trigger: 'axis',
       backgroundColor: 'rgba(255,255,255,.96)',
-      borderColor: '#e8edf3',
-      textStyle: { fontSize: 11, color: '#334155' },
+      borderColor: '#e5e9f0',
+      borderWidth: 1,
+      textStyle: { fontSize: 11.5, color: '#334155' },
       formatter: (params: Array<{ axisValue: string; data: number }>) => {
         const point = params?.[0]
         if (!point) return ''
-        return `${point.axisValue}<br/>平均耗时 <b>${point.data.toLocaleString()}ms</b>`
+        return `${point.axisValue}<br/>平均耗时 <b>${Number(point.data || 0).toLocaleString()}ms</b>`
       },
     },
     xAxis: {
       type: 'category',
       boundaryGap: false,
       data: hours,
-      axisLine: { lineStyle: { color: '#e8edf3' } },
+      axisLine: { lineStyle: { color: '#e5e9f0' } },
       axisTick: { show: false },
       axisLabel: {
-        fontSize: 9.5,
+        fontSize: 10,
         color: '#94a3b8',
-        // 24 个刻度太密，抽样显示
         interval: Math.max(Math.floor(hours.length / 6) - 1, 0),
       },
     },
     yAxis: {
       type: 'value',
-      splitLine: { lineStyle: { color: '#f1f5f9' } },
-      axisLabel: { fontSize: 9.5, color: '#94a3b8', formatter: (v: number) => v.toLocaleString() },
+      splitLine: { lineStyle: { type: 'dashed', color: '#edf2f7' } },
+      axisLabel: {
+        fontSize: 10,
+        color: '#94a3b8',
+        formatter: (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${v}`),
+      },
     },
     series: [
       {
@@ -119,14 +127,17 @@ const option = computed(() => {
         smooth: true,
         showSymbol: false,
         data: values,
-        lineStyle: { width: 2, color: props.lineColor },
+        lineStyle: { width: 2.2, color: props.lineColor },
         itemStyle: { color: props.lineColor },
         areaStyle: {
           color: {
             type: 'linear',
-            x: 0, y: 0, x2: 0, y2: 1,
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
             colorStops: [
-              { offset: 0, color: `${props.lineColor}42` },
+              { offset: 0, color: `${props.lineColor}38` },
               { offset: 1, color: `${props.lineColor}00` },
             ],
           },
@@ -136,11 +147,11 @@ const option = computed(() => {
           symbol: 'none',
           label: {
             formatter: `${props.threshold.toLocaleString()}ms 阈值`,
-            fontSize: 9,
-            color: '#f87171',
+            fontSize: 10,
+            color: '#ef4444',
             position: 'insideStartTop',
           },
-          lineStyle: { color: '#fca5a5', type: 'dashed', width: 1 },
+          lineStyle: { color: '#fca5a5', type: 'dashed', width: 1.2 },
           data: [{ yAxis: props.threshold }],
         },
         markArea: overRanges.value.length
@@ -154,11 +165,11 @@ const option = computed(() => {
           symbol: 'circle',
           symbolSize: 7,
           label: {
-            fontSize: 9.5,
+            fontSize: 10,
             fontWeight: 'bold',
             color: props.lineColor,
             position: 'top',
-            formatter: (p: { value: number }) => (p.value || 0).toLocaleString(),
+            formatter: (p: { value: number }) => `${Number(p.value || 0).toLocaleString()}ms`,
           },
           data: [{ type: 'max', name: '峰值' }],
         },

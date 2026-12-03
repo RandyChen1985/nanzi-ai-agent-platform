@@ -290,6 +290,52 @@ def test_get_user_docs_dir(tmp_path, monkeypatch):
     assert get_user_docs_dir(user_info) == expected
 
 
+def test_user_workspace_paths_stable_for_cjk_user_name(tmp_path, monkeypatch):
+    """中文账号名：上传/文档/会话目录必须落在**同一个稳定根**下。
+
+    ``get_user_private_workspace_root`` 与 ``resolve_user_docs_dir`` 各自算一次
+    user_key；只要其中任何一次落到随机兜底，同一次会话里上传的文件与工具读的
+    目录就会错位（表现为「图片不在你的工作区」「看不到刚生成的文件」）。
+    """
+    base = str(tmp_path / "data")
+    ws_root = os.path.join(base, "agent_workspaces")
+    monkeypatch.setattr("app.utils.fs_access.get_data_base_dir", lambda: base)
+    monkeypatch.setattr("app.utils.fs_paths.get_data_base_dir", lambda: base)
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.default_workspace_root",
+        lambda: ws_root,
+    )
+    from app.services.ai.runtime.agentscope.workspace import (
+        resolve_user_docs_dir,
+        resolve_user_sessions_dir,
+    )
+    from app.utils.fs_access import get_user_private_workspace_root
+
+    user_info = {"user_id": 42, "user_name": "张三", "role": "user"}
+
+    first_root = get_user_private_workspace_root(user_info)
+    second_root = get_user_private_workspace_root(user_info)
+    assert first_root == second_root
+    user_key = os.path.basename(first_root)
+    assert user_key.startswith("user_")
+
+    def _parent_name(path: str) -> str:
+        return os.path.basename(os.path.dirname(path))
+
+    assert _parent_name(get_user_uploads_dir(user_info)) == user_key
+    assert _parent_name(get_user_docs_dir(user_info)) == user_key
+    assert (
+        _parent_name(resolve_user_docs_dir(root=ws_root, user_id=42, user_info=user_info))
+        == user_key
+    )
+    assert (
+        _parent_name(
+            resolve_user_sessions_dir(root=ws_root, user_id=42, user_info=user_info)
+        )
+        == user_key
+    )
+
+
 def test_get_user_sessions_dir(tmp_path, monkeypatch):
     base = str(tmp_path / "data")
     monkeypatch.setattr("app.utils.fs_access.get_data_base_dir", lambda: base)

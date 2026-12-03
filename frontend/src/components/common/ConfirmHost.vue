@@ -43,7 +43,7 @@ watch(
         :aria-label="state.title || '确认操作'"
       >
         <h3 v-if="state.title" class="text-sm font-semibold text-gray-900">{{ state.title }}</h3>
-        <p class="mt-2 whitespace-pre-line text-sm leading-relaxed text-gray-600">{{ state.message }}</p>
+        <p class="mt-2 whitespace-pre-line break-words text-sm leading-relaxed text-gray-600">{{ state.message }}</p>
         <div class="mt-5 flex justify-end gap-2">
           <button
             type="button"

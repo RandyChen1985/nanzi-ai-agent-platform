@@ -1,0 +1,1477 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>技能工作台（/dashboard/skills）· 移动端响应式优化方案对比</title>
+  <style>
+    :root {
+      --primary: #4c4ce6;
+      --primary-hover: #3e3ed4;
+      --primary-soft: #eef0ff;
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --subtle: #94a3b8;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding-bottom: 52px;
+    }
+
+    /* 顶部原型控制台 */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 13px 20px;
+    }
+    .proto-header-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .proto-title-wrap h1 {
+      font-size: 17px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .proto-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .proto-title-wrap p {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .proto-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .seg-group {
+      display: inline-flex;
+      background: #e2e8f0;
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+      flex-wrap: wrap;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.14s;
+      white-space: nowrap;
+    }
+    .seg-btn.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+    }
+
+    /* 诊断摘要条 */
+    .summary-strip {
+      max-width: 1440px;
+      margin: 16px auto 0;
+      padding: 0 20px;
+    }
+    .summary-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .diag-item {
+      display: flex;
+      gap: 9px;
+      align-items: flex-start;
+      font-size: 12px;
+    }
+    .diag-tag {
+      flex-shrink: 0;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 6px;
+      margin-top: 1px;
+    }
+    .diag-tag.p0 { background: var(--red-soft); color: var(--red); }
+    .diag-tag.p1 { background: var(--amber-soft); color: #b45309; }
+    .diag-item b { display: block; color: var(--text); margin-bottom: 2px; }
+    .diag-item span { color: var(--muted); }
+
+    /* 三屏画布 */
+    .stage {
+      max-width: 1440px;
+      margin: 20px auto 0;
+      padding: 0 20px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      align-items: start;
+    }
+    .stage.single {
+      grid-template-columns: minmax(0, 420px);
+      justify-content: center;
+    }
+    @media (max-width: 1260px) {
+      .stage:not(.single) {
+        grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+      }
+    }
+
+    .col-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .col-wrap.hidden { display: none; }
+    .col-meta {
+      width: 390px;
+      max-width: 100%;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+    }
+    .col-meta h2 {
+      font-size: 14px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .col-meta p { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+    .pill-bad { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #fee2e2; color: #b91c1c; }
+    .pill-rec { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #dcfce7; color: #15803d; }
+    .pill-alt { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #e0e7ff; color: #3730a3; }
+
+    /* 手机模拟器 390x790 */
+    .phone {
+      width: 390px;
+      max-width: 100%;
+      height: 790px;
+      background: #f8fafc;
+      border: 10px solid #0f172a;
+      border-radius: 38px;
+      box-shadow: 0 22px 48px rgba(15, 23, 42, 0.18);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .phone-status {
+      height: 26px;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      font-size: 11px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .phone-topbar {
+      height: 44px;
+      background: #fff;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 14px;
+      flex-shrink: 0;
+    }
+    .phone-topbar .ham { color: #475569; font-size: 15px; }
+    .phone-topbar .page-title { font-size: 14px; font-weight: 800; }
+    .phone-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      position: relative;
+    }
+    .phone-body::-webkit-scrollbar { width: 4px; }
+    .phone-body::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+
+    /* 通用控件 */
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .btn {
+      border: none;
+      cursor: pointer;
+      font-family: inherit;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: all 0.14s;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary { background: var(--primary); color: #fff; font-weight: 700; border-radius: 8px; }
+    .btn-emerald { background: var(--emerald); color: #fff; font-weight: 700; border-radius: 8px; }
+    .btn-outline { background: #fff; color: #334155; border: 1px solid #cbd5e1; font-weight: 600; border-radius: 8px; }
+    .btn-danger-outline { background: #fff; color: var(--red); border: 1px solid #fecaca; font-weight: 700; border-radius: 8px; }
+    .btn-ghost { background: transparent; color: #64748b; font-weight: 600; border-radius: 8px; }
+
+    .search-shell { position: relative; flex: 1; min-width: 0; }
+    .search-shell svg {
+      position: absolute;
+      left: 9px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 14px;
+      height: 14px;
+      color: #94a3b8;
+      pointer-events: none;
+    }
+    .search-shell input {
+      width: 100%;
+      height: 34px;
+      padding: 0 10px 0 28px;
+      border-radius: 9px;
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .search-shell input:focus { border-color: var(--primary); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .b-platform { background: var(--primary-soft); color: var(--primary); }
+    .b-personal { background: var(--emerald-soft); color: var(--emerald); }
+    .b-pending { background: var(--amber-soft); color: #b45309; }
+    .b-off { background: #f1f5f9; color: #64748b; }
+    .b-pub { background: #dbeafe; color: #1d4ed8; }
+    .b-grp { background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe; }
+
+    .switch {
+      width: 30px;
+      height: 17px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      border: none;
+      position: relative;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.14s;
+    }
+    .switch.on { background: var(--primary); }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 999px;
+      background: #fff;
+      transition: transform 0.14s;
+    }
+    .switch.on::after { transform: translateX(13px); }
+
+    .callout {
+      background: #fff1f2;
+      border: 1px dashed #fda4af;
+      color: #be123c;
+      font-size: 11px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      font-weight: 600;
+    }
+
+    /* Scope Tabs */
+    .scope-tabs {
+      display: flex;
+      border-bottom: 1px solid #e2e8f0;
+      overflow-x: auto;
+      gap: 2px;
+      background: #fff;
+    }
+    .scope-tab {
+      flex-shrink: 0;
+      border: none;
+      background: transparent;
+      padding: 9px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #64748b;
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .scope-tab.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 800; }
+    .scope-tab .cnt { font-size: 10px; padding: 0 5px; border-radius: 99px; background: #f1f5f9; color: #64748b; }
+    .scope-tab.active .cnt { background: var(--primary-soft); color: var(--primary); }
+    .scope-tab .cnt.warn { background: #fef3c7; color: #b45309; }
+
+    /* 分组胶囊 */
+    .chips-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 2px 0;
+    }
+    .chip {
+      flex-shrink: 0;
+      border: 1px solid #e2e8f0;
+      background: #fff;
+      color: #475569;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .chip.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+
+    /* 技能卡片 */
+    .skill-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 13px;
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      cursor: pointer;
+      transition: border-color 0.14s;
+    }
+    .skill-card:hover { border-color: #c7d2fe; }
+    .skill-card.disabled { opacity: 0.68; background: #f8fafc; }
+    .sc-top {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+    }
+    .sc-ico {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: grid;
+      place-items: center;
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+    .sc-main { flex: 1; min-width: 0; }
+    .sc-name {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .sc-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 3px; }
+    .sc-id { font-family: ui-monospace, monospace; font-size: 10px; color: #94a3b8; }
+    .sc-desc {
+      font-size: 12px;
+      color: #475569;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.45;
+    }
+    .sc-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-top: 1px solid #f1f5f9;
+      padding-top: 8px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .more-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      background: #f8fafc;
+      color: #475569;
+      font-size: 15px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    /* 方案 B 紧凑双行清单 */
+    .b-item {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 10px 11px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      cursor: pointer;
+    }
+    .b-item.disabled { opacity: 0.65; background: #f8fafc; }
+    .b-fab {
+      position: absolute;
+      right: 16px;
+      bottom: 18px;
+      z-index: 25;
+      height: 44px;
+      padding: 0 16px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      font-size: 13px;
+      font-weight: 800;
+      box-shadow: 0 10px 24px rgba(76, 76, 230, 0.35);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    /* 现状宽表复现 */
+    .wide-table-wrap { overflow-x: auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; }
+    .wide-table { width: 780px; border-collapse: collapse; font-size: 11.5px; }
+    .wide-table th { background: #f8fafc; color: #64748b; text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 10.5px; }
+    .wide-table td { padding: 9px 10px; border-bottom: 1px solid #f1f5f9; }
+
+    /* 手机内 Bottom Sheet */
+    .sheet-mask {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      backdrop-filter: blur(1px);
+      z-index: 45;
+      display: flex;
+      align-items: flex-end;
+    }
+    .sheet-mask.hidden { display: none; }
+    .sheet-panel {
+      width: 100%;
+      max-height: 78%;
+      overflow-y: auto;
+      background: #fff;
+      border-radius: 18px 18px 0 0;
+      padding: 10px 16px 18px;
+      box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.18);
+    }
+    .sheet-handle { width: 36px; height: 4px; border-radius: 99px; background: #cbd5e1; margin: 0 auto 10px; }
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #f1f5f9;
+      padding-bottom: 9px;
+      margin-bottom: 6px;
+    }
+    .sheet-head h4 { font-size: 14px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sheet-action {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 11px 2px;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #1e293b;
+      cursor: pointer;
+      text-align: left;
+    }
+    .sheet-action:last-child { border-bottom: none; }
+    .sheet-action.danger { color: var(--red); }
+
+    /* 全屏详情抽屉模拟 */
+    .drawer-sim {
+      position: absolute;
+      inset: 0;
+      z-index: 35;
+      display: flex;
+      flex-direction: column;
+      background: #fff;
+    }
+    .drawer-sim.hidden { display: none; }
+    .drawer-sim.cur-offset {
+      background: rgba(15, 23, 42, 0.35);
+      padding-left: 40px;
+    }
+    .drawer-sim.cur-offset .drawer-inner {
+      flex: 1;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      box-shadow: -8px 0 24px rgba(15, 23, 42, 0.2);
+    }
+    .code-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 10px;
+      border-radius: 10px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .md-box {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: #334155;
+    }
+    .md-box h4 { font-size: 14px; color: #0f172a; margin-bottom: 6px; }
+    .md-box ul { padding-left: 16px; margin-top: 6px; }
+
+    /* Toast */
+    .phone-toast {
+      position: absolute;
+      top: 76px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #0f172a;
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 999px;
+      z-index: 60;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.16s;
+    }
+    .phone-toast.show { opacity: 1; }
+
+    /* 决策对比表 */
+    .compare-wrap { max-width: 1440px; margin: 26px auto 0; padding: 0 20px; }
+    .compare-card { background: #fff; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+    .compare-card h3 { padding: 13px 18px; font-size: 14px; font-weight: 800; border-bottom: 1px solid var(--border); background: #f8fafc; }
+    .compare-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .compare-table th, .compare-table td { padding: 10px 14px; border-bottom: 1px solid #f1f5f9; text-align: left; vertical-align: top; }
+    .compare-table th { background: #fafafa; font-size: 11.5px; color: var(--muted); }
+    .compare-table tr:last-child td { border-bottom: none; }
+  </style>
+</head>
+<body>
+  <header class="proto-header">
+    <div class="proto-header-inner">
+      <div class="proto-title-wrap">
+        <h1>
+          技能工作台（/dashboard/skills）移动端优化原型
+          <span class="proto-badge">390px 实机模拟 · 4 大场景可点交互</span>
+        </h1>
+        <p>同步覆盖个人中心与 Embed「我的技能」，包含列表页、详情工作台抽屉、待审核/已发布及分享协作面板（桌面端零改动）</p>
+      </div>
+      <div class="proto-controls">
+        <div class="seg-group" id="layoutSwitch">
+          <button type="button" class="seg-btn active" data-mode="all">三屏对比</button>
+          <button type="button" class="seg-btn" data-mode="current">仅现状</button>
+          <button type="button" class="seg-btn" data-mode="planA">仅方案 A（推荐）</button>
+          <button type="button" class="seg-btn" data-mode="planB">仅方案 B</button>
+        </div>
+        <div class="seg-group" id="sceneSwitch">
+          <button type="button" class="seg-btn active" data-scene="list">1. 技能列表</button>
+          <button type="button" class="seg-btn" data-scene="drawer">2. 详情工作台</button>
+          <button type="button" class="seg-btn" data-scene="admin">3. 待审 / 已发布</button>
+          <button type="button" class="seg-btn" data-scene="share">4. 分享协作</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <section class="summary-strip">
+    <div class="summary-card">
+      <div class="diag-item">
+        <span class="diag-tag p0">P0</span>
+        <div>
+          <b>0px 贴边 + 顶栏与工具条多层挤压</b>
+          <span>移动端根容器无水平内边距、重复 h1、排序/视图/统计/刷新被截在窄横滑条里；切列表视图即出现 6 列宽表。</span>
+        </div>
+      </div>
+      <div class="diag-item">
+        <span class="diag-tag p0">P0</span>
+        <div>
+          <b>详情抽屉留 40px 左缝 + 60vh/40vh 双重滚动</b>
+          <span><code>pl-10</code> 浪费 40px 宽度，编辑器与文件树/图表上下硬劈嵌套滚动；文件树右键菜单在手机上根本无法触发。</span>
+        </div>
+      </div>
+      <div class="diag-item">
+        <span class="diag-tag p0">P0</span>
+        <div>
+          <b>已发布 &amp; 我的分享均为 6 列桌面宽表</b>
+          <span>「已发布/下架管理」与 <code>SentSharesPanel</code> 在 390px 下必须大幅横滑才能点下架或撤回；待审核上下割裂。</span>
+        </div>
+      </div>
+      <div class="diag-item">
+        <span class="diag-tag p1">P1</span>
+        <div>
+          <b>卡片标题被多徽章挤扁 + 窄小 ⋯ 浮层</b>
+          <span>标题行并排 5 个元素易截剩 2~3 字；<code>⋯</code> 弹 176px 桌面小浮层而非 Bottom Sheet。</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="stage" id="stage">
+    <!-- 现状 -->
+    <div class="col-wrap" data-col="current">
+      <div class="col-meta">
+        <h2>现状复现 <span class="pill-bad">痛点基线</span></h2>
+        <p>0px 贴边、工具条横滑截断；切换顶部 4 个场景可直观感受详情抽屉双重滚动与 6 列宽表。</p>
+      </div>
+      <div class="phone">
+        <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+        <div class="phone-topbar"><span class="ham">☰</span><span class="page-title">技能工作台</span></div>
+        <div class="phone-body" id="body-current"></div>
+        <div class="drawer-sim cur-offset hidden" id="drawer-current"></div>
+        <div class="phone-toast" id="toast-current"></div>
+      </div>
+    </div>
+
+    <!-- 方案 A -->
+    <div class="col-wrap" data-col="planA">
+      <div class="col-meta">
+        <h2>方案 A：精简顶栏 + 全屏双 Tab 详情 + 全卡片化 <span class="pill-rec">推荐</span></h2>
+        <p>补边距隐重复 h1、工具条收成 1 行 + Bottom Sheet；详情铺满全屏双 Tab 切换；已发布/待审/分享全移动端化。</p>
+      </div>
+      <div class="phone">
+        <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+        <div class="phone-topbar"><span class="ham">☰</span><span class="page-title">技能工作台</span></div>
+        <div class="phone-body" id="body-planA"></div>
+        <div class="drawer-sim hidden" id="drawer-planA"></div>
+        <div class="sheet-mask hidden" id="sheet-planA"></div>
+        <div class="phone-toast" id="toast-planA"></div>
+      </div>
+    </div>
+
+    <!-- 方案 B -->
+    <div class="col-wrap" data-col="planB">
+      <div class="col-meta">
+        <h2>方案 B：紧凑双行清单 + 悬浮新建 + 阅读优先抽屉 <span class="pill-alt">高密度查阅</span></h2>
+        <p>列表压缩为一屏 6 条紧凑清单、右下角悬浮新建；详情默认全屏阅读，点顶部文件名胶囊切文件树抽屉。</p>
+      </div>
+      <div class="phone">
+        <div class="phone-status"><span>09:41</span><span>5G · 92%</span></div>
+        <div class="phone-topbar"><span class="ham">☰</span><span class="page-title">技能工作台</span></div>
+        <div class="phone-body" id="body-planB"></div>
+        <div class="drawer-sim hidden" id="drawer-planB"></div>
+        <div class="sheet-mask hidden" id="sheet-planB"></div>
+        <div class="phone-toast" id="toast-planB"></div>
+      </div>
+    </div>
+  </main>
+
+  <section class="compare-wrap">
+    <div class="compare-card">
+      <h3>方案 A vs 方案 B 核心决策对比（桌面端 &gt;=768px 均保持零改动）</h3>
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th style="width:15%">维度</th>
+            <th style="width:28%">现状（390px）</th>
+            <th style="width:29%">方案 A（推荐 · 与全站移动端风格一致）</th>
+            <th style="width:28%">方案 B（高密度阅读优先）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>页面边距与顶栏</b></td>
+            <td>0px 贴边、重复 h1、排序/视图/统计/刷新横滑截断</td>
+            <td>补 <code>px-3 pt-2.5</code>、隐藏重复 h1、1 行「搜索 + 筛选排序抽屉 + 新建抽屉」，隐藏窄屏无意义列表宽表切换</td>
+            <td>同补边距隐 h1；搜索与排序图标 1 行，新建/导入收进右下角悬浮按钮（FAB）</td>
+          </tr>
+          <tr>
+            <td><b>技能列表形态</b></td>
+            <td>大留白卡片（标题与多徽章互挤）+ 6 列宽表</td>
+            <td>精修卡片（徽章下移副标题行，保留发布按钮与路径），<code>⋯</code> 改 Bottom Sheet，信息零丢失</td>
+            <td>紧凑双行清单（一屏扫 6 条，隐藏描述第 2~3 行与发布条，操作全进 <code>⋯</code>）</td>
+          </tr>
+          <tr>
+            <td><b>详情工作台抽屉</b></td>
+            <td><code>pl-10</code> 留 40px 缝 + 60vh 编辑器 / 40vh 文件树双重滚动</td>
+            <td><b>100% 全屏 + 顶部分段 Tab</b>（「文档/代码」|「文件树与统计」），编辑器和文件树各享整屏，文件行补快捷操作</td>
+            <td><b>100% 全屏阅读优先</b>，点击顶部文件名胶囊（<code>SKILL.md ▾</code>）拉起底部文件树抽屉切文件，统计折叠</td>
+          </tr>
+          <tr>
+            <td><b>待审核 / 已发布 / 分享</b></td>
+            <td>已发布与我的分享为 6 列宽表；待审核上下割裂</td>
+            <td>已发布、我的分享改移动端卡片流；待审核改 Master-Detail 切屏 + 吸底驳回/通过按钮；收到分享按钮等宽</td>
+            <td>同方案 A</td>
+          </tr>
+          <tr>
+            <td><b>既有契约兼容性</b></td>
+            <td>—</td>
+            <td><b>最优</b>：严格保留桌面工具栏 DOM 顺序（守住 <code>test_skill_workbench_mobile_contract.py</code> 全部 8 条断言）</td>
+            <td>中：悬浮新建与紧凑清单变动面略大</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <script>
+    const SKILLS = [
+      {
+        id: "meeting-minutes-assistant",
+        name: "会议纪要结构化助手",
+        scope: "personal",
+        group: "办公效率",
+        enabled: true,
+        pubStatus: "PENDING",
+        pubLabel: "审核中",
+        desc: "将杂乱会议文字稿整理为主题、参会人、决策与带负责人和截止时间的行动项清单。",
+        path: "u1/skills/meeting-minutes-assistant",
+        updated: "10 分钟前",
+        calls30d: 48,
+        callsAll: 192
+      },
+      {
+        id: "weather-travel-advisor",
+        name: "天气查询与出行建议助手",
+        scope: "global",
+        group: "天气出行",
+        enabled: true,
+        pubStatus: "PUBLISHED",
+        pubLabel: "已发布",
+        desc: "查询指定城市实时与未来 5 日天气、降雨概率与空气质量，输出穿衣和带伞建议。",
+        path: "data/skills/weather-travel-advisor",
+        updated: "2 小时前",
+        calls30d: 136,
+        callsAll: 840
+      },
+      {
+        id: "sql-audit-guard",
+        name: "生产 SQL 合规与慢查询审计",
+        scope: "global",
+        group: "数据研发",
+        enabled: true,
+        pubStatus: "PUBLISHED",
+        pubLabel: "已发布",
+        desc: "检查 SQL 是否缺少索引条件、全表扫描或未带 LIMIT，并给出等价改写优化方案。",
+        path: "data/skills/sql-audit-guard",
+        updated: "昨天",
+        calls30d: 94,
+        callsAll: 512
+      },
+      {
+        id: "weekly-report-polisher",
+        name: "研发周报亮点提炼器",
+        scope: "personal",
+        group: "办公效率",
+        enabled: false,
+        pubStatus: "REJECTED",
+        pubLabel: "已驳回",
+        rejectReason: "缺少 scripts/ 依赖说明，请补充 SKILL.md 约束段落",
+        desc: "把零散的 Git Commit 与工单记录提炼成业务视角周报，自动对齐关键里程碑。",
+        path: "u1/skills/weekly-report-polisher",
+        updated: "3 天前",
+        calls30d: 6,
+        callsAll: 21
+      }
+    ];
+
+    const FILES = [
+      { path: "SKILL.md", type: "file", size: "2.4 KB" },
+      { path: "scripts/format_minutes.py", type: "file", size: "3.1 KB" },
+      { path: "references/template.md", type: "file", size: "1.2 KB" }
+    ];
+
+    const PUBLICATIONS = [
+      { id: "v12", name: "天气查询与出行建议助手", skillId: "weather-travel-advisor", platformId: "public-skill-32b49d58", ver: 3, files: 4, at: "2026-11-28 14:20" },
+      { id: "v11", name: "生产 SQL 合规与慢查询审计", skillId: "sql-audit-guard", platformId: "sql-audit-guard", ver: 2, files: 6, at: "2026-11-21 09:15" }
+    ];
+
+    const REVIEWS = [
+      { id: "r1", name: "会议纪要结构化助手", skillId: "meeting-minutes-assistant", ver: 2, files: 3, sha: "a94f3c18e201", desc: "将杂乱会议文字稿自动整理为结构化会议纪要与行动项。", author: "陈小龙" },
+      { id: "r2", name: "飞书告警自动归因分析", skillId: "feishu-alert-triage", ver: 1, files: 5, sha: "7b2109d4c81e", desc: "收到告警后自动关联近 15 分钟发布单与错误日志给出根因假设。", author: "林默" }
+    ];
+
+    const SENT_SHARES = [
+      { id: "s1", name: "会议纪要结构化助手", skillId: "meeting-minutes-assistant", target: "张琳", handle: "zhanglin", msg: "周例会整理特别好用，直接安装就能用", status: "PENDING", statusLabel: "待接受", at: "2026-12-01 10:15" },
+      { id: "s2", name: "研发周报亮点提炼器", skillId: "weekly-report-polisher", target: "王凯", handle: "wangkai", msg: "试试这个模板", status: "ACCEPTED", statusLabel: "已接受", at: "2026-11-27 18:02" }
+    ];
+
+    const RECEIVED_SHARES = [
+      { id: "rs1", name: "合同条款风险快速扫描", skillId: "contract-risk-scan", from: "李思远", files: 4, size: "18.6 KB", msg: "法务常用审查清单，已经整理好 SKILL.md", status: "PENDING", statusLabel: "待接受", at: "今天 15:40" }
+    ];
+
+    const state = {
+      layout: "all",
+      scene: "list",
+      scope: "global",
+      group: "all",
+      q: "",
+      sortBy: "time",
+      adminSub: "review",
+      reviewSelectedId: null,
+      shareSub: "sent",
+      drawerSkillId: "meeting-minutes-assistant",
+      drawerFile: "SKILL.md",
+      drawerTabA: "editor",
+      drawerModeA: "preview",
+      drawerModeB: "preview",
+      drawerStatsOpenB: false
+    };
+
+    function toast(which, msg) {
+      const el = document.getElementById("toast-" + which);
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), 1800);
+    }
+
+    function filteredSkills() {
+      return SKILLS.filter(s => {
+        if (state.scope === "personal" && s.scope !== "personal") return false;
+        if (state.scope === "global" && s.scope !== "global") return false;
+        if (state.group !== "all" && s.group !== state.group) return false;
+        if (state.q) {
+          const kw = state.q.toLowerCase();
+          if (!s.name.toLowerCase().includes(kw) && !s.id.toLowerCase().includes(kw) && !s.desc.toLowerCase().includes(kw)) return false;
+        }
+        return true;
+      });
+    }
+
+    function fileContent(path) {
+      if (path === "SKILL.md") {
+        return `---\nname: meeting-minutes-assistant\ndescription: 结构化整理会议记录与行动项\ngroup: 办公效率\n---\n\n# 会议纪要整理规范\n1. 提取会议主题、参会人、时间\n2. 区分「已拍板决策」与「待跟进风险」\n3. 行动项必须含负责人与截止日期`;
+      }
+      if (path.endsWith(".py")) {
+        return `def format_actions(items):\n    """按负责人聚合待办并高亮逾期项"""\n    return [f"- [ ] {x['owner']}: {x['task']} (DDL: {x['due']})" for x in items]`;
+      }
+      return `# 输出模板\n## 一、核心结论\n## 二、决议事项\n## 三、行动项（Owner / DDL）`;
+    }
+
+    /* ================= 1. 现状渲染 ================= */
+    function renderCurrent() {
+      const body = document.getElementById("body-current");
+      const drawer = document.getElementById("drawer-current");
+      drawer.classList.toggle("hidden", state.scene !== "drawer");
+
+      if (state.scene === "drawer") {
+        drawer.innerHTML = `
+          <div class="drawer-inner">
+            <div style="padding:10px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <div style="min-width:0">
+                <div style="font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">会议纪要结构化助手</div>
+                <div style="font-size:10px;color:#94a3b8;font-family:monospace">ID: meeting-minutes-assistant</div>
+              </div>
+              <button class="btn btn-ghost" style="padding:4px 8px;font-size:14px" onclick="setScene('list')">✕</button>
+            </div>
+            <div class="callout" style="margin:6px 8px 0">▲ 左侧 pl-10 浪费 40px；下方 60vh 编辑器 + 40vh 文件树双重滚动</div>
+            <div style="height:54%;display:flex;flex-direction:column;border-bottom:1px solid #e2e8f0;padding:8px;overflow:hidden">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:11px;padding-bottom:6px;border-bottom:1px solid #f1f5f9">
+                <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${state.drawerFile}</b>
+                <div style="display:flex;gap:4px;flex-shrink:0">
+                  <span style="padding:2px 6px;background:#eef0ff;color:#4c4ce6;border-radius:5px;font-weight:700">预览</span>
+                  <span style="padding:2px 6px;background:#4c4ce6;color:#fff;border-radius:5px;font-weight:700">保存</span>
+                </div>
+              </div>
+              <div style="flex:1;overflow-y:auto;margin-top:6px"><pre class="code-box" style="font-size:10.5px">${fileContent(state.drawerFile)}</pre></div>
+            </div>
+            <div style="flex:1;overflow-y:auto;padding:8px;background:#fff">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:6px;font-size:10.5px">
+                <b style="color:#94a3b8">技能资产物理树</b>
+                <span style="color:#4c4ce6">新建文件 · 上传脚本</span>
+              </div>
+              <div style="border:1px solid #e2e8f0;border-radius:10px;padding:8px;font-size:11.5px;display:flex;flex-direction:column;gap:5px">
+                ${FILES.map(f => `<div style="padding:4px 6px;border-radius:6px;${state.drawerFile===f.path?'background:#eef0ff;color:#4c4ce6;font-weight:700':''}" onclick="state.drawerFile='${f.path}';renderAll()">📄 ${f.path}</div>`).join("")}
+              </div>
+              <div style="margin-top:8px;border:1px solid #e2e8f0;border-radius:10px;padding:8px;font-size:11px;color:#64748b">近 30 天调用：30天 48 · 累计 192（图表被压在底部）</div>
+            </div>
+          </div>`;
+      }
+
+      if (state.scene === "admin") {
+        body.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">
+          <div style="padding:10px 0 0"><h1 style="font-size:20px;font-weight:800">技能工作台</h1></div>
+          <div class="callout">▲ 0px 贴边；「已发布」是 6 列宽表横滑，「待审核」上下竖排割裂</div>
+          <div class="scope-tabs no-scrollbar">
+            <button class="scope-tab ${state.adminSub==='review'?'active':''}" onclick="state.adminSub='review';renderAll()">待审核 <span class="cnt warn">2</span></button>
+            <button class="scope-tab ${state.adminSub==='pub'?'active':''}" onclick="state.adminSub='pub';renderAll()">已发布 <span class="cnt">2</span></button>
+          </div>
+          ${state.adminSub === "pub" ? `
+          <div class="wide-table-wrap">
+            <table class="wide-table">
+              <thead><tr><th>技能名称与描述</th><th>版本</th><th>平台技能 ID</th><th>文件</th><th>发布时间</th><th>操作</th></tr></thead>
+              <tbody>
+                ${PUBLICATIONS.map(p => `<tr><td><b>${p.name}</b></td><td>v${p.ver}</td><td style="font-family:monospace">${p.platformId}</td><td>${p.files}个</td><td>${p.at}</td><td style="color:#dc2626;font-weight:700">下架</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>` : `
+          <div style="background:#fff;border:1px solid #e2e8f0;padding:12px;display:flex;flex-direction:column;gap:8px">
+            <b style="font-size:15px">发布审核</b>
+            ${REVIEWS.map(r => `<div style="border:1px solid #e2e8f0;border-radius:10px;padding:9px;font-size:12px"><b>${r.name}</b> <span class="badge b-pending">待审核</span></div>`).join("")}
+            <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px;background:#f8fafc;font-size:11.5px">
+              <b>详情在列表最下方（手机需长滑）</b>
+              <pre class="code-box" style="margin-top:6px;max-height:110px;overflow:auto">${fileContent("SKILL.md")}</pre>
+            </div>
+          </div>`}
+        </div>`;
+        return;
+      }
+
+      if (state.scene === "share") {
+        body.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">
+          <div class="callout" style="margin-top:8px">▲ 我的分享（SentSharesPanel）是 6 列宽表，操作按钮在最右侧屏外</div>
+          <div class="wide-table-wrap">
+            <table class="wide-table">
+              <thead><tr><th>技能</th><th>接收人</th><th>附言</th><th>状态</th><th>分享时间</th><th>操作</th></tr></thead>
+              <tbody>
+                ${SENT_SHARES.map(s => `<tr><td><b>${s.name}</b></td><td>${s.target}</td><td>${s.msg}</td><td>${s.statusLabel}</td><td>${s.at}</td><td style="color:#dc2626;font-weight:700">${s.status==='PENDING'?'撤回':'—'}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+        return;
+      }
+
+      const list = filteredSkills();
+      body.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">
+        <div class="callout" style="margin-top:6px">▲ 0px 左右贴边 + 重复 h1 + 统计/刷新被挤出窄横滑区 + 卡片标题被多徽章挤扁</div>
+        <h1 style="font-size:21px;font-weight:800">技能工作台</h1>
+        <div class="scope-tabs no-scrollbar">
+          <button class="scope-tab ${state.scope==='global'?'active':''}" onclick="state.scope='global';renderAll()">平台技能 <span class="cnt">2</span></button>
+          <button class="scope-tab ${state.scope==='personal'?'active':''}" onclick="state.scope='personal';renderAll()">我的技能 <span class="cnt">2</span></button>
+          <button class="scope-tab" onclick="setScene('admin')">待审核 <span class="cnt warn">2</span></button>
+          <button class="scope-tab" onclick="state.adminSub='pub';setScene('admin')">已发布 <span class="cnt">2</span></button>
+        </div>
+        <div class="search-shell">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          <input value="${state.q}" placeholder="搜索技能名称、ID 或描述..." oninput="state.q=this.value;renderAll()" />
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <div class="no-scrollbar" style="display:flex;gap:6px;overflow-x:auto;flex:1;min-width:0">
+            <span style="flex-shrink:0;border:1px solid #cbd5e1;background:#e2e8f0;padding:4px 8px;border-radius:7px;font-size:11px">名称 | 时间 | ↑↓</span>
+            <span style="flex-shrink:0;border:1px solid #cbd5e1;background:#e2e8f0;padding:4px 8px;border-radius:7px;font-size:11px">卡片 | 列表</span>
+            <span style="flex-shrink:0;border:1px solid #cbd5e1;background:#fff;padding:4px 8px;border-radius:7px;font-size:11px">📊</span>
+            <span style="flex-shrink:0;border:1px solid #cbd5e1;background:#fff;padding:4px 8px;border-radius:7px;font-size:11px">↻</span>
+          </div>
+          <button class="btn btn-primary" style="height:32px;padding:0 10px;font-size:12px" onclick="toast('current','分裂下拉在窄屏易误触')">+ 新建 ▾</button>
+        </div>
+        ${list.map(s => `
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:18px;cursor:pointer" onclick="openDrawer('current','${s.id}')">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px">
+              <div style="min-width:0;display:flex;align-items:center;gap:6px;flex:1">
+                <span style="font-weight:800;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${s.name}</span>
+                <span class="badge ${s.scope==='personal'?'b-personal':'b-platform'}">${s.scope==='personal'?'个人':'平台'}</span>
+                ${s.pubStatus==='PENDING'?'<span class="badge b-pending">审核中</span>':''}
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0" onclick="event.stopPropagation()">
+                <button class="switch ${s.enabled?'on':''}" onclick="toggleSkill('${s.id}','current')"></button>
+                <span style="color:#94a3b8;font-size:14px" onclick="toast('current','弹出 176px 窄桌面浮层')">⋯</span>
+              </div>
+            </div>
+            <p class="sc-desc" style="margin-top:8px">${s.desc}</p>
+          </div>
+        `).join("")}
+      </div>`;
+    }
+
+    /* ================= 2. 方案 A（推荐） ================= */
+    function renderPlanA() {
+      const body = document.getElementById("body-planA");
+      const drawer = document.getElementById("drawer-planA");
+      drawer.classList.toggle("hidden", state.scene !== "drawer");
+
+      if (state.scene === "drawer") {
+        const sk = SKILLS.find(x => x.id === state.drawerSkillId) || SKILLS[0];
+        drawer.innerHTML = `
+          <div style="padding:10px 12px;background:#fff;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:8px">
+            <button class="btn btn-outline" style="height:30px;padding:0 9px;font-size:12px" onclick="setScene('list')">← 返回</button>
+            <div style="min-width:0;flex:1">
+              <div style="font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sk.name}</div>
+              <div style="font-size:10px;color:#94a3b8;font-family:monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${state.drawerFile}</div>
+            </div>
+            <button class="btn btn-primary" style="height:30px;padding:0 11px;font-size:12px" onclick="toast('planA','已保存 ${state.drawerFile}')">保存</button>
+          </div>
+          <div style="padding:8px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0">
+            <div style="display:grid;grid-template-columns:1fr 1fr;background:#e2e8f0;padding:3px;border-radius:9px;gap:3px">
+              <button style="border:none;height:30px;border-radius:7px;font-size:12px;font-weight:700;cursor:pointer;${state.drawerTabA==='editor'?'background:#fff;color:#4c4ce6;box-shadow:0 1px 2px rgba(0,0,0,0.08)':'background:transparent;color:#475569'}" onclick="state.drawerTabA='editor';renderPlanA()">📄 文档 / 代码</button>
+              <button style="border:none;height:30px;border-radius:7px;font-size:12px;font-weight:700;cursor:pointer;${state.drawerTabA==='files'?'background:#fff;color:#4c4ce6;box-shadow:0 1px 2px rgba(0,0,0,0.08)':'background:transparent;color:#475569'}" onclick="state.drawerTabA='files';renderPlanA()">📁 文件树与统计 (3)</button>
+            </div>
+          </div>
+          <div style="flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:10px">
+            ${state.drawerTabA === "editor" ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span class="badge b-platform" style="font-family:monospace">${state.drawerFile}</span>
+              <div style="display:inline-flex;background:#e2e8f0;padding:2px;border-radius:7px;gap:2px">
+                <button style="border:none;padding:3px 9px;border-radius:5px;font-size:11px;font-weight:700;cursor:pointer;${state.drawerModeA==='preview'?'background:#fff;color:#4c4ce6':'background:transparent;color:#64748b'}" onclick="state.drawerModeA='preview';renderPlanA()">预览</button>
+                <button style="border:none;padding:3px 9px;border-radius:5px;font-size:11px;font-weight:700;cursor:pointer;${state.drawerModeA==='edit'?'background:#fff;color:#4c4ce6':'background:transparent;color:#64748b'}" onclick="state.drawerModeA='edit';renderPlanA()">编辑</button>
+              </div>
+            </div>
+            ${state.drawerModeA === "preview" ? `
+              <div class="md-box">
+                <h4>会议纪要整理规范</h4>
+                <p>将杂乱会议记录整理为结构化交付件，自动识别关键决策与责任人：</p>
+                <ul>
+                  <li>提取会议主题、参会人、时间</li>
+                  <li>区分「已拍板决策」与「待跟进风险」</li>
+                  <li>行动项必须含负责人与截止日期</li>
+                </ul>
+              </div>` : `<pre class="code-box">${fileContent(state.drawerFile)}</pre>`}
+            ` : `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <button class="btn btn-outline" style="height:34px;font-size:12px" onclick="toast('planA','打开新建文件弹窗')">+ 新建文件</button>
+              <button class="btn btn-outline" style="height:34px;font-size:12px;color:#4c4ce6;border-color:#c7d2fe;background:#eef0ff" onclick="toast('planA','选择脚本文件上传')">↑ 上传脚本</button>
+            </div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
+              ${FILES.map(f => `
+                <div style="padding:10px 12px;border-bottom:1px solid #f1f5f9;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;${state.drawerFile===f.path?'background:#eef0ff':''}" onclick="state.drawerFile='${f.path}';state.drawerTabA='editor';renderPlanA()">
+                  <div style="min-width:0">
+                    <div style="font-size:12.5px;font-weight:700;font-family:monospace;color:${state.drawerFile===f.path?'#4c4ce6':'#0f172a'}">📄 ${f.path}</div>
+                    <div style="font-size:10.5px;color:#94a3b8">${f.size} · 点击打开编辑</div>
+                  </div>
+                  <button class="more-btn" style="width:26px;height:26px" onclick="event.stopPropagation();toast('planA','触屏直接操作：编辑 / 删除 ${f.path}')">⋯</button>
+                </div>
+              `).join("")}
+            </div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px">
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px">
+                <b>近 30 天调用趋势</b>
+                <span class="badge b-platform">30天 ${sk.calls30d} · 累计 ${sk.callsAll}</span>
+              </div>
+              <div style="margin-top:10px;height:76px;display:flex;align-items:flex-end;gap:5px;padding:0 4px">
+                ${[28,45,32,68,54,82,60,94,70,50,88,74].map(v => `<div style="flex:1;height:${v}%;background:linear-gradient(180deg,#4c4ce6,#a5b4fc);border-radius:4px 4px 0 0"></div>`).join("")}
+              </div>
+            </div>
+            `}
+          </div>`;
+      }
+
+      if (state.scene === "admin") {
+        const activeRev = REVIEWS.find(r => r.id === state.reviewSelectedId);
+        body.innerHTML = `<div style="padding:10px 12px 18px;display:flex;flex-direction:column;gap:10px">
+          <div class="scope-tabs no-scrollbar" style="border-radius:10px;border:1px solid #e2e8f0;padding:0 4px">
+            <button class="scope-tab" onclick="state.scope='global';setScene('list')">平台 <span class="cnt">2</span></button>
+            <button class="scope-tab" onclick="state.scope='personal';setScene('list')">我的 <span class="cnt">2</span></button>
+            <button class="scope-tab ${state.adminSub==='review'?'active':''}" onclick="state.adminSub='review';state.reviewSelectedId=null;renderAll()">待审核 <span class="cnt warn">2</span></button>
+            <button class="scope-tab ${state.adminSub==='pub'?'active':''}" onclick="state.adminSub='pub';renderAll()">已发布 <span class="cnt">2</span></button>
+          </div>
+          ${state.adminSub === "pub" ? `
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+              <b>已发布版本（2）</b>
+              <button class="btn btn-outline" style="height:28px;padding:0 9px;font-size:11.5px" onclick="toast('planA','已刷新已发布列表')">↻ 刷新</button>
+            </div>
+            ${PUBLICATIONS.map(p => `
+              <div class="skill-card" style="cursor:default">
+                <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+                  <div style="min-width:0">
+                    <div class="sc-name">${p.name}</div>
+                    <div class="sc-badges">
+                      <span class="badge b-pub">v${p.ver}</span>
+                      <span class="badge b-personal">已发布</span>
+                      <span class="sc-id">${p.platformId}</span>
+                    </div>
+                  </div>
+                </div>
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:#64748b">
+                  <span>${p.files} 个文件</span>
+                  <span>发布于 ${p.at}</span>
+                </div>
+                <button class="btn btn-danger-outline" style="height:34px;width:100%;font-size:12px" onclick="toast('planA','弹出「下架 ${p.name}」确认与原因框')">下架该版本</button>
+              </div>
+            `).join("")}
+          ` : activeRev ? `
+            <div style="display:flex;align-items:center;gap:8px">
+              <button class="btn btn-outline" style="height:30px;padding:0 9px;font-size:12px" onclick="state.reviewSelectedId=null;renderPlanA()">← 待审列表</button>
+              <b style="font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${activeRev.name}</b>
+            </div>
+            <div class="skill-card" style="cursor:default">
+              <div class="sc-badges">
+                <span class="badge b-pending">候选 v${activeRev.ver}</span>
+                <span class="badge b-off">文件 ${activeRev.files}</span>
+                <span class="sc-id">SHA ${activeRev.sha}</span>
+              </div>
+              <p style="font-size:12px;color:#475569">${activeRev.desc}</p>
+              <div class="chips-row no-scrollbar">
+                ${FILES.map(f => `<button class="chip ${state.drawerFile===f.path?'active':''}" onclick="state.drawerFile='${f.path}';renderPlanA()">${f.path}</button>`).join("")}
+              </div>
+              <pre class="code-box" style="max-height:170px;overflow:auto">${fileContent(state.drawerFile)}</pre>
+              <textarea rows="2" placeholder="驳回时填写原因；通过可留空" style="width:100%;border:1px solid #cbd5e1;border-radius:9px;padding:8px;font-size:12px;outline:none"></textarea>
+              <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:8px">
+                <button class="btn btn-danger-outline" style="height:36px;font-size:12.5px" onclick="toast('planA','已驳回申请');state.reviewSelectedId=null;renderPlanA()">驳回</button>
+                <button class="btn btn-primary" style="height:36px;font-size:12.5px" onclick="toast('planA','审核通过并已发布');state.reviewSelectedId=null;renderPlanA()">通过并发布</button>
+              </div>
+            </div>
+          ` : `
+            <div style="font-size:11.5px;color:#64748b">点击任意申请进入全屏代码审查（Master-Detail）：</div>
+            ${REVIEWS.map(r => `
+              <div class="skill-card" onclick="state.reviewSelectedId='${r.id}';renderPlanA()">
+                <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+                  <b style="font-size:13.5px">${r.name}</b>
+                  <span class="badge b-pending">待审核</span>
+                </div>
+                <p class="sc-desc">${r.desc}</p>
+                <div class="sc-foot">
+                  <span>申请人：${r.author} · v${r.ver}</span>
+                  <span style="color:#4c4ce6;font-weight:700">审查文件 →</span>
+                </div>
+              </div>
+            `).join("")}
+          `}
+        </div>`;
+        return;
+      }
+
+      if (state.scene === "share") {
+        body.innerHTML = `<div style="padding:10px 12px 18px;display:flex;flex-direction:column;gap:10px">
+          <div class="chips-row no-scrollbar">
+            <button class="chip ${state.shareSub==='received'?'active':''}" onclick="state.shareSub='received';renderAll()">收到的分享 (1)</button>
+            <button class="chip ${state.shareSub==='sent'?'active':''}" onclick="state.shareSub='sent';renderAll()">我的分享 (2)</button>
+          </div>
+          ${state.shareSub === "sent" ? SENT_SHARES.map(s => `
+            <div class="skill-card" style="cursor:default">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+                <b style="font-size:13.5px">${s.name}</b>
+                <span class="badge ${s.status==='PENDING'?'b-pending':'b-personal'}">${s.statusLabel}</span>
+              </div>
+              <div style="font-size:11.5px;color:#64748b">分享给 <b>${s.target}</b> (@${s.handle}) · ${s.at}</div>
+              <div style="background:#f8fafc;border-left:2px solid #c7d2fe;padding:6px 9px;border-radius:6px;font-size:11.5px;color:#475569">${s.msg}</div>
+              ${s.status === "PENDING" ? `<button class="btn btn-danger-outline" style="height:34px;width:100%;font-size:12px" onclick="toast('planA','已撤回分享')">撤回分享</button>` : ''}
+            </div>
+          `).join("") : RECEIVED_SHARES.map(r => `
+            <div class="skill-card" style="cursor:default">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+                <b style="font-size:13.5px">${r.name}</b>
+                <span class="badge b-pending">${r.statusLabel}</span>
+              </div>
+              <div style="font-size:11.5px;color:#64748b">${r.from} 分享 · ${r.files} 个文件 (${r.size}) · ${r.at}</div>
+              <div style="background:#eef0ff;border-left:2px solid #4c4ce6;padding:6px 9px;border-radius:6px;font-size:11.5px;color:#3730a3">${r.msg}</div>
+              <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px">
+                <button class="btn btn-outline" style="height:34px;font-size:12px" onclick="toast('planA','已拒绝该分享')">拒绝</button>
+                <button class="btn btn-emerald" style="height:34px;font-size:12px" onclick="toast('planA','已安装到我的技能')">接受并安装</button>
+              </div>
+            </div>
+          `).join("")}
+        </div>`;
+        return;
+      }
+
+      const list = filteredSkills();
+      body.innerHTML = `<div style="padding:10px 12px 18px;display:flex;flex-direction:column;gap:10px">
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:9px 10px 0;display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;align-items:center;gap:6px">
+            <div class="search-shell">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+              <input value="${state.q}" placeholder="搜索技能名、ID 或描述…" oninput="state.q=this.value;renderAll()" style="background:#f8fafc" />
+            </div>
+            <button class="btn btn-outline" style="height:34px;padding:0 9px;font-size:12px" onclick="openToolsSheet('planA')">筛选</button>
+            <button class="btn btn-primary" style="height:34px;padding:0 11px;font-size:12px" onclick="openCreateSheet('planA')">+ 新建</button>
+          </div>
+          <div class="scope-tabs no-scrollbar" style="border-bottom:none">
+            <button class="scope-tab ${state.scope==='global'?'active':''}" onclick="state.scope='global';renderAll()">平台 <span class="cnt">2</span></button>
+            <button class="scope-tab ${state.scope==='personal'?'active':''}" onclick="state.scope='personal';renderAll()">我的 <span class="cnt">2</span></button>
+            <button class="scope-tab" onclick="state.adminSub='review';setScene('admin')">待审 <span class="cnt warn">2</span></button>
+            <button class="scope-tab" onclick="state.adminSub='pub';setScene('admin')">已发布 <span class="cnt">2</span></button>
+          </div>
+        </div>
+
+        ${state.scope === "personal" ? `
+        <div class="chips-row no-scrollbar">
+          <button class="chip active">我的技能</button>
+          <button class="chip" onclick="state.shareSub='received';setScene('share')">收到的分享 · 1</button>
+          <button class="chip" onclick="state.shareSub='sent';setScene('share')">我的分享 · 1</button>
+        </div>` : ""}
+
+        <div class="chips-row no-scrollbar">
+          ${[["all","全部分组"],["办公效率","办公效率"],["天气出行","天气出行"],["数据研发","数据研发"]].map(([k,l]) => `<button class="chip ${state.group===k?'active':''}" onclick="state.group='${k}';renderAll()">${l}</button>`).join("")}
+        </div>
+
+        ${list.map(s => `
+          <article class="skill-card ${!s.enabled?'disabled':''}" onclick="openDrawer('planA','${s.id}')">
+            <div class="sc-top">
+              <div class="sc-ico">📘</div>
+              <div class="sc-main">
+                <div class="sc-name">${s.name}</div>
+                <div class="sc-badges">
+                  <span class="badge ${s.scope==='personal'?'b-personal':'b-platform'}">${s.scope==='personal'?'个人':'平台'}</span>
+                  <span class="badge b-grp">${s.group}</span>
+                  ${!s.enabled?'<span class="badge b-off">已禁用</span>':''}
+                  ${s.scope==='personal' && s.pubStatus==='PENDING'?'<span class="badge b-pending">审核中</span>':''}
+                  ${s.scope==='personal' && s.pubStatus==='REJECTED'?'<span class="badge" style="background:#fee2e2;color:#b91c1c">已驳回</span>':''}
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0" onclick="event.stopPropagation()">
+                <button class="switch ${s.enabled?'on':''}" onclick="toggleSkill('${s.id}','planA')"></button>
+                <button class="more-btn" onclick="openSkillActionSheet('planA','${s.id}')">⋯</button>
+              </div>
+            </div>
+            <p class="sc-desc">${s.desc}</p>
+            ${s.rejectReason ? `<div style="background:#fef2f2;color:#b91c1c;border-radius:7px;padding:5px 8px;font-size:11px">驳回原因：${s.rejectReason}</div>` : ""}
+            <div class="sc-foot">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.id}</span>
+              <span style="flex-shrink:0">${s.updated} · 30天 ${s.calls30d}次</span>
+            </div>
+          </article>
+        `).join("")}
+      </div>`;
+    }
+
+    /* ================= 3. 方案 B（紧凑清单 + 阅读优先抽屉） ================= */
+    function renderPlanB() {
+      const body = document.getElementById("body-planB");
+      const drawer = document.getElementById("drawer-planB");
+      drawer.classList.toggle("hidden", state.scene !== "drawer");
+
+      if (state.scene === "drawer") {
+        const sk = SKILLS.find(x => x.id === state.drawerSkillId) || SKILLS[0];
+        drawer.innerHTML = `
+          <div style="padding:10px 12px;background:#fff;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:7px">
+            <button class="btn btn-outline" style="height:30px;padding:0 9px;font-size:12px" onclick="setScene('list')">←</button>
+            <button class="btn btn-outline" style="height:30px;padding:0 10px;font-size:12px;flex:1;justify-content:space-between;background:#f8fafc" onclick="openFilePickerSheetB()">
+              <span style="font-family:monospace;overflow:hidden;text-overflow:ellipsis">📄 ${state.drawerFile}</span>
+              <span style="color:#64748b">▾ 切文件</span>
+            </button>
+            <button class="btn btn-outline" style="height:30px;padding:0 9px;font-size:11.5px" onclick="state.drawerModeB=state.drawerModeB==='preview'?'edit':'preview';renderPlanB()">${state.drawerModeB==='preview'?'编辑':'预览'}</button>
+          </div>
+          <div style="flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:10px">
+            ${state.drawerModeB === "preview" ? `
+              <div class="md-box" style="flex:1">
+                <h4>${sk.name} · ${state.drawerFile}</h4>
+                <p>阅读优先模式：整屏专注查看 SKILL.md 规范或脚本代码，需要切文件时点顶部文件名胶囊呼出底部文件树。</p>
+                <ul>
+                  <li>提取会议主题、参会人、时间</li>
+                  <li>区分「已拍板决策」与「待跟进风险」</li>
+                  <li>行动项必须含负责人与截止日期</li>
+                </ul>
+              </div>` : `<pre class="code-box" style="flex:1">${fileContent(state.drawerFile)}</pre>`}
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:9px 11px">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;cursor:pointer" onclick="state.drawerStatsOpenB=!state.drawerStatsOpenB;renderPlanB()">
+                <span>📊 近 30 天调用 <b>${sk.calls30d}</b> 次（累计 ${sk.callsAll}）</span>
+                <span style="color:#4c4ce6;font-weight:700">${state.drawerStatsOpenB?'收起 ⌃':'看趋势 ⌄'}</span>
+              </div>
+              ${state.drawerStatsOpenB ? `<div style="margin-top:8px;height:60px;display:flex;align-items:flex-end;gap:4px">${[30,50,40,80,65,92,70,84].map(v => `<div style="flex:1;height:${v}%;background:#4c4ce6;border-radius:3px 3px 0 0"></div>`).join("")}</div>` : ""}
+            </div>
+          </div>`;
+      }
+
+      if (state.scene === "admin" || state.scene === "share") {
+        body.innerHTML = `<div style="padding:12px;display:flex;flex-direction:column;gap:10px">
+          <div style="background:#eef0ff;color:#3730a3;font-size:12px;padding:9px 11px;border-radius:10px;font-weight:600">
+            此场景与方案 A 保持一致：已发布与我的分享均为卡片流，待审核采用 Master-Detail 切屏审查。
+          </div>
+          ${PUBLICATIONS.map(p => `
+            <div class="b-item">
+              <div class="sc-ico">📦</div>
+              <div class="sc-main">
+                <div class="sc-name">${p.name}</div>
+                <div style="font-size:11px;color:#64748b">v${p.ver} · ${p.files} 文件 · ${p.at}</div>
+              </div>
+              <button class="btn btn-danger-outline" style="height:28px;padding:0 10px;font-size:11.5px" onclick="toast('planB','确认下架')">下架</button>
+            </div>
+          `).join("")}
+        </div>`;
+        return;
+      }
+
+      const list = filteredSkills();
+      body.innerHTML = `<div style="padding:10px 12px 76px;display:flex;flex-direction:column;gap:8px">
+        <div class="scope-tabs no-scrollbar" style="border-radius:10px;border:1px solid #e2e8f0;padding:0 4px">
+          <button class="scope-tab ${state.scope==='global'?'active':''}" onclick="state.scope='global';renderAll()">平台 <span class="cnt">2</span></button>
+          <button class="scope-tab ${state.scope==='personal'?'active':''}" onclick="state.scope='personal';renderAll()">我的 <span class="cnt">2</span></button>
+          <button class="scope-tab" onclick="setScene('admin')">待审 <span class="cnt warn">2</span></button>
+          <button class="scope-tab" onclick="state.adminSub='pub';setScene('admin')">已发 <span class="cnt">2</span></button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <div class="search-shell">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+            <input value="${state.q}" placeholder="搜索技能…" oninput="state.q=this.value;renderAll()" />
+          </div>
+          <button class="btn btn-outline" style="height:34px;padding:0 9px;font-size:12px" onclick="openToolsSheet('planB')">⇅</button>
+        </div>
+        <div class="chips-row no-scrollbar">
+          ${[["all","全部"],["办公效率","办公效率"],["天气出行","天气出行"],["数据研发","数据研发"]].map(([k,l]) => `<button class="chip ${state.group===k?'active':''}" onclick="state.group='${k}';renderAll()">${l}</button>`).join("")}
+        </div>
+        ${list.map(s => `
+          <div class="b-item ${!s.enabled?'disabled':''}" onclick="openDrawer('planB','${s.id}')">
+            <div class="sc-ico" style="width:32px;height:32px;font-size:14px">📘</div>
+            <div class="sc-main">
+              <div class="sc-name">${s.name}</div>
+              <div style="font-size:11px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px">
+                <span style="color:#4338ca;font-weight:700">${s.group}</span> · ${s.desc}
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0" onclick="event.stopPropagation()">
+              <button class="switch ${s.enabled?'on':''}" onclick="toggleSkill('${s.id}','planB')"></button>
+              <button class="more-btn" style="width:26px;height:26px" onclick="openSkillActionSheet('planB','${s.id}')">⋯</button>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+      <button type="button" class="b-fab" onclick="openCreateSheet('planB')">+ 新建技能</button>`;
+    }
+
+    /* ================= Bottom Sheet 交互 ================= */
+    function closeSheet(which) {
+      document.getElementById("sheet-" + which).classList.add("hidden");
+    }
+    function openSheet(which, title, html) {
+      const mask = document.getElementById("sheet-" + which);
+      mask.innerHTML = `<div class="sheet-panel" onclick="event.stopPropagation()">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <h4>${title}</h4>
+          <button class="btn btn-outline" style="height:26px;padding:0 9px;font-size:11.5px;border:none;background:#f1f5f9" onclick="closeSheet('${which}')">关闭</button>
+        </div>
+        ${html}
+      </div>`;
+      mask.onclick = () => closeSheet(which);
+      mask.classList.remove("hidden");
+    }
+
+    function openToolsSheet(which) {
+      openSheet(which, "排序与工具", `
+        <div style="display:flex;flex-direction:column;gap:10px;padding-top:4px">
+          <div>
+            <div style="font-size:11.5px;font-weight:700;color:#64748b;margin-bottom:6px">排序方式</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <button class="btn ${state.sortBy==='name'?'btn-primary':'btn-outline'}" style="height:36px;font-size:12px" onclick="state.sortBy='name';closeSheet('${which}');toast('${which}','已按名称排序')">按名称排序</button>
+              <button class="btn ${state.sortBy==='time'?'btn-primary':'btn-outline'}" style="height:36px;font-size:12px" onclick="state.sortBy='time';closeSheet('${which}');toast('${which}','已按更新时间排序')">按更新时间排序</button>
+            </div>
+          </div>
+          <button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','打开技能调用统计弹窗')"><span>📊</span><span>查看调用统计与分布</span></button>
+          <button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','已刷新技能目录与文件树')"><span>↻</span><span>刷新技能列表</span></button>
+        </div>
+      `);
+    }
+
+    function openCreateSheet(which) {
+      openSheet(which, "创建或导入技能", `
+        <button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','打开空白新建技能弹窗')"><span>✨</span><span>空白新建技能</span></button>
+        <button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','打开 Zip/Tar 压缩包导入弹窗')"><span>📦</span><span>导入压缩包（Zip / Tar）</span></button>
+      `);
+    }
+
+    function openSkillActionSheet(which, skillId) {
+      const s = SKILLS.find(x => x.id === skillId);
+      if (!s) return;
+      openSheet(which, s.name, `
+        ${s.scope === "personal" ? `<button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','打开分享给同事弹窗')"><span>📤</span><span>分享给同事</span></button>` : ""}
+        ${s.scope === "personal" ? `<button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','${s.pubStatus==='PENDING'?'已撤销发布审核':'已提交平台发布审核'}')"><span>🚀</span><span>${s.pubStatus==='PENDING'?'撤销发布审核':'提交发布到平台'}</span></button>` : ""}
+        <button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','开始导出 ${s.id}.zip')"><span>⬇️</span><span>导出 Zip 技能包</span></button>
+        <button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','打开重命名弹窗')"><span>✏️</span><span>重命名技能 ID</span></button>
+        <button class="sheet-action" onclick="closeSheet('${which}');toast('${which}','打开设置业务分组弹窗')"><span>🏷️</span><span>设置业务分组</span></button>
+        <button class="sheet-action danger" onclick="closeSheet('${which}');toast('${which}','弹出删除二次确认')"><span>🗑</span><span>删除技能</span></button>
+      `);
+    }
+
+    function openFilePickerSheetB() {
+      openSheet("planB", "切换技能文件", `
+        ${FILES.map(f => `<button class="sheet-action" onclick="state.drawerFile='${f.path}';closeSheet('planB');renderPlanB()"><span>📄</span><span style="font-family:monospace;flex:1">${f.path}</span><span style="font-size:11px;color:#94a3b8">${f.size}</span></button>`).join("")}
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">
+          <button class="btn btn-outline" style="height:34px;font-size:12px" onclick="closeSheet('planB');toast('planB','新建文件')">+ 新建文件</button>
+          <button class="btn btn-outline" style="height:34px;font-size:12px;color:#4c4ce6;border-color:#c7d2fe" onclick="closeSheet('planB');toast('planB','上传脚本')">↑ 上传脚本</button>
+        </div>
+      `);
+    }
+
+    function toggleSkill(id, which) {
+      const s = SKILLS.find(x => x.id === id);
+      if (!s) return;
+      s.enabled = !s.enabled;
+      toast(which, s.enabled ? `已启用「${s.name}」` : `已禁用「${s.name}」`);
+      renderAll();
+    }
+
+    function openDrawer(which, id) {
+      state.drawerSkillId = id;
+      setScene("drawer");
+    }
+
+    function setScene(sc) {
+      state.scene = sc;
+      document.querySelectorAll("#sceneSwitch .seg-btn").forEach(b => b.classList.toggle("active", b.dataset.scene === sc));
+      renderAll();
+    }
+
+    function renderAll() {
+      renderCurrent();
+      renderPlanA();
+      renderPlanB();
+    }
+
+    document.querySelectorAll("#layoutSwitch .seg-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.layout = btn.dataset.mode;
+        document.querySelectorAll("#layoutSwitch .seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+        document.getElementById("stage").classList.toggle("single", state.layout !== "all");
+        document.querySelectorAll(".col-wrap").forEach(col => {
+          col.classList.toggle("hidden", state.layout !== "all" && col.dataset.col !== state.layout);
+        });
+      });
+    });
+
+    document.querySelectorAll("#sceneSwitch .seg-btn").forEach(btn => {
+      btn.addEventListener("click", () => setScene(btn.dataset.scene));
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>

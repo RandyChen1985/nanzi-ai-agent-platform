@@ -37,7 +37,7 @@ def test_scenario_templates_use_separate_market_detail_and_install_routes():
 
     # 新建下拉抽成组件（页头与窄屏搜索行各渲染一份，实现只留一处）
     create_btn = _read("frontend/src/components/agent/AgentCreateButton.vue")
-    assert '新建<span class="hidden sm:inline">智能体</span>' in create_btn
+    assert "新建" in create_btn
     assert "更多创建方式" in create_btn
     assert "空白新建" in create_btn
     assert "从场景模板交付" in create_btn

@@ -8,7 +8,10 @@ import os
 import re
 import shutil
 import tempfile
+import threading
+import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -825,6 +828,7 @@ async def approve_publication(
     version.published_at = now
     version.materialized_path = materialized.materialized_path
     await session.flush()
+    clear_published_skill_lineage_cache(publication.source_user_id)
     return _publication_payload(publication, version)
 
 
@@ -985,6 +989,7 @@ async def revoke_published_version(
     )
     # 目录已删，物化位置如实置空（下架后由重新审核重新物化）
     version.materialized_path = None
+    clear_published_skill_lineage_cache(publication.source_user_id)
     return _publication_payload(publication, version)
 
 
@@ -1044,6 +1049,7 @@ async def mark_platform_skill_publications_revoked(
         if comment and not (version.review_comment or "").strip():
             version.review_comment = comment
     await session.commit()
+    clear_published_skill_lineage_cache()
     return len(publications)
 
 
@@ -1064,3 +1070,143 @@ async def list_active_platform_skills_for_personal_skill(
         )
     )
     return [str(item) for item in result.scalars().all() if item]
+
+
+async def get_user_published_skill_lineage(
+    session: AsyncSession,
+    *,
+    user_id: int,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """查询某用户当前**仍在线发布**的个人技能与平台技能双向血缘映射。
+
+    用于运行时自动匹配去重与 ``list_available_skills`` 血缘标注：
+    - 判据与下架/在线列表一致：``platform_skill_id`` 非空且
+      ``status == "PUBLISHED"`` 或 ``current_version`` 非空（避免新版本待审期间漏掉线上旧版）。
+    """
+    result = await session.execute(
+        select(SkillPublication)
+        .where(
+            SkillPublication.source_user_id == int(user_id),
+            SkillPublication.platform_skill_id.isnot(None),
+            or_(
+                SkillPublication.status == "PUBLISHED",
+                SkillPublication.current_version.isnot(None),
+            ),
+        )
+        .order_by(SkillPublication.updated_at.asc())
+    )
+    personal_to_platform: dict[str, dict[str, Any]] = {}
+    platform_to_personal: dict[str, dict[str, Any]] = {}
+    for publication in result.scalars().all():
+        personal_id = str(publication.source_personal_skill_id or "").strip()
+        platform_id = str(publication.platform_skill_id or "").strip()
+        if not personal_id or not platform_id:
+            continue
+        version_num = publication.current_version
+        personal_to_platform[personal_id] = {
+            "platform_skill_id": platform_id,
+            "publication_version": version_num,
+            "publication_id": publication.id,
+        }
+        platform_to_personal[platform_id] = {
+            "source_personal_skill_id": personal_id,
+            "publication_version": version_num,
+            "publication_id": publication.id,
+        }
+    return {
+        "personal_to_platform": personal_to_platform,
+        "platform_to_personal": platform_to_personal,
+    }
+
+
+def _extract_optional_user_id(user_info: dict[str, Any] | None) -> int | None:
+    if not isinstance(user_info, dict):
+        return None
+    for key in ("user_id", "id", "u_id_val", "uid"):
+        raw = user_info.get(key)
+        if raw is None or str(raw).strip() == "":
+            continue
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+_LINEAGE_CACHE_TTL_SECONDS = 30.0
+_LINEAGE_CACHE_MAX_ENTRIES = 512
+_published_lineage_cache: "OrderedDict[int, tuple[float, dict[str, dict[str, dict[str, Any]]]]]" = OrderedDict()
+_published_lineage_cache_lock = threading.RLock()
+
+
+def clear_published_skill_lineage_cache(user_id: int | None = None) -> None:
+    """清理发布血缘短缓存（发布通过、下架或测试场景调用）。"""
+    with _published_lineage_cache_lock:
+        if user_id is None:
+            _published_lineage_cache.clear()
+        else:
+            try:
+                _published_lineage_cache.pop(int(user_id), None)
+            except (TypeError, ValueError):
+                pass
+
+
+def _copy_lineage(
+    lineage: dict[str, dict[str, dict[str, Any]]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    return {
+        "personal_to_platform": {
+            k: dict(v) for k, v in (lineage.get("personal_to_platform") or {}).items()
+        },
+        "platform_to_personal": {
+            k: dict(v) for k, v in (lineage.get("platform_to_personal") or {}).items()
+        },
+    }
+
+
+async def load_user_published_skill_lineage_safe(
+    user_info: dict[str, Any] | None,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """安全加载当前用户的技能发布血缘（带 30s 短缓存；无个人技能或无 DB 环境时零开销/静默降级）。"""
+    empty: dict[str, dict[str, dict[str, Any]]] = {
+        "personal_to_platform": {},
+        "platform_to_personal": {},
+    }
+    user_id = _extract_optional_user_id(user_info)
+    if user_id is None:
+        return empty
+    personal_root = get_user_personal_skills_dir(user_info)
+    if not personal_root or not os.path.isdir(personal_root):
+        return empty
+    try:
+        from app.services.ai.skill_resolver import iter_personal_skill_dirs
+
+        if not iter_personal_skill_dirs(personal_root):
+            return empty
+    except Exception:
+        return empty
+
+    now = time.monotonic()
+    with _published_lineage_cache_lock:
+        cached = _published_lineage_cache.get(user_id)
+        if cached and now - cached[0] <= _LINEAGE_CACHE_TTL_SECONDS:
+            _published_lineage_cache.move_to_end(user_id)
+            return _copy_lineage(cached[1])
+        if cached:
+            _published_lineage_cache.pop(user_id, None)
+
+    try:
+        from app.core.orm import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as session:
+            lineage = await get_user_published_skill_lineage(session, user_id=user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[SkillPublication] 加载发布血缘映射跳过（已降级）: %s", exc)
+        return empty
+
+    with _published_lineage_cache_lock:
+        _published_lineage_cache[user_id] = (time.monotonic(), _copy_lineage(lineage))
+        _published_lineage_cache.move_to_end(user_id)
+        while len(_published_lineage_cache) > _LINEAGE_CACHE_MAX_ENTRIES:
+            _published_lineage_cache.popitem(last=False)
+    return lineage

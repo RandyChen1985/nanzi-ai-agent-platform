@@ -20,6 +20,73 @@ def test_safe_path_validation():
     with pytest.raises(ValueError, match="安全拦截：路径越界"):
         validate_safe_path("data/uploads/../../../etc/passwd")
 
+def test_relative_workspace_path_falls_back_to_user_root(monkeypatch, tmp_path):
+    """出图返回的 ``generated/x.png`` 是相对用户工作区根的，不是相对会话目录。
+
+    线上实测：模型把相对路径拼成 ``sessions/<cid>/generated/x.png`` 后交给 read_image，
+    直接报「文件不存在」，白跑了一轮 Bash 找文件。这里锁住兜底：cwd 下找不到时，
+    按当前用户工作区根再找一次。
+    """
+    import uuid
+
+    user_root = os.path.abspath(f"data/tmp-relpath-{uuid.uuid4().hex[:8]}/agent_workspaces/tester__7")
+    target = os.path.join(user_root, "generated", "generated-image-20261203-011609-1-4871be.png")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    from pathlib import Path
+
+    Path(target).write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    from app.services.ai.tools import system_executive_tools as mod
+
+    monkeypatch.setattr(mod, "_resolve_current_user_workspace_root_sync", lambda: user_root)
+    try:
+        # cwd 下没有这个相对路径（仓库根/generated/...），应回退到用户工作区根
+        assert not os.path.exists(os.path.abspath("generated/generated-image-20261203-011609-1-4871be.png"))
+        assert validate_safe_path("generated/generated-image-20261203-011609-1-4871be.png") == target
+    finally:
+        import shutil
+
+        shutil.rmtree(os.path.dirname(user_root), ignore_errors=True)
+
+
+def test_session_dir_misjoin_is_corrected(monkeypatch):
+    """模型把相对路径拼进会话目录（绝对路径）时，纠正到用户工作区根。
+
+    线上实测：出图返回 ``generated/x.png``，模型拼成
+    ``<user_key>/sessions/<cid>/generated/x.png`` 交给 read_image → 「文件不存在」，
+    白跑一轮 Bash。这里锁住这一种纠正；不做模糊搜索。
+    """
+    import shutil
+    import uuid
+    from pathlib import Path
+
+    user_root = os.path.abspath(f"data/tmp-misjoin-{uuid.uuid4().hex[:8]}/agent_workspaces/tester__7")
+    real = os.path.join(user_root, "generated", "pic.png")
+    os.makedirs(os.path.dirname(real), exist_ok=True)
+    Path(real).write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    from app.services.ai.tools import system_executive_tools as mod
+
+    monkeypatch.setattr(mod, "_resolve_current_user_workspace_root_sync", lambda: user_root)
+    try:
+        misjoined = os.path.join(
+            user_root, "sessions", "cf696b06-70bd-4c0d-9a54-0565f1463462", "generated", "pic.png"
+        )
+        assert not os.path.exists(misjoined)
+        assert validate_safe_path(misjoined) == real
+    finally:
+        shutil.rmtree(os.path.dirname(user_root), ignore_errors=True)
+
+
+def test_relative_path_traversal_still_blocked(monkeypatch):
+    """兜底不能变成穿越口子：``..`` 仍然被拦。"""
+    from app.services.ai.tools import system_executive_tools as mod
+
+    monkeypatch.setattr(mod, "_resolve_current_user_workspace_root_sync", lambda: os.path.abspath("data"))
+    with pytest.raises(ValueError, match="安全拦截：路径越界"):
+        validate_safe_path("../../etc/passwd")
+
+
 def test_read_write_file():
     test_file = "data/uploads/test_junit.txt"
     test_content = "Hello NanZi Agent Executive Tools!\nLine 2\nLine 3"

@@ -1300,7 +1300,6 @@ async def test_build_host_only_workspace_initializes_local(tmp_path, monkeypatch
     monkeypatch.setattr(ws_module, "resolve_workspace_root", fake_root)
     monkeypatch.setattr(ws_module, "resolve_session_workdir", lambda *a, **k: str(tmp_path))
     monkeypatch.setattr(ws_module, "discover_platform_skill_paths", lambda **kwargs: [])
-    monkeypatch.setattr(ws_module, "_preseed_session_skills", lambda *a, **k: None)
     monkeypatch.setattr("agentscope.workspace.LocalWorkspace", lambda **kwargs: fake_local)
 
     ws = await build_host_only_workspace(

@@ -101,31 +101,21 @@
       </Transition>
 
       <!-- Dynamic Header Status (New) -->
+      <!--
+        移动端「双击标题栏开/关平台顶栏」在这里判定，而不是像原来那样由宿主 Chat.vue
+        叠一层透明热区盖在标题栏中间段上：那层热区挡住了标题栏里的「退出」「进行中会话」
+        两个真按钮（用户反馈「移动端退出按钮和查看进行中的任务都点不了」）。
+        双击不需要跟手，挂件自己收得到 click，判定完 postMessage 通知宿主即可，
+        于是标题栏里的控件全部恢复可点。
+        touch-action: manipulation 是必须的：iOS Safari 下没有它，双击不可交互元素会
+        触发整页缩放（index.html 的 user-scalable=no 在 iOS 10+ 被忽略）。
+      -->
       <div
-        class="h-12 border-b border-gray-100 dark:border-gray-800 bg-white/80 dark:bg-gray-900/80 backdrop-blur-md px-4 flex items-center justify-between z-30 flex-shrink-0"
+        class="h-12 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 px-4 flex items-center justify-between z-30 flex-shrink-0 select-none"
+        style="touch-action: manipulation;"
+        @click="handleHeaderTap"
       >
         <div class="flex items-center space-x-2 min-w-0">
-          <div class="relative group inline-flex items-center flex-shrink-0">
-            <button
-              type="button"
-              data-tour="history-toggle"
-              @click="showHistorySidebar = !showHistorySidebar"
-              class="p-1.5 -ml-1 text-gray-500 dark:text-gray-400 hover:text-primary hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors flex-shrink-0"
-              :class="{ 'text-primary bg-primary/10': showHistorySidebar }"
-              aria-label="历史会话"
-            >
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <rect x="3" y="3" width="18" height="18" rx="3" stroke-width="1.8" />
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 3v18" />
-              </svg>
-            </button>
-            <div class="pointer-events-none absolute top-full left-0 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 flex flex-col items-start z-50 transform -translate-y-0.5 group-hover:translate-y-0">
-              <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 ml-2.5 -mb-0.5"></div>
-              <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                {{ showHistorySidebar ? '收起会话历史 (⌘H)' : '展开会话历史 (⌘H)' }}
-              </div>
-            </div>
-          </div>
           <!-- 不能加 overflow-hidden：副标题行里挂着「进行中的会话」浮层（absolute 定位），
                祖先裁剪会让浮层整块不可见（表现为点了没反应）。文字截断由各行 span
                自己的 truncate 负责。 -->
@@ -228,6 +218,7 @@
                             </span>
                         </button>
                         <ActiveRunsPopover
+                            v-if="!isMobile"
                             :open="showActiveRuns"
                             :items="activeRunViews"
                             :loading="activeRunsLoading"
@@ -245,25 +236,28 @@
             </div>
         </div>
 
-        <div data-tour="header-actions" class="flex items-center space-x-2">
-            <!-- Fullscreen Button (desktop only) -->
-            <div v-if="!isMobile" class="relative group inline-flex items-center">
+        <div data-tour="header-actions" class="flex items-center space-x-1 sm:space-x-2">
+            <!-- History Toggle Button（仅桌面端：与画布左缘微把手互为双入口）。
+                 移动端不在这里单独占位——顶栏只剩「⋯ 更多」一颗按钮，历史入口收进「更多」弹层，
+                 避免 375px 下右侧并排两颗图标把标题挤成窄条（用户反馈）。 -->
+            <div v-if="!isMobile" class="relative group inline-flex items-center flex-shrink-0">
               <button
-                @click="toggleFullScreen"
-                class="p-2 text-gray-400 hover:text-primary hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all"
-                :aria-label="isFullScreen ? '退出全屏' : '全屏模式'"
+                type="button"
+                data-tour="history-toggle"
+                @click="toggleHistorySidebar"
+                class="relative flex items-center justify-center rounded-lg p-2 transition-all hover:bg-gray-100 hover:text-primary dark:hover:bg-gray-800"
+                :class="showHistorySidebar ? 'text-primary bg-primary/10' : 'text-gray-400'"
+                :aria-expanded="showHistorySidebar"
+                aria-label="历史会话"
               >
-                <svg v-if="!isFullScreen" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-                </svg>
-                <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 14h6v6m0-6l-6 6m16-6h-6v6m0-6l6 6M4 10h6V4m0 6L4 4m16 6h-6V4m0 6l6-6" />
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
               </button>
               <div class="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 flex flex-col items-center z-50 transform -translate-y-0.5 group-hover:translate-y-0">
                 <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 -mb-0.5"></div>
                 <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                  {{ isFullScreen ? '退出全屏' : '全屏模式' }}
+                  {{ showHistorySidebar ? '收起会话历史 (⌘H)' : '展开会话历史 (⌘H)' }}
                 </div>
               </div>
             </div>
@@ -323,68 +317,133 @@
               </transition>
             </div>
 
-            <!-- Help Button（桌面端按钮；移动端收进「更多」弹层） -->
-            <div v-if="!isMobile" class="relative group inline-flex items-center">
+            <!-- Settings Button（桌面端下拉菜单：收拢对话设置 / 服务端浏览器 / 全屏模式 / 查看帮助；移动端由「更多」弹层承接） -->
+            <div v-if="!isMobile" ref="desktopSettingsMenuRef" class="relative group inline-flex items-center">
               <button
-                @click="showHelpModal = true"
-                class="p-2 text-gray-400 hover:text-primary hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all"
-                aria-label="查看帮助"
+                type="button"
+                ref="desktopSettingsMenuTriggerRef"
+                @click="toggleDesktopSettingsMenu"
+                @keydown.down.prevent="openDesktopSettingsMenu(true)"
+                class="relative p-2 hover:text-primary hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all"
+                :class="
+                  showDesktopSettingsMenu
+                    ? 'text-primary bg-primary/10'
+                    : config.enableGrounding
+                      ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                      : 'text-gray-400'
+                "
+                aria-haspopup="menu"
+                :aria-expanded="showDesktopSettingsMenu"
+                aria-controls="embed-desktop-settings-menu"
+                :aria-label="headerMoreBadge ? '对话设置与更多（有开启中的状态）' : '对话设置与更多'"
               >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                 </svg>
+                <svg class="absolute right-0.5 bottom-0.5 h-2 w-2 opacity-70" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
+                </svg>
+                <span v-if="headerMoreBadge" class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-gray-800" />
               </button>
-              <div class="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 flex flex-col items-center z-50 transform -translate-y-0.5 group-hover:translate-y-0">
-                <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 -mb-0.5"></div>
-                <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                  查看帮助
-                </div>
-              </div>
-            </div>
-
-            <!-- Settings Button（桌面端按钮；移动端收进「更多」弹层） -->
-            <div v-if="!isMobile" class="relative group inline-flex items-center">
-              <button
-                @click="showSettings = true"
-                class="relative p-2 text-gray-400 hover:text-primary hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all"
-                :class="config.enableGrounding ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20' : ''"
-                :aria-label="config.enableGrounding ? '对话设置 (反幻觉校验已开启)' : '对话设置'"
-              >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
-                <span v-if="config.enableGrounding" class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-gray-800" />
-              </button>
-              <div class="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 flex flex-col items-center z-50 transform -translate-y-0.5 group-hover:translate-y-0">
-                <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 -mb-0.5"></div>
-                <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                  {{ config.enableGrounding ? '对话设置 (反幻觉校验已开启)' : '对话设置' }}
-                </div>
-              </div>
-            </div>
-
-            <!-- Server Browser Button（桌面端按钮；移动端收进「更多」弹层） -->
-            <div v-if="!isMobile" class="relative group inline-flex items-center">
-              <button
-                @click="toggleBrowserPanel"
-                class="relative p-2 text-gray-400 hover:text-primary hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all"
-                :class="browserPanelVisible ? 'text-primary bg-primary/10' : ''"
-                aria-label="打开服务端浏览器"
-              >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/><path stroke-linecap="round" stroke-width="1.8" d="M3 8h18M7 6h.01M10 6h.01"/></svg>
-                <span v-if="browserPanelVisible" class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              </button>
-              <div class="pointer-events-none absolute top-full right-0 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 flex flex-col items-end z-50 transform -translate-y-0.5 group-hover:translate-y-0">
+              <div v-if="!showDesktopSettingsMenu" class="pointer-events-none absolute top-full right-0 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 flex flex-col items-end z-50 transform -translate-y-0.5 group-hover:translate-y-0">
                 <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 mr-3 -mb-0.5"></div>
                 <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                  打开服务端浏览器
+                  对话设置与更多
                 </div>
               </div>
+
+              <transition
+                enter-active-class="transition ease-out duration-100"
+                enter-from-class="transform opacity-0 scale-95"
+                enter-to-class="transform opacity-100 scale-100"
+                leave-active-class="transition ease-in duration-75"
+                leave-from-class="transform opacity-100 scale-100"
+                leave-to-class="transform opacity-0 scale-95"
+              >
+                <div
+                  v-if="showDesktopSettingsMenu"
+                  ref="desktopSettingsMenuPanelRef"
+                  @keydown="handleDesktopSettingsMenuKeydown"
+                  class="absolute top-full right-0 z-50 mt-2 origin-top-right"
+                  data-header-popover
+                >
+                  <div
+                    id="embed-desktop-settings-menu"
+                    class="w-52 rounded-xl border border-gray-200 bg-white py-1.5 shadow-xl dark:border-gray-700 dark:bg-gray-800"
+                    role="menu"
+                    aria-label="对话设置与更多"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full items-center gap-3 px-3 py-2 text-sm text-gray-700 transition-all duration-150 hover:bg-primary/10 hover:text-primary dark:text-gray-200 dark:hover:bg-primary/20"
+                      @click="runDesktopSettingsOpen"
+                    >
+                      <svg class="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                      </svg>
+                      <span class="flex-1 text-left font-medium">对话设置</span>
+                      <span v-if="config.enableGrounding" class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" title="反幻觉校验已开启" />
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full items-center gap-3 px-3 py-2 text-sm text-gray-700 transition-all duration-150 hover:bg-primary/10 hover:text-primary dark:text-gray-200 dark:hover:bg-primary/20"
+                      @click="runDesktopSettingsBrowser"
+                    >
+                      <svg class="h-4 w-4 shrink-0 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/>
+                        <path stroke-linecap="round" stroke-width="1.8" d="M3 8h18M7 6h.01M10 6h.01"/>
+                      </svg>
+                      <span class="flex-1 text-left font-medium">服务端浏览器</span>
+                      <span v-if="browserPanelVisible" class="flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
+                        <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        运行中
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full items-center gap-3 px-3 py-2 text-sm text-gray-700 transition-all duration-150 hover:bg-primary/10 hover:text-primary dark:text-gray-200 dark:hover:bg-primary/20"
+                      @click="runDesktopSettingsFullscreen"
+                    >
+                      <svg v-if="!isFullScreen" class="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+                      </svg>
+                      <svg v-else class="h-4 w-4 shrink-0 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 14h6v6m0-6l-6 6m16-6h-6v6m0-6l6 6M4 10h6V4m0 6L4 4m16 6h-6V4m0 6l6-6" />
+                      </svg>
+                      <span class="flex-1 text-left font-medium">{{ isFullScreen ? '退出全屏' : '全屏模式' }}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full items-center gap-3 border-t border-gray-100 px-3 py-2 text-sm text-gray-700 transition-all duration-150 hover:bg-primary/10 hover:text-primary dark:border-gray-700 dark:text-gray-200 dark:hover:bg-primary/20"
+                      @click="runDesktopSettingsHelp"
+                    >
+                      <svg class="h-4 w-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                      <span class="flex-1 text-left font-medium">查看帮助</span>
+                    </button>
+                  </div>
+                </div>
+              </transition>
             </div>
 
             <!-- 移动端「更多」：锚定弹层（与输入区「+」弹层同形态，不用底部抽屉）。
-                 min-h-11/min-w-11 = 44px，满足移动端触控热区下限。 -->
+                 min-h-11/min-w-11 = 44px，满足移动端触控热区下限。
+                 移动端顶栏右侧只留这一颗：会话历史已收进本弹层首项（`data-tour="header-more"` 同时
+                 让功能引导在移动端把它当作历史入口的锚点）。 -->
             <div v-if="isMobile" ref="headerMoreRef" class="relative inline-flex items-center">
               <button
                 type="button"
+                data-tour="header-more"
                 @click="toggleHeaderMore"
                 class="relative flex min-h-11 min-w-11 items-center justify-center rounded-lg transition-all hover:bg-gray-100 hover:text-primary dark:hover:bg-gray-800"
                 :class="showHeaderMore ? 'text-primary bg-gray-100 dark:bg-gray-700' : 'text-gray-400'"
@@ -408,8 +467,18 @@
                 leave-from-class="transform opacity-100 scale-100"
                 leave-to-class="transform opacity-0 scale-95"
               >
-                <div v-if="showHeaderMore" class="absolute top-full right-0 z-50 mt-2 origin-top-right">
+                <div v-if="showHeaderMore" class="absolute top-full right-0 z-50 mt-2 origin-top-right" data-header-popover>
                   <div class="w-52 rounded-xl border border-gray-200 bg-white py-1.5 shadow-xl dark:border-gray-700 dark:bg-gray-800">
+                    <button
+                      type="button"
+                      class="flex w-full items-center gap-3 px-3 py-2 text-sm text-gray-700 transition-all duration-150 hover:bg-primary/10 hover:text-primary dark:text-gray-200 dark:hover:bg-primary/20"
+                      @click="runHeaderMoreHistory"
+                    >
+                      <svg class="h-5 w-5 shrink-0 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                      <span class="flex-1 text-left font-medium">会话历史</span>
+                    </button>
                     <button
                       type="button"
                       class="flex w-full items-center gap-3 px-3 py-2 text-sm text-gray-700 transition-all duration-150 hover:bg-primary/10 hover:text-primary dark:text-gray-200 dark:hover:bg-primary/20"
@@ -489,6 +558,38 @@
         :mcp-count="resourceScope.mcp_tools.length"
         @manage="openResourceScopeModal"
       />
+
+      <!-- 桌面端左缘极简历史微把手（Edge Handle）：延续移动端右侧「我的账号」同款 4×36px 竖灰线语言；
+           默认几乎隐形，鼠标悬停或键盘聚焦时舒展为「历史 ⌘H」小贴片，点击就地展开历史侧栏。
+           仅在桌面端且历史侧栏未展开、且未被宿主左缘手势热区覆盖（嵌入 iframe 且 <1024px）时渲染。 -->
+      <div
+        v-if="showHistoryEdgeHandle"
+        class="pointer-events-none absolute left-0 top-12 bottom-24 z-20 flex items-center"
+      >
+        <!-- 命中盒刻意收成「8×36px」：宽度 ≤ 消息列表的左侧内边距（`px-3` = 12px），
+             所以这条透明热区永远落在留白里、压不到正文（选文本 / 点链接不受影响）；
+             高度与竖线同高，不再用一个 56px 高的盒子去吃画布点击。
+             鼠标推到屏幕最左即命中（Fitts：边缘等于无限宽目标），hover 依旧好点。 -->
+        <button
+          type="button"
+          @click="toggleHistorySidebar"
+          aria-label="展开会话历史 (⌘H)"
+          class="group/history-edge pointer-events-auto relative flex h-9 w-2 items-center justify-start focus:outline-none"
+        >
+          <span
+            class="ml-0.5 h-9 w-1 rounded-full bg-gray-300 transition-all duration-200 dark:bg-gray-600 group-hover/history-edge:scale-y-50 group-hover/history-edge:opacity-0 group-focus-visible/history-edge:scale-y-50 group-focus-visible/history-edge:opacity-0"
+          />
+          <span
+            class="pointer-events-none absolute left-0 top-1/2 flex h-8 -translate-x-2.5 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-r-full border border-l-0 border-gray-200 bg-white pl-2 pr-2.5 text-xs font-semibold text-gray-700 opacity-0 shadow-md transition-all duration-200 hover:border-primary/30 hover:bg-primary/5 hover:text-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:border-primary/40 dark:hover:text-primary group-hover/history-edge:pointer-events-auto group-hover/history-edge:translate-x-0 group-hover/history-edge:opacity-100 group-focus-visible/history-edge:pointer-events-auto group-focus-visible/history-edge:translate-x-0 group-focus-visible/history-edge:opacity-100"
+          >
+            <svg class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span>历史</span>
+            <kbd class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[10px] font-medium text-gray-400 dark:bg-gray-700 dark:text-gray-400">⌘H</kbd>
+          </span>
+        </button>
+      </div>
 
       <!-- Main Chat Area -->
       <div
@@ -656,7 +757,14 @@
 
                 <!-- Attached Files In Bubble -->
                 <div v-if="msg.files && msg.files.length > 0" class="mt-2 space-y-2 border-t border-white/20 pt-2">
-                    <div v-for="(file, fIdx) in msg.files" :key="fIdx" class="flex items-center bg-white/10 rounded-lg p-1.5 max-w-xs select-none">
+                    <div
+                      v-for="(file, fIdx) in msg.files"
+                      :key="fIdx"
+                      class="flex items-center rounded-lg p-1.5 max-w-xs select-none"
+                      :class="file.type === 'skill' && resolveSkillScopeFromFile(file) === 'personal'
+                        ? 'bg-emerald-500/25 border border-emerald-200/40'
+                        : 'bg-white/10'"
+                    >
                         <!-- Image Thumb -->
                         <AttachmentImageThumb
                           v-if="isImageFile(file)"
@@ -676,14 +784,22 @@
                         <!-- File Icon -->
                         <div v-else class="w-8 h-8 rounded bg-white/20 flex items-center justify-center text-white text-sm flex-shrink-0 mr-2"><DocumentIcon class="h-4 w-4" aria-hidden="true" /></div>
                         <div class="flex-1 min-w-0 flex flex-col">
-                            <span v-if="file.type === 'skill' || file.type === 'knowledge_base' || file.type === 'metadata_dataset' || file.type === 'memory'" class="text-xs font-bold text-white truncate">{{ file.filename }}</span>
+                            <div v-if="file.type === 'skill'" class="flex items-center gap-1 min-w-0">
+                              <span class="text-xs font-bold text-white truncate">{{ file.filename }}</span>
+                              <span
+                                v-if="skillScopeShortTag(resolveSkillScopeFromFile(file))"
+                                class="shrink-0 rounded px-1 py-px text-[8.5px] font-semibold leading-none text-white"
+                                :class="resolveSkillScopeFromFile(file) === 'personal' ? 'bg-emerald-500/90' : 'bg-white/25'"
+                              >{{ skillScopeShortTag(resolveSkillScopeFromFile(file)) }}</span>
+                            </div>
+                            <span v-else-if="file.type === 'knowledge_base' || file.type === 'metadata_dataset' || file.type === 'memory'" class="text-xs font-bold text-white truncate">{{ file.filename }}</span>
                             <template v-else>
                               <span v-if="canPreviewFile(file)" @click="handlePreviewFile(file)" class="text-xs font-bold text-white hover:underline cursor-pointer truncate">{{ file.filename }}</span>
                               <a v-else :href="resolveFileUrl(file.url)" target="_blank" class="text-xs font-bold text-white hover:underline truncate">{{ file.filename }}</a>
                             </template>
-                            <span class="text-[9px] text-white/70 font-mono">
+                            <span class="text-[9px] text-white/75 font-mono">
                                 {{
-                                    file.type === 'skill' ? '生态技能' :
+                                    file.type === 'skill' ? skillScopeDisplayLabel(resolveSkillScopeFromFile(file)) :
                                     file.type === 'knowledge_base' ? '知识库' :
                                     file.type === 'metadata_dataset' ? '数据集' :
                                     file.type === 'memory' ? '记忆记录' :
@@ -1449,7 +1565,9 @@
     />
 
     <!-- Input Area -->
-    <div v-if="hasPermission && !urlAgentAccessError" class="flex-shrink-0 bg-white dark:bg-gray-900 relative z-20">
+    <!-- ref 供 reportComposerHeight 量高：宿主移动端左缘手势热区要按这个高度让位，
+         否则会盖住输入框左下的「+」号（详见脚本里 reportComposerHeight 的注释）。 -->
+    <div v-if="hasPermission && !urlAgentAccessError" ref="inputAreaRef" class="flex-shrink-0 bg-white dark:bg-gray-900 relative z-20">
       <div
         v-if="quotaBannerMessage"
         class="px-4 py-2 text-xs border-b"
@@ -2897,6 +3015,9 @@ import {
 } from "@/utils/turnLogDisplay";
 import {
   buildSkillFlowBadges,
+  resolveSkillScopeFromFile,
+  skillScopeDisplayLabel,
+  skillScopeShortTag,
   summarizeSkillFlowBadges,
   type SkillFlowBadge,
 } from "@/utils/skillFlowBadges";
@@ -3048,6 +3169,7 @@ interface SkillMeta {
   id?: string;
   name: string;
   description?: string;
+  scope?: string;
 }
 interface ChatFile {
   type?: string;
@@ -3055,6 +3177,7 @@ interface ChatFile {
   filename: string;
   size: number;
   ext: string;
+  scope?: string;
   skillMeta?: SkillMeta;
   memoryMeta?: any[];
 }
@@ -8436,7 +8559,12 @@ const activeRunsAriaLabel = computed(() =>
 );
 
 const toggleActiveRuns = () => {
-  showActiveRuns.value = !showActiveRuns.value;
+  const next = !showActiveRuns.value;
+  if (next) {
+    closeDesktopSettingsMenu();
+    closeHeaderMore();
+  }
+  showActiveRuns.value = next;
 };
 
 watch(showActiveRuns, (open) => {
@@ -8777,7 +8905,22 @@ const handleExportChatFromSidebar = async (item: any) => {
 const handleGlobalKeydown = (e: KeyboardEvent) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "h") {
     e.preventDefault();
-    showHistorySidebar.value = !showHistorySidebar.value;
+    toggleHistorySidebar();
+    return;
+  }
+  if (e.key === "Escape" && !e.defaultPrevented) {
+    if (showDesktopSettingsMenu.value) {
+      e.preventDefault();
+      closeDesktopSettingsMenu();
+      // 焦点必须回到触发按钮：菜单收起后焦点若留在已卸载的菜单项上，会掉到 body。
+      desktopSettingsMenuTriggerRef.value?.focus();
+    } else if (showHeaderMore.value) {
+      e.preventDefault();
+      closeHeaderMore();
+    } else if (showActiveRuns.value) {
+      e.preventDefault();
+      showActiveRuns.value = false;
+    }
   }
 };
 
@@ -9775,13 +9918,21 @@ const closeMobileActions = () => {
   mobileActionsFocus.value = null;
 };
 
-// 移动端头部「更多」弹层：快捷指令 / 帮助 / 服务端浏览器收纳于此。
-// 形态与输入区「+」弹层一致（锚定在被点按钮下方），不用底部抽屉。
-// 桌面端（≥640px）这些入口仍直接显示在头部，本状态恒为 false。
+// 移动端头部「更多」弹层与桌面端「对话设置」下拉菜单：
+// - 移动端（<640px）：会话历史 / 对话设置 / 快捷指令 / 帮助 / 服务端浏览器 / 进行中会话 / 我的账号
+//   全部收进「更多」，顶栏右侧只留这一颗「⋯」（两颗并排会把「智能体名 + 准备就绪」挤成窄条）；
+// - 桌面端（≥640px）：低频的对话设置 / 服务端浏览器 / 全屏模式 / 查看帮助收进「对话设置 ⚙」下拉菜单，
+//   顶栏右侧只留高频的「会话历史」「(折叠后)快捷指令」「对话设置 ⚙」，兼顾清爽与可达性。
 // 定义位置必须在 updateWidth 之前——updateWidth 在挂载时即被调用，否则会踩 const 的 TDZ。
 const showHeaderMore = ref(false);
 const headerMoreRef = ref<HTMLElement | null>(null);
-/** 弹层里是否存在「值得提示」的状态：给「更多」按钮加小绿点，避免收起后状态不可见。 */
+const showDesktopSettingsMenu = ref(false);
+const desktopSettingsMenuRef = ref<HTMLElement | null>(null);
+/** 触发按钮：Escape 收起菜单后要把焦点还回来，否则焦点停在 body 上。 */
+const desktopSettingsMenuTriggerRef = ref<HTMLButtonElement | null>(null);
+/** 下拉面板容器：键盘导航只在面板内查询 `[role="menuitem"]`。 */
+const desktopSettingsMenuPanelRef = ref<HTMLElement | null>(null);
+/** 弹层里是否存在「值得提示」的状态：给入口按钮加小绿点，避免收起后状态不可见。 */
 const headerMoreBadge = computed(() => browserPanelVisible.value || Boolean(config.enableGrounding));
 const toggleHeaderMore = () => {
   showHeaderMore.value = !showHeaderMore.value;
@@ -9789,8 +9940,117 @@ const toggleHeaderMore = () => {
 const closeHeaderMore = () => {
   showHeaderMore.value = false;
 };
+const toggleDesktopSettingsMenu = () => {
+  if (showDesktopSettingsMenu.value) {
+    closeDesktopSettingsMenu();
+    return;
+  }
+  void openDesktopSettingsMenu(false);
+};
+const closeDesktopSettingsMenu = () => {
+  showDesktopSettingsMenu.value = false;
+};
+/** 桌面端设置下拉里的可聚焦项（顺序即 DOM 顺序，供方向键在菜单内循环）。 */
+const desktopSettingsMenuItems = (): HTMLElement[] =>
+  Array.from(
+    desktopSettingsMenuPanelRef.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') || [],
+  );
+const focusDesktopSettingsMenuItem = (index: number) => {
+  const items = desktopSettingsMenuItems();
+  if (!items.length) return;
+  const safe = ((index % items.length) + items.length) % items.length;
+  items[safe]?.focus();
+};
+/**
+ * 打开桌面端设置下拉。
+ *
+ * `focusFirst` 只给「从触发按钮按 ↓」这条键盘路径用：鼠标点开时不抢焦点，
+ * 否则用户的注意力会被无故从按钮上挪走；键盘打开则必须把焦点送进菜单，
+ * 否则 `role="menu"` 只是个空壳（后续按键仍在页面里游走）。
+ */
+const openDesktopSettingsMenu = async (focusFirst = false) => {
+  if (showDesktopSettingsMenu.value) return;
+  showActiveRuns.value = false;
+  showShortcutsHint.value = false;
+  showDesktopSettingsMenu.value = true;
+  if (focusFirst) {
+    await nextTick();
+    focusDesktopSettingsMenuItem(0);
+  }
+};
+/**
+ * 菜单内键盘导航（WAI-ARIA menu 的最小实现）：↑↓ 循环、Home/End 到首尾、Tab 收起菜单。
+ *
+ * Tab 必须收起：菜单是浮层，焦点一旦 Tab 出去就会落到菜单背后的元素上，
+ * 视觉上表现为「焦点凭空消失」。
+ */
+const handleDesktopSettingsMenuKeydown = (event: KeyboardEvent) => {
+  if (!showDesktopSettingsMenu.value) return;
+  const items = desktopSettingsMenuItems();
+  const current = items.indexOf(document.activeElement as HTMLElement);
+  switch (event.key) {
+    case "ArrowDown":
+      event.preventDefault();
+      focusDesktopSettingsMenuItem(current < 0 ? 0 : current + 1);
+      break;
+    case "ArrowUp":
+      event.preventDefault();
+      focusDesktopSettingsMenuItem(current < 0 ? items.length - 1 : current - 1);
+      break;
+    case "Home":
+      event.preventDefault();
+      focusDesktopSettingsMenuItem(0);
+      break;
+    case "End":
+      event.preventDefault();
+      focusDesktopSettingsMenuItem(items.length - 1);
+      break;
+    case "Tab":
+      // 先把焦点交还触发按钮，再让默认 Tab 从它继续往后走：菜单随即卸载，
+      // 直接放行会让焦点落在一个已移除的节点上（浏览器回退到 body）。
+      desktopSettingsMenuTriggerRef.value?.focus();
+      closeDesktopSettingsMenu();
+      break;
+    default:
+      break;
+  }
+};
+const toggleHistorySidebar = () => {
+  closeDesktopSettingsMenu();
+  closeHeaderMore();
+  showActiveRuns.value = false;
+  showHistorySidebar.value = !showHistorySidebar.value;
+};
+
+// 桌面端设置下拉菜单内的动作一律「先关菜单、再触发原动作」，避免弹窗叠在菜单之上。
+const runDesktopSettingsOpen = () => {
+  closeDesktopSettingsMenu();
+  showSettings.value = true;
+};
+const runDesktopSettingsBrowser = () => {
+  closeDesktopSettingsMenu();
+  toggleBrowserPanel();
+};
+const runDesktopSettingsFullscreen = () => {
+  closeDesktopSettingsMenu();
+  toggleFullScreen();
+};
+const runDesktopSettingsHelp = () => {
+  closeDesktopSettingsMenu();
+  showHelpModal.value = true;
+};
 
 // 弹层内的动作一律「先关弹层、再触发原动作」：否则 modal / 侧栏会叠在弹层之上，观感割裂。
+/**
+ * 移动端「更多」里的会话历史入口。
+ *
+ * 移动端顶栏只留一颗「⋯」：375px 下再并排一颗历史图标，会把「智能体名 + 准备就绪」
+ * 挤成窄条（用户反馈）。桌面端仍在顶栏保留独立历史按钮 + 左缘微把手两条入口。
+ */
+const runHeaderMoreHistory = () => {
+  closeHeaderMore();
+  toggleHistorySidebar();
+};
 const runHeaderMoreSettings = () => {
   closeHeaderMore();
   showSettings.value = true;
@@ -9825,6 +10085,13 @@ const runHeaderMoreAccount = () => {
 const handleHeaderMoreGlobalClick = (event: MouseEvent) => {
   if (showHeaderMore.value && headerMoreRef.value && !headerMoreRef.value.contains(event.target as Node)) {
     showHeaderMore.value = false;
+  }
+  if (
+    showDesktopSettingsMenu.value &&
+    desktopSettingsMenuRef.value &&
+    !desktopSettingsMenuRef.value.contains(event.target as Node)
+  ) {
+    showDesktopSettingsMenu.value = false;
   }
   if (showActiveRuns.value && activeRunsRef.value && !activeRunsRef.value.contains(event.target as Node)) {
     showActiveRuns.value = false;
@@ -9888,10 +10155,11 @@ const isMobile = computed(() => windowWidth.value < 640);
 const updateWidth = () => {
   const wasMobile = isMobile.value;
   windowWidth.value = window.innerWidth;
-  // 跨过 640px 断点时必须收起抽屉，否则状态会悬空
+  // 跨过 640px 断点时必须收起抽屉与头部菜单，否则状态会悬空
   if (wasMobile !== isMobile.value) {
     closeMobileActions();
     closeHeaderMore();
+    closeDesktopSettingsMenu();
   }
   // Inject device context
   injectedContext.value = {
@@ -10002,6 +10270,176 @@ const postMessageToHost = (payload: any) => {
     }),
   );
 };
+
+/**
+ * 上报「输入区在挂件视口里占掉的高度」，宿主据此给输入区让位。
+ *
+ * 为什么必须有这条上报：宿主 `Chat.vue` 的移动端左缘手势热区是**叠在 iframe 之上**的
+ * 一层透明 div（`left:0; width:64px; top:48px`，触摸只有落在父页元素上整条手势序列才
+ * 留得住，见该文件的详细取舍）。它把输入框左下的「+」号整块盖住了——+ 号实测占
+ * 25–57px，正好落在 0–64px 里，于是点击被宿主吞掉、挂件里的 button 根本收不到 click，
+ * 表现为「移动端点加号没反应」（同一个洞也盖住了 + 菜单左起那一段和输入框左端）。
+ *
+ * 为什么用实测值而不是写死常量：附件 chip、图像参数标签、多行输入、软键盘弹出都会
+ * 改变这块的高度，写死一个数必然在某个状态下重新压到控件上。
+ * 用 `innerHeight - rect.top` 而不是 `offsetHeight`：需要让开的是「从输入区顶边到视口
+ * 底边」的整段，容器自身的 padding/margin 与键盘引起的视口收缩都算在里面。
+ */
+const inputAreaRef = ref<HTMLElement | null>(null);
+let composerHeightObserver: ResizeObserver | null = null;
+let composerHeightFrame = 0;
+let reportedComposerHeight = -1;
+
+const reportComposerHeight = () => {
+  if (composerHeightFrame) return;
+  composerHeightFrame = requestAnimationFrame(() => {
+    composerHeightFrame = 0;
+    // 只有被宿主 iframe 嵌入时才需要上报（直开 /embed/chat 没有宿主热区可让位）；
+    // 直开时 parent === self，发出去只会绕回自己的 message 监听器，白跑一遍校验。
+    if (window.parent === window) return;
+    const el = inputAreaRef.value;
+    if (!el) return;
+    // 零尺寸守卫：元素不在布局里（首帧、`display:none` 祖先、bFCache 恢复）时
+    // getBoundingClientRect 全零，会让 top=0 → 上报「整个视口都是输入区」，
+    // 宿主把热区压成一条窄缝。宁可不报，等下一次 ResizeObserver 回调纠正。
+    const areaRect = el.getBoundingClientRect();
+    if (!areaRect.height) return;
+    // 输入区自身顶边，再取所有「向上弹出的输入区浮层」（加号菜单等，带
+    // `data-composer-overlay`）的顶边里更靠上的那个：浮层同样会被宿主热区压住左缘。
+    let top = areaRect.top;
+    document.querySelectorAll<HTMLElement>("[data-composer-overlay]").forEach((overlay) => {
+      const rect = overlay.getBoundingClientRect();
+      if (rect.height > 0) top = Math.min(top, rect.top);
+    });
+    const height = Math.round(window.innerHeight - top);
+    if (!Number.isFinite(height) || height <= 0) return;
+    // 同值不重报：流式生成时输入区每秒可能量几十次，没必要刷宿主
+    if (height === reportedComposerHeight) return;
+    reportedComposerHeight = height;
+    postMessageToHost({ type: "COMPOSER_HEIGHT", height });
+  });
+};
+
+/**
+ * 输入区浮层（加号菜单）开合：`absolute` 浮层不改变输入区尺寸，ResizeObserver 收不到，
+ * 靠 ChatInput 播报的这条事件补测一次。展开动画是 `scale-95 → scale-100`，动画中间量到
+ * 的顶边偏低，所以等动画结束再补一帧。
+ */
+let composerOverlayRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const handleComposerOverlayChanged = () => {
+  reportComposerHeight();
+  if (composerOverlayRetryTimer) clearTimeout(composerOverlayRetryTimer);
+  composerOverlayRetryTimer = setTimeout(() => {
+    composerOverlayRetryTimer = null;
+    reportComposerHeight();
+  }, 220);
+};
+
+watch(inputAreaRef, (el, prev) => {
+  if (prev) composerHeightObserver?.unobserve(prev);
+  composerHeightObserver?.disconnect();
+  composerHeightObserver = null;
+  if (!el) {
+    // 输入区消失（鉴权失败、权限被收回、切走视图）：必须显式报 0，告诉宿主
+    // 「这里没有输入区，不需要让位」。不报的话宿主的 composerHeight 会一直停在
+    // 上一次的值，左缘手势永久少掉那一截可用高度。
+    if (window.parent !== window && reportedComposerHeight !== 0) {
+      reportedComposerHeight = 0;
+      postMessageToHost({ type: "COMPOSER_HEIGHT", height: 0 });
+    }
+    return;
+  }
+  composerHeightObserver = new ResizeObserver(reportComposerHeight);
+  composerHeightObserver.observe(el);
+  reportComposerHeight();
+});
+
+onMounted(() => {
+  // 转屏 / 软键盘弹出会让视口高度变化，但输入区自身尺寸不一定变 → 单独补一次测量
+  window.addEventListener("resize", reportComposerHeight);
+  window.addEventListener("orientationchange", reportComposerHeight);
+  window.addEventListener("nanzi:composer-overlay-changed", handleComposerOverlayChanged);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("resize", reportComposerHeight);
+  window.removeEventListener("orientationchange", reportComposerHeight);
+  window.removeEventListener("nanzi:composer-overlay-changed", handleComposerOverlayChanged);
+  composerHeightObserver?.disconnect();
+  composerHeightObserver = null;
+  if (composerHeightFrame) {
+    cancelAnimationFrame(composerHeightFrame);
+    composerHeightFrame = 0;
+  }
+  if (composerOverlayRetryTimer) {
+    clearTimeout(composerOverlayRetryTimer);
+    composerOverlayRetryTimer = null;
+  }
+});
+
+/**
+ * 移动端「双击挂件标题栏 → 开/关平台顶栏」。
+ *
+ * 为什么搬进挂件：原方案是宿主 `Chat.vue` 在标题栏中间段叠一层透明热区（`left:64px;
+ * right:64px; top:0; height:48px; z-30`）盖在 iframe 上，靠它收双击。但那层热区同时
+ * 把标题栏里的**真按钮**一起吃掉了——「退出」（`switchToAuto`）与「进行中的会话」
+ * （`toggleActiveRuns`）都落在 64px 之后、⋮ 之前，点击被宿主吞掉、挂件收不到 click，
+ * 用户看到的就是「这两个都点不了」。
+ *
+ * 双击不需要跟手（不像左缘右滑要驱动侧栏 transform），挂件自己完全收得到 click，
+ * 判定完 `postMessage` 通知宿主即可：宿主侧只需转发成它原来就有的
+ * `nanzi-mobile-topbar-toggle` 窗口事件（Dashboard 监听它切 `chatChromeOpen`）。
+ * 这样标题栏内的所有控件都恢复可点，宿主也不必再叠一层。
+ *
+ * 判定口径与原来的宿主实现一致（300ms 窗口 + 10px 落点容差），并排除按钮自身：
+ * 连点「退出」两下不能被当成「双击标题栏」。
+ */
+const HEADER_DOUBLE_TAP_WINDOW = 300;
+const HEADER_DOUBLE_TAP_SLOP = 10;
+/** 与宿主热区的断点一致（`lg:hidden` = <1024px），否则 640–1023px 的窄窗会丢掉这个入口 */
+const isHostGestureWidth = computed(() => windowWidth.value < 1024);
+/**
+ * 桌面端左缘极简历史微把手显隐条件：
+ * - 移动端（<640px）或历史侧栏已展开时不显示；
+ * - 被嵌入在 iframe 内且处于宿主左缘手势热区断点（<1024px，见 Chat.vue `lg:hidden`）时也不显示：
+ *   父页 0–64px 透明热区会挡住 hover 展开，此时用户直接点右上角显式历史按钮或按 ⌘H。
+ */
+const showHistoryEdgeHandle = computed(() => {
+  // 鉴权失败 / 智能体不可访问时，整块会话被 z-50 错误遮罩盖住；微把手若还留在 DOM 里，
+  // 键盘 Tab 会落到一个被遮罩挡住的隐形按钮上（用户看到的是「焦点凭空消失」）。
+  // 注意：本 computed 依赖的 hasPermission 在此之后才声明（惰性求值，首次访问发生在渲染阶段）。
+  if (!hasPermission.value || urlAgentAccessError.value) return false;
+  if (isMobile.value || showHistorySidebar.value) return false;
+  const isEmbeddedInIframe = typeof window !== "undefined" && window.parent !== window;
+  if (isEmbeddedInIframe && isHostGestureWidth.value) return false;
+  return true;
+});
+let headerLastTapAt = 0;
+let headerLastTapX = 0;
+let headerLastTapY = 0;
+
+const handleHeaderTap = (event: MouseEvent) => {
+  // 未被嵌入（直开 /embed/chat）时没有平台顶栏可切，不必上报
+  if (!isHostGestureWidth.value || window.parent === window) return;
+  const target = event.target as HTMLElement | null;
+  // `[data-header-popover]`：header 里挂的浮层（进行中会话）本身在 header 的 DOM 内，
+  // 浮层里的标题/分组文字不是按钮，双击它们不该被当成「双击标题栏」。
+  if (target?.closest("button, a, input, textarea, select, [role='button'], [data-header-popover]")) return;
+  const now = Date.now();
+  const nearLast =
+    Math.abs(event.clientX - headerLastTapX) <= HEADER_DOUBLE_TAP_SLOP &&
+    Math.abs(event.clientY - headerLastTapY) <= HEADER_DOUBLE_TAP_SLOP;
+  if (now - headerLastTapAt <= HEADER_DOUBLE_TAP_WINDOW && nearLast) {
+    // 消费掉这次配对，避免三连击被判定成「两次双击」
+    headerLastTapAt = 0;
+    postMessageToHost({ type: "TOGGLE_TOPBAR" });
+    return;
+  }
+  headerLastTapAt = now;
+  headerLastTapX = event.clientX;
+  headerLastTapY = event.clientY;
+};
+
 /**
  * 会话建立 / 切换时把会话 ID 同步给宿主。
  *

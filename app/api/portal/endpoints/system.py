@@ -982,8 +982,14 @@ class ImageEditTestRequest(BaseModel):
 
     base_url: Optional[str] = None
     api_key: Optional[str] = None
+    # 改图模型：``None`` = 没动这一项（按库里配置走）；空串 = 界面上点了「跟随生图」
+    # 但还没保存；非空 = 界面指定了模型。三种状态语义不同，不能一律转成 None。
     model: Optional[str] = None
+    # 改图协议（三档之一）。真正参与请求分派——与生图的 image_api_format 互不影响。
     api_format: Optional[str] = None
+    # 界面当前的生图模型：``model`` 为空串（跟随）时用它回退，否则
+    # 「改了生图模型还没保存就点测试」测的还是库里的旧模型。
+    fallback_model: Optional[str] = None
     # 改图也有自己的超时体验：同一个网关，改图往往比文生图慢一半，
     # 不改大就得等它自己断。开关同理——测试要能验证「关掉后确实被拒」。
     enabled: Optional[bool] = None
@@ -1016,6 +1022,7 @@ async def test_image_edit(
             api_format=payload.api_format,
             enabled=payload.enabled,
             timeout_seconds=payload.timeout_seconds,
+            fallback_model=payload.fallback_model,
         )
     except (PermissionError, ValueError) as exc:
         return {"ok": False, "message": str(exc), "supports_edit": False}
