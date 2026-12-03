@@ -18,12 +18,16 @@
 --      设置页据此显示「跟随生图模型 / 已单独指定」。
 --
 -- 幂等：INSERT IGNORE，重复执行不会覆盖管理员已保存的值。
+--
+-- 硬约束：description 是 VARCHAR(255)，文案必须 ≤255 字。首版 266 字时 MySQL 的
+-- INSERT IGNORE 只回一条 warning、把说明从中间截断就存进去了（导入看着是成功的），
+-- PG 则直接报错整文件回滚。两侧文案必须同时守住 255。
 
 INSERT IGNORE INTO `system_configs` (`key`, `value`, `description`, `category`, `is_secret`) VALUES
 (
     'image_api_format_edit',
     'openai_chat',
-    '改图接口格式。openai_chat=聊天接口（/chat/completions，图片以 base64 放进 messages[].image_url，兼容性最广，默认值）；openai_images_edits=OpenAI 原生编辑端点（/images/edits，multipart 上传图片文件）；qwen_images_edits=通义千问兼容格式（/images/edits，JSON 的 input.messages，面向百炼 qwen-image 编辑模型）。与生图的 image_api_format 相互独立。',
+    '改图接口格式。openai_chat=聊天接口（/chat/completions，图片以 base64 放进 messages[].image_url，默认）；openai_images_edits=OpenAI 原生编辑端点（/images/edits，multipart 上传图片文件）；qwen_images_edits=通义千问格式（/images/edits，JSON 的 input.messages，面向百炼 qwen-image）。与生图的 image_api_format 相互独立。',
     'image',
     0
 ),

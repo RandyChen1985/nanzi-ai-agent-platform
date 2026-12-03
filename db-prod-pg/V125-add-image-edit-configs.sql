@@ -6,12 +6,17 @@
 -- 改图模型默认空串（跟随生图模型 image_model）。
 --
 -- 幂等：ON CONFLICT DO NOTHING，重复执行不会覆盖管理员已保存的值。
+--
+-- 硬约束：description 是 VARCHAR(255)，文案必须 ≤255 字（见 V0-baseline 建表）。
+-- 超长时 PG 直接报 value too long for type character varying(255)，整文件回滚（本次
+-- 首版就是 266 字撞在这条上）；MySQL 侧 INSERT IGNORE 更阴——只留一条 warning，
+-- 把说明从中间截断落库，导入显示成功但内容已经缺了一半。两侧文案必须同时守住 255。
 
 INSERT INTO system_configs (key, value, description, category, is_secret) VALUES
 (
     'image_api_format_edit',
     'openai_chat',
-    '改图接口格式。openai_chat=聊天接口（/chat/completions，图片以 base64 放进 messages[].image_url，兼容性最广，默认值）；openai_images_edits=OpenAI 原生编辑端点（/images/edits，multipart 上传图片文件）；qwen_images_edits=通义千问兼容格式（/images/edits，JSON 的 input.messages，面向百炼 qwen-image 编辑模型）。与生图的 image_api_format 相互独立。',
+    '改图接口格式。openai_chat=聊天接口（/chat/completions，图片以 base64 放进 messages[].image_url，默认）；openai_images_edits=OpenAI 原生编辑端点（/images/edits，multipart 上传图片文件）；qwen_images_edits=通义千问格式（/images/edits，JSON 的 input.messages，面向百炼 qwen-image）。与生图的 image_api_format 相互独立。',
     'image',
     FALSE
 ),
