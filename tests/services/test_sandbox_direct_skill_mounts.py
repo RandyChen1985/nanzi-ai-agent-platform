@@ -976,3 +976,603 @@ async def test_probe_docker_self_mount_uses_proc_id_and_silent_on_explicit_host_
     with caplog.at_level("WARNING"):
         assert await ws._resolve_docker_host_skills_root() == "/explicit/host/skills"
     assert not any("falling back to .seed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_stale_eviction_defers_close_while_exec_active_and_closes_on_finish():
+    """沙箱正在执行任务时因技能快照过期被逐出，必须只摘除缓存不强杀，待任务完成后自动关闭。"""
+    closed: list[str] = []
+
+    async def _close():
+        closed.append("closed")
+
+    old_key = "/root::alice__1::aaaa1111aaaa::docker"
+    ws_old = SimpleNamespace(
+        is_alive=True,
+        workspace_id="alice__1-aaaa1111aaaa",
+        _platform_workspace_id="alice__1-aaaa1111aaaa",
+        close=_close,
+    )
+    ws._docker_workspace_cache[old_key] = ws_old
+    ws._docker_workspace_locks[old_key] = ws.asyncio.Lock()
+    ws._docker_workspace_last_used[old_key] = 100.0
+
+    async with ws._sandbox_activity_heartbeat(cache_key=old_key):
+        evicted = await ws._evict_sandbox_cache_entry(
+            old_key, reason="skill snapshot stale"
+        )
+        assert evicted == 1
+        # 缓存已摘除（下一次聊天将按新 SHA 创建新容器），但运行中容器绝不被强杀
+        assert old_key not in ws._docker_workspace_cache
+        assert closed == []
+
+    # 活跃任务结束后，延后关闭自动触发
+    assert closed == ["closed"]
+    assert old_key not in ws._sandbox_active_exec_counts
+    assert old_key not in ws._sandbox_deferred_close
+
+    # 取消安全 + 优雅关机兜底：若任务仍在运行期间服务优雅退出，stop_docker_workspace_reaper 须清掉延后队列
+    closed.clear()
+    ws._docker_workspace_cache[old_key] = ws_old
+    ws._docker_workspace_locks[old_key] = ws.asyncio.Lock()
+    ws._docker_workspace_last_used[old_key] = 200.0
+    ws._sandbox_active_exec_counts[old_key] = 1
+    await ws._evict_sandbox_cache_entry(old_key, reason="skill snapshot stale")
+    assert closed == [] and old_key in ws._sandbox_deferred_close
+    await ws.stop_docker_workspace_reaper()
+    assert closed == ["closed"]
+    assert old_key not in ws._sandbox_deferred_close
+
+    # K8s 同名 Pod 防误删：若同 cache_key 已被新 Pod 占据，延后关闭绝不误删同名新 Pod
+    k8s_closed: list[str] = []
+
+    async def _close_old_k8s():
+        k8s_closed.append("old")
+
+    k_key = "/root::alice__1::aaaa1111aaaa::k8s"
+    old_k8s_ws = SimpleNamespace(_pod_name="as-ws-alice--1-aaaa1111aaaa", close=_close_old_k8s)
+    new_k8s_ws = SimpleNamespace(_pod_name="as-ws-alice--1-aaaa1111aaaa")
+    ws._k8s_workspace_cache[k_key] = new_k8s_ws
+    ws._enqueue_deferred_sandbox_close(k_key, "skill snapshot stale", [old_k8s_ws])
+    await ws._flush_deferred_sandbox_close(k_key)
+    assert k8s_closed == [], "同名新 Pod 已重建时，旧 K8s 实例延后关闭不得误删新 Pod"
+
+    # reaper TTL 兜底：若活跃计数异常卡死超限，reap_idle_docker_workspaces 须兜底回收
+    reap_closed: list[str] = []
+
+    async def _close_stuck():
+        reap_closed.append("stuck")
+
+    stuck_key = "/root::alice__1::bbbb2222bbbb::docker"
+    stuck_ws = SimpleNamespace(close=_close_stuck)
+    ws._sandbox_active_exec_counts[stuck_key] = 1
+    ws._sandbox_deferred_close[stuck_key] = (0.0, "skill snapshot stale", [stuck_ws])
+    reaped = await ws.reap_idle_docker_workspaces(idle_seconds=900.0, now=5000.0)
+    assert reaped >= 1
+    assert reap_closed == ["stuck"]
+    assert stuck_key not in ws._sandbox_deferred_close
+    assert stuck_key not in ws._sandbox_active_exec_counts
+
+
+@pytest.mark.asyncio
+async def test_docker_and_k8s_status_hide_stale_token_sandboxes_read_only(
+    tmp_path, monkeypatch
+):
+    """状态查询发现运行中的容器/Pod 技能 SHA 已过期时，应按未启动上报且只读不删实例。"""
+    import aiodocker
+
+    root = str(tmp_path)
+    monkeypatch.setattr(ws, "resolve_workspace_root", AsyncMock(return_value=root))
+    monkeypatch.setattr(
+        ws, "discover_platform_skill_paths", lambda **kwargs: ["/public/skills/alpha"]
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=set()),
+    )
+    monkeypatch.setattr(
+        ws,
+        "_resolve_conversation_skills_scope_for_terminal",
+        AsyncMock(return_value=(False, [])),
+    )
+
+    user_key = ws._resolve_sandbox_user_key(user_id=1, user_name="alice", user_info=None)
+    old_token = ws._skill_paths_cache_token(
+        ["/public/skills/alpha", "/public/skills/beta"]
+    )
+    old_wid = f"{user_key}-{old_token}"
+    old_name = ws._docker_container_name(old_wid)
+    docker_deleted: list[bool] = []
+
+    class FakeRunningOldContainer:
+        id = "cnt-old-running"
+        _container = {
+            "Names": [f"/{old_name}"],
+            "Labels": {
+                "agentscope.workspace": "true",
+                "agentscope.workspace.id": old_wid,
+            },
+            "Created": 1000,
+        }
+
+        async def show(self):
+            return {
+                "State": {"Running": True, "StartedAt": "2026-12-03T00:00:00Z"},
+                "Id": self.id,
+                "Config": {"Labels": dict(self._container["Labels"])},
+            }
+
+        async def delete(self, force=False):
+            docker_deleted.append(True)
+
+    fake_c = FakeRunningOldContainer()
+
+    class FakeDocker:
+        def __init__(self):
+            self.containers = SimpleNamespace(
+                list=AsyncMock(return_value=[fake_c]),
+                get=AsyncMock(return_value=fake_c),
+            )
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(aiodocker, "Docker", FakeDocker)
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value="docker"),
+    )
+
+    docker_status = await ws.docker_workspace_status(
+        user_id=1, user_name="alice", conversation_id="conv-status-1"
+    )
+    assert docker_status["status"] == "stopped"
+    assert docker_status["container_id"] is None
+    assert docker_deleted == [], "status 查询必须是纯只读，不得删除运行中的旧容器"
+
+    # K8s 状态查询同样只读过滤过期旧 Pod
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(side_effect=lambda key, default="": "k8s" if key == "sandbox_policy" else default),
+    )
+    monkeypatch.setattr(ws, "_k8s_uses_shared_pvc", AsyncMock(return_value=True))
+    old_pod = ws._k8s_pod_name(old_wid)
+    monkeypatch.setattr(
+        ws,
+        "_k8s_probe_workspace_pod",
+        AsyncMock(
+            return_value={
+                "status": "running",
+                "running": True,
+                "execution_backend": "k8s",
+                "workspace_id": user_key,
+                "pod_name": old_pod,
+                "started_at": "2026-12-03T00:00:00Z",
+                "uptime_seconds": 60,
+            }
+        ),
+    )
+
+    k8s_status = await ws.k8s_workspace_status(
+        user_id=1, user_name="alice", conversation_id="conv-status-1"
+    )
+    assert k8s_status["status"] == "idle"
+    assert k8s_status["running"] is False
+    assert k8s_status["pod_name"] is None
+
+
+@pytest.mark.asyncio
+async def test_exec_docker_terminal_fallback_rejects_without_deleting_unowned_and_switches_when_expected_exists(
+    tmp_path, monkeypatch
+):
+    """未登记会话遇到未知归属的旧/它智能体容器时绝不误删；若期望新容器已存在则自动精确切换命中。"""
+    import aiodocker
+
+    root = str(tmp_path)
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value="docker"),
+    )
+    monkeypatch.setattr(ws, "resolve_workspace_root", AsyncMock(return_value=root))
+    # 当前平台已禁用 beta，只剩 alpha
+    monkeypatch.setattr(
+        ws, "discover_platform_skill_paths", lambda **kwargs: ["/public/skills/alpha"]
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=set()),
+    )
+    monkeypatch.setattr(
+        ws,
+        "_resolve_conversation_skills_scope_for_terminal",
+        AsyncMock(return_value=(False, [])),
+    )
+
+    user_key = ws._resolve_sandbox_user_key(user_id=1, user_name="alice", user_info=None)
+    old_token = ws._skill_paths_cache_token(
+        ["/public/skills/alpha", "/public/skills/beta"]
+    )
+    new_token = ws._skill_paths_cache_token(["/public/skills/alpha"])
+    old_wid = f"{user_key}-{old_token}"
+    new_wid = f"{user_key}-{new_token}"
+    old_name = ws._docker_container_name(old_wid)
+    new_name = ws._docker_container_name(new_wid)
+    deleted: list[str] = []
+
+    class FakeContainer:
+        def __init__(self, cid: str, name: str, wid: str, created: int):
+            self.id = cid
+            self._container = {
+                "Names": [f"/{name}"],
+                "Labels": {
+                    "agentscope.workspace": "true",
+                    "agentscope.workspace.id": wid,
+                },
+                "Created": created,
+            }
+
+        async def show(self):
+            return {
+                "State": {"Running": True, "StartedAt": "2026-12-03T00:00:00Z"},
+                "Id": self.id,
+                "Config": {"Labels": dict(self._container["Labels"])},
+            }
+
+        async def delete(self, force=False):
+            deleted.append(self.id)
+
+    old_container = FakeContainer("cnt-old-unowned", old_name, old_wid, 2000)
+    new_container = FakeContainer("cnt-new-expected", new_name, new_wid, 1500)
+
+    # 场景 1：只有旧容器（未知归属），无新容器 -> 拒绝进入，但绝不误删旧容器
+    class FakeDockerOnlyOld:
+        def __init__(self):
+            async def _get(name):
+                if name == old_name:
+                    return old_container
+                err = RuntimeError("404")
+                err.status = 404  # type: ignore[attr-defined]
+                raise err
+
+            self.containers = SimpleNamespace(
+                list=AsyncMock(return_value=[old_container]),
+                get=_get,
+            )
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(aiodocker, "Docker", FakeDockerOnlyOld)
+    assert not ws._workspace_sandbox_refs
+    assert not ws._docker_workspace_cache
+
+    with pytest.raises(ws.DockerSandboxUnavailableError) as exc_info:
+        await ws.exec_docker_workspace_command(
+            user_id=1,
+            user_name="alice",
+            conversation_id="conv-brand-new",
+            command="ls /workspace/skills",
+        )
+
+    assert exc_info.value.reason_code == "docker_sandbox_skills_stale"
+    assert deleted == [], "未登记归属的旧/它智能体容器绝不可被误删"
+
+    # 场景 2：双容器并存（old_container 创建更晚导致标签扫描排第一），status 必须精确切到 new_container
+    class FakeDockerBoth:
+        def __init__(self):
+            async def _get(name):
+                if name == old_name:
+                    return old_container
+                if name == new_name:
+                    return new_container
+                err = RuntimeError("404")
+                err.status = 404  # type: ignore[attr-defined]
+                raise err
+
+            self.containers = SimpleNamespace(
+                list=AsyncMock(return_value=[old_container, new_container]),
+                get=_get,
+            )
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(aiodocker, "Docker", FakeDockerBoth)
+    status = await ws.docker_workspace_status(
+        user_id=1, user_name="alice", conversation_id="conv-brand-new"
+    )
+    assert status["status"] == "running"
+    assert status["container_id"] == "cnt-new-expected"
+
+    # 场景 3：双容器并存时，Docker 终端同样必须自动切到 new_container 并成功执行命令
+    executed_on: list[str] = []
+
+    class FakeStream:
+        def __init__(self, payload: bytes):
+            self._items = [SimpleNamespace(stream=1, data=payload), None]
+            self._idx = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def read_out(self):
+            val = self._items[self._idx]
+            self._idx += 1
+            return val
+
+    async def _fake_exec_new(cmd=None, **_kwargs):
+        executed_on.append("cnt-new-expected")
+        return SimpleNamespace(
+            start=lambda detach=False: FakeStream(b"alpha\n"),
+            inspect=AsyncMock(return_value={"ExitCode": 0}),
+        )
+
+    new_container.exec = _fake_exec_new
+    exec_res = await ws.exec_docker_workspace_command(
+        user_id=1,
+        user_name="alice",
+        conversation_id="conv-brand-new",
+        command="ls /workspace/skills",
+    )
+    assert executed_on == ["cnt-new-expected"]
+    assert exec_res["container_id"] == "cnt-new-expected"
+    assert "alpha" in exec_res["stdout"]
+
+
+@pytest.mark.asyncio
+async def test_acquire_docker_defers_same_token_rebuild_when_busy_and_rebuilds_after_finish(
+    tmp_path, monkeypatch
+):
+    """同令牌仅技能正文/inode 变动且沙箱正在跑任务时，_acquire 必须暂缓重建以免中断任务，任务完后再重建。"""
+    public_root = tmp_path / "public_skills"
+    s_a = _make_skill(public_root, "skill-a", body="v1")
+    ws_root = tmp_path / "agent_workspaces"
+    ws_root.mkdir()
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(type(settings), "SKILLS_DIR", property(lambda self: str(public_root)))
+    monkeypatch.setattr("app.utils.fs_access.get_platform_skills_root", lambda: str(public_root))
+
+    lifecycle: list[str] = []
+    build_seq = {"n": 0}
+
+    async def _fake_policy_docker(skill_paths, **kwargs):
+        build_seq["n"] += 1
+        idx = build_seq["n"]
+        lifecycle.append(f"create:{idx}")
+        layout = ws._skill_paths_cache_token(skill_paths)
+        fp = ws._selected_public_skills_fingerprint(skill_paths, layout)
+
+        async def _close():
+            lifecycle.append(f"close:{idx}")
+
+        return SimpleNamespace(
+            is_alive=True,
+            _platform_sandbox_skills_direct_mounted=True,
+            _platform_sandbox_direct_skills_fingerprint=fp,
+            close=_close,
+        )
+
+    monkeypatch.setattr(ws, "_policy_docker_workspace", _fake_policy_docker)
+
+    w1, key1 = await ws._acquire_docker_workspace(
+        root=str(ws_root), user_key="u__1", skill_paths=[str(s_a)]
+    )
+    assert lifecycle == ["create:1"]
+
+    # 替换目录触发同令牌指纹过期
+    staged = public_root / ".staged-a"
+    backup = public_root / ".backup-a"
+    _make_skill(public_root, ".staged-a", body="v2")
+    os.replace(s_a, backup)
+    os.replace(staged, s_a)
+    shutil.rmtree(backup, ignore_errors=True)
+
+    # 正在执行任务期间，另一会话来 acquire 必须暂缓重建，复用 w1 不中断任务
+    async with ws._sandbox_activity_heartbeat(cache_key=key1):
+        w2, _ = await ws._acquire_docker_workspace(
+            root=str(ws_root), user_key="u__1", skill_paths=[str(s_a)]
+        )
+        assert w2 is w1
+        assert lifecycle == ["create:1"]
+
+    # 任务结束后，再 acquire 必须正常关闭 w1 并建 w3
+    w3, _ = await ws._acquire_docker_workspace(
+        root=str(ws_root), user_key="u__1", skill_paths=[str(s_a)]
+    )
+    assert w3 is not w1
+    assert lifecycle == ["create:1", "close:1", "create:2"]
+
+
+@pytest.mark.asyncio
+async def test_matched_ref_still_rejects_fallback_old_token_container_and_exact_busy_check(
+    tmp_path, monkeypatch
+):
+    """登记的新容器被外部删掉后，终端回退命中旧令牌容器时不得因 matched_ref 短路放行；且 busy 须精确按 stale_key 判定。"""
+    root = str(tmp_path)
+    user_key = "alice__1"
+    conv_id = "conv-ref-deleted"
+    workdir = ws._conversation_workdir(root, user_key, conv_id)
+
+    monkeypatch.setattr(
+        ws, "discover_platform_skill_paths", lambda **kwargs: ["/public/skills/alpha"]
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=set()),
+    )
+
+    new_token = ws._skill_paths_cache_token(["/public/skills/alpha"])
+    old_token = ws._skill_paths_cache_token(["/public/skills/alpha", "/public/skills/beta"])
+    fresh_key = f"{root}::{user_key}::{new_token}::docker"
+    ws._workspace_sandbox_refs[f"{workdir}::all::docker"] = fresh_key
+
+    # 登记的 fresh_key 本身仍是最新，但实际回退命中的容器却是 old_token -> 必须拦住！
+    stale = await ws._conversation_stale_skills_snapshot(
+        root=root,
+        user_key=user_key,
+        conversation_id=conv_id,
+        policy=ws.SANDBOX_POLICY_DOCKER,
+        user_info=None,
+        container_workspace_id=f"{user_key}-{old_token}",
+    )
+    assert stale is not None
+    assert stale[0] == f"{root}::{user_key}::{old_token}::docker"
+
+    # 同用户另一台沙箱忙碌时，不应让当前过期 stale_key 误判为 busy
+    other_key = f"{root}::{user_key}::{new_token}::docker"
+    stale_key = f"{root}::{user_key}::{old_token}::docker"
+    ws._sandbox_active_exec_counts[other_key] = 1
+    assert ws._sandbox_has_active_exec(stale_key) is False
+    assert ws._sandbox_has_active_exec(other_key) is True
+
+
+@pytest.mark.asyncio
+async def test_exec_k8s_terminal_fallback_rejects_without_deleting_unowned_and_switches_when_expected_exists(
+    tmp_path, monkeypatch
+):
+    """K8s 终端未登记会话遇到未知归属旧 Pod 时拒绝进入且不误删；若期望 Pod 已在运行则自动切换。"""
+    from app.services.ai.runtime.agentscope import k8s_workspace as k8s_ws
+
+    root = str(tmp_path)
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(side_effect=lambda key, default="": "k8s" if key == "sandbox_policy" else default),
+    )
+    monkeypatch.setattr(ws, "resolve_workspace_root", AsyncMock(return_value=root))
+    monkeypatch.setattr(ws, "_k8s_uses_shared_pvc", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        ws, "discover_platform_skill_paths", lambda **kwargs: ["/public/skills/alpha"]
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=set()),
+    )
+    monkeypatch.setattr(
+        ws,
+        "_resolve_conversation_skills_scope_for_terminal",
+        AsyncMock(return_value=(False, [])),
+    )
+
+    user_key = ws._resolve_sandbox_user_key(user_id=1, user_name="alice", user_info=None)
+    old_token = ws._skill_paths_cache_token(
+        ["/public/skills/alpha", "/public/skills/beta"]
+    )
+    new_token = ws._skill_paths_cache_token(["/public/skills/alpha"])
+    old_pod = ws._k8s_pod_name(f"{user_key}-{old_token}")
+    new_pod = ws._k8s_pod_name(f"{user_key}-{new_token}")
+    monkeypatch.setattr(
+        ws, "_k8s_named_pod_identity", AsyncMock(return_value=("default", old_pod))
+    )
+    deleted_pods: list[tuple[str, str]] = []
+
+    async def _fake_delete_pod(namespace: str, pod_name: str) -> bool:
+        deleted_pods.append((namespace, pod_name))
+        return True
+
+    monkeypatch.setattr(k8s_ws, "delete_k8s_sandbox_pod", _fake_delete_pod)
+    monkeypatch.setattr(
+        k8s_ws,
+        "read_k8s_sandbox_pod",
+        AsyncMock(return_value={"available": True, "found": False}),
+    )
+
+    with pytest.raises(k8s_ws.K8sSandboxUnavailableError) as exc_info:
+        await ws.exec_k8s_workspace_command(
+            user_id=1,
+            user_name="alice",
+            conversation_id="conv-brand-new",
+            command="ls /workspace/skills",
+        )
+
+    assert exc_info.value.reason_code == "k8s_sandbox_skills_stale"
+    assert deleted_pods == [], "未知归属的旧/它智能体 Pod 绝不可被误删"
+
+    # 若期望的新 Pod 已经在运行，终端必须自动切换到新 Pod 执行
+    monkeypatch.setattr(
+        k8s_ws,
+        "read_k8s_sandbox_pod",
+        AsyncMock(
+            return_value={
+                "available": True,
+                "found": True,
+                "deleting": False,
+                "phase": "Running",
+                "start_time": "2026-12-03T00:00:00Z",
+            }
+        ),
+    )
+    executed_pods: list[str] = []
+
+    async def _fake_exec_k8s(namespace, pod_name, command, workdir=None):
+        executed_pods.append(pod_name)
+        return {"output": "ok", "stdout": "ok", "stderr": "", "exit_code": 0}
+
+    monkeypatch.setattr(k8s_ws, "exec_k8s_sandbox_command", _fake_exec_k8s)
+    res = await ws.exec_k8s_workspace_command(
+        user_id=1,
+        user_name="alice",
+        conversation_id="conv-brand-new",
+        command="ls /workspace/skills",
+    )
+    assert res["pod_name"] == new_pod
+    assert executed_pods == [new_pod]
+
+
+def test_find_cached_sandbox_workspace_prefers_most_recently_used(tmp_path):
+    """同一用户并存多台缓存沙箱且无会话登记时，应优先返回最近活跃的新容器而非最早插入的老容器。"""
+    root = str(tmp_path)
+    user_key = "alice__1"
+    ws_old = SimpleNamespace(workspace_id="alice__1-111111111111")
+    ws_new = SimpleNamespace(workspace_id="alice__1-222222222222")
+
+    old_dkey = f"{root}::{user_key}::111111111111::docker"
+    new_dkey = f"{root}::{user_key}::222222222222::docker"
+    ws._docker_workspace_cache[old_dkey] = ws_old
+    ws._docker_workspace_cache[new_dkey] = ws_new
+    ws._docker_workspace_last_used[old_dkey] = 100.0
+    ws._docker_workspace_last_used[new_dkey] = 250.0
+
+    assert ws._find_cached_docker_workspace(root, user_key) is ws_new
+
+    old_kkey = f"{root}::{user_key}::111111111111::k8s"
+    new_kkey = f"{root}::{user_key}::222222222222::k8s"
+    ws._k8s_workspace_cache[old_kkey] = ws_old
+    ws._k8s_workspace_cache[new_kkey] = ws_new
+    ws._k8s_workspace_last_used[old_kkey] = 100.0
+    ws._k8s_workspace_last_used[new_kkey] = 250.0
+
+    assert ws._find_cached_k8s_workspace(root, user_key) is ws_new
+
+
+@pytest.mark.asyncio
+async def test_toggle_skill_invalidates_cache_without_killing_running_sandboxes(
+    tmp_path, monkeypatch
+):
+    """平台技能启停只清发现缓存以切换后续 SHA 令牌，绝不主动强杀正在运行中的沙箱。"""
+    from app.api.portal.endpoints import skills as skills_api
+
+    skill_dir = _make_skill(tmp_path, "demo-skill")
+    monkeypatch.setattr(skills_api, "validate_secure_skill_path", lambda sid: str(skill_dir))
+
+    closed: list[str] = []
+
+    async def _close():
+        closed.append("killed")
+
+    running_key = "/root::alice__1::aaaa1111aaaa::docker"
+    ws._docker_workspace_cache[running_key] = SimpleNamespace(
+        is_alive=True, workspace_id="alice__1-aaaa1111aaaa", close=_close
+    )
+    ws._skill_discovery_cache[("dummy",)] = (0.0, [str(skill_dir)])
+
+    resp = await skills_api.toggle_skill("demo-skill", enabled=False, user={"role": "admin"})
+    assert resp["status"] == "success"
+    assert "enabled: false" in (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert not ws._skill_discovery_cache, "禁用必须立刻清掉技能发现缓存，使后续 SHA 立刻变更"
+    assert closed == [], "禁用接口绝不能强杀正在运行中的沙箱容器"
+    assert running_key in ws._docker_workspace_cache

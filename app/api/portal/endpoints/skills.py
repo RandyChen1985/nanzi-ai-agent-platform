@@ -466,6 +466,14 @@ async def approve_skill_publication_request(
 ):
     try:
         data = await approve_publication(session, version_id=version_id, reviewer=user)
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="approve_platform_skill")
+        except Exception:  # noqa: BLE001
+            pass
         return {"status": "success", "data": data}
     except PublicationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -583,6 +591,14 @@ async def revoke_skill_publication(
     report = await remove_skill_references(
         session, skill_id=platform_skill_id or "", scope="global", actor=user
     )
+    try:
+        from app.services.ai.runtime.agentscope.workspace import (
+            invalidate_skill_discovery_cache,
+        )
+
+        invalidate_skill_discovery_cache(reason="revoke_platform_skill")
+    except Exception:  # noqa: BLE001
+        pass
     data.update({"synced": report.get("synced", {}), "warnings": report.get("warnings", [])})
     return {
         "status": "success",
@@ -841,9 +857,9 @@ async def edit_skill_file(
         
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(req.content)
-        if os.path.basename(file_path).upper() == "SKILL.md":
+        if os.path.basename(file_path).upper() == "SKILL.MD":
             # 技能发现缓存有 60 秒 TTL，而编辑 SKILL.md 可能顺手改掉 enabled：
-            # 不清缓存，被禁用的技能在窗口内还能被沙箱拉起来执行。
+            # 清缓存后下次聊天/终端按新技能令牌自动切换沙箱（不强杀正在跑任务的旧沙箱）。
             try:
                 from app.services.ai.runtime.agentscope.workspace import (
                     invalidate_skill_discovery_cache,
@@ -1024,6 +1040,14 @@ async def delete_entire_skill(
             scope="global",
             actor=user,
         )
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="delete_platform_skill")
+        except Exception:  # noqa: BLE001
+            pass
         return {
             "status": "success",
             "data": report,
@@ -1382,6 +1406,14 @@ async def rename_platform_skill(
             new_skill_id=req.new_skill_id,
             scope="global",
         )
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="rename_platform_skill")
+        except Exception:  # noqa: BLE001
+            pass
         return {
             "status": "success",
             "data": report,

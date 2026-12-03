@@ -73,6 +73,18 @@ _sandbox_host_prepare_locks: dict[str, asyncio.Lock] = {}
 #: 仅保存在内存（不再写宿主机 ``sandbox/.public_skills_fingerprint-*``），进程重启后
 #: 缓存清空本来就会重建容器，因此内存态与沙箱缓存生命周期严格一致。
 _sandbox_direct_skills_fingerprints: dict[str, str] = {}
+#: 正在执行 Bash / 脚本 / 终端命令的沙箱活跃任务计数（cache_key -> 进行中任务数）。
+#: 技能变更触发缓存摘除时，若该沙箱仍有正在运行的任务，绝不强杀容器，而是登记到
+#: ``_sandbox_deferred_close`` 等最后一个活跃任务结束后自动关闭。
+_sandbox_active_exec_counts: dict[str, int] = {}
+#: 因技能快照过期已从缓存摘除、但因存在活跃任务而延后关闭的沙箱对象列表
+#: （cache_key -> (enqueued_at_monotonic, reason, objects)）。
+_sandbox_deferred_close: dict[str, tuple[float, str, list[Any]]] = {}
+#: 终端/状态兜底查询会话所属智能体技能范围的短 TTL 缓存（conv_id -> (ts, (skills_custom, skills))），
+#: 避免前端每 2 秒轮询 status 时高频查库。
+_terminal_skills_scope_cache: dict[str, tuple[float, tuple[bool, list[str]]]] = {}
+_TERMINAL_SKILLS_SCOPE_CACHE_TTL_SECONDS = 15.0
+_TERMINAL_SKILLS_SCOPE_CACHE_MAX_ENTRIES = 256
 #: DooD 容器自检缓存：容器内挂载路径（如 ``/app/data/skills``）-> ``(宿主机源路径, 过期时间)``。
 #: 命中有效源路径时过期时间为 ``None``（容器挂载运行期不变）；探测失败或未命中时写入短 TTL
 #: 负缓存，避免启动早期 Docker daemon 抖动导致整进程永久回退 ``.seed``。
@@ -2896,7 +2908,8 @@ def _find_cached_docker_workspace(
     """取该用户在给定 root 下的活跃 Docker 沙箱缓存条目。
 
     给了 ``conversation_id`` 就优先返回**该会话正在用的那一台**（精确到技能集合）；
-    同一用户存在多个技能集合的沙箱时，没有会话上下文才退化为「返回其中一个」。
+    同一用户存在多个技能集合的沙箱时，没有会话上下文按最近活跃时间倒序取最新的一台
+    （避免字典插入顺序把最早创建的旧令牌老容器排在前面）。
     """
     prefix = f"{os.path.abspath(root)}::{user_key}::"
     workspace_id = _conversation_sandbox_workspace_id(
@@ -2905,19 +2918,24 @@ def _find_cached_docker_workspace(
         conversation_id=conversation_id,
         policy=SANDBOX_POLICY_DOCKER,
     )
-    for key, workspace in _docker_workspace_cache.items():
+    candidates: list[tuple[float, int, Any]] = []
+    for index, (key, workspace) in enumerate(_docker_workspace_cache.items()):
         if not key.startswith(prefix):
             continue
         if workspace_id is None:
-            return workspace
+            last_used = float(_docker_workspace_last_used.get(key, 0.0))
+            candidates.append((last_used, index, workspace))
+            continue
         cached_id = getattr(workspace, "_platform_workspace_id", None) or getattr(
             workspace, "workspace_id", None
         )
         if str(cached_id or "") == workspace_id:
             return workspace
     if workspace_id is None:
-        return None
-    # 会话登记里有但缓存对象已不在：退回"任意一台"，保持入口可用性（状态/终端只是
+        if not candidates:
+            return None
+        return max(candidates, key=lambda item: (item[0], item[1]))[2]
+    # 会话登记里有但缓存对象已不在：退回"最新活跃的一台"，保持入口可用性（状态/终端只是
     # 只读观测，宁可给一台该用户的沙箱，也不要报"沙箱不存在"）。
     return _find_cached_docker_workspace(root, user_key)
 
@@ -2933,18 +2951,23 @@ def _find_cached_k8s_workspace(
         conversation_id=conversation_id,
         policy=SANDBOX_POLICY_K8S,
     )
-    for key, workspace in _k8s_workspace_cache.items():
+    candidates: list[tuple[float, int, Any]] = []
+    for index, (key, workspace) in enumerate(_k8s_workspace_cache.items()):
         if not key.startswith(prefix):
             continue
         if workspace_id is None:
-            return workspace
+            last_used = float(_k8s_workspace_last_used.get(key, 0.0))
+            candidates.append((last_used, index, workspace))
+            continue
         cached_id = getattr(workspace, "_platform_workspace_id", None) or getattr(
             workspace, "workspace_id", None
         )
         if str(cached_id or "") == workspace_id:
             return workspace
     if workspace_id is None:
-        return None
+        if not candidates:
+            return None
+        return max(candidates, key=lambda item: (item[0], item[1]))[2]
     return _find_cached_k8s_workspace(root, user_key)
 
 
@@ -3230,17 +3253,26 @@ async def _acquire_docker_workspace(
             if not await _sandbox_skills_snapshot_is_current(
                 cache_key, skill_paths=skill_paths
             ):
-                logger.info(
-                    "[workspace] Docker 沙箱缓存命中但技能快照已过期，逐出并重建: %s",
-                    cache_key,
-                )
-                stale_sandbox, stale_pairs = _drop_docker_workspace_entry_locked(cache_key)
-                if stale_sandbox is not None:
-                    await _close_workspace_safely(
-                        stale_sandbox, reason="skill snapshot stale"
+                if _sandbox_active_exec_counts.get(cache_key, 0) > 0:
+                    # 命中同 cache_key 说明技能集合令牌未变（非禁/启技能，仅技能正文或 inode 变更）；
+                    # 若此刻已有进行中任务，重建同名容器会 create_or_replace 打断任务，故暂缓至任务结束后刷新。
+                    logger.info(
+                        "[workspace] Docker 同令牌沙箱(%s)技能内容指纹过期，但有 %d 个进行中任务，暂缓重建以免中断任务",
+                        cache_key,
+                        _sandbox_active_exec_counts.get(cache_key, 0),
                     )
-                stale = (None, stale_pairs)
-                workspace = None
+                else:
+                    logger.info(
+                        "[workspace] Docker 沙箱缓存命中但技能快照已过期，逐出并重建: %s",
+                        cache_key,
+                    )
+                    stale_sandbox, stale_pairs = _drop_docker_workspace_entry_locked(cache_key)
+                    if stale_sandbox is not None:
+                        await _close_workspace_safely(
+                            stale_sandbox, reason="skill snapshot stale"
+                        )
+                    stale = (None, stale_pairs)
+                    workspace = None
         if workspace is not None and getattr(workspace, "is_alive", True) is not False:
             now = time.monotonic()
             verified_at = _docker_workspace_verified_at.get(cache_key, 0.0)
@@ -3360,6 +3392,10 @@ async def _evict_docker_workspace_cache_entry(
         sandbox, local = _normalize_workspace_pair(cached)
         to_close.extend((sandbox, local))
 
+    if _should_defer_close_when_busy(cache_key, reason):
+        _enqueue_deferred_sandbox_close(cache_key, reason, to_close)
+        return 1 if sandbox_ws is not None else 0
+
     closed_ids: set[int] = set()
     for workspace in to_close:
         if workspace is None or id(workspace) in closed_ids:
@@ -3465,21 +3501,29 @@ async def _acquire_k8s_workspace(
         workspace = _k8s_workspace_cache.get(cache_key)
         if workspace is not None and getattr(workspace, "is_alive", True) is not False:
             # 与 Docker 侧同口径：跨会话复用 Pod 时先核对技能指纹，过期则在建新 Pod
-            # 之前先关闭同名旧 Pod（避免锁外按同名误删刚重建的新 Pod）。
+            # 之前先关闭同名旧 Pod（避免锁外按同名误删刚重建的新 Pod）；若同令牌 Pod
+            # 正有进行中任务，暂缓本次内容刷新以避免同名替换打断任务。
             if not await _sandbox_skills_snapshot_is_current(
                 cache_key, skill_paths=skill_paths
             ):
-                logger.info(
-                    "[workspace] K8s 沙箱缓存命中但技能快照已过期，逐出并重建: %s",
-                    cache_key,
-                )
-                stale_sandbox, stale_pairs = _drop_k8s_workspace_entry_locked(cache_key)
-                if stale_sandbox is not None:
-                    await _close_workspace_safely(
-                        stale_sandbox, reason="skill snapshot stale"
+                if _sandbox_active_exec_counts.get(cache_key, 0) > 0:
+                    logger.info(
+                        "[workspace] K8s 同令牌沙箱(%s)技能内容指纹过期，但有 %d 个进行中任务，暂缓重建以免中断任务",
+                        cache_key,
+                        _sandbox_active_exec_counts.get(cache_key, 0),
                     )
-                stale = (None, stale_pairs)
-                workspace = None
+                else:
+                    logger.info(
+                        "[workspace] K8s 沙箱缓存命中但技能快照已过期，逐出并重建: %s",
+                        cache_key,
+                    )
+                    stale_sandbox, stale_pairs = _drop_k8s_workspace_entry_locked(cache_key)
+                    if stale_sandbox is not None:
+                        await _close_workspace_safely(
+                            stale_sandbox, reason="skill snapshot stale"
+                        )
+                    stale = (None, stale_pairs)
+                    workspace = None
         if workspace is not None and getattr(workspace, "is_alive", True) is not False:
             now = time.monotonic()
             verified_at = _k8s_workspace_verified_at.get(cache_key, 0.0)
@@ -3616,6 +3660,10 @@ async def _evict_k8s_workspace_cache_entry(
         sandbox, local = _normalize_workspace_pair(cached)
         to_close.extend((sandbox, local))
 
+    if _should_defer_close_when_busy(cache_key, reason):
+        _enqueue_deferred_sandbox_close(cache_key, reason, to_close)
+        return 1 if sandbox_ws is not None else 0
+
     closed_ids: set[int] = set()
     for workspace in to_close:
         if workspace is None or id(workspace) in closed_ids:
@@ -3668,6 +3716,11 @@ async def reap_idle_k8s_workspaces(
             reason="K8s workspace idle timeout",
             expected_last_used=last_used,
         )
+    reaped += await _reap_stale_deferred_sandboxes(
+        policy=SANDBOX_POLICY_K8S,
+        idle_seconds=idle_seconds,
+        now=current,
+    )
     _prune_idle_workspace_locks()
     return reaped
 
@@ -3745,6 +3798,126 @@ def _touch_sandbox_activity(
         _touch_sandbox_workspaces_for_user(sandbox_user_key, policy=policy)
 
 
+def _extract_layout_token_from_workspace_id(
+    workspace_id: str | None,
+    user_key: str,
+    *,
+    policy: str = SANDBOX_POLICY_DOCKER,
+) -> str | None:
+    """从沙箱 ``workspace_id`` / 容器名 / Pod 名中提取技能集合令牌。
+
+    仅当名称明确符合 ``<用户键前缀>-(noskills|[0-9a-f]{12})`` 时返回令牌；
+    历史无令牌命名（如 ``alice__1`` / ``as-ws-alice--1``）返回 ``None``，
+    避免误拦尚未迁移的旧沙箱或测试替身。
+    """
+    raw = str(workspace_id or "").strip()
+    if not raw or not user_key:
+        return None
+    if raw.startswith("as_ws_"):
+        raw = raw[len("as_ws_") :]
+    elif raw.startswith("as-ws-"):
+        raw = raw[len("as-ws-") :]
+    match = re.search(r"-(noskills|[0-9a-f]{12})$", raw)
+    if not match:
+        return None
+    token = match.group(1)
+    prefix = raw[: match.start()]
+    expected_prefix = _sandbox_user_key_prefix(user_key, len(token))
+    if prefix == expected_prefix:
+        return token
+    if policy == SANDBOX_POLICY_K8S:
+        safe_expected = re.sub(r"[^a-z0-9-]", "-", expected_prefix.lower())
+        if prefix.lower() == safe_expected:
+            return token
+    return None
+
+
+async def _resolve_conversation_skills_scope_for_terminal(
+    conversation_id: str,
+) -> tuple[bool, list[str]] | None:
+    """终端/状态兜底核对时反查该会话所属智能体的技能白名单范围（与预热接口同源）。
+
+    采用三态返回 + 15 秒短 TTL 缓存：
+    - 查到有效智能体配置：返回 ``(skills_custom, allowed_skills)``；
+    - 智能体已停用/不存在或数据库不可用：返回 ``None``（调用方按「无法判定」放行，
+      不用「全量」冒充白名单智能体导致误判）。
+    """
+    conv = str(conversation_id or "").strip()
+    if not conv:
+        return None
+    now = time.monotonic()
+    cached = _terminal_skills_scope_cache.get(conv)
+    if cached is not None and (now - cached[0]) < _TERMINAL_SKILLS_SCOPE_CACHE_TTL_SECONDS:
+        skills_custom, skills_list = cached[1]
+        return skills_custom, list(skills_list)
+    try:
+        from sqlalchemy import desc, select
+
+        from app.core.orm import AsyncSessionLocal
+        from app.models.audit import AgentExecutionHistory
+        from app.services.ai.agent_manager import AgentManagerService
+        from app.services.ai.context_manager import DEFAULT_MAIN_AGENT_ID
+
+        async with AsyncSessionLocal() as session:
+            agent_id = (
+                await session.execute(
+                    select(AgentExecutionHistory.agent_id)
+                    .where(AgentExecutionHistory.conversation_id == conv)
+                    .order_by(
+                        desc(AgentExecutionHistory.created_at),
+                        desc(AgentExecutionHistory.id),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            config = await AgentManagerService.get_active_agent_config(
+                session,
+                agent_id=agent_id or DEFAULT_MAIN_AGENT_ID,
+            )
+            if config is None:
+                return None
+            resolved = (
+                bool(getattr(config, "skills_custom", False)),
+                [
+                    str(item)
+                    for item in (getattr(config, "skills", None) or [])
+                    if str(item).strip()
+                ],
+            )
+            if len(_terminal_skills_scope_cache) >= _TERMINAL_SKILLS_SCOPE_CACHE_MAX_ENTRIES:
+                _terminal_skills_scope_cache.pop(next(iter(_terminal_skills_scope_cache)), None)
+            _terminal_skills_scope_cache[conv] = (now, (resolved[0], list(resolved[1])))
+            return resolved
+    except Exception as exc:  # noqa: BLE001 - DB 不可用或单测环境返回 None 放行
+        logger.debug(
+            "[workspace] 终端兜底查询会话智能体技能范围失败，跳过兜底核对 (conversation=%s): %s",
+            conv,
+            exc,
+        )
+        return None
+
+
+def _conversation_sandbox_cache_key(
+    *,
+    root: str | None,
+    user_key: str,
+    conversation_id: str | None,
+    policy: str,
+) -> str | None:
+    """返回本进程 ``_workspace_sandbox_refs`` 为该会话登记的沙箱缓存键；未登记返回 ``None``。"""
+    if not root or not str(conversation_id or "").strip():
+        return None
+    workdir = _conversation_workdir(root, user_key, str(conversation_id).strip())
+    prefix = f"{workdir}::"
+    suffix = f"::{policy}"
+    for workspace_key, sandbox_key in list(_workspace_sandbox_refs.items()):
+        if not isinstance(workspace_key, str) or not isinstance(sandbox_key, str):
+            continue
+        if workspace_key.startswith(prefix) and workspace_key.endswith(suffix):
+            return sandbox_key
+    return None
+
+
 async def _conversation_stale_skills_snapshot(
     *,
     root: str,
@@ -3752,6 +3925,7 @@ async def _conversation_stale_skills_snapshot(
     conversation_id: str | None,
     policy: str,
     user_info: dict[str, Any] | None,
+    container_workspace_id: str | None = None,
 ) -> tuple[str, list[str]] | None:
     """会话沙箱的技能快照是否已过期；过期返回 ``(沙箱缓存键, 当前技能集合)``。
 
@@ -3761,24 +3935,30 @@ async def _conversation_stale_skills_snapshot(
     连"换技能集合就换沙箱"都拦不住的入口。这里把
     :func:`_sandbox_skills_snapshot_is_current` 接上去。
 
-    技能集合必须从**会话当时的工作区缓存键**恢复：键是 ``<workdir>::<skills_fp>::<policy>``，
-    而 ``skills_fp`` 恰好就是 ``all`` 或 ``custom:<允许列表>``——只读入口手里没有智能体
-    上下文，缓存键是"这条会话当时按哪个白名单建的沙箱"的唯一在进程内的记录。
+    核对分两层：
+    1. **会话登记表优先**：从 ``_workspace_sandbox_refs`` 恢复会话当时的工作区缓存键
+       ``<workdir>::<skills_fp>::<policy>``，按当时的白名单核对；
+    2. **容器/Pod 令牌兜底**：新会话尚未触发 Bash、或后端重启/热重载清空内存登记表后，
+       终端/状态按标签反查到的可能是旧令牌遗留容器或另一智能体的容器。此时若能从
+       ``container_workspace_id`` 提取出明确的技能集合令牌，则与当前会话的期望令牌比对
+       ——不一致即判不匹配（由调用方优先精确查找期望容器，再决定拒绝进入，且绝不误删
+       未知归属容器）。
 
-    取不到记录（进程刚重启、纯宿主策略、或键格式不认识）时返回 ``None``：判不了就放行，
-    与 :func:`_sandbox_skills_snapshot_is_current` 的取舍一致——不能因为判定不了就把用户
-    挡在终端外面。
+    既无会话登记也提取不到明确令牌（历史无令牌容器或单测替身）时返回 ``None`` 放行。
     """
     if not root or not str(conversation_id or "").strip():
         return None
-    workdir = _conversation_workdir(root, user_key, str(conversation_id).strip())
+    conv_id = str(conversation_id).strip()
+    workdir = _conversation_workdir(root, user_key, conv_id)
     prefix = f"{workdir}::"
     suffix = f"::{policy}"
+    matched_ref = False
     for workspace_key, sandbox_key in list(_workspace_sandbox_refs.items()):
         if not isinstance(workspace_key, str) or not isinstance(sandbox_key, str):
             continue
         if not workspace_key.startswith(prefix) or not workspace_key.endswith(suffix):
             continue
+        matched_ref = True
         skills_fp = workspace_key[len(prefix) : len(workspace_key) - len(suffix)]
         skills_custom = skills_fp.startswith("custom:")
         allowed_global_skills = (
@@ -3797,7 +3977,8 @@ async def _conversation_stale_skills_snapshot(
                 "[workspace] 只读入口核对技能快照时读取禁用集合失败，本次放行: %s", exc
             )
             return None
-        skill_paths = discover_platform_skill_paths(
+        skill_paths = await asyncio.to_thread(
+            discover_platform_skill_paths,
             user_info=user_info,
             skills_custom=skills_custom,
             allowed_global_skills=allowed_global_skills,
@@ -3814,12 +3995,249 @@ async def _conversation_stale_skills_snapshot(
             user_info=user_info,
             personal_skills_mounted=k8s_shared,
         )
-        if await _sandbox_skills_snapshot_is_current(
+        if not await _sandbox_skills_snapshot_is_current(
             sandbox_key, skill_paths=effective_skill_paths
         ):
-            return None
-        return sandbox_key, effective_skill_paths
-    return None
+            return sandbox_key, effective_skill_paths
+        # 即使会话登记的 sandbox_key 本身仍是最新，如果那台容器已被外部删除导致终端回退
+        # 定位到了同用户的另一台旧令牌容器，也必须按容器令牌拦住，不能因 matched_ref 短路放行。
+        if container_workspace_id:
+            actual_token = _extract_layout_token_from_workspace_id(
+                container_workspace_id,
+                user_key,
+                policy=policy,
+            )
+            expected_token = _skill_paths_cache_token(effective_skill_paths)
+            if actual_token and actual_token != expected_token:
+                actual_stale_key = (
+                    f"{os.path.abspath(root)}::{user_key}::{actual_token}::{policy}"
+                )
+                return actual_stale_key, effective_skill_paths
+        return None
+
+    if matched_ref or not container_workspace_id:
+        return None
+
+    # 兜底：内存登记表无记录（新会话 / 进程刚重启 / 热重载），但目标容器或 Pod 明确带有
+    # 技能集合令牌。把容器上的旧令牌与当前会话期望令牌比对，不一致则判不匹配。
+    container_token = _extract_layout_token_from_workspace_id(
+        container_workspace_id,
+        user_key,
+        policy=policy,
+    )
+    if not container_token:
+        return None
+    try:
+        from app.services.ai.skills.policy import get_forbidden_skill_ids
+
+        forbidden_skill_ids = await get_forbidden_skill_ids(
+            _resolve_identity_user_id(user_info)
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[workspace] 终端兜底核对技能快照时读取禁用集合失败，本次放行: %s", exc
+        )
+        return None
+    resolved_scope = await _resolve_conversation_skills_scope_for_terminal(conv_id)
+    if resolved_scope is None:
+        return None
+    skills_custom, allowed_global_skills = resolved_scope
+    skill_paths = await asyncio.to_thread(
+        discover_platform_skill_paths,
+        user_info=user_info,
+        skills_custom=skills_custom,
+        allowed_global_skills=allowed_global_skills if skills_custom else None,
+        forbidden_skill_ids=forbidden_skill_ids,
+    )
+    k8s_shared = (
+        await _k8s_uses_shared_pvc()
+        if policy == SANDBOX_POLICY_K8S
+        else None
+    )
+    effective_skill_paths = _sandbox_skill_paths_for_policy(
+        policy,
+        skill_paths,
+        user_info=user_info,
+        personal_skills_mounted=k8s_shared,
+    )
+    expected_token = _skill_paths_cache_token(effective_skill_paths)
+    if container_token == expected_token:
+        return None
+    stale_sandbox_key = f"{os.path.abspath(root)}::{user_key}::{container_token}::{policy}"
+    return stale_sandbox_key, effective_skill_paths
+
+
+_SKILL_STALE_EVICT_REASONS = frozenset(
+    {
+        "skill snapshot stale",
+        "terminal_docker_skills_stale",
+        "terminal_k8s_skills_stale",
+    }
+)
+
+
+def _is_same_layout_token(
+    sandbox_cache_key: str,
+    skill_paths: list[str] | None,
+) -> bool:
+    """判断当前 ``skill_paths`` 计算出的技能令牌是否与 ``sandbox_cache_key`` 相同。"""
+    parsed = _parse_sandbox_cache_key(sandbox_cache_key)
+    if parsed is None or skill_paths is None:
+        return False
+    _, _, old_layout, _ = parsed
+    return _skill_paths_cache_token(skill_paths) == old_layout
+
+
+def _describe_stale_skill_change(
+    stale_sandbox_key: str,
+    expected_skill_paths: list[str] | None,
+) -> str:
+    """说清楚「技能快照过期」到底是哪一种，供终端拒绝文案使用。
+
+    过去一律写「技能集合已变更（技能被禁用/下架或白名单调整）」，但同令牌（集合没变，
+    只是技能正文 / inode 被改）也会判过期——用户按提示去查白名单只会白查一遍。
+    """
+    parsed = _parse_sandbox_cache_key(stale_sandbox_key)
+    if parsed is not None and expected_skill_paths is not None:
+        old_token = parsed[2]
+        if old_token == _skill_paths_cache_token(expected_skill_paths):
+            return "沙箱内的技能内容已更新，"
+    return "该沙箱的技能集合已变更（技能被禁用/下架或白名单调整），"
+
+
+def _should_defer_close_when_busy(cache_key: str, reason: str) -> bool:
+    """技能快照过期逐出时，若该沙箱仍有正在运行的任务，则延后关闭（不强杀进行中任务）。"""
+    return (
+        reason in _SKILL_STALE_EVICT_REASONS
+        and _sandbox_active_exec_counts.get(cache_key, 0) > 0
+    )
+
+
+def _enqueue_deferred_sandbox_close(
+    cache_key: str, reason: str, objects: list[Any]
+) -> None:
+    """登记已从缓存摘除、等待活跃任务结束后自动关闭的旧沙箱对象（记录入队时刻供 reaper 兜底）。"""
+    if not objects:
+        return
+    now = time.monotonic()
+    existing = _sandbox_deferred_close.get(cache_key)
+    if existing is None:
+        _sandbox_deferred_close[cache_key] = (now, reason, list(objects))
+    else:
+        enqueued_at, _, prev_objects = existing
+        prev_objects.extend(objects)
+        _sandbox_deferred_close[cache_key] = (enqueued_at, reason, prev_objects)
+    logger.info(
+        "[workspace] 沙箱(%s)技能快照已过期，但仍有 %d 个进行中任务；已摘除缓存确保后续聊天切换新沙箱，旧容器将在任务完成后关闭",
+        cache_key,
+        _sandbox_active_exec_counts.get(cache_key, 0),
+    )
+
+
+def _sandbox_has_active_exec(cache_key: str | None = None) -> bool:
+    """检查指定沙箱缓存键是否存在正在执行中的任务（与 ``_should_defer_close_when_busy`` 同口径）。"""
+    return bool(cache_key and _sandbox_active_exec_counts.get(cache_key, 0) > 0)
+
+
+def _matching_active_sandbox_keys(
+    *,
+    cache_key: str | None = None,
+    sandbox_user_key: str | None = None,
+    policy: str | None = None,
+) -> list[str]:
+    if cache_key:
+        return [cache_key]
+    if not sandbox_user_key:
+        return []
+    matched: list[str] = []
+    needle = f"::{sandbox_user_key}::"
+    for cache in (_docker_workspace_cache, _k8s_workspace_cache):
+        for key in list(cache.keys()):
+            if not isinstance(key, str):
+                continue
+            if needle not in key and not key.endswith(f"::{sandbox_user_key}"):
+                continue
+            if policy and not key.endswith(f"::{policy}"):
+                continue
+            matched.append(key)
+    return matched
+
+
+async def _flush_deferred_sandbox_close(cache_key: str) -> None:
+    """当某沙箱的最后一个活跃任务结束时，关闭此前延后关闭的过期旧沙箱。
+
+    防误删守卫：若同一 ``cache_key`` 已被新实例重新占据（如仅修改了技能文件内容、
+    令牌未变而原名重建），对于按同名删除 Pod 的 K8s 旧实例跳过 ``close()``，防止把
+    刚重建好的同名新 Pod 误删掉。
+    """
+    pending = _sandbox_deferred_close.pop(cache_key, None)
+    if pending is None:
+        return
+    _enqueued_at, reason, to_close = pending
+    active_k8s = _k8s_workspace_cache.get(cache_key)
+    active_k8s_pod = (
+        str(getattr(active_k8s, "_pod_name", None) or getattr(active_k8s, "pod_name", None) or "")
+        if active_k8s is not None
+        else ""
+    )
+    closed_ids: set[int] = set()
+    for workspace in to_close:
+        if workspace is None or id(workspace) in closed_ids:
+            continue
+        closed_ids.add(id(workspace))
+        if active_k8s is not None and workspace is not active_k8s and active_k8s_pod:
+            old_pod = str(
+                getattr(workspace, "_pod_name", None) or getattr(workspace, "pod_name", None) or ""
+            )
+            if old_pod and old_pod == active_k8s_pod:
+                continue
+        await _close_workspace_safely(workspace, reason=f"{reason} (deferred after exec)")
+    try:
+        collect_orphan_sandbox_skills_dir(cache_key)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[workspace] deferred orphan skills dir reclaim skipped: %s", exc)
+
+
+async def _reap_stale_deferred_sandboxes(
+    *,
+    policy: str,
+    idle_seconds: float,
+    now: float | None = None,
+) -> int:
+    """reaper 兜底回收延后关闭队列：计数已归零立即关闭，超长挂死按 TTL 上限强制回收。"""
+    current = time.monotonic() if now is None else now
+    suffix = f"::{policy}"
+    max_wait = max(float(idle_seconds) * DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER, 3600.0)
+    reaped = 0
+    for key, entry in list(_sandbox_deferred_close.items()):
+        if not str(key).endswith(suffix):
+            continue
+        enqueued_at = float(entry[0])
+        active_count = _sandbox_active_exec_counts.get(key, 0)
+        if active_count <= 0 or (current - enqueued_at) >= max_wait:
+            if active_count > 0:
+                logger.warning(
+                    "[workspace] 延后关闭沙箱(%s)已等待 %.0fs（仍登记 %d 个任务），触发兜底回收",
+                    key,
+                    current - enqueued_at,
+                    active_count,
+                )
+                _sandbox_active_exec_counts.pop(key, None)
+            await _flush_deferred_sandbox_close(key)
+            reaped += 1
+    return reaped
+
+
+async def _flush_deferred_sandboxes_for_policy(policy: str) -> None:
+    """服务优雅退出时顺带关闭延后关闭队列里对应策略的旧沙箱，避免遗留孤儿容器/Pod。"""
+    suffix = f"::{policy}"
+    keys = [key for key in list(_sandbox_deferred_close.keys()) if str(key).endswith(suffix)]
+    if not keys:
+        return
+    await asyncio.gather(
+        *(_flush_deferred_sandbox_close(key) for key in keys),
+        return_exceptions=True,
+    )
 
 
 @contextlib.asynccontextmanager
@@ -3829,14 +4247,14 @@ async def _sandbox_activity_heartbeat(
     sandbox_user_key: str | None = None,
     policy: str | None = None,
 ) -> Any:
-    """执行期间周期性刷新沙箱活跃时间，避免长命令被空闲回收中断。
+    """执行期间周期性刷新沙箱活跃时间并登记活跃执行计数，避免长命令被空闲回收或技能变更误杀。
 
     空闲回收只看 ``last_used``，而它此前只在「拉起沙箱」「缓存命中」「Bash 调用**开始
     前**」刷新：一条执行超过 ``sandbox_idle_time``（默认 15 分钟）的命令，或者终端里
     跑的长任务，会在中途被 reaper 关闭容器/Pod（终端侧甚至只在命令**结束后**才刷新）。
 
-    心跳只影响空闲判定，不影响权限逐出（``_evict_*`` 是显式调用，与 ``last_used``
-    无关），所以「技能快照过期 → 立刻作废沙箱」的语义不受影响。
+    同时通过 ``_sandbox_active_exec_counts`` 标记进行中任务：若技能变更触发旧沙箱从
+    缓存摘除，运行中的任务不会被中途强杀，而是在本上下文退出且计数归零后自动关闭旧容器。
     """
     touch_kwargs: dict[str, Any] = {
         "cache_key": cache_key,
@@ -3844,6 +4262,11 @@ async def _sandbox_activity_heartbeat(
         "policy": policy,
     }
     _touch_sandbox_activity(**touch_kwargs)
+    tracked_keys = _matching_active_sandbox_keys(**touch_kwargs)
+    for tracked_key in tracked_keys:
+        _sandbox_active_exec_counts[tracked_key] = (
+            _sandbox_active_exec_counts.get(tracked_key, 0) + 1
+        )
 
     stop = asyncio.Event()
 
@@ -3874,6 +4297,25 @@ async def _sandbox_activity_heartbeat(
         beat_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await beat_task
+        # 先同步扣减全部计数，防止首个 flush 被取消或异常导致后续 key 的计数永久泄漏
+        keys_to_flush: list[str] = []
+        for tracked_key in tracked_keys:
+            remaining = _sandbox_active_exec_counts.get(tracked_key, 1) - 1
+            if remaining > 0:
+                _sandbox_active_exec_counts[tracked_key] = remaining
+            else:
+                _sandbox_active_exec_counts.pop(tracked_key, None)
+                if tracked_key in _sandbox_deferred_close:
+                    keys_to_flush.append(tracked_key)
+        for flush_key in keys_to_flush:
+            try:
+                await asyncio.shield(_flush_deferred_sandbox_close(flush_key))
+            except BaseException as exc:  # noqa: BLE001 - 不覆盖外层任务异常/取消
+                logger.debug(
+                    "[workspace] deferred close flush interrupted for %s: %s",
+                    flush_key,
+                    exc,
+                )
 
 
 async def reap_idle_docker_workspaces(
@@ -3917,6 +4359,11 @@ async def reap_idle_docker_workspaces(
             reason="Docker workspace idle timeout",
             expected_last_used=last_used,
         )
+    reaped += await _reap_stale_deferred_sandboxes(
+        policy=SANDBOX_POLICY_DOCKER,
+        idle_seconds=idle_seconds,
+        now=current,
+    )
     _prune_idle_workspace_locks()
     return reaped
 
@@ -4492,6 +4939,7 @@ async def stop_docker_workspace_reaper() -> None:
         _evict_docker_workspace_cache_entry,
         backend_label="Docker",
     )
+    await _flush_deferred_sandboxes_for_policy(SANDBOX_POLICY_DOCKER)
 
 
 async def _k8s_workspace_reaper_loop(
@@ -4565,6 +5013,7 @@ async def stop_k8s_workspace_reaper() -> None:
         _evict_k8s_workspace_cache_entry,
         backend_label="K8s",
     )
+    await _flush_deferred_sandboxes_for_policy(SANDBOX_POLICY_K8S)
 
 
 async def _policy_e2b_workspace(
@@ -5482,6 +5931,19 @@ async def get_local_workspace(
             ):
                 # 并发方已按当前技能集合重建完成（指纹文件已是新的）：复用。
                 return await _reuse_cached(refreshed, sandbox_cache_key)
+            if (
+                refreshed is not None
+                and _is_same_layout_token(sandbox_cache_key, sandbox_skill_paths)
+                and _sandbox_active_exec_counts.get(sandbox_cache_key, 0) > 0
+            ):
+                # 同令牌说明技能集合未变（非禁/启技能，仅技能内容/inode 变动）；
+                # 此时有进行中任务，暂缓同名重建以免 create_or_replace/_ensure_pod 中断任务。
+                logger.info(
+                    "[workspace] 同令牌沙箱(%s)技能内容指纹过期，但有 %d 个进行中任务，暂缓重建",
+                    sandbox_cache_key,
+                    _sandbox_active_exec_counts.get(sandbox_cache_key, 0),
+                )
+                return await _reuse_cached(refreshed, sandbox_cache_key)
             logger.info(
                 "[workspace] 沙箱技能快照过期，逐出并重建: %s", sandbox_cache_key
             )
@@ -5814,6 +6276,66 @@ async def ensure_docker_workspace(
     return sandbox_ws
 
 
+async def _try_lookup_expected_docker_container(
+    client: Any,
+    *,
+    user_key: str,
+    skill_paths: list[str] | None,
+    current_name: str,
+) -> tuple[Any, str, dict[str, Any]] | None:
+    """当未登记会话命中另一令牌的容器时，按当前期望令牌精确反查是否已有对应容器在运行。
+
+    典型场景：同一用户同时有双智能体容器（全量 + 自定义白名单），或旧容器正在跑长任务、
+    新容器已拉起。先按精确名字反查，避免误把已就绪的新容器/目标智能体容器判成不存在。
+    """
+    expected_wid = _sandbox_workspace_id(user_key, skill_paths)
+    expected_name = _docker_container_name(expected_wid)
+    if not expected_name or expected_name == current_name:
+        return None
+    try:
+        candidate = await client.containers.get(expected_name)
+        candidate_details = await candidate.show()
+    except Exception:  # noqa: BLE001 - 404 或不可达视为尚未创建
+        return None
+    if not isinstance(candidate_details, dict):
+        return None
+    state = candidate_details.get("State")
+    if not isinstance(state, dict) or not state.get("Running"):
+        return None
+    labels = (
+        candidate_details.get("Config", {}).get("Labels")
+        if isinstance(candidate_details.get("Config"), dict)
+        else None
+    )
+    actual_wid = (
+        str(labels.get("agentscope.workspace.id") or "").strip()
+        if isinstance(labels, dict)
+        else ""
+    )
+    # 若容器带有 workspace.id 标签，必须确认确为期望令牌那一台（避免返回其它容器）
+    if actual_wid and actual_wid != expected_wid:
+        return None
+    return candidate, expected_name, candidate_details
+
+
+def _resolve_exact_sandbox_cache_key_for_exec(
+    *,
+    root: str,
+    user_key: str,
+    target_workspace_id: str | None,
+    policy: str,
+) -> str | None:
+    """尝试从目标容器/Pod 标识反推出进程缓存中的精确 ``cache_key``，用于精准绑定心跳计数。"""
+    token = _extract_layout_token_from_workspace_id(
+        target_workspace_id, user_key, policy=policy
+    )
+    if not token:
+        return None
+    candidate = f"{os.path.abspath(root)}::{user_key}::{token}::{policy}"
+    cache = _docker_workspace_cache if policy == SANDBOX_POLICY_DOCKER else _k8s_workspace_cache
+    return candidate if candidate in cache else None
+
+
 async def docker_workspace_status(
     *,
     user_id: str | int | None,
@@ -5894,6 +6416,63 @@ async def docker_workspace_status(
                 "container_id": None,
             }
         details = await container.show()
+        state = details.get("State") if isinstance(details, dict) else None
+        running = bool(state.get("Running")) if isinstance(state, dict) else False
+        if running:
+            # 只读状态核对：若该容器的技能集合令牌已过期（管理员启用/禁用技能或白名单变更），
+            # 对于未登记会话先精确尝试按期望令牌反查是否已有新容器/目标智能体容器在运行；
+            # 确实不存在时才按未启动上报，且绝不强杀旧容器。
+            container_labels = (
+                details.get("Config", {}).get("Labels")
+                if isinstance(details, dict) and isinstance(details.get("Config"), dict)
+                else None
+            )
+            target_workspace_id = (
+                str(container_labels.get("agentscope.workspace.id") or "").strip()
+                if isinstance(container_labels, dict)
+                else ""
+            ) or container_name
+            stale = await _conversation_stale_skills_snapshot(
+                root=root,
+                user_key=sandbox_user_key,
+                conversation_id=conversation_id,
+                policy=SANDBOX_POLICY_DOCKER,
+                user_info=user_info,
+                container_workspace_id=target_workspace_id,
+            )
+            if stale is not None:
+                stale_key, expected_paths = stale
+                ref_sandbox_key = _conversation_sandbox_cache_key(
+                    root=root,
+                    user_key=sandbox_user_key,
+                    conversation_id=conversation_id,
+                    policy=SANDBOX_POLICY_DOCKER,
+                )
+                owned_by_conversation = (
+                    ref_sandbox_key is not None and stale_key == ref_sandbox_key
+                )
+                matched_expected = None
+                if not owned_by_conversation:
+                    matched_expected = await _try_lookup_expected_docker_container(
+                        client,
+                        user_key=sandbox_user_key,
+                        skill_paths=expected_paths,
+                        current_name=container_name,
+                    )
+                if matched_expected is not None:
+                    container, container_name, details = matched_expected
+                    target_workspace_id = _sandbox_workspace_id(
+                        sandbox_user_key, expected_paths
+                    )
+                else:
+                    return {
+                        "status": "stopped",
+                        "execution_backend": SANDBOX_POLICY_DOCKER,
+                        "workspace_id": sandbox_user_key,
+                        "container_id": None,
+                        "started_at": None,
+                        "uptime_seconds": None,
+                    }
     except Exception as exc:  # noqa: BLE001
         if getattr(exc, "status", None) == 404:
             return {
@@ -6212,26 +6791,74 @@ async def exec_docker_workspace_command(
         # 只读入口（终端）也要核对技能快照：禁用/下架之后，这台沙箱里的技能集合可能
         # 已经"平台认为不可用"，但它还能被 cat / 执行。过期就逐出并拒绝执行，与对话
         # 取用路径同一取舍（宁可报错也不越权执行）。
+        # 同时传入容器的 workspace_id / 容器名供兜底令牌核对，堵住新会话或服务重启后
+        # 内存登记表为空时直接放行进旧容器的盲区。
+        container_labels = (
+            details.get("Config", {}).get("Labels")
+            if isinstance(details, dict) and isinstance(details.get("Config"), dict)
+            else None
+        )
+        target_workspace_id = (
+            str(container_labels.get("agentscope.workspace.id") or "").strip()
+            if isinstance(container_labels, dict)
+            else ""
+        ) or container_name
         stale = await _conversation_stale_skills_snapshot(
             root=root,
             user_key=sandbox_user_key,
             conversation_id=conversation_id,
             policy=SANDBOX_POLICY_DOCKER,
             user_info=user_info,
+            container_workspace_id=target_workspace_id,
         )
         if stale is not None:
-            stale_key, _stale_paths = stale
-            await _evict_sandbox_cache_entry(
-                stale_key, reason="terminal_docker_skills_stale"
+            stale_key, expected_paths = stale
+            ref_sandbox_key = _conversation_sandbox_cache_key(
+                root=root,
+                user_key=sandbox_user_key,
+                conversation_id=conversation_id,
+                policy=SANDBOX_POLICY_DOCKER,
             )
-            raise DockerSandboxUnavailableError(
-                "Docker sandbox skills snapshot is stale",
-                reason_code="docker_sandbox_skills_stale",
-                user_message=(
-                    "该沙箱的技能集合已变更（技能被禁用/下架或白名单调整），已重置沙箱。"
-                    "请先发送一条消息拉起新沙箱，再使用终端。"
-                ),
+            owned_by_conversation = (
+                ref_sandbox_key is not None and stale_key == ref_sandbox_key
             )
+            matched_expected = None
+            if not owned_by_conversation:
+                matched_expected = await _try_lookup_expected_docker_container(
+                    client,
+                    user_key=sandbox_user_key,
+                    skill_paths=expected_paths,
+                    current_name=container_name,
+                )
+            if matched_expected is not None:
+                container, container_name, details = matched_expected
+                target_workspace_id = _sandbox_workspace_id(
+                    sandbox_user_key, expected_paths
+                )
+            else:
+                if owned_by_conversation:
+                    # 明确归属本会话的过期容器：按精确 stale_key 判忙并逐出（忙碌则延后关闭）
+                    busy = _sandbox_has_active_exec(stale_key)
+                    await _evict_sandbox_cache_entry(
+                        stale_key, reason="terminal_docker_skills_stale"
+                    )
+                    detail_msg = (
+                        "旧沙箱仍有任务在运行未强制中断。"
+                        if busy
+                        else "已重置沙箱。"
+                    )
+                else:
+                    # 未知归属容器（可能是其它白名单智能体容器、重启前运行中容器、或本会话
+                    # 原容器已被外部删掉后回退命中的旧令牌容器）：只拒绝进入，绝不误删或逐出。
+                    detail_msg = "当前会话尚未启动匹配最新技能集合的沙箱。"
+                raise DockerSandboxUnavailableError(
+                    "Docker sandbox skills snapshot is stale",
+                    reason_code="docker_sandbox_skills_stale",
+                    user_message=(
+                        f"{_describe_stale_skill_change(stale_key, expected_paths)}"
+                        f"{detail_msg}请先发送一条消息拉起新沙箱，再使用终端。"
+                    ),
+                )
 
         effective_workdir = (workdir or "").strip() or DOCKER_WORKSPACE_LOGICAL_ROOT
         pwd_marker = f"__NANZI_PWD_{uuid.uuid4().hex}__"
@@ -6245,7 +6872,14 @@ async def exec_docker_workspace_command(
         )
         # 终端命令可能长时间运行：执行期间心跳刷新活跃时间，避免容器被空闲回收
         # （此前只在命令结束后才 touch，长命令跑到一半会被 reaper 关掉）。
+        exact_exec_cache_key = _resolve_exact_sandbox_cache_key_for_exec(
+            root=root,
+            user_key=sandbox_user_key,
+            target_workspace_id=target_workspace_id,
+            policy=SANDBOX_POLICY_DOCKER,
+        )
         async with _sandbox_activity_heartbeat(
+            cache_key=exact_exec_cache_key,
             sandbox_user_key=sandbox_user_key,
             policy=SANDBOX_POLICY_DOCKER,
         ):
@@ -6559,24 +7193,143 @@ async def k8s_workspace_status(
     )
 
     root = await resolve_workspace_root()
+    idle_payload = {
+        "status": "idle",
+        "running": False,
+        "execution_backend": SANDBOX_POLICY_K8S,
+        "workspace_id": user_key,
+        "pod_name": None,
+        "started_at": None,
+        "uptime_seconds": None,
+    }
     workspace = _find_cached_k8s_workspace(root, user_key, conversation_id=conversation_id)
     if workspace is None or getattr(workspace, "is_alive", True) is False:
         # 进程内无活跃缓存（多 worker 转发、缓存已被回收/reaper 清理等场景）：
         # 仍按约定 Pod 名做一次只读探测真实状态，绝不创建/修改任何资源。
         probed = await _k8s_probe_workspace_pod(user_key)
         if probed is not None:
+            probed_pod = str(probed.get("pod_name") or "").strip()
+            if probed.get("status") in ("running", "starting") and probed_pod:
+                stale = await _conversation_stale_skills_snapshot(
+                    root=root,
+                    user_key=user_key,
+                    conversation_id=conversation_id,
+                    policy=SANDBOX_POLICY_K8S,
+                    user_info=user_info,
+                    container_workspace_id=probed_pod,
+                )
+                if stale is not None:
+                    _stale_key, expected_paths = stale
+                    expected_pod = _k8s_pod_name(
+                        _sandbox_workspace_id(user_key, expected_paths)
+                    )
+                    if expected_pod and expected_pod != probed_pod:
+                        try:
+                            from app.services.ai.runtime.agentscope.k8s_workspace import (
+                                read_k8s_sandbox_pod,
+                                resolve_sandbox_namespace,
+                            )
+                            from app.services.config_service import ConfigService
+
+                            ns = resolve_sandbox_namespace(
+                                await ConfigService.get("sandbox_k8s_namespace", "")
+                            )
+                            exp_info = await read_k8s_sandbox_pod(
+                                namespace=ns, pod_name=expected_pod
+                            )
+                            if (
+                                exp_info.get("available")
+                                and exp_info.get("found")
+                                and not exp_info.get("deleting")
+                                and exp_info.get("phase") in ("Running", "Pending")
+                            ):
+                                live_start = exp_info.get("start_time")
+                                is_running = exp_info.get("phase") == "Running"
+                                return {
+                                    "status": "running" if is_running else "starting",
+                                    "running": is_running,
+                                    "execution_backend": SANDBOX_POLICY_K8S,
+                                    "workspace_id": user_key,
+                                    "pod_name": expected_pod,
+                                    "started_at": live_start if is_running else None,
+                                    "uptime_seconds": (
+                                        _uptime_from_started_at(live_start)
+                                        if is_running
+                                        else None
+                                    ),
+                                }
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return dict(idle_payload)
             return probed
-        return {
-            "status": "idle",
-            "running": False,
-            "execution_backend": SANDBOX_POLICY_K8S,
-            "workspace_id": user_key,
-            "pod_name": None,
-            "started_at": None,
-            "uptime_seconds": None,
-        }
+        return dict(idle_payload)
 
     namespace, pod_name = await _k8s_workspace_pod_identity(workspace)
+    target_workspace_id = (
+        str(
+            getattr(workspace, "_platform_workspace_id", None)
+            or getattr(workspace, "workspace_id", None)
+            or ""
+        ).strip()
+        or str(pod_name or "").strip()
+    )
+    if target_workspace_id:
+        stale = await _conversation_stale_skills_snapshot(
+            root=root,
+            user_key=user_key,
+            conversation_id=conversation_id,
+            policy=SANDBOX_POLICY_K8S,
+            user_info=user_info,
+            container_workspace_id=target_workspace_id,
+        )
+        if stale is not None:
+            stale_key, expected_paths = stale
+            ref_sandbox_key = _conversation_sandbox_cache_key(
+                root=root,
+                user_key=user_key,
+                conversation_id=conversation_id,
+                policy=SANDBOX_POLICY_K8S,
+            )
+            owned_by_conversation = (
+                ref_sandbox_key is not None and stale_key == ref_sandbox_key
+            )
+            if not owned_by_conversation:
+                expected_pod = _k8s_pod_name(
+                    _sandbox_workspace_id(user_key, expected_paths)
+                )
+                if expected_pod and expected_pod != pod_name:
+                    try:
+                        from app.services.ai.runtime.agentscope.k8s_workspace import (
+                            read_k8s_sandbox_pod,
+                        )
+
+                        exp_info = await read_k8s_sandbox_pod(
+                            namespace=namespace, pod_name=expected_pod
+                        )
+                        if (
+                            exp_info.get("available")
+                            and exp_info.get("found")
+                            and not exp_info.get("deleting")
+                            and exp_info.get("phase") in ("Running", "Pending")
+                        ):
+                            live_start = exp_info.get("start_time")
+                            is_running = exp_info.get("phase") == "Running"
+                            return {
+                                "status": "running" if is_running else "starting",
+                                "running": is_running,
+                                "execution_backend": SANDBOX_POLICY_K8S,
+                                "workspace_id": user_key,
+                                "pod_name": expected_pod,
+                                "started_at": live_start if is_running else None,
+                                "uptime_seconds": (
+                                    _uptime_from_started_at(live_start)
+                                    if is_running
+                                    else None
+                                ),
+                            }
+                    except Exception:  # noqa: BLE001
+                        pass
+            return dict(idle_payload)
     started_at = getattr(workspace, "_platform_started_at", None)
 
     if pod_name:
@@ -7060,6 +7813,9 @@ def clear_workspace_cache() -> None:
     _sandbox_host_prepare_locks.clear()
     _sandbox_rebuild_locks.clear()
     _sandbox_direct_skills_fingerprints.clear()
+    _sandbox_active_exec_counts.clear()
+    _sandbox_deferred_close.clear()
+    _terminal_skills_scope_cache.clear()
     _docker_self_mount_source_cache.clear()
 
 
@@ -9855,32 +10611,95 @@ async def exec_k8s_workspace_command(
         )
 
     # 与 Docker 终端一致：技能集合过期（禁用/下架/白名单调整）时拒绝在这台 Pod 里执行
+    target_workspace_id = (
+        str(
+            getattr(workspace, "_platform_workspace_id", None)
+            or getattr(workspace, "workspace_id", None)
+            or ""
+        ).strip()
+        if workspace is not None
+        else ""
+    ) or pod_name
     stale = await _conversation_stale_skills_snapshot(
         root=root,
         user_key=user_key,
         conversation_id=conversation_id,
         policy=SANDBOX_POLICY_K8S,
         user_info=user_info,
+        container_workspace_id=target_workspace_id,
     )
     if stale is not None:
-        from app.services.ai.runtime.agentscope.k8s_workspace import K8sSandboxUnavailableError
-
-        stale_key, _stale_paths = stale
-        await _evict_sandbox_cache_entry(stale_key, reason="terminal_k8s_skills_stale")
-        raise K8sSandboxUnavailableError(
-            "K8s sandbox skills snapshot is stale",
-            reason_code="k8s_sandbox_skills_stale",
-            user_message=(
-                "该沙箱的技能集合已变更（技能被禁用/下架或白名单调整），已重置沙箱。"
-                "请先发送一条消息拉起新沙箱，再使用终端。"
-            ),
+        from app.services.ai.runtime.agentscope.k8s_workspace import (
+            K8sSandboxUnavailableError,
+            read_k8s_sandbox_pod,
         )
+
+        stale_key, expected_paths = stale
+        ref_sandbox_key = _conversation_sandbox_cache_key(
+            root=root,
+            user_key=user_key,
+            conversation_id=conversation_id,
+            policy=SANDBOX_POLICY_K8S,
+        )
+        owned_by_conversation = (
+            ref_sandbox_key is not None and stale_key == ref_sandbox_key
+        )
+        switched_to_expected = False
+        if not owned_by_conversation:
+            expected_wid = _sandbox_workspace_id(user_key, expected_paths)
+            expected_pod = _k8s_pod_name(expected_wid)
+            if expected_pod and expected_pod != pod_name:
+                try:
+                    exp_info = await read_k8s_sandbox_pod(
+                        namespace=namespace, pod_name=expected_pod
+                    )
+                    if (
+                        exp_info.get("available")
+                        and exp_info.get("found")
+                        and not exp_info.get("deleting")
+                        and exp_info.get("phase") == "Running"
+                    ):
+                        pod_name = expected_pod
+                        target_workspace_id = expected_wid
+                        switched_to_expected = True
+                except Exception:  # noqa: BLE001
+                    pass
+        if not switched_to_expected:
+            if owned_by_conversation:
+                busy = _sandbox_has_active_exec(stale_key)
+                await _evict_sandbox_cache_entry(
+                    stale_key, reason="terminal_k8s_skills_stale"
+                )
+                detail_msg = (
+                    "旧沙箱仍有任务在运行未强制中断。"
+                    if busy
+                    else "已重置沙箱。"
+                )
+            else:
+                # 未知归属 Pod（可能是其它白名单智能体 Pod、重启前运行中 Pod、或登记 Pod 被外删后的回退旧 Pod）：
+                # 只拒绝进入，绝不误删。
+                detail_msg = "当前会话尚未启动匹配最新技能集合的沙箱。"
+            raise K8sSandboxUnavailableError(
+                "K8s sandbox skills snapshot is stale",
+                reason_code="k8s_sandbox_skills_stale",
+                user_message=(
+                    f"{_describe_stale_skill_change(stale_key, expected_paths)}"
+                    f"{detail_msg}请先发送一条消息拉起新沙箱，再使用终端。"
+                ),
+            )
 
     from app.services.ai.runtime.agentscope.k8s_workspace import exec_k8s_sandbox_command
 
     # 终端里的一条命令同样可能跑很久：此前只在命令结束后才刷新活跃时间，执行期间
     # 沙箱处于「看起来空闲」状态，会被 reaper 关掉（用户看到终端被踢）。
+    exact_exec_cache_key = _resolve_exact_sandbox_cache_key_for_exec(
+        root=root,
+        user_key=user_key,
+        target_workspace_id=target_workspace_id,
+        policy=SANDBOX_POLICY_K8S,
+    )
     async with _sandbox_activity_heartbeat(
+        cache_key=exact_exec_cache_key,
         sandbox_user_key=user_key,
         policy=SANDBOX_POLICY_K8S,
     ):

@@ -208,7 +208,16 @@ async def _run_docker_script(
             script_path=sandbox_script_path,
             pid_file=pid_file,
         )
+        # 尽量绑定到精确的沙箱缓存键：只传 user_key 会给该用户**所有**沙箱记活跃计数，
+        # 连带把「技能内容变更时暂缓同名重建」的窗口拖长到无关沙箱结束。
+        exact_cache_key = sandbox_workspace._resolve_exact_sandbox_cache_key_for_exec(
+            root=root,
+            user_key=user_key,
+            target_workspace_id=_name,
+            policy="docker",
+        )
         async with sandbox_workspace._sandbox_activity_heartbeat(
+            cache_key=exact_cache_key,
             sandbox_user_key=user_key,
             policy="docker",
         ):
@@ -410,7 +419,24 @@ async def _run_k8s_script(
     )
     wrapped = command[2]
 
+    # 同 Docker 分支：能拿到精确沙箱键时只给这一台记活跃，拿不到才退回按 user_key 匹配。
+    target_workspace_id = (
+        str(
+            getattr(workspace, "_platform_workspace_id", None)
+            or getattr(workspace, "workspace_id", None)
+            or ""
+        ).strip()
+        if workspace is not None
+        else ""
+    ) or pod_name
+    exact_cache_key = sandbox_workspace._resolve_exact_sandbox_cache_key_for_exec(
+        root=root,
+        user_key=user_key,
+        target_workspace_id=target_workspace_id,
+        policy="k8s",
+    )
     async with sandbox_workspace._sandbox_activity_heartbeat(
+        cache_key=exact_cache_key,
         sandbox_user_key=user_key,
         policy="k8s",
     ):
