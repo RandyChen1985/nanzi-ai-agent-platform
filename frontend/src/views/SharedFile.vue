@@ -34,74 +34,215 @@
       />
     </div>
 
-    <!-- 可在线预览：品牌条 + 文件头 + 预览工具条 + 预览区 + 页脚 -->
-    <div v-else-if="isInlinePreview" class="flex h-screen flex-col">
-      <div class="shrink-0 border-b border-gray-200 bg-white">
-        <ShareBrandBar>
-          <template #actions>
-            <button type="button" class="share-tool" @click="copyLink">
-              {{ copied === 'link' ? '已复制' : '复制链接' }}
-            </button>
-          </template>
-        </ShareBrandBar>
-      </div>
+    <!-- 可在线预览：可折叠顶部条（单行） + 折叠浮层 + 预览区 + 页脚 -->
+    <div v-else-if="isInlinePreview" class="relative flex h-screen flex-col">
+      <!-- 顶部单行条：品牌 / 文件名 / 元信息 / 下载 / 收起 / 更多；可折叠成浮层 -->
+      <div
+        class="shrink-0 overflow-hidden bg-white transition-all duration-200"
+        :class="
+          headerFolded
+            ? 'max-h-0 border-b border-transparent opacity-0'
+            : 'max-h-[52px] border-b border-gray-200 opacity-100'
+        "
+      >
+        <div class="flex h-[52px] items-center gap-2.5 px-3">
+          <img
+            v-if="branding.icon_url"
+            :src="branding.icon_url"
+            alt=""
+            class="h-[18px] w-[18px] shrink-0 rounded-[5px]"
+          />
+          <span
+            v-else
+            class="h-[18px] w-[18px] shrink-0 rounded-[5px] bg-primary/15"
+            aria-hidden="true"
+          ></span>
 
-      <header class="flex shrink-0 items-center gap-3 border-b border-gray-200 bg-white px-4 pb-2.5 pt-1">
-        <span class="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] bg-gray-100 text-[16px]">{{ fileGlyph }}</span>
-        <div class="min-w-0 flex-1">
-          <p class="truncate text-[14px] font-extrabold text-gray-900" :title="meta?.file_name">{{ meta?.file_name }}</p>
-          <div class="mt-1 flex flex-wrap items-center gap-1.5">
-            <span class="share-chip">{{ kindLabel }}</span>
-            <span v-if="sizeLabel" class="share-chip">{{ sizeLabel }}</span>
-            <span v-if="meta?.owner_display" class="share-chip">由 {{ meta.owner_display }} 分享</span>
-            <span
-              v-if="meta?.expires_at"
-              class="share-chip"
-              :class="{ 'share-chip-warn': expirySoon }"
-              :title="`失效时间 ${expiryAbsoluteLabel}`"
-            >⏳ {{ expiryLeftLabel }}</span>
-            <span v-else class="share-chip">永久有效</span>
+          <div class="min-w-0 flex-1">
+            <p
+              class="truncate text-[13.5px] font-extrabold leading-[1.3] text-gray-900"
+              :title="meta?.file_name"
+            >
+              {{ meta?.file_name }}
+            </p>
+            <p class="mt-0.5 flex items-center gap-1.5 truncate text-[10.5px] leading-[1.2] text-gray-400">
+              <span class="shrink-0">{{ kindLabel }}</span>
+              <template v-if="sizeLabel">
+                <span class="shrink-0 text-gray-300">·</span>
+                <span class="shrink-0">{{ sizeLabel }}</span>
+              </template>
+              <template v-if="meta?.owner_display">
+                <span class="hidden shrink-0 text-gray-300 sm:inline">·</span>
+                <span class="hidden max-w-[180px] truncate sm:inline">由 {{ meta.owner_display }} 分享</span>
+              </template>
+              <span class="shrink-0 text-gray-300">·</span>
+              <span
+                class="shrink-0"
+                :class="expirySoon ? 'font-bold text-amber-600' : ''"
+                :title="`失效时间 ${expiryAbsoluteLabel}`"
+              >⏳ {{ expiryLeftLabel }}</span>
+              <span
+                v-if="previewNotice"
+                class="shrink-0 rounded bg-amber-50 px-1.5 py-px text-[9.5px] font-bold text-amber-700"
+                :title="previewNotice"
+              >{{ previewNotice }}</span>
+            </p>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              class="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11.5px] font-bold text-white"
+              @click="startDownload"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                <path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14" />
+              </svg>
+              下载
+            </button>
+            <button
+              type="button"
+              class="share-tool"
+              title="收起顶部栏，沉浸查看"
+              aria-label="收起顶部栏"
+              @click="toggleHeaderFold"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M6 15l6-6 6 6" /><path d="M4 20h16" />
+              </svg>
+            </button>
+            <div class="relative" data-share-menu>
+              <button
+                type="button"
+                class="share-tool"
+                aria-label="更多操作"
+                aria-haspopup="menu"
+                @click.stop="menuOpen = !menuOpen"
+              >
+                ⋮
+              </button>
+              <div
+                v-if="menuOpen"
+                class="absolute right-0 top-full z-30 mt-1 w-[204px] rounded-xl border border-gray-200 bg-white p-1 shadow-xl"
+              >
+                <p v-if="previewSummary" class="px-2 pb-1 pt-1 text-[10px] text-gray-400">{{ previewSummary }}</p>
+                <button type="button" class="share-menu-item" @click="copyLink(); menuOpen = false">
+                  {{ copied === 'link' ? '已复制' : '复制链接' }}
+                </button>
+                <button
+                  v-if="kind === 'html' || kind === 'pdf'"
+                  type="button"
+                  class="share-menu-item"
+                  @click="openInNewWindow(); menuOpen = false"
+                >在新窗口打开</button>
+                <template v-if="kind === 'image' || kind === 'svg'">
+                  <button type="button" class="share-menu-item" @click="imageActualSize = false; menuOpen = false">
+                    适应宽度
+                  </button>
+                  <button type="button" class="share-menu-item" @click="imageActualSize = true; menuOpen = false">
+                    原始尺寸
+                  </button>
+                </template>
+                <template v-if="kind === 'text'">
+                  <button type="button" class="share-menu-item" @click="stepTextScale(-1)">缩小字号</button>
+                  <button type="button" class="share-menu-item" @click="stepTextScale(1)">放大字号</button>
+                  <button type="button" class="share-menu-item" @click="copyFullText(); menuOpen = false">
+                    {{ copied === 'text' ? '已复制' : '复制全文' }}
+                  </button>
+                </template>
+                <button
+                  v-if="csvTruncated"
+                  type="button"
+                  class="share-menu-item"
+                  @click="startDownload(); menuOpen = false"
+                >下载完整文件</button>
+                <div class="my-1 h-px bg-gray-100"></div>
+                <p class="px-2 py-1 text-[10px] leading-relaxed text-gray-400">
+                  只读快照 · 冻结于 {{ shareCreatedAtLabel }}<br />
+                  <template v-if="meta?.expires_at">本链接将于 {{ expiryAbsoluteLabel }} 失效</template>
+                  <template v-else>永久有效</template>
+                </p>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="flex shrink-0 items-center gap-1.5">
-          <span
-            v-if="previewNotice"
-            class="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10.5px] font-bold text-amber-700"
-            :title="previewNotice"
-          >{{ previewNotice }}</span>
+      </div>
+
+      <!-- 折叠态浮层：左上文件胶囊（hover 详情）+ 右上操作胶囊；2 秒无操作自动变淡 -->
+      <template v-if="headerFolded">
+        <div
+          class="group absolute left-3 top-3 z-30 max-w-[calc(100%-1.5rem)] transition-opacity duration-200"
+          :class="headerIdle ? 'opacity-25 hover:opacity-100' : 'opacity-100'"
+        >
+          <div
+            class="flex items-center gap-2 rounded-[10px] border border-black/10 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur"
+          >
+            <img
+              v-if="branding.icon_url"
+              :src="branding.icon_url"
+              alt=""
+              class="h-4 w-4 shrink-0 rounded-[5px]"
+            />
+            <span v-else class="h-4 w-4 shrink-0 rounded-[5px] bg-primary/15" aria-hidden="true"></span>
+            <span class="max-w-[46vw] truncate text-[12px] font-extrabold text-gray-900">{{ meta?.file_name }}</span>
+            <span class="shrink-0 text-[10.5px] text-gray-400">
+              {{ kindLabel }}<template v-if="sizeLabel"> · {{ sizeLabel }}</template>
+            </span>
+          </div>
+          <div
+            class="absolute left-0 top-full mt-1.5 hidden w-[268px] rounded-[10px] border border-gray-200 bg-white p-2.5 text-[10.5px] leading-relaxed text-gray-500 shadow-lg group-hover:block"
+          >
+            <div class="flex gap-2">
+              <span class="w-[54px] shrink-0 text-gray-400">来源</span>
+              <span class="font-semibold text-gray-700">{{ brandName }}</span>
+            </div>
+            <div v-if="meta?.owner_display" class="mt-1 flex gap-2">
+              <span class="w-[54px] shrink-0 text-gray-400">分享人</span>
+              <span class="font-semibold text-gray-700">{{ meta.owner_display }}</span>
+            </div>
+            <div class="mt-1 flex gap-2">
+              <span class="w-[54px] shrink-0 text-gray-400">冻结于</span>
+              <span class="font-semibold text-gray-700">{{ shareCreatedAtLabel }}</span>
+            </div>
+            <div class="mt-1 flex gap-2">
+              <span class="w-[54px] shrink-0 text-gray-400">失效于</span>
+              <span class="font-semibold text-gray-700">{{
+                meta?.expires_at ? expiryAbsoluteLabel : '永久有效'
+              }}</span>
+            </div>
+            <p class="mt-1.5 border-t border-dashed border-gray-100 pt-1.5 text-gray-400">
+              只读快照：访客只能看和下载，不能改。
+            </p>
+          </div>
+        </div>
+
+        <div
+          class="absolute right-3 top-3 z-30 flex items-center gap-1 rounded-[10px] border border-black/10 bg-white/95 px-1.5 py-1 shadow-lg backdrop-blur transition-opacity duration-200"
+          :class="headerIdle ? 'opacity-25 hover:opacity-100' : 'opacity-100'"
+        >
+          <button type="button" class="share-tool" @click="copyLink">
+            {{ copied === 'link' ? '已复制' : '复制链接' }}
+          </button>
           <button
+            type="button"
             class="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11.5px] font-bold text-white"
             @click="startDownload"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
-              <path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14" />
-            </svg>
             下载
           </button>
+          <button
+            type="button"
+            class="share-tool"
+            title="展开顶部栏"
+            aria-label="展开顶部栏"
+            @click="toggleHeaderFold"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M6 9l6 6 6-6" /><path d="M4 20h16" />
+            </svg>
+          </button>
         </div>
-      </header>
-
-      <!-- 预览工具条：按类型给不同能力，避免工具塞进文件头 -->
-      <div class="flex shrink-0 items-center gap-1.5 border-b border-gray-200 bg-[#fbfcfe] px-4 py-1.5 text-[10.5px] text-gray-500">
-        <span class="truncate">{{ previewSummary }}</span>
-        <span class="ml-auto flex shrink-0 items-center gap-1.5">
-          <template v-if="kind === 'image' || kind === 'svg'">
-            <button type="button" class="share-tool" :class="{ 'share-tool-on': !imageActualSize }" @click="imageActualSize = false">适应宽度</button>
-            <button type="button" class="share-tool" :class="{ 'share-tool-on': imageActualSize }" @click="imageActualSize = true">原始尺寸</button>
-          </template>
-          <template v-else-if="kind === 'text'">
-            <button type="button" class="share-tool" @click="stepTextScale(-1)" aria-label="缩小字号">A−</button>
-            <button type="button" class="share-tool" @click="stepTextScale(1)" aria-label="放大字号">A+</button>
-            <button type="button" class="share-tool" @click="copyFullText">{{ copied === 'text' ? '已复制' : '复制全文' }}</button>
-          </template>
-          <template v-else-if="kind === 'html' || kind === 'pdf'">
-            <button type="button" class="share-tool" @click="openInNewWindow">在新窗口打开</button>
-          </template>
-          <template v-else-if="csvTruncated">
-            <button type="button" class="share-tool" @click="startDownload">下载完整文件</button>
-          </template>
-        </span>
-      </div>
+      </template>
 
       <div
         v-if="downloadHint"
@@ -342,6 +483,17 @@ const errorMessage = ref('')
 const downloadHint = ref('')
 const copied = ref('')
 
+/**
+ * 顶部条折叠（沉浸查看）：默认展开成 52px 单行条，收起后只剩左上文件胶囊 + 右上操作胶囊。
+ * 折叠是访问者的个人偏好，按浏览器记忆；自动变淡见 `armHeaderIdleGuard`。
+ */
+const HEADER_FOLDED_KEY = 'file_share_header_folded'
+const headerFolded = ref(false)
+/** 折叠后闲置：胶囊自动淡到 25%，鼠标回到顶部区域再恢复，减少对 PDF 阅读器工具栏的遮挡。 */
+const headerIdle = ref(false)
+const menuOpen = ref(false)
+let headerIdleTimer: number | null = null
+
 const textContent = ref('')
 const textLoading = ref(false)
 const textError = ref('')
@@ -486,6 +638,42 @@ function markError(message: string): void {
 
 function reloadPage(): void {
   window.location.reload()
+}
+
+function toggleHeaderFold(): void {
+  headerFolded.value = !headerFolded.value
+  menuOpen.value = false
+  try {
+    window.localStorage.setItem(HEADER_FOLDED_KEY, headerFolded.value ? '1' : '0')
+  } catch {
+    /* 隐私模式下 storage 不可用：仅本次会话生效 */
+  }
+  armHeaderIdleGuard()
+}
+
+/** 折叠态下 2 秒无操作就把浮层淡下去；鼠标回到顶部区域时重新计时。 */
+function armHeaderIdleGuard(): void {
+  if (headerIdleTimer !== null) {
+    window.clearTimeout(headerIdleTimer)
+    headerIdleTimer = null
+  }
+  headerIdle.value = false
+  if (!headerFolded.value) return
+  headerIdleTimer = window.setTimeout(() => {
+    headerIdle.value = true
+  }, 2000)
+}
+
+function onShellMouseMove(event: MouseEvent): void {
+  if (!headerFolded.value) return
+  if (event.clientY < 96) armHeaderIdleGuard()
+}
+
+function closeMenuOnOutsideClick(event: MouseEvent): void {
+  if (!menuOpen.value) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('[data-share-menu]')) return
+  menuOpen.value = false
 }
 
 async function copyLink(): Promise<void> {
@@ -743,6 +931,14 @@ let cleanupPageGuard: (() => void) | null = null
 
 onMounted(() => {
   cleanupPageGuard = installSharePageGuard()
+  try {
+    headerFolded.value = window.localStorage.getItem(HEADER_FOLDED_KEY) === '1'
+  } catch {
+    /* 隐私模式读不到就按默认展开走 */
+  }
+  armHeaderIdleGuard()
+  window.addEventListener('mousemove', onShellMouseMove)
+  document.addEventListener('click', closeMenuOnOutsideClick)
   void loadBranding()
   void boot()
 })
@@ -750,6 +946,12 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cleanupPageGuard?.()
   cleanupPageGuard = null
+  if (headerIdleTimer !== null) {
+    window.clearTimeout(headerIdleTimer)
+    headerIdleTimer = null
+  }
+  window.removeEventListener('mousemove', onShellMouseMove)
+  document.removeEventListener('click', closeMenuOnOutsideClick)
 })
 </script>
 
@@ -806,6 +1008,26 @@ onBeforeUnmount(() => {
   border-color: #1677ff;
   background: rgba(22, 119, 255, 0.08);
   color: #0958d9;
+}
+
+/* 顶部条「更多」菜单项：与 share-tool 的胶囊按钮区分开，做成整行可点 */
+.share-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.share-menu-item:hover {
+  background: #f1f5f9;
 }
 
 @media print {

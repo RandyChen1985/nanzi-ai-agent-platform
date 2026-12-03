@@ -682,8 +682,8 @@ async def list_accessible_directories() -> str:
             USER_SESSIONS_DIR_NAME,
             _resolve_docker_public_docs_source,
             resolve_sandbox_logical_root,
+            resolve_effective_sandbox_skill_layout,
             sandbox_policy_is_sandbox,
-            sandbox_skill_layout,
             sandbox_personal_skills_path,
             SANDBOX_POLICY_DOCKER,
             SANDBOX_POLICY_K8S,
@@ -728,7 +728,6 @@ async def list_accessible_directories() -> str:
             SANDBOX_POLICY_K8S,
         )
         personal_skills_container_path = sandbox_personal_skills_path(effective_policy)
-        skill_layout = sandbox_skill_layout(effective_policy)
         # 机读命名空间：几种沙箱的值必须可区分，否则模型在 K8s 下读到的执行环境仍是
         # "docker_sandbox"，容易做出错误的路径/工具推断。
         sandbox_namespace = (
@@ -743,6 +742,14 @@ async def list_accessible_directories() -> str:
         )
         user_key = resolve_workspace_user_key(user_id=resolved_user_id, user_name=resolved_user_name)
         user_host_workspace = get_user_private_workspace_root(user_info) or os.path.join(workspace_root, user_key)
+        # 技能布局按实际生效模式判定（直挂 -> flat；回退 .seed -> seed），避免回退时
+        # 目录清单仍误称平铺只读直挂。
+        skill_layout = await resolve_effective_sandbox_skill_layout(
+            effective_policy,
+            workspace_root=workspace_root,
+            user_key=user_key,
+            conversation_id=conversation_id,
+        )
 
         from app.utils.fs_paths import get_data_base_dir
         data_base = get_data_base_dir()
@@ -1054,7 +1061,13 @@ async def list_accessible_directories() -> str:
                     sandbox_skills_root if is_sandbox else None,
                 ),
                 "path_semantics": (
-                    "per_user_seeded_copy" if is_sandbox else "platform_directory"
+                    (
+                        "per_user_readonly_mounted"
+                        if skill_layout == "flat" and personal_skills_container_path
+                        else "per_user_seeded_copy"
+                    )
+                    if is_sandbox
+                    else "platform_directory"
                 ),
                 "permission": "read_only",
                 "category": "platform_global_skills",
@@ -1074,10 +1087,17 @@ async def list_accessible_directories() -> str:
                             "技能新增/修改/删除/禁用后会在下次沙箱启动时自动重建"
                             "（正在运行的沙箱不会立即刷新）。"
                             if skill_layout != "flat"
-                            else
-                            f"沙箱内通过 {sandbox_skills_root} 下的平铺副本访问"
-                            f"（形如 {sandbox_skills_root}/<skill_id>/SKILL.md，平铺副本，没有隐藏的种子模板子目录）；"
-                            "技能变更后会在下次沙箱启动时重新复制。"
+                            else (
+                                f"沙箱内按当前权限以只读方式平铺直挂在 {sandbox_skills_root} 下"
+                                f"（形如 {sandbox_skills_root}/<skill_id>/SKILL.md，没有隐藏的种子模板子目录；"
+                                "未授权或被禁用的技能不会挂载，技能变更后会自动切换最新沙箱视图）。"
+                                if personal_skills_container_path
+                                else (
+                                    f"沙箱内通过 {sandbox_skills_root} 下的平铺副本访问"
+                                    f"（形如 {sandbox_skills_root}/<skill_id>/SKILL.md，平铺副本，没有隐藏的种子模板子目录）；"
+                                    "技能变更后会在下次沙箱启动时重新复制。"
+                                )
+                            )
                         )
                         if is_sandbox
                         else (
@@ -1213,15 +1233,23 @@ async def list_accessible_directories() -> str:
                 "6. 严禁尝试访问或臆造其他用户的私有目录路径（系统底层安全沙箱会自动拦截）。",
                 (
                     (
-                        f"7. 注意两份 skills 的区别：公共技能库的 {sandbox_skills_root} 是按当前可用技能打包的副本"
-                        + (
-                            "（沿用 AgentScope 的 seed 布局，技能目录在其点开头的隐藏子目录 .seed/ 下，"
-                            f"仅在需要执行技能自带脚本时才用 Bash `ls -a {sandbox_skills_root}` 定位实际目录、"
-                            "不要假设固定子路径；技能变更后会在下次沙箱启动时自动重建，运行中的沙箱不会立即刷新）；"
-                            if skill_layout != "flat"
+                        (
+                            f"7. 注意两份 skills 的区别：公共技能库的 {sandbox_skills_root} 是按当前权限只读平铺直挂的目录"
+                            f"（形如 {sandbox_skills_root}/<skill_id>/SKILL.md，没有隐藏的种子模板子目录，"
+                            "未授权或被禁用的技能不会挂载）；"
+                            if skill_layout == "flat" and personal_skills_container_path
                             else (
-                                f"（平铺复制，形如 {sandbox_skills_root}/<skill_id>/SKILL.md，没有隐藏的种子模板子目录；"
-                                "技能变更后会在下次沙箱启动时重新复制）；"
+                                f"7. 注意两份 skills 的区别：公共技能库的 {sandbox_skills_root} 是按当前可用技能打包的副本"
+                                + (
+                                    "（沿用 AgentScope 的 seed 布局，技能目录在其点开头的隐藏子目录 .seed/ 下，"
+                                    f"仅在需要执行技能自带脚本时才用 Bash `ls -a {sandbox_skills_root}` 定位实际目录、"
+                                    "不要假设固定子路径；技能变更后会在下次沙箱启动时自动重建，运行中的沙箱不会立即刷新）；"
+                                    if skill_layout != "flat"
+                                    else (
+                                        f"（平铺复制，形如 {sandbox_skills_root}/<skill_id>/SKILL.md，没有隐藏的种子模板子目录；"
+                                        "技能变更后会在下次沙箱启动时重新复制）；"
+                                    )
+                                )
                             )
                         )
                         + (

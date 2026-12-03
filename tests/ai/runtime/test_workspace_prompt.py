@@ -159,7 +159,7 @@ def test_workspace_prompt_local_points_skills_at_backend_path():
 
 
 def test_workspace_prompt_sandbox_points_skills_at_workspace_copy():
-    """Docker/K8s：Bash 用 /workspace/skills 副本，且与文件工具路径分开描述。"""
+    """Docker/K8s：Bash 用 /workspace/skills 平铺只读直挂，且与文件工具路径分开描述。"""
     from app.services.ai.agent_prompts import AgentServicePrompts
 
     prompt = AgentServicePrompts.session_workspace_sandbox_block(
@@ -170,12 +170,13 @@ def test_workspace_prompt_sandbox_points_skills_at_workspace_copy():
         logical_session_workdir="/workspace/sessions/conv-1",
         logical_docs_dir="/workspace/docs",
         logical_public_docs_dir="/workspace/public/docs",
+        sandbox_skill_layout="flat",
     )
 
     assert "/workspace/skills" in prompt
     assert "/workspace/personal-skills" in prompt
-    assert ".seed" in prompt
-    assert "只有需要执行技能自带脚本时才" in prompt
+    assert "只读方式平铺挂载" in prompt
+    assert ".seed" not in prompt
     assert "read_skill_instruction(skill_id)" in prompt
     # 沙箱 Bash 看不到后端技能根，提示词不得把它当成可访问路径
     assert "/app/data/skills" not in prompt
@@ -302,18 +303,30 @@ async def test_append_local_workspace_prompt_uses_backend_skill_path(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_append_k8s_workspace_prompt_uses_sandbox_skill_path(monkeypatch):
+async def test_append_k8s_workspace_prompt_uses_sandbox_skill_path(monkeypatch, tmp_path):
+    data_root = tmp_path / "data"
+    public_skills = data_root / "skills"
+    public_skills.mkdir(parents=True)
+    ws_root = data_root / "agent_workspaces"
+    ws_root.mkdir(parents=True)
+
     async def _root():
-        return "/app/data/agent_workspaces"
+        return str(ws_root)
 
     async def _config(key, default=None):
-        return "k8s" if key == "sandbox_policy" else default
+        if key == "sandbox_policy":
+            return "k8s"
+        if key == "sandbox_k8s_existing_pvc":
+            return "nanzi-ai-agent-data"
+        return default
 
     monkeypatch.setattr(
         "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root",
         _root,
     )
     monkeypatch.setattr("app.services.config_service.ConfigService.get", _config)
+    monkeypatch.setattr("app.utils.fs_access.get_platform_skills_root", lambda: str(public_skills))
+    monkeypatch.setattr("app.utils.fs_paths.get_data_base_dir", lambda: str(data_root))
 
     result = await append_session_workspace_sandbox_to_system_prompt(
         "Base prompt",
@@ -324,7 +337,8 @@ async def test_append_k8s_workspace_prompt_uses_sandbox_skill_path(monkeypatch):
 
     assert "/workspace/skills" in result
     assert "/workspace/personal-skills" in result
-    assert ".seed" in result
+    assert "只读方式平铺挂载" in result
+    assert ".seed" not in result
     # K8s 适配器固定挂载 subPath docs，提示词必须与目录清单一致地说已挂载
     assert "/workspace/public/docs" in result
     assert "公共 docs 未挂载" not in result

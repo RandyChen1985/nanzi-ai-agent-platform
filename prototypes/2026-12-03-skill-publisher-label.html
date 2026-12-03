@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="交互原型" />
+  <title>技能工作台 · 平台技能发布人标签与列表状态徽章原型</title>
+  <style>
+    :root {
+      --primary: #1677ff;
+      --primary-dark: #0958d9;
+      --primary-soft: rgba(22, 119, 255, 0.08);
+      --primary-soft-2: rgba(22, 119, 255, 0.12);
+      --page-bg: #f5f7fa;
+      --surface: #ffffff;
+      --gray-50: #f9fafb;
+      --gray-100: #f3f4f6;
+      --gray-200: #e5e7eb;
+      --gray-300: #d1d5db;
+      --gray-400: #9ca3af;
+      --gray-500: #6b7280;
+      --gray-600: #4b5563;
+      --gray-700: #374151;
+      --gray-800: #1f2937;
+      --gray-900: #111827;
+      --emerald: #047857;
+      --emerald-bg: #d1fae5;
+      --emerald-soft: #ecfdf5;
+      --red: #b91c1c;
+      --red-bg: #fee2e2;
+      --red-soft: #fef2f2;
+      --amber: #b45309;
+      --amber-bg: #fef3c7;
+      --orange: #c2410c;
+      --orange-bg: #ffedd5;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+
+    /* hidden 属性会被 .grid { display: grid } 之类的类覆盖，这里强制生效 */
+    [hidden] { display: none !important; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      background: var(--page-bg);
+      color: var(--gray-900);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button { font: inherit; cursor: pointer; }
+
+    .app { max-width: 1440px; margin: 0 auto; padding: 20px 28px 72px; }
+
+    /* ---------- 顶栏 ---------- */
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--gray-200);
+      padding: 12px 28px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #1677ff, #4f46e5);
+      color: #fff; display: grid; place-items: center;
+      font-weight: 700; font-size: 16px;
+    }
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 650; }
+    .brand p { margin: 1px 0 0; font-size: 12px; color: var(--gray-500); }
+
+    .topbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .segmented {
+      display: inline-flex; padding: 3px;
+      background: var(--gray-100);
+      border: 1px solid var(--gray-200);
+      border-radius: 10px; gap: 2px;
+    }
+    .segmented button {
+      border: 0; background: transparent;
+      color: var(--gray-500);
+      padding: 6px 13px; border-radius: 8px;
+      font-size: 12.5px; font-weight: 550; white-space: nowrap;
+    }
+    .segmented button.active { background: #fff; color: var(--gray-900); box-shadow: var(--shadow-sm); }
+
+    /* ---------- 说明 ---------- */
+    .proto-note {
+      border: 1px dashed #f59e0b;
+      background: #fffdf5;
+      border-radius: 10px;
+      padding: 11px 14px;
+      font-size: 12.5px;
+      color: #7c5a12;
+      line-height: 1.75;
+      margin-bottom: 16px;
+    }
+    .proto-note b { color: #713f12; }
+    .proto-note code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      background: #fef3c7;
+      border-radius: 4px;
+      padding: 0 4px;
+    }
+
+    .proto-tag {
+      display: inline-flex; align-items: center;
+      border: 1px dashed #f59e0b;
+      background: #fffbeb;
+      color: #b45309;
+      border-radius: 5px;
+      padding: 0 4px;
+      font-size: 9px;
+      font-weight: 700;
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+
+    /* ---------- 一级 Tab ---------- */
+    .tabs {
+      display: flex; align-items: center;
+      border-bottom: 1px solid var(--gray-200);
+      margin-bottom: 16px;
+      overflow-x: auto;
+    }
+    .tab {
+      display: flex; align-items: center; gap: 8px;
+      border: 0; border-bottom: 2px solid transparent;
+      background: transparent;
+      padding: 10px 16px;
+      font-size: 14px; font-weight: 500;
+      color: var(--gray-500);
+      white-space: nowrap;
+    }
+    .tab:hover { color: var(--gray-700); }
+    .tab.active { border-bottom-color: var(--primary); color: var(--primary); font-weight: 600; }
+    .tab .count {
+      font-size: 10px; font-weight: 600;
+      padding: 1px 6px; border-radius: 999px;
+      background: var(--gray-100); color: var(--gray-500);
+    }
+    .tab.active .count { background: var(--primary-soft-2); color: var(--primary); }
+
+    /* ---------- 工具栏 ---------- */
+    .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .search { position: relative; flex: 1; min-width: 240px; }
+    .search svg {
+      position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
+      width: 16px; height: 16px; color: var(--gray-400); pointer-events: none;
+    }
+    .search input {
+      width: 100%;
+      border: 1px solid var(--gray-300);
+      border-radius: 8px;
+      background: #fff;
+      padding: 10px 14px 10px 36px;
+      font: inherit; font-size: 14px; color: var(--gray-900);
+      box-shadow: var(--shadow-sm); outline: 0;
+    }
+    .search input::placeholder { color: var(--gray-400); }
+
+    .seg { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--gray-300); background: rgba(229, 231, 235, .6); border-radius: 8px; padding: 2px; }
+    .seg button {
+      border: 0; border-radius: 6px; background: transparent;
+      padding: 6px 10px; font-size: 12px; font-weight: 500; color: var(--gray-500);
+    }
+    .seg button.on { background: #fff; border: 1px solid var(--gray-200); color: var(--primary); font-weight: 600; box-shadow: var(--shadow-sm); }
+
+    .btn-primary {
+      display: inline-flex; align-items: center; gap: 6px;
+      border: 0; border-radius: 8px;
+      background: var(--primary); color: #fff;
+      padding: 9px 14px; font-size: 13px; font-weight: 700;
+      box-shadow: 0 2px 6px rgba(22, 119, 255, .25);
+    }
+
+    /* ---------- 卡片 ---------- */
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+    .card {
+      background: #fff; border: 1px solid var(--gray-200); border-radius: 12px;
+      padding: 20px; display: flex; flex-direction: column;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    .card:hover { border-color: var(--gray-300); box-shadow: var(--shadow-md); }
+
+    .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .card-id-wrap { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+    .skill-mark {
+      width: 36px; height: 36px; flex: none; border-radius: 8px;
+      background: var(--primary-soft-2); color: var(--primary);
+      display: grid; place-items: center;
+    }
+    .skill-mark svg { width: 20px; height: 20px; }
+
+    .card-titles { min-width: 0; }
+    .name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .skill-name { margin: 0; font-size: 16px; font-weight: 700; color: var(--gray-800); }
+    .badge {
+      display: inline-flex; align-items: center;
+      border-radius: 999px; padding: 1px 6px;
+      font-size: 9px; font-weight: 600; white-space: nowrap;
+    }
+    .badge.platform { background: var(--primary-soft-2); color: var(--primary-dark); }
+    .badge.personal { background: var(--emerald-bg); color: var(--emerald); }
+
+    .skill-id {
+      margin: 3px 0 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10px; color: var(--gray-400);
+      letter-spacing: .6px; text-transform: uppercase;
+    }
+
+    /* 新增：发布人标签 */
+    .publisher {
+      display: inline-flex; align-items: center; gap: 4px;
+      margin: 5px 0 0;
+      font-size: 11px;
+      color: var(--gray-600);
+      background: var(--gray-100);
+      border: 1px solid var(--gray-200);
+      border-radius: 6px;
+      padding: 1px 7px;
+      max-width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .publisher svg { width: 12px; height: 12px; flex: none; color: var(--gray-400); }
+    .publisher b { font-weight: 600; color: var(--gray-700); }
+
+    .card-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+    .switch { width: 28px; height: 16px; border-radius: 999px; background: var(--primary); position: relative; flex: none; }
+    .switch::after {
+      content: ''; position: absolute; top: 2px; left: 2px;
+      width: 12px; height: 12px; border-radius: 50%;
+      background: #fff; border: 1px solid var(--gray-300); transform: translateX(12px);
+    }
+    .more-btn { border: 0; background: transparent; width: 28px; height: 28px; border-radius: 8px; color: var(--gray-400); display: grid; place-items: center; padding: 0; }
+    .more-btn:hover { background: var(--gray-100); color: var(--gray-600); }
+    .more-btn svg { width: 16px; height: 16px; }
+
+    .card-desc {
+      margin: 14px 0 0;
+      font-size: 14px; line-height: 1.65; color: var(--gray-500);
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .group-pill {
+      align-self: flex-start; margin-top: 8px;
+      border: 1px solid rgba(22, 119, 255, .1);
+      background: rgba(22, 119, 255, .05);
+      color: var(--primary-dark);
+      border-radius: 999px; padding: 1px 8px;
+      font-size: 10px; font-weight: 600;
+    }
+    .card-foot {
+      margin-top: 18px; padding-top: 12px;
+      border-top: 1px solid var(--gray-100);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; color: var(--gray-400);
+    }
+
+    /* ---------- 表格 ---------- */
+    .table-wrap { background: #fff; border: 1px solid var(--gray-200); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow-sm); }
+    .table { width: 100%; border-collapse: collapse; text-align: left; }
+    .table thead { background: rgba(249, 250, 251, .8); }
+    .table th {
+      padding: 12px 16px; font-size: 11px; font-weight: 700;
+      letter-spacing: .5px; text-transform: uppercase;
+      color: var(--gray-500); white-space: nowrap;
+    }
+    .table td { padding: 12px 16px; font-size: 14px; border-top: 1px solid var(--gray-200); vertical-align: middle; }
+    .table tbody tr:hover { background: rgba(22, 119, 255, .03); }
+    .table .center { text-align: center; }
+
+    .row-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 700; color: var(--gray-900); }
+    .row-desc { margin-top: 2px; font-size: 12px; color: var(--gray-500); }
+    .row-meta { margin-top: 2px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--gray-400); }
+
+    /* 新增：表格里的发布人单元格 */
+    .cell-publisher { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--gray-700); }
+    .cell-publisher .avatar {
+      width: 22px; height: 22px; border-radius: 50%;
+      background: var(--primary-soft-2); color: var(--primary-dark);
+      display: grid; place-items: center;
+      font-size: 10px; font-weight: 700; flex: none;
+    }
+    .cell-publisher .sub { display: block; font-size: 10px; color: var(--gray-400); }
+
+    .status-pill {
+      display: inline-flex; border-radius: 999px;
+      padding: 1px 8px; font-size: 10px; font-weight: 600; white-space: nowrap;
+    }
+    .status-pill.published { background: var(--primary-soft-2); color: var(--primary-dark); }
+    .status-pill.pending { background: var(--amber-bg); color: var(--amber); }
+    .status-pill.rejected { background: var(--red-bg); color: var(--red); }
+    .status-pill.revoked { background: var(--orange-bg); color: var(--orange); }
+    .status-pill.none { background: transparent; color: var(--gray-400); border: 1px dashed var(--gray-300); }
+
+    .row-actions { display: flex; align-items: center; justify-content: center; gap: 8px; }
+    .btn-outline {
+      border: 1px solid rgba(22, 119, 255, .2);
+      background: #fff;
+      border-radius: 8px; padding: 5px 10px;
+      font-size: 12px; font-weight: 600; color: var(--primary);
+    }
+    .btn-outline:hover { background: var(--primary-soft); }
+
+    .empty-hint { padding: 40px 20px; text-align: center; color: var(--gray-400); font-size: 13px; }
+
+    /* ---------- 实现说明 ---------- */
+    .impl {
+      margin-top: 20px;
+      background: #fff;
+      border: 1px solid var(--gray-200);
+      border-radius: 12px;
+      padding: 14px 18px;
+      font-size: 12.5px; line-height: 1.8; color: var(--gray-600);
+    }
+    .impl h3 { margin: 0 0 4px; font-size: 13px; font-weight: 700; color: var(--gray-900); }
+    .impl ul { margin: 6px 0 0; padding-left: 18px; }
+    .impl code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; background: var(--gray-100);
+      border: 1px solid var(--gray-200); border-radius: 4px; padding: 0 4px;
+    }
+
+    @media (max-width: 1200px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">技</div>
+      <div>
+        <h1>技能工作台 · 发布归属</h1>
+        <p>平台技能标「由谁发布」，个人技能列表视图补发布状态</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="segmented" id="viewSwitch">
+        <button type="button" data-view="platform" class="active">平台技能</button>
+        <button type="button" data-view="personal">我的技能（列表视图）</button>
+      </div>
+      <div class="segmented" id="copySwitch">
+        <button type="button" data-copy="a" class="active">文案 A：平台版 v1</button>
+        <button type="button" data-copy="b">文案 B：已发布 v1</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="app">
+    <div class="proto-note">
+      <b>两处改动</b>：① 平台技能列表/卡片增加「由 林晓 发布」标签（数据来自
+      <code>skill_publications.source_user_id</code>，hover 显示审核人与发布时间）；
+      ② 「我的技能」的<strong>桌面列表视图</strong>补发布状态列——现在只有卡片视图有徽章，切到列表就看不出来了。
+      <br />
+      个人技能的徽章文案可切换 A/B 两种口径，右边按钮切一下看哪种更直白。
+    </div>
+
+    <!-- ================= 平台技能 ================= -->
+    <section id="panelPlatform">
+      <div class="tabs">
+        <button type="button" class="tab active">平台技能 <span class="count">12</span></button>
+        <button type="button" class="tab">我的技能 <span class="count">3</span></button>
+        <button type="button" class="tab">待审核 <span class="count">1</span></button>
+        <button type="button" class="tab">已发布 <span class="count">2</span></button>
+      </div>
+
+      <div class="toolbar">
+        <div class="search">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+          <input type="search" placeholder="搜索技能名称、ID 或描述..." />
+        </div>
+        <div class="seg">
+          <button type="button" class="on" id="cardViewBtn">卡片</button>
+          <button type="button" id="tableViewBtn">列表</button>
+        </div>
+        <button type="button" class="btn-primary">
+          <svg style="width:15px;height:15px" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 4v16m8-8H4" /></svg>
+          新建技能
+        </button>
+      </div>
+
+      <!-- 卡片视图 -->
+      <div class="grid" id="platformCards">
+        <div class="card">
+          <div class="card-top">
+            <div class="card-id-wrap">
+              <span class="skill-mark">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
+              </span>
+              <div class="card-titles">
+                <div class="name-row">
+                  <h3 class="skill-name">报表助手</h3>
+                  <span class="badge platform">平台</span>
+                </div>
+                <p class="skill-id">ID: report-helper</p>
+                <p class="publisher" title="作者：林晓 · 审核：周敏 · 发布于 2026-11-12 09:30">
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
+                  由 <b>林晓</b> 发布
+                  <span class="proto-tag">新增</span>
+                </p>
+              </div>
+            </div>
+            <div class="card-actions">
+              <span class="switch"></span>
+              <button type="button" class="more-btn" aria-label="更多操作">
+                <svg fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+              </button>
+            </div>
+          </div>
+          <p class="card-desc">把自然语言需求转成 SQL 并生成带图表的分析报表，内部常用于运营周会取数。</p>
+          <span class="group-pill">数据分析</span>
+          <div class="card-foot"><span>绑定 2 个智能体</span><span>11/12 09:30</span></div>
+        </div>
+
+        <div class="card">
+          <div class="card-top">
+            <div class="card-id-wrap">
+              <span class="skill-mark">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
+              </span>
+              <div class="card-titles">
+                <div class="name-row">
+                  <h3 class="skill-name">周报摘要</h3>
+                  <span class="badge platform">平台</span>
+                </div>
+                <p class="skill-id">ID: weekly-digest</p>
+                <p class="publisher" title="作者：林晓 · 审核：周敏 · 发布于 2026-11-18 10:22">
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
+                  由 <b>林晓</b> 发布
+                  <span class="proto-tag">新增</span>
+                </p>
+              </div>
+            </div>
+            <div class="card-actions">
+              <span class="switch"></span>
+              <button type="button" class="more-btn" aria-label="更多操作">
+                <svg fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+              </button>
+            </div>
+          </div>
+          <p class="card-desc">聚合本周任务与会议纪要，自动生成结构化周报草稿。</p>
+          <span class="group-pill">文档处理</span>
+          <div class="card-foot"><span>绑定 1 个智能体</span><span>11/18 10:22</span></div>
+        </div>
+
+        <div class="card">
+          <div class="card-top">
+            <div class="card-id-wrap">
+              <span class="skill-mark">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
+              </span>
+              <div class="card-titles">
+                <div class="name-row">
+                  <h3 class="skill-name">合同审阅</h3>
+                  <span class="badge platform">平台</span>
+                </div>
+                <p class="skill-id">ID: contract-review</p>
+                <p class="publisher" title="作者：赵一鸣 · 审核：周敏 · 发布于 2026-11-21 09:40">
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
+                  由 <b>赵一鸣</b> 发布
+                  <span class="proto-tag">新增</span>
+                </p>
+              </div>
+            </div>
+            <div class="card-actions">
+              <span class="switch"></span>
+              <button type="button" class="more-btn" aria-label="更多操作">
+                <svg fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+              </button>
+            </div>
+          </div>
+          <p class="card-desc">按公司模板逐条核对合同条款，标出偏离项与风险等级。</p>
+          <span class="group-pill">法务</span>
+          <div class="card-foot"><span>未绑定</span><span>11/21 09:40</span></div>
+        </div>
+      </div>
+
+      <!-- 列表视图 -->
+      <div class="table-wrap" id="platformTable" hidden>
+        <table class="table">
+          <thead>
+            <tr>
+              <th style="width:34%">技能名称与描述</th>
+              <th style="width:16%">发布人 <span class="proto-tag">新增</span></th>
+              <th class="center" style="width:10%">绑定</th>
+              <th class="center" style="width:13%">更新时间</th>
+              <th class="center" style="width:15%">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <div class="row-name">报表助手 <span class="badge platform">平台</span></div>
+                <div class="row-desc">把自然语言需求转成 SQL 并生成带图表的分析报表。</div>
+                <div class="row-meta">data/skills/report-helper</div>
+              </td>
+              <td>
+                <div class="cell-publisher">
+                  <span class="avatar">林</span>
+                  <span>林晓<span class="sub">11/12 发布</span></span>
+                </div>
+              </td>
+              <td class="center">2</td>
+              <td class="center" style="font-size:12px;color:var(--gray-500)">2026/11/12 09:30</td>
+              <td class="center"><div class="row-actions"><button type="button" class="btn-outline">配置</button></div></td>
+            </tr>
+            <tr>
+              <td>
+                <div class="row-name">周报摘要 <span class="badge platform">平台</span></div>
+                <div class="row-desc">聚合本周任务与会议纪要，自动生成结构化周报草稿。</div>
+                <div class="row-meta">data/skills/weekly-digest</div>
+              </td>
+              <td>
+                <div class="cell-publisher">
+                  <span class="avatar">林</span>
+                  <span>林晓<span class="sub">11/18 发布</span></span>
+                </div>
+              </td>
+              <td class="center">1</td>
+              <td class="center" style="font-size:12px;color:var(--gray-500)">2026/11/18 10:22</td>
+              <td class="center"><div class="row-actions"><button type="button" class="btn-outline">配置</button></div></td>
+            </tr>
+            <tr>
+              <td>
+                <div class="row-name">合同审阅 <span class="badge platform">平台</span></div>
+                <div class="row-desc">按公司模板逐条核对合同条款，标出偏离项与风险等级。</div>
+                <div class="row-meta">data/skills/contract-review</div>
+              </td>
+              <td>
+                <div class="cell-publisher">
+                  <span class="avatar">赵</span>
+                  <span>赵一鸣<span class="sub">11/21 发布</span></span>
+                </div>
+              </td>
+              <td class="center">0</td>
+              <td class="center" style="font-size:12px;color:var(--gray-500)">2026/11/21 09:40</td>
+              <td class="center"><div class="row-actions"><button type="button" class="btn-outline">配置</button></div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ================= 我的技能（列表视图） ================= -->
+    <section id="panelPersonal" hidden>
+      <div class="tabs">
+        <button type="button" class="tab">平台技能 <span class="count">12</span></button>
+        <button type="button" class="tab active">我的技能 <span class="count">3</span></button>
+        <button type="button" class="tab">待审核 <span class="count">1</span></button>
+        <button type="button" class="tab">已发布 <span class="count">2</span></button>
+      </div>
+
+      <div class="toolbar">
+        <div class="search">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+          <input type="search" placeholder="搜索技能名称、ID 或描述..." />
+        </div>
+        <div class="seg">
+          <button type="button">卡片</button>
+          <button type="button" class="on">列表</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th style="width:32%">技能名称与描述</th>
+              <th class="center" style="width:17%">发布状态 <span class="proto-tag">新增</span></th>
+              <th style="width:18%">路径</th>
+              <th class="center" style="width:12%">更新时间</th>
+              <th class="center" style="width:9%">启用</th>
+              <th class="center" style="width:12%">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <div class="row-name">报表助手 <span class="badge personal">个人</span></div>
+                <div class="row-desc">把自然语言需求转成 SQL 并生成带图表的分析报表。</div>
+              </td>
+              <td class="center">
+                <span class="status-pill revoked" data-label-a="已下架" data-label-b="已下架">已下架</span>
+                <div style="margin-top:4px;font-size:10px;color:var(--gray-400)">11/28 下架</div>
+              </td>
+              <td style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--gray-500)">skills/data-report-helper</td>
+              <td class="center" style="font-size:12px;color:var(--gray-500)">2026/11/28 16:42</td>
+              <td class="center">开启</td>
+              <td class="center"><div class="row-actions"><button type="button" class="btn-outline">配置</button></div></td>
+            </tr>
+            <tr>
+              <td>
+                <div class="row-name">周报摘要 <span class="badge personal">个人</span></div>
+                <div class="row-desc">聚合本周任务与会议纪要，自动生成结构化周报草稿。</div>
+              </td>
+              <td class="center">
+                <span class="status-pill published"
+                  data-label-a="平台版 v1 · 新版审核中"
+                  data-label-b="已发布 v1 · 新版审核中">平台版 v1 · 新版审核中</span>
+              </td>
+              <td style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--gray-500)">skills/weekly-digest</td>
+              <td class="center" style="font-size:12px;color:var(--gray-500)">2026/11/26 14:08</td>
+              <td class="center">开启</td>
+              <td class="center"><div class="row-actions"><button type="button" class="btn-outline">配置</button></div></td>
+            </tr>
+            <tr>
+              <td>
+                <div class="row-name">会议纪要 <span class="badge personal">个人</span></div>
+                <div class="row-desc">把会议录音转成待办清单与决策记录。</div>
+              </td>
+              <td class="center">
+                <span class="status-pill rejected" data-label-a="已驳回" data-label-b="已驳回">已驳回</span>
+                <div style="margin-top:4px;font-size:10px;color:var(--red)">缺少免责声明模板</div>
+              </td>
+              <td style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--gray-500)">skills/meeting-notes</td>
+              <td class="center" style="font-size:12px;color:var(--gray-500)">2026/11/25 09:15</td>
+              <td class="center">关闭</td>
+              <td class="center"><div class="row-actions"><button type="button" class="btn-outline">配置</button></div></td>
+            </tr>
+            <tr>
+              <td>
+                <div class="row-name">PDF 目录提取 <span class="badge personal">个人</span></div>
+                <div class="row-desc">从扫描版 PDF 里抽取章节标题，输出可跳转的目录结构。</div>
+              </td>
+              <td class="center">
+                <span class="status-pill none" data-label-a="未发布" data-label-b="未发布">未发布</span>
+              </td>
+              <td style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--gray-500)">skills/pdf-outline</td>
+              <td class="center" style="font-size:12px;color:var(--gray-500)">2026/11/22 15:47</td>
+              <td class="center">开启</td>
+              <td class="center"><div class="row-actions"><button type="button" class="btn-outline">配置</button></div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="empty-hint" style="padding-top:12px;text-align:left">
+        说明：未提交过的技能用虚线「未发布」占位，避免出现「不知道为什么这行是空的」。
+      </p>
+    </section>
+
+    <div class="impl">
+      <h3>实现说明（评审用，正式页面不出现）</h3>
+      <ul>
+        <li><b>发布人取谁</b>：取 <code>skill_publications.source_user_id</code>（技能作者），不是审核人；hover 提示里补「审核：周敏 · 发布于 11/12」。这样「谁做的这个技能」和「谁批的」都能看到，但默认只显示前者。</li>
+        <li><b>怎么拿</b>：<code>GET /api/portal/skills</code> 在扫目录之后按 <code>platform_skill_id</code> 批量 join <code>skill_publications</code>，一次查询补 <code>publisher</code>；不新增表，也不改发布流程。</li>
+        <li><b>已删除用户</b>：<code>source_user_id</code> 被置 NULL 时显示「已注销用户」，与发布历史里的兜底一致。</li>
+        <li><b>平台技能没有发布记录时</b>（手工拷进目录的技能）：不显示发布人标签，不占位。</li>
+        <li><b>列表视图补徽章</b>：与卡片视图共用 <code>publicationBadgeLabel</code>，避免两套文案漂移；未发布显示虚线「未发布」。</li>
+      </ul>
+    </div>
+  </main>
+
+  <script>
+    /* ---------- 视图切换：平台技能 / 我的技能 ---------- */
+    const viewSwitch = document.getElementById('viewSwitch')
+    const panelPlatform = document.getElementById('panelPlatform')
+    const panelPersonal = document.getElementById('panelPersonal')
+
+    viewSwitch.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        viewSwitch.querySelectorAll('button').forEach((b) => b.classList.remove('active'))
+        btn.classList.add('active')
+        const platform = btn.dataset.view === 'platform'
+        panelPlatform.hidden = !platform
+        panelPersonal.hidden = platform
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+      })
+    })
+
+    /* ---------- 平台技能：卡片 / 列表视图切换 ---------- */
+    const cardViewBtn = document.getElementById('cardViewBtn')
+    const tableViewBtn = document.getElementById('tableViewBtn')
+    const platformCards = document.getElementById('platformCards')
+    const platformTable = document.getElementById('platformTable')
+
+    function setPlatformView(mode) {
+      const isCard = mode === 'card'
+      platformCards.hidden = !isCard
+      platformTable.hidden = isCard
+      cardViewBtn.classList.toggle('on', isCard)
+      tableViewBtn.classList.toggle('on', !isCard)
+    }
+    cardViewBtn.addEventListener('click', () => setPlatformView('card'))
+    tableViewBtn.addEventListener('click', () => setPlatformView('table'))
+
+    /* ---------- 个人技能：徽章文案 A/B ---------- */
+    const copySwitch = document.getElementById('copySwitch')
+
+    function applyCopy(mode) {
+      document.querySelectorAll('[data-label-a]').forEach((el) => {
+        el.textContent = mode === 'a' ? el.dataset.labelA : el.dataset.labelB
+      })
+    }
+
+    copySwitch.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        copySwitch.querySelectorAll('button').forEach((b) => b.classList.remove('active'))
+        btn.classList.add('active')
+        applyCopy(btn.dataset.copy)
+      })
+    })
+
+    /* ---------- 直达：?view=personal / ?copy=b ---------- */
+    const params = new URLSearchParams(location.search)
+    if (params.get('view') === 'personal') {
+      viewSwitch.querySelector('[data-view="personal"]').click()
+    }
+    if (params.get('copy') === 'b') {
+      copySwitch.querySelector('[data-copy="b"]').click()
+    }
+    if (params.get('layout') === 'table') {
+      setPlatformView('table')
+    }
+  </script>
+</body>
+</html>

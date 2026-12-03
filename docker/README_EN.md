@@ -56,6 +56,8 @@ environment:
 
 The mapping is: host `/data/yunshu-aiagent/data/agent_workspaces/{user_key}` -> platform `/app/data/agent_workspaces/{user_key}` -> sandbox `/workspace`. `{user_key}` is normally `<user_name>__<user_id>`, such as `admin__1`. Without `HOST_DATA_DIR`, the platform container may see the files while the Docker daemon mounts the wrong host path, leaving `/workspace/sessions` empty.
 
+> **Zero-copy read-only public skills mount**: Docker sandboxes mount a private `tmpfs` at `/workspace/skills` and read-only bind-mount each allowed public skill at `/workspace/skills/<skill_id>:ro` (no per-user copies under `sandbox/skills-*`). The platform automatically inspects its own `/app/data/skills` mount source via Docker Socket (supporting separate overrides such as `~/.agents/skills:/app/data/skills`), so no extra configuration is required. Optionally set `HOST_SKILLS_DIR` only if self-inspection is disabled or a custom host path is needed (falls back automatically to `.seed` copy mode if unmappable).
+
 ### 2. Build image and export tar
 
 ```bash

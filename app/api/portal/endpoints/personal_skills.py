@@ -42,6 +42,7 @@ from app.services.skill_rename_service import (
 from app.services.skill_publication_service import (
     PublicationConflictError,
     PublicationNotFoundError,
+    get_publication_history,
     list_my_publication_summaries,
     submit_personal_skill,
     withdraw_personal_skill_publication,
@@ -629,7 +630,7 @@ async def edit_personal_skill_file(
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(req.content)
-        if os.path.basename(file_path).upper() == "SKILL.md":
+        if os.path.basename(file_path).upper() == "SKILL.MD":
             # 技能发现缓存有 60 秒 TTL，而编辑 SKILL.md 可能顺手改掉 enabled：
             # 不清缓存，被禁用的技能在窗口内还能被沙箱拉起来执行。
             try:
@@ -878,6 +879,32 @@ async def withdraw_personal_skill_publication_request(
     except Exception as exc:
         logger.error("[PersonalSkills] Failed to withdraw publication for %s: %s", skill_id, exc)
         raise HTTPException(status_code=500, detail="撤销平台技能审核失败")
+
+
+@router.get("/{skill_id}/publication-history", summary="查看个人技能的发布/审核历史")
+async def get_personal_skill_publication_history(
+    skill_id: str,
+    user: dict = Depends(require_api_key),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """作者视角的发布时间线：提交、通过、驳回、撤销、下架逐条列出。
+
+    固定用当前登录用户过滤，因此**读不到别人的谱系**——不存在「传别人 skill_id」越权
+    的可能；从未提交过的技能返回 404（而不是空时间线），让前端能区分「没历史」和
+    「查错了」。
+    """
+    try:
+        user_id = int(user.get("user_id") or user.get("id"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="用户身份无效")
+    try:
+        data = await get_publication_history(session, user_id=user_id, skill_id=skill_id)
+        return {"status": "success", "data": data}
+    except PublicationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        logger.error("[PersonalSkills] Failed to load publication history for %s: %s", skill_id, exc)
+        raise HTTPException(status_code=500, detail="获取技能发布历史失败")
 
 
 @router.get("/{skill_id}/publication-status", summary="获取个人技能发布状态")
