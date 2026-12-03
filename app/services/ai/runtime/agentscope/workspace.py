@@ -599,6 +599,14 @@ def _scan_skill_paths(
         if not entry.is_dir():
             continue
         name = entry.name
+        # 以 ``.`` 开头的目录一律不算技能：与 ``platform_skill_id_set`` /
+        # ``_extract_public_skill_entries`` / ``validate_skill_id`` 白名单同口径
+        # （通过平台 API 建不出这种 ID）。它们只可能是两类东西，都不该进技能集合：
+        # ① ``materialize_snapshot`` 发布过程中的临时目录（``mkdtemp(prefix=".<id>-")``
+        #    直接建在 SKILLS_DIR 下）与备份目录，扫到会让令牌抖动、技能列表冒出幽灵项；
+        # ② 手工拷进技能库的隐藏目录。
+        if name.startswith("."):
+            continue
         if allowlist is not None and name not in allowlist:
             continue
         if name in forbidden:
