@@ -1,9 +1,9 @@
 > **项目声明**
 > 本项目为**个人开源**，供自由学习交流，遵循 [MIT](LICENSE) 开源协议，可自由分发。
-> 原项目名称「云枢」与其他企业项目重名，为避免混淆，现更名为「NanZi」。
-> 「NanZi」来自我一直使用的网名（南孜），取「孜孜不倦」之意，寓意 AI 持续学习与进化。
+> 用户看到的产品名是 **Mozi·数字员工平台**。代码与许可延续 **NanZi（MIT）**，Copyright Randy Chen。
+> NanZi 取自作者网名「南孜」。更早的名称「云枢」因与其他企业项目重名而弃用。仓库、脚本和数据库名仍沿用 `nanzi`，那是线上契约，不是现在的产品名。
 
-# NanZi · 智能体平台 (NanZi AI Agent Platform)
+# Mozi · 数字员工平台
 
 **简体中文** | [English](README_EN.md)
 
@@ -13,16 +13,16 @@
 [![Python](https://img.shields.io/badge/Python-3.11-blue.svg?logo=python&logoColor=white)](https://www.python.org/) [![AgentScope](https://img.shields.io/badge/AgentScope-2.x-7C3AED.svg)](https://github.com/agentscope-ai/agentscope) [![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.x-D71F00.svg?logo=sqlalchemy&logoColor=white)](https://www.sqlalchemy.org/) [![MySQL](https://img.shields.io/badge/MySQL-Supported-4479A1.svg?logo=mysql&logoColor=white)](https://www.mysql.com/) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supported-4169E1.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org/) [![Apache Doris](https://img.shields.io/badge/Apache%20Doris-Ready-FF6A00.svg?logo=apachedoris&logoColor=white)](https://doris.apache.org/) [![ClickHouse](https://img.shields.io/badge/ClickHouse-Ready-FFCC00.svg?logo=clickhouse&logoColor=black)](https://clickhouse.com/) [![Redis](https://img.shields.io/badge/Redis-Active-DC382D.svg?logo=redis&logoColor=white)](https://redis.io/) <br/>
 [![Vue](https://img.shields.io/badge/Vue-3.x-4FC08D.svg?logo=vue.js&logoColor=white)](https://vuejs.org/) [![TailwindCSS](https://img.shields.io/badge/Tailwind-3.x-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/) [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker&logoColor=white)](https://www.docker.com/) [![Kubernetes](https://img.shields.io/badge/Kubernetes-Native-326CE5.svg?logo=kubernetes&logoColor=white)](https://kubernetes.io/) [![MCP](https://img.shields.io/badge/MCP-Supported-orange.svg?logo=anthropic)](https://modelcontextprotocol.org/) [![License](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
-> 📖 **实战连载**：[NanZi 开源智能体平台实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect)（架构 · 安装 · 智能体配置 · ChatBI · 工具箱 · MCP）
+> 📖 **实战连载**：[开源智能体平台实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect)（架构 · 安装 · 智能体配置 · ChatBI · 工具箱 · MCP）
 >
 > ❓ **疑难解答**：[疑难解答与常见问题手册 (FAQ)](https://randychen1985.github.io/nanzi-agic/products/faq.html)
 >
 > 🌐 **在线体验**：扫码进群获取免费体验账号与体验地址，[见下方「联系与交流」](#-联系与交流)
 
-![Promo](docs/images/nanzi-platform-promo-16x9.png)
-![Overview](docs/images/nanzi-platform-overview-16x9.png)
+![Mozi 主视觉](docs/images/mozi-platform-promo-16x9.jpg)
+![Mozi 能力总览](docs/images/mozi-platform-overview-16x9.jpg)
 
-**NanZi 智能体平台** 是专为企业级复杂场景打造的 AI 智能中枢。
+**Mozi·数字员工平台** 是专为企业级复杂场景打造的 AI 智能中枢。
 
 平台核心聚焦于以下能力矩阵：
 
@@ -34,7 +34,7 @@
 * 📊 **上下文分项拆解观测与溢出智能压缩 (Context Observability & Compaction)**：精准实时拆解 System Prompt、Tools Schema、Memory/History 与 Current Turn 四大项 Token 占比；支持自动水位线告警与两阶段结构化压缩（`_structured_tool_block` 精准提炼、保留多模态附件标记）。
 * 🧩 **代码画布与工作区执行 (Code Canvas & Workspace)**：支持 Python / Shell 代码的流式运行、停止、输出回传与私有工作区文件预览；支持 `publish_generated_file` 智能工件发布与有效期管理。
 * 📚 **可视化知识库管理中心 (RAG & Knowledge Hub)**：非结构化文档树形管理、召回测试、语义合并；**Knowledge 执行器**在 ReAct 前自动检索并注入引用。
-* 🔌 **双向企业级 MCP 生态 (Platform & Client MCP)**：出站调用外部 MCP 工具时**自动透传用户身份上下文**保障多租户与权限隔离；同时原生对外提供 **NanZi Platform MCP** 服务（OAuth2 鉴权与服务台），支持 Cursor、Claude Desktop 等外部客户端免改造调用 NanZi 智能体、会话与元数据。
+* 🔌 **双向企业级 MCP 生态 (Platform & Client MCP)**：出站调用外部 MCP 工具时**自动透传用户身份上下文**保障多租户与权限隔离；同时原生对外提供 **Mozi 平台 MCP** 服务（OAuth2 鉴权与服务台），支持 Cursor、Claude Desktop 等外部客户端免改造调用 Mozi 智能体、会话与元数据。线上发现地址仍是 `/.well-known/nanzi/mcp/`。
 * 🔌 **灵活的嵌入式 (Embed) 集成**：通过嵌入式 Chat SDK 快速集成至企业业务系统，对接现有鉴权体系，实现租户隔离、RBAC 权限与水印安全合规。
 * ⏰ **自动化任务中心与多通道推送 (Task Scheduler & Notifications)**：APScheduler + Redis 执行期锁，支持通过环境变量指定唯一调度节点，模拟智能体身份自主执行周期（Cron）、定时与间隔任务；支持 **多通道智能触达**（企业微信、钉钉、飞书、邮件、自定义 Webhook 及站内信通知中心）；内置自动剥离思考过程（纯净业务摘要推送）、超长截断保护与黄金报表异常阈值告警；工作台提供 **5 步全流程构建指引**（创建编排 → 资源审批 → 调度计划 → 试跑观测 → 群体监控）。
 * 🧩 **应用中心 (App Center)**：企业场景应用薄目录（发现 / 打开 / 常用置顶）；管理侧上架、运行启停与 Agent 绑定；站内应用走异步 invoke（pending → poll → outcome），外链应用签发短期 ticket；目录可 Redis 短缓存。
@@ -47,13 +47,13 @@
 
 ## 🏛️ 系统架构 (Architecture)
 
-![Architecture](docs/images/nanzi-platform-architecture-16x9.png)
+![Mozi 架构](docs/images/mozi-platform-architecture-16x9.jpg)
 
-![End-to-End Flow](docs/images/e2e.png)
+![Mozi 端到端执行](docs/images/mozi-e2e.jpg)
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│                     NanZi 智能体平台                     │
+│                   Mozi · 数字员工平台                    │
 └───────────────┬────────────────────────────┬─────────────┘
                 │                            │
    [ 嵌入式聊天 SDK ]                [ 管理控制后台 ]
@@ -99,7 +99,7 @@
 
 ## 🖼️ 界面预览 (Interface Snapshots)
 
-> 真实运行界面截图。左列是日常使用入口，右列是智能体与平台的搭建治理界面。
+> 左列是日常使用入口，右列是智能体与平台的搭建治理界面。这 12 张仍是改版前的控制台实拍，主视觉、架构图和能力图已经换成 Mozi。
 
 | 🧭 日常使用 (Everyday) | 🛠️ 建设与治理 (Build & Govern) |
 | :---: | :---: |
@@ -114,7 +114,7 @@
 
 ## 🌟 核心能力 (Core Capabilities)
 
-![NanZi 核心能力矩阵](docs/images/core.png)
+![Mozi 核心能力矩阵](docs/images/mozi-core.jpg)
 
 ### 1. 🧠 多引擎与混合编排 (Multi-Engine & Hybrid Orchestration)
 
@@ -161,7 +161,7 @@
 ### 6. 🔌 双向开放插件生态 (MCP Integration)
 
 * **出站连接与用户上下文透传**：智能体调用外部 MCP 工具时，在协议层**自动透传当前登录用户身份上下文**（用户、角色、租户与数据范围），确保下游外部系统实施精准的多租户隔离与操作审计。
-* **NanZi Platform MCP 对外服务**：平台原生作为 MCP 资源服务端，支持标准 OAuth2 鉴权与「MCP 服务台」管理；使 Cursor、Claude Desktop 等外部客户端可直接检索与调用 NanZi 纳管的智能体、会话与数仓元数据。
+* **Mozi 平台 MCP 对外服务**：平台原生作为 MCP 资源服务端，支持标准 OAuth2 鉴权与「MCP 服务台」管理；使 Cursor、Claude Desktop 等外部客户端可直接检索与调用 Mozi 纳管的智能体、会话与数仓元数据。发现地址仍是 `/.well-known/nanzi/mcp/`。
 * **无限生态连接**：无需修改平台核心代码，即可双向对接生产力系统与多 Agent 协作生态。
 
 ### 7. 📚 深度知识增强与集成 (RAG & Knowledge Hub)
@@ -219,7 +219,7 @@
 | [PROMPT_LAYERS.md](architech/design/chat/PROMPT_LAYERS.md)                                                                                  | 提示词分层与注入                                               |
 | [AGENT_ROUTING_DESIGN.md](architech/design/AGENT_ROUTING_DESIGN.md)                                                                         | 智能委派与专家直选设计                                         |
 | [mcp-business-integration-authentication-design.md](architech/design/mcp-business-integration-authentication-design.md)                     | MCP 业务集成认证总体架构、安全策略与调用流程                   |
-| [mcp-platform-inbound-service-design.md](architech/design/mcp-platform-inbound-service-design.md)                                           | NanZi 平台级 MCP 对外服务、OAuth2 授权、管理页与元数据方法方案 |
+| [mcp-platform-inbound-service-design.md](architech/design/mcp-platform-inbound-service-design.md)                                           | 平台级 MCP 对外服务、OAuth2 授权、管理页与元数据方法方案 |
 | [api_integration_guide.md](docs/md/api_integration_guide.md)                                                                                | 服务端 V1 API 集成（Chat Completions、智能体直连）             |
 | [embed_integration_guide.md](docs/md/embed_integration_guide.md)                                                                            | 嵌入式组件集成：Ticket 鉴权、PostMessage 协议与多语言示例      |
 | [mcp_user_context_integration_guide.md](docs/md/mcp_user_context_integration_guide.md)                                                      | 自有 MCP UserContext 接入、JWKS 验签及 Python / Java 示例      |
@@ -420,7 +420,7 @@ cd docker
 
 ## 💬 联系与交流
 
-如果您在使用过程中有任何疑问、功能建议，或者想要获取更多技术资讯，欢迎扫码关注我们的微信公众号，或加入微信交流群；亦可阅读 [NanZi 开源智能体平台实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect)：
+如果您在使用过程中有任何疑问、功能建议，或者想要获取更多技术资讯，欢迎扫码关注我们的微信公众号，或加入微信交流群；亦可阅读 [开源智能体平台实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect)：
 
 <table>
   <tr>
@@ -441,13 +441,13 @@ cd docker
 
 ## 💖 支持与赞赏
 
-NanZi AI 智能体平台是一个完全开源且持续迭代演进的项目。如果本项目在学习、工作或业务落地中对您有所帮助，欢迎请作者喝杯咖啡 ☕！
+Mozi·数字员工平台是一个完全开源且持续迭代演进的项目。如果本项目在学习、工作或业务落地中对您有所帮助，欢迎请作者喝杯咖啡 ☕！
 
 您的每一份支持，都是激励项目持续打磨架构、扩展核心功能与维护高质量文档的巨大动力。衷心感谢所有支持开源的小伙伴！
 
 <div align="center">
   <img src="docs/images/donate.png" alt="微信赞赏支持" width="220" /><br/>
-  <sub>微信赞赏支持（作者 NanZi）</sub>
+  <sub>微信赞赏支持（作者 Randy Chen）</sub>
 </div>
 
 ---

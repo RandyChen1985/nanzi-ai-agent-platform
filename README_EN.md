@@ -1,9 +1,9 @@
 > **Project Notice**  
 > This is a **personal open-source** project for learning and exchange, licensed under [MIT](LICENSE) and free to redistribute.  
-> The original name “Yunshu (云枢)” conflicted with other enterprise projects; it has been renamed to “NanZi” to avoid confusion.  
-> “NanZi” comes from my long-used online handle, from the Chinese idiom “孜孜不倦” (diligent and tireless), reflecting continuous learning and evolution in AI.
+> The name people see is **Mozi · Digital Workforce Platform**. The code and license continue **NanZi (MIT)**, Copyright Randy Chen.  
+> NanZi is the author’s long-used handle. An earlier name, Yunshu (云枢), was dropped because it collided with other enterprise projects. Repository, script, and database names still use `nanzi`; those are wire contracts, not the product name.
 
-# NanZi AI Agent Platform (智能体平台)
+# Mozi · Digital Workforce Platform
 
 [简体中文](README.md) | **English**
 
@@ -13,14 +13,14 @@
 [![Python](https://img.shields.io/badge/Python-3.11-blue.svg?logo=python&logoColor=white)](https://www.python.org/) [![AgentScope](https://img.shields.io/badge/AgentScope-2.x-7C3AED.svg)](https://github.com/agentscope-ai/agentscope) [![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.x-D71F00.svg?logo=sqlalchemy&logoColor=white)](https://www.sqlalchemy.org/) [![MySQL](https://img.shields.io/badge/MySQL-Supported-4479A1.svg?logo=mysql&logoColor=white)](https://www.mysql.com/) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supported-4169E1.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org/) [![Apache Doris](https://img.shields.io/badge/Apache%20Doris-Ready-FF6A00.svg?logo=apachedoris&logoColor=white)](https://doris.apache.org/) [![ClickHouse](https://img.shields.io/badge/ClickHouse-Ready-FFCC00.svg?logo=clickhouse&logoColor=black)](https://clickhouse.com/) [![Redis](https://img.shields.io/badge/Redis-Active-DC382D.svg?logo=redis&logoColor=white)](https://redis.io/) <br/>
 [![Vue](https://img.shields.io/badge/Vue-3.x-4FC08D.svg?logo=vue.js&logoColor=white)](https://vuejs.org/) [![TailwindCSS](https://img.shields.io/badge/Tailwind-3.x-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/) [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker&logoColor=white)](https://www.docker.com/) [![Kubernetes](https://img.shields.io/badge/Kubernetes-Native-326CE5.svg?logo=kubernetes&logoColor=white)](https://kubernetes.io/) [![MCP](https://img.shields.io/badge/MCP-Supported-orange.svg?logo=anthropic)](https://modelcontextprotocol.org/) [![License](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
-> 📖 **Hands-on series** (Chinese): [NanZi Open-Source Agent Platform Series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) — architecture · install · agent setup · ChatBI · toolbox · MCP
+> 📖 **Hands-on series** (Chinese): [Open-source agent platform series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) — architecture · install · agent setup · ChatBI · toolbox · MCP
 >
 > 🌐 **Live demo**: scan the group QR code for a free trial account and URL, see [Contact & Community](#-contact--community) below
 
-![Promo](docs/images/nanzi-platform-promo-16x9.png)
-![Overview](docs/images/nanzi-platform-overview-16x9.png)
+![Mozi hero](docs/images/mozi-platform-promo-16x9.jpg)
+![Mozi overview](docs/images/mozi-platform-overview-16x9.jpg)
 
-**NanZi AI Agent Platform** is an AI intelligence center purpose-built for complex enterprise scenarios.
+**Mozi · Digital Workforce Platform** is an AI intelligence center purpose-built for complex enterprise scenarios.
 
 The platform revolves around the following core capability matrix:
 *   💬 **Deep Interactive Dialogue**: High-performance streaming chat with **intelligent delegation through the default Main agent**, **expert mode / @mention direct selection**, and multi-agent synthesis. **Tool preflight** nudges the model to call tools; integrated `ask_user_question` smart cards (single/multi-choice, text input), **Todo task lists** with step-by-step progress tracking, and skill auto-scan with permission suspend/resume.
@@ -31,7 +31,7 @@ The platform revolves around the following core capability matrix:
 *   📊 **Context Breakdown & Overflow Compaction**: Fine-grained Token breakdown across System Prompt, Tools Schema, Memory/History, and Current Turn; smart two-stage structured overflow compaction (`_structured_tool_block` with multimodal tag preservation).
 *   🧩 **Code Canvas & Workspace Execution**: Stream, stop, and inspect Python / Shell runs inside a private user workspace; `publish_generated_file` for downloadable artifacts.
 *   📚 **Knowledge Base Center (RAG & Knowledge Hub)**: Tree document management, recall testing, semantic merge; **Knowledge executor** auto-retrieves before ReAct with citation cards.
-*   🔌 **Bi-Directional Enterprise MCP Ecosystem (Platform & Client MCP)**: Automatically forwards authenticated user context when calling outbound external MCP tools to guarantee multi-tenancy and data permission isolation; natively provides **NanZi Platform MCP** resource server (OAuth2 auth & Service Desk) allowing external clients like Cursor and Claude Desktop to invoke NanZi agents, chats, and metadata directly.
+*   🔌 **Bi-Directional Enterprise MCP Ecosystem (Platform & Client MCP)**: Automatically forwards authenticated user context when calling outbound external MCP tools to guarantee multi-tenancy and data permission isolation; natively provides the **Mozi platform MCP** resource server (OAuth2 auth & Service Desk) allowing external clients like Cursor and Claude Desktop to invoke Mozi agents, chats, and metadata directly. The discovery URL remains `/.well-known/nanzi/mcp/`.
 *   🔌 **Flexible Embedded Integration**: Embed Chat SDK for enterprise portals with existing auth, tenant isolation, granular RBAC, and watermark compliance.
 *   ⏰ **Task Scheduler & Multi-Channel Notifications**: APScheduler with Redis execution locks and an environment-controlled scheduler node for Cron/periodic/one-off tasks under agent identities; multi-channel alerts (**WeCom, DingTalk, Feishu, Email, Webhook, and In-App Inbox**); auto-cleans thinking streams for clean deliveries with overflow protection and ChatBI golden report threshold alerts; workbench includes a **5-step lifecycle guide**.
 *   🧩 **App Center**: Thin catalog of enterprise scenario apps (discover / open / pin favorites); admin listing, runtime gate, and Agent binding; in-app async invoke (pending → poll → outcome) and short-lived external launch tickets; optional Redis catalog cache.
@@ -44,11 +44,11 @@ The platform revolves around the following core capability matrix:
 
 ## 🏛️ Architecture
 
-![Architecture](docs/images/nanzi-platform-architecture-16x9.png)
+![Mozi architecture](docs/images/mozi-platform-architecture-16x9.jpg)
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│                 NanZi AI Agent Platform                 │
+│              Mozi · Digital Workforce                  │
 └───────────────┬────────────────────────────┬─────────────┘
                 │                            │
       [ Embed Chat SDK ]              [ Admin Console ]
@@ -93,7 +93,7 @@ The platform revolves around the following core capability matrix:
 
 ## 🖼️ Interface Snapshots
 
-> Real product screenshots. The left column is for everyday use, the right column is for building and governing agents on the platform.
+> The left column is for everyday use, the right column is for building and governing agents. These 12 shots are still the previous console. The hero, architecture, and capability figures are already Mozi.
 
 | 🧭 Everyday | 🛠️ Build & Govern |
 | :---: | :---: |
@@ -108,7 +108,7 @@ The platform revolves around the following core capability matrix:
 
 ## 🌟 Core Capabilities
 
-![NanZi Core Capabilities Matrix](docs/images/core.png)
+![Mozi capability matrix](docs/images/mozi-core.jpg)
 
 ### 1. 🧠 Multi-Engine & Hybrid Orchestration
 *   **Intelligent delegation**: When no agent is specified, the request goes directly to the default `Main`, which answers directly or delegates to authorized experts through `sub_agent_call` / `sub_agent_batch_call` when needed.
@@ -146,7 +146,7 @@ The platform revolves around the following core capability matrix:
 
 ### 6. 🔌 Bi-Directional Open Plugin Ecosystem (MCP Integration)
 *   **Outbound calls with user context forwarding**: When agents invoke external MCP tools, the protocol layer **automatically passes through the authenticated user context** (identity, role, tenant, and data scopes) to enforce downstream data permissions and operational audit trails.
-*   **NanZi Platform MCP inbound service**: Serves as a native MCP resource server with standard OAuth2 authentication and an administrative "MCP Service Desk", enabling external clients like Cursor, Claude Desktop, and third-party agents to discover and invoke NanZi-governed agents, conversations, and warehouse metadata directly.
+*   **Mozi platform MCP inbound service**: Serves as a native MCP resource server with standard OAuth2 authentication and an administrative "MCP Service Desk", enabling external clients like Cursor, Claude Desktop, and third-party agents to discover and invoke Mozi-governed agents, conversations, and warehouse metadata directly. The discovery URL remains `/.well-known/nanzi/mcp/`.
 *   **Infinite ecosystem connectivity**: Connect enterprise productivity tools and multi-agent ecosystems seamlessly without modifying platform core code.
 
 ### 7. 📚 Deep Knowledge Enhancement & Integration (RAG & Knowledge Hub)
@@ -342,7 +342,7 @@ The one-click script still requires Node.js/npm, and `.env`, database, and Redis
 
 ## 💬 Contact & Community
 
-If you have any questions, feature suggestions, or need further technical updates, please scan the QR code to follow our WeChat Official Account, or join our WeChat community group. You can also read the [NanZi Open-Source Agent Platform Series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) (Chinese):
+If you have any questions, feature suggestions, or need further technical updates, please scan the QR code to follow our WeChat Official Account, or join our WeChat community group. You can also read the [open-source agent platform series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) (Chinese):
 
 <table>
   <tr>
@@ -363,7 +363,7 @@ Scan the group QR code to get a free platform trial account and access URL.
 
 ## 💖 Sponsor & Support
 
-NanZi AI Agent Platform is fully open-source and continuously evolving. If this project helps you in your learning, work, or production deployment, feel free to buy the author a cup of coffee ☕!
+Mozi · Digital Workforce Platform is fully open-source and continuously evolving. If this project helps you in your learning, work, or production deployment, feel free to buy the author a cup of coffee ☕!
 
 Your generous support is the greatest encouragement to keep improving architecture, releasing new capabilities, and maintaining the open-source community. Thank you for supporting open source!
 
