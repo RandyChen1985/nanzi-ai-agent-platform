@@ -147,6 +147,8 @@ environment:
 
 `HOST_DATA_DIR` 必须是 Docker daemon 所在机器可访问的宿主机绝对路径。只配置 `/data/...:/app/data` 而不配置 `HOST_DATA_DIR` 时，平台容器虽然能看到文件，但通过 Docker Socket 创建的沙箱可能会尝试挂载宿主机上的 `/app/data/...`，从而出现沙箱 `/workspace/sessions` 为空。
 
+> **公共技能零复制只读挂载说明**：Docker 沙箱已改为容器私有 `tmpfs`（`/workspace/skills`）+ 按权限逐个只读挂载 `/workspace/skills/<skill_id>:ro`（不再往每个用户的 `sandbox/skills-*` 目录复制副本）。平台会通过 Docker Socket 自动探测容器自身 `/app/data/skills` 的宿主机真实挂载源（包括 Compose 中 `~/.agents/skills:/app/data/skills` 这类独立覆盖挂载），默认**无需任何额外配置**；仅在禁用自检或自定义非标准挂载路径时，可通过可选环境变量 `HOST_SKILLS_DIR` 显式指定宿主机技能目录（无法映射时会自动回退到 `.seed` 复制模式）。
+
 启动或修改配置后，用以下命令核对：
 
 ```bash
