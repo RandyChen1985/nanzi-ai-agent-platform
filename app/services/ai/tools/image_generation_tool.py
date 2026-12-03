@@ -1744,7 +1744,8 @@ async def generate_image(
         "hint": (
             "图片已保存为平台产物。请在最终回答里用 markdown 图片语法引用 download_url "
             "（形如 ![描述](download_url)），不要改写或猜测这个地址。"
-            "每张图的 path 是它在用户工作区里的相对路径（generated/ 开头）："
+            "每张图的 path 是相对**用户工作区根**的路径（generated/ 开头），"
+            "不是相对当前会话目录 sessions/<id>/；模型别自己往前面拼目录。"
             "后续要用别的工具或脚本处理这张图，直接传这个 path，不要去拼文件名。"
             "full_path 是当前执行环境里能直接打开的完整路径（local 下是服务器绝对路径，"
             "docker/k8s 下是 /workspace 挂载路径）；host_path 只在两者不同时给出。"
@@ -2172,6 +2173,7 @@ async def edit_image(
         ),
         "note": (
             "这是基于原图修改的结果，原图没有被覆盖。"
+            "path 是相对用户工作区根的路径，不是相对 sessions/<id>/。"
             "用 markdown 图片语法引用 download_url，并说明改了什么、什么没变。"
             "若这张还要接着改，把它的 path（工作区相对路径）作为下一次 image 参数传进来，"
             "比 download_url 少一次下载；需要完整路径时用 full_path。"
