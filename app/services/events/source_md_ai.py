@@ -230,7 +230,7 @@ async def render_readable_body(doc: SourceMdDocument) -> str:
             "- 查结局：`GET /api/v1/events/{event}`，`Authorization: Bearer <来源密钥>`",
             "- 平台**不**主动回调对方 URL；对接方用入站应答中的 `event` 轮询 `runs[].summary`。",
             "- 入站/查结局均校验来源 IP 策略；未配置或未放行返回 403。",
-            "- `runs[].state`：`queued` / `paused` / `done` / `cancelled`（无 `claimed`）。",
+            "- `runs[].state`：`queued` / `running` / `paused` / `done` / `cancelled`（无 `claimed`）。",
             "- 完整 curl 与字段说明：事件中心「帮助 → 给对方看的对接说明」（与本「配置 Markdown」分离）。",
             "",
         ]

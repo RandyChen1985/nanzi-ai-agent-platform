@@ -137,10 +137,10 @@ async def test_ingest_good_signature_200_queued(
 
 
 @pytest.mark.asyncio
-async def test_ingest_duplicate_reenqueues_when_still_queued(
+async def test_ingest_duplicate_reenqueues_when_called_again(
     client: AsyncClient, seeded_source_and_route
 ):
-    """§10: duplicate while status=queued must re-enqueue (queue breakpoint heal)."""
+    """同键再调用：仍 duplicate，但须入队执行。"""
     payload = {"data": {"id": "ord-dup-1", "kind": "paid", "note": "once"}}
     body = json.dumps(payload).encode("utf-8")
     headers = {

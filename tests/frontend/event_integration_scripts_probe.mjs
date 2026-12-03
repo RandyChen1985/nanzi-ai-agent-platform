@@ -139,5 +139,8 @@ if (pyRun.status !== 2) {
   process.exit(1)
 }
 
+assertIncludes('bash-exit-codes', bash, ['exit 12', 'exit 22', 'exit 3'])
+assertIncludes('py-exit-codes', py, ['sys.exit(12)', 'sys.exit(22)', 'sys.exit(3)'])
+
 fs.rmSync(tmpDir, { recursive: true, force: true })
 process.stdout.write(JSON.stringify({ ok: true, bashBytes: bash.length, pyBytes: py.length }))

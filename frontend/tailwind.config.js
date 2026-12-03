@@ -57,18 +57,21 @@ export default {
       },
       colors: {
         primary: {
-          DEFAULT: '#1677ff', // NanZi Blue
-          hover: '#4096ff',
-          active: '#0958d9',
-          dark: '#0958d9', // 添加dark变体，与active相同
-          // 深色底上的主色文字/链接：DEFAULT(#1677ff) 与 hover(#4096ff) 在深蓝底上
-          // 对比度只有 1.3~4.5:1，肉眼几乎读不出来；这一档在 #212d44 上约 7.5:1。
-          bright: '#8ec5ff',
+          DEFAULT: '#007AFF', // Apple system blue
+          hover: '#0A84FF',
+          active: '#0062CC',
+          dark: '#0062CC',
+          // 深色底上的主色文字/链接：DEFAULT/hover 在深色面上对比不足时用 bright。
+          bright: '#64D2FF',
         },
+        // Light Apple-style sidebar surfaces. Many layouts still use `text-white` on
+        // `bg-sidebar` — Dashboard / shell must flip to `text-sidebar-fg` (or similar).
         sidebar: {
-          DEFAULT: '#0b0f19', // Modern Slate Navy
-          light: '#131b2e',
-          border: 'rgba(255, 255, 255, 0.06)',
+          DEFAULT: '#F5F5F7',
+          light: '#FFFFFF',
+          border: 'rgba(0, 0, 0, 0.08)',
+          fg: '#1d1d1f',
+          muted: '#86868b',
         }
       }
     },

@@ -88,9 +88,10 @@ def resolve_owner_user_id(
 
 
 def travel_review_external_id(*, request_id: str, run_id: str | None = None) -> str:
-    """每待办一条入站：幂等键只含 requestId（``run_id`` 保留参数兼容旧调用，不参与键）。"""
-    _ = run_id
-    return f"travel-review:{request_id.strip()}"
+    """调用一次记录一次：有 ``run_id`` 则写入键；无则兼容旧「按单号」读卡。"""
+    rid = request_id.strip()
+    run = str(run_id or "").strip()
+    return f"travel-review:{rid}:{run}" if run else f"travel-review:{rid}"
 
 
 def travel_review_legacy_external_id_prefix(*, request_id: str) -> str:
@@ -544,10 +545,8 @@ async def ingest_travel_review_event(
     enqueue: bool = True,
     force: bool = False,
 ) -> str:
-    """确保来源/路由，写入入站事件并入队派发。同一 requestId 默认只一条事件。
-
-    ``force=True`` 时，若已有事件处于失败/卡住/已派发，则清空结局并重新入队。
-    """
+    """写入出差入站：调用一次新建一行（键含 run_id）。读卡仍按单号找最新。"""
+    _ = force  # 历史参数：按次建行后不再复用重置
     from app.models.event_ingress import InboundEvent
     from app.services.events.dispatch_queue import enqueue_event_dispatch
     from app.services.events.ingest_service import (
@@ -562,41 +561,20 @@ async def ingest_travel_review_event(
 
     source_key = TRAVEL_REVIEW_SOURCE_KEY
     event_type = TRAVEL_REVIEW_EVENT_TYPE
-    external_id = travel_review_external_id(request_id=request_id, run_id=run_id)
-    existing = await find_existing_travel_review_event(
-        session, request_id=request_id
-    )
-    if existing is not None:
-        status = str(getattr(existing, "status", "") or "")
-        if force and status in _RESET_ON_FORCE_STATUSES:
-            # 旧键迁到规范幂等键，避免同单多行
-            if str(getattr(existing, "external_id", "") or "") != external_id:
-                conflict = await _load_existing_event(
-                    session, source_key=source_key, external_id=external_id
-                )
-                if conflict is None:
-                    existing.external_id = external_id
-            return await _reset_event_for_retry(
-                session,
-                existing,
-                detail=detail,
-                run_id=run_id,
-                request_id=request_id,
-                enqueue=enqueue,
-            )
-        await session.commit()
-        await _reenqueue_if_pending(existing, enqueue=enqueue)
-        return str(existing.id)
+    run = str(run_id or "").strip()
+    if not run:
+        raise ValueError("run_id 不能为空")
+    external_id = travel_review_external_id(request_id=request_id, run_id=run)
 
     body = build_travel_review_ingest_body(
         request_id=request_id,
         detail=detail,
-        run_id=run_id,
+        run_id=run,
     )
     raw_hash = hashlib.sha256(body).hexdigest()
     flow_name = str(detail.get("flow_name") or "差旅审核")
     subject = f"{flow_name}·{request_id}"
-    summary = f"差旅预审 request={request_id}"
+    summary = f"差旅预审 run={run} request={request_id}"
 
     routes = await _match_routes(
         session, source_key=source_key, event_type=event_type
@@ -622,16 +600,16 @@ async def ingest_travel_review_event(
     try:
         await session.commit()
     except IntegrityError:
+        # 同 run_id 竞态
         await session.rollback()
         await ensure_travel_review_source_and_route(
             session, owner_user_id=owner_user_id
         )
-        existing = await find_existing_travel_review_event(
-            session, request_id=request_id
+        existing = await _load_existing_event(
+            session, source_key=source_key, external_id=external_id
         )
         if existing is None:
             raise
-        await session.commit()
         await _reenqueue_if_pending(existing, enqueue=enqueue)
         return str(existing.id)
 

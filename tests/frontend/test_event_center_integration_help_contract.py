@@ -37,12 +37,14 @@ def test_integration_guide_builder_covers_ingest_and_outcome():
     assert "IP 策略" in src
     assert "0.0.0.0" in src
     assert "403" in src
-    # V1 对外状态须对齐 build_event_outcome（无 claimed）
+    # V1 对外状态须对齐 build_event_outcome（无 claimed；dispatching→running）
     assert "state: 'queued'" in src or 'state: "queued"' in src
+    assert "state: 'running'" in src or 'state: "running"' in src
     assert "state: 'paused'" in src or 'state: "paused"' in src
     assert "state: 'done'" in src or 'state: "done"' in src
     assert "state: 'cancelled'" in src or 'state: "cancelled"' in src
     assert "state: 'claimed'" not in src and 'state: "claimed"' not in src
+    assert "state: 'dispatching'" not in src and 'state: "dispatching"' not in src
     assert "openssl dgst -sha256 -hmac" in src
     assert "print $NF" in src  # macOS stdin 裸 hex 兼容
     assert "来源 IP 未在允许范围内" in src
@@ -67,6 +69,8 @@ def test_ops_help_setup_mentions_ip_and_done_summary():
 
 def test_ops_help_drawer_dual_tabs_and_readable_docs():
     drawer = _read(DRAWER)
+    # 对接说明含 curl/脚本，侧栏不宜再用 max-w-lg（512）
+    assert "max-w-2xl" in drawer
     assert ">帮助<" in drawer.replace(" ", "") or "帮助" in drawer
     assert "把对方系统的回调接到这里" in drawer
     assert "我怎么配" in drawer

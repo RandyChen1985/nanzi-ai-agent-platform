@@ -196,6 +196,7 @@ BUILTIN_TOOL_DESCRIPTIONS: dict[str, str] = {
     "sub_agent_batch_call": "批量调用子代理",
     # OA / 泛微 / 差旅
     "get_weaver_workflow_detail": "按 requestId 拉取泛微/OA 流程详情（身份凭据）",
+    "run_named_sql_query": "执行预置命名只读 SQL（凭据中心 MySQL，如费控取数）",
     # 文档与看板
     "word_document_read": "读取 Word 文档内容",
     "word_document_write": "生成或修改 Word 文档",

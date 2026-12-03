@@ -3,7 +3,7 @@ import { ref } from "vue"
 export type AppTheme = "light" | "dark"
 
 const STORAGE_KEY = "nanzi_app_theme"
-const theme = ref<AppTheme>("dark")
+const theme = ref<AppTheme>("light")
 let initialized = false
 
 function applyTheme(nextTheme: AppTheme) {
@@ -24,7 +24,8 @@ export function initializeTheme() {
     storedTheme = null
   }
 
-  applyTheme(storedTheme === "light" ? "light" : "dark")
+  // 苹果风预览默认浅色；仅显式存 dark 时走深色
+  applyTheme(storedTheme === "dark" ? "dark" : "light")
 }
 
 function setTheme(nextTheme: AppTheme) {

@@ -242,10 +242,36 @@ class ReviewRunBody(BaseModel):
     force: bool = False
 
 
+class TrialRunItem(BaseModel):
+    """差旅报销等扩展试跑条目（兼容 camelCase）。"""
+
+    request_id: Optional[str] = None
+    requestId: Optional[str] = None
+    flow_id: Optional[str] = None
+    flowId: Optional[str] = None
+    workflow_id: Optional[str] = None
+    workflowId: Optional[str] = None
+    agent_id: Optional[str] = None
+    agentId: Optional[str] = None
+
+    def as_mapping(self) -> Dict[str, Any]:
+        return {
+            "request_id": self.request_id or self.requestId,
+            "requestId": self.requestId or self.request_id,
+            "flow_id": self.flow_id or self.flowId,
+            "flowId": self.flowId or self.flow_id,
+            "workflow_id": self.workflow_id or self.workflowId,
+            "workflowId": self.workflowId or self.workflow_id,
+            "agent_id": self.agent_id or self.agentId,
+            "agentId": self.agentId or self.agent_id,
+        }
+
+
 class TrialRunsBody(BaseModel):
-    """picc / 事件中心试跑：指定若干流程 requestId。"""
+    """picc / 事件中心试跑：request_ids（出差）或 items（报销带 flowId）。"""
 
     request_ids: List[str] = Field(default_factory=list)
+    items: List[TrialRunItem] = Field(default_factory=list)
     force: bool = False
 
 
@@ -663,24 +689,26 @@ async def get_review_run(
         return _raise_stub(exc)
 
 
-@router.post("/trial-runs", summary="试跑：按 requestId 批量启动差旅预审")
+@router.post("/trial-runs", summary="试跑：按 requestId / items 批量启动预审")
 async def trial_runs(
     body: TrialRunsBody,
     user: Dict[str, Any] = Depends(require_api_key),
     oidc_authorization: Optional[str] = Header(None, alias="Oidc-Authorization"),
     oidc_authorization_mode: Optional[str] = Header(None, alias="Oidc-Authorization-Mode"),
 ) -> Any:
-    """picc 试跑入口：写入预审 run（关联 event_id），异步在首次轮询时出结论卡。"""
+    """picc 试跑入口：出差传 request_ids；报销传 items（含 flowId + agent_id）。"""
     await _optional_gate(user)
     ids = [str(x).strip() for x in (body.request_ids or []) if str(x).strip()]
-    if not ids:
-        raise HTTPException(status_code=400, detail="request_ids 不能为空")
+    item_maps = [it.as_mapping() for it in (body.items or [])]
+    if not ids and not item_maps:
+        raise HTTPException(status_code=400, detail="request_ids 或 items 不能都为空")
     if _force_stub():
         _not_implemented("trial.runs")
     try:
         data = await get_domain_service().start_trial_runs(
             user,
             request_ids=ids,
+            items=item_maps or None,
             force=body.force,
             oidc_authorization=oidc_authorization,
             oidc_authorization_mode=oidc_authorization_mode,

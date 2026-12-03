@@ -9,8 +9,73 @@ import pytest
 
 from app.schemas.event_ingress import IngestResult
 from app.services.events.ip_policy import IpPolicyError
+from app.services.events.integration_probe import (
+    PROBE_EXTERNAL_ID_PREFIX,
+    bind_type_template_fields,
+    build_probe_payload,
+)
 
 pytestmark = pytest.mark.no_infrastructure
+
+
+def test_bind_type_template_fields_exact_and_wildcard():
+    assert bind_type_template_fields("order.{$.kind}", "order.paid") == {"kind": "paid"}
+    assert bind_type_template_fields(
+        "oa.approval.{$.status}", "oa.approval.probe"
+    ) == {"status": "probe"}
+    assert bind_type_template_fields(
+        "monitor.alert.{$.severity}", "monitor.alert.probe"
+    ) == {"severity": "probe"}
+    assert bind_type_template_fields("order.paid", "order.paid") is None
+
+
+def test_build_probe_payload_fills_alert_id_and_case_id():
+    probe_id = f"{PROBE_EXTERNAL_ID_PREFIX}abc"
+    alert = build_probe_payload(
+        mapping_spec={
+            "external_id": "$.alert_id",
+            "type_template": "monitor.alert.{$.severity}",
+            "subject": "$.alert_id",
+            "summary": "$.message",
+        },
+        route_type_patterns=["monitor.alert.*"],
+        probe_external_id=probe_id,
+        body=None,
+    )
+    assert alert["alert_id"] == probe_id
+    assert alert["severity"] == "probe"
+
+    contract = build_probe_payload(
+        mapping_spec={
+            "external_id": "$.case_id",
+            "type_template": "contract.{$.action}",
+            "subject": "$.case_id",
+            "summary": "$.title",
+        },
+        route_type_patterns=["contract.*"],
+        probe_external_id=probe_id,
+        body=None,
+    )
+    assert contract["case_id"] == probe_id
+    assert contract["action"] == "probe"
+
+
+def test_build_probe_payload_binds_shop_kind_to_route():
+    probe_id = f"{PROBE_EXTERNAL_ID_PREFIX}shop"
+    body = build_probe_payload(
+        mapping_spec={
+            "external_id": "$.id",
+            "type_template": "order.{$.kind}",
+            "subject": "order-{$.order}",
+            "summary": "$.note",
+        },
+        route_type_patterns=["order.paid"],
+        probe_external_id=probe_id,
+        body={"kind": "intake", "note": "x"},  # 样例错 kind 也应被路由纠正
+    )
+    assert body["kind"] == "paid"
+    assert body["id"] == probe_id
+    assert body["order"] == probe_id
 
 
 def _source(**kwargs):
@@ -117,6 +182,7 @@ async def test_probe_success_uses_bearer_path(monkeypatch):
             ignored=False,
         )
 
+    monkeypatch.setattr(ip, "_load_route_type_patterns", AsyncMock(return_value=[]))
     monkeypatch.setattr(ip, "ingest_webhook", fake_ingest)
     monkeypatch.setattr(ip, "get_secret", AsyncMock(return_value="test-secret"))
     monkeypatch.setattr(
@@ -175,6 +241,7 @@ async def test_probe_outcome_fails_when_bearer_mismatch(monkeypatch):
             ignored=False,
         )
 
+    monkeypatch.setattr(ip, "_load_route_type_patterns", AsyncMock(return_value=[]))
     monkeypatch.setattr(ip, "ingest_webhook", fake_ingest)
     monkeypatch.setattr(ip, "get_secret", AsyncMock(return_value="test-secret"))
     monkeypatch.setattr(ip, "find_sources_for_bearer", AsyncMock(return_value=[]))
@@ -206,6 +273,7 @@ async def test_probe_fails_when_stored_external_id_not_probe_prefix(monkeypatch)
             ignored=False,
         )
 
+    monkeypatch.setattr(ip, "_load_route_type_patterns", AsyncMock(return_value=[]))
     monkeypatch.setattr(ip, "ingest_webhook", fake_ingest)
     monkeypatch.setattr(ip, "get_secret", AsyncMock(return_value="test-secret"))
 
@@ -236,6 +304,7 @@ async def test_probe_routing_empty_fails_overall(monkeypatch):
             ignored=False,
         )
 
+    monkeypatch.setattr(ip, "_load_route_type_patterns", AsyncMock(return_value=[]))
     monkeypatch.setattr(ip, "ingest_webhook", fake_ingest)
     monkeypatch.setattr(ip, "get_secret", AsyncMock(return_value="test-secret"))
     monkeypatch.setattr(ip, "find_sources_for_bearer", AsyncMock(return_value=[source]))

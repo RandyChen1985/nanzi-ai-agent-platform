@@ -175,7 +175,7 @@ async function copyProbeScript() {
           @click="emit('close')"
         />
         <aside
-          class="relative flex h-full w-full max-w-lg flex-col border-l border-gray-200 bg-white shadow-2xl dark:border-gray-700 dark:bg-gray-900"
+          class="relative flex h-full w-full max-w-2xl flex-col border-l border-gray-200 bg-white shadow-2xl dark:border-gray-700 dark:bg-gray-900"
         >
           <div class="flex items-start gap-3 border-b border-gray-100 px-5 py-4 dark:border-gray-800">
             <div class="min-w-0 flex-1">

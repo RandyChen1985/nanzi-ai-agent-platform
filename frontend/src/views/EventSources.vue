@@ -165,7 +165,8 @@ function statusClass(status: string) {
 }
 
 function canReplay(status: string) {
-  return status === 'failed' || status === 'queued' || status === 'awaiting'
+  // 排队中只是等 worker 领取，重放没有意义；仅失败 / 待介入可补队重跑。
+  return status === 'failed' || status === 'awaiting'
 }
 
 function syncTabFromRoute() {
@@ -385,7 +386,7 @@ async function openDetail(row: InboundEvent) {
 
 async function replay(row: InboundEvent) {
   if (!canReplay(row.status)) {
-    showToast('仅失败或排队中的事件可重放', 'error')
+    showToast('仅失败或待介入的事件可重放', 'error')
     return
   }
   try {
@@ -409,6 +410,33 @@ function formatTime(value?: string | null) {
     ? raw
     : `${raw.includes('T') ? raw : raw.replace(' ', 'T')}Z`
   return formatInPlatformTimezone(normalized, { second: '2-digit' }) || raw
+}
+
+/** 派发耗时：优先用 duration_ms，否则用起止时间差。 */
+function formatDispatchDuration(dispatch?: {
+  duration_ms?: number | null
+  started_at?: string | null
+  finished_at?: string | null
+} | null) {
+  if (!dispatch) return '—'
+  let ms =
+    typeof dispatch.duration_ms === 'number' && Number.isFinite(dispatch.duration_ms)
+      ? Math.max(0, dispatch.duration_ms)
+      : null
+  if (ms == null && dispatch.started_at && dispatch.finished_at) {
+    const start = Date.parse(String(dispatch.started_at))
+    const end = Date.parse(String(dispatch.finished_at))
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+      ms = end - start
+    }
+  }
+  if (ms == null) return '—'
+  if (ms < 1000) return `${ms} 毫秒`
+  const sec = ms / 1000
+  if (sec < 60) return `${sec < 10 ? sec.toFixed(1) : Math.round(sec)} 秒`
+  const m = Math.floor(sec / 60)
+  const s = Math.round(sec % 60)
+  return `${m} 分 ${s} 秒`
 }
 
 /** 同单再请求只推 updated_at：与首次差到秒级才提示，避免无意义重复。 */
@@ -494,18 +522,20 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-col gap-4">
+  <div class="flex min-h-0 flex-col gap-5">
     <div class="flex flex-wrap items-end justify-between gap-3">
       <div class="min-w-0">
-        <h1 class="text-2xl font-bold tracking-normal text-gray-900 dark:text-gray-100">事件中心</h1>
-        <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
+        <h1 class="text-xl font-semibold tracking-tight text-[#1d1d1f] dark:text-gray-100 sm:text-2xl">
+          事件中心
+        </h1>
+        <p class="mt-1 text-sm text-[#86868b] dark:text-gray-400">
           管理企业 Webhook 来源，查看入站与派发结果
         </p>
       </div>
       <div class="flex items-center gap-2">
         <button
           type="button"
-          class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
+          class="inline-flex items-center rounded-xl border border-black/10 bg-white px-3.5 py-2 text-sm font-medium text-[#1d1d1f] shadow-none transition-colors hover:bg-black/[0.03] dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
           @click="showOpsHelp = true"
         >
           帮助
@@ -513,7 +543,7 @@ onMounted(() => {
         <button
           v-if="!showEventFlowGuide"
           type="button"
-          class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-gray-500 underline-offset-2 transition-colors hover:text-blue-600 hover:underline sm:inline"
+          class="hidden shrink-0 whitespace-nowrap text-xs font-medium text-[#86868b] underline-offset-2 transition-colors hover:text-primary hover:underline sm:inline"
           title="重新在页面顶部显示流程引导"
           @click="restoreEventFlowGuide"
         >
@@ -522,7 +552,7 @@ onMounted(() => {
         <button
           v-if="activeTab === 'sources'"
           type="button"
-          class="inline-flex items-center rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+          class="inline-flex items-center rounded-xl bg-primary px-3.5 py-2 text-sm font-medium text-white shadow-none transition-colors hover:bg-primary-dark"
           @click="openCreate('form')"
         >
           新建来源
@@ -530,7 +560,7 @@ onMounted(() => {
         <button
           v-else
           type="button"
-          class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
+          class="inline-flex items-center rounded-xl border border-black/10 bg-white px-3.5 py-2 text-sm font-medium text-[#1d1d1f] shadow-none transition-colors hover:bg-black/[0.03] dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
           @click="loadEvents"
         >
           刷新
@@ -549,25 +579,27 @@ onMounted(() => {
 
     <!-- 顶部分区 Tab（对齐任务调度台蓝色下划线） -->
     <div
-      class="flex items-center overflow-x-auto border-b border-gray-200 [scrollbar-width:none] dark:border-gray-800 [&::-webkit-scrollbar]:hidden"
+      class="flex items-center overflow-x-auto border-b border-black/5 [scrollbar-width:none] dark:border-gray-800 [&::-webkit-scrollbar]:hidden"
+      role="tablist"
     >
       <button
         type="button"
+        role="tab"
         class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
         :class="
           activeTab === 'sources'
             ? 'border-blue-600 text-blue-600'
-            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+            : 'border-transparent text-[#86868b] hover:text-[#1d1d1f] dark:text-gray-400 dark:hover:text-gray-200'
         "
         @click="setTab('sources')"
       >
         事件来源
         <span
-          class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+          class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
           :class="
             activeTab === 'sources'
-              ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300'
-              : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+              ? 'bg-primary/10 text-primary'
+              : 'bg-black/[0.04] text-[#86868b] dark:bg-gray-800 dark:text-gray-400'
           "
         >
           {{ sources.length }}
@@ -575,18 +607,19 @@ onMounted(() => {
       </button>
       <button
         type="button"
+        role="tab"
         class="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm"
         :class="
           activeTab === 'inbound'
             ? 'border-blue-600 text-blue-600'
-            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+            : 'border-transparent text-[#86868b] hover:text-[#1d1d1f] dark:text-gray-400 dark:hover:text-gray-200'
         "
         @click="setTab('inbound')"
       >
         入站事件
         <span
           v-if="activeTab === 'inbound' && total"
-          class="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
+          class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-primary"
         >
           {{ total }}
         </span>
@@ -594,25 +627,28 @@ onMounted(() => {
     </div>
 
     <!-- 来源面板 -->
-    <div v-if="activeTab === 'sources'" class="rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
-      <div v-if="loadingSources" class="px-4 py-16 text-center text-sm text-gray-400">加载来源…</div>
+    <div
+      v-if="activeTab === 'sources'"
+      class="overflow-hidden rounded-2xl border border-black/5 bg-white shadow-none dark:border-gray-800 dark:bg-gray-950/40"
+    >
+      <div v-if="loadingSources" class="px-4 py-16 text-center text-sm text-[#86868b]">加载来源…</div>
       <div
         v-else-if="!sources.length"
-        class="mx-4 my-6 rounded-xl border border-dashed border-gray-200 py-12 text-center dark:border-gray-700"
+        class="mx-4 my-6 rounded-2xl border border-dashed border-black/10 py-12 text-center dark:border-gray-700"
       >
-        <p class="text-sm text-gray-500 dark:text-gray-400">还没有事件来源</p>
-        <p class="mt-1 text-xs text-gray-400">先新建一个来源，再配映射、试投，并把对接说明发给对方</p>
+        <p class="text-sm font-medium text-[#1d1d1f] dark:text-gray-100">还没有事件来源</p>
+        <p class="mt-1 text-xs text-[#86868b]">先新建一个来源，再配映射、试投，并把对接说明发给对方</p>
         <div class="mt-4 flex flex-col items-center gap-2">
           <button
             type="button"
-            class="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+            class="rounded-xl bg-primary px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary-dark"
             @click="openCreate('form')"
           >
             新建来源
           </button>
           <button
             type="button"
-            class="text-xs font-medium text-blue-600 underline-offset-2 hover:underline"
+            class="text-xs font-medium text-primary underline-offset-2 hover:underline"
             @click="openCreate('markdown')"
           >
             从配置模板开始
@@ -620,36 +656,40 @@ onMounted(() => {
         </div>
       </div>
       <div v-else class="overflow-x-auto">
-        <table class="min-w-full divide-y divide-gray-100 dark:divide-gray-800">
-          <thead>
-            <tr class="text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-              <th class="px-4 py-3">名称</th>
-              <th class="px-4 py-3">来源标识</th>
-              <th class="px-4 py-3">验签头</th>
-              <th class="px-4 py-3">状态</th>
-              <th class="px-4 py-3 text-right">操作</th>
+        <table class="min-w-full divide-y divide-black/5 dark:divide-gray-800">
+          <thead class="bg-[#f5f5f7]/80 dark:bg-gray-900/40">
+            <tr class="text-left text-xs font-medium text-[#86868b]">
+              <th class="px-4 py-2.5 font-medium">名称</th>
+              <th class="px-4 py-2.5 font-medium">来源标识</th>
+              <th class="px-4 py-2.5 font-medium">验签头</th>
+              <th class="px-4 py-2.5 font-medium">状态</th>
+              <th class="px-4 py-2.5 text-right font-medium">操作</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
+          <tbody class="divide-y divide-black/5 dark:divide-gray-800">
             <tr
               v-for="row in sources"
               :key="row.id"
-              class="hover:bg-gray-50/80 dark:hover:bg-gray-900/50"
+              class="transition-colors hover:bg-black/[0.02] dark:hover:bg-gray-900/50"
             >
-              <td class="px-4 py-3 text-sm font-medium text-gray-900 dark:text-gray-100">
+              <td class="px-4 py-3 text-sm font-medium text-[#1d1d1f] dark:text-gray-100">
                 <router-link
                   :to="`/dashboard/event-sources/${row.id}`"
-                  class="text-blue-600 hover:text-blue-800 dark:text-blue-400"
+                  class="text-primary hover:opacity-80 dark:text-primary-bright"
                 >
                   {{ row.name }}
                 </router-link>
               </td>
-              <td class="px-4 py-3 font-mono text-xs text-gray-600 dark:text-gray-300">{{ row.source_key }}</td>
-              <td class="px-4 py-3 font-mono text-xs text-gray-500">{{ row.verify_header }}</td>
+              <td class="px-4 py-3 font-mono text-xs text-[#86868b] dark:text-gray-300">{{ row.source_key }}</td>
+              <td class="px-4 py-3 font-mono text-xs text-[#86868b]">{{ row.verify_header }}</td>
               <td class="px-4 py-3">
                 <span
-                  class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                  :class="row.enabled ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
+                  class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  :class="
+                    row.enabled
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      : 'bg-black/[0.04] text-[#86868b] dark:bg-gray-800 dark:text-gray-400'
+                  "
                 >
                   {{ row.enabled ? '启用' : '停用' }}
                 </span>
@@ -657,14 +697,14 @@ onMounted(() => {
               <td class="px-4 py-3 text-right text-sm">
                 <button
                   type="button"
-                  class="mr-3 text-blue-600 hover:text-blue-800 dark:text-blue-400"
+                  class="mr-3 font-medium text-primary hover:opacity-80 dark:text-primary-bright"
                   @click="router.push(`/dashboard/event-sources/${row.id}`)"
                 >
                   配置
                 </button>
                 <button
                   type="button"
-                  class="text-gray-500 hover:text-gray-800 dark:hover:text-gray-200"
+                  class="text-[#86868b] hover:text-[#1d1d1f] dark:hover:text-gray-200"
                   @click="toggleEnabled(row)"
                 >
                   {{ row.enabled ? '停用' : '启用' }}
@@ -678,23 +718,23 @@ onMounted(() => {
 
     <!-- 入站面板 -->
     <div v-else class="space-y-3">
-      <div class="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
+      <div class="rounded-2xl border border-black/5 bg-white p-4 shadow-none dark:border-gray-800 dark:bg-gray-950/40">
         <div class="grid gap-3 sm:grid-cols-3">
           <div>
-            <label class="mb-1 block text-xs font-medium text-gray-500">来源标识</label>
+            <label class="mb-1 block text-xs font-medium text-[#86868b]">来源标识</label>
             <input
               v-model="sourceKey"
               type="search"
               placeholder="筛选来源"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+              class="w-full rounded-xl border border-black/10 bg-white px-3 py-2 font-mono text-sm text-[#1d1d1f] shadow-none outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 dark:border-gray-700 dark:bg-gray-900"
               @keyup.enter="applyFilters"
             />
           </div>
           <div>
-            <label class="mb-1 block text-xs font-medium text-gray-500">状态</label>
+            <label class="mb-1 block text-xs font-medium text-[#86868b]">状态</label>
             <select
               v-model="statusFilter"
-              class="event-inbound-filter-select w-full rounded-lg border border-gray-200 bg-white text-sm text-gray-800 outline-none transition-colors focus:border-blue-300 focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
+              class="event-inbound-filter-select w-full rounded-xl border border-black/10 bg-white text-sm text-[#1d1d1f] shadow-none outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
             >
               <option v-for="opt in STATUS_OPTIONS" :key="opt.value || 'all'" :value="opt.value">
                 {{ opt.label }}
@@ -704,14 +744,14 @@ onMounted(() => {
           <div class="flex items-end gap-2">
             <button
               type="button"
-              class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+              class="rounded-xl bg-primary px-3.5 py-2 text-sm font-medium text-white shadow-none transition-colors hover:bg-primary-dark"
               @click="applyFilters"
             >
               筛选
             </button>
             <button
               type="button"
-              class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+              class="rounded-xl border border-black/10 bg-white px-3.5 py-2 text-sm font-medium text-[#1d1d1f] shadow-none transition-colors hover:bg-black/[0.03] dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
               @click="loadEvents"
             >
               刷新
@@ -720,64 +760,78 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-950/40">
-        <div v-if="loadingEvents" class="px-4 py-16 text-center text-sm text-gray-400">加载事件…</div>
+      <div class="overflow-hidden rounded-2xl border border-black/5 bg-white shadow-none dark:border-gray-800 dark:bg-gray-950/40">
+        <div v-if="loadingEvents" class="px-4 py-16 text-center text-sm text-[#86868b]">加载事件…</div>
         <div
           v-else-if="!items.length"
-          class="mx-4 my-6 rounded-xl border border-dashed border-gray-200 py-12 text-center text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400"
+          class="mx-4 my-6 rounded-2xl border border-dashed border-black/10 py-12 text-center text-sm text-[#86868b] dark:border-gray-700 dark:text-gray-400"
         >
           暂无入站事件
         </div>
         <template v-else>
           <div class="overflow-x-auto">
-            <table class="min-w-full divide-y divide-gray-100 dark:divide-gray-800">
-              <thead>
-                <tr class="text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                  <th class="px-4 py-3">最近活动</th>
-                  <th class="px-4 py-3">来源</th>
-                  <th class="px-4 py-3">类型</th>
-                  <th class="px-4 py-3">外部编号</th>
-                  <th class="px-4 py-3">状态</th>
-                  <th class="px-4 py-3 text-right">操作</th>
+            <table class="min-w-full divide-y divide-black/5 dark:divide-gray-800">
+              <thead class="bg-[#f5f5f7]/80 dark:bg-gray-900/40">
+                <tr class="text-left text-xs font-medium text-[#86868b]">
+                  <th class="px-4 py-2.5 font-medium">最近活动</th>
+                  <th class="px-4 py-2.5 font-medium">来源</th>
+                  <th class="px-4 py-2.5 font-medium">类型</th>
+                  <th class="px-4 py-2.5 font-medium">外部编号</th>
+                  <th class="px-4 py-2.5 font-medium">状态</th>
+                  <th class="px-4 py-2.5 font-medium">耗时</th>
+                  <th class="px-4 py-2.5 text-right font-medium">操作</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
-                <tr v-for="row in items" :key="row.id" class="hover:bg-gray-50/80 dark:hover:bg-gray-900/50">
-                  <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-600 dark:text-gray-300">
+              <tbody class="divide-y divide-black/5 dark:divide-gray-800">
+                <tr
+                  v-for="row in items"
+                  :key="row.id"
+                  class="transition-colors hover:bg-black/[0.02] dark:hover:bg-gray-900/50"
+                >
+                  <td class="whitespace-nowrap px-4 py-3 text-sm text-[#1d1d1f] dark:text-gray-300">
                     {{ formatTime(row.updated_at || row.created_at) }}
                     <p
                       v-if="hasDistinctFirstInbound(row)"
-                      class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400"
+                      class="mt-0.5 text-[11px] text-[#86868b] dark:text-gray-400"
                     >
                       首次 {{ formatTime(row.created_at) }}
                     </p>
                   </td>
-                  <td class="px-4 py-3 font-mono text-xs text-gray-700 dark:text-gray-200">{{ row.source_key }}</td>
-                  <td class="px-4 py-3 text-sm text-gray-800 dark:text-gray-100">{{ row.type }}</td>
+                  <td class="px-4 py-3 font-mono text-xs text-[#86868b] dark:text-gray-200">{{ row.source_key }}</td>
+                  <td class="px-4 py-3 text-sm text-[#1d1d1f] dark:text-gray-100">{{ row.type }}</td>
                   <td
-                    class="max-w-[12rem] truncate px-4 py-3 font-mono text-xs text-gray-500"
+                    class="max-w-[12rem] truncate px-4 py-3 font-mono text-xs text-[#86868b]"
                     :title="row.external_id"
                   >
                     {{ row.external_id }}
                   </td>
                   <td class="px-4 py-3">
                     <span
-                      class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                      class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium"
                       :class="statusClass(row.status)"
                     >
                       {{ statusLabel(row.status) }}
                     </span>
                     <p
                       v-if="(row.outcome_query_count ?? 0) > 0"
-                      class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400"
+                      class="mt-0.5 text-[11px] text-[#86868b] dark:text-gray-400"
                     >
                       已查结局 {{ row.outcome_query_count }} 次
+                    </p>
+                  </td>
+                  <td class="whitespace-nowrap px-4 py-3 text-sm text-[#1d1d1f] dark:text-gray-300">
+                    {{ formatDispatchDuration(row.dispatch) }}
+                    <p
+                      v-if="row.dispatch?.finished_at"
+                      class="mt-0.5 text-[11px] text-[#86868b] dark:text-gray-400"
+                    >
+                      结束 {{ formatTime(row.dispatch.finished_at) }}
                     </p>
                   </td>
                   <td class="whitespace-nowrap px-4 py-3 text-right text-sm">
                     <button
                       type="button"
-                      class="mr-3 text-blue-600 hover:text-blue-800 dark:text-blue-400"
+                      class="mr-3 font-medium text-primary hover:opacity-80 dark:text-primary-bright"
                       @click="openDetail(row)"
                     >
                       详情
@@ -785,7 +839,7 @@ onMounted(() => {
                     <button
                       v-if="canReplay(row.status)"
                       type="button"
-                      class="text-amber-700 hover:text-amber-900 dark:text-amber-400"
+                      class="font-medium text-amber-700 hover:text-amber-900 dark:text-amber-400"
                       @click="replay(row)"
                     >
                       重放
@@ -796,13 +850,13 @@ onMounted(() => {
             </table>
           </div>
           <div
-            class="flex items-center justify-between border-t border-gray-100 bg-gray-50/80 px-4 py-3 text-sm text-gray-600 dark:border-gray-800 dark:bg-gray-900/40 dark:text-gray-400"
+            class="flex items-center justify-between border-t border-black/5 bg-black/[0.02] px-4 py-3 text-sm text-[#86868b] dark:border-gray-800 dark:bg-gray-900/40 dark:text-gray-400"
           >
             <span>共 {{ total }} 条 · 第 {{ page }} / {{ totalPages }} 页</span>
             <div class="flex gap-2">
               <button
                 type="button"
-                class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900"
+                class="rounded-xl border border-black/5 bg-white px-2.5 py-1 text-xs font-medium shadow-none transition-colors hover:bg-black/[0.03] disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900"
                 :disabled="page <= 1"
                 @click="page--; loadEvents()"
               >
@@ -810,7 +864,7 @@ onMounted(() => {
               </button>
               <button
                 type="button"
-                class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900"
+                class="rounded-xl border border-black/5 bg-white px-2.5 py-1 text-xs font-medium shadow-none transition-colors hover:bg-black/[0.03] disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900"
                 :disabled="page >= totalPages"
                 @click="page++; loadEvents()"
               >
@@ -825,30 +879,30 @@ onMounted(() => {
     <!-- 新建来源：表单 / Markdown -->
     <div
       v-if="showCreate"
-      class="fixed inset-0 z-40 flex items-center justify-center bg-gray-900/40 p-4"
+      class="fixed inset-0 z-40 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[2px]"
       @click.self="closeCreate"
     >
       <div
-        class="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-xl dark:bg-gray-950"
+        class="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl border border-black/5 bg-white shadow-lg dark:border-gray-800 dark:bg-gray-950"
         :class="createMode === 'markdown' ? 'max-w-2xl' : 'max-w-lg'"
       >
-        <div class="border-b border-gray-100 px-5 py-4 dark:border-gray-800">
-          <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">新建事件来源</h2>
-          <p class="mt-0.5 text-xs text-gray-500">
+        <div class="border-b border-black/5 px-5 py-4 dark:border-gray-800">
+          <h2 class="text-lg font-semibold tracking-tight text-[#1d1d1f] dark:text-gray-100">新建事件来源</h2>
+          <p class="mt-0.5 text-xs text-[#86868b]">
             {{
               createMode === 'markdown'
                 ? '改模板里的占位符，预览通过后再创建；映射会进草稿'
                 : '手填基本信息，创建后再到详情页配映射与试投'
             }}
           </p>
-          <div class="mt-3 flex gap-1 rounded-lg bg-gray-100 p-1 dark:bg-gray-900">
+          <div class="mt-3 flex gap-1 rounded-xl bg-black/[0.04] p-1 dark:bg-gray-900">
             <button
               type="button"
-              class="flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
+              class="flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
               :class="
                 createMode === 'form'
-                  ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-800 dark:text-gray-100'
-                  : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                  ? 'bg-white text-[#1d1d1f] shadow-none dark:bg-gray-800 dark:text-gray-100'
+                  : 'text-[#86868b] hover:text-[#1d1d1f] dark:text-gray-400'
               "
               @click="createMode = 'form'; createMdPreview = null"
             >
@@ -856,11 +910,11 @@ onMounted(() => {
             </button>
             <button
               type="button"
-              class="flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
+              class="flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
               :class="
                 createMode === 'markdown'
-                  ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-800 dark:text-gray-100'
-                  : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                  ? 'bg-white text-[#1d1d1f] shadow-none dark:bg-gray-800 dark:text-gray-100'
+                  : 'text-[#86868b] hover:text-[#1d1d1f] dark:text-gray-400'
               "
               @click="createMode = 'markdown'; applyMdPreset(createMdPresetId || 'starter')"
             >
@@ -872,41 +926,41 @@ onMounted(() => {
         <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           <div v-if="createMode === 'form'" class="space-y-4">
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">来源标识</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f] dark:text-gray-300">来源标识</label>
               <input
                 v-model="form.source_key"
                 type="text"
                 placeholder="如 erp-orders"
-                class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+                class="w-full rounded-xl border border-black/10 px-3 py-2 font-mono text-sm focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-primary/15 dark:border-gray-700 dark:bg-gray-900"
               />
-              <p class="mt-1 text-xs text-gray-400">写入入站地址，创建后请勿轻易改名</p>
+              <p class="mt-1 text-xs text-[#86868b]">写入入站地址，创建后请勿轻易改名</p>
             </div>
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">显示名称</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f] dark:text-gray-300">显示名称</label>
               <input
                 v-model="form.name"
                 type="text"
-                class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+                class="w-full rounded-xl border border-black/10 px-3 py-2 text-sm focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-primary/15 dark:border-gray-700 dark:bg-gray-900"
               />
             </div>
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">说明</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f] dark:text-gray-300">说明</label>
               <textarea
                 v-model="form.description"
                 rows="2"
-                class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+                class="w-full rounded-xl border border-black/10 px-3 py-2 text-sm focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-primary/15 dark:border-gray-700 dark:bg-gray-900"
               />
             </div>
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">验签头</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f] dark:text-gray-300">验签头</label>
               <input
                 v-model="form.verify_header"
                 type="text"
-                class="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-900"
+                class="w-full rounded-xl border border-black/10 px-3 py-2 font-mono text-sm focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-primary/15 dark:border-gray-700 dark:bg-gray-900"
               />
             </div>
-            <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-              <input v-model="form.enabled" type="checkbox" class="rounded border-gray-300 text-blue-600" />
+            <label class="flex items-center gap-2 text-sm text-[#1d1d1f] dark:text-gray-300">
+              <input v-model="form.enabled" type="checkbox" class="rounded border-black/20 text-primary" />
               创建后立即启用
             </label>
           </div>
@@ -920,7 +974,7 @@ onMounted(() => {
               @change="onCreateMdFileChange"
             />
             <div>
-              <p class="mb-1.5 text-xs font-medium text-gray-500">选一个起点（点一下整份替换）</p>
+              <p class="mb-1.5 text-xs font-medium text-[#86868b]">选一个起点（点一下整份替换）</p>
               <div class="flex flex-wrap gap-2">
                 <button
                   v-for="preset in mdPresets"
@@ -929,8 +983,8 @@ onMounted(() => {
                   class="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
                   :class="
                     createMdPresetId === preset.id
-                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-400 dark:bg-blue-950/40 dark:text-blue-200'
-                      : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-300'
+                      ? 'border-primary/30 bg-primary/10 text-primary dark:border-primary/40 dark:bg-primary/20 dark:text-primary-bright'
+                      : 'border-black/10 bg-white text-[#86868b] hover:border-black/15 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-300'
                   "
                   :title="preset.description"
                   @click="applyMdPreset(preset.id)"
@@ -939,7 +993,7 @@ onMounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="rounded-full border border-dashed border-gray-300 px-3 py-1 text-xs text-gray-500 hover:border-gray-400 dark:border-gray-600"
+                  class="rounded-full border border-dashed border-black/15 px-3 py-1 text-xs text-[#86868b] hover:border-black/25 dark:border-gray-600"
                   @click="createMdFileInput?.click()"
                 >
                   从文件载入…
@@ -950,19 +1004,19 @@ onMounted(() => {
               v-model="createMdText"
               rows="12"
               placeholder="配置 Markdown…"
-              class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs text-gray-800 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100"
+              class="w-full rounded-xl border border-black/10 px-3 py-2 font-mono text-xs text-[#1d1d1f] dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100"
               @input="createMdPreview = null"
             />
-            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-              <input v-model="createMdUseAi" type="checkbox" class="rounded border-gray-300" />
+            <label class="inline-flex items-center gap-2 text-sm text-[#1d1d1f] dark:text-gray-300">
+              <input v-model="createMdUseAi" type="checkbox" class="rounded border-black/20 text-primary" />
               用 AI 整理半成品文稿（仅当你贴的是草稿时勾选）
             </label>
 
             <div
               v-if="createMdPreview"
-              class="space-y-3 rounded-md border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-900/60"
+              class="space-y-3 rounded-2xl border border-black/5 bg-black/[0.02] p-3 dark:border-gray-700 dark:bg-gray-900/60"
             >
-              <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">预览将创建的内容</h3>
+              <h3 class="text-sm font-semibold tracking-tight text-[#1d1d1f] dark:text-gray-100">预览将创建的内容</h3>
               <dl class="grid gap-2 text-sm sm:grid-cols-2">
                 <div>
                   <dt class="text-xs text-gray-500">来源标识</dt>
@@ -995,10 +1049,10 @@ onMounted(() => {
           </div>
         </div>
 
-        <div class="flex flex-wrap justify-end gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3 dark:border-gray-800 dark:bg-gray-900/50">
+        <div class="flex flex-wrap justify-end gap-2 border-t border-black/5 bg-black/[0.02] px-5 py-3 dark:border-gray-800 dark:bg-gray-900/50">
           <button
             type="button"
-            class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+            class="rounded-xl border border-black/5 bg-white px-3.5 py-2 text-sm font-medium text-[#1d1d1f] shadow-none transition-colors hover:bg-black/[0.03] dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
             @click="closeCreate"
           >
             取消
@@ -1006,7 +1060,7 @@ onMounted(() => {
           <template v-if="createMode === 'form'">
             <button
               type="button"
-              class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              class="rounded-xl bg-primary px-3.5 py-2 text-sm font-medium text-white shadow-none transition-opacity hover:opacity-90 disabled:opacity-50"
               :disabled="creating"
               @click="createSource"
             >
@@ -1016,7 +1070,7 @@ onMounted(() => {
           <template v-else>
             <button
               type="button"
-              class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200"
+              class="rounded-xl border border-black/10 bg-white px-3.5 py-2 text-sm font-medium text-[#1d1d1f] shadow-none transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200"
               :disabled="createMdBusy || !createMdText.trim()"
               @click="runCreateMdPreview"
             >
@@ -1024,7 +1078,7 @@ onMounted(() => {
             </button>
             <button
               type="button"
-              class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              class="rounded-xl bg-primary px-3.5 py-2 text-sm font-medium text-white shadow-none transition-opacity hover:opacity-90 disabled:opacity-50"
               :disabled="createMdBusy || !createMdPreview"
               @click="runCreateMdApply"
             >
@@ -1038,16 +1092,16 @@ onMounted(() => {
     <!-- 事件详情 -->
     <div
       v-if="detail || detailLoading"
-      class="fixed inset-0 z-40 flex items-center justify-center bg-gray-900/40 p-4"
+      class="fixed inset-0 z-40 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[2px]"
       @click.self="clearDetail()"
     >
-      <div class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-xl dark:bg-gray-950">
-        <div class="flex items-center justify-between border-b border-gray-100 px-5 py-4 dark:border-gray-800">
+      <div class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-black/5 bg-white shadow-lg dark:border-gray-800 dark:bg-gray-950">
+        <div class="flex items-center justify-between border-b border-black/5 px-5 py-4 dark:border-gray-800">
           <div>
-            <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">事件详情</h2>
-            <p v-if="detail" class="mt-0.5 text-xs text-gray-500">{{ statusLabel(detail.status) }}</p>
+            <h2 class="text-lg font-semibold tracking-tight text-[#1d1d1f] dark:text-gray-100">事件详情</h2>
+            <p v-if="detail" class="mt-0.5 text-xs text-[#86868b]">{{ statusLabel(detail.status) }}</p>
           </div>
-          <button type="button" class="rounded-lg px-2 py-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600" @click="clearDetail()">
+          <button type="button" class="rounded-xl px-2 py-1 text-[#86868b] transition-colors hover:bg-black/[0.04] hover:text-[#1d1d1f]" @click="clearDetail()">
             ✕
           </button>
         </div>
@@ -1091,8 +1145,8 @@ onMounted(() => {
             <div class="text-xs text-gray-500">摘要</div>
             <div class="mt-0.5">{{ detail.summary || '—' }}</div>
           </div>
-          <div v-if="detail.dispatch" class="rounded-xl border border-gray-100 bg-gray-50 p-3 dark:border-gray-800 dark:bg-gray-900/50">
-            <div class="mb-2 text-sm font-semibold text-gray-800 dark:text-gray-100">派发结局</div>
+          <div v-if="detail.dispatch" class="rounded-2xl border border-black/5 bg-black/[0.02] p-3 dark:border-gray-800 dark:bg-gray-900/50">
+            <div class="mb-2 text-sm font-semibold tracking-tight text-[#1d1d1f] dark:text-gray-100">派发结局</div>
             <div class="grid grid-cols-2 gap-2 text-sm">
               <div>
                 <span class="text-xs text-gray-500">状态</span>
@@ -1115,13 +1169,21 @@ onMounted(() => {
                 <div>{{ detail.dispatch.attempts ?? '—' }}</div>
               </div>
               <div>
-                <span class="text-xs text-gray-500">完成时间</span>
+                <span class="text-xs text-gray-500">耗时</span>
+                <div>{{ formatDispatchDuration(detail.dispatch) }}</div>
+              </div>
+              <div>
+                <span class="text-xs text-gray-500">开始时间</span>
+                <div>{{ formatTime(detail.dispatch.started_at) }}</div>
+              </div>
+              <div>
+                <span class="text-xs text-gray-500">结束时间</span>
                 <div>{{ formatTime(detail.dispatch.finished_at) }}</div>
               </div>
             </div>
           </div>
-          <div class="rounded-xl border border-gray-100 bg-gray-50 p-3 dark:border-gray-800 dark:bg-gray-900/50">
-            <div class="mb-2 text-sm font-semibold text-gray-800 dark:text-gray-100">查结局记录</div>
+          <div class="rounded-2xl border border-black/5 bg-black/[0.02] p-3 dark:border-gray-800 dark:bg-gray-900/50">
+            <div class="mb-2 text-sm font-semibold tracking-tight text-[#1d1d1f] dark:text-gray-100">查结局记录</div>
             <p
               v-if="outcomeQueriesLoading"
               class="text-sm text-gray-500 dark:text-gray-400"
@@ -1145,7 +1207,7 @@ onMounted(() => {
                     <th class="pb-1 font-medium">命中规则</th>
                   </tr>
                 </thead>
-                <tbody class="divide-y divide-gray-200/80 dark:divide-gray-700/80">
+                <tbody class="divide-y divide-black/5 dark:divide-gray-700/80">
                   <tr v-for="log in outcomeQueries" :key="log.id" class="text-gray-800 dark:text-gray-100">
                     <td class="whitespace-nowrap py-1.5 pr-3 text-gray-600 dark:text-gray-300">
                       {{ formatTime(log.created_at) }}
@@ -1176,18 +1238,18 @@ onMounted(() => {
               </div>
             </div>
           </details>
-          <div class="flex justify-end gap-2 border-t border-gray-100 pt-3 dark:border-gray-800">
+          <div class="flex justify-end gap-2 border-t border-black/5 pt-3 dark:border-gray-800">
             <button
               v-if="canReplay(detail.status)"
               type="button"
-              class="rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white hover:bg-amber-700"
+              class="rounded-xl bg-amber-600 px-3.5 py-2 text-sm font-medium text-white shadow-none transition-opacity hover:opacity-90"
               @click="replay(detail)"
             >
               重放
             </button>
             <button
               type="button"
-              class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+              class="rounded-xl border border-black/5 bg-white px-3.5 py-2 text-sm font-medium text-[#1d1d1f] shadow-none dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
               @click="clearDetail()"
             >
               关闭

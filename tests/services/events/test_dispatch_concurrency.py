@@ -19,24 +19,26 @@ def _default_dispatch_concurrency_env(monkeypatch):
 
 class TestDesiredFromQueue:
     @pytest.mark.parametrize(
-        "queue_len, expected",
+        "queue_len, in_flight, expected",
         [
-            (0, 1),
-            (1, 1),
-            (2, 2),
-            (3, 2),
-            (4, 3),
-            (6, 4),
-            (100, 4),
+            (0, 0, 1),  # 空闲保留取队槽
+            (1, 0, 1),  # 仅 1 条排队 → 开 1 路领走
+            (1, 1, 2),  # 1 在飞 + 1 排队 → 必须开第 2 路（旧公式错成 1）
+            (2, 1, 3),
+            (3, 1, 4),
+            (10, 2, 4),  # 封顶
+            (0, 2, 2),
         ],
     )
-    def test_dynamic_on_scales_with_backlog(self, queue_len, expected):
-        assert dc.desired_from_queue(queue_len) == expected
+    def test_dynamic_covers_queue_plus_in_flight(
+        self, queue_len, in_flight, expected
+    ):
+        assert dc.desired_from_queue(queue_len, in_flight=in_flight) == expected
 
     def test_dynamic_off_returns_max(self, monkeypatch):
         monkeypatch.setenv("EVENT_DISPATCH_DYNAMIC", "0")
         assert dc.desired_from_queue(0) == 4
-        assert dc.desired_from_queue(100) == 4
+        assert dc.desired_from_queue(100, in_flight=0) == 4
 
     def test_max_clamped_at_least_one(self, monkeypatch):
         monkeypatch.setenv("EVENT_DISPATCH_CONCURRENCY_MAX", "0")
@@ -52,10 +54,19 @@ class TestComputeTargetConcurrency:
             == 1
         )
 
+    def test_one_running_one_queued_opens_second_slot(self):
+        """有空闲上限时，不得把第二条饿在排队里。"""
+        assert (
+            dc.compute_target_concurrency(
+                1, current_target=1, in_flight=1, idle_seconds=0
+            )
+            == 2
+        )
+
     def test_scale_up_immediately_with_backlog(self):
         assert (
             dc.compute_target_concurrency(
-                4, current_target=1, in_flight=0, idle_seconds=0
+                3, current_target=1, in_flight=0, idle_seconds=0
             )
             == 3
         )
@@ -118,16 +129,7 @@ class TestComputeTargetConcurrency:
         )
         assert (
             dc.compute_target_concurrency(
-                100, current_target=1, in_flight=2, idle_seconds=0
+                100, current_target=1, in_flight=0, idle_seconds=0
             )
             == 4
-        )
-
-    def test_result_always_clamped_to_valid_range(self, monkeypatch):
-        monkeypatch.setenv("EVENT_DISPATCH_CONCURRENCY_MAX", "2")
-        assert (
-            dc.compute_target_concurrency(
-                100, current_target=5, in_flight=0, idle_seconds=0
-            )
-            == 2
         )

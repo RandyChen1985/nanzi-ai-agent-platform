@@ -158,6 +158,7 @@ READ_ONLY_TOOL_NAMES = {
     "read_image",
     "recognize_invoice",
     "get_weaver_workflow_detail",
+    "run_named_sql_query",
     "search_text",
     "list_process",
     "list_available_skills",

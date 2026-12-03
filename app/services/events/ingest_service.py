@@ -34,8 +34,18 @@ PLAINTEXT_SECRET_PREFIX = "plaintext:"
 ENCRYPTED_SECRET_PREFIX = "enc:v1:"
 
 _RAW_PREVIEW_MAX = 512
-#: Statuses that mean "never successfully processed" → duplicate may re-enqueue.
-_REENQUEUE_STATUSES = frozenset({"queued", "received"})
+#: 主动调用（入站）时：本进程真在跑的不打断；僵死 dispatching 与其它状态一律重置入队。
+#: 查结局轮询不走此路径（只读）。
+_ACTIVE_RUN_STATUSES = frozenset({"dispatching"})
+
+
+def is_event_dispatch_in_flight(event_id: str) -> bool:
+    """可 monkeypatch；默认问本进程 dispatch worker。"""
+    from app.services.events.dispatch_worker import (
+        is_event_dispatch_in_flight as _live,
+    )
+
+    return bool(_live(event_id))
 
 
 class EventSourceNotFound(Exception):
@@ -78,42 +88,77 @@ async def get_secret(secret_ref: str) -> str:
     )
 
 
-async def _maybe_reenqueue_duplicate(existing: InboundEvent) -> IngestResult:
-    """If duplicate event is still queued (Redis miss), push again."""
+async def _maybe_reenqueue_duplicate(
+    session: AsyncSession, existing: InboundEvent
+) -> IngestResult:
+    """同键再调用：仍返回同一事件行（幂等），但主动调用须入队执行。
+
+    - ``dispatching`` 且本进程真在跑：不打断、不写库（避免空 commit 刷新 updated_at）。
+    - 僵死 ``dispatching`` / 其它有路由状态：清空结局 → ``queued`` → LPUSH。
+    """
     hits = existing.route_hits if isinstance(existing.route_hits, list) else []
     routed = [str(x) for x in hits]
     status = str(existing.status or "")
-    if status in _REENQUEUE_STATUSES and routed:
-        try:
-            await enqueue_event_dispatch(existing.id)
-            return IngestResult(
-                event_id=existing.id,
-                duplicate=True,
-                routed=routed,
-                queued=True,
-                ignored=False,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "event ingest: re-enqueue failed for duplicate %s: %s",
-                existing.id,
-                exc,
-                exc_info=True,
-            )
-            return IngestResult(
-                event_id=existing.id,
-                duplicate=True,
-                routed=routed,
-                queued=False,
-                ignored=False,
-            )
-    return IngestResult(
-        event_id=existing.id,
-        duplicate=True,
-        routed=routed,
-        queued=False,
-        ignored=False,
-    )
+    if not routed:
+        return IngestResult(
+            event_id=existing.id,
+            duplicate=True,
+            routed=routed,
+            queued=False,
+            ignored=False,
+        )
+    if status in _ACTIVE_RUN_STATUSES and is_event_dispatch_in_flight(
+        str(existing.id)
+    ):
+        return IngestResult(
+            event_id=existing.id,
+            duplicate=True,
+            routed=routed,
+            queued=False,
+            ignored=False,
+        )
+    existing.status = "queued"
+    existing.dispatch = None
+    try:
+        await session.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "event ingest: reset duplicate for re-run failed %s: %s",
+            existing.id,
+            exc,
+            exc_info=True,
+        )
+        await session.rollback()
+        return IngestResult(
+            event_id=existing.id,
+            duplicate=True,
+            routed=routed,
+            queued=False,
+            ignored=False,
+        )
+    try:
+        await enqueue_event_dispatch(existing.id)
+        return IngestResult(
+            event_id=existing.id,
+            duplicate=True,
+            routed=routed,
+            queued=True,
+            ignored=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "event ingest: re-enqueue failed for duplicate %s: %s",
+            existing.id,
+            exc,
+            exc_info=True,
+        )
+        return IngestResult(
+            event_id=existing.id,
+            duplicate=True,
+            routed=routed,
+            queued=False,
+            ignored=False,
+        )
 
 
 def mapping_spec_from_dict(data: Optional[Mapping[str, Any]]) -> MappingSpec:
@@ -264,7 +309,7 @@ async def ingest_webhook(
         session, source_key=source_key, external_id=std.external_id
     )
     if existing is not None:
-        return await _maybe_reenqueue_duplicate(existing)
+        return await _maybe_reenqueue_duplicate(session, existing)
 
     event_id = str(uuid.uuid4())
     inbound = InboundEvent(
@@ -292,7 +337,7 @@ async def ingest_webhook(
         )
         if existing is None:
             raise
-        return await _maybe_reenqueue_duplicate(existing)
+        return await _maybe_reenqueue_duplicate(session, existing)
 
     routes = await _match_routes(
         session, source_key=source_key, event_type=std.type

@@ -117,3 +117,17 @@ def test_failed_maps_to_cancelled():
     assert run["state"] == "cancelled"
     assert run["error"] == "网络断了"
     assert run["summary"] is None
+
+
+def test_dispatching_maps_to_running_not_queued():
+    """执行中对外为 running，禁止伪装成 queued。"""
+    out = build_event_outcome(
+        _ev(
+            status="dispatching",
+            dispatch={"route_id": "route-a", "attempts": 1},
+        )
+    )
+    run = out["runs"][0]
+    assert run["state"] == "running"
+    assert run["summary"] is None
+    assert run["error"] is None

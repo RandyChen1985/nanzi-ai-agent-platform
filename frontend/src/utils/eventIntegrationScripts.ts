@@ -116,6 +116,7 @@ export function buildIntegrationBashScript(opts: IntegrationScriptOpts): string 
     '  echo "    poll state=${STATE:-?}"',
     '  case "$STATE" in',
     '    done|failed|cancelled|paused) break ;;',
+    '    # queued|running 继续轮询',
     '  esac',
     '  sleep 2',
     'done',

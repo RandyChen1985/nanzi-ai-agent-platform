@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import inspect
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.event_ingress import EventSource, InboundEvent
+from app.models.event_ingress import EventRoute, EventSource, InboundEvent
 from app.services.events.event_outcome import (
     build_event_outcome,
     find_sources_for_bearer,
@@ -82,6 +85,144 @@ def _human_exc(exc: BaseException) -> str:
     return "内部错误，请查看服务日志"
 
 
+_TEMPLATE_PATH_RE = re.compile(r"\{\$\.([^}]+)\}")
+_SIMPLE_PATH_RE = re.compile(r"^\$?\.?[\w]+(?:\.[\w]+)*$")
+
+
+def _normalize_mapping_path(path: str) -> str:
+    cleaned = (path or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("$."):
+        return cleaned[2:]
+    if cleaned.startswith("$"):
+        return cleaned[1:].lstrip(".")
+    return cleaned
+
+
+def _set_path(root: dict[str, Any], dotted: str, value: Any) -> None:
+    segs = [s for s in _normalize_mapping_path(dotted).split(".") if s]
+    if not segs:
+        return
+    cur: dict[str, Any] = root
+    for seg in segs[:-1]:
+        nxt = cur.get(seg)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[seg] = nxt
+        cur = nxt
+    cur[segs[-1]] = value
+
+
+def _path_has_value(root: dict[str, Any], dotted: str) -> bool:
+    segs = [s for s in _normalize_mapping_path(dotted).split(".") if s]
+    cur: Any = root
+    for seg in segs:
+        if not isinstance(cur, dict) or seg not in cur:
+            return False
+        cur = cur[seg]
+    return cur is not None and cur != ""
+
+
+def _collect_mapping_paths(mapping: dict[str, Any]) -> list[str]:
+    """Collect $.… paths referenced by mapping fields / type_template placeholders."""
+    out: set[str] = set()
+
+    def add_raw(raw: Any) -> None:
+        if not isinstance(raw, str):
+            return
+        text = raw.strip()
+        if not text:
+            return
+        found = False
+        for m in _TEMPLATE_PATH_RE.finditer(text):
+            out.add(_normalize_mapping_path(m.group(1)))
+            found = True
+        if not found and "{" not in text and _SIMPLE_PATH_RE.match(text):
+            if "." in text or text.startswith("$"):
+                out.add(_normalize_mapping_path(text))
+
+    for key, value in mapping.items():
+        if key == "ping_when" and isinstance(value, dict):
+            add_raw(value.get("path"))
+            continue
+        add_raw(value)
+    return sorted(out)
+
+
+def _concrete_type_from_pattern(pattern: str) -> str:
+    """Turn route type_pattern into a concrete type string for template binding."""
+    return (pattern or "").replace("*", "probe")
+
+
+def bind_type_template_fields(
+    type_template: str, concrete_type: str
+) -> Optional[dict[str, str]]:
+    """Bind ``order.{$.kind}`` against ``order.paid`` → ``{"kind": "paid"}``."""
+    if not type_template or "{" not in type_template:
+        return None
+    names: list[str] = []
+    parts = re.split(r"(\{\$\.[^}]+\})", type_template)
+    rx = ""
+    for part in parts:
+        m = re.fullmatch(r"\{\$\.([^}]+)\}", part)
+        if m:
+            names.append(m.group(1))
+            rx += r"([^.]+)"
+        else:
+            rx += re.escape(part)
+    matched = re.fullmatch(rx, concrete_type)
+    if not matched:
+        return None
+    return {names[i]: matched.group(i + 1) for i in range(len(names))}
+
+
+def build_probe_payload(
+    *,
+    mapping_spec: Any,
+    route_type_patterns: list[str],
+    probe_external_id: str,
+    body: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Build ingest body that satisfies mapping paths + at least one route type.
+
+    - Fills missing mapping paths (``$.alert_id`` / ``$.case_id`` …) with probe id.
+    - Forces the mapped ``external_id`` path to ``nanzi-probe-…``.
+    - Binds ``type_template`` placeholders from the first enabled route pattern
+      (e.g. ``order.paid`` → ``kind=paid``) so 一键验通不会卡在「无路由」。
+    """
+    out: dict[str, Any] = dict(body) if isinstance(body, dict) else {}
+    mapping = mapping_spec if isinstance(mapping_spec, dict) else {}
+
+    for path in _collect_mapping_paths(mapping):
+        if not _path_has_value(out, path):
+            _set_path(out, path, probe_external_id)
+
+    tmpl = mapping.get("type_template")
+    if isinstance(tmpl, str) and "{" in tmpl:
+        for pattern in route_type_patterns:
+            if not isinstance(pattern, str) or not pattern.strip():
+                continue
+            bound = bind_type_template_fields(
+                tmpl, _concrete_type_from_pattern(pattern.strip())
+            )
+            if bound:
+                for key, value in bound.items():
+                    _set_path(out, key, value)
+                break
+
+    ext = mapping.get("external_id")
+    if isinstance(ext, str) and ("$" in ext or ext.startswith("$")):
+        # pure path or template with single path — force probe prefix on leaves
+        if "{" in ext:
+            for m in _TEMPLATE_PATH_RE.finditer(ext):
+                _set_path(out, m.group(1), probe_external_id)
+        else:
+            _set_path(out, ext, probe_external_id)
+
+    return _inject_probe_ids(out, probe_external_id)
+
+
 def _inject_probe_ids(body: dict[str, Any], probe_external_id: str) -> dict[str, Any]:
     """Best-effort: set common id fields so mapping can produce nanzi-probe-* external_id."""
     out = dict(body)
@@ -104,8 +245,39 @@ def _inject_probe_ids(body: dict[str, Any], probe_external_id: str) -> dict[str,
     return out
 
 
-def _default_body(probe_external_id: str) -> dict[str, Any]:
-    return _inject_probe_ids({}, probe_external_id)
+async def _load_route_type_patterns(
+    session: AsyncSession, source_key: str
+) -> list[str]:
+    try:
+        result = await session.execute(
+            select(EventRoute.type_pattern).where(
+                EventRoute.source_key == source_key,
+                EventRoute.enabled.is_(True),
+            )
+        )
+        scalars = result.scalars()
+        # 单测 AsyncMock：scalars()/all() 可能是未 await 的 coroutine
+        if inspect.isawaitable(scalars):
+            close = getattr(scalars, "close", None)
+            if callable(close):
+                close()
+            return []
+        rows = scalars.all()
+        if inspect.isawaitable(rows):
+            close = getattr(rows, "close", None)
+            if callable(close):
+                close()
+            return []
+        if not isinstance(rows, (list, tuple)):
+            return []
+        return [p for p in rows if isinstance(p, str) and p.strip()]
+    except Exception:  # noqa: BLE001 — unit mocks / missing execute
+        logger.debug(
+            "integration probe: skip route bind for source_key=%s",
+            source_key,
+            exc_info=True,
+        )
+        return []
 
 
 def _sign_headers(
@@ -263,9 +435,12 @@ async def run_integration_probe(
         )
 
     # --- ingest ---
-    payload = _inject_probe_ids(
-        dict(body) if body else _default_body(probe_external_id),
-        probe_external_id,
+    route_patterns = await _load_route_type_patterns(session, str(source.source_key))
+    payload = build_probe_payload(
+        mapping_spec=mapping_spec,
+        route_type_patterns=route_patterns,
+        probe_external_id=probe_external_id,
+        body=body if isinstance(body, dict) else None,
     )
     body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8"

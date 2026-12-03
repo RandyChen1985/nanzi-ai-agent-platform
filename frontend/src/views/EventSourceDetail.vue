@@ -421,6 +421,8 @@ async function runIntegrationProbe() {
   probeLoading.value = true
   probeResult.value = null
   try {
+    // 验通前按映射补齐样例缺字段，避免还停在通用 demo-1
+    alignSampleToDraft(currentDraftObject.value)
     let body: Record<string, unknown> | undefined
     try {
       body = JSON.parse(sampleBodyText.value || '{}') as Record<string, unknown>
@@ -1016,7 +1018,7 @@ onMounted(async () => {
     <div>
       <button
         type="button"
-        class="mb-2 inline-flex items-center gap-1.5 text-sm font-medium text-gray-500 hover:text-gray-900"
+        class="mb-2 inline-flex items-center gap-1.5 text-sm font-medium text-[#86868b] transition-colors duration-150 hover:text-[#1d1d1f]"
         @click="router.push('/dashboard/event-sources')"
       >
         <ArrowLeftIcon class="h-4 w-4" />
@@ -1024,11 +1026,11 @@ onMounted(async () => {
       </button>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 class="text-2xl font-semibold text-gray-900">
+          <h1 class="text-2xl font-semibold tracking-tight text-[#1d1d1f]">
             {{ source?.name || '事件来源详情' }}
           </h1>
           <p v-if="source" class="mt-1">
-            <span class="rounded bg-gray-100 px-2 py-0.5 font-mono text-xs text-gray-600">{{
+            <span class="rounded-lg border border-black/5 bg-black/[0.03] px-2 py-0.5 font-mono text-xs text-[#86868b]">{{
               source.source_key
             }}</span>
           </p>
@@ -1036,14 +1038,14 @@ onMounted(async () => {
         <div class="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors duration-150 hover:bg-gray-50"
+            class="inline-flex items-center rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
             @click="openOpsHelp(false)"
           >
             帮助
           </button>
           <button
             type="button"
-            class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors duration-150 hover:bg-gray-50 disabled:opacity-50"
+            class="inline-flex items-center rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03] disabled:opacity-50"
             :disabled="!source"
             @click="openExportMd"
           >
@@ -1051,7 +1053,7 @@ onMounted(async () => {
           </button>
           <button
             type="button"
-            class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 transition-colors duration-150 hover:bg-gray-50 disabled:opacity-50"
+            class="inline-flex items-center rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03] disabled:opacity-50"
             :disabled="!source"
             @click="openImportMd"
           >
@@ -1059,7 +1061,7 @@ onMounted(async () => {
           </button>
           <router-link
             :to="{ path: '/dashboard/inbound-events', query: source ? { source_key: source.source_key } : {} }"
-            class="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            class="inline-flex items-center rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
           >
             本源入站事件
           </router-link>
@@ -1067,42 +1069,42 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div v-if="loading && !source" class="rounded-lg border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
+    <div v-if="loading && !source" class="rounded-2xl border border-black/5 bg-white p-8 text-center text-sm text-[#86868b] shadow-xs">
       加载中…
     </div>
 
     <template v-else-if="source">
       <div class="-mx-1 flex items-center gap-2 px-1">
         <div class="min-w-0 flex-1 overflow-x-auto" style="-webkit-overflow-scrolling: touch;">
-          <div class="inline-flex min-w-full gap-1 rounded-lg bg-gray-100 p-1 sm:min-w-0">
+          <div class="inline-flex min-w-full gap-0.5 rounded-xl bg-black/[0.04] p-1 sm:min-w-0">
             <button
               type="button"
-              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
-              :class="activeTab === 'access' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition-colors duration-150 sm:px-4 sm:text-sm"
+              :class="activeTab === 'access' ? 'bg-primary/10 text-primary' : 'text-[#86868b] hover:text-[#1d1d1f]'"
               @click="activeTab = 'access'"
             >
               接入
             </button>
             <button
               type="button"
-              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
-              :class="activeTab === 'mapping' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition-colors duration-150 sm:px-4 sm:text-sm"
+              :class="activeTab === 'mapping' ? 'bg-primary/10 text-primary' : 'text-[#86868b] hover:text-[#1d1d1f]'"
               @click="activeTab = 'mapping'"
             >
               映射
             </button>
             <button
               type="button"
-              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
-              :class="activeTab === 'routes' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition-colors duration-150 sm:px-4 sm:text-sm"
+              :class="activeTab === 'routes' ? 'bg-primary/10 text-primary' : 'text-[#86868b] hover:text-[#1d1d1f]'"
               @click="activeTab = 'routes'"
             >
               路由
             </button>
             <button
               type="button"
-              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-3 py-2 text-xs font-medium transition-all duration-200 sm:px-4 sm:text-sm"
-              :class="activeTab === 'ip_policy' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition-colors duration-150 sm:px-4 sm:text-sm"
+              :class="activeTab === 'ip_policy' ? 'bg-primary/10 text-primary' : 'text-[#86868b] hover:text-[#1d1d1f]'"
               @click="activeTab = 'ip_policy'"
             >
               IP 策略
@@ -1112,34 +1114,34 @@ onMounted(async () => {
       </div>
 
       <!-- 接入 -->
-      <section v-if="activeTab === 'access'" class="space-y-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+      <section v-if="activeTab === 'access'" class="space-y-4 rounded-2xl border border-black/5 bg-white p-5 shadow-xs">
         <div>
-          <h2 class="text-base font-semibold text-gray-900">对接地址</h2>
-          <label class="mb-1 mt-3 block text-sm font-medium text-gray-700">入站地址（Webhook URL）</label>
+          <h2 class="text-base font-semibold tracking-tight text-[#1d1d1f]">对接地址</h2>
+          <label class="mb-1 mt-3 block text-sm font-medium text-[#1d1d1f]">入站地址（Webhook URL）</label>
           <div class="flex flex-col gap-2 sm:flex-row">
             <input
               :value="ingestUrl"
               readonly
-              class="w-full rounded-md border border-gray-300 bg-gray-50 px-3 py-2 font-mono text-xs text-gray-800"
+              class="w-full rounded-xl border border-black/10 bg-black/[0.02] px-3 py-2 font-mono text-xs text-[#1d1d1f]"
             />
             <button
               type="button"
-              class="shrink-0 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              class="shrink-0 rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
               @click="copyIngestUrl"
             >
               复制
             </button>
           </div>
-          <p class="mt-2 text-xs text-gray-500">
+          <p class="mt-2 text-xs text-[#86868b]">
             查结局用同一来源密钥
             <code class="font-mono">Authorization: Bearer &lt;密钥&gt;</code>
             轮询；平台不提供主动回调。
           </p>
-          <div class="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-3">
+          <div class="mt-3 rounded-2xl border border-black/5 bg-black/[0.02] px-4 py-3">
             <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                class="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                class="rounded-xl bg-primary px-3 py-1.5 text-xs font-medium text-white transition-colors duration-150 hover:bg-primary-hover disabled:opacity-60"
                 :disabled="probeLoading || !source || source.enabled === false"
                 :title="source && source.enabled === false ? '来源已停用，请先启用' : undefined"
                 @click="runIntegrationProbe"
@@ -1148,27 +1150,27 @@ onMounted(async () => {
               </button>
               <button
                 type="button"
-                class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                class="rounded-xl border border-black/10 bg-white px-3 py-1.5 text-xs text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
                 @click="copyIntegrationBashScript"
               >
                 复制对接脚本
               </button>
               <button
                 type="button"
-                class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                class="rounded-xl border border-black/10 bg-white px-3 py-1.5 text-xs text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
                 @click="downloadIntegrationBashScript"
               >
                 下载 .sh
               </button>
               <button
                 type="button"
-                class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                class="rounded-xl border border-black/10 bg-white px-3 py-1.5 text-xs text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
                 @click="copyIntegrationPythonScript"
               >
                 复制 Python 脚本
               </button>
             </div>
-            <p class="mt-2 text-xs text-slate-600">
+            <p class="mt-2 text-xs text-[#86868b]">
               一键验通走平台侧签名/IP/路由/查结局；门户 IP 可能与对接方出口不同，对方请用脚本在本机再跑一遍（
               <code class="font-mono">SECRET=…</code>
               ）。
@@ -1180,7 +1182,7 @@ onMounted(async () => {
                 class="rounded border px-2 py-1.5 text-xs"
                 :class="
                   step.skipped
-                    ? 'border-gray-200 bg-white text-gray-500'
+                    ? 'border-black/5 bg-white text-[#86868b]'
                     : step.ok
                       ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                       : 'border-rose-200 bg-rose-50 text-rose-900'
@@ -1195,21 +1197,21 @@ onMounted(async () => {
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              class="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+              class="rounded-xl border border-primary/20 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition-colors duration-150 hover:bg-primary/15"
               @click="openOpsHelp(true)"
             >
               查看对接说明
             </button>
             <button
               type="button"
-              class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+              class="rounded-xl border border-black/10 bg-white px-3 py-1.5 text-xs text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
               @click="copyOutcomeCurl"
             >
               复制查结局 curl
             </button>
             <button
               type="button"
-              class="text-xs text-blue-600 hover:underline"
+              class="text-xs text-primary transition-colors duration-150 hover:underline"
               @click="showOutcomeHelp = !showOutcomeHelp"
             >
               {{ showOutcomeHelp ? '收起说明' : '查看说明' }}
@@ -1217,7 +1219,7 @@ onMounted(async () => {
           </div>
           <ul
             v-if="showOutcomeHelp"
-            class="mt-2 list-inside list-disc space-y-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+            class="mt-2 list-inside list-disc space-y-1 rounded-xl border border-black/5 bg-black/[0.02] px-3 py-2 text-xs text-[#1d1d1f]"
           >
             <li>入站应答中的 <code class="font-mono">event</code> 即平台事件编号。</li>
             <li>
@@ -1228,47 +1230,47 @@ onMounted(async () => {
           </ul>
         </div>
 
-        <div class="border-t border-gray-100 pt-4">
-          <h2 class="text-base font-semibold text-gray-900">基本信息</h2>
+        <div class="border-t border-black/5 pt-4">
+          <h2 class="text-base font-semibold tracking-tight text-[#1d1d1f]">基本信息</h2>
           <div class="mt-3 grid gap-4 sm:grid-cols-2">
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700">显示名称</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">显示名称</label>
               <input
                 v-model="name"
                 type="text"
-                class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+                class="w-full rounded-xl border border-black/10 px-3 py-2 text-sm text-[#1d1d1f]"
               />
             </div>
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700">验签头</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">验签头</label>
               <input
                 v-model="verifyHeader"
                 type="text"
-                class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-sm"
+                class="w-full rounded-xl border border-black/10 px-3 py-2 font-mono text-sm text-[#1d1d1f]"
               />
             </div>
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700">验签前缀</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">验签前缀</label>
               <input
                 v-model="verifyPrefix"
                 type="text"
                 placeholder="空=无前缀；如 sha256="
-                class="w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-sm"
+                class="w-full rounded-xl border border-black/10 px-3 py-2 font-mono text-sm text-[#1d1d1f]"
               />
             </div>
           </div>
           <div class="mt-3">
-            <label class="mb-1 block text-sm font-medium text-gray-700">说明</label>
+            <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">说明</label>
             <textarea
               v-model="description"
               rows="2"
               placeholder="业务语境，AI 填写映射时会参考"
-              class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+              class="w-full rounded-xl border border-black/10 px-3 py-2 text-sm text-[#1d1d1f]"
             />
           </div>
           <button
             type="button"
-            class="mt-3 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            class="mt-3 rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-primary-hover disabled:opacity-50"
             :disabled="saving"
             @click="saveBasics"
           >
@@ -1276,18 +1278,18 @@ onMounted(async () => {
           </button>
         </div>
 
-        <div class="border-t border-gray-100 pt-4">
-          <h2 class="text-base font-semibold text-gray-900">来源密钥</h2>
-          <p class="mt-1 text-xs text-gray-500">入站 HMAC 与查结局 Bearer 使用同一把密钥。</p>
+        <div class="border-t border-black/5 pt-4">
+          <h2 class="text-base font-semibold tracking-tight text-[#1d1d1f]">来源密钥</h2>
+          <p class="mt-1 text-xs text-[#86868b]">入站 HMAC 与查结局 Bearer 使用同一把密钥。</p>
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              class="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 hover:bg-amber-100"
+              class="rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-2 text-sm text-amber-800 transition-colors duration-150 hover:bg-amber-100"
               @click="rotateSecret"
             >
               轮换密钥
             </button>
-            <span v-if="source.secret_ref" class="text-xs text-gray-500">已配置密钥（不回显明文）</span>
+            <span v-if="source.secret_ref" class="text-xs text-[#86868b]">已配置密钥（不回显明文）</span>
             <span v-else class="text-xs text-amber-700">尚未配置密钥，请先轮换生成</span>
           </div>
           <div
@@ -1298,7 +1300,7 @@ onMounted(async () => {
             <div class="mt-1 break-all font-mono text-xs">{{ rotatedSecret }}</div>
             <button
               type="button"
-              class="mt-2 text-sm text-blue-700 hover:underline"
+              class="mt-2 text-sm text-primary transition-colors duration-150 hover:underline"
               @click="copySecret"
             >
               复制密钥
@@ -1309,30 +1311,30 @@ onMounted(async () => {
 
       <!-- 映射 -->
       <section v-else-if="activeTab === 'mapping'" class="space-y-4">
-        <div class="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+        <div class="rounded-2xl border border-black/5 bg-white p-5 shadow-xs">
           <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h2 class="text-base font-semibold text-gray-900">字段映射</h2>
-              <p class="mt-1 text-sm text-gray-500">
+              <h2 class="text-base font-semibold tracking-tight text-[#1d1d1f]">字段映射</h2>
+              <p class="mt-1 text-sm text-[#86868b]">
                 对方 JSON 先映射成平台标准字段，再按路由派发到智能体。运行时只认「已发布」映射。
               </p>
             </div>
-            <p class="text-xs text-gray-500">
+            <p class="text-xs text-[#86868b]">
               已发布：{{ source.mapping_spec ? '是' : '否' }}
               · 草稿：{{ source.mapping_draft ? '有' : '无' }}
             </p>
           </div>
 
-          <div class="mt-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-3">
-            <div class="text-xs font-medium text-slate-800">平台标准字段（固定）</div>
+          <div class="mt-4 rounded-xl border border-black/5 bg-black/[0.02] px-3 py-3">
+            <div class="text-xs font-medium text-[#1d1d1f]">平台标准字段（固定）</div>
             <ul class="mt-2 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
               <li
                 v-for="f in PLATFORM_MAPPING_FIELDS"
                 :key="f.key"
-                class="text-xs text-slate-700"
+                class="text-xs text-[#1d1d1f]"
               >
-                <span class="font-medium text-slate-900">{{ f.label }}</span>
-                <code class="ml-1 font-mono text-[11px] text-slate-500">{{ f.key }}</code>
+                <span class="font-medium text-[#1d1d1f]">{{ f.label }}</span>
+                <code class="ml-1 font-mono text-[11px] text-[#86868b]">{{ f.key }}</code>
                 <span v-if="f.required" class="ml-1 text-amber-700">必填</span>
               </li>
             </ul>
@@ -1341,7 +1343,7 @@ onMounted(async () => {
           <div class="mt-4 grid gap-4 lg:grid-cols-2">
             <div class="space-y-3">
               <div>
-                <label class="mb-1 block text-sm font-medium text-gray-700">对方样例 body（JSON）</label>
+                <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">对方样例 body（JSON）</label>
                 <textarea
                   v-model="sampleBodyText"
                   rows="8"
@@ -1350,7 +1352,7 @@ onMounted(async () => {
                 />
               </div>
               <div>
-                <label class="mb-1 block text-sm font-medium text-gray-700">样例 headers（可选）</label>
+                <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">样例 headers（可选）</label>
                 <textarea
                   v-model="sampleHeadersText"
                   rows="2"
@@ -1358,7 +1360,7 @@ onMounted(async () => {
                 />
               </div>
               <div>
-                <label class="mb-1 block text-sm font-medium text-gray-700">一句话说明（可选）</label>
+                <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">一句话说明（可选）</label>
                 <input
                   v-model="userHint"
                   type="text"
@@ -1368,7 +1370,7 @@ onMounted(async () => {
               </div>
               <button
                 type="button"
-                class="w-full rounded-md bg-slate-900 px-3 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                class="w-full rounded-xl bg-[#1d1d1f] px-3 py-2.5 text-sm font-medium text-white transition-colors duration-150 hover:bg-black disabled:opacity-50"
                 :disabled="saving || !samplePaths.length"
                 @click="assistFromSample"
               >
@@ -1395,29 +1397,29 @@ onMounted(async () => {
                 。请改左侧样例，或点「按映射生成样例骨架」后再试投——否则结果不可信。
                 <button
                   type="button"
-                  class="ml-2 text-blue-700 hover:underline"
+                  class="ml-2 text-primary transition-colors duration-150 hover:underline"
                   @click="alignSampleToDraft(currentDraftObject)"
                 >
                   按映射生成样例骨架
                 </button>
               </div>
 
-              <div class="overflow-hidden rounded-md border border-gray-200">
-                <table class="min-w-full divide-y divide-gray-200 text-sm">
-                  <thead class="bg-gray-50">
+              <div class="overflow-hidden rounded-xl border border-black/5">
+                <table class="min-w-full divide-y divide-black/5 text-sm">
+                  <thead class="bg-black/[0.02]">
                     <tr>
-                      <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">平台字段</th>
-                      <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">对方样例取值</th>
+                      <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">平台字段</th>
+                      <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">对方样例取值</th>
                     </tr>
                   </thead>
-                  <tbody class="divide-y divide-gray-100 bg-white">
+                  <tbody class="divide-y divide-black/5 bg-white">
                     <tr v-for="row in mappingRows" :key="row.key">
                       <td class="px-3 py-2 align-top">
-                        <div class="font-medium text-gray-900">
+                        <div class="font-medium text-[#1d1d1f]">
                           {{ fieldDefByKey[row.key]?.label }}
                           <span v-if="fieldDefByKey[row.key]?.required" class="text-amber-700">*</span>
                         </div>
-                        <div class="font-mono text-[11px] text-gray-400">{{ row.key }}</div>
+                        <div class="font-mono text-[11px] text-[#86868b]">{{ row.key }}</div>
                       </td>
                       <td class="px-3 py-2">
                         <template v-if="row.key === 'ping_when'">
@@ -1508,7 +1510,7 @@ onMounted(async () => {
               <div class="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                  class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03] disabled:opacity-50"
                   :disabled="saving"
                   @click="saveDraft"
                 >
@@ -1516,7 +1518,7 @@ onMounted(async () => {
                 </button>
                 <button
                   type="button"
-                  class="rounded-md border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                  class="rounded-xl border border-primary/20 bg-primary/10 px-3 py-2 text-sm text-primary transition-colors duration-150 hover:bg-primary/15 disabled:opacity-50"
                   :disabled="saving || missingSamplePaths.length > 0"
                   @click="runDryRun"
                 >
@@ -1524,7 +1526,7 @@ onMounted(async () => {
                 </button>
                 <button
                   type="button"
-                  class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                  class="rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-primary-hover disabled:opacity-50"
                   :disabled="saving || !lastDryRunPassed"
                   :title="lastDryRunPassed ? '试投已通过，可以发布' : '需先试投通过'"
                   @click="publishDraft"
@@ -1532,11 +1534,11 @@ onMounted(async () => {
                   发布
                 </button>
                 <span v-if="lastDryRunPassed" class="self-center text-xs text-emerald-700">试投已通过，可发布</span>
-                <span v-else class="self-center text-xs text-gray-500">发布前必须试投通过</span>
+                <span v-else class="self-center text-xs text-[#86868b]">发布前必须试投通过</span>
               </div>
 
               <div>
-                <label class="mb-1 block text-sm font-medium text-gray-700">试投 body（应与左侧样例一致）</label>
+                <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">试投 body（应与左侧样例一致）</label>
                 <textarea
                   v-model="dryRunBodyText"
                   rows="4"
@@ -1561,7 +1563,7 @@ onMounted(async () => {
               <div>
                 <button
                   type="button"
-                  class="text-xs text-blue-600 hover:underline"
+                  class="text-xs text-primary transition-colors duration-150 hover:underline"
                   @click="showAdvancedJson = !showAdvancedJson"
                 >
                   {{ showAdvancedJson ? '收起高级：原始映射 JSON' : '高级：原始映射 JSON' }}
@@ -1581,11 +1583,11 @@ onMounted(async () => {
       <!-- IP 策略 -->
       <section
         v-else-if="activeTab === 'ip_policy'"
-        class="space-y-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm"
+        class="space-y-4 rounded-2xl border border-black/5 bg-white p-5 shadow-xs"
       >
         <div>
-          <h2 class="text-base font-semibold text-gray-900">IP 策略</h2>
-          <p class="mt-1 text-sm text-gray-500">
+          <h2 class="text-base font-semibold tracking-tight text-[#1d1d1f]">IP 策略</h2>
+          <p class="mt-1 text-sm text-[#86868b]">
             自上而下，先匹配先生效；扫完没命中则拒绝。入站与查结局共用。
           </p>
         </div>
@@ -1598,14 +1600,14 @@ onMounted(async () => {
           <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
-              class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              class="rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-primary-hover"
               @click="addIpPolicyRule"
             >
               添加规则
             </button>
             <button
               type="button"
-              class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
               @click="setAllowAllIpPolicy"
             >
               放行全部（0.0.0.0 允许）
@@ -1617,28 +1619,28 @@ onMounted(async () => {
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
               @click="addIpPolicyRule"
             >
               添加规则
             </button>
             <button
               type="button"
-              class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
               @click="setAllowAllIpPolicy"
             >
               放行全部（0.0.0.0 允许）
             </button>
           </div>
 
-          <div class="overflow-hidden rounded-md border border-gray-200">
-            <table class="min-w-full divide-y divide-gray-200 text-sm">
-              <thead class="bg-gray-50">
+          <div class="overflow-hidden rounded-xl border border-black/5">
+            <table class="min-w-full divide-y divide-black/5 text-sm">
+              <thead class="bg-black/[0.02]">
                 <tr>
-                  <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">顺序</th>
-                  <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">IP / 通配</th>
-                  <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">动作</th>
-                  <th class="px-3 py-2 text-right text-xs font-semibold text-gray-500">操作</th>
+                  <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">顺序</th>
+                  <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">IP / 通配</th>
+                  <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">动作</th>
+                  <th class="px-3 py-2 text-right text-xs font-semibold text-[#86868b]">操作</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 bg-white">
@@ -1701,16 +1703,16 @@ onMounted(async () => {
           </div>
         </template>
 
-        <div class="flex flex-wrap items-center gap-2 border-t border-gray-100 pt-4">
+        <div class="flex flex-wrap items-center gap-2 border-t border-black/5 pt-4">
           <button
             type="button"
-            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            class="rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-primary-hover disabled:opacity-50"
             :disabled="saving"
             @click="saveIpPolicy"
           >
             保存 IP 策略
           </button>
-          <p class="text-xs text-gray-500">
+          <p class="text-xs text-[#86868b]">
             支持单 IP、<code class="font-mono">10.10.*.*</code>、<code class="font-mono">0.0.0.0</code>
             放行全部 IPv4。
           </p>
@@ -1718,35 +1720,35 @@ onMounted(async () => {
       </section>
 
       <!-- 路由 -->
-      <section v-else-if="activeTab === 'routes'" class="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+      <section v-else-if="activeTab === 'routes'" class="rounded-2xl border border-black/5 bg-white p-5 shadow-xs">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 class="text-base font-semibold text-gray-900">派发路由</h2>
-            <p class="mt-1 text-sm text-gray-500">
+            <h2 class="text-base font-semibold tracking-tight text-[#1d1d1f]">派发路由</h2>
+            <p class="mt-1 text-sm text-[#86868b]">
               默认「指定智能体执行」；「编排协作（可委派）」仅用于不确定、沟通类场景。
             </p>
           </div>
           <button
             type="button"
-            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            class="rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-primary-hover"
             @click="showRouteForm && !editingRouteId ? closeRouteForm() : openCreateRoute()"
           >
             {{ showRouteForm && !editingRouteId ? '收起' : '新增路由' }}
           </button>
         </div>
 
-        <div v-if="showRouteForm" class="mt-4 space-y-3 rounded-md border border-gray-200 bg-gray-50 p-4">
+        <div v-if="showRouteForm" class="mt-4 space-y-3 rounded-2xl border border-black/5 bg-black/[0.02] p-4">
           <div class="flex items-center justify-between gap-2">
-            <h3 class="text-sm font-semibold text-gray-900">
+            <h3 class="text-sm font-semibold text-[#1d1d1f]">
               {{ editingRouteId ? '编辑路由' : '新增路由' }}
             </h3>
-            <button type="button" class="text-xs text-gray-500 hover:text-gray-800" @click="closeRouteForm">
+            <button type="button" class="text-xs text-[#86868b] transition-colors duration-150 hover:text-[#1d1d1f]" @click="closeRouteForm">
               取消
             </button>
           </div>
           <div class="grid gap-3 sm:grid-cols-2">
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700">事件类型模式</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">事件类型模式</label>
               <input
                 v-model="routeForm.type_pattern"
                 type="text"
@@ -1755,7 +1757,7 @@ onMounted(async () => {
               />
             </div>
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700">优先级</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">优先级</label>
               <input
                 v-model.number="routeForm.priority"
                 type="number"
@@ -1763,7 +1765,7 @@ onMounted(async () => {
               />
             </div>
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700">派发模式</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">派发模式</label>
               <select
                 v-model="routeForm.dispatch_mode"
                 class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
@@ -1773,7 +1775,7 @@ onMounted(async () => {
               </select>
             </div>
             <div>
-              <label class="mb-1 block text-sm font-medium text-gray-700">目标智能体</label>
+              <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">目标智能体</label>
               <select
                 v-model="routeForm.target_agent_id"
                 class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
@@ -1792,7 +1794,7 @@ onMounted(async () => {
             </div>
           </div>
           <div>
-            <label class="mb-1 block text-sm font-medium text-gray-700">提示词模板（可选）</label>
+            <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">提示词模板（可选）</label>
             <textarea
               v-model="routeForm.prompt_template"
               rows="3"
@@ -1802,7 +1804,7 @@ onMounted(async () => {
           </div>
           <button
             type="button"
-            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            class="rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-primary-hover disabled:opacity-50"
             :disabled="saving"
             @click="saveRoute"
           >
@@ -1810,20 +1812,20 @@ onMounted(async () => {
           </button>
         </div>
 
-        <div class="mt-4 overflow-hidden rounded-md border border-gray-200">
-          <table class="min-w-full divide-y divide-gray-200">
-            <thead class="bg-gray-50">
+        <div class="mt-4 overflow-hidden rounded-xl border border-black/5">
+          <table class="min-w-full divide-y divide-black/5">
+            <thead class="bg-black/[0.02]">
               <tr>
-                <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">类型模式</th>
-                <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">派发模式</th>
-                <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">目标</th>
-                <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">优先级</th>
-                <th class="px-3 py-2 text-right text-xs font-semibold text-gray-500">操作</th>
+                <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">类型模式</th>
+                <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">派发模式</th>
+                <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">目标</th>
+                <th class="px-3 py-2 text-left text-xs font-semibold text-[#86868b]">优先级</th>
+                <th class="px-3 py-2 text-right text-xs font-semibold text-[#86868b]">操作</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-gray-100 bg-white">
+            <tbody class="divide-y divide-black/5 bg-white">
               <tr v-if="!routes.length">
-                <td colspan="5" class="px-3 py-6 text-center text-sm text-gray-500">暂无路由</td>
+                <td colspan="5" class="px-3 py-6 text-center text-sm text-[#86868b]">暂无路由</td>
               </tr>
               <tr v-for="r in routes" :key="r.id">
                 <td class="px-3 py-2 font-mono text-sm text-gray-800">{{ r.type_pattern }}</td>
@@ -1839,7 +1841,7 @@ onMounted(async () => {
                   </span>
                   <button
                     type="button"
-                    class="mr-2 text-blue-600 hover:text-blue-800"
+                    class="mr-2 text-primary transition-colors duration-150 hover:text-primary-hover"
                     @click="openEditRoute(r)"
                   >
                     编辑
@@ -1870,7 +1872,7 @@ onMounted(async () => {
     <!-- 导出配置 Markdown -->
     <Modal :show="showExportMd" title="导出配置 Markdown" size="max-w-2xl" @close="closeExportMd">
       <div class="space-y-4">
-        <p class="text-sm text-gray-600">
+        <p class="text-sm text-[#86868b]">
           将当前来源的验签、映射与路由导出为一份「配置 Markdown」，便于备份或迁移。默认不含明文密钥。这与「对接说明」不同：对接说明只讲对方怎么推事件、怎么查结果。
         </p>
         <p
@@ -1910,7 +1912,7 @@ onMounted(async () => {
           </label>
         </div>
         <div v-if="exportMarkdownText" class="space-y-2">
-          <label class="block text-sm font-medium text-gray-700">预览</label>
+          <label class="block text-sm font-medium text-[#1d1d1f]">预览</label>
           <pre
             class="max-h-64 overflow-auto rounded-md border border-gray-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 whitespace-pre-wrap break-words"
           >{{ exportMarkdownText }}</pre>
@@ -1920,14 +1922,14 @@ onMounted(async () => {
         <div class="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
-            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
             @click="closeExportMd"
           >
             关闭
           </button>
           <button
             type="button"
-            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03] disabled:opacity-50"
             :disabled="!exportMarkdownText"
             @click="copyExportedMd"
           >
@@ -1935,7 +1937,7 @@ onMounted(async () => {
           </button>
           <button
             type="button"
-            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03] disabled:opacity-50"
             :disabled="!exportMarkdownText"
             @click="downloadExportedMd"
           >
@@ -1943,7 +1945,7 @@ onMounted(async () => {
           </button>
           <button
             type="button"
-            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            class="rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-primary-hover disabled:opacity-50"
             :disabled="exportBusy || !source || !canExportMd"
             @click="runExportMd"
           >
@@ -1956,7 +1958,7 @@ onMounted(async () => {
     <!-- 导入配置 Markdown -->
     <Modal :show="showImportMd" title="导入配置 Markdown" size="max-w-2xl" @close="closeImportMd">
       <div class="space-y-4">
-        <p class="text-sm text-gray-600">
+        <p class="text-sm text-[#86868b]">
           粘贴或选择「配置 Markdown」后先预览，确认无误再写入。映射只会进入草稿，需你试投通过后再发布。
         </p>
         <input
@@ -1969,7 +1971,7 @@ onMounted(async () => {
         <div class="flex flex-wrap gap-2">
           <button
             type="button"
-            class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
+            class="rounded-xl border border-black/10 bg-white px-3 py-1.5 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
             @click="pickImportFile"
           >
             选择文件
@@ -2056,14 +2058,14 @@ onMounted(async () => {
         <div class="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
-            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03]"
             @click="closeImportMd"
           >
             取消
           </button>
           <button
             type="button"
-            class="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            class="rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] transition-colors duration-150 hover:bg-black/[0.03] disabled:opacity-50"
             :disabled="importBusy || !importMarkdownText.trim()"
             @click="runImportPreview"
           >
@@ -2071,7 +2073,7 @@ onMounted(async () => {
           </button>
           <button
             type="button"
-            class="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            class="rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-primary-hover disabled:opacity-50"
             :disabled="importBusy || !importPreview"
             @click="runImportApply"
           >

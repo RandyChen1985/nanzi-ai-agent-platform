@@ -81,7 +81,9 @@ def build_event_outcome(event: Any) -> dict[str, Any]:
     rule = str(dispatch.get("route_id") or (routed[0] if routed else ""))
     attempts = int(dispatch.get("attempts") or 0)
     run_id = dispatch.get("run_id") or dispatch.get("trace_id") or "pending"
+    started_at = dispatch.get("started_at")
     finished_at = dispatch.get("finished_at")
+    duration_ms = dispatch.get("duration_ms")
     error = dispatch.get("error")
 
     paused: list[Any] = []
@@ -98,7 +100,8 @@ def build_event_outcome(event: Any) -> dict[str, Any]:
     elif status == "failed":
         state, summary, err, events = "cancelled", None, error, []
     elif status == "dispatching":
-        state, summary, err, events = "queued", None, None, None
+        # 对外露出「执行中」，勿伪装成 queued（调用方需区分排队 vs 在跑）
+        state, summary, err, events = "running", None, None, None
     else:
         state, summary, err, events = "queued", None, (error if attempts else None), None
 
@@ -113,7 +116,9 @@ def build_event_outcome(event: Any) -> dict[str, Any]:
                 "state": state,
                 "attempts": attempts,
                 "error": err,
+                "startedAt": started_at,
                 "finishedAt": finished_at,
+                "durationMs": duration_ms,
                 "summary": summary,
                 "events": events,
                 "notificationId": dispatch.get("notification_id"),

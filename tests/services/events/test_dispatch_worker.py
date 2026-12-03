@@ -184,7 +184,11 @@ async def test_dispatch_persists_summary_and_finished_at(monkeypatch):
     status = await dw.process_inbound_event("evt-1")
     assert status == "dispatched"
     assert event.dispatch["summary"] == "整理完了"
+    assert event.dispatch.get("started_at")
     assert event.dispatch.get("finished_at")
+    assert event.dispatch["started_at"] <= event.dispatch["finished_at"]
+    assert isinstance(event.dispatch.get("duration_ms"), int)
+    assert event.dispatch["duration_ms"] >= 0
     assert event.dispatch["run_id"] == "tr-9"
 
 
@@ -395,16 +399,21 @@ async def test_start_worker_respects_disable_env(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_startup_reclaim_orphaned_dispatching(monkeypatch):
-    """进程重启后库里仍 dispatching 的事件应打回 queued 并入队。"""
+async def test_startup_reclaim_only_stale_dispatching(monkeypatch):
+    """启动回收只打过期 dispatching；新鲜执行中的不回收。"""
+    from datetime import datetime, timedelta
+
+    fresh = _event(id="evt-fresh", status="dispatching", route_hits=["route-x"])
+    fresh.updated_at = datetime.utcnow()
     orphan = _event(id="evt-orphan", status="dispatching", route_hits=["route-x"])
+    orphan.updated_at = datetime.utcnow() - timedelta(seconds=1200)
     enqueued: list[str] = []
 
     session = MagicMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=None)
     result = MagicMock()
-    result.scalars.return_value.all.return_value = [orphan]
+    result.scalars.return_value.all.return_value = [fresh, orphan]
     session.execute = AsyncMock(return_value=result)
     session.commit = AsyncMock()
 
@@ -420,7 +429,37 @@ async def test_startup_reclaim_orphaned_dispatching(monkeypatch):
 
     n = await dw.reclaim_orphaned_dispatching_on_startup()
     assert n == 1
+    assert fresh.status == "dispatching"
     assert orphan.status == "queued"
     assert orphan.dispatch is None
     assert enqueued == ["evt-orphan"]
     session.commit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_startup_reclaim_skips_fresh_dispatching(monkeypatch):
+    fresh = _event(id="evt-alive", status="dispatching", route_hits=["route-x"])
+    from datetime import datetime
+
+    fresh.updated_at = datetime.utcnow()
+    enqueued: list[str] = []
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [fresh]
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.enqueue_event_dispatch",
+        AsyncMock(side_effect=lambda eid: enqueued.append(eid)),
+    )
+
+    n = await dw.reclaim_orphaned_dispatching_on_startup()
+    assert n == 0
+    assert fresh.status == "dispatching"
+    assert enqueued == []
+    session.commit.assert_not_awaited()

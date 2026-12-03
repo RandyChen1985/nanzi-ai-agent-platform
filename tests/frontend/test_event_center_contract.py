@@ -145,6 +145,11 @@ def test_sources_and_inbound_pages_exist_with_actions():
     assert "detail.dispatch.summary" in sources
     assert "detail.dispatch.run_id" in sources
     assert "detail.dispatch.attempts" in sources
+    assert "detail.dispatch.finished_at" in sources
+    assert "detail.dispatch.started_at" in sources
+    assert "结束时间" in sources
+    assert "耗时" in sources
+    assert "formatDispatchDuration" in sources
     # 对齐任务调度台：蓝色下划线 Tab + 5 步流程指引
     assert "border-blue-600 text-blue-600" in sources
     assert "EventCenterFlowGuideBanner" in sources
@@ -234,6 +239,24 @@ def test_inbound_list_shows_recent_activity_not_only_created_at():
     assert "{{ formatTime(row.created_at) }}" not in list_chunk.replace(
         "首次 {{ formatTime(row.created_at) }}", ""
     )
+
+
+def test_inbound_list_shows_dispatch_duration():
+    """入站列表直接显示 Agent 耗时/结束时间，不必点进详情。"""
+    sources = _read(SOURCES)
+    list_chunk = sources.split(">最近活动<", 1)[1].split("共 {{ total }}", 1)[0]
+    assert ">耗时<" in list_chunk
+    assert "formatDispatchDuration(row.dispatch)" in list_chunk
+    assert "row.dispatch?.finished_at" in list_chunk or "row.dispatch.finished_at" in list_chunk
+
+
+def test_inbound_replay_hidden_for_queued():
+    """排队中禁止重放；仅失败 / 待介入可补队。"""
+    sources = _read(SOURCES)
+    assert "status === 'failed' || status === 'awaiting'" in sources
+    assert "status === 'queued'" not in sources.split("function canReplay", 1)[1].split(
+        "function syncTabFromRoute", 1
+    )[0]
 
 
 def test_inbound_status_select_matches_source_key_input_height():

@@ -1,0 +1,19 @@
+{
+  "cap_usd_per_day": "80",
+  "rate_table_label": "公司币种汇率表",
+  "included_categories": ["其他类型"],
+  "meal_keywords": [
+    "餐", "餐饮", "用餐", "饭", "食", "食宿", "早餐", "午餐", "晚餐", "夜宵",
+    "食堂", "饭店", "餐厅", "酒楼", "外卖", "咖啡", "茶点", "点心",
+    "meal", "food", "restaurant", "dining", "lunch", "dinner", "breakfast"
+  ],
+  "rates_to_cny": {
+    "CNY": "1.00000",
+    "USD": "6.70880",
+    "HKD": "0.85539",
+    "SGD": "5.18710",
+    "RUB": "0.08123",
+    "INR": "0.08430",
+    "MYR": "1.62673"
+  }
+}

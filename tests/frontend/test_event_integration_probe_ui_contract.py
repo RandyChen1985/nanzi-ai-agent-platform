@@ -24,6 +24,8 @@ def test_detail_has_probe_and_script_actions():
     assert "门户 IP" in src or "出口" in src
     assert "source.enabled === false" in src
     assert "来源已停用" in src
+    # 验通前按映射补齐样例，避免停在通用 demo-1 导致 alert_id/case_id 类源失败
+    assert "alignSampleToDraft(currentDraftObject.value)" in src
 
 
 def test_api_client_has_integration_probe():

@@ -5,8 +5,8 @@
          只有控件总宽连 7rem 的搜索底线都放不下时才折行（不再让刷新按钮单独占一行） -->
     <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
       <div class="hidden sm:block min-w-0">
-        <h1 class="text-xl sm:text-2xl font-bold text-gray-900">角色管理</h1>
-        <p class="text-sm text-gray-500 mt-1">配置角色权限、菜单能力与用户归属</p>
+        <h1 class="text-xl sm:text-2xl font-semibold tracking-tight text-[#1d1d1f]">角色管理</h1>
+        <p class="text-sm text-[#86868b] mt-1">配置角色权限、菜单能力与用户归属</p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
@@ -21,7 +21,7 @@
             @input="debouncedSearch"
             type="search"
             placeholder="搜索角色名称或代码..."
-            class="w-full pl-9 pr-3 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-sm transition-all shadow-sm"
+            class="w-full pl-9 pr-3 py-2 bg-white border border-black/10 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-sm transition-colors shadow-none"
           />
         </div>
 
@@ -29,14 +29,14 @@
           v-if="searchQuery.trim()"
           type="button"
           @click="resetFilters"
-          class="px-3 py-2 text-sm text-gray-500 hover:text-gray-800 bg-white border border-gray-300 rounded-lg shadow-sm hover:bg-gray-50 transition-colors shrink-0"
+          class="px-3 py-2 text-sm text-[#86868b] hover:text-[#1d1d1f] bg-white border border-black/10 rounded-xl shadow-none hover:bg-black/[0.03] transition-colors shrink-0"
         >
           清除
         </button>
 
         <button
           @click="fetchRoles"
-          class="p-2 text-gray-500 hover:text-primary bg-white border border-gray-300 rounded-lg shadow-sm hover:bg-gray-50 transition-colors shrink-0"
+          class="p-2 text-[#86868b] hover:text-primary bg-white border border-black/10 rounded-xl shadow-none hover:bg-black/[0.03] transition-colors shrink-0"
           title="刷新列表"
         >
           <svg class="w-4 h-4" :class="{ 'animate-spin': loading }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -47,7 +47,7 @@
         <button
           v-if="canEditRole"
           @click="openCreateDialog"
-          class="flex items-center justify-center gap-2 px-4 py-2 bg-primary text-white rounded-lg shadow-sm hover:bg-primary-dark transition-all font-medium text-sm shrink-0"
+          class="flex items-center justify-center gap-2 px-4 py-2 bg-primary text-white rounded-xl shadow-none hover:bg-primary-dark transition-colors font-medium text-sm shrink-0"
         >
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
@@ -61,7 +61,7 @@
     <!-- Default Role Hint：缺失 default 角色时提示一键初始化 -->
     <div
       v-if="defaultRoleMissing"
-      class="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3.5 shadow-sm"
+      class="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 bg-amber-50/80 border border-amber-200/60 rounded-2xl px-4 py-3.5 shadow-none"
     >
       <div class="flex items-start gap-3 min-w-0 flex-1">
         <svg class="w-5 h-5 text-amber-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -78,7 +78,7 @@
         type="button"
         @click="initializeDefaultRole"
         :disabled="initializingDefaultRole"
-        class="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2 bg-amber-500 text-white rounded-lg shadow-sm hover:bg-amber-600 disabled:opacity-60 disabled:cursor-not-allowed transition-colors font-medium text-sm self-start sm:self-auto"
+        class="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2 bg-amber-500 text-white rounded-xl shadow-none hover:bg-amber-600 disabled:opacity-60 disabled:cursor-not-allowed transition-colors font-medium text-sm self-start sm:self-auto"
       >
         <svg v-if="initializingDefaultRole" class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -94,13 +94,13 @@
     <!-- Loading -->
     <div v-if="loading" class="flex flex-col items-center justify-center py-16">
       <div class="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
-      <p class="text-sm text-gray-500 mt-4 font-medium">加载角色列表...</p>
+      <p class="text-sm text-[#86868b] mt-4 font-medium">加载角色列表...</p>
     </div>
 
     <!-- Empty -->
     <div
       v-else-if="roles.length === 0"
-      class="flex flex-col items-center justify-center min-h-[320px] bg-white border border-gray-200 rounded-lg shadow-sm px-6"
+      class="flex flex-col items-center justify-center min-h-[320px] bg-white border border-black/5 rounded-2xl shadow-none px-6"
     >
       <svg class="w-14 h-14 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
@@ -111,7 +111,7 @@
         <button
           type="button"
           @click="resetFilters"
-          class="mt-5 px-4 py-2 text-sm font-medium text-primary border border-primary/20 rounded-lg hover:bg-primary/5 transition-colors"
+          class="mt-5 px-4 py-2 text-sm font-medium text-primary border border-primary/20 rounded-xl hover:bg-primary/5 transition-colors shadow-none"
         >
           清除搜索
         </button>
@@ -123,7 +123,7 @@
           v-if="canEditRole"
           type="button"
           @click="openCreateDialog"
-          class="mt-5 px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary-dark rounded-lg transition-colors"
+          class="mt-5 px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary-dark rounded-xl transition-colors shadow-none"
         >
           创建角色
         </button>
@@ -133,15 +133,15 @@
     <!-- Role List -->
     <div v-else>
       <!-- Desktop Table -->
-      <div v-if="!isMobile" class="bg-white border border-gray-200 shadow-sm rounded-lg overflow-hidden">
+      <div v-if="!isMobile" class="bg-white border border-black/5 shadow-none rounded-2xl overflow-hidden">
         <div class="overflow-x-auto">
-          <table class="min-w-full divide-y divide-gray-200">
+          <table class="min-w-full divide-y divide-black/5">
             <thead class="bg-gray-50">
               <tr>
-                <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">角色</th>
-                <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">描述</th>
+                <th class="px-5 py-3 text-left text-xs font-semibold text-[#86868b] uppercase tracking-wider">角色</th>
+                <th class="px-5 py-3 text-left text-xs font-semibold text-[#86868b] uppercase tracking-wider">描述</th>
                 <th
-                  class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider"
+                  class="px-5 py-3 text-left text-xs font-semibold text-[#86868b] uppercase tracking-wider"
                   :aria-sort="userCountAriaSort"
                 >
                   <!-- 用户数可点排序：首次点击倒序（人多→人少），再点切升序 -->
@@ -171,12 +171,12 @@
                     </span>
                   </button>
                 </th>
-                <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">创建时间</th>
-                <th class="px-5 py-3 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider">操作</th>
+                <th class="px-5 py-3 text-left text-xs font-semibold text-[#86868b] uppercase tracking-wider">创建时间</th>
+                <th class="px-5 py-3 text-right text-xs font-semibold text-[#86868b] uppercase tracking-wider">操作</th>
               </tr>
             </thead>
-            <tbody class="bg-white divide-y divide-gray-200">
-              <tr v-for="role in roles" :key="role.id" class="group hover:bg-gray-50/80 transition-colors">
+            <tbody class="bg-white divide-y divide-black/5">
+              <tr v-for="role in roles" :key="role.id" class="group hover:bg-black/[0.02] transition-colors">
                 <td class="px-5 py-4 whitespace-nowrap">
                   <div class="flex items-center gap-2.5 min-w-0">
                     <div class="flex items-center justify-center w-9 h-9 rounded-xl bg-primary/5 text-primary shrink-0">
@@ -213,7 +213,7 @@
                   <button
                     type="button"
                     @click="openMembersDrawer(role)"
-                    class="inline-flex items-center gap-1 bg-gray-100 hover:bg-primary/5 hover:text-primary-dark text-gray-700 px-2 py-0.5 rounded-full text-xs font-medium transition-colors"
+                    class="inline-flex items-center gap-1 bg-black/[0.04] hover:bg-primary/5 hover:text-primary-dark text-[#1d1d1f] px-2 py-0.5 rounded-lg text-xs font-medium transition-colors"
                     :title="`查看并管理「${role.name}」的成员`"
                   >
                     {{ role.user_count }}
@@ -271,13 +271,13 @@
           </table>
         </div>
 
-        <div class="bg-gray-50 px-4 py-3 border-t border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div class="bg-[#f5f5f7]/60 px-4 py-3 border-t border-black/5 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div class="text-sm text-gray-700">
             共 {{ total }} 条，第 {{ page }}/{{ totalPages }} 页
           </div>
           <div class="flex gap-2 w-full sm:w-auto">
-            <button @click="page > 1 && (page--, fetchRoles())" :disabled="page <= 1" class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 rounded-lg bg-white hover:bg-gray-50 disabled:opacity-50 text-sm font-medium">上一页</button>
-            <button @click="page < totalPages && (page++, fetchRoles())" :disabled="page >= totalPages" class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 rounded-lg bg-white hover:bg-gray-50 disabled:opacity-50 text-sm font-medium">下一页</button>
+            <button @click="page > 1 && (page--, fetchRoles())" :disabled="page <= 1" class="flex-1 sm:flex-none px-4 py-2 border border-black/10 rounded-xl bg-white hover:bg-black/[0.03] disabled:opacity-50 text-sm font-medium shadow-none">上一页</button>
+            <button @click="page < totalPages && (page++, fetchRoles())" :disabled="page >= totalPages" class="flex-1 sm:flex-none px-4 py-2 border border-black/10 rounded-xl bg-white hover:bg-black/[0.03] disabled:opacity-50 text-sm font-medium shadow-none">下一页</button>
           </div>
         </div>
       </div>
@@ -287,11 +287,11 @@
         <!-- 移动端没有表头，用同一份排序状态提供等价入口 -->
         <div class="flex items-center justify-between gap-3 px-0.5 text-xs text-gray-500">
           <span>共 <strong class="font-semibold text-gray-700 tabular-nums">{{ total }}</strong> 个角色</span>
-          <div class="inline-flex items-center rounded-lg bg-gray-200/80 p-0.5 text-[11px] font-medium">
+          <div class="inline-flex items-center rounded-xl bg-black/[0.06] p-0.5 text-[11px] font-medium">
             <button
               type="button"
               class="rounded-md px-2.5 py-1 transition-colors"
-              :class="sortBy === 'created_at' ? 'bg-white text-gray-900 font-semibold shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+              :class="sortBy === 'created_at' ? 'bg-white text-gray-900 font-semibold shadow-none' : 'text-gray-500 hover:text-gray-800'"
               @click="resetSortToDefault"
             >
               默认
@@ -300,7 +300,7 @@
               type="button"
               @click="toggleUserCountSort"
               class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors"
-              :class="sortBy === 'user_count' ? 'bg-white text-primary font-semibold shadow-2xs' : 'text-gray-500 hover:text-gray-800'"
+              :class="sortBy === 'user_count' ? 'bg-white text-primary font-semibold shadow-none' : 'text-gray-500 hover:text-gray-800'"
               :title="userCountSortTitle"
             >
               <span>用户数</span>
@@ -314,7 +314,7 @@
         <div
           v-for="role in roles"
           :key="role.id"
-          class="bg-white border border-gray-200 rounded-xl p-3.5 shadow-sm"
+          class="bg-white border border-black/5 rounded-2xl p-3.5 shadow-none"
         >
           <div class="flex justify-between items-start gap-2.5">
             <div class="flex items-start gap-2.5 min-w-0 flex-1">
@@ -400,13 +400,13 @@
           </div>
         </div>
 
-        <div class="bg-white border border-gray-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+        <div class="bg-white border border-black/5 rounded-2xl px-4 py-3 shadow-none flex flex-col sm:flex-row items-center justify-between gap-2.5">
           <div class="text-xs sm:text-sm text-gray-700">
             共 {{ total }} 条，第 {{ page }}/{{ totalPages }} 页
           </div>
           <div class="flex gap-2 w-full sm:w-auto">
-            <button @click="page > 1 && (page--, fetchRoles())" :disabled="page <= 1" class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 text-xs sm:text-sm font-medium">上一页</button>
-            <button @click="page < totalPages && (page++, fetchRoles())" :disabled="page >= totalPages" class="flex-1 sm:flex-none px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 text-xs sm:text-sm font-medium">下一页</button>
+            <button @click="page > 1 && (page--, fetchRoles())" :disabled="page <= 1" class="flex-1 sm:flex-none px-4 py-2 border border-black/10 rounded-xl hover:bg-black/[0.03] disabled:opacity-50 text-xs sm:text-sm font-medium shadow-none">上一页</button>
+            <button @click="page < totalPages && (page++, fetchRoles())" :disabled="page >= totalPages" class="flex-1 sm:flex-none px-4 py-2 border border-black/10 rounded-xl hover:bg-black/[0.03] disabled:opacity-50 text-xs sm:text-sm font-medium shadow-none">下一页</button>
           </div>
         </div>
       </div>
@@ -414,13 +414,13 @@
 
     <!-- Create/Edit Dialog -->
     <Teleport to="body">
-      <div v-if="showCreateDialog || showEditDialog" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9990]" @click.self="closeDialogs">
+      <div v-if="showCreateDialog || showEditDialog" class="fixed inset-0 z-[9990] flex items-center justify-center bg-black/40 backdrop-blur-[2px]" @click.self="closeDialogs">
         <div
           class="bg-white p-6 w-full max-w-md flex flex-col"
-          :class="isMobile ? 'h-full rounded-none' : 'rounded-lg shadow-2xl'"
+          :class="isMobile ? 'h-full rounded-none' : 'rounded-2xl border border-black/5 shadow-none'"
         >
           <div class="flex justify-between items-center mb-4">
-              <h2 class="text-xl font-bold">{{ showEditDialog ? '编辑角色' : '创建角色' }}</h2>
+              <h2 class="text-xl font-semibold tracking-tight text-[#1d1d1f]">{{ showEditDialog ? '编辑角色' : '创建角色' }}</h2>
               <button v-if="isMobile" @click="closeDialogs" class="p-2 text-gray-400">
                   <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
               </button>
@@ -514,14 +514,14 @@
               </div>
           </div>
 
-          <div class="mt-6 flex flex-col sm:flex-row justify-end gap-2 pt-4 border-t border-gray-200">
-            <button @click="closeDialogs" class="order-2 sm:order-1 px-4 py-2.5 border border-gray-300 rounded-lg hover:bg-gray-50 text-sm font-medium">
+          <div class="mt-6 flex flex-col sm:flex-row justify-end gap-2 pt-4 border-t border-black/5">
+            <button @click="closeDialogs" class="order-2 sm:order-1 px-4 py-2.5 border border-black/10 rounded-xl hover:bg-black/[0.03] text-sm font-medium shadow-none">
               取消
             </button>
             <button
               @click="saveRole"
               :disabled="submitting"
-              class="order-1 sm:order-2 px-4 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark disabled:opacity-50 text-sm font-bold shadow-md shadow-primary/10"
+              class="order-1 sm:order-2 px-4 py-2.5 bg-primary text-white rounded-xl hover:bg-primary-dark disabled:opacity-50 text-sm font-semibold shadow-none"
             >
               {{ submitting ? '保存中...' : (showEditDialog ? '保存更新' : '立即创建') }}
             </button>
@@ -532,15 +532,15 @@
 
     <!-- Permission Dialog -->
     <Teleport to="body">
-      <div v-if="showPermissionDialog" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9990]" @click.self="closePermissionDialog">
+      <div v-if="showPermissionDialog" class="fixed inset-0 z-[9990] flex items-center justify-center bg-black/40 backdrop-blur-[2px]" @click.self="closePermissionDialog">
           <div
-              class="bg-white flex flex-col shadow-2xl transition-all duration-300 overflow-hidden"
+              class="bg-white flex flex-col border border-black/5 shadow-none transition-all duration-300 overflow-hidden"
               :class="isMobile ? 'w-full h-full rounded-none min-h-0' : 'rounded-2xl p-6 w-full max-w-4xl max-h-[90vh] min-h-0'"
           >
               <!-- Header -->
               <div class="flex-shrink-0 px-4 py-4 sm:px-0 sm:pt-0 border-b border-gray-100 sm:border-0 flex justify-between items-center">
                   <div>
-                      <h2 class="text-xl font-bold flex items-center gap-2">
+                      <h2 class="text-xl font-semibold tracking-tight text-[#1d1d1f] flex items-center gap-2">
                           分配权限
                           <span v-if="!isMobile" class="text-xs font-normal text-gray-400 bg-gray-50 px-2 py-0.5 rounded border">{{ currentRole?.code }}</span>
                       </h2>
@@ -552,24 +552,24 @@
               </div>
 
               <!-- Main Tabs (Assets vs UI) -->
-              <div class="flex-shrink-0 flex items-center space-x-1 p-1 bg-gray-100 rounded-xl my-4 sm:my-6 w-full max-w-md mx-auto">
+              <div class="flex-shrink-0 flex items-center space-x-1 p-1 bg-black/[0.05] rounded-2xl my-4 sm:my-6 w-full max-w-md mx-auto">
                   <button
                       @click="activeMainTab = 'assets'"
-                      :class="activeMainTab === 'assets' ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-700'"
+                      :class="activeMainTab === 'assets' ? 'bg-white text-primary shadow-none' : 'text-[#86868b] hover:text-[#1d1d1f]'"
                       class="flex-1 py-2 rounded-lg text-xs font-semibold transition-all"
                   >
                       资产授权
                   </button>
                   <button
                       @click="activeMainTab = 'ui'"
-                      :class="activeMainTab === 'ui' ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-700'"
+                      :class="activeMainTab === 'ui' ? 'bg-white text-primary shadow-none' : 'text-[#86868b] hover:text-[#1d1d1f]'"
                       class="flex-1 py-2 rounded-lg text-xs font-semibold transition-all"
                   >
                       菜单功能
                   </button>
                   <button
                       @click="activeMainTab = 'quota'"
-                      :class="activeMainTab === 'quota' ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-700'"
+                      :class="activeMainTab === 'quota' ? 'bg-white text-primary shadow-none' : 'text-[#86868b] hover:text-[#1d1d1f]'"
                       class="flex-1 py-2 rounded-lg text-xs font-semibold transition-all"
                   >
                       额度
@@ -582,14 +582,14 @@
                       <div class="flex flex-col flex-1 min-h-0 gap-2">
                       <!-- Resource Type Tabs：固定高度，避免被下方列表 flex 挤没 -->
                       <div class="flex-shrink-0 overflow-x-auto scrollbar-hide">
-                          <div class="inline-flex min-w-full sm:min-w-0 items-center gap-1 p-1 bg-gray-100 rounded-xl">
+                          <div class="inline-flex min-w-full sm:min-w-0 items-center gap-1 p-1 bg-black/[0.05] rounded-2xl">
                               <button
                                   v-for="type in resourceTypes"
                                   :key="type"
                                   @click="activeResTab = type"
                                   :class="[
                                       activeResTab === type
-                                          ? 'bg-white shadow-sm ' + resourceConfig[type].tabTextActive
+                                          ? 'bg-white shadow-none ' + resourceConfig[type].tabTextActive
                                           : 'text-gray-600 hover:text-gray-800 hover:bg-white/50'
                                   ]"
                                   class="shrink-0 px-2.5 sm:px-3 py-2 font-bold text-xs leading-snug transition-all whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg"
@@ -626,7 +626,7 @@
                       </div>
 
                       <!-- Checkbox List -->
-                      <div class="flex-1 min-h-0 overflow-y-auto bg-gray-50 p-3 sm:p-4 rounded-xl border border-gray-200">
+                      <div class="flex-1 min-h-0 overflow-y-auto bg-[#f5f5f7]/50 p-3 sm:p-4 rounded-2xl border border-black/5">
                           <!-- Mobile Hint -->
                           <div v-if="activeResTab === 'agents'" class="mb-3 bg-primary/5 border border-primary/10 rounded-lg p-2.5 flex items-start gap-2">
                               <svg class="w-4 h-4 text-primary mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -694,7 +694,7 @@
                               </div>
                               <label
                                   v-else
-                                  class="flex items-start p-2.5 rounded-lg border transition-all shadow-sm group bg-white"
+                                  class="flex items-start p-2.5 rounded-xl border border-black/5 transition-colors shadow-none group bg-white"
                                   :class="[
                                       isPrivateKnowledgeBase(res)
                                         ? 'opacity-70 cursor-not-allowed border-gray-200 bg-gray-50/60'
@@ -834,12 +834,12 @@
               </div>
 
               <div class="flex-shrink-0 p-4 sm:p-0 mt-2 sm:mt-6 flex flex-col sm:flex-row justify-end gap-2 sm:pt-4 border-t border-gray-100 sm:border-t-0">
-                  <button @click="closePermissionDialog" class="order-2 sm:order-1 px-4 py-2.5 border border-gray-300 rounded-lg hover:bg-gray-50 text-sm font-medium">{{ activeMainTab === 'quota' ? '关闭' : '取消' }}</button>
+                  <button @click="closePermissionDialog" class="order-2 sm:order-1 px-4 py-2.5 border border-black/10 rounded-xl hover:bg-black/[0.03] text-sm font-medium shadow-none">{{ activeMainTab === 'quota' ? '关闭' : '取消' }}</button>
                   <button
                       v-if="activeMainTab !== 'quota'"
                       @click="savePermissions"
                       :disabled="submittingPerms || !permissionTreeReady"
-                      class="order-1 sm:order-2 px-4 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark disabled:opacity-50 text-sm font-bold shadow-sm"
+                      class="order-1 sm:order-2 px-4 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark disabled:opacity-50 text-sm font-bold shadow-none"
                   >
                       {{ submittingPerms ? '...' : '确认并保存配置' }}
                   </button>
@@ -860,9 +860,9 @@
 
     <!-- User Assignment Dialog (Refactored to Dual Column) -->
     <Teleport to="body">
-      <div v-if="showUserAssignmentDialog" class="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-[9990] backdrop-blur-sm" @click.self="requestCloseUserAssignmentDialog">
+      <div v-if="showUserAssignmentDialog" class="fixed inset-0 z-[9990] flex items-center justify-center bg-black/45 backdrop-blur-sm" @click.self="requestCloseUserAssignmentDialog">
           <div
-              class="bg-white flex flex-col shadow-2xl transition-all duration-500 overflow-hidden"
+              class="bg-white flex flex-col border border-black/5 shadow-none transition-all duration-500 overflow-hidden"
               :class="isMobile ? 'w-full h-full rounded-none' : 'rounded-2xl p-4 w-full max-w-6xl max-h-[92vh]'"
               role="dialog"
               aria-modal="true"
@@ -871,7 +871,7 @@
               <!-- Header：标题与角色信息同一行，压缩纵向占用 -->
               <div class="px-3 py-2 sm:px-1 sm:pt-0 border-b border-gray-100 sm:border-0 flex justify-between items-center gap-3 mb-2">
                   <div class="flex items-center gap-3 flex-wrap min-w-0">
-                      <h2 id="assign-users-title" class="text-lg font-bold text-gray-900 tracking-tight flex items-center gap-2 shrink-0">
+                      <h2 id="assign-users-title" class="text-lg font-semibold text-[#1d1d1f] tracking-tight flex items-center gap-2 shrink-0">
                           分配角色用户
                           <span
                               v-if="hasUnsavedChanges"
@@ -897,7 +897,7 @@
               <!-- Dual Column Content -->
               <div class="flex-1 flex flex-col sm:flex-row gap-2 sm:gap-3 min-h-0 px-1">
                   <!-- Left: Available Users -->
-                  <div class="flex-1 flex flex-col min-h-0 bg-gray-50/50 rounded-xl border border-gray-100 p-2.5">
+                  <div class="flex-1 flex flex-col min-h-0 bg-[#f5f5f7]/60 rounded-2xl border border-black/5 p-2.5">
                       <div class="flex items-center justify-between gap-2 mb-1.5 px-1">
                           <div class="flex items-center gap-1.5 min-w-0">
                               <span class="text-[11px] font-bold text-gray-400 uppercase tracking-widest whitespace-nowrap">可选用户 ·候选</span>
@@ -1012,7 +1012,7 @@
                               :aria-label="isCandidateChecked(user.id) ? `取消勾选 ${user.real_name || user.user_name}` : `勾选 ${user.real_name || user.user_name}（双击直接加入）`"
                               :class="isCandidateChecked(user.id)
                                   ? 'border-primary/25 bg-primary/5 ring-1 ring-primary/20'
-                                  : 'bg-white border-gray-100 hover:border-primary/25 hover:shadow-md hover:shadow-primary/5'"
+                                  : 'bg-white border-gray-100 hover:border-primary/25'"
                               class="w-full text-left flex items-center p-2 rounded-lg border transition-all cursor-pointer group active:scale-[0.99]"
                               :title="`单击勾选，双击直接加入`"
                           >
@@ -1096,7 +1096,7 @@
                           :aria-label="candidateCheckedCount > 0 ? `把勾选的 ${candidateCheckedCount} 名用户加入已选` : '请先在左侧勾选用户'"
                           :title="candidateCheckedCount > 0 ? `把勾选的 ${candidateCheckedCount} 名用户加入已选` : '请先在左侧勾选用户'"
                           :class="candidateCheckedCount > 0
-                              ? 'bg-primary text-white shadow-sm hover:bg-primary-dark'
+                              ? 'bg-primary text-white shadow-none hover:bg-primary-dark'
                               : 'bg-gray-100 text-gray-300 cursor-not-allowed'"
                           class="w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95"
                       >
@@ -1109,7 +1109,7 @@
                           :aria-label="assignedCheckedCount > 0 ? `把勾选的 ${assignedCheckedCount} 名用户移出已选` : '请先在右侧勾选用户'"
                           :title="assignedCheckedCount > 0 ? `把勾选的 ${assignedCheckedCount} 名用户移出已选` : '请先在右侧勾选用户'"
                           :class="assignedCheckedCount > 0
-                              ? 'bg-white text-primary border border-primary/25 shadow-md hover:bg-primary/5'
+                              ? 'bg-white text-primary border border-primary/25 shadow-none hover:bg-primary/5'
                               : 'bg-gray-100 text-gray-300 cursor-not-allowed'"
                           class="w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95"
                       >
@@ -1118,12 +1118,12 @@
                   </div>
 
                   <!-- Right: Selected Users -->
-                  <div class="flex-1 flex flex-col min-h-0 bg-primary/5 rounded-xl border border-primary/10 p-2.5 relative overflow-hidden">
+                  <div class="flex-1 flex flex-col min-h-0 bg-primary/[0.04] rounded-2xl border border-primary/10 p-2.5 relative overflow-hidden">
                       <div class="absolute inset-0 [mask-image:linear-gradient(0deg,#fff,rgba(255,255,255,0.6))] pointer-events-none"></div>
                       <div class="flex items-center justify-between mb-3 px-1 relative z-10">
                           <div class="flex items-center gap-2">
                               <span class="text-[11px] font-bold text-primary uppercase tracking-widest whitespace-nowrap">已选用户 ·成员</span>
-                              <span class="px-2 py-0.5 bg-primary text-white text-[9px] font-bold rounded-full shadow-sm shadow-primary/10 shrink-0" aria-live="polite">{{ assignedUserIds.length }}</span>
+                              <span class="px-2 py-0.5 bg-primary text-white text-[9px] font-bold rounded-lg shadow-none shrink-0" aria-live="polite">{{ assignedUserIds.length }}</span>
                           </div>
                           <div class="flex items-center gap-2 shrink-0">
                               <button
@@ -1211,7 +1211,7 @@
                               :class="isAssignedChecked(user.id)
                                   ? 'border-primary ring-2 ring-primary/20'
                                   : 'border-primary/20 hover:border-red-300 ring-1 ring-primary/5'"
-                              class="w-full text-left flex items-center p-2 rounded-lg bg-white transition-all cursor-pointer group active:scale-[0.99] hover:shadow-lg hover:shadow-red-500/5"
+                              class="w-full text-left flex items-center p-2 rounded-lg bg-white transition-all cursor-pointer group active:scale-[0.99]"
                               title="单击勾选，双击直接移出"
                           >
                               <span
@@ -1221,7 +1221,7 @@
                               >
                                   <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="4" d="M5 13l4 4L19 7" /></svg>
                               </span>
-                              <div class="ml-2.5 w-7 h-7 rounded-full bg-primary text-white flex items-center justify-center font-bold text-[11px] shadow-md shadow-primary/10 group-hover:bg-red-500 group-hover:shadow-red-200 transition-colors">
+                              <div class="ml-2.5 w-7 h-7 rounded-full bg-primary text-white flex items-center justify-center font-bold text-[11px] group-hover:bg-red-500 group-hover:shadow-red-200 transition-colors">
                                   {{ user.real_name?.[0] || user.user_name?.[0] }}
                               </div>
                               <div class="ml-3 flex-1 min-w-0">
@@ -1245,7 +1245,7 @@
               </div>
 
               <!-- Footer -->
-              <div class="mt-2 flex flex-col sm:flex-row justify-between items-center gap-2 border-t border-gray-100 pt-3 px-1">
+              <div class="mt-2 flex flex-col sm:flex-row justify-between items-center gap-2 border-t border-black/5 pt-3 px-1">
                   <div class="flex items-center gap-4">
                       <div class="flex flex-col">
                           <span class="text-[10px] font-bold text-gray-400 uppercase tracking-tighter">当前选择状态</span>
@@ -1267,13 +1267,13 @@
                       <button
                           @click="requestCloseUserAssignmentDialog"
                           :disabled="submittingUserAssignment"
-                          class="flex-1 sm:flex-none px-5 py-2 border border-gray-200 rounded-xl hover:bg-gray-50 disabled:opacity-50 text-sm font-bold text-gray-500 transition-all"
+                          class="flex-1 sm:flex-none px-5 py-2 border border-black/10 rounded-xl hover:bg-black/[0.03] disabled:opacity-50 text-sm font-medium text-[#86868b] transition-colors shadow-none"
                       >取消更改</button>
                       <button
                           @click="saveUserAssignments"
                           :disabled="!canSubmitAssignment"
                           :title="loadingAssigned ? '正在加载角色成员，请稍候' : (assignedLoadFailed ? '成员加载失败，请先重新加载' : '')"
-                          class="flex-1 sm:flex-none px-8 py-2 bg-primary text-white rounded-xl hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed text-sm font-bold shadow-sm transition-all active:scale-[0.98]"
+                          class="flex-1 sm:flex-none px-8 py-2 bg-primary text-white rounded-xl hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed text-sm font-bold shadow-none transition-all active:scale-[0.98]"
                       >
                           <template v-if="submittingUserAssignment">正在同步...</template>
                           <template v-else-if="loadingAssigned">加载成员中...</template>
@@ -1289,10 +1289,10 @@
     <Teleport to="body">
       <div
           v-if="confirmDialog"
-          class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9995]"
+          class="fixed inset-0 z-[9995] flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
           @click.self="closeConfirmDialog"
       >
-          <div class="bg-white rounded-xl p-6 w-full max-w-lg shadow-2xl" role="dialog" aria-modal="true">
+          <div class="bg-white rounded-2xl border border-black/5 p-6 w-full max-w-lg shadow-none" role="dialog" aria-modal="true">
               <div class="flex items-start gap-3">
                   <div
                       :class="confirmDialog.tone === 'danger' ? 'bg-red-50 text-red-500' : 'bg-primary/5 text-primary'"
@@ -1328,9 +1328,9 @@
 
     <!-- Delete Confirmation Dialog -->
     <Teleport to="body">
-      <div v-if="showDeleteDialog" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9990]" @click.self="showDeleteDialog = false">
-        <div class="bg-white rounded-lg p-6 w-full max-w-lg">
-          <h2 class="text-xl font-bold mb-4 text-red-600">确认删除</h2>
+      <div v-if="showDeleteDialog" class="fixed inset-0 z-[9990] flex items-center justify-center bg-black/40 backdrop-blur-[2px]" @click.self="showDeleteDialog = false">
+        <div class="bg-white rounded-2xl border border-black/5 p-6 w-full max-w-lg shadow-none">
+          <h2 class="text-xl font-semibold tracking-tight mb-4 text-red-600">确认删除</h2>
           <p class="text-gray-700 mb-6">确定要删除角色 <strong>{{ roleToDelete?.name }}</strong> 吗？<br><span class="text-sm text-gray-500">删除后，关联该角色的用户将失去相关权限。</span></p>
           <div class="flex justify-end gap-3">
             <button @click="showDeleteDialog = false" class="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">

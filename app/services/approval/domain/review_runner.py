@@ -461,6 +461,94 @@ class ReviewRunner:
             runs.append(started)
         return {"runs": runs, "count": len(runs), "request_ids": seen}
 
+    async def start_expense_trial_runs(
+        self,
+        *,
+        items: list[Mapping[str, Any]],
+        oidc: PortalOidcHeaders,
+        force: bool = False,
+        user_id: int | None = None,
+    ) -> dict[str, Any]:
+        """差旅报销试跑：每条须带 Portal request_id + 费控 flow_id。"""
+        from app.services.approval import travel_expense_events as tee
+        from app.services.ai.sql_query_packages import SqlPackageError
+
+        runs: list[dict[str, Any]] = []
+        seen: list[str] = []
+        for raw in items:
+            if not isinstance(raw, Mapping):
+                continue
+            rid = str(
+                raw.get("request_id") or raw.get("requestId") or ""
+            ).strip()
+            if not rid:
+                continue
+            seen.append(rid)
+            flow_raw = (
+                raw.get("flow_id")
+                or raw.get("flowId")
+                or tee.extract_flow_id_candidate(raw)
+            )
+            wid = str(
+                raw.get("workflow_id")
+                or raw.get("workflowId")
+                or tee.TRAVEL_EXPENSE_WORKFLOW_ID_DEFAULT
+            ).strip()
+            case_id = case_id_for_request(rid)
+            run_id = self._store.new_run_id()
+            rec: dict[str, Any] = {
+                "run_id": run_id,
+                "case_id": case_id,
+                "request_id": rid,
+                "kind": "expense_review",
+                "status": "pending",
+                "review_content": None,
+                "event_id": f"evt_{run_id}",
+                "error": None,
+                "user_id": user_id,
+                "force": bool(force),
+                "_oidc": oidc,
+                "flow_id": None,
+                "workflow_id": wid,
+            }
+            self._store.put(run_id, rec)
+            try:
+                fid = tee.normalize_expense_flow_id(flow_raw)
+                rec["flow_id"] = fid
+                detail = tee.lean_expense_ingest_detail(
+                    request_id=rid, flow_id=fid, workflow_id=wid
+                )
+                from app.core.orm import AsyncSessionLocal
+
+                async with AsyncSessionLocal() as session:
+                    event_id = await tee.ingest_travel_expense_event(
+                        session,
+                        request_id=rid,
+                        flow_id=fid,
+                        detail=detail,
+                        run_id=run_id,
+                        owner_user_id=user_id,
+                        force=force,
+                        workflow_id=wid,
+                    )
+                rec["event_id"] = event_id
+                await self._hydrate_from_event_if_ready(rec)
+            except SqlPackageError as exc:
+                rec["status"] = "failed"
+                rec["error"] = str(exc)
+                rec["event_id"] = None
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "expense trial run %s failed: %s", run_id, exc, exc_info=True
+                )
+                rec["status"] = "failed"
+                rec["error"] = str(exc)[:500]
+            pub = self._public(rec)
+            pub["flow_id"] = rec.get("flow_id")
+            pub["workflow_id"] = rec.get("workflow_id")
+            runs.append(pub)
+        return {"runs": runs, "count": len(runs), "request_ids": seen}
+
     @staticmethod
     def _public_event_id(raw: Any) -> str | None:
         """对外只暴露真实入站 UUID；``evt_{run_id}`` 占位符对 picc 查结局无用。"""

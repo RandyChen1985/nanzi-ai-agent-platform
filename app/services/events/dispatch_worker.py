@@ -37,7 +37,7 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence, Set
 
 from sqlalchemy import select, update
@@ -130,8 +130,15 @@ def classify_agent_run_status(run_result: Optional[dict[str, Any]]) -> str:
 _worker_task: Optional[asyncio.Task[None]] = None
 _stop_event = asyncio.Event()
 _in_flight: Set[asyncio.Task[None]] = set()
+#: 本进程正在跑的 inbound event id；主动调用靠它区分「真在跑」vs「库里僵死的 dispatching」。
+_in_flight_event_ids: Set[str] = set()
 _STOP_IN_FLIGHT_TIMEOUT_SEC = 5.0
 _LOOP_IDLE_SLEEP_SEC = 0.05
+
+
+def is_event_dispatch_in_flight(event_id: str) -> bool:
+    """本进程 worker 是否正在执行该事件（热重载后集合为空，僵死 dispatching 视为孤儿）。"""
+    return str(event_id or "") in _in_flight_event_ids
 
 _EVENT_PROMPT_FIELDS = (
     "id",
@@ -316,6 +323,16 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _duration_ms(started_at: str, finished_at: str) -> int:
+    """ISO 起止时间差（毫秒）；解析失败则 0。"""
+    try:
+        start = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        end = datetime.fromisoformat(finished_at.replace("Z", "+00:00"))
+        return max(0, int((end - start).total_seconds() * 1000))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 async def notify_event_dispatch_outcome(
     *,
     owner_user_id: int,
@@ -466,6 +483,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
         event_type_snap = str(getattr(event, "type", "") or "")
         event_summary_snap = getattr(event, "summary", None)
 
+    started_at = _utc_now_iso()
     last_error: Optional[str] = None
     run_result: Optional[dict[str, Any]] = None
     attempts = 0
@@ -534,7 +552,9 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
         "route_id": route_id_snap,
         "attempts": attempts,
         "owner_user_id": owner_user_id_snap,
+        "started_at": started_at,
         "finished_at": finished_at,
+        "duration_ms": _duration_ms(started_at, finished_at),
     }
 
     if last_error is not None or run_result is None:
@@ -609,6 +629,8 @@ def _prune_in_flight() -> None:
 
 
 async def _run_one(event_id: str) -> None:
+    eid = str(event_id)
+    _in_flight_event_ids.add(eid)
     try:
         await process_inbound_event(event_id)
     except Exception as exc:  # noqa: BLE001 - keep slot / loop healthy
@@ -618,31 +640,48 @@ async def _run_one(event_id: str) -> None:
             exc,
             exc_info=True,
         )
+    finally:
+        _in_flight_event_ids.discard(eid)
 
 
-async def reclaim_orphaned_dispatching_on_startup() -> int:
-    """进程刚起来时内存 in-flight 为空：库里仍 ``dispatching`` 的一律当孤儿打回 queued 并入队。
+#: ``dispatching`` 超过此时长且无心跳，才视为确认死亡可回收（秒）。
+#: 默认 900：差旅 Agent 单次常 2–3 分钟；过短会在热重载/滚动重启时误杀仍在跑的任务。
+def _dispatch_stale_after_s() -> int:
+    raw = str(os.environ.get("EVENT_DISPATCH_STALE_S") or "").strip()
+    try:
+        return max(60, int(raw)) if raw else 900
+    except ValueError:
+        return 900
 
-    热重载 / 杀进程常见：claim 已成 dispatching，worker 死了，V1 却把 dispatching 伪装成
-    queued，picc 一直 poll 不到结论。启动时自愈，不依赖 900s travel reclaim。
+
+async def reclaim_stale_dispatching(*, stale_after_s: int | None = None) -> int:
+    """仅回收「确认死亡」的 ``dispatching``：``updated_at`` 早于阈值才打回 ``queued`` 并入队。
+
+    不在查结局路径调用。启动与 worker 空闲时调用，避免一次入站被误二次执行。
     """
     from app.services.events.dispatch_queue import enqueue_event_dispatch
 
+    stale_s = int(stale_after_s) if stale_after_s is not None else _dispatch_stale_after_s()
+    cutoff = datetime.utcnow() - timedelta(seconds=stale_s)
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(InboundEvent).where(InboundEvent.status == "dispatching")
         )
         rows = list(result.scalars().all())
-        if not rows:
-            return 0
         ids: list[str] = []
         now = datetime.utcnow()
         for event in rows:
+            updated = getattr(event, "updated_at", None)
+            # 无 updated_at 视为陈旧；有则必须早于 cutoff
+            if updated is not None and updated > cutoff:
+                continue
             eid = str(event.id)
             event.status = "queued"
             event.dispatch = None
             event.updated_at = now
             ids.append(eid)
+        if not ids:
+            return 0
         await session.commit()
 
     enqueued = 0
@@ -652,16 +691,22 @@ async def reclaim_orphaned_dispatching_on_startup() -> int:
             enqueued += 1
         except Exception as exc:  # noqa: BLE001
             logger.warning(
-                "event dispatch: startup reclaim enqueue failed for %s: %s",
+                "event dispatch: stale reclaim enqueue failed for %s: %s",
                 eid,
                 exc,
             )
     logger.warning(
-        "event dispatch: startup reclaim dispatching→queued count=%s enqueued=%s",
+        "event dispatch: reclaim stale dispatching→queued count=%s enqueued=%s stale_after_s=%s",
         len(ids),
         enqueued,
+        stale_s,
     )
     return len(ids)
+
+
+async def reclaim_orphaned_dispatching_on_startup() -> int:
+    """启动时只回收过期 ``dispatching``，不无条件清空（避免误杀仍在跑的任务）。"""
+    return await reclaim_stale_dispatching()
 
 
 async def dispatch_worker_loop() -> None:
@@ -676,8 +721,21 @@ async def dispatch_worker_loop() -> None:
     target = 1
     idle_since: Optional[float] = None
     last_logged_target: Optional[int] = None
+    last_stale_reclaim = 0.0
+    stale_reclaim_every_s = 300.0
 
     while not _stop_event.is_set():
+        now_mono = time.monotonic()
+        if now_mono - last_stale_reclaim >= stale_reclaim_every_s:
+            last_stale_reclaim = now_mono
+            try:
+                await reclaim_stale_dispatching()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "event dispatch: periodic stale reclaim failed: %s",
+                    exc,
+                    exc_info=True,
+                )
         try:
             queue_len = await dispatch_queue_length()
         except Exception as exc:  # noqa: BLE001

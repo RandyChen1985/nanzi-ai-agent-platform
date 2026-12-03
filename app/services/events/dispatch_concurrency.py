@@ -32,6 +32,7 @@ def event_dispatch_concurrency_max() -> int:
 
 
 def event_dispatch_scale_step() -> int:
+    """保留 env：旧版按 backlog/step 爬升；现已改为按「在飞+排队」占满槽位。"""
     return _env_int("EVENT_DISPATCH_SCALE_STEP", 2, minimum=1)
 
 
@@ -43,14 +44,17 @@ def _clamp(value: int, low: int, high: int) -> int:
     return max(low, min(high, value))
 
 
-def desired_from_queue(queue_len: int) -> int:
-    """Target concurrency implied by queue depth (before idle downgrade rules)."""
+def desired_from_queue(queue_len: int, *, in_flight: int = 0) -> int:
+    """目标并发：覆盖「排队 + 在飞」直至上限；空闲时保留 1 以便继续取队。
+
+    旧公式 ``1 + queue_len // step`` 会在「1 在飞 + 1 排队」时仍只要 1 槽，
+    等于有空闲并发也不开第二路——表现为「上限 4 却长期排队」。
+    """
     max_conc = event_dispatch_concurrency_max()
     if not is_event_dispatch_dynamic_enabled():
         return max_conc
-    step = event_dispatch_scale_step()
-    q = max(0, queue_len)
-    return _clamp(1 + q // step, 1, max_conc)
+    work = max(0, int(queue_len)) + max(0, int(in_flight))
+    return _clamp(max(1, work), 1, max_conc)
 
 
 def compute_target_concurrency(
@@ -65,7 +69,7 @@ def compute_target_concurrency(
     if not is_event_dispatch_dynamic_enabled():
         return _clamp(max_conc, 1, max_conc)
 
-    desired = desired_from_queue(queue_len)
+    desired = desired_from_queue(queue_len, in_flight=in_flight)
     target = current_target
 
     if desired > target:

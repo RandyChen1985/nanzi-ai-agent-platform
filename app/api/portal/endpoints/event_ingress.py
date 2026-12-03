@@ -85,7 +85,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_REPLAYABLE_STATUSES = frozenset({"failed", "queued", "awaiting"})
+#: 排队中只是等领取，重放无意义；仅失败 / 待介入可补队。
+_REPLAYABLE_STATUSES = frozenset({"failed", "awaiting"})
 _RAW_PREVIEW_MAX = 512
 _MASKED_PLAINTEXT_SECRET_REF = f"{PLAINTEXT_SECRET_PREFIX}********"
 _MASKED_ENCRYPTED_SECRET_REF = f"{ENCRYPTED_SECRET_PREFIX}********"
@@ -1159,13 +1160,13 @@ async def replay_inbound_event(
     _admin: Dict = Depends(require_admin),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Re-enqueue ``failed`` / ``queued`` / ``awaiting`` events (claim mutex via queued)."""
+    """Re-enqueue ``failed`` / ``awaiting`` events (claim mutex via queued)."""
     row = await _get_event_or_404(db, event_id)
     if row.status not in _REPLAYABLE_STATUSES:
         raise HTTPException(
             status_code=400,
             detail=(
-                "only failed/queued/awaiting events can be replayed "
+                "only failed/awaiting events can be replayed "
                 f"(status={row.status})"
             ),
         )

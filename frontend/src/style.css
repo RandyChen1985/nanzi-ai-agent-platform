@@ -70,12 +70,26 @@
       带边框的搜索栏），其内部控件需显式加 `border-0` / `p-0`，否则会出现双线或双层留白；
    3. 原生外观控件（勾选框/单选/滑块/取色/文件）由浏览器自绘，既不加边框也不加内边距。 */
 @layer base {
+  body {
+    font-family:
+      -apple-system,
+      BlinkMacSystemFont,
+      'SF Pro Text',
+      'SF Pro Display',
+      'Segoe UI',
+      Roboto,
+      'Helvetica Neue',
+      Arial,
+      sans-serif;
+    background-color: #f5f5f7;
+  }
+
   input,
   select,
   textarea {
     border-width: 1px;
     border-style: solid;
-    border-color: theme('colors.gray.300');
+    border-color: theme('colors.gray.200');
     padding: theme('spacing.2') theme('spacing.3');
   }
 
@@ -193,7 +207,7 @@ input[type="search"]::-webkit-search-cancel-button:hover {
     /* 底色必须显式给：只写 background-image 的话，没挂 bg-white 的卡片会透出页面灰底 */
     background-color: #ffffff;
     background-image:
-      radial-gradient(120% 160% at 88% -30%, rgba(22, 119, 255, 0.07) 0%, rgba(22, 119, 255, 0) 58%),
+      radial-gradient(120% 160% at 88% -30%, rgba(0, 122, 255, 0.07) 0%, rgba(0, 122, 255, 0) 58%),
       linear-gradient(105deg, #ffffff 0%, #fdfeff 46%, #f7faff 100%);
   }
 }

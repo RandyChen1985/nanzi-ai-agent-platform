@@ -74,7 +74,7 @@ const linkClass = computed(() => {
   const base = 'group relative flex items-center font-medium transition-all duration-150 whitespace-nowrap'
   const state = props.active
     ? props.lightTheme
-      ? 'bg-black/[0.05] text-gray-900 font-medium border border-black/[0.05]'
+      ? 'bg-primary/10 text-primary font-semibold border border-primary/10'
       : 'bg-white/[0.08] text-white font-medium border border-white/[0.08]'
     : props.lightTheme
       ? 'text-gray-500 hover:bg-black/[0.03] hover:text-gray-900 border border-transparent'
@@ -89,7 +89,7 @@ const linkClass = computed(() => {
 
 const iconClass = computed(() => {
   const size = 'h-[18px] w-[18px]'
-  if (props.active) return `${size} ${props.lightTheme ? 'text-gray-900' : 'text-white'}`
+  if (props.active) return `${size} ${props.lightTheme ? 'text-primary' : 'text-white'}`
   return `${size} ${props.lightTheme ? 'text-gray-400 group-hover:text-gray-600' : 'text-slate-400 group-hover:text-slate-200'}`
 })
 

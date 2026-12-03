@@ -1,0 +1,20 @@
+{
+  "id": "kingcloud-travel-expense",
+  "name": "金山云差旅报销费控取数",
+  "description": "费控只读 MySQL：按 flowId / KSCCL 查差旅报销主单与明细（移植 Mozi kingcloud-travel-review fee.*）",
+  "default_secret_key": "fee-control-mysql-readonly",
+  "lookup_columns": ["lookup_requestid", "lookup_bill_number"],
+  "bundle_query": "travel_claim",
+  "bundle_datasets": [
+    "travel_main",
+    "travel_expenses",
+    "travel_invoices",
+    "travel_products",
+    "travel_itinerary",
+    "travel_payment",
+    "travel_transport",
+    "travel_attachments",
+    "travel_applications",
+    "travel_vouchers"
+  ]
+}

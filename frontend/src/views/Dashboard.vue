@@ -1017,7 +1017,8 @@ onMounted(() => {
        composables/useAppViewportHeight.ts）。移动端地址栏伸缩、软键盘弹出时
        100vh 不变，会把底部输入框压住一截。 -->
   <div
-    class="h-screen bg-gray-50 flex overflow-hidden relative"
+    class="h-screen flex overflow-hidden relative"
+    :class="theme === 'light' ? 'bg-[#F5F5F7]' : 'bg-gray-950'"
     :style="{ height: 'var(--app-height, 100dvh)' }"
     @touchstart.passive="onEdgeSwipeStart"
     @touchmove="onEdgeSwipeMove"
@@ -1027,7 +1028,7 @@ onMounted(() => {
     <!-- Mobile Overlay -->
     <div 
       v-if="isMobile && (showMobileSidebar || navSwipeProgress >= 0)" 
-      class="fixed inset-0 bg-black/50 z-40 transition-opacity backdrop-blur-sm"
+      class="fixed inset-0 bg-black/40 z-40 transition-opacity backdrop-blur-sm"
       :style="navScrimStyle"
       @click="finishEdgeSwipe(false)"
     ></div>
@@ -1035,11 +1036,11 @@ onMounted(() => {
     <!-- Sidebar -->
     <aside
       aria-label="主导航"
-      class="bg-sidebar text-white flex flex-col z-50 transition-all duration-300 ease-in-out flex-shrink-0 border-r"
+      class="flex flex-col z-50 transition-all duration-300 ease-in-out flex-shrink-0 border-r"
       :class="[
-        theme === 'light' 
-          ? '!bg-white !text-gray-700 !border-gray-200/80' 
-          : 'border-white/[0.06]',
+        theme === 'light'
+          ? 'bg-sidebar text-[#1d1d1f] border-black/5'
+          : 'bg-gray-900 text-slate-200 border-white/[0.06]',
         isMobile ? 'fixed inset-y-0 left-0 h-full' : 'relative',
         sidebarWidthClass
       ]"
@@ -1075,7 +1076,7 @@ onMounted(() => {
         class="h-12 flex items-center border-b transition-colors overflow-hidden whitespace-nowrap"
         :class="[
           isCollapsed ? 'justify-center px-0' : 'px-3',
-          theme === 'light' ? 'bg-white border-gray-200/80' : 'bg-sidebar border-white/[0.06]',
+          theme === 'light' ? 'bg-sidebar/95 border-black/5' : 'bg-gray-900 border-white/[0.06]',
         ]"
       >
         <router-link
@@ -1086,14 +1087,15 @@ onMounted(() => {
         >
           <img
             :src="branding.icon_url"
-            class="w-7 h-7 flex-shrink-0 rounded-lg object-cover ring-1 ring-white/10 dark:ring-white/10 shadow-xs transition-transform duration-200 group-hover/brand:scale-105"
+            class="w-7 h-7 flex-shrink-0 rounded-lg object-cover ring-1 transition-transform duration-200 group-hover/brand:scale-105"
+            :class="theme === 'light' ? 'ring-black/5 shadow-none' : 'ring-white/10 shadow-xs'"
             alt="Logo"
           />
           <transition name="fade">
             <div v-if="!isCollapsed" class="ml-2.5 flex items-center flex-1 min-w-0">
               <span
                 class="text-sm font-semibold leading-tight truncate tracking-tight antialiased transition-colors"
-                :class="theme === 'light' ? 'text-gray-900 group-hover/brand:text-primary' : 'text-white group-hover/brand:text-blue-300'"
+                :class="theme === 'light' ? 'text-[#1d1d1f] group-hover/brand:text-primary' : 'text-slate-100 group-hover/brand:text-blue-300'"
                 :title="branding.product_name"
               >{{ branding.product_name }}</span>
             </div>
@@ -1143,7 +1145,7 @@ onMounted(() => {
                   isMobile
                     ? 'w-[calc(100%-1rem)] mx-2 px-2.5 py-2.5 text-xs font-semibold'
                     : 'w-[calc(100%-1rem)] mx-2 px-2 py-1.5 text-[11px] font-medium',
-                  theme === 'light' ? 'text-gray-400 hover:text-gray-700' : 'text-slate-400 hover:text-slate-200',
+                  theme === 'light' ? 'text-[#86868b] hover:text-[#1d1d1f]' : 'text-slate-400 hover:text-slate-200',
                 ]"
                 :aria-expanded="!isGroupCollapsed(node)"
                 :aria-controls="`menu-group-${node.code}`"
@@ -1163,7 +1165,7 @@ onMounted(() => {
               <div
                 v-else
                 class="h-px mx-3 my-2"
-                :class="theme === 'light' ? 'bg-gray-200/80' : 'bg-white/[0.06]'"
+                :class="theme === 'light' ? 'bg-black/5' : 'bg-white/[0.06]'"
               ></div>
 
               <transition name="menu-group">
@@ -1206,7 +1208,7 @@ onMounted(() => {
         class="border-t transition-colors"
         :class="[
           isMobile ? 'p-2.5' : 'p-2',
-          theme === 'light' ? 'border-gray-200/80 bg-white' : 'border-white/[0.06] bg-sidebar',
+          theme === 'light' ? 'border-black/5 bg-sidebar/95' : 'border-white/[0.06] bg-gray-900',
         ]"
       >
         <button
@@ -1217,7 +1219,7 @@ onMounted(() => {
           class="w-full flex items-center overflow-hidden whitespace-nowrap transition-all rounded-lg text-left focus:outline-none focus:ring-2 focus:ring-primary/40 group/user"
           :class="[
             isCollapsed ? 'justify-center p-1.5' : (isMobile ? 'p-2.5' : 'p-2'),
-            theme === 'light' ? 'hover:bg-gray-100/80' : 'hover:bg-white/[0.06]',
+            theme === 'light' ? 'hover:bg-black/[0.04]' : 'hover:bg-white/[0.06]',
           ]"
           title="账户与界面模式"
         >
@@ -1235,8 +1237,8 @@ onMounted(() => {
             :class="[
               sidebarInitialClass,
               theme === 'light'
-                ? 'bg-primary/5 !text-blue-600 border border-primary/20 shadow-xs'
-                : 'bg-slate-800 !text-slate-200 border border-white/10 shadow-sm'
+                ? 'bg-primary/10 !text-primary border border-primary/15 shadow-none'
+                : 'bg-slate-800 !text-slate-200 border border-white/10 shadow-none'
             ]"
           >
             {{ sidebarInitial }}
@@ -1247,7 +1249,7 @@ onMounted(() => {
                 class="font-medium truncate leading-tight" 
                 :class="[
                   isMobile ? 'text-[15px]' : 'text-sm',
-                  theme === 'light' ? 'text-gray-900' : 'text-slate-200'
+                  theme === 'light' ? 'text-[#1d1d1f]' : 'text-slate-200'
                 ]"
               >
                 {{ userInfo.user_name || "Loading..." }}
@@ -1256,7 +1258,7 @@ onMounted(() => {
                 class="truncate mt-0.5 leading-none" 
                 :class="[
                   isMobile ? 'text-xs' : 'text-[11px]',
-                  theme === 'light' ? 'text-gray-400' : 'text-slate-400'
+                  theme === 'light' ? 'text-[#86868b]' : 'text-slate-400'
                 ]"
               >
                 {{ userInfo.role === "admin" ? "管理员" : "普通用户" }}
@@ -1269,7 +1271,7 @@ onMounted(() => {
               class="opacity-40 group-hover/user:opacity-80 transition-opacity ml-1 flex-shrink-0"
               :class="[
                 isMobile ? 'h-4 w-4' : 'h-3.5 w-3.5',
-                theme === 'light' ? 'text-gray-400' : 'text-slate-400'
+                theme === 'light' ? 'text-[#86868b]' : 'text-slate-400'
               ]"
               fill="none"
               stroke="currentColor"
@@ -1310,7 +1312,12 @@ onMounted(() => {
       <!-- Top Header -->
       <header
         v-if="showDashboardHeader && (!isUserMode || isMobile)"
-        class="relative bg-white shadow-sm h-12 flex justify-between items-center px-4 z-30 border-b border-gray-200 flex-shrink-0"
+        class="relative backdrop-blur-md h-12 flex justify-between items-center px-4 z-30 border-b flex-shrink-0"
+        :class="
+          theme === 'light'
+            ? 'bg-white/80 border-black/5 supports-[backdrop-filter]:bg-white/70'
+            : 'bg-gray-900/85 border-white/10 supports-[backdrop-filter]:bg-gray-900/75'
+        "
         @touchstart.passive="onHeaderTouchStart"
         @touchend="onHeaderTouchEnd"
       >
@@ -1412,7 +1419,7 @@ onMounted(() => {
             <button
               type="button"
               aria-label="查看在线用户列表"
-              class="online-users-widget flex items-center px-2 sm:px-2.5 py-0.5 bg-green-50 border border-green-100/50 rounded-full transition-all shadow-sm flex-shrink-0 whitespace-nowrap cursor-pointer hover:bg-green-100/80 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400"
+              class="online-users-widget flex items-center px-2 sm:px-2.5 py-0.5 bg-green-50 border border-green-100/50 rounded-full transition-all flex-shrink-0 whitespace-nowrap cursor-pointer hover:bg-green-100/80 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400"
               title="点击查看在线用户列表"
               @click="openOnlineUsers"
             >
@@ -1552,8 +1559,8 @@ onMounted(() => {
       <!-- Main Scrollable Content -->
       <main 
         ref="dashboardContentRef"
-        class="flex-1 overflow-y-auto overflow-x-hidden min-w-0 w-full max-w-full bg-gray-100 custom-scrollbar"
-        :class="dashboardContentSpacing"
+        class="flex-1 overflow-y-auto overflow-x-hidden min-w-0 w-full max-w-full custom-scrollbar"
+        :class="[dashboardContentSpacing, theme === 'light' ? 'bg-[#F5F5F7]' : 'bg-gray-950']"
       >
         <router-view v-slot="{ Component }">
           <div

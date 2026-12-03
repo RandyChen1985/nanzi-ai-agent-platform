@@ -137,11 +137,16 @@ def test_travel_route_prompt_does_not_interpolate_detail():
     assert "秘密事由" not in msg
 
 
-def test_external_id_is_stable_per_request():
+def test_external_id_is_per_call_with_run_id():
+    """调用一次记录一次：键含 run_id；无 run_id 仅作读卡兼容。"""
     assert te.travel_review_external_id(request_id="2107180") == "travel-review:2107180"
     assert (
         te.travel_review_external_id(request_id="2107180", run_id="tr_0001")
-        == "travel-review:2107180"
+        == "travel-review:2107180:tr_0001"
+    )
+    assert (
+        te.travel_review_external_id(request_id="2107180", run_id="tr_0002")
+        != te.travel_review_external_id(request_id="2107180", run_id="tr_0001")
     )
     assert te.travel_review_legacy_external_id_prefix(request_id="2107180") == (
         "travel-review:2107180:"
@@ -308,11 +313,6 @@ async def test_ingest_ensures_route_inserts_event_and_enqueues(monkeypatch):
         ensured["owner"] = owner_user_id
         ensured["session"] = _session
 
-    async def fake_existing(_session: Any, *, source_key: str, external_id: str):
-        assert source_key == te.TRAVEL_REVIEW_SOURCE_KEY
-        assert external_id == "travel-review:2107180"
-        return None
-
     async def fake_match(_session: Any, *, source_key: str, event_type: str):
         assert source_key == te.TRAVEL_REVIEW_SOURCE_KEY
         assert event_type == te.TRAVEL_REVIEW_EVENT_TYPE
@@ -324,10 +324,6 @@ async def test_ingest_ensures_route_inserts_event_and_enqueues(monkeypatch):
         enqueued.append(event_id)
 
     monkeypatch.setattr(te, "ensure_travel_review_source_and_route", fake_ensure)
-    monkeypatch.setattr(
-        "app.services.events.ingest_service._load_existing_event",
-        fake_existing,
-    )
     monkeypatch.setattr(
         "app.services.events.ingest_service._match_routes",
         fake_match,
@@ -353,7 +349,7 @@ async def test_ingest_ensures_route_inserts_event_and_enqueues(monkeypatch):
     assert inbound.source_key == te.TRAVEL_REVIEW_SOURCE_KEY
     assert inbound.status == "queued"
     assert inbound.route_hits == [te.TRAVEL_REVIEW_ROUTE_ID]
-    assert inbound.external_id == "travel-review:2107180"
+    assert inbound.external_id == "travel-review:2107180:tr_0001"
 
 
 def test_resolve_owner_user_id_prefers_explicit_numeric():

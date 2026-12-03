@@ -316,6 +316,7 @@ class SmartApprovalDomainService:
         oidc_authorization: str | None = None,
         oidc_authorization_mode: str | None = None,
         user_id: Any = None,
+        items: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         oidc = self._get_oidc(
             user,
@@ -323,11 +324,56 @@ class SmartApprovalDomainService:
             authorization_mode=oidc_authorization_mode,
         )
         runner = self._get_review_runner()
+        owner = resolve_owner_user_id(user, explicit=user_id)
+        item_list = [dict(x) for x in (items or []) if isinstance(x, Mapping)]
+        if item_list:
+            from app.services.approval import travel_expense_events as tee
+
+            expense_items: list[dict[str, Any]] = []
+            travel_ids: list[str] = []
+            for it in item_list:
+                # 分流只认 agent / workflow=-801；禁止「有 flow_id 就算报销」误伤出差
+                if tee.is_expense_trial_item(it):
+                    expense_items.append(dict(it))
+                else:
+                    rid = str(it.get("request_id") or it.get("requestId") or "").strip()
+                    if rid:
+                        travel_ids.append(rid)
+            out_runs: list[dict[str, Any]] = []
+            seen: list[str] = []
+            if expense_items:
+                exp = await runner.start_expense_trial_runs(
+                    items=expense_items,
+                    oidc=oidc,
+                    force=force,
+                    user_id=owner,
+                )
+                out_runs.extend(list(exp.get("runs") or []))
+                seen.extend(list(exp.get("request_ids") or []))
+            travel_ids.extend(
+                str(x).strip() for x in (request_ids or []) if str(x).strip()
+            )
+            # 去重且保持顺序
+            travel_unique: list[str] = []
+            for rid in travel_ids:
+                if rid and rid not in travel_unique and rid not in seen:
+                    travel_unique.append(rid)
+            if travel_unique:
+                tr = await runner.start_trial_runs(
+                    request_ids=travel_unique,
+                    oidc=oidc,
+                    force=force,
+                    user_id=owner,
+                )
+                out_runs.extend(list(tr.get("runs") or []))
+                seen.extend(list(tr.get("request_ids") or []))
+            return {"runs": out_runs, "count": len(out_runs), "request_ids": seen}
+
         return await runner.start_trial_runs(
             request_ids=list(request_ids),
             oidc=oidc,
             force=force,
-            user_id=resolve_owner_user_id(user, explicit=user_id),
+            user_id=owner,
         )
 
     async def _load_travel_review_card(self, request_id: str) -> Optional[dict[str, Any]]:

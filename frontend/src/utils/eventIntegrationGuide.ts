@@ -35,7 +35,8 @@ export interface EventIntegrationSourceContext {
  * 不要写内部 DB 状态名（dispatching 等）。
  */
 export const EVENT_OUTCOME_STATE_ROWS: Array<{ state: string; meaning: string }> = [
-  { state: 'queued', meaning: '已入队或派发中，智能体尚未跑完' },
+  { state: 'queued', meaning: '已入队，等待 worker 领取' },
+  { state: 'running', meaning: '智能体执行中；继续轮询，勿重复推送' },
   { state: 'paused', meaning: '执行中途暂停（如 awaiting_*）；看 error / agent_status' },
   { state: 'done', meaning: '派发成功终态；读 summary 取最终正文' },
   { state: 'cancelled', meaning: '失败终态（含重试用尽）；看 error' },
@@ -159,8 +160,9 @@ function outcomeSection(outcomeExampleUrl: string): string[] {
     '### 轮询建议',
     '',
     '1. 入站成功后先隔 **2～5 秒** 再查，之后可指数退避（如 5s → 10s → 20s），设上限。',
-    '2. 当 `runs[].state` 为 `done` 或 `cancelled` 时停止；`paused` 需人工/业务介入，不要当成成功。',
-    '3. `done` 时优先解析 `runs[].summary`（可能是完整 JSON 字符串）；为空则稍后再查一次。',
+    '2. `queued` / `running` 继续轮询；`done` 或 `cancelled` 时停止；`paused` 需人工/业务介入，不要当成成功。',
+    '3. 查结局只读，不会触发重跑。若需再跑，再次调用入站即可（同业务键会复用事件并重新入队）。',
+    '4. `done` 时优先解析 `runs[].summary`（可能是完整 JSON 字符串）；为空则稍后再查一次。',
     '',
   ]
 }
@@ -235,7 +237,8 @@ function troubleshootingSection(): string[] {
     '| 查结局 401 | Bearer 缺失/错误；误用了平台 `X-API-Key` |',
     '| 入站成功但无路由 | 映射未发布、type 未命中路由、路由停用 |',
     '| 查结局 404 | event 号错误、用了其它来源密钥 |',
-    '| `state=queued` 很久 | Worker/智能体仍在执行；继续轮询 |',
+    '| `state=queued` 很久 | 队列/Worker 未领取；继续轮询，勿重复推送 |',
+    '| `state=running` 很久 | 智能体仍在执行；继续轮询 |',
     '| `state=paused` | 无人值守卡住或需确认；联系管理员看派发详情 |',
     '| `state=done` 但 summary 为空 | 偶发尚未落库完；再查一次；仍空则联系管理员 |',
     '| `state=cancelled` | 派发失败；读 `runs[].error` |',

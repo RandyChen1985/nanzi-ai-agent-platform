@@ -83,10 +83,13 @@ _OUTCOME_DESCRIPTION = """
 ### 状态口径（`runs[].state`）
 | state | 含义 |
 | --- | --- |
-| `queued` | 已入队或派发中，智能体尚未跑完 |
+| `queued` | 已入队，等待 worker 领取 |
+| `running` | 智能体执行中；继续轮询，勿重复推送 |
 | `paused` | 执行中途暂停（如 awaiting_*）；看 `error` |
 | `done` | 成功终态；看 `summary`（常为完整 JSON 字符串） |
 | `cancelled` | 失败终态；看 `error` |
+
+查结局只读，不会补队或重跑。同一业务键重复推送幂等返回，不二次调度。
 
 ### 错误
 | HTTP | 何时 |
@@ -335,24 +338,7 @@ async def get_event_outcome(
             detail="没有这条事件",
         )
 
-    # 差旅等无人值守：查结局时顺便 kick/回收 dispatching 孤儿，避免 V1 长期伪装 queued
-    status_now = str(getattr(event, "status", "") or "")
-    if status_now in {"queued", "dispatching", "awaiting"}:
-        try:
-            from app.services.approval import travel_events as te
-
-            if (
-                str(event.source_key or "") == te.TRAVEL_REVIEW_SOURCE_KEY
-                or str(event.type or "") == te.TRAVEL_REVIEW_EVENT_TYPE
-            ):
-                await te.kick_travel_review_dispatch(event.id)
-                await db.refresh(event)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "event outcome: travel kick/reclaim failed for %s: %s",
-                event_id,
-                exc,
-            )
+    # 查结局只读：一次入站一次执行；回收/补队不在轮询路径触发。
 
     await record_outcome_query(
         db,
