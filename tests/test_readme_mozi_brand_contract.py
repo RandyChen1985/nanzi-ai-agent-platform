@@ -1,4 +1,4 @@
-"""根 README 对外品牌是 Mozi，图也换成 Mozi，MIT 署名仍指向 NanZi。"""
+"""根 README 对外品牌是 Mozi，不放上游的声明、联系方式和赞赏。"""
 
 from pathlib import Path
 
@@ -9,19 +9,17 @@ pytestmark = pytest.mark.no_infrastructure
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_root_readmes_lead_with_mozi_and_keep_mit_lineage():
+def test_root_readmes_lead_with_mozi_without_upstream_notices():
     zh = (ROOT / "README.md").read_text(encoding="utf-8")
     en = (ROOT / "README_EN.md").read_text(encoding="utf-8")
 
-    assert zh.startswith("> **项目声明**")
-    assert "# Mozi · 数字员工平台" in zh
-    assert "NanZi（MIT）" in zh
-    assert "Copyright Randy Chen" in zh
-    assert "# NanZi · 智能体平台" not in zh
+    assert zh.startswith("# Mozi · 数字员工平台")
+    for gone in ("项目声明", "贡献指南", "联系与交流", "支持与赞赏", "许可证", "weixin.png", "donate.png"):
+        assert gone not in zh
 
-    assert "# Mozi · Digital Workforce Platform" in en
-    assert "NanZi (MIT)" in en
-    assert "# NanZi AI Agent Platform" not in en
+    assert en.startswith("# Mozi · Digital Workforce Platform")
+    for gone in ("Project Notice", "Contributing", "Contact & Community", "Sponsor & Support", "weixin.png", "donate.png"):
+        assert gone not in en
 
 
 def test_root_readme_hero_images_are_mozi_files():

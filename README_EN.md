@@ -1,8 +1,3 @@
-> **Project Notice**  
-> This is a **personal open-source** project for learning and exchange, licensed under [MIT](LICENSE) and free to redistribute.  
-> The name people see is **Mozi · Digital Workforce Platform**. The code and license continue **NanZi (MIT)**, Copyright Randy Chen.  
-> NanZi is the author’s long-used handle. An earlier name, Yunshu (云枢), was dropped because it collided with other enterprise projects. Repository, script, and database names still use `nanzi`; those are wire contracts, not the product name.
-
 # Mozi · Digital Workforce Platform
 
 [简体中文](README.md) | **English**
@@ -11,11 +6,7 @@
 > *Connect Data. Orchestrate Intelligence.*
 
 [![Python](https://img.shields.io/badge/Python-3.11-blue.svg?logo=python&logoColor=white)](https://www.python.org/) [![AgentScope](https://img.shields.io/badge/AgentScope-2.x-7C3AED.svg)](https://github.com/agentscope-ai/agentscope) [![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.x-D71F00.svg?logo=sqlalchemy&logoColor=white)](https://www.sqlalchemy.org/) [![MySQL](https://img.shields.io/badge/MySQL-Supported-4479A1.svg?logo=mysql&logoColor=white)](https://www.mysql.com/) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supported-4169E1.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org/) [![Apache Doris](https://img.shields.io/badge/Apache%20Doris-Ready-FF6A00.svg?logo=apachedoris&logoColor=white)](https://doris.apache.org/) [![ClickHouse](https://img.shields.io/badge/ClickHouse-Ready-FFCC00.svg?logo=clickhouse&logoColor=black)](https://clickhouse.com/) [![Redis](https://img.shields.io/badge/Redis-Active-DC382D.svg?logo=redis&logoColor=white)](https://redis.io/) <br/>
-[![Vue](https://img.shields.io/badge/Vue-3.x-4FC08D.svg?logo=vue.js&logoColor=white)](https://vuejs.org/) [![TailwindCSS](https://img.shields.io/badge/Tailwind-3.x-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/) [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker&logoColor=white)](https://www.docker.com/) [![Kubernetes](https://img.shields.io/badge/Kubernetes-Native-326CE5.svg?logo=kubernetes&logoColor=white)](https://kubernetes.io/) [![MCP](https://img.shields.io/badge/MCP-Supported-orange.svg?logo=anthropic)](https://modelcontextprotocol.org/) [![License](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
-
-> 📖 **Hands-on series** (Chinese): [Open-source agent platform series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) — architecture · install · agent setup · ChatBI · toolbox · MCP
->
-> 🌐 **Live demo**: scan the group QR code for a free trial account and URL, see [Contact & Community](#-contact--community) below
+[![Vue](https://img.shields.io/badge/Vue-3.x-4FC08D.svg?logo=vue.js&logoColor=white)](https://vuejs.org/) [![TailwindCSS](https://img.shields.io/badge/Tailwind-3.x-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/) [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker&logoColor=white)](https://www.docker.com/) [![Kubernetes](https://img.shields.io/badge/Kubernetes-Native-326CE5.svg?logo=kubernetes&logoColor=white)](https://kubernetes.io/) [![MCP](https://img.shields.io/badge/MCP-Supported-orange.svg?logo=anthropic)](https://modelcontextprotocol.org/)
 
 ![Mozi hero](docs/images/mozi-platform-promo-16x9.jpg)
 ![Mozi overview](docs/images/mozi-platform-overview-16x9.jpg)
@@ -193,7 +184,6 @@ See [CHAT_FLOW.md](architech/design/chat/CHAT_FLOW.md) · [Intelligent delegatio
 
 | Doc | Description |
 |-----|-------------|
-| [WeChat series (CN)](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) | Architecture, install, agent setup, ChatBI, toolbox, MCP |
 | [HOW_TO_INSTALL.md](HOW_TO_INSTALL.md) | Installation & FAQ |
 | [architech/README.md](architech/README.md) | Architecture index |
 | [CHAT_FLOW.md](architech/design/chat/CHAT_FLOW.md) | End-to-end chat flow |
@@ -329,54 +319,3 @@ For background development, use the lifecycle commands below:
 The startup banner also prints uv, Python target version, virtual environment, PyPI mirror, `DATABASE_TYPE`, database address, and Redis address information. Database and Redis passwords are not printed as separate fields. These values only describe the active configuration; they do not verify database or Redis connectivity.
 
 The one-click script still requires Node.js/npm, and `.env`, database, and Redis must be prepared separately. The first uv, Python, and Python dependency downloads require network access. Set `PYPI_INDEX_URL` to override the default Tsinghua PyPI mirror when needed.
-
----
-
-## 🤝 Contributing
-
-1.  **Branching Policy**: Develop based on `main`. Feature branches should be named `feature/your-feature-name`.
-2.  **Commit Message**: Commit messages must be written in **Chinese**, clearly describing your changes.
-3.  **Verification**: Update `tests/CHECKLIST.md` when introducing new features.
-
----
-
-## 💬 Contact & Community
-
-If you have any questions, feature suggestions, or need further technical updates, please scan the QR code to follow our WeChat Official Account, or join our WeChat community group. You can also read the [open-source agent platform series](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) (Chinese):
-
-<table>
-  <tr>
-    <td align="center">
-      <img src="docs/images/weixin.png" alt="WeChat Official Account" width="200" /><br/>
-      <sub>WeChat Official Account</sub>
-    </td>
-    <td align="center">
-      <img src="docs/images/weixin-group.png" alt="WeChat Community Group" width="200" /><br/>
-      <sub>WeChat Community Group (valid for 7 days)</sub>
-    </td>
-  </tr>
-</table>
-
-Scan the group QR code to get a free platform trial account and access URL.
-
----
-
-## 💖 Sponsor & Support
-
-Mozi · Digital Workforce Platform is fully open-source and continuously evolving. If this project helps you in your learning, work, or production deployment, feel free to buy the author a cup of coffee ☕!
-
-Your generous support is the greatest encouragement to keep improving architecture, releasing new capabilities, and maintaining the open-source community. Thank you for supporting open source!
-
-<div align="center">
-  <img src="docs/images/donate.png" alt="Sponsor QR Code" width="220" /><br/>
-  <sub>WeChat Sponsor (Randy Chen)</sub>
-</div>
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
-
----
-Copyright © 2025-2026 Randy Chen <cexlong@gmail.com>. All Rights Reserved.

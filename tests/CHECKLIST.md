@@ -1,6 +1,7 @@
 # 自动化测试与交付变更清单 (Automation Test & Delivery Checklist)
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
+| 根 README 去掉声明和联系方式（Readme Drop Upstream Notices） | `README.md`、`README_EN.md`；测试：`test_readme_mozi_brand_contract.py` | **口径**：项目声明、贡献指南、公众号/交流群、赞赏、许可证段，以及文首连载和进群体验，都不放进这份 README。`LICENSE` 文件仍在仓库里。**验证**：`.venv/bin/python -m pytest tests/test_readme_mozi_brand_contract.py -q` → **2 passed**。**未跑全量**。 | ✅ 已改 | 2026-12-03 |
 | 根 README 换成 Mozi 主视觉（Readme Mozi Hero） | `README.md`、`README_EN.md`、`docs/images/mozi-*.jpg`；测试：`test_readme_mozi_brand_contract.py` | **口径**：产品名 Mozi·数字员工平台；主视觉/总览/架构/能力/端到端图换新；12 张控制台实拍仍是旧界面。仓库名、脚本、`/.well-known/nanzi/mcp/` 不动，文首保留 NanZi（MIT）署名。**验证**：`.venv/bin/python -m pytest tests/test_readme_mozi_brand_contract.py -q` → **2 passed**。**未跑全量**。 | ✅ 已改 | 2026-12-03 |
 | 排队不重放 + 并发按在飞占满（Event Queue Replay And Concurrency） | `canReplay`/`_REPLAYABLE` 去掉 queued；`desired_from_queue` 按排队+在飞占满至 MAX；测试：dispatch_concurrency + event_center_contract | **问题**：排队中仍显示重放；上限 4 却因旧公式「1 在飞+1 排队仍只要 1 槽」串行饿死。**验证**：定向 pytest。**未跑全量**。 | ✅ 已改 | 2026-12-02 |
 | 派发结局开始/结束/耗时（Event Dispatch Timing Fields） | `dispatch_worker` 落 `started_at`/`finished_at`/`duration_ms`；V1 outcome 透出；`EventSources` 详情+**入站列表耗时列**；测试：dispatch_worker + event_center_contract | **需求**：列表就能看到 Agent 耗时/结束时间。**验证**：定向 pytest。**未跑全量**。 | ✅ 已改 | 2026-12-02 |

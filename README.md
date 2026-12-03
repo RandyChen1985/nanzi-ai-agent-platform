@@ -1,8 +1,3 @@
-> **项目声明**
-> 本项目为**个人开源**，供自由学习交流，遵循 [MIT](LICENSE) 开源协议，可自由分发。
-> 用户看到的产品名是 **Mozi·数字员工平台**。代码与许可延续 **NanZi（MIT）**，Copyright Randy Chen。
-> NanZi 取自作者网名「南孜」。更早的名称「云枢」因与其他企业项目重名而弃用。仓库、脚本和数据库名仍沿用 `nanzi`，那是线上契约，不是现在的产品名。
-
 # Mozi · 数字员工平台
 
 **简体中文** | [English](README_EN.md)
@@ -11,13 +6,7 @@
 > *Connect Data. Orchestrate Intelligence.*
 
 [![Python](https://img.shields.io/badge/Python-3.11-blue.svg?logo=python&logoColor=white)](https://www.python.org/) [![AgentScope](https://img.shields.io/badge/AgentScope-2.x-7C3AED.svg)](https://github.com/agentscope-ai/agentscope) [![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.x-D71F00.svg?logo=sqlalchemy&logoColor=white)](https://www.sqlalchemy.org/) [![MySQL](https://img.shields.io/badge/MySQL-Supported-4479A1.svg?logo=mysql&logoColor=white)](https://www.mysql.com/) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supported-4169E1.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org/) [![Apache Doris](https://img.shields.io/badge/Apache%20Doris-Ready-FF6A00.svg?logo=apachedoris&logoColor=white)](https://doris.apache.org/) [![ClickHouse](https://img.shields.io/badge/ClickHouse-Ready-FFCC00.svg?logo=clickhouse&logoColor=black)](https://clickhouse.com/) [![Redis](https://img.shields.io/badge/Redis-Active-DC382D.svg?logo=redis&logoColor=white)](https://redis.io/) <br/>
-[![Vue](https://img.shields.io/badge/Vue-3.x-4FC08D.svg?logo=vue.js&logoColor=white)](https://vuejs.org/) [![TailwindCSS](https://img.shields.io/badge/Tailwind-3.x-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/) [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker&logoColor=white)](https://www.docker.com/) [![Kubernetes](https://img.shields.io/badge/Kubernetes-Native-326CE5.svg?logo=kubernetes&logoColor=white)](https://kubernetes.io/) [![MCP](https://img.shields.io/badge/MCP-Supported-orange.svg?logo=anthropic)](https://modelcontextprotocol.org/) [![License](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
-
-> 📖 **实战连载**：[开源智能体平台实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect)（架构 · 安装 · 智能体配置 · ChatBI · 工具箱 · MCP）
->
-> ❓ **疑难解答**：[疑难解答与常见问题手册 (FAQ)](https://randychen1985.github.io/nanzi-agic/products/faq.html)
->
-> 🌐 **在线体验**：扫码进群获取免费体验账号与体验地址，[见下方「联系与交流」](#-联系与交流)
+[![Vue](https://img.shields.io/badge/Vue-3.x-4FC08D.svg?logo=vue.js&logoColor=white)](https://vuejs.org/) [![TailwindCSS](https://img.shields.io/badge/Tailwind-3.x-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/) [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker&logoColor=white)](https://www.docker.com/) [![Kubernetes](https://img.shields.io/badge/Kubernetes-Native-326CE5.svg?logo=kubernetes&logoColor=white)](https://kubernetes.io/) [![MCP](https://img.shields.io/badge/MCP-Supported-orange.svg?logo=anthropic)](https://modelcontextprotocol.org/)
 
 ![Mozi 主视觉](docs/images/mozi-platform-promo-16x9.jpg)
 ![Mozi 能力总览](docs/images/mozi-platform-overview-16x9.jpg)
@@ -212,7 +201,6 @@
 
 | 文档                                                                                                                                       | 说明                                                           |
 | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| [微信实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect) | 架构分层、安装部署、智能体配置、ChatBI、工具箱、MCP            |
 | [HOW_TO_INSTALL.md](HOW_TO_INSTALL.md)                                                                                                      | 安装部署与 FAQ                                                 |
 | [architech/README.md](architech/README.md)                                                                                                  | 架构文档索引                                                   |
 | [CHAT_FLOW.md](architech/design/chat/CHAT_FLOW.md)                                                                                          | 聊天端到端流程                                                 |
@@ -407,55 +395,3 @@ cd docker
 > - **可选集成**：SSO、RAGFlow、Jira 等信息按需填写。
 
 一键脚本仍需要本机具备 Node.js/npm，并且需要提前准备 `.env`、数据库和 Redis；uv、Python 与 Python 依赖的首次下载需要网络。若 PyPI 镜像需要调整，可通过 `PYPI_INDEX_URL` 覆盖默认的清华镜像地址。
-
----
-
-## 🤝 贡献指南
-
-1. **分支规范**: 基于 `main` 分支开发，功能分支命名格式 `feature/your-feature-name`。
-2. **提交信息**: 必须使用 **中文** 编写 Commit Message，清晰描述变更内容。
-3. **测试验收**: 新增功能时，请更新 `tests/CHECKLIST.md`。
-
----
-
-## 💬 联系与交流
-
-如果您在使用过程中有任何疑问、功能建议，或者想要获取更多技术资讯，欢迎扫码关注我们的微信公众号，或加入微信交流群；亦可阅读 [开源智能体平台实战连载](https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzU3NzAwOTA0NA==&action=getalbum&album_id=4613921118301732865#wechat_redirect)：
-
-<table>
-  <tr>
-    <td align="center">
-      <img src="docs/images/weixin.png" alt="微信公众号" width="200" /><br/>
-      <sub>微信公众号</sub>
-    </td>
-    <td align="center">
-      <img src="docs/images/weixin-group.png" alt="微信交流群" width="200" /><br/>
-      <sub>微信交流群（7天内有效）</sub>
-    </td>
-  </tr>
-</table>
-
-扫码进群获取平台免费体验账号和地址。
-
----
-
-## 💖 支持与赞赏
-
-Mozi·数字员工平台是一个完全开源且持续迭代演进的项目。如果本项目在学习、工作或业务落地中对您有所帮助，欢迎请作者喝杯咖啡 ☕！
-
-您的每一份支持，都是激励项目持续打磨架构、扩展核心功能与维护高质量文档的巨大动力。衷心感谢所有支持开源的小伙伴！
-
-<div align="center">
-  <img src="docs/images/donate.png" alt="微信赞赏支持" width="220" /><br/>
-  <sub>微信赞赏支持（作者 Randy Chen）</sub>
-</div>
-
----
-
-## 📄 许可证
-
-本项目采用 MIT 开源许可证，允许自由使用、复制、修改、合并、发布、分发、再许可及销售本软件副本。
-
----
-
-Copyright © 2025-2026 Randy Chen <cexlong@gmail.com>. All Rights Reserved.
