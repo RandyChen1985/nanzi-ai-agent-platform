@@ -16,11 +16,13 @@ from __future__ import annotations
 import os
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.core.dependencies import require_api_key
+from app.services.auth_service import AuthService
+from app.services.events.outcome_query_log import record_outcome_query
 from app.services.approval.domain.errors import (
     ApprovalDomainError as WeaverDomainError,
     WeaverUnavailableError,
@@ -56,6 +58,76 @@ def _owner_user_id(user: Dict[str, Any]) -> Any:
     if not isinstance(user, dict):
         return None
     return user.get("user_id", user.get("id"))
+
+
+def _outcome_event_ids(data: Any) -> list[str]:
+    """从预审响应里收集真实入站事件 id。占位 ``evt_`` 还没有事件，不记。"""
+    rows: list[Any] = []
+    if isinstance(data, dict) and isinstance(data.get("runs"), list):
+        rows.extend(data["runs"])
+    elif isinstance(data, dict):
+        rows.append(data)
+    seen: set[str] = set()
+    out: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        event_id = str(row.get("event_id") or "").strip()
+        if not event_id or event_id.startswith("evt_") or event_id in seen:
+            continue
+        seen.add(event_id)
+        out.append(event_id)
+    return out
+
+
+async def _event_log_fields(event_id: str) -> tuple[Optional[str], Optional[str]]:
+    """读来源和当时事件状态；读不到不挡接口。"""
+    try:
+        from sqlalchemy import select
+
+        from app.core.orm import AsyncSessionLocal
+        from app.models.event_ingress import InboundEvent
+
+        async with AsyncSessionLocal() as session:
+            event = (
+                await session.execute(
+                    select(InboundEvent).where(InboundEvent.id == event_id)
+                )
+            ).scalar_one_or_none()
+        if event is None:
+            return None, None
+        return (
+            str(getattr(event, "source_key", "") or "") or None,
+            str(getattr(event, "status", "") or "") or None,
+        )
+    except Exception:
+        return None, None
+
+
+async def audit_approval_outcome_reads(
+    request: Request,
+    data: Any,
+    *,
+    channel: str,
+) -> None:
+    """预审接口把事件结局交出去时，写入与密钥查结局同一本日志。"""
+    event_ids = _outcome_event_ids(data)
+    if not event_ids:
+        return
+    client_ip = AuthService.resolve_client_ip(request)
+    user_agent = (request.headers.get("user-agent") or "")[:512]
+    for event_id in event_ids:
+        source_key, event_status = await _event_log_fields(event_id)
+        await record_outcome_query(
+            None,  # type: ignore[arg-type]
+            event_id=event_id,
+            source_key=source_key,
+            http_status=200,
+            matched_rule=channel,
+            event_status=event_status,
+            client_ip=client_ip,
+            user_agent=user_agent,
+        )
 
 
 def _ok(
@@ -594,6 +666,7 @@ async def adopt_case(
 @router.get("/cases/{case_id}/review/latest", summary="读取已有差旅预审结论")
 async def review_latest(
     case_id: str,
+    request: Request,
     user: Dict[str, Any] = Depends(require_api_key),
 ) -> Any:
     """只读：有结论则返回 ``review_content``（含 checks）；无则 ``status=missing``。
@@ -611,6 +684,7 @@ async def review_latest(
         )
     try:
         data = await get_domain_service().get_latest_travel_review(user, case_id)
+        await audit_approval_outcome_reads(request, data, channel="读取已有结论")
         return _ok(data)
     except WeaverDomainError as exc:
         return _raise_weaver(exc)
@@ -620,6 +694,7 @@ async def review_latest(
 async def review_runs(
     case_id: str,
     body: ReviewRunBody,
+    request: Request,
     user: Dict[str, Any] = Depends(require_api_key),
     oidc_authorization: Optional[str] = Header(None, alias="Oidc-Authorization"),
     oidc_authorization_mode: Optional[str] = Header(None, alias="Oidc-Authorization-Mode"),
@@ -645,6 +720,7 @@ async def review_runs(
             oidc_authorization_mode=oidc_authorization_mode,
             user_id=_owner_user_id(user),
         )
+        await audit_approval_outcome_reads(request, data, channel="预审启动")
         return _ok(data, status_code=202, message="accepted")
     except WeaverUnavailableError as exc:
         if _force_weaver() or _oidc_present(oidc_authorization, user):
@@ -666,6 +742,7 @@ async def review_runs(
 async def get_review_run(
     case_id: str,
     run_id: str,
+    request: Request,
     user: Dict[str, Any] = Depends(require_api_key),
 ) -> Any:
     await _optional_gate(user)
@@ -673,6 +750,7 @@ async def get_review_run(
     if str(run_id).startswith("tr_") and _uses_weaver_path() and not _force_stub():
         try:
             data = await get_domain_service().get_review_run(user, case_id, run_id)
+            await audit_approval_outcome_reads(request, data, channel="预审轮询")
             return _ok(data)
         except WeaverDomainError as exc:
             return _raise_weaver(exc)
@@ -684,6 +762,7 @@ async def get_review_run(
         rec = domain.get_review_run(case_id, run_id)
         if str(rec.get("status") or "") == "pending" and hasattr(domain, "advance_review_run"):
             rec = domain.advance_review_run(run_id)
+        await audit_approval_outcome_reads(request, rec, channel="预审轮询")
         return _ok(rec)
     except StubDomainError as exc:
         return _raise_stub(exc)
@@ -692,6 +771,7 @@ async def get_review_run(
 @router.post("/trial-runs", summary="试跑：按 requestId / items 批量启动预审")
 async def trial_runs(
     body: TrialRunsBody,
+    request: Request,
     user: Dict[str, Any] = Depends(require_api_key),
     oidc_authorization: Optional[str] = Header(None, alias="Oidc-Authorization"),
     oidc_authorization_mode: Optional[str] = Header(None, alias="Oidc-Authorization-Mode"),
@@ -714,6 +794,7 @@ async def trial_runs(
             oidc_authorization_mode=oidc_authorization_mode,
             user_id=_owner_user_id(user),
         )
+        await audit_approval_outcome_reads(request, data, channel="预审启动")
         return _ok(data, status_code=202, message="accepted")
     except WeaverUnavailableError as exc:
         return _raise_weaver(exc)

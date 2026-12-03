@@ -8,7 +8,7 @@
 from datetime import datetime
 from typing import Optional, Tuple
 
-from sqlalchemy import Select, func, not_, or_, select
+from sqlalchemy import Select, and_, func, not_, or_, select
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -17,6 +17,8 @@ from app.models.audit import AgentExecutionHistory as History
 
 
 TASK_CONVERSATION_PREFIX = "task_conv_"
+# 事件中心派发：dispatch_worker 新建的会话编号。不是用户在聊天页发起的对话。
+EVENT_CONVERSATION_PREFIX = "event_"
 VALID_SCOPES = ("all", "task", "chat")
 
 
@@ -49,17 +51,27 @@ def conversation_key(model=History) -> ColumnElement:
     return func.coalesce(model.conversation_id, model.trace_id)
 
 
+def _exclude_conversation_prefix(prefix: str) -> ColumnElement:
+    """排除指定前缀的会话，同时保留 conversation_id 为空的行。
+
+    SQL 里 ``NULL NOT LIKE 'x'`` 的结果是 NULL，不是真，必须显式 OR IS NULL。
+    """
+    return or_(
+        History.conversation_id.is_(None),
+        not_(History.conversation_id.like(f"{prefix}%")),
+    )
+
+
 def scope_condition(scope: Optional[str]) -> Optional[ColumnElement]:
     """会话来源过滤，属于会话级属性，可安全用于分组代表行。"""
     normalized = normalize_scope(scope)
     if normalized == "task":
         return History.conversation_id.like(f"{TASK_CONVERSATION_PREFIX}%")
     if normalized == "chat":
-        # NULL 必须显式包含：SQL 中 NULL NOT LIKE 'x' 的结果是 NULL（非真），
-        # 若不处理会导致 conversation_id 为空的历史在「普通对话」下消失。
-        return or_(
-            History.conversation_id.is_(None),
-            not_(History.conversation_id.like(f"{TASK_CONVERSATION_PREFIX}%")),
+        # 普通对话：定时任务和事件派发都不是用户在聊天页发起的会话。
+        return and_(
+            _exclude_conversation_prefix(TASK_CONVERSATION_PREFIX),
+            _exclude_conversation_prefix(EVENT_CONVERSATION_PREFIX),
         )
     return None
 
@@ -113,6 +125,7 @@ def build_history_query(
     end_dt: Optional[datetime] = None,
     scope: Optional[str] = None,
     group_by_conversation: bool = False,
+    include_event_dispatch: bool = False,
 ) -> Tuple[Select, Select]:
     """构建历史列表查询与总数查询。
 
@@ -128,6 +141,11 @@ def build_history_query(
     source = scope_condition(scope)
     if source is not None:
         session_filters.append(source)
+    elif not include_event_dispatch and not conversation_id:
+        # 默认「全部」仍含定时任务（可再筛「任务会话」），但不含事件派发。
+        # 点名 conversation_id 时不过滤，已经打开的事件会话仍能读出正文。
+        # 审计列表传 include_event_dispatch=True，聊天日志里仍看得到这些执行。
+        session_filters.append(_exclude_conversation_prefix(EVENT_CONVERSATION_PREFIX))
 
     if group_by_conversation:
         grouped = (

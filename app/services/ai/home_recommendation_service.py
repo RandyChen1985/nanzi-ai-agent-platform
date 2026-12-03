@@ -86,7 +86,10 @@ async def load_recent_conversation_context(
     days: int = DEFAULT_CONTEXT_DAYS,
     limit: int = DEFAULT_CONTEXT_LIMIT,
 ) -> list[dict[str, Any]]:
-    """读取当前用户最近 N 天的普通会话，按会话取最新一轮。"""
+    """读取当前用户最近 N 天的普通会话，按会话取最新一轮。
+
+    与会话列表同一口径：不含定时任务（``task_conv_``）和事件派发（``event_``）。
+    """
     safe_days = max(1, min(int(days or DEFAULT_CONTEXT_DAYS), MAX_CONTEXT_DAYS))
     safe_limit = max(1, min(int(limit or DEFAULT_CONTEXT_LIMIT), MAX_CONTEXT_LIMIT))
     since = datetime.now() - timedelta(days=safe_days)

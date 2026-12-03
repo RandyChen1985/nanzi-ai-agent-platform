@@ -1,6 +1,6 @@
 {
-  "name": "NanZi AI Agent",
-  "short_name": "NanZi",
+  "name": "Mozi·数字员工平台",
+  "short_name": "Mozi",
   "id": "/",
   "start_url": "/dashboard/chat",
   "scope": "/",

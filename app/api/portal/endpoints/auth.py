@@ -1337,7 +1337,7 @@ async def setup_two_factor(
     
     from app.services.branding_settings_service import BrandingSettingsService
     branding = await BrandingSettingsService.get_public_branding()
-    issuer = (branding.get("product_name") or "NanZi Platform").strip()
+    issuer = (branding.get("product_name") or "Mozi·数字员工平台").strip()
     
     otpauth_url = TotpService.generate_otpauth_url(
         user_name=user.get("user_name", "user"),

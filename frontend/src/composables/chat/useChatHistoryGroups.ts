@@ -1,3 +1,10 @@
+/** 事件中心派发写入的会话编号前缀，与 dispatch_worker 的 ``event_{uuid}`` 一致。 */
+export const EVENT_CONVERSATION_PREFIX = "event_";
+
+export function isEventDispatchConversationId(conversationId: unknown): boolean {
+  return String(conversationId ?? "").startsWith(EVENT_CONVERSATION_PREFIX);
+}
+
 export interface ChatHistoryItem {
   created_at?: string | null;
   [key: string]: unknown;
@@ -159,16 +166,25 @@ export const splitHistoryByPin = <T extends ChatHistoryItem>(
   pins: PinnedConversationSnapshot[],
   options: { includeMissingPins?: boolean; now?: Date } = {},
 ): SplitHistoryByPinResult<T> => {
+  // 事件派发不是聊天页发起的会话。列表接口已经排除，这里再挡一次置顶快照，
+  // 避免以前置顶过的事件会话在刷新后还挂在置顶区。
+  const visibleHistory = history.filter(
+    (item) => !isEventDispatchConversationId(item.conversation_id),
+  );
+  const visiblePins = (pins || []).filter(
+    (pin) => !isEventDispatchConversationId(pin.conversation_id),
+  );
+
   const byId = new Map<string, T>();
-  history.forEach((item) => {
+  visibleHistory.forEach((item) => {
     const id = String(item.conversation_id ?? "");
     if (id) byId.set(id, item);
   });
 
-  const pinnedIds = new Set((pins || []).map((pin) => pin.conversation_id));
+  const pinnedIds = new Set(visiblePins.map((pin) => pin.conversation_id));
   const pinnedItems: T[] = [];
 
-  (pins || []).forEach((pin) => {
+  visiblePins.forEach((pin) => {
     const live = byId.get(pin.conversation_id);
     if (live) {
       pinnedItems.push({ ...live, __pinned: true } as T);
@@ -188,7 +204,7 @@ export const splitHistoryByPin = <T extends ChatHistoryItem>(
     );
   });
 
-  const rest = history.filter(
+  const rest = visibleHistory.filter(
     (item) => !pinnedIds.has(String(item.conversation_id ?? "")),
   );
 

@@ -13,7 +13,7 @@ export interface McpCodeSampleConfig {
 
 /** 完整可运行的 Python Echo MCP：配置 → 验签 → 认证中间件 → echo 工具 → 启动。 */
 export function buildPythonMcpSample(config: McpCodeSampleConfig): string {
-  return `"""NanZi 业务方 MCP 接入示例：一个能直接跑起来的 Echo MCP。
+  return `"""平台 业务方 MCP 接入示例：一个能直接跑起来的 Echo MCP。
 
 请求链路（本文件的三个嵌入位置）：
     HTTP 请求  Authorization: Bearer <固定Token> + X-Nanzi-User-Assertion: <JWS>
@@ -38,7 +38,7 @@ from redis import Redis
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
-# ===== ① 配置：三个值从 NanZi「MCP 管理 → 业务方如何使用」原样复制 =====
+# ===== ① 配置：三个值从 平台「MCP 管理 → 业务方如何使用」原样复制 =====
 NANZI_MCP_AUDIENCE = "${config.audience}"  # 用于校验 aud
 NANZI_MCP_ISSUER = "${config.issuer}"  # 用于校验 iss
 NANZI_MCP_JWKS_URL = "${config.jwksUrl}"  # 用于获取公钥
@@ -55,7 +55,7 @@ jwk_client = jwt.PyJWKClient(NANZI_MCP_JWKS_URL, cache_keys=True)
 redis_client = Redis.from_url(REDIS_URL, decode_responses=True)
 
 
-# ===== ② 验签：固定 Token + NanZi 断言两步都通过，才认这个用户 =====
+# ===== ② 验签：固定 Token + 平台 断言两步都通过，才认这个用户 =====
 def verify_nanzi_user(authorization: str, assertion: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """返回 (用户身份, 断言元信息)；校验失败抛 PermissionError / jwt.InvalidTokenError。"""
     # 1) 先按业务 MCP 原有方式校验 Authorization 固定 Token。
@@ -101,10 +101,10 @@ def verify_nanzi_user(authorization: str, assertion: str) -> tuple[dict[str, Any
 
 
 def consume_assertion_once(assertion_meta: dict[str, Any]) -> None:
-    """防重放：一条断言只允许触发一次业务调用。NanZi 每次工具调用都会签发新断言。"""
+    """防重放：一条断言只允许触发一次业务调用。平台 每次工具调用都会签发新断言。"""
     key = f"nanzi:mcp:jti:{assertion_meta['jti']}"
     if not redis_client.set(key, "1", nx=True, ex=int(assertion_meta["ttl"])):
-        raise PermissionError("replayed NanZi user assertion")
+        raise PermissionError("replayed platform user assertion")
 
 
 # ===== ③ 认证中间件：包在 MCP 协议端点最外层 =====
@@ -140,10 +140,10 @@ class NanziUserAuthMiddleware:
 
 
 # ===== ④ 业务工具：这里才是你的业务代码 =====
-mcp = MCPServer("业务方 Echo MCP", instructions="演示 NanZi 用户身份透传的最小 MCP。")
+mcp = MCPServer("业务方 Echo MCP", instructions="演示 平台 用户身份透传的最小 MCP。")
 
 
-@mcp.tool(name="echo", description="回显 text，并返回本次调用已验签的 NanZi 用户身份。")
+@mcp.tool(name="echo", description="回显 text，并返回本次调用已验签的 平台 用户身份。")
 async def echo(ctx: Context, text: str = "hello") -> dict[str, Any]:
     state = ctx.request_context.request.state
     user = state.nanzi_user
@@ -190,7 +190,7 @@ if __name__ == "__main__":
 /** Spring Boot 片段：Filter 验签 → MCP 端点 → @Tool 读取身份。 */
 export function buildJavaMcpSample(config: McpCodeSampleConfig): string {
   return `/**
- * NanZi 业务方 MCP 接入示例（Spring Boot + Spring AI MCP Server）。
+ * 平台 业务方 MCP 接入示例（Spring Boot + Spring AI MCP Server）。
  *
  * 请求链路（三段编号与 Python 示例一一对应）：
  *   HTTP 请求  Authorization: Bearer <固定Token> + X-Nanzi-User-Assertion: <JWS>
@@ -235,7 +235,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-// ===== [①] 配置：三个值从 NanZi「MCP 管理 → 业务方如何使用」原样复制 =====
+// ===== [①] 配置：三个值从 平台「MCP 管理 → 业务方如何使用」原样复制 =====
 final class NanziMcpConfig {
     static final String AUDIENCE = "${config.audience}";  // 用于校验 aud
     static final String ISSUER = "${config.issuer}";  // 用于校验 iss
@@ -314,7 +314,7 @@ class NanziUserAuthFilter extends OncePerRequestFilter {
             }
             JWK jwk = jwkLoader.load().getKeyByKeyId(jwt.getHeader().getKeyID());
             if (!(jwk instanceof OctetKeyPair okp) || !jwt.verify(new Ed25519Verifier(okp))) {
-                throw new SecurityException("invalid NanZi User Assertion signature");
+                throw new SecurityException("invalid platform User Assertion signature");
             }
             JWTClaimsSet claims = jwt.getJWTClaimsSet();
             Date now = new Date();
@@ -324,7 +324,7 @@ class NanziUserAuthFilter extends OncePerRequestFilter {
                     || claims.getExpirationTime() == null || claims.getExpirationTime().before(now)
                     || claims.getIssueTime() == null || claims.getIssueTime().after(now)
                     || claims.getJWTID() == null) {
-                throw new SecurityException("invalid NanZi User Assertion claims");
+                throw new SecurityException("invalid platform User Assertion claims");
             }
 
             // 3) 校验主体一致性：sub 必须等于 nanzi:user:<user_context.user_id>。
@@ -351,7 +351,7 @@ class NanziUserAuthFilter extends OncePerRequestFilter {
         } catch (SecurityException ex) {
             throw ex;
         } catch (Exception ex) {
-            throw new SecurityException("invalid NanZi User Assertion: " + ex.getMessage());
+            throw new SecurityException("invalid platform User Assertion: " + ex.getMessage());
         }
     }
 
@@ -360,7 +360,7 @@ class NanziUserAuthFilter extends OncePerRequestFilter {
     }
 }
 
-/** JWKS 缓存：公钥按 kid 选择，默认缓存 5 分钟，避免每个请求都回源 NanZi。 */
+/** JWKS 缓存：公钥按 kid 选择，默认缓存 5 分钟，避免每个请求都回源 平台。 */
 @Service
 class JWKLoader {
     private static final long TTL_MS = 5 * 60 * 1000L;
@@ -377,7 +377,7 @@ class JWKLoader {
     }
 }
 
-/** 防重放：一条断言只允许触发一次业务调用（NanZi 每次工具调用都会签发新断言）。 */
+/** 防重放：一条断言只允许触发一次业务调用（平台 每次工具调用都会签发新断言）。 */
 @Service
 class NanziReplayGuard {
     private final StringRedisTemplate redis;
@@ -390,7 +390,7 @@ class NanziReplayGuard {
         Boolean first = redis.opsForValue().setIfAbsent(
                 "nanzi:mcp:jti:" + assertion.jti(), "1", Duration.ofSeconds(assertion.ttlSeconds()));
         if (!Boolean.TRUE.equals(first)) {
-            throw new SecurityException("replayed NanZi user assertion");
+            throw new SecurityException("replayed platform user assertion");
         }
     }
 }
@@ -405,7 +405,7 @@ class EchoTools {
         this.replayGuard = replayGuard;
     }
 
-    @Tool(name = "echo", description = "回显 text，并返回本次调用已验签的 NanZi 用户身份。")
+    @Tool(name = "echo", description = "回显 text，并返回本次调用已验签的 平台 用户身份。")
     public Map<String, Object> echo(String text) {
         // 过滤器已把身份放进当前请求属性；Spring AI 的 Sync 工具回调仍在同一个请求线程里。
         ServletRequestAttributes attributes =
@@ -413,7 +413,7 @@ class EchoTools {
         HttpServletRequest request = attributes.getRequest();
         NanziUser user = (NanziUser) request.getAttribute(NanziUserAuthFilter.USER_ATTRIBUTE);
         if (user == null) {
-            throw new SecurityException("missing NanZi user context");
+            throw new SecurityException("missing platform user context");
         }
         replayGuard.consume((NanziAssertion) request.getAttribute(NanziUserAuthFilter.ASSERTION_ATTRIBUTE));
         String echoText = text == null ? "" : text;  // Map.of 不接受 null

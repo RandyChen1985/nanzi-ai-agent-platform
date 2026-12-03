@@ -351,7 +351,7 @@ def _checks_presence(
         checks.append(
             _check(
                 "flow_id_valid",
-                "fail",
+                "error",
                 f"报销请求ID「{flow_id or '空'}」格式不符，须为费控请求ID或KSCCL单号字符串。",
                 rule_id="N1",
                 category="取数",
@@ -390,7 +390,7 @@ def _checks_presence(
         checks.append(
             _check(
                 "main_present",
-                "fail",
+                "error",
                 "按报销请求ID未命中费控主表，无法继续核对费用与发票。",
                 rule_id="N1",
                 category="取数",
@@ -400,7 +400,7 @@ def _checks_presence(
         checks.append(
             _check(
                 "main_present",
-                "fail",
+                "error",
                 f"费控主表命中 {len(main)} 行（须唯一），请核实取数条件。",
                 rule_id="N1",
                 category="取数",
@@ -421,8 +421,8 @@ def _checks_presence(
         checks.append(
             _check(
                 "has_expenses",
-                "warn",
-                "未读取到费用明细行，后续金额与类别核验可能不完整，请财务核实。",
+                "skip",
+                "未读取到费用明细行，该项没有可核数据。",
                 rule_id="N1",
                 category="取数",
             )
@@ -449,51 +449,7 @@ def _checks_presence(
             )
         )
 
-    if invoices and expenses:
-        try:
-            inv_sum = sum(
-                float(_money(r.get("total") or r.get("jshj")) or 0) for r in invoices
-            )
-            exp_sum = sum(
-                float(_money(r.get("amount") or r.get("bxje")) or 0) for r in expenses
-            )
-            if (
-                inv_sum > 0
-                and exp_sum > 0
-                and abs(inv_sum - exp_sum) / max(inv_sum, exp_sum) > 0.15
-            ):
-                checks.append(
-                    _check(
-                        "invoice_amount_align",
-                        "warn",
-                        f"发票价税合计约 {inv_sum:.2f} 元，费用申报合计约 {exp_sum:.2f} 元，"
-                        f"偏差约 {abs(inv_sum - exp_sum):.2f} 元（>{15}%），请财务核对是否漏票或部分申报。",
-                        rule_id="B07",
-                        category="金额与发票",
-                    )
-                )
-            else:
-                checks.append(
-                    _check(
-                        "invoice_amount_align",
-                        "pass",
-                        f"发票价税合计约 {inv_sum:.2f} 元，与费用申报合计约 {exp_sum:.2f} 元粗对齐"
-                        f"（发票 {len(invoices)} 张 / 费用 {len(expenses)} 行）。",
-                        rule_id="B07",
-                        category="金额与发票",
-                    )
-                )
-        except (TypeError, ValueError):
-            checks.append(
-                _check(
-                    "invoice_amount_align",
-                    "skip",
-                    "发票或费用金额字段无法解析，跳过整单金额粗对齐。",
-                    rule_id="B07",
-                    category="金额与发票",
-                )
-            )
-    else:
+    if not (invoices and expenses):
         checks.append(
             _check(
                 "invoice_amount_align",
@@ -617,7 +573,7 @@ def _check_b02_dates(
             out.append(
                 _check(
                     f"B02_{row_id}",
-                    "fail",
+                    "error",
                     "实际行程日期区间倒置。",
                     rule_id="B02",
                     category="日期差异",
@@ -829,7 +785,16 @@ def _check_b05_lodging(
         and (_money(e.get("amount")) or Decimal(0)) > 0
     ]
     if not lodging:
-        return []
+        return [
+            _check(
+                "B05_empty",
+                "pass",
+                "没有住宿票，默认通过。",
+                rule_id="B05",
+                category="住宿费",
+                item_label="住宿费",
+            )
+        ]
     linked = {
         v.strip()
         for e in lodging
@@ -856,12 +821,12 @@ def _check_b05_lodging(
         lodging_label = seller or "住宿记录"
         lodging_words = ("住宿", "房费")
         is_lodging_item = any(w in names for w in lodging_words + ("酒店", "宾馆", "旅馆"))
-        # 品目明显不是住宿（如会议费）→ fail（比 Mozi REVIEW 更硬，避免挂错票漏拦）
+        # 品目不是住宿：与 Mozi 一样记需关注，不直接判不通过。
         if names and not is_lodging_item:
             checks.append(
                 _check(
                     f"B05_invoice_{iid}",
-                    "fail",
+                    "warn",
                     f"住宿费关联发票品目为「{names[:48]}」，与住宿不符。",
                     rule_id="B05",
                     category="住宿费",
@@ -1092,10 +1057,11 @@ def _check_b05_lodging(
         checks.append(
             _check(
                 "B05_total",
-                "warn",
-                f"申报住宿{requested:.2f}元但未解析到关联发票，请财务核实。",
+                "pass",
+                "没有住宿票，默认通过。",
                 rule_id="B05",
                 category="住宿费",
+                item_label="住宿费",
             )
         )
     return checks
@@ -1604,7 +1570,7 @@ def _check_b07_coverage(
     expenses: list[dict[str, Any]],
     invoices: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """申报 ≤ 票面为允许的部分申报；仅当申报明显高于票面才 fail。"""
+    """申报 ≤ 票面允许；申报高于票面即不通过，不另设百分比容差。"""
     out: list[dict[str, Any]] = []
     if not expenses or not invoices:
         return out
@@ -1625,7 +1591,7 @@ def _check_b07_coverage(
         )
         if face <= 0:
             continue
-        if claimed > face * Decimal("1.01"):
+        if claimed > face:
             out.append(
                 _check(
                     f"B07_cover_{e.get('row_id') or e.get('seq')}",
@@ -1663,27 +1629,37 @@ _N1_IDS = frozenset(
     }
 )
 _N1_SURFACE_IDS = frozenset({"flow_id_valid", "main_present", "has_expenses"})
-_SUMMARY_ORDER = (
+# 每张单据都返回这些检查项。没有可核数据时默认通过，不省略。
+_ALWAYS_BASIS = (
     "取数完整",
-    "境外餐标",
-    "其他类型",
     "行程日期",
     "住宿费",
     "飞机",
     "火车票",
     "金额与发票",
+    "境外餐标",
+    "其他类型",
     "出差事由",
 )
-_SUMMARY_JUDGMENT = {"fail": "不通过", "attention": "需关注", "pass": "通过"}
+_SUMMARY_ORDER = _ALWAYS_BASIS
+_DEFAULT_PASS_NOTE = "本项没有可核数据，默认通过。"
+_SUMMARY_JUDGMENT = {
+    "fail": "不通过",
+    "attention": "需关注",
+    "pass": "通过",
+    "pending": "待判断",
+    "incomplete": "预审未完成",
+}
 _SUMMARY_VERDICT = {
     "fail": ("PRECHECK_FAIL", "预审不通过"),
     "attention": ("PRECHECK_ATTENTION", "需关注"),
     "pass": ("PRECHECK_PASS", "预审通过"),
+    "incomplete": ("PRECHECK_INCOMPLETE", "预审未完成"),
 }
 
 
 def _is_displayable(check: dict[str, Any]) -> bool:
-    return str(check.get("result") or "") in ("pass", "warn", "fail")
+    return str(check.get("result") or "") in ("pass", "warn", "fail", "error")
 
 
 def _is_non_pass_result(check: dict[str, Any]) -> bool:
@@ -1691,6 +1667,8 @@ def _is_non_pass_result(check: dict[str, Any]) -> bool:
 
 
 def _decision_of_results(checks: list[dict[str, Any]]) -> str:
+    if any(str(c.get("result")) == "error" for c in checks):
+        return "incomplete"
     if any(str(c.get("result")) == "fail" for c in checks):
         return "fail"
     if any(_is_non_pass_result(c) for c in checks):
@@ -1761,6 +1739,21 @@ def _plain_note_parts(notes: list[Any]) -> tuple[list[str], list[str]]:
 
 def _merge_summary_item(title: str, checks: list[dict[str, Any]]) -> dict[str, Any]:
     decision = _decision_of_results(checks)
+    if decision == "incomplete":
+        errors = [c for c in checks if str(c.get("result")) == "error"]
+        results, _ = _plain_note_parts([c.get("note") for c in errors])
+        if not results:
+            results = ["核心数据未完成，暂不出该项业务结论"]
+        return {
+            "key": title,
+            "title": title,
+            "decision": "incomplete",
+            "judgment": _SUMMARY_JUDGMENT["incomplete"],
+            "result": "；".join(r.rstrip("。；") for r in results) + "。",
+            "action": "",
+            "brief": "",
+            "check_ids": [str(c.get("id") or "") for c in checks if c.get("id")],
+        }
     # 问题项优先；通过项补一句概要
     bad = [c for c in checks if _is_non_pass_result(c)]
     good = [c for c in checks if not _is_non_pass_result(c)]
@@ -1802,49 +1795,74 @@ def _build_summary(
 ) -> dict[str, Any]:
     """按审核依据归类，供财务清单 / 结论卡展示。"""
     main = main or {}
-    show_n1 = _n1_should_surface(checks)
     groups: dict[str, list[dict[str, Any]]] = {}
     for check in checks:
         if not isinstance(check, dict) or not _is_displayable(check):
             continue
-        title = _summary_title(check)
-        if title == "取数完整" and not show_n1:
+        # 收款信息不进财务清单，也不把「取数完整」打成需关注。
+        if str(check.get("id") or "") == "payment_present":
             continue
-        # 收款信息不单独成行（并入取数完整且仅异常时出现）
+        title = _summary_title(check)
         if title in {"收款信息", "收款", "结算方式", "银行代发"}:
             continue
         groups.setdefault(title, []).append(check)
 
     items = [_merge_summary_item(title, groups[title]) for title in groups]
-    severity = {"fail": 0, "attention": 1, "pass": 2}
+    for item in items:
+        if item["title"] == "取数完整" and item["decision"] == "pass":
+            item["result"] = "取数关键项已核验。"
+            item["action"] = ""
+    present = {str(item["title"]) for item in items}
+    purpose = str(main.get("purpose") or "").strip()
+    for title in _ALWAYS_BASIS:
+        if title in present:
+            continue
+        if title == "出差事由" and purpose:
+            items.append(_purpose_slot(purpose))
+        else:
+            items.append(_default_pass_basis(title))
     items.sort(
         key=lambda item: (
-            severity[item["decision"]],
-            (
-                _SUMMARY_ORDER.index(item["title"])
-                if item["title"] in _SUMMARY_ORDER
-                else len(_SUMMARY_ORDER)
-            ),
+            _SUMMARY_ORDER.index(item["title"])
+            if item["title"] in _SUMMARY_ORDER
+            else len(_SUMMARY_ORDER)
         )
     )
     counts = {
         key: sum(item["decision"] == key for item in items)
-        for key in ("fail", "attention", "pass")
+        for key in ("fail", "attention", "pass", "pending", "incomplete")
     }
-    overall = "fail" if counts["fail"] else "attention" if counts["attention"] else "pass"
-    if overall == "pass":
+    # 取数失败或行程倒置不出业务结论。待判断和不通过、需关注分开。没有数据的项已记为通过。
+    has_error = any(str(c.get("result")) == "error" for c in checks)
+    overall = (
+        "incomplete"
+        if has_error
+        else "fail"
+        if counts["fail"]
+        else "attention"
+        if counts["attention"]
+        else "pass"
+    )
+    extras = []
+    if counts["pending"]:
+        extras.append(f"{counts['pending']}项待判断")
+    extra_text = ("，" + "，".join(extras)) if extras else ""
+    if overall == "incomplete":
+        headline = "核心数据未完成，暂不出预审结论"
+    elif overall == "pass":
         headline = (
-            f"{counts['pass']}项审核依据全部核验通过"
-            if items
+            f"{counts['pass']}项审核依据核验通过"
+            if counts["pass"]
             else "未发现超标或待核实事项"
         )
+        headline += extra_text
     else:
         parts = ([f"{counts['fail']}项不通过"] if counts["fail"] else []) + (
             [f"{counts['attention']}项需关注"] if counts["attention"] else []
         )
-        headline = "、".join(parts) + (
-            f"，其余{counts['pass']}项核验通过" if counts["pass"] else ""
-        )
+        if counts["pass"]:
+            parts.append(f"其余{counts['pass']}项核验通过")
+        headline = "、".join(parts) + extra_text
     context: list[str] = []
     overseas = str(main.get("overseas") or "").lower()
     if overseas not in ("", "0", "false", "否"):
@@ -1873,6 +1891,33 @@ def _build_summary(
     }
 
 
+def _default_pass_basis(title: str) -> dict[str, Any]:
+    return {
+        "key": title,
+        "title": title,
+        "decision": "pass",
+        "judgment": _SUMMARY_JUDGMENT["pass"],
+        "result": _DEFAULT_PASS_NOTE,
+        "action": "",
+        "brief": "",
+        "check_ids": [],
+    }
+
+
+def _purpose_slot(purpose: str) -> dict[str, Any]:
+    """出差事由留给模型改写这一行，不另起一行，也不提前判通过。"""
+    return {
+        "key": "出差事由",
+        "title": "出差事由",
+        "decision": "pending",
+        "judgment": _SUMMARY_JUDGMENT["pending"],
+        "result": f"事由原文：{purpose}。须改写本项判断，不得删除或另起一行。",
+        "action": "",
+        "brief": "",
+        "check_ids": ["purpose_quality"],
+    }
+
+
 def _display_checks_from_summary(summary: dict[str, Any]) -> list[dict[str, Any]]:
     """结论卡 checks：一条审核依据一行，不再平铺明细规则。"""
     out: list[dict[str, Any]] = []
@@ -1880,9 +1925,13 @@ def _display_checks_from_summary(summary: dict[str, Any]) -> list[dict[str, Any]
         if not isinstance(item, dict):
             continue
         decision = str(item.get("decision") or "pass")
-        result = {"fail": "fail", "attention": "warn", "pass": "pass"}.get(
-            decision, "pass"
-        )
+        result = {
+            "fail": "fail",
+            "attention": "warn",
+            "pass": "pass",
+            "pending": "pending",
+            "incomplete": "error",
+        }.get(decision, "pass")
         note = str(item.get("result") or "").strip()
         action = str(item.get("action") or "").strip()
         if action:
@@ -2034,7 +2083,8 @@ def evaluate_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
     fails = [c for c in checks if c["result"] == "fail"]
     warns = [c for c in checks if c["result"] == "warn"]
-    ok = len(fails) == 0
+    errors = [c for c in checks if c["result"] == "error"]
+    ok = len(fails) == 0 and len(errors) == 0
     summary = _build_summary(
         checks, main=main0, receipts=receipt_inventory
     )

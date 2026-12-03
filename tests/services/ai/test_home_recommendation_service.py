@@ -120,6 +120,7 @@ async def test_load_recent_context_scopes_to_user_two_days_and_chat_scope():
     assert "ai_agent_execution_history.conversation_id IS NOT NULL" in sql
     assert "trim(ai_agent_execution_history.conversation_id) != ''" in sql
     assert "NOT LIKE" in sql and "task_conv_" in sql
+    assert "event_%" in sql
     assert items[0]["conversation_id"] == "conv-pue"
 
 

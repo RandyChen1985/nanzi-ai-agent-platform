@@ -11,44 +11,47 @@ Image = pytest.importorskip("PIL.Image", reason="缺少 Pillow，跳过品牌资
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_index_declares_svg_png_and_apple_touch_icons_with_nanzi_title():
+def test_index_declares_png_and_apple_touch_icons_with_mozi_title():
     index = (ROOT / "frontend/index.html").read_text(encoding="utf-8")
 
-    assert '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />' in index
     assert '<link rel="icon" type="image/png" sizes="512x512" href="/favicon.png" />' in index
     assert '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />' in index
-    assert "<title>NanZi AI Agent</title>" in index
+    assert "href=\"/favicon.svg\"" not in index
+    assert "<title>Mozi·数字员工平台</title>" in index
 
 
-def test_public_favicon_assets_match_the_documented_nanzi_sources():
+def test_public_favicon_assets_match_the_documented_mozi_sources():
     brand_dir = ROOT / "docs/brand"
 
     assert (ROOT / "frontend/public/favicon.svg").read_bytes() == (
-        brand_dir / "nanzi-n-icon-favicon.svg"
+        brand_dir / "mozi-mark-favicon.svg"
     ).read_bytes()
     assert (ROOT / "frontend/public/favicon.png").read_bytes() == (
-        brand_dir / "nanzi-n-icon-favicon-512.png"
+        brand_dir / "mozi-mark-favicon-512.png"
     ).read_bytes()
+    assert (brand_dir / "mozi-mark.png").read_bytes() == (
+        brand_dir / "mozi-mark-source-256.png"
+    ).read_bytes()
+    assert (ROOT / "docs/images/mozi-platform-promo-16x9.jpg").is_file()
 
 
-def test_runtime_default_favicon_uses_the_transparent_svg_resource():
+def test_runtime_default_favicon_uses_the_constellation_mark_png():
     constants = (ROOT / "frontend/src/constants/branding.ts").read_text(encoding="utf-8")
     service = (ROOT / "app/services/branding_settings_service.py").read_text(encoding="utf-8")
     system_config = (ROOT / "frontend/src/views/SystemConfig.vue").read_text(encoding="utf-8")
 
-    assert "export const DEFAULT_ICON_URL = '/favicon.svg'" in constants
-    assert 'DEFAULT_ICON_URL = "/favicon.svg"' in service
-    assert "icon_url: '/favicon.svg'" in system_config
-    assert "data.icon_url || '/favicon.svg'" in system_config
+    assert "export const DEFAULT_ICON_URL = '/favicon.png'" in constants
+    assert 'DEFAULT_ICON_URL = "/favicon.png"' in service
+    assert "icon_url: '/favicon.png'" in system_config
+    assert "data.icon_url || '/favicon.png'" in system_config
 
 
 def test_project_icon_pngs_keep_transparent_outer_corners():
     for relative_path in (
-        "docs/brand/nanzi-n-icon.png",
-        "docs/brand/nanzi-n-icon-favicon-512.png",
-        "docs/brand/nanzi-n-icon-favicon.png",
+        "docs/brand/mozi-mark-favicon-512.png",
         "frontend/public/logo.png",
         "frontend/public/favicon.png",
+        "frontend/public/icon-192.png",
     ):
         image = Image.open(ROOT / relative_path).convert("RGBA")
         assert image.getpixel((0, 0))[3] == 0, relative_path
@@ -56,7 +59,7 @@ def test_project_icon_pngs_keep_transparent_outer_corners():
 
 def test_apple_touch_icon_is_an_opaque_rounded_app_icon_export():
     public_asset = ROOT / "frontend/public/apple-touch-icon.png"
-    brand_asset = ROOT / "docs/brand/nanzi-n-icon-apple-touch-180.png"
+    brand_asset = ROOT / "docs/brand/mozi-mark-apple-touch-180.png"
 
     assert public_asset.is_file()
     assert public_asset.read_bytes() == brand_asset.read_bytes()
@@ -64,6 +67,14 @@ def test_apple_touch_icon_is_an_opaque_rounded_app_icon_export():
     image = Image.open(public_asset).convert("RGBA")
     assert image.size == (180, 180)
     assert image.getpixel((0, 0))[3] == 255
+
+
+def test_embedded_favicon_svg_is_raster_mark_not_hand_drawn_m():
+    favicon_svg = (ROOT / "frontend/public/favicon.svg").read_text(encoding="utf-8")
+    assert "Mozi Mark" in favicon_svg
+    assert "Mozi M Favicon" not in favicon_svg
+    assert "M148" not in favicon_svg
+    assert "data:image/png;base64," in favicon_svg
 
 
 def test_extended_brand_asset_pack_contains_the_documented_vi_resources():

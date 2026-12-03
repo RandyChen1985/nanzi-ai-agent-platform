@@ -42,7 +42,7 @@ export function buildIntegrationBashScript(opts: IntegrationScriptOpts): string 
   const body = sampleBodyJson || defaultBodyJson()
   return [
     '#!/usr/bin/env bash',
-    '# NanZi 事件中心 · 对接自检脚本（改 SECRET 后在本机运行）',
+    '# Mozi 事件中心 · 对接自检脚本（改 SECRET 后在本机运行）',
     'set -euo pipefail',
     '',
     `ORIGIN=${shellSingleQuote(origin)}`,
@@ -146,7 +146,7 @@ export function buildIntegrationPythonScript(opts: IntegrationScriptOpts): strin
   const bodyJson = sampleBodyJson || defaultBodyJson()
   return [
     '#!/usr/bin/env python3',
-    '# NanZi 事件中心 · 对接自检脚本（改 SECRET 后在本机运行）',
+    '# Mozi 事件中心 · 对接自检脚本（改 SECRET 后在本机运行）',
     'from __future__ import annotations',
     '',
     'import hashlib',

@@ -27,21 +27,25 @@ group: 审批
    - **`display_checks` / `summary.items`**：按审核依据归类后的财务清单，**结论卡 `checks[]` 必须用这份**，不要把 `rule_checks` 平铺进卡。  
    - `ok=false` 可出 degraded 卡但 checks 非空。  
    - `note` 须是完整中文明细句；模型不得把 `engine=rule` 拼进 note。
-4. **仅对** `llm_check_ids` 做语义判定（当前默认仅 `purpose_quality`；该项也须带 `item_label`），追加到 `display_checks` 之后。
-5. 汇总：以 `summary.verdict` 为准；无 summary 时：rule fail→红/不通过；无 fail 有 warn→黄/需关注；全 pass→绿/通过。
+4. **仅改写** `display_checks` 里已有的出差事由一行（`llm_check_ids` 默认 `purpose_quality`）。禁止再追加一行，禁止删除或改写其他检查项。没有可核数据的项已经是通过（依据写「默认通过」），原样保留，不得改成需关注或不通过。`result=pending` 才需要改写成通过 / 需关注 / 不通过。
+5. 汇总：以 `summary.verdict` 为准。`pending` 不把整单打成不通过。无 summary 时：rule fail→红/不通过；无 fail 有 warn→黄/需关注；全 pass→绿/通过。
 6. 合并输出完整结论卡；字段与出差预审同构。详细展示见 `references/output-contract.md`。
 
 ## 财务清单归类（display_checks）
 
+每张单据的 `display_checks` 都按下面顺序返回全部检查项。没有可核数据时判断为通过，依据写「默认通过」，不省略，也不记需关注或不通过。
+
 | 审核依据 | 来源 | 说明 |
 | :--- | :--- | :--- |
-| 行程日期 | B02 | 实际行程 vs 申请 |
-| 住宿费 | B05 | 品目 / 晚数 / 总额扣减 |
-| 火车票 / 飞机 | B04 | 查重、席别、机票白名单 |
-| 金额与发票 | B07 | 覆盖核对 + 整单金额对齐（多笔合并一行） |
-| 境外餐标 / 其他类型 | B06 | 有申报才出现 |
-| 出差事由 | purpose_quality（模型） | 仅 `llm_check_ids` 列出时 |
-| 取数完整 | N1 | **默认隐藏**；flow_id / 主表 / 费用明细异常时才收成一行 |
+| 取数完整 | N1 | 始终返回。关键项通过时写「取数关键项已核验」。请求 ID 无效或主表不是唯一一行时整单为预审未完成，不是预审不通过 |
+| 行程日期 | B02 | 实际行程 vs 申请：0 天通过，向外 1–2 天需关注，超过 2 天不通过。日期倒置时整单预审未完成。没有可核行程时默认通过 |
+| 住宿费 | B05 | 北上广深 500、其他 350；超标未扣减才不通过。品目不是住宿为需关注。没有住宿票时默认通过 |
+| 飞机 | B04 | 机票白名单。没有机票时默认通过 |
+| 火车票 | B04 | 查重、席别。没有火车票时默认通过 |
+| 金额与发票 | B07 | 申报高于关联票面为不通过，不另设百分比容差；低于或等于票面通过。没有可核对金额时默认通过 |
+| 境外餐标 | B06 | 没有境外餐费时默认通过 |
+| 其他类型 | B06 | 没有其他类型费用时默认通过 |
+| 出差事由 | purpose_quality（模型） | 有事由时脚本给出 `pending` 占位，模型只改写这一行；没有事由时默认通过 |
 
 收款信息不单独展示。明细仍在 `rule_checks`，不进财务平铺卡。
 
@@ -49,7 +53,7 @@ group: 审批
 
 `decision`、`suggested_action`、`risk`、`confidence`、`headline`、`suggested_comment`、`checks[]`、`reasons[]`、`source`（`request_id` Portal + `flow_id` + `workflow_id`）。
 
-`checks[]` = 脚本 `display_checks` + 模型对 `llm_check_ids` 的补充；每项至少：`id`、`item_label`（审核依据中文名）、`result`、`note`。
+`checks[]` 与脚本 `display_checks` 一一对应，不得增删项。每项至少：`id`、`item_label`（审核依据中文名）、`result`、`note`。
 
 映射：通过 → green/approve；需关注 → yellow/return；不通过 → red/reject|return。
 

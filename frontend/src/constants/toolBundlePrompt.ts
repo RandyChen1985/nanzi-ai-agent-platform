@@ -69,7 +69,7 @@ export const SCRIPT_PROMPT_EXAMPLES: ScriptPromptExample[] = [
 ]
 
 const PROMPT_HEAD = [
-  '你是一名熟悉 Python 的 AI 工具工程师。请根据下面的【需求】，生成一个 NanZi 智能体平台',
+  '你是一名熟悉 Python 的 AI 工具工程师。请根据下面的【需求】，生成一个本平台',
   '可以直接导入的「脚本工具」JSON 包。导入后它会作为智能体的工具被调用。',
   '',
   '## 输出要求',

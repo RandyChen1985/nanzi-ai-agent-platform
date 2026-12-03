@@ -199,7 +199,7 @@ const recommendationButtonLabel = computed(() => {
         {{ greeting }}
       </h1>
       <p class="mt-2 max-w-xl text-sm leading-relaxed text-gray-500 dark:text-gray-400">
-        {{ welcomeMessage || ('我是您的' + (branding.default_agent_name || 'NanZi · AI') + '，准备好帮您处理任何任务了。') }}
+        {{ welcomeMessage || ('我是您的' + (branding.default_agent_name || 'Mozi') + '，准备好帮您处理任何任务了。') }}
       </p>
 
       <div v-if="recentConversations?.length" class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">

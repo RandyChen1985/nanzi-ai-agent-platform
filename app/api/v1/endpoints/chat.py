@@ -3375,6 +3375,7 @@ async def _build_chat_history_response(
         end_dt=end_dt,
         scope=params.scope,
         group_by_conversation=params.group_by_conversation,
+        include_event_dispatch=cross_user,
     )
 
     # Get Total Count

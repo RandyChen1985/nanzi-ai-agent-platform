@@ -158,7 +158,7 @@
                 {{
                   failedSources.length
                     ? "工作台部分数据暂时不可用"
-                    : `欢迎使用 ${branding.product_name || "NanZi AI Agent"}`
+                    : `欢迎使用 ${branding.product_name || "Mozi·数字员工平台"}`
                 }}
               </h2>
               <p class="mt-1.5 text-[13px] text-gray-500 dark:text-gray-400">

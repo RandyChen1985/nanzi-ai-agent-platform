@@ -37,7 +37,7 @@ let scanDelayTimer: ReturnType<typeof setTimeout> | null = null
 let isHovered = false
 
 const titleClass = computed(() => [
-    'text-5xl xl:text-7xl font-bold tracking-tighter drop-shadow-2xl',
+    'text-5xl xl:text-6xl font-bold tracking-tighter text-balance drop-shadow-2xl',
     props.tone === 'light' ? 'text-slate-900' : 'text-white',
 ])
 

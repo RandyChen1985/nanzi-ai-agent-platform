@@ -1315,14 +1315,14 @@ const brandingConfig = ref({
   enabled: false,
   apple_touch_icon_url: null as string | null,
   apple_touch_icon_params: { ...DEFAULT_APPLE_TOUCH_PARAMS } as AppleTouchIconParams,
-  product_name: 'NanZi AI Agent',
+  product_name: 'Mozi·数字员工平台',
   login_subtitle: 'Your Intelligent Agent Platform',
-  icon_url: '/favicon.svg',
+  icon_url: '/favicon.png',
   hide_login_sso: false,
   hide_version_link: false,
   contact_markdown: '',
   copyright_text: '',
-  default_agent_name: 'NanZi · AI',
+  default_agent_name: 'Mozi',
 })
 const brandingIconInput = ref<HTMLInputElement | null>(null)
 const brandingIconResetting = ref(false)
@@ -1335,14 +1335,14 @@ const fetchBrandingConfig = async () => {
       enabled: !!data.enabled,
       apple_touch_icon_url: data.apple_touch_icon_url ?? null,
       apple_touch_icon_params: { ...DEFAULT_APPLE_TOUCH_PARAMS, ...(data.apple_touch_icon_params || {}) },
-      product_name: data.product_name || 'NanZi AI Agent',
+      product_name: data.product_name || 'Mozi·数字员工平台',
       login_subtitle: data.login_subtitle || 'Your Intelligent Agent Platform',
-      icon_url: data.icon_url || '/favicon.svg',
+      icon_url: data.icon_url || '/favicon.png',
       hide_login_sso: !!data.hide_login_sso,
       hide_version_link: !!data.hide_version_link,
       contact_markdown: data.contact_markdown || '',
       copyright_text: data.copyright_text || '',
-      default_agent_name: data.default_agent_name || 'NanZi · AI',
+      default_agent_name: data.default_agent_name || 'Mozi',
     }
   } catch {
     showToast('品牌配置加载失败', 'error')
@@ -5408,7 +5408,7 @@ onUnmounted(() => {
                 v-model="brandingConfig.product_name"
                 type="text"
                 class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="NanZi AI Agent"
+                placeholder="Mozi·数字员工平台"
               />
               <p class="text-xs text-gray-400 mt-1">影响浏览器标题、左侧菜单栏名称、登录页</p>
             </div>
@@ -5429,7 +5429,7 @@ onUnmounted(() => {
                 v-model="brandingConfig.default_agent_name"
                 type="text"
                 class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm"
-                placeholder="NanZi · AI"
+                placeholder="Mozi"
               />
               <p class="text-xs text-gray-400 mt-1">影响未开启品牌个性化时或未指定时的智能助手默认名称（例如：Nexus AI）</p>
             </div>
@@ -5438,7 +5438,7 @@ onUnmounted(() => {
               <label class="block text-sm font-medium text-gray-700 mb-1">Logo / Favicon</label>
               <div class="flex items-center gap-4">
                 <img
-                  :src="brandingConfig.icon_url || '/favicon.svg'"
+                  :src="brandingConfig.icon_url || '/favicon.png'"
                   alt="Logo 预览"
                   class="w-12 h-12 rounded-lg border border-gray-200 object-cover bg-white"
                 />
@@ -5447,7 +5447,7 @@ onUnmounted(() => {
                     v-model="brandingConfig.icon_url"
                     type="text"
                     class="block w-full rounded-lg border-gray-300 shadow-sm focus:border-primary focus:ring-primary text-sm font-mono"
-                    placeholder="/favicon.svg 或 /branding/icon.png"
+                    placeholder="/favicon.png 或 /branding/icon.png"
                   />
 
                   <div class="flex items-center gap-4">
@@ -8650,7 +8650,7 @@ onUnmounted(() => {
     <ConfirmModal
       v-if="showResetIconConfirm"
       title="还原为默认图标？"
-      message="将把 Logo / Favicon 还原为平台默认图标（/favicon.svg），并删除已上传的自定义图标文件。此操作不可撤销，是否继续？"
+      message="将把 Logo / Favicon 还原为平台默认图标（/favicon.png），并删除已上传的自定义图标文件。此操作不可撤销，是否继续？"
       confirm-text="确认还原"
       cancel-text="取消"
       type="danger"

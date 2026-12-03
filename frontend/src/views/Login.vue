@@ -192,7 +192,7 @@ const enabledSsoTypeOptions = computed(() =>
     SSO_LOGIN_TYPE_OPTIONS.filter((o) => isSsoTypeEnabled(o.value)),
 )
 
-const DEFAULT_LOGIN_BRAND_NAME = 'NanZi · 智能体平台'
+const DEFAULT_LOGIN_BRAND_NAME = 'Mozi·数字员工平台'
 const DEFAULT_LOGIN_SUBTITLE = 'Your Intelligent Agent Platform'
 
 const productName = computed(() => {
@@ -204,6 +204,12 @@ const loginSubtitle = computed(() => {
     return branding.value.enabled && configured ? configured : DEFAULT_LOGIN_SUBTITLE
 })
 const iconUrl = computed(() => branding.value.icon_url)
+/** 登录页固定使用 Mozi 星座标资源（与 public/favicon.png 同源） */
+const MOZI_LOGIN_MARK = '/favicon.png'
+const loginMarkSrc = computed(() => {
+    const configured = iconUrl.value?.trim()
+    return configured || MOZI_LOGIN_MARK
+})
 const showCopyright = computed(() => branding.value.enabled && !!(branding.value.copyright_text || '').trim())
 const copyrightText = computed(() => (branding.value.copyright_text || '').trim())
 const showSsoFromBranding = computed(() => !branding.value.hide_login_sso)
@@ -765,6 +771,7 @@ const handleLogin = async () => {
       isClassicTheme ? 'bg-slate-900' : '',
     ]"
     :data-login-theme="activeThemeId"
+    data-mozi-login-layout
   >
     <!-- 科技风主题 Canvas；经典主题左侧轮播在主布局里渲染 -->
     <LoginThemeBackdrop
@@ -822,30 +829,20 @@ const handleLogin = async () => {
       >{{ previewNotice }}</span>
     </div>
 
-    <!-- 方案 G 专属竖排建筑落款 -->
-    <span
-      v-if="activeThemeId === 'g'"
-      aria-hidden="true"
-      class="hidden lg:block pointer-events-none select-none absolute left-6 top-1/2 -translate-y-1/2 z-10 font-mono text-[10px] tracking-[0.28em] text-slate-900/30 [writing-mode:vertical-rl]"
-    >
-      NANZI · INTELLIGENT ARCHITECTURE
-    </span>
-
-    <!-- 主内容布局层 -->
+    <!-- 主内容布局层：经典主题为左侧轮播 + 右侧登录栏并排 -->
     <div
       class="relative z-10 flex w-full h-full min-h-0"
       :class="[
-        isClassicTheme ? '' : (isFloatingPanel ? 'lg:px-10 xl:px-12 lg:py-9 lg:gap-10 xl:gap-12' : ''),
-        isFloatingPanel && isPreviewMode ? 'lg:pt-16' : '',
+        !isClassicTheme && isFloatingPanel ? 'lg:px-10 xl:px-12 lg:py-9 lg:gap-10 xl:gap-12' : '',
+        !isClassicTheme && isFloatingPanel && isPreviewMode ? 'lg:pt-16' : '',
       ]"
     >
-      <!-- 经典默认：重构前左侧轮播主视觉 -->
       <ClassicLoginStage
         v-if="isClassicTheme"
         ref="classicStageRef"
         :product-name="productName"
         :login-subtitle="loginSubtitle"
-        :icon-url="iconUrl"
+        :icon-url="loginMarkSrc"
       />
 
       <!-- Left Section: Theme Visual Stage（科技风主题文案层） -->
@@ -869,7 +866,7 @@ const handleLogin = async () => {
             v-if="brandingReady"
             :src="iconUrl"
             class="w-10 h-10 rounded-xl object-cover shadow-lg ring-1 ring-white/15 shrink-0"
-            alt="NanZi logo"
+            alt="Mozi logo"
           />
           <!-- 品牌配置未就绪（首次访问、无本机快照）：占同尺寸空位，不先画默认图标 -->
           <div
@@ -1005,7 +1002,7 @@ const handleLogin = async () => {
         class="hidden lg:block w-[52px] h-full shrink-0 fluted-transition-slats"
       />
 
-      <!-- Right Section: Login Panel Container -->
+      <!-- Right Section: Login Panel -->
       <div
         ref="panelWrapRef"
         class="w-full lg:w-[420px] xl:w-[460px] h-full min-h-0 flex shrink-0 z-20"
@@ -1013,6 +1010,7 @@ const handleLogin = async () => {
           isFloatingPanel && !isClassicTheme ? 'lg:items-center' : '',
           isClassicTheme ? 'shadow-2xl' : '',
         ]"
+        data-mozi-login-side-panel
       >
         <div
           class="w-full min-h-0 flex"
@@ -1024,20 +1022,30 @@ const handleLogin = async () => {
           <!-- min-h-0 + overflow-y-auto：移动端注册表单高于视口时必须在面板内部滚动 -->
           <div
             class="login-panel-surface w-full min-h-0 overflow-y-auto flex flex-col bg-white relative"
-            :class="[`surface-${activeThemeMeta.panelVariant}`, isFloatingPanel && !isClassicTheme ? 'max-h-full' : '']"
+            :class="[
+              `surface-${activeThemeMeta.panelVariant}`,
+              isFloatingPanel && !isClassicTheme ? 'max-h-full' : '',
+            ]"
+            data-mozi-login-panel
             @focusin="classicStageRef?.pauseForForm()"
             @focusout="classicStageRef?.resumeForForm()"
           >
-            <div v-if="isClassicTheme" class="h-1 w-full bg-blue-600 shrink-0" aria-hidden="true" />
+            <div v-if="isClassicTheme" class="h-0.5 w-full shrink-0 bg-gradient-to-r from-[#0c1222] via-sky-500/80 to-amber-400/90" aria-hidden="true" />
             <!-- Mobile Header (Visible only on small screens) -->
             <div class="lg:hidden pt-8 px-6 pb-0 animate-fade-in shrink-0" :class="{ 'mt-10': isPreviewMode }">
               <div class="flex items-center gap-3 mb-2">
-                <img v-if="brandingReady" :src="iconUrl" class="w-8 h-8 rounded-lg drop-shadow-md object-cover" alt="Logo" />
+                <img
+                  v-if="brandingReady"
+                  :src="loginMarkSrc"
+                  class="w-8 h-8 rounded-[10px] object-cover ring-1 ring-slate-900/10"
+                  alt="Mozi 标识"
+                  data-mozi-login-mark
+                />
                 <div v-else class="h-8 w-8 shrink-0 rounded-lg bg-slate-200 animate-pulse" aria-hidden="true" />
                 <h1 v-if="brandingReady" class="text-xl font-bold text-slate-900 tracking-tight">{{ productName }}</h1>
                 <div v-else class="h-5 w-32 rounded bg-slate-200 animate-pulse" aria-hidden="true" />
               </div>
-              <p v-if="brandingReady" class="text-xs text-slate-500 tracking-wide uppercase">{{ loginSubtitle }}</p>
+              <p v-if="brandingReady" class="text-xs text-slate-500 tracking-wide">{{ loginSubtitle }}</p>
               <div v-else class="h-3 w-48 rounded bg-slate-100 animate-pulse" aria-hidden="true" />
             </div>
 
@@ -1049,20 +1057,9 @@ const handleLogin = async () => {
               ]"
             >
               <div class="mb-6 xl:mb-8">
-                <div class="flex items-center justify-between font-mono text-[10px] tracking-[0.12em] uppercase text-slate-500 mb-2">
-                  <span>PORTAL ACCESS</span>
-                  <span
-                    class="inline-flex items-center gap-1.5"
-                    :class="activeThemeId === 'j' ? 'text-emerald-600' : 'text-sky-600'"
-                  >
-                    <span
-                      class="h-1.5 w-1.5 rounded-full"
-                      :class="activeThemeId === 'j' ? 'bg-emerald-500' : 'bg-sky-500'"
-                      aria-hidden="true"
-                    />
-                    READY
-                  </span>
-                </div>
+                <p class="text-[11px] text-slate-500 mb-2">
+                  {{ productName }}
+                </p>
                 <h2 class="text-2xl font-bold text-slate-900 tracking-tight">
                   {{ panelTitle }}
                 </h2>
@@ -1430,8 +1427,7 @@ const handleLogin = async () => {
                 {{ copyrightText }}
               </p>
             </div>
-            <div v-else class="px-6 py-4 border-t border-slate-900/[0.07] flex items-center justify-between text-[10px] text-slate-400 font-mono shrink-0">
-              <span>© 2026 NanZi Platform</span>
+            <div v-else class="px-6 py-4 border-t border-slate-900/[0.07] flex items-center justify-center text-[10px] text-slate-400 font-mono shrink-0">
               <span>TLS · HttpOnly Session</span>
             </div>
           </div>

@@ -1357,6 +1357,35 @@ return api.groupChatHistoryByDate(items, now).map(group => ({
     ]
 
 
+def test_event_dispatch_conversations_are_omitted_from_history_groups():
+    """事件派发编号以 event_ 开头，列表和置顶快照都不展示。"""
+    result = _run_typescript(
+        "frontend/src/composables/chat/useChatHistoryGroups.ts",
+        """
+const now = new Date('2026-07-15T12:00:00');
+const history = [
+  { conversation_id: 'conv-user', query: '你好', created_at: '2026-07-15T10:00:00' },
+  { conversation_id: 'event_abc', query: '入站', created_at: '2026-07-15T11:00:00' },
+  { conversation_id: 'task_conv_1', query: '定时', created_at: '2026-07-15T09:00:00' }
+];
+const pins = [
+  { conversation_id: 'event_pinned', title: '已置顶的事件' },
+  { conversation_id: 'conv-user', title: '你好' }
+];
+const split = api.splitHistoryByPin(history, pins, { includeMissingPins: true, now });
+return {
+  pinned: (split.pinnedGroup?.items || []).map(item => item.conversation_id),
+  dated: split.dateGroups.flatMap(group => group.items.map(item => item.conversation_id))
+};
+""",
+    )
+
+    assert result["pinned"] == ["conv-user"]
+    assert result["dated"] == ["task_conv_1"]
+    assert "event_abc" not in result["dated"]
+    assert "event_pinned" not in result["pinned"]
+
+
 def test_stream_normalizers_keep_top_level_trace_and_dedupe_citations():
     """trace_id 归一化：顶层优先，且子代理的嵌套 trace 不能覆盖主轮次。
 

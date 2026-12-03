@@ -49,9 +49,9 @@ function normalizePrefix(prefix?: string | null): string {
 
 function baseSectionsIntro(): string[] {
   return [
-    '# NanZi 事件中心 · 对接手册',
+    '# Mozi 事件中心 · 对接手册',
     '',
-    '> 给外部系统开发者：如何把 Webhook 推送到 NanZi，以及如何拿到智能体跑完后的最终结果。',
+    '> 给外部系统开发者：如何把 Webhook 推送到 Mozi，以及如何拿到智能体跑完后的最终结果。',
     '',
     '## 推荐三步（先跑脚本）',
     '',
@@ -245,7 +245,7 @@ function troubleshootingSection(): string[] {
     '',
     '---',
     '',
-    '_由 NanZi 事件中心页面导出。配置交换请使用「导出/导入配置 Markdown」；本文件仅描述 HTTP 对接与结果查询。_',
+    '_由 Mozi 事件中心页面导出。配置交换请使用「导出/导入配置 Markdown」；本文件仅描述 HTTP 对接与结果查询。_',
     '',
   ]
 }

@@ -38,7 +38,7 @@ withDefaults(
 
 const { branding, brandingReady } = useBranding()
 
-const productName = computed(() => branding.value.product_name || 'NanZi AI Agent')
+const productName = computed(() => branding.value.product_name || 'Mozi·数字员工平台')
 /** 品牌未就绪时先画占位方块，避免「默认 logo 闪一下再跳成管理员的」。 */
 const iconUrl = computed(() => (brandingReady.value ? branding.value.icon_url || '' : ''))
 </script>

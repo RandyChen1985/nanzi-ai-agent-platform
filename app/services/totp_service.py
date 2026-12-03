@@ -26,7 +26,7 @@ class TotpService:
     def generate_otpauth_url(
         user_name: str,
         secret: str,
-        issuer: str = "NanZi Platform"
+        issuer: str = "Mozi·数字员工平台"
     ) -> str:
         """
         生成 Google Authenticator 标准 otpauth:// 协议 URL

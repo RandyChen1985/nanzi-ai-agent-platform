@@ -11,7 +11,7 @@ import {
  *
  * ## 问题
  *
- * `branding` 的初值是 `DEFAULT_BRANDING`（`/favicon.svg` + 默认产品名），真正的配置要等
+ * `branding` 的初值是 `DEFAULT_BRANDING`（`/favicon.png` + 默认产品名），真正的配置要等
  * `GET /api/portal/auth/branding` 返回才知道。于是每次刷新都会先按默认值画一次 logo，
  * 几十毫秒后跳成管理员配置的 logo——肉眼就是「logo 先闪一下默认图标」。
  *

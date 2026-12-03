@@ -716,6 +716,15 @@ def test_pinned_sessions_are_loaded_and_merged() -> None:
     assert "entry.title || \"未命名对话\"" in sidebar
 
 
+def test_event_dispatch_conversations_stay_out_of_the_task_list() -> None:
+    """事件派发会话不进侧栏列表，置顶快照也不能把它挂回来。"""
+    sidebar = _read("frontend/src/components/layout/UserModeSidebar.vue")
+
+    assert "isEventDispatchConversationId" in sidebar
+    assert "visibleTasks" in sidebar
+    assert "visiblePins" in sidebar
+
+
 def test_menu_and_task_list_scroll_independently() -> None:
     """菜单固定、任务区独立滚动：任务多时菜单不能被一起滚走。"""
     sidebar = _read("frontend/src/components/layout/UserModeSidebar.vue")

@@ -6,7 +6,7 @@
 查询语义与智能助手历史列表保持一致，复用 ``history_query`` 的纯函数：
 
 * 会话键 ``coalesce(conversation_id, trace_id)``（见 ``conversation_key``）
-* ``scope='chat'`` 排除 ``task_conv_`` 前缀的定时任务会话（见 ``scope_condition``）
+* ``scope='chat'`` 排除 ``task_conv_`` 定时任务和 ``event_`` 事件派发（见 ``scope_condition``）
 
 只保留 ``conversation_id`` 非空的会话：工作台卡片的「继续对话」依赖它跳转，
 没有会话 ID 的历史既无法恢复上下文，也无法去重。
@@ -125,7 +125,7 @@ async def list_recent_conversations(
     limit: int = RECENT_CONVERSATION_QUERY_LIMIT,
     since: Optional[datetime] = None,
 ) -> List[Dict[str, Any]]:
-    """当前用户与全部智能体的最近会话（排除定时任务会话）。"""
+    """当前用户与全部智能体的最近会话（排除定时任务和事件派发）。"""
     filters = [
         History.user_id == str(user_id),
         History.conversation_id.isnot(None),

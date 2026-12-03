@@ -505,7 +505,7 @@ const textScaleIndex = ref(1)
 
 /** 品牌信息：分享页首屏要能告诉访客这是哪个系统发的链接。 */
 const { branding, loadBranding } = useBranding()
-const brandName = computed(() => branding.value.product_name || 'NanZi AI Agent')
+const brandName = computed(() => branding.value.product_name || 'Mozi·数字员工平台')
 
 const kind = computed(() => meta.value?.preview_kind || 'download')
 const isInlinePreview = computed(() =>

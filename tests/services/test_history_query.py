@@ -57,6 +57,33 @@ def test_scope_condition_chat_includes_null_and_excludes_task():
     assert "IS NULL" in compiled.upper()
     assert "NOT LIKE" in compiled.upper()
     assert "task_conv_%" in compiled
+    assert "event_%" in compiled
+
+
+def test_default_history_list_excludes_event_dispatch_but_keeps_tasks():
+    """会话列表默认是「全部」：定时任务还在，事件派发不进列表。"""
+    query, _ = build_history_query(user_id="7", group_by_conversation=True)
+    compiled = _compile(query)
+    assert "event_%" in compiled
+    assert "NOT LIKE" in compiled.upper()
+    assert "task_conv_%" not in compiled
+
+
+def test_audit_history_keeps_event_dispatch_when_requested():
+    query, _ = build_history_query(
+        user_id="7", group_by_conversation=True, include_event_dispatch=True
+    )
+    assert "event_%" not in _compile(query)
+
+
+def test_explicit_conversation_id_still_loads_event_dispatch():
+    """点名打开某一条时不过滤，已经打开的事件会话仍能读出正文。"""
+    query, _ = build_history_query(
+        user_id="7", conversation_id="event_abc", group_by_conversation=True
+    )
+    compiled = _compile(query)
+    assert "event_abc" in compiled
+    assert "event_%" not in compiled
 
 
 def test_scope_condition_all_returns_none():

@@ -225,7 +225,7 @@
                 <div v-if="activeIntegrationTab === 'markdown_docs'" class="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
                   <div class="px-6 py-4 border-b border-gray-100 bg-white flex items-center justify-between gap-4 sticky top-0 z-10">
                     <div>
-                      <h3 class="text-base font-bold text-gray-900"> NanZi 智能体平台嵌入式组件集成指南 (EmbedChat)</h3>
+                      <h3 class="text-base font-bold text-gray-900"> Mozi 嵌入式组件集成指南 (EmbedChat)</h3>
                       <p class="text-xs text-gray-500 mt-0.5">官方完整技术白皮书：涵盖架构时序、Ticket 签发、多语言后端/前端范例、PostMessage 协议与 FAQ</p>
                     </div>
                     <div class="flex items-center gap-2 flex-shrink-0">
@@ -533,13 +533,13 @@ const contextPayload = ref('{\n  "business_context": {\n    "ticket_id": "INC-10
         {
             id: 'markdown_docs',
             label: '完整接入开发文档 (Markdown)',
-            title: ' NanZi 智能体平台嵌入式组件集成指南 (EmbedChat)',
+            title: ' Mozi 嵌入式组件集成指南 (EmbedChat)',
             caption: '官方完整技术白皮书：涵盖架构时序、Ticket 签发、多语言后端/前端范例、PostMessage 协议与 FAQ。',
             summary: '包含完整的 Markdown 技术规格说明书，可直接在线浏览或全文复制。',
             points: ['包含 Java/Python/Go/Node.js 服务端 Ticket 签发范例', '包含 Vue 3 / React / 原生 HTML 前端接入代码', '包含 PostMessage 指令与事件完整协议速查', '包含常见报错与排错 FAQ'],
-            code: `# NanZi 智能体平台嵌入式组件集成指南 (EmbedChat Integration Guide)
+            code: `# Mozi 嵌入式组件集成指南 (EmbedChat Integration Guide)
 
-本文档旨在指导第三方业务系统（如 OA、CRM、ERP、门户系统等）如何安全、高效、深度地集成 NanZi AI Agent 对话组件（EmbedChat）。
+本文档旨在指导第三方业务系统（如 OA、CRM、ERP、门户系统等）如何安全、高效、深度地集成 Mozi 对话组件（EmbedChat）。
 
 ---
 

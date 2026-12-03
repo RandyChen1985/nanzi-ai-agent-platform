@@ -69,7 +69,7 @@ export const LOGIN_THEMES: readonly LoginThemeMeta[] = [
     isLightStage: false,
     panelVariant: 'classic-card',
     submitVariant: 'blue',
-    eyebrow: 'NanZi · Agent Platform',
+    eyebrow: 'Mozi',
     headlineLines: ['一个入口，', '连接所有智能'],
     description: '连接智能体、工具与知识，形成可协作、可扩展的智能生态。',
     footerItems: ['AGENTS', 'TOOLS', 'KNOWLEDGE'],

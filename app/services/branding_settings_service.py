@@ -8,15 +8,15 @@ from app.services.config_service import ConfigService
 
 # 提示词中使用的平台品牌名：未启用品牌个性化时的兜底文案。
 # 注意与前端展示用的 DEFAULT_PRODUCT_NAME 区分——后者用于侧栏/登录页 logo 文案。
-DEFAULT_PLATFORM_BRAND_NAME = "NanZi智能体平台"
+DEFAULT_PLATFORM_BRAND_NAME = "Mozi·数字员工平台"
 
 # 提示词品牌名缓存：提示词拼装链路是同步的，无法 await 配置读取，
 # 因此这里维护进程内缓存，由异步侧刷新（启动预热 / 配置更新 / 前端拉取品牌时顺带刷新）。
 _PROMPT_BRAND_NAME_TTL_SECONDS = 60.0
 
-DEFAULT_PRODUCT_NAME = "NanZi AI Agent"
+DEFAULT_PRODUCT_NAME = "Mozi·数字员工平台"
 DEFAULT_LOGIN_SUBTITLE = "Your Intelligent Agent Platform"
-DEFAULT_ICON_URL = "/favicon.svg"
+DEFAULT_ICON_URL = "/favicon.png"
 
 # 品牌图标上传目录（与 main.py 里 `/branding` 静态挂载同源）。
 BRANDING_UPLOAD_DIR = "data/branding"
@@ -28,15 +28,32 @@ BRANDING_UPLOAD_DIR = "data/branding"
 # 透明四角在桌面上就是黑边）。所以品牌自定义图标上传时，由前端在浏览器里合成为
 # 180×180 满版 PNG 一起提交，落盘成这个文件，再由后端的固定路径路由按品牌开关分流。
 APPLE_TOUCH_ICON_FILENAME = "icon-apple-touch.png"
-DEFAULT_AGENT_NAME = "NanZi · AI"
-# 历史默认名：读取时映射到新兜底，不写库
-_LEGACY_DEFAULT_AGENT_NAMES = frozenset({"南孜智能助手", "南孜 · 智能助手"})
+DEFAULT_AGENT_NAME = "Mozi"
+# 出厂品牌名：读取时映射到当前默认，已改过的自定义名不动，也不回写库。
+_LEGACY_DEFAULT_AGENT_NAMES = frozenset({
+    "南孜智能助手",
+    "南孜 · 智能助手",
+    "NanZi · AI",
+})
+_LEGACY_PRODUCT_NAMES = frozenset({
+    "NanZi AI Agent",
+    "NanZi智能体平台",
+    "NanZi · 智能体平台",
+    "NanZi Platform",
+})
 
 
 def _normalize_default_agent_name(value: Optional[str]) -> str:
     name = (value or "").strip()
     if not name or name in _LEGACY_DEFAULT_AGENT_NAMES:
         return DEFAULT_AGENT_NAME
+    return name
+
+
+def _normalize_product_name(value: Optional[str]) -> str:
+    name = (value or "").strip()
+    if not name or name in _LEGACY_PRODUCT_NAMES:
+        return DEFAULT_PRODUCT_NAME
     return name
 
 
@@ -207,8 +224,9 @@ class BrandingSettingsService:
     async def get_raw_settings(cls) -> Dict[str, Any]:
         return {
             "enabled": await cls._get_bool(cls.CONFIG_ENABLED, False),
-            "product_name": (await ConfigService.get(cls.CONFIG_PRODUCT_NAME, DEFAULT_PRODUCT_NAME) or "").strip()
-            or DEFAULT_PRODUCT_NAME,
+            "product_name": _normalize_product_name(
+                await ConfigService.get(cls.CONFIG_PRODUCT_NAME, DEFAULT_PRODUCT_NAME)
+            ),
             "login_subtitle": (await ConfigService.get(cls.CONFIG_LOGIN_SUBTITLE, DEFAULT_LOGIN_SUBTITLE) or "").strip()
             or DEFAULT_LOGIN_SUBTITLE,
             "icon_url": (await ConfigService.get(cls.CONFIG_ICON_URL, DEFAULT_ICON_URL) or "").strip()

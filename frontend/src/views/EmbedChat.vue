@@ -129,7 +129,7 @@
                             {{ headerExpertLabel }}
                         </template>
                         <template v-else>
-                            {{ branding.default_agent_name || 'NanZi · AI' }}
+                            {{ branding.default_agent_name || 'Mozi' }}
                         </template>
                     </span>
                     <!-- 锁定徽章原本与状态点靠 v-if / v-else-if 二选一；点移到副标题行后，
@@ -915,7 +915,7 @@
               <img
                 :src="msgAvatarSrc(msg) || agentAvatarUrl"
                 class="w-full h-full object-cover"
-                alt="NanZi AI agent"
+                alt="Mozi"
                 @error="handleAgentAvatarError"
               />
             </div>

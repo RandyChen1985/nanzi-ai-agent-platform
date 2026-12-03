@@ -62,7 +62,7 @@ export const CREDENTIAL_TEMPLATES: CredentialTemplate[] = [
       { key: 'security', label: '加密方式', type: 'select', options: [{ value: 'ssl', label: 'SSL/TLS' }, { value: 'starttls', label: 'STARTTLS' }, { value: 'none', label: '不加密' }], example: 'ssl' },
       { key: 'username', label: '登录账号', type: 'text', required: true, example: 'alert-bot@nanzi.ai' },
       { key: 'password', label: '密码 / 授权码', type: 'password', required: true, secret: true, example: 'Whq7mT2026smtp', hint: 'QQ / 163 要用「授权码」，不是登录密码' },
-      { key: 'from_name', label: '发件人显示名', type: 'text', example: '南孜平台告警', advanced: true },
+      { key: 'from_name', label: '发件人显示名', type: 'text', example: 'Mozi 告警', advanced: true },
       { key: 'default_to', label: '默认收件人', type: 'text', example: 'ops@nanzi.ai', advanced: true, hint: '多个用逗号分隔；留空则在工具参数里指定' }
     ]
   },
@@ -229,7 +229,7 @@ export const CREDENTIAL_TEMPLATES: CredentialTemplate[] = [
       { key: 'webhook_url', label: 'Webhook 地址', type: 'password', required: true, secret: true, full: true,
         example: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=693a91f6-7xxx-4bc4-97a0-0ec2sifa5aaa',
         hint: '地址里的 key 就是凭证本身，所以整条都按敏感处理' },
-      { key: 'bot_name', label: '机器人名字', type: 'text', example: '南孜告警', advanced: true },
+      { key: 'bot_name', label: '机器人名字', type: 'text', example: 'Mozi 告警', advanced: true },
       { key: 'mention_mobile', label: '@ 手机号', type: 'text', example: '', advanced: true, hint: '多个用逗号分隔' }
     ]
   },

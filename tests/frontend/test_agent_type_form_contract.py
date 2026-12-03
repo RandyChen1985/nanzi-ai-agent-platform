@@ -40,7 +40,7 @@ def test_agent_creation_reuses_version_drawer_with_agent_step():
     assert "知识库助手" in drawer_source
     assert "排序权重" in drawer_source
     assert "执行引擎" in drawer_source
-    assert "NanZi Engine" in drawer_source
+    assert "平台原生" in drawer_source
     assert "RAGFlow" in drawer_source
     assert "OpenClaw" in drawer_source
     assert "https://api.openclaw.example.com" in drawer_source
@@ -229,7 +229,7 @@ def test_knowledge_base_agent_blocks_tools_step_without_tool_or_binding():
 
     assert 'class="flex w-full flex-col items-start gap-1"' in list_section
     assert "getAgentTypeLabel(agent)" in list_section
-    assert "NanZi Engine" in list_section
+    assert "平台原生" in list_section
     assert "w-36 min-w-[9rem]" in list_section
     assert "w-20 min-w-[5rem]" in list_section
     assert 'text-center w-32">状态' not in list_section

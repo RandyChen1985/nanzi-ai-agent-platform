@@ -802,10 +802,17 @@ const breadcrumbs = computed(() => {
     .filter((item): item is string => Boolean(item));
 });
 
+/** 主助手页（/dashboard/chat）标签页只展示产品名，不把路由面包屑「智能助手」前缀进 tab。 */
+const documentPageTitle = computed(() => {
+  if (isChatRoute.value) return undefined;
+  const crumbs = breadcrumbs.value;
+  return crumbs[crumbs.length - 1] || undefined;
+});
+
 watch(
-  () => [route.path, breadcrumbs.value[breadcrumbs.value.length - 1], branding.value.product_name],
+  () => [route.path, documentPageTitle.value, branding.value.product_name],
   () => {
-    applyDocumentTitle(breadcrumbs.value[breadcrumbs.value.length - 1] || undefined);
+    applyDocumentTitle(documentPageTitle.value);
   },
   { immediate: true },
 );

@@ -376,34 +376,42 @@ class SmartApprovalDomainService:
             user_id=owner,
         )
 
-    async def _load_travel_review_card(self, request_id: str) -> Optional[dict[str, Any]]:
-        """读已有出差预审结论卡（只认 Agent 完整卡）；无结论返回 ``None``。"""
+    async def _load_travel_review_card_row(
+        self, request_id: str
+    ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+        """返回 ``(event_id, 结论卡)``。有事件但还没出卡时，事件 id 仍返回。"""
         rid = str(request_id or "").strip()
         if not rid:
-            return None
+            return None, None
         try:
             from app.core.orm import AsyncSessionLocal
             from app.services.approval import travel_events as te
         except Exception as exc:  # noqa: BLE001
             logger.warning("travel card import failed: %s", exc)
-            return None
+            return None, None
         try:
             async with AsyncSessionLocal() as session:
                 event = await te.find_existing_travel_review_event(
                     session, request_id=rid
                 )
             if event is None:
-                return None
+                return None, None
+            event_id = str(getattr(event, "id", "") or "") or None
             status = str(getattr(event, "status", "") or "")
             dispatch = getattr(event, "dispatch", None)
             if status != "dispatched" or not isinstance(dispatch, Mapping):
-                return None
+                return event_id, None
             if not te._dispatch_blob_present(dispatch):  # noqa: SLF001
-                return None
-            return te.resolve_card_from_dispatch(dispatch)
+                return event_id, None
+            return event_id, te.resolve_card_from_dispatch(dispatch)
         except Exception as exc:  # noqa: BLE001
             logger.warning("travel card load failed for %s: %s", rid, exc)
-            return None
+            return None, None
+
+    async def _load_travel_review_card(self, request_id: str) -> Optional[dict[str, Any]]:
+        """读已有出差预审结论卡（只认 Agent 完整卡）；无结论返回 ``None``。"""
+        _event_id, card = await self._load_travel_review_card_row(request_id)
+        return card
 
     async def _load_travel_card_fields(self, request_id: str) -> Optional[dict[str, Any]]:
         """读已有出差预审结论卡并摊成 inbox 字段；无结论返回 ``None``。"""
@@ -425,19 +433,21 @@ class SmartApprovalDomainService:
         request_id = request_id_from_case_id(case_id)
         if not request_id:
             raise CaseNotFoundError(case_id)
-        card = await self._load_travel_review_card(request_id)
+        event_id, card = await self._load_travel_review_card_row(request_id)
         if card is None:
             return {
                 "case_id": case_id,
                 "request_id": request_id,
                 "status": "missing",
                 "review_content": None,
+                "event_id": event_id,
             }
         return {
             "case_id": case_id,
             "request_id": request_id,
             "status": "ready",
             "review_content": card,
+            "event_id": event_id,
         }
 
     async def _kick_travel_handoff(

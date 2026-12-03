@@ -5050,7 +5050,7 @@ const getAgentColorTheme = (agent: AIAgent) => {
 const getEngineShortLabel = (agent: AIAgent) => {
   if (agent.engine_type === 'RAGFLOW') return 'RAGFlow'
   if (agent.engine_type === 'OPENCLAW') return 'OpenClaw'
-  return 'NanZi'
+  return '平台'
 }
 
 const getAgentTypeLabel = (agent: AIAgent) => {
@@ -7205,7 +7205,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
                       {{ agent.is_system ? '系统内置' : '自定义' }}
                     </span>
                     <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-500 whitespace-nowrap">
-                      {{ agent.engine_type === 'LOCAL' ? 'NanZi Engine' : agent.engine_type === 'RAGFLOW' ? 'RAGFlow' : agent.engine_type === 'OPENCLAW' ? 'OpenClaw' : agent.engine_type }}
+                      {{ agent.engine_type === 'LOCAL' ? '平台原生' : agent.engine_type === 'RAGFLOW' ? 'RAGFlow' : agent.engine_type === 'OPENCLAW' ? 'OpenClaw' : agent.engine_type }}
                     </span>
                     <span class="rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap" :class="getAgentTypeBadgeClass(agent)">
                       {{ getAgentTypeLabel(agent) }}
@@ -7662,7 +7662,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
                   <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center mb-2 group-hover:scale-110 transition-transform">
                     <CpuChipIcon class="h-5 w-5 text-primary" aria-hidden="true" />
                   </div>
-                  <div class="text-[11px] font-bold" :class="agentForm.engine_type === 'LOCAL' ? 'text-primary-dark' : 'text-gray-600'">NanZi Engine</div>
+                  <div class="text-[11px] font-bold" :class="agentForm.engine_type === 'LOCAL' ? 'text-primary-dark' : 'text-gray-600'">平台原生</div>
                   <div class="text-[9px] text-gray-400 mt-0.5">自主智能体</div>
                   <div v-if="agentForm.engine_type === 'LOCAL'" class="absolute -top-1.5 -right-1.5 w-4 h-4 bg-primary text-white rounded-full flex items-center justify-center shadow-sm">
                     <svg class="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" /></svg>
@@ -8570,7 +8570,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
             <div class="rounded-xl border border-primary/10 bg-primary/5 p-4">
               <div class="flex items-center gap-2">
                 <span class="text-xl"><CpuChipIcon class="h-5 w-5" aria-hidden="true" /></span>
-                <h4 class="text-sm font-bold text-gray-900">NanZi Engine（平台原生）</h4>
+                <h4 class="text-sm font-bold text-gray-900">平台原生</h4>
               </div>
               <p class="mt-2 text-sm leading-relaxed text-gray-600">
                 在本平台内完成编排：模型策略、工具能力、系统提示词、版本发布都由平台托管。适合需要多步配置、草稿发布和平台内调试的标准智能体。

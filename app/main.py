@@ -60,6 +60,13 @@ async def lifespan(app: FastAPI):
     import asyncio  # 启动链上的 deadline 与后台任务都要用，统一提到函数开头
 
     install_cancellation_log_filters()
+    from app.core.vendor_license import current_decision
+
+    license_decision = current_decision()
+    if not license_decision.allowed:
+        logging.error("厂商许可证未通过，打开页面会看到：%s", license_decision.message)
+    elif license_decision.warn and license_decision.message:
+        logging.warning("%s", license_decision.message)
     # 知识库图片原图曾放在 data/uploads/knowledge_images 下，而 data/uploads 整个
     # 挂在 /static/uploads 上（无鉴权）。现在目录已经挪到 data/knowledge_images，
     # 这里把历史文件搬过去——搬不动的只记日志，不影响启动。
@@ -602,6 +609,11 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization", "X-API-Key", "Accept", "Origin", "User-Agent", "DNT", "Cache-Control", "X-Requested-With"],
     expose_headers=["Content-Type", "Authorization", "X-API-Key"],
 )
+
+# 没许可时在这里拦住：浏览器看到说明页，接口看到同一句话。放在安全头内侧，说明页也带安全头。
+from app.core.vendor_license import VendorLicenseMiddleware  # noqa: E402
+
+app.add_middleware(VendorLicenseMiddleware)
 
 # 安全响应头放在最外层：保证所有响应（含 CORS 预检、异常响应与静态文件）都带上。
 app.add_middleware(SecurityHeadersMiddleware)

@@ -43,15 +43,40 @@ def test_login_supports_classic_default_and_tech_themes():
 
 def test_login_keeps_branding_configuration_and_subtitle_defaults():
     source = login_source()
+    classic = (ROOT / "frontend/src/components/login/ClassicLoginStage.vue").read_text(
+        encoding="utf-8"
+    )
     for text in (
-        "NanZi · 智能体平台",
+        "Mozi·数字员工平台",
         "Your Intelligent Agent Platform",
         "branding.value.enabled",
         "branding.value.product_name",
         "branding.value.login_subtitle",
-        ':src="iconUrl"',
+        "MOZI_LOGIN_MARK = '/favicon.png'",
+        "loginMarkSrc",
+        "data-mozi-login-layout",
+        "data-mozi-login-side-panel",
+        "data-mozi-login-panel",
+        "data-mozi-login-mark",
     ):
         assert text in source
+    assert "relative z-10 flex w-full h-full min-h-0" in source
+    assert "lg:w-[420px] xl:w-[460px]" in source
+    assert "data-mozi-login-overlay" not in source
+    assert "classic-panel-root" not in source
+    assert "Teleport" not in source
+    assert "data-mozi-login-hero" in classic
+    assert "hidden lg:flex flex-1 min-w-0" in classic
+    assert "data-classic-hero-compose" not in classic
+    assert "data-classic-panel-root" not in classic
+    assert "classic-panel-root" not in classic
+    assert "absolute inset-0 w-full h-full" not in classic
+    assert "46vh" not in classic
+    assert "items-end justify-center" not in source
+    assert "MagnifierTitle" in classic
+    assert "mozi-login-hero" in classic
+    assert "/favicon.png" in classic
+    assert "基于 NanZi（MIT）" not in source
     assert "nanzi-wordmark-on-light.svg" not in source
     assert "nanzi-wordmark-on-dark.svg" not in source
 

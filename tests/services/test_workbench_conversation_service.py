@@ -99,7 +99,7 @@ def test_conversation_item_falls_back_to_unknown_agent_label():
 
 @pytest.mark.asyncio
 async def test_list_recent_conversations_scopes_to_user_and_chat_scope():
-    """查询必须：按用户隔离、排除 task_conv_、按会话分组、只要非空会话 ID。"""
+    """查询必须：按用户隔离、排除 task_conv_ 与 event_、按会话分组、只要非空会话 ID。"""
     from app.services.workbench_conversation_service import list_recent_conversations
 
     statements = []
@@ -122,6 +122,7 @@ async def test_list_recent_conversations_scopes_to_user_and_chat_scope():
     # 空串/纯空白也会占一个分组名额，必须在 SQL 层排除
     assert "trim(ai_agent_execution_history.conversation_id) != ''" in sql
     assert "NOT LIKE" in sql and "task_conv_" in sql
+    assert "event_%" in sql
     # 不再按 data_query 能力过滤智能体：全部智能体的普通对话都要出现
     assert "data_query" not in sql
     assert "ai_agent_execution_history.agent_id IN" not in sql

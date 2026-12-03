@@ -237,6 +237,12 @@ async def test_trial_runs_accepts_pending_runs_with_event_id(monkeypatch):
         "get_domain_service",
         lambda: _Svc(),
     )
+    monkeypatch.setattr(smart_approval, "record_outcome_query", AsyncMock())
+    monkeypatch.setattr(
+        smart_approval,
+        "_event_log_fields",
+        AsyncMock(return_value=(None, None)),
+    )
     app = _app()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.post(
@@ -250,3 +256,102 @@ async def test_trial_runs_accepts_pending_runs_with_event_id(monkeypatch):
     row = payload["runs"][0]
     assert row["event_id"] == "evt-uuid-1"
     assert row["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_approval_channels_write_the_same_outcome_log(monkeypatch):
+    """预审启动、轮询、读已有结论都写入查结局日志；占位 evt_ 不记。"""
+    monkeypatch.setenv("SMART_APPROVAL_BACKEND", "weaver")
+    monkeypatch.setattr(smart_approval, "_optional_gate", AsyncMock(return_value=None))
+    calls: list[dict] = []
+
+    async def _record(_session, **kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(smart_approval, "record_outcome_query", _record)
+    monkeypatch.setattr(
+        smart_approval,
+        "_event_log_fields",
+        AsyncMock(return_value=("approval-travel-expense-review", "dispatched")),
+    )
+
+    event_id = "956a2497-9376-4c6d-9195-ae1bdd44f107"
+
+    class _Svc:
+        async def start_trial_runs(self, user, **kwargs):
+            _ = user, kwargs
+            return {
+                "runs": [
+                    {
+                        "run_id": "tr_0005",
+                        "status": "pending",
+                        "event_id": event_id,
+                    }
+                ],
+                "count": 1,
+                "request_ids": ["-1332950"],
+            }
+
+        async def get_review_run(self, user, case_id, run_id):
+            _ = user
+            return {
+                "run_id": run_id,
+                "case_id": case_id,
+                "status": "succeeded",
+                "event_id": event_id,
+                "review_content": {"decision": "red"},
+            }
+
+        async def get_latest_travel_review(self, user, case_id):
+            _ = user
+            return {
+                "case_id": case_id,
+                "status": "ready",
+                "event_id": event_id,
+                "review_content": {"decision": "red"},
+            }
+
+        async def start_review_run(self, user, case_id, **kwargs):
+            _ = user, kwargs
+            return {
+                "run_id": "tr_skip",
+                "case_id": case_id,
+                "status": "pending",
+                "event_id": "evt_not_yet",
+            }
+
+    monkeypatch.setattr(smart_approval, "get_domain_service", lambda: _Svc())
+    app = _app()
+    headers = {"X-API-Key": "k", "Oidc-Authorization": "Bearer x"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        started = await client.post(
+            f"{_BASE}/trial-runs",
+            headers=headers,
+            json={"request_ids": ["-1332950"]},
+        )
+        polled = await client.get(
+            f"{_BASE}/cases/case_x/review/runs/tr_0005",
+            headers=headers,
+        )
+        latest = await client.get(
+            f"{_BASE}/cases/case_x/review/latest",
+            headers=headers,
+        )
+        skipped = await client.post(
+            f"{_BASE}/cases/case_x/review/runs",
+            headers=headers,
+            json={"force": False},
+        )
+    assert started.status_code == 202
+    assert polled.status_code == 200
+    assert latest.status_code == 200
+    assert skipped.status_code == 202
+    assert [row["matched_rule"] for row in calls] == [
+        "预审启动",
+        "预审轮询",
+        "读取已有结论",
+    ]
+    assert {row["event_id"] for row in calls} == {event_id}
+    assert calls[0]["source_key"] == "approval-travel-expense-review"
+    assert calls[0]["event_status"] == "dispatched"
+    assert calls[0]["http_status"] == 200

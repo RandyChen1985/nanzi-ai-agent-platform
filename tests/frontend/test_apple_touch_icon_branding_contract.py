@@ -34,7 +34,7 @@ def test_index_keeps_fixed_apple_touch_icon_path_and_declares_home_screen_meta()
     assert '<meta name="apple-mobile-web-app-capable" content="yes" />' in INDEX_HTML
     assert '<meta name="mobile-web-app-capable" content="yes" />' in INDEX_HTML
     assert '<meta name="apple-mobile-web-app-status-bar-style" content="default" />' in INDEX_HTML
-    assert '<meta name="apple-mobile-web-app-title" content="NanZi AI Agent" />' in INDEX_HTML
+    assert '<meta name="apple-mobile-web-app-title" content="Mozi" />' in INDEX_HTML
     assert '<meta name="theme-color" content="#4c4ce6" />' in INDEX_HTML
 
 

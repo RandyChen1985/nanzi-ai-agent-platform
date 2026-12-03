@@ -338,7 +338,7 @@ type AuditFilterOption = {
 }
 const auditFilterOptions: AuditFilterOption[] = [
   { key: 'client_id', label: 'Client', kind: 'text', placeholder: 'Client ID' },
-  { key: 'user_id', label: 'NanZi 用户', kind: 'text', placeholder: 'user_id' },
+  { key: 'user_id', label: '平台 用户', kind: 'text', placeholder: 'user_id' },
   { key: 'method_name', label: 'MCP 方法', kind: 'text', placeholder: 'agent_invoke' },
   { key: 'agent_id', label: '智能体', kind: 'text', placeholder: 'agent_id' },
   { key: 'dataset_id', label: '数据集', kind: 'text', placeholder: 'dataset_id' },
@@ -1313,7 +1313,7 @@ const endpointHelpItems = computed(() => [
     label: 'Audience / Resource',
     value: overview.value.resource,
     description: 'OAuth2 获取 Token 时使用。',
-    usage: '业务方换取 Access Token 时作为 resource 参数提交，用于把 Token 限定给 NanZi Platform MCP；它不是单独的 HTTP 调用地址。',
+    usage: '业务方换取 Access Token 时作为 resource 参数提交，用于把 Token 限定给 平台 MCP；它不是单独的 HTTP 调用地址。',
   },
   {
     key: 'oauth' as EndpointHelpKey,
@@ -1348,15 +1348,15 @@ const authorizationCodeCurl = computed(() => [
   'export NANZI_SCOPE="agent:invoke"',
   '',
   '# ── 第 1 步：业务后端生成 PKCE verifier / state，并拼出授权地址 ──',
-  '# code_verifier 是自己生成的随机串，NanZi 只保存它的 SHA256 challenge，永远拿不到原文。',
+  '# code_verifier 是自己生成的随机串，平台 只保存它的 SHA256 challenge，永远拿不到原文。',
   'PKCE_CODE_VERIFIER=$(python3 -c \'import secrets;print(secrets.token_urlsafe(64))\')',
   'CODE_CHALLENGE=$(python3 -c \'import base64,hashlib,sys;print(base64.urlsafe_b64encode(hashlib.sha256(sys.argv[1].encode()).digest()).rstrip(b"=").decode())\' "$PKCE_CODE_VERIFIER")',
   'OAUTH_STATE=$(python3 -c \'import secrets;print(secrets.token_urlsafe(16))\')',
   'export CODE_CHALLENGE OAUTH_STATE   # 下面这行在子进程里读它们',
   'python3 -c \'import os,urllib.parse as u;print(os.environ["NANZI_BASE_URL"]+"/oauth/authorize?"+u.urlencode({"response_type":"code","client_id":os.environ["NANZI_CLIENT_ID"],"redirect_uri":os.environ["NANZI_REDIRECT_URI"],"scope":os.environ["NANZI_SCOPE"],"state":os.environ["OAUTH_STATE"],"code_challenge":os.environ["CODE_CHALLENGE"],"code_challenge_method":"S256","resource":os.environ["NANZI_RESOURCE"]}))\'',
   '',
-  '# 浏览器打开上一步打印的地址 → 登录 NanZi → 点「同意并继续」',
-  '# NanZi 随即 302 到：$NANZI_REDIRECT_URI?code=<CALLBACK_CODE>&state=<OAUTH_STATE>',
+  '# 浏览器打开上一步打印的地址 → 登录平台 → 点「同意并继续」',
+  '# 平台随即 302 到：$NANZI_REDIRECT_URI?code=<CALLBACK_CODE>&state=<OAUTH_STATE>',
   '# 正式实现里，PKCE_CODE_VERIFIER 和 OAUTH_STATE 必须先存进当前登录会话，再跳转。',
   '',
   '# ── 第 2 步：回调里取 code（并校验 state 与保存值一致）──',
@@ -1388,7 +1388,7 @@ SCOPES = ["agent:invoke"]
 
 # ── 第 1 步：发起授权（业务方后端）──
 # code_verifier 由自己生成：43~128 个字符，只用 A-Z a-z 0-9 - . _ ~；
-# NanZi 只保存它的 SHA256 challenge，永远拿不到原文。
+# 平台 只保存它的 SHA256 challenge，永远拿不到原文。
 code_verifier = secrets.token_urlsafe(64)
 digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
 code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
@@ -1406,7 +1406,7 @@ authorize_url = f"{BASE_URL}/oauth/authorize?" + urlparse.urlencode({
 })
 
 # ── 第 2 步：回调收 code（业务方后端回调路由，以 Flask 为例）──
-# NanZi 会 302 到 REDIRECT_URI?code=...&state=...
+# 平台 会 302 到 REDIRECT_URI?code=...&state=...
 callback_code = request.args["code"]
 if request.args.get("state") != session["oauth_state"]:
     raise ValueError("state 不匹配，中止授权")
@@ -1687,9 +1687,9 @@ onUnmounted(() => {
         <div>
           <div class="flex items-center gap-3">
             <h1 class="text-2xl font-bold tracking-tight">MCP 服务台</h1>
-            <span class="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">NanZi Platform MCP</span>
+            <span class="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">平台 MCP</span>
           </div>
-          <p class="mt-2 text-sm text-slate-500">支持人工生成当前用户 Token，也支持外部系统通过 OAuth2 调用 NanZi 平台能力。</p>
+          <p class="mt-2 text-sm text-slate-500">支持人工生成当前用户 Token，也支持外部系统通过 OAuth2 调用平台能力。</p>
         </div>
         <button
           type="button"
@@ -1812,7 +1812,7 @@ onUnmounted(() => {
           <div class="mt-5 grid gap-3 md:grid-cols-5">
             <div v-for="(step, index) in [
               ['准备 Client', '有管理权限的人创建一次，普通用户使用已启用 Client。'],
-              ['登录 NanZi', '使用要代表的用户登录平台。'],
+              ['登录平台', '使用要代表的用户登录平台。'],
               ['生成当前用户 Token', '在“外部 Client”点击生成，选择有效期和 Scope。'],
               ['复制 Token', 'Token 只显示本次，请立即复制保存。'],
               ['粘贴到客户端', '把 Token 放入 Authorization: Bearer Header。'],
@@ -1845,17 +1845,17 @@ onUnmounted(() => {
             </div>
             <div class="rounded-xl border border-slate-200 p-4">
               <h3 class="text-sm font-semibold">支持 OAuth 自动发现的客户端</h3>
-              <p class="mt-1 text-xs leading-5 text-slate-500">程序化或支持 OAuth 的客户端可填写 MCP Endpoint，读取 Protected Resource Metadata，并通过 Authorization Code + PKCE 打开 NanZi 授权页。</p>
+              <p class="mt-1 text-xs leading-5 text-slate-500">程序化或支持 OAuth 的客户端可填写 MCP Endpoint，读取 Protected Resource Metadata，并通过 Authorization Code + PKCE 打开平台授权页。</p>
             </div>
           </div>
-          <p class="mt-4 text-xs leading-5 text-slate-500">不要把真实 Token、NanZi 用户 API Key 或 Client Secret 提交到代码仓库。Client Secret 只用于 OAuth Token Endpoint，Access Token 才用于调用 MCP。</p>
+          <p class="mt-4 text-xs leading-5 text-slate-500">不要把真实 Token、平台 用户 API Key 或 Client Secret 提交到代码仓库。Client Secret 只用于 OAuth Token Endpoint，Access Token 才用于调用 MCP。</p>
         </div>
 
         <div class="rounded-2xl bg-white p-6 shadow-sm">
           <div class="flex items-center justify-between">
             <div>
               <h2 class="text-lg font-semibold">主流客户端详细配置指南</h2>
-              <p class="mt-1 text-sm text-slate-500">快速将 NanZi Platform MCP 接入你常用的桌面工具与工作流系统。</p>
+              <p class="mt-1 text-sm text-slate-500">快速将 平台 MCP 接入你常用的桌面工具与工作流系统。</p>
             </div>
             <span class="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">配置路径 & 示例</span>
           </div>
@@ -1915,12 +1915,12 @@ onUnmounted(() => {
             <span class="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">OAuth2 / OIDC 标准方向</span>
           </div>
           <div class="mt-5 grid gap-3 md:grid-cols-2">
-            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4"><h3 class="text-sm font-semibold">需要关联用户</h3><p class="mt-1 text-xs leading-5 text-slate-500">使用 Authorization Code + PKCE，用户在 NanZi 授权页确认后，Access Token 会绑定对应 user_id。</p></div>
-            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4"><h3 class="text-sm font-semibold">调用方式</h3><p class="mt-1 text-xs leading-5 text-slate-500">调用 MCP 时统一携带 Authorization: Bearer；NanZi 服务端校验 Token、Scope、Client 和当前用户角色权限。</p></div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4"><h3 class="text-sm font-semibold">需要关联用户</h3><p class="mt-1 text-xs leading-5 text-slate-500">使用 Authorization Code + PKCE，用户在 平台 授权页确认后，Access Token 会绑定对应 user_id。</p></div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4"><h3 class="text-sm font-semibold">调用方式</h3><p class="mt-1 text-xs leading-5 text-slate-500">调用 MCP 时统一携带 Authorization: Bearer；平台 服务端校验 Token、Scope、Client 和当前用户角色权限。</p></div>
           </div>
           <div class="mt-5 rounded-xl border border-primary/10 bg-primary/5 p-4 text-sm leading-6 text-primary-dark">
             <p class="font-bold">程序化流程</p>
-            <p class="mt-1">注册 Client → 调用 OAuth2 Token Endpoint → 缓存 Access Token 到期时间 → 携带 Bearer 调用 MCP → 到期后重新获取。程序化系统不应把浏览器登录 Cookie 或 NanZi 用户 API Key 传给第三方。</p>
+            <p class="mt-1">注册 Client → 调用 OAuth2 Token Endpoint → 缓存 Access Token 到期时间 → 携带 Bearer 调用 MCP → 到期后重新获取。程序化系统不应把浏览器登录 Cookie 或 平台 用户 API Key 传给第三方。</p>
           </div>
         </div>
 
@@ -1934,15 +1934,15 @@ onUnmounted(() => {
               <thead class="bg-slate-50 text-xs text-slate-500"><tr class="border-b border-slate-200"><th class="p-3">凭证</th><th class="p-3">放在哪里</th><th class="p-3">作用</th><th class="p-3">是否代表用户</th></tr></thead>
               <tbody>
                 <tr class="border-b border-slate-100"><td class="p-3 font-mono font-bold text-amber-700">client_id + client_secret</td><td class="p-3">业务方后端 Token Endpoint 请求</td><td class="p-3">证明外部 Client，并兑换用户授权后的 Access Token</td><td class="p-3">本身不代表用户；用户登录并同意授权后，兑换出的 Token 才绑定该用户</td></tr>
-                <tr><td class="p-3 font-mono font-bold text-primary">Authorization: Bearer &lt;access_token&gt;</td><td class="p-3">每次 MCP 请求</td><td class="p-3">调用 NanZi Platform MCP</td><td class="p-3">始终代表完成 NanZi 登录授权的用户，并受该用户角色和权限限制</td></tr>
+                <tr><td class="p-3 font-mono font-bold text-primary">Authorization: Bearer &lt;access_token&gt;</td><td class="p-3">每次 MCP 请求</td><td class="p-3">调用平台 MCP</td><td class="p-3">始终代表完成平台登录授权的用户，并受该用户角色和权限限制</td></tr>
               </tbody>
             </table>
           </div>
           <div class="mt-4 rounded-xl border border-amber-100 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
             <p class="font-bold">先判断使用场景</p>
             <ul class="mt-2 list-disc space-y-1 pl-5">
-              <li>CRM 需要按当前员工权限查询或调用：使用 Authorization Code + PKCE。员工登录 NanZi 并授权，业务后端再用 Client Secret 换取绑定该员工的 Token。</li>
-              <li>Cursor、Claude Desktop 等人工配置：通常直接在 NanZi 服务台生成当前用户 Token，不需要把 Client Secret 放进客户端配置。</li>
+              <li>CRM 需要按当前员工权限查询或调用：使用 Authorization Code + PKCE。员工登录平台并授权，业务后端再用 Client Secret 换取绑定该员工的 Token。</li>
+              <li>Cursor、Claude Desktop 等人工配置：通常直接在 平台 服务台生成当前用户 Token，不需要把 Client Secret 放进客户端配置。</li>
             </ul>
           </div>
         </div>
@@ -1969,7 +1969,7 @@ onUnmounted(() => {
           <pre class="mt-4 max-h-96 overflow-auto rounded-xl bg-slate-950 p-4 text-xs leading-6 text-slate-100"><code>{{ authorizationCodePython }}</code></pre>
           <div class="mt-4 rounded-xl border border-primary/10 bg-primary/5 p-4 text-sm leading-6 text-primary-dark">
             <p class="font-bold">这段流程的关键点</p>
-            <p class="mt-1">Client Secret 证明“哪个业务系统”在换 Token；用户在 NanZi 授权页登录，证明“哪个用户”；NanZi 最终签发的 Access Token 同时绑定 Client、用户、Scope 和 MCP Resource。后续调用 MCP 时只发送 Bearer Token。</p>
+            <p class="mt-1">Client Secret 证明“哪个业务系统”在换 Token；用户在 平台 授权页登录，证明“哪个用户”；平台 最终签发的 Access Token 同时绑定 Client、用户、Scope 和 MCP Resource。后续调用 MCP 时只发送 Bearer Token。</p>
           </div>
           <p class="mt-4 text-xs leading-5 text-slate-500">不要把 Client Secret 放进 Cursor、浏览器、移动端或提交到代码仓库；不要把 Client Secret 填到 MCP JSON 的 Authorization Header。MCP JSON 里应该放 Access Token，或者放由客户端运行时替换的 Token 环境变量。</p>
         </div>
@@ -2064,7 +2064,7 @@ onUnmounted(() => {
       <section v-else-if="activeTab === 'config' && canReadConfig" class="space-y-5">
         <div class="rounded-2xl bg-white p-6 shadow-sm">
           <div class="flex flex-wrap items-start justify-between gap-3">
-            <div><h2 class="text-lg font-semibold">Platform MCP 服务配置</h2><p class="mt-1 text-sm text-slate-500">这些开关只属于 NanZi Platform MCP，不影响「MCP 工具集」中的出站 MCP 服务。</p></div>
+            <div><h2 class="text-lg font-semibold">Platform MCP 服务配置</h2><p class="mt-1 text-sm text-slate-500">这些开关只属于 平台 MCP，不影响「MCP 工具集」中的出站 MCP 服务。</p></div>
             <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-500">总开关 → 能力组 → Client</span>
           </div>
           <div
@@ -2275,7 +2275,7 @@ onUnmounted(() => {
           </div>
           <div class="mt-4 text-base font-bold text-slate-800">暂无外部 Client</div>
           <p class="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
-            创建 OAuth Client 后，外部系统（如 Cursor、Claude Desktop、Dify、Coze）可通过 OAuth2 授权访问 NanZi 平台的各项智能体与知识库能力。
+            创建 OAuth Client 后，外部系统（如 Cursor、Claude Desktop、Dify、Coze）可通过 OAuth2 授权访问平台的各项智能体与知识库能力。
           </p>
           <div class="mt-5">
             <button
@@ -2682,7 +2682,7 @@ onUnmounted(() => {
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 class="text-lg font-semibold">MCP 入站调用审计</h2>
-            <p class="mt-1 text-sm text-slate-500">查看外部系统调用 NanZi Platform MCP 的记录；这里只展示审计字段，不展示 Token、Secret 或原始请求头。</p>
+            <p class="mt-1 text-sm text-slate-500">查看外部系统调用平台 MCP 的记录；这里只展示审计字段，不展示 Token、Secret 或原始请求头。</p>
             <p class="mt-1 text-sm text-slate-500">仅展示当前账号发起的 MCP 入站调用记录。</p>
           </div>
           <div class="flex items-center gap-2">
@@ -2943,7 +2943,7 @@ onUnmounted(() => {
                 <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
                   <div class="text-xs font-bold text-slate-400">授权方式</div>
                   <div class="mt-1 font-bold text-slate-700">用户授权（Authorization Code + PKCE）</div>
-                  <div class="mt-1 text-xs text-slate-500">所有 Access Token 都必须绑定完成 NanZi 登录授权的用户。</div>
+                  <div class="mt-1 text-xs text-slate-500">所有 Access Token 都必须绑定完成平台登录授权的用户。</div>
                 </div>
                 <div class="rounded-xl border border-slate-200 p-4">
                   <div class="text-xs font-bold text-slate-400">允许 Scope（{{ clientDetails.allowed_scopes.length }} 项）</div>
@@ -2987,7 +2987,7 @@ onUnmounted(() => {
                   <label class="block text-sm font-bold">接入名称<input v-model="form.client_name" class="mt-2 w-full rounded-xl border border-slate-200 p-3" placeholder="例如 CRM 系统" /></label>
                   <div>
                     <div class="text-sm font-bold">允许授权模式</div>
-                    <div class="mt-2 flex items-start gap-2 rounded-xl border border-primary/25 bg-primary/10 p-3 text-sm"><span class="mt-0.5 text-primary">✓</span><span><span class="block font-bold text-primary-dark">用户授权（Authorization Code + PKCE）</span><span class="mt-1 block text-xs font-normal text-primary">唯一授权方式；Access Token 始终绑定完成 NanZi 登录授权的用户。</span></span></div>
+                    <div class="mt-2 flex items-start gap-2 rounded-xl border border-primary/25 bg-primary/10 p-3 text-sm"><span class="mt-0.5 text-primary">✓</span><span><span class="block font-bold text-primary-dark">用户授权（Authorization Code + PKCE）</span><span class="mt-1 block text-xs font-normal text-primary">唯一授权方式；Access Token 始终绑定完成平台登录授权的用户。</span></span></div>
                   </div>
                   <label class="block text-sm font-bold">Redirect URI（每行一个）<span class="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-500">选填</span><textarea v-model="form.redirect_uris" class="mt-2 min-h-24 w-full rounded-xl border border-slate-200 p-3 font-normal" placeholder="https://crm.example.com/oauth/callback" /><span class="mt-1 block text-xs font-normal text-slate-500">未填写时使用默认回调地址 https://localhost/oauth/callback；人工手动生成 Token 可留空。程序 OAuth 使用真实业务回调时，请填写并保持地址完全一致。</span></label>
                   <label class="flex cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm font-bold text-slate-700">
@@ -3446,7 +3446,7 @@ onUnmounted(() => {
               <div class="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-5">
                 <div>
                   <h2 class="text-xl font-semibold text-slate-800">已授权的外部应用 (OAuth Grants)</h2>
-                  <p class="mt-1 text-xs text-slate-500">展示当前账号已同意授权访问 NanZi 平台的外部系统</p>
+                  <p class="mt-1 text-xs text-slate-500">展示当前账号已同意授权访问平台的外部系统</p>
                 </div>
                 <button type="button" class="text-2xl text-slate-400 hover:text-slate-600" aria-label="关闭授权管理" @click="showGrants = false">×</button>
               </div>
@@ -3731,7 +3731,7 @@ onUnmounted(() => {
                   <section class="rounded-xl border border-primary/25 bg-primary/10 p-4">
                     <h3 class="font-semibold text-primary-dark">方式一：人工登录后直接生成</h3>
                     <ol class="mt-2 list-decimal space-y-1 pl-5">
-                      <li>使用目标用户登录 NanZi，进入“外部 Client”，点击“生成 MCP Access Token”。</li>
+                      <li>使用目标用户登录平台，进入“外部 Client”，点击“生成 MCP Access Token”。</li>
                       <li>选择有效期和 Scope，生成结果只显示本次，请复制保存。</li>
                       <li>调用 MCP 时，把它放到请求头：<code>Authorization: Bearer &lt;access_token&gt;</code>。</li>
                     </ol>
@@ -3739,7 +3739,7 @@ onUnmounted(() => {
                   </section>
                   <section class="rounded-xl border border-slate-200 p-4">
                     <h3 class="font-semibold text-slate-900">方式二：程序化用户授权（OAuth2）</h3>
-                    <p class="mt-1">CRM 或门户系统先引导用户打开 NanZi 授权页并登录。下面两个变量不是服务台生成的，而是你自己的授权流程产生的：<code class="rounded bg-slate-100 px-1">code_verifier</code> 是你在跳转前生成的随机串（只存业务后端），<code class="rounded bg-slate-100 px-1">code</code> 是用户点同意后 NanZi 302 回你登记的回调地址时带回来的。</p>
+                    <p class="mt-1">CRM 或门户系统先引导用户打开平台授权页并登录。下面两个变量不是服务台生成的，而是你自己的授权流程产生的：<code class="rounded bg-slate-100 px-1">code_verifier</code> 是你在跳转前生成的随机串（只存业务后端），<code class="rounded bg-slate-100 px-1">code</code> 是用户点同意后，平台 302 回你登记的回调地址时带回来的。</p>
                     <p class="mt-2 font-bold text-slate-800">第一步：把用户跳到授权页（PKCE 必填）</p>
                     <pre class="mt-2 overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs leading-5 text-slate-100"><code>GET {{ overview.authorization_server || '/oauth' }}/oauth/authorize
   ?response_type=code
@@ -3750,14 +3750,14 @@ onUnmounted(() => {
   &amp;code_challenge=&lt;BASE64URL(SHA256(code_verifier)) 去掉 = 填充&gt;
   &amp;code_challenge_method=S256
   &amp;resource={{ overview.resource || '/mcp/platform' }}</code></pre>
-                    <p class="mt-2 text-xs text-slate-500">权限通过后，NanZi 会 302 到 <code class="rounded bg-slate-100 px-1">&lt;redirect_uri&gt;?code=...&amp;state=...</code>；业务后端校验 state 后取出 code。</p>
+                    <p class="mt-2 text-xs text-slate-500">权限通过后，平台 会 302 到 <code class="rounded bg-slate-100 px-1">&lt;redirect_uri&gt;?code=...&amp;state=...</code>；业务后端校验 state 后取出 code。</p>
                     <p class="mt-3 font-bold text-slate-800">第二步：回调里用 code 换用户 Access Token</p>
                     <pre class="mt-2 overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs leading-5 text-slate-100"><code>POST {{ overview.authorization_server || '/oauth' }}/oauth/token
   Authorization: Basic &lt;client_id:client_secret&gt;
   Content-Type: application/x-www-form-urlencoded
 
   grant_type=authorization_code&amp;code=&lt;callback_code&gt;&amp;redirect_uri=&lt;registered_redirect_uri&gt;&amp;code_verifier=&lt;code_verifier&gt;&amp;resource={{ overview.resource || '/mcp/platform' }}</code></pre>
-                    <p class="mt-2 text-xs text-slate-500">程序化场景不要把用户在浏览器里的登录 Cookie 或 NanZi 用户 API Key 传给第三方；Authorization Code + PKCE 会通过 NanZi 授权页建立 user_id 关联。Client Secret 只在后端 Token Endpoint 使用。完整可运行示例：<code class="rounded bg-slate-100 px-1">scripts/examples/mcp_oauth_client_example.py</code>。</p>
+                    <p class="mt-2 text-xs text-slate-500">程序化场景不要把用户在浏览器里的登录 Cookie 或 平台 用户 API Key 传给第三方；Authorization Code + PKCE 会通过 平台 授权页建立 user_id 关联。Client Secret 只在后端 Token Endpoint 使用。完整可运行示例：<code class="rounded bg-slate-100 px-1">scripts/examples/mcp_oauth_client_example.py</code>。</p>
                   </section>
                   <section class="rounded-xl border border-amber-100 bg-amber-50 p-4 text-xs text-amber-900">
                     <span class="font-bold">安全提示：</span>Client Secret 和 Access Token 都是敏感凭证。Secret 只用于获取 Token，Access Token 只用于调用 MCP；不要提交到代码仓库，泄露后请停用 Client 或重置 Secret。
@@ -3825,7 +3825,7 @@ onUnmounted(() => {
               <div class="grid gap-3 px-6 py-5 text-sm sm:grid-cols-2">
                 <div><span class="text-slate-500">时间</span><div class="mt-1 font-medium">{{ formatAuditTime(selectedAudit.created_at) }}</div></div>
                 <div><span class="text-slate-500">结果</span><div class="mt-1 font-medium">{{ auditResultLabel(selectedAudit.result_status) }}（{{ selectedAudit.status_code }}）</div></div>
-                <div><span class="text-slate-500">NanZi 请求 ID</span><code class="mt-1 block break-all text-xs">{{ selectedAudit.request_id }}</code></div>
+                <div><span class="text-slate-500">平台 请求 ID</span><code class="mt-1 block break-all text-xs">{{ selectedAudit.request_id }}</code></div>
                 <div><span class="text-slate-500">外部 Client</span><code class="mt-1 block break-all text-xs">{{ selectedAudit.client_id }}</code></div>
                 <div><span class="text-slate-500">用户 ID</span><code class="mt-1 block break-all text-xs">{{ selectedAudit.user_id || '历史记录无用户身份' }}</code></div>
                 <div><span class="text-slate-500">认证类型</span><div class="mt-1">{{ auditAuthTypeLabel(selectedAudit.auth_type) }}</div></div>

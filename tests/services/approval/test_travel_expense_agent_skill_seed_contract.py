@@ -122,7 +122,8 @@ def test_expense_skill_documents_display_checks_grouping():
     assert "display_checks" in skill
     assert "金额与发票" in skill
     assert "取数完整" in skill
-    assert "默认隐藏" in skill or "默认不" in skill
+    assert "每张单据" in skill
+    assert "不得增删" in skill
 
 
 def test_expense_skill_keeps_rules_in_scripts_not_tools():
@@ -356,7 +357,7 @@ def test_expense_rule_script_smoke():
 
 
 def test_expense_rule_script_flags_lodging_vs_meeting_invoice():
-    """样例：住宿费挂会议费发票 → B05 fail（脚本判定，不靠模型）。"""
+    """样例：住宿费挂会议费发票 → B05 需关注，不直接不通过。"""
     import json
     import subprocess
     import sys
@@ -408,10 +409,13 @@ def test_expense_rule_script_flags_lodging_vs_meeting_invoice():
     )
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
-    assert out["ok"] is False
+    assert out["ok"] is True
     b05 = [c for c in out["rule_checks"] if str(c.get("id", "")).startswith("B05_invoice_")]
-    assert b05 and b05[0]["result"] == "fail"
+    assert b05 and b05[0]["result"] == "warn"
     assert "会议费" in b05[0]["note"]
+    lodging = next(c for c in out["display_checks"] if c["item_label"] == "住宿费")
+    assert lodging["result"] == "warn"
+    assert out["summary"]["verdict"]["decision"] == "attention"
 
 
 def test_expense_rule_script_b05_lodging_qty_and_deduction():
@@ -625,7 +629,7 @@ def test_expense_rule_script_b04_verified_whitelist_rail():
 
 
 def test_expense_rule_script_display_checks_groups_by_basis():
-    """财务清单按审核依据归类：N1 默认隐藏；多笔金额合并为「金额与发票」。"""
+    """财务清单按审核依据归类：固定项都返回；多笔金额合并为「金额与发票」。"""
     import json
     import subprocess
     import sys
@@ -707,8 +711,22 @@ def test_expense_rule_script_display_checks_groups_by_basis():
     out = json.loads(proc.stdout)
     assert "summary" in out and "display_checks" in out
     labels = [c["item_label"] for c in out["display_checks"]]
-    # 取数自检通过时不进财务清单
-    assert "取数完整" not in labels
+    assert labels == [
+        "取数完整",
+        "行程日期",
+        "住宿费",
+        "飞机",
+        "火车票",
+        "金额与发票",
+        "境外餐标",
+        "其他类型",
+        "出差事由",
+    ]
+    fetched = next(c for c in out["display_checks"] if c["item_label"] == "取数完整")
+    assert fetched["result"] == "pass"
+    purpose = next(c for c in out["display_checks"] if c["item_label"] == "出差事由")
+    assert purpose["result"] == "pending"
+    assert "骨干网建设替换至FC" in purpose["note"]
     assert "报销请求ID格式" not in labels
     assert "收款信息" not in labels
     assert "费用明细" not in labels
@@ -724,8 +742,96 @@ def test_expense_rule_script_display_checks_groups_by_basis():
     assert len(out["summary"]["items"]) == len(out["display_checks"])
 
 
+def test_expense_rule_script_missing_hotel_invoice_defaults_to_pass():
+    """没有住宿票时住宿项仍返回，判断默认通过，不记不通过。"""
+    import json
+    import subprocess
+    import sys
+
+    def _run(expenses, invoices):
+        payload = {
+            "ok": True,
+            "datasets": {
+                "travel_main": [
+                    {
+                        "requestid": "1335378827825512449",
+                        "bill_number": "KSCCL26110800729",
+                        "reimburser_name": "测试",
+                        "overseas": "0",
+                        "purpose": "骨干网建设",
+                    }
+                ],
+                "travel_expenses": expenses,
+                "travel_invoices": invoices,
+                "travel_products": [],
+                "travel_itinerary": [
+                    {
+                        "actual_start": "2026-11-08",
+                        "actual_end": "2026-11-09",
+                        "planned_start": "2026-11-08",
+                        "planned_end": "2026-11-09",
+                    }
+                ],
+                "travel_applications": [
+                    {
+                        "application_id": "a1",
+                        "number": "APP1",
+                        "start_date": "2026-11-08",
+                        "end_date": "2026-11-09",
+                    }
+                ],
+                "travel_payment": [{"id": 1}],
+                "travel_attachments": [],
+                "travel_ctrip_train": [],
+            },
+            "meta": {"flow_id": "1335378827825512449"},
+        }
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), json.dumps(payload, ensure_ascii=False)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    for expenses, invoices in (
+        (
+            [
+                {
+                    "row_id": "e2",
+                    "category": "火车票",
+                    "amount": "208.74",
+                    "invoice_ids": "inv_train",
+                }
+            ],
+            [{"invoice_id": "inv_train", "total": "208.74", "seller": "铁路"}],
+        ),
+        (
+            [
+                {
+                    "row_id": "e1",
+                    "category": "住宿费",
+                    "amount": "440.00",
+                    "invoice_ids": "",
+                }
+            ],
+            [],
+        ),
+    ):
+        out = _run(expenses, invoices)
+        lodging = next(c for c in out["display_checks"] if c["item_label"] == "住宿费")
+        assert lodging["result"] == "pass"
+        assert "默认通过" in lodging["note"]
+        blob = json.dumps(out, ensure_ascii=False)
+        assert "no_data" not in blob
+        assert "检查项没有数据" not in blob
+        assert out["summary"]["verdict"]["decision"] != "fail"
+        assert all(c["result"] != "fail" for c in out["rule_checks"] if c.get("rule_id") == "B05")
+
+
 def test_expense_rule_script_surfaces_n1_only_when_failed():
-    """取数关键失败时才出现「取数完整」一行。"""
+    """主表未命中时整单预审未完成，不把取数失败记成预审不通过。"""
     import json
     import subprocess
     import sys
@@ -753,4 +859,55 @@ def test_expense_rule_script_surfaces_n1_only_when_failed():
     assert "取数完整" in labels
     assert labels.count("取数完整") == 1
     n1 = next(c for c in out["display_checks"] if c["item_label"] == "取数完整")
-    assert n1["result"] == "fail"
+    assert n1["result"] == "error"
+    assert out["summary"]["verdict"]["decision"] == "incomplete"
+    assert out["summary"]["verdict"]["label"] == "预审未完成"
+    assert out["ok"] is False
+
+
+def test_expense_rule_script_amount_over_face_fails_without_tolerance():
+    """申报只要高于票面就不通过，不放过 1% 以内的差额。"""
+    import json
+    import subprocess
+    import sys
+
+    payload = {
+        "ok": True,
+        "datasets": {
+            "travel_main": [
+                {
+                    "requestid": "1335378827825512449",
+                    "reimburser_name": "测试",
+                    "overseas": "0",
+                }
+            ],
+            "travel_expenses": [
+                {
+                    "row_id": "e1",
+                    "category": "火车票",
+                    "amount": "100.50",
+                    "invoice_ids": "inv_train",
+                }
+            ],
+            "travel_invoices": [
+                {"invoice_id": "inv_train", "total": "100.00", "seller": "铁路"}
+            ],
+            "travel_products": [],
+            "travel_itinerary": [],
+            "travel_applications": [],
+            "travel_payment": [{"id": 1}],
+        },
+        "meta": {"flow_id": "1335378827825512449"},
+    }
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), json.dumps(payload, ensure_ascii=False)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    cover = next(c for c in out["rule_checks"] if str(c["id"]).startswith("B07_cover_"))
+    assert cover["result"] == "fail"
+    amount = next(c for c in out["display_checks"] if c["item_label"] == "金额与发票")
+    assert amount["result"] == "fail"

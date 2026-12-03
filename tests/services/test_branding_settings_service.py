@@ -5,11 +5,26 @@ import pytest
 from app.services.ai.agent_prompts import AgentServicePrompts
 from app.services.branding_settings_service import (
     BrandingSettingsService,
+    DEFAULT_AGENT_NAME,
     DEFAULT_ICON_URL,
     DEFAULT_LOGIN_SUBTITLE,
     DEFAULT_PLATFORM_BRAND_NAME,
     DEFAULT_PRODUCT_NAME,
+    _normalize_default_agent_name,
+    _normalize_product_name,
 )
+
+
+def test_stock_nanzi_names_read_as_mozi_without_touching_custom_names():
+    assert DEFAULT_PRODUCT_NAME == "Mozi·数字员工平台"
+    assert DEFAULT_AGENT_NAME == "Mozi"
+    assert DEFAULT_PLATFORM_BRAND_NAME == "Mozi·数字员工平台"
+    assert _normalize_product_name("NanZi AI Agent") == DEFAULT_PRODUCT_NAME
+    assert _normalize_product_name("NanZi Platform") == DEFAULT_PRODUCT_NAME
+    assert _normalize_product_name("某客户品牌") == "某客户品牌"
+    assert _normalize_default_agent_name("NanZi · AI") == DEFAULT_AGENT_NAME
+    assert _normalize_default_agent_name("南孜智能助手") == DEFAULT_AGENT_NAME
+    assert _normalize_default_agent_name("财务助手") == "财务助手"
 
 
 @pytest.mark.asyncio

@@ -428,7 +428,7 @@ const tokenKey = computed(() => `share_token:${shareId.value}`)
 
 /* ----------------------------- 品牌 ----------------------------- */
 const { branding, brandingReady, loadBranding } = useBranding()
-const brandName = computed(() => branding.value.product_name || 'NanZi AI Agent')
+const brandName = computed(() => branding.value.product_name || 'Mozi·数字员工平台')
 /** 收起态只画 logo：品牌未就绪时用同尺寸占位，避免默认 logo 闪一下 */
 const brandIconUrl = computed(() => (brandingReady.value ? branding.value.icon_url || '' : ''))
 

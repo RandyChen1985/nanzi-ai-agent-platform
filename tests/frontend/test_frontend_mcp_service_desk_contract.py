@@ -436,7 +436,7 @@ def test_service_desk_guide_prioritizes_manual_low_code_usage_before_programmati
     assert "Cursor" in view
     assert "Claude Desktop" in view
     assert "Dify" in view
-    assert "登录 NanZi" in view
+    assert "登录平台" in view
     assert "重新生成" in view
 
 
@@ -444,7 +444,7 @@ def test_service_desk_guide_explains_client_secret_scenarios_and_sample_code():
     view = (ROOT / "frontend/src/views/McpServiceDesk.vue").read_text(encoding="utf-8")
 
     assert "Client Secret 只用于获取 Access Token" in view
-    assert "始终代表完成 NanZi 登录授权的用户" in view
+    assert "始终代表完成平台登录授权的用户" in view
     assert "client_credentials" not in view
     assert "Client Credentials" not in view
     assert "curl" in view
@@ -842,7 +842,7 @@ def test_admin_has_no_cross_user_client_or_grant_visibility_in_ui():
     assert "管理员可查看全部 MCP 入站调用记录" not in view
     assert "仅统计当前用户发起的调用" in view
     assert "展示当前账号创建及全员共享的 Client" in view
-    assert "展示当前账号已同意授权访问 NanZi 平台的外部系统" in view
+    assert "展示当前账号已同意授权访问平台的外部系统" in view
 
     # Grants 弹窗不再有仅管理员可见的「授权用户 ID」列
     assert "授权用户 ID" not in view

@@ -619,6 +619,7 @@ import PortalNotificationBell from "@/components/PortalNotificationBell.vue"
 import ConfirmModal from "@/components/ConfirmModal.vue"
 import { useBranding } from "@/composables/useBranding"
 import { usePinnedConversations } from "@/composables/chat/usePinnedConversations"
+import { isEventDispatchConversationId } from "@/composables/chat/useChatHistoryGroups"
 import {
   DEFAULT_HISTORY_FILTERS,
   buildHistoryFilterParams,
@@ -1177,15 +1178,22 @@ interface TaskSection {
  */
 const taskSections = computed<TaskSection[]>(() => {
   const keyword = taskKeyword.value.trim()
-  const pinnedIds = new Set(pinned.value.map((entry) => entry.conversation_id))
+  // 事件派发留在事件中心，不进会话列表；置顶快照也一起拿掉。
+  const visibleTasks = tasks.value.filter(
+    (item) => !isEventDispatchConversationId(item.conversation_id),
+  )
+  const visiblePins = pinned.value.filter(
+    (entry) => !isEventDispatchConversationId(entry.conversation_id),
+  )
+  const pinnedIds = new Set(visiblePins.map((entry) => entry.conversation_id))
   const sections: TaskSection[] = []
 
-  if (!keyword && pinned.value.length) {
+  if (!keyword && visiblePins.length) {
     sections.push({
       key: "pinned",
       title: "置顶",
-      items: pinned.value.map((entry) => {
-        const live = tasks.value.find(
+      items: visiblePins.map((entry) => {
+        const live = visibleTasks.find(
           (item) => String(item.conversation_id || "") === entry.conversation_id,
         )
         if (live) return { ...live, __pinned: true }
@@ -1208,7 +1216,7 @@ const taskSections = computed<TaskSection[]>(() => {
   }
   const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  for (const item of tasks.value) {
+  for (const item of visibleTasks) {
     const id = String(item.conversation_id || "")
     if (!keyword && pinnedIds.has(id)) continue
     const ts = parseTime(item.created_at)

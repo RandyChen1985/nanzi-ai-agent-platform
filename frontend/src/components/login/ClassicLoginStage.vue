@@ -1,16 +1,17 @@
 <script setup lang="ts">
 /**
- * 重构前登录页左侧轮播主视觉（经典默认）。
- * 新 8 套科技风主题仍可在个人中心自选；未设置偏好时走这一套。
+ * 经典默认登录页左侧轮播主视觉：与右侧登录栏并排，非叠层 Teleport。
  */
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import MagnifierTitle from './MagnifierTitle.vue'
 
-defineProps<{
+const props = defineProps<{
   productName: string
   loginSubtitle: string
   iconUrl: string
 }>()
+
+const markSrc = computed(() => props.iconUrl?.trim() || '/favicon.png')
 
 const currentSlide = ref(0)
 type PauseReason = 'visual-hover' | 'form-focus'
@@ -130,7 +131,7 @@ const handleMotionPreferenceChange = (event: MediaQueryListEvent) => {
   restartSlideTimer()
 }
 
-/** 供右侧登录表单聚焦时暂停轮播 */
+/** 表单聚焦时暂停轮播 */
 defineExpose({
   pauseForForm: () => pauseSlideTimer('form-focus'),
   resumeForForm: () => resumeSlideTimer('form-focus'),
@@ -155,22 +156,28 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="hidden lg:flex flex-1 relative overflow-hidden transition-all duration-1000"
+    class="mozi-login-hero hidden lg:flex flex-1 min-w-0 relative h-full overflow-hidden transition-all duration-1000"
     data-login-classic-stage
+    data-mozi-login-hero
     :class="slides[currentSlide]?.bg || ''"
     @mouseenter="pauseSlideTimer('visual-hover')"
     @mousemove="handleVisualMouseMove"
     @mouseleave="handleVisualMouseLeave"
   >
     <div
-      class="absolute top-10 left-10 xl:top-12 xl:left-12 z-30 flex items-center gap-3"
+      class="absolute top-10 left-10 xl:top-12 xl:left-12 z-30 flex items-center gap-3 pointer-events-none"
       :class="slides[currentSlide]?.light ? 'text-slate-900' : 'text-white'"
     >
-      <img :src="iconUrl" class="w-12 h-12 rounded-2xl object-cover shadow-xl" alt="NanZi logo" />
-      <div class="text-left">
-        <div class="text-base font-bold tracking-tight">{{ productName }}</div>
+      <img
+        :src="markSrc"
+        class="w-12 h-12 rounded-2xl object-cover shadow-xl ring-1 ring-white/10 shrink-0"
+        alt="Mozi 标识"
+        data-mozi-login-mark
+      />
+      <div class="text-left min-w-0">
+        <div class="text-base font-bold tracking-tight truncate">{{ productName }}</div>
         <div
-          class="text-[10px] tracking-[0.16em] uppercase"
+          class="text-[10px] tracking-[0.16em] uppercase truncate"
           :class="slides[currentSlide]?.light ? 'text-slate-500' : 'text-slate-300/80'"
         >
           {{ loginSubtitle }}
@@ -199,15 +206,15 @@ onUnmounted(() => {
       :style="{ left: `${mouseLightX}%`, top: `${mouseLightY}%`, background: 'radial-gradient(circle, rgba(96, 165, 250, 0.24) 0%, rgba(34, 211, 238, 0.08) 42%, transparent 72%)' }"
     />
 
-    <div class="relative w-full h-full flex items-center justify-center">
+    <div class="relative w-full h-full flex items-center justify-center pointer-events-none px-8 xl:px-16 2xl:px-20">
       <div
         v-for="(slide, index) in slides"
         :key="slide.key"
-        class="absolute inset-0 flex flex-col items-center justify-center text-center px-12 xl:px-20 transition-all duration-700 ease-in-out motion-reduce:transition-none"
+        class="absolute inset-0 flex flex-col items-center justify-center text-center px-6 xl:px-12 transition-all duration-700 ease-in-out motion-reduce:transition-none"
         :class="currentSlide === index ? 'opacity-100 translate-x-0' : 'opacity-0 translate-x-8 pointer-events-none'"
         :aria-hidden="currentSlide !== index"
       >
-        <div class="relative z-10 max-w-4xl xl:max-w-[1100px]">
+        <div class="relative z-10 w-full max-w-3xl xl:max-w-4xl 2xl:max-w-[920px]">
           <MagnifierTitle
             :text="slide.title"
             :tone="slide.light ? 'light' : 'dark'"
@@ -221,7 +228,7 @@ onUnmounted(() => {
             {{ slide.subtitle }}
           </p>
           <p
-            class="text-sm tracking-[0.12em] mb-12 opacity-80"
+            class="text-sm tracking-[0.12em] mb-10 xl:mb-12 opacity-80"
             :class="slide.light ? 'text-slate-500' : 'text-slate-400'"
           >
             {{ slide.desc }}
@@ -250,7 +257,11 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="absolute bottom-24 left-1/2 -translate-x-1/2 flex gap-3 z-30" role="group" aria-label="登录页主视觉章节">
+    <div
+      class="absolute bottom-24 left-1/2 -translate-x-1/2 flex gap-3 z-30 pointer-events-auto"
+      role="group"
+      aria-label="登录页主视觉章节"
+    >
       <button
         v-for="(slide, index) in slides"
         :key="slide.key"
@@ -261,15 +272,6 @@ onUnmounted(() => {
         :class="currentSlide === index ? 'w-10 bg-blue-400 shadow-[0_0_10px_rgba(96,165,250,0.7)]' : 'w-4 bg-slate-500/50 hover:bg-slate-300'"
         @click="selectSlide(index)"
       />
-    </div>
-
-    <div aria-hidden="true" class="absolute bottom-10 left-12 flex items-center gap-4 opacity-40">
-      <div class="flex items-center gap-2">
-        <span class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
-        <span class="text-[10px] text-slate-400 font-mono tracking-widest uppercase">System Operational</span>
-      </div>
-      <span class="text-slate-700">|</span>
-      <span class="text-[10px] text-slate-400 font-mono tracking-widest uppercase">Nodes: 0x081</span>
     </div>
   </div>
 </template>

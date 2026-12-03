@@ -821,7 +821,7 @@ const externalCreationMissingFields = computed(() => {
                 >?</button>
               </div>
               <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <button v-for="engine in [{ value: 'LOCAL', label: 'NanZi Engine', icon: CpuChipIcon, note: '平台原生编排' }, { value: 'RAGFLOW', label: 'RAGFlow', icon: CircleStackIcon, note: '外部智能体' }, { value: 'OPENCLAW', label: 'OpenClaw', icon: BoltIcon, note: '外部任务机器人' }]" :key="engine.value" type="button" :disabled="!isCreatingAgent" :title="!isCreatingAgent ? '执行引擎创建后不可修改' : undefined" @click="selectEngine(engine.value as any)" class="rounded-xl border-2 bg-white p-4 text-left transition-all" :class="[agentForm.engine_type === engine.value ? 'border-primary shadow-sm ring-1 ring-primary/10' : 'border-white hover:border-blue-200', !isCreatingAgent ? 'cursor-not-allowed' : '', !isCreatingAgent && agentForm.engine_type !== engine.value ? 'opacity-50' : '']">
+                <button v-for="engine in [{ value: 'LOCAL', label: '平台原生', icon: CpuChipIcon, note: '平台编排' }, { value: 'RAGFLOW', label: 'RAGFlow', icon: CircleStackIcon, note: '外部智能体' }, { value: 'OPENCLAW', label: 'OpenClaw', icon: BoltIcon, note: '外部任务机器人' }]" :key="engine.value" type="button" :disabled="!isCreatingAgent" :title="!isCreatingAgent ? '执行引擎创建后不可修改' : undefined" @click="selectEngine(engine.value as any)" class="rounded-xl border-2 bg-white p-4 text-left transition-all" :class="[agentForm.engine_type === engine.value ? 'border-primary shadow-sm ring-1 ring-primary/10' : 'border-white hover:border-blue-200', !isCreatingAgent ? 'cursor-not-allowed' : '', !isCreatingAgent && agentForm.engine_type !== engine.value ? 'opacity-50' : '']">
                   <div class="flex items-center gap-2"><span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg" :class="agentForm.engine_type === engine.value ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500'"><component :is="engine.icon" class="h-4 w-4" aria-hidden="true" /></span><span class="text-sm font-bold text-gray-800">{{ engine.label }}</span></div><div class="mt-2 text-[11px] text-gray-500">{{ engine.note }}</div>
                 </button>
               </div>
@@ -2001,7 +2001,7 @@ const externalCreationMissingFields = computed(() => {
                   </p>
                   <p v-else class="text-xs leading-relaxed text-primary-dark/70">
                     外部引擎智能体固定为<strong class="text-primary-dark">普通智能体</strong>，
-                    <strong class="text-primary-dark">不支持设为系统级</strong>——只有 NanZi Engine 有平台侧版本可发布。
+                    <strong class="text-primary-dark">不支持设为系统级</strong>——只有平台原生引擎有平台侧版本可发布。
                   </p>
                 </div>
               </div>
@@ -2242,7 +2242,7 @@ const externalCreationMissingFields = computed(() => {
           <div class="rounded-xl border border-primary/10 bg-primary/5 p-4">
             <div class="flex items-center gap-2">
               <span class="text-xl"><CpuChipIcon class="h-5 w-5" aria-hidden="true" /></span>
-              <h4 class="text-sm font-bold text-gray-900">NanZi Engine（平台原生）</h4>
+              <h4 class="text-sm font-bold text-gray-900">平台原生</h4>
             </div>
             <p class="mt-2 text-sm leading-relaxed text-gray-600">
               在本平台内完成编排：模型策略、工具能力、系统提示词、版本发布都由平台托管。适合需要多步配置、草稿发布和平台内调试的标准智能体。
