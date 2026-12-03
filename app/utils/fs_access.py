@@ -292,11 +292,10 @@ def resolve_platform_skill_id_for_path(path: str) -> str | None:
     ``meta["id"] = item``），注入器与 ``build_skill_attachment_hint`` 也都按
     ``os.path.join(settings.SKILLS_DIR, skill_id, "SKILL.md")`` 拼路径。
 
-    与"会话快照目录名"必须区分开：快照在用户工作区的 ``skills/`` 下，目录名是
-    ``sanitize(SKILL.md 的 name)``（冲突还会带 ``_1`` 后缀，见 workspace._sanitize_skill_dir_name /
-    _prune_stale_session_skills），跟技能 id 无关——因此那个位置按内容哈希清理，而不是按目录名。
-    这里只认平台技能根，且只比**第一段完整目录名**（不做前缀匹配），
-    ``alpha_1`` / 非 ASCII 目录名不会被 "alpha" 误伤。
+    与"沙箱技能副本目录名"必须区分开：``sandbox/skills-<令牌>/.seed`` 下的目录名由
+    AgentScope 按 SKILL.md 的 ``name`` 生成（历史会话快照曾用 ``sanitize(name)`` 且带
+    ``_1`` 后缀），跟技能 id 无关。这里只认平台技能根，且只比**第一段完整目录名**
+    （不做前缀匹配），``alpha_1`` / 非 ASCII 目录名不会被 "alpha" 误伤。
     """
     skills_root = get_platform_skills_root()
     if not skills_root:

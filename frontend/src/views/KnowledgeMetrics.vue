@@ -16,14 +16,14 @@
 
         <div class="flex items-center gap-3 flex-wrap">
           <!-- 统计区间：快捷项 + 日历任选，选完即生效（与 Token 统计、概览同一套控件） -->
-          <DateRangePicker v-model="dateRange" :max-days="MAX_RANGE_DAYS" @change="onRangeChange" />
+          <DateRangePicker v-model="dateRange" :max-days="MAX_RANGE_DAYS" quiet @change="onRangeChange" />
 
           <button
             type="button"
             aria-label="刷新数据"
             :aria-busy="loading"
             :disabled="loading"
-            class="inline-flex h-9 min-w-[38px] items-center justify-center px-2.5 sm:px-4 border border-gray-200 rounded-xl shadow-sm text-sm font-bold text-gray-700 bg-white hover:bg-gray-50 active:scale-95 transition-all disabled:opacity-50"
+            class="inline-flex h-9 min-w-[38px] items-center justify-center px-2.5 sm:px-4 border border-gray-200 rounded-xl shadow-sm text-sm font-bold text-gray-700 bg-white hover:bg-gray-50 opacity-[0.55] hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 active:scale-95 transition-all disabled:opacity-50"
             @click="refreshAllMetrics"
           >
             <svg

@@ -47,12 +47,13 @@
             v-model="dateRange"
             :max-days="90"
             :preset-keys="OVERVIEW_PRESET_KEYS"
+            quiet
             @change="onRangeChange"
           />
 
           <!-- 刷新 + 更多：与日期卡片同一套描边、圆角与高度（h-9 / rounded-xl / border-gray-200） -->
           <div ref="refreshMenuRef" class="relative flex">
-            <div class="flex h-9 items-stretch overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition-colors hover:border-primary/40 dark:border-slate-700 dark:bg-slate-900">
+            <div class="flex h-9 items-stretch overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm opacity-[0.55] hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-all hover:border-primary/40 dark:border-slate-700 dark:bg-slate-900">
               <button
                 type="button"
                 class="overview-refresh-btn flex items-center gap-1.5 px-2.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-800"

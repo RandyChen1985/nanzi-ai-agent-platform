@@ -236,6 +236,16 @@ def toggle_skill_enabled_in_file(skill_md_path: str, enabled: bool) -> bool:
 
         with open(skill_md_path, "w", encoding="utf-8") as f:
             f.write(new_content)
+        # 启用/禁用必须立刻生效：技能发现有 10 秒 TTL 缓存，不清的话禁用后的技能
+        # 还能被沙箱拉起来执行（缓存键只看目录 mtime，改文件内容不动它）。
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="toggle_skill_enabled")
+        except Exception:  # noqa: BLE001 - 缓存失效失败不该让开关写入回滚
+            pass
         return True
     except Exception:
         pass

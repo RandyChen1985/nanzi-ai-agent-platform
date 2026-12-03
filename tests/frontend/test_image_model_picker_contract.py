@@ -50,10 +50,12 @@ def test_zero_recognised_models_shows_guidance():
 
 
 def test_manual_input_is_still_allowed_with_a_warning():
-    """手填是最后出路，只提示不拦截。"""
+    """手填是最后出路，只提示不拦截；提示要指向对应的那条测试链路。"""
     source = _source()
     assert "if (!isImageModelId(target)) {" in source
-    assert "请用「测试生成」确认能出图" in source
+    assert "确认能出图" in source
+    # 改图模型要引导去「测试改图」：写死「测试生成」会让人在另一条链路上排错
+    assert "imageModelTargetKey.value === 'image_model_edit' ? '测试改图' : '测试生成'" in source
 
 
 def test_recognition_keywords_cover_common_image_models():

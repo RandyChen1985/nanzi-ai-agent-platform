@@ -14,12 +14,12 @@ import shlex
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable
+from typing import Any
 
 from app.services.ai.runtime.agentscope.build_progress import BuildStageTimer
 from app.services.ai.runtime.agentscope.tool_timeout import (
@@ -87,9 +87,6 @@ _WORKSPACE_TRACE_NOTE_LABELS: dict[str, str] = {
     "policy": "策略",
     "skills": "技能",
     "sandbox": "沙箱",
-    "copied": "新播种",
-    "refreshed": "换版",
-    "pruned": "清理",
 }
 #: 沙箱获取结果 → 摘要文案。
 _WORKSPACE_TRACE_SANDBOX_TEXT: dict[str, str] = {
@@ -100,13 +97,6 @@ _WORKSPACE_TRACE_SANDBOX_TEXT: dict[str, str] = {
 }
 #: 超过这个时长就以 WARNING 打一条带分解的日志（首 token 前的静默期要能追）。
 _WORKSPACE_PREPARE_SLOW_WARN_MS = 3000.0
-#: 会话技能播种时并发落盘的线程数。
-#:
-#: 技能之间没有任何依赖（目标目录在规划阶段就确定且互不相同），串行 copytree 纯属浪费：
-#: 实测 42 技能 / 252 文件 / 2.9MB（本机 APFS）串行 67ms → 2 线程 40ms → 4 线程 28ms；
-#: 再往上开反而被 IO 争用与 GIL 拖慢（8 线程 35ms），所以封在 4。技能包落在绑定挂载、
-#: 网络盘这类单文件延迟高的介质上时，并发收益比本机更大。
-_SKILL_COPY_MAX_WORKERS = 4
 
 
 @dataclass
@@ -395,6 +385,87 @@ def default_workspace_root() -> str:
     return os.path.abspath("data/agent_workspaces")
 
 
+#: 技能发现的进程内缓存 TTL。
+#:
+#: 发现一次要 scandir 技能库 + 逐个 SKILL.md 读 8KB 解析 frontmatter，而它在**每次**
+#: ``get_local_workspace`` 里都会跑（缓存命中也要跑，因为要拿 ``skill_paths`` 去核对
+#: 沙箱里的技能快照）。慢盘上（PVC / 网络盘）这一步实测能到 7 秒级，且每轮对话要走
+#: 两次（preflight 预热 + 构建段）。
+#:
+#: 取 5 秒而不是更长：管理员禁用技能后，沙箱里最多还能跑 5 秒旧集合——权限口径
+#: 上留个短窗口可以接受，但不宜再放大；5 秒仍足以覆盖「一轮里 preflight + 构建段」
+#: 的两次调用。写操作另有显式失效（见
+#: :func:`invalidate_skill_discovery_cache`），加上目录 mtime 参与缓存键，增删技能
+#: 是立刻生效的。
+_SKILL_DISCOVERY_TTL_SECONDS = 5.0
+
+_skill_discovery_cache: dict[tuple[Any, ...], tuple[float, list[str]]] = {}
+_skill_discovery_lock = threading.Lock()
+_skill_discovery_hits = 0
+_skill_discovery_misses = 0
+
+
+def invalidate_skill_discovery_cache(*, reason: str = "") -> None:
+    """技能库被写过之后调用：下一次发现必须重新扫盘。
+
+    没有它，禁用/启用技能后最多要等一个 TTL 才进沙箱——权限改动不该有这种延迟，
+    所以 ``toggle_skill_enabled_in_file`` 这类写入口会主动清一次。
+    """
+    global _skill_discovery_cache
+    with _skill_discovery_lock:
+        if _skill_discovery_cache:
+            logger.debug(
+                "[workspace] 技能发现缓存失效（%s），丢弃 %d 项",
+                reason or "未注明原因",
+                len(_skill_discovery_cache),
+            )
+        _skill_discovery_cache = {}
+
+
+def skill_discovery_cache_stats() -> dict[str, int]:
+    """命中率快照：排查「技能发现为什么慢」时比日志好使。"""
+    with _skill_discovery_lock:
+        return {
+            "hits": _skill_discovery_hits,
+            "misses": _skill_discovery_misses,
+            "entries": len(_skill_discovery_cache),
+        }
+
+
+def _dir_mtime_ns(path: str | None) -> int:
+    """目录 mtime（纳秒）；取不到按 0。
+
+    增删技能目录会改父目录 mtime，所以它进缓存键就等于「增删即失效」，
+    不必依赖写入口逐个记得清缓存。内容修改不动目录 mtime，由 TTL 与显式失效兜。
+    """
+    if not path:
+        return 0
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _skill_discovery_key(
+    *,
+    skills_root: str,
+    personal_dir: str | None,
+    skills_custom: bool,
+    allowlist: set[str] | None,
+    forbidden: set[str],
+) -> tuple[Any, ...]:
+    # 白名单/禁用集都参与键：同一进程里不同智能体的技能范围不同，缓存不能串。
+    return (
+        os.path.abspath(skills_root),
+        _dir_mtime_ns(skills_root),
+        personal_dir or "",
+        _dir_mtime_ns(personal_dir),
+        bool(skills_custom),
+        tuple(sorted(allowlist or ())),
+        tuple(sorted(forbidden)),
+    )
+
+
 def discover_platform_skill_paths(
     user_info: dict[str, Any] | None = None,
     *,
@@ -408,7 +479,12 @@ def discover_platform_skill_paths(
     personal skills are always appended (if enabled).
 
     forbidden_skill_ids 是权限侧的禁用集合：同样只作用于全局技能，个人技能不受影响。
+
+    结果带一个短 TTL 的进程内缓存（见 ``_SKILL_DISCOVERY_TTL_SECONDS``）：这个函数在
+    每次 ``get_local_workspace`` 都会被执行，慢盘上一次就要数秒。
     """
+    global _skill_discovery_hits, _skill_discovery_misses
+
     try:
         from app.core.config import settings
 
@@ -426,6 +502,54 @@ def discover_platform_skill_paths(
     if skills_custom:
         allowlist = {str(s).strip() for s in (allowed_global_skills or []) if str(s).strip()}
 
+    # 个人技能目录是纯路径推导（不读盘），提前算出来参与缓存键。
+    personal_dir: str | None = None
+    if user_info:
+        try:
+            from app.services.ai.skill_resolver import get_user_personal_skills_dir
+
+            personal_dir = get_user_personal_skills_dir(user_info) or None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[workspace] Failed to resolve personal skills dir: %s", exc)
+            personal_dir = None
+
+    cache_key = _skill_discovery_key(
+        skills_root=skills_root,
+        personal_dir=personal_dir,
+        skills_custom=skills_custom,
+        allowlist=allowlist,
+        forbidden=forbidden,
+    )
+    now = time.monotonic()
+    with _skill_discovery_lock:
+        cached = _skill_discovery_cache.get(cache_key)
+        if cached is not None and now - cached[0] < _SKILL_DISCOVERY_TTL_SECONDS:
+            _skill_discovery_hits += 1
+            # 拷贝一份再返回：调用方（沙箱快照核对、提示词拼装）可能就地改这个列表，
+            # 缓存里那份不能被带着变。
+            return list(cached[1])
+        _skill_discovery_misses += 1
+
+    paths = _scan_skill_paths(
+        skills_root=skills_root,
+        personal_dir=personal_dir,
+        allowlist=allowlist,
+        forbidden=forbidden,
+    )
+
+    with _skill_discovery_lock:
+        _skill_discovery_cache[cache_key] = (now, list(paths))
+    return paths
+
+
+def _scan_skill_paths(
+    *,
+    skills_root: str,
+    personal_dir: str | None,
+    allowlist: set[str] | None,
+    forbidden: set[str],
+) -> list[str]:
+    """真正的扫盘逻辑：与加缓存前逐行一致，单独拆出来便于缓存层包在外面。"""
     paths: list[str] = []
     from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter
 
@@ -458,27 +582,23 @@ def discover_platform_skill_paths(
         paths.append(os.path.abspath(entry.path))
 
     # 追加用户个人技能路径
-    if user_info:
+    if personal_dir and os.path.isdir(personal_dir):
         try:
-            from app.services.ai.skill_resolver import get_user_personal_skills_dir
+            # 个人技能源需兼容历史遗留的 .seed 布局：否则这些技能不会进入
+            # skill_paths，AgentScope 既不会预铺、也不会把它们注入模型上下文
+            # （比"列表为空"更严重——模型会以为自己没有这个技能）。
+            from app.services.ai.skill_resolver import iter_personal_skill_dirs
 
-            personal_dir = get_user_personal_skills_dir(user_info)
-            if personal_dir and os.path.isdir(personal_dir):
-                # 个人技能源需兼容历史遗留的 .seed 布局：否则这些技能不会进入
-                # skill_paths，AgentScope 既不会预铺、也不会把它们注入模型上下文
-                # （比"列表为空"更严重——模型会以为自己没有这个技能）。
-                from app.services.ai.skill_resolver import iter_personal_skill_dirs
-
-                for entry, skill_dir in iter_personal_skill_dirs(personal_dir):
-                    skill_md = os.path.join(skill_dir, "SKILL.md")
-                    if not os.path.isfile(skill_md):
-                        continue
-                    meta = parse_skill_frontmatter(entry, skill_md)
-                    if not is_skill_enabled(meta):
-                        continue
-                    abs_path = os.path.abspath(skill_dir)
-                    if abs_path not in paths:
-                        paths.append(abs_path)
+            for entry, skill_dir in iter_personal_skill_dirs(personal_dir):
+                skill_md = os.path.join(skill_dir, "SKILL.md")
+                if not os.path.isfile(skill_md):
+                    continue
+                meta = parse_skill_frontmatter(entry, skill_md)
+                if not is_skill_enabled(meta):
+                    continue
+                abs_path = os.path.abspath(skill_dir)
+                if abs_path not in paths:
+                    paths.append(abs_path)
         except Exception as exc:
             logger.debug("[workspace] Failed to load personal skill paths: %s", exc)
 
@@ -761,1009 +881,16 @@ def _resolve_identity_user_id(user_info: dict | None) -> Any:
     return info.get("u_id_val") or info.get("id") or info.get("user_id") or info.get("uid")
 
 
-def _sanitize_skill_dir_name(name: str) -> str:
-    """Replicate AgentScope's ``_sanitize_dir_name`` for pre-seeded layout.
-
-    Allowed characters: ASCII letters/digits/underscore (``\\w``), CJK
-    unified ideographs (一-鿿), and hyphens. Everything else becomes ``_``.
-    Must stay byte-for-byte identical to the third-party implementation so
-    the pre-seeded directory names match what AgentScope would produce.
-    """
-    return re.sub(r"[^\w一-鿿-]", "_", name)
-
 
 def _hardlink_or_copy2(src: str, dst: str) -> None:
     """copytree ``copy_function``: always a real copy.
 
-    历史上这里优先 ``os.link``（硬链接），让 400+ 个会话共享同一份物理文件以节省磁盘。
-    但会话 workdir 位于**用户私有可写根**内，而硬链接与源技能共享 inode：模型或用户对
-    会话副本的 ``Write`` / ``Edit`` / ``Bash >`` 会直接改写**平台技能源文件**，影响所有用户。
-    只读约定挡不住同 inode 的写入，因此改为真实复制（``copy2``，保留 mtime）。
-    代价是每会话一份物理副本、磁盘占用上升——这是为正确性付出的、已确认接受的代价。
+    用于沙箱技能副本（``sandbox/skills-<令牌>`` 的分区同步）：副本必须与公共技能源
+    断开 inode。早年这里优先 ``os.link``，而硬链接与源技能共享 inode，沙箱内对副本的
+    写入会顺着 inode 改到**平台技能源文件**、影响所有用户。只读约定挡不住同 inode 的
+    写入，因此改为真实复制（``copy2``，保留 mtime）。
     """
     shutil.copy2(src, dst)
-
-
-def _forbidden_skill_hashes(forbidden_skill_ids: Iterable[str] | None) -> set[str]:
-    """被禁技能在会话快照里的内容哈希指纹。
-
-    为什么以**禁用集合**为权威、而不是"当前请求可用的技能集合"：``workdir`` 是会话级
-    共享的，而 ``skills_fp`` 是按智能体区分的（cache_key 含它），同一个会话里不同智能体
-    各有自己的可用集合。拿当前请求的可用集合去删共享目录，会把**别的智能体**铺好的技能
-    一起删掉（已实际发生过的缺陷）。禁用集合才是本功能真正要清的目标。
-
-    源目录已不存在的技能直接跳过——拿不到指纹时宁可留着，也不能猜着删。
-    """
-    hashes: set[str] = set()
-    try:
-        from app.core.config import settings
-
-        root = getattr(settings, "SKILLS_DIR", None)
-    except Exception:
-        return hashes
-    if not root:
-        return hashes
-    for skill_id in forbidden_skill_ids or ():
-        skill_id = str(skill_id).strip()
-        if not skill_id:
-            continue
-        try:
-            with open(os.path.join(root, skill_id, "SKILL.md"), "rb") as fh:
-                content = fh.read().decode("utf-8")
-        except Exception as exc:
-            logger.warning("[workspace] Cannot hash forbidden skill %s for pruning: %s", skill_id, exc)
-            continue
-        hashes.add(hashlib.sha256(content.encode("utf-8")).hexdigest())
-    return hashes
-
-
-def _personal_skill_hash_index(user_info: dict | None) -> dict[str, set[str]]:
-    """当前用户**启用中**的个人技能：``技能 id -> {SKILL.md 内容哈希}``。
-
-    用途见 :func:`_entry_is_forbidden`：账本里只记了 ``skill_id``，而个人技能可以与公共
-    技能同名（产品口径是"禁的是平台发布的那一份，用户自建的同名技能照旧可用"）。要判断
-    某条账本记录是不是"同 id 的个人副本"，只能拿内容哈希比：个人副本的哈希正常情况下就
-    与平台那一份不同，被禁/改版之后更不会相等。
-
-    只收**启用中**的个人技能：个人技能自己写了 ``enabled: false`` 时同样不该被这个保护伞
-    留下（沙箱侧靠 ``skill_paths`` 过滤，这里靠哈希索引过滤）。
-    """
-    hashes: dict[str, set[str]] = {}
-    if not user_info:
-        return hashes
-    try:
-        from app.services.ai.skill_resolver import (
-            get_user_personal_skills_dir,
-            iter_personal_skill_dirs,
-        )
-
-        personal_dir = get_user_personal_skills_dir(user_info)
-        if not personal_dir or not os.path.isdir(personal_dir):
-            return hashes
-        from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter
-
-        for entry, skill_dir in iter_personal_skill_dirs(personal_dir):
-            skill_md = os.path.join(skill_dir, "SKILL.md")
-            if not os.path.isfile(skill_md):
-                continue
-            if not is_skill_enabled(parse_skill_frontmatter(entry, skill_md)):
-                continue
-            with open(skill_md, "rb") as fh:
-                content = fh.read().decode("utf-8", errors="ignore")
-            key = str(entry).strip()
-            if key:
-                hashes.setdefault(key, set()).add(
-                    hashlib.sha256(content.encode("utf-8")).hexdigest()
-                )
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("[workspace] Failed to index personal skills for pruning: %s", exc)
-        return {}
-    return hashes
-
-
-def _disabled_platform_skill_ids(skill_ids: Iterable[str]) -> set[str]:
-    """给定 id 里，被管理端 ``enabled: false`` 禁用的**公共**技能。
-
-    管理端「禁用」改的是 SKILL.md 的 frontmatter，**不进**权限禁用集合
-    （``forbidden_skills``），因此只看权限集合的清理路径完全看不到它：沙箱侧靠公共技能库
-    内容指纹失效能修掉，但宿主会话目录（``<workdir>/skills/.seed``）里的旧副本会一直留着，
-    模型用 Read/Glob 以相对路径就能读到。这里把两种"禁用"渠道合成同一个「对任何智能体都
-    不可用」的判据。
-
-    只解析调用方给的 id（通常就是会话账本里那几个），不做全库扫描。
-    """
-    disabled: set[str] = set()
-    wanted = {str(item).strip() for item in (skill_ids or ()) if str(item).strip()}
-    if not wanted:
-        return disabled
-    try:
-        from app.core.config import settings
-
-        root = getattr(settings, "SKILLS_DIR", None)
-    except Exception:  # noqa: BLE001
-        return disabled
-    if not root:
-        return disabled
-    from app.utils.skill_metadata import is_skill_enabled, parse_skill_frontmatter
-
-    for skill_id in wanted:
-        skill_md = os.path.join(str(root), skill_id, "SKILL.md")
-        if not os.path.isfile(skill_md):
-            continue
-        try:
-            if not is_skill_enabled(parse_skill_frontmatter(skill_id, skill_md)):
-                disabled.add(skill_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("[workspace] Failed to read enabled state of %s: %s", skill_id, exc)
-    return disabled
-
-
-def _entry_is_forbidden(
-    entry: Any,
-    forbidden_ids: set[str],
-    *,
-    personal_hashes: dict[str, set[str]] | None = None,
-) -> bool:
-    """索引条目是否**确定**属于被禁的公共技能。
-
-    只按内容哈希判定会连坐个人技能：把平台技能目录逐字节复制成个人技能后哈希相同，
-    那个会话快照会被静默删除，而产品口径是"禁的是平台发布的那一份"、个人技能照旧可用。
-    索引里记了来源 ``skill_id`` 就按 id 复核；旧索引没有该字段时退回哈希判定，
-    行为与改动前保持一致（不会因为升级而漏清理）。
-
-    ``personal_hashes``（见 :func:`_personal_skill_hash_index`）给出"同 id 的个人副本"的
-    内容哈希：命中就**不算**被禁。**判定以 id 为权威、内容哈希只用于区分来源**——此前要求
-    "账本哈希 == 该技能当前文件的哈希"才是被禁，于是"技能内容改过之后才禁用"永远清不掉
-    （账本记的是播种时的哈希，两侧对不上），会话里会永久残留一份可读的被禁技能。
-    """
-    if not forbidden_ids:
-        return False
-    entry = entry or {}
-    recorded = str(entry.get("skill_id") or "").strip()
-    if not recorded:
-        return True
-    if recorded not in forbidden_ids:
-        return False
-    entry_hash = str(entry.get("hash") or "")
-    if entry_hash and entry_hash in (personal_hashes or {}).get(recorded, set()):
-        return False
-    return True
-
-
-def _prune_stale_session_skills(
-    skill_root: str,
-    index_path: str,
-    forbidden_hashes: set[str] | None,
-    unavailable_skill_ids: Iterable[str] | None = None,
-    *,
-    personal_hashes: dict[str, set[str]] | None = None,
-) -> int:
-    """清理会话技能快照里**已不可用**的技能，返回清理条数。
-
-    权限可以在进程存活期间被收紧，而"权限收紧之前"铺好的技能会一直留在会话目录里，
-    agent 直接读文件就绕过了禁用。这里的 ``unavailable_skill_ids`` 是「对任何智能体都
-    不可用」的公共技能 id 集合，由调用方合成两条渠道：
-
-    * 权限禁用集合（``forbidden_skills``，用户级 + 角色级）；
-    * 管理端 ``enabled: false``（frontmatter）——见 :func:`_disabled_platform_skill_ids`。
-
-    **判定以来源 id 为权威**：账本里记了 ``skill_id``（= 源目录 basename）就按 id 删，
-    内容哈希只用来区分"同 id 的个人副本"（见 :func:`_entry_is_forbidden`）。早期实现要求
-    "账本哈希 == 该技能**当前**文件哈希"，于是「内容改过之后才禁用」两侧永远对不上，
-    会话里会永久残留一份可读的被禁技能；反过来只认哈希也会因为改名/改版而漏清。
-    老账本（无 ``skill_id``）没有来源信息，只能退回内容哈希判定，与改动前一致。
-
-    ``forbidden_hashes`` 为空时**不再直接返回 0**：来源 id 已知的条目不需要哈希也能清
-    （源文件暂时读不出来时尤其重要）。两条依据都为空才什么都不做。
-    """
-    unavailable_ids = {
-        str(skill_id).strip()
-        for skill_id in (unavailable_skill_ids or ())
-        if str(skill_id).strip()
-    }
-    if not forbidden_hashes and not unavailable_ids:
-        return 0
-
-    try:
-        with open(index_path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except Exception as exc:
-        logger.warning("[workspace] Failed to read session skills ledger for pruning: %s", exc)
-        return 0
-
-    stored = data.get("skills")
-    if not isinstance(stored, dict):
-        return 0
-
-    stale = []
-    for dir_name, entry in stored.items():
-        if not _entry_is_forbidden(
-            entry, unavailable_ids, personal_hashes=personal_hashes
-        ):
-            continue
-        # 老账本没有 skill_id：只能退回内容哈希判定（与改动前一致）
-        if not str((entry or {}).get("skill_id") or "").strip():
-            entry_hash = str((entry or {}).get("hash") or "")
-            if entry_hash not in (forbidden_hashes or set()):
-                continue
-        stale.append(dir_name)
-    if not stale:
-        return 0
-
-    for dir_name in stale:
-        shutil.rmtree(os.path.join(skill_root, dir_name), ignore_errors=True)
-        stored.pop(dir_name, None)
-
-    # 账本必须同步，否则下次播种会以为内容仍在而跳过复制，留下悬空条目
-    try:
-        data["skills"] = stored
-        with open(index_path, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False)
-    except Exception as exc:
-        logger.warning("[workspace] Failed to sync session skills ledger after pruning: %s", exc)
-
-    logger.info("[workspace] Pruned %d unavailable session skill(s): %s", len(stale), stale)
-    return len(stale)
-
-
-def _prune_removed_session_skills(
-    skill_root: str,
-    skills: dict[str, dict[str, str]],
-    current_skill_ids: set[str],
-    *,
-    source_roots: Iterable[str] | None = None,
-) -> list[str]:
-    """清理会话技能快照里**来源目录确实已不存在**的技能，返回被清理的目录名。
-
-    播种逻辑只做「新增/改版」，从不删：公共技能被删除（或下架）之后，旧副本会一直留在
-    会话的 ``.seed`` 里，模型一个 ``ls`` 就能读到甚至执行——平台侧已经认为「这个技能
-    不存在」，会话目录里却还在。这里按账本里的 ``skill_id``（= 来源目录 basename）判断
-    来源是否还在。
-
-    **判据刻意不是「不在本次可用集合里」**（那是上一版实现，被现有契约测试否掉）：
-    同一会话里不同智能体各有自己的可用集合，窄白名单那次播种绝不能删掉别的智能体铺下的
-    技能（``test_preseed_does_not_delete_another_agents_skills_in_the_same_session``）。
-    因此只有「既不在本次可用集合里、**且**在所有已知技能源根下都找不到」才删——真正被
-    删除的技能落在这里，白名单收窄与源目录暂时读不到都不会。
-
-    只动**账本里登记过**的条目：``.seed`` 下未登记的目录可能来自别处（历史数据或
-    人工放置），不属于本函数的职责范围，宁可不删。``skill_id`` 缺失的老账本条目同样
-    跳过——无法判断来源就不能删。
-
-    ``current_skill_ids`` 为空集表示"本次没有可用集合可参考"（缓存命中路径就是这种情形：
-    那里只拿到了会话，没有该智能体的白名单），此时**只按来源是否存在**判定——删一个条目
-    仍然要求它在所有已知技能源根下都找不到，因此不会误伤同会话里别的智能体的技能。
-    """
-    if not skills:
-        # 没有任何账本条目时一律不动。
-        return []
-    roots = [
-        str(root)
-        for root in (source_roots or ())
-        if root and os.path.isdir(str(root))
-    ]
-    if not roots:
-        return []
-
-    def _source_exists(skill_id: str) -> bool:
-        for root in roots:
-            # 来源目录**存在**即算"技能仍在"：SKILL.md 暂时读不到（正在复制、IO 抖动、
-            # 权限位异常）时宁可留着等下次再判，也不能把会话副本误删成"技能消失"。
-            # 真正被删除的技能连目录都不会剩（删除路径走 rmtree）。
-            if os.path.isdir(os.path.join(root, skill_id)):
-                return True
-            # 个人技能源可能仍是历史 ``.seed`` 布局（见 skill_resolver.iter_personal_skill_dirs）
-            if os.path.isdir(
-                os.path.join(root, SANDBOX_SKILL_SEED_DIR_NAME, skill_id)
-            ):
-                return True
-        return False
-
-    stale = []
-    for dir_name, entry in skills.items():
-        skill_id = str((entry or {}).get("skill_id") or "").strip()
-        if not skill_id:
-            continue
-        if current_skill_ids and skill_id in current_skill_ids:
-            continue
-        if _source_exists(skill_id):
-            continue
-        stale.append(dir_name)
-    if not stale:
-        return []
-    for dir_name in stale:
-        shutil.rmtree(os.path.join(skill_root, dir_name), ignore_errors=True)
-        skills.pop(dir_name, None)
-    logger.info(
-        "[workspace] Pruned %d session skill(s) whose source disappeared: %s",
-        len(stale),
-        stale,
-    )
-    return stale
-
-
-def _session_skill_source_roots(user_info: dict | None) -> list[str]:
-    """会话技能快照的可能来源根：平台公共技能库 + 当前用户的个人技能库。
-
-    用于判断"账本里这条记录的来源还在不在"（见 :func:`_prune_removed_session_skills`）。
-    只列**存在**的目录——任何根都读不到时那个函数会直接放弃清理，宁可少清一次。
-    """
-    roots: list[str] = []
-    try:
-        from app.core.config import settings
-
-        skills_dir = getattr(settings, "SKILLS_DIR", None)
-        if skills_dir and os.path.isdir(str(skills_dir)):
-            roots.append(str(skills_dir))
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("[workspace] Failed to resolve platform skills root: %s", exc)
-    try:
-        from app.utils.fs_access import get_platform_skills_root
-
-        platform_root = get_platform_skills_root()
-        if platform_root and os.path.isdir(str(platform_root)):
-            roots.append(str(platform_root))
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("[workspace] Failed to resolve platform skills root: %s", exc)
-    if user_info:
-        try:
-            from app.services.ai.skill_resolver import get_user_personal_skills_dir
-
-            personal_dir = get_user_personal_skills_dir(user_info)
-            if personal_dir and os.path.isdir(str(personal_dir)):
-                roots.append(str(personal_dir))
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("[workspace] Failed to resolve personal skills root: %s", exc)
-    # 去重但保持顺序
-    return list(dict.fromkeys(roots))
-
-
-def _prune_removed_session_skills_from_ledger(
-    workdir: str, index_path: str, user_info: dict | None
-) -> int:
-    """缓存命中路径上的"来源已消失"清理（配合 :func:`_prune_removed_session_skills`）。
-
-    为什么必须在这条路径上也清：工作区缓存命中时**不会**走播种逻辑，而"删除/下架技能"
-    既不进权限禁用集合、也不改会话目录，于是源目录已消失的技能会永久留在会话 ``.seed``
-    里（模型 `Glob("**/SKILL.md")` 就能翻出来）。判据只有一条——来源目录在所有已知技能
-    源根下都不存在，因此不需要该智能体的白名单（传空集合即可）。
-    """
-    try:
-        with open(index_path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except Exception as exc:
-        logger.debug("[workspace] Failed to read session skills ledger: %s", exc)
-        return 0
-    skills = data.get("skills")
-    if not isinstance(skills, dict):
-        return 0
-    roots = _session_skill_source_roots(user_info)
-    if not roots:
-        return 0
-    removed = _prune_removed_session_skills(
-        _session_skill_seed_dir(workdir),
-        skills,
-        set(),
-        source_roots=roots,
-    )
-    if not removed:
-        return 0
-    try:
-        data["skills"] = skills
-        with open(index_path, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False)
-    except Exception as exc:
-        logger.warning(
-            "[workspace] Failed to sync session skills ledger after removal pruning: %s", exc
-        )
-    return len(removed)
-
-
-async def _prune_forbidden_session_skills(workdir: str, user_info: dict | None) -> None:
-    """在工作区缓存命中时也清一次会话快照里已不可用的技能。
-
-    工作区缓存的 key 是 ``workdir::skills_fp::policy``，命中即直接 return，不会走播种逻辑；
-    而权限可以在进程存活期间被收紧，于是"禁用前铺好的快照"会一直留在磁盘上，被 Read/Glob
-    或 Bash 直接读到——禁用形同虚设。这里补上这一半，覆盖三种"平台已认为不可用"：
-
-    ① 权限禁用（``forbidden_skills``，用户级 + 角色级）；
-    ② 管理端 ``enabled: false``（frontmatter，不进权限集合，原先完全漏掉）；
-    ③ 来源目录已被删除/下架（原先只有播种路径会清，缓存命中时永久残留）。
-    """
-    skill_root = _session_skill_seed_dir(workdir)
-    index_path = _session_skills_ledger_path(workdir)
-    legacy_index_path = _legacy_session_skills_index_path(workdir)
-    if not os.path.isfile(index_path) and not os.path.isfile(legacy_index_path):
-        return
-    prune_index_path = index_path if os.path.isfile(index_path) else legacy_index_path
-    # ③ 与权限无关，先做：即便权限查询失败也不影响"源已删除"这条硬事实。
-    # 这里到函数末尾全是同步磁盘 IO（读账本、删副本、走目录），放在协程里会卡住
-    # 整个 worker 的事件循环——缓存命中路径每轮都会走到，所以一律放线程里。
-    await asyncio.to_thread(
-        _prune_removed_session_skills_from_ledger,
-        workdir,
-        prune_index_path,
-        user_info,
-    )
-    try:
-        from app.services.ai.skills.policy import get_forbidden_skill_ids
-
-        forbidden_skill_ids = await get_forbidden_skill_ids(_resolve_identity_user_id(user_info))
-    except Exception as exc:
-        logger.warning("[workspace] Failed to resolve forbidden skills for pruning: %s", exc)
-        forbidden_skill_ids = set()
-    # ② 管理端禁用只解析账本里出现过的 id，不做全库扫描
-    ledger_ids = await asyncio.to_thread(_read_session_skills_ledger, workdir)
-    unavailable_ids = {
-        str(item).strip() for item in (forbidden_skill_ids or ()) if str(item).strip()
-    }
-    unavailable_ids |= await asyncio.to_thread(
-        _disabled_platform_skill_ids,
-        [
-            str((entry or {}).get("skill_id") or "").strip()
-            for entry in ledger_ids.values()
-        ],
-    )
-    if not unavailable_ids:
-        return
-
-    def _prune_sync() -> int:
-        """同步清理：哈希索引进线程里现算，别在主线程读一遍目录。"""
-        return _prune_stale_session_skills(
-            skill_root,
-            prune_index_path,
-            _forbidden_skill_hashes(unavailable_ids),
-            unavailable_ids,
-            personal_hashes=_personal_skill_hash_index(user_info),
-        )
-
-    await asyncio.to_thread(_prune_sync)
-    await asyncio.to_thread(_prune_session_skill_partitions, workdir)
-
-
-def _session_skill_seed_dir(workdir: str) -> str:
-    """平台维护的技能快照目录：AgentScope 的 seed 模板（``<workdir>/skills/.seed``）。
-
-    平台刻意**只维护 seed**、不写平铺技能：平铺会触发 AgentScope 的
-    ``_migrate_skill_layout``，它每次 ``initialize()`` 把平铺搬进 ``.seed`` 的同时还会吃掉
-    平台的账本，两边来回打架。seed 非空时 ``_setup_skills`` 直接跳过、迁移也无事可做。
-    """
-    return os.path.join(workdir, "skills", SANDBOX_SKILL_SEED_DIR_NAME)
-
-
-def _session_skills_ledger_path(workdir: str) -> str:
-    return os.path.join(workdir, SESSION_SKILLS_LEDGER_NAME)
-
-
-def _legacy_session_skills_index_path(workdir: str) -> str:
-    return os.path.join(workdir, "skills", LEGACY_SESSION_SKILLS_INDEX_NAME)
-
-
-def _read_session_skills_ledger(workdir: str) -> dict[str, dict[str, str]]:
-    """读平台账本；老会话的账本仍在 ``skills/.skills``（读取回退，不丢已铺技能）。"""
-    for path in (
-        _session_skills_ledger_path(workdir),
-        _legacy_session_skills_index_path(workdir),
-    ):
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except FileNotFoundError:
-            continue
-        except Exception as exc:
-            logger.warning("[workspace] Failed to parse session skills ledger %s: %s", path, exc)
-            continue
-        stored = data.get("skills")
-        if isinstance(stored, dict):
-            return {
-                str(dir_name): {
-                    "hash": str(entry.get("hash", "")),
-                    "skill_name": str(entry.get("skill_name", "")),
-                    # 保留来源技能 id（旧账本没有这个字段，读取时为 ""）
-                    "skill_id": str(entry.get("skill_id", "")),
-                }
-                for dir_name, entry in stored.items()
-                if isinstance(entry, dict)
-            }
-    return {}
-
-
-def _is_agentscope_skill_partition(skills_dir: str, entry: str) -> bool:
-    """``skills/<entry>`` 是否是 AgentScope 装备出来的分区（带它自己的 ``.index``）。"""
-    return os.path.isfile(os.path.join(skills_dir, entry, ".index"))
-
-
-def _migrate_flat_session_skills(workdir: str) -> int:
-    """把老会话的平铺技能搬进 ``.seed``（由平台自己完成 AgentScope 的迁移）。
-
-    平铺目录会让 AgentScope 每次 ``initialize()`` 都搬一次，并在搬的同时丢弃平台的账本；
-    平台先搬完，它的迁移就无事可做。目录名保持不变（``_1`` 之类的区分继续有效）。
-    """
-    skills_dir = os.path.join(workdir, "skills")
-    if not os.path.isdir(skills_dir):
-        return 0
-    seed_dir = _session_skill_seed_dir(workdir)
-    moved = 0
-    for entry in sorted(os.listdir(skills_dir)):
-        if entry.startswith(".") or _is_agentscope_skill_partition(skills_dir, entry):
-            continue
-        path = os.path.join(skills_dir, entry)
-        if not os.path.isdir(path) or not os.path.isfile(os.path.join(path, "SKILL.md")):
-            continue
-        os.makedirs(seed_dir, exist_ok=True)
-        target = os.path.join(seed_dir, entry)
-        try:
-            if os.path.exists(target):
-                # seed 里已有同名条目（平台新铺过）：以 seed 为准，丢掉旧平铺副本
-                shutil.rmtree(path)
-            else:
-                shutil.move(path, target)
-            moved += 1
-        except OSError as exc:
-            logger.warning("[workspace] Failed to move flat session skill %s: %s", path, exc)
-    if moved:
-        logger.info("[workspace] Migrated %d flat session skill(s) into %s", moved, seed_dir)
-    return moved
-
-
-def _prune_session_skill_partitions(workdir: str) -> int:
-    """删掉过期的 AgentScope 分区（含其 ``.index``）。
-
-    分区是 ``.seed`` 的整份副本，seed 一变它就过期。当前生产没有任何调用方读取技能清单
-    （见 ``tests/ai/runtime/test_agentscope_workspace_toolkit.py`` 的防回归契约），删掉只省
-    磁盘；若将来接回清单，AgentScope 会在 ``list_skills()`` 的 reconcile 里重新装备。
-    """
-    skills_dir = os.path.join(workdir, "skills")
-    if not os.path.isdir(skills_dir):
-        return 0
-    removed = 0
-    for entry in sorted(os.listdir(skills_dir)):
-        if entry.startswith(".") or not _is_agentscope_skill_partition(skills_dir, entry):
-            continue
-        try:
-            shutil.rmtree(os.path.join(skills_dir, entry))
-            removed += 1
-        except OSError as exc:
-            logger.warning("[workspace] Failed to drop stale skill partition %s: %s", entry, exc)
-    if removed:
-        logger.info("[workspace] Dropped %d stale session skill partition(s)", removed)
-    return removed
-
-
-def _same_origin_skill_dir(
-    existing: dict[str, dict[str, str]], skill_id: str
-) -> str | None:
-    """在索引里找同一个来源技能（``skill_id``）已占用的目录名。
-
-    索引里的 ``skill_id`` 是后加的字段，老会话没有（读到空串）——那种情况只能走
-    「新技能」分支，靠 ``--prune-stale`` 之类的清理重建，而不是在这里猜。
-    """
-    if not skill_id:
-        return None
-    for dir_name, entry in existing.items():
-        if entry.get("skill_id") == skill_id:
-            return dir_name
-    return None
-
-
-@dataclass(frozen=True)
-class _SkillCopyTask:
-    """一条待落盘的技能拷贝任务（串行规划的产物，交给线程池并发执行）。
-
-    ``kind`` 只有两种，对应 :func:`_preseed_session_skills` 原本的两条分支：
-
-    * ``new``——账本里没有这个来源，拷进新目录 ``dest_path``；
-    * ``refresh``——同源技能改版，``dest_path`` 是它原来的目录，先清空再覆盖，
-      这样旧副本不会被留成 ``<name>_1``。
-    """
-
-    kind: str
-    skill_path: str
-    dest_path: str
-    dir_name: str
-    skill_hash: str
-    skill_id: str
-    #: 面向模型的展示名（``new`` 写进账本；``refresh`` 沿用账本里的旧值）。
-    skill_name: str
-    #: ``refresh`` 时要先从哈希集合里摘掉的旧内容哈希。
-    old_hash: str = ""
-
-
-def _materialize_skill_copy(task: _SkillCopyTask) -> str | None:
-    """执行一条技能落盘任务；成功返回 ``None``，失败返回原因字符串。
-
-    不在这里打日志/改账本：线程池里的 worker 只做磁盘动作，判定与记账留给调用方串行做，
-    这样「某个技能失败」不会污染其它任务的账本更新。
-    """
-    try:
-        if task.kind == "refresh":
-            # 先拷进同级隐藏临时目录再交换，确保 copytree 中途失败时旧副本完好无损：
-            # 否则先 rmtree 再 copytree 失败，账本还留着旧 hash、磁盘目录却已清空，
-            # 下次命中旧 hash 会被永久跳过、技能彻底消失。
-            parent_dir = os.path.dirname(task.dest_path)
-            suffix = uuid.uuid4().hex[:8]
-            staging_path = os.path.join(parent_dir, f".refresh_tmp_{task.dir_name}_{suffix}")
-            backup_path = os.path.join(parent_dir, f".refresh_old_{task.dir_name}_{suffix}")
-            try:
-                shutil.copytree(
-                    task.skill_path,
-                    staging_path,
-                    copy_function=_hardlink_or_copy2,
-                    dirs_exist_ok=False,
-                )
-            except Exception:
-                shutil.rmtree(staging_path, ignore_errors=True)
-                raise
-
-            moved_old = False
-            try:
-                if os.path.lexists(task.dest_path):
-                    os.rename(task.dest_path, backup_path)
-                    moved_old = True
-                os.rename(staging_path, task.dest_path)
-            except Exception:
-                shutil.rmtree(staging_path, ignore_errors=True)
-                if moved_old and not os.path.lexists(task.dest_path) and os.path.lexists(backup_path):
-                    try:
-                        os.rename(backup_path, task.dest_path)
-                    except OSError:
-                        pass
-                raise
-            if moved_old:
-                if os.path.isdir(backup_path) and not os.path.islink(backup_path):
-                    shutil.rmtree(backup_path, ignore_errors=True)
-                else:
-                    try:
-                        os.remove(backup_path)
-                    except OSError:
-                        pass
-            return None
-
-        shutil.copytree(
-            task.skill_path,
-            task.dest_path,
-            copy_function=_hardlink_or_copy2,
-            dirs_exist_ok=False,
-        )
-    except Exception as exc:  # noqa: BLE001
-        return str(exc) or exc.__class__.__name__
-    return None
-
-
-def _materialize_skill_copies(tasks: list[_SkillCopyTask]) -> list[str | None]:
-    """并发执行规划好的技能落盘，返回与 ``tasks`` 等长的失败原因列表。
-
-    单个技能失败不影响其它技能——与串行实现的 per-skill ``try/except`` 语义一致。
-    """
-    if not tasks:
-        return []
-    workers = min(_SKILL_COPY_MAX_WORKERS, len(tasks))
-    if workers <= 1:
-        return [_materialize_skill_copy(task) for task in tasks]
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="skill-seed") as pool:
-        return list(pool.map(_materialize_skill_copy, tasks))
-
-
-def _preseed_session_skills(
-    workdir: str,
-    skill_paths: list[str],
-    forbidden_skill_ids: Iterable[str] | None = None,
-    user_info: dict | None = None,
-) -> dict[str, int]:
-    """把平台技能快照铺进 ``<workdir>/skills/.seed``（AgentScope 的 seed 模板）。
-
-    返回本次的统计（``total`` / ``copied`` / ``refreshed`` / ``pruned`` / ``removed``）：
-    这段是**每会话一份真实副本**的同步磁盘 IO，是「工作区准备」忽快忽慢的主要变量之一，
-    没有这些数字就只能靠猜。调用方（:func:`get_local_workspace`）把它放线程里跑并把
-    统计带进 :class:`WorkspacePrepareTrace`。
-
-    AgentScope 自己的复制机制（``LocalWorkspace.initialize`` 逐个 ``copytree``
-    ``skill_paths``）在这里**必须被绕开**：它只按自己那份 ``.seed/.index`` 里的 hash
-    判断"已存在"，而平台不写那个文件（平台账本在会话根），于是它会认为快照是空的、把
-    同一批技能再完整复制一遍——目录名被平台占着就改名 ``<name>_1``，每个会话的技能
-    目录与字节数因此翻倍。做法是平台**直接维护 ``.seed``** 并让调用方构造
-    ``LocalWorkspace(skill_paths=[])``；沙箱侧 ``_setup_skills`` 另有一道"seed 非空即
-    跳过"，两边都不会重复铺。
-
-    平台账本放在会话根（``<workdir>/.session_skills.json``）而不是 ``skills/`` 里：后者会被
-    AgentScope 当成技能条目处理（``.skills`` 就曾被它的迁移逻辑吃掉）。
-
-    幂等：每次调用都按内容哈希做差集，只有新增/改版技能会被复制进来；老会话的平铺布局由
-    ``_migrate_flat_session_skills`` 一次性搬进 ``.seed``。
-
-    同源改版就地替换：技能按来源 id（账本里的 ``skill_id``）匹配，改版时复用原目录名，而不是
-    把旧副本留成 ``<name>_1``。
-
-    隔离：播种始终做真实复制（见 ``_hardlink_or_copy2``）。早年用硬链接共享 inode，从会话副本
-    写入会顺着 inode 改到平台技能源、影响所有用户；省下的磁盘不值得这个代价。
-
-    技能一变，AgentScope 已装备的分区副本就过期了，平台顺手删掉它（见
-    ``_prune_session_skill_partitions``）：当前生产没有任何调用方读技能清单，删掉只省磁盘，
-    将来接回时 AgentScope 会自己重新装备。
-    """
-    seed_dir = _session_skill_seed_dir(workdir)
-    index_path = _session_skills_ledger_path(workdir)
-    legacy_index_path = _legacy_session_skills_index_path(workdir)
-    # 账本还在老位置（skills/.skills）就顺手搬过来——留在那儿迟早被 AgentScope 的迁移吃掉。
-    ledger_moved = os.path.isfile(legacy_index_path) and not os.path.isfile(index_path)
-    migrated = _migrate_flat_session_skills(workdir)
-    os.makedirs(seed_dir, exist_ok=True)
-    #: 本次播种的统计（调用方带进分段测量，见 WorkspacePrepareTrace）。
-    stats: dict[str, int] = {
-        "total": 0,
-        "copied": 0,
-        "refreshed": 0,
-        "pruned": 0,
-        "removed": 0,
-        "migrated": int(migrated),
-    }
-
-    # 先清掉"禁用之前"铺进来的技能（直接读文件即可绕过禁用），再走下面的 hash 差集——不能
-    # 早退。早退会让新增/改版技能只能等 AgentScope 自己复制，而它按 frontmatter name 命名，
-    # 改版时会留下 <name>_1 旧副本。账本可能还在老位置，按实际存在的那份清理。
-    pruned = 0
-    prune_index_path = index_path if os.path.isfile(index_path) else legacy_index_path
-    if os.path.isfile(prune_index_path):
-        # 两种"禁用"都要清：权限禁用集合 + 管理端 enabled=false（原先只有前者）。
-        # 同 id 的个人技能靠内容哈希识别并保留（见 _entry_is_forbidden）。
-        unavailable_ids = {
-            str(item).strip() for item in (forbidden_skill_ids or ()) if str(item).strip()
-        }
-        unavailable_ids |= _disabled_platform_skill_ids(
-            str((entry or {}).get("skill_id") or "").strip()
-            for entry in _read_session_skills_ledger(workdir).values()
-        )
-        pruned = _prune_stale_session_skills(
-            seed_dir,
-            prune_index_path,
-            _forbidden_skill_hashes(unavailable_ids),
-            unavailable_ids,
-            personal_hashes=_personal_skill_hash_index(user_info),
-        )
-
-    # 以**清理之后**的账本为权威重新读：否则刚被删掉的被禁条目会被内存里的旧副本写回去
-    # （账本可能仍在老位置，读取自带回退）
-    existing = _read_session_skills_ledger(workdir)
-    existing_hashes: set[str] = {e.get("hash", "") for e in existing.values()}
-    existing_agent_names: set[str] = {e.get("skill_name", "") for e in existing.values()}
-    existing_dir_names: set[str] = set(existing.keys())
-
-    # Parse SKILL.md frontmatter the same way AgentScope's frontmatter.loads
-    # does, so `name` and the content hash match exactly.
-    try:
-        import frontmatter
-    except Exception:
-        frontmatter = None
-
-    updated = False
-    # 两段式落盘：先在**单线程**里把要拷的技能全部规划出来，再把互不相关的 ``copytree``
-    # 交给线程池并发执行，最后串行提交账本。
-    #
-    # 为什么规划必须串行：读 SKILL.md 算哈希、按来源 id 找同源旧目录、消解目录名/展示名
-    # 冲突，这三件事都要读写同一批 ``existing*`` 集合，并发算会互相踩（同一个目录名被两条
-    # 任务同时选中）。为什么落盘可以并发：每个技能的目标目录在规划阶段就已确定且互不相同，
-    # ``copytree`` 之间没有任何共享状态；同一会话的准备本身由
-    # :func:`_await_workspace_build` 单飞，不会有两个线程池同时往一个 seed 目录里写。
-    #
-    # 规划期用一份「已占用」的影子集合（``planned_*``），成功提交后才回写真集合——保持
-    # 原来「拷贝失败不占名、不占哈希」的语义。
-    plan: list[_SkillCopyTask] = []
-    planned_hashes = set(existing_hashes)
-    planned_dir_names = set(existing_dir_names)
-    planned_agent_names = set(existing_agent_names)
-    # 防止同一批次内两个同 skill_id（例如平台技能与同 id 个人技能）同时规划为
-    # 指向同一 origin_dir 的 refresh 任务，导致线程池并发踩踏同一目录。
-    planned_origin_dirs: set[str] = set()
-
-    for skill_path in skill_paths:
-        skill_md_path = os.path.join(skill_path, "SKILL.md")
-        try:
-            with open(skill_md_path, "rb") as fh:
-                raw = fh.read()
-            content_str = raw.decode("utf-8")
-        except Exception as exc:
-            logger.warning("[workspace] Pre-seed skip unreadable skill %s: %s", skill_path, exc)
-            continue
-
-        # 来源 id：清理被禁技能时要按 id 复核（否则"逐字节复制平台技能"的个人技能会因为
-        # 哈希相同被一起删掉），同源改版时也靠它找到旧目录做就地替换。
-        skill_id = os.path.basename(os.path.normpath(skill_path))
-
-        # 名字：先生效 AgentScope 自己的 frontmatter 解析（seed 目录名要与它一致），
-        # 解析不出再走平台唯一口径——此前这里自带一份更严格的正则，同一条 SKILL.md
-        # 在技能列表里正常、在预铺里被判「缺 frontmatter」而丢弃。
-        name: str | None = None
-        if frontmatter is not None:
-            try:
-                parsed = frontmatter.loads(content_str)
-                name = str(parsed.get("name") or "") or None
-            except Exception:
-                name = None
-        if not name:
-            from app.utils.skill_metadata import parse_skill_frontmatter_text
-
-            name = str(parse_skill_frontmatter_text(skill_id, content_str).get("name") or "") or None
-
-        # name 是唯一硬要求（决定 seed 目录名与面向模型的名字），且可用来源 ID 兜底。
-        # description 只用于展示，此前它也是硬要求，于是「第三方导入 / 手写、没写 description」
-        # 的技能被静默跳过——而 seed 一旦非空 AgentScope 就不再自己复制，这些技能在沙箱里
-        # 彻底不存在，提示词却仍告诉模型它有这么个技能。
-        name = name or skill_id
-        if not name:
-            logger.warning("[workspace] Pre-seed skip %s: SKILL.md has no usable name", skill_path)
-            continue
-
-        skill_hash = hashlib.sha256(content_str.encode("utf-8")).hexdigest()
-        origin_dir = _same_origin_skill_dir(existing, skill_id)
-
-        if skill_hash in planned_hashes:
-            # 内容没变（或本批次里已有同内容的技能）：顺手补上老索引缺失的 skill_id
-            # （自愈，让后续改版能就地替换）
-            if origin_dir is None:
-                for dir_name, entry in existing.items():
-                    if entry.get("hash") == skill_hash and not entry.get("skill_id"):
-                        entry["skill_id"] = skill_id
-                        updated = True
-                        break
-            continue
-
-        if origin_dir is not None and origin_dir not in planned_origin_dirs:
-            # 同一个技能改版：复用原目录名就地替换，避免旧副本变成 <name>_1 留在清单里
-            entry = existing[origin_dir]
-            dest_path = os.path.join(seed_dir, origin_dir)
-            if not os.path.realpath(dest_path).startswith(
-                os.path.realpath(seed_dir) + os.sep,
-            ):
-                logger.warning(
-                    "[workspace] Pre-seed skip %s: path escapes seed dir", skill_path
-                )
-                continue
-            plan.append(
-                _SkillCopyTask(
-                    kind="refresh",
-                    skill_path=skill_path,
-                    dest_path=dest_path,
-                    dir_name=origin_dir,
-                    skill_hash=skill_hash,
-                    skill_id=skill_id,
-                    skill_name=str(entry.get("skill_name") or name),
-                    old_hash=str(entry.get("hash") or ""),
-                )
-            )
-            planned_origin_dirs.add(origin_dir)
-            planned_hashes.discard(str(entry.get("hash") or ""))
-            planned_hashes.add(skill_hash)
-            continue
-
-        # Resolve agent-facing name conflict (mirror AgentScope loop)
-        agent_name = name
-        counter = 1
-        while agent_name in planned_agent_names:
-            agent_name = f"{name} ({counter})"
-            counter += 1
-
-        # Resolve directory name conflict (mirror AgentScope loop)
-        base_dir = _sanitize_skill_dir_name(name)
-        dir_name = base_dir
-        counter = 1
-        while dir_name in planned_dir_names or os.path.exists(os.path.join(seed_dir, dir_name)):
-            dir_name = f"{base_dir}_{counter}"
-            counter += 1
-
-        dest_path = os.path.join(seed_dir, dir_name)
-        if not os.path.realpath(dest_path).startswith(
-            os.path.realpath(seed_dir) + os.sep,
-        ):
-            logger.warning("[workspace] Pre-seed skip %s: path escapes seed dir", skill_path)
-            continue
-
-        plan.append(
-            _SkillCopyTask(
-                kind="new",
-                skill_path=skill_path,
-                dest_path=dest_path,
-                dir_name=dir_name,
-                skill_hash=skill_hash,
-                skill_id=skill_id,
-                skill_name=agent_name,
-            )
-        )
-        planned_hashes.add(skill_hash)
-        planned_dir_names.add(dir_name)
-        planned_agent_names.add(agent_name)
-
-    # 并发落盘 + 串行提交账本：失败的那一条跳过记账，与串行实现的 continue 等价。
-    for task, failure in zip(plan, _materialize_skill_copies(plan)):
-        if failure is not None:
-            logger.warning(
-                "[workspace] Pre-seed failed to %s skill %s: %s",
-                "refresh" if task.kind == "refresh" else "copy",
-                task.skill_path,
-                failure,
-            )
-            continue
-        if task.kind == "refresh":
-            entry = existing[task.dir_name]
-            existing_hashes.discard(task.old_hash)
-            existing_hashes.add(task.skill_hash)
-            entry["hash"] = task.skill_hash
-            entry["skill_id"] = task.skill_id
-            stats["refreshed"] += 1
-        else:
-            existing[task.dir_name] = {
-                "hash": task.skill_hash,
-                "skill_name": task.skill_name,
-                "skill_id": task.skill_id,
-            }
-            existing_hashes.add(task.skill_hash)
-            existing_agent_names.add(task.skill_name)
-            existing_dir_names.add(task.dir_name)
-            stats["copied"] += 1
-        updated = True
-
-    # 来源已经消失的技能（公共技能被删除/下架、个人技能被删）必须从快照里清掉，否则模型
-    # 仍能在会话目录里读到平台认为不存在的技能。放在复制之后：这样"改版"走的就地替换路径
-    # 已经更新过账本，不会被这里误删。判据是"源目录在磁盘上确实不存在"，不是"不在本次
-    # 白名单里"（见函数 docstring）。
-    current_skill_ids = {
-        os.path.basename(os.path.normpath(str(path)))
-        for path in skill_paths
-        if str(path).strip()
-    }
-    source_roots = {
-        os.path.dirname(os.path.abspath(str(path)))
-        for path in skill_paths
-        if str(path).strip()
-    }
-    try:
-        from app.utils.fs_access import get_platform_skills_root
-
-        platform_root = get_platform_skills_root()
-    except Exception:  # noqa: BLE001
-        platform_root = None
-    if platform_root:
-        source_roots.add(str(platform_root))
-    removed = _prune_removed_session_skills(
-        seed_dir, existing, current_skill_ids, source_roots=sorted(source_roots)
-    )
-    if removed:
-        updated = True
-
-    if updated or migrated or pruned or ledger_moved:
-        try:
-            mtime = os.stat(seed_dir).st_mtime
-        except OSError:
-            mtime = 0.0
-        payload = {"skills_dir_mtime": float(mtime), "skills": existing}
-        try:
-            with open(index_path, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(payload, indent=2, ensure_ascii=False))
-            logger.info(
-                "[workspace] Session skill snapshot synced: %d skill(s) in %s",
-                len(existing),
-                seed_dir,
-            )
-        except Exception as exc:
-            logger.warning("[workspace] Failed to write session skills ledger %s: %s", index_path, exc)
-        if ledger_moved and os.path.isfile(legacy_index_path):
-            try:
-                os.remove(legacy_index_path)
-            except OSError as exc:
-                logger.warning(
-                    "[workspace] Failed to drop legacy skills index %s: %s",
-                    legacy_index_path,
-                    exc,
-                )
-        # 快照变了，AgentScope 已装备的分区副本随之过期（当前无人读，只省磁盘）。
-        # pruned 也要算：只清 .seed 不清分区，被禁技能的副本会继续留在会话目录里可读。
-        if updated or migrated or pruned:
-            _prune_session_skill_partitions(workdir)
-
-    stats["total"] = len(existing)
-    stats["pruned"] = int(pruned)
-    # ``_prune_removed_session_skills`` 返回被删掉的**目录名列表**（不是条数）。
-    stats["removed"] = len(removed or ())
-    return stats
 
 
 SANDBOX_POLICY_LOCAL = "local"
@@ -2160,12 +1287,6 @@ def _build_sandbox_file_tool_mount_mappings(
 SANDBOX_SKILL_SEED_DIR_NAME = ".seed"
 #: 上一版 ``.seed`` 的条目名账本（点开头，不会被当成技能条目）
 SANDBOX_SKILL_MANIFEST_NAME = ".seed-manifest.json"
-#: 会话技能快照的平台账本（``<workdir>/.session_skills.json``）。刻意放在会话根而不是
-#: ``skills/`` 里：AgentScope 会把 ``skills/`` 下的非目录条目当成技能条目处理
-#: （``.skills`` 就曾被它的迁移逻辑吃掉），账本放在外面才不会被误动。
-SESSION_SKILLS_LEDGER_NAME = ".session_skills.json"
-#: 账本的历史位置（``skills/.skills``）：只用于读取回退与迁移后清理。
-LEGACY_SESSION_SKILLS_INDEX_NAME = ".skills"
 #: 上一次打包 seed 时公共技能库的指纹，落在 ``<workdir>/sandbox/`` 下（不进
 #: skills 目录，避免被 AgentScope 当成技能条目）。
 DOCKER_SANDBOX_SKILLS_FINGERPRINT_NAME = ".public_skills_fingerprint"
@@ -2311,8 +1432,8 @@ async def _sandbox_skills_seed_fingerprint(
     （实测 3 轮 3 台）。这类"两个来源各取一次"的漂移是本项目已经踩过的坑，因此这里
     只保留**同一份** ``skill_paths`` 作为技能集合的唯一真相来源。
 
-    会话目录（``<workdir>/skills/.seed``）里"禁用之前"铺下的副本由
-    :func:`_prune_forbidden_session_skills` 按技能 id 直接清理，与指纹无关。
+    会话目录不再物化技能副本（见 :func:`get_local_workspace`），因此这里不需要
+    关心会话快照与指纹的关系；沙箱侧只看 ``skill_paths`` 这一份真相来源。
     """
     # 目录树指纹是**同步 IO**（逐个文件 stat + 读内容做 hash）：技能库大时要几十毫秒，
     # 而这条路径每轮对话都会走，直接算会把事件循环卡住。放线程里跑，不阻塞其他请求。
@@ -5586,9 +4707,8 @@ async def get_local_workspace(
             await pair_sandbox.ensure_ready()
         if sandbox_key:
             _touch_sandbox_workspace(sandbox_key)
-        # 缓存命中不代表权限没变：按当前禁用集合清一次会话快照
-        # （见 ``_prune_forbidden_session_skills`` docstring）
-        await _prune_forbidden_session_skills(workdir, user_info)
+        # 会话技能副本已不再物化，缓存命中无需再清理会话快照；沙箱侧技能集合仍由
+        # ``_sandbox_skills_snapshot_is_current`` 按指纹核对（权限变更即失效）。
         return cached_pair
 
     cached = _workspace_cache.get(cache_key)
@@ -5655,7 +4775,6 @@ async def get_local_workspace(
         sandbox_ws = None
         sandbox_cache_key: str | None = None
         sandbox_user_key: str | None = None
-        skills_stats: dict[str, Any] = {}
         #: 沙箱这一格的结果（摘要用）：none / lazy / reused / created。
         sandbox_outcome = "none"
         try:
@@ -5739,28 +4858,26 @@ async def get_local_workspace(
             # it backs the file tools against the user's host session workdir.
             from agentscope.workspace import LocalWorkspace
 
-            # Pre-seed session skills/ with real copies + matching .skills index so
-            # AgentScope's initialize() hash-skips all copies instead of duplicating
-            # every skill into each session directory.
+            # 会话技能播种（真实复制进 ``<workdir>/skills/.seed``）已移除。
             #
-            # 这段是**同步磁盘 IO**（每会话一份真实副本）：直接在协程里跑会把整个
-            # worker 的事件循环卡住，别的会话的 SSE 一起停摆，所以放线程里。
-            skills_stats = await asyncio.to_thread(
-                _preseed_session_skills,
-                workdir,
-                skill_paths,
-                forbidden_skill_ids,
-                user_info,
-            )
+            # 依据：会话副本在生产**没有读取方**——
+            #   1. 技能正文走 ``read_skill_instruction`` / ``SkillInjector`` 预载，
+            #      读的是平台技能库与个人技能源的真实路径；
+            #   2. 沙箱技能根是 ``<user_key>/sandbox/skills-<令牌>``，与会话目录无关；
+            #   3. AgentScope 的技能清单（``list_skills`` 分区装备）生产未接入，且有
+            #      防回归契约（见 ``tests/ai/runtime/test_agentscope_workspace_toolkit.py``）；
+            #   4. 提示词只给后端真实路径或 ``/workspace/skills``，从不引用会话路径。
+            # 防二次复制本来由下面的 ``LocalWorkspace(skill_paths=[])`` 保证，不需要实体副本。
+            # 收益：每个新会话少一份真实副本的同步磁盘 IO 与磁盘占用（万级小文件实测
+            # 约 1.4s/会话）；技能库越大越明显。
+            # 保留 preseed 计时段（恒为 0ms），让「工作区准备」的分段观测结构不变。
             prepare.mark("preseed")
-            # ``skill_paths`` 必须传空：上面已经把技能**真实复制**进 ``skills/.seed``。
-            # 传进来只会换来第二遍全量拷贝——``LocalWorkspace.initialize`` 的 hash 跳过
-            # 读的是它自己的 ``.seed/.index``，而平台从不写那个文件（平台账本在会话根），
-            # 于是它认为快照是空的，按 frontmatter name 算出的目录名又被平台占着，只能
-            # 改名 ``<name>_1`` 再复制一份：实测每个会话的技能目录 21 → 43、字节翻倍
-            # （约 1.6MB → 3.2MB 白付的磁盘 IO，正是新对话首轮变慢的一半来源）。
-            # 不丢能力：分区装备读的就是 ``.seed``（``_base._equip_partition``），
-            # ``.index`` 缺失/过期时 ``list_skills`` 会按目录自愈重建。
+            # ``skill_paths`` 必须传空：会话技能的实体副本已不再物化，若把路径传进
+            # ``LocalWorkspace.initialize``，它会按自己的 ``.seed/.index`` 判重并做一遍
+            # 全量复制（目录名与历史快照冲突时还会出现 ``<name>_1``），等于把刚删掉的
+            # 「每会话一份副本」成本又付一次。传空是"不再复制"的唯一闸门。
+            # 不丢能力：分区装备读的是 ``.seed``（``_base._equip_partition``），而生产
+            # 当前没有技能清单调用方（见同目录防回归契约）。
             local_ws = LocalWorkspace(
                 workdir=workdir,
                 skill_paths=[],
@@ -5845,22 +4962,18 @@ async def get_local_workspace(
             _workspace_sandbox_refs[cache_key] = sandbox_cache_key
         recorded = WorkspacePrepareTrace(
             stages=list(prepare.stages().items()),
+            # 会话技能播种已移除，notes 不再带 copied / refreshed / pruned 计数
             notes={
                 "policy": policy,
                 "skills": len(skill_paths),
                 "sandbox": sandbox_outcome,
-            }
-            | {
-                key: skills_stats[key]
-                for key in ("copied", "refreshed", "pruned")
-                if skills_stats.get(key)
             },
             total_ms=prepare.elapsed_ms(),
         )
         _workspace_prepare_traces[cache_key] = recorded
         if recorded.total_ms >= _WORKSPACE_PREPARE_SLOW_WARN_MS:
             # 这一段是「首 token 前的静默期」最主要的变量：慢的时候必须能一眼看出
-            # 慢在沙箱、技能播种还是会话初始化，否则只能靠猜（排查见 FAQ 7.3.5 Q7）。
+            # 慢在沙箱获取还是会话初始化，否则只能靠猜（排查见 FAQ 7.3.5 Q7）。
             logger.warning(
                 "[workspace] 工作区准备耗时 %.0fms（%s）",
                 recorded.total_ms,
@@ -7088,8 +6201,11 @@ async def build_host_only_workspace(
     initialize: a pure-conversation turn can still proceed with host-backed file
     tools (Read/Write/Edit/Glob/Grep) and without the sandbox Bash tool. Never
     touches a sandbox and never creates a Pod/container. Mirrors the host
-    workspace construction inside ``get_local_workspace`` (root/workdir/skills
-    pre-seed + ``LocalWorkspace.initialize``).
+    workspace construction inside ``get_local_workspace`` (root/workdir +
+    ``LocalWorkspace.initialize``), including the removal of session skill
+    pre-seeding — see that function for why session skill copies have no
+    reader. ``skills_custom`` / ``allowed_global_skills`` are kept for caller
+    compatibility only; the degraded path no longer needs a skill set.
     """
     from agentscope.workspace import LocalWorkspace
 
@@ -7102,27 +6218,9 @@ async def build_host_only_workspace(
         conversation_id=conversation_id,
     )
     os.makedirs(workdir, exist_ok=True)
-    from app.services.ai.skills.policy import get_forbidden_skill_ids
-
-    forbidden_skill_ids = await get_forbidden_skill_ids(_resolve_identity_user_id(user_info))
-    # 降级路径同样在首 token 之前，且沙箱刚失败时用户已经在等，别再拿同步 IO 卡住
-    # 事件循环（与 get_local_workspace 保持同一口径）。
-    skill_paths = await asyncio.to_thread(
-        discover_platform_skill_paths,
-        user_info=user_info,
-        skills_custom=skills_custom,
-        allowed_global_skills=allowed_global_skills,
-        forbidden_skill_ids=forbidden_skill_ids,
-    )
-    await asyncio.to_thread(
-        _preseed_session_skills,
-        workdir,
-        skill_paths,
-        forbidden_skill_ids,
-        user_info,
-    )
-    # 与 :func:`get_local_workspace` 同口径：技能已由 ``_preseed_session_skills`` 铺进
-    # ``skills/.seed``，这里再传路径只会让 AgentScope 完整复制第二遍并留下 ``<name>_1``。
+    # 会话技能播种已移除（与 :func:`get_local_workspace` 同口径，理由见那里的注释）：
+    # 技能正文走 ``read_skill_instruction``，沙箱技能根另行维护，会话副本没有读取方。
+    # 传空 ``skill_paths`` 仍然是"防 AgentScope 二次复制"的唯一闸门。
     local_ws = LocalWorkspace(workdir=workdir, skill_paths=[])
     local_ws.conversation_id = str(conversation_id or "").strip()
     await local_ws.initialize()

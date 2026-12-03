@@ -13,13 +13,13 @@
 
       <div class="flex shrink-0 items-center gap-2">
         <!-- 时间范围：日历面板（任意区间 + 快捷项），选中即刷新三份数据 -->
-        <DateRangePicker v-model="dateRange" :max-days="90" @change="onRangeChange" />
+        <DateRangePicker v-model="dateRange" :max-days="90" quiet @change="onRangeChange" />
 
         <button
           v-if="activeTab === 'token'"
           type="button"
           :disabled="loading || (agentData.length === 0 && userData.length === 0)"
-          class="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-700 shadow-sm transition-all hover:border-primary/40 hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:px-3"
+          class="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-700 shadow-sm transition-all opacity-[0.55] hover:border-primary/40 hover:text-primary hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:px-3"
           title="导出当前区间算力账单 CSV"
           @click="exportTokenCsv"
         >
@@ -32,7 +32,7 @@
         <button
           type="button"
           :disabled="loading"
-          class="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-2.5 text-sm font-medium text-gray-700 shadow-sm transition-all hover:border-primary/40 hover:bg-gray-50 active:scale-95 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:px-3.5"
+          class="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-2.5 text-sm font-medium text-gray-700 shadow-sm transition-all opacity-[0.55] hover:border-primary/40 hover:bg-gray-50 hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 active:scale-95 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:px-3.5"
           @click="refreshAll"
         >
           <svg

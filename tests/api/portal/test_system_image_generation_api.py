@@ -50,6 +50,8 @@ def fake_preview(monkeypatch):
             "height": 512,
             "size": "512x512",
             "model": kwargs.get("model") or "saved-model",
+            "api_format": kwargs.get("api_format") or "openai_chat",
+            "model_source": "custom" if kwargs.get("model") else "follow",
             "bytes": 3,
             "elapsed_ms": 2400,
             "instruction": "把背景换成浅蓝色",
@@ -131,6 +133,49 @@ async def test_edit_test_forwards_enabled_and_timeout(fake_preview):
     assert kind == "edit"
     assert kwargs["enabled"] is True
     assert kwargs["timeout_seconds"] == 150
+
+
+async def test_edit_test_forwards_protocol_and_model(fake_preview):
+    """「测试改图」必须把界面上选的协议与模型原样传下去。
+
+    少了这两项，管理员在界面上切了协议、点了测试，跑的却还是库里那套——结论和眼前
+    的界面完全对不上，这种错「功能看起来正常」，只能靠这层断言守住。
+    """
+    payload = system.ImageEditTestRequest(
+        base_url="https://gw.example.com/v1",
+        model="qwen-image-edit",
+        api_format="qwen_images_edits",
+        enabled=True,
+        timeout_seconds=150,
+    )
+
+    result = await system.test_image_edit(payload=payload, user=_ADMIN)
+
+    assert result["ok"] is True
+    assert result["api_format"] == "qwen_images_edits"
+    assert result["model_source"] == "custom"
+    kind, kwargs = fake_preview[0]
+    assert kind == "edit"
+    assert kwargs["api_format"] == "qwen_images_edits"
+    assert kwargs["model"] == "qwen-image-edit"
+
+
+async def test_edit_test_forwards_ui_generation_model_as_fallback(fake_preview):
+    """界面点了「跟随生图」但没保存时，要把界面当前生图模型带下去。
+
+    少了它，后端只能拿库里的旧生图模型去测，「改完不用保存就能测」这句承诺就失效了。
+    """
+    payload = system.ImageEditTestRequest(
+        model="",
+        fallback_model="ui-gen-model",
+        api_format="openai_chat",
+    )
+
+    await system.test_image_edit(payload=payload, user=_ADMIN)
+
+    _, kwargs = fake_preview[0]
+    assert kwargs["model"] == ""
+    assert kwargs["fallback_model"] == "ui-gen-model"
 
 
 async def test_edit_test_failure_reports_unsupported(monkeypatch):

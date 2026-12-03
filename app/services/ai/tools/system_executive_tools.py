@@ -180,6 +180,35 @@ def validate_safe_path(path: str) -> str:
     """
     translated, extra_allowed_prefix = _translate_logical_workspace_path_sync(path)
     abs_path = os.path.abspath(translated)
+    # 相对路径的第二候选：用户工作区根。
+    #
+    # 出图/改图返回的 ``path`` 是「相对用户工作区根」的（``generated/xxx.png``），但模型
+    # 在对话里把自己当成在会话目录里干活，很容易拼成 ``sessions/<cid>/generated/xxx.png``
+    # ——线上实测就这么错过一次，白跑一轮 Bash 找文件。这里按「cwd 版本不存在就试工作区根」
+    # 兜一层：模型拼错也能读到，且候选仍限制在当前用户工作区内（后面 commonpath 会再校验）。
+    if not os.path.exists(abs_path):
+        _user_root = _resolve_current_user_workspace_root_sync()
+        if _user_root and not os.path.isabs(translated):
+            _candidate = os.path.abspath(os.path.join(_user_root, translated))
+            if os.path.exists(_candidate):
+                abs_path = _candidate
+        elif _user_root and _is_path_inside_root(abs_path, _user_root):
+            # 另一种已知错拼：把「相对工作区根」的路径拼进了会话目录
+            # （``<user_key>/sessions/<cid>/generated/x.png``）。实测模型就是这么错的。
+            # 只纠正这一种形态：确认原路径不存在、剥掉 sessions/<cid>/ 后仍在当前用户
+            # 工作区内且文件存在，才采用——不做任何模糊搜索，避免读到别的同名文件。
+            _marker = os.sep + "sessions" + os.sep
+            _head, _sep, _tail = abs_path.partition(_marker)
+            if _sep and os.sep in _tail:
+                _rest = _tail.split(os.sep, 1)[1]
+                _candidate = os.path.abspath(os.path.join(_user_root, _rest))
+                if _rest and _is_path_inside_root(_candidate, _user_root) and os.path.exists(
+                    _candidate
+                ):
+                    logger.info(
+                        "[fs] 纠正会话目录错拼路径: %s -> %s", abs_path, _candidate
+                    )
+                    abs_path = _candidate
 
     # 获得当前项目的绝对路径和典型的 docker 挂载路径
     project_root = os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))))
