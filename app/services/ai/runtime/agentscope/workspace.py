@@ -13,6 +13,7 @@ import os
 import shlex
 import re
 import shutil
+import socket
 import tempfile
 import threading
 import time
@@ -68,6 +69,15 @@ _workspace_prepare_traces: dict[str, "WorkspacePrepareTrace"] = {}
 _docker_workspace_reaper_task: asyncio.Task[None] | None = None
 #: 用户级（``<root>/<user_key>``）宿主机准备锁：见 :func:`_sandbox_host_prepare_lock`。
 _sandbox_host_prepare_locks: dict[str, asyncio.Lock] = {}
+#: 直挂模式（方案 A）下活跃沙箱创建时记录的公共技能指纹（cache_key -> fingerprint）。
+#: 仅保存在内存（不再写宿主机 ``sandbox/.public_skills_fingerprint-*``），进程重启后
+#: 缓存清空本来就会重建容器，因此内存态与沙箱缓存生命周期严格一致。
+_sandbox_direct_skills_fingerprints: dict[str, str] = {}
+#: DooD 容器自检缓存：容器内挂载路径（如 ``/app/data/skills``）-> ``(宿主机源路径, 过期时间)``。
+#: 命中有效源路径时过期时间为 ``None``（容器挂载运行期不变）；探测失败或未命中时写入短 TTL
+#: 负缓存，避免启动早期 Docker daemon 抖动导致整进程永久回退 ``.seed``。
+_docker_self_mount_source_cache: dict[str, tuple[str | None, float | None]] = {}
+DOCKER_SELF_MOUNT_NEGATIVE_CACHE_TTL_SECONDS = 60.0
 
 
 #: 工作区准备分段测量的子阶段名 → 摘要里的展示名（顺序即摘要顺序）。
@@ -945,15 +955,22 @@ SANDBOX_POLICY_LOGICAL_ROOTS: dict[str, str] = {
 
 #: 沙箱内技能目录的布局形态（技能根固定是 ``<逻辑根>/skills``）：
 #:
-#: - ``seed``：AgentScope 工作区基类的 ``skills/.seed`` 模板 + 各智能体分区。
-#:   docker / k8s 由平台自己维护 ``.seed``，e2b 交给 AgentScope ``_setup_skills``；
-#: - ``flat``：平台自研 ``SshWorkspace`` 的 ``skills/<id>/SKILL.md`` 平铺复制（无 ``.seed``）。
+#: - ``flat``：直接平铺目录 ``skills/<id>/SKILL.md``（无隐藏的 ``.seed``）。
+#:   docker / k8s 采用「容器私有空根（tmpfs / emptyDir）+ 按允许的公共技能逐个只读挂载」
+#:   零复制直挂，ssh 采用远端平铺复制；
+#: - ``seed``：AgentScope 工作区基类的 ``skills/.seed`` 模板（e2b 云沙箱，以及 docker/k8s
+#:   无法映射宿主机/共享 PVC 公共技能源时的回退路径）。
 SANDBOX_SKILL_LAYOUTS: dict[str, str] = {
-    SANDBOX_POLICY_DOCKER: "seed",
-    SANDBOX_POLICY_K8S: "seed",
+    SANDBOX_POLICY_DOCKER: "flat",
+    SANDBOX_POLICY_K8S: "flat",
     SANDBOX_POLICY_E2B: "seed",
     SANDBOX_POLICY_SSH: "flat",
 }
+
+#: Docker 直挂模式下 ``/workspace/skills`` 容器私有内存挂载参数：
+#: 4MB 仅用于存放 ``/workspace/skills/<skill_id>`` 空挂载点目录项（供 runc 自动建子挂载点），
+#: 不存放任何技能文件内容（只读技能文件全部位于宿主机源目录），容器销毁即自动释放。
+DOCKER_SANDBOX_SKILLS_TMPFS_OPTIONS = "size=4m"
 
 #: 个人技能**源目录**以只读方式挂进沙箱的策略。e2b / ssh 只把技能复制进
 #: ``skills/`` 副本，没有源目录挂载，提示词不能声称 ``/workspace/personal-skills``。
@@ -981,8 +998,96 @@ def sandbox_policy_is_sandbox(policy: str | None) -> bool:
 
 
 def sandbox_skill_layout(policy: str | None) -> str:
-    """沙箱内技能目录布局；``local`` 与未知策略按 ``seed`` 返回（调用方只在沙箱内使用）。"""
+    """沙箱内技能目录默认布局；``local`` 与未知策略按 ``seed`` 返回（调用方只在沙箱内使用）。
+
+    注意：Docker / K8s 在无法映射宿主机或共享 PVC 公共技能源时会自动回退到 ``seed``，
+    运行时提示词与目录清单应优先调用 :func:`resolve_effective_sandbox_skill_layout` 获取实际布局。
+    """
     return SANDBOX_SKILL_LAYOUTS.get(str(policy or "").strip().lower(), "seed")
+
+
+def _cached_sandbox_skill_layout(
+    policy: str,
+    *,
+    workspace_root: str | None = None,
+    user_key: str | None = None,
+    conversation_id: str | None = None,
+) -> str | None:
+    """若当前会话已绑定活跃的真实沙箱实例，直接读取其实例上的实际布局（``flat``/``seed``）。"""
+    if policy not in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
+        return None
+    cache = (
+        _docker_workspace_cache
+        if policy == SANDBOX_POLICY_DOCKER
+        else _k8s_workspace_cache
+    )
+    if workspace_root and user_key and conversation_id:
+        workdir = _conversation_workdir(
+            workspace_root, user_key, str(conversation_id).strip()
+        )
+        prefix = f"{workdir}::"
+        suffix = f"::{policy}"
+        for ws_key, sandbox_key in list(_workspace_sandbox_refs.items()):
+            if (
+                isinstance(ws_key, str)
+                and ws_key.startswith(prefix)
+                and ws_key.endswith(suffix)
+            ):
+                ws_obj = cache.get(sandbox_key)
+                layout = getattr(ws_obj, "_platform_sandbox_skill_layout", None)
+                if layout in ("flat", "seed"):
+                    return str(layout)
+    return None
+
+
+async def resolve_effective_sandbox_skill_layout(
+    policy: str | None,
+    *,
+    workspace_root: str | None = None,
+    user_key: str | None = None,
+    conversation_id: str | None = None,
+) -> str:
+    """解析沙箱内 ``/workspace/skills`` 的**实际**布局（``flat`` 或 ``seed``）。
+
+    解决静态表在回退路径下失真的问题：当 Docker 无法映射宿主机公共技能源、或 K8s
+    走独立 PVC / 公共技能不在共享 PVC 根下时，沙箱会自动回退到 ``.seed`` 复制模式；
+    本函数与 ``_policy_docker_workspace`` / ``_policy_k8s_workspace`` 同源判定，确保
+    提示词与目录清单告诉模型的目录布局永远与容器内真实布局一致。
+    """
+    normalized = str(policy or "").strip().lower()
+    if normalized not in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
+        return sandbox_skill_layout(normalized)
+
+    cached_layout = _cached_sandbox_skill_layout(
+        normalized,
+        workspace_root=workspace_root,
+        user_key=user_key,
+        conversation_id=conversation_id,
+    )
+    if cached_layout:
+        return cached_layout
+
+    if normalized == SANDBOX_POLICY_DOCKER:
+        try:
+            host_skills_root = await _resolve_docker_host_skills_root()
+        except Exception:  # noqa: BLE001 - 判定失败按保守 seed 处理
+            return "seed"
+        return "flat" if host_skills_root else "seed"
+
+    # K8s：必须同时满足「公共技能在共享 PVC 根下」且「有效共享 PVC 可用」才走直挂
+    if not _resolve_k8s_public_skills_subpath(workspace_root):
+        return "seed"
+    try:
+        from app.services.ai.runtime.agentscope.k8s_workspace import resolve_shared_pvc
+        from app.services.config_service import ConfigService
+
+        raw_existing_pvc = str(
+            await ConfigService.get("sandbox_k8s_existing_pvc", "") or ""
+        ).strip()
+        pvc_info = await resolve_shared_pvc(raw_existing_pvc)
+        return "flat" if pvc_info.get("pvc") else "seed"
+    except Exception:  # noqa: BLE001 - 判定失败按保守 seed 处理
+        return "seed"
 
 
 def sandbox_personal_skills_path(policy: str | None) -> str | None:
@@ -1196,6 +1301,200 @@ def _migrate_legacy_sandbox_skills_dir(host_workdir: str, layout: str | None) ->
         )
         return
     logger.info("[workspace] Migrated legacy sandbox skills dir %s -> %s", legacy, target)
+
+
+def _extract_public_skill_entries(
+    skill_paths: list[str] | None,
+) -> list[tuple[str, str]]:
+    """从 ``skill_paths`` 中提取属于平台公共技能库的 ``(skill_id, abs_path)`` 列表。
+
+    Docker / K8s 沙箱已经通过 ``/workspace/personal-skills``（ro）直接挂载用户的个人
+    技能源目录，公共技能直挂目录 ``/workspace/skills/<skill_id>`` 只需挂载平台公共
+    技能，避免个人技能在沙箱内出现双份、也避免个人技能增删改连带触发容器重建。
+    """
+    from app.utils.fs_access import get_platform_skills_root
+
+    public_root = get_platform_skills_root()
+    if not public_root or not os.path.isdir(public_root):
+        return []
+    real_public_root = os.path.realpath(os.path.abspath(public_root))
+    entries_by_id: dict[str, str] = {}
+    for raw_path in skill_paths or []:
+        if not raw_path or not str(raw_path).strip():
+            continue
+        abs_path = os.path.abspath(str(raw_path))
+        if not os.path.isdir(abs_path):
+            continue
+        real_path = os.path.realpath(abs_path)
+        try:
+            if os.path.commonpath([real_public_root, real_path]) != real_public_root:
+                continue
+        except ValueError:
+            continue
+        if real_path == real_public_root:
+            continue
+        rel = os.path.relpath(real_path, real_public_root)
+        # 仅接受公共技能根下的一级子目录（防止路径穿越或嵌套目录）
+        if os.sep in rel or "/" in rel or "\\" in rel or rel.startswith(".") or rel in (".", ".."):
+            continue
+        entries_by_id[rel] = abs_path
+    return sorted(entries_by_id.items(), key=lambda item: item[0])
+
+
+def _filter_public_skill_paths(skill_paths: list[str] | None) -> list[str]:
+    """返回 ``skill_paths`` 中属于平台公共技能库的路径列表（按技能 ID 排序）。"""
+    return [abs_path for _, abs_path in _extract_public_skill_entries(skill_paths)]
+
+
+async def _k8s_uses_shared_pvc() -> bool:
+    """判断当前 K8s 沙箱配置是否使用共享 PVC（决定是否挂载 ``/workspace/personal-skills``）。
+
+    独立 PVC 模式下 Pod 走基类构造，容器内没有 ``/workspace/personal-skills`` 挂载，
+    个人技能必须保留在 ``skill_paths`` 里由 ``.seed`` 打包进容器；共享 PVC 模式下
+    个人技能已实时只读直挂 ``/workspace/personal-skills``，可从容器技能令牌中剔除。
+    """
+    try:
+        from app.services.ai.runtime.agentscope.k8s_workspace import resolve_shared_pvc
+        from app.services.config_service import ConfigService
+
+        raw_existing_pvc = str(
+            await ConfigService.get("sandbox_k8s_existing_pvc", "") or ""
+        ).strip()
+        pvc_info = await resolve_shared_pvc(raw_existing_pvc)
+        return bool(pvc_info.get("pvc"))
+    except Exception:  # noqa: BLE001 - 无法判定时保守保留个人技能，避免消失
+        return False
+
+
+def _sandbox_skill_paths_for_policy(
+    policy: str,
+    skill_paths: list[str] | None,
+    *,
+    user_info: dict[str, Any] | None = None,
+    personal_skills_mounted: bool | None = None,
+) -> list[str]:
+    """按沙箱策略收口容器承载的技能列表。
+
+    仅当容器确实具备 ``/workspace/personal-skills``（ro）实时挂载（Docker 始终具备；
+    K8s 仅共享 PVC 模式具备）时，剔除个人技能路径，避免用户增删改个人技能引起无谓的
+    沙箱令牌变化与容器重建。
+    K8s 独立 PVC 模式（``personal_skills_mounted=False``）以及 e2b / ssh 没有个人技能
+    独立挂载点，必须保留完整列表（公共 + 个人）。
+    """
+    paths = [str(p) for p in (skill_paths or []) if str(p or "").strip()]
+    if policy not in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S):
+        return paths
+    if personal_skills_mounted is False:
+        return paths
+    if not user_info:
+        return paths
+    try:
+        from app.services.ai.skill_resolver import get_user_personal_skills_dir
+
+        personal_dir = get_user_personal_skills_dir(user_info)
+    except Exception:  # noqa: BLE001
+        personal_dir = None
+    if not personal_dir:
+        return paths
+    real_personal = os.path.realpath(os.path.abspath(personal_dir))
+    filtered: list[str] = []
+    for path in paths:
+        real_path = os.path.realpath(os.path.abspath(path))
+        try:
+            if os.path.commonpath([real_personal, real_path]) == real_personal:
+                continue
+        except ValueError:
+            pass
+        filtered.append(path)
+    return filtered
+
+
+def _selected_public_skills_fingerprint(
+    skill_paths: list[str] | None,
+    layout: str | None = None,
+) -> str | None:
+    """直挂模式下「当前入选公共技能集合」的轻量指纹（含目录 inode + 文件元数据）。
+
+    与旧版 ``_sandbox_skills_seed_fingerprint`` 的三点区别：
+    1. 只扫描**本次入选**的公共技能，修改未授权公共技能不会触发无谓重建；
+    2. 把每个技能根目录的 ``st_ino`` 纳入哈希，精准识别 ``os.replace`` 整目录替换
+       （Linux bind mount 绑定旧 inode，旧容器需逐出重建才能切到新目录）；
+    3. 不纳入个人技能目录（个人技能经 ``/workspace/personal-skills:ro`` 实时直挂）。
+    """
+    entries = _extract_public_skill_entries(skill_paths)
+    if layout is None:
+        layout = _skill_paths_cache_token([path for _, path in entries])
+    digest = hashlib.sha256()
+    digest.update(f"direct_skills:{layout or 'noskills'}\n".encode("utf-8"))
+    for skill_id, abs_path in entries:
+        try:
+            dir_stat = os.stat(abs_path)
+        except OSError:
+            digest.update(f"missing:{skill_id}\n".encode("utf-8"))
+            continue
+        tree_fp = _dir_tree_fingerprint(abs_path) or "-"
+        digest.update(
+            f"skill:{skill_id}|ino:{dir_stat.st_ino}|tree:{tree_fp}\n".encode("utf-8")
+        )
+    return digest.hexdigest()
+
+
+def _build_docker_workspace_direct_skill_mounts(
+    host_workdir: str,
+    host_skills_root: str,
+    public_skill_ids: list[str],
+    public_docs_source: str | None = None,
+) -> tuple[list[tuple[str, str, str]], dict[str, str]]:
+    """构造 Docker 零复制公共技能直挂方案的挂载列表与 tmpfs 配置。
+
+    返回 ``(mounts, tmpfs_mounts)``：
+    - ``mounts[0]`` 为父挂载 ``<host_workdir> -> /workspace (rw)``；
+    - ``/workspace/personal-skills`` 为个人技能源只读挂载；
+    - ``/workspace/skills`` 通过容器私有 ``tmpfs`` 遮蔽宿主机 ``<host_workdir>/skills``
+      并允许 runc 自动建立子挂载点（宿主机零副本目录、零文件复制）；
+    - 允许的每个公共技能按 ``<host_skills_root>/<id> -> /workspace/skills/<id> (ro)``
+      逐个只读挂载，未授权或被禁用的技能不进入容器挂载表。
+    """
+    mounts: list[tuple[str, str, str]] = [
+        (os.path.abspath(host_workdir), DOCKER_WORKSPACE_LOGICAL_ROOT, "rw"),
+        (
+            _personal_skills_dir(host_workdir),
+            DOCKER_WORKSPACE_PERSONAL_SKILLS_PATH,
+            "ro",
+        ),
+    ]
+    abs_skills_root = os.path.abspath(host_skills_root)
+    seen_ids: set[str] = set()
+    for raw_id in sorted(public_skill_ids):
+        skill_id = str(raw_id or "").strip()
+        if (
+            not skill_id
+            or skill_id in seen_ids
+            or skill_id.startswith(".")
+            or "/" in skill_id
+            or "\\" in skill_id
+        ):
+            continue
+        seen_ids.add(skill_id)
+        mounts.append(
+            (
+                os.path.join(abs_skills_root, skill_id),
+                f"{DOCKER_WORKSPACE_SKILLS_PATH}/{skill_id}",
+                "ro",
+            )
+        )
+    if public_docs_source:
+        mounts.append(
+            (
+                os.path.abspath(public_docs_source),
+                DOCKER_WORKSPACE_PUBLIC_DOCS_PATH,
+                "ro",
+            )
+        )
+    tmpfs_mounts = {
+        DOCKER_WORKSPACE_SKILLS_PATH: DOCKER_SANDBOX_SKILLS_TMPFS_OPTIONS,
+    }
+    return mounts, tmpfs_mounts
 
 
 def _build_docker_workspace_mounts(
@@ -1728,6 +2027,25 @@ async def _sandbox_skills_snapshot_is_current(
     if parsed is None:
         return True
     root, user_key, layout, policy = parsed
+    # 直挂模式（方案 A）：指纹存在内存字典里，只核对允许的公共技能集合与内容/inode。
+    # 令牌必须与创建侧 cache_key 用同一份 skill_paths 口径比对：若公共库中存在被安全过滤
+    # 掉的越界软链，用过滤后的 public_paths 比对未过滤的 layout 会导致每轮误判过期死循环。
+    direct_recorded = _sandbox_direct_skills_fingerprints.get(cache_key)
+    if direct_recorded is not None:
+        if skill_paths is None:
+            return True
+        if _skill_paths_cache_token(skill_paths) != layout:
+            return False
+        public_paths = _filter_public_skill_paths(skill_paths)
+        current_direct = await asyncio.to_thread(
+            _selected_public_skills_fingerprint,
+            public_paths,
+            layout or None,
+        )
+        if not current_direct:
+            return True
+        return current_direct == direct_recorded
+
     if skill_paths is not None and _skill_paths_cache_token(skill_paths) != layout:
         return False
     # 与创建侧同口径解析路径：DooD 下必须是宿主路径，否则指纹恒读不到（判「最新」）
@@ -1959,6 +2277,278 @@ def _resolve_docker_public_docs_source() -> str | None:
     return _resolve_docker_host_data_path(service_path)
 
 
+def _match_docker_mount_source(
+    mounts: list[dict[str, Any]],
+    container_target: str,
+) -> str | None:
+    """从 Docker container.show() 的 ``Mounts`` 列表中匹配目标路径的宿主机源路径。
+
+    采用「精确匹配优先、最长前缀次之」策略，支持 compose 中把
+    ``~/.agents/skills:/app/data/skills`` 单独覆盖挂载在 ``/app/data`` 之上的场景。
+    """
+    norm_target = os.path.normpath(container_target)
+    best_dest_len = -1
+    best_source: str | None = None
+    for item in mounts or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("Type") not in (None, "", "bind"):
+            continue
+        dest = str(item.get("Destination") or "").strip()
+        source = str(item.get("Source") or "").strip()
+        if not dest or not source:
+            continue
+        norm_dest = os.path.normpath(dest)
+        if norm_target == norm_dest:
+            return source
+        prefix = norm_dest if norm_dest == "/" else f"{norm_dest}/"
+        if norm_target.startswith(prefix) and len(norm_dest) > best_dest_len:
+            rel = norm_target[len(prefix) :]
+            best_dest_len = len(norm_dest)
+            best_source = os.path.join(source, rel) if rel else source
+    return best_source
+
+
+_DOCKER_PROC_CONTAINER_ID_PATTERNS = (
+    re.compile(r"/docker/containers/([0-9a-f]{64})/"),
+    re.compile(r"/docker[-/]([0-9a-f]{64})(?:\.scope|/|$)"),
+    re.compile(r"/containers/([0-9a-f]{64})(?:/|$)"),
+)
+
+
+def _detect_self_docker_container_ids() -> list[str]:
+    """收集当前平台容器的候选 Docker ID（优先 ``/proc`` 真实 64 位 ID，再回退 hostname）。
+
+    compose 配置自定义 ``hostname:`` 或 ``network_mode: host`` 时，``HOSTNAME`` 不等于
+    容器 ID，直接 ``containers.get(HOSTNAME)`` 会 404；从 ``/proc/self/mountinfo`` 与
+    ``/proc/self/cgroup`` 提取的 64 位十六进制 ID 不受 hostname 覆盖影响。
+    """
+    candidates: list[str] = []
+    for proc_path in ("/proc/self/mountinfo", "/proc/self/cgroup"):
+        try:
+            with open(proc_path, "r", encoding="utf-8", errors="ignore") as handle:
+                content = handle.read(65536)
+        except OSError:
+            continue
+        for pattern in _DOCKER_PROC_CONTAINER_ID_PATTERNS:
+            for match in pattern.finditer(content):
+                cid = match.group(1)
+                if cid and cid not in candidates:
+                    candidates.append(cid)
+
+    for raw in (os.getenv("HOSTNAME", "").strip(), socket.gethostname().strip()):
+        if raw and raw not in candidates:
+            candidates.append(raw)
+    return candidates
+
+
+async def _probe_docker_self_mount_source(
+    container_target: str,
+    *,
+    warn_on_error: bool = True,
+) -> str | None:
+    """DooD 模式下通过 Docker Socket 自检当前平台容器，反查 ``container_target`` 的宿主机路径。
+
+    成功结果永久缓存（运行中容器挂载不变）；异常或未命中仅写
+    :data:`DOCKER_SELF_MOUNT_NEGATIVE_CACHE_TTL_SECONDS` 短负缓存，避免启动早期
+    Docker daemon 短暂不可用导致整进程永久退回 ``.seed`` 复制模式。
+    """
+    norm_target = os.path.normpath(os.path.abspath(container_target))
+    now = time.monotonic()
+    cached = _docker_self_mount_source_cache.get(norm_target)
+    if cached is not None:
+        cached_val, expires_at = cached
+        if expires_at is None or now < expires_at:
+            return cached_val
+
+    candidate_ids = _detect_self_docker_container_ids()
+    if not candidate_ids:
+        _docker_self_mount_source_cache[norm_target] = (
+            None,
+            now + DOCKER_SELF_MOUNT_NEGATIVE_CACHE_TTL_SECONDS,
+        )
+        return None
+
+    docker_client = None
+    last_exc: Exception | None = None
+    try:
+        import aiodocker
+
+        docker_client = aiodocker.Docker()
+        info: dict[str, Any] | None = None
+        for cid in candidate_ids:
+            try:
+                container = await docker_client.containers.get(cid)
+                raw_info = await container.show()
+                if isinstance(raw_info, dict):
+                    info = raw_info
+                    break
+            except Exception as exc:  # noqa: BLE001 - 尝试下一个候选容器 ID
+                last_exc = exc
+                continue
+        if info is None:
+            raise last_exc or RuntimeError("self container not found")
+
+        mounts = info.get("Mounts")
+        resolved = _match_docker_mount_source(
+            mounts if isinstance(mounts, list) else [],
+            norm_target,
+        )
+        if resolved:
+            _docker_self_mount_source_cache[norm_target] = (resolved, None)
+            logger.info(
+                "[workspace] DooD self-inspect resolved %s -> host %s",
+                norm_target,
+                resolved,
+            )
+        else:
+            _docker_self_mount_source_cache[norm_target] = (
+                None,
+                time.monotonic() + DOCKER_SELF_MOUNT_NEGATIVE_CACHE_TTL_SECONDS,
+            )
+        return resolved
+    except Exception as exc:  # noqa: BLE001 - 不可探测时短期负缓存并回退
+        if warn_on_error:
+            logger.warning(
+                "[workspace] DooD self-inspect failed for %s (candidates=%s), "
+                "falling back to .seed copy mode and retrying after %.0fs: %s",
+                norm_target,
+                ",".join(candidate_ids[:3]),
+                DOCKER_SELF_MOUNT_NEGATIVE_CACHE_TTL_SECONDS,
+                exc,
+            )
+        else:
+            logger.debug(
+                "[workspace] DooD self-inspect check skipped for %s (candidates=%s): %s",
+                norm_target,
+                ",".join(candidate_ids[:3]),
+                exc,
+            )
+        _docker_self_mount_source_cache[norm_target] = (
+            None,
+            time.monotonic() + DOCKER_SELF_MOUNT_NEGATIVE_CACHE_TTL_SECONDS,
+        )
+        return None
+    finally:
+        if docker_client is not None:
+            try:
+                await docker_client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def _resolve_docker_host_skills_root() -> str | None:
+    """解析 Docker daemon 可见的平台公共技能源根目录；无法确认时返回 ``None``（自动回退 .seed）。
+
+    优先级：
+    1. 显式环境变量 ``HOST_SKILLS_DIR``（宿主机直跑模式下校验目录存在性，不存在则告警并
+       回退；DooD 容器内若能通过 self-inspect 反查到实际挂载源且与显式值不一致，打 warning）；
+    2. 容器化 DooD 环境（存在 ``/.dockerenv`` 或配置了 ``HOST_DATA_DIR`` /
+       ``AGENTSCOPE_WORKSPACE_HOST_ROOT``）下：先通过 Docker Socket 自检平台容器自身
+       的 ``Mounts``（可精准识别 ``~/.agents/skills:/app/data/skills`` 这类独立子挂载），
+       未命中再尝试通过 ``HOST_DATA_DIR`` 映射 ``/app/data/...``；若仍在容器内且均未命中，
+       返回 ``None`` 防止把容器私有路径误传给宿主机 Docker daemon；
+    3. 宿主机直跑开发模式：直接返回服务侧公共技能绝对路径。
+    """
+    from app.utils.fs_access import get_platform_skills_root
+
+    service_root = get_platform_skills_root()
+    if not service_root or not os.path.isdir(service_root):
+        return None
+    abs_service_root = os.path.abspath(service_root)
+    in_container = os.path.exists("/.dockerenv")
+
+    explicit_host = os.getenv("HOST_SKILLS_DIR", "").strip()
+    if explicit_host:
+        explicit_abs = os.path.abspath(explicit_host)
+        if not in_container:
+            if not os.path.isdir(explicit_abs):
+                logger.warning(
+                    "[workspace] HOST_SKILLS_DIR=%s does not exist on host; "
+                    "falling back to .seed copy mode",
+                    explicit_abs,
+                )
+                return None
+        else:
+            # 显式配置了 HOST_SKILLS_DIR 时自检仅用于一致性比对告警，探测失败不打
+            # 「回退 .seed」的误导性 warning。
+            probed = await _probe_docker_self_mount_source(
+                abs_service_root, warn_on_error=False
+            )
+            if probed and os.path.normpath(os.path.abspath(probed)) != os.path.normpath(explicit_abs):
+                logger.warning(
+                    "[workspace] Explicit HOST_SKILLS_DIR=%s differs from container "
+                    "mount source %s for %s; please verify deployment config",
+                    explicit_abs,
+                    probed,
+                    abs_service_root,
+                )
+        return explicit_abs
+
+    has_host_data_env = bool(
+        os.getenv("HOST_DATA_DIR", "").strip()
+        or os.getenv("AGENTSCOPE_WORKSPACE_HOST_ROOT", "").strip()
+    )
+    if in_container:
+        # 只有在容器内运行时才存在「当前平台容器」可供 Docker Socket 自检；
+        # 宿主机直跑开发模式下即使 .env 残留 HOST_DATA_DIR 也不应拿宿主机名去查容器。
+        probed = await _probe_docker_self_mount_source(abs_service_root)
+        if probed:
+            return os.path.abspath(probed)
+    if in_container or has_host_data_env:
+        if has_host_data_env and (
+            abs_service_root == "/app/data"
+            or abs_service_root.startswith("/app/data/")
+        ):
+            return _resolve_docker_host_data_path(abs_service_root)
+        if in_container:
+            return None
+
+    return abs_service_root
+
+
+def _resolve_k8s_public_skills_subpath(workspace_root: str | None) -> str | None:
+    """若平台公共技能目录位于共享 PVC 挂载根之下，返回相对 POSIX ``subPath``（如 ``skills``）。
+
+    若公共技能目录不在共享 PVC 根下（例如本地/单测回退到 ``~/.agents/skills``），
+    返回 ``None``，由调用方优雅回退到旧版 ``.seed`` 副本模式。
+    """
+    from app.utils.fs_access import get_platform_skills_root
+    from app.utils.fs_paths import get_data_base_dir
+
+    service_root = get_platform_skills_root()
+    if not service_root or not os.path.isdir(service_root):
+        return None
+    real_skills = os.path.realpath(os.path.abspath(service_root))
+
+    candidates: list[str] = []
+    if workspace_root:
+        candidates.append(os.path.dirname(os.path.realpath(os.path.abspath(workspace_root))))
+    try:
+        candidates.append(os.path.realpath(os.path.abspath(get_data_base_dir())))
+    except Exception:  # noqa: BLE001
+        pass
+    if os.path.isdir("/app/data"):
+        candidates.append(os.path.realpath("/app/data"))
+
+    seen: set[str] = set()
+    for base in candidates:
+        if not base or base in seen or not os.path.isdir(base):
+            continue
+        seen.add(base)
+        try:
+            if os.path.commonpath([base, real_skills]) != base:
+                continue
+        except ValueError:
+            continue
+        if real_skills == base:
+            continue
+        rel = os.path.relpath(real_skills, base).replace(os.sep, "/").strip("/")
+        if rel and not rel.startswith(".."):
+            return rel
+    return None
+
+
 async def _policy_docker_workspace(
     skill_paths: list[str] | None,
     *,
@@ -1972,7 +2562,9 @@ async def _policy_docker_workspace(
     Bash/file tools are exposed through the container's inline FastMCP stdio
     server seeded via ``default_mcps`` (see workspace_container_mcp). The user
     workspace is mounted at ``/workspace`` and receives isolated child mounts
-    for the merged runtime skills and read-only public docs.
+    for read-only allowed public skills (zero-copy via tmpfs + per-skill ro
+    bind mounts, with automatic fallback to ``.seed`` copy when host skills root
+    cannot be mapped), read-only personal skills, and read-only public docs.
     """
     from app.services.config_service import ConfigService
     from app.services.ai.runtime.agentscope.workspace_container_mcp import (
@@ -2000,39 +2592,68 @@ async def _policy_docker_workspace(
     resource_limits = await _resolve_docker_sandbox_resource_limits()
 
     extra_bind_mounts: list[tuple[str, str, str]] = []
+    tmpfs_mounts: dict[str, str] | None = None
     public_docs_source: str | None = None
     seed_invalidated = False
     skills_fingerprint: str | None = None
+    direct_skills_fingerprint: str | None = None
+    direct_mount_active = False
+    effective_skill_paths: list[str] | None = skill_paths
     #: 技能集合令牌 = 这一台沙箱的身份（目录 / 指纹 / 容器名同源）。缺省即单份历史布局。
     layout = _skill_paths_cache_token(skill_paths)
     if host_workdir:
-        # 用户级准备锁：同一用户的多个技能集合会并发写同一份宿主目录（个人技能源、
-        # 公共文档目录、历史布局的一次性迁移），这一段必须串行。
-        async with _sandbox_host_prepare_lock(host_workdir):
-            _migrate_legacy_sandbox_skills_dir(host_workdir, layout)
-            os.makedirs(_sandbox_skills_dir(host_workdir, layout), exist_ok=True)
-            # 个人技能源目录也要存在：它以只读 bind mount 挂进沙箱（/workspace/personal-skills），
-            # 源目录缺失时 Docker 会直接创建空目录（root 属主），反而更难排查。
-            os.makedirs(_personal_skills_dir(host_workdir), exist_ok=True)
-            os.makedirs(
-                os.path.join(host_workdir, DOCKER_PUBLIC_DIR_NAME, "docs"),
-                exist_ok=True,
-            )
-        # 技能集合或权限变了就作废上一次的 seed 模板，让 initialize() 重新打包
-        # （AgentScope 自己不刷新，见 _invalidate_stale_sandbox_skill_seed）。
-        # 指纹含技能集合令牌、个人技能库与公共库：禁用（权限禁用 / enabled=false）
-        # 会改 discover_platform_skill_paths 的输出 → 令牌变 → 这里必失效。
-        seed_invalidated, skills_fingerprint = _invalidate_stale_sandbox_skill_seed(
-            host_workdir,
-            await _sandbox_skills_seed_fingerprint(host_workdir, skill_paths, layout),
-            layout,
-        )
         public_docs_source = _resolve_docker_public_docs_source()
-        extra_bind_mounts = _build_docker_workspace_mounts(
-            host_workdir,
-            public_docs_source,
-            layout,
-        )[1:]
+        host_skills_root = await _resolve_docker_host_skills_root()
+        if host_skills_root:
+            # 方案 A（零复制直挂）：/workspace/skills 用容器私有 tmpfs 遮蔽宿主 skills/，
+            # 再把本次允许的每个公共技能逐个以只读 bind mount 挂到 /workspace/skills/<id>；
+            # 向 AgentScope 传 skill_paths=[] 彻底关闭 tar 打包复制，不再在宿主机创建
+            # sandbox/skills-<layout> 副本目录。
+            direct_mount_active = True
+            public_entries = _extract_public_skill_entries(skill_paths)
+            public_skill_ids = [sid for sid, _ in public_entries]
+            public_paths = [abs_path for _, abs_path in public_entries]
+            async with _sandbox_host_prepare_lock(host_workdir):
+                # 个人技能源目录以只读 bind mount 挂进沙箱（/workspace/personal-skills），
+                # 源目录缺失时 Docker 会直接创建空目录（root 属主），须提前建好。
+                os.makedirs(_personal_skills_dir(host_workdir), exist_ok=True)
+                os.makedirs(
+                    os.path.join(host_workdir, DOCKER_PUBLIC_DIR_NAME, "docs"),
+                    exist_ok=True,
+                )
+            direct_mounts, tmpfs_mounts = _build_docker_workspace_direct_skill_mounts(
+                host_workdir,
+                host_skills_root,
+                public_skill_ids,
+                public_docs_source,
+            )
+            extra_bind_mounts = direct_mounts[1:]
+            effective_skill_paths = []
+            direct_skills_fingerprint = await asyncio.to_thread(
+                _selected_public_skills_fingerprint,
+                public_paths,
+                layout,
+            )
+        else:
+            # 回退路径（无法映射宿主机公共技能路径时沿用旧版 .seed 复制）
+            async with _sandbox_host_prepare_lock(host_workdir):
+                _migrate_legacy_sandbox_skills_dir(host_workdir, layout)
+                os.makedirs(_sandbox_skills_dir(host_workdir, layout), exist_ok=True)
+                os.makedirs(_personal_skills_dir(host_workdir), exist_ok=True)
+                os.makedirs(
+                    os.path.join(host_workdir, DOCKER_PUBLIC_DIR_NAME, "docs"),
+                    exist_ok=True,
+                )
+            seed_invalidated, skills_fingerprint = _invalidate_stale_sandbox_skill_seed(
+                host_workdir,
+                await _sandbox_skills_seed_fingerprint(host_workdir, skill_paths, layout),
+                layout,
+            )
+            extra_bind_mounts = _build_docker_workspace_mounts(
+                host_workdir,
+                public_docs_source,
+                layout,
+            )[1:]
 
     default_mcp = build_container_tool_mcp()
 
@@ -2046,7 +2667,7 @@ async def _policy_docker_workspace(
         # requirements.txt 并参与镜像 tag 的 SHA256 计算，不一致会导致预构建的
         # 镜像无法被运行时命中，退化为每次现场构建。
         "extra_pip": list(GATEWAY_EXTRA_PIP),
-        "skill_paths": skill_paths,
+        "skill_paths": effective_skill_paths,
         "base_image": base_image,
         # 沙箱内置 node/npm/npx（写死在 docker_template_patch.SANDBOX_NODE_VERSION）：
         # 技能的 scripts/*.js 与 npx 启动的 MCP 服务都依赖它，而基座
@@ -2058,10 +2679,15 @@ async def _policy_docker_workspace(
         kwargs["workspace_id"] = workspace_id
 
     for attempt in range(2):
+        adapter_kwargs: dict[str, Any] = {
+            "extra_bind_mounts": extra_bind_mounts,
+            "resource_limits": resource_limits,
+        }
+        if tmpfs_mounts:
+            adapter_kwargs["tmpfs_mounts"] = tmpfs_mounts
         workspace = build_docker_workspace_with_extra_binds(
             DockerWorkspace,
-            extra_bind_mounts=extra_bind_mounts,
-            resource_limits=resource_limits,
+            **adapter_kwargs,
             **kwargs,
         )
         try:
@@ -2078,10 +2704,9 @@ async def _policy_docker_workspace(
             ) from exc
         await apply_sandbox_gateway_timeout(workspace)
 
-        # initialize() 里 AgentScope 已按最新 skill_paths 重新打包 seed；这一步把
-        # 公共技能同步进（首次装备时就冻结的）既有分区，再记录指纹。顺序不能颠倒：
-        # 指纹要在 seed 真的非空之后才写，否则打包失败会被当成「已是最新」永久跳过。
-        if host_workdir:
+        if host_workdir and not direct_mount_active:
+            # 回退模式：initialize() 里 AgentScope 已按最新 skill_paths 重新打包 seed，
+            # 把公共技能同步进既有分区后再记录指纹。
             sync_failed: list[str] = []
             if seed_invalidated:
                 _, sync_failed = _sync_public_skills_into_sandbox_partitions(
@@ -2094,6 +2719,9 @@ async def _policy_docker_workspace(
         workspace._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
         workspace._platform_execution_backend = SANDBOX_POLICY_DOCKER
         workspace._platform_sandbox_public_docs_mounted = public_docs_source is not None
+        workspace._platform_sandbox_skills_direct_mounted = direct_mount_active
+        workspace._platform_sandbox_skill_layout = "flat" if direct_mount_active else "seed"
+        workspace._platform_sandbox_direct_skills_fingerprint = direct_skills_fingerprint
         workspace._platform_workspace_id = workspace_id or getattr(
             workspace, "workspace_id", None
         )
@@ -2540,6 +3168,7 @@ def _drop_docker_workspace_entry_locked(cache_key: str) -> tuple[Any, list[Any]]
     _docker_workspace_refcounts.pop(cache_key, None)
     _docker_workspace_last_used.pop(cache_key, None)
     _docker_workspace_verified_at.pop(cache_key, None)
+    _sandbox_direct_skills_fingerprints.pop(cache_key, None)
     pairs: list[Any] = []
     for workspace_cache_key, sandbox_ref in list(_workspace_sandbox_refs.items()):
         if sandbox_ref != cache_key:
@@ -2596,6 +3225,23 @@ async def _acquire_docker_workspace(
     async with lock:
         workspace = _docker_workspace_cache.get(cache_key)
         if workspace is not None and getattr(workspace, "is_alive", True) is not False:
+            # 跨会话复用旧容器时（新会话未命中 _workspace_cache，跳过外层过期核对），
+            # 必须在这里同步核对技能快照指纹，防止新会话首轮仍命中旧 inode / 旧快照容器。
+            if not await _sandbox_skills_snapshot_is_current(
+                cache_key, skill_paths=skill_paths
+            ):
+                logger.info(
+                    "[workspace] Docker 沙箱缓存命中但技能快照已过期，逐出并重建: %s",
+                    cache_key,
+                )
+                stale_sandbox, stale_pairs = _drop_docker_workspace_entry_locked(cache_key)
+                if stale_sandbox is not None:
+                    await _close_workspace_safely(
+                        stale_sandbox, reason="skill snapshot stale"
+                    )
+                stale = (None, stale_pairs)
+                workspace = None
+        if workspace is not None and getattr(workspace, "is_alive", True) is not False:
             now = time.monotonic()
             verified_at = _docker_workspace_verified_at.get(cache_key, 0.0)
             if now - verified_at >= DOCKER_WORKSPACE_ALIVE_PROBE_TTL_SECONDS:
@@ -2617,6 +3263,17 @@ async def _acquire_docker_workspace(
             _docker_workspace_cache[cache_key] = workspace
             _docker_workspace_refcounts[cache_key] = 0
             _docker_workspace_verified_at[cache_key] = time.monotonic()
+            direct_fp = getattr(
+                workspace, "_platform_sandbox_direct_skills_fingerprint", None
+            )
+            if (
+                getattr(workspace, "_platform_sandbox_skills_direct_mounted", None) is True
+                and isinstance(direct_fp, str)
+                and direct_fp
+            ):
+                _sandbox_direct_skills_fingerprints[cache_key] = direct_fp
+            else:
+                _sandbox_direct_skills_fingerprints.pop(cache_key, None)
         _docker_workspace_refcounts[cache_key] = (
             _docker_workspace_refcounts.get(cache_key, 0) + 1
         )
@@ -2807,6 +3464,23 @@ async def _acquire_k8s_workspace(
     async with lock:
         workspace = _k8s_workspace_cache.get(cache_key)
         if workspace is not None and getattr(workspace, "is_alive", True) is not False:
+            # 与 Docker 侧同口径：跨会话复用 Pod 时先核对技能指纹，过期则在建新 Pod
+            # 之前先关闭同名旧 Pod（避免锁外按同名误删刚重建的新 Pod）。
+            if not await _sandbox_skills_snapshot_is_current(
+                cache_key, skill_paths=skill_paths
+            ):
+                logger.info(
+                    "[workspace] K8s 沙箱缓存命中但技能快照已过期，逐出并重建: %s",
+                    cache_key,
+                )
+                stale_sandbox, stale_pairs = _drop_k8s_workspace_entry_locked(cache_key)
+                if stale_sandbox is not None:
+                    await _close_workspace_safely(
+                        stale_sandbox, reason="skill snapshot stale"
+                    )
+                stale = (None, stale_pairs)
+                workspace = None
+        if workspace is not None and getattr(workspace, "is_alive", True) is not False:
             now = time.monotonic()
             verified_at = _k8s_workspace_verified_at.get(cache_key, 0.0)
             if now - verified_at >= K8S_WORKSPACE_ALIVE_PROBE_TTL_SECONDS:
@@ -2829,6 +3503,17 @@ async def _acquire_k8s_workspace(
             _k8s_workspace_cache[cache_key] = workspace
             _k8s_workspace_refcounts[cache_key] = 0
             _k8s_workspace_verified_at[cache_key] = time.monotonic()
+            direct_fp = getattr(
+                workspace, "_platform_sandbox_direct_skills_fingerprint", None
+            )
+            if (
+                getattr(workspace, "_platform_sandbox_skills_direct_mounted", None) is True
+                and isinstance(direct_fp, str)
+                and direct_fp
+            ):
+                _sandbox_direct_skills_fingerprints[cache_key] = direct_fp
+            else:
+                _sandbox_direct_skills_fingerprints.pop(cache_key, None)
         _k8s_workspace_refcounts[cache_key] = (
             _k8s_workspace_refcounts.get(cache_key, 0) + 1
         )
@@ -2857,6 +3542,7 @@ def _drop_k8s_workspace_entry_locked(cache_key: str) -> tuple[Any, list[Any]]:
     _k8s_workspace_refcounts.pop(cache_key, None)
     _k8s_workspace_last_used.pop(cache_key, None)
     _k8s_workspace_verified_at.pop(cache_key, None)
+    _sandbox_direct_skills_fingerprints.pop(cache_key, None)
     pairs: list[Any] = []
     for workspace_cache_key, sandbox_ref in list(_workspace_sandbox_refs.items()):
         if sandbox_ref != cache_key:
@@ -3117,9 +3803,22 @@ async def _conversation_stale_skills_snapshot(
             allowed_global_skills=allowed_global_skills,
             forbidden_skill_ids=forbidden_skill_ids,
         )
-        if await _sandbox_skills_snapshot_is_current(sandbox_key, skill_paths=skill_paths):
+        k8s_shared = (
+            await _k8s_uses_shared_pvc()
+            if policy == SANDBOX_POLICY_K8S
+            else None
+        )
+        effective_skill_paths = _sandbox_skill_paths_for_policy(
+            policy,
+            skill_paths,
+            user_info=user_info,
+            personal_skills_mounted=k8s_shared,
+        )
+        if await _sandbox_skills_snapshot_is_current(
+            sandbox_key, skill_paths=effective_skill_paths
+        ):
             return None
-        return sandbox_key, skill_paths
+        return sandbox_key, effective_skill_paths
     return None
 
 
@@ -4205,18 +4904,36 @@ async def _policy_k8s_workspace(
     layout = _skill_paths_cache_token(skill_paths)
     seed_invalidated = False
     skills_fingerprint: str | None = None
-    if k8s_host_workdir:
-        # 与 Docker 同一把用户级准备锁（键 = 宿主工作区路径），避免"两个技能集合同时
-        # 迁移历史目录 / 争建个人技能源"。
+    direct_skills_fingerprint: str | None = None
+    direct_mount_active = False
+    public_skill_ids: list[str] = []
+    k8s_skills_subpath: str | None = None
+
+    if existing_pvc and k8s_host_workdir:
+        k8s_skills_subpath = _resolve_k8s_public_skills_subpath(workspace_root)
+        if k8s_skills_subpath:
+            # 方案 A（零复制直挂）：共享 PVC 模式下 Pod 使用私有 emptyDir 挂 /workspace/skills，
+            # 再将允许的每个公共技能通过 shared-data PVC 的 subPath 只读挂载；向 AgentScope
+            # 传 skill_paths=[] 彻底关闭 tar 打包复制。
+            direct_mount_active = True
+            public_entries = _extract_public_skill_entries(skill_paths)
+            public_skill_ids = [sid for sid, _ in public_entries]
+            public_paths = [abs_path for _, abs_path in public_entries]
+            async with _sandbox_host_prepare_lock(k8s_host_workdir):
+                os.makedirs(_personal_skills_dir(k8s_host_workdir), exist_ok=True)
+            kwargs["skill_paths"] = []
+            direct_skills_fingerprint = await asyncio.to_thread(
+                _selected_public_skills_fingerprint,
+                public_paths,
+                layout,
+            )
+
+    if k8s_host_workdir and not direct_mount_active:
+        # 回退路径（独立 PVC 或公共技能不在共享 PVC 根下）：沿用旧版 .seed 治理。
         async with _sandbox_host_prepare_lock(k8s_host_workdir):
             _migrate_legacy_sandbox_skills_dir(k8s_host_workdir, layout)
             os.makedirs(_sandbox_skills_dir(k8s_host_workdir, layout), exist_ok=True)
-            # 个人技能源目录也要存在：它以只读 subPath 挂进沙箱
-            # （/workspace/personal-skills），源目录缺失时挂载会失败。
             os.makedirs(_personal_skills_dir(k8s_host_workdir), exist_ok=True)
-        # 技能集合或权限变了就作废上一次的 seed 模板，让 initialize() 重新打包。
-        # 与 Docker 同一套指纹（技能集合令牌 + 个人技能库 + 公共库），否则 K8s 下
-        # 「换智能体/禁用/删除技能后沙箱仍留着旧副本」的窗口会一直存在。
         seed_invalidated, skills_fingerprint = _invalidate_stale_sandbox_skill_seed(
             k8s_host_workdir,
             await _sandbox_skills_seed_fingerprint(
@@ -4225,6 +4942,12 @@ async def _policy_k8s_workspace(
             layout,
         )
 
+    adapter_extra_kwargs: dict[str, Any] = {}
+    if direct_mount_active and k8s_skills_subpath:
+        adapter_extra_kwargs["direct_mount_public_skills"] = True
+        adapter_extra_kwargs["public_skill_ids"] = public_skill_ids
+        adapter_extra_kwargs["public_skills_subpath"] = k8s_skills_subpath
+
     workspace = build_k8s_workspace_with_nanzi_adapter(
         K8sWorkspace,
         existing_pvc=existing_pvc,
@@ -4232,6 +4955,7 @@ async def _policy_k8s_workspace(
         sandbox_skills_layout=layout,
         public_docs_mounted=True,
         local_data_root=workspace_root,
+        **adapter_extra_kwargs,
         **kwargs,
     )
     try:
@@ -4247,10 +4971,10 @@ async def _policy_k8s_workspace(
     # 的 _platform_sandbox_public_docs_mounted 语义一致，供目录清单与文件工具挂载
     # 映射共同判断。
     workspace._platform_sandbox_public_docs_mounted = True
-    if k8s_host_workdir:
-        # 顺序与 Docker 一致：initialize() 里 AgentScope 已按最新 skill_paths 重新
-        # 打包 seed，先确认 seed 真的非空，再同步分区并记录指纹，否则打包失败会被
-        # 当成「已是最新」而永久跳过。同步失败时不提交指纹，让下次启动重试。
+    workspace._platform_sandbox_skills_direct_mounted = direct_mount_active
+    workspace._platform_sandbox_skill_layout = "flat" if direct_mount_active else "seed"
+    workspace._platform_sandbox_direct_skills_fingerprint = direct_skills_fingerprint
+    if k8s_host_workdir and not direct_mount_active:
         sync_failed: list[str] = []
         if seed_invalidated:
             _, sync_failed = _sync_public_skills_into_sandbox_partitions(
@@ -4341,6 +5065,11 @@ class LazySandboxWorkspaceProxy:
         if self._real_sandbox_ws is not None:
             return bool(getattr(self._real_sandbox_ws, "is_alive", True))
         return False
+
+    def refresh_skill_paths(self, skill_paths: list[str] | None) -> None:
+        """在沙箱尚未真正拉起前同步最新技能列表，防止中间禁用/新增技能时仍按首轮旧列表启动。"""
+        if self._real_sandbox_ws is None:
+            self.skill_paths = list(skill_paths or [])
 
     async def ensure_ready(
         self,
@@ -4696,6 +5425,17 @@ async def get_local_workspace(
         allowed_global_skills=allowed_global_skills,
         forbidden_skill_ids=forbidden_skill_ids,
     )
+    k8s_shared_pvc = (
+        await _k8s_uses_shared_pvc()
+        if policy == SANDBOX_POLICY_K8S
+        else None
+    )
+    sandbox_skill_paths = _sandbox_skill_paths_for_policy(
+        policy,
+        skill_paths,
+        user_info=user_info,
+        personal_skills_mounted=k8s_shared_pvc,
+    )
     prepare.mark("skills")
 
     cache_key = f"{workdir}::{skills_fp}::{policy}"
@@ -4715,11 +5455,15 @@ async def get_local_workspace(
     if cached is not None:
         sandbox_cache_key = _workspace_sandbox_refs.get(cache_key)
         if sandbox_cache_key is None:
-            # 纯宿主策略，或 lazy 代理尚未拉起：没有物化快照可核对。
+            # 纯宿主策略，或 lazy 代理尚未拉起：若为惰性代理，先刷新为本轮最新的
+            # sandbox_skill_paths，避免第 1 轮与第 2 轮之间被禁用的技能在后续拉起时被越权挂载。
+            pair_sandbox, _ = _normalize_workspace_pair(cached)
+            if isinstance(pair_sandbox, LazySandboxWorkspaceProxy):
+                pair_sandbox.refresh_skill_paths(sandbox_skill_paths)
             return await _reuse_cached(cached, None)
         if await _sandbox_skills_snapshot_is_current(
             sandbox_cache_key,
-            skill_paths=skill_paths,
+            skill_paths=sandbox_skill_paths,
         ):
             return await _reuse_cached(cached, sandbox_cache_key)
         # 快照已过期。**只让第一个请求真正逐出**：同一台沙箱上并发命中同一个过期判断
@@ -4734,7 +5478,7 @@ async def get_local_workspace(
                 return await _reuse_cached(refreshed, refreshed_ref)
             if refreshed is not None and await _sandbox_skills_snapshot_is_current(
                 sandbox_cache_key,
-                skill_paths=skill_paths,
+                skill_paths=sandbox_skill_paths,
             ):
                 # 并发方已按当前技能集合重建完成（指纹文件已是新的）：复用。
                 return await _reuse_cached(refreshed, sandbox_cache_key)
@@ -4755,7 +5499,7 @@ async def get_local_workspace(
                 refreshed_now = _workspace_cache.get(cache_key)
                 if refreshed_now is not None and await _sandbox_skills_snapshot_is_current(
                     sandbox_cache_key,
-                    skill_paths=skill_paths,
+                    skill_paths=sandbox_skill_paths,
                 ):
                     return await _reuse_cached(refreshed_now, sandbox_cache_key)
                 await _evict_sandbox_cache_entry(
@@ -4796,7 +5540,9 @@ async def get_local_workspace(
                     # 别的会话释放/回收就能把它关掉。
                     is_already_alive = False
                     if policy == SANDBOX_POLICY_DOCKER:
-                        d_key = _docker_workspace_cache_key(root, sandbox_user_key, skill_paths)
+                        d_key = _docker_workspace_cache_key(
+                            root, sandbox_user_key, sandbox_skill_paths
+                        )
                         existing_dk = _docker_workspace_cache.get(d_key)
                         # 必须「刚确认活着」才复用：只剩一个 is_alive 属性为 True 的旧条目，
                         # 容器很可能早被回收，走 eager 就会在首 token 前当场重建一台。
@@ -4807,7 +5553,9 @@ async def get_local_workspace(
                         ):
                             is_already_alive = True
                     elif policy == SANDBOX_POLICY_K8S:
-                        k_key = _k8s_workspace_cache_key(root, sandbox_user_key, skill_paths)
+                        k_key = _k8s_workspace_cache_key(
+                            root, sandbox_user_key, sandbox_skill_paths
+                        )
                         existing_k8s = _k8s_workspace_cache.get(k_key)
                         # 与 Docker 侧同口径：必须刚确认 Pod 存活才直接复用，否则交惰性代理，
                         # 避免缓存里留着已驱逐/已删除的 Pod 时在纯对话首 token 前触发重建。
@@ -4823,7 +5571,7 @@ async def get_local_workspace(
                             policy=policy,
                             root=root,
                             user_key=sandbox_user_key,
-                            skill_paths=skill_paths,
+                            skill_paths=sandbox_skill_paths,
                             cache_key=cache_key,
                         )
                         sandbox_outcome = "lazy"
@@ -4835,13 +5583,13 @@ async def get_local_workspace(
                             sandbox_ws, sandbox_cache_key = await _acquire_docker_workspace(
                                 root=root,
                                 user_key=sandbox_user_key,
-                                skill_paths=skill_paths,
+                                skill_paths=sandbox_skill_paths,
                             )
                         else:
                             sandbox_ws, sandbox_cache_key = await _acquire_k8s_workspace(
                                 root=root,
                                 user_key=sandbox_user_key,
-                                skill_paths=skill_paths,
+                                skill_paths=sandbox_skill_paths,
                             )
                 elif policy == SANDBOX_POLICY_E2B:
                     sandbox_ws = await _policy_e2b_workspace(skill_paths)
@@ -6311,6 +7059,8 @@ def clear_workspace_cache() -> None:
     # 避免测试/长生命周期进程里按路径无限累积。
     _sandbox_host_prepare_locks.clear()
     _sandbox_rebuild_locks.clear()
+    _sandbox_direct_skills_fingerprints.clear()
+    _docker_self_mount_source_cache.clear()
 
 
 def normalize_workspace_tool_names(tool_names: set[str] | frozenset[str]) -> set[str]:
@@ -6438,6 +7188,21 @@ async def append_session_workspace_sandbox_to_system_prompt(
         if sandbox_logical_root
         else None
     )
+    sandbox_user_key = _resolve_sandbox_user_key(
+        user_id=user_id,
+        user_name=user_name,
+        user_info=user_info,
+    )
+    effective_skill_layout = (
+        await resolve_effective_sandbox_skill_layout(
+            effective_policy,
+            workspace_root=root,
+            user_key=sandbox_user_key,
+            conversation_id=conversation_id,
+        )
+        if sandbox_logical_root
+        else sandbox_skill_layout(effective_policy)
+    )
     block = AgentServicePrompts.session_workspace_sandbox_block(
         session_workdir=session_workdir,
         docs_dir=docs_dir,
@@ -6451,7 +7216,7 @@ async def append_session_workspace_sandbox_to_system_prompt(
         public_skills_path=public_skills_path,
         personal_skills_path=personal_skills_path,
         sandbox_skills_dir=sandbox_skills_dir,
-        sandbox_skill_layout=sandbox_skill_layout(effective_policy),
+        sandbox_skill_layout=effective_skill_layout,
         personal_skills_container_path=sandbox_personal_skills_path(effective_policy),
     )
     base = (system_content or "").strip()

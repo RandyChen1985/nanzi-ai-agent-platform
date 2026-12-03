@@ -1838,14 +1838,18 @@ async def test_policy_docker_uses_stable_user_workspace_id_and_isolated_mount(
     # workspace_id 由调用方（_acquire_*）带技能集合令牌传入，policy 原样透传
     assert kwargs["workspace_id"] == "alice__1"
     assert kwargs["host_workdir"] == str(tmp_path / "alice__1")
-    # 技能目录按技能集合令牌分片：空集合 → noskills 分片，不再与历史单份布局混用
+    # 方案 A（零复制直挂）：/workspace/skills 走容器私有 tmpfs，不再创建宿主机
+    # sandbox/skills-* 副本目录，skill_paths 传空阻断 AgentScope tar 复制。
+    assert kwargs["skill_paths"] == []
+    assert result._nanzi_tmpfs_mounts == {
+        "/workspace/skills": workspace_module.DOCKER_SANDBOX_SKILLS_TMPFS_OPTIONS
+    }
     assert result._nanzi_extra_bind_mounts[0] == (
-        workspace_module._sandbox_skills_dir(
-            str(tmp_path / "alice__1"), workspace_module._skill_paths_cache_token([])
-        ),
-        "/workspace/skills",
-        "rw",
+        workspace_module._personal_skills_dir(str(tmp_path / "alice__1")),
+        "/workspace/personal-skills",
+        "ro",
     )
+    assert not (tmp_path / "alice__1" / "sandbox").exists()
     assert mcp_kwargs == {}
 
 

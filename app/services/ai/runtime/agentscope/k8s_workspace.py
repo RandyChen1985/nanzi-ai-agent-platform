@@ -13,6 +13,7 @@ Adapts AgentScope's K8sWorkspace to support:
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -27,6 +28,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_K8S_CPU_REQUEST = "100m"
 DEFAULT_K8S_MEMORY_REQUEST = "128Mi"
+
+#: K8s 沙箱 Pod 技能挂载签名标签：防止升级或回退切换后 ``_ensure_pod`` 直接复连
+#: 挂载布局不一致的旧 Running Pod（例如老版 ``.seed`` 挂载 vs 新版零复制直挂）。
+K8S_SKILLS_MOUNT_MODE_LABEL = "nanzi.ai/skills-mount-mode"
+K8S_SKILLS_MOUNT_HASH_LABEL = "nanzi.ai/skills-mount-hash"
 
 #: Namespace the platform itself is deployed in (matches ``k8s_deploy/namespace.yaml``).
 #: Kubernetes PVCs are namespace-scoped, so sharing the platform data volume with
@@ -330,6 +336,8 @@ def _ensure_local_subpath_dirs(
     user_key: str | None,
     candidate_roots: list[str] | None = None,
     layout: str | None = None,
+    *,
+    create_sandbox_skills_dir: bool = True,
 ) -> None:
     """Pre-create subPath directories on the local filesystem if the shared volume is mounted locally.
 
@@ -374,16 +382,18 @@ def _ensure_local_subpath_dirs(
                 )
                 os.makedirs(user_workdir, exist_ok=True)
                 # subPath 目录必须在 kubelet 挂载前物理存在，否则 Pod 会卡在
-                # ContainerCreating（MountVolume.SetUp failed）。这两条与沙箱的
-                # 技能 volumeMounts 一一对应：打包副本根 + 个人技能源。
-                os.makedirs(
-                    os.path.join(
-                        user_workdir,
-                        "sandbox",
-                        "skills" if not layout else f"skills-{layout}",
-                    ),
-                    exist_ok=True,
-                )
+                # ContainerCreating（MountVolume.SetUp failed）。直挂模式下公共技能
+                # 通过 emptyDir + subPath 直接只读挂进 /workspace/skills/<id>，不再创建
+                # 宿主机 sandbox/skills[-<layout>] 副本目录。
+                if create_sandbox_skills_dir:
+                    os.makedirs(
+                        os.path.join(
+                            user_workdir,
+                            "sandbox",
+                            "skills" if not layout else f"skills-{layout}",
+                        ),
+                        exist_ok=True,
+                    )
                 os.makedirs(os.path.join(user_workdir, "skills"), exist_ok=True)
             docs_dir = os.path.join(abs_cand, "docs")
             os.makedirs(docs_dir, exist_ok=True)
@@ -453,6 +463,9 @@ def build_k8s_workspace_with_nanzi_adapter(
     sandbox_skills_layout: str | None = None,
     public_docs_mounted: bool = True,
     local_data_root: str | None = None,
+    direct_mount_public_skills: bool = False,
+    public_skill_ids: list[str] | None = None,
+    public_skills_subpath: str = "skills",
     **kwargs: Any,
 ) -> Any:
     """Instantiate an AgentScope K8s workspace with NanZi storage and mount enhancements."""
@@ -466,6 +479,9 @@ def build_k8s_workspace_with_nanzi_adapter(
             sandbox_skills_layout: str | None = None,
             public_docs_mounted: bool = True,
             local_data_root: str | None = None,
+            direct_mount_public_skills: bool = False,
+            public_skill_ids: list[str] | None = None,
+            public_skills_subpath: str = "skills",
             **init_kwargs: Any,
         ) -> None:
             # Normalize resources: if only limits are specified, ensure sensible requests
@@ -490,6 +506,99 @@ def build_k8s_workspace_with_nanzi_adapter(
             self._nanzi_skills_layout = (sandbox_skills_layout or "").strip() or None
             self._nanzi_public_docs_mounted = public_docs_mounted
             self._nanzi_local_data_root = local_data_root
+            #: 是否采用公共技能只读直挂（emptyDir + 逐个技能 subPath 只读挂载）
+            self._nanzi_direct_mount_public_skills = bool(direct_mount_public_skills)
+            self._nanzi_public_skill_ids = sorted(
+                {
+                    str(sid).strip()
+                    for sid in (public_skill_ids or [])
+                    if str(sid).strip()
+                    and "/" not in str(sid)
+                    and "\\" not in str(sid)
+                    and str(sid).strip() not in (".", "..")
+                }
+            )
+            self._nanzi_public_skills_subpath = (
+                str(public_skills_subpath or "skills").strip().strip("/") or "skills"
+            )
+
+        def _expected_skills_mount_labels(self) -> dict[str, str]:
+            """生成当前 Pod 期望的技能挂载签名标签（供创建时写入与复连前核对）。"""
+            if self._nanzi_direct_mount_public_skills and self._nanzi_existing_pvc:
+                mode = "direct"
+                payload = (
+                    f"direct|{self._nanzi_public_skills_subpath}|"
+                    + ",".join(self._nanzi_public_skill_ids)
+                )
+            else:
+                mode = "seed"
+                payload = (
+                    f"seed|{self._nanzi_existing_pvc or 'isolated'}|"
+                    f"{self._nanzi_skills_layout or 'legacy'}"
+                )
+            digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+            return {
+                K8S_SKILLS_MOUNT_MODE_LABEL: mode,
+                K8S_SKILLS_MOUNT_HASH_LABEL: digest,
+            }
+
+        async def _ensure_pod(self) -> None:
+            """创建或复用 Pod；若同名活跃 Pod 的技能挂载标签与当前期望不一致则删旧重建。
+
+            AgentScope 基类的 ``_ensure_pod`` 看到同名 ``Running``/``Pending`` Pod 会直接
+            return 复连，升级或直挂/回退切换时就会把新代码挂到老版 ``.seed`` Pod 上导致
+            提示词与真实目录错位。这里在复连前先核对标签，失配即删旧重建。
+            """
+            expected = self._expected_skills_mount_labels()
+            try:
+                pod = await self._v1.read_namespaced_pod(
+                    self._pod_name,
+                    self._namespace,
+                )
+            except Exception:  # noqa: BLE001 - 404 或集群异常交回基类统一处理
+                await super()._ensure_pod()
+                return
+
+            status = getattr(pod, "status", None)
+            phase = getattr(status, "phase", None) if status is not None else None
+            metadata = getattr(pod, "metadata", None)
+            deletion_ts = (
+                getattr(metadata, "deletion_timestamp", None)
+                if metadata is not None
+                else None
+            )
+            if phase in {"Running", "Pending"} and deletion_ts is None:
+                existing_labels = (
+                    getattr(metadata, "labels", None) if metadata is not None else None
+                ) or {}
+                if (
+                    existing_labels.get(K8S_SKILLS_MOUNT_MODE_LABEL)
+                    != expected[K8S_SKILLS_MOUNT_MODE_LABEL]
+                    or existing_labels.get(K8S_SKILLS_MOUNT_HASH_LABEL)
+                    != expected[K8S_SKILLS_MOUNT_HASH_LABEL]
+                ):
+                    logger.info(
+                        "[k8s_workspace] Existing pod %r skills mount mismatch "
+                        "(got mode=%r hash=%r, want mode=%r hash=%r); recreating",
+                        self._pod_name,
+                        existing_labels.get(K8S_SKILLS_MOUNT_MODE_LABEL),
+                        existing_labels.get(K8S_SKILLS_MOUNT_HASH_LABEL),
+                        expected[K8S_SKILLS_MOUNT_MODE_LABEL],
+                        expected[K8S_SKILLS_MOUNT_HASH_LABEL],
+                    )
+                    try:
+                        await self._v1.delete_namespaced_pod(
+                            self._pod_name,
+                            self._namespace,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        if getattr(exc, "status", None) != 404:
+                            raise
+                    await self._wait_pod_deleted()
+                    await self._create_pod()
+                    return
+
+            await super()._ensure_pod()
 
         async def _ensure_namespace(self) -> None:
             """Ensure the target namespace exists. Gracefully tolerate RBAC 403 Forbidden."""
@@ -540,6 +649,11 @@ def build_k8s_workspace_with_nanzi_adapter(
                     if pod is None and len(args) > 1:
                         pod = args[1]
                     _harden_sandbox_pod(pod)
+                    meta = getattr(pod, "metadata", None)
+                    if meta is not None:
+                        labels = dict(getattr(meta, "labels", None) or {})
+                        labels.update(self._expected_skills_mount_labels())
+                        meta.labels = labels
                     return await original_create(*args, **kwargs)
 
                 self._v1.create_namespaced_pod = _create_hardened
@@ -569,6 +683,7 @@ def build_k8s_workspace_with_nanzi_adapter(
                 self._nanzi_sandbox_user_key,
                 candidate_roots,
                 self._nanzi_skills_layout,
+                create_sandbox_skills_dir=not self._nanzi_direct_mount_public_skills,
             )
 
             from kubernetes_asyncio import client as k8s_client
@@ -583,6 +698,7 @@ def build_k8s_workspace_with_nanzi_adapter(
             # 使 venv 创建幂等：已存在则 clear 重建，不存在则正常创建。
             merged_env = dict(self.env or {})
             merged_env.setdefault("UV_VENV_CLEAR", "1")
+            merged_env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
             container_env = [
                 k8s_client.V1EnvVar(name=k, value=str(v))
                 for k, v in merged_env.items()
@@ -600,31 +716,66 @@ def build_k8s_workspace_with_nanzi_adapter(
                     mount_path=POD_WORKDIR,
                     sub_path=user_subpath,
                 ),
-                # 与 Docker 沙箱对齐的两条技能挂载。AgentScope 的技能根固定是
-                # ``${workdir}/skills``（K8s 下 workdir == POD_WORKDIR），此前没有子挂载
-                # 时它会直接把技能模板 ``.seed`` 写进用户的个人技能源目录
-                # ``agent_workspaces/<key>/skills``：既污染源码目录，又丢掉「公共技能
-                # 打包副本」与「个人技能源」的隔离。补上这两条后，K8s 与 Docker 的
-                # 沙箱内路径语义完全一致：
-                #   /workspace/skills          = 打包副本（公共+个人，隐藏 .seed/）
-                #   /workspace/personal-skills = 个人技能源（只读、实时）
-                # 也让公共技能指纹失效、seed 重建、分区同步等治理逻辑可以直接复用。
-                k8s_client.V1VolumeMount(
+            ]
+            volumes = [
+                k8s_client.V1Volume(
                     name="shared-data",
-                    mount_path=f"{POD_WORKDIR}/skills",
-                    sub_path=(
-                        f"{user_subpath}/sandbox/skills"
-                        if not self._nanzi_skills_layout
-                        else f"{user_subpath}/sandbox/skills-{self._nanzi_skills_layout}"
+                    persistent_volume_claim=(
+                        k8s_client.V1PersistentVolumeClaimVolumeSource(
+                            claim_name=self._nanzi_existing_pvc,
+                        )
                     ),
                 ),
+            ]
+
+            if self._nanzi_direct_mount_public_skills:
+                # 零复制直挂模式：Pod 私有 emptyDir 挂到 /workspace/skills（遮蔽用户
+                # 工作区下的 skills/ 并供 kubelet 建挂载点），再按允许列表将每个公共
+                # 技能以只读 subPath 挂到 /workspace/skills/<skill_id>；个人技能直挂
+                # /workspace/personal-skills:ro，不再做任何 tar 打包复制。
+                volumes.append(
+                    k8s_client.V1Volume(
+                        name="skills-root",
+                        empty_dir=k8s_client.V1EmptyDirVolumeSource(),
+                    )
+                )
+                volume_mounts.append(
+                    k8s_client.V1VolumeMount(
+                        name="skills-root",
+                        mount_path=f"{POD_WORKDIR}/skills",
+                    )
+                )
+                for skill_id in self._nanzi_public_skill_ids:
+                    volume_mounts.append(
+                        k8s_client.V1VolumeMount(
+                            name="shared-data",
+                            mount_path=f"{POD_WORKDIR}/skills/{skill_id}",
+                            sub_path=f"{self._nanzi_public_skills_subpath}/{skill_id}",
+                            read_only=True,
+                        )
+                    )
+            else:
+                # 回退模式：沿用 AgentScope .seed 副本目录挂载。
+                volume_mounts.append(
+                    k8s_client.V1VolumeMount(
+                        name="shared-data",
+                        mount_path=f"{POD_WORKDIR}/skills",
+                        sub_path=(
+                            f"{user_subpath}/sandbox/skills"
+                            if not self._nanzi_skills_layout
+                            else f"{user_subpath}/sandbox/skills-{self._nanzi_skills_layout}"
+                        ),
+                    )
+                )
+
+            volume_mounts.append(
                 k8s_client.V1VolumeMount(
                     name="shared-data",
                     mount_path=f"{POD_WORKDIR}/personal-skills",
                     sub_path=f"{user_subpath}/skills",
                     read_only=True,
                 ),
-            ]
+            )
 
             if self._nanzi_public_docs_mounted:
                 volume_mounts.append(
@@ -656,17 +807,6 @@ def build_k8s_workspace_with_nanzi_adapter(
                 env=container_env,
             )
 
-            volumes = [
-                k8s_client.V1Volume(
-                    name="shared-data",
-                    persistent_volume_claim=(
-                        k8s_client.V1PersistentVolumeClaimVolumeSource(
-                            claim_name=self._nanzi_existing_pvc,
-                        )
-                    ),
-                ),
-            ]
-
             spec_kwargs: dict[str, Any] = {
                 "restart_policy": "OnFailure",
                 "containers": [container],
@@ -694,6 +834,7 @@ def build_k8s_workspace_with_nanzi_adapter(
                         "app.kubernetes.io/managed-by": "agentscope",
                         "agentscope.workspace": "true",
                         "agentscope.workspace.id": self.workspace_id,
+                        **self._expected_skills_mount_labels(),
                     },
                 ),
                 spec=k8s_client.V1PodSpec(**spec_kwargs),
@@ -738,6 +879,9 @@ def build_k8s_workspace_with_nanzi_adapter(
         sandbox_skills_layout=sandbox_skills_layout,
         public_docs_mounted=public_docs_mounted,
         local_data_root=local_data_root,
+        direct_mount_public_skills=direct_mount_public_skills,
+        public_skill_ids=public_skill_ids,
+        public_skills_subpath=public_skills_subpath,
         **kwargs,
     )
 

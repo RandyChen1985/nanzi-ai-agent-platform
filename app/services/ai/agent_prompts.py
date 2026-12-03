@@ -1216,30 +1216,34 @@ class AgentServicePrompts:
                 "- **执行边界**：Bash 与宿主文件工具都运行在后端服务环境，可访问本人工作区与只读公共目录"
                 "（公共文档、公共技能库、branding）；越界仍会被工具层拒绝。\n"
             )
-        # 技能目录提示必须跟随实际执行环境：沙箱内是 `<逻辑根>/skills`（docker/k8s/e2b 为
-        # AgentScope 的 .seed 布局，ssh 为平铺复制），local 下 Bash 与文件工具共用后端真实路径。
-        # 历史事故：local 下仍提示 `/workspace/skills`，模型先 ls 一个不存在的目录，失败后才被迫
-        # 改用 pwd + ls /app/data/skills 摸索。
+        # 技能目录提示必须跟随实际执行环境：docker/k8s 为平铺只读直挂（按权限逐个挂到
+        # `/workspace/skills/<skill_id>`，无 `.seed`），ssh 为平铺复制，e2b 为 AgentScope 的
+        # `.seed` 布局，local 下 Bash 与文件工具共用后端真实路径。
         if is_sandbox:
             sandbox_skills_root = sandbox_skills_dir or "/workspace/skills"
-            layout_text = (
-                (
-                    f"技能目录是 `{sandbox_skills_root}` 下的平铺副本"
-                    f"（形如 `{sandbox_skills_root}/<skill_id>/SKILL.md`，没有隐藏的种子模板子目录）；"
-                    if sandbox_skill_layout == "flat"
+            if sandbox_skill_layout == "flat":
+                public_layout_part = (
+                    f"公共技能按当前权限以只读方式平铺挂载在 `{sandbox_skills_root}` 下"
+                    f"（形如 `{sandbox_skills_root}/<skill_id>/SKILL.md`，没有隐藏的种子模板子目录；"
+                    "未授权或被禁用的技能不会挂载）；"
+                    if personal_skills_mounted
                     else (
-                        f"公共技能用 `{sandbox_skills_root}` 下的副本（沿用 AgentScope 的 seed 布局，"
-                        "技能目录在其点开头的隐藏子目录 `.seed/` 下；"
-                        f"**只有需要执行技能自带脚本时才**用 Bash `ls -a {sandbox_skills_root}` 定位实际目录，"
-                        "不要假设固定子路径；副本按当前可用技能打包，技能变更后下次沙箱启动自动重建）；"
+                        f"技能目录是 `{sandbox_skills_root}` 下的平铺副本"
+                        f"（形如 `{sandbox_skills_root}/<skill_id>/SKILL.md`，没有隐藏的种子模板子目录）；"
                     )
                 )
-                + (
-                    f"个人技能源目录以只读方式挂载在 `{personal_skills_container_path}`，"
-                    "个人技能自带的脚本可直接用 Bash 执行，无需先复制到会话目录。"
-                    if personal_skills_mounted
-                    else "个人技能没有独立挂载点，它们已随技能副本一起打包进上面的技能目录。"
+            else:
+                public_layout_part = (
+                    f"公共技能用 `{sandbox_skills_root}` 下的副本（沿用 AgentScope 的 seed 布局，"
+                    "技能目录在其点开头的隐藏子目录 `.seed/` 下；"
+                    f"**只有需要执行技能自带脚本时才**用 Bash `ls -a {sandbox_skills_root}` 定位实际目录，"
+                    "不要假设固定子路径；副本按当前可用技能打包，技能变更后下次沙箱启动自动重建）；"
                 )
+            layout_text = public_layout_part + (
+                f"个人技能源目录以只读方式挂载在 `{personal_skills_container_path}`，"
+                "个人技能自带的脚本可直接用 Bash 执行，无需先复制到会话目录。"
+                if personal_skills_mounted
+                else "个人技能没有独立挂载点，它们已随技能副本一起打包进上面的技能目录。"
             )
             skills_text = f"技能文件按目录清单提供的位置读取——{layout_text}"
         else:

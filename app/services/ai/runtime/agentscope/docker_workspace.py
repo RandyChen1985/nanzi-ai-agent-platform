@@ -23,6 +23,7 @@ def build_docker_workspace_with_extra_binds(
     *,
     extra_bind_mounts: list[tuple[str, str, str]],
     resource_limits: dict[str, int] | None = None,
+    tmpfs_mounts: dict[str, str] | None = None,
     **kwargs: Any,
 ) -> Any:
     """Instantiate an AgentScope Docker workspace with child bind mounts.
@@ -30,6 +31,10 @@ def build_docker_workspace_with_extra_binds(
     ``resource_limits`` 是平台下发的 cgroups 上限，键名与 ``HostConfig`` 对齐前
     的中间表示（``memory_bytes`` / ``nano_cpus`` / ``pids_limit``）；缺省或为 0
     的维度不下发，交给 Docker 默认（不限制）。
+
+    ``tmpfs_mounts`` 是容器私有的内存文件系统挂载（``{container_path: options}``），
+    用于只读直挂公共技能时给 ``/workspace/skills`` 提供可由 runc 自动建子挂载点、
+    且彼此隔离不污染宿主机的空根目录。
     """
 
     class _NanZiDockerWorkspace(base_workspace_class):
@@ -38,6 +43,7 @@ def build_docker_workspace_with_extra_binds(
             *,
             extra_bind_mounts: list[tuple[str, str, str]],
             resource_limits: dict[str, int] | None = None,
+            tmpfs_mounts: dict[str, str] | None = None,
             **init_kwargs: Any,
         ):
             super().__init__(**init_kwargs)
@@ -46,6 +52,11 @@ def build_docker_workspace_with_extra_binds(
                 key: int(value)
                 for key, value in (resource_limits or {}).items()
                 if value
+            }
+            self._nanzi_tmpfs_mounts = {
+                str(path): str(opts)
+                for path, opts in (tmpfs_mounts or {}).items()
+                if str(path).strip()
             }
 
         async def _create_and_start_container(self) -> None:
@@ -66,8 +77,11 @@ def build_docker_workspace_with_extra_binds(
                     "agentscope.workspace.id": self.workspace_id,
                 },
             }
-            if self.env:
-                config["Env"] = [f"{key}={value}" for key, value in self.env.items()]
+            merged_env = dict(self.env or {})
+            # 只读直挂技能目录下运行 Python 脚本时禁止尝试写 __pycache__，减少无谓
+            # 的只读文件系统 IO 报错。
+            merged_env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+            config["Env"] = [f"{key}={value}" for key, value in merged_env.items()]
 
             host_config: dict[str, Any] = {
                 # 启用 Docker 内置 tini 作为 PID 1：容器主命令是 ``sleep infinity``，
@@ -87,6 +101,8 @@ def build_docker_workspace_with_extra_binds(
                 binds.append(f"{os.path.abspath(source)}:{target}:{mode}")
             if binds:
                 host_config["Binds"] = binds
+            if self._nanzi_tmpfs_mounts:
+                host_config["Tmpfs"] = dict(self._nanzi_tmpfs_mounts)
 
             # 资源上限：Docker 沙箱是宿主机（DooD 下与平台共用内核与内存）上的兄弟
             # 容器，不设 cgroups 限制时，一行死循环 / 内存爆破 / fork bomb 就能把宿主
@@ -128,5 +144,6 @@ def build_docker_workspace_with_extra_binds(
     return _NanZiDockerWorkspace(
         extra_bind_mounts=extra_bind_mounts,
         resource_limits=resource_limits,
+        tmpfs_mounts=tmpfs_mounts,
         **kwargs,
     )
