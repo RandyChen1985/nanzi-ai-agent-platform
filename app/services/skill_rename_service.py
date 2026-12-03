@@ -54,6 +54,7 @@ RESERVED_SKILL_IDS = frozenset(
         "bindings",
         "publication-requests",
         "publications",
+        "publication-history",
         "share-targets",
         "import",
         "export",

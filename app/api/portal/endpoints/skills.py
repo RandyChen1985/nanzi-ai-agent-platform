@@ -13,6 +13,7 @@ from typing import List, Dict, Any, Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, File, Form
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -26,6 +27,8 @@ from app.core.upload_limits import (
 )
 from app.core.dependencies import require_api_key, require_permission
 from app.core.orm import get_db_session
+from app.models.skill_publication import SkillPublication
+from app.models.user import User
 from app.services.ai.agent_manager import AgentManagerService
 from app.services.skill_rename_service import (
     RESERVED_SKILL_IDS,
@@ -36,12 +39,15 @@ from app.services.skill_rename_service import (
     validate_skill_id,
 )
 from app.services.skill_publication_service import (
+    DELETED_ACTOR_NAME,
     PublicationConflictError,
     PublicationNotFoundError,
     SnapshotFileError,
     approve_publication,
+    get_publication_history,
     get_publication_version,
     list_pending_publications,
+    list_publication_lineages,
     list_published_publications,
     read_snapshot_text_file,
     reject_publication,
@@ -265,6 +271,69 @@ def get_file_tree(dir_path: str, base_path: str) -> list:
         logger.error(f"[Skills] Error generating tree for {dir_path}: {e}")
     return tree
 
+async def _resolve_platform_publishers(
+    session: AsyncSession, platform_skill_ids: list[str]
+) -> dict[str, dict[str, Any]]:
+    """按平台技能 ID 反查「由谁发布」，供技能列表展示归属。
+
+    平台技能的 SKILL.md 里只有 ``platform_skill_id``，没有作者，所以只能回
+    ``skill_publications.source_user_id`` 取；作者被删后该列为 NULL，显示「已注销用户」。
+    同时带回谱系 ID：管理员的「发布历史」按 ``publication_id`` 查，平台技能 ID 不能替代。
+
+    查询失败返回空表：技能列表的可用性优先于展示归属（与 forbidden 标记同一策略）。
+    """
+    if not platform_skill_ids:
+        return {}
+
+    try:
+        rows = (
+            await session.execute(
+                select(
+                    SkillPublication.platform_skill_id,
+                    SkillPublication.id,
+                    SkillPublication.source_user_id,
+                ).where(SkillPublication.platform_skill_id.in_(platform_skill_ids))
+            )
+        ).all()
+    except Exception:
+        logger.warning("[Skills] Failed to resolve publishers for the catalog", exc_info=True)
+        return {}
+
+    owner_ids = {int(owner_id) for _, _, owner_id in rows if owner_id is not None}
+    names: dict[int, str] = {}
+    if owner_ids:
+        try:
+            user_rows = (
+                await session.execute(
+                    select(User.id, User.real_name, User.user_name).where(User.id.in_(owner_ids))
+                )
+            ).all()
+        except Exception:
+            logger.warning("[Skills] Failed to resolve publisher names", exc_info=True)
+            user_rows = []
+        for user_id, real_name, user_name in user_rows:
+            display = (real_name or user_name or "").strip()
+            if display:
+                names[int(user_id)] = display
+
+    publishers: dict[str, dict[str, Any]] = {}
+    for platform_skill_id, publication_id, owner_id in rows:
+        if owner_id is None:
+            publishers[platform_skill_id] = {
+                "publication_id": publication_id,
+                "user_id": None,
+                "name": DELETED_ACTOR_NAME,
+            }
+            continue
+        # 用户行在但姓名全空：退回 ID，别显示一个空格
+        publishers[platform_skill_id] = {
+            "publication_id": publication_id,
+            "user_id": int(owner_id),
+            "name": names.get(int(owner_id)) or f"用户 {int(owner_id)}",
+        }
+    return publishers
+
+
 @router.get("", response_model=Dict[str, Any])
 async def list_skills(
     user: Dict = Depends(require_api_key),
@@ -272,6 +341,7 @@ async def list_skills(
         None,
         description="会话所属智能体；传入后 forbidden 标记并入该智能体的智能体级禁用",
     ),
+    session: AsyncSession = Depends(get_db_session),
 ):
     """
     扫描技能物理目录，解析 SKILL.md 返回技能列表。
@@ -314,6 +384,15 @@ async def list_skills(
         logger.error(f"[Skills] Failed to list skills: {e}")
         raise HTTPException(status_code=500, detail=str(e))
         
+    # 发布归属：平台技能目录里没有作者信息（SKILL.md 只落 platform_skill_id），
+    # 只能回发布谱系反查。查不到就是 None，前端不占位。
+    publishers = await _resolve_platform_publishers(session, [item["id"] for item in skills_list])
+    for item in skills_list:
+        info = publishers.get(item["id"])
+        # publication_id 单独给：管理员的「发布历史」要按谱系 ID 查，平台技能 ID 不能替代
+        item["publication_id"] = info["publication_id"] if info else None
+        item["publisher"] = {"user_id": info["user_id"], "name": info["name"]} if info else None
+
     return {"status": "success", "data": skills_list}
 
 
@@ -387,6 +466,14 @@ async def approve_skill_publication_request(
 ):
     try:
         data = await approve_publication(session, version_id=version_id, reviewer=user)
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="approve_platform_skill")
+        except Exception:  # noqa: BLE001
+            pass
         return {"status": "success", "data": data}
     except PublicationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -423,15 +510,48 @@ async def reject_skill_publication_request(
 
 @router.get("/publications", summary="列出当前已发布的平台技能（供下架使用）")
 async def list_publications(
+    include_revoked: bool = Query(
+        False,
+        description="true 时返回「曾经发布过」的谱系（含已下架），用于查看历史",
+    ),
     user: Dict = Depends(skill_publication_reviewer),
     session: AsyncSession = Depends(get_db_session),
 ):
-    """列出**当前已发布**的公共技能，权限沿用技能管理端的 ``element:skills:admin``。
+    """列出平台技能发布记录，权限沿用 ``element:skills:admin``。
 
-    只返回「当前线上版本」那一条：``SUPERSEDED`` 历史版本、已驳回/已撤销/已下架的版本都
-    不在可下架范围内，列出来只会让管理员点了得到 409。
+    默认只返回「当前线上版本」那一条：``SUPERSEDED`` 历史版本、已驳回/已撤销/已下架的
+    版本都不在可下架范围内，列出来只会让管理员点了得到 409。
+
+    ``include_revoked=true`` 换成另一套视图：每条**曾经发布过**的谱系一行（含已下架），
+    用于「技能下架后仍能点开历史」。两个视图都只读，不改变任何状态判定。
     """
-    return {"status": "success", "data": {"items": await list_published_publications(session)}}
+    if include_revoked:
+        items = await list_publication_lineages(session)
+    else:
+        items = await list_published_publications(session)
+    return {"status": "success", "data": {"items": items}}
+
+
+@router.get("/publication-history", summary="查看任意平台技能的发布/审核历史")
+async def get_skill_publication_history(
+    publication_id: str = Query(..., description="发布谱系 ID（已发布列表里的 publication_id）"),
+    user: Dict = Depends(skill_publication_reviewer),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """管理员视角：按 ``publication_id`` 查看任意作者的谱系时间线。
+
+    用 ``publication_id`` 而不是 ``skill_id`` 定位：个人技能 ID 只在作者自己的目录里唯一，
+    不同用户可以有同名技能；只有谱系 ID 能精确指向「这一条发布记录」。
+    权限沿用 ``element:skills:admin``，与「待审核 / 已发布」一致。
+    """
+    try:
+        data = await get_publication_history(session, publication_id=publication_id)
+        return {"status": "success", "data": data}
+    except PublicationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        logger.error("[Skills] Failed to load publication history %s: %s", publication_id, exc)
+        raise HTTPException(status_code=500, detail="获取技能发布历史失败")
 
 
 @router.post("/publications/{version_id}/revoke", summary="下架已发布的平台技能")
@@ -471,6 +591,14 @@ async def revoke_skill_publication(
     report = await remove_skill_references(
         session, skill_id=platform_skill_id or "", scope="global", actor=user
     )
+    try:
+        from app.services.ai.runtime.agentscope.workspace import (
+            invalidate_skill_discovery_cache,
+        )
+
+        invalidate_skill_discovery_cache(reason="revoke_platform_skill")
+    except Exception:  # noqa: BLE001
+        pass
     data.update({"synced": report.get("synced", {}), "warnings": report.get("warnings", [])})
     return {
         "status": "success",
@@ -729,9 +857,9 @@ async def edit_skill_file(
         
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(req.content)
-        if os.path.basename(file_path).upper() == "SKILL.md":
+        if os.path.basename(file_path).upper() == "SKILL.MD":
             # 技能发现缓存有 60 秒 TTL，而编辑 SKILL.md 可能顺手改掉 enabled：
-            # 不清缓存，被禁用的技能在窗口内还能被沙箱拉起来执行。
+            # 清缓存后下次聊天/终端按新技能令牌自动切换沙箱（不强杀正在跑任务的旧沙箱）。
             try:
                 from app.services.ai.runtime.agentscope.workspace import (
                     invalidate_skill_discovery_cache,
@@ -912,6 +1040,14 @@ async def delete_entire_skill(
             scope="global",
             actor=user,
         )
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="delete_platform_skill")
+        except Exception:  # noqa: BLE001
+            pass
         return {
             "status": "success",
             "data": report,
@@ -1270,6 +1406,14 @@ async def rename_platform_skill(
             new_skill_id=req.new_skill_id,
             scope="global",
         )
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                invalidate_skill_discovery_cache,
+            )
+
+            invalidate_skill_discovery_cache(reason="rename_platform_skill")
+        except Exception:  # noqa: BLE001
+            pass
         return {
             "status": "success",
             "data": report,

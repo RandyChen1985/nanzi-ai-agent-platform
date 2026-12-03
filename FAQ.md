@@ -3537,6 +3537,7 @@ graph TD
       ```
    - 映射关系为：宿主机 `/data/yunshu-aiagent/data/agent_workspaces/{user_key}` → 平台容器 `/app/data/agent_workspaces/{user_key}` → 用户沙箱 `/workspace`。`{user_key}` 通常是 `用户名__用户ID`，例如 `admin__1`。
    - **不能只配置 `/app/data` 挂载而留空 `HOST_DATA_DIR`**。平台容器可能正常看到 `sessions`，但宿主 Docker daemon 会收到错误的 `/app/data/...` 挂载源，导致沙箱 `/workspace/sessions` 为空。
+   - **公共技能零复制只读挂载（无需额外配置）**：Docker 沙箱通过容器私有 `tmpfs`（`/workspace/skills`）+ 逐个公共技能只读 bind mount（`/workspace/skills/<skill_id>:ro`）直接共享宿主机公共技能库，不再往每个用户的 `sandbox/skills-*` 目录复制副本；平台会通过 Docker Socket 自动探测容器自身 `/app/data/skills` 的宿主机挂载源（兼容 Compose 里的 `~/.agents/skills:/app/data/skills` 独立挂载）。仅在禁用容器自检或非标准挂载路径时，才需通过可选环境变量 `HOST_SKILLS_DIR` 显式指定宿主机技能目录（无法映射时自动回退到 `.seed` 复制模式）。
 
 ---
 
@@ -3714,8 +3715,8 @@ sequenceDiagram
 | 配置与会话目录 | 读沙箱策略配置、解析用户工作区与会话目录 | 几毫秒 | 配置存在 DB/Redis 抖动时偶尔几十毫秒 |
 | 技能发现 | 逐个目录读 `SKILL.md`、按权限与管理端 `enabled` 过滤 | 几十毫秒~1 秒（随技能数线性） | 技能库很大（几百个）时明显 |
 | 沙箱获取 | 找到并复用一个存活沙箱；没有则按需新建 | 复用 < 100ms；新建 3~20s | **镜像首次构建/拉取**（日志 `DockerWorkspace: building image '<tag>'`，可达 60~120s）、容器被空闲回收或手动重启后现场重建、K8s Pod 调度/拉镜像 |
-| 技能快照播种 | **已下线**：不再把技能复制进会话 `skills/.seed`。技能正文由 `read_skill_instruction` / 系统提示预载提供，沙箱技能根是 `<用户工作区>/sandbox/skills-<令牌>`，与会话目录无关 | 恒 0ms | — |
-| 会话工作区初始化 | AgentScope `LocalWorkspace.initialize()`：核对种子、建目录、装载技能清单 | 十几~几十毫秒 | 目录被清空后首次重建时会重新复制 |
+| 技能快照播种 | **已下线**：不再把技能复制进会话 `skills/.seed`。技能正文由 `read_skill_instruction` / 系统提示预载提供；Docker/K8s 沙箱公共技能现已改为按权限逐个只读平铺直挂到 `/workspace/skills/<skill_id>`（零复制、不占每用户磁盘；仅无法映射宿主机/共享 PVC 时回退 `.seed` 副本），个人技能实时只读直挂 `/workspace/personal-skills` | 恒 0ms | — |
+| 会话工作区初始化 | AgentScope `LocalWorkspace.initialize()`：初始化会话目录结构（`skill_paths=[]`，不做技能复制） | 几~几十毫秒 | 磁盘 IO 抖动 |
 
 - **纯对话轮次不碰容器**：没调用 Bash 的轮次（打招呼、纯问答）这一格应该接近 0ms，摘要写「沙箱=待按需拉起」——沙箱会在**第一次真正需要它**（首次 Bash / 脚本工具）时才拉起，届时的进度显示在那一张工具卡片下。所以「沙箱获取」出现在一次没用工具的对话里，本身就不正常。
 - **「页面里沙箱状态已经是运行中，这轮却还在等」**：沙箱身份不只有用户，还有**技能集合令牌**（缓存键、容器名 `as_ws_<用户>-<令牌>`、技能目录都由它派生）。自动预热（`POST /sandbox/docker/workspace/ensure`）过去只带 `conversation_id`、拿不到智能体的技能白名单，于是按「全量技能」建了 A 号容器；等这一轮真正构建时按智能体的白名单算出另一个令牌，要的是 B 号容器——现建一台，十几秒，而 A 号那台空占到空闲回收。现在预热会先按该会话最近一次执行的智能体（新会话回落默认主智能体）解析 `skills_custom` / `skills`，与构建同源，预热出来的就是这台会话要的那台。排查时对比 **摘要里的技能数** 与 **容器名后缀**：两者不一致就说明预热和构建不是同一台。
@@ -3742,7 +3743,7 @@ sequenceDiagram
 - **推荐方案（复用共享 PVC，零配置）**：
   - `sandbox_k8s_existing_pvc` **留空即可**：平台自动读取自身 Pod 的存储配置，探测出自身数据目录（`/app/data`）背后的 PVC 并共享之——无需手工填写 PVC 名称，也兼容自定义 PVC 名的部署（不依赖硬编码卷名）；
   - **前提：沙箱命名空间必须与平台同命名空间**。Kubernetes 的 PVC 是命名空间级资源，Pod 只能引用自身命名空间内的 PVC，因此 `sandbox_k8s_namespace` 默认已与平台对齐为 `nanzi-ai-agent`（留空表示自动跟随平台命名空间）；若指定为其它命名空间，沙箱 Pod 会因找不到该 PVC 而长期 `Pending`；
-  - 平台通过 Kubernetes `subPath` 机制，自动将用户工作区根目录 `agent_workspaces/{user_key}` 挂载至沙箱 Pod 内的 `/workspace`（与 Docker 沙箱一致，可在沙箱内直接查看并操作用户完整工作区），同时以只读方式挂载 `docs` 文档目录；
+  - 平台通过 Kubernetes `subPath` 机制，自动将用户工作区根目录 `agent_workspaces/{user_key}` 挂载至沙箱 Pod 内的 `/workspace`（与 Docker 沙箱一致，可在沙箱内直接查看并操作用户完整工作区），同时以只读方式挂载 `docs` 文档目录、将个人技能源只读挂载至 `/workspace/personal-skills`，并通过 Pod 私有 `emptyDir` + 逐个公共技能 `subPath` 只读挂载至 `/workspace/skills/<skill_id>`（零复制、零每用户技能磁盘冗余；若公共技能不在共享 PVC 根下或启用独立空卷，则自动回退 `.seed` 复制模式）；
   - 也可显式填写共享 PVC 名（指向该共享卷），或填 `none` 强制使用独立空卷；
   - 智能体在沙箱内写入的文件在宿主机及平台主容器中毫秒级可见并提供下载链接，体验与 Docker 挂载 100% 对齐；
   - **防误删保护**：NanZi 定制生命周期适配器在沙箱 Pod 结束或超时清理时，绝对不会误删任何共享持久卷；

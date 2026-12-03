@@ -1430,7 +1430,12 @@ async def delete_user(
                 # 保留 snapshot_path：与 revoke_published_version 一致，快照是物化来源
                 version.status = "REVOKED"
                 version.reviewed_at = now
+                # 系统动作，不指向任何用户：历史读侧据此显示「系统」，
+                # 而不是把原审核人误当成下架人
+                version.reviewed_by = None
                 version.materialized_path = None
+                if not (version.review_comment or "").strip():
+                    version.review_comment = "作者账号已删除，平台版本随之下架"
         if publication.status == "PUBLISHED":
             if publication.platform_skill_id:
                 # 先落库再删目录：flush 失败时目录原样保留，DB 与磁盘不会互相打脸
