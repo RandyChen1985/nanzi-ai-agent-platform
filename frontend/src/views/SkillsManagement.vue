@@ -5,6 +5,18 @@ import SkillFlowGuideBanner from '../components/skill/SkillFlowGuideBanner.vue'
 import SkillPersonalMenu from '../components/skill/SkillPersonalMenu.vue'
 import SkillShareDialog from '../components/skill/SkillShareDialog.vue'
 import SkillPublicationHistoryDrawer from '../components/skill/SkillPublicationHistoryDrawer.vue'
+import {
+  PUBLICATION_STATUS_LABELS,
+  availablePublisherNames,
+  countActiveFilters,
+  countForOption,
+  createAdvancedFilters,
+  describeActiveFilters,
+  matchesAdvancedFilters,
+  type AdvancedFilters,
+  type FilterScope,
+  type FilterableSkill,
+} from '../utils/skillFilters'
 import ReceivedSharesPanel from '../components/skill/ReceivedSharesPanel.vue'
 import SentSharesPanel from '../components/skill/SentSharesPanel.vue'
 import axios from '../utils/axios'
@@ -56,6 +68,8 @@ interface Skill {
   pending_version?: number | null
   last_review_comment?: string | null
   platform_skill_id?: string | null
+  /** 平台技能的发布归属：null = 没有发布记录（手工拷进平台目录的技能） */
+  publisher?: { user_id?: number | null; name?: string | null } | null
   /** 该技能来自谁的分享（仅在「收到的分享」接受过之后出现） */
   shared_from?: {
     share_id: string
@@ -748,7 +762,19 @@ const runSkillAction = (action: SkillMenuAction) => {
   else if (action === 'group') openGroupDialog(skill)
   else if (action === 'submit') submitSkillPublication(skill)
   else if (action === 'withdraw') withdrawSkillPublication(skill)
-  else if (action === 'history') openSkillPublicationHistory(skill)
+  else if (action === 'history') {
+    // 个人技能按 skill_id 查自己的谱系；平台技能没有「我的」概念，
+    // 只能按 publication_id 走管理员视角（否则会把平台技能 ID 当个人技能 ID 查）
+    if (skill.scope === 'personal') {
+      openSkillPublicationHistory(skill)
+    } else if (skill.publication_id) {
+      openPublishedSkillHistory({
+        publication_id: skill.publication_id,
+        skill_id: skill.id,
+        name: skill.name || skill.id,
+      } as PublishedPublication)
+    }
+  }
   else deleteSkill(skill.id)
 }
 
@@ -787,6 +813,9 @@ const publicationStatusLabel = (item: PublishedPublication): string => {
   if (item.publication_status === 'REVOKED') return '已下架'
   return '历史版本'
 }
+
+/** 发布人头像文字：取姓名首字，空值给占位。 */
+const publisherInitial = (name?: string | null): string => (name || '').trim().slice(0, 1) || '?'
 
 const publicationStatusClass = (item: PublishedPublication): string => {
   if (item.publication_status === 'PUBLISHED') return 'bg-emerald-50 text-emerald-700'
@@ -1305,6 +1334,167 @@ const sortedSkills = computed(() => {
     return aKey.localeCompare(bKey, 'zh-CN') * dir
   })
   return list
+})
+
+/* ==================== 高级筛选 ==================== */
+
+/** 当前 tab 用哪套筛选维度：平台技能看发布人/绑定/发布记录，个人技能看发布状态。 */
+const advancedFilterScope = computed<FilterScope>(() =>
+  props.personalOnly || activeScope.value === 'personal' ? 'personal' : 'platform',
+)
+
+/** 两套筛选状态分开存：切 tab 不互相污染，切回来还能看到上次的条件。 */
+const advancedFilters = ref<Record<FilterScope, AdvancedFilters>>({
+  platform: createAdvancedFilters(),
+  personal: createAdvancedFilters(),
+})
+
+const currentAdvancedFilters = computed(() => advancedFilters.value[advancedFilterScope.value])
+const activeFilterCount = computed(() =>
+  countActiveFilters(currentAdvancedFilters.value, advancedFilterScope.value),
+)
+const activeFilterChips = computed(() =>
+  describeActiveFilters(currentAdvancedFilters.value, advancedFilterScope.value),
+)
+
+/** 把 Skill 归一化成筛选函数需要的形状（绑定数、发布人、秒 → 毫秒）。 */
+const filterableSkills = computed<FilterableSkill[]>(() =>
+  sortedSkills.value.map((skill) => ({
+    id: skill.id,
+    name: skill.name || skill.id,
+    enabled: isSkillEnabled(skill.enabled),
+    modifiedAt: (skill.modified_at || 0) * 1000,
+    // 个人技能没有「发布人」概念：一律 null，避免串到平台维度
+    publisherName: skill.scope === 'personal' ? null : skill.publisher?.name || null,
+    bindingCount: getBindingEntry(skill.id).count,
+    publicationStatus: skill.publication_status || null,
+  })),
+)
+
+/** 最终渲染列表：搜索 + 分组 + 排序之后再套高级筛选。 */
+const displaySkills = computed(() => {
+  const scope = advancedFilterScope.value
+  const filters = currentAdvancedFilters.value
+  const now = Date.now()
+  const byId = new Map(filterableSkills.value.map((item) => [item.id, item]))
+  return sortedSkills.value.filter((skill) => {
+    const filterable = byId.get(skill.id)
+    return filterable ? matchesAdvancedFilters(filterable, filters, scope, now) : true
+  })
+})
+
+type AdvancedFilterOption = { value: string; label: string; active: boolean; count: number }
+type AdvancedFilterGroup = { key: string; title: string; options: AdvancedFilterOption[] }
+
+/** 筛选面板的分组与选项；每个选项带「应用其它条件后还剩几条」。 */
+const advancedFilterGroups = computed<AdvancedFilterGroup[]>(() => {
+  const scope = advancedFilterScope.value
+  const filters = currentAdvancedFilters.value
+  const skills = filterableSkills.value
+  const now = Date.now()
+
+  const makeOption = (group: string, value: string, label: string): AdvancedFilterOption => ({
+    value,
+    label,
+    active: (filters as unknown as Record<string, string[]>)[group]?.includes(value) ?? false,
+    count: countForOption(skills, filters, scope, group, value, now),
+  })
+
+  const groups: AdvancedFilterGroup[] = []
+
+  if (scope === 'platform') {
+    groups.push({
+      key: 'publishers',
+      title: '发布人',
+      options: availablePublisherNames(skills).map((name) => makeOption('publishers', name, name)),
+    })
+    groups.push({
+      key: 'enabled',
+      title: '启用状态',
+      options: [makeOption('enabled', 'on', '已启用'), makeOption('enabled', 'off', '已禁用')],
+    })
+    groups.push({
+      key: 'bound',
+      title: '绑定情况',
+      options: [makeOption('bound', 'bound', '已绑定'), makeOption('bound', 'unbound', '未绑定')],
+    })
+    groups.push({
+      key: 'lineage',
+      title: '发布记录',
+      options: [makeOption('lineage', 'has', '有发布记录'), makeOption('lineage', 'none', '无发布记录')],
+    })
+  } else {
+    groups.push({
+      key: 'status',
+      title: '发布状态',
+      options: ['NONE', 'PENDING', 'PUBLISHED', 'REJECTED', 'WITHDRAWN', 'REVOKED'].map((value) =>
+        makeOption('status', value, PUBLICATION_STATUS_LABELS[value] || value),
+      ),
+    })
+    groups.push({
+      key: 'enabled',
+      title: '启用状态',
+      options: [makeOption('enabled', 'on', '已启用'), makeOption('enabled', 'off', '已禁用')],
+    })
+  }
+
+  groups.push({
+    key: 'recent',
+    title: '更新时间',
+    options: [
+      makeOption('recent', '7', '近 7 天'),
+      makeOption('recent', '30', '近 30 天'),
+      makeOption('recent', 'older', '更早'),
+    ],
+  })
+
+  return groups
+})
+
+const advancedFilterResult = computed(() => ({
+  matched: displaySkills.value.length,
+  total: sortedSkills.value.length,
+}))
+
+const filterPanelOpen = ref(false)
+const filterPanelPosition = ref({ top: 0, left: 0 })
+
+/** 面板锚在筛选按钮下方；右侧留 360px 余量，避免在窄屏上溢出。 */
+const toggleFilterPanel = (event: MouseEvent) => {
+  if (filterPanelOpen.value) {
+    filterPanelOpen.value = false
+    return
+  }
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  filterPanelPosition.value = {
+    top: rect.bottom + 8,
+    left: Math.max(8, Math.min(rect.left, window.innerWidth - 360)),
+  }
+  filterPanelOpen.value = true
+}
+
+const toggleAdvancedFilterOption = (group: string, value: string) => {
+  const list = (currentAdvancedFilters.value as unknown as Record<string, string[]>)[group]
+  if (!list) return
+  const index = list.indexOf(value)
+  if (index >= 0) list.splice(index, 1)
+  else list.push(value)
+}
+
+/** chips 上的 × ：key 形如 `group:value`。 */
+const removeAdvancedFilter = (key: string) => {
+  const separator = key.indexOf(':')
+  if (separator < 0) return
+  toggleAdvancedFilterOption(key.slice(0, separator), key.slice(separator + 1))
+}
+
+const resetAdvancedFilters = () => {
+  advancedFilters.value[advancedFilterScope.value] = createAdvancedFilters()
+}
+
+/** 切 tab / 换二级菜单时收起面板，避免它挂在已经不存在的按钮下面。 */
+watch([activeScope, activeWorkspaceTab, personalMenu], () => {
+  filterPanelOpen.value = false
 })
 
 const toggleSkillSortOrder = () => {
@@ -2844,8 +3034,42 @@ onUnmounted(() => {
                 v-model="searchQuery"
                 type="search"
                 placeholder="搜索技能名称、ID 或描述..."
-                class="w-full rounded-lg border border-gray-300 bg-white py-2.5 pl-9 pr-4 text-sm shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-primary"
+                class="w-full rounded-lg border border-gray-300 bg-white py-2.5 pl-9 pr-10 text-sm shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-primary"
               />
+              <!-- 自绘清除按钮：原生 type=search 的取消按钮在部分浏览器/扩展下会渲染成空框 -->
+              <button
+                v-if="searchQuery"
+                type="button"
+                class="absolute right-2 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded-full bg-gray-200 text-gray-600 transition-colors hover:bg-gray-300"
+                title="清空搜索"
+                aria-label="清空搜索"
+                @click="searchQuery = ''"
+              >
+                <svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+
+            <!-- 筛选：与统计 / 刷新同款方形图标按钮，条件数叠在右上角 -->
+            <div class="relative shrink-0">
+              <button
+                type="button"
+                class="grid h-9 w-9 place-items-center rounded-lg border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-50 hover:text-gray-700"
+                :class="activeFilterCount > 0 ? 'border-primary bg-primary/5 text-primary-dark' : ''"
+                title="筛选"
+                aria-label="筛选"
+                :aria-expanded="filterPanelOpen"
+                @click="toggleFilterPanel"
+              >
+                <svg class="h-[17px] w-[17px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.6a1 1 0 01-.3.7l-6.4 6.4V20a1 1 0 01-.5.87l-4 2A1 1 0 019 22v-7.6L3.3 7.3A1 1 0 013 6.6V4z" />
+                </svg>
+              </button>
+              <span
+                v-if="activeFilterCount > 0"
+                class="absolute -right-1.5 -top-1.5 grid h-4 min-w-4 place-items-center rounded-full border-2 border-white bg-primary px-1 text-[10px] font-bold text-white"
+              >{{ activeFilterCount }}</span>
             </div>
 
             <!-- 排序 / 视图 / 统计 留在可滑区；新建跟在可滑区之后。
@@ -3007,6 +3231,32 @@ onUnmounted(() => {
     <!-- 业务分组页签：与工具注册表、元数据管理同一套组件 / 计数口径 / 溢出方案。
          位置固定在右侧内容区（不放进「我的技能」的左侧二级菜单），否则一级 Tab + 二级菜单
          + 分组页签会变成三层混排。 -->
+    <!-- 已选筛选条件：可单独移除，右侧给出「匹配 N / M」 -->
+    <div v-if="showSkillList && activeFilterChips.length" class="mt-3 flex flex-wrap items-center gap-2">
+      <span class="text-xs text-gray-500">已筛选：</span>
+      <span
+        v-for="chip in activeFilterChips"
+        :key="chip.key"
+        class="inline-flex items-center gap-1 rounded-full border border-primary/15 bg-primary/5 py-0.5 pl-2.5 pr-1 text-xs font-medium text-primary-dark"
+      >
+        {{ chip.label }}
+        <button
+          type="button"
+          class="grid h-4 w-4 place-items-center rounded-full transition-colors hover:bg-primary/15"
+          :aria-label="`移除条件 ${chip.label}`"
+          @click="removeAdvancedFilter(chip.key)"
+        >
+          <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      </span>
+      <button type="button" class="px-1 text-xs text-gray-500 underline hover:text-gray-700" @click="resetAdvancedFilters">
+        清除全部
+      </button>
+      <span class="ml-auto text-xs text-gray-400">匹配 {{ advancedFilterResult.matched }} / {{ advancedFilterResult.total }} 个</span>
+    </div>
+
     <div v-if="showSkillList && !loading" class="mt-3">
       <ToolGroupTabs
         v-model="skillGroupFilter"
@@ -3022,6 +3272,15 @@ onUnmounted(() => {
       <p class="text-sm text-gray-500 mt-4 font-medium">智能检索系统文件夹中...</p>
     </div>
 
+    <div v-else-if="displaySkills.length === 0 && activeFilterCount > 0" class="flex flex-col items-center justify-center min-h-[300px] rounded-lg border border-dashed border-gray-200 bg-white px-6">
+      <p class="text-sm font-semibold text-gray-700">没有匹配的技能</p>
+      <p class="mt-1 text-xs text-gray-500">换个关键词，或把筛选条件放宽一些。</p>
+      <button
+        type="button"
+        class="mt-3 rounded-lg border border-primary/20 px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/5"
+        @click="resetAdvancedFilters"
+      >清除筛选</button>
+    </div>
     <div v-else-if="sortedSkills.length === 0" class="flex flex-col items-center justify-center min-h-[360px] bg-white border border-gray-200 rounded-lg shadow-sm px-6">
       <svg class="w-14 h-14 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5S19.832 5.477 21 6.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
@@ -3081,7 +3340,7 @@ onUnmounted(() => {
     >
       <!-- 磨砂玻璃质感卡片 -->
       <div 
-        v-for="skill in sortedSkills" 
+        v-for="skill in displaySkills" 
         :key="skill.id"
         role="button"
         tabindex="0"
@@ -3134,6 +3393,17 @@ onUnmounted(() => {
               </div>
               <p class="mt-0.5 truncate font-mono text-[10px] uppercase tracking-wider text-gray-400">
                 ID: {{ skill.id }}
+              </p>
+              <!-- 平台技能归属：作者从发布谱系反查，没有发布记录就不显示 -->
+              <p
+                v-if="skill.scope !== 'personal' && skill.publisher"
+                class="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-600"
+                :title="`发布人：${skill.publisher.name}`"
+              >
+                <svg class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                </svg>
+                由 <span class="truncate font-semibold text-gray-700">{{ skill.publisher.name }}</span> 发布
               </p>
               <p
                 v-if="skill.shared_from"
@@ -3259,7 +3529,7 @@ onUnmounted(() => {
     <div v-else class="space-y-2.5 md:space-y-0 md:bg-white md:border md:border-gray-200 md:rounded-2xl md:shadow-sm md:overflow-hidden">
       <div class="space-y-2.5 md:hidden">
         <div
-          v-for="skill in sortedSkills"
+          v-for="skill in displaySkills"
           :key="`m-list-${skill.id}`"
           class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-2xs transition-colors active:bg-gray-50"
           :class="!isSkillEnabled(skill.enabled) ? 'opacity-65 saturate-50 bg-gray-50/50' : ''"
@@ -3287,6 +3557,9 @@ onUnmounted(() => {
                   :class="publicationBadgeClass(skill.publication_status)"
                 >{{ publicationBadgeLabel(skill) }}</span>
                 <span class="truncate font-mono text-[10px] text-gray-400">{{ skill.id }}</span>
+              </div>
+              <div v-if="skill.scope !== 'personal' && skill.publisher" class="mt-0.5 text-[10px] text-gray-400">
+                由 {{ skill.publisher.name }} 发布
               </div>
             </div>
             <div
@@ -3332,16 +3605,18 @@ onUnmounted(() => {
           <thead class="bg-gray-50/70 text-xs font-bold text-gray-500 uppercase tracking-wider select-none">
             <tr>
               <th class="px-6 py-4">技能名称与描述</th>
+              <th v-if="!personalOnly && activeScope === 'global'" class="px-6 py-4 text-center">发布人</th>
               <th class="px-6 py-4 text-center">物理映射路径</th>
               <th v-if="!personalOnly && activeScope === 'global' && canManagePlatformSkills" class="px-6 py-4 text-center">绑定</th>
               <th class="px-6 py-4 text-center">更新时间</th>
+              <th v-if="personalOnly || activeScope === 'personal'" class="px-6 py-4 text-center">发布状态</th>
               <th class="px-6 py-4 text-center">状态</th>
               <th class="px-6 py-4 text-center">操作</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-200 text-sm">
             <tr 
-              v-for="skill in sortedSkills" 
+              v-for="skill in displaySkills" 
               :key="skill.id"
               @click="openSkillDetail(skill.id)"
               class="hover:bg-primary/5 cursor-pointer transition-colors group"
@@ -3377,6 +3652,15 @@ onUnmounted(() => {
                   </div>
                 </div>
               </td>
+              <td v-if="!personalOnly && activeScope === 'global'" class="px-6 py-4 text-center whitespace-nowrap">
+                <div v-if="skill.publisher" class="flex items-center justify-center gap-1.5 text-xs text-gray-600">
+                  <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary-dark">
+                    {{ publisherInitial(skill.publisher.name) }}
+                  </span>
+                  <span class="max-w-[9rem] truncate">{{ skill.publisher.name }}</span>
+                </div>
+                <span v-else class="text-xs text-gray-300" title="没有发布记录（手工拷进平台目录的技能）">—</span>
+              </td>
               <td class="px-6 py-4 text-center font-mono text-xs text-gray-500 max-w-xs truncate" :title="skill.path">
                 {{ skill.path }}
               </td>
@@ -3399,6 +3683,14 @@ onUnmounted(() => {
               </td>
               <td class="px-6 py-4 text-center text-xs text-gray-500 whitespace-nowrap">
                 {{ formatModifiedAt(skill.modified_at) }}
+              </td>
+              <td v-if="personalOnly || activeScope === 'personal'" class="px-6 py-4 text-center whitespace-nowrap">
+                <span
+                  v-if="skill.publication_status && skill.publication_status !== 'UNPUBLISHED'"
+                  class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  :class="publicationBadgeClass(skill.publication_status)"
+                >{{ publicationBadgeLabel(skill) }}</span>
+                <span v-else class="rounded-full border border-dashed border-gray-300 px-2 py-0.5 text-[10px] text-gray-400">未发布</span>
               </td>
               <td class="px-6 py-4 text-center whitespace-nowrap" @click.stop>
                 <div class="flex flex-col items-center gap-1">
@@ -4714,7 +5006,9 @@ onUnmounted(() => {
     </button>
     <!-- 发布历史：只读。个人技能才有「个人 → 平台」的谱系，平台技能的历史从「已发布」列表进 -->
     <button
-      v-if="actionMenu.skill.scope === 'personal' && hasPublicationLineage(actionMenu.skill)"
+      v-if="actionMenu.skill.scope === 'personal'
+        ? hasPublicationLineage(actionMenu.skill)
+        : canManagePlatformSkills && !!actionMenu.skill.publication_id"
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50"
@@ -4839,7 +5133,9 @@ onUnmounted(() => {
               <span>撤销审核</span>
             </button>
             <button
-              v-if="actionMenu.skill.scope === 'personal' && hasPublicationLineage(actionMenu.skill)"
+              v-if="actionMenu.skill.scope === 'personal'
+                ? hasPublicationLineage(actionMenu.skill)
+                : canManagePlatformSkills && !!actionMenu.skill.publication_id"
               type="button"
               class="flex w-full items-center gap-2.5 py-3 text-left text-gray-800"
               @click="runSkillAction('history')"
@@ -5085,6 +5381,41 @@ onUnmounted(() => {
   />
 
   <!-- 发布历史：作者从「⋯」菜单进、管理员从「已发布」列表进，共用这一个只读抽屉 -->
+  <!-- 高级筛选面板：Teleport 到 body，否则会被工具栏的 overflow-x-auto 裁掉 -->
+  <Teleport to="body">
+    <div v-if="filterPanelOpen" class="fixed inset-0 z-40" @click="filterPanelOpen = false"></div>
+    <div
+      v-if="filterPanelOpen"
+      class="fixed z-50 max-h-[70vh] w-[340px] overflow-y-auto rounded-xl border border-gray-200 bg-white p-1 shadow-xl"
+      :style="{ top: `${filterPanelPosition.top}px`, left: `${filterPanelPosition.left}px` }"
+      role="dialog"
+      aria-label="筛选条件"
+    >
+      <div v-for="group in advancedFilterGroups" :key="group.key" class="border-b border-gray-100 px-3 py-2.5 last:border-b-0">
+        <h4 class="mb-2 text-[11px] font-bold uppercase tracking-wider text-gray-500">{{ group.title }}</h4>
+        <div class="flex flex-wrap gap-1.5">
+          <button
+            v-for="option in group.options"
+            :key="option.value"
+            type="button"
+            class="rounded-md border px-2 py-1 text-xs transition-colors"
+            :class="option.active
+              ? 'border-primary bg-primary/5 font-semibold text-primary-dark'
+              : 'border-gray-200 text-gray-600 hover:border-gray-300 hover:bg-gray-50'"
+            :aria-pressed="option.active"
+            @click="toggleAdvancedFilterOption(group.key, option.value)"
+          >
+            {{ option.label }}<span class="ml-1 text-[10px]" :class="option.active ? 'text-primary' : 'text-gray-400'">{{ option.count }}</span>
+          </button>
+        </div>
+      </div>
+      <div class="flex items-center justify-between gap-2 border-t border-gray-100 px-3 py-2.5 text-xs text-gray-500">
+        <span>匹配 <b class="text-gray-700">{{ advancedFilterResult.matched }}</b> / {{ advancedFilterResult.total }} 个</span>
+        <button type="button" class="underline hover:text-gray-700" @click="resetAdvancedFilters">重置</button>
+      </div>
+    </div>
+  </Teleport>
+
   <SkillPublicationHistoryDrawer
     :is-open="!!publicationHistoryTarget"
     :skill-id="publicationHistoryTarget?.skillId || null"
@@ -5096,6 +5427,17 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/*
+ * 原生 type=search 的取消按钮在部分浏览器/扩展下会渲染成一个空白方框（看起来像坏掉的按钮），
+ * 统一隐藏，由模板里自绘的 × 代替。
+ */
+input[type='search']::-webkit-search-cancel-button,
+input[type='search']::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
 /* 渐变流光与动画 */
 @keyframes slideIn {
   from {
