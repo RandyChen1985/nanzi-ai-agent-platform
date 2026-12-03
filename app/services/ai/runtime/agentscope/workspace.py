@@ -73,6 +73,15 @@ _sandbox_host_prepare_locks: dict[str, asyncio.Lock] = {}
 #: 仅保存在内存（不再写宿主机 ``sandbox/.public_skills_fingerprint-*``），进程重启后
 #: 缓存清空本来就会重建容器，因此内存态与沙箱缓存生命周期严格一致。
 _sandbox_direct_skills_fingerprints: dict[str, str] = {}
+#: 直挂模式下「建容器时各公共技能目录的 st_ino」（cache_key -> {skill_id: inode}）。
+#: 用途是**区分两种"同令牌技能快照过期"**，供日志与排查：
+#: ① 只改了文件内容（inode 不变）——旧容器里仍能读到旧内容，任务不受影响；
+#: ② 目录被整体替换或删除（发布新版本走 ``os.replace``、下架走 ``rmtree``）——只读
+#:    bind mount 绑定的是旧 inode，容器里那份挂载已变成空目录，且同名重建也看不到新
+#:    内容，只有重建容器才能恢复。②在"不打断进行中任务"的约束下无法当场重建（同名
+#:    ``create_or_replace`` 会 stop+delete 同名容器，等于强杀），因此只如实记录日志，
+#:    等任务结束后的下一次取用再重建。
+_sandbox_direct_skill_inodes: dict[str, dict[str, int]] = {}
 #: 正在执行 Bash / 脚本 / 终端命令的沙箱活跃任务计数（cache_key -> 进行中任务数）。
 #: 技能变更触发缓存摘除时，若该沙箱仍有正在运行的任务，绝不强杀容器，而是登记到
 #: ``_sandbox_deferred_close`` 等最后一个活跃任务结束后自动关闭。
@@ -1356,6 +1365,52 @@ def _extract_public_skill_entries(
 def _filter_public_skill_paths(skill_paths: list[str] | None) -> list[str]:
     """返回 ``skill_paths`` 中属于平台公共技能库的路径列表（按技能 ID 排序）。"""
     return [abs_path for _, abs_path in _extract_public_skill_entries(skill_paths)]
+
+
+def _public_skill_dir_inodes(skill_paths: list[str] | None) -> dict[str, int]:
+    """采集当前入选公共技能目录的 ``{skill_id: st_ino}``（不扫文件树，只 stat 一层）。"""
+    inodes: dict[str, int] = {}
+    for skill_id, abs_path in _extract_public_skill_entries(skill_paths):
+        try:
+            inodes[skill_id] = os.stat(abs_path).st_ino
+        except OSError:
+            # 目录已消失（下架/删除）：记一个不可能出现的 inode，让比对必然判为"已换"
+            inodes[skill_id] = -1
+    return inodes
+
+
+def _public_skill_dirs_replaced(
+    cache_key: str, skill_paths: list[str] | None
+) -> bool:
+    """已有容器的公共技能挂载目录是否被**整体替换或删除**（不只是文件内容变了）。
+
+    只读 bind mount 绑定的是 inode：``materialize_snapshot`` 发布新版本时用
+    ``os.replace`` 换掉整个技能目录、下架时 ``rmtree`` 掉，容器里那份挂载就会变成空
+    目录，且**同名重建也恢复不了**（新目录是新 inode）。相反，原地改文件内容不换
+    inode，旧容器照样能读到（旧）内容。
+
+    **本函数只做判定与日志区分，不用来改变重建决策**：Docker 侧新容器与旧容器同名
+    （``create_or_replace`` 会先 stop+delete 同名容器）、K8s 侧同名 Pod 同理，所以
+    "立刻重建"本身就等于强杀正在跑的任务。有活跃任务时仍然暂缓，靠指纹持续过期在任务
+    结束后的下一次取用恢复；这里只让日志说清"是内容变了还是目录被换掉了"，避免排查
+    "技能怎么没生效"时误判。
+
+    ``True`` 只在**确实记录过 inode**且比对发现不一致时返回；没有记录（未走直挂、进程
+    刚重启、缓存来自旧版本代码）一律 ``False``。
+    """
+    recorded = _sandbox_direct_skill_inodes.get(cache_key)
+    if not recorded:
+        return False
+    current = _public_skill_dir_inodes(skill_paths)
+    for skill_id, inode in current.items():
+        if recorded.get(skill_id) != inode:
+            return True
+    # 建容器时挂过、现在却已不在集合里的技能（被下架/删除）：容器里那份挂载点已空。
+    # 正常路径上这种变化会让令牌改变、根本走不到这里，这里只是兜住"令牌判定失效"的退化场景。
+    for skill_id in recorded:
+        if skill_id not in current:
+            return True
+    return False
 
 
 async def _k8s_uses_shared_pvc() -> bool:
@@ -3192,6 +3247,7 @@ def _drop_docker_workspace_entry_locked(cache_key: str) -> tuple[Any, list[Any]]
     _docker_workspace_last_used.pop(cache_key, None)
     _docker_workspace_verified_at.pop(cache_key, None)
     _sandbox_direct_skills_fingerprints.pop(cache_key, None)
+    _sandbox_direct_skill_inodes.pop(cache_key, None)
     pairs: list[Any] = []
     for workspace_cache_key, sandbox_ref in list(_workspace_sandbox_refs.items()):
         if sandbox_ref != cache_key:
@@ -3254,11 +3310,18 @@ async def _acquire_docker_workspace(
                 cache_key, skill_paths=skill_paths
             ):
                 if _sandbox_active_exec_counts.get(cache_key, 0) > 0:
-                    # 命中同 cache_key 说明技能集合令牌未变（非禁/启技能，仅技能正文或 inode 变更）；
-                    # 若此刻已有进行中任务，重建同名容器会 create_or_replace 打断任务，故暂缓至任务结束后刷新。
+                    # 有进行中任务就绝不重建：Docker 侧新容器与旧容器**同名**
+                    # （``create_or_replace`` 会先 stop+delete 同名容器），K8s 侧同名 Pod
+                    # 同理，所以"建新容器"本身就等于强杀正在跑的任务。
+                    # 这里的代价要说清楚：若目录已被整体替换/删除（发布新版本、下架），
+                    # 旧容器里那份只读挂载此刻已是空目录，任务期间读技能会失败；
+                    # 但指纹会**持续**判定过期，任务一结束的下一次取用就会重建并恢复。
                     logger.info(
-                        "[workspace] Docker 同令牌沙箱(%s)技能内容指纹过期，但有 %d 个进行中任务，暂缓重建以免中断任务",
+                        "[workspace] Docker 同令牌沙箱(%s)技能快照过期（%s），但有 %d 个进行中任务，暂缓重建以免中断任务；任务结束后自动重建",
                         cache_key,
+                        "目录已被替换/删除"
+                        if _public_skill_dirs_replaced(cache_key, skill_paths)
+                        else "仅技能文件内容变更",
                         _sandbox_active_exec_counts.get(cache_key, 0),
                     )
                 else:
@@ -3304,8 +3367,12 @@ async def _acquire_docker_workspace(
                 and direct_fp
             ):
                 _sandbox_direct_skills_fingerprints[cache_key] = direct_fp
+                _sandbox_direct_skill_inodes[cache_key] = _public_skill_dir_inodes(
+                    skill_paths
+                )
             else:
                 _sandbox_direct_skills_fingerprints.pop(cache_key, None)
+                _sandbox_direct_skill_inodes.pop(cache_key, None)
         _docker_workspace_refcounts[cache_key] = (
             _docker_workspace_refcounts.get(cache_key, 0) + 1
         )
@@ -3507,9 +3574,13 @@ async def _acquire_k8s_workspace(
                 cache_key, skill_paths=skill_paths
             ):
                 if _sandbox_active_exec_counts.get(cache_key, 0) > 0:
+                    # 同 Docker 侧：同名 Pod 重建同样会打断进行中的任务，有活跃任务一律暂缓。
                     logger.info(
-                        "[workspace] K8s 同令牌沙箱(%s)技能内容指纹过期，但有 %d 个进行中任务，暂缓重建以免中断任务",
+                        "[workspace] K8s 同令牌沙箱(%s)技能快照过期（%s），但有 %d 个进行中任务，暂缓重建以免中断任务；任务结束后自动重建",
                         cache_key,
+                        "目录已被替换/删除"
+                        if _public_skill_dirs_replaced(cache_key, skill_paths)
+                        else "仅技能文件内容变更",
                         _sandbox_active_exec_counts.get(cache_key, 0),
                     )
                 else:
@@ -3556,8 +3627,12 @@ async def _acquire_k8s_workspace(
                 and direct_fp
             ):
                 _sandbox_direct_skills_fingerprints[cache_key] = direct_fp
+                _sandbox_direct_skill_inodes[cache_key] = _public_skill_dir_inodes(
+                    skill_paths
+                )
             else:
                 _sandbox_direct_skills_fingerprints.pop(cache_key, None)
+                _sandbox_direct_skill_inodes.pop(cache_key, None)
         _k8s_workspace_refcounts[cache_key] = (
             _k8s_workspace_refcounts.get(cache_key, 0) + 1
         )
@@ -3587,6 +3662,7 @@ def _drop_k8s_workspace_entry_locked(cache_key: str) -> tuple[Any, list[Any]]:
     _k8s_workspace_last_used.pop(cache_key, None)
     _k8s_workspace_verified_at.pop(cache_key, None)
     _sandbox_direct_skills_fingerprints.pop(cache_key, None)
+    _sandbox_direct_skill_inodes.pop(cache_key, None)
     pairs: list[Any] = []
     for workspace_cache_key, sandbox_ref in list(_workspace_sandbox_refs.items()):
         if sandbox_ref != cache_key:
@@ -5936,11 +6012,18 @@ async def get_local_workspace(
                 and _is_same_layout_token(sandbox_cache_key, sandbox_skill_paths)
                 and _sandbox_active_exec_counts.get(sandbox_cache_key, 0) > 0
             ):
-                # 同令牌说明技能集合未变（非禁/启技能，仅技能内容/inode 变动）；
+                # 同令牌说明技能集合未变（非禁/启技能，仅技能文件内容或目录被替换）：
                 # 此时有进行中任务，暂缓同名重建以免 create_or_replace/_ensure_pod 中断任务。
+                # 若是"目录被整体替换/删除"，旧容器里的只读挂载此刻已空，任务期间读技能会
+                # 失败；但指纹持续判定过期，任务结束后的下一次请求即重建恢复。
                 logger.info(
-                    "[workspace] 同令牌沙箱(%s)技能内容指纹过期，但有 %d 个进行中任务，暂缓重建",
+                    "[workspace] 同令牌沙箱(%s)技能快照过期（%s），但有 %d 个进行中任务，暂缓重建；任务结束后自动重建",
                     sandbox_cache_key,
+                    "目录已被替换/删除"
+                    if _public_skill_dirs_replaced(
+                        sandbox_cache_key, sandbox_skill_paths
+                    )
+                    else "仅技能文件内容变更",
                     _sandbox_active_exec_counts.get(sandbox_cache_key, 0),
                 )
                 return await _reuse_cached(refreshed, sandbox_cache_key)
@@ -7813,6 +7896,7 @@ def clear_workspace_cache() -> None:
     _sandbox_host_prepare_locks.clear()
     _sandbox_rebuild_locks.clear()
     _sandbox_direct_skills_fingerprints.clear()
+    _sandbox_direct_skill_inodes.clear()
     _sandbox_active_exec_counts.clear()
     _sandbox_deferred_close.clear()
     _terminal_skills_scope_cache.clear()
