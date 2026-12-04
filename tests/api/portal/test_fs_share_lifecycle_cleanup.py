@@ -36,7 +36,12 @@ def _delete_role_body() -> str:
 
 
 def _department_delete_body() -> str:
-    return _body(DEPARTMENT_SERVICE, "    async def delete(self, dept_id: int) -> None:", "\n    async def reorder(")
+    # 返回类型不写死在锚点里（`-> bool` / `-> None` 都不该让契约失效）
+    return _body(
+        DEPARTMENT_SERVICE,
+        "    async def delete(self, dept_id: int) ->",
+        "\n    async def reorder(",
+    )
 
 
 def test_delete_user_detaches_team_space_shares():
