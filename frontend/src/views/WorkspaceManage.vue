@@ -50,33 +50,44 @@
 
     <!-- 移动端（<768px）方案 A 精简双行顶栏：隐藏重复 Hero 大卡，顶部瘦身 ~60% 释放首屏列表视口 -->
     <div class="flex flex-col gap-2 rounded-xl border border-gray-200/80 bg-white p-2.5 shadow-2xs dark:border-gray-800 dark:bg-gray-900 md:hidden">
-      <!-- 行 1：快捷目录胶囊 + 新建/上传/最近入口（Bottom Sheet；移动端隐藏低频用量角标，避免挤压目录胶囊） -->
+      <!-- 行 1：两个下拉入口（我的 / 团队）+ 新建/上传/最近入口。
+           六颗横排胶囊换成两个入口的原因：375px 下六颗必然横向滚动，而滚动条被隐藏，
+           「回收站 / 公共资源」常被挤出首屏且用户不知道后面还有；团队空间又只有一个
+           胶囊代表"某一个"空间，多空间时切空间要绕「+操作 → 目录树 → 展开 → 选空间」四步。 -->
       <div class="flex items-center gap-1.5">
-        <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
-          <button
-            v-for="link in quickNavLinks"
-            :key="`m-nav-${link.key}`"
-            type="button"
-            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
-            :class="link.active
-              ? 'border-primary bg-primary text-white shadow-2xs'
-              : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
-            @click="onQuickNavClick(link)"
-          >
-            <span>{{ link.label }}</span>
-            <span
-              v-if="link.preferPublic"
-              class="rounded-full border px-1 text-[10px] font-semibold leading-4"
-              :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
-            >只读</span>
-            <span
-              v-else-if="link.count"
-              class="rounded-full border px-1 text-[10px] font-semibold leading-4"
-              :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
-              :title="`共 ${link.count} 个团队空间，可在左栏切换`"
-            >{{ link.count }}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          class="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors"
+          :class="mobileNavGroup === 'mine'
+            ? 'border-primary bg-primary text-white shadow-2xs'
+            : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+          :aria-expanded="mobileMySheetOpen"
+          @click.stop="mobileMySheetOpen = true"
+        >
+          <span>我的</span>
+          <span class="text-[9px] opacity-75">▾</span>
+        </button>
+        <button
+          v-if="teamSpaces.length || mobileNavGroup === 'team'"
+          type="button"
+          class="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors"
+          :class="mobileNavGroup === 'team'
+            ? 'border-primary bg-primary text-white shadow-2xs'
+            : 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'"
+          :aria-expanded="mobileTeamSheetOpen"
+          @click.stop="mobileTeamSheetOpen = true"
+        >
+          <span class="max-w-[92px] truncate">{{ mobileNavGroup === 'team' && activeTeamSpace ? activeTeamSpace.name : '团队' }}</span>
+          <span
+            v-if="teamSpaces.length"
+            class="rounded-full border px-1 text-[9.5px] font-bold leading-4"
+            :class="mobileNavGroup === 'team'
+              ? 'border-white/55 text-white/95'
+              : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+          >{{ teamSpaces.length }}</span>
+          <span class="text-[9px] opacity-75">▾</span>
+        </button>
+        <span class="flex-1"></span>
         <button
           type="button"
           class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-semibold text-white shadow-2xs hover:bg-primary-hover"
@@ -143,6 +154,14 @@
           class="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[11px] font-semibold text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
           @click="navigateParent()"
         >← 上一级</button>
+        <!-- 团队空间内的面包屑首段可点：直接弹出空间选择面板。
+             移动端没有左栏，不放这个入口就只能「返回根目录再进另一个空间」。 -->
+        <button
+          v-if="mobileNavGroup === 'team' && activeTeamSpace && parentPath && searchMode !== 'all'"
+          type="button"
+          class="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-primary/30 bg-primary/5 px-1.5 py-0.5 text-[11px] font-bold text-primary-dark dark:text-primary-bright"
+          @click.stop="openTeamSpacePicker"
+        >{{ activeTeamSpace.name }} <span class="text-[9px] opacity-70">▾</span></button>
         <nav
           v-if="!isRoot && parentPath && searchMode !== 'all'"
           class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar text-[11px] text-gray-400"
@@ -455,7 +474,7 @@
           v-else-if="link.count"
           class="rounded-full border px-1 text-[10px] font-semibold leading-4"
           :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
-          :title="`共 ${link.count} 个团队空间，可在左栏切换`"
+          :title="`共 ${link.count} 个团队空间`"
         >{{ link.count }}</span>
       </button>
 
@@ -818,6 +837,7 @@
                 :allow-grant-directory="canGrantDirectory(item)"
                 @grant-directory="askGrantDirectory"
                 @file-versions="openVersionDrawer"
+                @copy-to-team-space="askCopyToTeamSpace"
                 @copy-to-workspace="askCopyToWorkspace"
                 @ask-ai="handleAskAi"
                 @move="askMove"
@@ -994,6 +1014,7 @@
                   :allow-grant-directory="canGrantDirectory(item)"
                   @grant-directory="askGrantDirectory"
                 @file-versions="openVersionDrawer"
+                @copy-to-team-space="askCopyToTeamSpace"
                   @copy-to-workspace="askCopyToWorkspace"
                   @ask-ai="handleAskAi"
                   @move="askMove"
@@ -1131,6 +1152,7 @@
                 :allow-grant-directory="canGrantDirectory(item)"
                 @grant-directory="askGrantDirectory"
                 @file-versions="openVersionDrawer"
+                @copy-to-team-space="askCopyToTeamSpace"
                 @copy-to-workspace="askCopyToWorkspace"
                 @ask-ai="handleAskAi"
                 @move="askMove"
@@ -1291,7 +1313,9 @@
       :open="true"
       :space-id="infoSpaceTarget.id"
       :space-name="infoSpaceTarget.name"
+      :can-manage="infoSpaceTarget.can_manage === true"
       @close="closeSpaceInfo"
+      @changed="onSpaceMetaChanged"
     />
 
     <!-- 团队文件历史版本：覆盖写前平台自动留的副本，可预览、可回滚。
@@ -1320,16 +1344,59 @@
       @save="submitExtract"
     />
 
+    <!-- 「复制到团队空间」的空间选择（多个可写空间时才出现）。
+         只有一个空间时跳过这一步直接进目录选择——多一次无意义的选择只会拖慢动作。 -->
+    <Teleport to="body">
+      <div
+        v-if="teamCopyPicker"
+        class="fixed inset-0 z-[1240] flex items-end justify-center bg-gray-900/40 p-0 sm:items-center sm:p-4"
+        @click.self="teamCopyPicker = null"
+      >
+        <div class="w-full max-w-md overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl dark:bg-gray-900">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+            <h3 class="text-sm font-bold text-gray-900 dark:text-gray-100">复制到哪个团队空间？</h3>
+            <button
+              type="button"
+              class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+              aria-label="关闭"
+              @click="teamCopyPicker = null"
+            >✕</button>
+          </div>
+          <div class="max-h-[60vh] space-y-2 overflow-y-auto px-4 py-3">
+            <button
+              v-for="space in writableTeamSpaces"
+              :key="`copy-target-${space.id}`"
+              type="button"
+              class="flex w-full items-start gap-2.5 rounded-xl border border-gray-200 px-3 py-2.5 text-left hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
+              @click="teamCopyPicker && openTeamCopyDirPicker(teamCopyPicker.item, space)"
+            >
+              <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-blue-600 text-[11px] font-bold text-white">
+                {{ (space.name || "空").slice(0, 1) }}
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[13px] font-semibold text-gray-900 dark:text-gray-100">{{ space.name }}</span>
+                <span class="mt-0.5 block text-[11px] text-gray-400">
+                  {{ space.member_count ?? 0 }} 人 · {{ formatSize(space.usage_bytes ?? 0) }}
+                </span>
+              </span>
+              <span class="shrink-0 text-gray-300 dark:text-gray-600">›</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- 移动 / 复制到目录选择器（复用同一套目录树） -->
     <WorkspaceDirectorySaveDialog
       :visible="!!dirActionDialog"
       :default-filename="''"
       :default-path="dirActionDialog?.defaultPath || null"
+      :restrict-root-path="dirActionDialog?.restrictRootPath ?? null"
       :submitting="dirActionSubmitting"
       :hide-name-input="true"
-      :title="dirActionDialog?.mode === 'copy' ? '复制到我的目录' : '移动到目录'"
+      :title="dirActionDialog?.mode === 'copy' ? '复制到我的目录' : dirActionDialog?.mode === 'copy-to-team' ? '复制到团队空间' : '移动到目录'"
       :subtitle="dirActionDialog?.subtitle || '选择目标目录（团队空间目录需要可写权限）'"
-      :submit-label="dirActionDialog?.mode === 'copy' ? '复制到此目录' : '移动到此目录'"
+      :submit-label="dirActionDialog?.mode === 'copy' ? '复制到此目录' : dirActionDialog?.mode === 'copy-to-team' ? '复制到此目录' : '移动到此目录'"
       @close="dirActionDialog = null"
       @save="submitDirAction"
     />
@@ -1519,15 +1586,6 @@
             >
               <span>刷新当前目录</span>
             </button>
-            <!-- 移动端没有左栏：目录树在同一个 Sheet 里开，组件与桌面左栏完全相同 -->
-            <button
-              type="button"
-              class="flex w-full items-center justify-between py-3 text-gray-800 dark:text-gray-100"
-              @click="openMobileTree"
-            >
-              <span>目录树</span>
-              <span class="text-[11px] font-normal text-gray-400">我的 / 团队空间</span>
-            </button>
           </div>
           <div class="mt-3 border-t border-gray-100 pt-3 dark:border-gray-800">
             <p class="mb-2 text-xs font-semibold text-gray-400">最近打开的文件</p>
@@ -1544,6 +1602,124 @@
                 <span class="min-w-0 flex-1 truncate">{{ displayFileName(recent.name) }}</span>
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端「我的」导航面板：我的目录 / 文档 / 上传 / 公共资源 / 回收站。
+         取代原先六颗横排胶囊——375px 下六颗必然横向滚动，且滚动条被隐藏。 -->
+    <Teleport to="body">
+      <div
+        v-if="mobileMySheetOpen"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileMySheetOpen = false"
+      >
+        <div class="w-full max-h-[70dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900">
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="flex items-center justify-between border-b border-gray-100 pb-2.5 dark:border-gray-800">
+            <span class="text-sm font-bold text-gray-900 dark:text-gray-100">我的</span>
+            <button
+              type="button"
+              class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+              @click="mobileMySheetOpen = false"
+            >关闭</button>
+          </div>
+          <div class="pt-2">
+            <button
+              v-for="link in mobileMyLinks"
+              :key="`m-my-${link.key}`"
+              type="button"
+              class="flex w-full items-center gap-2.5 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-gray-50 dark:hover:bg-gray-800"
+              :class="link.active ? 'bg-primary/5' : ''"
+              @click="onMobileMyNavClick(link)"
+            >
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[13px] font-semibold text-gray-900 dark:text-gray-100">{{ link.label }}</span>
+              </span>
+              <span
+                v-if="link.preferPublic"
+                class="shrink-0 rounded-full border border-sky-300 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:border-sky-700 dark:text-sky-400"
+              >只读</span>
+              <span
+                v-else-if="link.count"
+                class="shrink-0 text-[11px] text-gray-400"
+              >{{ link.count }}</span>
+              <span class="shrink-0 text-gray-300 dark:text-gray-600">›</span>
+            </button>
+            <!-- 完整目录树：一次跳任意层级的能力不能因为胶囊改成面板就丢掉。
+                 它是导航，所以留在导航面板里（原先排在「+操作」的新建/上传/刷新之后）。 -->
+            <button
+              type="button"
+              class="mt-1 flex w-full items-center gap-2.5 rounded-xl border-t border-gray-100 px-2 py-2.5 text-left transition-colors hover:bg-gray-50 dark:border-gray-800 dark:hover:bg-gray-800"
+              @click="mobileMySheetOpen = false; openMobileTree()"
+            >
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[13px] font-semibold text-gray-900 dark:text-gray-100">完整目录树</span>
+                <span class="mt-0.5 block text-[11px] text-gray-400">我的 / 公共 / 团队空间，一次跳任意层级</span>
+              </span>
+              <span class="shrink-0 text-gray-300 dark:text-gray-600">›</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端「团队」空间选择面板：全部空间 + 权限徽标 + 成员数 + 用量。
+         原先只有一个胶囊指向「当前或第一个」空间，多空间时第 2、3 个进不去。 -->
+    <Teleport to="body">
+      <div
+        v-if="mobileTeamSheetOpen"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileTeamSheetOpen = false"
+      >
+        <div class="w-full max-h-[76dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900">
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="flex items-center justify-between border-b border-gray-100 pb-2.5 dark:border-gray-800">
+            <span class="text-sm font-bold text-gray-900 dark:text-gray-100">
+              团队空间<span class="ml-1 text-xs font-normal text-gray-400">{{ teamSpaces.length }} 个</span>
+            </span>
+            <button
+              type="button"
+              class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+              @click="mobileTeamSheetOpen = false"
+            >关闭</button>
+          </div>
+          <div class="space-y-2 pt-3">
+            <button
+              v-for="space in teamSpaces"
+              :key="`m-team-${space.id}`"
+              type="button"
+              class="flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors"
+              :class="space.id === activeSpaceId
+                ? 'border-primary bg-primary/5'
+                : 'border-gray-200 bg-white hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:hover:bg-gray-750'"
+              @click="onMobileTeamSpaceClick(space)"
+            >
+              <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-blue-600 text-[11px] font-bold text-white">
+                {{ (space.name || "空").slice(0, 1) }}
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[13px] font-bold text-gray-900 dark:text-gray-100">{{ space.name }}</span>
+                <span class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] text-gray-500 dark:text-gray-400">
+                  <span
+                    class="rounded-full border px-1.5 text-[10px] font-semibold"
+                    :class="spacePermissionLabel(space).tone === 'emerald'
+                      ? 'border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-400'
+                      : spacePermissionLabel(space).tone === 'amber'
+                        ? 'border-amber-300 text-amber-700 dark:border-amber-700 dark:text-amber-400'
+                        : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+                  >{{ spacePermissionLabel(space).text }}</span>
+                  <span>{{ space.member_count ?? 0 }} 人</span>
+                  <span class="text-gray-300 dark:text-gray-600">·</span>
+                  <span>{{ formatSize(space.usage_bytes ?? 0) }}</span>
+                </span>
+              </span>
+              <span class="mt-1 shrink-0 text-gray-300 dark:text-gray-600">›</span>
+            </button>
+            <p v-if="!teamSpaces.length" class="py-6 text-center text-xs text-gray-400">
+              还没有团队空间。点右上角「+ 操作」新建。
+            </p>
           </div>
         </div>
       </div>
@@ -1695,6 +1871,7 @@ import {
   type TeamSpace,
 } from "@/api/fsTeam"
 import WorkspaceDirectorySaveDialog from "@/components/embed/WorkspaceDirectorySaveDialog.vue"
+import { copyToTeamSpace } from "@/utils/workspaceFilePreview"
 import HeroSilhouette from "@/components/common/HeroSilhouette.vue"
 import {
   ArchiveBoxIcon,
@@ -2546,8 +2723,13 @@ const quickNavLinks = computed<QuickNavLink[]>(() => {
   const ref = currentRef.value
   const isActiveRef = (target: string) => {
     if (!ref) return false
-    // 回收站按子树高亮：进了 `.trash/<条目>` 仍是「回收站」。
-    if (target === "mine/.trash") return ref === target || ref.startsWith(`${target}/`)
+    // 回收站与团队空间按**子树**高亮：
+    // - 进了 `.trash/<条目>` 仍是「回收站」；
+    // - 进了 `team/<id>/<子目录>` 仍属于**那个空间**，胶囊不该熄灭（否则用户在空间里
+    //   下钻两级之后，顶栏看起来像「不在任何团队空间里」）。
+    if (target === "mine/.trash" || target.startsWith("team/")) {
+      return ref === target || ref.startsWith(`${target}/`)
+    }
     return ref === target
   }
   const links: QuickNavLink[] = [
@@ -2946,7 +3128,15 @@ function treeAddressFor(path: string): FsAddress {
   return { ref: null, path }
 }
 
-const navigateFromTree = (path: string) => navigateAddress(treeAddressFor(path))
+/**
+ * 左栏目录树点击（桌面左栏与移动端 Sheet 共用）。
+ *
+ * 走 `navigate()` 而不是直接 `treeAddressFor()`：`navigate` 会先查 `refByPath`，
+ * 而团队子目录的 ref 已在 `loadTeamSpaceChildren` 里记进去了。否则团队子目录
+ * 永远命中不了 `treeAddressFor` 的三条映射（本人根 / 公共条目 / 空间根），
+ * 只能退化成一次绝对路径请求。
+ */
+const navigateFromTree = (path: string) => navigate(path)
 
 /* ---------------- 团队空间 ---------------- */
 
@@ -3020,6 +3210,83 @@ const activeTeamSpace = computed(() =>
 )
 
 /**
+ * 移动端顶栏当前落在「我的」还是「团队」组。
+ *
+ * 判定优先看 `currentRef`（`team/<id>` 形态最准），再回退到「当前路径是否落在
+ * 某个空间根下」——管理员从 `admin_all` 视角直接导航到团队目录时没有 ref，
+ * 只看 ref 会让顶栏高亮成「我的」，与实际位置矛盾。
+ */
+const mobileNavGroup = computed<"mine" | "team">(() => {
+  const ref = currentRef.value || ""
+  if (ref.startsWith("team/")) return "team"
+  for (const space of teamSpaces.value) {
+    const root = teamRootFor(space)
+    if (root && isWithinDirectory(currentPath.value, root)) return "team"
+  }
+  return "mine"
+})
+
+/* ------------------------------------------------------------------ *
+ * 移动端两个导航面板（方案 A）
+ *
+ * 「我的」面板：我的目录 / 我的文档 / 上传目录 / 公共资源 / 回收站
+ * 「团队」面板：全部团队空间，每行带权限徽标 + 成员数 + 用量
+ *
+ * 为什么不复用 `quickNavLinks` 直接列 team：它只为「团队空间」生成**一颗**胶囊
+ * （指向当前或第一个空间），多空间时第 2、3 个在移动端根本进不去。
+ * ------------------------------------------------------------------ */
+const mobileMySheetOpen = ref(false)
+const mobileTeamSheetOpen = ref(false)
+
+/** 「我的」面板条目：复用桌面胶囊的数据，去掉 team 那一条。 */
+const mobileMyLinks = computed(() => quickNavLinks.value.filter((link) => link.key !== "team"))
+
+/**
+ * 可写团队空间：只有这些能作为「复制到团队空间」的目标。
+ *
+ * 所有者恒可写；其他成员看快照合成后的 `my_permission`。**不能**用「有没有任何
+ * write 前缀」判断——空间根上只读、仅某个子目录可写的情况很常见，那种空间照样
+ * 可以接收文件（进去再选那个子目录），所以这里只要「至少有一处可写」就算。
+ */
+const writableTeamSpaces = computed(() =>
+  // 用后端下发的 `can_write`（空间内任意位置可写），而不是 `my_permission`
+  // （空间根的权限）：根上只读但某个子目录可写很常见，用根权限过滤会把这类空间漏掉。
+  teamSpaces.value.filter((space) => space.can_write === true),
+)
+
+/** 空间行的权限徽标：owner 恒可写；否则看快照合成后的 my_permission。 */
+function spacePermissionLabel(space: TeamSpace): { text: string; tone: "emerald" | "amber" | "muted" } {
+  if (space.is_owner) return { text: "可编辑", tone: "emerald" }
+  if (space.my_permission === "write") return { text: "可编辑", tone: "emerald" }
+  if (space.my_permission === "read") return { text: "只读", tone: "amber" }
+  // 空间根没有直接授权但子目录有：能进但不该说成「只读」
+  return { text: "按目录", tone: "muted" }
+}
+
+function closeMobileNavSheets() {
+  mobileMySheetOpen.value = false
+  mobileTeamSheetOpen.value = false
+}
+
+/** 「我的」面板里点条目：走与桌面胶囊完全相同的跳转逻辑。 */
+function onMobileMyNavClick(link: QuickNavLink) {
+  closeMobileNavSheets()
+  onQuickNavClick(link)
+}
+
+/** 「团队」面板里点空间：进入该空间根，并关面板。 */
+function onMobileTeamSpaceClick(space: TeamSpace) {
+  closeMobileNavSheets()
+  void enterTeamSpace(space)
+}
+
+/** 面包屑首段（团队空间名）点击：直接打开空间选择面板，省一次「返回再切」。 */
+function openTeamSpacePicker() {
+  if (!teamSpaces.value.length) return
+  mobileTeamSheetOpen.value = true
+}
+
+/**
  * 团队空间的磁盘根：`<data 根>/team/<slug>`。
  *
  * data 根一律由 `inferDataBaseDir(userWorkspaceRoot)` 反推，不写死 `/data`：
@@ -3084,7 +3351,7 @@ async function loadTeamSpaceChildren(space: TeamSpace): Promise<TeamSpaceChildEn
   })
   const items = res.data?.data?.items
   const list = Array.isArray(items) ? items : []
-  return list
+  const children = list
     .filter((item: any) => item?.is_dir && typeof item?.path === "string" && item.path)
     .map((item: any) => ({
       name: displayFileName(String(item?.name || "")),
@@ -3093,6 +3360,11 @@ async function loadTeamSpaceChildren(space: TeamSpace): Promise<TeamSpaceChildEn
       my_permission:
         typeof item?.my_permission === "string" ? item.my_permission : null,
     }))
+  // 把子目录的 path→ref 记进全局表：树上点这些目录时 `navigate()` 会先查表，
+  // 于是直接发 `?ref=team/<id>/<sub>`，不再退化成一次 `?path=<绝对路径>` 请求
+  // （规格 §13.2：工作空间页用 ref 寻址，path 只留给表达不出 ref 的位置）。
+  rememberAddresses(children)
+  return children
 }
 
 async function enterTeamSpace(space: TeamSpace) {
@@ -3161,11 +3433,11 @@ const submitCreateSpace = async (value: string) => {
 }
 
 /**
- * 只有空间所有者能改授权：**能写内容 ≠ 能改名单**。
+ * 谁能改授权：**能写内容 ≠ 能改名单**。
  *
- * 后端 `_assert_space_admin` 放行的是「owner 或平台管理员」（管理员兜底，用于运维），
- * 但前端只按 `teamSpaces[].is_owner` 显示入口：管理员在别人的空间里看到「授权」按钮，
- * 会把自己的管理权限误当成内容权限。真需要管理员兜底时后端仍会拦住/放行，前端不掺和。
+ * 判据只用后端下发的 `can_manage`（= owner 或平台管理员，与后端 `_assert_space_admin`
+ * 同口径），前端不自己判角色、也不用 `is_owner` 单独推导（规格 §8）：管理员在别人的
+ * 空间里需要这条兜底入口，否则「成员删错东西找管理员救」在界面上是断的。
  *
  * 回收站（含团队空间自己的 `.trash`）与虚拟根不是可授权目录，按钮一并收起来。
  */
@@ -3348,7 +3620,15 @@ async function handleSpaceAction(space: TeamSpace, action: TeamSpaceAction) {
     openRenameSpace(space)
     return
   }
-  askDeleteSpace(space)
+  if (action === "delete") {
+    askDeleteSpace(space)
+    return
+  }
+  // 显式穷举，**不要**把删除当兜底：兜底意味着「任何没被接住的动作都删空间」。
+  // 这不是假设——加「属性详情」时就踩到过：子组件热更新出了新菜单项，父组件还是旧
+  // handler，`properties` 直接落进兜底，用户点一下就被问「确定删除吗」。
+  // 未知动作宁可不响应，也不能变成破坏性操作。
+  console.warn("[workspace] 未处理的空间动作，已忽略:", action)
 }
 
 /**
@@ -3366,6 +3646,16 @@ const openSpaceInfo = (space: TeamSpace) => {
 
 const closeSpaceInfo = () => {
   infoSpaceTarget.value = null
+}
+
+/**
+ * 属性面板里改了空间状态（停用 / 启用）：重拉空间列表。
+ *
+ * 停用的空间对**成员**彻底不可见、对管理员仍留在列表里（`SpaceItem.status = 0`），
+ * 所以列表必须以后端为准重拉一次；本地不翻转任何字段。
+ */
+const onSpaceMetaChanged = () => {
+  void loadTeamSpaces()
 }
 
 const renameSpaceTarget = ref<TeamSpace | null>(null)
@@ -4104,6 +4394,9 @@ const openMobileAddSheet = async () => {
 const mobileTreeSheetOpen = ref(false)
 const openMobileTree = () => {
   mobileAddSheetOpen.value = false
+  // 两个导航面板与目录树互斥：叠两层 Sheet 会让返回路径变得说不清
+  mobileMySheetOpen.value = false
+  mobileTeamSheetOpen.value = false
   mobileTreeSheetOpen.value = true
 }
 const navigateFromMobileTree = (path: string) => {
@@ -4196,6 +4489,7 @@ const buildContextEntriesForItem = (item: FsItem): ManageRowActionEntry[] => {
       isSystemProtected: isProtected,
       canManage,
       teamSpaceId: item.team_space_id ?? null,
+      hasWritableTeamSpace: writableTeamSpaces.value.length > 0,
     }),
   )
   const base: ManageRowActionEntry[] = raw
@@ -4306,6 +4600,12 @@ const runContextMenuAction = (key: ManageRowActionKey) => {
       break
     case "download-zip":
       handleDownloadZip(item)
+      break
+    // 右键菜单里团队文件的「历史版本」：条目由 `buildWorkspaceActionEntries` 产出
+    // （团队文件才有），这里必须有对应的分发分支——缺了它点下去会落到 `default`，
+    // 表现为「点了完全没反应」，与行内 ⋯ 的两个入口不一致。
+    case "file-versions":
+      openVersionDrawer(item)
       break
     case "share":
       openShare(item)
@@ -4789,12 +5089,24 @@ const handleCopyAndShare = async (item: FsItem) => {
 
 /* ---------------- 移动 / 复制到目录 ---------------- */
 const dirActionDialog = ref<null | {
-  mode: "move" | "copy"
+  /**
+   * `copy-to-team`：个人工作区 → 团队空间（复制，不移动）。
+   * 与 `copy` 分开是因为目标合法性判定完全不同：`copy` 恒落本人工作区且只收单文件，
+   * `copy-to-team` 要过团队目录的写权限、且支持整目录。
+   */
+  mode: "move" | "copy" | "copy-to-team"
   items: FsItem[]
   defaultPath: string
   subtitle: string
+  /**
+   * 目标根限制（团队文件移动）：选择器只允许在该目录及其子目录里选。
+   * `null` = 不限（沿用「本人工作区根」的老行为）。
+   */
+  restrictRootPath?: string | null
 }>(null)
 const dirActionSubmitting = ref(false)
+/** 「复制到团队空间」的空间选择（多个可写空间时才用）。 */
+const teamCopyPicker = ref<null | { item: FsItem }>(null)
 
 /**
  * 「移动到…」的默认目标目录。
@@ -4811,13 +5123,33 @@ const moveDefaultDir = () => {
   return userWorkspaceRoot.value
 }
 
+/**
+ * 团队条目的「移动到…」可移动范围：**只能是它所在的空间**。
+ *
+ * 规格 §7 写明「空间内移动走 `write`；跨空间 / 移出空间一律 403」，后端
+ * `move-entry` 也确实按空间 id 严格比对。原来的选择器是「本人工作区」那一套，
+ * 团队条目打开时默认落在个人目录、列出的也全是个人目录，用户选完才吃 403
+ * （「团队文件只能在同一个空间内移动」），等于走完一遍流程才知道走不通。
+ *
+ * 返回 `null` 表示不是团队条目，维持老行为。
+ */
+const teamMoveRestrictRoot = (items: FsItem[]): string | null => {
+  if (!items.some((item) => Boolean(item.team_space_id))) return null
+  const root = normalizeWorkspacePath(teamRootFor(activeTeamSpace.value))
+  return root || null
+}
+
 const askMove = (item: FsItem) => {
-  const defaultPath = moveDefaultDir()
+  const restrictRootPath = teamMoveRestrictRoot([item])
+  const defaultPath = restrictRootPath || moveDefaultDir()
   dirActionDialog.value = {
     mode: "move",
     items: [item],
     defaultPath,
-    subtitle: `将「${displayFileName(item.name)}」移动到所选目录`,
+    restrictRootPath,
+    subtitle: restrictRootPath
+      ? `将「${displayFileName(item.name)}」移到当前团队空间内的目录（团队资料不能移出空间）`
+      : `将「${displayFileName(item.name)}」移动到所选目录`,
   }
 }
 
@@ -4830,12 +5162,55 @@ const askBatchMove = () => {
     showToast("选中的项目不支持移动", "warning")
     return
   }
-  const defaultPath = moveDefaultDir()
+  // 勾选是按目录来的：一个目录要么全是团队条目、要么全是个人条目，不会混。
+  // 团队条目同样把目标收窄到当前空间（见 `teamMoveRestrictRoot`）。
+  const restrictRootPath = teamMoveRestrictRoot(movable)
+  const defaultPath = restrictRootPath || moveDefaultDir()
   dirActionDialog.value = {
     mode: "move",
     items: movable,
     defaultPath,
-    subtitle: `将已选的 ${movable.length} 项移动到所选目录`,
+    restrictRootPath,
+    subtitle: restrictRootPath
+      ? `将已选的 ${movable.length} 项移到当前团队空间内的目录（团队资料不能移出空间）`
+      : `将已选的 ${movable.length} 项移动到所选目录`,
+  }
+}
+
+/**
+ * 把个人工作区的条目复制到团队空间。
+ *
+ * 只有一个可写空间时直接进目录选择（少一次点击）；多个时先让用户选空间。
+ * 一个都没有就明确说清楚，而不是弹一个空列表。
+ */
+const askCopyToTeamSpace = (item: FsItem) => {
+  const spaces = writableTeamSpaces.value
+  if (!spaces.length) {
+    showToast("你还没有可编辑的团队空间，无法接收文件", "warning")
+    return
+  }
+  const only = spaces.length === 1 ? spaces[0] : undefined
+  if (only) {
+    openTeamCopyDirPicker(item, only)
+    return
+  }
+  teamCopyPicker.value = { item }
+}
+
+/** 选好空间后打开目录选择器：只允许在该空间内选目录（跨空间复制不在本能力范围）。 */
+const openTeamCopyDirPicker = (item: FsItem, space: TeamSpace) => {
+  const root = teamRootFor(space)
+  if (!root) {
+    showToast("无法解析该团队空间的目录", "warning")
+    return
+  }
+  teamCopyPicker.value = null
+  dirActionDialog.value = {
+    mode: "copy-to-team",
+    items: [item],
+    defaultPath: root,
+    restrictRootPath: root,
+    subtitle: `把「${displayFileName(item.name)}」复制到团队空间「${space.name}」`,
   }
 }
 
@@ -4853,6 +5228,22 @@ const submitDirAction = async (payload: { parentPath: string; name: string }) =>
   const action = dirActionDialog.value
   dirActionSubmitting.value = true
   try {
+    if (action.mode === "copy-to-team") {
+      const target = action.items[0]
+      if (!target) return
+      const res = await copyToTeamSpace(addressOfItem(target), payload.parentPath)
+      const created = res.data?.data
+      const count = Number(created?.copied_files ?? 1)
+      showToast(
+        created?.is_dir
+          ? `已复制 ${count} 个文件到团队空间`
+          : `已复制「${created?.name || target.name}」到团队空间`,
+        "success",
+      )
+      dirActionDialog.value = null
+      void loadTeamSpaces()
+      return
+    }
     if (action.mode === "copy") {
       const target = action.items[0]
       if (!target) return
@@ -5063,15 +5454,14 @@ const runConcurrentBatch = async <T>(
  *
  * 团队条目还要多说一句：删掉的文件进的是**空间自己的**回收站（Task 15 的
  * `_trash_dir_for` 已按团队路径改道），不是删它的人的个人回收站——所以只有空间所有者
- * 或管理员能还原，普通成员在本人回收站里找不到它。提示只在 `item.my_permission` 存在时
- * 追加：那正是「这一行来自团队空间」的标记；个人目录与公共目录的文案一个字都不改。
+ * 或管理员能还原，普通成员在本人回收站里找不到它。
+ *
+ * 「是不是团队条目」只认后端下发的 `team_space_id`（规格 §8：前端不靠派生值反推）。
+ * 个人目录与公共目录的文案一个字都不改。
  */
 const askDelete = (item: FsItem) => {
   const permanent = scope.value === "admin_all" && isPublicWorkspaceItem(item, userWorkspaceRoot.value)
-  const isTeamItem = Boolean(item.my_permission)
-  const teamTrashNotice = isTeamItem
-    ? " 该文件来自团队空间，删除后会进入团队回收站，只有空间所有者或管理员能还原。"
-    : ""
+  const isTeamItem = Boolean(item.team_space_id)
   confirmAction.value = permanent
     ? {
         title: "永久删除",
@@ -5089,7 +5479,7 @@ const askDelete = (item: FsItem) => {
         title: "移到回收站",
         message: isTeamItem
           ? `「${displayFileName(item.name)}」会被移到团队回收站，只有空间所有者或管理员能还原。`
-          : `「${displayFileName(item.name)}」会被移到回收站，可以再还原回来。${teamTrashNotice}`,
+          : `「${displayFileName(item.name)}」会被移到回收站，可以再还原回来。`,
         confirmText: "移到回收站",
         type: "danger",
         run: async () => {
@@ -5160,9 +5550,11 @@ const askBatchDelete = () => {
   const permanentCount = deletable.filter(
     (item) => scope.value === "admin_all" && isPublicWorkspaceItem(item, userWorkspaceRoot.value),
   ).length
+  // 团队条目只认 `team_space_id`（规格 §8）；`my_permission` 在祖先目录上是 null，
+  // 拿它判归属会把「可进入但无内容权限」的团队目录算成个人条目，文案就说错了地方。
   const teamCount = deletable.filter(
     (item) =>
-      Boolean(item.my_permission) &&
+      Boolean(item.team_space_id) &&
       !(scope.value === "admin_all" && isPublicWorkspaceItem(item, userWorkspaceRoot.value)),
   ).length
   const trashedCount = deletable.length - permanentCount

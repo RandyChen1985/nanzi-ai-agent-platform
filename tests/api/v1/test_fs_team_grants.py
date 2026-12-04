@@ -453,3 +453,102 @@ async def test_overview_requires_a_valid_identity():
             headers={"X-API-Key": "pk_invalid_overview_probe"},
         )
     assert resp.status_code in (401, 403), resp.text
+
+
+async def test_reserved_directories_cannot_be_granted(db_session, valid_api_key):
+    """`.trash` / `.versions` 不接受授权。
+
+    前者判定层只给 owner/admin（授权上去也不生效，名单里只会多一条看不懂的记录）；
+    后者是覆盖写的历史副本——授权等于把**所有文件**的历史正文交出去，
+    包括他其实读不到的那些文件。
+    """
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        for rel in (".trash", ".versions", ".versions/reports", ".trash/20260101_x"):
+            resp = await client.put(
+                _grants_url(space["id"]),
+                json={"rel_path": rel,
+                      "grants": [{"target_type": "user", "target_id": 123, "permission": "read"}]},
+                headers=headers,
+            )
+            assert resp.status_code == 400, (rel, resp.status_code, resp.text)
+            assert "保留目录" in resp.json()["message"], resp.text
+        # 普通目录仍然可以授权
+        ok = await client.put(
+            _grants_url(space["id"]),
+            json={"rel_path": "reports", "grants": []},
+            headers=headers,
+        )
+        assert ok.status_code == 200, ok.text
+
+
+async def test_moving_a_directory_migrates_its_grants(db_session, valid_api_key, my_user_id):
+    """空间内**移动**目录必须像改名一样迁移授权路径。
+
+    授权是按路径字符串挂在目录上的：移动本质也是一次 rename，不迁移的话授权还留在
+    旧路径上，被授权者当场静默失去访问（界面上没有任何异常，名单在另一个已不存在的
+    目录下）。`/rename-entry` 早就做了迁移，移动这条一直漏着。
+    """
+    import shutil
+
+    team_root = get_team_root()
+    # 本用例会在空间里建子目录，而收尾的 `_purge_dirs()` 只 rmdir（非空即跳过）——
+    # 残留的非空目录会让**后续**用例建同名空间时 409「目录名已被占用」。
+    # 所以自己在开头/结尾各清一次（slug 是本文件命名空间内的，删得安全）。
+    space_dir = os.path.join(team_root, SPACE_SLUG)
+    shutil.rmtree(space_dir, ignore_errors=True)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        assert os.path.join(team_root, space["slug"]) == space_dir
+
+        for name in ("预算", "归档"):
+            created = await client.post(
+                "/api/v1/chat/fs/create-entry",
+                json={"parent_path": space_dir, "name": name, "kind": "dir"},
+                headers=headers,
+            )
+            assert created.status_code == 200, created.text
+        seeded = await client.post(
+            "/api/v1/chat/fs/create-entry",
+            json={"parent_path": os.path.join(space_dir, "预算"), "name": "a.txt",
+                  "kind": "file", "content": "预算表"},
+            headers=headers,
+        )
+        assert seeded.status_code == 200, seeded.text
+
+        saved = await client.put(
+            _grants_url(space["id"]),
+            json={"rel_path": "预算",
+                  "grants": [{"target_type": "user", "target_id": my_user_id,
+                              "permission": "write"}]},
+            headers=headers,
+        )
+        assert saved.status_code == 200, saved.text
+
+        moved = await client.post(
+            "/api/v1/chat/fs/move-entry",
+            json={"path": os.path.join(space_dir, "预算"),
+                  "target_dir": os.path.join(space_dir, "归档")},
+            headers=headers,
+        )
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["data"]["path"] == os.path.join(space_dir, "归档", "预算")
+
+        migrated = await client.get(
+            _grants_url(space["id"]), params={"rel_path": "归档/预算"}, headers=headers
+        )
+        assert migrated.status_code == 200, migrated.text
+        assert [
+            (g["target_type"], g["target_id"], g["permission"])
+            for g in migrated.json()["data"]["grants"]
+        ] == [("user", my_user_id, "write")]
+
+        # 旧路径上不能再留着授权（否则重名目录会凭空继承权限）
+        stale = await client.get(
+            _grants_url(space["id"]), params={"rel_path": "预算"}, headers=headers
+        )
+        assert stale.status_code == 200, stale.text
+        assert stale.json()["data"]["grants"] == []
+    shutil.rmtree(space_dir, ignore_errors=True)

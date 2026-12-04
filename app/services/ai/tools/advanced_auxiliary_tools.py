@@ -431,6 +431,12 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
                 dirs[:] = []
                 continue
 
+            # 团队空间的点目录（`.versions` 历史副本、`.trash` 回收站）对谁都不展示：
+            # 与 HTTP 侧 `/fs/list` 的 `name.startswith(".")` 过滤同一口径。
+            # 这里不区分管理员——团队回收站的历史副本对管理员也不该出现在目录树里。
+            if in_team:
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+
             if not is_admin:
                 dirs[:] = [
                     directory
@@ -451,6 +457,8 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
             
             filtered_files = []
             for f in files:
+                if in_team and f.startswith("."):
+                    continue
                 if suffix and not f.endswith(suffix):
                     continue
                 if keyword and keyword.lower() not in f.lower():

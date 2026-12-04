@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>工作空间移动端 · 导航与团队空间切换</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --muted: #f3f4f6;
+    --subtle: #f9fafb;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --primary: #1677ff;
+    --primary-dark: #0958d9;
+    --primary-soft: rgba(22, 119, 255, .08);
+    --primary-border: rgba(22, 119, 255, .28);
+    --sky: #0284c7;
+    --sky-bg: #f0f9ff;
+    --sky-border: #bae6fd;
+    --amber: #b45309;
+    --amber-bg: #fffbeb;
+    --amber-border: #fde68a;
+    --emerald: #047857;
+    --emerald-bg: #ecfdf5;
+    --emerald-border: #a7f3d0;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --radius: 12px;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .06);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, .08);
+    --shadow-lg: 0 20px 48px rgba(15, 23, 42, .18);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 22px 24px 90px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.sky { color: var(--sky); background: var(--sky-bg); border-color: var(--sky-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  /* 现状问题清单 */
+  .problems { display: grid; grid-template-columns: repeat(auto-fit, minmax(268px, 1fr)); gap: 10px; margin-top: 12px; }
+  .problem { background: var(--danger-bg); border: 1px solid var(--danger-border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: #7f1d1d; }
+  .problem b { display: block; margin-bottom: 3px; font-size: 12.5px; }
+  .problem .path { margin-top: 5px; color: #991b1b; opacity: .8; font-size: 11.5px; }
+
+  /* 方案切换 */
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  /* 手机框 */
+  .devices { display: flex; gap: 26px; flex-wrap: wrap; align-items: flex-start; }
+  .device { flex: 0 0 auto; }
+  .device .cap { margin-top: 8px; font-size: 12px; color: var(--text-3); max-width: 360px; }
+  .device .cap b { color: var(--text-2); }
+  .phone {
+    width: 360px; height: 700px; border-radius: 26px; border: 9px solid #0b0f19;
+    background: #fff; overflow: hidden; display: flex; flex-direction: column;
+    box-shadow: 0 24px 60px -30px rgba(15, 23, 42, .55); position: relative;
+  }
+  .statusbar { height: 22px; flex: 0 0 22px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font-size: 10.5px; font-weight: 600; color: #0f172a; background: #fff; }
+  .phone.dark-status .statusbar { background: #0b0f19; color: #fff; }
+  .body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--bg); position: relative; overflow: hidden; }
+  .home-bar { height: 18px; flex: 0 0 18px; background: #fff; display: flex; align-items: center; justify-content: center; }
+  .home-bar i { width: 108px; height: 4px; border-radius: 999px; background: #cbd5e1; display: block; }
+  .phone.dark-status .home-bar { background: #0b0f19; }
+  .phone.dark-status .home-bar i { background: #334155; }
+
+  /* 顶栏 */
+  .topbar { background: #fff; border-bottom: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 7px; }
+  .topbar .r1 { display: flex; align-items: center; gap: 6px; }
+  .seg { display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--border); border-radius: 999px; padding: 4px 9px; font-size: 12px; font-weight: 600; color: var(--text-2); background: #fff; white-space: nowrap; }
+  .seg.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .seg .caret { font-size: 9px; opacity: .75; }
+  .seg .cnt { border: 1px solid var(--border-strong); border-radius: 999px; padding: 0 4px; font-size: 9.5px; font-weight: 700; line-height: 14px; color: var(--text-3); }
+  .seg.on .cnt { border-color: rgba(255,255,255,.55); color: #fff; }
+  .icon-btn { width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--border); background: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; color: var(--text-2); flex: 0 0 auto; }
+  .icon-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }
+
+  /* 面包屑 */
+  .crumbs { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-3); overflow-x: auto; scrollbar-width: none; }
+  .crumbs::-webkit-scrollbar { display: none; }
+  .crumbs .up { flex: 0 0 auto; border: 1px solid var(--border); background: var(--subtle); border-radius: 6px; padding: 1px 6px; font-size: 11px; font-weight: 600; color: var(--text-2); }
+  .crumbs .c { flex: 0 0 auto; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .crumbs .c.last { font-weight: 700; color: var(--text); }
+  .crumbs .sep { color: #d1d5db; flex: 0 0 auto; }
+  .crumbs .space-chip { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 3px; border-radius: 6px; background: var(--primary-soft); border: 1px solid var(--primary-border); padding: 1px 6px; font-size: 11px; font-weight: 700; color: var(--primary-dark); }
+
+  /* 列表 */
+  .list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 10px 12px; display: flex; flex-direction: column; gap: 5px; }
+  .sec-title { font-size: 10.5px; font-weight: 700; color: var(--text-3); letter-spacing: .4px; padding: 6px 2px 2px; display: flex; align-items: center; gap: 5px; }
+  .row { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; display: flex; align-items: center; gap: 8px; }
+  .row .ic { width: 26px; height: 26px; border-radius: 7px; background: var(--muted); display: flex; align-items: center; justify-content: center; font-size: 13px; flex: 0 0 auto; }
+  .row .ic.blue { background: var(--primary-soft); }
+  .row .mid { min-width: 0; flex: 1 1 auto; }
+  .row .nm { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .sub { font-size: 10.5px; color: var(--text-3); margin-top: 1px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .row .dot { width: 2px; height: 2px; border-radius: 50%; background: #cbd5e1; flex: 0 0 auto; }
+
+  /* 空间列表（方案 A/C 用） */
+  .space-card { background: #fff; border: 1px solid var(--border); border-radius: 11px; padding: 10px 11px; display: flex; gap: 9px; align-items: flex-start; }
+  .space-card.on { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft); }
+  .space-card .av { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg, #1677ff, #0958d9); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+  .space-card .av.g2 { background: linear-gradient(135deg, #0ea5e9, #0284c7); }
+  .space-card .av.g3 { background: linear-gradient(135deg, #8b5cf6, #6d28d9); }
+  .space-card .mid { min-width: 0; flex: 1 1 auto; }
+  .space-card .nm { font-size: 12.5px; font-weight: 700; }
+  .space-card .meta { font-size: 10.5px; color: var(--text-3); margin-top: 2px; display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+  .space-card .go { color: var(--text-3); font-size: 14px; flex: 0 0 auto; }
+
+  /* sheet */
+  .sheet-wrap { position: absolute; inset: 0; background: rgba(15, 23, 42, .45); display: flex; align-items: flex-end; z-index: 5; }
+  .sheet { width: 100%; background: #fff; border-radius: 18px 18px 0 0; padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); box-shadow: var(--shadow-lg); max-height: 82%; display: flex; flex-direction: column; }
+  .sheet .grip { width: 36px; height: 4px; border-radius: 999px; background: #cbd5e1; margin: 2px auto 8px; }
+  .sheet .hd { display: flex; align-items: center; justify-content: space-between; padding-bottom: 8px; border-bottom: 1px solid var(--muted); }
+  .sheet .hd .t { font-size: 13px; font-weight: 700; }
+  .sheet .hd .x { font-size: 12px; color: var(--text-3); background: var(--muted); border-radius: 7px; padding: 3px 9px; font-weight: 600; }
+  .sheet .bd { padding-top: 9px; display: flex; flex-direction: column; gap: 7px; overflow: auto; }
+
+  /* 底部 tab（方案 B） */
+  .tabbar { flex: 0 0 auto; background: #fff; border-top: 1px solid var(--border); display: flex; padding: 5px 4px 4px; }
+  .tabbar .tb { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 9.5px; font-weight: 600; color: var(--text-3); padding: 3px 0; }
+  .tabbar .tb .i { font-size: 15px; line-height: 1; }
+  .tabbar .tb.on { color: var(--primary); }
+
+  /* 现状模拟（用来说明问题） */
+  .now-strip { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+  .now-strip::-webkit-scrollbar { display: none; }
+  .now-chip { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 999px; padding: 3px 9px; font-size: 11.5px; font-weight: 600; color: var(--text-2); background: #fff; white-space: nowrap; }
+  .now-chip.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .warn-line { font-size: 10.5px; color: var(--danger); margin-top: 2px; }
+
+  .note { background: var(--amber-bg); border: 1px solid var(--amber-border); border-radius: 10px; padding: 9px 11px; font-size: 12px; color: #78350f; margin-top: 14px; }
+  .note b { color: #78350f; }
+  .pros { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .pros > div { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; }
+  .pros h4 { margin: 0 0 5px; font-size: 12.5px; }
+  .pros ul { margin: 0; padding-left: 16px; color: var(--text-2); }
+  .pros li { margin-bottom: 3px; }
+  .pros .good h4 { color: var(--emerald); }
+  .pros .bad h4 { color: var(--danger); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <h1>工作空间 · 移动端导航与团队空间切换</h1>
+    <p class="meta">现状：顶部横排胶囊 + 「+操作」Sheet 里的「目录树」· 目标：切团队空间从 <b>4 步</b>降到 <b>2 步</b>，并让权限在触屏上可见</p>
+
+    <div class="problems">
+      <div class="problem">
+        <b>① 切团队空间要 4 步，入口还藏在「动作」里</b>
+        现在只能走：「+操作」→ 滚到底 →「目录树」→ 找团队空间组 → 展开 → 选空间。
+        <div class="path">「目录树」是<strong>导航</strong>，却排在「新建文件夹 / 新建文件 / 刷新」后面</div>
+      </div>
+      <div class="problem">
+        <b>② 顶部「团队空间」胶囊只代表<em>一个</em>空间</b>
+        多空间时靠角标提示「共 N 个，可在左栏切换」——但移动端<strong>没有左栏</strong>，这句文案是错的。
+        <div class="path">3 个空间时，第 2、3 个在移动端基本进不去</div>
+      </div>
+      <div class="problem">
+        <b>③ 胶囊横排要滚动，看不出还有内容</b>
+        6 个胶囊 + 计数角标，375px 宽下必然横向滚动，且滚动条被隐藏。
+        <div class="path">「回收站 / 公共资源」常被挤出首屏</div>
+      </div>
+      <div class="problem">
+        <b>④ 权限徽标在触屏上不存在</b>
+        桌面靠 <code>title</code> 悬停看「可编辑 / 只读」，移动端没有悬停——
+        进空间前无法判断自己能不能写。
+        <div class="path">只能进去点一下、被 403 才知道</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-pane="a">方案 A · 顶部空间切换器（推荐）</button>
+    <button class="tab" data-pane="b">方案 B · 底部 Tab 导航</button>
+    <button class="tab" data-pane="c">方案 C · 空间列表页</button>
+  </div>
+
+  <!-- ================= 方案 A ================= -->
+  <section class="pane active" id="pane-a">
+    <div class="plan-head">
+      <h2>方案 A · 顶部两个下拉入口 + 空间选择面板</h2>
+      <p class="why">
+        把「我的目录 / 我的文档 / 上传目录 / 回收站 / 公共资源 / 团队空间」六颗横排胶囊，收成
+        <b>「我的 ▾」「团队 ▾」两个入口</b>。点「团队 ▾」弹出空间面板，每行带<strong>权限徽标 + 成员数 + 用量</strong>，
+        点一下即进入。空间内部时面包屑第一段变成空间名，点它就能换空间。
+      </p>
+      <div class="row">
+        <span class="badge primary">切空间 4 步 → 2 步</span>
+        <span class="badge emerald">权限进空间前可见</span>
+        <span class="badge muted">改动最小，不新增页面层级</span>
+      </div>
+    </div>
+
+    <div class="devices">
+      <!-- A1 文件列表 -->
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span class="seg">我的 <span class="caret">▾</span></span>
+                <span class="seg on">团队 <span class="caret">▾</span><span class="cnt">3</span></span>
+                <span style="flex:1"></span>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn">☰</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+              <div class="crumbs">
+                <span class="up">← 上一级</span>
+                <span class="space-chip">开发部 ▾</span>
+                <span class="sep">/</span>
+                <span class="c">reports</span>
+                <span class="sep">/</span>
+                <span class="c last">2026-Q4</span>
+              </div>
+            </div>
+            <div class="list">
+              <div class="sec-title">可编辑 · 4 项</div>
+              <div class="row">
+                <span class="ic blue">📊</span>
+                <div class="mid">
+                  <div class="nm">Q4 预算汇总.xlsx</div>
+                  <div class="sub">1.2 MB <i class="dot"></i> 昨天 16:20 <i class="dot"></i> <span class="badge emerald">可编辑</span></div>
+                </div>
+                <span class="go" style="color:#9ca3af">⋮</span>
+              </div>
+              <div class="row">
+                <span class="ic blue">📄</span>
+                <div class="mid">
+                  <div class="nm">评审纪要.docx</div>
+                  <div class="sub">86 KB <i class="dot"></i> 今天 09:12 <i class="dot"></i> <span class="badge emerald">可编辑</span></div>
+                </div>
+                <span class="go" style="color:#9ca3af">⋮</span>
+              </div>
+              <div class="row">
+                <span class="ic">📁</span>
+                <div class="mid">
+                  <div class="nm">模板</div>
+                  <div class="sub">7 个文件 <i class="dot"></i> <span class="badge amber">只读</span></div>
+                </div>
+                <span class="go" style="color:#9ca3af">⋮</span>
+              </div>
+              <div class="row">
+                <span class="ic blue">📈</span>
+                <div class="mid">
+                  <div class="nm">渠道数据.csv</div>
+                  <div class="sub">340 KB <i class="dot"></i> 12-02 <i class="dot"></i> <span class="badge emerald">可编辑</span></div>
+                </div>
+                <span class="go" style="color:#9ca3af">⋮</span>
+              </div>
+              <div class="sec-title">只读 · 2 项</div>
+              <div class="row">
+                <span class="ic">📁</span>
+                <div class="mid">
+                  <div class="nm">归档</div>
+                  <div class="sub">历史资料 <i class="dot"></i> <span class="badge amber">只读</span></div>
+                </div>
+                <span class="go" style="color:#9ca3af">⋮</span>
+              </div>
+            </div>
+          </div>
+          <div class="home-bar"><i></i></div>
+        </div>
+        <div class="cap"><b>① 空间内列表</b>：顶栏两个下拉入口替代六颗胶囊；面包屑自带空间名（可点切换）；每行直接标权限。</div>
+      </div>
+
+      <!-- A2 空间选择面板 -->
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span class="seg">我的 <span class="caret">▾</span></span>
+                <span class="seg on">团队 <span class="caret">▾</span><span class="cnt">3</span></span>
+                <span style="flex:1"></span>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn">☰</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+            </div>
+            <div class="list">
+              <div class="row"><span class="ic blue">📊</span><div class="mid"><div class="nm">Q4 预算汇总.xlsx</div><div class="sub">1.2 MB</div></div></div>
+              <div class="row"><span class="ic blue">📄</span><div class="mid"><div class="nm">评审纪要.docx</div><div class="sub">86 KB</div></div></div>
+              <div class="row"><span class="ic">📁</span><div class="mid"><div class="nm">模板</div><div class="sub">7 个文件</div></div></div>
+            </div>
+            <div class="sheet-wrap">
+              <div class="sheet">
+                <div class="grip"></div>
+                <div class="hd"><span class="t">团队空间 · 3 个</span><span class="x">关闭</span></div>
+                <div class="bd">
+                  <div class="space-card on">
+                    <span class="av">开</span>
+                    <div class="mid">
+                      <div class="nm">开发部</div>
+                      <div class="meta"><span class="badge emerald">可编辑</span><i class="dot"></i>5 人<i class="dot"></i>12.3 MB</div>
+                    </div>
+                    <span class="go">›</span>
+                  </div>
+                  <div class="space-card">
+                    <span class="av g2">测</span>
+                    <div class="mid">
+                      <div class="nm">测试部</div>
+                      <div class="meta"><span class="badge amber">只读</span><i class="dot"></i>3 人<i class="dot"></i>4.8 MB</div>
+                    </div>
+                    <span class="go">›</span>
+                  </div>
+                  <div class="space-card">
+                    <span class="av g3">运</span>
+                    <div class="mid">
+                      <div class="nm">运维值班</div>
+                      <div class="meta"><span class="badge emerald">可编辑</span><i class="dot"></i>8 人<i class="dot"></i>31.6 MB</div>
+                    </div>
+                    <span class="go">›</span>
+                  </div>
+                  <div class="row" style="justify-content:center;border-style:dashed;color:var(--text-3);font-size:12px;font-weight:600">＋ 新建团队空间</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="home-bar"><i></i></div>
+        </div>
+        <div class="cap"><b>② 点「团队 ▾」</b>：一个面板列出全部空间，带权限徽标 / 成员数 / 用量。当前空间高亮。点一下直接进。</div>
+      </div>
+
+      <!-- A3 我的面板（对照） -->
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span class="seg on">我的 <span class="caret">▾</span></span>
+                <span class="seg">团队 <span class="caret">▾</span><span class="cnt">3</span></span>
+                <span style="flex:1"></span>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn">☰</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+            </div>
+            <div class="list">
+              <div class="row"><span class="ic">📁</span><div class="mid"><div class="nm">docs</div><div class="sub">12 个文件</div></div></div>
+              <div class="row"><span class="ic">📁</span><div class="mid"><div class="nm">uploads</div><div class="sub">3 个文件</div></div></div>
+            </div>
+            <div class="sheet-wrap">
+              <div class="sheet" style="max-height:64%">
+                <div class="grip"></div>
+                <div class="hd"><span class="t">我的目录</span><span class="x">关闭</span></div>
+                <div class="bd">
+                  <div class="row"><span class="ic">🏠</span><div class="mid"><div class="nm">我的目录</div><div class="sub">根目录</div></div><span class="go">›</span></div>
+                  <div class="row"><span class="ic">📄</span><div class="mid"><div class="nm">我的文档</div><div class="sub">docs · 12 个文件</div></div><span class="go">›</span></div>
+                  <div class="row"><span class="ic">⬆</span><div class="mid"><div class="nm">上传目录</div><div class="sub">uploads · 3 个文件</div></div><span class="go">›</span></div>
+                  <div class="row"><span class="ic">🌐</span><div class="mid"><div class="nm">公共资源</div><div class="sub">平台统一维护 <span class="badge sky">只读</span></div></div><span class="go">›</span></div>
+                  <div class="row"><span class="ic" style="background:var(--danger-bg)">🗑</span><div class="mid"><div class="nm">回收站</div><div class="sub">2 项待清理</div></div><span class="go">›</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="home-bar"><i></i></div>
+        </div>
+        <div class="cap"><b>③ 「我的 ▾」同构</b>：目录 / 文档 / 上传 / 公共 / 回收站都收进这一个面板，顶部只留两个入口，彻底告别横向滚动。</div>
+      </div>
+    </div>
+
+    <div class="pros">
+      <div class="good">
+        <h4>优点</h4>
+        <ul>
+          <li>切空间 4 步 → 2 步，且入口语义正确（导航就是导航）</li>
+          <li>进空间前就能看到「可编辑 / 只读」与规模</li>
+          <li>顶栏固定两个入口，不再横向滚动</li>
+          <li>不新增页面层级，改动集中在顶栏 + 一个 Sheet</li>
+        </ul>
+      </div>
+      <div class="bad">
+        <h4>取舍</h4>
+        <ul>
+          <li>「上传目录」「回收站」多一次点击（原本 1 次变 2 次）</li>
+          <li>需要给面板加「最近访问」排序，否则空间多了要滚</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 方案 B ================= -->
+  <section class="pane" id="pane-b">
+    <div class="plan-head">
+      <h2>方案 B · 底部 Tab 导航 + 顶部只留面包屑</h2>
+      <p class="why">
+        把四类位置提到底部固定 Tab（我的 / 公共 / 团队 / 回收站），顶栏只保留
+        <b>面包屑 + 操作</b>。团队 Tab 的第一屏就是<b>空间卡片列表</b>，点卡片进目录。
+        导航心智最接近主流 App，但会占用底部空间，需要和「＋」按钮重新排布。
+      </p>
+      <div class="row">
+        <span class="badge primary">导航最清晰</span>
+        <span class="badge amber">占底部空间</span>
+        <span class="badge muted">团队空间变成一级入口</span>
+      </div>
+    </div>
+
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span style="font-size:13px;font-weight:700">团队空间</span>
+                <span style="flex:1"></span>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+              <div style="font-size:10.5px;color:var(--text-3)">3 个空间 · 你可在 2 个里写入</div>
+            </div>
+            <div class="list">
+              <div class="space-card on">
+                <span class="av">开</span>
+                <div class="mid">
+                  <div class="nm">开发部</div>
+                  <div class="meta"><span class="badge emerald">可编辑</span><i class="dot"></i>5 人<i class="dot"></i>12.3 MB<i class="dot"></i>86 个文件</div>
+                </div>
+                <span class="go">›</span>
+              </div>
+              <div class="space-card">
+                <span class="av g2">测</span>
+                <div class="mid">
+                  <div class="nm">测试部</div>
+                  <div class="meta"><span class="badge amber">只读</span><i class="dot"></i>3 人<i class="dot"></i>4.8 MB<i class="dot"></i>31 个文件</div>
+                </div>
+                <span class="go">›</span>
+              </div>
+              <div class="space-card">
+                <span class="av g3">运</span>
+                <div class="mid">
+                  <div class="nm">运维值班</div>
+                  <div class="meta"><span class="badge emerald">可编辑</span><i class="dot"></i>8 人<i class="dot"></i>31.6 MB<i class="dot"></i>240 个文件</div>
+                </div>
+                <span class="go">›</span>
+              </div>
+            </div>
+            <div class="tabbar">
+              <div class="tb"><span class="i">🏠</span>我的</div>
+              <div class="tb"><span class="i">🌐</span>公共</div>
+              <div class="tb on"><span class="i">👥</span>团队</div>
+              <div class="tb"><span class="i">🗑</span>回收站</div>
+            </div>
+          </div>
+          <div class="home-bar"><i></i></div>
+        </div>
+        <div class="cap"><b>① 团队 Tab 首屏</b>：空间卡片直接带权限 / 成员 / 用量 / 文件数，一眼判断该进哪个。</div>
+      </div>
+
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span class="icon-btn">←</span>
+                <div style="min-width:0;flex:1">
+                  <div style="font-size:12.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">开发部 / reports / 2026-Q4</div>
+                  <div style="font-size:10px;color:var(--text-3)">可编辑 · 该目录你有写权限</div>
+                </div>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+            </div>
+            <div class="list">
+              <div class="row"><span class="ic blue">📊</span><div class="mid"><div class="nm">Q4 预算汇总.xlsx</div><div class="sub">1.2 MB <i class="dot"></i> 昨天 16:20</div></div><span class="go" style="color:#9ca3af">⋮</span></div>
+              <div class="row"><span class="ic blue">📄</span><div class="mid"><div class="nm">评审纪要.docx</div><div class="sub">86 KB <i class="dot"></i> 今天 09:12</div></div><span class="go" style="color:#9ca3af">⋮</span></div>
+              <div class="row"><span class="ic">📁</span><div class="mid"><div class="nm">模板</div><div class="sub">7 个文件 <i class="dot"></i> <span class="badge amber">只读</span></div></div><span class="go" style="color:#9ca3af">⋮</span></div>
+            </div>
+            <div class="tabbar">
+              <div class="tb"><span class="i">🏠</span>我的</div>
+              <div class="tb"><span class="i">🌐</span>公共</div>
+              <div class="tb on"><span class="i">👥</span>团队</div>
+              <div class="tb"><span class="i">🗑</span>回收站</div>
+            </div>
+          </div>
+          <div class="home-bar"><i></i></div>
+        </div>
+        <div class="cap"><b>② 空间内</b>：顶部是「返回 + 路径 + 当前目录权限」，底部 Tab 常驻，随时能跳去别的区。</div>
+      </div>
+
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span style="font-size:13px;font-weight:700">我的目录</span>
+                <span style="flex:1"></span>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+            </div>
+            <div class="list">
+              <div class="row"><span class="ic">🏠</span><div class="mid"><div class="nm">docs</div><div class="sub">12 个文件</div></div><span class="go">›</span></div>
+              <div class="row"><span class="ic">⬆</span><div class="mid"><div class="nm">uploads</div><div class="sub">3 个文件</div></div><span class="go">›</span></div>
+              <div class="row"><span class="ic">📄</span><div class="mid"><div class="nm">周报.md</div><div class="sub">4 KB <i class="dot"></i> 今天</div></div><span class="go" style="color:#9ca3af">⋮</span></div>
+            </div>
+            <div class="tabbar">
+              <div class="tb on"><span class="i">🏠</span>我的</div>
+              <div class="tb"><span class="i">🌐</span>公共</div>
+              <div class="tb"><span class="i">👥</span>团队</div>
+              <div class="tb"><span class="i">🗑</span>回收站</div>
+            </div>
+          </div>
+          <div class="home-bar"><i></i></div>
+        </div>
+        <div class="cap"><b>③ 「我的」Tab</b>：与团队 Tab 同构，四区切换恒定可达。</div>
+      </div>
+    </div>
+
+    <div class="pros">
+      <div class="good">
+        <h4>优点</h4>
+        <ul>
+          <li>四区切换永远 1 步，心智最清晰</li>
+          <li>团队空间升为一级入口，多空间时体验最好</li>
+          <li>顶栏清爽，路径区长文本空间充足</li>
+        </ul>
+      </div>
+      <div class="bad">
+        <h4>取舍</h4>
+        <ul>
+          <li>底部约 52px 被常年占用，可视列表变短</li>
+          <li>与其它页面（知识库、数据源）不一致——它们没有底部 Tab</li>
+          <li>「＋」与批量操作栏需要避开 Tab 重新定位</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 方案 C ================= -->
+  <section class="pane" id="pane-c">
+    <div class="plan-head">
+      <h2>方案 C · 团队空间做成「一级列表页」（保留横排胶囊但只留 2 个）</h2>
+      <p class="why">
+        顶部只保留 <b>我的 / 团队</b> 两颗胶囊（不再横向滚动）。点团队直接进入
+        <b>空间列表页</b>——每个空间是一张可展开的分组卡，展开就地看目录树，
+        不弹 Sheet。空间多、目录深时最省事，但要接受多一层页面。
+      </p>
+      <div class="row">
+        <span class="badge primary">空间多时最省事</span>
+        <span class="badge muted">抽屉改为就地展开</span>
+        <span class="badge amber">多一层页面</span>
+      </div>
+    </div>
+
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span class="seg">我的</span>
+                <span class="seg on">团队</span>
+                <span style="flex:1"></span>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn">☰</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+            </div>
+            <div class="list">
+              <div class="space-card on" style="flex-direction:column;align-items:stretch;gap:0">
+                <div style="display:flex;gap:9px;align-items:flex-start">
+                  <span class="av">开</span>
+                  <div class="mid">
+                    <div class="nm">开发部</div>
+                    <div class="meta"><span class="badge emerald">可编辑</span><i class="dot"></i>5 人<i class="dot"></i>12.3 MB</div>
+                  </div>
+                  <span class="go" style="font-size:11px">收起 ▴</span>
+                </div>
+                <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--muted);display:flex;flex-direction:column;gap:5px">
+                  <div class="row" style="border:0;padding:5px 0;background:transparent"><span class="ic">📁</span><div class="mid"><div class="nm">reports</div><div class="sub">可编辑 · 12 个文件</div></div><span class="go">›</span></div>
+                  <div class="row" style="border:0;padding:5px 0;background:transparent"><span class="ic">📁</span><div class="mid"><div class="nm">设计稿</div><div class="sub">可编辑 · 40 个文件</div></div><span class="go">›</span></div>
+                  <div class="row" style="border:0;padding:5px 0;background:transparent"><span class="ic">📁</span><div class="mid"><div class="nm">归档</div><div class="sub">只读 · 与上层不同</div></div><span class="badge amber">只读</span></div>
+                </div>
+              </div>
+              <div class="space-card">
+                <span class="av g2">测</span>
+                <div class="mid">
+                  <div class="nm">测试部</div>
+                  <div class="meta"><span class="badge amber">只读</span><i class="dot"></i>3 人<i class="dot"></i>4.8 MB</div>
+                </div>
+                <span class="go" style="font-size:11px">展开 ▾</span>
+              </div>
+              <div class="space-card">
+                <span class="av g3">运</span>
+                <div class="mid">
+                  <div class="nm">运维值班</div>
+                  <div class="meta"><span class="badge emerald">可编辑</span><i class="dot"></i>8 人<i class="dot"></i>31.6 MB</div>
+                </div>
+                <span class="go" style="font-size:11px">展开 ▾</span>
+              </div>
+            </div>
+            <div class="home-bar"><i></i></div>
+          </div>
+          <div class="body" style="display:none"></div>
+        </div>
+        <div class="cap"><b>① 空间列表页</b>：空间卡可就地展开看顶层目录，省掉「抽屉→选空间→抽屉关闭」这一圈。</div>
+      </div>
+
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span class="seg">我的</span>
+                <span class="seg on">团队</span>
+                <span style="flex:1"></span>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn">☰</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+              <div class="crumbs">
+                <span class="up">← 上一级</span>
+                <span class="c">团队</span>
+                <span class="sep">/</span>
+                <span class="c">开发部</span>
+                <span class="sep">/</span>
+                <span class="c last">reports</span>
+              </div>
+            </div>
+            <div class="list">
+              <div class="row"><span class="ic blue">📊</span><div class="mid"><div class="nm">Q4 预算汇总.xlsx</div><div class="sub">1.2 MB <i class="dot"></i> 昨天 16:20</div></div><span class="go" style="color:#9ca3af">⋮</span></div>
+              <div class="row"><span class="ic blue">📄</span><div class="mid"><div class="nm">评审纪要.docx</div><div class="sub">86 KB <i class="dot"></i> 今天 09:12</div></div><span class="go" style="color:#9ca3af">⋮</span></div>
+              <div class="row"><span class="ic">📁</span><div class="mid"><div class="nm">模板</div><div class="sub">7 个文件 <i class="dot"></i> <span class="badge amber">只读</span></div></div><span class="go" style="color:#9ca3af">⋮</span></div>
+            </div>
+          </div>
+          <div class="home-bar"><i></i></div>
+        </div>
+        <div class="cap"><b>② 目录内</b>：面包屑层级写全（团队 / 开发部 / reports），「← 上一级」始终在，回空间列表只需两次。</div>
+      </div>
+
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div>
+          <div class="body">
+            <div class="topbar">
+              <div class="r1">
+                <span class="seg">我的</span>
+                <span class="seg on">团队</span>
+                <span style="flex:1"></span>
+                <span class="icon-btn">⌕</span>
+                <span class="icon-btn">☰</span>
+                <span class="icon-btn primary">＋</span>
+              </div>
+            </div>
+            <div class="list">
+              <div class="row"><span class="ic blue">📊</span><div class="mid"><div class="nm">Q4 预算汇总.xlsx</div></div></div>
+              <div class="row"><span class="ic blue">📄</span><div class="mid"><div class="nm">评审纪要.docx</div></div></div>
+            </div>
+            <div class="sheet-wrap">
+              <div class="sheet" style="max-height:56%">
+                <div class="grip"></div>
+                <div class="hd"><span class="t">Q4 预算汇总.xlsx</span><span class="x">关闭</span></div>
+                <div class="bd">
+                  <div class="row" style="border:0;padding:6px 0"><span class="ic">👁</span><div class="mid"><div class="nm">预览</div></div></div>
+                  <div class="row" style="border:0;padding:6px 0"><span class="ic">⬇</span><div class="mid"><div class="nm">下载</div></div></div>
+                  <div class="row" style="border:0;padding:6px 0"><span class="ic">🕘</span><div class="mid"><div class="nm">历史版本</div><div class="sub">2 个旧版本可回滚</div></div><span class="badge primary">新</span></div>
+                  <div class="row" style="border:0;padding:6px 0"><span class="ic">✎</span><div class="mid"><div class="nm">重命名</div></div></div>
+                  <div class="row" style="border:0;padding:6px 0"><span class="ic" style="background:var(--danger-bg)">🗑</span><div class="mid"><div class="nm" style="color:var(--danger)">删除</div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="home-bar"><i></i></div>
+        </div>
+        <div class="cap"><b>③ 行操作面板</b>：顺带把「历史版本」这类新能力放进 ⋮ 面板（团队文件才有，带「新」标提示）。</div>
+      </div>
+    </div>
+
+    <div class="pros">
+      <div class="good">
+        <h4>优点</h4>
+        <ul>
+          <li>空间多、目录深时最省事（就地展开，不弹层）</li>
+          <li>顶栏只有两颗胶囊，不可能再挤压</li>
+          <li>回空间列表路径短，便于在不同空间之间来回比对</li>
+        </ul>
+      </div>
+      <div class="bad">
+        <h4>取舍</h4>
+        <ul>
+          <li>多一层页面，「只看一份文件」要多点一次</li>
+          <li>就地展开的空间卡在窄屏上信息密度偏高</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="note">
+    <b>三个方案共同的修正（与方案无关，建议都做）：</b>
+    ① 删掉「可在左栏切换」这句移动端错误的提示文案；
+    ② 列表行与空间卡都显示权限徽标（触屏没有悬停）；
+    ③ 「目录树」从「＋操作」面板移出——它是导航不是动作，方案 A/C 由顶栏承担，方案 B 由底部 Tab 承担；
+    ④ 批量操作条与底部安全区 / 底部 Tab 的避让要一起调。
+  </div>
+
+</div>
+
+<script>
+  var tabs = document.querySelectorAll('.tab');
+  tabs.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      tabs.forEach(function (b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      document.querySelectorAll('.pane').forEach(function (p) { p.classList.remove('active'); });
+      document.getElementById('pane-' + btn.dataset.pane).classList.add('active');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+</script>
+</body>
+</html>

@@ -30,9 +30,16 @@ def _src() -> str:
 def test_team_root_entry_is_hidden_and_replaced_by_a_named_entry():
     """`team` 是内部根：路径留着当基准，本身不显示给用户。"""
     src = _src()
-    # 认出团队根：目录 + 没有 ref + basename 是 team（只看名字会在真有 team 目录的工作区误伤）
+    # 判据本体抽到了 `@/utils/workspaceTeamRoot`（聊天抽屉也要摘同一条内部目录，
+    # 两处必须一份口径）。组件里保留同名薄包装，调用点不变。
     assert "const isTeamRootItem = (item: FileItem) =>" in src
-    assert 'split(/[\\\\/]/).pop() === "team"' in src
+    assert 'import { isTeamRootEntry } from "@/utils/workspaceTeamRoot"' in src
+    # 判据的三个条件：目录 + 没有 ref + basename 是 team（只看名字会误伤真实的 team 目录）
+    verdict = (ROOT / "frontend" / "src" / "utils" / "workspaceTeamRoot.ts").read_text(encoding="utf-8")
+    assert "export function isTeamRootEntry(" in verdict
+    assert "!item.is_dir" in verdict
+    assert "if (item.ref) return false" in verdict
+    assert "=== 'team'" in verdict
     # 从虚拟根列表里摘掉，同时记下 teamRoot 供拼 `<teamRoot>/<slug>` 用
     assert "items.value = rawItems.filter((item) => !isTeamRootItem(item))" in src
     assert "teamRoot.value = teamEntry.path.replace(" in src

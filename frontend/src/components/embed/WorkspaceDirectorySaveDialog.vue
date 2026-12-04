@@ -28,6 +28,14 @@ const props = withDefaults(
     allowEmptyName?: boolean
     /** 仅选择目标目录模式（移动 / 复制到目录）：隐藏文件名输入框。 */
     hideNameInput?: boolean
+    /**
+     * 目标根限制：只允许在该目录及其子目录里选（团队空间内移动用）。
+     *
+     * `null` = 老行为（本人工作区根）。团队文件跨空间 / 移出空间后端一律 403，
+     * 与其让用户选完才被拒，不如在这里就把可选范围收窄——所以这一项不只是「过滤列表」，
+     * 连根目录、面包屑起点、「上一级」的边界都跟着它走。
+     */
+    restrictRootPath?: string | null
   }>(),
   {
     conversationId: null,
@@ -39,6 +47,7 @@ const props = withDefaults(
     submitting: false,
     allowEmptyName: false,
     hideNameInput: false,
+    restrictRootPath: null,
   },
 )
 
@@ -63,13 +72,16 @@ const loadDirectory = async (path: string) => {
   try {
     const response = await axios.get('/api/v1/chat/fs/list', { params: { path } })
     const data = response.data?.data
-    if (!data?.current_path || !data?.user_workspace_root) {
-      throw new Error('无法解析当前用户的工作目录')
+    // 限定了目标根（团队空间内移动）时，边界是那个根而不是本人工作区根：
+    // 团队目录本来就不在 `user_workspace_root` 下，用后者判定会一律报「不在工作区内」。
+    const restrictedRoot = normalizePath(props.restrictRootPath || '')
+    if (!data?.current_path || (!restrictedRoot && !data?.user_workspace_root)) {
+      throw new Error(restrictedRoot ? '无法解析团队空间目录' : '无法解析当前用户的工作目录')
     }
-    const root = normalizePath(data.user_workspace_root)
+    const root = restrictedRoot || normalizePath(data.user_workspace_root)
     const resolvedPath = normalizePath(data.current_path)
     if (resolvedPath !== root && !resolvedPath.startsWith(`${root}/`)) {
-      throw new Error('目录不在当前用户工作区内')
+      throw new Error(restrictedRoot ? '目录不在当前团队空间内' : '目录不在当前用户工作区内')
     }
     userWorkspaceRoot.value = root
     currentPath.value = resolvedPath
@@ -86,7 +98,20 @@ const loadDirectory = async (path: string) => {
 const loadRoot = async () => {
   loading.value = true
   errorMessage.value = ''
+  const restrictedRoot = normalizePath(props.restrictRootPath || '')
   try {
+    if (restrictedRoot) {
+      // 限定根：不回退到本人工作区根（那会让团队移动「选了就 403」），优先落在
+      // 调用方给的 defaultPath（仍在限定根内才认），否则直接落在限定根。
+      filename.value = props.defaultFilename
+      const preferred = normalizePath(props.defaultPath || '')
+      const target =
+        preferred && (preferred === restrictedRoot || preferred.startsWith(`${restrictedRoot}/`))
+          ? preferred
+          : restrictedRoot
+      await loadDirectory(target)
+      return
+    }
     const response = await axios.get('/api/v1/chat/fs/list')
     const data = response.data?.data
     const root = normalizePath(data?.user_workspace_root || '')
@@ -160,6 +185,15 @@ watch(
         </div>
         <button type="button" class="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700" @click="emit('close')">✕</button>
       </div>
+
+      <!-- 限定目标根时必须说清楚「为什么只能选这里」，否则用户会以为目录树加载不全 -->
+      <p
+        v-if="restrictRootPath"
+        class="mt-3 rounded-lg border border-amber-200/70 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300"
+      >
+        团队资料只能在<b>同一个空间内</b>移动，这里只列当前团队空间的目录。
+        要移到别处请用「复制到我的目录」。
+      </p>
 
       <div class="mt-4 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-700 dark:bg-gray-900/50">
         <div class="flex items-center justify-between gap-2">

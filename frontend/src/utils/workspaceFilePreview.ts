@@ -591,3 +591,25 @@ export async function copyTextToClipboard(text: string) {
   const ok = await copyToClipboard(text)
   if (!ok) throw new Error('copy failed')
 }
+
+/**
+ * 把个人工作区的文件/目录复制到团队空间目录。
+ *
+ * **只复制不移动**：个人目录是用户自己的"保险箱"，不该被一次「共享出去」的动作清空。
+ * 与 `copyFileToWorkspace`（反方向、只收单文件、目标恒为本人工作区）是两条独立通道：
+ * 合并成一个接口会让「目标到底能不能写」的判定变得含糊。
+ *
+ * 目标目录必须有**可编辑**权限（后端用严格口径判定）；目录重名后端回 409，
+ * 文件重名按上传规则追加短后缀（不静默覆盖）。
+ */
+export async function copyToTeamSpace(
+  source: { ref?: string | null; path?: string | null },
+  targetDir: string,
+) {
+  return axios.post('/api/v1/chat/fs/copy-to-team-space', {
+    // ref 优先（团队路径已被资源化），老接口不认 ref 时后端回落 path
+    source_ref: source?.ref || null,
+    source_path: source?.path || null,
+    target_dir: targetDir,
+  })
+}

@@ -726,19 +726,42 @@ async def list_accessible_directories() -> str:
             spaces_acl = ((user_info.get("fs_acl") or {}).get("spaces") or {})
 
             def _team_entry(space_id: str, entry: dict[str, Any]) -> dict[str, Any] | None:
+                from app.services.fs_share_policy import (
+                    effective_permission,
+                    rel_path_covers,
+                )
+
                 slug = str(entry.get("slug") or "").strip()
                 if not slug:
                     return None
                 prefixes = entry.get("prefixes") or {}
-                readable = sorted(str(p or "") for p in prefixes)
-                # 写权限要按前缀逐条看：根上 write、深层 read 收窄是合法配置，
-                # 所以「整个空间可写」与「只有某些子目录可写」必须分开表达。
+                declared = {str(p or ""): perm for p, perm in prefixes.items()}
+                readable = sorted(declared)
+                # 写权限必须按**有效权限**归类，不能只看原始 perm：
+                # `{"": "write", "archive": "read"}` 是合法配置（「归档后只许看」），
+                # 直接筛 perm == "write" 会把「整个空间可写」报给模型，而 archive 其实只读
+                # ——模型照清单去写 archive/ 必然被拒，白跑若干轮工具调用。
                 writable = sorted(
-                    str(p or "") for p, perm in prefixes.items() if perm == "write"
+                    prefix
+                    for prefix in declared
+                    if effective_permission(prefixes, prefix) == "write"
+                )
+                # 被更宽的写前缀覆盖、但自身（或更深）是只读的目录：单独列出来，
+                # 否则「整个空间可写」这句在 archive 上是假的，而清单里看不出原因。
+                narrowed = sorted(
+                    prefix
+                    for prefix in declared
+                    if declared[prefix] == "read"
+                    and any(
+                        other_permission == "write"
+                        and other != prefix
+                        and rel_path_covers(other, prefix)
+                        for other, other_permission in declared.items()
+                    )
                 )
                 is_owner = bool(entry.get("owner"))
                 can_write = is_owner or bool(writable)
-                return {
+                item: dict[str, Any] = {
                     "space_id": space_id,
                     "name": entry.get("name") or slug,
                     "access": "read_write" if can_write else "read_only",
@@ -767,6 +790,12 @@ async def list_accessible_directories() -> str:
                         ),
                     ],
                 }
+                if narrowed:
+                    # 只有「有被收窄的目录」时才出现，避免每行都带一个空数组
+                    item["readonly_overrides"] = [
+                        p if p else "（整个空间）" for p in narrowed
+                    ]
+                return item
 
             for space_id, entry in spaces_acl.items():
                 if not isinstance(entry, dict):
@@ -790,9 +819,13 @@ async def list_accessible_directories() -> str:
                 for space in rows:
                     if space.id in known:
                         continue
+                    # `owner` 必须留 False：管理员不是空间所有者（规格 §8 把
+                    # `is_owner` 与 `can_manage` 分得很清楚）。写能力用 admin_access
+                    # + prefixes 表达，靠 `is_owner=True` 冒充会让模型以为可以「代表
+                    # 所有者」做转让等操作。
                     item = _team_entry(
                         space.id,
-                        {"slug": space.slug, "name": space.name, "owner": True,
+                        {"slug": space.slug, "name": space.name, "owner": False,
                          "prefixes": {"": "write"}},
                     )
                     if item:
@@ -1292,7 +1325,9 @@ async def list_accessible_directories() -> str:
                 "description": (
                     "团队共享空间（data/team/<slug>/）：按目录授权、可撤销。每个空间标了"
                     "access（read_only / read_write）与 writable_prefixes——只有落在写的"
-                    "前缀里才能 Write/Edit，其余目录只读。覆盖写会自动在 .versions 留下历史"
+                    "前缀里才能 Write/Edit，其余目录只读；若该空间给了 readonly_overrides，"
+                    "说明这些子目录虽在写前缀内、但被更深的只读授权收窄了，那里**只能读**。"
+                    "覆盖写会自动在 .versions 留下历史"
                     "副本（不要自己往 .versions 里写，它不可直接写也不可删除）。"
                     "沙箱 Bash 未挂载团队目录，必须用宿主文件工具按 backend_service_path 访问；"
                     "禁止用 Bash 写团队文件。Office 工具（word_document_read/write、"

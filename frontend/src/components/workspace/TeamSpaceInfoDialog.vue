@@ -90,15 +90,31 @@
               </div>
               <div class="flex items-start justify-between gap-3 py-1">
                 <dt class="shrink-0 text-gray-400">状态</dt>
-                <dd class="min-w-0 text-right">
+                <dd class="flex min-w-0 items-center justify-end gap-1.5 text-right">
                   <span
                     class="rounded-full border px-1.5 py-px text-[10px] font-semibold"
                     :class="overview.status === 1
                       ? 'border-emerald-200 text-emerald-600 dark:border-emerald-800 dark:text-emerald-400'
-                      : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+                      : 'border-amber-200 text-amber-700 dark:border-amber-700 dark:text-amber-400'"
                   >{{ overview.status === 1 ? '启用中' : '已停用' }}</span>
+                  <!-- 停用/启用只给能管理这个空间的人：它是「把空间从所有人视野里摘掉」的
+                       治理动作，普通成员既不该看见也不该能点（后端同样只放行 owner/admin）。 -->
+                  <button
+                    v-if="canManage"
+                    type="button"
+                    class="rounded-md border border-gray-300 px-1.5 py-0.5 text-[10.5px] font-semibold text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600"
+                    :disabled="statusSubmitting"
+                    @click="toggleStatus"
+                  >{{ statusSubmitting ? '处理中…' : overview.status === 1 ? '停用' : '启用' }}</button>
                 </dd>
               </div>
+              <p
+                v-if="overview.status !== 1"
+                class="py-1 text-[11px] leading-relaxed text-amber-600 dark:text-amber-400"
+              >
+                空间已停用：成员列不出、搜不到、直接拼路径也会被拒；资料完整保留，启用后立即恢复。
+              </p>
+              <p v-if="actionError" class="py-1 text-[11px] text-rose-600 dark:text-rose-400">{{ actionError }}</p>
             </dl>
           </section>
 
@@ -160,7 +176,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
-import { fetchSpaceOverview, type SpaceOverview } from '@/api/fsTeam'
+import { fetchSpaceOverview, updateTeamSpace, type SpaceOverview } from '@/api/fsTeam'
+import { useConfirm } from '@/composables/useConfirm'
 
 /** 与后端 `MAX_OVERVIEW_SCAN_ENTRIES` 保持一致的展示口径。 */
 const SCAN_LIMIT = 20000
@@ -176,13 +193,22 @@ const props = defineProps<{
   open: boolean
   spaceId: string
   spaceName: string
+  /** 能否管理该空间（后端 `can_manage` = owner 或平台管理员）。决定是否显示停用/启用。 */
+  canManage?: boolean
 }>()
 
-const emit = defineEmits<{ (e: 'close'): void }>()
+const emit = defineEmits<{
+  (e: 'close'): void
+  /** 空间状态已变更：页面据此重拉 `GET /team-spaces`（左栏徽标与移动端面板要跟着变）。 */
+  (e: 'changed'): void
+}>()
 
 const overview = ref<SpaceOverview | null>(null)
 const loading = ref(false)
 const error = ref('')
+/** 停用/启用失败的落地提示：留在面板里，别让用户以为已经生效。 */
+const actionError = ref('')
+const statusSubmitting = ref(false)
 
 const load = async () => {
   if (!props.spaceId) return
@@ -199,11 +225,53 @@ const load = async () => {
   }
 }
 
+const { confirm } = useConfirm()
+
+/**
+ * 停用 / 启用空间。
+ *
+ * 两个要点：
+ * 1. **停用前必须用页面内确认框**（`useConfirm`，不是原生 `confirm`——内嵌 WebView
+ *    里可能被拦），并说明「所有人立刻不可见、资料保留」：这是治理动作，误点一下
+ *    整个团队就看不到资料了；
+ * 2. 切换成功后回读一次 overview 再 `emit('changed')`：状态徽标与页面左栏都由服务端
+ *    数据驱动，前端不自己翻转本地布尔值。
+ */
+async function toggleStatus(): Promise<void> {
+  const current = overview.value?.status
+  if (statusSubmitting.value || current === undefined || current === null) return
+  const next: 0 | 1 = current === 1 ? 0 : 1
+  if (next === 0) {
+    const confirmed = await confirm({
+      title: '停用这个团队空间？',
+      message:
+        `停用后「${props.spaceName}」对所有人立刻不可见（成员列不出、搜不到、直接拼路径 403）。\n`
+        + '资料会完整保留，重新启用后立即恢复。',
+      confirmText: '停用空间',
+      cancelText: '取消',
+      danger: true,
+    })
+    if (!confirmed) return
+  }
+  statusSubmitting.value = true
+  actionError.value = ''
+  try {
+    await updateTeamSpace(props.spaceId, { status: next })
+    await load()
+    emit('changed')
+  } catch (err: any) {
+    actionError.value = err?.response?.data?.detail || '状态切换失败，请稍后重试'
+  } finally {
+    statusSubmitting.value = false
+  }
+}
+
 watch(
   () => [props.open, props.spaceId] as const,
   ([open]) => {
     if (open) {
       overview.value = null
+      actionError.value = ''
       void load()
     }
   },

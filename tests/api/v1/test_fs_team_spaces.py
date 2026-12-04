@@ -775,3 +775,45 @@ async def test_non_admin_cannot_reassign_owner(db_session, valid_api_key):
         assert "平台管理员" in resp.json()["detail"]
     finally:
         shutil.rmtree(os.path.join(get_team_root(), slug), ignore_errors=True)
+
+
+async def test_admin_sees_disabled_space_so_it_can_be_reenabled(
+    db_session, admin_api_key, valid_api_key
+):
+    """停用（status=0）后成员视图里彻底消失——管理员必须还能看到并重新启用。
+
+    没有这条兜底，一次 `PATCH status=0` 就让空间「人间蒸发」：快照只取启用中的空间，
+    普通用户的列表里没有它，管理员列表原来也按 `status=1` 过滤，界面上再不出现，
+    只能改库恢复（与软删除把目录留在 `.deleted/` 同一条理由）。
+    """
+    slug = "pytest-team-disabled-visible"
+    disabled = FsShareSpace(
+        id=str(uuid.uuid4()),
+        slug=slug,
+        name="已停用空间",
+        owner_user_id=FOREIGN_OWNER_ID,
+        status=0,
+    )
+    db_session.add(disabled)
+    await db_session.commit()
+    disabled_id = str(disabled.id)
+    _created_ids.append(disabled_id)
+    _created_slugs.append(slug)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        as_admin = await client.get(
+            "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": admin_api_key}
+        )
+        as_user = await client.get(
+            "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": valid_api_key}
+        )
+
+    assert as_admin.status_code == 200, as_admin.text
+    admin_items = {item["id"]: item for item in as_admin.json()["data"]["spaces"]}
+    assert disabled_id in admin_items, "管理员必须能看到已停用空间，否则无从恢复"
+    assert admin_items[disabled_id]["status"] == 0
+    assert admin_items[disabled_id]["can_manage"] is True
+
+    # 普通用户（含所有者之外的任何人）看不到停用空间
+    assert as_user.status_code == 200, as_user.text
+    assert disabled_id not in {item["id"] for item in as_user.json()["data"]["spaces"]}

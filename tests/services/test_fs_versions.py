@@ -251,3 +251,212 @@ def test_missing_path_is_400(space):
     slug, _target = space()
     with pytest.raises(HTTPException):
         _require_team_version_target(None, _user_info(slug, "write"), need_write=False)
+
+
+# --------------------------------------------------------------------------- #
+# 历史副本的边界：同名前缀、同秒高频、满额回滚、并发分配
+# --------------------------------------------------------------------------- #
+
+
+def _versions_dir(target: str) -> str:
+    """该文件历史副本所在的目录（测试直接用磁盘内容核对，不经服务端）。"""
+    from app.utils.fs_versions import versions_root_for
+
+    space_versions = versions_root_for(target)
+    assert space_versions
+    rel = os.path.relpath(os.path.dirname(target), os.path.dirname(space_versions))
+    return os.path.join(space_versions, rel) if rel != "." else space_versions
+
+
+def _seq_of(version_id: str) -> int:
+    """版本名后缀里的序号（无序号 = 0）。排序断言用它，别比字符串。"""
+    suffix = version_id.rsplit(".", 1)[-1]
+    parts = suffix.split("-")
+    return int(parts[2]) if len(parts) > 2 else 0
+
+
+def _content_of(target: str, version_id: str) -> str:
+    with open(os.path.join(_versions_dir(target), version_id), "rb") as handle:
+        return handle.read().decode("utf-8")
+
+
+def test_sibling_with_same_prefix_does_not_cross_contaminate(space):
+    """`a.md` 与 `a.md.bak` 的历史必须互不串门。
+
+    匹配只做 `name.startswith(basename + ".")` 时：`a.md` 的列表里会出现
+    `a.md.bak.<stamp>`，回滚那条就会把 `a.md.bak` 的内容写进 `a.md`。
+    """
+    from app.utils.fs_versions import (
+        backup_team_file_before_overwrite,
+        list_file_versions,
+        read_file_version,
+        restore_file_version,
+    )
+
+    slug, target = space()  # 已有 reports/纪要.txt 与两份历史
+    sibling = os.path.join(os.path.dirname(target), "纪要.txt.bak")
+    with open(sibling, "w", encoding="utf-8") as handle:
+        handle.write("这是另一份文件的旧内容")
+    backup_team_file_before_overwrite(sibling)
+    with open(sibling, "w", encoding="utf-8") as handle:
+        handle.write("bak 当前内容")
+    backup_team_file_before_overwrite(target)
+
+    names = [item["version_id"] for item in list_file_versions(target)]
+    assert names, names
+    assert all(name.startswith("纪要.txt.") for name in names), names
+    assert not any(name.startswith("纪要.txt.bak.") for name in names), names
+    # stamp 也必须干净：不能出现 "bak.20261204-..." 这种按位置硬切出来的垃圾
+    assert all(item["stamp"][:8].isdigit() and "-" in item["stamp"] for item in list_file_versions(target))
+    # 另一份文件的历史仍然可见
+    assert [item["version_id"] for item in list_file_versions(sibling)] == [
+        "纪要.txt.bak." + list_file_versions(sibling)[0]["stamp"]
+    ]
+    assert read_file_version(sibling, list_file_versions(sibling)[0]["version_id"]).decode() == "这是另一份文件的旧内容"
+
+    # 回滚「自己」的历史只会写回自己的内容
+    restore_file_version(target, list_file_versions(target)[0]["version_id"])
+    with open(target, encoding="utf-8") as handle:
+        assert handle.read() == "当前版"
+
+
+def test_same_second_high_frequency_keeps_newest_and_never_loses_backup(space):
+    """同一秒内连续覆盖 > 保留上限：每次备份都必须真实存在，且「最新」确实是最近的。
+
+    曾经的写法只在「无序号名存在」时找序号：满额后无序号名已被 prune 删掉，
+    新副本复用了那个名字（排序最旧）又在同一次调用里被删掉，函数却照样返回该路径，
+    `write_file` 于是向用户汇报「已保留历史副本：xxx」——而那个文件并不存在。
+    """
+    from app.utils.fs_versions import (
+        DEFAULT_MAX_VERSIONS_PER_FILE,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    current = None
+    for index in range(DEFAULT_MAX_VERSIONS_PER_FILE + 6):
+        current = f"v{index}"
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(current)
+        created = backup_team_file_before_overwrite(target)
+        assert created, index
+        assert os.path.exists(created), f"第 {index} 次备份返回了不存在的路径: {created}"
+
+    versions = list_file_versions(target)
+    assert len(versions) == DEFAULT_MAX_VERSIONS_PER_FILE
+    # 最新那份 = 本次覆盖前的内容（上面最后一次回写的就是 current 之前的那个值）
+    assert _content_of(target, versions[0]["version_id"]) == current
+    # 序号单调：第 11 份之后不能因为字符串序把 -9 排到 -11 前面
+    assert [item["stamp"] for item in versions] == sorted(
+        (item["stamp"] for item in versions), reverse=True
+    )
+
+
+def test_same_second_more_than_ten_versions_sort_numerically(space):
+    """> 10 份同秒历史：`-10` 必须排在新的一侧，不能按字符串序插到 `-9` 前面。"""
+    from app.utils.fs_versions import (
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    for index in range(12):
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(f"n{index}")
+        backup_team_file_before_overwrite(target)
+
+    versions = list_file_versions(target)
+    assert len(versions) >= 12
+    newest = versions[0]["version_id"]
+    # 序号必须是「数值最大」的那个（fixture 已占用 0/1，本次写到 13）
+    seqs = [_seq_of(item["version_id"]) for item in versions]
+    assert seqs == sorted(seqs, reverse=True), seqs
+    assert seqs[0] == max(seqs)
+    assert _content_of(target, newest) == "n11"
+
+
+def test_restore_oldest_version_when_quota_full(space):
+    """满额（20 份）时回滚**最旧**那版必须成功。
+
+    回滚前会先备份当前内容，备份会触发保留上限清理；若清理把「正要回滚的那份」删掉，
+    再读它就是 FileNotFoundError——而这恰恰是最需要回滚的场景。
+    """
+    from app.utils.fs_versions import (
+        DEFAULT_MAX_VERSIONS_PER_FILE,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+        restore_file_version,
+    )
+
+    _slug, target = space()
+    for index in range(DEFAULT_MAX_VERSIONS_PER_FILE):
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(f"q{index}")
+        backup_team_file_before_overwrite(target)
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("最终版")
+
+    versions = list_file_versions(target)
+    oldest = versions[-1]
+    result = restore_file_version(target, oldest["version_id"])
+
+    assert result["backup_of_previous"], result
+    with open(target, encoding="utf-8") as handle:
+        restored = handle.read()
+    assert restored == _content_of(target, oldest["version_id"])
+    # 回滚前的「最终版」也被留下来了，能再退回去
+    assert _content_of(target, str(result["backup_of_previous"])) == "最终版"
+    # 不能留下临时文件
+    assert not [name for name in os.listdir(os.path.dirname(target)) if name.startswith(".restore-")]
+
+
+def test_concurrent_backups_get_unique_names(space):
+    """并发覆盖同一文件：每次备份都必须拿到唯一名字，且都真实存在。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.utils.fs_versions import (
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        created = list(pool.map(lambda _i: backup_team_file_before_overwrite(target), range(12)))
+
+    assert all(created)
+    assert len(set(created)) == len(created), created
+    assert all(os.path.exists(path) for path in created), created
+    # fixture 自己先留了 2 份历史，总数 = 2 + 本次并发数
+    assert len(list_file_versions(target)) == len(created) + 2
+
+
+def test_preview_rejects_oversized_version_before_reading(space):
+    """预览上限在**读之前**判：历史副本是原文件的完整拷贝，整读进内存再比大小没意义。"""
+    from app.utils.fs_versions import (
+        VersionTooLargeError,
+        list_file_versions,
+        read_file_version,
+    )
+
+    _slug, target = space()
+    newest = list_file_versions(target)[0]["version_id"]
+    with pytest.raises(VersionTooLargeError):
+        read_file_version(target, newest, max_bytes=1)
+
+
+def test_unknown_and_illegal_version_ids_are_distinguished(space):
+    """「版本不存在」与「版本标识非法」要分开：前者 404，后者 400（不能都报 404）。"""
+    from app.utils.fs_versions import (
+        VersionNotFoundError,
+        VersionsPathError,
+        read_file_version,
+    )
+
+    _slug, target = space()
+    with pytest.raises(VersionNotFoundError):
+        read_file_version(target, "纪要.txt.19990101-000000")
+    # 非法标识是基类的普通错误，不是「找不到」
+    with pytest.raises(VersionsPathError) as excinfo:
+        read_file_version(target, "../evil")
+    assert not isinstance(excinfo.value, VersionNotFoundError)

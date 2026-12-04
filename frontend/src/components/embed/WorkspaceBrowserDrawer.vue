@@ -9,6 +9,7 @@ import {
 import { workspaceFileIcon } from '@/utils/workspaceFileIcon'
 import { canPreviewWorkspaceFile, downloadWorkspaceFile, createWorkspaceEntry, renameWorkspaceEntry, deleteWorkspaceEntry, copyTextToClipboard, restoreWorkspaceEntry, purgeWorkspaceEntry, emptyWorkspaceTrash, extractWorkspaceArchive, copyFileToWorkspace } from '@/utils/workspaceFilePreview'
 import { parentDirectoryOf } from '@/utils/workspacePath'
+import { isTeamRootEntry } from '@/utils/workspaceTeamRoot'
 import WorkspaceActionMenu from '@/components/embed/WorkspaceActionMenu.vue'
 import WorkspaceDirectorySaveDialog from '@/components/embed/WorkspaceDirectorySaveDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
@@ -878,6 +879,13 @@ type WorkspaceItemLike = {
   is_user_workspace?: boolean
   size?: number
   mtime?: number
+  /**
+   * 团队空间条目所属的空间 id（后端下发）。
+   *
+   * 本抽屉里它是「团队文件」的权威标记：菜单据此给「历史版本」入口与团队专门的
+   * 分享提示。判定只认这个字段，不用路径前缀或只读位反推（规格 §8）。
+   */
+  team_space_id?: string | null
 }
 
 type WorkspaceActionMenuState = {
@@ -915,6 +923,10 @@ const buildItemMenuContext = (item: WorkspaceItemLike): WorkspaceMenuContext => 
     inTrash: isTrashListItem(item),
     isSystemProtected: isSystemProtectedDir(item),
     canManage: canManageItem(item),
+    // 团队条目的 `team_space_id` 必须透传：少了它，「历史版本」入口根本不出现（那正是
+    // 团队文件唯一的版本出口），分享置灰也会退回「只能分享本人工作区的文件」这种非团队
+    // 文案——规格 §7 要求团队路径给专门的「团队空间暂不支持链接分享」提示。
+    teamSpaceId: item.team_space_id ?? null,
   })
 }
 
@@ -1156,7 +1168,12 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
       isRoot.value = data.is_root
       isVirtualRoot.value = !!data.is_virtual_root
       scope.value = data.scope === 'admin_all' ? 'admin_all' : 'user_scoped'
-      items.value = data.items
+      // 虚拟根里的 `team` 是**内部根**（`get_allowed_fs_roots()` 追加的团队根，规格 §7）：
+      // 名字不可读，点进去是一串 slug。本抽屉已用上方的「团队空间」tab 正经承载这块内容，
+      // 留着它就是同一份内容两个入口、还顺带把 slug 露给用户。判据与 `@` 文件选择器
+      // 共用 `@/utils/workspaceTeamRoot`，两处口径不会分叉。
+      const listed = Array.isArray(data.items) ? data.items : []
+      items.value = listed.filter((item: any) => !isTeamRootEntry(item))
       currentPathWritable.value = !!data.writable
       if (data.user_workspace_root) {
         userWorkspaceRoot.value = data.user_workspace_root
@@ -1233,7 +1250,14 @@ const switchScope = async (tab: 'mine' | 'team') => {
   if (tab !== 'team') return
   // 强制刷新：空间可能刚被收回授权或被删除，进去时以服务端为准
   await loadTeamSpaces(true)
-  if (!teamSpaces.value.length) return
+  // 列表空了（授权被收回 / 全部停用 / 这次刷新失败）就必须退回「我的空间」：
+  // tab 行由 `showScopeTabs`（= 列表长度）控制，列表一空整行 tab 会卸载；此时若
+  // `scopeTab` 还停在 'team'，「我的空间」面板被 v-show 藏起来又没有 tab 可点，
+  // 用户就被困在一个只剩「你还没有可访问的团队空间」的面板里，只能关抽屉重开。
+  if (!teamSpaces.value.length) {
+    scopeTab.value = 'mine'
+    return
+  }
   if (teamInSpace.value && activeTeamSpace.value) {
     await loadTeamDir(teamRef.value || `team/${activeTeamSpaceId.value}`)
     return
@@ -1363,6 +1387,42 @@ const closeTeamMenu = () => {
   teamMenu.value = null
 }
 
+/**
+ * 行菜单点「预览 / 下载」：**先把条目取出来，再关菜单**。
+ *
+ * 之前模板里是「先调关菜单、再读 `teamMenu.item`」的写法：关闭动作已经把
+ * `teamMenu` 置空，紧接着读 `.item` 必然抛
+ * `Cannot read properties of null`（TS 的非空断言 `!` 编译后不存在，拦不住运行时），
+ * 用户看到的就是「点了没反应」。
+ *
+ * 这里也用同一个出口把模板里对 `teamMenu` 的取值收进函数：浮层状态在事件里被改写时，
+ * 模板表达式不该再依赖「此刻一定还有值」。
+ */
+const onTeamMenuPick = (action: 'preview' | 'download') => {
+  const item = teamMenu.value?.item
+  if (!item) return
+  closeTeamMenu()
+  if (action === 'preview') {
+    previewItem(item)
+    return
+  }
+  void downloadItem(item)
+}
+
+/** 行菜单点「复制到我的目录」：同样先取值，避免把浮层状态读到表达式里。 */
+const onTeamMenuCopy = () => {
+  const item = teamMenu.value?.item
+  if (!item) return
+  void teamCopyToWorkspace(item)
+}
+
+/** 行菜单点「授权此目录」：先取值（`openTeamGrant` 内部会关菜单）。 */
+const onTeamMenuGrant = () => {
+  const item = teamMenu.value?.item
+  if (!item) return
+  openTeamGrant(item)
+}
+
 /** 条目在当前空间里的相对目录；`relPath` 是授权接口的口径。 */
 const teamRelPathOf = (item: TeamItem): string => {
   const spaceId = activeTeamSpaceId.value
@@ -1420,10 +1480,15 @@ const backToSpaceList = () => {
   teamRef.value = ''
   teamItems.value = []
   teamWritable.value = false
+  // 关键词是「当前目录内过滤」的瞬时状态，离开这个目录就没有意义
+  teamKeyword.value = ''
 }
 
 const loadTeamDir = async (target: string) => {
   if (!target) return
+  // 进目录 / 切空间 / 刷新一律清空关键词，与「我的空间」那套 `resetSearchState()` 同口径。
+  // 留着上一处的关键词会让新目录直接显示「没有匹配的文件」——用户会以为目录是空的。
+  teamKeyword.value = ''
   teamLoading.value = true
   try {
     const res = await axios.get('/api/v1/chat/fs/list', { params: { ref: target } })
@@ -2524,7 +2589,10 @@ onUnmounted(() => {
                   >{{ teamSpaces.length }}</span>
                 </button>
               </div>
-              <div v-show="scopeTab === 'mine'" class="flex flex-col flex-1 min-h-0">
+              <!-- 「我的空间」与团队面板用**同源**守卫：tab 行（`showScopeTabs`）一旦消失，
+                   这里必须无条件显示，否则「我的空间」和「团队空间」会一起被藏起来
+                   —— 用户就被困在空面板里（见 switchScope 的空列表回退）。 -->
+              <div v-show="scopeTab === 'mine' || !showScopeTabs" class="flex flex-col flex-1 min-h-0">
                 <div
                   v-if="isTrashView"
                   class="mb-2 px-2.5 py-2 rounded-lg text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200/60 dark:border-amber-500/20 shrink-0 flex items-center justify-between gap-2"
@@ -3130,7 +3198,7 @@ onUnmounted(() => {
                    刻意不复用上面那一套列表：它的面包屑根、写权限判定、回收站语义全部以「本人工作区」
                    为前提，硬套会算错；而且团队目录的写权限是**逐目录**算的（深层可收窄），
                    「能不能上传」要跟着当前目录走，不能跟着 tab 走。 -->
-              <div v-show="scopeTab === 'team'" class="flex flex-1 min-h-0 flex-col">
+              <div v-show="scopeTab === 'team' && showScopeTabs" class="flex flex-1 min-h-0 flex-col">
                 <!-- 面包屑栏：第一段是空间名（不是 slug），末尾给当前目录的读写状态 -->
                 <div class="mb-2 flex shrink-0 items-center gap-2">
                   <div class="flex min-w-0 flex-1 items-center space-x-2 overflow-x-auto rounded-lg border border-gray-100 bg-gray-50 px-2 py-1.5 no-scrollbar dark:border-gray-800 dark:bg-gray-800/50">
@@ -3289,7 +3357,8 @@ onUnmounted(() => {
                     <div v-else-if="!teamDisplayItems.length" class="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center text-gray-400">
                       <span class="mb-2 text-2xl opacity-50" aria-hidden="true">📂</span>
                       <p class="text-xs">{{ teamKeyword.trim() ? '没有匹配的文件' : '这个目录还是空的' }}</p>
-                      <p v-if="teamWritable && !teamKeyword.trim()" class="mt-1 text-[11px]">可以在工作空间页上传文件</p>
+                      <!-- 第二步已经在这一屏加了上传 / 新建按钮，空态不该再把人支去别的页面 -->
+                      <p v-if="teamWritable && !teamKeyword.trim()" class="mt-1 text-[11px]">用上方「上传」或「新建文件夹」往里放内容</p>
                     </div>
                     <div v-else class="min-h-0 flex-1 overflow-y-auto">
                       <div
@@ -3353,14 +3422,14 @@ onUnmounted(() => {
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
-      @click="closeTeamMenu(); previewItem(teamMenu!.item)"
+      @click="onTeamMenuPick('preview')"
     >预览</button>
     <button
       v-if="!teamMenu.item.is_dir"
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
-      @click="closeTeamMenu(); downloadItem(teamMenu!.item)"
+      @click="onTeamMenuPick('download')"
     >下载</button>
     <!-- 只读成员把内容拿走的唯一出路：先落到本人工作区，之后随意处理 -->
     <button
@@ -3368,20 +3437,22 @@ onUnmounted(() => {
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
-      @click="teamCopyToWorkspace(teamMenu!.item)"
+      @click="onTeamMenuCopy()"
     >复制到我的目录</button>
-    <!-- 授权只给空间所有者；与工作空间页同一口径（管理员在这里不多给入口） -->
+    <!-- 授权入口按后端下发的 `can_manage`（owner 或平台管理员），与工作空间页同一口径。
+         用 `is_owner` 会把管理员挡在外面：他在别人的空间里本来能兜底，却被告知
+         「授权由空间所有者管理」，与规格 §8「前端不自己判角色」相反。 -->
     <button
-      v-if="teamMenu.item.is_dir && activeTeamSpace?.is_owner"
+      v-if="teamMenu.item.is_dir && activeTeamSpace?.can_manage"
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
-      @click="openTeamGrant(teamMenu!.item)"
+      @click="onTeamMenuGrant()"
     >授权此目录</button>
     <div
-      v-else-if="teamMenu.item.is_dir && !activeTeamSpace?.is_owner"
+      v-else-if="teamMenu.item.is_dir"
       class="border-t border-gray-100 px-3 py-1.5 text-[10px] text-gray-400 dark:border-gray-700/80"
-    >授权由空间所有者管理</div>
+    >授权由空间所有者或平台管理员管理</div>
   </div>
 </Teleport>
 

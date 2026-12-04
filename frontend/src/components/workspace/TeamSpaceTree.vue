@@ -6,8 +6,9 @@
 
   刻意**不用** `readonly` 布尔位反推权限：同一份列表里每行的可写性可能不同，布尔位一旦
   漏传或写死，就会把「能写」显示成「只读」，用户会以为系统吞了他的保存。徽标只认后端
-  下发的 `my_permission`；`is_owner` 也只用于「能否管理授权」，不参与徽标判定。
-  `my_permission` 缺失时显示中性的「未知」——把「权限没查清」写成「只读」同样会误导。
+  下发的 `my_permission`；`can_manage` 只管管理入口，不参与徽标判定。
+  `my_permission` 为 `null` 时显示中性的「按目录」——那是「空间根没直接授权、只有某些
+  子目录被授权」的刻意取值，说成「未知」会让人以为权限系统坏了（规格 §9）。
 
   「公共资源」的子目录由页面传入的 `publicEntries`（后端 `prefer=public_root` 的根列表）
   驱动，组件内不拼任何子目录名：`skills` 在部分部署下不在公共根里，硬拼出来就是一个
@@ -18,8 +19,9 @@
   （`bg-primary/10 text-primary`），徽标可编辑走 `primary`、只读走中性灰。深色模式
   逐一给出 `dark:` 变体，不留「亮色改了、暗色还是旧色」的半截状态。
 
-  管理入口在团队空间行上：右键（桌面）或行末 `⋯`（触屏）打开同一份菜单。菜单项按
-  `is_owner` 收敛——普通成员只有「打开」，所有者才有「授权 / 编辑（改名）/ 删除」。
+  管理入口在团队空间行上：右键（桌面）或行末 `⋯`（触屏）打开同一份菜单。菜单项按后端
+  下发的 `can_manage`（owner 或平台管理员）收敛——普通成员只有「打开」，能管理者才有
+  「授权 / 属性详情 / 编辑（改名）/ 删除」。前端不自己判角色（规格 §8）。
   菜单面板 Teleport 到 body 并用 `position: fixed` + 视口坐标：左栏/移动端 Sheet 都有
   `overflow-y-auto`，就地渲染会被裁成一条缝。组件只抛 `space-action` 事件，弹窗与请求
   全在页面层（移动端 Bottom Sheet 复用同一个组件，不另造一套导航）。
@@ -191,6 +193,14 @@
           class="ml-5 flex flex-col border-l border-gray-200 pl-1 dark:border-gray-700"
         >
           <p v-if="loadingSpaces[space.id]" class="px-2 py-1 text-[11px] text-gray-400">加载中…</p>
+          <!-- 失败与「真的没有子目录」必须分开说：混在一起会让用户以为空间是空的，
+               而且永远没有重试入口（后端 403/500 会一直是这个状态）。 -->
+          <button
+            v-else-if="failedSpaces[space.id]"
+            type="button"
+            class="px-2 py-1 text-left text-[11px] text-rose-600 hover:underline dark:text-rose-400"
+            @click.stop="retrySpaceChildren(space)"
+          >加载失败，点击重试</button>
           <p
             v-else-if="!(childrenBySpace[space.id] || []).length"
             class="px-2 py-1 text-[11px] text-gray-400"
@@ -235,9 +245,13 @@
         >
           {{ spaceMenu.space.name }}
         </p>
+        <template v-for="entry in spaceMenuEntries" :key="entry.key">
+        <div
+          v-if="entry.separatorBefore"
+          class="my-1 border-t border-gray-100 dark:border-gray-700/80"
+          role="separator"
+        />
         <button
-          v-for="entry in spaceMenuEntries"
-          :key="entry.key"
           type="button"
           role="menuitem"
           class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors"
@@ -249,6 +263,7 @@
           <WorkspaceActionIcon :name="entry.icon" />
           <span class="truncate">{{ entry.label }}</span>
         </button>
+        </template>
       </div>
     </Teleport>
   </nav>
@@ -340,6 +355,8 @@ interface SpaceMenuEntry {
   label: string
   /** 语义图标名，交给 `<WorkspaceActionIcon>` 渲染（与文件行菜单同一套）。 */
   icon: WorkspaceActionIconName
+  /** 在这一项**之前**画一条分割线：用于把「查看/配置」和「改名/删除」分开。 */
+  separatorBefore?: boolean
   danger?: boolean
 }
 
@@ -474,25 +491,49 @@ function spaceRowClass(space: TeamSpace): string {
 const expandedSpaces = reactive<Record<string, boolean>>({})
 const childrenBySpace = reactive<Record<string, TeamSpaceChildEntry[]>>({})
 const loadingSpaces = reactive<Record<string, boolean>>({})
+/**
+ * 加载失败的空间 id。
+ *
+ * 失败**不能**写进 `childrenBySpace`（那是「已经拉到结果」的位置，写空数组等于把失败
+ * 伪装成「没有可访问的子目录」，而且之后 `if (!childrenBySpace[id])` 永远不再重试）。
+ * 单独记一份，展开区据此渲染「加载失败，点击重试」。
+ */
+const failedSpaces = reactive<Record<string, boolean>>({})
 
-/** 首次展开时才请求：目录可能很多，不能一进页面就把每个空间都拉一遍。 */
+/**
+ * 首次展开时才请求：目录可能很多，不能一进页面就把每个空间都拉一遍。
+ *
+ * 两条边界：
+ * 1. 加载中再点不重复发请求（`loadingSpaces` 参与判定）——否则连点两次就是两次
+ *    `ref=team/<id>` 请求，慢网下还会互相覆盖结果；
+ * 2. 失败后允许重试：清掉失败标记再走一次，而不是永久停在失败态。
+ */
 async function toggleSpace(space: TeamSpace) {
   if (!props.loadSpaceChildren) return
   if (expandedSpaces[space.id]) {
     expandedSpaces[space.id] = false
     return
   }
-  if (!childrenBySpace[space.id]) {
+  if (loadingSpaces[space.id]) return
+  if (!childrenBySpace[space.id] && !failedSpaces[space.id]) {
     loadingSpaces[space.id] = true
     try {
       childrenBySpace[space.id] = await props.loadSpaceChildren(space)
+      failedSpaces[space.id] = false
     } catch {
-      childrenBySpace[space.id] = []
+      failedSpaces[space.id] = true
     } finally {
       loadingSpaces[space.id] = false
     }
   }
   expandedSpaces[space.id] = true
+}
+
+/** 展开区里点「加载失败，点击重试」：清掉失败标记后按正常流程再拉一次。 */
+async function retrySpaceChildren(space: TeamSpace) {
+  failedSpaces[space.id] = false
+  expandedSpaces[space.id] = false
+  await toggleSpace(space)
 }
 
 /* ---------------- 团队空间行菜单 ---------------- */
@@ -506,9 +547,11 @@ const spaceMenu = ref<SpaceMenuState | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
 
 /**
- * 菜单项按 `is_owner` 收敛：徽标回答「内容能不能写」，菜单回答「空间能不能管」。
- * 平台管理员在别人的空间里也只看到「打开」——后端 `_assert_space_admin` 有管理员兜底，
- * 但前端多给入口会让人把「管得动」误当成「有内容权限」。
+ * 菜单项按 `can_manage` 收敛：徽标回答「内容能不能写」，菜单回答「空间能不能管」。
+ *
+ * 两者都是**后端下发**的字段，前端不互相推导、也不自己判角色（规格 §8）：
+ * `can_manage = is_owner or is_fs_admin`，所以平台管理员在别人的空间里同样拿到管理入口
+ * （成员删错东西找管理员救，这条路在界面上必须是通的）。
  */
 function spaceMenuActionsFor(space: TeamSpace): SpaceMenuEntry[] {
   const entries: SpaceMenuEntry[] = [{ key: 'open', label: '打开', icon: 'open' }]
@@ -517,7 +560,9 @@ function spaceMenuActionsFor(space: TeamSpace): SpaceMenuEntry[] {
     entries.push({ key: 'grant', label: '授权', icon: 'grant' })
     // 属性详情含完整授权名单（谁能看到什么），属管理信息：只给能管理这个空间的人。
     entries.push({ key: 'properties', label: '属性详情', icon: 'info' })
-    entries.push({ key: 'rename', label: '编辑（改名）', icon: 'rename' })
+    // 分割线：上面是「查看与配置」，下面是「改名 / 删除」这类会改动空间本身的动作。
+    // 「删除」单独一组还有个现实原因——它是破坏性的，离常规动作越远越不容易点错。
+    entries.push({ key: 'rename', label: '编辑（改名）', icon: 'rename', separatorBefore: true })
     entries.push({ key: 'delete', label: '删除', icon: 'delete', danger: true })
   }
   return entries

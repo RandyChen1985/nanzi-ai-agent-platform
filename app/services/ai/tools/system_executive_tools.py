@@ -1192,6 +1192,14 @@ def search_text(
             目录的正文，必须换成只认「本身被授权覆盖」的 `is_runtime_path_allowed`。
             """
             if is_team_fs_path(candidate):
+                # `.versions`（覆盖前的历史副本）与 `.trash` 对 AI 一律不可见：
+                # 规格 §14.3 要求「点开头目录天然跳过」，HTTP 侧列表/搜索/打包都做了，
+                # 只有这里漏了——严格读口径对 `.versions` 是放行的（它跟着空间权限走），
+                # 模型于是能把历史副本当普通文件列出来 grep，与提示词里的承诺相反。
+                from app.utils.fs_versions import is_versions_path
+
+                if is_versions_path(candidate):
+                    return False
                 return is_runtime_path_allowed(candidate, user_info)
             return True
 

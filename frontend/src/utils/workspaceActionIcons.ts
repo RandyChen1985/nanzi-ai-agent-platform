@@ -51,6 +51,7 @@ export type WorkspaceActionIconName =
   | "share"
   | "copy-and-share"
   | "copy-to-workspace"
+  | "copy-to-team-space"
   | "move"
   | "mount"
   | "extract"
@@ -81,6 +82,8 @@ const ICONS: Record<WorkspaceActionIconName, Component> = {
   share: ShareIcon,
   "copy-and-share": LinkIcon,
   "copy-to-workspace": InboxArrowDownIcon,
+  /** 个人 → 团队：往外送，与「复制到我的目录」（往里收）方向相反。 */
+  "copy-to-team-space": ArrowUpTrayIcon,
   move: FolderArrowDownIcon,
   mount: PaperClipIcon,
   extract: ArchiveBoxArrowDownIcon,

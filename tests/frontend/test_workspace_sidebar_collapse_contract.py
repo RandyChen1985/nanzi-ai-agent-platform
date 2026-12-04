@@ -248,6 +248,6 @@ def test_quick_nav_has_a_team_space_chip_with_count():
     # 带计数 + 指向 team/<id>（不是 slug）
     assert "count: teamSpaces.value.length" in src
     assert "ref: `team/${space.id}`" in src
-    # 桌面与移动端两处 chip 都渲染计数徽标
-    assert src.count('v-else-if="link.count"') == 2
-    assert src.count("共 ${link.count} 个团队空间，可在左栏切换") == 2
+    # 计数徽标：桌面快捷 chip 与移动端「我的」Sheet 行都读同一个 link.count
+    assert src.count('v-else-if="link.count"') >= 2
+    assert ':title="`共 ${link.count} 个团队空间`"' in src

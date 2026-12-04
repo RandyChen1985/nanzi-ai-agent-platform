@@ -364,6 +364,12 @@ def is_runtime_path_allowed(
     # 根路径，之后由原生实现整片遍历，从团队根一路 grep 就能读到所有空间。
     # 原生工具只认「这条路径本身被授权覆盖」：`_team_permission` 非 None。
     if is_team_fs_path(normalized):
+        # 平台管理员：与 HTTP 侧同口径（`is_team_path_allowed` / `is_path_writable`
+        # 都有 admin 分支）。缺这一条会出现「管理员在网页里能读写、让 Agent 去做同样
+        # 的事却被拒」——两边口径相反，而 `list_accessible_directories` 已经把管理员
+        # 能看到的空间标成可读写，模型会照着去写，然后一头撞上 403。
+        if is_fs_admin(user_info):
+            return True
         return _team_permission(normalized, user_info) is not None
     return any(
         _is_path_within_root(normalized, os.path.realpath(root))
@@ -391,6 +397,9 @@ def is_runtime_path_writable(
 
         if is_versions_path(normalized):
             return False
+        if is_fs_admin(user_info):
+            # 与 HTTP 侧 `is_path_writable()` 的 admin 分支对齐（见 is_runtime_path_allowed）
+            return True
         return _team_permission(normalized, user_info) == "write"
     private_root = get_user_private_workspace_root(user_info)
     if not private_root:
@@ -510,6 +519,10 @@ def get_public_access_roots(base: str | None = None) -> list[str]:
     return sorted(set(roots))
 
 
+#: 历史副本目录名（与 `fs_versions.TEAM_VERSIONS_DIR_NAME` 同值）。
+#: 这里只用于**便宜的字符串预筛**，真正的判定仍由 `fs_versions.is_versions_path()` 做——
+#: 它需要解软链并反查空间根，而 `/fs/list` 逐条调用 `is_path_writable()`，不能每条都付这个代价。
+VERSIONS_DIR_SEGMENT = os.sep + ".versions"
 TEAM_ROOT_DIR_NAME = "team"
 #: 团队空间回收站目录名（`<data>/team/<slug>/.trash`）。
 #: 只有所有者 / 平台管理员能看能还原（规格 §7），因此它必须在判定层收口，
@@ -749,10 +762,23 @@ def is_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
 
     - admin：路径在 data 根下（含公共目录）均可写。
     - 普通用户：仅允许写入本人 agent_workspaces 私有目录。
+    - 团队空间：按快照有效权限判定；**历史副本目录 `.versions` 一律不可写**。
     """
     normalized = normalize_fs_path(path)
     if not normalized:
         return False
+    # `.versions` 在 admin 分支之前收口：历史副本只由备份模块生成，谁都不能直接写。
+    # 不在这里拦，`upload` / `create-entry` / `extract` / 移动目标这些走
+    # `assert_path_writable()` 的入口就能往历史目录里塞文件，进而伪造「最新版本」。
+    #
+    # 先做**字符串**预筛再调 `is_versions_path()`：后者要解软链 + 反查空间根，
+    # 而 `/fs/list` 对每个条目都会调一次 `is_path_writable()`，无差别地加上这一层
+    # 等于给列表接口每条多一次 realpath。
+    if VERSIONS_DIR_SEGMENT in normalized:
+        from app.utils.fs_versions import is_versions_path
+
+        if is_versions_path(normalized):
+            return False
     if is_fs_admin(user_info):
         data_base = os.path.normpath(get_data_base_dir())
         return normalized == data_base or normalized.startswith(data_base + os.sep)
@@ -772,6 +798,19 @@ def assert_path_writable(path: str, user_info: dict[str, Any] | None) -> str:
             status_code=403,
             detail="安全越权拦截：禁止访问安全根目录以外的文件系统空间。",
         )
+    # 单独给一条提示：`.versions` 是团队文件覆盖前的历史副本，只由备份模块生成。
+    # 混在「仅允许写入本人 AI 工作目录」里会让人以为是权限没配好。
+    if VERSIONS_DIR_SEGMENT in normalized:
+        from app.utils.fs_versions import is_versions_path
+
+        if is_versions_path(normalized):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "团队空间的历史副本目录（.versions）不可写入：它只用于保存覆盖前的旧版本，"
+                    "要回滚请用文件菜单里的「历史版本」。"
+                ),
+            )
     if not is_path_writable(normalized, user_info):
         raise HTTPException(
             status_code=403,

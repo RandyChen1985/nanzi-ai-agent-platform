@@ -177,3 +177,71 @@ def test_runtime_read_denied_when_user_has_some_other_space(team_env):
                                       "prefixes": {"": "write"}}}})
     assert is_runtime_path_allowed(get_team_root(), user) is False
     assert is_runtime_path_allowed(team_env, user) is False
+
+
+# --------------------------------------------------------------------------- #
+# `.versions`（覆盖写历史副本）：谁都不能直接写，管理员也不行
+# --------------------------------------------------------------------------- #
+
+
+def test_versions_dir_is_never_writable(team_env):
+    """`.versions` 只由备份模块生成：判定层必须对所有人关上写入口。
+
+    这里刻意同时覆盖三条：
+    - 普通成员（根上 write）——不然 upload / create-entry / extract / 移动目标都能往里塞文件，
+      塞进去的「未来时间戳副本」会被 `/fs/versions` 当成可回滚版本，还会挤占 20 份保留配额；
+    - 所有者（恒 write）——同一条不变量不该因为身份而放松；
+    - 平台管理员——`is_path_writable` 原本对 data 下全盘放行，必须在 `.versions` 前收口。
+    """
+    owner = _user({"spaces": {"sp-1": {"slug": "finance", "owner": True,
+                                      "prefixes": {"": "write"}}}})
+    member = _user({"spaces": {"sp-1": {"slug": "finance", "owner": False,
+                                       "prefixes": {"": "write"}}}})
+    admin = {"id": 1, "role": "admin"}
+    target = os.path.join(team_env, ".versions", "2026预算", "a.xlsx.20991231-235959")
+
+    for user in (owner, member, admin):
+        assert is_path_writable(target, user) is False, user
+        assert fs_access.is_runtime_path_writable(target, user) is False, user
+
+    # 同目录下的正常文件不受影响（防止上面那条收口顺手把整个空间写成只读）
+    live = os.path.join(team_env, "2026预算", "a.xlsx")
+    assert is_path_writable(live, owner) is True
+    assert is_path_writable(live, member) is True
+
+
+def test_assert_path_writable_explains_versions(team_env):
+    """403 文案要指向「历史版本」入口，而不是笼统的「只能写本人工作区」。"""
+    from fastapi import HTTPException
+
+    owner = _user({"spaces": {"sp-1": {"slug": "finance", "owner": True,
+                                      "prefixes": {"": "write"}}}})
+    with pytest.raises(HTTPException) as excinfo:
+        fs_access.assert_path_writable(os.path.join(team_env, ".versions", "x.md"), owner)
+    assert excinfo.value.status_code == 403
+    assert ".versions" in str(excinfo.value.detail)
+    assert "历史版本" in str(excinfo.value.detail)
+
+
+# --------------------------------------------------------------------------- #
+# 平台管理员：AI 侧（strict runtime 口径）必须与 HTTP 侧同口径
+# --------------------------------------------------------------------------- #
+
+
+def test_admin_runtime_access_matches_http_for_team_paths(team_env):
+    """管理员在别人的空间里：HTTP 能读写，原生 Read/Write 也必须能。
+
+    反过来的症状是「网页里改得动、让 Agent 去改就被拒」——而 `list_accessible_directories`
+    已经把管理员能看到的空间标成可读写，模型会照着去写，然后一头撞上拒绝。
+    """
+    admin = {"id": 1, "role": "admin"}  # 没有 fs_acl 快照 = 不是所有者也没有授权
+    target = os.path.join(team_env, "2026预算", "Q4.xlsx")
+
+    assert is_path_allowed(target, admin) is True
+    assert is_path_writable(target, admin) is True
+    assert is_runtime_path_allowed(target, admin) is True
+    assert fs_access.is_runtime_path_writable(target, admin) is True
+    # 但 `.versions` 对管理员同样不可写
+    assert fs_access.is_runtime_path_writable(
+        os.path.join(team_env, ".versions", "x.md"), admin
+    ) is False

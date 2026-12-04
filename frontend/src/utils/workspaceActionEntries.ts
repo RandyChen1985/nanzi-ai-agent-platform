@@ -20,6 +20,7 @@ export type WorkspaceActionKey =
   | 'file-versions'
   | 'share'
   | 'copy-and-share'
+  | 'copy-to-team-space'
   | 'extract'
   | 'copy-path'
   | 'mount'
@@ -65,6 +66,13 @@ export interface WorkspaceMenuContext {
   canCreateHere?: boolean
   /** 团队空间条目所属的空间 id；分享在团队空间一期不开放（授权可撤销，链接会绕过它）。 */
   teamSpaceId?: string | null
+  /**
+   * 当前用户是否至少有一个**可写**团队空间。
+   *
+   * 「复制到团队空间」只在个人工作区的条目上出现，且必须真有地方可写——
+   * 一个空间都没有时摆一个点了只会提示「没有可写的空间」的入口是噪音。
+   */
+  hasWritableTeamSpace?: boolean
 }
 
 export interface WorkspaceActionEntry {
@@ -184,6 +192,8 @@ export interface WorkspaceItemMenuInput {
   canManage?: boolean
   /** 团队空间条目所属的空间 id：分享菜单据它给出「团队空间不支持链接分享」的专门文案。 */
   teamSpaceId?: string | null
+  /** 是否至少有一个可写团队空间：决定个人条目上是否出现「复制到团队空间」。 */
+  hasWritableTeamSpace?: boolean
 }
 
 /**
@@ -213,6 +223,7 @@ export function buildWorkspaceItemMenuContext(input: WorkspaceItemMenuInput): Wo
     userWorkspaceRoot,
     canManage: input.canManage !== false,
     teamSpaceId: input.teamSpaceId ?? item.team_space_id ?? null,
+    hasWritableTeamSpace: !!input.hasWritableTeamSpace,
   }
 }
 
@@ -339,10 +350,17 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
       ]
     : []
 
+  // 个人工作区 → 团队空间：文件与目录都给（整目录共享是常见诉求）。
+  // 只在个人条目上出现：团队条目本身已有「复制到我的目录」走反方向。
+  const teamCopyEntry = ctx.hasWritableTeamSpace && !ctx.teamSpaceId
+    ? [entry('copy-to-team-space', '复制到团队空间', 'copy-to-team-space')]
+    : []
+
   if (isDir) {
     return [
       entry('open-dir', '打开目录', 'open-dir'),
       entry('copy-path', '复制路径', 'copy-path'),
+      ...teamCopyEntry,
       mountEntry(isDir),
       ...manageEntries,
     ]
@@ -372,6 +390,11 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
   ]
   const extract = extractEntry(target)
   if (extract) fileEntries.push(extract)
-  fileEntries.push(entry('copy-path', '复制路径', 'copy-path'), mountEntry(isDir), ...manageEntries)
+  fileEntries.push(
+    ...teamCopyEntry,
+    entry('copy-path', '复制路径', 'copy-path'),
+    mountEntry(isDir),
+    ...manageEntries,
+  )
   return fileEntries
 }

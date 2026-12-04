@@ -38,6 +38,13 @@ export interface TeamSpace {
   /** 能否变更所有者（仅平台管理员）。所有者自己也不行。 */
   can_assign_owner?: boolean
   /**
+   * 空间内是否存在**任意**可写位置。
+   *
+   * 与 `my_permission`（空间根的权限）不是一个口径：根上只读、但某个子目录可写是
+   * 常见配置。判断「能不能往这个空间写」必须用本字段。
+   */
+  can_write?: boolean
+  /**
    * 当前用户在该空间**根目录**的权限。
    *
    * 徽标文案只能读它：同一份列表里每行的可写性可能不同（按目录授权），
@@ -53,6 +60,13 @@ export interface TeamSpace {
   /** 空间磁盘用量与文件数（不含回收站）。 */
   usage_bytes?: number
   file_count?: number
+  /**
+   * 0 = 停用，1 = 启用。
+   *
+   * 停用的空间对**成员**彻底不可见（列不出 / 搜不到 / 直接拼路径 403），但平台管理员
+   * 仍会拿到条目——否则一次停用就让空间「人间蒸发」，管理员连重新启用的入口都没有。
+   */
+  status?: 0 | 1
 }
 
 /** 空间属性详情：归属 / 时间 / 统计 / 全空间授权汇总。 */
@@ -172,6 +186,13 @@ export interface UpdateTeamSpacePayload {
   name?: string
   description?: string
   /**
+   * 停用 / 启用（0 = 停用，1 = 启用）。
+   *
+   * 停用不等于删除：目录与授权都保留，重新启用后立即恢复；空间属性面板的
+   * 「停用 / 启用」按钮走这个字段。
+   */
+  status?: 0 | 1
+  /**
    * 指派空间所有者（仅平台管理员生效；0 = 置为无主）。
    *
    * 存在理由：所有者账号被删除后空间会置为无主，没有这个能力就只能改库救。
@@ -268,7 +289,6 @@ export async function saveGrants(
   })
 }
 
-/** 某路径的生效权限 + 继承来源链：UI 用它解释「为什么我在这里能编辑 / 只能读」。 */
 /**
  * 空间属性详情。
  *
@@ -282,6 +302,7 @@ export async function fetchSpaceOverview(spaceId: string): Promise<SpaceOverview
   return unwrap(res.data)
 }
 
+/** 某路径的生效权限 + 继承来源链：UI 用它解释「为什么我在这里能编辑 / 只能读」。 */
 export async function fetchEffective(spaceId: string, relPath = ''): Promise<EffectivePreview> {
   const res = await axios.get<StandardResponse<EffectivePreview>>(
     `/api/v1/chat/fs/team-spaces/${spaceId}/effective`,

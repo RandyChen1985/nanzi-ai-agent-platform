@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import axios from "@/utils/axios";
 import { listTeamSpaces, type TeamSpace } from "@/api/fsTeam";
+import { isTeamRootEntry } from "@/utils/workspaceTeamRoot";
 
 interface FileItem {
   name: string;
@@ -140,13 +141,10 @@ const isMobileViewport = () => window.innerWidth < 640;
 /**
  * 是否是虚拟根里那条「团队根」。
  *
- * 认两个特征同时成立：目录、且没有 `ref`（后端对团队根给不出 ref——它不是一个
- * 可寻址的资源），并且 basename 是 `team`。只看名字会在真实存在 `team` 目录的工作区里误伤。
+ * 判据本体在 `@/utils/workspaceTeamRoot`：聊天抽屉的「我的空间」列表也要摘掉同一条
+ * 内部目录，两处必须同一份口径（一份只认名字的实现会把真实的 `team` 目录误伤）。
  */
-const isTeamRootItem = (item: FileItem) =>
-  item.is_dir &&
-  !item.ref &&
-  item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() === "team";
+const isTeamRootItem = (item: FileItem) => isTeamRootEntry(item);
 
 const sortItems = (list: FileItem[]) =>
   [...list].sort(

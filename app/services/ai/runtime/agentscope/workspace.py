@@ -9342,6 +9342,47 @@ class _WorkspaceFileAccessNativeTool:
             return
         self._fs_acl_refreshed_at = time.monotonic()
 
+    def _maybe_backup_team_file(self, mapped_input: Mapping[str, Any]) -> str | None:
+        """`Write` / `Edit` 覆盖团队文件前留一份历史副本；失败则返回错误文案。
+
+        为什么必须在这里做：`_assert_workspace_file_access()` 只判「有没有写权限」，
+        不管备份；而 `backup_team_file_before_overwrite()` 的调用点原本只有
+        `/fs/write`、平台 `write_file` 工具、Office 写三处。原生 `Write` / `Edit` 恰恰是
+        模型最常用的写入口——漏掉它，规格 §14.3「覆盖已存在的团队文件前自动复制一份」
+        和提示词里「覆盖写会自动保留历史副本」就都是空话：一次整篇覆盖，旧内容永久消失，
+        回收站也不兜（回收站只兜删除）。
+
+        返回字符串表示「放弃本次写入」，直接作为工具结果回给模型（不抛异常：抛出去
+        只会变成更难读的堆栈，而且不能保证调用方一定中断写入）。备份是 fail-closed 的：
+        留不下历史就不写，宁可这次失败也不要产生无法回滚的覆盖。
+        """
+        if self.name not in {"Write", "Edit"}:
+            return None
+        target = mapped_input.get("file_path")
+        if not target:
+            return None
+        try:
+            from app.utils.fs_access import is_team_fs_path
+            from app.utils.fs_versions import (
+                VersionsIOError,
+                VersionsPathError,
+                backup_team_file_before_overwrite,
+            )
+
+            if not is_team_fs_path(str(target)):
+                return None
+            backup_team_file_before_overwrite(str(target))
+        except VersionsPathError as exc:
+            return f"写入失败：{exc}（本次写入已放弃）"
+        except VersionsIOError as exc:
+            return f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃"
+        except OSError as exc:
+            return f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃"
+        except Exception:  # noqa: BLE001 - 备份链路的任何异常都必须 fail-closed
+            logger.warning("[workspace] 团队文件历史备份失败", exc_info=True)
+            return "写入失败：无法为团队文件保留覆盖前的历史副本，本次写入已放弃。"
+        return None
+
     async def __call__(self, **kwargs: Any) -> Any:
         await self._refresh_forbidden_skill_cache()
         await self._refresh_fs_acl()
@@ -9362,6 +9403,11 @@ class _WorkspaceFileAccessNativeTool:
         if _is_team_scan_target(self.name, mapped_input):
             fallback = _python_glob_fallback if self.name == "Glob" else _python_grep_fallback
             return await asyncio.to_thread(fallback, mapped_input, user_info=self._user_info)
+        # 原生 Write/Edit 是团队文件最常见的覆盖入口：写之前先把旧内容留成历史副本，
+        # 备份失败就放弃本次写入（fail-closed），与 /fs/write、write_file、Office 写同口径。
+        backup_error = self._maybe_backup_team_file(mapped_input)
+        if backup_error:
+            return backup_error
         result = self._native_tool(**mapped_input)
         if inspect.isawaitable(result):
             result = await result

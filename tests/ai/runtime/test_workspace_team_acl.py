@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Iterator
 
 import pytest
@@ -65,6 +66,25 @@ def team_file() -> Iterator:
         try:
             os.remove(target)
         except FileNotFoundError:
+            pass
+        # 覆盖写会在空间根的 `.versions/` 留下历史副本（`fs_versions` 的 fail-closed 备份）。
+        # 不清掉的话空间目录永远非空、`rmdir` 必然失败，`data/team/<slug>` 会随每次跑越积
+        # 越多。这里**只删本用例这份文件自己的历史**（同目录 + 同名前缀），
+        # 绝不整rmtree `.versions`——万一 `<slug>` 是开发库里真实存在的空间，别人的历史还在。
+        versions_dir = os.path.join(os.path.dirname(target), ".versions")
+        prefix = os.path.basename(target) + "."
+        try:
+            leftovers = [name for name in os.listdir(versions_dir) if name.startswith(prefix)]
+        except OSError:
+            leftovers = []
+        for name in leftovers:
+            try:
+                os.remove(os.path.join(versions_dir, name))
+            except OSError:
+                pass
+        try:
+            os.rmdir(versions_dir)
+        except OSError:
             pass
     for directory in reversed(created_dirs):
         try:

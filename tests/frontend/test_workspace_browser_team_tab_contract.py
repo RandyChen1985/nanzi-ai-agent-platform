@@ -37,9 +37,11 @@ def test_drawer_has_mine_and_team_tabs():
     assert 'role="tablist"' in src
     # tab 上有计数，让用户知道有几个空间
     assert ":title=\"`共 ${teamSpaces.length} 个团队空间`\"" in src
-    # 两个内容区按 tab 显隐（v-show 而不是 v-if：保留「我的空间」的滚动位置与勾选）
-    assert 'v-show="scopeTab === \'mine\'"' in src
-    assert 'v-show="scopeTab === \'team\'"' in src
+    # 两个内容区按 tab 显隐（v-show 而不是 v-if：保留「我的空间」的滚动位置与勾选）。
+    # 守卫与 tab 行**同源**（都带 `showScopeTabs`）：tab 行消失时「我的空间」必须回来，
+    # 否则用户会被留在只剩空态的团队面板里（见 test_scope_tab_falls_back_when_space_list_is_empty）。
+    assert 'v-show="scopeTab === \'mine\' || !showScopeTabs"' in src
+    assert 'v-show="scopeTab === \'team\' && showScopeTabs"' in src
 
 
 def test_tab_row_hidden_when_no_team_spaces():
@@ -108,7 +110,11 @@ def _team_block() -> str:
     会误判成「团队块里也有上传」。
     """
     lines = _src().split("\n")
-    start = next(i for i, l in enumerate(lines) if "v-show=\"scopeTab === 'team'\"" in l)
+    start = next(
+        i
+        for i, l in enumerate(lines)
+        if "v-show=\"scopeTab === 'team' && showScopeTabs\"" in l
+    )
     indent = len(lines[start]) - len(lines[start].lstrip())
     out = [lines[start]]
     for i in range(start + 1, len(lines)):
@@ -126,10 +132,12 @@ def test_readonly_directory_is_marked_and_upload_entry_absent():
     # 只读徽标（当前目录不可写时出现）
     assert 'v-if="teamInSpace && !teamWritable"' in block
     assert "只读" in block
-    # 第一步范围内不提供上传/新建：可写时也只提示「去工作空间页上传」
+    # 团队块内**不**复用「我的空间」那套上传/新建入口（openUploadPicker / createDialog）
     assert "openUploadPicker" not in block
     assert "createDialog" not in block
-    assert "可以在工作空间页上传文件" in block
+    # 空态也不再把人支去别的页面：第二步已经在同一屏加了上传/新建按钮
+    assert "可以在工作空间页上传文件" not in block
+    assert '用上方「上传」或「新建文件夹」往里放内容' in block
     # 全文件层面仍保留这些能力（只是不在团队块里）
     assert "const openUploadPicker" in src
 
@@ -194,10 +202,14 @@ def test_team_row_menu_offers_preview_download_copy_and_grant():
     for label in ("预览", "下载", "复制到我的目录", "授权此目录"):
         assert label in menu, f"团队行菜单缺少「{label}」"
     # 只读成员唯一的出路：复制到我的目录
-    assert "teamCopyToWorkspace(teamMenu!.item)" in menu
-    # 授权只给空间所有者；非所有者给一句说明而不是灰按钮
-    assert 'v-if="teamMenu.item.is_dir && activeTeamSpace?.is_owner"' in menu
-    assert "授权由空间所有者管理" in menu
+    assert '@click="onTeamMenuCopy()"' in menu
+    # 模板里不能出现 `teamMenu!.item`：先关菜单再读 `.item` 会在运行时抛
+    # `Cannot read properties of null`（`!` 只是 TS 断言，编译后不存在）。
+    assert "teamMenu!" not in menu
+    # 授权入口按后端下发的 `can_manage`（owner 或平台管理员）收敛，不自己判 is_owner
+    assert 'v-if="teamMenu.item.is_dir && activeTeamSpace?.can_manage"' in menu
+    assert "activeTeamSpace?.is_owner" not in menu
+    assert "授权由空间所有者或平台管理员管理" in menu
     # 菜单在 body 上、fixed 定位，不被列表 overflow 裁掉
     assert "fixed z-[1200]" in menu
     assert ':style="{ top: `${teamMenu.top}px`, left: `${teamMenu.left}px` }"' in menu

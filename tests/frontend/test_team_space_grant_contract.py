@@ -400,12 +400,21 @@ def test_team_delete_confirm_does_not_leak_internal_paths():
 
 
 def test_team_delete_confirm_mentions_space_trash_only_for_team_items():
+    """团队条目的删除文案要说「进团队回收站、只有所有者/管理员能还原」。
+
+    归属判定在 review 修复里改成了后端的 `team_space_id`（规格 §8：前端不拿
+    `my_permission` 这类派生值反推归属——祖先目录上它是 null，会把团队目录算成个人条目，
+    文案就说错了地方）。同时删掉了「个人分支里拼一段恒为空的团队提示」这处死代码。
+    """
     body = _ask_delete_body()
 
-    assert "item.my_permission" in body
-    assert "该文件来自团队空间，删除后会进入团队回收站，只有空间所有者或管理员能还原" in body
-    # 个人目录文案保持原文
+    assert "item.team_space_id" in body
+    assert "Boolean(item.my_permission)" not in body, "归属判定不该再用 my_permission 反推"
+    assert "团队回收站" in body
+    assert "只有空间所有者或管理员能还原" in body
+    # 个人目录文案保持原文（且不再拼接恒为空的团队提示片段）
     assert "「${displayFileName(item.name)}」会被移到回收站，可以再还原回来。" in body
+    assert "${teamTrashNotice}" not in body, "恒为空的团队提示片段已删除，别再加回来"
     # 公共目录文案不受影响：永久删除那一段不能挂团队提示
     public_branch = body.split('title: "永久删除"', 1)[1].split('title: "移到回收站"', 1)[0]
     assert "团队回收站" not in public_branch

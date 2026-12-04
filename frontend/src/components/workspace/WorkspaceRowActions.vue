@@ -220,6 +220,7 @@ const emit = defineEmits<{
   (e: "copy-to-workspace", item: RowItem): void
   (e: "grant-directory", item: RowItem): void
   (e: "file-versions", item: RowItem): void
+  (e: "copy-to-team-space", item: RowItem): void
   (e: "ask-ai", item: RowItem): void
   (e: "move", item: RowItem): void
   (e: "rename", item: RowItem): void
@@ -414,6 +415,9 @@ const run = (key: ManageRowActionKey) => {
       break
     case "file-versions":
       emit("file-versions", props.item)
+      break
+    case "copy-to-team-space":
+      emit("copy-to-team-space", props.item)
       break
     case "copy-path":
       emit("copy-path", props.item)

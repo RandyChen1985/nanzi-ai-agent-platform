@@ -39,7 +39,12 @@ from app.models.permission import Role, UserRoleRelation
 from app.models.user import USER_STATUS_ENABLED, User
 from app.schemas.response import StandardResponse
 from app.services.fs_share_access import build_acl_snapshot, invalidate_acl_snapshot
-from app.services.fs_share_policy import effective_permission, normalize_rel_path, rel_path_covers
+from app.services.fs_share_policy import (
+    dept_path_covers,
+    effective_permission,
+    normalize_rel_path,
+    rel_path_covers,
+)
 from app.api.v1.endpoints.fs import hydrate_fs_acl
 from app.utils.fs_access import get_team_root, is_fs_admin
 
@@ -66,11 +71,21 @@ class SpaceItem(BaseModel):
     name: str
     description: Optional[str] = None
     owner_user_id: int
+    #: 0=停用 1=启用。**只有平台管理员会拿到 0 的条目**：停用空间要从成员视图里彻底消失，
+    #: 但管理员必须能找到它并重新启用，否则一次 `PATCH status=0` 就让空间「人间蒸发」，
+    #: 只能改库救（与软删除留 `.deleted/` 同一条理由）。
+    status: int = 1
     #: 所有者展示名。为空时前端显示「已删除」占位——不要拿 id 冒充名字，
     #: 也不要因为查不到就整块不渲染（那会让用户以为空间没有负责人）。
     owner_user_name: Optional[str] = None
     #: 能否变更所有者（仅平台管理员）。所有者自己也不行：转授权是越权授予内容权限的入口。
     can_assign_owner: bool = False
+    #: 空间内是否存在**任意**可写位置（owner / 管理员 / 任一 write 前缀）。
+    #:
+    #: 与 `my_permission` 是两个口径：后者是「空间根」的权限，根上只读但某个子目录
+    #: 可写是常见配置。判断「能不能往这个空间写文件」必须用本字段——只看根权限会
+    #: 把这类空间误判成不可写，用户就永远无法把文件复制进去。
+    can_write: bool = False
     # 当前用户在**空间根**的权限。`None` 表示「根上没授权，只有某些子目录被授权」：
     # 前端据此显示中性的「权限未知」，绝不回落成 `"read"`——把「只在 docs 可读」
     # 写成「整个空间只读」会误导用户以为别处也能看。
@@ -235,14 +250,24 @@ def _space_item(
         # 管理员分支同口径（管理员恒可读写全部团队路径）。
         "write" if is_admin else _space_root_permission(entry, is_owner=is_owner)
     )
+    # 「空间内有没有可写的地方」——与根权限分开算（见 SpaceItem.can_write 注释）
+    prefixes = entry.get("prefixes") or {}
+    can_write = bool(
+        is_admin
+        or is_owner
+        or bool(entry.get("owner"))
+        or any(str(value) == "write" for value in prefixes.values())
+    )
     return SpaceItem(
         id=space.id,
         slug=space.slug,
         name=space.name,
         description=space.description,
         owner_user_id=int(space.owner_user_id or 0),
+        status=int(space.status if space.status is not None else SPACE_STATUS_ENABLED),
         owner_user_name=owner_user_name,
         can_assign_owner=is_admin,
+        can_write=can_write,
         my_permission=permission,
         is_owner=is_owner,
         can_manage=is_owner or is_admin,
@@ -331,11 +356,12 @@ async def _space_member_counts(
             bucket |= role_users.get(int(grant.target_id), set())
         elif grant.target_type == "dept":
             target_path = dept_path.get(int(grant.target_id))
-            if not target_path:
-                continue
             if grant.include_children:
+                # 判定层用的是 `dept_path_covers()`（两侧都做 `normalize_dept_path`），
+                # 这里若退回裸 `startswith`，历史行 `/1/7`（缺尾斜杠）会把 `/1/70/`
+                # 也算进来，成员数就会比实际权限大——两个数字对不上时用户会怀疑授权没生效。
                 for dept_id, path in dept_path.items():
-                    if path.startswith(target_path):
+                    if dept_path_covers(target_path, path):
                         bucket |= users_by_dept.get(dept_id, set())
             else:
                 bucket |= users_by_dept.get(int(grant.target_id), set())
@@ -450,9 +476,11 @@ async def list_spaces(
 ):
     """返回当前用户**有权限**的空间：没授权的空间不出现，不是显示成不可点。
 
-    平台管理员例外：`is_fs_admin` 恒返回**全部启用空间**（`my_permission="write"`，
+    平台管理员例外：`is_fs_admin` 恒返回**全部空间**（含已停用，`my_permission="write"`，
     `is_owner` 仍按真实 owner 算）。否则管理员在 UI 里看不到任何自己未参与的空间，
     「管理员兜底管理」就等于不存在——未授权空间里的授权、回收站都没人能给成员救。
+    已停用的空间也要给管理员看到：停用后快照里没有它，成员视图里彻底消失，
+    没有这条兜底，一次误停用就只能改库恢复。
     """
     from app.services.fs_share_access import hydrate_acl_snapshot
 
@@ -462,8 +490,10 @@ async def list_spaces(
     if not spaces_acl and not is_admin:
         return StandardResponse(data=SpaceListResponse(spaces=[]))
 
-    conditions = [FsShareSpace.status == SPACE_STATUS_ENABLED]
+    conditions = []
     if not is_admin:
+        # 普通用户只看启用中的、且自己有授权的空间（停用 = 对所有人不可见）
+        conditions.append(FsShareSpace.status == SPACE_STATUS_ENABLED)
         conditions.append(FsShareSpace.id.in_(list(spaces_acl)))
     rows = (await db.execute(select(FsShareSpace).where(*conditions))).scalars().all()
 
@@ -927,6 +957,10 @@ def _normalize_rel(raw: str | None) -> str:
     「原始非空但 strip 后为空」（例如 `"   "`）也要 400：静默把它当成「空间根」会让
     用户在某个目录的抽屉里输入空白，结果改的是**整个空间**的授权——一次误操作就能给
     全公司开权限，而且界面上完全看不出来。
+
+    `.trash` / `.versions` 一律拒绝：前者是空间回收站（判定层只给 owner/admin，
+    授权上去也不会生效，只会让名单里多一条看不懂的记录），后者是覆盖写的历史副本
+    （授权等于把**所有文件**的历史正文交出去，包括他读不到的文件）。
     """
     raw_text = str(raw or "")
     if raw_text and not raw_text.strip():
@@ -935,9 +969,22 @@ def _normalize_rel(raw: str | None) -> str:
             detail="授权路径不能是空白字符串；要操作空间根请显式留空。",
         )
     try:
-        return normalize_rel_path(raw)
+        normalized = normalize_rel_path(raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from app.utils.fs_access import TEAM_TRASH_DIR_NAME
+    from app.utils.fs_versions import TEAM_VERSIONS_DIR_NAME
+
+    first_segment = normalized.split("/", 1)[0] if normalized else ""
+    if first_segment in {TEAM_TRASH_DIR_NAME, TEAM_VERSIONS_DIR_NAME}:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"不能对 {first_segment} 这类保留目录设置授权："
+                "回收站只对空间所有者与平台管理员开放，历史副本跟随文件本身的权限。"
+            ),
+        )
+    return normalized
 
 
 def _dedupe_grants(grants: List[GrantItem]) -> List[GrantItem]:
