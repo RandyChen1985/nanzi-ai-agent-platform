@@ -60,6 +60,8 @@ export interface WorkspaceMenuContext {
   /** 当前条目是否可管理（用户工作区根目录本身不可重命名/删除）。缺省视为可管理。 */
   canManage?: boolean
   canCreateHere?: boolean
+  /** 团队空间条目所属的空间 id；分享在团队空间一期不开放（授权可撤销，链接会绕过它）。 */
+  teamSpaceId?: string | null
 }
 
 export interface WorkspaceActionEntry {
@@ -152,6 +154,8 @@ export interface WorkspaceItemLike {
   is_dir?: boolean
   is_public?: boolean
   is_user_workspace?: boolean
+  /** 团队空间条目所属的空间 id；非团队路径为空。 */
+  team_space_id?: string | null
 }
 
 export interface WorkspaceItemMenuInput {
@@ -169,6 +173,8 @@ export interface WorkspaceItemMenuInput {
   isSystemProtected?: boolean
   /** 该条目是否可管理（用户工作区根目录本身不可重命名/删除），缺省视为可管理。 */
   canManage?: boolean
+  /** 团队空间条目所属的空间 id：分享菜单据它给出「团队空间不支持链接分享」的专门文案。 */
+  teamSpaceId?: string | null
 }
 
 /**
@@ -192,7 +198,13 @@ export function buildWorkspaceItemMenuContext(input: WorkspaceItemMenuInput): Wo
       isSystemProtected: !!input.isSystemProtected,
     }
   }
-  return { scene: 'regular-item', target, userWorkspaceRoot, canManage: input.canManage !== false }
+  return {
+    scene: 'regular-item',
+    target,
+    userWorkspaceRoot,
+    canManage: input.canManage !== false,
+    teamSpaceId: input.teamSpaceId ?? item.team_space_id ?? null,
+  }
 }
 
 function mountEntry(isDir: boolean): WorkspaceActionEntry {
@@ -335,7 +347,9 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
       ? entry('share', '分享文件', '🔗')
       : entry('share', '分享文件', '🔗', {
           disabled: true,
-          disabledHint: '只能分享本人工作区的文件；要分享他人或公共内容，先复制到我的工作区',
+          disabledHint: ctx.teamSpaceId
+            ? '团队空间暂不支持链接分享；需要对外分享请先「复制到我的目录」'
+            : '只能分享本人工作区的文件；要分享他人或公共内容，先复制到我的工作区',
         }),
   ]
   const extract = extractEntry(target)

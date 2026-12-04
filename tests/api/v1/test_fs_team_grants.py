@@ -256,13 +256,12 @@ async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, vali
     import json
 
     from app.core.redis import get_redis
-    from app.services.fs_share_access import acl_cache_key, build_acl_snapshot
+    from app.services.fs_share_access import acl_cache_key, build_acl_snapshot, current_acl_version
 
     redis = await get_redis()
     if redis is None:
         pytest.skip("Redis 不可用：本用例验证的是主动失效，没有缓存就无从验证")
 
-    key = acl_cache_key(REMOVED_USER_ID)
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             headers = {"X-API-Key": valid_api_key}
@@ -276,7 +275,10 @@ async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, vali
             )
             assert granted.status_code == 200, granted.text
 
-            # 模拟「被授权人此前已经访问过」：缓存里存一份含该空间写权限的快照
+            # 模拟「被授权人此前已经访问过」：缓存里存一份含该空间写权限的快照。
+            # key 必须按**当前**版本算：上面两次 PUT 都会 INCR 全局版本，
+            # 在用例开头算好的 key 早已过期。
+            key = acl_cache_key(REMOVED_USER_ID, await current_acl_version())
             await redis.set(
                 key,
                 json.dumps(
@@ -337,3 +339,38 @@ async def test_too_many_grants_rejected(db_session, valid_api_key):
         )
     assert resp.status_code == 400, resp.text
     assert "200" in resp.json()["detail"]
+
+
+async def test_grant_change_bumps_global_acl_version(db_session, valid_api_key):
+    """授权变更要让**部门 / 角色成员**也立即收敛，而不只是本次提交里的个人用户。
+
+    部门 / 角色成员 id 在保存时必须递归部门树、扫角色关系才能算出来（一次保存变 N+1）。
+    全局版本号让一次 INCR 就作废所有用户的缓存：任何人的 key 都带上版本，版本一变
+    旧 key 不再命中，下一次请求直接重算。
+    """
+    from app.core.redis import get_redis
+    from app.services.fs_share_access import current_acl_version
+
+    redis = await get_redis()
+    if redis is None:
+        pytest.skip("Redis 不可用：本用例验证的是缓存版本号")
+
+    before = await current_acl_version()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        resp = await client.put(
+            _grants_url(space["id"]),
+            json={"rel_path": "docs",
+                  "grants": [{"target_type": "dept", "target_id": 424242,
+                              "permission": "read", "include_children": True}]},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+
+    after = await current_acl_version()
+    assert after > before, "授权变更必须 INCR 全局版本号（部门/角色成员靠它收敛）"
+    # 版本变了 → 旧版本的 key 不再被读取；新版本 key 与旧的不同
+    from app.services.fs_share_access import acl_cache_key
+
+    assert acl_cache_key(123, before) != acl_cache_key(123, after)

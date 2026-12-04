@@ -6,6 +6,7 @@
 - 造完数据主动 `invalidate_acl_snapshot`，否则读到的是上一个用例残留的 60s 快照。
 """
 import os
+import shutil
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -407,6 +408,29 @@ async def test_search_at_team_root_hides_ungranted_space_names(db_session, valid
 RENAME_SLUG = "pytest-team-rename-grants"
 
 
+def _rm_deleted_copies(slug: str) -> None:
+    """清掉软删除留下的 `.deleted/<slug>-<epoch>` 副本。
+
+    用例在 finally 里调 DELETE（软删除），目录会被整体移到 `.deleted/`；只 rmdir
+    `data/team/<slug>` 的话副本会在开发机上一直堆着。这里只动「本文件命名空间的
+    精确 slug + 后缀」的直接子目录，不遍历删除其它条目。
+    """
+    deleted_root = os.path.join(get_team_root(), ".deleted")
+    if not os.path.isdir(deleted_root):
+        return
+    try:
+        names = os.listdir(deleted_root)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith(f"{slug}-"):
+            continue
+        moved = os.path.join(deleted_root, name)
+        if os.path.dirname(moved) != deleted_root or not os.path.isdir(moved):
+            continue
+        shutil.rmtree(moved, ignore_errors=True)
+
+
 async def test_rename_entry_migrates_subtree_grants(db_session, valid_api_key):
     """`旧目录` → `新目录`：授权行必须跟着搬，否则成员当场失去访问且界面看不出原因。"""
     info = await AuthService.verify_api_key(valid_api_key, db_session)
@@ -465,3 +489,114 @@ async def test_rename_entry_migrates_subtree_grants(db_session, valid_api_key):
             _rm(os.path.join(new_sub, "a.txt"))
             await _purge_space_rows(db_session, created["id"])
             _rmdirs(new_sub, new_dir, sub_dir, old_dir, root)
+            _rm_deleted_copies(RENAME_SLUG)
+
+
+async def test_batch_download_space_root_excludes_ungranted_siblings(db_session, valid_api_key):
+    """只授权 `2026预算` 的成员，从空间根打包下载不能带出未授权的兄弟目录。
+
+    `assert_path_allowed` 对「授权前缀的祖先目录」是放行的（可进入语义），
+    递归打包若拿它当门槛，等于把目录级授权整体击穿。
+    """
+    import io
+    import zipfile
+
+    user_id = await _user_id_for_key(db_session, valid_api_key)
+    await _seed(db_session, user_id)
+    ungranted_dir = os.path.join(get_team_root(), SLUG, "pytest-ungranted")
+    ungranted_file = os.path.join(ungranted_dir, "leak.txt")
+    os.makedirs(ungranted_dir, exist_ok=True)
+    open(ungranted_file, "w").close()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(
+                "/api/v1/chat/fs/batch-download",
+                json={"refs": [f"team/{SPACE_ID}"]},
+                headers={"X-API-Key": valid_api_key},
+            )
+        assert resp.status_code == 200, resp.text
+        names = zipfile.ZipFile(io.BytesIO(resp.content)).namelist()
+        assert not any("pytest-ungranted" in name for name in names), names
+    finally:
+        try:
+            os.remove(ungranted_file)
+        except OSError:
+            pass
+        try:
+            os.rmdir(ungranted_dir)
+        except OSError:
+            pass
+
+
+async def test_space_root_has_no_parent(db_session, valid_api_key):
+    """空间根视为一级根：上一级是 `data/team`（容器、表达不成 ref），不应返回 parent。"""
+    user_id = await _user_id_for_key(db_session, valid_api_key)
+    await _seed(db_session, user_id)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get(
+            "/api/v1/chat/fs/list",
+            params={"ref": f"team/{SPACE_ID}"},
+            headers={"X-API-Key": valid_api_key},
+        )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["is_root"] is True
+    assert data["parent_path"] is None
+    assert data["current_ref"] == f"team/{SPACE_ID}"
+
+
+async def test_ancestor_dir_has_no_permission_badge(db_session, valid_api_key):
+    """只授权 `a/b` 时，祖先目录 `a` 的 `my_permission` 必须是 null（而不是 read）。
+
+    `is_team_path_allowed` 为了让成员能点进空间根，对「授权前缀的祖先目录」是放行的
+    （可进入语义）。列表徽标若照它标成只读，用户会以为 `a` 下的兄弟文件也能读，
+    点进去才发现一个都读不到。徽标只认「这条路径本身被授权覆盖」。
+    """
+    uid = await _user_id_for_key(db_session, valid_api_key)
+    outer = os.path.join(get_team_root(), SLUG, "outer")
+    inner = os.path.join(outer, "inner")
+    os.makedirs(inner, exist_ok=True)
+    open(os.path.join(inner, "leaf.txt"), "w").close()
+    db_session.add(
+        FsShareSpace(id=SPACE_ID, slug=SLUG, name="祖先目录", owner_user_id=999, status=1)
+    )
+    db_session.add(
+        FsShareGrant(space_id=SPACE_ID, rel_path="outer/inner", target_type="user",
+                     target_id=uid, permission="read")
+    )
+    await db_session.commit()
+    await invalidate_acl_snapshot([uid])
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 空间根：可进入（能列出 outer），但 outer 本身没有内容权限
+            root_resp = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"ref": f"team/{SPACE_ID}"},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert root_resp.status_code == 200, root_resp.text
+            outer_item = {i["name"]: i for i in root_resp.json()["data"]["items"]}["outer"]
+            assert outer_item["my_permission"] is None, outer_item
+            # 空间归属要下发，前端据此渲染徽标（不再靠路径猜）
+            assert outer_item["team_space_id"] == SPACE_ID, outer_item
+
+            # 进 outer：inner 是被授权目录，有 read
+            outer_resp = await client.get(
+                "/api/v1/chat/fs/list",
+                params={"ref": f"team/{SPACE_ID}/outer"},
+                headers={"X-API-Key": valid_api_key},
+            )
+            assert outer_resp.status_code == 200, outer_resp.text
+            inner_item = {i["name"]: i for i in outer_resp.json()["data"]["items"]}["inner"]
+            assert inner_item["my_permission"] == "read", inner_item
+    finally:
+        try:
+            os.remove(os.path.join(inner, "leaf.txt"))
+        except OSError:
+            pass
+        for directory in (inner, outer):
+            try:
+                os.rmdir(directory)
+            except OSError:
+                pass

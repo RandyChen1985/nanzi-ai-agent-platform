@@ -232,7 +232,11 @@ async def test_candidates_do_not_leak_sensitive_fields(db_session, valid_api_key
 
 
 async def test_q_matches_user_name_and_real_name(db_session, valid_api_key):
-    """q 同时匹配账号名与真名；停用账号即便匹配也不出现。"""
+    """q 以**前缀**匹配账号名与真名；停用账号即便匹配也不出现。
+
+    前缀而非包含匹配是刻意的：任何登录用户都能建空间并调这个接口，包含匹配 + `q=%`
+    或逐字母枚举就能把全公司账号名 / 真名 / 主部门拉下来。
+    """
     users = await _seed_users(db_session)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -240,9 +244,13 @@ async def test_q_matches_user_name_and_real_name(db_session, valid_api_key):
         url = _candidates_url(space["id"])
         headers = {"X-API-Key": valid_api_key}
 
-        by_user_name = await client.get(url, params={"q": "cand-alph"}, headers=headers)
+        by_user_name = await client.get(
+            url, params={"q": f"{USER_PREFIX}alph"}, headers=headers
+        )
         by_real_name = await client.get(url, params={"q": "候选甲"}, headers=headers)
-        disabled = await client.get(url, params={"q": "cand-beta"}, headers=headers)
+        disabled = await client.get(
+            url, params={"q": f"{USER_PREFIX}beta"}, headers=headers
+        )
 
     for resp in (by_user_name, by_real_name, disabled):
         assert resp.status_code == 200, resp.text
@@ -296,3 +304,24 @@ async def test_depts_and_roles_match_database(db_session, valid_api_key):
     assert {int(role["id"]) for role in returned_roles} == role_ids
     for role in returned_roles:
         assert set(role) == {"id", "name"}
+
+
+async def test_short_query_returns_no_users(db_session, valid_api_key):
+    """`q` 少于 2 个字符不查用户：防「逐字母枚举全公司通讯录」。
+
+    这个接口对任何能建空间的登录用户开放，不做下限的话单字符 `q=a` 就能把
+    账号名 / 真名 / 主部门一页页拉下来。
+    """
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        space = await _create_own_space(client, valid_api_key)
+        url = _candidates_url(space["id"])
+        headers = {"X-API-Key": valid_api_key}
+        empty = await client.get(url, headers=headers)
+        single = await client.get(url, params={"q": "a"}, headers=headers)
+        wildcard = await client.get(url, params={"q": "%%"}, headers=headers)
+
+    for resp in (empty, single, wildcard):
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["users"] == [], resp.text
+    # 部门与角色不受影响：它们是授权对象树，前端本地筛选
+    assert empty.json()["data"]["depts"] is not None

@@ -62,11 +62,11 @@ def test_menu_is_owner_gated_in_component_and_page():
     view = _read(VIEW)
     action_body = _space_action_body()
 
-    # 组件：管理项只在 is_owner 为真时追加
-    assert "if (space.is_owner === true) {" in tree
+    # 组件：管理项只在 can_manage（owner 或平台管理员，后端下发）为真时追加
+    assert "if (space.can_manage === true) {" in tree
     # 页面：改名 / 删除各自再兜一道，不只看模板渲染
-    assert "const openRenameSpace = (space: TeamSpace) => {\n  if (!space.is_owner) return" in view
-    assert "const askDeleteSpace = (space: TeamSpace) => {\n  if (!space.is_owner) return" in view
+    assert "const openRenameSpace = (space: TeamSpace) => {\n  if (!space.can_manage) return" in view
+    assert "const askDeleteSpace = (space: TeamSpace) => {\n  if (!space.can_manage) return" in view
 
     # 页面接住四类动作，分别落到「打开 / 授权 / 改名 / 删除」
     assert "await enterTeamSpace(space)" in action_body

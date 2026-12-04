@@ -661,7 +661,8 @@ async def list_accessible_directories() -> str:
     - 当 AI 需要了解自身当前可访问哪些目录、需要确定文件落盘位置（如生成报告、导出 Excel/PDF、写入临时代码）、或查看公共与个人空间区别时调用此工具。
     - 读写或搜索文件前若不确定目标文件路径，或遇到文件找不到/写入被拒时，必须优先调用本工具查看全景映射，严禁盲猜路径。
     - 本工具只负责可访问目录、权限和路径映射；目标目录已经明确时无需重复调用本工具。
-    - 清楚区分「平台公共文档与手册 (data/docs/)，只读」、「系统公共技能库 (skills/)，只读」、「用户专属持久化文档库 (docs/)，可写」、「当前会话临时工作区 (sessions/{cid}/)，可写」和「用户上传附件 (uploads/)，可读写」。
+    - 清楚区分「平台公共文档与手册 (data/docs/)，只读」、「系统公共技能库 (skills/)，只读」、「用户专属持久化文档库 (docs/)，可写」、「当前会话临时工作区 (sessions/{cid}/)，可写」、「用户上传附件 (uploads/)，可读写」和「团队共享空间 (data/team/<slug>/)，**一期只读**」。
+    - 团队空间是目录级授权的共享目录：只能 Read/Glob/Grep；禁止 Write/Edit，也禁止用 Bash 写入。沙箱 Bash 未挂载 data/team，团队文件请用宿主文件工具按 backend_service_path 访问。
     - 当公共 docs 未命中时，可把 platform_help_files 中列出的服务根目录一级 *.md 作为平台帮助文档兜底来源；仍只能通过宿主 Read/Glob/Grep 只读访问。
     """
     ctx = get_current_agent_context()
@@ -692,6 +693,7 @@ async def list_accessible_directories() -> str:
         from app.utils.fs_access import (
             get_platform_skills_root,
             get_public_data_roots,
+            get_team_root,
             get_user_uploads_dir,
             get_user_docs_dir,
             get_user_sessions_dir,
@@ -709,6 +711,79 @@ async def list_accessible_directories() -> str:
             "role": "admin" if ctx.is_admin else "user",
         }
         conversation_id = str(getattr(ctx, "conversation_id", "") or "").strip() or None
+
+        # 团队空间：快照只含「当前用户有 owner / 授权」的空间。加载失败时降级成空列表，
+        # 不能让一个可选功能的依赖把整个目录清单工具打挂。
+        team_spaces: list[dict[str, Any]] = []
+        team_root = get_team_root()
+        try:
+            from app.services.fs_share_access import prime_acl_snapshot
+            from app.models.fs_share import SPACE_STATUS_ENABLED, FsShareSpace
+            from app.core.orm import AsyncSessionLocal
+            from sqlalchemy import select as _select
+
+            await prime_acl_snapshot(user_info)
+            spaces_acl = ((user_info.get("fs_acl") or {}).get("spaces") or {})
+
+            def _team_entry(space_id: str, entry: dict[str, Any]) -> dict[str, Any] | None:
+                slug = str(entry.get("slug") or "").strip()
+                if not slug:
+                    return None
+                prefixes = entry.get("prefixes") or {}
+                readable = sorted(str(p or "") for p in prefixes)
+                return {
+                    "space_id": space_id,
+                    "name": entry.get("name") or slug,
+                    "access": "read_only",
+                    "is_owner": bool(entry.get("owner")),
+                    "backend_service_path": os.path.join(team_root, slug),
+                    "paths": {
+                        "file_tools": os.path.join(team_root, slug),
+                        # 沙箱 Bash 只挂本人工作区，团队根不在容器里；写空串避免模型瞎试。
+                        "bash": "",
+                    },
+                    "readable_prefixes": [
+                        p if p else "（整个空间）" for p in readable
+                    ],
+                    "recommended_for": [
+                        "读取团队共享资料（共享文档 / 模板 / 数据表）",
+                        "需要修改时先复制到本人 docs/",
+                    ],
+                }
+
+            for space_id, entry in spaces_acl.items():
+                if not isinstance(entry, dict):
+                    continue
+                item = _team_entry(str(space_id), entry)
+                if item:
+                    team_spaces.append(item)
+
+            # 平台管理员在 UI 里能看到全部启用空间；AI 目录清单同口径，否则「兜底管理」
+            # 在对话里查不到别人的空间。
+            if ctx.is_admin:
+                known = {item["space_id"] for item in team_spaces}
+                async with AsyncSessionLocal() as session:
+                    rows = (
+                        await session.execute(
+                            _select(FsShareSpace).where(
+                                FsShareSpace.status == SPACE_STATUS_ENABLED
+                            )
+                        )
+                    ).scalars().all()
+                for space in rows:
+                    if space.id in known:
+                        continue
+                    item = _team_entry(
+                        space.id,
+                        {"slug": space.slug, "name": space.name, "owner": False,
+                         "prefixes": {"": "write"}},
+                    )
+                    if item:
+                        item["admin_access"] = "write"
+                        team_spaces.append(item)
+        except Exception as exc:
+            logger.debug("[list_accessible_directories] team spaces unavailable: %s", exc)
+            team_spaces = []
 
         policy_raw = await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL)
         effective_policy = resolve_effective_sandbox_policy(policy_raw, SANDBOX_POLICY_LOCAL)
@@ -1195,6 +1270,22 @@ async def list_accessible_directories() -> str:
                 "access": "read_only",
                 "directories": public_directories,
             },
+            "team_directories": {
+                "access": "read_only",
+                "description": (
+                    "团队共享空间（data/team/<slug>/）：按目录授权、可撤销。一期只读——"
+                    "只能 Read/Glob/Grep，禁止 Write/Edit 或用 Bash 写入；"
+                    "沙箱 Bash 未挂载该目录，请用宿主文件工具的 backend_service_path。"
+                    "需要修改时请先复制到本人 docs/，或让用户在工作空间页操作。"
+                ),
+                "spaces": team_spaces,
+                "count": len(team_spaces),
+                **(
+                    {"note": "当前账号没有被授权的团队空间。"}
+                    if not team_spaces
+                    else {}
+                ),
+            },
             "platform_help_files": platform_help_files,
             "usage_guidelines": [
                 (
@@ -1231,6 +1322,8 @@ async def list_accessible_directories() -> str:
                 )
                 + "未命中时，可按 platform_help_files 使用宿主 Read/Glob/Grep 查阅服务根目录一级 *.md，禁止 Bash 或递归扫描 /app；",
                 "6. 严禁尝试访问或臆造其他用户的私有目录路径（系统底层安全沙箱会自动拦截）。",
+                "8. team_directories 列出的是当前账号被授权的团队共享空间（一期只读）：只用 Read/Glob/Grep 读取 backend_service_path；"
+                "禁止 Write/Edit、禁止用 Bash 写入，也禁止猜测未列出的空间路径。需要修改团队文件时先复制到本人 docs/。",
                 (
                     (
                         (

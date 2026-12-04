@@ -41,9 +41,14 @@ export interface TeamSpace {
    */
   /** 根上没有任何授权时为 null（后端不再回落成 read，避免把「没权限」显示成「只读」） */
   my_permission: TeamPermission | null
-  /** 是否空间所有者：只用于「能否管理授权 / 改名」这类入口，不等于内容可写。 */
+  /** 是否空间所有者：只用于展示归属，不等于内容可写。 */
   is_owner?: boolean
+  /** 能否管理（owner 或平台管理员）：授权/改名/删除入口只认它。 */
+  can_manage?: boolean
   member_count?: number
+  /** 空间磁盘用量与文件数（不含回收站）。 */
+  usage_bytes?: number
+  file_count?: number
 }
 
 export interface GrantItem {

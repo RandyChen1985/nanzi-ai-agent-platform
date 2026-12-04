@@ -1076,6 +1076,16 @@ async def write_file(
             )
         abs_path = validate_safe_path(path)
 
+        # 团队空间一期只读（规格 §3 / §7：「AI 写入团队空间」是明确的非目标）。
+        # `validate_safe_path` 只做可见性判定，读授权也能过；不在这里拦，
+        # 只读成员的 Agent 就能改写/新建团队文件（write_file 是真落盘）。
+        from app.utils.fs_access import is_team_fs_path
+
+        if is_team_fs_path(abs_path):
+            raise ValueError(
+                f"安全拦截：团队空间一期只读，AI 不能写入团队空间文件（{path}）"
+            )
+
         # 自动创建父级目录
         dir_name = os.path.dirname(abs_path)
         if dir_name:
@@ -1154,6 +1164,24 @@ def search_text(
         if not os.path.exists(abs_path):
             return f"错误：路径 {path} 不存在。"
 
+        from app.utils.fs_access import is_runtime_path_allowed, is_team_fs_path
+
+        user_info = _resolve_path_access_user_info()
+
+        def _search_allowed(candidate: str) -> bool:
+            """团队空间按严格读口径逐条判，其余路径沿用 validate_safe_path 的放行。
+
+            `validate_safe_path` 用的 `is_team_path_allowed` 是「可进入」语义（祖先目录
+            放行）；search_text 是递归读取，拿它当门槛就能从空间根 / 团队根搜到未授权
+            目录的正文，必须换成只认「本身被授权覆盖」的 `is_runtime_path_allowed`。
+            """
+            if is_team_fs_path(candidate):
+                return is_runtime_path_allowed(candidate, user_info)
+            return True
+
+        if is_team_fs_path(abs_path) and not _search_allowed(abs_path):
+            return f"错误：无权搜索该团队空间路径 {path}。"
+
         context_lines = max(0, min(int(context_lines), 20))
         max_results = max(1, min(int(max_results), 500))
 
@@ -1167,11 +1195,17 @@ def search_text(
         if os.path.isfile(abs_path):
             candidate_files = [abs_path]
         else:
-            for root, _, files in os.walk(abs_path):
+            for root, dirs, files in os.walk(abs_path):
+                dirs[:] = [
+                    d for d in dirs if _search_allowed(os.path.join(root, d))
+                ]
                 for filename in files:
                     if file_glob and not fnmatch.fnmatch(filename, file_glob):
                         continue
-                    candidate_files.append(os.path.join(root, filename))
+                    file_path = os.path.join(root, filename)
+                    if not _search_allowed(file_path):
+                        continue
+                    candidate_files.append(file_path)
 
         matches = []
         scanned_files = 0

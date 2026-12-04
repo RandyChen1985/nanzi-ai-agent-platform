@@ -2686,6 +2686,81 @@ Expected: 契约全过；SFC 编译 0 problems；`vue-tsc` exit 0。
 
 **已知缺口（刻意留给下一期，不是遗漏）：**
 
-1. **候选对象选择器**：授权抽屉一期用「输入对象 ID」，未接人名 / 部门树 / 角色下拉（`get_edit_policy_candidates` 那套可复用，但需要新接口）。
-2. **悬挂授权的清理**：删用户 / 删部门不会清理 `ai_fs_share_grants`（不建外键的代价）。判定侧按 `target_id` 匹配，悬挂行永不命中，**安全上无影响**；但部门 id 可能被复用，届时旧授权会意外生效。上线前应补一个维护脚本（按 `ai_agent_departments` / `ai_agent_users` 反查孤儿行），或挂在删部门接口里。
-3. **禁移动**：`move_fs_entry` 现有逻辑允许同目录内移动团队文件（因为目标目录有 write 就放行），跨空间移动已在 Task 5 判定里被拦；如需「禁止移出空间」的显式文案，在 `move_fs_entry` 里补一条 `is_team_fs_path(source) and not is_team_fs_path(target_dir)` → 403。
+1. **悬挂授权的清理**：删用户 / 删部门不会清理 `ai_fs_share_grants`（不建外键的代价）。判定侧按 `target_id` 匹配，悬挂行永不命中，**安全上无影响**；但部门 id 可能被复用，届时旧授权会意外生效。上线前应补一个维护脚本（按 `ai_agent_departments` / `ai_agent_users` 反查孤儿行），或挂在删部门接口里。
+2. **部门 `path` 脏数据核查**：`include_children` 依赖物化路径末尾带斜杠，上线前需跑一次核对。
+
+> 早期版本这里还有两条「候选对象靠手工输入 ID」「禁移动待补文案」——**均已在后续迭代实现**：
+> 候选接口 `GET /team-spaces/{id}/grant-candidates` 已接三页签选择器；
+> `move_fs_entry` 已对跨空间移动给出显式 403 文案。
+
+---
+
+## Phase D · 资源化地址（ref）与审查修复
+
+Phase A~C 收尾后追加的两轮工作：先把绝对路径赶出地址栏（规格 §13），再按两轮只读审查
+（后端安全 / 前端 / 规格符合度）修掉发现的问题。**任务编号接在 Task 16 之后**。
+
+### Task 17: `ref` 资源化地址
+
+**Files:**
+- Create `app/utils/fs_ref.py`（`resolve_ref` / `build_ref` / 语法收口）
+- Modify `app/api/v1/endpoints/fs.py`（全部寻址类端点接受 `ref`，响应下发 `ref`）
+- Modify `frontend/src/views/WorkspaceManage.vue`（地址栏 `?ref=`、`treeAddressFor`、预览按 ref）
+- Test `tests/utils/test_fs_ref.py`、`tests/api/v1/test_fs_ref_api.py`
+
+三条不变量：ref 不是权限（解析后仍过 `assert_path_allowed`）；不泄露主机信息；
+`team/<space_id>` 稳定（改名不变）。`..` / 绝对路径 / 空段 / 反斜杠 / 二次编码一律 400。
+
+### Task 18: 安全审查修复（越权面）
+
+**Files:**
+- `app/api/v1/endpoints/fs.py`（`batch-download` 递归改严格口径 `_can_zip_recurse`）
+- `app/services/ai/tools/system_executive_tools.py`（`search_text` 严格剪枝、`write_file` 拒团队）
+- `app/utils/fs_access.py`（`.trash` 判定层只放行 owner/admin）
+
+**根因**：`is_team_path_allowed` 是「可进入」语义（授权前缀的祖先目录放行），
+凡**递归**读取拿它当门槛，就等于把未授权兄弟目录 / 整个 `data/team` 交出去。
+纪律：递归/读取一律用 `is_runtime_path_allowed` 或 `_team_permission`。
+
+### Task 19: 一致性与并发
+
+**Files:**
+- `app/services/fs_share_access.py`（缓存 key 带全局版本号 `fs:acl:gen`）
+- `app/api/v1/endpoints/fs_team.py`（`SELECT ... FOR UPDATE` 锁空间行；唯一键冲突转 409；坏授权行不再丢 owner；软删除释放 slug；候选用户 q≥2 + 前缀匹配）
+
+**为什么需要版本号**：`invalidate_acl_snapshot()` 只算得出「本次提交里的个人用户」，
+部门/角色成员的 id 要递归部门树、扫角色关系才能得出（一次保存变 N+1）。
+`INCR fs:acl:gen` 让所有用户的 key 一起换代，撤权对部门成员 / 多实例部署都立即收敛。
+
+### Task 20: 接口字段与 AI 可见性
+
+**Files:**
+- `app/api/v1/endpoints/fs.py`（`FileItem.team_space_id`、`FileListResponse.team_space_id`）
+- `app/api/v1/endpoints/fs_team.py`（`SpaceItem.can_manage` / `member_count` / `usage_bytes` / `file_count`）
+- `app/services/ai/tools/resource_catalog_tools.py`（`team_directories` + `prime_acl_snapshot`）
+- `app/services/ai/agent_prompts.py`（只读范围扩到 `data/team/`）
+
+**为什么**：模型被问「我的目录有哪些」时答案完全来自 `list_accessible_directories`；
+不返回团队空间，模型就不知道它的存在，只会盲猜路径或答「你没有团队空间」。
+
+### Task 21: 前端收尾
+
+**Files:**
+- `frontend/src/views/WorkspaceManage.vue`（回收站语义覆盖团队 `.trash`；地址栏 ref/path 分流；
+  右键补「复制到我的目录」；`scope=team` 搜索；删除文案区分团队回收站；列表徽标）
+- `frontend/src/components/workspace/TeamSpaceTree.vue`（空间内子目录按需展开；`按目录` 中性态；
+  菜单按 `can_manage`）
+- `frontend/src/utils/workspaceActionEntries.ts`（团队分享专门 hint）
+
+### Task 22: 全量验证
+
+```bash
+pytest tests/utils/test_fs_access_team.py tests/utils/test_fs_ref.py \
+       tests/services/test_fs_share_policy.py tests/api/v1/test_fs_team_*.py \
+       tests/api/v1/test_fs_ref_api.py tests/ai/test_team_space_catalog.py \
+       tests/ai/runtime/test_workspace_team_acl.py tests/ai/tools/test_team_space_acl_tools.py -q
+pytest --confcutdir=tests/frontend tests/frontend/ -q
+cd frontend && node ./node_modules/vue-tsc/bin/vue-tsc.js -b
+```
+
+Expected：后端 **298 passed**；前端 **5996 passed / 1 skipped**；`vue-tsc` exit 0。

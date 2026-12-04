@@ -32,10 +32,36 @@ logger = logging.getLogger(__name__)
 
 FS_ACL_CACHE_PREFIX = "fs:acl:"
 FS_ACL_CACHE_TTL_SECONDS = 60
+#: 全局快照版本号：任何授权/停用/删除都 `INCR` 它，缓存 key 因此整体换代。
+#:
+#: 为什么需要它：`invalidate_acl_snapshot()` 只拿得到「本次提交涉及的个人用户」，
+#: 但一条授权可能命中整个部门 / 角色——那些人是谁要递归部门树、扫角色关系才能算出来。
+#: 版本号让一次 INCR 就作废所有用户（含部门/角色成员、其他实例上的缓存），
+#: 把「撤权后最迟 60s 才能收敛」压到「下一次请求就重算」。
+FS_ACL_CACHE_VERSION_KEY = "fs:acl:gen"
 
 
-def acl_cache_key(user_id: int | str) -> str:
-    return f"{FS_ACL_CACHE_PREFIX}{user_id}"
+async def current_acl_version(redis=None) -> int:
+    """当前快照版本；Redis 不可用时返回 0（此时也没有缓存可言）。"""
+    if redis is None:
+        try:
+            redis = await get_redis()
+        except Exception:
+            return 0
+    if redis is None:
+        return 0
+    try:
+        raw = await redis.get(FS_ACL_CACHE_VERSION_KEY)
+    except Exception:
+        return 0
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def acl_cache_key(user_id: int | str, version: int = 0) -> str:
+    return f"{FS_ACL_CACHE_PREFIX}{int(version)}:{user_id}"
 
 
 def _user_id_of(user_info: dict[str, Any] | None) -> int | None:
@@ -118,11 +144,13 @@ async def build_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None)
         except ValueError:
             # 库里被人手工写入非法 rel_path（含 `..` 或超长）时，`normalize_rel_path` 会抛
             # ValueError。不能让一行坏数据把这名用户的**整份快照**算崩（那等于他的工作空间
-            # 全打不开），退化成「这个空间不给他任何权限」，其余空间照常。
+            # 全打不开），也不能把 owner 一起丢掉：owner 若没有条目，`split_team_path()`
+            # 恒返回 None，他会锁在自己的空间外，而修授权又得先知道那条坏 rel_path。
+            # 所以这里只丢掉「成员授权」，所有者条目照常在下面补上。
             logger.warning(
-                "[fs_acl] 空间 %s 的授权行非法，已跳过该空间", space.id, exc_info=True
+                "[fs_acl] 空间 %s 的授权行非法，已跳过该空间的成员授权", space.id, exc_info=True
             )
-            continue
+            expanded = {}
         if own:
             # 所有者恒可读写整空间：否则一次误授权就能把空间锁死，只能进数据库救
             expanded[""] = PERMISSION_WRITE
@@ -146,11 +174,12 @@ async def load_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None) 
     if user_id is None:
         return {"spaces": {}}
 
-    key = acl_cache_key(user_id)
     try:
         redis = await get_redis()
     except Exception:
         redis = None
+
+    key = acl_cache_key(user_id, await current_acl_version(redis))
 
     if redis is not None:
         try:
@@ -170,11 +199,15 @@ async def load_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None) 
     return snapshot
 
 
-async def invalidate_acl_snapshot(user_ids: Iterable[int | None]) -> None:
-    """授权变更后主动失效，避免「加了权限以为没生效、反复刷新」。"""
-    keys = [acl_cache_key(uid) for uid in user_ids if uid not in (None, "")]
-    if not keys:
-        return
+async def invalidate_acl_snapshot(user_ids: Iterable[int | None] | None = None) -> None:
+    """授权变更后主动失效。
+
+    两步一起做，缺一不可：
+
+    1. 删掉传入用户**当前版本**的缓存 key（快路径，立刻让这些人重算）；
+    2. `INCR` 全局版本号——部门 / 角色成员的 id 这里算不出来，版本一变他们的 key
+       也整体失配；多实例部署下其余实例同样在下一次请求时收敛，不再等 60s TTL。
+    """
     try:
         redis = await get_redis()
     except Exception:
@@ -182,9 +215,17 @@ async def invalidate_acl_snapshot(user_ids: Iterable[int | None]) -> None:
     if redis is None:
         return
     try:
-        await redis.delete(*keys)
+        version = await current_acl_version(redis)
+        keys = [
+            acl_cache_key(uid, version)
+            for uid in (user_ids or [])
+            if uid not in (None, "")
+        ]
+        if keys:
+            await redis.delete(*keys)
+        await redis.incr(FS_ACL_CACHE_VERSION_KEY)
     except Exception:
-        logger.warning("[fs_acl] invalidate failed: %s", keys, exc_info=True)
+        logger.warning("[fs_acl] invalidate failed", exc_info=True)
 
 
 async def prime_acl_snapshot(user_info: dict[str, Any] | None) -> dict[str, Any]:

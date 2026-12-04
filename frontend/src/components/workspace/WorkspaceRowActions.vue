@@ -140,6 +140,7 @@ export type ManageRowActionKey =
   | "copy-to-workspace"
   | "download-zip"
   | "ask-ai"
+  | "grant-directory"
 
 export interface ManageRowActionEntry extends Omit<WorkspaceActionEntry, "key"> {
   key: ManageRowActionKey
@@ -161,6 +162,8 @@ interface RowItem {
   is_public?: boolean
   is_user_workspace?: boolean
   readonly?: boolean
+  /** 团队空间条目所属空间 id（分享菜单据此给专门文案）。 */
+  team_space_id?: string | null
 }
 
 const props = withDefaults(
@@ -185,6 +188,14 @@ const props = withDefaults(
      * 「下载再上传」。默认 false，其它调用方（聊天抽屉）的菜单一条都不变。
      */
     allowCopyToWorkspace?: boolean
+    /**
+     * 额外给出「授权此目录」入口，只对目录生效。
+     *
+     * 团队空间的授权是按目录配的，管理员授权最自然的落点就是这个目录自己的 `⋯` 菜单
+     * ——而不是工具栏上一颗要「先导航到这里才能点」的按钮。页面只在「当前用户是该空间
+     * 所有者」时传 true，普通成员与平台管理员都看不到。
+     */
+    allowGrantDirectory?: boolean
   }>(),
   {
     inTrash: false,
@@ -194,6 +205,7 @@ const props = withDefaults(
     canManage: true,
     userWorkspaceRoot: "",
     allowCopyToWorkspace: false,
+    allowGrantDirectory: false,
   },
 )
 
@@ -205,6 +217,7 @@ const emit = defineEmits<{
   (e: "share", item: RowItem): void
   (e: "copy-and-share", item: RowItem): void
   (e: "copy-to-workspace", item: RowItem): void
+  (e: "grant-directory", item: RowItem): void
   (e: "ask-ai", item: RowItem): void
   (e: "move", item: RowItem): void
   (e: "rename", item: RowItem): void
@@ -257,6 +270,7 @@ const entries = computed<ManageRowActionEntry[]>(() => {
       isTrashRoot: props.isTrashRoot,
       isSystemProtected: props.isSystemProtected,
       canManage: props.canManage && !props.isSystemProtected,
+      teamSpaceId: props.item.team_space_id ?? null,
     }),
   )
 
@@ -280,6 +294,10 @@ const entries = computed<ManageRowActionEntry[]>(() => {
 
   for (const item of base) {
     result.push(item)
+    // 团队目录紧跟「打开目录」提供「授权此目录」（仅空间所有者，页面用 allowGrantDirectory 控制）
+    if (item.key === "open-dir" && props.item.is_dir && props.allowGrantDirectory) {
+      result.push({ key: "grant-directory", label: "授权此目录", icon: "🔑" })
+    }
     // 目录紧跟「打开目录」提供「打包下载」（排除回收站根与回收站子树）
     if (item.key === "open-dir" && props.item.is_dir && !props.inTrash && !props.isTrashRoot) {
       result.push({ key: "download-zip", label: "打包下载", icon: "📦" })
@@ -388,6 +406,9 @@ const run = (key: ManageRowActionKey) => {
       break
     case "ask-ai":
       emit("ask-ai", props.item)
+      break
+    case "grant-directory":
+      emit("grant-directory", props.item)
       break
     case "copy-path":
       emit("copy-path", props.item)

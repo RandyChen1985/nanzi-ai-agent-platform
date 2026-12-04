@@ -496,6 +496,14 @@ def get_public_access_roots(base: str | None = None) -> list[str]:
 
 
 TEAM_ROOT_DIR_NAME = "team"
+#: 团队空间回收站目录名（`<data>/team/<slug>/.trash`）。
+#: 只有所有者 / 平台管理员能看能还原（规格 §7），因此它必须在判定层收口，
+#: 不能只靠「列表里不渲染」——成员直接拼路径仍会走 `is_team_path_allowed`。
+TEAM_TRASH_DIR_NAME = ".trash"
+
+
+def _is_team_trash_rel(rel: str) -> bool:
+    return rel == TEAM_TRASH_DIR_NAME or rel.startswith(TEAM_TRASH_DIR_NAME + "/")
 
 
 def get_team_root(base: str | None = None) -> str:
@@ -564,6 +572,11 @@ def _team_permission(path: str, user_info: dict[str, Any] | None) -> str | None:
     # 一次误授权就能把空间锁死，只能进数据库救。
     if entry.get("owner"):
         return "write"
+    # 团队回收站只对所有者 / 管理员开放（规格 §7「仅 owner/admin 可见可还原」）。
+    # 根上的 write 授权会按前缀覆盖 `.trash`；不在判定层拦，成员直接拼
+    # `.../team/<slug>/.trash` 就能列出、预览甚至下载别人删掉的文件。
+    if _is_team_trash_rel(rel):
+        return None
     return effective_permission(entry.get("prefixes") or {}, rel)
 
 
@@ -610,13 +623,31 @@ def is_team_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
     if not hit:
         return False
     space_id, rel = hit
+    entry = _team_spaces_acl(user_info).get(space_id) or {}
+    # 回收站只给所有者（管理员已在函数开头的 `is_fs_admin` 分支放行）。
+    # 否则「能进空间根 / 能写全空间」的成员可以直接拼路径看到别人的删除项。
+    if _is_team_trash_rel(rel) and not entry.get("owner"):
+        return False
     if _team_permission(normalized, user_info) is not None:
         return True
-    entry = _team_spaces_acl(user_info).get(space_id) or {}
     # 所有者恒可读写整空间，其祖先目录自然也放行
     if entry.get("owner"):
         return True
     return _granted_prefix_ancestor(entry.get("prefixes") or {}, rel)
+
+
+def team_path_permission(path: str, user_info: dict[str, Any] | None) -> str | None:
+    """团队路径的**内容权限**：只有该路径本身被授权覆盖才返回 read/write。
+
+    与 `is_team_path_allowed()`（可进入语义，祖先目录也放行）刻意分开：列表项徽标
+    用这个函数，否则「只授权 /docs」的成员会看到父目录标成只读，点进去却发现文件读不到。
+    """
+    if is_fs_admin(user_info):
+        return "write"
+    normalized = normalize_fs_path(path)
+    if not normalized:
+        return None
+    return _team_permission(normalized, user_info)
 
 
 def is_team_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
@@ -747,6 +778,16 @@ def resolve_parent_path(current_path: str, user_info: dict[str, Any] | None) -> 
 
     allowed_roots = get_allowed_fs_roots(user_info)
     if normalized in allowed_roots:
+        return None
+
+    # 团队空间根（`<data>/team/<slug>`）视为一级根：它的上一级 `<data>/team` 只是所有
+    # 空间的容器，既没有浏览价值（整片目录都会按未授权 403），`build_ref()` 也表达不出它，
+    # 会让地址栏被迫回退成绝对路径（§13.5 不变量 2）。空间管理统一走 team-spaces 接口。
+    if (
+        is_team_fs_path(normalized)
+        and normalized != get_team_root()
+        and os.path.dirname(normalized) == get_team_root()
+    ):
         return None
 
     parent = os.path.dirname(normalized)

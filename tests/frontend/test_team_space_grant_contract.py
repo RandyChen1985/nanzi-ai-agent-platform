@@ -41,6 +41,7 @@ pytestmark = pytest.mark.no_infrastructure
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENT = ROOT / "frontend/src/components/workspace/TeamSpaceGrantDrawer.vue"
 API = ROOT / "frontend/src/api/fsTeam.ts"
+ROW_ACTIONS = ROOT / "frontend" / "src" / "components" / "workspace" / "WorkspaceRowActions.vue"
 TREE = ROOT / "frontend/src/components/workspace/TeamSpaceTree.vue"
 VIEW = ROOT / "frontend/src/views/WorkspaceManage.vue"
 
@@ -300,50 +301,76 @@ def test_grant_rows_show_target_name_with_placeholder_fallback():
     assert 'v-model="grant.include_children"' in text
 
 
-def test_directory_level_grant_entry_exists_and_is_owner_gated():
-    """I2：子目录授权必须有入口，且只对空间所有者出现（菜单项或按钮都行）。"""
+def test_directory_level_grant_entry_lives_in_the_row_menu():
+    """I2：子目录授权的入口在**目录行自己的 ⋯ 菜单**里，且只对空间所有者出现。
+
+    为什么不是工具栏按钮：授权是「对某个目录」的动作，按钮却只能对「当前所在目录」生效，
+    用户得先导航进去再点，等于把动作和对象拆开了。放到那一行的菜单里，对象就是这一行，
+    工具栏也不用再挤第五颗按钮。
+    """
     view = _read(VIEW)
+    row = _read(ROW_ACTIONS)
 
-    # 工具栏「授权此目录」：同一个 <button> 上带 canManageTeamSpace（= is_owner）守卫
-    marker = view.index("授权此目录")
-    block_start = view.rindex("<button", 0, marker)
-    button_block = view[block_start:marker]
-    assert 'v-if="canManageTeamSpace"' in button_block
-    assert '@click="openGrantDrawer"' in button_block
+    # 行菜单：目录 + 所有者才追加「授权此目录」，位置紧跟「打开目录」
+    assert "allowGrantDirectory?: boolean" in row
+    assert '(e: "grant-directory", item: RowItem): void' in row
+    assert 'result.push({ key: "grant-directory", label: "授权此目录", icon: "🔑" })' in row
+    grant_push = row.split('result.push({ key: "grant-directory"', 1)[0]
+    assert 'item.key === "open-dir" && props.item.is_dir && props.allowGrantDirectory' in (
+        grant_push.rsplit("if (", 1)[1]
+    ), "「授权此目录」必须只对目录、且由 allowGrantDirectory 控制"
 
-    # 打开时目标 = 当前相对目录（空串就是空间根），不是写死的 ""
-    open_body = view.split("const openGrantDrawer = () => {", 1)[1].split("\n}", 1)[0]
-    assert "openGrantDrawerFor(activeTeamSpace.value, activeTeamRelPath.value)" in open_body
+    # 页面：三处 WorkspaceRowActions 都接上，且由 canGrantDirectory 收紧到 is_owner + 目录 + 非回收站
+    assert view.count(':allow-grant-directory="canGrantDirectory(item)"') == 3
+    assert view.count('@grant-directory="askGrantDirectory"') == 3
+    can_grant = view.split("const canGrantDirectory = (item: FsItem): boolean =>", 1)[1].split("\n\n", 1)[0]
+    assert "canManageTeamSpace.value" in can_grant
+    assert "item.is_dir" in can_grant
+    assert "!inTrash.value" in can_grant
+
+    # 目标 = 那一行目录自己：从条目 ref 切相对路径，切不到才回退按空间根相减
+    rel_body = view.split("const teamRelPathOfItem = (item: FsItem): string => {", 1)[1].split("\n}", 1)[0]
+    assert "item.ref" in rel_body
+    assert "slice(`team/${spaceId}`.length)" in rel_body
+    ask_body = view.split("const askGrantDirectory = (item: FsItem): void => {", 1)[1].split("\n}", 1)[0]
+    assert "openGrantDrawerFor(activeTeamSpace.value, teamRelPathOfItem(item))" in ask_body
+
+    # 工具栏不再有第五颗按钮（对象与动作分离，已移入行菜单）
+    assert 'aria-label="授权此目录"' not in view
 
     # 左栏空间行的「授权」仍授权空间根
     assert 'openGrantDrawerFor(space, "")' in _handle_space_action_body()
 
 
-def test_grant_entry_only_for_owner():
-    """入口只对 `is_owner` 出现：平台管理员在别人的空间里也不显示。
+def test_grant_entry_only_for_manager():
+    """入口只对 `can_manage` 出现（owner 或平台管理员，由后端下发）。
 
-    后端 `_assert_space_admin` 已经放行 owner 或 admin，前端多给入口只会让人以为
-    「有管理权限 = 有内容权限」。
+    早期版本按 `is_owner` 收敛，理由是「管理员有管理权限 ≠ 有内容权限」。但那让
+    后端刻意保留的管理员兜底（改授权、还原团队回收站、改名/停用）在 UI 上完全不可达，
+    「成员删错东西找管理员救」在界面上是断的。现在改由后端下发 `can_manage`
+    （`is_owner or is_fs_admin`）：前端不再自己猜角色，也不把「能管」误当成「能写」——
+    内容权限仍只看 `my_permission`。
     """
     text = _read(VIEW)
     tree = _read(TREE)
     body = _can_manage_team_space_body()
 
     assert "canManageTeamSpace" in text
-    assert ".is_owner === true" in body
-    # 不按平台管理员角色判断：入口显隐只看 is_owner
+    assert ".can_manage === true" in body
+    # 前端不自己判管理员角色：显隐只看后端下发的 can_manage
     assert 'scope.value === "admin_all"' not in body
     assert "isAdmin" not in body
-    # 冻结点也再兜一道 is_owner（模板之外的第二道闸）
+    # 冻结点也再兜一道 can_manage（模板之外的第二道闸）
     open_grant_for = text.split("function openGrantDrawerFor(", 1)[1].split("\n}", 1)[0]
-    assert "space.is_owner !== true" in open_grant_for
-    # 菜单项本身只在 is_owner 时追加「授权 / 编辑 / 删除」
-    assert "space.is_owner === true" in tree
+    assert "space.can_manage !== true" in open_grant_for
+    # 菜单项本身只在 can_manage 时追加「授权 / 编辑 / 删除」
+    assert "space.can_manage === true" in tree
     assert "'grant'" in tree and "'授权'" in tree
     # 页面接住 space-action 并落到同一个抽屉
     assert '@space-action="handleSpaceAction"' in text
     assert "handleSpaceAction" in text
-    assert "const openGrantDrawer" in text
+    # 工具栏按钮已移除，入口在目录行菜单里（见 test_directory_level_grant_entry_lives_in_the_row_menu）
+    assert "const askGrantDirectory" in text
 
 
 def test_public_entries_come_from_backend_and_feed_both_trees():

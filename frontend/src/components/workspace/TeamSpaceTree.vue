@@ -27,7 +27,21 @@
 <template>
   <nav class="flex flex-col gap-3 text-[12.5px]" aria-label="工作空间目录">
     <div v-if="mineLinks.length">
-      <p class="px-2 pb-1 text-[11px] font-bold uppercase tracking-wide text-gray-400">我的</p>
+      <button
+        type="button"
+        class="group/head flex w-full items-center gap-1 rounded-md px-2 pb-1 text-left text-[11px] font-bold uppercase tracking-wide text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+        :aria-expanded="!collapsedGroups.mine"
+        aria-controls="tree-group-mine"
+        @click="toggleGroup('mine')"
+      >
+        <svg
+          class="h-3 w-3 shrink-0 transition-transform duration-150"
+          :class="collapsedGroups.mine ? '-rotate-90' : ''"
+          viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"
+        ><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" /></svg>
+        我的
+      </button>
+      <div v-show="!collapsedGroups.mine" id="tree-group-mine">
       <button
         v-for="item in mineLinks"
         :key="item.key"
@@ -40,17 +54,32 @@
         <span aria-hidden="true">{{ item.icon }}</span>
         <span class="truncate">{{ item.label }}</span>
       </button>
+      </div>
     </div>
 
     <div v-if="showPublicGroup">
-      <p
+      <div
         class="flex items-center gap-1 px-2 pb-1 text-[11px] font-bold uppercase tracking-wide text-gray-400"
       >
-        公共资源
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-gray-600 dark:hover:text-gray-200"
+          :aria-expanded="!collapsedGroups.public"
+          aria-controls="tree-group-public"
+          @click="toggleGroup('public')"
+        >
+          <svg
+            class="h-3 w-3 shrink-0 transition-transform duration-150"
+            :class="collapsedGroups.public ? '-rotate-90' : ''"
+            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"
+          ><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" /></svg>
+          公共资源
+        </button>
         <span
-          class="rounded-full border border-sky-300 bg-sky-50 px-1 text-[9px] font-semibold text-sky-700 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300"
+          class="shrink-0 rounded-full border border-sky-300 bg-sky-50 px-1 text-[9px] font-semibold text-sky-700 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300"
         >只读</span>
-      </p>
+      </div>
+      <div v-show="!collapsedGroups.public" id="tree-group-public">
       <button
         v-for="item in publicLinks"
         :key="item.key"
@@ -63,13 +92,27 @@
         <span aria-hidden="true">{{ item.icon }}</span>
         <span class="truncate">{{ item.label }}</span>
       </button>
+      </div>
     </div>
 
     <div>
       <p
         class="flex items-center justify-between px-2 pb-1 text-[11px] font-bold uppercase tracking-wide text-gray-400"
       >
-        <span>团队空间</span>
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-gray-600 dark:hover:text-gray-200"
+          :aria-expanded="!collapsedGroups.team"
+          aria-controls="tree-group-team"
+          @click="toggleGroup('team')"
+        >
+          <svg
+            class="h-3 w-3 shrink-0 transition-transform duration-150"
+            :class="collapsedGroups.team ? '-rotate-90' : ''"
+            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"
+          ><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" /></svg>
+          团队空间
+        </button>
         <button
           type="button"
           class="text-[11px] font-semibold text-primary"
@@ -79,6 +122,7 @@
           ＋ 新建
         </button>
       </p>
+      <div v-show="!collapsedGroups.team" id="tree-group-team">
       <p v-if="!spaces.length" class="px-2 py-1.5 text-[11.5px] text-gray-400">
         还没有可访问的团队空间
       </p>
@@ -86,36 +130,86 @@
       <div
         v-for="space in spaces"
         :key="space.id"
-        class="group flex items-center rounded-lg"
-        :class="spaceRowClass(space)"
-        @contextmenu.prevent="openSpaceMenu(space, $event)"
+        class="rounded-lg"
       >
-        <button
-          type="button"
-          class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
-          :aria-current="space.id === activeSpaceId ? 'page' : undefined"
-          @click="emit('open-space', space)"
+        <div
+          class="group flex items-center rounded-lg"
+          :class="spaceRowClass(space)"
+          @contextmenu.prevent="openSpaceMenu(space, $event)"
         >
-          <span aria-hidden="true">🗂</span>
-          <span class="min-w-0 flex-1 truncate">{{ space.name }}</span>
-          <span
-            class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
-            :class="permissionClass(space)"
-            :title="permissionHint(space)"
-          >{{ permissionLabel(space) }}</span>
-        </button>
-        <!-- 触屏没有右键：md 以下常显，md 及以上 hover / 聚焦时才出现 -->
-        <button
-          type="button"
-          class="mr-0.5 shrink-0 rounded-md p-1 text-gray-400 transition-opacity hover:bg-gray-200 hover:text-gray-700 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 dark:hover:bg-gray-700 dark:hover:text-gray-200"
-          :title="`${space.name} 的操作菜单`"
-          :aria-label="`${space.name} 的操作菜单`"
-          aria-haspopup="menu"
-          :aria-expanded="spaceMenu?.space.id === space.id ? 'true' : 'false'"
-          @click.stop="toggleSpaceMenu(space, $event)"
+          <!-- 按需展开空间内子目录：目录级授权的主场景是「某个子目录给了谁」，
+               树上必须能展开到那一层，否则权限徽标只停在空间根。 -->
+          <button
+            v-if="loadSpaceChildren"
+            type="button"
+            class="ml-1 shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"
+            :aria-expanded="!!expandedSpaces[space.id]"
+            :aria-label="`${expandedSpaces[space.id] ? '收起' : '展开'} ${space.name} 的子目录`"
+            :title="expandedSpaces[space.id] ? '收起子目录' : '展开子目录'"
+            @click.stop="toggleSpace(space)"
+          >
+            <svg
+              class="h-3 w-3 transition-transform duration-150"
+              :class="expandedSpaces[space.id] ? 'rotate-90' : ''"
+              viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"
+            ><path stroke-linecap="round" stroke-linejoin="round" d="m9 6 6 6-6 6" /></svg>
+          </button>
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+            :aria-current="space.id === activeSpaceId ? 'page' : undefined"
+            @click="emit('open-space', space)"
+          >
+            <span aria-hidden="true">🗂</span>
+            <span class="min-w-0 flex-1 truncate">{{ space.name }}</span>
+            <span
+              class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
+              :class="permissionClass(space)"
+              :title="permissionHint(space)"
+            >{{ permissionLabel(space) }}</span>
+          </button>
+          <!-- 触屏没有右键：md 以下常显，md 及以上 hover / 聚焦时才出现 -->
+          <button
+            type="button"
+            class="mr-0.5 shrink-0 rounded-md p-1 text-gray-400 transition-opacity hover:bg-gray-200 hover:text-gray-700 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 dark:hover:bg-gray-700 dark:hover:text-gray-200"
+            :title="`${space.name} 的操作菜单`"
+            :aria-label="`${space.name} 的操作菜单`"
+            aria-haspopup="menu"
+            :aria-expanded="spaceMenu?.space.id === space.id ? 'true' : 'false'"
+            @click.stop="toggleSpaceMenu(space, $event)"
+          >
+            <span aria-hidden="true">⋯</span>
+          </button>
+        </div>
+        <div
+          v-show="expandedSpaces[space.id]"
+          class="ml-5 flex flex-col border-l border-gray-200 pl-1 dark:border-gray-700"
         >
-          <span aria-hidden="true">⋯</span>
-        </button>
+          <p v-if="loadingSpaces[space.id]" class="px-2 py-1 text-[11px] text-gray-400">加载中…</p>
+          <p
+            v-else-if="!(childrenBySpace[space.id] || []).length"
+            class="px-2 py-1 text-[11px] text-gray-400"
+          >没有可访问的子目录</p>
+          <button
+            v-for="child in (childrenBySpace[space.id] || [])"
+            :key="child.path"
+            type="button"
+            class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[12px] text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+            :title="child.my_permission ? `我在该目录：${child.my_permission === 'write' ? '可编辑' : '只读'}` : '仅可进入（按目录授权）'"
+            @click="emit('navigate', child.path)"
+          >
+            <span aria-hidden="true">📁</span>
+            <span class="min-w-0 flex-1 truncate">{{ child.name }}</span>
+            <span
+              v-if="child.my_permission"
+              class="shrink-0 rounded-full border px-1 py-0.5 text-[9px] font-semibold"
+              :class="child.my_permission === 'write'
+                ? 'border-primary/40 text-primary'
+                : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+            >{{ child.my_permission === 'write' ? '可编辑' : '只读' }}</span>
+          </button>
+        </div>
+      </div>
       </div>
     </div>
 
@@ -156,7 +250,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 import type { TeamSpace } from '@/api/fsTeam'
 
@@ -167,10 +261,65 @@ interface TreeLink {
   path: string
 }
 
+/**
+ * 三个分组都可折叠，状态存 localStorage（`workspace.tree.collapsed-groups`）。
+ *
+ * 存 localStorage 而不是后端 `/fs/browser-prefs`：这是「这台设备上我怎么看导航」的
+ * 本地偏好，跟账号无关；写后端会让同一账号在另一台机器上被同步成一样的折叠态。
+ * 存的是「已折叠的组名数组」而不是整张对象——以后加组时旧数据天然兼容（新组默认展开）。
+ */
+const COLLAPSED_GROUPS_STORAGE_KEY = 'workspace.tree.collapsed-groups'
+type TreeGroupKey = 'mine' | 'public' | 'team'
+
+const collapsedGroups = reactive<Record<TreeGroupKey, boolean>>({
+  mine: false,
+  public: false,
+  team: false,
+})
+
+function persistCollapsedGroups(): void {
+  try {
+    const collapsed = (Object.keys(collapsedGroups) as TreeGroupKey[]).filter(
+      (key) => collapsedGroups[key],
+    )
+    localStorage.setItem(COLLAPSED_GROUPS_STORAGE_KEY, JSON.stringify(collapsed))
+  } catch {
+    // 隐私模式 / 配额满：写不进去不影响本次会话内的折叠
+  }
+}
+
+function toggleGroup(key: TreeGroupKey): void {
+  collapsedGroups[key] = !collapsedGroups[key]
+  persistCollapsedGroups()
+}
+
+function restoreCollapsedGroups(): void {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_GROUPS_STORAGE_KEY)
+    if (!raw) return
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return
+    for (const key of Object.keys(collapsedGroups) as TreeGroupKey[]) {
+      collapsedGroups[key] = parsed.includes(key)
+    }
+  } catch {
+    // 坏数据当成没存过：导航可折叠是锦上添花，不该因为它打不开页面
+  }
+}
+
 /** 页面从后端取到的公共根条目；组件只负责渲染，不拼路径。 */
 export interface PublicEntry {
   name: string
   path: string
+}
+
+/** 空间内的一级子目录（展开时由页面按 `ref=team/<id>` 拉取）。 */
+export interface TeamSpaceChildEntry {
+  name: string
+  path: string
+  ref?: string | null
+  /** 该目录上的有效权限；祖先目录为 null（可进入但读不到内容）。 */
+  my_permission?: string | null
 }
 
 /** 团队空间行的管理动作；页面据此弹各自的框（改名 / 删除 / 授权）。 */
@@ -205,6 +354,13 @@ const props = defineProps<{
   spaces: TeamSpace[]
   /** 当前打开的团队空间 id，用于高亮。 */
   activeSpaceId?: string
+  /**
+   * 展开空间时按需加载子目录。
+   *
+   * 组件本身不直接发请求（保持可 SSR / 零网络依赖），由页面注入。不传时整棵树
+   * 只有空间一层——旧部署或不需要展开的场景行为不变。
+   */
+  loadSpaceChildren?: (space: TeamSpace) => Promise<TeamSpaceChildEntry[]>
 }>()
 
 const emit = defineEmits<{
@@ -254,19 +410,26 @@ function permissionState(space: TeamSpace): 'write' | 'read' | 'unknown' {
   return 'unknown'
 }
 
-/** 徽标文案只认 `my_permission`：没有 write 不猜只读，缺失就如实说未知。 */
+/**
+ * 徽标文案只认 `my_permission`。
+ *
+ * `null` 的语义是「空间根没有直接授权，只有某些子目录被授权」（后端刻意不下发 read），
+ * 不能显示成「未知」——那会让用户以为权限系统坏了；也不能显示成「只读」——那会让人
+ * 以为兄弟目录也能看。
+ */
 function permissionLabel(space: TeamSpace): string {
   const state = permissionState(space)
   if (state === 'write') return '可编辑'
   if (state === 'read') return '只读'
-  return '未知'
+  return '按目录'
 }
 
-/** 未知态悬停说明：讲清是「后端没给权限」而不是「你没有权限」。 */
 function permissionHint(space: TeamSpace): string {
   const state = permissionState(space)
-  if (state === 'unknown') return '权限未知：后端未下发 my_permission，无法判断能否编辑'
-  return `我在该空间的权限：${permissionLabel(space)}`
+  if (state === 'unknown') {
+    return '空间根未直接授权：可进入空间后查看被授权给你的目录（只读或可编辑）'
+  }
+  return `我在该空间根目录的权限：${permissionLabel(space)}`
 }
 
 function permissionClass(space: TeamSpace): string {
@@ -287,6 +450,32 @@ function spaceRowClass(space: TeamSpace): string {
     : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
 }
 
+/* ---------------- 空间内子目录展开 ---------------- */
+
+const expandedSpaces = reactive<Record<string, boolean>>({})
+const childrenBySpace = reactive<Record<string, TeamSpaceChildEntry[]>>({})
+const loadingSpaces = reactive<Record<string, boolean>>({})
+
+/** 首次展开时才请求：目录可能很多，不能一进页面就把每个空间都拉一遍。 */
+async function toggleSpace(space: TeamSpace) {
+  if (!props.loadSpaceChildren) return
+  if (expandedSpaces[space.id]) {
+    expandedSpaces[space.id] = false
+    return
+  }
+  if (!childrenBySpace[space.id]) {
+    loadingSpaces[space.id] = true
+    try {
+      childrenBySpace[space.id] = await props.loadSpaceChildren(space)
+    } catch {
+      childrenBySpace[space.id] = []
+    } finally {
+      loadingSpaces[space.id] = false
+    }
+  }
+  expandedSpaces[space.id] = true
+}
+
 /* ---------------- 团队空间行菜单 ---------------- */
 
 const MENU_WIDTH = 160
@@ -304,7 +493,8 @@ const menuRef = ref<HTMLElement | null>(null)
  */
 function spaceMenuActionsFor(space: TeamSpace): SpaceMenuEntry[] {
   const entries: SpaceMenuEntry[] = [{ key: 'open', label: '打开', icon: '↗' }]
-  if (space.is_owner === true) {
+  // `can_manage` = owner 或平台管理员，由后端下发：管理员在别人的空间里也要有兜底入口。
+  if (space.can_manage === true) {
     entries.push({ key: 'grant', label: '授权', icon: '🔑' })
     entries.push({ key: 'rename', label: '编辑（改名）', icon: '✏️' })
     entries.push({ key: 'delete', label: '删除', icon: '🗑', danger: true })
@@ -412,6 +602,7 @@ const onViewportScroll = (event: Event) => {
 }
 
 onMounted(() => {
+  restoreCollapsedGroups()
   document.addEventListener('click', onDocumentClick)
   document.addEventListener('keydown', onDocumentKeydown)
   window.addEventListener('scroll', onViewportScroll, true)

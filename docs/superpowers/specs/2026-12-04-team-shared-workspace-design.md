@@ -40,6 +40,13 @@
 - 空间配额、审计报表、跨空间移动、审批流。
 - 用户自建目录即自动成为子空间（空间只有一层，子目录没有独立身份）。
 
+**草案之外、本期一并做了的两项**（属于把流程补完整，不是范围蔓延，此处登记以免「非目标」清单失真）：
+
+- `DELETE /fs/team-spaces/{id}` 软删除（`status=0` + 目录移入 `data/team/.deleted/` + 释放 slug）；
+- `GET /fs/team-spaces/{id}/grant-candidates`（授权对象候选：用户搜索 / 部门树 / 角色）。
+  用户候选**要求 q ≥ 2 字符且只做前缀匹配**——任何登录用户都能建空间并调它，
+  不做下限就等于开放全公司通讯录枚举。
+
 ## 4. 已确认的关键决策
 
 | 决策 | 结论 | 理由 |
@@ -71,7 +78,7 @@
 | --- | --- | --- |
 | `id` | BIGINT PK AUTO | |
 | `space_id` | VARCHAR(36) | 归属空间，索引 |
-| `rel_path` | VARCHAR(1024) | 相对空间根，`''` = 整个空间 |
+| `rel_path` | VARCHAR(512) | 相对空间根，`''` = 整个空间（**512 而非 1024**：唯一键把整列编进索引，utf8mb4 下 1024×4=4096 字节会撞 InnoDB 3072 上限，建表直接 Error 1071） |
 | `target_type` | VARCHAR(16) | `user` / `dept` / `role` |
 | `target_id` | BIGINT | 用户 id / 部门 id / 角色 id |
 | `include_children` | TINYINT(1) | 仅 `dept`：是否含下级部门（按 `ai_agent_departments.path` 前缀匹配） |
@@ -80,7 +87,7 @@
 | `created_at` / `updated_at` | DATETIME | |
 
 唯一键：`(space_id, rel_path, target_type, target_id)` —— 同一目录同一对象只有一条，改权限走 UPDATE。
-索引：`idx_fs_grants_space(space_id)`、`idx_fs_grants_target(target_type, target_id)`。
+索引：`idx_fs_share_grants_space(space_id)`、`idx_fs_share_grants_target(target_type, target_id)`（与表名同前缀，避免与 `ai_agent_*` 系索引混淆）。
 
 ### 5.3 位次约定
 
@@ -101,7 +108,12 @@
 }
 ```
 
-缓存：Redis `fs:acl:{user_id}`，TTL 60s；**授权增删改时主动 `DEL`**，不靠过期。
+缓存：Redis `fs:acl:{version}:{user_id}`，TTL 60s；**授权增删改时主动 `DEL` + `INCR` 全局版本号**，不靠过期。
+
+版本号（`fs:acl:gen`）是必需的：一次授权可能命中整个部门 / 角色，那些人的 user_id
+要在保存时递归部门树、扫角色关系才能算出来（一次保存变 N+1）。`INCR` 让**所有**用户的
+key 一起换代，撤权/停用对部门成员、角色成员、以及多实例部署下的其他实例都做到
+「下一次请求即收敛」，而不是等 60s。
 失效降级：Redis 不可用时直接查库（与 `AuthService` 现有降级策略一致）。
 
 ### 6.2 匹配规则
@@ -154,7 +166,12 @@
 | 虚拟根（授权根汇总） | `get_allowed_fs_roots()` 追加团队可读根，否则文件选择器 / 聊天抽屉选不到团队文件 |
 | 公共资源视图 | `_list_public_root_entries()` 不动，`team` 不得出现在「公共资源」 |
 | 搜索 | 新增 `scope=team`，只在当前空间的可读前缀内搜；`scope=public` 的硬校验不变 |
-| 分享 | 拒绝创建链接，提示"团队空间暂不支持链接分享，可先复制到我的目录" |
+| 分享 | 拒绝创建链接，提示「团队空间暂不支持链接分享，可先复制到我的目录」——后端 `create_share` 专门判团队路径给出该文案，前端分享菜单置灰并给同义 hint |
+| AI 写入 | 一期**全角色**只读（含 owner 与管理员）：`is_runtime_path_writable` 不放行，`write_file` 命中团队路径直接拒；提示词与 `list_accessible_directories` 的 `team_directories` 同步声明只读 |
+| 递归读取 | 一切**递归**入口（`batch-download`、AI `search_text`、原生 Glob/Grep 回退）必须用严格口径 `is_runtime_path_allowed`（只认「该路径本身被授权」），**不得**复用 `is_team_path_allowed` 的「可进入」语义——后者会为授权前缀的祖先目录放行，等于把未授权兄弟目录/整个 `data/team` 交出去 |
+| 团队回收站 | `<space>/.trash` 在**判定层**就只放行 owner/admin（`_team_permission` 对它返回 `None`、`is_team_path_allowed` 直接拒），不能只靠「列表里不追加」。成员手拼路径必须 403 |
+| 空间根父级 | `<data>/team/<slug>` 视为一级根：`resolve_parent_path` 返回 `None`，避免「上一级」落到表达不成 ref 的 `<data>/team` 而把绝对路径写回地址栏 |
+| 软删除释放 slug | 删除时 slug 改写为 `<slug>~d<epoch>`（对外响应仍报原始 slug），否则同名空间永远建不回来 |
 | 移动 | 空间内移动走 `write`；跨空间 / 移出空间一律 403（与公共目录"禁止移动"同口径，避免绕过授权） |
 | AI | `is_runtime_path_allowed` 放行有授权的团队路径；`is_runtime_path_writable` 不放行（一期）。提示词同步告知"团队空间只读" |
 | 管理员视图 | `scope=admin_all` 下可浏览全部空间，与浏览全部 `data` 一致 |
@@ -175,6 +192,19 @@
 `/fs/list` 增加返回字段 `team_space_id` / `my_permission`（`read`/`write`/`none`），
 前端据此渲染行徽标与可用菜单，不再靠 `readonly` 布尔值反推。
 
+**实际落地口径**（与上文草案的差异都已固化在实现里）：
+
+| 字段 | 实际取值 | 说明 |
+| --- | --- | --- |
+| `FileItem.my_permission` | `read` / `write` / `null` | 只用 `team_path_permission()`（该路径本身被授权覆盖）；**祖先目录（可进入但读不到内容）一律 `null`**，不标成 `read` |
+| `FileItem.team_space_id` | space_id / `null` | 非团队路径为 `null`；前端据此渲染空间徽标与「团队不支持链接分享」的专门文案 |
+| `FileListResponse.team_space_id` | space_id / `null` | 当前目录所属空间 |
+| `SpaceItem.can_manage` | bool | `is_owner or is_fs_admin`，前端据此渲染授权/改名/删除入口 |
+| `SpaceItem.member_count` | int | owner + 被 user/dept/role 授权命中的去重用户数（批量算，不做 N+1） |
+| `SpaceItem.usage_bytes` / `file_count` | int | 空间磁盘用量（跳过点开头目录，不含回收站） |
+
+前端**不再自己判角色**：管理入口看 `can_manage`，内容权限看 `my_permission`，两者不互相推导。
+
 ## 9. 前端入口（已定：方案 B · 左栏目录树）
 
 - **结论**：胶囊行保留 `我的目录 / 公共资源 / 团队空间` 三个一级入口，左栏加一棵可折叠目录树：
@@ -185,8 +215,16 @@
 - **被否的方案 A**（胶囊加长到 6 个）：改动最小，但 1366 笔记本 + 浏览器缩放就换行，移动端要横向
   滚动才点得到最后一个；且胶囊无法承载空间内层级。
 - **实现约束**：树抽成独立组件 `frontend/src/components/workspace/TeamSpaceTree.vue`，不往
-  `WorkspaceManage.vue`（3806 行）里堆；`<768px` 复用一个 Bottom Sheet 承载同一棵树（不新造第三套导航），
-  聊天抽屉一期不动（继续只有私有 + 公共根）。
+  `WorkspaceManage.vue` 里堆；`<768px` 复用一个 Bottom Sheet 承载同一棵树（不新造第三套导航）。
+- **落地口径**：
+  - 树的「空间内子目录按需展开」由页面注入 `loadSpaceChildren`（走 `ref=team/<id>`），
+    首次展开才请求；子目录行带 `my_permission` 徽标，祖先目录不显示徽标；
+  - 主列表同样渲染 `my_permission` 徽标（`team_space_id` 非空才算团队行），
+    否则只读成员只能靠「菜单里没有重命名」反推被降权；
+  - `my_permission` 为 `null` 的中性态文案是「按目录」而不是「未知」——`null` 是
+    「空间根未直接授权、只有子目录被授权」的**刻意取值**，说成「未知」会让人以为权限系统坏了；
+  - 聊天抽屉**会**看到团队根（`get_allowed_fs_roots` 追加），这是 §7「虚拟根追加团队可读根」
+    的必然结果；抽屉一期只做只读浏览，不做授权管理。
 
 ## 10. 迁移
 
@@ -198,12 +236,17 @@
 
 ## 11. 测试计划
 
-| 层 | 用例 |
-| --- | --- |
-| 单元 `tests/utils/test_fs_access.py` | 快照为空时团队路径 403；`read` 前缀放行读、拒绝写；`write` 前缀读写皆通；`财务` 不命中 `财务部`；管理员恒通 |
-| 解析 `tests/services/test_fs_acl_resolver.py` | 部门含下级 / 不含下级；人+部门+角色三路命中取最宽；深层覆盖浅层；空 `rel_path` 覆盖全空间 |
-| 接口 `tests/api/v1/test_fs_team_spaces.py` | 建空间 → 授权 → 列表可见性；未授权用户 403；越权改他人空间授权 403；回收站仅 owner 可见；`scope=public` 仍不含 team |
-| 契约 `tests/frontend/*` | 团队空间视图读 `my_permission`；`write` 成员不渲染"授权管理"入口；只读成员不渲染上传/新建/删除 |
+| 层 | 文件（实际落地） | 用例 |
+| --- | --- | --- |
+| 单元 | `tests/utils/test_fs_access_team.py` | 快照为空时团队路径 403；`read` 前缀放行读、拒绝写；`write` 前缀读写皆通；`财务` 不命中 `财务部`；管理员恒通；祖先目录可进入但无内容权限 |
+| 解析 | `tests/services/test_fs_share_policy.py`、`tests/services/test_fs_share_access.py` | 部门含下级 / 不含下级；人+部门+角色三路命中取最宽；深层覆盖浅层；空 `rel_path` 覆盖全空间 |
+| 接口 | `tests/api/v1/test_fs_team_{spaces,grants,listing,permissions,trash,candidates}.py`、`tests/api/v1/test_fs_ref_api.py` | 建空间 → 授权 → 列表可见性；未授权用户 403；越权改他人空间授权 403；回收站仅 owner 可见（含成员直连 `.trash` 403）；`scope=public` 仍不含 team；`scope=team` 搜索；空间根打包不含未授权兄弟；祖先目录徽标为 null；软删除释放 slug；成员数/用量；本地 ref 语法与越权 |
+| AI | `tests/ai/runtime/test_workspace_team_acl.py`、`tests/ai/tools/test_team_space_acl_tools.py`、`tests/ai/test_team_space_catalog.py` | Glob/Grep 团队根拒绝；严格读口径；`write_file` 拒团队；`list_accessible_directories` 返回被授权空间、隐藏未授权空间 |
+| 契约 | `tests/frontend/test_team_space_{contract,grant,tree,menu,wiring}_contract.py` | 视图读 `my_permission`；管理入口按 `can_manage`；只读成员不渲染上传/新建/删除；团队回收站被回收站语义识别；地址栏只写合法 ref |
+
+> 早期草案写的 `tests/utils/test_fs_access.py` 与 `tests/services/test_fs_acl_resolver.py` 并不存在：
+> 单元用例落在 `test_fs_access_team.py`（不往既有纯函数测试里塞团队分支），解析用例落在
+> `test_fs_share_policy.py`（纯函数）+ `test_fs_share_access.py`（快照）。覆盖没有丢，只是文件名不同。
 
 ## 12. 风险
 
@@ -211,4 +254,66 @@
 2. **快照与真实授权短时不一致**：多实例部署下最迟 60s；授权变更是极低频操作，可接受。
 3. **`WorkspaceManage.vue` 已 3806 行且已定用方案 B（左栏树）**：树本体、空间卡片、权限徽标全部放
    `components/workspace/TeamSpaceTree.vue`，页面只保留状态与数据接线；否则这个文件会突破 4500 行。
-4. **回收站可见性收窄**可能让 `write` 成员"删了拿不回来"，需在删除确认文案里写清。
+4. **回收站可见性收窄**可能让 `write` 成员「删了拿不回来」：删除确认文案已改为「会被移到团队回收站，只有空间所有者或管理员能还原」，不再对团队条目承诺「可以再还原回来」。
+5. **悬挂授权**：删用户 / 删部门不清理 `ai_fs_share_grants`（不建外键的代价）。判定侧按 `target_id` 匹配，悬挂行永不命中，安全上无影响；但**部门 id 若被复用**，旧授权会意外生效。上线前应补维护脚本，或在删部门接口里显式清理。
+6. **部门 `path` 脏数据**：`include_children` 依赖 `Department.path` 末尾带斜杠（`/1/7/`）。若历史行是 `/1/7`（无尾斜杠），`/1/70/` 会被误命中；若仍是列默认值 `/`，`include_children` 会给所有人授权。上线前需核对一次 `SELECT id,path FROM ai_agent_departments WHERE path NOT LIKE '%/'`。
+
+## 13. 资源化地址（`ref`）：把服务器绝对路径赶出 URL
+
+### 13.1 问题
+
+工作空间页把当前目录写进地址栏（`/dashboard/workspace?path=/Users/xxx/workspace/.../data/agent_workspaces/admin__1/uploads`）。
+`path` 本身**不构成越权**（服务端逐请求按 `fs_acl` 重算，手改参数只会 403，已有
+`test_hand_edited_path_to_ungranted_space_is_403` 钉住），但它把两类内部信息暴露到了
+浏览器历史、截图、日志、分享截图里：
+
+1. 部署目录结构与主机用户名（`/Users/chenxiaolong/...`）；
+2. 团队空间的磁盘目录名（slug），有业务含义时等于泄露空间存在性。
+
+### 13.2 方案：引入 `ref`，与 `path` 并存但前端不再用 `path` 寻址
+
+`ref` 是**服务端资源标识**，语法（URL 编码后放进 query/body）：
+
+| ref | 解析成 |
+| --- | --- |
+| `mine` | 本人私有工作区根 |
+| `mine/<a>/<b>` | 本人私有工作区下的相对路径 |
+| `pub` | 公共根汇总（品牌 / 文档 / 技能） |
+| `pub/<root>/<a>` | 某个公共根下的相对路径（`root` 取根的 basename） |
+| `team/<space_id>` | 团队空间根（**用 space_id，不用 slug**） |
+| `team/<space_id>/<rel>` | 空间内相对路径 |
+| `root` | `data` 根（仅管理员） |
+| `user/<user_key>` | 他人工作区根（仅管理员）；`user/<user_key>/<a>` |
+
+解析规则：
+
+1. `resolve_ref()` 把 ref 还原成绝对路径，**再走既有的 `assert_path_allowed`**——
+   ref 只是寻址方式，不是授权凭据；两层都不通过就 403。
+2. `team/<x>` 的 `x` 允许是 `space_id` 或 slug：先用用户快照里的 id 匹配，未命中再按
+   slug 查 `ai_fs_share_spaces`（只认启用中的空间），两者都拿不到 → 404。
+3. `pub/<root>` 的 `root` 必须命中 `get_public_access_roots()` 的 basename；技能根可能
+   在 `SKILLS_DIR`（data 之外），因此不能靠拼 `<data>/<root>`，必须查表。
+4. `ref` 里出现 `..`、绝对路径、未知前缀 → 400，不做任何"猜测式"归一化。
+
+### 13.3 返回侧：让前端能"只拿 ref 就能继续走"
+
+- `FileItem` 增加 `ref`（该条目的资源标识；无法表达时为空，前端回退 `path`）。
+- `FileListResponse` 增加 `current_ref` / `parent_ref`。
+- `build_ref(path, user_info)` 用**快照**反推：私有根 → `mine/...`；团队路径 →
+  `team/<space_id>/...`；公共根 → `pub/<root>/...`。管理员浏览他人工作区时用
+  `user/<user_key>/...`；拿不到映射时返回空，前端按 `path` 处理（仅管理员场景）。
+
+### 13.4 兼容与迁移
+
+- 后端**同时接受** `path` 与 `ref`（`ref` 优先）。`path` 保留给聊天抽屉、文件选择器、
+  保存对话框等内部调用，它们不在地址栏里，不存在泄露。
+- 工作空间页（地址栏持有者）全部改走 `ref`：地址栏写 `?ref=team%2F<space_id>%2F...`。
+  只有"无法表达成 ref"的位置（管理员浏览任意 `data` 子目录）才回退 `?path=`。
+- 迁移完成后的弃用路径：等聊天抽屉也切完，再删 `path` 入参（单独一次提交，不在本期）。
+
+### 13.5 不变量
+
+1. **ref 不是权限**：解析出来的绝对路径必须再过一次 `assert_path_allowed`，
+   任何 ref 组合都不能绕过 `fs_acl`。
+2. **ref 不泄露主机信息**：正常路径下地址栏不含 `/Users/...`、`/app/...`、slug。
+3. **ref 稳定**：`space_id` 不随改名变化；私有工作区 ref 以 `mine` 表达，用户改名也不受影响。

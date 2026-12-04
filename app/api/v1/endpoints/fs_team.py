@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -34,7 +35,7 @@ from app.models.fs_share import (
     FsShareGrant,
     FsShareSpace,
 )
-from app.models.permission import Role
+from app.models.permission import Role, UserRoleRelation
 from app.models.user import USER_STATUS_ENABLED, User
 from app.schemas.response import StandardResponse
 from app.services.fs_share_access import build_acl_snapshot, invalidate_acl_snapshot
@@ -70,7 +71,13 @@ class SpaceItem(BaseModel):
     # 写成「整个空间只读」会误导用户以为别处也能看。
     my_permission: Optional[str] = None
     is_owner: bool = False
+    #: 能否管理该空间的授权/改名/删除：owner 或平台管理员。
+    #: 前端据此渲染入口，不再自己猜角色（管理员在别人的空间里也要有兜底入口）。
+    can_manage: bool = False
     member_count: int = 0
+    #: 空间磁盘用量与文件数（不含 `.trash` 等点开头目录）。
+    usage_bytes: int = 0
+    file_count: int = 0
 
 
 class SpaceListResponse(BaseModel):
@@ -102,9 +109,12 @@ def _space_dir_has_entries(directory: str) -> bool:
     try:
         return bool(os.listdir(directory))
     except OSError as exc:
+        # 不回显 `directory`：部署绝对路径不该出现在响应里（与 §13 把主机信息赶出
+        # 地址栏同一个口径），详细原因只进日志。
+        logger.warning("[fs_team] 读取空间目录失败: %s", directory, exc_info=True)
         raise HTTPException(
             status_code=500,
-            detail=f"无法读取空间目录 {directory} 的内容，已中止创建: {exc}",
+            detail="无法读取空间目录的内容，已中止创建。",
         ) from exc
 
 
@@ -124,10 +134,17 @@ def _assert_space_admin(space: FsShareSpace, user_info: Dict[str, Any]) -> None:
     raise HTTPException(status_code=403, detail="只有空间所有者或平台管理员可以管理该空间。")
 
 
-async def _load_space(db: AsyncSession, space_id: str) -> FsShareSpace:
-    space = (
-        await db.execute(select(FsShareSpace).where(FsShareSpace.id == space_id))
-    ).scalar_one_or_none()
+async def _load_space(db: AsyncSession, space_id: str, *, for_update: bool = False) -> FsShareSpace:
+    """读空间行；写路径用 `for_update=True` 锁住这一行，串行化「改授权 / 停用 / 删除」。
+
+    `PUT /grants` 是「DELETE 该目录旧名单 + INSERT 新名单」两步：两个并发保存若都不锁，
+    后提交者的 DELETE 可能先跑，先提交者的 INSERT 随后落地，最终变成两者并集——被撤掉的
+    授权会「复活」。行锁让同一空间的授权写入排队。
+    """
+    stmt = select(FsShareSpace).where(FsShareSpace.id == space_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    space = (await db.execute(stmt)).scalar_one_or_none()
     if space is None:
         raise HTTPException(status_code=404, detail="空间不存在。")
     return space
@@ -149,13 +166,22 @@ def _space_item(
     space: FsShareSpace,
     entry: Dict[str, Any],
     user_info: Dict[str, Any],
+    *,
+    member_count: int = 0,
+    usage_bytes: int = 0,
+    file_count: int = 0,
 ) -> SpaceItem:
-    """把空间行 + 快照条目拼成接口返回项（列表 / 创建 / 改名共用同一口径）。"""
+    """把空间行 + 快照条目拼成接口返回项（列表 / 创建 / 改名共用同一口径）。
+
+    `member_count` / `usage_bytes` / `file_count` 由列表接口批量算好后传入：
+    创建与改名只回单个空间，前端随后会重拉列表，没必要为一次响应再扫全空间。
+    """
     is_owner = int(space.owner_user_id or 0) == _uid(user_info)
+    is_admin = is_fs_admin(user_info)
     permission = (
         # 平台管理员：UI 里要能进任何空间做「兜底管理」，与 `is_team_path_allowed` 的
         # 管理员分支同口径（管理员恒可读写全部团队路径）。
-        "write" if is_fs_admin(user_info) else _space_root_permission(entry, is_owner=is_owner)
+        "write" if is_admin else _space_root_permission(entry, is_owner=is_owner)
     )
     return SpaceItem(
         id=space.id,
@@ -165,7 +191,96 @@ def _space_item(
         owner_user_id=int(space.owner_user_id or 0),
         my_permission=permission,
         is_owner=is_owner,
+        can_manage=is_owner or is_admin,
+        member_count=member_count,
+        usage_bytes=usage_bytes,
+        file_count=file_count,
     )
+
+
+async def _space_member_counts(
+    db: AsyncSession, spaces: list[FsShareSpace]
+) -> dict[str, int]:
+    """每个空间的有效成员数（owner + 被 user / dept / role 授权命中的去重用户）。
+
+    一次性把部门树、部门成员、角色成员读进内存再聚合：按空间逐条查会变成 N+1。
+    成员数只用于展示，不参与鉴权；列表是低频接口，这点全表读可接受。
+    """
+    if not spaces:
+        return {}
+    space_ids = [space.id for space in spaces]
+    grants = (
+        await db.execute(select(FsShareGrant).where(FsShareGrant.space_id.in_(space_ids)))
+    ).scalars().all()
+    members: dict[str, set[int]] = {
+        space.id: ({int(space.owner_user_id)} if space.owner_user_id else set())
+        for space in spaces
+    }
+    if not grants:
+        return {sid: len(uids) for sid, uids in members.items()}
+
+    dept_ids = {int(g.target_id) for g in grants if g.target_type == "dept"}
+    role_ids = {int(g.target_id) for g in grants if g.target_type == "role"}
+
+    dept_path: dict[int, str] = {}
+    users_by_dept: dict[int, set[int]] = {}
+    if dept_ids:
+        dept_path = {
+            int(dept_id): str(path or "")
+            for dept_id, path in (await db.execute(select(Department.id, Department.path))).all()
+        }
+        for uid, dept_id in (
+            await db.execute(select(UserDepartment.user_id, UserDepartment.dept_id))
+        ).all():
+            users_by_dept.setdefault(int(dept_id), set()).add(int(uid))
+
+    role_users: dict[int, set[int]] = {}
+    if role_ids:
+        for role_id, uid in (
+            await db.execute(
+                select(UserRoleRelation.role_id, UserRoleRelation.user_id)
+            )
+        ).all():
+            role_users.setdefault(int(role_id), set()).add(int(uid))
+
+    for grant in grants:
+        bucket = members.get(grant.space_id)
+        if bucket is None:
+            continue
+        if grant.target_type == "user":
+            bucket.add(int(grant.target_id))
+        elif grant.target_type == "role":
+            bucket |= role_users.get(int(grant.target_id), set())
+        elif grant.target_type == "dept":
+            target_path = dept_path.get(int(grant.target_id))
+            if not target_path:
+                continue
+            if grant.include_children:
+                for dept_id, path in dept_path.items():
+                    if path.startswith(target_path):
+                        bucket |= users_by_dept.get(dept_id, set())
+            else:
+                bucket |= users_by_dept.get(int(grant.target_id), set())
+    return {sid: len(uids) for sid, uids in members.items()}
+
+
+def _compute_team_space_usage_sync(directory: str) -> tuple[int, int]:
+    """空间用量与文件数（跳过 `.trash` / `.deleted` 等点开头目录，与个人用量口径一致）。"""
+    total_bytes = 0
+    file_count = 0
+    if not os.path.isdir(directory):
+        return 0, 0
+    for root, dirs, files in os.walk(directory, followlinks=False):
+        dirs[:] = [name for name in dirs if not name.startswith(".")]
+        for name in files:
+            if name.startswith("."):
+                continue
+            try:
+                total_bytes += os.path.getsize(os.path.join(root, name))
+                file_count += 1
+            except OSError:
+                continue
+    return total_bytes, file_count
 
 
 @router.post("/team-spaces", response_model=StandardResponse[SpaceItem])
@@ -222,7 +337,7 @@ async def create_space(
     await invalidate_acl_snapshot([_uid(user_info)])
 
     # 刚建的空间由当前用户独占：直接按「所有者」口径返回，不走快照（缓存刚被失效）。
-    return StandardResponse(data=_space_item(space, {"owner": True}, user_info))
+    return StandardResponse(data=_space_item(space, {"owner": True}, user_info, member_count=1))
 
 
 @router.get("/team-spaces", response_model=StandardResponse[SpaceListResponse])
@@ -249,9 +364,23 @@ async def list_spaces(
         conditions.append(FsShareSpace.id.in_(list(spaces_acl)))
     rows = (await db.execute(select(FsShareSpace).where(*conditions))).scalars().all()
 
-    items: list[SpaceItem] = [
-        _space_item(space, spaces_acl.get(space.id) or {}, user_info) for space in rows
-    ]
+    member_counts = await _space_member_counts(db, rows)
+    items: list[SpaceItem] = []
+    for space in rows:
+        # 用量要遍历磁盘，放线程池避免阻塞事件循环；空间数通常个位数，列表是低频接口。
+        usage_bytes, file_count = await asyncio.to_thread(
+            _compute_team_space_usage_sync, _space_dir(space.slug)
+        )
+        items.append(
+            _space_item(
+                space,
+                spaces_acl.get(space.id) or {},
+                user_info,
+                member_count=member_counts.get(space.id, 0),
+                usage_bytes=usage_bytes,
+                file_count=file_count,
+            )
+        )
     items.sort(key=lambda item: item.name)
     return StandardResponse(data=SpaceListResponse(spaces=items))
 
@@ -276,11 +405,15 @@ async def update_space(
     停用（status=0）的含义是「对所有人不可见且只读」：快照构建只取启用中的空间，
     所以停用后下一次快照重建时这个空间会整体消失——这也是为什么下面要主动失效。
     """
-    space = await _load_space(db, space_id)
+    space = await _load_space(db, space_id, for_update=True)
     _assert_space_admin(space, user_info)
 
     if body.name is not None:
-        space.name = body.name.strip()
+        # `min_length=1` 挡不住全空白：`"   "` 落库后左栏与面包屑会显示成一行空白。
+        cleaned_name = body.name.strip()
+        if not cleaned_name:
+            raise HTTPException(status_code=400, detail="空间名称不能为空。")
+        space.name = cleaned_name
     if body.description is not None:
         space.description = body.description.strip() or None
     if body.status is not None:
@@ -318,7 +451,7 @@ async def update_space(
 
 DELETED_DIR_NAME = ".deleted"
 
-CANDIDATE_USER_LIMIT = 30
+CANDIDATE_USER_LIMIT = 20
 CANDIDATE_DEPT_LIMIT = 1000
 
 
@@ -403,20 +536,25 @@ async def delete_space(
 
     幂等：目录已经不存在（重复删除 / 人工清理过）视为成功，不再尝试移动、也不报错。
     """
-    space = await _load_space(db, space_id)
+    space = await _load_space(db, space_id, for_update=True)
     _assert_space_admin(space, user_info)
 
     # commit 之后对象仍可用（`expire_on_commit=False`），但仍先取出来：
     # 回滚 status 的那条分支里对象会被标记过期，之后读属性会触发隐式 IO。
-    slug = space.slug
+    stored_slug = space.slug
+    # 幂等删除：第二次进来时库里 slug 已带 `~d<epoch>` 释放后缀，对外仍返回原始 slug。
+    slug = stored_slug.split("~d", 1)[0]
     owner_user_id = int(space.owner_user_id or 0)
     previous_status = int(space.status if space.status is not None else SPACE_STATUS_ENABLED)
     actor_user_id = _uid(user_info)
 
     space.status = SPACE_STATUS_DISABLED
+    # 同时释放 slug（唯一键）：只置 status 的话，同名重建会永远 409「目录名已被占用」，
+    # 而目录其实已经移到 `.deleted/`。截到 40 字符给后缀留空间（列宽 64）。
+    space.slug = f"{slug[:40]}~d{int(time.time())}"
     await db.commit()
 
-    source = _space_dir(slug)
+    source = _space_dir(stored_slug)
     if os.path.exists(source):
         try:
             target = _unique_deleted_target(slug)
@@ -431,7 +569,10 @@ async def delete_space(
                     exc,
                 )
             else:
+                # 回滚 status 的同时把 slug 也改回去，否则这个空间会「启用但 slug 已变」，
+                # 它自己的磁盘目录就再也对不上。
                 space.status = previous_status
+                space.slug = stored_slug
                 await db.commit()
                 await invalidate_acl_snapshot([owner_user_id, actor_user_id])
                 raise HTTPException(
@@ -466,22 +607,29 @@ async def grant_candidates(
     _assert_space_admin(space, user_info)
 
     keyword = (q or "").strip()
-    user_filters = [User.status == USER_STATUS_ENABLED]
-    if keyword:
-        # 与 `/management/users` 的 search 同一口径（不加 LIKE 转义）：用户在搜索框里
-        # 打 `%` 时按通配符解释是可以接受的，两个入口行为一致比各自「更正确」更重要。
-        pattern = f"%{keyword}%"
-        user_filters.append(
-            or_(User.user_name.like(pattern), User.real_name.like(pattern))
+    # 用户候选**必须**带至少 2 个字符的搜索词，且只做前缀匹配（不是包含匹配）、
+    # 转义 LIKE 通配符。原因：任何登录用户都能建空间、进而调这个接口；不收敛的话
+    # `q=%` 或逐字母枚举就能把全公司账号名 + 真名 + 主部门拉下来，绕过管理后台的菜单权限。
+    user_rows = []
+    if len(keyword) >= 2:
+        escaped = (
+            keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         )
-    user_rows = (
-        await db.execute(
-            select(User.id, User.user_name, User.real_name)
-            .where(*user_filters)
-            .order_by(User.user_name.asc(), User.id.asc())
-            .limit(CANDIDATE_USER_LIMIT)
-        )
-    ).all()
+        pattern = f"{escaped}%"
+        user_rows = (
+            await db.execute(
+                select(User.id, User.user_name, User.real_name)
+                .where(
+                    User.status == USER_STATUS_ENABLED,
+                    or_(
+                        User.user_name.like(pattern, escape="\\"),
+                        User.real_name.like(pattern, escape="\\"),
+                    ),
+                )
+                .order_by(User.user_name.asc(), User.id.asc())
+                .limit(CANDIDATE_USER_LIMIT)
+            )
+        ).all()
 
     # 主部门名：一次 IN 查询批量取，禁止逐行查。`is_primary` 是唯一真源（`users.dept_code`
     # 只是派生快照，可能因历史数据没同步）；排序把主部门放最前，没有主部门的历史账号
@@ -710,7 +858,7 @@ async def replace_grants(
     为什么整体提交：UI 上就是「这个目录的名单」，逐条增删会让「移除」与「没保存」两种
     状态在页面上分不清；整体提交天然幂等。
     """
-    space = await _load_space(db, space_id)
+    space = await _load_space(db, space_id, for_update=True)
     _assert_space_admin(space, user_info)
 
     target = _normalize_rel(body.rel_path)
@@ -750,14 +898,20 @@ async def replace_grants(
             permission=grant.permission,
             created_by=_uid(user_info),
         ))
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # 兜底：行锁只在支持 SELECT ... FOR UPDATE 的库上生效（SQLite 会忽略）。
+        # 真撞上唯一键也回 409 让前端重试，而不是一条裸 500。
+        await db.rollback()
+        raise HTTPException(
+            status_code=409, detail="授权正在被其他会话修改，请刷新后重试。"
+        ) from exc
 
     # 主动失效：授权变更必须让下一次请求（尤其**新被授权的人**）看到新结果。
     #
-    # 已知取舍：这里只清「本次涉及的个人用户 + 旧名单里的个人用户 + 空间所有者」的缓存，
-    # **不**去查部门成员与角色成员列表——那要么逐层递归部门树、要么全表扫角色关系，
-    # 一次保存变成一串 N+1 查询。代价是：改了 dept / role 授权后，那些成员的缓存最迟
-    # 60s（快照 TTL）才收敛。规格接受这个延迟，所以文案里不要写「立即生效」。
+    # 已知取舍：个人用户缓存走快路径删除；部门 / 角色成员不逐个展开，
+    # 统一由 `invalidate_acl_snapshot()` 的全局版本号兜底（下一次请求即重算）。
     # 清理悬挂行的维护脚本同理不做，见 `app/models/fs_share.py` 的文件头说明。
     affected = {int(g.target_id) for g in grants if g.target_type == TARGET_USER}
     affected |= previous_user_ids

@@ -163,7 +163,7 @@ class AgentServicePrompts:
     # 本常量服务动态敏感规则段，改动时请同步核对沙箱块。
     _PLATFORM_FILE_PATH_ANTI_BLIND_GUESS_RULES = """- **文件读写与路径防盲猜规范**：
   1. 读/搜文件（Read/Glob/Grep）时，若不清楚确切路径、不明确公共文档（如平台官方手册 data/docs/）与个人工作区映射、或遇到找不到文件报错，**严禁盲目臆造不同前缀路径反复试错**；此情形下直接调用 **list_accessible_directories**（平台内置、始终可用）获取完整目录清单与路径映射。**读取平台公共文档（如 data/docs/ 手册、FAQ.md）时须用宿主侧绝对路径（Docker 部署为 `/app/data/docs/...`，本地开发为项目根 `data/docs/...`），切勿把 `data/docs` 当作相对个人工作区的路径**——它不在工作区下，相对写法会被解析到 `.../agent_workspaces/<key>/data/docs` 并报"找不到目录"。
-  2. 写入文件（Write/Edit）时，**平台公共目录（data/docs/、skills/、branding/）为只读（read_only），严禁尝试写入或覆盖**；AI 生成的持久化报告/导出文件统一写入用户专属 docs/ 目录，会话临时脚本与中间缓存写入 sessions/{conversation_id}/ 目录。"""
+  2. 写入文件（Write/Edit）时，**平台公共目录（data/docs/、skills/、branding/）与团队共享空间（data/team/）均为只读（read_only），严禁尝试写入或覆盖**；AI 生成的持久化报告/导出文件统一写入用户专属 docs/ 目录，会话临时脚本与中间缓存写入 sessions/{conversation_id}/ 目录。团队空间只能 Read/Glob/Grep（一期只读），需要修改时先用 list_accessible_directories 查 team_directories，把文件复制到本人 docs/ 再改。"""
 
     _PLATFORM_DIRECTORY_CATALOG_RULE = "- 路径、权限或 Docker/宿主机映射不确定时，**调用 list_accessible_directories**（平台内置、始终可用）获取可访问目录和路径映射。"
 

@@ -5,6 +5,7 @@
 WHERE，既不清空整表，也不按 owner 批量删（测试账号名下可能有真实空间）。
 """
 import os
+import shutil
 import uuid
 
 import pytest
@@ -55,6 +56,11 @@ async def _purge(db_session) -> None:
     _purge_dirs(set(slugs) | set(_created_slugs))
 
 
+#: 用例里写死的 slug（不经 `_remember()` 登记）：软删除后目录会落在
+#: `.deleted/<slug>-<epoch>`，不显式列出来就会在开发机上无限累积。
+FIXED_SLUGS = ("pytest-team-reenable",)
+
+
 def _purge_dirs(slugs) -> None:
     """只删空目录；非空或不存在都静默跳过（rmdir 不会递归删别人的文件）。
 
@@ -64,7 +70,7 @@ def _purge_dirs(slugs) -> None:
     """
     team = get_team_root()
     deleted_root = os.path.join(team, DELETED_DIR_NAME)
-    for slug in slugs:
+    for slug in set(slugs) | set(FIXED_SLUGS):
         try:
             os.rmdir(os.path.join(team, slug))
         except OSError:
@@ -587,3 +593,109 @@ async def test_team_root_cannot_be_renamed_or_deleted(db_session, admin_api_key)
         assert "系统保留目录" in resp.json()["detail"]
     # 目录仍在原处
     assert os.path.isdir(get_team_root())
+
+
+async def test_deleted_slug_can_be_reused(db_session, valid_api_key):
+    """软删除必须释放 slug，否则同名空间永远建不回来（目录其实已移到 .deleted/）。
+
+    早期实现只置 `status=0` 不改 slug，同名重建会一直 409「目录名已被占用」。
+    """
+    slug = f"{SLUG_PREFIX}reuse-{uuid.uuid4().hex[:6]}"
+    # 先自己建目录 + 落行，保证 slug 由本用例控制（create 接口会自动派生 slug）
+    os.makedirs(os.path.join(get_team_root(), slug), exist_ok=True)
+    payload = {"name": "重新使用", "slug": slug}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            headers = {"X-API-Key": valid_api_key}
+            created = await client.post(
+                "/api/v1/chat/fs/team-spaces", json=payload, headers=headers
+            )
+            assert created.status_code == 200, created.text
+            space = _remember(created.json()["data"])
+            assert space["slug"] == slug
+
+            deleted = await client.delete(
+                f"/api/v1/chat/fs/team-spaces/{space['id']}", headers=headers
+            )
+            assert deleted.status_code == 200, deleted.text
+            # 对外仍报原始 slug（内部已加 `~d<epoch>` 释放后缀）
+            assert deleted.json()["data"]["slug"] == slug
+
+            again = await client.post(
+                "/api/v1/chat/fs/team-spaces", json=payload, headers=headers
+            )
+            assert again.status_code == 200, again.text
+            rebuilt = _remember(again.json()["data"])
+            assert rebuilt["slug"] == slug
+            assert rebuilt["id"] != space["id"]
+    finally:
+        # 目录由本用例自己建，收尾时点对点清掉（软删除可能已把它移进 .deleted/）
+        shutil.rmtree(os.path.join(get_team_root(), slug), ignore_errors=True)
+
+
+async def test_list_reports_members_and_usage(db_session, valid_api_key):
+    """§8：空间列表要能回答「几个人在用、占了多少盘」。"""
+    slug = f"{SLUG_PREFIX}stats-{uuid.uuid4().hex[:6]}"
+    space_dir = os.path.join(get_team_root(), slug)
+    os.makedirs(space_dir, exist_ok=True)
+    with open(os.path.join(space_dir, "a.txt"), "w", encoding="utf-8") as handle:
+        handle.write("0123456789")  # 10 字节
+    info = await AuthService.verify_api_key(valid_api_key, db_session)
+    user_id = int(info.get("user_id") or info.get("id"))
+    other_id = user_id + 1
+    space_id = f"sp-pytest-stats-{uuid.uuid4().hex[:6]}"
+    try:
+        db_session.add(
+            FsShareSpace(id=space_id, slug=slug, name="统计空间", owner_user_id=user_id, status=1)
+        )
+        db_session.add(
+            FsShareGrant(space_id=space_id, rel_path="docs", target_type="user",
+                         target_id=other_id, permission="read")
+        )
+        await db_session.commit()
+        await invalidate_acl_snapshot([user_id])
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get(
+                "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": valid_api_key}
+            )
+        assert resp.status_code == 200, resp.text
+        items = {item["id"]: item for item in resp.json()["data"]["spaces"]}
+        assert space_id in items, items
+        item = items[space_id]
+        # owner + 被授权的个人用户 = 2
+        assert item["member_count"] == 2, item
+        assert item["usage_bytes"] == 10, item
+        assert item["file_count"] == 1, item
+        # 所有者可管理
+        assert item["can_manage"] is True, item
+    finally:
+        shutil.rmtree(space_dir, ignore_errors=True)
+
+
+async def test_admin_gets_can_manage_on_foreign_space(db_session, admin_api_key, valid_api_key):
+    """平台管理员在别人的空间也要拿到 can_manage：否则「找管理员救」在界面上是断的。"""
+    slug = f"{SLUG_PREFIX}admin-can-{uuid.uuid4().hex[:6]}"
+    os.makedirs(os.path.join(get_team_root(), slug), exist_ok=True)
+    space_id = f"sp-pytest-admincan-{uuid.uuid4().hex[:6]}"
+    try:
+        db_session.add(
+            FsShareSpace(id=space_id, slug=slug, name="别人的空间",
+                         owner_user_id=FOREIGN_OWNER_ID, status=1)
+        )
+        await db_session.commit()
+        admin_info = await AuthService.verify_api_key(admin_api_key, db_session)
+        admin_id = int(admin_info.get("user_id") or admin_info.get("id"))
+        await invalidate_acl_snapshot([admin_id])
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get(
+                "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": admin_api_key}
+            )
+        assert resp.status_code == 200, resp.text
+        items = {item["id"]: item for item in resp.json()["data"]["spaces"]}
+        item = items[space_id]
+        assert item["is_owner"] is False, item
+        assert item["can_manage"] is True, item
+    finally:
+        shutil.rmtree(os.path.join(get_team_root(), slug), ignore_errors=True)

@@ -295,7 +295,11 @@ def test_agent_prompts_file_anti_guessing_guidelines():
     assert "文件读写与路径防盲猜规范" in prompt
     assert "严禁盲目臆造不同前缀路径反复试错" in prompt
     assert "list_accessible_directories" in prompt
-    assert "平台公共目录（data/docs/、skills/、branding/）为只读（read_only）" in prompt
+    # 只读范围从「公共目录」扩到「公共目录 + 团队共享空间」：团队空间一期只读，
+    # 提示词不写明的话模型会反复尝试写入、失败后重试。
+    assert "平台公共目录（data/docs/、skills/、branding/）" in prompt
+    assert "团队共享空间（data/team/）" in prompt
+    assert "read_only" in prompt
     assert "查找公共手册/FAQ/文档路径" in prompt
     assert "目录发现与树形导航分工" in prompt
     assert "路径、权限或 Docker/宿主机映射不确定时，**调用 list_accessible_directories**" in prompt

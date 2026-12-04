@@ -86,10 +86,12 @@ def test_enter_space_commits_active_id_only_after_load_succeeds():
     text = _read(VIEW)
     body = text.split("async function enterTeamSpace", 1)[1].split("\n}\n", 1)[0]
     assert "teamRootFor(space)" in body
-    assert "await load(root)" in body
+    # 进空间用 `team/<space_id>`（不用 slug）：地址栏与面包屑里只能出现空间 id
+    assert "const ref = `team/${space.id}`" in body
+    assert "await load(ref, { silentError: true })" in body
     assert "activeSpaceId.value = space.id" in body
     # M2：先 load，确认落点在该空间目录内，才写 activeSpaceId——否则高亮与内容会不一致
-    assert body.index("await load(root)") < body.index("activeSpaceId.value = space.id")
+    assert body.index("await load(ref, { silentError: true })") < body.index("activeSpaceId.value = space.id")
     assert "loadFailed.value" in body
     assert "isWithinDirectory" in body
     failure_branch = body.split("if (loadFailed.value", 1)[1]
@@ -128,3 +130,22 @@ def test_tree_sheet_is_a_bottom_sheet_not_a_new_navigator():
     text = _read(VIEW)
     sheet = text.split("mobileTreeSheetOpen", 1)[1]
     assert "items-end" in sheet.split("TeamSpaceTree", 1)[0]
+
+
+def test_team_trash_is_recognised_by_trash_ui():
+    """团队回收站必须被前端的「回收站语义」识别，否则 owner 在界面上无法还原/清空。
+
+    后端在空间根为 owner/admin 追加 `<space>/.trash`，并在 `/fs/restore-entry`、
+    `/fs/purge-entry`、`/fs/empty-trash` 支持团队路径；前端 `inTrash` 原先只认
+    本人 `<user_root>/.trash`，团队 `.trash` 会被当普通目录渲染（没有恢复/永久删除，
+    也没有清空按钮），文件只进不出。
+    """
+    text = _read(VIEW)
+    assert "const inTrash = computed(() => Boolean(trashRootOfCurrentPath.value))" in text
+    body = text.split("const isTrashRootItem = (item: FsItem) => {", 1)[1].split("\n}", 1)[0]
+    assert "teamRootFor(activeTeamSpace.value)" in body
+    assert "${teamRoot}/.trash" in body
+    # 地址栏只把 ref 写进 `?ref=`；绝对路径与旧 token 必须走 `?path=`（§13.5 不变量 2）
+    sync = text.split("const syncAddressToUrl = (mode", 1)[1].split("\n}", 1)[0]
+    assert "nextQuery.path = nextPath" in sync
+    assert "nextQuery.ref = nextRef" in sync

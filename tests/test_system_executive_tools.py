@@ -341,3 +341,65 @@ def test_create_skills_tool(tmp_path):
             assert "非法技能 ID 格式" in res_bad_id
         finally:
             current_user_info.reset(token)
+
+
+def _make_team_fixture():
+    import shutil
+    import uuid
+
+    from app.utils.fs_access import get_team_root
+
+    slug = f"pytest-team-grep-{uuid.uuid4().hex[:6]}"
+    root = os.path.join(get_team_root(), slug)
+    granted = os.path.join(root, "granted")
+    secret = os.path.join(root, "secret")
+    os.makedirs(granted, exist_ok=True)
+    os.makedirs(secret, exist_ok=True)
+    with open(os.path.join(granted, "ok.txt"), "w", encoding="utf-8") as handle:
+        handle.write("GRANTED-MARK")
+    with open(os.path.join(secret, "secret.txt"), "w", encoding="utf-8") as handle:
+        handle.write("SECRET-MARK")
+    return slug, root, granted, lambda: shutil.rmtree(root, ignore_errors=True)
+
+
+def test_search_text_strict_on_team_paths(monkeypatch):
+    """团队空间递归搜索必须按「严格读」口径：空间根不能整片扫到未授权兄弟目录。
+
+    `validate_safe_path` 用的是「可进入」判定（祖先目录放行），search_text 是递归读取，
+    拿它当门槛会让只授权 `/granted` 的成员从空间根搜到 `/secret` 的正文。
+    """
+    from app.services.ai.tools import system_executive_tools as mod
+
+    slug, root, granted, cleanup = _make_team_fixture()
+    user_info = {
+        "user_id": "123",
+        "fs_acl": {"spaces": {"sp-x": {"slug": slug, "owner": False, "prefixes": {"granted": "read"}}}},
+    }
+    monkeypatch.setattr(mod, "_resolve_path_access_user_info", lambda: user_info)
+    try:
+        denied = mod.search_text.invoke({"pattern": "SECRET-MARK", "path": root})
+        assert "SECRET-MARK" not in denied
+        allowed = mod.search_text.invoke({"pattern": "MARK", "path": granted})
+        assert "GRANTED-MARK" in allowed
+        assert "SECRET-MARK" not in allowed
+    finally:
+        cleanup()
+
+
+def test_write_file_rejects_team_space(monkeypatch):
+    """一期「AI 只读团队空间」对所有角色生效（含 owner），write_file 必须拒绝落盘。"""
+    from app.services.ai.tools import system_executive_tools as mod
+
+    slug, root, _granted, cleanup = _make_team_fixture()
+    target = os.path.join(root, "written.txt")
+    user_info = {
+        "user_id": "123",
+        "fs_acl": {"spaces": {"sp-x": {"slug": slug, "owner": True, "prefixes": {}}}},
+    }
+    monkeypatch.setattr(mod, "_resolve_path_access_user_info", lambda: user_info)
+    try:
+        result = mod.write_file.invoke({"path": target, "content": "hacked"})
+        assert not os.path.exists(target)
+        assert "团队空间" in result
+    finally:
+        cleanup()

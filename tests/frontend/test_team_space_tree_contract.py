@@ -53,17 +53,24 @@ def test_tree_has_three_groups_and_permission_badges():
 
 
 def test_permission_badge_has_an_unknown_state():
-    """M8：`my_permission` 缺失时显示「未知」，不能落成「只读」。"""
+    """`my_permission` 为 null 时既不能落成「只读」，也不能说成「未知」。
+
+    后端 `null` 的语义是「空间根没有直接授权，只有某些子目录被授权」，是刻意下发的值。
+    早期文案写「权限未知：后端未下发 my_permission」，会让这类成员以为权限系统坏了；
+    现在如实说「按目录」，title 解释「空间根未直接授权，可进入后查看」。
+    """
     text = _source()
     state_body = text.split("function permissionState", 1)[1].split("function permissionLabel", 1)[0]
     for state in ("'write'", "'read'", "'unknown'"):
         assert state in state_body, f"徽标三态缺少：{state}"
-    assert "未知" in text
-    # 未知态用中性灰（虚线边框区分），并在 title 里说明原因
+    # 中性态文案必须表达「按目录授权」而不是「权限未知」
+    assert "按目录" in text
+    assert "权限未知" not in text
+    assert "空间根未直接授权" in text
+    # 中性态仍用虚线边框区分，不能与「只读」同款
     class_body = text.split("function permissionClass", 1)[1].split("function spaceRowClass", 1)[0]
     assert "border-dashed" in class_body
     assert "permissionHint" in text
-    assert "权限未知" in text
 
 
 def test_tree_emits_navigate_and_open_space():
@@ -129,16 +136,16 @@ def test_team_space_colors_stay_on_primary_and_neutral_gray():
     assert "dark:text-primary-bright" in text
 
 
-def test_team_space_row_menu_is_owner_gated_and_reports_actions():
-    """右键 / ⋯ 共用一份菜单；菜单项按 is_owner 收敛，动作一律经 space-action 上报。"""
+def test_team_space_row_menu_is_manager_gated_and_reports_actions():
+    """右键 / ⋯ 共用一份菜单；菜单项按 can_manage 收敛，动作一律经 space-action 上报。"""
     text = _source()
     assert '@contextmenu.prevent="openSpaceMenu(space, $event)"' in text
     assert 'toggleSpaceMenu(space, $event)' in text
     assert "⋯" in text
     for label in ("打开", "授权", "编辑（改名）", "删除"):
         assert label in text, f"菜单缺少动作：{label}"
-    # 普通成员只有「打开」：管理项都在 is_owner 为真时才追加
-    assert "space.is_owner === true" in text
+    # 普通成员只有「打开」：管理项都在 can_manage（owner 或平台管理员）为真时才追加
+    assert "space.can_manage === true" in text
     assert "space-action" in text
     # 面板 Teleport 到 body + fixed 坐标：父级 overflow-y-auto 裁不到
     assert '<Teleport to="body">' in text

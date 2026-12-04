@@ -366,3 +366,43 @@ async def test_admin_sees_and_can_restore_team_trash(db_session, admin_api_key):
         )
         assert restore.status_code == 200, restore.text
         assert os.path.realpath(restore.json()["data"]["path"]) == os.path.realpath(victim)
+
+
+async def test_member_cannot_open_trash_by_direct_path(db_session, valid_api_key):
+    """成员（即使根上有 write）直接拼 `.trash` 路径也必须 403。
+
+    规格 §7 写的是「仅 owner/admin 可见可还原」：列表里不追加 `.trash` 只是不展示，
+    成员只要手拼一次路径就能列出、预览别人删掉的文件——判定层必须自己收口。
+    """
+    user_id = await _user_id_for_key(db_session, valid_api_key)
+    await _seed(
+        db_session,
+        space_id=SPACE_ID_MEMBER,
+        slug=SLUG_MEMBER,
+        owner_user_id=FOREIGN_OWNER_ID,
+        member_user_id=user_id,
+    )
+    victim = _victim(SLUG_MEMBER)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        deleted = await client.post(
+            "/api/v1/chat/fs/delete-entry",
+            json={"path": victim},
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert deleted.status_code == 200, deleted.text
+        trashed_path = deleted.json()["data"]["trashed_path"]
+
+        listing = await client.get(
+            "/api/v1/chat/fs/list",
+            params={"path": _trash_dir(SLUG_MEMBER)},
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert listing.status_code == 403, listing.text
+
+        preview = await client.get(
+            "/api/v1/chat/fs/preview",
+            params={"path": trashed_path},
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert preview.status_code == 403, preview.text
