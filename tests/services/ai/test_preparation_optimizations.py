@@ -251,3 +251,61 @@ def test_workspace_sandbox_log_build():
     assert log_error["status"] == "error"
     assert "异常（Docker daemon not running）" in log_error["details"]
 
+
+def test_workspace_sandbox_log_reports_lazy_outcome_honestly():
+    """预热拿到的是惰性代理时必须说「待按需拉起」，不能说「已拉起隔离容器」。
+
+    `lazy_sandbox=True` 的预热/构建只做目录与技能准备、给一个代理，容器要等首次
+    Bash 才拉起。若卡片照旧写「已拉起隔离容器」，用户会以为容器已经在跑，实际
+    调 Bash 时还要等一次冷启动。
+    """
+    from app.services.ai.agent_service import _build_workspace_sandbox_log
+
+    log_lazy = _build_workspace_sandbox_log(
+        policy="docker",
+        is_sandbox=True,
+        cached=False,
+        status="success",
+        execution_time_ms=30.0,
+        sandbox_outcome="lazy",
+    )
+    assert "待按需拉起" in log_lazy["details"]
+    assert "已拉起隔离容器" not in log_lazy["details"]
+
+    log_created = _build_workspace_sandbox_log(
+        policy="docker",
+        is_sandbox=True,
+        cached=False,
+        status="success",
+        execution_time_ms=1200.0,
+        sandbox_outcome="created",
+    )
+    assert "已拉起隔离容器" in log_created["details"]
+
+
+def test_workspace_sandbox_log_warning_is_continuation_not_failure():
+    """超时不是失败：预热预算到点后工作区仍在后台构建，构建段会接续。
+
+    这类行必须落成 ``warning`` 而不是 ``error``——前端对 ``error`` 渲染红底 +
+    「失败」字样，对 ``warning`` 渲染琥珀色三角且不写「失败」，用户不会误判
+    整轮链路坏了。细节文案也要写「接续中」，不能复用「异常（…）」。
+    """
+    from app.services.ai.agent_service import _build_workspace_sandbox_log
+
+    log_warning = _build_workspace_sandbox_log(
+        policy="docker",
+        is_sandbox=True,
+        cached=False,
+        status="warning",
+        error_message="预热 10.0s 未完成，工作区仍在后台准备，本轮构建会自动接续",
+        execution_time_ms=10000.0,
+    )
+
+    assert log_warning["status"] == "warning"
+    assert log_warning["id"] == "workspace:sandbox"
+    assert "接续中" in log_warning["details"]
+    assert "10.0s 未完成" in log_warning["details"]
+    # 「异常」是 error 分支的措辞，warning 绝不能沿用
+    assert "异常" not in log_warning["details"]
+    assert "就绪" not in log_warning["details"]
+

@@ -210,6 +210,11 @@ async def test_preflight_prewarms_docker_instead_of_skipping(monkeypatch):
 
     async def fake_get_local_workspace(**kwargs):
         seen.update(kwargs)
+        trace = kwargs.get("prepare_trace")
+        if trace is not None:
+            # 模拟真实结果：lazy 预热只给了代理，不是「已拉起容器」
+            trace.stages = [("skills", 5.0), ("sandbox", 1.0)]
+            trace.notes = {"policy": "docker", "skills": 1, "sandbox": "lazy"}
         return (None, MagicMock())
 
     monkeypatch.setattr(
@@ -233,10 +238,72 @@ async def test_preflight_prewarms_docker_instead_of_skipping(monkeypatch):
         AsyncMock(return_value=[]),
     )
 
-    await _call_preflight(service, conversation_id="conv-docker")
+    context = await _call_preflight(service, conversation_id="conv-docker")
 
     assert seen.get("conversation_id") == "conv-docker"
     assert seen.get("lazy_sandbox") is True, "预热本身不能建容器，容器交给惰性代理"
+    # 卡片必须如实说「待按需拉起」：写成「已拉起隔离容器」会让用户以为容器已在跑
+    assert context.workspace_warmup_log is not None
+    assert "待按需拉起" in context.workspace_warmup_log["details"]
+    assert "已拉起隔离容器" not in context.workspace_warmup_log["details"]
+
+
+@pytest.mark.asyncio
+async def test_preflight_prewarm_timeout_is_warning_not_error(monkeypatch):
+    """★ 预热预算到点不是失败：落 ``warning``（琥珀色三角、不写「失败」），且不阻断本轮。
+
+    超时只表示「预热这一方不再等」，工作区构建跑在独立 task 里、构建段会接续同一次
+    工作。若仍落 ``error``，前端会渲染红底 +「失败」，用户会误以为链路坏了（实测
+    已有用户被这张红卡误导来问「这是啥错误」）。
+    """
+    import asyncio
+
+    from app.services.ai import agent_service as agent_service_module
+
+    async def slow_get_local_workspace(**kwargs):
+        await asyncio.sleep(5)
+        return (None, MagicMock())
+
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.get_local_workspace",
+        slow_get_local_workspace,
+    )
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value="docker"),
+    )
+    # 预算注入成 10ms，别让用例真等 10s
+    monkeypatch.setattr(
+        agent_service_module, "WORKSPACE_PREWARM_TIMEOUT_SECONDS", 0.01
+    )
+    service = AgentService()
+    monkeypatch.setattr(service, "_inject_skills", AsyncMock(return_value=["resilient_skill"]))
+    monkeypatch.setattr(
+        service,
+        "_load_memory_context",
+        AsyncMock(return_value=(None, None, None, None)),
+    )
+    monkeypatch.setattr(
+        service,
+        "_build_user_context_msg",
+        AsyncMock(return_value={"content": "用户画像信息"}),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.prompt_assembler.resolve_effective_prompt_tool_names_for_turn",
+        AsyncMock(return_value=["safe_tool"]),
+    )
+
+    context = await _call_preflight(service, conversation_id="conv-timeout")
+
+    log = context.workspace_warmup_log
+    assert log is not None, "超时也必须产出收口行，不能留一张永远转圈的卡"
+    assert log["status"] == "warning", "预热超时是软失败，落 error 会在前端显示红底「失败」"
+    assert log["id"] == "workspace:sandbox"
+    assert "接续中" in log["details"]
+    assert "本轮构建会自动接续" in log["details"]
+    # 软失败：其它预取结果照旧可用
+    assert context.skills_injection == ["resilient_skill"]
+    assert context.effective_prompt_tool_names == ["safe_tool"]
 
 
 @pytest.mark.asyncio

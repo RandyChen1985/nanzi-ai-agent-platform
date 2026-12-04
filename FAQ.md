@@ -3724,7 +3724,9 @@ sequenceDiagram
 - **「很久」最常见的就是沙箱获取**：容器被回收/重启后要重新创建（10~20s）；如果本地还没有该版本的沙箱镜像，会先走一次镜像构建（60~120s，日志 `DockerWorkspace: building image '<tag>'`）。想彻底消掉这段，见 7.3.3 预构建镜像，并让 `sandbox_idle_time` 覆盖实际使用间隔。
 - **怎么确认**：卡片 details 里会带一行摘要，例如「策略=docker；技能=10；沙箱=本轮新建」。三种取值要分清：`待按需拉起`（本轮没用 Bash，正常）、`复用存活沙箱`（刚确认过活着，应当 < 100ms）、`本轮新建`（现场建容器，十几秒是正常量级）。会话技能快照播种已下线（不再有「新播种」字样），`复用存活沙箱` 却仍然很慢，就去看「技能发现」或「会话工作区初始化」。
 - **后端日志**：超过 3 秒会打一条 `[workspace] 工作区准备耗时 XXXms（策略=docker；…；最慢：沙箱获取 …）`，可以直接 grep `工作区准备耗时` 定位。
-- **预热超时不算失败**：准备阶段会先用 10s（docker/local）/60s（e2b/ssh）预热一次；超时只会让「预热」这一方不再等，构建段会**接续同一次工作**（卡片里显示为「接续预热中的构建 N ms」），不会从头再铺一遍技能。
+- **预热超时不算失败**：准备阶段会先用 10s（docker/k8s/local，常量 `WORKSPACE_PREWARM_TIMEOUT_SECONDS`）/60s（e2b/ssh，常量 `REMOTE_WORKSPACE_PREWARM_TIMEOUT_SECONDS`）预热一次；超时只会让「预热」这一方不再等，构建段会**接续同一次工作**（卡片里显示为「接续预热中的构建 N ms」），不会从头再铺一遍技能。**这类行的时间线状态是 `warning`（琥珀色「接续中」），不是红色「失败」**——它是软失败，不中断本轮。
+- **预热不会为「别人正在建容器」白等**：`lazy_sandbox=True` 的调用（preflight 预热、构建段）要的是「调 Bash 时才拉起」的代理，遇到 `ensure` 正在跑的建容器任务**不 join**，直接返回代理（毫秒级）；容器由打开会话时的自动预热或首次 Bash 自己拉起，就绪后写进缓存接管。因此卡片写「待按需拉起」只是如实描述，不代表有什么没准备好。
+- **预算（10s / 60s）现在只是兜底**：它兜的是「技能发现、会话目录初始化本身卡住」这类真卡死；正常情况下预热毫秒级返回，容器构建不计入这段等待。真要缩短冷启动，仍是预构建镜像 + 用 `sandbox_idle_time` 覆盖实际提问间隔。
 
 ---
 
@@ -3860,14 +3862,14 @@ ssh-keyscan -p <端口> <主机> >> ~/.ssh/known_hosts
 
 - **「测试连接」按钮用的是页面上的当前值（包含尚未保存的修改）**，而**聊天与实际运行只读已保存的配置**。所以在配置页「预览/未保存」状态下点测试，即使测试通过也不代表聊天会生效；反过来，测试失败也可能是页面里临时填的值有问题而非已保存配置有问题。**建议先「保存」再测试**，避免两者结论不一致。
 - **「测试连接」按钮**只做一次 `initialize()`：探测连通性 → 在远端建 `data/`、`skills/`、`sessions/` → 播种技能（失败仅告警），因此它**不覆盖模型真正调用的 bash/read/write 工具链**。
-- **聊天时的「沙箱工作区准备」**由 `agent_service.py` 的 prewarm 逻辑驱动，对 `e2b`/`ssh` 策略有 **60 秒预算**（`prewarm_timeout = 60.0`）。超时会打印 `[Preflight] Workspace prewarm skipped`，并在对话里显示「状态：异常（初始化失败）」。注意这是**软失败**：该轮对话仍会继续，但沙箱卡片显示异常。
+- **聊天时的「沙箱工作区准备」**由 `agent_service.py` 的 prewarm 逻辑驱动：`e2b`/`ssh` 策略用 60 秒预算（`REMOTE_WORKSPACE_PREWARM_TIMEOUT_SECONDS`），docker/k8s/local 用 10 秒（`WORKSPACE_PREWARM_TIMEOUT_SECONDS`）。超时会打印 `[Preflight] Workspace prewarm skipped`，并在对话里显示「状态：接续中（预热 N s 未完成，工作区仍在后台准备，本轮构建会自动接续）」。注意这是**软失败**：该轮对话仍会继续，卡片是琥珀色 warning（不是红色失败），构建段会接续这一次构建。
 
 常见的三类具体表现：
 
 | 日志关键字 | 根因 | 处理方式 |
 | :--- | :--- | :--- |
 | `SshWorkspace: skip skill ... remote write failed: ... SyntaxError: invalid syntax`，并伴随 `bash: -c: line N: syntax error near unexpected token` | 远端命令未做 shell 引号化：`ssh` 会把参数拼成一行交给远端 login shell 重新解析，多行 `python3 -c` 程序被按空白切碎，python 只收到 `import`；同理 `bash -lc` 片段只把首个词当作 `-c` 实参，命令实际在远端 HOME 而不是 `remote_workdir` 执行 | 升级到含 `build_remote_command` 引号化修复的版本（技能播种同时改为单连接批量写入） |
-| `[Preflight] Workspace prewarm skipped for conversation=...` + 对话里「沙箱工作区准备 失败（60.0s）」 | prewarm 超过 60s 预算：远端链路 RTT 高、握手慢，或技能逐个播种放大连接数（旧实现每个技能 2 次 ssh 往返） | 优先升级（批量播种后连接数从 2N 降到 2）；若仍超时，再排查到远端主机的网络质量与 `sshd` 负载 |
+| `[Preflight] Workspace prewarm skipped for conversation=...` + 对话里「沙箱工作区准备 接续中（预热 60.0s 未完成…）」 | prewarm 超过 60s 预算：远端链路 RTT 高、握手慢，或技能逐个播种放大连接数（旧实现每个技能 2 次 ssh 往返） | 优先升级（批量播种后连接数从 2N 降到 2）；若仍超时，再排查到远端主机的网络质量与 `sshd` 负载 |
 | `Connection timed out during banner exchange` / `Connection to <host> port <port> timed out` | 远端 `sshd` 未在 `ConnectTimeout=30` 内完成 banner 交互（网络抖动、被限速，或 `MaxStartups` 限流） | 从平台主机多跑几次 `ssh -p <port> <user>@<host> echo ok` 复测；持续出现需排查链路与 `sshd` 配置 |
 
 > 💡 排查顺序建议：先用「测试连接」确认**凭据与主机密钥**没问题，再从平台主机手工执行一次 `ssh` 与 `python3 -c 'print(1)'` 确认**远端 python3 可用**，最后看后端日志里的 `detail` / `skip skill` 行，定位是**引号化**问题还是**网络超时**问题。

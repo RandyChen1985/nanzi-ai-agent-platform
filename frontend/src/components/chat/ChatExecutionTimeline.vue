@@ -338,8 +338,9 @@
                       class="rounded-md px-1 py-0.5 text-[11px] leading-5 transition-colors"
                       :class="{
                         'bg-red-50/60 text-red-700 dark:bg-red-950/20 dark:text-red-300': subStep.status === 'error',
+                        'bg-amber-50/60 text-amber-700 dark:bg-amber-950/20 dark:text-amber-300': subStep.status === 'warning',
                         'text-gray-600 dark:text-gray-300': subStep.status === 'pending',
-                        'text-gray-400 hover:bg-gray-50 dark:text-gray-500 dark:hover:bg-gray-800/40': subStep.status !== 'pending' && subStep.status !== 'error',
+                        'text-gray-400 hover:bg-gray-50 dark:text-gray-500 dark:hover:bg-gray-800/40': subStep.status !== 'pending' && subStep.status !== 'error' && subStep.status !== 'warning',
                       }"
                     >
                       <button
@@ -601,8 +602,9 @@
                 class="rounded-md px-1 py-0.5 text-[11px] leading-5 transition-colors"
                 :class="{
                   'bg-red-50/60 text-red-700 dark:bg-red-950/20 dark:text-red-300': subStep.status === 'error',
+                  'bg-amber-50/60 text-amber-700 dark:bg-amber-950/20 dark:text-amber-300': subStep.status === 'warning',
                   'text-gray-600 dark:text-gray-300': subStep.status === 'pending',
-                  'text-gray-400 hover:bg-gray-50 dark:text-gray-500 dark:hover:bg-gray-800/40': subStep.status !== 'pending' && subStep.status !== 'error',
+                  'text-gray-400 hover:bg-gray-50 dark:text-gray-500 dark:hover:bg-gray-800/40': subStep.status !== 'pending' && subStep.status !== 'error' && subStep.status !== 'warning',
                 }"
               >
                 <button
@@ -652,8 +654,9 @@
                     class="rounded-md px-1 py-0.5 text-[11px] leading-5 transition-colors"
                     :class="{
                       'bg-red-50/60 text-red-700 dark:bg-red-950/20 dark:text-red-300': nestedStep.status === 'error',
+                      'bg-amber-50/60 text-amber-700 dark:bg-amber-950/20 dark:text-amber-300': nestedStep.status === 'warning',
                       'text-gray-600 dark:text-gray-300': nestedStep.status === 'pending',
-                      'text-gray-400 hover:bg-gray-50 dark:text-gray-500 dark:hover:bg-gray-800/40': nestedStep.status !== 'pending' && nestedStep.status !== 'error',
+                      'text-gray-400 hover:bg-gray-50 dark:text-gray-500 dark:hover:bg-gray-800/40': nestedStep.status !== 'pending' && nestedStep.status !== 'error' && nestedStep.status !== 'warning',
                     }"
                   >
                     <button

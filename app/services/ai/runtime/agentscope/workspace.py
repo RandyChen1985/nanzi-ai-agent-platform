@@ -5978,6 +5978,20 @@ async def get_local_workspace(
         pair_sandbox, _pair_local = _normalize_workspace_pair(cached_pair)
         if isinstance(pair_sandbox, LazySandboxWorkspaceProxy) and not lazy_sandbox:
             await pair_sandbox.ensure_ready()
+        if prepare_trace is not None and not prepare_trace.notes:
+            # 只有在「缓存里是尚未拉起的惰性代理」时才补 notes：调用方据此把卡片写成
+            # 「待按需拉起」而不是「复用存活容器」。普通缓存命中保持 notes 为空——
+            # 那是几十毫秒的路径，凭空产出摘要会让时间线看起来像真做了测量。
+            proxy_unstarted = (
+                isinstance(pair_sandbox, LazySandboxWorkspaceProxy)
+                and getattr(pair_sandbox, "_real_sandbox_ws", None) is None
+            )
+            if proxy_unstarted:
+                prepare_trace.notes = {
+                    "policy": policy,
+                    "skills": len(skill_paths),
+                    "sandbox": "lazy",
+                }
         if sandbox_key:
             _touch_sandbox_workspace(sandbox_key)
         # 会话技能副本已不再物化，缓存命中无需再清理会话快照；沙箱侧技能集合仍由
@@ -6067,8 +6081,13 @@ async def get_local_workspace(
         SANDBOX_POLICY_SSH,
     )
 
-    async def _build_pair() -> Any:
-        """构建并缓存 ``(sandbox_ws, local_ws)``；异常语义与改造前完全一致。"""
+    async def _build_pair(*, lazy_fast_path: bool = False) -> Any:
+        """构建并缓存 ``(sandbox_ws, local_ws)``；异常语义与改造前完全一致。
+
+        ``lazy_fast_path=True`` 只用于「lazy 调用撞上别人正在真建容器」的快速路径
+        （见 :func:`get_local_workspace` 的分流）：它产出的是惰性代理，不能覆盖那次
+        构建的成果——真实容器就绪后必须胜出。
+        """
         sandbox_ws = None
         sandbox_cache_key: str | None = None
         sandbox_user_key: str | None = None
@@ -6258,9 +6277,6 @@ async def get_local_workspace(
             ) from exc
 
         pair = (sandbox_ws, local_ws)
-        _workspace_cache[cache_key] = pair
-        if sandbox_cache_key is not None:
-            _workspace_sandbox_refs[cache_key] = sandbox_cache_key
         recorded = WorkspacePrepareTrace(
             stages=list(prepare.stages().items()),
             # 会话技能播种已移除，notes 不再带 copied / refreshed / pruned 计数
@@ -6271,7 +6287,16 @@ async def get_local_workspace(
             },
             total_ms=prepare.elapsed_ms(),
         )
-        _workspace_prepare_traces[cache_key] = recorded
+        if lazy_fast_path:
+            # 快速路径只先给一个代理，不覆盖并发方正在建容器的成果：
+            # 真实容器就绪后必须胜出（它由 _await_workspace_build 的一方写入）。
+            _workspace_cache.setdefault(cache_key, pair)
+            _workspace_prepare_traces.setdefault(cache_key, recorded)
+        else:
+            _workspace_cache[cache_key] = pair
+            _workspace_prepare_traces[cache_key] = recorded
+        if sandbox_cache_key is not None:
+            _workspace_sandbox_refs[cache_key] = sandbox_cache_key
         if recorded.total_ms >= _WORKSPACE_PREPARE_SLOW_WARN_MS:
             # 这一段是「首 token 前的静默期」最主要的变量：慢的时候必须能一眼看出
             # 慢在沙箱获取还是会话初始化，否则只能靠猜（排查见 FAQ 7.3.5 Q7）。
@@ -6281,6 +6306,18 @@ async def get_local_workspace(
                 recorded.summary(),
             )
         return pair
+
+    # lazy 调用（preflight 预热、构建段）不该 join 别人正在跑的「真建容器」：它要的是
+    # 「调 Bash 时才拉起」的代理，等容器建完只会把用户的推理推迟十几秒（线上表现为
+    # 「沙箱工作区准备 预热 10.0s 未完成」）。容器由 ensure / Bash 按需拉起负责，
+    # 就绪后自然写进缓存，后续调用命中真实对象。
+    if lazy_sandbox and cache_key in _workspace_inflight:
+        pair_lazy = await _build_pair(lazy_fast_path=True)
+        if prepare_trace is not None:
+            recorded_trace = _workspace_prepare_traces.get(cache_key)
+            if recorded_trace is not None:
+                prepare_trace.absorb(recorded_trace, joined=False)
+        return pair_lazy
 
     return await _await_workspace_build(cache_key, _build_pair, prepare_trace)
 

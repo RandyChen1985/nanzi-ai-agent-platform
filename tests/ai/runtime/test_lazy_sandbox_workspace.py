@@ -89,6 +89,84 @@ async def test_lazy_sandbox_proxy_not_started_when_no_bash(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_lazy_workspace_does_not_wait_for_inflight_eager_build(tmp_path, monkeypatch):
+    """★ lazy 调用遇到「正在真建容器」的 inflight 时必须立刻返回代理，不能 join。
+
+    真实场景：打开会话时前端自动预热（`ensure`，``lazy_sandbox=False``）已经在建容器；
+    用户随即发消息，preflight 预热与构建段都是 ``lazy_sandbox=True``——它们要的是
+    「调用 Bash 时才拉起」的代理，等容器建完毫无意义，用户却要白等十几秒才开始推理
+    （线上实测表现为「沙箱工作区准备 预热 10.0s 未完成」那张卡）。
+
+    lazy 的语义就是「我现在不需要容器」，因此不能参与别人的「建容器」单飞；容器就绪后
+    由缓存接管，后续调用自然命中真实对象。
+    """
+    from app.services.ai.runtime.agentscope import workspace as ws_module
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_DOCKER),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root",
+        AsyncMock(return_value=str(tmp_path)),
+    )
+
+    build_started = asyncio.Event()
+    release_build = asyncio.Event()
+
+    async def slow_acquire(**kwargs):
+        build_started.set()
+        await release_build.wait()  # 容器还没建完
+        fake = MagicMock()
+        fake.is_alive = True
+        fake._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+        return fake, "docker-sandbox-key-lazy"
+
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace._acquire_docker_workspace",
+        slow_acquire,
+    )
+
+    common = dict(
+        user_id="101",
+        conversation_id="conv_lazy_inflight",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+    )
+
+    eager = asyncio.ensure_future(get_local_workspace(lazy_sandbox=False, **common))
+    await asyncio.wait_for(build_started.wait(), timeout=2.0)
+
+    started = time.monotonic()
+    # 加超时保护：若 lazy 去 join 那次构建，它会一直等（release_build 尚未 set），
+    # 直接 await 会让整个用例挂死，失败信号也读不出来。
+    pair = await asyncio.wait_for(
+        get_local_workspace(lazy_sandbox=True, **common), timeout=2.0
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5, f"lazy 调用被别人的建容器拖住了（{elapsed:.2f}s）"
+    sandbox_ws, _ = pair
+    assert isinstance(sandbox_ws, LazySandboxWorkspaceProxy)
+    assert not sandbox_ws.is_alive
+
+    # 不污染别人的单飞任务：容器仍由那次 eager 构建独占负责
+    inflight = list(ws_module._workspace_inflight.values())
+    assert len(inflight) == 1 and not inflight[0].done()
+
+    release_build.set()
+    real_pair = await asyncio.wait_for(eager, timeout=5.0)
+    real_sandbox, _ = real_pair
+    assert not isinstance(real_sandbox, LazySandboxWorkspaceProxy)
+    assert real_sandbox.is_alive
+
+    # 容器就绪后由缓存接管：后续 lazy 调用拿到的是真实沙箱，不是代理
+    pair2 = await get_local_workspace(lazy_sandbox=True, **common)
+    assert not isinstance(pair2[0], LazySandboxWorkspaceProxy)
+    assert pair2[0].is_alive
+
+
+@pytest.mark.asyncio
 async def test_lazy_sandbox_bash_call_triggers_startup_and_sse(tmp_path, monkeypatch):
     """当真正调用 Bash 工具时按需拉起沙箱，并通过 event_queue 推送 pending/success 日志。"""
     monkeypatch.setattr(

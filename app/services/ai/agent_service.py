@@ -64,6 +64,15 @@ from app.services.ai.conversation_identity import require_user_id
 
 logger = logging.getLogger(__name__)
 
+#: preflight 预热「等多久就先把界面推进下去」的预算（秒），不是构建超时。
+#:
+#: 超时只会让预热这一方不再等：工作区构建跑在独立 task 里（见 workspace.py 的
+#: ``_await_workspace_build`` 单飞 + shield），构建段会接续同一次工作，不会重做。
+#: docker/k8s/local 建目录、确认容器存活通常 1~10s；e2b/ssh 要先建连（RTT + 握手 +
+#: 鉴权 + 播种），预算必须更大，否则远端策略每轮都会落成「接续」。
+WORKSPACE_PREWARM_TIMEOUT_SECONDS = 10.0
+REMOTE_WORKSPACE_PREWARM_TIMEOUT_SECONDS = 60.0
+
 _LLM_DIGEST_TASKS: set[asyncio.Task] = set()
 
 AWAITING_RESUME_STATUSES = frozenset(
@@ -889,8 +898,14 @@ def _build_workspace_sandbox_log(
     status: str = "success",
     error_message: Optional[str] = None,
     execution_time_ms: Optional[float] = None,
+    sandbox_outcome: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """构建沙箱工作区准备日志项。"""
+    """构建沙箱工作区准备日志项。
+
+    ``sandbox_outcome`` 取自 ``WorkspacePrepareTrace.notes["sandbox"]``（lazy / reused / created）：
+    lazy 预热只给了代理，容器要等首次 Bash 才拉起，卡片必须如实写「待按需拉起」，
+    否则用户会以为容器已经在跑。
+    """
     policy_labels = {
         "docker": "Docker 容器",
         "k8s": "Kubernetes 沙箱",
@@ -901,9 +916,20 @@ def _build_workspace_sandbox_log(
     policy_label = policy_labels.get(policy, policy)
     if status == "error":
         details = f"策略：{policy_label}；状态：异常（{error_message or '初始化失败'}）"
+    elif status == "warning":
+        # 「预热预算到点、构建段接续」这类软失败：既不是失败（不写「异常」），也不是
+        # 就绪（工作区此刻还没起来）。前端对 warning 渲染琥珀色三角且不写「失败」。
+        details = (
+            f"策略：{policy_label}；状态：接续中"
+            f"（{error_message or '预热未完成，工作区仍在后台准备'}）"
+        )
     elif is_sandbox:
-        cache_text = "复用存活容器" if cached else "已拉起隔离容器"
-        details = f"策略：{policy_label}；状态：就绪（{cache_text}，端口与工具就绪）"
+        if sandbox_outcome == "lazy":
+            details = f"策略：{policy_label}；状态：就绪（待按需拉起，首次调用 Bash 时启动）"
+        else:
+            reuse = cached or sandbox_outcome == "reused"
+            cache_text = "复用存活容器" if reuse else "已拉起隔离容器"
+            details = f"策略：{policy_label}；状态：就绪（{cache_text}，端口与工具就绪）"
     else:
         cache_text = "命中会话缓存" if cached else "目录与技能加载完成"
         details = f"策略：{policy_label}；状态：就绪（{cache_text}）"
@@ -2145,8 +2171,12 @@ class AgentService:
                 # 这层预判；「是否命中」由这次的 prepare_trace 如实反映。
                 prewarm_trace = WorkspacePrepareTrace()
 
-                # E2B/SSH 远程云沙箱需保留更长建连超时，Docker/K8s/Local 10s 即可
-                prewarm_timeout = 60.0 if policy in (SANDBOX_POLICY_E2B, SANDBOX_POLICY_SSH) else 10.0
+                # E2B/SSH 远程云沙箱需保留更长建连超时；Docker/K8s/Local 沿用较短预算
+                prewarm_timeout = (
+                    REMOTE_WORKSPACE_PREWARM_TIMEOUT_SECONDS
+                    if policy in (SANDBOX_POLICY_E2B, SANDBOX_POLICY_SSH)
+                    else WORKSPACE_PREWARM_TIMEOUT_SECONDS
+                )
                 with _measure("workspace_prewarm"):
                     await asyncio.wait_for(
                         get_local_workspace(
@@ -2164,12 +2194,20 @@ class AgentService:
                 # stages 为空 = 走的是缓存命中路径，没进 _build_pair
                 was_cached = not prewarm_trace.stages
                 elapsed_ms = (time.monotonic() - start_time) * 1000.0
+                # 卡片口径必须跟实际结果一致：lazy 预热只给了代理（容器等首次 Bash 才
+                # 拉起），写「已拉起隔离容器」会让用户以为容器已在跑。
+                sandbox_outcome = (
+                    (prewarm_trace.notes or {}).get("sandbox")
+                    if isinstance(prewarm_trace, WorkspacePrepareTrace)
+                    else None
+                )
                 return _build_workspace_sandbox_log(
                     policy=policy,
                     is_sandbox=is_sandbox,
                     cached=was_cached,
                     status="success",
                     execution_time_ms=elapsed_ms,
+                    sandbox_outcome=sandbox_outcome,
                 )
             except Exception as err:
                 elapsed_ms = (time.monotonic() - start_time) * 1000.0
@@ -2181,18 +2219,22 @@ class AgentService:
                 is_sandbox = policy in ("docker", "k8s", "e2b", "ssh")
                 # 预热超时不再等于「白干了」：工作区构建跑在独立任务里（单飞），
                 # 构建段会接续同一次工作。这里说清楚，别让用户以为链路坏了。
+                # 状态落 warning 而不是 error：这不是失败，只是「预热这一方不再等」。
+                # 落 error 时前端会渲染红底 +「失败」，实测用户会误判整轮链路坏了。
                 if isinstance(err, asyncio.TimeoutError):
                     error_message = (
                         f"预热 {elapsed_ms / 1000:.1f}s 未完成，工作区仍在后台准备，"
                         "本轮构建会自动接续"
                     )
+                    status = "warning"
                 else:
                     error_message = str(err)
+                    status = "error"
                 return _build_workspace_sandbox_log(
                     policy=policy,
                     is_sandbox=is_sandbox,
                     cached=False,
-                    status="error",
+                    status=status,
                     error_message=error_message,
                     execution_time_ms=elapsed_ms,
                 )

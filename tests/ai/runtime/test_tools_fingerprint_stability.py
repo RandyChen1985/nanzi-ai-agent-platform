@@ -134,8 +134,10 @@ def test_warning_rows_are_not_rendered_as_ordinary_steps():
     source = (ROOT / "frontend/src/components/chat/ChatExecutionTimeline.vue").read_text(encoding="utf-8")
     # 图标：warning 不能落回默认的对话气泡（那会让人以为只是又一步）
     assert 'if (item.status === "warning") return ExclamationTriangleIcon;' in source
-    # 配色：主行与子项都要有 amber 分支
-    assert source.count("'bg-amber-50/60 text-amber-700 dark:bg-amber-950/20 dark:text-amber-300'") == 2
-    # 默认灰行不能把 warning 一起吃掉
-    assert source.count("&& item.status !== 'warning'") == 1
-    assert source.count("&& child.status !== 'warning'") == 1
+    # 配色：每一处「失败」配色块都必须有配对的 amber 分支（主行 + 各层子项）。
+    # 按计数对齐而不是写死 2 处：时间线有 5 层渲染，写死数字会在补层时误报。
+    error_tone = "'bg-red-50/60 text-red-700 dark:bg-red-950/20 dark:text-red-300'"
+    amber_tone = "'bg-amber-50/60 text-amber-700 dark:bg-amber-950/20 dark:text-amber-300'"
+    assert source.count(error_tone) == source.count(amber_tone) > 0
+    # 默认灰行不能把 warning 一起吃掉（逐块排除）
+    assert source.count("status !== 'warning'") == source.count(error_tone)
