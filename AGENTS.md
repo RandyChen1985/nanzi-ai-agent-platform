@@ -15,6 +15,47 @@
 - **数据库变更**：只新增对应版本的迁移 SQL，不直接修改本地或线上数据库。
 - **执行边界**：Agent 不主动执行 `./dev.sh`、部署脚本或生产数据库操作；服务启停和部署由用户在控制台执行。
 
+## 测试执行范围（默认不跑全量）
+
+**默认只跑与本轮改动相关的范围；全量只在用户明确要求时执行。**
+
+全量代价很高（后端全量约 3~4 分钟、前端契约全量约 3~4 分钟，且会输出上千行日志把上下文吃掉），
+而绝大多数改动只影响少数模块。每次改完就全量跑属于浪费，也会让真正该看的那几条失败被噪音淹没。
+
+### 怎么确定「相关范围」
+
+按**改了什么文件**往下找受影响的测试，而不是按目录直觉猜：
+
+| 改动位置 | 该跑的范围 |
+| --- | --- |
+| `app/api/v1/endpoints/<x>.py` | `tests/api/v1/test_<x>*.py`，外加直接调用它的 service 测试 |
+| `app/services/<x>.py` | `tests/services/test_<x>*.py`、`tests/api/**` 中引用该 service 的用例 |
+| `app/utils/<x>.py` | 被谁 import 就跟着跑谁（可用 grep 反查 import 方） |
+| `app/services/ai/**` | `tests/ai/**` 中对应子目录 |
+| `frontend/src/**` | `tests/frontend/` 里 `-k <模块名>` 命中的契约，加上**直接引用该模块**的其它契约 |
+
+其它要点：
+
+- 改了**公共/基础模块**（如 `fs_access`、`workspaceActionEntries`、`utils/axios`）要适当放大范围，
+  因为引用面广；这类改动在汇报里说明「因改动公共模块，放大了到 X 范围」。
+- `tests/frontend/workspace_action_entries.mjs` 这类由 node 直跑的菜单行为测试，改了菜单项就手动跑一次。
+- 类型检查按需跑，且**必须**用下面这条命令（见下条注意事项），它本身就是轻量门禁。
+
+### 注意：不要用 `pnpm exec vue-tsc`
+
+```bash
+cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b
+```
+
+`pnpm exec vue-tsc` 会触发依赖重装，曾把 `node_modules` 装成混合状态（同一包出现 npm 实体目录 +
+pnpm store 两份），直接导致打包产物里出现重复模块与跨 chunk 循环引用、首屏白屏。也不要因为
+`| tail` 而误读退出码——`cmd | tail` 的 `$?` 是 `tail` 的，要单独取命令本身的退出码。
+
+### 汇报时写清楚范围
+
+收尾时说明「跑了哪些、为什么是这些」，以及**没跑什么**（例：`tests/api/v1` 定向 43 passed；
+未跑后端全量/前端全量）。不要用「测试全部通过」这种让人误以为是全量的说法。
+
 ## 原型（prototypes/）
 
 用户说「先给我看看效果」「出个 mock」「做个原型」时，按这套流程走：
