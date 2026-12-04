@@ -64,17 +64,28 @@ export default defineConfig(({ mode }) => {
             if (!id.includes("node_modules")) return
             if (id.includes("mermaid")) return "vendor-mermaid"
             if (id.includes("echarts") || id.includes("zrender")) return "vendor-echarts"
+            // highlight.js **必须**和 codemirror 同组（同一条 if）。
+            //
+            // 曾经它是独立分组 `vendor-highlight`，结果首屏直接白屏卡在骨架屏：
+            // 产物里出现跨 chunk 环 `vendor-highlight ⇄ vendor-codemirror`
+            // （@codemirror/lang-* 与 lowlight/md-editor 双向引用 highlight.js），
+            // 浏览器报 `Uncaught ReferenceError: Cannot access 'X' before initialization`。
+            //
+            // 原因：highlight.js 是 CJS，它自身的循环依赖本来由 Rollup 在**同一 chunk 内**
+            // 正确排序；强行拆到两个 chunk 后，ESM 的深度优先初始化会让其中一个在依赖
+            // 未就绪时被访问 —— 就是上面第 2 条注释说的那个坑，这里踩实了一次。
+            // 同一 chunk 内再循环也没关系，Rollup 会按依赖顺序提升。
             if (
               id.includes("@codemirror") ||
               id.includes("codemirror") ||
               id.includes("@lezer") ||
               id.includes("style-mod") ||
-              id.includes("w3c-keyname")
+              id.includes("w3c-keyname") ||
+              id.includes("highlight.js")
             ) {
-              return "vendor-codemirror"
+              return "vendor-code-editor"
             }
             if (id.includes("katex")) return "vendor-katex"
-            if (id.includes("highlight.js")) return "vendor-highlight"
           },
         },
       },
