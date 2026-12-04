@@ -32,6 +32,53 @@ export default defineConfig(({ mode }) => {
     esbuild: {
       drop: mode === "production" ? ["console", "debugger"] : [],
     },
+    build: {
+      // 关掉构建末尾的「每个 chunk 再 gzip 一遍算体积」。
+      //
+      // 这一步会在 Rollup 已经产出全部 chunk 之后再逐块压缩一遍，只为了打印体积表。
+      // 本项目 11000+ 模块、单个 chunk 上百 MB，它会把内存峰值推到 generate 阶段之上
+      // ——「Reached heap limit」经常就发生在模块转换全部完成、日志已经打出
+      // `✓ N modules transformed` 之后的那几秒。关掉它不改变任何产物，只是少了体积表。
+      reportCompressedSize: false,
+      // 单 chunk 超过 500KB 的默认警告在这里没有意义（mermaid / echarts 等天生超标），
+      // 调高只是为了避免真实问题被几十条噪音淹没。
+      chunkSizeWarningLimit: 2000,
+      rollupOptions: {
+        output: {
+          /**
+           * 把几个「体量巨大、又被静态 import」的库拆成单独 chunk。
+           *
+           * 不拆的话它们会和业务代码一起落进同一个 chunk，Rollup 在生成阶段要把那个
+           * 巨型 chunk 拼成一个字符串（崩溃栈里的 `Builtins_ArrayPrototypeJoin` 就是它），
+           * 4GB 堆在这个 8GB 机器上不够用。拆开之后每个 chunk 单独生成，峰值显著下降。
+           *
+           * 两条刻意不做的：
+           * 1. **不拆 `@scalar` 与 `@file-viewer`**：它们已经是动态 import，Vite 会自动
+           *    给它们独立 chunk。手工塞进固定的 vendor 分组反而可能因为该分组被主入口
+           *    引用而提前加载，把懒加载优化掉。
+           * 2. **不拆 vue / vue-router / pinia / axios**：它们被几乎所有页面依赖，
+           *    单独拆容易形成 chunk 间循环引用，运行时报
+           *    「Cannot access X before initialization」。
+           */
+          manualChunks(id: string) {
+            if (!id.includes("node_modules")) return
+            if (id.includes("mermaid")) return "vendor-mermaid"
+            if (id.includes("echarts") || id.includes("zrender")) return "vendor-echarts"
+            if (
+              id.includes("@codemirror") ||
+              id.includes("codemirror") ||
+              id.includes("@lezer") ||
+              id.includes("style-mod") ||
+              id.includes("w3c-keyname")
+            ) {
+              return "vendor-codemirror"
+            }
+            if (id.includes("katex")) return "vendor-katex"
+            if (id.includes("highlight.js")) return "vendor-highlight"
+          },
+        },
+      },
+    },
     server: {
       port: 5173,
       proxy: {
