@@ -594,3 +594,35 @@ def test_watermark_enabled_migrations_cover_both_tables_on_both_dialects():
         assert table in pg_sql
     assert "watermark_enabled` TINYINT(1) NOT NULL DEFAULT 1" in mysql_sql
     assert '"watermark_enabled" BOOLEAN NOT NULL DEFAULT TRUE' in pg_sql
+
+
+async def test_create_share_rejects_team_space_with_actionable_message(tmp_path: Path, monkeypatch):
+    """团队空间一期不支持链接分享（规格 §3 / §7），且文案要能指导下一步。
+
+    早期落到「文件不在工作区目录内」，用户看不懂为什么自己的团队文件不能分享。
+    """
+    from app.utils.fs_access import get_team_root, TEAM_ROOT_DIR_NAME
+
+    root = tmp_path / "ws"
+    owner = _owner_key()
+    (root / owner / "docs").mkdir(parents=True)
+    _fake_root(monkeypatch, root)
+    db = _fake_db()
+
+    team_dir = Path(get_team_root()) / "pytest-team-share"
+    team_dir.mkdir(parents=True, exist_ok=True)
+    victim = team_dir / "report.md"
+    victim.write_text("团队资料", encoding="utf-8")
+    try:
+        with pytest.raises(svc.FileShareTargetError, match="团队空间暂不支持链接分享"):
+            await svc.create_share(
+                db,
+                user_info={"user_id": 1, "username": "admin"},
+                raw_path=str(victim),
+            )
+        db.add.assert_not_called()
+    finally:
+        victim.unlink(missing_ok=True)
+        team_dir.rmdir()
+        # 护栏：只可能清自己命名空间下的目录
+        assert TEAM_ROOT_DIR_NAME in str(team_dir)

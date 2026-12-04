@@ -8,6 +8,7 @@ from app.api.v1.endpoints import (
     tasks,
     chatbi,
     fs,
+    fs_team,
     code_execution,
     embed,
     sandbox,
@@ -26,6 +27,7 @@ v1_secured.include_router(schema.router, tags=["V1 Schema服务"])  # Rename tag
 v1_secured.include_router(tasks.router, prefix="/tasks", tags=["V1 定时任务"])
 v1_secured.include_router(chatbi.router, prefix="/chatbi", tags=["V1 ChatBI"])
 v1_secured.include_router(fs.router, prefix="/chat/fs", tags=["V1 文件系统浏览器"])
+v1_secured.include_router(fs_team.router, prefix="/chat/fs", tags=["V1 团队共享空间"])
 v1_secured.include_router(code_execution.router, prefix="/chat/code-executions", tags=["V1 代码执行"])
 v1_secured.include_router(browser.router, prefix="/chat/browser", tags=["V1 服务端浏览器"])
 v1_secured.include_router(sandbox.router, tags=["V1 沙箱管理"])  # sandbox.router 内已携 /admin 前缀

@@ -1,0 +1,995 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>团队共享空间 · 目录级授权与向下继承原型</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --muted: #f3f4f6;
+    --subtle: #f9fafb;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --primary: #2563eb;
+    --primary-soft: rgba(37, 99, 235, .08);
+    --primary-border: rgba(37, 99, 235, .28);
+    --sky: #0284c7;
+    --sky-bg: #f0f9ff;
+    --sky-border: #bae6fd;
+    --violet: #7c3aed;
+    --violet-bg: #f5f3ff;
+    --violet-border: #ddd6fe;
+    --green: #047857;
+    --green-bg: #ecfdf5;
+    --green-border: #a7f3d0;
+    --amber: #b45309;
+    --amber-bg: #fffbeb;
+    --amber-border: #fde68a;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --radius: 12px;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .06);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, .08);
+    --shadow-lg: 0 20px 48px rgba(15, 23, 42, .16);
+  }
+  * { box-sizing: border-box; }
+  .nw { white-space: nowrap; }
+  /* 方案 A 演示：胶囊行不换行、横向滚动，还原真实的"挤"而不是像布局崩了 */
+  .demo-a .ws-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .demo-a .ws-bar::-webkit-scrollbar { height: 5px; }
+  .demo-a .ws-bar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    background: #eef2f7; border: 1px solid #e2e8f0; border-radius: 5px; padding: 1px 5px; color: #334155;
+  }
+  .page-head { max-width: 1180px; margin: 0 auto; padding: 34px 24px 10px; }
+  .page-head h1 { margin: 0 0 10px; font-size: 24px; letter-spacing: -.01em; }
+  .page-head p { margin: 0 0 12px; color: var(--text-2); max-width: 900px; font-size: 13.5px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 600; background: var(--muted); color: var(--text-2); border: 1px solid var(--border);
+  }
+  .tag.brand { background: var(--primary-soft); color: #1d4ed8; border-color: var(--primary-border); }
+  .tag.violet { background: var(--violet-bg); color: var(--violet); border-color: var(--violet-border); }
+  .tag.amber { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+
+  .tabs { max-width: 1180px; margin: 18px auto 0; padding: 0 24px; display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: 0; z-index: 30; background: var(--bg); padding-top: 10px; padding-bottom: 10px; }
+  .tab {
+    border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px;
+    padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s;
+  }
+  .tab:hover { border-color: var(--border-strong); color: var(--text); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .tab .num { opacity: .7; margin-right: 5px; font-variant-numeric: tabular-nums; }
+
+  main { max-width: 1180px; margin: 0 auto; padding: 4px 24px 90px; }
+  section[data-panel] { display: none; }
+  section[data-panel].show { display: block; animation: fade .18s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  h2 { font-size: 16px; margin: 26px 0 8px; letter-spacing: -.01em; }
+  h3 { font-size: 13.5px; margin: 0 0 6px; }
+  .hint { color: var(--text-3); font-size: 12.5px; margin: 0 0 12px; max-width: 940px; }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-sm); }
+  .card-pad { padding: 16px; }
+  .two-col { display: flex; gap: 18px; flex-wrap: wrap; align-items: flex-start; }
+  .two-col > .col { flex: 1; min-width: 330px; }
+
+  /* ---------- 工作空间外壳 ---------- */
+  .ws { border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: #fff; }
+  .ws-bar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border); background: #fcfdff; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: #fff;
+    color: var(--text-2); border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .chip:hover { border-color: var(--border-strong); color: var(--text); }
+  .chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .chip.active .pill { background: rgba(255,255,255,.22); color: #fff; border-color: transparent; }
+  .chip.team { border-color: var(--violet-border); color: var(--violet); background: var(--violet-bg); }
+  .chip.team.active { background: var(--violet); border-color: var(--violet); color: #fff; }
+  .pill { border: 1px solid var(--border-strong); color: var(--text-3); border-radius: 999px; padding: 0 5px; font-size: 10px; font-weight: 700; line-height: 15px; }
+  .pill.sky { border-color: var(--sky-border); background: var(--sky-bg); color: var(--sky); }
+  .pill.violet { border-color: var(--violet-border); background: #fff; color: var(--violet); }
+
+  .ws-body { display: flex; min-height: 340px; }
+  .side { width: 232px; border-right: 1px solid var(--border); background: #fbfcfe; padding: 10px 8px; font-size: 12.5px; }
+  .side-group { margin-bottom: 10px; }
+  .side-group > .gt { display: flex; align-items: center; gap: 5px; color: var(--text-3); font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 4px 8px; }
+  .side-item { display: flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 8px; color: var(--text-2); cursor: pointer; }
+  .side-item:hover { background: #eef2f8; }
+  .side-item.active { background: var(--violet-bg); color: var(--violet); font-weight: 600; }
+  .side-item .n { margin-left: auto; font-size: 10.5px; color: var(--text-3); }
+  .side-item.child { padding-left: 26px; }
+  .side-item .lock { font-size: 10px; color: var(--text-3); }
+  .main-col { flex: 1; min-width: 0; padding: 12px 14px; }
+
+  .bc { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); margin-bottom: 10px; flex-wrap: wrap; }
+  .bc b { color: var(--text); font-weight: 600; }
+  .bc .sep { color: #cbd5e1; }
+
+  .toolbar { display: flex; align-items: center; gap: 7px; margin-bottom: 10px; flex-wrap: wrap; }
+  .btn {
+    border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 9px;
+    padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .btn:hover { border-color: var(--border-strong); color: var(--text); }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.primary:hover { background: #1d4ed8; }
+  .btn.violet { background: var(--violet); border-color: var(--violet); color: #fff; }
+  .btn.violet:hover { background: #6d28d9; }
+  .btn.ghost { border-style: dashed; color: var(--text-3); }
+  .btn.sm { padding: 4px 9px; font-size: 11.5px; }
+  .btn[disabled] { opacity: .45; cursor: not-allowed; }
+  .grow { flex: 1; }
+
+  table.fl { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.fl th {
+    text-align: left; font-weight: 600; color: var(--text-3); font-size: 11px; letter-spacing: .03em;
+    padding: 7px 8px; border-bottom: 1px solid var(--border); background: #fcfdff; white-space: nowrap;
+  }
+  table.fl td { padding: 8px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; color: var(--text); }
+  table.fl tr:hover td { background: #fbfdff; }
+  table.fl tr.sel td { background: var(--violet-bg); }
+  .fname { display: flex; align-items: center; gap: 8px; font-weight: 600; color: #0f172a; }
+  .fname .ico { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; background: var(--muted); flex: none; }
+  .fname .ico.dir { background: #eef2ff; }
+  .fname .ico.xls { background: #ecfdf5; }
+  .fname .ico.doc { background: #eff6ff; }
+  .fname .ico.pdf { background: #fef2f2; }
+  .muted { color: var(--text-3); font-size: 11.5px; }
+
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 10.5px; font-weight: 700; border: 1px solid; white-space: nowrap; }
+  .badge.w { background: var(--green-bg); border-color: var(--green-border); color: var(--green); }
+  .badge.r { background: var(--muted); border-color: var(--border); color: var(--text-3); }
+  .badge.inh { background: #f8fafc; border-color: #e2e8f0; color: #64748b; border-style: dashed; }
+  .badge.team { background: var(--violet-bg); border-color: var(--violet-border); color: var(--violet); }
+  .badge.sky { background: var(--sky-bg); border-color: var(--sky-border); color: var(--sky); }
+  .badge.admin { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber); }
+
+  .row-actions { display: flex; gap: 2px; justify-content: flex-end; opacity: .55; transition: .12s; white-space: nowrap; }
+  tr:hover .row-actions { opacity: 1; }
+  .linkish { white-space: nowrap; border: none; background: none; color: var(--primary); font-size: 11.5px; font-weight: 600; cursor: pointer; padding: 2px 4px; border-radius: 5px; }
+  .linkish:hover { background: var(--primary-soft); }
+  .linkish.danger { color: var(--danger); }
+  .linkish.danger:hover { background: var(--danger-bg); }
+
+  /* ---------- 空间卡片 ---------- */
+  .spaces { display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: 10px; }
+  .space-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: #fff; cursor: pointer; transition: .14s; }
+  .space-card:hover { border-color: var(--violet-border); box-shadow: var(--shadow-md); transform: translateY(-1px); }
+  .space-card .top { display: flex; align-items: flex-start; gap: 8px; }
+  .space-card .av { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--violet-bg); color: var(--violet); font-size: 14px; flex: none; }
+  .space-card .nm { font-weight: 700; font-size: 13px; }
+  .space-card .ds { color: var(--text-3); font-size: 11.5px; margin-top: 1px; }
+  .space-card .ft { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border); font-size: 11px; color: var(--text-3); }
+  .avatars { display: inline-flex; }
+  .avatars i {
+    width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid #fff; margin-left: -5px;
+    background: #c7d2fe; color: #3730a3; font-size: 9px; font-style: normal; font-weight: 700;
+    display: grid; place-items: center;
+  }
+  .avatars i:first-child { margin-left: 0; }
+
+  /* ---------- 抽屉 ---------- */
+  .drawer-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, .34); opacity: 0; pointer-events: none; transition: .18s; z-index: 60; }
+  .drawer-mask.on { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed; top: 0; right: 0; height: 100%; width: min(520px, 94vw); background: #fff; z-index: 61;
+    box-shadow: var(--shadow-lg); transform: translateX(102%); transition: transform .22s cubic-bezier(.4,0,.2,1);
+    display: flex; flex-direction: column;
+  }
+  .drawer.on { transform: none; }
+  .drawer-head { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+  .drawer-head .t { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+  .drawer-head .sub { color: var(--text-3); font-size: 11.5px; margin-top: 3px; }
+  .drawer-body { flex: 1; overflow: auto; padding: 14px 16px; }
+  .drawer-foot { padding: 11px 16px; border-top: 1px solid var(--border); display: flex; gap: 8px; align-items: center; background: #fcfdff; }
+  .close { margin-left: auto; border: none; background: none; font-size: 17px; color: var(--text-3); cursor: pointer; line-height: 1; }
+
+  .path-pick { display: flex; align-items: center; gap: 6px; background: var(--subtle); border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px; font-size: 12px; }
+  .path-pick b { color: var(--violet); }
+
+  .grant-list { border: 1px solid var(--border); border-radius: 11px; overflow: hidden; }
+  .grant-row { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-bottom: 1px solid #f1f5f9; font-size: 12.5px; background: #fff; }
+  .grant-row:last-child { border-bottom: none; }
+  .grant-row .who { min-width: 0; flex: 1; overflow: hidden; }
+  .grant-row .who b, .grant-row .who small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .grant-row .who b { font-weight: 600; }
+  .grant-row .who small { display: block; color: var(--text-3); font-size: 11px; }
+  .grant-row .sp { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg button { border: none; background: #fff; color: var(--text-3); font-size: 11px; font-weight: 700; padding: 3px 9px; cursor: pointer; }
+  .seg button.on { background: var(--green-bg); color: var(--green); }
+  .seg button.on.read { background: var(--muted); color: var(--text-2); }
+  .seg button + button { border-left: 1px solid var(--border); }
+
+  .add-box { border: 1px dashed var(--border-strong); border-radius: 11px; padding: 11px; background: var(--subtle); }
+  .obj-tabs { display: flex; gap: 5px; margin-bottom: 9px; }
+  .obj-tabs button { border: 1px solid var(--border); background: #fff; border-radius: 8px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; color: var(--text-2); cursor: pointer; }
+  .obj-tabs button.on { border-color: var(--primary-border); background: var(--primary-soft); color: #1d4ed8; }
+  .obj-pane { display: none; }
+  .obj-pane.on { display: block; }
+  .picker { border: 1px solid var(--border); border-radius: 9px; background: #fff; max-height: 172px; overflow: auto; }
+  .pick { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12px; cursor: pointer; border-bottom: 1px solid #f6f8fb; }
+  .pick:last-child { border-bottom: none; }
+  .pick:hover { background: #f8fbff; }
+  .pick.on { background: var(--primary-soft); }
+  .pick .dep { color: var(--text-3); font-size: 11px; margin-left: auto; }
+  .pick.sub { padding-left: 26px; font-size: 11.5px; color: var(--text-2); }
+  .cfg { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 9px; font-size: 12px; }
+  .sw { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-2); }
+  .sw i { width: 30px; height: 17px; border-radius: 999px; background: #cbd5e1; position: relative; transition: .15s; }
+  .sw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; transition: .15s; }
+  .sw.on i { background: var(--violet); }
+  .sw.on i::after { left: 15px; }
+
+  .eff { border: 1px solid var(--border); border-radius: 11px; overflow: hidden; }
+  .eff-head { padding: 7px 11px; background: var(--subtle); font-size: 11px; font-weight: 700; color: var(--text-3); letter-spacing: .03em; border-bottom: 1px solid var(--border); }
+  .eff-row { display: flex; align-items: center; gap: 8px; padding: 7px 11px; font-size: 12px; border-bottom: 1px solid #f6f8fb; }
+  .eff-row:last-child { border-bottom: none; }
+  .eff-row .src { margin-left: auto; font-size: 10.5px; color: var(--text-3); }
+
+  .identity-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .identity-bar .lbl { font-size: 12px; color: var(--text-3); margin-right: 2px; }
+  .idbtn { border: 1px solid var(--border); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 600; color: var(--text-2); cursor: pointer; }
+  .idbtn.on { background: var(--text); border-color: var(--text); color: #fff; }
+
+  .notes { display: grid; gap: 9px; }
+  .note { display: flex; gap: 9px; padding: 10px 12px; border-radius: 11px; font-size: 12.5px; line-height: 1.65; border: 1px solid; }
+  .note.info { background: #f1f7ff; border-color: #cfe3ff; color: #1652a3; }
+  .note.warn { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber); }
+  .note.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+  .note.ok { background: var(--green-bg); border-color: var(--green-border); color: var(--green); }
+  .note b { font-weight: 700; }
+
+  table.cmp { width: 100%; border-collapse: collapse; font-size: 12.5px; background: #fff; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  table.cmp th, table.cmp td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; text-align: left; vertical-align: top; }
+  table.cmp th { background: #fcfdff; font-size: 11px; color: var(--text-3); font-weight: 700; letter-spacing: .03em; }
+  table.cmp tr:last-child td { border-bottom: none; }
+  .ok-mark { color: var(--green); font-weight: 700; }
+  .no-mark { color: #cbd5e1; font-weight: 700; }
+
+  .kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; font-size: 12.5px; color: var(--text-2); }
+  .kv b { color: var(--text); font-weight: 600; }
+  .foot-note { margin-top: 28px; padding: 12px 14px; border-radius: 12px; background: #fff; border: 1px dashed var(--border-strong); font-size: 12px; color: var(--text-3); }
+
+  .pop { position: relative; display: inline-flex; }
+  .pop .body {
+    position: absolute; top: 100%; right: 0; margin-top: 6px; width: 300px; z-index: 20;
+    background: #fff; border: 1px solid var(--border); border-radius: 11px; box-shadow: var(--shadow-md);
+    padding: 10px 11px; font-size: 11.5px; color: var(--text-2); display: none;
+  }
+  .pop.open .body { display: block; }
+  .pop .body .chain { display: grid; gap: 6px; }
+  .pop .body .chain div { display: flex; gap: 7px; align-items: baseline; }
+  .pop .body .chain .p { color: var(--violet); font-weight: 700; font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
+  .pop .body .ttl { font-weight: 700; color: var(--text); margin-bottom: 6px; font-size: 12px; }
+
+  @media (max-width: 760px) {
+    .ws-body { flex-direction: column; }
+    .side { width: auto; border-right: none; border-bottom: 1px solid var(--border); }
+    .page-head { padding-top: 22px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>团队共享空间 · 目录级授权 + 向下继承</h1>
+  <p>
+    需求：工作空间现在只有「公共资源（全员只读）」和「我的目录（只有自己能看）」两种极端。
+    部门协作要的是第三种：<b>一个目录，指定的人 / 部门 / 角色能读写，其他人根本看不见</b>。
+    本原型演示目录级授权 + 向下继承的交互，以及它与公共资源、私有目录的差异；未改实现代码。
+  </p>
+  <div class="meta">
+    <span class="tag brand">原型 · 待确认</span>
+    <span class="tag violet">粒度：目录级 + 向下继承</span>
+    <span class="tag">治理：所有者建空间 + 管理员兜底</span>
+    <span class="tag">AI：一期只读</span>
+    <span class="tag amber">新增根：data/team/&lt;slug&gt;</span>
+  </div>
+</div>
+
+<nav class="tabs" id="tabs">
+  <button class="tab active" data-tab="entry"><span class="num">①</span>入口形态</button>
+  <button class="tab" data-tab="browse"><span class="num">②</span>团队空间视图</button>
+  <button class="tab" data-tab="grant"><span class="num">③</span>授权管理</button>
+  <button class="tab" data-tab="identity"><span class="num">④</span>三种身份对比</button>
+  <button class="tab" data-tab="rules"><span class="num">⑤</span>规则与边界</button>
+</nav>
+
+<main>
+
+<!-- ============ ① 入口形态 ============ -->
+<section data-panel="entry" class="show">
+  <h2>① 工作空间页的入口：两版并排，二选一</h2>
+  <p class="hint">
+    团队空间天然是两层（空间列表 → 空间内目录），而现在的快捷胶囊是一行扁平的 5 个。
+    方案 A 加第 6 个胶囊，最省事但放不下层级；方案 B 左栏加目录树，表达得下「我的 / 公共 / 团队」三类根，
+    代价是动主布局（<code>WorkspaceManage.vue</code> 已 3806 行）。
+  </p>
+
+  <div class="two-col">
+    <div class="col">
+      <h3>方案 A · 胶囊加长（改动最小）</h3>
+      <div class="ws demo-a">
+        <div class="ws-bar">
+          <button class="chip">我的目录</button>
+          <button class="chip">我的文档</button>
+          <button class="chip">上传目录</button>
+          <button class="chip">回收站</button>
+          <button class="chip"><span>公共资源</span><span class="pill sky">只读</span></button>
+          <button class="chip team active"><span>团队空间</span><span class="pill violet">2</span></button>
+          <span class="grow"></span>
+          <button class="btn">新建 ▾</button>
+          <button class="btn primary">⬆ 上传</button>
+        </div>
+        <div class="ws-body">
+          <div class="main-col">
+            <div class="muted" style="margin-bottom:8px">↑ 胶囊行已横向溢出（此处可横向滚动查看），桌面 1366 以下与移动端同样要滑</div>
+            <div class="bc"><b>团队空间</b><span class="sep">/</span><span>全部我有权限的空间</span></div>
+            <div class="spaces">
+              <div class="space-card">
+                <div class="top">
+                  <div class="av">财</div>
+                  <div style="min-width:0">
+                    <div class="nm">财务共享</div>
+                    <div class="ds">季度报表、预算模板、结算单归档</div>
+                  </div>
+                </div>
+                <div class="ft">
+                  <span class="badge w">可编辑</span>
+                  <span class="avatars"><i>陈</i><i>张</i><i>李</i><i>+9</i></span>
+                  <span style="margin-left:auto">1.8 GB</span>
+                </div>
+              </div>
+              <div class="space-card">
+                <div class="top">
+                  <div class="av" style="background:#fff7ed;color:#c2410c">市</div>
+                  <div style="min-width:0">
+                    <div class="nm">市场素材库</div>
+                    <div class="ds">品牌视觉、发布会物料、渠道素材</div>
+                  </div>
+                </div>
+                <div class="ft">
+                  <span class="badge r">只读</span>
+                  <span class="avatars"><i>王</i><i>赵</i><i>+6</i></span>
+                  <span style="margin-left:auto">12.4 GB</span>
+                </div>
+              </div>
+            </div>
+            <div class="notes" style="margin-top:12px">
+              <div class="note warn"><span>⚠️</span><span><b>横向会挤：</b>6 个胶囊在 1440 宽下刚好；1366 笔记本 + 浏览器缩放就会换行，移动端（&lt;768px）要横向滚动才点得到最后一个。这是方案 A 的主要代价。</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <h3>方案 B · 左栏目录树（推荐）</h3>
+      <div class="ws">
+        <div class="ws-bar">
+          <button class="chip active">我的目录</button>
+          <button class="chip">公共资源</button>
+          <button class="chip team">团队空间</button>
+          <span class="grow"></span>
+          <button class="btn">新建 ▾</button>
+          <button class="btn primary">⬆ 上传</button>
+        </div>
+        <div class="ws-body">
+          <div class="side">
+            <div class="side-group">
+              <div class="gt">我的</div>
+              <div class="side-item">📁 我的目录</div>
+              <div class="side-item child">📄 我的文档</div>
+              <div class="side-item child">⬆ 上传目录</div>
+              <div class="side-item child">🗑 回收站</div>
+            </div>
+            <div class="side-group">
+              <div class="gt">公共资源 <span class="pill sky" style="margin-left:auto">只读</span></div>
+              <div class="side-item child">🖼 branding</div>
+              <div class="side-item child">📚 docs</div>
+              <div class="side-item child">🧩 skills</div>
+            </div>
+            <div class="side-group">
+              <div class="gt">团队空间 <span class="n">2</span></div>
+              <div class="side-item active">▾ 财务共享</div>
+              <div class="side-item child">📁 2026预算</div>
+              <div class="side-item child">📁 报表模板</div>
+              <div class="side-item child">📁 结算单归档 <span class="lock">只读</span></div>
+              <div class="side-item">▸ 市场素材库 <span class="lock">只读</span></div>
+            </div>
+          </div>
+          <div class="main-col">
+            <div class="bc"><b>团队空间</b><span class="sep">/</span><b>财务共享</b></div>
+            <div class="toolbar">
+              <button class="btn primary">⬆ 上传</button>
+              <button class="btn">新建 ▾</button>
+              <button class="btn violet" data-open-drawer>⚙ 空间设置</button>
+              <span class="grow"></span>
+              <span class="badge w">我可编辑</span>
+            </div>
+            <table class="fl">
+              <thead><tr><th style="width:44%">名称</th><th>我的权限</th><th>更新时间</th><th style="width:56px"></th></tr></thead>
+              <tbody>
+                <tr><td><div class="fname"><span class="ico dir">📁</span><span class="nw">2026预算</span></div></td><td><span class="badge w">可编辑</span></td><td class="muted nw">今天 09:12</td><td><div class="row-actions"><button class="linkish">打开</button></div></td></tr>
+                <tr><td><div class="fname"><span class="ico dir">📁</span><span class="nw">报表模板</span></div></td><td><span class="badge w">可编辑</span></td><td class="muted nw">昨天 18:40</td><td><div class="row-actions"><button class="linkish">打开</button></div></td></tr>
+                <tr><td><div class="fname"><span class="ico dir">📁</span><span class="nw">结算单归档</span></div></td><td><span class="badge r">只读</span> <span class="badge inh">继承 财务部</span></td><td class="muted nw">12-01</td><td><div class="row-actions"><button class="linkish">打开</button></div></td></tr>
+                <tr><td><div class="fname"><span class="ico xls">📊</span><span class="nw">Q4预算汇总.xlsx</span></div></td><td><span class="badge w">可编辑</span></td><td class="muted nw">今天 08:57</td><td><div class="row-actions"><button class="linkish">下载</button></div></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes" style="margin-top:16px">
+    <div class="note ok"><span>✅</span><span><b>为什么推荐 B：</b>团队空间会有「多个空间 × 每个空间多层目录」，胶囊是扁平列表，第 4 个空间以后只能放进「更多」；左栏树和知识库页的组织方式一致，用户不用学第二套。且"哪一个空间、哪一层目录"在树上一直可见，权限徽标能贴着目录显示。</span></div>
+    <div class="note info"><span>ℹ️</span><span><b>B 的实现边界：</b>抽成独立组件 <code>components/workspace/TeamSpaceTree.vue</code>，不要继续往 <code>WorkspaceManage.vue</code> 里堆；聊天抽屉一期不改（继续只有私有 + 公共根），避免两边同时动。</span></div>
+  </div>
+</section>
+
+<!-- ============ ② 团队空间视图 ============ -->
+<section data-panel="browse">
+  <h2>② 进入空间之后：权限徽标贴在每一行上</h2>
+  <p class="hint">
+    关键差异不是"能不能看"，而是<b>同一份目录列表里，每一行的可写性可能不同</b>（你被单独授权了 /财务/2026预算，
+    但 /财务/结算单归档 只从部门继承了只读）。所以徽标必须逐行显示，并且能解释<b>这个权限是从哪来的</b>。
+  </p>
+
+  <div class="ws">
+    <div class="ws-bar">
+      <button class="chip">我的目录</button>
+      <button class="chip">公共资源</button>
+      <button class="chip team active">团队空间</button>
+      <span class="grow"></span>
+      <button class="btn">刷新</button>
+      <button class="btn primary">⬆ 上传</button>
+      <button class="btn">新建 ▾</button>
+    </div>
+    <div class="ws-body">
+      <div class="side">
+        <div class="side-group">
+          <div class="gt">团队空间 <span class="n">2</span></div>
+          <div class="side-item">▾ 财务共享 <span class="badge w">可编辑</span></div>
+          <div class="side-item child active">📁 2026预算</div>
+          <div class="side-item child">📁 报表模板</div>
+          <div class="side-item child">📁 结算单归档</div>
+          <div class="side-item">▸ 市场素材库 <span class="badge r">只读</span></div>
+        </div>
+        <div class="side-group">
+          <div class="gt">空间内</div>
+          <div class="side-item child">🗑 团队回收站 <span class="lock">仅管理员</span></div>
+        </div>
+      </div>
+      <div class="main-col">
+        <div class="bc"><b>团队空间</b><span class="sep">/</span><span>财务共享</span><span class="sep">/</span><b>2026预算</b></div>
+        <div class="toolbar">
+          <button class="btn primary">⬆ 上传</button>
+          <button class="btn">新建 ▾</button>
+          <button class="btn violet" data-open-drawer>⚙ 授权</button>
+          <span class="grow"></span>
+          <span class="muted">我的权限：</span><span class="badge w">可编辑（个人授权）</span>
+        </div>
+        <table class="fl">
+          <thead><tr><th style="width:33%">名称</th><th style="width:23%">我的权限</th><th style="width:10%">大小</th><th style="width:13%">更新时间</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><div class="fname"><span class="ico xls">📊</span>Q4预算汇总.xlsx</div></td>
+              <td><span class="badge w">可编辑</span></td><td class="muted">2.4 MB</td><td class="muted">今天 08:57</td>
+              <td><div class="row-actions"><button class="linkish">预览</button><button class="linkish">下载</button><button class="linkish">删除</button></div></td>
+            </tr>
+            <tr>
+              <td><div class="fname"><span class="ico xls">📊</span>各部门预算填报.xlsx</div></td>
+              <td><span class="badge w">可编辑</span></td><td class="muted">880 KB</td><td class="muted">今天 08:41</td>
+              <td><div class="row-actions"><button class="linkish">预览</button><button class="linkish">下载</button><button class="linkish">删除</button></div></td>
+            </tr>
+            <tr class="sel">
+              <td><div class="fname"><span class="ico dir">📁</span>历史版本</div></td>
+              <td>
+                <span class="badge r">只读</span>
+                <span class="pop" data-pop>
+                  <span class="badge inh" style="cursor:pointer">继承自 财务部 ▾</span>
+                  <div class="body">
+                    <div class="ttl">为什么这里只能读？</div>
+                    <div class="chain">
+                      <div><span class="p">/2026预算</span><span>陈晓龙（我）· <b>可编辑</b> · 空间所有者</span></div>
+                      <div><span class="p">/2026预算/历史版本</span><span>财务部（含下级 2 个部门）· <b>只读</b> · 显式授权</span></div>
+                    </div>
+                    <div style="margin-top:7px;color:#64748b">深层授权覆盖浅层：这里按"只读"生效。</div>
+                  </div>
+                </span>
+              </td>
+              <td class="muted">—</td><td class="muted">11-28</td>
+              <td><div class="row-actions"><button class="linkish">打开</button></div></td>
+            </tr>
+            <tr>
+              <td><div class="fname"><span class="ico doc">📄</span>预算口径说明.md</div></td>
+              <td><span class="badge r">只读</span> <span class="badge inh">继承 财务部</span></td>
+              <td class="muted">6 KB</td><td class="muted">11-25</td>
+              <td><div class="row-actions"><button class="linkish">预览</button><button class="linkish">下载</button><button class="linkish">复制到我的目录</button></div></td>
+            </tr>
+            <tr>
+              <td><div class="fname"><span class="ico pdf">📕</span>2025年度审计报告.pdf</div></td>
+              <td><span class="badge r">只读</span> <span class="badge inh">继承 角色·财务专员</span></td>
+              <td class="muted">8.1 MB</td><td class="muted">11-20</td>
+              <td><div class="row-actions"><button class="linkish">预览</button><button class="linkish">下载</button><button class="linkish">复制到我的目录</button></div></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="notes" style="margin-top:12px">
+          <div class="note info"><span>ℹ️</span><span><b>为什么不用现在的 <code>readonly</code> 布尔值：</b>它是"能不能写"的二值，表达不出"只读但可下载""可写但改不了授权"。列表接口建议直接返回 <code>my_permission</code>（read / write / none）与 <code>inherit_from</code>，前端不再反推。</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2>空间列表：没授权的空间根本不存在</h2>
+  <div class="notes">
+    <div class="note ok"><span>✅</span><span><b>「项目交付-南子」这个空间对当前用户不可见</b>——不在列表、搜不到、直接拼 <code>/…/data/team/project-nanzi</code> 返回 403。这与"公共资源全员可见"是相反的默认值，正是团队空间需要的。</span></div>
+    <div class="note warn"><span>⚠️</span><span><b>但有权限的空间必须在"授权根汇总"里：</b>否则工作空间页能进、聊天抽屉的文件选择器里选不到。这是现有 <code>get_allowed_fs_roots()</code> 的硬约束（原型第 ⑤ 页有说明）。</span></div>
+  </div>
+</section>
+
+<!-- ============ ③ 授权管理 ============ -->
+<section data-panel="grant">
+  <h2>③ 授权抽屉：一眼看清「这个目录授权了谁」，以及「还继承了谁」</h2>
+  <p class="hint">
+    下面这个抽屉是默认展开的效果（可点「关闭」再点任意「授权 / 空间设置」按钮重开）。
+    核心是两块：上半是<b>这个目录上的显式授权</b>，下半是<b>从上层继承来的授权</b>——两者必须分开显示，
+    否则用户永远搞不清"我明明没给张三授权，他怎么进来的"。
+  </p>
+
+  <div class="card card-pad">
+    <div class="toolbar">
+      <button class="btn violet" data-open-drawer>⚙ 打开授权抽屉</button>
+      <span class="muted">当前目录：<b style="color:#7c3aed">财务共享 / 2026预算</b></span>
+    </div>
+    <table class="cmp">
+      <thead><tr><th style="width:150px">角色</th><th>能做什么</th></tr></thead>
+      <tbody>
+        <tr><td>空间所有者（建空间的人）</td><td>授权 / 取消授权、改名、清空团队回收站、删空间；对空间内一切内容可读写</td></tr>
+        <tr><td>被授权为 <b>可编辑</b> 的人</td><td>上传 / 新建 / 编辑 / 重命名 / 删除（进团队回收站）；<b>看不到授权设置</b></td></tr>
+        <tr><td>被授权为 <b>只读</b> 的人</td><td>浏览 / 预览 / 下载 / 复制到我的目录；不能上传、不能删</td></tr>
+        <tr><td>未被授权</td><td>空间不出现，路径 403，搜索不命中</td></tr>
+        <tr><td>平台管理员</td><td>只看不改的"兜底"：可浏览全部空间、可管理授权、可恢复回收站</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>同一份目录，不同层级的授权如何叠加</h2>
+  <div class="notes">
+    <div class="note info"><span>①</span><span><b>空间根授权</b> <code>''</code> → 财务部（含下级）只读：财务部所有人能进空间，整个空间只读。</span></div>
+    <div class="note info"><span>②</span><span><b>目录授权</b> <code>/2026预算</code> → 陈晓龙（个人）可编辑：只有他能在这一层及其子目录写。</span></div>
+    <div class="note info"><span>③</span><span><b>更深的目录</b> <code>/2026预算/历史版本</code> → 财务部（含下级）只读：陈晓龙到这里也降级为只读（深层覆盖浅层，即使他是所有者？——<b>不是</b>，所有者恒可写，见第 ⑤ 页规则 3）。</span></div>
+    <div class="note warn"><span>⚠️</span><span><b>取最宽、不做 deny：</b>同时被"部门只读"和"个人可编辑"命中时结果是可编辑。真要"某人不能看"，一期只能不把他放进任何授权，二期再考虑显式拒绝。</span></div>
+  </div>
+</section>
+
+<!-- ============ ④ 三种身份对比 ============ -->
+<section data-panel="identity">
+  <h2>④ 同一个目录，三种身份看到的界面差异</h2>
+  <p class="hint">切换下面的身份，三列会同时高亮——重点看<b>按钮和菜单的增减</b>，以及"操作被禁用时是否有解释"。</p>
+
+  <div class="identity-bar">
+    <span class="lbl">身份：</span>
+    <button class="idbtn on" data-idview="read">只读成员（财务部 · 小李）</button>
+    <button class="idbtn" data-idview="write">可编辑成员（陈晓龙 · 个人授权）</button>
+    <button class="idbtn" data-idview="owner">空间所有者（陈晓龙）</button>
+    <span class="lbl" style="margin-left:auto">目录：财务共享 / 2026预算</span>
+  </div>
+
+  <div class="ws" data-idroot>
+    <div class="ws-bar">
+      <button class="chip">我的目录</button>
+      <button class="chip">公共资源</button>
+      <button class="chip team active">团队空间</button>
+      <span class="grow"></span>
+      <button class="btn" data-only="write owner">新建 ▾</button>
+      <button class="btn primary" data-only="write owner">⬆ 上传</button>
+      <button class="btn violet" data-open-drawer data-only="owner">⚙ 授权</button>
+    </div>
+    <div class="ws-body">
+      <div class="side">
+        <div class="side-group">
+          <div class="gt">团队空间</div>
+          <div class="side-item">▾ 财务共享</div>
+          <div class="side-item child active">📁 2026预算</div>
+          <div class="side-item child">📁 报表模板</div>
+          <div class="side-item child">📁 结算单归档</div>
+          <div class="side-item" data-only="owner">🗑 团队回收站</div>
+        </div>
+      </div>
+      <div class="main-col">
+        <div class="bc"><b>团队空间</b><span class="sep">/</span><span>财务共享</span><span class="sep">/</span><b>2026预算</b></div>
+
+        <div class="notes" style="margin-bottom:10px">
+          <div class="note ok" data-only="read"><span>🔒</span><span><b>只读视图：</b>没有上传 / 新建；行内只有「预览」「下载」「复制到我的目录」。<b>复制到我的目录</b>是唯一"我要改它"的出口，必须给。</span></div>
+          <div class="note info" data-only="write"><span>✏️</span><span><b>可编辑视图：</b>有上传 / 新建 / 删除，但<b>没有「授权」按钮</b>——有写权限 ≠ 能改谁能看。删除会进团队回收站，文案要写清"可由空间管理员还原"。</span></div>
+          <div class="note warn" data-only="owner"><span>👑</span><span><b>所有者视图：</b>多出「授权」和「团队回收站」。所有者对空间内一切可读写，<b>即使某个子目录授权给别人只读</b>也不能把他自己锁在外面（避免空间被锁死）。</span></div>
+        </div>
+
+        <table class="fl">
+          <thead><tr><th style="width:33%">名称</th><th style="width:23%">我的权限</th><th style="width:10%">大小</th><th style="width:13%">更新时间</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><div class="fname"><span class="ico xls">📊</span>Q4预算汇总.xlsx</div></td>
+              <td>
+                <span class="badge r" data-only="read">只读</span>
+                <span class="badge w" data-only="write owner">可编辑</span>
+              </td>
+              <td class="muted">2.4 MB</td><td class="muted">今天 08:57</td>
+              <td><div class="row-actions">
+                <button class="linkish">预览</button>
+                <button class="linkish">下载</button>
+                <button class="linkish" data-only="read">复制到我的目录</button>
+                <button class="linkish" data-only="write owner">重命名</button>
+                <button class="linkish danger" data-only="write owner">删除</button>
+              </div></td>
+            </tr>
+            <tr>
+              <td><div class="fname"><span class="ico dir">📁</span>历史版本</div></td>
+              <td><span class="badge r">只读</span> <span class="badge inh">继承 财务部</span></td>
+              <td class="muted">—</td><td class="muted">11-28</td>
+              <td><div class="row-actions">
+                <button class="linkish">打开</button>
+                <button class="linkish" data-only="read">复制到我的目录</button>
+                <button class="linkish" data-only="write owner">重命名</button>
+                <button class="linkish danger" data-only="owner">删除</button>
+              </div></td>
+            </tr>
+            <tr>
+              <td><div class="fname"><span class="ico doc">📄</span>预算口径说明.md</div></td>
+              <td><span class="badge r">只读</span></td>
+              <td class="muted">6 KB</td><td class="muted">11-25</td>
+              <td><div class="row-actions">
+                <button class="linkish">预览</button><button class="linkish">下载</button>
+                <button class="linkish" data-only="read">复制到我的目录</button>
+              </div></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="muted" style="margin-top:10px" data-only="read">上传/新建按钮已隐藏，不是置灰——只读成员在这个空间里没有任何"往里放东西"的语义。</div>
+        <div class="muted" style="margin-top:10px" data-only="write">本次操作会记进空间审计（谁、什么时候、动了哪个文件），所有者可在空间设置里查。</div>
+        <div class="muted" style="margin-top:10px" data-only="owner">团队回收站只有你和平台管理员能看见；删文件的人自己进不来，所以删除确认里要说明这一点。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ ⑤ 规则与边界 ============ -->
+<section data-panel="rules">
+  <h2>⑤ 规则与边界（实现前需要你确认的部分）</h2>
+
+  <h3 style="margin-top:16px">与现有两个区的对比</h3>
+  <table class="cmp">
+    <thead><tr><th style="width:190px">维度</th><th>公共资源</th><th>团队空间</th><th>我的目录</th></tr></thead>
+    <tbody>
+      <tr><td>默认可见</td><td>全员可见</td><td><b>仅被授权者</b></td><td>仅本人</td></tr>
+      <tr><td>普通用户可写</td><td class="no-mark">✕</td><td class="ok-mark">✓ 有 write 授权的目录</td><td class="ok-mark">✓</td></tr>
+      <tr><td>谁能改授权</td><td>—（平台维护）</td><td>空间所有者 + 平台管理员</td><td>—</td></tr>
+      <tr><td>删除去哪</td><td>管理员：永久删除</td><td>团队回收站（仅所有者可见）</td><td>个人回收站</td></tr>
+      <tr><td>能否移动出本区</td><td class="no-mark">✕ 禁止，只能复制</td><td class="no-mark">✕ 禁止，只能复制到我的目录</td><td>本区内可移动</td></tr>
+      <tr><td>链接分享</td><td class="no-mark">✕</td><td class="no-mark">✕ 一期不做</td><td class="ok-mark">✓</td></tr>
+      <tr><td>AI 侧</td><td>只读</td><td>一期只读（Read/Glob/Grep）</td><td>读写</td></tr>
+    </tbody>
+  </table>
+
+  <h3 style="margin-top:20px">六条必须写进实现的规则</h3>
+  <div class="notes">
+    <div class="note info"><span>1</span><span><b>继承 = 前缀匹配，必须带分隔符。</b><code>/财务</code> 的授权不能命中 <code>/财务部</code>。空 <code>rel_path</code> 表示空间根，覆盖全空间。</span></div>
+    <div class="note info"><span>2</span><span><b>取最宽，不做 deny。</b>人 + 部门 + 角色三路命中，谁的权限大听谁的。<code>write</code> 隐含 <code>read</code>。</span></div>
+    <div class="note info"><span>3</span><span><b>所有者与平台管理员恒可读写</b>，不受任何目录授权影响——否则一次误授权就能把空间锁死，只能进数据库救。</span></div>
+    <div class="note warn"><span>4</span><span><b>部门授权要显式选「含下级部门」。</b>默认关闭。含下级时按部门物化路径前缀匹配（<code>/1/7/%</code>），所以后建的子部门也会自动覆盖，符合直觉。</span></div>
+    <div class="note warn"><span>5</span><span><b>授权变更实时生效。</b>改授权时主动清 Redis 快照（<code>fs:acl:{user_id}</code>），多实例部署下其余实例最迟 60s——文案里不要写"立即生效"。</span></div>
+    <div class="note danger"><span>6</span><span><b>团队根绝不能进「公共资源」视图。</b><code>data/team</code> 不在 <code>PUBLIC_DATA_SUBDIRS</code> 里，<code>_list_public_root_entries()</code> 保持原样；否则团队文件会被当成"全员可读"挂到公共区，一次改动泄露全部协作文件。</span></div>
+  </div>
+
+  <h3 style="margin-top:20px">这套模型答不上的问题（先记着，一期不做）</h3>
+  <div class="notes">
+    <div class="note info"><span>·</span><span><b>跨空间协作目录：</b>同一个目录属于两个空间——不支持。要做只能复制或建"联合空间"（二期）。</span></div>
+    <div class="note info"><span>·</span><span><b>"某人不能看某子目录"：</b>没有 deny，做不到。绕法是把这个子目录拆成独立空间。</span></div>
+    <div class="note info"><span>·</span><span><b>空间删除：</b>一期只允许"停用"（隐藏 + 只读），不做真删；真要清理由管理员在服务器侧处理，避免误删共享资料。</span></div>
+  </div>
+
+  <div class="foot-note">
+    数据说明：空间名（财务共享 / 市场素材库 / 项目交付-南子）、文件名与成员均为示意；部门树取自平台现有「部门管理」的物化路径模型，
+    角色取自「角色管理」。规格文档见 <code>docs/superpowers/specs/2026-12-04-team-shared-workspace-design.md</code>。
+  </div>
+</section>
+
+</main>
+
+<!-- ============ 授权抽屉 ============ -->
+<div class="drawer-mask" id="mask"></div>
+<aside class="drawer" id="drawer" aria-label="授权管理">
+  <div class="drawer-head">
+    <div class="t"><span>⚙</span><span>授权 · 财务共享</span><button class="close" id="drawerClose" aria-label="关闭">✕</button></div>
+    <div class="sub">空间所有者：陈晓龙 · 创建于 2026-11-12 · 12 名成员</div>
+  </div>
+  <div class="drawer-body">
+
+    <h3>当前授权目录</h3>
+    <div class="path-pick" style="margin-bottom:12px">
+      <span>🔒</span><span>财务共享</span><span style="color:#cbd5e1">/</span><b>2026预算</b>
+      <span class="muted" style="margin-left:auto">只作用于本目录及其子目录</span>
+    </div>
+
+    <h3>本目录显式授权 <span class="muted" style="font-weight:400">（3）</span></h3>
+    <div class="grant-list" id="grantList">
+      <div class="grant-row">
+        <span class="badge" style="background:#eef2ff;border-color:#c7d2fe;color:#3730a3">个人</span>
+        <span class="who"><b>陈晓龙</b><small>chenxiaolong · 财务部 / 预算组</small></span>
+        <span class="sp">
+          <span class="seg"><button class="on">可编辑</button><button class="read">只读</button></span>
+          <button class="linkish danger" data-del>移除</button>
+        </span>
+      </div>
+      <div class="grant-row">
+        <span class="badge" style="background:#fff7ed;border-color:#fed7aa;color:#c2410c">部门</span>
+        <span class="who"><b>财务部</b><small>含下级 2 个部门（预算组、结算组）</small></span>
+        <span class="sp">
+          <span class="seg"><button>可编辑</button><button class="on read">只读</button></span>
+          <button class="linkish danger" data-del>移除</button>
+        </span>
+      </div>
+      <div class="grant-row">
+        <span class="badge" style="background:#f5f3ff;border-color:#ddd6fe;color:#6d28d9">角色</span>
+        <span class="who"><b>财务专员</b><small>14 人持有该角色</small></span>
+        <span class="sp">
+          <span class="seg"><button>可编辑</button><button class="on read">只读</button></span>
+          <button class="linkish danger" data-del>移除</button>
+        </span>
+      </div>
+    </div>
+
+    <h3 style="margin-top:16px">从上层继承 <span class="muted" style="font-weight:400">（只读展示，需到对应目录去改）</span></h3>
+    <div class="grant-list">
+      <div class="grant-row" style="background:#fcfdff">
+        <span class="badge inh">继承</span>
+        <span class="who"><b>市场部</b> <small>来自空间根 <code>''</code> · 含下级 1 个部门 · 只读</small></span>
+        <span class="sp"><button class="linkish" style="color:#64748b">去空间根查看</button></span>
+      </div>
+    </div>
+
+    <h3 style="margin-top:16px">添加授权</h3>
+    <div class="add-box">
+      <div class="obj-tabs" id="objTabs">
+        <button class="on" data-obj="user">成员</button>
+        <button data-obj="dept">部门</button>
+        <button data-obj="role">角色</button>
+      </div>
+
+      <div class="obj-pane on" data-pane="user">
+        <div class="picker">
+          <div class="pick" data-pick><span>👤</span><b>李四</b><span class="dep">市场部 / 品牌组</span></div>
+          <div class="pick" data-pick><span>👤</span><b>王五</b><span class="dep">财务部 / 结算组</span></div>
+          <div class="pick" data-pick><span>👤</span><b>赵敏</b><span class="dep">技术部</span></div>
+          <div class="pick" data-pick><span>👤</span><b>周雨</b><span class="dep">财务部 / 预算组</span></div>
+        </div>
+      </div>
+
+      <div class="obj-pane" data-pane="dept">
+        <div class="picker">
+          <div class="pick" data-pick><span>🏢</span><b>财务部</b><span class="dep">12 人</span></div>
+          <div class="pick sub" data-pick><span>└</span><b>预算组</b><span class="dep">5 人</span></div>
+          <div class="pick sub" data-pick><span>└</span><b>结算组</b><span class="dep">7 人</span></div>
+          <div class="pick" data-pick><span>🏢</span><b>市场部</b><span class="dep">9 人</span></div>
+          <div class="pick sub" data-pick><span>└</span><b>品牌组</b><span class="dep">4 人</span></div>
+        </div>
+      </div>
+
+      <div class="obj-pane" data-pane="role">
+        <div class="picker">
+          <div class="pick" data-pick><span>🎭</span><b>财务专员</b><span class="dep">14 人</span></div>
+          <div class="pick" data-pick><span>🎭</span><b>部门负责人</b><span class="dep">6 人</span></div>
+          <div class="pick" data-pick><span>🎭</span><b>普通成员</b><span class="dep">86 人</span></div>
+        </div>
+      </div>
+
+      <div class="cfg">
+        <span class="lbl" style="color:#6b7280;font-size:12px">权限：</span>
+        <span class="seg" id="permSeg"><button class="on" data-perm="write">可编辑</button><button data-perm="read">只读</button></span>
+        <label class="sw" id="childSw"><i></i><span>含下级部门</span></label>
+        <button class="btn violet sm" style="margin-left:auto" id="addGrant">＋ 添加</button>
+      </div>
+      <div class="muted" style="margin-top:7px">
+        可编辑 = 上传 / 新建 / 编辑 / 重命名 / 删除；只读 = 浏览 / 预览 / 下载 / 复制到我的目录。
+      </div>
+    </div>
+
+    <h3 style="margin-top:16px">生效预览 <span class="muted" style="font-weight:400">（保存后谁能在这一层做什么）</span></h3>
+    <div class="eff">
+      <div class="eff-head">2026预算 及其子目录</div>
+      <div class="eff-row"><span>👤</span><b>陈晓龙</b><span class="badge w">可编辑</span><span class="src">个人授权</span></div>
+      <div class="eff-row"><span>👤</span><b>周雨</b><span class="badge r">只读</span><span class="src">财务部（含下级）</span></div>
+      <div class="eff-row"><span>👤</span><b>王五</b><span class="badge r">只读</span><span class="src">角色·财务专员</span></div>
+      <div class="eff-row"><span>👤</span><b>李四</b><span class="badge r">只读</span><span class="src">市场部（空间根继承）</span></div>
+      <div class="eff-row"><span>👤</span><b>赵敏</b><span class="badge r" style="background:#f8fafc;color:#94a3b8;border-color:#e2e8f0">无权限</span><span class="src">空间不可见</span></div>
+    </div>
+
+    <div class="notes" style="margin-top:14px">
+      <div class="note warn"><span>⚠️</span><span><b>被上层授权的成员，不能在这里移除或降级</b>——那属于"到上层目录去改"。这里只展示继承来源，避免用户以为点了没生效。</span></div>
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <span class="muted" style="font-size:11.5px">有 2 处未保存</span>
+    <span class="grow"></span>
+    <button class="btn" id="drawerCancel">取消</button>
+    <button class="btn primary" id="drawerSave">保存</button>
+  </div>
+</aside>
+
+<script>
+(function () {
+  // ---------- tab 切换（支持 #browse / #grant / #identity / #rules 深链，便于评审时直接甩链接） ----------
+  var tabs = document.querySelectorAll('.tab');
+  function activate(key, smooth) {
+    var hit = false;
+    tabs.forEach(function (t) {
+      var on = t.getAttribute('data-tab') === key;
+      t.classList.toggle('active', on);
+      if (on) hit = true;
+    });
+    if (!hit) return false;
+    document.querySelectorAll('section[data-panel]').forEach(function (p) {
+      p.classList.toggle('show', p.getAttribute('data-panel') === key);
+    });
+    if (smooth) window.scrollTo({ top: 0, behavior: 'smooth' });
+    return true;
+  }
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      var key = tab.getAttribute('data-tab');
+      activate(key, true);
+      try { history.replaceState(null, '', '#' + key); } catch (e) { /* file:// 下可能被拒，忽略 */ }
+    });
+  });
+
+  // ---------- 抽屉 ----------
+  var mask = document.getElementById('mask');
+  var drawer = document.getElementById('drawer');
+  function openDrawer() { mask.classList.add('on'); drawer.classList.add('on'); }
+  function closeDrawer() { mask.classList.remove('on'); drawer.classList.remove('on'); }
+  document.querySelectorAll('[data-open-drawer]').forEach(function (b) { b.addEventListener('click', openDrawer); });
+  document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+  document.getElementById('drawerCancel').addEventListener('click', closeDrawer);
+  mask.addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
+
+  // ---------- 授权对象类型 ----------
+  document.querySelectorAll('#objTabs button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#objTabs button').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      document.querySelectorAll('.obj-pane').forEach(function (p) {
+        p.classList.toggle('on', p.getAttribute('data-pane') === b.getAttribute('data-obj'));
+      });
+    });
+  });
+
+  // 选中候选对象
+  document.querySelectorAll('.pick[data-pick]').forEach(function (p) {
+    p.addEventListener('click', function () {
+      var pane = p.closest('.obj-pane');
+      pane.querySelectorAll('.pick[data-pick]').forEach(function (x) { x.classList.remove('on'); });
+      p.classList.add('on');
+    });
+  });
+
+  // 权限切换
+  document.querySelectorAll('#permSeg button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#permSeg button').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+    });
+  });
+
+  // 含下级部门开关（只有选部门时才有意义）
+  var childSw = document.getElementById('childSw');
+  childSw.addEventListener('click', function (e) { e.preventDefault(); childSw.classList.toggle('on'); });
+
+  // 点「添加」往列表里插一行
+  var grantList = document.getElementById('grantList');
+  var objLabel = { user: ['个人', '#eef2ff', '#c7d2fe', '#3730a3', '👤'], dept: ['部门', '#fff7ed', '#fed7aa', '#c2410c', '🏢'], role: ['角色', '#f5f3ff', '#ddd6fe', '#6d28d9', '🎭'] };
+  document.getElementById('addGrant').addEventListener('click', function () {
+    var objTab = document.querySelector('#objTabs button.on').getAttribute('data-obj');
+    var picked = document.querySelector('.obj-pane.on .pick.on');
+    if (!picked) { picked = document.querySelector('.obj-pane.on .pick[data-pick]'); }
+    var name = picked.querySelector('b').textContent;
+    var dep = picked.querySelector('.dep') ? picked.querySelector('.dep').textContent : '';
+    var permBtn = document.querySelector('#permSeg button.on');
+    var isWrite = permBtn.getAttribute('data-perm') === 'write';
+    var meta = objLabel[objTab];
+    var extra = '';
+    if (objTab === 'dept') {
+      extra = childSw.classList.contains('on') ? '含下级部门' : '不含下级部门';
+      dep = extra + (dep ? ' · ' + dep : '');
+    }
+    var row = document.createElement('div');
+    row.className = 'grant-row';
+    row.innerHTML =
+      '<span class="badge" style="background:' + meta[1] + ';border-color:' + meta[2] + ';color:' + meta[3] + '">' + meta[0] + '</span>' +
+      '<span class="who"><b>' + name + '</b><small>' + (dep || '—') + '</small></span>' +
+      '<span class="sp"><span class="seg">' +
+      '<button class="' + (isWrite ? 'on' : '') + '">可编辑</button>' +
+      '<button class="' + (isWrite ? 'read' : 'on read') + '">只读</button>' +
+      '</span><button class="linkish danger" data-del>移除</button></span>';
+    grantList.appendChild(row);
+    bindGrantRow(row);
+  });
+
+  // 行内的权限切换 / 移除
+  function bindGrantRow(row) {
+    var btns = row.querySelectorAll('.seg button');
+    if (btns.length === 2) {
+      btns[0].addEventListener('click', function () {
+        btns[0].className = 'on'; btns[1].className = 'read';
+      });
+      btns[1].addEventListener('click', function () {
+        btns[0].className = ''; btns[1].className = 'on read';
+      });
+    }
+    var del = row.querySelector('[data-del]');
+    if (del) del.addEventListener('click', function () { row.remove(); });
+  }
+  document.querySelectorAll('#grantList .grant-row').forEach(bindGrantRow);
+
+  document.getElementById('drawerSave').addEventListener('click', function () {
+    var btn = document.getElementById('drawerSave');
+    btn.textContent = '已保存 ✓';
+    setTimeout(function () { btn.textContent = '保存'; }, 1400);
+    closeDrawer();
+  });
+
+  // ---------- 继承来源 popover ----------
+  document.querySelectorAll('[data-pop]').forEach(function (p) {
+    var trigger = p.querySelector('.badge.inh');
+    trigger.addEventListener('click', function (e) {
+      e.stopPropagation();
+      document.querySelectorAll('[data-pop]').forEach(function (x) { if (x !== p) x.classList.remove('open'); });
+      p.classList.toggle('open');
+    });
+  });
+  document.addEventListener('click', function () {
+    document.querySelectorAll('[data-pop]').forEach(function (x) { x.classList.remove('open'); });
+  });
+
+  // ---------- 身份切换 ----------
+  var idBtns = document.querySelectorAll('.idbtn');
+  var idRoot = document.querySelector('[data-idroot]');
+  function applyIdentity(view) {
+    idBtns.forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-idview') === view); });
+    idRoot.querySelectorAll('[data-only]').forEach(function (el) {
+      var allow = el.getAttribute('data-only').split(/\s+/);
+      el.style.display = allow.indexOf(view) >= 0 ? '' : 'none';
+    });
+    idRoot.querySelectorAll('.note[data-only]').forEach(function (el) {
+      var allow = el.getAttribute('data-only').split(/\s+/);
+      el.style.display = allow.indexOf(view) >= 0 ? '' : 'none';
+    });
+  }
+  idBtns.forEach(function (b) { b.addEventListener('click', function () { applyIdentity(b.getAttribute('data-idview')); }); });
+  applyIdentity('read');
+
+  // 深链：#grant 除切 tab 外还自动展开授权抽屉
+  var initial = (location.hash || '').replace('#', '');
+  if (initial && activate(initial, false) && initial === 'grant') openDrawer();
+})();
+</script>
+</body>
+</html>

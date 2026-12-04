@@ -661,7 +661,8 @@ async def list_accessible_directories() -> str:
     - 当 AI 需要了解自身当前可访问哪些目录、需要确定文件落盘位置（如生成报告、导出 Excel/PDF、写入临时代码）、或查看公共与个人空间区别时调用此工具。
     - 读写或搜索文件前若不确定目标文件路径，或遇到文件找不到/写入被拒时，必须优先调用本工具查看全景映射，严禁盲猜路径。
     - 本工具只负责可访问目录、权限和路径映射；目标目录已经明确时无需重复调用本工具。
-    - 清楚区分「平台公共文档与手册 (data/docs/)，只读」、「系统公共技能库 (skills/)，只读」、「用户专属持久化文档库 (docs/)，可写」、「当前会话临时工作区 (sessions/{cid}/)，可写」和「用户上传附件 (uploads/)，可读写」。
+    - 清楚区分「平台公共文档与手册 (data/docs/)，只读」、「系统公共技能库 (skills/)，只读」、「用户专属持久化文档库 (docs/)，可写」、「当前会话临时工作区 (sessions/{cid}/)，可写」、「用户上传附件 (uploads/)，可读写」和「团队共享空间 (data/team/<slug>/)，按目录授权」。
+    - 团队空间是目录级授权的共享目录：只能在自己有**写**权限的前缀内 Write/Edit；只读目录一律不可写，也不要**用 Bash 写**（沙箱 Bash 未挂载 data/team，团队文件请用宿主文件工具按 backend_service_path 访问）。覆盖写会自动保留历史副本。
     - 当公共 docs 未命中时，可把 platform_help_files 中列出的服务根目录一级 *.md 作为平台帮助文档兜底来源；仍只能通过宿主 Read/Glob/Grep 只读访问。
     """
     ctx = get_current_agent_context()
@@ -692,6 +693,7 @@ async def list_accessible_directories() -> str:
         from app.utils.fs_access import (
             get_platform_skills_root,
             get_public_data_roots,
+            get_team_root,
             get_user_uploads_dir,
             get_user_docs_dir,
             get_user_sessions_dir,
@@ -709,6 +711,129 @@ async def list_accessible_directories() -> str:
             "role": "admin" if ctx.is_admin else "user",
         }
         conversation_id = str(getattr(ctx, "conversation_id", "") or "").strip() or None
+
+        # 团队空间：快照只含「当前用户有 owner / 授权」的空间。加载失败时降级成空列表，
+        # 不能让一个可选功能的依赖把整个目录清单工具打挂。
+        team_spaces: list[dict[str, Any]] = []
+        team_root = get_team_root()
+        try:
+            from app.services.fs_share_access import prime_acl_snapshot
+            from app.models.fs_share import SPACE_STATUS_ENABLED, FsShareSpace
+            from app.core.orm import AsyncSessionLocal
+            from sqlalchemy import select as _select
+
+            await prime_acl_snapshot(user_info)
+            spaces_acl = ((user_info.get("fs_acl") or {}).get("spaces") or {})
+
+            def _team_entry(space_id: str, entry: dict[str, Any]) -> dict[str, Any] | None:
+                from app.services.fs_share_policy import (
+                    effective_permission,
+                    rel_path_covers,
+                )
+
+                slug = str(entry.get("slug") or "").strip()
+                if not slug:
+                    return None
+                prefixes = entry.get("prefixes") or {}
+                declared = {str(p or ""): perm for p, perm in prefixes.items()}
+                readable = sorted(declared)
+                # 写权限必须按**有效权限**归类，不能只看原始 perm：
+                # `{"": "write", "archive": "read"}` 是合法配置（「归档后只许看」），
+                # 直接筛 perm == "write" 会把「整个空间可写」报给模型，而 archive 其实只读
+                # ——模型照清单去写 archive/ 必然被拒，白跑若干轮工具调用。
+                writable = sorted(
+                    prefix
+                    for prefix in declared
+                    if effective_permission(prefixes, prefix) == "write"
+                )
+                # 被更宽的写前缀覆盖、但自身（或更深）是只读的目录：单独列出来，
+                # 否则「整个空间可写」这句在 archive 上是假的，而清单里看不出原因。
+                narrowed = sorted(
+                    prefix
+                    for prefix in declared
+                    if declared[prefix] == "read"
+                    and any(
+                        other_permission == "write"
+                        and other != prefix
+                        and rel_path_covers(other, prefix)
+                        for other, other_permission in declared.items()
+                    )
+                )
+                is_owner = bool(entry.get("owner"))
+                can_write = is_owner or bool(writable)
+                item: dict[str, Any] = {
+                    "space_id": space_id,
+                    "name": entry.get("name") or slug,
+                    "access": "read_write" if can_write else "read_only",
+                    "is_owner": is_owner,
+                    "backend_service_path": os.path.join(team_root, slug),
+                    "paths": {
+                        "file_tools": os.path.join(team_root, slug),
+                        # 沙箱 Bash 只挂本人工作区，团队根不在容器里；写空串避免模型瞎试。
+                        "bash": "",
+                    },
+                    "readable_prefixes": [
+                        p if p else "（整个空间）" for p in readable
+                    ],
+                    "writable_prefixes": [
+                        p if p else "（整个空间）" for p in writable
+                    ],
+                    "recommended_for": [
+                        "读取团队共享资料（共享文档 / 模板 / 数据表）",
+                        "分析团队目录里的 Word / Excel：word_document_read、excel_document_read 可直接读这些路径",
+                        (
+                            "在写权限范围内直接改：文本用 Write/Edit，"
+                            "Word/Excel 用 word_document_write / excel_document_write 的 output_dir 指向该空间目录"
+                            "（覆盖前会自动保留历史副本到 .versions）"
+                            if can_write
+                            else "需要修改时先复制到本人 docs/"
+                        ),
+                    ],
+                }
+                if narrowed:
+                    # 只有「有被收窄的目录」时才出现，避免每行都带一个空数组
+                    item["readonly_overrides"] = [
+                        p if p else "（整个空间）" for p in narrowed
+                    ]
+                return item
+
+            for space_id, entry in spaces_acl.items():
+                if not isinstance(entry, dict):
+                    continue
+                item = _team_entry(str(space_id), entry)
+                if item:
+                    team_spaces.append(item)
+
+            # 平台管理员在 UI 里能看到全部启用空间；AI 目录清单同口径，否则「兜底管理」
+            # 在对话里查不到别人的空间。
+            if ctx.is_admin:
+                known = {item["space_id"] for item in team_spaces}
+                async with AsyncSessionLocal() as session:
+                    rows = (
+                        await session.execute(
+                            _select(FsShareSpace).where(
+                                FsShareSpace.status == SPACE_STATUS_ENABLED
+                            )
+                        )
+                    ).scalars().all()
+                for space in rows:
+                    if space.id in known:
+                        continue
+                    # `owner` 必须留 False：管理员不是空间所有者（规格 §8 把
+                    # `is_owner` 与 `can_manage` 分得很清楚）。写能力用 admin_access
+                    # + prefixes 表达，靠 `is_owner=True` 冒充会让模型以为可以「代表
+                    # 所有者」做转让等操作。
+                    item = _team_entry(
+                        space.id,
+                        {"slug": space.slug, "name": space.name, "owner": False,
+                         "prefixes": {"": "write"}},
+                    )
+                    if item:
+                        item["admin_access"] = "write"
+                        team_spaces.append(item)
+        except Exception as exc:
+            logger.debug("[list_accessible_directories] team spaces unavailable: %s", exc)
+            team_spaces = []
 
         policy_raw = await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL)
         effective_policy = resolve_effective_sandbox_policy(policy_raw, SANDBOX_POLICY_LOCAL)
@@ -1195,6 +1320,28 @@ async def list_accessible_directories() -> str:
                 "access": "read_only",
                 "directories": public_directories,
             },
+            "team_directories": {
+                "access": "read_write_by_grant",
+                "description": (
+                    "团队共享空间（data/team/<slug>/）：按目录授权、可撤销。每个空间标了"
+                    "access（read_only / read_write）与 writable_prefixes——只有落在写的"
+                    "前缀里才能 Write/Edit，其余目录只读；若该空间给了 readonly_overrides，"
+                    "说明这些子目录虽在写前缀内、但被更深的只读授权收窄了，那里**只能读**。"
+                    "覆盖写会自动在 .versions 留下历史"
+                    "副本（不要自己往 .versions 里写，它不可直接写也不可删除）。"
+                    "沙箱 Bash 未挂载团队目录，必须用宿主文件工具按 backend_service_path 访问；"
+                    "禁止用 Bash 写团队文件。Office 工具（word_document_read/write、"
+                    "excel_document_read/write）已支持团队路径：读按目录授权，写需要 write 权限并用 "
+                    "output_dir 指定团队目录；团队文件不登记为会话产物、也没有下载链接。"
+                ),
+                "spaces": team_spaces,
+                "count": len(team_spaces),
+                **(
+                    {"note": "当前账号没有被授权的团队空间。"}
+                    if not team_spaces
+                    else {}
+                ),
+            },
             "platform_help_files": platform_help_files,
             "usage_guidelines": [
                 (
@@ -1231,6 +1378,11 @@ async def list_accessible_directories() -> str:
                 )
                 + "未命中时，可按 platform_help_files 使用宿主 Read/Glob/Grep 查阅服务根目录一级 *.md，禁止 Bash 或递归扫描 /app；",
                 "6. 严禁尝试访问或臆造其他用户的私有目录路径（系统底层安全沙箱会自动拦截）。",
+                "8. team_directories 列出的是当前账号被授权的团队共享空间：access=read_only 的只能 Read/Glob/Grep；"
+                "access=read_write 的也只能在 writable_prefixes 覆盖的目录内 Write/Edit，其余目录只读。"
+                "禁止用 Bash 写团队文件（沙箱未挂载该目录），也禁止猜测未列出的空间路径；"
+                "禁止写或删 .versions（那是覆盖前的历史副本）。",
+
                 (
                     (
                         (

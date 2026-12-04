@@ -389,6 +389,13 @@ async def create_share(
     if os.path.isabs(raw_text):
         real_root = os.path.realpath(workspace_root)
         real_target = os.path.realpath(raw_text)
+        # 团队空间一期不支持链接分享（规格 §3 / §7）：它的授权是目录级、可撤销的，
+        # 分享链接一旦发出去就绕过了目录授权。给一条能指导用户下一步的文案，
+        # 而不是落到下面「文件不在工作区目录内」这种看不懂的报错。
+        from app.utils.fs_access import is_team_fs_path
+
+        if is_team_fs_path(real_target):
+            raise FileShareTargetError("团队空间暂不支持链接分享，可先复制到我的目录")
         if not real_target.startswith(real_root + os.sep):
             raise FileShareTargetError("文件不在工作区目录内")
         rel_from_root = os.path.relpath(real_target, real_root).replace(os.sep, "/")

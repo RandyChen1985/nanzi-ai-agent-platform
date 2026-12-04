@@ -104,6 +104,7 @@ _INLINE_SERVER = '''\
 import json
 import os
 import re
+import signal
 import subprocess
 
 # mcp 2.x 把 FastMCP 改名为 MCPServer，且 mcp.server.fastmcp 在 2.x 里是一 import
@@ -169,8 +170,51 @@ def _abspath(path: str) -> str:
     return p
 
 
+#: bash 超时的兜底值（秒）。平台会通过 ``timeout_seconds`` 显式下发本轮实际预算
+#: （比平台 deadline 提前 0.5s），这里只在没有平台配置时兜底。历史实现把 600s
+#: 硬编码在 ``subprocess.run`` 里，导致平台配 180s 时容器仍会跑满 600s。
+_DEFAULT_BASH_TIMEOUT_SECONDS = 600
+
+#: 单个命令允许的最大预算，与工具级超时上限同口径（1 天）。
+_MAX_BASH_TIMEOUT_SECONDS = 86400
+
+
+def _terminate_process_group(process):
+    """终止命令所在的整个进程组。
+
+    只 ``kill`` 直接子进程 ``bash`` 会留下 ``python train.py``、后台任务这类
+    孤儿孙进程；命令本来就跑在独立 session（``start_new_session=True``）里，
+    所以按进程组发 SIGTERM → SIGKILL 可以一次收干净。
+
+    SIGTERM 的等待窗口刻意压到 1s：平台外侧预算只比这里晚 0.5s，留给"命令无视
+    SIGTERM"的余地越小，平台越有机会拿到这份 ``timed_out`` 结果而不是自己先判超时。
+    """
+    try:
+        pgid = os.getpgid(process.pid)
+    except OSError:
+        pgid = None
+    for sig, wait_seconds in ((signal.SIGTERM, 1.0), (signal.SIGKILL, 0.5)):
+        try:
+            if pgid is None:
+                process.kill()
+            else:
+                os.killpg(pgid, sig)
+        except OSError:
+            return
+        try:
+            process.wait(timeout=wait_seconds)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 @mcp.tool()
-def bash(command: str, cwd: str = ".", description: str = "") -> str:
+def bash(
+    command: str,
+    cwd: str = ".",
+    description: str = "",
+    timeout_seconds: float = 0,
+) -> str:
     """Run a shell command inside the sandbox and return its output.
 
     Args:
@@ -179,25 +223,70 @@ def bash(command: str, cwd: str = ".", description: str = "") -> str:
         description: What this command is for, 10-25 中文字 / 8-20 English words
             (e.g. "检查 5432 端口是否被占用"). Shown in the user's execution
             timeline next to the command; do not restate the command itself.
+        timeout_seconds: 平台下发的执行预算（秒）。到点会终止**整个进程组**并返回
+            ``timed_out: true``。0 表示使用兜底值。
     """
     workdir = _ROOT if cwd in ("", ".") else _abspath(cwd)
     try:
-        res = subprocess.run(
+        budget = float(timeout_seconds or 0)
+    except (TypeError, ValueError):
+        budget = 0.0
+    if not (budget > 0):
+        budget = float(_DEFAULT_BASH_TIMEOUT_SECONDS)
+    budget = min(budget, float(_MAX_BASH_TIMEOUT_SECONDS))
+
+    try:
+        process = subprocess.Popen(
             ["bash", "-lc", command],
             cwd=workdir,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=600,
+            start_new_session=True,
         )
+    except OSError as exc:
+        return json.dumps(
+            {"ok": False, "error": "command failed to start: " + str(exc)}
+        )
+
+    try:
+        # 用 Popen + communicate 而不是 subprocess.run：run 的 timeout 只 kill
+        # 直接子进程，且无法按进程组收尾。
+        stdout, stderr = process.communicate(timeout=budget)
+        timed_out = False
     except subprocess.TimeoutExpired:
-        return json.dumps({"ok": False, "error": "command timed out"})
+        _terminate_process_group(process)
+        try:
+            stdout, stderr = process.communicate(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", ""
+        timed_out = True
+
+    if timed_out:
+        return json.dumps(
+            {
+                "ok": False,
+                "timed_out": True,
+                "killed": True,
+                # 平台专用标记：结果片的状态纠正只认它，避免把用户命令自己打印的
+                # {"timed_out": true} 误判成"这条命令超时了"。
+                "_nanzi_timed_out": True,
+                "error": "command timed out after %gs and was terminated"
+                % budget,
+                "stdout": (stdout or "")[-100000:],
+                "stderr": (stderr or "")[-100000:],
+            }
+        )
+
     payload = {
-        "ok": res.returncode == 0,
-        "exit_code": res.returncode,
-        "stdout": res.stdout[-100000:],
-        "stderr": res.stderr[-100000:],
+        "ok": process.returncode == 0,
+        "exit_code": process.returncode,
+        "stdout": (stdout or "")[-100000:],
+        "stderr": (stderr or "")[-100000:],
     }
-    hints = _dependency_hints(command, res.stdout, res.stderr, res.returncode)
+    hints = _dependency_hints(
+        command, stdout or "", stderr or "", process.returncode
+    )
     if hints:
         payload["hints"] = hints
     return json.dumps(payload)

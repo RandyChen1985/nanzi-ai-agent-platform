@@ -43,7 +43,7 @@
             v-if="entry.key === 'header'"
             class="select-none border-b border-gray-100 px-3 py-1.5 text-[10px] font-bold text-primary/80 dark:border-gray-700/80 dark:text-primary/70"
           >
-            <span aria-hidden="true">{{ entry.icon }}</span>
+            <WorkspaceActionIcon :name="entry.icon" class="inline-block align-[-2px]" />
             <span class="ml-1">{{ entry.label }}</span>
           </div>
           <template v-else>
@@ -63,7 +63,7 @@
               :title="entry.disabledHint || entry.label"
               @click="run(entry.key)"
             >
-              <span aria-hidden="true">{{ entry.icon }}</span>
+              <WorkspaceActionIcon :name="entry.icon" />
               <span class="truncate">{{ entry.label }}</span>
             </button>
           </template>
@@ -98,7 +98,7 @@
                 v-if="entry.key === 'header'"
                 class="select-none py-2 text-[11px] font-bold text-primary/80 dark:text-primary/70"
               >
-                <span aria-hidden="true">{{ entry.icon }}</span>
+                <WorkspaceActionIcon :name="entry.icon" class="inline-block align-[-2px]" />
                 <span class="ml-1">{{ entry.label }}</span>
               </div>
               <button
@@ -112,7 +112,7 @@
                 :disabled="entry.disabled"
                 @click="run(entry.key)"
               >
-                <span class="text-base leading-none" aria-hidden="true">{{ entry.icon }}</span>
+                <WorkspaceActionIcon :name="entry.icon" class="h-5 w-5" />
                 <span class="min-w-0 flex-1 truncate">{{ entry.label }}</span>
               </button>
             </template>
@@ -133,6 +133,7 @@ import {
 import type { WorkspaceActionEntry, WorkspaceActionKey } from "@/utils/workspaceActionEntries"
 import { canPreviewWorkspaceFile } from "@/utils/workspaceFilePreview"
 import { displayFileName, parseTrashedFileName } from "@/utils/workspaceFileName"
+import WorkspaceActionIcon from "@/components/workspace/WorkspaceActionIcon.vue"
 
 export type ManageRowActionKey =
   | WorkspaceActionKey
@@ -140,6 +141,7 @@ export type ManageRowActionKey =
   | "copy-to-workspace"
   | "download-zip"
   | "ask-ai"
+  | "grant-directory"
 
 export interface ManageRowActionEntry extends Omit<WorkspaceActionEntry, "key"> {
   key: ManageRowActionKey
@@ -161,6 +163,8 @@ interface RowItem {
   is_public?: boolean
   is_user_workspace?: boolean
   readonly?: boolean
+  /** 团队空间条目所属空间 id（分享菜单据此给专门文案）。 */
+  team_space_id?: string | null
 }
 
 const props = withDefaults(
@@ -177,6 +181,30 @@ const props = withDefaults(
     canManage?: boolean
     /** 本人私有工作区根：`is_public` 缺失时兜底判定公共性。 */
     userWorkspaceRoot?: string
+    /**
+     * 额外给出「复制到我的目录」入口，只对文件生效。
+     *
+     * 公共目录靠 `is_public` + 「复制并分享」自带这个按钮；团队空间里的只读文件是普通
+     * 路径（`is_public` 为 false），重命名/删除又全被权限收走，没有这个出口用户就只剩
+     * 「下载再上传」。默认 false，其它调用方（聊天抽屉）的菜单一条都不变。
+     */
+    allowCopyToWorkspace?: boolean
+    /**
+     * 额外给出「授权此目录」入口，只对目录生效。
+     *
+     * 团队空间的授权是按目录配的，管理员授权最自然的落点就是这个目录自己的 `⋯` 菜单
+     * ——而不是工具栏上一颗要「先导航到这里才能点」的按钮。页面只在「当前用户是该空间
+     * 所有者」时传 true，普通成员与平台管理员都看不到。
+     */
+    allowGrantDirectory?: boolean
+    /**
+     * 当前用户是否至少有一个**可写**团队空间。
+     *
+     * 组件内部**自己**构建菜单上下文（不复用页面那份），所以每个影响菜单项的上下文
+     * 字段都必须在这里单独声明并透传——漏一个就会出现「右键菜单有、⋯ 菜单没有」
+     * 这种同一行两套结果的问题（本项就踩过：页面传了、组件没传）。
+     */
+    hasWritableTeamSpace?: boolean
   }>(),
   {
     inTrash: false,
@@ -185,6 +213,9 @@ const props = withDefaults(
     isSystemProtected: false,
     canManage: true,
     userWorkspaceRoot: "",
+    allowCopyToWorkspace: false,
+    allowGrantDirectory: false,
+    hasWritableTeamSpace: false,
   },
 )
 
@@ -196,6 +227,9 @@ const emit = defineEmits<{
   (e: "share", item: RowItem): void
   (e: "copy-and-share", item: RowItem): void
   (e: "copy-to-workspace", item: RowItem): void
+  (e: "grant-directory", item: RowItem): void
+  (e: "file-versions", item: RowItem): void
+  (e: "copy-to-team-space", item: RowItem): void
   (e: "ask-ai", item: RowItem): void
   (e: "move", item: RowItem): void
   (e: "rename", item: RowItem): void
@@ -248,6 +282,8 @@ const entries = computed<ManageRowActionEntry[]>(() => {
       isTrashRoot: props.isTrashRoot,
       isSystemProtected: props.isSystemProtected,
       canManage: props.canManage && !props.isSystemProtected,
+      teamSpaceId: props.item.team_space_id ?? null,
+      hasWritableTeamSpace: props.hasWritableTeamSpace,
     }),
   )
 
@@ -271,22 +307,38 @@ const entries = computed<ManageRowActionEntry[]>(() => {
 
   for (const item of base) {
     result.push(item)
+    // 团队目录紧跟「打开目录」提供「授权此目录」（仅空间所有者，页面用 allowGrantDirectory 控制）
+    if (item.key === "open-dir" && props.item.is_dir && props.allowGrantDirectory) {
+      result.push({ key: "grant-directory", label: "授权此目录", icon: "grant-directory" })
+    }
     // 目录紧跟「打开目录」提供「打包下载」（排除回收站根与回收站子树）
     if (item.key === "open-dir" && props.item.is_dir && !props.inTrash && !props.isTrashRoot) {
-      result.push({ key: "download-zip", label: "打包下载", icon: "📦" })
+      result.push({ key: "download-zip", label: "打包下载", icon: "download-zip" })
     }
     // 公共文件紧跟「复制并分享」提供单独「复制到我的目录」，无需强制走分享流程
     if (item.key === "copy-and-share" && !props.item.is_dir) {
-      result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "📥" })
+      result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "copy-to-workspace" })
     }
     // 普通文件紧跟「复制路径」提供「用 AI 分析」与「复制到我的目录」
     if (item.key === "copy-path" && !props.item.is_dir && !props.inTrash) {
-      result.push({ key: "ask-ai", label: "用 AI 分析", icon: "✨" })
+      result.push({ key: "ask-ai", label: "用 AI 分析", icon: "ask-ai" })
     }
     // 可管理条目紧跟「重命名」提供「移动到…」
     if (item.key === "rename" && canMove) {
-      result.push({ key: "move", label: "移动到…", icon: "📁" })
+      result.push({ key: "move", label: "移动到…", icon: "move" })
     }
+  }
+
+  // 团队空间只读文件：源是只读的，但这个副本入口必须给——否则用户唯一能做的是先下载再上传。
+  // 只补「缺失时加一条」，已由 `copy-and-share` 带出来的公共目录不动。
+  if (
+    props.allowCopyToWorkspace &&
+    !props.inTrash &&
+    !props.isTrashRoot &&
+    !props.item.is_dir &&
+    !result.some((entry) => entry.key === "copy-to-workspace")
+  ) {
+    result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "copy-to-workspace" })
   }
 
   return result
@@ -367,6 +419,15 @@ const run = (key: ManageRowActionKey) => {
       break
     case "ask-ai":
       emit("ask-ai", props.item)
+      break
+    case "grant-directory":
+      emit("grant-directory", props.item)
+      break
+    case "file-versions":
+      emit("file-versions", props.item)
+      break
+    case "copy-to-team-space":
+      emit("copy-to-team-space", props.item)
       break
     case "copy-path":
       emit("copy-path", props.item)

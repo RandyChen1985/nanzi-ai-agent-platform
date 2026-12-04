@@ -13,6 +13,7 @@ Adapts AgentScope's K8sWorkspace to support:
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -56,6 +57,10 @@ ISOLATED_PVC_SENTINELS = frozenset({"none", "disabled", "off", "false", "-"})
 
 #: How long a platform-PVC auto-detection result stays cached (seconds).
 _PLATFORM_PVC_CACHE_TTL_SECONDS = 300
+
+#: ``_ensure_pod`` 读 Pod 失败（非 404）后重试前的等待（秒）：给 API Server
+#: 瞬时抖动 / 限流一点恢复时间，避免立即重试大概率同样失败。
+K8S_POD_READ_RETRY_DELAY_SECONDS = 0.5
 
 
 def resolve_platform_namespace() -> str:
@@ -466,6 +471,7 @@ def build_k8s_workspace_with_nanzi_adapter(
     direct_mount_public_skills: bool = False,
     public_skill_ids: list[str] | None = None,
     public_skills_subpath: str = "skills",
+    public_skills_identity: str = "",
     **kwargs: Any,
 ) -> Any:
     """Instantiate an AgentScope K8s workspace with NanZi storage and mount enhancements."""
@@ -482,6 +488,7 @@ def build_k8s_workspace_with_nanzi_adapter(
             direct_mount_public_skills: bool = False,
             public_skill_ids: list[str] | None = None,
             public_skills_subpath: str = "skills",
+            public_skills_identity: str = "",
             **init_kwargs: Any,
         ) -> None:
             # Normalize resources: if only limits are specified, ensure sensible requests
@@ -521,6 +528,11 @@ def build_k8s_workspace_with_nanzi_adapter(
             self._nanzi_public_skills_subpath = (
                 str(public_skills_subpath or "skills").strip().strip("/") or "skills"
             )
+            #: 技能挂载的「目录版本身份」（技能ID + 目录 inode 的哈希）。
+            #: 必须进 Pod 标签：同 ID 发布新版会 os.replace 换目录，ID 列表不变，
+            #: 主服务重启后进程内 inode 记录已丢，只比 ID 列表会把挂着失效旧
+            #: inode 的老 Pod 误判为最新并永久复用。
+            self._nanzi_public_skills_identity = str(public_skills_identity or "").strip()
 
         def _expected_skills_mount_labels(self) -> dict[str, str]:
             """生成当前 Pod 期望的技能挂载签名标签（供创建时写入与复连前核对）。"""
@@ -529,6 +541,7 @@ def build_k8s_workspace_with_nanzi_adapter(
                 payload = (
                     f"direct|{self._nanzi_public_skills_subpath}|"
                     + ",".join(self._nanzi_public_skill_ids)
+                    + f"|{self._nanzi_public_skills_identity}"
                 )
             else:
                 mode = "seed"
@@ -548,6 +561,11 @@ def build_k8s_workspace_with_nanzi_adapter(
             AgentScope 基类的 ``_ensure_pod`` 看到同名 ``Running``/``Pending`` Pod 会直接
             return 复连，升级或直挂/回退切换时就会把新代码挂到老版 ``.seed`` Pod 上导致
             提示词与真实目录错位。这里在复连前先核对标签，失配即删旧重建。
+
+            **读不到 Pod 也不许「不核对就复用」**：非 404（瞬时 API 错误、RBAC 抖动）
+            先重试一次，仍失败就 fail-closed 抛不可用。否则基类会把 Running Pod 直接
+            复连，而主服务重启后进程内 inode 记录已丢——挂旧目录的 Pod 会被当成最新，
+            随后当前指纹被写进内存，从此永不自愈。
             """
             expected = self._expected_skills_mount_labels()
             try:
@@ -555,9 +573,31 @@ def build_k8s_workspace_with_nanzi_adapter(
                     self._pod_name,
                     self._namespace,
                 )
-            except Exception:  # noqa: BLE001 - 404 或集群异常交回基类统一处理
-                await super()._ensure_pod()
-                return
+            except Exception as exc:  # noqa: BLE001
+                if getattr(exc, "status", None) == 404:
+                    # Pod 不存在是正常路径：交回基类创建
+                    await super()._ensure_pod()
+                    return
+                logger.warning(
+                    "[k8s_workspace] Read pod %r failed (status=%r), retrying before label check: %s",
+                    self._pod_name,
+                    getattr(exc, "status", None),
+                    exc,
+                )
+                await asyncio.sleep(K8S_POD_READ_RETRY_DELAY_SECONDS)
+                try:
+                    pod = await self._v1.read_namespaced_pod(
+                        self._pod_name,
+                        self._namespace,
+                    )
+                except Exception as retry_exc:  # noqa: BLE001
+                    if getattr(retry_exc, "status", None) == 404:
+                        await super()._ensure_pod()
+                        return
+                    raise K8sSandboxUnavailableError(
+                        f"无法核对 Pod {self._pod_name} 的技能挂载标签：{retry_exc}",
+                        reason_code="k8s_workspace_start_failed",
+                    ) from retry_exc
 
             status = getattr(pod, "status", None)
             phase = getattr(status, "phase", None) if status is not None else None
@@ -882,6 +922,7 @@ def build_k8s_workspace_with_nanzi_adapter(
         direct_mount_public_skills=direct_mount_public_skills,
         public_skill_ids=public_skill_ids,
         public_skills_subpath=public_skills_subpath,
+        public_skills_identity=public_skills_identity,
         **kwargs,
     )
 

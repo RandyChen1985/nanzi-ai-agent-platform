@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>聊天抽屉 · 浏览工作空间接入团队空间</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --muted: #f3f4f6;
+    --subtle: #f9fafb;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --primary: #1677ff;
+    --primary-dark: #0958d9;
+    --primary-soft: rgba(22, 119, 255, .08);
+    --primary-border: rgba(22, 119, 255, .28);
+    --sky: #0284c7;
+    --sky-bg: #f0f9ff;
+    --sky-border: #bae6fd;
+    --amber: #b45309;
+    --amber-bg: #fffbeb;
+    --amber-border: #fde68a;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --radius: 12px;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .06);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, .08);
+    --shadow-lg: 0 20px 48px rgba(15, 23, 42, .16);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  h3 { font-size: 14px; margin: 0 0 6px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 24px 80px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; }
+  .hero .meta b { color: var(--text-2); }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.sky { color: var(--sky); background: var(--sky-bg); border-color: var(--sky-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  /* 顶部方案切换 */
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0 12px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; }
+  .tab:hover { border-color: var(--border-strong); color: var(--text); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .tab .num { opacity: .7; margin-right: 5px; }
+  .pane { display: none; }
+  .pane.on { display: block; }
+
+  .card { background: #fff; border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  @media (max-width: 1080px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
+
+  ul.tight { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); }
+  ul.tight li { margin-bottom: 4px; }
+  .ok { color: #047857; font-weight: 600; }
+  .no { color: var(--danger); font-weight: 600; }
+  .warn { color: var(--amber); font-weight: 600; }
+
+  /* ───────────────── 抽屉模拟 ───────────────── */
+  .drawer-demo { display: flex; justify-content: center; }
+  .drawer {
+    width: 900px; max-width: 100%; background: #fff; border: 1px solid var(--border);
+    border-radius: 14px; box-shadow: var(--shadow-lg); overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .drawer-head {
+    display: flex; align-items: center; gap: 10px; padding: 12px 16px;
+    border-bottom: 1px solid var(--border); background: #fff;
+  }
+  .drawer-head .title { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; }
+  .drawer-head .spacer { flex: 1; }
+  .drawer-head .ctl { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-2); }
+  .icon-btn { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 0; background: transparent; color: var(--text-3); cursor: pointer; }
+  .icon-btn:hover { background: var(--muted); color: var(--text); }
+
+  /* 主 tab：我的空间 / 团队空间 */
+  .scope-tabs { display: flex; gap: 2px; padding: 10px 16px 0; background: #fff; border-bottom: 1px solid var(--border); }
+  .scope-tab {
+    border: 0; background: transparent; padding: 8px 14px 10px; font-size: 13.5px; font-weight: 600;
+    color: var(--text-3); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .scope-tab:hover { color: var(--text); }
+  .scope-tab.on { color: var(--primary); border-bottom-color: var(--primary); }
+  .scope-tab .count {
+    border-radius: 999px; background: var(--muted); color: var(--text-3);
+    font-size: 10px; font-weight: 700; padding: 0 6px; line-height: 16px;
+  }
+  .scope-tab.on .count { background: var(--primary-soft); color: var(--primary-dark); }
+
+  .bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: #fcfcfd; }
+  .crumb { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); min-width: 0; }
+  .crumb .sep { color: var(--text-3); }
+  .crumb a { color: var(--text-2); text-decoration: none; cursor: pointer; }
+  .crumb a:hover { color: var(--primary); }
+  .crumb .cur { font-weight: 700; }
+  .btn-mini { border: 1px solid var(--border); background: #fff; border-radius: 8px; padding: 4px 9px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+  .btn-mini:hover { border-color: var(--border-strong); color: var(--text); }
+  .btn-mini[disabled] { opacity: .45; cursor: not-allowed; }
+
+  .search-row { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+  .search { flex: 1; display: flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 9px; padding: 6px 10px; color: var(--text-3); font-size: 13px; background: #fff; }
+  .check { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text-2); }
+  .check input { accent-color: var(--primary); }
+
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: #fff; }
+  .seg button { border: 0; background: transparent; padding: 5px 11px; font-size: 12.5px; font-weight: 600; color: var(--text-3); cursor: pointer; }
+  .seg button.on { background: var(--primary-soft); color: var(--primary-dark); }
+
+  .list { padding: 4px 8px 10px; min-height: 260px; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; }
+  .row:hover { background: #f8fafc; }
+  .row .ic { width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: #fef3c7; flex: 0 0 auto; }
+  .row .ic.team { background: var(--primary-soft); }
+  .row .body { min-width: 0; flex: 1; }
+  .row .name { font-size: 13.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .desc { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; font-size: 11.5px; color: var(--text-3); }
+  .row .go { color: var(--text-3); font-size: 16px; }
+
+  .empty { text-align: center; padding: 46px 20px; color: var(--text-3); }
+  .empty .big { font-size: 30px; margin-bottom: 8px; opacity: .5; }
+
+  .note { border-left: 3px solid var(--primary-border); background: #f8fbff; padding: 10px 12px; border-radius: 0 8px 8px 0; font-size: 12.5px; color: var(--text-2); margin-top: 10px; }
+  .note.amber { border-left-color: var(--amber-border); background: var(--amber-bg); }
+  .note.danger { border-left-color: var(--danger-border); background: var(--danger-bg); }
+  .kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; font-size: 11px; background: #fff; }
+
+  table.cmp { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.cmp th, table.cmp td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  table.cmp th { background: var(--subtle); font-weight: 700; color: var(--text-2); font-size: 12px; }
+  table.cmp tr:last-child td { border-bottom: 0; }
+  table.cmp td.reco { background: #f7fbff; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-3); margin-top: 10px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <h1>聊天抽屉「浏览工作空间」接入团队空间</h1>
+    <p style="margin-bottom:8px">
+      现状：抽屉里的快捷入口只有「我的目录 / 我的文档 / 本会话目录 / 上传目录」，全部落在
+      <b>本人工作区</b>根下；团队空间在抽屉里<b>完全不可达</b>——用户在对话里想看团队共享的资料，
+      只能离开对话、去工作空间页翻。
+    </p>
+    <div class="meta">
+      约束：抽屉是浮层（宽度约 900px，移动端全宽）· 数据走 <code>/fs/list</code>
+      · 刚完成的资源化地址让团队空间可以只靠 <code>ref=team/&lt;space_id&gt;</code> 寻址，不必暴露服务器路径
+    </div>
+  </div>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="compare"><span class="num">①</span>方案对比</button>
+    <button class="tab" data-tab="landing"><span class="num">②</span>团队空间·落地页</button>
+    <button class="tab" data-tab="browse"><span class="num">③</span>空间内浏览</button>
+    <button class="tab" data-tab="edge"><span class="num">④</span>空态与边界</button>
+    <button class="tab" data-tab="impl"><span class="num">⑤</span>实现要点</button>
+  </nav>
+
+  <!-- ══════════════════ ① 方案对比 ══════════════════ -->
+  <section class="pane on" data-pane="compare">
+    <div class="card">
+      <h2>三种做法</h2>
+      <p>你的想法是 <b>A（加 tab）</b>。我同意，理由在下面表格最后一行，但先把三个选项摆平看。</p>
+      <table class="cmp">
+        <thead>
+          <tr>
+            <th style="width:120px">方案</th>
+            <th>长什么样</th>
+            <th style="width:210px">好处</th>
+            <th style="width:230px">代价</th>
+            <th style="width:90px">结论</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>A. 双 tab</b><br><span class="badge primary">你的方案</span></td>
+            <td>抽屉顶部多一行 <code>我的空间 | 团队空间 ③</code>；团队 tab 里先是空间列表，进去后是目录浏览</td>
+            <td>
+              <span class="ok">+</span> 两个根、两套权限模型，<b>用 tab 明确切开</b><br>
+              <span class="ok">+</span> 进来就知道「我现在在哪个世界」<br>
+              <span class="ok">+</span> 我的空间 tab 可以<b>零改动</b>
+            </td>
+            <td>
+              <span class="no">−</span> 多一行高度（抽屉本来就窄）<br>
+              <span class="no">−</span> 进某个空间的目录要两步（空间 → 目录）
+            </td>
+            <td><b>推荐</b></td>
+          </tr>
+          <tr>
+            <td><b>B. 只加进「快捷 ▾」</b></td>
+            <td>不加 tab，在现有「快捷」下拉里多一组「团队空间 · 开发部 / 测试部」</td>
+            <td>
+              <span class="ok">+</span> 改动最小，几乎零新 UI<br>
+              <span class="ok">+</span> 不占额外高度
+            </td>
+            <td>
+              <span class="no">−</span> 下拉默认收起，<b>发现性差</b>（用户反馈的问题正是"看不出来"）<br>
+              <span class="no">−</span> 进去之后没有"我在团队空间"的持续提示，只读还是可写要靠徽标猜
+            </td>
+            <td>不单独用</td>
+          </tr>
+          <tr>
+            <td><b>C. 不加 tab，把团队根当一级路径</b></td>
+            <td>面包屑变成 <code>工作空间 › team › 开发部 › …</code>，沿用现有单列表浏览</td>
+            <td>
+              <span class="ok">+</span> 概念最少，不用新控件<br>
+              <span class="ok">+</span> 面包屑/返回上级全都复用
+            </td>
+            <td>
+              <span class="no">−</span> <b>泄露</b>：团队根下列出的就是全部空间目录名（slug）<br>
+              <span class="no">−</span> 用户根本不该看到 <code>team</code> 这个内部根<br>
+              <span class="no">−</span> 和「我的目录」混在一个列表里，"能不能写"更模糊
+            </td>
+            <td class="reco">否</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <b>我的意见：选 A，但加两条收口</b>
+        <ul class="tight">
+          <li><b>单空间直达</b>：用户只有一个团队空间时，进团队 tab 直接落在那个空间里（跳过空间列表），
+              不让他每次多点一下；有 2 个以上才显示列表。</li>
+          <li><b>tab 只在有团队空间时出现</b>：一个都没有的人看不到这个 tab，抽屉保持现在的样子。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>tab 放哪儿？两种位置</h2>
+      <div class="grid2">
+        <div>
+          <h3>A1 · 顶栏下一行（推荐）</h3>
+          <p style="font-size:12.5px">独立一行 tab，与下面的「返回上级 / 面包屑」分开。</p>
+          <div class="drawer" style="box-shadow:none">
+            <div class="scope-tabs">
+              <button class="scope-tab on">我的空间</button>
+              <button class="scope-tab">团队空间 <span class="count">3</span></button>
+            </div>
+            <div class="bar" style="border-bottom:0">
+              <button class="btn-mini">快捷 ▾</button>
+              <span style="color:var(--border-strong)">|</span>
+              <button class="btn-mini" disabled>‹</button>
+              <span class="crumb"><span class="cur">我的目录</span></span>
+            </div>
+          </div>
+          <ul class="tight">
+            <li><span class="ok">+</span> tab 一眼可见，符合"这是个分类"的心智</li>
+            <li><span class="ok">+</span> 与面包屑互不干扰</li>
+            <li><span class="no">−</span> 占用约 40px 高度</li>
+          </ul>
+        </div>
+        <div>
+          <h3>A2 · 与「快捷」合并成下拉</h3>
+          <p style="font-size:12.5px">把「快捷 ▾」换成一个能切空间的下拉，不开新行。</p>
+          <div class="drawer" style="box-shadow:none">
+            <div class="bar" style="border-bottom:0">
+              <button class="btn-mini">我的空间 ▾</button>
+              <span style="color:var(--border-strong)">|</span>
+              <button class="btn-mini" disabled>‹</button>
+              <span class="crumb"><span class="cur">我的目录</span></span>
+            </div>
+          </div>
+          <ul class="tight">
+            <li><span class="ok">+</span> 不占额外高度</li>
+            <li><span class="no">−</span> 回到方案 B 的老问题：下拉收起就看不见</li>
+            <li><span class="no">−</span> 「切根」和「跳目录」两个动作挤进一个控件</li>
+          </ul>
+        </div>
+      </div>
+      <div class="note">推荐 <b>A1</b>：抽屉虽然窄，但顶部多 40px 换来「一眼看出有没有团队空间」，这笔划算。</div>
+    </div>
+  </section>
+
+  <!-- ══════════════════ ② 团队空间落地页 ══════════════════ -->
+  <section class="pane" data-pane="landing">
+    <div class="card">
+      <h2>团队 tab 的落地页 = 我有权限的空间列表</h2>
+      <p style="font-size:12.5px">点 tab 后看到的第一屏。行内直接给出「我是只读还是可编辑」「几个成员」，省得点进去才发现不能写。</p>
+      <div class="drawer-demo">
+        <div class="drawer">
+          <div class="drawer-head">
+            <div class="title"><span style="color:var(--primary)">🖥</span> 浏览工作空间 <span class="badge muted">已钉住</span></div>
+            <div class="spacer"></div>
+            <div class="ctl">
+              <label class="check"><input type="checkbox" checked> 添加后保持</label>
+              <button class="icon-btn">⭐</button>
+              <button class="icon-btn">✕</button>
+            </div>
+          </div>
+
+          <div class="scope-tabs">
+            <button class="scope-tab">我的空间</button>
+            <button class="scope-tab on">团队空间 <span class="count">3</span></button>
+          </div>
+
+          <div class="bar">
+            <span class="crumb"><span class="cur">团队空间</span></span>
+            <div class="spacer" style="flex:1"></div>
+            <span class="badge sky">3 个空间</span>
+          </div>
+
+          <div class="search-row">
+            <div class="search">🔍 <span>在本空间内搜索文件名…</span></div>
+            <button class="btn-mini" disabled title="先选一个空间">⟳</button>
+          </div>
+
+          <div class="list">
+            <div class="row">
+              <span class="ic team">🗂</span>
+              <div class="body">
+                <div class="name">开发部</div>
+                <div class="desc">研发资料、设计稿归档 · 我：可编辑</div>
+              </div>
+              <div class="right"><span class="badge primary">可编辑</span><span>8 人</span><span class="go">›</span></div>
+            </div>
+            <div class="row">
+              <span class="ic team">🗂</span>
+              <div class="body">
+                <div class="name">测试部</div>
+                <div class="desc">用例库、缺陷附件 · 我：可编辑</div>
+              </div>
+              <div class="right"><span class="badge primary">可编辑</span><span>5 人</span><span class="go">›</span></div>
+            </div>
+            <div class="row">
+              <span class="ic team">🗂</span>
+              <div class="body">
+                <div class="name">财务共享</div>
+                <div class="desc">预算与报表 · 我：只读</div>
+              </div>
+              <div class="right"><span class="badge muted">只读</span><span>3 人</span><span class="go">›</span></div>
+            </div>
+          </div>
+
+          <div style="padding:0 16px 14px">
+            <div class="note" style="margin:0">
+              没有搜索框时这里是一片空白——<b>空间列表页不做搜索</b>（搜什么？还没进空间）。
+              所以搜索框在这一屏显示为禁用态，并给出「先选一个空间」的 title。
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="legend">
+        <span><span class="dot" style="background:#1677ff"></span>可编辑 = 空间根有 write 授权</span>
+        <span><span class="dot" style="background:#d1d5db"></span>只读 = 只有 read</span>
+        <span><span class="dot" style="background:#e5e7eb"></span>未知 = 根上没直接授权，进去才能看到具体目录</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>只有一个空间时：直接落地到该空间</h2>
+      <p style="font-size:12.5px">避免"点了 tab 还要再点一次"。此时不显示空间列表，面包屑从空间名开始，另给一个「← 全部空间」出口（以防将来加了第二个空间而用户找不到列表）。</p>
+      <div class="drawer-demo">
+        <div class="drawer">
+          <div class="scope-tabs">
+            <button class="scope-tab">我的空间</button>
+            <button class="scope-tab on">团队空间 <span class="count">1</span></button>
+          </div>
+          <div class="bar">
+            <button class="btn-mini">‹ 全部空间</button>
+            <span style="color:var(--border-strong)">|</span>
+            <span class="crumb"><span class="cur">开发部</span> <span class="badge primary">可编辑</span></span>
+          </div>
+          <div class="list" style="min-height:150px">
+            <div class="row"><span class="ic">📁</span><div class="body"><div class="name">2026预算</div><div class="desc">目录</div></div><div class="right"><span class="go">›</span></div></div>
+            <div class="row"><span class="ic">📁</span><div class="body"><div class="name">设计稿</div><div class="desc">目录 · 我：只读</div></div><div class="right"><span class="badge muted">只读</span><span class="go">›</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════ ③ 空间内浏览 ══════════════════ -->
+  <section class="pane" data-pane="browse">
+    <div class="card">
+      <h2>进入空间后的目录浏览</h2>
+      <p style="font-size:12.5px">复用现有列表的全部能力（搜索 / 列表-文件夹切换 / ⋯ 菜单），只改两处：面包屑起点是空间名，写权限按目录算。</p>
+      <div class="drawer-demo">
+        <div class="drawer">
+          <div class="drawer-head">
+            <div class="title"><span style="color:var(--primary)">🖥</span> 浏览工作空间</div>
+            <div class="spacer"></div>
+            <div class="ctl">
+              <label class="check"><input type="checkbox" checked> 添加后保持</label>
+              <button class="icon-btn">⭐</button>
+              <button class="icon-btn">✕</button>
+            </div>
+          </div>
+
+          <div class="scope-tabs">
+            <button class="scope-tab">我的空间</button>
+            <button class="scope-tab on">团队空间 <span class="count">3</span></button>
+          </div>
+
+          <div class="bar">
+            <button class="btn-mini">‹ 全部空间</button>
+            <span style="color:var(--border-strong)">|</span>
+            <span class="crumb">
+              <a>开发部</a><span class="sep">›</span>
+              <a>2026预算</a><span class="sep">›</span>
+              <span class="cur">历史版本</span>
+              <span class="badge muted">只读</span>
+            </span>
+          </div>
+
+          <div class="search-row">
+            <div class="search">🔍 <span>搜索文件名…</span></div>
+            <button class="btn-mini">⟳</button>
+            <label class="check"><input type="checkbox"> 含子目录</label>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px">
+            <div class="seg"><button class="on">☰ 列表</button><button>▦ 文件夹</button></div>
+            <div style="display:flex;gap:8px">
+              <!-- 关键：只读目录不给上传/新建 -->
+              <button class="btn-mini" disabled title="该目录为只读，无权上传">⬆ 上传</button>
+              <button class="btn-mini" disabled title="该目录为只读，无权新建">＋ 新建</button>
+            </div>
+          </div>
+
+          <div class="list">
+            <div class="row"><span class="ic">📄</span><div class="body"><div class="name">Q3预算汇总.xlsx</div><div class="desc">只读 · 可下载 / 可复制到我的目录</div></div><div class="right"><span class="badge muted">只读</span><button class="btn-mini">⋯</button></div></div>
+            <div class="row"><span class="ic">📄</span><div class="body"><div class="name">Q2预算汇总.xlsx</div><div class="desc">只读 · 可下载 / 可复制到我的目录</div></div><div class="right"><span class="badge muted">只读</span><button class="btn-mini">⋯</button></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid2" style="margin-top:14px">
+        <div class="note">
+          <b>权限按目录算，不按 tab 算</b><br>
+          同一个空间里，根部可能可编辑、某个子目录却只授了只读（深层收窄）。
+          所以徽标跟着<b>当前目录</b>走，上传/新建按钮也按当前目录的 <code>my_permission</code> 收起。
+        </div>
+        <div class="note amber">
+          <b>⋯ 菜单要跟工作空间页对齐</b><br>
+          团队目录的 ⋯ 里要有「授权此目录」（仅空间所有者）、只读文件要有
+          「复制到我的目录」出口——否则只读成员在抽屉里除了下载没有别的路。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════ ④ 空态与边界 ══════════════════ -->
+  <section class="pane" data-pane="edge">
+    <div class="grid2">
+      <div class="card">
+        <h3>没有团队空间</h3>
+        <p style="font-size:12.5px">tab <b>整个不出现</b>，抽屉与今天完全一致。不给一个点进去是空列表的入口。</p>
+        <div class="drawer" style="box-shadow:none">
+          <div class="bar" style="border-bottom:0">
+            <button class="btn-mini">快捷 ▾</button>
+            <span style="color:var(--border-strong)">|</span>
+            <button class="btn-mini" disabled>‹</button>
+            <span class="crumb"><span class="cur">我的目录</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>有 tab 但空间被删/收回权限</h3>
+        <p style="font-size:12.5px">切到团队 tab 时兜底一次刷新；全部空间都没了就先显示空态，再自动切回「我的空间」。</p>
+        <div class="drawer" style="box-shadow:none">
+          <div class="scope-tabs">
+            <button class="scope-tab">我的空间</button>
+            <button class="scope-tab on">团队空间 <span class="count">0</span></button>
+          </div>
+          <div class="empty">
+            <div class="big">🗂</div>
+            <div>你还没有可访问的团队空间</div>
+            <div style="font-size:11.5px;margin-top:6px">请在工作空间页请求空间所有者授权</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>只读空间的上传按钮</h3>
+        <ul class="tight">
+          <li><span class="no">✕</span> 不要"点了才报 403"——按钮直接置灰并给 title</li>
+          <li><span class="ok">✓</span> 拖拽上传同样要拦（拖进来给一条 toast 说明原因）</li>
+          <li><span class="ok">✓</span> 但「复制到我的目录」必须留着，那是只读成员的唯一出路</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>搜索范围</h3>
+        <ul class="tight">
+          <li>「我的空间」tab：沿用现状（当前目录 / 含子目录）</li>
+          <li>「团队空间」tab：<b>只在当前空间内搜</b>，不跨空间</li>
+          <li>理由：跨空间搜索会把未授权空间的文件名带出来；且 <code>/fs/search?scope=team</code> 本来就按单空间算</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>移动端</h3>
+        <ul class="tight">
+          <li>抽屉在手机上是全宽，tab 依然一行放得下（2 个 tab + 计数）</li>
+          <li>空间列表行的高度 ≥ 56px，保证触控</li>
+          <li>面包屑过长时只保留「空间 › … › 当前」中间省略，点击「…」弹全路径</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>「添加后保持」与挂载</h3>
+        <ul class="tight">
+          <li>行为不变：勾了「添加后保持」时，选中的文件仍按原逻辑进对话</li>
+          <li>团队空间文件<b>同样可以</b>被引用进对话——AI 侧一期只读已经支持读取有授权的团队路径</li>
+          <li>但<b>不允许</b>把团队空间当上传目标（AI 不写团队空间，一期原则）</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>一个容易漏的点：抽屉现在用 path 寻址</h3>
+      <div class="note danger">
+        抽屉的所有请求都在发 <code>?path=&lt;绝对路径&gt;</code>。团队空间如果照抄，
+        地址/日志里就会出现 <code>/app/data/team/&lt;slug&gt;/…</code>。
+        工作空间页已经全部切到 <code>ref</code>，抽屉这边建议<b>顺手一起切</b>：
+        <code>ref=team/&lt;space_id&gt;</code>、<code>ref=mine/docs</code>。
+        后端两个参数都收，抽屉不是地址栏持有者，所以<b>不切也不会泄露给用户</b>，但日志里会有。
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════ ⑤ 实现要点 ══════════════════ -->
+  <section class="pane" data-pane="impl">
+    <div class="card">
+      <h2>落地时要动的地方</h2>
+      <table class="cmp">
+        <thead><tr><th style="width:240px">文件</th><th>改什么</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>components/embed/WorkspaceBrowserDrawer.vue</code><br><span style="font-size:11.5px;color:var(--text-3)">3067 行，主战场</span></td>
+            <td>
+              ① 新增 <code>scopeTab</code> 状态（<code>mine | team</code>）；<br>
+              ② 团队 tab 内新增 <code>activeSpaceId</code> + 空间列表视图；<br>
+              ③ 面包屑起点改为空间名，加「全部空间」出口；<br>
+              ④ 上传/新建按 <code>my_permission</code> 收起；<br>
+              ⑤ <code>⋯</code> 菜单接「授权此目录」「复制到我的目录」
+            </td>
+          </tr>
+          <tr>
+            <td><code>api/fsTeam.ts</code></td>
+            <td>已有 <code>listTeamSpaces()</code>，直接用；抽屉自己拉一次（不要在抽屉里依赖工作空间页的状态）</td>
+          </tr>
+          <tr>
+            <td>后端</td>
+            <td><b>不需要新接口</b>。<code>GET /fs/list?ref=team/&lt;id&gt;</code> 已经能列出空间内容并带
+                <code>my_permission</code> / <code>current_ref</code> / <code>items[].ref</code></td>
+          </tr>
+          <tr>
+            <td>测试</td>
+            <td>新增抽屉契约：tab 只在有空间时出现、单空间直达、只读目录藏上传、搜索不跨空间</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>我建议的实施顺序</h2>
+      <ul class="tight">
+        <li><b>1. 只做「能看到 + 能浏览」</b>：tab + 空间列表 + 目录浏览 + 只读收起上传。先让用户在对话里看得到团队资料。</li>
+        <li><b>2. 再补文件动作</b>：<code>⋯</code> 里的「复制到我的目录」「授权此目录」。</li>
+        <li><b>3. 最后顺便把抽屉切到 ref</b>（可选，不影响用户可见行为，只影响日志与一致性）。</li>
+      </ul>
+      <div class="note">
+        第一步就能解决你提的问题，且改动面最小；二、三步可以分开验收。
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>需要你拍板的三个点</h2>
+      <ul class="tight">
+        <li><b>① tab 文案</b>：<code>我的空间 / 团队空间</code>？还是 <code>我的目录 / 团队空间</code>？（现在面包屑里也叫「我的目录」，容易混）</li>
+        <li><b>② 单空间是否直达</b>：我倾向直达（少一次点击），代价是「全部空间」这个出口在只有 1 个空间时也显示着。</li>
+        <li><b>③ 抽屉要不要一起切 ref</b>：不切也能用，只是日志里有绝对路径。</li>
+      </ul>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  (function () {
+    var tabs = document.querySelectorAll('#tabs .tab');
+    var panes = document.querySelectorAll('.pane');
+    function activate(key) {
+      tabs.forEach(function (t) { t.classList.toggle('active', t.getAttribute('data-tab') === key); });
+      panes.forEach(function (p) { p.classList.toggle('on', p.getAttribute('data-pane') === key); });
+      if (history.replaceState) history.replaceState(null, '', '#' + key);
+    }
+    tabs.forEach(function (t) {
+      t.addEventListener('click', function () { activate(t.getAttribute('data-tab')); });
+    });
+    var hash = (location.hash || '').replace('#', '');
+    if (hash && document.querySelector('.pane[data-pane="' + hash + '"]')) activate(hash);
+  })();
+</script>
+</body>
+</html>

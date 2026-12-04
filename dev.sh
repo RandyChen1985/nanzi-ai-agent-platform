@@ -867,7 +867,9 @@ if [ -d "frontend" ]; then
     fi
 
     # 优先使用 vite build (快)，如果需要完整类型检查可改回 npm run build
-    if NODE_OPTIONS="--max-old-space-size=4096" npx vite build; then
+    # 6GB 而不是 4GB：本项目 mermaid + echarts + @scalar 合计近 200MB 源码、11000+ 模块，
+    # 4GB 会在 Rollup 生成 chunk 阶段撞上限（Reached heap limit）。机器 8GB，留 2GB 给系统。
+    if NODE_OPTIONS="--max-old-space-size=6144" npx vite build; then
         echo -e "${GREEN}✅ 前端编译成功！${NC}"
     else
         echo -e "${RED}❌ 前端编译失败${NC}"

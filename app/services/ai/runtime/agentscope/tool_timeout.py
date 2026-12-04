@@ -287,6 +287,47 @@ async def apply_configured_agent_tool_timeout(
 #: 健康检查/短命令的传输超时压得过紧。
 MIN_SANDBOX_GATEWAY_TIMEOUT = 30.0
 
+#: gateway 传输超时相对工具生效超时的余量（秒）。容器内的 ``bash`` 会在
+#: ``timeout_seconds`` 到点时 kill 进程组并返回确定结果；gateway 必须比它晚一点
+#: 断，才能把这条「已终止」的结果带回平台。
+SANDBOX_GATEWAY_TIMEOUT_MARGIN = 5.0
+
+
+def apply_sandbox_gateway_timeout_for(
+    workspace: Any,
+    timeout_seconds: Any,
+) -> float | None:
+    """把沙箱 gateway 的传输超时对齐到**本次工具调用**的生效超时。
+
+    ``apply_sandbox_gateway_timeout`` 只在 workspace 初始化时按全局配置设一次，
+    因此「工具级把慢工具预算调到 600s」仍会被旧的全局值（如 180s）先掐断——
+    与 :func:`resolve_tool_timeout` 承诺的「工具级可以超过上层」相矛盾。
+
+    这里只处理放大方向：需要更长的预算才覆盖 gateway 超时；收窄交给容器内的
+    执行预算，避免把短命令的传输超时压得过紧。
+
+    Returns:
+        实际写入的秒数；无 gateway 或超时值非法时返回 ``None``。
+    """
+    gateway = getattr(workspace, "_gateway", None)
+    if gateway is None:
+        return None
+    normalized = _coerce_positive_timeout(timeout_seconds)
+    if normalized is None:
+        return None
+    current = _coerce_positive_timeout(getattr(gateway, "timeout", None))
+    target = max(
+        normalized + SANDBOX_GATEWAY_TIMEOUT_MARGIN,
+        MIN_SANDBOX_GATEWAY_TIMEOUT,
+    )
+    if current is not None and current >= target:
+        return current
+    try:
+        gateway.timeout = target
+    except Exception:
+        return None
+    return target
+
 
 async def apply_sandbox_gateway_timeout(workspace: Any) -> float | None:
     """把沙箱 gateway 的传输超时对齐到 ``agent_max_toolcall_timeout``。

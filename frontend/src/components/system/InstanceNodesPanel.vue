@@ -867,7 +867,7 @@ onUnmounted(() => {
                 class="flex items-center justify-between gap-2 border-b border-gray-50 px-2.5 py-1.5 text-xs last:border-b-0 sm:border-r"
               >
                 <span class="shrink-0 text-gray-500">{{ field.k }}</span>
-                <span class="truncate text-right font-medium text-gray-800" :class="field.mono ? 'font-mono text-[11px]' : ''">{{ field.v }}</span>
+                <span class="truncate text-right font-medium text-gray-800" :class="'mono' in field && field.mono ? 'font-mono text-[11px]' : ''">{{ field.v }}</span>
               </div>
             </div>
           </section>

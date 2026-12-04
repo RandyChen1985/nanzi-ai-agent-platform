@@ -1,3 +1,5 @@
+import type { WorkspaceActionIconName } from './workspaceActionIcons'
+
 /**
  * 工作区行操作菜单项构造 —— 刻意保持零运行时依赖。
  *
@@ -15,8 +17,10 @@ export type WorkspaceActionKey =
   | 'open-dir'
   | 'preview'
   | 'download'
+  | 'file-versions'
   | 'share'
   | 'copy-and-share'
+  | 'copy-to-team-space'
   | 'extract'
   | 'copy-path'
   | 'mount'
@@ -60,12 +64,27 @@ export interface WorkspaceMenuContext {
   /** 当前条目是否可管理（用户工作区根目录本身不可重命名/删除）。缺省视为可管理。 */
   canManage?: boolean
   canCreateHere?: boolean
+  /** 团队空间条目所属的空间 id；分享在团队空间一期不开放（授权可撤销，链接会绕过它）。 */
+  teamSpaceId?: string | null
+  /**
+   * 当前用户是否至少有一个**可写**团队空间。
+   *
+   * 「复制到团队空间」只在个人工作区的条目上出现，且必须真有地方可写——
+   * 一个空间都没有时摆一个点了只会提示「没有可写的空间」的入口是噪音。
+   */
+  hasWritableTeamSpace?: boolean
 }
 
 export interface WorkspaceActionEntry {
   key: WorkspaceActionKey
   label: string
-  icon: string
+  /**
+   * 语义图标名（见 `@/utils/workspaceActionIcons`），由 `<WorkspaceActionIcon>` 渲染成 SVG。
+   *
+   * 不再是 emoji 字符：emoji 不跟随 `currentColor`，危险项（删除）没法连图标一起变红；
+   * 各系统字形也各不相同。
+   */
+  icon: WorkspaceActionIconName
   disabled?: boolean
   /** 禁用原因，渲染为 title，避免「灰了但不知道为什么」。 */
   disabledHint?: string
@@ -78,7 +97,7 @@ type EntryExtras = Omit<WorkspaceActionEntry, 'key' | 'label' | 'icon'>
 function entry(
   key: WorkspaceActionKey,
   label: string,
-  icon: string,
+  icon: WorkspaceActionIconName,
   extras: EntryExtras = {},
 ): WorkspaceActionEntry {
   return { key, label, icon, ...extras }
@@ -152,6 +171,8 @@ export interface WorkspaceItemLike {
   is_dir?: boolean
   is_public?: boolean
   is_user_workspace?: boolean
+  /** 团队空间条目所属的空间 id；非团队路径为空。 */
+  team_space_id?: string | null
 }
 
 export interface WorkspaceItemMenuInput {
@@ -169,6 +190,10 @@ export interface WorkspaceItemMenuInput {
   isSystemProtected?: boolean
   /** 该条目是否可管理（用户工作区根目录本身不可重命名/删除），缺省视为可管理。 */
   canManage?: boolean
+  /** 团队空间条目所属的空间 id：分享菜单据它给出「团队空间不支持链接分享」的专门文案。 */
+  teamSpaceId?: string | null
+  /** 是否至少有一个可写团队空间：决定个人条目上是否出现「复制到团队空间」。 */
+  hasWritableTeamSpace?: boolean
 }
 
 /**
@@ -192,18 +217,25 @@ export function buildWorkspaceItemMenuContext(input: WorkspaceItemMenuInput): Wo
       isSystemProtected: !!input.isSystemProtected,
     }
   }
-  return { scene: 'regular-item', target, userWorkspaceRoot, canManage: input.canManage !== false }
+  return {
+    scene: 'regular-item',
+    target,
+    userWorkspaceRoot,
+    canManage: input.canManage !== false,
+    teamSpaceId: input.teamSpaceId ?? item.team_space_id ?? null,
+    hasWritableTeamSpace: !!input.hasWritableTeamSpace,
+  }
 }
 
 function mountEntry(isDir: boolean): WorkspaceActionEntry {
   return isDir
-    ? entry('mount', '挂载文件夹到会话', '📎')
-    : entry('mount', '挂载文件到会话', '📎')
+    ? entry('mount', '挂载文件夹到会话', 'mount')
+    : entry('mount', '挂载文件到会话', 'mount')
 }
 
 function previewEntry(target: WorkspaceActionTarget): WorkspaceActionEntry {
   const disabled = target.isPreviewable === false
-  return entry('preview', '画布打开预览', '👁️', {
+  return entry('preview', '画布打开预览', 'preview', {
     disabled,
     disabledHint: disabled ? '该格式不支持预览' : undefined,
   })
@@ -226,10 +258,10 @@ export function isUnsupportedArchive(name: string): boolean {
 
 function extractEntry(target: WorkspaceActionTarget): WorkspaceActionEntry | null {
   if (isExtractableArchive(target.name)) {
-    return entry('extract', '解压到…', '🗜️')
+    return entry('extract', '解压到…', 'extract')
   }
   if (isUnsupportedArchive(target.name)) {
-    return entry('extract', '解压到…', '🗜️', {
+    return entry('extract', '解压到…', 'extract', {
       disabled: true,
       disabledHint: '暂不支持 rar / 7z，请先转成 zip',
     })
@@ -243,9 +275,9 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
   if (scene === 'empty-area') {
     if (!ctx.canCreateHere) return []
     return [
-      entry('create-file', '新建文件', '📄'),
-      entry('create-dir', '新建文件夹', '📁'),
-      entry('upload', '上传到此目录', '⬆️'),
+      entry('create-file', '新建文件', 'create-file'),
+      entry('create-dir', '新建文件夹', 'create-dir'),
+      entry('upload', '上传到此目录', 'upload'),
     ]
   }
 
@@ -255,52 +287,56 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
 
   if (scene === 'trash-root') {
     return [
-      entry('open-dir', '打开', '📂'),
-      entry('empty-trash', '清空回收站', '🗑️', { danger: true }),
+      entry('open-dir', '打开', 'open-dir'),
+      entry('empty-trash', '清空回收站', 'empty-trash', { danger: true }),
     ]
   }
 
   if (scene === 'trash-item') {
     const entries = [
-      entry('restore', '恢复', '♻️'),
-      entry('purge', '永久删除', '🗑️', { danger: true }),
+      entry('restore', '恢复', 'restore'),
+      entry('purge', '永久删除', 'purge', { danger: true }),
     ]
     // 与既有模板一致：不可预览的回收站文件不显示预览项，而不是置灰。
     if (!isDir && target.isPreviewable !== false) {
-      entries.push(entry('preview', '画布打开预览', '👁️'))
+      entries.push(entry('preview', '画布打开预览', 'preview'))
     }
-    entries.push(entry('copy-path', '复制路径', '📋'))
+    entries.push(entry('copy-path', '复制路径', 'copy-path'))
     return entries
   }
 
   if (scene === 'public-item') {
     const isAdminScope = !!ctx.isAdminScope
     const entries: WorkspaceActionEntry[] = [
-      entry('header', isAdminScope ? '公共目录（管理员）' : '公共只读资源', isAdminScope ? '🗂️' : '🔒'),
+      entry(
+        'header',
+        isAdminScope ? '公共目录（管理员）' : '公共只读资源',
+        isAdminScope ? 'public-admin' : 'public-readonly',
+      ),
     ]
     if (isDir) {
-      entries.push(entry('open-dir', '打开目录', '📂'))
+      entries.push(entry('open-dir', '打开目录', 'open-dir'))
     } else {
       entries.push(previewEntry(target))
-      entries.push(entry('download', '下载文件', '⬇️'))
+      entries.push(entry('download', '下载文件', 'download'))
       // 公共目录只读，且不在分享支持的路径范围内（分享记录按工作区内的相对路径定位文件），
       // 直接「分享文件」会在填完密码和有效期之后才报「文件不在工作区目录内」。
       // 改成「复制并分享」：先落到本人工作区，再对副本分享，一步可达。
-      entries.push(entry('copy-and-share', '复制并分享', '🔗'))
+      entries.push(entry('copy-and-share', '复制并分享', 'copy-and-share'))
       // 公共目录只读的是「源」，解压目标另行选择，普通用户也能解到自己的目录
       const extract = extractEntry(target)
       if (extract) entries.push(extract)
     }
     entries.push(mountEntry(isDir))
-    entries.push(entry('copy-path', '复制路径', '📋'))
+    entries.push(entry('copy-path', '复制路径', 'copy-path'))
 
     if (isAdminScope && !ctx.isSystemProtected) {
-      entries.push(entry('rename', '重命名', '✏️', { separatorBefore: true }))
+      entries.push(entry('rename', '重命名', 'rename', { separatorBefore: true }))
       // 表单上写「永久删除」，派发的却是 delete：公共目录不属于任何人的回收站，
       // 后端 /fs/delete-entry 对 admin + 公共路径直接 rmtree/remove（trashed_path 为空）。
       // 不能派发 purge —— /fs/purge-entry 只接受回收站内路径，会 403「只能操作回收站内的文件或文件夹」。
       // 抽屉侧据 is_public 切换确认文案，这里只需保证走对接口。
-      entries.push(entry('delete', '永久删除', '🗑️', { danger: true }))
+      entries.push(entry('delete', '永久删除', 'delete', { danger: true }))
     }
     return entries
   }
@@ -309,15 +345,22 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
   const canManage = ctx.canManage !== false
   const manageEntries = canManage
     ? [
-        entry('rename', '重命名', '✏️', { separatorBefore: true }),
-        entry('delete', '删除', '🗑️', { danger: true }),
+        entry('rename', '重命名', 'rename', { separatorBefore: true }),
+        entry('delete', '删除', 'delete', { danger: true }),
       ]
+    : []
+
+  // 个人工作区 → 团队空间：文件与目录都给（整目录共享是常见诉求）。
+  // 只在个人条目上出现：团队条目本身已有「复制到我的目录」走反方向。
+  const teamCopyEntry = ctx.hasWritableTeamSpace && !ctx.teamSpaceId
+    ? [entry('copy-to-team-space', '复制到团队空间', 'copy-to-team-space')]
     : []
 
   if (isDir) {
     return [
-      entry('open-dir', '打开目录', '📂'),
-      entry('copy-path', '复制路径', '📋'),
+      entry('open-dir', '打开目录', 'open-dir'),
+      entry('copy-path', '复制路径', 'copy-path'),
+      ...teamCopyEntry,
       mountEntry(isDir),
       ...manageEntries,
     ]
@@ -329,17 +372,29 @@ export function buildWorkspaceActionEntries(ctx: WorkspaceMenuContext): Workspac
   const shareable = canShareOwnedItem(target, ctx.userWorkspaceRoot)
   const fileEntries: WorkspaceActionEntry[] = [
     previewEntry(target),
-    entry('download', '下载文件', '⬇️'),
+    entry('download', '下载文件', 'download'),
+    // 历史版本只对团队空间文件有意义：覆盖写前平台会把旧内容留在 `.versions/`，
+    // 私有工作区没有这套机制（后端会返回 400），所以不在那里显示一个点了必失败的入口。
+    ...(ctx.teamSpaceId
+      ? [entry('file-versions', '历史版本', 'file-versions')]
+      : []),
     // 分享紧跟下载：都属于「把这份文件交给别人」，挨着放才顺手
     shareable
-      ? entry('share', '分享文件', '🔗')
-      : entry('share', '分享文件', '🔗', {
+      ? entry('share', '分享文件', 'share')
+      : entry('share', '分享文件', 'share', {
           disabled: true,
-          disabledHint: '只能分享本人工作区的文件；要分享他人或公共内容，先复制到我的工作区',
+          disabledHint: ctx.teamSpaceId
+            ? '团队空间暂不支持链接分享；需要对外分享请先「复制到我的目录」'
+            : '只能分享本人工作区的文件；要分享他人或公共内容，先复制到我的工作区',
         }),
   ]
   const extract = extractEntry(target)
   if (extract) fileEntries.push(extract)
-  fileEntries.push(entry('copy-path', '复制路径', '📋'), mountEntry(isDir), ...manageEntries)
+  fileEntries.push(
+    ...teamCopyEntry,
+    entry('copy-path', '复制路径', 'copy-path'),
+    mountEntry(isDir),
+    ...manageEntries,
+  )
   return fileEntries
 }

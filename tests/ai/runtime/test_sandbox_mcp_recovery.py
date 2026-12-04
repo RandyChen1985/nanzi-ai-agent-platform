@@ -68,6 +68,7 @@ class _FakeSandboxWorkspace:
         policy: str = workspace_module.SANDBOX_POLICY_DOCKER,
         empty_list_results: int = 1,
         bash_tool: Any = "bash-tool",
+        bash_tool_after_rebuild: Any | None = None,
         mcp_bytes: bytes | None = b'{"version": 2, "mcps": {}}',
         fail_add: bool = False,
         fail_remove: bool = False,
@@ -81,6 +82,7 @@ class _FakeSandboxWorkspace:
         self._mcp_instances = {("", ""): {"sandbox": object()}}
         self._empty_list_results = empty_list_results
         self._bash_tool = bash_tool
+        self._bash_tool_after_rebuild = bash_tool_after_rebuild
         self._fail_add = fail_add
         self._fail_remove = fail_remove
         self.remove_calls: list[str] = []
@@ -93,7 +95,10 @@ class _FakeSandboxWorkspace:
         self.list_calls += 1
         if self.list_calls <= self._empty_list_results:
             return []
-        return [_FakeMCPClient(bash_tool=self._bash_tool)]
+        tool = self._bash_tool
+        if self.add_calls and self._bash_tool_after_rebuild is not None:
+            tool = self._bash_tool_after_rebuild
+        return [_FakeMCPClient(bash_tool=tool)]
 
     async def remove_mcp(self, name: str, **kwargs: Any) -> None:
         self.remove_calls.append(name)
@@ -222,3 +227,52 @@ async def test_lazy_bash_reports_mcp_unavailable_reason_code():
     assert excinfo.value.reason_code == "docker_sandbox_mcp_unavailable"
     assert "已尝试自动重建" in excinfo.value.user_message
     assert "RuntimeError" in str(excinfo.value)
+
+
+class _BashToolWithSchema:
+    """带 ``input_schema`` 的 bash 工具替身，用来区分脚本世代。"""
+
+    def __init__(self, *, accepts_budget: bool) -> None:
+        properties = {"command": {"type": "string"}}
+        if accepts_budget:
+            properties["timeout_seconds"] = {"type": "number"}
+        self.input_schema = {"type": "object", "properties": properties}
+
+
+@pytest.mark.asyncio
+async def test_old_generation_bash_triggers_one_rebuild():
+    """★ 升级后容器里固化的旧脚本要自动换新，否则平台超时永远下不到容器。"""
+    old = _BashToolWithSchema(accepts_budget=False)
+    new = _BashToolWithSchema(accepts_budget=True)
+    ws = _FakeSandboxWorkspace(bash_tool=old, bash_tool_after_rebuild=new)
+
+    tool, failure = await _resolve_sandbox_bash_tool(ws)
+
+    assert tool is new
+    assert failure == ""
+    assert ws.remove_calls == ["sandbox"]
+    assert ws.add_calls == ["sandbox"], "旧世代只应重建一次"
+
+
+@pytest.mark.asyncio
+async def test_old_generation_bash_is_still_returned_when_rebuild_fails():
+    """重建失败不阻断：旧工具还能跑，只是拿不到预算参数。"""
+    old = _BashToolWithSchema(accepts_budget=False)
+    ws = _FakeSandboxWorkspace(bash_tool=old, fail_add=True)
+
+    tool, failure = await _resolve_sandbox_bash_tool(ws)
+
+    assert tool is old
+    assert failure == ""
+
+
+@pytest.mark.asyncio
+async def test_new_generation_bash_is_used_without_rebuild():
+    current = _BashToolWithSchema(accepts_budget=True)
+    ws = _FakeSandboxWorkspace(bash_tool=current)
+
+    tool, failure = await _resolve_sandbox_bash_tool(ws)
+
+    assert tool is current
+    assert failure == ""
+    assert ws.remove_calls == []

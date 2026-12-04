@@ -116,7 +116,10 @@ def test_page_trash_scope_covers_subdirectories():
     行菜单会退化成「重命名 / 删除」，后端也只拦 `.trash` 根 —— 等于能把条目再套一层。
     """
     src = _read(PAGE)
-    assert "isWithinDirectory(currentPath.value, `${userWorkspaceRoot.value}/.trash`)" in src
+    # 实现已从「内联比较本人 .trash」抽成 `trashRootOfCurrentPath`：仍必须按**子树**判定，
+    # 且管理员浏览他人工作区回收站时要按实际路径取根（不能清掉自己的）。
+    assert "trashRootOfCurrentPath" in src
+    assert 'const marker = "/.trash"' in src
     # 回收站子树内不允许批量勾选（canSelect 直接看 inTrash）
     assert (
         "const canSelect = (item: FsItem) => !inTrash.value && !isVirtualRoot.value && canManageItem(item)"

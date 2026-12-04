@@ -296,9 +296,22 @@ async def delete_role(
 
     # Clean up user relations
     await db.execute(delete(UserRoleRelation).where(UserRoleRelation.role_id == role_id))
-    
+
+    # 团队空间授权：`ai_fs_share_grants` 无物理外键，指向该角色的授权行必须一起清，
+    # 否则角色 id 被复用后新角色会凭空继承旧授权。
+    from app.services.fs_share_access import (
+        detach_role_from_fs_shares,
+        invalidate_acl_snapshot,
+    )
+
+    fs_acl = await detach_role_from_fs_shares(db, int(role_id))
+
     await db.delete(role)
     await db.commit()
+    # 必须在 commit **之后**才换缓存代号：未提交时换代，别的请求会回源读到「还没删掉的
+    # 授权」并以新版本号缓存住，等于把撤权又推迟一个 TTL。
+    if fs_acl.get("acl_changed"):
+        await invalidate_acl_snapshot()
 
     if affected_user_ids:
         perm_service = PermissionService(db)

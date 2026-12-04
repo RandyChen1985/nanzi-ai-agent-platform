@@ -1262,7 +1262,12 @@ def _abspath(path):
 
 
 @mcp.tool()
-def bash(command: str, cwd: str = ".", description: str = "") -> str:
+def bash(
+    command: str,
+    cwd: str = ".",
+    description: str = "",
+    timeout_seconds: float = 0,
+) -> str:
     \"\"\"Run a shell command inside the remote sandbox.
 
     Args:
@@ -1271,13 +1276,36 @@ def bash(command: str, cwd: str = ".", description: str = "") -> str:
         description: What this command is for, 10-25 中文字 / 8-20 English words
             (e.g. "检查 5432 端口是否被占用"). Shown in the user's execution
             timeline next to the command; do not restate the command itself.
+        timeout_seconds: 平台下发的执行预算（秒）。到点结束本次 ssh 会话并返回
+            ``timed_out: true``；0 表示使用兜底值。
     \"\"\"
     workdir = _ROOT if cwd in ("", ".") else _abspath(cwd)
     import shlex as _sh
     remote = f"cd {_sh.quote(workdir)} && {command}"
-    proc = _call(["bash", "-lc", remote])
+    budget = 0.0
+    try:
+        budget = float(timeout_seconds or 0)
+    except (TypeError, ValueError):
+        budget = 0.0
+    if not (budget > 0):
+        budget = 600.0
+    budget = min(budget, 86400.0)
+    # 超时只能结束本地 ssh 会话：远端进程是否会随之退出取决于 sshd 的会话回收
+    # （一般会给 SIGHUP），平台侧无法直接 kill 远端进程组。
+    proc = _call(["bash", "-lc", remote], timeout=budget)
     if proc is None:
         return json.dumps({"ok": False, "error": "ssh unavailable or timed out"})
+    if proc.returncode == -1:
+        return json.dumps({
+            "ok": False,
+            "timed_out": True,
+            # 平台专用标记：结果片状态纠正只认它（见 workspace 的
+            # _sandbox_bash_payload_marks_timeout），远端没有 kill 概念。
+            "_nanzi_timed_out": True,
+            "error": "command timed out after %gs" % budget,
+            "stdout": (proc.stdout or "")[-100000:],
+            "stderr": (proc.stderr or "")[-100000:],
+        })
     return json.dumps({
         "ok": proc.returncode == 0,
         "exit_code": proc.returncode,

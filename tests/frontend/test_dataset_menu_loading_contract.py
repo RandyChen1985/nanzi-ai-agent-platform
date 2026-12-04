@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -350,7 +351,7 @@ def test_thought_step_timer_contract():
     assert "findPendingAgentReplyLog" in handlers
     embed = _source("frontend/src/views/EmbedChat.vue")
     timeline = _source("frontend/src/components/chat/ChatExecutionTimeline.vue")
-    assert "finalizeAllPendingStreamLogs(agentMsg.value)" in embed
+    assert re.search(r"finalizeAllPendingStreamLogs\(\s*agentMsg\.value", embed)
     assert "function formatDuration(duration?: number | null)" in timeline
     # 单卡实时秒表必须真的接线：此前 isLiveThoughtStepTimer 只被定义、无人引用，
     # 导致长耗时工具调用在执行期间那一行完全不显示耗时。

@@ -403,8 +403,13 @@ class DepartmentService:
         await self.db.flush()
         return dept
 
-    async def delete(self, dept_id: int) -> None:
-        """只允许删除空部门：不做级联，避免误删整棵组织树或大批成员归属。"""
+    async def delete(self, dept_id: int) -> bool:
+        """只允许删除空部门：不做级联，避免误删整棵组织树或大批成员归属。
+
+        返回 ``True`` 表示本次删除顺带清掉了团队空间授权——**调用方必须在 `commit()`
+        之后**调用 `invalidate_acl_snapshot()`：提交前换代会让并发请求把「还没删掉的
+        授权」以新版本号缓存住，撤权反而多锁一个 TTL。
+        """
         dept = await self.get(int(dept_id))
 
         child_count = (await self.db.execute(
@@ -427,8 +432,15 @@ class DepartmentService:
         await self.db.execute(
             delete(UserDepartment).where(UserDepartment.dept_id == int(dept.id))
         )
+        # 团队空间授权同样无外键：部门没了，指向它的 grant 必须一起清。
+        # 只删空部门（上面已校验），所以不需要递归子部门；但 include_children=1 的
+        # 授权也要删——它现在只命中本部门成员，id 一旦被复用就会把空间开给新部门。
+        from app.services.fs_share_access import detach_dept_from_fs_shares
+
+        fs_acl = await detach_dept_from_fs_shares(self.db, int(dept.id))
         await self.db.delete(dept)
         await self.db.flush()
+        return bool(fs_acl.get("acl_changed"))
 
     async def reorder(
         self,
