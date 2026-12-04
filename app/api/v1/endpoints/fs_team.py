@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -245,18 +245,28 @@ def _space_item(
     """
     is_owner = int(space.owner_user_id or 0) == _uid(user_info)
     is_admin = is_fs_admin(user_info)
+    space_status = int(space.status if space.status is not None else SPACE_STATUS_ENABLED)
+    # 停用空间：快照只取启用中的空间，因此**任何成员（含所有者）**访问其内容都会 403。
+    # 展示层若仍报 read/write，抽屉会显示「可写」而点进去立刻报错——这里统一给 None，
+    # 权限信息改由 `status=0` 与 `can_manage` 表达（前端据此显示「已停用」并禁用点击）。
+    accessible = is_admin or space_status == SPACE_STATUS_ENABLED
     permission = (
         # 平台管理员：UI 里要能进任何空间做「兜底管理」，与 `is_team_path_allowed` 的
         # 管理员分支同口径（管理员恒可读写全部团队路径）。
-        "write" if is_admin else _space_root_permission(entry, is_owner=is_owner)
+        "write"
+        if is_admin
+        else (_space_root_permission(entry, is_owner=is_owner) if accessible else None)
     )
     # 「空间内有没有可写的地方」——与根权限分开算（见 SpaceItem.can_write 注释）
     prefixes = entry.get("prefixes") or {}
     can_write = bool(
-        is_admin
-        or is_owner
-        or bool(entry.get("owner"))
-        or any(str(value) == "write" for value in prefixes.values())
+        accessible
+        and (
+            is_admin
+            or is_owner
+            or bool(entry.get("owner"))
+            or any(str(value) == "write" for value in prefixes.values())
+        )
     )
     return SpaceItem(
         id=space.id,
@@ -487,14 +497,32 @@ async def list_spaces(
     snapshot = await hydrate_acl_snapshot(db, user_info)
     spaces_acl = snapshot.get("spaces") or {}
     is_admin = is_fs_admin(user_info)
-    if not spaces_acl and not is_admin:
-        return StandardResponse(data=SpaceListResponse(spaces=[]))
-
+    # 这里**不能**「快照为空就直接返回空列表」：所有者自己的空间若被停用，快照里就没有它，
+    # 一旦短路，所有者连自己停用的空间都看不到、更没法重新启用。多一次带索引的查询换取
+    # 这条可恢复性，值得。
     conditions = []
     if not is_admin:
-        # 普通用户只看启用中的、且自己有授权的空间（停用 = 对所有人不可见）
-        conditions.append(FsShareSpace.status == SPACE_STATUS_ENABLED)
-        conditions.append(FsShareSpace.id.in_(list(spaces_acl)))
+        # 普通用户：启用中且被授权；**外加自己是所有者的（含已停用）**。
+        # 少了后半条，所有者点一次「停用」就把自己的空间从界面彻底弄丢：快照只含启用
+        # 空间，`is_owner` 分支也就走不到，只能找平台管理员救——而停用本是他自己的操作，
+        # 恢复入口不该比操作入口更难找。
+        conditions.append(
+            and_(
+                # 软删除（`DELETE /team-spaces/{id}`）后 slug 会被改写成
+                # `<slug>~d<epoch>`，所有者字段**不变**——所以「所有者能看到自己停用的
+                # 空间」这条兜底必须先把软删的那些排除掉，否则删掉的空间又出现在他列表里，
+                # 点进去是「目录已移除」。
+                FsShareSpace.slug.not_like(f"%{DELETED_SLUG_MARKER}%"),
+                or_(
+                    and_(
+                        FsShareSpace.status == SPACE_STATUS_ENABLED,
+                        FsShareSpace.id.in_(list(spaces_acl)),
+                    ),
+                    # 自己停用的空间：内容不可访问，但要留着恢复入口
+                    FsShareSpace.owner_user_id == _uid(user_info),
+                ),
+            )
+        )
     rows = (await db.execute(select(FsShareSpace).where(*conditions))).scalars().all()
 
     member_counts = await _space_member_counts(db, rows)
@@ -621,6 +649,9 @@ async def update_space(
 # --------------------------------------------------------------------------- #
 
 DELETED_DIR_NAME = ".deleted"
+#: 软删除时写进 slug 的标记（`<slug>~d<epoch>`）。它同时是「这个空间已被删除」的
+#: 唯一持久标记（表里没有 deleted_at），列表过滤与幂等重删都依赖它。
+DELETED_SLUG_MARKER = "~d"
 
 CANDIDATE_USER_LIMIT = 20
 CANDIDATE_DEPT_LIMIT = 1000

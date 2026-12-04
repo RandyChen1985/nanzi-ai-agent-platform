@@ -817,3 +817,39 @@ async def test_admin_sees_disabled_space_so_it_can_be_reenabled(
     # 普通用户（含所有者之外的任何人）看不到停用空间
     assert as_user.status_code == 200, as_user.text
     assert disabled_id not in {item["id"] for item in as_user.json()["data"]["spaces"]}
+
+
+async def test_owner_still_sees_own_disabled_space(db_session, valid_api_key):
+    """所有者点「停用」后必须还能在列表里看到它，否则连自己都没法启用回来。
+
+    停用后快照里没有这个空间（`build_acl_snapshot` 只取启用空间），如果列表也按
+    `status=1` 过滤，所有者会立刻失去左栏 / 胶囊 / 移动端面板里的全部入口——
+    而「停用」正是他自己刚做的操作，恢复入口不该比操作入口更难找。
+    """
+    uid = await _user_id_for_key(db_session, valid_api_key) if "_user_id_for_key" in globals() else None
+    info = await AuthService.verify_api_key(valid_api_key, db_session)
+    uid = int(info.get("user_id") or info.get("id"))
+    slug = "pytest-team-owner-disabled"
+    space = FsShareSpace(
+        id=str(uuid.uuid4()), slug=slug, name="我的停用空间",
+        owner_user_id=uid, status=0,
+    )
+    db_session.add(space)
+    await db_session.commit()
+    _created_ids.append(str(space.id))
+    _created_slugs.append(slug)
+    await invalidate_acl_snapshot([uid])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get(
+            "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": valid_api_key}
+        )
+
+    assert resp.status_code == 200, resp.text
+    item = {it["id"]: it for it in resp.json()["data"]["spaces"]}[str(space.id)]
+    assert item["status"] == 0
+    # 内容不可访问：不能报 read/write，否则界面显示可写、点进去 403
+    assert item["my_permission"] is None, item
+    # 但管理入口要在（能改回启用）
+    assert item["can_manage"] is True, item
+    assert item["is_owner"] is True, item

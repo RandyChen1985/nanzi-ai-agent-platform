@@ -118,3 +118,48 @@ def test_icon_uses_outbound_direction():
     block_out = re.search(r'"copy-to-team-space": (\w+)', icons)
     assert block_in and block_out, "图标映射缺失"
     assert block_in.group(1) != block_out.group(1)
+
+
+def _context_keys(source: str, anchor: str) -> set[str]:
+    """从 `buildWorkspaceItemMenuContext({ ... })` 里抽出传入的字段名。"""
+    block = source.split(anchor, 1)[1]
+    block = block.split("buildWorkspaceItemMenuContext({", 1)[1].split("})", 1)[0]
+    keys = set()
+    for line in block.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("..."):
+            continue
+        # 两种写法都要认：`item: props.item` 与 shorthand 的 `item,`
+        match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*[,:]", stripped)
+        if match:
+            keys.add(match.group(1))
+    return keys
+
+
+def test_row_actions_component_forwards_has_writable_team_space():
+    """组件内部**自己**构建菜单上下文，所以必须单独声明并透传该字段。
+
+    踩过的坑：页面（右键菜单）传了，组件（行内 ⋯ 菜单）漏了，结果同一行
+    「右键有、⋯ 没有」——用户点了 ⋯ 就是看不到「复制到团队空间」。
+    """
+    row = _read(ROW_ACTIONS)
+    assert "hasWritableTeamSpace?: boolean" in row, "组件缺少该 prop"
+    block = row.split("const entries = computed<ManageRowActionEntry[]>", 1)[1]
+    block = block.split("buildWorkspaceItemMenuContext({", 1)[1].split("})", 1)[0]
+    assert "hasWritableTeamSpace: props.hasWritableTeamSpace" in block
+
+
+def test_both_menu_context_builders_pass_the_same_fields():
+    """页面（右键）与组件（行内 ⋯）必须传同一组上下文字段。
+
+    两处各自构建 context 是既有结构，无法合并（组件要在聊天抽屉里复用且不持有页面
+    状态）。但字段集合必须一致——否则任何新增字段都只会在其中一处生效，表现为
+    「右键有、⋯ 没有」这类极难自查的差异。
+    """
+    page_keys = _context_keys(_read(VIEW), "const buildContextEntriesForItem")
+    row_keys = _context_keys(_read(ROW_ACTIONS), "const entries = computed<ManageRowActionEntry[]>")
+    # 组件那份用 props 前缀取值，键名相同
+    only_in_page = page_keys - row_keys
+    only_in_row = row_keys - page_keys
+    assert not only_in_page, f"这些字段只有右键菜单传了：{sorted(only_in_page)}"
+    assert not only_in_row, f"这些字段只有行内菜单传了：{sorted(only_in_row)}"

@@ -165,11 +165,24 @@
             type="button"
             class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
             :aria-current="space.id === activeSpaceId ? 'page' : undefined"
+            :disabled="isSpaceDisabled(space)"
+            :title="isSpaceDisabled(space) ? '该空间已停用，点 ⋯ 里的「属性」可重新启用' : undefined"
             @click="emit('open-space', space)"
           >
             <WorkspaceTreeIcon name="team" class="text-gray-400 dark:text-gray-500" />
-            <span class="min-w-0 flex-1 truncate">{{ space.name }}</span>
             <span
+              class="min-w-0 flex-1 truncate"
+              :class="isSpaceDisabled(space) ? 'text-gray-400 line-through dark:text-gray-500' : ''"
+            >{{ space.name }}</span>
+            <!-- 已停用：内容对所有人（含所有者）不可访问，点进去只会 403。
+                 这里必须显式标出来，否则用户会把它当成一个「点开是空的」的空间。 -->
+            <span
+              v-if="isSpaceDisabled(space)"
+              class="shrink-0 rounded-full border border-gray-300 px-1 py-px text-[9px] font-normal text-gray-500 dark:border-gray-600 dark:text-gray-400"
+              title="已停用：内容对所有人不可访问，可由空间所有者或平台管理员重新启用"
+            >已停用</span>
+            <span
+              v-else
               class="shrink-0 rounded-full border px-1 py-px text-[9px] font-normal"
               :class="permissionClass(space)"
               :title="permissionHint(space)"
@@ -437,6 +450,14 @@ function permissionState(space: TeamSpace): 'write' | 'read' | 'unknown' {
   if (space.my_permission === 'read') return 'read'
   return 'unknown'
 }
+
+/**
+ * 空间是否已停用（`status=0`）。
+ *
+ * 停用后快照里没有它，`/fs/list` 会 403，所以行必须不可点、并显示「已停用」；
+ * 只有所有者与平台管理员能重新启用（入口在属性面板），因此这里不提供点击。
+ */
+const isSpaceDisabled = (space: TeamSpace) => space.status === 0
 
 /**
  * 徽标文案只认 `my_permission`。

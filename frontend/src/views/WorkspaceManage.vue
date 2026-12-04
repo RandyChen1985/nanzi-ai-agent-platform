@@ -835,6 +835,7 @@
                 @share="openShare"
                 @copy-and-share="handleCopyAndShare"
                 :allow-grant-directory="canGrantDirectory(item)"
+                :has-writable-team-space="writableTeamSpaces.length > 0"
                 @grant-directory="askGrantDirectory"
                 @file-versions="openVersionDrawer"
                 @copy-to-team-space="askCopyToTeamSpace"
@@ -1012,6 +1013,7 @@
                   @share="openShare"
                   @copy-and-share="handleCopyAndShare"
                   :allow-grant-directory="canGrantDirectory(item)"
+                :has-writable-team-space="writableTeamSpaces.length > 0"
                   @grant-directory="askGrantDirectory"
                 @file-versions="openVersionDrawer"
                 @copy-to-team-space="askCopyToTeamSpace"
@@ -1150,6 +1152,7 @@
                 @share="openShare"
                 @copy-and-share="handleCopyAndShare"
                 :allow-grant-directory="canGrantDirectory(item)"
+                :has-writable-team-space="writableTeamSpaces.length > 0"
                 @grant-directory="askGrantDirectory"
                 @file-versions="openVersionDrawer"
                 @copy-to-team-space="askCopyToTeamSpace"
@@ -4606,6 +4609,13 @@ const runContextMenuAction = (key: ManageRowActionKey) => {
     // 表现为「点了完全没反应」，与行内 ⋯ 的两个入口不一致。
     case "file-versions":
       openVersionDrawer(item)
+      break
+    // 「复制到团队空间」同理：条目由 `buildWorkspaceActionEntries` 在
+    // `hasWritableTeamSpace && !teamSpaceId` 时产出，右键菜单会显示它。
+    // 行内 ⋯ 走组件 emit（`WorkspaceRowActions` 有 dispatch），右键走这里——
+    // 少这个分支就是「菜单里有、点下去什么都没发生」。
+    case "copy-to-team-space":
+      askCopyToTeamSpace(item)
       break
     case "share":
       openShare(item)

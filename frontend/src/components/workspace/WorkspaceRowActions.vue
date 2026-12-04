@@ -197,6 +197,14 @@ const props = withDefaults(
      * 所有者」时传 true，普通成员与平台管理员都看不到。
      */
     allowGrantDirectory?: boolean
+    /**
+     * 当前用户是否至少有一个**可写**团队空间。
+     *
+     * 组件内部**自己**构建菜单上下文（不复用页面那份），所以每个影响菜单项的上下文
+     * 字段都必须在这里单独声明并透传——漏一个就会出现「右键菜单有、⋯ 菜单没有」
+     * 这种同一行两套结果的问题（本项就踩过：页面传了、组件没传）。
+     */
+    hasWritableTeamSpace?: boolean
   }>(),
   {
     inTrash: false,
@@ -207,6 +215,7 @@ const props = withDefaults(
     userWorkspaceRoot: "",
     allowCopyToWorkspace: false,
     allowGrantDirectory: false,
+    hasWritableTeamSpace: false,
   },
 )
 
@@ -274,6 +283,7 @@ const entries = computed<ManageRowActionEntry[]>(() => {
       isSystemProtected: props.isSystemProtected,
       canManage: props.canManage && !props.isSystemProtected,
       teamSpaceId: props.item.team_space_id ?? null,
+      hasWritableTeamSpace: props.hasWritableTeamSpace,
     }),
   )
 
