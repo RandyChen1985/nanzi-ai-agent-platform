@@ -375,11 +375,26 @@ def is_runtime_path_writable(
     path: str,
     user_info: dict[str, Any] | None,
 ) -> bool:
-    """Strictly allow native runtime writes only inside the user's root."""
+    """AI（原生 Write/Edit）能否写这条路径。
+
+    - 本人私有工作区：可写；
+    - 团队空间：只有该路径本身被**写**授权覆盖才可写（走 `_team_permission`，
+      因此「根上 write + 深层 read」的收窄语义在这里同样成立；祖先目录不可写）；
+    - 历史副本目录 `.versions`：一律不可写（历史只由备份模块生成，见 `fs_versions`）；
+    - 其余一律不可写（公共目录、他人工作区、data 根）。
+    """
+    if not path:
+        return False
+    normalized = _canonical_runtime_path(path)
+    if is_team_fs_path(normalized):
+        from app.utils.fs_versions import is_versions_path
+
+        if is_versions_path(normalized):
+            return False
+        return _team_permission(normalized, user_info) == "write"
     private_root = get_user_private_workspace_root(user_info)
     if not private_root:
         return False
-    normalized = _canonical_runtime_path(path)
     return _is_path_within_root(normalized, os.path.realpath(private_root))
 
 

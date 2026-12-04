@@ -128,9 +128,16 @@ def test_team_space_colors_stay_on_primary_and_neutral_gray():
         assert token not in lowered, f"团队空间配色不应再出现 {token}（改成 primary 或中性灰）"
     # 选中态与「上传目录」同一套：bg-primary/10 text-primary，不渐变、不紫
     assert "bg-primary/10 font-semibold text-primary" in text
-    # 徽标：可编辑走 primary，只读走中性灰（与公共资源的只读胶囊同一路数）
-    assert "border-primary/40 bg-primary/5 text-primary" in text
-    assert "border-gray-300 bg-white text-gray-500" in text
+    # 徽标：仍是 primary / 中性灰两档，但**不做高亮**——团队空间绝大多数行都是「可编辑」
+    # （自己的空间），给蓝底 + 加粗只会让左栏一片蓝色噪音、盖过空间名本身。
+    # 所以三档统一「无底色 + 淡边框 + 淡文字」，字号与「公共资源·只读」胶囊同级（9px）。
+    assert "border-primary/20 text-primary/70" in text
+    assert "border-gray-300 text-gray-500" in text
+    # 不能退回高亮样式（蓝底 / 加粗）
+    assert "bg-primary/5 text-primary" not in text
+    assert "text-[10px] font-semibold" not in text
+    # 徽标字号与左侧「只读」胶囊一致
+    assert 'px-1 py-px text-[9px] font-normal' in text
     # 深色模式跟着改，不是只改亮色
     assert "dark:bg-primary/15" in text
     assert "dark:text-primary-bright" in text

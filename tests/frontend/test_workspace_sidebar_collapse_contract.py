@@ -117,3 +117,137 @@ def test_collapse_prefs_never_break_the_page():
     ):
         body = text.split(fn, 1)[1].split("\n}", 1)[0]
         assert "try {" in body and "catch" in body, f"{fn} 必须兜住 localStorage 异常"
+
+
+# --------------------------------------------------------------------------- #
+# 导航图标用 SVG（heroicons），不再用 emoji
+# --------------------------------------------------------------------------- #
+
+TREE_ICON = ROOT / "frontend" / "src" / "components" / "workspace" / "WorkspaceTreeIcon.vue"
+
+
+def test_tree_icons_are_svg_components_not_emoji():
+    """左栏导航图标必须是 heroicons SVG 组件。
+
+    emoji 在不同系统/字体里形状、大小、基线都不一样（macOS 彩色贴纸、Windows 另一套），
+    也无法跟随 `currentColor` 变色——选中态只能靠文字颜色表达。目录树与左栏收起后的
+    窄条共用同一个组件，两处图标才不会走样。
+    """
+    icon = _read(TREE_ICON)
+    assert "from \"@heroicons/vue/24/outline\"" in icon
+    assert "<component :is=\"iconComponent\"" in icon
+    for name in ("folder", "document", "upload", "trash", "public", "team"):
+        assert f'{name}:' in icon, f"缺少语义图标「{name}」"
+
+    tree = _read(TREE)
+    view = _read(PAGE)
+    # 树里五类导航（我的四项 + 公共资源条目 + 团队空间行 + 团队子目录）都走组件
+    assert tree.count("<WorkspaceTreeIcon") >= 4
+    assert "icon: 'folder'" in tree and "icon: 'document'" in tree
+    assert "icon: 'upload'" in tree and "icon: 'trash'" in tree
+    assert "icon: 'public'" in tree
+    assert '<WorkspaceTreeIcon name="team"' in tree
+    # 左栏收起后的窄条同一份图标
+    assert '<WorkspaceTreeIcon :name="shortcut.icon" />' in view
+    for key, name in (
+        ("mine", "folder"),
+        ("docs", "document"),
+        ("uploads", "upload"),
+        ("trash", "trash"),
+        ("public", "public"),
+        ("team", "team"),
+    ):
+        assert f'key: "{key}"' in view and f'icon: "{name}"' in view, f"窄条「{key}」的图标名不对"
+
+    # 导航区不得再有 emoji 图标。只查**导航区**：
+    # `TeamSpaceTree.vue` 全文件（它整份都是导航），以及页面里窄条快捷入口那一段——
+    # 工具栏的「上传文件夹 / 新建文件」按钮仍用 emoji，那是动作按钮，不在本次范围。
+    for emoji in ("📁", "📄", "⬆", "🗑", "📚", "🗂"):
+        assert f'>{emoji}<' not in tree, f"目录树里仍有 emoji 图标 {emoji}"
+    rail_block = view.split('v-for="shortcut in railShortcuts"', 1)[1].split("</button>", 1)[0]
+    for emoji in ("📁", "📄", "⬆", "🗑", "📚", "🗂"):
+        assert emoji not in rail_block, f"左栏窄条里仍有 emoji 图标 {emoji}"
+
+
+def test_team_group_shows_a_count_badge():
+    """「团队空间」标题带计数：用户要能一眼看出自己有几个空间，不用数。"""
+    tree = _read(TREE)
+    assert ':title="`共 ${spaces.length} 个团队空间`"' in tree
+    assert "{{ spaces.length }}" in tree
+    # 0 个时不显示「0」——空态下面已经有「还没有可访问的团队空间」文案
+    badge = tree.split(':title="`共 ${spaces.length} 个团队空间`"', 1)[0].rsplit("<span", 1)[1]
+    assert 'v-if="spaces.length"' in badge
+
+
+def test_action_menus_use_svg_icons_not_emoji():
+    """菜单动作图标同样必须是 SVG。
+
+    和导航图标不同，动作图标是**按动作 key** 映射的：`entry.icon` 的类型是字面量联合
+    `WorkspaceActionIconName`，漏登记或写错名字会被 `vue-tsc` 直接拦下来（改这轮时
+    它一次性列出了全部漏网处）。危险项（删除/永久删除）还能靠 `currentColor`
+    跟文字一起变红——emoji 做不到。
+    """
+    icons = _read(ROOT / "frontend" / "src" / "utils" / "workspaceActionIcons.ts")
+    assert "from \"@heroicons/vue/24/outline\"" in icons
+    assert "export function resolveActionIcon" in icons
+    for name in (
+        "open-dir",
+        "preview",
+        "download",
+        "rename",
+        "delete",
+        "restore",
+        "purge",
+        "copy-path",
+        "share",
+        "mount",
+        "extract",
+        "create-file",
+        "create-dir",
+        "upload",
+        "grant",
+        "grant-directory",
+    ):
+        # 合法标识符（preview / delete…）不必加引号，带连字符的必须加
+        assert f'"{name}":' in icons or f"{name}:" in icons, f"动作图标缺少映射「{name}」"
+
+    entries = _read(ROOT / "frontend" / "src" / "utils" / "workspaceActionEntries.ts")
+    # icon 字段是语义名联合类型，不是任意 string
+    assert "icon: WorkspaceActionIconName" in entries
+    # 条目里不得再出现 emoji 图标
+    for emoji in ("📂", "📄", "📁", "⬆", "🗑", "♻", "👁", "📋", "🔗", "✏", "📎", "🗜", "🔒", "🗂", "⬇"):
+        assert f"'{emoji}" not in entries, f"动作条目里仍有 emoji 图标 {emoji}"
+
+    # 四个渲染点都走组件
+    for path in (
+        ROOT / "frontend" / "src" / "components" / "workspace" / "WorkspaceRowActions.vue",
+        ROOT / "frontend" / "src" / "components" / "workspace" / "TeamSpaceTree.vue",
+        ROOT / "frontend" / "src" / "components" / "embed" / "WorkspaceActionMenu.vue",
+        PAGE,
+    ):
+        text = _read(path)
+        assert "{{ entry.icon }}" not in text, f"{path.name} 仍在直接渲染 entry.icon 文本"
+        assert "<WorkspaceActionIcon" in text, f"{path.name} 没接 WorkspaceActionIcon"
+
+
+def test_quick_nav_has_a_team_space_chip_with_count():
+    """顶部快捷导航要有「团队空间」入口，并带计数。
+
+    左栏虽然有完整的团队空间树，但顶部那排 chips 是「我在哪、还能去哪」的快捷方式；
+    少了团队空间，用户在有团队空间的情况下会觉得那一排缺了一块（也是这次用户反馈）。
+    有多个空间时 chip 只能指向其中一个，所以必须带计数——否则用户会以为只有那一个。
+    """
+    src = _read(PAGE)
+    # 有空间才出现
+    assert 'if (space) {\n    links.push({\n      key: "team",' in src
+    # 目标：优先当前所在空间，其次第一个
+    assert (
+        'teamSpaces.value.find((item) => item.id === activeSpaceId.value) ?? teamSpaces.value[0]'
+        in src
+    )
+    # 带计数 + 指向 team/<id>（不是 slug）
+    assert "count: teamSpaces.value.length" in src
+    assert "ref: `team/${space.id}`" in src
+    # 桌面与移动端两处 chip 都渲染计数徽标
+    assert src.count('v-else-if="link.count"') == 2
+    assert src.count("共 ${link.count} 个团队空间，可在左栏切换") == 2

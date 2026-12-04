@@ -427,6 +427,12 @@ class DepartmentService:
         await self.db.execute(
             delete(UserDepartment).where(UserDepartment.dept_id == int(dept.id))
         )
+        # 团队空间授权同样无外键：部门没了，指向它的 grant 必须一起清。
+        # 只删空部门（上面已校验），所以不需要递归子部门；但 include_children=1 的
+        # 授权也要删——它现在只命中本部门成员，id 一旦被复用就会把空间开给新部门。
+        from app.services.fs_share_access import detach_dept_from_fs_shares
+
+        await detach_dept_from_fs_shares(self.db, int(dept.id))
         await self.db.delete(dept)
         await self.db.flush()
 

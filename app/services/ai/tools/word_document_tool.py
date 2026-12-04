@@ -10,6 +10,7 @@ from app.core.context import get_current_agent_context
 from app.services.ai.tools.document_paths import (
     DocumentPathError,
     resolve_context_user_name,
+    current_user_info,
     resolve_document_input_path,
     resolve_document_output_path,
 )
@@ -95,10 +96,13 @@ async def _input_path(path: str):
         conversation_id=context.conversation_id,
         allowed_extensions=_EXTENSIONS,
         user_name=resolve_context_user_name(context),
+        user_info=current_user_info(),
+        # Office 工具开放团队空间读取（按目录授权）；邮件附件等其它入口仍关闭
+        allow_team=True,
     )
 
 
-async def _output_path(filename: str):
+async def _output_path(filename: str, target_dir: str | None = None):
     context = _context()
     return await resolve_document_output_path(
         filename,
@@ -106,10 +110,26 @@ async def _output_path(filename: str):
         conversation_id=context.conversation_id,
         allowed_extensions=_EXTENSIONS,
         user_name=resolve_context_user_name(context),
+        target_dir=target_dir,
+        user_info=current_user_info(),
     )
 
 
 async def _result(output_path, summary: str, changes: dict[str, Any]) -> dict[str, Any]:
+    # 写到团队空间时**不登记 artifact**：artifact 的语义是「本会话产物、给用户下载的
+    # 临时文件」，而团队文件是持久共享资产（同事也要能访问）。硬登记会被
+    # `register_artifact` 的「必须在用户工作区内」校验拦下，且语义也不对。
+    from app.utils.fs_access import is_team_fs_path
+
+    if is_team_fs_path(str(output_path)):
+        return {
+            "status": "ok",
+            "summary": summary,
+            "changes": changes,
+            "saved_to_team_space": {"path": str(output_path)},
+            "note": "已写入团队共享目录，不是本会话临时产物，无需下载链接；用户可在工作空间里直接看到该文件。",
+        }
+
     context = _context()
     artifact = await register_artifact(
         source_path=output_path,
@@ -261,6 +281,16 @@ async def word_document_write(
         ),
     ],
     output_filename: Annotated[str, Field(description="输出 .docx 文件名，例如 report_v2.docx。")],
+    output_dir: Annotated[
+        str | None,
+        Field(
+            description=(
+                "输出目录。留空写到本人 docs/；填团队空间内的目录（如 "
+                "/app/data/team/<slug>/reports）可直接写进团队共享目录，需要该目录的**可编辑**权限。"
+                "不支持团队空间以外的其它目录。"
+            )
+        ),
+    ] = None,
     path: Annotated[str | None, Field(description="源 .docx 文档路径；除 action='create' 外均必填。")] = None,
     replacements: Annotated[
         list[dict[str, str]] | None,
@@ -333,6 +363,6 @@ async def word_document_write(
         for text in paragraphs or []:
             document.add_paragraph(text)
         changes["created_document"] = True
-    output_path = await _output_path(output_filename)
+    output_path = await _output_path(output_filename, output_dir)
     document.save(output_path)
     return await _result(output_path, "已生成 Word 文档", changes)

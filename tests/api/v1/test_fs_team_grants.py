@@ -374,3 +374,82 @@ async def test_grant_change_bumps_global_acl_version(db_session, valid_api_key):
     from app.services.fs_share_access import acl_cache_key
 
     assert acl_cache_key(123, before) != acl_cache_key(123, after)
+
+
+async def test_overview_reports_ownership_stats_and_all_grants(db_session, valid_api_key):
+    """属性详情：归属 / 统计 / 全空间授权汇总。
+
+    这一屏是用户确认「刚才那次授权生效了没」的地方，所以必须是实时快照（不缓存），
+    并且把**所有** rel_path 的授权都汇总出来，而不是只看某一层。
+    """
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        space_dir = os.path.join(get_team_root(), space["slug"])
+        # 造两个文件 + 一个子目录来验统计，用完必须删干净：
+        # 「建空间不许认领非空目录」那道保护会让残留目录把后续用例全卡成 409。
+        made: list[str] = []
+        try:
+            os.makedirs(os.path.join(space_dir, "子目录"), exist_ok=True)
+            made.append(os.path.join(space_dir, "子目录", "b.txt"))
+            made.append(os.path.join(space_dir, "a.txt"))
+            open(made[0], "w").write("world!")
+            open(made[1], "w").write("hello")
+
+            put = await client.put(
+                _grants_url(space["id"]),
+                json={"rel_path": "子目录", "grants": [{"target_type": "user", "target_id": 123,
+                                                       "permission": "write"}]},
+                headers=headers,
+            )
+            assert put.status_code == 200, put.text
+
+            resp = await client.get(
+                f"/api/v1/chat/fs/team-spaces/{space['id']}/overview", headers=headers
+            )
+        finally:
+            for path in made:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            for directory in (os.path.join(space_dir, "子目录"), space_dir):
+                try:
+                    os.rmdir(directory)
+                except OSError:
+                    pass
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+
+    # 归属与时间
+    assert data["owner_user_id"] > 0
+    assert data["created_at"], "属性面板要显示创建时间"
+    assert data["status"] == 1
+
+    # 统计：2 个文件、1 个目录、字节数对得上
+    assert data["stats"]["files"] == 2
+    assert data["stats"]["dirs"] == 1
+    assert data["stats"]["usage_bytes"] == len("hello") + len("world!")
+    assert data["stats"]["truncated"] is False
+
+    # 授权汇总：带上 rel_path 与对象名解析（对象不存在时回退 None，不报错）
+    assert len(data["grants"]) == 1
+    grant = data["grants"][0]
+    assert grant["target_type"] == "user"
+    assert grant["target_id"] == 123
+    assert grant["rel_path"] == "子目录"
+    assert grant["permission"] == "write"
+    assert data["stats"]["grant_targets"] == 1
+
+
+async def test_overview_requires_a_valid_identity():
+    """无效凭证一律拒绝：属性里有完整授权名单，是敏感信息。
+
+    这里不建真实空间——鉴权在依赖层就拦下了，建了反而会污染后续用例的固定 slug。
+    """
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get(
+            "/api/v1/chat/fs/team-spaces/any-space-id/overview",
+            headers={"X-API-Key": "pk_invalid_overview_probe"},
+        )
+    assert resp.status_code in (401, 403), resp.text

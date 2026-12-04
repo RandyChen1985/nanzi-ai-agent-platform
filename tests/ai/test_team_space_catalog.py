@@ -1,6 +1,6 @@
 """AI 目录清单工具（list_accessible_directories）必须能看到团队空间。
 
-模型在对话里被问「我的目录有哪些」时，答案完全来自这个工具。团队空间一期虽然只读，
+模型在对话里被问「我的目录有哪些」时，答案完全来自这个工具。团队空间按目录授权，
 但它是用户能读到的重要资料区：工具不返回它，模型就不知道有这些目录，只会盲猜路径或
 回答「你没有团队空间」。
 """
@@ -67,7 +67,7 @@ async def _invoke(ctx) -> dict:
 
 
 async def test_catalog_lists_granted_team_space(db_session, valid_api_key):
-    """被授权的空间出现在 team_directories 里，并明确标成只读。"""
+    """被授权的空间出现在 team_directories 里，并标明读写档位。"""
     uid = await _uid(db_session, valid_api_key)
     db_session.add(
         FsShareSpace(id=SPACE_ID, slug=SLUG, name=SPACE_NAME, owner_user_id=999, status=1)
@@ -87,7 +87,8 @@ async def test_catalog_lists_granted_team_space(db_session, valid_api_key):
     data = await _invoke(_catalog_ctx(uid))
 
     team = data["team_directories"]
-    assert team["access"] == "read_only"
+    # 顶层 access 表达「按授权决定」；每个空间各自标 read_only / read_write
+    assert team["access"] == "read_write_by_grant"
     assert team["count"] >= 1
     ids = {item["space_id"]: item for item in team["spaces"]}
     assert SPACE_ID in ids, data["team_directories"]
@@ -98,9 +99,11 @@ async def test_catalog_lists_granted_team_space(db_session, valid_api_key):
     assert entry["backend_service_path"] == f"{get_team_root()}/{SLUG}"
     assert entry["paths"]["bash"] == ""
     assert GRANT_DIR in entry["readable_prefixes"]
-    assert entry["access"] == "read_only"
+    # 本例只给了 read：空间仍是只读，且 writable_prefixes 为空
+    assert entry["access"] == "read_only", entry
+    assert entry["writable_prefixes"] == [], entry
 
-    # 使用规范里必须有「只读 + 不能写」的明确条款，否则模型会反复尝试写入
+    # 使用规范必须说清「只在写前缀内写、.versions 不可写」，否则模型会到处试写
     guidelines = " ".join(data["usage_guidelines"])
     assert "team_directories" in guidelines
     assert "只读" in guidelines

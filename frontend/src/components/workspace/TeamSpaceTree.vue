@@ -51,7 +51,7 @@
         :aria-current="item.path === currentPath ? 'page' : undefined"
         @click="emit('navigate', item.path)"
       >
-        <span aria-hidden="true">{{ item.icon }}</span>
+        <WorkspaceTreeIcon :name="item.icon" class="text-gray-400 dark:text-gray-500" />
         <span class="truncate">{{ item.label }}</span>
       </button>
       </div>
@@ -89,7 +89,7 @@
         :aria-current="item.path === currentPath ? 'page' : undefined"
         @click="emit('navigate', item.path)"
       >
-        <span aria-hidden="true">{{ item.icon }}</span>
+        <WorkspaceTreeIcon :name="item.icon" class="text-gray-400 dark:text-gray-500" />
         <span class="truncate">{{ item.label }}</span>
       </button>
       </div>
@@ -112,6 +112,11 @@
             viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"
           ><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" /></svg>
           团队空间
+          <span
+            v-if="spaces.length"
+            class="shrink-0 rounded-full bg-gray-200/80 px-1.5 text-[9px] font-semibold leading-4 text-gray-500 dark:bg-gray-700 dark:text-gray-300"
+            :title="`共 ${spaces.length} 个团队空间`"
+          >{{ spaces.length }}</span>
         </button>
         <button
           type="button"
@@ -160,10 +165,10 @@
             :aria-current="space.id === activeSpaceId ? 'page' : undefined"
             @click="emit('open-space', space)"
           >
-            <span aria-hidden="true">🗂</span>
+            <WorkspaceTreeIcon name="team" class="text-gray-400 dark:text-gray-500" />
             <span class="min-w-0 flex-1 truncate">{{ space.name }}</span>
             <span
-              class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
+              class="shrink-0 rounded-full border px-1 py-px text-[9px] font-normal"
               :class="permissionClass(space)"
               :title="permissionHint(space)"
             >{{ permissionLabel(space) }}</span>
@@ -198,13 +203,13 @@
             :title="child.my_permission ? `我在该目录：${child.my_permission === 'write' ? '可编辑' : '只读'}` : '仅可进入（按目录授权）'"
             @click="emit('navigate', child.path)"
           >
-            <span aria-hidden="true">📁</span>
+            <WorkspaceTreeIcon name="folder" class="text-gray-400 dark:text-gray-500" />
             <span class="min-w-0 flex-1 truncate">{{ child.name }}</span>
             <span
               v-if="child.my_permission"
-              class="shrink-0 rounded-full border px-1 py-0.5 text-[9px] font-semibold"
+              class="shrink-0 rounded-full border px-1 py-px text-[9px] font-normal"
               :class="child.my_permission === 'write'
-                ? 'border-primary/40 text-primary'
+                ? 'border-primary/20 text-primary/70 dark:border-primary/25 dark:text-primary-bright/70'
                 : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
             >{{ child.my_permission === 'write' ? '可编辑' : '只读' }}</span>
           </button>
@@ -241,7 +246,7 @@
             : 'text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60'"
           @click="runSpaceAction(entry.key)"
         >
-          <span aria-hidden="true">{{ entry.icon }}</span>
+          <WorkspaceActionIcon :name="entry.icon" />
           <span class="truncate">{{ entry.label }}</span>
         </button>
       </div>
@@ -253,11 +258,16 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 import type { TeamSpace } from '@/api/fsTeam'
+import WorkspaceActionIcon from '@/components/workspace/WorkspaceActionIcon.vue'
+import WorkspaceTreeIcon from '@/components/workspace/WorkspaceTreeIcon.vue'
+import type { WorkspaceActionIconName } from '@/utils/workspaceActionIcons'
+import type { WorkspaceTreeIconName } from '@/components/workspace/WorkspaceTreeIcon.vue'
 
 interface TreeLink {
   key: string
   label: string
-  icon: string
+  /** 语义图标名，交给 `WorkspaceTreeIcon` 渲染；不再存 emoji 字符。 */
+  icon: WorkspaceTreeIconName
   path: string
 }
 
@@ -323,12 +333,13 @@ export interface TeamSpaceChildEntry {
 }
 
 /** 团队空间行的管理动作；页面据此弹各自的框（改名 / 删除 / 授权）。 */
-export type TeamSpaceAction = 'open' | 'grant' | 'rename' | 'delete'
+export type TeamSpaceAction = 'open' | 'grant' | 'properties' | 'rename' | 'delete'
 
 interface SpaceMenuEntry {
   key: TeamSpaceAction
   label: string
-  icon: string
+  /** 语义图标名，交给 `<WorkspaceActionIcon>` 渲染（与文件行菜单同一套）。 */
+  icon: WorkspaceActionIconName
   danger?: boolean
 }
 
@@ -374,10 +385,10 @@ const mineLinks = computed<TreeLink[]>(() => {
   const root = props.userRoot
   if (!root) return []
   return [
-    { key: 'home', label: '我的目录', icon: '📁', path: root },
-    { key: 'docs', label: '我的文档', icon: '📄', path: `${root}/docs` },
-    { key: 'uploads', label: '上传目录', icon: '⬆', path: `${root}/uploads` },
-    { key: 'trash', label: '回收站', icon: '🗑', path: `${root}/.trash` },
+    { key: 'home', label: '我的目录', icon: 'folder', path: root },
+    { key: 'docs', label: '我的文档', icon: 'document', path: `${root}/docs` },
+    { key: 'uploads', label: '上传目录', icon: 'upload', path: `${root}/uploads` },
+    { key: 'trash', label: '回收站', icon: 'trash', path: `${root}/.trash` },
   ]
 })
 
@@ -391,7 +402,7 @@ const publicLinks = computed<TreeLink[]>(() =>
   (props.publicEntries ?? []).map((entry) => ({
     key: `public-${entry.path}`,
     label: entry.name,
-    icon: '📚',
+    icon: 'public',
     path: entry.path,
   })),
 )
@@ -432,15 +443,23 @@ function permissionHint(space: TeamSpace): string {
   return `我在该空间根目录的权限：${permissionLabel(space)}`
 }
 
+/**
+ * 徽标配色：只做「静音的状态标记」，不做高亮。
+ *
+ * 团队空间里绝大多数行都是「可编辑」（自己的空间），给它蓝底 + 加粗只会让左栏一片
+ * 蓝色噪音、盖过空间名本身。三档统一成「无底色 + 淡边框 + 淡文字」，只在悬停的
+ * title 里给完整解释；需要强提示的是「只读」（写操作会失败），所以它比「可编辑」
+ * 稍实一点。
+ */
 function permissionClass(space: TeamSpace): string {
   const state = permissionState(space)
   if (state === 'write') {
-    return 'border-primary/40 bg-primary/5 text-primary dark:border-primary/50 dark:bg-primary/10 dark:text-primary-bright'
+    return 'border-primary/20 text-primary/70 dark:border-primary/25 dark:text-primary-bright/70'
   }
   if (state === 'read') {
-    return 'border-gray-300 bg-white text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400'
+    return 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'
   }
-  return 'border-dashed border-gray-300 bg-transparent text-gray-400 dark:border-gray-600 dark:text-gray-500'
+  return 'border-dashed border-gray-300 text-gray-400 dark:border-gray-600 dark:text-gray-500'
 }
 
 /** 选中态与「我的 / 上传目录」同一套：`bg-primary/10 text-primary`，不要紫、不要渐变。 */
@@ -492,12 +511,14 @@ const menuRef = ref<HTMLElement | null>(null)
  * 但前端多给入口会让人把「管得动」误当成「有内容权限」。
  */
 function spaceMenuActionsFor(space: TeamSpace): SpaceMenuEntry[] {
-  const entries: SpaceMenuEntry[] = [{ key: 'open', label: '打开', icon: '↗' }]
+  const entries: SpaceMenuEntry[] = [{ key: 'open', label: '打开', icon: 'open' }]
   // `can_manage` = owner 或平台管理员，由后端下发：管理员在别人的空间里也要有兜底入口。
   if (space.can_manage === true) {
-    entries.push({ key: 'grant', label: '授权', icon: '🔑' })
-    entries.push({ key: 'rename', label: '编辑（改名）', icon: '✏️' })
-    entries.push({ key: 'delete', label: '删除', icon: '🗑', danger: true })
+    entries.push({ key: 'grant', label: '授权', icon: 'grant' })
+    // 属性详情含完整授权名单（谁能看到什么），属管理信息：只给能管理这个空间的人。
+    entries.push({ key: 'properties', label: '属性详情', icon: 'info' })
+    entries.push({ key: 'rename', label: '编辑（改名）', icon: 'rename' })
+    entries.push({ key: 'delete', label: '删除', icon: 'delete', danger: true })
   }
   return entries
 }

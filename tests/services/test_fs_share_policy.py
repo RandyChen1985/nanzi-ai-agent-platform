@@ -90,3 +90,80 @@ def test_rel_path_length_capped_at_512():
     assert normalize_rel_path("a" * 512) == "a" * 512
     with pytest.raises(ValueError):
         normalize_rel_path("a" * 513)
+
+
+# --------------------------------------------------------------------------- #
+# 部门物化路径脏数据：判定不能依赖「写入口保证带尾斜杠」
+# --------------------------------------------------------------------------- #
+
+
+def test_dept_path_covers_is_independent_of_trailing_slash():
+    """`/1/7` 与 `/1/7/` 必须等价；`/1/7` 不得覆盖 `/1/70/`。"""
+    from app.services.fs_share_policy import dept_path_covers, normalize_dept_path
+
+    # 规范化：有无尾斜杠都归成同一串
+    assert normalize_dept_path("/1/7") == "/1/7/"
+    assert normalize_dept_path("/1/7/") == "/1/7/"
+    assert normalize_dept_path("") == "/"
+    assert normalize_dept_path("/") == "/"
+    assert normalize_dept_path("/1//7/") == "/1/7/"
+
+    # 覆盖关系：自身与下级都算，兄弟不算
+    assert dept_path_covers("/1/7/", "/1/7/")
+    assert dept_path_covers("/1/7/", "/1/7/23/")
+    assert not dept_path_covers("/1/7/", "/1/70/")
+    # 脏数据形态（缺尾斜杠）结论完全一致
+    assert dept_path_covers("/1/7", "/1/7/23")
+    assert not dept_path_covers("/1/7", "/1/70")
+
+
+def test_root_level_dept_path_grants_nobody():
+    """列默认值 `/` 不能变成「全平台授权」。
+
+    `include_children` 的旧实现是 `path.startswith(target_path)`：target 为 `/` 时
+    所有部门都 startswith("/")，一条脏数据就等于把空间开给全公司。
+    """
+    grants = [_grant("", "dept", 7, "write", include_children=True)]
+    expanded = expand_grants(
+        grants,
+        user_id=1,
+        dept_paths=["/1/7/", "/1/8/"],
+        dept_path_by_id={7: "/"},  # 脏数据：根默认值
+        role_ids=set(),
+    )
+    assert expanded == {}, "根级部门路径必须不匹配任何人"
+
+
+def test_missing_trailing_slash_does_not_leak_to_sibling_dept():
+    """target 缺尾斜杠时不得命中形近的兄弟部门（`/1/7` vs `/1/70/`）。"""
+    grants = [_grant("", "dept", 7, "read", include_children=True)]
+
+    hit = expand_grants(
+        grants,
+        user_id=1,
+        dept_paths=["/1/70/"],  # 兄弟部门成员
+        dept_path_by_id={7: "/1/7"},  # 脏数据：缺尾斜杠
+        role_ids=set(),
+    )
+    assert hit == {}, f"兄弟部门被误授权：{hit}"
+
+    own = expand_grants(
+        grants,
+        user_id=1,
+        dept_paths=["/1/7/23/"],  # 真正下级
+        dept_path_by_id={7: "/1/7"},
+        role_ids=set(),
+    )
+    assert own == {"": "read"}, own
+
+
+def test_dept_exact_match_normalizes_both_sides():
+    """不含下级时同样两边规范化：`/1/7` 与 `/1/7/` 是同一个部门。"""
+    grants = [_grant("", "dept", 7, "write", include_children=False)]
+
+    assert expand_grants(
+        grants, user_id=1, dept_paths=["/1/7/"], dept_path_by_id={7: "/1/7"}, role_ids=set()
+    ) == {"": "write"}
+    assert expand_grants(
+        grants, user_id=1, dept_paths=["/1/7/23/"], dept_path_by_id={7: "/1/7"}, role_ids=set()
+    ) == {}

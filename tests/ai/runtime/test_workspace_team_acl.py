@@ -1,10 +1,10 @@
-"""Task 10：AI 原生文件工具对团队空间的只读接线。
+"""Task 10：AI 原生文件工具对团队空间的权限接线（读放行 / 写按授权）。
 
 覆盖三条契约：
 
 1. 没有团队授权快照时，读 `data/team/<slug>/...` 必须被拒；
 2. 有 `read` 前缀授权时，读同一个路径必须放行（`is_runtime_path_allowed` 的团队分支）；
-3. 即使 ACL 给了 `write`，AI 侧仍然不许写团队空间（一期只读是产品决策，反向契约）。
+3. 写入按 ACL 放行/拒绝：有 `write` 授权才能写，只读与未授权一律 `PermissionError`。
 
 另有 C1 的越权面回归：Glob/Grep 只校验一次根路径、之后由原生实现整片递归，因此
 团队根 / 空间根必须判拒；被授权目录内的 Glob/Grep 必须走逐条校验的 Python 回退，
@@ -102,20 +102,39 @@ async def test_read_allowed_with_team_read_grant(team_file, tmp_path):
     assert await tool(file_path=target) is not None
 
 
-async def test_write_to_team_space_still_denied(team_file, tmp_path):
+async def test_write_to_team_space_requires_write_grant(team_file, tmp_path):
+    """开放团队写入后，判定仍然严格：**只有 write 授权覆盖才放行**。
+
+    两条都要钉住——只测「有权限能写」会漏掉越权，只测「没权限被拒」会让人以为功能没开。
+    """
     class _WriteNative(_FakeNative):
         name = "Write"
 
     target = team_file(os.path.join("finance", "b.txt"))
 
-    user = _user_with(
-        {"sp-1": {"slug": "finance", "owner": False, "prefixes": {"": "write"}}}
-    )
-    tool = ws._WorkspaceFileAccessNativeTool(
-        _WriteNative(), user_info=user, workspace_root=str(tmp_path)
+    read_only = _user_with(
+        {"sp-1": {"slug": "finance", "owner": False, "prefixes": {"": "read"}}}
     )
     with pytest.raises(PermissionError):
-        await tool(file_path=target, content="x")
+        await ws._WorkspaceFileAccessNativeTool(
+            _WriteNative(), user_info=read_only, workspace_root=str(tmp_path)
+        )(file_path=target, content="x")
+
+    ungranted = _user_with(
+        {"sp-1": {"slug": "finance", "owner": False, "prefixes": {"other": "write"}}}
+    )
+    with pytest.raises(PermissionError):
+        await ws._WorkspaceFileAccessNativeTool(
+            _WriteNative(), user_info=ungranted, workspace_root=str(tmp_path)
+        )(file_path=target, content="x")
+
+    writer = _user_with(
+        {"sp-1": {"slug": "finance", "owner": False, "prefixes": {"": "write"}}}
+    )
+    # 有写授权：不再被 ACL 拒绝（真实落盘由原生工具完成，这里只验证闸门放行）
+    await ws._WorkspaceFileAccessNativeTool(
+        _WriteNative(), user_info=writer, workspace_root=str(tmp_path)
+    )(file_path=target, content="x")
 
 
 # --------------------------------------------------------------------------- #

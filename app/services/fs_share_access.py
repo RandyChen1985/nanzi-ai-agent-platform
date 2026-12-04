@@ -13,7 +13,7 @@ import json
 import logging
 from typing import Any, Iterable
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.orm import AsyncSessionLocal
@@ -22,6 +22,9 @@ from app.models.department import Department, UserDepartment
 from app.models.fs_share import (
     PERMISSION_WRITE,
     SPACE_STATUS_ENABLED,
+    TARGET_DEPT,
+    TARGET_ROLE,
+    TARGET_USER,
     FsShareGrant,
     FsShareSpace,
 )
@@ -93,11 +96,40 @@ async def _load_identity(db: AsyncSession, user_id: int) -> tuple[list[str], dic
     dept_path_by_id = {int(dept_id): str(path or "") for dept_id, path in rows}
     dept_paths = [path for path in dept_path_by_id.values() if path]
 
+    # 组织树脏数据可观测性：两个部门共用同一条物化路径时，按 path 前缀匹配的部门授权
+    # 会在它们之间**互相命中**（授权给人事部等于同时授权给财务部）。判定层无法区分
+    # 「谁是谁」（它只看 path），只能靠数据修复；但绝不能静默越权——这里明确告警，
+    # 让运维能在日志里发现，并用 `scripts/repair_fs_share_data.py` 体检。
+    _warn_on_duplicate_dept_paths(dept_path_by_id)
+
     role_rows = (
         await db.execute(select(UserRoleRelation.role_id).where(UserRoleRelation.user_id == user_id))
     ).all()
     role_ids = {int(role_id) for (role_id,) in role_rows}
     return dept_paths, dept_path_by_id, role_ids
+
+
+#: 已告警过的重复路径集合：快照每个用户都要构建，不去重会按用户数刷日志。
+_WARNED_DUPLICATE_DEPT_PATHS: set[str] = set()
+
+
+def _warn_on_duplicate_dept_paths(dept_path_by_id: dict[int, str]) -> None:
+    """部门物化路径重复时告警（每次进程生命周期内每条路径只报一次）。"""
+    from app.services.fs_share_policy import normalize_dept_path
+
+    seen: dict[str, list[int]] = {}
+    for dept_id, path in dept_path_by_id.items():
+        seen.setdefault(normalize_dept_path(path), []).append(dept_id)
+    for path, ids in seen.items():
+        if len(ids) < 2 or path == "/" or path in _WARNED_DUPLICATE_DEPT_PATHS:
+            continue
+        _WARNED_DUPLICATE_DEPT_PATHS.add(path)
+        logger.warning(
+            "[fs_acl] 部门物化路径重复 path=%s 被部门 %s 共用：按 path 前缀匹配的"
+            "团队空间授权会在这些部门之间互相命中，请执行 scripts/repair_fs_share_data.py 体检",
+            path,
+            sorted(ids),
+        )
 
 
 async def build_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None) -> dict[str, Any]:
@@ -254,3 +286,123 @@ async def hydrate_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | Non
     snapshot = await load_acl_snapshot(db, user_info)
     user_info["fs_acl"] = snapshot
     return snapshot
+
+
+# --------------------------------------------------------------------------- #
+# 生命周期解绑：删用户 / 删部门时的悬挂数据处置
+#
+# `ai_fs_share_spaces` / `ai_fs_share_grants` 与 `ai_agent_departments` 一样**不建物理
+# 外键**（见 `app/models/fs_share.py` 文件头）。判定侧按 `target_id` 匹配，悬挂行永远
+# 不会命中任何人，**安全上不影响**；但两类风险必须在这里处置掉：
+#
+# 1. **id 复用会让旧授权复活**：MySQL 自增 id 在表重建 / TRUNCATE 后可能被复用，
+#    新部门拿到旧 id 就继承了旧授权（对团队文件是读写权限，后果很重）。
+# 2. **空间失去负责人**：所有者被删后空间仍在，但没有任何人能改授权、还原回收站。
+#
+# 处置口径与项目其它模块一致（见 `management.delete_user` 的技能发布谱系）：
+# 有审计价值的**只解绑**（`created_by` 置 NULL，保留授权本身），其余**物理删**。
+# --------------------------------------------------------------------------- #
+
+
+def _affected_rows(result: Any) -> int:
+    """`UPDATE/DELETE` 的影响行数；拿不到时返回 0。
+
+    不是为了迁就 mock：部分 driver（如 asyncpg 的某些执行路径）与只读结果对象压根
+    没有 `rowcount`，直接取属性会抛 `AttributeError` 把整个删除流程打断——而这里
+    的返回值只用于日志与统计，绝不该因为「数不出来」而让删用户失败。
+    """
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+async def detach_user_from_fs_shares(db: AsyncSession, user_id: int) -> dict[str, int]:
+    """删除用户时处置团队空间：删他作为授权对象的行、把他是所有者的空间改为「无主」。
+
+    - **作为授权对象**（`target_type=user, target_id=他`）：物理删。人没了，这条授权
+      不会再命中任何人，留着只会在 id 复用时复活。
+    - **作为授权人**（`created_by`）：只置 NULL。授权是空间所有者的决策，不该因为
+      「当初点保存的那个管理员离职」而整条失效（同技能发布谱系只解绑作者的做法）。
+    - **作为所有者**（`owner_user_id`）：置 0 表示无主，**保持 status 不变**。
+      停用会让整个团队立刻失去资料（成员权限还在、却谁都进不去），删除更会丢数据；
+      置无主之后平台管理员仍可通过 `GET /team-spaces` 看到它，并用
+      `PATCH owner_user_id` 指派新负责人。所有者 id 不保留是因为 id 复用会让后来者
+      凭空成为空间所有者。
+
+    调用方负责 commit；本函数只执行语句（与 `delete_user` 里其它清理保持同一事务）。
+    """
+    uid = int(user_id)
+    removed = _affected_rows(
+        await db.execute(
+            delete(FsShareGrant).where(
+                FsShareGrant.target_type == TARGET_USER,
+                FsShareGrant.target_id == uid,
+            )
+        )
+    )
+    detached_author = _affected_rows(
+        await db.execute(
+            update(FsShareGrant)
+            .where(FsShareGrant.created_by == uid)
+            .values(created_by=None)
+        )
+    )
+    orphaned_spaces = _affected_rows(
+        await db.execute(
+            update(FsShareSpace)
+            .where(FsShareSpace.owner_user_id == uid)
+            .values(owner_user_id=0)
+        )
+    )
+    if removed or detached_author or orphaned_spaces:
+        logger.info(
+            "[fs_acl] 删除用户 %s：清授权 %s 条、解绑授权人 %s 条、置无主空间 %s 个",
+            uid,
+            removed,
+            detached_author,
+            orphaned_spaces,
+        )
+        # 授权与所有者都变了：必须让所有快照换代（部门/角色成员算不出 id，靠版本号）
+        await invalidate_acl_snapshot([uid])
+    return {
+        "removed_user_grants": removed,
+        "detached_grant_authors": detached_author,
+        "orphaned_spaces": orphaned_spaces,
+    }
+
+
+async def detach_dept_from_fs_shares(db: AsyncSession, dept_id: int) -> dict[str, int]:
+    """删除部门时清掉指向它的团队空间授权。
+
+    部门删除接口只允许删**空部门**（无子部门、无成员），所以这里不需要额外递归；
+    但 `include_children=1` 的授权仍要删——它现在只命中该部门自己的成员，部门没了
+    就该跟着消失，否则 id 复用时会把空间开给一个新建的同 id 部门。
+    """
+    did = int(dept_id)
+    removed = _affected_rows(
+        await db.execute(
+            delete(FsShareGrant).where(
+                FsShareGrant.target_type == TARGET_DEPT,
+                FsShareGrant.target_id == did,
+            )
+        )
+    )
+    if removed:
+        logger.info("[fs_acl] 删除部门 %s：清团队空间授权 %s 条", did, removed)
+        await invalidate_acl_snapshot()
+    return {"removed_dept_grants": removed}
+
+
+async def detach_role_from_fs_shares(db: AsyncSession, role_id: int) -> dict[str, int]:
+    """删除角色时清掉指向它的团队空间授权（与部门同一语义）。"""
+    rid = int(role_id)
+    removed = _affected_rows(
+        await db.execute(
+            delete(FsShareGrant).where(
+                FsShareGrant.target_type == TARGET_ROLE,
+                FsShareGrant.target_id == rid,
+            )
+        )
+    )
+    if removed:
+        logger.info("[fs_acl] 删除角色 %s：清团队空间授权 %s 条", rid, removed)
+        await invalidate_acl_snapshot()
+    return {"removed_role_grants": removed}

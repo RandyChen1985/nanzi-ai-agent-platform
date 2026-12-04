@@ -314,7 +314,7 @@ def test_directory_level_grant_entry_lives_in_the_row_menu():
     # 行菜单：目录 + 所有者才追加「授权此目录」，位置紧跟「打开目录」
     assert "allowGrantDirectory?: boolean" in row
     assert '(e: "grant-directory", item: RowItem): void' in row
-    assert 'result.push({ key: "grant-directory", label: "授权此目录", icon: "🔑" })' in row
+    assert 'result.push({ key: "grant-directory", label: "授权此目录", icon: "grant-directory" })' in row
     grant_push = row.split('result.push({ key: "grant-directory"', 1)[0]
     assert 'item.key === "open-dir" && props.item.is_dir && props.allowGrantDirectory' in (
         grant_push.rsplit("if (", 1)[1]
@@ -410,3 +410,54 @@ def test_team_delete_confirm_mentions_space_trash_only_for_team_items():
     public_branch = body.split('title: "永久删除"', 1)[1].split('title: "移到回收站"', 1)[0]
     assert "团队回收站" not in public_branch
     assert "属于公共目录，删除后无法恢复，也不会进入回收站。" in public_branch
+
+
+def test_drawer_shows_space_stats_and_owner():
+    """授权抽屉要展示「几个人在用 / 占了多少盘 / 谁是负责人」。
+
+    这三项后端都算好了（`SpaceItem.member_count` / `usage_bytes` / `file_count` /
+    `owner_user_name`），但此前**只有接口没有界面**——用户看不到空间规模，也无从
+    判断该不该清理；所有者账号被删后更看不出「这个空间已经无主」。
+    """
+    drawer = _read(COMPONENT)
+    view = _read(VIEW)
+
+    for prop in (
+        "memberCount?: number",
+        "usageBytes?: number",
+        "fileCount?: number",
+        "ownerUserId?: number",
+        "ownerUserName?: string | null",
+        "canAssignOwner?: boolean",
+    ):
+        assert prop in drawer, f"抽屉缺少 prop：{prop}"
+
+    # 统计与负责人都必须真的渲染出来（有 prop 没模板 = 死字段）
+    assert "成员" in drawer and "用量" in drawer and "个文件" in drawer
+    assert "formatBytes(usageBytes)" in drawer
+    assert "空间负责人" in drawer
+    # 无主（0）与「账号已删除」要分开说：前者可指派，后者要先知道人没了
+    assert "未指派（无主）" in drawer
+    assert "（已删除）" in drawer
+
+    # 页面把统计传给抽屉，且**不冻结**（该随列表刷新更新；冻结的只有写入目标）
+    assert ':member-count="grantTargetSpace?.member_count ?? 0"' in view
+    assert ':owner-user-name="grantTargetSpace?.owner_user_name ?? null"' in view
+    assert "const grantTargetSpace = computed<TeamSpace | null>" in view
+
+
+def test_owner_can_be_reassigned_by_admin_only():
+    """指派负责人：仅后端下发的 `can_assign_owner` 为真时出现，且复用候选接口选人。"""
+    drawer = _read(COMPONENT)
+    view = _read(VIEW)
+
+    # 入口按后端下发的权限显隐，前端不自己判角色
+    assert 'v-if="canAssignOwner"' in drawer
+    assert 'updateTeamSpace(props.spaceId, { owner_user_id: candidate.id })' in drawer
+    # 复用授权候选接口（不新造一套选人器），且遵守后端 q>=2 的下限
+    assert "getGrantCandidates(props.spaceId, keyword)" in drawer
+    assert "keyword.length < 2" in drawer
+    # 指派成功后要让页面重拉列表：左栏名字与 can_manage 都会变
+    assert "emit('owner-changed')" in drawer
+    assert '@owner-changed="onOwnerChanged"' in view
+    assert "await loadTeamSpaces()" in view.split("const onOwnerChanged = async () => {", 1)[1].split("\n}", 1)[0]

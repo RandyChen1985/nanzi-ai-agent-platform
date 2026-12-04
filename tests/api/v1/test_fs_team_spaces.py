@@ -667,8 +667,11 @@ async def test_list_reports_members_and_usage(db_session, valid_api_key):
         assert item["member_count"] == 2, item
         assert item["usage_bytes"] == 10, item
         assert item["file_count"] == 1, item
-        # 所有者可管理
+        # 所有者可管理；但「能否指派负责人」只有平台管理员为真
         assert item["can_manage"] is True, item
+        assert item["can_assign_owner"] is False, item
+        # 负责人展示名：界面要显示人名而不是 id
+        assert item["owner_user_name"], item
     finally:
         shutil.rmtree(space_dir, ignore_errors=True)
 
@@ -697,5 +700,78 @@ async def test_admin_gets_can_manage_on_foreign_space(db_session, admin_api_key,
         item = items[space_id]
         assert item["is_owner"] is False, item
         assert item["can_manage"] is True, item
+        # 管理员才拿得到「变更负责人」的能力
+        assert item["can_assign_owner"] is True, item
+    finally:
+        shutil.rmtree(os.path.join(get_team_root(), slug), ignore_errors=True)
+
+
+async def test_admin_can_assign_new_owner_to_orphaned_space(
+    db_session, admin_api_key, valid_api_key
+):
+    """所有者被删后空间变「无主」，管理员必须能在界面上指派新负责人。
+
+    `detach_user_from_fs_shares()` 把 owner 置 0（不停用、不删数据）。没有这条指派
+    能力，无主空间就只能改库救——管理员「能看不能管」，兜底等于不存在。
+    """
+    slug = f"{SLUG_PREFIX}assign-{uuid.uuid4().hex[:6]}"
+    os.makedirs(os.path.join(get_team_root(), slug), exist_ok=True)
+    space_id = f"sp-pytest-assign-{uuid.uuid4().hex[:6]}"
+    try:
+        db_session.add(
+            FsShareSpace(id=space_id, slug=slug, name="无主空间", owner_user_id=0, status=1)
+        )
+        await db_session.commit()
+        admin_info = await AuthService.verify_api_key(admin_api_key, db_session)
+        admin_id = int(admin_info.get("user_id") or admin_info.get("id"))
+        user_info = await AuthService.verify_api_key(valid_api_key, db_session)
+        new_owner_id = int(user_info.get("user_id") or user_info.get("id"))
+        await invalidate_acl_snapshot([admin_id, new_owner_id])
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.patch(
+                f"/api/v1/chat/fs/team-spaces/{space_id}",
+                json={"owner_user_id": new_owner_id},
+                headers={"X-API-Key": admin_api_key},
+            )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["owner_user_id"] == new_owner_id
+        assert data["is_owner"] is False, "执行人是管理员，不是新所有者"
+        assert data["can_manage"] is True
+
+        # 新所有者拿到所有者特权：快照里 owner=True
+        await invalidate_acl_snapshot([new_owner_id])
+        from app.services.fs_share_access import build_acl_snapshot
+
+        snapshot = await build_acl_snapshot(db_session, user_info)
+        entry = (snapshot.get("spaces") or {}).get(space_id) or {}
+        assert entry.get("owner") is True, entry
+    finally:
+        shutil.rmtree(os.path.join(get_team_root(), slug), ignore_errors=True)
+
+
+async def test_non_admin_cannot_reassign_owner(db_session, valid_api_key):
+    """普通所有者不能顺手把空间转给别人（那是越权授予内容权限的入口）。"""
+    slug = f"{SLUG_PREFIX}noassign-{uuid.uuid4().hex[:6]}"
+    os.makedirs(os.path.join(get_team_root(), slug), exist_ok=True)
+    info = await AuthService.verify_api_key(valid_api_key, db_session)
+    owner_id = int(info.get("user_id") or info.get("id"))
+    space_id = f"sp-pytest-noassign-{uuid.uuid4().hex[:6]}"
+    try:
+        db_session.add(
+            FsShareSpace(id=space_id, slug=slug, name="不可转授", owner_user_id=owner_id, status=1)
+        )
+        await db_session.commit()
+        await invalidate_acl_snapshot([owner_id])
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.patch(
+                f"/api/v1/chat/fs/team-spaces/{space_id}",
+                json={"owner_user_id": owner_id + 1},
+                headers={"X-API-Key": valid_api_key},
+            )
+        assert resp.status_code == 403, resp.text
+        assert "平台管理员" in resp.json()["detail"]
     finally:
         shutil.rmtree(os.path.join(get_team_root(), slug), ignore_errors=True)

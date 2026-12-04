@@ -386,20 +386,33 @@ def test_search_text_strict_on_team_paths(monkeypatch):
         cleanup()
 
 
-def test_write_file_rejects_team_space(monkeypatch):
-    """一期「AI 只读团队空间」对所有角色生效（含 owner），write_file 必须拒绝落盘。"""
+def test_write_file_enforces_team_write_grant(monkeypatch):
+    """团队写入按授权判定：owner / write 可写，只读授权必须被拒。
+
+    `validate_safe_path` 只做**可见性**判定（读授权也能过），所以写入口必须自己再判
+    `write` ——否则只读成员的 Agent 就能改写团队文件。
+    """
     from app.services.ai.tools import system_executive_tools as mod
 
     slug, root, _granted, cleanup = _make_team_fixture()
     target = os.path.join(root, "written.txt")
-    user_info = {
+
+    read_only = {
         "user_id": "123",
-        "fs_acl": {"spaces": {"sp-x": {"slug": slug, "owner": True, "prefixes": {}}}},
+        "fs_acl": {"spaces": {"sp-x": {"slug": slug, "owner": False, "prefixes": {"": "read"}}}},
     }
-    monkeypatch.setattr(mod, "_resolve_path_access_user_info", lambda: user_info)
+    monkeypatch.setattr(mod, "_resolve_path_access_user_info", lambda: read_only)
     try:
         result = mod.write_file.invoke({"path": target, "content": "hacked"})
-        assert not os.path.exists(target)
-        assert "团队空间" in result
+        assert not os.path.exists(target), "只读授权被写入了"
+        assert "没有可编辑权限" in result, result
+
+        owner = {
+            "user_id": "123",
+            "fs_acl": {"spaces": {"sp-x": {"slug": slug, "owner": True, "prefixes": {}}}},
+        }
+        monkeypatch.setattr(mod, "_resolve_path_access_user_info", lambda: owner)
+        result = mod.write_file.invoke({"path": target, "content": "ok"})
+        assert os.path.isfile(target), result
     finally:
         cleanup()

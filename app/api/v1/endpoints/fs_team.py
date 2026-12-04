@@ -66,6 +66,11 @@ class SpaceItem(BaseModel):
     name: str
     description: Optional[str] = None
     owner_user_id: int
+    #: 所有者展示名。为空时前端显示「已删除」占位——不要拿 id 冒充名字，
+    #: 也不要因为查不到就整块不渲染（那会让用户以为空间没有负责人）。
+    owner_user_name: Optional[str] = None
+    #: 能否变更所有者（仅平台管理员）。所有者自己也不行：转授权是越权授予内容权限的入口。
+    can_assign_owner: bool = False
     # 当前用户在**空间根**的权限。`None` 表示「根上没授权，只有某些子目录被授权」：
     # 前端据此显示中性的「权限未知」，绝不回落成 `"read"`——把「只在 docs 可读」
     # 写成「整个空间只读」会误导用户以为别处也能看。
@@ -82,6 +87,52 @@ class SpaceItem(BaseModel):
 
 class SpaceListResponse(BaseModel):
     spaces: List[SpaceItem]
+
+
+class SpaceOverviewStats(BaseModel):
+    """属性面板的统计块。`truncated=True` 表示扫到上限就停了，数字是下限不是准确值。"""
+
+    files: int = 0
+    dirs: int = 0
+    usage_bytes: int = 0
+    #: 授权对象数（按 `(target_type, target_id)` 去重；同一个人被授了多个目录只算一个）
+    grant_targets: int = 0
+    truncated: bool = False
+
+
+class SpaceOverviewGrant(BaseModel):
+    target_type: Literal["user", "dept", "role"]
+    target_id: int
+    target_name: Optional[str] = None
+    permission: Literal["read", "write"] = "read"
+    rel_path: str = ""
+    include_children: bool = False
+
+
+class SpaceOverview(BaseModel):
+    """空间属性详情：归属、时间、统计、以及全空间授权汇总。"""
+
+    id: str
+    slug: str
+    name: str
+    description: Optional[str] = None
+    status: int = 1
+    owner_user_id: int
+    owner_user_name: Optional[str] = None
+    #: ISO 字符串（前端自己按本地时区格式化）；老数据可能为空
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    stats: SpaceOverviewStats
+    grants: List[SpaceOverviewGrant]
+
+
+def _iso_or_none(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    try:
+        return value.isoformat(timespec="seconds")
+    except (AttributeError, TypeError):
+        return None
 
 
 def _slugify(name: str) -> str:
@@ -170,6 +221,7 @@ def _space_item(
     member_count: int = 0,
     usage_bytes: int = 0,
     file_count: int = 0,
+    owner_user_name: Optional[str] = None,
 ) -> SpaceItem:
     """把空间行 + 快照条目拼成接口返回项（列表 / 创建 / 改名共用同一口径）。
 
@@ -189,6 +241,8 @@ def _space_item(
         name=space.name,
         description=space.description,
         owner_user_id=int(space.owner_user_id or 0),
+        owner_user_name=owner_user_name,
+        can_assign_owner=is_admin,
         my_permission=permission,
         is_owner=is_owner,
         can_manage=is_owner or is_admin,
@@ -196,6 +250,30 @@ def _space_item(
         usage_bytes=usage_bytes,
         file_count=file_count,
     )
+
+
+async def _owner_names(db: AsyncSession, spaces: list[FsShareSpace]) -> dict[int, str]:
+    """批量取所有者展示名（`id → 真名/账号名`），禁止逐行查。
+
+    所有者被删除或 id 为 0（无主）时不会出现在结果里，前端显示「未指派 / 已删除」占位。
+    """
+    owner_ids = {
+        int(space.owner_user_id)
+        for space in spaces
+        if space.owner_user_id and int(space.owner_user_id) > 0
+    }
+    if not owner_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(User.id, User.user_name, User.real_name).where(User.id.in_(owner_ids))
+        )
+    ).all()
+    names: dict[int, str] = {}
+    for uid, user_name, real_name in rows:
+        # 与授权候选同口径：优先真名，没填真名的老账号回落账号名
+        names[int(uid)] = str(real_name or user_name or "").strip() or f"用户#{int(uid)}"
+    return names
 
 
 async def _space_member_counts(
@@ -264,23 +342,48 @@ async def _space_member_counts(
     return {sid: len(uids) for sid, uids in members.items()}
 
 
+#: 属性详情里递归统计的条目上限。
+#:
+#: `os.walk` 没有可中断的超时；一个几十万文件的共享盘能让这个接口跑成分钟级，
+#: 而属性面板只是「看一眼大概多少」。所以到上限就停，并如实告诉前端「已截断」，
+#: 而不是让用户等一个永远转不完的圈。
+MAX_OVERVIEW_SCAN_ENTRIES = 20000
+
+
 def _compute_team_space_usage_sync(directory: str) -> tuple[int, int]:
     """空间用量与文件数（跳过 `.trash` / `.deleted` 等点开头目录，与个人用量口径一致）。"""
+    total_bytes, file_count, _dir_count, _truncated = _scan_team_space_sync(directory)
+    return total_bytes, file_count
+
+
+def _scan_team_space_sync(directory: str) -> tuple[int, int, int, bool]:
+    """统计用量 / 文件数 / 目录数。
+
+    返回 `(bytes, files, dirs, truncated)`。点开头的目录（`.trash`、`.deleted`）整支跳过：
+    回收站里的东西不该算进「这个空间占了多少」。
+    """
     total_bytes = 0
     file_count = 0
+    dir_count = 0
+    scanned = 0
+    truncated = False
     if not os.path.isdir(directory):
-        return 0, 0
+        return 0, 0, 0, False
     for root, dirs, files in os.walk(directory, followlinks=False):
         dirs[:] = [name for name in dirs if not name.startswith(".")]
-        for name in files:
-            if name.startswith("."):
-                continue
+        visible_files = [name for name in files if not name.startswith(".")]
+        dir_count += len(dirs)
+        scanned += len(dirs) + len(visible_files)
+        for name in visible_files:
             try:
                 total_bytes += os.path.getsize(os.path.join(root, name))
                 file_count += 1
             except OSError:
                 continue
-    return total_bytes, file_count
+        if scanned >= MAX_OVERVIEW_SCAN_ENTRIES:
+            truncated = True
+            break
+    return total_bytes, file_count, dir_count, truncated
 
 
 @router.post("/team-spaces", response_model=StandardResponse[SpaceItem])
@@ -365,6 +468,7 @@ async def list_spaces(
     rows = (await db.execute(select(FsShareSpace).where(*conditions))).scalars().all()
 
     member_counts = await _space_member_counts(db, rows)
+    names = await _owner_names(db, rows)
     items: list[SpaceItem] = []
     for space in rows:
         # 用量要遍历磁盘，放线程池避免阻塞事件循环；空间数通常个位数，列表是低频接口。
@@ -379,6 +483,7 @@ async def list_spaces(
                 member_count=member_counts.get(space.id, 0),
                 usage_bytes=usage_bytes,
                 file_count=file_count,
+                owner_user_name=names.get(int(space.owner_user_id or 0)),
             )
         )
     items.sort(key=lambda item: item.name)
@@ -386,11 +491,19 @@ async def list_spaces(
 
 
 class SpaceUpdateRequest(BaseModel):
-    """改名 / 停用。**刻意不支持改 slug**：slug 是磁盘目录名，改名只能改展示名。"""
+    """改名 / 停用 / 指派所有者。**刻意不支持改 slug**：slug 是磁盘目录名，改名只能改展示名。"""
 
     name: Optional[str] = Field(None, min_length=1, max_length=120)
     description: Optional[str] = Field(None, max_length=255)
     status: Optional[int] = Field(None, description="0=停用 1=启用")
+    #: 指派新所有者。**仅平台管理员**可设。
+    #:
+    #: 存在理由：所有者账号被删除时空间会置为「无主」（`owner_user_id=0`，见
+    #: `fs_share_access.detach_user_from_fs_shares`）。没有这个字段，无主空间就只能
+    #: 靠改库救——管理员在界面上「能看不能管」，兜底等于不存在。
+    owner_user_id: Optional[int] = Field(
+        None, ge=0, description="指派空间所有者（平台管理员专用；0 表示置为无主）"
+    )
 
 
 @router.patch("/team-spaces/{space_id}", response_model=StandardResponse[SpaceItem])
@@ -408,6 +521,10 @@ async def update_space(
     space = await _load_space(db, space_id, for_update=True)
     _assert_space_admin(space, user_info)
 
+    # 先记住原所有者：指派/取消所有者时，旧 owner 的快照缓存必须一起失效，
+    # 否则他还能在 60s 内继续以「所有者」身份管理这个空间。
+    previous_owner_id = int(space.owner_user_id or 0)
+
     if body.name is not None:
         # `min_length=1` 挡不住全空白：`"   "` 落库后左栏与面包屑会显示成一行空白。
         cleaned_name = body.name.strip()
@@ -416,6 +533,27 @@ async def update_space(
         space.name = cleaned_name
     if body.description is not None:
         space.description = body.description.strip() or None
+    if body.owner_user_id is not None:
+        # 只有平台管理员能改所有者：空间所有者自己不能「拱手让出」权限后失联，
+        # 也不能把空间转给一个自己随便挑的人（越权授予内容权限的入口）。
+        if not is_fs_admin(user_info):
+            raise HTTPException(status_code=403, detail="只有平台管理员可以变更空间所有者。")
+        new_owner = int(body.owner_user_id)
+        if new_owner > 0:
+            target_user = (
+                await db.execute(
+                    select(User.id).where(
+                        User.id == new_owner,
+                        User.status == USER_STATUS_ENABLED,
+                    )
+                )
+            ).scalar_one_or_none()
+            if target_user is None:
+                raise HTTPException(
+                    status_code=400, detail="指定的所有者不存在或已停用。"
+                )
+        space.owner_user_id = new_owner
+
     if body.status is not None:
         if body.status not in (0, 1):
             raise HTTPException(status_code=400, detail="status 只能是 0（停用）或 1（启用）。")
@@ -429,8 +567,11 @@ async def update_space(
         space.status = body.status
 
     await db.commit()
-    # 所有者恒失效；停用会影响所有成员，但成员集合没查（与授权变更同一取舍：最迟 60s 收敛）
-    await invalidate_acl_snapshot([_uid(user_info), int(space.owner_user_id or 0)])
+    # 所有者恒失效；指派/取消所有者时新旧两任都要失效（旧 owner 的 owner 特权要立刻消失）。
+    # 停用会影响其余成员，那些人的 id 算不出来（部门/角色），由全局版本号兜住。
+    await invalidate_acl_snapshot(
+        [_uid(user_info), int(space.owner_user_id or 0), previous_owner_id]
+    )
 
     snapshot = await build_acl_snapshot(db, user_info)
     entry = (snapshot.get("spaces") or {}).get(space.id) or {}
@@ -925,6 +1066,69 @@ async def replace_grants(
             grant.model_copy(update={"target_name": names.get((grant.target_type, int(grant.target_id)))})
             for grant in grants
         ],
+    ))
+
+
+@router.get("/team-spaces/{space_id}/overview", response_model=StandardResponse[SpaceOverview])
+async def space_overview(
+    space_id: str,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """空间属性详情：归属 / 时间 / 统计 / 全空间授权汇总。
+
+    只读的一次性快照，不缓存：属性面板是低频操作，而且用户点开它往往正是为了确认
+    「刚才那次授权生效了没」，给一份 60 秒前的缓存只会让人怀疑系统。
+
+    统计用线程池跑（`os.walk` 是阻塞 IO），并带条目上限——见 `MAX_OVERVIEW_SCAN_ENTRIES`。
+    """
+    space = await _load_space(db, space_id)
+    _assert_space_admin(space, user_info)
+
+    directory = _space_dir(space.slug)
+    # 与列表接口同一套：`os.walk` 是阻塞 IO，丢到线程里跑，别卡住事件循环
+    usage_bytes, files, dirs, truncated = await asyncio.to_thread(
+        _scan_team_space_sync, directory
+    )
+
+    rows = (
+        await db.execute(
+            select(FsShareGrant).where(FsShareGrant.space_id == space_id)
+        )
+    ).scalars().all()
+    names = await _resolve_target_names(db, rows)
+    grants = [
+        SpaceOverviewGrant(
+            target_type=row.target_type,
+            target_id=int(row.target_id),
+            target_name=names.get((row.target_type, int(row.target_id))),
+            permission=row.permission,
+            rel_path=row.rel_path,
+            include_children=bool(row.include_children),
+        )
+        for row in rows
+    ]
+    # 按对象去重：同一个人被分别授权了 3 个目录，成员数算 1 而不是 3
+    targets = {(row.target_type, int(row.target_id)) for row in rows}
+
+    return StandardResponse(data=SpaceOverview(
+        id=space.id,
+        slug=space.slug,
+        name=space.name,
+        description=space.description,
+        status=int(space.status if space.status is not None else SPACE_STATUS_ENABLED),
+        owner_user_id=int(space.owner_user_id or 0),
+        owner_user_name=names.get(("user", int(space.owner_user_id or 0))),
+        created_at=_iso_or_none(getattr(space, "created_at", None)),
+        updated_at=_iso_or_none(getattr(space, "updated_at", None)),
+        stats=SpaceOverviewStats(
+            files=files,
+            dirs=dirs,
+            usage_bytes=usage_bytes,
+            grant_targets=len(targets),
+            truncated=truncated,
+        ),
+        grants=grants,
     ))
 
 

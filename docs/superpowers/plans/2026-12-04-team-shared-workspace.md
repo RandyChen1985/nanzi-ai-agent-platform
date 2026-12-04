@@ -2764,3 +2764,43 @@ cd frontend && node ./node_modules/vue-tsc/bin/vue-tsc.js -b
 ```
 
 Expected：后端 **298 passed**；前端 **5996 passed / 1 skipped**；`vue-tsc` exit 0。
+
+### Task 23: 悬挂授权清理 + 部门物化路径加固
+
+**Files:**
+- `app/services/fs_share_access.py`（新增 `detach_user_from_fs_shares` /
+  `detach_dept_from_fs_shares` / `detach_role_from_fs_shares`；`_affected_rows()` 兜底
+  不返回 `rowcount` 的 driver；快照构建时对重复部门路径告警）
+- `app/api/portal/endpoints/management.py`（删用户接入）
+- `app/services/department_service.py`（删部门接入）
+- `app/api/portal/endpoints/roles.py`（删角色接入）
+- `app/api/v1/endpoints/fs_team.py`（`PATCH` 支持 `owner_user_id`，仅平台管理员）
+- `app/services/fs_share_policy.py`（`normalize_dept_path` / `dept_path_covers`）
+- `scripts/repair_fs_share_data.py`（新增：悬挂数据 + 部门路径体检，默认 dry-run）
+
+**处置口径**：有审计价值的只解绑（`created_by` 置 NULL），作为授权对象的行物理删，
+所有者被删则空间置无主并保持启用（停用会让整个团队立刻失去访问、删除会丢数据）。
+
+**为什么部门 path 要自己规范化**：`include_children` 的旧实现是裸 `startswith`，
+依赖「写入口一定补尾斜杠」这个假设。历史行 `/1/7` 会让 `/1/70/` 被误当作下级，
+列默认值 `/` 会命中所有部门。判定层加固后脏数据不再造成越权，但**两个部门共用同一
+path** 是数据本身矛盾，必须靠脚本体检（区分「格式问题可自动修」与「结构冲突需人工决策」）。
+
+### Task 24: AI 写入团队空间（宿主文件工具）+ 覆盖写历史
+
+**Files:**
+- Create `app/utils/fs_versions.py`（`backup_team_file_before_overwrite` /
+  `is_versions_path` / `assert_not_versions_path`）
+- `app/utils/fs_access.py`（`is_runtime_path_writable` 加团队分支）
+- `app/services/ai/tools/system_executive_tools.py`（`write_file` 改按 write 权限判定 + 覆盖前备份）
+- `app/api/v1/endpoints/fs.py`（`/write` 同口径备份；`.versions` 不可删改）
+- `app/services/ai/tools/resource_catalog_tools.py`（`team_directories` 按空间标
+  `read_write` / `writable_prefixes`）、`app/services/ai/agent_prompts.py`（写规范改写）
+- Test `tests/ai/test_team_space_ai_access.py`（+6）
+
+**口径**：写判定走 `_team_permission(path) == "write"`（最深前缀说了算），**不能**用
+`is_team_path_allowed`（那是「可进入」语义，读授权也放行）。覆盖前把旧内容复制到
+`<space>/.versions/<相对路径>.<时间戳>`，最多 20 份；备份失败则放弃写入（fail-closed）。
+
+**刻意不做**：沙箱 Bash 写团队目录（需要把权限集合编进容器挂载签名，否则撤权后旧容器
+仍能写；而团队授权变更频繁，代价是每次调整都触发容器重建）。

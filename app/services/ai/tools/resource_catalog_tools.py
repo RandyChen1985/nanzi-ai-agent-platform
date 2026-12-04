@@ -661,8 +661,8 @@ async def list_accessible_directories() -> str:
     - 当 AI 需要了解自身当前可访问哪些目录、需要确定文件落盘位置（如生成报告、导出 Excel/PDF、写入临时代码）、或查看公共与个人空间区别时调用此工具。
     - 读写或搜索文件前若不确定目标文件路径，或遇到文件找不到/写入被拒时，必须优先调用本工具查看全景映射，严禁盲猜路径。
     - 本工具只负责可访问目录、权限和路径映射；目标目录已经明确时无需重复调用本工具。
-    - 清楚区分「平台公共文档与手册 (data/docs/)，只读」、「系统公共技能库 (skills/)，只读」、「用户专属持久化文档库 (docs/)，可写」、「当前会话临时工作区 (sessions/{cid}/)，可写」、「用户上传附件 (uploads/)，可读写」和「团队共享空间 (data/team/<slug>/)，**一期只读**」。
-    - 团队空间是目录级授权的共享目录：只能 Read/Glob/Grep；禁止 Write/Edit，也禁止用 Bash 写入。沙箱 Bash 未挂载 data/team，团队文件请用宿主文件工具按 backend_service_path 访问。
+    - 清楚区分「平台公共文档与手册 (data/docs/)，只读」、「系统公共技能库 (skills/)，只读」、「用户专属持久化文档库 (docs/)，可写」、「当前会话临时工作区 (sessions/{cid}/)，可写」、「用户上传附件 (uploads/)，可读写」和「团队共享空间 (data/team/<slug>/)，按目录授权」。
+    - 团队空间是目录级授权的共享目录：只能在自己有**写**权限的前缀内 Write/Edit；只读目录一律不可写，也不要**用 Bash 写**（沙箱 Bash 未挂载 data/team，团队文件请用宿主文件工具按 backend_service_path 访问）。覆盖写会自动保留历史副本。
     - 当公共 docs 未命中时，可把 platform_help_files 中列出的服务根目录一级 *.md 作为平台帮助文档兜底来源；仍只能通过宿主 Read/Glob/Grep 只读访问。
     """
     ctx = get_current_agent_context()
@@ -731,11 +731,18 @@ async def list_accessible_directories() -> str:
                     return None
                 prefixes = entry.get("prefixes") or {}
                 readable = sorted(str(p or "") for p in prefixes)
+                # 写权限要按前缀逐条看：根上 write、深层 read 收窄是合法配置，
+                # 所以「整个空间可写」与「只有某些子目录可写」必须分开表达。
+                writable = sorted(
+                    str(p or "") for p, perm in prefixes.items() if perm == "write"
+                )
+                is_owner = bool(entry.get("owner"))
+                can_write = is_owner or bool(writable)
                 return {
                     "space_id": space_id,
                     "name": entry.get("name") or slug,
-                    "access": "read_only",
-                    "is_owner": bool(entry.get("owner")),
+                    "access": "read_write" if can_write else "read_only",
+                    "is_owner": is_owner,
                     "backend_service_path": os.path.join(team_root, slug),
                     "paths": {
                         "file_tools": os.path.join(team_root, slug),
@@ -745,9 +752,19 @@ async def list_accessible_directories() -> str:
                     "readable_prefixes": [
                         p if p else "（整个空间）" for p in readable
                     ],
+                    "writable_prefixes": [
+                        p if p else "（整个空间）" for p in writable
+                    ],
                     "recommended_for": [
                         "读取团队共享资料（共享文档 / 模板 / 数据表）",
-                        "需要修改时先复制到本人 docs/",
+                        "分析团队目录里的 Word / Excel：word_document_read、excel_document_read 可直接读这些路径",
+                        (
+                            "在写权限范围内直接改：文本用 Write/Edit，"
+                            "Word/Excel 用 word_document_write / excel_document_write 的 output_dir 指向该空间目录"
+                            "（覆盖前会自动保留历史副本到 .versions）"
+                            if can_write
+                            else "需要修改时先复制到本人 docs/"
+                        ),
                     ],
                 }
 
@@ -775,7 +792,7 @@ async def list_accessible_directories() -> str:
                         continue
                     item = _team_entry(
                         space.id,
-                        {"slug": space.slug, "name": space.name, "owner": False,
+                        {"slug": space.slug, "name": space.name, "owner": True,
                          "prefixes": {"": "write"}},
                     )
                     if item:
@@ -1271,12 +1288,16 @@ async def list_accessible_directories() -> str:
                 "directories": public_directories,
             },
             "team_directories": {
-                "access": "read_only",
+                "access": "read_write_by_grant",
                 "description": (
-                    "团队共享空间（data/team/<slug>/）：按目录授权、可撤销。一期只读——"
-                    "只能 Read/Glob/Grep，禁止 Write/Edit 或用 Bash 写入；"
-                    "沙箱 Bash 未挂载该目录，请用宿主文件工具的 backend_service_path。"
-                    "需要修改时请先复制到本人 docs/，或让用户在工作空间页操作。"
+                    "团队共享空间（data/team/<slug>/）：按目录授权、可撤销。每个空间标了"
+                    "access（read_only / read_write）与 writable_prefixes——只有落在写的"
+                    "前缀里才能 Write/Edit，其余目录只读。覆盖写会自动在 .versions 留下历史"
+                    "副本（不要自己往 .versions 里写，它不可直接写也不可删除）。"
+                    "沙箱 Bash 未挂载团队目录，必须用宿主文件工具按 backend_service_path 访问；"
+                    "禁止用 Bash 写团队文件。Office 工具（word_document_read/write、"
+                    "excel_document_read/write）已支持团队路径：读按目录授权，写需要 write 权限并用 "
+                    "output_dir 指定团队目录；团队文件不登记为会话产物、也没有下载链接。"
                 ),
                 "spaces": team_spaces,
                 "count": len(team_spaces),
@@ -1322,8 +1343,11 @@ async def list_accessible_directories() -> str:
                 )
                 + "未命中时，可按 platform_help_files 使用宿主 Read/Glob/Grep 查阅服务根目录一级 *.md，禁止 Bash 或递归扫描 /app；",
                 "6. 严禁尝试访问或臆造其他用户的私有目录路径（系统底层安全沙箱会自动拦截）。",
-                "8. team_directories 列出的是当前账号被授权的团队共享空间（一期只读）：只用 Read/Glob/Grep 读取 backend_service_path；"
-                "禁止 Write/Edit、禁止用 Bash 写入，也禁止猜测未列出的空间路径。需要修改团队文件时先复制到本人 docs/。",
+                "8. team_directories 列出的是当前账号被授权的团队共享空间：access=read_only 的只能 Read/Glob/Grep；"
+                "access=read_write 的也只能在 writable_prefixes 覆盖的目录内 Write/Edit，其余目录只读。"
+                "禁止用 Bash 写团队文件（沙箱未挂载该目录），也禁止猜测未列出的空间路径；"
+                "禁止写或删 .versions（那是覆盖前的历史副本）。",
+
                 (
                     (
                         (

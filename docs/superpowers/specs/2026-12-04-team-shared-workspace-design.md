@@ -36,7 +36,11 @@
 
 - 链接分享（团队空间内文件不支持生成分享链接，与公共目录同口径，只能"复制到我的目录"）。
 - 显式 deny（同时被"部门只读"和"个人可编辑"命中时取最宽）。
-- AI 写入团队空间（一期 Agent 只能读：Read / Glob / Grep；Write / Edit 仍只写私有工作区）。
+- ~~AI 写入团队空间~~（**已开放**，见 §14：AI 可在自己**有写权限**的前缀内 Write/Edit；
+  不开放的是沙箱 Bash 写团队目录——`data/team` 未挂载进容器，这是刻意的隔离）。
+
+- **知识库导入团队文件**：`knowledge_admin_tools` 走同一个 `resolve_document_input_path`，
+  但未传 `allow_team`，因此团队文件仍不能直接导入知识库（另一个产品决策）。
 - 空间配额、审计报表、跨空间移动、审批流。
 - 用户自建目录即自动成为子空间（空间只有一层，子目录没有独立身份）。
 
@@ -53,7 +57,7 @@
 | --- | --- | --- |
 | 授权粒度 | **目录级 + 向下继承** | 一次授权覆盖整棵子树；深层可覆盖，兼顾省事与精确 |
 | 治理模型 | **空间所有者建空间并授权，平台管理员兜底** | 与知识库「`element:knowledge:edit` + 管理员或归属人」一致，部门不必逐次提工单 |
-| AI 范围 | **一期只读** | 避开 `workspace.py` 鉴权链与 sandbox 挂载的回归面，二期再开写 |
+| AI 范围 | **宿主文件工具按目录授权读写**（沙箱 Bash 不挂载团队目录） | AI 写文件走 `Write`/`Edit`/`write_file`，不依赖沙箱挂载，回归面小；Bash 挂载需要把权限集合编进容器签名，撤权后旧容器仍能写，收益不足（见 §14.4） |
 | 是否复用公共根 | **不复用，新开 `data/team/`** | 保护"公共=只读"不变量；公共根的永久删除 / 禁移动 / 搜索范围四处判定不用改 |
 | 授权存储 | **新表 `ai_fs_share_grants`**，不用 `ai_agent_resource_permissions` | 后者是"谁被禁用某资源"的开关表，无路径维度、无读写级别，语义不同 |
 | 回收站 | **空间级独立回收站** `data/team/<slug>/.trash` | 不能落回个人回收站（`_trash_dir_for()` 现有逻辑），否则共享文件会出现在删它的人的私有区 |
@@ -167,13 +171,13 @@ key 一起换代，撤权/停用对部门成员、角色成员、以及多实例
 | 公共资源视图 | `_list_public_root_entries()` 不动，`team` 不得出现在「公共资源」 |
 | 搜索 | 新增 `scope=team`，只在当前空间的可读前缀内搜；`scope=public` 的硬校验不变 |
 | 分享 | 拒绝创建链接，提示「团队空间暂不支持链接分享，可先复制到我的目录」——后端 `create_share` 专门判团队路径给出该文案，前端分享菜单置灰并给同义 hint |
-| AI 写入 | 一期**全角色**只读（含 owner 与管理员）：`is_runtime_path_writable` 不放行，`write_file` 命中团队路径直接拒；提示词与 `list_accessible_directories` 的 `team_directories` 同步声明只读 |
+| AI 写入 | **按目录写权限放行**（§14）：`is_runtime_path_writable` 走 `_team_permission == 'write'`（含「深层 read 收窄根 write」），`write_file` 同口径；只读 / 未授权目录一律拒。沙箱 Bash 仍未挂载 `data/team`，容器内写不了团队文件 |
 | 递归读取 | 一切**递归**入口（`batch-download`、AI `search_text`、原生 Glob/Grep 回退）必须用严格口径 `is_runtime_path_allowed`（只认「该路径本身被授权」），**不得**复用 `is_team_path_allowed` 的「可进入」语义——后者会为授权前缀的祖先目录放行，等于把未授权兄弟目录/整个 `data/team` 交出去 |
 | 团队回收站 | `<space>/.trash` 在**判定层**就只放行 owner/admin（`_team_permission` 对它返回 `None`、`is_team_path_allowed` 直接拒），不能只靠「列表里不追加」。成员手拼路径必须 403 |
 | 空间根父级 | `<data>/team/<slug>` 视为一级根：`resolve_parent_path` 返回 `None`，避免「上一级」落到表达不成 ref 的 `<data>/team` 而把绝对路径写回地址栏 |
 | 软删除释放 slug | 删除时 slug 改写为 `<slug>~d<epoch>`（对外响应仍报原始 slug），否则同名空间永远建不回来 |
 | 移动 | 空间内移动走 `write`；跨空间 / 移出空间一律 403（与公共目录"禁止移动"同口径，避免绕过授权） |
-| AI | `is_runtime_path_allowed` 放行有授权的团队路径；`is_runtime_path_writable` 不放行（一期）。提示词同步告知"团队空间只读" |
+| AI | `is_runtime_path_allowed` 放行有授权的团队路径（读/进入）；`is_runtime_path_writable` 按 `_team_permission == 'write'` 放行。提示词与 `team_directories` 按空间标 `read_write` / `writable_prefixes`（见 §14） |
 | 管理员视图 | `scope=admin_all` 下可浏览全部空间，与浏览全部 `data` 一致 |
 | 权限变更延迟 | 主动失效快照，实时生效；多实例部署下其余实例最迟 60s |
 
@@ -183,7 +187,7 @@ key 一起换代，撤权/停用对部门成员、角色成员、以及多实例
 | --- | --- | --- | --- |
 | GET | `/fs/team-spaces` | 我能看到的空间（含我的 read/write 标记、成员数、用量） | 登录用户 |
 | POST | `/fs/team-spaces` | 建空间（建目录 + 写记录），owner = 当前用户 | 登录用户 |
-| PATCH | `/fs/team-spaces/{id}` | 改名 / 停用 | owner / admin |
+| PATCH | `/fs/team-spaces/{id}` | 改名 / 停用 / **指派所有者**（`owner_user_id`，仅平台管理员；0=置无主） | owner / admin |
 | GET | `/fs/team-spaces/{id}/grants?rel_path=` | 某目录上的直接授权 | owner / admin |
 | PUT | `/fs/team-spaces/{id}/grants` | 增删改授权（整体提交该目录的授权集合） | owner / admin |
 | GET | `/fs/team-spaces/{id}/effective?rel_path=` | 某路径的有效权限及**继承来源链**（UI 用来解释"为什么我能编辑"） | owner / admin |
@@ -255,8 +259,21 @@ key 一起换代，撤权/停用对部门成员、角色成员、以及多实例
 3. **`WorkspaceManage.vue` 已 3806 行且已定用方案 B（左栏树）**：树本体、空间卡片、权限徽标全部放
    `components/workspace/TeamSpaceTree.vue`，页面只保留状态与数据接线；否则这个文件会突破 4500 行。
 4. **回收站可见性收窄**可能让 `write` 成员「删了拿不回来」：删除确认文案已改为「会被移到团队回收站，只有空间所有者或管理员能还原」，不再对团队条目承诺「可以再还原回来」。
-5. **悬挂授权**：删用户 / 删部门不清理 `ai_fs_share_grants`（不建外键的代价）。判定侧按 `target_id` 匹配，悬挂行永不命中，安全上无影响；但**部门 id 若被复用**，旧授权会意外生效。上线前应补维护脚本，或在删部门接口里显式清理。
-6. **部门 `path` 脏数据**：`include_children` 依赖 `Department.path` 末尾带斜杠（`/1/7/`）。若历史行是 `/1/7`（无尾斜杠），`/1/70/` 会被误命中；若仍是列默认值 `/`，`include_children` 会给所有人授权。上线前需核对一次 `SELECT id,path FROM ai_agent_departments WHERE path NOT LIKE '%/'`。
+5. **悬挂授权（已处置）**：删用户 / 删部门 / 删角色都会调 `fs_share_access.detach_*_from_fs_shares()`
+   显式清理，处置口径与技能发布谱系一致——**有审计价值的只解绑**（`created_by` 置 NULL，
+   授权本身保留），**作为授权对象的行物理删**（id 复用会让旧授权复活）。
+   所有者被删时空间置为无主（`owner_user_id=0`）并**保持启用**，管理员用
+   `PATCH /fs/team-spaces/{id}` 的 `owner_user_id` 指派新负责人。
+   存量数据用 `scripts/repair_fs_share_data.py`（默认 dry-run）体检与修复。
+6. **部门 `path` 脏数据（已加固 + 可体检）**：判定层不再依赖「路径一定带尾斜杠」——
+   `fs_share_policy.dept_path_covers()` 两侧都走 `normalize_dept_path()`，因此
+   `/1/7` 与 `/1/7/` 等价、`/1/7` **不会**命中 `/1/70/`、列默认值 `/` 一律不匹配
+   （脏数据不会造成越权，宁可少授权也不误授权）。
+   但**两个部门共用同一 path** 属于数据本身矛盾，判定层无法区分谁是谁（只看 path），
+   只能靠数据修复：快照构建时会对重复路径打 WARNING（每条路径每次进程只报一次），
+   `scripts/repair_fs_share_data.py` 会把「格式问题（可自动修）」与
+   「结构冲突（需人工决策）」分开报告。开发库已发现一例真实冲突（部门 6184 财务部
+   是根部门却写成 `/1/7/`，与人事部相同），修复方案需业务确认。
 
 ## 13. 资源化地址（`ref`）：把服务器绝对路径赶出 URL
 
@@ -317,3 +334,129 @@ key 一起换代，撤权/停用对部门成员、角色成员、以及多实例
    任何 ref 组合都不能绕过 `fs_acl`。
 2. **ref 不泄露主机信息**：正常路径下地址栏不含 `/Users/...`、`/app/...`、slug。
 3. **ref 稳定**：`space_id` 不随改名变化；私有工作区 ref 以 `mine` 表达，用户改名也不受影响。
+
+## 14. AI 写入团队空间（宿主文件工具）+ 覆盖写历史
+
+### 14.1 为什么开放
+
+一期把「AI 写团队空间」列为非目标，是为了避开挂载与鉴权的回归面。但实际使用里
+「让 Agent 把结果写回团队共享目录」是高频诉求，而 AI 写文件走的是**宿主文件工具**
+（`Write` / `Edit` / `write_file`），不依赖沙箱挂载——所以这一层的风险面比想象中小。
+
+### 14.2 判定口径
+
+| 入口 | 判定 |
+| --- | --- |
+| 原生 `Write` / `Edit` | `is_runtime_path_writable()` → 团队路径走 `_team_permission(path) == "write"` |
+| 平台 `write_file` 工具 | 同口径（`validate_safe_path` 只判可见性，写入口必须自己再判 write） |
+
+两条不变量：
+
+1. **可见 ≠ 可写**：`is_team_path_allowed()` 是「可进入」语义，读授权也会放行，因此**绝不**
+   能拿它当写门槛。
+2. **写权限按前缀**：根上 write + 深层 read 是合法配置（「归档后只许看」），所以判定必须走
+   `_team_permission`（最深前缀说了算），不能只看「有没有任何 write 前缀」。
+
+### 14.3 覆盖写历史（`.versions`）
+
+团队回收站只兜住**删除**——删除的条目能还原。但**覆盖写没有历史**：整篇覆盖后旧内容
+永久消失，回收站里也没有。团队资料影响的是整个团队（别人可能已引用），所以补这一层：
+
+- 位置：`<data>/team/<slug>/.versions/<相对路径>.<YYYYmmdd-HHMMSS>`
+- 触发：覆盖**已存在**的团队文件前自动复制一份；新建文件不产生历史
+- 保留：同一文件最多 20 份，超出删最旧（按时间戳字典序）
+- 同秒重复写：自动加 `-1`/`-2` 序号，绝不覆盖已有历史
+- 权限：跟随空间权限（能写这个文件的人就能看它的历史，不用另造一套模型）
+- 不可见：点开头目录，`/fs/list`、搜索、批量下载、用量统计都天然跳过
+- **不可写、不可删**：`is_runtime_path_writable` 与 `_is_protected_root_entry` 双重拦，
+  避免模型「清理目录」时把回滚能力一起删掉
+- **fail-closed**：备份失败就**放弃本次写入**。宁可让一次写入失败，也不要留下无法回滚的覆盖。
+
+### 14.4 刻意不做
+
+- **沙箱 Bash 写团队目录**：要把 `data/team` 挂进容器，就必须把「有权限空间集合 + 各自
+  读写档位」编进容器挂载签名，否则**撤权后容器还活着就还能写**（新的撤权漏洞）。而团队
+  授权变更远比技能变更频繁，代价是每次授权调整都触发相关用户容器重建。收益（在团队目录
+  里跑脚本）不足以抵消，留作后续按需评估。
+- **历史查看/回滚 UI**：副本已落盘，但界面上没有历史列表与「回滚到某版」。
+
+## 15. Office 工具（Word / Excel）读写团队空间
+
+### 15.1 之前为什么不能
+
+`word_document_*` / `excel_document_*` 共用一个路径校验层 `document_paths.py`，两处把死：
+
+| 方向 | 原来的行为 |
+| --- | --- |
+| 读 | `resolve_document_input_path()` 的白名单只认「会话附件 / `uploads/` / 本人工作区 / 本人 `docs/` / 会话目录」，`data/team/<slug>/` 不在其中 → `文件不在当前会话允许访问的目录中` |
+| 写 | `resolve_document_output_path(filename)` 把输出目录硬编码成 `resolve_user_docs_dir()`，且 `sanitize_output_filename()` 用 `os.path.basename`，参数层面只接受文件名——连「指定团队目录」都表达不出来 |
+
+实测（`tests/ai/tools/test_office_team_access.py` 的注释保留了这段历史）：读团队目录的
+`.xlsx` / `.docx` 一律被拒，写 `reports/预算.xlsx` 实际落到 `docs/预算.xlsx`。
+
+### 15.2 现在的口径
+
+| 入口 | 团队空间 |
+| --- | --- |
+| `word_document_read` / `excel_document_read` | ✅ 按目录授权（`read` 或 `write` 都能读） |
+| `word_document_write` / `excel_document_write`（新增 `output_dir`） | ✅ 需要该目录 **`write`**；覆盖前自动备份到 `.versions` |
+| 邮件附件（`resolve_email_attachments`） | ❌ **刻意保持拒绝** |
+| 知识库导入（`knowledge_admin_tools`） | ❌ 未开放 |
+
+关键实现点：
+
+1. **`allow_team` 默认 False**，只有 word/excel 的读入口显式打开。共用层保持最小权限——
+   避免「顺手放开团队空间」把 `send_email` 也变成团队文件外发通道。
+2. **判定用 `team_path_permission()`（严格口径）**，不用 `is_team_path_allowed()`
+   （后者是「可进入」语义，祖先目录放行，拿它判等于把整个空间开给只被授权某个子目录的人）。
+3. **`target_dir` 只接受团队空间内的目录**，其它位置一律拒绝：个人文件的出口只有 `docs/`，
+   否则「AI 能写哪里」这个边界就交给了模型。
+4. **写团队目录不登记 artifact**：artifact 的语义是「本会话产物 + 下载链接」，团队文件是
+   持久共享资产（同事也要能访问）。`register_artifact` 本身也有「必须在用户工作区内」的校验，
+   语义与实现都指向「不该登记」。返回值改为 `saved_to_team_space.path` + 说明。
+5. **`current_user_info` 是 ContextVar，取值必须 `.get()`**。写成 `current_user_info()` 会抛
+   `TypeError`，被 `except` 吞掉后永远返回 `None`——表现为「团队目录明明授权了却一直报没有
+   权限」，而且不报错。这一条踩过，注释里留了记录。
+
+## 16. 历史版本的查看与回滚
+
+### 16.1 为什么必须有
+
+§14.3 让覆盖写前自动把旧内容留在 `<space>/.versions/`。但**没有读取入口等于没做**——
+用户看不见历史、也没法退回去，出事时仍然只能让运维进机器捞文件。所以这一节把
+「改过几次 / 每次长什么样 / 能不能退回去」暴露到界面上。
+
+### 16.2 接口
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/fs/versions?path=` | 读 | 列出该文件的历史（新 → 旧），最多 20 份 |
+| GET | `/fs/versions/preview?path=&version_id=` | 读 | 某版本内容；文本返回 `kind=text`，二进制返回 base64 `kind=binary` |
+| POST | `/fs/versions/restore` | **写** | 回滚到某版本 |
+
+三条口径：
+
+1. **`version_id` 只能取列举结果里出现过的名字**。版本文件名带时间戳，若允许用户输入拼路径，
+   `../` 就能读到空间内任意文件。`_resolve_version_file()` 先做字符合法性检查，再与
+   列举结果逐项比对。
+2. **回滚前把当前内容再备份一份**。回滚本身是一次覆盖写；不备份的话，用户点错一次就再也
+   回不到回滚前的状态——那等于用「回滚」制造出新的不可回滚损失。返回体里的
+   `backup_of_previous` 就是这份新历史，界面据此承诺「还能退回来」。
+3. **非团队路径一律 400**（「只有团队空间内的文件才有历史版本」）。私有工作区没有版本机制，
+   返回空列表会让前端以为「没历史」是 bug。
+
+### 16.3 界面
+
+- 入口：团队空间文件的 ⋯ 菜单 / 右键 →「历史版本」（**只在团队文件出现**：目录没有版本，
+  私有工作区没有这套机制，不该给一个点了必失败的入口）；
+- 抽屉：按新 → 旧列出时间戳与大小，最近一次覆盖前的那份带标记；
+- 预览：点开才请求（一个文件最多 20 个版本，全部预拉既慢又浪费），二进制版本不塞进
+  `<pre>`（乱码没有意义），直接说明「回滚后再打开查看」；
+- 回滚：走页面内确认框（不用原生 `confirm`，内嵌 WebView 里可能被拦截），文案明确
+  「当前内容会自动备份一份，所以还能再退回来」；
+- 只读成员能看历史但看不到回滚按钮（后端仍会再拦一次，前端隐藏只是不让用户点了才被拒）。
+
+### 16.4 已知边界
+
+- **没有「删除某个历史版本」**：清理靠保留上限（同文件 20 份）自动回收；
+- **没有 diff**：只给内容预览与回滚，不做逐行对比（团队文件的常见诉求是「退回去」而非「比差异」）。

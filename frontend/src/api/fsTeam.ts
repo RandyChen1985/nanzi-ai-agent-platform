@@ -33,6 +33,10 @@ export interface TeamSpace {
   name: string
   description?: string | null
   owner_user_id: number
+  /** 所有者展示名；无主（0）或账号已删除时为 null，界面显示占位而不是 id。 */
+  owner_user_name?: string | null
+  /** 能否变更所有者（仅平台管理员）。所有者自己也不行。 */
+  can_assign_owner?: boolean
   /**
    * 当前用户在该空间**根目录**的权限。
    *
@@ -49,6 +53,43 @@ export interface TeamSpace {
   /** 空间磁盘用量与文件数（不含回收站）。 */
   usage_bytes?: number
   file_count?: number
+}
+
+/** 空间属性详情：归属 / 时间 / 统计 / 全空间授权汇总。 */
+export interface SpaceOverviewGrant {
+  target_type: 'user' | 'dept' | 'role'
+  target_id: number
+  /** 对象展示名；对象已删除时为 null，界面显示「已失效对象 #id」 */
+  target_name?: string | null
+  permission: TeamPermission
+  /** 这条授权落在哪个目录（空串 = 空间根） */
+  rel_path: string
+  include_children: boolean
+}
+
+export interface SpaceOverviewStats {
+  files: number
+  dirs: number
+  usage_bytes: number
+  /** 授权对象数（按对象去重：同一个人授了 3 个目录只算 1） */
+  grant_targets: number
+  /** 扫到条目上限就停了，数字是下限不是准确值 */
+  truncated: boolean
+}
+
+export interface SpaceOverview {
+  id: string
+  slug: string
+  name: string
+  description?: string | null
+  status: number
+  owner_user_id: number
+  owner_user_name?: string | null
+  /** ISO 字符串；老数据可能为空 */
+  created_at?: string | null
+  updated_at?: string | null
+  stats: SpaceOverviewStats
+  grants: SpaceOverviewGrant[]
 }
 
 export interface GrantItem {
@@ -130,6 +171,12 @@ export interface CreateTeamSpacePayload {
 export interface UpdateTeamSpacePayload {
   name?: string
   description?: string
+  /**
+   * 指派空间所有者（仅平台管理员生效；0 = 置为无主）。
+   *
+   * 存在理由：所有者账号被删除后空间会置为无主，没有这个能力就只能改库救。
+   */
+  owner_user_id?: number
 }
 
 /** 删除结果：后端软删除后回显 id / slug，`deleted` 恒为真（失败会直接抛 4xx/5xx）。 */
@@ -222,10 +269,95 @@ export async function saveGrants(
 }
 
 /** 某路径的生效权限 + 继承来源链：UI 用它解释「为什么我在这里能编辑 / 只能读」。 */
+/**
+ * 空间属性详情。
+ *
+ * 不缓存：用户点开这个面板往往正是为了确认「刚才那次授权生效了没」，
+ * 给一份 60 秒前的快照只会让人怀疑系统。
+ */
+export async function fetchSpaceOverview(spaceId: string): Promise<SpaceOverview> {
+  const res = await axios.get<StandardResponse<SpaceOverview>>(
+    `/api/v1/chat/fs/team-spaces/${encodeURIComponent(spaceId)}/overview`,
+  )
+  return unwrap(res.data)
+}
+
 export async function fetchEffective(spaceId: string, relPath = ''): Promise<EffectivePreview> {
   const res = await axios.get<StandardResponse<EffectivePreview>>(
     `/api/v1/chat/fs/team-spaces/${spaceId}/effective`,
     { params: { rel_path: relPath } },
+  )
+  return unwrap(res.data)
+}
+
+/* ------------------------------------------------------------------ *
+ * 团队文件的历史版本
+ *
+ * 覆盖写前会自动把旧内容留在 `<space>/.versions/`（后端 `fs_versions.py`）。
+ * 没有读取入口的话这份副本等于不存在——出事时只能让运维进机器捞文件。
+ *
+ * 权限：列出/预览要读权限，回滚要写权限（回滚本身就是一次覆盖写，
+ * 且后端会在回滚前把当前内容再备份一份，所以点错了还能退回来）。
+ * ------------------------------------------------------------------ */
+
+export interface FileVersion {
+  /** 版本标识，预览/回滚时原样传回。 */
+  version_id: string
+  /** 备份时间戳，如 `20261204-153012`。 */
+  stamp: string
+  size: number
+  mtime: number
+  /** 最近一次覆盖前的版本（列表按新 → 旧排）。 */
+  is_latest: boolean
+}
+
+export interface FileVersionList {
+  path: string
+  versions: FileVersion[]
+}
+
+export interface FileVersionPreview {
+  path: string
+  version_id: string
+  size: number
+  kind: 'text' | 'binary'
+  content: string
+}
+
+export interface FileVersionRestoreResult {
+  path: string
+  version_id: string
+  size: number
+  /** 回滚前的当前内容被另存成的版本标识（可再回滚回去）。 */
+  backup_of_previous: string | null
+}
+
+export async function listFileVersions(path: string): Promise<FileVersionList> {
+  const res = await axios.get<StandardResponse<FileVersionList>>(
+    '/api/v1/chat/fs/versions',
+    { params: { path } },
+  )
+  return unwrap(res.data)
+}
+
+export async function previewFileVersion(
+  path: string,
+  versionId: string,
+): Promise<FileVersionPreview> {
+  const res = await axios.get<StandardResponse<FileVersionPreview>>(
+    '/api/v1/chat/fs/versions/preview',
+    { params: { path, version_id: versionId } },
+  )
+  return unwrap(res.data)
+}
+
+export async function restoreFileVersion(
+  path: string,
+  versionId: string,
+): Promise<FileVersionRestoreResult> {
+  const res = await axios.post<StandardResponse<FileVersionRestoreResult>>(
+    '/api/v1/chat/fs/versions/restore',
+    { path, version_id: versionId },
   )
   return unwrap(res.data)
 }

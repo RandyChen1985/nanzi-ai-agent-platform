@@ -69,6 +69,12 @@
               class="rounded-full border px-1 text-[10px] font-semibold leading-4"
               :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
             >只读</span>
+            <span
+              v-else-if="link.count"
+              class="rounded-full border px-1 text-[10px] font-semibold leading-4"
+              :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+              :title="`共 ${link.count} 个团队空间，可在左栏切换`"
+            >{{ link.count }}</span>
           </button>
         </div>
         <button
@@ -445,6 +451,12 @@
           class="rounded-full border px-1 text-[10px] font-semibold leading-4"
           :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
         >只读</span>
+        <span
+          v-else-if="link.count"
+          class="rounded-full border px-1 text-[10px] font-semibold leading-4"
+          :class="link.active ? 'border-white/50 text-white/90' : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+          :title="`共 ${link.count} 个团队空间，可在左栏切换`"
+        >{{ link.count }}</span>
       </button>
 
       <button
@@ -626,7 +638,7 @@
             :aria-label="shortcut.label"
             @click="goFromCollapsedRail(shortcut)"
           >
-            <span aria-hidden="true">{{ shortcut.icon }}</span>
+            <WorkspaceTreeIcon :name="shortcut.icon" />
           </button>
         </div>
         <TeamSpaceTree
@@ -805,6 +817,7 @@
                 @copy-and-share="handleCopyAndShare"
                 :allow-grant-directory="canGrantDirectory(item)"
                 @grant-directory="askGrantDirectory"
+                @file-versions="openVersionDrawer"
                 @copy-to-workspace="askCopyToWorkspace"
                 @ask-ai="handleAskAi"
                 @move="askMove"
@@ -980,6 +993,7 @@
                   @copy-and-share="handleCopyAndShare"
                   :allow-grant-directory="canGrantDirectory(item)"
                   @grant-directory="askGrantDirectory"
+                @file-versions="openVersionDrawer"
                   @copy-to-workspace="askCopyToWorkspace"
                   @ask-ai="handleAskAi"
                   @move="askMove"
@@ -1116,6 +1130,7 @@
                 @copy-and-share="handleCopyAndShare"
                 :allow-grant-directory="canGrantDirectory(item)"
                 @grant-directory="askGrantDirectory"
+                @file-versions="openVersionDrawer"
                 @copy-to-workspace="askCopyToWorkspace"
                 @ask-ai="handleAskAi"
                 @move="askMove"
@@ -1225,7 +1240,7 @@
       v-if="createSpaceDialog"
       v-model:model-value="createSpaceName"
       title="新建团队空间"
-      message="空间建好后可以在左栏「团队空间」里进入，并按目录给成员授权"
+      message="建好后从左栏「团队空间」进入，按目录授权"
       placeholder="空间名称，例如：产品设计"
       confirm-text="创建"
       :loading="createSpaceSubmitting"
@@ -1257,9 +1272,37 @@
       :space-id="grantTarget?.spaceId || ''"
       :space-name="grantTarget?.spaceName || ''"
       :rel-path="grantTarget?.relPath ?? null"
+      :member-count="grantTargetSpace?.member_count ?? 0"
+      :usage-bytes="grantTargetSpace?.usage_bytes ?? 0"
+      :file-count="grantTargetSpace?.file_count ?? 0"
+      :owner-user-id="grantTargetSpace?.owner_user_id ?? 0"
+      :owner-user-name="grantTargetSpace?.owner_user_name ?? null"
+      :can-assign-owner="grantTargetSpace?.can_assign_owner === true"
       @close="closeGrantDrawer"
       @saved="onGrantsSaved"
       @save-failed="onGrantSaveFailed"
+      @owner-changed="onOwnerChanged"
+    />
+
+    <!-- 属性详情：只读一屏，回答「这个空间是谁的、占多少、一共给了谁什么」。
+         与授权抽屉的分工：那个回答「这个目录谁能做什么」。 -->
+    <TeamSpaceInfoDialog
+      v-if="infoSpaceTarget"
+      :open="true"
+      :space-id="infoSpaceTarget.id"
+      :space-name="infoSpaceTarget.name"
+      @close="closeSpaceInfo"
+    />
+
+    <!-- 团队文件历史版本：覆盖写前平台自动留的副本，可预览、可回滚。
+         目标是打开时冻结的快照（与授权抽屉同理），避免抽屉开着时导航导致展示错文件。 -->
+    <FileVersionDrawer
+      :open="versionDrawerOpen && !!versionTarget"
+      :file-path="versionTarget?.path || ''"
+      :file-name="versionTarget?.name || ''"
+      :can-restore="versionTarget?.canRestore === true"
+      @close="closeVersionDrawer"
+      @restored="onVersionRestored"
     />
 
     <!-- 解压目标目录选择器：与聊天抽屉复用同一套目录树，公共压缩包也能解到本人工作区 -->
@@ -1307,7 +1350,7 @@
             v-if="entry.key === 'header'"
             class="select-none border-b border-gray-100 px-3 py-1.5 text-[10px] font-bold text-primary/80 dark:border-gray-700/80 dark:text-primary/70"
           >
-            <span aria-hidden="true">{{ entry.icon }}</span>
+            <WorkspaceActionIcon :name="entry.icon" class="inline-block align-[-2px]" />
             <span class="ml-1">{{ entry.label }}</span>
           </div>
           <template v-else>
@@ -1327,7 +1370,7 @@
               :title="entry.disabledHint || entry.label"
               @click="runContextMenuAction(entry.key)"
             >
-              <span aria-hidden="true">{{ entry.icon }}</span>
+              <WorkspaceActionIcon :name="entry.icon" />
               <span class="truncate">{{ entry.label }}</span>
             </button>
           </template>
@@ -1637,8 +1680,13 @@ import ConfirmModal from "@/components/ConfirmModal.vue"
 import WorkspaceRowActions from "@/components/workspace/WorkspaceRowActions.vue"
 import type { ManageRowActionEntry, ManageRowActionKey } from "@/components/workspace/WorkspaceRowActions.vue"
 import TeamSpaceTree from "@/components/workspace/TeamSpaceTree.vue"
+import WorkspaceActionIcon from "@/components/workspace/WorkspaceActionIcon.vue"
+import WorkspaceTreeIcon from "@/components/workspace/WorkspaceTreeIcon.vue"
+import type { WorkspaceTreeIconName } from "@/components/workspace/WorkspaceTreeIcon.vue"
 import type { TeamSpaceAction, TeamSpaceChildEntry } from "@/components/workspace/TeamSpaceTree.vue"
 import TeamSpaceGrantDrawer from "@/components/workspace/TeamSpaceGrantDrawer.vue"
+import TeamSpaceInfoDialog from "@/components/workspace/TeamSpaceInfoDialog.vue"
+import FileVersionDrawer from "@/components/workspace/FileVersionDrawer.vue"
 import {
   createTeamSpace,
   deleteTeamSpace,
@@ -1892,18 +1940,19 @@ const railCollapsed = ref(false)
 interface RailShortcut {
   key: string
   label: string
-  icon: string
+  /** 语义图标名：与目录树共用 `WorkspaceTreeIcon`，两处图标必须长得一样。 */
+  icon: WorkspaceTreeIconName
   /** 展开后要跳的地址（ref）；为 null 表示只展开不跳（团队空间需要用户自己选空间）。 */
   ref: string | null
 }
 
 const railShortcuts: RailShortcut[] = [
-  { key: "mine", label: "我的目录", icon: "📁", ref: "mine" },
-  { key: "docs", label: "我的文档", icon: "📄", ref: "mine/docs" },
-  { key: "uploads", label: "上传目录", icon: "⬆", ref: "mine/uploads" },
-  { key: "trash", label: "回收站", icon: "🗑", ref: "mine/.trash" },
-  { key: "public", label: "公共资源", icon: "📚", ref: "pub" },
-  { key: "team", label: "团队空间", icon: "🗂", ref: null },
+  { key: "mine", label: "我的目录", icon: "folder", ref: "mine" },
+  { key: "docs", label: "我的文档", icon: "document", ref: "mine/docs" },
+  { key: "uploads", label: "上传目录", icon: "upload", ref: "mine/uploads" },
+  { key: "trash", label: "回收站", icon: "trash", ref: "mine/.trash" },
+  { key: "public", label: "公共资源", icon: "public", ref: "pub" },
+  { key: "team", label: "团队空间", icon: "team", ref: null },
 ]
 
 const persistRailCollapsed = (): void => {
@@ -2483,6 +2532,8 @@ type QuickNavLink = {
   path: string
   /** 「公共资源」专用：空 path 走 `ref=pub`（回退 `prefer=public_root`），只取平台公共根。 */
   preferPublic?: boolean
+  /** 「团队空间」专用：显示有几个空间，让用户知道点进去还有别的可选。 */
+  count?: number
   active?: boolean
 }
 
@@ -2499,13 +2550,27 @@ const quickNavLinks = computed<QuickNavLink[]>(() => {
     if (target === "mine/.trash") return ref === target || ref.startsWith(`${target}/`)
     return ref === target
   }
-  return [
+  const links: QuickNavLink[] = [
     { key: "home", label: "我的目录", ref: "mine", path: root },
     { key: "docs", label: "我的文档", ref: "mine/docs", path: `${root}/docs` },
     { key: "uploads", label: "上传目录", ref: "mine/uploads", path: `${root}/uploads` },
     { key: "trash", label: "回收站", ref: "mine/.trash", path: `${root}/.trash` },
     { key: "public", label: "公共资源", path: "", preferPublic: true },
-  ].map((link) => ({
+  ]
+  // 团队空间：有空间时才出现（没有就是噪音，左栏那一组也只在有内容时才有意义）。
+  // 有多个空间时这一个 chip 只能指向其中之一，所以带计数——让用户知道「还有别的，
+  // 左栏可切」，而不是以为只有这一个。目标优先取当前所在空间，其次第一个。
+  const space = teamSpaces.value.find((item) => item.id === activeSpaceId.value) ?? teamSpaces.value[0]
+  if (space) {
+    links.push({
+      key: "team",
+      label: "团队空间",
+      ref: `team/${space.id}`,
+      path: teamRootFor(space),
+      count: teamSpaces.value.length,
+    })
+  }
+  return links.map((link) => ({
     ...link,
     active:
       searchMode.value !== "all" &&
@@ -3128,6 +3193,53 @@ interface GrantTarget {
 }
 
 const grantTarget = ref<GrantTarget | null>(null)
+/**
+ * 历史版本抽屉的目标（打开时冻结）。
+ *
+ * 与 `grantTarget` 同理：抽屉开着时用户可能导航到别处，实时值早已换人，
+ * 用实时值去取历史会展示成另一个文件的历史。
+ */
+const versionTarget = ref<{ path: string; name: string; canRestore: boolean } | null>(null)
+const versionDrawerOpen = ref(false)
+
+/**
+ * 打开历史版本抽屉。
+ *
+ * 只对团队空间文件有效——私有工作区没有版本机制（后端会返回 400），所以菜单里
+ * 也只在团队条目上出现这一项。
+ */
+function openVersionDrawer(item: FsItem) {
+  if (!item.team_space_id || item.is_dir) return
+  versionTarget.value = {
+    path: item.path,
+    name: item.name,
+    // 回滚是一次覆盖写：只读成员能看历史，但不该看到回滚按钮（后端也会拦）
+    canRestore: item.my_permission === "write",
+  }
+  versionDrawerOpen.value = true
+}
+
+function closeVersionDrawer() {
+  versionDrawerOpen.value = false
+  versionTarget.value = null
+}
+
+/** 回滚后文件大小/修改时间都变了，重拉当前目录。 */
+async function onVersionRestored() {
+  // 回滚改了文件内容：刷新当前目录（含用量，让统计跟着变）
+  await refreshCurrentViewAsync()
+  showToast("已回滚到所选版本（回滚前的内容也保留了，可再退回）", "success")
+}
+/**
+ * 抽屉展示用的空间对象（统计与负责人）。
+ *
+ * 与 `grantTarget` 分开：`grantTarget` 是**写入目标**的冻结快照（换空间绝不能让保存落到
+ * 别处），而统计与负责人是**只读展示**，跟着列表刷新更新才对（刚指派完负责人就应显示新人）。
+ * 空间被删 / 不在列表里时返回 null，抽屉回落成 0 / 未指派。
+ */
+const grantTargetSpace = computed<TeamSpace | null>(() =>
+  teamSpaces.value.find((item) => item.id === grantTarget.value?.spaceId) || null,
+)
 /** 授权抽屉开关；只由 `openGrantDrawer` / `openGrantDrawerFor` 打开。 */
 const grantDrawerOpen = ref(false)
 
@@ -3192,6 +3304,17 @@ const onGrantsSaved = () => {
 }
 
 /** 抽屉把保存失败抛上来：关掉抽屉后用户仍能看到失败原因，不会以为已经保存成功。 */
+/**
+ * 指派负责人后重拉空间列表。
+ *
+ * 所有权一变，`can_manage` / `is_owner` / 负责人名都会变；不重拉的话左栏还挂着旧名字，
+ * 而当前页面的管理入口仍按旧权限显示。
+ */
+const onOwnerChanged = async () => {
+  await loadTeamSpaces()
+  showToast("已变更空间负责人", "success")
+}
+
 const onGrantSaveFailed = (message: string) => {
   showToast(message || "授权保存失败，请稍后重试", "error")
 }
@@ -3217,11 +3340,32 @@ async function handleSpaceAction(space: TeamSpace, action: TeamSpaceAction) {
     openGrantDrawerFor(space, "")
     return
   }
+  if (action === "properties") {
+    openSpaceInfo(space)
+    return
+  }
   if (action === "rename") {
     openRenameSpace(space)
     return
   }
   askDeleteSpace(space)
+}
+
+/**
+ * 属性详情：展示归属 / 统计 / 全空间授权名单。
+ *
+ * 只给能管理这个空间的人看——名单本身说明「谁能看到什么」，是管理信息。
+ * 组件侧菜单已按 `can_manage` 收敛，这里再兜一道（快捷入口/脚本调用不该绕过）。
+ */
+const infoSpaceTarget = ref<TeamSpace | null>(null)
+
+const openSpaceInfo = (space: TeamSpace) => {
+  if (!space.can_manage) return
+  infoSpaceTarget.value = space
+}
+
+const closeSpaceInfo = () => {
+  infoSpaceTarget.value = null
 }
 
 const renameSpaceTarget = ref<TeamSpace | null>(null)
@@ -4066,21 +4210,21 @@ const buildContextEntriesForItem = (item: FsItem): ManageRowActionEntry[] => {
   for (const entry of base) {
     result.push(entry)
     if (entry.key === "open-dir" && item.is_dir && !inTrash.value && !isTrashRootItem(item)) {
-      result.push({ key: "download-zip", label: "打包下载", icon: "📦" })
+      result.push({ key: "download-zip", label: "打包下载", icon: "download-zip" })
     }
     if (entry.key === "copy-and-share" && !item.is_dir) {
-      result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "📥" })
+      result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "copy-to-workspace" })
     }
     // 团队文件（只读或可写）都有这一项：右键菜单原先只有行内 ⋯ 才有出口，
     // 只读文件在右键里既不能改名也不能分享，等于没有「把内容拿走」的路。
     if (entry.key === "share" && item.team_space_id && !item.is_dir && !inTrash.value) {
-      result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "📥" })
+      result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "copy-to-workspace" })
     }
     if (entry.key === "copy-path" && !item.is_dir && !inTrash.value) {
-      result.push({ key: "ask-ai", label: "用 AI 分析", icon: "✨" })
+      result.push({ key: "ask-ai", label: "用 AI 分析", icon: "ask-ai" })
     }
     if (entry.key === "rename" && canMove) {
-      result.push({ key: "move", label: "移动到…", icon: "📁" })
+      result.push({ key: "move", label: "移动到…", icon: "move" })
     }
   }
   return result
@@ -4094,13 +4238,13 @@ const contextMenuEntries = computed<ManageRowActionEntry[]>(() => {
   const emptyEntries: ManageRowActionEntry[] = []
   if (canCreateHere.value) {
     emptyEntries.push(
-      { key: "create-dir", label: "新建文件夹", icon: "📁" },
-      { key: "create-file", label: "新建文件", icon: "📄" },
-      { key: "upload", label: "上传文件到此目录", icon: "⬆️" },
+      { key: "create-dir", label: "新建文件夹", icon: "create-dir" },
+      { key: "create-file", label: "新建文件", icon: "create-file" },
+      { key: "upload", label: "上传文件到此目录", icon: "upload" },
     )
   }
   if (inTrash.value) {
-    emptyEntries.push({ key: "empty-trash", label: "清空回收站", icon: "🗑️", danger: true })
+    emptyEntries.push({ key: "empty-trash", label: "清空回收站", icon: "empty-trash", danger: true })
   }
   return emptyEntries
 })
@@ -4567,7 +4711,13 @@ const handleAskAi = (item: FsItem) => {
     root && isWithinDirectory(norm, root)
       ? `/workspace/${norm.slice(root.length).replace(/^\/+/, "")}`
       : item.path
-  const scopeNote = item.team_space_id ? "（团队空间，只读）" : ""
+  // 团队文件按 `my_permission` 说明可写性：AI 现在能写团队空间，
+  // 一律写「只读」会让模型以为改不了、只给建议不动手（或反过来越权尝试）。
+  const scopeNote = !item.team_space_id
+    ? ""
+    : item.my_permission === "write"
+      ? "（团队空间，我可编辑）"
+      : "（团队空间，我只读）"
   const prompt = `请帮我读取并分析工作空间里的文件「${displayFileName(item.name)}」${scopeNote}（路径：${logicalPath}），总结核心内容与关键结论。`
   // 用 fill（填进输入框、由用户回车发送）而不是 send：send 会把「发送」固定在挂件刚握手
   // 结束的那一瞬间，这一轮的 SSE 只要被紧随其后的会话重置打断，用户看到的就是「问题已发出

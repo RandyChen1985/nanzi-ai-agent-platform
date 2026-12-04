@@ -3,6 +3,7 @@ import errno
 import fnmatch
 import json
 import logging
+import base64
 import os
 import re
 import shutil
@@ -999,6 +1000,35 @@ class FileWriteResponse(BaseModel):
     mtime: float = Field(..., description="写入后修改时间戳")
 
 
+class VersionItem(BaseModel):
+    """团队文件的一个历史版本（覆盖写之前自动留下的副本）。"""
+
+    version_id: str = Field(..., description="版本标识（回滚/预览时原样传回）")
+    stamp: str = Field(..., description="备份时间戳，如 20261204-153012")
+    size: int = Field(..., description="该版本大小（字节）")
+    mtime: float = Field(..., description="备份时间戳（秒）")
+    is_latest: bool = Field(False, description="是否是最近一次覆盖前的版本")
+
+
+class VersionListResponse(BaseModel):
+    path: str = Field(..., description="文件绝对路径")
+    versions: List[VersionItem] = Field(default_factory=list)
+
+
+class VersionRestoreRequest(BaseModel):
+    path: str = Field(..., description="文件绝对路径（须在团队空间内）")
+    version_id: str = Field(..., min_length=1, description="要回滚到的版本标识")
+
+
+class VersionRestoreResponse(BaseModel):
+    path: str
+    version_id: str
+    size: int
+    backup_of_previous: Optional[str] = Field(
+        None, description="回滚前的当前内容被另存成的版本标识（可再回滚回去）"
+    )
+
+
 class CopyToWorkspaceRequest(BaseModel):
     source_path: Optional[str] = Field(
         None, description="要复制的文件绝对路径（本人可读即可，含公共只读目录）；与 source_ref 二选一"
@@ -1286,6 +1316,21 @@ async def write_file(
     if len(encoded) > MAX_WRITE_BYTES:
         raise HTTPException(status_code=400, detail="文件内容过大，超过写入上限。")
 
+    # 团队空间：覆盖写会永久丢掉旧内容（回收站只兜住「删除」）。与 AI 侧同口径，
+    # 覆盖前留一份历史到 `.versions`；备份失败就放弃写入（fail-closed）。
+    if is_team_fs_path(writable_path):
+        from app.utils.fs_versions import VersionsPathError, backup_team_file_before_overwrite
+
+        try:
+            backup_team_file_before_overwrite(writable_path)
+        except VersionsPathError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"无法保留覆盖前的历史副本，已放弃本次写入: {exc}",
+            ) from exc
+
     try:
         with open(writable_path, "w", encoding="utf-8", newline="") as handle:
             handle.write(body.content)
@@ -1299,6 +1344,143 @@ async def write_file(
             path=writable_path,
             size=stat.st_size,
             mtime=stat.st_mtime,
+        )
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 团队文件的历史版本
+#
+# 覆盖写前会自动把旧内容留在 `<space>/.versions/`（见 `app/utils/fs_versions.py`）。
+# 没有读取入口的话，这份副本等于不存在——出事时只能让运维进机器捞文件。
+#
+# 权限口径：
+# - 列出 / 预览：能**读**这个文件就行（read 或 write）；
+# - 回滚：需要**写**权限（回滚就是一次覆盖写）；
+# - 非团队路径一律 400：私有工作区没有版本机制，别让前端以为「没历史」是 bug。
+# --------------------------------------------------------------------------- #
+
+
+def _require_team_version_target(
+    path: Optional[str], user_info: Dict[str, Any], *, need_write: bool
+) -> str:
+    """校验路径是团队文件且当前用户有相应权限，返回规范化路径。"""
+    if not path:
+        raise HTTPException(status_code=400, detail="缺少 path 参数。")
+    normalized = assert_path_allowed(path, user_info)
+    if not is_team_fs_path(normalized):
+        raise HTTPException(
+            status_code=400, detail="只有团队空间内的文件才有历史版本。"
+        )
+    permission = team_path_permission(normalized, user_info)
+    if need_write:
+        if permission != "write":
+            raise HTTPException(
+                status_code=403, detail="回滚需要该目录的可编辑权限（你当前是只读或未授权）。"
+            )
+    elif permission not in {"read", "write"}:
+        raise HTTPException(status_code=403, detail="无权查看该团队空间文件的版本历史。")
+    return normalized
+
+
+@router.get(
+    "/versions",
+    response_model=StandardResponse[VersionListResponse],
+    summary="列出团队文件的历史版本",
+    description=(
+        "返回覆盖写之前自动留下的旧版本（新 → 旧）。非团队空间文件没有版本机制，会返回 400。"
+        "版本数量有上限（同一文件最多 20 份），超出时最早的已被清理。"
+    ),
+)
+async def list_file_versions(
+    path: Optional[str] = Query(None, description="文件绝对路径（须在团队空间内）"),
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    from app.utils.fs_versions import list_file_versions as _list
+
+    normalized = _require_team_version_target(path, user_info, need_write=False)
+    raw = _list(normalized)
+    versions = [
+        VersionItem(
+            version_id=str(item["version_id"]),
+            stamp=str(item["stamp"]),
+            size=int(item["size"]),
+            mtime=float(item["mtime"]),
+            is_latest=(index == 0),
+        )
+        for index, item in enumerate(raw)
+    ]
+    return StandardResponse(
+        data=VersionListResponse(path=normalized, versions=versions)
+    )
+
+
+@router.get(
+    "/versions/preview",
+    summary="预览团队文件的某个历史版本",
+    description=(
+        "返回该版本的内容。文本类文件按 UTF-8 文本返回（`kind=text`），"
+        "其它类型返回 base64（`kind=binary`），避免把二进制塞进 JSON 字符串。"
+    ),
+)
+async def preview_file_version(
+    path: Optional[str] = Query(None, description="文件绝对路径（须在团队空间内）"),
+    version_id: str = Query(..., description="版本标识，来自 /versions"),
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    from app.utils.fs_versions import VersionsPathError
+    from app.utils.fs_versions import read_file_version as _read
+
+    normalized = _require_team_version_target(path, user_info, need_write=False)
+    try:
+        payload = _read(normalized, version_id)
+    except VersionsPathError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if len(payload) > MAX_WRITE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"该版本过大（>{MAX_WRITE_BYTES // 1024}KB），请下载后查看。",
+        )
+    try:
+        text = payload.decode("utf-8")
+        data: Dict[str, Any] = {"kind": "text", "content": text}
+    except UnicodeDecodeError:
+        data = {
+            "kind": "binary",
+            "content": base64.b64encode(payload).decode("ascii"),
+        }
+    data.update({"path": normalized, "version_id": version_id, "size": len(payload)})
+    return StandardResponse(data=data)
+
+
+@router.post(
+    "/versions/restore",
+    response_model=StandardResponse[VersionRestoreResponse],
+    summary="把团队文件回滚到某个历史版本",
+    description=(
+        "回滚本身也是一次覆盖写，**回滚前的当前内容会被再次备份**——所以点错了还能退回来。"
+        "需要该目录的可编辑权限。"
+    ),
+)
+async def restore_file_version(
+    body: VersionRestoreRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    from app.utils.fs_versions import VersionsPathError
+    from app.utils.fs_versions import restore_file_version as _restore
+
+    normalized = _require_team_version_target(body.path, user_info, need_write=True)
+    try:
+        result = _restore(normalized, body.version_id)
+    except VersionsPathError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _invalidate_usage_cache(normalized)
+    return StandardResponse(
+        data=VersionRestoreResponse(
+            path=str(result["path"]),
+            version_id=str(result["version_id"]),
+            size=int(result["size"]),
+            backup_of_previous=result.get("backup_of_previous"),
         )
     )
 
@@ -1711,6 +1893,12 @@ def _is_protected_root_entry(norm_path: str, user_info: Dict[str, Any]) -> bool:
     # 团队空间根（`<data>/team/<slug>`）本身不可删改：它是 slug 与所有授权的锚点，
     # 且删除会把它自己挪进自己的 `.trash`（必然失败），只能由空间管理侧处理停用。
     if parent == canonical_fs_path(get_team_root()):
+        return True
+    # 团队空间的历史副本目录 `.versions` 不可删改：它是覆盖写的唯一回滚来源，
+    # 允许删除/重命名等于把回滚能力一起删掉（且模型完全可能"清理目录"时顺手删它）。
+    from app.utils.fs_versions import is_versions_path
+
+    if is_versions_path(norm_path):
         return True
 
     private_root = get_user_private_workspace_root(user_info)

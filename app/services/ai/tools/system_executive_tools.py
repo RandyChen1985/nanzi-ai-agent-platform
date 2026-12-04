@@ -1076,15 +1076,31 @@ async def write_file(
             )
         abs_path = validate_safe_path(path)
 
-        # 团队空间一期只读（规格 §3 / §7：「AI 写入团队空间」是明确的非目标）。
-        # `validate_safe_path` 只做可见性判定，读授权也能过；不在这里拦，
-        # 只读成员的 Agent 就能改写/新建团队文件（write_file 是真落盘）。
-        from app.utils.fs_access import is_team_fs_path
+        # 团队空间：`validate_safe_path` 只做**可见性**判定（读授权也能过），
+        # 写不写必须另判 `write` 权限——否则只读成员的 Agent 就能改写团队文件。
+        # 私有工作区不在这里判（沿用既有行为，由 validate_safe_path + 上层约束保证）。
+        from app.utils.fs_access import is_runtime_path_writable, is_team_fs_path
 
+        backup_note = ""
         if is_team_fs_path(abs_path):
-            raise ValueError(
-                f"安全拦截：团队空间一期只读，AI 不能写入团队空间文件（{path}）"
-            )
+            user_info = _resolve_path_access_user_info()
+            if not is_runtime_path_writable(abs_path, user_info):
+                raise ValueError(
+                    f"安全拦截：你在团队空间里对 {path} 没有可编辑权限（只有只读，或未授权该目录）"
+                )
+            # 覆盖写会永久丢掉旧内容（回收站只兜住「删除」）。团队资料影响的是整个团队，
+            # 所以覆盖前先留一份历史；备份失败就**放弃这次写入**（fail-closed）——
+            # 宁可让一次写入失败，也不要留下无法回滚的覆盖。
+            from app.utils.fs_versions import backup_team_file_before_overwrite
+
+            try:
+                backup_path = backup_team_file_before_overwrite(abs_path)
+            except Exception as exc:
+                raise ValueError(
+                    f"写入团队空间失败：无法保留覆盖前的历史副本（{exc}），已放弃本次写入"
+                ) from exc
+            if backup_path:
+                backup_note = f"（已保留覆盖前的历史副本：{os.path.basename(backup_path)}）"
 
         # 自动创建父级目录
         dir_name = os.path.dirname(abs_path)
@@ -1095,7 +1111,7 @@ async def write_file(
             f.write(content)
 
         size = len(content.encode("utf-8"))
-        base_msg = f"物理写入成功！路径：{path}，写入大小：{size} 字节。"
+        base_msg = f"物理写入成功！路径：{path}，写入大小：{size} 字节。{backup_note}"
 
         if not save_artifact:
             return base_msg

@@ -31,8 +31,9 @@ def test_share_key_is_declared_and_used_in_both_scenes():
     source = _read("frontend/src/utils/workspaceActionEntries.ts")
     assert "| 'share'" in source
     assert "| 'copy-and-share'" in source
-    assert source.count("entry('share', '分享文件', '🔗')") == 1
-    assert source.count("entry('copy-and-share', '复制并分享', '🔗')") == 1
+    # 图标已是语义名（SVG），不再是 emoji 🔗 —— 两个动作的图标名正好与各自 key 同名
+    assert source.count("entry('share', '分享文件', 'share')") == 1
+    assert source.count("entry('copy-and-share', '复制并分享', 'copy-and-share')") == 1
 
     # 公共项不能再出现「直接分享」：那正是这次要修掉的失败路径
     public_start = source.index("if (scene === 'public-item') {")
@@ -61,7 +62,7 @@ def test_directory_has_no_share():
     """目录不分享：当前只做单文件，目录要打包下载，是另一件事。"""
     source = _read("frontend/src/utils/workspaceActionEntries.ts")
     # 只看 regular-item 分支里的目录返回块：切到 public-item 会把它的文件分支一起框进来
-    start = source.index("if (isDir) {\n    return [\n      entry('open-dir', '打开目录', '📂'),")
+    start = source.index("if (isDir) {\n    return [\n      entry('open-dir', '打开目录', 'open-dir'),")
     # 切到目录 return 块的收尾，而不是「下一个变量声明」：文件分支前面会先算
     # `shareable`（判断归属），用变量名当边界会把文件分支的 share 一起框进来。
     end = source.index("\n    ]\n  }", start)

@@ -60,6 +60,47 @@ def max_permission(left: str | None, right: str | None) -> str | None:
     return left if _RANK.get(left, 0) >= _RANK.get(right, 0) else right
 
 
+def normalize_dept_path(raw: str | None) -> str:
+    """部门物化路径的**唯一比较口径**：统一补尾斜杠，根级一律归为 `/`。
+
+    为什么必须自己补：`compute_department_path()` 生成的路径确实带尾斜杠
+    （`/1/7/`），但那只是**当前写入口**的保证。历史数据、手工 SQL、外部同步过来的
+    部门行都可能是 `/1/7`（缺尾斜杠）或列默认值 `/`。判定若直接 `startswith`：
+
+    - `/1/7` 会把 `/1/70/` 当成自己的下级（越权授权给错部门）；
+    - `/`（默认值）会让 `startswith("/")` 命中**所有**部门（等于全平台授权）。
+
+    所以比较前两侧都过这个函数，把「格式」问题挡在匹配之外。
+    """
+    text = str(raw or "").strip()
+    if not text or text == "/":
+        return "/"
+    parts = [part for part in text.split("/") if part]
+    if not parts:
+        return "/"
+    return "/" + "/".join(parts) + "/"
+
+
+def dept_path_covers(prefix: str | None, target: str | None) -> bool:
+    """`prefix` 部门是否覆盖 `target` 部门（`prefix == target` 也算覆盖）。
+
+    两侧都先规范化，因此结果与历史数据是否带尾斜杠无关：
+    `normalize_dept_path("/1/7")` 覆盖 `normalize_dept_path("/1/7/23")`，
+    但 `/1/7` **不**覆盖 `/1/70/`（那是另一个部门）。
+    """
+    normalized_prefix = normalize_dept_path(prefix)
+    normalized_target = normalize_dept_path(target)
+    if normalized_target == "/":
+        return False
+    if normalized_prefix == "/":
+        # 根级前缀不是合法授权目标：它会覆盖所有部门，等于全平台可见。
+        # 判定侧一律不认，宁可不授权也不误授权（脏数据必须靠维护脚本修，不能靠匹配兜）。
+        return False
+    return normalized_target == normalized_prefix or normalized_target.startswith(
+        normalized_prefix
+    )
+
+
 def _grant_matches(
     grant: Mapping[str, Any],
     *,
@@ -79,10 +120,13 @@ def _grant_matches(
         target_path = dept_path_by_id.get(target_id)
         if not target_path:
             return False
-        if not grant.get("include_children"):
-            return any(path == target_path for path in dept_paths)
-        # 部门 path 形如 /1/7/，末尾带斜杠，所以前缀匹配天然含下级
-        return any(path.startswith(target_path) for path in dept_paths)
+        # 走规范化比较而不是裸 `startswith`：后者依赖「路径一定带尾斜杠」这个
+        # **写入口的假设**，历史脏数据会让 `/1/7` 误命中 `/1/70/`、根默认值 `/`
+        # 命中所有部门。规范化之后比较结果与格式无关。
+        if grant.get("include_children"):
+            return any(dept_path_covers(target_path, path) for path in dept_paths)
+        normalized_target = normalize_dept_path(target_path)
+        return any(normalize_dept_path(path) == normalized_target for path in dept_paths)
     return False
 
 

@@ -62,6 +62,65 @@
       </header>
 
       <div class="flex-1 overflow-auto px-4 py-3 text-[12.5px] text-gray-700 dark:text-gray-200">
+        <!-- 空间概况：成员数 / 用量 / 文件数。这三项此前只有接口没有界面，
+             用户看不到「几个人在用、占了多少盘」，也无从判断该不该清理。 -->
+        <div
+          class="mb-3 rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2 dark:border-gray-700 dark:bg-gray-800/40"
+        >
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-gray-600 dark:text-gray-300">
+            <span>成员 <b class="text-gray-900 dark:text-gray-100">{{ memberCount }}</b> 人</span>
+            <span class="text-gray-300 dark:text-gray-600">·</span>
+            <span>用量 <b class="text-gray-900 dark:text-gray-100">{{ formatBytes(usageBytes) }}</b></span>
+            <span class="text-gray-300 dark:text-gray-600">·</span>
+            <span><b class="text-gray-900 dark:text-gray-100">{{ fileCount }}</b> 个文件</span>
+          </div>
+          <div class="mt-1.5 flex items-center gap-2 text-[11.5px]">
+            <span class="text-gray-500 dark:text-gray-400">空间负责人</span>
+            <span
+              class="font-semibold"
+              :class="ownerName ? 'text-gray-900 dark:text-gray-100' : 'text-amber-600 dark:text-amber-400'"
+              :title="ownerTitle"
+            >{{ ownerLabel }}</span>
+            <button
+              v-if="canAssignOwner"
+              type="button"
+              class="ml-auto rounded-md border border-gray-300 px-1.5 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/5 dark:border-gray-600"
+              @click="startOwnerPick"
+            >{{ ownerPicking ? '取消' : '变更' }}</button>
+          </div>
+          <!-- 变更负责人：复用授权候选接口的成员搜索，不新造一套选人器 -->
+          <div v-if="ownerPicking" class="mt-2 flex items-center gap-1.5">
+            <input
+              v-model="ownerKeyword"
+              type="search"
+              placeholder="输入账号名或姓名（至少 2 个字符）"
+              class="min-w-0 flex-1 rounded-md border border-gray-300 px-2 py-1 text-[11.5px] dark:border-gray-600 dark:bg-gray-800"
+              @input="onOwnerKeywordInput"
+            />
+            <span v-if="ownerAssigning" class="shrink-0 text-[11px] text-gray-400">指派中…</span>
+          </div>
+          <p v-if="ownerPicking && ownerKeyword.trim().length > 0 && ownerKeyword.trim().length < 2" class="mt-1 text-[11px] text-gray-400">
+            再输入 1 个字符开始搜索
+          </p>
+          <div v-if="ownerPicking && ownerOptions.length" class="mt-1 max-h-40 overflow-auto rounded-lg border border-gray-200 dark:border-gray-700">
+            <button
+              v-for="candidate in ownerOptions"
+              :key="candidate.id"
+              type="button"
+              class="flex w-full items-center gap-2 border-b border-gray-100 px-2 py-1.5 text-left text-[11.5px] last:border-b-0 hover:bg-gray-50 dark:border-gray-800 dark:hover:bg-gray-800"
+              :disabled="ownerAssigning"
+              @click="assignOwner(candidate)"
+            >
+              <span class="min-w-0 flex-1 truncate">{{ candidate.name }}</span>
+              <span class="shrink-0 text-[10.5px] text-gray-400">{{ candidate.user_name }}</span>
+            </button>
+          </div>
+          <p v-else-if="ownerPicking && ownerSearched" class="mt-1 text-[11px] text-gray-400">
+            没有匹配的成员
+          </p>
+          <p v-if="ownerError" class="mt-1 text-[11px] text-red-600 dark:text-red-400">{{ ownerError }}</p>
+        </div>
+
         <!-- 加载 / 保存失败：只能留在抽屉里说清楚，别让空名单看起来像「这个目录没授权」 -->
         <p
           v-if="errorText"
@@ -326,7 +385,9 @@ import {
   fetchEffective,
   getGrantCandidates,
   saveGrants,
+  updateTeamSpace,
   type EffectiveEntry,
+  type GrantCandidateUser,
   type GrantCandidates,
   type GrantItem,
   type TeamPermission,
@@ -344,6 +405,19 @@ const props = defineProps<{
   spaceName: string
   /** 相对空间根的目录路径；空串 = 空间根。`null` 表示页面没给出有效目标（不可保存）。 */
   relPath: string | null
+  /**
+   * 空间统计（成员数 / 用量 / 文件数）与负责人信息。
+   *
+   * 只读展示，**不参与写入目标**（写入目标仍是 spaceId + relPath 的冻结快照），
+   * 所以可以安全地随列表刷新而更新。
+   */
+  memberCount?: number
+  usageBytes?: number
+  fileCount?: number
+  ownerUserId?: number
+  ownerUserName?: string | null
+  /** 能否变更所有者（后端下发的 `can_assign_owner`，仅平台管理员为真）。 */
+  canAssignOwner?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -351,6 +425,8 @@ const emit = defineEmits<{
   (e: 'saved'): void
   /** 保存失败：页面据此 toast，避免用户关掉抽屉后才「感觉哪里不对」。 */
   (e: 'save-failed', message: string): void
+  /** 所有者已变更：页面据此重拉空间列表（左栏名字与 can_manage 都要跟着变）。 */
+  (e: 'owner-changed'): void
 }>()
 
 type GrantTargetType = 'user' | 'dept' | 'role'
@@ -365,6 +441,112 @@ type GrantTargetType = 'user' | 'dept' | 'role'
 interface DirectGrant extends GrantItem {
   include_children: boolean
   target_name: string | null
+}
+
+/* ---------------- 空间概况与负责人 ---------------- */
+
+/** 无主（0）与「账号已删除」要分开说：前者可指派，后者要先知道人没了。 */
+const ownerName = computed(() => String(props.ownerUserName || '').trim())
+const ownerLabel = computed(() => {
+  if (ownerName.value) return ownerName.value
+  if (!props.ownerUserId) return '未指派（无主）'
+  return `用户#${props.ownerUserId}（已删除）`
+})
+const ownerTitle = computed(() => {
+  if (ownerName.value) return '空间负责人可以改授权、还原团队回收站、改名与删除空间'
+  if (!props.ownerUserId) {
+    return '原所有者账号已不存在，空间处于无主状态；管理员可指派新负责人'
+  }
+  return '所有者账号已被删除；空间处于无主状态，管理员可指派新负责人'
+})
+
+const ownerPicking = ref(false)
+const ownerKeyword = ref('')
+const ownerOptions = ref<GrantCandidateUser[]>([])
+const ownerSearched = ref(false)
+const ownerAssigning = ref(false)
+const ownerError = ref('')
+let ownerSearchTimer: ReturnType<typeof setTimeout> | null = null
+
+function formatBytes(bytes: number | undefined): string {
+  const value = Number(bytes ?? 0)
+  if (!Number.isFinite(value) || value <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let size = value
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit += 1
+  }
+  return `${unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`
+}
+
+function resetOwnerPicker(): void {
+  ownerPicking.value = false
+  ownerKeyword.value = ''
+  ownerOptions.value = []
+  ownerSearched.value = false
+  ownerAssigning.value = false
+  ownerError.value = ''
+  if (ownerSearchTimer) {
+    clearTimeout(ownerSearchTimer)
+    ownerSearchTimer = null
+  }
+}
+
+function startOwnerPick(): void {
+  if (ownerPicking.value) {
+    resetOwnerPicker()
+    return
+  }
+  resetOwnerPicker()
+  ownerPicking.value = true
+}
+
+/** 与授权候选同一口径：后端要求 q >= 2 且前缀匹配，少于 2 字符不发请求。 */
+function onOwnerKeywordInput(): void {
+  ownerError.value = ''
+  ownerSearched.value = false
+  if (ownerSearchTimer) clearTimeout(ownerSearchTimer)
+  const keyword = ownerKeyword.value.trim()
+  if (keyword.length < 2) {
+    ownerOptions.value = []
+    return
+  }
+  ownerSearchTimer = setTimeout(() => {
+    void searchOwnerCandidates(keyword)
+  }, 250)
+}
+
+async function searchOwnerCandidates(keyword: string): Promise<void> {
+  if (!props.spaceId) return
+  try {
+    const result = await getGrantCandidates(props.spaceId, keyword)
+    // 关键词已经变了就丢弃过期响应
+    if (ownerKeyword.value.trim() !== keyword) return
+    ownerOptions.value = result.users.slice(0, 8)
+    ownerSearched.value = true
+  } catch {
+    ownerOptions.value = []
+    ownerSearched.value = true
+    ownerError.value = '搜索成员失败，请稍后重试'
+  }
+}
+
+async function assignOwner(candidate: GrantCandidateUser): Promise<void> {
+  if (!props.spaceId || ownerAssigning.value) return
+  ownerAssigning.value = true
+  ownerError.value = ''
+  try {
+    await updateTeamSpace(props.spaceId, { owner_user_id: candidate.id })
+    resetOwnerPicker()
+    // 页面重拉列表后 props.ownerUserName 会更新成新人；emit 让左栏与 can_manage 同步
+    emit('owner-changed')
+  } catch (err: any) {
+    ownerError.value = err?.response?.data?.detail || '指派负责人失败，请稍后重试'
+  } finally {
+    ownerAssigning.value = false
+  }
 }
 
 const direct = ref<DirectGrant[]>([])
@@ -582,6 +764,8 @@ const { confirm } = useConfirm()
  * 而「丢弃改动」恰恰是最需要让用户看清楚的地方。
  */
 async function requestClose() {
+  // 选人器是瞬时状态：关掉抽屉时清干净，否则下次打开还挂着上次的关键词与结果
+  resetOwnerPicker()
   if (!props.open || closing.value || saving.value) return
   if (!dirty.value) {
     emit('close')
