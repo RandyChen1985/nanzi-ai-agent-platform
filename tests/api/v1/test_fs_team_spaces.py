@@ -1,0 +1,589 @@
+"""团队空间 CRUD：建空间 = 建目录 + 写记录，列表只返回当前用户有权限的空间。
+
+`db_session` 连的是真实开发库（见 conftest 护栏），所以本文件造的数据全部收在
+`pytest-team-*` 命名空间，以及「本文件亲手创建过的 space id」注册表里；清理一律带
+WHERE，既不清空整表，也不按 owner 批量删（测试账号名下可能有真实空间）。
+"""
+import os
+import uuid
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, or_, select
+
+from app.main import app
+from app.models.fs_share import SPACE_STATUS_ENABLED, FsShareGrant, FsShareSpace
+from app.services.auth_service import AuthService
+from app.services.fs_share_access import invalidate_acl_snapshot
+from app.utils.fs_access import get_team_root
+
+pytestmark = pytest.mark.asyncio
+
+SLUG_PREFIX = "pytest-team-"
+
+# 软删除把空间目录整体移进 `<team>/.deleted/<slug>-<epoch>`（绝不 rmtree），
+# 清理时只碰本文件命名空间下自己造的那些目录。
+DELETED_DIR_NAME = ".deleted"
+FOREIGN_OWNER_ID = 999999
+
+# 自动生成的 slug 是 `space-<8位hex>`，靠前缀收不到；只能按创建时拿到的 id 精确回收。
+# 用「本文件注册表」而不是按 owner 删，避免误删测试账号名下真实空间。
+_created_ids: list[str] = []
+_created_slugs: list[str] = []
+
+
+def _remember(space: dict) -> dict:
+    """登记本用例创建的空间；在断言之前调用，断言失败也还能被收尾清掉。"""
+    _created_ids.append(space["id"])
+    _created_slugs.append(space["slug"])
+    return space
+
+
+async def _purge(db_session) -> None:
+    """清掉本文件命名空间内的行（前置 + 收尾各一次），重复跑不会撞唯一键。"""
+    cond = FsShareSpace.slug.like(f"{SLUG_PREFIX}%")
+    if _created_ids:
+        cond = or_(cond, FsShareSpace.id.in_(list(_created_ids)))
+    slugs = (await db_session.execute(select(FsShareSpace.slug).where(cond))).scalars().all()
+    ids = (await db_session.execute(select(FsShareSpace.id).where(cond))).scalars().all()
+    if ids:
+        await db_session.execute(
+            delete(FsShareGrant).where(FsShareGrant.space_id.in_(ids))
+        )
+    await db_session.execute(delete(FsShareSpace).where(cond))
+    await db_session.commit()
+    _purge_dirs(set(slugs) | set(_created_slugs))
+
+
+def _purge_dirs(slugs) -> None:
+    """只删空目录；非空或不存在都静默跳过（rmdir 不会递归删别人的文件）。
+
+    软删除用例会把整个空间目录移到 `.deleted/<slug>-<epoch>`：这里按「本文件命名空间
+    的精确 slug + 后缀」逐个清理，绝不遍历删除 `.deleted` 下的其它目录；目录里先逐项
+    删（只删本文件写的文件），再 rmdir，不做递归删除。
+    """
+    team = get_team_root()
+    deleted_root = os.path.join(team, DELETED_DIR_NAME)
+    for slug in slugs:
+        try:
+            os.rmdir(os.path.join(team, slug))
+        except OSError:
+            pass
+        if not os.path.isdir(deleted_root):
+            continue
+        try:
+            names = os.listdir(deleted_root)
+        except OSError:
+            continue
+        for name in names:
+            if not name.startswith(f"{slug}-"):
+                continue
+            moved = os.path.join(deleted_root, name)
+            # 防御：只动 `.deleted` 的直接子目录，绝不顺着 path 跑到别处
+            if os.path.dirname(moved) != deleted_root or not os.path.isdir(moved):
+                continue
+            for entry_name in os.listdir(moved):
+                entry = os.path.join(moved, entry_name)
+                if os.path.dirname(entry) != moved:
+                    continue
+                try:
+                    if os.path.isdir(entry) and not os.path.islink(entry):
+                        os.rmdir(entry)
+                    else:
+                        os.remove(entry)
+                except OSError:
+                    pass
+            try:
+                os.rmdir(moved)
+            except OSError:
+                pass
+
+
+def _deleted_entries(slug: str) -> list[str]:
+    """`.deleted` 下属于该 slug 的目录（`<slug>-<epoch>`），按名字排序。"""
+    root = os.path.join(get_team_root(), DELETED_DIR_NAME)
+    if not os.path.isdir(root):
+        return []
+    found = []
+    for name in os.listdir(root):
+        if not name.startswith(f"{slug}-"):
+            continue
+        path = os.path.join(root, name)
+        if os.path.dirname(path) == root and os.path.isdir(path):
+            found.append(path)
+    return sorted(found)
+
+
+async def _space_status(db_session, space_id: str) -> int:
+    """读端点刚刚 commit 的状态：先结束测试 session 里可能开着的只读事务。
+
+    MySQL 默认 REPEATABLE READ，同一事务里重复读会拿到旧快照；端点用的是另一个
+    session，不回滚就读不到它提交的 status。
+    """
+    await db_session.rollback()
+    return int(
+        (
+            await db_session.execute(
+                select(FsShareSpace.status).where(FsShareSpace.id == space_id)
+            )
+        ).scalar_one()
+    )
+
+
+@pytest.fixture(autouse=True)
+async def _clean_team_spaces(db_session, valid_api_key):
+    info = await AuthService.verify_api_key(valid_api_key, db_session)
+    assert info, "测试 API Key 未通过校验（test_user 需要存在于开发库，由 conftest.seed_data 维护）"
+    # 认证层下发的字典用 `user_id`；老的 `id` 别名只在部分调用点存在。
+    user_id = int(info.get("user_id") or info.get("id"))
+
+    await _purge(db_session)
+    # 快照有 TTL 缓存：清理掉库里的行之后必须失效，否则断言读到上一轮的快照。
+    await invalidate_acl_snapshot([user_id])
+    _created_ids.clear()
+    _created_slugs.clear()
+    yield
+    await _purge(db_session)
+    _created_ids.clear()
+    _created_slugs.clear()
+    await invalidate_acl_snapshot([user_id])
+
+
+async def test_create_and_list_space(db_session, valid_api_key):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(
+            "/api/v1/chat/fs/team-spaces",
+            json={
+                "name": "财务共享",
+                "description": "季度报表与预算",
+                "slug": "pytest-team-finance",
+            },
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert created.status_code == 200, created.text
+        space = _remember(created.json()["data"])
+        assert space["name"] == "财务共享"
+        assert space["my_permission"] == "write"
+        assert os.path.isdir(os.path.join(get_team_root(), space["slug"]))
+
+        listed = await client.get(
+            "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": valid_api_key}
+        )
+        assert listed.status_code == 200
+        spaces = listed.json()["data"]["spaces"]
+        assert [item["id"] for item in spaces] == [space["id"]]
+
+
+async def test_slug_is_unique_and_ascii_safe(db_session, valid_api_key):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        first_resp = await client.post(
+            "/api/v1/chat/fs/team-spaces",
+            json={"name": "财务共享"},
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert first_resp.status_code == 200, first_resp.text
+        first = _remember(first_resp.json()["data"])
+        second_resp = await client.post(
+            "/api/v1/chat/fs/team-spaces",
+            json={"name": "财务共享"},
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert second_resp.status_code == 200, second_resp.text
+        second = _remember(second_resp.json()["data"])
+    assert first["slug"] != second["slug"]
+    assert first["slug"].isascii()
+
+
+async def test_patch_renames_without_touching_slug_or_directory(db_session, valid_api_key):
+    """改名只改展示名：slug 与磁盘目录冻结，否则所有旧路径与分享会一起失效。"""
+    import os
+
+    from app.utils.fs_access import get_team_root
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = (
+            await client.post(
+                "/api/v1/chat/fs/team-spaces",
+                json={"name": "临时空间", "slug": "pytest-team-rename"},
+                headers={"X-API-Key": valid_api_key},
+            )
+        ).json()["data"]
+
+        patched = await client.patch(
+            f"/api/v1/chat/fs/team-spaces/{created['id']}",
+            json={"name": "改名后的空间", "description": "新描述"},
+            headers={"X-API-Key": valid_api_key},
+        )
+    assert patched.status_code == 200, patched.text
+    data = patched.json()["data"]
+    assert data["name"] == "改名后的空间"
+    assert data["description"] == "新描述"
+    assert data["slug"] == "pytest-team-rename"
+    assert os.path.isdir(os.path.join(get_team_root(), "pytest-team-rename"))
+
+
+# --------------------------------------------------------------------------- #
+# 空间删除（软删除：status=0 + 目录移入 `.deleted/`，绝不真删文件）
+# --------------------------------------------------------------------------- #
+
+
+async def test_delete_space_hides_it_and_moves_directory(db_session, valid_api_key):
+    """owner 删除后：列表里消失、status=0、目录整体移进 `.deleted/` 且文件内容不丢。
+
+    「keep.txt 还在」这条断言是刻意的：实现如果退化成 rmtree，团队资料就找不回来了。
+    """
+    slug = "pytest-team-delete"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = _remember(
+            (
+                await client.post(
+                    "/api/v1/chat/fs/team-spaces",
+                    json={"name": "待删空间", "slug": slug},
+                    headers={"X-API-Key": valid_api_key},
+                )
+            ).json()["data"]
+        )
+        space_dir = os.path.join(get_team_root(), slug)
+        with open(os.path.join(space_dir, "keep.txt"), "w", encoding="utf-8") as fh:
+            fh.write("团队资料不能删")
+
+        deleted = await client.delete(
+            f"/api/v1/chat/fs/team-spaces/{created['id']}",
+            headers={"X-API-Key": valid_api_key},
+        )
+        listed = await client.get(
+            "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": valid_api_key}
+        )
+
+    assert deleted.status_code == 200, deleted.text
+    result = deleted.json()["data"]
+    assert result["id"] == created["id"]
+    assert result["slug"] == slug
+    assert result["deleted"] is True
+
+    # 停用即对所有人不可见：列表走 ACL 快照，快照只取启用空间
+    assert created["id"] not in [item["id"] for item in listed.json()["data"]["spaces"]]
+    assert await _space_status(db_session, created["id"]) == 0
+
+    # 原位置不再有目录；`.deleted/<slug>-<epoch>` 里能找到，且内容还在
+    assert not os.path.exists(space_dir)
+    moved = _deleted_entries(slug)
+    assert len(moved) == 1, moved
+    moved_file = os.path.join(moved[0], "keep.txt")
+    assert os.path.isfile(moved_file)
+    with open(moved_file, encoding="utf-8") as fh:
+        assert fh.read() == "团队资料不能删"
+
+
+async def test_delete_space_is_idempotent(db_session, valid_api_key):
+    """重复删除（目录已经移走）必须幂等成功，而不是 500。"""
+    slug = "pytest-team-delete-twice"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = _remember(
+            (
+                await client.post(
+                    "/api/v1/chat/fs/team-spaces",
+                    json={"name": "重复删除空间", "slug": slug},
+                    headers={"X-API-Key": valid_api_key},
+                )
+            ).json()["data"]
+        )
+        url = f"/api/v1/chat/fs/team-spaces/{created['id']}"
+        first = await client.delete(url, headers={"X-API-Key": valid_api_key})
+        second = await client.delete(url, headers={"X-API-Key": valid_api_key})
+
+    for resp in (first, second):
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"] == {
+            "id": created["id"],
+            "slug": slug,
+            "deleted": True,
+        }
+    assert await _space_status(db_session, created["id"]) == 0
+    # 第二次没有源目录可移，不该在 `.deleted` 里多出一份
+    assert len(_deleted_entries(slug)) == 1
+
+
+async def test_delete_space_requires_owner_or_admin(db_session, valid_api_key):
+    """非所有者 / 非平台管理员删除：403，且空间状态与目录都不动。"""
+    slug = "pytest-team-delete-foreign"
+    foreign = FsShareSpace(
+        id=str(uuid.uuid4()),
+        slug=slug,
+        name="他人空间",
+        owner_user_id=FOREIGN_OWNER_ID,
+        status=SPACE_STATUS_ENABLED,
+    )
+    db_session.add(foreign)
+    await db_session.commit()
+    # 先取出来：`_space_status` 里的 rollback 会让 ORM 对象过期，之后读属性会触发隐式 IO
+    foreign_id = str(foreign.id)
+    _created_ids.append(foreign_id)
+    _created_slugs.append(slug)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        denied = await client.delete(
+            f"/api/v1/chat/fs/team-spaces/{foreign_id}",
+            headers={"X-API-Key": valid_api_key},
+        )
+    assert denied.status_code == 403
+    # 全局 http_exception_handler 把 detail 放进 message
+    assert denied.json()["message"] == "只有空间所有者或平台管理员可以管理该空间。"
+    assert await _space_status(db_session, foreign_id) == SPACE_STATUS_ENABLED
+    assert _deleted_entries(slug) == []
+
+
+async def test_delete_space_restores_status_when_move_fails(
+    db_session, valid_api_key, monkeypatch
+):
+    """目录移动失败：返回 500 并说明原因，status 回滚成启用（不留下「删了一半」）。"""
+    slug = "pytest-team-delete-movefail"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = _remember(
+            (
+                await client.post(
+                    "/api/v1/chat/fs/team-spaces",
+                    json={"name": "移动失败空间", "slug": slug},
+                    headers={"X-API-Key": valid_api_key},
+                )
+            ).json()["data"]
+        )
+        space_dir = os.path.join(get_team_root(), slug)
+
+        # 只打断「算出目标路径」这一步：走的是与真实磁盘错误同一个 except 分支，
+        # 又不真的往 os 上打补丁（os 是全局模块，改了会影响整条请求链路）。
+        def _boom(_slug: str) -> str:
+            raise OSError("模拟磁盘不可写")
+
+        monkeypatch.setattr(
+            "app.api.v1.endpoints.fs_team._unique_deleted_target", _boom
+        )
+        resp = await client.delete(
+            f"/api/v1/chat/fs/team-spaces/{created['id']}",
+            headers={"X-API-Key": valid_api_key},
+        )
+
+    assert resp.status_code == 500
+    # 全局 http_exception_handler 把 detail 放进 message：必须说明失败原因
+    assert "模拟磁盘不可写" in resp.json()["message"]
+    assert await _space_status(db_session, created["id"]) == SPACE_STATUS_ENABLED
+    # 目录没被移走、也没被删掉
+    assert os.path.isdir(space_dir)
+    assert _deleted_entries(slug) == []
+
+
+async def test_create_refuses_to_adopt_an_existing_non_empty_directory(db_session, valid_api_key):
+    """盘上已有非空目录时不能「认领」：否则新空间会把别人的文件直接交到新所有者手里。"""
+    import os
+
+    from app.utils.fs_access import get_team_root
+
+    leftover = os.path.join(get_team_root(), "pytest-team-leftover")
+    os.makedirs(leftover, exist_ok=True)
+    open(os.path.join(leftover, "别人的资料.txt"), "w").write("x")
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(
+                "/api/v1/chat/fs/team-spaces",
+                json={"name": "左撇子空间", "slug": "pytest-team-leftover"},
+                headers={"X-API-Key": valid_api_key},
+            )
+        assert resp.status_code == 409, resp.text
+        assert "磁盘上已被占用" in resp.json()["detail"]
+    finally:
+        try:
+            os.remove(os.path.join(leftover, "别人的资料.txt"))
+        except OSError:
+            pass
+        try:
+            os.rmdir(leftover)
+        except OSError:
+            pass
+
+
+async def test_cannot_reenable_a_space_whose_directory_was_moved_away(db_session, valid_api_key):
+    """软删除后目录已移走，直接 PATCH status=1 会得到一个空空间，必须拦住。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = (
+            await client.post(
+                "/api/v1/chat/fs/team-spaces",
+                json={"name": "待删空间", "slug": "pytest-team-reenable"},
+                headers=headers,
+            )
+        ).json()["data"]
+        deleted = await client.delete(
+            f"/api/v1/chat/fs/team-spaces/{space['id']}", headers=headers
+        )
+        assert deleted.status_code == 200, deleted.text
+        patched = await client.patch(
+            f"/api/v1/chat/fs/team-spaces/{space['id']}",
+            json={"status": 1},
+            headers=headers,
+        )
+    assert patched.status_code == 400, patched.text
+    assert "已被移除" in patched.json()["detail"]
+
+
+# --------------------------------------------------------------------------- #
+# I3：平台管理员在 GET /team-spaces 里能看到全部启用空间（UI 的「管理员兜底」）
+# --------------------------------------------------------------------------- #
+
+
+async def test_admin_lists_all_enabled_spaces(db_session, admin_api_key, valid_api_key):
+    """管理员看不到自己未参与的空间时，成员遇到问题就没有人能在界面上兜底。"""
+    slug = "pytest-team-admin-visible"
+    foreign = FsShareSpace(
+        id=str(uuid.uuid4()),
+        slug=slug,
+        name="管理员兜底空间",
+        owner_user_id=FOREIGN_OWNER_ID,
+        status=SPACE_STATUS_ENABLED,
+    )
+    db_session.add(foreign)
+    await db_session.commit()
+    foreign_id = str(foreign.id)
+    _created_ids.append(foreign_id)
+    _created_slugs.append(slug)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        as_admin = await client.get(
+            "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": admin_api_key}
+        )
+        as_user = await client.get(
+            "/api/v1/chat/fs/team-spaces", headers={"X-API-Key": valid_api_key}
+        )
+
+    assert as_admin.status_code == 200, as_admin.text
+    admin_items = {item["id"]: item for item in as_admin.json()["data"]["spaces"]}
+    assert foreign_id in admin_items
+    # 管理员恒可读写整片团队空间；`is_owner` 仍按真实 owner 算
+    assert admin_items[foreign_id]["my_permission"] == "write"
+    assert admin_items[foreign_id]["is_owner"] is False
+
+    assert as_user.status_code == 200, as_user.text
+    assert foreign_id not in [item["id"] for item in as_user.json()["data"]["spaces"]]
+
+
+# --------------------------------------------------------------------------- #
+# I6：并发删除把目录先移走时，不能把已删空间「复活」
+# --------------------------------------------------------------------------- #
+
+
+async def test_delete_keeps_disabled_when_directory_vanished(
+    db_session, valid_api_key, monkeypatch
+):
+    """rename 抛 FileNotFoundError 且源目录已不在：视为删除完成，status 保持 0。
+
+    并发删除（另一个请求 / 运维手工清理）赢了竞态时，照旧回滚 status 会造出
+    「启用但目录不存在」的空壳：成员点进去是空的，还可能被重新创建「认领」。
+    """
+    slug = "pytest-team-delete-vanish"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = _remember(
+            (
+                await client.post(
+                    "/api/v1/chat/fs/team-spaces",
+                    json={"name": "已被并发删除的空间", "slug": slug},
+                    headers={"X-API-Key": valid_api_key},
+                )
+            ).json()["data"]
+        )
+        space_dir = os.path.join(get_team_root(), slug)
+
+        def _vanish(_slug: str) -> str:
+            # 模拟「另一个请求已经把目录移走」，然后本次 rename 才失败
+            os.rmdir(space_dir)
+            raise FileNotFoundError(2, "No such file or directory")
+
+        monkeypatch.setattr(
+            "app.api.v1.endpoints.fs_team._unique_deleted_target", _vanish
+        )
+        resp = await client.delete(
+            f"/api/v1/chat/fs/team-spaces/{created['id']}",
+            headers={"X-API-Key": valid_api_key},
+        )
+
+    # 删除目标（空间不可见 + 目录不在）已经达成，按幂等成功返回
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["deleted"] is True
+    assert await _space_status(db_session, created["id"]) == 0
+    assert not os.path.exists(space_dir)
+    assert _deleted_entries(slug) == []
+
+
+# --------------------------------------------------------------------------- #
+# Minor 6：建空间的入参/磁盘异常要给可读错误
+# --------------------------------------------------------------------------- #
+
+
+async def test_create_space_rejects_blank_name(db_session, valid_api_key):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/chat/fs/team-spaces",
+            json={"name": "   "},
+            headers={"X-API-Key": valid_api_key},
+        )
+    assert resp.status_code == 400, resp.text
+    assert "空间名称不能为空" in resp.json()["detail"]
+
+
+async def test_create_space_reports_unreadable_directory(
+    db_session, valid_api_key, monkeypatch
+):
+    """目录读不了（EACCES）时不能当成「空目录」放过去，否则会认领别人的数据。"""
+    slug = "pytest-team-unreadable"
+    leftover = os.path.join(get_team_root(), slug)
+    os.makedirs(leftover, exist_ok=True)
+
+    real_listdir = os.listdir
+
+    def _deny(path="."):
+        if os.path.abspath(path) == os.path.abspath(leftover):
+            raise PermissionError(13, "Permission denied")
+        return real_listdir(path)
+
+    monkeypatch.setattr("app.api.v1.endpoints.fs_team.os.listdir", _deny)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            resp = await client.post(
+                "/api/v1/chat/fs/team-spaces",
+                json={"name": "不可读目录空间", "slug": slug},
+                headers={"X-API-Key": valid_api_key},
+            )
+    finally:
+        try:
+            os.rmdir(leftover)
+        except OSError:
+            pass
+    assert resp.status_code == 500, resp.text
+    assert "无法读取空间目录" in resp.json()["detail"]
+
+
+# --------------------------------------------------------------------------- #
+# Minor 5：团队根 `<data>/team` 是受保护目录，禁止 rename / delete
+# --------------------------------------------------------------------------- #
+
+
+async def test_team_root_cannot_be_renamed_or_deleted(db_session, admin_api_key):
+    """管理员也不行：团队根是所有空间目录与授权的容器，搬走它等于全部空间失联。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": admin_api_key}
+        deleted = await client.post(
+            "/api/v1/chat/fs/delete-entry",
+            json={"path": get_team_root()},
+            headers=headers,
+        )
+        renamed = await client.post(
+            "/api/v1/chat/fs/rename-entry",
+            json={"path": get_team_root(), "new_name": "team-renamed"},
+            headers=headers,
+        )
+
+    for resp in (deleted, renamed):
+        assert resp.status_code == 400, resp.text
+        assert "系统保留目录" in resp.json()["detail"]
+    # 目录仍在原处
+    assert os.path.isdir(get_team_root())

@@ -1186,6 +1186,16 @@ class AgentService:
         except Exception:
             logger.debug("[AgentService] priming forbidden skill cache failed", exc_info=True)
 
+        # 同理预热团队空间授权快照：`read_file` / `search_text` / `toml` 这类**同步**工具
+        # 的路径闸门只能读 `user_info["fs_acl"]`，会话开始时填一次，本轮才有得读。
+        # 失败按「没有任何团队空间」处理（fail-closed，最坏是读不到，不会越权）。
+        try:
+            from app.services.fs_share_access import prime_acl_snapshot
+
+            await prime_acl_snapshot(user_info)
+        except Exception:
+            logger.debug("[AgentService] priming fs acl snapshot failed", exc_info=True)
+
         # 预热「平台技能管理权限」（element:skills:admin）：create_skills(scope="global") 与
         # import_skill_from_sandbox(scope="global") 都是同步工具，只能读这份进程内缓存。
         # 未预热时按无权限处理（fail-closed），所以这里失败只会让管理员这一次装不了平台技能，

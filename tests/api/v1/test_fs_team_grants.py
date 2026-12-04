@@ -1,0 +1,339 @@
+"""团队空间目录授权：PUT 整体替换、GET 回读、生效预览。
+
+`db_session` 连的是真实开发库（见 conftest 护栏），所以本文件造的数据全部收在
+`pytest-team-*` 命名空间 +「本文件亲手创建过的 space id」注册表里；清理一律带 WHERE，
+既不清空整表，也不按 owner 批量删（测试账号名下可能有真实空间）。
+"""
+import os
+import uuid
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, or_, select
+
+from app.main import app
+from app.models.fs_share import SPACE_STATUS_ENABLED, FsShareGrant, FsShareSpace
+from app.services.auth_service import AuthService
+from app.services.fs_share_access import invalidate_acl_snapshot
+from app.utils.fs_access import get_team_root
+
+pytestmark = pytest.mark.asyncio
+
+SLUG_PREFIX = "pytest-team-"
+SPACE_SLUG = "pytest-team-grants"
+
+# 自动生成的 slug 靠前缀收不到；只能按创建时拿到的 id 精确回收。
+_created_ids: list[str] = []
+_created_slugs: list[str] = []
+
+
+def _remember(space: dict) -> dict:
+    """登记本用例创建的空间；在断言之前调用，断言失败也还能被收尾清掉。"""
+    _created_ids.append(space["id"])
+    _created_slugs.append(space["slug"])
+    return space
+
+
+async def _purge(db_session) -> None:
+    """清掉本文件命名空间内的行（前置 + 收尾各一次），重复跑不会撞唯一键。"""
+    cond = FsShareSpace.slug.like(f"{SLUG_PREFIX}%")
+    if _created_ids:
+        cond = or_(cond, FsShareSpace.id.in_(list(_created_ids)))
+    slugs = (await db_session.execute(select(FsShareSpace.slug).where(cond))).scalars().all()
+    ids = (await db_session.execute(select(FsShareSpace.id).where(cond))).scalars().all()
+    if ids:
+        await db_session.execute(delete(FsShareGrant).where(FsShareGrant.space_id.in_(ids)))
+    await db_session.execute(delete(FsShareSpace).where(cond))
+    await db_session.commit()
+    _purge_dirs(set(slugs) | set(_created_slugs))
+
+
+def _purge_dirs(slugs) -> None:
+    """只删空目录；非空或不存在都静默跳过（rmdir 不会递归删别人的文件）。"""
+    team = get_team_root()
+    for slug in slugs:
+        try:
+            os.rmdir(os.path.join(team, slug))
+        except OSError:
+            pass
+
+
+@pytest.fixture(autouse=True)
+async def _clean_grants(db_session, valid_api_key):
+    info = await AuthService.verify_api_key(valid_api_key, db_session)
+    assert info, "测试 API Key 未通过校验（test_user 需要存在于开发库，由 conftest.seed_data 维护）"
+    user_id = int(info.get("user_id") or info.get("id"))
+
+    await _purge(db_session)
+    # 快照有 TTL 缓存：清理掉库里的行之后必须失效，否则断言读到上一轮的快照。
+    await invalidate_acl_snapshot([user_id])
+    _created_ids.clear()
+    _created_slugs.clear()
+    yield
+    await _purge(db_session)
+    _created_ids.clear()
+    _created_slugs.clear()
+    await invalidate_acl_snapshot([user_id])
+
+
+@pytest.fixture
+async def my_user_id(db_session, valid_api_key) -> int:
+    """当前测试账号的真实 id：验证「我的生效权限」必须授权给真正的自己。"""
+    info = await AuthService.verify_api_key(valid_api_key, db_session)
+    assert info
+    return int(info.get("user_id") or info.get("id"))
+
+
+async def _create_space(client: AsyncClient, key: str) -> dict:
+    resp = await client.post(
+        "/api/v1/chat/fs/team-spaces",
+        json={"name": "财务共享", "slug": SPACE_SLUG},
+        headers={"X-API-Key": key},
+    )
+    assert resp.status_code == 200, resp.text
+    return _remember(resp.json()["data"])
+
+
+def _grants_url(space_id: str) -> str:
+    return f"/api/v1/chat/fs/team-spaces/{space_id}/grants"
+
+
+async def test_put_grants_replaces_directory_set(db_session, valid_api_key, admin_api_key,
+                                                my_user_id):
+    # 先造一个「他人空间」：非所有者、非平台管理员调用授权接口一律 403，文案沿用
+    # `_assert_space_admin`；平台管理员不是所有者，但可以管理。
+    foreign = FsShareSpace(
+        id=str(uuid.uuid4()), slug=f"{SPACE_SLUG}-foreign", name="他人空间",
+        owner_user_id=999999, status=SPACE_STATUS_ENABLED,
+    )
+    db_session.add(foreign)
+    await db_session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        denied = await client.get(_grants_url(foreign.id), headers=headers)
+        assert denied.status_code == 403
+        # 全局 http_exception_handler 把 detail 放进 message
+        assert denied.json()["message"] == "只有空间所有者或平台管理员可以管理该空间。"
+        as_admin = await client.get(
+            _grants_url(foreign.id), headers={"X-API-Key": admin_api_key}
+        )
+        assert as_admin.status_code == 200, as_admin.text
+
+        space = await _create_space(client, valid_api_key)
+        body = {
+            "rel_path": "2026预算",
+            "grants": [
+                {"target_type": "user", "target_id": 123, "permission": "write"},
+                {"target_type": "dept", "target_id": 7, "permission": "read",
+                 "include_children": True},
+            ],
+        }
+        saved = await client.put(_grants_url(space["id"]), json=body, headers=headers)
+        assert saved.status_code == 200, saved.text
+        assert len(saved.json()["data"]["grants"]) == 2
+
+        fetched = await client.get(
+            _grants_url(space["id"]), params={"rel_path": "2026预算"}, headers=headers
+        )
+        assert fetched.status_code == 200, fetched.text
+        assert {g["target_id"] for g in fetched.json()["data"]["grants"]} == {123, 7}
+
+        # 整体替换：旧的两条必须真的消失，只剩这次提交的
+        replaced = await client.put(
+            _grants_url(space["id"]),
+            json={"rel_path": "2026预算",
+                  "grants": [{"target_type": "user", "target_id": 123, "permission": "read"}]},
+            headers=headers,
+        )
+        assert replaced.status_code == 200, replaced.text
+        after = await client.get(
+            _grants_url(space["id"]), params={"rel_path": "2026预算"}, headers=headers
+        )
+        assert [
+            (g["target_type"], g["target_id"], g["permission"])
+            for g in after.json()["data"]["grants"]
+        ] == [("user", 123, "read")]
+
+        # 生效预览：根上给 write、子目录给 read（都授权给「我自己」）。
+        # 注意 `my_permission` 的口径是「所有者/管理员恒 write」——调用方就是这个空间的
+        # 所有者（空间由本用例通过 API 创建），所以深层 read **不会**把他降级成只读
+        # （与 `test_fs_access_team.py::test_owner_is_never_downgraded_by_a_deep_read_grant`
+        # 同一口径：一次误授权不能把所有者锁在自己的空间外）。
+        # 深层覆盖浅层这件事由 `chain`（继承来源）与 `fs_share_policy` 的用例保证。
+        for rel, permission in (("", "write"), ("2026预算", "read")):
+            resp = await client.put(
+                _grants_url(space["id"]),
+                json={"rel_path": rel,
+                      "grants": [{"target_type": "user", "target_id": my_user_id,
+                                  "permission": permission}]},
+                headers=headers,
+            )
+            assert resp.status_code == 200, resp.text
+
+        effective = await client.get(
+            f"/api/v1/chat/fs/team-spaces/{space['id']}/effective",
+            params={"rel_path": "2026预算"},
+            headers=headers,
+        )
+        assert effective.status_code == 200, effective.text
+        data = effective.json()["data"]
+        assert data["rel_path"] == "2026预算"
+        assert data["my_permission"] == "write"
+        chain = {(item["rel_path"], item["permission"], item["inherited"]) for item in data["chain"]}
+        assert ("", "write", True) in chain
+        assert ("2026预算", "read", False) in chain
+
+
+async def test_invalid_permission_rejected(db_session, valid_api_key):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        resp = await client.put(
+            _grants_url(space["id"]),
+            json={"rel_path": "", "grants": [{"target_type": "user", "target_id": 1,
+                                              "permission": "owner"}]},
+            headers=headers,
+        )
+    # 计划写的是 422，但本项目 `validation_exception_handler` 把 RequestValidationError
+    # 统一转成 400（见 app/main.py），这里按项目实际断言。
+    assert resp.status_code == 400
+
+
+async def test_put_grants_dedupes_same_target(db_session, valid_api_key):
+    """同一 (target_type, target_id) 重复提交：200 且只留一条，权限取最后一次。
+
+    不去重的话第二条 INSERT 会撞唯一键 `ux_fs_share_grants_target`，接口直接 500。
+    """
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        resp = await client.put(
+            _grants_url(space["id"]),
+            json={
+                "rel_path": "2026预算",
+                "grants": [
+                    {"target_type": "user", "target_id": 123, "permission": "read"},
+                    {"target_type": "user", "target_id": 123, "permission": "write"},
+                ],
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+        # 只比较授权语义字段：`target_name` 是回显用的展示信息（对象可能已被删除），
+        # 不该参与"名字变了就算失败"的判定。
+        returned = resp.json()["data"]["grants"]
+        assert [
+            {k: item[k] for k in ("target_type", "target_id", "permission", "include_children")}
+            for item in returned
+        ] == [
+            {"target_type": "user", "target_id": 123, "permission": "write",
+             "include_children": False}
+        ]
+
+        fetched = await client.get(
+            _grants_url(space["id"]), params={"rel_path": "2026预算"}, headers=headers
+        )
+        assert fetched.status_code == 200, fetched.text
+        grants = fetched.json()["data"]["grants"]
+        assert len(grants) == 1
+        assert grants[0]["permission"] == "write"
+
+
+# --------------------------------------------------------------------------- #
+# I1：撤销授权必须让「被移除者」的快照缓存立刻失效
+# --------------------------------------------------------------------------- #
+
+REMOVED_USER_ID = 987654
+
+
+async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, valid_api_key):
+    """给 U write → PUT 空名单：U 的缓存 key 必须被删，且重新算出来没有权限。
+
+    失效名单以前只取「本次提交名单里的 user」，整体替换时被移除的人只存在于旧名单里，
+    于是撤销授权后他的缓存快照仍有写权限，最迟 60s（快照 TTL）内还能真的写进去。
+    """
+    import json
+
+    from app.core.redis import get_redis
+    from app.services.fs_share_access import acl_cache_key, build_acl_snapshot
+
+    redis = await get_redis()
+    if redis is None:
+        pytest.skip("Redis 不可用：本用例验证的是主动失效，没有缓存就无从验证")
+
+    key = acl_cache_key(REMOVED_USER_ID)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            headers = {"X-API-Key": valid_api_key}
+            space = await _create_space(client, valid_api_key)
+            granted = await client.put(
+                _grants_url(space["id"]),
+                json={"rel_path": "docs",
+                      "grants": [{"target_type": "user", "target_id": REMOVED_USER_ID,
+                                  "permission": "write"}]},
+                headers=headers,
+            )
+            assert granted.status_code == 200, granted.text
+
+            # 模拟「被授权人此前已经访问过」：缓存里存一份含该空间写权限的快照
+            await redis.set(
+                key,
+                json.dumps(
+                    {"spaces": {space["id"]: {"slug": space["slug"], "name": space["name"],
+                                              "owner": False, "prefixes": {"docs": "write"}}}},
+                    ensure_ascii=False,
+                ),
+                ex=60,
+            )
+            assert await redis.get(key), "前置条件：缓存里应有被移除者的快照"
+
+            revoked = await client.put(
+                _grants_url(space["id"]),
+                json={"rel_path": "docs", "grants": []},
+                headers=headers,
+            )
+            assert revoked.status_code == 200, revoked.text
+
+        assert await redis.get(key) is None, "撤销后必须主动失效被移除者的快照缓存"
+
+        # 兜底口径：就算缓存命不中，重新算出来的快照也不该再包含这个空间
+        fresh = await build_acl_snapshot(db_session, {"user_id": str(REMOVED_USER_ID)})
+        assert space["id"] not in (fresh.get("spaces") or {})
+    finally:
+        await redis.delete(key)
+
+
+# --------------------------------------------------------------------------- #
+# Minor：空白 rel_path 不能静默变成「空间根」；名单条数有上限
+# --------------------------------------------------------------------------- #
+
+
+async def test_blank_rel_path_is_rejected(db_session, valid_api_key):
+    """`"   "` 不能当成空串（空间根）：否则在某个目录的抽屉里输入空白，改的是整个空间。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        resp = await client.put(
+            _grants_url(space["id"]),
+            json={"rel_path": "   ", "grants": []},
+            headers=headers,
+        )
+    assert resp.status_code == 400, resp.text
+    assert "空白" in resp.json()["detail"]
+
+
+async def test_too_many_grants_rejected(db_session, valid_api_key):
+    """单目录一次最多 200 条：超过直接 400，别让一次 PUT 在事务里插几万行。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        resp = await client.put(
+            _grants_url(space["id"]),
+            json={"rel_path": "docs",
+                  "grants": [{"target_type": "user", "target_id": 100000 + index,
+                              "permission": "read"} for index in range(201)]},
+            headers=headers,
+        )
+    assert resp.status_code == 400, resp.text
+    assert "200" in resp.json()["detail"]

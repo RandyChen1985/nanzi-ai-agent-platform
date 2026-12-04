@@ -1,0 +1,226 @@
+/**
+ * 团队共享空间与目录级授权的 HTTP 层（Task 11）。
+ *
+ * 写法与 `WorkspaceManage.vue` 里已有的 `axios.get("/api/v1/chat/fs/...")` 一致：
+ * 一次调用一个请求，路径直接写全，不再包一层通用 request 函数。这里用共享实例
+ * `@/utils/axios`（就是 `WorkspaceManage.vue` 里那个 `axios`），而不是 npm 的
+ * `axios` 默认实例——同源 Cookie、60s 超时、401 清理跳转、403/404 的统一提示都挂在
+ * 共享实例的拦截器上。空间列表是页面首屏请求，登录过期或权限不足必须走同一套处置，
+ * 绕开实例就得在每个调用点重写一遍。
+ *
+ * 端点对应 `app/api/v1/endpoints/fs_team.py`（挂在 `/api/v1/chat/fs` 前缀下）：
+ * - `GET/POST  /api/v1/chat/fs/team-spaces`
+ * - `PATCH     /api/v1/chat/fs/team-spaces/{id}`（改名 / 停用，owner 或平台管理员）
+ * - `DELETE    /api/v1/chat/fs/team-spaces/{id}`（软删除：停用 + 目录移入 `.deleted/`）
+ * - `GET/PUT   /api/v1/chat/fs/team-spaces/{id}/grants?rel_path=`
+ * - `GET       /api/v1/chat/fs/team-spaces/{id}/effective?rel_path=`
+ * - `GET       /api/v1/chat/fs/team-spaces/{id}/grant-candidates?q=`（授权对象候选）
+ *
+ * 响应统一是 `{code, message, data}`：信封只在**这一个文件**里拆掉，调用方拿到的永远
+ * 是业务数据（列表为空就是 `[]`），不必在组件里写 `res.data.data.spaces`。4xx/5xx 仍由
+ * axios 抛出，不在这里吞成空数组——「没权限」和「一个空间都没有」对用户是两件事。
+ */
+import axios from '@/utils/axios'
+import type { StandardResponse } from './common'
+
+/** 空间内权限只有两档；目录级的继承合成由后端 `effective_permission` 算完再下发。 */
+export type TeamPermission = 'read' | 'write'
+
+export interface TeamSpace {
+  id: string
+  /** 磁盘目录名，创建时冻结。展示用 `name`，拼路径进目录用 `slug`。 */
+  slug: string
+  name: string
+  description?: string | null
+  owner_user_id: number
+  /**
+   * 当前用户在该空间**根目录**的权限。
+   *
+   * 徽标文案只能读它：同一份列表里每行的可写性可能不同（按目录授权），
+   * 别用 `is_owner` 或某个 `readonly` 布尔位反推。
+   */
+  /** 根上没有任何授权时为 null（后端不再回落成 read，避免把「没权限」显示成「只读」） */
+  my_permission: TeamPermission | null
+  /** 是否空间所有者：只用于「能否管理授权 / 改名」这类入口，不等于内容可写。 */
+  is_owner?: boolean
+  member_count?: number
+}
+
+export interface GrantItem {
+  target_type: 'user' | 'dept' | 'role'
+  target_id: number
+  permission: TeamPermission
+  /** 目录授权是否向子目录递归；单文件路径上后端会忽略它。 */
+  include_children?: boolean
+  /**
+   * 回显名（人名 / 部门名 / 角色名），由后端批量解析后下发。
+   *
+   * 对象已被删除、或后端解析失败时为 `null`：前端退回「成员 #12」这种占位，
+   * 不能把「查不到名字」渲染成空白行——那看起来像渲染故障而不是历史授权。
+   */
+  target_name?: string | null
+}
+
+export interface EffectiveEntry {
+  target_type: 'user' | 'dept' | 'role'
+  target_id: number
+  permission: TeamPermission
+  include_children?: boolean
+  /** 授权所在的目录（相对空间根），用于「从上层继承」里点回上层。 */
+  rel_path: string
+  /** 相对**当前查看的路径**来自父目录：抽屉靠它把「显式」与「继承」分成两块。 */
+  inherited: boolean
+  /** 同 `GrantItem.target_name`：可读名，缺失时前端自己拼占位。 */
+  target_name?: string | null
+}
+
+/**
+ * 授权对象候选。
+ *
+ * 字段是后端刻意裁剪过的最小集（只有选中需要的名字）：不要在这里加邮箱、手机号之类，
+ * 授权只需要「认出是谁」，不需要身份画像。
+ */
+export interface GrantCandidateUser {
+  id: number
+  /** 展示名（真名，没填真名的老账号回落账号名）。 */
+  name: string
+  user_name: string
+  dept_name?: string | null
+}
+
+export interface GrantCandidateDept {
+  id: number
+  name: string
+  /** 物化路径（`/1/2/`），用作完整层级的悬停提示。 */
+  path: string
+  /** 层级数，从 1 起：前端按 `depth - 1` 做缩进。 */
+  depth: number
+}
+
+export interface GrantCandidateRole {
+  id: number
+  name: string
+}
+
+export interface GrantCandidates {
+  users: GrantCandidateUser[]
+  depts: GrantCandidateDept[]
+  roles: GrantCandidateRole[]
+}
+
+export interface EffectivePreview {
+  rel_path: string
+  /** 没有任何来源时为 `null`（平台管理员能管授权，但不因此获得内容权限）。 */
+  my_permission: TeamPermission | null
+  chain: EffectiveEntry[]
+}
+
+export interface CreateTeamSpacePayload {
+  name: string
+  description?: string
+  /** 不传则由后端按 `name` 生成；传了必须满足 `^[a-z0-9][a-z0-9-]{1,62}$`。 */
+  slug?: string
+}
+
+export interface UpdateTeamSpacePayload {
+  name?: string
+  description?: string
+}
+
+/** 删除结果：后端软删除后回显 id / slug，`deleted` 恒为真（失败会直接抛 4xx/5xx）。 */
+export interface DeleteTeamSpaceResult {
+  id: string
+  slug: string
+  deleted: boolean
+}
+
+/** 拆 `{code, message, data}` 信封。 */
+function unwrap<T>(payload: StandardResponse<T>): T {
+  return payload.data
+}
+
+/** 当前用户**有权限**的空间；没授权的不会出现在列表里，而不是显示成不可点。 */
+export async function listTeamSpaces(): Promise<TeamSpace[]> {
+  const res = await axios.get<StandardResponse<{ spaces: TeamSpace[] }>>(
+    '/api/v1/chat/fs/team-spaces',
+  )
+  return unwrap(res.data).spaces ?? []
+}
+
+/** 建空间 = 建目录 + 写记录；owner 恒为当前用户，因此创建后立刻可读写。 */
+export async function createTeamSpace(body: CreateTeamSpacePayload): Promise<TeamSpace> {
+  const res = await axios.post<StandardResponse<TeamSpace>>(
+    '/api/v1/chat/fs/team-spaces',
+    body,
+  )
+  return unwrap(res.data)
+}
+
+export async function updateTeamSpace(id: string, body: UpdateTeamSpacePayload): Promise<void> {
+  await axios.patch(`/api/v1/chat/fs/team-spaces/${id}`, body)
+}
+
+/**
+ * 软删除空间：后端立刻停用（所有人不可见），目录移到 `data/team/.deleted/` 保留。
+ *
+ * 不是真删文件：确认框里必须把这个语义讲清楚，别让用户以为内容被销毁。
+ */
+export async function deleteTeamSpace(id: string): Promise<DeleteTeamSpaceResult> {
+  const res = await axios.delete<StandardResponse<DeleteTeamSpaceResult>>(
+    `/api/v1/chat/fs/team-spaces/${id}`,
+  )
+  return unwrap(res.data)
+}
+
+/** 读某个目录的授权名单（只读该路径一层，不含父目录继承）。 */
+export async function listGrants(spaceId: string, relPath = ''): Promise<GrantItem[]> {
+  const res = await axios.get<StandardResponse<{ rel_path: string; grants: GrantItem[] }>>(
+    `/api/v1/chat/fs/team-spaces/${spaceId}/grants`,
+    { params: { rel_path: relPath } },
+  )
+  return unwrap(res.data).grants ?? []
+}
+
+/**
+ * 授权对象候选：成员（按 `q` 模糊搜）/ 部门（全量，带 `depth` 做缩进）/ 角色（全量）。
+ *
+ * 权限口径与授权 CRUD 一致（`_assert_space_admin`），所以**空间所有者**能直接用；
+ * 这也是不能复用管理后台那三个接口的原因——那些要求菜单权限，普通所有者会 403。
+ *
+ * `q` 只过滤成员：部门与角色是组织树 / 角色表量级，全量下发让前端本地筛选更省事。
+ */
+export async function getGrantCandidates(spaceId: string, q = ''): Promise<GrantCandidates> {
+  const res = await axios.get<StandardResponse<GrantCandidates>>(
+    `/api/v1/chat/fs/team-spaces/${spaceId}/grant-candidates`,
+    { params: { q } },
+  )
+  const data = unwrap(res.data)
+  // 三个字段逐个兜底：某一类为空不能让整块候选区渲染崩掉
+  return { users: data?.users ?? [], depts: data?.depts ?? [], roles: data?.roles ?? [] }
+}
+
+/**
+ * 整体提交一个目录的授权集合：先删该目录旧记录再插入。
+ *
+ * 不做逐条增删：UI 上就是「这个目录的名单」，逐条会让「移除」和「没保存」两种状态在
+ * 页面上分不清；整体提交天然幂等，重复点保存不会长出重复行。
+ */
+export async function saveGrants(
+  spaceId: string,
+  relPath: string,
+  grants: GrantItem[],
+): Promise<void> {
+  await axios.put(`/api/v1/chat/fs/team-spaces/${spaceId}/grants`, {
+    rel_path: relPath,
+    grants,
+  })
+}
+
+/** 某路径的生效权限 + 继承来源链：UI 用它解释「为什么我在这里能编辑 / 只能读」。 */
+export async function fetchEffective(spaceId: string, relPath = ''): Promise<EffectivePreview> {
+  const res = await axios.get<StandardResponse<EffectivePreview>>(
+    `/api/v1/chat/fs/team-spaces/${spaceId}/effective`,
+    { params: { rel_path: relPath } },
+  )
+  return unwrap(res.data)
+}

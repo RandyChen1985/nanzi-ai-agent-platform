@@ -8819,6 +8819,21 @@ def _is_public_runtime_help_scan(
     return _public_runtime_help_scan_kind(tool_name, tool_input) is not None
 
 
+def _is_team_scan_target(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
+    """Glob/Grep 的目标是否落在团队空间内。
+
+    落在团队空间时**不能**交给原生工具：它们只对根路径做一次授权校验，之后由实现
+    整片递归，从团队根一路递归下去就等于「grep 全站」，把未授权空间的正文带出来。
+    这类请求统一退回本地实现，逐目录、逐文件过 `is_runtime_path_allowed`
+    （详见 `_python_glob_fallback` / `_python_grep_fallback`）。
+    """
+    if tool_name not in {"Glob", "Grep"}:
+        return False
+    from app.utils.fs_access import is_team_fs_path
+
+    return is_team_fs_path(str(tool_input.get("path") or ""))
+
+
 def _assert_workspace_file_access(
     tool_name: str,
     tool_input: Mapping[str, Any],
@@ -8957,7 +8972,16 @@ def _python_grep_fallback(
         else:
             candidates = []
             for root, dirs, files in os.walk(base_path, topdown=True):
-                dirs[:] = [directory for directory in dirs if directory not in _PYTHON_GREP_EXCLUDED_DIRS]
+                # 逐目录校验再递归：只校验根路径的话，原生实现会整片遍历进去，
+                # 团队空间 / 他人工作区里的正文就会被顺手搜出来。
+                dirs[:] = [
+                    directory
+                    for directory in dirs
+                    if directory not in _PYTHON_GREP_EXCLUDED_DIRS
+                    and is_runtime_path_allowed(
+                        os.path.realpath(os.path.join(root, directory)), user_info
+                    )
+                ]
                 candidates.extend(os.path.join(root, filename) for filename in files)
     else:
         return ToolChunk(
@@ -9059,6 +9083,128 @@ def _python_grep_fallback(
     )
 
 
+def _glob_pattern_to_regex(pattern: str) -> re.Pattern[str]:
+    """把 Glob 模式翻成正则：`**` 匹配任意层目录（含零层），`*`/`?` 不跨层级。
+
+    为什么不直接用 `fnmatch`：`fnmatch` 把 `*` 翻成 `.*`（跨 `/`），于是
+    `**/*.txt` 反而**匹配不到**根目录下的 `a.txt`（它被当成「必须有一层目录」），
+    与原生 Glob 的 globset 语义相反；而 `*.txt` 又会跨层命中 `sub/a.txt`。
+    这里按路径段翻译，和 ripgrep/globset 的直觉一致。
+    """
+    segments = [
+        segment for segment in str(pattern or "").replace("\\", "/").split("/")
+        if segment not in ("", ".")
+    ]
+    if not segments:
+        return re.compile(r"(?s).*")
+    parts: list[str] = []
+    for index, segment in enumerate(segments):
+        is_last = index == len(segments) - 1
+        if segment == "**":
+            # 中间的 `**` 可以吃掉零到多层目录；末尾的 `**` 吃掉剩下的一切
+            parts.append(".*" if is_last else r"(?:[^/]+/)*")
+            continue
+        translated: list[str] = []
+        cursor = 0
+        while cursor < len(segment):
+            char = segment[cursor]
+            if char == "*":
+                translated.append("[^/]*")
+            elif char == "?":
+                translated.append("[^/]")
+            elif char == "[":
+                closing = segment.find("]", cursor + 1)
+                if closing == -1:
+                    translated.append(r"\[")
+                else:
+                    body = segment[cursor + 1: closing]
+                    # `[!abc]` 是 Glob 的取反写法，正则要写成 `[^abc]`
+                    translated.append("[" + ("^" + body[1:] if body.startswith("!") else body) + "]")
+                    cursor = closing
+            else:
+                translated.append(re.escape(char))
+            cursor += 1
+        parts.append("".join(translated) + ("" if is_last else "/"))
+    return re.compile("^" + "".join(parts) + "$")
+
+
+def _python_glob_fallback(
+    tool_input: Mapping[str, Any],
+    *,
+    user_info: dict[str, Any] | None,
+) -> Any:
+    """团队路径（以及原生 Glob 不可用时）走宿主机 Python 的逐条 Glob。
+
+    原生 Glob 只校验一次根路径、之后由实现整片递归：`path` 指向团队根时，别人的
+    空间名与文件名会全部命中。这里退回本地实现，**逐目录、逐文件**过
+    `is_runtime_path_allowed`——口径与 `_python_grep_fallback` 的逐文件校验一致。
+    """
+    from agentscope.message import TextBlock, ToolResultState
+    from agentscope.tool import ToolChunk
+    from app.utils.fs_access import is_runtime_path_allowed
+
+    pattern = str(tool_input.get("pattern") or "").strip()
+    if not pattern:
+        return ToolChunk(
+            content=[TextBlock(text="Glob 调用失败：缺少必填参数 pattern。")],
+            state=ToolResultState.ERROR,
+            is_last=True,
+        )
+
+    base_path = os.path.realpath(str(tool_input.get("path") or "."))
+    if not os.path.isdir(base_path):
+        return ToolChunk(
+            content=[TextBlock(text=f"Directory not found: {base_path}")],
+            state=ToolResultState.ERROR,
+            is_last=True,
+        )
+
+    pattern_regex = _glob_pattern_to_regex(pattern)
+
+    matches: list[str] = []
+    for root, dirs, files in os.walk(base_path, topdown=True):
+        dirs[:] = [
+            directory
+            for directory in dirs
+            if directory not in _PYTHON_GREP_EXCLUDED_DIRS
+            and is_runtime_path_allowed(
+                os.path.realpath(os.path.join(root, directory)), user_info
+            )
+        ]
+        for filename in files:
+            candidate = os.path.join(root, filename)
+            if not is_runtime_path_allowed(os.path.realpath(candidate), user_info):
+                continue
+            relative = os.path.relpath(candidate, base_path).replace(os.sep, "/")
+            if pattern_regex.match(relative):
+                matches.append(candidate)
+
+    matches.sort()
+    try:
+        offset = max(0, int(tool_input.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    raw_limit = tool_input.get("head_limit")
+    try:
+        limit = 250 if raw_limit is None else max(0, int(raw_limit))
+    except (TypeError, ValueError):
+        limit = 250
+    truncated = len(matches) - offset > limit if limit else False
+    matches = matches[offset:] if limit == 0 else matches[offset: offset + limit]
+
+    if not matches:
+        output = f"No files found for pattern: {pattern}"
+    else:
+        output = "\n".join(matches)
+        if truncated:
+            output += f"\n\n[Showing results with pagination = limit: {limit}]"
+    return ToolChunk(
+        content=[TextBlock(text=output)],
+        state=ToolResultState.SUCCESS,
+        is_last=True,
+    )
+
+
 def _python_root_help_glob(tool_input: Mapping[str, Any]) -> Any:
     """Glob only the direct service-root Markdown help files."""
     from agentscope.message import TextBlock, ToolResultState
@@ -9094,6 +9240,13 @@ def _missing_required_file_tool_argument(
     return None
 
 
+#: 团队授权快照的进程内刷新间隔（秒）。
+#: 与 `fs_share_access.FS_ACL_CACHE_TTL_SECONDS`（Redis 快照 60s）同量级：撤权的最坏
+#: 生效延迟 ≈ 快照 TTL + 本间隔。取太小会让每轮几十次文件工具调用都去打 Redis/DB，
+#: 取太大则长会话里的撤权迟迟不生效；60s 是「用户刷新页面重试一次就能看到结果」的量级。
+FS_ACL_REFRESH_TTL_SECONDS = 60.0
+
+
 class _WorkspaceFileAccessNativeTool:
     """Enforce public/private file boundaries around native workspace tools."""
 
@@ -9111,6 +9264,15 @@ class _WorkspaceFileAccessNativeTool:
         self._user_info = user_info
         self._workspace_root = os.path.abspath(workspace_root)
         self._mount_mappings = mount_mappings
+        # 团队授权快照的「上次刷新」时间戳（monotonic）。构造时就带快照的，按「此刻刚刷
+        # 新过」起算：这份快照最多只有上游 Redis TTL（60s）那么旧，不必立刻再查一遍；
+        # 没有快照则从 0 起算，首次工具调用一定回源。详见 `_refresh_fs_acl`。
+        self._fs_acl_refreshed_at = (
+            time.monotonic()
+            if isinstance(self._user_info, dict)
+            and isinstance(self._user_info.get("fs_acl"), dict)
+            else 0.0
+        )
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -9150,8 +9312,39 @@ class _WorkspaceFileAccessNativeTool:
                 "[workspace] priming forbidden skill cache failed", exc_info=True
             )
 
+    async def _refresh_fs_acl(self) -> None:
+        """按「时间戳 + TTL」刷新 `user_info` 里的团队授权快照。
+
+        为什么不能只看 `fs_acl` 是否存在：会话预热时灌进去的快照会在缓存里活到
+        **整个会话结束**，长会话（几小时）里授权被撤销也不会重算，等于撤权不生效。
+        也不能每次工具调用都回源：Glob/Grep 一轮可能调几十次，每次一次 Redis/DB 往返
+        纯属浪费。
+
+        所以按 `FS_ACL_REFRESH_TTL_SECONDS` 节流。构造时已带快照的按「此刻刚刷新」起算
+        （那份快照最多只有上游 Redis TTL 那么旧），因此撤权的最坏生效延迟是
+        「快照 TTL + 本间隔」≈ 2 分钟——比原来的「会话内永不刷新」强得多，又不会让每轮
+        几十次文件工具调用都去打 Redis/DB。刷新失败不记时间戳（下次调用立刻重试），
+        且失败后 `user_info` 里若仍有旧快照也无所谓：`is_runtime_path_allowed` 对团队
+        路径仍是严格判定，最坏也只是维持上一轮（最多 60s 前的）授权视图。
+        """
+        now = time.monotonic()
+        if (
+            self._fs_acl_refreshed_at
+            and now - self._fs_acl_refreshed_at < FS_ACL_REFRESH_TTL_SECONDS
+        ):
+            return
+        try:
+            from app.services.fs_share_access import prime_acl_snapshot
+
+            await prime_acl_snapshot(self._user_info)
+        except Exception:
+            logger.debug("[workspace] priming fs acl snapshot failed", exc_info=True)
+            return
+        self._fs_acl_refreshed_at = time.monotonic()
+
     async def __call__(self, **kwargs: Any) -> Any:
         await self._refresh_forbidden_skill_cache()
+        await self._refresh_fs_acl()
         mapped_input = self._map(kwargs)
         scan_kind = _public_runtime_help_scan_kind(self.name, mapped_input)
         if scan_kind == "glob":
@@ -9163,6 +9356,12 @@ class _WorkspaceFileAccessNativeTool:
                 user_info=self._user_info,
                 direct_files_only=True,
             )
+        # 团队空间（或被禁技能之外的受限根）：原生 Glob/Grep 只校验根路径、之后整片
+        # 递归，会把未授权空间的名字与正文一起带出来。这类目标一律退回本地实现，
+        # 逐目录/逐文件过 `is_runtime_path_allowed`。
+        if _is_team_scan_target(self.name, mapped_input):
+            fallback = _python_glob_fallback if self.name == "Glob" else _python_grep_fallback
+            return await asyncio.to_thread(fallback, mapped_input, user_info=self._user_info)
         result = self._native_tool(**mapped_input)
         if inspect.isawaitable(result):
             result = await result

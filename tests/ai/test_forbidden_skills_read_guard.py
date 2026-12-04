@@ -301,7 +301,10 @@ def test_every_sync_boundary_primes_the_cache():
     assert "prime_forbidden_skill_cache(required_user_id, max_age_seconds=0)" in agent_service
 
     fs_endpoint = Path("app/api/v1/endpoints/fs.py").read_text(encoding="utf-8")
-    assert "router = APIRouter(dependencies=[Depends(_prime_forbidden_skill_cache)])" in fs_endpoint
+    # 只锁「禁读预热挂在路由级依赖上」这个事实，不锁整串精确文本：
+    # 团队空间那期往同一行并列加了 ACL 水合（Depends(hydrate_fs_acl)），
+    # 整串匹配会让每次新增路由级依赖都误报成「禁读边界失守」。
+    assert "dependencies=[Depends(_prime_forbidden_skill_cache)" in fs_endpoint
 
     workspace = Path("app/services/ai/runtime/agentscope/workspace.py").read_text(encoding="utf-8")
     assert "await self._refresh_forbidden_skill_cache()" in workspace

@@ -15,11 +15,16 @@ from typing import Annotated, List, Optional, Dict, Any, Literal
 from fastapi import APIRouter, HTTPException, Depends, Query, File, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 from app.schemas.response import StandardResponse
 from app.core.dependencies import require_api_key
+from app.core.orm import get_db_session
 from app.core.redis import get_redis
 from app.core.upload_limits import MAX_FILES_PER_DIRECTORY, count_files_under
+from app.models.fs_share import TARGET_USER, FsShareGrant, FsShareSpace
+from app.services.fs_share_access import hydrate_acl_snapshot, invalidate_acl_snapshot
 from app.utils.fs_paths import get_data_base_dir, normalize_under_base
 from app.utils.fs_access import (
     USER_WORKSPACE_RESERVED_DIR_NAMES,
@@ -30,6 +35,7 @@ from app.utils.fs_access import (
     get_platform_skills_root,
     get_public_fs_roots,
     get_public_path_prefixes,
+    get_team_root,
     get_user_docs_dir,
     get_user_private_workspace_root,
     get_user_sessions_dir,
@@ -37,6 +43,9 @@ from app.utils.fs_access import (
     open_upload_storage_file,
     is_forbidden_platform_skill_path,
     is_session_workdir_path,
+    is_team_fs_path,
+    is_team_path_allowed,
+    is_team_path_writable,
     is_fs_admin,
     is_fs_virtual_root,
     is_path_allowed,
@@ -45,6 +54,7 @@ from app.utils.fs_access import (
     is_public_runtime_help_path,
     normalize_fs_path,
     resolve_parent_path,
+    split_team_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,7 +77,31 @@ async def _prime_forbidden_skill_cache(
         logger.debug("[fs] priming forbidden skill cache failed", exc_info=True)
 
 
-router = APIRouter(dependencies=[Depends(_prime_forbidden_skill_cache)])
+async def hydrate_fs_acl(
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+) -> None:
+    """把团队授权快照灌进 user_info。
+
+    做成**路由级依赖**而不是每个端点各调一次：FastAPI 对同一 (callable, scope) 的依赖
+    有缓存，路由级和端点级拿到的是**同一个 dict 对象**——原地写回就够了，端点里
+    `is_path_allowed()` / `is_path_writable()` 这些同步判定读的就是这份 `fs_acl`。
+    """
+    # 身份字典的键是 `user_id`（认证层口径），`fs_share_access._user_id_of()` 两种键都认，
+    # 这里不再往 dict 里塞别名——多一个同值键只会让下游「到底该读哪个」继续分裂。
+    try:
+        await hydrate_acl_snapshot(db, user_info)
+    except Exception:
+        # 迁移（V226/V126）还没执行时，`ai_fs_share_*` 不存在，这条依赖挂在整个 fs 路由上。
+        # 不兜住的话「我的目录 / 公共资源」这些跟团队空间无关的功能会一起 500——
+        # 一个可选功能的新表没建，不该让整个工作空间页打不开。
+        logger.warning("[fs] 团队空间授权快照加载失败，按“无团队空间”降级", exc_info=True)
+        user_info["fs_acl"] = {"spaces": {}}
+
+
+router = APIRouter(
+    dependencies=[Depends(_prime_forbidden_skill_cache), Depends(hydrate_fs_acl)]
+)
 
 TRASH_DIR_NAME = ".trash"
 TRASH_META_FILENAME = ".trash_meta.json"
@@ -190,6 +224,9 @@ class FileItem(BaseModel):
     is_user_workspace: bool = Field(False, description="是否为当前用户的 AI 工作目录根")
     is_public: bool = Field(False, description="是否为公共只读目录或文件")
     readonly: bool = Field(False, description="是否为只读项")
+    my_permission: Optional[str] = Field(
+        None, description="团队空间内的我的权限：read / write；非团队路径为 null"
+    )
 
 class FileListResponse(BaseModel):
     current_path: str = Field(..., description="当前浏览的绝对路径")
@@ -227,11 +264,17 @@ def _append_fs_entry(
     *,
     user_info: Dict[str, Any] | None = None,
 ) -> None:
+    # 兜底：结果项必须单独过一遍授权判定。调用方（递归搜索）里任何一处漏过滤都会把
+    # 未授权路径的**名字与 mtime** 直接下发，而「名字 + 修改时间」本身就泄露了
+    # 别人的目录结构（团队空间里等于泄露未授权空间名）。
+    if user_info is not None and not is_path_allowed(entry_path, user_info):
+        return
     try:
         stat = os.stat(entry_path)
         is_user_ws = _is_user_workspace_path(entry_path, user_info)
         is_pub = is_public_fs_path(entry_path)
         is_writable = is_path_writable(entry_path, user_info)
+        in_team = is_team_fs_path(entry_path)
         results.append(
             FileItem(
                 name=os.path.basename(entry_path),
@@ -242,6 +285,13 @@ def _append_fs_entry(
                 is_user_workspace=is_user_ws,
                 is_public=is_pub,
                 readonly=not is_writable,
+                # 搜索结果项与列表项必须同口径：前端靠 my_permission 渲染徽标与操作菜单，
+                # 少了它，搜索视图里团队文件会既没有徽标、又按"非团队"走完整菜单。
+                my_permission=(
+                    "write" if in_team and is_team_path_writable(entry_path, user_info)
+                    else "read" if in_team and is_team_path_allowed(entry_path, user_info)
+                    else None
+                ) if user_info is not None else None,
             )
         )
     except OSError:
@@ -285,11 +335,26 @@ def _is_trash_path(path: str, user_info: Dict[str, Any]) -> bool:
     return bool(normalized) and (normalized == trash or normalized.startswith(trash + os.sep))
 
 
+def _is_team_trash_path(path: str | None) -> bool:
+    """路径是否落在某个团队空间的 `.trash`（`<team>/<slug>/.trash`）根或其子树内。
+
+    只看相对团队根的第二段：目录名就是 slug，所以不依赖授权快照——管理员浏览
+    没有授权快照的空间时，回收站保护必须与有快照时同一口径。
+    """
+    if not path or not is_team_fs_path(path):
+        return False
+    relative = os.path.relpath(canonical_fs_path(path), canonical_fs_path(get_team_root()))
+    parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
+    return len(parts) >= 2 and parts[1] == TRASH_DIR_NAME
+
+
 def _is_any_trash_path(path: str, user_info: Dict[str, Any] | None = None) -> bool:
-    """判断路径是否落在当前用户或任意用户工作区的 .trash 根目录或其子树内。"""
+    """判断路径是否落在本人/他人工作区或团队空间的 .trash 根目录或其子树内。"""
     if not path:
         return False
     normalized = os.path.normpath(os.path.realpath(path))
+    if _is_team_trash_path(normalized):
+        return True
     if user_info and _is_trash_path(normalized, user_info):
         return True
     owner_root = _resolve_owner_workspace_root(normalized)
@@ -298,6 +363,37 @@ def _is_any_trash_path(path: str, user_info: Dict[str, Any] | None = None) -> bo
         if normalized == owner_trash or normalized.startswith(owner_trash + os.sep):
             return True
     return False
+
+
+def _team_space_acl_entry(user_info: Dict[str, Any], space_id: str) -> Dict[str, Any]:
+    """取授权快照里某个空间的条目（缺失或结构异常时给空字典）。"""
+    spaces = (user_info.get("fs_acl") or {}).get("spaces")
+    if not isinstance(spaces, dict):
+        return {}
+    entry = spaces.get(space_id)
+    return entry if isinstance(entry, dict) else {}
+
+
+def _team_trash_context(path: str, user_info: Dict[str, Any]) -> Optional[tuple[str, Dict[str, Any]]]:
+    """解析团队路径所属空间的 `(slug, 快照条目)`；定位不到已授权空间时返回 None。
+
+    普通用户只能看到授权快照里有的空间（`split_team_path` 只认同快照里的 slug）。
+    平台管理员要能管理整片 `data/team`，即使没有该空间的授权快照（未授权、也非所有者），
+    这条管理路径也必须成立——否则「管理员可见团队回收站」是空话。此时按磁盘目录名兜底：
+    `data/team/<slug>` 的目录名就是 slug。
+    """
+    hit = split_team_path(path, user_info)
+    if hit:
+        entry = _team_space_acl_entry(user_info, hit[0])
+        if entry.get("slug"):
+            return str(entry["slug"]), entry
+    if not is_fs_admin(user_info):
+        return None
+    relative = os.path.relpath(canonical_fs_path(path), canonical_fs_path(get_team_root()))
+    parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
+    if not parts or parts[0] == "..":
+        return None
+    return parts[0], {"slug": parts[0], "owner": False}
 
 
 def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List[FileItem]:
@@ -315,12 +411,24 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                         continue
                 if is_forbidden_platform_skill_path(entry.path, user_info):
                     continue
+                # 团队空间：没授权给当前用户的空间目录整片不出现（空间根下按 slug 逐条判）
+                in_team = is_team_fs_path(entry.path)
+                if in_team and not is_team_path_allowed(entry.path, user_info):
+                    continue
                 try:
                     stat = entry.stat()
                     is_dir = entry.is_dir()
                     is_user_ws = _is_user_workspace_path(entry.path, user_info)
                     is_pub = is_public_fs_path(entry.path)
                     is_writable = is_path_writable(entry.path, user_info)
+                    # 团队空间内的条目按快照给出「我的权限」（最深前缀说了算），
+                    # 前端据此显示读/写徽标；非团队路径保持 null。
+                    my_permission: Optional[str] = None
+                    if in_team:
+                        if is_team_path_writable(entry.path, user_info):
+                            my_permission = "write"
+                        elif is_team_path_allowed(entry.path, user_info):
+                            my_permission = "read"
                     items.append(
                         FileItem(
                             name=entry.name,
@@ -331,6 +439,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                             is_user_workspace=is_user_ws,
                             is_public=is_pub,
                             readonly=not is_writable,
+                            my_permission=my_permission,
                         )
                     )
                 except Exception:
@@ -359,6 +468,33 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                 )
             except OSError:
                 pass
+
+    # 团队空间根：只给所有者 / 管理员露出空间回收站。
+    # `.trash` 被上面的点号过滤挡掉了，不显式追加的话所有者永远看不到、也还原不了。
+    if is_team_fs_path(target_path) and _same_path(os.path.dirname(target_path), get_team_root()):
+        team_ctx = _team_trash_context(target_path, user_info)
+        if team_ctx:
+            _, entry_acl = team_ctx
+            if entry_acl.get("owner") or is_fs_admin(user_info):
+                trash_path = os.path.join(target_path, TRASH_DIR_NAME)
+                try:
+                    os.makedirs(trash_path, mode=0o770, exist_ok=True)
+                    stat = os.stat(trash_path)
+                    items.append(
+                        FileItem(
+                            name=TRASH_DIR_NAME,
+                            path=trash_path,
+                            is_dir=True,
+                            size=0,
+                            mtime=stat.st_mtime,
+                            is_user_workspace=False,
+                            is_public=False,
+                            readonly=False,
+                            my_permission="write" if entry_acl.get("owner") else None,
+                        )
+                    )
+                except OSError:
+                    pass
 
     items.sort(key=lambda x: (not x.is_dir, x.name.lower()))
     return items
@@ -1367,6 +1503,14 @@ def _is_protected_root_entry(norm_path: str, user_info: Dict[str, Any]) -> bool:
     # 任意用户的私有工作区根目录（agent_workspaces/<user_key>）本身不可删改
     if parent == workspaces_root:
         return True
+    # 团队根 `<data>/team` 本身不可删改：它是所有空间目录的容器，删掉/改名等于把全部
+    # 团队空间连同授权一起搬走（授权里的 slug 全部失配）。团队根只能由空间管理侧维护。
+    if norm_path == canonical_fs_path(get_team_root()):
+        return True
+    # 团队空间根（`<data>/team/<slug>`）本身不可删改：它是 slug 与所有授权的锚点，
+    # 且删除会把它自己挪进自己的 `.trash`（必然失败），只能由空间管理侧处理停用。
+    if parent == canonical_fs_path(get_team_root()):
+        return True
 
     private_root = get_user_private_workspace_root(user_info)
     norm_private = os.path.normpath(private_root) if private_root else None
@@ -1408,6 +1552,25 @@ def _resolve_trash_entry_context(path: str, user_info: Dict[str, Any]) -> tuple[
     else:
         safe_path = assert_path_allowed(path, user_info)
     norm_safe = os.path.normpath(safe_path)
+    # 团队空间：条目落进**空间自己的** `.trash`，还原 / 清空只放给所有者与管理员。
+    # 这一步必须在「个人 .trash」判断之前：团队路径不归任何人的私有工作区。
+    if is_team_fs_path(norm_safe):
+        team_ctx = _team_trash_context(norm_safe, user_info)
+        if team_ctx:
+            slug, entry_acl = team_ctx
+            space_dir = os.path.join(get_team_root(), slug)
+            trash_root = os.path.normpath(os.path.join(space_dir, TRASH_DIR_NAME))
+            # 只接受回收站内（含回收站根）的路径：否则所有者可以借 purge 直接永久
+            # 删除空间里的正常文件、借 restore 把任意条目"挪"到空间根，绕开回收站。
+            if norm_safe != trash_root and not norm_safe.startswith(trash_root + os.sep):
+                raise HTTPException(status_code=403, detail="只能操作回收站内的文件或文件夹。")
+            # 成员删错了要请管理员还原：授权快照里的写权限不覆盖回收站的操作权。
+            if not (entry_acl.get("owner") or is_fs_admin(user_info)):
+                raise HTTPException(status_code=403, detail="团队回收站只有空间所有者或平台管理员可以操作。")
+            if norm_safe == trash_root:
+                raise HTTPException(status_code=400, detail="不能对回收站目录本身执行该操作。")
+            return norm_safe, os.path.normpath(space_dir), trash_root
+
     if _is_trash_path(norm_safe, user_info):
         private_root = get_user_private_workspace_root(user_info)
         if not private_root:
@@ -1435,8 +1598,27 @@ def _assert_trash_entry_path(path: str, user_info: Dict[str, Any]) -> str:
     return source
 
 
+def _team_trash_dir_for(user_info: Dict[str, Any], source_path: Optional[str]) -> Optional[str]:
+    """团队条目删除时落进**空间自己的** `.trash`，绝不落个人回收站。"""
+    if not source_path or not is_team_fs_path(source_path):
+        return None
+    team_ctx = _team_trash_context(source_path, user_info)
+    if not team_ctx:
+        raise HTTPException(status_code=403, detail="无权在该团队空间内删除文件。")
+    slug, _ = team_ctx
+    trash = os.path.join(get_team_root(), slug, TRASH_DIR_NAME)
+    try:
+        os.makedirs(trash, mode=0o770, exist_ok=True)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"创建团队回收站失败: {exc}") from exc
+    return os.path.normpath(trash)
+
+
 def _trash_dir_for(user_info: Dict[str, Any], source_path: Optional[str] = None) -> str:
-    """定位删除时应落入的回收站目录：管理员删他人文件时落回原用户工作区回收站。"""
+    """定位删除时应落入的回收站目录：团队条目落空间回收站，管理员删他人文件落原用户回收站。"""
+    team_trash = _team_trash_dir_for(user_info, source_path)
+    if team_trash:
+        return team_trash
     if source_path and is_fs_admin(user_info):
         owner_root = _resolve_owner_workspace_root(source_path)
         if owner_root:
@@ -1462,6 +1644,20 @@ def _resolve_trash_dir_to_empty(path: Optional[str], user_info: Dict[str, Any]) 
         return _trash_dir_for(user_info)
     safe_path = assert_path_allowed(path, user_info)
     norm_safe = os.path.normpath(safe_path)
+    # 团队空间：清空的是**空间自己的** `.trash`，同样只放给所有者与管理员。
+    # 必须限定在回收站内：`_empty_trash_sync` 会把目标目录下的非点号条目全部删掉，
+    # 若接受空间根本身，一次「清空回收站」就会清空整个团队空间。
+    if is_team_fs_path(norm_safe):
+        team_ctx = _team_trash_context(norm_safe, user_info)
+        if team_ctx:
+            slug, entry_acl = team_ctx
+            trash_root = os.path.normpath(os.path.join(get_team_root(), slug, TRASH_DIR_NAME))
+            if norm_safe != trash_root and not norm_safe.startswith(trash_root + os.sep):
+                raise HTTPException(status_code=403, detail="只能清空有权访问的回收站目录。")
+            if not (entry_acl.get("owner") or is_fs_admin(user_info)):
+                raise HTTPException(status_code=403, detail="团队回收站只有空间所有者或平台管理员可以操作。")
+            return trash_root
+
     if _is_trash_path(norm_safe, user_info):
         return _trash_root_for(user_info)
     if is_fs_admin(user_info):
@@ -1504,6 +1700,85 @@ class FileUploadResponse(BaseModel):
     mtime: float
 
 
+async def _resolve_team_grant_scope(
+    db: AsyncSession,
+    path: str,
+    user_info: Dict[str, Any],
+) -> Optional[tuple[str, str, int]]:
+    """把团队空间内的路径解析成 `(space_id, rel_path, owner_user_id)`。
+
+    非团队路径返回 None。优先走 `split_team_path`（快照里 slug → space_id）；平台管理员
+    或没有快照时按磁盘目录名反查 `FsShareSpace.slug`——否则管理员重命名子目录会漏迁移，
+    授权还挂在旧路径上，成员当场失去访问。
+    """
+    if not is_team_fs_path(path):
+        return None
+    hit = split_team_path(path, user_info)
+    if hit:
+        space_id, rel = hit
+    else:
+        relative = os.path.relpath(canonical_fs_path(path), canonical_fs_path(get_team_root()))
+        parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
+        if not parts or parts[0] == "..":
+            return None
+        slug, rel = parts[0], "/".join(parts[1:])
+        space_id = (
+            await db.execute(select(FsShareSpace.id).where(FsShareSpace.slug == slug))
+        ).scalar_one_or_none()
+        if not space_id:
+            return None
+    owner_user_id = (
+        await db.execute(
+            select(FsShareSpace.owner_user_id).where(FsShareSpace.id == space_id)
+        )
+    ).scalar_one_or_none()
+    return str(space_id), rel, int(owner_user_id or 0)
+
+
+async def _migrate_team_grants_for_rename(
+    db: AsyncSession,
+    space_id: str,
+    old_rel: str,
+    new_rel: str,
+) -> set[int]:
+    """重命名后同步迁移该子树的授权 `rel_path`（同一事务，失败由调用方回滚）。
+
+    授权是**按路径字符串**匹配的：目录改名后旧路径的授权行会全部失配，成员立刻失去访问，
+    而管理员在界面上看不到任何异常（授权名单还在旁边那个已不存在的路径下）。
+    这里一次 UPDATE 搬完整棵子树，返回受影响的个人用户 id 供清缓存。
+
+    同时命中两层：`rel_path = old_rel`（被改名条目本身，含单文件授权）与
+    `rel_path LIKE old_rel/%`（其子树）。
+    """
+    escaped = (
+        old_rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+    subtree_condition = or_(
+        FsShareGrant.rel_path == old_rel,
+        FsShareGrant.rel_path.like(f"{escaped}/%", escape="\\"),
+    )
+    affected_user_ids = {
+        int(target_id)
+        for (target_id,) in (
+            await db.execute(
+                select(FsShareGrant.target_id).where(
+                    FsShareGrant.space_id == space_id,
+                    subtree_condition,
+                    FsShareGrant.target_type == TARGET_USER,
+                )
+            )
+        ).all()
+    }
+    # 保留各自相对旧前缀的尾部：`old/a/b` → `new/a/b`
+    suffix = func.substring(FsShareGrant.rel_path, len(old_rel) + 1)
+    await db.execute(
+        update(FsShareGrant)
+        .where(FsShareGrant.space_id == space_id, subtree_condition)
+        .values(rel_path=func.concat(new_rel, suffix))
+    )
+    return affected_user_ids
+
+
 @router.post(
     "/rename-entry",
     response_model=StandardResponse[FileRenameResponse],
@@ -1512,6 +1787,7 @@ class FileUploadResponse(BaseModel):
 async def rename_fs_entry(
     body: FileRenameRequest,
     user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
 ):
     source = _assert_mutable_entry_path(body.path, user_info)
     if not os.path.lexists(source):
@@ -1520,11 +1796,42 @@ async def rename_fs_entry(
     target = os.path.normpath(os.path.join(os.path.dirname(source), new_name))
     if os.path.lexists(target):
         raise HTTPException(status_code=409, detail="目标名称已存在。")
+
+    # 改名之前取授权范围：团队空间内的目录/文件改名要同步迁移授权路径（见下）。
+    team_scope = await _resolve_team_grant_scope(db, source, user_info)
+
     try:
         os.rename(source, target)
         stat = os.lstat(target) if os.path.islink(target) else os.stat(target)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"重命名失败: {exc}") from exc
+
+    if team_scope:
+        space_id, old_rel, owner_user_id = team_scope
+        parent_rel = old_rel.rsplit("/", 1)[0] if "/" in old_rel else ""
+        new_rel = f"{parent_rel}/{new_name}" if parent_rel else new_name
+        if old_rel:
+            try:
+                affected = await _migrate_team_grants_for_rename(
+                    db, space_id, old_rel, new_rel
+                )
+                await db.commit()
+            except Exception as exc:
+                # 授权迁移失败就把文件系统改名回退：留着「新目录名 + 旧授权路径」比
+                # 直接失败更糟——成员看不到任何报错，只是突然失去访问。
+                await db.rollback()
+                try:
+                    os.rename(target, source)
+                except OSError:
+                    logger.warning(
+                        "[fs] 重命名回退失败，请人工处理: %s -> %s", target, source, exc_info=True
+                    )
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"重命名失败：目录授权路径同步失败，已回退本次改名: {exc}",
+                ) from exc
+            await invalidate_acl_snapshot(affected | {owner_user_id})
+
     return StandardResponse(
         data=FileRenameResponse(
             path=target,
@@ -2071,9 +2378,12 @@ async def search_files(
     q: str = Query(..., min_length=1, max_length=100, description="搜索关键词"),
     path: Optional[str] = Query(None, description="搜索起始目录，默认在全部授权目录内搜索"),
     max_results: int = Query(80, ge=1, le=200, description="最大返回条数"),
-    scope: Optional[Literal["public"]] = Query(
+    scope: Optional[Literal["public", "team"]] = Query(
         None,
-        description="范围限定：public=只在平台公共根内搜索（工作空间页「公共资源」视图用）",
+        description=(
+            "范围限定：public=只在平台公共根内搜索（工作空间页「公共资源」视图用）；"
+            "team=只在当前团队空间的授权前缀内搜索（必须传 path）"
+        ),
     ),
     user_info: Dict[str, Any] = Depends(require_api_key),
 ):
@@ -2082,7 +2392,17 @@ async def search_files(
         raise HTTPException(status_code=400, detail="搜索关键词不能为空。")
 
     base_dir = get_base_dir()
-    if scope == "public":
+    if scope == "team":
+        # 团队范围搜索必须限定到具体空间目录：团队根 / data 根下搜会把别人授权的
+        # 空间一起扫进来，用户看到的命中点进去还可能没权限。
+        if not path:
+            raise HTTPException(status_code=400, detail="团队范围搜索必须指定具体空间目录。")
+        target = assert_path_allowed(os.path.abspath(path), user_info)
+        if not is_team_fs_path(target):
+            raise HTTPException(status_code=400, detail="团队范围搜索只能限定在团队空间内。")
+        search_roots = [target]
+        search_root_label = target
+    elif scope == "public":
         # 「公共资源」视图里的搜索只能命中公共资源本身：走授权根汇总去搜，
         # 会把本人私有目录里的同名文件一起返回，用户在公共资源页却点不到它。
         if path and not is_fs_virtual_root(path, base_dir):
@@ -2146,6 +2466,10 @@ async def search_files(
                         and _is_user_workspace_root_dir(norm_root)
                     )
                     and not is_forbidden_platform_skill_path(os.path.join(root, d), user_info)
+                    # 目录本身也要过授权：从团队根（或 data 根）搜索时，未授权空间/他人
+                    # 工作区必须在**进入之前**就被剪掉，否则子目录里的命中会连同空间名、
+                    # 目录名的 mtime 一起被搜出来（递归进不去，名字已经泄露了）。
+                    and is_path_allowed(os.path.join(root, d), user_info)
                 )
 
                 for name in dirs:
@@ -2457,6 +2781,18 @@ async def move_fs_entry(
     # 前端 canMoveItem 已排除 public，后端必须同口径拦住。
     if is_public_fs_path(source):
         raise HTTPException(status_code=403, detail="公共目录为只读资源，不支持移动；请使用「复制到我的目录」。")
+
+    # 团队空间同理，而且后果更重：move 是「搬走」不是「复制」，有写权限的成员把共享文件移进
+    # 自己的私有工作区后，其他成员就再也看不到它了。跨空间移动也会绕过两边各自的授权。
+    # 团队文件只允许在**同一个空间内**移动；移出请用「复制到我的目录」。
+    if is_team_fs_path(source):
+        source_space = split_team_path(source, user_info)
+        target_space = split_team_path(body.target_dir, user_info) if body.target_dir else None
+        if not source_space or not target_space or source_space[0] != target_space[0]:
+            raise HTTPException(
+                status_code=403,
+                detail="团队文件只能在同一个空间内移动；移出请使用「复制到我的目录」。",
+            )
 
     target_dir = _resolve_writable_dir_path(body.target_dir, user_info)
     if not os.path.isdir(target_dir):

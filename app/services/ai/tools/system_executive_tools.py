@@ -244,6 +244,19 @@ def validate_safe_path(path: str) -> str:
     if not is_safe:
         raise ValueError(f"安全拦截：路径越界！仅允许访问 data 及其子目录下的文件。当前请求路径为 {path}")
 
+    # 团队空间单列一道闸门：只判「在 data 根内」是不够的——`<data>/team/<别人的空间>/x`
+    # 同样在 data 下，但那是别人的授权内容。`read_file` / `search_text` 这类**同步**工具
+    # 无法在这里 await 补快照，所以口径是「有快照就按快照判，没有快照一律拒绝」：
+    # 会话开始时会预热快照（agent_service），预热失败最坏是这些工具读不到团队文件，
+    # 而不是读到别人空间的文件。
+    from app.utils.fs_access import is_team_fs_path, is_team_path_allowed
+
+    if is_team_fs_path(abs_path):
+        user_info = _resolve_path_access_user_info()
+        if not is_team_path_allowed(abs_path, user_info):
+            logger.warning("团队空间路径未授权访问被拒绝: path=%s", path)
+            raise ValueError(f"安全拦截：无团队空间访问权限，当前请求路径为 {path}")
+
     return abs_path
 
 
@@ -891,6 +904,25 @@ def read_file(path: str, offset: int = 0, limit: int = 262144, tail: bool = Fals
         return f"读取文件失败: {str(e)}"
 
 
+async def _ensure_team_acl_snapshot(user_info: dict[str, Any] | None) -> None:
+    """做团队判定前确保 `user_info` 里有授权快照（Redis 优先，未命中才回源）。
+
+    `read_image` 是**异步**自调工具，可以直接补一次快照；拿不到身份或快照加载失败时
+    什么都不做，`is_team_path_allowed` 读不到 `fs_acl` 就会判拒（fail-closed）。
+    已经在 `user_info` 里的快照直接复用：调用方（如原生文件工具）刚刷新过，不再查一遍。
+    """
+    if not isinstance(user_info, dict):
+        return
+    if isinstance(user_info.get("fs_acl"), dict):
+        return
+    try:
+        from app.services.fs_share_access import prime_acl_snapshot
+
+        await prime_acl_snapshot(user_info)
+    except Exception:
+        logger.debug("[read_image] priming fs acl snapshot failed", exc_info=True)
+
+
 @tool
 async def read_image(path: str, question: str = "") -> str:
     """
@@ -918,9 +950,25 @@ async def read_image(path: str, question: str = "") -> str:
         #    branding/skills/docs 三个公共根，而平台历史上传目录(data/uploads)、
         #    产物图(data/generated_files) 都在其外，全量收紧会把 read_image 的
         #    主要用法直接打死。这里只堵"他人工作区"这一个真实越权面。
-        from app.utils.fs_access import is_fs_admin, is_other_user_workspace_path
+        from app.utils.fs_access import (
+            is_fs_admin,
+            is_other_user_workspace_path,
+            is_team_fs_path,
+            is_team_path_allowed,
+        )
 
         user_info = _resolve_path_access_user_info()
+        # ③ 团队空间：`<data>/team/<别人slug>/x.png` 在 data 根内、又不属于「他人工作区」
+        #    （那是 agent_workspaces 的判定），上面两条都拦不住。必须按 fs_acl 快照单独收口：
+        #    团队路径的可见性一律交给 `is_team_path_allowed`（所有者在快照里、管理员恒放行），
+        #    没有身份上下文时按未授权处理。
+        if is_team_fs_path(resolved_path):
+            # 管理员恒可读写整片团队路径，不必为它拉一次快照（省一次 Redis/DB 往返）。
+            if not is_fs_admin(user_info):
+                await _ensure_team_acl_snapshot(user_info)
+            if not is_team_path_allowed(resolved_path, user_info):
+                logger.warning("read_image 团队空间未授权读取被拒绝: path=%s", path)
+                return f"错误：无权访问图片路径 {path}（该团队空间未授权给当前用户）。"
         if (
             user_info
             and not is_fs_admin(user_info)

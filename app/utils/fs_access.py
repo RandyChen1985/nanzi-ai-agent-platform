@@ -230,6 +230,11 @@ def get_allowed_fs_roots(user_info: dict[str, Any] | None) -> list[str]:
     private_root = get_user_private_workspace_root(user_info)
     if private_root:
         roots.append(private_root)
+    # 文件选择器 / 聊天抽屉要能看到团队根；只有拿得到任一空间快照时才追加，
+    # 判定本身仍走 `is_team_path_allowed`（`is_path_allowed` / `is_runtime_path_allowed`
+    # 里的团队分支都在通用根循环之前，这里只是「根汇总」的展示口径）。
+    if _team_spaces_acl(user_info):
+        roots.append(get_team_root())
     return sorted(set(roots))
 
 
@@ -351,6 +356,15 @@ def is_runtime_path_allowed(
     # 只看白名单等于把被禁技能的正文继续暴露给 Read/Glob/Grep。
     if is_forbidden_platform_skill_path(normalized, user_info):
         return False
+    # 团队空间：必须在下面的通用授权根循环之前收口，否则团队根会放行整片 `data/team`。
+    #
+    # 这里**刻意不复用** `is_team_path_allowed()` 的「可列出」口径：那个函数为了让
+    # 「只授权了子目录」的成员能点进空间，会放行团队根、空间根以及授权前缀的祖先目录。
+    # 对原生文件工具（Read/Glob/Grep）这等于把递归入口交出去——Glob/Grep 只校验一次
+    # 根路径，之后由原生实现整片遍历，从团队根一路 grep 就能读到所有空间。
+    # 原生工具只认「这条路径本身被授权覆盖」：`_team_permission` 非 None。
+    if is_team_fs_path(normalized):
+        return _team_permission(normalized, user_info) is not None
     return any(
         _is_path_within_root(normalized, os.path.realpath(root))
         for root in get_allowed_fs_roots(user_info)
@@ -481,6 +495,136 @@ def get_public_access_roots(base: str | None = None) -> list[str]:
     return sorted(set(roots))
 
 
+TEAM_ROOT_DIR_NAME = "team"
+
+
+def get_team_root(base: str | None = None) -> str:
+    """团队空间根：`<data>/team`。
+
+    刻意**不放进** `PUBLIC_DATA_SUBDIRS`：公共根的 `is_public_fs_path()` 身上挂着
+    「列表只读标 / 管理员永久删除 / 禁止移动 / scope=public 搜索」四件事，混进来会击穿
+    「公共=只读」这个不变量。
+    """
+    return canonical_fs_path(os.path.join(base or get_data_base_dir(), TEAM_ROOT_DIR_NAME))
+
+
+def is_team_fs_path(path: str | None) -> bool:
+    if not path:
+        return False
+    normalized = normalize_fs_path(path)
+    if not normalized:
+        return False
+    root = get_team_root()
+    return normalized == root or normalized.startswith(root + os.sep)
+
+
+def _team_spaces_acl(user_info: dict[str, Any] | None) -> dict[str, Any]:
+    acl = (user_info or {}).get("fs_acl") or {}
+    spaces = acl.get("spaces")
+    return spaces if isinstance(spaces, dict) else {}
+
+
+def split_team_path(path: str, user_info: dict[str, Any] | None) -> tuple[str, str] | None:
+    """把绝对路径拆成 (space_id, rel_path)；不在任何已授权空间目录下时返回 None。
+
+    rel_path 用 POSIX 分隔符、不带首尾斜杠，与 `fs_share_policy.normalize_rel_path` 同口径。
+    """
+    normalized = normalize_fs_path(path)
+    if not normalized:
+        return None
+    root = get_team_root()
+    if not (normalized == root or normalized.startswith(root + os.sep)):
+        return None
+    relative = os.path.relpath(normalized, root)
+    parts = relative.split(os.sep)
+    if not parts or parts[0] in ("", "."):
+        return None
+    space_dir, rest = parts[0], parts[1:]
+    for space_id, entry in _team_spaces_acl(user_info).items():
+        if entry.get("slug") == space_dir:
+            return space_id, "/".join(part for part in rest if part not in ("", "."))
+    return None
+
+
+def _team_permission(path: str, user_info: dict[str, Any] | None) -> str | None:
+    """该路径在团队空间内的有效权限（read / write / None）。
+
+    必须走 `effective_permission`（最深前缀说了算），不能用「任一 write 前缀覆盖就算可写」：
+    那样根上的 write 永远无法在更深目录用 read 收窄，"归档后只许看"的场景就没法配。
+    """
+    from app.services.fs_share_policy import effective_permission
+
+    hit = split_team_path(path, user_info)
+    if not hit:
+        return None
+    space_id, rel = hit
+    entry = _team_spaces_acl(user_info).get(space_id) or {}
+    # 所有者恒可读写，不受任何目录授权影响：
+    # 否则「把 /归档 授权给财务部只读」而所有者恰好在财务部时，他会在自己的空间里被降级成只读，
+    # 一次误授权就能把空间锁死，只能进数据库救。
+    if entry.get("owner"):
+        return "write"
+    return effective_permission(entry.get("prefixes") or {}, rel)
+
+
+def _granted_prefix_ancestor(prefixes: dict[str, Any], rel: str) -> bool:
+    """`rel` 是否是某个已授权前缀的**祖先目录**（空串=空间根）。
+
+    只用于「能不能点进去看」，不用于读内容：授权 `docs` 的成员必须能列空间根、能点进
+    `docs`，但空间根与兄弟目录本身并没有读权限（`effective_permission` 对它们仍是 None）。
+    """
+    target = str(rel or "").strip("/")
+    for prefix in prefixes:
+        normalized_prefix = str(prefix or "").strip("/")
+        if not normalized_prefix:
+            # 空前缀 = 空间根授权，`_team_permission` 已经覆盖，这里不用再判
+            continue
+        if target == "" or normalized_prefix.startswith(target + "/"):
+            return True
+    return False
+
+
+def is_team_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
+    """团队路径「**可见/可进入**」判定（列表、目录树、下钻用）。
+
+    两条放行口径：
+
+    1. 该路径被授权覆盖（`_team_permission` 非 None）；
+    2. 该路径是某个授权前缀的**祖先目录**（空间根 / 中间层），即「遍历放行」。
+
+    第 2 条是目录级授权主流程的前提：只授权 `/docs` 的成员若不能进空间根，UI 上「只读」
+    的空间点进去就是 403，等于目录级授权不可用。
+
+    注意：**读写内容**的判定不走这里——原生文件工具用 `is_runtime_path_allowed`（严格按
+    `_team_permission`），写权限仍只看 `is_team_path_writable`（`== "write"`）。
+    """
+    if is_fs_admin(user_info):
+        return True
+    normalized = normalize_fs_path(path)
+    if not normalized:
+        return False
+    # 团队根：只要快照里有任一空间就能列出（列表里再按空间过滤）
+    if normalized == get_team_root():
+        return bool(_team_spaces_acl(user_info))
+    hit = split_team_path(normalized, user_info)
+    if not hit:
+        return False
+    space_id, rel = hit
+    if _team_permission(normalized, user_info) is not None:
+        return True
+    entry = _team_spaces_acl(user_info).get(space_id) or {}
+    # 所有者恒可读写整空间，其祖先目录自然也放行
+    if entry.get("owner"):
+        return True
+    return _granted_prefix_ancestor(entry.get("prefixes") or {}, rel)
+
+
+def is_team_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
+    if is_fs_admin(user_info):
+        return True
+    return _team_permission(path, user_info) == "write"
+
+
 def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
     data_base = get_data_base_dir()
     under_base = normalize_under_base(path, data_base)
@@ -496,6 +640,11 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
     #    所以这一步必须发生在白名单之前（管理员已在上面返回，不受影响）。
     if is_forbidden_platform_skill_path(path, user_info):
         return False
+
+    # 0.5 团队空间：`data/team/<slug>` 整片必须在这里收口。绝不能落到下面的通用授权根
+    #     循环——`get_allowed_fs_roots` 里有团队根，循环会把整片 `data/team` 放行。
+    if is_team_fs_path(path):
+        return is_team_path_allowed(path, user_info)
 
     # 1. 检查物理规范化路径
     normalized = normalize_fs_path(path)
@@ -561,6 +710,9 @@ def is_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
     if is_fs_admin(user_info):
         data_base = os.path.normpath(get_data_base_dir())
         return normalized == data_base or normalized.startswith(data_base + os.sep)
+    # 团队空间：按快照有效权限判定（同一 slug 下深层 read 可收窄根上的 write）。
+    if is_team_fs_path(path):
+        return is_team_path_writable(path, user_info)
     private_root = get_user_private_workspace_root(user_info)
     if not private_root:
         return False

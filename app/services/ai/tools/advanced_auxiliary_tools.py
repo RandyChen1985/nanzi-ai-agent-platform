@@ -267,8 +267,27 @@ def sqlite_scratchpad(sql: str, session_id: str, import_data: str = None) -> str
         if conn:
             conn.close()
 
+async def _hydrate_team_acl_snapshot(user_info: Optional[Dict[str, Any]]) -> None:
+    """列出团队目录前确保 `user_info` 里有授权快照（Redis 优先，未命中才回源）。
+
+    本工具从 Agent 上下文拼出来的身份字典**不含** `fs_acl`，而 `is_team_path_allowed`
+    是同步纯函数。不补这一次，团队路径对所有人（含被授权的人）都会判拒；补失败也
+    只是判拒（fail-closed），不会误放行。
+    """
+    if not isinstance(user_info, dict):
+        return
+    if isinstance(user_info.get("fs_acl"), dict):
+        return
+    try:
+        from app.services.fs_share_access import prime_acl_snapshot
+
+        await prime_acl_snapshot(user_info)
+    except Exception:
+        logger.debug("[directory_tree] priming fs acl snapshot failed", exc_info=True)
+
+
 @tool
-def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None) -> str:
+async def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None) -> str:
     """
     分层或递归检索目标目录下的结构，支持按文件后缀和文件名关键字过滤。
     只允许导航项目根目录或服务容器 /app 内的路径；普通用户在 agent_workspaces 下只能导航自己的工作区。
@@ -301,8 +320,10 @@ def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None)
 
         from app.services.ai.runtime.agentscope.workspace import default_workspace_root
         from app.utils.fs_access import (
+            get_team_root,
             get_user_private_workspace_root,
             is_other_user_workspace_path,
+            is_team_path_allowed,
         )
 
         workspace_root = os.path.realpath(default_workspace_root())
@@ -384,7 +405,19 @@ def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None)
             )
         ):
             return "安全拦截：普通用户只能导航公共目录和自己的私有工作区，禁止访问其他用户目录。"
-            
+
+        # 团队空间：`<data>/team/...` 在 `/app` 之下，上面的通用根校验放行整片团队目录树。
+        # 必须按 fs_acl 快照单独收口：空间根/授权前缀的祖先可进（遍历放行），
+        # 未授权空间与兄弟目录一律拒绝；没有身份上下文时按未授权处理。
+        team_root = os.path.realpath(get_team_root())
+        in_team = abs_path == team_root or abs_path.startswith(team_root + os.sep)
+        if in_team:
+            # 管理员不看快照（`is_team_path_allowed` 对 admin 恒 True），省一次 Redis/DB。
+            if not is_admin:
+                await _hydrate_team_acl_snapshot(user_info)
+            if not is_team_path_allowed(abs_path, user_info):
+                return f"安全拦截：无权访问团队空间路径 {path}（该空间未授权给当前用户）。"
+
         if not os.path.exists(abs_path):
             return f"错误：路径 {path} 不存在。"
             
@@ -404,6 +437,14 @@ def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None)
                     for directory in dirs
                     if not is_hidden_workspace_path(os.path.join(root, directory))
                 ]
+                if in_team:
+                    # 从空间根或授权前缀的祖先往下走时，兄弟目录/未授权子目录必须剪掉：
+                    # 否则「只授权 docs」的成员在空间根就能看到全部目录名与文件大小。
+                    dirs[:] = [
+                        directory
+                        for directory in dirs
+                        if is_team_path_allowed(os.path.join(root, directory), user_info)
+                    ]
                 
             indent = "  " * depth
             rel_dir = os.path.basename(root) or root
@@ -413,6 +454,10 @@ def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None)
                 if suffix and not f.endswith(suffix):
                     continue
                 if keyword and keyword.lower() not in f.lower():
+                    continue
+                if in_team and not is_admin and not is_team_path_allowed(
+                    os.path.join(root, f), user_info
+                ):
                     continue
                 filtered_files.append(f)
                 

@@ -74,7 +74,9 @@ def test_backend_supports_prefer_user_root_and_public_root():
     assert 'if prefer == "public_root" and is_fs_virtual_root(path, base_dir):' in text
     assert "items=_list_public_root_entries()" in text
     assert "is_public_dir=is_public_fs_path(target_path)" in text
-    assert 'scope: Optional[Literal["public"]]' in text
+    # `scope` 在团队空间那期扩成了 public / team 两档；这里只锁「public 仍在枚举里」，
+    # 不要写成整串精确匹配，否则每加一档范围都要改这条与「默认落点」无关的契约。
+    assert 'scope: Optional[Literal["public", "team"]]' in text
 
 
 def test_backend_public_roots_are_deduped_and_canonical():

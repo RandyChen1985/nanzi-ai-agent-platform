@@ -177,6 +177,14 @@ const props = withDefaults(
     canManage?: boolean
     /** 本人私有工作区根：`is_public` 缺失时兜底判定公共性。 */
     userWorkspaceRoot?: string
+    /**
+     * 额外给出「复制到我的目录」入口，只对文件生效。
+     *
+     * 公共目录靠 `is_public` + 「复制并分享」自带这个按钮；团队空间里的只读文件是普通
+     * 路径（`is_public` 为 false），重命名/删除又全被权限收走，没有这个出口用户就只剩
+     * 「下载再上传」。默认 false，其它调用方（聊天抽屉）的菜单一条都不变。
+     */
+    allowCopyToWorkspace?: boolean
   }>(),
   {
     inTrash: false,
@@ -185,6 +193,7 @@ const props = withDefaults(
     isSystemProtected: false,
     canManage: true,
     userWorkspaceRoot: "",
+    allowCopyToWorkspace: false,
   },
 )
 
@@ -287,6 +296,18 @@ const entries = computed<ManageRowActionEntry[]>(() => {
     if (item.key === "rename" && canMove) {
       result.push({ key: "move", label: "移动到…", icon: "📁" })
     }
+  }
+
+  // 团队空间只读文件：源是只读的，但这个副本入口必须给——否则用户唯一能做的是先下载再上传。
+  // 只补「缺失时加一条」，已由 `copy-and-share` 带出来的公共目录不动。
+  if (
+    props.allowCopyToWorkspace &&
+    !props.inTrash &&
+    !props.isTrashRoot &&
+    !props.item.is_dir &&
+    !result.some((entry) => entry.key === "copy-to-workspace")
+  ) {
+    result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "📥" })
   }
 
   return result

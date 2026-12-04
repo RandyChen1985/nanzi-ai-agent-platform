@@ -213,6 +213,10 @@
         </div>
 
         <div class="flex flex-shrink-0 items-center gap-2">
+          <!-- 空间管理入口不放在这里：左栏团队空间行的右键 / ⋯ 菜单才是主入口（见
+               `TeamSpaceTree` 的 `space-action`）。Hero 上再放一个「授权」按钮既挤，
+               又只对「当前正停在的空间」生效，用户在别的目录里根本看不见它。 -->
+
           <!-- 手动刷新 -->
           <button
             type="button"
@@ -344,6 +348,22 @@
               </button>
             </div>
           </div>
+
+          <!-- 目录级授权入口：只对空间所有者出现，目标 = 当前相对目录。
+               左栏空间行菜单的「授权」仍授权空间根；没有这个按钮，子目录授权就没有入口，
+               只能给整个空间配名单。 -->
+          <button
+            v-if="canManageTeamSpace"
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-sm font-medium text-primary transition-colors hover:border-primary/50 hover:bg-primary/10 dark:border-primary/40 dark:bg-primary/10 dark:text-primary-bright"
+            title="给当前目录单独配置授权（仅空间所有者可见）"
+            @click="openGrantDrawer"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 1 0-3.4 3.95L7 15.55V18h2.45l4.6-4.6A4 4 0 0 0 15 7Z" />
+            </svg>
+            授权此目录
+          </button>
         </div>
       </div>
     </div>
@@ -570,12 +590,32 @@
       <button type="button" class="hover:underline" @click="clearTrashSelection">取消选择</button>
     </div>
 
-    <!-- 列表视图 -->
-    <div
-      v-if="viewMode === 'list'"
-      class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 md:overflow-auto"
-      @contextmenu.prevent="openEmptyContextMenu($event)"
-    >
+    <!-- 桌面端（md 及以上）左栏目录树 + 右侧列表/卡片：左栏与内容并列，才叫「左侧一栏」 -->
+    <div class="flex min-h-0 flex-1 gap-2.5">
+      <!-- md 以下整栏隐藏：移动端在「+ 操作」Bottom Sheet 里开同一个组件（不另造导航） -->
+      <aside
+        class="hidden w-[232px] shrink-0 overflow-y-auto rounded-xl border border-gray-200 bg-gray-50/60 px-2 py-3 dark:border-gray-800 dark:bg-gray-900/40 md:block"
+        aria-label="工作空间目录树"
+      >
+        <TeamSpaceTree
+          :user-root="userWorkspaceRoot"
+          :public-entries="publicEntries"
+          :current-path="currentPath"
+          :spaces="teamSpaces"
+          :active-space-id="activeSpaceId"
+          @navigate="navigate"
+          @open-space="enterTeamSpace"
+          @create-space="openCreateSpace"
+          @space-action="handleSpaceAction"
+        />
+      </aside>
+
+      <!-- 列表视图 -->
+      <div
+        v-if="viewMode === 'list'"
+        class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 md:overflow-auto"
+        @contextmenu.prevent="openEmptyContextMenu($event)"
+      >
       <!-- 移动端（<768px）触屏双行文件流：告别 5 列表格压扁文件名，单击直达目录/文件预览 -->
       <div class="md:hidden">
         <div
@@ -709,6 +749,7 @@
                 :is-system-protected="isSystemProtectedItem(item)"
                 :can-manage="canManageItem(item)"
                 :user-workspace-root="userWorkspaceRoot"
+                :allow-copy-to-workspace="isTeamReadonly(item)"
                 @open-dir="handleOpenDir"
                 @preview="handlePreview"
                 @download="handleDownload"
@@ -881,6 +922,7 @@
                   :is-system-protected="isSystemProtectedItem(item)"
                   :can-manage="canManageItem(item)"
                   :user-workspace-root="userWorkspaceRoot"
+                  :allow-copy-to-workspace="isTeamReadonly(item)"
                   @open-dir="handleOpenDir"
                   @preview="handlePreview"
                   @download="handleDownload"
@@ -1014,6 +1056,7 @@
                 :is-system-protected="isSystemProtectedItem(item)"
                 :can-manage="canManageItem(item)"
                 :user-workspace-root="userWorkspaceRoot"
+                :allow-copy-to-workspace="isTeamReadonly(item)"
                 @open-dir="handleOpenDir"
                 @preview="handlePreview"
                 @download="handleDownload"
@@ -1036,6 +1079,7 @@
           </div>
         </div>
       </div>
+    </div>
     </div>
 
     <!-- 底部统计状态栏 -->
@@ -1123,6 +1167,48 @@
       @cancel="closeDialog"
     />
 
+    <!-- 新建团队空间：只收一个名字，slug 由后端按名字生成（纯中文名会落到 space-xxxx） -->
+    <InputModal
+      v-if="createSpaceDialog"
+      v-model:model-value="createSpaceName"
+      title="新建团队空间"
+      message="空间建好后可以在左栏「团队空间」里进入，并按目录给成员授权"
+      placeholder="空间名称，例如：产品设计"
+      confirm-text="创建"
+      :loading="createSpaceSubmitting"
+      @confirm="submitCreateSpace"
+      @cancel="closeCreateSpace"
+    />
+
+    <!-- 团队空间改名：与新建共用同一个 `InputModal`，预填当前空间名；确认走
+         `updateTeamSpace(id, {name})`，成功后再重拉列表让左栏与面包屑一起变。 -->
+    <InputModal
+      v-if="renameSpaceTarget"
+      v-model:model-value="renameSpaceName"
+      title="编辑团队空间"
+      :message="`修改「${renameSpaceTarget.name}」的空间名称`"
+      placeholder="空间名称"
+      confirm-text="保存"
+      :loading="renameSpaceSubmitting"
+      @confirm="submitRenameSpace"
+      @cancel="closeRenameSpace"
+    />
+
+    <!-- 团队目录授权抽屉：显式授权可改、继承只读。写入目标来自 `grantTarget` 快照
+         （打开时冻结），不绑实时的 `activeSpaceId` / `activeTeamRelPath`——抽屉开着时
+         用户后退或导航，实时值换了人，保存就会把 A 空间的名单写到 B 空间。
+         入口：左栏团队空间行的右键 / ⋯「授权」（= 空间根，见 `handleSpaceAction`）
+         与团队目录工具栏的「授权此目录」（= 当前子目录，见 `openGrantDrawer`）。 -->
+    <TeamSpaceGrantDrawer
+      :open="grantDrawerOpen && !!grantTarget"
+      :space-id="grantTarget?.spaceId || ''"
+      :space-name="grantTarget?.spaceName || ''"
+      :rel-path="grantTarget?.relPath ?? null"
+      @close="closeGrantDrawer"
+      @saved="onGrantsSaved"
+      @save-failed="onGrantSaveFailed"
+    />
+
     <!-- 解压目标目录选择器：与聊天抽屉复用同一套目录树，公共压缩包也能解到本人工作区 -->
     <WorkspaceDirectorySaveDialog
       :visible="!!extractDialog"
@@ -1131,7 +1217,7 @@
       :submitting="extractSubmitting"
       :allow-empty-name="true"
       title="解压到目录"
-      subtitle="选择解压目标目录（仅可解压到当前用户的 AI 工作区）"
+      subtitle="选择解压目标目录（团队空间目录需要可写权限）"
       name-label="子文件夹名（留空直接解到所选目录）"
       submit-label="解压"
       @close="extractDialog = null"
@@ -1146,7 +1232,7 @@
       :submitting="dirActionSubmitting"
       :hide-name-input="true"
       :title="dirActionDialog?.mode === 'copy' ? '复制到我的目录' : '移动到目录'"
-      :subtitle="dirActionDialog?.subtitle || '选择目标目录（仅限当前用户的 AI 工作区）'"
+      :subtitle="dirActionDialog?.subtitle || '选择目标目录（团队空间目录需要可写权限）'"
       :submit-label="dirActionDialog?.mode === 'copy' ? '复制到此目录' : '移动到此目录'"
       @close="dirActionDialog = null"
       @save="submitDirAction"
@@ -1329,6 +1415,15 @@
             >
               <span>新建文件</span>
             </button>
+            <!-- 目录级授权：移动端没有左栏文件夹级入口，这里补一个（仅空间所有者可见） -->
+            <button
+              v-if="canManageTeamSpace"
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-primary"
+              @click="mobileAddSheetOpen = false; openGrantDrawer()"
+            >
+              <span>授权此目录</span>
+            </button>
             <button
               type="button"
               class="flex w-full items-center justify-between py-3 text-gray-800 disabled:opacity-40 dark:text-gray-100"
@@ -1336,6 +1431,15 @@
               @click="mobileAddSheetOpen = false; refreshCurrentView(true)"
             >
               <span>刷新当前目录</span>
+            </button>
+            <!-- 移动端没有左栏：目录树在同一个 Sheet 里开，组件与桌面左栏完全相同 -->
+            <button
+              type="button"
+              class="flex w-full items-center justify-between py-3 text-gray-800 dark:text-gray-100"
+              @click="openMobileTree"
+            >
+              <span>目录树</span>
+              <span class="text-[11px] font-normal text-gray-400">我的 / 团队空间</span>
             </button>
           </div>
           <div class="mt-3 border-t border-gray-100 pt-3 dark:border-gray-800">
@@ -1353,6 +1457,40 @@
                 <span class="min-w-0 flex-1 truncate">{{ displayFileName(recent.name) }}</span>
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 移动端（<768px）目录树 Bottom Sheet：渲染与桌面左栏**同一个组件**，不另造一套导航 -->
+    <Teleport to="body">
+      <div
+        v-if="mobileTreeSheetOpen"
+        class="fixed inset-0 z-[110] flex items-end bg-gray-900/45 backdrop-blur-[1px] md:hidden"
+        @click.self="mobileTreeSheetOpen = false"
+      >
+        <div class="w-full max-h-[82dvh] overflow-y-auto rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl dark:bg-gray-900">
+          <div class="mx-auto mb-2.5 h-1 w-9 rounded-full bg-gray-300 dark:bg-gray-700"></div>
+          <div class="flex items-center justify-between pb-2.5 border-b border-gray-100 dark:border-gray-800">
+            <span class="text-sm font-bold text-gray-900 dark:text-gray-100">目录树</span>
+            <button
+              type="button"
+              class="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+              @click="mobileTreeSheetOpen = false"
+            >关闭</button>
+          </div>
+          <div class="pt-3">
+            <TeamSpaceTree
+              :user-root="userWorkspaceRoot"
+              :public-entries="publicEntries"
+              :current-path="currentPath"
+              :spaces="teamSpaces"
+              :active-space-id="activeSpaceId"
+              @navigate="navigateFromMobileTree"
+              @open-space="openSpaceFromMobileTree"
+              @create-space="openCreateSpaceFromMobileTree"
+              @space-action="handleSpaceAction"
+            />
           </div>
         </div>
       </div>
@@ -1453,6 +1591,16 @@ import InputModal from "@/components/InputModal.vue"
 import ConfirmModal from "@/components/ConfirmModal.vue"
 import WorkspaceRowActions from "@/components/workspace/WorkspaceRowActions.vue"
 import type { ManageRowActionEntry, ManageRowActionKey } from "@/components/workspace/WorkspaceRowActions.vue"
+import TeamSpaceTree from "@/components/workspace/TeamSpaceTree.vue"
+import type { TeamSpaceAction } from "@/components/workspace/TeamSpaceTree.vue"
+import TeamSpaceGrantDrawer from "@/components/workspace/TeamSpaceGrantDrawer.vue"
+import {
+  createTeamSpace,
+  deleteTeamSpace,
+  listTeamSpaces,
+  updateTeamSpace,
+  type TeamSpace,
+} from "@/api/fsTeam"
 import WorkspaceDirectorySaveDialog from "@/components/embed/WorkspaceDirectorySaveDialog.vue"
 import HeroSilhouette from "@/components/common/HeroSilhouette.vue"
 import {
@@ -1529,6 +1677,13 @@ interface FsItem {
   is_public?: boolean
   is_user_workspace?: boolean
   readonly?: boolean
+  /**
+   * 团队空间内的「我的权限」：`read` / `write`；非团队路径后端给 null。
+   *
+   * 徽标与行操作只能读它。`readonly` 是「路径是否可写」的派生值，团队目录对当前
+   * 用户可写时也会是 false，反推权限会把「能写」误显示成「只读」。
+   */
+  my_permission?: string | null
 }
 
 const PREFS_STORAGE_KEY = "workspace_manage_prefs_v1"
@@ -1599,6 +1754,29 @@ const items = ref<FsItem[]>([])
 const currentPath = ref("")
 const parentPath = ref("")
 const userWorkspaceRoot = ref("")
+/**
+ * 当前用户有权限的团队空间（后端已过滤：没授权的不会下发）。
+ *
+ * 只喂左栏目录树与「当前在哪个空间」的高亮，不参与首屏渲染判定——接口 404/500 时
+ * 静默成空数组即可，团队空间不是进页面必需的数据。
+ */
+const teamSpaces = ref<TeamSpace[]>([])
+/** 当前打开的团队空间 id，仅用于目录树高亮与面包屑命名。 */
+const activeSpaceId = ref("")
+
+/** 公共资源分组的一条：名字与绝对路径都来自后端，前端不拼子目录名。 */
+interface PublicResourceEntry {
+  name: string
+  path: string
+}
+/**
+ * 「公共资源」分组的条目（左栏 + 移动端 Sheet 共用）。
+ *
+ * 老实现里树组件硬编码 `publicRoot/branding|docs|skills`，而页面连 `publicRoot` 都没传，
+ * 于是这一组从未渲染；`skills` 在部分部署下还不在公共根里，拼出来就是 403 死链。
+ * 现在由后端 `prefer=public_root` 的根列表驱动，空数组时整组不渲染。
+ */
+const publicEntries = ref<PublicResourceEntry[]>([])
 const isRoot = ref(true)
 const isVirtualRoot = ref(false)
 /**
@@ -1806,9 +1984,27 @@ const sysDirHint = (item: FsItem) => systemDirHintFor(item, userWorkspaceRoot.va
 const isSystemProtectedItem = (item: FsItem) =>
   isProtectedWorkspaceEntry(item, userWorkspaceRoot.value, SYSTEM_PROTECTED)
 
+/**
+ * 团队行是否可写：来自后端 `my_permission`，而不是 `readonly` 布尔值。
+ *
+ * `readonly` 是「路径是否可写」的派生值：团队目录对当前用户可写时它是 false，
+ * 但非团队路径、管理员视图等分支都会改写它，拿它反推「我在团队里的权限」必然失真。
+ */
+const isTeamEditable = (item: { my_permission?: string | null }) => item.my_permission === "write"
+/** 团队只读行：不可改名/删除/移动，但仍要能「复制到我的目录」。 */
+const isTeamReadonly = (item: { my_permission?: string | null }) => item.my_permission === "read"
+
 const canManageItem = (item: FsItem) => {
   if (inTrash.value || isVirtualRoot.value) return false
   if (isTrashRootItem(item) || isSystemProtectedItem(item) || item.is_user_workspace) return false
+  /**
+   * 团队条目按 `my_permission` 说了算：
+   * - `write` → 可改。它不在本人工作区根下，走下面的「路径归属」判定会被误判成不可改；
+   * - `read` → 一律不可改，只留「复制到我的目录」这一个出口。
+   * 非团队条目（`my_permission` 为 null）继续沿用既有规则。
+   */
+  if (isTeamEditable(item)) return true
+  if (isTeamReadonly(item)) return false
   if (isPublicWorkspaceItem(item, userWorkspaceRoot.value)) {
     return scope.value === "admin_all"
   }
@@ -1890,6 +2086,23 @@ const pathSegments = computed(() => {
   if (searchMode.value === "all") return [{ label: `全目录搜索：${keyword.value.trim()}`, path: currentPath.value }]
   // 虚拟根不是真实目录，面包屑只留一级「公共资源」（空 path 即回到汇总）。
   if (isVirtualRoot.value) return [{ label: "公共资源", path: "" }]
+  /**
+   * 团队空间目录落在 data 根下，`buildWorkspaceBreadcrumbs` 会把首级写成「公共资源」，
+   * 而公共资源是平台只读区——在团队目录里看到这个标签，用户会以为自己进错了地方。
+   * 这里按空间名重写首级，空间名（name）与目录名（slug）都在链路里出现。
+   */
+  const teamSpace = activeTeamSpace.value
+  const teamRoot = teamRootFor(teamSpace)
+  if (teamSpace && teamRoot && isWithinDirectory(currentPath.value, teamRoot)) {
+    const segments = [{ label: `团队空间 · ${teamSpace.name}`, path: teamRoot }]
+    let acc = teamRoot
+    const relative = normalizeWorkspacePath(currentPath.value).slice(teamRoot.length).replace(/^\/+/, "")
+    for (const part of relative.split("/").filter(Boolean)) {
+      acc = `${acc}/${part}`
+      segments.push({ label: part, path: acc })
+    }
+    return segments
+  }
   return buildWorkspaceBreadcrumbs({
     currentPath: currentPath.value,
     userWorkspaceRoot: userWorkspaceRoot.value,
@@ -2153,6 +2366,357 @@ const navigate = (path: string | null | undefined) => {
     return
   }
   void load(path)
+}
+
+/* ---------------- 团队空间 ---------------- */
+
+/**
+ * 团队空间列表：**失败不阻塞页面**。
+ *
+ * 团队空间不是首屏必需数据（本人的目录照常能浏览），后端还没上线或当前账号无权访问时
+ * 抛出的 404/500 不能把整页丢进 `loadFailed`——那会让一个「左栏少一组」的问题
+ * 升级成「页面白屏」。
+ *
+ * 但也不能把旧列表清掉：改名 / 保存授权后都会重拉一次，这一次失败就把左栏抹空，
+ * 用户会以为空间被删了。所以只有**首次**加载失败才落成空数组，之后保留旧列表；
+ * 连续失败只 toast 一次，避免每次刷新都弹同一条错误。`spacesSeq` 丢弃过期响应。
+ */
+let spacesSeq = 0
+/** 是否成功加载过一次团队空间列表：刷新失败时据此决定「保留旧列表」还是「落空」。 */
+const teamSpacesLoaded = ref(false)
+/** 连续失败只提示一次；任意一次成功后复位。 */
+let spacesFailureNotified = false
+
+async function loadTeamSpaces() {
+  const seq = ++spacesSeq
+  try {
+    const list = await listTeamSpaces()
+    if (seq !== spacesSeq) return
+    teamSpaces.value = list
+    teamSpacesLoaded.value = true
+    spacesFailureNotified = false
+  } catch (err: any) {
+    if (seq !== spacesSeq) return
+    if (!teamSpacesLoaded.value) teamSpaces.value = []
+    if (!spacesFailureNotified) {
+      spacesFailureNotified = true
+      showToast(err?.response?.data?.detail || "团队空间列表加载失败，请稍后重试", "error")
+    }
+  }
+}
+
+/**
+ * 公共资源分组的条目：`GET /api/v1/chat/fs/list?prefer=public_root` 的根列表。
+ *
+ * 取完整根路径而不是让前端拼 `public/branding` 之类：公共根下实际有哪些目录（以及
+ * `skills` 是否挂在公共根下）只有后端知道。失败静默成空数组——少一组导航，不影响浏览。
+ */
+let publicEntriesSeq = 0
+
+async function loadPublicEntries() {
+  const seq = ++publicEntriesSeq
+  try {
+    const res = await axios.get("/api/v1/chat/fs/list", { params: { prefer: "public_root" } })
+    if (seq !== publicEntriesSeq) return
+    const items = res.data?.data?.items
+    const list: PublicResourceEntry[] = (Array.isArray(items) ? items : [])
+      .filter((item: any) => item?.is_public !== false && typeof item?.path === "string" && item.path)
+      .map((item: any) => ({
+        name: String(item?.name || item.path),
+        path: String(item.path),
+      }))
+    publicEntries.value = list
+  } catch {
+    if (seq !== publicEntriesSeq) return
+    publicEntries.value = []
+  }
+}
+
+/** 当前打开的团队空间（目录树高亮、面包屑命名、权限判定共用）。 */
+const activeTeamSpace = computed(() =>
+  teamSpaces.value.find((space) => space.id === activeSpaceId.value),
+)
+
+/**
+ * 团队空间的磁盘根：`<data 根>/team/<slug>`。
+ *
+ * data 根一律由 `inferDataBaseDir(userWorkspaceRoot)` 反推，不写死 `/data`：
+ * 本地开发、Docker 与其它部署的 data 根各不相同，硬编码会把导航指到不存在的目录。
+ */
+function teamRootFor(space: TeamSpace | null | undefined): string {
+  const dataBase = inferDataBaseDir(userWorkspaceRoot.value)
+  if (!space || !dataBase) return ""
+  return `${dataBase}/team/${space.slug}`
+}
+
+/**
+ * 当前目录**相对空间根**的路径（空串 = 空间根）。
+ *
+ * 授权接口只认 `rel_path`（相对空间根），页面手里只有绝对路径，必须在这里换算；
+ * 不在任何团队空间里时返回空串，抽屉也不会被打开（`canManageTeamSpace` 先拦一道）。
+ */
+const activeTeamRelPath = computed(() => {
+  const root = teamRootFor(activeTeamSpace.value)
+  if (!root) return ""
+  const normPath = normalizeWorkspacePath(currentPath.value)
+  const normRoot = normalizeWorkspacePath(root)
+  if (!isWithinDirectory(normPath, normRoot)) return ""
+  return normPath.slice(normRoot.length).replace(/^\/+/, "")
+})
+
+/**
+ * 按当前路径反推所在团队空间。
+ *
+ * 进空间除了点目录树，还会发生在这两种场景：带 `?path=` 直接打开、刷新页面。
+ * 只靠点击时记 id，刷新后左栏会没有高亮、面包屑还会把团队目录标成「公共资源」。
+ */
+watch([teamSpaces, currentPath, userWorkspaceRoot], () => {
+  const hit = teamSpaces.value.find((space) => {
+    const root = teamRootFor(space)
+    return Boolean(root) && isWithinDirectory(currentPath.value, root)
+  })
+  activeSpaceId.value = hit?.id ?? ""
+})
+
+/**
+ * 进空间：先按 slug 打开目录，**成功且确认落点在该空间目录内**才记当前空间。
+ *
+ * 顺序很重要：原先先写 `activeSpaceId` 再 `load()`，读取失败时左栏高亮已是新空间、
+ * 右侧内容还停在旧目录，两边对不上；现在失败就不改 id，并提示一次。
+ */
+async function enterTeamSpace(space: TeamSpace) {
+  const root = teamRootFor(space)
+  if (!root) {
+    // 还没拿到本人工作区根（首屏接口未回）时不能拿空 path 去 load——那会落到公共资源汇总。
+    showToast("工作区根目录还没加载完成，请稍后重试", "warning")
+    return
+  }
+  // 目录名是 slug（创建时冻结值），展示名是 name；面包屑里两者都要出现。
+  await load(root)
+  // `load()` 自己吞异常（页面继续可用），失败时 `currentPath` 不会变——此时写 id 就会
+  // 让高亮指向一个内容并不在的空间。
+  if (loadFailed.value || !isWithinDirectory(normalizeWorkspacePath(currentPath.value), normalizeWorkspacePath(root))) {
+    showToast("进入团队空间失败，请稍后重试", "error")
+    return
+  }
+  activeSpaceId.value = space.id
+}
+
+const createSpaceDialog = ref(false)
+const createSpaceName = ref("")
+const createSpaceSubmitting = ref(false)
+
+/**
+ * 目录树里的「＋ 新建」。
+ *
+ * 计划里只点名了 `openCreateSpace` 这个入口，没有单独的建空间任务；这里用文件里已有的
+ * `InputModal` 收一个名字，走 `createTeamSpace`（后端负责按名字生成 slug），
+ * 创建成功后直接进这个新空间——否则「新建」是个点了没反应的死按钮。
+ */
+const openCreateSpace = () => {
+  createSpaceName.value = ""
+  createSpaceDialog.value = true
+}
+
+const closeCreateSpace = () => {
+  if (createSpaceSubmitting.value) return
+  createSpaceDialog.value = false
+  createSpaceName.value = ""
+}
+
+const submitCreateSpace = async (value: string) => {
+  const name = (value || "").trim()
+  if (!name) {
+    showToast("请输入空间名称", "warning")
+    return
+  }
+  if (createSpaceSubmitting.value) return
+  createSpaceSubmitting.value = true
+  try {
+    const space = await createTeamSpace({ name })
+    await loadTeamSpaces()
+    createSpaceDialog.value = false
+    createSpaceName.value = ""
+    showToast(`已创建团队空间「${space.name}」`, "success")
+    await enterTeamSpace(space)
+  } catch (err: any) {
+    showToast(err?.response?.data?.detail || "创建团队空间失败，请稍后重试", "error")
+  } finally {
+    createSpaceSubmitting.value = false
+  }
+}
+
+/**
+ * 只有空间所有者能改授权：**能写内容 ≠ 能改名单**。
+ *
+ * 后端 `_assert_space_admin` 放行的是「owner 或平台管理员」（管理员兜底，用于运维），
+ * 但前端只按 `teamSpaces[].is_owner` 显示入口：管理员在别人的空间里看到「授权」按钮，
+ * 会把自己的管理权限误当成内容权限。真需要管理员兜底时后端仍会拦住/放行，前端不掺和。
+ *
+ * 回收站（含团队空间自己的 `.trash`）与虚拟根不是可授权目录，按钮一并收起来。
+ */
+const canManageTeamSpace = computed(
+  () =>
+    !trashRootOfCurrentPath.value &&
+    !isVirtualRoot.value &&
+    teamSpaces.value.find((item) => item.id === activeSpaceId.value)?.is_owner === true,
+)
+
+/**
+ * 授权抽屉的写入目标：**打开时冻结**的快照。
+ *
+ * 抽屉开着的时候用户仍可以后退 / 点左栏 / 刷新当前目录，`activeSpaceId` 与
+ * `activeTeamRelPath` 都会跟着变；若抽屉直接读实时值，保存就会把 A 空间的名单写到 B 空间去。
+ * 所以打开时把 `{spaceId, relPath, spaceName}` 拷一份，关闭时置 null。
+ */
+interface GrantTarget {
+  spaceId: string
+  /** 相对空间根；空串 = 空间根（合法目标，不能与「没有目标」混为一谈）。 */
+  relPath: string
+  spaceName: string
+}
+
+const grantTarget = ref<GrantTarget | null>(null)
+/** 授权抽屉开关；只由 `openGrantDrawer` / `openGrantDrawerFor` 打开。 */
+const grantDrawerOpen = ref(false)
+
+/**
+ * 按「空间 + 相对目录」打开抽屉（目标在此刻冻结）。
+ *
+ * `relPath === null` 表示页面拿不到有效目标，宁可不打开，也不要开一个会写错地方的抽屉。
+ */
+function openGrantDrawerFor(space: TeamSpace | null | undefined, relPath: string | null) {
+  if (!space || space.is_owner !== true) return
+  if (relPath === null) return
+  grantTarget.value = { spaceId: space.id, relPath, spaceName: space.name }
+  grantDrawerOpen.value = true
+}
+
+/**
+ * 工具栏「授权此目录」：目标 = 当前目录（`activeTeamRelPath`，空串即空间根）。
+ *
+ * 只对空间所有者显示/生效；普通成员的目录级授权由所有者在自己的界面里配。
+ */
+const openGrantDrawer = () => {
+  if (!canManageTeamSpace.value) return
+  openGrantDrawerFor(activeTeamSpace.value, activeTeamRelPath.value)
+}
+
+/** 关闭即释放快照：下次打开必须重新冻结目标，避免沿用上一次的写入地址。 */
+const closeGrantDrawer = () => {
+  grantDrawerOpen.value = false
+  grantTarget.value = null
+}
+
+const onGrantsSaved = () => {
+  showToast("授权已保存", "success")
+  // 名单变了：空间根徽标（`my_permission`）与成员数都由列表接口算出来，重拉一次保持一致。
+  void loadTeamSpaces()
+}
+
+/** 抽屉把保存失败抛上来：关掉抽屉后用户仍能看到失败原因，不会以为已经保存成功。 */
+const onGrantSaveFailed = (message: string) => {
+  showToast(message || "授权保存失败，请稍后重试", "error")
+}
+
+/* ---------------- 团队空间行的右键 / ⋯ 菜单 ---------------- */
+
+/**
+ * 左栏团队空间行的菜单动作：菜单 UI 在 `TeamSpaceTree` 里，页面只负责弹框与请求。
+ *
+ * 左栏的「授权」= 授权**空间根**（`relPath = ""`），不改当前浏览位置：抽屉打开时会冻结
+ * 目标，所以「在 A 空间里给 B 空间配授权」也不会串位。子目录授权走工具栏的
+ * 「授权此目录」。改名 / 删除同样不需要进入空间。
+ */
+async function handleSpaceAction(space: TeamSpace, action: TeamSpaceAction) {
+  // 移动端菜单是从目录树 Bottom Sheet 里唤出的：动作一落地就收起，别让 Sheet 压在弹框下面。
+  mobileTreeSheetOpen.value = false
+  mobileAddSheetOpen.value = false
+  if (action === "open") {
+    await enterTeamSpace(space)
+    return
+  }
+  if (action === "grant") {
+    openGrantDrawerFor(space, "")
+    return
+  }
+  if (action === "rename") {
+    openRenameSpace(space)
+    return
+  }
+  askDeleteSpace(space)
+}
+
+const renameSpaceTarget = ref<TeamSpace | null>(null)
+const renameSpaceName = ref("")
+const renameSpaceSubmitting = ref(false)
+
+/** 改名只在所有者菜单里出现（组件侧已按 `is_owner` 过滤），这里再兜一道。 */
+const openRenameSpace = (space: TeamSpace) => {
+  if (!space.is_owner) return
+  renameSpaceTarget.value = space
+  renameSpaceName.value = space.name
+}
+
+const closeRenameSpace = () => {
+  if (renameSpaceSubmitting.value) return
+  renameSpaceTarget.value = null
+  renameSpaceName.value = ""
+}
+
+const submitRenameSpace = async (value: string) => {
+  const name = (value || "").trim()
+  if (!name) {
+    showToast("请输入空间名称", "warning")
+    return
+  }
+  const target = renameSpaceTarget.value
+  if (!target) return
+  if (name === target.name) {
+    closeRenameSpace()
+    return
+  }
+  if (renameSpaceSubmitting.value) return
+  renameSpaceSubmitting.value = true
+  try {
+    await updateTeamSpace(target.id, { name })
+    await loadTeamSpaces()
+    renameSpaceTarget.value = null
+    renameSpaceName.value = ""
+    showToast(`已重命名团队空间「${name}」`, "success")
+  } catch (err: any) {
+    showToast(err?.response?.data?.detail || "修改空间名称失败，请稍后重试", "error")
+  } finally {
+    renameSpaceSubmitting.value = false
+  }
+}
+
+/**
+ * 删除空间 = 软删除：后端立刻停用（所有人不可见），内容保留，可联系平台管理员找回，
+ * **不真删文件**。确认框只讲用户能理解、能行动的话，不暴露内部磁盘路径（`data/team/...`
+ * 对用户既无意义又像在泄露部署结构）。
+ *
+ * 当前正停在这个空间里时，删完必须离开：目录已经不可见，留在原地只剩一个空列表。
+ */
+const askDeleteSpace = (space: TeamSpace) => {
+  if (!space.is_owner) return
+  confirmAction.value = {
+    title: "删除团队空间",
+    message: `「${space.name}」删除后空间对所有人立即不可见；内容会被保留，需要时可由平台管理员协助找回。`,
+    confirmText: "删除空间",
+    type: "danger",
+    run: async () => {
+      await deleteTeamSpace(space.id)
+      await loadTeamSpaces()
+      const root = teamRootFor(space)
+      const wasInside = Boolean(root) && isWithinDirectory(currentPath.value, root)
+      if (wasInside) {
+        if (activeSpaceId.value === space.id) activeSpaceId.value = ""
+        await load("", { preferUserRoot: true })
+      }
+      showToast(`已删除团队空间「${space.name}」`, "success")
+    },
+  }
 }
 
 /* ---------------- 搜索 ---------------- */
@@ -2790,6 +3354,30 @@ const openMobileAddSheet = async () => {
   closeContextMenu()
   mobileAddSheetOpen.value = true
   await loadRecent()
+}
+
+/**
+ * 移动端目录树 Bottom Sheet。
+ *
+ * 与桌面左栏共用 `TeamSpaceTree`：两份导航各自实现，迟早会在「有哪个组、点了去哪」
+ * 上分叉。这里只在 Sheet 内多包一层关闭逻辑。
+ */
+const mobileTreeSheetOpen = ref(false)
+const openMobileTree = () => {
+  mobileAddSheetOpen.value = false
+  mobileTreeSheetOpen.value = true
+}
+const navigateFromMobileTree = (path: string) => {
+  mobileTreeSheetOpen.value = false
+  navigate(path)
+}
+const openSpaceFromMobileTree = (space: TeamSpace) => {
+  mobileTreeSheetOpen.value = false
+  void enterTeamSpace(space)
+}
+const openCreateSpaceFromMobileTree = () => {
+  mobileTreeSheetOpen.value = false
+  openCreateSpace()
 }
 const onMobileListItemTap = (item: FsItem) => {
   if (item.is_dir) {
@@ -3461,9 +4049,17 @@ const runConcurrentBatch = async <T>(
  * 直接 rmtree/remove，**不会**进本人回收站（公共目录不属于任何人的回收站）。
  * 所以确认框必须说「永久删除」，否则管理员会以为还能还原回来。
  * 判定复用 `isPublicWorkspaceItem`，与聊天抽屉同口径。
+ *
+ * 团队条目还要多说一句：删掉的文件进的是**空间自己的**回收站（Task 15 的
+ * `_trash_dir_for` 已按团队路径改道），不是删它的人的个人回收站——所以只有空间所有者
+ * 或管理员能还原，普通成员在本人回收站里找不到它。提示只在 `item.my_permission` 存在时
+ * 追加：那正是「这一行来自团队空间」的标记；个人目录与公共目录的文案一个字都不改。
  */
 const askDelete = (item: FsItem) => {
   const permanent = scope.value === "admin_all" && isPublicWorkspaceItem(item, userWorkspaceRoot.value)
+  const teamTrashNotice = item.my_permission
+    ? " 该文件来自团队空间，删除后会进入团队回收站，只有空间所有者或管理员能还原。"
+    : ""
   confirmAction.value = permanent
     ? {
         title: "永久删除",
@@ -3479,7 +4075,7 @@ const askDelete = (item: FsItem) => {
       }
     : {
         title: "移到回收站",
-        message: `「${displayFileName(item.name)}」会被移到回收站，可以再还原回来。`,
+        message: `「${displayFileName(item.name)}」会被移到回收站，可以再还原回来。${teamTrashNotice}`,
         confirmText: "移到回收站",
         type: "danger",
         run: async () => {
@@ -3695,9 +4291,10 @@ const isTypingTarget = (target: EventTarget | null): boolean => {
 
 const onGlobalKeydown = (event: KeyboardEvent) => {
   if (event.key === "Escape") {
-    if (mobileAddSheetOpen.value || mobileFilterSheetOpen.value) {
+    if (mobileAddSheetOpen.value || mobileFilterSheetOpen.value || mobileTreeSheetOpen.value) {
       mobileAddSheetOpen.value = false
       mobileFilterSheetOpen.value = false
+      mobileTreeSheetOpen.value = false
       return
     }
     if (contextMenu.value) {
@@ -3793,6 +4390,9 @@ onMounted(() => {
   }
   void loadRecent()
   void refreshUsage()
+  // 团队空间 / 公共资源左栏都不阻塞首屏：失败也只是少一组，不影响本人目录的浏览。
+  void loadTeamSpaces()
+  void loadPublicEntries()
 })
 
 onBeforeUnmount(() => {
