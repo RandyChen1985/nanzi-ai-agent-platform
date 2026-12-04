@@ -9,11 +9,15 @@ import {
 import { workspaceFileIcon } from '@/utils/workspaceFileIcon'
 import { canPreviewWorkspaceFile, downloadWorkspaceFile, createWorkspaceEntry, renameWorkspaceEntry, deleteWorkspaceEntry, copyTextToClipboard, restoreWorkspaceEntry, purgeWorkspaceEntry, emptyWorkspaceTrash, extractWorkspaceArchive, copyFileToWorkspace } from '@/utils/workspaceFilePreview'
 import { parentDirectoryOf } from '@/utils/workspacePath'
+import { isTeamRootEntry } from '@/utils/workspaceTeamRoot'
 import WorkspaceActionMenu from '@/components/embed/WorkspaceActionMenu.vue'
 import WorkspaceDirectorySaveDialog from '@/components/embed/WorkspaceDirectorySaveDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import { planBatchDelete, selectAllState, toggleSelectAllPaths } from '@/utils/workspaceBatchSelection'
 import ShareFileDialog from '@/components/ShareFileDialog.vue'
+import { listTeamSpaces, type TeamSpace } from '@/api/fsTeam'
+import InputModal from '@/components/InputModal.vue'
+import TeamSpaceGrantDrawer from '@/components/workspace/TeamSpaceGrantDrawer.vue'
 import { buildWorkspaceActionEntries, buildWorkspaceItemMenuContext, isPublicWorkspaceItem } from '@/utils/workspaceActionEntries'
 import type { WorkspaceActionKey, WorkspaceActionTarget, WorkspaceMenuContext } from '@/utils/workspaceActionEntries'
 import { useWorkspaceUploadQueue } from '@/composables/useWorkspaceUploadQueue'
@@ -354,6 +358,10 @@ const migrateLegacyRecentFilesIfNeeded = async () => {
 
 const trackRecentFile = (item: { path: string; name: string; mtime?: number }) => {
   if (item.path.includes('/.trash/')) return
+  // 团队文件不进「最近文件」：这份记录只服务于「我的空间」面板，而该面板的面包屑根、
+  // 写权限、回收站语义全按个人工作区算。一条 `…/team/<slug>/x.md` 记进来后点开，
+  // 会把个人面板整个导航到团队绝对路径（顺带把 slug 露在面包屑里）。
+  if (isTeamEntryPath(item.path)) return
   const next = [{ path: item.path, name: item.name, mtime: item.mtime || Date.now() / 1000 }, ...recentFiles.value.filter((r) => r.path !== item.path)]
   recentFiles.value = next.slice(0, MAX_RECENT)
   persistRecentFiles()
@@ -875,6 +883,13 @@ type WorkspaceItemLike = {
   is_user_workspace?: boolean
   size?: number
   mtime?: number
+  /**
+   * 团队空间条目所属的空间 id（后端下发）。
+   *
+   * 本抽屉里它是「团队文件」的权威标记：菜单据此给「历史版本」入口与团队专门的
+   * 分享提示。判定只认这个字段，不用路径前缀或只读位反推（规格 §8）。
+   */
+  team_space_id?: string | null
 }
 
 type WorkspaceActionMenuState = {
@@ -912,6 +927,10 @@ const buildItemMenuContext = (item: WorkspaceItemLike): WorkspaceMenuContext => 
     inTrash: isTrashListItem(item),
     isSystemProtected: isSystemProtectedDir(item),
     canManage: canManageItem(item),
+    // 团队条目的 `team_space_id` 必须透传：少了它，「历史版本」入口根本不出现（那正是
+    // 团队文件唯一的版本出口），分享置灰也会退回「只能分享本人工作区的文件」这种非团队
+    // 文案——规格 §7 要求团队路径给专门的「团队空间暂不支持链接分享」提示。
+    teamSpaceId: item.team_space_id ?? null,
   })
 }
 
@@ -1153,7 +1172,18 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
       isRoot.value = data.is_root
       isVirtualRoot.value = !!data.is_virtual_root
       scope.value = data.scope === 'admin_all' ? 'admin_all' : 'user_scoped'
-      items.value = data.items
+      // 虚拟根里的 `team` 是**内部根**（`get_allowed_fs_roots()` 追加的团队根，规格 §7）：
+      // 名字不可读，点进去是一串 slug。本抽屉已用上方的「团队空间」tab 正经承载这块内容，
+      // 留着它就是同一份内容两个入口、还顺带把 slug 露给用户。判据与 `@` 文件选择器
+      // 共用 `@/utils/workspaceTeamRoot`，两处口径不会分叉。
+      const listed = Array.isArray(data.items) ? data.items : []
+      // 只在**虚拟根**里摘掉 `team`：那里它是 `get_allowed_fs_roots()` 追加的内部根
+      // （名字不可读、点进去是一串 slug），而抽屉已经用「团队空间」tab 正经承载这块内容。
+      // 管理员浏览 `data` 根时列出来的 `team` 是**普通目录**，那是他排查违规空间数据的
+      // 唯一入口，摘掉等于把管理路径也一起藏了。
+      items.value = data.is_virtual_root
+        ? listed.filter((item: any) => !isTeamRootEntry(item))
+        : listed
       currentPathWritable.value = !!data.writable
       if (data.user_workspace_root) {
         userWorkspaceRoot.value = data.user_workspace_root
@@ -1170,6 +1200,392 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
   }
 }
 
+/* ─────────────────────────── 团队空间（tab 内浏览） ───────────────────────────
+ *
+ * 为什么团队空间单独一套状态，而不是塞进上面的 currentPath/items：
+ *
+ * 1. 两个根不同（本人工作区 vs `data/team/<slug>`），上面那一套的每一处判定
+ *    （`breadcrumbs` 的根拼接、`canCreateInPath` 的"本人工作区"判定、回收站语义）
+ *    都以 `userWorkspaceRoot` 为前提，硬套会算错。
+ * 2. 团队空间用 `ref` 寻址（`team/<space_id>/<rel>`），不推导服务器绝对路径——
+ *    抽屉虽然不是地址栏持有者，但没必要把 `/app/data/team/<slug>` 写进请求日志。
+ * 3. 浏览能力也不同：团队目录的写权限是**逐目录**算的（深层可收窄），
+ *    所以「能不能上传」要跟着当前目录的 `my_permission` 走，而不是跟 tab 走。
+ *
+ * 本步只做「看得到 + 能浏览 + 能预览/下载」。上传、授权、复制到我的目录属于第二步。
+ */
+const scopeTab = ref<'mine' | 'team'>('mine')
+const teamSpaces = ref<TeamSpace[]>([])
+const teamSpacesLoaded = ref(false)
+const teamLoadingSpaces = ref(false)
+/** 已进入的空间 id；为空表示停在「空间列表」这一层。 */
+const activeTeamSpaceId = ref('')
+/** 当前目录的 ref：`team/<space_id>` 或 `team/<space_id>/<rel>`。 */
+const teamRef = ref('')
+const teamItems = ref<Array<{ name: string; path: string; ref?: string | null; is_dir: boolean; size?: number; mtime?: number; my_permission?: string | null }>>([])
+const teamLoading = ref(false)
+/** 当前目录是否可写（后端 `writable`，已按 ACL 算好）。 */
+const teamWritable = ref(false)
+
+/** 没有任何团队空间时整行 tab 不出现——不给一个点进去是空列表的入口。 */
+const showScopeTabs = computed(() => teamSpaces.value.length > 0)
+const teamInSpace = computed(() => Boolean(activeTeamSpaceId.value))
+const activeTeamSpace = computed(
+  () => teamSpaces.value.find((space) => space.id === activeTeamSpaceId.value) || null,
+)
+
+const loadTeamSpaces = async (force = false) => {
+  if (teamSpacesLoaded.value && !force) return
+  teamLoadingSpaces.value = true
+  try {
+    teamSpaces.value = await listTeamSpaces()
+    teamSpacesLoaded.value = true
+  } catch (error) {
+    console.error('Failed to load team spaces:', error)
+    teamSpaces.value = []
+    // 失败必须复位「已加载」标记：抽屉在 EmbedChat / AgentDebug 里是**常挂载**的
+    // （关闭只是 v-model 隐藏，组件不重建），不复位的话下一次 `loadTeamSpaces()`
+    // （非 force）会在第一行短路返回，列表永远是空、`showScopeTabs` 永远为假——
+    // 团队 tab 这一整行就再也不会出现，只能刷新整个页面。
+    teamSpacesLoaded.value = false
+    showToast('团队空间列表加载失败', 'error')
+  } finally {
+    teamLoadingSpaces.value = false
+  }
+}
+
+/**
+ * 切换到团队 tab。
+ *
+ * 只有一个空间时**直接落地到该空间**：用户点一次 tab 就到目录，不用再点一次列表。
+ * 多空间时才停在列表；已经进过某个空间则回到那个空间（切 tab 不该丢上下文）。
+ */
+const switchScope = async (tab: 'mine' | 'team') => {
+  scopeTab.value = tab
+  if (tab !== 'team') return
+  // 强制刷新：空间可能刚被收回授权或被删除，进去时以服务端为准
+  await loadTeamSpaces(true)
+  // 列表空了（授权被收回 / 全部停用 / 这次刷新失败）就必须退回「我的空间」：
+  // tab 行由 `showScopeTabs`（= 列表长度）控制，列表一空整行 tab 会卸载；此时若
+  // `scopeTab` 还停在 'team'，「我的空间」面板被 v-show 藏起来又没有 tab 可点，
+  // 用户就被困在一个只剩「你还没有可访问的团队空间」的面板里，只能关抽屉重开。
+  if (!teamSpaces.value.length) {
+    // 只改 `scopeTab` 不够：`activeTeamSpaceId` / `teamRef` / `teamItems` 会原样留着，
+    // 等列表恢复后再进团队 tab，就会落在「没有空间名的面包屑 + 上一轮的条目」这种
+    // 半残状态（`activeTeamSpace` 为 null 但 `teamInSpace` 为 true）。
+    backToSpaceList()
+    scopeTab.value = 'mine'
+    return
+  }
+  // 当前所在空间已不在列表里（被删除 / 收回授权）：同样回到空间列表，别停在失效空间里
+  if (teamInSpace.value && !activeTeamSpace.value) {
+    backToSpaceList()
+  }
+  if (teamInSpace.value && activeTeamSpace.value) {
+    await loadTeamDir(teamRef.value || `team/${activeTeamSpaceId.value}`)
+    return
+  }
+  const only = teamSpaces.value.length === 1 ? teamSpaces.value[0] : undefined
+  if (only) {
+    await openTeamSpace(only)
+  }
+}
+
+/* ── 第二步：团队空间内的写操作与行菜单 ──
+ *
+ * 上传/新建走 `parent_ref`（不是 `parent_path`）：团队空间用 ref 寻址，
+ * 不必推导服务器绝对路径。写权限由后端按当前目录的 ACL 再判一次，
+ * 前端只是提前把按钮收起来（点了才 403 是最差的体验）。
+ */
+type TeamItem = {
+  name: string
+  path: string
+  ref?: string | null
+  is_dir: boolean
+  size?: number
+  mtime?: number
+  my_permission?: string | null
+}
+
+const teamUploadInputRef = ref<HTMLInputElement | null>(null)
+const teamUploading = ref(false)
+
+const openTeamUploadPicker = () => {
+  if (!teamWritable.value) {
+    showToast('当前目录为只读，无法上传', 'info')
+    return
+  }
+  teamUploadInputRef.value?.click()
+}
+
+const onTeamUploadPicked = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  if (!files.length) return
+  const target = teamRef.value
+  if (!target) return
+  teamUploading.value = true
+  let failed = 0
+  try {
+    for (const file of files) {
+      const form = new FormData()
+      form.append('file', file)
+      try {
+        await axios.post('/api/v1/chat/fs/upload', form, { params: { parent_ref: target } })
+      } catch (error) {
+        failed += 1
+        console.error('Team upload failed:', file.name, error)
+      }
+    }
+  } finally {
+    teamUploading.value = false
+    input.value = ''
+    await loadTeamDir(target)
+  }
+  if (failed) {
+    showToast(`${failed} 个文件上传失败`, 'error')
+  } else if (files.length) {
+    showToast(`已上传 ${files.length} 个文件`, 'success')
+  }
+}
+
+const teamCreateDialog = ref<{ kind: 'file' | 'dir' } | null>(null)
+const teamCreateName = ref('')
+const teamCreateSubmitting = ref(false)
+
+const openTeamCreate = (kind: 'file' | 'dir') => {
+  if (!teamWritable.value) {
+    showToast('当前目录为只读，无法新建', 'info')
+    return
+  }
+  teamCreateName.value = kind === 'dir' ? '新建文件夹' : '新建文件.txt'
+  teamCreateDialog.value = { kind }
+}
+
+const cancelTeamCreate = () => {
+  if (teamCreateSubmitting.value) return
+  teamCreateDialog.value = null
+  teamCreateName.value = ''
+}
+
+const submitTeamCreate = async () => {
+  const dialog = teamCreateDialog.value
+  const name = teamCreateName.value.trim()
+  if (!dialog || !name || teamCreateSubmitting.value) return
+  teamCreateSubmitting.value = true
+  try {
+    await axios.post('/api/v1/chat/fs/create-entry', {
+      parent_ref: teamRef.value,
+      name,
+      kind: dialog.kind,
+      content: '',
+    })
+    teamCreateDialog.value = null
+    teamCreateName.value = ''
+    await loadTeamDir(teamRef.value)
+  } catch (error: any) {
+    const detail = error?.response?.data?.detail || error?.response?.data?.message
+    showToast(detail || '新建失败，请稍后重试', 'error')
+  } finally {
+    teamCreateSubmitting.value = false
+  }
+}
+
+/** 行菜单：Teleport + fixed 坐标，避免被列表的 `overflow-y-auto` 裁掉。 */
+const teamMenu = ref<{ item: TeamItem; top: number; left: number } | null>(null)
+const teamMenuRef = ref<HTMLElement | null>(null)
+const TEAM_MENU_WIDTH = 152
+
+const openTeamMenu = (item: TeamItem, event: MouseEvent) => {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const left = Math.min(
+    Math.max(8, rect.right - TEAM_MENU_WIDTH),
+    window.innerWidth - TEAM_MENU_WIDTH - 8,
+  )
+  const top = Math.min(rect.bottom + 4, window.innerHeight - 180)
+  teamMenu.value = { item, top, left }
+}
+
+const closeTeamMenu = () => {
+  teamMenu.value = null
+}
+
+/**
+ * 行菜单点「预览 / 下载」：**先把条目取出来，再关菜单**。
+ *
+ * 之前模板里是「先调关菜单、再读 `teamMenu.item`」的写法：关闭动作已经把
+ * `teamMenu` 置空，紧接着读 `.item` 必然抛
+ * `Cannot read properties of null`（TS 的非空断言 `!` 编译后不存在，拦不住运行时），
+ * 用户看到的就是「点了没反应」。
+ *
+ * 这里也用同一个出口把模板里对 `teamMenu` 的取值收进函数：浮层状态在事件里被改写时，
+ * 模板表达式不该再依赖「此刻一定还有值」。
+ */
+const onTeamMenuPick = (action: 'preview' | 'download') => {
+  const item = teamMenu.value?.item
+  if (!item) return
+  closeTeamMenu()
+  if (action === 'preview') {
+    previewItem(item)
+    return
+  }
+  void downloadItem(item)
+}
+
+/** 行菜单点「复制到我的目录」：同样先取值，避免把浮层状态读到表达式里。 */
+const onTeamMenuCopy = () => {
+  const item = teamMenu.value?.item
+  if (!item) return
+  void teamCopyToWorkspace(item)
+}
+
+/** 行菜单点「授权此目录」：先取值（`openTeamGrant` 内部会关菜单）。 */
+const onTeamMenuGrant = () => {
+  const item = teamMenu.value?.item
+  if (!item) return
+  openTeamGrant(item)
+}
+
+/** 条目在当前空间里的相对目录；`relPath` 是授权接口的口径。 */
+const teamRelPathOf = (item: TeamItem): string => {
+  const spaceId = activeTeamSpaceId.value
+  const ref = item.ref || ''
+  if (spaceId && ref.startsWith(`team/${spaceId}`)) {
+    return ref.slice(`team/${spaceId}`.length).replace(/^\/+/, '')
+  }
+  return ''
+}
+
+/** 授权抽屉：目标在打开时冻结（与工作空间页同一套理由——抽屉开着时可能导航/切空间）。 */
+const teamGrantTarget = ref<{ spaceId: string; relPath: string; spaceName: string } | null>(null)
+
+const openTeamGrant = (item: TeamItem) => {
+  const space = activeTeamSpace.value
+  if (!space) return
+  teamGrantTarget.value = {
+    spaceId: space.id,
+    relPath: teamRelPathOf(item),
+    spaceName: space.name,
+  }
+  closeTeamMenu()
+}
+
+const closeTeamGrant = () => {
+  teamGrantTarget.value = null
+}
+
+const onTeamGrantsSaved = () => {
+  showToast('授权已保存', 'success')
+  closeTeamGrant()
+  void loadTeamDir(teamRef.value)
+}
+
+const teamCopyToWorkspace = async (item: TeamItem) => {
+  closeTeamMenu()
+  try {
+    const res = await copyFileToWorkspace(item.path)
+    const created = res.data?.data
+    showToast(created?.path ? `已复制到我的目录：${created.name || item.name}` : '已复制到我的目录', 'success')
+  } catch (error: any) {
+    const detail = error?.response?.data?.detail || error?.response?.data?.message
+    showToast(detail || '复制失败，请稍后重试', 'error')
+  }
+}
+
+const openTeamSpace = async (space: TeamSpace) => {
+  activeTeamSpaceId.value = space.id
+  await loadTeamDir(`team/${space.id}`)
+}
+
+/** 绝对路径是否落在团队空间内（`<data>/team/<slug>/...`）。
+ *
+ * 只用于「最近文件」这类**展示层**判定：这里拿不到后端 `team_space_id`（历史记录里
+ * 只有 path），用路径段判断足够——团队根是 `data/team`，不会有别的目录与之同名冲突
+ * 到影响体验的程度。
+ */
+const isTeamEntryPath = (path: string) => Boolean(path) && /(^|\/)team\//.test(path)
+
+/** 回到空间列表（多空间时才有意义；单空间也保留这个出口，避免以后加了空间找不到列表）。 */
+const backToSpaceList = () => {
+  activeTeamSpaceId.value = ''
+  teamRef.value = ''
+  teamItems.value = []
+  teamWritable.value = false
+  // 关键词是「当前目录内过滤」的瞬时状态，离开这个目录就没有意义
+  teamKeyword.value = ''
+}
+
+const loadTeamDir = async (target: string) => {
+  if (!target) return
+  // 进目录 / 切空间 / 刷新一律清空关键词，与「我的空间」那套 `resetSearchState()` 同口径。
+  // 留着上一处的关键词会让新目录直接显示「没有匹配的文件」——用户会以为目录是空的。
+  teamKeyword.value = ''
+  teamLoading.value = true
+  try {
+    const res = await axios.get('/api/v1/chat/fs/list', { params: { ref: target } })
+    const data = res.data?.data
+    if (!data) return
+    // 用响应里的 `current_ref` 而不是入参：后端可能补全/规范化，以它为准才不会两套地址
+    teamRef.value = data.current_ref || target
+    teamItems.value = Array.isArray(data.items) ? data.items : []
+    teamWritable.value = !!data.writable
+    const matched = /^team\/([^/]+)/.exec(teamRef.value)
+    if (matched?.[1]) activeTeamSpaceId.value = matched[1]
+  } catch (error) {
+    console.error('Failed to load team directory:', error)
+    teamItems.value = []
+    showToast('读取团队目录失败，请重试', 'error')
+  } finally {
+    teamLoading.value = false
+  }
+}
+
+/** 面包屑：第一段是空间名（不是 slug），之后逐级相对路径。 */
+const teamBreadcrumbs = computed<Array<{ name: string; ref: string }>>(() => {
+  const space = activeTeamSpace.value
+  if (!space) return []
+  const base = `team/${space.id}`
+  const crumbs: Array<{ name: string; ref: string }> = [{ name: space.name, ref: base }]
+  const rel = teamRef.value.startsWith(base)
+    ? teamRef.value.slice(base.length).replace(/^\/+/, '')
+    : ''
+  let acc = base
+  for (const segment of rel.split('/').filter(Boolean)) {
+    acc = `${acc}/${segment}`
+    crumbs.push({ name: segment, ref: acc })
+  }
+  return crumbs
+})
+
+const teamCanGoParent = computed(() => teamBreadcrumbs.value.length > 1)
+
+const teamGoParent = () => {
+  const crumbs = teamBreadcrumbs.value
+  const parent = crumbs.length >= 2 ? crumbs[crumbs.length - 2] : undefined
+  if (!parent) return
+  void loadTeamDir(parent.ref)
+}
+
+const teamOpenItem = (item: { name: string; path: string; ref?: string | null; is_dir: boolean }) => {
+  if (item.is_dir) {
+    // 目录优先用 ref 继续走 ACL 判定；ref 缺失（后端表达不出来）才退回 path
+    void loadTeamDir(item.ref || item.path)
+    return
+  }
+  if (canPreviewWorkspaceFile(item.name)) {
+    previewItem(item)
+  }
+}
+
+/** 团队空间内的搜索只在**当前目录**内过滤，不跨空间（跨空间会把未授权空间的文件名带出来）。 */
+const teamKeyword = ref('')
+const teamDisplayItems = computed(() => {
+  const keyword = teamKeyword.value.trim().toLowerCase()
+  if (!keyword) return teamItems.value
+  return teamItems.value.filter((item) => item.name.toLowerCase().includes(keyword))
+})
+
+
 watch(
   modelValue,
   (open) => {
@@ -1180,6 +1596,9 @@ watch(
       resetBatchSelection()
       loadRecentFiles()
       fetchDirectory()
+      // 必须在这里预加载：`showScopeTabs` 依赖 `teamSpaces.length`，只在切到团队 tab 时
+      // 才拉列表的话，tab 自己永远不会出现（死锁）。首次真请求，之后命中缓存直接返回。
+      void loadTeamSpaces()
     } else {
       resetBatchSelection()
       closeQuickNavMenu()
@@ -1194,8 +1613,12 @@ const onGlobalKeydown = (event: KeyboardEvent) => {
     closeQuickNavMenu()
     closeRecentFilesMenu()
     closeActionMenu()
+    closeTeamMenu()
     if (createDialog.value && !createSubmitting.value) {
       createDialog.value = null
+    }
+    if (teamCreateDialog.value && !teamCreateSubmitting.value) {
+      cancelTeamCreate()
     }
   }
   if (event.key === 'Enter' && createDialog.value && !createSubmitting.value) {
@@ -1207,6 +1630,8 @@ const onGlobalKeydown = (event: KeyboardEvent) => {
 const onDocumentClick = (event: MouseEvent) => {
   closeActionMenu()
   const target = event.target as Node
+  // 团队行菜单自己挂在 body 上，点面板外任意处都要收起（否则会跟着滚动漂在那儿）
+  if (teamMenu.value && !teamMenuRef.value?.contains(target)) closeTeamMenu()
   if (quickNavOpen.value) {
     if (!quickNavMenuRef.value?.contains(target) && !quickNavTriggerRef.value?.contains(target)) {
       closeQuickNavMenu()
@@ -2159,7 +2584,46 @@ onUnmounted(() => {
             </div>
 
             <div class="workspace-drawer-scroll flex-1 overflow-y-auto overscroll-y-contain p-3 sm:p-4 bg-white dark:bg-gray-900/60 min-h-0 touch-pan-y flex flex-col">
-              <div class="flex flex-col flex-1 min-h-0">
+              <!-- 「我的空间 / 团队空间」：两个不同的根、两套权限模型，用 tab 明确切开。
+                   没有任何团队空间时整行不渲染——不给一个点进去是空列表的入口。 -->
+              <div
+                v-if="showScopeTabs"
+                class="mb-2 flex shrink-0 items-center gap-1 border-b border-gray-100 dark:border-gray-800"
+                role="tablist"
+                aria-label="工作空间范围"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-[11.5px] font-bold transition-colors"
+                  :class="scopeTab === 'mine'
+                    ? 'border-primary text-primary'
+                    : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
+                  :aria-selected="scopeTab === 'mine'"
+                  @click="switchScope('mine')"
+                >我的空间</button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-[11.5px] font-bold transition-colors"
+                  :class="scopeTab === 'team'
+                    ? 'border-primary text-primary'
+                    : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
+                  :aria-selected="scopeTab === 'team'"
+                  @click="switchScope('team')"
+                >
+                  团队空间
+                  <span
+                    class="rounded-full px-1 text-[9px] font-semibold leading-4"
+                    :class="scopeTab === 'team' ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
+                    :title="`共 ${teamSpaces.length} 个团队空间`"
+                  >{{ teamSpaces.length }}</span>
+                </button>
+              </div>
+              <!-- 「我的空间」与团队面板用**同源**守卫：tab 行（`showScopeTabs`）一旦消失，
+                   这里必须无条件显示，否则「我的空间」和「团队空间」会一起被藏起来
+                   —— 用户就被困在空面板里（见 switchScope 的空列表回退）。 -->
+              <div v-show="scopeTab === 'mine' || !showScopeTabs" class="flex flex-col flex-1 min-h-0">
                 <div
                   v-if="isTrashView"
                   class="mb-2 px-2.5 py-2 rounded-lg text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200/60 dark:border-amber-500/20 shrink-0 flex items-center justify-between gap-2"
@@ -2761,11 +3225,291 @@ onUnmounted(() => {
                   </transition>
                 </div>
               </div>
+              <!-- 团队空间（第一步：看得到 + 能浏览 + 能预览/下载）。
+                   刻意不复用上面那一套列表：它的面包屑根、写权限判定、回收站语义全部以「本人工作区」
+                   为前提，硬套会算错；而且团队目录的写权限是**逐目录**算的（深层可收窄），
+                   「能不能上传」要跟着当前目录走，不能跟着 tab 走。 -->
+              <div v-show="scopeTab === 'team' && showScopeTabs" class="flex flex-1 min-h-0 flex-col">
+                <!-- 面包屑栏：第一段是空间名（不是 slug），末尾给当前目录的读写状态 -->
+                <div class="mb-2 flex shrink-0 items-center gap-2">
+                  <div class="flex min-w-0 flex-1 items-center space-x-2 overflow-x-auto rounded-lg border border-gray-100 bg-gray-50 px-2 py-1.5 no-scrollbar dark:border-gray-800 dark:bg-gray-800/50">
+                    <button
+                      v-if="teamInSpace"
+                      type="button"
+                      class="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-1 text-[10px] font-bold text-gray-500 transition-colors hover:bg-gray-200/70 hover:text-primary dark:hover:bg-gray-700"
+                      title="返回团队空间列表"
+                      @click="backToSpaceList"
+                    >‹ 全部空间</button>
+                    <span v-if="teamInSpace" class="shrink-0 text-gray-300 dark:text-gray-700">|</span>
+                    <button
+                      type="button"
+                      class="shrink-0 rounded p-1 text-gray-500 transition-colors hover:bg-gray-200 disabled:opacity-30 disabled:hover:bg-transparent dark:hover:bg-gray-700"
+                      :disabled="!teamCanGoParent || teamLoading"
+                      title="返回上一级"
+                      @click="teamGoParent"
+                    >
+                      <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M15 19l-7-7 7-7" />
+                      </svg>
+                    </button>
+                    <span class="shrink-0 text-gray-300 dark:text-gray-700">|</span>
+                    <div class="flex min-w-0 flex-1 items-center space-x-1 overflow-x-auto whitespace-nowrap text-xs no-scrollbar">
+                      <template v-if="teamInSpace">
+                        <template v-for="(crumb, idx) in teamBreadcrumbs" :key="crumb.ref">
+                          <span v-if="idx > 0" class="text-gray-400 dark:text-gray-600">/</span>
+                          <button
+                            type="button"
+                            class="font-medium transition-colors hover:text-primary focus:outline-none"
+                            :class="idx === teamBreadcrumbs.length - 1 ? 'font-bold text-gray-800 dark:text-gray-200' : 'text-gray-400 dark:text-gray-500'"
+                            :disabled="teamLoading"
+                            @click="loadTeamDir(crumb.ref)"
+                          >{{ crumb.name }}</button>
+                        </template>
+                      </template>
+                      <span v-else class="font-bold text-gray-800 dark:text-gray-200">团队空间</span>
+                      <span
+                        v-if="teamInSpace && !teamWritable"
+                        class="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold text-amber-700 ring-1 ring-amber-200/60 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/20"
+                        title="当前目录对你只读：可以查看与下载，不能新建、修改或删除"
+                      >只读</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 空间列表层 -->
+                <div v-if="!teamInSpace" class="min-h-[240px] flex-1">
+                  <div v-if="teamLoadingSpaces" class="flex h-full items-center justify-center py-12 text-xs text-gray-400">
+                    正在加载团队空间…
+                  </div>
+                  <div v-else-if="!teamSpaces.length" class="flex h-full flex-col items-center justify-center px-4 py-12 text-center text-gray-400">
+                    <span class="mb-2 text-3xl opacity-50" aria-hidden="true">🗂</span>
+                    <p class="text-xs">你还没有可访问的团队空间</p>
+                    <p class="mt-1 text-[11px]">请在工作空间页请求空间所有者授权</p>
+                  </div>
+                  <div v-else class="space-y-1">
+                    <button
+                      v-for="space in teamSpaces"
+                      :key="space.id"
+                      type="button"
+                      class="flex w-full items-center gap-2.5 rounded-xl border border-gray-100 bg-white px-3 py-2.5 text-left transition-colors hover:border-gray-200 hover:bg-gray-50 dark:border-gray-800 dark:bg-gray-900/40 dark:hover:border-gray-700"
+                      @click="openTeamSpace(space)"
+                    >
+                      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/5 text-primary" aria-hidden="true">
+                        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M17 20h5v-2a3 3 0 00-5.36-1.86M17 20H7m10 0v-2c0-.66-.13-1.29-.36-1.86M7 20H2v-2a3 3 0 015.36-1.86M7 20v-2c0-.66.13-1.29.36-1.86m0 0a5 5 0 019.28 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+                        </svg>
+                      </span>
+                      <span class="min-w-0 flex-1">
+                        <span class="block truncate text-[13px] font-bold text-gray-800 dark:text-gray-100">{{ space.name }}</span>
+                        <span v-if="space.description" class="block truncate text-[11px] text-gray-400">{{ space.description }}</span>
+                      </span>
+                      <span
+                        v-if="space.my_permission"
+                        class="shrink-0 rounded-full border px-1.5 py-px text-[9px] font-normal"
+                        :class="space.my_permission === 'write'
+                          ? 'border-primary/20 text-primary/70 dark:border-primary/25 dark:text-primary-bright/70'
+                          : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+                      >{{ space.my_permission === 'write' ? '可编辑' : '只读' }}</span>
+                      <span class="shrink-0 text-gray-300 dark:text-gray-600" aria-hidden="true">›</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 空间内浏览层 -->
+                <div v-else class="flex min-h-0 flex-1 flex-col">
+                  <div class="mb-2 flex shrink-0 items-center gap-2">
+                    <div class="relative min-w-0 flex-1">
+                      <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2.5 text-gray-400">
+                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                        </svg>
+                      </span>
+                      <input
+                        v-model="teamKeyword"
+                        type="search"
+                        placeholder="在当前目录内搜索文件名…"
+                        class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-8 pr-2 text-xs transition-all focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30 dark:border-gray-700 dark:bg-gray-900"
+                      >
+                    </div>
+                    <button
+                      type="button"
+                      class="shrink-0 rounded-lg border border-gray-200 p-2 text-gray-400 transition-colors hover:text-primary disabled:opacity-40 dark:border-gray-700"
+                      :disabled="teamLoading"
+                      title="刷新当前目录"
+                      @click="loadTeamDir(teamRef)"
+                    >
+                      <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                      </svg>
+                    </button>
+                      <button
+                        type="button"
+                        class="shrink-0 rounded-lg border border-gray-200 p-2 text-gray-400 transition-colors hover:text-primary disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700"
+                        :disabled="!teamWritable || teamUploading"
+                        :title="teamWritable ? '上传文件到当前目录' : '当前目录为只读，无法上传'"
+                        aria-label="上传文件"
+                        @click="openTeamUploadPicker"
+                      >
+                        <svg class="h-3.5 w-3.5" :class="teamUploading ? 'animate-pulse' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        class="shrink-0 rounded-lg border border-gray-200 p-2 text-gray-400 transition-colors hover:text-primary disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700"
+                        :disabled="!teamWritable"
+                        :title="teamWritable ? '新建文件夹' : '当前目录为只读，无法新建'"
+                        aria-label="新建文件夹"
+                        @click="openTeamCreate('dir')"
+                      >
+                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 4v16m8-8H4" />
+                        </svg>
+                      </button>
+                      <input
+                        ref="teamUploadInputRef"
+                        type="file"
+                        multiple
+                        class="hidden"
+                        @change="onTeamUploadPicked"
+                      >
+                  </div>
+
+                  <div class="relative flex min-h-[240px] flex-1 flex-col overflow-hidden rounded-xl border border-gray-100 bg-gray-50/10 dark:border-gray-800">
+                    <div class="flex shrink-0 items-center gap-2 border-b border-gray-100 px-3 py-2 text-[10px] font-bold tracking-wider text-gray-400 dark:border-gray-800">
+                      <span class="flex-1">名称</span>
+                      <span class="hidden w-28 shrink-0 text-right sm:block">修改时间</span>
+                      <span class="w-8 shrink-0"></span>
+                    </div>
+
+                    <div v-if="teamLoading" class="flex flex-1 items-center justify-center py-12 text-xs text-gray-400">
+                      正在加载…
+                    </div>
+                    <div v-else-if="!teamDisplayItems.length" class="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center text-gray-400">
+                      <span class="mb-2 text-2xl opacity-50" aria-hidden="true">📂</span>
+                      <p class="text-xs">{{ teamKeyword.trim() ? '没有匹配的文件' : '这个目录还是空的' }}</p>
+                      <!-- 第二步已经在这一屏加了上传 / 新建按钮，空态不该再把人支去别的页面 -->
+                      <p v-if="teamWritable && !teamKeyword.trim()" class="mt-1 text-[11px]">用上方「上传」或「新建文件夹」往里放内容</p>
+                    </div>
+                    <div v-else class="min-h-0 flex-1 overflow-y-auto">
+                      <div
+                        v-for="item in teamDisplayItems"
+                        :key="item.path"
+                        class="flex w-full items-center gap-2.5 border-b border-gray-50 px-3 py-2 text-left transition-colors last:border-b-0 hover:bg-white dark:border-gray-800/60 dark:hover:bg-gray-800/40"
+                      >
+                        <button
+                          type="button"
+                          class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          @click="teamOpenItem(item)"
+                        >
+                          <component :is="rowIcon(item)" class="h-4 w-4 shrink-0 text-gray-400" aria-hidden="true" />
+                          <span class="min-w-0 flex-1">
+                            <span class="block truncate text-[12.5px] font-medium text-gray-800 dark:text-gray-100">{{ item.name }}</span>
+                            <span v-if="item.is_dir && item.my_permission && item.my_permission !== 'write'" class="text-[10px] text-gray-400">只读目录</span>
+                          </span>
+                          <span class="hidden w-28 shrink-0 text-right text-[10px] text-gray-400 sm:block">{{ item.mtime ? formatTime(item.mtime) : '' }}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="shrink-0 rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"
+                          :title="`${item.name} 的更多操作`"
+                          :aria-label="`${item.name} 的更多操作`"
+                          aria-haspopup="menu"
+                          @click.stop="openTeamMenu(item, $event)"
+                        >
+                          <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.4">
+                            <circle cx="5" cy="12" r="1" fill="currentColor" />
+                            <circle cx="12" cy="12" r="1" fill="currentColor" />
+                            <circle cx="19" cy="12" r="1" fill="currentColor" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </transition>
       </div>
     </div>
+
+<!-- ── 团队空间行菜单：Teleport + fixed 坐标，列表的 overflow-y-auto 裁不到它 ── -->
+<Teleport to="body">
+  <div
+    v-if="teamMenu"
+    ref="teamMenuRef"
+    class="fixed z-[1200] w-[152px] overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-800"
+    :style="{ top: `${teamMenu.top}px`, left: `${teamMenu.left}px` }"
+    role="menu"
+    :aria-label="`${teamMenu.item.name} 的操作`"
+    @click.stop
+  >
+    <p class="truncate border-b border-gray-100 px-3 py-1.5 text-[10px] font-bold text-gray-400 dark:border-gray-700/80">
+      {{ teamMenu.item.name }}
+    </p>
+    <button
+      v-if="!teamMenu.item.is_dir && canPreviewWorkspaceFile(teamMenu.item.name)"
+      type="button"
+      role="menuitem"
+      class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
+      @click="onTeamMenuPick('preview')"
+    >预览</button>
+    <button
+      v-if="!teamMenu.item.is_dir"
+      type="button"
+      role="menuitem"
+      class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
+      @click="onTeamMenuPick('download')"
+    >下载</button>
+    <!-- 只读成员把内容拿走的唯一出路：先落到本人工作区，之后随意处理 -->
+    <button
+      v-if="!teamMenu.item.is_dir"
+      type="button"
+      role="menuitem"
+      class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
+      @click="onTeamMenuCopy()"
+    >复制到我的目录</button>
+    <!-- 授权入口按后端下发的 `can_manage`（owner 或平台管理员），与工作空间页同一口径。
+         用 `is_owner` 会把管理员挡在外面：他在别人的空间里本来能兜底，却被告知
+         「授权由空间所有者管理」，与规格 §8「前端不自己判角色」相反。 -->
+    <button
+      v-if="teamMenu.item.is_dir && activeTeamSpace?.can_manage"
+      type="button"
+      role="menuitem"
+      class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
+      @click="onTeamMenuGrant()"
+    >授权此目录</button>
+    <div
+      v-else-if="teamMenu.item.is_dir"
+      class="border-t border-gray-100 px-3 py-1.5 text-[10px] text-gray-400 dark:border-gray-700/80"
+    >授权由空间所有者或平台管理员管理</div>
+  </div>
+</Teleport>
+
+<!-- 团队空间新建文件夹 -->
+<InputModal
+  v-if="teamCreateDialog"
+  v-model:model-value="teamCreateName"
+  title="新建文件夹"
+  message="在当前团队目录下创建，创建后可以继续上传文件进去。"
+  placeholder="文件夹名称"
+  confirm-text="创建"
+  :loading="teamCreateSubmitting"
+  @confirm="submitTeamCreate"
+  @cancel="cancelTeamCreate"
+/>
+
+<!-- 团队空间授权抽屉：目标在打开时冻结，抽屉开着时导航/切空间不会写错地方 -->
+<TeamSpaceGrantDrawer
+  v-if="teamGrantTarget"
+  :open="true"
+  :space-id="teamGrantTarget.spaceId"
+  :rel-path="teamGrantTarget.relPath"
+  :space-name="teamGrantTarget.spaceName"
+  @close="closeTeamGrant"
+  @saved="onTeamGrantsSaved"
+/>
   </teleport>
 
   <input ref="uploadInputRef" type="file" multiple class="hidden" @change="handleUploadFiles">

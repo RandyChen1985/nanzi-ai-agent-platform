@@ -1,0 +1,462 @@
+"""团队文件历史版本：列举 / 预览 / 回滚。
+
+覆盖写前会把旧内容留在 `<space>/.versions/`，但**没有读取入口等于没做**——出事时
+只能让运维进机器捞文件。本文件覆盖两层：
+
+1. `app/utils/fs_versions.py` 的行为（列举、读取、回滚、防穿越、清理上限）；
+2. `/fs/versions*` 三个端点的权限口径（读放行 / 写才可回滚 / 非团队路径拒绝）。
+
+权限口径：
+- 列出 / 预览：能读这个文件就行（read 或 write）；
+- 回滚：需要写权限（回滚就是一次覆盖写）；
+- 非团队路径：400（私有工作区没有版本机制，不能让前端以为「没历史」是 bug）。
+"""
+import os
+import shutil
+import uuid
+
+import pytest
+
+from app.utils.fs_access import get_team_root
+
+pytestmark = pytest.mark.no_infrastructure
+
+
+def _make_space() -> tuple[str, str]:
+    """造一个空间 + 一份有 2 个历史版本的文本文件，返回 (slug, 文件绝对路径)。"""
+    from app.utils.fs_versions import backup_team_file_before_overwrite
+
+    slug = f"pytest-team-ver-{uuid.uuid4().hex[:6]}"
+    reports = os.path.join(get_team_root(), slug, "reports")
+    os.makedirs(reports, exist_ok=True)
+    target = os.path.join(reports, "纪要.txt")
+    for text in ("第一版", "第二版"):
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        backup_team_file_before_overwrite(target)
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("当前版")
+    return slug, target
+
+
+@pytest.fixture
+def space():
+    created: list[str] = []
+
+    def _make():
+        slug, target = _make_space()
+        created.append(slug)
+        return slug, target
+
+    yield _make
+    for slug in created:
+        shutil.rmtree(os.path.join(get_team_root(), slug), ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- #
+# service 行为
+# --------------------------------------------------------------------------- #
+
+
+def test_list_versions_newest_first(space):
+    from app.utils.fs_versions import list_file_versions
+
+    _slug, target = space()
+    versions = list_file_versions(target)
+    assert len(versions) == 2, versions
+    # 新 → 旧：最新那份存的是「第二版」之前的内容，也就是「第一版」的后一版
+    stamps = [v["stamp"] for v in versions]
+    assert stamps == sorted(stamps, reverse=True), stamps
+    for item in versions:
+        assert item["version_id"].startswith("纪要.txt.")
+        assert item["size"] > 0
+
+
+def test_read_version_returns_old_content(space):
+    from app.utils.fs_versions import list_file_versions, read_file_version
+
+    _slug, target = space()
+    versions = list_file_versions(target)
+    # 最新的历史版本 = 最近一次覆盖前的内容 = 「第二版」
+    assert read_file_version(target, versions[0]["version_id"]).decode() == "第二版"
+    # 更早的那份 = 「第一版」
+    assert read_file_version(target, versions[1]["version_id"]).decode() == "第一版"
+
+
+def test_restore_rolls_back_and_backs_up_current(space):
+    """回滚前必须把当前内容再备份一份——点错了还能退回来。"""
+    from app.utils.fs_versions import (
+        list_file_versions,
+        read_file_version,
+        restore_file_version,
+    )
+
+    _slug, target = space()
+    oldest = list_file_versions(target)[-1]
+    before_count = len(list_file_versions(target))
+
+    result = restore_file_version(target, oldest["version_id"])
+
+    with open(target, encoding="utf-8") as handle:
+        assert handle.read() == "第一版"
+    # 回滚前的「当前版」被另存成新版本，可再回滚回去
+    assert result["backup_of_previous"], result
+    versions = list_file_versions(target)
+    assert len(versions) == before_count + 1, versions
+    assert read_file_version(target, str(result["backup_of_previous"])).decode() == "当前版"
+
+
+def test_version_id_cannot_traverse(space):
+    """版本标识绝不能拿用户输入拼路径。"""
+    from app.utils.fs_versions import VersionsPathError, read_file_version
+
+    _slug, target = space()
+    for evil in ("../../../etc/passwd", "reports/纪要.txt.20260101-000000", "..", "", "  "):
+        with pytest.raises(VersionsPathError):
+            read_file_version(target, evil)
+
+
+def test_unknown_version_is_rejected(space):
+    from app.utils.fs_versions import VersionsPathError, read_file_version
+
+    _slug, target = space()
+    with pytest.raises(VersionsPathError):
+        read_file_version(target, "纪要.txt.19990101-000000")
+
+
+def test_no_history_returns_empty(space):
+    from app.utils.fs_versions import list_file_versions
+
+    slug, _target = space()
+    fresh = os.path.join(get_team_root(), slug, "reports", "从未改过.txt")
+    with open(fresh, "w", encoding="utf-8") as handle:
+        handle.write("x")
+    assert list_file_versions(fresh) == []
+
+
+def test_non_team_path_has_no_versions(tmp_path):
+    from app.utils.fs_versions import list_file_versions
+
+    target = tmp_path / "普通.txt"
+    target.write_text("x", encoding="utf-8")
+    assert list_file_versions(str(target)) == []
+
+
+def test_retention_caps_version_count(space):
+    """默认只留 20 份：界面看到的历史数与磁盘上的一致。"""
+    from app.utils.fs_versions import (
+        DEFAULT_MAX_VERSIONS_PER_FILE,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    for index in range(DEFAULT_MAX_VERSIONS_PER_FILE + 5):
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(f"v{index}")
+        backup_team_file_before_overwrite(target, max_versions=DEFAULT_MAX_VERSIONS_PER_FILE)
+
+    versions = list_file_versions(target)
+    assert len(versions) == DEFAULT_MAX_VERSIONS_PER_FILE, len(versions)
+
+
+# --------------------------------------------------------------------------- #
+# 端点权限口径
+# --------------------------------------------------------------------------- #
+
+
+def _user_info(slug: str, permission: str) -> dict:
+    return {
+        "user_id": "123",
+        "fs_acl": {
+            "spaces": {
+                "sp-ver": {
+                    "slug": slug,
+                    "name": "版本空间",
+                    "owner": False,
+                    "prefixes": {"reports": permission},
+                }
+            }
+        },
+    }
+
+
+def test_read_permission_can_list_and_preview(space):
+    from app.api.v1.endpoints.fs import _require_team_version_target
+
+    slug, target = space()
+    info = _user_info(slug, "read")
+    assert _require_team_version_target(target, info, need_write=False) == target
+
+
+def test_read_permission_cannot_restore(space):
+    """回滚是一次覆盖写：只读成员必须被拒。"""
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints.fs import _require_team_version_target
+
+    slug, target = space()
+    info = _user_info(slug, "read")
+    with pytest.raises(HTTPException) as excinfo:
+        _require_team_version_target(target, info, need_write=True)
+    assert excinfo.value.status_code == 403
+    assert "可编辑" in str(excinfo.value.detail)
+
+
+def test_ungranted_space_cannot_list(space):
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints.fs import _require_team_version_target
+
+    _slug, target = space()
+    with pytest.raises(HTTPException) as excinfo:
+        _require_team_version_target(target, {"user_id": "1", "fs_acl": {"spaces": {}}}, need_write=False)
+    assert excinfo.value.status_code in (400, 403)
+
+
+def test_non_team_path_is_400(space):
+    """data 根内、但不在团队空间的路径：应明确 400「只有团队空间有历史版本」。
+
+    刻意用 data 根内的路径：data 根**外**会先被 `assert_path_allowed` 以 403
+    「安全越权」拦下，那是另一条规则，不该混在这个用例里验证。
+    """
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints.fs import _require_team_version_target
+    from app.utils.fs_paths import get_data_base_dir
+
+    uploads = os.path.join(get_data_base_dir(), "uploads")
+    os.makedirs(uploads, exist_ok=True)
+    plain = os.path.join(uploads, f"pytest-ver-plain-{uuid.uuid4().hex[:6]}.txt")
+    with open(plain, "w", encoding="utf-8") as handle:
+        handle.write("x")
+    # 用管理员身份：普通用户连 `data/uploads/` 都过不了 `assert_path_allowed`，
+    # 那是另一条规则；管理员能读到任意 data 路径，才能验证「非团队 → 400」这一条。
+    slug, _target = space()
+    admin_info = {"user_id": "1", "role": "admin", "fs_acl": {"spaces": {}}}
+    try:
+        with pytest.raises(HTTPException) as excinfo:
+            _require_team_version_target(plain, admin_info, need_write=False)
+        assert excinfo.value.status_code == 400, excinfo.value.detail
+        assert "团队空间" in str(excinfo.value.detail)
+    finally:
+        os.remove(plain)
+
+
+def test_missing_path_is_400(space):
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints.fs import _require_team_version_target
+
+    slug, _target = space()
+    with pytest.raises(HTTPException):
+        _require_team_version_target(None, _user_info(slug, "write"), need_write=False)
+
+
+# --------------------------------------------------------------------------- #
+# 历史副本的边界：同名前缀、同秒高频、满额回滚、并发分配
+# --------------------------------------------------------------------------- #
+
+
+def _versions_dir(target: str) -> str:
+    """该文件历史副本所在的目录（测试直接用磁盘内容核对，不经服务端）。"""
+    from app.utils.fs_versions import versions_root_for
+
+    space_versions = versions_root_for(target)
+    assert space_versions
+    rel = os.path.relpath(os.path.dirname(target), os.path.dirname(space_versions))
+    return os.path.join(space_versions, rel) if rel != "." else space_versions
+
+
+def _seq_of(version_id: str) -> int:
+    """版本名后缀里的序号（无序号 = 0）。排序断言用它，别比字符串。"""
+    suffix = version_id.rsplit(".", 1)[-1]
+    parts = suffix.split("-")
+    return int(parts[2]) if len(parts) > 2 else 0
+
+
+def _content_of(target: str, version_id: str) -> str:
+    with open(os.path.join(_versions_dir(target), version_id), "rb") as handle:
+        return handle.read().decode("utf-8")
+
+
+def test_sibling_with_same_prefix_does_not_cross_contaminate(space):
+    """`a.md` 与 `a.md.bak` 的历史必须互不串门。
+
+    匹配只做 `name.startswith(basename + ".")` 时：`a.md` 的列表里会出现
+    `a.md.bak.<stamp>`，回滚那条就会把 `a.md.bak` 的内容写进 `a.md`。
+    """
+    from app.utils.fs_versions import (
+        backup_team_file_before_overwrite,
+        list_file_versions,
+        read_file_version,
+        restore_file_version,
+    )
+
+    slug, target = space()  # 已有 reports/纪要.txt 与两份历史
+    sibling = os.path.join(os.path.dirname(target), "纪要.txt.bak")
+    with open(sibling, "w", encoding="utf-8") as handle:
+        handle.write("这是另一份文件的旧内容")
+    backup_team_file_before_overwrite(sibling)
+    with open(sibling, "w", encoding="utf-8") as handle:
+        handle.write("bak 当前内容")
+    backup_team_file_before_overwrite(target)
+
+    names = [item["version_id"] for item in list_file_versions(target)]
+    assert names, names
+    assert all(name.startswith("纪要.txt.") for name in names), names
+    assert not any(name.startswith("纪要.txt.bak.") for name in names), names
+    # stamp 也必须干净：不能出现 "bak.20261204-..." 这种按位置硬切出来的垃圾
+    assert all(item["stamp"][:8].isdigit() and "-" in item["stamp"] for item in list_file_versions(target))
+    # 另一份文件的历史仍然可见
+    assert [item["version_id"] for item in list_file_versions(sibling)] == [
+        "纪要.txt.bak." + list_file_versions(sibling)[0]["stamp"]
+    ]
+    assert read_file_version(sibling, list_file_versions(sibling)[0]["version_id"]).decode() == "这是另一份文件的旧内容"
+
+    # 回滚「自己」的历史只会写回自己的内容
+    restore_file_version(target, list_file_versions(target)[0]["version_id"])
+    with open(target, encoding="utf-8") as handle:
+        assert handle.read() == "当前版"
+
+
+def test_same_second_high_frequency_keeps_newest_and_never_loses_backup(space):
+    """同一秒内连续覆盖 > 保留上限：每次备份都必须真实存在，且「最新」确实是最近的。
+
+    曾经的写法只在「无序号名存在」时找序号：满额后无序号名已被 prune 删掉，
+    新副本复用了那个名字（排序最旧）又在同一次调用里被删掉，函数却照样返回该路径，
+    `write_file` 于是向用户汇报「已保留历史副本：xxx」——而那个文件并不存在。
+    """
+    from app.utils.fs_versions import (
+        DEFAULT_MAX_VERSIONS_PER_FILE,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    current = None
+    for index in range(DEFAULT_MAX_VERSIONS_PER_FILE + 6):
+        current = f"v{index}"
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(current)
+        created = backup_team_file_before_overwrite(target)
+        assert created, index
+        assert os.path.exists(created), f"第 {index} 次备份返回了不存在的路径: {created}"
+
+    versions = list_file_versions(target)
+    assert len(versions) == DEFAULT_MAX_VERSIONS_PER_FILE
+    # 最新那份 = 本次覆盖前的内容（上面最后一次回写的就是 current 之前的那个值）
+    assert _content_of(target, versions[0]["version_id"]) == current
+    # 序号单调：第 11 份之后不能因为字符串序把 -9 排到 -11 前面
+    assert [item["stamp"] for item in versions] == sorted(
+        (item["stamp"] for item in versions), reverse=True
+    )
+
+
+def test_same_second_more_than_ten_versions_sort_numerically(space):
+    """> 10 份同秒历史：`-10` 必须排在新的一侧，不能按字符串序插到 `-9` 前面。"""
+    from app.utils.fs_versions import (
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    for index in range(12):
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(f"n{index}")
+        backup_team_file_before_overwrite(target)
+
+    versions = list_file_versions(target)
+    assert len(versions) >= 12
+    newest = versions[0]["version_id"]
+    # 序号必须是「数值最大」的那个（fixture 已占用 0/1，本次写到 13）
+    seqs = [_seq_of(item["version_id"]) for item in versions]
+    assert seqs == sorted(seqs, reverse=True), seqs
+    assert seqs[0] == max(seqs)
+    assert _content_of(target, newest) == "n11"
+
+
+def test_restore_oldest_version_when_quota_full(space):
+    """满额（20 份）时回滚**最旧**那版必须成功。
+
+    回滚前会先备份当前内容，备份会触发保留上限清理；若清理把「正要回滚的那份」删掉，
+    再读它就是 FileNotFoundError——而这恰恰是最需要回滚的场景。
+    """
+    from app.utils.fs_versions import (
+        DEFAULT_MAX_VERSIONS_PER_FILE,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+        restore_file_version,
+    )
+
+    _slug, target = space()
+    for index in range(DEFAULT_MAX_VERSIONS_PER_FILE):
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(f"q{index}")
+        backup_team_file_before_overwrite(target)
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("最终版")
+
+    versions = list_file_versions(target)
+    oldest = versions[-1]
+    result = restore_file_version(target, oldest["version_id"])
+
+    assert result["backup_of_previous"], result
+    with open(target, encoding="utf-8") as handle:
+        restored = handle.read()
+    assert restored == _content_of(target, oldest["version_id"])
+    # 回滚前的「最终版」也被留下来了，能再退回去
+    assert _content_of(target, str(result["backup_of_previous"])) == "最终版"
+    # 不能留下临时文件
+    assert not [name for name in os.listdir(os.path.dirname(target)) if name.startswith(".restore-")]
+
+
+def test_concurrent_backups_get_unique_names(space):
+    """并发覆盖同一文件：每次备份都必须拿到唯一名字，且都真实存在。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.utils.fs_versions import (
+        backup_team_file_before_overwrite,
+        list_file_versions,
+    )
+
+    _slug, target = space()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        created = list(pool.map(lambda _i: backup_team_file_before_overwrite(target), range(12)))
+
+    assert all(created)
+    assert len(set(created)) == len(created), created
+    assert all(os.path.exists(path) for path in created), created
+    # fixture 自己先留了 2 份历史，总数 = 2 + 本次并发数
+    assert len(list_file_versions(target)) == len(created) + 2
+
+
+def test_preview_rejects_oversized_version_before_reading(space):
+    """预览上限在**读之前**判：历史副本是原文件的完整拷贝，整读进内存再比大小没意义。"""
+    from app.utils.fs_versions import (
+        VersionTooLargeError,
+        list_file_versions,
+        read_file_version,
+    )
+
+    _slug, target = space()
+    newest = list_file_versions(target)[0]["version_id"]
+    with pytest.raises(VersionTooLargeError):
+        read_file_version(target, newest, max_bytes=1)
+
+
+def test_unknown_and_illegal_version_ids_are_distinguished(space):
+    """「版本不存在」与「版本标识非法」要分开：前者 404，后者 400（不能都报 404）。"""
+    from app.utils.fs_versions import (
+        VersionNotFoundError,
+        VersionsPathError,
+        read_file_version,
+    )
+
+    _slug, target = space()
+    with pytest.raises(VersionNotFoundError):
+        read_file_version(target, "纪要.txt.19990101-000000")
+    # 非法标识是基类的普通错误，不是「找不到」
+    with pytest.raises(VersionsPathError) as excinfo:
+        read_file_version(target, "../evil")
+    assert not isinstance(excinfo.value, VersionNotFoundError)

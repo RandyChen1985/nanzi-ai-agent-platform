@@ -25,6 +25,8 @@ from typing import Any
 from app.services.ai.runtime.agentscope.build_progress import BuildStageTimer
 from app.services.ai.runtime.agentscope.tool_timeout import (
     apply_sandbox_gateway_timeout,
+    apply_sandbox_gateway_timeout_for,
+    get_active_tool_timeout_seconds,
 )
 from app.services.ai.runtime.sandbox_errors import SandboxUnavailableError
 from app.services.ai.tools.registry import AGENTSCOPE_BUILTIN_TOOL_ALIASES
@@ -35,6 +37,12 @@ WORKSPACE_BUILTIN_TOOL_NAMES = frozenset(
     {"Bash", "Read", "Write", "Edit", "Glob", "Grep"}
 )
 DOCKER_WORKSPACE_LOGICAL_ROOT = "/workspace"
+
+#: 容器标签：技能挂载的「目录版本身份」（技能ID + 目录 inode 的哈希）。
+#: Docker 侧仅为前向兼容 / 可观测元数据（当前 ``create_or_replace`` 对已存在容器
+#: 恒判不一致、每次删旧重建，并不依赖此标签）；K8s 侧的真正判据是同一身份拼进
+#: Pod 挂载签名标签（``public_skills_identity``）。
+SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL = "nanzi.ai/skills-mount-identity"
 DOCKER_WORKSPACE_FILE_TOOL_NAMES = frozenset(
     WORKSPACE_BUILTIN_TOOL_NAMES - {"Bash"}
 )
@@ -1382,7 +1390,8 @@ def _public_skill_dir_inodes(skill_paths: list[str] | None) -> dict[str, int]:
         try:
             inodes[skill_id] = os.stat(abs_path).st_ino
         except OSError:
-            # 目录已消失（下架/删除）：记一个不可能出现的 inode，让比对必然判为"已换"
+            # 目录在校验后消失或不可 stat（竞态 / 权限）：记一个不可能出现的 inode，
+            # 让比对必然判为"已换"
             inodes[skill_id] = -1
     return inodes
 
@@ -1482,6 +1491,28 @@ def _sandbox_skill_paths_for_policy(
             pass
         filtered.append(path)
     return filtered
+
+
+def _sandbox_skills_mount_identity(skill_paths: list[str] | None) -> str:
+    """沙箱技能挂载的**目录版本身份**：``技能ID:目录inode`` 集合的稳定哈希。
+
+    为什么必须写进沙箱自身的持久化标签（K8s Pod labels / Docker container labels），
+    而不是只留在进程内：同 ID 技能发布新版会用 ``os.replace`` 换掉整个目录——inode 变、
+    ID 列表不变。主服务重启后 ``_sandbox_direct_skills_fingerprints`` 与
+    ``_sandbox_direct_skill_inodes`` 全丢，直挂模式又没有磁盘指纹，于是
+    K8s 的 ``_ensure_pod`` 只比「模式 + ID 列表」、Docker 的 ``create_or_replace`` 只比
+    config，都会复连挂着失效旧 inode 的老 Pod / 老容器；复连后还会把当前指纹写进内存，
+    从此永不自愈（技能读不到，直到空闲回收才重建）。
+
+    **刻意只算 inode，不算文件内容**：原地改内容时 bind mount 实时可见，不需要重建；
+    把内容指纹也纳入会让「改个 SKILL.md」在每次重启后都无谓重建一次容器。
+    """
+    # 与进程内 inode 记录同口径（同一函数采集），避免两处 stat / 失败兜底逻辑漂移
+    inodes = _public_skill_dir_inodes(skill_paths)
+    if not inodes:
+        return "noskills"
+    parts = [f"{skill_id}:{inode}" for skill_id, inode in inodes.items()]
+    return hashlib.sha256("\n".join(sorted(parts)).encode("utf-8")).hexdigest()[:12]
 
 
 def _selected_public_skills_fingerprint(
@@ -2672,6 +2703,9 @@ async def _policy_docker_workspace(
     seed_invalidated = False
     skills_fingerprint: str | None = None
     direct_skills_fingerprint: str | None = None
+    #: 直挂模式下「目录版本身份」（技能ID + 目录 inode）。写进容器标签，
+    #: 让主服务重启后仍能识别「同 ID 发布了新版、目录已被 os.replace 换掉」。
+    skills_mount_identity: str | None = None
     direct_mount_active = False
     effective_skill_paths: list[str] | None = skill_paths
     #: 技能集合令牌 = 这一台沙箱的身份（目录 / 指纹 / 容器名同源）。缺省即单份历史布局。
@@ -2708,6 +2742,10 @@ async def _policy_docker_workspace(
                 _selected_public_skills_fingerprint,
                 public_paths,
                 layout,
+            )
+            skills_mount_identity = await asyncio.to_thread(
+                _sandbox_skills_mount_identity,
+                public_paths,
             )
         else:
             # 回退路径（无法映射宿主机公共技能路径时沿用旧版 .seed 复制）
@@ -2760,6 +2798,13 @@ async def _policy_docker_workspace(
         }
         if tmpfs_mounts:
             adapter_kwargs["tmpfs_mounts"] = tmpfs_mounts
+        if direct_mount_active and skills_mount_identity:
+            # 目录版本身份写进容器标签：仅作前向兼容 / 可观测元数据。当前 aiodocker 的
+            # create_or_replace 对已存在容器恒判 config 不一致、每次删旧重建，重启后本就
+            # 不会复用旧容器；若将来改为按标签复用，此标签即可直接作为失配判据。
+            adapter_kwargs["extra_labels"] = {
+                SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL: skills_mount_identity,
+            }
         workspace = build_docker_workspace_with_extra_binds(
             DockerWorkspace,
             **adapter_kwargs,
@@ -5480,6 +5525,11 @@ async def _policy_k8s_workspace(
         adapter_extra_kwargs["direct_mount_public_skills"] = True
         adapter_extra_kwargs["public_skill_ids"] = public_skill_ids
         adapter_extra_kwargs["public_skills_subpath"] = k8s_skills_subpath
+        # 同 Docker：目录版本身份进 Pod 挂载签名标签，_ensure_pod 复连前据此判失配。
+        adapter_extra_kwargs["public_skills_identity"] = await asyncio.to_thread(
+            _sandbox_skills_mount_identity,
+            public_paths,
+        )
 
     workspace = build_k8s_workspace_with_nanzi_adapter(
         K8sWorkspace,
@@ -6311,6 +6361,10 @@ async def get_local_workspace(
     # 「调 Bash 时才拉起」的代理，等容器建完只会把用户的推理推迟十几秒（线上表现为
     # 「沙箱工作区准备 预热 10.0s 未完成」）。容器由 ensure / Bash 按需拉起负责，
     # 就绪后自然写进缓存，后续调用命中真实对象。
+    #
+    # 注意：返回值不保证一定是代理。若并发方已把沙箱放进 _docker/_k8s_workspace_cache
+    # 但还没写 _workspace_cache，这里会看到 is_already_alive 为真并直接 acquire 真实
+    # 对象——仍是同一台容器（同一个 cache key、同一把锁），不会有「两台打架」。
     if lazy_sandbox and cache_key in _workspace_inflight:
         pair_lazy = await _build_pair(lazy_fast_path=True)
         if prepare_trace is not None:
@@ -8319,12 +8373,34 @@ def _mark_sandbox_mcp_rebuild_attempted(real_ws: Any) -> None:
         pass
 
 
+def _sandbox_bash_accepts_budget(tool: Any) -> bool:
+    """这次沙箱 ``bash`` 是否已经带平台预算参数（``timeout_seconds``）。
+
+    判定只看工具 schema：有 ``timeout_seconds`` 才能把平台配的超时下发给容器，
+    让容器在到点时 kill 进程组。旧世代的脚本把它硬编码成 600s，平台配 180s
+    在容器侧根本不存在。
+
+    替身/非标准工具（没有 ``command`` 属性）一律视为「无法判断」→ ``True``，
+    保持历史行为，避免为了迁移误触发重建。
+    """
+    schema = getattr(tool, "input_schema", None)
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict) or "command" not in properties:
+        return True
+    return "timeout_seconds" in properties
+
+
 async def _resolve_sandbox_bash_tool(real_ws: Any) -> tuple[Any | None, str]:
-    """取沙箱 ``bash``；取不到时重建一次内置 sandbox MCP 再取。
+    """取沙箱 ``bash``；缺失或为旧世代脚本时重建一次内置 sandbox MCP 再取。
 
     返回 ``(tool, 失败原因)``：取到时原因为空串。失败原因会带进异常的 message 与
     user_message，让「gateway 500 / ModuleNotFoundError」这类真因不再只剩一句
     「Bash MCP 不可用」。
+
+    ``.mcp`` 里固化的旧脚本不会随平台升级自动更新，而「能不能拿到 bash」这个
+    结果判据对旧脚本仍然成立——只看它就会让升级后的容器继续跑 600s 硬编码。
+    因此这里额外核对 schema，旧世代就按「需要重建」处理；重建失败仍返回旧工具
+    （能跑，只是没有预算参数），不阻断用户。
 
     并发语义：整段「判定 + 重建 + 重取」在 per-workspace 锁内完成，等锁的协程
     醒来后先重取一次（可能已被别人修好），避免把重建中间态误判成"仍然没有"。
@@ -8335,16 +8411,19 @@ async def _resolve_sandbox_bash_tool(real_ws: Any) -> tuple[Any | None, str]:
         return list_mcps() if callable(list_mcps) else None
 
     tool = await _sandbox_bash_tool_from_mcps(_list())
-    if tool is not None:
+    if tool is not None and _sandbox_bash_accepts_budget(tool):
         return tool, ""
 
     async with _sandbox_mcp_rebuild_lock(real_ws):
         # 等锁期间可能已被并发的 Bash 修好：先重取，避免重复 remove/add。
         tool = await _sandbox_bash_tool_from_mcps(_list())
-        if tool is not None:
+        if tool is not None and _sandbox_bash_accepts_budget(tool):
             return tool, ""
 
         if getattr(real_ws, _SANDBOX_MCP_REBUILD_FLAG, False):
+            if tool is not None:
+                # 上次重建失败但旧工具还能用：返回它，不要为了迁移把 Bash 弄挂。
+                return tool, ""
             return None, "内置 sandbox MCP 上次重建失败，本次未重试（需重启沙箱或清理 .mcp）"
 
         failure = await _rebuild_builtin_sandbox_mcp(real_ws)
@@ -8352,6 +8431,11 @@ async def _resolve_sandbox_bash_tool(real_ws: Any) -> tuple[Any | None, str]:
 
         tool = await _sandbox_bash_tool_from_mcps(_list())
         if tool is not None:
+            if not _sandbox_bash_accepts_budget(tool):
+                logger.warning(
+                    "[workspace] 沙箱 bash 仍是旧世代脚本（缺少 timeout_seconds），"
+                    "平台超时只能在外层取消，容器内命令可能跑到兜底上限"
+                )
             return tool, ""
         return None, failure or "重建内置 sandbox MCP 后仍未取到 bash 工具"
 
@@ -8735,6 +8819,21 @@ def _is_public_runtime_help_scan(
     return _public_runtime_help_scan_kind(tool_name, tool_input) is not None
 
 
+def _is_team_scan_target(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
+    """Glob/Grep 的目标是否落在团队空间内。
+
+    落在团队空间时**不能**交给原生工具：它们只对根路径做一次授权校验，之后由实现
+    整片递归，从团队根一路递归下去就等于「grep 全站」，把未授权空间的正文带出来。
+    这类请求统一退回本地实现，逐目录、逐文件过 `is_runtime_path_allowed`
+    （详见 `_python_glob_fallback` / `_python_grep_fallback`）。
+    """
+    if tool_name not in {"Glob", "Grep"}:
+        return False
+    from app.utils.fs_access import is_team_fs_path
+
+    return is_team_fs_path(str(tool_input.get("path") or ""))
+
+
 def _assert_workspace_file_access(
     tool_name: str,
     tool_input: Mapping[str, Any],
@@ -8767,6 +8866,17 @@ def _assert_workspace_file_access(
     if _public_runtime_help_scan_kind(tool_name, mapped):
         return mapped
 
+    # `.versions`（覆盖写的历史副本）读也拒：历史只能经 `/fs/versions` 三个受控接口看。
+    # 写侧早就拒了，读侧原来留着口子——模型只要知道文件名（它自己刚覆盖过就猜得到时间戳）
+    # 就能直读旧正文，与「点开头目录对 AI 不可见」的口径不对称。admin 也不再例外：
+    # 管理员要查历史，走同一个受控接口，不必从工具里绕。
+    from app.utils.fs_versions import is_versions_path
+
+    if is_versions_path(str(target_path)):
+        raise PermissionError(
+            "文件访问被拒绝：团队空间的历史副本目录（.versions）不通过文件工具读取。"
+        )
+
     if tool_name in {"Write", "Edit"}:
         allowed = is_runtime_path_writable(str(target_path), user_info)
         operation = "写入"
@@ -8778,6 +8888,23 @@ def _assert_workspace_file_access(
             f"文件访问被拒绝：当前用户无权{operation}该路径 {target_path}"
         )
     return mapped
+
+
+def _hide_dot_dirs_for(base_path: str) -> bool:
+    """团队目标里要不要跳过点开头目录。
+
+    团队空间的 `.versions`（覆盖前历史副本）与 `.trash`（空间回收站）按规格「点开头目录
+    天然跳过」，`/fs/list`、`/fs/search`、批量下载都做了，AI 侧的 `search_text` 与
+    `directory_tree_navigator` 也做了。原生 Grep/Glob 的 Python 回退最初漏了这一层：
+    它们对团队目标一律走回退（`_is_team_scan_target`），而 `is_runtime_path_allowed`
+    对 `.versions` 是**放行**的（根 write 成员能读空间里任何正文），于是模型只要在空间根
+    上 Grep/Glob 就能列出全部历史副本、读到旧正文——与提示词里「.versions 不可见」相反。
+
+    只在团队目标上启用：私有工作区里 `.github` / `.vscode` 这类目录是用户真实需要搜的。
+    """
+    from app.utils.fs_access import is_team_fs_path
+
+    return is_team_fs_path(str(base_path or ""))
 
 
 _PYTHON_GREP_EXCLUDED_DIRS = {
@@ -8872,8 +8999,21 @@ def _python_grep_fallback(
                 candidates = []
         else:
             candidates = []
+            hide_dot_dirs = _hide_dot_dirs_for(base_path)
             for root, dirs, files in os.walk(base_path, topdown=True):
-                dirs[:] = [directory for directory in dirs if directory not in _PYTHON_GREP_EXCLUDED_DIRS]
+                # 逐目录校验再递归：只校验根路径的话，原生实现会整片遍历进去，
+                # 团队空间 / 他人工作区里的正文就会被顺手搜出来。
+                dirs[:] = [
+                    directory
+                    for directory in dirs
+                    # 团队目标上的点目录（.versions / .trash）不递归：
+                    # 严格读口径对它们是放行的，光靠下一行拦不住。
+                    if not (hide_dot_dirs and directory.startswith("."))
+                    and directory not in _PYTHON_GREP_EXCLUDED_DIRS
+                    and is_runtime_path_allowed(
+                        os.path.realpath(os.path.join(root, directory)), user_info
+                    )
+                ]
                 candidates.extend(os.path.join(root, filename) for filename in files)
     else:
         return ToolChunk(
@@ -8975,6 +9115,132 @@ def _python_grep_fallback(
     )
 
 
+def _glob_pattern_to_regex(pattern: str) -> re.Pattern[str]:
+    """把 Glob 模式翻成正则：`**` 匹配任意层目录（含零层），`*`/`?` 不跨层级。
+
+    为什么不直接用 `fnmatch`：`fnmatch` 把 `*` 翻成 `.*`（跨 `/`），于是
+    `**/*.txt` 反而**匹配不到**根目录下的 `a.txt`（它被当成「必须有一层目录」），
+    与原生 Glob 的 globset 语义相反；而 `*.txt` 又会跨层命中 `sub/a.txt`。
+    这里按路径段翻译，和 ripgrep/globset 的直觉一致。
+    """
+    segments = [
+        segment for segment in str(pattern or "").replace("\\", "/").split("/")
+        if segment not in ("", ".")
+    ]
+    if not segments:
+        return re.compile(r"(?s).*")
+    parts: list[str] = []
+    for index, segment in enumerate(segments):
+        is_last = index == len(segments) - 1
+        if segment == "**":
+            # 中间的 `**` 可以吃掉零到多层目录；末尾的 `**` 吃掉剩下的一切
+            parts.append(".*" if is_last else r"(?:[^/]+/)*")
+            continue
+        translated: list[str] = []
+        cursor = 0
+        while cursor < len(segment):
+            char = segment[cursor]
+            if char == "*":
+                translated.append("[^/]*")
+            elif char == "?":
+                translated.append("[^/]")
+            elif char == "[":
+                closing = segment.find("]", cursor + 1)
+                if closing == -1:
+                    translated.append(r"\[")
+                else:
+                    body = segment[cursor + 1: closing]
+                    # `[!abc]` 是 Glob 的取反写法，正则要写成 `[^abc]`
+                    translated.append("[" + ("^" + body[1:] if body.startswith("!") else body) + "]")
+                    cursor = closing
+            else:
+                translated.append(re.escape(char))
+            cursor += 1
+        parts.append("".join(translated) + ("" if is_last else "/"))
+    return re.compile("^" + "".join(parts) + "$")
+
+
+def _python_glob_fallback(
+    tool_input: Mapping[str, Any],
+    *,
+    user_info: dict[str, Any] | None,
+) -> Any:
+    """团队路径（以及原生 Glob 不可用时）走宿主机 Python 的逐条 Glob。
+
+    原生 Glob 只校验一次根路径、之后由实现整片递归：`path` 指向团队根时，别人的
+    空间名与文件名会全部命中。这里退回本地实现，**逐目录、逐文件**过
+    `is_runtime_path_allowed`——口径与 `_python_grep_fallback` 的逐文件校验一致。
+    """
+    from agentscope.message import TextBlock, ToolResultState
+    from agentscope.tool import ToolChunk
+    from app.utils.fs_access import is_runtime_path_allowed
+
+    pattern = str(tool_input.get("pattern") or "").strip()
+    if not pattern:
+        return ToolChunk(
+            content=[TextBlock(text="Glob 调用失败：缺少必填参数 pattern。")],
+            state=ToolResultState.ERROR,
+            is_last=True,
+        )
+
+    base_path = os.path.realpath(str(tool_input.get("path") or "."))
+    if not os.path.isdir(base_path):
+        return ToolChunk(
+            content=[TextBlock(text=f"Directory not found: {base_path}")],
+            state=ToolResultState.ERROR,
+            is_last=True,
+        )
+
+    pattern_regex = _glob_pattern_to_regex(pattern)
+
+    matches: list[str] = []
+    hide_dot_dirs = _hide_dot_dirs_for(base_path)
+    for root, dirs, files in os.walk(base_path, topdown=True):
+        dirs[:] = [
+            directory
+            for directory in dirs
+            if not (hide_dot_dirs and directory.startswith("."))
+            and directory not in _PYTHON_GREP_EXCLUDED_DIRS
+            and is_runtime_path_allowed(
+                os.path.realpath(os.path.join(root, directory)), user_info
+            )
+        ]
+        for filename in files:
+            if hide_dot_dirs and filename.startswith("."):
+                continue
+            candidate = os.path.join(root, filename)
+            if not is_runtime_path_allowed(os.path.realpath(candidate), user_info):
+                continue
+            relative = os.path.relpath(candidate, base_path).replace(os.sep, "/")
+            if pattern_regex.match(relative):
+                matches.append(candidate)
+
+    matches.sort()
+    try:
+        offset = max(0, int(tool_input.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    raw_limit = tool_input.get("head_limit")
+    try:
+        limit = 250 if raw_limit is None else max(0, int(raw_limit))
+    except (TypeError, ValueError):
+        limit = 250
+    truncated = len(matches) - offset > limit if limit else False
+    matches = matches[offset:] if limit == 0 else matches[offset: offset + limit]
+
+    if not matches:
+        output = f"No files found for pattern: {pattern}"
+    else:
+        output = "\n".join(matches)
+        if truncated:
+            output += f"\n\n[Showing results with pagination = limit: {limit}]"
+    return ToolChunk(
+        content=[TextBlock(text=output)],
+        state=ToolResultState.SUCCESS,
+        is_last=True,
+    )
+
+
 def _python_root_help_glob(tool_input: Mapping[str, Any]) -> Any:
     """Glob only the direct service-root Markdown help files."""
     from agentscope.message import TextBlock, ToolResultState
@@ -9010,6 +9276,13 @@ def _missing_required_file_tool_argument(
     return None
 
 
+#: 团队授权快照的进程内刷新间隔（秒）。
+#: 与 `fs_share_access.FS_ACL_CACHE_TTL_SECONDS`（Redis 快照 60s）同量级：撤权的最坏
+#: 生效延迟 ≈ 快照 TTL + 本间隔。取太小会让每轮几十次文件工具调用都去打 Redis/DB，
+#: 取太大则长会话里的撤权迟迟不生效；60s 是「用户刷新页面重试一次就能看到结果」的量级。
+FS_ACL_REFRESH_TTL_SECONDS = 60.0
+
+
 class _WorkspaceFileAccessNativeTool:
     """Enforce public/private file boundaries around native workspace tools."""
 
@@ -9027,6 +9300,15 @@ class _WorkspaceFileAccessNativeTool:
         self._user_info = user_info
         self._workspace_root = os.path.abspath(workspace_root)
         self._mount_mappings = mount_mappings
+        # 团队授权快照的「上次刷新」时间戳（monotonic）。构造时就带快照的，按「此刻刚刷
+        # 新过」起算：这份快照最多只有上游 Redis TTL（60s）那么旧，不必立刻再查一遍；
+        # 没有快照则从 0 起算，首次工具调用一定回源。详见 `_refresh_fs_acl`。
+        self._fs_acl_refreshed_at = (
+            time.monotonic()
+            if isinstance(self._user_info, dict)
+            and isinstance(self._user_info.get("fs_acl"), dict)
+            else 0.0
+        )
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -9066,8 +9348,80 @@ class _WorkspaceFileAccessNativeTool:
                 "[workspace] priming forbidden skill cache failed", exc_info=True
             )
 
+    async def _refresh_fs_acl(self) -> None:
+        """按「时间戳 + TTL」刷新 `user_info` 里的团队授权快照。
+
+        为什么不能只看 `fs_acl` 是否存在：会话预热时灌进去的快照会在缓存里活到
+        **整个会话结束**，长会话（几小时）里授权被撤销也不会重算，等于撤权不生效。
+        也不能每次工具调用都回源：Glob/Grep 一轮可能调几十次，每次一次 Redis/DB 往返
+        纯属浪费。
+
+        所以按 `FS_ACL_REFRESH_TTL_SECONDS` 节流。构造时已带快照的按「此刻刚刷新」起算
+        （那份快照最多只有上游 Redis TTL 那么旧），因此撤权的最坏生效延迟是
+        「快照 TTL + 本间隔」≈ 2 分钟——比原来的「会话内永不刷新」强得多，又不会让每轮
+        几十次文件工具调用都去打 Redis/DB。刷新失败不记时间戳（下次调用立刻重试），
+        且失败后 `user_info` 里若仍有旧快照也无所谓：`is_runtime_path_allowed` 对团队
+        路径仍是严格判定，最坏也只是维持上一轮（最多 60s 前的）授权视图。
+        """
+        now = time.monotonic()
+        if (
+            self._fs_acl_refreshed_at
+            and now - self._fs_acl_refreshed_at < FS_ACL_REFRESH_TTL_SECONDS
+        ):
+            return
+        try:
+            from app.services.fs_share_access import prime_acl_snapshot
+
+            await prime_acl_snapshot(self._user_info)
+        except Exception:
+            logger.debug("[workspace] priming fs acl snapshot failed", exc_info=True)
+            return
+        self._fs_acl_refreshed_at = time.monotonic()
+
+    def _maybe_backup_team_file(self, mapped_input: Mapping[str, Any]) -> str | None:
+        """`Write` / `Edit` 覆盖团队文件前留一份历史副本；失败则返回错误文案。
+
+        为什么必须在这里做：`_assert_workspace_file_access()` 只判「有没有写权限」，
+        不管备份；而 `backup_team_file_before_overwrite()` 的调用点原本只有
+        `/fs/write`、平台 `write_file` 工具、Office 写三处。原生 `Write` / `Edit` 恰恰是
+        模型最常用的写入口——漏掉它，规格 §14.3「覆盖已存在的团队文件前自动复制一份」
+        和提示词里「覆盖写会自动保留历史副本」就都是空话：一次整篇覆盖，旧内容永久消失，
+        回收站也不兜（回收站只兜删除）。
+
+        返回字符串表示「放弃本次写入」，直接作为工具结果回给模型（不抛异常：抛出去
+        只会变成更难读的堆栈，而且不能保证调用方一定中断写入）。备份是 fail-closed 的：
+        留不下历史就不写，宁可这次失败也不要产生无法回滚的覆盖。
+        """
+        if self.name not in {"Write", "Edit"}:
+            return None
+        target = mapped_input.get("file_path")
+        if not target:
+            return None
+        try:
+            from app.utils.fs_access import is_team_fs_path
+            from app.utils.fs_versions import (
+                VersionsIOError,
+                VersionsPathError,
+                backup_team_file_before_overwrite,
+            )
+
+            if not is_team_fs_path(str(target)):
+                return None
+            backup_team_file_before_overwrite(str(target))
+        except VersionsPathError as exc:
+            return f"写入失败：{exc}（本次写入已放弃）"
+        except VersionsIOError as exc:
+            return f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃"
+        except OSError as exc:
+            return f"写入失败：无法保留覆盖前的历史副本（{exc}），本次写入已放弃"
+        except Exception:  # noqa: BLE001 - 备份链路的任何异常都必须 fail-closed
+            logger.warning("[workspace] 团队文件历史备份失败", exc_info=True)
+            return "写入失败：无法为团队文件保留覆盖前的历史副本，本次写入已放弃。"
+        return None
+
     async def __call__(self, **kwargs: Any) -> Any:
         await self._refresh_forbidden_skill_cache()
+        await self._refresh_fs_acl()
         mapped_input = self._map(kwargs)
         scan_kind = _public_runtime_help_scan_kind(self.name, mapped_input)
         if scan_kind == "glob":
@@ -9079,6 +9433,17 @@ class _WorkspaceFileAccessNativeTool:
                 user_info=self._user_info,
                 direct_files_only=True,
             )
+        # 团队空间（或被禁技能之外的受限根）：原生 Glob/Grep 只校验根路径、之后整片
+        # 递归，会把未授权空间的名字与正文一起带出来。这类目标一律退回本地实现，
+        # 逐目录/逐文件过 `is_runtime_path_allowed`。
+        if _is_team_scan_target(self.name, mapped_input):
+            fallback = _python_glob_fallback if self.name == "Glob" else _python_grep_fallback
+            return await asyncio.to_thread(fallback, mapped_input, user_info=self._user_info)
+        # 原生 Write/Edit 是团队文件最常见的覆盖入口：写之前先把旧内容留成历史副本，
+        # 备份失败就放弃本次写入（fail-closed），与 /fs/write、write_file、Office 写同口径。
+        backup_error = self._maybe_backup_team_file(mapped_input)
+        if backup_error:
+            return backup_error
         result = self._native_tool(**mapped_input)
         if inspect.isawaitable(result):
             result = await result
@@ -9380,7 +9745,7 @@ def enhance_sandbox_bash_error_message(
     return raw
 
 
-def _augment_sandbox_bash_chunk(chunk: Any, *, command: str) -> Any:
+def _enhance_sandbox_bash_chunk_text(chunk: Any, *, command: str) -> Any:
     if isinstance(chunk, str):
         return enhance_sandbox_bash_error_message(chunk, command=command)
     content = getattr(chunk, "content", None)
@@ -9431,6 +9796,90 @@ def _augment_sandbox_bash_chunk(chunk: Any, *, command: str) -> Any:
             except Exception:
                 pass
     return chunk
+
+
+def _sandbox_bash_payload_marks_timeout(text: Any) -> bool:
+    """沙箱 bash 的返回体是否明确标记「已按预算超时并终止」。
+
+    容器内的 ``bash`` 超时时返回 ``{"ok": false, "timed_out": true, ...}``，但
+    MCP 层把「函数正常返回」一律当成成功，结果片的 ``state`` 仍是 SUCCESS——
+    卡片会显示绿色的「成功」，实际命令是被打断的。这里按返回体把状态纠正回
+    ERROR，保持与平台侧超时片一致的展示与证据口径。
+    """
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if not stripped.startswith("{"):
+        return False
+    try:
+        payload = json.loads(stripped)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    # 只认容器自己写的平台标记：用户命令打印 ``{"timed_out": true}`` 不该被当成
+    # 这条命令超时。``killed`` 一起判，兼容升级前（没有标记字段）的容器。
+    return payload.get("_nanzi_timed_out") is True or (
+        payload.get("timed_out") is True and payload.get("killed") is True
+    )
+
+
+def _chunk_text_blocks(chunk: Any) -> list:
+    content = getattr(chunk, "content", None)
+    if isinstance(content, str):
+        return [content]
+    if isinstance(content, list):
+        texts = []
+        for block in content:
+            text_val = getattr(block, "text", None)
+            if isinstance(text_val, str):
+                texts.append(text_val)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                texts.append(block["text"])
+        return texts
+    return []
+
+
+def _chunk_marks_timeout(chunk: Any) -> bool:
+    if isinstance(chunk, str):
+        return _sandbox_bash_payload_marks_timeout(chunk)
+    return any(
+        _sandbox_bash_payload_marks_timeout(text) for text in _chunk_text_blocks(chunk)
+    )
+
+
+def _with_error_result_state(chunk: Any) -> Any:
+    from agentscope.message import ToolResultState
+
+    model_copy = getattr(chunk, "model_copy", None)
+    if callable(model_copy):
+        try:
+            return model_copy(update={"state": ToolResultState.ERROR})
+        except Exception:  # noqa: BLE001 - 非 pydantic 替身走 setattr
+            pass
+    try:
+        setattr(chunk, "state", ToolResultState.ERROR)
+    except Exception:  # noqa: BLE001 - 只读替身：保留原样
+        pass
+    return chunk
+
+
+def _normalize_sandbox_timeout_state(chunk: Any) -> Any:
+    """把「已超时终止」的结果片纠正为失败状态（幂等）。"""
+    if _chunk_marks_timeout(chunk):
+        return _with_error_result_state(chunk)
+    return chunk
+
+
+def _augment_sandbox_bash_chunk(chunk: Any, *, command: str) -> Any:
+    """补沙箱踩坑提示，并把「已超时终止」的结果片纠正为失败状态。
+
+    超时结果**不做文案增强**：增强会把提示拼到 JSON 之后，模型/前端就拿不到可
+    解析的 ``stdout`` / ``stderr`` 了。状态纠正仍然照做。
+    """
+    if _chunk_marks_timeout(chunk):
+        return _with_error_result_state(chunk)
+    return _enhance_sandbox_bash_chunk_text(chunk, command=command)
 
 
 async def _wrap_sandbox_bash_stream(stream: Any, *, command: str) -> Any:
@@ -10028,7 +10477,24 @@ class _CanonicalWorkspaceNativeTool:
         return getattr(self._native_tool, attribute)
 
     def __call__(self, **kwargs: Any) -> Any:
-        return self._native_tool(**kwargs)
+        result = self._native_tool(**kwargs)
+        # Docker/K8s 在 ``_SandboxSessionBashNativeTool`` 里已经纠正过一次；这里
+        # 兜底 SSH / E2B 等不经过那层包装的策略，否则它们超时返回的 JSON 会被
+        # MCP 当成功，卡片显示绿色的「成功」。归一化是幂等的。
+        if inspect.isawaitable(result):
+
+            async def _await_and_normalize() -> Any:
+                return _normalize_sandbox_timeout_state(await result)
+
+            return _await_and_normalize()
+        if inspect.isasyncgen(result):
+
+            async def _stream_and_normalize() -> Any:
+                async for chunk in result:
+                    yield _normalize_sandbox_timeout_state(chunk)
+
+            return _stream_and_normalize()
+        return _normalize_sandbox_timeout_state(result)
 
 
 # 平台侧要求模型为每次 Bash 调用写 ``description``（时间线行标题的「这条命令在干什么」）。
@@ -10099,6 +10565,37 @@ DEFAULT_BASH_INPUT_SCHEMA: dict[str, Any] = {
     "required": ["command"],
 }
 
+#: 平台执行预算参数的说明。模型不需要也不应该设置它：``RuntimeToolSpec.invoke``
+#: 会用「工具生效超时 − 0.5s」覆盖成实际值。
+BASH_BUDGET_PARAM_DESCRIPTION = (
+    "由平台按「工具调用超时」自动填写，模型不要设置。"
+)
+
+
+def _with_platform_bash_budget(schema: Any) -> Any:
+    """给沙箱 Bash 的模型可见 schema 补上 ``timeout_seconds``。
+
+    沙箱 Bash 的 schema 有两种来源：AgentScope 内置 ``Bash``（参数是毫秒
+    ``timeout``）和容器 MCP 的 ``bash``（参数是秒 ``timeout_seconds``）。懒加载
+    代理在拉起沙箱前只能拿到前者，``_prepare_timeout_arguments`` 于是在 schema
+    里找不到秒级参数，平台超时根本下不到容器——容器只剩写死的兜底值，用户看到
+    的就是「180s 上限但命令跑到 600s」。
+
+    这里统一在代理层补上该参数（幂等）；底层容器 MCP 的 bash 从同一代脚本起
+    也接受它，所以模型可见契约与实际执行契约一致。
+    """
+    if not isinstance(schema, dict):
+        return schema
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or "timeout_seconds" in properties:
+        return schema
+    augmented = copy.deepcopy(schema)
+    augmented["properties"]["timeout_seconds"] = {
+        "type": "number",
+        "description": BASH_BUDGET_PARAM_DESCRIPTION,
+    }
+    return augmented
+
 
 class LazySandboxBashNativeTool:
     """按需拉起沙箱的 Bash 原生工具代理。"""
@@ -10126,8 +10623,13 @@ class LazySandboxBashNativeTool:
         self.local_ws = local_ws
         self.name = name
         self.description = description or "Execute a bash command in the sandbox environment."
-        self.input_schema = input_schema or DEFAULT_BASH_INPUT_SCHEMA
+        self.input_schema = _with_platform_bash_budget(
+            input_schema or DEFAULT_BASH_INPUT_SCHEMA
+        )
         self._real_tool: Any | None = None
+        #: 真正拉起后的 workspace。Bash 调用前要按本次生效超时对齐 gateway 传输超时，
+        #: 否则工具级把预算调到 600s 时，gateway 仍会在全局值（如 180s）处先掐断。
+        self._real_ws: Any | None = None
         self._lock = asyncio.Lock()
 
     async def _resolve_real_tool(self) -> Any:
@@ -10144,6 +10646,7 @@ class LazySandboxBashNativeTool:
                 parent_id=bash_node_id or None,
                 log_id=(f"workspace:sandbox:{bash_node_id}" if bash_node_id else None),
             )
+            self._real_ws = real_ws
             sandbox_bash, bash_failure = await _resolve_sandbox_bash_tool(real_ws)
             if sandbox_bash is None:
                 detail = f"（{bash_failure}）" if bash_failure else ""
@@ -10272,6 +10775,10 @@ class LazySandboxBashNativeTool:
     async def __call__(self, **kwargs: Any) -> Any:
         real_tool = await self._resolve_real_tool()
         self._assert_sandbox_still_registered()
+        # 本次调用的生效超时由 RuntimeToolSpec.invoke 写进 ContextVar（可能来自
+        # 工具级配置）。gateway 的传输超时必须在**每次调用前**对齐到这个值：
+        # 初始化时只按全局配置设过一次，工具级把预算放大后仍会被旧值掐断。
+        _align_gateway_timeout_for_active_tool(self._real_ws)
         # 执行期间持续刷新活跃时间：命令本身可能跑得比 sandbox_idle_time 更久，
         # 只在开始前 touch 一次会让 reaper 误判为空闲并关掉正在使用的沙箱。
         async with _sandbox_activity_heartbeat(
@@ -10281,6 +10788,18 @@ class LazySandboxBashNativeTool:
             if inspect.isawaitable(result):
                 result = await result
         return result
+
+
+def _align_gateway_timeout_for_active_tool(workspace: Any) -> float | None:
+    """把沙箱 gateway 的传输超时对齐到当前这次工具调用的生效超时。
+
+    只对齐「更大」的方向：工具级可以给慢命令更长预算，不能被初始化时的全局值
+    先掐断；更小的值仍由容器内的 ``timeout_seconds`` 负责，不必在这里收窄。
+    """
+    active = get_active_tool_timeout_seconds()
+    if not active:
+        return None
+    return apply_sandbox_gateway_timeout_for(workspace, active)
 
 
 def _bind_script_tool_spec(

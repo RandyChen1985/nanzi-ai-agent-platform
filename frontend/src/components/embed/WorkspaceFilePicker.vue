@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import axios from "@/utils/axios";
+import { listTeamSpaces, type TeamSpace } from "@/api/fsTeam";
+import { isTeamRootEntry } from "@/utils/workspaceTeamRoot";
 
 interface FileItem {
   name: string;
@@ -10,6 +12,11 @@ interface FileItem {
   mtime: number;
   is_public?: boolean;
   readonly?: boolean;
+  /** 资源标识（团队条目才用得上：`team/<space_id>/<rel>`）。 */
+  ref?: string | null;
+  /** 团队空间条目所属空间 id；非团队路径为空。 */
+  team_space_id?: string | null;
+  my_permission?: string | null;
 }
 
 interface RecentItem {
@@ -24,6 +31,12 @@ interface PickerRow {
   isDir: boolean;
   size: number;
   section: "recent" | "dir" | "search";
+  /** 团队空间专属：这条是「进入空间列表」的虚拟入口，不是真实目录。 */
+  teamEntry?: boolean;
+  /** 搜索结果来源标签（团队条目显示「团队 · 开发部」）。 */
+  sourceLabel?: string;
+  /** 该条目的权限（团队目录用来显示可编辑/只读）。 */
+  permission?: string | null;
 }
 
 const props = withDefaults(
@@ -62,6 +75,60 @@ const breadcrumbs = ref<{ name: string; path: string }[]>([]);
 const searchInput = ref<HTMLInputElement | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 
+/* ── 团队空间 ──
+ *
+ * 后端其实早就支持了：`get_allowed_fs_roots()` 含团队根，所以虚拟根里会出现一个
+ * `team` 目录、搜索（不带 path）也**已经会命中**团队文件并返回 `ref=team/<id>/...`。
+ * 问题是用户看不懂：`team` 是内部名，点进去是一串 slug，也没有读写标识。
+ *
+ * 所以这里不改后端，只把「本来就能用」变成「本来就能懂」：
+ * - 虚拟根里的 `team` 条目改渲染成「团队空间 ③」入口；
+ * - 点进去先列**空间名**（带可编辑/只读徽标），不出现 slug；
+ * - 进空间后复用现有目录浏览（用 `<teamRoot>/<slug>` 作 path）；
+ * - 搜索命中的团队文件加「团队 · 空间名」来源标签。
+ */
+const teamSpaces = ref<TeamSpace[]>([]);
+/** 团队根绝对路径：从虚拟根里那条 `team` 条目取，不自己拼。 */
+const teamRoot = ref("");
+const spaceListMode = ref(false);
+const teamSpacesLoading = ref(false);
+/** 当前所在团队空间（面包屑上用空间名而不是 slug）。 */
+const activeSpace = ref<TeamSpace | null>(null);
+
+const loadTeamSpaces = async () => {
+  if (teamSpaces.value.length) return;
+  teamSpacesLoading.value = true;
+  try {
+    teamSpaces.value = await listTeamSpaces();
+  } catch {
+    teamSpaces.value = [];
+  } finally {
+    teamSpacesLoading.value = false;
+  }
+};
+
+/** 搜索结果里团队条目的「团队 · 空间名」标签。 */
+const spaceNameById = computed(() => {
+  const map = new Map<string, string>();
+  for (const space of teamSpaces.value) map.set(space.id, space.name);
+  return map;
+});
+
+const sourceLabelOf = (item: FileItem): string | undefined => {
+  const id = item.team_space_id;
+  if (!id) return undefined;
+  return `团队 · ${spaceNameById.value.get(id) || "未知空间"}`;
+};
+
+/** 进某个团队空间：path 用 `<teamRoot>/<slug>`，目录浏览逻辑完全复用。 */
+const enterSpace = (space: TeamSpace) => {
+  spaceListMode.value = false;
+  activeSpace.value = space;
+  breadcrumbs.value = [{ name: space.name, path: `${teamRoot.value}/${space.slug}` }];
+  keyword.value = "";
+  void loadDir(`${teamRoot.value}/${space.slug}`);
+};
+
 const dirCache = new Map<string, FileItem[]>();
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
@@ -71,12 +138,31 @@ const isSearching = computed(() => keyword.value.trim().length > 0);
 const canLeaveByArrow = computed(() => keyword.value.trim().length === 0);
 const isMobileViewport = () => window.innerWidth < 640;
 
+/**
+ * 是否是虚拟根里那条「团队根」。
+ *
+ * 判据本体在 `@/utils/workspaceTeamRoot`：聊天抽屉的「我的空间」列表也要摘掉同一条
+ * 内部目录，两处必须同一份口径（一份只认名字的实现会把真实的 `team` 目录误伤）。
+ */
+const isTeamRootItem = (item: FileItem) => isTeamRootEntry(item);
+
 const sortItems = (list: FileItem[]) =>
   [...list].sort(
     (a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name, "zh"),
   );
 
 const rows = computed<PickerRow[]>(() => {
+  // 空间列表层：只列空间名（带权限徽标），不出现 slug
+  if (spaceListMode.value && !isSearching.value) {
+    return teamSpaces.value.map((space) => ({
+      path: `${teamRoot.value}/${space.slug}`,
+      name: space.name,
+      isDir: true,
+      size: 0,
+      section: "dir" as const,
+      permission: space.my_permission ?? null,
+    }));
+  }
   if (isSearching.value) {
     return sortItems(items.value).map((item) => ({
       path: item.path,
@@ -84,6 +170,8 @@ const rows = computed<PickerRow[]>(() => {
       isDir: item.is_dir,
       size: item.size,
       section: "search" as const,
+      sourceLabel: sourceLabelOf(item),
+      permission: item.my_permission ?? null,
     }));
   }
   const recentRows: PickerRow[] =
@@ -102,12 +190,28 @@ const rows = computed<PickerRow[]>(() => {
     isDir: item.is_dir,
     size: item.size,
     section: "dir" as const,
+    permission: item.my_permission ?? null,
   }));
-  return [...recentRows, ...dirRows];
+  // 虚拟根：在目录之后追加「团队空间」入口（有空间才出现）
+  const teamRow: PickerRow[] =
+    breadcrumbs.value.length === 0 && teamRoot.value && teamSpaces.value.length
+      ? [{
+          path: teamRoot.value,
+          name: "团队空间",
+          isDir: true,
+          size: 0,
+          section: "dir" as const,
+          teamEntry: true,
+        }]
+      : [];
+  return [...recentRows, ...dirRows, ...teamRow];
 });
 
 const footerLabel = computed(() => {
-  if (loading.value) return "加载中…";
+  if (loading.value || teamSpacesLoading.value) return "加载中…";
+  if (spaceListMode.value && !isSearching.value) {
+    return teamSpaces.value.length ? `共 ${teamSpaces.value.length} 个团队空间` : "还没有可访问的团队空间";
+  }
   if (isSearching.value) {
     return truncated.value ? "结果过多，仅显示前 30 项" : `搜索到 ${rows.value.length} 项`;
   }
@@ -145,7 +249,15 @@ const loadRoot = async () => {
       axios.get("/api/v1/chat/fs/list"),
     ]);
     recent.value = recentRes.data?.data?.items ?? [];
-    items.value = listRes.data?.data?.items ?? [];
+    const rawItems: FileItem[] = listRes.data?.data?.items ?? [];
+    // 虚拟根里那条 `team` 是内部根：路径留着当拼 `<teamRoot>/<slug>` 的基准，
+    // 本身不显示（用户不该看到 `team` 这个名字，更不该点进去看到一串 slug）。
+    const teamEntry = rawItems.find((item) => isTeamRootItem(item));
+    if (teamEntry) {
+      teamRoot.value = teamEntry.path.replace(/[\\/]+$/, "");
+      void loadTeamSpaces();
+    }
+    items.value = rawItems.filter((item) => !isTeamRootItem(item));
     dirCache.set("", items.value);
     activeIndex.value = 0;
   } catch {
@@ -176,6 +288,15 @@ const loadDir = async (path: string) => {
   }
 };
 
+const enterSpaceList = async () => {
+  keyword.value = "";
+  await loadTeamSpaces();
+  spaceListMode.value = true;
+  breadcrumbs.value = [];
+  activeSpace.value = null;
+  activeIndex.value = 0;
+};
+
 const enterDir = (row: PickerRow) => {
   breadcrumbs.value = [...breadcrumbs.value, { name: row.name, path: row.path }];
   keyword.value = "";
@@ -194,7 +315,9 @@ const goToCrumb = (index: number) => {
   // index < 0 表示回到根视图（虚拟根：公共目录 + 本人工作区）
   breadcrumbs.value = index < 0 ? [] : breadcrumbs.value.slice(0, index + 1);
   keyword.value = "";
+  activeSpace.value = null;
   if (index < 0) {
+    spaceListMode.value = false;
     items.value = dirCache.get("") ?? [];
     activeIndex.value = 0;
     return;
@@ -214,6 +337,11 @@ const runSearch = async (query: string) => {
     });
     if (seq !== searchSeq) return; // 过期响应直接丢弃，避免旧结果盖掉新结果
     items.value = res.data?.data?.items ?? [];
+    // 命中团队文件时要显示「团队 · 空间名」：空间列表可能还没拉过（用户没进过团队入口），
+    // 这里按需补一次，`sourceLabelOf` 是 computed，拉到后会自动重渲染。
+    if (!teamSpaces.value.length && items.value.some((item) => item.team_space_id)) {
+      void loadTeamSpaces();
+    }
     truncated.value = res.data?.data?.truncated === true;
     activeIndex.value = 0;
   } catch {
@@ -248,6 +376,12 @@ const handleReset = () => {
     void runSearch(keyword.value.trim());
     return;
   }
+  // 空间列表层没有面包屑，`lastCrumb()` 是 undefined；不单独处理会掉回根视图
+  // 但仍停在 spaceListMode，画面与状态对不上。
+  if (spaceListMode.value) {
+    void enterSpaceList();
+    return;
+  }
   const crumb = lastCrumb();
   if (crumb) {
     void loadDir(crumb.path);
@@ -257,7 +391,17 @@ const handleReset = () => {
 };
 
 const pickRow = (row: PickerRow) => {
+  if (row.teamEntry) {
+    void enterSpaceList();
+    return;
+  }
   if (row.isDir) {
+    // 空间列表层里的行 = 一个团队空间
+    if (spaceListMode.value) {
+      const space = teamSpaces.value.find((item) => `${teamRoot.value}/${item.slug}` === row.path);
+      if (space) enterSpace(space);
+      return;
+    }
     enterDir(row);
     return;
   }
@@ -352,6 +496,20 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
       />
     </div>
 
+    <!-- 空间列表层：给一个返回工作区的出口（面包屑此时是空的） -->
+    <div
+      v-if="spaceListMode && !isSearching"
+      class="px-2 pb-1 shrink-0 flex items-center gap-0.5"
+    >
+      <button
+        type="button"
+        class="text-[10px] text-gray-500 dark:text-gray-400 hover:text-primary shrink-0"
+        @click="goToCrumb(-1)"
+      >工作区</button>
+      <span class="text-[10px] text-gray-300 dark:text-gray-600 shrink-0">/</span>
+      <span class="text-[10px] font-medium text-gray-700 dark:text-gray-200 shrink-0">团队空间</span>
+    </div>
+
     <div
       v-if="breadcrumbs.length > 0 && !isSearching"
       class="px-2 pb-1 shrink-0 flex items-center gap-0.5 overflow-x-auto no-scrollbar"
@@ -387,6 +545,7 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
 
       <div v-else-if="!rows.length" class="px-2 py-6 text-center text-[11px] text-gray-400">
         <template v-if="isSearching">没有匹配「{{ keyword.trim() }}」的文件</template>
+        <template v-else-if="spaceListMode">你还没有可访问的团队空间</template>
         <template v-else>工作区还没有文件</template>
       </div>
 
@@ -412,7 +571,12 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
           @mouseenter="activeIndex = index"
           @click="pickRow(row)"
         >
-          <span v-if="row.isDir" class="shrink-0 text-amber-500">
+          <span v-if="row.teamEntry || spaceListMode" class="shrink-0 text-primary/70">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.36-1.86M17 20H7m10 0v-2c0-.66-.13-1.29-.36-1.86M7 20H2v-2a3 3 0 015.36-1.86M7 20v-2c0-.66.13-1.29.36-1.86m0 0a5 5 0 019.28 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          </span>
+          <span v-else-if="row.isDir" class="shrink-0 text-amber-500">
             <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path d="M2 5.5A1.5 1.5 0 013.5 4h3.6l1.4 1.6h8A1.5 1.5 0 0118 7.1v7.4A1.5 1.5 0 0116.5 16h-13A1.5 1.5 0 012 14.5v-9z" />
             </svg>
@@ -426,14 +590,34 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
             <span
               class="block text-[12px] font-medium truncate text-gray-900 dark:text-gray-100"
             >{{ row.name }}</span>
+            <!-- 搜索命中团队文件时给出「团队 · 空间名」，否则用户不知道这个文件属于谁 -->
             <span
-              v-if="row.section === 'search'"
+              v-if="row.sourceLabel"
+              class="block text-[9px] text-primary/70 truncate"
+            >{{ row.sourceLabel }}</span>
+            <span
+              v-else-if="row.section === 'search'"
               class="block text-[9px] text-gray-400 truncate"
               :title="row.path"
             >{{ row.path }}</span>
+            <span
+              v-else-if="row.teamEntry"
+              class="block text-[9px] text-gray-400"
+            >共 {{ teamSpaces.length }} 个空间</span>
           </span>
           <span
-            v-if="isMounted(row.path)"
+            v-if="row.teamEntry"
+            class="shrink-0 rounded-full bg-gray-100 px-1.5 text-[9px] font-semibold leading-4 text-gray-500 dark:bg-gray-700 dark:text-gray-300"
+          >{{ teamSpaces.length }}</span>
+          <span
+            v-else-if="spaceListMode && row.permission"
+            class="shrink-0 rounded-full border px-1.5 text-[9px] font-normal leading-4"
+            :class="row.permission === 'write'
+              ? 'border-primary/20 text-primary/70'
+              : 'border-gray-300 text-gray-500'"
+          >{{ row.permission === 'write' ? '可编辑' : '只读' }}</span>
+          <span
+            v-else-if="isMounted(row.path)"
             class="shrink-0 text-[9px] text-emerald-600 dark:text-emerald-400"
           >已挂载</span>
           <span

@@ -23,7 +23,7 @@
           v-if="entry.key === 'header'"
           class="px-3 py-1.5 text-[10px] font-bold border-b border-gray-100 dark:border-gray-800 flex items-center gap-1 select-none text-primary/80 dark:text-primary/70"
         >
-          <span aria-hidden="true">{{ entry.icon }}</span>
+          <WorkspaceActionIcon :name="entry.icon" class="inline-block align-[-2px]" />
           <span>{{ entry.label }}</span>
         </div>
         <button
@@ -39,7 +39,7 @@
           :title="entry.disabled ? entry.disabledHint : undefined"
           @click="onSelect(entry)"
         >
-          <span aria-hidden="true">{{ entry.icon }}</span>
+          <WorkspaceActionIcon :name="entry.icon" />
           <span class="truncate">{{ entry.label }}</span>
         </button>
       </template>
@@ -50,6 +50,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { WorkspaceActionEntry, WorkspaceActionKey } from '@/utils/workspaceActionEntries'
+import WorkspaceActionIcon from '@/components/workspace/WorkspaceActionIcon.vue'
 
 const props = defineProps<{
   open: boolean

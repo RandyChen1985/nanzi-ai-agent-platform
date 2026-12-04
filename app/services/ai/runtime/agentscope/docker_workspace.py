@@ -24,6 +24,7 @@ def build_docker_workspace_with_extra_binds(
     extra_bind_mounts: list[tuple[str, str, str]],
     resource_limits: dict[str, int] | None = None,
     tmpfs_mounts: dict[str, str] | None = None,
+    extra_labels: dict[str, str] | None = None,
     **kwargs: Any,
 ) -> Any:
     """Instantiate an AgentScope Docker workspace with child bind mounts.
@@ -35,6 +36,14 @@ def build_docker_workspace_with_extra_binds(
     ``tmpfs_mounts`` 是容器私有的内存文件系统挂载（``{container_path: options}``），
     用于只读直挂公共技能时给 ``/workspace/skills`` 提供可由 runc 自动建子挂载点、
     且彼此隔离不污染宿主机的空根目录。
+
+    ``extra_labels`` 是写进容器 ``Labels`` 的附加标签。当前用于
+    ``nanzi.ai/skills-mount-identity``（技能挂载的「目录版本身份」），属于
+    **前向兼容 / 可观测元数据**，不是当前的复用判据：aiodocker 的
+    ``create_or_replace`` 用 ``identical(config, inspect)`` 比较，两者键集合天然不同
+    （inspect 顶层没有 ``Labels`` / ``Cmd``），对已存在容器恒判不一致，实际每次新建
+    workspace 都会删旧重建，因此 Docker 侧重启后本就不会复用挂着失效旧目录的容器。
+    若将来框架改为按标签复用，此标签即可直接作为失配判据。
     """
 
     class _NanZiDockerWorkspace(base_workspace_class):
@@ -44,6 +53,7 @@ def build_docker_workspace_with_extra_binds(
             extra_bind_mounts: list[tuple[str, str, str]],
             resource_limits: dict[str, int] | None = None,
             tmpfs_mounts: dict[str, str] | None = None,
+            extra_labels: dict[str, str] | None = None,
             **init_kwargs: Any,
         ):
             super().__init__(**init_kwargs)
@@ -57,6 +67,11 @@ def build_docker_workspace_with_extra_binds(
                 str(path): str(opts)
                 for path, opts in (tmpfs_mounts or {}).items()
                 if str(path).strip()
+            }
+            self._nanzi_extra_labels = {
+                str(key): str(value)
+                for key, value in (extra_labels or {}).items()
+                if str(key).strip() and str(value).strip()
             }
 
         async def _create_and_start_container(self) -> None:
@@ -75,6 +90,15 @@ def build_docker_workspace_with_extra_binds(
                 "Labels": {
                     "agentscope.workspace": "true",
                     "agentscope.workspace.id": self.workspace_id,
+                    # 末尾合并平台附加标签；框架识别用的两个基础标签不可被覆盖。
+                    # 注意：当前 aiodocker 的 create_or_replace 用 identical(config,
+                    # inspect) 比较、键集合天然不同，实际是「每次都删旧重建」——这个
+                    # 标签是前向兼容/可观测元数据，不是当前的复用判据。
+                    **{
+                        key: value
+                        for key, value in self._nanzi_extra_labels.items()
+                        if key not in ("agentscope.workspace", "agentscope.workspace.id")
+                    },
                 },
             }
             merged_env = dict(self.env or {})
@@ -145,5 +169,6 @@ def build_docker_workspace_with_extra_binds(
         extra_bind_mounts=extra_bind_mounts,
         resource_limits=resource_limits,
         tmpfs_mounts=tmpfs_mounts,
+        extra_labels=extra_labels,
         **kwargs,
     )

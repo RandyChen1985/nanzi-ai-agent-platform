@@ -102,6 +102,26 @@ def resolve_context_user_name(context: Any) -> str | None:
     return str(raw).strip() or None
 
 
+def current_user_info() -> dict[str, Any] | None:
+    """当前工具调用所属用户（含 `fs_acl` 快照），供团队空间授权判定使用。
+
+    从 `app.utils.context` 取而不是要求调用方层层传参：word / excel / knowledge 三处
+    都要，逐个透传容易漏掉一个，而漏掉的表现是「同一个文件在 A 工具能读、B 工具读不到」。
+    返回 `None` 表示没有身份上下文（定时任务 / 内部自调用），此时团队分支一律拒绝
+    （团队文件必须有明确身份才能判定，没有身份就不该放行）。
+    """
+    try:
+        # 注意：`current_user_info` 是 ContextVar，取值必须 `.get()`。
+        # 早期写成 `current_user_info()` 会抛 TypeError，被下面的 except 吞掉后
+        # 永远返回 None——表现为「团队目录明明授权了却一直报没有权限」，且不报错。
+        from app.utils.context import current_user_info as _ctx
+
+        info = _ctx.get()
+        return info or None
+    except Exception:  # noqa: BLE001 - 取不到上下文即视为无身份
+        return None
+
+
 def _path_under(path: Path, parent: Path) -> bool:
     try:
         path.relative_to(parent)
@@ -186,11 +206,17 @@ async def resolve_document_input_path(
     allowed_extensions: Iterable[str],
     user_name: str | None = None,
     max_bytes: int = MAX_DOCUMENT_BYTES,
+    user_info: dict[str, Any] | None = None,
+    allow_team: bool = False,
 ) -> Path:
     """Resolve one existing document, limited to this request's attachments or workspace.
 
     ``max_bytes`` 默认 20MB（Office 工具的解析内存上限）。知识库上传允许 256MB，
     由调用方显式传自己的上限——上限是业务口径，不该由「路径校验」替他决定。
+
+    ``allow_team`` 决定是否放行**团队空间**（`data/team/<slug>/`），默认 **False**。
+    只有 Office 工具（word / excel 的 read）显式打开它；邮件附件刻意保持关闭——
+    团队文件作为附件外发的面太宽，而附件白名单本来就是收窄的。
     """
     raw_input = str(path or "").strip()
     workspace_root_cached: Path | None = None
@@ -292,6 +318,20 @@ async def resolve_document_input_path(
     ).resolve()
     if legacy_workdir != session_workdir and _path_under(candidate, legacy_workdir):
         return candidate
+
+    # 团队空间：不在上面任何一条白名单里（那是「本会话/本人工作区」口径），
+    # 单独按目录授权判定。必须用 `team_path_permission`（严格口径：这条路径本身
+    # 被授权覆盖），不能用 `is_team_path_allowed`——后者是「可进入」语义，祖先目录
+    # 放行，拿它判等于把整个空间开给只被授权了某个子目录的人。
+    if allow_team:
+        from app.utils.fs_access import is_team_fs_path, team_path_permission
+
+        if is_team_fs_path(str(candidate)):
+            permission = team_path_permission(str(candidate), user_info)
+            if permission in {"read", "write"}:
+                return candidate
+            raise DocumentPathError("无权访问该团队空间文件（未授权该目录）")
+
     raise DocumentPathError("文件不在当前会话允许访问的目录中")
 
 
@@ -381,10 +421,51 @@ async def resolve_document_output_path(
     conversation_id: str | None,
     allowed_extensions: Iterable[str],
     user_name: str | None = None,
+    target_dir: str | None = None,
+    user_info: dict[str, Any] | None = None,
 ) -> Path:
+    """解析 Office 文件的输出路径。
+
+    两条分支：
+
+    - **默认（``target_dir`` 为空）**：落在本人 ``docs/``，与历史行为完全一致；
+    - **``target_dir`` 指定目录**：目前只接受**团队空间内的目录**（写权限覆盖才行）。
+      其它位置一律拒绝——个人文件的出口只有 ``docs/``，放开任意目录等于把
+      「AI 能写哪里」这个边界交给了模型。
+
+    团队空间分支会在返回前把已存在的同名文件**备份到 `.versions`**（覆盖写会永久
+    丢掉旧内容，回收站只兜住「删除」）。备份失败直接抛错，让本次写入放弃。
+    """
     if not conversation_id:
         raise DocumentPathError("当前会话缺少工作目录，无法生成文件")
     clean_name = sanitize_output_filename(filename, allowed_extensions)
+
+    if target_dir:
+        from app.utils.fs_access import is_team_fs_path, team_path_permission
+        from app.utils.fs_versions import VersionsPathError, backup_team_file_before_overwrite
+
+        resolved_dir = _normalize_platform_path(str(target_dir))
+        if not resolved_dir.is_dir():
+            raise DocumentPathError(f"目标目录不存在：{target_dir}")
+        if not is_team_fs_path(str(resolved_dir)):
+            raise DocumentPathError(
+                "只能写入本人 docs/ 目录或团队空间目录；个人文件的其它位置请用写文件工具"
+            )
+        if team_path_permission(str(resolved_dir), user_info) != "write":
+            raise DocumentPathError("你在该团队空间目录没有可编辑权限（只读或未授权）")
+        output_path = (resolved_dir / clean_name).resolve()
+        if not _path_under(output_path, resolved_dir):
+            raise DocumentPathError("输出文件路径不安全")
+        try:
+            backup_team_file_before_overwrite(str(output_path))
+        except VersionsPathError as exc:
+            raise DocumentPathError(str(exc)) from exc
+        except OSError as exc:
+            raise DocumentPathError(
+                f"无法保留覆盖前的历史副本，已放弃本次写入：{exc}"
+            ) from exc
+        return output_path
+
     workspace_root = Path(await resolve_workspace_root()).resolve()
     docs_dir = Path(
         resolve_user_docs_dir(

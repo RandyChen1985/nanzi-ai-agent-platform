@@ -97,3 +97,38 @@ async def test_lazy_sandbox_proxy_applies_gateway_timeout_on_ensure_ready():
 
     assert result is fake
     assert fake._gateway.timeout == 600.0
+
+
+def test_per_call_gateway_timeout_only_widens():
+    """工具级把预算放大时不能被初始化时的全局值先掐断；收窄交给容器内预算。"""
+    from app.services.ai.runtime.agentscope.tool_timeout import (
+        MIN_SANDBOX_GATEWAY_TIMEOUT,
+        SANDBOX_GATEWAY_TIMEOUT_MARGIN,
+        apply_sandbox_gateway_timeout_for,
+    )
+
+    workspace = _fake_workspace(timeout=180.0)
+
+    # 放大：600s 工具预算 -> gateway 必须晚于容器内的 kill 时刻
+    assert (
+        apply_sandbox_gateway_timeout_for(workspace, 600) == 600.0 + SANDBOX_GATEWAY_TIMEOUT_MARGIN
+    )
+    assert workspace._gateway.timeout == 600.0 + SANDBOX_GATEWAY_TIMEOUT_MARGIN
+
+    # 再放大一次，继续跟随
+    assert (
+        apply_sandbox_gateway_timeout_for(workspace, 900) == 900.0 + SANDBOX_GATEWAY_TIMEOUT_MARGIN
+    )
+
+    # 收窄：10s 工具预算不动 gateway（短命令由容器内 timeout_seconds 负责）
+    before = workspace._gateway.timeout
+    assert apply_sandbox_gateway_timeout_for(workspace, 10) == before
+
+    # 非法值 / 无 gateway：不动
+    assert apply_sandbox_gateway_timeout_for(workspace, None) is None
+    assert apply_sandbox_gateway_timeout_for(SimpleNamespace(), 600) is None
+
+    # 下限仍然生效
+    short = _fake_workspace(timeout=1.0)
+    assert apply_sandbox_gateway_timeout_for(short, 5) == MIN_SANDBOX_GATEWAY_TIMEOUT
+

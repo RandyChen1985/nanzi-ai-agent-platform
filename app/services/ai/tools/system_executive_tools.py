@@ -244,6 +244,19 @@ def validate_safe_path(path: str) -> str:
     if not is_safe:
         raise ValueError(f"安全拦截：路径越界！仅允许访问 data 及其子目录下的文件。当前请求路径为 {path}")
 
+    # 团队空间单列一道闸门：只判「在 data 根内」是不够的——`<data>/team/<别人的空间>/x`
+    # 同样在 data 下，但那是别人的授权内容。`read_file` / `search_text` 这类**同步**工具
+    # 无法在这里 await 补快照，所以口径是「有快照就按快照判，没有快照一律拒绝」：
+    # 会话开始时会预热快照（agent_service），预热失败最坏是这些工具读不到团队文件，
+    # 而不是读到别人空间的文件。
+    from app.utils.fs_access import is_team_fs_path, is_team_path_allowed
+
+    if is_team_fs_path(abs_path):
+        user_info = _resolve_path_access_user_info()
+        if not is_team_path_allowed(abs_path, user_info):
+            logger.warning("团队空间路径未授权访问被拒绝: path=%s", path)
+            raise ValueError(f"安全拦截：无团队空间访问权限，当前请求路径为 {path}")
+
     return abs_path
 
 
@@ -891,6 +904,25 @@ def read_file(path: str, offset: int = 0, limit: int = 262144, tail: bool = Fals
         return f"读取文件失败: {str(e)}"
 
 
+async def _ensure_team_acl_snapshot(user_info: dict[str, Any] | None) -> None:
+    """做团队判定前确保 `user_info` 里有授权快照（Redis 优先，未命中才回源）。
+
+    `read_image` 是**异步**自调工具，可以直接补一次快照；拿不到身份或快照加载失败时
+    什么都不做，`is_team_path_allowed` 读不到 `fs_acl` 就会判拒（fail-closed）。
+    已经在 `user_info` 里的快照直接复用：调用方（如原生文件工具）刚刷新过，不再查一遍。
+    """
+    if not isinstance(user_info, dict):
+        return
+    if isinstance(user_info.get("fs_acl"), dict):
+        return
+    try:
+        from app.services.fs_share_access import prime_acl_snapshot
+
+        await prime_acl_snapshot(user_info)
+    except Exception:
+        logger.debug("[read_image] priming fs acl snapshot failed", exc_info=True)
+
+
 @tool
 async def read_image(path: str, question: str = "") -> str:
     """
@@ -918,9 +950,25 @@ async def read_image(path: str, question: str = "") -> str:
         #    branding/skills/docs 三个公共根，而平台历史上传目录(data/uploads)、
         #    产物图(data/generated_files) 都在其外，全量收紧会把 read_image 的
         #    主要用法直接打死。这里只堵"他人工作区"这一个真实越权面。
-        from app.utils.fs_access import is_fs_admin, is_other_user_workspace_path
+        from app.utils.fs_access import (
+            is_fs_admin,
+            is_other_user_workspace_path,
+            is_team_fs_path,
+            is_team_path_allowed,
+        )
 
         user_info = _resolve_path_access_user_info()
+        # ③ 团队空间：`<data>/team/<别人slug>/x.png` 在 data 根内、又不属于「他人工作区」
+        #    （那是 agent_workspaces 的判定），上面两条都拦不住。必须按 fs_acl 快照单独收口：
+        #    团队路径的可见性一律交给 `is_team_path_allowed`（所有者在快照里、管理员恒放行），
+        #    没有身份上下文时按未授权处理。
+        if is_team_fs_path(resolved_path):
+            # 管理员恒可读写整片团队路径，不必为它拉一次快照（省一次 Redis/DB 往返）。
+            if not is_fs_admin(user_info):
+                await _ensure_team_acl_snapshot(user_info)
+            if not is_team_path_allowed(resolved_path, user_info):
+                logger.warning("read_image 团队空间未授权读取被拒绝: path=%s", path)
+                return f"错误：无权访问图片路径 {path}（该团队空间未授权给当前用户）。"
         if (
             user_info
             and not is_fs_admin(user_info)
@@ -1028,6 +1076,32 @@ async def write_file(
             )
         abs_path = validate_safe_path(path)
 
+        # 团队空间：`validate_safe_path` 只做**可见性**判定（读授权也能过），
+        # 写不写必须另判 `write` 权限——否则只读成员的 Agent 就能改写团队文件。
+        # 私有工作区不在这里判（沿用既有行为，由 validate_safe_path + 上层约束保证）。
+        from app.utils.fs_access import is_runtime_path_writable, is_team_fs_path
+
+        backup_note = ""
+        if is_team_fs_path(abs_path):
+            user_info = _resolve_path_access_user_info()
+            if not is_runtime_path_writable(abs_path, user_info):
+                raise ValueError(
+                    f"安全拦截：你在团队空间里对 {path} 没有可编辑权限（只有只读，或未授权该目录）"
+                )
+            # 覆盖写会永久丢掉旧内容（回收站只兜住「删除」）。团队资料影响的是整个团队，
+            # 所以覆盖前先留一份历史；备份失败就**放弃这次写入**（fail-closed）——
+            # 宁可让一次写入失败，也不要留下无法回滚的覆盖。
+            from app.utils.fs_versions import backup_team_file_before_overwrite
+
+            try:
+                backup_path = backup_team_file_before_overwrite(abs_path)
+            except Exception as exc:
+                raise ValueError(
+                    f"写入团队空间失败：无法保留覆盖前的历史副本（{exc}），已放弃本次写入"
+                ) from exc
+            if backup_path:
+                backup_note = f"（已保留覆盖前的历史副本：{os.path.basename(backup_path)}）"
+
         # 自动创建父级目录
         dir_name = os.path.dirname(abs_path)
         if dir_name:
@@ -1037,7 +1111,7 @@ async def write_file(
             f.write(content)
 
         size = len(content.encode("utf-8"))
-        base_msg = f"物理写入成功！路径：{path}，写入大小：{size} 字节。"
+        base_msg = f"物理写入成功！路径：{path}，写入大小：{size} 字节。{backup_note}"
 
         if not save_artifact:
             return base_msg
@@ -1106,6 +1180,32 @@ def search_text(
         if not os.path.exists(abs_path):
             return f"错误：路径 {path} 不存在。"
 
+        from app.utils.fs_access import is_runtime_path_allowed, is_team_fs_path
+
+        user_info = _resolve_path_access_user_info()
+
+        def _search_allowed(candidate: str) -> bool:
+            """团队空间按严格读口径逐条判，其余路径沿用 validate_safe_path 的放行。
+
+            `validate_safe_path` 用的 `is_team_path_allowed` 是「可进入」语义（祖先目录
+            放行）；search_text 是递归读取，拿它当门槛就能从空间根 / 团队根搜到未授权
+            目录的正文，必须换成只认「本身被授权覆盖」的 `is_runtime_path_allowed`。
+            """
+            if is_team_fs_path(candidate):
+                # `.versions`（覆盖前的历史副本）与 `.trash` 对 AI 一律不可见：
+                # 规格 §14.3 要求「点开头目录天然跳过」，HTTP 侧列表/搜索/打包都做了，
+                # 只有这里漏了——严格读口径对 `.versions` 是放行的（它跟着空间权限走），
+                # 模型于是能把历史副本当普通文件列出来 grep，与提示词里的承诺相反。
+                from app.utils.fs_versions import is_versions_path
+
+                if is_versions_path(candidate):
+                    return False
+                return is_runtime_path_allowed(candidate, user_info)
+            return True
+
+        if is_team_fs_path(abs_path) and not _search_allowed(abs_path):
+            return f"错误：无权搜索该团队空间路径 {path}。"
+
         context_lines = max(0, min(int(context_lines), 20))
         max_results = max(1, min(int(max_results), 500))
 
@@ -1119,11 +1219,17 @@ def search_text(
         if os.path.isfile(abs_path):
             candidate_files = [abs_path]
         else:
-            for root, _, files in os.walk(abs_path):
+            for root, dirs, files in os.walk(abs_path):
+                dirs[:] = [
+                    d for d in dirs if _search_allowed(os.path.join(root, d))
+                ]
                 for filename in files:
                     if file_glob and not fnmatch.fnmatch(filename, file_glob):
                         continue
-                    candidate_files.append(os.path.join(root, filename))
+                    file_path = os.path.join(root, filename)
+                    if not _search_allowed(file_path):
+                        continue
+                    candidate_files.append(file_path)
 
         matches = []
         scanned_files = 0

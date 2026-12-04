@@ -167,8 +167,10 @@ def test_inline_bash_declares_optional_description(backend):
     node = _inline_bash_function(source)
     argument_names = [argument.arg for argument in node.args.args]
     assert argument_names[:2] == ["command", "cwd"]
-    assert argument_names[2:] == ["description"]
-    assert [ast.literal_eval(default) for default in node.args.defaults] == [".", ""]
+    # 两种沙箱都额外接受平台下发的执行预算（秒）：没有它，平台配的 180s
+    # 在执行侧不存在，只剩写死的兜底值。
+    assert argument_names[2:] == ["description", "timeout_seconds"]
+    assert [ast.literal_eval(default) for default in node.args.defaults] == [".", "", 0]
 
 
 def test_augment_fills_mcp_parameter_description_without_docstring():

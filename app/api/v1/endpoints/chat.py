@@ -2612,6 +2612,13 @@ async def create_chat_completion(
                 )
                 if not producer_task.done():
                     producer_task.cancel()
+                # 先把终态错误帧放进队列：producer 若卡在不可取消的 await 上，
+                # SSE 会一直 keepalive，前端永远等不到终态。
+                await _emit_producer_watchdog_timeout_frame(
+                    queue,
+                    hard_timeout=hard_timeout,
+                    conversation_id=conversation_id,
+                )
                 # 留一点宽限，让 producer 的 CancelledError 分支自己完成自然锁释放；
                 # 无论结果如何，下方都会再幂等强释放一次兜底。
                 try:
@@ -2786,6 +2793,34 @@ _RESUME_JOURNAL_COALESCED_TYPES = {
 }
 
 
+async def _emit_producer_watchdog_timeout_frame(
+    queue: "asyncio.Queue[tuple[str, Any]]",
+    *,
+    hard_timeout: float,
+    conversation_id: str | None,
+    label: str = "chat",
+) -> None:
+    """看门狗强杀时补一条终态错误帧。
+
+    没有它，producer 卡在不可取消的 await 上时 SSE 只会一直下发 keepalive：
+    前端既收不到 ``done`` 也收不到 ``error``，工具卡永远停在「仍在处理中」，
+    用户只能刷新页面或等 run-status 慢慢收敛。放进队列后 SSE 会按既有协议
+    发 ``{"type":"error"}`` + ``[DONE]``，前端据错误帧把挂起行按失败落定。
+    """
+    message = (
+        f"本轮处理超过 {hard_timeout:g} 秒，已被平台强制终止并释放会话锁。"
+        "若仍在等待结果，请稍后重新发送。"
+    )
+    try:
+        queue.put_nowait(("error", RuntimeError(message)))
+    except asyncio.QueueFull:  # 无界队列不会触发，防御被替换成有界队列
+        logger.warning(
+            "[ChatAPI] %s watchdog could not enqueue timeout frame conversation=%s",
+            label,
+            conversation_id,
+        )
+
+
 async def _build_resume_background_sse_response(
     *,
     request: Request,
@@ -2934,6 +2969,14 @@ async def _build_resume_background_sse_response(
             )
             if not producer_task.done():
                 producer_task.cancel()
+            # 与主通道同口径：恢复流（审批后继续跑）也要有终态帧，否则长工具
+            # 卡住时卡片会一直显示「仍在处理中」。
+            await _emit_producer_watchdog_timeout_frame(
+                queue,
+                hard_timeout=hard_timeout,
+                conversation_id=conversation_id,
+                label=label,
+            )
             try:
                 await asyncio.wait_for(
                     asyncio.shield(producer_task), timeout=lock_grace_seconds

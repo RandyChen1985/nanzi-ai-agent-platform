@@ -40,8 +40,8 @@ def test_manage_page_fixes_card_click_empty_trash_and_preserve_search():
     # 2. 清空回收站按「当前所在回收站根」传参并回到该根，避免子目录内清空 404；
     #    传参同时保证管理员浏览他人回收站时不会误清自己的
     empty_block = src.split("const askEmptyTrash = () => {")[1].split("const askBatchDelete = () => {")[0]
-    assert "emptyWorkspaceTrash(trashRoot || undefined)" in empty_block
-    assert "void load(trashRoot)" in empty_block
+    assert "emptyWorkspaceTrash(trashAddress)" in empty_block
+    assert "void load(trashAddress)" in empty_block
     # 3. 刷新保留当前搜索词
     assert "preserveSearch?: boolean" in src
     assert "preserveSearch: true" in src
@@ -69,7 +69,7 @@ def test_manage_page_enhances_search_upload_and_trash_batch():
 
 def test_manage_page_wires_url_sync_context_menu_move_zip_ai_and_shortcuts():
     src = _read(PAGE)
-    assert "syncPathToUrl(" in src
+    assert "syncAddressToUrl(" in src
     assert "openItemContextMenu(" in src
     assert "openEmptyContextMenu(" in src
     assert "moveWorkspaceEntry(" in src

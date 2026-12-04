@@ -61,7 +61,8 @@ def test_manage_page_delete_never_dispatches_to_purge_endpoint():
     """公共目录的删除必须走 delete-entry：purge-entry 只接受回收站内路径。"""
     body = _ask_delete_body()
 
-    assert "await deleteWorkspaceEntry(item.path)" in body
+    # 删除按条目地址发（`ref` 优先，ref 为 null 才回退 path）
+    assert "await deleteWorkspaceEntry(addressOfItem(item))" in body
     assert "purgeWorkspaceEntry" not in body
 
 
@@ -101,11 +102,18 @@ def test_manage_page_rows_use_the_same_scene_builder_as_the_drawer():
 
 
 def test_batch_delete_copy_separates_public_permanent_items():
-    """管理页批量删除曾一律说「可以再还原回来」，勾选公共目录时与后端行为不符。"""
+    """管理页批量删除曾一律说「可以再还原回来」，勾选公共目录时与后端行为不符。
+
+    团队条目要再分一层：它进的是**团队回收站**，普通成员还原不了（只有空间所有者/
+    管理员能还原），跟着个人回收站那条文案走同样是假承诺。
+    """
     body = _batch_delete_body()
 
     assert 'scope.value === "admin_all" && isPublicWorkspaceItem(item, userWorkspaceRoot.value)' in body
-    assert "项将被移到回收站，可以再还原回来" in body
+    # 个人回收站
+    assert "项将被移到我的回收站，可以再还原回来" in body
+    # 团队回收站：单独一句，且必须点明谁能还原
+    assert "项将被移到团队回收站，只有空间所有者或管理员能还原" in body
     assert "属于公共目录，将被永久删除且不会进入回收站" in body
     # 两种确认按钮文案都要在，且公共条目在时不能只说「移到回收站」
     assert 'confirmText: permanentCount > 0 ? "永久删除" : "移到回收站"' in body

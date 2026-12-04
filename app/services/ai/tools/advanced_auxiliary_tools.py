@@ -267,8 +267,27 @@ def sqlite_scratchpad(sql: str, session_id: str, import_data: str = None) -> str
         if conn:
             conn.close()
 
+async def _hydrate_team_acl_snapshot(user_info: Optional[Dict[str, Any]]) -> None:
+    """列出团队目录前确保 `user_info` 里有授权快照（Redis 优先，未命中才回源）。
+
+    本工具从 Agent 上下文拼出来的身份字典**不含** `fs_acl`，而 `is_team_path_allowed`
+    是同步纯函数。不补这一次，团队路径对所有人（含被授权的人）都会判拒；补失败也
+    只是判拒（fail-closed），不会误放行。
+    """
+    if not isinstance(user_info, dict):
+        return
+    if isinstance(user_info.get("fs_acl"), dict):
+        return
+    try:
+        from app.services.fs_share_access import prime_acl_snapshot
+
+        await prime_acl_snapshot(user_info)
+    except Exception:
+        logger.debug("[directory_tree] priming fs acl snapshot failed", exc_info=True)
+
+
 @tool
-def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None) -> str:
+async def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None) -> str:
     """
     分层或递归检索目标目录下的结构，支持按文件后缀和文件名关键字过滤。
     只允许导航项目根目录或服务容器 /app 内的路径；普通用户在 agent_workspaces 下只能导航自己的工作区。
@@ -301,8 +320,11 @@ def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None)
 
         from app.services.ai.runtime.agentscope.workspace import default_workspace_root
         from app.utils.fs_access import (
+            get_team_root,
             get_user_private_workspace_root,
             is_other_user_workspace_path,
+            is_team_fs_path,
+            is_team_path_allowed,
         )
 
         workspace_root = os.path.realpath(default_workspace_root())
@@ -384,7 +406,19 @@ def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None)
             )
         ):
             return "安全拦截：普通用户只能导航公共目录和自己的私有工作区，禁止访问其他用户目录。"
-            
+
+        # 团队空间：`<data>/team/...` 在 `/app` 之下，上面的通用根校验放行整片团队目录树。
+        # 必须按 fs_acl 快照单独收口：空间根/授权前缀的祖先可进（遍历放行），
+        # 未授权空间与兄弟目录一律拒绝；没有身份上下文时按未授权处理。
+        team_root = os.path.realpath(get_team_root())
+        in_team = abs_path == team_root or abs_path.startswith(team_root + os.sep)
+        if in_team:
+            # 管理员不看快照（`is_team_path_allowed` 对 admin 恒 True），省一次 Redis/DB。
+            if not is_admin:
+                await _hydrate_team_acl_snapshot(user_info)
+            if not is_team_path_allowed(abs_path, user_info):
+                return f"安全拦截：无权访问团队空间路径 {path}（该空间未授权给当前用户）。"
+
         if not os.path.exists(abs_path):
             return f"错误：路径 {path} 不存在。"
             
@@ -398,11 +432,26 @@ def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None)
                 dirs[:] = []
                 continue
 
+            # 团队空间的点目录（`.versions` 历史副本、`.trash` 回收站）对谁都不展示：
+            # 与 HTTP 侧 `/fs/list` 的 `name.startswith(".")` 过滤同一口径。
+            # 这里不区分管理员——团队回收站的历史副本对管理员也不该出现在目录树里。
+            if in_team:
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+
             if not is_admin:
                 dirs[:] = [
                     directory
                     for directory in dirs
                     if not is_hidden_workspace_path(os.path.join(root, directory))
+                ]
+                # 团队剪枝必须**逐目录**判，不能只看入参：从 `<data>` 进来时 `in_team`
+                # 为 False，`data/team/<未授权空间>` 会被当普通目录整片列出来
+                # （名称 + 文件大小，直接违反「未授权空间列不出」）。
+                dirs[:] = [
+                    directory
+                    for directory in dirs
+                    if not is_team_fs_path(os.path.join(root, directory))
+                    or is_team_path_allowed(os.path.join(root, directory), user_info)
                 ]
                 
             indent = "  " * depth
@@ -410,9 +459,16 @@ def directory_tree_navigator(path: str, suffix: str = None, keyword: str = None)
             
             filtered_files = []
             for f in files:
+                if in_team and f.startswith("."):
+                    continue
                 if suffix and not f.endswith(suffix):
                     continue
                 if keyword and keyword.lower() not in f.lower():
+                    continue
+                entry_path = os.path.join(root, f)
+                if not is_admin and is_team_fs_path(entry_path) and not is_team_path_allowed(
+                    entry_path, user_info
+                ):
                     continue
                 filtered_files.append(f)
                 

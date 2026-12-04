@@ -1479,6 +1479,17 @@ async def delete_user(
         .values(revoked_by=None)
     )
 
+    # 团队空间：两张表同样不建物理外键。人删了但授权行留着，一旦自增 id 被复用，
+    # 新用户会凭空继承旧授权（对团队文件是读甚至写）；他拥有的空间也会失去负责人。
+    # 处置口径见 `fs_share_access.detach_user_from_fs_shares`（与技能发布谱系一致：
+    # 有审计价值的只解绑，其余物理删，所有者置 0 表示无主待管理员接管）。
+    from app.services.fs_share_access import (
+        detach_user_from_fs_shares,
+        invalidate_acl_snapshot,
+    )
+
+    _fs_acl_cleanup = await detach_user_from_fs_shares(db, user_id)
+
     # 报表运行记录与门户通知：user_id 外键在迁移里没有级联——portal_saved_report_runs
     # 两库都缺 ON DELETE CASCADE，portal_notifications 的 PG baseline 也缺；只要该用户
     # 被这两张表引用，DELETE ai_agent_users 就会直接撞外键 500。runs 还可能指向别人
@@ -1496,6 +1507,11 @@ async def delete_user(
     # 3. Finally delete the user
     await db.delete(user)
     await db.commit()
+
+    # 团队空间授权/所有者可能在上面被清掉：缓存代号必须**提交之后**才换代
+    # （未提交时换代会让并发请求把「还没删掉的授权」以新版本号缓存住，撤权多锁一个 TTL）。
+    if _fs_acl_cleanup.get("acl_changed"):
+        await invalidate_acl_snapshot([user_id])
     
     # Remove scheduler jobs for the deleted tasks
     if task_ids:

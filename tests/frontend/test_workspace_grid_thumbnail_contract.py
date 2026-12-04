@@ -58,7 +58,8 @@ def test_grid_card_renders_real_thumbnail_for_images():
     assert "<img" in grid, "卡片视图没有渲染图片"
     # 光有 <img> 不够：v-if 条件被改成 false 时它就变成死代码，而标签仍在
     assert 'v-if="isImageItem(item) && !thumbFailed[item.path]"' in grid
-    assert ':src="resolveFsPreviewUrl(item.path)"' in grid
+    # 缩略图请求也按资源标识走：`itemPreviewUrl(item)` 内部 ref 优先、ref 为 null 才回退 path
+    assert ':src="itemPreviewUrl(item)"' in grid
     # 缩略图必须在媒体区里满铺并裁切，否则会被压扁或留白
     assert "object-cover" in grid
 

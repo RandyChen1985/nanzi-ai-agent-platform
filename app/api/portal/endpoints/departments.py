@@ -237,10 +237,15 @@ async def delete_department(
     dept = await _require_department(db, dept_ref)
     service = DepartmentService(db)
     try:
-        await service.delete(int(dept.id))
+        fs_acl_changed = await service.delete(int(dept.id))
         await db.commit()
     except ValueError as exc:
         raise _client_error(exc, conflict=True) from exc
+    if fs_acl_changed:
+        # 团队空间授权已随部门一起删掉：提交之后再换缓存代号（见 `detach_*` 的说明）
+        from app.services.fs_share_access import invalidate_acl_snapshot
+
+        await invalidate_acl_snapshot()
     return None
 
 
