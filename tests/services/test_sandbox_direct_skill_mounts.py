@@ -1689,3 +1689,405 @@ async def test_toggle_skill_invalidates_cache_without_killing_running_sandboxes(
     assert not ws._skill_discovery_cache, "禁用必须立刻清掉技能发现缓存，使后续 SHA 立刻变更"
     assert closed == [], "禁用接口绝不能强杀正在运行中的沙箱容器"
     assert running_key in ws._docker_workspace_cache
+
+
+# ---------------------------------------------------------------------------
+# 8. 沙箱挂载「目录版本身份」：重启后仍能识别目录被替换（挂旧 inode 的老实例）
+# ---------------------------------------------------------------------------
+
+
+def test_skills_mount_identity_ignores_content_but_tracks_dir_replacement(tmp_path, monkeypatch):
+    """目录版本身份：原地改内容不变，``os.replace`` 换目录必变。
+
+    主服务重启后进程内的 ``_sandbox_direct_skills_fingerprints`` /
+    ``_sandbox_direct_skill_inodes`` 全丢，直挂模式又没有磁盘指纹；此时
+    「同 ID 技能发布新版换了目录」在 K8s 眼里只是「同样的 ID 列表」（标签不变），
+    在 Docker 眼里只是「同样的 config」（``create_or_replace`` 直接复用）——都会
+    复连挂着失效旧 inode 的老 Pod/老容器，且复连后把当前指纹写进内存，从此永不自愈。
+    这个身份是唯一还能持久化比对、并在重启后生效的依据。
+    """
+    root = tmp_path / "skills"
+    monkeypatch.setattr("app.utils.fs_access.get_platform_skills_root", lambda: str(root))
+    skill_dir = _make_skill(root, "skill-a")
+    paths = [str(skill_dir)]
+
+    first = ws._sandbox_skills_mount_identity(paths)
+    assert first and first != "noskills"
+
+    # 原地改内容：inode 不变 → 身份不变（bind mount 实时可见，不该因此重建）
+    (skill_dir / "SKILL.md").write_text("v2", encoding="utf-8")
+    assert ws._sandbox_skills_mount_identity(paths) == first
+
+    # 发布新版：os.replace 换掉整个目录 → 新 inode → 身份必变
+    staging = root / ".skill-a.staging"
+    staging.mkdir()
+    (staging / "SKILL.md").write_text("v2", encoding="utf-8")
+    # 目标目录非空时 rename 会被拒绝（POSIX 就不允许覆盖非空目录），先删再换入
+    shutil.rmtree(skill_dir)
+    os.replace(staging, skill_dir)
+    assert ws._sandbox_skills_mount_identity(paths) != first
+
+    # 空集合必须有稳定值，避免 None 参与标签拼接
+    assert ws._sandbox_skills_mount_identity([]) == "noskills"
+
+
+def test_k8s_mount_signature_label_tracks_skill_dir_identity():
+    """Pod 挂载签名必须含目录身份：只有 ID 列表时，重启后会把旧 inode 的老 Pod 复用。"""
+    from app.services.ai.runtime.agentscope.k8s_workspace import (
+        K8S_SKILLS_MOUNT_HASH_LABEL,
+        K8S_SKILLS_MOUNT_MODE_LABEL,
+    )
+
+    class _BaseK8sWorkspace:
+        def __init__(self, **kwargs):
+            self._pod_name = "as_ws_alice__1"
+            self._namespace = "default"
+
+    def _labels(identity: str) -> dict:
+        adapter = build_k8s_workspace_with_nanzi_adapter(
+            _BaseK8sWorkspace,
+            existing_pvc="nanzi-data",
+            sandbox_user_key="alice__1",
+            sandbox_skills_layout="tok123",
+            direct_mount_public_skills=True,
+            public_skill_ids=["skill-a"],
+            public_skills_subpath="skills",
+            public_skills_identity=identity,
+        )
+        return adapter._expected_skills_mount_labels()
+
+    old = _labels("aaaaaaaaaaaa")
+    new = _labels("bbbbbbbbbbbb")
+
+    assert old[K8S_SKILLS_MOUNT_MODE_LABEL] == "direct"
+    # 同一批技能 ID、只有目录 inode 变了（发布新版换目录）→ 签名必须不同，
+    # 这样 _ensure_pod 才会判失配并删旧重建
+    assert old[K8S_SKILLS_MOUNT_HASH_LABEL] != new[K8S_SKILLS_MOUNT_HASH_LABEL]
+
+
+@pytest.mark.asyncio
+async def test_docker_container_config_carries_skills_mount_identity(tmp_path):
+    """Docker 容器 config 带上目录版本身份标签。
+
+    **判决口径要说清**：当前 aiodocker 的 ``create_or_replace`` 用
+    ``identical(config, inspect)`` 比较，而 inspect 顶层没有 ``Labels`` / ``Cmd``，
+    键集合天然不同 → 它实际是「每次都删旧重建」。也就是说 Docker 侧本来就不会复用
+    挂着旧目录的容器，这个标签是前向兼容/可观测元数据（换掉 aiodocker 实现或补
+    显式复用路径时才需要它参与判定），不是当前的复用判据。
+    """
+    captured: dict = {}
+
+    class FakeContainer:
+        async def start(self):
+            return None
+
+    class FakeContainers:
+        async def create_or_replace(self, *, name, config):
+            captured["name"] = name
+            captured["config"] = config
+            return FakeContainer()
+
+    class FakeClient:
+        containers = FakeContainers()
+
+    class FakeDockerWorkspace:
+        def __init__(self, **kwargs):
+            self._client = FakeClient()
+            self._image_tag = "python:3.11-slim"
+            self.workspace_id = kwargs["workspace_id"]
+            self.host_workdir = kwargs["host_workdir"]
+            self.env = {}
+
+    workspace = build_docker_workspace_with_extra_binds(
+        FakeDockerWorkspace,
+        workspace_id="alice__1",
+        host_workdir=str(tmp_path / "alice__1"),
+        extra_bind_mounts=[],
+        extra_labels={"nanzi.ai/skills-mount-identity": "abc123abc123"},
+    )
+    await workspace._create_and_start_container()
+
+    labels = captured["config"]["Labels"]
+    assert labels["nanzi.ai/skills-mount-identity"] == "abc123abc123"
+    # 既有标签不能被覆盖
+    assert labels["agentscope.workspace"] == "true"
+    assert labels["agentscope.workspace.id"] == "alice__1"
+
+
+@pytest.mark.asyncio
+async def test_k8s_restart_recreates_pod_when_skill_dir_replaced(tmp_path, monkeypatch):
+    """★ 主服务重启后：同 ID 技能换了目录（inode 变）也必须重建，不能复用老 Pod。
+
+    评审场景：Pod 挂载签名原先只含「模式 + 技能ID列表」。同 ID 发布新版用
+    ``os.replace`` 换掉目录后 ID 列表不变；而进程内的 inode 记录与直挂指纹都随重启
+    丢失（直挂模式不写磁盘指纹）→ ``_ensure_pod`` 把挂着失效旧 inode 的老 Pod 判成
+    最新并复用，复连后还会把当前指纹写进内存，从此永不自愈。签名里加上目录身份
+    之后，重启后的第一次取用就能判出失配并删旧重建。
+    """
+    from app.services.ai.runtime.agentscope.k8s_workspace import (
+        K8S_SKILLS_MOUNT_HASH_LABEL,
+        K8S_SKILLS_MOUNT_MODE_LABEL,
+    )
+
+    public_root = tmp_path / "public_skills"
+    monkeypatch.setattr("app.utils.fs_access.get_platform_skills_root", lambda: str(public_root))
+    skill_dir = _make_skill(public_root, "skill-a")
+    skill_paths = [str(skill_dir)]
+    created_labels: dict = {}
+
+    old_identity = ws._sandbox_skills_mount_identity(skill_paths)
+    # 发布新版：换掉整个目录（新 inode）
+    staging = public_root / ".skill-a.staging"
+    staging.mkdir()
+    (staging / "SKILL.md").write_text("v2", encoding="utf-8")
+    shutil.rmtree(skill_dir)
+    os.replace(staging, skill_dir)
+    new_identity = ws._sandbox_skills_mount_identity(skill_paths)
+    assert new_identity != old_identity
+
+    events: list[str] = []
+    existing_pod_holder: dict = {}
+
+    class FakeBaseK8sWorkspace:
+        def __init__(self, **kwargs):
+            self.workspace_id = kwargs.get("workspace_id", "nanzi-ws-alice__1")
+            self._namespace = "nanzi-ai-agent"
+            self._pod_name = "pod-alice"
+            self._image = "python:3.11-slim"
+            self._image_pull_policy = "IfNotPresent"
+            self.gateway_port = 8080
+            self._resources = {}
+            self.env = {}
+            self._node_selector = None
+            self._tolerations = None
+            self._service_account = None
+            self._image_pull_secrets = None
+            self._v1 = SimpleNamespace(
+                read_namespaced_pod=AsyncMock(
+                    side_effect=lambda *a, **k: existing_pod_holder["pod"]
+                ),
+                delete_namespaced_pod=AsyncMock(
+                    side_effect=lambda *a, **k: events.append("delete")
+                ),
+                create_namespaced_pod=AsyncMock(
+                    side_effect=lambda ns, pod: (
+                        events.append(
+                            f"create:{pod.metadata.labels.get(K8S_SKILLS_MOUNT_MODE_LABEL)}"
+                        ),
+                        created_labels.update(pod.metadata.labels),
+                    )
+                ),
+            )
+
+        async def _ensure_pod(self):
+            events.append("super_ensure")
+
+        async def _wait_pod_deleted(self):
+            events.append("wait_deleted")
+
+    data_root = tmp_path / "data"
+    ws_root = data_root / "agent_workspaces"
+    ws_root.mkdir(parents=True)
+
+    def _build(identity: str):
+        return build_k8s_workspace_with_nanzi_adapter(
+            FakeBaseK8sWorkspace,
+            existing_pvc="nanzi-ai-agent-data",
+            sandbox_user_key="alice__1",
+            sandbox_skills_layout="tok123",
+            local_data_root=str(ws_root),
+            direct_mount_public_skills=True,
+            public_skill_ids=["skill-a"],
+            public_skills_subpath="skills",
+            public_skills_identity=identity,
+        )
+
+    # 老 Pod：标签是「旧目录身份」
+    old_labels = _build(old_identity)._expected_skills_mount_labels()
+    existing_pod_holder["pod"] = SimpleNamespace(
+        status=SimpleNamespace(phase="Running"),
+        metadata=SimpleNamespace(deletion_timestamp=None, labels=old_labels),
+    )
+
+    # 模拟主服务重启：进程内缓存与 inode 记录全丢，只剩集群里的老 Pod
+    ws.clear_workspace_cache()
+    adapter = _build(new_identity)
+    await adapter._ensure_pod()
+
+    assert events == ["delete", "wait_deleted", "create:direct"]
+    # 新建的 Pod 必须带上**新**身份标签，否则下一次取用又会判失配、反复重建
+    expected = _build(new_identity)._expected_skills_mount_labels()
+    assert (
+        created_labels[K8S_SKILLS_MOUNT_HASH_LABEL]
+        == expected[K8S_SKILLS_MOUNT_HASH_LABEL]
+    )
+    assert (
+        created_labels[K8S_SKILLS_MOUNT_HASH_LABEL]
+        != old_labels[K8S_SKILLS_MOUNT_HASH_LABEL]
+    )
+
+
+def test_both_sandbox_adapters_receive_skills_mount_identity():
+    """接线契约：Docker 与 K8s 两条构造路径都必须把目录身份交给 adapter。
+
+    只算 identity 而不传给 adapter 等于没修：两侧还是会用「同样的 ID 列表 / 同样的
+    config」复连老实例。这里用源码级断言钉住两处接线，防止以后重构漏掉一侧。
+    """
+    from pathlib import Path
+
+    src = (
+        Path(__file__).resolve().parents[2]
+        / "app/services/ai/runtime/agentscope/workspace.py"
+    ).read_text(encoding="utf-8")
+
+    assert 'adapter_kwargs["extra_labels"] = {' in src
+    assert "SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL: skills_mount_identity" in src
+    assert 'adapter_extra_kwargs["public_skills_identity"] = await asyncio.to_thread(' in src
+    # 两处调用（Docker / K8s 各一次），不能只是定义了函数却没人用
+    assert src.count("_sandbox_skills_mount_identity,") == 2
+
+
+@pytest.mark.asyncio
+async def test_k8s_ensure_pod_fails_closed_when_label_check_cannot_run():
+    """读 Pod 非 404 失败时不能静默交回基类——那等于「未核对标签就复用」。
+
+    基类 ``_ensure_pod`` 看到 Running Pod 会直接复连。主服务重启后进程内 inode
+    记录已丢，这条静默回退会把挂着失效旧目录的 Pod 当成最新，并把当前指纹写进
+    内存 → 之后永不自愈。读不到标签时宁可报不可用，也不能跳过核对。
+    """
+    from app.services.ai.runtime.agentscope.k8s_workspace import (
+        K8sSandboxUnavailableError,
+    )
+
+    class _ApiError(Exception):
+        def __init__(self, status: int):
+            super().__init__(f"api error {status}")
+            self.status = status
+
+    events: list[str] = []
+
+    class FakeBaseK8sWorkspace:
+        def __init__(self, **kwargs):
+            self.workspace_id = "nanzi-ws-alice__1"
+            self._namespace = "nanzi-ai-agent"
+            self._pod_name = "pod-alice"
+            self._image = "python:3.11-slim"
+            self._image_pull_policy = "IfNotPresent"
+            self.gateway_port = 8080
+            self._resources = {}
+            self.env = {}
+            self._node_selector = None
+            self._tolerations = None
+            self._service_account = None
+            self._image_pull_secrets = None
+            self._v1 = SimpleNamespace(
+                read_namespaced_pod=AsyncMock(side_effect=_ApiError(500)),
+            )
+
+        async def _ensure_pod(self):
+            events.append("super_ensure")
+
+    adapter = build_k8s_workspace_with_nanzi_adapter(
+        FakeBaseK8sWorkspace,
+        existing_pvc="nanzi-ai-agent-data",
+        sandbox_user_key="alice__1",
+        sandbox_skills_layout="tok123",
+        direct_mount_public_skills=True,
+        public_skill_ids=["skill-a"],
+        public_skills_subpath="skills",
+        public_skills_identity="aaaaaaaaaaaa",
+    )
+
+    with pytest.raises(K8sSandboxUnavailableError):
+        await adapter._ensure_pod()
+    assert "super_ensure" not in events, "读不到标签时不得回退到「直接复连」"
+
+
+@pytest.mark.asyncio
+async def test_k8s_ensure_pod_lets_missing_pod_fall_through_to_base():
+    """Pod 不存在（404）是正常路径：交回基类创建，不必报错。"""
+    class _ApiError(Exception):
+        def __init__(self, status: int):
+            super().__init__(f"api error {status}")
+            self.status = status
+
+    events: list[str] = []
+
+    class FakeBaseK8sWorkspace:
+        def __init__(self, **kwargs):
+            self.workspace_id = "nanzi-ws-alice__1"
+            self._namespace = "nanzi-ai-agent"
+            self._pod_name = "pod-alice"
+            self._image = "python:3.11-slim"
+            self._image_pull_policy = "IfNotPresent"
+            self.gateway_port = 8080
+            self._resources = {}
+            self.env = {}
+            self._node_selector = None
+            self._tolerations = None
+            self._service_account = None
+            self._image_pull_secrets = None
+            self._v1 = SimpleNamespace(
+                read_namespaced_pod=AsyncMock(side_effect=_ApiError(404)),
+            )
+
+        async def _ensure_pod(self):
+            events.append("super_ensure")
+
+    adapter = build_k8s_workspace_with_nanzi_adapter(
+        FakeBaseK8sWorkspace,
+        existing_pvc="nanzi-ai-agent-data",
+        sandbox_user_key="alice__1",
+        sandbox_skills_layout="tok123",
+        direct_mount_public_skills=True,
+        public_skill_ids=["skill-a"],
+        public_skills_subpath="skills",
+        public_skills_identity="aaaaaaaaaaaa",
+    )
+
+    await adapter._ensure_pod()
+    assert events == ["super_ensure"]
+
+
+@pytest.mark.asyncio
+async def test_docker_extra_labels_cannot_override_framework_labels(tmp_path):
+    """框架基础标签不可被 extra_labels 覆盖（否则容器身份识别会被打穿）。"""
+    captured: dict = {}
+
+    class FakeContainer:
+        async def start(self):
+            return None
+
+    class FakeContainers:
+        async def create_or_replace(self, *, name, config):
+            captured["config"] = config
+            return FakeContainer()
+
+    class FakeClient:
+        containers = FakeContainers()
+
+    class FakeDockerWorkspace:
+        def __init__(self, **kwargs):
+            self._client = FakeClient()
+            self._image_tag = "python:3.11-slim"
+            self.workspace_id = kwargs["workspace_id"]
+            self.host_workdir = kwargs["host_workdir"]
+            self.env = {}
+
+    workspace = build_docker_workspace_with_extra_binds(
+        FakeDockerWorkspace,
+        workspace_id="alice__1",
+        host_workdir=str(tmp_path / "alice__1"),
+        extra_bind_mounts=[],
+        extra_labels={
+            "agentscope.workspace": "hacked",
+            "agentscope.workspace.id": "hacked",
+            "custom.label": "ok",
+        },
+    )
+    await workspace._create_and_start_container()
+
+    labels = captured["config"]["Labels"]
+    assert labels["agentscope.workspace"] == "true"
+    assert labels["agentscope.workspace.id"] == "alice__1"
+    assert labels["custom.label"] == "ok"

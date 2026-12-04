@@ -35,6 +35,12 @@ WORKSPACE_BUILTIN_TOOL_NAMES = frozenset(
     {"Bash", "Read", "Write", "Edit", "Glob", "Grep"}
 )
 DOCKER_WORKSPACE_LOGICAL_ROOT = "/workspace"
+
+#: 容器标签：技能挂载的「目录版本身份」（技能ID + 目录 inode 的哈希）。
+#: Docker 侧仅为前向兼容 / 可观测元数据（当前 ``create_or_replace`` 对已存在容器
+#: 恒判不一致、每次删旧重建，并不依赖此标签）；K8s 侧的真正判据是同一身份拼进
+#: Pod 挂载签名标签（``public_skills_identity``）。
+SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL = "nanzi.ai/skills-mount-identity"
 DOCKER_WORKSPACE_FILE_TOOL_NAMES = frozenset(
     WORKSPACE_BUILTIN_TOOL_NAMES - {"Bash"}
 )
@@ -1382,7 +1388,8 @@ def _public_skill_dir_inodes(skill_paths: list[str] | None) -> dict[str, int]:
         try:
             inodes[skill_id] = os.stat(abs_path).st_ino
         except OSError:
-            # 目录已消失（下架/删除）：记一个不可能出现的 inode，让比对必然判为"已换"
+            # 目录在校验后消失或不可 stat（竞态 / 权限）：记一个不可能出现的 inode，
+            # 让比对必然判为"已换"
             inodes[skill_id] = -1
     return inodes
 
@@ -1482,6 +1489,28 @@ def _sandbox_skill_paths_for_policy(
             pass
         filtered.append(path)
     return filtered
+
+
+def _sandbox_skills_mount_identity(skill_paths: list[str] | None) -> str:
+    """沙箱技能挂载的**目录版本身份**：``技能ID:目录inode`` 集合的稳定哈希。
+
+    为什么必须写进沙箱自身的持久化标签（K8s Pod labels / Docker container labels），
+    而不是只留在进程内：同 ID 技能发布新版会用 ``os.replace`` 换掉整个目录——inode 变、
+    ID 列表不变。主服务重启后 ``_sandbox_direct_skills_fingerprints`` 与
+    ``_sandbox_direct_skill_inodes`` 全丢，直挂模式又没有磁盘指纹，于是
+    K8s 的 ``_ensure_pod`` 只比「模式 + ID 列表」、Docker 的 ``create_or_replace`` 只比
+    config，都会复连挂着失效旧 inode 的老 Pod / 老容器；复连后还会把当前指纹写进内存，
+    从此永不自愈（技能读不到，直到空闲回收才重建）。
+
+    **刻意只算 inode，不算文件内容**：原地改内容时 bind mount 实时可见，不需要重建；
+    把内容指纹也纳入会让「改个 SKILL.md」在每次重启后都无谓重建一次容器。
+    """
+    # 与进程内 inode 记录同口径（同一函数采集），避免两处 stat / 失败兜底逻辑漂移
+    inodes = _public_skill_dir_inodes(skill_paths)
+    if not inodes:
+        return "noskills"
+    parts = [f"{skill_id}:{inode}" for skill_id, inode in inodes.items()]
+    return hashlib.sha256("\n".join(sorted(parts)).encode("utf-8")).hexdigest()[:12]
 
 
 def _selected_public_skills_fingerprint(
@@ -2672,6 +2701,9 @@ async def _policy_docker_workspace(
     seed_invalidated = False
     skills_fingerprint: str | None = None
     direct_skills_fingerprint: str | None = None
+    #: 直挂模式下「目录版本身份」（技能ID + 目录 inode）。写进容器标签，
+    #: 让主服务重启后仍能识别「同 ID 发布了新版、目录已被 os.replace 换掉」。
+    skills_mount_identity: str | None = None
     direct_mount_active = False
     effective_skill_paths: list[str] | None = skill_paths
     #: 技能集合令牌 = 这一台沙箱的身份（目录 / 指纹 / 容器名同源）。缺省即单份历史布局。
@@ -2708,6 +2740,10 @@ async def _policy_docker_workspace(
                 _selected_public_skills_fingerprint,
                 public_paths,
                 layout,
+            )
+            skills_mount_identity = await asyncio.to_thread(
+                _sandbox_skills_mount_identity,
+                public_paths,
             )
         else:
             # 回退路径（无法映射宿主机公共技能路径时沿用旧版 .seed 复制）
@@ -2760,6 +2796,13 @@ async def _policy_docker_workspace(
         }
         if tmpfs_mounts:
             adapter_kwargs["tmpfs_mounts"] = tmpfs_mounts
+        if direct_mount_active and skills_mount_identity:
+            # 目录版本身份写进容器标签：仅作前向兼容 / 可观测元数据。当前 aiodocker 的
+            # create_or_replace 对已存在容器恒判 config 不一致、每次删旧重建，重启后本就
+            # 不会复用旧容器；若将来改为按标签复用，此标签即可直接作为失配判据。
+            adapter_kwargs["extra_labels"] = {
+                SANDBOX_SKILLS_MOUNT_IDENTITY_LABEL: skills_mount_identity,
+            }
         workspace = build_docker_workspace_with_extra_binds(
             DockerWorkspace,
             **adapter_kwargs,
@@ -5480,6 +5523,11 @@ async def _policy_k8s_workspace(
         adapter_extra_kwargs["direct_mount_public_skills"] = True
         adapter_extra_kwargs["public_skill_ids"] = public_skill_ids
         adapter_extra_kwargs["public_skills_subpath"] = k8s_skills_subpath
+        # 同 Docker：目录版本身份进 Pod 挂载签名标签，_ensure_pod 复连前据此判失配。
+        adapter_extra_kwargs["public_skills_identity"] = await asyncio.to_thread(
+            _sandbox_skills_mount_identity,
+            public_paths,
+        )
 
     workspace = build_k8s_workspace_with_nanzi_adapter(
         K8sWorkspace,
@@ -6311,6 +6359,10 @@ async def get_local_workspace(
     # 「调 Bash 时才拉起」的代理，等容器建完只会把用户的推理推迟十几秒（线上表现为
     # 「沙箱工作区准备 预热 10.0s 未完成」）。容器由 ensure / Bash 按需拉起负责，
     # 就绪后自然写进缓存，后续调用命中真实对象。
+    #
+    # 注意：返回值不保证一定是代理。若并发方已把沙箱放进 _docker/_k8s_workspace_cache
+    # 但还没写 _workspace_cache，这里会看到 is_already_alive 为真并直接 acquire 真实
+    # 对象——仍是同一台容器（同一个 cache key、同一把锁），不会有「两台打架」。
     if lazy_sandbox and cache_key in _workspace_inflight:
         pair_lazy = await _build_pair(lazy_fast_path=True)
         if prepare_trace is not None:
