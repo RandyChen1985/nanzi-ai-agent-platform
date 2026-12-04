@@ -571,6 +571,46 @@ def _team_spaces_acl(user_info: dict[str, Any] | None) -> dict[str, Any]:
     return spaces if isinstance(spaces, dict) else {}
 
 
+def resolve_team_shorthand(
+    relative: str, user_info: dict[str, Any] | None
+) -> str | None:
+    """把「`<空间名>` / `<slug>` + 相对路径」这种简写解析成团队目录的绝对路径。
+
+    为什么需要：AI 在回复里给用户的文件链接，常写成 `share_space/元旦PPT/README.md`
+    （空间展示名当第一段），而聊天里的链接会被渲染成
+    `/fs/preview?path=share_space/…`。后端按相对路径只会在本人 docs / 会话目录里找，
+    找不到就落到「安全越权拦截：无权访问其他用户的私有目录或非授权路径」——
+    文件明明就在团队空间里、右侧面板也打得开，用户只会以为权限坏了。
+
+    **只在当前用户的授权快照里找**：快照只含他有权限的空间，所以这个函数既不需要查库，
+    也不会把别人的空间名当成可解析目标（解析不到就当普通相对路径处理）。
+    """
+    text = str(relative or "").replace("\\", "/").strip()
+    if not text or text.startswith("/") or ":" in text.split("/", 1)[0]:
+        return None
+    head, _, rest = text.partition("/")
+    wanted = head.strip().casefold()
+    if not wanted:
+        return None
+    team_root = get_team_root()
+    for entry in _team_spaces_acl(user_info).values():
+        if not isinstance(entry, dict):
+            continue
+        slug = str(entry.get("slug") or "")
+        name = str(entry.get("name") or "")
+        if not slug:
+            continue
+        if wanted not in {slug.casefold(), name.casefold()}:
+            continue
+        candidate = os.path.join(team_root, slug, *[p for p in rest.split("/") if p])
+        normalized = os.path.normpath(candidate)
+        space_dir = os.path.join(team_root, slug)
+        if not (normalized == space_dir or normalized.startswith(space_dir + os.sep)):
+            return None
+        return normalized
+    return None
+
+
 def split_team_path(path: str, user_info: dict[str, Any] | None) -> tuple[str, str] | None:
     """把绝对路径拆成 (space_id, rel_path)；不在任何已授权空间目录下时返回 None。
 

@@ -64,6 +64,7 @@ from app.utils.fs_access import (
     is_public_runtime_help_path,
     normalize_fs_path,
     resolve_parent_path,
+    resolve_team_shorthand,
     split_team_path,
 )
 
@@ -1208,12 +1209,37 @@ def _resolve_fs_file_path(
                         safe_path = candidate
                         break
 
+    # 团队空间简写：AI 在回复里给用户的链接常写成 `<空间名>/<相对路径>`
+    # （如 `share_space/元旦PPT/README.md`），渲染器会把它变成
+    # `/fs/preview?path=share_space/…`。按相对路径只会在本人 docs / 会话目录里找，
+    # 找不到就报「安全越权拦截」——文件明明在团队空间里、右侧面板也打得开。
+    # 这里只在**当前用户的授权快照**里按空间名 / slug 命中一次，命不中就照常回落。
+    if not safe_path:
+        team_candidate = resolve_team_shorthand(raw_path, user_info)
+        if (
+            team_candidate
+            and (not must_exist or os.path.isfile(team_candidate))
+            and is_path_allowed(team_candidate, user_info)
+        ):
+            safe_path = team_candidate
+
     if not safe_path:
         candidate = normalize_under_base(raw_path) or normalize_fs_path(raw_path)
         if candidate and (not must_exist or os.path.isfile(candidate)) and is_path_allowed(candidate, user_info):
             safe_path = candidate
 
     if not safe_path:
+        # 团队简写能定位到目录、但用户在该路径上没有权限（或空间已停用）：给一条能行动的
+        # 提示，别让「团队成员看到团队文件的链接却打不开」被读成平台坏了。
+        blocked_team = resolve_team_shorthand(raw_path, user_info)
+        if blocked_team and not is_path_allowed(blocked_team, user_info):
+            raise HTTPException(
+                status_code=403,
+                detail="你在该团队空间路径上没有访问权限（可能只授权了其它目录，或空间已停用）。",
+            )
+        if blocked_team:
+            # 能定位、也有权限，那就是文件真的不在这个位置
+            raise HTTPException(status_code=404, detail="文件不存在。")
         candidate = normalize_under_base(raw_path) or normalize_fs_path(raw_path)
         if candidate and not is_path_allowed(candidate, user_info):
             raise HTTPException(

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import {
   agentApi,
   type AgentExecutionHistory,
@@ -22,6 +22,7 @@ import {
   Bars3BottomLeftIcon,
   WrenchScrewdriverIcon,
   XMarkIcon,
+  Squares2X2Icon,
 } from '@heroicons/vue/24/outline'
 import { format } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
@@ -882,10 +883,221 @@ const switchTraceTurn = (turn: AgentExecutionHistory) => {
   void loadTrace(turn.trace_id)
 }
 
+/**
+ * 轮次总览（桌面弹层 / 移动端底部抽屉）。
+ *
+ * 轮次条本质是一条横滑带：会话到几十轮时，要找的那一轮被推出可视区，
+ * 只能横向拖着逐个读耗时猜是哪一轮。轮次超过阈值后在第一轮前面露出一个入口，
+ * 点开一次看全：状态、耗时、时间、提问摘要与作答智能体，并支持搜索 + 状态筛选。
+ *
+ * 桌面端锚定在入口按钮下方（Teleport + fixed，避免被详情区 overflow 裁掉），
+ * 移动端（< 768px）改为底部抽屉——窄屏没有横向空间放 720px 的浮层。
+ */
+const ROUND_PICKER_THRESHOLD = 8
+const roundPickerOpen = ref(false)
+const roundPickerQuery = ref('')
+const roundPickerFilter = ref<'all' | 'error' | 'cancelled'>('all')
+const roundPickerCursor = ref(0)
+const roundPickerAnchor = ref<HTMLElement | null>(null)
+const roundPickerGrid = ref<HTMLElement | null>(null)
+const roundPickerPos = ref({ left: 8, top: 0 })
+
+/** 卡片只要 HH:mm:ss；完整时间在轮次分隔带与详情头里已经有。 */
+const formatTurnClock = (value?: string | null) => {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/** 未经过滤的全量轮次，附带卡片要展示的派生字段（只算一次，模板里不再重复解析）。 */
+const roundPickerAll = computed(() =>
+  conversationTurns.value.map((turn, index) => {
+    const meta = getChatLogStatusMeta(turn.status)
+    return {
+      turn,
+      index,
+      meta,
+      preview: parseChatLogQuery(turn.query).displayText,
+      clock: formatTurnClock(turn.created_at),
+      duration: turn.execution_time_ms ? formatDurationMs(turn.execution_time_ms) : '',
+      agent: turn.agent_display_name || getAgentName(turn.agent_id),
+    }
+  }),
+)
+
+const roundPickerItems = computed(() => {
+  const keyword = roundPickerQuery.value.trim().toLowerCase()
+  return roundPickerAll.value.filter((item) => {
+    if (roundPickerFilter.value === 'error' && item.meta.tone !== 'error') return false
+    if (roundPickerFilter.value === 'cancelled' && item.meta.tone !== 'cancelled') return false
+    if (!keyword) return true
+    return (
+      item.preview.toLowerCase().includes(keyword) ||
+      String(item.index + 1) === keyword ||
+      `第${item.index + 1}轮`.includes(keyword)
+    )
+  })
+})
+
+const roundPickerErrorCount = computed(
+  () => roundPickerAll.value.filter((item) => item.meta.tone === 'error').length,
+)
+const roundPickerCancelledCount = computed(
+  () => roundPickerAll.value.filter((item) => item.meta.tone === 'cancelled').length,
+)
+const roundPickerFilterOptions = computed(() => [
+  { value: 'all' as const, label: '全部', count: conversationTurns.value.length },
+  { value: 'error' as const, label: '异常', count: roundPickerErrorCount.value },
+  { value: 'cancelled' as const, label: '已取消', count: roundPickerCancelledCount.value },
+])
+
+/** 当前正在看的那一轮（未手动选中时为最后一轮，与 activeTurnIndex 保持一致）。 */
+const roundPickerActiveIndex = computed(() =>
+  activeTurnIndex.value >= 0 ? activeTurnIndex.value : conversationTurns.value.length - 1,
+)
+
+const setRoundPickerFilter = (value: 'all' | 'error' | 'cancelled') => {
+  roundPickerFilter.value = value
+}
+
+const syncRoundPickerPosition = () => {
+  const anchor = roundPickerAnchor.value
+  if (!anchor) return
+  const rect = anchor.getBoundingClientRect()
+  // 弹层固定 720px，靠近右侧时左移，避免溢出视口
+  const width = Math.min(720, window.innerWidth - 16)
+  // 下方放不下就翻到锚点上方（详情区贴底时按钮常在屏幕下半）
+  const estimatedHeight = Math.min(window.innerHeight * 0.7, 460)
+  const below = rect.bottom + 6
+  const top = below + estimatedHeight > window.innerHeight - 8 ? Math.max(8, rect.top - estimatedHeight - 6) : below
+  roundPickerPos.value = {
+    left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+    top: Math.round(top),
+  }
+}
+
+/** 位置通过 CSS 变量传给 Tailwind 的任意值类（md:left-[var(--round-pop-left)]）。 */
+const roundPickerStyle = computed(
+  () =>
+    ({
+      '--round-pop-left': `${roundPickerPos.value.left}px`,
+      '--round-pop-top': `${roundPickerPos.value.top}px`,
+    }) as Record<string, string>,
+)
+
+const scrollRoundPickerToActive = () => {
+  void nextTick(() => {
+    const host = roundPickerGrid.value
+    if (!host) return
+    const el = host.querySelector<HTMLElement>('[data-round-active="true"]')
+    if (!el) return
+    host.scrollTop = Math.max(0, el.offsetTop - 8)
+  })
+}
+
+const openRoundPicker = () => {
+  roundPickerQuery.value = ''
+  roundPickerFilter.value = 'all'
+  roundPickerCursor.value = Math.max(
+    0,
+    roundPickerItems.value.findIndex((item) => item.index === roundPickerActiveIndex.value),
+  )
+  syncRoundPickerPosition()
+  roundPickerOpen.value = true
+  scrollRoundPickerToActive()
+}
+
+const closeRoundPicker = () => {
+  roundPickerOpen.value = false
+}
+
+const toggleRoundPicker = () => {
+  if (roundPickerOpen.value) closeRoundPicker()
+  else openRoundPicker()
+}
+
+const pickRoundTurn = (item: { turn: ConversationTurn; index: number }) => {
+  closeRoundPicker()
+  // 轨迹 Tab 下选中即切轮次；对话 Tab 下滚动定位到该轮
+  if (activeDetailTab.value === 'trace') switchTraceTurn(item.turn)
+  else scrollToTurn(item.turn, item.index)
+}
+
+const moveRoundPickerCursor = (delta: number) => {
+  const items = roundPickerItems.value
+  if (!items.length) return
+  roundPickerCursor.value = Math.min(items.length - 1, Math.max(0, roundPickerCursor.value + delta))
+  void nextTick(() => {
+    const host = roundPickerGrid.value
+    const el = host?.querySelector<HTMLElement>('[data-round-cursor="true"]')
+    if (host && el) {
+      host.scrollTop = Math.max(0, el.offsetTop - host.clientHeight / 2 + el.offsetHeight / 2)
+    }
+  })
+}
+
+const jumpToFirstErrorTurn = () => {
+  const items = roundPickerItems.value
+  const currentIndex = roundPickerActiveIndex.value
+  const target =
+    items.find((item) => item.meta.tone === 'error' && item.index > currentIndex) ||
+    items.find((item) => item.meta.tone === 'error')
+  if (!target) {
+    showToast('本会话没有异常轮次', 'info')
+    return
+  }
+  pickRoundTurn(target)
+}
+
+const handleRoundPickerKeydown = (event: KeyboardEvent) => {
+  if (!roundPickerOpen.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeRoundPicker()
+    roundPickerAnchor.value?.focus()
+    return
+  }
+  // 在搜索框里打字时，左右键留给文本光标；上下键与 Enter 仍可用来选轮次
+  const typingInSearch = document.activeElement instanceof HTMLInputElement
+  if (typingInSearch && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) return
+  // 网格换行选择：桌面 3 列、移动端 2 列
+  const columns = window.innerWidth >= 768 ? 3 : 2
+  if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    moveRoundPickerCursor(1)
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    moveRoundPickerCursor(-1)
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    moveRoundPickerCursor(columns)
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    moveRoundPickerCursor(-columns)
+  } else if (event.key === 'Enter') {
+    const item = roundPickerItems.value[roundPickerCursor.value]
+    if (item) {
+      event.preventDefault()
+      pickRoundTurn(item)
+    }
+  }
+}
+
+// 搜索/筛选变化后把光标落到当前轮（不在结果里就回到第一条）
+watch([roundPickerQuery, roundPickerFilter], () => {
+  roundPickerCursor.value = Math.max(
+    0,
+    roundPickerItems.value.findIndex((item) => item.index === roundPickerActiveIndex.value),
+  )
+})
+
 watch(selectedLog, (log) => {
   replyViewMode.value = 'render'
   expandedAutoRuleTurns.value = {}
   expandedTraceSteps.value = {}
+  closeRoundPicker()
   void loadConversationTurns(log)
   contextCompactions.value = []
   contextLoadedFor.value = ''
@@ -908,6 +1120,13 @@ watch([page, pageSize], () => {
 onMounted(() => {
   fetchAgents()
   fetchLogs()
+  window.addEventListener('keydown', handleRoundPickerKeydown)
+  window.addEventListener('resize', closeRoundPicker)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleRoundPickerKeydown)
+  window.removeEventListener('resize', closeRoundPicker)
 })
 </script>
 
@@ -1490,6 +1709,31 @@ onMounted(() => {
               <span class="text-[11px] font-semibold text-slate-400 shrink-0">
                 {{ activeDetailTab === 'trace' ? '切换轮次' : '轮次定位' }}
               </span>
+              <!-- 轮次超过阈值才露出总览入口：轮次少时横条本身就够用，不给工具条加噪音 -->
+              <button
+                v-if="conversationTurns.length > ROUND_PICKER_THRESHOLD"
+                ref="roundPickerAnchor"
+                type="button"
+                class="px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors inline-flex items-center gap-1.5 shrink-0"
+                :class="
+                  roundPickerOpen
+                    ? 'bg-primary/10 border-primary text-primary'
+                    : 'bg-white border-gray-200 text-slate-600 hover:border-primary hover:text-primary'
+                "
+                :aria-expanded="roundPickerOpen"
+                aria-haspopup="dialog"
+                title="打开全部轮次总览（搜索、筛异常、按轮次直达）"
+                @click="toggleRoundPicker"
+              >
+                <Squares2X2Icon class="w-2.5 h-2.5" aria-hidden="true" />
+                <span>全部轮次</span>
+                <span class="font-mono text-primary">{{ conversationTurns.length }}</span>
+                <ChevronDownIcon
+                  class="w-3 h-3 transition-transform"
+                  :class="{ 'rotate-180': roundPickerOpen }"
+                  aria-hidden="true"
+                />
+              </button>
               <div class="flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto no-scrollbar">
                 <button
                   v-for="(turn, idx) in conversationTurns"
@@ -1539,6 +1783,133 @@ onMounted(() => {
               </button>
             </div>
           </div>
+
+          <!-- 轮次总览：桌面锚定入口按钮下方（Teleport 避免被详情区 overflow 裁掉），
+               移动端（< 768px）改为底部抽屉——窄屏放不下 720px 浮层。 -->
+          <Teleport to="body">
+            <div
+              v-if="roundPickerOpen"
+              class="fixed inset-0 z-[70]"
+              :style="roundPickerStyle"
+            >
+              <!-- 遮罩：移动端半透明；桌面透明，只用来捕获取消点击 -->
+              <div
+                class="absolute inset-0 bg-slate-900/40 md:bg-transparent"
+                @click="closeRoundPicker"
+                @touchmove.prevent
+              ></div>
+
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="轮次总览"
+                class="absolute inset-x-0 bottom-0 flex max-h-[78vh] flex-col overflow-hidden rounded-t-2xl border border-gray-200 bg-white shadow-2xl md:inset-x-auto md:bottom-auto md:left-[var(--round-pop-left)] md:top-[var(--round-pop-top)] md:max-h-[70vh] md:w-[720px] md:rounded-xl"
+              >
+                <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-gray-100 px-3 py-2">
+                  <div class="text-[13px] font-bold text-slate-900">
+                    轮次总览
+                    <span class="ml-1.5 text-[11px] font-medium text-slate-400">
+                      共 {{ conversationTurns.length }} 轮 · 当前第 {{ roundPickerActiveIndex + 1 }} 轮
+                    </span>
+                  </div>
+                  <div class="ml-auto inline-flex gap-0.5 rounded-lg border border-gray-200 bg-slate-50 p-0.5">
+                    <button
+                      v-for="opt in roundPickerFilterOptions"
+                      :key="opt.value"
+                      type="button"
+                      class="px-2 py-1 rounded-md text-[11px] font-semibold transition-colors"
+                      :class="
+                        roundPickerFilter === opt.value
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-900'
+                      "
+                      @click="setRoundPickerFilter(opt.value)"
+                    >
+                      {{ opt.label }}<span class="ml-1 font-mono text-[10px] opacity-60">{{ opt.count }}</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    class="shrink-0 rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                    aria-label="关闭轮次总览"
+                    @click="closeRoundPicker"
+                  >
+                    <XMarkIcon class="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div class="shrink-0 border-b border-gray-100 px-3 py-2">
+                  <input
+                    v-model="roundPickerQuery"
+                    type="text"
+                    placeholder="搜索轮次号或提问关键词，如「周报」「第 12 轮」"
+                    class="w-full rounded-lg border border-gray-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:border-primary focus:bg-white"
+                  />
+                </div>
+
+                <!-- relative 是给滚动定位用的：卡片 offsetTop 需要以网格为基准 -->
+                <div
+                  ref="roundPickerGrid"
+                  class="relative grid min-h-0 flex-1 grid-cols-2 gap-1.5 overflow-y-auto px-3 py-2 custom-scrollbar md:grid-cols-3"
+                >
+                  <button
+                    v-for="(item, i) in roundPickerItems"
+                    :key="item.turn.trace_id || item.index"
+                    type="button"
+                    class="min-w-0 rounded-lg border px-2 py-1.5 text-left transition-colors"
+                    :class="[
+                      item.index === roundPickerActiveIndex
+                        ? item.meta.tone === 'error'
+                          ? 'border-red-400 bg-red-50'
+                          : 'border-primary bg-primary/5'
+                        : item.meta.tone === 'error'
+                          ? 'border-red-200 bg-red-50/40 hover:bg-red-50'
+                          : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-slate-50',
+                      i === roundPickerCursor ? 'ring-2 ring-primary/40 ring-offset-1' : '',
+                    ]"
+                    :data-round-active="item.index === roundPickerActiveIndex ? 'true' : undefined"
+                    :data-round-cursor="i === roundPickerCursor ? 'true' : undefined"
+                    @click="pickRoundTurn(item)"
+                  >
+                    <div
+                      class="flex items-center gap-1.5 text-[11px] font-bold text-slate-700"
+                      :class="{ 'text-primary': item.index === roundPickerActiveIndex && item.meta.tone !== 'error' }"
+                    >
+                      <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="item.meta.dotClass" />
+                      <span class="shrink-0">第 {{ item.index + 1 }} 轮</span>
+                      <span class="ml-auto font-mono text-[10px] font-medium text-slate-400">
+                        {{ item.duration || item.meta.label }}
+                      </span>
+                    </div>
+                    <p class="mt-1 line-clamp-2 break-words text-[11.5px] leading-snug text-slate-600">
+                      {{ item.preview || '(空)' }}
+                    </p>
+                    <div class="mt-1 flex items-center gap-1 text-[10px] text-slate-400">
+                      <span class="font-mono shrink-0">{{ item.clock }}</span>
+                      <template v-if="item.agent">
+                        <span class="shrink-0">·</span>
+                        <span class="truncate">{{ item.agent }}</span>
+                      </template>
+                    </div>
+                  </button>
+                  <p v-if="!roundPickerItems.length" class="col-span-full py-8 text-center text-xs text-slate-400">
+                    没有匹配的轮次，换个关键词试试
+                  </p>
+                </div>
+
+                <div class="flex shrink-0 items-center gap-2 border-t border-gray-100 bg-slate-50/70 px-3 py-1.5">
+                  <span class="hidden text-[10.5px] text-slate-400 md:inline">↑↓←→ 选择 · ↵ 跳转 · Esc 关闭</span>
+                  <button
+                    type="button"
+                    class="ml-auto text-[11px] font-semibold text-primary transition-colors hover:opacity-80"
+                    @click="jumpToFirstErrorTurn"
+                  >
+                    跳到第一个异常轮 →
+                  </button>
+                </div>
+              </div>
+            </div>
+          </Teleport>
 
           <!-- Tab 1: 对话流（去套娃宽幅文档流排版） -->
           <div
