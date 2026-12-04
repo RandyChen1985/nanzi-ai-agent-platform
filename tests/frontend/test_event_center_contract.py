@@ -103,6 +103,10 @@ def test_detail_has_ip_policy_tab():
     assert "IP 策略" in text
     assert "未配置 IP" in text
     assert "0.0.0.0" in text
+    assert "如 10.20.0.0/16、10.10.*.* 或 1.2.3.4" in text
+    assert "支持单 IP、CIDR" in text
+    assert "function validateIpPolicyPattern" in text
+    assert "掩码须为 0–32" in text
 
 
 def test_detail_page_key_copy_and_ingest_url():

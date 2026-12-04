@@ -120,6 +120,25 @@ async def test_get_weaver_workflow_detail_weaver_error(monkeypatch):
     assert "流程中心" in payload["error"]
 
 
+@pytest.mark.asyncio
+async def test_internal_precheck_does_not_use_global_oidc(monkeypatch):
+    from app.services.ai.tools import weaver_workflow_detail_tool as mod
+    from app.services.approval.domain.errors import WeaverUnavailableError
+    from app.utils.context import current_user_info
+
+    async def _no_cred(**_kwargs):
+        return None
+
+    monkeypatch.setattr(mod, "_resolve_oidc_via_credentials", _no_cred)
+    monkeypatch.setenv("KSYUN_OA_PORTAL_OIDC_AUTH", "someone-else-token")
+    token = current_user_info.set({"user_id": 42, "internal_precheck": True})
+    try:
+        with pytest.raises(WeaverUnavailableError, match="执行人已绑定"):
+            await mod._resolve_portal_oidc_for_tool(secret_key="oa-portal-oidc")
+    finally:
+        current_user_info.reset(token)
+
+
 def test_pick_oidc_from_json_and_plain():
     from app.services.ai.tools.weaver_workflow_detail_tool import _pick_oidc_from_plain
 

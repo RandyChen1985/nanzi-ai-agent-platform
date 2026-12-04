@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+
 _ALLOW_ALL_SENTINEL = "0.0.0.0"
 _VALID_ACTIONS = frozenset({"allow", "deny"})
 
@@ -41,6 +43,13 @@ def _validate_pattern(pattern: str) -> str:
         raise ValueError("empty pattern")
     if pattern == _ALLOW_ALL_SENTINEL:
         return pattern
+
+    if "/" in pattern:
+        try:
+            net = ipaddress.IPv4Network(pattern, strict=False)
+        except ValueError as exc:
+            raise ValueError(f"invalid CIDR pattern: {pattern}") from exc
+        return str(net)
 
     parts = pattern.split(".")
     if len(parts) != 4:
@@ -87,6 +96,14 @@ def normalize_ip_policy(raw: list | None) -> list[dict]:
 def _pattern_matches(pattern: str, client_ip: str) -> bool:
     if pattern == _ALLOW_ALL_SENTINEL:
         return _parse_ipv4_octets(client_ip) is not None
+
+    if "/" in pattern:
+        try:
+            addr = ipaddress.IPv4Address(client_ip)
+            net = ipaddress.IPv4Network(pattern, strict=False)
+        except ValueError:
+            return False
+        return addr in net
 
     client_octets = _parse_ipv4_octets(client_ip)
     if client_octets is None:

@@ -13,15 +13,29 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.dependencies import require_api_key
+from app.core.orm import get_db_session
+from app.models.event_ingress import EventRoute
+from app.services.approval.internal_precheck import (
+    InternalPrecheckError,
+    create_or_replay,
+    get_by_request_key,
+    precheck_public_payload,
+)
 from app.services.auth_service import AuthService
+from app.services.events.dispatch_queue import enqueue_event_dispatch
+from app.services.events.dispatch_worker import select_primary_route
 from app.services.events.outcome_query_log import record_outcome_query
 from app.services.approval.domain.errors import (
     ApprovalDomainError as WeaverDomainError,
@@ -387,6 +401,170 @@ class RuleSuggestionBody(BaseModel):
     suggestion: str = ""
     kind: str = "radius"
     note: str = ""
+
+
+class InternalPrecheckCreateBody(BaseModel):
+    capability_key: str
+    review_generation: int
+    owner_user_id: int
+    task_uuid: str
+    request_key: str
+    source_ref: Optional[Dict[str, Any]] = None
+
+
+def _raise_internal_precheck(exc: InternalPrecheckError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "code": exc.status_code,
+            "data": {"error_code": exc.error_code, "message": exc.message},
+            "message": exc.message,
+        },
+    )
+
+
+async def require_picc_integration(
+    request: Request,
+    api_key_header: Optional[str] = Header(default=None, alias="X-API-Key"),
+    db: AsyncSession = Depends(get_db_session, scope="function"),
+) -> int:
+    """只认头里的集成 Key，解析出的用户即 producer_user_id。"""
+    configured = (get_settings().PICC_INTEGRATION_API_KEY or "").strip()
+    if not configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="PICC 集成预审未配置",
+        )
+
+    api_key = (api_key_header or "").strip()
+    if not api_key:
+        if request.cookies.get("portal_session") or request.cookies.get("embed_session"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="须使用集成 API Key",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing API Key",
+        )
+
+    user_info = await AuthService.verify_api_key(api_key, db)
+    if not user_info:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid API Key",
+        )
+
+    if not hmac.compare_digest(api_key, configured):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="须使用集成 API Key",
+        )
+
+    try:
+        return int(user_info["user_id"])
+    except (KeyError, TypeError, ValueError) as err:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid User ID",
+        ) from err
+
+
+async def _default_load_user(session: AsyncSession, user_id: int):
+    from app.models.user import User
+
+    result = await session.execute(select(User).where(User.id == user_id))
+    return result.scalar_one_or_none()
+
+
+async def _default_load_primary_route_id(session: AsyncSession, source_key: str) -> Optional[str]:
+    result = await session.execute(
+        select(EventRoute).where(
+            EventRoute.enabled.is_(True),
+            or_(
+                EventRoute.source_key == source_key,
+                EventRoute.source_key.is_(None),
+            ),
+        )
+    )
+    routes = list(result.scalars().all())
+    primary = select_primary_route(routes)
+    return str(primary.id) if primary else None
+
+
+async def _create_internal_precheck(
+    session: AsyncSession,
+    *,
+    producer_user_id: int,
+    body: Dict[str, Any],
+) -> Any:
+    async def load_user(uid: int):
+        return await _default_load_user(session, uid)
+
+    async def load_primary_route_id(source_key: str) -> Optional[str]:
+        return await _default_load_primary_route_id(session, source_key)
+
+    async def enqueue(event_id: str) -> None:
+        await enqueue_event_dispatch(event_id)
+
+    return await create_or_replay(
+        session,
+        producer_user_id=producer_user_id,
+        body=body,
+        load_user=load_user,
+        load_primary_route_id=load_primary_route_id,
+        enqueue=enqueue,
+    )
+
+
+async def _get_internal_precheck(
+    session: AsyncSession,
+    *,
+    producer_user_id: int,
+    request_key: str,
+) -> Any:
+    return await get_by_request_key(
+        session,
+        producer_user_id=producer_user_id,
+        request_key=request_key,
+    )
+
+
+@router.post("/internal/prechecks", summary="内部预审：创建或重放")
+async def post_internal_precheck(
+    body: InternalPrecheckCreateBody,
+    producer_user_id: int = Depends(require_picc_integration),
+    db: AsyncSession = Depends(get_db_session, scope="function"),
+) -> Any:
+    try:
+        event = await _create_internal_precheck(
+            db,
+            producer_user_id=producer_user_id,
+            body=body.model_dump(),
+        )
+        await db.commit()
+    except InternalPrecheckError as exc:
+        await db.rollback()
+        return _raise_internal_precheck(exc)
+    payload = precheck_public_payload(event, review_content=None)
+    return _ok(payload)
+
+
+@router.get("/internal/prechecks/{request_key}", summary="内部预审：按 request_key 查询")
+async def get_internal_precheck(
+    request_key: str,
+    producer_user_id: int = Depends(require_picc_integration),
+    db: AsyncSession = Depends(get_db_session, scope="function"),
+) -> Any:
+    try:
+        event = await _get_internal_precheck(
+            db,
+            producer_user_id=producer_user_id,
+            request_key=request_key,
+        )
+    except InternalPrecheckError as exc:
+        return _raise_internal_precheck(exc)
+    return _ok(precheck_public_payload(event))
 
 
 # ---------------------------------------------------------------------------

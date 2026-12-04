@@ -707,10 +707,26 @@ function syncIpPolicyFromSource(row: EventSource | null | undefined) {
 
 function validateIpPolicyPattern(pattern: string): string | null {
   const p = pattern.trim()
-  if (!p) return '请填写 IP 或通配 pattern'
+  if (!p) return '请填写 IP、CIDR 或通配 pattern'
   if (p === '0.0.0.0') return null
+  if (p.includes('/')) {
+    const cidrParts = p.split('/')
+    if (cidrParts.length !== 2) return 'CIDR 格式须为 IPv4/掩码，如 10.20.0.0/16'
+    const [ipPart, prefixPart] = cidrParts
+    if (!prefixPart || !/^\d+$/.test(prefixPart)) return '掩码须为 0–32'
+    const prefix = Number(prefixPart)
+    if (prefix < 0 || prefix > 32) return '掩码须为 0–32'
+    const octets = (ipPart || '').split('.')
+    if (octets.length !== 4) return 'CIDR 格式须为 IPv4/掩码，如 10.20.0.0/16'
+    for (const part of octets) {
+      if (!/^\d+$/.test(part)) return 'IP 每段须为 0–255'
+      const n = Number(part)
+      if (n < 0 || n > 255) return 'IP 每段须为 0–255'
+    }
+    return null
+  }
   const parts = p.split('.')
-  if (parts.length !== 4) return '须为四段，如 10.10.*.* 或 1.2.3.4'
+  if (parts.length !== 4) return '须为四段，如 10.20.0.0/16、10.10.*.* 或 1.2.3.4'
   let seenWildcard = false
   for (const part of parts) {
     if (part === '*') {
@@ -1650,7 +1666,7 @@ onMounted(async () => {
                     <input
                       v-model="rule.pattern"
                       type="text"
-                      placeholder="如 10.10.*.* 或 1.2.3.4"
+                      placeholder="如 10.20.0.0/16、10.10.*.* 或 1.2.3.4"
                       class="w-full min-w-[10rem] rounded-md border px-2 py-1.5 font-mono text-xs"
                       :class="
                         ipPolicyFieldErrors[index]
@@ -1713,7 +1729,7 @@ onMounted(async () => {
             保存 IP 策略
           </button>
           <p class="text-xs text-[#86868b]">
-            支持单 IP、<code class="font-mono">10.10.*.*</code>、<code class="font-mono">0.0.0.0</code>
+            支持单 IP、CIDR（如 <code class="font-mono">10.20.0.0/16</code>）、<code class="font-mono">10.10.*.*</code>、<code class="font-mono">0.0.0.0</code>
             放行全部 IPv4。
           </p>
         </div>

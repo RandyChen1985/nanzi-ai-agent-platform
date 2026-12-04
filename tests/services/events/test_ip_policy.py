@@ -85,3 +85,43 @@ def test_assert_ip_allowed_pass_and_deny():
     assert err.code == "ip_denied"
     assert err.matched_rule == "default_deny"
     assert err.message == "来源 IP 未在允许范围内"
+
+
+def test_cidr_matching_and_order():
+    from app.services.events.ip_policy import evaluate_ip_policy, normalize_ip_policy
+
+    policy = normalize_ip_policy(
+        [
+            {"pattern": "10.20.1.50/32", "action": "deny"},
+            {"pattern": "10.20.0.0/16", "action": "allow"},
+            {"pattern": "192.168.1.99/24", "action": "allow"},
+        ]
+    )
+    assert policy == [
+        {"pattern": "10.20.1.50/32", "action": "deny"},
+        {"pattern": "10.20.0.0/16", "action": "allow"},
+        {"pattern": "192.168.1.0/24", "action": "allow"},
+    ]
+
+    ok_deny, rule_deny = evaluate_ip_policy("10.20.1.50", policy)
+    assert ok_deny is False and rule_deny == "deny:10.20.1.50/32"
+
+    ok_allow, rule_allow = evaluate_ip_policy("10.20.88.5", policy)
+    assert ok_allow is True and rule_allow == "allow:10.20.0.0/16"
+
+    ok_norm, rule_norm = evaluate_ip_policy("192.168.1.12", policy)
+    assert ok_norm is True and rule_norm == "allow:192.168.1.0/24"
+
+    ok_miss, rule_miss = evaluate_ip_policy("172.16.0.1", policy)
+    assert ok_miss is False and rule_miss == "default_deny"
+
+
+def test_normalize_rejects_bad_cidr():
+    from app.services.events.ip_policy import normalize_ip_policy
+
+    with pytest.raises(ValueError):
+        normalize_ip_policy([{"pattern": "10.20.0.0/33", "action": "allow"}])
+    with pytest.raises(ValueError):
+        normalize_ip_policy([{"pattern": "10.20.0.0/abc", "action": "allow"}])
+    with pytest.raises(ValueError):
+        normalize_ip_policy([{"pattern": "2001:db8::/32", "action": "allow"}])

@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -83,6 +84,20 @@ class InboundEvent(Base):
     raw_hash = Column(String(64), nullable=True)
     #: 脱敏摘要；不全文永久明文堆日志
     raw_preview = Column(Text, nullable=True)
+    #: 集成 Key 解析出的用户
+    producer_user_id = Column(BigInteger, nullable=True)
+    #: 校验后的任务主体
+    executor_user_id = Column(BigInteger, nullable=True)
+    #: picc 任务 UUID
+    task_uuid = Column(String(36), nullable=True)
+    #: 派发幂等键，64 位小写 hex
+    request_key = Column(String(64), nullable=True)
+    #: 源关系键
+    source_task_key = Column(String(64), nullable=True)
+    #: 规范业务参数 SHA-256
+    request_payload_hash = Column(String(64), nullable=True)
+    #: 预审轮次
+    review_generation = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(
         DateTime,
@@ -96,6 +111,11 @@ class InboundEvent(Base):
             "source_key",
             "external_id",
             name="uk_inbound_event_source_external",
+        ),
+        UniqueConstraint(
+            "producer_user_id",
+            "request_key",
+            name="uk_inbound_event_producer_request",
         ),
         Index("idx_inbound_events_source_created", "source_key", "created_at"),
         Index("idx_inbound_events_status_created", "status", "created_at"),

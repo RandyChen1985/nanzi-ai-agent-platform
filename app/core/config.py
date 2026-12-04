@@ -204,6 +204,8 @@ class Settings(BaseSettings):
     KSYUN_OA_PORTAL_OIDC_MODE: str = "public"
     # picc 外链（应用中心 approval）
     PICC_EXTERNAL_URL: str = "http://localhost:5188"
+    # picc 后台 worker 调内部预审专用 Key；留空时内部预审接口返回 503
+    PICC_INTEGRATION_API_KEY: Optional[str] = None
 
     # Metadata & RAG
     METADATA_PROVIDER: str = "local" # local / ragflow

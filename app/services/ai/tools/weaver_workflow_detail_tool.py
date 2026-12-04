@@ -177,6 +177,13 @@ async def _resolve_portal_oidc_for_tool(*, secret_key: str) -> Any:
                 authorization_mode=mode,
             )
 
+    if user_info.get("internal_precheck"):
+        from app.services.approval.domain.errors import WeaverUnavailableError
+
+        raise WeaverUnavailableError(
+            "内部预审只使用执行人已绑定的流程中心身份"
+        )
+
     return gateway.resolve_portal_oidc(user_info)
 
 

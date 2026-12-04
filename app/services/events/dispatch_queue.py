@@ -40,3 +40,12 @@ async def dequeue_event_dispatch(timeout: int = 5) -> str | None:
         return None
     _key, value = result
     return value
+
+
+async def list_queued_event_ids() -> set[str] | None:
+    """Return all ``event_id``s currently in Redis queue, or ``None`` if Redis is unavailable."""
+    client = redis_mod.redis_client
+    if client is None:
+        return None
+    items = await client.lrange(DISPATCH_QUEUE_KEY, 0, -1)
+    return {str(x) for x in (items or []) if x is not None}

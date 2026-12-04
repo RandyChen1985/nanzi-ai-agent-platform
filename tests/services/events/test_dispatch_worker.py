@@ -331,7 +331,23 @@ async def test_run_event_agent_calls_chat_completion(monkeypatch):
     assert user_info["role"] == "user"
     assert user_info["user_id"] == 42
     assert user_info.get("is_event_dispatch") is True
+    assert "internal_precheck" not in user_info
     assert kwargs.get("permission_options") == {"approval_mode": "allow"}
+
+    mock_chat.reset_mock()
+    token = dw._internal_precheck_dispatch.set(True)
+    try:
+        await dw.run_event_agent(
+            "agent-keep-me",
+            "hello event",
+            dispatch_mode="direct",
+            owner_user_id=42,
+        )
+    finally:
+        dw._internal_precheck_dispatch.reset(token)
+    marked = mock_chat.await_args.kwargs["user_info"]
+    assert marked["internal_precheck"] is True
+    assert marked["user_id"] == 42
 
 
 def test_resolve_event_dispatch_user_info_refuses_zero():
@@ -463,3 +479,221 @@ async def test_startup_reclaim_skips_fresh_dispatching(monkeypatch):
     assert fresh.status == "dispatching"
     assert enqueued == []
     session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reclaim_stale_queued_only_orphans(monkeypatch):
+    """兜底补队：仅对超时且不在 Redis 队列、不在飞的 queued 事件重新入队。"""
+    from datetime import datetime, timedelta
+
+    fresh = _event(id="evt-q-fresh", status="queued", route_hits=["route-x"])
+    fresh.updated_at = datetime.utcnow()
+    in_redis = _event(id="evt-q-redis", status="queued", route_hits=["route-x"])
+    in_redis.updated_at = datetime.utcnow() - timedelta(seconds=180)
+    in_flight = _event(id="evt-q-flight", status="queued", route_hits=["route-x"])
+    in_flight.updated_at = datetime.utcnow() - timedelta(seconds=180)
+    no_routes = _event(id="evt-q-noroute", status="queued", route_hits=[])
+    no_routes.updated_at = datetime.utcnow() - timedelta(seconds=180)
+    orphan = _event(id="evt-q-orphan", status="queued", route_hits=["route-x"])
+    orphan.updated_at = datetime.utcnow() - timedelta(seconds=180)
+
+    enqueued: list[str] = []
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [
+        fresh,
+        in_redis,
+        in_flight,
+        no_routes,
+        orphan,
+    ]
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
+    monkeypatch.setattr(
+        dw,
+        "_in_flight_event_ids",
+        {"evt-q-flight"},
+    )
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.list_queued_event_ids",
+        AsyncMock(return_value={"evt-q-redis"}),
+    )
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.enqueue_event_dispatch",
+        AsyncMock(side_effect=lambda eid: enqueued.append(eid)),
+    )
+
+    n = await dw.reclaim_stale_queued(stale_after_s=60)
+    assert n == 1
+    assert enqueued == ["evt-q-orphan"]
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_uses_executor_user_id_not_source_owner(monkeypatch):
+    event = _event(route_hits=["route-direct"], executor_user_id=42)
+    route = _route(id="route-direct", target_agent_id="agent-x")
+    calls: list[int] = []
+
+    async def fake_run(agent_id, prompt, *, dispatch_mode, owner_user_id):
+        calls.append(owner_user_id)
+        return {
+            "agent_id": agent_id,
+            "trace_id": "tr-ex",
+            "conversation_id": "c-ex",
+            "status": "success",
+        }
+
+    mock_lookup = AsyncMock(return_value=42)
+    monkeypatch.setattr(dw, "load_active_executor_user_id", mock_lookup)
+    monkeypatch.setattr(dw, "run_event_agent", fake_run)
+    _patch_process(monkeypatch, event, [route], source=_source(owner_user_id=7))
+
+    status = await dw.process_inbound_event("evt-1")
+    assert status == "dispatched"
+    assert calls == [42]
+    mock_lookup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_invalid_executor_fails_without_agent(monkeypatch):
+    event = _event(route_hits=["route-x"], executor_user_id=99)
+    route = _route(id="route-x", target_agent_id="agent-x")
+    calls = {"n": 0}
+
+    async def boom(*args, **kwargs):
+        calls["n"] += 1
+        raise AssertionError("must not run agent")
+
+    mock_lookup = AsyncMock(
+        side_effect=dw.EventDispatchIdentityError(
+            "事件执行人无效或已停用 (executor_user_id=99)"
+        )
+    )
+    monkeypatch.setattr(dw, "load_active_executor_user_id", mock_lookup)
+    monkeypatch.setattr(dw, "run_event_agent", boom)
+    _patch_process(monkeypatch, event, [route])
+
+    status = await dw.process_inbound_event("evt-1")
+    assert status == "failed"
+    assert event.status == "failed"
+    assert calls["n"] == 0
+    assert "执行人" in str(event.dispatch.get("error") or "")
+
+
+@pytest.mark.asyncio
+async def test_request_key_without_executor_does_not_use_source_owner(monkeypatch):
+    event = _event(
+        route_hits=["route-x"],
+        executor_user_id=None,
+        request_key="ab" * 32,
+    )
+    route = _route(id="route-x", target_agent_id="agent-x")
+    calls = {"agent": 0, "source": 0}
+
+    async def boom(*_args, **_kwargs):
+        calls["agent"] += 1
+        raise AssertionError("must not run agent")
+
+    async def source_load(*_args, **_kwargs):
+        calls["source"] += 1
+        return _source(owner_user_id=7)
+
+    monkeypatch.setattr(dw, "run_event_agent", boom)
+    _patch_process(monkeypatch, event, [route], source=_source(owner_user_id=7))
+    monkeypatch.setattr(dw, "_load_event_source", source_load)
+
+    status = await dw.process_inbound_event("evt-1")
+    assert status == "failed"
+    assert calls == {"agent": 0, "source": 0}
+    assert "执行人" in str(event.dispatch.get("error") or "")
+
+
+@pytest.mark.asyncio
+async def test_reclaim_stale_dispatching_skips_request_key(monkeypatch):
+    from datetime import datetime, timedelta
+
+    stale = datetime.utcnow() - timedelta(seconds=1200)
+    external = _event(
+        id="evt-ext", status="dispatching", route_hits=["route-x"]
+    )
+    external.updated_at = stale
+    internal = _event(
+        id="evt-int",
+        status="dispatching",
+        route_hits=["route-x"],
+        request_key="rk-precheck-1",
+    )
+    internal.updated_at = stale
+    enqueued: list[str] = []
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [external, internal]
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.enqueue_event_dispatch",
+        AsyncMock(side_effect=lambda eid: enqueued.append(eid)),
+    )
+
+    n = await dw.reclaim_stale_dispatching(stale_after_s=60)
+    assert n == 1
+    assert external.status == "queued"
+    assert external.dispatch is None
+    assert internal.status == "dispatching"
+    assert enqueued == ["evt-ext"]
+
+
+@pytest.mark.asyncio
+async def test_reclaim_stale_queued_includes_request_key_orphan(monkeypatch):
+    from datetime import datetime, timedelta
+
+    orphan = _event(
+        id="evt-rk-orphan",
+        status="queued",
+        route_hits=["route-x"],
+        request_key="rk-orphan",
+    )
+    orphan.updated_at = datetime.utcnow() - timedelta(seconds=180)
+    enqueued: list[str] = []
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [orphan]
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(dw, "AsyncSessionLocal", MagicMock(return_value=session))
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.list_queued_event_ids",
+        AsyncMock(return_value=set()),
+    )
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.enqueue_event_dispatch",
+        AsyncMock(side_effect=lambda eid: enqueued.append(eid)),
+    )
+
+    n = await dw.reclaim_stale_queued(stale_after_s=60)
+    assert n == 1
+    assert enqueued == ["evt-rk-orphan"]
+
+
+@pytest.mark.asyncio
+async def test_reclaim_stale_queued_skips_when_redis_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.list_queued_event_ids",
+        AsyncMock(return_value=None),
+    )
+    n = await dw.reclaim_stale_queued(stale_after_s=60)
+    assert n == 0

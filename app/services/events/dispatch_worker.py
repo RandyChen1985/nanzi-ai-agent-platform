@@ -25,7 +25,7 @@ delegation is agent config, not worker-side routing.
 
 §10 identity / claim / terminal status
 --------------------------------------
-- Dispatch identity = ``EventSource.owner_user_id`` (refuse 0 / missing).
+- 带 ``executor_user_id`` 的内部预审只用该执行人；其余仍用 ``EventSource.owner_user_id``。无效则拒绝派发。
 - Atomic claim: ``queued`` → ``dispatching`` before Agent runs.
 - Agent ``error`` / ``awaiting_*`` never map to ``dispatched``.
 """
@@ -37,6 +37,7 @@ import logging
 import os
 import time
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence, Set
 
@@ -52,6 +53,9 @@ logger = logging.getLogger(__name__)
 
 MAX_DISPATCH_ATTEMPTS = 3
 DEQUEUE_TIMEOUT_SEC = 5
+_internal_precheck_dispatch: ContextVar[bool] = ContextVar(
+    "internal_precheck_dispatch", default=False
+)
 
 _SUCCESS_AGENT_STATUSES = frozenset({"success", "ok", "done", "completed"})
 # 事件中心无人值守：工具确认没有人点，不能标成「等待中」装作还会继续
@@ -67,6 +71,24 @@ _AWAITING_AGENT_STATUSES = frozenset(
 
 class EventDispatchIdentityError(ValueError):
     """Raised when event dispatch has no valid source owner identity."""
+
+
+async def load_active_executor_user_id(session: Any, executor_user_id: int) -> int:
+    """Return ``executor_user_id`` when the user exists and ``status == 1``."""
+    from app.models.user import USER_STATUS_ENABLED, User
+
+    result = await session.execute(
+        select(User.id).where(
+            User.id == int(executor_user_id),
+            User.status == USER_STATUS_ENABLED,
+        )
+    )
+    uid = result.scalar_one_or_none()
+    if uid is None:
+        raise EventDispatchIdentityError(
+            f"事件执行人无效或已停用 (executor_user_id={executor_user_id})"
+        )
+    return int(uid)
 
 
 def resolve_event_dispatch_user_info(
@@ -203,6 +225,8 @@ async def run_event_agent(
 
     **Chosen entrypoint:** ``agent_service.chat_completion``.
     Tests should monkeypatch this function; do not call the LLM in unit tests.
+
+    调用方若先标记内部预审，取数不得回退到全局个人 OIDC。
     """
     from app.services.ai.agent_service import agent_service
 
@@ -211,6 +235,8 @@ async def run_event_agent(
         **resolve_event_dispatch_user_info(owner_user_id),
         "dispatch_mode": dispatch_mode,
     }
+    if _internal_precheck_dispatch.get():
+        user_info["internal_precheck"] = True
     # 事件中心无人值守：对齐定时任务默认 allow，避免 Bash/exec_command 卡在 awaiting_permission
     result = await agent_service.chat_completion(
         messages=[{"role": "user", "content": prompt}],
@@ -452,26 +478,58 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             )
             return "failed"
 
-        source = await _load_event_source(session, event.source_key)
-        owner_raw = getattr(source, "owner_user_id", None) if source else None
-        try:
-            owner_user_id = int(owner_raw) if owner_raw is not None else 0
-            resolve_event_dispatch_user_info(owner_user_id)
-        except (TypeError, ValueError, EventDispatchIdentityError) as exc:
-            dispatch = {
-                "error": str(exc) if isinstance(exc, EventDispatchIdentityError)
-                else (
-                    f"event source owner_user_id is missing or invalid "
-                    f"({owner_raw!r}); refuse dispatch to avoid ACL bypass"
-                ),
-                "route_hits": hit_ids,
-                "attempts": 0,
-                "source_key": event.source_key,
-            }
-            await _persist_dispatch(
-                session, event, status="failed", dispatch=dispatch
-            )
-            return "failed"
+        executor_raw = getattr(event, "executor_user_id", None)
+        request_key = str(getattr(event, "request_key", None) or "").strip()
+        if executor_raw is not None or request_key:
+            if executor_raw is None:
+                dispatch = {
+                    "error": "事件执行人无效或未指定",
+                    "route_hits": hit_ids,
+                    "attempts": 0,
+                    "source_key": event.source_key,
+                }
+                await _persist_dispatch(
+                    session, event, status="failed", dispatch=dispatch
+                )
+                return "failed"
+            try:
+                owner_user_id = await load_active_executor_user_id(
+                    session, int(executor_raw)
+                )
+                resolve_event_dispatch_user_info(owner_user_id)
+            except (TypeError, ValueError, EventDispatchIdentityError) as exc:
+                dispatch = {
+                    "error": str(exc) if isinstance(exc, EventDispatchIdentityError)
+                    else f"事件执行人无效 ({executor_raw!r})",
+                    "route_hits": hit_ids,
+                    "attempts": 0,
+                    "source_key": event.source_key,
+                }
+                await _persist_dispatch(
+                    session, event, status="failed", dispatch=dispatch
+                )
+                return "failed"
+        else:
+            source = await _load_event_source(session, event.source_key)
+            owner_raw = getattr(source, "owner_user_id", None) if source else None
+            try:
+                owner_user_id = int(owner_raw) if owner_raw is not None else 0
+                resolve_event_dispatch_user_info(owner_user_id)
+            except (TypeError, ValueError, EventDispatchIdentityError) as exc:
+                dispatch = {
+                    "error": str(exc) if isinstance(exc, EventDispatchIdentityError)
+                    else (
+                        f"event source owner_user_id is missing or invalid "
+                        f"({owner_raw!r}); refuse dispatch to avoid ACL bypass"
+                    ),
+                    "route_hits": hit_ids,
+                    "attempts": 0,
+                    "source_key": event.source_key,
+                }
+                await _persist_dispatch(
+                    session, event, status="failed", dispatch=dispatch
+                )
+                return "failed"
 
         target_agent_id = str(route.target_agent_id)
         dispatch_mode = str(route.dispatch_mode or "direct")
@@ -480,6 +538,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
         event_id_snap = event.id
         route_id_snap = route.id
         owner_user_id_snap = owner_user_id
+        internal_precheck_snap = bool(request_key) or executor_raw is not None
         event_type_snap = str(getattr(event, "type", "") or "")
         event_summary_snap = getattr(event, "summary", None)
 
@@ -487,38 +546,42 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
     last_error: Optional[str] = None
     run_result: Optional[dict[str, Any]] = None
     attempts = 0
-    for attempt in range(1, MAX_DISPATCH_ATTEMPTS + 1):
-        attempts = attempt
-        try:
-            run_result = await run_event_agent(
-                target_agent_id,
-                prompt,
-                dispatch_mode=dispatch_mode,
-                owner_user_id=owner_user_id_snap,
-            )
-            # Guard: direct must keep the configured agent id.
-            called_agent = str(
-                (run_result or {}).get("agent_id") or target_agent_id
-            )
-            if called_agent != target_agent_id:
-                raise RuntimeError(
-                    f"agent id rewritten: expected {target_agent_id!r}, "
-                    f"got {called_agent!r}"
+    precheck_token = _internal_precheck_dispatch.set(internal_precheck_snap)
+    try:
+        for attempt in range(1, MAX_DISPATCH_ATTEMPTS + 1):
+            attempts = attempt
+            try:
+                run_result = await run_event_agent(
+                    target_agent_id,
+                    prompt,
+                    dispatch_mode=dispatch_mode,
+                    owner_user_id=owner_user_id_snap,
                 )
-            last_error = None
-            break
-        except Exception as exc:  # noqa: BLE001 - retry then mark failed
-            last_error = str(exc)
-            logger.warning(
-                "event dispatch: attempt %s/%s failed for %s: %s",
-                attempt,
-                MAX_DISPATCH_ATTEMPTS,
-                event_id_snap,
-                exc,
-                exc_info=True,
-            )
-            if attempt < MAX_DISPATCH_ATTEMPTS:
-                await asyncio.sleep(0.05 * attempt)
+                # Guard: direct must keep the configured agent id.
+                called_agent = str(
+                    (run_result or {}).get("agent_id") or target_agent_id
+                )
+                if called_agent != target_agent_id:
+                    raise RuntimeError(
+                        f"agent id rewritten: expected {target_agent_id!r}, "
+                        f"got {called_agent!r}"
+                    )
+                last_error = None
+                break
+            except Exception as exc:  # noqa: BLE001 - retry then mark failed
+                last_error = str(exc)
+                logger.warning(
+                    "event dispatch: attempt %s/%s failed for %s: %s",
+                    attempt,
+                    MAX_DISPATCH_ATTEMPTS,
+                    event_id_snap,
+                    exc,
+                    exc_info=True,
+                )
+                if attempt < MAX_DISPATCH_ATTEMPTS:
+                    await asyncio.sleep(0.05 * attempt)
+    finally:
+        _internal_precheck_dispatch.reset(precheck_token)
 
     async def _finish(terminal: str, dispatch: dict[str, Any]) -> str:
         async with AsyncSessionLocal() as session:
@@ -671,6 +734,9 @@ async def reclaim_stale_dispatching(*, stale_after_s: int | None = None) -> int:
         ids: list[str] = []
         now = datetime.utcnow()
         for event in rows:
+            request_key = getattr(event, "request_key", None)
+            if request_key is not None and str(request_key).strip():
+                continue
             updated = getattr(event, "updated_at", None)
             # 无 updated_at 视为陈旧；有则必须早于 cutoff
             if updated is not None and updated > cutoff:
@@ -709,6 +775,69 @@ async def reclaim_orphaned_dispatching_on_startup() -> int:
     return await reclaim_stale_dispatching()
 
 
+def _queued_stale_after_s() -> int:
+    raw = str(os.environ.get("EVENT_QUEUED_STALE_S") or "").strip()
+    try:
+        return max(10, int(raw)) if raw else 60
+    except ValueError:
+        return 60
+
+
+async def reclaim_stale_queued(*, stale_after_s: int | None = None) -> int:
+    """兜底补队：捞取 ``status='queued'`` 且超过阈值、又不在 Redis 队列里的孤儿事件重新入队。"""
+    from app.services.events.dispatch_queue import (
+        enqueue_event_dispatch,
+        list_queued_event_ids,
+    )
+
+    queued_in_redis = await list_queued_event_ids()
+    if queued_in_redis is None:
+        return 0
+
+    stale_s = int(stale_after_s) if stale_after_s is not None else _queued_stale_after_s()
+    cutoff = datetime.utcnow() - timedelta(seconds=stale_s)
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(InboundEvent).where(InboundEvent.status == "queued")
+        )
+        rows = list(result.scalars().all())
+        ids: list[str] = []
+        now = datetime.utcnow()
+        for event in rows:
+            if not getattr(event, "route_hits", None):
+                continue
+            eid = str(event.id)
+            if eid in _in_flight_event_ids or eid in queued_in_redis:
+                continue
+            updated = getattr(event, "updated_at", None)
+            if updated is not None and updated > cutoff:
+                continue
+            event.updated_at = now
+            ids.append(eid)
+        if not ids:
+            return 0
+        await session.commit()
+
+    enqueued = 0
+    for eid in ids:
+        try:
+            await enqueue_event_dispatch(eid)
+            enqueued += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "event dispatch: queued orphan re-enqueue failed for %s: %s",
+                eid,
+                exc,
+            )
+    logger.warning(
+        "event dispatch: reclaim stale queued count=%s enqueued=%s stale_after_s=%s",
+        len(ids),
+        enqueued,
+        stale_s,
+    )
+    return enqueued
+
+
 async def dispatch_worker_loop() -> None:
     """Elastic dispatcher: one loop, dynamic in-flight tasks up to ``target``."""
     logger.info("Event dispatch worker loop started")
@@ -718,11 +847,19 @@ async def dispatch_worker_loop() -> None:
         logger.warning(
             "event dispatch: startup orphan reclaim failed: %s", exc, exc_info=True
         )
+    try:
+        await reclaim_stale_queued()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "event dispatch: startup queued reclaim failed: %s", exc, exc_info=True
+        )
     target = 1
     idle_since: Optional[float] = None
     last_logged_target: Optional[int] = None
     last_stale_reclaim = 0.0
     stale_reclaim_every_s = 300.0
+    last_queued_reclaim = 0.0
+    queued_reclaim_every_s = 60.0
 
     while not _stop_event.is_set():
         now_mono = time.monotonic()
@@ -733,6 +870,16 @@ async def dispatch_worker_loop() -> None:
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "event dispatch: periodic stale reclaim failed: %s",
+                    exc,
+                    exc_info=True,
+                )
+        if now_mono - last_queued_reclaim >= queued_reclaim_every_s:
+            last_queued_reclaim = now_mono
+            try:
+                await reclaim_stale_queued()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "event dispatch: periodic queued reclaim failed: %s",
                     exc,
                     exc_info=True,
                 )
