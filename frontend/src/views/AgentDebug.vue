@@ -4036,6 +4036,8 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
         markOutputCompleted();
         if (data.status === "success") {
           (agentMsg.value as any).status = "success";
+        } else if (data.status === "error" || data.status === "failed") {
+          (agentMsg.value as any).status = "error";
         }
       } else if (data.type === "log") {
         addRealLog(agentMsg.value, data);
@@ -4109,6 +4111,7 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
       else if (data.type === "error" || data.status === "error") {
         flushReasoningBuffer();
         flushContentBuffer();
+        (agentMsg.value as any).status = "error";
         agentMsg.value.isThinking = false;
         if (thoughtTimer) {
           clearInterval(thoughtTimer);
@@ -4221,7 +4224,11 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
     // Final cleanup of pending logs
     // 统一收尾入口：排除 permission/external，并同步落定 processTimeline 里的
     // 旁白与推理节点（只遍历 logs 会漏掉它们，呼吸灯与思考光标就此常亮）。
-    finalizeAllPendingStreamLogs(agentMsg.value);
+    finalizeAllPendingStreamLogs(
+      agentMsg.value,
+      Date.now(),
+      (agentMsg.value as any).status === "error" ? "error" : "success",
+    );
 
     // Refresh history sidebar
     fetchHistory();
@@ -4470,6 +4477,8 @@ const applyPermissionStreamEvent = (msg: Message, data: any) => {
     }
     if (data.status === "success") {
       (msg as any).status = "success";
+    } else if (data.status === "error" || data.status === "failed") {
+      (msg as any).status = "error";
     }
     return;
   }
@@ -4477,6 +4486,7 @@ const applyPermissionStreamEvent = (msg: Message, data: any) => {
   {
     if (dispatchAgentscopeStreamEvent(msg, data, addRealLog, messages.value)) {
       if (data.type === "error") {
+        (msg as any).status = "error";
         if (msg.pendingPermission) msg.pendingPermission.status = "error";
         if (msg.pendingExternalExecution) msg.pendingExternalExecution.status = "error";
         msg.isThinking = false;
@@ -4511,6 +4521,7 @@ const applyPermissionStreamEvent = (msg: Message, data: any) => {
       }
       if (data.status === "generating" && msg.content) msg.isThinking = false;
       else if (data.status === "error") {
+        (msg as any).status = "error";
         msg.isThinking = false;
         applyStreamErrorMessage(msg, data);
       }
@@ -4518,6 +4529,16 @@ const applyPermissionStreamEvent = (msg: Message, data: any) => {
       return;
     }
 
+    if (data.type === "error" || data.status === "error") {
+      // dispatchAgentscopeStreamEvent 不认识 error（返回 false），走到这里时必须
+      // 先拦下：否则错误帧的 content 会落进下面的正文分支，被当成回答渲染。
+      (msg as any).status = "error";
+      if (msg.pendingPermission) msg.pendingPermission.status = "error";
+      if (msg.pendingExternalExecution) msg.pendingExternalExecution.status = "error";
+      msg.isThinking = false;
+      applyStreamErrorMessage(msg, data);
+      return;
+    }
     if (data.type === "log") {
       addRealLog(msg, data);
     } else if (data.type === "router_log") {
@@ -4564,6 +4585,7 @@ const applyPermissionStreamEvent = (msg: Message, data: any) => {
       if (data.rag_retrieval) ragRetrievalMeta.value = data.rag_retrieval;
       if (data.permission_notice) msg.permissionNotice = data.permission_notice;
     } else if (data.type === "error") {
+      (msg as any).status = "error";
       if (msg.pendingPermission) msg.pendingPermission.status = "error";
       msg.isThinking = false;
       applyStreamErrorMessage(msg, data);
@@ -4606,6 +4628,7 @@ const applyPermissionStreamEvent = (msg: Message, data: any) => {
     }
     if (data.status === "generating" && msg.content) msg.isThinking = false;
     else if (data.status === "error") {
+      (msg as any).status = "error";
       msg.isThinking = false;
       applyStreamErrorMessage(msg, data);
     }

@@ -25,6 +25,8 @@ from typing import Any
 from app.services.ai.runtime.agentscope.build_progress import BuildStageTimer
 from app.services.ai.runtime.agentscope.tool_timeout import (
     apply_sandbox_gateway_timeout,
+    apply_sandbox_gateway_timeout_for,
+    get_active_tool_timeout_seconds,
 )
 from app.services.ai.runtime.sandbox_errors import SandboxUnavailableError
 from app.services.ai.tools.registry import AGENTSCOPE_BUILTIN_TOOL_ALIASES
@@ -8371,12 +8373,34 @@ def _mark_sandbox_mcp_rebuild_attempted(real_ws: Any) -> None:
         pass
 
 
+def _sandbox_bash_accepts_budget(tool: Any) -> bool:
+    """这次沙箱 ``bash`` 是否已经带平台预算参数（``timeout_seconds``）。
+
+    判定只看工具 schema：有 ``timeout_seconds`` 才能把平台配的超时下发给容器，
+    让容器在到点时 kill 进程组。旧世代的脚本把它硬编码成 600s，平台配 180s
+    在容器侧根本不存在。
+
+    替身/非标准工具（没有 ``command`` 属性）一律视为「无法判断」→ ``True``，
+    保持历史行为，避免为了迁移误触发重建。
+    """
+    schema = getattr(tool, "input_schema", None)
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict) or "command" not in properties:
+        return True
+    return "timeout_seconds" in properties
+
+
 async def _resolve_sandbox_bash_tool(real_ws: Any) -> tuple[Any | None, str]:
-    """取沙箱 ``bash``；取不到时重建一次内置 sandbox MCP 再取。
+    """取沙箱 ``bash``；缺失或为旧世代脚本时重建一次内置 sandbox MCP 再取。
 
     返回 ``(tool, 失败原因)``：取到时原因为空串。失败原因会带进异常的 message 与
     user_message，让「gateway 500 / ModuleNotFoundError」这类真因不再只剩一句
     「Bash MCP 不可用」。
+
+    ``.mcp`` 里固化的旧脚本不会随平台升级自动更新，而「能不能拿到 bash」这个
+    结果判据对旧脚本仍然成立——只看它就会让升级后的容器继续跑 600s 硬编码。
+    因此这里额外核对 schema，旧世代就按「需要重建」处理；重建失败仍返回旧工具
+    （能跑，只是没有预算参数），不阻断用户。
 
     并发语义：整段「判定 + 重建 + 重取」在 per-workspace 锁内完成，等锁的协程
     醒来后先重取一次（可能已被别人修好），避免把重建中间态误判成"仍然没有"。
@@ -8387,16 +8411,19 @@ async def _resolve_sandbox_bash_tool(real_ws: Any) -> tuple[Any | None, str]:
         return list_mcps() if callable(list_mcps) else None
 
     tool = await _sandbox_bash_tool_from_mcps(_list())
-    if tool is not None:
+    if tool is not None and _sandbox_bash_accepts_budget(tool):
         return tool, ""
 
     async with _sandbox_mcp_rebuild_lock(real_ws):
         # 等锁期间可能已被并发的 Bash 修好：先重取，避免重复 remove/add。
         tool = await _sandbox_bash_tool_from_mcps(_list())
-        if tool is not None:
+        if tool is not None and _sandbox_bash_accepts_budget(tool):
             return tool, ""
 
         if getattr(real_ws, _SANDBOX_MCP_REBUILD_FLAG, False):
+            if tool is not None:
+                # 上次重建失败但旧工具还能用：返回它，不要为了迁移把 Bash 弄挂。
+                return tool, ""
             return None, "内置 sandbox MCP 上次重建失败，本次未重试（需重启沙箱或清理 .mcp）"
 
         failure = await _rebuild_builtin_sandbox_mcp(real_ws)
@@ -8404,6 +8431,11 @@ async def _resolve_sandbox_bash_tool(real_ws: Any) -> tuple[Any | None, str]:
 
         tool = await _sandbox_bash_tool_from_mcps(_list())
         if tool is not None:
+            if not _sandbox_bash_accepts_budget(tool):
+                logger.warning(
+                    "[workspace] 沙箱 bash 仍是旧世代脚本（缺少 timeout_seconds），"
+                    "平台超时只能在外层取消，容器内命令可能跑到兜底上限"
+                )
             return tool, ""
         return None, failure or "重建内置 sandbox MCP 后仍未取到 bash 工具"
 
@@ -9432,7 +9464,7 @@ def enhance_sandbox_bash_error_message(
     return raw
 
 
-def _augment_sandbox_bash_chunk(chunk: Any, *, command: str) -> Any:
+def _enhance_sandbox_bash_chunk_text(chunk: Any, *, command: str) -> Any:
     if isinstance(chunk, str):
         return enhance_sandbox_bash_error_message(chunk, command=command)
     content = getattr(chunk, "content", None)
@@ -9483,6 +9515,90 @@ def _augment_sandbox_bash_chunk(chunk: Any, *, command: str) -> Any:
             except Exception:
                 pass
     return chunk
+
+
+def _sandbox_bash_payload_marks_timeout(text: Any) -> bool:
+    """沙箱 bash 的返回体是否明确标记「已按预算超时并终止」。
+
+    容器内的 ``bash`` 超时时返回 ``{"ok": false, "timed_out": true, ...}``，但
+    MCP 层把「函数正常返回」一律当成成功，结果片的 ``state`` 仍是 SUCCESS——
+    卡片会显示绿色的「成功」，实际命令是被打断的。这里按返回体把状态纠正回
+    ERROR，保持与平台侧超时片一致的展示与证据口径。
+    """
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if not stripped.startswith("{"):
+        return False
+    try:
+        payload = json.loads(stripped)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    # 只认容器自己写的平台标记：用户命令打印 ``{"timed_out": true}`` 不该被当成
+    # 这条命令超时。``killed`` 一起判，兼容升级前（没有标记字段）的容器。
+    return payload.get("_nanzi_timed_out") is True or (
+        payload.get("timed_out") is True and payload.get("killed") is True
+    )
+
+
+def _chunk_text_blocks(chunk: Any) -> list:
+    content = getattr(chunk, "content", None)
+    if isinstance(content, str):
+        return [content]
+    if isinstance(content, list):
+        texts = []
+        for block in content:
+            text_val = getattr(block, "text", None)
+            if isinstance(text_val, str):
+                texts.append(text_val)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                texts.append(block["text"])
+        return texts
+    return []
+
+
+def _chunk_marks_timeout(chunk: Any) -> bool:
+    if isinstance(chunk, str):
+        return _sandbox_bash_payload_marks_timeout(chunk)
+    return any(
+        _sandbox_bash_payload_marks_timeout(text) for text in _chunk_text_blocks(chunk)
+    )
+
+
+def _with_error_result_state(chunk: Any) -> Any:
+    from agentscope.message import ToolResultState
+
+    model_copy = getattr(chunk, "model_copy", None)
+    if callable(model_copy):
+        try:
+            return model_copy(update={"state": ToolResultState.ERROR})
+        except Exception:  # noqa: BLE001 - 非 pydantic 替身走 setattr
+            pass
+    try:
+        setattr(chunk, "state", ToolResultState.ERROR)
+    except Exception:  # noqa: BLE001 - 只读替身：保留原样
+        pass
+    return chunk
+
+
+def _normalize_sandbox_timeout_state(chunk: Any) -> Any:
+    """把「已超时终止」的结果片纠正为失败状态（幂等）。"""
+    if _chunk_marks_timeout(chunk):
+        return _with_error_result_state(chunk)
+    return chunk
+
+
+def _augment_sandbox_bash_chunk(chunk: Any, *, command: str) -> Any:
+    """补沙箱踩坑提示，并把「已超时终止」的结果片纠正为失败状态。
+
+    超时结果**不做文案增强**：增强会把提示拼到 JSON 之后，模型/前端就拿不到可
+    解析的 ``stdout`` / ``stderr`` 了。状态纠正仍然照做。
+    """
+    if _chunk_marks_timeout(chunk):
+        return _with_error_result_state(chunk)
+    return _enhance_sandbox_bash_chunk_text(chunk, command=command)
 
 
 async def _wrap_sandbox_bash_stream(stream: Any, *, command: str) -> Any:
@@ -10080,7 +10196,24 @@ class _CanonicalWorkspaceNativeTool:
         return getattr(self._native_tool, attribute)
 
     def __call__(self, **kwargs: Any) -> Any:
-        return self._native_tool(**kwargs)
+        result = self._native_tool(**kwargs)
+        # Docker/K8s 在 ``_SandboxSessionBashNativeTool`` 里已经纠正过一次；这里
+        # 兜底 SSH / E2B 等不经过那层包装的策略，否则它们超时返回的 JSON 会被
+        # MCP 当成功，卡片显示绿色的「成功」。归一化是幂等的。
+        if inspect.isawaitable(result):
+
+            async def _await_and_normalize() -> Any:
+                return _normalize_sandbox_timeout_state(await result)
+
+            return _await_and_normalize()
+        if inspect.isasyncgen(result):
+
+            async def _stream_and_normalize() -> Any:
+                async for chunk in result:
+                    yield _normalize_sandbox_timeout_state(chunk)
+
+            return _stream_and_normalize()
+        return _normalize_sandbox_timeout_state(result)
 
 
 # 平台侧要求模型为每次 Bash 调用写 ``description``（时间线行标题的「这条命令在干什么」）。
@@ -10151,6 +10284,37 @@ DEFAULT_BASH_INPUT_SCHEMA: dict[str, Any] = {
     "required": ["command"],
 }
 
+#: 平台执行预算参数的说明。模型不需要也不应该设置它：``RuntimeToolSpec.invoke``
+#: 会用「工具生效超时 − 0.5s」覆盖成实际值。
+BASH_BUDGET_PARAM_DESCRIPTION = (
+    "由平台按「工具调用超时」自动填写，模型不要设置。"
+)
+
+
+def _with_platform_bash_budget(schema: Any) -> Any:
+    """给沙箱 Bash 的模型可见 schema 补上 ``timeout_seconds``。
+
+    沙箱 Bash 的 schema 有两种来源：AgentScope 内置 ``Bash``（参数是毫秒
+    ``timeout``）和容器 MCP 的 ``bash``（参数是秒 ``timeout_seconds``）。懒加载
+    代理在拉起沙箱前只能拿到前者，``_prepare_timeout_arguments`` 于是在 schema
+    里找不到秒级参数，平台超时根本下不到容器——容器只剩写死的兜底值，用户看到
+    的就是「180s 上限但命令跑到 600s」。
+
+    这里统一在代理层补上该参数（幂等）；底层容器 MCP 的 bash 从同一代脚本起
+    也接受它，所以模型可见契约与实际执行契约一致。
+    """
+    if not isinstance(schema, dict):
+        return schema
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or "timeout_seconds" in properties:
+        return schema
+    augmented = copy.deepcopy(schema)
+    augmented["properties"]["timeout_seconds"] = {
+        "type": "number",
+        "description": BASH_BUDGET_PARAM_DESCRIPTION,
+    }
+    return augmented
+
 
 class LazySandboxBashNativeTool:
     """按需拉起沙箱的 Bash 原生工具代理。"""
@@ -10178,8 +10342,13 @@ class LazySandboxBashNativeTool:
         self.local_ws = local_ws
         self.name = name
         self.description = description or "Execute a bash command in the sandbox environment."
-        self.input_schema = input_schema or DEFAULT_BASH_INPUT_SCHEMA
+        self.input_schema = _with_platform_bash_budget(
+            input_schema or DEFAULT_BASH_INPUT_SCHEMA
+        )
         self._real_tool: Any | None = None
+        #: 真正拉起后的 workspace。Bash 调用前要按本次生效超时对齐 gateway 传输超时，
+        #: 否则工具级把预算调到 600s 时，gateway 仍会在全局值（如 180s）处先掐断。
+        self._real_ws: Any | None = None
         self._lock = asyncio.Lock()
 
     async def _resolve_real_tool(self) -> Any:
@@ -10196,6 +10365,7 @@ class LazySandboxBashNativeTool:
                 parent_id=bash_node_id or None,
                 log_id=(f"workspace:sandbox:{bash_node_id}" if bash_node_id else None),
             )
+            self._real_ws = real_ws
             sandbox_bash, bash_failure = await _resolve_sandbox_bash_tool(real_ws)
             if sandbox_bash is None:
                 detail = f"（{bash_failure}）" if bash_failure else ""
@@ -10324,6 +10494,10 @@ class LazySandboxBashNativeTool:
     async def __call__(self, **kwargs: Any) -> Any:
         real_tool = await self._resolve_real_tool()
         self._assert_sandbox_still_registered()
+        # 本次调用的生效超时由 RuntimeToolSpec.invoke 写进 ContextVar（可能来自
+        # 工具级配置）。gateway 的传输超时必须在**每次调用前**对齐到这个值：
+        # 初始化时只按全局配置设过一次，工具级把预算放大后仍会被旧值掐断。
+        _align_gateway_timeout_for_active_tool(self._real_ws)
         # 执行期间持续刷新活跃时间：命令本身可能跑得比 sandbox_idle_time 更久，
         # 只在开始前 touch 一次会让 reaper 误判为空闲并关掉正在使用的沙箱。
         async with _sandbox_activity_heartbeat(
@@ -10333,6 +10507,18 @@ class LazySandboxBashNativeTool:
             if inspect.isawaitable(result):
                 result = await result
         return result
+
+
+def _align_gateway_timeout_for_active_tool(workspace: Any) -> float | None:
+    """把沙箱 gateway 的传输超时对齐到当前这次工具调用的生效超时。
+
+    只对齐「更大」的方向：工具级可以给慢命令更长预算，不能被初始化时的全局值
+    先掐断；更小的值仍由容器内的 ``timeout_seconds`` 负责，不必在这里收窄。
+    """
+    active = get_active_tool_timeout_seconds()
+    if not active:
+        return None
+    return apply_sandbox_gateway_timeout_for(workspace, active)
 
 
 def _bind_script_tool_spec(

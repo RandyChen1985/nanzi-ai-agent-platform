@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -495,7 +496,11 @@ def test_embed_chat_total_duration_stays_live_until_main_stream_finishes():
     main_stream = embed[handler_end:main_stream_finally]
     assert "data.type === \"permission_required\" && thoughtTimer" in main_stream
     assert main_stream.count("clearInterval(thoughtTimer)") == 1
-    final_cleanup = embed.index("finalizeAllPendingStreamLogs(agentMsg.value)", main_stream_finally)
+    final_cleanup = embed.index("finalizeAllPendingStreamLogs(", main_stream_finally)
+    assert re.search(
+        r"finalizeAllPendingStreamLogs\(\s*agentMsg\.value",
+        embed[final_cleanup:final_cleanup + 200],
+    )
     assert "finishThoughtTimer(agentMsg.value);" in embed[main_stream_finally:final_cleanup]
 
 

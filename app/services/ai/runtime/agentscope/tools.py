@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -55,6 +56,11 @@ _TOOL_LOOP_MODEL_GUIDANCE = (
     "请停止继续调用任何工具，基于已经获得的结果直接回答用户；"
     "如果现有信息不足，请明确说明限制，不要再次尝试工具调用。"
 )
+
+#: 下发给执行侧（沙箱 bash / 脚本工具）的超时预算比平台 deadline 提前的秒数。
+#: 与 ``exec_command`` 的 0.5s margin 同口径：内层先到才能 kill 进程组并返回
+#: 确定结果；外层先到只会取消等待，而取消可能被工具链吞掉。
+TOOL_TIMEOUT_INNER_MARGIN_SECONDS = 0.5
 
 VALID_RUNTIME_TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 
@@ -491,6 +497,18 @@ def _timeout_parameter_unit(
     return "seconds"
 
 
+def _has_seconds_timeout_parameter(input_schema: Any) -> bool:
+    """工具是否用**秒**级 ``timeout_seconds`` 自行管理超时。
+
+    沙箱内置 ``bash`` 与脚本工具都属于这一类：它们在自己的进程里 kill 进程组，
+    平台必须把预算下发给它们，而不是只在外层「取消等待」。
+    """
+    properties = input_schema.get("properties") if isinstance(input_schema, dict) else None
+    return isinstance(properties, dict) and isinstance(
+        properties.get("timeout_seconds"), dict
+    )
+
+
 def _prepare_timeout_arguments(
     tool_name: str,
     arguments: dict[str, Any],
@@ -500,11 +518,25 @@ def _prepare_timeout_arguments(
     effective = effective_tool_timeout(
         timeout_seconds or DEFAULT_AGENT_MAX_TOOLCALL_TIMEOUT
     )
+    adjusted = dict(arguments)
+
+    # 沙箱内置 bash（``workspace_container_mcp``）和脚本类工具用**秒**级
+    # ``timeout_seconds`` 自己管超时。必须把预算下发给执行侧，否则容器里只剩
+    # 写死的兜底值（历史上是 600s），平台配的 180s 根本不存在于容器。
+    #
+    # 下发值刻意比平台 deadline 短一个余量：外层先到只会「取消等待」（而取消
+    # 可能被工具链吞掉），内层先到才能真的 kill 进程组并拿到确定结果。
+    if _has_seconds_timeout_parameter(input_schema):
+        adjusted["timeout_seconds"] = max(
+            1,
+            int(math.floor(effective - TOOL_TIMEOUT_INNER_MARGIN_SECONDS)),
+        )
+        return adjusted, effective
+
     unit = _timeout_parameter_unit(tool_name, input_schema)
     if unit is None:
-        return dict(arguments), effective
+        return adjusted, effective
 
-    adjusted = dict(arguments)
     multiplier = 1000.0 if unit == "milliseconds" else 1.0
     adjusted["timeout"] = max(1, int(round(effective * multiplier)))
     return adjusted, effective
@@ -574,6 +606,103 @@ async def _close_async_generator(generator: Any) -> None:
             await result
     except Exception:
         logger.debug("Failed to close timed-out async generator", exc_info=True)
+
+
+#: 被墙钟 deadline 放弃的后台消费任务。取消不保证生效（工具链可能吞掉
+#: CancelledError），但任务最终仍会结束——这里只负责回收异常，避免
+#: 「Task exception was never retrieved」噪声。
+_ABANDONED_STREAM_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _collect_abandoned_task(task: asyncio.Task[Any]) -> None:
+    _ABANDONED_STREAM_TASKS.discard(task)
+    if task.cancelled():
+        return
+    try:
+        task.exception()
+    except (asyncio.CancelledError, Exception):  # noqa: BLE001 - 只是回收
+        pass
+
+
+async def _stream_with_hard_deadline(
+    generator: Any,
+    timeout_seconds: float,
+) -> Any:
+    """按墙钟 deadline 消费工具流，超时必定抛 ``TimeoutError``。
+
+    不能只用 ``asyncio.timeout``：它依赖「取消能送到 ``__aexit__``」，而工具链上
+    有多处 ``except asyncio.CancelledError`` 会把取消吞掉并正常结束（AgentScope
+    ``toolkit.call_tool`` 就给一个 INTERRUPTED chunk 后继续）。一旦被吞，
+    ``asyncio.timeout`` 不会抛 ``TimeoutError``，平台既不产出错误片也不落定 UI——
+    用户看到的就是「超过上限很久仍在处理中」。
+
+    这里改为：消费放到独立 task，主协程只按 deadline 等队列。到点直接抛
+    ``TimeoutError``，与上游是否配合取消无关；被放弃的消费任务照常后台结束。
+    进度片仍逐片透传，不改变流式观感。
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.01, float(timeout_seconds))
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    end_marker = object()
+
+    async def pump() -> None:
+        try:
+            async for chunk in generator:
+                queue.put_nowait(("chunk", chunk))
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:  # noqa: BLE001 - 原样交给消费方处理
+            queue.put_nowait(("error", exc))
+        finally:
+            queue.put_nowait(("end", end_marker))
+
+    consumer = asyncio.create_task(pump(), name="tool-stream-consumer")
+
+    async def stop_consumer() -> None:
+        """让消费任务先退出，这样外层 aclose 才能真正执行生成器的 finally。
+
+        ``async for`` 被取消时不会自动关闭异步生成器：只有 ``aclose()`` 才会把
+        GeneratorExit 送进去执行 finally。若 pump 还挂着就 aclose，会撞
+        ``RuntimeError: asynchronous generator is already running``（被吞掉），
+        生成器的清理（关流、释放会话）就整个被跳过。这里给一个很短的让出窗口，
+        超时/吞取消的任务照旧交给 ``_ABANDONED_STREAM_TASKS`` 收尾。
+        """
+        if consumer.done():
+            return
+        _ABANDONED_STREAM_TASKS.add(consumer)
+        consumer.add_done_callback(_collect_abandoned_task)
+        consumer.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(consumer), timeout=0.2)
+        except BaseException:  # noqa: BLE001 - 消费任务的结果已无意义，只等它退出
+            pass
+
+    try:
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                await stop_consumer()
+                raise TimeoutError(f"tool stream exceeded {timeout_seconds:g}s")
+            try:
+                kind, payload = await asyncio.wait_for(queue.get(), timeout=remaining)
+            except asyncio.TimeoutError:
+                await stop_consumer()
+                raise TimeoutError(
+                    f"tool stream exceeded {timeout_seconds:g}s"
+                ) from None
+            if kind == "chunk":
+                yield payload
+            elif kind == "error":
+                raise payload
+            else:
+                return
+    finally:
+        # 正常结束 / 上游异常 / 调用方取消都要收掉消费任务；超时分支上面已经收过，
+        # 这里是幂等的兜底（``stop_consumer`` 不等待，取消路径下不能再 await）。
+        if not consumer.done():
+            _ABANDONED_STREAM_TASKS.add(consumer)
+            consumer.add_done_callback(_collect_abandoned_task)
+            consumer.cancel()
 
 
 @dataclass(frozen=True)
@@ -1073,14 +1202,17 @@ class AgentScopeRuntimeTool:
         timeout_token = set_active_tool_timeout_seconds(timeout_seconds)
         try:
             try:
-                async with asyncio.timeout(timeout_seconds):
-                    async for item in generator:
-                        if _is_tool_progress_item(item):
-                            # 进度片原样上抛：agent 会把它转成 CustomEvent。
-                            yield item
-                            continue
-                        final_result = item
-                        has_result = True
+                # 墙钟 deadline：即使上游吞掉取消也必须按时抛 TimeoutError，
+                # 否则这一轮既没有错误片也没有终态，前端只能一直转圈。
+                async for item in _stream_with_hard_deadline(
+                    generator, timeout_seconds
+                ):
+                    if _is_tool_progress_item(item):
+                        # 进度片原样上抛：agent 会把它转成 CustomEvent。
+                        yield item
+                        continue
+                    final_result = item
+                    has_result = True
             except asyncio.CancelledError:
                 await _close_async_generator(generator)
                 raise
@@ -1577,10 +1709,13 @@ class AgentScopeNativeApprovalTool:
         timeout_token = set_active_tool_timeout_seconds(timeout_seconds)
         try:
             try:
-                async with asyncio.timeout(timeout_seconds):
-                    async for chunk in generator:
-                        chunks.append(chunk)
-                        yield attach_tool_call_id_metadata(chunk, call_id)
+                # 墙钟 deadline：上游吞掉取消也要按时抛 TimeoutError（见
+                # ``_stream_with_hard_deadline`` 的说明）。
+                async for chunk in _stream_with_hard_deadline(
+                    generator, timeout_seconds
+                ):
+                    chunks.append(chunk)
+                    yield attach_tool_call_id_metadata(chunk, call_id)
             except asyncio.CancelledError:
                 await _close_async_generator(generator)
                 raise

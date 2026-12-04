@@ -13109,6 +13109,10 @@ const applyPermissionStreamEvent = (
     }
     if (data.status === "success") {
       (msg as any).status = "success";
+    } else if (data.status === "error" || data.status === "failed") {
+      // 恢复流末尾的 run_status 也可能直接报错（后端执行失败但流正常结束）：
+      // 不记错误态，收尾会把挂起工具行按默认 success 落定。
+      (msg as any).status = "error";
     }
     return;
   }
@@ -13117,6 +13121,9 @@ const applyPermissionStreamEvent = (
 
   if (dispatchAgentscopeStreamEvent(msg, data, addEmbedLogFromStream, messages.value, handleBashEnvEvent)) {
     if (data.type === "error") {
+      // 终态帧：记下错误态，收尾时据此把仍挂起的工具行按失败落定（否则会被
+      // finalizeAllPendingStreamLogs 默认标成 success）。
+      (msg as any).status = "error";
       if (msg.pendingPermission) msg.pendingPermission.status = "error";
       if (msg.pendingExternalExecution) msg.pendingExternalExecution.status = "error";
       msg.isThinking = false;
@@ -13183,6 +13190,7 @@ const applyPermissionStreamEvent = (
     }
     if (data.metadata_scope_notice) msg.metadataScopeNotice = data.metadata_scope_notice;
   } else if (data.type === "error") {
+    (msg as any).status = "error";
     if (msg.pendingPermission) msg.pendingPermission.status = "error";
     msg.isThinking = false;
     applyStreamErrorMessage(msg, data);
@@ -13230,6 +13238,8 @@ const submitPendingExternalExecution = async (msg: Message) => {
   }
   streamInFlight = true;
   isProcessing.value = true;
+  // 同权限确认恢复流：长工具在这个流里跑时，必须有「超时落定」的兜底。
+  startStalePendingTimer(msg);
   // 先自增写入方令牌再 abort 旧控制器：主流在被接管中止时据此识别「已交权」，
   // 不得再把本轮刚置上的 streamInFlight / isProcessing 覆盖回 false。
   const resumeToken = ++liveWriterToken;
@@ -13317,6 +13327,7 @@ const submitPendingExternalExecution = async (msg: Message) => {
       }
       msg.isThinking = false;
       clearStallTimer();
+      clearStalePendingTimer();
       showStalledPrompt.value = false;
       if (thoughtTimer) {
         clearInterval(thoughtTimer);
@@ -13324,7 +13335,11 @@ const submitPendingExternalExecution = async (msg: Message) => {
       }
       // 统一走主流同一收尾入口：排除 permission/external，并同步落定 processTimeline
       // 里的旁白与推理节点（只遍历 msg.logs 会漏掉它们，呼吸灯与光标就此常亮）。
-      finalizeAllPendingStreamLogs(msg);
+      finalizeAllPendingStreamLogs(
+        msg,
+        Date.now(),
+        (msg as any).status === "error" ? "error" : "success",
+      );
       scrollToBottom();
       nextTick(() => {
         if (!isMobile.value) chatInputRef.value?.focus();
@@ -13455,6 +13470,10 @@ const confirmPendingPermission = async (
   }
   streamInFlight = true;
   isProcessing.value = true;
+  // 恢复流同样要挂「挂起项无响应」看门狗：它此前只在 sendMessageInternal 启动，
+  // 于是「工具审批通过后继续跑」的长工具没有任何前端兜底——180s 上限过后卡片
+  // 仍显示「仍在处理中」，秒表一路涨到 producer 硬超时（默认 600s）。
+  startStalePendingTimer(msg);
   // 先自增写入方令牌再 abort 旧控制器：若主流尚未完全收尾，旧流在 catch/finally 中
   // 通过 liveWriterToken 识别已被接管，避免把本轮的 streamInFlight / isProcessing 覆盖回 false。
   const resumeToken = ++liveWriterToken;
@@ -13587,6 +13606,7 @@ const confirmPendingPermission = async (
       );
       msg.isThinking = false;
       clearStallTimer();
+      clearStalePendingTimer();
       showStalledPrompt.value = false;
       if (thoughtTimer) {
         clearInterval(thoughtTimer);
@@ -13594,7 +13614,11 @@ const confirmPendingPermission = async (
       }
       // 同上：此前这里只排除了 permission，漏掉 external 会把仍在等待外部执行的
       // 挂起行误标成 success；也没有处理 processTimeline。统一交给同一入口。
-      finalizeAllPendingStreamLogs(msg);
+      finalizeAllPendingStreamLogs(
+        msg,
+        Date.now(),
+        (msg as any).status === "error" ? "error" : "success",
+      );
       scrollToBottom();
       // 子智能体的权限确认：授权已在后端落库，这里把续聊指令发回父会话，父专家才会
       // 用 sub_agent_call(resume=True) 让子智能体接着跑完。指令发完即清空——不清空的话
@@ -14280,6 +14304,8 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
             markOutputCompleted();
             if (data.status === "success") {
               (agentMsg.value as any).status = "success";
+            } else if (data.status === "error" || data.status === "failed") {
+              (agentMsg.value as any).status = "error";
             }
           } else if (data.type === "browser_session") {
             const targetSessionId = String(data.session_id || "").trim();
@@ -14554,7 +14580,11 @@ const sendMessageInternal = async (snapshot: ChatSendSnapshot) => {
         showStalledPrompt.value = false;
         finishThoughtTimer(agentMsg.value);
         // Final cleanup: stop any remaining log spinners
-        finalizeAllPendingStreamLogs(agentMsg.value);
+        finalizeAllPendingStreamLogs(
+          agentMsg.value,
+          Date.now(),
+          (agentMsg.value as any).status === "error" ? "error" : "success",
+        );
       }
       void refreshQuota();
       void loadReusableResultAvailability(); // 刷新会话可复用结果入口

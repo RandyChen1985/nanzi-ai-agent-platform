@@ -145,6 +145,11 @@ export interface AgentStreamLog {
   execution_time_ms?: number | null;
   elapsed_time_ms?: number | null;
   started_at?: number | null;
+  /**
+   * 这条调用自己的生效超时（秒）。落定阈值与卡片上的 `/180s` 都读它，
+   * 避免「分母 180、实际等 600」的两套口径。
+   */
+  timeout_seconds?: number | null;
   /** 远端 MCP 工具上报的进度快照（瞬态，不进入历史记录）。 */
   progress?: number | null;
   total?: number | null;
@@ -485,18 +490,25 @@ export function markStalePendingStreamLogs(
     staleMs !== undefined && Number.isFinite(staleMs) && staleMs > 0
       ? staleMs
       : resolveAgentMaxToolcallTimeoutMs(msg);
-  const staleSeconds = Math.max(1, Math.round(effectiveStaleMs / 1000));
   let changed = false;
   const markStale = (log: AgentStreamLog) => {
     if (log.status !== "pending") return;
     if (log.category && NON_LIVE_TIMER_CATEGORIES.has(log.category)) return;
     if (log.category && !STALE_PENDING_CATEGORIES.has(log.category)) return;
-    if (!log.started_at || now - log.started_at < effectiveStaleMs) return;
+    // 单条调用自己的超时优先：卡片上写的是 `/180s`，落定阈值就必须是 180s，
+    // 不能因为本轮 run_config 的全局值更大就一直等（反之亦然）。
+    const ownSeconds = Number(log.timeout_seconds);
+    const logStaleMs =
+      Number.isFinite(ownSeconds) && ownSeconds > 0
+        ? ownSeconds * 1000
+        : effectiveStaleMs;
+    if (!log.started_at || now - log.started_at < logStaleMs) return;
     log.status = "error";
     const durationMs = resolveStreamLogDurationMs(log, undefined, now);
     if (durationMs !== undefined) {
       log.execution_time_ms = durationMs;
     }
+    const staleSeconds = Math.max(1, Math.round(logStaleMs / 1000));
     const suffix = `（超过 ${staleSeconds} 秒无响应，可能模型或工具调用超时）`;
     log.details = log.details ? `${log.details}\n${suffix}` : suffix;
     changed = true;
