@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import os
 import re
+import logging
 import uuid
 from typing import Any, BinaryIO
 
 from fastapi import HTTPException
 
 from app.utils.fs_paths import get_data_base_dir, normalize_under_base
+
+logger = logging.getLogger(__name__)
 
 PUBLIC_DATA_SUBDIRS: tuple[str, ...] = ("branding", "skills", "docs")
 PUBLIC_RUNTIME_FILE_NAMES: tuple[str, ...] = ("FAQ.md", "README.md")
@@ -522,7 +525,7 @@ def get_public_access_roots(base: str | None = None) -> list[str]:
 #: 历史副本目录名（与 `fs_versions.TEAM_VERSIONS_DIR_NAME` 同值）。
 #: 这里只用于**便宜的字符串预筛**，真正的判定仍由 `fs_versions.is_versions_path()` 做——
 #: 它需要解软链并反查空间根，而 `/fs/list` 逐条调用 `is_path_writable()`，不能每条都付这个代价。
-VERSIONS_DIR_SEGMENT = os.sep + ".versions"
+VERSIONS_DIR_SEGMENT = (os.sep + ".versions").casefold()
 TEAM_ROOT_DIR_NAME = "team"
 #: 团队空间回收站目录名（`<data>/team/<slug>/.trash`）。
 #: 只有所有者 / 平台管理员能看能还原（规格 §7），因此它必须在判定层收口，
@@ -531,7 +534,15 @@ TEAM_TRASH_DIR_NAME = ".trash"
 
 
 def _is_team_trash_rel(rel: str) -> bool:
-    return rel == TEAM_TRASH_DIR_NAME or rel.startswith(TEAM_TRASH_DIR_NAME + "/")
+    """`rel` 是否落在空间回收站里（大小写不敏感）。
+
+    为什么不能直接比原串：macOS(APFS) / Windows 上 `.TRASH` 与 `.trash` 是**同一个目录**，
+    而 `realpath` 不会把大小写改回来。判定若区分大小写，成员手拼 `.../.TRASH/...`
+    就能列出、预览、写入别人删掉的文件——规格 §7 要求「成员手拼路径必须 403」。
+    """
+    lowered = str(rel or "").casefold()
+    prefix = TEAM_TRASH_DIR_NAME.casefold()
+    return lowered == prefix or lowered.startswith(prefix + "/")
 
 
 def get_team_root(base: str | None = None) -> str:
@@ -605,7 +616,22 @@ def _team_permission(path: str, user_info: dict[str, Any] | None) -> str | None:
     # `.../team/<slug>/.trash` 就能列出、预览甚至下载别人删掉的文件。
     if _is_team_trash_rel(rel):
         return None
-    return effective_permission(entry.get("prefixes") or {}, rel)
+    # `.versions`（覆盖写的历史副本）与 `.trash` 一样在**判定层**收口，而不只是在写入口：
+    # 否则 `is_team_path_writable()` 对它会说 True、`is_path_writable()` 说 False——
+    # 同一个路径两个「可写」函数给出相反答案，任何接口拿前者当写门槛就能写穿历史；
+    # 读侧也一并拒绝，历史只能经 `/fs/versions` 这三个受控接口查看。
+    from app.utils.fs_versions import is_versions_path
+
+    if is_versions_path(path):
+        return None
+    try:
+        return effective_permission(entry.get("prefixes") or {}, rel)
+    except ValueError:
+        # 目录层级过深（rel 超过 `MAX_REL_PATH_LENGTH` = 512）时 `normalize_rel_path`
+        # 会抛 ValueError。这个上限本是**写入**时的列宽护栏，不该让读取/判定变成 500：
+        # 超长路径按「无权限」处理（fail-closed），并在日志里留痕便于排查。
+        logger.warning("[fs_acl] 团队路径过深，按无权限处理: %.120s", path)
+        return None
 
 
 def _granted_prefix_ancestor(prefixes: dict[str, Any], rel: str) -> bool:
@@ -774,7 +800,7 @@ def is_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
     # 先做**字符串**预筛再调 `is_versions_path()`：后者要解软链 + 反查空间根，
     # 而 `/fs/list` 对每个条目都会调一次 `is_path_writable()`，无差别地加上这一层
     # 等于给列表接口每条多一次 realpath。
-    if VERSIONS_DIR_SEGMENT in normalized:
+    if VERSIONS_DIR_SEGMENT in normalized.casefold():
         from app.utils.fs_versions import is_versions_path
 
         if is_versions_path(normalized):
@@ -800,7 +826,7 @@ def assert_path_writable(path: str, user_info: dict[str, Any] | None) -> str:
         )
     # 单独给一条提示：`.versions` 是团队文件覆盖前的历史副本，只由备份模块生成。
     # 混在「仅允许写入本人 AI 工作目录」里会让人以为是权限没配好。
-    if VERSIONS_DIR_SEGMENT in normalized:
+    if VERSIONS_DIR_SEGMENT in normalized.casefold():
         from app.utils.fs_versions import is_versions_path
 
         if is_versions_path(normalized):

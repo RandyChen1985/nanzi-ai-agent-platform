@@ -77,6 +77,7 @@ def extract_archive(
     *,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
     max_entries: int = DEFAULT_MAX_ENTRIES,
+    blocked_first_segments: tuple[str, ...] = (),
 ) -> ArchiveExtractResult:
     """把 ``archive_path`` 解到 ``target_dir``（或其中的 ``subdir`` 子目录）。
 
@@ -122,6 +123,7 @@ def extract_archive(
         max_total_bytes=max(1, int(max_total_bytes)),
         max_entries=entry_limit,
         existing_files=existing_files,
+        blocked_first_segments=tuple(blocked_first_segments or ()),
         # 数到「上限+1」就早停了：多出来的部分没数，消息里只能说「超过上限」
         existing_files_truncated=existing_files > entry_limit,
     )
@@ -158,6 +160,8 @@ class _ExtractState:
     skipped: List[Dict[str, str]] = field(default_factory=list)
     written_paths: List[str] = field(default_factory=list)
     created_dirs: List[str] = field(default_factory=list)
+    #: 落点首段不允许出现的目录名（团队空间传 `.versions` / `.trash`）。见 `_member_target()`。
+    blocked_first_segments: tuple[str, ...] = ()
 
     @property
     def remaining_bytes(self) -> int:
@@ -201,8 +205,22 @@ def _next_available_dir(root: str, name: str) -> str:
     raise ArchiveExtractError("同名目录过多，请先清理目标位置。", 409)
 
 
-def _member_target(final_dir: str, member_name: str) -> str:
-    """把成员名映射到最终路径，越界（zip slip）直接拒绝。"""
+def _member_target(
+    final_dir: str,
+    member_name: str,
+    blocked_first_segments: tuple[str, ...] = (),
+) -> "str | None":
+    """把成员名映射到最终路径，越界（zip slip）直接拒绝。
+
+    `blocked_first_segments` 是「不允许出现在落点首段的目录名」（大小写不敏感比较）。
+    团队空间用它挡住 `.versions` / `.trash`：这两个目录在判定层是**不可写**的
+    （`fs_versions` 只允许备份模块写历史、回收站只给 owner/admin），如果压缩包的成员名
+    直接写成 `.versions/docs/a.md.20991231-235959`，就能绕过所有 HTTP 写入口的检查，
+    伪造出一份「未来时间戳」的历史——它会被界面当成最新版、还能被回滚进正文。
+
+    命中时返回 `None`，由调用方 `state.skip()`（而不是整包失败）：一个正常包里混进
+    点目录是很常见的事（`.DS_Store`、`.gitignore`），没必要因为它在团队目录就拒绝整个包。
+    """
     normalized = str(member_name or "").replace("\\", "/")
     if not normalized:
         raise ArchiveExtractError("压缩包包含空成员名。", 400)
@@ -229,6 +247,13 @@ def _member_target(final_dir: str, member_name: str) -> str:
             raise ArchiveExtractError(
                 f"压缩包成员会写入符号链接目录，已拒绝：{member_name}", 400
             )
+
+    if blocked_first_segments:
+        relative = os.path.relpath(target, root)
+        first_segment = "" if relative in ("", os.curdir) else relative.split(os.sep, 1)[0]
+        blocked = {name.casefold() for name in blocked_first_segments}
+        if first_segment and first_segment.casefold() in blocked:
+            return None
     return target
 
 
@@ -355,7 +380,12 @@ def _extract_zip(archive: str, state: _ExtractState) -> None:
             if ((info.external_attr >> 16) & 0o170000) == 0o120000:
                 state.skip(name, "not_regular_file")
                 continue
-            target = _member_target(state.final_dir, name)
+            target = _member_target(
+                state.final_dir, name, state.blocked_first_segments
+            )
+            if target is None:
+                state.skip(name, "reserved")
+                continue
             if info.is_dir() or name.endswith("/"):
                 _ensure_dir(target, state.created_dirs)
                 continue
@@ -382,14 +412,24 @@ def _extract_tar(archive: str, state: _ExtractState) -> None:
             # 成员名先归一：GBK 打包的 tar 会带 surrogate 代理字符，见 _tar_member_filename
             member_name = _tar_member_filename(member.name)
             if member.isdir():
-                target = _member_target(state.final_dir, member_name)
+                target = _member_target(
+                    state.final_dir, member_name, state.blocked_first_segments
+                )
+                if target is None:
+                    state.skip(member_name, "reserved")
+                    continue
                 _ensure_dir(target, state.created_dirs)
                 continue
             # 符号链接 / 硬链接 / 设备文件一律不解：它们能把写入引到包外。
             if not member.isfile():
                 state.skip(member_name, "not_regular_file")
                 continue
-            target = _member_target(state.final_dir, member_name)
+            target = _member_target(
+                state.final_dir, member_name, state.blocked_first_segments
+            )
+            if target is None:
+                state.skip(member_name, "reserved")
+                continue
             if os.path.lexists(target):
                 state.skip(member_name, "exists")
                 continue

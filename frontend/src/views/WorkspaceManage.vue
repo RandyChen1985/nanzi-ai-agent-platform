@@ -2422,7 +2422,30 @@ const activeTrashRootAddress = computed<FsAddress>(() => {
   const ref =
     trashRootRef.value ||
     (currentRef.value === "mine" || currentRef.value.startsWith("mine/") ? "mine/.trash" : "")
-  return { ref: ref || null, path: activeTrashRoot.value }
+  if (ref) return { ref, path: activeTrashRoot.value }
+
+  // 团队空间：清空的必须是**这个空间自己的** `.trash`。
+  // 不特判的话下面会回落到 `用户目录/.trash`——用户在团队空间根的 `.trash` 行点
+  // 「清空回收站」，被永久清空的是他自己的个人回收站，团队回收站一条没动、
+  // 界面还提示成功（个人回收站不可恢复）。这是本页最贵的一次误操作。
+  const teamRef = teamTrashRootRef.value
+  if (teamRef) {
+    const root = teamRootFor(activeTeamSpace.value)
+    return {
+      ref: teamRef,
+      path: root ? `${normalizeWorkspacePath(root)}/.trash` : activeTrashRoot.value,
+    }
+  }
+  return { ref: null, path: activeTrashRoot.value }
+})
+
+/** 当前在团队空间里时，该空间回收站根的 ref（`team/<space_id>/.trash`）。 */
+const teamTrashRootRef = computed(() => {
+  const ref = currentRef.value
+  if (!ref || !ref.startsWith("team/")) return ""
+  const parts = ref.split("/")
+  if (parts.length < 2 || !parts[1]) return ""
+  return `team/${parts[1]}/.trash`
 })
 // 管理员默认落在自己的私有工作区：那里不是「全部用户」视图，别让徽标误导。
 const isInsideOwnWorkspace = computed(() => isWithinDirectory(currentPath.value, userWorkspaceRoot.value))

@@ -323,6 +323,7 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
             get_team_root,
             get_user_private_workspace_root,
             is_other_user_workspace_path,
+            is_team_fs_path,
             is_team_path_allowed,
         )
 
@@ -443,14 +444,15 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
                     for directory in dirs
                     if not is_hidden_workspace_path(os.path.join(root, directory))
                 ]
-                if in_team:
-                    # 从空间根或授权前缀的祖先往下走时，兄弟目录/未授权子目录必须剪掉：
-                    # 否则「只授权 docs」的成员在空间根就能看到全部目录名与文件大小。
-                    dirs[:] = [
-                        directory
-                        for directory in dirs
-                        if is_team_path_allowed(os.path.join(root, directory), user_info)
-                    ]
+                # 团队剪枝必须**逐目录**判，不能只看入参：从 `<data>` 进来时 `in_team`
+                # 为 False，`data/team/<未授权空间>` 会被当普通目录整片列出来
+                # （名称 + 文件大小，直接违反「未授权空间列不出」）。
+                dirs[:] = [
+                    directory
+                    for directory in dirs
+                    if not is_team_fs_path(os.path.join(root, directory))
+                    or is_team_path_allowed(os.path.join(root, directory), user_info)
+                ]
                 
             indent = "  " * depth
             rel_dir = os.path.basename(root) or root
@@ -463,8 +465,9 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
                     continue
                 if keyword and keyword.lower() not in f.lower():
                     continue
-                if in_team and not is_admin and not is_team_path_allowed(
-                    os.path.join(root, f), user_info
+                entry_path = os.path.join(root, f)
+                if not is_admin and is_team_fs_path(entry_path) and not is_team_path_allowed(
+                    entry_path, user_info
                 ):
                     continue
                 filtered_files.append(f)

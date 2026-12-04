@@ -1006,8 +1006,9 @@ def _normalize_rel(raw: str | None) -> str:
     from app.utils.fs_access import TEAM_TRASH_DIR_NAME
     from app.utils.fs_versions import TEAM_VERSIONS_DIR_NAME
 
-    first_segment = normalized.split("/", 1)[0] if normalized else ""
-    if first_segment in {TEAM_TRASH_DIR_NAME, TEAM_VERSIONS_DIR_NAME}:
+    # 大小写不敏感比较：`.VERSIONS` 在大小写不敏感文件系统上是同一个目录
+    first_segment = (normalized.split("/", 1)[0] if normalized else "").casefold()
+    if first_segment in {TEAM_TRASH_DIR_NAME.casefold(), TEAM_VERSIONS_DIR_NAME.casefold()}:
         raise HTTPException(
             status_code=400,
             detail=(
@@ -1196,7 +1197,12 @@ async def space_overview(
         description=space.description,
         status=int(space.status if space.status is not None else SPACE_STATUS_ENABLED),
         owner_user_id=int(space.owner_user_id or 0),
-        owner_user_name=names.get(("user", int(space.owner_user_id or 0))),
+        # 所有者的权限来自 `owner_user_id`、**不来自 grant 行**，所以按 grant 行解析出来的
+        # `names` 里永远没有他——直接取会得到 None，前端按约定回退成「已删除账号 #id」，
+        # 让正常空间看起来像负责人已离职。所有者名字必须走 `_owner_names()`（与列表同源）。
+        owner_user_name=(await _owner_names(db, [space])).get(
+            int(space.owner_user_id or 0)
+        ),
         created_at=_iso_or_none(getattr(space, "created_at", None)),
         updated_at=_iso_or_none(getattr(space, "updated_at", None)),
         stats=SpaceOverviewStats(

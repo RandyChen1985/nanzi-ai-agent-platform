@@ -127,8 +127,15 @@ def is_versions_path(path: str | None) -> bool:
     if not space_root:
         return False
     versions_root = os.path.join(space_root, TEAM_VERSIONS_DIR_NAME)
-    canonical = canonical_fs_path(path or "")
-    return canonical == versions_root or canonical.startswith(versions_root + os.sep)
+    # 大小写不敏感比较：macOS / Windows 上 `.VERSIONS` 与 `.versions` 是同一个目录，
+    # 而 `realpath` 不改大小写。判定区分大小写的话，`.VERSIONS/...` 能绕过
+    # 「不可写 / 不可删」与「只由备份模块生成」两条不变量（生产 Linux 不受影响，
+    # 但开发机与任何大小写不敏感部署会 100% 绕过）。
+    canonical = canonical_fs_path(path or "").casefold()
+    normalized_versions_root = canonical_fs_path(versions_root).casefold()
+    return canonical == normalized_versions_root or canonical.startswith(
+        normalized_versions_root + os.sep
+    )
 
 
 def assert_not_versions_path(path: str) -> None:
@@ -395,10 +402,19 @@ def _version_entries(path: str) -> list[tuple[str, str, str]]:
     return entries
 
 
-def list_file_versions(path: str) -> list[dict[str, object]]:
-    """列出某团队文件的历史版本（新 → 旧）；非团队路径返回空列表。"""
+def list_file_versions(
+    path: str,
+    *,
+    limit: int = DEFAULT_MAX_VERSIONS_PER_FILE,
+) -> list[dict[str, object]]:
+    """列出某团队文件的历史版本（新 → 旧）；非团队路径返回空列表。
+
+    `limit` 与 `_prune_versions()` 的保留上限同一口径：正常路径上磁盘不会超过它，
+    但手工拷入 / 历史配置变更 / 旧版本残留都可能让目录里多出副本，
+    接口侧按上限截断才是规格 §14.3「同一文件最多 20 份」的兜底。
+    """
     versions: list[dict[str, object]] = []
-    for name, full, stamp in _version_entries(path):
+    for name, full, stamp in _version_entries(path)[: max(0, int(limit))]:
         try:
             stat = os.stat(full)
         except OSError:
@@ -446,7 +462,7 @@ def read_file_version(
             raise VersionsIOError(f"读取历史版本失败：{exc}") from exc
         if size > max_bytes:
             raise VersionTooLargeError(
-                f"该版本过大（>{max_bytes // 1024}KB），请下载后查看。"
+                f"该版本过大（>{max_bytes // 1024}KB），无法在线预览；需要它请先回滚再打开查看。"
             )
     try:
         with open(full, "rb") as handle:

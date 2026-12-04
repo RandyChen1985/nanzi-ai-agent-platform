@@ -35,10 +35,10 @@
 -->
 <template>
   <Teleport to="body">
-    <div v-if="open" class="fixed inset-0 z-[60] bg-slate-900/34" @click="requestClose"></div>
+    <div v-if="open" class="fixed inset-0 z-[130] bg-slate-900/34" @click="requestClose"></div>
     <aside
       v-if="open"
-      class="fixed right-0 top-0 z-[61] flex h-full w-[min(560px,94vw)] flex-col bg-white shadow-2xl dark:bg-gray-900"
+      class="fixed right-0 top-0 z-[131] flex h-full w-[min(560px,94vw)] flex-col bg-white shadow-2xl dark:bg-gray-900"
       role="dialog"
       aria-modal="true"
       aria-label="团队空间授权"

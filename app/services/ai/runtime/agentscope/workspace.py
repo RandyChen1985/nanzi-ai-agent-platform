@@ -8866,6 +8866,17 @@ def _assert_workspace_file_access(
     if _public_runtime_help_scan_kind(tool_name, mapped):
         return mapped
 
+    # `.versions`（覆盖写的历史副本）读也拒：历史只能经 `/fs/versions` 三个受控接口看。
+    # 写侧早就拒了，读侧原来留着口子——模型只要知道文件名（它自己刚覆盖过就猜得到时间戳）
+    # 就能直读旧正文，与「点开头目录对 AI 不可见」的口径不对称。admin 也不再例外：
+    # 管理员要查历史，走同一个受控接口，不必从工具里绕。
+    from app.utils.fs_versions import is_versions_path
+
+    if is_versions_path(str(target_path)):
+        raise PermissionError(
+            "文件访问被拒绝：团队空间的历史副本目录（.versions）不通过文件工具读取。"
+        )
+
     if tool_name in {"Write", "Edit"}:
         allowed = is_runtime_path_writable(str(target_path), user_info)
         operation = "写入"
@@ -8877,6 +8888,23 @@ def _assert_workspace_file_access(
             f"文件访问被拒绝：当前用户无权{operation}该路径 {target_path}"
         )
     return mapped
+
+
+def _hide_dot_dirs_for(base_path: str) -> bool:
+    """团队目标里要不要跳过点开头目录。
+
+    团队空间的 `.versions`（覆盖前历史副本）与 `.trash`（空间回收站）按规格「点开头目录
+    天然跳过」，`/fs/list`、`/fs/search`、批量下载都做了，AI 侧的 `search_text` 与
+    `directory_tree_navigator` 也做了。原生 Grep/Glob 的 Python 回退最初漏了这一层：
+    它们对团队目标一律走回退（`_is_team_scan_target`），而 `is_runtime_path_allowed`
+    对 `.versions` 是**放行**的（根 write 成员能读空间里任何正文），于是模型只要在空间根
+    上 Grep/Glob 就能列出全部历史副本、读到旧正文——与提示词里「.versions 不可见」相反。
+
+    只在团队目标上启用：私有工作区里 `.github` / `.vscode` 这类目录是用户真实需要搜的。
+    """
+    from app.utils.fs_access import is_team_fs_path
+
+    return is_team_fs_path(str(base_path or ""))
 
 
 _PYTHON_GREP_EXCLUDED_DIRS = {
@@ -8971,13 +8999,17 @@ def _python_grep_fallback(
                 candidates = []
         else:
             candidates = []
+            hide_dot_dirs = _hide_dot_dirs_for(base_path)
             for root, dirs, files in os.walk(base_path, topdown=True):
                 # 逐目录校验再递归：只校验根路径的话，原生实现会整片遍历进去，
                 # 团队空间 / 他人工作区里的正文就会被顺手搜出来。
                 dirs[:] = [
                     directory
                     for directory in dirs
-                    if directory not in _PYTHON_GREP_EXCLUDED_DIRS
+                    # 团队目标上的点目录（.versions / .trash）不递归：
+                    # 严格读口径对它们是放行的，光靠下一行拦不住。
+                    if not (hide_dot_dirs and directory.startswith("."))
+                    and directory not in _PYTHON_GREP_EXCLUDED_DIRS
                     and is_runtime_path_allowed(
                         os.path.realpath(os.path.join(root, directory)), user_info
                     )
@@ -9162,16 +9194,20 @@ def _python_glob_fallback(
     pattern_regex = _glob_pattern_to_regex(pattern)
 
     matches: list[str] = []
+    hide_dot_dirs = _hide_dot_dirs_for(base_path)
     for root, dirs, files in os.walk(base_path, topdown=True):
         dirs[:] = [
             directory
             for directory in dirs
-            if directory not in _PYTHON_GREP_EXCLUDED_DIRS
+            if not (hide_dot_dirs and directory.startswith("."))
+            and directory not in _PYTHON_GREP_EXCLUDED_DIRS
             and is_runtime_path_allowed(
                 os.path.realpath(os.path.join(root, directory)), user_info
             )
         ]
         for filename in files:
+            if hide_dot_dirs and filename.startswith("."):
+                continue
             candidate = os.path.join(root, filename)
             if not is_runtime_path_allowed(os.path.realpath(candidate), user_info):
                 continue

@@ -145,7 +145,10 @@ def test_drawer_filters_internal_team_root():
     fetch_body = fetch_body.split("\n}\n", 1)[0]
 
     assert "isTeamRootEntry" in fetch_body
-    assert "items.value = listed.filter" in fetch_body
+    # 只在**虚拟根**过滤：管理员浏览 `data` 根时那条 `team` 是普通目录，
+    # 摘掉等于把他排查违规空间数据的唯一入口也藏了。
+    assert "data.is_virtual_root" in fetch_body
+    assert "listed.filter" in fetch_body
     # 判据抽到公共模块，两处一份口径
     assert 'from \'@/utils/workspaceTeamRoot\'' in drawer
     util = _read(TEAM_ROOT_UTIL)

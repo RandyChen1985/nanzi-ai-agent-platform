@@ -360,12 +360,19 @@ async def detach_user_from_fs_shares(db: AsyncSession, user_id: int) -> dict[str
             detached_author,
             orphaned_spaces,
         )
-        # 授权与所有者都变了：必须让所有快照换代（部门/角色成员算不出 id，靠版本号）
-        await invalidate_acl_snapshot([uid])
+        # 授权与所有者都变了：必须让所有快照换代（部门/角色成员算不出 id，靠版本号）。
+        #
+        # **不在这里 INCR**：本函数只执行语句，提交由调用方负责。在未提交时就把缓存版本号
+        # 换代，会让别的请求在「INCR 之后、commit 之前」的窗口里回源读到**尚未提交**的旧授权，
+        # 并以新版本号写进缓存——撤权反而多锁 60 秒（READ COMMITTED 下读不到未提交删除）。
+        # 调用方必须在 `await db.commit()` **之后**调 `invalidate_acl_snapshot()`。
+    changed = bool(removed or detached_author or orphaned_spaces)
     return {
         "removed_user_grants": removed,
         "detached_grant_authors": detached_author,
         "orphaned_spaces": orphaned_spaces,
+        #: True 表示调用方**必须在 commit 之后**调用 `invalidate_acl_snapshot()`。
+        "acl_changed": changed,
     }
 
 
@@ -386,9 +393,9 @@ async def detach_dept_from_fs_shares(db: AsyncSession, dept_id: int) -> dict[str
         )
     )
     if removed:
+        # 提交后由调用方 `invalidate_acl_snapshot()`（原因见 `detach_user_from_fs_shares`）
         logger.info("[fs_acl] 删除部门 %s：清团队空间授权 %s 条", did, removed)
-        await invalidate_acl_snapshot()
-    return {"removed_dept_grants": removed}
+    return {"removed_dept_grants": removed, "acl_changed": bool(removed)}
 
 
 async def detach_role_from_fs_shares(db: AsyncSession, role_id: int) -> dict[str, int]:
@@ -403,6 +410,6 @@ async def detach_role_from_fs_shares(db: AsyncSession, role_id: int) -> dict[str
         )
     )
     if removed:
+        # 提交后由调用方 `invalidate_acl_snapshot()`（原因见 `detach_user_from_fs_shares`）
         logger.info("[fs_acl] 删除角色 %s：清团队空间授权 %s 条", rid, removed)
-        await invalidate_acl_snapshot()
-    return {"removed_role_grants": removed}
+    return {"removed_role_grants": removed, "acl_changed": bool(removed)}

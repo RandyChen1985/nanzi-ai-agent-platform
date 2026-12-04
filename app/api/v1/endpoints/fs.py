@@ -419,7 +419,8 @@ def _is_team_trash_path(path: str | None) -> bool:
         return False
     relative = os.path.relpath(canonical_fs_path(path), canonical_fs_path(get_team_root()))
     parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
-    return len(parts) >= 2 and parts[1] == TRASH_DIR_NAME
+    # 大小写不敏感：`.TRASH` 与 `.trash` 在 macOS / Windows 上是同一个目录
+    return len(parts) >= 2 and parts[1].casefold() == TRASH_DIR_NAME.casefold()
 
 
 def _is_any_trash_path(path: str, user_info: Dict[str, Any] | None = None) -> bool:
@@ -1221,7 +1222,45 @@ def _resolve_fs_file_path(
             )
         raise HTTPException(status_code=404, detail="文件不存在。")
 
+    _assert_workspace_symlink_contained(safe_path)
     return safe_path
+
+
+def _assert_workspace_symlink_contained(path: str) -> None:
+    """用户工作区里的软链不能把「预览 / 下载 / 写入」引到 `data/` 之外。
+
+    判定层（`is_path_allowed`）比的是**逻辑路径前缀**，而真正打开文件时内核会跟随软链。
+    用户在自己的工作区（`agent_workspaces/<key>/`，容器里就是 `/workspace`）里
+    `ln -s /proc/self/environ x.md`，再 `GET /fs/preview?path=<own>/x.md`，就能读到
+    API 进程能读的任意文件（`.env`、代码、`/proc/self/*`）——这是沙箱外逃。
+
+    只约束**用户可写的两片区域**（`agent_workspaces/` 与团队空间）：
+    `data/docs/platform -> 仓库根` 这类**运维**放的软链是代码明写支持的能力
+    （见 `fs_access.get_public_path_prefixes`），全量套 `_assert_no_symlink_escape`
+    会把平台公共文档一起打死，所以这里只比「realpath 仍落在 data 根内」。
+    """
+    try:
+        real = os.path.realpath(path)
+        data_base = os.path.realpath(get_data_base_dir())
+    except OSError:
+        return
+    logical = os.path.normpath(path)
+    workspaces_root = _workspaces_root_realpath()
+    in_user_scope = (
+        logical.startswith(workspaces_root + os.sep)
+        or os.path.realpath(os.path.dirname(logical) or logical).startswith(
+            workspaces_root + os.sep
+        )
+        or is_team_fs_path(logical)
+    )
+    if not in_user_scope:
+        return
+    if real == data_base or real.startswith(data_base + os.sep):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail="安全越权拦截：该条目是指向平台数据目录之外的符号链接，已拒绝访问。",
+    )
 
 
 @router.get(
@@ -1438,6 +1477,7 @@ async def copy_to_team_space(
         raise HTTPException(status_code=403, detail="不能复制到团队空间的回收站或历史副本目录。")
 
     source_name = os.path.basename(source_norm)
+    _assert_not_reserved_team_entry_name(target_dir, source_name)
     is_dir = os.path.isdir(source_norm)
     max_bytes = _workspace_upload_max_bytes()
 
@@ -1557,6 +1597,14 @@ def _require_team_version_target(
         raise HTTPException(
             status_code=400, detail="只有团队空间内的文件才有历史版本。"
         )
+    # 历史副本是按**路径字符串**镜像存放的：文件被移动 / 改名 / 删除后，旧路径下的
+    # `.versions/...` 仍在，而授权是挂在目录上的。不校验「文件还在」的话，只被授权
+    # 旧目录的成员可以从旧路径继续读到那份正文（当前正文他其实已经无权看），
+    # 删除后的正文也能从历史里读到——绕过了回收站「只有 owner/admin 能还原」的语义。
+    if not os.path.isfile(normalized):
+        raise HTTPException(
+            status_code=404, detail="文件不存在（已移动、改名或删除），无法查看历史版本。"
+        )
     permission = team_path_permission(normalized, user_info)
     if need_write:
         if permission != "write":
@@ -1625,7 +1673,9 @@ async def preview_file_version(
     try:
         # 大小上限交给 `read_file_version` 在**读之前**判：历史副本是原文件的完整拷贝，
         # 先整读再比大小等于让一次预览把整个文件吃进内存。
-        payload = _read(normalized, version_id, max_bytes=MAX_WRITE_BYTES)
+        payload = await run_in_threadpool(
+            _read, normalized, version_id, max_bytes=MAX_WRITE_BYTES
+        )
     except VersionTooLargeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except VersionNotFoundError as exc:
@@ -1669,7 +1719,7 @@ async def restore_file_version(
 
     normalized = _require_team_version_target(body.path, user_info, need_write=True)
     try:
-        result = _restore(normalized, body.version_id)
+        result = await run_in_threadpool(_restore, normalized, body.version_id)
     except VersionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except VersionsIOError as exc:
@@ -1936,6 +1986,26 @@ def _assert_not_team_versions_path(path: str) -> None:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
+def _assert_not_reserved_team_entry_name(parent: str, name: str | None) -> None:
+    """团队目录里禁止落成与保留目录同名的条目（`.versions` / `.trash`）。
+
+    只对团队目标生效：私有工作区里叫 `.versions` 的文件只是个被列表隐藏的普通文件，
+    不值得为它改全局命名规则。而团队空间里同名**文件**会把该空间的覆盖写历史整体打死
+    （见 upload 端点里的说明），同名**目录**则会顶掉回收站/历史目录本身。
+    """
+    if not is_team_fs_path(parent):
+        return
+    from app.utils.fs_access import TEAM_TRASH_DIR_NAME
+    from app.utils.fs_versions import TEAM_VERSIONS_DIR_NAME
+
+    normalized = str(name or "").strip().casefold()
+    if normalized in {TEAM_TRASH_DIR_NAME.casefold(), TEAM_VERSIONS_DIR_NAME.casefold()}:
+        raise HTTPException(
+            status_code=400,
+            detail=f"「{name}」是团队空间的保留名称（回收站 / 历史副本），不能用作文件名。",
+        )
+
+
 def _resolve_writable_dir_path(path: str, user_info: Dict[str, Any]) -> str:
     """解析目标容器目录的可写真实路径（upload / extract / move target_dir 专用）。
 
@@ -2126,7 +2196,9 @@ def _is_protected_root_entry(norm_path: str, user_info: Dict[str, Any]) -> bool:
     # 允许删除/重命名等于把回滚能力一起删掉（且模型完全可能"清理目录"时顺手删它）。
     from app.utils.fs_versions import is_versions_path
 
-    if is_versions_path(norm_path):
+    # 只保护**目录**：误建成同名普通文件时（upload / 复制的历史遗留）必须允许删除，
+    # 否则该空间的覆盖写会永久 500 且谁都没法清理。
+    if is_versions_path(norm_path) and os.path.isdir(norm_path):
         return True
 
     private_root = get_user_private_workspace_root(user_info)
@@ -2836,6 +2908,11 @@ async def upload_to_workspace(
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext in FORBIDDEN_UPLOAD_EXTENSIONS:
         raise HTTPException(status_code=403, detail=f"禁止上传该类型文件: {ext}")
+    # 团队目录里不能出现与保留目录**同名**的普通文件：`.versions` 一旦是个文件，
+    # 该空间之后每一次覆盖写都会在 `os.makedirs(versions_root)` 上抛 FileExistsError
+    # （fail-closed → 全部 500），而 `.versions` 又被 `_is_protected_root_entry` 保护、
+    # 列表又因为点开头看不见，用户/manage 都删不掉，只能进机器 rm。
+    _assert_not_reserved_team_entry_name(parent, file.filename)
 
     max_bytes = _workspace_upload_max_bytes()
     original_name = os.path.basename(file.filename or "") or "upload"
@@ -3001,6 +3078,13 @@ async def extract_fs_archive(
         assert_path_writable(os.path.realpath(target_dir), user_info)
 
     max_total_bytes, max_entries = extract_limits_from_settings()
+    # 团队空间：目标目录本身已经拦过 `.versions` / `.trash`，但**成员名**同样是一条写路径
+    # （`subdir` 留空时成员直接落在空间根）。不拦住的话，一个成员名写成
+    # `.versions/docs/a.md.20991231-235959` 的包就能伪造「未来时间戳」的历史副本——
+    # 判定层那套「`.versions` 只由备份模块写」的承诺会被整包绕过。
+    blocked_first_segments = (
+        (".versions", TEAM_TRASH_DIR_NAME) if is_team_fs_path(target_dir) else ()
+    )
     try:
         # 解压是同步 IO：丢线程池，避免大包把事件循环堵住
         result = await run_in_threadpool(
@@ -3010,6 +3094,7 @@ async def extract_fs_archive(
             body.subdir,
             max_total_bytes=max_total_bytes,
             max_entries=max_entries,
+            blocked_first_segments=blocked_first_segments,
         )
     except ArchiveExtractError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

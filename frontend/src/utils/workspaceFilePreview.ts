@@ -121,7 +121,15 @@ export function buildGeneratedWorkspaceFilename(
  */
 export function shouldAttachWorkspaceSourcePath(path: string, _name: string): boolean {
   const normalized = path.replace(/\\/g, '/')
-  return normalized.includes('/agent_workspaces/') || normalized.startsWith('/workspace') || normalized.startsWith('workspace/')
+  if (normalized.includes('/agent_workspaces/') || normalized.startsWith('/workspace') || normalized.startsWith('workspace/')) {
+    return true
+  }
+  // 团队空间里的文件同样是「有源文件」：不带上 sourcePath，画布的「保存」按钮根本
+  // 不出现（`canSaveWorkspaceFile` 依赖它），分享也被置灰成「请先保存到工作区」——
+  // 而团队「可编辑」正是本次功能的核心能力（覆盖写 + `.versions` 历史就是为它做的）。
+  // 只读成员在这里也会带上：保存时后端会按 ACL 返回 403 并给出可读文案，
+  // 比「按钮凭空消失、用户不知道发生了什么」要好。
+  return /(^|\/)data\/team\/[^/]+\//.test(normalized)
 }
 
 export function buildWorkspaceCanvasPayload(path: string, name: string) {

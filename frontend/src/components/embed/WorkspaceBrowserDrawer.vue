@@ -358,6 +358,10 @@ const migrateLegacyRecentFilesIfNeeded = async () => {
 
 const trackRecentFile = (item: { path: string; name: string; mtime?: number }) => {
   if (item.path.includes('/.trash/')) return
+  // 团队文件不进「最近文件」：这份记录只服务于「我的空间」面板，而该面板的面包屑根、
+  // 写权限、回收站语义全按个人工作区算。一条 `…/team/<slug>/x.md` 记进来后点开，
+  // 会把个人面板整个导航到团队绝对路径（顺带把 slug 露在面包屑里）。
+  if (isTeamEntryPath(item.path)) return
   const next = [{ path: item.path, name: item.name, mtime: item.mtime || Date.now() / 1000 }, ...recentFiles.value.filter((r) => r.path !== item.path)]
   recentFiles.value = next.slice(0, MAX_RECENT)
   persistRecentFiles()
@@ -1173,7 +1177,13 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
       // 留着它就是同一份内容两个入口、还顺带把 slug 露给用户。判据与 `@` 文件选择器
       // 共用 `@/utils/workspaceTeamRoot`，两处口径不会分叉。
       const listed = Array.isArray(data.items) ? data.items : []
-      items.value = listed.filter((item: any) => !isTeamRootEntry(item))
+      // 只在**虚拟根**里摘掉 `team`：那里它是 `get_allowed_fs_roots()` 追加的内部根
+      // （名字不可读、点进去是一串 slug），而抽屉已经用「团队空间」tab 正经承载这块内容。
+      // 管理员浏览 `data` 根时列出来的 `team` 是**普通目录**，那是他排查违规空间数据的
+      // 唯一入口，摘掉等于把管理路径也一起藏了。
+      items.value = data.is_virtual_root
+        ? listed.filter((item: any) => !isTeamRootEntry(item))
+        : listed
       currentPathWritable.value = !!data.writable
       if (data.user_workspace_root) {
         userWorkspaceRoot.value = data.user_workspace_root
@@ -1233,6 +1243,11 @@ const loadTeamSpaces = async (force = false) => {
   } catch (error) {
     console.error('Failed to load team spaces:', error)
     teamSpaces.value = []
+    // 失败必须复位「已加载」标记：抽屉在 EmbedChat / AgentDebug 里是**常挂载**的
+    // （关闭只是 v-model 隐藏，组件不重建），不复位的话下一次 `loadTeamSpaces()`
+    // （非 force）会在第一行短路返回，列表永远是空、`showScopeTabs` 永远为假——
+    // 团队 tab 这一整行就再也不会出现，只能刷新整个页面。
+    teamSpacesLoaded.value = false
     showToast('团队空间列表加载失败', 'error')
   } finally {
     teamLoadingSpaces.value = false
@@ -1255,8 +1270,16 @@ const switchScope = async (tab: 'mine' | 'team') => {
   // `scopeTab` 还停在 'team'，「我的空间」面板被 v-show 藏起来又没有 tab 可点，
   // 用户就被困在一个只剩「你还没有可访问的团队空间」的面板里，只能关抽屉重开。
   if (!teamSpaces.value.length) {
+    // 只改 `scopeTab` 不够：`activeTeamSpaceId` / `teamRef` / `teamItems` 会原样留着，
+    // 等列表恢复后再进团队 tab，就会落在「没有空间名的面包屑 + 上一轮的条目」这种
+    // 半残状态（`activeTeamSpace` 为 null 但 `teamInSpace` 为 true）。
+    backToSpaceList()
     scopeTab.value = 'mine'
     return
+  }
+  // 当前所在空间已不在列表里（被删除 / 收回授权）：同样回到空间列表，别停在失效空间里
+  if (teamInSpace.value && !activeTeamSpace.value) {
+    backToSpaceList()
   }
   if (teamInSpace.value && activeTeamSpace.value) {
     await loadTeamDir(teamRef.value || `team/${activeTeamSpaceId.value}`)
@@ -1473,6 +1496,14 @@ const openTeamSpace = async (space: TeamSpace) => {
   activeTeamSpaceId.value = space.id
   await loadTeamDir(`team/${space.id}`)
 }
+
+/** 绝对路径是否落在团队空间内（`<data>/team/<slug>/...`）。
+ *
+ * 只用于「最近文件」这类**展示层**判定：这里拿不到后端 `team_space_id`（历史记录里
+ * 只有 path），用路径段判断足够——团队根是 `data/team`，不会有别的目录与之同名冲突
+ * 到影响体验的程度。
+ */
+const isTeamEntryPath = (path: string) => Boolean(path) && /(^|\/)team\//.test(path)
 
 /** 回到空间列表（多空间时才有意义；单空间也保留这个出口，避免以后加了空间找不到列表）。 */
 const backToSpaceList = () => {
