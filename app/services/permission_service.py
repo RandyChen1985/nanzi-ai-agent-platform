@@ -2225,6 +2225,12 @@ class PermissionService:
         await _delete_keys_in_chunks(
             redis, (f"auth:api_key:{h}" for h in set(hashes.values()))
         )
+        try:
+            from app.services.fs_share_access import invalidate_user_acl_snapshots
+
+            await invalidate_user_acl_snapshots(unique_ids)
+        except Exception as ex:
+            logger.warning(f"Failed to invalidate team fs acl snapshots in bulk: {ex}")
 
     async def _invalidate_user_cache(self, user_id: int):
         redis = await self._get_redis()
@@ -2256,6 +2262,12 @@ class PermissionService:
             clear_forbidden_skill_cache()
         except Exception as ex:
             logger.warning(f"Failed to clear forbidden skill cache: {ex}")
+        try:
+            from app.services.fs_share_access import invalidate_user_acl_snapshots
+
+            await invalidate_user_acl_snapshots([user_id])
+        except Exception as ex:
+            logger.warning(f"Failed to invalidate team fs acl snapshot for user {user_id}: {ex}")
         try:
             from app.services.auth_service import AuthService
             # 只失效认证缓存（角色/权限变更立即生效），**不吊销会话**：这里服务的是

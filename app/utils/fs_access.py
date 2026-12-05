@@ -360,23 +360,26 @@ def is_runtime_path_allowed(
     if is_forbidden_platform_skill_path(normalized, user_info):
         return False
     # 团队空间：必须在下面的通用授权根循环之前收口，否则团队根会放行整片 `data/team`。
-    #
-    # 这里**刻意不复用** `is_team_path_allowed()` 的「可列出」口径：那个函数为了让
-    # 「只授权了子目录」的成员能点进空间，会放行团队根、空间根以及授权前缀的祖先目录。
-    # 对原生文件工具（Read/Glob/Grep）这等于把递归入口交出去——Glob/Grep 只校验一次
-    # 根路径，之后由原生实现整片遍历，从团队根一路 grep 就能读到所有空间。
-    # 原生工具只认「这条路径本身被授权覆盖」：`_team_permission` 非 None。
-    if is_team_fs_path(normalized):
-        # 平台管理员：与 HTTP 侧同口径（`is_team_path_allowed` / `is_path_writable`
-        # 都有 admin 分支）。缺这一条会出现「管理员在网页里能读写、让 Agent 去做同样
-        # 的事却被拒」——两边口径相反，而 `list_accessible_directories` 已经把管理员
-        # 能看到的空间标成可读写，模型会照着去写，然后一头撞上 403。
+    # 必须直接用 `_is_path_within_root(normalized, get_team_root())`，严禁调用会走
+    # `normalize_under_base` 别名重写的 `is_team_fs_path`（否则他方团队空间下的
+    # `agent_workspaces/` 子目录会被重映射从而跳过团队 ACL 并落入下方通用根放行）。
+    team_root = os.path.realpath(get_team_root())
+    if _is_path_within_root(normalized, team_root):
+        from app.utils.fs_versions import is_versions_path
+
+        # `.versions` 历史副本对 AI 读侧一律拒绝，admin / owner 也不例外
+        if is_versions_path(normalized):
+            return False
+        # 团队总根 `data/team` 本身不作为运行时扫描/读入口，避免递归跨空间泄漏
+        if normalized == team_root:
+            return False
         if is_fs_admin(user_info):
             return True
         return _team_permission(normalized, user_info) is not None
     return any(
         _is_path_within_root(normalized, os.path.realpath(root))
         for root in get_allowed_fs_roots(user_info)
+        if os.path.realpath(root) != team_root
     )
 
 
@@ -389,16 +392,24 @@ def is_runtime_path_writable(
     - 本人私有工作区：可写；
     - 团队空间：只有该路径本身被**写**授权覆盖才可写（走 `_team_permission`，
       因此「根上 write + 深层 read」的收窄语义在这里同样成立；祖先目录不可写）；
-    - 历史副本目录 `.versions`：一律不可写（历史只由备份模块生成，见 `fs_versions`）；
+    - 历史副本目录 `.versions` 与回收站 `.trash` 及团队总根 `data/team`：一律不可写；
     - 其余一律不可写（公共目录、他人工作区、data 根）。
     """
     if not path:
         return False
     normalized = _canonical_runtime_path(path)
-    if is_team_fs_path(normalized):
+    team_root = os.path.realpath(get_team_root())
+    if _is_path_within_root(normalized, team_root):
         from app.utils.fs_versions import is_versions_path
 
+        if normalized == team_root:
+            return False
         if is_versions_path(normalized):
+            return False
+        rel_from_team = os.path.relpath(normalized, team_root)
+        parts = [p for p in rel_from_team.split(os.sep) if p and p != "."]
+        # `data/team/<slug>/.trash`（含其下任意路径）禁止 AI 直接写入或篡改
+        if len(parts) >= 2 and _is_team_trash_rel("/".join(parts[1:])):
             return False
         if is_fs_admin(user_info):
             # 与 HTTP 侧 `is_path_writable()` 的 admin 分支对齐（见 is_runtime_path_allowed）
@@ -640,13 +651,18 @@ def _team_permission(path: str, user_info: dict[str, Any] | None) -> str | None:
     那样根上的 write 永远无法在更深目录用 read 收窄，"归档后只许看"的场景就没法配。
     """
     from app.services.fs_share_policy import effective_permission
+    from app.utils.fs_versions import is_versions_path
 
+    # `.versions` 必须在 owner 分支之前收口：历史副本只由备份模块生成，且只能经
+    # `/fs/versions` 三个受控接口查看，任何角色（含所有者与管理员）都不允许直读直写。
+    if is_versions_path(path):
+        return None
     hit = split_team_path(path, user_info)
     if not hit:
         return None
     space_id, rel = hit
     entry = _team_spaces_acl(user_info).get(space_id) or {}
-    # 所有者恒可读写，不受任何目录授权影响：
+    # 所有者恒可读写（.versions 已在上方拒绝），不受任何目录授权影响：
     # 否则「把 /归档 授权给财务部只读」而所有者恰好在财务部时，他会在自己的空间里被降级成只读，
     # 一次误授权就能把空间锁死，只能进数据库救。
     if entry.get("owner"):
@@ -656,21 +672,10 @@ def _team_permission(path: str, user_info: dict[str, Any] | None) -> str | None:
     # `.../team/<slug>/.trash` 就能列出、预览甚至下载别人删掉的文件。
     if _is_team_trash_rel(rel):
         return None
-    # `.versions`（覆盖写的历史副本）与 `.trash` 一样在**判定层**收口，而不只是在写入口：
-    # 否则 `is_team_path_writable()` 对它会说 True、`is_path_writable()` 说 False——
-    # 同一个路径两个「可写」函数给出相反答案，任何接口拿前者当写门槛就能写穿历史；
-    # 读侧也一并拒绝，历史只能经 `/fs/versions` 这三个受控接口查看。
-    from app.utils.fs_versions import is_versions_path
-
-    if is_versions_path(path):
-        return None
     try:
         return effective_permission(entry.get("prefixes") or {}, rel)
     except ValueError:
-        # 目录层级过深（rel 超过 `MAX_REL_PATH_LENGTH` = 512）时 `normalize_rel_path`
-        # 会抛 ValueError。这个上限本是**写入**时的列宽护栏，不该让读取/判定变成 500：
-        # 超长路径按「无权限」处理（fail-closed），并在日志里留痕便于排查。
-        logger.warning("[fs_acl] 团队路径过深，按无权限处理: %.120s", path)
+        logger.warning("[fs_acl] 团队路径非法，按无权限处理: %.120s", path)
         return None
 
 
@@ -705,6 +710,10 @@ def is_team_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
     注意：**读写内容**的判定不走这里——原生文件工具用 `is_runtime_path_allowed`（严格按
     `_team_permission`），写权限仍只看 `is_team_path_writable`（`== "write"`）。
     """
+    from app.utils.fs_versions import is_versions_path
+
+    if is_versions_path(path):
+        return False
     if is_fs_admin(user_info):
         return True
     normalized = normalize_fs_path(path)
@@ -724,7 +733,7 @@ def is_team_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
         return False
     if _team_permission(normalized, user_info) is not None:
         return True
-    # 所有者恒可读写整空间，其祖先目录自然也放行
+    # 所有者恒可读写整空间，其祖先目录自然也放行（.versions 已在顶部拒绝）
     if entry.get("owner"):
         return True
     return _granted_prefix_ancestor(entry.get("prefixes") or {}, rel)
@@ -736,6 +745,10 @@ def team_path_permission(path: str, user_info: dict[str, Any] | None) -> str | N
     与 `is_team_path_allowed()`（可进入语义，祖先目录也放行）刻意分开：列表项徽标
     用这个函数，否则「只授权 /docs」的成员会看到父目录标成只读，点进去却发现文件读不到。
     """
+    from app.utils.fs_versions import is_versions_path
+
+    if is_versions_path(path):
+        return None
     if is_fs_admin(user_info):
         return "write"
     normalized = normalize_fs_path(path)
@@ -745,6 +758,10 @@ def team_path_permission(path: str, user_info: dict[str, Any] | None) -> str | N
 
 
 def is_team_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
+    from app.utils.fs_versions import is_versions_path
+
+    if is_versions_path(path):
+        return False
     if is_fs_admin(user_info):
         return True
     return _team_permission(path, user_info) == "write"
@@ -755,6 +772,11 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
     under_base = normalize_under_base(path, data_base)
     if is_public_runtime_help_path(path):
         return True
+    if VERSIONS_DIR_SEGMENT in str(path or "").casefold():
+        from app.utils.fs_versions import is_versions_path
+
+        if is_versions_path(path):
+            return False
     if is_fs_admin(user_info):
         if under_base:
             return True
@@ -778,19 +800,13 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
             if normalized == root or normalized.startswith(root + os.sep):
                 return True
 
-    # 2. 检查逻辑挂载路径（支持公共目录如 data/docs 下软链接至平台根目录官方文档）
+    # 2. 检查逻辑挂载路径（仅支持只读公共目录如 data/docs 下运维软链至平台官方文档；
+    #    严禁将用户可写的 private_root 纳入逻辑白名单，否则用户在沙箱内建 `ln -s /app/.env ...`
+    #    会经逻辑前缀放行，导致任意宿主机文件读取与目录枚举）
     if under_base:
         if is_other_user_workspace_path(under_base, user_info):
             return False
-        # 两套口径都要试：`under_base` 是逻辑路径（保留"公共目录里挂软链"的支持），
-        # `canonical` 是解引用后的真实路径（data 根自身是软链时授权根就是真实路径）。
-        # 只留后者会把「data/docs 下的软链」整片判成无权访问；只留前者则在软链部署下全挂。
-        # 前缀集合本身也是双口径的，两边分别匹配即可，不需要 alias 进授权根列表
-        # （那会让虚拟根把同一物理目录列两遍）。
         prefixes = get_public_path_prefixes()
-        private_root = get_user_private_workspace_root(user_info)
-        if private_root:
-            prefixes.append(private_root)
         for candidate in (under_base, canonical_fs_path(under_base)):
             for root in prefixes:
                 if candidate == root or candidate.startswith(root + os.sep):

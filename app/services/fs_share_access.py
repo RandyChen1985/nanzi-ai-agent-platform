@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Iterable
 
 from sqlalchemy import delete, select, update
@@ -18,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.orm import AsyncSessionLocal
 from app.core.redis import get_redis
-from app.models.department import Department, UserDepartment
+from app.models.department import DEPARTMENT_STATUS_ENABLED, Department, UserDepartment
 from app.models.fs_share import (
     PERMISSION_WRITE,
     SPACE_STATUS_ENABLED,
@@ -79,34 +80,63 @@ def _user_id_of(user_info: dict[str, Any] | None) -> int | None:
     if raw in (None, ""):
         raw = user_info.get("id")
     try:
-        return int(raw)
+        uid = int(raw)
     except (TypeError, ValueError):
         return None
+    # user_id <= 0 绝不合法（且 0 被用作无主空间 owner_user_id=0 占位符，必须拒绝防碰撞）
+    return uid if uid > 0 else None
 
 
 async def _load_identity(db: AsyncSession, user_id: int) -> tuple[list[str], dict[int, str], set[int]]:
-    """返回 (用户所属部门的物化路径, 部门 id→path, 角色 id 集合)。"""
+    """返回 (用户所属启用部门的物化路径, 用户直属启用部门 id→path, 角色 id 集合)。"""
     rows = (
         await db.execute(
             select(Department.id, Department.path)
             .join(UserDepartment, UserDepartment.dept_id == Department.id)
-            .where(UserDepartment.user_id == user_id)
+            .where(
+                UserDepartment.user_id == user_id,
+                Department.status == DEPARTMENT_STATUS_ENABLED,
+            )
         )
     ).all()
-    dept_path_by_id = {int(dept_id): str(path or "") for dept_id, path in rows}
-    dept_paths = [path for path in dept_path_by_id.values() if path]
-
-    # 组织树脏数据可观测性：两个部门共用同一条物化路径时，按 path 前缀匹配的部门授权
-    # 会在它们之间**互相命中**（授权给人事部等于同时授权给财务部）。判定层无法区分
-    # 「谁是谁」（它只看 path），只能靠数据修复；但绝不能静默越权——这里明确告警，
-    # 让运维能在日志里发现，并用 `scripts/repair_fs_share_data.py` 体检。
-    _warn_on_duplicate_dept_paths(dept_path_by_id)
+    user_dept_path_by_id = {int(dept_id): str(path or "") for dept_id, path in rows}
+    dept_paths = [path for path in user_dept_path_by_id.values() if path]
 
     role_rows = (
         await db.execute(select(UserRoleRelation.role_id).where(UserRoleRelation.user_id == user_id))
     ).all()
     role_ids = {int(role_id) for (role_id,) in role_rows}
-    return dept_paths, dept_path_by_id, role_ids
+    return dept_paths, user_dept_path_by_id, role_ids
+
+
+async def _load_granted_dept_paths(
+    db: AsyncSession,
+    grants: Iterable[FsShareGrant],
+) -> dict[int, str]:
+    """批量加载授权规则涉及的启用部门 `id → path` 映射（供含下级部门匹配）。
+
+    此前 `_load_identity` 仅返回当前用户直属部门的 id→path，导致授权给父部门且
+    `include_children=True` 时，子部门成员查不到父部门 path 而 100% 匹配失败。
+    """
+    dept_ids = {
+        int(grant.target_id)
+        for grant in grants
+        if grant.target_type == TARGET_DEPT and int(grant.target_id or 0) > 0
+    }
+    if not dept_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(Department.id, Department.path).where(
+                Department.id.in_(list(dept_ids)),
+                Department.status == DEPARTMENT_STATUS_ENABLED,
+            )
+        )
+    ).all()
+    dept_path_by_id = {int(dept_id): str(path or "") for dept_id, path in rows}
+    # 组织树脏数据可观测性：对全量授权目标部门检测重复物化路径
+    _warn_on_duplicate_dept_paths(dept_path_by_id)
+    return dept_path_by_id
 
 
 #: 已告警过的重复路径集合：快照每个用户都要构建，不去重会按用户数刷日志。
@@ -149,11 +179,16 @@ async def build_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None)
         await db.execute(select(FsShareGrant).where(FsShareGrant.space_id.in_(list(space_by_id))))
     ).scalars().all()
 
-    dept_paths, dept_path_by_id, role_ids = await _load_identity(db, user_id)
+    dept_paths, user_dept_path_by_id, role_ids = await _load_identity(db, user_id)
+    user_dept_ids = set(user_dept_path_by_id.keys())
+    granted_dept_path_by_id = await _load_granted_dept_paths(db, grants)
+    dept_path_by_id = {**user_dept_path_by_id, **granted_dept_path_by_id}
+    _warn_on_duplicate_dept_paths(dept_path_by_id)
 
     snapshot: dict[str, Any] = {"spaces": {}}
     for space in spaces:
-        own = int(space.owner_user_id or 0) == user_id
+        owner_id = int(space.owner_user_id or 0)
+        own = owner_id > 0 and owner_id == user_id
         space_grants = [
             {
                 "rel_path": grant.rel_path,
@@ -172,6 +207,7 @@ async def build_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None)
                 dept_paths=dept_paths,
                 dept_path_by_id=dept_path_by_id,
                 role_ids=role_ids,
+                user_dept_ids=user_dept_ids,
             )
         except ValueError:
             # 库里被人手工写入非法 rel_path（含 `..` 或超长）时，`normalize_rel_path` 会抛
@@ -260,16 +296,75 @@ async def invalidate_acl_snapshot(user_ids: Iterable[int | None] | None = None) 
         logger.warning("[fs_acl] invalidate failed", exc_info=True)
 
 
+async def invalidate_user_acl_snapshots(user_ids: Iterable[int | None] | None) -> None:
+    """精确作废指定用户当前版本的团队空间 ACL 缓存（不触发全局 INCR）。
+
+    用于用户 ↔ 部门、用户 ↔ 角色归属调整等仅影响已知 user_id 集合的变更，
+    既消除 60 秒撤权窗口，又不至于让全平台无关用户的快照一起雪崩。
+    """
+    uids = [uid for uid in (user_ids or []) if uid not in (None, "")]
+    if not uids:
+        return
+    try:
+        redis = await get_redis()
+    except Exception:
+        return
+    if redis is None:
+        return
+    try:
+        version = await current_acl_version(redis)
+        keys = [acl_cache_key(uid, version) for uid in uids]
+        await redis.delete(*keys)
+    except Exception:
+        logger.warning("[fs_acl] invalidate_user_acl_snapshots failed", exc_info=True)
+
+
 async def prime_acl_snapshot(user_info: dict[str, Any] | None) -> dict[str, Any]:
     """无请求上下文时（AI 工具调用）用：自己开一个 session 算快照。"""
     user_id = _user_id_of(user_info)
     if user_id is None:
         return {"spaces": {}}
+    version = await current_acl_version()
     async with AsyncSessionLocal() as session:
         snapshot = await load_acl_snapshot(session, user_info)
     if user_info is not None:
         user_info["fs_acl"] = snapshot
+        user_info["_fs_acl_version"] = version
+        user_info["_fs_acl_loaded_at"] = time.monotonic()
     return snapshot
+
+
+async def refresh_acl_snapshot_if_stale(
+    user_info: dict[str, Any] | None,
+    *,
+    max_age_seconds: float = 15.0,
+) -> dict[str, Any]:
+    """长会话 AI 工具判定前刷新快照：若版本号变更、尚未加载或超过本地短 TTL 则重拉。"""
+    if user_info is None:
+        return {"spaces": {}}
+    user_id = _user_id_of(user_info)
+    if user_id is None:
+        return {"spaces": {}}
+    existing = user_info.get("fs_acl")
+    has_snapshot = isinstance(existing, dict) and "spaces" in existing
+    try:
+        latest_version = await current_acl_version()
+    except Exception:
+        latest_version = None
+    loaded_version = user_info.get("_fs_acl_version")
+    loaded_at = user_info.get("_fs_acl_loaded_at")
+    age_expired = (
+        not isinstance(loaded_at, (int, float))
+        or (time.monotonic() - float(loaded_at)) >= max_age_seconds
+    )
+    version_changed = (
+        latest_version is not None
+        and loaded_version is not None
+        and int(latest_version) != int(loaded_version)
+    )
+    if has_snapshot and not version_changed and not age_expired:
+        return existing
+    return await prime_acl_snapshot(user_info)
 
 
 async def hydrate_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None) -> dict[str, Any]:
