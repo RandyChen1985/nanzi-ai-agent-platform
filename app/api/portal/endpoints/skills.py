@@ -196,6 +196,50 @@ def validate_new_asset_path(skill_id: str, relative_path: str, asset_type: str) 
             raise HTTPException(status_code=400, detail="只允许新建可在线编辑的文本类文件")
     return target_path
 
+def _skill_display_path(skill_dir: str) -> str:
+    """技能目录的**前端展示路径**：短、可辨识、不暴露无关的主机绝对路径。
+
+    历史实现写死 ``f"data/skills/{skill_id}"``：平台与个人技能共用同一个元数据函数，
+    于是「我的技能」卡片也显示 ``data/skills/xxx``，而个人技能的真身在
+    ``<工作区根>/<user_key>/skills/xxx``——用户会以为两类技能在同一目录，发布确认框里
+    也会把"打包的是哪个目录"说错。
+
+    规则（按优先级，命中即返回）：
+
+    1. 平台数据根 ``/app/data`` 下 → 相对 ``/app``：容器内即
+       ``data/skills/<id>`` 与 ``data/agent_workspaces/<user_key>/skills/<id>``；
+    2. 用户工作区根下 → 相对其祖父目录：本地开发同样得到
+       ``data/agent_workspaces/<user_key>/skills/<id>``；
+    3. ``$HOME`` 下 → ``~/…``（本地开发时平台技能根 ``~/.agents/skills`` 走这条）；
+    4. 其它 → 原样返回绝对路径（宁可长，也不编一个看起来合理的假路径）。
+    """
+    try:
+        path = os.path.abspath(str(skill_dir or ""))
+    except Exception:  # noqa: BLE001
+        return str(skill_dir or "")
+
+    def _under(base: str) -> bool:
+        if not base:
+            return False
+        return path == base or path.startswith(base + os.sep)
+
+    if _under("/app/data"):
+        return os.path.relpath(path, "/app")
+    try:
+        from app.services.ai.runtime.agentscope.workspace import default_workspace_root
+
+        workspace_root = os.path.abspath(default_workspace_root())
+        if _under(workspace_root):
+            # 相对「data 目录」→ data/agent_workspaces/<user_key>/skills/<id>
+            return os.path.relpath(path, os.path.dirname(os.path.dirname(workspace_root)))
+    except Exception:  # noqa: BLE001 - 路径展示失败不能影响列表
+        pass
+    home = os.path.expanduser("~")
+    if home and _under(home):
+        return "~/" + os.path.relpath(path, home)
+    return path
+
+
 def parse_skill_metadata(skill_id: str, skill_md_path: str) -> dict:
     """读取技能元数据（列表/详情/资源范围共用），解析委托给唯一实现。
 
@@ -205,7 +249,8 @@ def parse_skill_metadata(skill_id: str, skill_md_path: str) -> dict:
     :func:`app.utils.skill_metadata.parse_skill_frontmatter`，只在其上补齐本页需要的字段
     与默认值语义：
 
-    * ``path``：前端展示用的相对路径；
+    * ``path``：前端展示用的路径，由技能目录真实位置反推（见 :func:`_skill_display_path`），
+      平台技能与个人技能因此显示各自不同的前缀；
     * ``name``：缺省回落技能 ID；``description``：缺省回落「暂无技能描述」；
     * ``enabled``：缺省 ``"true"``（字符串，与 frontmatter 原生形态一致，判定统一走
       :func:`app.utils.skill_metadata.is_skill_enabled`）。
@@ -219,7 +264,9 @@ def parse_skill_metadata(skill_id: str, skill_md_path: str) -> dict:
         "id": skill_id,
         "name": (meta.get("name") or skill_id),
         "description": (meta.get("description") or "").strip() or "暂无技能描述",
-        "path": f"data/skills/{skill_id}",
+        # 真实位置（平台技能库 / 个人工作区各自不同），由技能目录反推，见
+        # _skill_display_path 的规则说明。
+        "path": _skill_display_path(os.path.dirname(str(skill_md_path or "")) or skill_id),
         "enabled": str(meta.get("enabled", "true")),
         # 业务分组：单值，只服务技能工作台的页签与筛选（不参与权限、不进 AI 提示词）。
         # 平台与个人技能共用这一个解析函数，所以两边同时就有了。
@@ -732,13 +779,25 @@ async def get_skill_detail(
                 
         meta = parse_skill_metadata(skill_id, skill_md_path)
         file_tree = get_file_tree(skill_dir, skill_dir)
-        
+
+        # 详情里也要告诉用户「为什么页面上有、聊天里用不了」：被权限侧禁用的公共技能
+        # 列表页仍会返回（见列表端点的 forbidden 标记说明），详情页同样是只读展示。
+        try:
+            from app.services.ai.skills.policy import get_forbidden_skill_ids
+
+            forbidden = str(skill_id) in await get_forbidden_skill_ids()
+        except Exception:  # noqa: BLE001 - 权限查询失败不能阻断详情查看
+            forbidden = False
+
         return {
             "status": "success",
             "data": {
                 "id": skill_id,
                 "name": meta.get("name", skill_id),
                 "description": meta.get("description", ""),
+                # 完整技能路径：详情抽屉要展示全文（卡片上那行是 truncate 的）
+                "path": meta.get("path", ""),
+                "forbidden": forbidden,
                 "skill_md_content": skill_md_content,
                 "file_tree": file_tree
             }
