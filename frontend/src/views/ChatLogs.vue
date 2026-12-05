@@ -1839,9 +1839,11 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div class="shrink-0 border-b border-gray-100 px-3 py-2">
+                  <!-- 搜索框统一用 type="search"：浏览器自带清空按钮，
+                       视觉由 style.css 里的 input[type=search] 规则统一兜底 -->
                   <input
                     v-model="roundPickerQuery"
-                    type="text"
+                    type="search"
                     placeholder="搜索轮次号或提问关键词，如「周报」「第 12 轮」"
                     class="w-full rounded-lg border border-gray-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:border-primary focus:bg-white"
                   />
