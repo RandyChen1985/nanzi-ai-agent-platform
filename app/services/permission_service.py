@@ -2165,6 +2165,17 @@ class PermissionService:
             except Exception as ex:  # noqa: BLE001
                 logger.warning("批量清除认证缓存失败（%s 个用户）: %s", len(uid_set), ex)
 
+        # 团队空间 ACL 快照必须**独立于 API Key 缓存**清理：原先它被写在
+        # `_delete_auth_api_key_caches` 里，既会在「这批用户没有 API Key」时被提前
+        # return 跳过，也引用了不存在的变量名。而批量入口（角色成员增删、按角色批量
+        # 授权）恰恰是撤权的主路径，漏清等于撤权继续有 60 秒 TTL 窗口。
+        try:
+            from app.services.fs_share_access import invalidate_user_acl_snapshots
+
+            await invalidate_user_acl_snapshots(sorted(uid_set))
+        except Exception as ex:  # noqa: BLE001
+            logger.warning("批量清除团队空间 ACL 快照失败（%s 个用户）: %s", len(uid_set), ex)
+
         # 技能禁用是**进程内**缓存，整批清一次就够：原来每个用户清一遍，
         # 1000 人就是 1000 次无意义的空调用。
         try:
@@ -2218,7 +2229,11 @@ class PermissionService:
             await _delete_keys_in_chunks(redis, targets)
 
     async def _delete_auth_api_key_caches(self, redis, uid_set: set) -> None:
-        """清真实 API Key 的认证缓存（``auth:api_key:{hash}``）。"""
+        """清真实 API Key 的认证缓存（``auth:api_key:{hash}``）。
+
+        团队空间 ACL 快照**不在这里**清：本函数在没有 API Key 时会提前返回，
+        而 ACL 失效与 API Key 是否存在无关（见 ``_invalidate_user_caches_bulk``）。
+        """
         hashes = await self._fetch_api_key_hashes(uid_set)
         if not hashes:
             return
@@ -2256,6 +2271,12 @@ class PermissionService:
             clear_forbidden_skill_cache()
         except Exception as ex:
             logger.warning(f"Failed to clear forbidden skill cache: {ex}")
+        try:
+            from app.services.fs_share_access import invalidate_user_acl_snapshots
+
+            await invalidate_user_acl_snapshots([user_id])
+        except Exception as ex:
+            logger.warning(f"Failed to invalidate team fs acl snapshot for user {user_id}: {ex}")
         try:
             from app.services.auth_service import AuthService
             # 只失效认证缓存（角色/权限变更立即生效），**不吊销会话**：这里服务的是

@@ -827,7 +827,7 @@
                 :is-system-protected="isSystemProtectedItem(item)"
                 :can-manage="canManageItem(item)"
                 :user-workspace-root="userWorkspaceRoot"
-                :allow-copy-to-workspace="isTeamReadonly(item)"
+                :allow-copy-to-workspace="isTeamItem(item)"
                 @open-dir="handleOpenDir"
                 @preview="handlePreview"
                 @download="handleDownload"
@@ -1005,7 +1005,7 @@
                   :is-system-protected="isSystemProtectedItem(item)"
                   :can-manage="canManageItem(item)"
                   :user-workspace-root="userWorkspaceRoot"
-                  :allow-copy-to-workspace="isTeamReadonly(item)"
+                  :allow-copy-to-workspace="isTeamItem(item)"
                   @open-dir="handleOpenDir"
                   @preview="handlePreview"
                   @download="handleDownload"
@@ -1144,7 +1144,7 @@
                 :is-system-protected="isSystemProtectedItem(item)"
                 :can-manage="canManageItem(item)"
                 :user-workspace-root="userWorkspaceRoot"
-                :allow-copy-to-workspace="isTeamReadonly(item)"
+                :allow-copy-to-workspace="isTeamItem(item)"
                 @open-dir="handleOpenDir"
                 @preview="handlePreview"
                 @download="handleDownload"
@@ -2539,6 +2539,15 @@ const isSystemProtectedItem = (item: FsItem) =>
 const isTeamEditable = (item: { my_permission?: string | null }) => item.my_permission === "write"
 /** 团队只读行：不可改名/删除/移动，但仍要能「复制到我的目录」。 */
 const isTeamReadonly = (item: { my_permission?: string | null }) => item.my_permission === "read"
+
+/**
+ * 团队条目（读写皆算）。`my_permission` 只有团队条目才下发，非团队为 null/undefined。
+ *
+ * 「复制到我的目录」的入口用它而不是 `isTeamReadonly`：只读成员拿走的唯一出路固然要给，
+ * 读写成员同样需要一份自己的副本（想在个人空间里改），而抽屉侧一直是不分读写一律给——
+ * 两处口径不一致时，同一个文件会出现「抽屉里有、页面上没有」的割裂。
+ */
+const isTeamItem = (item: { my_permission?: string | null }) => item.my_permission != null
 
 const canManageItem = (item: FsItem) => {
   if (inTrash.value || isVirtualRoot.value) return false
@@ -5743,26 +5752,69 @@ const isTypingTarget = (target: EventTarget | null): boolean => {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable
 }
 
+/**
+ * 有没有覆盖层压着文件列表。
+ *
+ * 覆盖层开着时全局快捷键必须整体让位：团队空间那几个浮层（授权抽屉、属性详情、
+ * 历史版本、复制目标选择、新建/改名空间的输入框）不写在这里时，`Delete` / `F2` /
+ * `Ctrl+A` 会直接作用到被盖住的底层勾选列表上——用户在抽屉里按 Delete 想删一行授权，
+ * 结果删掉的是文件。
+ *
+ * 注意 `InputModal` 只拦截 `Escape` / `Enter`（capture + stopPropagation），
+ * 焦点落在弹层的按钮或空白处时其余按键照样会冒泡到这里，所以它也必须算覆盖层。
+ */
+const hasBlockingOverlay = computed(() => Boolean(
+  dialog.value
+  || confirmAction.value
+  || dirActionDialog.value
+  || extractDialog.value
+  || shareTarget.value
+  || canvasVisible.value
+  || grantDrawerOpen.value
+  || versionDrawerOpen.value
+  || infoSpaceTarget.value
+  || teamCopyPicker.value
+  || createSpaceDialog.value
+  || renameSpaceTarget.value,
+))
+
 const onGlobalKeydown = (event: KeyboardEvent) => {
   if (event.key === "Escape") {
-    if (mobileAddSheetOpen.value || mobileFilterSheetOpen.value || mobileTreeSheetOpen.value) {
+    if (
+      mobileAddSheetOpen.value
+      || mobileFilterSheetOpen.value
+      || mobileTreeSheetOpen.value
+      || mobileMySheetOpen.value
+      || mobileTeamSheetOpen.value
+    ) {
       mobileAddSheetOpen.value = false
       mobileFilterSheetOpen.value = false
       mobileTreeSheetOpen.value = false
+      mobileMySheetOpen.value = false
+      mobileTeamSheetOpen.value = false
       return
     }
     if (contextMenu.value) {
       closeContextMenu()
       return
     }
-    if (!dialog.value && !confirmAction.value && !dirActionDialog.value && !extractDialog.value && !shareTarget.value) {
+    // 这两个浮层自己没监听 Escape（授权抽屉有），不在这里关掉就只能靠点关闭按钮
+    if (versionDrawerOpen.value) {
+      closeVersionDrawer()
+      return
+    }
+    if (infoSpaceTarget.value) {
+      closeSpaceInfo()
+      return
+    }
+    if (!hasBlockingOverlay.value) {
       clearSelection()
       clearTrashSelection()
     }
     return
   }
   if (isTypingTarget(event.target)) return
-  if (dialog.value || confirmAction.value || dirActionDialog.value || extractDialog.value || shareTarget.value || canvasVisible.value) {
+  if (hasBlockingOverlay.value) {
     return
   }
 

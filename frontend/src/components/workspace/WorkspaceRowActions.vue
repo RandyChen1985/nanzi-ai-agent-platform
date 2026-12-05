@@ -264,6 +264,78 @@ const menuStyle = computed(() => ({
   left: `${menuPos.value.left}px`,
 }))
 
+/**
+ * 菜单分组：先按组号稳定排序，再在组号变化处插分隔线。
+ *
+ * 用户反馈两轮：①「这些菜单能不能分组加一下分割线之类」——十来个动作平铺一排，
+ * 「下载」和「删除」紧挨着，误点代价不对等；② 分组后「删除」跑到了「复制到我的目录」
+ * 上面——因为「复制到我的目录」是**末尾兜底追加**的（团队/只读条目才补），
+ * 插线不重排就会留在最后。
+ *
+ * 所以这里必须**先稳定排序再插线**：只插线不重排，等于把「危险操作」夹在两组之间。
+ * 排序是稳定的（同组内保持构建逻辑的原顺序），并且用原始下标兜底比较，
+ * 不依赖引擎对 `sort` 稳定性的承诺。
+ */
+const MENU_GROUP: Record<string, number> = {
+  // 0 查看（不改数据）
+  'open-dir': 0,
+  preview: 0,
+  download: 0,
+  'download-zip': 0,
+  'file-versions': 0,
+  // 1 取出与引用（把内容搬走或建立外部引用）
+  'copy-to-workspace': 1,
+  'copy-and-share': 1,
+  'copy-to-team-space': 1,
+  'copy-path': 1,
+  'ask-ai': 1,
+  share: 1,
+  extract: 1,
+  mount: 1,
+  // 2 管理（改名字/位置/权限）
+  rename: 2,
+  move: 2,
+  'grant-directory': 2,
+  restore: 2,
+  'create-file': 2,
+  'create-dir': 2,
+  upload: 2,
+  // 3 危险（不可撤销）
+  delete: 3,
+  purge: 3,
+  'empty-trash': 3,
+  // 表头项（如「公共目录（管理员）」）只是说明文字，永远排最前
+  header: -1,
+}
+
+const groupOf = (key: string): number => MENU_GROUP[key] ?? 2
+
+const withGroupSeparators = (
+  list: ManageRowActionEntry[],
+): ManageRowActionEntry[] => {
+  // 1) 稳定排序：组号升序，同组保持原顺序（危险组因此永远落到最后一段）
+  const ordered = list
+    .map((entry, index) => ({ entry, index }))
+    .sort(
+      (a, b) =>
+        groupOf(a.entry.key) - groupOf(b.entry.key) || a.index - b.index,
+    )
+    .map(({ entry }) => entry)
+
+  // 2) 组号变化处插分隔线；缺项不会留下空线，表头后不重复画线
+  return ordered.map((entry, index) => {
+    // 显式判空：tsconfig 开了 noUncheckedIndexedAccess，`ordered[index - 1]` 可能为 undefined
+    const prev = index > 0 ? ordered[index - 1] : undefined
+    if (!prev) return { ...entry, separatorBefore: false }
+    // 表头项自带下边框，紧跟其后的第一项再加线就成双线
+    if (prev.key === 'header') return entry
+    const needs = groupOf(entry.key) > groupOf(prev.key)
+    return needs && !entry.separatorBefore
+      ? { ...entry, separatorBefore: true }
+      : entry
+  })
+}
+
 const entries = computed<ManageRowActionEntry[]>(() => {
   const target = {
     name: props.item.name,
@@ -341,7 +413,7 @@ const entries = computed<ManageRowActionEntry[]>(() => {
     result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "copy-to-workspace" })
   }
 
-  return result
+  return withGroupSeparators(result)
 })
 
 const updateMenuPosition = () => {

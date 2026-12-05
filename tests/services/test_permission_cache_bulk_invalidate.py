@@ -418,3 +418,50 @@ async def test_bulk_path_is_key_set_identical_to_single_path():
 
     # 两条路径删完后，残留的键也必须一致（证明没有「漏网」的键族）
     assert redis_single.store == redis_bulk.store
+
+
+# ---------------------------------------------------------------------------
+# 团队空间 ACL 快照：批量撤权不能漏
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hashes", [{}, {101: "h101", 102: "h102"}])
+async def test_bulk_invalidate_clears_team_acl_snapshot(fake_db_with_hashes, hashes):
+    """批量入口（角色成员增删 / 按角色批量授权）必须失效团队空间 ACL 快照。
+
+    回归：这行调用曾被塞进 ``_delete_auth_api_key_caches``，那里「本批没查到 API Key
+    就直接 return」，而且引用了不存在的变量名 ``unique_ids``（NameError 被
+    ``except`` 记成 warning 吞掉）。批量入口恰恰是撤权的主路径：漏清 = 从敏感角色
+    移除成员后，最长 60 秒（快照 TTL）仍能凭旧快照读写/删除团队文件。
+    """
+    redis = _FakeRedis()
+    db = fake_db_with_hashes(hashes)
+    service = PermissionService(db)
+    service._redis = redis
+
+    with patch(
+        "app.services.fs_share_access.invalidate_user_acl_snapshots", new=AsyncMock()
+    ) as invalidate:
+        await service.invalidate_cached_permissions_for_users([101, 102])
+
+    invalidate.assert_awaited_once()
+    assert sorted(invalidate.await_args.args[0]) == [101, 102]
+
+
+@pytest.mark.asyncio
+async def test_single_user_path_still_clears_team_acl_snapshot():
+    """单用户路径的 ACL 失效不能被批量改动带跑。"""
+    redis = _FakeRedis()
+    service = PermissionService(AsyncMock())
+    service._redis = redis
+
+    with patch(
+        "app.services.fs_share_access.invalidate_user_acl_snapshots", new=AsyncMock()
+    ) as invalidate, patch(
+        "app.services.ai.skills.policy.clear_forbidden_skill_cache", lambda: None
+    ):
+        await service.invalidate_cached_permissions_for_users([42])
+
+    invalidate.assert_awaited_once()
+    assert list(invalidate.await_args.args[0]) == [42]

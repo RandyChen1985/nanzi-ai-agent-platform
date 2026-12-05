@@ -71,6 +71,10 @@ _workspace_sandbox_refs: dict[str, str] = {}
 #: 未命中的工作区准备按 cache_key 单飞（见 :func:`_await_workspace_build`）：preflight
 #: 预热与构建段会打到同一个键上，同一份工作只该干一次。
 _workspace_inflight: dict[str, asyncio.Task[Any]] = {}
+#: 单飞表里正在跑的那次构建是否为惰性调用（cache_key -> lazy_sandbox）。
+#: 只有当 inflight 是「eager 真建容器」时，后到的 lazy 调用才走快速路径；
+#: 若 inflight 本身就是 lazy（如 preflight 预热），后到的 lazy 调用应直接单飞复用。
+_workspace_inflight_is_lazy: dict[str, bool] = {}
 #: 最近一次构建的分段测量（cache_key → :class:`WorkspacePrepareTrace`）。
 #: 只用于展示与日志，不参与任何判断。
 _workspace_prepare_traces: dict[str, "WorkspacePrepareTrace"] = {}
@@ -3392,7 +3396,8 @@ async def _acquire_docker_workspace(
                         await _close_workspace_safely(
                             stale_sandbox, reason="skill snapshot stale"
                         )
-                    stale = (None, stale_pairs)
+                    # 锁外只关闭关联会话的 local_ws，避免旧 sandbox 在建新容器后被二次关闭。
+                    stale = [_normalize_workspace_pair(p)[1] for p in stale_pairs]
                     workspace = None
         if workspace is not None and getattr(workspace, "is_alive", True) is not False:
             now = time.monotonic()
@@ -3404,7 +3409,13 @@ async def _acquire_docker_workspace(
                     logger.warning(
                         "[workspace] Docker 沙箱容器已不存在，逐出并重建: %s", cache_key
                     )
-                    stale = _drop_docker_workspace_entry_locked(cache_key)
+                    stale_sandbox, stale_pairs = _drop_docker_workspace_entry_locked(cache_key)
+                    # 在创建同名新容器前先关闭旧对象，防止锁外延迟关闭干扰新容器。
+                    if stale_sandbox is not None:
+                        await _close_workspace_safely(
+                            stale_sandbox, reason="container disappeared"
+                        )
+                    stale = [_normalize_workspace_pair(p)[1] for p in stale_pairs]
                     workspace = None
         if workspace is None or getattr(workspace, "is_alive", True) is False:
             workspace = await _policy_docker_workspace(
@@ -3435,14 +3446,13 @@ async def _acquire_docker_workspace(
             _docker_workspace_refcounts.get(cache_key, 0) + 1
         )
         _docker_workspace_last_used[cache_key] = time.monotonic()
+        # 无论新建还是复用，都在真实沙箱实例上记录缓存键，供非 lazy Bash 与脚本工具
+        # 执行期心跳和注册表实例复核使用。
+        workspace._platform_sandbox_cache_key = cache_key
 
-    if stale is not None:
-        stale_sandbox, stale_pairs = stale
+    if stale:
         closed_ids: set[int] = set()
-        to_close: list[Any] = [stale_sandbox]
-        for cached in stale_pairs:
-            to_close.extend(_normalize_workspace_pair(cached))
-        for item in to_close:
+        for item in stale:
             if item is None or id(item) in closed_ids:
                 continue
             closed_ids.add(id(item))
@@ -3651,7 +3661,8 @@ async def _acquire_k8s_workspace(
                         await _close_workspace_safely(
                             stale_sandbox, reason="skill snapshot stale"
                         )
-                    stale = (None, stale_pairs)
+                    # 锁外只关闭关联会话的 local_ws，绝不把旧 Pod 留到建完同名新 Pod 后再 close。
+                    stale = [_normalize_workspace_pair(p)[1] for p in stale_pairs]
                     workspace = None
         if workspace is not None and getattr(workspace, "is_alive", True) is not False:
             now = time.monotonic()
@@ -3664,7 +3675,14 @@ async def _acquire_k8s_workspace(
                         "[workspace] K8s 沙箱 Pod 已不存在或进入异常终态，逐出并重建: %s",
                         cache_key,
                     )
-                    stale = _drop_k8s_workspace_entry_locked(cache_key)
+                    stale_sandbox, stale_pairs = _drop_k8s_workspace_entry_locked(cache_key)
+                    # 必须在创建同名新 Pod 之前先关闭旧实例：K8sWorkspace.close() 按 pod_name
+                    # 删除，留到锁外会在新 Pod 建好后一刀把新 Pod 误删。
+                    if stale_sandbox is not None:
+                        await _close_workspace_safely(
+                            stale_sandbox, reason="k8s pod disappeared or unhealthy"
+                        )
+                    stale = [_normalize_workspace_pair(p)[1] for p in stale_pairs]
                     workspace = None
         if workspace is None or getattr(workspace, "is_alive", True) is False:
             workspace = await _policy_k8s_workspace(
@@ -3695,14 +3713,12 @@ async def _acquire_k8s_workspace(
             _k8s_workspace_refcounts.get(cache_key, 0) + 1
         )
         _k8s_workspace_last_used[cache_key] = time.monotonic()
+        # 同 Docker 侧：在真实沙箱实例上记录缓存键。
+        workspace._platform_sandbox_cache_key = cache_key
 
-    if stale is not None:
-        stale_sandbox, stale_pairs = stale
+    if stale:
         closed_ids: set[int] = set()
-        to_close: list[Any] = [stale_sandbox]
-        for cached in stale_pairs:
-            to_close.extend(_normalize_workspace_pair(cached))
-        for item in to_close:
+        for item in stale:
             if item is None or id(item) in closed_ids:
                 continue
             closed_ids.add(id(item))
@@ -3840,6 +3856,10 @@ async def reap_idle_k8s_workspaces(
             last_used = _k8s_workspace_last_used.get(cache_key)
             if last_used is None or current - last_used < idle_seconds:
                 continue
+            if _sandbox_has_active_exec(cache_key):
+                continue
+        if _sandbox_has_active_exec(cache_key):
+            continue
         if _k8s_workspace_refcounts.get(cache_key, 0) > 0 and (
             current - last_used
             < idle_seconds * DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER
@@ -4485,6 +4505,10 @@ async def reap_idle_docker_workspaces(
             last_used = _docker_workspace_last_used.get(cache_key)
             if last_used is None or current - last_used < idle_seconds:
                 continue
+            if _sandbox_has_active_exec(cache_key):
+                continue
+        if _sandbox_has_active_exec(cache_key):
+            continue
         if _docker_workspace_refcounts.get(cache_key, 0) > 0 and (
             current - last_used
             < idle_seconds * DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER
@@ -5637,6 +5661,8 @@ class LazySandboxWorkspaceProxy:
         skill_paths: list[str] | None,
         local_ws: Any | None = None,
         cache_key: str | None = None,
+        user_id: str | int | None = None,
+        conversation_id: str | None = None,
     ) -> None:
         self.policy = policy
         self.root = root
@@ -5644,8 +5670,11 @@ class LazySandboxWorkspaceProxy:
         self.skill_paths = skill_paths
         self.local_ws = local_ws
         self.cache_key = cache_key
+        self._user_id = str(user_id) if user_id is not None else None
+        self._conversation_id = str(conversation_id or "").strip() or None
         self._real_sandbox_ws: Any | None = None
         self._sandbox_cache_key: str | None = None
+        self._owns_sandbox_ref: bool = True
         self._lock = asyncio.Lock()
         self._platform_sandbox_policy = policy
         self._platform_execution_backend = policy
@@ -5655,6 +5684,29 @@ class LazySandboxWorkspaceProxy:
         if self._real_sandbox_ws is not None:
             return bool(getattr(self._real_sandbox_ws, "is_alive", True))
         return False
+
+    def _real_sandbox_still_valid(self) -> bool:
+        """检查已拉起的真实沙箱是否仍存活且仍是全局注册表中的当前实例。"""
+        ws = self._real_sandbox_ws
+        if ws is None or getattr(ws, "is_alive", True) is False:
+            return False
+        s_key = self._sandbox_cache_key
+        if s_key and _parse_sandbox_cache_key(s_key) is not None:
+            registered = (
+                _k8s_workspace_cache.get(s_key)
+                if str(s_key).endswith(f"::{SANDBOX_POLICY_K8S}")
+                else _docker_workspace_cache.get(s_key)
+            )
+            if registered is not ws:
+                return False
+        return True
+
+    def _invalidate_real_sandbox(self, expected_ws: Any | None = None) -> None:
+        """清空已被逐出或替换的旧沙箱引用，使同轮后续重试可重新拉起。"""
+        if expected_ws is None or self._real_sandbox_ws is expected_ws:
+            self._real_sandbox_ws = None
+            self._sandbox_cache_key = None
+            self._owns_sandbox_ref = True
 
     def refresh_skill_paths(self, skill_paths: list[str] | None) -> None:
         """在沙箱尚未真正拉起前同步最新技能列表，防止中间禁用/新增技能时仍按首轮旧列表启动。"""
@@ -5675,12 +5727,16 @@ class LazySandboxWorkspaceProxy:
         该 Bash 卡片下方；缺省时维持 preparation 节点（文件工具、agent 构建预检等
         非 Bash 触发的保持原行为）。
         """
-        if self._real_sandbox_ws is not None and getattr(self._real_sandbox_ws, "is_alive", True):
+        if self._real_sandbox_still_valid():
             return self._real_sandbox_ws
 
         async with self._lock:
-            if self._real_sandbox_ws is not None and getattr(self._real_sandbox_ws, "is_alive", True):
+            if self._real_sandbox_still_valid():
                 return self._real_sandbox_ws
+            # 若旧沙箱已被逐出或替换为新实例，先清掉陈旧引用再重新拉起。
+            self._real_sandbox_ws = None
+            self._sandbox_cache_key = None
+            self._owns_sandbox_ref = True
 
             # 解析用于 SSE 推流的 event_queue
             queue = event_queue
@@ -5751,10 +5807,43 @@ class LazySandboxWorkspaceProxy:
                 ws._platform_sandbox_policy = self.policy
                 ws._platform_execution_backend = self.policy
 
-                # 如果有工作区 cache_key，更新登记
+                # 如果有工作区 cache_key，仅在安全条件下更新槽位：
+                # 1. 槽位是本 proxy，或是另一个尚未拉起的 proxy → 接管为真实沙箱并登记 sandbox ref；
+                # 2. 槽位已被真实沙箱（或另一个已拉起的 proxy）占据且指向同一 s_key → 不覆写，
+                #    并退还刚才多加的 1 个 refcount，防止泄漏；
+                # 3. 槽位已被删除（如会话删除）→ 不写回，防止幽灵会话缓存复活。
                 if self.cache_key:
-                    _workspace_cache[self.cache_key] = (ws, self.local_ws)
-                    _workspace_sandbox_refs[self.cache_key] = s_key
+                    current_cached = _workspace_cache.get(self.cache_key)
+                    if current_cached is not None:
+                        cached_sandbox, _ = _normalize_workspace_pair(current_cached)
+                        is_unstarted_other_proxy = (
+                            isinstance(cached_sandbox, LazySandboxWorkspaceProxy)
+                            and getattr(cached_sandbox, "_real_sandbox_ws", None) is None
+                        )
+                        if cached_sandbox is self or is_unstarted_other_proxy:
+                            _workspace_cache[self.cache_key] = (ws, self.local_ws)
+                            _workspace_sandbox_refs[self.cache_key] = s_key
+                        elif (
+                            cached_sandbox is not None
+                            and _workspace_sandbox_refs.get(self.cache_key) == s_key
+                        ):
+                            self._owns_sandbox_ref = False
+                            await _release_sandbox_workspace(
+                                s_key,
+                                reason="LazySandboxWorkspaceProxy deduplicate concurrent eager ref",
+                            )
+
+                conv_id = self._conversation_id or (
+                    getattr(self.local_ws, "conversation_id", None)
+                    if self.local_ws is not None
+                    else None
+                )
+                if conv_id:
+                    from app.services.ai.runtime.sandbox_degradation import (
+                        clear_sandbox_degraded,
+                    )
+
+                    await clear_sandbox_degraded(self._user_id, str(conv_id))
 
                 elapsed = (time.monotonic() - start_t) * 1000.0
                 if queue is not None:
@@ -5775,6 +5864,21 @@ class LazySandboxWorkspaceProxy:
                 return ws
             except Exception as exc:
                 logger.warning("[LazySandbox] Failed to acquire sandbox: %s", exc)
+                conv_id = self._conversation_id or (
+                    getattr(self.local_ws, "conversation_id", None)
+                    if self.local_ws is not None
+                    else None
+                )
+                if conv_id:
+                    from app.services.ai.runtime.sandbox_degradation import (
+                        set_sandbox_degraded,
+                    )
+
+                    await set_sandbox_degraded(
+                        self._user_id,
+                        str(conv_id),
+                        "沙箱当前不可用，本次命令未执行；沙箱恢复后将自动恢复。",
+                    )
                 if queue is not None:
                     try:
                         await queue.put({
@@ -5810,17 +5914,19 @@ class LazySandboxWorkspaceProxy:
 
     async def close(self) -> None:
         if self._real_sandbox_ws is not None:
-            if self._sandbox_cache_key is not None:
+            if self._sandbox_cache_key is not None and self._owns_sandbox_ref:
                 await _release_sandbox_workspace(
                     self._sandbox_cache_key,
                     reason="LazySandboxWorkspaceProxy close",
                 )
-            else:
+            elif self._sandbox_cache_key is None:
                 await _close_workspace_safely(
                     self._real_sandbox_ws,
                     reason="LazySandboxWorkspaceProxy close",
                 )
             self._real_sandbox_ws = None
+            self._sandbox_cache_key = None
+            self._owns_sandbox_ref = True
 
     def __getattr__(self, name: str) -> Any:
         """代理属性访问。沙箱未拉起前对常规属性安全返回 None，并在 debug 日志中记录。"""
@@ -5852,12 +5958,15 @@ def _discard_inflight_build(task: "asyncio.Task[Any]", key: str) -> None:
     """构建任务结束后从单飞表里摘掉自己（只摘自己，别误删并发方新建的那条）。"""
     if _workspace_inflight.get(key) is task:
         _workspace_inflight.pop(key, None)
+        _workspace_inflight_is_lazy.pop(key, None)
 
 
 async def _await_workspace_build(
     cache_key: str,
     builder: Callable[[], Awaitable[Any]],
     prepare_trace: WorkspacePrepareTrace | None,
+    *,
+    is_lazy: bool = False,
 ) -> Any:
     """按 ``cache_key`` 单飞执行「缓存未命中」的工作区准备。
 
@@ -5878,6 +5987,7 @@ async def _await_workspace_build(
             return done
         task = asyncio.ensure_future(_build_outcome(builder))
         _workspace_inflight[cache_key] = task
+        _workspace_inflight_is_lazy[cache_key] = is_lazy
         task.add_done_callback(
             lambda finished, key=cache_key: _discard_inflight_build(finished, key)
         )
@@ -6034,7 +6144,9 @@ async def get_local_workspace(
         """复用命中且核对通过的缓存条目（换成并发方刚重建的那台也走这里）。"""
         pair_sandbox, _pair_local = _normalize_workspace_pair(cached_pair)
         if isinstance(pair_sandbox, LazySandboxWorkspaceProxy) and not lazy_sandbox:
-            await pair_sandbox.ensure_ready()
+            real_ws = await pair_sandbox.ensure_ready()
+            pair_sandbox = real_ws
+            cached_pair = (real_ws, _pair_local)
         if prepare_trace is not None and not prepare_trace.notes:
             # 只有在「缓存里是尚未拉起的惰性代理」时才补 notes：调用方据此把卡片写成
             # 「待按需拉起」而不是「复用存活容器」。普通缓存命中保持 notes 为空——
@@ -6055,81 +6167,170 @@ async def get_local_workspace(
         # ``_sandbox_skills_snapshot_is_current`` 按指纹核对（权限变更即失效）。
         return cached_pair
 
+    async def _probe_cached_sandbox_alive(sandbox_key: str, sandbox_obj: Any) -> bool:
+        """对命中 ``_workspace_cache`` 的 Docker/K8s 沙箱做 30s TTL 摊薄存活探测。
+
+        此前存活探测仅发生在 ``_acquire_*`` 内部，同一会话后续轮次命中 ``_workspace_cache``
+        会直接短路绕过探测——容器被 OOMKill/外部删除或 Pod 被驱逐后，该会话永远报 404 不自愈，
+        连 ``/ensure`` 也会返回假 running。此处按 30s TTL 补齐探测：判死则摘除死条目，
+        lazy 路径回落为惰性代理（零阻塞自愈），eager 路径立即重建。
+        """
+        is_k8s_key = str(sandbox_key).endswith(f"::{SANDBOX_POLICY_K8S}")
+        cache_map = _k8s_workspace_cache if is_k8s_key else _docker_workspace_cache
+        if cache_map.get(sandbox_key) is not sandbox_obj:
+            return True
+        confirmed_fn = (
+            _k8s_sandbox_confirmed_alive
+            if is_k8s_key
+            else _docker_sandbox_confirmed_alive
+        )
+        if confirmed_fn(sandbox_key):
+            return True
+        locks_map = _k8s_workspace_locks if is_k8s_key else _docker_workspace_locks
+        verified_map = (
+            _k8s_workspace_verified_at if is_k8s_key else _docker_workspace_verified_at
+        )
+        lock = locks_map.setdefault(sandbox_key, asyncio.Lock())
+        stale_locals: list[Any] = []
+        alive = True
+        async with lock:
+            if cache_map.get(sandbox_key) is not sandbox_obj:
+                return False
+            if confirmed_fn(sandbox_key):
+                return True
+            probe_fn = (
+                _k8s_workspace_pod_alive
+                if is_k8s_key
+                else _docker_workspace_container_alive
+            )
+            if await probe_fn(sandbox_obj):
+                verified_map[sandbox_key] = time.monotonic()
+                return True
+            alive = False
+            logger.warning(
+                "[workspace] 会话缓存命中的 %s 沙箱已不存在或异常，摘除并交由后续流程重建: %s",
+                "K8s" if is_k8s_key else "Docker",
+                sandbox_key,
+            )
+            drop_fn = (
+                _drop_k8s_workspace_entry_locked
+                if is_k8s_key
+                else _drop_docker_workspace_entry_locked
+            )
+            stale_sandbox, stale_pairs = drop_fn(sandbox_key)
+            if stale_sandbox is not None:
+                await _close_workspace_safely(
+                    stale_sandbox,
+                    reason="cached sandbox disappeared",
+                )
+            stale_locals = [_normalize_workspace_pair(p)[1] for p in stale_pairs]
+        if not alive:
+            closed_ids: set[int] = set()
+            for item in stale_locals:
+                if item is None or id(item) in closed_ids:
+                    continue
+                closed_ids.add(id(item))
+                await _close_workspace_safely(item, reason="cached sandbox disappeared")
+        return alive
+
     cached = _workspace_cache.get(cache_key)
     if cached is not None:
+        pair_sandbox, _ = _normalize_workspace_pair(cached)
         sandbox_cache_key = _workspace_sandbox_refs.get(cache_key)
         if sandbox_cache_key is None:
-            # 纯宿主策略，或 lazy 代理尚未拉起：若为惰性代理，先刷新为本轮最新的
-            # sandbox_skill_paths，避免第 1 轮与第 2 轮之间被禁用的技能在后续拉起时被越权挂载。
-            pair_sandbox, _ = _normalize_workspace_pair(cached)
+            # 纯宿主策略、惰性代理，或 E2B/SSH 等无共享引用键的远端沙箱
             if isinstance(pair_sandbox, LazySandboxWorkspaceProxy):
                 pair_sandbox.refresh_skill_paths(sandbox_skill_paths)
-            return await _reuse_cached(cached, None)
-        if await _sandbox_skills_snapshot_is_current(
+                return await _reuse_cached(cached, None)
+            if pair_sandbox is not None and getattr(pair_sandbox, "is_alive", True) is False:
+                logger.info(
+                    "[workspace] 缓存中的远端沙箱已失活，摘除并重建: %s", cache_key
+                )
+                _workspace_cache.pop(cache_key, None)
+                _workspace_prepare_traces.pop(cache_key, None)
+                cached = None
+            else:
+                return await _reuse_cached(cached, None)
+        elif getattr(pair_sandbox, "is_alive", True) is False:
+            logger.info(
+                "[workspace] 缓存中的沙箱实例已失活，摘除并重建: %s", sandbox_cache_key
+            )
+            _workspace_cache.pop(cache_key, None)
+            _workspace_sandbox_refs.pop(cache_key, None)
+            _workspace_prepare_traces.pop(cache_key, None)
+            cached = None
+        elif await _sandbox_skills_snapshot_is_current(
             sandbox_cache_key,
             skill_paths=sandbox_skill_paths,
         ):
-            return await _reuse_cached(cached, sandbox_cache_key)
-        # 快照已过期。**只让第一个请求真正逐出**：同一台沙箱上并发命中同一个过期判断
-        # 时，后到者若照旧无条件逐出，会把先到者刚重建好的新容器当过期删掉——先到者
-        # 后续 Bash 全部 404，且 ``is_alive`` 仍是 True，永不自愈。
-        stale_last_used = _docker_workspace_last_used.get(sandbox_cache_key)
-        async with _sandbox_rebuild_lock(sandbox_cache_key):
-            refreshed = _workspace_cache.get(cache_key)
-            refreshed_ref = _workspace_sandbox_refs.get(cache_key)
-            if refreshed is not None and refreshed_ref != sandbox_cache_key:
-                # 并发方已把这台沙箱整个换掉了：直接用它，别再逐出。
-                return await _reuse_cached(refreshed, refreshed_ref)
-            if refreshed is not None and await _sandbox_skills_snapshot_is_current(
-                sandbox_cache_key,
-                skill_paths=sandbox_skill_paths,
-            ):
-                # 并发方已按当前技能集合重建完成（指纹文件已是新的）：复用。
-                return await _reuse_cached(refreshed, sandbox_cache_key)
-            if (
-                refreshed is not None
-                and _is_same_layout_token(sandbox_cache_key, sandbox_skill_paths)
-                and _sandbox_active_exec_counts.get(sandbox_cache_key, 0) > 0
-            ):
-                # 同令牌说明技能集合未变（非禁/启技能，仅技能文件内容或目录被替换）：
-                # 此时有进行中任务，暂缓同名重建以免 create_or_replace/_ensure_pod 中断任务。
-                # 若是"目录被整体替换/删除"，旧容器里的只读挂载此刻已空，任务期间读技能会
-                # 失败；但指纹持续判定过期，任务结束后的下一次请求即重建恢复。
-                logger.info(
-                    "[workspace] 同令牌沙箱(%s)技能快照过期（%s），但有 %d 个进行中任务，暂缓重建；任务结束后自动重建",
-                    sandbox_cache_key,
-                    "目录已被替换/删除"
-                    if _public_skill_dirs_replaced(
-                        sandbox_cache_key, sandbox_skill_paths
-                    )
-                    else "仅技能文件内容变更",
-                    _sandbox_active_exec_counts.get(sandbox_cache_key, 0),
-                )
-                return await _reuse_cached(refreshed, sandbox_cache_key)
-            logger.info(
-                "[workspace] 沙箱技能快照过期，逐出并重建: %s", sandbox_cache_key
+            if await _probe_cached_sandbox_alive(sandbox_cache_key, pair_sandbox):
+                return await _reuse_cached(cached, sandbox_cache_key)
+            cached = None
+        else:
+            # 快照已过期。**只让第一个请求真正逐出**：同一台沙箱上并发命中同一个过期判断
+            # 时，后到者若照旧无条件逐出，会把先到者刚重建好的新容器当过期删掉——先到者
+            # 后续 Bash 全部 404，且 ``is_alive`` 仍是 True，永不自愈。
+            stale_last_used = (
+                _k8s_workspace_last_used.get(sandbox_cache_key)
+                if str(sandbox_cache_key).endswith(f"::{SANDBOX_POLICY_K8S}")
+                else _docker_workspace_last_used.get(sandbox_cache_key)
             )
-            # 逐出会打断同技能集合上**正在跑**的其它会话那一次 Bash，这是权限变更时
-            # "宁可报错也不越权执行"的取舍。
-            evicted = await _evict_sandbox_cache_entry(
-                sandbox_cache_key,
-                reason="skill snapshot stale",
-                expected_last_used=stale_last_used,
-            )
-            if not evicted:
-                # 条目在我判定过期之后被别人动过：可能是重建（那就直接用），也可能只是
-                # 心跳 touch（那它仍然过期，得再逐出一次）。不能在这里直接往下走——
-                # `_acquire_docker_workspace` 会命中那台过期沙箱，等于没修。
-                refreshed_now = _workspace_cache.get(cache_key)
-                if refreshed_now is not None and await _sandbox_skills_snapshot_is_current(
+            async with _sandbox_rebuild_lock(sandbox_cache_key):
+                refreshed = _workspace_cache.get(cache_key)
+                refreshed_ref = _workspace_sandbox_refs.get(cache_key)
+                if refreshed is not None and refreshed_ref != sandbox_cache_key:
+                    # 并发方已把这台沙箱整个换掉了：直接用它，别再逐出。
+                    return await _reuse_cached(refreshed, refreshed_ref)
+                if refreshed is not None and await _sandbox_skills_snapshot_is_current(
                     sandbox_cache_key,
                     skill_paths=sandbox_skill_paths,
                 ):
-                    return await _reuse_cached(refreshed_now, sandbox_cache_key)
-                await _evict_sandbox_cache_entry(
-                    sandbox_cache_key, reason="skill snapshot stale"
+                    # 并发方已按当前技能集合重建完成（指纹文件已是新的）：复用。
+                    return await _reuse_cached(refreshed, sandbox_cache_key)
+                if (
+                    refreshed is not None
+                    and _is_same_layout_token(sandbox_cache_key, sandbox_skill_paths)
+                    and _sandbox_active_exec_counts.get(sandbox_cache_key, 0) > 0
+                ):
+                    # 同令牌说明技能集合未变（非禁/启技能，仅技能文件内容或目录被替换）：
+                    # 此时有进行中任务，暂缓同名重建以免 create_or_replace/_ensure_pod 中断任务。
+                    # 若是"目录被整体替换/删除"，旧容器里的只读挂载此刻已空，任务期间读技能会
+                    # 失败；但指纹持续判定过期，任务结束后的下一次请求即重建恢复。
+                    logger.info(
+                        "[workspace] 同令牌沙箱(%s)技能快照过期（%s），但有 %d 个进行中任务，暂缓重建；任务结束后自动重建",
+                        sandbox_cache_key,
+                        "目录已被替换/删除"
+                        if _public_skill_dirs_replaced(
+                            sandbox_cache_key, sandbox_skill_paths
+                        )
+                        else "仅技能文件内容变更",
+                        _sandbox_active_exec_counts.get(sandbox_cache_key, 0),
+                    )
+                    return await _reuse_cached(refreshed, sandbox_cache_key)
+                logger.info(
+                    "[workspace] 沙箱技能快照过期，逐出并重建: %s", sandbox_cache_key
                 )
-        cached = None
+                # 逐出会打断同技能集合上**正在跑**的其它会话那一次 Bash，这是权限变更时
+                # "宁可报错也不越权执行"的取舍。
+                evicted = await _evict_sandbox_cache_entry(
+                    sandbox_cache_key,
+                    reason="skill snapshot stale",
+                    expected_last_used=stale_last_used,
+                )
+                if not evicted:
+                    # 条目在我判定过期之后被别人动过：可能是重建（那就直接用），也可能只是
+                    # 心跳 touch（那它仍然过期，得再逐出一次）。不能在这里直接往下走——
+                    # `_acquire_docker_workspace` 会命中那台过期沙箱，等于没修。
+                    refreshed_now = _workspace_cache.get(cache_key)
+                    if refreshed_now is not None and await _sandbox_skills_snapshot_is_current(
+                        sandbox_cache_key,
+                        skill_paths=sandbox_skill_paths,
+                    ):
+                        return await _reuse_cached(refreshed_now, sandbox_cache_key)
+                    await _evict_sandbox_cache_entry(
+                        sandbox_cache_key, reason="skill snapshot stale"
+                    )
+            cached = None
 
     is_sandbox = policy in (
         SANDBOX_POLICY_DOCKER,
@@ -6173,12 +6374,19 @@ async def get_local_workspace(
                             root, sandbox_user_key, sandbox_skill_paths
                         )
                         existing_dk = _docker_workspace_cache.get(d_key)
-                        # 必须「刚确认活着」才复用：只剩一个 is_alive 属性为 True 的旧条目，
-                        # 容器很可能早被回收，走 eager 就会在首 token 前当场重建一台。
+                        # 必须「刚确认活着」且「技能快照未过期」才直接复用：否则走 eager
+                        # 会在 _acquire_docker_workspace 里当场关闭旧容器并同步重建，
+                        # 违背 lazy_sandbox=True 不在首 token 前建容器的承诺。
                         if (
                             existing_dk is not None
                             and getattr(existing_dk, "is_alive", True) is not False
                             and _docker_sandbox_confirmed_alive(d_key)
+                            and (
+                                not lazy_sandbox
+                                or await _sandbox_skills_snapshot_is_current(
+                                    d_key, skill_paths=sandbox_skill_paths
+                                )
+                            )
                         ):
                             is_already_alive = True
                     elif policy == SANDBOX_POLICY_K8S:
@@ -6186,22 +6394,30 @@ async def get_local_workspace(
                             root, sandbox_user_key, sandbox_skill_paths
                         )
                         existing_k8s = _k8s_workspace_cache.get(k_key)
-                        # 与 Docker 侧同口径：必须刚确认 Pod 存活才直接复用，否则交惰性代理，
-                        # 避免缓存里留着已驱逐/已删除的 Pod 时在纯对话首 token 前触发重建。
+                        # 与 Docker 侧同口径：必须刚确认 Pod 存活且技能快照未过期才直接复用。
                         if (
                             existing_k8s is not None
                             and getattr(existing_k8s, "is_alive", True) is not False
                             and _k8s_sandbox_confirmed_alive(k_key)
+                            and (
+                                not lazy_sandbox
+                                or await _sandbox_skills_snapshot_is_current(
+                                    k_key, skill_paths=sandbox_skill_paths
+                                )
+                            )
                         ):
                             is_already_alive = True
 
                     if lazy_sandbox and not is_already_alive:
+                        resolved_uid = user_id if user_id is not None else _resolve_identity_user_id(user_info)
                         sandbox_ws = LazySandboxWorkspaceProxy(
                             policy=policy,
                             root=root,
                             user_key=sandbox_user_key,
                             skill_paths=sandbox_skill_paths,
                             cache_key=cache_key,
+                            user_id=resolved_uid,
+                            conversation_id=conversation_id,
                         )
                         sandbox_outcome = "lazy"
                     else:
@@ -6265,17 +6481,32 @@ async def get_local_workspace(
             local_ws.conversation_id = str(conversation_id or "").strip()
             if policy in (SANDBOX_POLICY_DOCKER, SANDBOX_POLICY_K8S) and sandbox_user_key:
                 local_ws.workspace_user_root = os.path.join(root, sandbox_user_key)
-                if sandbox_ws is not None and not isinstance(sandbox_ws, LazySandboxWorkspaceProxy):
+                if sandbox_ws is not None:
+                    if isinstance(sandbox_ws, LazySandboxWorkspaceProxy):
+                        # 懒加载模式下容器尚未拉起，但文件工具（Read/Write/Edit/Glob/Grep）
+                        # 立即可用，必须带上与真实沙箱一致的子挂载映射（公共文档/个人技能/
+                        # container-only 技能目录保护），否则首轮文件访问路径错乱且丢失只读拦护。
+                        # 已知取舍：此处 public_docs_mounted 为预判值（Docker 看宿主 docs 目录
+                        # 是否存在、K8s 恒 True）；极端情况下若容器启动期挂载回退，宿主侧映射可能
+                        # 比容器内宽松一点，但换取了首轮文件工具的正确性与只读保护。
+                        public_docs_mounted = (
+                            True
+                            if policy == SANDBOX_POLICY_K8S
+                            else _resolve_docker_public_docs_source() is not None
+                        )
+                        sandbox_ws._platform_sandbox_public_docs_mounted = public_docs_mounted
+                    else:
+                        public_docs_mounted = bool(
+                            getattr(
+                                sandbox_ws,
+                                "_platform_sandbox_public_docs_mounted",
+                                False,
+                            )
+                        )
                     sandbox_ws._platform_sandbox_file_tool_mount_mappings = (
                         _build_sandbox_file_tool_mount_mappings(
                             local_ws.workspace_user_root,
-                            public_docs_mounted=bool(
-                                getattr(
-                                    sandbox_ws,
-                                    "_platform_sandbox_public_docs_mounted",
-                                    False,
-                                )
-                            ),
+                            public_docs_mounted=public_docs_mounted,
                         )
                     )
             await local_ws.initialize()
@@ -6345,15 +6576,34 @@ async def get_local_workspace(
             total_ms=prepare.elapsed_ms(),
         )
         if lazy_fast_path:
-            # 快速路径只先给一个代理，不覆盖并发方正在建容器的成果：
+            # 快速路径只先给一个代理（或瞬时存活引用），不覆盖并发方正在建容器的成果：
             # 真实容器就绪后必须胜出（它由 _await_workspace_build 的一方写入）。
-            _workspace_cache.setdefault(cache_key, pair)
-            _workspace_prepare_traces.setdefault(cache_key, recorded)
+            # 若并发方已提前写入槽位，本 fast-path 多 acquire 的 sandbox ref 必须立刻退还。
+            if cache_key not in _workspace_cache:
+                _workspace_cache[cache_key] = pair
+                _workspace_prepare_traces.setdefault(cache_key, recorded)
+                if sandbox_cache_key is not None:
+                    _workspace_sandbox_refs[cache_key] = sandbox_cache_key
+            elif sandbox_cache_key is not None:
+                await _release_sandbox_workspace(
+                    sandbox_cache_key,
+                    reason="lazy_fast_path superseded by concurrent build",
+                )
         else:
+            prev_ref = _workspace_sandbox_refs.get(cache_key)
             _workspace_cache[cache_key] = pair
             _workspace_prepare_traces[cache_key] = recorded
-        if sandbox_cache_key is not None:
-            _workspace_sandbox_refs[cache_key] = sandbox_cache_key
+            if sandbox_cache_key is not None:
+                _workspace_sandbox_refs[cache_key] = sandbox_cache_key
+            else:
+                _workspace_sandbox_refs.pop(cache_key, None)
+            # 若此前 lazy_fast_path 抢先放了一个带真实 sandbox ref 的条目进槽位，
+            # 覆写后归还那 1 个多余的 refcount，保持 refcount 守恒。
+            if prev_ref is not None:
+                await _release_sandbox_workspace(
+                    prev_ref,
+                    reason="superseded by inflight eager build",
+                )
         if recorded.total_ms >= _WORKSPACE_PREPARE_SLOW_WARN_MS:
             # 这一段是「首 token 前的静默期」最主要的变量：慢的时候必须能一眼看出
             # 慢在沙箱获取还是会话初始化，否则只能靠猜（排查见 FAQ 7.3.5 Q7）。
@@ -6372,7 +6622,11 @@ async def get_local_workspace(
     # 注意：返回值不保证一定是代理。若并发方已把沙箱放进 _docker/_k8s_workspace_cache
     # 但还没写 _workspace_cache，这里会看到 is_already_alive 为真并直接 acquire 真实
     # 对象——仍是同一台容器（同一个 cache key、同一把锁），不会有「两台打架」。
-    if lazy_sandbox and cache_key in _workspace_inflight:
+    if (
+        lazy_sandbox
+        and cache_key in _workspace_inflight
+        and not _workspace_inflight_is_lazy.get(cache_key, False)
+    ):
         pair_lazy = await _build_pair(lazy_fast_path=True)
         if prepare_trace is not None:
             recorded_trace = _workspace_prepare_traces.get(cache_key)
@@ -6380,7 +6634,20 @@ async def get_local_workspace(
                 prepare_trace.absorb(recorded_trace, joined=False)
         return pair_lazy
 
-    return await _await_workspace_build(cache_key, _build_pair, prepare_trace)
+    pair = await _await_workspace_build(
+        cache_key,
+        _build_pair,
+        prepare_trace,
+        is_lazy=lazy_sandbox,
+    )
+    if not lazy_sandbox and pair is not None:
+        # 若 eager 调用恰好 join 了一个并发的 lazy 单飞任务，必须在此就地拉起并解包，
+        # 严格信守 lazy_sandbox=False 一定返回真实沙箱的契约。
+        pair_sandbox, pair_local = _normalize_workspace_pair(pair)
+        if isinstance(pair_sandbox, LazySandboxWorkspaceProxy):
+            real_ws = await pair_sandbox.ensure_ready()
+            pair = (real_ws, pair_local)
+    return pair
 
 
 async def ensure_docker_workspace(
@@ -6809,6 +7076,8 @@ async def restart_docker_workspace(
     conversation_id: str | None,
     user_name: str | None = None,
     user_info: dict[str, Any] | None = None,
+    skills_custom: bool = False,
+    allowed_global_skills: list[str] | None = None,
 ) -> dict[str, Any]:
     """删除当前用户的旧 Docker 容器并重新拉起全新的沙箱容器。"""
     if not str(conversation_id or "").strip():
@@ -6872,12 +7141,14 @@ async def restart_docker_workspace(
     except Exception as exc:
         logger.warning("[workspace] Docker client error during restart container delete: %s", exc)
 
-    # 3. 重新拉起并初始化容器
+    # 3. 重新拉起并初始化容器（透传技能范围，确保重启后的容器令牌与当前会话智能体一致）
     workspace = await ensure_docker_workspace(
         user_id=user_id,
         conversation_id=str(conversation_id).strip(),
         user_name=user_name,
         user_info=user_info,
+        skills_custom=bool(skills_custom),
+        allowed_global_skills=list(allowed_global_skills or []),
     )
     return docker_workspace_runtime_metadata(workspace)
 
@@ -7777,6 +8048,8 @@ async def restart_k8s_workspace(
     conversation_id: str | None,
     user_name: str | None = None,
     user_info: dict[str, Any] | None = None,
+    skills_custom: bool = False,
+    allowed_global_skills: list[str] | None = None,
 ) -> dict[str, Any]:
     """Delete the current user's K8s sandbox Pod and recreate it fresh."""
     user_key = await _k8s_runtime_guard(
@@ -7798,8 +8071,13 @@ async def restart_k8s_workspace(
         conversation_id=str(conversation_id).strip(),
         user_name=user_name,
         user_info=user_info,
+        skills_custom=bool(skills_custom),
+        allowed_global_skills=list(allowed_global_skills or []),
+        lazy_sandbox=False,
     )
     sandbox_ws, _local_ws = _normalize_workspace_pair(workspace_pair)
+    if isinstance(sandbox_ws, LazySandboxWorkspaceProxy):
+        sandbox_ws = await sandbox_ws.ensure_ready()
     if (
         sandbox_ws is None
         or getattr(sandbox_ws, "_platform_sandbox_policy", None)
@@ -7986,6 +8264,7 @@ def clear_workspace_cache() -> None:
     # 单飞表与分段测量只服务于「正在进行/刚完成」的那次构建：缓存都清了，它们留下的
     # 记录只会让下一次调用误判「有人正在建」。任务本身不在这里取消——取消由持有者负责。
     _workspace_inflight.clear()
+    _workspace_inflight_is_lazy.clear()
     _workspace_prepare_traces.clear()
     _docker_workspace_cache.clear()
     _docker_workspace_refcounts.clear()
@@ -9889,18 +10168,89 @@ def _augment_sandbox_bash_chunk(chunk: Any, *, command: str) -> Any:
     return _enhance_sandbox_bash_chunk_text(chunk, command=command)
 
 
-async def _wrap_sandbox_bash_stream(stream: Any, *, command: str) -> Any:
-    async for chunk in stream:
-        yield _augment_sandbox_bash_chunk(chunk, command=command)
+async def _wrap_sandbox_bash_stream(
+    stream: Any,
+    *,
+    command: str,
+    exit_stack: contextlib.AsyncExitStack | None = None,
+) -> Any:
+    try:
+        async for chunk in stream:
+            yield _augment_sandbox_bash_chunk(chunk, command=command)
+    finally:
+        if exit_stack is not None:
+            await exit_stack.aclose()
+
+
+async def _wrap_async_gen_with_exit_stack(
+    stream: Any,
+    exit_stack: contextlib.AsyncExitStack,
+) -> Any:
+    """把心跳等上下文管理器绑定到异步生成器的完整消费生命周期。"""
+    try:
+        async for chunk in stream:
+            yield chunk
+    finally:
+        await exit_stack.aclose()
+
+
+async def _invoke_sandbox_bash_with_guards(
+    call_fn: Callable[[], Any],
+    *,
+    sandbox_ws: Any | None,
+    cache_key: str | None,
+    policy: str | None = None,
+    on_evicted: Callable[[], None] | None = None,
+) -> Any:
+    """沙箱 Bash 的统一执行守卫：注册表实例复核 + gateway 超时对齐 + 全周期心跳。
+
+    lazy 路径（``LazySandboxBashNativeTool``）与非 lazy 路径（``_SandboxSessionBashNativeTool``）
+    共用此入口，避免两端行为漂移；当底层返回 async generator 时，通过 ``AsyncExitStack``
+    将 ``_sandbox_activity_heartbeat`` 的退出延迟到流式消费结束，确保长耗时流式命令全程受保护。
+    """
+    try:
+        _assert_sandbox_instance_registered(
+            cache_key,
+            sandbox_ws,
+            policy=policy,
+        )
+    except SandboxUnavailableError:
+        if callable(on_evicted):
+            on_evicted()
+        raise
+    _align_gateway_timeout_for_active_tool(sandbox_ws)
+    stack = contextlib.AsyncExitStack()
+    await stack.enter_async_context(_sandbox_activity_heartbeat(cache_key=cache_key))
+    try:
+        result = call_fn()
+        if inspect.isawaitable(result):
+            result = await result
+    except BaseException:
+        await stack.aclose()
+        raise
+    if inspect.isasyncgen(result):
+        return _wrap_async_gen_with_exit_stack(result, stack)
+    await stack.aclose()
+    return result
 
 
 class _SandboxSessionBashNativeTool:
     """Keep Docker/K8s Bash's cwd aligned with the current session and auto-rewrite host workspace paths."""
 
-    def __init__(self, native_tool: Any, host_root: str, session_workdir: str) -> None:
+    def __init__(
+        self,
+        native_tool: Any,
+        host_root: str,
+        session_workdir: str,
+        *,
+        sandbox_ws: Any | None = None,
+    ) -> None:
         self._native_tool = native_tool
         self._host_root = os.path.abspath(host_root)
         self._session_workdir = os.path.abspath(session_workdir)
+        # 非 lazy 路径（复用已存活沙箱）传入真实 sandbox_ws，使复用路径与 lazy 路径
+        # 享有同等保护：执行前注册表实例复核、gateway 超时对齐、全周期心跳（含流式）。
+        self._sandbox_ws = sandbox_ws
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -9948,9 +10298,18 @@ class _SandboxSessionBashNativeTool:
             )
             mapped["command"] = rewritten_cmd
         effective_command = str(mapped.get("command") or "")
-        result = self._native_tool(**mapped)
-        if inspect.isawaitable(result):
-            result = await result
+        if self._sandbox_ws is not None:
+            cache_key = getattr(self._sandbox_ws, "_platform_sandbox_cache_key", None)
+            result = await _invoke_sandbox_bash_with_guards(
+                lambda: self._native_tool(**mapped),
+                sandbox_ws=self._sandbox_ws,
+                cache_key=cache_key,
+                policy=getattr(self._sandbox_ws, "_platform_sandbox_policy", None),
+            )
+        else:
+            result = self._native_tool(**mapped)
+            if inspect.isawaitable(result):
+                result = await result
         if inspect.isasyncgen(result):
             return _wrap_sandbox_bash_stream(result, command=effective_command)
         return _augment_sandbox_bash_chunk(result, command=effective_command)
@@ -10733,68 +11092,96 @@ class LazySandboxBashNativeTool:
             return await self._real_tool.check_read_only(tool_input)
         return False
 
+    def _clear_evicted_refs(self) -> None:
+        stale_ws = self._real_ws
+        self._real_tool = None
+        self._real_ws = None
+        invalidate = getattr(self.proxy, "_invalidate_real_sandbox", None)
+        if callable(invalidate):
+            invalidate(stale_ws)
+
     def _assert_sandbox_still_registered(self) -> None:
-        """Bash 执行前复核：这台沙箱是否还是注册中的那一台。
+        """Bash 执行前复核：这台沙箱是否还是注册中的那一台（键与实例必须同时匹配）。
 
-        「每次 Bash 前核对状态，而不是匹配命令内容」——命令内容级拦截可以被
-        ``base64``/变量拼接/``python -c`` 轻松绕过，只能核对**状态**：
-
-        * 沙箱因技能权限变更被逐出（:func:`_sandbox_skills_snapshot_is_current`）、
-          被「停止/重启沙箱」清掉、或会话被删除 —— 此时继续执行只会打到一台已经
-          删除或技能集合已过期的容器上，必须拒绝并让本轮重建；
-        * 沙箱仍在注册表中 —— 顺手 ``touch`` 一次，避免长时间连续 Bash（超过空闲
-          回收时长）时被 reaper 误回收。
-
-        注意：一次 Bash 调用**内部**发生的权限变更要等下一次工具调用才会生效（本轮
-        结束后的下一次取用会重建沙箱），这是"状态核对"而非"实时拦截"的固有边界。
+        若沙箱已被逐出或替换为新实例，抛错前自动清空当前工具与代理上缓存的旧引用，
+        保证模型在同一轮内按提示重试时会自动按最新技能集合重建沙箱，不再死循环报错。
         """
         cache_key = getattr(self.proxy, "_sandbox_cache_key", None)
-        if not cache_key:
-            return
-        if cache_key in _docker_workspace_cache or cache_key in _k8s_workspace_cache:
-            _touch_sandbox_workspace(cache_key)
-            return
-        if _parse_sandbox_cache_key(cache_key) is None:
-            # 非法/测试替身键：无从判断"是否被逐出"，按未知放行（与实际沙箱键一定可解析
-            # 的事实互补，避免把替身键误判成已回收）。
-            return
         policy = getattr(self.proxy, "policy", None)
-        user_message = (
-            "沙箱已因技能权限变更或手动停止被回收，本次 Bash 未执行。"
-            "请重新执行一次（平台会在下一次自动按最新技能集合重建沙箱）。"
-        )
-        if policy == SANDBOX_POLICY_K8S or str(cache_key).endswith(f"::{SANDBOX_POLICY_K8S}"):
-            from app.services.ai.runtime.agentscope.k8s_workspace import (
-                K8sSandboxUnavailableError,
+        try:
+            _assert_sandbox_instance_registered(
+                cache_key,
+                self._real_ws,
+                policy=policy,
             )
-
-            raise K8sSandboxUnavailableError(
-                f"K8s sandbox was evicted before bash execution: {cache_key}",
-                reason_code="k8s_sandbox_evicted",
-                user_message=user_message,
-            )
-        raise DockerSandboxUnavailableError(
-            f"Docker sandbox was evicted before bash execution: {cache_key}",
-            reason_code="docker_sandbox_evicted",
-            user_message=user_message,
-        )
+        except SandboxUnavailableError:
+            self._clear_evicted_refs()
+            raise
 
     async def __call__(self, **kwargs: Any) -> Any:
         real_tool = await self._resolve_real_tool()
-        self._assert_sandbox_still_registered()
-        # 本次调用的生效超时由 RuntimeToolSpec.invoke 写进 ContextVar（可能来自
-        # 工具级配置）。gateway 的传输超时必须在**每次调用前**对齐到这个值：
-        # 初始化时只按全局配置设过一次，工具级把预算放大后仍会被旧值掐断。
-        _align_gateway_timeout_for_active_tool(self._real_ws)
-        # 执行期间持续刷新活跃时间：命令本身可能跑得比 sandbox_idle_time 更久，
-        # 只在开始前 touch 一次会让 reaper 误判为空闲并关掉正在使用的沙箱。
-        async with _sandbox_activity_heartbeat(
-            cache_key=getattr(self.proxy, "_sandbox_cache_key", None)
-        ):
-            result = real_tool(**kwargs)
-            if inspect.isawaitable(result):
-                result = await result
-        return result
+        return await _invoke_sandbox_bash_with_guards(
+            lambda: real_tool(**kwargs),
+            sandbox_ws=self._real_ws,
+            cache_key=getattr(self.proxy, "_sandbox_cache_key", None),
+            policy=getattr(self.proxy, "policy", None),
+            on_evicted=self._clear_evicted_refs,
+        )
+
+
+def _assert_sandbox_instance_registered(
+    cache_key: str | None,
+    expected_ws: Any | None,
+    *,
+    policy: str | None = None,
+) -> None:
+    """校验 ``cache_key`` 仍在全局沙箱注册表中且指向同一个实例对象。
+
+    不仅检查键是否存在，还检查缓存里的对象 ``is expected_ws``：若并发请求已把同键旧容器
+    逐出并重建出新容器，继续放行会把命令打向已销毁的旧容器报 404。
+    """
+    if not cache_key:
+        return
+    is_k8s = policy == SANDBOX_POLICY_K8S or str(cache_key).endswith(
+        f"::{SANDBOX_POLICY_K8S}"
+    )
+    registered = (
+        _k8s_workspace_cache.get(cache_key)
+        if is_k8s
+        else _docker_workspace_cache.get(cache_key)
+    )
+    if registered is None:
+        # 兜底查另一侧字典（兼容未传 policy 且键格式异常的场景）
+        registered = (
+            _docker_workspace_cache.get(cache_key)
+            if is_k8s
+            else _k8s_workspace_cache.get(cache_key)
+        )
+    if registered is not None and (expected_ws is None or registered is expected_ws):
+        _touch_sandbox_workspace(cache_key)
+        return
+    if _parse_sandbox_cache_key(cache_key) is None:
+        # 非法/测试替身键：无从判断"是否被逐出"，按未知放行。
+        return
+    user_message = (
+        "沙箱已因技能权限变更或手动停止被回收，本次 Bash 未执行。"
+        "请重新执行一次（平台会在下一次自动按最新技能集合重建沙箱）。"
+    )
+    if is_k8s:
+        from app.services.ai.runtime.agentscope.k8s_workspace import (
+            K8sSandboxUnavailableError,
+        )
+
+        raise K8sSandboxUnavailableError(
+            f"K8s sandbox was evicted or replaced before bash execution: {cache_key}",
+            reason_code="k8s_sandbox_evicted",
+            user_message=user_message,
+        )
+    raise DockerSandboxUnavailableError(
+        f"Docker sandbox was evicted or replaced before bash execution: {cache_key}",
+        reason_code="docker_sandbox_evicted",
+        user_message=user_message,
+    )
 
 
 def _align_gateway_timeout_for_active_tool(workspace: Any) -> float | None:
@@ -11109,6 +11496,7 @@ async def bind_configured_tools_to_workspace(
                 workspace_tool,
                 sandbox_host_root,
                 local_ws.workdir,
+                sandbox_ws=sandbox_ws,
             )
         if native_name == "Bash" and workspace_tool is not None:
             # 脚本通道：给每条 Bash 命令接上「按需取凭据」的 helper。放在 canonical

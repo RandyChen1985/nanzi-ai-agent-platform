@@ -32,7 +32,7 @@ _RANK = {PERMISSION_READ: 1, PERMISSION_WRITE: 2}
 MAX_REL_PATH_LENGTH = 512
 
 
-def normalize_rel_path(raw: str | None) -> str:
+def normalize_rel_path(raw: str | None, *, enforce_max_length: bool = True) -> str:
     text = str(raw or "").replace("\\", "/").strip().strip("/")
     if not text:
         return ""
@@ -40,7 +40,7 @@ def normalize_rel_path(raw: str | None) -> str:
     if any(part == ".." for part in parts):
         raise ValueError("授权路径不允许包含 ..")
     normalized = "/".join(parts)
-    if len(normalized) > MAX_REL_PATH_LENGTH:
+    if enforce_max_length and len(normalized) > MAX_REL_PATH_LENGTH:
         raise ValueError(f"授权路径过长，最多 {MAX_REL_PATH_LENGTH} 个字符")
     return normalized
 
@@ -108,25 +108,37 @@ def _grant_matches(
     dept_paths: Sequence[str],
     dept_path_by_id: Mapping[int, str],
     role_ids: AbstractSet[int],
+    user_dept_ids: AbstractSet[int] | None = None,
 ) -> bool:
     target_type = grant.get("target_type")
     target_id = int(grant.get("target_id") or 0)
+    if target_id <= 0:
+        return False
 
     if target_type == TARGET_USER:
-        return user_id is not None and int(user_id) == target_id
+        return user_id is not None and int(user_id) > 0 and int(user_id) == target_id
     if target_type == TARGET_ROLE:
         return target_id in role_ids
     if target_type == TARGET_DEPT:
+        if not grant.get("include_children"):
+            # 不含下级部门时优先按部门 ID 精确匹配，避免脏数据或重复物化路径跨部门越权；
+            # 若调用方未提供 user_dept_ids（兼容旧纯函数调用），再退回路径精确匹配并拒绝根默认值 `/`
+            if user_dept_ids is not None:
+                return target_id in user_dept_ids
+            target_path = dept_path_by_id.get(target_id)
+            if not target_path:
+                return False
+            normalized_target = normalize_dept_path(target_path)
+            if normalized_target == "/":
+                return False
+            return any(normalize_dept_path(path) == normalized_target for path in dept_paths)
         target_path = dept_path_by_id.get(target_id)
         if not target_path:
             return False
         # 走规范化比较而不是裸 `startswith`：后者依赖「路径一定带尾斜杠」这个
         # **写入口的假设**，历史脏数据会让 `/1/7` 误命中 `/1/70/`、根默认值 `/`
         # 命中所有部门。规范化之后比较结果与格式无关。
-        if grant.get("include_children"):
-            return any(dept_path_covers(target_path, path) for path in dept_paths)
-        normalized_target = normalize_dept_path(target_path)
-        return any(normalize_dept_path(path) == normalized_target for path in dept_paths)
+        return any(dept_path_covers(target_path, path) for path in dept_paths)
     return False
 
 
@@ -137,6 +149,7 @@ def expand_grants(
     dept_paths: Sequence[str],
     dept_path_by_id: Mapping[int, str],
     role_ids: AbstractSet[int],
+    user_dept_ids: AbstractSet[int] | None = None,
 ) -> dict[str, str]:
     """把该用户命中的授权聚合成 `{rel_path: 最宽权限}`。"""
     expanded: dict[str, str] = {}
@@ -147,10 +160,17 @@ def expand_grants(
             dept_paths=dept_paths,
             dept_path_by_id=dept_path_by_id,
             role_ids=role_ids,
+            user_dept_ids=user_dept_ids,
         ):
             continue
+        perm = grant.get("permission")
+        if perm not in _RANK:
+            # 非法或空权限值一律 fail-closed 忽略，绝不静默提权为 read
+            continue
         rel = normalize_rel_path(grant.get("rel_path"))
-        expanded[rel] = max_permission(expanded.get(rel), grant.get("permission")) or PERMISSION_READ
+        best = max_permission(expanded.get(rel), perm)
+        if best in _RANK:
+            expanded[rel] = best
     return expanded
 
 
@@ -165,10 +185,13 @@ def effective_permission(expanded: Mapping[str, str], target_rel: str) -> str | 
     授权向下继承、深层可覆盖（规格 §1.3 / §4），所以根上的 `write` 可以在子目录用
     `read` 收窄；只有同一个前缀（同一深度）上并列的多条授权才取最宽（`max_permission`）。
     """
-    normalized = normalize_rel_path(target_rel)
+    # 读取/判定路径不受数据库 rel_path 512 字符写列宽上限约束，避免授权成员访问深层文件被误拒
+    normalized = normalize_rel_path(target_rel, enforce_max_length=False)
     best_permission: str | None = None
     best_depth = -1
     for prefix, permission in expanded.items():
+        if permission not in _RANK:
+            continue
         if not rel_path_covers(prefix, normalized):
             continue
         depth = _depth(prefix)

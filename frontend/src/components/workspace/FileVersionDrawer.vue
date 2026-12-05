@@ -75,7 +75,7 @@
               <button
                 type="button"
                 class="shrink-0 rounded-md border border-gray-300 px-1.5 py-0.5 text-[11px] font-semibold hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-800"
-                :disabled="previewingId === version.version_id"
+                :disabled="previewLoading && previewingId === version.version_id"
                 @click="togglePreview(version)"
               >{{ previewingId === version.version_id ? '收起' : '预览' }}</button>
               <button
@@ -189,7 +189,10 @@ async function load(): Promise<void> {
 
 async function togglePreview(version: FileVersion): Promise<void> {
   if (previewingId.value === version.version_id) {
+    // 收起时顺手复位加载态：加载中途收起会让 finally 里的比对失配，
+    // previewLoading 卡在 true 上，下一轮预览按钮就一直是禁用的。
     previewingId.value = ''
+    previewLoading.value = false
     return
   }
   previewingId.value = version.version_id

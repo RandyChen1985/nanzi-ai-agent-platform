@@ -151,7 +151,9 @@ def test_system_config_value_fields_use_a_white_fill_with_grey_disabled_state():
     ("relative_path", "class_fragment", "expected_count"),
     [
         ("views/SystemConfig.vue", "w-full border-0 bg-transparent p-0 text-sm text-gray-700", 1),
-        ("components/embed/ChatCanvas.vue", "border-0 bg-transparent outline-none focus:ring-0 resize-y", 3),
+        # ChatCanvas 的复合控件内部输入框：代码/HTML/Markdown/CSV 源码编辑各一处
+        # （CSV 源码编辑是「文本文件可见编辑按钮」那次新增的第四处）
+        ("components/embed/ChatCanvas.vue", "border-0 bg-transparent outline-none focus:ring-0 resize-y", 4),
         ("components/system/McpServerRegistry.vue", "flex-1 min-w-0 border-0 px-3 py-2 text-sm font-mono", 1),
         ("views/DataSourceManagement.vue", "min-w-0 flex-1 border-0 px-3 py-2", 1),
         ("views/PromptStudio.vue", "flex-1 border-0 pl-4 pr-12", 1),

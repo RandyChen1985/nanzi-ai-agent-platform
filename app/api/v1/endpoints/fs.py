@@ -1550,8 +1550,15 @@ async def copy_to_team_space(
         copied_bytes = 0
         try:
             for root, dirs, files in os.walk(source_norm):
-                # 跳过点开头目录：`.trash` / 会话内部目录不该被带进团队空间
-                dirs[:] = [name for name in dirs if not name.startswith(".")]
+                # 跳过点开头目录：`.trash` / 会话内部目录不该被带进团队空间；
+                # 同时跳过软链目录：os.walk 默认不跟随，但保留在 dirs 里会被下面的
+                # makedirs 建成空目录，语义上反而像是「复制成功」。
+                dirs[:] = [
+                    name
+                    for name in dirs
+                    if not name.startswith(".")
+                    and not os.path.islink(os.path.join(root, name))
+                ]
                 relative = os.path.relpath(root, source_norm)
                 target_root = destination if relative == "." else os.path.join(destination, relative)
                 os.makedirs(target_root, exist_ok=True)
@@ -1559,6 +1566,11 @@ async def copy_to_team_space(
                     if name.startswith("."):
                         continue
                     src_file = os.path.join(root, name)
+                    # 软链必须跳过：`os.path.isfile` 会跟随链接、`shutil.copy2` 也跟随，
+                    # 用户在自己的工作区里 `ln -s /app/.env d/leak.txt` 后整目录复制，
+                    # 就会把宿主机或他人目录的正文拷成团队空间的**普通文件**。
+                    if os.path.islink(src_file):
+                        continue
                     if not os.path.isfile(src_file):
                         continue
                     if copied_bytes + os.path.getsize(src_file) > max_bytes:
@@ -2024,7 +2036,10 @@ def _assert_not_reserved_team_entry_name(parent: str, name: str | None) -> None:
     from app.utils.fs_access import TEAM_TRASH_DIR_NAME
     from app.utils.fs_versions import TEAM_VERSIONS_DIR_NAME
 
-    normalized = str(name or "").strip().casefold()
+    # 只比**最后一段**：上传时 `file.filename` 可能带路径前缀（`"a/.versions"`），
+    # 整串比较会被绕过——最终落盘用的却是 `basename`，于是团队目录里真的出现一个叫
+    # `.versions` 的普通文件，该空间此后每次覆盖写都在 makedirs 上 500 且删不掉。
+    normalized = os.path.basename(str(name or "").replace("\\", "/")).strip().casefold()
     if normalized in {TEAM_TRASH_DIR_NAME.casefold(), TEAM_VERSIONS_DIR_NAME.casefold()}:
         raise HTTPException(
             status_code=400,
@@ -2038,6 +2053,10 @@ def _resolve_writable_dir_path(path: str, user_info: Dict[str, Any]) -> str:
     必须经 realpath 完全解引用并校验真实目录可写：绝不允许工作区内的目录符号链接
     把写入/解压/移动重定向到安全根目录或其他用户目录之外。
     """
+    # `.versions` 先判：判定层（`is_path_allowed`）对历史副本目录同样返回 False，
+    # 但只给统一的「无权访问该路径」，用户看不出是自己点进了历史副本。
+    # 放在 assert_path_allowed 之前，才保得住这条可行动的提示。
+    _assert_not_team_versions_path(path)
     safe_path = assert_path_allowed(path, user_info)
     _assert_not_team_versions_path(safe_path)
     if is_fs_admin(user_info):
@@ -2061,6 +2080,8 @@ def _resolve_writable_entry_path(path: str, user_info: Dict[str, Any]) -> str:
             safe_parent = assert_path_writable(safe_parent, user_info)
         return os.path.normpath(os.path.join(safe_parent, os.path.basename(raw_candidate)))
 
+    # 同上：`.versions` 的专属提示必须先于判定层的统一 403
+    _assert_not_team_versions_path(path)
     safe_path = assert_path_allowed(path, user_info)
     _assert_not_team_versions_path(safe_path)
     if is_fs_admin(user_info):
@@ -2938,7 +2959,7 @@ async def upload_to_workspace(
     # 该空间之后每一次覆盖写都会在 `os.makedirs(versions_root)` 上抛 FileExistsError
     # （fail-closed → 全部 500），而 `.versions` 又被 `_is_protected_root_entry` 保护、
     # 列表又因为点开头看不见，用户/manage 都删不掉，只能进机器 rm。
-    _assert_not_reserved_team_entry_name(parent, file.filename)
+    _assert_not_reserved_team_entry_name(parent, os.path.basename(file.filename or ""))
 
     max_bytes = _workspace_upload_max_bytes()
     original_name = os.path.basename(file.filename or "") or "upload"

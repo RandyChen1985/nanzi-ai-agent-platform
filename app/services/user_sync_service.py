@@ -519,6 +519,9 @@ class UserSyncService:
                         db, user_id, dept_id, dept_sync.mode
                     )
                     await db.commit()
+                    from app.services.fs_share_access import invalidate_user_acl_snapshots
+
+                    await invalidate_user_acl_snapshots([user_id])
                     dept_linked += 1
                 elif dept_enabled and raw_code:
                     # 平台没有这个部门 code：账号照常同步，只跳过部门归属
