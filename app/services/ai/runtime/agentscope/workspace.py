@@ -4720,6 +4720,82 @@ async def _orphan_reconcile_enabled() -> bool:
     )
 
 
+#: 空技能占位目录的「最小年龄」：刚建出来还没写入 SKILL.md 的目录不能删。
+#: 与孤儿回收的最小年龄保护同一取舍——判定链路上多等一会儿，比删掉正在写入的目录安全。
+PERSONAL_SKILL_PLACEHOLDER_MIN_AGE_SECONDS = 600.0
+
+
+def reconcile_empty_personal_skill_placeholders(
+    *, dry_run: bool = False, min_age_seconds: float = PERSONAL_SKILL_PLACEHOLDER_MIN_AGE_SECONDS
+) -> list[str]:
+    """删除个人技能根下**完全空**的占位目录（``<workspace_root>/<user_key>/skills/<id>``）。
+
+    为什么会有这种目录：``<user_workdir>/skills`` 同时是「个人技能源目录」和 AgentScope 的
+    workspace 技能根，它 ``initialize()`` 时先建目标目录、再拷技能内容；源目录被换掉
+    （layout 变化 / seed 目录清理）时就只剩空壳。这些空壳会被平铺枚举当成个人技能，在
+    工作台里显示「暂无描述 + 空文件树」，还会让「新建同名个人技能」误报「ID 已存在」。
+
+    安全性：
+    * 只删 ``os.listdir`` 为空、且**不含隐藏文件**的目录——用 ``os.rmdir`` 而不是递归删，
+      扫描与删除之间真有文件落进去时 rmdir 会失败，直接跳过；
+    * 只处理超过 ``min_age_seconds`` 的目录，避免删掉"刚 makedirs、SKILL.md 还没写完"的窗口；
+    * 只扫 ``skills`` 的**顶层**（``sandbox/skills-<layout>`` 那套由沙箱生命周期管理，不碰）。
+
+    返回被删除的绝对路径列表（``dry_run`` 时只返回"将要删除"的）。
+    """
+    try:
+        root = default_workspace_root()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[workspace] skill placeholder reconcile skipped: %s", exc)
+        return []
+    if not root or not os.path.isdir(root):
+        return []
+    from app.services.ai.skill_resolver import _validate_skill_id
+
+    now = time.time()
+    removed: list[str] = []
+    try:
+        user_dirs = sorted(os.listdir(root))
+    except OSError as exc:
+        logger.debug("[workspace] skill placeholder scan failed: %s", exc)
+        return []
+    for user_key in user_dirs:
+        skills_root = os.path.join(root, user_key, "skills")
+        if not os.path.isdir(skills_root):
+            continue
+        try:
+            names = sorted(os.listdir(skills_root))
+        except OSError:
+            continue
+        for name in names:
+            if name.startswith(".") or not _validate_skill_id(name):
+                continue
+            skill_dir = os.path.join(skills_root, name)
+            try:
+                if not os.path.isdir(skill_dir) or os.path.islink(skill_dir):
+                    continue
+                if os.listdir(skill_dir):
+                    continue  # 有文件：缺 SKILL.md 也交给 frontmatter 兜底，不能当占位删
+                if now - os.path.getmtime(skill_dir) < min_age_seconds:
+                    continue  # 可能是正在创建/拷贝的技能
+                if not dry_run:
+                    os.rmdir(skill_dir)  # 只删空目录：期间有文件写进来会失败
+            except OSError as exc:
+                logger.debug(
+                    "[workspace] skip empty skill placeholder %s: %s", skill_dir, exc
+                )
+                continue
+            removed.append(skill_dir)
+    if removed:
+        logger.info(
+            "[workspace] 清理了 %d 个空技能占位目录（%s）: %s",
+            len(removed),
+            "dry-run" if dry_run else "已删除",
+            ", ".join(os.path.relpath(p, root) for p in removed[:10]),
+        )
+    return removed
+
+
 def _live_sandbox_workspace_ids(cache: dict[str, Any]) -> set[str]:
     """本进程注册表中仍然活跃的 ``workspace_id`` 集合（容器名/Pod 名的判据）。"""
     workspace_ids: set[str] = set()
@@ -5240,6 +5316,16 @@ async def _docker_workspace_reaper_loop(
         except Exception:  # noqa: BLE001
             logger.exception("[workspace] Docker orphan reconcile failed")
 
+        # 个人技能目录卫生：与沙箱对账同一节奏（默认 10 分钟），但**不受**
+        # ``sandbox_orphan_reconcile`` 控制——它只删空的占位目录，不涉及任何在跑资源，
+        # 多副本同时跑也只是幂等重复（第二个进程看到已删，返回空）。
+        try:
+            await asyncio.to_thread(reconcile_empty_personal_skill_placeholders)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("[workspace] personal skill placeholder reconcile failed")
+
 
 def start_docker_workspace_reaper(
     *,
@@ -5313,6 +5399,16 @@ async def _k8s_workspace_reaper_loop(
             raise
         except Exception:  # noqa: BLE001
             logger.exception("[workspace] K8s orphan reconcile failed")
+
+        # 个人技能目录卫生：与沙箱对账同一节奏（默认 10 分钟），但**不受**
+        # ``sandbox_orphan_reconcile`` 控制——它只删空的占位目录，不涉及任何在跑资源，
+        # 多副本同时跑也只是幂等重复（第二个进程看到已删，返回空）。
+        try:
+            await asyncio.to_thread(reconcile_empty_personal_skill_placeholders)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("[workspace] personal skill placeholder reconcile failed")
 
 
 def start_k8s_workspace_reaper(
