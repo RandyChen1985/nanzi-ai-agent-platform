@@ -398,6 +398,15 @@ const loadCSVData = async () => {
       throw new Error(`加载 CSV 数据失败: ${response.statusText}`);
     }
     const text = await response.text();
+    // 必须把取到的文本回填给编辑器：工作区 CSV 的 `content` 是 `blob:` URL，
+    // `syncEditorFromData` 会把它当成「没有源码」把 `editorContent` 置空，于是点
+    // 「编辑」看到的是空白框，用户敲一个字再保存就把原文件覆盖成那一行
+    // （私有工作区没有 `.versions`，覆写后不可恢复）。
+    // 只在用户还没改动时回填，避免把正在输入的内容冲掉。
+    if (!isDirty.value) {
+      editorContent.value = text;
+      savedContent.value = text;
+    }
     parseCSV(text);
   } catch (err: any) {
     console.error('Fetch CSV error:', err);
@@ -738,6 +747,9 @@ const saveWorkspaceFile = async () => {
       conversationId: resolveConversationId(),
     });
     markContentSaved(effectiveSourcePath.value, editorContent.value);
+    // CSV 的表格视图吃的是 `parseCSV` 的解析结果，保存后不重新解析就会继续显示
+    // 保存前的数据——用户切回「预览」看到旧表格，会以为没保存成功而反复保存。
+    if (isCsvContent.value) parseCSV(editorContent.value);
   } catch (err: any) {
     const errMsg = err.response?.data?.detail || err.response?.data?.message || err.message || '保存失败';
     showToast(errMsg, 'error');

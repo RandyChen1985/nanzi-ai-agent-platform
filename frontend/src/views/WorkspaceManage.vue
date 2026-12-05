@@ -5752,26 +5752,69 @@ const isTypingTarget = (target: EventTarget | null): boolean => {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable
 }
 
+/**
+ * 有没有覆盖层压着文件列表。
+ *
+ * 覆盖层开着时全局快捷键必须整体让位：团队空间那几个浮层（授权抽屉、属性详情、
+ * 历史版本、复制目标选择、新建/改名空间的输入框）不写在这里时，`Delete` / `F2` /
+ * `Ctrl+A` 会直接作用到被盖住的底层勾选列表上——用户在抽屉里按 Delete 想删一行授权，
+ * 结果删掉的是文件。
+ *
+ * 注意 `InputModal` 只拦截 `Escape` / `Enter`（capture + stopPropagation），
+ * 焦点落在弹层的按钮或空白处时其余按键照样会冒泡到这里，所以它也必须算覆盖层。
+ */
+const hasBlockingOverlay = computed(() => Boolean(
+  dialog.value
+  || confirmAction.value
+  || dirActionDialog.value
+  || extractDialog.value
+  || shareTarget.value
+  || canvasVisible.value
+  || grantDrawerOpen.value
+  || versionDrawerOpen.value
+  || infoSpaceTarget.value
+  || teamCopyPicker.value
+  || createSpaceDialog.value
+  || renameSpaceTarget.value,
+))
+
 const onGlobalKeydown = (event: KeyboardEvent) => {
   if (event.key === "Escape") {
-    if (mobileAddSheetOpen.value || mobileFilterSheetOpen.value || mobileTreeSheetOpen.value) {
+    if (
+      mobileAddSheetOpen.value
+      || mobileFilterSheetOpen.value
+      || mobileTreeSheetOpen.value
+      || mobileMySheetOpen.value
+      || mobileTeamSheetOpen.value
+    ) {
       mobileAddSheetOpen.value = false
       mobileFilterSheetOpen.value = false
       mobileTreeSheetOpen.value = false
+      mobileMySheetOpen.value = false
+      mobileTeamSheetOpen.value = false
       return
     }
     if (contextMenu.value) {
       closeContextMenu()
       return
     }
-    if (!dialog.value && !confirmAction.value && !dirActionDialog.value && !extractDialog.value && !shareTarget.value) {
+    // 这两个浮层自己没监听 Escape（授权抽屉有），不在这里关掉就只能靠点关闭按钮
+    if (versionDrawerOpen.value) {
+      closeVersionDrawer()
+      return
+    }
+    if (infoSpaceTarget.value) {
+      closeSpaceInfo()
+      return
+    }
+    if (!hasBlockingOverlay.value) {
       clearSelection()
       clearTrashSelection()
     }
     return
   }
   if (isTypingTarget(event.target)) return
-  if (dialog.value || confirmAction.value || dirActionDialog.value || extractDialog.value || shareTarget.value || canvasVisible.value) {
+  if (hasBlockingOverlay.value) {
     return
   }
 
