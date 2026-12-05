@@ -2930,8 +2930,20 @@ class AssistantAgentRunner(BaseExecutor):
                 and str(getattr(spec, "source_type", "")) != "script_tool"
             ]
         else:
-            # 沙箱构建成功：清除历史降级提示，恢复后由前端自动隐藏。
-            await clear_sandbox_degraded(self._runtime_user_id(), str(self.conversation_id or ""))
+            # 仅当真实沙箱已就绪（非尚未拉起的惰性代理）时才清除历史降级提示；
+            # 惰性代理尚未验证容器/Pod 可用性，由其 ensure_ready() 真正拉起成功后再清除。
+            from app.services.ai.runtime.agentscope.workspace import (
+                LazySandboxWorkspaceProxy,
+                _normalize_workspace_pair,
+            )
+
+            sandbox_part, _ = _normalize_workspace_pair(workspace)
+            is_unstarted_lazy_proxy = (
+                isinstance(sandbox_part, LazySandboxWorkspaceProxy)
+                and getattr(sandbox_part, "_real_sandbox_ws", None) is None
+            )
+            if not is_unstarted_lazy_proxy:
+                await clear_sandbox_degraded(self._runtime_user_id(), str(self.conversation_id or ""))
             await self._emit_workspace_prepare_log(
                 status="success",
                 started_at=prepare_started_at,

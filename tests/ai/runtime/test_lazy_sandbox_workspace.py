@@ -791,3 +791,999 @@ async def test_ensure_docker_workspace_forwards_skills_scope(monkeypatch, tmp_pa
     assert seen["skills_custom"] is True
     assert seen["allowed_global_skills"] == ["skill-alpha"]
     assert seen["lazy_sandbox"] is False, "预热就是要当场把容器拉起来"
+
+
+@pytest.mark.asyncio
+async def test_lazy_sandbox_proxy_preserves_file_tool_mount_mappings(tmp_path, monkeypatch):
+    """★ 懒加载代理必须立即具备子挂载映射，首轮文件工具不丢只读/container-only 保护。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_DOCKER),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root",
+        AsyncMock(return_value=str(tmp_path)),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace._resolve_docker_public_docs_source",
+        lambda: str(tmp_path / "public_docs"),
+    )
+
+    pair = await get_local_workspace(
+        user_id="101",
+        conversation_id="conv_lazy_mount_map",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        lazy_sandbox=True,
+    )
+    sandbox_ws, _local_ws = pair
+    assert isinstance(sandbox_ws, LazySandboxWorkspaceProxy)
+    mappings = getattr(sandbox_ws, "_platform_sandbox_file_tool_mount_mappings", None)
+    assert mappings is not None
+    prefixes = {prefix: (backend, mode) for prefix, backend, mode in mappings}
+    assert _ws.DOCKER_WORKSPACE_PUBLIC_DOCS_PATH in prefixes
+    assert prefixes[_ws.DOCKER_WORKSPACE_PUBLIC_DOCS_PATH][1] == "ro"
+    assert prefixes[_ws.DOCKER_WORKSPACE_PUBLIC_DOCS_PATH][0] is not None
+    assert _ws.DOCKER_WORKSPACE_PERSONAL_SKILLS_PATH in prefixes
+    assert prefixes[_ws.DOCKER_WORKSPACE_PERSONAL_SKILLS_PATH][1] == "ro"
+    # /workspace/skills 对宿主文件工具是 container-only（backend=None）
+    assert prefixes[_ws.DOCKER_WORKSPACE_SKILLS_PATH] == (None, "ro")
+
+
+@pytest.mark.asyncio
+async def test_non_lazy_sandbox_bash_runs_heartbeat_timeout_align_and_registration_check(
+    tmp_path, monkeypatch
+):
+    """★ 复用已存活沙箱（非 lazy 路径）的 Bash 也必须走注册复核、超时对齐与心跳。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    cache_key = f"{tmp_path}::tester__101::noskills::docker"
+    fake_real_ws = MagicMock()
+    fake_real_ws.is_alive = True
+    fake_real_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+    fake_real_ws._platform_sandbox_cache_key = cache_key
+
+    seen_active_count: list[int] = []
+
+    async def fake_bash(**kwargs):
+        seen_active_count.append(_ws._sandbox_active_exec_counts.get(cache_key, 0))
+        return "ok"
+
+    fake_bash.name = "Bash"
+    fake_mcp = MagicMock()
+    fake_mcp.name = "sandbox"
+    fake_mcp.is_connected = True
+    fake_mcp.get_tool.return_value = fake_bash
+    fake_real_ws.list_mcps.return_value = [fake_mcp]
+
+    _ws._docker_workspace_cache[cache_key] = fake_real_ws
+    _ws._docker_workspace_last_used[cache_key] = 1.0
+
+    aligned: list[Any] = []
+    monkeypatch.setattr(
+        _ws,
+        "_align_gateway_timeout_for_active_tool",
+        lambda ws: aligned.append(ws),
+    )
+
+    local_ws = MagicMock()
+    local_ws.workdir = str(tmp_path / "tester__101" / "sessions" / "conv1")
+    local_ws.workspace_user_root = str(tmp_path / "tester__101")
+    local_ws.conversation_id = "conv1"
+    local_ws.list_tools.return_value = []
+
+    bash_spec = RuntimeToolSpec(
+        name="Bash",
+        description="Run bash",
+        parameters_schema={"type": "object", "properties": {"command": {"type": "string"}}},
+        source_type="system",
+        callable=AsyncMock(),
+    )
+    bound = await bind_configured_tools_to_workspace(
+        (fake_real_ws, local_ws),
+        [bash_spec],
+        user_info={"user_id": 101, "user_name": "tester"},
+    )
+    result = await bound[0].callable(command="echo hi")
+    assert result == "ok"
+    assert seen_active_count == [1], "非 lazy Bash 执行期间应递增 _sandbox_active_exec_counts"
+    assert _ws._sandbox_active_exec_counts.get(cache_key, 0) == 0, "执行结束后计数应归零"
+    assert aligned == [fake_real_ws], "非 lazy Bash 也应同步对齐 gateway 超时"
+
+    # 若缓存里已被另一台新容器替换，必须拒绝把命令打向已销毁旧容器
+    _ws._docker_workspace_cache[cache_key] = MagicMock()
+    with pytest.raises(_ws.DockerSandboxUnavailableError) as exc_info:
+        await bound[0].callable(command="echo stale")
+    assert exc_info.value.reason_code == "docker_sandbox_evicted"
+
+
+@pytest.mark.asyncio
+async def test_lazy_bash_detects_replaced_sandbox_instance_and_recovers_on_retry(
+    tmp_path, monkeypatch
+):
+    """★ 注册表校验必须判实例而非仅判键，且逐出/替换后清空旧缓存支持同轮重试自愈。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    cache_key = f"{tmp_path}::tester__101::noskills::docker"
+    ws1 = MagicMock()
+    ws1.is_alive = True
+    ws1._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+    ws2 = MagicMock()
+    ws2.is_alive = True
+    ws2._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+
+    calls: list[str] = []
+
+    async def bash_v1(**kwargs):
+        calls.append("v1")
+        return "v1"
+
+    async def bash_v2(**kwargs):
+        calls.append("v2")
+        return "v2"
+
+    bash_v1.name = "Bash"
+    bash_v2.name = "Bash"
+    mcp1 = MagicMock(name="sandbox", is_connected=True)
+    mcp1.name = "sandbox"
+    mcp1.get_tool.return_value = bash_v1
+    ws1.list_mcps.return_value = [mcp1]
+
+    mcp2 = MagicMock(name="sandbox", is_connected=True)
+    mcp2.name = "sandbox"
+    mcp2.get_tool.return_value = bash_v2
+    ws2.list_mcps.return_value = [mcp2]
+
+    acquire_seq = [(ws1, cache_key), (ws2, cache_key)]
+
+    async def fake_acquire(**kwargs):
+        ws, key = acquire_seq.pop(0)
+        _ws._docker_workspace_cache[key] = ws
+        return ws, key
+
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", fake_acquire)
+    monkeypatch.setattr(
+        "app.services.ai.runtime.sandbox_degradation.clear_sandbox_degraded",
+        AsyncMock(),
+    )
+
+    proxy = LazySandboxWorkspaceProxy(
+        policy=SANDBOX_POLICY_DOCKER,
+        root=str(tmp_path),
+        user_key="tester__101",
+        skill_paths=[],
+    )
+    tool = LazySandboxBashNativeTool(proxy=proxy)
+
+    # 第 1 次拉起 ws1 成功执行
+    assert await tool(command="echo 1") == "v1"
+    assert calls == ["v1"]
+
+    # 模拟并发方用同 cache_key 重建了新实例（键仍在字典中，但对象已变）
+    _ws._docker_workspace_cache[cache_key] = MagicMock()
+    with pytest.raises(_ws.DockerSandboxUnavailableError) as exc_info:
+        await tool(command="echo 2")
+    assert exc_info.value.reason_code == "docker_sandbox_evicted"
+    assert tool._real_tool is None
+    assert proxy._real_sandbox_ws is None
+
+    # 同轮重试：应自动重新 acquire 到 ws2 并成功执行，不再循环报错
+    assert await tool(command="echo 3") == "v2"
+    assert calls == ["v1", "v2"]
+
+
+@pytest.mark.asyncio
+async def test_k8s_stale_snapshot_eviction_reads_k8s_last_used_dict(tmp_path, monkeypatch):
+    """★ K8s 技能快照过期逐出时，expected_last_used 必须读 _k8s_workspace_last_used。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_K8S),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root",
+        AsyncMock(return_value=str(tmp_path)),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(_ws, "_k8s_uses_shared_pvc", AsyncMock(return_value=False))
+
+    workdir = _ws.resolve_session_workdir(
+        root=str(tmp_path),
+        user_id="101",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        conversation_id="conv_k8s_stale",
+    )
+    ws_cache_key = f"{workdir}::all::{SANDBOX_POLICY_K8S}"
+    k8s_key = f"{tmp_path}::tester__101::noskills::{SANDBOX_POLICY_K8S}"
+    _ws._workspace_cache[ws_cache_key] = (MagicMock(), MagicMock())
+    _ws._workspace_sandbox_refs[ws_cache_key] = k8s_key
+    _ws._k8s_workspace_last_used[k8s_key] = 12345.6
+
+    monkeypatch.setattr(
+        _ws, "_sandbox_skills_snapshot_is_current", AsyncMock(return_value=False)
+    )
+    seen_expected: list[float | None] = []
+
+    async def fake_evict(cache_key, *, reason, expected_last_used=None):
+        seen_expected.append(expected_last_used)
+        _ws._workspace_cache.pop(ws_cache_key, None)
+        _ws._workspace_sandbox_refs.pop(ws_cache_key, None)
+        return 1
+
+    monkeypatch.setattr(_ws, "_evict_sandbox_cache_entry", fake_evict)
+
+    pair = await get_local_workspace(
+        user_id="101",
+        conversation_id="conv_k8s_stale",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        lazy_sandbox=True,
+    )
+    assert isinstance(pair[0], LazySandboxWorkspaceProxy)
+    assert seen_expected == [12345.6]
+
+
+@pytest.mark.asyncio
+async def test_lazy_call_joins_inflight_lazy_build_instead_of_duplicating(tmp_path, monkeypatch):
+    """★ 两个并发 lazy 调用（如 preflight 与构建段）必须共享同一次单飞构建，不重复建工作区。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+    from agentscope.workspace import LocalWorkspace
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_DOCKER),
+    )
+    monkeypatch.setattr(_ws, "resolve_workspace_root", AsyncMock(return_value=str(tmp_path)))
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=[]),
+    )
+
+    init_started = asyncio.Event()
+    release_init = asyncio.Event()
+    init_count = 0
+    orig_init = LocalWorkspace.initialize
+
+    async def slow_local_init(self):
+        nonlocal init_count
+        init_count += 1
+        init_started.set()
+        await release_init.wait()
+        return await orig_init(self)
+
+    monkeypatch.setattr(LocalWorkspace, "initialize", slow_local_init)
+
+    common = dict(
+        user_id="101",
+        conversation_id="conv_lazy_singleflight",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        lazy_sandbox=True,
+    )
+    first = asyncio.ensure_future(get_local_workspace(**common))
+    await asyncio.wait_for(init_started.wait(), timeout=2.0)
+
+    second = asyncio.ensure_future(get_local_workspace(**common))
+    await asyncio.sleep(0.05)
+    release_init.set()
+
+    pair1, pair2 = await asyncio.gather(first, second)
+    assert init_count == 1, "并发 lazy 调用应单飞复用，不应绕过单飞重复初始化 LocalWorkspace"
+    assert pair1[0] is pair2[0]
+
+
+@pytest.mark.asyncio
+async def test_lazy_proxy_ensure_ready_does_not_resurrect_deleted_session_or_leak_refcount(
+    tmp_path, monkeypatch
+):
+    """★ ensure_ready 写回缓存时：已删除会话不复活；并发 eager 已写入时退还多余 refcount。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    s_key = f"{tmp_path}::tester__101::noskills::docker"
+    ws_cache_key = f"{tmp_path}/conv::all::docker"
+    fake_ws = MagicMock()
+    fake_ws.is_alive = True
+    fake_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+
+    async def fake_acquire(**kwargs):
+        _ws._docker_workspace_cache[s_key] = fake_ws
+        _ws._docker_workspace_refcounts[s_key] = (
+            _ws._docker_workspace_refcounts.get(s_key, 0) + 1
+        )
+        return fake_ws, s_key
+
+    released: list[str] = []
+
+    async def fake_release(cache_key, *, reason):
+        released.append(cache_key)
+        _ws._docker_workspace_refcounts[cache_key] = max(
+            0, _ws._docker_workspace_refcounts.get(cache_key, 1) - 1
+        )
+
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", fake_acquire)
+    monkeypatch.setattr(_ws, "_release_sandbox_workspace", fake_release)
+    monkeypatch.setattr(
+        "app.services.ai.runtime.sandbox_degradation.clear_sandbox_degraded",
+        AsyncMock(),
+    )
+
+    # 场景 1：会话已被删除（不在 _workspace_cache 中），ensure_ready 不应把已删会话写回缓存
+    proxy_deleted = LazySandboxWorkspaceProxy(
+        policy=SANDBOX_POLICY_DOCKER,
+        root=str(tmp_path),
+        user_key="tester__101",
+        skill_paths=[],
+        cache_key=ws_cache_key,
+    )
+    await proxy_deleted.ensure_ready()
+    assert ws_cache_key not in _ws._workspace_cache
+    assert ws_cache_key not in _ws._workspace_sandbox_refs
+
+    # 场景 2：并发 eager 已把真实沙箱写入 _workspace_cache（refcount=1）
+    _ws._docker_workspace_refcounts[s_key] = 1
+    existing_local = MagicMock()
+    _ws._workspace_cache[ws_cache_key] = (fake_ws, existing_local)
+    _ws._workspace_sandbox_refs[ws_cache_key] = s_key
+
+    proxy_raced = LazySandboxWorkspaceProxy(
+        policy=SANDBOX_POLICY_DOCKER,
+        root=str(tmp_path),
+        user_key="tester__101",
+        skill_paths=[],
+        local_ws=MagicMock(),
+        cache_key=ws_cache_key,
+    )
+    await proxy_raced.ensure_ready()
+    # 不覆写并发方已写入的 local_ws，且退还多余的 refcount（回到 1）
+    assert _ws._workspace_cache[ws_cache_key] == (fake_ws, existing_local)
+    assert released == [s_key]
+    assert _ws._docker_workspace_refcounts[s_key] == 1
+    assert proxy_raced._owns_sandbox_ref is False
+
+
+@pytest.mark.asyncio
+async def test_lazy_sandbox_does_not_eagerly_rebuild_when_confirmed_alive_but_snapshot_stale(
+    tmp_path, monkeypatch
+):
+    """★ 30s 存活窗口内但技能快照已过期时，lazy_sandbox=True 必须返回代理，不在首 token 前重建。"""
+    import time as _time
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_DOCKER),
+    )
+    monkeypatch.setattr(_ws, "resolve_workspace_root", AsyncMock(return_value=str(tmp_path)))
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=[]),
+    )
+
+    d_key = _ws._docker_workspace_cache_key(str(tmp_path), "tester__101", [])
+    fake_ws = MagicMock()
+    fake_ws.is_alive = True
+    _ws._docker_workspace_cache[d_key] = fake_ws
+    _ws._docker_workspace_verified_at[d_key] = _time.monotonic()
+
+    monkeypatch.setattr(
+        _ws, "_sandbox_skills_snapshot_is_current", AsyncMock(return_value=False)
+    )
+    acquire_mock = AsyncMock()
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", acquire_mock)
+
+    pair = await get_local_workspace(
+        user_id="101",
+        conversation_id="conv_stale_in_ttl",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        lazy_sandbox=True,
+    )
+    assert isinstance(pair[0], LazySandboxWorkspaceProxy)
+    acquire_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_script_tool_heartbeat_resolves_real_sandbox_platform_cache_key(
+    tmp_path, monkeypatch
+):
+    """★ 复用真实沙箱（非 proxy）执行脚本工具时，心跳必须读取 _platform_sandbox_cache_key。"""
+    from contextlib import asynccontextmanager
+    from app.services.ai.tools.script_tool_runtime import (
+        ScriptToolConfig,
+        ScriptToolRunner,
+    )
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    user_root = tmp_path / "tester__101"
+    session_dir = user_root / "sessions" / "conv1"
+    session_dir.mkdir(parents=True)
+
+    real_ws = MagicMock(spec=["_platform_sandbox_policy", "_platform_sandbox_cache_key"])
+    real_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+    real_ws._platform_sandbox_cache_key = f"{tmp_path}::tester__101::noskills::docker"
+
+    seen_keys: list[str | None] = []
+
+    @asynccontextmanager
+    async def fake_heartbeat(*, cache_key=None, **kwargs):
+        seen_keys.append(cache_key)
+        yield
+
+    monkeypatch.setattr(_ws, "_sandbox_activity_heartbeat", fake_heartbeat)
+    monkeypatch.setattr(
+        _ws,
+        "resolve_sandbox_bash_tool",
+        AsyncMock(return_value=AsyncMock(return_value="ok")),
+    )
+
+    cfg = ScriptToolConfig(
+        name="demo_bash",
+        code="echo hi",
+        language="bash",
+        timeout_seconds=10,
+    )
+    runner = ScriptToolRunner(
+        cfg,
+        workdir=session_dir,
+        sandbox_ws=real_ws,
+        sandbox_root=str(user_root),
+        conversation_id="conv1",
+    )
+    await runner._run_sandbox("echo hi", timeout_seconds=10.0)
+    assert seen_keys == [real_ws._platform_sandbox_cache_key]
+
+
+@pytest.mark.asyncio
+async def test_workspace_cache_hit_probes_liveness_after_ttl_and_recovers(tmp_path, monkeypatch):
+    """★ _workspace_cache 命中但超过 30s TTL 时必须触发存活探测：判死后 lazy 退回代理、eager 立即重建。"""
+    import time as _time
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_DOCKER),
+    )
+    monkeypatch.setattr(_ws, "resolve_workspace_root", AsyncMock(return_value=str(tmp_path)))
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=[]),
+    )
+
+    workdir = _ws.resolve_session_workdir(
+        root=str(tmp_path),
+        user_id="101",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        conversation_id="conv_cached_dead",
+    )
+    ws_cache_key = f"{workdir}::all::{SANDBOX_POLICY_DOCKER}"
+    d_key = _ws._docker_workspace_cache_key(str(tmp_path), "tester__101", [])
+
+    dead_ws = MagicMock()
+    dead_ws.is_alive = True
+    dead_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+    dead_ws.close = AsyncMock()
+    old_local = MagicMock()
+    old_local.close = AsyncMock()
+
+    _ws._docker_workspace_cache[d_key] = dead_ws
+    _ws._docker_workspace_verified_at[d_key] = _time.monotonic() - 120.0
+    _ws._workspace_cache[ws_cache_key] = (dead_ws, old_local)
+    _ws._workspace_sandbox_refs[ws_cache_key] = d_key
+
+    monkeypatch.setattr(_ws, "_docker_workspace_container_alive", AsyncMock(return_value=False))
+    monkeypatch.setattr(_ws, "_sandbox_skills_snapshot_is_current", AsyncMock(return_value=True))
+    acquire_mock = AsyncMock()
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", acquire_mock)
+
+    # 1. lazy_sandbox=True：探测判死后摘除死缓存，返回 LazySandboxWorkspaceProxy，不在首 token 前重建
+    pair_lazy = await get_local_workspace(
+        user_id="101",
+        conversation_id="conv_cached_dead",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        lazy_sandbox=True,
+    )
+    assert isinstance(pair_lazy[0], LazySandboxWorkspaceProxy)
+    acquire_mock.assert_not_called()
+    dead_ws.close.assert_awaited_once()
+    assert d_key not in _ws._docker_workspace_cache
+
+    # 2. 再次模拟死缓存命中，但走 lazy_sandbox=False（如 /ensure）：探测判死后应立即重建新容器
+    dead_ws2 = MagicMock()
+    dead_ws2.is_alive = True
+    dead_ws2._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+    dead_ws2.close = AsyncMock()
+    new_ws = MagicMock()
+    new_ws.is_alive = True
+    new_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+
+    _ws._docker_workspace_cache[d_key] = dead_ws2
+    _ws._docker_workspace_verified_at[d_key] = _time.monotonic() - 120.0
+    _ws._workspace_cache[ws_cache_key] = (dead_ws2, MagicMock(close=AsyncMock()))
+    _ws._workspace_sandbox_refs[ws_cache_key] = d_key
+
+    acquire_rebuild = AsyncMock(return_value=(new_ws, d_key))
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", acquire_rebuild)
+
+    pair_eager = await get_local_workspace(
+        user_id="101",
+        conversation_id="conv_cached_dead",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        lazy_sandbox=False,
+    )
+    assert pair_eager[0] is new_ws
+    acquire_rebuild.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_acquire_k8s_closes_dead_pod_before_creating_replacement_and_never_recloses_old_pod(
+    tmp_path, monkeypatch
+):
+    """★ K8s 探测判死重建时，必须先关旧 Pod 再建同名新 Pod，且锁外不得对旧 Pod 二次 close。"""
+    import time as _time
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    k_key = _ws._k8s_workspace_cache_key(str(tmp_path), "tester__101", [])
+    events: list[str] = []
+
+    old_pod_ws = MagicMock()
+    old_pod_ws.is_alive = True
+    old_pod_ws._pod_name = "as-ws-same-name"
+
+    async def old_pod_close():
+        events.append("close_old_pod")
+
+    old_pod_ws.close = old_pod_close
+
+    old_local_ws = MagicMock()
+
+    async def old_local_close():
+        events.append("close_old_local")
+
+    old_local_ws.close = old_local_close
+
+    new_pod_ws = MagicMock()
+    new_pod_ws.is_alive = True
+    new_pod_ws._pod_name = "as-ws-same-name"
+
+    async def fake_policy_k8s(*args, **kwargs):
+        events.append("create_new_pod")
+        return new_pod_ws
+
+    _ws._k8s_workspace_cache[k_key] = old_pod_ws
+    _ws._k8s_workspace_verified_at[k_key] = _time.monotonic() - 120.0
+    _ws._workspace_cache["sess_k8s_1"] = (old_pod_ws, old_local_ws)
+    _ws._workspace_sandbox_refs["sess_k8s_1"] = k_key
+
+    monkeypatch.setattr(_ws, "_sandbox_skills_snapshot_is_current", AsyncMock(return_value=True))
+    monkeypatch.setattr(_ws, "_k8s_workspace_pod_alive", AsyncMock(return_value=False))
+    monkeypatch.setattr(_ws, "_policy_k8s_workspace", fake_policy_k8s)
+
+    ws, key = await _ws._acquire_k8s_workspace(
+        root=str(tmp_path),
+        user_key="tester__101",
+        skill_paths=[],
+    )
+    assert ws is new_pod_ws
+    assert key == k_key
+    assert events == ["close_old_pod", "create_new_pod", "close_old_local"]
+
+
+@pytest.mark.asyncio
+async def test_restart_docker_and_k8s_workspace_forward_skills_scope(monkeypatch):
+    """★ restart_docker_workspace 与 restart_k8s_workspace 必须透传技能白名单范围。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    # 1. Docker restart
+    docker_seen: dict[str, Any] = {}
+
+    async def fake_ensure_docker(**kwargs):
+        docker_seen.update(kwargs)
+        ws = MagicMock()
+        ws.is_alive = True
+        ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+        ws._platform_execution_backend = SANDBOX_POLICY_DOCKER
+        ws._platform_workspace_id = "tester__101-tok"
+        ws._platform_container_id = "cid-1"
+        ws._platform_started_at = "2026-12-05T00:00:00+00:00"
+        return ws
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_DOCKER),
+    )
+    monkeypatch.setattr(
+        "app.services.config_service.resolve_effective_sandbox_policy",
+        lambda value, default: value,
+    )
+    monkeypatch.setattr(_ws, "_evict_all_workspaces_for_user", AsyncMock())
+    monkeypatch.setattr(_ws, "_docker_sandbox_container_names", AsyncMock(return_value=[]))
+    monkeypatch.setattr(_ws, "ensure_docker_workspace", fake_ensure_docker)
+
+    await _ws.restart_docker_workspace(
+        user_id=1,
+        user_name="alice",
+        conversation_id="conv-restart-1",
+        skills_custom=True,
+        allowed_global_skills=["skill-a"],
+    )
+    assert docker_seen["skills_custom"] is True
+    assert docker_seen["allowed_global_skills"] == ["skill-a"]
+
+    # 2. K8s restart
+    k8s_seen: dict[str, Any] = {}
+
+    async def fake_get_local_ws(**kwargs):
+        k8s_seen.update(kwargs)
+        ws = MagicMock()
+        ws._platform_sandbox_policy = SANDBOX_POLICY_K8S
+        ws._pod_name = "pod-k8s-1"
+        return (ws, object())
+
+    monkeypatch.setattr(_ws, "_k8s_runtime_guard", AsyncMock(return_value="alice__1"))
+    monkeypatch.setattr(_ws, "_evict_all_k8s_workspaces_for_user", AsyncMock())
+    monkeypatch.setattr(_ws, "_delete_k8s_sandbox_pods_for_user", AsyncMock(return_value=[]))
+    monkeypatch.setattr(_ws, "get_local_workspace", fake_get_local_ws)
+
+    await _ws.restart_k8s_workspace(
+        user_id=1,
+        user_name="alice",
+        conversation_id="conv-restart-2",
+        skills_custom=True,
+        allowed_global_skills=["skill-b"],
+    )
+    assert k8s_seen["skills_custom"] is True
+    assert k8s_seen["allowed_global_skills"] == ["skill-b"]
+    assert k8s_seen["lazy_sandbox"] is False
+
+
+@pytest.mark.asyncio
+async def test_get_local_workspace_eager_unwraps_lazy_proxy_from_cache_and_inflight(
+    tmp_path, monkeypatch
+):
+    """★ lazy_sandbox=False 命中缓存里的 proxy 或 join 并发 lazy inflight 时，必须返回解包后的真实沙箱。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+    from agentscope.workspace import LocalWorkspace
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_DOCKER),
+    )
+    monkeypatch.setattr(_ws, "resolve_workspace_root", AsyncMock(return_value=str(tmp_path)))
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.runtime.sandbox_degradation.clear_sandbox_degraded",
+        AsyncMock(),
+    )
+
+    real_ws = MagicMock()
+    real_ws.is_alive = True
+    real_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+    s_key = _ws._docker_workspace_cache_key(str(tmp_path), "tester__101", [])
+
+    async def fake_acquire(**kwargs):
+        _ws._docker_workspace_cache[s_key] = real_ws
+        return real_ws, s_key
+
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", fake_acquire)
+
+    # 场景 1：先 lazy 放 proxy 进缓存，再 eager 命中缓存，返回必须已解包为 real_ws
+    pair_lazy = await get_local_workspace(
+        user_id="101",
+        conversation_id="conv_unwrap_cache",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        lazy_sandbox=True,
+    )
+    assert isinstance(pair_lazy[0], LazySandboxWorkspaceProxy)
+
+    pair_eager = await get_local_workspace(
+        user_id="101",
+        conversation_id="conv_unwrap_cache",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+        lazy_sandbox=False,
+    )
+    assert pair_eager[0] is real_ws
+
+    # 场景 2：lazy 正在跑 inflight，eager 并发 join，最终也必须解包为 real_ws
+    init_started = asyncio.Event()
+    release_init = asyncio.Event()
+    orig_init = LocalWorkspace.initialize
+
+    async def slow_init(self):
+        init_started.set()
+        await release_init.wait()
+        return await orig_init(self)
+
+    monkeypatch.setattr(LocalWorkspace, "initialize", slow_init)
+
+    t_lazy = asyncio.ensure_future(
+        get_local_workspace(
+            user_id="101",
+            conversation_id="conv_unwrap_inflight",
+            user_name="tester",
+            user_info={"user_id": 101, "user_name": "tester"},
+            lazy_sandbox=True,
+        )
+    )
+    await asyncio.wait_for(init_started.wait(), timeout=2.0)
+
+    t_eager = asyncio.ensure_future(
+        get_local_workspace(
+            user_id="101",
+            conversation_id="conv_unwrap_inflight",
+            user_name="tester",
+            user_info={"user_id": 101, "user_name": "tester"},
+            lazy_sandbox=False,
+        )
+    )
+    await asyncio.sleep(0.05)
+    release_init.set()
+
+    res_lazy, res_eager = await asyncio.gather(t_lazy, t_eager)
+    assert isinstance(res_lazy[0], LazySandboxWorkspaceProxy)
+    assert res_eager[0] is real_ws
+
+
+@pytest.mark.asyncio
+async def test_reap_idle_workspaces_skips_active_exec_sandbox(tmp_path):
+    """★ 正在执行命令（_sandbox_active_exec_counts > 0）的沙箱绝不能被空闲回收器误杀。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    dk_key = f"{tmp_path}::tester__101::noskills::docker"
+    k8s_key = f"{tmp_path}::tester__101::noskills::k8s"
+
+    dk_ws = MagicMock()
+    dk_ws.close = AsyncMock()
+    _ws._docker_workspace_cache[dk_key] = dk_ws
+    _ws._docker_workspace_locks[dk_key] = asyncio.Lock()
+    _ws._docker_workspace_last_used[dk_key] = 1.0
+    _ws._docker_workspace_refcounts[dk_key] = 0
+    _ws._sandbox_active_exec_counts[dk_key] = 1
+
+    k8s_ws = MagicMock()
+    k8s_ws.close = AsyncMock()
+    _ws._k8s_workspace_cache[k8s_key] = k8s_ws
+    _ws._k8s_workspace_locks[k8s_key] = asyncio.Lock()
+    _ws._k8s_workspace_last_used[k8s_key] = 1.0
+    _ws._k8s_workspace_refcounts[k8s_key] = 0
+    _ws._sandbox_active_exec_counts[k8s_key] = 1
+
+    reaped_dk = await _ws.reap_idle_docker_workspaces(idle_seconds=10.0, now=99999.0)
+    reaped_k8s = await _ws.reap_idle_k8s_workspaces(idle_seconds=10.0, now=99999.0)
+
+    assert reaped_dk == 0
+    assert reaped_k8s == 0
+    assert dk_key in _ws._docker_workspace_cache
+    assert k8s_key in _ws._k8s_workspace_cache
+    dk_ws.close.assert_not_called()
+    k8s_ws.close.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_streaming_sandbox_bash_keeps_heartbeat_active_until_stream_exhausted(
+    tmp_path, monkeypatch
+):
+    """★ 流式 Bash（async generator）在整段迭代期间都必须维持心跳与活跃计数，直至消费完毕。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    cache_key = f"{tmp_path}::tester__101::noskills::docker"
+    real_ws = MagicMock()
+    real_ws.is_alive = True
+    real_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+    real_ws._platform_sandbox_cache_key = cache_key
+    _ws._docker_workspace_cache[cache_key] = real_ws
+    _ws._docker_workspace_last_used[cache_key] = 1.0
+
+    counts_during_stream: list[int] = []
+
+    async def streaming_bash(**kwargs):
+        counts_during_stream.append(_ws._sandbox_active_exec_counts.get(cache_key, 0))
+        yield "chunk-1"
+        counts_during_stream.append(_ws._sandbox_active_exec_counts.get(cache_key, 0))
+        yield "chunk-2"
+
+    streaming_bash.name = "Bash"
+
+    # 1. 非 lazy 路径（_SandboxSessionBashNativeTool）
+    session_tool = _ws._SandboxSessionBashNativeTool(
+        streaming_bash,
+        str(tmp_path / "tester__101"),
+        str(tmp_path / "tester__101" / "sessions" / "conv1"),
+        sandbox_ws=real_ws,
+    )
+    stream = await session_tool(command="echo stream")
+    # 返回生成器时心跳必须仍在激活态，不可提前退出
+    assert _ws._sandbox_active_exec_counts.get(cache_key, 0) == 1
+    chunks = [chunk async for chunk in stream]
+    assert chunks == ["chunk-1", "chunk-2"]
+    assert counts_during_stream == [1, 1]
+    assert _ws._sandbox_active_exec_counts.get(cache_key, 0) == 0
+
+    # 2. lazy 路径（LazySandboxBashNativeTool）
+    counts_during_stream.clear()
+    fake_mcp = MagicMock()
+    fake_mcp.name = "sandbox"
+    fake_mcp.is_connected = True
+    fake_mcp.get_tool.return_value = streaming_bash
+    real_ws.list_mcps.return_value = [fake_mcp]
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", AsyncMock(return_value=(real_ws, cache_key)))
+    monkeypatch.setattr(
+        "app.services.ai.runtime.sandbox_degradation.clear_sandbox_degraded",
+        AsyncMock(),
+    )
+
+    proxy = LazySandboxWorkspaceProxy(
+        policy=SANDBOX_POLICY_DOCKER,
+        root=str(tmp_path),
+        user_key="tester__101",
+        skill_paths=[],
+    )
+    lazy_tool = LazySandboxBashNativeTool(proxy=proxy)
+    lazy_stream = await lazy_tool(command="echo lazy-stream")
+    assert _ws._sandbox_active_exec_counts.get(cache_key, 0) == 1
+    lazy_chunks = [chunk async for chunk in lazy_stream]
+    assert lazy_chunks == ["chunk-1", "chunk-2"]
+    assert counts_during_stream == [1, 1]
+    assert _ws._sandbox_active_exec_counts.get(cache_key, 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_lazy_proxy_ensure_ready_takes_over_unstarted_other_proxy_slot(
+    tmp_path, monkeypatch
+):
+    """★ 槽位中是另一个未启动的 proxy 时，先拉起的 proxy 接管槽位；后拉起的 proxy 去重退还 refcount。"""
+    from app.services.ai.runtime.agentscope import workspace as _ws
+
+    s_key = f"{tmp_path}::tester__101::noskills::docker"
+    ws_cache_key = f"{tmp_path}/conv_two_proxies::all::docker"
+    fake_ws = MagicMock()
+    fake_ws.is_alive = True
+    fake_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+
+    async def fake_acquire(**kwargs):
+        _ws._docker_workspace_cache[s_key] = fake_ws
+        _ws._docker_workspace_refcounts[s_key] = (
+            _ws._docker_workspace_refcounts.get(s_key, 0) + 1
+        )
+        return fake_ws, s_key
+
+    async def fake_release(cache_key, *, reason):
+        _ws._docker_workspace_refcounts[cache_key] = max(
+            0, _ws._docker_workspace_refcounts.get(cache_key, 1) - 1
+        )
+
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", fake_acquire)
+    monkeypatch.setattr(_ws, "_release_sandbox_workspace", fake_release)
+    monkeypatch.setattr(
+        "app.services.ai.runtime.sandbox_degradation.clear_sandbox_degraded",
+        AsyncMock(),
+    )
+
+    other_proxy = LazySandboxWorkspaceProxy(
+        policy=SANDBOX_POLICY_DOCKER,
+        root=str(tmp_path),
+        user_key="tester__101",
+        skill_paths=[],
+        local_ws=MagicMock(),
+        cache_key=ws_cache_key,
+    )
+    _ws._workspace_cache[ws_cache_key] = (other_proxy, other_proxy.local_ws)
+
+    proxy_a = LazySandboxWorkspaceProxy(
+        policy=SANDBOX_POLICY_DOCKER,
+        root=str(tmp_path),
+        user_key="tester__101",
+        skill_paths=[],
+        local_ws=MagicMock(),
+        cache_key=ws_cache_key,
+    )
+    await proxy_a.ensure_ready()
+    # proxy_a 接管未启动的 other_proxy 槽位，refcount == 1
+    assert _ws._workspace_cache[ws_cache_key] == (fake_ws, proxy_a.local_ws)
+    assert _ws._workspace_sandbox_refs[ws_cache_key] == s_key
+    assert _ws._docker_workspace_refcounts[s_key] == 1
+
+    # 随后 other_proxy 也拉起：发现槽位已被真实沙箱占据，不覆写且退还多余 refcount（仍为 1）
+    await other_proxy.ensure_ready()
+    assert _ws._workspace_cache[ws_cache_key] == (fake_ws, proxy_a.local_ws)
+    assert _ws._docker_workspace_refcounts[s_key] == 1
+    assert other_proxy._owns_sandbox_ref is False
+
+
+@pytest.mark.asyncio
+async def test_lazy_fast_path_and_eager_overwrite_keep_refcount_balanced(
+    tmp_path, monkeypatch
+):
+    """★ lazy_fast_path 瞬时命中已存活真实沙箱并被并发 eager 覆写时，多余 refcount 必须归还。"""
+    import time as _time
+    from app.services.ai.runtime.agentscope import workspace as _ws
+    from agentscope.workspace import LocalWorkspace
+
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get",
+        AsyncMock(return_value=SANDBOX_POLICY_DOCKER),
+    )
+    monkeypatch.setattr(_ws, "resolve_workspace_root", AsyncMock(return_value=str(tmp_path)))
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(_ws, "_sandbox_skills_snapshot_is_current", AsyncMock(return_value=True))
+
+    s_key = _ws._docker_workspace_cache_key(str(tmp_path), "tester__101", [])
+    real_ws = MagicMock()
+    real_ws.is_alive = True
+    real_ws._platform_sandbox_policy = SANDBOX_POLICY_DOCKER
+
+    eager_in_local_init = asyncio.Event()
+    release_eager = asyncio.Event()
+    orig_local_init = LocalWorkspace.initialize
+    local_init_calls = 0
+
+    async def fake_acquire(**kwargs):
+        _ws._docker_workspace_cache[s_key] = real_ws
+        _ws._docker_workspace_verified_at[s_key] = _time.monotonic()
+        _ws._docker_workspace_refcounts[s_key] = (
+            _ws._docker_workspace_refcounts.get(s_key, 0) + 1
+        )
+        return real_ws, s_key
+
+    async def fake_release(cache_key, *, reason):
+        _ws._docker_workspace_refcounts[cache_key] = max(
+            0, _ws._docker_workspace_refcounts.get(cache_key, 1) - 1
+        )
+
+    async def paced_local_init(self):
+        nonlocal local_init_calls
+        local_init_calls += 1
+        if local_init_calls == 1:
+            # 第一次是 eager 构建：acquire 已把容器放进 _docker_workspace_cache，卡在写 _workspace_cache 前
+            eager_in_local_init.set()
+            await release_eager.wait()
+        return await orig_local_init(self)
+
+    monkeypatch.setattr(_ws, "_acquire_docker_workspace", fake_acquire)
+    monkeypatch.setattr(_ws, "_release_sandbox_workspace", fake_release)
+    monkeypatch.setattr(LocalWorkspace, "initialize", paced_local_init)
+
+    common = dict(
+        user_id="101",
+        conversation_id="conv_fast_path_refcount",
+        user_name="tester",
+        user_info={"user_id": 101, "user_name": "tester"},
+    )
+    eager_task = asyncio.ensure_future(get_local_workspace(lazy_sandbox=False, **common))
+    await asyncio.wait_for(eager_in_local_init.wait(), timeout=2.0)
+
+    # 此时 eager 已把 real_ws 放进 _docker_workspace_cache（refcount=1），但还没写 _workspace_cache；
+    # lazy_fast_path 看到 is_already_alive=True，也会 acquire 一次（refcount=2）并抢先写槽位。
+    pair_fast = await get_local_workspace(lazy_sandbox=True, **common)
+    assert pair_fast[0] is real_ws
+    assert _ws._docker_workspace_refcounts[s_key] == 2
+
+    # 放行 eager 覆盖槽位：应自动归还被覆盖的 1 个 refcount，最终守恒为 1
+    release_eager.set()
+    pair_eager = await eager_task
+    assert pair_eager[0] is real_ws
+    assert _ws._docker_workspace_refcounts[s_key] == 1
+
+
+

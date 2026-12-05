@@ -564,12 +564,20 @@ async def restart_docker_workspace_endpoint(
     if not conversation_id:
         raise HTTPException(status_code=400, detail="conversation_id 不能为空")
 
+    skills_custom, allowed_global_skills = await _resolve_warmup_skills_scope(
+        conversation_id,
+        user_info,
+        agent_id=body.agent_id,
+        version_id=body.version_id,
+    )
     try:
         result = await restart_docker_workspace_runtime(
             user_id=user_info.get("user_id") or user_info.get("id"),
             user_name=user_info.get("user_name") or user_info.get("username"),
             user_info=user_info,
             conversation_id=conversation_id,
+            skills_custom=skills_custom,
+            allowed_global_skills=allowed_global_skills,
         )
     except DockerSandboxUnavailableError as exc:
         status_code = 409 if exc.reason_code == "docker_policy_not_effective" else 503
@@ -777,12 +785,20 @@ async def restart_k8s_workspace_endpoint(
     if not conversation_id:
         raise HTTPException(status_code=400, detail="conversation_id 不能为空")
 
+    skills_custom, allowed_global_skills = await _resolve_warmup_skills_scope(
+        conversation_id,
+        user_info,
+        agent_id=body.agent_id,
+        version_id=body.version_id,
+    )
     try:
         result = await restart_k8s_workspace_runtime(
             user_id=user_info.get("user_id") or user_info.get("id"),
             user_name=user_info.get("user_name") or user_info.get("username"),
             user_info=user_info,
             conversation_id=conversation_id,
+            skills_custom=skills_custom,
+            allowed_global_skills=allowed_global_skills,
         )
     except K8sSandboxUnavailableError as exc:
         status_code = 409 if exc.reason_code == "k8s_policy_not_effective" else 503
