@@ -1,0 +1,264 @@
+<!--
+  微信公众号排版 HTML — NanZi 智能体平台 v1.0.26.0
+  风格：深蓝渐变科技风（卡片式阴影、微渐变），内联 style，兼容微信图文排版
+  使用说明：
+  1. 复制下方 <section> 内全部内容，粘贴到微信公众平台编辑器「HTML」模式（或 135/秀米 等排版工具）
+  2. 封面图使用 docs/release/1.0.26/release-cover-info.md 中的提示词生成
+  3. 全文仅用内联样式，无外部资源引用
+-->
+
+<section style="box-sizing:border-box;max-width:760px;margin:0 auto;padding:0 2px;font-size:16px;color:#3f3f3f;line-height:1.8;letter-spacing:0.5px;text-align:justify;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue','PingFang SC','Hiragino Sans GB','Microsoft YaHei',Arial,sans-serif;word-break:break-word;overflow-wrap:break-word;">
+
+  <!-- 标题区 -->
+  <section style="margin:0 0 28px 0;padding:28px 18px 24px 18px;background:linear-gradient(135deg,#060c1f 0%,#0f172a 48%,#1e293b 100%);box-shadow:0 4px 24px rgba(6,182,212,0.15);border-radius:6px;text-align:left;">
+    <p style="margin:0 0 6px 0;font-size:12px;font-weight:normal;color:#38bdf8;line-height:1.4;letter-spacing:2px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">NANZI · RELEASE NOTES</p>
+    <p style="margin:0 0 10px 0;font-size:22px;font-weight:bold;color:#fafaf9;line-height:1.45;letter-spacing:0.5px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">NanZi 开源智能体平台 v1.0.26.0</p>
+    <p style="margin:0;font-size:14px;font-weight:normal;color:#cbd5e1;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">团队共享空间落地 · 沙箱身份收敛为「用户 + 用户权限」 · 公共技能零复制直挂 · 移动端重做 · 安全缺口收口</p>
+  </section>
+
+  <!-- 项目声明 -->
+  <section style="margin:0 0 22px 0;padding:0 0 18px 0;border-bottom:1px solid #e2e8f0;">
+    <p style="margin:0 0 10px 0;font-size:13px;font-weight:bold;color:#0f172a;line-height:1.5;letter-spacing:1px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">项目声明</p>
+    <p style="margin:0 0 8px 0;font-size:14px;color:#475569;line-height:1.85;text-align:justify;">
+      本项目为<strong style="color:#0f172a;">个人开源</strong>，供自由学习交流，遵循 MIT 开源协议，可自由分发与商用。
+    </p>
+    <p style="margin:0;font-size:14px;color:#475569;line-height:1.85;text-align:justify;">
+      「NanZi」取自我常用的网名「南孜」，寓「孜孜不倦」——持续学习、持续打磨生产级 AI 智能体技术栈。
+    </p>
+  </section>
+
+  <!-- 仓库链接 -->
+  <section style="margin:0 0 22px 0;padding:12px 0 12px 14px;border-left:3px solid #0284c7;background:#f0f9ff;border-radius:0 4px 4px 0;">
+    <p style="margin:0;font-size:14px;color:#0369a1;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      <strong style="color:#0c4a6e;">GitHub 仓库：</strong>
+      <a href="https://github.com/RandyChen1985/nanzi-ai-agent-platform" style="color:#0284c7;text-decoration:underline;word-break:break-all;">RandyChen1985/nanzi-ai-agent-platform</a>
+    </p>
+  </section>
+
+  <!-- 导语 -->
+  <section style="margin:0 0 24px 0;">
+    <p style="margin:0;font-size:15px;color:#1e293b;line-height:1.9;">
+      NanZi 开源智能体平台发布 <strong style="color:#0f172a;">v1.0.26.0</strong> 版本。本版的主线是<strong>团队共享空间</strong>：从目录级授权、向下继承，到 AI 直接读写团队目录、历史版本回滚，再到撤权即时收敛与软链外带这类安全边界。第二条主线是<strong>沙箱与技能链路的一次彻底收敛</strong>——公共技能改为零复制只读直挂、会话技能快照物化整体下线、沙箱身份收敛为「用户 + 用户权限」，一个用户固定一台，不再换智能体就多一台。前端侧按方案 A 重做了十三个页面与场景的移动端，并关闭了数处安全缺口。
+    </p>
+  </section>
+
+  <!-- 章节一：核心特性 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 10px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🚀 核心特性 (Key Features)
+    </p>
+    <p style="margin:0 0 16px 0;font-size:13px;color:#64748b;line-height:1.8;">
+      六组主线改动：团队空间、沙箱与技能、移动端、分享、委派、安全与工程。逐条修复见下一节。
+    </p>
+
+    <!-- 01 团队空间 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #0284c7;padding-left:10px;">
+        01 · 团队共享空间：目录级授权、AI 读写与历史回滚
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        此前平台只有「个人工作区」，同事之间想把一个目录共享给别人，只能整目录复制一份。本版补齐了团队空间这条完整的链路。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>目录级授权与向下继承</strong>：授权对象三档（人 / 部门 / 角色），权限两档（只读 / 可编辑），父目录授权自动下传到子目录。刻意没有复用既有的「资源禁用」表——那张表没有路径维度与读写级别，表达不了「<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">/财务/2026预算</code> 给财务部只读」。</li>
+        <li><strong>资源化地址</strong>：把服务器绝对路径赶出地址栏，前端只写合法 ref；空间根没有父级，越界访问在解析层就被拒。</li>
+        <li><strong>AI 直接读写团队目录</strong>：宿主文件工具与 Office 工具（Word / Excel）都能落在团队目录上；覆盖写<strong>自动留历史副本</strong>，配合目录级历史版本预览与回滚，误覆盖可以救回来。</li>
+        <li><strong>一致性收口</strong>：撤权立即收敛（ACL 快照按代换失效，不等缓存过期）、悬挂授权随成员与部门变动自动清理、slug 可复用、部门物化路径加固。</li>
+        <li><strong>安全边界</strong>：递归读取越权、点目录泄漏、软链外逃、保留名 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">.versions</code> / <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">.trash</code> 的路径前缀绕过、目录复制软链外带——逐条按「权限判定发生在路径解析之后」的统一口径修掉。</li>
+        <li><strong>入口贯通</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">@</code> 文件选择面板、聊天抽屉「浏览工作空间」、行内菜单的「复制到团队空间」（可选目标目录）、个人工作区 → 团队空间整目录复制。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：团队空间目录树与授权面板、AI 写入团队目录后的历史版本回滚、@ 选择面板里的团队空间分区</p>
+      </section>
+    </section>
+
+    <!-- 02 沙箱与技能 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #8b5cf6;padding-left:10px;">
+        02 · 沙箱与技能：零复制直挂、快照下线、身份收敛
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        这一版把沙箱从前端到运行时梳理了一遍：谁的身份、挂哪些技能、什么时候重建，都收敛到单一真相来源。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>公共技能零复制只读直挂</strong>：Docker 侧用容器私有 tmpfs 遮蔽 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">/workspace/skills</code>，再把允许的技能逐个只读 bind mount 进去；K8s 共享 PVC 侧用 emptyDir + subPath 做同一件事。宿主零副本，容器起得更快，也不再落一份可能过期的拷贝。</li>
+        <li><strong>会话技能快照物化整体下线</strong>：新会话不再把技能复制进会话目录，周边约一千行死代码一并删除——技能可见性只由「沙箱挂载 + 应用层过滤」决定。</li>
+        <li><strong>沙箱身份收敛为「用户 + 用户权限」</strong>：此前容器名令牌还掺了智能体白名单与智能体级禁用，于是面板预热、聊天构建、状态查询、终端四个入口各算一遍、各建一台。现在令牌只由用户全局权限与公共技能全量决定，<strong>换智能体、开新会话、面板启动都指向同一台</strong>；「状态浮标显示容器未启动、bash 却能跑」也随同源而消失。</li>
+        <li><strong>误重建与误销毁收口</strong>：禁用集合抖动不再翻转令牌、只读入口不再拥有销毁沙箱的权力、服务退出时 K8s 只摘缓存保留 Pod、seed 指纹只扫本次入选技能、停止/重启收窄到本会话那一台；另修创建/懒加载/复用链路 11 项缺陷（存活判断、并发首建、refcount 守恒、平滑切换、挂载签名纳入目录版本身份）。</li>
+        <li><strong>Bash 超时真正生效</strong>：预算下发到容器内、到点 kill 整个进程组、前端 pending 卡片落定；看门狗强杀时补终态帧，不再出现「十分钟后仍显示进行中、随后又被标成功」。</li>
+        <li><strong>技能工作台</strong>：平台技能展示发布归属与高级筛选；路径显示改为真实位置（个人技能不再与平台技能共用同一个假前缀）；被权限禁用的技能标「无权限」，详情给出完整路径、一键复制与解禁说明；后台对账还会自动清理历史遗留的空占位目录。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：对话内「我的沙箱」台数与自助清理、技能工作台的「无权限」徽标与详情完整路径、沙箱实例页的技能集合弹层</p>
+      </section>
+    </section>
+
+    <!-- 03 移动端 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #10b981;padding-left:10px;">
+        03 · 移动端响应式重做（方案 A · 十三个页面与场景）
+      </p>
+      <p style="margin:0 0 10px 0;font-size:14px;color:#334155;line-height:1.8;">
+        按「信息密度优先」的统一方案，把桌面布局逐个改造成手机可用的形态，而不是简单地把组件压窄。
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>覆盖页面</strong>：系统概览、智能体中心、MCP 工具集、技能工作台、知识库管理、我的任务与任务调度台、系统设置全 7 个 Tab、用户管理与角色管理、聊天日志（主从切屏）、安全沙箱弹层、Token 统计、工作空间、数据集权限控制台。</li>
+        <li><strong>统一手法</strong>：卡片与表格按断点切换、KPI 与筛选合体成横滑胶囊、详情走全屏双 Tab 或 Bottom Sheet、吸底批量操作条、iOS 安全区与 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">100dvh</code> 遮罩。</li>
+        <li><strong>手势与导航</strong>：聊天页双手势（左缘右滑开侧栏 / 双击标题栏拉顶栏）扩展到全站；修掉移动端「+」号与标题栏按钮被手势热区压住点不开。</li>
+        <li><strong>PWA</strong>：补 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">manifest.json</code>，修主屏图标跳转站内页面后掉出全屏。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：系统概览 / 智能体中心 / 技能工作台的手机截图三连、聊天页双手势提示、Bottom Sheet 交互</p>
+      </section>
+    </section>
+
+    <!-- 04 分享 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #06b6d4;padding-left:10px;">
+        04 · 分享阅读器化与防截屏水印
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>阅读器化</strong>：会话分享与文件分享共用一套外壳——可折叠目录 + 气泡正文 + 顶部信息压缩为可折叠单行条（52px ⇄ 0px）。</li>
+        <li><strong>防截屏水印</strong>：公开分享页支持「查看时间 + 分享人账号名」水印，分享人可按需开关（默认开启），策略持久化在分享主表。</li>
+        <li><strong>安全</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">/raw</code> 对不可渲染类型（<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">.xhtml</code> 等）强制下载并加兜底 CSP，堵住同源 XSS。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：分享页可折叠目录与气泡正文、水印效果、分享创建弹窗里的水印开关</p>
+      </section>
+    </section>
+
+    <!-- 05 委派 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #d97706;padding-left:10px;">
+        05 · 智能委派与专家团
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>主链路打通</strong>：下线旧委派实现，选人增强，提示词布局重做；修掉并发卡片、只绑定智能体的隔离、附件透传、显式点名别名折叠等边界问题。</li>
+        <li><strong>专家团</strong>：智能体中心新增「专家团」视图与团主标记，团主委派语义收敛（<strong>转交 ≠ 代做</strong>），主助手禁止被设为专家团。</li>
+        <li><strong>口径分离</strong>：「可委派」与「有权限」拆成两个判定，委派名单合并为一份，新增调度白名单，调用上限配置化。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：专家团视图与团主标记、委派过程中的卡片、委派调度白名单配置</p>
+      </section>
+    </section>
+
+    <!-- 06 安全与工程 -->
+    <section style="margin:0 0 20px 0;padding:18px 16px;background:#ffffff;border:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(0,0,0,0.04);border-radius:6px;">
+      <p style="margin:0 0 10px 0;font-size:16px;font-weight:bold;color:#0f172a;line-height:1.45;border-left:4px solid #dc2626;padding-left:10px;">
+        06 · 安全修复与工程门禁
+      </p>
+      <ul style="margin:0 0 12px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+        <li><strong>SPA 静态兜底的路径穿越</strong>：未认证即可读取任意文件，按「解析后的真实路径必须落在构建产物目录内」修复。</li>
+        <li><strong>团队空间四类绕过</strong>：递归读取越权、点目录泄漏、软链外逃与目录复制软链外带、保留名前缀绕过。</li>
+        <li><strong>分享链路</strong>：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">/raw</code> 的 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">.xhtml</code> 同源 XSS。</li>
+        <li><strong>数据库排序规则</strong>：MySQL 默认大小写不敏感，<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">Docs/</code> 与 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">docs/</code> 的授权互相冲突、重命名时误改无关目录——改为大小写敏感排序规则。</li>
+        <li><strong>构建门禁</strong>：前端构建 OOM（堆内存上调 + Scalar 懒加载 + vendor 分包），并修掉分包造成的跨 chunk 循环依赖（首屏卡骨架屏）；类型检查统一走 <code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">vue-tsc -b</code>。</li>
+      </ul>
+      <section style="margin:0;padding:14px;background:#ffffff;border:1px dashed #cbd5e1;border-radius:4px;text-align:center;color:#64748b;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <p style="margin:0 0 4px 0;font-size:18px;">📷</p>
+        <p style="margin:0;">【示例截图占位】：CI 中前后端门禁通过记录、团队空间授权面板的越权拦截提示</p>
+      </section>
+    </section>
+  </section>
+
+  <!-- 章节二：问题修复 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #dc2626;border-bottom:1px solid #fee2e2;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🐛 问题修复 (Bug Fixes)
+    </p>
+    <ul style="margin:0 0 14px 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.8;">
+      <li><strong>团队空间与工作区</strong>：批量撤权失效（ACL 快照未换代）、<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">.versions</code> 专属提示被判定层顶掉、压缩包中文文件名乱码、「公共资源」误列个人目录、行内菜单漏传可写标记、画布 CSV 源码编辑回填错位。</li>
+      <li><strong>沙箱、技能与工具</strong>：状态浮标误报「容器未启动」、同一用户多台沙箱、终端误连旧容器、技能目录替换与内容变更混判、沙箱不可用时错误降级到宿主执行、技能读取截断不可见、点开头目录被当成技能。</li>
+      <li><strong>聊天与时间线</strong>：首屏没定位到最后一条、思考卡片不折叠、过程旁白默认展开、准备阶段折叠时机、工具卡片不自动折叠、思考过程开关不生效、未落库会话出现历史占位、轮次总览搜索框无法清空。</li>
+      <li><strong>平台与权限</strong>：保存角色 400 但界面无提示、换账号后菜单残留上一身份、密码到期横幅闪一下消失、子菜单高亮归属错误、数据集权限改三层并支持行级条件回填。</li>
+      <li><strong>调度与概览</strong>：「今日失败」混入历史失败、任务调度台筛选样式、单据类 toast 干扰、概览页头部收敛。</li>
+      <li><strong>前端与构建</strong>：首屏卡骨架屏、知识库 Hero 注释导致构建失败、智能体中心卡在横滚表格、移动端长文本横向溢出。</li>
+    </ul>
+  </section>
+
+  <!-- 章节三：数据库迁移清单 -->
+  <section style="margin:0 0 32px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #0284c7;border-bottom:1px solid #e0f2fe;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      🗄️ 数据库迁移清单
+    </p>
+    <p style="margin:0 0 12px 0;font-size:13.5px;color:#475569;line-height:1.8;">
+      本版新增 <strong>4 组</strong>迁移（3 组 MySQL 与 PostgreSQL 一一对应，1 组为 MySQL 侧排序规则修复），按版本号顺序执行即可。
+    </p>
+    <section style="margin:0 0 12px 0;overflow-x:auto;">
+      <table style="width:100%;min-width:660px;table-layout:fixed;border-collapse:collapse;font-size:13px;line-height:1.7;color:#334155;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+        <thead>
+          <tr style="background:#0f172a;">
+            <th style="width:86px;padding:10px 8px;text-align:left;color:#f8fafc;font-weight:bold;border:1px solid #1e293b;">版本号</th>
+            <th style="padding:10px 8px;text-align:left;color:#f8fafc;font-weight:bold;border:1px solid #1e293b;">变更内容</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="background:#f8fafc;">
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V224</code> / <code style="font-size:12px;color:#0c4a6e;">V124</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">在线分享新增防截屏水印开关列，存量默认开启，无需回填</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V225</code> / <code style="font-size:12px;color:#0c4a6e;">V125</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">系统设置「图像」新增改图协议与改图模型两个配置项，生图与改图可分别指定</td>
+          </tr>
+          <tr style="background:#f8fafc;">
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V226</code> / <code style="font-size:12px;color:#0c4a6e;">V126</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">团队共享空间与目录级授权：新增空间表与目录授权表（对象三档、权限两档）</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 8px;vertical-align:top;border:1px solid #e2e8f0;"><code style="font-size:12px;color:#0c4a6e;">V227</code></td>
+            <td style="padding:10px 8px;border:1px solid #e2e8f0;">团队空间 slug 与 <code style="font-size:12px;">rel_path</code> 改为大小写敏感排序规则（MySQL 专属）</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+    <p style="margin:0;font-size:13px;color:#b45309;line-height:1.8;">
+      ⚠️ <code style="font-size:12px;background:#fffbeb;padding:1px 4px;border-radius:3px;color:#b45309;">V226</code> 建表后默认没有任何授权：升级后请先在「工作空间 - 团队空间」里配置目录授权，否则团队成员看不到任何团队目录。
+    </p>
+  </section>
+
+  <!-- 章节四：升级指南 -->
+  <section style="margin:0 0 24px 0;">
+    <p style="margin:0 0 12px 0;padding:0 0 7px 12px;border-left:4px solid #10b981;border-bottom:1px solid #d1fae5;font-size:18px;font-weight:bold;color:#0f172a;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      📖 平滑升级指南
+    </p>
+    <p style="margin:0 0 12px 0;font-size:13.5px;color:#475569;line-height:1.8;">
+      需要<strong>先执行迁移再启动服务</strong>；本版无依赖升级。
+    </p>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式一：源码拉取升级（开发与虚机部署）</p>
+    <pre style="margin:0 0 16px 0;padding:14px;background:#0f172a;color:#e2e8f0;border-radius:6px;font-size:12px;line-height:1.85;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"><code>git fetch origin &amp;&amp; git checkout main &amp;&amp; git pull origin main
+bash db-prod/apply-sql.sh        # PostgreSQL: bash db-prod-pg/apply-sql.sh
+poetry install --no-root &amp;&amp; ./dev.sh</code></pre>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式二：Docker 容器化升级（生产环境推荐）</p>
+    <pre style="margin:0 0 16px 0;padding:14px;background:#0f172a;color:#e2e8f0;border-radius:6px;font-size:12px;line-height:1.85;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"><code>bash db-prod/apply-sql.sh
+docker load -i nanzi-ai-agent_1.0.26.0_linux-amd64_*.tar
+docker load -i nanzi-ai-agent_1.0.26.0_linux-arm64_*.tar
+./start-nanzi-ai-agent.sh</code></pre>
+    <p style="margin:0 0 8px 0;font-size:14px;font-weight:bold;color:#0f172a;line-height:1.6;">方式三：升级后自检</p>
+    <ul style="margin:0 0 0 0;padding-left:18px;font-size:13.5px;color:#475569;line-height:1.85;">
+      <li>打开「工作空间」确认出现「团队空间」，配置一个目录授权并用被授权账号访问一次</li>
+      <li>让 AI 往团队目录写一个文件，再打开历史版本，确认可预览与回滚</li>
+      <li>切换智能体后发一条 bash 消息：<code style="font-size:12px;background:#f1f5f9;padding:1px 4px;border-radius:3px;">docker ps</code> 里沙箱数量不应增加，状态浮标显示「容器已运行」</li>
+      <li>打开一个被权限禁用的平台技能，确认卡片有「无权限」、详情给出完整路径与解禁说明</li>
+      <li>用手机或窄窗口打开系统概览 / 智能体中心，确认卡片与筛选可用、无横向滚动</li>
+    </ul>
+  </section>
+
+<!-- 结尾 -->
+  <section style="margin:0;padding:18px 16px;background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);border-radius:6px;text-align:center;">
+    <p style="margin:0 0 10px 0;font-size:13px;font-weight:normal;color:#38bdf8;line-height:1.4;letter-spacing:2px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">THANK YOU</p>
+    <p style="margin:0 0 10px 0;font-size:14px;color:#e2e8f0;line-height:1.9;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      感谢本版中反馈问题、参与讨论的朋友，你的截图和复现步骤让这些缺陷被真正修掉。<br />
+      使用中遇到问题或有想法，欢迎在仓库提 Issue 或 PR。
+    </p>
+    <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.7;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
+      NanZi AI Agent Platform · v1.0.26.0 · MIT License
+    </p>
+  </section>
+
+</section>
