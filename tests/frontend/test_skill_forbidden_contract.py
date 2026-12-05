@@ -144,11 +144,20 @@ def test_task_prompt_composer_grays_out_forbidden_skills():
 
 
 def test_admin_views_are_out_of_scope():
-    """反向断言：管理员不受禁用限制，配智能体绑定技能 / 技能管理页必须零改动。"""
-    for path in (AGENT_MANAGEMENT, SKILLS_MANAGEMENT):
-        source = _source(path)
-        assert "forbidden" not in source.lower(), f"{path.name} 不该出现禁用态处理"
-        assert "FORBIDDEN_SKILL_BADGE" not in source, f"{path.name} 不该出现用户侧禁用文案"
+    """反向断言：配智能体绑定技能的管理视图不受禁用限制，保持零改动。
+
+    ⚠️ 技能工作台（``SkillsManagement.vue``）**已不在**这条反向断言里，原因是被事实推翻的：
+    它对所有登录用户开放（没有 ``element:skills:admin`` 时以只读模式浏览），普通账号在这里
+    看到被权限禁用的公共技能却毫无提示，会得出"这些技能可用"的错误结论——用户实机就是
+    「技能页 12 个，聊天里 0 个」。所以它必须渲染「无权限」徽标，那条约定搬到了
+    ``test_skill_forbidden_badge_contract.py``。
+
+    ``agent_id`` 作用域那条反向断言（``test_management_pages_keep_requesting_the_global_catalog``）
+    仍然对技能工作台生效：它是配置/浏览入口，只按全局口径取 ``forbidden`` 标记即可。
+    """
+    source = _source(AGENT_MANAGEMENT)
+    assert "forbidden" not in source.lower(), f"{AGENT_MANAGEMENT.name} 不该出现禁用态处理"
+    assert "FORBIDDEN_SKILL_BADGE" not in source, f"{AGENT_MANAGEMENT.name} 不该出现用户侧禁用文案"
 
 
 def test_three_mount_entries_request_the_agent_scoped_forbidden_flag():

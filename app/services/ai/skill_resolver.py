@@ -175,6 +175,17 @@ def iter_personal_skill_dirs(
             skill_dir = os.path.join(base, name)
             if not os.path.isdir(skill_dir):
                 continue
+            # 空目录不是技能：新建个人技能一定会写入默认 SKILL.md，所以"一个文件都没有"
+            # 的目录只可能是占位残留——AgentScope 的 workspace 技能根与个人技能源目录是
+            # 同一个路径（<user_workdir>/skills，见本函数 docstring 的历史说明），它
+            # initialize 时先建目标目录再拷技能内容，源目录已被换掉/清空时就会留下空壳。
+            # 这些空壳会被平铺枚举当成「个人技能」，在工作台里显示成「暂无描述 + 空文件树」，
+            # 还会让「新建同名个人技能」误报「ID 已存在」。
+            try:
+                if not os.listdir(skill_dir):
+                    continue
+            except OSError:
+                continue
             found.setdefault(name, skill_dir)
     return sorted(found.items())
 
