@@ -827,7 +827,7 @@
                 :is-system-protected="isSystemProtectedItem(item)"
                 :can-manage="canManageItem(item)"
                 :user-workspace-root="userWorkspaceRoot"
-                :allow-copy-to-workspace="isTeamReadonly(item)"
+                :allow-copy-to-workspace="isTeamItem(item)"
                 @open-dir="handleOpenDir"
                 @preview="handlePreview"
                 @download="handleDownload"
@@ -1005,7 +1005,7 @@
                   :is-system-protected="isSystemProtectedItem(item)"
                   :can-manage="canManageItem(item)"
                   :user-workspace-root="userWorkspaceRoot"
-                  :allow-copy-to-workspace="isTeamReadonly(item)"
+                  :allow-copy-to-workspace="isTeamItem(item)"
                   @open-dir="handleOpenDir"
                   @preview="handlePreview"
                   @download="handleDownload"
@@ -1144,7 +1144,7 @@
                 :is-system-protected="isSystemProtectedItem(item)"
                 :can-manage="canManageItem(item)"
                 :user-workspace-root="userWorkspaceRoot"
-                :allow-copy-to-workspace="isTeamReadonly(item)"
+                :allow-copy-to-workspace="isTeamItem(item)"
                 @open-dir="handleOpenDir"
                 @preview="handlePreview"
                 @download="handleDownload"
@@ -2539,6 +2539,15 @@ const isSystemProtectedItem = (item: FsItem) =>
 const isTeamEditable = (item: { my_permission?: string | null }) => item.my_permission === "write"
 /** 团队只读行：不可改名/删除/移动，但仍要能「复制到我的目录」。 */
 const isTeamReadonly = (item: { my_permission?: string | null }) => item.my_permission === "read"
+
+/**
+ * 团队条目（读写皆算）。`my_permission` 只有团队条目才下发，非团队为 null/undefined。
+ *
+ * 「复制到我的目录」的入口用它而不是 `isTeamReadonly`：只读成员拿走的唯一出路固然要给，
+ * 读写成员同样需要一份自己的副本（想在个人空间里改），而抽屉侧一直是不分读写一律给——
+ * 两处口径不一致时，同一个文件会出现「抽屉里有、页面上没有」的割裂。
+ */
+const isTeamItem = (item: { my_permission?: string | null }) => item.my_permission != null
 
 const canManageItem = (item: FsItem) => {
   if (inTrash.value || isVirtualRoot.value) return false
