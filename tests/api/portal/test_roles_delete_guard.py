@@ -122,7 +122,9 @@ async def test_regular_role_still_deletable():
 
     assert result == {"message": "Role deleted successfully"}
     deletes = [stmt for stmt in session.executed if isinstance(stmt, Delete)]
-    assert len(deletes) == 2, "应清理 ResourcePermission 与 UserRoleRelation 两张表"
+    # 三张表：ResourcePermission、UserRoleRelation，以及团队空间授权 ai_fs_share_grants
+    # （后者无物理外键，角色 id 复用后旧授权会「复活」，见 detach_role_from_fs_shares）
+    assert len(deletes) == 3, "应清理 ResourcePermission / UserRoleRelation / 团队空间授权 三处"
     assert session.deleted == [role]
     assert session.committed is True
 

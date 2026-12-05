@@ -1727,6 +1727,11 @@ async def test_lazy_fast_path_and_eager_overwrite_keep_refcount_balanced(
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(_ws, "_sandbox_skills_snapshot_is_current", AsyncMock(return_value=True))
+    # 技能发现必须钉成空集：沙箱键里带技能集合令牌，不固定的话键会随**开发机上装了哪些
+    # 平台技能**变化（本机有技能时令牌是 `6c8b9932a875`，与下面手算的 `noskills` 不同），
+    # 于是 `is_already_alive` 恒为 False、lazy 调用一律退化成代理，本用例就变成
+    # 「换个环境就红」的环境依赖测试。兄弟用例同样把这一步钉死。
+    monkeypatch.setattr(_ws, "discover_platform_skill_paths", lambda **kwargs: [])
 
     s_key = _ws._docker_workspace_cache_key(str(tmp_path), "tester__101", [])
     real_ws = MagicMock()
