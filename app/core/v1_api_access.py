@@ -126,6 +126,12 @@ def is_v1_api_whitelisted(path: str) -> bool:
         return True
     if "/sandbox/k8s/workspace" in path:
         return True
+    # 用户侧「我的沙箱」多沙箱治理（列表 / 停止 / 重启）：只按登录身份鉴权，能力边界
+    # 由端点内的归属校验保证——与上面两条 ``/sandbox/{docker,k8s}/workspace`` 同一性质。
+    # 精确到 ``/mine`` 前缀而不是整个 ``/sandbox/instances``，避免以后新增的其它实例
+    # 接口被这条白名单顺带放行。
+    if path.startswith(f"{V1_API_PREFIX}/sandbox/instances/mine"):
+        return True
     # 管理端沙箱动作（镜像预构建 / 状态查询、E2B 与 SSH 测试、K8s RBAC 探测）：
     # 白名单只负责放行已登录用户，真正的能力边界由端点内的
     # element:system:config_save 依赖校验（admin 直通），这里不放宽任何权限。

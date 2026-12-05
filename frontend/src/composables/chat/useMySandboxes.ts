@@ -128,6 +128,15 @@ export function useMySandboxes(options: UseMySandboxesOptions = {}) {
       return data;
     } catch (exc: any) {
       if (seq !== fetchSeq) return snapshot.value;
+      const status = exc?.response?.status;
+      if (status === 403) {
+        // 权限层（verify_v1_api_access）拒绝时后端给的是英文
+        // 「Permission denied for API: GET:/api/v1/...」，直接甩给用户只会让人一头雾水；
+        // 这类属于「账号没开通该能力」，给一句能行动的话即可
+        error.value = "当前账号没有沙箱管理权限，请联系管理员开通";
+        notify(error.value, "warning");
+        return null;
+      }
       error.value =
         exc?.response?.data?.detail?.message ||
         exc?.response?.data?.detail ||

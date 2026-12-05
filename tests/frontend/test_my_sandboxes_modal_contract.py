@@ -166,3 +166,11 @@ def test_actions_declare_current_instance_for_server_side_guard():
     # 请求序号：旧响应不得覆盖新快照
     assert "const seq = ++fetchSeq;" in composable
     assert "if (seq !== fetchSeq) return snapshot.value;" in composable
+
+
+def test_permission_denied_is_humanized():
+    """权限层拒绝时不能把英文 API 报错原样甩给普通用户。"""
+    composable = COMPOSABLE.read_text(encoding="utf-8")
+    assert "if (status === 403)" in composable
+    assert "当前账号没有沙箱管理权限，请联系管理员开通" in composable
+    assert 'notify(error.value, "warning")' in composable
