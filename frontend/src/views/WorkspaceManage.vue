@@ -329,19 +329,19 @@
             <button
               type="button"
               class="inline-flex items-center gap-1.5 rounded-l-lg bg-primary px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
-              :disabled="!canCreateHere || uploading"
+              :disabled="!canCreateHere"
               @click="uploadMenuOpen = false; fileInputRef?.click()"
             >
               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4M7.5 8.5 12 4l4.5 4.5" />
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 16v3.5h15V16" />
               </svg>
-              {{ uploading ? "上传中…" : "上传文件" }}
+              {{ uploading ? "继续上传" : "上传文件" }}
             </button>
             <button
               type="button"
               class="inline-flex items-center justify-center rounded-r-lg border-l border-white/30 bg-primary px-1.5 text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
-              :disabled="!canCreateHere || uploading"
+              :disabled="!canCreateHere"
               :aria-expanded="uploadMenuOpen ? 'true' : 'false'"
               aria-haspopup="menu"
               title="更多上传方式：可上传整个文件夹"
@@ -615,6 +615,22 @@
       <button type="button" class="hover:underline" @click="clearTrashSelection">取消选择</button>
     </div>
 
+    <!-- 上传进度：固定右下角浮层（收起为胶囊）。位置恒定比位置理想更重要——曾经做过
+         「在落点目录时吸到列表上方」的内联宿主，两套切换反而让人找不到进度。
+         展示与动作全在组件里，队列、刷新、上限仍由本页持有。 -->
+    <WorkspaceUploadPanel
+      v-if="uploadPanelVisible"
+      :snapshot="snapshot"
+      :label-of="uploadTargetLabel"
+      :lifted="uploadSelectionActive"
+      @cancel="cancelUpload"
+      @retry="retryUpload"
+      @retry-failed="retryFailedUploads"
+      @cancel-all="cancelAllUploads"
+      @clear-finished="clearFinishedUploads"
+      @dismiss="onUploadPanelDismiss"
+    />
+
     <!-- 桌面端（md 及以上）左栏目录树 + 右侧列表/卡片：左栏与内容并列，才叫「左侧一栏」 -->
     <div class="flex min-h-0 flex-1 gap-2.5">
       <!-- md 以下整栏隐藏：移动端在「+ 操作」Bottom Sheet 里开同一个组件（不另造导航） -->
@@ -811,6 +827,7 @@
                 <template v-else>
                   <span v-if="sysDirHint(item)" class="truncate" :title="sysDirHint(item)">{{ sysDirHint(item) }}</span>
                   <span v-else>{{ item.is_dir ? "文件夹" : formatSize(item.size) }}</span>
+                  <WorkspaceEmptyDirBadge v-if="!inTrash && item.is_dir && item.is_empty === true" />
                   <span>·</span>
                   <span class="shrink-0">{{ formatItemTime(item) }}</span>
                 </template>
@@ -991,7 +1008,8 @@
               </div>
             </td>
             <td class="px-3 py-2 text-xs text-gray-500 dark:text-gray-400">
-              {{ item.is_dir ? "—" : formatSize(item.size) }}
+              <WorkspaceEmptyDirBadge v-if="!inTrash && item.is_dir && item.is_empty === true" />
+              <template v-else>{{ item.is_dir ? "—" : formatSize(item.size) }}</template>
             </td>
             <td class="px-3 py-2 text-xs text-gray-500 dark:text-gray-400">{{ formatItemTime(item) }}</td>
             <td class="px-3 py-2" @dblclick.stop>
@@ -1127,6 +1145,10 @@
                 <template v-if="searchMode === 'all'">{{ relativeParentLabel(item.path) }}</template>
                 <template v-else-if="sysDirHint(item)">{{ sysDirHint(item) }}</template>
                 <template v-else>{{ item.is_dir ? "文件夹" : formatSize(item.size) }}</template>
+                <WorkspaceEmptyDirBadge
+                  v-if="!inTrash && item.is_dir && item.is_empty === true"
+                  class="ml-1 align-middle"
+                />
               </p>
             </div>
             <div
@@ -1197,55 +1219,6 @@
       <span class="hidden sm:inline text-[10px] text-gray-400/80">
         支持右键菜单 · 快捷键：F2 重命名 · Delete 删除 · Ctrl/⌘+A 全选
       </span>
-    </div>
-
-    <!-- 上传进度 -->
-    <div v-if="showUploadPanel" class="rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2 dark:border-gray-800 dark:bg-gray-800/50">
-      <div class="mb-1 flex items-center justify-between gap-2 text-xs text-gray-600 dark:text-gray-300">
-        <span>上传进度 {{ snapshot.aggregate.done }} / {{ snapshot.aggregate.total }}</span>
-        <div class="flex items-center gap-3">
-          <button
-            v-if="snapshot.aggregate.done > 0"
-            type="button"
-            class="text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
-            @click="clearCompletedUploads"
-          >清除已完成</button>
-          <button
-            v-if="snapshot.aggregate.failed > 0 || snapshot.aggregate.canceled > 0"
-            type="button"
-            class="text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
-            @click="clearFinishedUploads"
-          >全部清空</button>
-        </div>
-      </div>
-      <ul class="max-h-28 space-y-1 overflow-y-auto">
-        <li v-for="task in visibleUploadTasks" :key="task.id" class="flex items-center gap-2 text-[11px]">
-          <span class="min-w-0 flex-1 truncate text-gray-600 dark:text-gray-300" :title="task.relativePath || task.storedName || task.name">
-            {{ task.relativePath || task.name }}
-            <span v-if="task.storedName && task.storedName !== task.name" class="text-gray-400">
-              → {{ task.storedName }}
-            </span>
-          </span>
-          <span :class="task.status === 'failed' ? 'text-red-600 dark:text-red-400' : 'text-gray-400'">
-            {{ task.status === 'failed' ? (task.error || '失败') : task.status === 'done' ? '完成' : task.status === 'canceled' ? '已取消' : task.status === 'committing' ? '写入中…' : task.status === 'queued' ? '排队中' : `${Math.round(task.percent)}%` }}
-          </span>
-          <button
-            v-if="task.status === 'queued' || task.status === 'transferring'"
-            type="button"
-            class="text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
-            @click="cancelUpload(task.id)"
-          >取消</button>
-          <button
-            v-else-if="task.status === 'failed' || task.status === 'canceled'"
-            type="button"
-            class="text-primary hover:underline"
-            @click="retryUpload(task.id)"
-          >重试</button>
-        </li>
-      </ul>
-      <p v-if="uploadPanelHiddenNote" class="mt-1 text-[11px] text-gray-400">
-        {{ uploadPanelHiddenNote }}
-      </p>
     </div>
 
     <InputModal
@@ -1552,15 +1525,15 @@
             <button
               type="button"
               class="flex w-full items-center justify-between py-3 text-primary disabled:opacity-40"
-              :disabled="!canCreateHere || uploading"
+              :disabled="!canCreateHere"
               @click="mobileAddSheetOpen = false; fileInputRef?.click()"
             >
-              <span>{{ uploading ? "上传中…" : "上传文件到当前目录" }}</span>
+              <span>{{ uploading ? "继续上传到当前目录" : "上传文件到当前目录" }}</span>
             </button>
             <button
               type="button"
               class="flex w-full items-center justify-between py-3 text-primary disabled:opacity-40"
-              :disabled="!canCreateHere || uploading || !supportsFolderUpload"
+              :disabled="!canCreateHere || !supportsFolderUpload"
               @click="mobileAddSheetOpen = false; pickUploadFolder()"
             >
               <span>上传文件夹到当前目录</span>
@@ -1866,6 +1839,8 @@ import type { TeamSpaceAction, TeamSpaceChildEntry } from "@/components/workspac
 import TeamSpaceGrantDrawer from "@/components/workspace/TeamSpaceGrantDrawer.vue"
 import TeamSpaceInfoDialog from "@/components/workspace/TeamSpaceInfoDialog.vue"
 import FileVersionDrawer from "@/components/workspace/FileVersionDrawer.vue"
+import WorkspaceUploadPanel from "@/components/workspace/WorkspaceUploadPanel.vue"
+import WorkspaceEmptyDirBadge from "@/components/workspace/WorkspaceEmptyDirBadge.vue"
 import {
   createTeamSpace,
   deleteTeamSpace,
@@ -1965,6 +1940,13 @@ interface FsItem {
    * 一期不开放。用 id 而不是 slug 判断，slug 只是磁盘目录名。
    */
   team_space_id?: string | null
+  /**
+   * 目录是否为空（后端列表接口下发）。
+   *
+   * 三态：`true` 空、`false` 非空、`null`/缺失 表示「读不到 / 无权限 / 来自搜索接口」。
+   * 渲染时必须判 `=== true`——把 null 当空等于把「没读到」说成「空的」。
+   */
+  is_empty?: boolean | null
 }
 
 /**
@@ -2217,9 +2199,59 @@ const enqueue = (files: WorkspaceFolderUploadFile[], parentAddress: string) =>
   uploadQueue.enqueue(files, parentAddress)
 const cancelUpload = (taskId: string) => uploadQueue.cancel(taskId)
 const retryUpload = (taskId: string) => uploadQueue.retry(taskId)
-const clearCompleted = () => uploadQueue.clearCompleted()
 const clearFinished = () => uploadQueue.clearFinished()
 const setMaxBytes = (bytes: number) => uploadQueue.setMaxBytes(bytes)
+
+/** 面板「全部取消」：一次收掉所有未进终态的任务，不必逐行点。 */
+const cancelAllUploads = () => {
+  for (const task of snapshot.value.tasks) {
+    if (task.status === "queued" || task.status === "transferring" || task.status === "committing") {
+      cancelUpload(task.id)
+    }
+  }
+}
+
+/** 面板「重试全部」：整批失败（断网、空间满）后逐条点重试是灾难。 */
+const retryFailedUploads = () => {
+  for (const task of snapshot.value.tasks) {
+    if (task.status === "failed" || task.status === "canceled") retryUpload(task.id)
+  }
+}
+
+/**
+ * 面板自己判定「该收场了」时清空队列（当前只有「全部成功且停留期满」这一种）。
+ *
+ * 刻意不再 `refreshCurrentView()`：目录已在 `watch(uploading)` 里刷过一次，
+ * 这里再刷只会把滚动位置与勾选状态重置掉。
+ */
+const onUploadPanelDismiss = () => {
+  clearFinished()
+}
+
+/**
+ * 把任务的落点地址串（`mine/docs` / `pub/skills` / `team/12/assets` / 绝对路径）
+ * 翻成人能读的目录名，给面板的分组头用。
+ *
+ * 地址串本身是「寻址用的」，直接展示会变成 `mine/docs` 这种内部语法；
+ * 但也不能只取末段——团队空间取末段会丢掉「在哪个空间」这一层。
+ */
+const uploadTargetLabel = (address: string): string => {
+  const raw = String(address || "")
+  if (!raw) return "未知目录"
+  const segments = raw.split("/").filter(Boolean)
+  const head = segments[0] || ""
+  if (head === "mine") return segments.length > 1 ? segments.slice(1).join("/") : "我的目录"
+  if (head === "pub") return segments.length > 1 ? `公共资源/${segments.slice(1).join("/")}` : "公共资源"
+  if (head === "team") {
+    const spaceId = segments[1] || ""
+    const space = teamSpaces.value.find((entry) => String(entry.id) === spaceId)
+    const rest = segments.slice(2).join("/")
+    if (space) return rest ? `${space.name}/${rest}` : space.name
+    return rest || "团队空间"
+  }
+  // 绝对路径只有「管理员浏览任意 data 子目录 / 老部署」才会出现，取末段足够定位
+  return segments[segments.length - 1] || raw
+}
 
 const items = ref<FsItem[]>([])
 const currentPath = ref("")
@@ -2365,10 +2397,21 @@ watch(sortBy, (next) => {
 watch([viewMode, sortBy, sortDir, typeFilter], persistPrefs)
 
 const uploading = computed(() => snapshot.value.aggregate.active)
-const showUploadPanel = computed(
-  () =>
-    snapshot.value.tasks.length > 0 &&
-    (uploading.value || snapshot.value.aggregate.failed > 0 || snapshot.value.aggregate.canceled > 0),
+/**
+ * 面板只要队列里还有条目就显示。
+ *
+ * 旧实现是「进行中 || 有失败 || 有取消」——全部成功时面板立刻消失，用户只看到一个一闪
+ * 而过的 toast。现在成功的收场交给组件：它先停 2.5 秒显示「已全部完成」，再 emit dismiss
+ * 让这里清空队列（见 `onUploadPanelDismiss`）。
+ */
+const uploadPanelVisible = computed(() => snapshot.value.tasks.length > 0)
+/**
+ * 移动端勾选条目后底部会升起批量操作条，正好压住右下角浮层。
+ *
+ * 那期间把浮层顶上去，让「上传进度」和「已选 N 项」两条信息能同时被看到。
+ */
+const uploadSelectionActive = computed(
+  () => selectedPaths.size > 0 || selectedTrashPaths.size > 0,
 )
 /**
  * 回收站按「子树」判定。
@@ -3930,42 +3973,8 @@ const isReservedTopDirPath = (relativePath: string, toPrivateRoot: boolean): boo
   return RESERVED_UPLOAD_TOP_DIR_NAMES.has(segments[0]!)
 }
 
-/** 进度面板最多渲染多少行：文件夹上传一次几千个文件，全量 v-for 会把渲染拖死。 */
-const UPLOAD_PANEL_MAX_ROWS = 200
-
-/**
- * 进度面板实际渲染的任务。
- *
- * 超出上限时优先保留「需要用户处理 / 正在跑」的（失败、取消、进行中、排队），再用最近
- * 完成的补满——否则截断后失败项被挤到榜尾看不见，用户会误以为整批都成功了。
- * 未超过上限时原样返回，行为与截断前完全一致。
- */
-const visibleUploadTasks = computed(() => {
-  const all = snapshot.value.tasks
-  if (all.length <= UPLOAD_PANEL_MAX_ROWS) return all
-  const pending = all.filter((task) => task.status !== "done")
-  const done = all.filter((task) => task.status === "done")
-  if (pending.length >= UPLOAD_PANEL_MAX_ROWS) return pending.slice(0, UPLOAD_PANEL_MAX_ROWS)
-  const room = UPLOAD_PANEL_MAX_ROWS - pending.length
-  return [...pending, ...done.slice(Math.max(0, done.length - room))]
-})
-
-const hiddenUploadTaskCount = computed(
-  () => snapshot.value.tasks.length - visibleUploadTasks.value.length,
-)
-
-/**
- * 截断提示。
- *
- * 不写死「已完成」——任务数超过上限且多半是失败时，被隐藏的也可能包含失败项；
- * 把失败数一并带上，用户才不会以为「没显示 = 没问题」。
- */
-const uploadPanelHiddenNote = computed(() => {
-  const hidden = hiddenUploadTaskCount.value
-  if (hidden <= 0) return ""
-  const { total, failed } = snapshot.value.aggregate
-  return `另有 ${hidden} 个任务未显示（共 ${total} 个${failed > 0 ? `，其中失败 ${failed} 个` : ""}）`
-})
+// 进度面板的行数上限、截断优先级与「另有 N 个未显示」提示在
+// `components/workspace/WorkspaceUploadPanel.vue` 里（主页面吸顶与抽屉浮层共用同一套渲染）。
 
 /**
  * 给 File 挂上相对路径。
@@ -4234,11 +4243,6 @@ const onPickFiles = (event: Event) => {
   enqueue(files, uploadAddressToken())
 }
 
-const clearCompletedUploads = () => {
-  clearCompleted()
-  refreshCurrentView()
-}
-
 const clearFinishedUploads = () => {
   clearFinished()
   refreshCurrentView()
@@ -4277,7 +4281,9 @@ watch(uploading, (now, before) => {
       } else if (doneTasks.length > 0) {
         showToast(`已上传 ${doneTasks.length} 个文件${scopeSuffix}`, "success")
       }
-      clearFinished()
+      // 不再在这里 clearFinished()：面板要先把「已全部完成 · N 个文件」显示 2.5 秒，
+      // 由它 emit('dismiss') 再清空（见 onUploadPanelDismiss）。失败/取消时面板本来就不会自动清，
+      // 这条分支也不会进来（shouldAutoDismissUploads 已否决）。
     }
   }
 })

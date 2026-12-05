@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>工作空间 · 空目录标记（三种标法）</title>
+<style>
+  :root {
+    --brand: #1677ff;
+    --brand-soft: rgba(22, 119, 255, 0.10);
+    --danger: #dc2626;
+    --line: #e5e9f0;
+    --font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; padding: 0 0 60px;
+    font-family: var(--font); background: #eef2f7; color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em;
+         background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 5px; padding: 0 4px; color: #334155; }
+
+  .page-head { max-width: 1080px; margin: 0 auto; padding: 34px 24px 8px; }
+  .page-head h1 { margin: 0 0 8px; font-size: 23px; letter-spacing: -0.02em; }
+  .page-head p { margin: 0; max-width: 860px; font-size: 13.5px; line-height: 1.8; color: #5b6675; }
+  .page-head .meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+         font-size: 11.5px; font-weight: 600; background: #fff; border: 1px solid var(--line); color: #475569; }
+  .tag.brand { background: var(--brand-soft); border-color: rgba(22,119,255,.25); color: #1663d6; }
+  .tag.warn { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 14px 24px 0; display: grid; gap: 18px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; }
+  section > h2 { margin: 0 0 4px; font-size: 15px; }
+  section > .hint { margin: 0 0 16px; font-size: 12.5px; line-height: 1.75; color: #64748b; }
+
+  /* ---------- 方案切换 ---------- */
+  .switch { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .sw {
+    display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 13px;
+    border-radius: 10px; border: 1px solid var(--line); background: #fff; color: #475569;
+    font-size: 13px; font-family: inherit; font-weight: 600; cursor: pointer;
+  }
+  .sw:hover { border-color: #cbd5e1; }
+  .sw.on { background: #0f172a; border-color: #0f172a; color: #fff; }
+  .sw .k { font-size: 11px; opacity: .6; }
+  .sw-note { margin: 0 0 14px; font-size: 12px; color: #64748b; line-height: 1.7; min-height: 21px; }
+  .sw-note b { color: #0f172a; }
+
+  /* ---------- 列表卡（复刻工作空间表格） ---------- */
+  .app { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #fff;
+         box-shadow: 0 12px 30px rgba(15,23,42,.06); }
+  .app-head { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid #f1f5f9;
+              background: #fafcff; font-size: 12.5px; color: #64748b; }
+  .app-head b { color: #0f172a; }
+  .app-head .right { margin-left: auto; display: flex; gap: 6px; }
+  .mini-btn { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 8px;
+              border: 1px solid var(--line); background: #fff; color: #334155; font-size: 12px;
+              font-family: inherit; cursor: pointer; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 0; }
+  thead th { padding: 9px 12px; font-size: 11.5px; font-weight: 500; color: #64748b;
+             background: #f8fafc; border-bottom: 1px solid #eef2f7; }
+  thead th.num { color: #94a3b8; }
+  tbody tr { border-bottom: 1px solid #f4f7fb; }
+  tbody tr:hover { background: #fafcff; }
+  td.chk { width: 40px; padding-left: 12px; }
+  td.name { padding: 9px 12px; }
+  .nm { display: flex; align-items: center; gap: 8px; }
+  .nm .ico { font-size: 15px; line-height: 1; }
+  .nm .label { font-weight: 600; font-size: 13.5px; }
+  .desc { margin: 2px 0 0 23px; font-size: 11.5px; color: #94a3b8; }
+  td.size { width: 118px; padding: 9px 12px; }
+  td.mtime { width: 150px; padding: 9px 12px; color: #94a3b8; font-size: 12px; }
+  td.ops { width: 52px; padding: 9px 12px; text-align: right; color: #cbd5e1; font-size: 14px; }
+  .dash { color: #cbd5e1; }
+
+  /* 空目录标记：三种方案共用同一份行 DOM，只切换可见性。
+     隐藏规则必须放在所有标记样式之后、并用 body 前缀提升特异性，
+     否则 .pill-empty / .rowtag-empty 自带的 display 会把 display:none 盖掉。 */
+  .pill-empty {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px;
+    background: #f1f5f9; border: 1px solid #e2e8f0; color: #94a3b8;
+    font-size: 11px; font-weight: 600; letter-spacing: .02em;
+  }
+  .suffix-empty { color: #b6c1cd; font-weight: 500; font-size: 12px; margin-left: 6px; }
+  .rowtag-empty {
+    display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 6px;
+    background: #fff; border: 1px dashed #d7dee8; color: #9aa7b6; font-size: 10.5px; font-weight: 600;
+  }
+
+  body .mark-empty, body .mark-suffix, body .mark-rowtag { display: none; }
+
+  /* 方案 A：大小列徽标 */
+  body[data-mode="a"] .mark-empty { display: inline-flex; }
+  body[data-mode="a"] .dash-empty { display: none; }
+
+  /* 方案 B：名称后缀 + 图标降权 */
+  body[data-mode="b"] tr[data-empty="1"] .mark-suffix { display: inline; }
+  body[data-mode="b"] tr[data-empty="1"] .ico { filter: grayscale(1); opacity: .55; }
+  body[data-mode="b"] tr[data-empty="1"] .label { color: #64748b; font-weight: 500; }
+
+  /* 方案 C：整行降权 + 行尾虚线标签 */
+  body[data-mode="c"] .mark-rowtag { display: inline-flex; }
+  body[data-mode="c"] tr[data-empty="1"] .label { color: #7c8898; font-weight: 500; }
+  body[data-mode="c"] tr[data-empty="1"] .ico { opacity: .5; }
+  body[data-mode="c"] tr[data-empty="1"] .desc { color: #b6c1cd; }
+
+  .foot { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+          padding: 8px 14px; font-size: 11.5px; color: #94a3b8; border-top: 1px solid #f1f5f9; }
+
+  /* ---------- 说明卡 ---------- */
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; }
+  .card h4 { margin: 0 0 6px; font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
+  .card p { margin: 0 0 6px; font-size: 11.5px; line-height: 1.7; color: #64748b; }
+  .card ul { margin: 0; padding-left: 16px; font-size: 11.5px; line-height: 1.75; color: #475569; }
+  .card.reco { background: #f6fef9; border-color: #bbf7d0; }
+  .card.reco h4 { color: #15803d; }
+
+  .note { display: flex; gap: 9px; padding: 9px 11px; border-radius: 11px; font-size: 12px; line-height: 1.7; margin-top: 12px; }
+  .note.info { background: #f1f7ff; border: 1px solid #cfe3ff; color: #1652a3; }
+  .note.warn { background: #fffbeb; border: 1px solid #fde68a; color: #b45309; }
+
+  .cmp { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 4px; }
+  .cmp th, .cmp td { padding: 8px 10px; border-bottom: 1px solid #eef2f7; text-align: left; vertical-align: top; }
+  .cmp th { font-size: 11px; color: #64748b; font-weight: 700; background: #fafcff; }
+  .cmp .yes { color: #15803d; font-weight: 700; }
+  .cmp .no { color: #b91c1c; font-weight: 700; }
+  .cmp .mid { color: #b45309; font-weight: 700; }
+
+  .kv { display: grid; grid-template-columns: 118px 1fr; gap: 6px 12px; font-size: 12px; color: #475569; }
+  .kv b { color: #0f172a; }
+</style>
+</head>
+<body data-mode="a">
+
+<div class="page-head">
+  <h1>工作空间 · 空目录标记</h1>
+  <p>
+    现在空文件夹在列表里只是「大小」列一个 <code>—</code>，和「读不到大小」长得一模一样，
+    用户得点进去才知道里面什么都没有。这份原型用同一份目录数据，实时切换三种标记法，直接看差别。
+  </p>
+  <div class="meta">
+    <span class="tag brand">方案对比</span>
+    <span class="tag">同一份数据，切换只看标记</span>
+    <span class="tag warn">需要后端补一个布尔字段</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <section>
+    <h2>三种标法（点上面的按钮切换）</h2>
+    <p class="hint">
+      列表数据取自真实的工作空间根目录：<code>uploads</code> / <code>sessions</code> / <code>sandbox</code> / <code>fonts</code> 是空的，
+      <code>skills</code> / <code>scratch</code> / <code>generated</code> 有内容。描述文案也是线上的原文。
+    </p>
+
+    <div class="switch" id="switch">
+      <button class="sw on" data-mode="a"><span class="k">A</span>大小列「空」徽标</button>
+      <button class="sw" data-mode="b"><span class="k">B</span>名称后缀 + 图标降权</button>
+      <button class="sw" data-mode="c"><span class="k">C</span>整行降权 + 行尾虚线标签</button>
+    </div>
+    <p class="sw-note" id="sw-note"></p>
+
+    <div class="app">
+      <div class="app-head">
+        <span>我的目录</span>
+        <span style="color:#cbd5e1">·</span>
+        <b>7 项</b>
+        <span class="right">
+          <button class="mini-btn">新建</button>
+          <button class="mini-btn" style="background:#1677ff;border-color:#1677ff;color:#fff">上传文件</button>
+        </span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th class="chk"><input type="checkbox" /></th>
+            <th>名称 ↓</th>
+            <th class="num">大小</th>
+            <th>修改时间</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="foot">
+        <span>共 7 项 · 文件合计 0 B</span>
+        <span>空目录点进去仍会显示「这个目录还是空的，上传一个文件试试」</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>三个方案的取舍</h2>
+    <div class="cards">
+      <div class="card reco">
+        <h4>✔ A · 大小列「空」徽标</h4>
+        <p>正好落在你圈出来的那一列：这一列本来就只有文件夹是空的，填上「空」不新增任何列宽。</p>
+        <ul>
+          <li>不改变行高、不改变名称区，扫一眼就知道哪几个进不去</li>
+          <li>「空」和「—」语义天然分开：空 = 真空，— = 文件夹没有大小（非空时保持）</li>
+          <li>风险最低，纯展示层，一行 <code>v-if</code> 的量</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>B · 名称后缀 + 图标降权</h4>
+        <p><code>uploads · 空</code>，同时把文件夹图标去饱和。信息离名字最近，视线不用横向移动。</p>
+        <ul>
+          <li>名称区可能被撑长（长目录名 + 后缀会挤掉描述）</li>
+          <li>图标降权容易被读成「禁用 / 没权限」，和团队空间的「只读」混淆</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>C · 整行降权 + 行尾虚线标签</h4>
+        <p>空行整体变浅 + 行尾一个虚线「空」。视觉上「这条可以忽略」最强烈。</p>
+        <ul>
+          <li>降权过重：空目录恰恰是最需要用户去上传的入口，压暗反而劝退</li>
+          <li>操作列被标签占位，与 ⋯ 菜单抢位置</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note info">
+      <span>ℹ</span>
+      <span>
+        建议选 <b>A</b>。如果还想更进一步，可以在空目录行的悬停菜单里加一条「上传到这里」——
+        那是另一个需求，不混进这次。
+      </span>
+    </div>
+  </section>
+
+  <section>
+    <h2>要落地，必须先让后端知道「空」</h2>
+    <p class="hint">
+      前端现在只有 <code>name / path / is_dir / size / mtime</code>，目录的 <code>size</code> 恒为 0，
+      无从判断里面有没有东西。三条路里只有第一条是准的：
+    </p>
+    <table class="cmp">
+      <thead>
+        <tr><th style="width:22%">做法</th><th>准确性</th><th>代价</th><th>结论</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>后端列表接口补 <code>is_empty</code></b></td>
+          <td class="yes">准</td>
+          <td>每个目录一次 <code>os.scandir</code> 只读首项（惰性迭代，成本≈打开目录本身，
+              与目录多大无关）；读失败给 <code>null</code> 表示未知，不误报「空」</td>
+          <td class="yes">推荐</td>
+        </tr>
+        <tr>
+          <td>前端按「进去过」缓存项数</td>
+          <td class="no">不准</td>
+          <td>首次访问永远是未知；别处删了文件也不同步</td>
+          <td class="no">不采用</td>
+        </tr>
+        <tr>
+          <td>用目录 <code>mtime</code> 猜</td>
+          <td class="no">不准</td>
+          <td>空目录也有创建时间，无法区分</td>
+          <td class="no">不采用</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="kv" style="margin-top:14px">
+      <b>判定口径</b>
+      <span>忽略以 <code>.</code> 开头的条目（<code>.gitkeep</code> / <code>.DS_Store</code> / <code>.cache</code>）——
+        与列表接口现有过滤一致：用户点进去也确实什么都看不到。只含隐藏文件的目录算「空」。</span>
+      <b>三态</b>
+      <span><code>true</code> = 空；<code>false</code> = 非空（照旧显示 <code>—</code>）；<code>null</code> = 读失败或无权限，<b>不标</b>，
+        避免把「没读到」说成「空的」。</span>
+      <b>改动面</b>
+      <span><code>app/api/v1/endpoints/fs.py</code>（<code>FileItem</code> 加字段 + 列表构造处填值）、
+        <code>WorkspaceManage.vue</code>（<code>FsItem</code> 加字段 + 大小列一个 <code>v-if</code>）；
+        搜索接口的条目保持 <code>null</code>（递归搜索不值得逐条 scandir）。</span>
+    </div>
+
+    <div class="note warn">
+      <span>✓</span>
+      <span>
+        <b>实现结论：不加缓存。</b>列表一次最多几十个目录，每个只多一次 <code>opendir</code>（读到第一个可见条目就返回），
+        本地盘可忽略。而任何缓存都会让「刚传完文件、刷新列表还标着空」出现——这个标记的全部意义
+        就是让用户决定点不点进去，不值得拿新鲜度换。真在 NFS/CIFS 上成为瓶颈，
+        再照 <code>_UPLOAD_DIR_COUNT_TTL_SECONDS</code> 那套加 1 秒缓存 + 写路径失效。
+      </span>
+    </div>
+  </section>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const DIRS = [
+    { name: "uploads", desc: "上传附件 · 对话里上传的文件", empty: true, mtime: "2026-12-05 11:02" },
+    { name: "skills", desc: "我的技能 · 技能管理里「我的技能」的真身", empty: false, mtime: "2026-12-04 18:40" },
+    { name: "sessions", desc: "会话工作目录 · 每个会话一个子目录", empty: true, mtime: "2026-12-05 09:15" },
+    { name: "scratch", desc: "沙箱临时工作目录 · AI 脚本中间产物", empty: false, mtime: "2026-12-03 22:08" },
+    { name: "sandbox", desc: "沙箱临时目录 · 临时库与技能快照", empty: true, mtime: "2026-11-28 10:31" },
+    { name: "generated", desc: "生成产物 · 文生图、图表等生成文件", empty: false, mtime: "2026-12-02 16:47" },
+    { name: "fonts", desc: "", empty: true, mtime: "2026-11-20 14:03" },
+  ];
+
+  const NOTES = {
+    a: "<b>A · 大小列徽标</b>：这一列原本只有文件夹是空的，空文件夹填「空」，非空仍是「—」。不新增列、不改行高。",
+    b: "<b>B · 名称后缀</b>：<code>uploads · 空</code>，图标同时去饱和。信息贴近名字，但长目录名会被挤，且降权容易被误读成禁用。",
+    c: "<b>C · 整行降权</b>：整行变浅 + 行尾虚线「空」。最醒目，但空目录正是要用户去上传的入口，压暗反而劝退。",
+  };
+
+  const rowsEl = document.getElementById("rows");
+  rowsEl.innerHTML = DIRS.map((d) => `
+    <tr data-empty="${d.empty ? 1 : 0}">
+      <td class="chk"><input type="checkbox" /></td>
+      <td class="name">
+        <div class="nm">
+          <span class="ico">📁</span>
+          <span class="label">${d.name}</span>
+          <span class="suffix-empty mark-suffix">· 空</span>
+        </div>
+        ${d.desc ? `<div class="desc">${d.desc}</div>` : ""}
+      </td>
+      <td class="size">
+        ${d.empty
+          ? `<span class="dash dash-empty">—</span><span class="pill-empty mark-empty">空</span>`
+          : `<span class="dash">—</span>`}
+        ${d.empty ? `<span class="rowtag-empty mark-rowtag" style="margin-left:6px">空</span>` : ""}
+      </td>
+      <td class="mtime">${d.mtime}</td>
+      <td class="ops">⋯</td>
+    </tr>
+  `).join("");
+
+  const sw = document.getElementById("switch");
+  const note = document.getElementById("sw-note");
+  const paint = (mode) => {
+    document.body.setAttribute("data-mode", mode);
+    sw.querySelectorAll(".sw").forEach((b) => b.classList.toggle("on", b.getAttribute("data-mode") === mode));
+    note.innerHTML = NOTES[mode];
+  };
+  sw.addEventListener("click", (e) => {
+    const btn = e.target.closest(".sw");
+    if (!btn) return;
+    const mode = btn.getAttribute("data-mode");
+    paint(mode);
+    if (window.location.hash !== "#mode=" + mode) history.replaceState(null, "", "#mode=" + mode);
+  });
+  // 支持 #mode=b 直达某个方案，方便单独发出去看
+  const hashMode = /mode=([abc])/.exec(window.location.hash);
+  paint(hashMode ? hashMode[1] : "a");
+})();
+</script>
+</body>
+</html>

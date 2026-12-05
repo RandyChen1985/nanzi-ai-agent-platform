@@ -56,8 +56,8 @@ def test_manage_page_enhances_search_upload_and_trash_batch():
     assert "searchTruncated" in src
     assert "searchTooShortHint" in src
     assert "formatRelativeWorkspacePath(" in src
-    # 上传：clearCompleted 只清成功项，文件夹拖拽拦截，动态上限
-    assert "clearCompletedUploads" in src
+    # 上传：面板「清空」只在无在途任务时出现（清的是终态项），文件夹拖拽拦截，动态上限
+    assert "clearFinishedUploads" in src
     assert "webkitGetAsEntry" in src
     assert "setMaxBytes(" in src
     # 回收站独立批量操作与干净展示名

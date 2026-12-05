@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>工作空间 · 上传进度反馈（现状复刻 + 三套优化方案）</title>
+<style>
+  :root {
+    --brand: #1677ff;
+    --brand-soft: rgba(22, 119, 255, 0.1);
+    --brand-hover: #0f63e0;
+    --danger: #dc2626;
+    --amber: #b45309;
+    --ok: #15803d;
+    --radius-card: 16px;
+    --line: #e5e9f0;
+    --font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; padding: 0 0 60px;
+    font-family: var(--font); background: #eef2f7; color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em;
+         background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 5px; padding: 0 4px; color: #334155; }
+
+  /* ---------------- 页头 ---------------- */
+  .page-head { max-width: 1120px; margin: 0 auto; padding: 34px 24px 10px; }
+  .page-head h1 { margin: 0 0 8px; font-size: 23px; letter-spacing: -0.02em; }
+  .page-head p { margin: 0; max-width: 830px; font-size: 13.5px; line-height: 1.8; color: #5b6675; }
+  .page-head .meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+         font-size: 11.5px; font-weight: 600; background: #fff; border: 1px solid var(--line); color: #475569; }
+  .tag.brand { background: var(--brand-soft); border-color: rgba(22,119,255,.25); color: #1663d6; }
+  .tag.warn { background: #fffbeb; border-color: #fde68a; color: var(--amber); }
+
+  /* 演示控制条 */
+  .simbar {
+    position: sticky; top: 0; z-index: 60;
+    max-width: 1120px; margin: 14px auto 0; padding: 0 24px;
+  }
+  .simbar-inner {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 9px 12px;
+    box-shadow: 0 8px 24px rgba(15,23,42,.18);
+  }
+  .simbar-inner .lab { font-size: 11.5px; color: #94a3b8; }
+  .simbar-inner .spacer { flex: 1; }
+  .sbtn {
+    display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
+    border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0;
+    font-size: 12.5px; font-family: inherit; font-weight: 600; cursor: pointer;
+  }
+  .sbtn:hover { background: #273449; }
+  .sbtn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .sbtn.primary:hover { background: var(--brand-hover); }
+  .simbar-inner .state { font-size: 11.5px; color: #7dd3fc; font-variant-numeric: tabular-nums; min-width: 108px; }
+
+  /* ---------------- tabs ---------------- */
+  .tabs { max-width: 1120px; margin: 16px auto 0; padding: 0 24px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab {
+    display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px;
+    border-radius: 10px; border: 1px solid var(--line); background: #fff; color: #475569;
+    font-size: 13px; font-family: inherit; font-weight: 600; cursor: pointer;
+  }
+  .tab:hover { border-color: #cbd5e1; }
+  .tab.on { background: #0f172a; border-color: #0f172a; color: #fff; }
+  .tab .idx { font-size: 11px; opacity: .6; font-variant-numeric: tabular-nums; }
+  .tab.rec.on { background: var(--brand); border-color: var(--brand); }
+
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 14px 24px 0; display: grid; gap: 18px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: var(--radius-card); padding: 18px 20px; }
+  section > h2 { margin: 0 0 4px; font-size: 15px; }
+  section > .hint { margin: 0 0 16px; font-size: 12.5px; line-height: 1.75; color: #64748b; max-width: 900px; }
+  .hint b { color: #334155; }
+
+  /* ---------------- 通用：模拟应用窗体 ---------------- */
+  .mock-app {
+    background: #fff; border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+    box-shadow: 0 12px 30px rgba(15,23,42,.07); position: relative;
+  }
+  .mock-hero { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 13px; border-bottom: 1px solid #f1f5f9; }
+  .mock-hero .title { font-size: 13.5px; font-weight: 700; }
+  .mock-hero .title small { display: block; margin-top: 2px; font-size: 11px; font-weight: 500; color: #94a3b8; }
+  .tools { display: flex; align-items: center; gap: 7px; }
+  .tbtn {
+    display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px;
+    border-radius: 8px; border: 1px solid var(--line); background: #fff; color: #334155;
+    font-size: 12.5px; font-family: inherit; cursor: pointer; white-space: nowrap;
+  }
+  .tbtn:disabled { opacity: .5; cursor: not-allowed; }
+  .split { display: inline-flex; }
+  .split .main {
+    display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px;
+    border-radius: 8px 0 0 8px; border: 1px solid var(--brand); background: var(--brand);
+    color: #fff; font-size: 12.5px; font-weight: 600; font-family: inherit; cursor: pointer; white-space: nowrap;
+  }
+  .split .main:disabled { background: #c7d4e6; border-color: #c7d4e6; color: #fff; cursor: not-allowed; opacity: 1; }
+  .split .caret {
+    display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 30px;
+    border-radius: 0 8px 8px 0; border: 1px solid var(--brand); border-left: 1px solid rgba(255,255,255,.35);
+    background: var(--brand); color: #fff; cursor: pointer; font-size: 9px;
+  }
+  .split .caret:disabled { background: #c7d4e6; border-color: #c7d4e6; cursor: not-allowed; }
+  .mock-crumb {
+    display: flex; align-items: center; gap: 6px; padding: 8px 13px;
+    font-size: 11.5px; color: #94a3b8; border-bottom: 1px solid #f1f5f9; background: #fafcff;
+  }
+  .mock-crumb b { color: #334155; }
+  .mock-list { padding: 4px 0; }
+  .frow {
+    display: flex; align-items: center; gap: 8px; padding: 7px 13px; font-size: 12.5px; color: #334155;
+  }
+  .frow:hover { background: #f8fafc; }
+  .frow .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .frow .fmeta { color: #94a3b8; font-size: 11px; flex-shrink: 0; }
+  .frow .fico { flex-shrink: 0; font-size: 13px; }
+  .mock-stat {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 13px; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9;
+  }
+  .scroll-body { max-height: 260px; overflow-y: auto; }
+
+  /* 问题编号徽标 */
+  .pin {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 16px; height: 16px; border-radius: 999px; background: #fee2e2; color: #b91c1c;
+    font-size: 10px; font-weight: 800; font-variant-numeric: tabular-nums;
+    margin-left: 5px; vertical-align: 2px; border: 1px solid #fca5a5; transition: all .15s;
+  }
+  .pin.on { background: #dc2626; color: #fff; border-color: #dc2626; transform: scale(1.18); }
+  .pin-float { position: absolute; z-index: 5; }
+
+  /* ---------------- 现状：底部进度面板（复刻） ---------------- */
+  .cur-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, .95fr); gap: 20px; align-items: start; }
+  @media (max-width: 900px) { .cur-grid { grid-template-columns: 1fr; } }
+
+  .old-panel {
+    margin: 9px 11px 11px; border: 1px solid var(--line); background: #f8faff;
+    border-radius: 11px; padding: 9px 11px;
+  }
+  .old-panel .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: #475569; }
+  .old-panel .head .l { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+  .old-panel .head .acts { display: flex; gap: 8px; }
+  .old-panel .head button { border: 0; background: none; font-family: inherit; font-size: 11px; color: #94a3b8; cursor: pointer; padding: 0; }
+  .old-panel ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 104px; overflow-y: auto; display: grid; gap: 3px; }
+  .old-panel li { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; }
+  .old-panel li .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .old-panel li .st { flex-shrink: 0; color: #94a3b8; font-variant-numeric: tabular-nums; }
+  .old-panel li .st.fail { color: var(--danger); }
+  .old-panel li .st.done { color: var(--ok); }
+  .old-panel li .mini { border: 0; background: none; padding: 0; font-family: inherit; font-size: 11px; color: #94a3b8; cursor: pointer; flex-shrink: 0; }
+
+  .issues { display: grid; gap: 8px; }
+  .issue {
+    display: grid; grid-template-columns: 20px 1fr; gap: 9px; padding: 9px 11px;
+    border: 1px solid var(--line); border-radius: 11px; background: #fff; cursor: default;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .issue:hover { border-color: #fca5a5; box-shadow: 0 0 0 3px rgba(220,38,38,.06); }
+  .issue .no {
+    display: flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+    border-radius: 999px; background: #fee2e2; color: #b91c1c; font-size: 10.5px; font-weight: 800;
+  }
+  .issue > div > b { display: block; font-size: 12.5px; margin-bottom: 2px; }
+  .issue p b { color: #334155; }
+  .issue p { margin: 0; font-size: 11.5px; line-height: 1.65; color: #64748b; }
+  .issue .loc { display: inline-block; margin-top: 4px; font-size: 10.5px; color: #94a3b8; }
+
+  /* 抽屉复刻 */
+  .drawer-row { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; margin-top: 4px; }
+  .drawer-body { position: relative; width: 330px; flex-shrink: 0; }
+  .drawer-shell {
+    height: 268px; border: 1px solid var(--line); border-radius: 12px; background: #fafcff;
+    padding: 10px; overflow: hidden;
+  }
+  .dr-card {
+    position: absolute; left: 10px; bottom: 10px; width: calc(100% - 20px);
+    background: rgba(255,255,255,.97); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 14px 30px rgba(15,23,42,.14); backdrop-filter: blur(6px); overflow: hidden;
+  }
+  .dr-card .h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid #f1f5f9; }
+  .dr-card .h .l { display: flex; align-items: baseline; gap: 6px; font-size: 11px; font-weight: 700; color: #334155; }
+  .dr-card .h .l span { font-weight: 500; color: #94a3b8; font-size: 10px; }
+  .dr-card .b { max-height: 118px; overflow-y: auto; padding: 7px 10px; display: grid; gap: 6px; }
+  .dr-task .t { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: #334155; }
+  .dr-task .t .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .dr-bar { height: 5px; margin: 3px 0 2px; border-radius: 999px; background: #eef2f7; overflow: hidden; }
+  .dr-bar > i { display: block; height: 100%; border-radius: 999px; background: var(--brand); transition: width .2s; }
+  .dr-task .m { display: flex; justify-content: space-between; gap: 6px; font-size: 10px; color: #94a3b8; }
+
+  /* ---------------- 方案 A：右下角任务中心 ---------------- */
+  .pa-stage { position: relative; padding: 0; }
+  .pa-canvas {
+    position: relative; min-height: 436px; border-radius: 12px; background: #f7f9fc;
+    border: 1px dashed #cbd5e1; padding: 12px;
+  }
+  .pa-canvas .canvas-note {
+    position: absolute; left: 12px; top: 10px; font-size: 10.5px; color: #94a3b8;
+  }
+  .pa-anchor { position: absolute; right: 14px; bottom: 14px; width: min(360px, calc(100% - 28px)); }
+  .pa-pill {
+    display: flex; align-items: center; gap: 9px; padding: 8px 12px; border-radius: 999px;
+    background: #0f172a; color: #fff; box-shadow: 0 12px 26px rgba(15,23,42,.28);
+    font-size: 12px; font-family: inherit; cursor: pointer; border: 0; width: 100%; text-align: left;
+  }
+  .pa-pill .ring { position: relative; width: 22px; height: 22px; flex-shrink: 0; }
+  .pa-pill .ring svg { display: block; transform: rotate(-90deg); }
+  .pa-pill .ring circle { fill: none; stroke-width: 3.4; }
+  .pa-pill .ring .bg { stroke: rgba(255,255,255,.22); }
+  .pa-pill .ring .fg { stroke: #60a5fa; stroke-linecap: round; transition: stroke-dashoffset .25s; }
+  .pa-pill .txt { flex: 1; min-width: 0; }
+  .pa-pill .txt b { font-variant-numeric: tabular-nums; }
+  .pa-pill .txt small { display: block; font-size: 10px; color: #94a3b8; margin-top: 1px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pa-pill .chev { font-size: 10px; color: #94a3b8; }
+
+  .pa-card {
+    background: #fff; border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+    box-shadow: 0 20px 44px rgba(15,23,42,.18);
+  }
+  .pa-card .h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
+  .pa-card .h .l { display: flex; align-items: baseline; gap: 6px; font-size: 12.5px; font-weight: 700; }
+  .pa-card .h .l .cnt { font-variant-numeric: tabular-nums; }
+  .pa-card .h .l .agg { font-weight: 500; font-size: 11px; color: #64748b; }
+  .pa-card .h .acts { display: flex; gap: 4px; }
+  .pa-mini {
+    border: 0; background: none; border-radius: 6px; padding: 3px 7px; font-family: inherit;
+    font-size: 11px; color: #64748b; cursor: pointer;
+  }
+  .pa-mini:hover { background: #f1f5f9; color: #0f172a; }
+  .pa-total { padding: 0 12px; }
+  .pa-total .bar { height: 6px; margin: 9px 0 7px; border-radius: 999px; background: #eef2f7; overflow: hidden; }
+  .pa-total .bar > i { display: block; height: 100%; border-radius: 999px;
+    background: linear-gradient(90deg, #1677ff, #4d9bff); transition: width .25s; }
+  .pa-total .line { display: flex; justify-content: space-between; font-size: 10.5px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+  .pa-fail {
+    display: flex; align-items: center; gap: 7px; margin: 8px 12px 0; padding: 6px 8px;
+    border-radius: 8px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 11px;
+  }
+  .pa-fail .sp { flex: 1; }
+  .pa-fail button { border: 0; background: #fff; border-radius: 6px; padding: 2px 8px; font-family: inherit;
+    font-size: 10.5px; font-weight: 700; color: #b91c1c; cursor: pointer; border: 1px solid #fecaca; }
+  .pa-body { max-height: 210px; overflow-y: auto; padding: 6px 12px 4px; }
+  .pa-group-h {
+    display: flex; align-items: center; gap: 6px; padding: 7px 0 3px; font-size: 11px;
+    font-weight: 700; color: #334155; position: sticky; top: 0; background: #fff;
+  }
+  .pa-group-h .g { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pa-group-h .c { font-weight: 500; color: #94a3b8; font-variant-numeric: tabular-nums; }
+  .pa-row { padding: 5px 0 6px; }
+  .pa-row .t { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .pa-row .nm { min-width: 0; font-size: 11.5px; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pa-row .pc { font-size: 10.5px; color: #64748b; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .pa-row .bar { height: 4px; margin: 3px 0; border-radius: 999px; background: #eef2f7; overflow: hidden; }
+  .pa-row .bar > i { display: block; height: 100%; border-radius: 999px; background: var(--brand); transition: width .25s; }
+  .pa-row .m { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; color: #94a3b8; }
+  .pa-row .m .r { font-variant-numeric: tabular-nums; }
+  .pa-row.done .nm { color: #94a3b8; }
+  .pa-row.done .bar > i { background: #86efac; }
+  .pa-row.done .pc { color: var(--ok); }
+  .pa-row.failed .bar > i { background: #fca5a5; }
+  .pa-row.failed .pc, .pa-row.failed .m .r { color: var(--danger); }
+  .pa-row.committing .bar > i { background: repeating-linear-gradient(90deg, #93c5fd 0 6px, #bfdbfe 6px 12px); }
+  .pa-row.queued .bar > i { background: #e2e8f0; }
+  .pa-card .f { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 12px; border-top: 1px solid #f1f5f9; font-size: 10.5px; color: #94a3b8; }
+
+  /* ---------------- 方案 B：列表内幽灵行 ---------------- */
+  .fb-topbar { height: 3px; background: #eef2f7; overflow: hidden; }
+  .fb-topbar > i { display: block; height: 100%; background: var(--brand); width: 0; transition: width .25s; }
+  .ghost {
+    /* 整行按进度从左往右填充，进度条只是补充说明——一眼就能看出「这行传到哪了」 */
+    background: linear-gradient(90deg,
+      rgba(22,119,255,.13) 0 var(--p, 0%),
+      rgba(22,119,255,.03) var(--p, 0%) 100%);
+    border-left: 2px solid var(--brand);
+  }
+  .ghost .fname { color: #1e293b; font-weight: 600; }
+  .ghost .gbar { width: 96px; height: 4px; border-radius: 999px; background: #dbe6f5; overflow: hidden; flex-shrink: 0; }
+  .ghost .gbar > i { display: block; height: 100%; background: var(--brand); border-radius: 999px; transition: width .25s; }
+  .ghost .gpct { font-size: 10.5px; color: #64748b; font-variant-numeric: tabular-nums; width: 30px; text-align: right; flex-shrink: 0; }
+  .ghost .gx { border: 0; background: none; padding: 0 2px; font-size: 11px; color: #94a3b8; cursor: pointer; flex-shrink: 0; }
+  .ghost.done { border-left-color: #86efac; background: linear-gradient(90deg, rgba(21,128,61,.06) 0 var(--p, 0%), rgba(21,128,61,.015) var(--p, 0%) 100%); }
+  .ghost.done .gbar > i { background: #86efac; }
+  .ghost.failed { border-left-color: #fca5a5; background: linear-gradient(90deg, rgba(220,38,38,.12) 0 var(--p, 0%), rgba(220,38,38,.04) var(--p, 0%) 100%); }
+  .ghost.failed .gbar > i { background: #fca5a5; }
+  .ghost.failed .gpct { color: var(--danger); }
+  .ghost.committing .gbar > i { background: repeating-linear-gradient(90deg, #93c5fd 0 5px, #bfdbfe 5px 10px); }
+  .fb-batch {
+    display: flex; align-items: center; gap: 8px; padding: 6px 13px; font-size: 10.5px; color: #64748b;
+    background: #f8fafc; border-bottom: 1px solid #f1f5f9;
+  }
+  .fb-batch b { color: #1e293b; font-variant-numeric: tabular-nums; }
+
+  /* ---------------- 方案 C：轻改（面板升级 + 吸顶） ---------------- */
+  .pc-sticky {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 13px; border-bottom: 1px solid #eef2f7;
+    background: linear-gradient(#f7fbff, #f2f7ff);
+  }
+  .pc-sticky .l { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: #334155; font-weight: 600; }
+  .pc-sticky .l b { font-variant-numeric: tabular-nums; }
+  .pc-sticky .l .sub { font-weight: 500; color: #94a3b8; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .pc-sticky .acts { display: flex; gap: 6px; }
+  .pc-prog { height: 4px; background: #e6eefc; overflow: hidden; }
+  .pc-prog > i { display: block; height: 100%; background: var(--brand); width: 0; transition: width .25s; }
+  .pc-list { max-height: 176px; overflow-y: auto; padding: 4px 0; }
+  .pc-row { display: flex; align-items: center; gap: 8px; padding: 4px 13px; font-size: 11.5px; color: #334155; }
+  .pc-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pc-row .bar { flex: 0 1 112px; min-width: 56px; height: 4px; border-radius: 999px; background: #eef2f7; overflow: hidden; flex-shrink: 0; }
+  .pc-row .bar > i { display: block; height: 100%; background: var(--brand); border-radius: 999px; transition: width .25s; }
+  .pc-row .pc { width: 32px; text-align: right; font-size: 10.5px; color: #94a3b8; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .pc-row.failed .pc { color: var(--danger); }
+  .pc-row.done .bar > i { background: #86efac; }
+  .pc-row.failed .bar > i { background: #fca5a5; }
+  .pc-row.done .pc { color: var(--ok); }
+  .pc-hint { padding: 5px 13px 8px; font-size: 10.5px; color: #94a3b8; }
+
+  /* ---------------- 说明卡 / 表格 ---------------- */
+  .cmp { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .cmp th, .cmp td { padding: 8px 10px; border-bottom: 1px solid #eef2f7; text-align: left; vertical-align: top; }
+  .cmp th { font-size: 11px; color: #64748b; font-weight: 700; background: #fafcff; }
+  .cmp td b { color: #0f172a; }
+  .cmp .yes { color: var(--ok); font-weight: 700; }
+  .cmp .no { color: #b91c1c; font-weight: 700; }
+  .cmp .mid { color: var(--amber); font-weight: 700; }
+  .pros-cons { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+  @media (max-width: 780px) { .pros-cons { grid-template-columns: 1fr; } }
+  .pcard { border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; }
+  .pcard h4 { margin: 0 0 6px; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .pcard ul { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.75; color: #475569; }
+  .pcard.good { background: #f6fef9; border-color: #bbf7d0; }
+  .pcard.bad { background: #fffaf5; border-color: #fed7aa; }
+  .steps { margin: 0; padding-left: 20px; font-size: 12.5px; line-height: 1.9; color: #334155; }
+  .steps li b { color: #0f172a; }
+  .steps code { font-size: 11.5px; }
+  .note { display: flex; gap: 9px; padding: 9px 11px; border-radius: 11px; font-size: 12px; line-height: 1.7; margin-top: 12px; }
+  .note.info { background: #f1f7ff; border: 1px solid #cfe3ff; color: #1652a3; }
+  .note.warn { background: #fffbeb; border: 1px solid #fde68a; color: var(--amber); }
+  .kv { display: grid; grid-template-columns: 132px 1fr; gap: 5px 12px; font-size: 12px; color: #475569; }
+  .kv b { color: #0f172a; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>工作空间 · 上传进度反馈</h1>
+  <p>
+    上传文件 / 文件夹时，进度到底显示在哪、长什么样，现在的主页面和聊天抽屉是<b>两套实现</b>：
+    抽屉做得像样，主页面反而最弱——进度面板贴在页面最底部，只有「3 / 12」计数和百分比文字，
+    没有进度条、没有速度、传完立刻消失。这份原型先<b>复刻现状并标注问题</b>，再给三套改法。
+  </p>
+  <div class="meta">
+    <span class="tag brand">方案对比</span>
+    <span class="tag warn">现状问题 8 条</span>
+    <span class="tag">不改实现代码</span>
+    <span class="tag">点「模拟这批上传」可看动效</span>
+  </div>
+</div>
+
+<div class="simbar">
+  <div class="simbar-inner">
+    <button class="sbtn primary" id="btn-play">▶ 模拟这批上传</button>
+    <button class="sbtn" id="btn-reset">↺ 回到初始快照</button>
+    <span class="state" id="sim-state">空闲（静态快照）</span>
+    <span class="spacer"></span>
+    <span class="lab">24 个文件 · 45.4 MB · 4 并发 · 其中 1 个会失败</span>
+  </div>
+</div>
+
+<nav class="tabs" id="tabs">
+  <button class="tab on" data-go="current"><span class="idx">00</span>现状复刻</button>
+  <button class="tab" data-go="a"><span class="idx">A</span>右下角任务中心</button>
+  <button class="tab" data-go="b"><span class="idx">B</span>列表内进度</button>
+  <button class="tab" data-go="c"><span class="idx">C</span>面板最小改动</button>
+  <button class="tab rec" data-go="rec"><span class="idx">✓</span>推荐与落地</button>
+</nav>
+
+<div class="wrap">
+
+  <!-- ============ 现状 ============ -->
+  <section data-view="current">
+    <h2>现状：进度显示在「页面最底部」，且信息量最少</h2>
+    <p class="hint">
+      左边是把 <code>WorkspaceManage.vue</code> 现在的上传态按 1:1 复刻的（颜色、位置、文案都对着代码写）；
+      右边 8 条是逐条对得上代码行的问题。把鼠标移到某条问题上，左边对应的红点会亮起来。
+    </p>
+
+    <div class="cur-grid">
+      <div>
+        <div class="mock-app">
+          <div class="mock-hero">
+            <div class="title">我的目录
+              <small>workspace / mine</small>
+            </div>
+            <div class="tools">
+              <button class="tbtn" disabled>新建</button>
+              <div class="split">
+                <button class="main" disabled>上传中…</button><button class="caret" disabled>▾</button>
+              </div>
+              <span class="pin" data-pin="6">6</span>
+            </div>
+          </div>
+          <div class="mock-crumb">我的目录 / <b>website</b> / <b>src</b></div>
+
+          <div class="scroll-body">
+            <div class="mock-list">
+              <div class="frow"><span class="fico">📁</span><span class="fname">components</span><span class="fmeta">12 项</span></div>
+              <div class="frow"><span class="fico">📁</span><span class="fname">router</span><span class="fmeta">3 项</span></div>
+              <div class="frow"><span class="fico">📄</span><span class="fname">App.vue</span><span class="fmeta">84 KB</span></div>
+              <div class="frow"><span class="fico">📄</span><span class="fname">main.ts</span><span class="fmeta">6 KB</span></div>
+              <div class="frow"><span class="fico">📄</span><span class="fname">vite.config.ts</span><span class="fmeta">1.2 KB</span></div>
+              <div class="frow"><span class="fico">📄</span><span class="fname">tsconfig.json</span><span class="fmeta">812 B</span></div>
+            </div>
+            <div style="text-align:center;font-size:11px;color:#94a3b8;padding:6px 0 10px">
+              列表纹丝不动 —— 新文件一个都看不到 <span class="pin" data-pin="7">7</span>
+            </div>
+          </div>
+
+          <div class="mock-stat">
+            <span>共 6 项 · 文件合计 92.4 KB</span>
+            <span>支持右键菜单 · F2 重命名</span>
+          </div>
+
+          <!-- 现状：底部进度面板 -->
+          <div class="old-panel">
+            <div class="head">
+              <span class="l">上传进度 3 / 24 <span class="pin" data-pin="1">1</span><span class="pin" data-pin="2">2</span></span>
+              <span class="acts">
+                <button>清除已完成</button>
+                <button>全部清空</button>
+                <span class="pin" data-pin="5">5</span>
+              </span>
+            </div>
+            <ul>
+              <li>
+                <span class="nm">website/src/App.vue</span>
+                <span class="st">100%</span>
+                <span class="pin" data-pin="8">8</span>
+              </li>
+              <li>
+                <span class="nm">website/src/components/HeroSection.vue</span>
+                <span class="st">写入中…</span>
+                <span class="pin" data-pin="3">3</span>
+              </li>
+              <li>
+                <span class="nm">website/public/og-cover.png</span>
+                <span class="st">62%</span>
+                <span class="pin" data-pin="4">4</span>
+                <button class="mini">取消</button>
+              </li>
+              <li>
+                <span class="nm">design-assets/hero-2027.png</span>
+                <span class="st">18%</span>
+                <button class="mini">取消</button>
+              </li>
+              <li>
+                <span class="nm">design-assets/brand-kit/letterhead.ai</span>
+                <span class="st fail">网络中断</span>
+                <button class="mini">重试</button>
+              </li>
+            </ul>
+          </div>
+        </div>
+        <p style="font-size:11px;color:#94a3b8;margin:8px 2px 0">
+          复刻位置：<code>WorkspaceManage.vue</code> 底部统计栏之后（第 1203 行起），文档流内、非悬浮。
+          注意「上传文件」按钮此时被置灰禁用。
+        </p>
+
+        <div class="pcard" style="margin-top:14px">
+          <h4>同一个队列引擎，主页面只用了不到一半的信息</h4>
+          <table class="cmp" style="font-size:11.5px">
+            <thead>
+              <tr><th style="width:34%">WorkspaceUploadTask 字段</th><th>引擎是否算好</th><th>主页面 UI</th><th>抽屉 UI</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>percent</code></td><td class="yes">是</td><td class="mid">只有文字</td><td class="yes">进度条</td></tr>
+              <tr><td><code>speedBps</code></td><td class="yes">是（2 秒滑窗）</td><td class="no">未使用</td><td class="yes">显示</td></tr>
+              <tr><td><code>remainingSeconds</code></td><td class="yes">是</td><td class="no">未使用</td><td class="yes">显示</td></tr>
+              <tr><td><code>status = committing</code></td><td class="yes">是</td><td class="mid">「写入中…」</td><td class="yes">脉冲进度条</td></tr>
+              <tr><td><code>relativePath</code></td><td class="yes">是</td><td class="mid">拼进文件名</td><td class="no">未分组</td></tr>
+              <tr><td><code>storedName</code></td><td class="yes">是</td><td class="mid">「→ 新名」</td><td class="yes">完整说明</td></tr>
+            </tbody>
+          </table>
+          <p style="font-size:11.5px;color:#64748b;margin:9px 0 0;line-height:1.7">
+            结论：<b>不用改上传链路、不用动后端</b>——数据早就在前端算了，缺的只是把展示补齐。
+          </p>
+        </div>
+      </div>
+
+      <div class="issues" id="issues">
+        <div class="issue" data-issue="1">
+          <span class="no">1</span>
+          <div>
+            <b>面板贴在整页最底部</b>
+            <p>在文件列表之后、文档流里。列表一长或用户滚在中间，上传期间完全看不到任何反馈。</p>
+            <span class="loc">WorkspaceManage.vue:1203</span>
+          </div>
+        </div>
+        <div class="issue" data-issue="2">
+          <span class="no">2</span>
+          <div>
+            <b>只有计数，没有总进度条</b>
+            <p>「上传进度 3 / 24」看不出整体到哪、还剩多久；大文件占大头时计数甚至会骗人。</p>
+            <span class="loc">WorkspaceManage.vue:1205</span>
+          </div>
+        </div>
+        <div class="issue" data-issue="3">
+          <span class="no">3</span>
+          <div>
+            <b>单文件只有百分比文字，没有进度条</b>
+            <p>「写入中…」四个字不带任何进度暗示，用户会以为卡死。抽屉版这里是带脉冲动画的进度条。</p>
+            <span class="loc">WorkspaceManage.vue:1236</span>
+          </div>
+        </div>
+        <div class="issue" data-issue="4">
+          <span class="no">4</span>
+          <div>
+            <b>没有速度 / 剩余时间</b>
+            <p>引擎其实已经算好 <code>speedBps</code> / <code>remainingSeconds</code>（2 秒滑窗），主页面的 UI 根本没用，抽屉版用了。</p>
+            <span class="loc">workspaceUploadQueue.ts:319</span>
+          </div>
+        </div>
+        <div class="issue" data-issue="5">
+          <span class="no">5</span>
+          <div>
+            <b>全部成功后面板立刻消失</b>
+            <p><code>showUploadPanel</code> 的条件只含「进行中 / 有失败 / 有取消」，全部 done 时直接隐藏——用户拿不到「传完了」的确认，只有一次一闪而过的 toast。</p>
+            <span class="loc">WorkspaceManage.vue:2367</span>
+          </div>
+        </div>
+        <div class="issue" data-issue="6">
+          <span class="no">6</span>
+          <div>
+            <b>上传期间无法再追加</b>
+            <p><code>:disabled="!canCreateHere || uploading"</code>：队列本身支持排队并发，UI 却把入口关掉了，想补传一个文件必须等全批结束。</p>
+            <span class="loc">WorkspaceManage.vue:331</span>
+          </div>
+        </div>
+        <div class="issue" data-issue="7">
+          <span class="no">7</span>
+          <div>
+            <b>上传期间列表里什么都看不到</b>
+            <p>只在队列<b>全部</b>进终态后才 <code>refreshCurrentView()</code> 一次。24 个文件传 30 秒，列表 30 秒纹丝不动。</p>
+            <span class="loc">WorkspaceManage.vue:4250</span>
+          </div>
+        </div>
+        <div class="issue" data-issue="8">
+          <span class="no">8</span>
+          <div>
+            <b>不显示落点目录，文件夹上传还会刷屏</b>
+            <p>行内只有文件名；跨目录排队看不出传到哪。文件夹几百个文件平铺（200 行截断），没有按目录聚合。</p>
+            <span class="loc">UPLOAD_PANEL_MAX_ROWS = 200</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h2 style="margin-top:22px;font-size:14px">对照：聊天抽屉里的上传卡反而做得更好</h2>
+    <p class="hint" style="margin-bottom:12px">
+      同一个能力、同一个队列引擎，抽屉版是左下角悬浮卡：有总进度、每行进度条、速度 / ETA、可折叠、
+      全部成功后 3 秒自动淡出。主页面缺的正是这些。两套实现并存也是要收掉的债。
+    </p>
+    <div class="drawer-row">
+      <div class="drawer-body">
+        <div class="drawer-shell">
+          <div class="mock-crumb" style="border:0;background:transparent;padding:0 0 6px">浏览工作空间</div>
+          <div class="frow" style="padding-left:6px"><span class="fico">📁</span><span class="fname">docs</span></div>
+          <div class="frow" style="padding-left:6px"><span class="fico">📄</span><span class="fname">README.md</span></div>
+          <div class="frow" style="padding-left:6px"><span class="fico">📄</span><span class="fname">写方案.md</span></div>
+        </div>
+        <div class="dr-card">
+          <div class="h">
+            <span class="l">上传 3/24 <span>1.2 MB / 45.4 MB</span></span>
+            <span style="font-size:10px;color:#94a3b8">收起</span>
+          </div>
+          <div class="b">
+            <div class="dr-task">
+              <div class="t"><span class="nm">App.vue</span><span style="color:#94a3b8;font-size:10px">完成</span></div>
+              <div class="dr-bar"><i style="width:100%;background:#86efac"></i></div>
+              <div class="m"><span>已保存</span><span>84 KB</span></div>
+            </div>
+            <div class="dr-task">
+              <div class="t"><span class="nm">og-cover.png</span><span style="color:#94a3b8;font-size:10px">传输中</span></div>
+              <div class="dr-bar"><i style="width:62%"></i></div>
+              <div class="m"><span>2.4 MB/s · 剩余 3 秒</span><span>1.2 MB</span></div>
+            </div>
+            <div class="dr-task">
+              <div class="t"><span class="nm">letterhead.ai</span><span style="color:#dc2626;font-size:10px">失败</span></div>
+              <div class="dr-bar"><i style="width:72%;background:#fca5a5"></i></div>
+              <div class="m"><span style="color:#dc2626">连接已重置，可重试</span><span>重试</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="pcard" style="flex:1;min-width:260px">
+        <h4>抽屉版已经有的能力（主页面缺）</h4>
+        <ul>
+          <li>总进度条 + 已传 / 总字节</li>
+          <li>每行进度条（含写入中脉冲态）</li>
+          <li>速度 + 剩余时间</li>
+          <li>可折叠、全成功 3 秒自动淡出</li>
+          <li>失败 / 取消保留条目可重试</li>
+        </ul>
+        <p style="font-size:11.5px;color:#64748b;margin:10px 0 0;line-height:1.7">
+          但抽屉版同样<b>不支持上传文件夹</b>（只有 <code>&lt;input type="file" multiple&gt;</code>），
+          也没有「落点目录」提示。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 方案 A ============ -->
+  <section data-view="a" hidden>
+    <h2>方案 A：右下角「上传任务中心」（浮层，不挤压布局）</h2>
+    <p class="hint">
+      收起态是一枚胶囊：进度环 + 百分比 + 文件计数，永远在右下角，滚到哪都看得见。
+      点开是完整面板：总进度、聚合速度 / ETA、<b>按目标目录分组</b>、顶部失败条可一键重试全部。
+      左下角 / 右下角的浮层是成熟产品（Chrome 下载、Drive、Vercel 部署）的默认解法。
+    </p>
+
+    <div class="pa-canvas">
+      <span class="canvas-note">↓ 这里代表「工作空间页面任意滚动位置」，胶囊固定在右下角</span>
+      <div class="pa-anchor">
+        <!-- 收起态 -->
+        <button class="pa-pill" id="pa-pill" hidden>
+          <span class="ring">
+            <svg width="22" height="22" viewBox="0 0 22 22">
+              <circle class="bg" cx="11" cy="11" r="8.6"></circle>
+              <circle class="fg" id="pa-ring" cx="11" cy="11" r="8.6"
+                      stroke-dasharray="54.03" stroke-dashoffset="33"></circle>
+            </svg>
+          </span>
+          <span class="txt">
+            <b data-a="pct">38%</b>
+            <small data-a="pill-sub">正在上传 24 个文件 · 12/24</small>
+          </span>
+          <span class="chev">▲ 展开</span>
+        </button>
+
+        <!-- 展开态 -->
+        <div class="pa-card" id="pa-card">
+          <div class="h">
+            <span class="l">
+              正在上传
+              <span class="cnt"><b data-a="done">12</b>/<b data-a="total">24</b></span>
+              <span class="agg" data-a="speed">4.2 MB/s</span>
+            </span>
+            <span class="acts"><button class="pa-mini">收起</button></span>
+          </div>
+          <div class="pa-total">
+            <div class="bar"><i data-a="bar" style="width:38%"></i></div>
+            <div class="line">
+              <span><b data-a="pct">38%</b> · <span data-a="bytes">18.0 / 45.4 MB</span></span>
+              <span>剩余 <b data-a="eta">12 秒</b></span>
+            </div>
+          </div>
+          <div class="pa-fail" id="pa-failbox" hidden>
+            <span>⚠</span>
+            <span><b data-a="failed">1</b> 个失败：og-cover.png 连接已重置</span>
+            <span class="sp"></span>
+            <button>重试全部失败</button>
+          </div>
+          <div class="pa-body" data-list="a"></div>
+          <div class="f">
+            <span>目标：<b>我的目录 / website</b> · 可继续拖入新文件</span>
+            <span>全部取消</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pros-cons">
+      <div class="pcard good">
+        <h4>✔ 好处</h4>
+        <ul>
+          <li>位置与滚动无关，切目录、开关预览都不丢</li>
+          <li>不占列表高度，不会让内容跳</li>
+          <li>能承载聚合信息：总进度、速度、ETA、分组、批量重试</li>
+          <li>与抽屉版视觉可以直接统一成同一个组件</li>
+        </ul>
+      </div>
+      <div class="pcard bad">
+        <h4>✘ 代价</h4>
+        <ul>
+          <li>右下角会与现有「上传完成」toast 打架，需要合并成一套</li>
+          <li>小屏要改成底部抽屉（bottom sheet）</li>
+          <li>用户可能不点开胶囊 → 失败项容易被忽略，需加红色角标</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 方案 B ============ -->
+  <section data-view="b" hidden>
+    <h2>方案 B：进度就长在列表里（幽灵行）+ 顶部细进度条</h2>
+    <p class="hint">
+      不再单独开面板：正在上传的文件以<b>半透明占位行</b>直接出现在当前目录列表里，行内自带进度条与取消按钮，
+      传完原地变成真实文件行。文件夹上传时只显示一条「📁 website · 3/12」的聚合行。
+      工具栏下方加一条 3px 总进度线，滚走了也能扫到。这是 Google Drive / 飞书云文档的做法。
+    </p>
+
+    <div class="mock-app">
+      <div class="mock-hero">
+        <div class="title">我的目录
+          <small>workspace / mine / website</small>
+        </div>
+        <div class="tools">
+          <button class="tbtn">新建</button>
+          <div class="split"><button class="main">上传文件</button><button class="caret">▾</button></div>
+        </div>
+      </div>
+      <div class="fb-topbar"><i data-a="bar"></i></div>
+      <div class="fb-batch">
+        <span>正在上传 <b data-a="done">12</b>/<b data-a="total">24</b> 个文件 · <b data-a="speed">4.2 MB/s</b> · 剩余 <b data-a="eta">12 秒</b></span>
+        <span style="margin-left:auto;color:#94a3b8">上传可继续 · 新文件会自动排进队列</span>
+      </div>
+      <div class="mock-crumb">我的目录 / <b>website</b> / <b>src</b></div>
+      <div class="scroll-body" style="max-height:352px">
+        <div class="mock-list" data-list="b"></div>
+      </div>
+      <div class="mock-stat">
+        <span>共 6 项 · 文件合计 92.4 KB</span>
+        <span>占位行为本地预演，不代表服务端已落盘</span>
+      </div>
+    </div>
+
+    <div class="pros-cons">
+      <div class="pcard good">
+        <h4>✔ 好处</h4>
+        <ul>
+          <li>「文件正在进入这个目录」这层意思最直观，不需要额外学一个面板</li>
+          <li>传完原地替换，没有「等全部结束才刷新」的黑屏期</li>
+          <li>文件夹上传天然折叠成一行，不再刷屏</li>
+        </ul>
+      </div>
+      <div class="pcard bad">
+        <h4>✘ 代价</h4>
+        <ul>
+          <li>只在「当前目录 = 上传落点」时成立；切走/搜索/多目录排队时得退回浮层</li>
+          <li>虚拟滚动列表要按条插入，排序（名称 / 时间）期间位置不稳</li>
+          <li>失败行留在列表里，需要额外的收尾清理逻辑</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 方案 C ============ -->
+  <section data-view="c" hidden>
+    <h2>方案 C：最小改动 —— 现有面板升级并吸顶</h2>
+    <p class="hint">
+      保留现有位置与结构，只补短板：面板从「页面最底部」挪到列表上方并 <code>sticky</code>（滚动时贴在视口顶部），
+      加总进度条 + 聚合速度 / ETA，单行加进度条，全部成功后停留 2 秒显示「已全部完成 → 查看」再收起，
+      并且上传期间主按钮不再禁用（改为「+ 加入队列」）。改一个文件、无新增组件，风险最低。
+    </p>
+
+    <div class="mock-app">
+      <div class="mock-hero">
+        <div class="title">我的目录
+          <small>workspace / mine</small>
+        </div>
+        <div class="tools">
+          <button class="tbtn">新建</button>
+          <div class="split"><button class="main">上传文件</button><button class="caret">▾</button></div>
+        </div>
+      </div>
+
+      <!-- 升级后的吸顶面板 -->
+      <div class="pc-sticky">
+        <span class="l">
+          上传中 <b data-a="done">12</b>/<b data-a="total">24</b>
+          <span class="sub"><b data-a="speed">4.2 MB/s</b> · 剩余 <b data-a="eta">12 秒</b> · <b data-a="pct">38%</b></span>
+        </span>
+        <span class="acts">
+          <button class="tbtn" style="height:24px;font-size:11px">全部取消</button>
+          <button class="tbtn" style="height:24px;font-size:11px">收起</button>
+        </span>
+      </div>
+      <div class="pc-prog"><i data-a="bar"></i></div>
+
+      <div class="pc-list" data-list="c"></div>
+      <div class="pc-hint" id="pc-hint">失败 1 个，保留在列表里可单独重试 · 全部完成后停留 2 秒自动收起</div>
+
+      <div class="mock-crumb">我的目录 / <b>website</b> / <b>src</b></div>
+      <div class="scroll-body" style="max-height:190px">
+        <div class="mock-list">
+          <div class="frow"><span class="fico">📁</span><span class="fname">components</span><span class="fmeta">12 项</span></div>
+          <div class="frow"><span class="fico">📁</span><span class="fname">router</span><span class="fmeta">3 项</span></div>
+          <div class="frow"><span class="fico">📄</span><span class="fname">App.vue</span><span class="fmeta">84 KB</span></div>
+          <div class="frow"><span class="fico">📄</span><span class="fname">main.ts</span><span class="fmeta">6 KB</span></div>
+          <div class="frow"><span class="fico">📄</span><span class="fname">vite.config.ts</span><span class="fmeta">1.2 KB</span></div>
+          <div class="frow"><span class="fico">📄</span><span class="fname">tsconfig.json</span><span class="fmeta">812 B</span></div>
+          <div class="frow"><span class="fico">📄</span><span class="fname">index.html</span><span class="fmeta">3.4 KB</span></div>
+        </div>
+      </div>
+      <div class="mock-stat"><span>共 7 项 · 文件合计 95.8 KB</span><span>上传中列表仍可正常操作</span></div>
+    </div>
+
+    <div class="pros-cons">
+      <div class="pcard good">
+        <h4>✔ 好处</h4>
+        <ul>
+          <li>只动 <code>WorkspaceManage.vue</code> 一个文件，不动上传/队列引擎</li>
+          <li>列表上方吸顶，长列表也跑不掉</li>
+          <li>可以紧接着做「抽屉版对齐」，两套 UI 一起收敛</li>
+        </ul>
+      </div>
+      <div class="pcard bad">
+        <h4>✘ 代价</h4>
+        <ul>
+          <li>面板仍在文档流里，占掉列表高度（可折叠缓解）</li>
+          <li>切目录离开当前页时仍然看不到（除非再加浮层）</li>
+          <li>列表里还是看不到新文件，问题 7 只有部分改善</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 推荐 ============ -->
+  <section data-view="rec" hidden>
+    <h2>推荐：C 做骨架，A 补「离开当前目录」，B 的后半段留作下一步</h2>
+    <p class="hint">
+      三套并不互斥，是按投入排出来的台阶。建议<b>一次做 C + A</b>：同一个面板组件同时支持
+      「吸顶内联」与「右下浮层」两种宿主，抽屉版复用同一份，顺手把问题 1~6、8 全解决；
+      B 的幽灵行收益大但要动虚拟滚动与排序，放到第二批。
+    </p>
+
+    <table class="cmp">
+      <thead>
+        <tr>
+          <th style="width:26%">对比项</th>
+          <th>现状</th>
+          <th>方案 A 任务中心</th>
+          <th>方案 B 列表内</th>
+          <th>方案 C 最小改动</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><b>滚动到别处还能看到</b></td><td class="no">看不到</td><td class="yes">始终可见</td><td class="mid">顶栏细线</td><td class="yes">吸顶可见</td></tr>
+        <tr><td><b>总进度条</b></td><td class="no">无</td><td class="yes">环形 + 线性</td><td class="yes">顶部 3px</td><td class="yes">线性</td></tr>
+        <tr><td><b>单文件进度条</b></td><td class="no">仅文字</td><td class="yes">有</td><td class="yes">有（行内）</td><td class="yes">有（细条）</td></tr>
+        <tr><td><b>速度 / ETA</b></td><td class="no">无</td><td class="yes">聚合 + 单条</td><td class="mid">仅聚合</td><td class="yes">仅聚合</td></tr>
+        <tr><td><b>按目录分组</b></td><td class="no">无</td><td class="yes">有</td><td class="yes">天然分组</td><td class="mid">可选</td></tr>
+        <tr><td><b>新文件即时出现</b></td><td class="no">全部结束才刷</td><td class="no">否</td><td class="yes">是</td><td class="no">否</td></tr>
+        <tr><td><b>上传中可继续追加</b></td><td class="no">按钮禁用</td><td class="yes">是</td><td class="yes">是</td><td class="yes">是</td></tr>
+        <tr><td><b>全部完成有明确收尾</b></td><td class="no">瞬间消失</td><td class="yes">完成态 3 秒</td><td class="yes">占位变实</td><td class="yes">停留 2 秒</td></tr>
+        <tr><td><b>改动面</b></td><td>—</td><td class="mid">新增 1 组件 + 两处接入</td><td class="no">动列表/虚拟滚动</td><td class="yes">1 个文件</td></tr>
+      </tbody>
+    </table>
+
+    <h2 style="margin-top:22px;font-size:14px">落地顺序（确认后按这个做）</h2>
+    <ol class="steps">
+      <li><b>抽公共组件</b> <code>WorkspaceUploadPanel.vue</code>：接收快照，输出「总进度 + 分组任务列表」，
+        图标/文案/状态色统一；<code>data-*</code> 无关，纯展示，方便后面被三处复用。</li>
+      <li><b>主页面换宿主（C）</b>：面板移到列表上方并 <code>sticky top-0</code>，加总进度条、速度、ETA、单行细进度条。</li>
+      <li><b>加浮层宿主（A）</b>：右下角胶囊与展开卡复用同一组件；离开当前目录（<code>currentRef</code> 变化）时自动切成胶囊，回到落点目录时切回内联。</li>
+      <li><b>放开按钮禁用</b>：<code>WorkspaceManage.vue:331</code> 去掉 <code>|| uploading</code>，文案在传输中改为「+ 加入队列」；
+        队列本来就有并发与排队，这层禁用没有存在必要。</li>
+      <li><b>完成收尾</b>：把 <code>showUploadPanel</code> 的条件补上「刚完成且未确认」，全成功停留 2~3 秒显示「已上传 N 个文件 · 查看」，
+        与 toast 合并成一条，避免双重提示。</li>
+      <li><b>抽屉对齐</b>：<code>WorkspaceBrowserDrawer.vue</code> 的左下卡换成同一组件，顺手支持文件夹上传（<code>webkitdirectory</code>）。</li>
+      <li><b>第二批</b>：幽灵行（B）+ 目录内增量刷新，需要先解决排序与虚拟滚动下的插入位置。</li>
+    </ol>
+
+    <div class="note info">
+      <span>✓</span>
+      <span>
+        <b>最终决定（2026-12-05）：只做 A「右下角浮层」，撤掉 C 的内联吸顶。</b>
+        两套宿主按「当前目录是否等于上传落点」自动切换时，位置会在列表上方与右下角之间来回跳，
+        实测比「位置不理想」更让人找不到进度。收尾口径不变：全部成功停留 2.5 秒显示
+        「已全部完成」后收场；有失败 / 有取消则一直保留到用户处理。
+      </span>
+    </div>
+
+    <div class="note info">
+      <span>ℹ</span>
+      <span>
+        本原型数据：24 个文件 / 45.4 MB（含 1 个会失败的 <code>website/public/og-cover.png</code>），
+        4 并发、约 25 秒跑完——和真实 <code>DEFAULT_UPLOAD_CONCURRENCY = 3</code>、400ms 刷新节奏同一量级。
+      </span>
+    </div>
+  </section>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---------------- 数据 ---------------- */
+  // g: 目标目录分组；path: 相对路径；mb: 大小；fail: 在第几 % 失败
+  const RAW = [
+    { g: "website", p: "website/src", n: "App.vue", mb: 0.084 },
+    { g: "website", p: "website/src", n: "main.ts", mb: 0.006 },
+    { g: "website", p: "website/src/router", n: "index.ts", mb: 0.009 },
+    { g: "website", p: "website/src/components", n: "NavBar.vue", mb: 0.021 },
+    { g: "website", p: "website/src/components", n: "HeroSection.vue", mb: 0.034 },
+    { g: "website", p: "website/src/styles", n: "tokens.css", mb: 0.018 },
+    { g: "website", p: "website/public", n: "favicon.svg", mb: 0.003 },
+    { g: "website", p: "website/public", n: "og-cover.png", mb: 1.2, fail: 62 },
+    { g: "website", p: "website/docs", n: "onboarding.md", mb: 0.042 },
+    { g: "website", p: "website/docs", n: "api-reference.md", mb: 0.128 },
+    { g: "website", p: "website", n: "package.json", mb: 0.002 },
+    { g: "website", p: "website", n: "index.html", mb: 0.012 },
+    { g: "design", p: "design-assets", n: "hero-2027.png", mb: 3.4 },
+    { g: "design", p: "design-assets", n: "logo-dark.svg", mb: 0.009 },
+    { g: "design", p: "design-assets", n: "logo-light.svg", mb: 0.009 },
+    { g: "design", p: "design-assets/icons", n: "upload.svg", mb: 0.001 },
+    { g: "design", p: "design-assets/icons", n: "download.svg", mb: 0.001 },
+    { g: "design", p: "design-assets/icons", n: "folder.svg", mb: 0.001 },
+    { g: "design", p: "design-assets/brand-kit", n: "letterhead.ai", mb: 12.8 },
+    { g: "design", p: "design-assets/brand-kit", n: "配色规范-v4.pdf", mb: 6.2 },
+    { g: "root", p: "", n: "季度复盘-2026Q4.pptx", mb: 8.6 },
+    { g: "root", p: "", n: "竞品调研-Notion-vs-飞书.pdf", mb: 12.4 },
+    { g: "root", p: "", n: "工作空间V3-需求说明.md", mb: 0.056 },
+    { g: "root", p: "", n: "上传性能压测记录.xlsx", mb: 0.34 },
+  ];
+  const GROUP_LABEL = { website: "website/", design: "design-assets/", root: "（当前目录根）" };
+
+  const STATUS_TEXT = {
+    queued: "排队中",
+    transferring: "传输中",
+    committing: "写入工作空间…",
+    done: "已保存",
+    failed: "失败",
+    canceled: "已取消",
+  };
+
+  let tasks = [];
+  let timer = null;
+  let elapsed = 0;
+
+  const fmtMB = (v) => (v >= 1024 ? (v / 1024).toFixed(1) + " GB" : v >= 1 ? v.toFixed(1) + " MB" : Math.round(v * 1024) + " KB");
+  const speedText = (bps) => (bps <= 0 ? "—" : bps >= 1 ? bps.toFixed(1) + " MB/s" : Math.round(bps * 1024) + " KB/s");
+  const etaText = (sec) => (sec == null ? "—" : sec <= 0 ? "0 秒" : sec < 60 ? Math.round(sec) + " 秒" : Math.round(sec / 60) + " 分");
+
+  function sizeMB(t) { return t.mb; }
+
+  /* ---------------- 构建初始快照 ---------------- */
+  const INITIAL = {
+    done: [0, 1, 2],                        // 已完成
+    committing: [4],                        // 写入中
+    transferring: [12, 20, 21, 3],          // 4 并发传输中
+    pct: { 12: 18, 20: 41, 21: 26, 3: 48 },
+    failed: [7],
+  };
+
+  function buildInitial() {
+    tasks = RAW.map((r, i) => ({
+      id: "t" + i, g: r.g, path: r.p, name: r.n, mb: r.mb, fail: r.fail || null,
+      status: "queued", pct: 0, speed: 0, commitLeft: 0, ticks: 0,
+    }));
+    INITIAL.done.forEach((i) => { tasks[i].status = "done"; tasks[i].pct = 100; });
+    INITIAL.committing.forEach((i) => { tasks[i].status = "committing"; tasks[i].pct = 96; tasks[i].commitLeft = 2; });
+    INITIAL.transferring.forEach((i) => {
+      tasks[i].status = "transferring";
+      tasks[i].pct = INITIAL.pct[i] || 30;
+      tasks[i].speed = 1.2 + Math.random() * 2.4;
+    });
+    INITIAL.failed.forEach((i) => { tasks[i].status = "failed"; tasks[i].pct = tasks[i].fail || 72; });
+    elapsed = 6;
+  }
+
+  /* ---------------- 聚合 ---------------- */
+  function aggregate() {
+    const total = tasks.length;
+    let done = 0, failed = 0, canceled = 0, totalBytes = 0, loaded = 0, speed = 0, active = 0;
+    for (const t of tasks) {
+      totalBytes += t.mb;
+      loaded += t.mb * (t.pct / 100);
+      if (t.status === "done") done++;
+      else if (t.status === "failed") failed++;
+      else if (t.status === "canceled") canceled++;
+      if (t.status === "transferring" || t.status === "committing" || t.status === "queued") active++;
+      if (t.status === "transferring") speed += t.speed;
+    }
+    const pct = totalBytes > 0 ? Math.min(100, Math.round((loaded / totalBytes) * 100)) : 0;
+    const remain = Math.max(0, totalBytes - loaded);
+    const eta = speed > 0 ? remain / speed : null;
+    return { total, done, failed, canceled, totalBytes, loaded, speed, pct, eta, active };
+  }
+
+  /* ---------------- 行渲染 ---------------- */
+  function rowA(t) {
+    const cls = t.status === "done" ? "done" : t.status === "failed" ? "failed"
+      : t.status === "committing" ? "committing" : t.status === "queued" ? "queued" : "";
+    const meta = t.status === "failed" ? "网络中断，连接已重置"
+      : t.status === "queued" ? "等待中"
+      : t.status === "committing" ? "文件已送达，服务端写入中"
+      : t.status === "done" ? "已保存"
+      : speedText(t.speed) + " · 剩余 " + etaText(t.mb * (1 - t.pct / 100) / Math.max(t.speed, 0.01));
+    return '<div class="pa-row ' + cls + '" data-task="' + t.id + '">'
+      + '<div class="t"><span class="nm">' + t.name + '</span><span class="pc">' + Math.round(t.pct) + '%</span></div>'
+      + '<div class="bar"><i style="width:' + t.pct + '%"></i></div>'
+      + '<div class="m"><span>' + fmtMB(t.mb) + ' · ' + STATUS_TEXT[t.status] + '</span><span class="r">' + meta + '</span></div>'
+      + '</div>';
+  }
+
+  function rowB(t) {
+    const cls = t.status === "done" ? "done" : t.status === "failed" ? "failed"
+      : t.status === "committing" ? "committing" : "";
+    const ico = t.status === "failed" ? "⚠️" : t.status === "done" ? "📄" : "⬆️";
+    const tail = t.status === "failed"
+      ? '<button class="gx" style="color:#dc2626;font-weight:700">重试</button>'
+      : '<button class="gx">✕</button>';
+    return '<div class="frow ghost ' + cls + '" data-task="' + t.id + '">'
+      + '<span class="fico">' + ico + '</span>'
+      + '<span class="fname">' + t.name + '</span>'
+      + '<span class="gbar"><i style="width:' + t.pct + '%"></i></span>'
+      + '<span class="gpct">' + Math.round(t.pct) + '%</span>'
+      + tail
+      + '</div>';
+  }
+
+  function rowC(t) {
+    const cls = t.status === "done" ? "done" : t.status === "failed" ? "failed" : "";
+    return '<div class="pc-row ' + cls + '" data-task="' + t.id + '">'
+      + '<span class="nm">' + (t.path ? t.path + "/" : "") + t.name + '</span>'
+      + '<span class="bar"><i style="width:' + t.pct + '%"></i></span>'
+      + '<span class="pc">' + (t.status === "failed" ? "失败" : t.status === "committing" ? "写入" : Math.round(t.pct) + "%") + '</span>'
+      + '</div>';
+  }
+
+  function renderLists() {
+    // A：按组分组
+    const hostA = document.querySelector('[data-list="a"]');
+    if (hostA) {
+      hostA.innerHTML = Object.keys(GROUP_LABEL).map((g) => {
+        const items = tasks.filter((t) => t.g === g);
+        if (!items.length) return "";
+        return '<div class="pa-group-h" data-ghead="' + g + '">'
+          + '<span>📁</span><span class="g">' + GROUP_LABEL[g] + '</span>'
+          + '<span class="c"><b data-g="done">0</b>/' + items.length + '</span></div>'
+          + items.map(rowA).join("");
+      }).join("");
+    }
+    // B：当前目录（website/src 优先，其余跟随）
+    const hostB = document.querySelector('[data-list="b"]');
+    if (hostB) {
+      const primary = tasks.filter((t) => t.g === "website").slice(0, 6);
+      const failedOnes = tasks.filter((t) => t.status === "failed").slice(0, 1);
+      hostB.innerHTML =
+        '<div class="frow"><span class="fico">📁</span><span class="fname">components</span><span class="fmeta">12 项</span></div>'
+        + '<div class="frow"><span class="fico">📁</span><span class="fname">router</span><span class="fmeta">3 项</span></div>'
+        + primary.map(rowB).join("")
+        + failedOnes.map(rowB).join("")
+        + '<div class="frow"><span class="fico">📄</span><span class="fname">vite.config.ts</span><span class="fmeta">1.2 KB</span></div>'
+        + '<div class="frow"><span class="fico">📄</span><span class="fname">tsconfig.json</span><span class="fmeta">812 B</span></div>';
+    }
+    // C：扁平列表（非 done 优先）
+    const hostC = document.querySelector('[data-list="c"]');
+    if (hostC) {
+      const order = { transferring: 0, committing: 1, failed: 2, queued: 3, done: 4, canceled: 5 };
+      const list = [...tasks].sort((a, b) => (order[a.status] - order[b.status]));
+      hostC.innerHTML = list.slice(0, 10).map(rowC).join("");
+    }
+  }
+
+  /* ---------------- 更新 ---------------- */
+  function setText(sel, v) { document.querySelectorAll(sel).forEach((n) => { n.textContent = v; }); }
+
+  function paint() {
+    const agg = aggregate();
+
+    setText('[data-a="done"]', agg.done);
+    setText('[data-a="total"]', agg.total);
+    setText('[data-a="pct"]', agg.pct + "%");
+    setText('[data-a="speed"]', speedText(agg.speed));
+    setText('[data-a="eta"]', etaText(agg.eta));
+    setText('[data-a="bytes"]', fmtMB(agg.loaded) + " / " + fmtMB(agg.totalBytes));
+    setText('[data-a="failed"]', agg.failed);
+    document.querySelectorAll('[data-a="bar"]').forEach((n) => { n.style.width = agg.pct + "%"; });
+
+    const failbox = document.getElementById("pa-failbox");
+    if (failbox) failbox.hidden = agg.failed === 0;
+
+    const pillSub = document.querySelector('[data-a="pill-sub"]');
+    if (pillSub) {
+      pillSub.textContent = agg.active > 0
+        ? "正在上传 " + agg.total + " 个文件 · " + agg.done + "/" + agg.total
+        : agg.failed > 0 ? "上传结束，1 个失败待处理" : "全部完成 · 点开查看";
+    }
+    const ring = document.getElementById("pa-ring");
+    if (ring) ring.setAttribute("stroke-dashoffset", String(54.03 * (1 - agg.pct / 100)));
+
+    // 任务行
+    for (const t of tasks) {
+      document.querySelectorAll('[data-task="' + t.id + '"]').forEach((row) => {
+        if (row.classList.contains("pa-row")) {
+          row.classList.toggle("done", t.status === "done");
+          row.classList.toggle("failed", t.status === "failed");
+          row.classList.toggle("committing", t.status === "committing");
+          row.classList.toggle("queued", t.status === "queued");
+          const bar = row.querySelector(".bar > i"); if (bar) bar.style.width = t.pct + "%";
+          const pc = row.querySelector(".pc"); if (pc) pc.textContent = t.status === "failed" ? "失败" : Math.round(t.pct) + "%";
+          const meta = row.querySelector(".m .r");
+          if (meta) {
+            meta.textContent = t.status === "failed" ? "连接已重置" :
+              t.status === "done" ? "已保存" :
+              t.status === "committing" ? "服务端写入中" :
+              t.status === "queued" ? "等待中" :
+              speedText(t.speed) + " · 剩余 " + etaText(t.mb * (1 - t.pct / 100) / Math.max(t.speed, 0.01));
+          }
+          const left = row.querySelector(".m span");
+          if (left) left.textContent = fmtMB(t.mb) + " · " + STATUS_TEXT[t.status];
+        } else if (row.classList.contains("ghost")) {
+          row.classList.toggle("done", t.status === "done");
+          row.classList.toggle("failed", t.status === "failed");
+          row.classList.toggle("committing", t.status === "committing");
+          row.style.setProperty("--p", Math.round(t.pct) + "%");
+          const bar = row.querySelector(".gbar > i"); if (bar) bar.style.width = t.pct + "%";
+          const pc = row.querySelector(".gpct"); if (pc) pc.textContent = t.status === "failed" ? "失败" : Math.round(t.pct) + "%";
+          const ico = row.querySelector(".fico");
+          if (ico) ico.textContent = t.status === "failed" ? "⚠️" : t.status === "done" ? "📄" : "⬆️";
+          const tail = row.querySelector(".gx");
+          if (tail) {
+            if (t.status === "failed") { tail.textContent = "重试"; tail.style.color = "#dc2626"; tail.style.fontWeight = "700"; }
+            else if (t.status === "done") { tail.textContent = ""; }
+            else { tail.textContent = "✕"; tail.style.color = ""; }
+          }
+        } else if (row.classList.contains("pc-row")) {
+          row.classList.toggle("done", t.status === "done");
+          row.classList.toggle("failed", t.status === "failed");
+          const bar = row.querySelector(".bar > i"); if (bar) bar.style.width = t.pct + "%";
+          const pc = row.querySelector(".pc");
+          if (pc) pc.textContent = t.status === "failed" ? "失败" : t.status === "committing" ? "写入" : Math.round(t.pct) + "%";
+        }
+      });
+    }
+
+    // 分组头计数
+    Object.keys(GROUP_LABEL).forEach((g) => {
+      const head = document.querySelector('[data-ghead="' + g + '"]');
+      if (!head) return;
+      const items = tasks.filter((t) => t.g === g);
+      const d = items.filter((t) => t.status === "done").length;
+      const el = head.querySelector('[data-g]'); if (el) el.textContent = d;
+    });
+
+    // 状态条
+    const st = document.getElementById("sim-state");
+    if (st) {
+      st.textContent = timer ? "模拟中 · " + agg.pct + "%" : (agg.active > 0 ? "静态快照" : "已结束 · " + agg.done + "/" + agg.total + " 成功");
+    }
+
+    // C 的提示
+    const hint = document.getElementById("pc-hint");
+    if (hint) {
+      hint.textContent = agg.active > 0
+        ? (agg.failed > 0 ? "失败 " + agg.failed + " 个，保留在列表里可单独重试" : "可折叠成一行，不影响继续浏览")
+        : (agg.failed > 0 ? "上传结束：成功 " + agg.done + " 个，失败 " + agg.failed + " 个（保留待重试）"
+                          : "已全部完成 · 停留 2 秒后自动收起为「上次上传 24 个文件」");
+    }
+  }
+
+  /* ---------------- 模拟推进 ---------------- */
+  function tick() {
+    elapsed += 0.16;
+    let running = tasks.filter((t) => t.status === "transferring" || t.status === "committing").length;
+
+    for (const t of tasks) {
+      if (t.status === "transferring") {
+        // 大文件慢、小文件快，但都限制在 3~30 个 tick
+        const need = Math.max(3, Math.min(30, Math.round(t.mb * 5)));
+        t.pct += Math.max(1.2, 100 / need) * (0.7 + Math.random() * 0.6);
+        t.speed = Math.max(0.4, t.mb / need / 0.16);
+        if (t.fail && t.pct >= t.fail) { t.status = "failed"; t.pct = t.fail; continue; }
+        if (t.pct >= 96) { t.pct = 96; t.status = "committing"; t.commitLeft = 2; t.speed = 0; }
+      } else if (t.status === "committing") {
+        t.commitLeft -= 1;
+        if (t.commitLeft <= 0) { t.status = "done"; t.pct = 100; }
+      }
+    }
+
+    running = tasks.filter((t) => t.status === "transferring" || t.status === "committing").length;
+    const queued = tasks.filter((t) => t.status === "queued");
+    for (const t of queued) {
+      if (running >= 4) break;
+      t.status = "transferring"; t.pct = 1; t.speed = 1.6; running++;
+    }
+
+    paint();
+    if (!tasks.some((t) => t.status === "queued" || t.status === "transferring" || t.status === "committing")) {
+      stop();
+    }
+  }
+
+  function stop() {
+    if (timer) { clearInterval(timer); timer = null; }
+    paint();
+  }
+
+  function play() {
+    stop();
+    buildInitial();
+    // 从头开始：全部回到排队
+    tasks.forEach((t) => { t.status = "queued"; t.pct = 0; t.speed = 0; t.commitLeft = 0; });
+    elapsed = 0;
+    renderLists();
+    paint();
+    timer = setInterval(tick, 160);
+  }
+
+  /* ---------------- tab（带 #view= 直达，便于把某一方案单独发出去） ---------------- */
+  const tabs = document.getElementById("tabs");
+  function activate(view, scroll) {
+    const exists = Array.prototype.some.call(tabs.querySelectorAll(".tab"),
+      (b) => b.getAttribute("data-go") === view);
+    if (!exists) view = "current";
+    tabs.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.getAttribute("data-go") === view));
+    document.querySelectorAll("[data-view]").forEach((v) => {
+      v.hidden = v.getAttribute("data-view") !== view;
+    });
+    if (window.location.hash !== "#view=" + view) {
+      history.replaceState(null, "", "#view=" + view);
+    }
+    if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  tabs.addEventListener("click", (e) => {
+    const btn = e.target.closest(".tab");
+    if (!btn) return;
+    activate(btn.getAttribute("data-go"), true);
+  });
+  window.addEventListener("hashchange", () => {
+    const m = /view=([a-z]+)/.exec(window.location.hash);
+    activate(m ? m[1] : "current", false);
+  });
+
+  /* ---------------- 问题联动 ---------------- */
+  const issues = document.getElementById("issues");
+  if (issues) {
+    issues.addEventListener("mouseover", (e) => {
+      const card = e.target.closest(".issue");
+      if (!card) return;
+      const n = card.getAttribute("data-issue");
+      document.querySelectorAll('.pin[data-pin="' + n + '"]').forEach((p) => p.classList.add("on"));
+    });
+    issues.addEventListener("mouseout", (e) => {
+      const card = e.target.closest(".issue");
+      if (!card) return;
+      const n = card.getAttribute("data-issue");
+      document.querySelectorAll('.pin[data-pin="' + n + '"]').forEach((p) => p.classList.remove("on"));
+    });
+  }
+
+  /* ---------------- A 的折叠 ---------------- */
+  const paPill = document.getElementById("pa-pill");
+  const paCard = document.getElementById("pa-card");
+  paCard.querySelector(".pa-mini").addEventListener("click", () => {
+    paCard.hidden = true; paPill.hidden = false;
+  });
+  paPill.addEventListener("click", () => {
+    paPill.hidden = true; paCard.hidden = false;
+  });
+
+  /* ---------------- 控制条 ---------------- */
+  document.getElementById("btn-play").addEventListener("click", play);
+  document.getElementById("btn-reset").addEventListener("click", () => {
+    stop(); buildInitial(); renderLists(); paint();
+  });
+
+  /* ---------------- 启动：静态快照 ---------------- */
+  buildInitial();
+  renderLists();
+  paint();
+  const hashView = /view=([a-z]+)/.exec(window.location.hash);
+  activate(hashView ? hashView[1] : "current", false);
+})();
+</script>
+</body>
+</html>

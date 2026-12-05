@@ -177,6 +177,34 @@ def _invalidate_usage_cache(path_or_root: Optional[str] = None) -> None:
         _workspace_usage_cache.pop(os.path.normpath(path_or_root), None)
 
 
+def _dir_is_empty(directory: str) -> Optional[bool]:
+    """目录里有没有用户可见条目。返回 `None` 表示读不到，调用方**不要**据此标「空」。
+
+    为什么只看首项：`os.scandir` 是惰性迭代，读到第一个可见条目就返回，代价≈打开目录本身，
+    与目录里有多少文件无关。这跟 `_count_files_for_limit`（判断文件数上限要数子树）不是一回事。
+
+    口径与 `_list_directory_entries` 对齐：`.` 开头的条目列表里本来就不展示，
+    所以只剩 `.gitkeep` / `.DS_Store` / `.cache` 的目录对用户就是空的。
+    唯一例外是 `.trash`——列表会显式追加回收站入口，所以有回收站就不能算空。
+
+    刻意不做缓存：只要缓存，就可能出现「刚传完文件、刷新列表还标着空」，
+    而这个标记存在的意义就是让用户决定点不点进去。一次列表最多几十个目录，
+    每个只多一次 opendir，不值得拿新鲜度去换。真在 NFS 上成为瓶颈，
+    再照 `_UPLOAD_DIR_COUNT_TTL_SECONDS` 那套加 1 秒缓存 + 写路径失效。
+    """
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name.startswith(".") and entry.name != TRASH_DIR_NAME:
+                    continue
+                return False
+    except Exception:
+        # 任何读取异常（权限、不存在、名字编码异常…）都只降级成「未知」。
+        # 绝不能抛出：调用点外层是 `except Exception: continue`，一抛这条目录就从列表里消失了。
+        return None
+    return True
+
+
 def _count_files_for_limit(directory: str) -> int:
     """判「目录文件数上限」用的计数，1 秒内同一目录复用上一次结果。
 
@@ -247,6 +275,13 @@ class FileItem(BaseModel):
     )
     team_space_id: Optional[str] = Field(
         None, description="该条目所属团队空间 id；非团队路径为 null（前端据此渲染空间徽标，不再靠路径反推）"
+    )
+    is_empty: Optional[bool] = Field(
+        None,
+        description=(
+            "目录是否为空；文件恒为 null；读不到/无权限也返回 null。"
+            "前端只在 true 时显示「空」——绝不把「没读到」说成「空的」"
+        ),
     )
 
 class FileListResponse(BaseModel):
@@ -515,6 +550,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                             is_public=is_pub,
                             readonly=not is_writable,
                             my_permission=my_permission,
+                            is_empty=_dir_is_empty(entry.path) if is_dir else None,
                         )
                     )
                 except Exception:
@@ -541,6 +577,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                         is_user_workspace=False,
                         is_public=False,
                         readonly=False,
+                        is_empty=_dir_is_empty(trash_path),
                     )
                 )
             except OSError:
@@ -570,6 +607,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                             is_public=False,
                             readonly=False,
                             my_permission="write" if entry_acl.get("owner") else None,
+                            is_empty=_dir_is_empty(trash_path),
                         )
                     )
                 except OSError:
@@ -601,6 +639,7 @@ def _list_virtual_root_entries(user_info: Dict[str, Any]) -> List[FileItem]:
                     is_user_workspace=is_user_ws,
                     is_public=is_pub,
                     readonly=not is_writable,
+                    is_empty=_dir_is_empty(root),
                 )
             )
         except OSError:
@@ -668,6 +707,7 @@ def _list_public_root_entries(
                     is_public=True,
                     # 公共根不提供上传/新建入口；普通用户无写权限，管理员进入子目录后可维护。
                     readonly=True,
+                    is_empty=_dir_is_empty(root),
                 )
             )
         except OSError:
