@@ -3253,6 +3253,22 @@ def _resolve_sandbox_user_key(
     )
 
 
+def resolve_sandbox_user_key(
+    *,
+    user_id: str | int | None,
+    user_name: str | None,
+    user_info: dict[str, Any] | None,
+) -> str | None:
+    """公共入口：把登录身份解析成沙箱用户键（与运行时建容器用的是同一套算法）。
+
+    ``workspace_id`` / 容器名 / Pod 名都由这个键派生，所以「我的沙箱」列表必须用它
+    做归属过滤，任何自定义拼接都会漏算带技能集合令牌的实例。
+    """
+    return _resolve_sandbox_user_key(
+        user_id=user_id, user_name=user_name, user_info=user_info
+    )
+
+
 async def _docker_workspace_container_alive(workspace: Any) -> bool:
     """容器是否**真的**在运行；404 或非运行/僵死态（Exited/Dead/OOMKilled/Paused）判成「不在」。
 

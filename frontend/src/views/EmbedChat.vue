@@ -1636,6 +1636,9 @@
         @refresh-sandbox-workspace="refreshSandboxWorkspaceStatus"
         @stop-sandbox-workspace="handleStopSandboxWorkspaceRequest"
         @restart-sandbox-workspace="restartSandboxWorkspace"
+        :my-sandbox-count="mySandboxCount"
+        @refresh-my-sandboxes="refreshMySandboxCount"
+        @open-my-sandboxes="showMySandboxes = true"
         @open-docker-terminal="openDockerTerminal"
         @sandbox-health-report="sendSandboxHealthReport"
         @update:approval-mode="(mode) => { config.approvalMode = mode; saveRoutingSettings(); }"
@@ -2122,6 +2125,18 @@
       :conversation-id="conversationId"
       :auth-token="config.token"
       @close="showDockerTerminal = false"
+    />
+    <!-- 我的沙箱（用户侧多沙箱治理：清理除当前会话以外的沙箱） -->
+    <MySandboxesModal
+      :show="showMySandboxes"
+      :backend="sandboxBackend"
+      :current-instance-id="sandboxWorkspaceInstanceId"
+      :idle-minutes="contextUsage?.sandbox_idle_minutes ?? null"
+      :auth-headers="embedAuthHeaders"
+      :show-toast="showToast"
+      @close="showMySandboxes = false"
+      @current-action="handleMySandboxCurrentAction"
+      @changed="applyMySandboxCount"
     />
     <!-- Kubernetes 沙箱 Pod 终端 -->
     <K8sTerminalModal
@@ -2966,6 +2981,8 @@ import ScopeBoundBanner from "@/components/chat/ScopeBoundBanner.vue";
 import TeamLeadBanner from "@/components/chat/TeamLeadBanner.vue";
 import DatasetScopeBanner from "@/components/chat/DatasetScopeBanner.vue";
 import DockerTerminalModal from "@/components/chat/DockerTerminalModal.vue";
+import MySandboxesModal from "@/components/chat/MySandboxesModal.vue";
+import { useMySandboxes } from "@/composables/chat/useMySandboxes";
 import K8sTerminalModal from "@/components/chat/K8sTerminalModal.vue";
 import ChatInput from "@/components/embed/ChatInput.vue";
 import WelcomeDashboard from "@/components/embed/WelcomeDashboard.vue";
@@ -7352,6 +7369,68 @@ const {
 // 而它们确实是接线入口（见 useSandboxWorkspace 的注释放置处），不能直接删。
 void effectiveSandboxPolicy;
 void isSandboxWorkspacePolicy;
+
+/**
+ * 「我的沙箱」：一个用户可能同时持有多个沙箱（技能集合令牌一变就多一台）。
+ * 这里只持有**台数**给入口胶囊用，列表本身由弹层自己拉，避免宿主多存一份可能过期
+ * 的快照。台数只在上下文面板打开时按需刷新（后端要扫一次容器/Pod 列表）。
+ */
+const showMySandboxes = ref(false);
+const {
+  count: mySandboxCount,
+  snapshot: mySandboxesSnapshot,
+  refreshCount: refreshMySandboxCountRaw,
+  applyCount: applyMySandboxCount,
+  resetMySandboxes,
+} = useMySandboxes({
+  authHeaders: embedAuthHeaders,
+  showToast,
+});
+
+const refreshMySandboxCount = () => {
+  void refreshMySandboxCountRaw({
+    backend: sandboxBackend.value,
+    currentInstanceId: sandboxWorkspaceInstanceId.value,
+  });
+};
+
+// 换会话就等于换了「当前那台」，旧计数与旧列表都不再成立
+watch(conversationId, () => {
+  resetMySandboxes();
+  showMySandboxes.value = false;
+});
+
+// 沙箱状态一变（拉起 / 被停止关机 / 失败），入口胶囊上的台数就不再可信。
+// 这里**强制重拉**而不是 reset：reset 会把台数清成 0，而入口要 ≥2 台才渲染，
+// 面板开着的时候清掉就等于「入口凭空消失」，只能关掉面板重开才回来。
+watch(sandboxWorkspaceStatus, (status) => {
+  if (!isSandboxWorkspacePolicy.value) return;
+  if (status !== "running" && status !== "idle" && status !== "error") return;
+  // 还没查过台数时不必为「可能存在入口」先扫一遍容器列表：等用户真的展开面板再拉
+  if (!mySandboxesSnapshot.value) return;
+  void refreshMySandboxCountRaw({
+    backend: sandboxBackend.value,
+    currentInstanceId: sandboxWorkspaceInstanceId.value,
+    force: true,
+  });
+});
+
+/**
+ * 弹层里「当前会话那台」的动作交给既有链路：终端 / 体检 / 重启都在
+ * useSandboxWorkspace 里，弹层不重复实现（它只管其余沙箱的停止与重启）。
+ */
+const handleMySandboxCurrentAction = (action: "terminal" | "health" | "restart") => {
+  // 「体检」本质是发一条消息，生成中会被 sendSandboxHealthReport 静默 return；
+  // 弹层已经关了、什么都没发生会让人以为按钮坏了，所以先在这里挡住并说明原因
+  if (action === "health" && (isProcessing.value || remoteRunBusy.value)) {
+    showToast("当前正在生成回复，等这一轮结束再做沙箱体检", "warning");
+    return;
+  }
+  showMySandboxes.value = false;
+  if (action === "terminal") openDockerTerminal();
+  else if (action === "health") sendSandboxHealthReport();
+  else restartSandboxWorkspace();
+};
 const {
   contextCompactions,
   contextCompactionCount,

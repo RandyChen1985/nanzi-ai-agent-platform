@@ -39,8 +39,15 @@ from app.services.ai.runtime.agentscope.docker_prebuild import (
     prebuild_docker_workspace_image,
 )
 from app.services.ai.runtime.command_policy import enforce_command_policy_for_http
+from app.services.ai.runtime.agentscope.sandbox_self_service import (
+    MySandboxError,
+    list_my_sandboxes as list_my_sandboxes_service,
+    restart_my_sandboxes as restart_my_sandboxes_service,
+    stop_my_sandboxes as stop_my_sandboxes_service,
+)
 from app.services.ai.runtime.agentscope.workspace import (
     DockerSandboxUnavailableError,
+    resolve_sandbox_user_key,
     build_sandbox_workspace_for_test,
     docker_workspace_status as docker_workspace_status_runtime,
     docker_workspace_runtime_metadata,
@@ -896,6 +903,117 @@ async def exec_k8s_workspace_endpoint(
         data=result,
         message="命令执行完成。",
     )
+
+
+class MySandboxActionRequest(BaseModel):
+    """用户侧「我的沙箱」批量停止/重启请求。
+
+    ``target_ids`` 可以是容器全 ID、12 位短 ID、容器/Pod 名或 K8s Pod UID——服务端一律
+    按「当前时刻属于本用户的实时实例集合」做归属核对后归一成规范 ID；传什么形态都不
+    影响权限判定，认不出的形态一律按「不是你的」拒绝。
+
+    ``current_instance_id``（可选）是调用方声明「当前会话正在用哪台」，带上它就等于
+    要求服务端保证不停这台（409 兜底），防止前端状态滞后时把正在用的沙箱顺手停掉。
+    """
+
+    backend: Literal["docker", "k8s", "auto"] = "auto"
+    target_ids: list[str]
+    current_instance_id: str | None = None
+
+
+def _resolve_user_key_or_400(user_info: Dict[str, Any]) -> str:
+    """把登录身份解析成沙箱用户键；解析不出说明拿不到可信身份，直接 401。"""
+    user_key = resolve_sandbox_user_key(
+        user_id=user_info.get("user_id") or user_info.get("id"),
+        user_name=user_info.get("user_name") or user_info.get("username"),
+        user_info=user_info,
+    )
+    if not user_key:
+        raise HTTPException(status_code=401, detail="无法识别当前登录用户，不能操作沙箱")
+    return str(user_key)
+
+
+def _raise_my_sandbox_error(exc: MySandboxError) -> None:
+    """把服务层的可预期失败翻译成带 reason_code 的 HTTP 错误。"""
+    raise HTTPException(
+        status_code=exc.status_code,
+        detail={"reason_code": exc.reason_code, "message": exc.user_message},
+    ) from exc
+
+
+@router.get(
+    "/sandbox/instances/mine",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="列出当前用户自己的全部沙箱（含已停止残留）",
+)
+async def list_my_sandbox_instances_endpoint(
+    backend: Literal["docker", "k8s", "auto"] = Query("auto"),
+    current_instance_id: Optional[str] = Query(
+        None,
+        description="当前会话正在使用的沙箱实例标识（容器 ID / Pod 名），用于标记「当前会话」",
+    ),
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    """用户视角的沙箱清单：只含本人实例，用于在对话里治理「一个用户多台沙箱」。
+
+    与管理端 ``/admin/sandbox/instances`` 的区别：不要求管理权限、只返回本人实例、
+    不暴露僵尸/孤儿等运维术语，也不返回日志与挂载细节。
+    """
+    user_key = _resolve_user_key_or_400(user_info)
+    data = await list_my_sandboxes_service(
+        user_key=user_key,
+        backend=backend,
+        current_instance_id=(current_instance_id or "").strip() or None,
+    )
+    return StandardResponse(data=data, message="success")
+
+
+@router.post(
+    "/sandbox/instances/mine/stop",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="停止（销毁运行壳）当前用户指定的沙箱",
+)
+async def stop_my_sandbox_instances_endpoint(
+    body: MySandboxActionRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    """销毁运行壳并逐出进程缓存；工作区文件保留，下次调用工具时自动重建。"""
+    user_key = _resolve_user_key_or_400(user_info)
+    try:
+        data = await stop_my_sandboxes_service(
+            user_key=user_key,
+            backend=body.backend,
+            target_ids=body.target_ids,
+            current_instance_id=body.current_instance_id,
+        )
+    except MySandboxError as exc:
+        _raise_my_sandbox_error(exc)
+        raise  # pragma: no cover - _raise_my_sandbox_error 必然抛出
+    return StandardResponse(data=data, message="success")
+
+
+@router.post(
+    "/sandbox/instances/mine/restart",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="重启当前用户指定的沙箱（销毁后按需重建）",
+)
+async def restart_my_sandbox_instances_endpoint(
+    body: MySandboxActionRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    """销毁运行壳并清缓存，下次使用自动拉起带健康网关的新沙箱。"""
+    user_key = _resolve_user_key_or_400(user_info)
+    try:
+        data = await restart_my_sandboxes_service(
+            user_key=user_key,
+            backend=body.backend,
+            target_ids=body.target_ids,
+            current_instance_id=body.current_instance_id,
+        )
+    except MySandboxError as exc:
+        _raise_my_sandbox_error(exc)
+        raise  # pragma: no cover - _raise_my_sandbox_error 必然抛出
+    return StandardResponse(data=data, message="success")
 
 
 class SandboxConnectionTestRequest(BaseModel):

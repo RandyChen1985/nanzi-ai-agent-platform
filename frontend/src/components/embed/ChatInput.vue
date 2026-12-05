@@ -37,6 +37,7 @@ import {
   ChartBarIcon,
   ChatBubbleLeftRightIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   CircleStackIcon,
   ClockIcon,
   CloudIcon,
@@ -174,6 +175,13 @@ const props = withDefaults(defineProps<{
   groundingBlockMode?: "strict_buffer" | "stream_with_retraction";
   /** 沙箱后端：docker | k8s（决定浮标术语与「操作」菜单项） */
   sandboxBackend?: "docker" | "k8s";
+  /**
+   * 当前用户持有的沙箱总数（含已停止残留，null 表示还没查到）。
+   *
+   * 只有 ≥2 台时沙箱块才露出「我的沙箱」入口：1 台时多沙箱治理无从谈起，
+   * 挂个入口只是噪音。
+   */
+  mySandboxCount?: number | null;
   /** 生成中是否展示输入框内的跑道动画（设置面板可关，默认开） */
   showGeneratingAnimation?: boolean;
   /** 当前生效智能体是否允许手动切换模型；false 时隐藏模型切换入口（历史数据默认允许） */
@@ -420,6 +428,10 @@ const emit = defineEmits<{
   (e: 'refresh-sandbox-workspace', manualFeedback?: boolean): void;
   (e: 'stop-sandbox-workspace'): void;
   (e: 'restart-sandbox-workspace'): void;
+  /** 打开「我的沙箱」列表（用户侧多沙箱治理） */
+  (e: 'open-my-sandboxes'): void;
+  /** 请求刷新「我的沙箱」台数（面板打开时按需拉一次） */
+  (e: 'refresh-my-sandboxes'): void;
   (e: 'open-docker-terminal'): void;
   /** 让 AI 对当前沙箱做一次系统体检并产出 HTML 报告 */
   (e: 'sandbox-health-report'): void;
@@ -495,6 +507,9 @@ const sandboxReclaimHint = computed(() => {
 });
 
 const showSandboxActionsMenu = ref(false);
+/** 多沙箱治理入口：只在真的有多台时出现 */
+const mySandboxEntryVisible = computed(() => Number(props.mySandboxCount || 0) >= 2);
+
 const sandboxActionsDropdownRef = ref<HTMLElement | null>(null);
 
 const sandboxUptimeNow = ref(Date.now());
@@ -1421,6 +1436,8 @@ watch(showContextUsageDetails, (open) => {
     if (isSandboxBackendPolicy.value) {
       void nextTick(() => {
         emit('refresh-sandbox-workspace', false);
+        // 台数进面板才需要，且后端要扫一次容器/Pod 列表：只在这里按需拉
+        emit('refresh-my-sandboxes');
       });
     }
   }
@@ -3587,15 +3604,19 @@ defineExpose({
                       class="mt-2 flex flex-col gap-1.5 border-t border-gray-100 pt-2 text-gray-400 dark:border-gray-700 dark:text-gray-500"
                     >
                         <div class="flex items-center justify-between gap-2">
-                          <span class="flex items-center gap-1.5">
+                          <!-- 左侧不折行：浮层实宽 288px，允许折行会把「Sandbox 策略」拆成两行 -->
+                          <span class="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                             <component :is="sandboxPolicyIcon" class="h-4 w-4 shrink-0 text-gray-500 dark:text-gray-400" aria-hidden="true" />
                             <span>Sandbox 策略</span>
                           </span>
+                          <!-- 徽章给最大宽并截断（title 里有全文）：`docker（Docker 容器）`
+                               这种长标签在 288px 宽的浮层里会把整行顶爆 -->
                           <span
-                            class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[9px] font-medium"
+                            class="inline-flex min-w-0 max-w-[116px] shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-medium"
                             :class="sandboxPolicyBadgeClass"
+                            :title="sandboxPolicyLabel"
                           >
-                            {{ sandboxPolicyLabel }}
+                            <span class="truncate">{{ sandboxPolicyLabel }}</span>
                           </span>
                         </div>
 
@@ -3726,6 +3747,21 @@ defineExpose({
                             </span>
                           </div>
                         </div>
+                        <!-- 多沙箱治理入口：整行放置，不挤在策略行里（浮层实宽只有 288px）。
+                             只在真的有多台时出现——1 台时没有可治理的东西 -->
+                        <button
+                          v-if="mySandboxEntryVisible"
+                          type="button"
+                          data-testid="my-sandboxes-entry"
+                          class="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-primary/30 bg-primary/5 px-2 py-1 text-[9.5px] font-medium text-primary transition-colors hover:border-primary/50 hover:bg-primary/10 dark:border-primary-dark/60 dark:bg-gray-700/40 dark:text-primary-hover"
+                          :title="`查看并管理我的全部沙箱（共 ${mySandboxCount} 台）`"
+                          @click.stop="emit('open-my-sandboxes')"
+                        >
+                          <CubeIcon class="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>我的沙箱</span>
+                          <span class="font-mono font-bold">{{ mySandboxCount }} 台</span>
+                          <ChevronRightIcon class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                        </button>
                     </div>
                 </div>
 
