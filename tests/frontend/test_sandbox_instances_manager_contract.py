@@ -148,12 +148,15 @@ def test_mobile_responsive_layout_prevents_header_crush_and_exposes_cards():
 
 
 
-def test_skill_set_column_explains_sandbox_identity():
-    """实例列表要能直接看出「这台装了哪些技能」，从而判断切智能体有没有换台。
+def test_skill_set_column_shows_count_and_opens_peek_modal():
+    """技能集合：列表只给「N 个技能」，完整名单点开弹层看。
 
-    沙箱身份 = 用户 + 技能集合令牌，令牌由入选的技能目录集合算出。名单取自容器/Pod 的
-    逐技能挂载（后端反解），所以名单相同就是同一台容器在复用，名单不同才是另起一台——
-    不需要管理员进容器 `ls /workspace/skills` 或比对 docker ps。
+    背景（用户截图）：第一版把技能名字直接铺在列里，技能动辄十几个，一行塞不下还带
+    「+N」，把「状态 / 存活时长 / 操作」几列挤成窄条。现在列宽收到 w-24，只显示计数 +
+    「详情」，名单进弹层；弹层对截断条目再向详情接口补一次全量（`tail=1`，不拉日志正文）。
+
+    判据仍然成立：名单取自容器/Pod 的逐技能挂载，与技能集合令牌同源——名单一样就是
+    同一台沙箱在复用，名单不同才是另起一台。
     """
     modal = MODAL.read_text(encoding="utf-8")
 
@@ -166,25 +169,47 @@ def test_skill_set_column_explains_sandbox_identity():
     ):
         assert field in modal, field
 
-    # 桌面表格新增「技能集合」列（列头 + 单元格都渲染摘要）
-    assert '<th class="w-52 px-3 py-2.5">技能集合</th>' in modal
-    assert modal.count("formatSkillSummary(item)") >= 2, "桌面单元格与移动端卡片都要渲染"
+    # 列收窄 + 只渲染计数（不再铺技能名）
+    assert '<th class="w-32 px-3 py-2.5">技能集合</th>' in modal
+    assert "formatSkillSummary" not in modal, "技能名不再直接铺进表格单元格"
+    assert "SKILL_SUMMARY_LIMIT" not in modal
+    assert "const formatSkillCount =" in modal
+    assert modal.count("formatSkillCount(item)") >= 2, "桌面单元格与移动端卡片都要渲染计数"
     assert "formatSkillTooltip(item)" in modal
 
-    # 摘要口径：前 3 个 + 剩余个数；不可枚举 / 无技能都要有明确文案，不能显示空白
-    summary = modal.split("const formatSkillSummary", 1)[1].split("const formatSkillTooltip", 1)[0]
-    assert "SKILL_SUMMARY_LIMIT = 3" in modal
-    assert "'不可枚举'" in summary
-    assert "'无技能'" in summary
-    assert "`${head} +${rest}`" in summary
+    # 计数口径：可枚举给「N 个技能」，空集合给「无技能」，回退布局给「不可枚举」
+    count_fn = modal.split("const formatSkillCount =", 1)[1].split("const formatSkillTooltip", 1)[0]
+    assert "'不可枚举'" in count_fn
+    assert "'无技能'" in count_fn
+    assert "${total} 个技能" in count_fn
 
-    # 详情抽屉给全量名单（列表只带前 12 个）
-    detail_row = modal.split('data-testid="sandbox-detail-skills"', 1)
-    if len(detail_row) > 1:
-        assert "detailData.skill_ids" in detail_row[1]
-    else:
-        assert "v-for=\"sid in detailData.skill_ids\"" in modal
-        assert "detailData.skill_count ?? detailData.skill_ids.length" in modal
+    # 点击进入弹层：表格与移动端都要有可点入口
+    assert modal.count('data-testid="sandbox-skills-peek"') >= 2
+    assert "const openSkillPeek = async (item: SandboxInstanceItem) => {" in modal
+    peek_fn = modal.split("const openSkillPeek = async", 1)[1].split("const closeSkillPeek", 1)[0]
+    assert "item.skills_truncated" in peek_fn, "只有被截断时才需要补拉全量"
+    assert "tail: 1" in peek_fn, "补拉列表别顺带把日志正文拉回来"
+    assert "/detail" in peek_fn
+
+    # 弹层本体：列全量标签、不可枚举提示、个人技能说明、Esc 能关
+    assert 'data-testid="sandbox-skills-peek-modal"' in modal
+    assert 'data-testid="sandbox-skills-peek-item"' in modal
+    assert "v-for=\"sid in skillPeekSkillIds\"" in modal
+    assert "该实例没有逐技能挂载（回退单目录打包）" in modal
+    assert "个人技能：整目录只读实时挂载（/workspace/personal-skills）" in modal
+    keydown_body = modal.split("const handleKeydown = (e: KeyboardEvent) => {", 1)[1].split("\n}", 1)[0]
+    assert "skillPeekOpen.value" in keydown_body, "Esc 应先关技能弹层，而不是直接关掉整个管理器"
+
+    # 弹层层级：外层管理器 z-[110]、确认层 z-[130]，技能弹层必须更高，否则会被压到后面
+    peek_pos = modal.index('data-testid="sandbox-skills-peek-modal"')
+    assert "z-[140]" in modal[max(0, peek_pos - 400): peek_pos], (
+        "技能弹层必须 z-index 高于外层管理器(110)与确认层(130)，否则会被压到后面"
+    )
+
+    # 详情抽屉仍给全量名单（与弹层同源字段）
+    assert 'data-testid="sandbox-detail-skills"' in modal
+    detail_block = modal.split('data-testid="sandbox-detail-skills"', 1)[1]
+    assert "detailData.skill_ids" in detail_block
 
 
 def test_skill_ids_participate_in_search():
