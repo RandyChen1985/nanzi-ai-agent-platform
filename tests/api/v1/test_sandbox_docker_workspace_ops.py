@@ -549,3 +549,136 @@ async def test_resolve_session_skills_scope_degrades_to_full_catalog(monkeypatch
     monkeypatch.setattr("app.core.orm.AsyncSessionLocal", boom)
 
     assert await _resolve_session_skills_scope("conv-123", {"id": 1}) == (False, [])
+
+
+@pytest.mark.asyncio
+async def test_ensure_endpoint_prefers_explicit_agent_scope(monkeypatch):
+    """★ 请求体带 agent_id 时，预热必须按这个智能体的技能范围建沙箱。
+
+    预热请求体原本只有 conversation_id，服务端只能反查「会话最近一次执行的智能体」；
+    新会话还会回落到默认主智能体。本轮若走的是另一个智能体（会话专家、深链锁定、调试
+    草稿版本），两者的技能白名单不同 → 技能集合令牌不同 → 预热建的那台和本轮要用的那台
+    不是同一台容器，预热白建还白占资源到空闲回收。
+    """
+    captured = {}
+    seen = {}
+
+    async def fake_explicit(**kwargs):
+        seen.update(kwargs)
+        return True, ["skill-alpha", "skill-beta"]
+
+    async def fake_session_scope(*_args, **_kwargs):
+        raise AssertionError("显式 agent 可用时不应回落到会话历史反查")
+
+    async def fake_ensure(**kwargs):
+        captured.update(kwargs)
+        return {"status": "running", "execution_backend": "docker", "workspace_id": "alice__1"}
+
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.sandbox._resolve_explicit_agent_skills_scope", fake_explicit
+    )
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.sandbox._resolve_session_skills_scope", fake_session_scope
+    )
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.sandbox.ensure_docker_workspace_runtime", fake_ensure
+    )
+
+    await ensure_docker_workspace_endpoint(
+        body=DockerWorkspaceEnsureRequest(conversation_id="conv-123", agent_id="agent-x"),
+        user_info={"id": 1, "username": "alice"},
+    )
+
+    assert seen["agent_id"] == "agent-x"
+    assert seen["version_id"] is None
+    assert captured["skills_custom"] is True
+    assert captured["allowed_global_skills"] == ["skill-alpha", "skill-beta"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_endpoint_falls_back_when_explicit_agent_unavailable(monkeypatch):
+    """显式 agent 解析不到（停用/无权限/草稿非本人）时静默回落，绝不 400。
+
+    前端传的 id 与执行侧最终解析结果本就可能不同（快捷结果追问会在执行时改选专家），
+    所以这两个字段只是提示：预热失败比多用一台容器更糟。
+    """
+    captured = {}
+
+    async def fake_explicit(**_kwargs):
+        return None
+
+    async def fake_session_scope(*_args, **_kwargs):
+        return False, []
+
+    async def fake_ensure(**kwargs):
+        captured.update(kwargs)
+        return {"status": "running", "execution_backend": "docker", "workspace_id": "alice__1"}
+
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.sandbox._resolve_explicit_agent_skills_scope", fake_explicit
+    )
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.sandbox._resolve_session_skills_scope", fake_session_scope
+    )
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.sandbox.ensure_docker_workspace_runtime", fake_ensure
+    )
+
+    await ensure_docker_workspace_endpoint(
+        body=DockerWorkspaceEnsureRequest(conversation_id="conv-123", agent_id="ghost"),
+        user_info={"id": 1, "username": "alice"},
+    )
+
+    assert captured["skills_custom"] is False
+    assert captured["allowed_global_skills"] == []
+
+
+@pytest.mark.asyncio
+async def test_ensure_k8s_endpoint_forwards_version_id(monkeypatch):
+    """K8s 侧同口径：调试页的 version_id 必须一路传到技能范围解析。
+
+    草稿版本的 skills_custom / skills 与线上版本不同，漏传就会按线上口径预热成另一台 Pod。
+    """
+    seen = {}
+
+    async def fake_explicit(**kwargs):
+        seen.update(kwargs)
+        return False, []
+
+    async def fake_ensure(**kwargs):
+        return {"status": "running", "execution_backend": "k8s", "pod_name": "as-ws-alice"}
+
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.sandbox._resolve_explicit_agent_skills_scope", fake_explicit
+    )
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.sandbox.ensure_k8s_workspace_runtime", fake_ensure
+    )
+
+    await ensure_k8s_workspace_endpoint(
+        body=DockerWorkspaceEnsureRequest(
+            conversation_id="conv-123", agent_id="agent-x", version_id="ver-9"
+        ),
+        user_info={"id": 1, "username": "alice"},
+    )
+
+    assert seen["agent_id"] == "agent-x"
+    assert seen["version_id"] == "ver-9"
+
+
+@pytest.mark.asyncio
+async def test_explicit_agent_scope_skips_db_when_nothing_requested(monkeypatch):
+    """没带 agent_id / version_id 时不许碰数据库：老宿主的行为必须一字不变。"""
+    from app.api.v1.endpoints.sandbox import _resolve_explicit_agent_skills_scope
+
+    def boom():
+        raise AssertionError("未指定智能体时不应建立数据库会话")
+
+    monkeypatch.setattr("app.core.orm.AsyncSessionLocal", boom)
+
+    assert (
+        await _resolve_explicit_agent_skills_scope(
+            agent_id=None, version_id=None, user_info={"id": 1}
+        )
+        is None
+    )

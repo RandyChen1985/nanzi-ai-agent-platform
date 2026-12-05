@@ -1960,6 +1960,10 @@ const {
 } = useSandboxWorkspace({
   conversationId,
   contextUsage,
+  // 与发消息请求体同源：调试页可能跑未发布版本，草稿的技能白名单与线上版本不同，
+  // 漏传就会按线上/默认口径预热成另一台容器。
+  agentId: computed(() => agentParams.agent_id || ""),
+  agentVersionId: computed(() => agentParams.version_id || ""),
   // 认证依赖同源 HttpOnly Cookie，无需再提供 authHeaders
   isProcessing,
   remoteRunActive,

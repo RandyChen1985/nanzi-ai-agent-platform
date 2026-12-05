@@ -25,7 +25,7 @@ import asyncio
 import inspect
 import json
 import logging
-from typing import Any, AsyncGenerator, Dict, Literal
+from typing import Any, AsyncGenerator, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -319,6 +319,116 @@ async def _resolve_session_skills_scope(
         return False, []
 
 
+def _skills_scope_from_agent_config(config: Any) -> tuple[bool, list[str]]:
+    """把智能体配置压成 ``(skills_custom, allowed_global_skills)``，与构建侧同口径。"""
+    return (
+        bool(getattr(config, "skills_custom", False)),
+        [str(item) for item in (getattr(config, "skills", None) or []) if str(item).strip()],
+    )
+
+
+async def _resolve_explicit_agent_skills_scope(
+    *,
+    agent_id: Optional[str],
+    version_id: Optional[str],
+    user_info: Dict[str, Any],
+) -> Optional[tuple[bool, list[str]]]:
+    """按请求显式携带的智能体解析技能范围；不可用 / 查不到时返回 ``None``。
+
+    **为什么让前端传**：预热请求体里只有 ``conversation_id`` 时，服务端只能反查「该
+    会话最近一次执行的智能体」，新会话还会回落到默认主智能体；而本轮实际可能走的是
+    另一个智能体（会话选的专家、URL 深链锁定的智能体、调试页的草稿版本）。两者的技能
+    白名单不同 → 技能集合令牌不同 → 预热建的那台和本轮要用的那台不是同一台容器，预热
+    白建还白占资源到空闲回收。
+
+    **为什么只能当提示**：前端传的 id 与执行侧最终解析结果仍可能不同（例如快捷结果追问
+    会在执行时改选数据查询专家）。因此解析失败一律静默回落到会话反查，绝不 400——
+    预热失败比多用一台容器更糟。
+
+    **权限边界不变**：这里只决定「按哪个智能体的白名单算技能集合」。真正的越权拦截仍在
+    :func:`discover_platform_skill_paths`（禁用技能过滤 + 当前登录用户的个人技能），
+    并且显式 ``agent_id`` 先经 ``resolve_embed_agent_access`` 校验「这个智能体对该用户
+    可用」，``version_id`` 走 ``get_version_config(user=...)`` 自带的草稿作者校验，
+    所以预热不会变成"拿别人的智能体配置来探技能范围"的探针。
+    """
+    resolved_version = str(version_id or "").strip()
+    resolved_agent = str(agent_id or "").strip()
+    if not resolved_version and not resolved_agent:
+        return None
+    try:
+        from app.core.orm import AsyncSessionLocal
+        from app.services.ai.agent_manager import AgentManagerService
+
+        async with AsyncSessionLocal() as session:
+            if resolved_version:
+                # get_version_config 自带「草稿仅作者/管理员可跑」的校验（传入 user）。
+                config = await AgentManagerService.get_version_config(
+                    session, resolved_version, user=user_info
+                )
+                if config is not None:
+                    return _skills_scope_from_agent_config(config)
+                logger.debug(
+                    "Sandbox warm-up: version_id=%s 不可用，回落到会话反查", resolved_version
+                )
+            if resolved_agent:
+                try:
+                    await AgentManagerService.resolve_embed_agent_access(
+                        session, resolved_agent, user_info
+                    )
+                except Exception as exc:  # noqa: BLE001 - 无权限/已停用/不存在都回落
+                    logger.debug(
+                        "Sandbox warm-up: agent_id=%s 对当前用户不可用（%s），回落到会话反查",
+                        resolved_agent,
+                        type(exc).__name__,
+                    )
+                    return None
+                config = await AgentManagerService.get_active_agent_config(
+                    session, agent_id=resolved_agent
+                )
+                if config is not None:
+                    return _skills_scope_from_agent_config(config)
+    except Exception as exc:  # noqa: BLE001 - 预热不能因为解析技能范围而失败
+        logger.warning(
+            "Failed to resolve explicit agent skills scope for sandbox warm-up "
+            "(agent_id=%s, version_id=%s): %s",
+            resolved_agent or None,
+            resolved_version or None,
+            exc,
+        )
+    return None
+
+
+async def _resolve_warmup_skills_scope(
+    conversation_id: str,
+    user_info: Dict[str, Any],
+    *,
+    agent_id: Optional[str] = None,
+    version_id: Optional[str] = None,
+) -> tuple[bool, list[str]]:
+    """预热用的技能范围：显式智能体优先，缺失/不可用才回落会话反查。
+
+    两条分支的**输出口径完全相同**（同一份 ``skills_custom`` / ``skills`` 字段），所以
+    预热与服务端构建算出的技能集合令牌才会一致，预热出来的才是这一轮真正要用的那台。
+    """
+    explicit = await _resolve_explicit_agent_skills_scope(
+        agent_id=agent_id,
+        version_id=version_id,
+        user_info=user_info,
+    )
+    if explicit is not None:
+        logger.debug(
+            "Sandbox warm-up skills scope from explicit agent (conversation=%s, agent_id=%s, "
+            "version_id=%s, skills_custom=%s, skills=%d)",
+            conversation_id,
+            str(agent_id or "").strip() or None,
+            str(version_id or "").strip() or None,
+            explicit[0],
+            len(explicit[1]),
+        )
+        return explicit
+    return await _resolve_session_skills_scope(conversation_id, user_info)
+
+
 class DockerWorkspaceEnsureRequest(BaseModel):
     """当前用户手动启动 Docker 工作区所需的会话标识。"""
 
@@ -326,6 +436,13 @@ class DockerWorkspaceEnsureRequest(BaseModel):
     #: 仅用于 embed 打开/新建会话时的静默自动预热调用；
     #: 关闭 sandbox_auto_warm 时，携带此标记的 ensure 将跳过创建（手动启动不带此标记）。
     auto_warm: bool = False
+    #: 本轮将要使用的智能体（与聊天请求体的 ``agent_id`` 同名同源）。给了就按它的技能
+    #: 范围建沙箱；不给才回落「会话最近一次执行历史 → 默认主智能体」的旧口径。
+    #: 这两个字段只是**提示**：不可用/查不到时一律静默回落，预热永不因此失败。
+    agent_id: Optional[str] = None
+    #: 调试页可能跑未发布版本（``AgentDebug`` 的 ``version_id``）。优先于 ``agent_id``，
+    #: 与 :meth:`AgentContextManager.resolve_agent_config` 的解析顺序一致。
+    version_id: Optional[str] = None
 
 
 class DockerWorkspaceExecRequest(BaseModel):
@@ -360,8 +477,11 @@ async def ensure_docker_workspace_endpoint(
             message="自动预热已关闭（sandbox_auto_warm=false），未启动沙箱，可手动启动。",
         )
 
-    skills_custom, allowed_global_skills = await _resolve_session_skills_scope(
-        conversation_id, user_info
+    skills_custom, allowed_global_skills = await _resolve_warmup_skills_scope(
+        conversation_id,
+        user_info,
+        agent_id=body.agent_id,
+        version_id=body.version_id,
     )
     try:
         workspace = await ensure_docker_workspace_runtime(
@@ -574,8 +694,11 @@ async def ensure_k8s_workspace_endpoint(
             message="自动预热已关闭（sandbox_auto_warm=false），未启动沙箱，可手动启动。",
         )
 
-    skills_custom, allowed_global_skills = await _resolve_session_skills_scope(
-        conversation_id, user_info
+    skills_custom, allowed_global_skills = await _resolve_warmup_skills_scope(
+        conversation_id,
+        user_info,
+        agent_id=body.agent_id,
+        version_id=body.version_id,
     )
     try:
         result = await ensure_k8s_workspace_runtime(

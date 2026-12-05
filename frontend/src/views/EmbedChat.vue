@@ -7338,6 +7338,9 @@ const {
 } = useSandboxWorkspace({
   conversationId,
   contextUsage,
+  // 与发消息请求体里的 agent_id 同源：预热必须按"本轮要用的那个智能体"的技能白名单
+  // 建沙箱，否则预热建的是另一台（技能集合令牌不同 → 容器名不同），白建还占资源。
+  agentId: effectiveEmbedChatAgentId,
   authHeaders: embedAuthHeaders,
   isProcessing,
   remoteRunActive,

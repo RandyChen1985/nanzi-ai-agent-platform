@@ -21,9 +21,28 @@ type SandboxUsageSlice = {
  */
 type ContextUsageView = { readonly value: SandboxUsageSlice | null | undefined };
 
+/**
+ * 只读字符串视图（智能体 id / 版本 id 这类"宿主算好、这里只读"的值）。
+ *
+ * 与 ``ContextUsageView`` 同理：可写 ``Ref`` 的类型不协变，宽对象赋不进窄结构，
+ * 用只读视图声明可以让宿主直接传 ``computed`` 而不必为这里改类型。
+ */
+type ReadonlyStringView = { readonly value: string | null | undefined };
+
 export interface UseSandboxWorkspaceOptions {
   conversationId: Ref<string | null | undefined>;
   contextUsage: ContextUsageView;
+  /**
+   * 本会话将要使用的智能体（与发消息时请求体里的 ``agent_id`` 同源）。
+   *
+   * 沙箱身份 = 用户 + 技能集合令牌，而令牌由「这个智能体的技能白名单」算出。不传时后端
+   * 只能反查「会话最近一次执行的智能体」（新会话还会回落到默认主智能体）——本轮若走的是
+   * 另一个智能体，预热建的那台和实际要用的那台就不是同一台容器：预热白建、还白占资源到
+   * 空闲回收。传上去只是"提示"，后端解析不到时会静默回落到原口径。
+   */
+  agentId?: ReadonlyStringView;
+  /** 调试页可能跑未发布版本；与执行侧 ``version_id`` 同源，优先于 ``agentId``。 */
+  agentVersionId?: ReadonlyStringView;
   /** 凭据渲染回调；门户认证已由同源 HttpOnly Cookie 承载，调用方可不再提供 */
   authHeaders?: () => Record<string, string> | undefined;
   isProcessing?: Ref<boolean>;
@@ -37,6 +56,8 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
   const {
     conversationId,
     contextUsage,
+    agentId,
+    agentVersionId,
     authHeaders,
     isProcessing = ref(false),
     remoteRunActive = ref(false),
@@ -79,6 +100,31 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
     sandboxBackend.value === "k8s"
       ? (data?.pod_name ?? null)
       : (data?.container_id ?? null);
+
+  /**
+   * ensure 请求里要带的「本会话智能体提示」。
+   *
+   * 服务端拿它按该智能体的技能白名单算技能集合令牌，预热出来的才是这一轮真正会用的那台
+   * 沙箱。两个字段都可缺省：缺省时后端保持原有"会话最近一次执行历史 → 默认主智能体"的
+   * 反查口径，行为与改造前完全一致（所以旧宿主/旧集成不必跟着改）。
+   */
+  const buildAgentHintPayload = (): Record<string, string> => {
+    const payload: Record<string, string> = {};
+    const agent = String(agentId?.value ?? "").trim();
+    if (agent) payload.agent_id = agent;
+    const version = String(agentVersionId?.value ?? "").trim();
+    if (version) payload.version_id = version;
+    return payload;
+  };
+
+  /** 自动预热的去重键：会话 + 后端 + 智能体口径。同会话切了智能体后仍需再预热一次。 */
+  const autoWarmScopeKey = (): string =>
+    [
+      conversationId.value,
+      sandboxBackend.value,
+      String(agentId?.value ?? "").trim(),
+      String(agentVersionId?.value ?? "").trim(),
+    ].join("::");
 
   const mapSandboxStatus = (raw: string): SandboxWorkspaceStatus => {
     if (raw === "running") return "running";
@@ -273,13 +319,13 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
     if (contextUsage.value?.sandbox_auto_warm === false) return;
     const status = sandboxWorkspaceStatus.value;
     if (status === "running" || status === "starting" || status === "error") return;
-    const key = `${conversationId.value}::${sandboxBackend.value}`;
+    const key = autoWarmScopeKey();
     if (autoWarmedConversationKey === key) return;
     autoWarmedConversationKey = key;
     try {
       const response = await axios.post(
         `${sandboxWorkspaceBaseEndpoint.value}/ensure`,
-        { conversation_id: conversationId.value, auto_warm: true },
+        { conversation_id: conversationId.value, ...buildAgentHintPayload(), auto_warm: true },
         { headers: authHeaders?.() },
       );
       const data = response.data?.data ?? response.data;
@@ -319,7 +365,7 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
     try {
       const response = await axios.post(
         `${sandboxWorkspaceBaseEndpoint.value}/ensure`,
-        { conversation_id: requestedConversationId },
+        { conversation_id: requestedConversationId, ...buildAgentHintPayload() },
         { headers: authHeaders?.() },
       );
       if (conversationId.value !== requestedConversationId) return;
