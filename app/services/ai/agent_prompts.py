@@ -1035,11 +1035,18 @@ class AgentServicePrompts:
         )
 
     @staticmethod
-    def skill_discovery_hint(skills_dir: str) -> str:
-        """全局技能发现提示。"""
+    def skill_discovery_hint(skills_dir: str = "") -> str:
+        """全局技能发现提示。
+
+        **不要**把 ``skills_dir`` 写进提示词。历史版本会输出「系统可用技能库目录：<路径>」，
+        等于告诉模型技能库里有哪些技能、以及去哪个目录翻：智能体开了技能白名单也不会因此
+        收窄（白名单只作用于 ``list_available_skills`` / ``read_skill_instruction`` 这条链路），
+        有文件工具的模型直接 ``ls`` 那个目录就能看到白名单外的技能并读到全文。
+
+        参数保留是为了不动调用方签名；技能范围一律以工具返回为准。
+        """
         return (
             "[Skill Discovery Hint]\n"
-            f"系统可用技能库目录：{skills_dir}\n"
             "当用户的问题可能需要特定方法论、领域流程、脚本模板或专门操作规范时，"
             "如果当前工具集中提供 list_available_skills，请先用它查看技能摘要；"
             "返回里 `truncated=true` 表示还有技能未展示，必须用 `keyword` 收窄后再判断——"
@@ -1047,6 +1054,8 @@ class AgentServicePrompts:
             "根据 name/description 判断适用后，再对**最具体匹配**的一个技能调用 read_skill_instruction；"
             "若同一能力同时存在个人技能 (`scope=personal`) 与同源平台技能 (`scope=global`)，除非用户明确要求使用平台/线上版，否则优先选择个人技能，不要连续读取两份；"
             "禁止未选定前连续 read 多个技能全文。"
+            "技能范围一律以 list_available_skills 的结果为准；不要通过文件系统翻技能库目录来判断有哪些技能——"
+            "目录里的技能未必在当前智能体/当前用户的可用范围内。"
             "如果这些工具不可用，不要声称已检查技能库，也不要编造不存在的技能。普通问答无需查询技能。"
         )
 

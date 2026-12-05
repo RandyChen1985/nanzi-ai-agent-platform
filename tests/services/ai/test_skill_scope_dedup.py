@@ -163,7 +163,7 @@ def test_prompt_blocks_and_log_chunk_include_scope_metadata():
         scope="global",
     )
     profile = AgentServicePrompts.skills_profile([personal_full, global_summary])
-    hint = AgentServicePrompts.skill_discovery_hint("/app/data/skills")
+    hint = AgentServicePrompts.skill_discovery_hint()
 
     assert "个人技能 (personal)" in personal_full
     assert "· 个人技能" in personal_full
