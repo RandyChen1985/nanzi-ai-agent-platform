@@ -48,6 +48,7 @@ class _FakeDockerContainer:
         logs: list[str] | None = None,
         stats_payload: dict | None = None,
         fail_restart: bool = False,
+        mounts: list[dict] | None = None,
     ) -> None:
         self.id = cid
         self.name = name
@@ -64,6 +65,18 @@ class _FakeDockerContainer:
         self._labels = labels
         self._state = state
         self._init_enabled = init_enabled
+        #: 挂载表：默认只带 /workspace，需要覆盖技能挂载的用例可显式传入。
+        self._mounts = (
+            mounts
+            if mounts is not None
+            else [
+                {
+                    "Source": "/app/data/agent_workspaces/u1",
+                    "Destination": "/workspace",
+                    "RW": True,
+                }
+            ]
+        )
         self._container = {
             "Id": cid,
             "Names": [f"/{name}"],
@@ -72,7 +85,7 @@ class _FakeDockerContainer:
             "Status": status_text,
             "Created": created if created is not None else time.time() - 600,
             "Labels": labels,
-            "Mounts": [{"Source": "/app/data/agent_workspaces/u1", "Destination": "/workspace", "RW": True}],
+            "Mounts": list(self._mounts),
         }
 
     async def show(self) -> dict:
@@ -91,7 +104,7 @@ class _FakeDockerContainer:
                 "ExitCode": 137 if self._state == "exited" else 0,
                 "StartedAt": "2026-11-28T12:00:01Z",
             },
-            "Mounts": [{"Source": "/app/data/agent_workspaces/u1", "Destination": "/workspace", "RW": True}],
+            "Mounts": list(self._mounts),
         }
 
     async def delete(self, force: bool = False) -> None:
@@ -576,27 +589,225 @@ async def test_k8s_cleanup_skips_terminating_and_tolerates_409_412(monkeypatch):
 
 
 def test_idle_multiplier_widens_only_while_a_session_holds_the_reference():
-    """引用态放宽 4 倍：页面显示的剩余时间与回收器判定必须来自同一个倍数。
+    """引用态放宽（当前 2 倍）：页面显示的剩余时间与回收器判定必须来自同一个倍数。
 
-    用户疑问：配置 sandbox_idle_time=15 分钟，沙箱实例面板显示「60 分钟后空闲回收」。
-    60 = 15 × 4（refcount > 0 时放宽），这里把倍数与剩余时间的换算钉死，防止将来
-    只改回收器、不改展示（或反过来）造成「显示 60 实际 15」的口径分裂。
+    用户疑问：配置 sandbox_idle_time=15 分钟，沙箱实例面板显示的回收时间比配置值大。
+    多出来的那部分是 refcount > 0 时的倍数放宽（曾是 4 倍：默认 30 分钟要等到 ~2 小时
+    才回收，长到看不出真实时机，已调成 2 倍）。这里把倍数与剩余时间的换算钉死，防止将来
+    只改回收器、不改展示（或反过来）造成「显示 30 实际 15」的口径分裂。
     """
     from app.services.ai.runtime.agentscope import sandbox_admin as admin
     from app.services.ai.runtime.agentscope import workspace as ws
 
+    mult = ws.DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER
+    assert mult == 2.0, "放宽倍数一旦调整，页面文案（配置项说明）必须同步"
     assert admin._idle_multiplier_for(0) == 1.0
-    assert admin._idle_multiplier_for(1) == ws.DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER
-    assert admin._idle_multiplier_for(7) == ws.DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER
+    assert admin._idle_multiplier_for(1) == mult
+    assert admin._idle_multiplier_for(7) == mult
 
-    # 15 分钟（900 秒）基础阈值：未引用 900 秒、引用中 3600 秒（即页面的 60 分钟）
+    # 15 分钟（900 秒）基础阈值：未引用 900 秒、引用中 900 × 倍数
     assert admin._compute_idle_seconds_left(
         last_used=0.0, refcount=0, idle_seconds=900.0, now_monotonic=0.0
     ) == 900
     assert admin._compute_idle_seconds_left(
         last_used=0.0, refcount=1, idle_seconds=900.0, now_monotonic=0.0
-    ) == 3600
+    ) == int(900 * mult)
     # 已空闲超过基础阈值但未到放宽阈值时，仍有余量而不是 0
     assert admin._compute_idle_seconds_left(
         last_used=0.0, refcount=1, idle_seconds=900.0, now_monotonic=1000.0
-    ) == 2600
+    ) == int(900 * mult - 1000)
+
+
+# ---------------------------------------------------------------------------
+# 技能集合列：管理员据此判断「切了智能体到底换没换台沙箱」
+#
+# 沙箱身份 = 用户 + 技能集合令牌，令牌由「入选的技能目录集合」算出。直挂模式下每个允许
+# 的公共技能对应一条只读挂载（Docker bind mount / K8s subPath），所以**挂载表本身就是
+# 容器里真实可用的技能清单**，不必进容器 ls，也跨进程/跨重启都准。
+# ---------------------------------------------------------------------------
+
+
+def test_skill_ids_from_mount_paths_filters_sort_and_dedupes():
+    """只认 skills_root 下一层且非点开头的目录名，其余（父目录/更深/隐藏）都不算技能。"""
+    paths = [
+        "/workspace/skills",
+        "/workspace/skills/skill-b",
+        "/workspace/skills/skill-a",
+        "/workspace/skills/skill-a",  # 重复
+        "/workspace/skills/.tmp-1234",  # 隐藏目录：发布过程中的临时目录，不是技能
+        "/workspace/skills/nested/deeper",  # 更深一层，不是技能根
+        "/workspace/personal-skills",
+        "",
+    ]
+    assert admin._skill_ids_from_mount_paths(
+        paths, skills_root="/workspace/skills"
+    ) == ["skill-a", "skill-b"]
+
+
+def test_admin_sandbox_skill_fields_marks_enumerable_and_personal():
+    fields = admin._admin_sandbox_skill_fields(
+        ["/workspace", "/workspace/skills/skill-a", "/workspace/personal-skills"],
+        skills_root="/workspace/skills",
+        personal_skills_root="/workspace/personal-skills",
+        limit=1,
+    )
+    assert fields["skill_ids"] == ["skill-a"]
+    assert fields["skill_count"] == 1
+    assert fields["skills_truncated"] is False
+    assert fields["skills_enumerable"] is True
+    assert fields["personal_skills_mounted"] is True
+
+
+def test_admin_sandbox_skill_fields_reports_unenumerable_for_seed_layout():
+    """回退布局只挂一个技能目录（无逐技能挂载点）→ 名单不可枚举，只能看令牌。"""
+    fields = admin._admin_sandbox_skill_fields(
+        ["/workspace"],
+        skills_root="/workspace/skills",
+        personal_skills_root="/workspace/personal-skills",
+    )
+    assert fields["skill_ids"] == []
+    assert fields["skill_count"] == 0
+    assert fields["skills_enumerable"] is False
+    assert fields["personal_skills_mounted"] is False
+
+
+@pytest.mark.asyncio
+async def test_docker_admin_listing_and_detail_expose_skill_ids(monkeypatch):
+    """列表与详情都要带技能集合；列表按 ADMIN_SKILL_IDS_IN_LIST 截断但仍给全量计数。"""
+    workspace_id = "alice__1-aaaaaaaaaaaa"
+    skill_mounts = [
+        {"Source": "/app/data/agent_workspaces/u1", "Destination": "/workspace", "RW": True},
+        {
+            "Source": "/app/data/skills/skill-a",
+            "Destination": "/workspace/skills/skill-a",
+            "RW": False,
+        },
+        {
+            "Source": "/app/data/skills/skill-b",
+            "Destination": "/workspace/skills/skill-b",
+            "RW": False,
+        },
+        {
+            "Source": "/app/data/agent_workspaces/u1/sandbox/personal-skills",
+            "Destination": "/workspace/personal-skills",
+            "RW": False,
+        },
+    ]
+    container = _FakeDockerContainer(
+        cid="111111111111aaaa",
+        name=f"as_ws_{workspace_id}",
+        workspace_id=workspace_id,
+        state="running",
+        mounts=skill_mounts,
+    )
+    fake = _FakeDockerClient([container])
+    import aiodocker
+
+    monkeypatch.setattr(aiodocker, "Docker", lambda *a, **k: fake)
+    monkeypatch.setattr(
+        ws, "resolve_effective_sandbox_idle_seconds", AsyncMock(return_value=900.0)
+    )
+
+    listing = await admin.list_admin_sandboxes(backend="docker", include_stats=False)
+    item = listing["items"][0]
+    assert item["skill_ids"] == ["skill-a", "skill-b"]
+    assert item["skill_count"] == 2
+    assert item["skills_enumerable"] is True
+    assert item["personal_skills_mounted"] is True
+    # 令牌只由公共技能集合派生，个人技能整目录挂载不进列表也不改令牌
+    assert "skill-a" not in item["skill_token"]
+
+    detail = await admin.get_admin_sandbox_detail(
+        backend="docker", target_id=container.id, tail=10
+    )
+    assert detail["skill_ids"] == ["skill-a", "skill-b"]
+    assert detail["skill_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_k8s_admin_listing_exposes_skill_ids_from_volume_mounts(monkeypatch):
+    """K8s 侧同口径：直挂模式的逐技能 subPath 挂载即技能清单。"""
+    k8s_client = pytest.importorskip("kubernetes_asyncio.client")
+    k8s_config = pytest.importorskip("kubernetes_asyncio.config")
+
+    now_dt = datetime.now(timezone.utc)
+    pod = SimpleNamespace(
+        metadata=SimpleNamespace(
+            name="as-ws-alice--1-aaaaaaaaaaaa",
+            uid="uid-skill-1",
+            labels={
+                "agentscope.workspace": "true",
+                "agentscope.workspace.id": "alice__1-aaaaaaaaaaaa",
+            },
+            creation_timestamp=now_dt - timedelta(minutes=5),
+            deletion_timestamp=None,
+        ),
+        spec=SimpleNamespace(
+            node_name="worker-1",
+            containers=[
+                SimpleNamespace(
+                    name="workspace",
+                    image="nanzi-sandbox-k8s:1.0.0",
+                    resources=SimpleNamespace(limits={}),
+                    volume_mounts=[
+                        SimpleNamespace(mount_path="/workspace", sub_path="u1/u1", read_only=False),
+                        SimpleNamespace(
+                            mount_path="/workspace/skills", sub_path="", read_only=False
+                        ),
+                        SimpleNamespace(
+                            mount_path="/workspace/skills/skill-a",
+                            sub_path="sandbox/skills-aaaaaaaaaaaa/skill-a",
+                            read_only=True,
+                        ),
+                        SimpleNamespace(
+                            mount_path="/workspace/personal-skills",
+                            sub_path="u1/u1/skills",
+                            read_only=True,
+                        ),
+                    ],
+                )
+            ],
+            volumes=[],
+        ),
+        status=SimpleNamespace(
+            phase="Running",
+            reason=None,
+            pod_ip="10.244.0.10",
+            container_statuses=[SimpleNamespace(ready=True, state=None)],
+        ),
+    )
+
+    class _FakeCoreV1:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def list_namespaced_pod(self, namespace=None, label_selector=None):
+            return SimpleNamespace(items=[pod])
+
+    class _FakeApiClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(k8s_client, "ApiClient", _FakeApiClient)
+    monkeypatch.setattr(k8s_client, "CoreV1Api", _FakeCoreV1)
+    monkeypatch.setattr(k8s_config, "load_incluster_config", lambda: None)
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.k8s_workspace.resolve_sandbox_namespace",
+        lambda _: "nanzi-ai-agent",
+    )
+    monkeypatch.setattr(
+        "app.services.config_service.ConfigService.get", AsyncMock(return_value="nanzi-ai-agent")
+    )
+    monkeypatch.setattr(
+        ws, "resolve_effective_sandbox_idle_seconds", AsyncMock(return_value=900.0)
+    )
+
+    listing = await admin.list_admin_sandboxes(backend="k8s", include_stats=False)
+    item = listing["items"][0]
+    assert item["skill_ids"] == ["skill-a"]
+    assert item["skill_count"] == 1
+    assert item["skills_enumerable"] is True
+    assert item["personal_skills_mounted"] is True

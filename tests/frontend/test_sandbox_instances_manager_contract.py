@@ -50,7 +50,7 @@ def test_idle_reclaim_quota_explains_the_referenced_relaxation():
     """剩余时间是 sandbox_idle_time 的 N 倍时必须解释清楚，否则管理员会以为配置没生效。
 
     背景（用户）：系统配置里 sandbox_idle_time 设成 15 分钟，沙箱实例面板却显示
-    「60 分钟后空闲回收」——那是「仍被会话引用（refcount > 0）」时按 4 倍放宽的正常结果，
+    「60 分钟后空闲回收」——那是「仍被会话引用（refcount > 0）」时按倍数放宽的正常结果，
     但页面一个字都没解释，读者只能以为配置没读到。
     """
     modal_src = MODAL.read_text(encoding="utf-8")
@@ -74,7 +74,7 @@ def test_idle_reclaim_quota_explains_the_referenced_relaxation():
     assert "if (item.key === 'sandbox_idle_time') {" in system_config_src
     sandbox_note = system_config_src[system_config_src.index("if (item.key === 'sandbox_idle_time') {"):]
     sandbox_note = sandbox_note[: sandbox_note.index("}\n") + 1]
-    assert "按 4 倍放宽" in sandbox_note
+    assert "按 2 倍放宽" in sandbox_note
     assert "沙箱实例面板会标出当前生效的倍数" in sandbox_note
 
 
@@ -146,3 +146,51 @@ def test_mobile_responsive_layout_prevents_header_crush_and_exposes_cards():
     assert "grid-cols-[76px_1fr]" in modal_src
     assert "break-words text-xs leading-relaxed text-gray-600" in modal_src
 
+
+
+def test_skill_set_column_explains_sandbox_identity():
+    """实例列表要能直接看出「这台装了哪些技能」，从而判断切智能体有没有换台。
+
+    沙箱身份 = 用户 + 技能集合令牌，令牌由入选的技能目录集合算出。名单取自容器/Pod 的
+    逐技能挂载（后端反解），所以名单相同就是同一台容器在复用，名单不同才是另起一台——
+    不需要管理员进容器 `ls /workspace/skills` 或比对 docker ps。
+    """
+    modal = MODAL.read_text(encoding="utf-8")
+
+    # 类型契约：列表项与详情都带技能集合字段
+    for field in (
+        "skill_ids?: string[]",
+        "skill_count?: number",
+        "skills_enumerable?: boolean",
+        "personal_skills_mounted?: boolean",
+    ):
+        assert field in modal, field
+
+    # 桌面表格新增「技能集合」列（列头 + 单元格都渲染摘要）
+    assert '<th class="w-52 px-3 py-2.5">技能集合</th>' in modal
+    assert modal.count("formatSkillSummary(item)") >= 2, "桌面单元格与移动端卡片都要渲染"
+    assert "formatSkillTooltip(item)" in modal
+
+    # 摘要口径：前 3 个 + 剩余个数；不可枚举 / 无技能都要有明确文案，不能显示空白
+    summary = modal.split("const formatSkillSummary", 1)[1].split("const formatSkillTooltip", 1)[0]
+    assert "SKILL_SUMMARY_LIMIT = 3" in modal
+    assert "'不可枚举'" in summary
+    assert "'无技能'" in summary
+    assert "`${head} +${rest}`" in summary
+
+    # 详情抽屉给全量名单（列表只带前 12 个）
+    detail_row = modal.split('data-testid="sandbox-detail-skills"', 1)
+    if len(detail_row) > 1:
+        assert "detailData.skill_ids" in detail_row[1]
+    else:
+        assert "v-for=\"sid in detailData.skill_ids\"" in modal
+        assert "detailData.skill_count ?? detailData.skill_ids.length" in modal
+
+
+def test_skill_ids_participate_in_search():
+    """按技能名搜实例：想知道「哪些沙箱装了 skill-xxx」时不必逐个点详情。"""
+    modal = MODAL.read_text(encoding="utf-8")
+    filter_body = modal.split("const filteredItems = computed", 1)[1].split(
+        "const allVisibleSelected", 1
+    )[0]
+    assert "item.skill_ids ?? []" in filter_body

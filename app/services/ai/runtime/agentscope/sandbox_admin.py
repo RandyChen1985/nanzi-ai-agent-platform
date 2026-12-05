@@ -49,6 +49,80 @@ SANDBOX_GATEWAY_LOG_PATH = "/root/.agentscope/gateway.log"
 _SAFE_DOCKER_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$")
 _SAFE_K8S_POD_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
 
+#: 列表接口每条实例最多带回多少个技能 id；详情接口返回全量。
+#: 列表会被前端定时轮询，技能多时全量下发会让响应体线性膨胀（几十台 × 上百技能）。
+ADMIN_SKILL_IDS_IN_LIST = 12
+
+
+def _skill_ids_from_mount_paths(
+    mount_paths: "list[str] | tuple[str, ...] | set[str]",
+    *,
+    skills_root: str,
+) -> list[str]:
+    """从挂载路径反解公共技能 id：直挂模式下每个技能一个只读挂载点。
+
+    ``<host_skills_root>/<skill_id> -> <skills_root>/<skill_id>``（见
+    :func:`_build_docker_workspace_direct_skill_mounts` 与 K8s ``_create_pod``），
+    所以**挂载表本身就是容器里真实可用的技能清单**——这正是技能集合令牌的输入，
+    也是排查「切了智能体到底换没换沙箱」最直接的证据。
+
+    只认一层深度且非点开头：``<skills_root>`` 自身那条（tmpfs / emptyDir / seed 目录）
+    与任何更深的路径都不参与，避免把目录名当成技能 id。
+    """
+    root = str(skills_root or "").rstrip("/")
+    if not root:
+        return []
+    prefix = f"{root}/"
+    skill_ids: set[str] = set()
+    for raw in mount_paths or ():
+        path = str(raw or "").strip().rstrip("/")
+        if not path.startswith(prefix):
+            continue
+        skill_id = path[len(prefix) :]
+        if not skill_id or "/" in skill_id or skill_id.startswith("."):
+            continue
+        skill_ids.add(skill_id)
+    return sorted(skill_ids)
+
+
+def _admin_sandbox_skill_fields(
+    mount_paths: "list[str] | tuple[str, ...] | set[str]",
+    *,
+    skills_root: str,
+    personal_skills_root: str | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """列表/详情共用的「技能集合」字段。
+
+    - ``skill_ids``：反解出的公共技能 id（``limit`` 为截断长度，``None`` 表示全量）；
+    - ``skill_count``：全量个数（截断后仍能显示 ``+N``）；
+    - ``skills_enumerable``：``False`` 表示挂载表里没有逐技能挂载点（回退到
+      ``sandbox/skills-<令牌>`` 单目录打包挂载），此时**列不出名单**，只能看令牌；
+    - ``personal_skills_mounted``：是否挂了个人技能目录。个人技能是整目录只读实时挂载，
+      增删不进令牌（Docker / K8s 共享 PVC），所以只标记有无，不列举。
+    """
+    paths = [str(p or "").strip() for p in mount_paths or ()]
+    skills_root_norm = str(skills_root or "").rstrip("/")
+    all_ids = _skill_ids_from_mount_paths(paths, skills_root=skills_root)
+    # 直挂模式下哪怕技能集合为空（noskills）也会挂上 ``skills_root`` 本身（Docker 侧是
+    # tmpfs，不进 Mounts；K8s 侧是 emptyDir，进 volumeMounts）。所以只有「没有逐技能挂载
+    # 点、也没挂 skills_root」才说明这台实例根本没装配技能，名单无法枚举。
+    enumerable = bool(all_ids) or any(
+        path.rstrip("/") == skills_root_norm for path in paths
+    )
+    personal_norm = str(personal_skills_root or "").rstrip("/")
+    personal_mounted = bool(
+        personal_norm and any(path.rstrip("/") == personal_norm for path in paths)
+    )
+    shown = all_ids if limit is None else all_ids[: max(0, int(limit))]
+    return {
+        "skill_ids": shown,
+        "skill_count": len(all_ids),
+        "skills_truncated": len(shown) < len(all_ids),
+        "skills_enumerable": enumerable,
+        "personal_skills_mounted": personal_mounted,
+    }
+
 
 def _validate_target_id(target_id: str, *, backend: SandboxAdminBackend) -> str:
     """校验容器/Pod 标识，阻断空值、过长串及 URL 路径穿越字符。"""
@@ -416,6 +490,20 @@ async def _list_docker_admin_sandboxes(*, include_stats: bool = False) -> dict[s
                     mount_summary = f"{m.get('Source') or ''} -> /workspace"
                     break
 
+            # 技能集合直接从挂载表反解：每个允许的公共技能一个只读挂载点，所以它既是
+            # 「这台容器里真实可用的技能」也是技能令牌的输入。管理员据此判断「切完智能体
+            # 到底换没换台」，不必再进容器 ls。
+            skill_fields = _admin_sandbox_skill_fields(
+                [
+                    str(m.get("Destination") or "")
+                    for m in mounts
+                    if isinstance(m, dict)
+                ],
+                skills_root=ws.DOCKER_WORKSPACE_SKILLS_PATH,
+                personal_skills_root=ws.DOCKER_WORKSPACE_PERSONAL_SKILLS_PATH,
+                limit=ADMIN_SKILL_IDS_IN_LIST,
+            )
+
             entry: dict[str, Any] = {
                 "id": full_id or name,
                 "short_id": (full_id[:12] if full_id else name[:12]),
@@ -445,6 +533,7 @@ async def _list_docker_admin_sandboxes(*, include_stats: bool = False) -> dict[s
                 "memory_limit_bytes": None,
                 "pids_current": None,
                 "pids_limit": None,
+                **skill_fields,
             }
             idx = len(items)
             items.append(entry)
@@ -639,6 +728,17 @@ async def _get_docker_sandbox_detail(target_id: str, *, tail: int) -> dict[str, 
             for m in mounts_raw
             if isinstance(m, dict)
         ]
+        # 详情返回**全量**技能清单（列表接口为控制响应体只带前 ADMIN_SKILL_IDS_IN_LIST 个）。
+        skill_fields = _admin_sandbox_skill_fields(
+            [
+                str(m.get("Destination") or "")
+                for m in mounts_raw
+                if isinstance(m, dict)
+            ],
+            skills_root=ws.DOCKER_WORKSPACE_SKILLS_PATH,
+            personal_skills_root=ws.DOCKER_WORKSPACE_PERSONAL_SKILLS_PATH,
+            limit=None,
+        )
 
         return {
             "backend": "docker",
@@ -648,6 +748,7 @@ async def _get_docker_sandbox_detail(target_id: str, *, tail: int) -> dict[str, 
             "workspace_id": workspace_id,
             "user_key": user_key,
             "skill_token": skill_token,
+            **skill_fields,
             "image": str(config.get("Image") or ""),
             "runtime_state": str(state.get("Status") or ""),
             "oom_killed": bool(state.get("OOMKilled")),
@@ -1052,6 +1153,17 @@ async def _list_k8s_admin_sandboxes(*, include_stats: bool = False) -> dict[str,
         )
 
         m = metrics_map.get(pod_name) or {}
+        # 技能集合从 Pod 的 volumeMounts 反解：直挂模式下每个公共技能一条只读 subPath
+        # 挂到 ``<POD_WORKDIR>/skills/<skill_id>``，所以名单即 Pod 内真实可用的技能。
+        k8s_skill_fields = _admin_sandbox_skill_fields(
+            [
+                str(getattr(vm, "mount_path", "") or "")
+                for vm in (getattr(first_container, "volume_mounts", None) or [])
+            ],
+            skills_root=f"{ws.DOCKER_WORKSPACE_LOGICAL_ROOT}/skills",
+            personal_skills_root=ws.DOCKER_WORKSPACE_PERSONAL_SKILLS_PATH,
+            limit=ADMIN_SKILL_IDS_IN_LIST,
+        )
         items.append(
             {
                 "id": pod_name,
@@ -1062,6 +1174,7 @@ async def _list_k8s_admin_sandboxes(*, include_stats: bool = False) -> dict[str,
                 "workspace_id": workspace_id,
                 "user_key": user_key,
                 "skill_token": skill_token,
+                **k8s_skill_fields,
                 "image": image,
                 "runtime_state": "Terminating" if deleting else phase,
                 "state_detail": state_detail,
@@ -1144,11 +1257,20 @@ async def _get_k8s_sandbox_detail(target_id: str, *, tail: int) -> dict[str, Any
         first_c = containers[0] if containers else None
         container_name = str(getattr(first_c, "name", "") or "workspace")
         mounts = []
+        k8s_mount_paths: list[str] = []
         for vm in getattr(first_c, "volume_mounts", None) or []:
             mp = getattr(vm, "mount_path", "")
             sp = getattr(vm, "sub_path", "")
             ro = "ro" if getattr(vm, "read_only", False) else "rw"
             mounts.append(f"{sp or '/'} -> {mp} ({ro})")
+            k8s_mount_paths.append(str(mp or ""))
+        # 详情返回全量技能清单（列表接口为控制响应体只带前 ADMIN_SKILL_IDS_IN_LIST 个）。
+        k8s_skill_fields = _admin_sandbox_skill_fields(
+            k8s_mount_paths,
+            skills_root=f"{ws.DOCKER_WORKSPACE_LOGICAL_ROOT}/skills",
+            personal_skills_root=ws.DOCKER_WORKSPACE_PERSONAL_SKILLS_PATH,
+            limit=None,
+        )
 
         deleting = bool(getattr(metadata, "deletion_timestamp", None))
         is_running_pod = (
@@ -1224,6 +1346,7 @@ async def _get_k8s_sandbox_detail(target_id: str, *, tail: int) -> dict[str, Any
             "workspace_id": workspace_id,
             "user_key": user_key,
             "skill_token": skill_token,
+            **k8s_skill_fields,
             "image": str(getattr(first_c, "image", "") or ""),
             "runtime_state": str(getattr(status, "phase", "") or ""),
             "node_or_host": " · ".join(

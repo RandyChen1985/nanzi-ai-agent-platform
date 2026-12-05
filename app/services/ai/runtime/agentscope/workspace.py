@@ -951,9 +951,14 @@ DOCKER_WORKSPACE_IDLE_SECONDS = 15 * 60
 #: 心跳只在**工具执行期**刷新活跃时间（Bash / 终端 / 代码执行），Read / Grep / 长思考
 #: 都不刷新，于是「会话还开着、接连读了一批文件」的场景会在 15 分钟整被当空闲回收，
 #: 而回收会连带清掉会话缓存条目、关掉容器——正在跑的那次 Bash 直接吃 404。
-#: 放宽到 4 倍（默认 1 小时）躲开这类长任务，同时保留兜底：不删除会话的用户不会
-#: 把容器一直留到进程重启（那才是真的泄漏）。
-DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER = 4.0
+#: 放宽到 2 倍躲开这类长任务，同时保留兜底：不删除会话的用户不会把容器一直留到
+#: 进程重启（那才是真的泄漏）。
+#:
+#: 曾取 4 倍：`sandbox_idle_time` 默认 30 分钟时受管沙箱要等到 ~2 小时才回收，管理端
+#: 「沙箱实例」里一屏都是「119 分钟后空闲回收」，既看不清真实回收时机，也让长期不用的
+#: 容器白白占着宿主机内存。心跳已经覆盖了整个工具执行期，2 倍足够跨过「连续读文件 /
+#: 长思考」这类不刷新心跳的静默段。
+DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER = 2.0
 DOCKER_WORKSPACE_REAPER_INTERVAL_SECONDS = 60
 #: Docker 沙箱 cgroups 上限的默认值（配置项留空时生效）。DooD 部署下沙箱是宿主机上
 #: 与平台平级的兄弟容器，不设限时一次内存爆破或 fork bomb 会把整台宿主机（含平台
@@ -4336,6 +4341,8 @@ async def _reap_stale_deferred_sandboxes(
     """reaper 兜底回收延后关闭队列：计数已归零立即关闭，超长挂死按 TTL 上限强制回收。"""
     current = time.monotonic() if now is None else now
     suffix = f"::{policy}"
+    # 兜底下限固定 1 小时：这条路径只在「技能快照过期但仍有活跃任务」时使用，目的是
+    # 防止任务挂死让旧沙箱永远不被关闭，与正常空闲回收的倍数无关（两者刻意不同源）。
     max_wait = max(float(idle_seconds) * DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER, 3600.0)
     reaped = 0
     for key, entry in list(_sandbox_deferred_close.items()):

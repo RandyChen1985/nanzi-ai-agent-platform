@@ -27,6 +27,15 @@ export interface SandboxInstanceItem {
   workspace_id: string
   user_key: string
   skill_token: string
+  /** 该实例挂载的公共技能 id（列表接口最多前 12 个，详情为全量） */
+  skill_ids?: string[]
+  /** 全量技能个数（列表截断后仍可显示 +N） */
+  skill_count?: number
+  skills_truncated?: boolean
+  /** false = 挂载表里没有逐技能挂载点（回退单目录打包），名单不可枚举 */
+  skills_enumerable?: boolean
+  /** 个人技能走整目录只读实时挂载，只标记有无、不计入令牌 */
+  personal_skills_mounted?: boolean
   image: string
   runtime_state: string
   state_detail: string
@@ -38,7 +47,7 @@ export interface SandboxInstanceItem {
   idle_seconds_left: number | null
   /** 基础空闲阈值（秒），来自 sandbox_idle_time；用于解释剩余时间是它的几倍 */
   idle_seconds?: number | null
-  /** 空闲阈值放宽倍数：仍被会话引用时为 4，否则 1 */
+  /** 空闲阈值放宽倍数：仍被会话引用时为 2，否则 1 */
   idle_multiplier?: number | null
   node_or_host: string
   mount_summary: string
@@ -68,6 +77,12 @@ interface SandboxInstanceDetail {
   workspace_id: string
   user_key: string
   skill_token: string
+  /** 详情接口返回全量技能 id 列表 */
+  skill_ids?: string[]
+  skill_count?: number
+  skills_truncated?: boolean
+  skills_enumerable?: boolean
+  personal_skills_mounted?: boolean
   image: string
   runtime_state: string
   oom_killed?: boolean
@@ -176,6 +191,8 @@ const filteredItems = computed(() => {
       item.name.toLowerCase().includes(q) ||
       item.id.toLowerCase().includes(q) ||
       item.skill_token.toLowerCase().includes(q) ||
+      // 按技能名搜实例：想知道「哪些沙箱装了 skill-xxx」时不必逐个点详情
+      (item.skill_ids ?? []).some(id => String(id).toLowerCase().includes(q)) ||
       item.state_detail.toLowerCase().includes(q)
     )
   })
@@ -231,6 +248,37 @@ const formatAgeClass = (item: SandboxInstanceItem): string => {
   return 'text-gray-800'
 }
 
+/**
+ * 技能集合摘要：前 N 个技能名 + 剩余个数。
+ *
+ * 沙箱身份 = 用户 + 技能集合令牌，而令牌由「入选的技能目录集合」算出。所以这串技能名
+ * 就是「切了智能体到底有没有换台」的直接证据：名单一样 = 同一台容器在复用，名单不同
+ * 才是另起了一台。名单取自容器/Pod 的逐技能挂载（直挂模式），跨进程、跨重启都准。
+ */
+const SKILL_SUMMARY_LIMIT = 3
+const formatSkillSummary = (item: { skill_ids?: string[]; skill_count?: number; skills_enumerable?: boolean }): string => {
+  if (item.skills_enumerable === false) return '不可枚举'
+  const ids = item.skill_ids ?? []
+  if (ids.length === 0) return '无技能'
+  const head = ids.slice(0, SKILL_SUMMARY_LIMIT).join('、')
+  const total = item.skill_count ?? ids.length
+  const rest = total - Math.min(ids.length, SKILL_SUMMARY_LIMIT)
+  return rest > 0 ? `${head} +${rest}` : head
+}
+
+/** 悬浮提示：把已知的技能全列出来（列表最多 12 个，详情是全量）。 */
+const formatSkillTooltip = (item: { skill_ids?: string[]; skill_count?: number; skills_enumerable?: boolean; personal_skills_mounted?: boolean }): string => {
+  const personal = item.personal_skills_mounted ? '（另有个人技能：实时只读挂载，不计入令牌）' : ''
+  if (item.skills_enumerable === false) {
+    return `该实例的技能没有逐项挂载（回退单目录打包），无法反解技能名单；只能看令牌${personal}`
+  }
+  const ids = item.skill_ids ?? []
+  const total = item.skill_count ?? ids.length
+  if (ids.length === 0) return `无公共技能（noskills）${personal}`
+  const more = total > ids.length ? `\n…另有 ${total - ids.length} 个未在列表中展开（见详情）` : ''
+  return `共 ${total} 个公共技能：\n${ids.join('\n')}${more}${personal}`
+}
+
 const formatIdleSubtext = (item: SandboxInstanceItem): string => {
   if (item.runtime_state === 'Terminating') return '正在终止回收中'
   if (item.category === 'zombie') return '异常终态（可立即清理）'
@@ -245,7 +293,7 @@ const formatIdleSubtext = (item: SandboxInstanceItem): string => {
 /**
  * 解释「剩余时间为什么不是配置里那个数」。
  *
- * 仍被会话持有引用（refcount > 0）的沙箱，回收器把空闲阈值按 4 倍放宽（心跳只覆盖工具
+ * 仍被会话持有引用（refcount > 0）的沙箱，回收器把空闲阈值按 2 倍放宽（心跳只覆盖工具
  * 执行期，长思考期间不刷新，按原阈值会误杀正在跑的会话）。放大是正确行为，但如果页面
  * 只显示放大后的分钟数，管理员拿 sandbox_idle_time=15 一对照就会以为配置没生效。
  */
@@ -1140,6 +1188,13 @@ onUnmounted(() => {
                         <div class="truncate font-mono text-[10.5px] text-gray-500" :title="`令牌: ${item.skill_token} · ${item.short_id} · ${item.image}`">
                           令牌 {{ item.skill_token }} · {{ item.short_id }} · {{ item.image || '—' }}
                         </div>
+                        <div
+                          class="truncate text-[10.5px]"
+                          :class="item.skills_enumerable === false ? 'text-gray-400' : 'text-gray-600'"
+                          :title="formatSkillTooltip(item)"
+                        >
+                          技能 {{ formatSkillSummary(item) }}<span v-if="item.personal_skills_mounted" class="text-gray-400">（另有个人技能实时挂载）</span>
+                        </div>
                       </div>
 
                       <!-- 指标 2 列浅灰盒：存活/回收 & 资源占用 -->
@@ -1199,6 +1254,7 @@ onUnmounted(() => {
                       />
                     </th>
                     <th class="w-40 px-3 py-2.5">归属用户 / 技能令牌</th>
+                    <th class="w-52 px-3 py-2.5">技能集合</th>
                     <th class="px-3 py-2.5">{{ isK8s ? 'Pod 名称 / UID / 镜像' : '容器名 / ID / 镜像' }}</th>
                     <th class="w-44 px-3 py-2.5">状态 &amp; 托管判据</th>
                     <th class="w-36 px-3 py-2.5">存活时长 / 回收状态</th>
@@ -1224,6 +1280,16 @@ onUnmounted(() => {
                     <td class="px-3 py-2.5">
                       <div class="font-semibold text-gray-900">{{ item.user_key }}</div>
                       <div class="mt-0.5 font-mono text-[11px] text-gray-400">令牌: {{ item.skill_token }}</div>
+                    </td>
+                    <td class="max-w-[260px] px-3 py-2.5">
+                      <div
+                        class="truncate text-[11px]"
+                        :class="item.skills_enumerable === false ? 'text-gray-400' : 'text-gray-700'"
+                        :title="formatSkillTooltip(item)"
+                      >{{ formatSkillSummary(item) }}</div>
+                      <div v-if="item.personal_skills_mounted" class="mt-0.5 truncate text-[10.5px] text-gray-400" title="个人技能整目录只读实时挂载，增删不改令牌">
+                        + 个人技能（实时挂载）
+                      </div>
                     </td>
                     <td class="max-w-[280px] px-3 py-2.5">
                       <div class="flex items-center gap-1.5">
@@ -1395,6 +1461,28 @@ onUnmounted(() => {
                 <span class="break-all font-mono text-gray-900">{{ detailData.user_key }}</span>
                 <span class="text-gray-500">技能令牌</span>
                 <span class="break-all font-mono text-gray-900">{{ detailData.skill_token }}</span>
+                <span class="text-gray-500">技能集合</span>
+                <div class="space-y-1" data-testid="sandbox-detail-skills">
+                  <div v-if="detailData.skills_enumerable === false" class="text-gray-500">
+                    不可枚举：该实例没有逐技能挂载（回退单目录打包），只能通过令牌判断集合是否变化。
+                  </div>
+                  <div v-else-if="!detailData.skill_ids || detailData.skill_ids.length === 0" class="text-gray-500">
+                    无公共技能（noskills）
+                  </div>
+                  <div v-else class="space-y-1">
+                    <div class="text-gray-500">共 {{ detailData.skill_count ?? detailData.skill_ids.length }} 个公共技能（与令牌同源）</div>
+                    <div class="flex max-h-40 flex-wrap gap-1 overflow-auto">
+                      <span
+                        v-for="sid in detailData.skill_ids"
+                        :key="sid"
+                        class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700"
+                      >{{ sid }}</span>
+                    </div>
+                  </div>
+                  <div v-if="detailData.personal_skills_mounted" class="text-[11px] text-gray-400">
+                    个人技能：整目录只读实时挂载（/workspace/personal-skills），增删不改令牌
+                  </div>
+                </div>
                 <span class="text-gray-500">镜像</span>
                 <span class="break-all font-mono text-gray-900">{{ detailData.image || '—' }}</span>
                 <template v-if="!isK8s">
