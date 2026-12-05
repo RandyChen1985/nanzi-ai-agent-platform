@@ -513,28 +513,135 @@ def _skill_matches_keyword(item: dict, needle: str) -> bool:
     return needle in haystack
 
 
+def _current_agent_skill_allowlist() -> Optional[set[str]]:
+    """当前智能体的技能白名单；``None`` 表示没开自定义（不限制）。
+
+    用途有限，刻意只覆盖两类写操作：
+    * ``write_skill_file`` 改**平台技能**（共享资产，受限智能体不该动白名单外的公共技能）；
+    * ``import_skill_from_sandbox`` **整份替换**已存在的技能（不可逆，且源可以是沙箱里能
+      枚举到的任意技能目录）。
+
+    个人技能的单文件写入放行：``create_skills`` 刚建好的技能必然不在白名单里，若连它都拦，
+    "建技能 + 追加脚本"这条标准流程会在所有开了白名单的智能体里断掉。个人技能被误改的风险
+    与「沙箱里能翻到技能目录」同级，属于已确认保留的残余。
+    """
+    try:
+        from app.core.context import get_current_agent_context
+
+        ctx = get_current_agent_context()
+    except Exception:  # noqa: BLE001 - 上下文不可得时不收紧，保持原行为
+        return None
+    if not ctx or not bool(getattr(ctx, "skills_custom", False)):
+        return None
+    return {
+        str(item).strip()
+        for item in (getattr(ctx, "skills", None) or [])
+        if str(item).strip()
+    }
+
+
+def _skill_allowlist_write_denial(skill_id: str, *, action: str) -> Optional[str]:
+    """白名单外技能的写操作拒绝文案；允许时返回 None。"""
+    allowlist = _current_agent_skill_allowlist()
+    if allowlist is None or skill_id in allowlist:
+        return None
+    return (
+        f"错误：技能 {skill_id} 不在当前智能体的技能白名单内，不能{action}。"
+        "白名单对读写是同口径的——能改就该能读，否则等于绕过该智能体的技能边界。"
+        "需要维护这个技能，请让管理员把它加入该智能体的技能配置，或换一个能使用它的智能体。"
+    )
+
+
+def _collect_unavailable_skill_entries(
+    *,
+    user_info,
+    skills_custom: bool,
+    forbidden_skill_ids,
+    visible_entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """补出「用户名下存在、但当前智能体不可用」的技能（只用于回答「我有哪些技能」）。
+
+    为什么需要：默认清单只含本智能体当前能用的技能。用户问「我有哪些技能」时，模型拿不到
+    那些被白名单挡掉的条目，只能回答「你没有」，而事实是「你有，只是这个智能体没开」——
+    用户会以为技能被删了。
+
+    口径：全量清单走 ``list_skill_metas(user_info=...)``（不带白名单与禁用过滤），
+    再排除已经在可用清单里的 id，剩下按优先级判定原因：
+    停用 → 权限禁用（仅公共技能）→ 不在智能体白名单 → 其它过滤。
+
+    这些条目**不能**被 read_skill_instruction 读取，所以返回值里的 available=false 必须
+    连同 note 一起给模型，避免它拿这份清单去执行。
+    """
+    from app.services.ai.skill_resolver import list_skill_metas
+
+    taken = {str(item.get("id") or "") for item in visible_entries}
+    forbidden = {str(s).strip() for s in (forbidden_skill_ids or set()) if str(s).strip()}
+    extras: list[dict[str, Any]] = []
+    try:
+        all_metas = list_skill_metas(user_info=user_info)
+    except Exception as exc:  # noqa: BLE001 - 附带信息拿不到不能影响主清单
+        logger.debug("[Skills] failed to collect unavailable skills: %s", exc)
+        return extras
+
+    for meta in all_metas:
+        skill_id = str(meta.get("id") or "")
+        if not skill_id or skill_id in taken:
+            continue
+        scope = meta.get("scope") or "global"
+        is_personal = scope == "personal"
+        if not is_skill_enabled(meta):
+            reason = "disabled"
+        elif not is_personal and skill_id in forbidden:
+            reason = "forbidden"
+        elif skills_custom:
+            reason = "not_in_allowlist"
+        else:
+            reason = "filtered"
+        extras.append(
+            {
+                "id": skill_id,
+                "name": meta.get("name") or skill_id,
+                "description": meta.get("description") or "",
+                "scope": scope,
+                "available": False,
+                "unavailable_reason": reason,
+            }
+        )
+        taken.add(skill_id)
+    return extras
+
+
 @tool
 async def list_available_skills(
     keyword: Optional[str] = None,
     limit: Optional[int] = _SKILL_LIST_LIMIT_DEFAULT,
+    include_unavailable_skills: bool = False,
 ) -> str:
     """列出当前会话可用的技能摘要（已启用），供智能体按 id/描述判断是否需要读取具体技能。
 
     返回 JSON 对象：`{"total": N, "returned": M, "truncated": bool, "skills": [...]}`，
-    每个技能含 id / name / description / scope。
+    每个技能含 id / name / description / scope / available。
     - `total` 是当前会话可见技能总数，`returned` 是本次实际返回条数。
     - `truncated=true` 表示还有未展示的技能（`note` 会说明有多少条）。此时**必须**用
       `keyword` 收窄或调大 `limit` 再查一次，**不能**因为这次没看到某个技能就断言它不存在。
     - 清单较长时优先用 `keyword` 定位（匹配 id / 名称 / 描述，不区分大小写）。
 
     规则与运行时一致：未自定义时=全部已启用公共技能+当前用户个人技能；
-    自定义开启时=智能体勾选的公共技能+当前用户个人技能；
+    自定义开启时=**白名单内的技能**（公共与个人都在名单里，个人技能没有豁免）；
     两种情况都还要再扣掉权限侧禁用（forbidden_skills）的公共技能。
     只返回技能 ID、名称、描述与 scope，不读取完整 SKILL.md。
+
+    **用户问「我有哪些技能」时用 `include_unavailable_skills=True`**：默认清单只含本智能体
+    当前能用的技能，用户名下存在、但这个智能体没启用的技能不会出现。那样模型只能回答
+    「你没有这个技能」，而事实是「你有，只是本智能体没开」——用户会以为技能丢了。
+    打开后这些技能也会返回，带 `available: false` 与 `unavailable_reason`
+    （`not_in_allowlist` / `disabled` / `forbidden`），据此回答才准确。
+    日常挑选技能执行时不要打开：那份清单里的技能**不能**用 read_skill_instruction 读取。
 
     Args:
         keyword: 可选。按技能 id / 名称 / 描述模糊匹配（不区分大小写），用于在长清单里定位。
         limit: 可选。本次最多返回多少条，默认 50，最大 200。
+        include_unavailable_skills: 可选。是否附带「本智能体未启用」的技能（默认 False）。
     """
     try:
         from app.core.context import get_current_agent_context
@@ -555,7 +662,7 @@ async def list_available_skills(
         metas = list_skill_metas(
             user_info=user_info,
             skills_custom=skills_custom,
-            allowed_global_skills=allowed if skills_custom else None,
+            allowed_skill_ids=allowed if skills_custom else None,
             excluded_skill_ids=forbidden_skill_ids,
         )
         lineage = await load_user_published_skill_lineage_safe(user_info)
@@ -573,6 +680,7 @@ async def list_available_skills(
                 "name": meta.get("name") or skill_id,
                 "description": meta.get("description") or "",
                 "scope": scope,
+                "available": True,
             }
             if scope == "personal":
                 pub_info = personal_to_platform.get(skill_id)
@@ -588,11 +696,28 @@ async def list_available_skills(
                         entry["publication_version"] = src_info["publication_version"]
             visible.append(entry)
 
+        # 用户问「我有哪些技能」时，默认清单答不全：它只含本智能体当前能用的。
+        # 这里补出「存在但这个智能体没开」的那部分，让模型能区分「你没有」与「本智能体没启用」。
+        if include_unavailable_skills:
+            visible.extend(
+                _collect_unavailable_skill_entries(
+                    user_info=user_info,
+                    skills_custom=skills_custom,
+                    forbidden_skill_ids=forbidden_skill_ids,
+                    visible_entries=visible,
+                )
+            )
+
         needle = str(keyword or "").strip().lower()
         page_size = _coerce_skill_list_limit(limit)
         matched = [item for item in visible if _skill_matches_keyword(item, needle)]
-        # 个人技能排在同源平台技能之前，降低模型默认误选旧版平台副本的概率
-        matched.sort(key=lambda item: 0 if item.get("scope") == "personal" else 1)
+        # 可用项优先；可用项里个人技能排在同源平台技能之前，降低模型默认误选旧版平台副本的概率
+        matched.sort(
+            key=lambda item: (
+                0 if item.get("available", True) else 1,
+                0 if item.get("scope") == "personal" else 1,
+            )
+        )
         page = matched[:page_size]
 
         page_personal_ids = {
@@ -625,6 +750,14 @@ async def list_available_skills(
                 f"没有技能匹配 keyword={needle!r}；可去掉 keyword 查看全部技能。"
                 if needle
                 else "当前会话没有可见技能。"
+            )
+        unavailable_count = sum(1 for item in matched if not item.get("available", True))
+        if unavailable_count:
+            notes.append(
+                f"其中 {unavailable_count} 个技能当前智能体不可用（available=false，"
+                "原因见 unavailable_reason；该计数按全部匹配项统计，截断时可能未在本次列表展示）。"
+                "它们只用于回答「我有哪些技能」，"
+                "**不能**用 read_skill_instruction 读取；执行任务请只用 available=true 的技能。"
             )
         if has_sibling_pair:
             notes.append(
@@ -686,6 +819,10 @@ def _describe_skill_lookup_failure(
     "该技能被移出范围了"，据此向用户报告一个不存在的问题。这四种原因的处理动作
     完全不同（改 id / 找管理员启用 / 调整智能体白名单 / 联系管理员解禁），必须分开说。
 
+    白名单是**硬边界**：个人技能不在白名单里同样走「不在白名单」这一支，文案里会明确
+    说明「个人技能同样受白名单约束」——否则模型会以为这是个 bug 反复重试，或者转身去
+    报告"平台故障"。
+
     候选建议**只能**从当前会话可见且已启用的技能里挑，绝不把被权限禁用、已停用或
     不在白名单里的技能 id 当候选暴露给模型；已明确判定为停用/禁用/白名单外时，
     也不再追加「不代表已被禁用，请重试」这类自相矛盾的提示。
@@ -714,11 +851,21 @@ def _describe_skill_lookup_failure(
                 f"技能 {skill_id} 在公共技能库里存在，但被权限规则禁用（forbidden_skills），"
                 "当前用户不可读。需要解禁请让管理员调整权限。"
             )
-        elif not is_personal and skills_custom:
+        elif skills_custom:
+            # 白名单是硬边界：个人技能也要在名单里。这里把「能用什么」直接给出来——
+            # 只报一句"没权限"，模型只能反复重试或猜；给出可用清单它才能自己改道。
+            available = [str(item) for item in (visible_skill_ids or []) if str(item)]
+            available_hint = (
+                f"该智能体当前允许使用的技能：{'、'.join(available[:6])}"
+                + (f" 等 {len(available)} 个" if len(available) > 6 else "")
+                if available
+                else "该智能体当前没有允许使用的技能"
+            )
             reason = (
-                f"技能 {skill_id} 是公共技能，但当前智能体开启了「自定义技能」，"
-                "而它的白名单里没有这个技能。请改用白名单内的技能，或让管理员把该智能体"
-                "的技能配置改回全部可用。"
+                f"技能 {skill_id} 是{'个人技能' if is_personal else '公共技能'}，"
+                "但不在当前智能体的技能白名单内（该智能体开启了「自定义技能」），因此不可读。"
+                f"{available_hint}。个人技能同样受白名单约束；"
+                "需要使用请让管理员把该技能加入这个智能体的技能配置，或换到允许使用它的智能体里执行。"
             )
         else:
             reason = f"技能 {skill_id} 当前不可读（可见性过滤后未命中）。"
@@ -744,8 +891,9 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
     读取技能指令与技能包内资源。调用前应先使用 list_available_skills 确认技能存在且适用。
     不传 path：读取该技能 SKILL.md 全文，并附上技能包内其他资源文件清单（references/、scripts/ 等）。
     传 path：读取技能包内的单个资源文件，如 path="references/calc-rules.md"、"scripts/run.py"。
-    仅允许读取当前会话可见技能（含自定义白名单过滤后的公共技能与个人技能），
-    被权限侧禁用（forbidden_skills）的公共技能一律拒绝；path 不可越出该技能目录。
+    仅允许读取当前会话可见技能：智能体开启「自定义技能」时，**公共技能与个人技能都必须
+    出现在白名单里**（个人技能不再有豁免）；被权限侧禁用（forbidden_skills）的公共技能
+    一律拒绝；path 不可越出该技能目录。
 
     Args:
         skill_id: 技能唯一 ID，仅允许英文、数字、中划线及下划线。
@@ -767,7 +915,7 @@ async def read_skill_instruction(skill_id: str, path: Optional[str] = None) -> s
         metas = list_skill_metas(
             user_info=user_info,
             skills_custom=skills_custom,
-            allowed_global_skills=allowed if skills_custom else None,
+            allowed_skill_ids=allowed if skills_custom else None,
             excluded_skill_ids=forbidden_skill_ids,
         )
         matched = next(
@@ -1595,6 +1743,14 @@ def create_skills(
                 )
             )
 
+        # overwrite=true 整份替换**已有的平台技能** = 改写共享资产，与 write_skill_file 同口径。
+        # 少了这一条，create_skills 就是绕过白名单写侧边界的后门：受限智能体照样能把白名单外
+        # 的公共技能正文整份换掉，且返回「创建成功」，比直接 write_skill_file 更隐蔽。
+        if already_exists and resolved_scope == "global":
+            denial = _skill_allowlist_write_denial(skill_id, action="整份替换它")
+            if denial:
+                return denial
+
         os.makedirs(skill_path, exist_ok=True)
 
         # 写入物理磁盘
@@ -1791,6 +1947,15 @@ def write_skill_file(
             skill_dir, resolved_scope = _resolve_skill_dir_for_asset(skill_id, scope, user_info)
         except ValueError as exc:
             return f"错误：{exc}"
+
+        # 只拦**平台技能**：平台技能是共享资产，受限智能体不该借工具去改白名单外的公共技能。
+        # 个人技能放行——否则 create_skills 刚建好的新技能（此时必然不在白名单里）就写不进
+        # 资源文件，"建技能并附上脚本"这条标准流程会在开了白名单的智能体里直接断掉。
+        # 个人技能被误改的风险与「沙箱里能翻到技能目录」同级，属于已确认保留的残余。
+        if str(resolved_scope or "").strip().lower() == "global":
+            denial = _skill_allowlist_write_denial(skill_id, action="修改它的文件")
+            if denial:
+                return denial
 
         target_path = os.path.abspath(
             os.path.join(skill_dir, *relative_path.split("/"))
@@ -2168,6 +2333,13 @@ def import_skill_from_sandbox(
                     existing_dir = (
                         candidate_target if os.path.isdir(candidate_target) else None
                     )
+                if not existing_dir:
+                    # 解析器可能因布局原因漏判，实际目录存在时同样要按「已存在」对待，
+                    # 否则 overwrite 会把一个白名单外的技能整份替换掉却不经过任何判定
+                    fallback_target = os.path.join(target_root, safe_id)
+                    if os.path.isdir(fallback_target):
+                        existing_dir = fallback_target
+
                 if existing_dir and not overwrite:
                     skipped.append(
                         {
@@ -2177,6 +2349,15 @@ def import_skill_from_sandbox(
                         }
                     )
                     continue
+                # 整份替换已存在的技能 = 改写它，必须与读取同口径；
+                # 导入全新 id 不受限（新技能天然不在白名单里，创建后才谈得上启用）
+                if existing_dir:
+                    denial = _skill_allowlist_write_denial(safe_id, action="整份替换它")
+                    if denial:
+                        failed.append(
+                            {"skill_id": safe_id, "reason": denial.replace("错误：", "", 1)}
+                        )
+                        continue
 
                 current_files, current_bytes = (
                     _skill_dir_usage(existing_dir) if existing_dir else (0, 0)

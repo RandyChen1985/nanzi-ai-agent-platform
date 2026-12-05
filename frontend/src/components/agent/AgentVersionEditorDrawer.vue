@@ -26,7 +26,17 @@ import { selectableLlmModels } from '../../utils/modelSelect';
 
 type VersionConfigStep = 'agent' | 'model' | 'tools' | 'prompt' | 'welcome' | 'review';
 type ToolGroup = { label: string; icon: string; tools: any[] };
-type SkillItem = { id: string; name?: string; description?: string; enabled?: string | boolean; path?: string };
+type SkillItem = {
+  id: string;
+  name?: string;
+  description?: string;
+  enabled?: string | boolean;
+  path?: string;
+  /** `global` 平台技能 / `personal` 当前用户的个人技能 */
+  scope?: string;
+  /** 个人技能与平台技能同名时为 true：勾它实际跑的是个人版（运行时「个人覆盖公共」） */
+  overrides_platform?: boolean;
+};
 
 const props = withDefaults(defineProps<{
   show: boolean;
@@ -67,7 +77,10 @@ const props = withDefaults(defineProps<{
   filteredGroupedTools: ToolGroup[];
   filteredGroupedMcpTools: Record<string, any[]>;
   filteredEnabledSkills: SkillItem[];
-  enabledGlobalSkillsCount: number;
+  /** 可选技能总数（平台 + 个人，同名已去重） */
+  enabledSkillsCount: number;
+  /** 已勾选、但当前候选里已不存在的技能数（技能被删/改名后白名单残留的幽灵 id） */
+  missingSelectedSkillsCount: number;
   allAvailableToolsCount: number;
   mcpToolsCount: number;
   isToolSelected: (name: string) => boolean;
@@ -130,6 +143,8 @@ const emit = defineEmits<{
   'update:versionConfigStep': [value: VersionConfigStep];
   toggleTool: [name: string];
   toggleSkill: [skillId: string];
+  /** 整组全选 / 取消：scope 区分公共与个人 */
+  toggleSkillGroup: [scope: string, select: boolean];
   setSkillsCustom: [enabled: boolean];
   toggleSelectAllMcp: [serverName: string, tools: any[]];
   toggleSelectAllStatic: [label: string];
@@ -165,6 +180,58 @@ const isSearching = computed(() => props.toolSearchQuery.trim().length > 0);
 // 「已选」同理会把每个分组收窄成只剩一两个工具，折叠着等于看不到东西，
 // 所以两种过滤态都强制展开，且都不写回折叠集合。
 const isFiltering = computed(() => isSearching.value || props.onlySelectedTools);
+
+/**
+ * 技能候选按来源分组：个人技能排在前面。
+ *
+ * 白名单是硬边界——智能体开启「自定义技能」后，个人技能也必须被勾上才可用。如果候选里
+ * 只有平台技能，用户自己的技能就永远选不到，等于被无声挡在门外。同名时后端只返回一条
+ * （个人覆盖公共），并用 overrides_platform 标出来。
+ */
+const skillGroups = computed(() => {
+  const personal: SkillItem[] = [];
+  const global: SkillItem[] = [];
+  for (const skill of props.filteredEnabledSkills || []) {
+    if (skill.scope === 'personal') personal.push(skill);
+    else global.push(skill);
+  }
+  return [
+    { scope: 'personal' as const, title: '我的技能', items: personal },
+    { scope: 'global' as const, title: '平台技能', items: global },
+  ]
+    .filter((bucket) => bucket.items.length > 0)
+    .map((bucket) => ({
+      ...bucket,
+      allSelected: bucket.items.every((skill) => props.isSkillSelected(skill.id)),
+    }));
+});
+
+/** 技能来源页签：我的技能 / 平台技能 */
+const activeSkillScope = ref<'personal' | 'global'>('personal');
+
+const skillScopeTabs = computed(() =>
+  skillGroups.value.map((group) => ({
+    scope: group.scope,
+    title: group.title,
+    items: group.items,
+    count: group.items.length,
+    allSelected: group.allSelected,
+  }))
+);
+
+/**
+ * 当前页签。
+ *
+ * 用「找不到就回落到第一个」而不是 watch 纠正：搜索把某个页签过滤空、或用户还没勾过
+ * 个人技能时，页签会消失；这时强行渲染一个空网格不如自动回落到另一个，用户不会看到
+ * 「明明有技能却一片空白」。
+ */
+const activeSkillTab = computed(() => {
+  const tabs = skillScopeTabs.value;
+  const hit = tabs.find((tab) => tab.scope === activeSkillScope.value);
+  if (hit) return hit;
+  return tabs[0] ?? { scope: 'global' as const, title: '平台技能', items: [] as SkillItem[], count: 0, allSelected: false };
+});
 
 /**
  * 过滤后列表为空时的提示。
@@ -1446,7 +1513,7 @@ const externalCreationMissingFields = computed(() => {
                   @click="emit('update:toolTab', 'skills')"
                   class="px-3 py-1.5 rounded-md transition-all font-medium"
                   :class="toolTab === 'skills' ? 'bg-white shadow-sm text-primary' : 'text-gray-400'"
-                >Skills ({{ versionForm.skills_custom ? selectedSkillsCount : enabledGlobalSkillsCount }}/{{ enabledGlobalSkillsCount }})</button>
+                >Skills ({{ versionForm.skills_custom ? selectedSkillsCount : enabledSkillsCount }}/{{ enabledSkillsCount }})</button>
               </div>
             </div>
 
@@ -1795,7 +1862,8 @@ const externalCreationMissingFields = computed(() => {
                 <div class="min-w-0">
                   <div class="text-sm font-bold text-gray-800">自定义 Skills</div>
                   <p class="text-[11px] text-gray-500 mt-1 leading-relaxed">
-                    关闭时加载全部已启用公共技能 + 当前用户个人技能。开启后仅从公共技能中勾选；运行时仍会附带当前用户个人技能。
+                    关闭时加载全部已启用平台技能 + 当前用户个人技能。开启后<b>只</b>加载下面勾选的技能——
+                    平台与个人都在这里选，个人技能没有豁免。
                   </p>
                 </div>
                 <button
@@ -1818,47 +1886,84 @@ const externalCreationMissingFields = computed(() => {
               </div>
 
               <div v-if="!versionForm.skills_custom" class="p-10 text-center text-gray-400 text-sm border border-dashed border-gray-200 rounded-xl">
-                当前使用默认策略：全部已启用公共 Skills + 个人 Skills
+                当前使用默认策略：全部已启用平台 Skills + 个人 Skills
               </div>
               <template v-else>
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full">
-                    已选 {{ selectedSkillsCount }}/{{ enabledGlobalSkillsCount }} 个公共技能
+                    已选 {{ selectedSkillsCount }}/{{ enabledSkillsCount }} 个技能
                   </span>
-                  <span class="text-[10px] text-amber-600" v-if="selectedSkillsCount === 0">至少选择 1 个公共技能</span>
+                  <span class="text-[10px] text-amber-600" v-if="selectedSkillsCount === 0">至少选择 1 个技能</span>
+                  <span
+                    v-else-if="missingSelectedSkillsCount > 0"
+                    class="text-[10px] text-amber-600"
+                    title="这些技能已被删除或改名，勾选记录还留在白名单里"
+                  >其中 {{ missingSelectedSkillsCount }} 个已选技能已不存在</span>
                 </div>
-                <div v-if="enabledGlobalSkillsCount === 0" class="p-12 text-center text-gray-400 text-sm">
-                  暂无已启用的公共技能，请前往技能工作台启用。
+                <div v-if="enabledSkillsCount === 0" class="p-12 text-center text-gray-400 text-sm">
+                  暂无可选技能：平台技能库里没有已启用的技能，你的个人技能也是空的。
                 </div>
                 <div v-else-if="isFiltering && !filteredEnabledSkills.length" class="p-12 text-center text-sm text-gray-400">
                   {{ filterEmptyHint('Skills') }}
                 </div>
-                <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div
-                    v-for="skill in filteredEnabledSkills"
-                    :key="skill.id"
-                    @click="emit('toggleSkill', skill.id)"
-                    class="tool-card"
-                    :class="[
-                      isSkillSelected(skill.id) ? 'tool-card--selected' : '',
-                      !canEditVersion ? 'opacity-90 cursor-default' : 'cursor-pointer'
-                    ]"
-                  >
-                    <div class="tool-checkbox" :class="isSkillSelected(skill.id) ? 'tool-checkbox--on' : ''">
-                      <svg v-if="isSkillSelected(skill.id)" class="w-2.5 h-2.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="4" d="M5 13l4 4L19 7" />
-                      </svg>
-                    </div>
-                    <div class="flex-1 min-w-0">
-                      <div class="text-[11px] font-bold font-mono text-gray-800 flex items-center gap-1 flex-wrap">
-                        {{ skill.name || skill.id }}
-                        <span class="text-[9px] bg-emerald-50 text-emerald-600 px-1 rounded font-sans font-normal">公共</span>
+                <template v-else>
+                  <!-- 来源页签：我的技能 / 平台技能。白名单是硬边界，个人技能必须能在这里勾上 -->
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <button
+                      v-for="tab in skillScopeTabs"
+                      :key="tab.scope"
+                      type="button"
+                      class="text-[11px] px-2.5 py-1 rounded-full border transition-colors"
+                      :class="activeSkillTab.scope === tab.scope
+                        ? 'bg-primary text-white border-primary'
+                        : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700'"
+                      @click="activeSkillScope = tab.scope"
+                    >{{ tab.title }} <span class="opacity-70">{{ tab.count }}</span></button>
+                    <button
+                      type="button"
+                      class="ml-auto text-[10px] text-primary hover:underline disabled:text-gray-300 disabled:no-underline"
+                      :disabled="!canEditVersion"
+                      @click="emit('toggleSkillGroup', activeSkillTab.scope, !activeSkillTab.allSelected)"
+                    >{{ activeSkillTab.allSelected ? '取消全选' : '全选本组' }}</button>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div
+                      v-for="skill in activeSkillTab.items"
+                      :key="skill.id"
+                      @click="emit('toggleSkill', skill.id)"
+                      class="tool-card"
+                      :class="[
+                        isSkillSelected(skill.id) ? 'tool-card--selected' : '',
+                        !canEditVersion ? 'opacity-90 cursor-default' : 'cursor-pointer'
+                      ]"
+                    >
+                      <div class="tool-checkbox" :class="isSkillSelected(skill.id) ? 'tool-checkbox--on' : ''">
+                        <svg v-if="isSkillSelected(skill.id)" class="w-2.5 h-2.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="4" d="M5 13l4 4L19 7" />
+                        </svg>
                       </div>
-                      <div class="text-[10px] text-gray-400 mt-0.5 font-mono">{{ skill.id }}</div>
-                      <div class="text-[10px] text-gray-400 mt-0.5 line-clamp-2">{{ skill.description || '暂无描述' }}</div>
+                      <div class="flex-1 min-w-0">
+                        <div class="text-[11px] font-bold font-mono text-gray-800 flex items-center gap-1 flex-wrap">
+                          {{ skill.name || skill.id }}
+                          <span
+                            class="text-[9px] px-1 rounded font-sans font-normal"
+                            :class="skill.scope === 'personal'
+                              ? 'bg-blue-50 text-blue-600'
+                              : 'bg-emerald-50 text-emerald-600'"
+                          >{{ skill.scope === 'personal' ? '个人' : '平台' }}</span>
+                        </div>
+                        <div class="text-[10px] text-gray-400 mt-0.5 font-mono flex items-center gap-1 flex-wrap">
+                          <span>{{ skill.id }}</span>
+                          <!-- 同名时个人版覆盖平台版：勾它跑的是个人那一版，必须说清楚 -->
+                          <span v-if="skill.overrides_platform" class="text-[9px] text-amber-600 bg-amber-50 px-1 rounded font-sans">
+                            覆盖同名平台
+                          </span>
+                        </div>
+                        <div class="text-[10px] text-gray-400 mt-0.5 line-clamp-2">{{ skill.description || '暂无描述' }}</div>
+                      </div>
                     </div>
                   </div>
-                </div>
+                </template>
               </template>
             </div>
           </div>
@@ -1961,7 +2066,7 @@ const externalCreationMissingFields = computed(() => {
               <div class="summary-card">
                 <div class="text-[10px] text-gray-400 uppercase font-bold mb-1">Skills</div>
                 <div class="text-sm font-semibold text-gray-800">
-                  {{ versionForm.skills_custom ? `自定义 ${selectedSkillsCount}/${enabledGlobalSkillsCount}` : '全部公共 + 个人' }}
+                  {{ versionForm.skills_custom ? `自定义 ${selectedSkillsCount}/${enabledSkillsCount}` : '全部平台 + 个人' }}
                 </div>
               </div>
               <div class="summary-card">

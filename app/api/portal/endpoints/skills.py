@@ -381,12 +381,88 @@ async def _resolve_platform_publishers(
     return publishers
 
 
+def _merge_personal_skill_candidates(
+    platform_items: List[Dict[str, Any]],
+    user: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """把当前用户的个人技能并入技能候选（智能体技能配置面板专用）。
+
+    为什么需要它：智能体开启「自定义技能」后，白名单是**硬边界**——个人技能也必须出现在
+    名单里才能被该智能体使用。如果候选列表只有平台技能，管理员就永远选不到个人技能，
+    用户的个人技能会被无声地挡在门外。
+
+    合并规则与运行时保持一致：**同名时个人版覆盖公共版**，同一个 id 只返回一条，
+    并标 ``overrides_platform`` 让面板说明「勾它跑的是我的这一版」。所以面板不需要
+    （也无法）表达「只要公共版不要个人版」。
+
+    个人技能的 ``forbidden`` 恒为 False：``forbidden_skills`` 是平台技能的权限项，
+    个人技能属于用户自己的资产，不在其作用范围（与 policy 侧口径一致）。
+
+    这里刻意不吞异常静默：拿不到个人技能目录只意味着「这次没有个人候选」，
+    记 warning 即可，不能让整个技能列表 500——那会让配置面板彻底打不开。
+    """
+    try:
+        from app.services.ai.skill_resolver import (
+            SCOPE_PERSONAL,
+            get_user_personal_skills_dir,
+            scan_skill_dir_cached,
+        )
+
+        personal_dir = get_user_personal_skills_dir(user)
+        if not personal_dir or not os.path.isdir(personal_dir):
+            return platform_items
+
+        platform_ids = {str(item.get("id") or "") for item in platform_items}
+        personal_items: List[Dict[str, Any]] = []
+        for meta in scan_skill_dir_cached(personal_dir, SCOPE_PERSONAL, allow_seed=True):
+            skill_id = str(meta.get("id") or "").strip()
+            if not skill_id:
+                continue
+            personal_items.append(
+                {
+                    "id": skill_id,
+                    "name": meta.get("name") or skill_id,
+                    "description": meta.get("description") or "暂无技能描述",
+                    # enabled 保持 frontmatter 原生形态（字符串），
+                    # 判定统一走 is_skill_enabled，不在这里另造一套布尔口径
+                    "enabled": meta.get("enabled", "true"),
+                    "modified_at": meta.get("modified_at"),
+                    "scope": SCOPE_PERSONAL,
+                    "overrides_platform": skill_id in platform_ids,
+                    "forbidden": False,
+                    "publication_id": None,
+                    "publisher": None,
+                }
+            )
+        if not personal_items:
+            return platform_items
+
+        personal_ids = {item["id"] for item in personal_items}
+        # 个人版覆盖同名公共版：candidates 里同一个 id 只能出现一次，
+        # 否则管理员会以为可以「勾公共版不勾个人版」——运行时做不到这件事。
+        merged = [
+            item for item in platform_items if str(item.get("id") or "") not in personal_ids
+        ]
+        merged.extend(personal_items)
+        return merged
+    except Exception as exc:  # noqa: BLE001 - 个人候选缺失不该让面板打不开
+        logger.warning("[Skills] Failed to merge personal skill candidates: %s", exc)
+        return platform_items
+
+
 @router.get("", response_model=Dict[str, Any])
 async def list_skills(
     user: Dict = Depends(require_api_key),
     agent_id: Optional[str] = Query(
         None,
         description="会话所属智能体；传入后 forbidden 标记并入该智能体的智能体级禁用",
+    ),
+    include_personal: bool = Query(
+        False,
+        description=(
+            "并入当前用户的个人技能（智能体技能配置面板用）。"
+            "同名时个人版覆盖公共版，同一个 id 只返回一条，并标 overrides_platform"
+        ),
     ),
     session: AsyncSession = Depends(get_db_session),
 ):
@@ -439,6 +515,11 @@ async def list_skills(
         # publication_id 单独给：管理员的「发布历史」要按谱系 ID 查，平台技能 ID 不能替代
         item["publication_id"] = info["publication_id"] if info else None
         item["publisher"] = {"user_id": info["user_id"], "name": info["name"]} if info else None
+        item["scope"] = "global"
+        item["overrides_platform"] = False
+
+    if include_personal:
+        skills_list = _merge_personal_skill_candidates(skills_list, user)
 
     return {"status": "success", "data": skills_list}
 

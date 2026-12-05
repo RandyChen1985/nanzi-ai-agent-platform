@@ -218,7 +218,8 @@ async def test_mounted_and_scoped_skills_respect_skills_custom_allowlist(tmp_pat
 
     joined = "\n".join(injections)
     assert "allowed-pub" in joined
-    assert "my-personal" in joined
+    # 白名单是硬边界：白名单里的个人技能挂载项同样被丢弃（旧契约断言 "my-personal" in joined）
+    assert "my-personal" not in joined
     assert "blocked-pub" not in joined
 
 

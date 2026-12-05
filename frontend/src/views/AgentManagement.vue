@@ -2663,9 +2663,25 @@ const selectedToolsCount = computed(() => {
   return others + (hasDelegation ? 1 : 0);
 });
 const selectedSkillsCount = computed(() => versionForm.value.skills?.length ?? 0);
-const enabledGlobalSkills = computed(() =>
+/** 可选技能（平台 + 个人，同名已由后端去重为一条） */
+const enabledSkills = computed(() =>
   availableSkills.value.filter((s) => isSkillEnabled(s.enabled))
 );
+
+/**
+ * 已勾选但已不存在的技能数。
+ *
+ * 白名单存的是 id；技能被删除或改名后，id 会留在白名单里变成幽灵项。个人技能用户可以随时
+ * 删，所以「已选 3 / 可选 1」这种自相矛盾的显示会越来越常见——单独提示一行，别让人以为
+ * 计数坏了。候选还没加载完（enabledSkills 为空）时不报，避免把整个白名单误判成幽灵项。
+ */
+const missingSelectedSkillsCount = computed(() => {
+  // 用「全部候选」而不是「已启用候选」判断：技能只是被停用时它仍然存在，
+  // 拿 enabledSkills 比会把停用说成「已不存在」，把人骗去找不存在的删除记录。
+  if (!availableSkills.value.length) return 0;
+  const known = new Set(availableSkills.value.map((s) => String(s.id || '')));
+  return (versionForm.value.skills || []).filter((id) => !known.has(String(id))).length;
+});
 const selectedStaticToolsCount = computed(() =>
   displayAvailableTools.value.filter((t) => isToolSelected(t.name)).length
 );
@@ -2848,7 +2864,7 @@ const filteredGroupedMcpTools = computed(() => {
 const filteredEnabledSkills = computed(() => {
   const q = toolSearchQuery.value.trim().toLowerCase();
   const onlySelected = onlySelectedTools.value;
-  return enabledGlobalSkills.value.filter(
+  return enabledSkills.value.filter(
     (skill) =>
       (!onlySelected || isSkillSelected(skill.id)) &&
       (!q ||
@@ -3117,7 +3133,9 @@ const fetchTools = async () => {
     }
 
     try {
-      const skillsRes = await axios.get('/api/portal/skills');
+      // include_personal：智能体白名单是硬边界，个人技能必须能在这里勾选到，
+      // 否则用户自己的技能会被无声挡在该智能体之外
+      const skillsRes = await axios.get('/api/portal/skills', { params: { include_personal: true } });
       availableSkills.value = Array.isArray(skillsRes.data) ? skillsRes.data : (skillsRes.data.data || []);
     } catch (e) {
       console.warn("Skills not loaded");
@@ -4396,7 +4414,7 @@ const saveVersion = async () => {
   }
 
   if (versionForm.value.skills_custom && !(versionForm.value.skills?.length)) {
-    showToast("自定义 Skills 开启时至少选择一个公共技能", "warning");
+    showToast("自定义 Skills 开启时至少选择一个技能（公共或个人的都算）", "warning");
     versionConfigStep.value = 'tools';
     toolTab.value = 'skills';
     return;
@@ -4706,6 +4724,26 @@ const toggleSkill = (skillId: string) => {
     skills.push(skillId);
   }
   versionForm.value.skills = skills;
+};
+
+/**
+ * 整组全选 / 取消（公共技能组、个人技能组各一个入口）。
+ *
+ * 只动本组的 id：白名单是硬边界，用户要的是「这一组全要」而不是「全选所有技能」。
+ */
+const toggleSkillGroup = (scope: string, select: boolean) => {
+  if (!canEditVersion.value || !versionForm.value.skills_custom) return;
+  const ids = enabledSkills.value
+    .filter((skill) => (skill.scope === 'personal' ? 'personal' : 'global') === scope)
+    .map((skill) => String(skill.id || ''))
+    .filter(Boolean);
+  if (!ids.length) return;
+  const next = new Set(versionForm.value.skills || []);
+  for (const id of ids) {
+    if (select) next.add(id);
+    else next.delete(id);
+  }
+  versionForm.value.skills = [...next];
 };
 
 const isSkillSelected = (skillId: string) => {
@@ -6838,7 +6876,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
               </span>
               <span
                 class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] bg-gray-100 text-gray-600"
-                :title="agent.skills_custom ? `已自定义 ${agent.skill_count ?? 0} 个技能` : `使用全部公共技能（${agent.skill_count ?? 0} 个，另含个人技能）`"
+                :title="agent.skills_custom ? `已自定义 ${agent.skill_count ?? 0} 个技能` : `使用全部平台技能（${agent.skill_count ?? 0} 个，另含个人技能）`"
               >
                 <span class="font-normal text-gray-400">技能</span>
                 <span class="tabular-nums font-medium">{{ formatSkillCountLabel(agent) }}</span>
@@ -8361,7 +8399,8 @@ const formatSkillCountLabel = (agent: AIAgent) => {
       :filtered-grouped-tools="filteredGroupedTools"
       :filtered-grouped-mcp-tools="filteredGroupedMcpTools"
       :filtered-enabled-skills="filteredEnabledSkills"
-      :enabled-global-skills-count="enabledGlobalSkills.length"
+      :enabled-skills-count="enabledSkills.length"
+      :missing-selected-skills-count="missingSelectedSkillsCount"
       :all-available-tools-count="displayAvailableTools.length"
       :mcp-tools-count="mcpTools.length"
       :stale-tool-refs="versionToolHealth"
@@ -8395,6 +8434,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
       @update:version-config-step="handleVersionConfigStepChange"
       @toggle-tool="toggleTool"
       @toggle-skill="toggleSkill"
+      @toggle-skill-group="toggleSkillGroup"
       @set-skills-custom="setSkillsCustom"
       @toggle-select-all-mcp="toggleSelectAllMcp"
       @remove-stale-tool-refs="removeStaleToolRefs"

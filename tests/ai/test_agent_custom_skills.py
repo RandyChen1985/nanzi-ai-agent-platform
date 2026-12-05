@@ -99,12 +99,21 @@ def test_discover_platform_skill_paths_respects_allowlist(tmp_path, monkeypatch)
         assert custom_ids == {"beta", "mine"}
 
 
-def test_list_skill_metas_custom_keeps_personal(tmp_path, monkeypatch):
+def test_list_skill_metas_custom_filters_personal_too(tmp_path, monkeypatch):
+    """白名单是硬边界：个人技能也要在名单里，不再「始终保留」。
+
+    旧契约（``test_list_skill_metas_custom_keeps_personal``）断言的正是被推翻的行为：
+    自定义白名单只过滤公共技能、个人技能无条件合并。真实后果是「只勾了 a 的智能体照样
+    能读到并执行用户自建的 b」——白名单只对平台技能生效，与「这个智能体能看见哪些技能」
+    的直觉相反。用户实测踩到：a/b/c 个人技能都发布成了公共技能，智能体只勾 a，执行 b
+    却读到了个人版 b 并正常跑完。
+    """
     global_root = tmp_path / "global"
     personal_root = tmp_path / "personal"
     _write_skill(global_root, "alpha")
     _write_skill(global_root, "beta")
     _write_skill(personal_root, "mine")
+    _write_skill(personal_root, "alpha")  # 同名个人技能：覆盖公共版，但仍受白名单约束
 
     monkeypatch.setattr(
         "app.services.ai.skill_resolver.get_user_personal_skills_dir",
@@ -113,26 +122,42 @@ def test_list_skill_metas_custom_keeps_personal(tmp_path, monkeypatch):
 
     with patch("app.core.config.Settings.SKILLS_DIR", new_callable=PropertyMock) as mock_dir:
         mock_dir.return_value = str(global_root)
+
+        # 白名单只有 alpha：「mine」这个纯个人技能必须被挡掉
         metas = list_skill_metas(
             user_info={"id": 1},
             skills_custom=True,
-            allowed_global_skills=["alpha"],
+            allowed_skill_ids=["alpha"],
         )
-        ids = {m["id"] for m in metas}
-        assert ids == {"alpha", "mine"}
+        by_id = {m["id"]: m for m in metas}
+        assert set(by_id) == {"alpha"}, "个人技能不在白名单里就不该出现"
+        assert by_id["alpha"]["scope"] == "personal", "同名时仍由个人版覆盖公共版"
+
+        # 把个人技能加进白名单后放行
+        metas = list_skill_metas(
+            user_info={"id": 1},
+            skills_custom=True,
+            allowed_skill_ids=["alpha", "mine"],
+        )
+        assert {m["id"] for m in metas} == {"alpha", "mine"}
+
+        # 未开启自定义 → 不限制（公共 + 个人全量），与改造前一致
+        metas = list_skill_metas(user_info={"id": 1})
+        assert {m["id"] for m in metas} == {"alpha", "beta", "mine"}
 
 
 def test_skill_filter_kwargs_from_config():
+    # 键名与 list_skill_metas 的参数名一致：白名单同时约束公共与个人技能
     assert skill_filter_kwargs_from_config(None) == {
         "skills_custom": False,
-        "allowed_global_skills": None,
+        "allowed_skill_ids": None,
     }
     kwargs = skill_filter_kwargs_from_config(
         {"skills_custom": True, "skills": [" a ", "", "b"]}
     )
     assert kwargs == {
         "skills_custom": True,
-        "allowed_global_skills": ["a", "b"],
+        "allowed_skill_ids": ["a", "b"],
     }
 
 
@@ -193,3 +218,40 @@ def test_discover_parses_frontmatter_only_for_selected_skills(tmp_path, monkeypa
 
     assert {os.path.basename(p) for p in paths} == {"beta"}
     assert parsed == ["beta"], "只有入选的技能才该被读进来解析"
+
+
+def test_empty_allowlist_warns_once(tmp_path, monkeypatch, caplog):
+    """自定义开着、白名单却是空的 = 一个技能都用不了，必须留痕。
+
+    保存链路会拦这种配置，所以线上出现它基本是脏数据（直接改库、老版本导入）。没有日志的话
+    症状只是「这个智能体什么技能都没有」，从现象反推不到白名单空。每个进程只告警一次，
+    否则每轮对话都刷一条。
+    """
+    import logging
+
+    from app.services.ai import skill_resolver
+
+    global_root = tmp_path / "global"
+    personal_root = tmp_path / "personal"
+    _write_skill(global_root, "alpha")
+    _write_skill(personal_root, "mine")
+    monkeypatch.setattr(
+        "app.services.ai.skill_resolver.get_user_personal_skills_dir",
+        lambda _user: str(personal_root),
+    )
+    monkeypatch.setattr(skill_resolver, "_EMPTY_ALLOWLIST_WARNED", False)
+
+    with patch("app.core.config.Settings.SKILLS_DIR", new_callable=PropertyMock) as mock_dir:
+        mock_dir.return_value = str(global_root)
+        with caplog.at_level(logging.WARNING, logger="app.services.ai.skill_resolver"):
+            metas = list_skill_metas(
+                user_info={"id": 1}, skills_custom=True, allowed_skill_ids=[]
+            )
+            assert metas == [], "空白名单下公共与个人技能都不可见"
+
+            warnings = [r for r in caplog.records if "白名单为空" in r.getMessage()]
+            assert len(warnings) == 1
+
+            caplog.clear()
+            list_skill_metas(user_info={"id": 1}, skills_custom=True, allowed_skill_ids=[])
+            assert not [r for r in caplog.records if "白名单为空" in r.getMessage()], "不该重复告警"

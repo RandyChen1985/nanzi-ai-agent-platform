@@ -351,11 +351,32 @@ def clear_skill_meta_cache() -> None:
         _skill_meta_cache.clear()
 
 
+_EMPTY_ALLOWLIST_WARNED = False
+
+
+def _warn_empty_allowlist_once() -> None:
+    """自定义白名单为空时告警一次。
+
+    ``skills_custom=True`` 且白名单是空集合，等于这个智能体**一个技能都没有**（公共和个人
+    都被挡掉）。保存链路会拦住这种配置，所以走到这里基本是脏数据（直接改库、老版本导入）。
+    不记日志的话，线上现象只是「这个智能体什么技能都没有」，看不出来是白名单空导致的。
+    每个进程只告警一次，避免每轮对话刷屏。
+    """
+    global _EMPTY_ALLOWLIST_WARNED
+    if _EMPTY_ALLOWLIST_WARNED:
+        return
+    _EMPTY_ALLOWLIST_WARNED = True
+    logger.warning(
+        "[Skills] skills_custom=True 但技能白名单为空：该智能体的会话将没有任何可用技能"
+        "（公共与个人技能都会被挡住）。若是脏数据，请在智能体技能配置里重新勾选。"
+    )
+
+
 def list_skill_metas(
     user_info: Optional[Dict[str, Any]] = None,
     *,
     skills_custom: bool = False,
-    allowed_global_skills: Optional[List[str]] = None,
+    allowed_skill_ids: Optional[List[str]] = None,
     excluded_skill_ids: Optional[Iterable[str]] = None,
 ) -> List[Dict[str, str]]:
     """扫描技能目录，返回 id/name/description/scope 摘要列表。
@@ -363,8 +384,16 @@ def list_skill_metas(
     合并顺序：全局平台技能（scope=global）+ 当前用户个人技能（scope=personal）。
     若 ID 冲突，个人技能优先覆盖全局同 ID 技能。
 
-    skills_custom=True 时，全局技能仅保留 allowed_global_skills 白名单中的项；
-    个人技能始终合并。
+    **白名单是硬边界**：``skills_custom=True`` 时，``allowed_skill_ids`` 同时约束公共技能
+    与个人技能。历史行为只过滤公共技能（个人技能「始终合并」），于是只勾了 a 的智能体
+    照样能 list 到、读到并执行用户自建的 b —— 白名单只对平台技能生效，与「这个智能体能
+    用哪些技能」的直觉相反，实测就是一条越权暗道。现在个人技能同样必须出现在白名单里。
+
+    白名单只存 id，所以同名（个人版 + 公共版）时仍按「个人覆盖公共」合并，勾选一个 id
+    等于同时放行/拦截两份；做不到「勾了 a 但只想用公共版 a」。
+
+    参数名从 ``allowed_global_skills`` 改为 ``allowed_skill_ids`` 就是为了让名字与语义一致：
+    它约束的是「这个智能体允许使用的技能 id 集合」，不再只针对 global。
 
     excluded_skill_ids 是权限侧的禁用集合（forbidden_skills）：只作用于全局技能，且发生在
     与个人技能合并之前——所以「禁平台那一份」不会牵连用户自建的同名个人技能。
@@ -381,8 +410,11 @@ def list_skill_metas(
         forbidden = {str(s).strip() for s in excluded_skill_ids if str(s).strip()}
         if forbidden:
             global_metas = [m for m in global_metas if m.get("id") not in forbidden]
+    allowlist: Optional[set[str]] = None
     if skills_custom:
-        allowlist = {str(s).strip() for s in (allowed_global_skills or []) if str(s).strip()}
+        allowlist = {str(s).strip() for s in (allowed_skill_ids or []) if str(s).strip()}
+        if not allowlist:
+            _warn_empty_allowlist_once()
         global_metas = [m for m in global_metas if m.get("id") in allowlist]
 
     personal_metas: List[Dict[str, str]] = []
@@ -392,6 +424,10 @@ def list_skill_metas(
         personal_metas = _scan_skill_dir_cached(
             personal_dir, SCOPE_PERSONAL, allow_seed=True
         )
+        if allowlist is not None:
+            # 个人技能同样过白名单。少这一行，白名单就只挡公共技能，
+            # 用户自建一个同名/任意的个人技能即可绕过智能体的技能边界。
+            personal_metas = [m for m in personal_metas if m.get("id") in allowlist]
 
     # 合并：个人技能优先（同 ID 覆盖全局）
     merged: Dict[str, Dict[str, str]] = {m["id"]: m for m in global_metas}
@@ -429,7 +465,7 @@ def count_enabled_global_skills() -> int:
 def skill_filter_kwargs_from_config(agent_config: Any = None) -> Dict[str, Any]:
     """从 ChatConfig / dict 提取 skills 过滤参数。"""
     if agent_config is None:
-        return {"skills_custom": False, "allowed_global_skills": None}
+        return {"skills_custom": False, "allowed_skill_ids": None}
     if isinstance(agent_config, dict):
         skills_custom = bool(agent_config.get("skills_custom") or False)
         skills = agent_config.get("skills") or []
@@ -440,7 +476,8 @@ def skill_filter_kwargs_from_config(agent_config: Any = None) -> Dict[str, Any]:
         skills = []
     return {
         "skills_custom": skills_custom,
-        "allowed_global_skills": [str(s).strip() for s in skills if str(s).strip()],
+        # 键名与 list_skill_metas 的参数一致：白名单同时约束公共与个人技能
+        "allowed_skill_ids": [str(s).strip() for s in skills if str(s).strip()],
     }
 
 
@@ -883,7 +920,7 @@ def scan_relevant_skills(
     max_results: int = 1,
     min_score: float = 0.45,
     skills_custom: bool = False,
-    allowed_global_skills: Optional[List[str]] = None,
+    allowed_skill_ids: Optional[List[str]] = None,
     excluded_skill_ids: Optional[Iterable[str]] = None,
     lineage: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
@@ -899,7 +936,7 @@ def scan_relevant_skills(
     metas = list_skill_metas(
         user_info=user_info,
         skills_custom=skills_custom,
-        allowed_global_skills=allowed_global_skills,
+        allowed_skill_ids=allowed_skill_ids,
         excluded_skill_ids=excluded_skill_ids,
     )
     if not metas:
@@ -946,7 +983,7 @@ def resolve_skills_from_query(
     user_info: Optional[Dict[str, Any]] = None,
     max_results: int = 2,
     skills_custom: bool = False,
-    allowed_global_skills: Optional[List[str]] = None,
+    allowed_skill_ids: Optional[List[str]] = None,
     excluded_skill_ids: Optional[Iterable[str]] = None,
     lineage: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
@@ -966,7 +1003,7 @@ def resolve_skills_from_query(
     metas = list_skill_metas(
         user_info=user_info,
         skills_custom=skills_custom,
-        allowed_global_skills=allowed_global_skills,
+        allowed_skill_ids=allowed_skill_ids,
         excluded_skill_ids=excluded_skill_ids,
     )
     if not metas:
