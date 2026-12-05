@@ -372,7 +372,11 @@ docker exec nanzi-ai-agent python -c "from app.core.database import engine; prin
 2. **性能优化**
    - 启用 Redis 缓存（`REDIS_ENABLE=true`）
    - 配置数据库连接池大小
-   - 根据负载调整 uvicorn workers 数量
+   - **保持后端单进程**（不要给 uvicorn 加 `--workers`/多副本）：沙箱注册表、
+     空闲回收与孤儿对账都是**进程内**状态，多进程会互相把对方正在用的容器/Pod
+     当孤儿删掉，Docker 侧还会因为同名 `create_or_replace` 互相顶掉容器，
+     表现为「每轮对话都在重建沙箱」。确实需要多进程时，必须先把
+     系统配置 `sandbox_orphan_reconcile` 设为 false，并接受 Docker 策略下无法多进程部署。
 
 3. **监控告警**
    - 定期检查容器状态和日志

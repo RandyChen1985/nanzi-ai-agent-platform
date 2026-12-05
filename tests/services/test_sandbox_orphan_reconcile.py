@@ -390,7 +390,16 @@ async def test_reconcile_docker_reclaims_zombies_even_when_cached_or_orphan_swit
 
 @pytest.mark.asyncio
 async def test_reconcile_k8s_reclaims_zombie_pods_even_when_cached_or_orphan_switch_off(monkeypatch):
-    """★ K8s Failed/Evicted/Succeeded 及超时 Pending Pod 即使在缓存内或关孤儿开关也必须清理。"""
+    """★ K8s Failed/Evicted/Succeeded 及**确认失败**的 Pending Pod 即使在缓存内或关孤儿开关也必须清理。
+
+    回归点（本次审计）：Pending 过去一律按「超过 600s 就算僵死」删掉。而 Pod 在
+    「正在拉镜像 / 正在创建容器 / 正在初始化」期间 phase 就是 Pending，大镜像或慢节点上
+    十几分钟都正常——删掉意味着用户下次从零再拉一遍同样的镜像，通常又超时被删，
+    形成「删→建→又删」的死循环。现在只有两种 Pending 会被回收：
+
+    1. ``containerStatuses`` 出现明确失败原因（ImagePullBackOff / CrashLoopBackOff / …）；
+    2. 挂到硬上限（默认 2 小时）。
+    """
     k8s_client = pytest.importorskip("kubernetes_asyncio.client")
     k8s_config = pytest.importorskip("kubernetes_asyncio.config")
     from app.services.ai.runtime.agentscope import k8s_workspace as kws
@@ -398,7 +407,25 @@ async def test_reconcile_k8s_reclaims_zombie_pods_even_when_cached_or_orphan_swi
     now_dt = datetime.now(timezone.utc)
     cached_failed_id = "user__1-111111111111"
 
-    def _pod(name: str, wid: str, age_seconds: float, phase: str, reason: str = ""):
+    def _pod(
+        name: str,
+        wid: str,
+        age_seconds: float,
+        phase: str,
+        reason: str = "",
+        waiting_reason: str | None = None,
+    ):
+        status = SimpleNamespace(phase=phase, reason=reason)
+        if waiting_reason is not None:
+            status.container_statuses = [
+                SimpleNamespace(
+                    state=SimpleNamespace(
+                        waiting=SimpleNamespace(reason=waiting_reason),
+                        running=None,
+                        terminated=None,
+                    )
+                )
+            ]
         return SimpleNamespace(
             metadata=SimpleNamespace(
                 name=name,
@@ -406,15 +433,38 @@ async def test_reconcile_k8s_reclaims_zombie_pods_even_when_cached_or_orphan_swi
                 creation_timestamp=now_dt - timedelta(seconds=age_seconds),
                 deletion_timestamp=None,
             ),
-            status=SimpleNamespace(phase=phase, reason=reason),
+            status=status,
         )
 
     pods = [
         _pod("as-ws-cached-evicted", cached_failed_id, 120, "Failed", "Evicted"),
         _pod("as-ws-succeeded", "user__2-222222222222", 120, "Succeeded"),
-        _pod("as-ws-pending-stuck", "user__3-333333333333", 700, "Pending"),
-        _pod("as-ws-pending-fresh", "user__4-444444444444", 30, "Pending"),
-        _pod("as-ws-running-orphan", "user__5-555555555555", 7200, "Running"),
+        # 明确失败（拉镜像失败）：重试也不会自愈 → 回收
+        _pod(
+            "as-ws-pending-imagepull",
+            "user__3-333333333333",
+            2000,
+            "Pending",
+            waiting_reason="ImagePullBackOff",
+        ),
+        # 仍在正常启动（拉镜像/创建容器中）：超过旧阈值 600s 也**不能**删
+        _pod(
+            "as-ws-pending-creating",
+            "user__4-444444444444",
+            2000,
+            "Pending",
+            waiting_reason="ContainerCreating",
+        ),
+        _pod("as-ws-pending-fresh", "user__5-555555555555", 30, "Pending"),
+        # 挂到硬上限（默认 2 小时）即使看起来还在启动也回收，避免永久占资源
+        _pod(
+            "as-ws-pending-hard-limit",
+            "user__6-666666666666",
+            8000,
+            "Pending",
+            waiting_reason="ContainerCreating",
+        ),
+        _pod("as-ws-running-orphan", "user__7-777777777777", 7200, "Running"),
     ]
     deleted: list[str] = []
 
@@ -463,8 +513,17 @@ async def test_reconcile_k8s_reclaims_zombie_pods_even_when_cached_or_orphan_swi
         now=now_dt.timestamp(), reclaim_running_orphans=False
     )
 
-    assert removed == 3
-    assert deleted == ["as-ws-cached-evicted", "as-ws-succeeded", "as-ws-pending-stuck"]
+    assert removed == 4
+    assert deleted == [
+        "as-ws-cached-evicted",
+        "as-ws-succeeded",
+        "as-ws-pending-imagepull",
+        "as-ws-pending-hard-limit",
+    ]
+    assert "as-ws-pending-creating" not in deleted, (
+        "仍在 ContainerCreating 的 Pod 是「正在启动」而不是僵死，删掉会让用户从零重拉镜像"
+    )
+    assert "as-ws-pending-fresh" not in deleted
     assert closed_cached is True
     assert k_key not in ws._k8s_workspace_cache
 

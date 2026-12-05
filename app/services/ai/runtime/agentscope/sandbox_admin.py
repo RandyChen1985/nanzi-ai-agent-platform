@@ -1104,14 +1104,20 @@ async def _list_k8s_admin_sandboxes(*, include_stats: bool = False) -> dict[str,
             or cached["pod_name"] == pod_name
         )
 
-        is_zombie = (
-            phase in {"Failed", "Succeeded", "Unknown"}
-            or (
-                phase == "Pending"
-                and age_seconds is not None
-                and age_seconds >= ws.SANDBOX_K8S_PENDING_ZOMBIE_SECONDS
-            )
-        )
+        # 与孤儿回收器同源判定（``_k8s_pod_pending_diagnosis``）：Pending 本身不等于卡死，
+        # 「正在拉镜像 / ContainerCreating」在慢集群上合法地持续十几分钟。此前这里只看时长，
+        # 于是「我的沙箱」会把一个正在启动的 Pod 标成待清理，用户一点清理就删掉它——正好
+        # 复现那次要消灭的「删→建→又删」死循环。
+        pending_stuck = False
+        if phase == "Pending" and age_seconds is not None:
+            if age_seconds >= ws.SANDBOX_K8S_PENDING_HARD_ZOMBIE_SECONDS:
+                pending_stuck = True
+            elif (
+                age_seconds >= ws.SANDBOX_K8S_PENDING_ZOMBIE_SECONDS
+                and ws._k8s_pod_pending_diagnosis(pod) == "fatal"
+            ):
+                pending_stuck = True
+        is_zombie = phase in {"Failed", "Succeeded", "Unknown"} or pending_stuck
         if is_zombie:
             category = "zombie"
         elif in_cache and not deleting:

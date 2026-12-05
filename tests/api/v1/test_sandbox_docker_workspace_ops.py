@@ -258,10 +258,16 @@ async def test_exec_docker_workspace_command_function(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_exec_docker_rejects_stale_skills_snapshot(monkeypatch, tmp_path):
-    """★ 只读入口（终端）必须核对技能快照：集合过期 → 拒绝执行并逐出那台沙箱。
+    """★ 只读入口（终端）必须核对技能快照：集合过期 → 拒绝执行。
 
     终端此前只按标签定位容器就执行命令，管理员禁用/下架技能后仍能 `cat` 甚至执行被禁
     技能的脚本，直到空闲回收——这是唯一连"换技能集合就换沙箱"都拦不住的入口。
+
+    **但只拒绝、不逐出**（本次审计调整）：终端是只读入口，逐出重建由聊天路径
+    （``get_local_workspace``）在 ``_sandbox_rebuild_lock`` + ``expected_last_used`` 保护下
+    完成——那里才知道这台是不是本会话在用的、有没有活跃任务需要延后关闭。终端这里再逐出
+    一次只是多一个误删点：判定链条稍有偏差（权限作用域、个人技能口径不同）就会把一台
+    完全正确的沙箱删掉，用户下次发消息还得白等十几秒重建。
     """
     from unittest.mock import AsyncMock, MagicMock
 
@@ -324,8 +330,11 @@ async def test_exec_docker_rejects_stale_skills_snapshot(monkeypatch, tmp_path):
         )
 
     assert exc_info.value.reason_code == "docker_sandbox_skills_stale"
-    assert "重新" in exc_info.value.user_message or "重置" in exc_info.value.user_message
-    assert evicted == [stale_key], "过期的沙箱必须被逐出，而不是留着继续可用"
+    assert "请先发送一条消息拉起新沙箱" in exc_info.value.user_message
+    assert evicted == [], (
+        "只读入口不得逐出沙箱：逐出重建由聊天路径在锁保护下完成，"
+        "终端再逐出一次只会把一台可能完全正确的沙箱删掉"
+    )
 
 
 @pytest.mark.asyncio

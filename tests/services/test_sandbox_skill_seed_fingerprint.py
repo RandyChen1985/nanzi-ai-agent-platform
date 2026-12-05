@@ -47,11 +47,31 @@ def env(tmp_path):
 
 @pytest.mark.asyncio
 async def test_fingerprint_changes_when_public_skill_edited(env):
-    """基线：公共技能文件改动要让指纹变（原有行为，不能回归掉）。"""
+    """基线：**入选**公共技能的文件改动要让指纹变（原有行为，不能回归掉）。"""
     before = await _fp(env)
-    _write_skill(env["public"], "pub-b")
+    _write_skill(env["public"], "pub-a", body="changed-body")
     after = await _fp(env)
     assert before != after
+
+
+@pytest.mark.asyncio
+async def test_fingerprint_ignores_public_skills_outside_the_selection(env):
+    """★ 回归（本次审计）：新增/删除**未入选**的公共技能不得改变指纹。
+
+    旧实现用的是整个技能库的目录树指纹，于是管理员发布一个与该智能体白名单无关的
+    公共技能，就会让所有走 seed 回退模式的沙箱判过期重建——一次无关改动 = 全平台重建。
+    现在只扫「本次入选」的公共技能（与直挂模式的轻量指纹同一口径）。
+    """
+    before = await _fp(env)
+    _write_skill(env["public"], "pub-unrelated", body="x")
+    after_added = await _fp(env)
+    assert before == after_added, "未入选技能的新增不能触发沙箱重建"
+
+    import shutil
+
+    shutil.rmtree(env["public"] / "pub-unrelated")
+    after_removed = await _fp(env)
+    assert before == after_removed, "未入选技能的删除同样不能触发沙箱重建"
 
 
 @pytest.mark.asyncio
@@ -240,13 +260,24 @@ def test_invalidate_records_manifest_before_deleting_seed(env):
 
 @pytest.mark.asyncio
 async def _fp(env, paths=None):
-    """算一次 seed 指纹；``paths`` 缺省为「只装 pub-a」这一稳定技能集合。"""
+    """算一次 seed 指纹；``paths`` 缺省为「只装 pub-a」这一稳定技能集合。
+
+    必须把「平台公共技能库根」也指到测试目录：指纹现在按**本次入选**的公共技能算
+    （不再扫整个技能库），而「哪些路径算公共」由 ``get_platform_skills_root()`` 判定。
+    不 patch 它，测试里的 pub-a/pub-b 会被判成非公共 → 指纹不含内容 → 内容改动测不出来。
+    """
     if paths is None:
         paths = [str(env["public"] / "pub-a")]
-    with patch.object(
-        ws,
-        "_platform_public_skills_fingerprint",
-        lambda: ws._dir_tree_fingerprint(str(env["public"])),
+    with (
+        patch(
+            "app.utils.fs_access.get_platform_skills_root",
+            lambda: str(env["public"]),
+        ),
+        patch.object(
+            ws,
+            "_platform_public_skills_fingerprint",
+            lambda: ws._dir_tree_fingerprint(str(env["public"])),
+        ),
     ):
         return await ws._sandbox_skills_seed_fingerprint(env["workdir"], paths)
 
@@ -668,11 +699,13 @@ async def test_seed_fingerprint_includes_skill_set_identity(env):
     assert fp_a == fp_a_again, "同一技能集合必须得到稳定指纹，否则每次启动都重建"
     assert fp_a != fp_b, "技能集合变了指纹必须变，否则沙箱永远停留在旧副本"
     assert fp_a != fp_none
-    # 显式传 layout 时不再从 skill_paths 推导（供已算好令牌的调用方复用）
-    explicit = await ws._sandbox_skills_seed_fingerprint(
-        str(workdir), None, ws._skill_paths_cache_token([str(personal_a)])
-    )
-    assert explicit == fp_a
+    # 拿不到 skill_paths 的调用方（``None``）只能退化为「整个技能库」口径：这与按入选集合
+    # 算出来的结果**本就不同**（这正是本次修复的核心——不再让无关技能影响本沙箱）。
+    # 这里只要求它稳定，不再要求与 fp_a 相等。
+    layout_a = ws._skill_paths_cache_token([str(personal_a)])
+    explicit = await ws._sandbox_skills_seed_fingerprint(str(workdir), None, layout_a)
+    explicit_again = await ws._sandbox_skills_seed_fingerprint(str(workdir), None, layout_a)
+    assert explicit == explicit_again, "同一令牌 + 同一库状态下指纹必须稳定"
 
 
 def test_layout_scoped_manifest_and_fingerprint_files(tmp_path):
@@ -942,8 +975,16 @@ async def test_snapshot_current_detects_public_content_change_with_same_layout(e
     layout = ws._skill_paths_cache_token(paths)
     root = str(Path(env["workdir"]).parent)
     key = ws._docker_workspace_cache_key(root, "u__1", paths)
-    with patch.object(
-        ws, "_platform_public_skills_fingerprint", lambda: ws._dir_tree_fingerprint(str(env["public"]))
+    with (
+        patch(
+            "app.utils.fs_access.get_platform_skills_root",
+            lambda: str(env["public"]),
+        ),
+        patch.object(
+            ws,
+            "_platform_public_skills_fingerprint",
+            lambda: ws._dir_tree_fingerprint(str(env["public"])),
+        ),
     ):
         seed_dir = Path(ws._sandbox_skills_dir(host_workdir, layout)) / ws.SANDBOX_SKILL_SEED_DIR_NAME
         seed_dir.mkdir(parents=True, exist_ok=True)
@@ -965,9 +1006,11 @@ async def test_snapshot_current_is_optimistic_when_unknown(env):
     key = ws._docker_workspace_cache_key(root, "u__1", paths)
     # 没有指纹文件
     assert await ws._sandbox_skills_snapshot_is_current(key, skill_paths=paths)
-    # 公共技能库指纹不可用（返回 None）
+    # 公共技能库不可用（根解析不到）：指纹算不出来 → 判「最新」放行。
+    # 注意口径变化：给了 skill_paths 之后指纹按**入选集合**算，不再走
+    # ``_platform_public_skills_fingerprint``，所以这里要 patch 的入口是技能库根本身。
     layout = ws._skill_paths_cache_token(paths)
-    with patch.object(ws, "_platform_public_skills_fingerprint", lambda: None):
+    with patch("app.utils.fs_access.get_platform_skills_root", lambda: None):
         ws._write_sandbox_skills_fingerprint(env["workdir"], "deadbeef", layout)
         assert await ws._sandbox_skills_snapshot_is_current(key, skill_paths=paths)
     # 非法键（测试替身）一律放行
@@ -1425,13 +1468,10 @@ async def test_conversation_stale_skills_snapshot_three_way(env, monkeypatch, tm
     assert stale[0] == stale_key
     assert stale[1] == current_paths
 
-    # 白名单形态（custom:<列表>）也要能从缓存键恢复
+    # 历史 custom:<白名单> 登记键：沙箱身份已不含智能体白名单（见
+    # resolve_sandbox_skill_paths），核对一律按用户口径进行——不能因为登记键里写着
+    # 白名单就换一套集合去比，否则一台完全正确的沙箱会被判成「技能集合已变更」。
     monkeypatch.delitem(ws._workspace_sandbox_refs, f"{workdir}::all::docker", raising=False)
-    monkeypatch.setattr(
-        ws,
-        "discover_platform_skill_paths",
-        lambda **kwargs: list(current_paths) if kwargs.get("skills_custom") else [],
-    )
     monkeypatch.setitem(
         ws._workspace_sandbox_refs, f"{workdir}::custom:pub-a::docker", fresh_key
     )

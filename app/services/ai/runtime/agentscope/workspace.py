@@ -1502,6 +1502,80 @@ def _sandbox_skill_paths_for_policy(
     return filtered
 
 
+async def resolve_sandbox_skill_paths(
+    *,
+    user_info: dict[str, Any] | None,
+    policy: str,
+    prepare: "BuildStageTimer | None" = None,
+) -> list[str]:
+    """沙箱技能集合的唯一真源：**只由「用户 + 用户权限」决定**。
+
+    沙箱身份 = 用户 + 技能集合令牌（令牌 → 缓存键 / 容器名 / Pod 名 / 技能目录）。此前
+    令牌由 ``skills_custom`` / ``allowed_global_skills`` 参与计算，于是同一个用户的四处
+    入口（面板预热 / 聊天构建 / 状态查询 / 终端）各自按自己那套口径反查白名单，谁算出的
+    集合不一样就是**另一台容器**。真实表现：面板上刚启动的沙箱，聊天里说「不存在」又建
+    一台；状态浮标显示「容器未启动」，而「我的沙箱」里躺着两三台在跑。
+
+    白名单是**功能裁剪**（这个智能体该看到哪些技能），不是权限边界——真正的权限过滤是
+    ``forbidden_skill_ids``（只作用于公共技能），而技能清单在应用层已按白名单裁剪
+    （见 :func:`app.services.ai.skill_resolver.list_skill_metas`）。把白名单从物理身份里
+    摘掉之后，一个用户固定一台沙箱：换智能体、开新会话、面板启动、状态刷新都指向同一个
+    容器名，智能体之间只差「能看见哪些技能」。
+
+    同理，智能体级禁用（``agent_id`` 维度）也不参与：它属于智能体功能裁剪，不是"用户是否
+    有权使用这个技能"。注意**不能靠"不传 agent_id"来表达这件事**——``resolve_agent_scope``
+    在显式值为 None 时会回退到 contextvar 里的当前 agent，聊天链路里恰好有一个，于是同一个
+    用户仍会算出两个令牌。这里必须用 ``global_only=True`` 才能真正拿到纯用户口径。
+
+    个人技能不参与 Docker/K8s 共享 PVC 的令牌（它们走 ``/workspace/personal-skills``
+    实时只读挂载，增删个人技能不该重建容器），见 :func:`_sandbox_skill_paths_for_policy`。
+    """
+    from app.services.ai.skills.policy import get_forbidden_skill_ids_stable
+
+    forbidden_skill_ids = await get_forbidden_skill_ids_stable(
+        _resolve_identity_user_id(user_info),
+        # 纯用户口径：不带 contextvar 里的当前 agent（见 docstring）。
+        global_only=True,
+    )
+    # 权限查询与技能扫描是两种完全不同的开销来源，分段观测必须分开打点
+    # （调用方传入 BuildStageTimer 时才有内容；stale 判定等只读路径不传）。
+    if prepare is not None:
+        prepare.mark("forbidden")
+    skill_paths = await asyncio.to_thread(
+        discover_platform_skill_paths,
+        user_info=user_info,
+        # 恒为全量公共技能：白名单不参与沙箱身份（见 docstring）。
+        skills_custom=False,
+        allowed_global_skills=None,
+        forbidden_skill_ids=forbidden_skill_ids,
+    )
+    k8s_shared_pvc = (
+        await _k8s_uses_shared_pvc() if policy == SANDBOX_POLICY_K8S else None
+    )
+    return _sandbox_skill_paths_for_policy(
+        policy,
+        skill_paths,
+        user_info=user_info,
+        personal_skills_mounted=k8s_shared_pvc,
+    )
+
+
+def _workspace_cache_skills_fp() -> str:
+    """进程缓存键的第二维（``<workdir>::<skills_fp>::<policy>``）。
+
+    沙箱身份已收敛成「用户 + 用户权限」（见 :func:`resolve_sandbox_skill_paths`），技能
+    集合不再随智能体白名单分裂，这里也就不能再按白名单拆键：否则同一台容器（同名）会在
+    缓存里出现多条条目，各自 ``create_or_replace`` 时互相删。
+
+    取值 ``"all"`` = 「全量技能」，正是新的身份口径；沿用这个历史值还让热重载（进程不
+    重启）时的旧缓存条目继续有效，少一次无谓重建。
+
+    单独抽成函数而不是内联字符串，是为了让"这一维不再按白名单分裂"变成可断言的行为，
+    而不是靠读源码字符串来保护。
+    """
+    return "all"
+
+
 def _sandbox_skills_mount_identity(skill_paths: list[str] | None) -> str:
     """沙箱技能挂载的**目录版本身份**：``技能ID:目录inode`` 集合的稳定哈希。
 
@@ -1550,6 +1624,26 @@ def _selected_public_skills_fingerprint(
         tree_fp = _dir_tree_fingerprint(abs_path) or "-"
         digest.update(
             f"skill:{skill_id}|ino:{dir_stat.st_ino}|tree:{tree_fp}\n".encode("utf-8")
+        )
+    return digest.hexdigest()
+
+
+def _selected_public_skills_tree_digest(
+    entries: list[tuple[str, str]],
+) -> str:
+    """「本次入选」公共技能的内容树摘要（seed 回退模式的指纹用）。
+
+    与 :func:`_selected_public_skills_fingerprint` 的分工：那个给直挂模式用（还要带
+    ``st_ino`` 识别 ``os.replace`` 换目录），这个给 seed 回退模式用——seed 是**复制**进
+    沙箱的，目录 inode 与容器内无关，只需要内容。
+
+    为什么必须按入选集合算：旧实现用的是**整个技能库**的目录树指纹，于是任何一个与本
+    智能体无关的公共技能被发布/下架/删除，都会让所有用户的 seed 模式沙箱判过期重建。
+    """
+    digest = hashlib.sha256()
+    for skill_id, abs_path in sorted(entries):
+        digest.update(
+            f"{skill_id}|tree:{_dir_tree_fingerprint(abs_path) or '-'}\n".encode("utf-8")
         )
     return digest.hexdigest()
 
@@ -1848,12 +1942,29 @@ async def _sandbox_skills_seed_fingerprint(
 
     会话目录不再物化技能副本（见 :func:`get_local_workspace`），因此这里不需要
     关心会话快照与指纹的关系；沙箱侧只看 ``skill_paths`` 这一份真相来源。
+
+    **公共技能只扫「本次入选」的那些**（有 ``skill_paths`` 时）：此前用的是整个技能库的
+    目录树指纹，于是管理员发布/删除**任何一个**与本次白名单无关的公共技能，都会让所有
+    走 seed 回退模式的沙箱判过期重建——一次无关改动 = 全平台沙箱重建。直挂模式早就改成
+    只扫入选集合（见 :func:`_selected_public_skills_fingerprint`），这里对齐同一口径。
+    拿不到 ``skill_paths`` 的调用方（同步轻量路径）才退化为全库指纹。
     """
     # 目录树指纹是**同步 IO**（逐个文件 stat + 读内容做 hash）：技能库大时要几十毫秒，
     # 而这条路径每轮对话都会走，直接算会把事件循环卡住。放线程里跑，不阻塞其他请求。
-    public = await asyncio.to_thread(_platform_public_skills_fingerprint)
-    if public is None:
-        return None
+    if skill_paths is None:
+        public = await asyncio.to_thread(_platform_public_skills_fingerprint)
+        if public is None:
+            return None
+    else:
+        from app.utils.fs_access import get_platform_skills_root
+
+        # 公共技能库读不到时无法判定，返回 None 让调用方判「最新」放行（宁可少失效一次，
+        # 也不能因为判定不了就每轮重建容器）。
+        public_root = get_platform_skills_root()
+        if not public_root:
+            return None
+        entries = _extract_public_skill_entries(skill_paths)
+        public = await asyncio.to_thread(_selected_public_skills_tree_digest, entries)
 
     digest = hashlib.sha256()
     if layout is None and skill_paths is not None:
@@ -2122,12 +2233,15 @@ async def _sandbox_skills_snapshot_is_current(
 ) -> bool:
     """该沙箱里的技能快照是否仍与当前技能集合 / 权限一致。
 
-    「容器还活着」≠「容器里的技能集合是对的」：缓存键只由工作区 + 白名单 + 策略决定，
+    「容器还活着」≠「容器里的技能集合是对的」：缓存键只由工作区 + 用户口径技能集合
+    + 策略决定（智能体白名单不参与），
     管理员禁用/下架技能、公共技能内容改动、个人技能删除都不会改缓存键，于是缓存命中会
     把**老快照**直接交给本次会话——沙箱里依然能 ``ls`` 到、能执行那些技能，直到空闲
     回收（默认 15 分钟）为止。这个函数就是那个核对点，覆盖两种过期：
 
-    ① 技能集合令牌变了（白名单或禁用集合变化 → 挂载目录/容器名都该换）；
+    ① 技能集合令牌变了（**用户权限的禁用集合**变化 → 挂载目录/容器名都该换）；
+       智能体白名单不在此列：它不参与沙箱身份（见 :func:`resolve_sandbox_skill_paths`），
+       改白名单只影响应用层可见性，重建容器纯属浪费；
     ② 令牌没变但公共库/个人库内容变了。
 
     禁用（权限禁用 / 管理端 ``enabled: false``）走的是 ①：两者都会改变
@@ -2167,6 +2281,11 @@ async def _sandbox_skills_snapshot_is_current(
     host_workdir = _sandbox_skills_host_workdir(root, user_key, policy)
     recorded = _read_sandbox_skills_fingerprint(host_workdir, layout or None)
     if not recorded:
+        return True
+    if skill_paths is None:
+        # 拿不到本次技能集合时，指纹只能按「整个技能库」算，而创建侧记录的是「入选集合」
+        # 口径——两者必然不等，比下去就是每轮判过期 → 重建 → 下一轮再判过期。判不了就
+        # 放行，与其它「无法判定」分支同一取舍（宁可少失效一次，也不制造重建死循环）。
         return True
     current = await _sandbox_skills_seed_fingerprint(
         host_workdir,
@@ -4004,13 +4123,27 @@ def _extract_layout_token_from_workspace_id(
 
 async def _resolve_conversation_skills_scope_for_terminal(
     conversation_id: str,
-) -> tuple[bool, list[str]] | None:
-    """终端/状态兜底核对时反查该会话所属智能体的技能白名单范围（与预热接口同源）。
+) -> tuple[bool, list[str], str | None] | None:
+    """反查该会话所属智能体的技能白名单范围（与预热接口同源）。
+
+    ⚠️ **当前没有任何生产调用点**：沙箱身份已收敛成「用户 + 用户权限」
+    （见 :func:`resolve_sandbox_skill_paths`），只读入口不再需要按会话反查白名单/agent
+    作用域，原来仅有的两个调用点（stale 判定的两条路径）已移除。保留它是为了后续如果要
+    做「会话级技能可见性」时不必重写这套反查 + 缓存；新增调用方前请先确认它不会重新把
+    agent 维度带进沙箱身份。
 
     采用三态返回 + 15 秒短 TTL 缓存：
-    - 查到有效智能体配置：返回 ``(skills_custom, allowed_skills)``；
+    - 查到有效智能体配置：返回 ``(skills_custom, allowed_skills, agent_id)``；
     - 智能体已停用/不存在或数据库不可用：返回 ``None``（调用方按「无法判定」放行，
       不用「全量」冒充白名单智能体导致误判）。
+
+    **为什么要带 ``agent_id``**：禁用集合是「用户 × 智能体」两维的
+    （见 :func:`app.services.ai.skills.policy.get_forbidden_skill_ids`）。只读入口（终端/状态）
+    的 HTTP 上下文里通常没有 agent ctx，``resolve_agent_scope(None)`` 会退化成**全局口径**，
+    于是同一个会话在聊天链路（有 agent 维度禁用）与终端链路（全局口径）算出的
+    ``forbidden`` 不同 → ``skill_paths`` 不同 → 技能集合令牌不同 → 终端误判「该沙箱技能集合
+    已变更」，进而拒绝进入甚至销毁一台其实完全正确的沙箱。把这里反查出的 agent_id 显式
+    传下去，两条链路才真正同源。
     """
     conv = str(conversation_id or "").strip()
     if not conv:
@@ -4018,8 +4151,8 @@ async def _resolve_conversation_skills_scope_for_terminal(
     now = time.monotonic()
     cached = _terminal_skills_scope_cache.get(conv)
     if cached is not None and (now - cached[0]) < _TERMINAL_SKILLS_SCOPE_CACHE_TTL_SECONDS:
-        skills_custom, skills_list = cached[1]
-        return skills_custom, list(skills_list)
+        skills_custom, skills_list, cached_agent_id = cached[1]
+        return skills_custom, list(skills_list), cached_agent_id
     try:
         from sqlalchemy import desc, select
 
@@ -4040,12 +4173,14 @@ async def _resolve_conversation_skills_scope_for_terminal(
                     .limit(1)
                 )
             ).scalar_one_or_none()
+            effective_agent_id = agent_id or DEFAULT_MAIN_AGENT_ID
             config = await AgentManagerService.get_active_agent_config(
                 session,
-                agent_id=agent_id or DEFAULT_MAIN_AGENT_ID,
+                agent_id=effective_agent_id,
             )
             if config is None:
                 return None
+            resolved_agent_id = str(effective_agent_id).strip() or None
             resolved = (
                 bool(getattr(config, "skills_custom", False)),
                 [
@@ -4053,10 +4188,14 @@ async def _resolve_conversation_skills_scope_for_terminal(
                     for item in (getattr(config, "skills", None) or [])
                     if str(item).strip()
                 ],
+                resolved_agent_id,
             )
             if len(_terminal_skills_scope_cache) >= _TERMINAL_SKILLS_SCOPE_CACHE_MAX_ENTRIES:
                 _terminal_skills_scope_cache.pop(next(iter(_terminal_skills_scope_cache)), None)
-            _terminal_skills_scope_cache[conv] = (now, (resolved[0], list(resolved[1])))
+            _terminal_skills_scope_cache[conv] = (
+                now,
+                (resolved[0], list(resolved[1]), resolved[2]),
+            )
             return resolved
     except Exception as exc:  # noqa: BLE001 - DB 不可用或单测环境返回 None 放行
         logger.debug(
@@ -4129,41 +4268,12 @@ async def _conversation_stale_skills_snapshot(
         if not workspace_key.startswith(prefix) or not workspace_key.endswith(suffix):
             continue
         matched_ref = True
-        skills_fp = workspace_key[len(prefix) : len(workspace_key) - len(suffix)]
-        skills_custom = skills_fp.startswith("custom:")
-        allowed_global_skills = (
-            [item for item in skills_fp[len("custom:") :].split(",") if item]
-            if skills_custom
-            else None
-        )
-        try:
-            from app.services.ai.skills.policy import get_forbidden_skill_ids
-
-            forbidden_skill_ids = await get_forbidden_skill_ids(
-                _resolve_identity_user_id(user_info)
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "[workspace] 只读入口核对技能快照时读取禁用集合失败，本次放行: %s", exc
-            )
-            return None
-        skill_paths = await asyncio.to_thread(
-            discover_platform_skill_paths,
+        # 期望集合按「用户 + 用户权限」算（唯一真源，见 resolve_sandbox_skill_paths）：
+        # 登记键里的 ``custom:<白名单>`` 是历史遗留维度，沙箱身份已不再包含它，这里也
+        # 不能按它重算——否则只读入口会继续按旧口径判定，永远报「技能集合已变更」。
+        effective_skill_paths = await resolve_sandbox_skill_paths(
             user_info=user_info,
-            skills_custom=skills_custom,
-            allowed_global_skills=allowed_global_skills,
-            forbidden_skill_ids=forbidden_skill_ids,
-        )
-        k8s_shared = (
-            await _k8s_uses_shared_pvc()
-            if policy == SANDBOX_POLICY_K8S
-            else None
-        )
-        effective_skill_paths = _sandbox_skill_paths_for_policy(
-            policy,
-            skill_paths,
-            user_info=user_info,
-            personal_skills_mounted=k8s_shared,
+            policy=policy,
         )
         if not await _sandbox_skills_snapshot_is_current(
             sandbox_key, skill_paths=effective_skill_paths
@@ -4197,38 +4307,12 @@ async def _conversation_stale_skills_snapshot(
     )
     if not container_token:
         return None
-    try:
-        from app.services.ai.skills.policy import get_forbidden_skill_ids
-
-        forbidden_skill_ids = await get_forbidden_skill_ids(
-            _resolve_identity_user_id(user_info)
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "[workspace] 终端兜底核对技能快照时读取禁用集合失败，本次放行: %s", exc
-        )
-        return None
-    resolved_scope = await _resolve_conversation_skills_scope_for_terminal(conv_id)
-    if resolved_scope is None:
-        return None
-    skills_custom, allowed_global_skills = resolved_scope
-    skill_paths = await asyncio.to_thread(
-        discover_platform_skill_paths,
+    # 期望令牌不再反查会话的智能体作用域：沙箱身份只由「用户 + 用户权限」决定，
+    # 掺进 agent 维度反而会与聊天链路分叉（只读入口没有 agent ctx），表现为
+    # 状态/终端对一台完全正确的沙箱报「技能集合已变更」。
+    effective_skill_paths = await resolve_sandbox_skill_paths(
         user_info=user_info,
-        skills_custom=skills_custom,
-        allowed_global_skills=allowed_global_skills if skills_custom else None,
-        forbidden_skill_ids=forbidden_skill_ids,
-    )
-    k8s_shared = (
-        await _k8s_uses_shared_pvc()
-        if policy == SANDBOX_POLICY_K8S
-        else None
-    )
-    effective_skill_paths = _sandbox_skill_paths_for_policy(
-        policy,
-        skill_paths,
-        user_info=user_info,
-        personal_skills_mounted=k8s_shared,
+        policy=policy,
     )
     expected_token = _skill_paths_cache_token(effective_skill_paths)
     if container_token == expected_token:
@@ -4240,6 +4324,9 @@ async def _conversation_stale_skills_snapshot(
 _SKILL_STALE_EVICT_REASONS = frozenset(
     {
         "skill snapshot stale",
+        # 终端侧的两个原因码现在不再产出（只读入口已改为「只拒绝、不逐出」，逐出重建统一
+        # 由聊天路径在锁保护下完成）。保留它们是为了兼容升级前就已入队的延后关闭条目，
+        # 那些旧 Pod 仍要等活跃任务结束后按原语义关闭。
         "terminal_docker_skills_stale",
         "terminal_k8s_skills_stale",
     }
@@ -4266,13 +4353,15 @@ def _describe_stale_skill_change(
 
     过去一律写「技能集合已变更（技能被禁用/下架或白名单调整）」，但同令牌（集合没变，
     只是技能正文 / inode 被改）也会判过期——用户按提示去查白名单只会白查一遍。
+    现在能区分两种：令牌不同＝用户权限/平台技能库变了；令牌相同＝技能内容被更新。
+    「白名单」已不参与令牌，文案里不再提它，免得用户去改一个跟沙箱无关的配置。
     """
     parsed = _parse_sandbox_cache_key(stale_sandbox_key)
     if parsed is not None and expected_skill_paths is not None:
         old_token = parsed[2]
         if old_token == _skill_paths_cache_token(expected_skill_paths):
             return "沙箱内的技能内容已更新，"
-    return "该沙箱的技能集合已变更（技能被禁用/下架或白名单调整），"
+    return "该沙箱的技能集合已变更（技能被禁用/下架或平台技能库调整），"
 
 
 def _should_defer_close_when_busy(cache_key: str, reason: str) -> bool:
@@ -4587,8 +4676,31 @@ SANDBOX_ORPHAN_RECONCILE_INTERVAL_SECONDS = 600.0
 SANDBOX_ZOMBIE_TERMINAL_MIN_AGE_SECONDS = 60.0
 #: Docker 卡在 Created（尚未启动）超过该时长视为启动失败僵死容器（秒）。
 SANDBOX_ZOMBIE_CREATED_MIN_AGE_SECONDS = 300.0
-#: K8s 沙箱 Pod 卡在 Pending 超过该时长视为调度/拉镜像/挂载失败僵死 Pod（秒）。
-SANDBOX_K8S_PENDING_ZOMBIE_SECONDS = 600.0
+#: K8s 沙箱 Pod 卡在 Pending 超过该时长、且**确认已无进展**时，视为僵死 Pod（秒）。
+#:
+#: 取 30 分钟而不是 10 分钟：大镜像拉取、节点扩容、PVC 首次绑定在慢集群上合法地 Pending
+#: 十几分钟很常见，而删掉它意味着用户从零重来（再调度 + 再拉一次镜像），通常会**再次**
+#: 超时被删，形成"删→建→又删"的死循环。真正卡死的 Pod 有明确证据（见
+#: :func:`_k8s_pod_pending_diagnosis`），不靠熬时间识别。
+SANDBOX_K8S_PENDING_ZOMBIE_SECONDS = 1800.0
+#: Pending 的硬上限（秒）：即便容器状态一切正常，挂这么久也一定有问题，兜底回收。
+SANDBOX_K8S_PENDING_HARD_ZOMBIE_SECONDS = 7200.0
+#: Pending 且容器处于这些 waiting 原因时，属于**正常启动流程**（kubelet 还在推进），不回收。
+K8S_PENDING_STARTUP_WAITING_REASONS = frozenset({"ContainerCreating", "PodInitializing"})
+#: Pending 且容器处于这些 waiting 原因时，属于**明确失败**（重试也不会自己好），按僵死回收。
+K8S_PENDING_FATAL_WAITING_REASONS = frozenset(
+    {
+        "CrashLoopBackOff",
+        "ImagePullBackOff",
+        "ErrImagePull",
+        "ErrImageNeverPull",
+        "InvalidImageName",
+        "RegistryUnavailable",
+        "CreateContainerError",
+        "CreateContainerConfigError",
+        "RunContainerError",
+    }
+)
 
 
 async def _orphan_reconcile_enabled() -> bool:
@@ -4687,14 +4799,60 @@ def _docker_container_zombie_reason(
     return None
 
 
+def _k8s_pod_pending_diagnosis(pod: Any) -> str:
+    """诊断一个 ``Pending`` Pod 的启动状态：``starting`` / ``fatal`` / ``unknown``。
+
+    **为什么不能只按 Pending 时长判死**：Pod 在"正在拉镜像 / 正在创建容器 / 正在挂载卷"
+    期间 phase 就是 ``Pending``，大镜像或慢节点上十几分钟都正常。按固定 10 分钟删掉它，
+    用户下次触发又会从零调度一次（再拉一遍同样的镜像），于是"删→建→又删"死循环，
+    体感就是"沙箱永远起不来"。
+
+    判据只看 ``containerStatuses`` 的 waiting reason（kubelet 自己给的证据）：
+
+    * 任一容器 ``terminated`` → ``fatal``（容器崩了，phase 不会再自己回到 Running）；
+    * 出现 :data:`K8S_PENDING_FATAL_WAITING_REASONS` 中的原因 → ``fatal``（重试也不会自愈）；
+    * 全部容器都在 ``ContainerCreating`` / ``PodInitializing``（或还没有状态） → ``starting``；
+    * 读不到 ``containerStatuses`` → ``unknown``（按"仍在启动"处理，交给硬上限兜底）。
+    """
+    status = getattr(pod, "status", None)
+    statuses = getattr(status, "container_statuses", None)
+    if not statuses:
+        return "unknown"
+    reasons: set[str] = set()
+    for container_status in statuses:
+        state = getattr(container_status, "state", None)
+        if state is None:
+            continue
+        if getattr(state, "terminated", None) is not None:
+            return "fatal"
+        waiting = getattr(state, "waiting", None)
+        if waiting is None:
+            # 已有 running / 其它状态：phase 还是 Pending 说明状态在跳变，保守按启动中处理。
+            continue
+        reason = str(getattr(waiting, "reason", "") or "").strip()
+        if reason:
+            reasons.add(reason)
+    if reasons & K8S_PENDING_FATAL_WAITING_REASONS:
+        return "fatal"
+    if reasons and not (reasons <= K8S_PENDING_STARTUP_WAITING_REASONS):
+        # 不认识的 waiting 原因（可能是 kubelet 自定义事件）：不算证据，交给硬上限。
+        return "unknown"
+    return "starting"
+
+
 def _k8s_pod_zombie_reason(
     pod: Any,
     *,
     age: float,
     terminal_min_age: float = SANDBOX_ZOMBIE_TERMINAL_MIN_AGE_SECONDS,
     pending_min_age: float = SANDBOX_K8S_PENDING_ZOMBIE_SECONDS,
+    pending_hard_min_age: float = SANDBOX_K8S_PENDING_HARD_ZOMBIE_SECONDS,
 ) -> str | None:
-    """判断 K8s Pod 是否处于明确的僵死/异常终态（含 Evicted 与卡死 Pending）。"""
+    """判断 K8s Pod 是否处于明确的僵死/异常终态（含 Evicted 与卡死 Pending）。
+
+    ``Pending`` 只有在「超过 ``pending_min_age`` 且确认无进展（见
+    :func:`_k8s_pod_pending_diagnosis`）」或「超过 ``pending_hard_min_age`` 硬上限」时才判僵死。
+    """
     metadata = getattr(pod, "metadata", None)
     if getattr(metadata, "deletion_timestamp", None):
         return None
@@ -4703,8 +4861,11 @@ def _k8s_pod_zombie_reason(
     if phase in {"Failed", "Succeeded", "Unknown"} and age >= terminal_min_age:
         reason = str(getattr(status, "reason", "") or "").strip()
         return f"phase={phase}({reason})" if reason else f"phase={phase}"
-    if phase == "Pending" and age >= pending_min_age:
-        return "phase=Pending_stuck"
+    if phase == "Pending":
+        if age >= pending_hard_min_age:
+            return "phase=Pending_stuck(hard_limit)"
+        if age >= pending_min_age and _k8s_pod_pending_diagnosis(pod) == "fatal":
+            return "phase=Pending_stuck"
     return None
 
 
@@ -4860,6 +5021,7 @@ async def reconcile_orphan_k8s_workspaces(
     reclaim_running_orphans: bool = True,
     zombie_terminal_min_age_seconds: float = SANDBOX_ZOMBIE_TERMINAL_MIN_AGE_SECONDS,
     zombie_pending_min_age_seconds: float = SANDBOX_K8S_PENDING_ZOMBIE_SECONDS,
+    zombie_pending_hard_min_age_seconds: float = SANDBOX_K8S_PENDING_HARD_ZOMBIE_SECONDS,
 ) -> int:
     """回收孤儿与僵死 K8s 沙箱 Pod，返回回收数量（语义同 Docker 版）。"""
     try:
@@ -4919,6 +5081,7 @@ async def reconcile_orphan_k8s_workspaces(
                     age=age,
                     terminal_min_age=zombie_terminal_min_age_seconds,
                     pending_min_age=zombie_pending_min_age_seconds,
+                    pending_hard_min_age=zombie_pending_hard_min_age_seconds,
                 )
                 is_running_orphan = (
                     reclaim_running_orphans
@@ -5172,8 +5335,43 @@ def start_k8s_workspace_reaper(
     return _k8s_workspace_reaper_task
 
 
-async def stop_k8s_workspace_reaper() -> None:
-    """Stop the K8s idle reaper and close remaining cached K8s workspaces concurrently."""
+def _release_k8s_cache_keep_pods() -> int:
+    """退出时只摘进程内缓存、**保留 Pod**，返回摘除的条目数。
+
+    为什么与 Docker 侧不同：Docker 的 ``create_or_replace`` 对已存在容器恒判 config 不一致
+    （``identical(config, inspect)`` 键集合天然不同），下次取用本来就会删旧重建，退出时删不删
+    没有区别；而 K8s 侧专门实现了「同名 Running Pod + 技能挂载签名标签（模式 + 目录 inode 哈希）
+    一致就复连」（见 ``k8s_workspace._ensure_pod``），**就是为了重启后能安全复用**。
+
+    退出时无条件删 Pod 等于把那条路径彻底架空：只要服务重启一次（部署、热重载、容器重建），
+    所有用户 Pod 都白删一遍，下次用又要重新调度 + 拉镜像 + 装依赖。保留 Pod 的代价很小——
+    真孤儿会由孤儿对账（``reconcile_orphan_k8s_workspaces``，默认开启、按标签反查、有 30 分钟
+    最小年龄保护）回收；而按令牌复用是安全的，因为技能挂载的身份已经写在标签里，
+    失配时 ``_ensure_pod`` 会删旧建新。
+    """
+    removed = len(_k8s_workspace_cache)
+    _k8s_workspace_cache.clear()
+    _k8s_workspace_refcounts.clear()
+    _k8s_workspace_last_used.clear()
+    _k8s_workspace_verified_at.clear()
+    # 这两个字典是 Docker / K8s 共用的「进程内直挂指纹」：进程要退出了，一起清掉。
+    _sandbox_direct_skills_fingerprints.clear()
+    _sandbox_direct_skill_inodes.clear()
+    # 延后关闭队列里是「技能快照已过期、等活跃任务结束再关」的旧 Pod：同样保留，
+    # 由孤儿对账回收。退出时强关它们等于在"判定可能不准"的前提下删沙箱。
+    _sandbox_deferred_close.clear()
+    _sandbox_active_exec_counts.clear()
+    _k8s_workspace_locks.clear()
+    return removed
+
+
+async def stop_k8s_workspace_reaper(*, close_cached: bool = False) -> None:
+    """停止 K8s 空闲回收器；退出时默认**只摘缓存、保留 Pod**。
+
+    ``close_cached=True`` 才会像以前那样逐台 ``close()``（删 Pod）。默认改成保留，是因为
+    Pod 可以被下次启动安全复用（见 :func:`_release_k8s_cache_keep_pods` 的说明）：
+    K8s 复用路径（挂载签名标签核对）本来就是为重启写的，退出时删掉它没有收益。
+    """
     global _k8s_workspace_reaper_task
     task = _k8s_workspace_reaper_task
     _k8s_workspace_reaper_task = None
@@ -5184,12 +5382,21 @@ async def stop_k8s_workspace_reaper() -> None:
         except asyncio.CancelledError:
             pass
 
-    await _evict_cached_workspaces_on_shutdown(
-        list(_k8s_workspace_cache),
-        _evict_k8s_workspace_cache_entry,
-        backend_label="K8s",
-    )
-    await _flush_deferred_sandboxes_for_policy(SANDBOX_POLICY_K8S)
+    if close_cached:
+        await _evict_cached_workspaces_on_shutdown(
+            list(_k8s_workspace_cache),
+            _evict_k8s_workspace_cache_entry,
+            backend_label="K8s",
+        )
+        await _flush_deferred_sandboxes_for_policy(SANDBOX_POLICY_K8S)
+        return
+
+    kept = _release_k8s_cache_keep_pods()
+    if kept:
+        logger.info(
+            "[workspace] 服务退出：摘除 %d 个 K8s 沙箱缓存条目并保留 Pod（下次启动按技能挂载标签复用）",
+            kept,
+        )
 
 
 async def _policy_e2b_workspace(
@@ -6108,11 +6315,7 @@ async def get_local_workspace(
         conversation_id=conversation_id,
     )
     os.makedirs(workdir, exist_ok=True)
-    skills_fp = (
-        f"custom:{','.join(sorted(str(s) for s in (allowed_global_skills or []) if str(s).strip()))}"
-        if skills_custom
-        else "all"
-    )
+    skills_fp = _workspace_cache_skills_fp()
     policy = resolve_effective_sandbox_policy(
         await ConfigService.get("sandbox_policy", SANDBOX_POLICY_LOCAL),
         SANDBOX_POLICY_LOCAL,
@@ -6121,37 +6324,21 @@ async def get_local_workspace(
         logger.warning("[workspace] Unknown sandbox_policy=%r, falling back to local", policy)
         policy = SANDBOX_POLICY_LOCAL
     prepare.mark("config")
-    # Ensure each (workdir, skills, policy) caches independently so an in-flight
-    # policy switch never hands back a workspace built under another strategy.
-    #
     # 技能集合与权限是**物化进沙箱**的（容器/Pod 里物理存在哪些技能由它决定），所以
     # 每次取用都要核对一次：管理员禁用/下架技能、公共技能内容改动都不改缓存键，
     # 缓存命中会把老快照直接交出去——沙箱里仍能翻到、能执行那些技能（详见
     # ``_sandbox_skills_snapshot_is_current``）。
-    from app.services.ai.skills.policy import get_forbidden_skill_ids
-
-    forbidden_skill_ids = await get_forbidden_skill_ids(_resolve_identity_user_id(user_info))
-    prepare.mark("forbidden")
-    # 技能发现要逐个目录读 SKILL.md 解析 frontmatter（同步 IO，随技能库线性增长），
-    # 同样放线程里，别在首 token 前的关键路径上占着事件循环。
-    skill_paths = await asyncio.to_thread(
-        discover_platform_skill_paths,
+    #
+    # 集合只按「用户 + 用户权限」算（唯一真源，见 ``resolve_sandbox_skill_paths``）：
+    # 智能体白名单与智能体级禁用都不参与沙箱身份，否则同一个用户会在四个入口各算出一个
+    # 令牌、各建一台容器。``skills_custom`` / ``allowed_global_skills`` 仍保留在签名里
+    # （调用方无需改动、应用层的技能可见性仍按它裁剪），但**不再参与物理身份**。
+    skill_paths = await resolve_sandbox_skill_paths(
         user_info=user_info,
-        skills_custom=skills_custom,
-        allowed_global_skills=allowed_global_skills,
-        forbidden_skill_ids=forbidden_skill_ids,
+        policy=policy,
+        prepare=prepare,
     )
-    k8s_shared_pvc = (
-        await _k8s_uses_shared_pvc()
-        if policy == SANDBOX_POLICY_K8S
-        else None
-    )
-    sandbox_skill_paths = _sandbox_skill_paths_for_policy(
-        policy,
-        skill_paths,
-        user_info=user_info,
-        personal_skills_mounted=k8s_shared_pvc,
-    )
+    sandbox_skill_paths = skill_paths
     prepare.mark("skills")
 
     cache_key = f"{workdir}::{skills_fp}::{policy}"
@@ -6993,6 +7180,74 @@ async def docker_workspace_status(
     }
 
 
+async def _resolve_scoped_sandbox_target(
+    *,
+    sandbox_user_key: str,
+    conversation_id: str | None,
+    policy: str,
+) -> tuple[str | None, list[str]]:
+    """定位「本会话正在用的那一台」沙箱：返回 ``(缓存键, 容器/Pod 名列表)``。
+
+    为什么停止/重启要收窄到这个粒度：卡片上的「重启容器 / 停止容器」是**会话级**操作，
+    但实现上是按 ``sandbox_user_key`` 前缀逐出缓存、再按标签反查删掉该用户**全部**容器。
+    同一用户可能同时有多台（每个技能集合一台：全量智能体一台、白名单智能体另一台），
+    于是点一下重启，会把他在别的标签页 / 另一个智能体里正在跑的沙箱一起删掉——那些会话
+    下次全部要重建，正在跑的任务也被打断。
+
+    定位不到（内存登记表里没有本会话、进程刚重启、或该会话还没拉起沙箱）时返回
+    ``(None, [])``，调用方回退到旧的「该用户全部沙箱」语义，保证按钮永远有效。
+    """
+    if not str(conversation_id or "").strip():
+        return None, []
+    try:
+        root = await resolve_workspace_root()
+    except Exception as exc:  # noqa: BLE001 - 定位失败只降级为旧语义，不能让按钮报错
+        logger.debug("[workspace] scoped sandbox lookup skipped: %s", exc)
+        return None, []
+    cache_key = _conversation_sandbox_cache_key(
+        root=root,
+        user_key=sandbox_user_key,
+        conversation_id=conversation_id,
+        policy=policy,
+    )
+    if not cache_key:
+        return None, []
+    cache = (
+        _docker_workspace_cache
+        if policy == SANDBOX_POLICY_DOCKER
+        else _k8s_workspace_cache
+    )
+    workspace = cache.get(cache_key)
+    names: list[str] = []
+    if workspace is not None:
+        workspace_id = getattr(workspace, "_platform_workspace_id", None) or getattr(
+            workspace, "workspace_id", None
+        )
+        if workspace_id:
+            name = (
+                _docker_container_name(str(workspace_id))
+                if policy == SANDBOX_POLICY_DOCKER
+                else _k8s_pod_name(str(workspace_id))
+            )
+            if name:
+                names.append(name)
+        if not names:
+            # 退而取实例自己记的名字：拿不到 workspace_id（测试替身、老对象、AgentScope
+            # 改了内部字段）时不能返回空列表——调用方把空列表理解为"确实没有要删的"，
+            # 于是"停止"会变成一句假话，Pod/容器一直跑到孤儿回收。
+            for attr in (
+                "_container_name",
+                "container_name",
+                "_pod_name",
+                "pod_name",
+            ):
+                value = getattr(workspace, attr, None)
+                if value:
+                    names.append(str(value))
+                    break
+    return cache_key, names
+
+
 async def _evict_all_workspaces_for_user(sandbox_user_key: str, *, reason: str) -> None:
     """逐出指定用户在所有 workspace_root 下的 Docker 沙箱缓存。"""
     matching_keys = [
@@ -7049,20 +7304,41 @@ async def stop_docker_workspace(
             user_message="缺少当前用户身份，无法停止用户 Docker 沙箱。",
         )
 
-    # 1. 逐出进程内缓存
-    await _evict_all_workspaces_for_user(sandbox_user_key, reason="user requested container stop")
+    # 1. 逐出进程内缓存：**只针对本会话正在用的那一台**。点一次「停止」不应连带删掉该用户
+    #    在别的会话 / 另一个智能体里正在跑的沙箱（每个技能集合一台，可能同时有多台）。
+    #    定位不到时才回退到「该用户全部沙箱」的旧语义，保证按钮永远有效。
+    scoped_key, scoped_container_names = await _resolve_scoped_sandbox_target(
+        sandbox_user_key=sandbox_user_key,
+        conversation_id=conversation_id,
+        policy=SANDBOX_POLICY_DOCKER,
+    )
+    if scoped_key:
+        try:
+            await _evict_docker_workspace_cache_entry(
+                scoped_key, reason="user requested container stop"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[workspace] Failed to evict scoped cache key %s: %s", scoped_key, exc)
+    else:
+        await _evict_all_workspaces_for_user(
+            sandbox_user_key, reason="user requested container stop"
+        )
 
     # 2. 强制删除 Docker 实体容器（与 K8s stop_k8s_workspace 删 Pod 对齐）
     #    用户工作区文件持久化在宿主机 bind mount 中，只 stop 不 delete 会在宿主机上留下
-    #    Exited 僵死容器占用容器名与容器层；一个用户可能有多台（每技能集合一台），按标签
-    #    反查全部候选并逐台彻底移除。
+    #    Exited 僵死容器占用容器名与容器层。只删「本会话那台」；定位不到才按标签反查全部。
     try:
         import aiodocker
         client = aiodocker.Docker()
         try:
-            for container_name in await _docker_sandbox_container_names(
-                client, user_key=sandbox_user_key
-            ):
+            target_names = (
+                scoped_container_names
+                if scoped_container_names
+                else await _docker_sandbox_container_names(
+                    client, user_key=sandbox_user_key
+                )
+            )
+            for container_name in target_names:
                 try:
                     container = await client.containers.get(container_name)
                     await container.delete(force=True)
@@ -7131,17 +7407,38 @@ async def restart_docker_workspace(
             user_message="缺少当前用户身份，无法重启用户 Docker 沙箱。",
         )
 
-    # 1. 逐出进程内缓存
-    await _evict_all_workspaces_for_user(sandbox_user_key, reason="user requested container restart")
+    # 1. 逐出进程内缓存：只针对本会话正在用的那一台（与 stop 同口径：重启按钮是会话级操作，
+    #    不该连带删掉该用户在别的智能体/会话里的沙箱）。定位不到才回退到「该用户全部沙箱」。
+    scoped_key, scoped_container_names = await _resolve_scoped_sandbox_target(
+        sandbox_user_key=sandbox_user_key,
+        conversation_id=conversation_id,
+        policy=SANDBOX_POLICY_DOCKER,
+    )
+    if scoped_key:
+        try:
+            await _evict_docker_workspace_cache_entry(
+                scoped_key, reason="user requested container restart"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[workspace] Failed to evict scoped cache key %s: %s", scoped_key, exc)
+    else:
+        await _evict_all_workspaces_for_user(
+            sandbox_user_key, reason="user requested container restart"
+        )
 
-    # 2. 强制删除旧容器（同上：一个用户可能有多台，逐台删）
+    # 2. 强制删除旧容器（同上：只删本会话那台，定位不到才逐台全删）
     try:
         import aiodocker
         client = aiodocker.Docker()
         try:
-            for container_name in await _docker_sandbox_container_names(
-                client, user_key=sandbox_user_key
-            ):
+            target_names = (
+                scoped_container_names
+                if scoped_container_names
+                else await _docker_sandbox_container_names(
+                    client, user_key=sandbox_user_key
+                )
+            )
+            for container_name in target_names:
                 try:
                     container = await client.containers.get(container_name)
                     await container.delete(force=True)
@@ -7312,21 +7609,19 @@ async def exec_docker_workspace_command(
                     sandbox_user_key, expected_paths
                 )
             else:
+                # 只拒绝进入，**绝不逐出**。终端是只读入口，不该拥有销毁沙箱的权力：
+                # 聊天路径（``get_local_workspace``）自己会在下一轮检测到同一处过期，并且
+                # 是在 ``_sandbox_rebuild_lock`` + ``expected_last_used`` 的保护下逐出重建——
+                # 那里既确认过「这台确实是本会话在用的」，也有活跃任务延后关闭的兜底。
+                # 终端这里再逐出一次只是多一个破坏点：判定链条稍有偏差（例如权限作用域、
+                # 个人技能挂载口径不同）就会把一台完全正确的沙箱删掉，用户下次发消息还得
+                # 白等十几秒重建，正在跑的其它任务也会被中断。
                 if owned_by_conversation:
-                    # 明确归属本会话的过期容器：按精确 stale_key 判忙并逐出（忙碌则延后关闭）
-                    busy = _sandbox_has_active_exec(stale_key)
-                    await _evict_sandbox_cache_entry(
-                        stale_key, reason="terminal_docker_skills_stale"
-                    )
-                    detail_msg = (
-                        "旧沙箱仍有任务在运行未强制中断。"
-                        if busy
-                        else "已重置沙箱。"
-                    )
+                    detail_msg = "该沙箱的技能集合已过期，"
                 else:
-                    # 未知归属容器（可能是其它白名单智能体容器、重启前运行中容器、或本会话
-                    # 原容器已被外部删掉后回退命中的旧令牌容器）：只拒绝进入，绝不误删或逐出。
-                    detail_msg = "当前会话尚未启动匹配最新技能集合的沙箱。"
+                    # 未知归属容器（其它白名单智能体容器、重启前运行中容器、或本会话原容器
+                    # 已被外部删掉后回退命中的旧令牌容器）：同样只拒绝。
+                    detail_msg = "当前会话尚未启动匹配最新技能集合的沙箱，"
                 raise DockerSandboxUnavailableError(
                     "Docker sandbox skills snapshot is stale",
                     reason_code="docker_sandbox_skills_stale",
@@ -7514,14 +7809,21 @@ async def _evict_all_k8s_workspaces_for_user(sandbox_user_key: str, *, reason: s
             logger.warning("[workspace] Failed to evict k8s cache key %s: %s", key, exc)
 
 
-async def _delete_k8s_sandbox_pods_for_user(sandbox_user_key: str) -> list[str]:
-    """删掉该用户在集群里**真实存在**的所有沙箱 Pod，返回删掉的 Pod 名列表。
+async def _delete_k8s_sandbox_pods_for_user(
+    sandbox_user_key: str, *, only_pod_names: list[str] | None = None
+) -> list[str]:
+    """删掉该用户在集群里**真实存在**的沙箱 Pod，返回删掉的 Pod 名列表。
 
     与 Docker 的 ``_docker_sandbox_container_names`` 对齐：Pod 名带技能集合令牌，没法
     拼出来，只能按 AgentScope 的标签（``agentscope.workspace.id``）反查。只遍历进程内
     缓存是不够的——进程重启过、Pod 由别的副本创建、或缓存已被逐出时，接口会照样回
     ``status="stopped"``，而 Pod 仍占着 CPU/内存继续跑（"停止沙箱"变成一句假话），
     要等孤儿回收器按最小存活时长兜底。
+
+    ``only_pod_names``：只删指定的 Pod（会话级「停止/重启」用）。该用户可能同时有多台
+    Pod（每个技能集合一台），会话级操作按标签扫全部会把别的智能体正在用的 Pod 一起删掉。
+    传空列表表示"确实没有要删的"（调用方已精确定位到会话但那台没记下 Pod 名），此时
+    **不做全量扫描**——否则收窄会静默失效，退化成删掉该用户所有 Pod。
     """
     from app.services.ai.runtime.agentscope.k8s_workspace import (
         delete_k8s_sandbox_pod,
@@ -7540,27 +7842,30 @@ async def _delete_k8s_sandbox_pods_for_user(sandbox_user_key: str) -> list[str]:
         namespace = resolve_sandbox_namespace(None)
 
     names: list[str] = []
-    try:
-        names.extend(
-            await find_k8s_sandbox_pod_names(
-                namespace, [_sandbox_workspace_id_pattern(sandbox_user_key)]
+    if only_pod_names is not None:
+        names.extend(str(name) for name in only_pod_names if str(name).strip())
+    else:
+        try:
+            names.extend(
+                await find_k8s_sandbox_pod_names(
+                    namespace, [_sandbox_workspace_id_pattern(sandbox_user_key)]
+                )
             )
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[workspace] k8s sandbox pod label scan failed: %s", exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[workspace] k8s sandbox pod label scan failed: %s", exc)
 
-    # 标签扫描不可用时退回缓存里已知的 Pod 名，尽量别漏
-    for key in list(_k8s_workspace_cache.keys()):
-        if f"::{sandbox_user_key}::" not in key and not key.endswith(
-            f"::{sandbox_user_key}"
-        ):
-            continue
-        workspace = _k8s_workspace_cache.get(key)
-        pod_name = getattr(workspace, "_pod_name", None) or getattr(
-            workspace, "pod_name", None
-        )
-        if pod_name:
-            names.append(str(pod_name))
+        # 标签扫描不可用时退回缓存里已知的 Pod 名，尽量别漏
+        for key in list(_k8s_workspace_cache.keys()):
+            if f"::{sandbox_user_key}::" not in key and not key.endswith(
+                f"::{sandbox_user_key}"
+            ):
+                continue
+            workspace = _k8s_workspace_cache.get(key)
+            pod_name = getattr(workspace, "_pod_name", None) or getattr(
+                workspace, "pod_name", None
+            )
+            if pod_name:
+                names.append(str(pod_name))
 
     deleted: list[str] = []
     for pod_name in dict.fromkeys(names):
@@ -8032,7 +8337,11 @@ async def stop_k8s_workspace(
     user_name: str | None = None,
     user_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Stop the current user's K8s sandbox: evict caches and close the Pod."""
+    """Stop the current user's K8s sandbox: evict caches and close the Pod.
+
+    与 Docker 侧同口径：只处理**本会话正在用的那一台**（该用户可能同时有多台 Pod，
+    每个技能集合一台）。定位不到本会话的沙箱时才回退到「该用户全部 Pod」。
+    """
     user_key = await _k8s_runtime_guard(
         user_id=user_id,
         user_name=user_name,
@@ -8040,13 +8349,29 @@ async def stop_k8s_workspace(
         conversation_id=conversation_id,
         operation="stop",
     )
-    await _evict_all_k8s_workspaces_for_user(
-        user_key,
-        reason="user requested sandbox stop",
+    scoped_key, scoped_pod_names = await _resolve_scoped_sandbox_target(
+        sandbox_user_key=user_key,
+        conversation_id=conversation_id,
+        policy=SANDBOX_POLICY_K8S,
     )
-    # 缓存逐出只关掉"本进程认识的"工作区；集群里真实存在的 Pod 必须按标签再删一遍，
-    # 否则进程重启过/别的副本创建的 Pod 会一直跑着，而接口回的是 "stopped"。
-    deleted_pods = await _delete_k8s_sandbox_pods_for_user(user_key)
+    if scoped_key:
+        try:
+            await _evict_k8s_workspace_cache_entry(
+                scoped_key, reason="user requested sandbox stop"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[workspace] Failed to evict scoped k8s cache %s: %s", scoped_key, exc)
+        deleted_pods = await _delete_k8s_sandbox_pods_for_user(
+            user_key, only_pod_names=scoped_pod_names
+        )
+    else:
+        await _evict_all_k8s_workspaces_for_user(
+            user_key,
+            reason="user requested sandbox stop",
+        )
+        # 缓存逐出只关掉"本进程认识的"工作区；集群里真实存在的 Pod 必须按标签再删一遍，
+        # 否则进程重启过/别的副本创建的 Pod 会一直跑着，而接口回的是 "stopped"。
+        deleted_pods = await _delete_k8s_sandbox_pods_for_user(user_key)
     return {
         "status": "stopped",
         "execution_backend": SANDBOX_POLICY_K8S,
@@ -8067,7 +8392,11 @@ async def restart_k8s_workspace(
     skills_custom: bool = False,
     allowed_global_skills: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Delete the current user's K8s sandbox Pod and recreate it fresh."""
+    """Delete the current user's K8s sandbox Pod and recreate it fresh.
+
+    收窄口径同 :func:`stop_k8s_workspace`：只重建本会话那一台，避免连带删掉该用户在
+    其它智能体/会话里正在跑的 Pod。
+    """
     user_key = await _k8s_runtime_guard(
         user_id=user_id,
         user_name=user_name,
@@ -8075,12 +8404,26 @@ async def restart_k8s_workspace(
         conversation_id=conversation_id,
         operation="restart",
     )
-    await _evict_all_k8s_workspaces_for_user(
-        user_key,
-        reason="user requested sandbox restart",
+    scoped_key, scoped_pod_names = await _resolve_scoped_sandbox_target(
+        sandbox_user_key=user_key,
+        conversation_id=conversation_id,
+        policy=SANDBOX_POLICY_K8S,
     )
-    # 重启 = 先真的删掉旧 Pod（含本进程不认识的），再重新物化一台干净的
-    await _delete_k8s_sandbox_pods_for_user(user_key)
+    if scoped_key:
+        try:
+            await _evict_k8s_workspace_cache_entry(
+                scoped_key, reason="user requested sandbox restart"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[workspace] Failed to evict scoped k8s cache %s: %s", scoped_key, exc)
+        await _delete_k8s_sandbox_pods_for_user(user_key, only_pod_names=scoped_pod_names)
+    else:
+        await _evict_all_k8s_workspaces_for_user(
+            user_key,
+            reason="user requested sandbox restart",
+        )
+        # 重启 = 先真的删掉旧 Pod（含本进程不认识的），再重新物化一台干净的
+        await _delete_k8s_sandbox_pods_for_user(user_key)
 
     workspace_pair = await get_local_workspace(
         user_id=user_id,
@@ -11724,20 +12067,15 @@ async def exec_k8s_workspace_command(
                 except Exception:  # noqa: BLE001
                     pass
         if not switched_to_expected:
+            # 与 Docker 终端同口径：只拒绝进入，**绝不逐出**。逐出重建由聊天路径
+            # （``get_local_workspace``）在锁保护下完成，它才知道这台是不是本会话在用的、
+            # 以及有没有活跃任务需要延后关闭。只读入口再逐出一次只会多一个误删点。
             if owned_by_conversation:
-                busy = _sandbox_has_active_exec(stale_key)
-                await _evict_sandbox_cache_entry(
-                    stale_key, reason="terminal_k8s_skills_stale"
-                )
-                detail_msg = (
-                    "旧沙箱仍有任务在运行未强制中断。"
-                    if busy
-                    else "已重置沙箱。"
-                )
+                detail_msg = "该沙箱的技能集合已过期，"
             else:
                 # 未知归属 Pod（可能是其它白名单智能体 Pod、重启前运行中 Pod、或登记 Pod 被外删后的回退旧 Pod）：
-                # 只拒绝进入，绝不误删。
-                detail_msg = "当前会话尚未启动匹配最新技能集合的沙箱。"
+                # 同样只拒绝进入。
+                detail_msg = "当前会话尚未启动匹配最新技能集合的沙箱，"
             raise K8sSandboxUnavailableError(
                 "K8s sandbox skills snapshot is stale",
                 reason_code="k8s_sandbox_skills_stale",

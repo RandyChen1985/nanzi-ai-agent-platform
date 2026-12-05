@@ -94,13 +94,28 @@ def _resolve_current_user_id() -> Optional[str]:
         return None
 
 
+#: 「强制全局口径」哨兵。必须与 ``None`` 区分开：
+#: ``None`` 表示"没指定，跟随当前 agent ctx"，哨兵表示"就是要全局维（agent=None）"。
+#:
+#: 为什么不能用 ``None`` 表达"全局"：:func:`resolve_agent_scope` 会把 ``None`` 回退到
+#: contextvar 里的当前 agent（聊天链路里恒有一个），而缓存键 :func:`_scoped_cache_key`
+#: 又复用同一套解析。于是"强制全局"的结果会被写进**当前 agent 的缓存条目**——同步读判定
+#: （fs_access / 工具禁用）随后读到该条，智能体级禁用就在 TTL 窗口内失效了（漏禁）。
+#: 哨兵会一路穿透到缓存键，落到 ``user|-``（与"确实没有 agent 上下文"同一个键）。
+_GLOBAL_AGENT_SCOPE: Any = object()
+
+
 def resolve_agent_scope(explicit_agent_id: Any = None) -> Optional[str]:
     """解析"当前智能体"作用域：显式参数 → agent ctx → 请求侧 contextvar。
 
     智能体级禁用是「用户 × 智能体」两维的，判定与缓存都必须带上这一维：只带用户会让
     "在 A 智能体里禁的技能"串到 B 智能体（或反之漏禁）。取不到就返回 ``None``，
     表示按全局口径处理（与未启用该功能时的行为一致）。
+
+    传入 :data:`_GLOBAL_AGENT_SCOPE` 时**跳过** ctx 回退，直接返回 ``None``（强制全局）。
     """
+    if explicit_agent_id is _GLOBAL_AGENT_SCOPE:
+        return None
     if explicit_agent_id is not None and str(explicit_agent_id).strip():
         return str(explicit_agent_id).strip()
     try:
@@ -191,6 +206,26 @@ def _read_cached_entry(key: Optional[str]) -> Optional[Tuple[float, frozenset[st
         stored_at, skill_ids = entry
         if now - stored_at > FORBIDDEN_SKILL_CACHE_TTL_SECONDS:
             _forbidden_skill_cache.pop(key, None)
+            return None
+        _forbidden_skill_cache.move_to_end(key)
+        return entry
+
+
+def _read_cached_entry_any_age(
+    key: Optional[str],
+) -> Optional[Tuple[float, frozenset[str]]]:
+    """读缓存条目但**不判 TTL**，返回 ``(写入时刻, 集合)``。
+
+    与 :func:`_read_cached_entry` 的区别只在"过期也算命中"：沙箱身份派生要在权限服务
+    抖动/超时时沿用**上一次成功查询**的结果，哪怕它已经超过 TTL——那条结果仍然是"这个
+    用户最近一次真实的禁用集合"，比空集更接近真相。同步读判定（fs_access）绝不能这么用
+    （那里的 TTL 是安全边界），所以单独一个入口而不是放宽 TTL 常量。
+    """
+    if key is None:
+        return None
+    with _forbidden_skill_cache_lock:
+        entry = _forbidden_skill_cache.get(key)
+        if entry is None:
             return None
         _forbidden_skill_cache.move_to_end(key)
         return entry
@@ -291,8 +326,118 @@ async def prime_forbidden_skill_cache(
         )
 
 
+def _resolve_forbidden_user_id(explicit_user_id: Any = None) -> Any:
+    """禁用集合的身份解析（与 :func:`get_forbidden_skill_ids` 完全同一回退链）。
+
+    抽出来是因为"稳定版"要在查询失败后按同一个身份去读上次成功值：两处各自拼一遍
+    回退链，迟早会拼出两个键（生产侧塞进 contextvar 的是原始 user_info，键名有好几种）。
+    """
+    from app.core.context import get_current_agent_context
+
+    ctx = get_current_agent_context()
+    user_id = explicit_user_id or (ctx.user_id if ctx else None)
+    if user_id:
+        return user_id
+    from app.utils.context import current_user_info
+
+    info = current_user_info.get() or {}
+    if not isinstance(info, dict):
+        return None
+    return info.get("u_id_val") or info.get("id") or info.get("user_id") or info.get("uid")
+
+
+def _resolve_forbidden_agent_scope(
+    explicit_agent_id: Any = None, *, global_only: bool = False
+) -> Optional[str]:
+    """解析禁用集合的作用域维度；``global_only=True`` 时**强制**返回 ``None``（纯用户口径）。
+
+    为什么需要这个开关：:func:`resolve_agent_scope` 在 ``explicit_agent_id=None`` 时会回退到
+    contextvar 里的当前 agent，所以要"不带 agent 维度"根本不能靠传 ``None`` —— 本意传 None
+    的调用方（沙箱身份派生）在聊天链路里仍会拿到「全局 ∪ 该智能体级」的集合，于是同一个
+    用户在不同入口算出两个令牌、建出两台沙箱。显式开关让"没指定"与"强制全局"区分开。
+    """
+    if global_only:
+        # 返回哨兵而不是 None：缓存键/写入侧复用 resolve_agent_scope，传 None 会被当成
+        # "跟随 ctx"，强制全局的结果就写进 agent 维条目了（见 _GLOBAL_AGENT_SCOPE）。
+        return _GLOBAL_AGENT_SCOPE
+    return resolve_agent_scope(explicit_agent_id)
+
+
+async def _load_forbidden_skill_ids(
+    explicit_user_id: Any = None,
+    explicit_agent_id: Any = None,
+    *,
+    scope: Any = None,
+    global_only: bool = False,
+) -> Tuple[set[str], bool]:
+    """:func:`get_forbidden_skill_ids` 的实现，额外返回「这一次是否真的解析到了」。
+
+    第二项是 ``True`` 表示"这个集合是真实查询（或明确的空集：管理员/个人口径）的结果"，
+    ``False`` 表示"没身份 / 查询异常，所以给的是兜底空集"。调用方据此决定能不能拿它去
+    派生有状态的标识（见 :func:`get_forbidden_skill_ids_stable`）。
+    """
+    from app.core.context import get_current_agent_context
+
+    ctx = get_current_agent_context()
+    user_id = explicit_user_id or (ctx.user_id if ctx else None)
+    # 作用域：显式参数优先，否则取会话上下文（两维都从同一处解析，避免各调用方各算一套）。
+    # ``global_only`` 绕过 contextvar 回退，供沙箱身份派生这类"只要用户口径"的调用方使用。
+    agent_id = _resolve_forbidden_agent_scope(explicit_agent_id, global_only=global_only)
+    if not user_id:
+        from app.utils.context import current_user_info
+
+        info = current_user_info.get() or {}
+        # 生产侧塞进 contextvar 的是**原始** user_info（键为 user_id/user_name/role），
+        # 只找 u_id_val/id 会让这个回退成为死代码——见 workspace._resolve_identity_user_id。
+        user_id = info.get("u_id_val") or info.get("id") or info.get("user_id") or info.get("uid")
+    if not user_id:
+        logger.warning("[forbidden] No user identity when resolving forbidden skills; allowing all")
+        return set(), False
+    if is_personal_skill_scope(scope):
+        remember_forbidden_skill_ids(user_id, set(), agent_id, scope)
+        logger.debug(
+            "[forbidden] 个人技能口径：禁用集合只针对公共技能，跳过权限查询（user=%s）", user_id
+        )
+        return set(), True
+    if explicit_user_id is None and ctx is not None and getattr(ctx, "is_admin", False):
+        remember_forbidden_skill_ids(user_id, set(), agent_id, scope)
+        return set(), True
+
+    try:
+        from app.core.orm import AsyncSessionLocal
+        from app.services.permission_service import PermissionService
+
+        async with AsyncSessionLocal() as session:
+            perms = await PermissionService(session).get_user_permissions(
+                int(user_id),
+                # 查询侧只认"某个 agent 或全局"，哨兵只是缓存键的标记，不能传给权限服务。
+                None if agent_id is _GLOBAL_AGENT_SCOPE else agent_id,
+            )
+        if "admin" in (perms.roles or set()):
+            remember_forbidden_skill_ids(user_id, set(), agent_id, scope)
+            return set(), True
+        forbidden = {
+            str(skill_id).strip()
+            for skill_id in (perms.permissions.forbidden_skills or [])
+            if str(skill_id).strip()
+        }
+        # 同步读判定（fs_access）只能读这份缓存，因此每次成功查询都要刷新它；
+        # 失败**不写缓存**，让下一次调用真实重试，而不是把"空集合"锁在 TTL 里。
+        remember_forbidden_skill_ids(user_id, forbidden, agent_id, scope)
+        return forbidden, True
+    except Exception:
+        logger.exception(
+            "[forbidden] Failed to resolve forbidden skills for user %s; failing open", user_id
+        )
+        return set(), False
+
+
 async def get_forbidden_skill_ids(
-    explicit_user_id: Any = None, explicit_agent_id: Any = None, *, scope: Any = None
+    explicit_user_id: Any = None,
+    explicit_agent_id: Any = None,
+    *,
+    scope: Any = None,
+    global_only: bool = False,
 ) -> set[str]:
     """当前用户被禁的公共技能 id 集合（含角色级合并）。
 
@@ -305,58 +450,92 @@ async def get_forbidden_skill_ids(
       其中，因此**直接返回空集且不查库**——个人技能不能用公共技能 id 去查禁用集合/白名单，
       同名时会把公共技能的禁用状态串到个人技能上。空集同时写进个人维缓存，让同步读判定
       与这里同口径（个人维恒为空，公共维不受影响）。
+
+    ⚠️ 这个"失败即空集"的 fail-open 只适合**无状态的当次判定**（是否允许读某个技能目录）。
+    拿它的返回值去派生有状态的标识（例如沙箱技能集合令牌）必须用
+    :func:`get_forbidden_skill_ids_stable`：空集会让被禁技能重新回到集合里，令牌随之翻转。
     """
-    from app.core.context import get_current_agent_context
+    forbidden_ids, _resolved = await _load_forbidden_skill_ids(
+        explicit_user_id,
+        explicit_agent_id,
+        scope=scope,
+        global_only=global_only,
+    )
+    return forbidden_ids
 
-    ctx = get_current_agent_context()
-    user_id = explicit_user_id or (ctx.user_id if ctx else None)
-    # 作用域：显式参数优先，否则取会话上下文（两维都从同一处解析，避免各调用方各算一套）
-    agent_id = resolve_agent_scope(explicit_agent_id)
-    if not user_id:
-        from app.utils.context import current_user_info
 
-        info = current_user_info.get() or {}
-        # 生产侧塞进 contextvar 的是**原始** user_info（键为 user_id/user_name/role），
-        # 只找 u_id_val/id 会让这个回退成为死代码——见 workspace._resolve_identity_user_id。
-        user_id = info.get("u_id_val") or info.get("id") or info.get("user_id") or info.get("uid")
-    if not user_id:
-        logger.warning("[forbidden] No user identity when resolving forbidden skills; allowing all")
-        return set()
-    if is_personal_skill_scope(scope):
-        remember_forbidden_skill_ids(user_id, set(), agent_id, scope)
-        logger.debug(
-            "[forbidden] 个人技能口径：禁用集合只针对公共技能，跳过权限查询（user=%s）", user_id
-        )
-        return set()
-    if explicit_user_id is None and ctx is not None and getattr(ctx, "is_admin", False):
-        remember_forbidden_skill_ids(user_id, set(), agent_id, scope)
-        return set()
+async def get_forbidden_skill_ids_stable(
+    explicit_user_id: Any = None,
+    explicit_agent_id: Any = None,
+    *,
+    scope: Any = None,
+    global_only: bool = False,
+) -> set[str]:
+    """沙箱身份派生专用：解析失败时沿用**上一次成功查询**的禁用集合。
 
-    try:
-        from app.core.orm import AsyncSessionLocal
-        from app.services.permission_service import PermissionService
+    为什么不能用 :func:`get_forbidden_skill_ids` 的 fail-open 空集——沙箱的技能集合令牌
+    （缓存键 / 容器名 / Pod 名 / 技能目录）由 ``discover_platform_skill_paths`` 的输出派生，
+    而它按禁用集合过滤。于是权限服务抖动一次就会：
 
-        async with AsyncSessionLocal() as session:
-            perms = await PermissionService(session).get_user_permissions(
-                int(user_id), agent_id
+    1. 空集 → 被禁技能回到 ``skill_paths`` → 令牌 A→B → 判「该沙箱技能集合已变更」→ 逐出重建；
+    2. 恢复 → 令牌 B→A → 再判一次「已变更」→ 再重建一次。
+
+    两次重建都白等十几秒，且第一次还会连坐在同一台沙箱上的其它会话。这里把"没查到"与
+    "确实没有禁用"区分开：没查到就沿用历史值（哪怕已过同步读缓存的 TTL），令牌保持稳定。
+    宁可这一轮按旧集合走（旧集合本身就是"用户最近一次真实权限"），也不要为了一个瞬时抖动
+    把用户的沙箱重建掉。
+
+    只有"从来没有成功查询过"（进程刚启动就碰上抖动）才退化成空集——那种情况下没有任何
+    可比对的历史值，且此时通常也还建不出沙箱。
+
+    **实现要点**：走模块级的 :func:`get_forbidden_skill_ids`（而不是内部实现），这样
+    测试/上层仍可以用 ``monkeypatch.setattr(policy, "get_forbidden_skill_ids", ...)`` 注入。
+    "这次是否真的解析到了"只能靠旁证判断：成功路径一定会 ``remember_forbidden_skill_ids``
+    （写同步读缓存），失败路径刻意不写；比较调用前后该键的写入时刻即可区分。
+    """
+    # ``global_only`` 时缓存键也必须落在全局维度：这里传哨兵（不是 None），由
+    # ``_scoped_cache_key`` 内部解析成 ``user|-``，否则会读/写到某个 agent 的条目上，
+    # "沿用上次成功值"就沿用到错的作用域去了。
+    key_agent_id = _resolve_forbidden_agent_scope(
+        explicit_agent_id, global_only=global_only
+    )
+    key = _scoped_cache_key(
+        _resolve_forbidden_user_id(explicit_user_id), key_agent_id, scope
+    )
+    before = _read_cached_entry_any_age(key)
+    forbidden_ids = await get_forbidden_skill_ids(
+        explicit_user_id,
+        explicit_agent_id,
+        scope=scope,
+        global_only=global_only,
+    )
+    after = _read_cached_entry_any_age(key)
+    resolved = (
+        after is not None
+        and (before is None or after[0] != before[0])
+        and set(after[1]) == set(forbidden_ids)
+    )
+    if resolved:
+        return forbidden_ids
+
+    # 走到这里说明本轮没有成功写缓存（查询失败 / 无身份 / 解析被替身接管）。
+    entry = after or before
+    if entry is None or set(entry[1]) == set(forbidden_ids):
+        if not forbidden_ids:
+            logger.warning(
+                "[forbidden] 禁用集合解析失败且无历史值可用，本轮按空集派生沙箱身份（key=%s）",
+                key,
             )
-        if "admin" in (perms.roles or set()):
-            remember_forbidden_skill_ids(user_id, set(), agent_id, scope)
-            return set()
-        forbidden = {
-            str(skill_id).strip()
-            for skill_id in (perms.permissions.forbidden_skills or [])
-            if str(skill_id).strip()
-        }
-        # 同步读判定（fs_access）只能读这份缓存，因此每次成功查询都要刷新它；
-        # 失败**不写缓存**，让下一次调用真实重试，而不是把"空集合"锁在 TTL 里。
-        remember_forbidden_skill_ids(user_id, forbidden, agent_id, scope)
-        return forbidden
-    except Exception:
-        logger.exception(
-            "[forbidden] Failed to resolve forbidden skills for user %s; failing open", user_id
-        )
-        return set()
+        return forbidden_ids
+    stored_at, cached_ids = entry
+    logger.warning(
+        "[forbidden] 禁用集合解析失败，沙箱身份按上次成功值派生（%d 项，%.0fs 前的查询，key=%s）",
+        len(cached_ids),
+        max(0.0, time.monotonic() - stored_at),
+        key,
+    )
+    return set(cached_ids)
+
 
 
 def drop_forbidden_skill_items(

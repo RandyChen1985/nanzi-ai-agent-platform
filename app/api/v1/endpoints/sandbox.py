@@ -412,10 +412,16 @@ async def _resolve_warmup_skills_scope(
     agent_id: Optional[str] = None,
     version_id: Optional[str] = None,
 ) -> tuple[bool, list[str]]:
-    """预热用的技能范围：显式智能体优先，缺失/不可用才回落会话反查。
+    """解析「本会话智能体的技能白名单」（``skills_custom`` / ``skills``）。
 
-    两条分支的**输出口径完全相同**（同一份 ``skills_custom`` / ``skills`` 字段），所以
-    预热与服务端构建算出的技能集合令牌才会一致，预热出来的才是这一轮真正要用的那台。
+    ⚠️ **不再参与沙箱身份**。沙箱身份已收敛成「用户 + 用户权限」
+    （见 :func:`app.services.ai.runtime.agentscope.workspace.resolve_sandbox_skill_paths`）：
+    ``get_local_workspace`` 会忽略这里传下去的白名单，同一个用户固定一台沙箱。历史上
+    这一层是为了让预热与构建「算同一个令牌」——那时白名单参与令牌，四个入口各反查一次，
+    谁反查结果不同就是另一台容器（用户看到「面板刚启动的沙箱，聊天说不存在又建一台」）。
+
+    白名单现在只决定**应用层可见性**（技能清单 / 工具注册），仍由 agent 配置驱动，
+    所以这里保留解析：签名与调用方不变，也不影响任何身份计算。
     """
     explicit = await _resolve_explicit_agent_skills_scope(
         agent_id=agent_id,
