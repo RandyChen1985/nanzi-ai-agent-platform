@@ -129,6 +129,16 @@ def _inline_disposition(file_name: str) -> str:
     return f'inline; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
+#: 允许以 ``inline`` 返回的呈现类型。
+#:
+#: 其余类型（``download`` / ``text``）一律强制 ``attachment``：``/raw`` 不看
+#: ``preview_kind`` 就把原始字节吐出去，而 ``.xhtml`` 的扩展名不在文本清单里、被判成
+#: ``download``——若仍以 ``inline`` + ``application/xhtml+xml`` 返回，访客（含管理员）
+#: 直接打开这个免鉴权地址，脚本就运行在平台源下，属于存储型 XSS。
+#: 前端对 ``text`` 走 ``/text``、对 ``download`` 走 ``/download``，不受此限制影响。
+_INLINE_PREVIEW_KINDS: tuple[str, ...] = ("html", "svg", "image", "pdf")
+
+
 def _preview_headers(meta: Dict[str, Any]) -> Dict[str, str]:
     """按 preview_kind 给响应头。
 
@@ -137,18 +147,27 @@ def _preview_headers(meta: Dict[str, Any]) -> Dict[str, str]:
     属性就绕过了，而响应头依然生效。
     """
     kind = meta.get("preview_kind") or "download"
+    file_name = meta.get("file_name") or "file"
     headers: Dict[str, str] = {
         **NOINDEX_HEADERS,
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
         # 内容随文件更新而失效，禁止中间层缓存旧内容
         "Cache-Control": "no-store",
-        "Content-Disposition": _inline_disposition(meta.get("file_name") or "file"),
+        "Content-Disposition": (
+            _inline_disposition(file_name)
+            if kind in _INLINE_PREVIEW_KINDS
+            else _content_disposition(file_name)
+        ),
     }
     if kind == "html":
         headers["Content-Security-Policy"] = share_service.HTML_SANDBOX_CSP
     elif kind == "svg":
         headers["Content-Security-Policy"] = share_service.SVG_SANDBOX_CSP
+    elif kind not in ("image", "pdf"):
+        # 兜底：任何解析不到可渲染类型的字节（`.xml` / `.xhtml` / `.mht` …）
+        # 即便中间层把 disposition 摘掉，也拿不到平台身份与同源能力。
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
     return headers
 
 

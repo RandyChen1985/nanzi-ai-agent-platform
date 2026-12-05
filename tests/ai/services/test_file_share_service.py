@@ -232,6 +232,30 @@ def test_preview_headers_for_plain_images_carry_no_csp():
         assert headers["X-Content-Type-Options"] == "nosniff"
 
 
+def test_preview_headers_force_attachment_for_unrenderable_kinds():
+    """`.xhtml` / `.xml` 这类被判成 `download` / `text` 的字节必须走 attachment。
+
+    `/raw` **不看** `preview_kind` 就把原始字节连同 `Content-Disposition: inline`
+    吐出去。`.xhtml` 的扩展名不在文本清单里，被判成 `download`，因而历史上拿不到
+    CSP；访客（包括管理员）直接打开这个免鉴权地址，脚本就运行在**平台源**下，
+    属于存储型 XSS。现在这些类型一律 attachment（浏览器只会下载，不会渲染执行），
+    同时补一道 `sandbox` CSP，防止中间层把 disposition 摘掉。
+    """
+    from app.api.v1.endpoints.file_share import _preview_headers
+
+    for kind in ("download", "text"):
+        headers = _preview_headers({"preview_kind": kind, "file_name": "poc.xhtml"})
+        assert headers["Content-Disposition"].startswith("attachment")
+        assert headers["Content-Security-Policy"] == "sandbox; default-src 'none'"
+
+
+def test_xhtml_is_classified_as_download_not_text():
+    """`.xhtml` 绝不能被当成可直接渲染的文本/HTML。"""
+    assert svc.classify_preview_kind(".xhtml", "application/xhtml+xml") == "download"
+    assert svc.classify_preview_kind(".xht", "application/xhtml+xml") == "download"
+
+
+
 def test_content_disposition_strips_ascii_control_characters():
     """文件名若含 CR/LF/NUL 等控制字符必须被替换，避免响应头注入或 ASGI 校验 500。"""
     from app.api.v1.endpoints.file_share import _content_disposition, _inline_disposition
