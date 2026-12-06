@@ -255,12 +255,18 @@ async def test_docker_workspace_status_returns_existing_container_metadata(monke
         user_info={"user_id": 1, "user_name": "alice", "role": "user"},
     )
 
-    assert response.data == {
+    # 容器事实原样透出；空闲计时由端点层叠加（「已空闲多久 / 还剩多久」见
+    # tests/api/v1/test_sandbox_touch_endpoints.py），所以这里按字段断言而不是整 dict 相等
+    for key, value in {
         "status": "running",
         "execution_backend": "docker",
         "workspace_id": "alice__1",
         "container_id": "container-1",
-    }
+    }.items():
+        assert response.data[key] == value
+    # 拿不到计时时字段要在、值为 None——前端据此决定退回「只报阈值」的单行
+    assert "idle_seconds_left" in response.data
+    assert "effective_idle_seconds" in response.data
     assert captured["conversation_id"] == "c1"
     assert captured["user_id"] == 1
     assert captured["user_name"] == "alice"

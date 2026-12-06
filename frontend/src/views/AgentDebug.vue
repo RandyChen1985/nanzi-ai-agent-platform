@@ -1941,6 +1941,16 @@ const {
   sandboxWorkspaceInstanceId,
   sandboxWorkspaceStartedAt,
   sandboxWorkspaceUptimeSeconds,
+  sandboxIdleSeconds,
+  sandboxIdleSecondsLeft,
+  sandboxEffectiveIdleSeconds,
+  sandboxIdleMultiplier,
+  sandboxIdleRefcount,
+  sandboxBusy,
+  sandboxIdleKnown,
+  sandboxLastUsedAt,
+  sandboxTouching,
+  keepSandboxAlive,
   sandboxWorkspaceError,
   sandboxWarmHintVisible,
   sandboxWarmHintTitle,
@@ -5923,11 +5933,21 @@ onUnmounted(() => {
           :sandbox-workspace-error="sandboxWorkspaceError"
           :sandbox-backend="sandboxBackend"
           :sandbox-idle-minutes="contextUsage?.sandbox_idle_minutes ?? null"
+          :sandbox-idle-seconds="sandboxIdleSeconds"
+          :sandbox-idle-seconds-left="sandboxIdleSecondsLeft"
+          :sandbox-effective-idle-seconds="sandboxEffectiveIdleSeconds"
+          :sandbox-idle-multiplier="sandboxIdleMultiplier"
+          :sandbox-idle-refcount="sandboxIdleRefcount"
+          :sandbox-busy="sandboxBusy"
+          :sandbox-idle-known="sandboxIdleKnown"
+          :sandbox-last-used-at="sandboxLastUsedAt"
+          :sandbox-touching="sandboxTouching"
           :sandbox-refreshing="sandboxWorkspaceRefreshing"
           @start-sandbox-workspace="ensureSandboxWorkspace"
           @refresh-sandbox-workspace="refreshSandboxWorkspaceStatus"
           @stop-sandbox-workspace="handleStopSandboxWorkspaceRequest"
           @restart-sandbox-workspace="restartSandboxWorkspace"
+          @keep-sandbox-alive="keepSandboxAlive"
           @open-docker-terminal="openDockerTerminal"
           @update:approval-mode="debugConfig.approvalMode = $event"
           @update:selected-model="handleDebugModelSelection"

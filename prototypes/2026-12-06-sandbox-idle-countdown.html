@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>沙箱空闲回收 · 空闲时长与回收倒计时（浮标新增进度）</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --muted: #f3f4f6;
+    --subtle: #f9fafb;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --primary: #1677ff;
+    --primary-dark: #0958d9;
+    --primary-soft: rgba(22, 119, 255, .08);
+    --primary-border: rgba(22, 119, 255, .28);
+    --amber: #b45309;
+    --amber-bg: #fffbeb;
+    --amber-border: #fde68a;
+    --emerald: #047857;
+    --emerald-bg: #ecfdf5;
+    --emerald-border: #a7f3d0;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .06);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, .08);
+    --shadow-lg: 0 20px 48px rgba(15, 23, 42, .18);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 22px 24px 90px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; margin: 0; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  .problems { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-top: 12px; }
+  .problem { background: var(--danger-bg); border: 1px solid var(--danger-border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: #7f1d1d; }
+  .problem > b:first-child { display: block; margin-bottom: 3px; }
+  .problem .path { margin-top: 5px; color: #991b1b; opacity: .85; font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .num-table { margin-top: 14px; border-collapse: collapse; font-size: 12.5px; width: 100%; }
+  .num-table th, .num-table td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .num-table th { background: var(--subtle); color: var(--text-3); font-weight: 700; font-size: 11.5px; }
+
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; font-family: inherit; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  /* 状态切换条（原型控件，不属于产品界面） */
+  .simbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 14px; }
+  .simbar .lbl { font-size: 11.5px; color: var(--text-3); margin-right: 2px; }
+  .sim { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .sim.on { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary-dark); }
+
+  .devices { display: flex; gap: 26px; flex-wrap: wrap; align-items: flex-start; }
+  .device { flex: 0 0 auto; }
+  .device .cap { margin-top: 8px; font-size: 12px; color: var(--text-3); max-width: 420px; }
+  .device .cap b { color: var(--text-2); }
+
+  /* 手机框 */
+  .phone {
+    width: 378px; border-radius: 28px; border: 9px solid #0b0f19;
+    background: #fff; overflow: hidden; display: flex; flex-direction: column;
+    box-shadow: 0 24px 60px -30px rgba(15, 23, 42, .55); position: relative;
+  }
+  .statusbar { height: 22px; flex: 0 0 22px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font-size: 10.5px; font-weight: 600; color: #0f172a; background: #fff; }
+  .chatbg { flex: 1 1 auto; min-height: 0; background: #f3f5f9; display: flex; flex-direction: column; justify-content: flex-end; padding: 26px 10px 0; position: relative; }
+
+  /* 上下文浮层（复刻现有面板） */
+  .panel { background: #fff; border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-md); padding: 10px 11px; font-size: 11px; color: var(--text-2); }
+  .panel .ph { display: flex; align-items: center; justify-content: space-between; }
+  .panel .ph .t { font-size: 12px; font-weight: 700; color: var(--text); }
+  .panel .ph .v { display: flex; align-items: center; gap: 5px; font-size: 10px; }
+  .panel .ph .v .st { border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; font-weight: 700; color: var(--text-2); }
+  .panel .ph .v .num { color: #9ca3af; }
+  .bar-wrap { margin: 7px 0 9px; height: 4px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+  .bar-wrap i { display: block; height: 100%; width: 0%; background: var(--primary); border-radius: 999px; }
+  .panel .meta-line { display: flex; align-items: center; justify-content: space-between; font-size: 9.5px; color: #9ca3af; padding: 2px 0; }
+  .panel .meta-line .dot { width: 5px; height: 5px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+  .panel .sep { border-top: 1px dashed var(--border); margin: 8px 0; }
+
+  .sb-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
+  .sb-row .l { display: flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--text-2); }
+  .sb-row .l .ic { width: 13px; height: 13px; border-radius: 3px; background: var(--muted); display: inline-flex; align-items: center; justify-content: center; font-size: 8px; color: var(--text-3); }
+  .sb-row .pill { border: 1px solid var(--primary-border); background: var(--primary-soft); color: var(--primary-dark); border-radius: 999px; padding: 1px 8px; font-size: 9.5px; font-weight: 700; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .sb-card { border: 1px solid var(--border); border-radius: 11px; background: var(--subtle); padding: 8px 9px; }
+  .sb-card .line1 { display: flex; align-items: center; gap: 6px; }
+  .sb-card .line1 .live { width: 6px; height: 6px; border-radius: 50%; background: #10b981; flex: 0 0 auto; }
+  .sb-card .line1 .live.busy { background: #1677ff; animation: pulse 1.2s infinite; }
+  .sb-card .line1 .live.warn { background: #f59e0b; }
+  .sb-card .line1 .live.crit { background: #ef4444; animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+  .sb-card .line1 .nm { font-size: 10.5px; font-weight: 700; color: var(--text); }
+  .sb-card .line1 .cid { font-family: ui-monospace, Menlo, monospace; font-size: 9.5px; color: var(--text-3); }
+  .sb-card .line1 .acts { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 9.5px; color: var(--text-3); }
+  .sb-card .line1 .acts .a { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+  .sb-card .line1 .acts .a:hover { color: var(--primary); }
+
+  .sb-foot { margin-top: 7px; padding-top: 6px; border-top: 1px solid #e9edf3; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 9px; color: #9ca3af; }
+  .sb-foot .uptime { display: inline-flex; align-items: center; gap: 4px; }
+  .sb-foot .uptime b { color: var(--text-2); font-weight: 600; }
+  .sb-foot .reclaim { font-size: 8.5px; }
+
+  /* 方案 B 的两行状态区 */
+  .idle-block { margin-top: 7px; padding-top: 6px; border-top: 1px solid #e9edf3; }
+  .idle-block .l1 { display: flex; align-items: center; justify-content: space-between; font-size: 9px; color: #9ca3af; }
+  .idle-block .l1 .uptime { display: inline-flex; align-items: center; gap: 4px; }
+  .idle-block .l1 b { color: var(--text-2); font-weight: 600; }
+  .idle-block .track { margin-top: 5px; height: 5px; border-radius: 999px; background: #ecf1f7; overflow: hidden; }
+  .idle-block .track i { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--primary); transition: width .6s linear, background .3s; }
+  .idle-block .track i.warn { background: #f59e0b; }
+  .idle-block .track i.crit { background: #ef4444; }
+  .idle-block .l2 { margin-top: 4px; display: flex; align-items: center; justify-content: space-between; font-size: 9px; }
+  .idle-block .l2 .left { color: var(--text-2); font-weight: 600; }
+  .idle-block .l2 .left.warn { color: var(--amber); }
+  .idle-block .l2 .left.crit { color: var(--danger); }
+  .idle-block .l2 .left.busy { color: var(--primary-dark); }
+  .idle-block .l2 .thr { color: #b6bec9; font-size: 8.5px; }
+
+  /* 方案 C 的展开详情 */
+  .sb-more { margin-top: 6px; border-top: 1px dashed var(--border); padding-top: 6px; display: none; }
+  .sb-more.open { display: block; }
+  .sb-more .r { display: flex; align-items: center; justify-content: space-between; font-size: 9px; padding: 1.5px 0; }
+  .sb-more .r span:first-child { color: #9ca3af; }
+  .sb-more .r span:last-child { color: var(--text-2); font-weight: 600; }
+  .sb-more .keep { margin-top: 6px; width: 100%; border: 1px solid var(--primary-border); background: var(--primary-soft); color: var(--primary-dark); border-radius: 8px; padding: 4px 0; font-size: 10px; font-weight: 700; cursor: pointer; font-family: inherit; }
+  .sb-more .keep:hover { background: rgba(22,119,255,.14); }
+
+  /* 输入框 */
+  .composer { margin-top: 10px; background: #fff; border: 1px solid var(--border); border-radius: 14px 14px 0 0; border-bottom: 0; padding: 8px 10px 16px; font-size: 11px; color: #b6bec9; }
+
+  /* 说明区 */
+  .note { background: var(--amber-bg); border: 1px solid var(--amber-border); border-radius: 10px; padding: 9px 11px; font-size: 12px; color: #78350f; margin-top: 14px; }
+  .note b { color: #78350f; }
+  .pros { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 820px; }
+  .pros > div { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; }
+  .pros h4 { margin: 0 0 5px; font-size: 12.5px; }
+  .pros ul { margin: 0; padding-left: 16px; color: var(--text-2); }
+  .pros li { margin-bottom: 3px; }
+  .pros .good h4 { color: var(--emerald); }
+  .pros .bad h4 { color: var(--danger); }
+  .side { display: flex; flex-direction: column; gap: 10px; max-width: 430px; }
+  .side .item { background: #fff; border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); box-shadow: var(--shadow-sm); }
+  .side .item b { display: block; color: var(--text); margin-bottom: 3px; font-size: 12.5px; }
+  .side .item.red { border-color: var(--danger-border); background: var(--danger-bg); }
+  .side .item.red b { color: var(--danger); }
+  .side .item .mono { font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: var(--muted); border-radius: 4px; padding: 0 4px; }
+
+  .foot { margin-top: 22px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .foot h2 { font-size: 15px; margin-bottom: 8px; }
+  .foot table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .foot th, .foot td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .foot th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+  .foot td code { font-size: 11px; }
+  @media (max-width: 980px) { .pros { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <h1>沙箱空闲回收 · 空闲时长与回收倒计时</h1>
+    <p class="meta">
+      来源：用户截图（上下文使用浮层里的 Sandbox 策略块）。现在只有「运行时长：7 秒」和一句「空闲 30m 自动回收」，
+      <b>看不出已经空闲多久、离回收还剩多久</b>。而同一个事实在「我的沙箱」弹层和管理台里都已经算出来了。
+    </p>
+
+    <div class="problems">
+      <div class="problem">
+        <b>① 只有「运行多久」，没有「多久没动」</b>
+        运行 3 小时但一直空闲、和刚跑完一次脚本，浮层上一模一样——用户无法判断是不是马上要被收走。
+        <div class="path">ChatInput.vue:3736-3747 只渲染 sandboxUptimeFormatted</div>
+      </div>
+      <div class="problem">
+        <b>② 同一件事三套口径，「我的沙箱」有、浮标没有</b>
+        自助服务接口已经返回 <code>idle_seconds_left</code>，「我的沙箱」按它显示「约 26 分钟后回收」；
+        浮标却只拿到配置值 <code>sandboxIdleMinutes</code>。用户在两处看到的信息不一样。
+        <div class="path">sandbox_self_service.py:112 / MySandboxesModal.vue:177-191</div>
+      </div>
+      <div class="problem">
+        <b>③ 「空闲 30m 回收」与真实回收点不一致</b>
+        实际阈值 = 配置值 × 会话引用倍数（现值 1.2，配置 30 分时实际 36 分），浮标显示的是裸配置值。
+        <div class="path">sandbox_admin.py:222-244 _idle_multiplier_for → DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER = 1.2</div>
+      </div>
+      <div class="problem">
+        <b>④ tip 里还硬编码着「30 分钟」</b>
+        配置文件改过之后，浮标的 title 仍然是写死的 30 分钟——这正是那个文件注释里警告过的坑，title 漏了。
+        <div class="path">ChatInput.vue:3745 title="沙箱连续空闲 30 分钟后将自动销毁释放资源"</div>
+      </div>
+      <div class="problem">
+        <b>⑤ 空闲剩余不会自己走</b>
+        运行时长有本地 1s 定时器在涨，但一旦加上「剩余 X 分」就必须同样逐秒递减，
+        否则面板开 10 分钟，数字一动不动，比不显示更误导。
+        <div class="path">sandboxUptimeTimer 已存在，可复用同一条 tick</div>
+      </div>
+      <div class="problem">
+        <b>⑥ 执行中的沙箱和空闲的沙箱长得一样</b>
+        长任务跑着时心跳会持续刷新 last_used，实际不会回收；但界面上没有任何「正在执行、不会被收」的说明，
+        用户会担心跑到一半被销毁。
+        <div class="path">_invoke_sandbox_bash_with_guards 全周期心跳</div>
+      </div>
+    </div>
+
+    <table class="num-table">
+      <thead>
+        <tr><th>位置</th><th>现在显示</th><th>能否回答「还剩多久」</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>聊天输入框浮层（截图这块，最常看）</td><td>运行时长 7 秒 · 空闲 30m 自动回收</td><td><b>不能</b></td></tr>
+        <tr><td>「我的沙箱」弹层</td><td>已运行 3 小时 · 约 26 分钟后回收</td><td>能</td></tr>
+        <tr><td>管理台实例列表</td><td>空闲 2601s / 即将空闲回收</td><td>能</td></tr>
+      </tbody>
+    </table>
+
+    <div class="note">
+      <b>结论：</b>不是要「再显示一个数字」，而是把已经算好的 <code>idle_seconds_left</code> 补到最常看的那一处，
+      并让「阈值」只有一个来源（配置 × 会话引用倍数），顺带把执行中、即将回收这两种状态说明白。
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab" data-pane="now">现状</button>
+    <button class="tab" data-pane="a">方案 A · 只补倒计时</button>
+    <button class="tab active" data-pane="b">方案 B · 空闲进度条（推荐）</button>
+    <button class="tab" data-pane="c">方案 C · 可展开 + 保持活跃</button>
+  </div>
+
+  <!-- ============ 现状 ============ -->
+  <section class="pane" id="pane-now">
+    <div class="plan-head">
+      <h2>现状复刻</h2>
+      <p class="why">底部只有一行：「运行时长 7 秒」+「空闲 30m 自动回收」。数字在涨，但和「还剩多久」无关。</p>
+      <div class="row">
+        <span class="badge danger">无法判断回收时机</span>
+        <span class="badge muted">阈值与实际回收点不一致</span>
+        <span class="badge muted">title 硬编码 30 分钟</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟状态：</span>
+      <button class="sim on" data-scene="now" data-state="fresh">刚启动</button>
+      <button class="sim" data-scene="now" data-state="idle3">空闲 3 分钟</button>
+      <button class="sim" data-scene="now" data-state="soon">即将回收</button>
+      <button class="sim" data-scene="now" data-state="busy">执行中</button>
+      <button class="sim" data-scene="now" data-state="double">会话引用（阈值×1.2）</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>20:01</span><span>5G 100%</span></div>
+          <div class="chatbg">
+            <div class="panel">
+              <div class="ph">
+                <span class="t">上下文使用</span>
+                <span class="v"><span class="st">使用正常</span><span class="num">0 / 1024k · 0%</span></span>
+              </div>
+              <div class="bar-wrap"><i style="width:0%"></i></div>
+              <div class="meta-line"><span><span class="dot" style="background:#ef4444"></span>自动压缩触发线</span><span>1016k</span></div>
+              <div class="meta-line"><span><span class="dot" style="background:#ef4444"></span>请求输入上限</span><span>1024k</span></div>
+              <div class="sep"></div>
+              <div class="sb-row">
+                <span class="l"><span class="ic">▣</span>Sandbox 策略</span>
+                <span class="pill">docker（Docker 容…）</span>
+              </div>
+              <div class="sb-card">
+                <div class="line1">
+                  <span class="live" data-now-live></span>
+                  <span class="nm" data-now-status>容器已运行</span>
+                  <span class="cid">7ca8d2cbebcb</span>
+                  <span class="acts"><span class="a">⟳ 刷新</span><span class="a">操作 ⌄</span></span>
+                </div>
+                <div class="sb-foot">
+                  <span class="uptime">◷ 运行时长：<b data-now-uptime>7 秒</b></span>
+                  <span class="reclaim" data-now-hint>空闲 30m 自动回收</span>
+                </div>
+              </div>
+            </div>
+            <div class="composer">给智能体发消息…</div>
+          </div>
+        </div>
+        <div class="cap"><b>现状：</b>无论空闲多久，右侧永远是同一句「空闲 30m 自动回收」。</div>
+      </div>
+      <div class="side">
+        <div class="item red"><b>用户在问什么</b>「我现在到底闲了多久？还有几分钟被收走？我要不要现在就用一下？」——现在这三个问题一个都答不了。</div>
+        <div class="item"><b>真实回收条件</b>配置阈值 <span class="mono">sandbox_idle_time</span>（默认 30 分钟）× 会话引用倍数（refcount &gt; 0 时 ×1.2）。浮标只显示了前半段。</div>
+        <div class="item"><b>已有的能力</b>后端 <span class="mono">_compute_idle_seconds_left()</span> 已在管理台与自助服务里用了，浮标只是没接。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 方案 A ============ -->
+  <section class="pane" id="pane-a">
+    <div class="plan-head">
+      <h2>方案 A · 只把「空闲 30m 自动回收」换成倒计时</h2>
+      <p class="why">
+        右侧文案改成 <b>「约 26 分钟后回收」</b>，接近阈值时变琥珀 / 红色；阈值取后端算好的实际生效值，
+        title 不再硬编码。改动最小：一个状态字段 + 一行模板。
+      </p>
+      <div class="row">
+        <span class="badge emerald">改动最小（1 行模板 + 1 个字段）</span>
+        <span class="badge muted">仍看不出「已经空了多久」</span>
+        <span class="badge muted">没有进度感</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟状态：</span>
+      <button class="sim on" data-scene="a" data-state="fresh">刚启动</button>
+      <button class="sim" data-scene="a" data-state="idle3">空闲 3 分钟</button>
+      <button class="sim" data-scene="a" data-state="soon">即将回收</button>
+      <button class="sim" data-scene="a" data-state="busy">执行中</button>
+      <button class="sim" data-scene="a" data-state="double">会话引用（阈值×1.2）</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>20:01</span><span>5G 100%</span></div>
+          <div class="chatbg">
+            <div class="panel">
+              <div class="ph">
+                <span class="t">上下文使用</span>
+                <span class="v"><span class="st">使用正常</span><span class="num">0 / 1024k · 0%</span></span>
+              </div>
+              <div class="bar-wrap"><i style="width:0%"></i></div>
+              <div class="meta-line"><span><span class="dot" style="background:#ef4444"></span>自动压缩触发线</span><span>1016k</span></div>
+              <div class="meta-line"><span><span class="dot" style="background:#ef4444"></span>请求输入上限</span><span>1024k</span></div>
+              <div class="sep"></div>
+              <div class="sb-row">
+                <span class="l"><span class="ic">▣</span>Sandbox 策略</span>
+                <span class="pill">docker（Docker 容…）</span>
+              </div>
+              <div class="sb-card">
+                <div class="line1">
+                  <span class="live" data-a-live></span>
+                  <span class="nm" data-a-status>容器已运行</span>
+                  <span class="cid">7ca8d2cbebcb</span>
+                  <span class="acts"><span class="a">⟳ 刷新</span><span class="a">操作 ⌄</span></span>
+                </div>
+                <div class="sb-foot">
+                  <span class="uptime">◷ 运行时长：<b data-a-uptime>7 秒</b></span>
+                  <span class="reclaim" data-a-hint>空闲 30m 自动回收</span>
+                </div>
+              </div>
+            </div>
+            <div class="composer">给智能体发消息…</div>
+          </div>
+        </div>
+        <div class="cap"><b>方案 A：</b>右侧变成「约 26 分钟后回收」，≤5 分钟转琥珀、≤1 分钟转红并显示秒。</div>
+      </div>
+      <div class="side">
+        <div class="item"><b>能回答</b>还剩多久（够用）；阈值来源正确了。</div>
+        <div class="item red"><b>仍答不了</b>「已经闲了多久」和「是不是我刚刚动过」——用户仍要靠猜。</div>
+        <div class="item"><b>适合</b>只想止血、不想动版式时。可作为 B 的降级方案（窄屏 &lt; 320px 保底）。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>一行模板 + 一个后端字段，风险最低</li><li>文案口径立刻与「我的沙箱」一致</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>没有进度感，用户还是不知道自己处在周期的哪个位置</li><li>执行中、临近回收只能靠变色传达，读不出原因</li></ul></div>
+    </div>
+  </section>
+
+  <!-- ============ 方案 B ============ -->
+  <section class="pane active" id="pane-b">
+    <div class="plan-head">
+      <h2>方案 B · 运行时长 + 最后活动 + 空闲进度条 + 回收倒计时（推荐）</h2>
+      <p class="why">
+        底部改成两行：第一行「已运行 3 小时 12 分 · 最后活动 3 分 12 秒前」，第二行是一条细进度条
+        （已空闲 / 实际阈值）+ 右侧「剩余 26 分 48 秒后回收」。进度条按占用变色（蓝 → 琥珀 → 红），
+        执行中则归零并写明「执行中 · 结束前不会回收」。倒计时逐秒递减（复用现有 1s tick）。
+      </p>
+      <div class="row">
+        <span class="badge emerald">三个问题都能答</span>
+        <span class="badge primary">与「我的沙箱」同一份字段与文案口径</span>
+        <span class="badge muted">多 10px 高度，仍是一张卡</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟状态：</span>
+      <button class="sim on" data-scene="b" data-state="fresh">刚启动</button>
+      <button class="sim" data-scene="b" data-state="idle3">空闲 3 分钟</button>
+      <button class="sim" data-scene="b" data-state="soon">即将回收（1 分 55 秒）</button>
+      <button class="sim" data-scene="b" data-state="busy">执行中</button>
+      <button class="sim" data-scene="b" data-state="double">会话引用（阈值×1.2）</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>20:01</span><span>5G 100%</span></div>
+          <div class="chatbg">
+            <div class="panel">
+              <div class="ph">
+                <span class="t">上下文使用</span>
+                <span class="v"><span class="st">使用正常</span><span class="num">0 / 1024k · 0%</span></span>
+              </div>
+              <div class="bar-wrap"><i style="width:0%"></i></div>
+              <div class="meta-line"><span><span class="dot" style="background:#ef4444"></span>自动压缩触发线</span><span>1016k</span></div>
+              <div class="meta-line"><span><span class="dot" style="background:#ef4444"></span>请求输入上限</span><span>1024k</span></div>
+              <div class="sep"></div>
+              <div class="sb-row">
+                <span class="l"><span class="ic">▣</span>Sandbox 策略</span>
+                <span class="pill">docker（Docker 容…）</span>
+              </div>
+              <div class="sb-card">
+                <div class="line1">
+                  <span class="live" data-b-live></span>
+                  <span class="nm" data-b-status>容器已运行</span>
+                  <span class="cid">7ca8d2cbebcb</span>
+                  <span class="acts"><span class="a">⟳ 刷新</span><span class="a">操作 ⌄</span></span>
+                </div>
+                <div class="idle-block">
+                  <div class="l1">
+                    <span class="uptime">◷ 已运行 <b data-b-uptime>7 秒</b></span>
+                    <span data-b-last>最后活动 刚刚</span>
+                  </div>
+                  <div class="track"><i data-b-fill class=""></i></div>
+                  <div class="l2">
+                    <span class="left" data-b-left>剩余 30 分 00 秒后回收</span>
+                    <span class="thr" data-b-thr>阈值 30 分</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="composer">给智能体发消息…</div>
+          </div>
+        </div>
+        <div class="cap"><b>方案 B（推荐）：</b>进度条 = 已空闲 ÷ 实际阈值；倒计时逐秒递减，接近阈值自动变琥珀 / 红。</div>
+      </div>
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>20:01</span><span>5G 100%</span></div>
+          <div class="chatbg">
+            <div class="panel">
+              <div class="ph">
+                <span class="t">上下文使用</span>
+                <span class="v"><span class="st">使用正常</span><span class="num">0 / 1024k · 0%</span></span>
+              </div>
+              <div class="bar-wrap"><i style="width:0%"></i></div>
+              <div class="sep"></div>
+              <div class="sb-row">
+                <span class="l"><span class="ic">▣</span>Sandbox 策略</span>
+                <span class="pill">docker（Docker 容…）</span>
+              </div>
+              <div class="sb-card">
+                <div class="line1">
+                  <span class="live busy"></span>
+                  <span class="nm">容器已运行</span>
+                  <span class="cid">7ca8d2cbebcb</span>
+                  <span class="acts"><span class="a">⟳ 刷新</span><span class="a">操作 ⌄</span></span>
+                </div>
+                <div class="idle-block">
+                  <div class="l1">
+                    <span class="uptime">◷ 已运行 <b>12 分 05 秒</b></span>
+                    <span style="color:#0958d9;font-weight:600">执行中</span>
+                  </div>
+                  <div class="track"><i style="width:0%;background:#1677ff"></i></div>
+                  <div class="l2">
+                    <span class="left busy">执行中 · 本次结束前不会回收</span>
+                    <span class="thr">阈值 30 分</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="composer">给智能体发消息…</div>
+          </div>
+        </div>
+        <div class="cap"><b>执行中：</b>心跳在刷新 last_used，进度条归零并直说「不会回收」——这正是长任务用户最担心的事。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>「闲了多久 / 还剩多久 / 会不会被收」一屏答完</li><li>字段与文案直接复用「我的沙箱」那套（<code>idle_seconds_left</code>），不会再多一套口径</li><li>阈值写明「30 分」并在会话引用时显示「阈值 36 分（会话引用 ×1.2）」，配置与实际回收对得上</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>状态端点要补 4 个字段（见文末契约），浮标 props 链（EmbedChat / AgentDebug）要各传一次</li><li>多 10px 高度；需要处理「拿不到 last_used」的降级（未受管实例只说阈值，不编造剩余）</li></ul></div>
+    </div>
+  </section>
+
+  <!-- ============ 方案 C ============ -->
+  <section class="pane" id="pane-c">
+    <div class="plan-head">
+      <h2>方案 C · 方案 B + 可展开详情 + 「保持活跃」</h2>
+      <p class="why">
+        在 B 的基础上，点「详情」展开几行事实：最近活动时间、已空闲时长、阈值来源（配置 30 分 × 会话引用 1.2 = 36 分）、
+        下次回收巡检。末尾给一个 <b>「保持活跃 30 分钟」</b>按钮——点一下刷新 last_used，倒计时归零重来。
+      </p>
+      <div class="row">
+        <span class="badge amber">需要后端新增续期/心跳端点</span>
+        <span class="badge emerald">信息最完整</span>
+        <span class="badge muted">有被滥用的风险，需要限频</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟状态：</span>
+      <button class="sim on" data-scene="c" data-state="idle3">空闲 3 分钟</button>
+      <button class="sim" data-scene="c" data-state="soon">即将回收</button>
+      <button class="sim" data-scene="c" data-state="busy">执行中</button>
+      <button class="sim" data-scene="c" data-state="double">会话引用（阈值×1.2）</button>
+      <span style="flex:1"></span>
+      <button class="sim" data-more="c">展开 / 收起详情</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>20:01</span><span>5G 100%</span></div>
+          <div class="chatbg">
+            <div class="panel">
+              <div class="ph">
+                <span class="t">上下文使用</span>
+                <span class="v"><span class="st">使用正常</span><span class="num">0 / 1024k · 0%</span></span>
+              </div>
+              <div class="bar-wrap"><i style="width:0%"></i></div>
+              <div class="meta-line"><span><span class="dot" style="background:#ef4444"></span>自动压缩触发线</span><span>1016k</span></div>
+              <div class="sep"></div>
+              <div class="sb-row">
+                <span class="l"><span class="ic">▣</span>Sandbox 策略</span>
+                <span class="pill">docker（Docker 容…）</span>
+              </div>
+              <div class="sb-card">
+                <div class="line1">
+                  <span class="live" data-c-live></span>
+                  <span class="nm" data-c-status>容器已运行</span>
+                  <span class="cid">7ca8d2cbebcb</span>
+                  <span class="acts"><span class="a">⟳ 刷新</span><span class="a">操作 ⌄</span></span>
+                </div>
+                <div class="idle-block">
+                  <div class="l1">
+                    <span class="uptime">◷ 已运行 <b data-c-uptime>3 小时 12 分</b></span>
+                    <span data-c-last>最后活动 3 分 12 秒前</span>
+                  </div>
+                  <div class="track"><i data-c-fill></i></div>
+                  <div class="l2">
+                    <span class="left" data-c-left>剩余 26 分 48 秒后回收</span>
+                    <span class="thr" data-c-thr>阈值 30 分 · 详情 ⌄</span>
+                  </div>
+                </div>
+                <div class="sb-more" data-c-more>
+                  <div class="r"><span>已空闲</span><span data-c-idle>3 分 12 秒</span></div>
+                  <div class="r"><span>回收阈值</span><span data-c-deadline>30 分（配置 sandbox_idle_time）</span></div>
+                  <div class="r"><span>最近一次活动</span><span data-c-lastat>20:00:49 · 执行 bash</span></div>
+                  <div class="r"><span>回收巡检</span><span>每 60 秒一轮，命中空闲阈值即销毁</span></div>
+                  <button class="keep" data-c-keep>保持活跃 30 分钟</button>
+                </div>
+              </div>
+            </div>
+            <div class="composer">给智能体发消息…</div>
+          </div>
+        </div>
+        <div class="cap"><b>方案 C：</b>详情可展开；「保持活跃」把 last_used 拉到现在，倒计时与进度条一起归零。</div>
+      </div>
+      <div class="side">
+        <div class="item"><b>「保持活跃」怎么实现</b>后端已有心跳刷新 last_used 的路径；对外暴露一个轻量端点（如 <span class="mono">POST /sandbox/docker/workspace/touch</span>），只刷新 last_used，不建容器不执行命令。建议限频（如 5 分钟一次），并在文案里写明只延 30 分钟。</div>
+        <div class="item red"><b>风险</b>续期是一种资源占用，普通用户滥用会让沙箱长期不释放；管理台已有「我的沙箱」可手动停，续期只应作为临时手段。</div>
+        <div class="item"><b>与 B 的关系</b>C = B + 一个折叠区。若后端不愿加端点，B 已完成 90% 的价值，C 的详情行仍可只读展示（去掉按钮）。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>把「阈值为什么是 36 分」这类疑问一次性讲清</li><li>长任务用户可以自救，不必反复跑命令保活</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>需要新端点 + 限频 + 审计，工作量明显大于 B</li><li>详情展开会撑高浮层，手机上要保证不盖住输入框</li></ul></div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <h2>落地要补的东西（方案 B 口径）</h2>
+    <table>
+      <thead><tr><th>层</th><th>缺什么</th><th>怎么补</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>后端 · 状态端点</td>
+          <td><code>/sandbox/{docker|k8s}/workspace/status</code> 只返回 <code>status / started_at / uptime_seconds</code></td>
+          <td>补 <code>idle_seconds</code>、<code>idle_seconds_left</code>、<code>effective_idle_seconds</code>、<code>refcount</code>（或 <code>idle_multiplier</code>）、<code>last_used_at</code>、<code>busy</code>。算法直接复用 <code>sandbox_admin._compute_idle_seconds_left()</code>，避免第二套口径。</td>
+        </tr>
+        <tr>
+          <td>前端 · composable</td>
+          <td><code>useSandboxWorkspace</code> 只接 <code>uptime_seconds</code>；<code>sandboxUptimeTimer</code> 只 tick 运行时长</td>
+          <td>同一条 1s tick 里递减 <code>idleSecondsLeft</code>；回源时以接口为准（刷新按钮 / 每 60s 一次静默同步）。</td>
+        </tr>
+        <tr>
+          <td>前端 · props 链</td>
+          <td><code>ChatInput</code> 的 <code>sandboxIdleMinutes</code> 是裸配置值，title 写死「30 分钟」</td>
+          <td><code>EmbedChat</code> / <code>AgentDebug</code> 两处透传新字段；<code>sandboxReclaimHint</code> 改为读实际阈值；title 去掉「30 分钟」硬编码。</td>
+        </tr>
+        <tr>
+          <td>文案口径</td>
+          <td>三处各自拼字符串（浮标 / 我的沙箱 / 管理台）</td>
+          <td>抽一份 <code>formatSandboxIdle()</code>（秒级 &lt;60、分钟级、超阈值三档），三处共用；口径与 <code>MySandboxesModal.formatIdle</code> 对齐。</td>
+        </tr>
+        <tr>
+          <td>状态语义</td>
+          <td>执行中与空闲不可区分</td>
+          <td><code>busy</code> 取「最近心跳 &lt; 30s」或执行计数 &gt; 0，这两种情况都显示「执行中 · 结束前不会回收」，进度条置 0。</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12.5px">
+      推荐顺序：先做 B 的后端字段 + 浮标两行（不新增端点、不新增用户操作），把「还剩多久」这件事在所有入口统一；
+      C 的「保持活跃」等确认有真实需求后再加。A 作为窄屏（&lt;320px）降级：只保留一行倒计时。
+    </p>
+  </div>
+</div>
+
+<script>
+  // ---- 方案 tab ----
+  const tabs = document.querySelectorAll('.tab');
+  const panes = document.querySelectorAll('.pane');
+  tabs.forEach(t => t.addEventListener('click', () => {
+    tabs.forEach(x => x.classList.toggle('active', x === t));
+    panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.pane));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+
+  // ---- 场景定义：阈值按「实际生效值」给（会话引用时 ×1.2）----
+  const THRESHOLD = 30 * 60;
+  const SCENES = {
+    fresh:  { uptime: 7,        idle: 0,        text: '刚启动',        threshold: THRESHOLD, refs: 0, busy: false },
+    idle3:  { uptime: 3 * 3600 + 12 * 60, idle: 192, text: '空闲 3 分钟', threshold: THRESHOLD, refs: 0, busy: false },
+    soon:   { uptime: 42 * 60,  idle: THRESHOLD - 115, text: '即将回收', threshold: THRESHOLD, refs: 0, busy: false },
+    busy:   { uptime: 12 * 60 + 5, idle: 0,     text: '执行中',        threshold: THRESHOLD, refs: 1, busy: true },
+    double: { uptime: 5 * 3600, idle: 28 * 60,  text: '会话引用 ×1.2', threshold: Math.round(THRESHOLD * 1.2), refs: 1, busy: false }
+  };
+
+  const pad = n => String(n).padStart(2, '0');
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    if (sec < 60) return `${sec} 秒`;
+    const m = Math.floor(sec / 60), s = sec % 60;
+    if (m < 60) return s ? `${m} 分 ${pad(s)} 秒` : `${m} 分`;
+    const h = Math.floor(m / 60), mm = m % 60;
+    return mm ? `${h} 小时 ${mm} 分` : `${h} 小时`;
+  }
+  function fmtAgo(sec) {
+    if (sec < 3) return '最后活动 刚刚';
+    if (sec < 60) return `最后活动 ${Math.floor(sec)} 秒前`;
+    if (sec < 3600) {
+      const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+      return `最后活动 ${m} 分 ${pad(s)} 秒前`;
+    }
+    return `最后活动 ${Math.floor(sec / 3600)} 小时前`;
+  }
+
+  const state = {};   // scene key -> { id, nowIdle, threshold, busy, uptime }
+  const els = {};     // scene -> refs
+
+  function bind(scene, map) {
+    const root = document.querySelector(`#pane-${scene}`);
+    if (!root) return null;
+    const out = {};
+    for (const [k, sel] of Object.entries(map)) out[k] = root.querySelector(sel);
+    return out;
+  }
+
+  els.now = bind('now', {
+    live: '[data-now-live]', status: '[data-now-status]', uptime: '[data-now-uptime]', hint: '[data-now-hint]'
+  });
+  els.a = bind('a', {
+    live: '[data-a-live]', status: '[data-a-status]', uptime: '[data-a-uptime]', hint: '[data-a-hint]'
+  });
+  els.b = bind('b', {
+    live: '[data-b-live]', status: '[data-b-status]', uptime: '[data-b-uptime]',
+    last: '[data-b-last]', fill: '[data-b-fill]', left: '[data-b-left]', thr: '[data-b-thr]'
+  });
+  els.c = bind('c', {
+    live: '[data-c-live]', status: '[data-c-status]', uptime: '[data-c-uptime]', last: '[data-c-last]',
+    fill: '[data-c-fill]', left: '[data-c-left]', thr: '[data-c-thr]',
+    idle: '[data-c-idle]', deadline: '[data-c-deadline]', lastat: '[data-c-lastat]'
+  });
+
+  function applyScene(scene, key) {
+    const s = SCENES[key];
+    state[scene] = { key, idle: s.idle, threshold: s.threshold, busy: s.busy, uptime: s.uptime, refs: s.refs };
+    render(scene);
+  }
+
+  function render(scene) {
+    const st = state[scene];
+    const e = els[scene];
+    if (!st || !e) return;
+
+    const left = Math.max(0, st.threshold - st.idle);
+    const ratio = Math.min(1, st.idle / st.threshold);
+    const tone = st.busy ? 'busy' : left <= 60 ? 'crit' : ratio >= 0.85 ? 'crit' : ratio >= 0.6 ? 'warn' : 'ok';
+
+    // 圆点
+    if (e.live) {
+      e.live.className = 'live' + (st.busy ? ' busy' : tone === 'crit' ? ' crit' : tone === 'warn' ? ' warn' : '');
+    }
+    if (e.status) e.status.textContent = '容器已运行';
+
+    if (scene === 'now') {
+      // 现状：只有运行时长 + 固定文案（阈值裸配置值）
+      if (e.uptime) e.uptime.textContent = fmtDur(st.uptime + st.idle);
+      if (e.hint) e.hint.textContent = '空闲 30m 自动回收';
+      return;
+    }
+
+    if (scene === 'a') {
+      if (e.uptime) e.uptime.textContent = fmtDur(st.uptime + st.idle);
+      if (e.hint) {
+        e.hint.style.color = tone === 'crit' ? '#b91c1c' : tone === 'warn' ? '#b45309' : '';
+        e.hint.style.fontWeight = tone === 'ok' ? '' : '700';
+        e.hint.textContent = st.busy
+          ? '执行中 · 不会回收'
+          : left <= 0
+            ? '已超阈值，等待回收'
+            : left < 60
+              ? `约 ${left} 秒后回收`
+              : `约 ${Math.ceil(left / 60)} 分钟后回收`;
+      }
+      return;
+    }
+
+    // B / C 共用
+    if (e.uptime) e.uptime.textContent = fmtDur(st.uptime + st.idle);
+    if (e.last) e.last.textContent = st.busy ? '执行中' : fmtAgo(st.idle);
+    if (e.fill) {
+      e.fill.style.width = (st.busy ? 0 : Math.round(ratio * 100)) + '%';
+      e.fill.className = tone === 'crit' ? 'crit' : tone === 'warn' ? 'warn' : '';
+    }
+    if (e.left) {
+      e.left.className = 'left' + (tone === 'ok' ? '' : ' ' + tone);
+      e.left.textContent = st.busy
+        ? '执行中 · 本次结束前不会回收'
+        : left <= 0
+          ? '已超阈值，等待回收（可能未命中）'
+          : `剩余 ${fmtDur(left)}后回收`;
+    }
+    if (e.thr) {
+      const tail = scene === 'c' ? ' · 详情 ⌄' : '';
+      e.thr.textContent = st.refs > 0
+        ? `阈值 ${Math.round(st.threshold / 60)} 分（会话引用 ×1.2）` + tail
+        : `阈值 ${Math.round(st.threshold / 60)} 分` + tail;
+    }
+
+    if (scene === 'c') {
+      if (e.idle) e.idle.textContent = st.busy ? '执行中' : fmtDur(st.idle);
+      if (e.deadline) {
+        e.deadline.textContent = st.refs > 0
+          ? `${Math.round(st.threshold / 60)} 分（配置 30 分 × 会话引用 1.2）`
+          : `${Math.round(st.threshold / 60)} 分（配置 sandbox_idle_time）`;
+      }
+      if (e.lastat) {
+        const d = new Date(Date.now() - st.idle * 1000);
+        e.lastat.textContent = st.busy
+          ? '执行中 · 心跳持续刷新'
+          : `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} · 执行 bash`;
+      }
+    }
+  }
+
+  // 场景按钮
+  document.querySelectorAll('.sim[data-state]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const scene = btn.dataset.scene;
+      document.querySelectorAll(`.sim[data-scene="${scene}"]`).forEach(x => x.classList.toggle('on', x === btn));
+      applyScene(scene, btn.dataset.state);
+    });
+  });
+
+  // 方案 C：展开详情
+  let moreOpen = false;
+  function moreOpenInit() {
+    const box = document.querySelector('[data-c-more]');
+    const btn = document.querySelector('[data-more="c"]');
+    if (!box) return;
+    moreOpen = true;
+    box.classList.add('open');
+    if (btn) btn.classList.add('on');
+  }
+  document.querySelectorAll('[data-more]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      moreOpen = !moreOpen;
+      const box = document.querySelector('[data-c-more]');
+      if (box) box.classList.toggle('open', moreOpen);
+      btn.classList.toggle('on', moreOpen);
+    });
+  });
+
+  // 方案 C：保持活跃
+  const keepBtn = document.querySelector('[data-c-keep]');
+  if (keepBtn) {
+    keepBtn.addEventListener('click', () => {
+      const st = state.c;
+      if (!st) return;
+      st.idle = 0;
+      st.uptime += 0;
+      render('c');
+      keepBtn.textContent = '已续期 30 分钟 · 可再次点击';
+      setTimeout(() => { keepBtn.textContent = '保持活跃 30 分钟'; }, 2200);
+    });
+  }
+
+  // 方案 C 默认展开详情，方便评审时一次看全
+  moreOpenInit();
+
+  // 默认场景
+  applyScene('now', 'fresh');
+  applyScene('a', 'fresh');
+  applyScene('b', 'fresh');
+  applyScene('c', 'idle3');
+
+  // 每秒推进：空闲 +1（忙碌时不动），运行时长 +1
+  setInterval(() => {
+    for (const scene of Object.keys(state)) {
+      const st = state[scene];
+      st.uptime += 1;
+      if (!st.busy) st.idle = st.idle + 1;
+      render(scene);
+    }
+  }, 1000);
+</script>
+</body>
+</html>

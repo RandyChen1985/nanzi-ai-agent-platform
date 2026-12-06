@@ -1630,6 +1630,15 @@
         :sandbox-workspace-error="sandboxWorkspaceError"
         :sandbox-backend="sandboxBackend"
         :sandbox-idle-minutes="contextUsage?.sandbox_idle_minutes ?? null"
+        :sandbox-idle-seconds="sandboxIdleSeconds"
+        :sandbox-idle-seconds-left="sandboxIdleSecondsLeft"
+        :sandbox-effective-idle-seconds="sandboxEffectiveIdleSeconds"
+        :sandbox-idle-multiplier="sandboxIdleMultiplier"
+        :sandbox-idle-refcount="sandboxIdleRefcount"
+        :sandbox-busy="sandboxBusy"
+        :sandbox-idle-known="sandboxIdleKnown"
+        :sandbox-last-used-at="sandboxLastUsedAt"
+        :sandbox-touching="sandboxTouching"
         :sandbox-refreshing="sandboxWorkspaceRefreshing"
         :enable-grounding="config.enableGrounding"
         :show-generating-animation="config.showGeneratingAnimation"
@@ -1638,6 +1647,7 @@
         @refresh-sandbox-workspace="refreshSandboxWorkspaceStatus"
         @stop-sandbox-workspace="handleStopSandboxWorkspaceRequest"
         @restart-sandbox-workspace="restartSandboxWorkspace"
+        @keep-sandbox-alive="keepSandboxAlive"
         :my-sandbox-count="mySandboxCount"
         @refresh-my-sandboxes="refreshMySandboxCount"
         @open-my-sandboxes="showMySandboxes = true"
@@ -7512,6 +7522,16 @@ const {
   sandboxWorkspaceInstanceId,
   sandboxWorkspaceStartedAt,
   sandboxWorkspaceUptimeSeconds,
+  sandboxIdleSeconds,
+  sandboxIdleSecondsLeft,
+  sandboxEffectiveIdleSeconds,
+  sandboxIdleMultiplier,
+  sandboxIdleRefcount,
+  sandboxBusy,
+  sandboxIdleKnown,
+  sandboxLastUsedAt,
+  sandboxTouching,
+  keepSandboxAlive,
   sandboxWarmHintVisible,
   sandboxWarmHintTitle,
   sandboxWarmHintSubtitle,

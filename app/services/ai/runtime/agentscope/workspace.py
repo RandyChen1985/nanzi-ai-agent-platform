@@ -953,16 +953,22 @@ DOCKER_WORKSPACE_IDLE_SECONDS = 15 * 60
 #: 「仍有会话持有引用」的沙箱，空闲阈值放宽到这个倍数。
 #:
 #: 心跳只在**工具执行期**刷新活跃时间（Bash / 终端 / 代码执行），Read / Grep / 长思考
-#: 都不刷新，于是「会话还开着、接连读了一批文件」的场景会在 15 分钟整被当空闲回收，
+#: 都不刷新，于是「会话还开着、接连读了一批文件」的场景会在阈值整点被当空闲回收，
 #: 而回收会连带清掉会话缓存条目、关掉容器——正在跑的那次 Bash 直接吃 404。
-#: 放宽到 2 倍躲开这类长任务，同时保留兜底：不删除会话的用户不会把容器一直留到
+#: 放宽一点躲开这类短静默段，同时保留兜底：不删除会话的用户不会把容器一直留到
 #: 进程重启（那才是真的泄漏）。
 #:
-#: 曾取 4 倍：`sandbox_idle_time` 默认 30 分钟时受管沙箱要等到 ~2 小时才回收，管理端
-#: 「沙箱实例」里一屏都是「119 分钟后空闲回收」，既看不清真实回收时机，也让长期不用的
-#: 容器白白占着宿主机内存。心跳已经覆盖了整个工具执行期，2 倍足够跨过「连续读文件 /
-#: 长思考」这类不刷新心跳的静默段。
-DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER = 2.0
+#: 取值演进：4 倍 → 2 倍 → 现在 1.2 倍。
+#: - 4 倍时 `sandbox_idle_time` 默认 30 分钟要等 ~2 小时，管理台一屏「119 分钟后空闲
+#:   回收」，既看不清真实回收时机，也让长期不用的容器白占宿主机内存；
+#: - 2 倍时用户反馈「配置写 30 分钟、实际一小时才收」，体感上是资源迟迟不释放；
+#: - 1.2 倍只多给 20%（配置 30 分 → 36 分、默认 15 分 → 18 分），够跨过「连续读文件 /
+#:   长思考」这种短静默段，又不会让用户以为配置没生效。心跳覆盖整个工具执行期，
+#:   真正在跑长任务时 `last_used` 一直在刷新，本就不依赖这个倍数。
+#:
+#: 页面口径：浮标与「我的沙箱」都读 `effective_idle_seconds`（已含本倍数），并写出
+#: 「阈值 36 分（会话引用 ×1.2）」，所以这里调值不需要同步改前端文案。
+DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER = 1.2
 DOCKER_WORKSPACE_REAPER_INTERVAL_SECONDS = 60
 #: Docker 沙箱 cgroups 上限的默认值（配置项留空时生效）。DooD 部署下沙箱是宿主机上
 #: 与平台平级的兄弟容器，不设限时一次内存爆破或 fork bomb 会把整台宿主机（含平台
@@ -4396,6 +4402,207 @@ def _enqueue_deferred_sandbox_close(
 def _sandbox_has_active_exec(cache_key: str | None = None) -> bool:
     """检查指定沙箱缓存键是否存在正在执行中的任务（与 ``_should_defer_close_when_busy`` 同口径）。"""
     return bool(cache_key and _sandbox_active_exec_counts.get(cache_key, 0) > 0)
+
+def sandbox_idle_multiplier(refcount: int) -> float:
+    """仍有会话持有引用时的空闲阈值倍数。
+
+    与回收器（``reap_idle_docker_workspaces`` / ``reap_idle_k8s_workspaces``）共用
+    同一份来源：页面展示必须用同一个倍数，否则会出现「配置 30 分钟、页面 60 分钟」
+    这种「配置改了没生效」的错觉。
+    """
+    try:
+        held = int(refcount or 0)
+    except (TypeError, ValueError):
+        held = 0
+    return DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER if held > 0 else 1.0
+
+
+def compute_sandbox_idle_snapshot(
+    *,
+    last_used: float | None,
+    refcount: int = 0,
+    idle_seconds: float,
+    busy: bool = False,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """「已空闲多久 / 还剩多久 / 实际阈值」的唯一算法。
+
+    三处调用方：回收器判断是否该收、管理台实例列表、聊天浮标（用户看）。
+    ``last_used`` 是 ``time.monotonic()``，只在进程内有意义，不直接透出；对外展示
+    「最后活动 20:00:49」时按已空闲秒数反推墙钟时间放进 ``last_used_at``。
+    """
+    current = time.monotonic() if now is None else now
+    multiplier = sandbox_idle_multiplier(refcount)
+    deadline = max(0.0, float(idle_seconds or 0) * multiplier)
+    snapshot: dict[str, Any] = {
+        "idle_seconds": None,
+        "idle_seconds_left": None,
+        "effective_idle_seconds": int(deadline),
+        "idle_multiplier": multiplier,
+        "refcount": int(refcount or 0),
+        "busy": bool(busy),
+        "last_used_at": None,
+    }
+    if last_used is None:
+        return snapshot
+    idle = max(0.0, current - last_used)
+    from datetime import datetime, timedelta, timezone
+
+    snapshot.update(
+        {
+            "idle_seconds": int(idle),
+            "idle_seconds_left": max(0, int(deadline - idle)),
+            "last_used_at": (datetime.now(timezone.utc) - timedelta(seconds=idle)).isoformat(),
+        }
+    )
+    return snapshot
+
+
+def _sandbox_idle_stores(
+    policy: str,
+) -> tuple[dict[str, float], dict[str, int], dict[str, Any]]:
+    """按后端取（last_used, refcounts, cache）三个登记表。"""
+    if policy == SANDBOX_POLICY_K8S:
+        return _k8s_workspace_last_used, _k8s_workspace_refcounts, _k8s_workspace_cache
+    return _docker_workspace_last_used, _docker_workspace_refcounts, _docker_workspace_cache
+
+
+def _pick_sandbox_idle_target(
+    *,
+    ordered_keys: list[str],
+    last_used_store: dict[str, float],
+    cache: dict[str, Any],
+    workspace_id: str | None,
+) -> str | None:
+    """在候选缓存键里挑「这一台」：先按 workspace_id 精确匹配，再退回最近活动的那台。"""
+    if workspace_id:
+        wanted = str(workspace_id)
+        for key in ordered_keys:
+            obj = cache.get(key)
+            if obj is None:
+                continue
+            current = str(
+                getattr(obj, "workspace_id", None)
+                or getattr(obj, "_platform_workspace_id", None)
+                or ""
+            )
+            if current and current == wanted:
+                return key
+    best: tuple[float, str] | None = None
+    for key in ordered_keys:
+        last_used = last_used_store.get(key)
+        if last_used is None:
+            continue
+        if best is None or last_used > best[0]:
+            best = (last_used, key)
+    return best[1] if best else None
+
+
+async def sandbox_idle_snapshot_for_user(
+    *,
+    user_id: str | int | None,
+    user_name: str | None,
+    user_info: dict[str, Any] | None,
+    policy: str,
+    conversation_id: str | None = None,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """给「当前用户这一台沙箱」算空闲快照，查不到计时就返回全 ``None`` 的快照。
+
+    只读：不建容器、不改缓存。定位优先级是「本会话登记的沙箱 → 同用户该后端最近
+    活动的那台」，与浮标「当前会话那台」的语义一致。
+    """
+    idle_seconds = await resolve_effective_sandbox_idle_seconds(
+        default_seconds=DOCKER_WORKSPACE_IDLE_SECONDS
+    )
+    empty = compute_sandbox_idle_snapshot(last_used=None, refcount=0, idle_seconds=idle_seconds)
+    user_key = _resolve_sandbox_user_key(
+        user_id=user_id, user_name=user_name, user_info=user_info
+    )
+    if not user_key:
+        return empty
+
+    last_used_store, refcount_store, cache = _sandbox_idle_stores(policy)
+    root = await resolve_workspace_root()
+    ordered: list[str] = []
+    conv_key = _conversation_sandbox_cache_key(
+        root=root, user_key=user_key, conversation_id=conversation_id, policy=policy
+    )
+    if conv_key:
+        ordered.append(conv_key)
+    for key in _matching_active_sandbox_keys(sandbox_user_key=user_key, policy=policy):
+        if key not in ordered:
+            ordered.append(key)
+    target = _pick_sandbox_idle_target(
+        ordered_keys=ordered,
+        last_used_store=last_used_store,
+        cache=cache,
+        workspace_id=workspace_id,
+    )
+    if target is None:
+        return empty
+    return compute_sandbox_idle_snapshot(
+        last_used=last_used_store.get(target),
+        refcount=refcount_store.get(target, 0),
+        idle_seconds=idle_seconds,
+        busy=_sandbox_has_active_exec(target),
+    )
+
+
+async def touch_sandbox_idle_for_user(
+    *,
+    user_id: str | int | None,
+    user_name: str | None,
+    user_info: dict[str, Any] | None,
+    policy: str,
+    conversation_id: str | None = None,
+) -> dict[str, Any]:
+    """把「最后活动时间」推到此刻（供浮标的「保持活跃」使用）。
+
+    只刷新 ``last_used``：不建容器、不执行命令、不改 refcount，也不改写技能令牌。
+    会话已登记沙箱时只刷新那一台，避免顺带延长同一用户在别的会话里的沙箱。
+    """
+    idle_seconds = await resolve_effective_sandbox_idle_seconds(
+        default_seconds=DOCKER_WORKSPACE_IDLE_SECONDS
+    )
+    base = compute_sandbox_idle_snapshot(last_used=None, refcount=0, idle_seconds=idle_seconds)
+    user_key = _resolve_sandbox_user_key(
+        user_id=user_id, user_name=user_name, user_info=user_info
+    )
+    if not user_key:
+        return {"touched": False, "reason": "identity_required", **base}
+
+    last_used_store, refcount_store, cache = _sandbox_idle_stores(policy)
+    root = await resolve_workspace_root()
+    conv_key = _conversation_sandbox_cache_key(
+        root=root, user_key=user_key, conversation_id=conversation_id, policy=policy
+    )
+    if conv_key and conv_key in cache:
+        candidates = [conv_key]
+    else:
+        candidates = [
+            key
+            for key in _matching_active_sandbox_keys(sandbox_user_key=user_key, policy=policy)
+            if key in cache
+        ]
+    alive = [key for key in candidates if getattr(cache.get(key), "is_alive", True) is not False]
+    if not alive:
+        return {"touched": False, "reason": "no_running_sandbox", **base}
+
+    now = time.monotonic()
+    for key in alive:
+        last_used_store[key] = now
+    target = alive[0]
+    return {
+        "touched": True,
+        "reason": "refreshed",
+        **compute_sandbox_idle_snapshot(
+            last_used=last_used_store.get(target),
+            refcount=refcount_store.get(target, 0),
+            idle_seconds=idle_seconds,
+            busy=_sandbox_has_active_exec(target),
+        ),
+    }
 
 
 def _matching_active_sandbox_keys(

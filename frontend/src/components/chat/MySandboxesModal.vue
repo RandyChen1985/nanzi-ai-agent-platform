@@ -13,6 +13,7 @@
  * 3. 停止只销毁运行壳，`/workspace` 工作区文件保留，下次调用工具自动重建。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { formatSandboxDuration } from '../../utils/sandboxIdle';
 import {
   ArrowPathIcon,
   CubeIcon,
@@ -177,10 +178,11 @@ const formatIdle = (item: MySandboxItem) => {
   if (item.idle_seconds_left === null || item.idle_seconds_left === undefined) {
     return item.unmanaged ? "未受管（主服务重启遗留）" : "空闲计时未知";
   }
+  // 文案与聊天浮标共用同一份（utils/sandboxIdle）：同一件事在两处说成两种句式，
+  // 用户会怀疑哪个才是真的回收时间。
   const left = Number(item.idle_seconds_left);
-  if (left <= 0) return `已超阈值 ${Math.max(1, Math.ceil(-left / 60))} 分钟`;
-  if (left < 60) return `约 ${Math.max(1, Math.ceil(left))} 秒后回收`;
-  return `约 ${Math.ceil(left / 60)} 分钟后回收`;
+  if (left <= 0) return "已超阈值，等待回收";
+  return `剩余 ${formatSandboxDuration(left)}后回收`;
 };
 
 const formatAge = (item: MySandboxItem) => {

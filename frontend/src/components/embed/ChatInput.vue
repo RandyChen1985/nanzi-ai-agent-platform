@@ -167,6 +167,25 @@ const props = withDefaults(defineProps<{
   sandboxWorkspaceError?: string;
   /** 沙箱空闲回收分钟数（后端按 sandbox_idle_time 解析，与回收器同源；缺省时只说「空闲超时」不报数字） */
   sandboxIdleMinutes?: number | null;
+  /**
+   * 空闲计时快照（与后端 `compute_sandbox_idle_snapshot()` 同源）。
+   *
+   * 为什么要单独一组：用户看这块就是为了回答「我闲了多久、还有几分钟被收走」。
+   * 只要有一个字段拿不到就整体降级成原来的「空闲 Xm 自动回收」单行，不编造数字。
+   */
+  sandboxIdleSeconds?: number | null;
+  sandboxIdleSecondsLeft?: number | null;
+  sandboxEffectiveIdleSeconds?: number | null;
+  sandboxIdleMultiplier?: number;
+  sandboxIdleRefcount?: number;
+  /** 当前是否有执行在跑（心跳新鲜）：此时不会被回收，倒计时不显示 */
+  sandboxBusy?: boolean;
+  /** 后端是否给出了空闲计时；false 时退回单行说明 */
+  sandboxIdleKnown?: boolean;
+  /** 最后活动时间（墙钟 ISO） */
+  sandboxLastUsedAt?: string | null;
+  /** 「保持活跃」进行中 */
+  sandboxTouching?: boolean;
   /** 沙箱状态手动刷新进行中（刷新按钮转圈并禁用；与容器 starting/stopping 状态无关） */
   sandboxRefreshing?: boolean;
   /** 当前会话是否开启反幻觉校验 */
@@ -428,6 +447,8 @@ const emit = defineEmits<{
   (e: 'refresh-sandbox-workspace', manualFeedback?: boolean): void;
   (e: 'stop-sandbox-workspace'): void;
   (e: 'restart-sandbox-workspace'): void;
+  /** 「保持活跃」：只刷新空闲计时，不建容器、不执行命令 */
+  (e: 'keep-sandbox-alive'): void;
   /** 打开「我的沙箱」列表（用户侧多沙箱治理） */
   (e: 'open-my-sandboxes'): void;
   /** 请求刷新「我的沙箱」台数（面板打开时按需拉一次） */
@@ -505,6 +526,109 @@ const sandboxReclaimHint = computed(() => {
   }
   return isK8s ? `空闲 ${minutes}m 自动回收沙箱` : `空闲 ${minutes}m 自动回收`;
 });
+
+/**
+ * 空闲计时的展示态：把「已运行 / 最后活动 / 剩余 / 阈值」拆成几句独立的文案。
+ *
+ * 降级口径：`sandboxIdleKnown` 为 false（老后端 / 未受管实例 / 多副本查不到计时）时
+ * 界面退回原来那行 `sandboxReclaimHint`，只讲阈值不讲倒计时——宁可少说，不能说错。
+ */
+const sandboxIdleView = computed(() => {
+  const busy = props.sandboxBusy === true;
+  const idleSeconds =
+    typeof props.sandboxIdleSeconds === "number" ? props.sandboxIdleSeconds : null;
+  const idleLeft =
+    typeof props.sandboxIdleSecondsLeft === "number" ? props.sandboxIdleSecondsLeft : null;
+  const effective =
+    typeof props.sandboxEffectiveIdleSeconds === "number" ? props.sandboxEffectiveIdleSeconds : null;
+  const multiplier = typeof props.sandboxIdleMultiplier === "number" && props.sandboxIdleMultiplier > 0
+    ? props.sandboxIdleMultiplier
+    : 1;
+  const thresholdMinutes = effective && effective > 0 ? Math.round(effective / 60) : null;
+  // 配置值 = 生效阈值 ÷ 倍数：详情里要写清「60 分是 30 分配置 × 会话引用 2」，否则用户以为配置没生效
+  const configuredMinutes = thresholdMinutes ? Math.round(thresholdMinutes / multiplier) : null;
+
+  let lastUsedClock = "";
+  if (!busy && props.sandboxLastUsedAt) {
+    try {
+      const at = new Date(props.sandboxLastUsedAt);
+      if (!Number.isNaN(at.getTime())) {
+        lastUsedClock = at.toLocaleTimeString("zh-CN", { hour12: false });
+      }
+    } catch {}
+  }
+
+  return {
+    busy,
+    lastUsed: formatSandboxLastUsedText(idleSeconds, busy),
+    left: formatSandboxIdleLeftText(idleLeft, busy),
+    idleText: busy ? "执行中" : formatSandboxDuration(idleSeconds) || "—",
+    lastUsedClock,
+    threshold: formatSandboxThresholdText(effective, multiplier),
+    // 浮层实宽只有 288px：右侧阈值只写短格式（「阈值 60 分 ×2」），
+    // 完整解释（配置多少 × 引用多少）放 title 与展开详情里。
+    thresholdShort:
+      thresholdMinutes === null
+        ? ""
+        : multiplier > 1
+          ? `阈值 ${thresholdMinutes} 分 ×${multiplier}`
+          : `阈值 ${thresholdMinutes} 分`,
+    thresholdDetail:
+      thresholdMinutes === null
+        ? "读取中"
+        : multiplier > 1
+          ? `${thresholdMinutes} 分（配置 ${configuredMinutes} 分 × 会话引用 ${multiplier}）`
+          : `${thresholdMinutes} 分（配置 sandbox_idle_time）`,
+    keepLabel:
+      thresholdMinutes === null ? "保持活跃" : `保持活跃 ${thresholdMinutes} 分钟`,
+    keepDisabled: props.sandboxTouching === true || busy,
+  };
+});
+
+/** 进度条占用：已空闲 ÷ 生效阈值 */
+const sandboxIdlePercent = computed(() =>
+  Math.round(
+    computeSandboxIdleRatio(props.sandboxIdleSeconds, props.sandboxEffectiveIdleSeconds) * 100,
+  ),
+);
+
+const sandboxIdleToneValue = computed(() =>
+  sandboxIdleTone({
+    busy: props.sandboxBusy === true,
+    ratio: sandboxIdlePercent.value / 100,
+    idleSecondsLeft:
+      typeof props.sandboxIdleSecondsLeft === "number" ? props.sandboxIdleSecondsLeft : null,
+  }),
+);
+
+const sandboxIdleBarClass = computed(() => {
+  switch (sandboxIdleToneValue.value) {
+    case "crit":
+      return "bg-rose-500";
+    case "warn":
+      return "bg-amber-500";
+    case "busy":
+      return "bg-primary/60";
+    default:
+      return "bg-primary";
+  }
+});
+
+const sandboxIdleLeftClass = computed(() => {
+  switch (sandboxIdleToneValue.value) {
+    case "crit":
+      return "font-semibold text-rose-600 dark:text-rose-400";
+    case "warn":
+      return "font-semibold text-amber-600 dark:text-amber-400";
+    case "busy":
+      return "font-semibold text-primary dark:text-primary-hover";
+    default:
+      return "text-gray-500 dark:text-gray-400";
+  }
+});
+
+/** 详情（方案 C）：默认收起，点阈值那一处展开 */
+const showSandboxIdleDetails = ref(false);
 
 const showSandboxActionsMenu = ref(false);
 /** 多沙箱治理入口：只在真的有多台时出现 */
@@ -1011,6 +1135,14 @@ const openDataPortalFromPlusMenu = () => {
 
 import axios from "@/utils/axios";
 import { useToast } from '../../composables/useToast'
+import {
+  formatSandboxDuration,
+  formatSandboxIdleLeftText,
+  formatSandboxLastUsedText,
+  formatSandboxThresholdText,
+  sandboxIdleRatio as computeSandboxIdleRatio,
+  sandboxIdleTone,
+} from '../../utils/sandboxIdle';
 
 const { showToast } = useToast()
 
@@ -3733,18 +3865,109 @@ defineExpose({
                             </div>
                           </div>
 
-                          <!-- 运行时长与自动回收说明（仅在运行中展示） -->
+                          <!--
+                            空闲计时（方案 B + C）：已运行 / 最后活动 + 空闲进度 + 剩余倒计时，
+                            展开看阈值来源与「保持活跃」。
+                            为什么不再只写「空闲 30m 自动回收」：那句话只给出阈值，用户看不出
+                            「已经闲了多久、还剩几分钟被收走」，而阈值本身还是配置值 × 会话引用倍数。
+                            拿不到计时（老后端 / 未受管实例）时退回原来那行阈值说明，不编造数字。
+                          -->
                           <div
                             v-if="(sandboxWorkspaceStatus || 'idle') === 'running' && sandboxUptimeFormatted"
-                            class="flex items-center justify-between text-[9px] text-gray-400 dark:text-gray-500 pt-1 border-t border-gray-200/50 dark:border-gray-700/50"
+                            class="pt-1 border-t border-gray-200/50 dark:border-gray-700/50"
+                            data-testid="sandbox-idle-meter"
                           >
-                            <span class="flex items-center gap-1">
-                              <ClockIcon class="h-3 w-3 text-emerald-500/80 shrink-0" aria-hidden="true" />
-                              <span>运行时长：<strong class="text-gray-600 dark:text-gray-300 font-medium">{{ sandboxUptimeFormatted }}</strong></span>
-                            </span>
-                            <span class="text-[8.5px] text-gray-400/80 dark:text-gray-500/80" title="沙箱连续空闲 30 分钟后将自动销毁释放资源">
-                              {{ sandboxReclaimHint }}
-                            </span>
+                            <div class="flex items-center justify-between text-[9px] text-gray-400 dark:text-gray-500">
+                              <span class="flex min-w-0 items-center gap-1">
+                                <ClockIcon class="h-3 w-3 shrink-0 text-emerald-500/80" aria-hidden="true" />
+                                <span class="truncate">
+                                  已运行 <strong class="font-medium text-gray-600 dark:text-gray-300">{{ sandboxUptimeFormatted }}</strong>
+                                </span>
+                              </span>
+                              <span
+                                v-if="sandboxIdleKnown && sandboxIdleView.lastUsed"
+                                class="shrink-0"
+                                data-testid="sandbox-idle-last-used"
+                              >{{ sandboxIdleView.lastUsed }}</span>
+                            </div>
+
+                            <template v-if="sandboxIdleKnown">
+                              <div class="mt-1 h-[5px] w-full overflow-hidden rounded-full bg-gray-200/70 dark:bg-gray-700/70">
+                                <div
+                                  class="h-full rounded-full transition-all duration-500"
+                                  :class="sandboxIdleBarClass"
+                                  :style="{ width: `${sandboxIdlePercent}%` }"
+                                  role="progressbar"
+                                  :aria-valuenow="sandboxIdlePercent"
+                                  aria-valuemin="0"
+                                  aria-valuemax="100"
+                                  :aria-label="`沙箱已空闲 ${sandboxIdlePercent}% 的回收阈值`"
+                                ></div>
+                              </div>
+                              <div class="mt-1 flex items-center justify-between gap-2 text-[9px]">
+                                <span
+                                  class="truncate"
+                                  :class="sandboxIdleLeftClass"
+                                  data-testid="sandbox-idle-left"
+                                >{{ sandboxIdleView.left }}</span>
+                                <button
+                                  type="button"
+                                  class="shrink-0 whitespace-nowrap text-[8.5px] text-gray-400 transition-colors hover:text-primary dark:text-gray-500 dark:hover:text-primary-hover"
+                                  :title="`回收阈值：${sandboxIdleView.thresholdDetail}`"
+                                  :aria-expanded="showSandboxIdleDetails"
+                                  data-testid="sandbox-idle-details-toggle"
+                                  @click.stop="showSandboxIdleDetails = !showSandboxIdleDetails"
+                                >
+                                  {{ sandboxIdleView.thresholdShort }}
+                                  <span class="ml-0.5">{{ showSandboxIdleDetails ? '▴' : '▾' }}</span>
+                                </button>
+                              </div>
+
+                              <div
+                                v-if="showSandboxIdleDetails"
+                                class="mt-1 space-y-0.5 rounded-lg bg-gray-50/90 px-2 py-1.5 text-[8.5px] text-gray-500 dark:bg-gray-800/70 dark:text-gray-400"
+                                data-testid="sandbox-idle-details"
+                              >
+                                <div class="flex items-center justify-between gap-2">
+                                  <span>已空闲</span>
+                                  <span class="font-medium text-gray-700 dark:text-gray-200">{{ sandboxIdleView.idleText }}</span>
+                                </div>
+                                <div class="flex items-center justify-between gap-2">
+                                  <span>回收阈值</span>
+                                  <span class="text-right">{{ sandboxIdleView.thresholdDetail }}</span>
+                                </div>
+                                <div
+                                  v-if="sandboxIdleView.lastUsedClock"
+                                  class="flex items-center justify-between gap-2"
+                                >
+                                  <span>最近一次活动</span>
+                                  <span>{{ sandboxIdleView.lastUsedClock }}</span>
+                                </div>
+                                <div class="flex items-center justify-between gap-2">
+                                  <span>回收巡检</span>
+                                  <span>每 60 秒一轮</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  class="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-primary/30 bg-primary/5 py-1 text-[9px] font-semibold text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50 dark:border-primary-dark/60 dark:bg-gray-700/40 dark:text-primary-hover"
+                                  :disabled="sandboxIdleView.keepDisabled"
+                                  :title="sandboxIdleView.busy ? '沙箱正在执行任务，本来就不会被回收' : '把空闲计时重置到现在：只刷新计时，不执行任何命令'"
+                                  data-testid="sandbox-keep-alive"
+                                  @click.stop="emit('keep-sandbox-alive')"
+                                >
+                                  <ArrowPathIcon class="h-3 w-3" aria-hidden="true" />
+                                  {{ sandboxTouching ? '正在续期…' : (sandboxIdleView.busy ? '执行中无需续期' : sandboxIdleView.keepLabel) }}
+                                </button>
+                              </div>
+                            </template>
+
+                            <div
+                              v-else
+                              class="mt-1 flex items-center justify-between text-[8.5px] text-gray-400/80 dark:text-gray-500/80"
+                            >
+                              <span class="truncate" :title="`回收阈值：${sandboxIdleView.thresholdDetail}`">{{ sandboxReclaimHint }}</span>
+                              <span class="shrink-0">{{ sandboxIdleView.thresholdShort }}</span>
+                            </div>
                           </div>
                         </div>
                         <!-- 多沙箱治理入口：整行放置，不挤在策略行里（浮层实宽只有 288px）。
