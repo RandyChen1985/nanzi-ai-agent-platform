@@ -460,7 +460,11 @@ async def test_chat_stream_injects_skill_discovery_hint_into_system_prompt():
             chunks.append(chunk)
 
     assert any(chunk.get("content") == "ok" for chunk in chunks)
-    assert "/app/data/skills" in captured["system_prompt"]
+    # 技能库物理路径**不再**下发（旧契约是 `"/app/data/skills" in system_prompt`）：
+    # 白名单只作用于 list/read 这条工具链路，把目录告诉模型等于附赠一条绕过路线——
+    # 有文件工具的模型直接 ls 那个目录就能看到白名单外的技能。
+    assert "/app/data/skills" not in captured["system_prompt"]
+    assert "以 list_available_skills 的结果为准" in captured["system_prompt"]
     assert "list_available_skills" in captured["system_prompt"]
     assert "read_skill_instruction" in captured["system_prompt"]
     assert "扫描该目录下各技能的 SKILL.md" not in captured["system_prompt"]

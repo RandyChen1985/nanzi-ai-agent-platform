@@ -93,7 +93,9 @@ def test_parse_skill_metadata_keeps_field_defaults(tmp_path):
         "id": "ghost",
         "name": "ghost",
         "description": "暂无技能描述",
-        "path": "data/skills/ghost",
+        # path 由技能目录真实位置反推（平台/个人技能前缀不同），不再是写死的
+        # "data/skills/<id>"；这里用同一个函数取期望值，避免把具体环境路径写进用例。
+        "path": skills._skill_display_path(str(tmp_path)),
         "enabled": "true",
         "group": None,
     }

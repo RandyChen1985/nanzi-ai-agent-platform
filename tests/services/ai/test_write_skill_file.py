@@ -380,3 +380,103 @@ def test_skill_budget_constants_are_shared_with_upload_endpoint():
 
     assert skills_endpoint.MAX_EXTRACTED_FILES == SKILL_DIR_MAX_FILES
     assert skills_endpoint.MAX_EXTRACTED_BYTES == SKILL_DIR_MAX_BYTES
+
+
+# --------------------------------------------------------------------------- #
+# 白名单是硬边界：读不到的技能，也不能写
+# --------------------------------------------------------------------------- #
+
+
+def test_personal_skill_write_is_not_blocked_by_allowlist(personal_root):
+    """个人技能的单文件写入**不套**白名单：否则「建技能 + 追加脚本」流程会直接断掉。
+
+    create_skills 刚建好的技能必然不在白名单里（白名单是管理员预先勾的），如果 write_skill_file
+    也按白名单拦，那么在所有开了自定义技能的智能体里，AI 建完技能就再也写不进 scripts/、
+    references/，技能变成只有说明书没有脚本的半残品——这正是 create_skills 文档里要求的流程。
+
+    平台技能（共享资产）另当别论，见下一条。
+    """
+    from app.core.context import AgentContext, agent_context, set_agent_context
+
+    other = personal_root / "other-skill"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text(SKILL_MD.replace("demo-skill", "other-skill"), encoding="utf-8")
+
+    token = set_agent_context(
+        AgentContext(
+            agent_id="a1", agent_name="agent", skills_custom=True, skills=["demo-skill"]
+        )
+    )
+    try:
+        result = _write(skill_id="other-skill")
+        assert "NANZI_SKILL_FILE_WRITTEN:" in result
+        assert (other / "scripts" / "build.py").exists()
+    finally:
+        if token is not None:
+            agent_context.reset(token)
+        else:
+            agent_context.set(None)
+
+
+def test_platform_skill_write_denied_outside_allowlist(tmp_path, monkeypatch):
+    """平台技能是共享资产：白名单外的平台技能不许被受限智能体改写。"""
+    from app.core.context import AgentContext, agent_context, set_agent_context
+
+    platform_root = tmp_path / "platform"
+    (platform_root / "shared-skill").mkdir(parents=True)
+    (platform_root / "shared-skill" / "SKILL.md").write_text(
+        SKILL_MD.replace("demo-skill", "shared-skill"), encoding="utf-8"
+    )
+    from unittest.mock import PropertyMock, patch
+
+    monkeypatch.setattr(exec_tools, "validate_safe_path", lambda path: path)
+    monkeypatch.setattr(
+        "app.utils.context.current_user_info",
+        _ContextStub({"id": 1, "name": "tester", "role": "admin"}),
+    )
+
+    token = set_agent_context(
+        AgentContext(
+            agent_id="a3", agent_name="agent", skills_custom=True, skills=["demo-skill"]
+        )
+    )
+    try:
+        # 与其它技能测试一致：SKILLS_DIR 是 pydantic 字段，必须用 PropertyMock 覆盖，
+        # 直接 setattr 类属性不会改变实例读到的值——那样断言「没落盘」就成了空转
+        with patch(
+            "app.core.config.Settings.SKILLS_DIR", new_callable=PropertyMock
+        ) as mock_dir:
+            mock_dir.return_value = str(platform_root)
+            denied = exec_tools.write_skill_file.func(
+                skill_id="shared-skill",
+                path="scripts/build.py",
+                content="print(1)\n",
+                scope="global",
+            )
+        assert "白名单" in denied
+        assert not (platform_root / "shared-skill" / "scripts" / "build.py").exists()
+    finally:
+        if token is not None:
+            agent_context.reset(token)
+        else:
+            agent_context.set(None)
+
+
+def test_write_allowed_when_agent_has_no_custom_allowlist(personal_root):
+    from app.core.context import AgentContext, agent_context, set_agent_context
+
+    other = personal_root / "other-skill"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text(SKILL_MD.replace("demo-skill", "other-skill"), encoding="utf-8")
+
+    token = set_agent_context(
+        AgentContext(agent_id="a2", agent_name="agent", skills_custom=False, skills=[])
+    )
+    try:
+        result = _write(skill_id="other-skill")
+        assert "NANZI_SKILL_FILE_WRITTEN:" in result, "没开白名单时不该拦"
+    finally:
+        if token is not None:
+            agent_context.reset(token)
+        else:
+            agent_context.set(None)

@@ -50,7 +50,7 @@ def test_idle_reclaim_quota_explains_the_referenced_relaxation():
     """剩余时间是 sandbox_idle_time 的 N 倍时必须解释清楚，否则管理员会以为配置没生效。
 
     背景（用户）：系统配置里 sandbox_idle_time 设成 15 分钟，沙箱实例面板却显示
-    「60 分钟后空闲回收」——那是「仍被会话引用（refcount > 0）」时按 4 倍放宽的正常结果，
+    「60 分钟后空闲回收」——那是「仍被会话引用（refcount > 0）」时按倍数放宽的正常结果，
     但页面一个字都没解释，读者只能以为配置没读到。
     """
     modal_src = MODAL.read_text(encoding="utf-8")
@@ -74,7 +74,7 @@ def test_idle_reclaim_quota_explains_the_referenced_relaxation():
     assert "if (item.key === 'sandbox_idle_time') {" in system_config_src
     sandbox_note = system_config_src[system_config_src.index("if (item.key === 'sandbox_idle_time') {"):]
     sandbox_note = sandbox_note[: sandbox_note.index("}\n") + 1]
-    assert "按 4 倍放宽" in sandbox_note
+    assert "按 2 倍放宽" in sandbox_note
     assert "沙箱实例面板会标出当前生效的倍数" in sandbox_note
 
 
@@ -146,3 +146,76 @@ def test_mobile_responsive_layout_prevents_header_crush_and_exposes_cards():
     assert "grid-cols-[76px_1fr]" in modal_src
     assert "break-words text-xs leading-relaxed text-gray-600" in modal_src
 
+
+
+def test_skill_set_column_shows_count_and_opens_peek_modal():
+    """技能集合：列表只给「N 个技能」，完整名单点开弹层看。
+
+    背景（用户截图）：第一版把技能名字直接铺在列里，技能动辄十几个，一行塞不下还带
+    「+N」，把「状态 / 存活时长 / 操作」几列挤成窄条。现在列宽收到 w-24，只显示计数 +
+    「详情」，名单进弹层；弹层对截断条目再向详情接口补一次全量（`tail=1`，不拉日志正文）。
+
+    判据仍然成立：名单取自容器/Pod 的逐技能挂载，与技能集合令牌同源——名单一样就是
+    同一台沙箱在复用，名单不同才是另起一台。
+    """
+    modal = MODAL.read_text(encoding="utf-8")
+
+    # 类型契约：列表项与详情都带技能集合字段
+    for field in (
+        "skill_ids?: string[]",
+        "skill_count?: number",
+        "skills_enumerable?: boolean",
+        "personal_skills_mounted?: boolean",
+    ):
+        assert field in modal, field
+
+    # 列收窄 + 只渲染计数（不再铺技能名）
+    assert '<th class="w-32 px-3 py-2.5">技能集合</th>' in modal
+    assert "formatSkillSummary" not in modal, "技能名不再直接铺进表格单元格"
+    assert "SKILL_SUMMARY_LIMIT" not in modal
+    assert "const formatSkillCount =" in modal
+    assert modal.count("formatSkillCount(item)") >= 2, "桌面单元格与移动端卡片都要渲染计数"
+    assert "formatSkillTooltip(item)" in modal
+
+    # 计数口径：可枚举给「N 个技能」，空集合给「无技能」，回退布局给「不可枚举」
+    count_fn = modal.split("const formatSkillCount =", 1)[1].split("const formatSkillTooltip", 1)[0]
+    assert "'不可枚举'" in count_fn
+    assert "'无技能'" in count_fn
+    assert "${total} 个技能" in count_fn
+
+    # 点击进入弹层：表格与移动端都要有可点入口
+    assert modal.count('data-testid="sandbox-skills-peek"') >= 2
+    assert "const openSkillPeek = async (item: SandboxInstanceItem) => {" in modal
+    peek_fn = modal.split("const openSkillPeek = async", 1)[1].split("const closeSkillPeek", 1)[0]
+    assert "item.skills_truncated" in peek_fn, "只有被截断时才需要补拉全量"
+    assert "tail: 1" in peek_fn, "补拉列表别顺带把日志正文拉回来"
+    assert "/detail" in peek_fn
+
+    # 弹层本体：列全量标签、不可枚举提示、个人技能说明、Esc 能关
+    assert 'data-testid="sandbox-skills-peek-modal"' in modal
+    assert 'data-testid="sandbox-skills-peek-item"' in modal
+    assert "v-for=\"sid in skillPeekSkillIds\"" in modal
+    assert "该实例没有逐技能挂载（回退单目录打包）" in modal
+    assert "个人技能：整目录只读实时挂载（/workspace/personal-skills）" in modal
+    keydown_body = modal.split("const handleKeydown = (e: KeyboardEvent) => {", 1)[1].split("\n}", 1)[0]
+    assert "skillPeekOpen.value" in keydown_body, "Esc 应先关技能弹层，而不是直接关掉整个管理器"
+
+    # 弹层层级：外层管理器 z-[110]、确认层 z-[130]，技能弹层必须更高，否则会被压到后面
+    peek_pos = modal.index('data-testid="sandbox-skills-peek-modal"')
+    assert "z-[140]" in modal[max(0, peek_pos - 400): peek_pos], (
+        "技能弹层必须 z-index 高于外层管理器(110)与确认层(130)，否则会被压到后面"
+    )
+
+    # 详情抽屉仍给全量名单（与弹层同源字段）
+    assert 'data-testid="sandbox-detail-skills"' in modal
+    detail_block = modal.split('data-testid="sandbox-detail-skills"', 1)[1]
+    assert "detailData.skill_ids" in detail_block
+
+
+def test_skill_ids_participate_in_search():
+    """按技能名搜实例：想知道「哪些沙箱装了 skill-xxx」时不必逐个点详情。"""
+    modal = MODAL.read_text(encoding="utf-8")
+    filter_body = modal.split("const filteredItems = computed", 1)[1].split(
+        "const allVisibleSelected", 1
+    )[0]
+    assert "item.skill_ids ?? []" in filter_body

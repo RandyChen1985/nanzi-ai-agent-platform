@@ -82,12 +82,16 @@ def test_iter_personal_skill_dirs_ignores_non_skill_entries(tmp_path):
 
     root = tmp_path / "skills"
     _write_skill(root, "real-skill")
-    (root / ".seed" / "no-skill-md").mkdir(parents=True)  # 缺 SKILL.md
+    no_md = root / ".seed" / "no-skill-md"
+    no_md.mkdir(parents=True)  # 缺 SKILL.md，但有其它文件
+    (no_md / "assets.txt").write_text("x", encoding="utf-8")
+    (root / "empty-placeholder").mkdir()  # 完全空：占位残留，不是技能
     (root / "not-a-dir.txt").write_text("x", encoding="utf-8")
     (root / ".hidden").mkdir()
 
-    # 判定口径与 _scan_skill_dir 一致：只看「目录 + 合法 id」，缺 SKILL.md 的实现
-    # 会交给 parse_skill_frontmatter 兜底，因此这里仍会列出
+    # 判定口径与 _scan_skill_dir 一致：只看「目录 + 合法 id」，缺 SKILL.md 的交给
+    # parse_skill_frontmatter 兜底，因此仍会列出；但**完全空**的目录必须跳过——那是
+    # AgentScope 技能目标目录留下的占位（见 iter_personal_skill_dirs 的说明）。
     assert [name for name, _ in iter_personal_skill_dirs(str(root))] == [
         "no-skill-md",
         "real-skill",

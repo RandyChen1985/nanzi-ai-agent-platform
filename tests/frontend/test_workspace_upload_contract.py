@@ -81,6 +81,29 @@ def test_drawer_wires_queue_and_renders_committing_state():
     assert "await uploadToWorkspaceDir(" not in drawer, "仍存在串行 await 上传，未接入队列"
 
 
+def test_upload_panel_keeps_a_single_floating_host():
+    """进度面板只有一个宿主：右下角浮层。
+
+    曾经并存两套（A 浮层 + C 内联吸顶），按「当前目录是否等于上传落点」自动切换。
+    实际用下来位置不稳定比位置不理想更糟：用户在列表上方看到它，点进子目录它就跳到
+    右下角，再点回来又跳回去，反而更容易找不到进度。这里钉死只有一种宿主。
+    """
+    panel = _source("frontend/src/components/workspace/WorkspaceUploadPanel.vue")
+    page = _source("frontend/src/views/WorkspaceManage.vue")
+
+    assert "fixed right-3" in panel, "浮层宿主应固定在右下角"
+    # 只看宿主那一行：分组头自己用 sticky 贴住面板内的滚动区，与宿主无关
+    host_block = panel[panel.index("const hostClass"): panel.index("const hostClass") + 400]
+    assert "fixed" in host_block, "宿主必须是固定定位"
+    assert "sticky" not in host_block, "不应再有吸顶内联宿主"
+    assert "'inline'" not in panel and '"inline"' not in panel, "内联宿主已经移除"
+    assert "mode?: 'inline' | 'floating'" not in panel, "mode 分支已经移除"
+    assert "uploadPanelMode" not in page, "页面不再按当前目录切换宿主"
+    assert ':mode="' not in page, "面板不再接收 mode"
+    # 移动端底部批量条升起时，浮层要让位
+    assert ':lifted="uploadSelectionActive"' in page, "未处理与移动端批量操作条的遮挡"
+
+
 def test_upload_queue_composable_bridges_vue_and_engine():
     source = _source("frontend/src/composables/useWorkspaceUploadQueue.ts")
 
@@ -160,7 +183,8 @@ def test_task_row_reports_failure_instead_of_nan_progress():
     `task.error`，而是落到 `Math.round(undefined * 100)` 显示 **NaN%**，
     用户看不出是失败还是卡住。`canceled` 同理，原本也会显示一个进度百分比。
     """
-    source = _source("frontend/src/views/WorkspaceManage.vue")
+    # 行渲染已收敛到公共面板组件（主页面吸顶 + 抽屉浮层共用同一份），断言跟着搬
+    source = _source("frontend/src/components/workspace/WorkspaceUploadPanel.vue")
 
     assert "task.status === 'error'" not in source, "状态字面量必须是 'failed'"
     assert "task.progress" not in source, "进度字段是 percent"

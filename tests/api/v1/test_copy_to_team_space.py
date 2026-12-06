@@ -142,8 +142,25 @@ def test_dot_prefixed_dirs_are_skipped_in_recursion():
     from app.api.v1.endpoints import fs as fs_module
 
     source = inspect.getsource(fs_module.copy_to_team_space)
-    assert 'dirs[:] = [name for name in dirs if not name.startswith(".")]' in source
+    assert 'if not name.startswith(".")' in source
     assert 'if name.startswith(".")' in source
+
+
+def test_symlinks_are_skipped_in_recursion():
+    """软链必须跳过——否则它是一条绕过 `is_path_allowed` 的越权读取通道。
+
+    `os.path.isfile` 与 `shutil.copy2` **都会跟随**软链：用户在沙箱里
+    `ln -s /app/.env d/leak.txt`，再把 `d` 整目录复制进团队空间，宿主机/他人目录的
+    正文就被拷成团队空间的**普通文件**，全体成员都能下载。目录侧的软链同样跳过，
+    免得被 makedirs 建出一个语义上「复制成功」的空目录。
+    """
+    import inspect
+
+    from app.api.v1.endpoints import fs as fs_module
+
+    source = inspect.getsource(fs_module.copy_to_team_space)
+    assert "if os.path.islink(src_file):" in source, "目录复制必须跳过软链文件"
+    assert "os.path.islink(os.path.join(root, name))" in source, "递归时必须剔除软链目录"
 
 
 # --------------------------------------------------------------------------- #

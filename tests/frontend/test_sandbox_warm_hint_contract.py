@@ -126,3 +126,47 @@ def test_bash_lazy_start_ready_uses_bubble_on_desktop():
     # 拉起中/失败仍是 toast（过程与错误需要即时反馈）
     assert 'showToast("正在拉起沙箱运行环境…", "info")' in page
     assert 'showToast(data.error_reason || "沙箱环境启动失败", "error")' in page
+
+
+def test_ensure_requests_carry_session_agent_hint():
+    """★ 预热请求必须带上「本会话要用的智能体」，否则服务端只能猜。
+
+    沙箱身份 = 用户 + 技能集合令牌，令牌由智能体的技能白名单算出。不传 agent_id 时后端
+    反查「会话最近一次执行的智能体」（新会话回落默认主智能体），本轮若走的是另一个智能体
+    就会另建一台容器：用户看到「沙箱已预热就绪」，执行时仍要等十几秒，预热那台白占资源。
+    """
+    source = COMPOSABLE.read_text(encoding="utf-8")
+
+    assert "agentId?: ReadonlyStringView" in source
+    assert "agentVersionId?: ReadonlyStringView" in source
+    assert "const buildAgentHintPayload = (): Record<string, string>" in source
+
+    auto_warm = source.split("const maybeAutoWarmSandbox", 1)[1].split("const ensureSandboxWorkspace", 1)[0]
+    manual = source.split("const ensureSandboxWorkspace", 1)[1].split("const openDockerTerminal", 1)[0]
+    # 自动预热与手动启动两条路径都必须带提示，否则「手动点启动」仍会白建
+    assert "...buildAgentHintPayload()" in auto_warm
+    assert "...buildAgentHintPayload()" in manual
+
+
+def test_auto_warm_dedupe_key_includes_agent_scope():
+    """同会话切换智能体后仍要重新预热：去重键必须含智能体口径。
+
+    只按 `conversation::backend` 去重时，切专家会被判成「已预热过」而直接跳过，
+    新智能体的容器既没预热也没提示，等于把老问题原样留在切换路径上。
+    """
+    source = COMPOSABLE.read_text(encoding="utf-8")
+
+    key_body = source.split("const autoWarmScopeKey", 1)[1].split("const refreshSandboxWorkspaceStatus", 1)[0]
+    assert 'String(agentId?.value ?? "").trim(),' in key_body
+    assert 'String(agentVersionId?.value ?? "").trim(),' in key_body
+    assert "const key = autoWarmScopeKey();" in source
+
+
+def test_hosts_pass_effective_agent_to_sandbox_warmup():
+    """两个宿主都要把「发消息时用的 agent」接到预热上，缺一就是那条路径继续白建。"""
+    embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    debug = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
+
+    assert "agentId: effectiveEmbedChatAgentId," in embed
+    assert "agentId: computed(() => agentParams.agent_id || \"\")," in debug
+    assert "agentVersionId: computed(() => agentParams.version_id || \"\")," in debug

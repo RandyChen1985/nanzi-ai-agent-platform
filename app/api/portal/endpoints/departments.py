@@ -211,6 +211,7 @@ async def update_department(
     db: AsyncSession = Depends(get_db_session),
 ):
     dept = await _require_department(db, dept_ref)
+    old_status = dept.status
     service = DepartmentService(db)
     try:
         dept = await service.update(
@@ -224,6 +225,11 @@ async def update_department(
         await db.commit()
     except ValueError as exc:
         raise _client_error(exc) from exc
+    if request.status is not None and dept.status != old_status:
+        # 部门启停状态变更影响「按部门授权」的团队空间可见性，需在 commit 后换代快照
+        from app.services.fs_share_access import invalidate_acl_snapshot
+
+        await invalidate_acl_snapshot()
     return {"id": int(dept.id), "code": dept.code, "name": dept.name}
 
 
@@ -415,6 +421,9 @@ async def add_department_members(
         await db.commit()
     except ValueError as exc:
         raise _client_error(exc) from exc
+    from app.services.fs_share_access import invalidate_user_acl_snapshots
+
+    await invalidate_user_acl_snapshots(request.user_ids)
     return result
 
 
@@ -433,6 +442,9 @@ async def remove_department_members(
         await db.commit()
     except ValueError as exc:
         raise _client_error(exc) from exc
+    from app.services.fs_share_access import invalidate_user_acl_snapshots
+
+    await invalidate_user_acl_snapshots(request.user_ids)
     return result
 
 

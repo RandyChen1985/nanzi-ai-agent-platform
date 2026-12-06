@@ -41,13 +41,24 @@ def normalize_under_base(path: str, base: Optional[str] = None) -> Optional[str]
     normalized_base = os.path.normpath(base_dir)
 
     # 1. 兼容性：大模型在生成文件绝对路径时可能由于幻觉产生错误的工作空间名前缀（例如多写 yovole- ）
-    # 只要绝对路径中包含 data/agent_workspaces/ 或 agent_workspaces/，我们强行将其前半截前缀重映射为真实的 data 基础物理前缀
-    if "data/agent_workspaces/" in path:
-        parts = path.split("data/agent_workspaces/")
-        path = os.path.join(normalized_base, "agent_workspaces", parts[-1])
-    elif "agent_workspaces/" in path:
-        parts = path.split("agent_workspaces/")
-        path = os.path.join(normalized_base, "agent_workspaces", parts[-1])
+    # 只要绝对路径中包含 data/agent_workspaces/ 或 agent_workspaces/，将其前半截重映射为真实 data 基础前缀。
+    # 例外：若路径本身已落在团队空间 `<base>/team/`（或 `/app/data/team/`、`data/team/`）下，绝不能
+    # 把团队空间内的同名子目录 `agent_workspaces/` 劫持重映射到私有工作区根，否则会跳过团队 ACL 校验！
+    norm_slash_path = path.replace("\\", "/")
+    norm_slash_base = normalized_base.replace("\\", "/").rstrip("/")
+    in_team_prefix = (
+        norm_slash_path.startswith(f"{norm_slash_base}/team/")
+        or norm_slash_path.startswith("/app/data/team/")
+        or norm_slash_path.startswith("data/team/")
+        or norm_slash_path.startswith("./data/team/")
+    )
+    if not in_team_prefix:
+        if "data/agent_workspaces/" in path:
+            parts = path.split("data/agent_workspaces/")
+            path = os.path.join(normalized_base, "agent_workspaces", parts[-1])
+        elif "agent_workspaces/" in path:
+            parts = path.split("agent_workspaces/")
+            path = os.path.join(normalized_base, "agent_workspaces", parts[-1])
 
     # 2. 兼容性：若输入为 Docker 下的绝对路径 /app/data，或逻辑 data 根（data 根为软链部署时的
     #    旧书签 `<repo>/data/...`），重映射到真实的 normalized_base 下（保留后段，不提前解引用

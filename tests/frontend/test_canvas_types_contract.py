@@ -221,3 +221,59 @@ def test_workspace_text_files_fall_through_to_text_branch():
     # 该分支具备代码视图与可运行脚本能力（正是文本格式需要的）
     assert "resolveWorkspaceScriptLanguage(name)" in preview
     assert "runnable: !!scriptLanguage" in preview
+
+
+def test_csv_canvas_offers_source_editing_when_file_is_saved():
+    """CSV 在画布里默认是表格预览，但已落盘且有写权限时必须能改。
+
+    用户问「canvas 面板打开的文档无法编辑吗」时核出来的缺口：CSV 走独立表格分支，
+    既不显示「效果预览 / 源代码」切换条，也没有任何编辑入口——只能看和下载。
+    这里锁住补上的三件事：
+    1. `isCsvContent` / `isCsvEditable` / `showViewSwitcher` 的判定；
+    2. CSV 打开时停在预览态（不是一进来就编辑），且分支内按 `activeTab` 分流；
+    3. 编辑态复用代码分支的行号 + textarea，保存仍走 `saveWorkspaceFile`。
+    """
+    src = _source("frontend/src/components/embed/ChatCanvas.vue")
+
+    assert "const isCsvContent = computed(() => props.data?.type === 'csv');" in src
+    csv_editable = src.split("const isCsvEditable = computed(", 1)[1].split(");", 1)[0]
+    assert "canSaveWorkspaceFile.value" in csv_editable, (
+        "AI 生成、尚未落盘的内容不能给编辑入口：改了也存不下去"
+    )
+    assert "isCsvContent.value" in csv_editable
+
+    switcher = src.split("const showViewSwitcher = computed(", 1)[1].split(");", 1)[0]
+    assert "isCsvEditable.value" in switcher, "CSV 可编辑时也要出现切换条"
+    assert 'v-if="showViewSwitcher"' in src
+
+    # 初始停在预览：CSV 用户多半先看表格
+    watch_block = src.split("watch(() => props.data, () => {", 1)[1].split("}, { immediate: true });", 1)[0]
+    assert "isCsvContent.value" in watch_block
+    assert "activeTab.value = 'preview';" in watch_block
+
+    # CSV 分支按 activeTab 分流，编辑态复用 textarea
+    csv_branch = src.split("""<template v-else-if="data?.type === 'csv'">""", 1)[1].split(
+        "<!-- Image Viewer (with Drag & Zoom) -->", 1
+    )[0]
+    assert "<template v-if=\"activeTab === 'preview'\">" in csv_branch
+    assert 'v-model="editorContent"' in csv_branch
+    assert 'spellcheck="false"' in csv_branch
+
+
+def test_canvas_shows_explicit_edit_button_in_preview_mode():
+    """「源代码」页签不够直白：预览态右侧要给一个「编辑」按钮。
+
+    刻意不改页签文案：对 .txt/.json 来说那是「看源码」，对 .md/.csv 才是「改内容」，
+    统一改叫「编辑」会误导看源码的人。按钮只负责把人送到编辑态，保存按钮仍只在
+    编辑态出现（避免「看起来能存其实没改动」）。
+    """
+    src = _source("frontend/src/components/embed/ChatCanvas.vue")
+
+    assert 'data-testid="canvas-edit-button"' in src
+    button = src.split('data-testid="canvas-edit-button"', 1)[1].split("</button>", 1)[0]
+    # 按钮自身在 v-if 之前声明，这里回看它所在的那段判断
+    head = src[max(0, src.index('data-testid="canvas-edit-button"') - 600): src.index('data-testid="canvas-edit-button"')]
+    assert "activeTab === 'preview'" in head
+    assert "canSaveWorkspaceFile" in head, "没有可写文件时不该出现编辑入口"
+    assert "@click=\"activeTab = 'code'\"" in head + button
+    assert "编辑" in button

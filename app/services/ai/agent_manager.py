@@ -2047,7 +2047,8 @@ class AgentManagerService:
     @staticmethod
     def _validate_skills_config(skills_custom: bool, skills: List[str]) -> None:
         if skills_custom and not skills:
-            raise ValueError("自定义 Skills 开启时至少选择一个公共技能")
+            # 白名单现在同时约束公共与个人技能，文案不能再写死「公共技能」
+            raise ValueError("自定义 Skills 开启时至少选择一个技能（公共或个人的都算）")
 
     @staticmethod
     async def create_agent_version(session: AsyncSession, agent_id: str, data: AIAgentVersionBase, user: Any = None) -> Optional[AIAgentVersion]:

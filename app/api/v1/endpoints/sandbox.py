@@ -25,7 +25,7 @@ import asyncio
 import inspect
 import json
 import logging
-from typing import Any, AsyncGenerator, Dict, Literal
+from typing import Any, AsyncGenerator, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -39,8 +39,15 @@ from app.services.ai.runtime.agentscope.docker_prebuild import (
     prebuild_docker_workspace_image,
 )
 from app.services.ai.runtime.command_policy import enforce_command_policy_for_http
+from app.services.ai.runtime.agentscope.sandbox_self_service import (
+    MySandboxError,
+    list_my_sandboxes as list_my_sandboxes_service,
+    restart_my_sandboxes as restart_my_sandboxes_service,
+    stop_my_sandboxes as stop_my_sandboxes_service,
+)
 from app.services.ai.runtime.agentscope.workspace import (
     DockerSandboxUnavailableError,
+    resolve_sandbox_user_key,
     build_sandbox_workspace_for_test,
     docker_workspace_status as docker_workspace_status_runtime,
     docker_workspace_runtime_metadata,
@@ -319,6 +326,122 @@ async def _resolve_session_skills_scope(
         return False, []
 
 
+def _skills_scope_from_agent_config(config: Any) -> tuple[bool, list[str]]:
+    """把智能体配置压成 ``(skills_custom, allowed_global_skills)``，与构建侧同口径。"""
+    return (
+        bool(getattr(config, "skills_custom", False)),
+        [str(item) for item in (getattr(config, "skills", None) or []) if str(item).strip()],
+    )
+
+
+async def _resolve_explicit_agent_skills_scope(
+    *,
+    agent_id: Optional[str],
+    version_id: Optional[str],
+    user_info: Dict[str, Any],
+) -> Optional[tuple[bool, list[str]]]:
+    """按请求显式携带的智能体解析技能范围；不可用 / 查不到时返回 ``None``。
+
+    **为什么让前端传**：预热请求体里只有 ``conversation_id`` 时，服务端只能反查「该
+    会话最近一次执行的智能体」，新会话还会回落到默认主智能体；而本轮实际可能走的是
+    另一个智能体（会话选的专家、URL 深链锁定的智能体、调试页的草稿版本）。两者的技能
+    白名单不同 → 技能集合令牌不同 → 预热建的那台和本轮要用的那台不是同一台容器，预热
+    白建还白占资源到空闲回收。
+
+    **为什么只能当提示**：前端传的 id 与执行侧最终解析结果仍可能不同（例如快捷结果追问
+    会在执行时改选数据查询专家）。因此解析失败一律静默回落到会话反查，绝不 400——
+    预热失败比多用一台容器更糟。
+
+    **权限边界不变**：这里只决定「按哪个智能体的白名单算技能集合」。真正的越权拦截仍在
+    :func:`discover_platform_skill_paths`（禁用技能过滤 + 当前登录用户的个人技能），
+    并且显式 ``agent_id`` 先经 ``resolve_embed_agent_access`` 校验「这个智能体对该用户
+    可用」，``version_id`` 走 ``get_version_config(user=...)`` 自带的草稿作者校验，
+    所以预热不会变成"拿别人的智能体配置来探技能范围"的探针。
+    """
+    resolved_version = str(version_id or "").strip()
+    resolved_agent = str(agent_id or "").strip()
+    if not resolved_version and not resolved_agent:
+        return None
+    try:
+        from app.core.orm import AsyncSessionLocal
+        from app.services.ai.agent_manager import AgentManagerService
+
+        async with AsyncSessionLocal() as session:
+            if resolved_version:
+                # get_version_config 自带「草稿仅作者/管理员可跑」的校验（传入 user）。
+                config = await AgentManagerService.get_version_config(
+                    session, resolved_version, user=user_info
+                )
+                if config is not None:
+                    return _skills_scope_from_agent_config(config)
+                logger.debug(
+                    "Sandbox warm-up: version_id=%s 不可用，回落到会话反查", resolved_version
+                )
+            if resolved_agent:
+                try:
+                    await AgentManagerService.resolve_embed_agent_access(
+                        session, resolved_agent, user_info
+                    )
+                except Exception as exc:  # noqa: BLE001 - 无权限/已停用/不存在都回落
+                    logger.debug(
+                        "Sandbox warm-up: agent_id=%s 对当前用户不可用（%s），回落到会话反查",
+                        resolved_agent,
+                        type(exc).__name__,
+                    )
+                    return None
+                config = await AgentManagerService.get_active_agent_config(
+                    session, agent_id=resolved_agent
+                )
+                if config is not None:
+                    return _skills_scope_from_agent_config(config)
+    except Exception as exc:  # noqa: BLE001 - 预热不能因为解析技能范围而失败
+        logger.warning(
+            "Failed to resolve explicit agent skills scope for sandbox warm-up "
+            "(agent_id=%s, version_id=%s): %s",
+            resolved_agent or None,
+            resolved_version or None,
+            exc,
+        )
+    return None
+
+
+async def _resolve_warmup_skills_scope(
+    conversation_id: str,
+    user_info: Dict[str, Any],
+    *,
+    agent_id: Optional[str] = None,
+    version_id: Optional[str] = None,
+) -> tuple[bool, list[str]]:
+    """解析「本会话智能体的技能白名单」（``skills_custom`` / ``skills``）。
+
+    ⚠️ **不再参与沙箱身份**。沙箱身份已收敛成「用户 + 用户权限」
+    （见 :func:`app.services.ai.runtime.agentscope.workspace.resolve_sandbox_skill_paths`）：
+    ``get_local_workspace`` 会忽略这里传下去的白名单，同一个用户固定一台沙箱。历史上
+    这一层是为了让预热与构建「算同一个令牌」——那时白名单参与令牌，四个入口各反查一次，
+    谁反查结果不同就是另一台容器（用户看到「面板刚启动的沙箱，聊天说不存在又建一台」）。
+
+    白名单现在只决定**应用层可见性**（技能清单 / 工具注册），仍由 agent 配置驱动，
+    所以这里保留解析：签名与调用方不变，也不影响任何身份计算。
+    """
+    explicit = await _resolve_explicit_agent_skills_scope(
+        agent_id=agent_id,
+        version_id=version_id,
+        user_info=user_info,
+    )
+    if explicit is not None:
+        logger.debug(
+            "Sandbox warm-up skills scope from explicit agent (conversation=%s, agent_id=%s, "
+            "version_id=%s, skills_custom=%s, skills=%d)",
+            conversation_id,
+            str(agent_id or "").strip() or None,
+            str(version_id or "").strip() or None,
+            explicit[0],
+            len(explicit[1]),
+        )
+        return explicit
+    return await _resolve_session_skills_scope(conversation_id, user_info)
+
+
 class DockerWorkspaceEnsureRequest(BaseModel):
     """当前用户手动启动 Docker 工作区所需的会话标识。"""
 
@@ -326,6 +449,13 @@ class DockerWorkspaceEnsureRequest(BaseModel):
     #: 仅用于 embed 打开/新建会话时的静默自动预热调用；
     #: 关闭 sandbox_auto_warm 时，携带此标记的 ensure 将跳过创建（手动启动不带此标记）。
     auto_warm: bool = False
+    #: 本轮将要使用的智能体（与聊天请求体的 ``agent_id`` 同名同源）。给了就按它的技能
+    #: 范围建沙箱；不给才回落「会话最近一次执行历史 → 默认主智能体」的旧口径。
+    #: 这两个字段只是**提示**：不可用/查不到时一律静默回落，预热永不因此失败。
+    agent_id: Optional[str] = None
+    #: 调试页可能跑未发布版本（``AgentDebug`` 的 ``version_id``）。优先于 ``agent_id``，
+    #: 与 :meth:`AgentContextManager.resolve_agent_config` 的解析顺序一致。
+    version_id: Optional[str] = None
 
 
 class DockerWorkspaceExecRequest(BaseModel):
@@ -360,8 +490,11 @@ async def ensure_docker_workspace_endpoint(
             message="自动预热已关闭（sandbox_auto_warm=false），未启动沙箱，可手动启动。",
         )
 
-    skills_custom, allowed_global_skills = await _resolve_session_skills_scope(
-        conversation_id, user_info
+    skills_custom, allowed_global_skills = await _resolve_warmup_skills_scope(
+        conversation_id,
+        user_info,
+        agent_id=body.agent_id,
+        version_id=body.version_id,
     )
     try:
         workspace = await ensure_docker_workspace_runtime(
@@ -444,12 +577,20 @@ async def restart_docker_workspace_endpoint(
     if not conversation_id:
         raise HTTPException(status_code=400, detail="conversation_id 不能为空")
 
+    skills_custom, allowed_global_skills = await _resolve_warmup_skills_scope(
+        conversation_id,
+        user_info,
+        agent_id=body.agent_id,
+        version_id=body.version_id,
+    )
     try:
         result = await restart_docker_workspace_runtime(
             user_id=user_info.get("user_id") or user_info.get("id"),
             user_name=user_info.get("user_name") or user_info.get("username"),
             user_info=user_info,
             conversation_id=conversation_id,
+            skills_custom=skills_custom,
+            allowed_global_skills=allowed_global_skills,
         )
     except DockerSandboxUnavailableError as exc:
         status_code = 409 if exc.reason_code == "docker_policy_not_effective" else 503
@@ -574,8 +715,11 @@ async def ensure_k8s_workspace_endpoint(
             message="自动预热已关闭（sandbox_auto_warm=false），未启动沙箱，可手动启动。",
         )
 
-    skills_custom, allowed_global_skills = await _resolve_session_skills_scope(
-        conversation_id, user_info
+    skills_custom, allowed_global_skills = await _resolve_warmup_skills_scope(
+        conversation_id,
+        user_info,
+        agent_id=body.agent_id,
+        version_id=body.version_id,
     )
     try:
         result = await ensure_k8s_workspace_runtime(
@@ -654,12 +798,20 @@ async def restart_k8s_workspace_endpoint(
     if not conversation_id:
         raise HTTPException(status_code=400, detail="conversation_id 不能为空")
 
+    skills_custom, allowed_global_skills = await _resolve_warmup_skills_scope(
+        conversation_id,
+        user_info,
+        agent_id=body.agent_id,
+        version_id=body.version_id,
+    )
     try:
         result = await restart_k8s_workspace_runtime(
             user_id=user_info.get("user_id") or user_info.get("id"),
             user_name=user_info.get("user_name") or user_info.get("username"),
             user_info=user_info,
             conversation_id=conversation_id,
+            skills_custom=skills_custom,
+            allowed_global_skills=allowed_global_skills,
         )
     except K8sSandboxUnavailableError as exc:
         status_code = 409 if exc.reason_code == "k8s_policy_not_effective" else 503
@@ -757,6 +909,117 @@ async def exec_k8s_workspace_endpoint(
         data=result,
         message="命令执行完成。",
     )
+
+
+class MySandboxActionRequest(BaseModel):
+    """用户侧「我的沙箱」批量停止/重启请求。
+
+    ``target_ids`` 可以是容器全 ID、12 位短 ID、容器/Pod 名或 K8s Pod UID——服务端一律
+    按「当前时刻属于本用户的实时实例集合」做归属核对后归一成规范 ID；传什么形态都不
+    影响权限判定，认不出的形态一律按「不是你的」拒绝。
+
+    ``current_instance_id``（可选）是调用方声明「当前会话正在用哪台」，带上它就等于
+    要求服务端保证不停这台（409 兜底），防止前端状态滞后时把正在用的沙箱顺手停掉。
+    """
+
+    backend: Literal["docker", "k8s", "auto"] = "auto"
+    target_ids: list[str]
+    current_instance_id: str | None = None
+
+
+def _resolve_user_key_or_400(user_info: Dict[str, Any]) -> str:
+    """把登录身份解析成沙箱用户键；解析不出说明拿不到可信身份，直接 401。"""
+    user_key = resolve_sandbox_user_key(
+        user_id=user_info.get("user_id") or user_info.get("id"),
+        user_name=user_info.get("user_name") or user_info.get("username"),
+        user_info=user_info,
+    )
+    if not user_key:
+        raise HTTPException(status_code=401, detail="无法识别当前登录用户，不能操作沙箱")
+    return str(user_key)
+
+
+def _raise_my_sandbox_error(exc: MySandboxError) -> None:
+    """把服务层的可预期失败翻译成带 reason_code 的 HTTP 错误。"""
+    raise HTTPException(
+        status_code=exc.status_code,
+        detail={"reason_code": exc.reason_code, "message": exc.user_message},
+    ) from exc
+
+
+@router.get(
+    "/sandbox/instances/mine",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="列出当前用户自己的全部沙箱（含已停止残留）",
+)
+async def list_my_sandbox_instances_endpoint(
+    backend: Literal["docker", "k8s", "auto"] = Query("auto"),
+    current_instance_id: Optional[str] = Query(
+        None,
+        description="当前会话正在使用的沙箱实例标识（容器 ID / Pod 名），用于标记「当前会话」",
+    ),
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    """用户视角的沙箱清单：只含本人实例，用于在对话里治理「一个用户多台沙箱」。
+
+    与管理端 ``/admin/sandbox/instances`` 的区别：不要求管理权限、只返回本人实例、
+    不暴露僵尸/孤儿等运维术语，也不返回日志与挂载细节。
+    """
+    user_key = _resolve_user_key_or_400(user_info)
+    data = await list_my_sandboxes_service(
+        user_key=user_key,
+        backend=backend,
+        current_instance_id=(current_instance_id or "").strip() or None,
+    )
+    return StandardResponse(data=data, message="success")
+
+
+@router.post(
+    "/sandbox/instances/mine/stop",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="停止（销毁运行壳）当前用户指定的沙箱",
+)
+async def stop_my_sandbox_instances_endpoint(
+    body: MySandboxActionRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    """销毁运行壳并逐出进程缓存；工作区文件保留，下次调用工具时自动重建。"""
+    user_key = _resolve_user_key_or_400(user_info)
+    try:
+        data = await stop_my_sandboxes_service(
+            user_key=user_key,
+            backend=body.backend,
+            target_ids=body.target_ids,
+            current_instance_id=body.current_instance_id,
+        )
+    except MySandboxError as exc:
+        _raise_my_sandbox_error(exc)
+        raise  # pragma: no cover - _raise_my_sandbox_error 必然抛出
+    return StandardResponse(data=data, message="success")
+
+
+@router.post(
+    "/sandbox/instances/mine/restart",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="重启当前用户指定的沙箱（销毁后按需重建）",
+)
+async def restart_my_sandbox_instances_endpoint(
+    body: MySandboxActionRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    """销毁运行壳并清缓存，下次使用自动拉起带健康网关的新沙箱。"""
+    user_key = _resolve_user_key_or_400(user_info)
+    try:
+        data = await restart_my_sandboxes_service(
+            user_key=user_key,
+            backend=body.backend,
+            target_ids=body.target_ids,
+            current_instance_id=body.current_instance_id,
+        )
+    except MySandboxError as exc:
+        _raise_my_sandbox_error(exc)
+        raise  # pragma: no cover - _raise_my_sandbox_error 必然抛出
+    return StandardResponse(data=data, message="success")
 
 
 class SandboxConnectionTestRequest(BaseModel):

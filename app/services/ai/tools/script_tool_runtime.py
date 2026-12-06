@@ -593,8 +593,11 @@ class ScriptToolRunner:
 
         # 直接调用底层 bash 绕过了 LazySandboxBashNativeTool 的调用中心跳；长脚本
         # 超过 sandbox_idle_time 会被 reaper 当成空闲容器回收，这里补上同一套心跳。
-        cache_key = getattr(self.sandbox_ws, "_sandbox_cache_key", None) or getattr(
-            self.sandbox_ws, "cache_key", None
+        # 复用已存活的真实沙箱对象时键挂在 _platform_sandbox_cache_key 上，必须一并读取。
+        cache_key = (
+            getattr(self.sandbox_ws, "_sandbox_cache_key", None)
+            or getattr(self.sandbox_ws, "_platform_sandbox_cache_key", None)
+            or getattr(self.sandbox_ws, "cache_key", None)
         )
         try:
             async with _sandbox_activity_heartbeat(cache_key=cache_key):

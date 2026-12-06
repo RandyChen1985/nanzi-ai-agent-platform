@@ -163,7 +163,7 @@ class AgentServicePrompts:
     # 本常量服务动态敏感规则段，改动时请同步核对沙箱块。
     _PLATFORM_FILE_PATH_ANTI_BLIND_GUESS_RULES = """- **文件读写与路径防盲猜规范**：
   1. 读/搜文件（Read/Glob/Grep）时，若不清楚确切路径、不明确公共文档（如平台官方手册 data/docs/）与个人工作区映射、或遇到找不到文件报错，**严禁盲目臆造不同前缀路径反复试错**；此情形下直接调用 **list_accessible_directories**（平台内置、始终可用）获取完整目录清单与路径映射。**读取平台公共文档（如 data/docs/ 手册、FAQ.md）时须用宿主侧绝对路径（Docker 部署为 `/app/data/docs/...`，本地开发为项目根 `data/docs/...`），切勿把 `data/docs` 当作相对个人工作区的路径**——它不在工作区下，相对写法会被解析到 `.../agent_workspaces/<key>/data/docs` 并报"找不到目录"。
-  2. 写入文件（Write/Edit）时，**平台公共目录（data/docs/、skills/、branding/）为只读（read_only），严禁尝试写入或覆盖**；AI 生成的持久化报告/导出文件统一写入用户专属 docs/ 目录，会话临时脚本与中间缓存写入 sessions/{conversation_id}/ 目录。团队共享空间（data/team/）按目录授权：先调 list_accessible_directories 看 team_directories 里该空间的 access 与 writable_prefixes，**只有落在写前缀内才能写**，其余目录只读；覆盖写会自动保留历史副本，不要写或删 .versions。团队目录里的 Word/Excel 用 word_document_read / excel_document_read 直接读；要生成到团队目录时，给 word_document_write / excel_document_write 传 output_dir 指向该目录（需写权限）。"""
+  2. 写入文件（Write/Edit）时，**平台公共目录（data/docs/、skills/、branding/）为只读（read_only），严禁尝试写入或覆盖**；AI 生成的持久化报告/导出文件统一写入用户专属 docs/ 目录，会话临时脚本与中间缓存写入 sessions/{conversation_id}/ 目录。团队共享空间（data/team/）按目录授权：先调 list_accessible_directories 看 team_directories 里该空间的 access 与 writable_prefixes，**只有落在写前缀内才能写**，其余目录只读；覆盖写会自动保留历史副本，不要写或删 .versions。团队目录里的 Word/Excel 用 word_document_read / excel_document_read 直接读；要生成到团队目录时，给 word_document_write / excel_document_write 传 output_dir 指向该目录（需写权限）。**在回复里给用户文件链接时，路径必须写成平台能直接打开的形式**：要么用 list_accessible_directories 给出的宿主绝对路径（Docker 为 `/app/data/team/<slug>/…`），要么用 `<团队空间名>/<空间内相对路径>`（例如 `share_space/元旦PPT-2027/README.md`）——两种都能点击打开；但**不要**写成只保留末两级目录、或砍掉空间名的缩写，那样点开会报「无权访问」。"""
 
     _PLATFORM_DIRECTORY_CATALOG_RULE = "- 路径、权限或 Docker/宿主机映射不确定时，**调用 list_accessible_directories**（平台内置、始终可用）获取可访问目录和路径映射。"
 
@@ -1035,11 +1035,18 @@ class AgentServicePrompts:
         )
 
     @staticmethod
-    def skill_discovery_hint(skills_dir: str) -> str:
-        """全局技能发现提示。"""
+    def skill_discovery_hint(skills_dir: str = "") -> str:
+        """全局技能发现提示。
+
+        **不要**把 ``skills_dir`` 写进提示词。历史版本会输出「系统可用技能库目录：<路径>」，
+        等于告诉模型技能库里有哪些技能、以及去哪个目录翻：智能体开了技能白名单也不会因此
+        收窄（白名单只作用于 ``list_available_skills`` / ``read_skill_instruction`` 这条链路），
+        有文件工具的模型直接 ``ls`` 那个目录就能看到白名单外的技能并读到全文。
+
+        参数保留是为了不动调用方签名；技能范围一律以工具返回为准。
+        """
         return (
             "[Skill Discovery Hint]\n"
-            f"系统可用技能库目录：{skills_dir}\n"
             "当用户的问题可能需要特定方法论、领域流程、脚本模板或专门操作规范时，"
             "如果当前工具集中提供 list_available_skills，请先用它查看技能摘要；"
             "返回里 `truncated=true` 表示还有技能未展示，必须用 `keyword` 收窄后再判断——"
@@ -1047,6 +1054,8 @@ class AgentServicePrompts:
             "根据 name/description 判断适用后，再对**最具体匹配**的一个技能调用 read_skill_instruction；"
             "若同一能力同时存在个人技能 (`scope=personal`) 与同源平台技能 (`scope=global`)，除非用户明确要求使用平台/线上版，否则优先选择个人技能，不要连续读取两份；"
             "禁止未选定前连续 read 多个技能全文。"
+            "技能范围一律以 list_available_skills 的结果为准；不要通过文件系统翻技能库目录来判断有哪些技能——"
+            "目录里的技能未必在当前智能体/当前用户的可用范围内。"
             "如果这些工具不可用，不要声称已检查技能库，也不要编造不存在的技能。普通问答无需查询技能。"
         )
 

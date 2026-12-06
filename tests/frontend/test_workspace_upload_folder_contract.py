@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "frontend" / "src" / "views" / "WorkspaceManage.vue"
 QUEUE = ROOT / "frontend" / "src" / "utils" / "workspaceUploadQueue.ts"
 PREVIEW = ROOT / "frontend" / "src" / "utils" / "workspaceFilePreview.ts"
+PANEL = ROOT / "frontend" / "src" / "components" / "workspace" / "WorkspaceUploadPanel.vue"
 FS_ENDPOINT = ROOT / "app" / "api" / "v1" / "endpoints" / "fs.py"
 
 
@@ -38,8 +39,10 @@ def test_page_exposes_folder_entry_in_upload_menu():
     assert "上传文件夹" in text
     assert "const pickUploadFolder = () => {" in text
     assert "uploadMenuOpen" in text
-    # 主按钮仍是「上传文件」：老习惯（点一下就开文件选择器）不能被菜单打断
-    assert '{{ uploading ? "上传中…" : "上传文件" }}' in text
+    # 主按钮仍是「上传文件」：老习惯（点一下就开文件选择器）不能被菜单打断。
+    # 上传中不再置灰（队列本来就支持排队并发），文案改成「继续上传」表明可以接着加。
+    assert '{{ uploading ? "继续上传" : "上传文件" }}' in text
+    assert ':disabled="!canCreateHere || uploading"' not in text, "上传中不该禁用入口"
 
 
 def test_page_collects_relative_paths_and_filters_noise():
@@ -55,7 +58,7 @@ def test_page_collects_relative_paths_and_filters_noise():
     )
     assert "isHiddenPath(relative)" in text and "isSystemNoisePath(relative)" in text
     assert "const withRelativePath = (file: File, relativePath: string)" in text
-    assert "{{ task.relativePath || task.name }}" in text, "进度面板要显示相对路径"
+    assert "{{ task.relativePath || task.name }}" in _read(PANEL), "进度面板要显示相对路径"
     assert "已跳过" in text and "空文件夹" in text, "空目录只能统计并提示（浏览器读不到空目录）"
 
 
@@ -184,11 +187,12 @@ def test_large_folder_costs_are_bounded():
     assert "notify()" not in progress_block, "进度事件不能每来一次就推 UI（几千个文件会被拖死）"
     assert "ensureTimer()" in progress_block, "进度事件只更新字段，刷新交给 400ms 定时器"
 
-    page = _read(PAGE)
-    assert "const UPLOAD_PANEL_MAX_ROWS = 200" in page
-    assert 'v-for="task in visibleUploadTasks"' in page, "面板不能全量 v-for"
-    assert "hiddenUploadTaskCount" in page, "被截断的行数要告诉用户"
-    assert "const pending = all.filter((task) => task.status !== \"done\")" in page, (
+    # 行渲染与截断已收敛到公共面板组件（主页面 + 聊天抽屉共用），断言跟着搬
+    panel = _read(PANEL)
+    assert "const UPLOAD_PANEL_MAX_ROWS = 200" in panel
+    assert 'v-for="task in group.tasks"' in panel, "面板不能全量 v-for"
+    assert "hiddenUploadTaskCount" in panel, "被截断的行数要告诉用户"
+    assert "const pending = all.filter((task) => task.status !== 'done')" in panel, (
         "截断必须优先保留失败/进行中的任务"
     )
 

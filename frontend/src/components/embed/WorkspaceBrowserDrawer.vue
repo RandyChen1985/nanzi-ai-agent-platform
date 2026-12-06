@@ -1432,11 +1432,12 @@ const onTeamMenuPick = (action: 'preview' | 'download') => {
   void downloadItem(item)
 }
 
-/** 行菜单点「复制到我的目录」：同样先取值，避免把浮层状态读到表达式里。 */
+/** 行菜单点「复制到我的目录」：先取值打开目录选择弹层（不直接复制到根）。 */
 const onTeamMenuCopy = () => {
   const item = teamMenu.value?.item
   if (!item) return
-  void teamCopyToWorkspace(item)
+  closeTeamMenu()
+  teamCopyTarget.value = item
 }
 
 /** 行菜单点「授权此目录」：先取值（`openTeamGrant` 内部会关菜单）。 */
@@ -1480,15 +1481,40 @@ const onTeamGrantsSaved = () => {
   void loadTeamDir(teamRef.value)
 }
 
-const teamCopyToWorkspace = async (item: TeamItem) => {
-  closeTeamMenu()
+/**
+ * 团队文件「复制到我的目录」：先选目标文件夹再复制。
+ *
+ * 过去直接 `copyFileToWorkspace(item.path)`（不传 target_dir）→ 副本固定落在「我的目录」根，
+ * 而用户此刻还在团队空间视图里，既看不到副本、也不知道它落在哪。后端 target_dir 早已支持，
+ * 这里补上选择弹层，并在 toast 里写明落点。
+ */
+const teamCopyTarget = ref<TeamItem | null>(null)
+const teamCopySubmitting = ref(false)
+/** 打开时默认定位到「我的目录」根；后端仍会校验目标必须落在本人工作区内。 */
+const teamCopyDefaultPath = computed(() => userWorkspaceRoot.value || null)
+
+const closeTeamCopyDialog = () => {
+  teamCopyTarget.value = null
+  teamCopySubmitting.value = false
+}
+
+const submitTeamCopy = async (payload: { parentPath: string; name: string }) => {
+  const item = teamCopyTarget.value
+  const parentPath = String(payload?.parentPath || '').trim()
+  if (!item || !parentPath || teamCopySubmitting.value) return
+  teamCopySubmitting.value = true
+  // 绝对路径太长，toast 只报目标目录名（末段）
+  const dirLabel = parentPath.split('/').filter(Boolean).pop() || '我的目录'
   try {
-    const res = await copyFileToWorkspace(item.path)
+    const res = await copyFileToWorkspace(item.path, parentPath)
     const created = res.data?.data
-    showToast(created?.path ? `已复制到我的目录：${created.name || item.name}` : '已复制到我的目录', 'success')
+    showToast(`已复制到「${dirLabel}」：${created?.name || item.name}`, 'success')
+    closeTeamCopyDialog()
   } catch (error: any) {
     const detail = error?.response?.data?.detail || error?.response?.data?.message
     showToast(detail || '复制失败，请稍后重试', 'error')
+  } finally {
+    teamCopySubmitting.value = false
   }
 }
 
@@ -3462,14 +3488,15 @@ onUnmounted(() => {
       class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
       @click="onTeamMenuPick('download')"
     >下载</button>
-    <!-- 只读成员把内容拿走的唯一出路：先落到本人工作区，之后随意处理 -->
+    <!-- 把团队内容取回个人空间（读写成员都可用）：先落到本人工作区，之后随意处理。
+         与上面的「预览/下载」用一条分隔线隔开——前者是查看，这条开始改变数据归属。 -->
     <button
       v-if="!teamMenu.item.is_dir"
       type="button"
       role="menuitem"
-      class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60"
+      class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
       @click="onTeamMenuCopy()"
-    >复制到我的目录</button>
+    >复制到我的目录…</button>
     <!-- 授权入口按后端下发的 `can_manage`（owner 或平台管理员），与工作空间页同一口径。
          用 `is_owner` 会把管理员挡在外面：他在别人的空间里本来能兜底，却被告知
          「授权由空间所有者管理」，与规格 §8「前端不自己判角色」相反。 -->
@@ -3768,6 +3795,21 @@ onUnmounted(() => {
     allow-empty-name
     @close="closeExtractDialog"
     @save="submitExtract"
+  />
+
+  <!-- 团队文件复制到我的目录：先选目标文件夹（后端 target_dir 已支持，见 copyFileToWorkspace） -->
+  <WorkspaceDirectorySaveDialog
+    :visible="!!teamCopyTarget"
+    :conversation-id="conversationId"
+    :default-filename="''"
+    :default-path="teamCopyDefaultPath"
+    title="复制到我的目录"
+    subtitle="选择目标文件夹（仅本人工作区）"
+    submit-label="复制到此目录"
+    :submitting="teamCopySubmitting"
+    hide-name-input
+    @close="closeTeamCopyDialog"
+    @save="submitTeamCopy"
   />
 
   <!-- 文件分享：与会话分享同一个弹窗范式（访问方式 / 密码 / 有效期 → 链接+密码） -->

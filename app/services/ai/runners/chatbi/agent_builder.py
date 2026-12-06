@@ -99,20 +99,23 @@ async def build_native_agent(
         get_workspace_offloader,
     )
 
+    sandbox_degraded = workspace is None
     if workspace is None:
-        # 无沙箱就地摘掉依赖工作区的内置工具：留给 bind 去拒绝只会把整轮变成
+        # 无沙箱就地摘掉依赖工作区的内置工具与脚本工具：留给 bind 去拒绝只会把整轮变成
         # PermissionError，与"降级后仍要能答 SQL"的目标相反。
         tools = [
             spec
             for spec in tools
             if _workspace_native_name_for_spec(spec)
             not in WORKSPACE_BUILTIN_TOOL_NAMES
+            and str(getattr(spec, "source_type", "")) != "script_tool"
         ]
 
     tools = await bind_configured_tools_to_workspace(
         workspace,
         tools,
         user_info=runner.user_info,
+        sandbox_degraded=sandbox_degraded,
     )
     build_timer.mark("tool_bind")
     runner._execution_backend = get_workspace_execution_backend(workspace)

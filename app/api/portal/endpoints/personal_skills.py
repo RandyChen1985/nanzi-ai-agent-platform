@@ -411,6 +411,8 @@ async def get_personal_skill_detail(
                 "id": skill_id,
                 "name": meta.get("name", skill_id),
                 "description": meta.get("description", ""),
+                # 完整技能路径：详情抽屉要展示全文（卡片上那行是 truncate 的）
+                "path": meta.get("path", ""),
                 "scope": "personal",
                 "skill_md_content": skill_md_content,
                 "file_tree": file_tree,

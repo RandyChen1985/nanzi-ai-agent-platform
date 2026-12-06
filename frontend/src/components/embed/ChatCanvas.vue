@@ -398,6 +398,15 @@ const loadCSVData = async () => {
       throw new Error(`加载 CSV 数据失败: ${response.statusText}`);
     }
     const text = await response.text();
+    // 必须把取到的文本回填给编辑器：工作区 CSV 的 `content` 是 `blob:` URL，
+    // `syncEditorFromData` 会把它当成「没有源码」把 `editorContent` 置空，于是点
+    // 「编辑」看到的是空白框，用户敲一个字再保存就把原文件覆盖成那一行
+    // （私有工作区没有 `.versions`，覆写后不可恢复）。
+    // 只在用户还没改动时回填，避免把正在输入的内容冲掉。
+    if (!isDirty.value) {
+      editorContent.value = text;
+      savedContent.value = text;
+    }
     parseCSV(text);
   } catch (err: any) {
     console.error('Fetch CSV error:', err);
@@ -503,6 +512,28 @@ const isMarkdownFile = computed(() => {
 });
 
 const isMarkdownContent = computed(() => isMarkdownFile.value);
+
+/** CSV 画布：默认是表格/透视预览，已落盘且有写权限时可切到源码编辑。 */
+const isCsvContent = computed(() => props.data?.type === 'csv');
+
+/**
+ * CSV 是否提供「编辑」入口。
+ *
+ * 依赖 `canSaveWorkspaceFile`：AI 生成、尚未落盘的内容没有 `sourcePath`，给个能改但存不
+ * 下去的编辑态只会让人白改一遍——此时保持只读表格 + 「保存到目录」。
+ */
+const isCsvEditable = computed(
+  () => isCsvContent.value && canSaveWorkspaceFile.value,
+);
+
+/** 顶部「效果预览 / 源代码」切换条是否显示（CSV 仅在可编辑时才出现）。 */
+const showViewSwitcher = computed(
+  () =>
+    isHtmlContent.value
+    || isMarkdownContent.value
+    || isFileViewerTextPreview.value
+    || isCsvEditable.value,
+);
 
 const isHtmlContent = computed(() => {
   if (!props.data) return false;
@@ -716,6 +747,9 @@ const saveWorkspaceFile = async () => {
       conversationId: resolveConversationId(),
     });
     markContentSaved(effectiveSourcePath.value, editorContent.value);
+    // CSV 的表格视图吃的是 `parseCSV` 的解析结果，保存后不重新解析就会继续显示
+    // 保存前的数据——用户切回「预览」看到旧表格，会以为没保存成功而反复保存。
+    if (isCsvContent.value) parseCSV(editorContent.value);
   } catch (err: any) {
     const errMsg = err.response?.data?.detail || err.response?.data?.message || err.message || '保存失败';
     showToast(errMsg, 'error');
@@ -969,7 +1003,12 @@ watch(() => props.data, () => {
 
   // 自动根据类型与内容初始化当前激活 Tab
   if (props.data) {
-    if (props.data.type === 'html' || isMarkdownContent.value || isFileViewerTextPreview.value) {
+    if (
+      props.data.type === 'html'
+      || isMarkdownContent.value
+      || isFileViewerTextPreview.value
+      || isCsvContent.value
+    ) {
       activeTab.value = 'preview';
     } else {
       activeTab.value = 'code';
@@ -1517,7 +1556,7 @@ const overlayBackdropClass = computed(() =>
            布局：视图切换（效果预览 / 源代码）靠左，字号 / 行宽与保存靠右。
            早先是「页签居中 + 缩放绝对定位到右侧」，中间留白随窗口宽度漂移，
            页签看起来忽左忽右；改成两端对齐后位置稳定。 -->
-      <div v-if="isHtmlContent || isMarkdownContent || isFileViewerTextPreview" class="px-3 sm:px-4 py-2 border-b border-gray-100/50 dark:border-gray-700/50 bg-slate-50/50 dark:bg-gray-900/10 flex-shrink-0 flex flex-wrap items-center justify-between gap-2">
+      <div v-if="showViewSwitcher" class="px-3 sm:px-4 py-2 border-b border-gray-100/50 dark:border-gray-700/50 bg-slate-50/50 dark:bg-gray-900/10 flex-shrink-0 flex flex-wrap items-center justify-between gap-2">
         <div class="bg-gray-100/80 dark:bg-gray-900 p-0.5 rounded-lg flex space-x-1 min-w-0 flex-1 max-w-[240px] border border-gray-200/20 shadow-inner">
           <button
             @click="activeTab = 'preview'"
@@ -1541,6 +1580,22 @@ const overlayBackdropClass = computed(() =>
           </button>
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2">
+          <!-- 比「源代码」页签更直白的入口：预览态右侧一个「编辑」按钮。
+               页签文案保持不变——对 .txt/.json 来说是「看源码」，对 .md/.csv 才是「改内容」，
+               统一改叫「编辑」会误导看源码的人；按钮只负责把人送到编辑态。 -->
+          <button
+            v-if="canSaveWorkspaceFile && activeTab === 'preview'"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-gray-700 transition-all hover:border-primary/40 hover:bg-primary/5 hover:text-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+            title="编辑内容（切到源码编辑态，保存后写回工作区）"
+            data-testid="canvas-edit-button"
+            @click="activeTab = 'code'"
+          >
+            <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
+            </svg>
+            <span>编辑</span>
+          </button>
           <button
             v-if="canSaveWorkspaceFile && activeTab === 'code'"
             type="button"
@@ -1835,6 +1890,8 @@ const overlayBackdropClass = computed(() =>
 
         <!-- CSV Data Table Viewer (with Filter) -->
         <template v-else-if="data?.type === 'csv'">
+          <!-- 预览：原始表格 / 数据透视（默认视图） -->
+          <template v-if="activeTab === 'preview'">
           <!-- CSV View Mode Tabs -->
           <div v-if="!csvLoading && !csvError" class="mb-4 flex justify-center flex-shrink-0">
             <div class="bg-gray-100/80 dark:bg-gray-900 p-0.5 rounded-lg flex space-x-1 w-full max-w-[240px] border border-gray-200/20 shadow-inner">
@@ -1930,6 +1987,28 @@ const overlayBackdropClass = computed(() =>
                   :fields="pivotFields"
                 />
               </div>
+            </template>
+          </div>
+          </template>
+
+          <!-- 编辑：CSV 源码。仅当文件已落盘且有写权限时才出现（AI 生成态仍只读，避免死胡同）。
+               复用代码分支的行号 + textarea，保存仍走 PUT /chat/fs/write。 -->
+          <div v-else class="w-full font-mono text-xs overflow-x-auto bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-850 shadow-inner flex leading-relaxed select-text min-h-[320px]">
+            <template v-if="isCodeEditing">
+              <div class="text-gray-300 dark:text-gray-600 text-right pr-3 py-4 select-none border-r border-gray-100 dark:border-gray-800 flex-shrink-0">
+                <div v-for="num in lineCount" :key="num" class="h-5 leading-5">{{ num }}</div>
+              </div>
+              <textarea
+                v-model="editorContent"
+                class="flex-1 min-h-[300px] p-4 pl-3 border-0 bg-transparent outline-none focus:ring-0 resize-y text-gray-800 dark:text-gray-100 leading-5 custom-scrollbar"
+                spellcheck="false"
+              />
+            </template>
+            <template v-else>
+              <div class="text-gray-300 dark:text-gray-600 text-right pr-4 py-4 select-none border-r border-gray-100 dark:border-gray-800 flex-shrink-0">
+                <div v-for="num in lineCount" :key="num" class="h-5">{{ num }}</div>
+              </div>
+              <pre class="pl-4 flex-1 overflow-x-auto custom-scrollbar select-text py-4"><code class="hljs block whitespace-pre">{{ codeTextContent }}</code></pre>
             </template>
           </div>
         </template>

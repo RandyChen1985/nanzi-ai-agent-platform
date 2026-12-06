@@ -1,0 +1,1273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>聊天日志 · 多轮会话轮次定位优化（弹层 / 下拉 / 刻度尺）</title>
+<meta name="prototype-kind" content="方案对比" />
+<style>
+  :root{
+    --bg:#eff3f9; --panel:#ffffff; --panel-2:#fafbfd;
+    --ink:#0f172a; --ink-2:#334155; --ink-3:#64748b; --ink-4:#94a3b8;
+    --line:#e5e9f0; --line-soft:#f1f4f9;
+    --primary:#1677ff; --primary-dark:#0958d9; --primary-soft:rgba(22,119,255,.09);
+    --green:#059669; --green-soft:#ecfdf5; --green-line:#a7f3d0;
+    --red:#dc2626; --red-soft:#fef2f2; --red-line:#fecaca;
+    --amber:#b45309; --amber-soft:#fffbeb; --amber-line:#fde68a;
+    --shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.06);
+    --shadow-lg:0 18px 44px -14px rgba(16,24,40,.22);
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none !important}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.55;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",Segoe UI,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+  .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#cbd5e1;flex:0 0 auto}
+  .dot.success{background:#10b981} .dot.error{background:#ef4444} .dot.canceled{background:#94a3b8}
+  .muted{color:var(--ink-4)}
+  .page{max-width:1200px;margin:0 auto;padding:26px 20px 72px}
+
+  /* ---------- 页头 ---------- */
+  .head{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px 0}
+  .head h1{margin:0 0 6px;font-size:17px;font-weight:700;letter-spacing:-.2px;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+  .head h1 .tag{font-size:11px;font-weight:600;color:var(--primary);background:var(--primary-soft);border:1px solid rgba(22,119,255,.2);padding:2px 7px;border-radius:999px}
+  .head p{margin:0 0 14px;font-size:12.5px;color:var(--ink-3);line-height:1.7;max-width:910px}
+  .head p b{color:var(--ink-2)}
+  .tabs{display:flex;gap:4px;flex-wrap:wrap;border-top:1px solid var(--line-soft);padding-top:10px}
+  .tab{
+    appearance:none;border:0;background:transparent;cursor:pointer;font:inherit;font-size:12.5px;font-weight:600;
+    color:var(--ink-3);padding:8px 12px;border-radius:9px 9px 0 0;border-bottom:2px solid transparent;
+  }
+  .tab:hover{color:var(--ink);background:var(--panel-2)}
+  .tab.active{color:var(--primary);border-bottom-color:var(--primary);background:var(--primary-soft)}
+
+  .panel-body{display:none;padding-top:18px}
+  .panel-body.active{display:block}
+
+  /* ---------- 演示外壳（模拟 ChatLogs 右栏详情） ---------- */
+  .demo{
+    position:relative;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);overflow:visible;
+  }
+  .demo-head{display:flex;align-items:center;gap:12px;padding:12px 16px 10px;border-bottom:1px solid var(--line-soft)}
+  .demo-head .dh-icon{width:26px;height:26px;border-radius:8px;background:var(--panel-2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--ink-3);font-size:12px;flex:0 0 auto}
+  .demo-head h3{margin:0;font-size:15px;font-weight:700;letter-spacing:-.2px}
+  .badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid}
+  .badge.ok{color:var(--green);background:var(--green-soft);border-color:var(--green-line)}
+  .demo-head .dh-right{margin-left:auto;display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  .ghost-btn{
+    appearance:none;font:inherit;font-size:11.5px;font-weight:600;color:var(--ink-2);background:var(--panel);
+    border:1px solid var(--line);border-radius:8px;padding:5px 9px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;
+  }
+  .ghost-btn:hover{border-color:#cbd5e1;color:var(--ink)}
+  .trace-chip{font-size:11px;color:var(--ink-3);background:var(--panel-2);border:1px solid var(--line);border-radius:7px;padding:4px 8px}
+  .demo-tabs{display:flex;align-items:center;gap:16px;padding:0 16px;border-bottom:1px solid var(--line-soft);font-size:12px}
+  .dt{color:var(--ink-3);font-weight:600;padding:9px 2px;border-bottom:2px solid transparent;display:inline-flex;align-items:center;gap:6px;cursor:default}
+  .dt .cnt{font-size:10px;font-weight:700;background:var(--line-soft);color:var(--ink-3);border-radius:999px;padding:1px 6px}
+  .dt.active{color:var(--primary);border-bottom-color:var(--primary)}
+  .dt.active .cnt{background:var(--primary-soft);color:var(--primary)}
+  .demo-tabs .meta{margin-left:auto;color:var(--ink-4);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* ---------- 轮次条（三方案共用底样式） ---------- */
+  .turnbar{
+    position:relative;display:flex;align-items:center;gap:10px;padding:8px 12px;
+    border-bottom:1px solid var(--line-soft);background:#f8fafd;
+  }
+  .turnbar .lbl{font-size:11px;font-weight:700;color:var(--ink-4);flex:0 0 auto;letter-spacing:.02em}
+  .chips{position:relative;display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none;padding:1px}
+  .chips::-webkit-scrollbar{display:none}
+  #a-chips{mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent 100%)}
+  .chip{
+    appearance:none;font:inherit;flex:0 0 auto;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+    padding:4px 9px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink-2);
+    font-size:11px;font-weight:600;white-space:nowrap;transition:.14s;
+  }
+  .chip:hover{border-color:#cbd5e1;color:var(--ink)}
+  .chip .ms{font-size:10px;font-weight:600;color:var(--ink-4);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .chip[data-status="error"]{border-color:var(--red-line);color:#b91c1c;background:#fef2f2}
+  .chip[data-status="canceled"]{color:var(--ink-3)}
+  .chip.on{background:var(--primary-soft);border-color:var(--primary);color:var(--primary)}
+  .chip.on .ms{color:var(--primary);opacity:.75}
+  .chip.on[data-status="error"]{background:#fee2e2;border-color:#ef4444;color:#b91c1c}
+  .chip.cursor{box-shadow:0 0 0 2px rgba(22,119,255,.35)}
+
+  /* ---------- 方案 A：右侧「全部轮次」按钮 + 弹层 ---------- */
+  .more-wrap{position:relative;flex:0 0 auto}
+  .more-btn{
+    appearance:none;font:inherit;font-size:11.5px;font-weight:700;cursor:pointer;white-space:nowrap;
+    display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;
+    border:1px solid var(--line);background:#fff;color:var(--ink-2);
+  }
+  .more-btn:hover{border-color:var(--primary);color:var(--primary);background:var(--primary-soft)}
+  .more-btn svg{width:10px;height:10px;fill:currentColor;opacity:.7;flex:0 0 auto}
+  .more-btn[aria-expanded="true"]{border-color:var(--primary);color:var(--primary);background:var(--primary-soft)}
+  .more-btn .n{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--primary)}
+  .chev{font-size:9px;opacity:.6;transition:transform .16s}
+  .more-btn[aria-expanded="true"] .chev{transform:rotate(180deg)}
+
+  .popover{
+    position:absolute;top:calc(100% + 8px);left:0;z-index:60;width:min(700px,calc(100vw - 48px));
+    background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-lg);overflow:hidden;
+  }
+  .pop-head{display:flex;align-items:center;gap:10px;padding:11px 12px 9px;border-bottom:1px solid var(--line-soft);flex-wrap:wrap}
+  .pop-head .ttl{font-size:12.5px;font-weight:700;display:flex;align-items:baseline;gap:7px}
+  .pop-head .ttl em{font-style:normal;font-size:11px;font-weight:600;color:var(--ink-4)}
+  .seg{margin-left:auto;display:inline-flex;gap:2px;padding:2px;background:var(--panel-2);border:1px solid var(--line);border-radius:8px}
+  .seg-btn{appearance:none;font:inherit;font-size:11px;font-weight:600;color:var(--ink-3);background:transparent;border:0;border-radius:6px;padding:4px 8px;cursor:pointer;white-space:nowrap}
+  .seg-btn.active{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(16,24,40,.08)}
+  .seg-btn .c{font-family:ui-monospace,Menlo,monospace;font-size:10px;opacity:.6;margin-left:3px}
+  .pop-search{padding:8px 12px;border-bottom:1px solid var(--line-soft)}
+  .pop-search input{
+    width:100%;font:inherit;font-size:12px;color:var(--ink);background:var(--panel-2);
+    border:1px solid var(--line);border-radius:8px;padding:6px 9px;outline:none;
+  }
+  .pop-search input:focus{border-color:var(--primary);background:#fff;box-shadow:0 0 0 3px rgba(22,119,255,.1)}
+  .pop-grid{
+    position:relative;
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;padding:10px 12px;
+    max-height:268px;overflow-y:auto;scrollbar-width:thin;
+  }
+  .tcard{
+    appearance:none;font:inherit;text-align:left;cursor:pointer;padding:7px 8px;border-radius:9px;
+    border:1px solid var(--line);background:#fff;transition:.13s;min-width:0;
+  }
+  .tcard:hover{border-color:#c7d2e2;background:var(--panel-2)}
+  .tcard.on{border-color:var(--primary);background:var(--primary-soft);box-shadow:inset 0 0 0 1px rgba(22,119,255,.25)}
+  .tcard.cursor{box-shadow:0 0 0 2px rgba(22,119,255,.35)}
+  .tcard[data-status="error"]{border-color:var(--red-line)}
+  .tcard[data-status="error"].on{background:#fee2e2;border-color:#ef4444}
+  .tc-top{display:flex;align-items:center;gap:5px;font-size:11px;font-weight:700;color:var(--ink-2)}
+  .tc-top .ms{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:10px;font-weight:600;color:var(--ink-4)}
+  .tcard.on .tc-top{color:var(--primary)}
+  .tc-q{
+    font-size:11.5px;color:var(--ink-2);margin-top:3px;line-height:1.45;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;
+  }
+  .tcard.on .tc-q{color:var(--primary-dark)}
+  .tc-time{font-size:10px;color:var(--ink-4);margin-top:4px;font-family:ui-monospace,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ag-main{color:#64748b} .ag-data{color:#0e7490} .ag-kb{color:#7c3aed;font-weight:600}
+  .pop-empty{padding:26px 12px;text-align:center;font-size:12px;color:var(--ink-4);grid-column:1/-1}
+  .pop-foot{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line-soft);background:var(--panel-2)}
+  .pop-foot .hint{font-size:10.5px;color:var(--ink-4)}
+  .link-btn{appearance:none;font:inherit;font-size:11px;font-weight:600;color:var(--primary);background:transparent;border:0;padding:0;cursor:pointer}
+  .link-btn:hover{text-decoration:underline}
+
+  /* ---------- 方案 B：紧凑下拉 ---------- */
+  .sel{
+    appearance:none;font:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:7px;flex:0 0 auto;
+    padding:5px 9px;border-radius:8px;border:1px solid var(--line);background:#fff;font-size:12px;font-weight:700;color:var(--ink);
+  }
+  .sel:hover{border-color:var(--primary);color:var(--primary)}
+  .sel .of{font-size:11px;font-weight:600;color:var(--ink-4)}
+  .sel .ms{font-family:ui-monospace,Menlo,monospace;font-size:10.5px;font-weight:600;color:var(--ink-3);background:var(--panel-2);border-radius:5px;padding:1px 5px}
+  .stepbtns{display:inline-flex;flex:0 0 auto;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}
+  .stepbtns button{appearance:none;font:inherit;width:24px;height:25px;border:0;background:#fff;color:var(--ink-3);cursor:pointer;font-size:13px;line-height:1}
+  .stepbtns button+button{border-left:1px solid var(--line-soft)}
+  .stepbtns button:hover:not(:disabled){background:var(--primary-soft);color:var(--primary)}
+  .stepbtns button:disabled{color:#cbd5e1;cursor:not-allowed}
+  .flag{
+    margin-left:auto;flex:0 0 auto;appearance:none;font:inherit;font-size:11px;font-weight:600;cursor:pointer;
+    display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:7px;
+    border:1px solid var(--red-line);background:var(--red-soft);color:#b91c1c;
+  }
+  .flag:hover{background:#fee2e2}
+  .popover.list{width:min(560px,calc(100vw - 48px));left:0;right:auto}
+  .list-rows{position:relative;max-height:300px;overflow-y:auto;padding:4px 0;scrollbar-width:thin}
+  .lrow{
+    appearance:none;font:inherit;width:100%;cursor:pointer;display:flex;align-items:center;gap:8px;
+    padding:6px 12px;border:0;background:transparent;text-align:left;font-size:12px;color:var(--ink-2);
+  }
+  .lrow:hover{background:var(--panel-2)}
+  .lrow.on{background:var(--primary-soft);color:var(--primary);font-weight:600}
+  .lrow.on .lr-n{color:var(--primary)}
+  .lrow.cursor{box-shadow:inset 2px 0 0 var(--primary)}
+  .lrow[data-status="error"] .lr-n{color:#b91c1c}
+  .lr-n{flex:0 0 26px;font-size:11px;font-weight:700;color:var(--ink-4);font-family:ui-monospace,Menlo,monospace}
+  .lr-q{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lr-ms{flex:0 0 auto;font-size:10.5px;color:var(--ink-4);font-family:ui-monospace,Menlo,monospace}
+  .lr-time{flex:0 0 auto;font-size:10.5px;color:var(--ink-4);font-family:ui-monospace,Menlo,monospace}
+
+  /* ---------- 方案 C：刻度尺 ---------- */
+  .turnbar.c{align-items:center}
+  .chip.mini{padding:2px 0;width:auto;flex:1 1 0;min-width:0;justify-content:center;font-size:10px;gap:0;border-radius:6px}
+  .chip.mini .ms{display:none}
+  .chip.mini.on{background:var(--primary);border-color:var(--primary);color:#fff}
+  .chip.mini.on .dot{background:#fff}
+  .c-count{flex:0 0 auto;font-size:11px;font-weight:600;color:var(--ink-4);font-family:ui-monospace,Menlo,monospace}
+  .ruler-row{position:relative;display:flex;align-items:flex-end;gap:1px;padding:2px 12px 10px;background:#f8fafd;border-bottom:1px solid var(--line-soft)}
+  .ruler{flex:1 1 auto;display:flex;align-items:flex-end;gap:2px;height:26px;min-width:0}
+  .tick{
+    appearance:none;flex:1 1 0;min-width:0;border:0;padding:0;cursor:pointer;background:#cbd7e8;
+    height:9px;border-radius:2px 2px 0 0;position:relative;transition:background .12s,height .12s;
+  }
+  .tick:hover{background:#94a3b8;height:16px}
+  .tick[data-status="error"]{background:#f87171;height:15px}
+  .tick[data-status="error"]:hover{background:#ef4444;height:20px}
+  .tick[data-status="canceled"]{background:#cbd5e1;height:6px}
+  .tick.on{background:var(--primary);height:22px;box-shadow:0 0 0 2px rgba(22,119,255,.2)}
+  .tick.on[data-status="error"]{background:#dc2626}
+  .ruler-legend{flex:0 0 auto;display:flex;align-items:center;gap:9px;font-size:10px;color:var(--ink-4);padding-left:10px}
+  .ruler-legend i{display:inline-block;width:6px;height:6px;border-radius:2px;margin-right:3px;vertical-align:middle}
+  .tip{
+    position:absolute;z-index:70;bottom:38px;transform:translateX(-50%);pointer-events:none;
+    background:#0f172a;color:#fff;border-radius:8px;padding:7px 9px;font-size:11px;line-height:1.5;
+    box-shadow:0 10px 24px -8px rgba(15,23,42,.5);max-width:240px;opacity:0;transition:opacity .12s;
+  }
+  .tip.show{opacity:1}
+  .tip .tt{display:flex;align-items:center;gap:6px;font-weight:700}
+  .tip .tt .st{font-size:10px;font-weight:600;opacity:.85}
+  .tip .tq{margin-top:3px;color:#e2e8f0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .tip .tm{margin-top:3px;color:#94a3b8;font-family:ui-monospace,Menlo,monospace;font-size:10px}
+  .tip::after{content:"";position:absolute;left:50%;bottom:-4px;width:8px;height:8px;background:#0f172a;transform:translateX(-50%) rotate(45deg)}
+
+  /* ---------- 内容流 ---------- */
+  .stream{height:392px;overflow-y:auto;padding:14px 16px 22px;position:relative;scrollbar-width:thin;background:#fff;border-radius:0 0 var(--radius) var(--radius)}
+  .turn{padding:4px 0 14px;position:relative}
+  .turn.is-sel{background:rgba(22,119,255,.035);box-shadow:inset 3px 0 0 var(--primary);border-radius:8px;padding-left:10px;margin-left:-10px}
+  .turn.flash{animation:flash .9s ease-out}
+  @keyframes flash{0%{background:rgba(22,119,255,.16)}100%{background:rgba(22,119,255,.035)}}
+  .tdiv{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--ink-4);margin-bottom:8px}
+  .tdiv::before,.tdiv::after{content:"";height:1px;flex:1;background:var(--line-soft)}
+  .tdiv .tnum{font-weight:700;padding:1px 8px;border-radius:999px;border:1px solid var(--line);background:#f8fafd;color:var(--ink-2);white-space:nowrap}
+  .turn.is-sel .tdiv .tnum{background:var(--primary);border-color:var(--primary);color:#fff}
+  .tdiv .st{display:inline-flex;align-items:center;gap:4px;font-weight:600;white-space:nowrap}
+  .tdiv .st.success{color:var(--green)} .tdiv .st.error{color:var(--red)} .tdiv .st.canceled{color:var(--ink-3)}
+  .urow{display:flex;justify-content:flex-end;margin-bottom:9px}
+  .ububble{max-width:74%;background:var(--primary);color:#fff;border-radius:14px 14px 4px 14px;padding:8px 12px;font-size:13px;line-height:1.6;word-break:break-word}
+  .acard{background:#fff;border:1px solid var(--line);border-radius:11px;padding:10px 12px}
+  .acard.err{background:var(--red-soft);border-color:var(--red-line)}
+  .acard.gray{background:var(--panel-2);border-color:var(--line)}
+  .ahead{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;color:var(--ink-2);margin-bottom:6px}
+  .ahead .ag{color:var(--primary)}
+  .atext{font-size:12.5px;color:var(--ink-2);line-height:1.75;white-space:pre-wrap}
+  .acard.err .atext{color:#b91c1c}
+  .a-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}
+  .a-table th,.a-table td{border:1px solid var(--line);padding:4px 8px;text-align:left}
+  .a-table th{background:var(--panel-2);font-weight:700;color:var(--ink-2)}
+
+  /* ---------- 方案 A 窄屏形态：底部抽屉 ---------- */
+  .mobile-wrap{display:grid;grid-template-columns:392px minmax(0,1fr);gap:26px;margin-top:16px;align-items:center}
+  .phone{width:392px;max-width:100%;background:#0f172a;border-radius:30px;padding:9px;box-shadow:0 24px 60px -22px rgba(15,23,42,.5)}
+  .ph-screen{position:relative;background:#fff;border-radius:22px;height:664px;display:flex;flex-direction:column;overflow:hidden}
+  .ph-status{display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--ink-4);padding:8px 14px 0;font-weight:600}
+  .ph-head{display:flex;align-items:center;gap:8px;padding:9px 12px 6px}
+  .ph-back{appearance:none;font:inherit;font-size:11px;font-weight:600;color:var(--primary);background:var(--primary-soft);border:1px solid rgba(22,119,255,.18);border-radius:7px;padding:3px 7px;cursor:pointer;white-space:nowrap}
+  .ph-title{font-size:13.5px;font-weight:700;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ph-tabs{display:flex;gap:14px;padding:0 12px;border-bottom:1px solid var(--line-soft);font-size:11px;color:var(--ink-3)}
+  .ph-tabs .dt{padding:7px 1px;font-size:11px;cursor:default}
+  .ph-turnbar{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#f8fafd;border-bottom:1px solid var(--line-soft)}
+  .ph-cur{font-size:10.5px;font-weight:700;color:var(--ink-2);font-family:ui-monospace,Menlo,monospace;white-space:nowrap}
+  .ph-turnbar .more-btn{margin-left:auto;font-size:10.5px;padding:4px 7px;gap:4px}
+  .ph-stream{flex:1;min-height:0;overflow-y:auto;padding:10px 11px 14px;scrollbar-width:thin}
+  .ph-stream .tdiv{font-size:9.5px;gap:5px}
+  .ph-stream .ububble{font-size:11.5px;padding:6px 9px;max-width:86%}
+  .ph-stream .atext{font-size:11px;line-height:1.65}
+  .ph-stream .acard{padding:8px 9px;border-radius:9px}
+  .ph-stream .ahead{font-size:9.5px;margin-bottom:4px}
+  .ph-stream .a-table{font-size:10px}
+  .ph-stream .a-table th,.ph-stream .a-table td{padding:2px 5px}
+  .ph-stream .turn.is-sel{padding-left:7px;margin-left:-7px;box-shadow:inset 2px 0 0 var(--primary)}
+  .sheet-mask{position:absolute;inset:0;background:rgba(15,23,42,.34);z-index:50}
+  .sheet{position:absolute;left:0;right:0;bottom:0;z-index:51;height:76%;background:#fff;border-radius:16px 16px 0 0;box-shadow:0 -14px 34px -10px rgba(15,23,42,.35);display:flex;flex-direction:column}
+  .sheet-grip{width:36px;height:4px;border-radius:2px;background:#d7dfea;margin:7px auto 2px;flex:0 0 auto}
+  .sheet-head{display:flex;align-items:center;gap:8px;padding:4px 12px 6px;flex:0 0 auto}
+  .sh-title{font-size:12.5px;font-weight:700;display:flex;align-items:baseline;gap:6px}
+  .sh-title em{font-style:normal;font-size:10px;color:var(--ink-4);font-weight:600}
+  .sh-close{appearance:none;margin-left:auto;width:22px;height:22px;border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--ink-3);font-size:11px;cursor:pointer;line-height:1}
+  .sh-close:hover{border-color:#cbd5e1;color:var(--ink)}
+  .sheet-seg{display:flex;gap:5px;padding:0 12px 7px;flex:0 0 auto}
+  .sheet-seg .seg-btn{border:1px solid var(--line);background:#fff;font-size:10.5px;padding:3px 8px;border-radius:7px}
+  .sheet-seg .seg-btn.active{background:var(--primary-soft);border-color:var(--primary);color:var(--primary);box-shadow:none}
+  .sheet .pop-search{padding:0 12px 8px;flex:0 0 auto;border-bottom:0}
+  .sheet .pop-search input{font-size:11.5px;padding:5px 8px}
+  .m-grid{position:relative;flex:1 1 auto;overflow-y:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:8px 12px 12px;align-content:start;scrollbar-width:thin}
+  .m-grid .tcard{padding:6px 7px}
+  .m-grid .tcard .tc-top{font-size:10px}
+  .m-grid .tcard .tc-q{font-size:10.5px}
+  .m-grid .tcard .tc-time{font-size:9px}
+  .mw-right h4{margin:0 0 8px;font-size:13px;font-weight:700}
+  .mw-right p{margin:0 0 9px;font-size:12.5px;color:var(--ink-3);line-height:1.75}
+  .mw-right ul{margin:0;padding-left:18px;font-size:12.5px;color:var(--ink-3);line-height:1.85}
+  .mw-right li b{color:var(--ink-2)}
+  .mw-right .tag-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+  .mw-right .tag-row span{font-size:11px;font-weight:600;padding:3px 8px;border-radius:7px;background:var(--panel-2);border:1px solid var(--line);color:var(--ink-3)}
+  @media (max-width:900px){.mobile-wrap{grid-template-columns:1fr}}
+
+  /* ---------- 说明块 ---------- */
+  .notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+  .note{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
+  .note h4{margin:0 0 6px;font-size:12px;font-weight:700;color:var(--ink);display:flex;align-items:center;gap:6px}
+  .note h4 .k{font-size:10px;font-weight:700;padding:1px 6px;border-radius:5px;background:var(--line-soft);color:var(--ink-3)}
+  .note.pro h4 .k{background:var(--green-soft);color:var(--green)}
+  .note.con h4 .k{background:var(--red-soft);color:var(--red)}
+  .note p{margin:0;font-size:12px;color:var(--ink-3);line-height:1.7}
+  .note p+p{margin-top:6px}
+  .note b{color:var(--ink-2)}
+
+  .banner{margin-top:14px;background:#f5f8ff;border:1px solid #dbe6ff;border-radius:12px;padding:11px 14px;font-size:12.5px;color:#1e3a8a;line-height:1.7}
+  .banner b{color:#1d4ed8}
+
+  /* ---------- 对比表 ---------- */
+  table.cmp{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:var(--shadow);font-size:12.5px}
+  table.cmp th,table.cmp td{padding:10px 12px;border-bottom:1px solid var(--line-soft);text-align:left;vertical-align:top}
+  table.cmp th{background:var(--panel-2);font-size:11.5px;color:var(--ink-3);font-weight:700;white-space:nowrap}
+  table.cmp td:first-child{font-weight:600;color:var(--ink-2);white-space:nowrap;width:120px}
+  table.cmp tr:last-child td{border-bottom:0}
+  .rec{background:var(--primary-soft)}
+  .rec-badge{font-size:10px;font-weight:700;color:#fff;background:var(--primary);border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:1px}
+  .cmp-wrap{margin-top:14px}
+  .sub{font-size:12px;color:var(--ink-3);margin:16px 0 8px;font-weight:700}
+  .kv{font-size:12.5px;color:var(--ink-3);line-height:1.9;padding-left:18px;margin:0}
+  .kv li{margin-bottom:2px}
+  .kv b{color:var(--ink-2)}
+
+  @media (max-width:900px){
+    .notes{grid-template-columns:1fr}
+    .pop-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .demo-tabs .meta{display:none}
+    .tick{height:8px}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="head">
+    <h1>聊天日志 · 多轮会话轮次定位优化 <span class="tag">会话共 39 轮 · 可点击</span></h1>
+    <p>
+      现状：详情区顶部「轮次定位」是一排横向胶囊（<b>第 1 轮 4800ms → 第 2 轮 4916ms → …</b>），
+      轮次一多就得在一条细带子里横向拖着找，耗时文字还把胶囊撑得很宽，异常轮也容易被推出可视区。
+      下面三种改法都能直接点，跳转后右侧内容流会滚动并高亮对应轮次。
+      <br /><b>已选定方案 A</b>：入口放在第一轮前面（轮次 &gt; 8 才出现）、卡片带作答智能体、移动端改底部抽屉（页内手机预览可点）。
+    </p>
+    <nav class="tabs">
+      <button class="tab active" data-tab="a">方案 A · 轮次总览弹层</button>
+      <button class="tab" data-tab="b">方案 B · 紧凑下拉选择</button>
+      <button class="tab" data-tab="c">方案 C · 刻度尺全景定位</button>
+      <button class="tab" data-tab="d">方案对比与建议</button>
+    </nav>
+  </header>
+
+  <!-- ================= 方案 A ================= -->
+  <section class="panel-body active" id="panel-a">
+    <div class="demo">
+      <div class="demo-head">
+        <span class="dh-icon">≡</span>
+        <h3>我有哪些权限</h3>
+        <span class="badge ok"><i class="dot success"></i>成功</span>
+        <div class="dh-right">
+          <span class="trace-chip mono">Trace b9a1fcc7</span>
+          <button class="ghost-btn">导出 Markdown</button>
+        </div>
+      </div>
+      <div class="demo-tabs">
+        <span class="dt active">对话 <span class="cnt">39</span></span>
+        <span class="dt">轨迹 <span class="cnt">39</span></span>
+        <span class="dt">上下文</span>
+        <span class="meta">主助手(Main) · admin · v50 · DeepSeek-V3.2 · 40.1s · 2026-12-04 15:59:26</span>
+      </div>
+
+      <div class="turnbar">
+        <span class="lbl">轮次定位</span>
+        <div class="more-wrap">
+          <button class="more-btn" id="a-more" aria-expanded="false" title="打开全部轮次总览">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="0" y="0" width="5" height="5" rx="1"/><rect x="7" y="0" width="5" height="5" rx="1"/><rect x="0" y="7" width="5" height="5" rx="1"/><rect x="7" y="7" width="5" height="5" rx="1"/></svg>
+            全部轮次 <span class="n" id="a-more-n">39</span> <span class="chev">▼</span>
+          </button>
+          <div class="popover" id="a-pop" hidden>
+            <div class="pop-head">
+              <div class="ttl">轮次总览 <em id="a-pop-sub">共 39 轮 · 当前第 4 轮</em></div>
+              <div class="seg" id="a-seg">
+                <button class="seg-btn active" data-f="all">全部<span class="c" id="a-c-all">39</span></button>
+                <button class="seg-btn" data-f="error">异常<span class="c" id="a-c-err">2</span></button>
+                <button class="seg-btn" data-f="canceled">已取消<span class="c" id="a-c-can">2</span></button>
+              </div>
+            </div>
+            <div class="pop-search">
+              <input id="a-q" type="text" placeholder="搜索轮次号或提问关键词，如「周报」「第 12 轮」" />
+            </div>
+            <div class="pop-grid" id="a-grid"></div>
+            <div class="pop-foot">
+              <span class="hint">↑↓←→ 选择 · ↵ 跳转 · Esc 关闭</span>
+              <button class="link-btn" id="a-first-err" style="margin-left:auto">跳到第一个异常轮 →</button>
+            </div>
+          </div>
+        </div>
+        <div class="chips" id="a-chips"></div>
+      </div>
+
+      <div class="stream" id="stream-a"></div>
+    </div>
+
+    <!-- 方案 A 的窄屏形态：底部抽屉 -->
+    <div class="mobile-wrap">
+      <div class="phone">
+        <div class="ph-screen">
+          <div class="ph-status"><span>19:12</span><span>5G ▮▮▮</span></div>
+          <div class="ph-head">
+            <button class="ph-back" type="button">← 列表</button>
+            <span class="ph-title">我有哪些权限</span>
+            <span class="badge ok"><i class="dot success"></i>成功</span>
+          </div>
+          <div class="ph-tabs">
+            <span class="dt active">对话 <span class="cnt">39</span></span>
+            <span class="dt">轨迹 <span class="cnt">39</span></span>
+            <span class="dt">上下文</span>
+          </div>
+          <div class="ph-turnbar">
+            <span class="ph-cur" id="m-cur">第 4 / 39 轮 · 40.1s</span>
+            <button class="more-btn" id="m-more" type="button" title="打开全部轮次">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="0" y="0" width="5" height="5" rx="1"/><rect x="7" y="0" width="5" height="5" rx="1"/><rect x="0" y="7" width="5" height="5" rx="1"/><rect x="7" y="7" width="5" height="5" rx="1"/></svg>
+              全部轮次 39
+            </button>
+          </div>
+          <div class="ph-stream" id="stream-m"></div>
+
+          <div class="sheet-mask" id="m-mask" hidden></div>
+          <div class="sheet" id="m-sheet" hidden>
+            <div class="sheet-grip"></div>
+            <div class="sheet-head">
+              <div class="sh-title">轮次总览 <em id="m-sub">共 39 轮 · 当前第 4 轮</em></div>
+              <button class="sh-close" id="m-close" type="button" aria-label="关闭">✕</button>
+            </div>
+            <div class="sheet-seg" id="m-seg">
+              <button class="seg-btn active" data-f="all" type="button">全部 39</button>
+              <button class="seg-btn" data-f="error" type="button">异常 2</button>
+              <button class="seg-btn" data-f="canceled" type="button">已取消 2</button>
+            </div>
+            <div class="pop-search">
+              <input id="m-q" type="text" placeholder="搜索轮次号或提问关键词" />
+            </div>
+            <div class="m-grid" id="m-grid"></div>
+          </div>
+        </div>
+      </div>
+      <div class="mw-right">
+        <h4>窄屏（&lt; 768px）：底部抽屉</h4>
+        <p>手机上没有横向空间做「右上角弹层」，改成从底部升起的抽屉：<b>抓手条 + 标题 + 状态筛选 + 搜索 + 两列卡片</b>，选中后抽屉自动收起并跳到该轮。</p>
+        <ul>
+          <li><b>入口位置不变</b>：桌面在轮次条最左侧，手机在轮次条右侧（因为窄屏下先要看到「当前第几轮」）。</li>
+          <li><b>同一份数据与筛选</b>：<code class="mono">conversationTurns</code> 一套，弹层/抽屉只换壳子。</li>
+          <li><b>抽屉高度 76%</b>，保留上方内容可见，符合「我还在这个会话里」的心理模型。</li>
+        </ul>
+        <div class="tag-row">
+          <span>高度 76%</span><span>两列卡片</span><span>点选即收起</span><span>Esc / 点遮罩关闭</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes">
+      <div class="note pro">
+        <h4><span class="k">优点</span>信息密度与可达性</h4>
+        <p>一次看到<b>全部轮次</b>：状态色、耗时、时间、提问摘要、作答智能体都在卡片上，扫一眼就能判断该跳哪一轮，不用横向拖。</p>
+        <p>支持<b>关键词搜索</b>与<b>状态筛选</b>，「跳出问题的那一轮」从翻找变成两步。</p>
+      </div>
+      <div class="note">
+        <h4><span class="k">交互</span>按需展开，默认不打扰</h4>
+        <p>默认仍是原来的横条（轮次少的会话体验完全不变）；轮次 &gt; 8 时<b>第一轮前面</b>出现「全部轮次 39」入口，点开才是总览。</p>
+        <p>方向键 + Enter 可纯键盘操作；关闭后焦点回到按钮。</p>
+      </div>
+      <div class="note con">
+        <h4><span class="k">代价</span>多一层浮层</h4>
+        <p>弹层会盖住内容流，需要点击外部/Esc 关闭；窄屏（&lt; 768px）已改为<b>底部抽屉</b>，见下方手机预览。</p>
+      </div>
+    </div>
+    <div class="banner">
+      <b>实现成本最低：</b>只改轮次条那一段，弹层复用 <code class="mono">conversationTurns</code>（已含 status / execution_time_ms / created_at / query），
+      跳转沿用现有 <code class="mono">scrollToTurn()</code> 与 <code class="mono">switchTraceTurn()</code>，无需新接口；
+      作答智能体取 <code class="mono">turn.agent_display_name || getAgentName(turn.agent_id)</code>（对话流里已经在用）。轮次 ≤ 8 时入口隐藏，横条本身够用。
+    </div>
+  </section>
+
+  <!-- ================= 方案 B ================= -->
+  <section class="panel-body" id="panel-b">
+    <div class="demo">
+      <div class="demo-head">
+        <span class="dh-icon">≡</span>
+        <h3>我有哪些权限</h3>
+        <span class="badge ok"><i class="dot success"></i>成功</span>
+        <div class="dh-right">
+          <span class="trace-chip mono">Trace b9a1fcc7</span>
+          <button class="ghost-btn">导出 Markdown</button>
+        </div>
+      </div>
+      <div class="demo-tabs">
+        <span class="dt active">对话 <span class="cnt">39</span></span>
+        <span class="dt">轨迹 <span class="cnt">39</span></span>
+        <span class="dt">上下文</span>
+        <span class="meta">主助手(Main) · admin · v50 · DeepSeek-V3.2 · 40.1s · 2026-12-04 15:59:26</span>
+      </div>
+
+      <div class="turnbar compact">
+        <span class="lbl">轮次</span>
+        <div class="more-wrap">
+          <button class="sel" id="b-sel" aria-expanded="false">
+            <i class="dot success" id="b-sel-dot"></i>
+            <span id="b-sel-n">第 4 轮</span>
+            <span class="of" id="b-sel-of">/ 39</span>
+            <span class="ms" id="b-sel-ms">40.1s</span>
+            <span class="chev">▼</span>
+          </button>
+          <div class="popover list" id="b-pop" hidden>
+            <div class="pop-search">
+              <input id="b-q" type="text" placeholder="搜索轮次号或提问关键词" />
+            </div>
+            <div class="list-rows" id="b-rows"></div>
+            <div class="pop-foot">
+              <span class="hint">↑↓ 选择 · ↵ 跳转 · Esc 关闭</span>
+              <button class="link-btn" id="b-first-err" style="margin-left:auto">首个异常轮 →</button>
+            </div>
+          </div>
+        </div>
+        <div class="stepbtns">
+          <button id="b-prev" title="上一轮">‹</button>
+          <button id="b-next" title="下一轮">›</button>
+        </div>
+        <button class="flag" id="b-flag">⚠ 2 处异常</button>
+      </div>
+
+      <div class="stream" id="stream-b"></div>
+    </div>
+
+    <div class="notes">
+      <div class="note pro">
+        <h4><span class="k">优点</span>最省横向空间</h4>
+        <p>整条横带消失，只占一个选择器 + 前后翻页。轮次再多也不会撑宽，<b>不会再出现找不到的轮次</b>。</p>
+        <p>列表里带提问摘要，比纯轮次号更好认；异常轮红色编号，一眼可辨。</p>
+      </div>
+      <div class="note">
+        <h4><span class="k">交互</span>像切换章节</h4>
+        <p>「上一轮 / 下一轮」按钮适合顺序复盘；点开列表适合跳跃定位。Esc 关闭、↵ 跳转。</p>
+      </div>
+      <div class="note con">
+        <h4><span class="k">代价</span>失去全景</h4>
+        <p>看不到「总共几轮、分布如何、异常在哪几轮」的整体形态，只能逐条看。</p>
+        <p>对“先扫全局再定位”的排障习惯不友好。</p>
+      </div>
+    </div>
+    <div class="banner">
+      适合轮次极多的会话（几十到上百轮）。若前端已有下拉/弹层组件，可直接复用；注意列表 <b>定高滚动 + 打开时自动滚到当前轮</b>。
+    </div>
+  </section>
+
+  <!-- ================= 方案 C ================= -->
+  <section class="panel-body" id="panel-c">
+    <div class="demo">
+      <div class="demo-head">
+        <span class="dh-icon">≡</span>
+        <h3>我有哪些权限</h3>
+        <span class="badge ok"><i class="dot success"></i>成功</span>
+        <div class="dh-right">
+          <span class="trace-chip mono">Trace b9a1fcc7</span>
+          <button class="ghost-btn">导出 Markdown</button>
+        </div>
+      </div>
+      <div class="demo-tabs">
+        <span class="dt active">对话 <span class="cnt">39</span></span>
+        <span class="dt">轨迹 <span class="cnt">39</span></span>
+        <span class="dt">上下文</span>
+        <span class="meta">主助手(Main) · admin · v50 · DeepSeek-V3.2 · 40.1s · 2026-12-04 15:59:26</span>
+      </div>
+
+      <div class="turnbar c">
+        <span class="lbl">轮次定位</span>
+        <div class="chips" id="c-chips"></div>
+        <span class="c-count" id="c-count">第 4 / 39 轮</span>
+      </div>
+      <div class="ruler-row" id="c-ruler-row">
+        <div class="ruler" id="c-ruler"></div>
+        <div class="ruler-legend">
+          <span><i style="background:#cbd7e8"></i>正常</span>
+          <span><i style="background:#f87171"></i>异常</span>
+          <span><i style="background:#cbd5e1"></i>已取消</span>
+        </div>
+        <div class="tip" id="c-tip"></div>
+      </div>
+
+      <div class="stream" id="stream-c"></div>
+    </div>
+
+    <div class="notes">
+      <div class="note pro">
+        <h4><span class="k">优点</span>全局形态 + 一步直达</h4>
+        <p>刻度条把 39 轮压成一条「缩略图」：异常轮是明显的高红柱，<b>问题出在哪一目了然</b>。</p>
+        <p>点任意刻度即跳转，悬停可预览该轮提问与耗时，适合在排障时快速扫。</p>
+      </div>
+      <div class="note">
+        <h4><span class="k">交互</span>仍保留横条</h4>
+        <p>上方横条压缩成纯编号（当前轮才展开耗时），既保留「上一轮/下一轮」的连续感，又不至于把条撑爆。</p>
+      </div>
+      <div class="note con">
+        <h4><span class="k">代价</span>实现与可点性</h4>
+        <p>刻度太密时单格点击目标变小（39 格尚可，100 格需合并或放大热区）；<b>实现成本最高</b>，且触屏上 hover 预览不可用。</p>
+      </div>
+    </div>
+    <div class="banner">
+      可作为方案 A 的增强：弹层顶部同样放一条刻度条做全局概览，两者共用一份轮次数据。
+    </div>
+  </section>
+
+  <!-- ================= 对比 ================= -->
+  <section class="panel-body" id="panel-d">
+    <div class="cmp-wrap">
+      <table class="cmp">
+        <thead>
+          <tr>
+            <th>维度</th>
+            <th>现状（横向胶囊）</th>
+            <th class="rec">方案 A · 总览弹层 <span class="rec-badge">推荐</span></th>
+            <th>方案 B · 紧凑下拉</th>
+            <th>方案 C · 刻度尺</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>横向占用</td><td>随轮次线性增长，溢出即横向拖拽</td><td class="rec">不变（默认仍横条），只在需要时展开</td><td>几乎为零</td><td>不变（横条压缩为编号）</td></tr>
+          <tr><td>全景可读性</td><td>差，异常轮易被推出视区</td><td class="rec">强：状态/耗时/时间/摘要/作答智能体</td><td>弱：一次只看到一屏条目</td><td>强：刻度形态一眼看分布</td></tr>
+          <tr><td>定位效率</td><td>要横向拖 + 逐个读</td><td class="rec">搜索 + 状态筛选，2 步内命中</td><td>列表滚动查找</td><td>点刻度直达，可 hover 预览</td></tr>
+          <tr><td>轮次少的会话</td><td>可接受</td><td class="rec">完全不变</td><td>反而变啰嗦（要点开才见）</td><td>横条被压缩，反而略降密度</td></tr>
+          <tr><td>移动端</td><td>横滑尚可</td><td class="rec">底部抽屉（已定），选中即收起</td><td>下拉列表在窄屏最省地方</td><td>刻度格太小，需放大热区</td></tr>
+          <tr><td>实现成本</td><td>—</td><td class="rec">低（复用现有数据与跳转函数）</td><td>中</td><td>高</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="sub">落地方案（已确认）</p>
+    <ol class="kv">
+      <li><b>方案 A</b>：默认态不动，横条与既有行为全部保留。</li>
+      <li>轮次 <b>&gt; 8</b> 时，在<b>第一轮前面</b>出现「全部轮次 39」入口，点开为总览弹层；≤ 8 隐藏，横条本身够用。</li>
+      <li>桌面：按钮正下方展开<b>网格弹层</b>（搜索 + 状态筛选 + ↑↓←→ / Enter / Esc）。</li>
+      <li>移动端（&lt; 768px）：同一入口改为<b>底部抽屉</b>，选中即收起并跳转。</li>
+      <li>卡片字段：轮次号 / 状态 / 耗时 / 提问摘要 / 时间 / <b>作答智能体</b>。</li>
+      <li>轨迹 Tab 同源复用：选中即 <code class="mono">switchTraceTurn()</code>，条目标签沿用「切换轮次」。</li>
+    </ol>
+
+    <p class="sub">后续可选增强（不在本期范围）</p>
+    <ol class="kv">
+      <li>把方案 C 的刻度条放到弹层顶部做全局概览（共用同一份轮次数据，不影响现有交互）。</li>
+      <li>弹层内「只看异常轮」的快捷入口（当前已有「跳到第一个异常轮」）。</li>
+    </ol>
+  </section>
+</div>
+
+<script>
+/* ============================ 假数据 ============================ */
+const RAW = [
+  ['我有哪些权限', 'success', 4800],
+  ['我的账号属于哪个部门？', 'success', 4916],
+  ['space-f2cd600a/云枢示例文档_20261204.md 里都有哪些章节', 'success', 4031],
+  ['把上面文档的目录整理成表格', 'success', 40100],
+  ['盘点本周【定时任务】的执行失败记录，按失败原因分组', 'success', 15200],
+  ['失败的记录里，超时类占多少？', 'success', 9800],
+  ['针对超时类给三条改进建议', 'success', 12400],
+  ['把建议改写成可以直接发群的公告', 'success', 7600],
+  ['公告语气再正式一些', 'success', 6100],
+  ['顺便统计一下本周定时任务成功率', 'success', 8200],
+  ['失败的定时任务里 #1232 具体报什么错', 'error', 30000],
+  ['再查一下 #1232 昨天的执行记录', 'success', 7400],
+  ['把 #1232 的失败原因整理成工单描述', 'success', 9100],
+  ['工单里补上影响范围', 'success', 6400],
+  ['看看 memory_info_104pcs.xlsx 里的字段结构', 'success', 11800],
+  ['这个表的 memory 字段有空值吗', 'success', 5600],
+  ['空值有多少条，按 pcs 分组', 'success', 7300],
+  ['导出一份空值清单的 Markdown', 'success', 4900],
+  ['空值清单里前 20 条贴出来', 'success', 5100],
+  ['这些空值是否会影响检索召回的精度', 'success', 9600],
+  ['用一句话总结整份 xlsx 的结论', 'success', 4300],
+  ['之前那份公告里提到的改进，第 2 条能不能再细化', 'success', 6800],
+  ['细化后配上执行负责人', 'success', 6200],
+  ['帮我把这套流程画成步骤说明', 'success', 8400],
+  ['步骤说明里补上验收标准', 'success', 7100],
+  ['验收标准改成可量化指标', 'success', 6600],
+  ['生成一份周报草稿', 'success', 12800],
+  ['周报里加上异常轮次的明细', 'error', 21000],
+  ['重新生成周报，异常明细改成汇总', 'canceled', null],
+  ['周报再压缩到 200 字以内', 'success', 5900],
+  ['把周报转成邮件正文，收件人写平台组', 'success', 5400],
+  ['邮件主题也一起拟', 'success', 4200],
+  ['顺便列出本周新增的定时任务', 'success', 7800],
+  ['新增任务里有没有重复的', 'success', 6900],
+  ['重复的任务建议保留哪一个', 'success', 6100],
+  ['把合并建议写进邮件末尾', 'success', 5200],
+  ['最后确认一遍今天所有的改动清单', 'success', 8800],
+  ['改动清单按模块归一下类', 'canceled', 6100],
+  ['全部内容导出成 Markdown', 'success', 4600]
+];
+
+/* 作答智能体：同一会话常在主助手 / 数据专家 / 知识库助手之间切换 */
+const AGENT_LABEL = { main: '主助手', data: '数据专家', kb: '知识库助手' };
+const AGENT_FULL = { main: '主助手(Main)', data: '数据专家(DataAgent)', kb: '知识库助手(KB Agent)' };
+const AGENT_MAP = {
+  3: 'kb', 4: 'kb', 22: 'kb', 24: 'kb',
+  5: 'data', 6: 'data', 7: 'data', 10: 'data', 11: 'data', 12: 'data',
+  15: 'data', 16: 'data', 17: 'data', 18: 'data', 19: 'data', 20: 'data', 21: 'data',
+  27: 'data', 28: 'data', 29: 'data', 30: 'data', 33: 'data', 34: 'data', 35: 'data'
+};
+
+const STATUS = {
+  success: { label: '成功', cls: 'success' },
+  error: { label: '异常', cls: 'error' },
+  canceled: { label: '已取消', cls: 'canceled' }
+};
+
+let _seed = 20261204;
+function rnd() {
+  _seed = (_seed * 1103515245 + 12345) & 0x7fffffff;
+  return _seed / 0x7fffffff;
+}
+function pad2(n) { return String(n).padStart(2, '0'); }
+function fmtClock(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+/* 与前端 formatDurationMs 一致：>=10000 显示「40.1s」，否则「4800ms」 */
+function fmtMs(ms) {
+  if (ms == null) return '';
+  if (ms >= 10000) return (Math.round(ms / 100) / 10).toFixed(1) + 's';
+  return Math.round(ms) + 'ms';
+}
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+let cursorTime = new Date(2026, 11, 4, 15, 59, 26).getTime();
+const TURNS = RAW.map(function (it, i) {
+  const start = new Date(cursorTime);
+  const dur = it[2] == null ? 0 : it[2];
+  cursorTime = cursorTime + dur + Math.round(20000 + rnd() * 70000);
+  return {
+    n: i + 1,
+    q: it[0],
+    status: it[1],
+    ms: it[2],
+    time: fmtClock(start),
+    agent: AGENT_MAP[i + 1] || 'main'
+  };
+});
+const TURN_MAP = {};
+TURNS.forEach(function (t) { TURN_MAP[t.n] = t; });
+const COUNT = TURNS.length;
+const ERR_TURNS = TURNS.filter(function (t) { return t.status === 'error'; }).map(function (t) { return t.n; });
+const CAN_TURNS = TURNS.filter(function (t) { return t.status === 'canceled'; }).map(function (t) { return t.n; });
+
+/* 每轮的回答内容（只写有代表性的几条，其余走通用文案） */
+const ANSWERS = {
+  1: '你是管理员（admin），当前账号可用的权限点如下：\n· menu:* —— 全部菜单可见\n· element:skills:admin —— 技能管理与待审核\n· element:chat_logs:export —— 聊天日志导出\n· element:users:manage —— 用户与角色维护',
+  2: '账号 admin 属于 main（总部），组织路径 /main/，角色为 admin（管理员）。',
+  3: '《云枢示例文档_20261204.md》共 6 个章节：\n1. 平台概览  2. 快速开始  3. 智能体编排\n4. 工具与 MCP  5. 知识库检索  6. 常见问题',
+  4: '已把目录整理成表格：',
+  7: '针对超时类的三条改进建议：\n1. 把 30s 的默认超时按工具类型分级（检索类放宽到 60s）；\n2. 对连续两次超时的定时任务自动降频并通知负责人；\n3. 超时前 5s 主动落一次中间态，避免整轮失败重跑。'
+};
+function answerText(t) {
+  if (t.status === 'error') {
+    return '本轮执行失败：MCP 工具 fetch_doc_chunk 调用超时（30000ms 未返回）。\n已自动重试 1 次，仍失败；建议检查 knowledge-service 的响应耗时。';
+  }
+  if (t.status === 'canceled') {
+    return '本轮已被用户取消，未产生回复内容。';
+  }
+  if (ANSWERS[t.n]) return ANSWERS[t.n];
+  return '已根据你的问题处理完成。这里展示该轮的实际回复内容（原型中简略），包含表格、代码块与引用来源。';
+}
+function answerHtml(t) {
+  const cls = t.status === 'error' ? 'err' : (t.status === 'canceled' ? 'gray' : '');
+  let extra = '';
+  if (t.n === 4 && t.status === 'success') {
+    extra = '<table class="a-table"><thead><tr><th>序号</th><th>章节</th><th>要点</th></tr></thead>'
+      + '<tbody><tr><td>1</td><td>平台概览</td><td>定位与整体架构</td></tr>'
+      + '<tr><td>2</td><td>快速开始</td><td>账号、空间、首个智能体</td></tr>'
+      + '<tr><td>3</td><td>智能体编排</td><td>主助手与子代理协作</td></tr></tbody></table>';
+  }
+  const head = t.status === 'canceled'
+    ? '<div class="ahead">本轮已取消</div>'
+    : '<div class="ahead"><span class="ag">' + AGENT_FULL[t.agent] + '</span> <span class="muted">v50 · DeepSeek-V3.2</span></div>';
+  return '<div class="acard ' + cls + '">' + head
+    + '<div class="atext">' + esc(answerText(t)) + '</div>' + extra + '</div>';
+}
+
+/* 内容流：三方案共用，各渲染一份 */
+function renderStream(id) {
+  const host = document.getElementById(id);
+  host.innerHTML = TURNS.map(function (t) {
+    return '<article class="turn" data-n="' + t.n + '">'
+      + '<div class="tdiv">'
+      + '<span class="tnum">第 ' + t.n + ' 轮</span>'
+      + '<span class="mono">' + t.time + '</span>'
+      + '<span class="st ' + t.status + '"><i class="dot ' + t.status + '"></i>' + STATUS[t.status].label + '</span>'
+      + (t.ms ? '<span class="mono">' + fmtMs(t.ms) + '</span>' : '')
+      + '</div>'
+      + '<div class="urow"><div class="ububble">' + esc(t.q) + '</div></div>'
+      + answerHtml(t)
+      + '</article>';
+  }).join('');
+}
+['a', 'b', 'c'].forEach(function (s) { renderStream('stream-' + s); });
+
+/* ============================ 统一选中 ============================ */
+const state = { a: 4, b: 4, c: 4 };
+
+function highlightStream(scheme, n) {
+  const stream = document.getElementById('stream-' + scheme);
+  const all = stream.querySelectorAll('.turn');
+  for (let i = 0; i < all.length; i++) all[i].classList.toggle('is-sel', Number(all[i].dataset.n) === n);
+  const el = stream.querySelector('.turn[data-n="' + n + '"]');
+  if (!el) return;
+  stream.scrollTop = Math.max(0, el.offsetTop - stream.clientHeight / 2 + el.offsetHeight / 2);
+  el.classList.remove('flash');
+  void el.offsetWidth;
+  el.classList.add('flash');
+}
+
+function selectTurn(scheme, n) {
+  n = Math.min(COUNT, Math.max(1, n));
+  state[scheme] = n;
+  highlightStream(scheme, n);
+  if (scheme === 'a') syncA();
+  if (scheme === 'b') syncB();
+  if (scheme === 'c') syncC();
+}
+
+/* ============================ 方案 A ============================ */
+const aChips = document.getElementById('a-chips');
+const aGrid = document.getElementById('a-grid');
+const aPop = document.getElementById('a-pop');
+const aMore = document.getElementById('a-more');
+const aSeg = document.getElementById('a-seg');
+const aQ = document.getElementById('a-q');
+let aFilter = 'all';
+let aCursor = 0;
+
+document.getElementById('a-c-all').textContent = COUNT;
+document.getElementById('a-c-err').textContent = ERR_TURNS.length;
+document.getElementById('a-c-can').textContent = CAN_TURNS.length;
+document.getElementById('a-more-n').textContent = COUNT;
+
+aChips.innerHTML = TURNS.map(function (t) {
+  return '<button class="chip" data-n="' + t.n + '" data-status="' + t.status + '" type="button">'
+    + '<i class="dot ' + t.status + '"></i>第 ' + t.n + ' 轮'
+    + (t.ms ? '<span class="ms">' + fmtMs(t.ms) + '</span>' : '')
+    + '</button>';
+}).join('');
+
+aChips.addEventListener('click', function (e) {
+  const btn = e.target.closest('.chip');
+  if (!btn) return;
+  selectTurn('a', Number(btn.dataset.n));
+});
+
+function aFiltered() {
+  const kw = (aQ.value || '').trim().toLowerCase();
+  return TURNS.filter(function (t) {
+    if (aFilter !== 'all' && t.status !== aFilter) return false;
+    if (!kw) return true;
+    return t.q.toLowerCase().indexOf(kw) >= 0 || String(t.n) === kw || ('第' + t.n + '轮').indexOf(kw) >= 0;
+  });
+}
+
+function renderAGrid() {
+  const list = aFiltered();
+  if (!list.length) {
+    aGrid.innerHTML = '<div class="pop-empty">没有匹配的轮次，换个关键词试试</div>';
+    return;
+  }
+  if (aCursor >= list.length) aCursor = list.length - 1;
+  aGrid.innerHTML = list.map(function (t, i) {
+    return '<button class="tcard' + (t.n === state.a ? ' on' : '') + (i === aCursor ? ' cursor' : '') + '"'
+      + ' data-n="' + t.n + '" data-status="' + t.status + '" type="button">'
+      + '<div class="tc-top"><i class="dot ' + t.status + '"></i>第 ' + t.n + ' 轮'
+      + '<span class="ms">' + (t.ms ? fmtMs(t.ms) : STATUS[t.status].label) + '</span></div>'
+      + '<div class="tc-q">' + esc(t.q) + '</div>'
+      + '<div class="tc-time">' + t.time + ' · <span class="ag-' + t.agent + '">' + AGENT_LABEL[t.agent] + '</span></div>'
+      + '</button>';
+  }).join('');
+}
+
+aGrid.addEventListener('click', function (e) {
+  const card = e.target.closest('.tcard');
+  if (!card) return;
+  selectTurn('a', Number(card.dataset.n));
+  closeA();
+});
+
+function syncA() {
+  const chips = aChips.querySelectorAll('.chip');
+  for (let i = 0; i < chips.length; i++) chips[i].classList.toggle('on', Number(chips[i].dataset.n) === state.a);
+  const cur = aChips.querySelector('.chip.on');
+  if (cur) {
+    const left = cur.offsetLeft - aChips.clientWidth / 2 + cur.offsetWidth / 2;
+    aChips.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
+  }
+  if (aPop && !aPop.hidden) {
+    aGrid.querySelectorAll('.tcard').forEach(function (c) {
+      c.classList.toggle('on', Number(c.dataset.n) === state.a);
+    });
+    document.getElementById('a-pop-sub').textContent = '共 ' + COUNT + ' 轮 · 当前第 ' + state.a + ' 轮';
+  }
+}
+
+function openA() {
+  aCursor = 0;
+  const list = aFiltered();
+  for (let i = 0; i < list.length; i++) { if (list[i].n === state.a) aCursor = i; }
+  renderAGrid();
+  aPop.hidden = false;
+  aMore.setAttribute('aria-expanded', 'true');
+  document.getElementById('a-pop-sub').textContent = '共 ' + COUNT + ' 轮 · 当前第 ' + state.a + ' 轮';
+  const cur = aGrid.querySelector('.tcard.on');
+  if (cur) aGrid.scrollTo({ top: Math.max(0, cur.offsetTop - 10) });
+}
+function closeA() {
+  aPop.hidden = true;
+  aMore.setAttribute('aria-expanded', 'false');
+}
+aMore.addEventListener('click', function (e) {
+  e.stopPropagation();
+  if (aPop.hidden) openA(); else closeA();
+});
+
+aSeg.addEventListener('click', function (e) {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  aSeg.querySelectorAll('.seg-btn').forEach(function (b) { b.classList.toggle('active', b === btn); });
+  aFilter = btn.dataset.f;
+  aCursor = 0;
+  renderAGrid();
+});
+aQ.addEventListener('input', function () { aCursor = 0; renderAGrid(); });
+
+document.getElementById('a-first-err').addEventListener('click', function () {
+  const target = ERR_TURNS.find(function (n) { return n > state.a; });
+  const n = target === undefined ? ERR_TURNS[0] : target;
+  if (!n) return;
+  selectTurn('a', n);
+  renderAGrid();
+  aGrid.querySelectorAll('.tcard').forEach(function (c) { c.classList.toggle('on', Number(c.dataset.n) === n); });
+});
+
+function aMoveCursor(delta) {
+  const list = aFiltered();
+  if (!list.length) return;
+  aCursor = Math.min(list.length - 1, Math.max(0, aCursor + delta));
+  const cards = aGrid.querySelectorAll('.tcard');
+  for (let i = 0; i < cards.length; i++) cards[i].classList.toggle('cursor', i === aCursor);
+  const el = cards[aCursor];
+  if (el) {
+    const top = el.offsetTop - aGrid.clientHeight / 2 + el.offsetHeight / 2;
+    aGrid.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
+}
+
+syncA();
+
+/* ============================ 方案 B ============================ */
+const bRows = document.getElementById('b-rows');
+const bPop = document.getElementById('b-pop');
+const bSel = document.getElementById('b-sel');
+const bQ = document.getElementById('b-q');
+const bPrev = document.getElementById('b-prev');
+const bNext = document.getElementById('b-next');
+let bCursor = 0;
+
+function bFiltered() {
+  const kw = (bQ.value || '').trim().toLowerCase();
+  if (!kw) return TURNS.slice();
+  return TURNS.filter(function (t) {
+    return t.q.toLowerCase().indexOf(kw) >= 0 || String(t.n) === kw;
+  });
+}
+
+function renderBRows() {
+  const list = bFiltered();
+  if (!list.length) {
+    bRows.innerHTML = '<div class="pop-empty">没有匹配的轮次</div>';
+    return;
+  }
+  bRows.innerHTML = list.map(function (t, i) {
+    return '<button class="lrow' + (t.n === state.b ? ' on' : '') + (i === bCursor ? ' cursor' : '') + '"'
+      + ' data-n="' + t.n + '" data-status="' + t.status + '" type="button">'
+      + '<span class="lr-n">' + pad2(t.n) + '</span>'
+      + '<i class="dot ' + t.status + '"></i>'
+      + '<span class="lr-q">' + esc(t.q) + '</span>'
+      + '<span class="lr-ms">' + (t.ms ? fmtMs(t.ms) : '—') + '</span>'
+      + '<span class="lr-time">' + t.time + '</span>'
+      + '</button>';
+  }).join('');
+}
+
+function syncB() {
+  const t = TURN_MAP[state.b];
+  document.getElementById('b-sel-dot').className = 'dot ' + t.status;
+  document.getElementById('b-sel-n').textContent = '第 ' + t.n + ' 轮';
+  document.getElementById('b-sel-ms').textContent = t.ms ? fmtMs(t.ms) : STATUS[t.status].label;
+  document.getElementById('b-sel-ms').style.color = t.status === 'error' ? '#b91c1c' : '';
+  bPrev.disabled = state.b <= 1;
+  bNext.disabled = state.b >= COUNT;
+  if (!bPop.hidden) {
+    bRows.querySelectorAll('.lrow').forEach(function (r) {
+      r.classList.toggle('on', Number(r.dataset.n) === state.b);
+    });
+  }
+}
+
+function openB() {
+  const list = bFiltered();
+  bCursor = 0;
+  for (let i = 0; i < list.length; i++) { if (list[i].n === state.b) bCursor = i; }
+  renderBRows();
+  bPop.hidden = false;
+  bSel.setAttribute('aria-expanded', 'true');
+  const cur = bRows.querySelector('.lrow.on');
+  if (cur) bRows.scrollTo({ top: Math.max(0, cur.offsetTop - 100) });
+}
+function closeB() {
+  bPop.hidden = true;
+  bSel.setAttribute('aria-expanded', 'false');
+}
+
+bSel.addEventListener('click', function (e) {
+  e.stopPropagation();
+  if (bPop.hidden) openB(); else closeB();
+});
+bRows.addEventListener('click', function (e) {
+  const row = e.target.closest('.lrow');
+  if (!row) return;
+  selectTurn('b', Number(row.dataset.n));
+  closeB();
+});
+bQ.addEventListener('input', function () { bCursor = 0; renderBRows(); });
+bPrev.addEventListener('click', function () { selectTurn('b', state.b - 1); });
+bNext.addEventListener('click', function () { selectTurn('b', state.b + 1); });
+document.getElementById('b-flag').addEventListener('click', function () {
+  const target = ERR_TURNS.find(function (n) { return n > state.b; });
+  selectTurn('b', target === undefined ? ERR_TURNS[0] : target);
+});
+function bMoveCursor(delta) {
+  const list = bFiltered();
+  if (!list.length) return;
+  bCursor = Math.min(list.length - 1, Math.max(0, bCursor + delta));
+  const rows = bRows.querySelectorAll('.lrow');
+  for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('cursor', i === bCursor);
+  const el = rows[bCursor];
+  if (el) bRows.scrollTo({ top: Math.max(0, el.offsetTop - bRows.clientHeight / 2 + el.offsetHeight / 2), behavior: 'smooth' });
+}
+syncB();
+
+/* ============================ 方案 C ============================ */
+const cChips = document.getElementById('c-chips');
+const cRuler = document.getElementById('c-ruler');
+const cTip = document.getElementById('c-tip');
+
+cChips.innerHTML = TURNS.map(function (t) {
+  return '<button class="chip mini" data-n="' + t.n + '" data-status="' + t.status + '" type="button" title="第 ' + t.n + ' 轮 · ' + STATUS[t.status].label + '">'
+    + '<i class="dot ' + t.status + '"></i><span class="cn">' + t.n + '</span>'
+    + (t.ms ? '<span class="ms">' + fmtMs(t.ms) + '</span>' : '')
+    + '</button>';
+}).join('');
+
+cRuler.innerHTML = TURNS.map(function (t) {
+  return '<button class="tick" data-n="' + t.n + '" data-status="' + t.status + '" type="button"'
+    + ' aria-label="第 ' + t.n + ' 轮 ' + STATUS[t.status].label + '"></button>';
+}).join('');
+
+function syncC() {
+  cChips.querySelectorAll('.chip').forEach(function (c) {
+    c.classList.toggle('on', Number(c.dataset.n) === state.c);
+  });
+  const cur = cChips.querySelector('.chip.on');
+  if (cur) {
+    cChips.scrollTo({ left: Math.max(0, cur.offsetLeft - cChips.clientWidth / 2 + cur.offsetWidth / 2), behavior: 'smooth' });
+  }
+  cRuler.querySelectorAll('.tick').forEach(function (k) {
+    k.classList.toggle('on', Number(k.dataset.n) === state.c);
+  });
+  var ct = TURN_MAP[state.c];
+  document.getElementById('c-count').textContent = '第 ' + state.c + ' / ' + COUNT + ' 轮' + (ct.ms ? ' · ' + fmtMs(ct.ms) : ' · ' + STATUS[ct.status].label);
+}
+
+cChips.addEventListener('click', function (e) {
+  const chip = e.target.closest('.chip');
+  if (chip) selectTurn('c', Number(chip.dataset.n));
+});
+cRuler.addEventListener('click', function (e) {
+  const tick = e.target.closest('.tick');
+  if (tick) selectTurn('c', Number(tick.dataset.n));
+});
+function showTipFor(tick) {
+  if (!tick) return;
+  const t = TURN_MAP[Number(tick.dataset.n)];
+  cTip.innerHTML = '<div class="tt">第 ' + t.n + ' 轮 <span class="st">' + STATUS[t.status].label + '</span></div>'
+    + '<div class="tq">' + esc(t.q) + '</div>'
+    + '<div class="tm">' + t.time + (t.ms ? ' · ' + fmtMs(t.ms) : '') + '</div>';
+  const row = document.getElementById('c-ruler-row');
+  const x = tick.offsetLeft + tick.offsetWidth / 2;
+  cTip.style.left = Math.min(row.clientWidth - 130, Math.max(120, x)) + 'px';
+  cTip.classList.add('show');
+}
+cRuler.addEventListener('mouseover', function (e) {
+  showTipFor(e.target.closest('.tick'));
+});
+cRuler.addEventListener('mouseleave', function () { cTip.classList.remove('show'); });
+syncC();
+
+/* ============================ 方案 A · 窄屏底部抽屉 ============================ */
+const mGrid = document.getElementById('m-grid');
+const mSheet = document.getElementById('m-sheet');
+const mMask = document.getElementById('m-mask');
+const mQ = document.getElementById('m-q');
+const mSeg = document.getElementById('m-seg');
+const mState = { n: 4, filter: 'all' };
+renderStream('stream-m');
+
+function mFiltered() {
+  const kw = (mQ.value || '').trim().toLowerCase();
+  return TURNS.filter(function (t) {
+    if (mState.filter !== 'all' && t.status !== mState.filter) return false;
+    if (!kw) return true;
+    return t.q.toLowerCase().indexOf(kw) >= 0 || String(t.n) === kw;
+  });
+}
+
+function mCard(t) {
+  return '<button class="tcard' + (t.n === mState.n ? ' on' : '') + '" data-n="' + t.n + '" data-status="' + t.status + '" type="button">'
+    + '<div class="tc-top"><i class="dot ' + t.status + '"></i>第 ' + t.n + ' 轮'
+    + '<span class="ms">' + (t.ms ? fmtMs(t.ms) : STATUS[t.status].label) + '</span></div>'
+    + '<div class="tc-q">' + esc(t.q) + '</div>'
+    + '<div class="tc-time">' + t.time + ' · <span class="ag-' + t.agent + '">' + AGENT_LABEL[t.agent] + '</span></div>'
+    + '</button>';
+}
+
+function renderMGrid() {
+  const list = mFiltered();
+  if (!list.length) {
+    mGrid.innerHTML = '<div class="pop-empty">没有匹配的轮次</div>';
+    return;
+  }
+  mGrid.innerHTML = list.map(mCard).join('');
+}
+
+function syncM() {
+  const t = TURN_MAP[mState.n];
+  document.getElementById('m-cur').textContent = '第 ' + mState.n + ' / ' + COUNT + ' 轮'
+    + (t.ms ? ' · ' + fmtMs(t.ms) : ' · ' + STATUS[t.status].label);
+  document.getElementById('m-sub').textContent = '共 ' + COUNT + ' 轮 · 当前第 ' + mState.n + ' 轮';
+  highlightStream('m', mState.n);
+  if (!mSheet.hidden) {
+    mGrid.querySelectorAll('.tcard').forEach(function (c) {
+      c.classList.toggle('on', Number(c.dataset.n) === mState.n);
+    });
+  }
+}
+
+function openM() {
+  renderMGrid();
+  mSheet.hidden = false;
+  mMask.hidden = false;
+  const cur = mGrid.querySelector('.tcard.on');
+  if (cur) mGrid.scrollTo({ top: Math.max(0, cur.offsetTop - 8) });
+}
+function closeM() {
+  mSheet.hidden = true;
+  mMask.hidden = true;
+}
+
+document.getElementById('m-more').addEventListener('click', openM);
+document.getElementById('m-close').addEventListener('click', closeM);
+mMask.addEventListener('click', closeM);
+mGrid.addEventListener('click', function (e) {
+  const card = e.target.closest('.tcard');
+  if (!card) return;
+  mState.n = Number(card.dataset.n);
+  syncM();
+  closeM();
+});
+mQ.addEventListener('input', renderMGrid);
+mSeg.addEventListener('click', function (e) {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  mSeg.querySelectorAll('.seg-btn').forEach(function (b) { b.classList.toggle('active', b === btn); });
+  mState.filter = btn.dataset.f;
+  renderMGrid();
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && !mSheet.hidden) closeM();
+});
+renderMGrid();
+syncM();
+
+/* ============================ 全局交互 ============================ */
+document.addEventListener('click', function (e) {
+  if (!aPop.hidden && !aPop.contains(e.target) && !aMore.contains(e.target)) closeA();
+  if (!bPop.hidden && !bPop.contains(e.target) && !bSel.contains(e.target)) closeB();
+});
+
+document.addEventListener('keydown', function (e) {
+  const inA = !aPop.hidden;
+  const inB = !bPop.hidden;
+  if (!inA && !inB) return;
+  if (e.key === 'Escape') {
+    if (inA) { closeA(); aMore.focus(); }
+    if (inB) { closeB(); bSel.focus(); }
+    return;
+  }
+  const cols = 3;
+  if (inA) {
+    if (e.key === 'ArrowRight') { e.preventDefault(); aMoveCursor(1); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); aMoveCursor(-1); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); aMoveCursor(cols); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); aMoveCursor(-cols); }
+    if (e.key === 'Enter') {
+      const list = aFiltered();
+      if (list[aCursor]) { selectTurn('a', list[aCursor].n); closeA(); }
+    }
+  }
+  if (inB) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); bMoveCursor(1); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); bMoveCursor(-1); }
+    if (e.key === 'Enter') {
+      const list = bFiltered();
+      if (list[bCursor]) { selectTurn('b', list[bCursor].n); closeB(); }
+    }
+  }
+});
+
+/* ============================ Tab 切换 ============================ */
+const tabs = document.querySelectorAll('.tab');
+const panels = document.querySelectorAll('.panel-body');
+tabs.forEach(function (tab) {
+  tab.addEventListener('click', function () {
+    tabs.forEach(function (t2) { t2.classList.toggle('active', t2 === tab); });
+    panels.forEach(function (p) { p.classList.toggle('active', p.id === 'panel-' + tab.dataset.tab); });
+    const scheme = tab.dataset.tab;
+    if (scheme === 'a' || scheme === 'b' || scheme === 'c') highlightStream(scheme, state[scheme]);
+    try { history.replaceState(null, '', '#' + scheme); } catch (err) { /* file:// 下忽略 */ }
+  });
+});
+/* 支持 #a / #b / #c / #d 直达，方便评审时直接分享某个方案 */
+(function initFromHash() {
+  const key = (location.hash || '').replace('#', '');
+  if (['a', 'b', 'c', 'd'].indexOf(key) < 0) return;
+  const t = document.querySelector('.tab[data-tab="' + key + '"]');
+  if (t) t.click();
+})();
+
+/* 初始：三方案都定位到第 4 轮（截图里的当前轮） */
+selectTurn('a', 4);
+selectTurn('b', 4);
+selectTurn('c', 4);
+
+/* 加 ?open=1 可让 A/B 的弹层默认展开，方便直接看浮层形态 */
+(function autoOpen() {
+  if (!/[?&]open=1/.test(location.search)) return;
+  const key = (location.hash || '').replace('#', '');
+  if (key === 'a') openA();
+  if (key === 'b') openB();
+  if (key === 'c') showTipFor(cRuler.querySelector('.tick[data-n="' + state.c + '"]'));
+})();
+
+/* 加 ?sheet=1 可直接展开窄屏底部抽屉，方便评审 */
+(function autoSheet() {
+  if (!/[?&]sheet=1/.test(location.search)) return;
+  const key = (location.hash || '').replace('#', '');
+  if (key === 'a' || key === '') openM();
+})();
+</script>
+</body>
+</html>

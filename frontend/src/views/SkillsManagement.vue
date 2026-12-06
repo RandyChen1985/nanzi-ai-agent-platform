@@ -60,6 +60,8 @@ interface Skill {
   scope?: 'global' | 'personal'
   modified_at?: number
   enabled?: string
+  /** 当前账号被权限侧禁用（forbidden_skills）：目录仍在，但聊天链路会过滤掉 */
+  forbidden?: boolean
   /** 业务分组：来自 SKILL.md frontmatter 的 `group:`，单值，空 = 未分组 */
   group?: string | null
   publication_id?: string | null
@@ -495,6 +497,27 @@ const showDrawer = ref(false)
 const activeSkillId = ref('')
 const activeSkillScope = ref<'global' | 'personal'>('global')
 const activeSkillName = ref('')
+/** 详情里展示的**完整技能路径**（卡片上会被 truncate，这里给全文 + 一键复制）。 */
+const activeSkillPath = ref('')
+/** 详情打开的这个技能是否被当前账号权限禁用（详情接口回传，用于说明"为什么用不了"）。 */
+const activeSkillForbidden = ref(false)
+const skillPathCopied = ref(false)
+let skillPathCopiedTimer: ReturnType<typeof setTimeout> | null = null
+/** 复制详情里的完整路径：卡片那行会被截断，长路径只能到详情里取全文。 */
+const copyActiveSkillPath = async () => {
+  const fullPath = activeSkillPath.value
+  if (!fullPath) return
+  const ok = await copyToClipboard(fullPath)
+  if (!ok) {
+    showToast('复制失败，请手动选中路径复制', 'error')
+    return
+  }
+  skillPathCopied.value = true
+  if (skillPathCopiedTimer) clearTimeout(skillPathCopiedTimer)
+  skillPathCopiedTimer = setTimeout(() => {
+    skillPathCopied.value = false
+  }, 1500)
+}
 const activeSkillDesc = ref('')
 const fileTree = ref<FileNode[]>([])
 
@@ -1835,6 +1858,9 @@ const toggleSkillStatus = async (skill: Skill) => {
 // 查看技能详情与抽屉挂载
 const openSkillDetail = async (skillId: string) => {
   activeSkillId.value = skillId
+  activeSkillPath.value = ''
+  activeSkillForbidden.value = false
+  skillPathCopied.value = false
   selectedFilePath.value = 'SKILL.md'
   selectedDirectoryPath.value = ''
   editorMode.value = 'preview'
@@ -1859,6 +1885,8 @@ const fetchSkillDetail = async (skillId: string, options: { preserveEditing?: bo
     if (response.data && response.data.status === 'success') {
       const data = response.data.data
       activeSkillName.value = data.name
+      activeSkillPath.value = String(data.path || '')
+      activeSkillForbidden.value = Boolean(data.forbidden)
       activeSkillDesc.value = data.description
       fileTree.value = data.file_tree || []
 
@@ -3379,6 +3407,18 @@ onUnmounted(() => {
                   v-else-if="skill.scope !== 'personal'"
                   class="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold text-primary-dark"
                 >平台</span>
+                <!-- 权限禁用：技能目录还在（列表页照常返回），但当前账号无权使用，
+                     聊天链路会直接过滤掉。不标注就会出现「页面有、聊天没有」的落差。 -->
+                <span
+                  v-if="skill.forbidden"
+                  class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
+                  title="当前账号无权使用该技能，需管理员在「用户权限 → 禁用技能」中解除"
+                >
+                  <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                  无权限
+                </span>
                 <span
                   v-if="!isSkillEnabled(skill.enabled)"
                   class="shrink-0 rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold text-gray-500"
@@ -3503,7 +3543,7 @@ onUnmounted(() => {
             <svg class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
             </svg>
-            <span class="truncate">{{ skill.path }}</span>
+            <span class="truncate" :title="skill.path">{{ skill.path }}</span>
           </div>
           <span v-else class="text-[11px] text-gray-400">更新</span>
           <div class="flex shrink-0 items-center gap-2">
@@ -3640,6 +3680,16 @@ onUnmounted(() => {
                         v-else-if="skill.scope !== 'personal'"
                         class="shrink-0 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-primary/10 text-primary-dark"
                       >平台</span>
+                      <span
+                        v-if="skill.forbidden"
+                        class="inline-flex shrink-0 items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-gray-100 text-gray-500"
+                        title="当前账号无权使用该技能，需管理员在「用户权限 → 禁用技能」中解除"
+                      >
+                        <svg class="h-2.5 w-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                        </svg>
+                        无权限
+                      </span>
                       <span
                         v-if="!isSkillEnabled(skill.enabled)"
                         class="shrink-0 px-1.5 py-0.5 text-[9px] font-semibold rounded-full bg-gray-100 text-gray-500"
@@ -4209,6 +4259,21 @@ onUnmounted(() => {
               <div class="min-w-0">
                 <h2 id="skill-drawer-title" class="truncate text-sm font-bold text-gray-800 sm:text-lg">{{ activeSkillName }}</h2>
                 <p class="truncate font-mono text-[11px] text-gray-500 sm:text-xs">ID: {{ activeSkillId }}</p>
+                <!-- 完整技能路径：卡片上那行是 truncate 的，长路径只能到这里看全/复制 -->
+                <div v-if="activeSkillPath" class="mt-1 flex items-start gap-1.5">
+                  <span
+                    class="min-w-0 select-all break-all font-mono text-[10px] leading-relaxed text-gray-400 sm:text-[11px]"
+                    :title="activeSkillPath"
+                  >{{ activeSkillPath }}</span>
+                  <button
+                    type="button"
+                    class="shrink-0 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700"
+                    @click.stop="copyActiveSkillPath"
+                  >{{ skillPathCopied ? '已复制' : '复制路径' }}</button>
+                </div>
+                <p v-if="activeSkillForbidden" class="mt-1 text-[10px] leading-relaxed text-amber-600">
+                  当前账号无权使用该技能：目录仍在，但聊天里不会被加载。需管理员在「用户权限 → 禁用技能」中解除。
+                </p>
               </div>
             </div>
             

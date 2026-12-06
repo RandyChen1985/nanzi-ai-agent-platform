@@ -421,10 +421,15 @@ class SkillInjector:
         items: Optional[List[Dict[str, Any]]],
         agent_config: Any,
     ) -> List[Dict[str, Any]]:
-        """智能体开启 ``skills_custom=True`` 时，丢弃不在白名单内的公共技能挂载项。
+        """智能体开启 ``skills_custom=True`` 时，丢弃不在白名单内的技能挂载项。
 
-        个人技能（scope=personal）始终放行，与口头点名 / 自动扫描 / ``list_available_skills`` /
-        ``read_skill_instruction`` / 沙箱播种保持完全一致的白名单口径。
+        **公共技能与个人技能同一个口径**：个人技能也要出现在白名单里才算数。历史行为是
+        个人技能始终放行（与口头点名 / 自动扫描 / ``list_available_skills`` /
+        ``read_skill_instruction`` 当时的豁免口径一致），但那意味着白名单只对平台技能生效，
+        用户自建一个同名或任意 id 的个人技能即可让智能体用上名单外的技能。
+
+        沙箱播种（``discover_platform_skill_paths``）仍会挂载用户全部个人技能目录，
+        这是已确认保留的残余：容器里有文件，但应用层不会把技能交到模型手上。
         """
         from app.services.ai.skill_resolver import skill_filter_kwargs_from_config
 
@@ -432,7 +437,7 @@ class SkillInjector:
         if not skill_filter.get("skills_custom"):
             return list(items or [])
 
-        allowlist = set(skill_filter.get("allowed_global_skills") or [])
+        allowlist = set(skill_filter.get("allowed_skill_ids") or [])
         kept: List[Dict[str, Any]] = []
         dropped: List[str] = []
         for item in items or []:
@@ -443,16 +448,15 @@ class SkillInjector:
             if not skill_id:
                 kept.append(item)
                 continue
-            if is_personal_skill_attachment(item):
-                kept.append(item)
-                continue
+            # 个人技能不再豁免：白名单是硬边界，公共与个人同一个口径。
+            # 历史行为是「个人技能始终放行」，于是只勾了 a 的智能体照样能被挂上用户自建的 b。
             if skill_id not in allowlist:
                 dropped.append(skill_id)
                 continue
             kept.append(item)
         if dropped:
             logger.warning(
-                "[Skills] 智能体已启用自定义技能白名单，已拦挂载白名单外公共技能: %s",
+                "[Skills] 智能体已启用自定义技能白名单，已拦挂载白名单外技能: %s",
                 ", ".join(dropped),
             )
         return kept

@@ -64,6 +64,7 @@ from app.utils.fs_access import (
     is_public_runtime_help_path,
     normalize_fs_path,
     resolve_parent_path,
+    resolve_team_shorthand,
     split_team_path,
 )
 
@@ -176,6 +177,34 @@ def _invalidate_usage_cache(path_or_root: Optional[str] = None) -> None:
         _workspace_usage_cache.pop(os.path.normpath(path_or_root), None)
 
 
+def _dir_is_empty(directory: str) -> Optional[bool]:
+    """目录里有没有用户可见条目。返回 `None` 表示读不到，调用方**不要**据此标「空」。
+
+    为什么只看首项：`os.scandir` 是惰性迭代，读到第一个可见条目就返回，代价≈打开目录本身，
+    与目录里有多少文件无关。这跟 `_count_files_for_limit`（判断文件数上限要数子树）不是一回事。
+
+    口径与 `_list_directory_entries` 对齐：`.` 开头的条目列表里本来就不展示，
+    所以只剩 `.gitkeep` / `.DS_Store` / `.cache` 的目录对用户就是空的。
+    唯一例外是 `.trash`——列表会显式追加回收站入口，所以有回收站就不能算空。
+
+    刻意不做缓存：只要缓存，就可能出现「刚传完文件、刷新列表还标着空」，
+    而这个标记存在的意义就是让用户决定点不点进去。一次列表最多几十个目录，
+    每个只多一次 opendir，不值得拿新鲜度去换。真在 NFS 上成为瓶颈，
+    再照 `_UPLOAD_DIR_COUNT_TTL_SECONDS` 那套加 1 秒缓存 + 写路径失效。
+    """
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name.startswith(".") and entry.name != TRASH_DIR_NAME:
+                    continue
+                return False
+    except Exception:
+        # 任何读取异常（权限、不存在、名字编码异常…）都只降级成「未知」。
+        # 绝不能抛出：调用点外层是 `except Exception: continue`，一抛这条目录就从列表里消失了。
+        return None
+    return True
+
+
 def _count_files_for_limit(directory: str) -> int:
     """判「目录文件数上限」用的计数，1 秒内同一目录复用上一次结果。
 
@@ -246,6 +275,13 @@ class FileItem(BaseModel):
     )
     team_space_id: Optional[str] = Field(
         None, description="该条目所属团队空间 id；非团队路径为 null（前端据此渲染空间徽标，不再靠路径反推）"
+    )
+    is_empty: Optional[bool] = Field(
+        None,
+        description=(
+            "目录是否为空；文件恒为 null；读不到/无权限也返回 null。"
+            "前端只在 true 时显示「空」——绝不把「没读到」说成「空的」"
+        ),
     )
 
 class FileListResponse(BaseModel):
@@ -514,6 +550,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                             is_public=is_pub,
                             readonly=not is_writable,
                             my_permission=my_permission,
+                            is_empty=_dir_is_empty(entry.path) if is_dir else None,
                         )
                     )
                 except Exception:
@@ -540,6 +577,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                         is_user_workspace=False,
                         is_public=False,
                         readonly=False,
+                        is_empty=_dir_is_empty(trash_path),
                     )
                 )
             except OSError:
@@ -569,6 +607,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                             is_public=False,
                             readonly=False,
                             my_permission="write" if entry_acl.get("owner") else None,
+                            is_empty=_dir_is_empty(trash_path),
                         )
                     )
                 except OSError:
@@ -600,6 +639,7 @@ def _list_virtual_root_entries(user_info: Dict[str, Any]) -> List[FileItem]:
                     is_user_workspace=is_user_ws,
                     is_public=is_pub,
                     readonly=not is_writable,
+                    is_empty=_dir_is_empty(root),
                 )
             )
         except OSError:
@@ -667,6 +707,7 @@ def _list_public_root_entries(
                     is_public=True,
                     # 公共根不提供上传/新建入口；普通用户无写权限，管理员进入子目录后可维护。
                     readonly=True,
+                    is_empty=_dir_is_empty(root),
                 )
             )
         except OSError:
@@ -1208,12 +1249,37 @@ def _resolve_fs_file_path(
                         safe_path = candidate
                         break
 
+    # 团队空间简写：AI 在回复里给用户的链接常写成 `<空间名>/<相对路径>`
+    # （如 `share_space/元旦PPT/README.md`），渲染器会把它变成
+    # `/fs/preview?path=share_space/…`。按相对路径只会在本人 docs / 会话目录里找，
+    # 找不到就报「安全越权拦截」——文件明明在团队空间里、右侧面板也打得开。
+    # 这里只在**当前用户的授权快照**里按空间名 / slug 命中一次，命不中就照常回落。
+    if not safe_path:
+        team_candidate = resolve_team_shorthand(raw_path, user_info)
+        if (
+            team_candidate
+            and (not must_exist or os.path.isfile(team_candidate))
+            and is_path_allowed(team_candidate, user_info)
+        ):
+            safe_path = team_candidate
+
     if not safe_path:
         candidate = normalize_under_base(raw_path) or normalize_fs_path(raw_path)
         if candidate and (not must_exist or os.path.isfile(candidate)) and is_path_allowed(candidate, user_info):
             safe_path = candidate
 
     if not safe_path:
+        # 团队简写能定位到目录、但用户在该路径上没有权限（或空间已停用）：给一条能行动的
+        # 提示，别让「团队成员看到团队文件的链接却打不开」被读成平台坏了。
+        blocked_team = resolve_team_shorthand(raw_path, user_info)
+        if blocked_team and not is_path_allowed(blocked_team, user_info):
+            raise HTTPException(
+                status_code=403,
+                detail="你在该团队空间路径上没有访问权限（可能只授权了其它目录，或空间已停用）。",
+            )
+        if blocked_team:
+            # 能定位、也有权限，那就是文件真的不在这个位置
+            raise HTTPException(status_code=404, detail="文件不存在。")
         candidate = normalize_under_base(raw_path) or normalize_fs_path(raw_path)
         if candidate and not is_path_allowed(candidate, user_info):
             raise HTTPException(
@@ -1524,8 +1590,15 @@ async def copy_to_team_space(
         copied_bytes = 0
         try:
             for root, dirs, files in os.walk(source_norm):
-                # 跳过点开头目录：`.trash` / 会话内部目录不该被带进团队空间
-                dirs[:] = [name for name in dirs if not name.startswith(".")]
+                # 跳过点开头目录：`.trash` / 会话内部目录不该被带进团队空间；
+                # 同时跳过软链目录：os.walk 默认不跟随，但保留在 dirs 里会被下面的
+                # makedirs 建成空目录，语义上反而像是「复制成功」。
+                dirs[:] = [
+                    name
+                    for name in dirs
+                    if not name.startswith(".")
+                    and not os.path.islink(os.path.join(root, name))
+                ]
                 relative = os.path.relpath(root, source_norm)
                 target_root = destination if relative == "." else os.path.join(destination, relative)
                 os.makedirs(target_root, exist_ok=True)
@@ -1533,6 +1606,11 @@ async def copy_to_team_space(
                     if name.startswith("."):
                         continue
                     src_file = os.path.join(root, name)
+                    # 软链必须跳过：`os.path.isfile` 会跟随链接、`shutil.copy2` 也跟随，
+                    # 用户在自己的工作区里 `ln -s /app/.env d/leak.txt` 后整目录复制，
+                    # 就会把宿主机或他人目录的正文拷成团队空间的**普通文件**。
+                    if os.path.islink(src_file):
+                        continue
                     if not os.path.isfile(src_file):
                         continue
                     if copied_bytes + os.path.getsize(src_file) > max_bytes:
@@ -1998,7 +2076,10 @@ def _assert_not_reserved_team_entry_name(parent: str, name: str | None) -> None:
     from app.utils.fs_access import TEAM_TRASH_DIR_NAME
     from app.utils.fs_versions import TEAM_VERSIONS_DIR_NAME
 
-    normalized = str(name or "").strip().casefold()
+    # 只比**最后一段**：上传时 `file.filename` 可能带路径前缀（`"a/.versions"`），
+    # 整串比较会被绕过——最终落盘用的却是 `basename`，于是团队目录里真的出现一个叫
+    # `.versions` 的普通文件，该空间此后每次覆盖写都在 makedirs 上 500 且删不掉。
+    normalized = os.path.basename(str(name or "").replace("\\", "/")).strip().casefold()
     if normalized in {TEAM_TRASH_DIR_NAME.casefold(), TEAM_VERSIONS_DIR_NAME.casefold()}:
         raise HTTPException(
             status_code=400,
@@ -2012,6 +2093,10 @@ def _resolve_writable_dir_path(path: str, user_info: Dict[str, Any]) -> str:
     必须经 realpath 完全解引用并校验真实目录可写：绝不允许工作区内的目录符号链接
     把写入/解压/移动重定向到安全根目录或其他用户目录之外。
     """
+    # `.versions` 先判：判定层（`is_path_allowed`）对历史副本目录同样返回 False，
+    # 但只给统一的「无权访问该路径」，用户看不出是自己点进了历史副本。
+    # 放在 assert_path_allowed 之前，才保得住这条可行动的提示。
+    _assert_not_team_versions_path(path)
     safe_path = assert_path_allowed(path, user_info)
     _assert_not_team_versions_path(safe_path)
     if is_fs_admin(user_info):
@@ -2035,6 +2120,8 @@ def _resolve_writable_entry_path(path: str, user_info: Dict[str, Any]) -> str:
             safe_parent = assert_path_writable(safe_parent, user_info)
         return os.path.normpath(os.path.join(safe_parent, os.path.basename(raw_candidate)))
 
+    # 同上：`.versions` 的专属提示必须先于判定层的统一 403
+    _assert_not_team_versions_path(path)
     safe_path = assert_path_allowed(path, user_info)
     _assert_not_team_versions_path(safe_path)
     if is_fs_admin(user_info):
@@ -2912,7 +2999,7 @@ async def upload_to_workspace(
     # 该空间之后每一次覆盖写都会在 `os.makedirs(versions_root)` 上抛 FileExistsError
     # （fail-closed → 全部 500），而 `.versions` 又被 `_is_protected_root_entry` 保护、
     # 列表又因为点开头看不见，用户/manage 都删不掉，只能进机器 rm。
-    _assert_not_reserved_team_entry_name(parent, file.filename)
+    _assert_not_reserved_team_entry_name(parent, os.path.basename(file.filename or ""))
 
     max_bytes = _workspace_upload_max_bytes()
     original_name = os.path.basename(file.filename or "") or "upload"

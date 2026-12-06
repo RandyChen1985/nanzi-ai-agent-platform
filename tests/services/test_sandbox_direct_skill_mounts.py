@@ -1070,11 +1070,6 @@ async def test_docker_and_k8s_status_hide_stale_token_sandboxes_read_only(
         "app.services.ai.skills.policy.get_forbidden_skill_ids",
         AsyncMock(return_value=set()),
     )
-    monkeypatch.setattr(
-        ws,
-        "_resolve_conversation_skills_scope_for_terminal",
-        AsyncMock(return_value=(False, [])),
-    )
 
     user_key = ws._resolve_sandbox_user_key(user_id=1, user_name="alice", user_info=None)
     old_token = ws._skill_paths_cache_token(
@@ -1181,11 +1176,6 @@ async def test_exec_docker_terminal_fallback_rejects_without_deleting_unowned_an
     monkeypatch.setattr(
         "app.services.ai.skills.policy.get_forbidden_skill_ids",
         AsyncMock(return_value=set()),
-    )
-    monkeypatch.setattr(
-        ws,
-        "_resolve_conversation_skills_scope_for_terminal",
-        AsyncMock(return_value=(False, [])),
     )
 
     user_key = ws._resolve_sandbox_user_key(user_id=1, user_name="alice", user_info=None)
@@ -1564,11 +1554,6 @@ async def test_exec_k8s_terminal_fallback_rejects_without_deleting_unowned_and_s
     monkeypatch.setattr(
         "app.services.ai.skills.policy.get_forbidden_skill_ids",
         AsyncMock(return_value=set()),
-    )
-    monkeypatch.setattr(
-        ws,
-        "_resolve_conversation_skills_scope_for_terminal",
-        AsyncMock(return_value=(False, [])),
     )
 
     user_key = ws._resolve_sandbox_user_key(user_id=1, user_name="alice", user_info=None)

@@ -196,6 +196,50 @@ def validate_new_asset_path(skill_id: str, relative_path: str, asset_type: str) 
             raise HTTPException(status_code=400, detail="只允许新建可在线编辑的文本类文件")
     return target_path
 
+def _skill_display_path(skill_dir: str) -> str:
+    """技能目录的**前端展示路径**：短、可辨识、不暴露无关的主机绝对路径。
+
+    历史实现写死 ``f"data/skills/{skill_id}"``：平台与个人技能共用同一个元数据函数，
+    于是「我的技能」卡片也显示 ``data/skills/xxx``，而个人技能的真身在
+    ``<工作区根>/<user_key>/skills/xxx``——用户会以为两类技能在同一目录，发布确认框里
+    也会把"打包的是哪个目录"说错。
+
+    规则（按优先级，命中即返回）：
+
+    1. 平台数据根 ``/app/data`` 下 → 相对 ``/app``：容器内即
+       ``data/skills/<id>`` 与 ``data/agent_workspaces/<user_key>/skills/<id>``；
+    2. 用户工作区根下 → 相对其祖父目录：本地开发同样得到
+       ``data/agent_workspaces/<user_key>/skills/<id>``；
+    3. ``$HOME`` 下 → ``~/…``（本地开发时平台技能根 ``~/.agents/skills`` 走这条）；
+    4. 其它 → 原样返回绝对路径（宁可长，也不编一个看起来合理的假路径）。
+    """
+    try:
+        path = os.path.abspath(str(skill_dir or ""))
+    except Exception:  # noqa: BLE001
+        return str(skill_dir or "")
+
+    def _under(base: str) -> bool:
+        if not base:
+            return False
+        return path == base or path.startswith(base + os.sep)
+
+    if _under("/app/data"):
+        return os.path.relpath(path, "/app")
+    try:
+        from app.services.ai.runtime.agentscope.workspace import default_workspace_root
+
+        workspace_root = os.path.abspath(default_workspace_root())
+        if _under(workspace_root):
+            # 相对「data 目录」→ data/agent_workspaces/<user_key>/skills/<id>
+            return os.path.relpath(path, os.path.dirname(os.path.dirname(workspace_root)))
+    except Exception:  # noqa: BLE001 - 路径展示失败不能影响列表
+        pass
+    home = os.path.expanduser("~")
+    if home and _under(home):
+        return "~/" + os.path.relpath(path, home)
+    return path
+
+
 def parse_skill_metadata(skill_id: str, skill_md_path: str) -> dict:
     """读取技能元数据（列表/详情/资源范围共用），解析委托给唯一实现。
 
@@ -205,7 +249,8 @@ def parse_skill_metadata(skill_id: str, skill_md_path: str) -> dict:
     :func:`app.utils.skill_metadata.parse_skill_frontmatter`，只在其上补齐本页需要的字段
     与默认值语义：
 
-    * ``path``：前端展示用的相对路径；
+    * ``path``：前端展示用的路径，由技能目录真实位置反推（见 :func:`_skill_display_path`），
+      平台技能与个人技能因此显示各自不同的前缀；
     * ``name``：缺省回落技能 ID；``description``：缺省回落「暂无技能描述」；
     * ``enabled``：缺省 ``"true"``（字符串，与 frontmatter 原生形态一致，判定统一走
       :func:`app.utils.skill_metadata.is_skill_enabled`）。
@@ -219,7 +264,9 @@ def parse_skill_metadata(skill_id: str, skill_md_path: str) -> dict:
         "id": skill_id,
         "name": (meta.get("name") or skill_id),
         "description": (meta.get("description") or "").strip() or "暂无技能描述",
-        "path": f"data/skills/{skill_id}",
+        # 真实位置（平台技能库 / 个人工作区各自不同），由技能目录反推，见
+        # _skill_display_path 的规则说明。
+        "path": _skill_display_path(os.path.dirname(str(skill_md_path or "")) or skill_id),
         "enabled": str(meta.get("enabled", "true")),
         # 业务分组：单值，只服务技能工作台的页签与筛选（不参与权限、不进 AI 提示词）。
         # 平台与个人技能共用这一个解析函数，所以两边同时就有了。
@@ -334,12 +381,88 @@ async def _resolve_platform_publishers(
     return publishers
 
 
+def _merge_personal_skill_candidates(
+    platform_items: List[Dict[str, Any]],
+    user: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """把当前用户的个人技能并入技能候选（智能体技能配置面板专用）。
+
+    为什么需要它：智能体开启「自定义技能」后，白名单是**硬边界**——个人技能也必须出现在
+    名单里才能被该智能体使用。如果候选列表只有平台技能，管理员就永远选不到个人技能，
+    用户的个人技能会被无声地挡在门外。
+
+    合并规则与运行时保持一致：**同名时个人版覆盖公共版**，同一个 id 只返回一条，
+    并标 ``overrides_platform`` 让面板说明「勾它跑的是我的这一版」。所以面板不需要
+    （也无法）表达「只要公共版不要个人版」。
+
+    个人技能的 ``forbidden`` 恒为 False：``forbidden_skills`` 是平台技能的权限项，
+    个人技能属于用户自己的资产，不在其作用范围（与 policy 侧口径一致）。
+
+    这里刻意不吞异常静默：拿不到个人技能目录只意味着「这次没有个人候选」，
+    记 warning 即可，不能让整个技能列表 500——那会让配置面板彻底打不开。
+    """
+    try:
+        from app.services.ai.skill_resolver import (
+            SCOPE_PERSONAL,
+            get_user_personal_skills_dir,
+            scan_skill_dir_cached,
+        )
+
+        personal_dir = get_user_personal_skills_dir(user)
+        if not personal_dir or not os.path.isdir(personal_dir):
+            return platform_items
+
+        platform_ids = {str(item.get("id") or "") for item in platform_items}
+        personal_items: List[Dict[str, Any]] = []
+        for meta in scan_skill_dir_cached(personal_dir, SCOPE_PERSONAL, allow_seed=True):
+            skill_id = str(meta.get("id") or "").strip()
+            if not skill_id:
+                continue
+            personal_items.append(
+                {
+                    "id": skill_id,
+                    "name": meta.get("name") or skill_id,
+                    "description": meta.get("description") or "暂无技能描述",
+                    # enabled 保持 frontmatter 原生形态（字符串），
+                    # 判定统一走 is_skill_enabled，不在这里另造一套布尔口径
+                    "enabled": meta.get("enabled", "true"),
+                    "modified_at": meta.get("modified_at"),
+                    "scope": SCOPE_PERSONAL,
+                    "overrides_platform": skill_id in platform_ids,
+                    "forbidden": False,
+                    "publication_id": None,
+                    "publisher": None,
+                }
+            )
+        if not personal_items:
+            return platform_items
+
+        personal_ids = {item["id"] for item in personal_items}
+        # 个人版覆盖同名公共版：candidates 里同一个 id 只能出现一次，
+        # 否则管理员会以为可以「勾公共版不勾个人版」——运行时做不到这件事。
+        merged = [
+            item for item in platform_items if str(item.get("id") or "") not in personal_ids
+        ]
+        merged.extend(personal_items)
+        return merged
+    except Exception as exc:  # noqa: BLE001 - 个人候选缺失不该让面板打不开
+        logger.warning("[Skills] Failed to merge personal skill candidates: %s", exc)
+        return platform_items
+
+
 @router.get("", response_model=Dict[str, Any])
 async def list_skills(
     user: Dict = Depends(require_api_key),
     agent_id: Optional[str] = Query(
         None,
         description="会话所属智能体；传入后 forbidden 标记并入该智能体的智能体级禁用",
+    ),
+    include_personal: bool = Query(
+        False,
+        description=(
+            "并入当前用户的个人技能（智能体技能配置面板用）。"
+            "同名时个人版覆盖公共版，同一个 id 只返回一条，并标 overrides_platform"
+        ),
     ),
     session: AsyncSession = Depends(get_db_session),
 ):
@@ -392,6 +515,11 @@ async def list_skills(
         # publication_id 单独给：管理员的「发布历史」要按谱系 ID 查，平台技能 ID 不能替代
         item["publication_id"] = info["publication_id"] if info else None
         item["publisher"] = {"user_id": info["user_id"], "name": info["name"]} if info else None
+        item["scope"] = "global"
+        item["overrides_platform"] = False
+
+    if include_personal:
+        skills_list = _merge_personal_skill_candidates(skills_list, user)
 
     return {"status": "success", "data": skills_list}
 
@@ -732,13 +860,25 @@ async def get_skill_detail(
                 
         meta = parse_skill_metadata(skill_id, skill_md_path)
         file_tree = get_file_tree(skill_dir, skill_dir)
-        
+
+        # 详情里也要告诉用户「为什么页面上有、聊天里用不了」：被权限侧禁用的公共技能
+        # 列表页仍会返回（见列表端点的 forbidden 标记说明），详情页同样是只读展示。
+        try:
+            from app.services.ai.skills.policy import get_forbidden_skill_ids
+
+            forbidden = str(skill_id) in await get_forbidden_skill_ids()
+        except Exception:  # noqa: BLE001 - 权限查询失败不能阻断详情查看
+            forbidden = False
+
         return {
             "status": "success",
             "data": {
                 "id": skill_id,
                 "name": meta.get("name", skill_id),
                 "description": meta.get("description", ""),
+                # 完整技能路径：详情抽屉要展示全文（卡片上那行是 truncate 的）
+                "path": meta.get("path", ""),
+                "forbidden": forbidden,
                 "skill_md_content": skill_md_content,
                 "file_tree": file_tree
             }

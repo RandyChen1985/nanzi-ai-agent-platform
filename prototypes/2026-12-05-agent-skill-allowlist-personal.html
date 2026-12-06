@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="交互原型" />
+<title>智能体技能白名单 · 个人技能纳入勾选（硬边界）</title>
+<style>
+  :root {
+    --brand: #1677ff;
+    --brand-soft: rgba(22, 119, 255, 0.10);
+    --line: #e5e9f0;
+    --danger: #dc2626;
+    --ok: #15803d;
+    --font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; padding: 0 0 60px;
+    font-family: var(--font); background: #eef2f7; color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em;
+         background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 5px; padding: 0 4px; color: #334155; }
+
+  .page-head { max-width: 1180px; margin: 0 auto; padding: 34px 24px 8px; }
+  .page-head h1 { margin: 0 0 8px; font-size: 23px; letter-spacing: -0.02em; }
+  .page-head p { margin: 0; max-width: 900px; font-size: 13.5px; line-height: 1.8; color: #5b6675; }
+  .page-head .meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+         font-size: 11.5px; font-weight: 600; background: #fff; border: 1px solid var(--line); color: #475569; }
+  .tag.brand { background: var(--brand-soft); border-color: rgba(22,119,255,.25); color: #1663d6; }
+  .tag.warn { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 14px 24px 0; display: grid; gap: 18px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; }
+  section > h2 { margin: 0 0 4px; font-size: 15px; }
+  section > .hint { margin: 0 0 16px; font-size: 12.5px; line-height: 1.75; color: #64748b; max-width: 940px; }
+
+  /* ---------- 双栏：编辑器 + 模型侧 ---------- */
+  .split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 980px) { .split { grid-template-columns: 1fr; } }
+
+  .panel-box { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #fff; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+                padding: 11px 14px; border-bottom: 1px solid #f1f5f9; background: #fafcff; }
+  .panel-head b { font-size: 13px; }
+  .panel-head .sub { font-size: 11px; color: #94a3b8; }
+
+  /* 开关行 */
+  .switch-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 13px 14px; }
+  .switch-row .t { font-size: 13px; font-weight: 700; }
+  .switch-row .d { margin: 4px 0 0; font-size: 11.5px; color: #64748b; line-height: 1.7; max-width: 430px; }
+  .sw { position: relative; width: 44px; height: 24px; border-radius: 999px; border: 0; cursor: pointer;
+        background: #cbd5e1; transition: background .18s; flex-shrink: 0; margin-top: 2px; }
+  .sw.on { background: var(--brand); }
+  .sw i { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 999px;
+          background: #fff; box-shadow: 0 1px 3px rgba(15,23,42,.2); transition: transform .18s; }
+  .sw.on i { transform: translateX(20px); }
+
+  .default-note { margin: 0 14px 14px; padding: 22px; border: 1px dashed #d7dee8; border-radius: 12px;
+                  text-align: center; font-size: 12px; color: #94a3b8; line-height: 1.7; }
+
+  /* 工具条 */
+  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid #f1f5f9; }
+  .count { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px;
+           background: var(--brand-soft); color: #1663d6; font-size: 11.5px; font-weight: 700; }
+  .count.warn { background: #fffbeb; color: #b45309; }
+  .search { flex: 1; min-width: 140px; height: 28px; padding: 0 9px; border-radius: 8px;
+            border: 1px solid var(--line); font-family: inherit; font-size: 12px; color: #334155; }
+  .search:focus { outline: 2px solid rgba(22,119,255,.25); border-color: var(--brand); }
+  .chip { height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line);
+          background: #fff; color: #475569; font-size: 11.5px; font-family: inherit; cursor: pointer; }
+  .chip:hover { border-color: #cbd5e1; }
+  .chip.on { background: #0f172a; border-color: #0f172a; color: #fff; }
+
+  .tabs { display: flex; align-items: center; gap: 6px; padding: 10px 14px 6px; }
+  .tab { height: 26px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line);
+         background: #fff; color: #64748b; font-family: inherit; font-size: 11.5px; font-weight: 600;
+         cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+  .tab:hover { border-color: #cbd5e1; }
+  .tab.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .tab .n { font-weight: 500; opacity: .75; }
+  .tab-right { margin-left: auto; }
+  .tab-right button { border: 0; background: none; padding: 0; font-family: inherit;
+                      font-size: 11px; color: var(--brand); cursor: pointer; }
+  .tab-right button:hover { text-decoration: underline; }
+  .skill-scroll { max-height: 430px; overflow-y: auto; padding: 4px 14px 14px; }
+  .group-title { display: flex; align-items: center; gap: 7px; margin: 12px 0 7px; font-size: 11.5px;
+                 font-weight: 700; color: #475569; }
+  .group-title .n { font-weight: 500; color: #94a3b8; }
+  .group-title .right { margin-left: auto; display: flex; gap: 6px; }
+  .group-title button { border: 0; background: none; padding: 0; font-family: inherit; font-size: 11px;
+                        color: var(--brand); cursor: pointer; }
+  .group-title button:hover { text-decoration: underline; }
+
+  .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 620px) { .cards { grid-template-columns: 1fr; } }
+  .card {
+    display: flex; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px;
+    background: #fff; cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .card:hover { border-color: #c7d4e6; background: #fafcff; }
+  .card.on { border-color: var(--brand); background: rgba(22,119,255,.05); }
+  .box { flex-shrink: 0; width: 14px; height: 14px; margin-top: 2px; border-radius: 4px;
+         border: 1.5px solid #cbd5e1; background: #fff; display: flex; align-items: center; justify-content: center; }
+  .card.on .box { border-color: var(--brand); background: var(--brand); }
+  .box svg { width: 9px; height: 9px; color: #fff; opacity: 0; }
+  .card.on .box svg { opacity: 1; }
+  .card .body { min-width: 0; flex: 1; }
+  .card .nm { display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+              font-size: 11.5px; font-weight: 700; color: #1e293b; }
+  .badge { display: inline-flex; align-items: center; padding: 0 5px; border-radius: 4px;
+           font-size: 9.5px; font-weight: 600; line-height: 15px; }
+  .badge.pub { background: #ecfdf5; color: #15803d; border: 1px solid #bbf7d0; }
+  .badge.mine { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .badge.override { background: #fff7ed; color: #b45309; border: 1px solid #fed7aa; }
+  .card .id { margin-top: 3px; display: flex; align-items: center; gap: 5px; font-size: 10px;
+              color: #94a3b8; font-family: ui-monospace, Menlo, monospace; }
+  .card .desc { margin-top: 3px; font-size: 10.5px; color: #94a3b8; line-height: 1.55;
+                display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+  /* ---------- 模型侧 ---------- */
+  .mside { display: grid; gap: 12px; }
+  .mblock { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .mblock .h { display: flex; align-items: center; gap: 7px; padding: 8px 11px; background: #f8fafc;
+               border-bottom: 1px solid #f1f5f9; font-size: 11.5px; font-weight: 700; color: #475569; }
+  .mblock .h .tool { font-family: ui-monospace, Menlo, monospace; font-weight: 600; color: #1e293b; }
+  .mblock .c { margin: 0; padding: 10px 11px; font-family: ui-monospace, Menlo, monospace;
+               font-size: 11px; line-height: 1.7; white-space: pre-wrap; word-break: break-word;
+               max-height: 220px; overflow: auto; background: #fff; }
+  .mblock .c.err { color: #b91c1c; background: #fffafa; }
+  .mblock .c .k { color: #1d4ed8; }
+  .mblock .c .s { color: #15803d; }
+  .mblock .c .d { color: #94a3b8; }
+  .verdict { display: flex; align-items: center; gap: 7px; padding: 8px 11px; font-size: 11.5px;
+             border-top: 1px solid #f1f5f9; }
+  .verdict.ok { background: #f6fef9; color: var(--ok); }
+  .verdict.no { background: #fef2f2; color: #b91c1c; }
+
+  /* ---------- 说明 ---------- */
+  .notes { display: grid; gap: 10px; }
+  .note { display: flex; gap: 9px; padding: 10px 12px; border-radius: 11px; font-size: 12px; line-height: 1.75; }
+  .note.info { background: #f1f7ff; border: 1px solid #cfe3ff; color: #1652a3; }
+  .note.warn { background: #fffbeb; border: 1px solid #fde68a; color: #b45309; }
+  .note.resid { background: #f8fafc; border: 1px solid #e2e8f0; color: #475569; }
+
+  .cmp { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .cmp th, .cmp td { padding: 8px 10px; border-bottom: 1px solid #eef2f7; text-align: left; vertical-align: top; }
+  .cmp th { font-size: 11px; color: #64748b; font-weight: 700; background: #fafcff; }
+  .cmp td b { color: #0f172a; }
+  .cmp .now { color: #b91c1c; font-weight: 700; }
+  .cmp .after { color: var(--ok); font-weight: 700; }
+  .cmp code { font-size: 10.5px; }
+
+  .steps { margin: 0; padding-left: 20px; font-size: 12.5px; line-height: 1.95; color: #334155; }
+  .steps li b { color: #0f172a; }
+  .steps code { font-size: 11.5px; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>智能体技能白名单 · 个人技能纳入勾选</h1>
+  <p>
+    现状：智能体的「自定义 Skills」只过滤<b>公共</b>技能，个人技能永远放行 —— 所以只勾了 <code>a</code> 的智能体，
+    照样能读到并执行你自己的 <code>b</code>（个人版还会覆盖同名平台版）。这份原型把白名单做成硬边界，
+    并让个人技能出现在勾选列表里。左边点一下，右边就是同一时刻模型实际会看到什么。
+  </p>
+  <div class="meta">
+    <span class="tag brand">交互原型</span>
+    <span class="tag">只做应用层：list / read / 注入 / 工具注册</span>
+    <span class="tag warn">沙箱目录不动（已知残余）</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <section>
+    <h2>① 配置面板：个人技能可勾选</h2>
+    <p class="hint">
+      同一个 id 只出现一张卡（运行时是「个人覆盖公共」），所以你的 a/b/c 会落在「我的技能」组里并标出覆盖关系。
+      勾选结果决定这个智能体能用的<b>技能全集</b>——不再有「个人技能无论如何都能用」这条暗道。
+    </p>
+
+    <div class="split">
+      <!-- 左：编辑器 -->
+      <div class="panel-box">
+        <div class="panel-head">
+          <b>技能 Skills</b>
+          <span class="sub">智能体版本配置 · Step 2</span>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <div class="t">自定义 Skills</div>
+            <p class="d">
+              关闭：加载全部已启用平台技能 + 当前用户个人技能。<br />
+              开启：<b>只</b>加载下面勾选的技能（公共与个人都在这里选）。
+            </p>
+          </div>
+          <button class="sw on" id="sw" role="switch" aria-checked="true"><i></i></button>
+        </div>
+
+        <div id="default-note" class="default-note" hidden>
+          当前使用默认策略：全部已启用公共 Skills + 个人 Skills
+        </div>
+
+        <div id="picker">
+          <div class="toolbar">
+            <span class="count" id="count">已选 1/6</span>
+            <input class="search" id="search" placeholder="搜索技能 id / 名称 / 描述" />
+            <button class="chip" id="only-selected">只看已选</button>
+            <button class="chip" id="clear">清空</button>
+          </div>
+          <div class="tabs" id="tabs"></div>
+          <div class="skill-scroll" id="list"></div>
+        </div>
+      </div>
+
+      <!-- 右：模型侧 -->
+      <div class="mside">
+        <div class="panel-head" style="border:1px solid var(--line);border-radius:14px;background:#fff">
+          <b>同一时刻，模型侧看到什么</b>
+          <span class="sub">随左侧勾选实时变化</span>
+        </div>
+
+        <div class="mblock">
+          <div class="h"><span class="tool">list_available_skills()</span><span>返回的技能清单</span></div>
+          <pre class="c" id="out-list"></pre>
+        </div>
+
+        <div class="mblock">
+          <div class="h"><span class="tool">read_skill_instruction(skill_id="b")</span></div>
+          <pre class="c" id="out-read"></pre>
+          <div class="verdict" id="verdict"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes" style="margin-top:14px">
+      <div class="note info">
+        <span>ℹ</span>
+        <span>
+          试着把 <code>b</code> 勾上：右侧 <code>read_skill_instruction(b)</code> 立刻从「错误：不在白名单」变成读到全文。
+          只勾 <code>a</code> 时，模型连 <code>b</code> 存在都不知道——清单里没有、提示词不注入、自动扫描也不会命中。
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>② 同名覆盖怎么显示</h2>
+    <p class="hint">
+      你的 a/b/c 既是个人技能、又发布成了平台技能，id 完全相同。运行时「个人覆盖公共」，
+      所以列表里同一个 id 只给一张卡，放在「我的技能」组，并标出它顶替了哪个公共版。
+    </p>
+    <table class="cmp">
+      <thead>
+        <tr><th style="width:22%">磁盘上的实际情况</th><th>面板怎么显示</th><th>勾选后运行的是</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>公共 <code>a</code> + 个人 <code>a</code>（同名）</td>
+          <td>一张卡：<b>a</b> <span class="badge mine">个人</span> <span class="badge override">覆盖同名平台</span></td>
+          <td>个人版（与现状一致，不改覆盖规则）</td>
+        </tr>
+        <tr>
+          <td>只有公共 <code>ppt-maker</code></td>
+          <td>一张卡：<b>ppt-maker</b> <span class="badge pub">公共</span></td>
+          <td>公共版</td>
+        </tr>
+        <tr>
+          <td>只有个人 <code>my-invoice</code>（没发布）</td>
+          <td>一张卡：<b>my-invoice</b> <span class="badge mine">个人</span></td>
+          <td>个人版</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="note warn">
+      <span>⚠</span>
+      <span>
+        白名单只存 id，所以<b>做不到</b>「勾了 a 但只想用公共版 a 不用我的版本」。真需要这种区分，
+        得把白名单升级成 <code>(scope, id)</code> 或拆两个字段——这一期不做，等真有需求再说。
+      </span>
+    </div>
+  </section>
+
+  <section>
+    <h2>③ 改完之后，哪些行为会变</h2>
+    <table class="cmp">
+      <thead>
+        <tr><th style="width:26%">环节</th><th>现在</th><th>改之后</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>list_available_skills</code></td>
+          <td class="now">列出全部个人技能</td>
+          <td class="after">只列白名单内（个人也要在名单里）</td>
+        </tr>
+        <tr>
+          <td><code>read_skill_instruction</code></td>
+          <td class="now">个人技能一律可读</td>
+          <td class="after">个人技能同样判白名单，越界返回明确错误</td>
+        </tr>
+        <tr>
+          <td>系统提示注入 / 技能预载</td>
+          <td class="now">个人技能无条件注入</td>
+          <td class="after">只注入白名单内的</td>
+        </tr>
+        <tr>
+          <td>自动扫描（query 命中技能）</td>
+          <td class="now">个人技能也会被扫出来</td>
+          <td class="after">只扫白名单内的</td>
+        </tr>
+        <tr>
+          <td>附件挂载 / 口头点名 / 追问延续</td>
+          <td class="now">个人技能放行</td>
+          <td class="after">同样判白名单</td>
+        </tr>
+        <tr>
+          <td>沙箱 <code>/workspace/personal-skills</code></td>
+          <td class="now">挂载用户全部个人技能</td>
+          <td class="after"><b>保持不动</b>（见下方残余风险）</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="note resid">
+      <span>◆</span>
+      <span>
+        <b>已知残余（已确认先不管）：</b>沙箱里仍会挂载你的全部个人技能目录。如果模型有 Bash / 代码执行工具，
+        理论上可以自己去 <code>/workspace/personal-skills/</code> 翻文件。但那时它既没有清单、提示词里也没有该技能、
+        自动扫描也不会命中，只能靠「盲猜目录名」才可能撞上。要彻底封死需要让挂载内容随智能体变化，
+        会导致同一用户不同智能体各起一台容器——不在这一期。
+      </span>
+    </div>
+  </section>
+
+  <section>
+    <h2>④ 实施清单（确认后按这个改）</h2>
+    <ol class="steps">
+      <li><b>过滤核心</b> <code>skill_resolver.list_skill_metas</code>：给个人技能也套 allowlist；
+          参数从 <code>allowed_global_skills</code> 收敛为 <code>allowed_skill_ids</code>（保留旧名做兼容包装，内部只留一份语义）。</li>
+      <li><b>读工具</b> <code>system_executive_tools.read_skill_instruction</code>：拒绝分支由「个人技能永远放行」改成统一白名单判定；
+          <code>_describe_skill_lookup_failure</code> 增加一种原因：<b>不在该智能体白名单</b>（文案见右侧，实现时照抄）。</li>
+      <li><b>列工具</b> <code>list_available_skills</code>：无需改逻辑，随 ① 生效；计数与文案改成「已选 X / 全部可选」。</li>
+      <li><b>注入侧</b> <code>skills/injector.py</code>：删掉「个人技能始终放行」的三处判断，改为统一过滤。</li>
+      <li><b>自动扫描</b> <code>skill_resolver.scan_relevant_skills</code> + 追问延续：同口径。</li>
+      <li><b>配置候选</b> 新增能力：技能列表接口支持返回当前用户的个人技能（<code>scope</code> 区分），
+          前端 <code>AgentVersionEditorDrawer.vue</code> 的 Skill 区块改成「公共 / 我的」两组、计数为合计、加同名覆盖标记。</li>
+      <li><b>测试</b>：后端契约（白名单外个人技能不可列/不可读、同名覆盖仍生效、关闭开关时全量可见）+
+          前端契约（面板分组、计数、覆盖标记）。</li>
+    </ol>
+    <div class="note info">
+      <span>ℹ</span>
+      <span>
+        你已确认<b>不做向后兼容</b>：上线后现存「自定义 Skills」智能体的使用者，个人技能会立即不再自动可用，
+        需要在面板里显式勾选。原型里的开关文案已经改成「公共与个人都在这里选」，避免管理员误以为只管公共。
+      </span>
+    </div>
+  </section>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // 平台技能库（磁盘上的 SKILLS_DIR）
+  const PLATFORM = [
+    { id: "a", name: "合同条款审核", desc: "逐条比对合同条款与标准模板，标出偏离项与风险等级。" },
+    { id: "b", name: "周报生成", desc: "按项目维度汇总本周进展、风险与下周计划。" },
+    { id: "c", name: "客户回访话术", desc: "按客户阶段生成回访话术与跟进节奏建议。" },
+    { id: "ppt-maker", name: "PPT 生成", desc: "根据大纲生成演示文稿骨架与页面要点。" },
+    { id: "data-report", name: "数据日报", desc: "拉取指标数据并生成日报摘要。" },
+  ];
+  // 当前用户的个人技能（agent_workspaces/<user>/skills）
+  const PERSONAL = [
+    { id: "a", name: "合同条款审核（我的调整版）", desc: "在公共版基础上加了本地法务口径与三条内部红线。" },
+    { id: "b", name: "周报生成（我的调整版）", desc: "改成我们组的模板：先结论后数据，风险单独成段。" },
+    { id: "c", name: "客户回访话术（我的调整版）", desc: "针对大客户场景补充了异议处理分支。" },
+    { id: "my-invoice", name: "发票核对", desc: "读发票与合同比对金额、税号，输出差异表（未发布到公共库）。" },
+  ];
+  // 合并：个人覆盖同名平台（与运行时一致）
+  const platformIds = new Set(PLATFORM.map((s) => s.id));
+  const merged = [
+    ...PERSONAL.map((s) => ({
+      id: s.id, name: s.name, desc: s.desc, scope: "personal",
+      overrides: platformIds.has(s.id),
+    })),
+    ...PLATFORM.filter((s) => !PERSONAL.some((p) => p.id === s.id)).map((s) => ({
+      id: s.id, name: s.name, desc: s.desc, scope: "global", overrides: false,
+    })),
+  ];
+  const ALL_IDS = merged.map((s) => s.id);
+
+  // 初始状态：复刻用户遇到的情形——只勾了 a
+  const state = { custom: true, selected: new Set(["a"]), keyword: "", onlySelected: false, scope: "personal" };
+
+  const el = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function badgeOf(skill) {
+    return skill.scope === "personal"
+      ? `<span class="badge mine">个人</span>`
+      : `<span class="badge pub">公共</span>`;
+  }
+  function overrideOf(skill) {
+    return skill.overrides ? `<span class="badge override">覆盖同名平台</span>` : "";
+  }
+
+  function renderList() {
+    const kw = state.keyword.trim().toLowerCase();
+    const match = (s) => !kw || s.id.toLowerCase().includes(kw) || s.name.toLowerCase().includes(kw) || s.desc.toLowerCase().includes(kw);
+    const pick = (scope) => merged.filter((s) => s.scope === scope && match(s) && (!state.onlySelected || state.selected.has(s.id)));
+
+    const tabs = [
+      { scope: "personal", title: "我的技能", items: pick("personal") },
+      { scope: "global", title: "平台技能", items: pick("global") },
+    ];
+    // 当前 tab 若被过滤空了，回落到第一个有内容的
+    let active = tabs.find((t) => t.scope === state.scope);
+    if (!active || !active.items.length) active = tabs.find((t) => t.items.length) || tabs[0];
+
+    const ids = merged.filter((s) => s.scope === active.scope).map((s) => s.id);
+    const allOn = ids.length > 0 && ids.every((id) => state.selected.has(id));
+
+    el("tabs").innerHTML = tabs.map((t) => `
+      <button class="tab ${t.scope === active.scope ? "on" : ""}" data-scope="${t.scope}">
+        ${t.title}<span class="n">${t.items.length}</span>
+      </button>`).join("") +
+      `<span class="tab-right"><button data-bulk="${active.scope}" data-on="${allOn ? "0" : "1"}">${allOn ? "取消全选" : "全选本组"}</button></span>`;
+
+    const html = `<div class="cards">
+      ${active.items.map((s) => `
+        <div class="card ${state.selected.has(s.id) ? "on" : ""}" data-id="${esc(s.id)}">
+          <span class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><path d="M5 13l4 4L19 7"/></svg></span>
+          <span class="body">
+            <span class="nm">${esc(s.name)}${badgeOf(s)}</span>
+            <div class="id">${esc(s.id)} ${overrideOf(s)}</div>
+            <div class="desc">${esc(s.desc)}</div>
+          </span>
+        </div>`).join("")}
+    </div>`;
+
+    el("list").innerHTML = html || `<div class="default-note" style="margin:16px 0">没有匹配的技能</div>`;
+    el("count").textContent = `已选 ${state.selected.size}/${ALL_IDS.length}`;
+    el("count").className = "count" + (state.selected.size === 0 ? " warn" : "");
+  }
+
+  function visibleSkills() {
+    // 关闭开关 = 不限制；开启 = 只算勾选的
+    if (!state.custom) return merged.map((s) => ({ id: s.id, scope: s.scope }));
+    return merged.filter((s) => state.selected.has(s.id)).map((s) => ({ id: s.id, scope: s.scope }));
+  }
+
+  function renderModelSide() {
+    const visible = visibleSkills();
+    const listPayload = {
+      total: visible.length,
+      returned: visible.length,
+      truncated: false,
+      skills: visible.map((s) => ({ id: s.id, scope: s.scope })),
+    };
+    el("out-list").textContent = JSON.stringify(listPayload, null, 2);
+
+    const hasB = visible.some((s) => s.id === "b");
+    if (hasB) {
+      const scope = visible.find((s) => s.id === "b").scope;
+      el("out-read").className = "c";
+      el("out-read").textContent =
+        "[技能读取成功: b/SKILL.md · scope=" + scope + " · 共 1842 字符]\n\n" +
+        "# 周报生成\n\n## 什么时候用\n当用户要求汇总本周进展、生成周报时。\n\n## 步骤\n1. 先读 projects/*/weekly.md 收集本周条目\n" +
+        "2. 按「结论 → 数据 → 风险 → 下周计划」组织\n3. 风险超过 3 条时单独成段并标责任人\n\n" +
+        "[技能自带资源（路径相对技能目录，可按需读取）]\n  templates/weekly.md\n  scripts/collect.py";
+      el("verdict").className = "verdict ok";
+      el("verdict").textContent = "✓ 白名单内 → 正常返回全文，模型可以执行该技能";
+    } else {
+      el("out-read").className = "c err";
+      el("out-read").textContent =
+        "错误：技能 b 是个人技能，但不在当前智能体的技能白名单内（该智能体开启了「自定义技能」），" +
+        "因此不可读。该智能体当前允许使用的技能：" +
+        (visible.map((s) => s.id).join("、") || "（空）") + "。个人技能同样受白名单约束；\n" +
+        "需要使用请让管理员把 b 加入该智能体的技能配置，或换到允许使用它的智能体里执行。";
+      el("verdict").className = "verdict no";
+      el("verdict").textContent = "✕ 不在白名单 → 拒绝读取（模型会据此改用其它技能或如实告知用户）";
+    }
+  }
+
+  function renderAll() {
+    el("sw").classList.toggle("on", state.custom);
+    el("sw").setAttribute("aria-checked", state.custom ? "true" : "false");
+    el("picker").hidden = !state.custom;
+    el("default-note").hidden = state.custom;
+    el("only-selected").classList.toggle("on", state.onlySelected);
+    renderList();
+    renderModelSide();
+  }
+
+  el("tabs").addEventListener("click", (e) => {
+    const bulk = e.target.closest("[data-bulk]");
+    if (bulk) {
+      const scope = bulk.getAttribute("data-bulk");
+      const on = bulk.getAttribute("data-on") === "1";
+      merged.filter((s) => s.scope === scope).forEach((s) => {
+        if (on) state.selected.add(s.id); else state.selected.delete(s.id);
+      });
+      renderAll();
+      return;
+    }
+    const tab = e.target.closest(".tab");
+    if (tab) {
+      state.scope = tab.getAttribute("data-scope");
+      renderAll();
+    }
+  });
+
+  el("list").addEventListener("click", (e) => {
+    const card = e.target.closest(".card");
+    if (!card) return;
+    const id = card.getAttribute("data-id");
+    if (state.selected.has(id)) state.selected.delete(id); else state.selected.add(id);
+    renderAll();
+  });
+
+  el("sw").addEventListener("click", () => { state.custom = !state.custom; renderAll(); });
+  el("search").addEventListener("input", (e) => { state.keyword = e.target.value; renderList(); });
+  el("only-selected").addEventListener("click", () => { state.onlySelected = !state.onlySelected; renderAll(); });
+  el("clear").addEventListener("click", () => { state.selected.clear(); renderAll(); });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

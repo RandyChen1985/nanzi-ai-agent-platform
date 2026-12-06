@@ -278,6 +278,28 @@ def test_personal_skill_dirs_uses_resolver_layout(monkeypatch, tmp_path, platfor
     assert "legacy-skill" in ids
 
 
+def test_personal_skill_dirs_skips_empty_placeholder_dirs(tmp_path):
+    """空占位目录不算个人技能。
+
+    现实故障：``<user_workdir>/skills`` 同时是 AgentScope 的 workspace 技能根和个人技能
+    源目录，它 initialize 时先建目标目录再拷内容，源被换掉时就留下空壳。这些空壳被平铺
+    枚举当成「个人技能」，在工作台里显示「暂无描述 + 空文件树」，打开后连 SKILL.md 都没有，
+    还会让「新建同名个人技能」误报「ID 已存在」。
+    """
+    from app.services.ai.skill_resolver import iter_personal_skill_dirs
+
+    root = tmp_path / "skills"
+    real = root / "real-skill"
+    real.mkdir(parents=True)
+    (real / "SKILL.md").write_text("---\nname: real\n---\n", encoding="utf-8")
+    (root / "brainstorming").mkdir()  # 空壳占位（与公共技能同名）
+
+    assert [sid for sid, _ in iter_personal_skill_dirs(str(root))] == ["real-skill"]
+    assert [
+        sid for sid, _ in iter_personal_skill_dirs(str(root), exclude_platform_copies=False)
+    ] == ["real-skill"], "即使不做公共副本过滤，空目录也不是技能"
+
+
 def test_platform_skill_dirs_skips_hidden_dirs(tmp_path, platform_skills_dir):
     root = platform_skills_dir(tmp_path / "platform-skills")
     (root / "pdf").mkdir(parents=True)

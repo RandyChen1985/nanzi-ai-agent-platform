@@ -1007,6 +1007,10 @@ async def set_user_departments(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    from app.services.fs_share_access import invalidate_user_acl_snapshots
+
+    await invalidate_user_acl_snapshots([user_id])
+
     return {
         "ok": True,
         "dept_ids": dept_ids,

@@ -8,6 +8,7 @@ import {
   ChevronLeftIcon,
   ClipboardDocumentIcon,
   CubeIcon,
+  DocumentTextIcon,
   ExclamationTriangleIcon,
   MagnifyingGlassIcon,
   ServerStackIcon,
@@ -27,6 +28,15 @@ export interface SandboxInstanceItem {
   workspace_id: string
   user_key: string
   skill_token: string
+  /** 该实例挂载的公共技能 id（列表接口最多前 12 个，详情为全量） */
+  skill_ids?: string[]
+  /** 全量技能个数（列表截断后仍可显示 +N） */
+  skill_count?: number
+  skills_truncated?: boolean
+  /** false = 挂载表里没有逐技能挂载点（回退单目录打包），名单不可枚举 */
+  skills_enumerable?: boolean
+  /** 个人技能走整目录只读实时挂载，只标记有无、不计入令牌 */
+  personal_skills_mounted?: boolean
   image: string
   runtime_state: string
   state_detail: string
@@ -38,7 +48,7 @@ export interface SandboxInstanceItem {
   idle_seconds_left: number | null
   /** 基础空闲阈值（秒），来自 sandbox_idle_time；用于解释剩余时间是它的几倍 */
   idle_seconds?: number | null
-  /** 空闲阈值放宽倍数：仍被会话引用时为 4，否则 1 */
+  /** 空闲阈值放宽倍数：仍被会话引用时为 2，否则 1 */
   idle_multiplier?: number | null
   node_or_host: string
   mount_summary: string
@@ -68,6 +78,12 @@ interface SandboxInstanceDetail {
   workspace_id: string
   user_key: string
   skill_token: string
+  /** 详情接口返回全量技能 id 列表 */
+  skill_ids?: string[]
+  skill_count?: number
+  skills_truncated?: boolean
+  skills_enumerable?: boolean
+  personal_skills_mounted?: boolean
   image: string
   runtime_state: string
   oom_killed?: boolean
@@ -176,6 +192,8 @@ const filteredItems = computed(() => {
       item.name.toLowerCase().includes(q) ||
       item.id.toLowerCase().includes(q) ||
       item.skill_token.toLowerCase().includes(q) ||
+      // 按技能名搜实例：想知道「哪些沙箱装了 skill-xxx」时不必逐个点详情
+      (item.skill_ids ?? []).some(id => String(id).toLowerCase().includes(q)) ||
       item.state_detail.toLowerCase().includes(q)
     )
   })
@@ -231,6 +249,32 @@ const formatAgeClass = (item: SandboxInstanceItem): string => {
   return 'text-gray-800'
 }
 
+/**
+ * 技能集合的「计数」文案（列表只显示个数，名单点开弹层看）。
+ *
+ * 沙箱身份 = 用户 + 技能集合令牌，令牌由「入选的技能目录集合」算出。原先直接在表格里
+ * 铺技能名，技能一多（十几个起步）就把「状态 / 存活时长 / 操作」几列挤成窄条，反而更
+ * 难读；现在列表只给「N 个」这条判据，完整名单进弹层。
+ */
+const formatSkillCount = (item: { skill_ids?: string[]; skill_count?: number; skills_enumerable?: boolean }): string => {
+  if (item.skills_enumerable === false) return '不可枚举'
+  const total = item.skill_count ?? (item.skill_ids ?? []).length
+  return total > 0 ? `${total} 个技能` : '无技能'
+}
+
+/** 悬浮提示：把已知的技能全列出来（列表最多 12 个，详情是全量）。 */
+const formatSkillTooltip = (item: { skill_ids?: string[]; skill_count?: number; skills_enumerable?: boolean; personal_skills_mounted?: boolean }): string => {
+  const personal = item.personal_skills_mounted ? '（另有个人技能：实时只读挂载，不计入令牌）' : ''
+  if (item.skills_enumerable === false) {
+    return `该实例的技能没有逐项挂载（回退单目录打包），无法反解技能名单；只能看令牌${personal}`
+  }
+  const ids = item.skill_ids ?? []
+  const total = item.skill_count ?? ids.length
+  if (ids.length === 0) return `无公共技能（noskills）${personal}`
+  const more = total > ids.length ? `\n…另有 ${total - ids.length} 个未在列表中展开（见详情）` : ''
+  return `共 ${total} 个公共技能：\n${ids.join('\n')}${more}${personal}`
+}
+
 const formatIdleSubtext = (item: SandboxInstanceItem): string => {
   if (item.runtime_state === 'Terminating') return '正在终止回收中'
   if (item.category === 'zombie') return '异常终态（可立即清理）'
@@ -245,7 +289,7 @@ const formatIdleSubtext = (item: SandboxInstanceItem): string => {
 /**
  * 解释「剩余时间为什么不是配置里那个数」。
  *
- * 仍被会话持有引用（refcount > 0）的沙箱，回收器把空闲阈值按 4 倍放宽（心跳只覆盖工具
+ * 仍被会话持有引用（refcount > 0）的沙箱，回收器把空闲阈值按 2 倍放宽（心跳只覆盖工具
  * 执行期，长思考期间不刷新，按原阈值会误杀正在跑的会话）。放大是正确行为，但如果页面
  * 只显示放大后的分钟数，管理员拿 sandbox_idle_time=15 一对照就会以为配置没生效。
  */
@@ -470,6 +514,55 @@ const closeDetail = () => {
   detailTargetItem.value = null
   detailData.value = null
   detailError.value = ''
+}
+
+/**
+ * 技能集合弹层：列表只带前 12 个 id，点开才补全量。
+ *
+ * 为什么不在表格里铺：技能集合动辄十几个，把名字直接铺在列里会把「状态 / 存活时长 /
+ * 操作」挤成窄条（用户实测截图反馈「变得拥挤了」）。列表只留「N 个技能」这条判据，
+ * 完整名单放进弹层；截断的条目再向详情接口要一次全量（`tail=1`，不拉日志正文）。
+ */
+const skillPeekOpen = ref(false)
+const skillPeekItem = ref<SandboxInstanceItem | null>(null)
+const skillPeekSkillIds = ref<string[]>([])
+const skillPeekLoading = ref(false)
+const skillPeekError = ref('')
+let skillPeekSeq = 0
+
+const openSkillPeek = async (item: SandboxInstanceItem) => {
+  const seq = ++skillPeekSeq
+  skillPeekItem.value = item
+  skillPeekSkillIds.value = [...(item.skill_ids ?? [])]
+  skillPeekError.value = ''
+  skillPeekOpen.value = true
+  // 不可枚举（回退单目录打包）或列表已完整时不必再请求
+  if (item.skills_enumerable === false || !item.skills_truncated) return
+  skillPeekLoading.value = true
+  try {
+    const res = await axios.get(
+      `/api/v1/admin/sandbox/instances/${encodeURIComponent(item.id)}/detail`,
+      { params: { backend: props.backend, tail: 1 } },
+    )
+    if (seq !== skillPeekSeq) return
+    const data = res.data?.data ?? res.data
+    const ids = Array.isArray(data?.skill_ids) ? data.skill_ids : []
+    if (ids.length > 0) skillPeekSkillIds.value = ids
+  } catch (err: any) {
+    if (seq !== skillPeekSeq) return
+    skillPeekError.value = extractError(err, '读取完整技能列表失败')
+  } finally {
+    if (seq === skillPeekSeq) skillPeekLoading.value = false
+  }
+}
+
+const closeSkillPeek = () => {
+  ++skillPeekSeq
+  skillPeekOpen.value = false
+  skillPeekItem.value = null
+  skillPeekSkillIds.value = []
+  skillPeekError.value = ''
+  skillPeekLoading.value = false
 }
 
 const openConfirm = (
@@ -732,6 +825,9 @@ const handleKeydown = (e: KeyboardEvent) => {
   if (!props.show || e.key !== 'Escape') return
   if (confirmState.value.open) {
     closeConfirm()
+  } else if (skillPeekOpen.value) {
+    // 技能弹层叠在列表之上：Esc 先关它，别一下把整个沙箱管理器关掉
+    closeSkillPeek()
   } else if (detailOpen.value) {
     closeDetail()
   } else {
@@ -1140,6 +1236,14 @@ onUnmounted(() => {
                         <div class="truncate font-mono text-[10.5px] text-gray-500" :title="`令牌: ${item.skill_token} · ${item.short_id} · ${item.image}`">
                           令牌 {{ item.skill_token }} · {{ item.short_id }} · {{ item.image || '—' }}
                         </div>
+                        <button
+                          type="button"
+                          class="group inline-flex items-center gap-1 text-[10.5px]"
+                          :class="item.skills_enumerable === false ? 'text-gray-400' : 'text-gray-600'"
+                          :title="formatSkillTooltip(item)"
+                          data-testid="sandbox-skills-peek"
+                          @click="openSkillPeek(item)"
+                        >技能 {{ formatSkillCount(item) }}<span class="text-primary group-hover:underline">（详情）</span><span v-if="item.personal_skills_mounted" class="text-gray-400">· 含个人技能</span></button>
                       </div>
 
                       <!-- 指标 2 列浅灰盒：存活/回收 & 资源占用 -->
@@ -1199,11 +1303,12 @@ onUnmounted(() => {
                       />
                     </th>
                     <th class="w-40 px-3 py-2.5">归属用户 / 技能令牌</th>
+                    <th class="w-32 px-3 py-2.5">技能集合</th>
                     <th class="px-3 py-2.5">{{ isK8s ? 'Pod 名称 / UID / 镜像' : '容器名 / ID / 镜像' }}</th>
                     <th class="w-44 px-3 py-2.5">状态 &amp; 托管判据</th>
                     <th class="w-36 px-3 py-2.5">存活时长 / 回收状态</th>
                     <th class="w-36 px-3 py-2.5">资源占用</th>
-                    <th class="w-44 px-3 py-2.5 text-right">操作</th>
+                    <th class="w-28 px-3 py-2.5 text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
@@ -1224,6 +1329,19 @@ onUnmounted(() => {
                     <td class="px-3 py-2.5">
                       <div class="font-semibold text-gray-900">{{ item.user_key }}</div>
                       <div class="mt-0.5 font-mono text-[11px] text-gray-400">令牌: {{ item.skill_token }}</div>
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <button
+                        type="button"
+                        class="group inline-flex items-center gap-1 whitespace-nowrap text-[11px]"
+                        :class="item.skills_enumerable === false ? 'text-gray-400' : 'text-gray-700'"
+                        :title="formatSkillTooltip(item)"
+                        data-testid="sandbox-skills-peek"
+                        @click="openSkillPeek(item)"
+                      >{{ formatSkillCount(item) }}<span class="text-primary group-hover:underline">（详情）</span></button>
+                      <div v-if="item.personal_skills_mounted" class="mt-0.5 truncate text-[10.5px] text-gray-400" title="个人技能整目录只读实时挂载，增删不改令牌">
+                        + 个人技能
+                      </div>
                     </td>
                     <td class="max-w-[280px] px-3 py-2.5">
                       <div class="flex items-center gap-1.5">
@@ -1278,25 +1396,40 @@ onUnmounted(() => {
                       <div class="font-mono text-[11px] text-gray-800">{{ formatMemoryCell(item) }}</div>
                       <div class="mt-0.5 text-[11px] text-gray-400">{{ formatResourceSub(item) }}</div>
                     </td>
-                    <td class="px-3 py-2.5 text-right">
-                      <div class="inline-flex items-center justify-end gap-1.5">
+                    <td class="whitespace-nowrap px-3 py-2.5 text-right">
+                      <!-- 图标按钮：文字版在 1160px 宽的表格里会把「重置 / Kill」折成两行，
+                           三个 28px 图标只占 ~100px，宽度还给状态与回收列；文案放 title/
+                           aria-label，鼠标与读屏都还能读到。 -->
+                      <div class="inline-flex items-center justify-end gap-1">
                         <button
                           type="button"
-                          class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
+                          class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:text-primary"
+                          title="日志 / 详情"
+                          aria-label="日志 / 详情"
                           @click="openDetail(item)"
-                        >日志/详情</button>
+                        >
+                          <DocumentTextIcon class="h-4 w-4" />
+                        </button>
                         <button
                           type="button"
                           :disabled="operating"
-                          class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-45"
+                          class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:text-primary disabled:opacity-45"
+                          title="重置（销毁旧容器，下次使用自动重建）"
+                          aria-label="重置沙箱"
                           @click="confirmRestartSingle(item)"
-                        >重置</button>
+                        >
+                          <ArrowPathIcon class="h-4 w-4" />
+                        </button>
                         <button
                           type="button"
                           :disabled="operating"
-                          class="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-45"
+                          class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 disabled:opacity-45"
+                          title="Kill（强制销毁运行壳，工作区文件保留）"
+                          aria-label="Kill 沙箱"
                           @click="confirmKillSingle(item)"
-                        >Kill</button>
+                        >
+                          <TrashIcon class="h-4 w-4" />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -1395,6 +1528,28 @@ onUnmounted(() => {
                 <span class="break-all font-mono text-gray-900">{{ detailData.user_key }}</span>
                 <span class="text-gray-500">技能令牌</span>
                 <span class="break-all font-mono text-gray-900">{{ detailData.skill_token }}</span>
+                <span class="text-gray-500">技能集合</span>
+                <div class="space-y-1" data-testid="sandbox-detail-skills">
+                  <div v-if="detailData.skills_enumerable === false" class="text-gray-500">
+                    不可枚举：该实例没有逐技能挂载（回退单目录打包），只能通过令牌判断集合是否变化。
+                  </div>
+                  <div v-else-if="!detailData.skill_ids || detailData.skill_ids.length === 0" class="text-gray-500">
+                    无公共技能（noskills）
+                  </div>
+                  <div v-else class="space-y-1">
+                    <div class="text-gray-500">共 {{ detailData.skill_count ?? detailData.skill_ids.length }} 个公共技能（与令牌同源）</div>
+                    <div class="flex max-h-40 flex-wrap gap-1 overflow-auto">
+                      <span
+                        v-for="sid in detailData.skill_ids"
+                        :key="sid"
+                        class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700"
+                      >{{ sid }}</span>
+                    </div>
+                  </div>
+                  <div v-if="detailData.personal_skills_mounted" class="text-[11px] text-gray-400">
+                    个人技能：整目录只读实时挂载（/workspace/personal-skills），增删不改令牌
+                  </div>
+                </div>
                 <span class="text-gray-500">镜像</span>
                 <span class="break-all font-mono text-gray-900">{{ detailData.image || '—' }}</span>
                 <template v-if="!isK8s">
@@ -1493,6 +1648,76 @@ onUnmounted(() => {
             :class="confirmState.danger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-primary hover:bg-primary-dark'"
             @click="runConfirm"
           >{{ confirmOkLabel }}</button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+  <!-- 技能集合弹层：列表只给「N 个技能」；完整名单在这里看，避免表格被技能名挤爆 -->
+  <Teleport to="body">
+    <div
+      v-if="skillPeekOpen && skillPeekItem"
+      class="fixed inset-0 z-[140] flex items-center justify-center bg-black/40 p-4"
+      data-testid="sandbox-skills-peek-modal"
+      @click.self="closeSkillPeek"
+    >
+      <div class="flex max-h-[76vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div class="flex items-start justify-between gap-3 border-b border-gray-100 px-4 py-3">
+          <div class="min-w-0">
+            <div class="text-sm font-semibold text-gray-900">技能集合</div>
+            <div class="mt-0.5 truncate font-mono text-[11px] text-gray-500">
+              {{ skillPeekItem.user_key }} · 令牌 {{ skillPeekItem.skill_token }}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="shrink-0 rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+            title="关闭 (ESC)"
+            @click="closeSkillPeek"
+          >
+            <XMarkIcon class="h-4 w-4" />
+          </button>
+        </div>
+
+        <div class="flex-1 space-y-2 overflow-auto px-4 py-3 text-xs">
+          <div v-if="skillPeekLoading" class="flex items-center gap-2 text-gray-500">
+            <ArrowPathIcon class="h-3.5 w-3.5 animate-spin text-primary" />
+            <span>正在读取完整技能列表…</span>
+          </div>
+          <div v-if="skillPeekError" class="rounded-lg border border-rose-200 bg-rose-50 p-2 text-rose-700">
+            {{ skillPeekError }}
+          </div>
+
+          <template v-if="skillPeekItem.skills_enumerable === false">
+            <div class="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-800">
+              该实例没有逐技能挂载（回退单目录打包），无法反解技能名单——只能通过令牌判断集合是否变化。
+            </div>
+          </template>
+          <template v-else>
+            <div class="text-gray-500">
+              共 <strong class="text-gray-900">{{ skillPeekItem.skill_count ?? skillPeekSkillIds.length }}</strong> 个公共技能（与令牌同源：名单一样就是同一台沙箱在复用）
+            </div>
+            <div v-if="skillPeekSkillIds.length === 0" class="text-gray-500">无公共技能（noskills）</div>
+            <div v-else class="flex flex-wrap gap-1">
+              <span
+                v-for="sid in skillPeekSkillIds"
+                :key="sid"
+                class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700"
+                data-testid="sandbox-skills-peek-item"
+              >{{ sid }}</span>
+            </div>
+          </template>
+
+          <div v-if="skillPeekItem.personal_skills_mounted" class="text-[11px] text-gray-400">
+            个人技能：整目录只读实时挂载（/workspace/personal-skills），增删不改令牌，故不在此列。
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end border-t border-gray-100 bg-gray-50/70 px-4 py-2.5">
+          <button
+            type="button"
+            class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            @click="closeSkillPeek"
+          >关闭</button>
         </div>
       </div>
     </div>

@@ -91,12 +91,28 @@ def test_list_available_skills_respects_agent_custom_allowlist(tmp_path, monkeyp
             listing = list_available_skills.invoke({})
             assert "beta" in listing
             assert "alpha" not in listing
-            assert "mine" in listing
+            # 白名单是硬边界：个人技能不在名单里同样不可见（旧契约这里断言 "mine" in listing）
+            assert "mine" not in listing
 
             ok = read_skill_instruction.invoke({"skill_id": "beta"})
             assert "Beta" in ok
             denied = read_skill_instruction.invoke({"skill_id": "alpha"})
-            assert "白名单" in denied and "自定义技能" in denied
+            assert "白名单" in denied
+            # 个人技能同样被拒，且文案要说明「个人技能同样受白名单约束」——
+            # 不说明的话模型会当成平台故障反复重试
+            personal_denied = read_skill_instruction.invoke({"skill_id": "mine"})
+            assert "白名单" in personal_denied
+            assert "个人技能" in personal_denied
+
+            # 把个人技能加进白名单后即可读
+            set_agent_context(
+                AgentContext(
+                    agent_id="a1",
+                    agent_name="agent",
+                    skills_custom=True,
+                    skills=["beta", "mine"],
+                )
+            )
             personal_ok = read_skill_instruction.invoke({"skill_id": "mine"})
             assert "Mine" in personal_ok
     finally:
@@ -380,7 +396,45 @@ def test_read_skill_resource_respects_allowlist_and_personal_scope(tmp_path, mon
             assert "beta-rules" in allowed
             assert "· scope=global" in allowed
 
-            # 个人技能始终可用，且 scope 口径正确
+            # 个人技能同样受白名单约束（旧契约这里断言「个人技能始终可用」）
+            personal_denied = read_skill_instruction.invoke(
+                {"skill_id": "mine", "path": "references/mine.md"}
+            )
+            assert "mine-rules" not in personal_denied
+            assert "白名单" in personal_denied
+            assert "个人技能" in personal_denied
+
+    finally:
+        current_user_info.reset(user_token)
+        agent_context.set(None)
+
+
+def test_personal_skill_resource_readable_once_allowlisted(tmp_path, monkeypatch):
+    """个人技能进了白名单就能读，且 scope 仍是 personal。"""
+    from app.core.context import AgentContext, agent_context, set_agent_context
+    from app.services.ai.tools.system_executive_tools import read_skill_instruction
+    from app.utils.context import current_user_info
+
+    personal = tmp_path / "personal"
+    _write_skill(personal / "mine", name="Mine", extra={"references/mine.md": "mine-rules\n"})
+
+    monkeypatch.setattr(
+        "app.services.ai.skill_resolver.get_user_personal_skills_dir",
+        lambda _user: str(personal),
+    )
+    user_token = current_user_info.set({"id": 8, "user_name": "u8"})
+    set_agent_context(
+        AgentContext(
+            agent_id="a8",
+            agent_name="agent",
+            skills_custom=True,
+            skills=["mine"],
+        )
+    )
+
+    try:
+        with _patch_skills_dir(tmp_path / "empty-global") as mock_skills_dir:
+            mock_skills_dir.return_value = str(tmp_path / "empty-global")
             personal_resource = read_skill_instruction.invoke(
                 {"skill_id": "mine", "path": "references/mine.md"}
             )
@@ -545,3 +599,80 @@ def test_list_available_skills_rejects_bool_limit(tmp_path):
 
     assert _coerce_skill_list_limit(True) == 50
     assert _coerce_skill_list_limit(False) == 50
+
+
+# --------------------------------------------------------------------------- #
+# 「我有哪些技能」：区分「你没有」与「本智能体没启用」
+# --------------------------------------------------------------------------- #
+
+
+def test_list_available_skills_can_include_unavailable_skills(tmp_path, monkeypatch):
+    """用户问「我有哪些技能」时，默认清单答不全——它只含本智能体当前能用的。
+
+    只报「没有」会让用户以为技能被删了，实际是「有，只是这个智能体没勾」。
+    打开 ``include_unavailable_skills`` 后要能把区别说清楚：
+    ``available=false`` + ``unavailable_reason``，并提醒模型这些不能 read。
+    """
+    from app.core.context import AgentContext, agent_context, set_agent_context
+    from app.services.ai.tools.system_executive_tools import list_available_skills
+    from app.utils.context import current_user_info
+
+    global_root = tmp_path / "global"
+    personal_root = tmp_path / "personal"
+    _write_skill(global_root / "weekly-report", name="周报生成")
+    _write_skill(global_root / "contract-review", name="合同审核")
+    _write_skill(global_root / "ppt-maker", name="PPT 生成")
+    _write_skill(personal_root / "my-invoice", name="发票核对")
+    _write_skill(personal_root / "weekly-report", name="周报生成（我的版）")
+
+    monkeypatch.setattr(
+        "app.services.ai.skill_resolver.get_user_personal_skills_dir",
+        lambda _user: str(personal_root),
+    )
+
+    async def _forbidden(*_a, **_k):
+        return {"ppt-maker"}
+
+    monkeypatch.setattr(
+        "app.services.ai.skills.policy.get_forbidden_skill_ids", _forbidden
+    )
+    token = current_user_info.set({"id": 11, "user_name": "u11"})
+    set_agent_context(
+        AgentContext(
+            agent_id="a11", agent_name="agent", skills_custom=True, skills=["weekly-report"]
+        )
+    )
+
+    try:
+        import json
+
+        with _patch_skills_dir(global_root) as mock_skills_dir:
+            mock_skills_dir.return_value = str(global_root)
+
+            default_payload = json.loads(list_available_skills.invoke({}))
+            assert default_payload["total"] == 1
+            assert [item["id"] for item in default_payload["skills"]] == ["weekly-report"]
+            assert default_payload["skills"][0]["available"] is True
+
+            full = json.loads(
+                list_available_skills.invoke({"include_unavailable_skills": True})
+            )
+            by_id = {item["id"]: item for item in full["skills"]}
+            assert set(by_id) == {
+                "weekly-report",
+                "my-invoice",
+                "contract-review",
+                "ppt-maker",
+            }
+            # 可用项永远排在前面
+            assert full["skills"][0]["available"] is True
+            assert by_id["my-invoice"]["available"] is False
+            assert by_id["my-invoice"]["unavailable_reason"] == "not_in_allowlist"
+            assert by_id["contract-review"]["unavailable_reason"] == "not_in_allowlist"
+            # 权限禁用的公共技能要能和「白名单没勾」区分开
+            assert by_id["ppt-maker"]["unavailable_reason"] == "forbidden"
+            # 必须告诉模型这些不能 read，否则它会拿这份清单去执行
+            assert "read_skill_instruction" in full["note"]
+    finally:
+        current_user_info.reset(token)
+        agent_context.set(None)
