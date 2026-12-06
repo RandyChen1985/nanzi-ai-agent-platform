@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -45,12 +46,20 @@ def normalize_under_base(path: str, base: Optional[str] = None) -> Optional[str]
     # 例外：若路径本身已落在团队空间 `<base>/team/`（或 `/app/data/team/`、`data/team/`）下，绝不能
     # 把团队空间内的同名子目录 `agent_workspaces/` 劫持重映射到私有工作区根，否则会跳过团队 ACL 校验！
     norm_slash_path = path.replace("\\", "/")
+    collapsed_slash_path = re.sub(r"/{2,}", "/", norm_slash_path)
     norm_slash_base = normalized_base.replace("\\", "/").rstrip("/")
+    logical_local_data = os.path.normpath(os.path.abspath("data")).replace("\\", "/").rstrip("/")
     in_team_prefix = (
-        norm_slash_path.startswith(f"{norm_slash_base}/team/")
-        or norm_slash_path.startswith("/app/data/team/")
-        or norm_slash_path.startswith("data/team/")
-        or norm_slash_path.startswith("./data/team/")
+        collapsed_slash_path.startswith(f"{norm_slash_base}/team/")
+        or collapsed_slash_path.startswith("/app/data/team/")
+        or collapsed_slash_path.startswith("data/team/")
+        or collapsed_slash_path.startswith("./data/team/")
+        or collapsed_slash_path.startswith("team/")
+        or collapsed_slash_path.startswith("./team/")
+        or (
+            logical_local_data != norm_slash_base
+            and collapsed_slash_path.startswith(f"{logical_local_data}/team/")
+        )
     )
     if not in_team_prefix:
         if "data/agent_workspaces/" in path:

@@ -81,6 +81,24 @@ def _is_image_attachment(file_obj: Dict[str, Any]) -> bool:
     return _normalize_file_ext(file_obj.get("ext", ""), file_obj.get("url", "")) in IMAGE_EXTENSIONS
 
 
+def _within_data_base(path: str) -> Optional[str]:
+    """把 path 解引用后确认落在平台数据根内；越界返回 None。
+
+    用于收口 `files[].url` 这类**请求体可控**字段：它们只应该指向平台自己管理的落点
+    （uploads / 会话工作区 / 生成产物），绝不能指向宿主机任意路径（review C8）。
+    """
+    if not path:
+        return None
+    try:
+        real = os.path.realpath(path)
+        data_base = os.path.realpath(get_data_base_dir())
+    except (OSError, ValueError):
+        return None
+    if real == data_base or real.startswith(data_base + os.sep):
+        return real
+    return None
+
+
 def _resolve_image_local_path(file_obj: Dict[str, Any]) -> Optional[str]:
     url = file_obj.get("url", "")
     if not url:
@@ -95,8 +113,12 @@ def _resolve_image_local_path(file_obj: Dict[str, Any]) -> Optional[str]:
         return safe_path
 
     if file_obj.get("type") == "local_file" or os.path.isabs(url):
-        if os.path.isfile(url):
-            return url
+        # 只认平台数据根内的路径：`type=local_file` 是前端自报字段，等于任何登录用户
+        # 都能把它指到 `/etc/passwd` 或 `/app/.env`，旧实现 `os.path.isfile(url)` 命中后
+        # 直接把内容 base64 进多模态消息外发给模型（review C8）。
+        real = _within_data_base(url)
+        if real and os.path.isfile(real):
+            return real
 
     return None
 
@@ -105,14 +127,19 @@ def _attachment_abs_path(file_obj: Dict[str, Any]) -> str:
     url = file_obj.get("url", "")
     ftype = file_obj.get("type")
     if ftype in ("local_file", "local_dir"):
-        return url
+        # 这条分支是真干活的那一条：它决定了「注入给模型的服务器绝对路径」。
+        # 原样返回 url 会让数据根收口形同虚设——伪造 `type=local_file` +
+        # `/etc/passwd` 就能把宿主路径写进提示词（review 复核）。收不进数据根就返回空串，
+        # 让上层提示里没有可读路径。
+        return _within_data_base(url) or ""
     if url.startswith("/static/uploads/"):
         return f"/app/data/uploads/{os.path.basename(url)}"
     normalized = normalize_under_base(url, get_data_base_dir())
     if normalized:
         return normalized
     if url and (url.startswith("/") or os.path.isabs(url)):
-        return url
+        # 同上：注入给模型的「服务器内绝对路径」也必须是平台数据根内的落点。
+        return _within_data_base(url) or ""
     return url or "/app/data/uploads/unknown"
 
 

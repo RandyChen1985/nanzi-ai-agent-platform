@@ -9570,9 +9570,24 @@ def _is_team_scan_target(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     """
     if tool_name not in {"Glob", "Grep"}:
         return False
-    from app.utils.fs_access import is_team_fs_path
+    from app.utils.fs_access import get_platform_skills_root, is_team_fs_path
 
-    return is_team_fs_path(str(tool_input.get("path") or ""))
+    target = str(tool_input.get("path") or "")
+    if is_team_fs_path(target):
+        return True
+    # 公共技能根本身是「公共可读根」：入口校验会对它整体放行，但原生 Glob/Grep 会整片
+    # 递归，把 `forbidden_skills` 里被禁技能的正文一起读出来（review H11）。
+    # 所以与团队空间同口径——退回本地实现，逐条过一次鉴权。
+    skills_root = get_platform_skills_root()
+    if skills_root and target:
+        try:
+            real_target = os.path.realpath(target)
+            real_root = os.path.realpath(skills_root)
+        except OSError:
+            return False
+        if real_target == real_root or real_target.startswith(real_root + os.sep):
+            return True
+    return False
 
 
 def _assert_workspace_file_access(
@@ -9621,6 +9636,28 @@ def _assert_workspace_file_access(
     if tool_name in {"Write", "Edit"}:
         allowed = is_runtime_path_writable(str(target_path), user_info)
         operation = "写入"
+    elif tool_name in {"Glob", "Grep"}:
+        # 扫描**目录**用「可进入」口径：只授权 `a/b/docs` 的成员，提示词里给的根是空间根，
+        # 按严格读口径会当场 403，等于子目录授权成员用不了 Glob/Grep（review P2#10）。
+        # 放行只到「能进」为止——实际遍历走 Python 回退（`_is_team_scan_target`），
+        # 每个目录/文件仍逐条过 `is_runtime_path_allowed`，不会多读一份未授权正文。
+        from app.utils.fs_access import is_team_fs_path, is_team_path_allowed
+
+        from app.utils.fs_access import get_team_root
+
+        target_str = str(target_path)
+        # 团队**总根**（`data/team`）例外：那里能列出所有空间名，等于把别人空间的存在性
+        # 告诉未授权用户，继续按严格口径拒绝。空间根及其祖先目录放行（见上）。
+        at_team_root = os.path.realpath(target_str) == os.path.realpath(get_team_root())
+        if (
+            is_team_fs_path(target_str)
+            and os.path.isdir(target_str)
+            and not at_team_root
+        ):
+            allowed = is_team_path_allowed(target_str, user_info)
+        else:
+            allowed = is_runtime_path_allowed(target_str, user_info)
+        operation = "读取"
     else:
         allowed = is_runtime_path_allowed(str(target_path), user_info)
         operation = "读取"
@@ -9755,7 +9792,14 @@ def _python_grep_fallback(
                         os.path.realpath(os.path.join(root, directory)), user_info
                     )
                 ]
-                candidates.extend(os.path.join(root, filename) for filename in files)
+                candidates.extend(
+                    os.path.join(root, filename)
+                    for filename in files
+                    # 团队目标上的点开头文件同样要跳：`.env`、`.git-credentials` 这类
+                    # 正是「点开头天然不可见」口径要挡的东西。目录侧早就跳了，
+                    # 文件侧一直漏着（review P2#10）。
+                    if not (hide_dot_dirs and filename.startswith("."))
+                )
     else:
         return ToolChunk(
             content=[TextBlock(text=f"Directory not found: {base_path}")],
@@ -10023,6 +10067,10 @@ def _missing_required_file_tool_argument(
 #: 取太大则长会话里的撤权迟迟不生效；60s 是「用户刷新页面重试一次就能看到结果」的量级。
 FS_ACL_REFRESH_TTL_SECONDS = 60.0
 
+#: 同一轮工具批次内两次「版本号检查」的最小间隔（秒）。
+#: 只压重复查询，不拖慢撤权收敛：版本一变，1 秒后那次调用就会重算快照。
+FS_ACL_VERSION_CHECK_MIN_INTERVAL_SECONDS = 1.0
+
 
 class _WorkspaceFileAccessNativeTool:
     """Enforce public/private file boundaries around native workspace tools."""
@@ -10050,6 +10098,7 @@ class _WorkspaceFileAccessNativeTool:
             and isinstance(self._user_info.get("fs_acl"), dict)
             else 0.0
         )
+        self._fs_acl_version_checked_at: float | None = None
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -10105,10 +10154,29 @@ class _WorkspaceFileAccessNativeTool:
         路径仍是严格判定，最坏也只是维持上一轮（最多 60s 前的）授权视图。
         """
         now = time.monotonic()
-        if (
+        in_window = bool(
             self._fs_acl_refreshed_at
             and now - self._fs_acl_refreshed_at < FS_ACL_REFRESH_TTL_SECONDS
-        ):
+        )
+        if in_window:
+            # 兜底 TTL 之内也要看版本号：撤权/调整授权后 `fs:acl:gen` 或该用户的
+            # `fs:acl:ugen:{uid}` 会换代，下一次工具调用就重算快照——不再等满 60s
+            # （review H12）。同一轮工具批次里用 1 秒窗口压掉重复的 Redis 查询。
+            if (
+                self._fs_acl_version_checked_at
+                and now - self._fs_acl_version_checked_at < FS_ACL_VERSION_CHECK_MIN_INTERVAL_SECONDS
+            ):
+                return
+            try:
+                from app.services.fs_share_access import refresh_acl_snapshot_if_stale
+
+                await refresh_acl_snapshot_if_stale(
+                    self._user_info, max_age_seconds=FS_ACL_REFRESH_TTL_SECONDS
+                )
+            except Exception:
+                logger.debug("[workspace] refreshing fs acl snapshot failed", exc_info=True)
+            finally:
+                self._fs_acl_version_checked_at = time.monotonic()
             return
         try:
             from app.services.fs_share_access import prime_acl_snapshot
@@ -10118,6 +10186,7 @@ class _WorkspaceFileAccessNativeTool:
             logger.debug("[workspace] priming fs acl snapshot failed", exc_info=True)
             return
         self._fs_acl_refreshed_at = time.monotonic()
+        self._fs_acl_version_checked_at = self._fs_acl_refreshed_at
 
     def _maybe_backup_team_file(self, mapped_input: Mapping[str, Any]) -> str | None:
         """`Write` / `Edit` 覆盖团队文件前留一份历史副本；失败则返回错误文案。
@@ -10211,6 +10280,7 @@ class _WorkspaceFileAccessNativeTool:
                 ),
                 decision_reason="workspace_tool_missing_argument",
             )
+        await self._refresh_fs_acl()
         try:
             mapped_input = self._map(tool_input)
         except (PermissionError, ValueError) as exc:

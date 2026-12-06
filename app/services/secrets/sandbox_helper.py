@@ -210,8 +210,38 @@ def helper_directory(workdir: str | Path) -> Path:
     return Path(workdir) / DIR_NAME
 
 
-def _write_private(path: Path, content: str) -> None:
+def _assert_not_symlink_chain(base: Path, path: Path) -> None:
+    """确认 `path` 的父目录链在工作区内且没有一级是符号链接（review C10）。
+
+    `.nanzi` 就在用户可写的工作区里：容器内 `ln -s /somewhere .nanzi` 之后，
+    宿主机下一次写票据就顺着软链写进了任意目录。本文件是**自包含**的（会被复制进
+    容器执行），所以这里内联实现而不 import 平台工具模块。
+    """
+    try:
+        base_real = Path(os.path.realpath(base))
+        relative = path.relative_to(base)
+    except (OSError, ValueError) as exc:
+        raise OSError(f"凭据目录不在工作区内: {path}") from exc
+    current = base_real
+    for part in relative.parts:
+        if part in ("", "."):
+            continue
+        current = current / part
+        if current.is_symlink():
+            raise OSError(f"凭据目录路径层级是符号链接，拒绝落盘: {part}")
+        if not os.path.exists(current):
+            break
+        real = Path(os.path.realpath(current))
+        if real != base_real and base_real not in real.parents:
+            raise OSError("凭据目录经软链逃出了工作区")
+
+
+def _write_private(path: Path, content: str, *, base: Path | None = None) -> None:
     """以 0600 写文件。已存在时先删再建，避免沿用一个权限更宽的旧 inode。"""
+    if base is not None:
+        _assert_not_symlink_chain(Path(base), path)
+        if path.is_symlink():
+            raise OSError(f"凭据文件是符号链接，拒绝写入: {path.name}")
     if path.exists():
         try:
             current = path.read_text(encoding="utf-8")
@@ -227,7 +257,11 @@ def _write_private(path: Path, content: str) -> None:
         except OSError:
             pass
 
-    fd = os.open(str(path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    fd = os.open(
+        str(path),
+        os.O_CREAT | os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
@@ -250,22 +284,25 @@ def write_credential_helper(
     就取不到值了。
     """
     directory = helper_directory(workdir)
+    # 建目录之前就要确认 `.nanzi` 不是软链：`parents=True` 会静默沿用已存在的软链目录。
+    _assert_not_symlink_chain(Path(workdir), directory)
     directory.mkdir(parents=True, exist_ok=True)
     # 目录也收紧：FILE 级 0600 挡不住 `ls`，但能挡住别的 uid 列目录内容。
     os.chmod(directory, 0o700)
 
     helper_path = directory / HELPER_FILENAME
-    _write_private(helper_path, HELPER_SOURCE)
+    _write_private(helper_path, HELPER_SOURCE, base=Path(workdir))
     os.chmod(helper_path, 0o700)
 
     config_path = directory / CONFIG_FILENAME
     _write_private(
         config_path,
         json.dumps({"platform_url": (platform_url or "").rstrip("/")}, ensure_ascii=False),
+        base=Path(workdir),
     )
 
     ticket_path = directory / ticket_name
-    _write_private(ticket_path, ticket)
+    _write_private(ticket_path, ticket, base=Path(workdir))
 
     return CredentialHelper(
         directory=directory,

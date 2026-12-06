@@ -276,12 +276,12 @@ async def _hydrate_team_acl_snapshot(user_info: Optional[Dict[str, Any]]) -> Non
     """
     if not isinstance(user_info, dict):
         return
-    if isinstance(user_info.get("fs_acl"), dict):
-        return
     try:
-        from app.services.fs_share_access import prime_acl_snapshot
+        # 同 `read_image`：用版本号驱动的刷新，长会话撤权后下一次列目录就看不到已撤掉的团队目录
+        # （review H12）。有快照也要进来，版本没变时只有一次 Redis GET。
+        from app.services.fs_share_access import refresh_acl_snapshot_if_stale
 
-        await prime_acl_snapshot(user_info)
+        await refresh_acl_snapshot_if_stale(user_info)
     except Exception:
         logger.debug("[directory_tree] priming fs acl snapshot failed", exc_info=True)
 
@@ -387,16 +387,26 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
                 extra_allowed_roots.append(private_workspace_root)
 
         abs_path = os.path.realpath(os.path.abspath(translated_input))
+        # 授权根 = 用户真正可访问的那些（data 根 / 公共根 / 本人工作区 / 有授权的团队根），
+        # 不再是「项目根 + 整个 /app」：后者会把源码、`.env`、其他挂载一并纳入导航范围
+        # （review P2#10）。管理员对应的就是 data 根。
+        from app.utils.fs_access import get_allowed_fs_roots
+
         allowed_roots = [
+            # 项目根保留：它是开发者排查用的只读视图（读代码/定位用例），不属于用户数据面。
             os.path.realpath(project_root),
-            os.path.realpath("/app"),
-            *extra_allowed_roots,
+            *[os.path.realpath(root) for root in get_allowed_fs_roots(user_info)],
+            *[os.path.realpath(root) for root in extra_allowed_roots],
         ]
-        if not any(
+        # 团队路径的授权由后面的 `is_team_path_allowed` 严格判定（快照里可能只有某个空间），
+        # 这里不当成「根之外」直接拒——否则只授权子目录的成员连空间根都进不去。
+        team_root_early = os.path.realpath(get_team_root())
+        at_team = abs_path == team_root_early or abs_path.startswith(team_root_early + os.sep)
+        if not at_team and not any(
             os.path.commonpath((abs_path, root)) == root
             for root in allowed_roots
         ):
-            return f"安全拦截：禁止导航项目根目录或 /app 之外的路径 {path}！"
+            return f"安全拦截：禁止导航授权范围之外的路径 {path}！"
 
         if not is_admin and (
             is_hidden_workspace_path(abs_path)
@@ -434,9 +444,21 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
 
             # 团队空间的点目录（`.versions` 历史副本、`.trash` 回收站）对谁都不展示：
             # 与 HTTP 侧 `/fs/list` 的 `name.startswith(".")` 过滤同一口径。
-            # 这里不区分管理员——团队回收站的历史副本对管理员也不该出现在目录树里。
-            if in_team:
+            # 必须**逐目录**判：从 `<data>` 进来的那次调用 `in_team` 是 False，
+            # 只看入参会把 `data/team/<slug>/.versions` 整片列出来（review P2#10）。
+            in_team_here = is_team_fs_path(root) or root.startswith(team_root + os.sep)
+            if in_team_here:
                 dirs[:] = [d for d in dirs if not d.startswith(".")]
+
+            # 软链：普通用户不展示也不递归（目标可能在授权根之外，名字/大小/类型都是泄露，
+            # 下面 `os.path.getsize` 还会沿软链去读目标元数据）。但管理员要保留——
+            # `data/docs/platform -> 外部目录` 这类运维布局是 fs_access 明文支持的，
+            # 对管理员整片隐藏等于让他排查不到（review P1 复核）。
+            if not is_admin:
+                dirs[:] = [
+                    d for d in dirs if not os.path.islink(os.path.join(root, d))
+                ]
+                files = [f for f in files if not os.path.islink(os.path.join(root, f))]
 
             if not is_admin:
                 dirs[:] = [
@@ -459,7 +481,7 @@ async def directory_tree_navigator(path: str, suffix: str = None, keyword: str =
             
             filtered_files = []
             for f in files:
-                if in_team and f.startswith("."):
+                if in_team_here and f.startswith("."):
                     continue
                 if suffix and not f.endswith(suffix):
                     continue

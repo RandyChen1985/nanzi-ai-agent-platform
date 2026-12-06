@@ -16,7 +16,7 @@ from typing import Annotated, List, Optional, Dict, Any, Literal
 from fastapi import APIRouter, HTTPException, Depends, Query, File, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete as sa_delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 from app.schemas.response import StandardResponse
@@ -31,10 +31,12 @@ from app.utils.fs_ref import (
     REF_PUBLIC,
     REF_TEAM,
     FsRefError,
+    _is_ref_safe_segments,
     build_ref,
     resolve_ref,
 )
 from app.utils.fs_access import (
+    TEAM_TRASH_DIR_NAME,
     USER_WORKSPACE_RESERVED_DIR_NAMES,
     assert_path_allowed,
     assert_path_writable,
@@ -49,6 +51,8 @@ from app.utils.fs_access import (
     get_user_sessions_dir,
     get_user_uploads_dir,
     open_upload_storage_file,
+    sanitize_upload_storage_name,
+    truncate_filename_utf8,
     is_forbidden_platform_skill_path,
     is_session_workdir_path,
     is_team_fs_path,
@@ -177,26 +181,60 @@ def _invalidate_usage_cache(path_or_root: Optional[str] = None) -> None:
         _workspace_usage_cache.pop(os.path.normpath(path_or_root), None)
 
 
-def _dir_is_empty(directory: str) -> Optional[bool]:
+def _can_show_trash_in_dir(directory: str, user_info: Optional[Dict[str, Any]]) -> bool:
+    """判断 `.trash` 入口在该目录下对当前用户是否属于可见列表项。"""
+    if user_info is None:
+        return True
+    private_root = get_user_private_workspace_root(user_info)
+    if private_root and _same_path(directory, private_root):
+        return True
+    if is_fs_admin(user_info) and _is_user_workspace_root_dir(directory):
+        return True
+    if (
+        is_team_fs_path(directory)
+        and _same_path(os.path.dirname(canonical_fs_path(directory)), get_team_root())
+        and not os.path.basename(canonical_fs_path(directory)).startswith(".")
+    ):
+        team_ctx = _team_trash_context(directory, user_info)
+        if team_ctx:
+            _, entry_acl = team_ctx
+            return bool(entry_acl.get("owner") or is_fs_admin(user_info))
+    return False
+
+
+def _dir_is_empty(
+    directory: str,
+    user_info: Optional[Dict[str, Any]] = None,
+) -> Optional[bool]:
     """目录里有没有用户可见条目。返回 `None` 表示读不到，调用方**不要**据此标「空」。
 
-    为什么只看首项：`os.scandir` 是惰性迭代，读到第一个可见条目就返回，代价≈打开目录本身，
-    与目录里有多少文件无关。这跟 `_count_files_for_limit`（判断文件数上限要数子树）不是一回事。
-
-    口径与 `_list_directory_entries` 对齐：`.` 开头的条目列表里本来就不展示，
-    所以只剩 `.gitkeep` / `.DS_Store` / `.cache` 的目录对用户就是空的。
-    唯一例外是 `.trash`——列表会显式追加回收站入口，所以有回收站就不能算空。
-
-    刻意不做缓存：只要缓存，就可能出现「刚传完文件、刷新列表还标着空」，
-    而这个标记存在的意义就是让用户决定点不点进去。一次列表最多几十个目录，
-    每个只多一次 opendir，不值得拿新鲜度去换。真在 NFS 上成为瓶颈，
-    再照 `_UPLOAD_DIR_COUNT_TTL_SECONDS` 那套加 1 秒缓存 + 写路径失效。
+    口径与 `_list_directory_entries` 严格对齐：跳过隐藏点条目（仅在允许看到 `.trash` 的根目录下
+    计入 `.trash`）、私有根隐藏目录、被禁公共技能、未授权团队条目及越界软链。
     """
     try:
+        hide_internal = _is_user_workspace_root_dir(directory)
+        allow_trash_entry = _can_show_trash_in_dir(directory, user_info)
         with os.scandir(directory) as entries:
             for entry in entries:
-                if entry.name.startswith(".") and entry.name != TRASH_DIR_NAME:
+                if entry.name.startswith("."):
+                    if entry.name == TRASH_DIR_NAME and allow_trash_entry:
+                        return False
                     continue
+                if hide_internal and entry.name in HIDDEN_PRIVATE_ROOT_DIR_NAMES:
+                    try:
+                        if entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                if user_info is not None:
+                    if entry.is_symlink() and not is_path_allowed(entry.path, user_info):
+                        continue
+                    if is_forbidden_platform_skill_path(entry.path, user_info):
+                        continue
+                    if is_team_fs_path(entry.path) and not is_team_path_allowed(
+                        entry.path, user_info
+                    ):
+                        continue
                 return False
     except Exception:
         # 任何读取异常（权限、不存在、名字编码异常…）都只降级成「未知」。
@@ -362,6 +400,8 @@ async def _team_space_ref_for_path(
     ).scalar_one_or_none()
     if not space_id:
         return None
+    if rest and not _is_ref_safe_segments(rest):
+        return None
     return "/".join([REF_TEAM, str(space_id), *rest]) if rest else f"{REF_TEAM}/{space_id}"
 
 
@@ -520,6 +560,9 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                 if hide_internal_dirs and entry.name in HIDDEN_PRIVATE_ROOT_DIR_NAMES:
                     if entry.is_dir():
                         continue
+                # 越界软链不得暴露目标元数据（存在性、大小、mtime、目录是否为空）
+                if entry.is_symlink() and not is_path_allowed(entry.path, user_info):
+                    continue
                 if is_forbidden_platform_skill_path(entry.path, user_info):
                     continue
                 # 团队空间：没授权给当前用户的空间目录整片不出现（空间根下按 slug 逐条判）
@@ -550,7 +593,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                             is_public=is_pub,
                             readonly=not is_writable,
                             my_permission=my_permission,
-                            is_empty=_dir_is_empty(entry.path) if is_dir else None,
+                            is_empty=_dir_is_empty(entry.path, user_info) if is_dir else None,
                         )
                     )
                 except Exception:
@@ -577,15 +620,19 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                         is_user_workspace=False,
                         is_public=False,
                         readonly=False,
-                        is_empty=_dir_is_empty(trash_path),
+                        is_empty=_dir_is_empty(trash_path, user_info),
                     )
                 )
             except OSError:
                 pass
 
-    # 团队空间根：只给所有者 / 管理员露出空间回收站。
+    # 团队空间根：只给所有者 / 管理员露出空间回收站（排除 `.deleted` 等点开头容器目录）。
     # `.trash` 被上面的点号过滤挡掉了，不显式追加的话所有者永远看不到、也还原不了。
-    if is_team_fs_path(target_path) and _same_path(os.path.dirname(target_path), get_team_root()):
+    if (
+        is_team_fs_path(target_path)
+        and _same_path(os.path.dirname(target_path), get_team_root())
+        and not os.path.basename(os.path.normpath(target_path)).startswith(".")
+    ):
         team_ctx = _team_trash_context(target_path, user_info)
         if team_ctx:
             _, entry_acl = team_ctx
@@ -607,7 +654,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                             is_public=False,
                             readonly=False,
                             my_permission="write" if entry_acl.get("owner") else None,
-                            is_empty=_dir_is_empty(trash_path),
+                            is_empty=_dir_is_empty(trash_path, user_info),
                         )
                     )
                 except OSError:
@@ -639,7 +686,7 @@ def _list_virtual_root_entries(user_info: Dict[str, Any]) -> List[FileItem]:
                     is_user_workspace=is_user_ws,
                     is_public=is_pub,
                     readonly=not is_writable,
-                    is_empty=_dir_is_empty(root),
+                    is_empty=_dir_is_empty(root, user_info),
                 )
             )
         except OSError:
@@ -707,7 +754,7 @@ def _list_public_root_entries(
                     is_public=True,
                     # 公共根不提供上传/新建入口；普通用户无写权限，管理员进入子目录后可维护。
                     readonly=True,
-                    is_empty=_dir_is_empty(root),
+                    is_empty=_dir_is_empty(root, user_info),
                 )
             )
         except OSError:
@@ -858,6 +905,7 @@ async def list_files(
     # 空 path 的默认语义（授权根汇总）保持不变——文件选择器、保存对话框、聊天抽屉都在用。
     # `ref=pub` 是同一个视图的 ref 入口（解析结果就是 data 根，故用 is_fs_virtual_root 判）。
     if (prefer == "public_root" or public_ref_requested) and is_fs_virtual_root(path, base_dir):
+        public_items = await run_in_threadpool(_list_public_root_entries, user_info)
         return StandardResponse(data=FileListResponse(
             current_path=base_dir,
             current_ref=REF_PUBLIC,
@@ -865,7 +913,7 @@ async def list_files(
             parent_ref=None,
             is_root=True,
             scope="admin_all" if is_fs_admin(user_info) else "user_scoped",
-            items=_list_public_root_entries(user_info),
+            items=public_items,
             writable=False,
             user_workspace_root=_user_workspace_root_for_response(user_info),
             is_virtual_root=True,
@@ -910,6 +958,7 @@ async def list_files(
                 )
 
     if is_fs_virtual_root(path, base_dir) and not is_fs_admin(user_info):
+        virtual_items = await run_in_threadpool(_list_virtual_root_entries, user_info)
         return StandardResponse(data=FileListResponse(
             current_path=base_dir,
             current_ref=None,
@@ -917,7 +966,7 @@ async def list_files(
             parent_ref=None,
             is_root=True,
             scope="user_scoped",
-            items=_list_virtual_root_entries(user_info),
+            items=virtual_items,
             writable=False,
             user_workspace_root=_user_workspace_root_for_response(user_info),
             is_virtual_root=True,
@@ -962,6 +1011,7 @@ async def list_files(
         or await _team_space_ref_for_path(db, parent_path)
     ) if parent_path else None
 
+    dir_items = await run_in_threadpool(_list_directory_entries, target_path, user_info)
     return StandardResponse(data=FileListResponse(
         current_path=target_path,
         current_ref=current_ref,
@@ -969,7 +1019,7 @@ async def list_files(
         parent_ref=parent_ref,
         is_root=is_root,
         scope=scope,
-        items=_list_directory_entries(target_path, user_info),
+        items=dir_items,
         writable=is_path_writable(target_path, user_info) and not _is_any_trash_path(target_path, user_info) and not (is_fs_admin(user_info) and _same_path(target_path, get_base_dir())),
         user_workspace_root=_user_workspace_root_for_response(user_info),
         is_virtual_root=False,
@@ -1312,12 +1362,15 @@ def _assert_workspace_symlink_contained(path: str) -> None:
         return
     logical = os.path.normpath(path)
     workspaces_root = _workspaces_root_realpath()
+    team_root = canonical_fs_path(get_team_root())
+    logical_parent_real = os.path.realpath(os.path.dirname(logical) or logical)
+    # 绝不能调用会解引用叶节点软链的 `is_team_fs_path(logical)`：指向 data/ 外部的软链
+    # 经 realpath 后必然不在 team_root 内，调它会恒返 False 从而 100% 跳过防护。
     in_user_scope = (
         logical.startswith(workspaces_root + os.sep)
-        or os.path.realpath(os.path.dirname(logical) or logical).startswith(
-            workspaces_root + os.sep
-        )
-        or is_team_fs_path(logical)
+        or logical_parent_real.startswith(workspaces_root + os.sep)
+        or logical.startswith(team_root + os.sep)
+        or logical_parent_real.startswith(team_root + os.sep)
     )
     if not in_user_scope:
         return
@@ -1444,7 +1497,7 @@ async def write_file(
         from app.utils.fs_versions import VersionsPathError, backup_team_file_before_overwrite
 
         try:
-            backup_team_file_before_overwrite(writable_path)
+            await run_in_threadpool(backup_team_file_before_overwrite, writable_path)
         except VersionsPathError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except OSError as exc:
@@ -1453,10 +1506,13 @@ async def write_file(
                 detail=f"无法保留覆盖前的历史副本，已放弃本次写入: {exc}",
             ) from exc
 
-    try:
+    def _write_text_sync() -> os.stat_result:
         with open(writable_path, "w", encoding="utf-8", newline="") as handle:
             handle.write(body.content)
-        stat = os.stat(writable_path)
+        return os.stat(writable_path)
+
+    try:
+        stat = await run_in_threadpool(_write_text_sync)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"写入文件失败: {exc}") from exc
 
@@ -1515,7 +1571,12 @@ async def copy_to_team_space(
         raise HTTPException(status_code=403, detail="当前账号没有私有工作区。")
     private_norm = canonical_fs_path(private_root)
     source_norm = canonical_fs_path(source)
-    if source_norm != private_norm and not source_norm.startswith(private_norm + os.sep):
+    if source_norm == private_norm:
+        raise HTTPException(
+            status_code=403,
+            detail="不能整棵复制本人工作区根目录，请选择具体文件或子目录。",
+        )
+    if not source_norm.startswith(private_norm + os.sep):
         raise HTTPException(
             status_code=403,
             detail="只能把本人工作区内的文件复制到团队空间；公共目录或他人目录请先复制到我的目录。",
@@ -1542,14 +1603,30 @@ async def copy_to_team_space(
     if is_versions_path(target_dir) or _is_any_trash_path(target_dir, user_info):
         raise HTTPException(status_code=403, detail="不能复制到团队空间的回收站或历史副本目录。")
 
-    source_name = os.path.basename(source_norm)
+    raw_source_name = os.path.basename(source_norm)
+    source_name = sanitize_upload_storage_name(raw_source_name)
     _assert_not_reserved_team_entry_name(target_dir, source_name)
+    # 目标子落点也必须可写：防止目标路径命中团队空间里预配置的只读收窄子目录
+    planned_dest = os.path.normpath(os.path.join(target_dir, source_name))
+    if not is_fs_admin(user_info) and team_path_permission(planned_dest, user_info) != "write":
+        raise HTTPException(
+            status_code=403, detail="目标路径在团队空间内无写权限（只读收窄或未授权）。"
+        )
     is_dir = os.path.isdir(source_norm)
     max_bytes = _workspace_upload_max_bytes()
 
     def _copy_entry_sync() -> tuple[str, int, int]:
         """复制文件或目录；返回 (目标路径, 文件数, 字节数)。"""
+        existing_target_files = _count_files_for_limit(target_dir)
         if not is_dir:
+            if existing_target_files + 1 > MAX_FILES_PER_DIRECTORY:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"目标目录文件数已达上限（{MAX_FILES_PER_DIRECTORY} 个），"
+                        "请先清理不再需要的文件后再复制。"
+                    ),
+                )
             size = os.path.getsize(source_norm)
             if size > max_bytes:
                 raise HTTPException(
@@ -1572,18 +1649,18 @@ async def copy_to_team_space(
                     pass
                 raise
 
-        # 目录：整棵新建。目标已有同名项就拒绝——静默合并会让「复制」变成不可预期的覆盖。
+        # 目录：整棵新建。目标已有同名项（含悬空软链）就拒绝——静默合并会让「复制」变成不可预期的覆盖。
         destination = os.path.join(target_dir, source_name)
-        if os.path.exists(destination):
+        if os.path.lexists(destination):
             raise HTTPException(
                 status_code=409,
                 detail=f"目标目录已存在同名「{source_name}」，请先改名或换一个目标目录。",
             )
         total_files = count_files_under(source_norm, stop_above=MAX_FILES_PER_DIRECTORY)
-        if total_files > MAX_FILES_PER_DIRECTORY:
+        if existing_target_files + total_files > MAX_FILES_PER_DIRECTORY:
             raise HTTPException(
                 status_code=413,
-                detail=f"源目录文件数超过 {MAX_FILES_PER_DIRECTORY} 个上限，请分批复制。",
+                detail=f"复制后目标目录文件数将超过 {MAX_FILES_PER_DIRECTORY} 个上限，请分批复制。",
             )
         os.makedirs(destination, exist_ok=False)
         copied = 0
@@ -1601,6 +1678,11 @@ async def copy_to_team_space(
                 ]
                 relative = os.path.relpath(root, source_norm)
                 target_root = destination if relative == "." else os.path.join(destination, relative)
+                if not is_fs_admin(user_info) and team_path_permission(target_root, user_info) != "write":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="目标子路径在团队空间内无写权限（只读收窄或未授权）。",
+                    )
                 os.makedirs(target_root, exist_ok=True)
                 for name in files:
                     if name.startswith("."):
@@ -1613,6 +1695,13 @@ async def copy_to_team_space(
                         continue
                     if not os.path.isfile(src_file):
                         continue
+                    clean_child_name = sanitize_upload_storage_name(name)
+                    ext = os.path.splitext(clean_child_name)[1].lower()
+                    if ext in FORBIDDEN_COPY_EXTENSIONS:
+                        raise HTTPException(
+                            status_code=403,
+                            detail=f"目录中包含禁止复制的文件类型: {ext}（{name}）",
+                        )
                     if copied_bytes + os.path.getsize(src_file) > max_bytes:
                         raise HTTPException(
                             status_code=413,
@@ -1710,7 +1799,7 @@ async def list_file_versions(
     from app.utils.fs_versions import list_file_versions as _list
 
     normalized = _require_team_version_target(path, user_info, need_write=False)
-    raw = _list(normalized)
+    raw = await run_in_threadpool(_list, normalized)
     versions = [
         VersionItem(
             version_id=str(item["version_id"]),
@@ -1832,27 +1921,29 @@ async def create_fs_entry(
         body.parent_ref, body.parent_path, user_info, db
     )
     parent_path = assert_path_allowed(parent_input, user_info)
-    if is_fs_admin(user_info):
-        parent_writable = parent_path
-    else:
-        parent_writable = assert_path_writable(parent_path, user_info)
+    parent_writable = assert_path_writable(parent_path, user_info)
     if not os.path.isdir(parent_writable):
         raise HTTPException(status_code=400, detail="目标路径不是目录。")
     if _is_any_trash_path(parent_writable, user_info):
         raise HTTPException(status_code=403, detail="不能在回收站内新建文件或文件夹。")
 
     name = _validate_new_entry_basename(body.name)
+    if (
+        body.kind == "dir"
+        and _is_user_workspace_root_dir(parent_writable)
+        and name in HIDDEN_PRIVATE_ROOT_DIR_NAMES
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"「{name}」是沙箱内部保留目录名，创建后无法在文件浏览器中展示，请更换名称。",
+        )
+    _assert_not_reserved_team_entry_name(parent_writable, name)
     target = os.path.normpath(os.path.join(parent_writable, name))
-    # `.versions` 既不能当父目录，也不能作为新建条目的落点（管理员分支不会走下面的
-    # `assert_path_writable`，所以这里显式拦一次）。
+    # `.versions` 既不能当父目录，也不能作为新建条目的落点。
     _assert_not_team_versions_path(parent_writable)
     _assert_not_team_versions_path(target)
-    # Validate the final resolved target as well as the parent. This blocks a
-    # dangling or existing symlink inside the workspace from redirecting a
-    # create/write operation outside the user's private workspace.
-    # Admin 跳过私有目录的限制，但仍需确保在 data 根目录内。
-    if not is_fs_admin(user_info):
-        assert_path_writable(os.path.realpath(target), user_info)
+    # 校验解引用后的最终落点同样可写（拦截悬空/既有软链及团队空间预配只读子目录）。
+    assert_path_writable(os.path.realpath(target), user_info)
     if os.path.lexists(target):
         raise HTTPException(status_code=409, detail="同名文件或目录已存在。")
 
@@ -1878,7 +1969,8 @@ async def create_fs_entry(
             encoded = body.content.encode("utf-8")
             if len(encoded) > MAX_WRITE_BYTES:
                 raise HTTPException(status_code=400, detail="文件内容过大，超过写入上限。")
-            with open(target, "w", encoding="utf-8", newline="") as handle:
+            # 使用排他创建模式 "x"：消除 lexists 与 open 之间因 await 产生的 TOCTOU 静默覆盖
+            with open(target, "x", encoding="utf-8", newline="") as handle:
                 handle.write(body.content)
         stat = os.stat(target)
     except HTTPException:
@@ -1937,11 +2029,40 @@ def _is_path_within(child: str, parent: str) -> bool:
         return False
 
 
+def _make_write_guard(user_info: Dict[str, Any]):
+    """构造「该落点能否写入」回调，供文件夹上传与压缩包解压**逐条**校验。
+
+    为什么需要：`upload` / `extract` 入口只校验了**父目录**可写。团队空间支持「空间根
+    `write` + 深层子目录 `read` 收窄」，此时父目录通过、子目录只读——沿途不复验，
+    一次 `relative_path=archive/sub` 的上传或一个含 `archive/injected.txt` 的压缩包
+    就能把文件写进只读子目录，整片收窄策略形同虚设。
+    """
+
+    def _can_write(landing: str) -> bool:
+        try:
+            real_landing = os.path.realpath(landing)
+            if not is_team_fs_path(real_landing):
+                # 非团队路径不在这里逐条判：入口的 `assert_path_writable(父目录)` 已经覆盖，
+                # 私有工作区也没有「深层只读收窄」这回事。若在这里重复判一次，
+                # 无 `role`/`user_id` 的场景（脚本、单测、部分服务间调用）会因为解析不出
+                # 私有根而被误判成不可写，把一个加固措施变成误伤（review P0 复核）。
+                return True
+            # 团队路径必须逐层判定：`is_path_writable` 走快照 ACL
+            # （`team_path_permission == "write"`，根 write + 深层 read 收窄在这里生效）。
+            return is_path_writable(real_landing, user_info)
+        except Exception:
+            logger.debug("[fs] 落点写权限判定异常，按不可写处理: %s", landing, exc_info=True)
+            return False
+
+    return _can_write
+
+
 def _resolve_upload_target_dir(
     parent: str,
     relative_path: Optional[str],
     *,
     reserved_top_names: frozenset[str] = frozenset(),
+    can_write_path: Optional[Any] = None,
 ) -> tuple[str, List[str]]:
     """把「文件夹上传」的相对**目录**解析成落盘目录，并逐级创建缺失目录。
 
@@ -2001,12 +2122,19 @@ def _resolve_upload_target_dir(
         for seg in parts:
             current = os.path.join(current, seg)
             if os.path.lexists(current):
+                # 「同名文件/软链」先报：这条提示对用户最可行动（换个名字或删掉旧项）。
+                # 软链无论指向哪里都不跟随，所以不必先跑写权限判定（那会把它误报成 403）。
                 if os.path.islink(current) or not os.path.isdir(current):
                     raise HTTPException(
                         status_code=409,
                         detail=f"目标路径已存在同名文件或软链，无法写入：{seg}",
                     )
-            else:
+            if can_write_path is not None and not can_write_path(current):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"目标子目录无写入权限（只读收窄或未授权）：{seg}",
+                )
+            if not os.path.lexists(current):
                 os.makedirs(current, mode=0o700, exist_ok=True)
                 created.append(current)
             if not _is_path_within(current, parent_real):
@@ -2087,25 +2215,91 @@ def _assert_not_reserved_team_entry_name(parent: str, name: str | None) -> None:
         )
 
 
+async def _assert_team_entry_mutable(
+    source: str,
+    user_info: Dict[str, Any],
+    db: AsyncSession,
+    *,
+    is_dir: bool,
+) -> None:
+    """团队条目的删除/改名/移动前的**双向**边界检查（review H2）。
+
+    - 向上：只对某个子目录有 `write` 时，不该能在只读/无权的父目录里改名、删除或搬走
+      授权根目录——那会连带改写其他成员的 `FsShareGrant`；
+    - 向下：父目录可写也不代表能整棵删掉其中「只读收窄」的子目录——那会把别人的只读
+      可见性一起抹掉（授权随条目被摘除）。
+
+    管理员与空间所有者不受目录授权限制，直接放行。
+    """
+    if is_fs_admin(user_info) or not is_team_fs_path(source):
+        return
+
+    parent = os.path.dirname(os.path.normpath(source))
+    team_root = canonical_fs_path(get_team_root())
+    if parent and os.path.normpath(parent) != team_root and is_team_fs_path(parent):
+        if team_path_permission(parent, user_info) != "write":
+            # 例外：**精确授权到这一条**的成员可以操作它自己（改名/删除/同空间移动）。
+            # 授权粒度支持「直接把某个文件/某个子目录 write 给某人」，此时父目录对他是
+            # 只读是正常形态；而搬动这一条只会摘/迁它自己的授权行，不会牵连父目录上
+            # 别人的授权（删除走 `rel_path` 精确匹配暂存，改名/移动走整棵迁移）。
+            # 没有这个例外，被精确授权的 write 会被「向上」检查吃掉，连自己的文件都删不掉。
+            if team_path_permission(source, user_info) != "write":
+                raise HTTPException(
+                    status_code=403,
+                    detail="无权在该目录的上级目录中执行此操作（上级目录只读或未授权）。",
+                )
+
+    if not is_dir:
+        return
+    scope = await _resolve_team_grant_scope(db, source, user_info)
+    if not scope:
+        return
+    space_id, rel, owner_user_id = scope
+    if not rel:
+        return
+    try:
+        my_uid = int(user_info.get("user_id") or user_info.get("id") or 0)
+    except (TypeError, ValueError):
+        my_uid = 0
+    if my_uid and int(owner_user_id) == my_uid:
+        return
+
+    escaped = rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    readonly_rows = (
+        await db.execute(
+            select(FsShareGrant.rel_path)
+            .where(
+                FsShareGrant.space_id == space_id,
+                FsShareGrant.rel_path.like(f"{escaped}/%", escape="\\"),
+                FsShareGrant.permission != "write",
+            )
+            .limit(1)
+        )
+    ).all()
+    if readonly_rows:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "该目录下存在只读授权的子目录，整棵删除/移动会一并撤销这些授权；"
+                "请先让空间所有者或管理员调整授权。"
+            ),
+        )
+
+
 def _resolve_writable_dir_path(path: str, user_info: Dict[str, Any]) -> str:
     """解析目标容器目录的可写真实路径（upload / extract / move target_dir 专用）。
 
     必须经 realpath 完全解引用并校验真实目录可写：绝不允许工作区内的目录符号链接
-    把写入/解压/移动重定向到安全根目录或其他用户目录之外。
+    把写入/解压/移动重定向到安全根目录或其他用户目录之外（管理员同样必须落于 data 根内）。
     """
-    # `.versions` 先判：判定层（`is_path_allowed`）对历史副本目录同样返回 False，
-    # 但只给统一的「无权访问该路径」，用户看不出是自己点进了历史副本。
-    # 放在 assert_path_allowed 之前，才保得住这条可行动的提示。
     _assert_not_team_versions_path(path)
     safe_path = assert_path_allowed(path, user_info)
     _assert_not_team_versions_path(safe_path)
-    if is_fs_admin(user_info):
-        return safe_path
     return assert_path_writable(safe_path, user_info)
 
 
 def _resolve_writable_entry_path(path: str, user_info: Dict[str, Any]) -> str:
-    """解析待删/改/移源条目的可写路径。admin 可操作全部授权目录，普通用户仅限私有目录。
+    """解析待删/改/移源条目的可写路径。admin 可操作 data 根内目录，普通用户仅限本人私有/团队可写目录。
 
     若源条目本身是符号链接（含悬空软链），只校验其所在父目录的写权限并返回链接本身路径，
     避免 `realpath` 解引用导致悬空软链报 404 或误删链接指向的目标。
@@ -2116,16 +2310,12 @@ def _resolve_writable_entry_path(path: str, user_info: Dict[str, Any]) -> str:
         parent_dir = os.path.dirname(raw_candidate)
         safe_parent = assert_path_allowed(parent_dir, user_info)
         _assert_not_team_versions_path(safe_parent)
-        if not is_fs_admin(user_info):
-            safe_parent = assert_path_writable(safe_parent, user_info)
+        safe_parent = assert_path_writable(safe_parent, user_info)
         return os.path.normpath(os.path.join(safe_parent, os.path.basename(raw_candidate)))
 
-    # 同上：`.versions` 的专属提示必须先于判定层的统一 403
     _assert_not_team_versions_path(path)
     safe_path = assert_path_allowed(path, user_info)
     _assert_not_team_versions_path(safe_path)
-    if is_fs_admin(user_info):
-        return safe_path
     return assert_path_writable(safe_path, user_info)
 
 
@@ -2138,16 +2328,12 @@ def _parse_trashed_entry_name(trashed_name: str) -> str:
 
 def _resolve_restore_target_path(restore_dir: str, original_name: str) -> str:
     target = os.path.normpath(os.path.join(restore_dir, original_name))
-    if not os.path.exists(target):
+    if not os.path.lexists(target):
         return target
-    base, ext = os.path.splitext(original_name)
     for index in range(1, 100):
-        if ext:
-            candidate_name = f"{base}_restored{index}{ext}"
-        else:
-            candidate_name = f"{original_name}_restored{index}"
+        candidate_name = truncate_filename_utf8(original_name, suffix=f"_restored{index}")
         candidate = os.path.normpath(os.path.join(restore_dir, candidate_name))
-        if not os.path.exists(candidate):
+        if not os.path.lexists(candidate):
             return candidate
     raise HTTPException(status_code=409, detail="恢复失败：目标位置存在过多同名文件。")
 
@@ -2177,7 +2363,14 @@ def _load_trash_meta(trash_dir: str) -> Dict[str, Dict[str, Any]]:
         return {}
 
 
-def _save_trash_meta(trash_dir: str, meta: Dict[str, Dict[str, Any]]) -> None:
+def _save_trash_meta(trash_dir: str, meta: Dict[str, Dict[str, Any]]) -> bool:
+    """写入回收站元数据，返回是否成功。
+
+    必须把失败告诉调用方：团队子树删除时，这条记录里带着**从库里摘下来的授权行**
+    （`share_grants`）。写失败却当成功继续删授权，`.trash_meta.json` 里就没有副本，
+    `restore-entry` 再也插不回来 —— 磁盘满/目录不可写时会不可恢复地丢权限数据
+    （review P0 复核）。
+    """
     meta_path = _trash_meta_path(trash_dir)
     tmp_path = f"{meta_path}.{uuid.uuid4().hex[:6]}.tmp"
     try:
@@ -2185,23 +2378,36 @@ def _save_trash_meta(trash_dir: str, meta: Dict[str, Dict[str, Any]]) -> None:
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(meta, handle, ensure_ascii=False)
         os.replace(tmp_path, meta_path)
+        return True
     except OSError:
+        logger.warning("[fs] 回收站元数据写入失败: %s", meta_path, exc_info=True)
         try:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
         except OSError:
             pass
+        return False
 
 
-def _record_trash_meta(trash_dir: str, trashed_name: str, original_dir: str, original_name: str) -> None:
+def _record_trash_meta(
+    trash_dir: str,
+    trashed_name: str,
+    original_dir: str,
+    original_name: str,
+    *,
+    extra: Optional[Dict[str, Any]] = None,
+) -> bool:
     with _trash_meta_lock:
         meta = _load_trash_meta(trash_dir)
-        meta[trashed_name] = {
+        record: Dict[str, Any] = {
             "original_dir": os.path.normpath(original_dir),
             "original_name": original_name,
             "deleted_at": time.time(),
         }
-        _save_trash_meta(trash_dir, meta)
+        if extra:
+            record.update(extra)
+        meta[trashed_name] = record
+        return _save_trash_meta(trash_dir, meta)
 
 
 def _peek_trash_meta(trash_dir: str, trashed_name: str) -> Optional[Dict[str, Any]]:
@@ -2531,6 +2737,12 @@ async def _migrate_team_grants_for_path_change(
     同时命中两层：`rel_path = old_rel`（被改名条目本身，含单文件授权）与
     `rel_path LIKE old_rel/%`（其子树）。
     """
+    # 与 `PUT /grants` 并发时必须串行：`replace_grants` 会锁空间行再「删旧插新」，
+    # 这里若不拿同一把行锁，改名/移动与改授权交错时，新授权会落在**旧路径**上，
+    # 而目录已经到了新位置——成员当场静默失去访问（review P2#3）。
+    await db.execute(
+        select(FsShareSpace.id).where(FsShareSpace.id == space_id).with_for_update()
+    )
     escaped = (
         old_rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     )
@@ -2560,6 +2772,74 @@ async def _migrate_team_grants_for_path_change(
     return affected_user_ids
 
 
+async def _restore_parked_grants(
+    db: AsyncSession,
+    space_id: str,
+    old_rel: str,
+    new_rel: str,
+    parked: Any,
+) -> set[int]:
+    """把随条目一起删除的目录级授权按**新路径**重新插回（rename/restore 共用）。
+
+    删除目录时如果只把文件搬进回收站、授权行留在生效表：
+    ① 任何人新建同名目录会立刻继承这些授权（权限借尸还魂）；
+    ② 还原到 `xxx_restored1` 这类新名字后，授权仍指向旧路径，成员静默失去访问。
+    所以删除时把子树授权摘出来暂存进回收站元数据，还原时按新前缀重写回来。
+    """
+    if not parked or not space_id:
+        return set()
+    old_prefix = str(old_rel or "").strip("/")
+    new_prefix = str(new_rel or "").strip("/")
+    affected: set[int] = set()
+    for item in parked:
+        if not isinstance(item, dict):
+            continue
+        rel = str(item.get("rel_path") or "").strip("/")
+        if old_prefix:
+            if rel == old_prefix:
+                target_rel = new_prefix
+            elif rel.startswith(old_prefix + "/"):
+                target_rel = f"{new_prefix}{rel[len(old_prefix):]}"
+            else:
+                continue
+        else:
+            # 授权就挂在被删条目本身（旧前缀为空）时不可能是「子树」形态，直接跳过
+            continue
+        target_type = str(item.get("target_type") or "")
+        try:
+            target_id = int(item.get("target_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not target_type or target_id <= 0:
+            continue
+        exists = (
+            await db.execute(
+                select(FsShareGrant.id).where(
+                    FsShareGrant.space_id == space_id,
+                    FsShareGrant.rel_path == target_rel,
+                    FsShareGrant.target_type == target_type,
+                    FsShareGrant.target_id == target_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if exists:
+            continue
+        db.add(
+            FsShareGrant(
+                space_id=space_id,
+                rel_path=target_rel,
+                target_type=target_type,
+                target_id=target_id,
+                permission=str(item.get("permission") or "read"),
+                include_children=bool(item.get("include_children")),
+                created_by=item.get("created_by"),
+            )
+        )
+        if target_type == TARGET_USER:
+            affected.add(target_id)
+    return affected
+
+
 @router.post(
     "/rename-entry",
     response_model=StandardResponse[FileRenameResponse],
@@ -2578,15 +2858,55 @@ async def rename_fs_entry(
     target = os.path.normpath(os.path.join(os.path.dirname(source), new_name))
     if os.path.lexists(target):
         raise HTTPException(status_code=409, detail="目标名称已存在。")
+    # 私有工作区根的沙箱内部目录名不能经「改名」造出来：建完即隐身，用户既看不到也删不掉。
+    if (
+        new_name in HIDDEN_PRIVATE_ROOT_DIR_NAMES
+        and _is_user_workspace_root_dir(os.path.dirname(source))
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"「{new_name}」是沙箱内部保留目录名，创建后无法在文件浏览器中展示，请更换名称。",
+        )
 
     # 改名之前取授权范围：团队空间内的目录/文件改名要同步迁移授权路径（见下）。
     team_scope = await _resolve_team_grant_scope(db, source, user_info)
+    is_dir_entry = os.path.isdir(source) and not os.path.islink(source)
+    await _assert_team_entry_mutable(source, user_info, db, is_dir=is_dir_entry)
+
+    from app.utils.fs_versions import relocate_team_versions, rollback_relocated_versions
 
     try:
-        os.rename(source, target)
+        # 排他落位：`lexists` 与真正的改名之间不能留下「覆盖同名条目」的窗口（review H6）。
+        await run_in_threadpool(
+            _move_entry_exclusive_sync, source, os.path.dirname(source), new_name
+        )
         stat = os.lstat(target) if os.path.islink(target) else os.stat(target)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail="目标名称已存在。") from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"重命名失败: {exc}") from exc
+
+    # 历史副本跟着条目一起改名：`.versions` 是按相对路径镜像的，不迁移的话
+    # ① 改名后历史版本凭空消失（磁盘孤儿）；② 新名字上重建同名文件即可读到旧历史。
+    moved_versions: list[tuple[str, str]] = []
+    try:
+        moved_versions = await run_in_threadpool(
+            relocate_team_versions, source, target, is_dir=is_dir_entry
+        )
+    except OSError as exc:
+        try:
+            os.rename(target, source)
+        except OSError:
+            logger.warning(
+                "[fs] 历史副本迁移失败后的改名回退也失败，请人工处理: %s -> %s",
+                target,
+                source,
+                exc_info=True,
+            )
+        raise HTTPException(
+            status_code=500,
+            detail=f"重命名失败：历史版本同步失败，已回退本次改名: {exc}",
+        ) from exc
 
     if team_scope:
         space_id, old_rel, owner_user_id = team_scope
@@ -2608,11 +2928,15 @@ async def rename_fs_entry(
                     logger.warning(
                         "[fs] 重命名回退失败，请人工处理: %s -> %s", target, source, exc_info=True
                     )
+                await run_in_threadpool(rollback_relocated_versions, moved_versions)
                 raise HTTPException(
                     status_code=500,
                     detail=f"重命名失败：目录授权路径同步失败，已回退本次改名: {exc}",
                 ) from exc
-            await invalidate_acl_snapshot(affected | {owner_user_id})
+            # 仅当真的搬动了授权行时才换代版本号：团队空间里绝大多数改名/移动都没挂授权，
+            # 无条件 INCR 会让所有用户的 ACL 快照集体失效（缓存放大，见 review P3#8）。
+            if affected:
+                await invalidate_acl_snapshot(affected | {owner_user_id})
 
     return StandardResponse(
         data=FileRenameResponse(
@@ -2695,14 +3019,177 @@ async def delete_fs_entry(
 
     basename = os.path.basename(source)
     original_dir = os.path.dirname(source)
+    is_dir_entry = os.path.isdir(source) and not os.path.islink(source)
+    await _assert_team_entry_mutable(source, user_info, db, is_dir=is_dir_entry)
     trash_dir = _trash_dir_for(user_info, source_path=source)
-    trashed_name = f"{int(time.time())}_{uuid.uuid4().hex[:8]}_{basename}"
+    # 回收站名要拼「时间戳_UUID_原名」，原文件名本身可能已接近 255 字节：
+    # 必须按 UTF-8 字节截断 stem，否则合法长文件名会「建得出、删不掉」（ENAMETOOLONG → 500）。
+    trashed_name = truncate_filename_utf8(
+        basename, prefix=f"{int(time.time())}_{uuid.uuid4().hex[:8]}_"
+    )
     trashed_path = os.path.normpath(os.path.join(trash_dir, trashed_name))
+
+    # 团队空间：把被删子树上的目录级授权摘出来暂存。留在生效表里的话，
+    # 新建同名目录会直接继承这些授权（权限借尸还魂），还原到新名字后成员又会静默失去访问。
+    team_scope = await _resolve_team_grant_scope(db, source, user_info)
+    parked_grants: List[Dict[str, Any]] = []
+    parked_condition = None
+    if team_scope and team_scope[1]:
+        space_id, old_rel, _owner_user_id = team_scope
+        # 先锁空间行再读授权：读 → 暂存 → 搬文件 → `DELETE` 这一段若与
+        # `PUT /grants` 交叉，会丢掉刚写入的新授权，或留下一批指向已删路径的孤儿行
+        # （正是「借尸还魂」要堵的洞）。`_migrate_team_grants_for_path_change` 已有
+        # `with_for_update`，这里此前漏了（review P1 复核）。
+        await db.execute(
+            select(FsShareSpace.id).where(FsShareSpace.id == space_id).with_for_update()
+        )
+        escaped_rel = (
+            old_rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        parked_condition = or_(
+            FsShareGrant.rel_path == old_rel,
+            FsShareGrant.rel_path.like(f"{escaped_rel}/%", escape="\\"),
+        )
+        grant_rows = (
+            await db.execute(
+                select(FsShareGrant).where(
+                    FsShareGrant.space_id == space_id,
+                    parked_condition,
+                )
+            )
+        ).scalars().all()
+        parked_grants = [
+            {
+                "target_type": row.target_type,
+                "target_id": int(row.target_id),
+                "rel_path": row.rel_path,
+                "permission": row.permission,
+                "include_children": bool(row.include_children),
+                "created_by": row.created_by,
+            }
+            for row in grant_rows
+        ]
+
+    from app.utils.fs_versions import (
+        archive_versions_for_trash,
+        restore_versions_from_trash,
+    )
+
+    # 团队空间：历史副本必须随条目一起隔离进回收站。留在 `.versions` 里的话，
+    # 任何对该目录有写权限的成员新建同名文件即可读到/回滚被删除的机密正文（review C5）。
+    try:
+        archived_versions = await run_in_threadpool(
+            archive_versions_for_trash,
+            source,
+            trash_dir,
+            trashed_name,
+            is_dir=is_dir_entry,
+        )
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500, detail=f"删除失败：历史版本隔离失败: {exc}"
+        ) from exc
     try:
         await run_in_threadpool(shutil.move, source, trashed_path)
-        await run_in_threadpool(_record_trash_meta, trash_dir, trashed_name, original_dir, basename)
+        meta_written = await run_in_threadpool(
+            _record_trash_meta,
+            trash_dir,
+            trashed_name,
+            original_dir,
+            basename,
+            extra=(
+                {
+                    "share_grants": parked_grants,
+                    "share_space_id": team_scope[0],
+                    "share_rel_path": team_scope[1],
+                }
+                if parked_grants and team_scope
+                else None
+            ),
+        )
     except OSError as exc:
+        # 条目没删成功就把刚隔离的历史副本放回原处，避免「文件还在、历史却没了」。
+        if archived_versions:
+            await run_in_threadpool(
+                restore_versions_from_trash,
+                trash_dir,
+                trashed_name,
+                source,
+                is_dir=is_dir_entry,
+                original_name=basename,
+            )
         raise HTTPException(status_code=500, detail=f"删除失败: {exc}") from exc
+
+    if not meta_written and parked_grants and team_scope:
+        # 回收站元数据没落盘：授权行的唯一暂存副本就在这条记录里。此时若继续删库里的
+        # `FsShareGrant`，restore-entry 将再也插不回来（.trash_meta.json 里没有副本），
+        # 属于不可恢复的权限数据丢失（review P0 复核）。整笔回滚：条目搬回、历史复位、
+        # 授权一行都不动。
+        try:
+            await run_in_threadpool(shutil.move, trashed_path, source)
+            if archived_versions:
+                await run_in_threadpool(
+                    restore_versions_from_trash,
+                    trash_dir,
+                    trashed_name,
+                    source,
+                    is_dir=is_dir_entry,
+                    original_name=basename,
+                )
+        except OSError:
+            logger.error(
+                "[fs] 回收站元数据写入失败后回滚条目也失败: %s -> %s", trashed_path, source,
+                exc_info=True,
+            )
+        raise HTTPException(
+            status_code=500,
+            detail="删除失败：回收站元数据写入失败，已回滚，授权未变更。请检查磁盘空间或回收站目录权限。",
+        )
+
+    if parked_grants and team_scope and parked_condition is not None:
+        space_id = team_scope[0]
+        try:
+            await db.execute(
+                sa_delete(FsShareGrant).where(
+                    FsShareGrant.space_id == space_id,
+                    parked_condition,
+                )
+            )
+            await db.commit()
+        except Exception as exc:  # noqa: BLE001 - DB 与文件系统必须同生共死
+            await db.rollback()
+            # 摘权失败就把条目从回收站搬回原位：宁可删除失败，也不能留下
+            # 「文件已消失、授权还挂在原路径」的半截状态（那是权限借尸还魂的入口）。
+            try:
+                await run_in_threadpool(shutil.move, trashed_path, source)
+            except OSError:
+                logger.warning(
+                    "[fs] 授权摘除失败后的删除回退失败，请人工处理: %s -> %s",
+                    trashed_path,
+                    source,
+                    exc_info=True,
+                )
+            if archived_versions:
+                await run_in_threadpool(
+                    restore_versions_from_trash,
+                    trash_dir,
+                    trashed_name,
+                    source,
+                    is_dir=is_dir_entry,
+                    original_name=basename,
+                )
+            await run_in_threadpool(_pop_trash_meta, trash_dir, trashed_name)
+            raise HTTPException(
+                status_code=500,
+                detail=f"删除失败：目录授权摘除失败，已回滚本次删除: {exc}",
+            ) from exc
+        affected_users = {
+            int(item["target_id"])
+            for item in parked_grants
+            if item.get("target_type") == TARGET_USER
+        }
+        if affected_users:
+            await invalidate_acl_snapshot(affected_users)
     _invalidate_usage_cache(source)
     return StandardResponse(
         data=FileDeleteResponse(path=source, trashed_path=trashed_path)
@@ -2763,15 +3250,73 @@ async def restore_fs_entry(
             restore_dir = candidate_dir
             restored_to_original_dir = True
 
+    is_dir_entry = os.path.isdir(source) and not os.path.islink(source)
     target = _resolve_restore_target_path(restore_dir, original_name)
+    # 恢复落点同样受保留名/历史副本目录约束：回收站元数据即使被改写，
+    # 也不能把条目录成 `.versions/...` 或团队保留目录而反过来污染历史与授权。
+    _assert_not_team_versions_path(target)
+    _assert_not_reserved_team_entry_name(restore_dir, os.path.basename(target))
     try:
-        await run_in_threadpool(shutil.move, source, target)
+        # 与移动共用排他落位：`lexists` 检查与 `shutil.move` 之间不能有覆盖窗口（review H6）。
+        await run_in_threadpool(
+            _move_entry_exclusive_sync, source, restore_dir, os.path.basename(target)
+        )
         stat = os.lstat(target) if os.path.islink(target) else os.stat(target)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail="恢复失败：目标位置已存在同名条目。") from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"恢复失败: {exc}") from exc
     if is_direct_trash_child:
+        # 历史副本随条目一起回迁（删除时被隔离进 `.versions_archive/<trashed_name>`）
+        from app.utils.fs_versions import restore_versions_from_trash
+
+        try:
+            await run_in_threadpool(
+                restore_versions_from_trash,
+                trash_root,
+                trashed_basename,
+                target,
+                is_dir=is_dir_entry,
+                original_name=original_name,
+            )
+        except OSError:
+            logger.warning(
+                "[fs] 历史版本回迁失败（条目已还原，历史留在回收站归档区）: %s", target, exc_info=True
+            )
+        # 随条目一起删除的目录级授权：按**还原后的新路径**插回（目录名可能已带 _restoredN）
+        parked_grants = (meta or {}).get("share_grants")
+        grants_restored = True
+        if parked_grants:
+            try:
+                new_scope = await _resolve_team_grant_scope(db, target, user_info)
+                if new_scope:
+                    affected = await _restore_parked_grants(
+                        db,
+                        new_scope[0],
+                        str((meta or {}).get("share_rel_path") or ""),
+                        new_scope[1],
+                        parked_grants,
+                    )
+                    await db.commit()
+                    if affected:
+                        await invalidate_acl_snapshot(affected)
+            except Exception:
+                await db.rollback()
+                # 回填失败不能删 meta：`.trash_meta.json` 里那批 `share_grants` 是**唯一**
+                # 副本，删掉就把「可重试恢复」变成「只能人工重建授权」（review P1 复核）。
+                grants_restored = False
+                logger.warning(
+                    "[fs] 还原目录授权失败（条目已还原，授权暂存记录已保留，可重试）: %s",
+                    target,
+                    exc_info=True,
+                )
         # 搬移成功后再提交元数据删除：失败路径保留记录，用户重试仍能回到原目录
-        await run_in_threadpool(_pop_trash_meta, trash_root, trashed_basename)
+        if grants_restored:
+            await run_in_threadpool(_pop_trash_meta, trash_root, trashed_basename)
+        else:
+            logger.warning(
+                "[fs] 保留回收站元数据（含授权暂存）以便重试: %s", trashed_basename
+            )
     _invalidate_usage_cache(owner_root)
     return StandardResponse(
         data=FileRestoreResponse(
@@ -2802,6 +3347,12 @@ async def purge_fs_entry(
     try:
         await run_in_threadpool(_remove_path_sync, source)
         if os.path.normpath(os.path.dirname(source)) == trash_root:
+            from app.utils.fs_versions import purge_archived_versions
+
+            # 历史副本随条目一起彻底销毁：留着归档区里的副本等于「永久删除」没删干净。
+            await run_in_threadpool(
+                purge_archived_versions, trash_root, os.path.basename(source)
+            )
             await run_in_threadpool(_pop_trash_meta, trash_root, os.path.basename(source))
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"永久删除失败: {exc}") from exc
@@ -2825,6 +3376,11 @@ def _empty_trash_sync(trash_dir: str) -> int:
             continue
         deleted_count += 1
     _clear_trash_meta(trash_dir)
+    # `.versions_archive` 是点开头目录，上面的循环会跳过它；清空回收站必须显式销毁，
+    # 否则「已清空」的团队历史副本仍躺在回收站里（且能经 restore 残留逻辑回流）。
+    from app.utils.fs_versions import purge_archived_versions
+
+    purge_archived_versions(trash_dir)
     return deleted_count
 
 
@@ -2922,7 +3478,9 @@ async def copy_to_workspace(
             ),
         )
 
-    source_name = os.path.basename(source)
+    # 同样先清洗再判扩展名：磁盘上的公共文件可能叫 `"evil.php "`（尾随空格），
+    # 黑名单比对原串会被绕过，而落盘时会被 strip 成真正的 `.php`（review H3）。
+    source_name = sanitize_upload_storage_name(os.path.basename(source))
     ext = os.path.splitext(source_name)[1].lower()
     if ext in FORBIDDEN_COPY_EXTENSIONS:
         raise HTTPException(status_code=403, detail=f"禁止复制该类型文件: {ext}")
@@ -2992,17 +3550,21 @@ async def upload_to_workspace(
 
     # 扩展名与文件数校验都要**早于建目录**：403 / 413 是最常见的拒绝分支，
     # 先逐级 makedirs 再拒绝会让被拒的请求在工作区里凭空留下一个空文件夹。
-    ext = os.path.splitext(file.filename or "")[1].lower()
+    #
+    # 必须先清洗再判黑名单：`"shell.php "`（尾随空格）经 `splitext` 得到 `".php "` 可绕过
+    # 黑名单，而落盘时 `sanitize_upload_storage_name` 会 `.strip()` 成真正的 `shell.php`（review H3）。
+    requested_name = sanitize_upload_storage_name(file.filename)
+    ext = os.path.splitext(requested_name)[1].lower()
     if ext in FORBIDDEN_UPLOAD_EXTENSIONS:
         raise HTTPException(status_code=403, detail=f"禁止上传该类型文件: {ext}")
     # 团队目录里不能出现与保留目录**同名**的普通文件：`.versions` 一旦是个文件，
     # 该空间之后每一次覆盖写都会在 `os.makedirs(versions_root)` 上抛 FileExistsError
     # （fail-closed → 全部 500），而 `.versions` 又被 `_is_protected_root_entry` 保护、
     # 列表又因为点开头看不见，用户/manage 都删不掉，只能进机器 rm。
-    _assert_not_reserved_team_entry_name(parent, os.path.basename(file.filename or ""))
+    _assert_not_reserved_team_entry_name(parent, os.path.basename(requested_name))
 
     max_bytes = _workspace_upload_max_bytes()
-    original_name = os.path.basename(file.filename or "") or "upload"
+    original_name = requested_name or "upload"
 
     # 文件个数按「目录累计」判：单文件上传没有次数限制，不判累计就等于没有上限
     # （循环上传一万个小文件，体积上限一次都不会触发，但 inode 会被吃光）。
@@ -3024,12 +3586,25 @@ async def upload_to_workspace(
         HIDDEN_PRIVATE_ROOT_DIR_NAMES if _is_user_workspace_root_dir(parent) else frozenset()
     )
     # 建目录/realpath 是阻塞 IO，跟上方 _count_files_for_limit、下方 open_upload_storage_file 一样进线程池
+    # 逐级 + 最终落点都要过写权限：团队空间「深层只读收窄」只能靠这条拦截，
+    # 否则 `relative_path=archive/sub` 就能把文件写进只读子目录（见 review C2）。
+    write_guard = _make_write_guard(user_info)
     target_dir, created_dirs = await asyncio.to_thread(
-        _resolve_upload_target_dir, parent, relative_path, reserved_top_names=reserved_top_names
+        _resolve_upload_target_dir,
+        parent,
+        relative_path,
+        reserved_top_names=reserved_top_names,
+        can_write_path=write_guard,
     )
     if _is_any_trash_path(target_dir, user_info):
         await asyncio.to_thread(_prune_created_dirs, created_dirs)
         raise HTTPException(status_code=403, detail="不能上传文件到回收站。")
+    if not write_guard(target_dir):
+        await asyncio.to_thread(_prune_created_dirs, created_dirs)
+        raise HTTPException(
+            status_code=403,
+            detail="目标路径在团队空间内无写权限（只读收窄或未授权）。",
+        )
 
     try:
         target, handle = await asyncio.to_thread(open_upload_storage_file, target_dir, original_name)
@@ -3182,6 +3757,8 @@ async def extract_fs_archive(
             max_total_bytes=max_total_bytes,
             max_entries=max_entries,
             blocked_first_segments=blocked_first_segments,
+            # 团队成员名逐条复验写权限：目标目录可写不代表成员落点可写（深层只读收窄）。
+            can_write_path=_make_write_guard(user_info),
         )
     except ArchiveExtractError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
@@ -3230,9 +3807,14 @@ async def search_files(
         # 空间一起扫进来，用户看到的命中点进去还可能没权限。
         if not path:
             raise HTTPException(status_code=400, detail="团队范围搜索必须指定具体空间目录。")
-        target = assert_path_allowed(os.path.abspath(path), user_info)
+        target = assert_path_allowed(path, user_info)
         if not is_team_fs_path(target):
             raise HTTPException(status_code=400, detail="团队范围搜索只能限定在团队空间内。")
+        if os.path.normpath(target) == os.path.normpath(get_team_root()):
+            raise HTTPException(
+                status_code=400,
+                detail="团队范围搜索必须指定具体团队空间，不能在团队根上搜索。",
+            )
         search_roots = [target]
         search_root_label = target
     elif scope == "public":
@@ -3244,7 +3826,7 @@ async def search_files(
                     status_code=400,
                     detail="公共范围搜索只能限定在平台公共目录内。",
                 )
-            search_roots = [assert_path_allowed(os.path.abspath(path), user_info)]
+            search_roots = [assert_path_allowed(path, user_info)]
         else:
             search_roots = [root for root in get_public_fs_roots(base_dir) if os.path.isdir(root)]
         search_root_label = base_dir
@@ -3254,7 +3836,7 @@ async def search_files(
             path = None
 
         if path:
-            search_roots = [assert_path_allowed(os.path.abspath(path), user_info)]
+            search_roots = [assert_path_allowed(path, user_info)]
             search_root_label = search_roots[0]
         elif is_fs_admin(user_info):
             search_roots = [get_base_dir()]
@@ -3327,6 +3909,14 @@ async def search_files(
                         break
                     file_path = os.path.join(root, name)
                     if is_forbidden_platform_skill_path(file_path, user_info):
+                        continue
+                    # 团队空间里「能进祖先目录」不代表能读直属文件：只授权 `a/b/docs` 的成员
+                    # 能进 `a`、`a/b`，但这两层下的其他文件不得出现在搜索结果里
+                    # （否则文件名、大小、mtime 全泄露，见 review C6）。
+                    if is_team_fs_path(file_path):
+                        if team_path_permission(file_path, user_info) is None:
+                            continue
+                    elif not is_path_allowed(file_path, user_info):
                         continue
                     if _name_matches_search_keyword(name, keyword):
                         _append_fs_entry(found, file_path, False, user_info=user_info)
@@ -3712,6 +4302,37 @@ async def move_fs_entry(
     if os.path.lexists(destination):
         raise HTTPException(status_code=409, detail=f"目标目录已存在同名项：{basename}")
 
+    # 跨边界移动必须与反向对称：公共 → 私有早就拦了，私有 → 团队空间同样不能放行
+    # （move 是「搬走」，团队空间会把个人文件变成全员可见；反过来还能把 `.versions`
+    # 普通文件或指向宿主机的软链投毒进团队空间，见 review C3）。
+    if is_team_fs_path(norm_target_dir) and not is_team_fs_path(norm_source):
+        raise HTTPException(
+            status_code=403,
+            detail="个人工作区的文件不能直接移入团队空间；请使用「复制到团队空间」后自行删除原件。",
+        )
+    if is_public_fs_path(norm_target_dir):
+        raise HTTPException(
+            status_code=403,
+            detail="公共目录为只读资源，不支持移入；如需发布请联系管理员。",
+        )
+    _assert_not_reserved_team_entry_name(norm_target_dir, basename)
+    _assert_not_team_versions_path(destination)
+    if (
+        basename in HIDDEN_PRIVATE_ROOT_DIR_NAMES
+        and _is_user_workspace_root_dir(norm_target_dir)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"「{basename}」是沙箱内部保留目录名，移动后无法在文件浏览器中展示，请先改名。",
+        )
+
+    # 团队双向边界检查必须在**搬运之前**（review H2 复核）：
+    # ① 挪走之后再判 `isdir(norm_source)` 恒为 False，目录移动的「子树只读收窄」检查从来不会生效；
+    # ② 先搬后拒会把条目留在新位置、却跳过 `.versions` 迁移与授权重映射，等于静默丢权。
+    # 与 rename 分支保持同一顺序：先算 is_dir → 先校验 → 再动文件。
+    is_dir_entry = os.path.isdir(norm_source) and not os.path.islink(norm_source)
+    await _assert_team_entry_mutable(norm_source, user_info, db, is_dir=is_dir_entry)
+
     try:
         destination = await run_in_threadpool(_move_entry_exclusive_sync, norm_source, norm_target_dir, basename)
         stat = os.lstat(destination) if os.path.islink(destination) else os.stat(destination)
@@ -3719,6 +4340,31 @@ async def move_fs_entry(
         raise HTTPException(status_code=409, detail=f"目标目录已存在同名项：{basename}") from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"移动失败: {exc}") from exc
+
+    from app.utils.fs_versions import relocate_team_versions, rollback_relocated_versions
+
+    moved_versions: list[tuple[str, str]] = []
+    try:
+        moved_versions = await run_in_threadpool(
+            relocate_team_versions, norm_source, destination, is_dir=os.path.isdir(destination) and not os.path.islink(destination)
+        )
+    except OSError as exc:
+        # 历史副本没搬成功就把条目搬回去，避免「文件已到新路径、历史还挂在旧路径」的分裂状态。
+        try:
+            await run_in_threadpool(
+                _move_entry_exclusive_sync, destination, os.path.dirname(norm_source), basename
+            )
+        except OSError:
+            logger.warning(
+                "[fs] 历史副本迁移失败后的移动回退也失败，请人工处理: %s -> %s",
+                destination,
+                norm_source,
+                exc_info=True,
+            )
+        raise HTTPException(
+            status_code=500,
+            detail=f"移动失败：历史版本同步失败，已回退本次移动: {exc}",
+        ) from exc
 
     # 团队空间：授权是按**路径字符串**挂在目录上的，移动（本质也是一次 rename）必须
     # 同步迁移整棵子树的 `rel_path`，否则授权还留在旧路径上，被授权者当场静默失去访问。
@@ -3744,11 +4390,13 @@ async def move_fs_entry(
                     logger.warning(
                         "[fs] 移动回退失败，请人工处理: %s -> %s", destination, norm_source, exc_info=True
                     )
+                await run_in_threadpool(rollback_relocated_versions, moved_versions)
                 raise HTTPException(
                     status_code=500,
                     detail=f"移动失败：目录授权路径同步失败，已回退本次移动: {exc}",
                 ) from exc
-            await invalidate_acl_snapshot(affected | {owner_user_id})
+            if affected:
+                await invalidate_acl_snapshot(affected | {owner_user_id})
 
     _invalidate_usage_cache(norm_source)
     _invalidate_usage_cache(destination)
@@ -3822,6 +4470,18 @@ class _CleanupFileResponse(FileResponse):
             await super().__call__(scope, receive, send)
         finally:
             _cleanup_temp_file(self.path)
+
+
+def _can_zip_dir_recurse(path: str, user_info: Dict[str, Any]) -> bool:
+    """批量下载的**目录**剪枝口径：团队空间用「可进入」，其余用严格读。
+
+    只授权 `a/b/docs` 的成员选中 `a` 打包时，`a`、`a/b` 只是授权前缀的祖先目录：
+    按严格读口径会被剪掉，最终得到一个空 ZIP（review H7）。按「可进入」放行后，
+    其下的**文件**仍逐个走 `_can_zip_recurse` 严格判定，不会多打一份未授权内容。
+    """
+    if is_team_fs_path(path):
+        return is_team_path_allowed(path, user_info)
+    return _can_zip_recurse(path, user_info)
 
 
 def _can_zip_recurse(path: str, user_info: Dict[str, Any]) -> bool:
@@ -3902,6 +4562,20 @@ async def batch_download_files(
                     if os.path.isfile(src):
                         if is_forbidden_platform_skill_path(src, user_info):
                             continue
+                        from app.utils.fs_versions import is_versions_path as _is_versions_path_top
+
+                        if _is_versions_path_top(src):
+                            # 历史副本只经 `/fs/versions` 三个受控接口访问：批量下载是旁路，
+                            # 一旦放行就等于绕过版本审计与保留策略（review H7）。
+                            # 与目录递归里的处理保持一致：**跳过这一条**而不是整批失败——
+                            # 用户勾了 10 个文件，只因其中一个落在 `.versions` 就让整批 403，
+                            # 既没有可行动提示，也让人以为打包功能坏了。
+                            logger.info("[fs] 批量下载跳过历史副本文件: %s", src)
+                            continue
+                        # 顶层单文件同样要过严格读口径：入口那次 `assert_path_allowed`
+                        # 对团队路径是「可进入」语义，不能当成可读（review H7）。
+                        if not _can_zip_recurse(src, user_info):
+                            continue
                         size = os.path.getsize(src)
                         total_files += 1
                         total_bytes += size
@@ -3931,7 +4605,7 @@ async def batch_download_files(
                                 # 拿它判断递归就会把未授权的兄弟目录/其他空间一起打包。
                                 # `is_runtime_path_allowed` 只认「这条路径本身被授权覆盖」，
                                 # 与 AI 的 Glob/Grep 回退同一条线。
-                                and _can_zip_recurse(os.path.join(walk_root, d), user_info)
+                                and _can_zip_dir_recurse(os.path.join(walk_root, d), user_info)
                             ]
                             for fname in sorted(files):
                                 if fname.startswith("."):
@@ -3942,6 +4616,10 @@ async def batch_download_files(
                                 if os.path.islink(fpath):
                                     continue
                                 if is_forbidden_platform_skill_path(fpath, user_info):
+                                    continue
+                                from app.utils.fs_versions import is_versions_path as _is_versions_path
+
+                                if _is_versions_path(fpath):
                                     continue
                                 if not _can_zip_recurse(fpath, user_info):
                                     continue

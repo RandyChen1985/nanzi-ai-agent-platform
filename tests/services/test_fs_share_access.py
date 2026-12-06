@@ -36,6 +36,12 @@ class FakeRedis:
             self.store.pop(key, None)
         return len(keys)
 
+    async def incr(self, key, amount=1):
+        """版本号失效依赖 `INCR`（review H8）：旧实现用 DELETE，夹具里没有这个方法。"""
+        current = int(self.store.get(key) or 0)
+        self.store[key] = str(current + int(amount))
+        return current + int(amount)
+
 
 async def _purge(db_session) -> None:
     """清掉本文件造的行（前置 + 收尾各一次），保证重复跑不会撞主键/唯一键。"""

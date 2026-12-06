@@ -249,6 +249,37 @@ def validate_safe_path(path: str) -> str:
     # 无法在这里 await 补快照，所以口径是「有快照就按快照判，没有快照一律拒绝」：
     # 会话开始时会预热快照（agent_service），预热失败最坏是这些工具读不到团队文件，
     # 而不是读到别人空间的文件。
+    # ① 软链外逃：上面全部用 abspath 判定，`ln -s /etc/shadow <工作区>/x.png` 的
+    #    字符串仍在 data 下，检查全过。解引用后必须仍落在同一批允许前缀里（review P3#9）。
+    resolved_path = os.path.realpath(abs_path)
+    if os.path.normpath(resolved_path) != os.path.normpath(abs_path):
+        from app.utils.fs_access import is_path_allowed as _is_path_allowed
+
+        # 白名单前缀之外还要认平台鉴权：`data/docs/platform -> 外部目录` 这类运维布局、
+        # `SKILLS_DIR=~/.agents/skills`、以及 data 根本身是软链的部署，解引用后都落在
+        # abspath 白名单之外，光看前缀会把合法路径一律判成「逃出安全目录」
+        # （review P1 复核）。真正的判据交给 `is_path_allowed`（含软链归一与授权根）。
+        if not any(_is_path_inside_root(resolved_path, prefix) for prefix in allowed_prefixes) and not _is_path_allowed(
+            resolved_path, _resolve_path_access_user_info()
+        ):
+            raise ValueError(f"安全拦截：路径经符号链接逃出安全目录（{path}）")
+        abs_path = resolved_path
+
+    # ② 他人工作区：`agent_workspaces/<别人>/x` 同样在 data 根内，只判前缀拦不住。
+    #    读写都要拒绝——否则 read_file 能读走别人私有文件、write_file 还能覆盖它。
+    from app.utils.fs_access import is_fs_admin, is_other_user_workspace_path
+
+    _user_info = _resolve_path_access_user_info()
+    # 管理员例外必须保留：`read_image` 等工具本来就有「管理员可跨工作区排查」的豁免，
+    # 不加这个判断会让那条豁免变成死代码（review P1 复核）。
+    if (
+        _user_info is not None
+        and not is_fs_admin(_user_info)
+        and is_other_user_workspace_path(abs_path, _user_info)
+    ):
+        logger.warning("跨用户工作区访问被拒绝: path=%s", path)
+        raise ValueError(f"安全拦截：无权访问他人工作区，当前请求路径为 {path}")
+
     from app.utils.fs_access import is_team_fs_path, is_team_path_allowed
 
     if is_team_fs_path(abs_path):
@@ -1061,12 +1092,13 @@ async def _ensure_team_acl_snapshot(user_info: dict[str, Any] | None) -> None:
     """
     if not isinstance(user_info, dict):
         return
-    if isinstance(user_info.get("fs_acl"), dict):
-        return
     try:
-        from app.services.fs_share_access import prime_acl_snapshot
+        # 走「版本号 + 本地短 TTL」的刷新，而不是「有快照就直接跳过」：
+        # 长会话里撤权后旧快照能活到会话结束，等于 read_image 一直看得见已撤权的团队图片
+        # （review H12）。版本没变时这里只有一次 Redis GET，不会每张图都回源 DB。
+        from app.services.fs_share_access import refresh_acl_snapshot_if_stale
 
-        await prime_acl_snapshot(user_info)
+        await refresh_acl_snapshot_if_stale(user_info)
     except Exception:
         logger.debug("[read_image] priming fs acl snapshot failed", exc_info=True)
 
@@ -1106,7 +1138,22 @@ async def read_image(path: str, question: str = "") -> str:
         )
 
         user_info = _resolve_path_access_user_info()
-        # ③ 团队空间：`<data>/team/<别人slug>/x.png` 在 data 根内、又不属于「他人工作区」
+        # ③ 禁读面：历史副本、被禁用的公共技能、团队回收站。这三类在 `is_team_path_allowed`
+        #    （「可进入」语义）下会被放行——空间所有者读自己的 `.trash`、技能根整片是公共可读根、
+        #    `.versions` 对根 write 成员也可读——于是 read_image 成了它们的旁路（review P2#10）。
+        from app.utils.fs_access import is_forbidden_platform_skill_path
+        from app.utils.fs_versions import is_versions_path
+
+        if is_versions_path(resolved_path):
+            return f"错误：历史副本目录（.versions）不通过 read_image 读取（{path}）。"
+        if is_forbidden_platform_skill_path(resolved_path, user_info):
+            return f"错误：无权访问图片路径 {path}（该技能已被平台禁用）。"
+        if is_team_fs_path(resolved_path) and any(
+            part == ".trash" for part in resolved_path.replace("\\", "/").split("/")
+        ):
+            return f"错误：无权访问图片路径 {path}（团队回收站不可读）。"
+
+        # ④ 团队空间：`<data>/team/<别人slug>/x.png` 在 data 根内、又不属于「他人工作区」
         #    （那是 agent_workspaces 的判定），上面两条都拦不住。必须按 fs_acl 快照单独收口：
         #    团队路径的可见性一律交给 `is_team_path_allowed`（所有者在快照里、管理员恒放行），
         #    没有身份上下文时按未授权处理。

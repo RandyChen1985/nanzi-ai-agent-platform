@@ -427,7 +427,9 @@ async def test_cannot_reenable_a_space_whose_directory_was_moved_away(db_session
             json={"status": 1},
             headers=headers,
         )
-    assert patched.status_code == 400, patched.text
+    # 软删后 slug 已带 `~d` 后缀（目录也搬进了 `.deleted/`）：这类墓碑行对写接口
+    # 一律按「空间不存在」处理（review P2#1），而不是 400「目录已被移走」。
+    assert patched.status_code == 404, patched.text
     assert "已被移除" in patched.json()["detail"]
 
 
@@ -853,3 +855,70 @@ async def test_owner_still_sees_own_disabled_space(db_session, valid_api_key):
     # 但管理入口要在（能改回启用）
     assert item["can_manage"] is True, item
     assert item["is_owner"] is True, item
+
+
+# --------------------------------------------------------------------------- #
+# 软删墓碑：管理员能拿到可行动提示，并在目录移回后恢复
+# --------------------------------------------------------------------------- #
+
+
+async def test_admin_restores_soft_deleted_space_after_directory_is_moved_back(
+    db_session, admin_api_key
+):
+    """软删空间的墓碑对管理员不再一律 404：先给可行动提示，目录移回后能真正恢复。
+
+    过去墓碑行对**所有人**都按「空间不存在」处理，运维只能凭 slug 进机器翻
+    `.deleted/`；现在管理员 PATCH status=1 会得到「请把目录移回 <绝对路径>」的 400，
+    把目录移回后再 PATCH 即可恢复（目录名与 slug 一起回到原值）。
+    """
+    slug = f"{SLUG_PREFIX}restore-{uuid.uuid4().hex[:6]}"
+    headers = {"X-API-Key": admin_api_key}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            created = await client.post(
+                "/api/v1/chat/fs/team-spaces",
+                json={"name": "可恢复空间", "slug": slug},
+                headers=headers,
+            )
+            assert created.status_code == 200, created.text
+            space = _remember(created.json()["data"])
+
+            assert (
+                await client.delete(f"/api/v1/chat/fs/team-spaces/{space['id']}", headers=headers)
+            ).status_code == 200
+
+            # 目录还在 `.deleted/`：给可行动提示（400 + 目标绝对路径），而不是「不存在」
+            first = await client.patch(
+                f"/api/v1/chat/fs/team-spaces/{space['id']}",
+                json={"status": 1},
+                headers=headers,
+            )
+            assert first.status_code == 400, first.text
+            detail = first.json()["detail"]
+            # 提示里必须直接给出可执行的目标路径（原 slug 目录名）
+            assert f"移回 {os.path.join(get_team_root(), slug)}" in detail
+
+            # 模拟运维按提示把目录移回原 slug 路径
+            expected_dir = os.path.join(get_team_root(), slug)
+            moved_back = _deleted_entries(slug)
+            assert moved_back, "软删除后 `.deleted/` 下应有该空间的目录"
+            os.rename(moved_back[0], expected_dir)
+
+            restored = await client.patch(
+                f"/api/v1/chat/fs/team-spaces/{space['id']}",
+                json={"status": 1},
+                headers=headers,
+            )
+            assert restored.status_code == 200, restored.text
+            assert restored.json()["data"]["slug"] == slug, "恢复后 slug 必须回到原值"
+            assert restored.json()["data"]["status"] == 1
+
+            listed = await client.get("/api/v1/chat/fs/team-spaces", headers=headers)
+            assert space["id"] in {item["id"] for item in listed.json()["data"]["spaces"]}
+    finally:
+        # 兜底：无论断言是否失败，都别把空间/目录留在开发库与 data/team 下
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            try:
+                await client.delete(f"/api/v1/chat/fs/team-spaces/{space['id']}", headers=headers)
+            except Exception:
+                pass

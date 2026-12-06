@@ -71,4 +71,9 @@ def test_upload_passes_basename_to_reserved_check():
     assert "os.path.basename(" in call_arg, (
         "保留名检查必须基于 basename，不能拿未处理的 file.filename 直接比"
     )
-    assert 'os.path.basename(file.filename or "")' in source
+    # H3：文件名必须先经清洗再参与扩展名黑名单与保留名判定，
+    # 否则 `"shell.php "`（尾随空格）会以 `.php ` 绕过黑名单、落盘时又被 strip 成真正的 `.php`。
+    assert "sanitize_upload_storage_name(file.filename)" in source
+    assert source.index("sanitize_upload_storage_name(file.filename)") < source.index(
+        "FORBIDDEN_UPLOAD_EXTENSIONS"
+    ), "清洗必须早于扩展名黑名单判定"

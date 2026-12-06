@@ -557,6 +557,7 @@ async def test_file_share_unlock_converts_rate_limit_error(monkeypatch):
 
     fake_row = SimpleNamespace(
         share_id="file-limit-1",
+        owner_user_id="1",
         access_mode="secret",
         status="active",
         expires_at=None,
@@ -650,3 +651,25 @@ async def test_create_share_rejects_team_space_with_actionable_message(tmp_path:
         team_dir.rmdir()
         # 护栏：只可能清自己命名空间下的目录
         assert TEAM_ROOT_DIR_NAME in str(team_dir)
+
+
+async def test_get_share_rejects_case_mismatch():
+    """`get_share` 必须逐字符复核大小写（MySQL 默认 collation 不区分，review C7）。
+
+    行内容来自数据库，可能被大小写不敏感的查询命中；应用层如果直接返回它，
+    错误大小写的链接就能打开分享，限流也会被拆成多个桶。
+    """
+    from types import SimpleNamespace
+
+    class _DB:
+        def __init__(self, row):
+            self._row = row
+
+        async def execute(self, *_args, **_kwargs):
+            row = self._row
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: row))
+
+    row = SimpleNamespace(share_id="AbC123xyz")
+    assert await svc.get_share(_DB(row), "abc123XYZ") is None
+    assert await svc.get_share(_DB(row), "") is None
+    assert await svc.get_share(_DB(row), "AbC123xyz") is row

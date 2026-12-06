@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 
 from app.core.orm import AsyncSessionLocal
 from app.models.audit import AgentExecutionHistory
@@ -143,3 +143,110 @@ async def test_owner_with_login_can_read_secret_share_without_token(client, seed
         headers={"X-API-Key": valid_api_key},
     )
     assert resp.status_code == 200, resp.text
+
+
+async def test_share_id_is_case_sensitive(client, seeded):
+    """错误大小写必须 404。
+
+    MySQL 默认 collation 大小写不敏感，`WHERE share_id = 'AbC'` 会命中 `abc` 那一行。
+    不拦住的话：① 错误大小写也能打开别人的分享；② 解锁限流 key 按请求串计数，
+    攻击者轮换大小写即可把每次失败都记进不同的桶，密码防爆破被 100% 绕过（review C7）。
+    数据库侧由 V229 迁移对齐，应用层在 `get_share` 里逐字符复核。
+    """
+    flipped = seeded.swapcase()
+    if flipped == seeded:
+        pytest.skip("share_id 不含字母，无法构造大小写变体")
+    assert (await client.get(f"/api/v1/share/{flipped}")).status_code == 404
+    assert (
+        await client.post(f"/api/v1/share/{flipped}/unlock", json={"secret": "abcd1234"})
+    ).status_code == 404
+
+
+async def test_disabled_owner_share_returns_404(client):
+    """分享人被停用后，未作废的外链必须对外失效（review H9）。
+
+    否则「停用一个违规/离职账号」只是让他登不进来，他分享出去的会话正文仍然永久可读，
+    管理员在账号管理界面完全看不到这条后门。
+
+    这里**自建专用 owner 用户**再删掉，不动 `valid_api_key` 对应的共享测试账号：
+    过去直接改 test_user 的 status，一旦进程被杀/超时（try/finally 没跑完），
+    整个开发库的测试账号会被永久置停用，污染后面所有用例。
+    """
+    import uuid
+
+    from app.models.user import USER_STATUS_DISABLED, USER_STATUS_ENABLED, User
+    from app.utils.encryption import get_api_key_manager
+
+    owner_name = f"pytest-share-owner-{uuid.uuid4().hex[:8]}"
+    manager = get_api_key_manager()
+    owner_id: int | None = None
+    share_id: str | None = None
+    try:
+        async with AsyncSessionLocal() as session:
+            owner = User(
+                user_name=owner_name,
+                real_name="pytest 分享人",
+                role="user",
+                status=USER_STATUS_ENABLED,
+                # `api_key_hash` 是 NOT NULL：给一条本用例专用的随机 key 哈希，
+                # 不与任何真实凭据相关（用例结束即删除该用户）。
+                api_key_hash=manager.hash_api_key(f"pytest-share-{uuid.uuid4().hex}"),
+            )
+            session.add(owner)
+            await session.commit()
+            await session.refresh(owner)
+            owner_id = int(owner.id)
+            # `create_share` 要求会话存在（历史行），与 `seeded` fixture 同口径建两条。
+            for index in range(1):
+                session.add(AgentExecutionHistory(
+                    agent_id="agent-public-test", trace_id=f"trace-public-{owner_name}-{index}",
+                    conversation_id=CONV_ID, user_id=str(owner_id), username=owner_name,
+                    query="问", summary="答", status="success",
+                    created_at=datetime.now() - timedelta(minutes=10 - index),
+                ))
+            await session.commit()
+            row = await svc.create_share(
+                session,
+                owner_user_id=str(owner_id),
+                owner_username=owner_name,
+                conversation_id=CONV_ID,
+                access_mode="secret",
+                secret="abcd1234",
+                expires_at=datetime.now() + timedelta(days=1),
+            )
+            share_id = row.share_id
+
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                update(User)
+                .where(User.id == owner_id)
+                .values(status=USER_STATUS_DISABLED)
+            )
+            await session.commit()
+
+        assert (await client.get(f"/api/v1/share/{share_id}")).status_code == 404
+        assert (await client.get(f"/api/v1/share/{share_id}/content")).status_code == 404
+        assert (
+            await client.post(
+                f"/api/v1/share/{share_id}/unlock", json={"secret": "abcd1234"}
+            )
+        ).status_code == 404
+    finally:
+        if share_id:
+            await _clear_unlock_failures(share_id)
+        async with AsyncSessionLocal() as session:
+            if share_id:
+                await session.execute(
+                    delete(svc.ConversationShare).where(
+                        svc.ConversationShare.share_id == share_id
+                    )
+                )
+            if owner_id is not None:
+                await session.execute(
+                    delete(AgentExecutionHistory).where(
+                        AgentExecutionHistory.conversation_id == CONV_ID,
+                        AgentExecutionHistory.user_id == str(owner_id),
+                    )
+                )
+                await session.execute(delete(User).where(User.id == owner_id))
+            await session.commit()

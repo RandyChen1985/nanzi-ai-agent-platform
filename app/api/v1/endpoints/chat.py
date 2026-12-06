@@ -2240,6 +2240,15 @@ async def create_chat_completion(
     )
 
     history = [msg.model_dump() for msg in completion_request.messages]
+    # Review C8 入口侧：`files[].url` 由客户端自报，`type=local_file` 不代表任何授权。
+    # 摘掉指向非当前用户可读资源的条目，避免非法绝对路径进入提示词与落库。
+    try:
+        from app.services.ai.attachment_guard import sanitize_attachment_paths
+
+        sanitize_attachment_paths(history, user_info, source="chat_completions")
+    except Exception as attachment_err:
+        logger.warning("[Attachments] 附件路径清洗失败（已跳过）: %s", attachment_err)
+
 
     session_dataset_ids = [
         str(item.get("id"))

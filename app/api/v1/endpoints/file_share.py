@@ -230,6 +230,7 @@ async def preview_shared_file(
 async def read_shared_text(
     share_id: str,
     request: Request,
+    response: Response,
     token: Optional[str] = Query(default=None, description="解锁令牌；也可用请求头 X-Share-Token"),
     db: AsyncSession = Depends(get_db_session),
 ):
@@ -237,7 +238,12 @@ async def read_shared_text(
 
     这样前端能拿到 ``truncated`` 标记，也能避免浏览器把 ``.md`` 当纯文本下载；
     超限只读前 2 MB，超出的部分明确告诉访客「请下载完整文件」。
+
+    响应头与其它访客端点同口径：`noindex` 防被搜索引擎收录、`no-store` 防中间缓存
+    留存正文（这条曾经漏掉，正文可以被代理/CDN 缓存后绕过「作废」）。
     """
+    response.headers.update(NOINDEX_HEADERS)
+    response.headers["Cache-Control"] = "no-store"
     try:
         text, truncated, meta = await share_service.read_share_text(
             db,

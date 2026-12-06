@@ -325,7 +325,13 @@ class ScriptToolRunner:
         run_id = run_id or uuid.uuid4().hex[:8]
         script_dir = self._script_dir()
         try:
-            script_dir.mkdir(parents=True, exist_ok=True)
+            # `.script_tools` 在工作区里、对沙箱用户可写：先逐级确认不是软链再建目录，
+            # 否则 `mkdir(parents=True)` 会静默沿用容器里造出来的软链目录（review C10）。
+            from app.utils.safe_workdir_io import assert_dir_within
+
+            script_dir = assert_dir_within(
+                self.workdir, SCRIPT_DIR_NAME, create=True, mode=0o770
+            )
         except OSError as exc:
             raise ScriptToolError(f"无法创建脚本目录：{exc}") from exc
 
@@ -335,13 +341,16 @@ class ScriptToolRunner:
         params_path = script_dir / f"{stem}.{run_id}.params.json"
         requirements_path = script_dir / f"{stem}.{run_id}.requirements.txt"
 
-        _write_private(script_path, self.config.code)
+        _write_private(script_path, self.config.code, base=self.workdir)
         _write_private(
             params_path,
             json.dumps(params, ensure_ascii=False),
+            base=self.workdir,
         )
         if self.config.requirements:
-            _write_private(requirements_path, "\n".join(self.config.requirements) + "\n")
+            _write_private(
+                requirements_path, "\n".join(self.config.requirements) + "\n", base=self.workdir
+            )
         return script_path, params_path, requirements_path
 
     async def materialize_secret_env(
@@ -397,7 +406,7 @@ class ScriptToolRunner:
 
         env_path = self.workdir / SCRIPT_DIR_NAME / f"{stem}.{run_id}.env"
         try:
-            _write_private(env_path, build_env_file_content(env))
+            _write_private(env_path, build_env_file_content(env), base=self.workdir)
         except OSError:
             logger.warning("[ScriptTool] 写入凭据环境变量文件失败: %s", env_path, exc_info=True)
             return None
@@ -426,7 +435,11 @@ class ScriptToolRunner:
         # shell 的 `> .pylibs/.install.out` 会在命令启动前打开文件；目录不存在时
         # 重定向直接失败，uv/pip 根本没机会把 target 建出来。首次声明依赖必踩。
         try:
-            libs_dir.mkdir(parents=True, exist_ok=True)
+            from app.utils.safe_workdir_io import assert_dir_within
+
+            libs_dir = assert_dir_within(
+                self.workdir, LIBS_DIR_NAME, create=True, mode=0o770
+            )
         except OSError as exc:
             return f"无法创建依赖目录 {LIBS_DIR_NAME}：{exc}"
 
@@ -456,7 +469,7 @@ class ScriptToolRunner:
 
         try:
             stamp.parent.mkdir(parents=True, exist_ok=True)
-            _write_private(stamp, "ok\n")
+            _write_private(stamp, "ok\n", base=self.workdir)
         except OSError:
             pass
         return None
@@ -714,8 +727,17 @@ def _relative_for_command(path: Path, workdir: Path) -> str:
         return str(path)
 
 
-def _write_private(path: Path, content: str) -> None:
-    """参数文件可能含业务数据，落盘即 0600。"""
+def _write_private(path: Path, content: str, *, base: Path | None = None) -> None:
+    """参数文件可能含业务数据，落盘即 0600。
+
+    给出 ``base`` 时走防软链落盘（review C10）：工作区对沙箱内用户可写，
+    `.script_tools` 被换成软链后，宿主机写入会落进公共技能目录或别人的工作区。
+    """
+    if base is not None:
+        from app.utils.safe_workdir_io import write_private_file
+
+        write_private_file(base, path, content, mode=0o600)
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:

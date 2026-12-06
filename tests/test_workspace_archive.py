@@ -678,3 +678,59 @@ def test_skipped_member_reports_decoded_name(tmp_path):
 
     skipped_names = [s.get("name") for s in getattr(result, "skipped", [])]
     assert "中文.txt" in skipped_names, f"跳过原因里是 {skipped_names}，应为解码后的名字"
+
+
+def test_extract_rejects_implicit_parent_dir_bomb(tmp_path):
+    """隐式父目录也计入目录配额（review P0 复核）。
+
+    历史缺陷：`ensure_dir_headroom` 只统计 tar/zip 的**显式目录条目**，而成员路径
+    `t00000/a/b/c/d/e/f/g/f.txt` 逐级 `os.makedirs` 出来的父目录既不计数也不受约束 ——
+    几百个文件的极小包就能建出上万个目录，把 data 卷 inode 吃光。
+    """
+    import io
+    import os
+    import tarfile
+
+    from app.services.workspace_archive import ArchiveExtractError, extract_archive
+
+    archive = tmp_path / "dirs.tar"
+    with tarfile.open(archive, "w") as tf:
+        for i in range(300):
+            payload = b"x"
+            info = tarfile.TarInfo(name=f"t{i:05d}/a/b/c/d/e/f/g/f.txt")
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+
+    out = tmp_path / "out"
+    out.mkdir()
+
+    with pytest.raises(ArchiveExtractError) as exc:
+        extract_archive(str(archive), str(out), "pkg", max_entries=1000)
+
+    assert exc.value.status_code == 413
+    assert "目录数超过上限" in str(exc.value)
+    # 回滚必须干净：不能留下一堆空目录
+    assert sum(len(dirs) for _, dirs, _ in os.walk(out)) == 0
+
+
+def test_extract_rejects_over_deep_member_path(tmp_path):
+    """成员路径层级上限：`a/a/a/.../f` 在 PATH_MAX 内也能堆出上千层。"""
+    import io
+    import tarfile
+
+    from app.services.workspace_archive import ArchiveExtractError, extract_archive
+
+    archive = tmp_path / "deep.tar"
+    with tarfile.open(archive, "w") as tf:
+        info = tarfile.TarInfo(name="/".join(["a"] * 40) + "/f.txt")
+        info.size = 1
+        tf.addfile(info, io.BytesIO(b"x"))
+
+    out = tmp_path / "out"
+    out.mkdir()
+
+    with pytest.raises(ArchiveExtractError) as exc:
+        extract_archive(str(archive), str(out), "pkg", max_entries=1000)
+
+    assert exc.value.status_code == 400
+    assert "层级过深" in str(exc.value)

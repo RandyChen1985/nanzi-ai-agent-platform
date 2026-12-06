@@ -289,6 +289,7 @@ async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, vali
                 ex=60,
             )
             assert await redis.get(key), "前置条件：缓存里应有被移除者的快照"
+            version_before_revoke = await current_acl_version()
 
             revoked = await client.put(
                 _grants_url(space["id"]),
@@ -297,7 +298,19 @@ async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, vali
             )
             assert revoked.status_code == 200, revoked.text
 
-        assert await redis.get(key) is None, "撤销后必须主动失效被移除者的快照缓存"
+        # 主动失效采用的是「用户局部版本号换代」（review H8）：旧 key 即便还躺在
+        # Redis 里也不再被命中，靠 TTL 自然回收，因此这里不要求字符串 key 被删掉。
+        # 真正的验收口径是：撤权后立刻重新加载快照，写权限必须消失。
+        from app.services.fs_share_access import load_acl_snapshot
+
+        assert await current_acl_version() > version_before_revoke, (
+            "撤销授权必须换代快照版本号（全局或该用户局部），否则并发回填的旧快照仍会命中"
+        )
+        reloaded = await load_acl_snapshot(db_session, {"id": REMOVED_USER_ID, "role": "user"})
+        entry = (reloaded.get("spaces") or {}).get(space["id"]) or {}
+        assert (entry.get("prefixes") or {}).get("docs") != "write", (
+            "撤权后重新加载的快照不得再带写权限"
+        )
 
         # 兜底口径：就算缓存命不中，重新算出来的快照也不该再包含这个空间
         fresh = await build_acl_snapshot(db_session, {"user_id": str(REMOVED_USER_ID)})
