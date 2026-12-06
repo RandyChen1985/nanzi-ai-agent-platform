@@ -621,6 +621,19 @@ function notifyOtherMenus() {
   window.dispatchEvent(new CustomEvent('workspace-row-actions-open'))
 }
 
+/**
+ * 反向互斥（review P2#11）：行操作菜单 / 其它菜单打开时关掉本树的右键菜单。
+ *
+ * `notifyOtherMenus()` 只解决了「左树开菜单 → 关别人」，反方向一直是漏的：
+ * 右键空间后再点列表行的 `⋯`，两个浮层会同时挂在屏幕上。
+ *
+ * 时序是安全的：本树自己开菜单时先派发事件（此刻 `spaceMenu` 还是旧值或 null）、
+ * 再写入新菜单，所以不会把自己刚打开的菜单关掉。
+ */
+function onExternalMenuOpen() {
+  if (spaceMenu.value) closeSpaceMenu()
+}
+
 function openSpaceMenu(space: TeamSpace, event: MouseEvent) {
   event.preventDefault()
   event.stopPropagation()
@@ -694,6 +707,8 @@ onMounted(() => {
   document.addEventListener('keydown', onDocumentKeydown)
   window.addEventListener('scroll', onViewportScroll, true)
   window.addEventListener('resize', closeSpaceMenu)
+  // 行操作菜单等外部菜单打开时收起本树的右键菜单（互斥，review P2#11）
+  window.addEventListener('workspace-row-actions-open', onExternalMenuOpen)
 })
 
 onBeforeUnmount(() => {
@@ -701,5 +716,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onDocumentKeydown)
   window.removeEventListener('scroll', onViewportScroll, true)
   window.removeEventListener('resize', closeSpaceMenu)
+  window.removeEventListener('workspace-row-actions-open', onExternalMenuOpen)
 })
 </script>

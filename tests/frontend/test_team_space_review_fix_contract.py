@@ -325,8 +325,12 @@ def test_space_status_toggle_is_manager_only():
     view = _read(VIEW)
     assert ':can-manage="infoSpaceTarget.can_manage === true"' in view
     assert '@changed="onSpaceMetaChanged"' in view
-    hook = view.split("const onSpaceMetaChanged = () => {", 1)[1].split("\n}", 1)[0]
+    # H14：状态变更后除重拉列表，还要在「当前空间已被停用」时自动退回我的目录，
+    # 否则页面会停在 403 僵死态
+    hook = view.split("const onSpaceMetaChanged = ", 1)[1].split("\n}", 1)[0]
     assert "loadTeamSpaces()" in hook
+    assert "loadEntryRoot('mine'" in hook
+    assert "已停用" in hook
 
     # 类型层：列表项与 PATCH 载荷都带 status
     api = _read(API)

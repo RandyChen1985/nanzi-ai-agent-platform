@@ -154,14 +154,18 @@ const sortItems = (list: FileItem[]) =>
 const rows = computed<PickerRow[]>(() => {
   // 空间列表层：只列空间名（带权限徽标），不出现 slug
   if (spaceListMode.value && !isSearching.value) {
-    return teamSpaces.value.map((space) => ({
-      path: `${teamRoot.value}/${space.slug}`,
-      name: space.name,
-      isDir: true,
-      size: 0,
-      section: "dir" as const,
-      permission: space.my_permission ?? null,
-    }));
+    // 停用空间（status=0）不进选择器：选进去只会列出空目录 / 直接 403，
+    // 用户会以为文件丢了（review H14）。空间管理页里仍能看到并重新启用它。
+    return teamSpaces.value
+      .filter((space) => space.status !== 0)
+      .map((space) => ({
+        path: `${teamRoot.value}/${space.slug}`,
+        name: space.name,
+        isDir: true,
+        size: 0,
+        section: "dir" as const,
+        permission: space.my_permission ?? null,
+      }));
   }
   if (isSearching.value) {
     return sortItems(items.value).map((item) => ({
@@ -240,7 +244,16 @@ const formatSize = (bytes: number) => {
   return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 };
 
+/**
+ * 目录/根加载的请求序号（review H17）。
+ *
+ * 选择器打开时同时有「根目录预热」和「用户已经在敲 @ 搜索」，导航与搜索是两套数据源
+ * 却共用 `items`：慢返回的根加载会把搜索结果整体盖掉，表现为「搜到一半列表突然变成目录」。
+ */
+let pickerLoadSeq = 0;
+
 const loadRoot = async () => {
+  const seq = ++pickerLoadSeq;
   loading.value = true;
   failed.value = false;
   try {
@@ -248,6 +261,7 @@ const loadRoot = async () => {
       axios.get("/api/v1/chat/fs/recent-files"),
       axios.get("/api/v1/chat/fs/list"),
     ]);
+    if (seq !== pickerLoadSeq) return;
     recent.value = recentRes.data?.data?.items ?? [];
     const rawItems: FileItem[] = listRes.data?.data?.items ?? [];
     // 虚拟根里那条 `team` 是内部根：路径留着当拼 `<teamRoot>/<slug>` 的基准，
@@ -261,30 +275,40 @@ const loadRoot = async () => {
     dirCache.set("", items.value);
     activeIndex.value = 0;
   } catch {
+    if (seq !== pickerLoadSeq) return;
     failed.value = true;
   } finally {
-    loading.value = false;
+    if (seq === pickerLoadSeq) loading.value = false;
   }
 };
 
 const loadDir = async (path: string) => {
   const cached = dirCache.get(path);
   if (cached) {
+    // 缓存命中也要作废在途请求：否则刚切到的目录会被上一个慢请求覆盖回去。
+    // 同时必须复位 `loading`：被作废的那个请求 `finally` 里会因为序号不匹配而跳过，
+    // 否则 loading 会永久卡在 true（review P1 复核）。
+    pickerLoadSeq += 1;
     items.value = cached;
     activeIndex.value = 0;
+    loading.value = false;
+    failed.value = false;
     return;
   }
+  const seq = ++pickerLoadSeq;
   loading.value = true;
   failed.value = false;
   try {
     const res = await axios.get("/api/v1/chat/fs/list", { params: { path } });
+    if (seq !== pickerLoadSeq) return;
     items.value = res.data?.data?.items ?? [];
     dirCache.set(path, items.value);
     activeIndex.value = 0;
   } catch {
+    if (seq !== pickerLoadSeq) return;
     failed.value = true;
   } finally {
-    loading.value = false;
+    if (seq === pickerLoadSeq) loading.value = false;
   }
 };
 
@@ -329,6 +353,9 @@ const goToCrumb = (index: number) => {
 
 const runSearch = async (query: string) => {
   const seq = ++searchSeq;
+  // 两套计数器必须互相作废：目录请求回来时会写 `items`，若不把在途目录请求打掉，
+  // 搜索结果会被它整体覆盖（review P1 复核）。
+  pickerLoadSeq += 1;
   loading.value = true;
   failed.value = false;
   try {
@@ -336,6 +363,7 @@ const runSearch = async (query: string) => {
       params: { q: query, max_results: SEARCH_MAX },
     });
     if (seq !== searchSeq) return; // 过期响应直接丢弃，避免旧结果盖掉新结果
+
     items.value = res.data?.data?.items ?? [];
     // 命中团队文件时要显示「团队 · 空间名」：空间列表可能还没拉过（用户没进过团队入口），
     // 这里按需补一次，`sourceLabelOf` 是 computed，拉到后会自动重渲染。

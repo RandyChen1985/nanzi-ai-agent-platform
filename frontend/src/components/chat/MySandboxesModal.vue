@@ -415,10 +415,10 @@ onUnmounted(() => window.removeEventListener("keydown", handleKeydown));
               <MagnifyingGlassIcon class="h-3 w-3 shrink-0 text-gray-400" />
               <input
                 v-model="keyword"
-                type="text"
+                type="search"
                 aria-label="搜索沙箱"
                 placeholder="搜索容器名 / 技能令牌"
-                class="w-full min-w-0 appearance-none border-0 bg-transparent p-0 text-[11px] leading-5 text-gray-700 shadow-none outline-none ring-0 focus:border-0 focus:outline-none focus:ring-0 placeholder:text-gray-400 dark:text-gray-200"
+                class="w-full min-w-0 border-0 bg-transparent p-0 text-[11px] leading-5 text-gray-700 shadow-none outline-none ring-0 focus:border-0 focus:outline-none focus:ring-0 placeholder:text-gray-400 dark:text-gray-200"
               />
             </label>
             <div class="flex items-center gap-0.5 rounded-lg bg-gray-100 p-0.5 dark:bg-gray-800">

@@ -87,9 +87,12 @@ def test_team_browsing_uses_ref_not_absolute_paths():
     load_body = src.split("const loadTeamDir = async (target: string) => {", 1)[1].split(
         "\n}", 1
     )[0]
-    assert "params: { ref: target }" in load_body
+    # 正常路径走 ref；**绝对路径绝不能塞进 ref**（后端 `_is_ref_safe_segments` 会 400，
+    # 表现为「点了进不去」）。契约同时锁这两种形态（review H15）。
+    assert "params: isAbsolutePath ? { path: target } : { ref: target }" in load_body
+    assert "target.startsWith('/')" in load_body
     # 以响应里的 current_ref 为准，避免两套地址漂移
-    assert "data.current_ref || target" in load_body
+    assert "data.current_ref || (isAbsolutePath ? '' : target)" in load_body
     # 空间 id 从 ref 里解析，slug 不参与
     assert r"/^team\/([^/]+)/" in src
 
@@ -176,15 +179,17 @@ def test_team_upload_and_create_use_parent_ref():
     upload_body = src.split("const onTeamUploadPicked = async (event: Event) => {", 1)[1].split(
         "\n}", 1
     )[0]
-    assert "params: { parent_ref: target }" in upload_body
+    # P1#8 之后上传目标来自 `uploadTarget`（path 形态下会先用空间 id + 相对路径补回 ref，
+    # 但仍必须走 `parent_ref`）
+    assert "parent_ref: uploadTarget" in upload_body
     assert "FormData()" in upload_body
 
     create_body = src.split("const submitTeamCreate = async () => {", 1)[1].split("\n}", 1)[0]
     assert "parent_ref: teamRef.value" in create_body
 
-    # 只读时按钮直接禁用并说明原因
+    # 只读时按钮直接禁用并说明原因；上传进行中必须保持**可点**（否则「取消」永远点不到）
     block = _team_block()
-    assert ':disabled="!teamWritable || teamUploading"' in block
+    assert ':disabled="!teamWritable && !teamUploading"' in block
     assert ':disabled="!teamWritable"' in block
     assert "当前目录为只读，无法上传" in block
     assert "当前目录为只读，无法新建" in block
@@ -207,7 +212,11 @@ def test_team_row_menu_offers_preview_download_copy_and_grant():
     # `Cannot read properties of null`（`!` 只是 TS 断言，编译后不存在）。
     assert "teamMenu!" not in menu
     # 授权入口按后端下发的 `can_manage`（owner 或平台管理员）收敛，不自己判 is_owner
-    assert 'v-if="teamMenu.item.is_dir && activeTeamSpace?.can_manage"' in menu
+    # 回收站目录不外露授权入口：后端对 `.trash` 一律拒绝，点了只会 400（review H15-①）
+    assert (
+        'v-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item) && activeTeamSpace?.can_manage"'
+        in menu
+    )
     assert "activeTeamSpace?.is_owner" not in menu
     assert "授权由空间所有者或平台管理员管理" in menu
     # 菜单在 body 上、fixed 定位，不被列表 overflow 裁掉

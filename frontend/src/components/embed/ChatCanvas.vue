@@ -21,6 +21,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue';
 import PivotTable from '@/components/embed/PivotTable.vue';
 import { useToast } from '@/composables/useToast';
 import { buildGeneratedWorkspaceFilename, canWriteWorkspaceFile, createWorkspaceEntry, downloadWorkspaceFile, isDirectRenderableUrl, relocateGeneratedArtifact, resolveHighlightLanguage, resolvePublicUploadsPreviewUrl, saveWorkspaceFileContent, shouldPreviewWithFileViewerInCanvas, uploadToWorkspaceDir } from '@/utils/workspaceFilePreview';
+import { canShareOwnedItem } from '@/utils/workspaceActionEntries';
 import { extractArtifactId } from '@/utils/generatedArtifact';
 import { buildArtifactDownloadUrl } from '@/utils/generatedFilePreviewPlan';
 import { copyToClipboard } from '@/utils/clipboard';
@@ -44,8 +45,12 @@ const props = withDefaults(
     conversationId?: string | null;
     /** 右侧已占用宽度（如钉住的工作区），左侧钉住时用于铺满剩余空间 */
     adjacentDockWidth?: number;
+    /** 本人私有工作区根：用于判定当前打开文件是否归属本人工作区（团队空间/他人工作区不可直接链接分享） */
+    userWorkspaceRoot?: string | null;
+    /** 宿主显式控制是否允许分享；传 false 时禁用分享入口 */
+    canShare?: boolean;
   }>(),
-  { dockSide: 'right', overlay: false, adjacentDockWidth: 0 },
+  { dockSide: 'right', overlay: false, adjacentDockWidth: 0, userWorkspaceRoot: null, canShare: undefined },
 );
 
 const emit = defineEmits<{
@@ -264,9 +269,26 @@ const isCodeEditing = computed(() => {
   return activeTab.value === 'code';
 });
 
+/**
+ * 文本内容安全归一化：兜底防止非字符串（如未关 JSON.parse 时被解析的对象/数字/布尔）
+ * 导致 `.trim()` / `.split()` 抛 TypeError 或把编辑区误置空。
+ */
+const asTextContent = (raw: unknown): string => {
+  if (typeof raw === 'string') return raw;
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'object') {
+    try {
+      return JSON.stringify(raw, null, 2);
+    } catch {
+      return String(raw);
+    }
+  }
+  return String(raw);
+};
+
 const codeTextContent = computed(() => {
   if (isCodeEditing.value) return editorContent.value;
-  return props.data?.content || '';
+  return asTextContent(props.data?.content);
 });
 
 const isDirty = computed(() => canSaveWorkspaceFile.value && editorContent.value !== savedContent.value);
@@ -384,9 +406,14 @@ const csvError = ref('');
 const csvHeaders = ref<string[]>([]);
 const csvRows = ref<string[][]>([]);
 const csvSearchQuery = ref('');
+let csvLoadSeq = 0;
 
 const loadCSVData = async () => {
-  if (!resolvedContent.value) return;
+  const seq = ++csvLoadSeq;
+  if (!resolvedContent.value) {
+    csvLoading.value = false;
+    return;
+  }
   csvLoading.value = true;
   csvError.value = '';
   csvHeaders.value = [];
@@ -394,10 +421,12 @@ const loadCSVData = async () => {
 
   try {
     const response = await fetch(resolvedContent.value);
+    if (seq !== csvLoadSeq) return;
     if (!response.ok) {
       throw new Error(`加载 CSV 数据失败: ${response.statusText}`);
     }
     const text = await response.text();
+    if (seq !== csvLoadSeq) return;
     // 必须把取到的文本回填给编辑器：工作区 CSV 的 `content` 是 `blob:` URL，
     // `syncEditorFromData` 会把它当成「没有源码」把 `editorContent` 置空，于是点
     // 「编辑」看到的是空白框，用户敲一个字再保存就把原文件覆盖成那一行
@@ -409,10 +438,11 @@ const loadCSVData = async () => {
     }
     parseCSV(text);
   } catch (err: any) {
+    if (seq !== csvLoadSeq) return;
     console.error('Fetch CSV error:', err);
     csvError.value = err.message || '加载失败，请尝试直接下载文件。';
   } finally {
-    csvLoading.value = false;
+    if (seq === csvLoadSeq) csvLoading.value = false;
   }
 };
 
@@ -540,7 +570,7 @@ const isHtmlContent = computed(() => {
   if (isMarkdownFile.value) return false;
   if (props.data.type === 'html') return true;
   if (props.data.type === 'code') {
-    const content = props.data.content.trim().toLowerCase();
+    const content = asTextContent(props.data.content).trim().toLowerCase();
     const title = props.data.title.toLowerCase();
     return (
       content.startsWith('<!doctype') ||
@@ -721,12 +751,12 @@ const analyzeCodeOutput = () => {
 const resolveConversationId = () => props.conversationId || '';
 
 const syncEditorFromData = () => {
-  const raw = props.data?.content;
-  const text = typeof raw === 'string' && !raw.startsWith('blob:') ? raw : '';
+  const normalized = asTextContent(props.data?.content);
+  const text = normalized && !normalized.startsWith('blob:') ? normalized : '';
   editorContent.value = text;
   savedContent.value = text;
   effectiveSourcePath.value = props.data?.sourcePath || '';
-  artifactRef.value = extractArtifactId(String(props.data?.content || ''));
+  artifactRef.value = extractArtifactId(normalized);
   showSaveDialog.value = false;
 };
 
@@ -781,6 +811,37 @@ const closeMoreMenu = () => {
  * 所以没有 ``sourcePath`` 时（对话里刚生成、还没落盘的内容）不能分享，
  * 菜单项会置灰并说明原因，而不是点了以后报一个看不懂的错。
  */
+const isTeamWorkspacePath = (path: string): boolean => {
+  const normalized = String(path || '').replace(/\\/g, '/');
+  return /(^|\/)data\/team\/[^/]+\//.test(normalized);
+};
+
+const isSharePathOwned = computed(() => {
+  if (props.canShare === false) return false;
+  const path = effectiveSourcePath.value;
+  if (!path) return true;
+  if (isTeamWorkspacePath(path)) return false;
+  if (props.userWorkspaceRoot) {
+    return canShareOwnedItem({ path }, props.userWorkspaceRoot);
+  }
+  return true;
+});
+
+const shareDisabledReason = computed(() => {
+  if (!effectiveSourcePath.value && !artifactRef.value) {
+    return '请先保存到工作区，再分享';
+  }
+  if (effectiveSourcePath.value && isTeamWorkspacePath(effectiveSourcePath.value)) {
+    return '团队空间暂不支持链接分享；需要对外分享请先「复制到我的目录」';
+  }
+  return '只能分享本人工作区的文件；要分享他人或公共内容，先复制到我的工作区';
+});
+
+const shareDisabledBadge = computed(() => {
+  if (!effectiveSourcePath.value && !artifactRef.value) return '需先保存';
+  return '不可分享';
+});
+
 const openShare = () => {
   closeMoreMenu();
   const path = effectiveSourcePath.value;
@@ -789,10 +850,14 @@ const openShare = () => {
     showToast('请先保存到工作区，再分享', 'info');
     return;
   }
+  if (!canShareFile.value) {
+    showToast(shareDisabledReason.value, 'warning');
+    return;
+  }
   const data = props.data;
   // Office / PDF / 图片 / CSV 的 content 是地址而不是内容，按它算出来的体积是假的
   // （会显示成一个几十字节的 xlsx）。这类文件交给分享弹窗留空，别显示错数字。
-  const raw = typeof data?.content === 'string' ? data.content : '';
+  const raw = asTextContent(data?.content);
   const contentIsUrl = /^(blob:|data:|https?:\/\/|\/api\/)/.test(raw);
   shareTarget.value = {
     path,
@@ -803,13 +868,17 @@ const openShare = () => {
 };
 
 /**
- * 能分享的条件：拿到了工作区路径，或者拿到了产物 ID。
+ * 能分享的条件：拿到了本人工作区路径，或者拿到了产物 ID（团队空间与他人工作区文件不可直接链接分享）。
  *
  * 生成类产物落盘在 `generated/` 下，但前端只有 download_url——过去因此把它当成
  * 「未落盘」，分享一直置灰（提示「需先保存」，其实文件早就在工作区里了）。
- * 现在凭 ID 交给后端反查路径。
+ * 现在凭 ID 交给后端反查路径；而团队空间/他人私有文件即便带了 sourcePath 也要收紧。
  */
-const canShareFile = computed(() => !!effectiveSourcePath.value || !!artifactRef.value);
+const canShareFile = computed(() => {
+  if (props.canShare === false) return false;
+  if (!!artifactRef.value) return true;
+  return !!effectiveSourcePath.value && isSharePathOwned.value;
+});
 
 const handleShareCreated = () => {
   // 弹窗自己会展示结果态；这里只留一个轻提示，避免用户以为没成功
@@ -943,7 +1012,7 @@ const resolvedContent = computed(() => {
   if (!data?.content && !canSaveWorkspaceFile.value) return '';
   const val = canSaveWorkspaceFile.value && isHtmlContent.value
     ? editorContent.value
-    : (data?.content || '');
+    : asTextContent(data?.content);
 
   if (isHtmlContent.value) {
     // 只要识别为可预览的 HTML 语法，就深度重写其内部的所有物理资源绝对路径引用
@@ -990,6 +1059,8 @@ const isFileViewerRendered = computed(
 // 4. Watchers & Lifecycles
 // ==========================================
 watch(() => props.data, () => {
+  csvLoadSeq += 1;
+  csvLoading.value = false;
   showCodeRunConfirm.value = false;
   codeExecutionTab.value = 'code';
   resetExecution();
@@ -1021,8 +1092,8 @@ watch(() => props.data, () => {
 // ==========================================
 const diffSegments = computed(() => {
   if (!props.data || props.data.type !== 'compare') return [];
-  const left = props.data.content || '';
-  const right = props.data.compareContent || '';
+  const left = asTextContent(props.data.content);
+  const right = asTextContent(props.data.compareContent);
 
   const leftLines = left.split('\n');
   const rightLines = right.split('\n');
@@ -1390,12 +1461,12 @@ const overlayBackdropClass = computed(() =>
                 role="menu"
                 @click="closeMoreMenu"
               >
-                <!-- 分享：只有工作区文件能分享，未落盘的内容置灰并说明原因 -->
+                <!-- 分享：只有本人工作区文件能分享，未落盘/团队/他人文件置灰并说明原因 -->
                 <button
                   type="button"
                   role="menuitem"
                   :disabled="!canShareFile"
-                  :title="canShareFile ? '生成分享链接' : '请先保存到工作区，再分享'"
+                  :title="canShareFile ? '生成分享链接' : shareDisabledReason"
                   @click="openShare"
                                 class="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/60 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                 >
@@ -1407,7 +1478,7 @@ const overlayBackdropClass = computed(() =>
                   <span
                     v-if="!canShareFile"
                     class="ml-auto text-[10px] text-gray-400 dark:text-gray-500"
-                  >需先保存</span>
+                  >{{ shareDisabledBadge }}</span>
                 </button>
 
                 <!-- 下载：file-viewer 自带下载时不重复 -->
@@ -1680,7 +1751,7 @@ const overlayBackdropClass = computed(() =>
         <!-- 文本格式：默认由 file-viewer 预览，可切到「源代码」编辑 -->
         <template v-else-if="isFileViewerTextPreview && activeTab === 'preview'">
           <DocumentViewer
-            :content="data?.content || ''"
+            :content="canSaveWorkspaceFile ? editorContent : asTextContent(data?.content)"
             :filename="data?.documentMeta?.filename || data?.title || 'document'"
             :meta="data?.documentMeta"
             :theme="canvasTheme"
@@ -1724,13 +1795,13 @@ const overlayBackdropClass = computed(() =>
           <!-- Markdown Preview html -->
           <div v-if="activeTab === 'preview'" class="w-full h-full overflow-hidden bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-850 shadow-inner select-text">
             <CanvasReaderShell
-              :content="canSaveWorkspaceFile ? editorContent : (props.data?.content || '')"
+              :content="canSaveWorkspaceFile ? editorContent : asTextContent(props.data?.content)"
               :scale="readerScale"
               :narrow="readerNarrow"
               class="h-full"
             >
               <CanvasMarkdownRenderer
-                :content="canSaveWorkspaceFile ? editorContent : (props.data?.content || '')"
+                :content="canSaveWorkspaceFile ? editorContent : asTextContent(props.data?.content)"
               />
             </CanvasReaderShell>
           </div>
@@ -1872,7 +1943,7 @@ const overlayBackdropClass = computed(() =>
                 :style="transformStyle"
                 class="w-full h-full flex items-center justify-center p-8 origin-center"
               >
-                <MermaidRenderer :content="data.content" />
+                <MermaidRenderer :content="asTextContent(data.content)" />
               </div>
 
               <!-- Zoom Control overlay -->

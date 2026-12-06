@@ -1427,6 +1427,7 @@
       v-model:pinned="canvasPinned"
       :visible="canvasVisible"
       :data="canvasData"
+      :user-workspace-root="userWorkspaceRoot"
       dock-side="right"
       @close="closeCanvas"
       @content-saved="handleCanvasSaved"
@@ -2226,6 +2227,7 @@ const retryFailedUploads = () => {
  */
 const onUploadPanelDismiss = () => {
   clearFinished()
+  announcedUploadTaskIds.clear()
 }
 
 /**
@@ -2885,7 +2887,7 @@ const formatItemTime = (item: FsItem) => {
 }
 
 const relativeParentLabel = (path: string) =>
-  formatRelativeWorkspacePath(parentDirectoryOf(path), userWorkspaceRoot.value)
+  formatRelativeWorkspacePath(parentDirectoryOf(path), userWorkspaceRoot.value, teamSpaces.value)
 
 const resetFilters = () => {
   if (searchTimer) {
@@ -2933,7 +2935,16 @@ let loadSeq = 0
  * `refreshCurrentViewAsync()` 便可能在实际刷新完成前返回，导致它刚补回的失败项勾选
  * 被随后那次请求开头的 `clearSelection()` 清掉。
  */
-let inflightLoad: { key: string; promise: Promise<void> } | null = null
+/**
+ * 加载结果的三种结局（review H17）。
+ *
+ * `stale` 是「这次请求被更晚的导航取代」，调用方必须**什么都不做**：
+ * 过去统一靠全局 `loadFailed` 判断，stale 时读到的是别的请求的状态，
+ * 于是「快速连点两个空间」会误报「进入团队空间失败」甚至触发回退。
+ */
+type LoadOutcome = 'ok' | 'stale' | 'error'
+
+let inflightLoad: { key: string; promise: Promise<LoadOutcome> } | null = null
 let searchSeq = 0
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let syncingUrlAddress = false
@@ -3004,7 +3015,7 @@ type LoadOptions = {
   silentError?: boolean
 }
 
-const loadInner = async (address: FsAddress, options: LoadOptions) => {
+const loadInner = async (address: FsAddress, options: LoadOptions): Promise<LoadOutcome> => {
   const seq = ++loadSeq
   if (searchTimer) {
     clearTimeout(searchTimer)
@@ -3024,9 +3035,9 @@ const loadInner = async (address: FsAddress, options: LoadOptions) => {
     if (address.ref) params.ref = address.ref
     else if (address.path) params.path = address.path
     const res = await axios.get("/api/v1/chat/fs/list", { params })
-    if (seq !== loadSeq) return
+    if (seq !== loadSeq) return 'stale'
     const data = res.data?.data
-    if (!data) return
+    if (!data) return 'ok'
     currentPath.value = data.current_path || ""
     currentRef.value = typeof data.current_ref === "string" ? data.current_ref : ""
     parentPath.value = data.parent_path || ""
@@ -3055,18 +3066,20 @@ const loadInner = async (address: FsAddress, options: LoadOptions) => {
       const mode = options.urlMode || (options.preferUserRoot ? "replace" : "push")
       syncAddressToUrl(mode)
     }
+    return 'ok'
   } catch {
-    if (seq !== loadSeq) return
+    if (seq !== loadSeq) return 'stale'
     // 首屏通过 URL 进入已被删除或无权访问的目录时，不能把用户困死在无快捷导航的报错页，自动降级回我的目录
     if (options.fallbackToHomeOnError && !userWorkspaceRoot.value) {
       showToast("原目录不存在或无权访问，已回到我的目录", "warning")
       // 老书签落点已失效：回「我的目录」同样 ref 优先（`ref=mine`，老部署回退 prefer）。
       loadEntryRoot("mine", { urlMode: "replace" })
-      return
+      return 'error'
     }
     if (!options.silentError) showToast("读取目录失败，请稍后重试", "error")
     loadFailed.value = true
     // 刻意不清空 items：currentPath 仍是旧目录，清空会让旧目录看起来「空了」。
+    return 'error'
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -3081,7 +3094,7 @@ const loadInner = async (address: FsAddress, options: LoadOptions) => {
  * `target` 既可以是 ref（`mine/docs`），也可以是绝对路径（`/app/data/...`）或地址对象；
  * 判定规则见 `addressFromInput`。空串表示「不发地址」，由 `prefer*` 决定落点。
  */
-const load = (target: string | FsAddress = "", options: LoadOptions = {}): Promise<void> => {
+const load = (target: string | FsAddress = "", options: LoadOptions = {}): Promise<LoadOutcome> => {
   const address = typeof target === "string" ? addressFromInput(target) : target
   const preferKey = options.preferUserRoot
     ? "prefer-user:"
@@ -3329,7 +3342,9 @@ const mobileMyLinks = computed(() => quickNavLinks.value.filter((link) => link.k
 const writableTeamSpaces = computed(() =>
   // 用后端下发的 `can_write`（空间内任意位置可写），而不是 `my_permission`
   // （空间根的权限）：根上只读但某个子目录可写很常见，用根权限过滤会把这类空间漏掉。
-  teamSpaces.value.filter((space) => space.can_write === true),
+  // 停用空间（status=0）必须排除：它的目录已不可访问，选成目标只会让每个文件都 403
+  // （review H14）。
+  teamSpaces.value.filter((space) => space.can_write === true && space.status !== 0),
 )
 
 /** 空间行的权限徽标：owner 恒可写；否则看快照合成后的 my_permission。 */
@@ -3354,6 +3369,12 @@ function onMobileMyNavClick(link: QuickNavLink) {
 
 /** 「团队」面板里点空间：进入该空间根，并关面板。 */
 function onMobileTeamSpaceClick(space: TeamSpace) {
+  // 停用空间（status=0）进去只会 403/空目录，且在空间内点「停用」后页面会僵死在那里
+  // （review H14）。这里直接拦下并给出可行动的提示。
+  if (space.status === 0) {
+    showToast('该团队空间已停用，可在「属性」里重新启用', 'warning')
+    return
+  }
   closeMobileNavSheets()
   void enterTeamSpace(space)
 }
@@ -3453,13 +3474,15 @@ async function enterTeamSpace(space: TeamSpace) {
     return
   }
   const ref = `team/${space.id}`
-  await load(ref, { silentError: true })
+  const outcome = await load(ref, { silentError: true })
+  // 被更晚的导航取代：这不是失败，什么都别做（既不改高亮，也不弹错）
+  if (outcome === 'stale') return
   // `load()` 自己吞异常（页面继续可用），失败时 `currentRef` / `currentPath` 都不会变——
   // 此时写 id 就会让高亮指向一个内容并不在的空间。
   const landedByRef = currentRef.value === ref
   const landedByPath =
     Boolean(root) && isWithinDirectory(normalizeWorkspacePath(currentPath.value), normalizeWorkspacePath(root))
-  if (loadFailed.value || !(landedByRef || landedByPath)) {
+  if (outcome === 'error' || !(landedByRef || landedByPath)) {
     showToast("进入团队空间失败，请稍后重试", "error")
     return
   }
@@ -3578,6 +3601,23 @@ function closeVersionDrawer() {
 async function onVersionRestored() {
   // 回滚改了文件内容：刷新当前目录（含用量，让统计跟着变）
   await refreshCurrentViewAsync()
+  // 画布里正开着**同一个文件**时，它显示的还是回滚前的正文：不刷新等于让用户
+  // 对着旧内容继续编辑，再保存一次就把刚回滚的版本又覆盖回去（review P2#13）。
+  const restoredPath = versionTarget.value?.path
+  if (restoredPath) {
+    const openPath = canvasData.value?.sourcePath
+    if (
+      canvasVisible.value &&
+      openPath &&
+      normalizeWorkspacePath(openPath) === normalizeWorkspacePath(restoredPath)
+    ) {
+      // 与「预览」同一入口：协议串交给 `handleOpenCanvas` 重新解析，才会拿到新正文。
+      rememberAddresses([{ path: restoredPath, ref: null }])
+      void handleOpenCanvas(
+        buildWorkspaceCanvasPayload(restoredPath, displayFileName(versionTarget.value?.name || '')),
+      )
+    }
+  }
   showToast("已回滚到所选版本（回滚前的内容也保留了，可再退回）", "success")
 }
 /**
@@ -3732,8 +3772,19 @@ const closeSpaceInfo = () => {
  * 停用的空间对**成员**彻底不可见、对管理员仍留在列表里（`SpaceItem.status = 0`），
  * 所以列表必须以后端为准重拉一次；本地不翻转任何字段。
  */
-const onSpaceMetaChanged = () => {
-  void loadTeamSpaces()
+const onSpaceMetaChanged = async () => {
+  await loadTeamSpaces()
+  // 当前正在浏览的空间被停用（或删除）后，继续停留只会拿到 403 与空列表，
+  // 页面看起来「坏掉了」。自动退回「我的目录」并提示（review H14）。
+  const currentSpaceId = activeSpaceId.value
+  if (!currentSpaceId) return
+  const stillUsable = teamSpaces.value.some(
+    (space) => space.id === currentSpaceId && space.status !== 0,
+  )
+  if (stillUsable) return
+  // `loadEntryRoot` 是同步入口（内部自己起 loading 态），不能 await。
+  loadEntryRoot('mine', { syncUrl: false })
+  showToast('当前团队空间已停用，已切回「我的目录」', 'warning')
 }
 
 const renameSpaceTarget = ref<TeamSpace | null>(null)
@@ -4245,14 +4296,38 @@ const onPickFiles = (event: Event) => {
 
 const clearFinishedUploads = () => {
   clearFinished()
+  // 队列清空后旧任务 id 不会再出现：顺手回收播报记录，避免长期停留页面时无限增长。
+  announcedUploadTaskIds.clear()
   refreshCurrentView()
 }
 
+/**
+ * 已经播报过「上传完成」的任务 id（review P2#12）。
+ *
+ * 面板「全部完成」后会在屏上停留 2.5 秒再自动收起；这段时间里若又有任务进终态，
+ * `uploading` 会再跳一次 true→false，同一批已完成任务就会被重复统计进 toast
+ * （「已上传 3 个文件」连弹两次）。
+ */
+const announcedUploadTaskIds = new Set<string>()
+
 watch(uploading, (now, before) => {
   if (before && !now) {
-    const doneTasks = snapshot.value.tasks.filter((t) => t.status === "done")
+    const allDone = snapshot.value.tasks.filter((t) => t.status === "done")
+    const doneTasks = allDone.filter((t) => !announcedUploadTaskIds.has(t.id))
     const renamed = doneTasks.filter((t) => t.storedName && t.storedName !== t.name)
-    refreshCurrentView(true)
+    for (const task of doneTasks) announcedUploadTaskIds.add(task.id)
+    // 只有「落点就是当前视图」时才刷新列表：上传目标可能在左树另一个目录 / 团队空间，
+    // 那种情况下重载当前目录纯属浪费，还会把滚动位置与勾选状态重置掉（review P2#12）。
+    const uploadTouchesCurrentView = allDone.some((task) => {
+      const parent = String(task.parentPath || "").trim()
+      if (!parent) return true
+      if (currentRef.value && parent === currentRef.value) return true
+      return (
+        !!currentPath.value &&
+        normalizeWorkspacePath(parent) === normalizeWorkspacePath(currentPath.value)
+      )
+    })
+    if (uploadTouchesCurrentView) refreshCurrentView(true)
     if (shouldAutoDismissUploads(snapshot.value.aggregate)) {
       // 文件夹上传时顶层目录名对用户更有意义（「已上传 34 个文件到 website/」）；
       // 仅单一顶层目录时拼接目录名，拖拽多个目录时去重汇总，避免把全部数量错报到第一个目录名上。
@@ -5297,7 +5372,7 @@ const submitDirAction = async (payload: { parentPath: string; name: string }) =>
       if (!target) return
       const res = await copyFileToWorkspace(addressOfItem(target), payload.parentPath)
       const created = res.data?.data
-      const relDir = formatRelativeWorkspacePath(payload.parentPath, userWorkspaceRoot.value)
+      const relDir = formatRelativeWorkspacePath(payload.parentPath, userWorkspaceRoot.value, teamSpaces.value)
       showToast(`已复制到 ${relDir}${created?.name ? `：${created.name}` : ""}`, "success")
       dirActionDialog.value = null
       void refreshUsage(true)
@@ -5320,7 +5395,7 @@ const submitDirAction = async (payload: { parentPath: string; name: string }) =>
         failedMessages.push(err?.response?.data?.detail || `${displayFileName(item.name)} 移动失败`)
       }
     }
-    const relDir = formatRelativeWorkspacePath(payload.parentPath, userWorkspaceRoot.value)
+    const relDir = formatRelativeWorkspacePath(payload.parentPath, userWorkspaceRoot.value, teamSpaces.value)
     if (movedOk > 0 && failedMessages.length === 0) {
       showToast(`已将 ${movedOk} 项移动到 ${relDir}`, "success")
     } else if (movedOk > 0) {
@@ -5375,10 +5450,19 @@ const openRename = (item: FsItem) => {
   dialogDraft.value = item.name
 }
 
-const closeDialog = () => {
+/** 无条件收掉弹窗（成功路径用；`dialogSubmitting` 会被 finally 复位）。 */
+const forceCloseDialog = () => {
   dialog.value = null
   dialogSubmitting.value = false
   renameTarget.value = null
+}
+
+const closeDialog = () => {
+  // 提交中不允许关闭（review P3#13）：关掉后 `dialog.value` 变 null，成功分支里的
+  // toast 文案与 `syncCanvasOnPathAffected` 会读到错的上下文，产生「明明建好了却提示
+  // 操作失败」这类错觉。用户点「取消」也走这里，提交期间统一被拦。
+  if (dialogSubmitting.value) return
+  forceCloseDialog()
 }
 
 const submitDialog = async (value: string) => {
@@ -5392,6 +5476,7 @@ const submitDialog = async (value: string) => {
     return
   }
   dialogSubmitting.value = true
+  const createdKind = dialog.value
   try {
     if (dialog.value === "dir" || dialog.value === "file") {
       // 父目录用当前目录的 ref（`parent_ref`）；ref 为 null 才回退 `parent_path`。
@@ -5400,7 +5485,7 @@ const submitDialog = async (value: string) => {
         name,
         kind: dialog.value === "dir" ? "dir" : "file",
       })
-      showToast(dialog.value === "dir" ? "文件夹已创建" : "文件已创建", "success")
+      showToast(createdKind === "dir" ? "文件夹已创建" : "文件已创建", "success")
     } else if (dialog.value === "rename" && renameTarget.value) {
       const oldPath = renameTarget.value.path
       const res = await renameWorkspaceEntry(addressOfItem(renameTarget.value), name)
@@ -5408,7 +5493,7 @@ const submitDialog = async (value: string) => {
       syncCanvasOnPathAffected(oldPath, nextPath, name)
       showToast("已重命名", "success")
     }
-    closeDialog()
+    forceCloseDialog()
     refreshCurrentView(true)
   } catch (error: any) {
     showToast(error?.response?.data?.detail || "操作失败，请稍后重试", "error")
@@ -5673,7 +5758,7 @@ const handleRestore = async (item: FsItem) => {
     const res = await restoreWorkspaceEntry(addressOfItem(item))
     const restored = res.data?.data
     if (restored?.path) {
-      const targetDirLabel = formatRelativeWorkspacePath(parentDirectoryOf(restored.path), userWorkspaceRoot.value)
+      const targetDirLabel = formatRelativeWorkspacePath(parentDirectoryOf(restored.path), userWorkspaceRoot.value, teamSpaces.value)
       const renamedHint =
         restored.original_name && restored.name && restored.name !== restored.original_name
           ? `（重命名为 ${restored.name}）`
@@ -5813,6 +5898,12 @@ const onGlobalKeydown = (event: KeyboardEvent) => {
       closeSpaceInfo()
       return
     }
+    // 确认框 / 输入框在最上层，它们自己处理 Escape（capture + stopPropagation）。
+    // 万一事件仍冒泡到这里，直接返回——否则一次 Escape 会「关掉确认框 + 又关掉下层
+    // 抽屉」，用户点「取消」反而丢失整个操作上下文（review P2#13）。
+    // 必须排在上面两个分支**之后**：历史版本抽屉与空间属性面板自己没监听 Escape，
+    // 被这条早退挡住就再也关不掉（review P0 复核）。
+    if (hasBlockingOverlay.value) return
     if (!hasBlockingOverlay.value) {
       clearSelection()
       clearTrashSelection()
@@ -5852,6 +5943,9 @@ const onGlobalKeydown = (event: KeyboardEvent) => {
   }
 }
 
+/** 本页路由名：离页判定用（见下方 watcher 里的 P3#12 说明）。 */
+const WORKSPACE_ROUTE_NAME = "WorkspaceManage"
+
 /**
  * 地址栏 → 视图。
  *
@@ -5862,6 +5956,10 @@ watch(
   () => [route.query.ref, route.query.path],
   ([nextRef, nextPath]) => {
     if (syncingUrlAddress) return
+    // 离页（跳到别的路由）时 `route.query` 会整体变空，这不是「用户要在本页回到根目录」，
+    // 而是一次多余的 `loadEntryRoot("mine")`——它会在离开动画期间再打一轮列表请求
+    // （review P3#12）。用当前路由名判定，非本页就直接忽略。
+    if (route.name !== WORKSPACE_ROUTE_NAME) return
     const refTarget = typeof nextRef === "string" ? nextRef.trim() : ""
     if (refTarget) {
       // ref 里也可能是绝对路径（ref 表达不出来时写进去的那一种），交给 load 自己分辨。

@@ -38,18 +38,67 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
   const canvasData = ref<WorkspaceCanvasPayload | null>(null);
   const canvasPinned = ref(false);
   const activeBlobUrl = ref("");
+  let previewSeq = 0;
 
-  const revokeActiveBlobUrl = () => {
-    if (!activeBlobUrl.value) return;
+  /**
+   * 取后端错误文案。
+   *
+   * 文本预览的 `transformResponse` 会原样透传响应体——**包括错误响应**。所以
+   * `error.response.data` 是一段 JSON 字符串而不是对象，直接读 `data.detail` 永远是
+   * undefined，后端写好的「文件不存在或已过期」「安全拦截」就退化成通用提示
+   * （review P1 复核）。
+   */
+  const errorDetailFrom = (error: any): string | undefined => {
+    const raw = error?.response?.data;
+    const pick = (value: any) =>
+      typeof value?.detail === "string" ? value.detail : undefined;
+    if (typeof raw === "string") {
+      try {
+        return pick(JSON.parse(raw));
+      } catch {
+        return undefined;
+      }
+    }
+    return pick(raw);
+  };
+
+  const TEXT_PREVIEW_REQUEST_CONFIG = {
+    responseType: "text" as const,
+    transformResponse: [(data: unknown) => data],
+  };
+
+  const toTextContent = (data: unknown): string => {
+    if (typeof data === "string") return data;
+    if (data === null || data === undefined) return "";
+    return String(data);
+  };
+
+  const revokeBlobUrlSafely = (url: string) => {
+    if (!url) return;
     try {
-      URL.revokeObjectURL(activeBlobUrl.value);
+      URL.revokeObjectURL(url);
     } catch (error) {
       console.warn("Revoke blob URL error:", error);
     }
+  };
+
+  const revokeActiveBlobUrl = () => {
+    if (!activeBlobUrl.value) return;
+    const prev = activeBlobUrl.value;
     activeBlobUrl.value = "";
+    revokeBlobUrlSafely(prev);
+  };
+
+  const replaceActiveBlobUrl = (nextUrl: string) => {
+    const prev = activeBlobUrl.value;
+    activeBlobUrl.value = nextUrl;
+    if (prev && prev !== nextUrl) {
+      revokeBlobUrlSafely(prev);
+    }
   };
 
   const closeCanvas = () => {
+    previewSeq += 1;
     canvasVisible.value = false;
     revokeActiveBlobUrl();
   };
@@ -89,14 +138,17 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
       workspaceCanvasPreviewPath.value = null;
       return;
     }
-    canvasFromWorkspace.value = true;
+    const seq = ++previewSeq;
     await openWorkspaceFileInCanvas({
       path: payload.path,
       name: payload.name,
       conversationId: options.getConversationId(),
       showToast: options.showToast,
       activeBlobUrlRef: activeBlobUrl,
+      isStale: () => seq !== previewSeq,
       onOpen: (data) => {
+        if (seq !== previewSeq) return;
+        canvasFromWorkspace.value = true;
         workspaceCanvasPreviewPath.value = payload.path;
         canvasData.value = data as WorkspaceCanvasPayload;
         // 工作空间侧不默认钉住：预览文件时不该把对话区占满（对话侧仍默认钉住）
@@ -117,15 +169,20 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
    * 跨站嵌入时产物地址里是配置的 APP_PUBLIC_URL，当相对路径用会打到宿主域。
    */
   const handleGeneratedFilePreview = async (payload: { url: string; name: string }) => {
-    canvasFromWorkspace.value = false;
+    const seq = ++previewSeq;
+    const localBlobUrl = { value: "" };
     return openGeneratedFileInCanvas({
       url: payload.url,
       name: payload.name,
       showToast: options.showToast,
-      activeBlobUrlRef: activeBlobUrl,
+      activeBlobUrlRef: localBlobUrl,
       onOpen: (data) => {
-        // 对象 URL 的旧值回收在 openGeneratedFileInCanvas 内完成（先回收再赋值），
-        // 这里只负责采用新数据，避免把刚创建的对象 URL 又 revoke 掉。
+        if (seq !== previewSeq) {
+          revokeBlobUrlSafely(localBlobUrl.value);
+          return;
+        }
+        replaceActiveBlobUrl(localBlobUrl.value);
+        canvasFromWorkspace.value = false;
         canvasData.value = data;
         // 钉住：桌面端与对话并排，移动端由 showCanvas 内部自动降级为全屏
         showCanvas(true);
@@ -134,16 +191,22 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
   };
 
   const handleOpenCanvas = async (payload: WorkspaceCanvasPayload) => {
-    revokeActiveBlobUrl();
+    const seq = ++previewSeq;
     if (payload.type === "compare") {
       try {
         const url = new URL(payload.content.replace("canvas://", "http://localhost/"));
         const leftPath = url.searchParams.get("left") || "";
         const rightPath = url.searchParams.get("right") || "";
         const [leftContent, rightContent] = await Promise.all([
-          axios.get(options.resolveFileUrl(leftPath)).then((response) => response.data),
-          axios.get(options.resolveFileUrl(rightPath)).then((response) => response.data),
+          axios
+            .get(options.resolveFileUrl(leftPath), TEXT_PREVIEW_REQUEST_CONFIG)
+            .then((response) => toTextContent(response.data)),
+          axios
+            .get(options.resolveFileUrl(rightPath), TEXT_PREVIEW_REQUEST_CONFIG)
+            .then((response) => toTextContent(response.data)),
         ]);
+        if (seq !== previewSeq) return;
+        replaceActiveBlobUrl("");
         canvasData.value = {
           type: "compare",
           title: payload.title || "数据对比",
@@ -153,9 +216,11 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         };
         showCanvas();
       } catch (error: any) {
+        if (seq !== previewSeq) return;
         console.error("加载对比文件失败:", error);
         let message = "加载对比文件失败";
-        if (error.response?.data?.detail) message = error.response.data.detail;
+        const detail = errorDetailFrom(error);
+        if (detail) message = detail;
         else if (error.response?.status === 404) message = "对比的文件不存在，可能已被删除或尚未生成。";
         else if (error.response?.status === 403) message = "权限拦截：无权访问该对比文件。";
         else message = error.message || String(error);
@@ -174,10 +239,12 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         const resolvedUrl = options.resolveFileUrl(filePath);
         const filename = payload.title || filePath.split("/").pop() || "文件预览";
         const canvasType = resolveWorkspaceCanvasType(filename);
+        let nextData: WorkspaceCanvasPayload | null = null;
+        let nextBlobUrl = "";
         // 画布只把 Office 当「文档预览」；文本格式留在 'code'，保住 markdown 渲染与代码编辑
         if (OFFICE_PREVIEW_EXTENSIONS.has(getWorkspaceFileExtension(filename)) || canvasType === "pdf") {
           // Office 与 PDF 只传鉴权 URL，Blob 交给 DocumentViewer 获取
-          canvasData.value = {
+          nextData = {
             type: canvasType === "pdf" ? "pdf" : "document",
             title: filename,
             content: resolvedUrl,
@@ -202,13 +269,16 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
           return;
         } else if (canvasType === "image" || canvasType === "csv") {
           const response = await axios.get(resolvedUrl, { responseType: "blob" });
-          const blobUrl = URL.createObjectURL(response.data);
-          activeBlobUrl.value = blobUrl;
-          canvasData.value = { type: canvasType, title: filename, content: blobUrl };
+          if (seq !== previewSeq) return;
+          nextBlobUrl = URL.createObjectURL(response.data);
+          nextData = { type: canvasType, title: filename, content: nextBlobUrl };
         } else {
-          const content = await axios.get(resolvedUrl).then((response) => response.data);
+          const content = await axios
+            .get(resolvedUrl, TEXT_PREVIEW_REQUEST_CONFIG)
+            .then((response) => toTextContent(response.data));
+          if (seq !== previewSeq) return;
           const scriptLanguage = resolveWorkspaceScriptLanguage(filename);
-          canvasData.value = {
+          nextData = {
             type: canvasType,
             title: filename,
             content,
@@ -216,6 +286,12 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
             runnable: !!scriptLanguage,
           };
         }
+        if (seq !== previewSeq) {
+          revokeBlobUrlSafely(nextBlobUrl);
+          return;
+        }
+        replaceActiveBlobUrl(nextBlobUrl);
+        canvasData.value = nextData;
         // 统一兜底注入工作区路径，不要每条分支各写一遍。
         // 此前只有上面这条文本分支带了 sourcePath，Office / PDF / 图片 / CSV
         // 四条分支全部缺失——于是它们在画布里显示「需先保存，无法分享」，
@@ -229,9 +305,11 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         }
         showCanvas();
       } catch (error: any) {
+        if (seq !== previewSeq) return;
         console.error("加载本地文件失败:", error);
         let message = "加载本地文件失败";
-        if (error.response?.data?.detail) message = error.response.data.detail;
+        const detail = errorDetailFrom(error);
+        if (detail) message = detail;
         else if (error.response?.status === 404) message = "预览的文件不存在，请确认路径是否正确。";
         else if (error.response?.status === 403) message = "安全拦截：无权访问该服务器文件。";
         else message = error.message || String(error);
@@ -248,8 +326,10 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
     ) {
       try {
         const resolvedUrl = options.resolveFileUrl(payload.content);
-        const response = await axios.get(resolvedUrl, { responseType: "text" });
-        const htmlContent = typeof response.data === "string" ? response.data : String(response.data || "");
+        const response = await axios.get(resolvedUrl, TEXT_PREVIEW_REQUEST_CONFIG);
+        if (seq !== previewSeq) return;
+        const htmlContent = toTextContent(response.data);
+        replaceActiveBlobUrl("");
         canvasData.value = {
           type: "html",
           title: payload.title || "HTML 交互应用",
@@ -257,6 +337,7 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         };
         showCanvas();
       } catch (error: any) {
+        if (seq !== previewSeq) return;
         console.error("加载 HTML 文件失败:", error);
         options.showToast("加载 HTML 在线预览失败", "error");
       }
@@ -268,6 +349,7 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
     // 固化了这一点）。但白名单里曾经漏掉 documentMeta —— AgentDebug 配了
     // normalizeDirectPayloadTitle，于是调试页点 Office 文档时画布拿不到 filename/mime，
     // Office 预览因此选不出渲染链路。payload 没带 documentMeta 时保持对象形状不变。
+    replaceActiveBlobUrl("");
     canvasData.value = options.normalizeDirectPayloadTitle
       ? {
           type: payload.type,

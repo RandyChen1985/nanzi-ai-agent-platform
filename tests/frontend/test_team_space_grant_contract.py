@@ -250,7 +250,10 @@ def test_drawer_uses_candidate_api_instead_of_hand_typed_ids():
 
     # 候选来自后端接口（路径在 fsTeam.ts 里唯一一份）
     assert "getGrantCandidates" in text
-    assert "await getGrantCandidates(props.spaceId, keyword.trim())" in text
+    # H16：搜索词先 trim 成局部变量，因为「1 个字符」必须提前拦掉、不发请求
+    # （后端要求 ≥2 字符，发出去只会 400，界面还会误报「没有可选成员」）
+    assert "await getGrantCandidates(props.spaceId, trimmed)" in text
+    assert "MIN_MEMBER_SEARCH_LENGTH" in text
     assert "/grant-candidates" in api
     assert "export async function getGrantCandidates" in api
 

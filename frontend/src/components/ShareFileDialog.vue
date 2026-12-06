@@ -241,7 +241,7 @@
  * 显示 6 天后过期」。唯一独有的东西是文件语义的那条黄色警告：分享的是**内容指纹**，
  * 源文件被改写后链接就失效，这句话必须让用户在点「创建分享」之前看到。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
   createFileShare,
@@ -361,6 +361,8 @@ function selectPreset(value: ExpiryPresetValue): void {
 
 /** 每次打开都回到默认值：上次填的密码不该在别人面前残留。 */
 function reset(): void {
+  // 重开弹窗同样作废在途提交（换文件后旧响应不得改写新弹窗）
+  submitSeq += 1
   accessMode.value = 'secret'
   secret.value = generateShareSecret()
   expiryMode.value = 'preset'
@@ -384,8 +386,31 @@ watch(
 )
 
 function close(): void {
+  // 作废在途提交：点了「创建分享」又在响应回来之前关掉、再打开另一个文件时，
+  // 旧响应会满足 `seq === submitSeq`，把 A 的链接/密码渲进 B 的弹窗并 emit('created')
+  // （review P1 复核）。
+  submitSeq += 1
   emit('close')
 }
+
+/** 提交序号：关闭后重开、或连点两次「创建分享」时，旧响应不得再改写界面（review P3#11）。 */
+let submitSeq = 0
+
+/** Escape 关闭：与站内其它弹窗一致（提交中不响应，避免半截状态）。 */
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return
+  if (!props.visible || submitting.value) return
+  event.stopPropagation()
+  close()
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown)
+})
 
 async function copy(text: string, kind: 'url' | 'secret' | 'all' = 'url'): Promise<void> {
   const ok = await copyToClipboard(text)
@@ -445,6 +470,7 @@ async function submit(): Promise<void> {
   const expiry: ShareExpiryPayload = { ...expiryChoice.value }
   const hintText = expiryHint.value
 
+  const seq = ++submitSeq
   submitting.value = true
   errorMessage.value = ''
   try {
@@ -459,17 +485,20 @@ async function submit(): Promise<void> {
       },
       props.authHeaders,
     )
+    // 序号不匹配：这次提交已被更新的提交/关闭取代，结果不该再写进界面
+    if (seq !== submitSeq) return
     result.value = created
     resultExpiryHint.value = hintText
     void loadQrCode(created.url)
     emit('created', created)
   } catch (error) {
+    if (seq !== submitSeq) return
     const detail = await readErrorDetail(
       (error as { response?: { data?: unknown } })?.response?.data,
     )
     errorMessage.value = detail || '创建分享失败，请稍后重试'
   } finally {
-    submitting.value = false
+    if (seq === submitSeq) submitting.value = false
   }
 }
 </script>

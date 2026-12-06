@@ -242,7 +242,7 @@
             <input
               v-model="searchKeyword"
               type="search"
-              placeholder="搜索成员：账号名 / 姓名"
+              :placeholder="`搜索成员：账号名 / 姓名（至少 ${MIN_MEMBER_SEARCH_LENGTH} 个字符）`"
               class="w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-[12px] dark:border-gray-600 dark:bg-gray-800"
               @input="scheduleCandidateReload"
             />
@@ -274,7 +274,15 @@
                 >已加入</span>
               </button>
               <p v-if="!candidates.users.length" class="px-2 py-2 text-[11px] text-gray-400">
-                {{ searchKeyword.trim() ? `没有匹配「${searchKeyword.trim()}」的成员` : '没有可选成员' }}
+                <template v-if="memberSearchKeywordLength === 0">
+                  输入成员账号名或姓名（至少 {{ MIN_MEMBER_SEARCH_LENGTH }} 个字符）后开始搜索
+                </template>
+                <template v-else-if="memberSearchKeywordLength < MIN_MEMBER_SEARCH_LENGTH">
+                  再输入 {{ MIN_MEMBER_SEARCH_LENGTH - memberSearchKeywordLength }} 个字符即可搜索
+                </template>
+                <template v-else>
+                  没有匹配「{{ searchKeyword.trim() }}」的成员
+                </template>
               </p>
             </div>
           </div>
@@ -588,6 +596,9 @@ const candidates = ref<GrantCandidates>({ users: [], depts: [], roles: [] })
 const candidatesLoading = ref(false)
 const candidatesError = ref('')
 const searchKeyword = ref('')
+/** 后端 `grant-candidates` 要求用户搜索词至少 2 个字符（防逐字母枚举全公司账号）。 */
+const MIN_MEMBER_SEARCH_LENGTH = 2
+const memberSearchKeywordLength = computed(() => searchKeyword.value.trim().length)
 /** 新勾选对象的权限；已加入的行各自在自己的下拉里改。 */
 const draftPermission = ref<TeamPermission>('read')
 /** 「含下级部门」只作用于之后新勾选的部门，默认关；已加入的行在上面逐条切换。 */
@@ -642,11 +653,20 @@ const deptIndent = (depth: number) => ({
  */
 async function loadCandidates(keyword = searchKeyword.value) {
   if (!props.open || !props.spaceId) return
+  const trimmed = keyword.trim()
   const requestId = ++candidateRequestId
+  // 后端要求 ≥2 字符：1 个字符时发出去只会拿到 400，界面上还会显示成「没有可选成员」，
+  // 用户会以为一个成员都搜不到（review H16）。这里直接给输入引导，不发请求。
+  if (trimmed.length > 0 && trimmed.length < MIN_MEMBER_SEARCH_LENGTH) {
+    candidates.value = { users: [], depts: [], roles: [] }
+    candidatesLoading.value = false
+    candidatesError.value = ''
+    return
+  }
   candidatesLoading.value = true
   candidatesError.value = ''
   try {
-    const result = await getGrantCandidates(props.spaceId, keyword.trim())
+    const result = await getGrantCandidates(props.spaceId, trimmed)
     if (requestId !== candidateRequestId) return
     candidates.value = result
   } catch (err: any) {
@@ -738,6 +758,9 @@ watch(
   () => [props.open, props.spaceId, props.relPath],
   async () => {
     // 换目录 / 重开抽屉时把「添加授权」恢复到默认：上一层的搜索结果不该跟到这里来。
+    // 「变更负责人」的选人器同理：A 空间搜出来的人选绝不能出现在 B 空间的确认框里
+    // （review P3#10）。
+    resetOwnerPicker()
     if (searchTimer) {
       clearTimeout(searchTimer)
       searchTimer = null
