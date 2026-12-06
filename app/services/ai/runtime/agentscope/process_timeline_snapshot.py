@@ -5,7 +5,7 @@ import copy
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
-DETAILS_MAX_CHARS = 2000
+DETAILS_MAX_CHARS = 8000
 TODO_STATUSES = {"pending", "in_progress", "completed"}
 _AGENT_LIFECYCLE_TITLE = re.compile(r"^(?:\[.*?\]\s*)?[✨\s]*(?:Agent 回复开始|Agent 回复结束)\s*$")
 _SYNTHETIC_LOG_ID_RE = re.compile(r"^log_\d+$")
@@ -164,6 +164,15 @@ def _update_log(existing: Dict[str, Any], chunk: Dict[str, Any]) -> None:
         existing["execution_time_ms"] = chunk.get("execution_time_ms")
     if "file_metadata" in chunk:
         existing["file_metadata"] = chunk.get("file_metadata")
+    # 下面三项决定「刷新后还能不能查看完整输出」，任何一项丢了都是静默退化：
+    #   tool_name 丢了 → 前端按工具名回查审计轨迹永远匹配不到；
+    #   details_truncated / details_full_chars 丢了 → 用户不知道被截断、也不知道原文多长。
+    if chunk.get("tool_name"):
+        existing["tool_name"] = str(chunk["tool_name"])
+    if "details_truncated" in chunk:
+        existing["details_truncated"] = bool(chunk.get("details_truncated"))
+    if chunk.get("details_full_chars") is not None:
+        existing["details_full_chars"] = chunk["details_full_chars"]
 
 
 def _next_id(items: List[Dict[str, Any]], prefix: str) -> str:
@@ -667,10 +676,16 @@ def apply_stream_chunk(state: List[Dict[str, Any]], chunk: Dict[str, Any]) -> No
         "isExpanded": False,
         "children": [],
     }
+    if chunk.get("tool_name"):
+        log["tool_name"] = str(chunk["tool_name"])
     if chunk.get("tool_args"):
         log["tool_args"] = str(chunk["tool_args"])
     if chunk.get("tool_summary"):
         log["tool_summary"] = str(chunk["tool_summary"])
+    if "details_truncated" in chunk:
+        log["details_truncated"] = bool(chunk.get("details_truncated"))
+    if chunk.get("details_full_chars") is not None:
+        log["details_full_chars"] = chunk["details_full_chars"]
     if chunk.get("model"):
         log["model"] = str(chunk["model"])
     if chunk.get("temperature") is not None:
@@ -731,14 +746,28 @@ def _truncate_details(text: Any) -> str:
 
 
 def _finalize_log(item: Dict[str, Any]) -> Dict[str, Any]:
+    raw_details = str(item.get("details") or "")
+    finalized_details = _truncate_details(raw_details)
+    # 快照层的二次截断本身也是一次截断：必须补标记，否则前端既看不到「已截断」，
+    # 也拿不到原文长度，完整输出入口会静默消失。
+    second_pass_truncated = len(finalized_details) < len(raw_details)
     copied = {
         "kind": "log",
         "id": item.get("id"),
         "title": str(item.get("title") or "处理步骤"),
-        "details": _truncate_details(item.get("details")),
+        "details": finalized_details,
         "status": str(item.get("status") or "success"),
         "isExpanded": False,
     }
+    # 工具名必须落库：历史回放要靠它回查审计轨迹拿完整输出，丢了就永远「没能取到」。
+    if item.get("tool_name"):
+        copied["tool_name"] = item["tool_name"]
+    if item.get("details_truncated") or second_pass_truncated:
+        copied["details_truncated"] = True
+        if item.get("details_full_chars") is not None:
+            copied["details_full_chars"] = item["details_full_chars"]
+        elif second_pass_truncated:
+            copied["details_full_chars"] = len(raw_details)
     if item.get("category") is not None:
         copied["category"] = item.get("category")
     if item.get("execution_time_ms") is not None:
@@ -859,10 +888,16 @@ def _merge_log_node(existing: Dict[str, Any], incoming: Dict[str, Any]) -> None:
         existing["user_question"] = copy.deepcopy(incoming["user_question"])
     if incoming.get("subagent") is not None:
         existing["subagent"] = copy.deepcopy(incoming["subagent"])
+    if incoming.get("tool_name"):
+        existing["tool_name"] = str(incoming["tool_name"])
     if incoming.get("tool_args"):
         existing["tool_args"] = str(incoming["tool_args"])
     if incoming.get("tool_summary"):
         existing["tool_summary"] = str(incoming["tool_summary"])
+    if incoming.get("details_truncated") is True:
+        existing["details_truncated"] = True
+    if incoming.get("details_full_chars") is not None:
+        existing["details_full_chars"] = incoming["details_full_chars"]
     if incoming.get("model"):
         existing["model"] = str(incoming["model"])
     if incoming.get("temperature") is not None:

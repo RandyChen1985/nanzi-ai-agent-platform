@@ -427,11 +427,11 @@ class ContextCompactor:
             enabled_raw = await ConfigService.get("agent_context_compaction_enabled", "true")
             if str(enabled_raw or "").strip().lower() not in {"1", "true", "yes", "on"}:
                 return window
-            max_chars_raw = await ConfigService.get("agent_context_compaction_max_chars", "1200")
+            max_chars_raw = await ConfigService.get("agent_context_compaction_max_chars", "4000")
             try:
                 max_chars = max(200, int(max_chars_raw))
             except (TypeError, ValueError):
-                max_chars = 1200
+                max_chars = 4000
 
             prev_digest = None
             context_revision: Optional[int] = None

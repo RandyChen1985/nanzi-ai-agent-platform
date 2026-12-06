@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="交互原型" />
+<title>工具输出截断 · 上限提到 4000 + 查看完整输出</title>
+<style>
+  :root {
+    --brand: #1677ff;
+    --line: #e8ecf2;
+    --ink: #1e293b;
+    --muted: #94a3b8;
+    --font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; padding: 0 0 70px; font-family: var(--font);
+    background: #eef2f7; color: #0f172a; -webkit-font-smoothing: antialiased;
+  }
+  code { font-family: var(--mono); font-size: .92em; background: #f1f5f9;
+         border: 1px solid #e2e8f0; border-radius: 5px; padding: 0 4px; color: #334155; }
+
+  .page-head { max-width: 1180px; margin: 0 auto; padding: 32px 24px 6px; }
+  .page-head h1 { margin: 0 0 8px; font-size: 23px; letter-spacing: -0.02em; }
+  .page-head p { margin: 0; max-width: 920px; font-size: 13.5px; line-height: 1.8; color: #5b6675; }
+  .meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+         font-size: 11.5px; font-weight: 600; background: #fff; border: 1px solid var(--line); color: #475569; }
+  .tag.brand { background: rgba(22,119,255,.1); border-color: rgba(22,119,255,.25); color: #1663d6; }
+  .tag.warn { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 14px 24px 0; display: grid; gap: 18px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; }
+  section > h2 { margin: 0 0 4px; font-size: 15px; }
+  section > .hint { margin: 0 0 15px; font-size: 12.5px; line-height: 1.75; color: #64748b; max-width: 940px; }
+
+  /* ---------- 上限切换 ---------- */
+  .switchbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+               padding: 11px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fafcff; }
+  .switchbar .label { font-size: 12px; font-weight: 700; color: #475569; }
+  .seg { display: inline-flex; background: #eef2f7; border-radius: 9px; padding: 2px; }
+  .seg button { border: 0; background: none; padding: 5px 12px; border-radius: 7px; cursor: pointer;
+                font-family: inherit; font-size: 12px; font-weight: 600; color: #64748b; }
+  .seg button.on { background: #fff; color: #0f172a; box-shadow: 0 1px 3px rgba(15,23,42,.12); }
+  .switchbar .note { font-size: 11.5px; color: var(--muted); }
+
+  /* ---------- 时间线卡片 ---------- */
+  .timeline { display: grid; gap: 14px; }
+  .tl-row { display: flex; gap: 10px; }
+  .tl-dot { flex-shrink: 0; width: 18px; display: flex; flex-direction: column; align-items: center; padding-top: 5px; }
+  .tl-dot i { width: 7px; height: 7px; border-radius: 999px; background: #cbd5e1; }
+  .tl-dot .bar { flex: 1; width: 1px; background: #e8ecf2; margin-top: 4px; }
+  .tl-body { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; overflow: hidden; }
+  .tl-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; }
+  .tl-head:hover { background: #fafcff; }
+  .tl-head .name { font-size: 11.5px; font-weight: 700; color: #334155; }
+  .tl-head .sum { font-size: 10.5px; color: var(--muted); font-family: var(--mono);
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-head .ms { margin-left: auto; flex-shrink: 0; font-size: 10px; color: var(--muted); font-family: var(--mono); }
+  .tl-head .chev { flex-shrink: 0; color: #cbd5e1; font-size: 10px; transition: transform .15s; }
+  .tl-body.open .chev { transform: rotate(90deg); }
+  .tl-body.open .tl-head { border-bottom: 1px solid #f1f5f9; }
+  .tl-inner { padding: 8px 10px 10px; display: none; }
+  .tl-body.open .tl-inner { display: block; }
+  .argline { font-family: var(--mono); font-size: 10.5px; color: #64748b; margin-bottom: 6px;
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .argline b { color: #0f172a; font-weight: 600; }
+  pre.out {
+    margin: 0; padding: 7px 9px; border-radius: 7px; background: #f8fafc; border: 1px solid #eef2f7;
+    font-family: var(--mono); font-size: 10px; line-height: 1.65; color: #475569;
+    white-space: pre-wrap; word-break: break-word;
+    max-height: 210px; overflow-y: auto;
+  }
+  .cutbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+            margin-top: 6px; padding-top: 6px; border-top: 1px dashed #eef2f7; }
+  .cutmark { font-size: 10px; color: #b45309; background: #fffbeb; border: 1px solid #fde68a;
+             border-radius: 5px; padding: 1px 6px; font-family: var(--mono); }
+  .okmark { font-size: 10px; color: #15803d; background: #f6fef9; border: 1px solid #bbf7d0;
+            border-radius: 5px; padding: 1px 6px; font-family: var(--mono); }
+  .btn-full { border: 1px solid #cfe3ff; background: #f1f7ff; color: #1663d6; border-radius: 6px;
+              padding: 2px 9px; font-size: 10.5px; font-weight: 600; font-family: inherit; cursor: pointer; }
+  .btn-full:hover { background: #e3efff; }
+  .counter { margin-left: auto; font-size: 10px; color: var(--muted); font-family: var(--mono); }
+
+  /* ---------- 抽屉 ---------- */
+  .scrim { position: fixed; inset: 0; background: rgba(15,23,42,.32); opacity: 0; pointer-events: none;
+           transition: opacity .18s; z-index: 40; }
+  .scrim.on { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed; top: 0; right: 0; height: 100%; width: min(620px, 92vw); background: #fff;
+    box-shadow: -12px 0 32px rgba(15,23,42,.16); z-index: 41; display: flex; flex-direction: column;
+    transform: translateX(100%); transition: transform .22s ease;
+  }
+  .drawer.on { transform: translateX(0); }
+  .dw-head { padding: 14px 16px 12px; border-bottom: 1px solid var(--line); }
+  .dw-head h3 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .dw-head .sub { margin-top: 5px; font-size: 11px; color: var(--muted); font-family: var(--mono);
+                  display: flex; flex-wrap: wrap; gap: 10px; }
+  .dw-close { position: absolute; top: 12px; right: 14px; border: 0; background: #f1f5f9; width: 26px; height: 26px;
+              border-radius: 7px; cursor: pointer; color: #64748b; font-size: 14px; line-height: 1; }
+  .dw-tools { display: flex; align-items: center; gap: 8px; padding: 9px 16px; border-bottom: 1px solid #f1f5f9; background: #fafcff; }
+  .dw-tools button { border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 3px 10px;
+                     font-size: 11px; font-family: inherit; color: #475569; cursor: pointer; }
+  .dw-tools button:hover { border-color: #cbd5e1; }
+  .dw-tools button.on { background: #0f172a; border-color: #0f172a; color: #fff; }
+  .dw-tools .spacer { margin-left: auto; font-size: 10.5px; color: var(--muted); font-family: var(--mono); }
+  .dw-body { flex: 1; overflow: auto; padding: 14px 16px 24px; }
+  .dw-body pre { margin: 0; font-family: var(--mono); font-size: 11px; line-height: 1.7;
+                 color: #334155; white-space: pre-wrap; word-break: break-word; }
+  .dw-note { margin: 0 0 12px; padding: 8px 11px; border-radius: 9px; font-size: 11.5px; line-height: 1.7;
+             background: #f1f7ff; border: 1px solid #cfe3ff; color: #1652a3; }
+  .dw-note.amber { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+
+  /* ---------- 说明表 ---------- */
+  .cmp { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .cmp th, .cmp td { padding: 8px 10px; border-bottom: 1px solid #eef2f7; text-align: left; vertical-align: top; }
+  .cmp th { font-size: 11px; color: #64748b; font-weight: 700; background: #fafcff; }
+  .cmp .old { color: #b91c1c; }
+  .cmp .new { color: #15803d; font-weight: 600; }
+  .notes { display: grid; gap: 10px; }
+  .note { display: flex; gap: 9px; padding: 10px 12px; border-radius: 11px; font-size: 12px; line-height: 1.75; }
+  .note.info { background: #f1f7ff; border: 1px solid #cfe3ff; color: #1652a3; }
+  .note.warn { background: #fffbeb; border: 1px solid #fde68a; color: #b45309; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>工具输出截断 · 上限提到 4000 + 查看完整输出</h1>
+  <p>
+    现在时间线里的工具输出被后端截到 <b>500 字符</b>（<code>truncate_for_display</code>），前端折叠展开也只是把
+    这 500 字重新露出来——超出的内容在会话里没有任何出口。这份原型做两件事：把上限提到 <b>4000</b>，并在被截断时给一个<b>「查看完整输出」</b>抽屉（纯 JSON 结果可一键格式化）。
+  </p>
+  <div class="meta">
+    <span class="tag brand">交互原型</span>
+    <span class="tag">点卡片展开 / 收起点「查看完整输出」</span>
+    <span class="tag warn">不影响模型上下文，只改展示</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <section>
+    <h2>① 观感对比：500 vs 4000</h2>
+    <p class="hint">
+      四段输出：Bash 短输出 220、JSON 小份约 3.4K、JSON 大份约 7.6K、长列表约 21K 字符。切换上限看同一批卡片怎么变——重点是<b>卡片正文自己限高滚动</b>，
+      所以放到 4000 也不会把会话撑成几屏，只是「不用开抽屉就能多看到 3500 字」。
+    </p>
+
+    <div class="switchbar">
+      <span class="label">展示上限</span>
+      <div class="seg" id="seg">
+        <button data-limit="500">500（现状）</button>
+        <button data-limit="2000">2000</button>
+        <button data-limit="4000" class="on">4000（拟改）</button>
+      </div>
+      <span class="note" id="limit-note"></span>
+    </div>
+
+    <div class="timeline" id="timeline" style="margin-top:14px"></div>
+  </section>
+
+  <section>
+    <h2>② 行为差异</h2>
+    <table class="cmp">
+      <thead>
+        <tr><th style="width:24%">输出长度</th><th>500（现状）</th><th>4000（拟改）</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>≤ 500 字符</td>
+          <td class="old">完整显示</td>
+          <td class="new">完整显示（无变化）</td>
+        </tr>
+        <tr>
+          <td>500 ~ 4000</td>
+          <td class="old">被截断，且无出口</td>
+          <td class="new">完整显示，卡片内滚动</td>
+        </tr>
+        <tr>
+          <td>&gt; 4000</td>
+          <td class="old">截断，无出口</td>
+          <td class="new">截断 + 「查看完整输出」抽屉（完整内容从审计轨迹取）</td>
+        </tr>
+        <tr>
+          <td>&gt; 64KB</td>
+          <td class="old">审计层也已截断，无从获取</td>
+          <td class="new">抽屉里明确标注「审计层已截断，仅存前 64KB」</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="notes" style="margin-top:14px">
+      <div class="note info">
+        <span>ℹ</span>
+        <span>
+          「查看完整输出」取的是审计轨迹里的 <code>step.tool_output</code>（已有 <code>ChatLogs</code> /
+          <code>ExecutionDebugDrawer</code> 在用），所以<b>不需要新存一份</b>；会话页只是多一个入口。
+          它在审计层有 64KB 上限（<code>DEFAULT_AUDIT_PAYLOAD_BYTES</code>），超出的部分本来就不存在，
+          抽屉会如实说明而不是假装完整。MCP 查数这类纯 JSON 结果可一键「格式化 JSON」，
+          被截断或非 JSON 时按钮置灰并说明原因。
+        </span>
+      </div>
+      <div class="note warn">
+        <span>⚠</span>
+        <span>
+          这两处改动<b>只影响展示</b>：进模型上下文的仍是完整结果（本轮受 65536 token 约束），
+          跨轮重建的 4000 字符闸门不受影响——那是另一个问题。
+        </span>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<!-- 抽屉 -->
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="dw-head">
+    <h3>
+      <span id="dw-tool">工具完整输出</span>
+      <span class="tag" id="dw-state" style="font-size:10px">完整</span>
+    </h3>
+    <div class="sub">
+      <span id="dw-id">tool_call_id: call_xxx</span>
+      <span id="dw-size">— 字符</span>
+      <span id="dw-time">14:22:31</span>
+    </div>
+    <button class="dw-close" id="dw-close" aria-label="关闭">✕</button>
+  </div>
+  <div class="dw-tools">
+    <button id="dw-copy">复制全部</button>
+    <button id="dw-raw" class="on">原始文本</button>
+    <button id="dw-pretty" disabled title="该工具输出不是 JSON">格式化 JSON</button>
+    <span class="spacer" id="dw-hint">来自审计轨迹 · 只读</span>
+  </div>
+  <div class="dw-body">
+    <p class="dw-note" id="dw-note" hidden></p>
+    <pre id="dw-pre"></pre>
+  </div>
+</aside>
+
+<script>
+(function () {
+  "use strict";
+
+  // ---------- 造三段真实感的输出 ----------
+  const LONG_LINES = [];
+  (function () {
+    LONG_LINES.push("total 412");
+    LONG_LINES.push("drwxr-xr-x  28 alice staff    896 Dec  5 22:14 .");
+    LONG_LINES.push("drwxr-xr-x  64 alice staff   2048 Dec  4 09:02 ..");
+    const dirs = ["app", "frontend", "tests", "prototypes", "docs", "scripts", "db-prod", "db-prod-pg", "alembic", "data"];
+    const files = ["README.md", "AGENTS.md", "pyproject.toml", "package.json", "pnpm-lock.yaml", ".env.example", "docker-compose.yml", "dev.sh"];
+    for (let i = 0; i < dirs.length; i++) {
+      LONG_LINES.push(`drwxr-xr-x  12 alice staff    384 Dec 0${(i % 5) + 1} 11:0${i % 9} ${dirs[i]}`);
+    }
+    for (let i = 0; i < files.length; i++) {
+      const size = 1024 * (i + 7);
+      LONG_LINES.push(`-rw-r--r--   1 alice staff  ${String(size).padStart(7)} Dec 05 2${i % 4}:1${i % 6} ${files[i]}`);
+    }
+    for (let i = 0; i < 260; i++) {
+      const n = String(i).padStart(3, "0");
+      LONG_LINES.push(`-rw-r--r--   1 alice staff  ${String(4096 + i * 37).padStart(7)} Dec 05 ${String(9 + (i % 12)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")} vendor/bundle/chunk-${n}.js`);
+    }
+    LONG_LINES.push("PS: 共 300 项，已按修改时间倒序");
+  })();
+  const OUT_LONG = LONG_LINES.join("\n");
+  // MCP 查数类工具返回的纯 JSON：小份约 3.4K（4000 下完整、2000 下截断），
+  // 大份约 7.6K（4000 也截断，进抽屉演示「格式化 JSON」）
+  const buildJson = (n) => JSON.stringify(
+    {
+      total: 128,
+      returned: n,
+      truncated: false,
+      items: Array.from({ length: n }, (_, i) => ({
+        id: `DS-${1000 + i}`,
+        name: `经营数据集 ${i + 1}`,
+        rows: (i + 1) * 1370,
+        owner: i % 2 ? "alice" : "bob",
+        updated_at: `2026-12-0${(i % 5) + 1}T09:1${i % 9}:00+08:00`,
+        tags: ["财务", "月度", i % 3 ? "已认证" : "待认证"],
+      })),
+      note: "已按 updated_at 倒序；用 keyword 收窄可减少返回条数",
+    },
+    null,
+    2,
+  );
+  const OUT_MID = buildJson(15);
+  const OUT_JSON_BIG = buildJson(34);
+  const OUT_SHORT = [
+    "$ git status --short",
+    "On branch dev-agentscope-mcp2.x",
+    "Your branch is up to date with 'origin/dev-agentscope-mcp2.x'.",
+    "",
+    "Changes not staged for commit:",
+    "  modified:   tests/CHECKLIST.md",
+    "",
+    "Untracked files:",
+    "  docs/release/1.0.26/",
+  ].join("\n");
+
+  const CASES = [
+    { tool: "Bash", args: "$ git status --short", raw: OUT_SHORT, ms: "0.12", time: "14:21:58", open: true,
+      id: "call_9f2a1c" },
+    { tool: "dataset_query", args: '{"keyword":"月度","limit":15}', raw: OUT_MID, ms: "1.84", time: "14:22:07",
+      id: "call_3b7e04" },
+    { tool: "dataset_query", args: '{"keyword":"月度","limit":34}', raw: OUT_JSON_BIG, ms: "2.31", time: "14:22:19",
+      id: "call_7a2f55" },
+    { tool: "Bash", args: "$ ls -la vendor/bundle", raw: OUT_LONG, ms: "0.43", time: "14:22:31",
+      id: "call_c41d8e" },
+  ];
+
+  // 审计层上限（后端 bound_audit_payload 默认 64KB）
+  const AUDIT_MAX = 64 * 1024;
+  let limit = 4000;
+
+  const el = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function renderTimeline() {
+    el("timeline").innerHTML = CASES.map((c, idx) => {
+      const len = c.raw.length;
+      const cut = len > limit;
+      const shown = cut ? c.raw.slice(0, limit) : c.raw;
+      const openCls = c.open ? "open" : "";
+      return `
+        <div class="tl-row">
+          <div class="tl-dot"><i></i><div class="bar"></div></div>
+          <div class="tl-body ${openCls}" data-idx="${idx}">
+            <div class="tl-head" data-toggle="${idx}">
+              <span class="name">工具完成: ${esc(c.tool)}</span>
+              <span class="sum">${esc(c.args)}</span>
+              <span class="ms">${c.ms}s</span>
+              <span class="chev">▶</span>
+            </div>
+            <div class="tl-inner">
+              <div class="argline"><b>参数</b> ${esc(c.args)}</div>
+              <pre class="out">${esc(shown)}</pre>
+              <div class="cutbar">
+                ${cut
+                  ? `<span class="cutmark">… [日志预览已截断]</span>
+                     <button class="btn-full" data-full="${idx}">查看完整输出</button>`
+                  : `<span class="okmark">完整显示</span>`}
+                <span class="counter">${cut ? limit : len} / ${len} 字符</span>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }).join("");
+    el("limit-note").textContent = limit === 500
+      ? "现状：中/长两段输出都被截断，且没有查看入口"
+      : "拟改：JSON 小份（3.4K）一次看全，更大结果走「查看完整输出」";
+  }
+
+  // ---------- 抽屉 ----------
+  let current = null;
+  let prettyMode = false;
+
+  /** 纯 JSON（对象/数组）才让「格式化 JSON」可用；混了 HTTP 头或普通文本就置灰。 */
+  function asJson(text) {
+    const t = String(text || "").trim();
+    if (!t || (t[0] !== "{" && t[0] !== "[")) return null;
+    try {
+      return JSON.parse(t);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function paintBody() {
+    if (!current) return;
+    const parsed = prettyMode ? asJson(current.raw) : null;
+    el("dw-pre").textContent = parsed !== null
+      ? JSON.stringify(parsed, null, 2)
+      : current.raw;
+    el("dw-raw").classList.toggle("on", !prettyMode);
+    el("dw-pretty").classList.toggle("on", prettyMode);
+  }
+
+  function openDrawer(idx) {
+    const c = CASES[idx];
+    current = c;
+    el("dw-tool").textContent = `工具完整输出 · ${c.tool}`;
+    el("dw-id").textContent = `tool_call_id: ${c.id}`;
+    el("dw-size").textContent = `${c.raw.length.toLocaleString()} 字符 · ${(new Blob([c.raw]).size / 1024).toFixed(1)} KB`;
+    el("dw-time").textContent = c.time;
+    const overAudit = c.raw.length > AUDIT_MAX;
+    el("dw-state").textContent = overAudit ? "审计层已截断" : "完整";
+    el("dw-state").style.background = overAudit ? "#fffbeb" : "#f6fef9";
+    el("dw-state").style.color = overAudit ? "#b45309" : "#15803d";
+    el("dw-state").style.borderColor = overAudit ? "#fde68a" : "#bbf7d0";
+    const note = el("dw-note");
+    if (overAudit) {
+      note.hidden = false;
+      note.className = "dw-note amber";
+      note.textContent = "该结果超过审计层 64KB 上限，库里只保留了前 64KB；下面是已保留的部分。";
+    } else {
+      note.hidden = false;
+      note.className = "dw-note";
+      note.textContent = "这是工具返回的完整内容（未经展示层截断），来自审计轨迹，只读。";
+    }
+    // 超审计上限时正文只展示已保留部分，JSON 也可能已被切断 → 此时不给格式化
+    const body = overAudit ? c.raw.slice(0, AUDIT_MAX) : c.raw;
+    current = { ...c, raw: body };
+    const canPretty = !overAudit && asJson(body) !== null;
+    prettyMode = !canPretty ? false : prettyMode && asJson(body) !== null;
+    el("dw-pretty").disabled = !canPretty;
+    el("dw-pretty").title = canPretty ? "把结果按 JSON 缩进展示" : "该工具输出不是完整 JSON，无法格式化";
+    paintBody();
+    el("drawer").classList.add("on");
+    el("drawer").setAttribute("aria-hidden", "false");
+    el("scrim").classList.add("on");
+    document.querySelector(".dw-body").scrollTop = 0;
+  }
+  function closeDrawer() {
+    el("drawer").classList.remove("on");
+    el("drawer").setAttribute("aria-hidden", "true");
+    el("scrim").classList.remove("on");
+  }
+
+  el("timeline").addEventListener("click", (e) => {
+    const full = e.target.closest("[data-full]");
+    if (full) { e.stopPropagation(); openDrawer(Number(full.getAttribute("data-full"))); return; }
+    const head = e.target.closest("[data-toggle]");
+    if (!head) return;
+    head.parentElement.classList.toggle("open");
+  });
+
+  el("seg").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-limit]");
+    if (!btn) return;
+    limit = Number(btn.getAttribute("data-limit"));
+    [...el("seg").children].forEach((b) => b.classList.toggle("on", b === btn));
+    renderTimeline();
+  });
+
+  el("dw-raw").addEventListener("click", () => { prettyMode = false; paintBody(); });
+  el("dw-pretty").addEventListener("click", () => {
+    if (el("dw-pretty").disabled) return;
+    prettyMode = true;
+    paintBody();
+  });
+  el("dw-close").addEventListener("click", closeDrawer);
+  el("scrim").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+  el("dw-copy").addEventListener("click", async () => {
+    if (!current) return;
+    try {
+      await navigator.clipboard.writeText(el("dw-pre").textContent || current.raw);
+      el("dw-copy").textContent = "已复制";
+      setTimeout(() => { el("dw-copy").textContent = "复制全部"; }, 1200);
+    } catch (_) {
+      el("dw-copy").textContent = "复制失败";
+      setTimeout(() => { el("dw-copy").textContent = "复制全部"; }, 1200);
+    }
+  });
+
+  renderTimeline();
+})();
+</script>
+</body>
+</html>

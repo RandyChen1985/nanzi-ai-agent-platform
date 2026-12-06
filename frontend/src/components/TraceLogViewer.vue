@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch, computed } from "vue";
+import { ref, watch, computed, onMounted, onUnmounted } from "vue";
 import axios from "@/utils/axios";
 import {
+  ArrowLeftIcon,
   CommandLineIcon,
   CpuChipIcon,
   ChatBubbleBottomCenterTextIcon,
@@ -37,6 +38,97 @@ const error = ref("");
 const copiedId = ref<string | null>(null);
 const expandedSteps = ref<Record<string, boolean>>({});
 const viewMode = ref<"list" | "timeline">("list");
+
+/**
+ * 移动端（< 640px）判定。
+ *
+ * 桌面端是右侧抽屉、单行头部；移动端抽屉等于全屏，必须换成
+ * 「返回 + 标题 + 关闭」两行头部，否则关闭按钮会被挤出视口（历史 bug）。
+ * 只在需要 JS 差异的地方用它（默认折叠、缩进、手势），纯布局差异一律用 sm: 断点。
+ */
+const isMobile = ref(false);
+let mobileQuery: MediaQueryList | null = null;
+const syncMobileQuery = () => {
+  isMobile.value = mobileQuery?.matches ?? false;
+};
+
+onMounted(() => {
+  if (typeof window === "undefined") return;
+  mobileQuery = window.matchMedia("(max-width: 639px)");
+  isMobile.value = mobileQuery.matches;
+  mobileQuery.addEventListener("change", syncMobileQuery);
+});
+
+onUnmounted(() => {
+  mobileQuery?.removeEventListener("change", syncMobileQuery);
+});
+
+/** 关闭的唯一入口：模板里所有关闭动作都走它，顺带把返回键压进去的 history 记录弹掉。 */
+const close = () => emit("close");
+
+/* ---------- 关闭兜底：Esc / Android 返回键 / 顶部下拉 ---------- */
+
+/**
+ * 移动端打开时压一条 history，浏览器/系统返回键会先触发 popstate。
+ *
+ * 只在 <640px 且组件可见时压栈；关闭时若栈顶仍是自己压的那条就 back() 弹掉，
+ * 保证不会在浏览器历史里留下「空白记录」。history 不可用时静默跳过。
+ */
+let pushedHistoryEntry = false;
+const pushHistoryEntry = () => {
+  if (!isMobile.value || pushedHistoryEntry || typeof window === "undefined") return;
+  try {
+    window.history.pushState({ ...(window.history.state || {}), __nanziTraceViewer: true }, "");
+    pushedHistoryEntry = true;
+  } catch {
+    // 某些嵌入式 WebView 禁止 pushState，降级为只用 ✕ / Esc 关闭
+  }
+};
+const dropHistoryEntry = () => {
+  if (!pushedHistoryEntry || typeof window === "undefined") return;
+  pushedHistoryEntry = false;
+  if (window.history.state?.__nanziTraceViewer) window.history.back();
+};
+const onPopState = () => {
+  if (!pushedHistoryEntry) return;
+  pushedHistoryEntry = false;
+  close();
+};
+const onKeydown = (event: KeyboardEvent) => {
+  if (event.key === "Escape") close();
+};
+
+/** 移动端切换「列表 / 时间轴」后回到顶部：全屏页面停在半截比桌面更让人迷路。 */
+const contentRef = ref<HTMLElement | null>(null);
+watch(viewMode, () => {
+  if (!isMobile.value) return;
+  contentRef.value?.scrollTo({ top: 0 });
+});
+
+/** 顶部下拉关闭：拖动位移（px），pointerup 超过阈值即关闭。 */
+const dragOffset = ref(0);
+let dragStartY: number | null = null;
+const DRAG_CLOSE_THRESHOLD = 80;
+const onHeaderPointerDown = (event: PointerEvent) => {
+  if (!isMobile.value) return;
+  // 按钮上按下不接管，避免抢掉 ✕ / 视图切换的点击
+  if ((event.target as HTMLElement)?.closest("button")) return;
+  dragStartY = event.clientY;
+  dragOffset.value = 0;
+  (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+};
+const onHeaderPointerMove = (event: PointerEvent) => {
+  if (dragStartY == null) return;
+  const delta = event.clientY - dragStartY;
+  dragOffset.value = delta > 0 ? Math.min(delta * 0.55, 140) : 0;
+};
+const onHeaderPointerUp = () => {
+  if (dragStartY == null) return;
+  const shouldClose = dragOffset.value > DRAG_CLOSE_THRESHOLD;
+  dragStartY = null;
+  dragOffset.value = 0;
+  if (shouldClose) close();
+};
 
 // Initialize expanded state for all steps (default expanded or collapsed?)
 // Let's default to expanded for short logs, but maybe collapsible individual sections.
@@ -93,9 +185,12 @@ const fetchLogs = async () => {
     };
 
     if (traceData.value && traceData.value.steps) {
+      // 移动端默认全折叠：折叠行右侧给一行关键参数，一屏能看 4~5 步；
+      // 桌面沿用原策略（有内容就展开，被截断的输出保持收起）。
+      const expandByDefault = !isMobile.value;
       traceData.value.steps.forEach((step: any, idx: number) => {
-        expandedSteps.value[`input-${idx}`] = true;
-        expandedSteps.value[`output-${idx}`] = !step.tool_output?.__audit_trace?.truncated;
+        expandedSteps.value[`input-${idx}`] = expandByDefault;
+        expandedSteps.value[`output-${idx}`] = !step.tool_output?.__audit_trace?.truncated && expandByDefault;
         expandedSteps.value[`raw-${idx}`] = false;
         expandedSteps.value[`usage-${idx}`] = false;
       });
@@ -111,11 +206,37 @@ const fetchLogs = async () => {
 watch(
   () => props.visible,
   (newVal) => {
+    if (typeof document !== "undefined") {
+      if (newVal) {
+        document.addEventListener("keydown", onKeydown);
+      } else {
+        document.removeEventListener("keydown", onKeydown);
+      }
+    }
+    if (typeof window !== "undefined") {
+      if (newVal) {
+        window.addEventListener("popstate", onPopState);
+      } else {
+        window.removeEventListener("popstate", onPopState);
+      }
+    }
+
     if (newVal) {
       fetchLogs();
+      pushHistoryEntry();
+      return;
     }
+
+    dragOffset.value = 0;
+    dragStartY = null;
+    dropHistoryEntry();
   }
 );
+
+onUnmounted(() => {
+  if (typeof document !== "undefined") document.removeEventListener("keydown", onKeydown);
+  if (typeof window !== "undefined") window.removeEventListener("popstate", onPopState);
+});
 
 const timelineSteps = computed(() => {
   if (!traceData.value?.steps?.length) return [];
@@ -142,7 +263,8 @@ const timelineSteps = computed(() => {
   return parsedSteps.map((step: any) => {
     const startOffset = step._startTime - minTime;
     const leftPercent = (startOffset / totalDuration) * 100;
-    const widthPercent = Math.max((step._duration / totalDuration) * 100, 0.5);
+    // 移动端条形本身更短，最短宽度按视口放宽一点，否则 1ms 的步骤几乎看不见
+    const widthPercent = Math.max((step._duration / totalDuration) * 100, isMobile.value ? 1.5 : 0.5);
 
     return {
       ...step,
@@ -264,6 +386,41 @@ const formatStepTime = (iso?: string) => {
 const getSubagentMeta = (step: any) =>
   normalizeSubagentTraceMeta(step?.meta_info?.subagent);
 
+/** 移动端头部只放得下截断后的 trace id（点一下复制完整值）。 */
+const shortTraceId = computed(() => {
+  const id = String(props.traceId || "");
+  if (!id) return "";
+  return id.length > 18 ? `${id.slice(0, 12)}…${id.slice(-4)}` : id;
+});
+
+const copyTraceId = () => copyToClipboard(props.traceId, "trace-id");
+
+/** 视图切换按钮（移动端和桌面共用一份定义，避免两处文案/图标走样）。 */
+const viewOptions = [
+  { key: "list" as const, label: "列表", icon: ListBulletIcon },
+  { key: "timeline" as const, label: "时间轴", icon: ClockIcon },
+];
+
+/** 子步骤缩进：桌面 24px/层，移动端压到 10px/层并封顶 3 层，避免深层嵌套把卡片挤没。 */
+const stepIndent = (depth: number) => {
+  const level = Math.max(depth || 0, 0);
+  return isMobile.value ? Math.min(level, 3) * 10 : level * 24;
+};
+
+/** 折叠态摘要：把对象前三个键值压成一行，替代「一屏全是 JSON」。 */
+const briefValue = (value: unknown): string => {
+  if (value == null) return "";
+  if (typeof value !== "object") return String(value);
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (!entries.length) return Array.isArray(value) ? "[]" : "{}";
+  const parts = entries.slice(0, 3).map(([key, val]) => {
+    if (Array.isArray(val)) return `${key}: [${val.length}]`;
+    if (val && typeof val === "object") return `${key}: {…}`;
+    return `${key}: ${val}`;
+  });
+  return parts.join(" · ") + (entries.length > 3 ? " · …" : "");
+};
+
 </script>
 
 <template>
@@ -275,79 +432,140 @@ const getSubagentMeta = (step: any) =>
     >
       <div
         class="absolute inset-0 bg-gray-900/40 backdrop-blur-sm transition-opacity"
-        @click="emit('close')"
+        @click="close"
       ></div>
 
       <div
         class="absolute inset-y-0 right-0 max-w-3xl w-full bg-white shadow-2xl flex flex-col transform transition-transform duration-300 ease-in-out slide-in-right border-l border-gray-100"
+        :style="dragOffset ? { transform: `translateY(${dragOffset}px)`, transition: 'none' } : undefined"
       >
-        <!-- Header -->
+        <!--
+          Header
+          移动端（<640px）：两行 —— 第一行「返回 / 标题 / 关闭」，第二行「trace id / 耗时 / 视图切换」。
+          桌面（>=640px）：沿用原单行布局。纯布局差异走 sm: 断点，行为差异（下拉手势）走 isMobile。
+        -->
         <div
-          class="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-white z-10"
+          class="shrink-0 border-b border-gray-100 bg-white z-10 pt-[env(safe-area-inset-top)]"
+          @pointerdown="onHeaderPointerDown"
+          @pointermove="onHeaderPointerMove"
+          @pointerup="onHeaderPointerUp"
+          @pointercancel="onHeaderPointerUp"
         >
-          <div>
-            <h2 class="text-xl font-bold text-gray-900 tracking-tight">
+          <!-- 移动端：第一行 -->
+          <div class="sm:hidden flex items-center gap-1 px-1.5 h-11">
+            <button
+              type="button"
+              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-500 transition-colors active:bg-gray-100"
+              aria-label="关闭执行链路"
+              @click="close"
+            >
+              <ArrowLeftIcon class="w-5 h-5" />
+            </button>
+            <h2 class="flex-1 min-w-0 truncate text-center text-[15px] font-bold text-gray-900 tracking-tight">
               执行链路追踪
             </h2>
-            <p
-              class="text-xs text-gray-500 font-mono mt-1 flex items-center space-x-2"
+            <button
+              type="button"
+              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-500 transition-colors active:bg-gray-100"
+              aria-label="关闭执行链路"
+              @click="close"
             >
-              <span
-                class="bg-gray-100 px-2 py-0.5 rounded text-gray-600 select-all"
-                >{{ traceId }}</span
-              >
-              <span v-if="traceData" class="text-gray-400">|</span>
-              <span v-if="traceData" class="flex items-center text-gray-500">
-                <ClockIcon class="w-3 h-3 mr-1" />
-                {{ totalExecutionTime.toFixed(0) }}ms
-              </span>
-            </p>
+              <XMarkIcon class="w-5 h-5" />
+            </button>
           </div>
 
-          <div class="flex items-center space-x-3">
-            <!-- View Toggle -->
-            <div
-              class="bg-gray-100 p-1 rounded-lg flex items-center text-sm font-medium text-gray-500"
+          <!-- 移动端：第二行（trace id 可点复制 + 总耗时 + 视图切换） -->
+          <div class="sm:hidden flex items-center gap-1.5 px-3 pb-2 min-w-0">
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 items-center gap-1 rounded-lg bg-gray-100 px-2 py-1 text-left font-mono text-[11px] text-gray-600"
+              :title="traceId"
+              @click="copyTraceId"
             >
+              <span class="min-w-0 truncate">{{ copiedId === 'trace-id' ? '已复制' : shortTraceId }}</span>
+              <ClipboardIcon class="w-3 h-3 shrink-0 text-gray-400" />
+            </button>
+            <span
+              v-if="traceData"
+              class="shrink-0 rounded-full bg-gray-100 px-2 py-1 text-[11px] font-mono tabular-nums text-gray-500"
+            >
+              {{ totalExecutionTime.toFixed(0) }}ms
+            </span>
+            <div class="shrink-0 flex items-center rounded-lg bg-gray-100 p-0.5 text-[11px] font-medium text-gray-500">
               <button
-                @click="viewMode = 'list'"
-                class="px-3 py-1.5 rounded-md flex items-center space-x-1.5 transition-all"
-                :class="
-                  viewMode === 'list'
-                    ? 'bg-white text-gray-900 shadow-sm'
-                    : 'hover:text-gray-700'
-                "
+                v-for="option in viewOptions"
+                :key="`m-${option.key}`"
+                type="button"
+                class="flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 transition-all"
+                :class="viewMode === option.key ? 'bg-white text-gray-900 shadow-sm' : 'hover:text-gray-700'"
+                @click="viewMode = option.key"
               >
-                <ListBulletIcon class="w-4 h-4" />
-                <span>列表</span>
-              </button>
-              <button
-                @click="viewMode = 'timeline'"
-                class="px-3 py-1.5 rounded-md flex items-center space-x-1.5 transition-all"
-                :class="
-                  viewMode === 'timeline'
-                    ? 'bg-white text-gray-900 shadow-sm'
-                    : 'hover:text-gray-700'
-                "
-              >
-                <ClockIcon class="w-4 h-4" />
-                <span>时间轴</span>
+                <component :is="option.icon" class="w-3 h-3" />
+                <span>{{ option.label }}</span>
               </button>
             </div>
+          </div>
 
-            <div class="h-6 w-px bg-gray-200"></div>
+          <!-- 桌面：原单行 -->
+          <div class="hidden sm:flex px-6 py-4 items-center justify-between">
+            <div class="min-w-0">
+              <h2 class="text-xl font-bold text-gray-900 tracking-tight">
+                执行链路追踪
+              </h2>
+              <p
+                class="text-xs text-gray-500 font-mono mt-1 flex items-center space-x-2"
+              >
+                <span
+                  class="bg-gray-100 px-2 py-0.5 rounded text-gray-600 select-all break-all"
+                  >{{ traceId }}</span
+                >
+                <span v-if="traceData" class="text-gray-400">|</span>
+                <span v-if="traceData" class="flex items-center text-gray-500">
+                  <ClockIcon class="w-3 h-3 mr-1" />
+                  {{ totalExecutionTime.toFixed(0) }}ms
+                </span>
+              </p>
+            </div>
 
-            <button
-              @click="emit('close')"
-              class="p-2 hover:bg-gray-100 rounded-full transition-colors text-gray-500 hover:text-gray-900"
-            >
-              <XMarkIcon class="w-6 h-6" />
-            </button>
+            <div class="flex items-center space-x-3 shrink-0">
+              <!-- View Toggle -->
+              <div
+                class="bg-gray-100 p-1 rounded-lg flex items-center text-sm font-medium text-gray-500"
+              >
+                <button
+                  v-for="option in viewOptions"
+                  :key="`d-${option.key}`"
+                  type="button"
+                  class="px-3 py-1.5 rounded-md flex items-center space-x-1.5 whitespace-nowrap transition-all"
+                  :class="
+                    viewMode === option.key
+                      ? 'bg-white text-gray-900 shadow-sm'
+                      : 'hover:text-gray-700'
+                  "
+                  @click="viewMode = option.key"
+                >
+                  <component :is="option.icon" class="w-4 h-4" />
+                  <span>{{ option.label }}</span>
+                </button>
+              </div>
+
+              <div class="h-6 w-px bg-gray-200"></div>
+
+              <button
+                type="button"
+                class="p-2 hover:bg-gray-100 rounded-full transition-colors text-gray-500 hover:text-gray-900"
+                aria-label="关闭执行链路"
+                @click="close"
+              >
+                <XMarkIcon class="w-6 h-6" />
+              </button>
+            </div>
           </div>
         </div>
 
         <!-- Content -->
         <div
+          ref="contentRef"
           class="flex-1 overflow-y-auto bg-gray-50/50 custom-scrollbar relative"
         >
           <div
@@ -381,22 +599,25 @@ const getSubagentMeta = (step: any) =>
 
           <template v-else-if="traceData">
             <!-- LIST VIEW -->
-            <div v-if="viewMode === 'list'" class="p-8 relative pl-6 pr-6">
+            <div
+              v-if="viewMode === 'list'"
+              class="relative px-3 pt-3 sm:p-8 sm:pl-6 sm:pr-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-8"
+            >
               <!-- Timeline Line -->
               <div
-                class="absolute left-[35px] top-6 bottom-6 w-0.5 bg-gray-200/70"
+                class="absolute left-[21px] sm:left-[35px] top-4 sm:top-6 bottom-4 sm:bottom-6 w-0.5 bg-gray-200/70"
               ></div>
 
               <div
                 v-for="(step, index) in traceData.steps"
                 :key="index"
-                class="relative mb-8 group last:mb-0"
+                class="relative mb-3 sm:mb-8 group last:mb-0"
                 :class="{ 'animate-pulse-subtle': step.status === 'pending' }"
-                :style="{ marginLeft: `${(step._depth || 0) * 24}px` }"
+                :style="{ marginLeft: `${stepIndent(step._depth || 0)}px` }"
               >
                 <!-- Timeline Icon -->
                 <div
-                  class="absolute -left-[32px] top-0 w-10 h-10 rounded-full border-4 border-gray-50 bg-white shadow-sm flex items-center justify-center z-10 transition-all group-hover:scale-110 group-hover:shadow-md ring-1"
+                  class="absolute -left-[20px] sm:-left-[32px] top-0 w-7 h-7 sm:w-10 sm:h-10 rounded-full border-4 border-gray-50 bg-white shadow-sm flex items-center justify-center z-10 transition-all group-hover:scale-110 group-hover:shadow-md ring-1"
                   :class="[
                     step.status === 'error' ? 'text-red-500 ring-red-100' :
                     step.status === 'pending' ? 'text-amber-500 ring-amber-100 animate-spin-slow' :
@@ -406,7 +627,7 @@ const getSubagentMeta = (step: any) =>
                 >
                   <component
                     :is="getEventIcon(step.event_type)"
-                    class="w-5 h-5"
+                    class="w-4 h-4 sm:w-5 sm:h-5"
                   />
                 </div>
 
@@ -420,7 +641,7 @@ const getSubagentMeta = (step: any) =>
 
                 <!-- Card -->
                 <div
-                  class="bg-white rounded-xl border transition-all duration-300 overflow-hidden ml-4 relative"
+                  class="bg-white rounded-xl border transition-all duration-300 overflow-hidden ml-0 sm:ml-4 relative min-w-0"
                   :class="[
                     step.event_type === 'thought' ? 'border-dashed border-gray-200 shadow-none opacity-90' : 'border-gray-200/75 shadow-sm hover:shadow-md',
                     step.event_type === 'synthesis' ? 'ring-2 ring-emerald-500/10 border-emerald-100' : '',
@@ -429,11 +650,11 @@ const getSubagentMeta = (step: any) =>
                 >
                   <!-- Card Header -->
                   <div
-                    class="px-5 py-3.5 border-b border-gray-100 flex items-center justify-between"
+                    class="px-3 py-2.5 sm:px-5 sm:py-3.5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5"
                     :class="step.event_type === 'thought' ? 'bg-gray-50/50' : 'bg-white'"
                   >
-                    <div class="flex items-center space-x-3">
-                      <div class="flex items-center space-x-2">
+                    <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+                      <div class="flex shrink-0 items-center space-x-2">
                         <span
                           v-if="step.event_type === 'synthesis'"
                           class="px-1.5 py-0.5 rounded bg-emerald-500 text-white text-[9px] font-bold uppercase tracking-wider"
@@ -452,38 +673,38 @@ const getSubagentMeta = (step: any) =>
                         >
                           Action
                         </span>
-                        <span class="text-sm font-bold flex items-center" :class="step.event_type === 'thought' ? 'text-slate-500' : 'text-gray-900'">
+                        <span class="text-sm font-bold flex min-w-0 items-center" :class="step.event_type === 'thought' ? 'text-slate-500' : 'text-gray-900'">
                           <span v-if="(step._depth || 0) > 0" class="text-gray-400 font-normal mr-1">↳</span>
-                          <span>{{ getEventLabel(step.event_type) }}</span>
+                          <span class="break-all">{{ getEventLabel(step.event_type) }}</span>
                         </span>
                       </div>
 
                       <span
                         v-if="step.tool_name"
-                        class="flex items-center space-x-1.5 px-2 py-0.5 bg-primary/5 text-primary-dark rounded-md text-xs font-bold border border-primary/10 shadow-sm"
+                        class="flex min-w-0 max-w-full items-start gap-1.5 px-2 py-0.5 bg-primary/5 text-primary-dark rounded-md text-xs font-bold border border-primary/10 shadow-sm"
                       >
-                        <CommandLineIcon class="w-3 h-3" />
-                        <span>{{ localizeToolName(step.tool_name) }}</span>
+                        <CommandLineIcon class="w-3 h-3 shrink-0 mt-0.5" />
+                        <span class="break-all">{{ localizeToolName(step.tool_name) }}</span>
                       </span>
 
                       <span
                         v-if="getSubagentMeta(step)"
-                        class="flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-primary/5 text-primary border-primary/10"
+                        class="flex min-w-0 max-w-full items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-primary/5 text-primary border-primary/10"
                         :title="formatSubagentTraceSummary(getSubagentMeta(step))"
                       >
-                        <span>子代理 · {{ subagentDisplayName(getSubagentMeta(step)) }}{{ subagentResumeLabel(getSubagentMeta(step)) }}</span>
+                        <span class="break-all">子代理 · {{ subagentDisplayName(getSubagentMeta(step)) }}{{ subagentResumeLabel(getSubagentMeta(step)) }}</span>
                       </span>
 
                       <!-- Model Badge -->
                       <span
                         v-if="step.model"
-                        class="flex items-center space-x-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border bg-gray-50 text-gray-500 border-gray-100"
+                        class="flex min-w-0 max-w-full items-center space-x-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border bg-gray-50 text-gray-500 border-gray-100"
                       >
-                        <span>{{ step.model }}</span>
+                        <span class="break-all">{{ step.model }}</span>
                       </span>
                     </div>
 
-                    <div class="flex items-center space-x-2.5">
+                    <div class="ml-auto flex shrink-0 items-center space-x-2.5">
                       <span
                         v-if="formatStepTime(step.timestamp || step.created_at)"
                         class="text-xs text-gray-400 font-mono font-medium"
@@ -509,7 +730,7 @@ const getSubagentMeta = (step: any) =>
                   </div>
 
                   <!-- Card Body -->
-                  <div class="p-5 space-y-4">
+                  <div class="px-3 py-2.5 space-y-3 sm:p-5 sm:space-y-4">
                     <div
                       v-if="getSubagentMeta(step)"
                       class="rounded-lg border border-primary/10 bg-primary/5 p-3 space-y-2"
@@ -571,25 +792,31 @@ const getSubagentMeta = (step: any) =>
                       </div>
                       <pre
                         v-if="expandedSteps[`usage-${index}`]"
-                        class="text-[11px] font-mono p-3 rounded-lg bg-[#0d1117] text-slate-100 overflow-x-auto leading-relaxed"
+                        class="text-[10px] sm:text-[11px] font-mono p-2.5 sm:p-3 rounded-lg bg-[#0d1117] text-slate-100 overflow-x-auto leading-relaxed"
                         v-html="highlightJsonHtml(step.meta_info)"
                       />
                     </div>
                     <!-- Tool Input -->
                     <div v-if="step.tool_input" class="space-y-2">
                       <div
-                        class="flex items-center justify-between cursor-pointer group/header select-none"
+                        class="flex items-center justify-between gap-2 cursor-pointer group/header select-none"
                         @click="toggleSection(`input-${index}`)"
                       >
                         <p
-                          class="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex items-center space-x-1"
+                          class="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex min-w-0 flex-1 items-center space-x-1"
                         >
-                          <ChevronRightIcon :class="['w-3 h-3 transition-transform', expandedSteps[`input-${index}`] ? 'rotate-90' : '']" />
-                          <span>Parameters</span>
+                          <ChevronRightIcon :class="['w-3 h-3 shrink-0 transition-transform', expandedSteps[`input-${index}`] ? 'rotate-90' : '']" />
+                          <span class="shrink-0">Parameters</span>
+                          <!-- 折叠态摘要：移动端一屏能看到 4~5 步，而不是满屏 JSON -->
+                          <span
+                            v-if="isMobile && !expandedSteps[`input-${index}`]"
+                            class="ml-1 min-w-0 flex-1 truncate normal-case tracking-normal font-medium text-gray-400/80"
+                          >{{ briefValue(step.tool_input) }}</span>
                         </p>
                         <button
+                          type="button"
                           @click.stop="copyToClipboard(step.tool_input, `input-${index}`)"
-                          class="text-gray-400 hover:text-primary transition-colors"
+                          class="shrink-0 text-gray-400 hover:text-primary transition-colors"
                         >
                           <ClipboardIcon v-if="copiedId !== `input-${index}`" class="w-3.5 h-3.5" />
                           <span v-else class="text-[10px] text-green-600 font-bold uppercase">Copied</span>
@@ -597,25 +824,30 @@ const getSubagentMeta = (step: any) =>
                       </div>
 
                       <div v-if="expandedSteps[`input-${index}`]" class="rounded-lg overflow-hidden border border-gray-900 bg-[#0d1117]">
-                        <pre class="text-[11px] font-mono p-3 text-slate-100 overflow-x-auto leading-relaxed" v-html="highlightJsonHtml(step.tool_input)" />
+                        <pre class="text-[10px] sm:text-[11px] font-mono p-2.5 sm:p-3 text-slate-100 overflow-x-auto leading-relaxed" v-html="highlightJsonHtml(step.tool_input)" />
                       </div>
                     </div>
 
                     <!-- Tool Output -->
                     <div v-if="step.tool_output" class="space-y-2">
                       <div
-                        class="flex items-center justify-between cursor-pointer group/header select-none"
+                        class="flex items-center justify-between gap-2 cursor-pointer group/header select-none"
                         @click="toggleSection(`output-${index}`)"
                       >
                         <p
-                          class="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex items-center space-x-1"
+                          class="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex min-w-0 flex-1 items-center space-x-1"
                         >
-                          <ChevronRightIcon :class="['w-3 h-3 transition-transform', expandedSteps[`output-${index}`] ? 'rotate-90' : '']" />
-                          <span>Result</span>
+                          <ChevronRightIcon :class="['w-3 h-3 shrink-0 transition-transform', expandedSteps[`output-${index}`] ? 'rotate-90' : '']" />
+                          <span class="shrink-0">Result</span>
+                          <span
+                            v-if="isMobile && !expandedSteps[`output-${index}`]"
+                            class="ml-1 min-w-0 flex-1 truncate normal-case tracking-normal font-medium text-gray-400/80"
+                          >{{ briefValue(step.tool_output) }}</span>
                         </p>
                         <button
+                          type="button"
                           @click.stop="copyToClipboard(step.tool_output, `output-${index}`)"
-                          class="text-gray-400 hover:text-emerald-600 transition-colors"
+                          class="shrink-0 text-gray-400 hover:text-emerald-600 transition-colors"
                         >
                           <ClipboardIcon v-if="copiedId !== `output-${index}`" class="w-3.5 h-3.5" />
                           <span v-else class="text-[10px] text-green-600 font-bold uppercase">Copied</span>
@@ -623,7 +855,7 @@ const getSubagentMeta = (step: any) =>
                       </div>
 
                       <div v-if="expandedSteps[`output-${index}`]" class="rounded-lg overflow-hidden border border-gray-900 bg-[#0d1117] shadow-inner relative group">
-                        <pre class="text-[11px] font-mono p-4 text-slate-100 overflow-x-auto max-h-[400px] leading-relaxed custom-dark-scrollbar" v-html="highlightJsonHtml(step.tool_output)" />
+                        <pre class="text-[10px] sm:text-[11px] font-mono p-2.5 sm:p-4 text-slate-100 overflow-x-auto max-h-[400px] leading-relaxed custom-dark-scrollbar" v-html="highlightJsonHtml(step.tool_output)" />
                         <!-- Subtle dark overlay on top/bottom for long content -->
                         <div class="absolute inset-x-0 top-0 h-4 bg-gradient-to-b from-[#0d1117] to-transparent pointer-events-none opacity-50"></div>
                         <div class="absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-[#0d1117] to-transparent pointer-events-none opacity-50"></div>
@@ -670,7 +902,7 @@ const getSubagentMeta = (step: any) =>
                         class="relative"
                       >
                         <pre
-                          class="text-[11px] font-mono bg-amber-50/30 p-3 rounded-lg border border-amber-100/50 text-amber-900/80 overflow-x-auto max-h-60 leading-relaxed custom-scrollbar shadow-sm"
+                          class="text-[10px] sm:text-[11px] font-mono bg-amber-50/30 p-2.5 sm:p-3 rounded-lg border border-amber-100/50 text-amber-900/80 overflow-x-auto max-h-60 leading-relaxed custom-scrollbar shadow-sm"
                           >{{ step.raw_log }}</pre
                         >
                       </div>
@@ -695,17 +927,17 @@ const getSubagentMeta = (step: any) =>
             </div>
 
             <!-- TIMELINE VIEW -->
-            <div v-else class="p-8 h-full flex flex-col">
-              <div class="relative flex-1 min-h-[300px] space-y-6">
+            <div v-else class="px-3 pt-3 sm:p-8 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-8 h-full flex flex-col">
+              <div class="relative flex-1 min-h-[300px] space-y-4 sm:space-y-6">
                 <!-- Steps -->
                 <div
                   v-for="(step, index) in timelineSteps"
                   :key="index"
-                  class="relative flex items-end group"
+                  class="relative flex flex-col sm:flex-row sm:items-end group"
                 >
                   <!-- Label -->
                   <div
-                    class="w-48 shrink-0 pr-4 text-left font-sans transition-all flex flex-col justify-center"
+                    class="w-full sm:w-48 shrink-0 pr-0 pb-1.5 sm:pr-4 sm:pb-0 text-left font-sans transition-all flex flex-col justify-center"
                     :style="{ paddingLeft: `${(step._depth || 0) * 16}px` }"
                   >
                     <div
@@ -714,6 +946,11 @@ const getSubagentMeta = (step: any) =>
                     >
                       <span v-if="(step._depth || 0) > 0" class="text-gray-400 font-normal shrink-0">↳</span>
                       <span class="truncate">{{ getEventLabel(step.event_type) }}</span>
+                      <!-- 移动端标签在上、条形在下，耗时跟在名称右侧，避免标签占三行 -->
+                      <span
+                        v-if="step.execution_time_ms"
+                        class="sm:hidden ml-auto shrink-0 pl-2 text-[10px] font-mono font-normal text-gray-400"
+                      >{{ step.execution_time_ms.toFixed(0) }}ms</span>
                     </div>
                     <div
                       v-if="step.tool_name"
@@ -739,7 +976,7 @@ const getSubagentMeta = (step: any) =>
 
                   <!-- Timeline Bar Container -->
                   <div
-                    class="flex-1 h-8 bg-gray-50 rounded-lg relative overflow-hidden border border-gray-100"
+                    class="h-4 w-full sm:h-8 sm:flex-1 bg-gray-50 rounded-lg relative overflow-hidden border border-gray-100"
                   >
                     <!-- Grid Lines (Background) -->
                     <div
@@ -754,7 +991,7 @@ const getSubagentMeta = (step: any) =>
 
                     <!-- The Bar -->
                     <div
-                      class="absolute top-1.5 bottom-1.5 rounded-md shadow-sm transition-all duration-300 flex items-center px-2 cursor-help group-hover:brightness-95"
+                      class="absolute top-1 bottom-1 sm:top-1.5 sm:bottom-1.5 rounded-md shadow-sm transition-all duration-300 flex items-center px-2 cursor-help group-hover:brightness-95"
                       :class="
                         step.status === 'error' ? 'bg-red-400' : 'bg-primary'
                       "
@@ -763,7 +1000,7 @@ const getSubagentMeta = (step: any) =>
 
                     <!-- Hover Tooltip (Simple) -->
                     <div
-                      class="absolute top-0 bottom-0 pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity flex items-center"
+                      class="hidden sm:flex absolute top-0 bottom-0 pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity items-center"
                       :style="{
                         left: `calc(${
                           parseFloat(step._style.left) +
@@ -782,7 +1019,7 @@ const getSubagentMeta = (step: any) =>
               </div>
 
               <div
-                class="mt-8 pt-4 border-t border-gray-100 flex justify-between text-xs text-gray-400 font-mono"
+                class="mt-4 pt-3 sm:mt-8 sm:pt-4 border-t border-gray-100 flex justify-between text-xs text-gray-400 font-mono"
               >
                 <span>0ms</span>
                 <span>Total: {{ totalExecutionTime.toFixed(0) }}ms</span>
