@@ -11,6 +11,11 @@ from app.services.ai.error_response_service import sanitize_error_text
 from app.services.ai.grounding.ledger import classify_evidence_result
 from app.services.ai.grounding.models import EvidenceStatus, ToolResultEnvelope
 from app.services.ai.runtime.agentscope.stream_reconcile import truncate_for_context
+from app.services.ai.runtime.agentscope.tool_result_limits import (
+    DEFAULT_CATALOG_MAX_CHARS,
+    DEFAULT_PLAIN_MAX_CHARS,
+    DEFAULT_TOTAL_MAX_CHARS,
+)
 from app.services.ai.runtime.agentscope.tool_result_context import (
     IMAGE_USAGE_METADATA_KEY,
     TOOL_CALL_ID_METADATA_KEY,
@@ -297,7 +302,8 @@ CATALOG_KEYWORD_TOOL_NAMES = frozenset(
 #: 必须给 ``build_final_tool_result_context`` 的 ``max_total_chars``（默认 4000）留出
 #: 工具名/入参前缀与其它工具行的空间，否则清单行会被总长闸门二次截断——那就又回到
 #: "合法 JSON 被硬切"的老问题。
-CATALOG_TOOL_OUTPUT_MAX_CHARS = 3400
+#: 清单型结果跨轮上限的默认值已迁到 ``tool_result_limits.DEFAULT_CATALOG_MAX_CHARS``
+#: （系统配置页可调），此处不再保留常量，避免两个口径分叉。
 
 #: 清单型返回里承载条目的常见键名（新工具用对象包裹，旧工具是裸数组）。
 _CATALOG_LIST_KEYS = (
@@ -488,12 +494,17 @@ def _join_tool_result_lines(
 def build_final_tool_result_context(
     meta: dict[str, Any] | None,
     *,
-    max_total_chars: int = 4000,
+    max_total_chars: int = DEFAULT_TOTAL_MAX_CHARS,
+    plain_max_chars: int = DEFAULT_PLAIN_MAX_CHARS,
+    catalog_max_chars: int = DEFAULT_CATALOG_MAX_CHARS,
 ) -> str:
     """只把已收到最终成功状态的工具结果编成跨轮模型上下文。
 
     ``tool_outputs`` 也包含流式中间文本，因此必须以
     ``tool_result_states`` 的最终状态为准；缺少最终状态的条目默认丢弃。
+
+    三个上限都来自系统配置页（``tool_run_text_*``），调用方应传入本轮读到的值；
+    这里的默认值只是兜底，保证单测与「未配置」时也能跑。
     """
 
     if not isinstance(meta, dict):
@@ -507,10 +518,17 @@ def build_final_tool_result_context(
         return ""
 
     # 单条清单预算不得超过总预算，否则总预算较小时单条清单也会被二次硬切。
-    catalog_max_chars = (
-        max(120, min(CATALOG_TOOL_OUTPUT_MAX_CHARS, max_total_chars - 120))
+    catalog_budget = (
+        max(120, min(catalog_max_chars, max_total_chars - 120))
         if max_total_chars > 240
         else max(1, max_total_chars)
+    )
+    # 与清单预算同理：一行还要拼上 "工具名: 入参 -> " 前缀和 "\n… [输出已截断]" 后缀，
+    # 单条预算直接等于合计预算时，拼完必然超总闸门——首行会被二次硬切、非首行整条丢弃。
+    plain_budget = (
+        max(1, min(plain_max_chars, max_total_chars - 120))
+        if max_total_chars > 240
+        else max(1, min(plain_max_chars, max_total_chars))
     )
 
     catalog_lines: list[str] = []
@@ -545,13 +563,13 @@ def build_final_tool_result_context(
                 _clip_catalog_payload(
                     output,
                     tool_name=name,
-                    max_chars=catalog_max_chars,
+                    max_chars=catalog_budget,
                 )
             )
             catalog_lines.append(f"{name}: {arg_preview} -> {rendered}{block_note}")
         else:
             rendered = _escape_tool_context_text(
-                truncate_for_context(output, max_len=800)
+                truncate_for_context(output, max_len=plain_budget)
             )
             plain_lines.append(f"{name}: {arg_preview} -> {rendered}{block_note}")
 

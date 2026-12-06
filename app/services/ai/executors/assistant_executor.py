@@ -53,8 +53,11 @@ class AssistantExecutor(BaseExecutor):
             return False
         return self._runner.resolve_has_tool_meta()
 
-    def resolve_tool_run_text(self, *, max_total_chars: int = 4000) -> str:
-        """A 项：本轮工具调用转录文本（供保存点持久化）。"""
+    def resolve_tool_run_text(self, *, max_total_chars: int | None = None) -> str:
+        """A 项：本轮工具调用转录文本（供保存点持久化）。
+
+        上限由 runner 按系统配置（``tool_run_text_*``）决定，这里不写死默认值。
+        """
         if self._runner is None:
             return ""
         return self._runner.resolve_tool_run_text(max_total_chars=max_total_chars)

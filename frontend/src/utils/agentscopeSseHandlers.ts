@@ -893,6 +893,13 @@ export function syncProcessTimelineLog<T extends AgentStreamMessage>(
     subagent: normalizeSubagentTraceMeta(data.subagent),
     // 子代理思考走日志通道，靠这个标记决定用 Markdown 渲染而不是当工具输出。
     reasoning: data.reasoning === true ? true : undefined,
+    // 展示层是否截断 + 截断前真实字符数：显式映射，漏了前端就只能靠「日志预览已截断」
+    // 这句文案兜底，字符数永远不显示，「查看完整输出」也说不清原文多长。
+    details_truncated: data.details_truncated === true ? true : undefined,
+    details_full_chars:
+      data.details_full_chars === undefined || data.details_full_chars === null
+        ? undefined
+        : Number(data.details_full_chars),
   });
 
   // 图像工具的计量单独累加到消息上：消息的「用量」只统计 LLM token，

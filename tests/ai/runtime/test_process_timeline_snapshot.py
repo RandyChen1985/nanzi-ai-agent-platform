@@ -1,6 +1,7 @@
 import pytest
 
 from app.services.ai.runtime.agentscope.process_timeline_snapshot import (
+    DETAILS_MAX_CHARS,
     apply_stream_chunk,
     finalize_process_timeline,
     merge_process_timeline_sequence,
@@ -114,7 +115,10 @@ def test_router_log_updates_route_selection_without_creating_duplicate_step():
 
 
 def test_tool_details_are_truncated_and_empty_snapshot_is_omitted():
-    huge = "抓取结果" * 800
+    # 按当前快照上限造数据：写死 3200 会在上限调整后变成「根本不触发截断」，
+    # 测试从此永远绿、却再也没测到截断行为。
+    huge = "抓".join("结果" for _ in range(DETAILS_MAX_CHARS // 2 + 200))
+    assert len(huge) > DETAILS_MAX_CHARS
     items = _run(
         [
             {
@@ -128,7 +132,12 @@ def test_tool_details_are_truncated_and_empty_snapshot_is_omitted():
         ]
     )
     assert len(items[0]["details"]) < len(huge)
+    assert len(items[0]["details"]) <= DETAILS_MAX_CHARS
     assert items[0]["details"].endswith("…")
+    # 快照层的二次截断同样是一次截断：必须补标记 + 保留原文长度，
+    # 否则刷新后前端既不知道被截断，也拿不到原文多长。
+    assert items[0]["details_truncated"] is True
+    assert items[0]["details_full_chars"] == len(huge)
     assert finalize_process_timeline([]) is None
     interrupted = finalize_process_timeline([{"kind": "text", "id": "n", "textKind": "narration", "pending": True, "content": "候选"}])
     assert interrupted[0]["interrupted"] is True
@@ -423,7 +432,7 @@ def test_tool_args_are_truncated_on_persistence():
                 "id": "bash_2",
                 "title": "工具完成: Bash (10ms)",
                 "details": "ok",
-                "tool_args": "echo " + "x" * 4000,
+                "tool_args": "echo " + "x" * (DETAILS_MAX_CHARS + 200),
                 "status": "success",
                 "category": "tool",
             },
@@ -432,7 +441,7 @@ def test_tool_args_are_truncated_on_persistence():
 
     assert items is not None
     stored = items[0]["tool_args"]
-    assert len(stored) < 4000
+    assert len(stored) <= DETAILS_MAX_CHARS
     assert stored.startswith("echo ")
 
 
@@ -875,4 +884,67 @@ def test_merge_process_timelines_reallocates_colliding_synthetic_log_id_without_
     assert merged[1]["id"] == "call_bash_1"
     assert merged[1]["tool_args"] == "echo 1"
     assert merged[1]["status"] == "success"
+
+
+def test_tool_name_and_truncation_survive_start_to_finish_and_resume_merge():
+    """TOOL_CALL_START 建节点时的 tool_name 与完成/恢复阶段的截断标记都必须落库保留。"""
+    items = _run(
+        [
+            {
+                "type": "log",
+                "id": "call_read_1",
+                "title": "调用工具: Read",
+                "tool_name": "Read",
+                "status": "pending",
+                "category": "tool",
+            },
+            {
+                "type": "log",
+                "id": "call_read_1",
+                "title": "工具完成: Read",
+                "details": "prefix\n… [日志预览已截断]",
+                "details_truncated": True,
+                "details_full_chars": 9876,
+                "status": "success",
+                "category": "tool",
+            },
+        ]
+    )
+    assert items is not None and len(items) == 1
+    assert items[0]["tool_name"] == "Read"
+    assert items[0]["details_truncated"] is True
+    assert items[0]["details_full_chars"] == 9876
+
+    pre = _run(
+        [
+            {
+                "type": "log",
+                "id": "call_bash_resume",
+                "title": "调用工具: Bash",
+                "tool_name": "Bash",
+                "status": "pending",
+                "category": "tool",
+            }
+        ]
+    )
+    post = _run(
+        [
+            {
+                "type": "log",
+                "id": "call_bash_resume",
+                "title": "工具完成: Bash",
+                "details": "out\n… [日志预览已截断]",
+                "details_truncated": True,
+                "details_full_chars": 12345,
+                "status": "success",
+                "category": "tool",
+            }
+        ]
+    )
+    merged = merge_process_timelines(pre, post)
+    assert merged is not None and len(merged) == 1
+    assert merged[0]["tool_name"] == "Bash"
+    assert merged[0]["details_truncated"] is True
+    assert merged[0]["details_full_chars"] == 12345
+
 

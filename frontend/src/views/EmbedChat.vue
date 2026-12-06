@@ -992,8 +992,10 @@
                 :skill-badges="getSkillFlowBadgesForMessage(msg, messages)"
                 :suppress-permission-logs="Boolean(msg.pendingPermission)"
                 :tool-timeout-seconds="msg.agentMaxToolcallTimeoutSeconds"
+                full-output-enabled
                 dark-mode
                 @stop="stopGeneration({ notifySuccess: true })"
+                @view-tool-output="openToolOutputDrawer(msg, $event)"
               />
               <!-- 生图/改图进行中的占位：图落地后这里自动消失（工具项不再是 pending）。
                    放在时间线下方、正文上方，与最终图片的位置一致，所以不会来回跳。 -->
@@ -2587,6 +2589,16 @@
       :visible="showEmbedTrace"
       @close="showEmbedTrace = false"
     />
+    <ToolOutputDrawer
+      :show="toolOutputDrawer.show"
+      :tool-name="toolOutputDrawer.toolName"
+      :tool-call-id="toolOutputDrawer.toolCallId"
+      :content="toolOutputDrawer.content"
+      :full-chars="toolOutputDrawer.fullChars"
+      :loading="toolOutputDrawer.loading"
+      :audit-truncated="toolOutputDrawer.auditTruncated"
+      @close="closeToolOutputDrawer"
+    />
     <ChatBIMonitorDialog
       :open="chatbiMonitorDialogOpen"
       :conversation-id="conversationId"
@@ -2973,6 +2985,7 @@ import ConfirmModal from "@/components/ConfirmModal.vue";
 import ChatSettings from "@/components/embed/ChatSettings.vue";
 import ChatCanvas from "@/components/embed/ChatCanvas.vue";
 import ChatExecutionTimeline from "@/components/chat/ChatExecutionTimeline.vue";
+import ToolOutputDrawer from "@/components/chat/ToolOutputDrawer.vue";
 import ChatScrollAnchors from "@/components/chat/ChatScrollAnchors.vue";
 import ChatTodoCard from "@/components/chat/ChatTodoCard.vue";
 import ChatRecoveryCard from "@/components/chat/ChatRecoveryCard.vue";
@@ -3157,6 +3170,9 @@ interface LogEntry {
   started_at?: number | null;
   subagent?: SubagentTraceMeta;
   rowFilterApplied?: boolean;
+  /** 工具输出是否被展示层截断，以及截断前的真实字符数（后端 log 事件携带）。 */
+  details_truncated?: boolean;
+  details_full_chars?: number;
 }
 
 interface SavedReportPayload {
@@ -4219,6 +4235,170 @@ const buildOutboundMessages = () => {
 
 const embedTraceId = ref("");
 const showEmbedTrace = ref(false);
+/**
+ * 「查看完整输出」抽屉的状态与取数。
+ *
+ * 时间线里的工具输出受 `tool_log_display_max_chars` 限制（默认 4000 字符），超出的部分
+ * 只存在于审计轨迹（`/api/v1/chat/logs/{trace_id}` 的 step.tool_output，上限 64KB）。
+ * 匹配策略：优先在全量 steps 中按 `meta_info.tool_call_id` 精确匹配；老数据无该字段时
+ * 再按 `tool_name` 过滤，有 `fullChars` 按长度差值最小挑，无 `fullChars` 降序取最长。
+ */
+const decodeAuditPreviewText = (rawPreview: string): string => {
+  const preview = String(rawPreview || "");
+  // 后端 bound_audit_payload 对超 64KB 载荷使用 ensure_ascii=True 序列化，
+  // 字符串输出会变成 `{"raw": "\u4e2d\u6587\n...` 形态，直接展示可读性极差。
+  const rawPrefixMatch = preview.match(/^\{\s*"raw"\s*:\s*"/);
+  if (!rawPrefixMatch) {
+    // 非 {"raw": ...} 的 dict/list 截断预览也还原安全字符范围的 \uXXXX（跳过控制字符、引号与反斜杠），
+    // 让中文可直接阅读且不破坏 JSON 骨架。
+    return preview.replace(/\\u([0-9a-fA-F]{4})/g, (match, hex: string) => {
+      const code = parseInt(hex, 16);
+      if (code < 0x20 || code === 0x22 || code === 0x5c) return match;
+      return String.fromCharCode(code);
+    });
+  }
+  const body = preview.slice(rawPrefixMatch[0].length);
+  // 还原合法的 JSON 字符串转义（\uXXXX、\n、\r、\t、\"、\\），末尾不完整转义保持原样不报错
+  return body.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/g, (match, esc: string) => {
+    if (esc.startsWith("u")) {
+      return String.fromCharCode(parseInt(esc.slice(1), 16));
+    }
+    switch (esc) {
+      case "n": return "\n";
+      case "r": return "\r";
+      case "t": return "\t";
+      case "b": return "\b";
+      case "f": return "\f";
+      case '"': return '"';
+      case "\\": return "\\";
+      case "/": return "/";
+      default: return match;
+    }
+  });
+};
+
+const toolOutputDrawer = ref<{
+  show: boolean;
+  toolName: string;
+  toolCallId: string;
+  content: string;
+  fullChars: number;
+  loading: boolean;
+  auditTruncated: boolean;
+}>({
+  show: false,
+  toolName: "",
+  toolCallId: "",
+  content: "",
+  fullChars: 0,
+  loading: false,
+  auditTruncated: false,
+});
+
+/**
+ * 请求代次：连续点开两个工具时，先发的请求可能后到。只让最后一次点击的响应落地，
+ * 否则会出现「点了 B 却显示 A 的输出」——比加载失败更难察觉。
+ */
+let toolOutputRequestSeq = 0;
+
+const closeToolOutputDrawer = () => {
+  toolOutputRequestSeq += 1;
+  toolOutputDrawer.value = { ...toolOutputDrawer.value, show: false };
+};
+
+const openToolOutputDrawer = async (
+  msg: any,
+  payload: { toolName: string; toolCallId: string; fullChars: number },
+) => {
+  toolOutputDrawer.value = {
+    show: true,
+    toolName: payload?.toolName || "",
+    toolCallId: payload?.toolCallId || "",
+    content: "",
+    fullChars: Number(payload?.fullChars || 0),
+    loading: true,
+    auditTruncated: false,
+  };
+  toolOutputRequestSeq += 1;
+  const requestSeq = toolOutputRequestSeq;
+  const traceId = String(msg?.trace_id || msg?.traceId || "").trim();
+  if (!traceId) {
+    toolOutputDrawer.value = { ...toolOutputDrawer.value, loading: false };
+    return;
+  }
+  try {
+    const res = await axios.get(`/api/v1/chat/logs/${encodeURIComponent(traceId)}`);
+    const steps: any[] = res.data?.data?.steps || [];
+    const wanted = String(payload?.toolName || "").trim();
+    const wantedCallId = String(payload?.toolCallId || "").trim();
+    const targetFullChars = Number(payload?.fullChars || 0);
+    // 1. 先在全量带输出的步骤里按 tool_call_id 精确匹配（不被 tool_name 缺失卡死）；
+    const exactMatch = wantedCallId
+      ? steps.find(
+          (step) =>
+            step?.tool_output &&
+            String(step?.meta_info?.tool_call_id || "") === wantedCallId,
+        )
+      : undefined;
+    // 2. 老数据无 tool_call_id 时按 tool_name 过滤：
+    //    有 fullChars 按与原文字符数最接近排；无 fullChars（0）时降序取最长，避免挑出最短的成功回执。
+    const candidates = exactMatch
+      ? []
+      : steps.filter(
+          (step) =>
+            Boolean(wanted) &&
+            String(step?.tool_name || "") === wanted &&
+            step?.tool_output,
+        );
+    const pick =
+      exactMatch ??
+      (targetFullChars > 0
+        ? [...candidates].sort(
+            (a, b) =>
+              Math.abs(JSON.stringify(a.tool_output).length - targetFullChars) -
+              Math.abs(JSON.stringify(b.tool_output).length - targetFullChars),
+          )[0]
+        : [...candidates].sort(
+            (a, b) => JSON.stringify(b.tool_output).length - JSON.stringify(a.tool_output).length,
+          )[0]);
+    let content = "";
+    let auditTruncated = false;
+    if (pick) {
+      const out: any = pick.tool_output;
+      // 审计载荷有两种形态（见 audit_payload.bound_audit_payload）：
+      //   未被裁剪 → 原样的字符串/对象；被裁剪 → {__audit_trace, preview}。
+      // 后者的 preview 是被切过的 JSON 文本，对 {"raw": "..."} 形态做轻量还原并如实标注截断。
+      if (out && typeof out === "object" && out.__audit_trace) {
+        content = decodeAuditPreviewText(String(out.preview || ""));
+        auditTruncated = Boolean(out.__audit_trace.truncated);
+      } else if (typeof out === "string") {
+        content = out;
+      } else if (out && typeof out.raw === "string") {
+        // 后端落库时把字符串输出统一包成 {"raw": "..."}（便于审计列保持 JSON 类型）：
+        // 不解包的话用户看到的是转义后的 {"raw": "line1\nline2"}，换行全成字面量。
+        content = out.raw;
+      } else if (out && typeof out.text === "string") {
+        content = out.text;
+      } else if (out !== undefined && out !== null) {
+        content = JSON.stringify(out, null, 2);
+      }
+    }
+    if (requestSeq !== toolOutputRequestSeq) return;
+    toolOutputDrawer.value = {
+      ...toolOutputDrawer.value,
+      toolName: toolOutputDrawer.value.toolName || String(pick?.tool_name || ""),
+      content,
+      auditTruncated,
+      loading: false,
+    };
+  } catch (err) {
+    // 取不到就如实说明（抽屉里有兜底文案），不要假装完整
+    console.warn("Failed to load full tool output", err);
+    if (requestSeq !== toolOutputRequestSeq) return;
+    toolOutputDrawer.value = { ...toolOutputDrawer.value, loading: false };
+  }
+};
+
 const openEmbedTrace = (traceId: string) => {
   embedTraceId.value = traceId;
   showEmbedTrace.value = true;
@@ -13039,6 +13219,11 @@ const addEmbedLogFromStream = (msg: Message, data: any) => {
       file_metadata: data.file_metadata ?? currentLog.file_metadata,
       resolution_status: data.resolution_status ?? currentLog.resolution_status,
       rowFilterApplied: data.row_filter_applied === true || currentLog.rowFilterApplied,
+      // 展示层截断标记：降级路径（buildLegacyProcessTimeline 读 msg.logs）也要有，
+      // 否则刷新前有、刷新后没有，同一张卡片两副面孔。
+      details_truncated: data.details_truncated === true || currentLog.details_truncated,
+      details_full_chars:
+        (data.details_full_chars as number | undefined) ?? currentLog.details_full_chars,
     };
     syncProcessTimelineLog(msg, {
       ...data,
@@ -13090,6 +13275,8 @@ const addEmbedLogFromStream = (msg: Message, data: any) => {
     file_metadata: data.file_metadata,
     resolution_status: data.resolution_status,
     rowFilterApplied: data.row_filter_applied === true,
+    details_truncated: data.details_truncated === true,
+    details_full_chars: data.details_full_chars as number | undefined,
   });
   syncProcessTimelineLog(msg, { ...data, id: logId, category }, category);
   bumpSkillFlowBadgeVersion(msg);

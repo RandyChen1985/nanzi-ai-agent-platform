@@ -2936,7 +2936,57 @@ local（适用于同一平台可直连数据库）：平台使用本地已配置
     'agent_context_max_tokens': '发送给 LLM 的上下文 Token 预算上限（默认 65536 即 64k）。当历史会话上下文超过此预算时，系统优先触发早期对话压缩摘录或截断，避免超出大模型的上下文窗口限制。',
     'agent_max_context_messages': '发送给 LLM 的最大历史消息条目数（Token 预算优先，此处作为绝对兜底上限，默认 60 条）。',
     'agent_context_compaction_enabled': '上下文超预算时，是否把早期历史对话压缩为摘录注入上下文，保留关键信息而非直接丢弃。',
-    'agent_context_compaction_max_chars': '溢出压缩摘录中正文部分的最大字符数（默认 1200），用于控制历史摘录的体积，防止摘录过大挤占新对话空间。',
+    'agent_context_compaction_max_chars': `【这个参数管什么】
+对话变长以后，模型不可能把全部历史都带上。系统会把较早的消息压缩成一条「摘录」（纯文本拼接，不额外调用模型、不花额外 token），最近的对话则原样保留。这个参数决定那条摘录正文最多占多少字符，默认 4000。
+
+【为什么不是想设多小就多小】
+* 单条消息的配额 = 总量 ÷ 8：总量 4000 → 每条约 500 字符；总量 1200 → 每条只有 150 字符。
+* 一条工具结论常见 300~800 字符，150 的配额会把结论切在半句上。实测「登记 3 项扣款…B、C 我确认一下再给你」只剩前半段，后半句连同待办线索一起消失，模型下一轮就像没听说过。
+* 摘录是**替换**被丢弃的原始消息，不是叠加，所以 4000 字符相对它换掉的历史仍然是净节省。
+
+【调大调小分别会怎样】
+* 4000 ~ 6000（推荐）：跨轮追问更容易被记住，模型少重复调工具。4000 字符约占 128K 上下文的 3%。
+* 600 ~ 1200：省地方，但早期信息丢得快，长对话容易出现「你刚才说的那个」答不上来。
+* 超过 8000 意义不大：单条配额已超过大多数工具结论的长度，继续加只会让摘录本身挤占当前对话空间，本末倒置。
+
+【和相邻参数的关系】
+* 「一轮问答的合计上限」决定压缩**发生前**能带多少工具结果；这一项决定压缩**发生后**还能记住多少。前者提到 32000 而这一项留在 1200，就会出现「近期很详细、早期只剩半句」的断层。
+* 这一项只在真的触发上下文压缩时才生效；短对话、没超预算的会话完全不受影响，调它不会改变当下的对话内容。
+
+【什么时候需要动它】
+* 用户反馈「聊久了就忘了前面说过什么」「同一个问题反复问」→ 调大。
+* 上下文成本偏高、希望每次少带历史 → 可以调小，但优先保留上面几项「工具结果上限」，因为工具结论比闲聊更容易被切坏。
+* 改了以后**下一轮对话即生效**，不需要重启服务。`,
+    'tool_log_display_max_chars': `【工具输出展示上限】
+会话「执行过程」面板里，单个工具的输出最多显示多少字符，默认 4000。
+
+* 只影响页面展示，**不影响模型看到的内容**——模型上下文由下面三项控制。
+* 超出部分不会丢：工具卡片会出现「查看完整输出」，可查看完整结果（审计层另存 64KB）。
+* 调小（如 1000）：执行过程更清爽，但查询类结果要频繁点开抽屉才能看全。
+* 调大（如 8000）：长输出一次看全，代价是执行过程面板更长（卡片内部滚动）。`,
+
+    'tool_run_text_plain_max_chars': `【单个工具结果带入下一轮对话的上限】
+一个问题结束后，本轮每个工具的结果会被编进上下文，供**下一轮追问**时模型参考。这里控制单条最多保留多少字符，默认 8000。
+
+* 只影响「下一轮还能看到多少上一轮的数据」；同一轮内的多步工具推理始终是完整结果。
+* 调小：上下文更省，但模型容易「忘了上一轮查到什么」，表现为重复调工具或答「没有数据」。
+* 调大：追问更准，代价是每轮输入 token 增加（中文约 1 字符≈1 token）。
+* 单条超限或合计超限时，上下文里都会标注「输出已截断」/「另有 N 条未保留」，模型至少知道自己漏了。`,
+
+    'tool_run_text_catalog_max_chars': `【清单类结果的单条上限】
+技能列表、数据集列表、知识库列表这类「清单型」工具返回，单独放宽到默认 8000。
+
+* 为什么单独一项：清单被截断时模型的错误不是「看不全」，而是理直气壮地说「没有这个东西」——它是靠「列表里有没有它」判断对象是否存在的。
+* 这类结果按**条目**裁剪而不是按字符硬切，裁剪后仍带 total/returned/truncated，并注明「需要未展示的条目请用 keyword 收窄」。
+* 非清单型工具走上面那一项（单个工具结果上限）。`,
+
+    'tool_run_text_total_max_chars': `【一轮问答的合计上限】
+一轮里可能调用多个工具，所有结果合计最多带多少字符进下一轮，默认 32000。
+
+* 超限时**整条**丢弃靠后的结果（不会把某条 JSON 拦腰截断），并在上下文里写明「另有 N 条工具结果因上下文长度未保留」。
+* 这不是「预留额度」：实际占用等于本轮工具结果的真实大小——纯聊天轮是 0，一两个小工具通常是 1K ~ 6K 字符，只有多个大结果撞在一起才会贴近上限。
+* 调得很大（如 32000）会更早触发历史压缩；压缩后摘录的单条只有「压缩摘录上限 ÷ 8」字符，需要同步调大上面那一项。`,
+
     'agent_context_llm_summary_enabled': '是否用当前会话模型对超长历史做语义摘要（LLM 智能摘要）；若模型摘要失败或超时，系统将自动降级为确定性首末尾摘录，保证对话稳定性。',
     'sandbox_policy': `安全沙箱执行策略：
 * local（默认）：Bash / 文件工具在宿主机扩展进程内直接执行，性能最好，但代码运行在宿主机上。
@@ -3668,6 +3718,52 @@ const handleDatasetSelect = (val: string | string[]) => {
 }
 
 /** 左侧简短说明；右侧控件下方仍用 item.description 展示详细备注 */
+/**
+ * 工具结果长度上限（系统配置 → 上下文管理）。
+ *
+ * 这四项只接受正整数：配置值是字符数，填成 "4k" 或带单位会在后端回落默认值，
+ * 表现为「改了没生效」。所以输入框一律做纯数字拦截，并给常用档位减少手滑。
+ */
+const TOOL_LIMIT_PRESETS: Record<string, Array<{ label: string; value: string }>> = {
+  tool_log_display_max_chars: [
+    { label: '2000 字', value: '2000' },
+    { label: '4000 字 (推荐)', value: '4000' },
+    { label: '8000 字', value: '8000' },
+  ],
+  tool_run_text_plain_max_chars: [
+    { label: '2000 字', value: '2000' },
+    { label: '8000 字 (推荐)', value: '8000' },
+    { label: '16000 字', value: '16000' },
+  ],
+  tool_run_text_catalog_max_chars: [
+    { label: '3400 字', value: '3400' },
+    { label: '8000 字 (推荐)', value: '8000' },
+  ],
+  tool_run_text_total_max_chars: [
+    { label: '8000 字', value: '8000' },
+    { label: '16000 字', value: '16000' },
+    { label: '32000 字 (推荐)', value: '32000' },
+  ],
+}
+
+/** 纯数字输入框按键拦截：放行快捷键与功能键（退格/删除/方向/Tab/回车），避免在 Firefox 下误拦。 */
+const handleDigitsOnlyKeydown = (event: KeyboardEvent) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.key.length > 1) return
+  if (!/[0-9]/.test(event.key)) {
+    event.preventDefault()
+  }
+}
+
+/** 纯数字输入清洗：同步回写 DOM target.value，避免清洗前后响应式值相等时界面残留非数字字符。 */
+const handleDigitsOnlyInput = (item: ConfigItem, event: Event) => {
+  const input = event.target as HTMLInputElement | null
+  const cleaned = String(input?.value ?? item.value ?? '').replace(/\D/g, '')
+  item.value = cleaned
+  if (input && input.value !== cleaned) {
+    input.value = cleaned
+  }
+}
+
 const configShortDescriptions: Record<string, string> = {
   hide_login_apikey: '关闭登录页的 API Key 选项卡。开启后登录页仅展示账号密码或 SSO 登录。',
   password_expire_days: '密码修改有效间隔天数（天）。个人中心将依据此天数提醒用户及时更新密码。默认 30 天。',
@@ -3686,7 +3782,11 @@ const configShortDescriptions: Record<string, string> = {
   agent_context_max_tokens: '上下文 Token 预算上限 (默认 64k，超过则从最早历史开始截断)。',
   agent_max_context_messages: '发送给 LLM 的最大历史消息条目数 (Token 预算优先，此处作为绝对兜底上限，默认 60)。',
   agent_context_compaction_enabled: '上下文超预算时，是否把早期对话压缩为摘录注入，避免丢失关键信息。',
-  agent_context_compaction_max_chars: '溢出压缩摘录中正文部分的最大字符数，过大会挤占新对话空间。',
+  agent_context_compaction_max_chars: '对话过长时历史摘录的正文上限（默认 4000），太小会把工具结论切在半句上。',
+  tool_log_display_max_chars: '会话「执行过程」里工具输出最多显示多少字符（仅影响展示，不进模型上下文）。',
+  tool_run_text_plain_max_chars: '单个工具结果带入下一轮对话的字符上限；调大能让追问看到更完整的上一次结果。',
+  tool_run_text_catalog_max_chars: '清单类结果（技能、数据集等列表）的单条带入上限；设得过短会让模型把「没看到」当成「不存在」。',
+  tool_run_text_total_max_chars: '一轮问答里所有工具结果带入下一轮对话的合计上限；超出后靠后的结果会被整条丢弃。',
   agent_context_llm_summary_enabled: '是否用当前会话模型对历史做语义摘要，失败或超时会自动降级为确定性摘录。',
   sandbox_policy: '安全沙箱执行策略。local 表示在宿主机扩展进程内直接执行（当前默认）；docker 表示在自动构建的 Docker 容器内执行；e2b 表示在 E2B 云端沙箱内执行；ssh 表示在 SSH 远程主机上执行。',
   sandbox_docker_base_image: 'docker 策略使用的容器基础镜像（留空默认使用官方标准镜像 python:3.11-slim）。',
@@ -3861,7 +3961,11 @@ const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
       'agent_max_context_messages',
       'agent_context_compaction_enabled',
       'agent_context_compaction_max_chars',
-      'agent_context_llm_summary_enabled'
+      'agent_context_llm_summary_enabled',
+      'tool_log_display_max_chars',
+      'tool_run_text_plain_max_chars',
+      'tool_run_text_catalog_max_chars',
+      'tool_run_text_total_max_chars'
     ]
     list.sort((a, b) => {
       const idxA = order.indexOf(a.key)
@@ -7514,22 +7618,55 @@ onUnmounted(() => {
                           <div v-else-if="item.key === 'agent_context_compaction_max_chars'">
                              <input
                                type="text"
+                               inputmode="numeric"
                                v-model="item.value"
-                               @keypress="!/[0-9]/.test(($event as KeyboardEvent).key) && ($event as KeyboardEvent).preventDefault()"
-                               @input="item.value = item.value.replace(/\D/g, '')"
+                               @keydown="handleDigitsOnlyKeydown"
+                               @input="handleDigitsOnlyInput(item, $event)"
                                :disabled="isConfigItemDisabled(String(category), item)"
                                class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed p-2 font-mono"
-                               placeholder="如 1200"
+                               placeholder="如 4000"
                              />
                              <div class="flex flex-wrap items-center gap-1.5 mt-2">
                                 <span class="text-[11px] text-gray-400 select-none mr-0.5">常用预设:</span>
                                 <button
                                   v-for="preset in [
-                                    { label: '600 字', value: '600' },
-                                    { label: '1200 字 (推荐)', value: '1200' },
+                                    { label: '1200 字', value: '1200' },
                                     { label: '2000 字', value: '2000' },
                                     { label: '3000 字', value: '3000' },
+                                    { label: '4000 字 (推荐)', value: '4000' },
+                                    { label: '6000 字', value: '6000' },
                                   ]"
+                                  :key="preset.value"
+                                  type="button"
+                                  :disabled="isConfigItemDisabled(String(category), item)"
+                                  @click="item.value = preset.value"
+                                  class="px-2 py-0.5 text-xs rounded-md border transition-all duration-150 select-none disabled:opacity-50 disabled:cursor-not-allowed"
+                                  :class="item.value === preset.value
+                                    ? 'bg-primary/10 text-primary border-primary/30 font-medium shadow-xs ring-1 ring-primary/20'
+                                    : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50 hover:border-gray-300 hover:text-gray-900'"
+                                >
+                                  {{ preset.label }}
+                                </button>
+                             </div>
+                          </div>
+                          <div v-else-if="TOOL_LIMIT_PRESETS[item.key]">
+                             <input
+                               type="text"
+                               inputmode="numeric"
+                               v-model="item.value"
+                               @keydown="handleDigitsOnlyKeydown"
+                               @input="handleDigitsOnlyInput(item, $event)"
+                               :disabled="isConfigItemDisabled(String(category), item)"
+                               class="shadow-sm focus:ring-primary focus:border-primary block w-full sm:text-sm border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:opacity-70 disabled:cursor-not-allowed p-2 font-mono"
+                               placeholder="正整数，如 4000"
+                             />
+                             <p class="mt-1.5 text-[11px] text-gray-400 leading-relaxed">
+                               只填正整数（单位：字符），有效范围 <span class="font-mono">200 ~ 320000</span>，留空或超出范围无法保存。
+                             </p>
+                             <div class="flex flex-wrap items-center gap-1.5 mt-2">
+                                <span class="text-[11px] text-gray-400 select-none mr-0.5">常用档位:</span>
+                                <button
+                                  v-for="preset in TOOL_LIMIT_PRESETS[item.key]"
                                   :key="preset.value"
                                   type="button"
                                   :disabled="isConfigItemDisabled(String(category), item)"
