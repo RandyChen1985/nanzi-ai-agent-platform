@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>赛力斯关注点 · 检查清单示例</title>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --panel: #fff;
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --border: #e5e5ea;
+    --radius: 12px;
+    --radius-sm: 10px;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,.04);
+    --ok: #34c759;
+    --ok-br: #b7e0c2;
+    --warn: #ff9500;
+    --warn-br: #f5d3a1;
+    --danger: #ff3b30;
+    --bad-br: #f3b6b2;
+    --idle: #8e8e93;
+    --idle-bg: #f2f2f7;
+    --accent: #0071e3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .page {
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 24px 16px 48px;
+  }
+  .hero h1 {
+    margin: 0 0 6px;
+    font-size: 22px;
+    font-weight: 700;
+  }
+  .hero p {
+    margin: 0 0 16px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .seg {
+    display: inline-flex;
+    padding: 3px;
+    background: #e8e8ed;
+    border-radius: 999px;
+  }
+  .seg button {
+    border: 0;
+    background: transparent;
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #3a3a3c;
+    cursor: pointer;
+  }
+  .seg button.active {
+    background: #fff;
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
+  }
+  .note {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin: 0 0 16px;
+    padding: 10px 12px;
+    background: #eef3fb;
+    border-radius: 8px;
+    border: 1px solid #d5e3f7;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+    padding: 16px 16px 18px;
+  }
+  .risk-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    margin-bottom: 8px;
+  }
+  .risk {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 700;
+    font-size: 15px;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--warn);
+  }
+  .dot.high { background: var(--danger); }
+  .tag {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #fff1e8;
+    color: #9a4b00;
+    border: 1px solid #f0d0ad;
+  }
+  .tag.high {
+    background: #ffeaea;
+    color: #b0150c;
+    border-color: #f3b6b2;
+  }
+  .headline {
+    margin: 0 0 10px;
+    font-size: 14px;
+    color: #3a3a3c;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .chip {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--idle-bg);
+    color: #3a3a3c;
+  }
+  .chip.warn { background: #fff1e0; color: #9a4b00; }
+  .block { margin-top: 14px; }
+  .group-hd {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .group-hd h4 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .group-hd .cnt {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .summary-md {
+    margin: 0;
+    padding: 10px 12px;
+    background: #fafafa;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 13.5px;
+  }
+  .summary-md ul {
+    margin: 0;
+    padding-left: 1.1em;
+  }
+  .summary-md li { margin: 2px 0; }
+  .checklist {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 720px) {
+    .checklist { grid-template-columns: 1fr; }
+  }
+  .check-row {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    background: var(--panel);
+    box-shadow: var(--shadow-sm);
+    min-height: 88px;
+  }
+  .check-row.is-pass { background: #f6fbf7; border-color: var(--ok-br); }
+  .check-row.is-warn { background: #fff8ef; border-color: var(--warn-br); }
+  .check-row.is-fail { background: #fff5f4; border-color: var(--bad-br); }
+  .check-mark {
+    width: 18px; height: 18px; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; color: #fff; flex: 0 0 auto; margin-top: 2px;
+  }
+  .is-pass .check-mark { background: var(--ok); }
+  .is-warn .check-mark { background: var(--warn); }
+  .is-fail .check-mark { background: var(--danger); }
+  .check-body { flex: 1; min-width: 0; }
+  .check-title {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  }
+  .check-name {
+    font-size: 13.5px; font-weight: 600; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
+  .check-res {
+    flex: 0 0 auto; font-size: 11px; font-weight: 700;
+    padding: 2px 8px; border-radius: 999px; background: var(--idle-bg);
+  }
+  .is-pass .check-res { background: rgba(52,199,89,.18); color: #1f7a33; }
+  .is-warn .check-res { background: rgba(255,149,0,.2); color: #9a4b00; }
+  .is-fail .check-res { background: rgba(255,59,48,.16); color: #b0150c; }
+  .check-meta { margin-top: 4px; }
+  .check-note {
+    font-size: 12px; color: var(--muted);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .check-engine {
+    display: inline-block; margin-right: 6px;
+    font-size: 10px; font-weight: 700; letter-spacing: .02em;
+    color: #636366; text-transform: uppercase;
+  }
+  .assist-pre {
+    margin: 0; padding: 10px 12px; font-size: 13.5px;
+    background: #fafafa; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    white-space: pre-wrap;
+  }
+  .foot {
+    margin-top: 14px; font-size: 12px; color: var(--muted);
+  }
+</style>
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <h1>赛力斯关注点 · 检查清单示例</h1>
+      <p>两条真实样例流程；可切换「仅异常关注点」与「全量检查清单」，对照差旅式卡片观感。</p>
+    </header>
+
+    <div class="toolbar">
+      <div class="seg" id="flowSeg" role="tablist" aria-label="流程">
+        <button type="button" class="active" data-flow="xk">请示/报告（通用版）</button>
+        <button type="button" data-flow="bg">商务定点请示报告</button>
+      </div>
+      <div class="seg" id="modeSeg" role="tablist" aria-label="方案">
+        <button type="button" class="active" data-mode="attention">方案 A · 仅异常</button>
+        <button type="button" data-mode="full">方案 B · 全量清单</button>
+      </div>
+    </div>
+
+    <p class="note" id="modeNote"></p>
+
+    <article class="card" id="card">
+      <div class="risk-row">
+        <span class="risk"><span class="dot" id="riskDot"></span><span id="riskLabel"></span></span>
+        <span class="tag" id="actionTag"></span>
+      </div>
+      <p class="headline" id="headline"></p>
+      <div class="chips" id="chips"></div>
+
+      <div class="block">
+        <div class="group-hd"><h4>AI 摘要</h4><span class="cnt">先扫单</span></div>
+        <div class="summary-md" id="summary"></div>
+      </div>
+
+      <div class="block checklist-block">
+        <div class="group-hd">
+          <h4 id="checkTitle">关注点</h4>
+          <span class="cnt" id="checkCnt"></span>
+        </div>
+        <ul class="checklist" id="checklist"></ul>
+      </div>
+
+      <div class="block">
+        <div class="group-hd"><h4>建议说明</h4></div>
+        <p class="assist-pre" id="assist"></p>
+      </div>
+    </article>
+
+    <p class="foot">原型示意 · 不连 OA · 数据来自样例 XK-HYJT-20230601-128418 / BG-CG-20260327004444</p>
+  </div>
+
+<script>
+const MARK = { pass: "✓", warn: "!", fail: "✕" };
+const RES = { pass: "通过", warn: "提示", fail: "未通过" };
+
+const FLOWS = {
+  xk: {
+    risk: "high",
+    riskLabel: "高风险",
+    action: "Agent 建议 · 建议转人工",
+    headline: "涉密且紧急、预算 1260 万；标题占位、申请部门与内容简介主体不一致，建议人工核对原单后决策。",
+    confidence: "高",
+    summary: `<ul>
+      <li><strong>单据</strong>：<code>XK-HYJT-20230601-128418</code>｜电子劳动合同签署平台（主题见内容简介；流程标题为占位）｜2023-06-01｜紧急程度 <strong>紧急</strong>｜密级 <strong>秘密</strong></li>
+      <li><strong>组织</strong>：蔡泓 · 恒岳集团 HYJTIT应用支持部｜业务板块：集团</li>
+      <li><strong>费用</strong>：<strong>有</strong>｜预算 <strong>12,600,000</strong></li>
+      <li><strong>关联</strong>：预算使用申请单 <code>YS4581311643</code></li>
+      <li><strong>事项要点</strong>：涉密请示，请批事项与额度以 OA 原单为准；摘要不展开正文。</li>
+    </ul>`,
+    assist: "请在 OA 打开原单核对涉密正文与预算依据；确认申请部门与内容简介主体是否一致，以及紧急程度是否仍成立后再决策。建议转人工预审，勿仅凭摘要下结论。",
+    attention: [
+      { cls: "fail", name: "密级为秘密", note: "请示正文密级=秘密，摘要未展开正文；人工须在 OA 原单核对请批事项。", engine: "模型" },
+      { cls: "fail", name: "紧急程度为紧急", note: "表单紧急程度=紧急，需确认是否仍需加急处理。", engine: "规则" },
+      { cls: "warn", name: "流程标题为占位", note: "流程标题为 XXXXXXX（文件编号:…），主题已改取内容简介，人工请以简介/正文为准。", engine: "规则" },
+      { cls: "warn", name: "部门与简介主体不一致", note: "申请部门=HYJTIT应用支持部，内容简介主体为「人力资源部」申请，存在主体不一致。", engine: "模型" },
+      { cls: "warn", name: "大额预算需核对依据", note: "预算 1,260 万元且已关联 YS4581311643，请核对预算使用申请与密级要求是否匹配。", engine: "模型" },
+    ],
+    full: [
+      { cls: "pass", name: "样例库已命中", note: "已定点读取 cases/XK-HYJT-20230601-128418.md。", engine: "规则" },
+      { cls: "pass", name: "文种识别", note: "依 workflowId / 字段指纹判定为请示/报告（通用版）。", engine: "规则" },
+      { cls: "pass", name: "费用与预算关联", note: "有费用；已挂预算使用申请单 YS4581311643。", engine: "规则" },
+      { cls: "fail", name: "密级披露边界", note: "密级=秘密，摘要不得复述正文；人工须看 OA。", engine: "模型" },
+      { cls: "fail", name: "紧急程度", note: "紧急=是，需确认时效是否仍成立。", engine: "规则" },
+      { cls: "warn", name: "标题可用性", note: "流程标题为占位 XXXXXXX，主题取内容简介。", engine: "规则" },
+      { cls: "warn", name: "申请主体一致性", note: "申请部门与内容简介「人力资源部」主体不一致。", engine: "模型" },
+      { cls: "warn", name: "金额口径", note: "预算 1260 万，建议核对预算依据与密级要求。", engine: "模型" },
+    ],
+  },
+  bg: {
+    risk: "medium",
+    riskLabel: "中风险",
+    action: "Agent 建议 · 建议转人工",
+    headline: "增项 1.1 万、单一来源衔接原合同；表单「非单价定点」与正文增项口径需人工核对后决策。",
+    confidence: "中",
+    summary: `<ul>
+      <li><strong>单据</strong>：<code>BG-CG-20260327004444</code>｜关于云溪超级工厂气密绝缘室搬迁项目增项价格请示｜2026-03-27</li>
+      <li><strong>组织</strong>：张山 · 恒岳集团BG 供应链采购部｜采购单位 恒岳集团BG 供应链体系｜需求单位 恒岳汽车有限公司</li>
+      <li><strong>费用</strong>：有｜人民币｜预算 <strong>101,400</strong>｜实际 <strong>10,920</strong>｜单价定点 <strong>否</strong></li>
+      <li><strong>关联</strong>：合同送审-SE-周砚-2025-10-07｜原合同 <code>BG-QCXM-2022-06-1654</code></li>
+      <li><strong>事项要点</strong>：气密绝缘室搬迁后电源专线整改增项；与渝富机电在原合同上办理增项，含税约 <strong>1.1 万</strong>；商务模式<strong>单一来源</strong>；付款方式按原合同。</li>
+      <li><strong>轨迹</strong>：财务意见留痕（骆沁 / 柳苡）；公司负责人已签同意。</li>
+    </ul>`,
+    assist: "请核对增项范围是否仍落在原合同 BG-QCXM-2022-06-1654 内，以及单一来源理由是否充分；表单「单价定点=否」与正文增项金额一并核对后再决定是否同意。",
+    attention: [
+      { cls: "warn", name: "单一来源需说明充分性", note: "正文写明商务模式按单一来源执行（原实施单位渝富机电），请确认理由与审批口径是否充分。", engine: "模型" },
+      { cls: "warn", name: "增项与原合同衔接", note: "增项挂靠原合同 BG-QCXM-2022-06-1654；请确认材料是否确属原协议外必要补充。", engine: "模型" },
+      { cls: "warn", name: "表单定点标志与正文口径", note: "表单「是否为单价定点=否」，正文为增项含税约 1.1 万；请勿混读为单价定点场景。", engine: "规则" },
+      { cls: "pass", name: "金额量级可核对", note: "预算 10.14 万 / 实际约 1.09 万，与正文增项 1.1 万量级一致（供扫读，非放行依据）。", engine: "规则" },
+    ],
+    full: [
+      { cls: "pass", name: "样例库已命中", note: "已定点读取 cases/BG-CG-20260327004444.md。", engine: "规则" },
+      { cls: "pass", name: "文种识别", note: "商务定点请示报告（workflowId 100003460000595896）。", engine: "规则" },
+      { cls: "pass", name: "主题字段可用", note: "主题非占位，可直接用于摘要单据行。", engine: "规则" },
+      { cls: "pass", name: "费用字段完整", note: "有费用；含预算/实际/币种。", engine: "规则" },
+      { cls: "pass", name: "金额量级一致", note: "正文增项约 1.1 万与实际金额 10920 量级一致。", engine: "规则" },
+      { cls: "warn", name: "单价定点标志", note: "表单单价定点=否；本单是增项请示，勿按单价定点清单硬套。", engine: "规则" },
+      { cls: "warn", name: "单一来源", note: "正文明确单一来源，需人工判断理由是否充分。", engine: "模型" },
+      { cls: "warn", name: "原合同增项边界", note: "挂靠原合同 BG-QCXM-2022-06-1654，确认增项范围。", engine: "模型" },
+    ],
+  },
+};
+
+let flow = "xk";
+let mode = "attention";
+
+function $(id) { return document.getElementById(id); }
+
+function render() {
+  const data = FLOWS[flow];
+  const rows = mode === "attention" ? data.attention : data.full;
+  const failN = rows.filter((r) => r.cls === "fail").length;
+  const warnN = rows.filter((r) => r.cls === "warn").length;
+  const findN = failN + warnN;
+
+  $("riskDot").className = "dot" + (data.risk === "high" ? " high" : "");
+  $("riskLabel").textContent = data.riskLabel;
+  $("actionTag").textContent = data.action;
+  $("actionTag").className = "tag" + (data.risk === "high" ? " high" : "");
+  $("headline").textContent = data.headline;
+  $("summary").innerHTML = data.summary;
+  $("assist").textContent = data.assist;
+
+  $("chips").innerHTML = [
+    `<span class="chip">置信度: ${data.confidence}</span>`,
+    mode === "full"
+      ? `<span class="chip">检查 ${rows.length} 项</span>`
+      : `<span class="chip warn">关注点 ${rows.length} 项</span>`,
+    `<span class="chip warn">发现 ${findN} 项</span>`,
+  ].join("");
+
+  $("checkTitle").textContent = mode === "full" ? "检查清单" : "关注点";
+  $("checkCnt").textContent = mode === "full"
+    ? `${rows.length} 项 · 通过 / 提示 / 未通过`
+    : `${rows.length} 项需留意`;
+
+  $("modeNote").textContent = mode === "attention"
+    ? "方案 A：只展示要盯的点（异常/提示），短标题 + 说明，视觉对齐差旅检查卡；通过项不出现。摘要与建议说明不变。"
+    : "方案 B：固定目录全量展示（含通过项），统计出现「检查 N 项」，最接近差旅；需约定赛力斯检查目录与判定来源。";
+
+  $("checklist").innerHTML = rows.map((r) => `
+    <li class="check-row is-${r.cls}">
+      <span class="check-mark" aria-hidden="true">${MARK[r.cls]}</span>
+      <div class="check-body">
+        <div class="check-title">
+          <span class="check-name">${r.name}</span>
+          <span class="check-res">${RES[r.cls]}</span>
+        </div>
+        <div class="check-meta">
+          <span class="check-note"><span class="check-engine">${r.engine}</span>${r.note}</span>
+        </div>
+      </div>
+    </li>
+  `).join("");
+}
+
+function bindSeg(id, attr, onPick) {
+  $(id).addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    $(id).querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+    onPick(btn.getAttribute(attr));
+    render();
+  });
+}
+
+bindSeg("flowSeg", "data-flow", (v) => { flow = v; });
+bindSeg("modeSeg", "data-mode", (v) => { mode = v; });
+render();
+</script>
+</body>
+</html>

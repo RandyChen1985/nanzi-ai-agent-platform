@@ -51,7 +51,9 @@ from app.services.events.dispatch_queue import dequeue_event_dispatch, dispatch_
 
 logger = logging.getLogger(__name__)
 
-MAX_DISPATCH_ATTEMPTS = 3
+# 同一次领取内：Agent 抛异常或返回 error 均计一次失败，自动再跑；满额停在 failed，可手动重放。
+# 路由缺失 / 身份无效等预检失败不进此循环（一次即 failed）。
+MAX_DISPATCH_ATTEMPTS = 5
 DEQUEUE_TIMEOUT_SEC = 5
 _internal_precheck_dispatch: ContextVar[bool] = ContextVar(
     "internal_precheck_dispatch", default=False
@@ -566,10 +568,28 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
                         f"agent id rewritten: expected {target_agent_id!r}, "
                         f"got {called_agent!r}"
                     )
-                last_error = None
-                break
+                outcome = classify_agent_run_status(run_result)
+                if outcome in {"success", "awaiting"}:
+                    last_error = None
+                    break
+                agent_status = str((run_result or {}).get("status") or "error")
+                if agent_status.lower() in _UNATTENDED_FAIL_AGENT_STATUSES:
+                    last_error = (
+                        "事件派发无人值守，工具需确认时无法继续"
+                        f"（agent status={agent_status}）"
+                    )
+                else:
+                    last_error = f"agent status={agent_status}"
+                logger.warning(
+                    "event dispatch: attempt %s/%s agent error for %s: %s",
+                    attempt,
+                    MAX_DISPATCH_ATTEMPTS,
+                    event_id_snap,
+                    last_error,
+                )
             except Exception as exc:  # noqa: BLE001 - retry then mark failed
                 last_error = str(exc)
+                run_result = None
                 logger.warning(
                     "event dispatch: attempt %s/%s failed for %s: %s",
                     attempt,
@@ -578,8 +598,10 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
                     exc,
                     exc_info=True,
                 )
-                if attempt < MAX_DISPATCH_ATTEMPTS:
-                    await asyncio.sleep(0.05 * attempt)
+            if last_error is None:
+                break
+            if attempt < MAX_DISPATCH_ATTEMPTS:
+                await asyncio.sleep(0.05 * attempt)
     finally:
         _internal_precheck_dispatch.reset(precheck_token)
 
@@ -625,6 +647,22 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             **base_dispatch,
             "error": last_error or "unknown dispatch error",
         }
+        if run_result is not None:
+            raw_content = run_result.get("content")
+            content_text = persist_agent_output_text(
+                "" if raw_content is None else str(raw_content)
+            )
+            dispatch.update(
+                {
+                    "conversation_id": run_result.get("conversation_id"),
+                    "trace_id": run_result.get("trace_id"),
+                    "run_id": run_result.get("trace_id") or run_result.get("run_id"),
+                    "agent_name": run_result.get("agent_name"),
+                    "agent_status": str(run_result.get("status") or "error"),
+                    "summary": content_text,
+                    "content": content_text,
+                }
+            )
         return await _finish("failed", dispatch)
 
     outcome = classify_agent_run_status(run_result)
@@ -647,38 +685,19 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
         }
         return await _finish("dispatched", dispatch)
 
-    if outcome == "awaiting":
-        dispatch = {
-            **base_dispatch,
-            "conversation_id": run_result.get("conversation_id"),
-            "trace_id": run_result.get("trace_id"),
-            "run_id": run_result.get("trace_id") or run_result.get("run_id"),
-            "agent_name": run_result.get("agent_name"),
-            "agent_status": agent_status,
-            "summary": content_text,
-            "content": content_text,
-            "error": f"agent status={agent_status}",
-        }
-        return await _finish("awaiting", dispatch)
-
-    if agent_status.lower() in _UNATTENDED_FAIL_AGENT_STATUSES:
-        err = (
-            "事件派发无人值守，工具需确认时无法继续"
-            f"（agent status={agent_status}）"
-        )
-    else:
-        err = f"agent status={agent_status}"
+    # awaiting：不计入自动重试预算；停在 awaiting，靠人工重放继续
     dispatch = {
         **base_dispatch,
         "conversation_id": run_result.get("conversation_id"),
         "trace_id": run_result.get("trace_id"),
         "run_id": run_result.get("trace_id") or run_result.get("run_id"),
+        "agent_name": run_result.get("agent_name"),
         "agent_status": agent_status,
         "summary": content_text,
         "content": content_text,
-        "error": err,
+        "error": f"agent status={agent_status}",
     }
-    return await _finish("failed", dispatch)
+    return await _finish("awaiting", dispatch)
 
 
 def _discard_in_flight(task: asyncio.Task[None]) -> None:

@@ -54,7 +54,7 @@
 
 ### 4.1 现状（保持）
 
-`process_inbound_event` 内部对 Agent 调用最多 `MAX_DISPATCH_ATTEMPTS=3`，失败间隔 `0.05 * attempt` 秒，**同一次调用栈内重试**，成功/终态后才 `_persist_dispatch`。
+`process_inbound_event` 内部对 Agent 调用最多 `MAX_DISPATCH_ATTEMPTS=5`，失败间隔 `0.05 * attempt` 秒，**同一次调用栈内重试**（抛异常或返回 `error` 均计次），成功/`awaiting`/满额 `failed` 后才 `_persist_dispatch`。
 
 ### 4.2 并发下的硬约束
 
@@ -104,7 +104,7 @@
 | `EVENT_DISPATCH_CONCURRENCY_MAX` | `4` | 进程内最大并行事件数 |
 | `EVENT_DISPATCH_SCALE_STEP` | `2` | 每 N 条积压目标 +1 |
 | `EVENT_DISPATCH_IDLE_DOWNGRADE_SEC` | `30` | 空闲后逐步降 target |
-| `MAX_DISPATCH_ATTEMPTS` | `3`（代码常量，可暂不动） | 单事件内 Agent 重试 |
+| `MAX_DISPATCH_ATTEMPTS` | `5`（代码常量） | 单事件内 Agent 重试（异常 + error 状态） |
 
 写入 `env.example` / `docker/env.example`。
 

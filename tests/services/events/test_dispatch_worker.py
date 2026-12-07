@@ -262,7 +262,39 @@ async def test_failed_after_retries_sets_status_failed(monkeypatch):
         raise RuntimeError("llm down")
 
     monkeypatch.setattr(dw, "run_event_agent", always_fail)
-    monkeypatch.setattr(dw, "MAX_DISPATCH_ATTEMPTS", 3)
+    assert dw.MAX_DISPATCH_ATTEMPTS == 5
+    _patch_process(monkeypatch, event, [route])
+
+    with patch("asyncio.sleep", new=AsyncMock()) as sleep:
+        status = await dw.process_inbound_event("evt-1")
+
+    assert status == "failed"
+    assert event.status == "failed"
+    assert attempts["n"] == 5
+    assert "llm down" in event.dispatch["error"]
+    assert event.dispatch["attempts"] == 5
+    assert event.dispatch["target_agent_id"] == "agent-x"
+    assert sleep.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_agent_error_status_retries_then_failed(monkeypatch):
+    """方案 1：Agent 返回 error 也计失败并自动重试，满额停 failed。"""
+    event = _event(route_hits=["route-x"])
+    route = _route(id="route-x", target_agent_id="agent-x")
+    calls = {"n": 0}
+
+    async def always_error(agent_id, prompt, *, dispatch_mode, owner_user_id):
+        calls["n"] += 1
+        return {
+            "agent_id": agent_id,
+            "status": "error",
+            "content": "tool blew up",
+            "trace_id": f"t-{calls['n']}",
+            "conversation_id": "c-err",
+        }
+
+    monkeypatch.setattr(dw, "run_event_agent", always_error)
     _patch_process(monkeypatch, event, [route])
 
     with patch("asyncio.sleep", new=AsyncMock()):
@@ -270,10 +302,40 @@ async def test_failed_after_retries_sets_status_failed(monkeypatch):
 
     assert status == "failed"
     assert event.status == "failed"
-    assert attempts["n"] == 3
-    assert "llm down" in event.dispatch["error"]
-    assert event.dispatch["attempts"] == 3
-    assert event.dispatch["target_agent_id"] == "agent-x"
+    assert calls["n"] == 5
+    assert event.dispatch["attempts"] == 5
+    assert "agent status=error" in event.dispatch["error"]
+    assert event.dispatch["conversation_id"] == "c-err"
+    assert event.dispatch["summary"] == "tool blew up"
+
+
+@pytest.mark.asyncio
+async def test_agent_error_then_success_stops_retrying(monkeypatch):
+    event = _event(route_hits=["route-x"])
+    route = _route(id="route-x", target_agent_id="agent-x")
+    calls = {"n": 0}
+
+    async def fail_once(agent_id, prompt, *, dispatch_mode, owner_user_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"agent_id": agent_id, "status": "failed", "content": "temp"}
+        return {
+            "agent_id": agent_id,
+            "status": "success",
+            "content": "ok",
+            "trace_id": "t-ok",
+        }
+
+    monkeypatch.setattr(dw, "run_event_agent", fail_once)
+    _patch_process(monkeypatch, event, [route])
+
+    with patch("asyncio.sleep", new=AsyncMock()):
+        status = await dw.process_inbound_event("evt-1")
+
+    assert status == "dispatched"
+    assert calls["n"] == 2
+    assert event.dispatch["attempts"] == 2
+    assert event.dispatch["summary"] == "ok"
 
 
 @pytest.mark.asyncio
