@@ -81,6 +81,12 @@ export type ProcessTimelineLogItem = {
    */
   tool_summary?: string;
   /**
+   * 工具输出是否被**展示层**截断（后端 `tool_log_display_max_chars`），以及截断前真实字符数。
+   * 只影响时间线展示：完整内容在审计轨迹里，前端据此给「查看完整输出」入口。
+   */
+  details_truncated?: boolean;
+  details_full_chars?: number;
+  /**
    * 主动提问（ask_user_question）卡片的持久化快照。
    * 卡片实时渲染依赖消息对象上的 `userQuestion`，该字段不落库；历史回放时
    * 只能从 process_timeline 的这个字段重建，缺失则只剩一行「需要用户回答」。
@@ -1482,6 +1488,9 @@ export function upsertTimelineLog(
     progress?: number | null;
     total?: number | null;
     progressMessage?: string | null;
+    /** 工具输出是否被展示层截断、以及截断前的真实字符数（后端 log 事件携带）。 */
+    details_truncated?: boolean;
+    details_full_chars?: number;
   },
 ): void {
   // 过滤内部纯技术心跳（例如开始生成回复），避免占用步骤与视觉干扰
@@ -1511,6 +1520,10 @@ export function upsertTimelineLog(
     if (data.resolution_status !== undefined) existing.resolution_status = data.resolution_status;
     if (data.execution_time_ms !== undefined) existing.execution_time_ms = data.execution_time_ms;
     if (data.started_at !== undefined) existing.started_at = data.started_at;
+    // 工具卡必然是「先 pending 再有完成事件」，永远走这个 existing 分支；
+    // 只在新建立时写这两个字段，等于实时流里它们一直是 undefined。
+    if (data.details_truncated !== undefined) existing.details_truncated = data.details_truncated;
+    if (data.details_full_chars !== undefined) existing.details_full_chars = data.details_full_chars;
     // 位置由首帧决定：已有序号不覆盖，只在缺失时补（首帧可能走在分配序号之前）。
     if (existing.seq === undefined && typeof data._seq === "number") existing.seq = data._seq;
     if (data.subagent !== undefined) existing.subagent = data.subagent;
@@ -1652,6 +1665,8 @@ export function upsertTimelineLog(
         if (data.status !== undefined) containerLog.status = data.status;
         if (data.details) containerLog.details = data.details;
         if (data.tool_name) containerLog.tool_name = data.tool_name;
+        if (data.details_truncated !== undefined) containerLog.details_truncated = data.details_truncated;
+        if (data.details_full_chars !== undefined) containerLog.details_full_chars = data.details_full_chars;
         return;
       }
     }
@@ -1676,6 +1691,10 @@ export function upsertTimelineLog(
     file_metadata: data.file_metadata,
     resolution_status: data.resolution_status,
     execution_time_ms: data.execution_time_ms,
+    // 展示层截断标记必须在白名单里：这里是逐字段挑选，漏了字段前端就只剩文案兜底，
+    // 「原始多少字符」这类信息会无声消失。
+    details_truncated: data.details_truncated,
+    details_full_chars: data.details_full_chars,
     // pending 卡必须在创建时刻留下基准，否则「执行中实时秒表」无从计算：
     // msg.logs 侧已在 EmbedChat 里这么做，processTimeline 侧此前一直缺失。
     started_at: data.started_at ?? (data.status === "pending" ? Date.now() : undefined),
@@ -1926,6 +1945,8 @@ export function mergeTimelineLogs(
     started_at?: number | null;
     subagent?: SubagentTraceMeta;
     reasoning?: boolean;
+    details_truncated?: boolean;
+    details_full_chars?: number;
   }> | undefined,
   options?: { clone?: boolean },
 ): ProcessTimelineItem[] {
@@ -1974,6 +1995,8 @@ export function mergeTimelineLogs(
       targetLog.started_at = log.started_at ?? targetLog.started_at;
       targetLog.subagent = log.subagent ?? targetLog.subagent;
       targetLog.reasoning = log.reasoning ?? targetLog.reasoning;
+      targetLog.details_truncated = log.details_truncated ?? targetLog.details_truncated;
+      targetLog.details_full_chars = log.details_full_chars ?? targetLog.details_full_chars;
       continue;
     }
     upsertTimelineLog({ processTimeline: items }, log);

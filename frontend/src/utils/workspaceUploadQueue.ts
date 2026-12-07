@@ -209,9 +209,18 @@ export function createWorkspaceUploadQueue(
         done: list.filter((t) => t.status === 'done').length,
         failed: list.filter((t) => t.status === 'failed').length,
         canceled: list.filter((t) => t.status === 'canceled').length,
-        totalBytes: list.reduce((sum, t) => sum + (t.size || 0), 0),
+        // 进度分母只算「还会完成的任务」：失败/取消的任务永远到不了 100%，
+        // 把它们计进分母会让进度条卡在 60% 之类的数字上、永远走不完，
+        // ETA 也会按一个不可能达到的剩余量给出荒谬的估计（review P2#12）。
+        totalBytes: list.reduce(
+          (sum, t) => (isTerminal(t.status) && t.status !== 'done' ? sum : sum + (t.size || 0)),
+          0,
+        ),
         loadedBytes: list.reduce(
-          (sum, t) => sum + Math.min(t.loadedBytes || 0, t.size || t.loadedBytes || 0),
+          (sum, t) =>
+            isTerminal(t.status) && t.status !== 'done'
+              ? sum
+              : sum + Math.min(t.loadedBytes || 0, t.size || t.loadedBytes || 0),
           0,
         ),
         active: list.some((t) => !isTerminal(t.status)),

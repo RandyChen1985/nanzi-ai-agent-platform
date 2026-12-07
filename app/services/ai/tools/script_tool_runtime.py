@@ -325,7 +325,13 @@ class ScriptToolRunner:
         run_id = run_id or uuid.uuid4().hex[:8]
         script_dir = self._script_dir()
         try:
-            script_dir.mkdir(parents=True, exist_ok=True)
+            # `.script_tools` 在工作区里、对沙箱用户可写：先逐级确认不是软链再建目录，
+            # 否则 `mkdir(parents=True)` 会静默沿用容器里造出来的软链目录（review C10）。
+            from app.utils.safe_workdir_io import assert_dir_within
+
+            script_dir = assert_dir_within(
+                self.workdir, SCRIPT_DIR_NAME, create=True, mode=0o770
+            )
         except OSError as exc:
             raise ScriptToolError(f"无法创建脚本目录：{exc}") from exc
 
@@ -335,13 +341,26 @@ class ScriptToolRunner:
         params_path = script_dir / f"{stem}.{run_id}.params.json"
         requirements_path = script_dir / f"{stem}.{run_id}.requirements.txt"
 
-        _write_private(script_path, self.config.code)
+        # 容器内非宿主 uid（同 gid）需要读取脚本、参数与依赖清单：统一 0640 + 目录 0770
+        #（无 world 权限 `mode & 0o007 == 0`，避免 rootless 沙箱 EACCES）。
+        _write_private(
+            script_path, self.config.code, base=self.workdir, mode=0o640, dir_mode=0o770
+        )
         _write_private(
             params_path,
             json.dumps(params, ensure_ascii=False),
+            base=self.workdir,
+            mode=0o640,
+            dir_mode=0o770,
         )
         if self.config.requirements:
-            _write_private(requirements_path, "\n".join(self.config.requirements) + "\n")
+            _write_private(
+                requirements_path,
+                "\n".join(self.config.requirements) + "\n",
+                base=self.workdir,
+                mode=0o640,
+                dir_mode=0o770,
+            )
         return script_path, params_path, requirements_path
 
     async def materialize_secret_env(
@@ -356,7 +375,7 @@ class ScriptToolRunner:
         三条设计约束：
 
         1. **值不进命令行**：``NAME=value cmd`` 形式在 ``ps aux`` 和容器进程列表里
-           都看得见，等于把凭据打印到日志里。改成写 0600 文件，命令里只出现路径。
+           都看得见，等于把凭据打印到日志里。改成写 0640（无 world 权限，同组沙箱可读）文件，命令里只出现路径。
         2. **用单引号渲染**：shell ``. file`` 会执行命令替换，凭据值里只要出现
            ``$(...)`` 就是一条任意命令执行通道（见 ``build_env_file_content``）。
         3. **执行完立即删除**：留在工作区里等于给脚本（和任何能读工作区的工具）
@@ -397,7 +416,14 @@ class ScriptToolRunner:
 
         env_path = self.workdir / SCRIPT_DIR_NAME / f"{stem}.{run_id}.env"
         try:
-            _write_private(env_path, build_env_file_content(env))
+            # 容器内同组非宿主 uid 需通过 `. <env_rel>` 读取凭据文件：0640 禁止 world 访问且防 EACCES。
+            _write_private(
+                env_path,
+                build_env_file_content(env),
+                base=self.workdir,
+                mode=0o640,
+                dir_mode=0o770,
+            )
         except OSError:
             logger.warning("[ScriptTool] 写入凭据环境变量文件失败: %s", env_path, exc_info=True)
             return None
@@ -426,7 +452,11 @@ class ScriptToolRunner:
         # shell 的 `> .pylibs/.install.out` 会在命令启动前打开文件；目录不存在时
         # 重定向直接失败，uv/pip 根本没机会把 target 建出来。首次声明依赖必踩。
         try:
-            libs_dir.mkdir(parents=True, exist_ok=True)
+            from app.utils.safe_workdir_io import assert_dir_within
+
+            libs_dir = assert_dir_within(
+                self.workdir, LIBS_DIR_NAME, create=True, mode=0o770
+            )
         except OSError as exc:
             return f"无法创建依赖目录 {LIBS_DIR_NAME}：{exc}"
 
@@ -455,8 +485,15 @@ class ScriptToolRunner:
             )
 
         try:
-            stamp.parent.mkdir(parents=True, exist_ok=True)
-            _write_private(stamp, "ok\n")
+            from app.utils.safe_workdir_io import assert_dir_within
+
+            assert_dir_within(
+                self.workdir,
+                Path(LIBS_DIR_NAME) / STAMP_DIR_NAME,
+                create=True,
+                mode=0o770,
+            )
+            _write_private(stamp, "ok\n", base=self.workdir, mode=0o640, dir_mode=0o770)
         except OSError:
             pass
         return None
@@ -518,9 +555,12 @@ class ScriptToolRunner:
         try:
             shell_result = await self._run_shell(envelope, timeout_seconds=timeout)
         finally:
-            # 无论成功、失败还是超时，凭据文件都不能留在工作区
+            # 无论成功、失败还是超时，凭据文件都不能留在工作区；
+            # 经 dir_fd 链安全 unlink，防 `.script_tools` 被沙箱换成软链导致宿主机误删外部文件（review C10）。
             if secret_env is not None:
-                secret_env.unlink(missing_ok=True)
+                _safe_unlink_workdir_file(
+                    self.workdir, Path(SCRIPT_DIR_NAME) / secret_env.name
+                )
         duration_ms = int((time.monotonic() - started) * 1000)
 
         if shell_result.timed_out:
@@ -714,16 +754,81 @@ def _relative_for_command(path: Path, workdir: Path) -> str:
         return str(path)
 
 
-def _write_private(path: Path, content: str) -> None:
-    """参数文件可能含业务数据，落盘即 0600。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(content)
+def _safe_unlink_workdir_file(base: Path, rel_path: Path) -> None:
+    """通过逐级 `O_DIRECTORY | O_NOFOLLOW` 打开的 `dir_fd` 安全删除工作区内文件。"""
+    import stat as _stat
+
+    o_dir = getattr(os, "O_DIRECTORY", 0)
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+    parts = [p for p in rel_path.parts if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return
+    parent_parts, filename = parts[:-1], parts[-1]
+    base_real = Path(os.path.realpath(base))
+    if not base_real.is_dir():
+        return
+    fd: int | None = None
     try:
-        os.chmod(str(path), 0o600)
-    except OSError:
+        fd = os.open(str(base_real), os.O_RDONLY | o_dir)
+        for part in parent_parts:
+            info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            if _stat.S_ISLNK(info.st_mode) or not _stat.S_ISDIR(info.st_mode):
+                logger.warning("[ScriptTool] 拒绝经符号链接删除文件: %s", rel_path)
+                return
+            child = os.open(part, os.O_RDONLY | o_dir | o_nofollow, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        os.unlink(filename, dir_fd=fd)
+    except FileNotFoundError:
         pass
+    except OSError as exc:
+        logger.debug("[ScriptTool] 安全删除临时文件失败 (%s): %s", rel_path, exc)
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _write_private(
+    path: Path,
+    content: str,
+    *,
+    base: Path | None = None,
+    mode: int = 0o600,
+    dir_mode: int = 0o770,
+) -> None:
+    """参数与凭据文件按最小必要权限落盘（默认 0600，容器可读文件显式传 0640 + dir_mode 0770）。
+
+    给出 ``base`` 时走防软链落盘（review C10）：工作区对沙箱内用户可写，
+    `.script_tools` 被换成软链后，宿主机写入会落进公共技能目录或别人的工作区。
+    """
+    if base is not None:
+        from app.utils.safe_workdir_io import write_private_file
+
+        write_private_file(base, path, content, mode=mode, dir_mode=dir_mode)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(
+        str(path),
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+        mode,
+    )
+    owned_fd: int | None = fd
+    try:
+        os.fchmod(fd, mode)
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+        owned_fd = None
+        with handle:
+            handle.write(content)
+    except BaseException:
+        if owned_fd is not None:
+            try:
+                os.close(owned_fd)
+            except OSError:
+                pass
+        raise
 
 
 def _extract_artifacts(stdout: str) -> List[str]:

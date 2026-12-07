@@ -1,5 +1,9 @@
 import { ref, computed, watch, onUnmounted, type Ref } from "vue";
 import axios from "axios";
+import {
+  parseSandboxIdleSnapshot,
+  type SandboxIdleSnapshot,
+} from "../../utils/sandboxIdle";
 
 export type SandboxWorkspaceStatus = "idle" | "starting" | "stopping" | "running" | "error";
 
@@ -71,11 +75,60 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
   const sandboxWorkspaceInstanceId = ref<string | null>(null);
   const sandboxWorkspaceStartedAt = ref<string | null>(null);
   const sandboxWorkspaceUptimeSeconds = ref<number | null>(null);
+  /**
+   * 空闲计时（「已空闲多久 / 还剩多久回收」）。
+   *
+   * 后端给的是**某一刻**的快照，而界面要逐秒递减才不误导，所以这里保存原始值 +
+   * 抓取时刻，对外用 computed 按本地时钟推进；每次回源（刷新 / 轮询 / 续期）重新校准。
+   */
+  const sandboxIdleRaw = ref<SandboxIdleSnapshot | null>(null);
+  const sandboxIdleCapturedAt = ref(0);
+  const sandboxIdleClock = ref(Date.now());
+  const sandboxTouching = ref(false);
   const showSandboxStopConfirm = ref(false);
   /** 手动刷新（GET /status）进行中：供刷新按钮转圈与防重复点击，与容器 starting/stopping 无关 */
   const sandboxWorkspaceRefreshing = ref(false);
   const showDockerTerminal = ref(false);
   const showK8sTerminal = ref(false);
+
+  /** 抓取至今经过的秒数（执行中不推进：心跳在刷新，计时本就该停住） */
+  const sandboxIdleElapsed = computed(() =>
+    sandboxIdleRaw.value?.busy
+      ? 0
+      : Math.max(0, Math.floor((sandboxIdleClock.value - sandboxIdleCapturedAt.value) / 1000)),
+  );
+
+  const sandboxIdleSeconds = computed<number | null>(() => {
+    const raw = sandboxIdleRaw.value?.idleSeconds;
+    if (raw === null || raw === undefined) return null;
+    return raw + sandboxIdleElapsed.value;
+  });
+
+  const sandboxIdleSecondsLeft = computed<number | null>(() => {
+    const raw = sandboxIdleRaw.value?.idleSecondsLeft;
+    if (raw === null || raw === undefined) return null;
+    return Math.max(0, raw - sandboxIdleElapsed.value);
+  });
+
+  const sandboxEffectiveIdleSeconds = computed<number | null>(
+    () => sandboxIdleRaw.value?.effectiveIdleSeconds ?? null,
+  );
+  const sandboxIdleMultiplier = computed<number>(() => sandboxIdleRaw.value?.idleMultiplier ?? 1);
+  const sandboxIdleRefcount = computed<number>(() => sandboxIdleRaw.value?.refcount ?? 0);
+  const sandboxBusy = computed<boolean>(() => sandboxIdleRaw.value?.busy === true);
+  const sandboxIdleKnown = computed<boolean>(() => sandboxIdleRaw.value?.known === true);
+  const sandboxLastUsedAt = computed<string | null>(() => sandboxIdleRaw.value?.lastUsedAt ?? null);
+
+  /** 把一次状态/touch 响应里的空闲字段收进本地快照，并重置本地时钟基点。 */
+  const applySandboxIdlePayload = (data: any) => {
+    const snapshot = parseSandboxIdleSnapshot(data);
+    // ensure / restart / stop 这些响应本来就不带空闲字段：直接返回，别把上一次的快照清掉
+    // ——清零会让浮标在预热刚完成时闪回「只报阈值」的降级态。
+    if (!snapshot.known) return;
+    sandboxIdleRaw.value = snapshot;
+    sandboxIdleCapturedAt.value = Date.now();
+    sandboxIdleClock.value = sandboxIdleCapturedAt.value;
+  };
 
   const effectiveSandboxPolicy = computed(() =>
     String(contextUsage.value?.sandbox_policy || "").trim().toLowerCase(),
@@ -141,6 +194,8 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
     sandboxWorkspaceInstanceId.value = null;
     sandboxWorkspaceStartedAt.value = null;
     sandboxWorkspaceUptimeSeconds.value = null;
+    sandboxIdleRaw.value = null;
+    sandboxIdleCapturedAt.value = 0;
   };
 
   let sandboxStatusRefreshInFlight = false;
@@ -171,6 +226,7 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
       sandboxWorkspaceInstanceId.value = instanceIdFromData(data);
       sandboxWorkspaceStartedAt.value = data?.started_at || null;
       sandboxWorkspaceUptimeSeconds.value = typeof data?.uptime_seconds === "number" ? data.uptime_seconds : null;
+      applySandboxIdlePayload(data);
       sandboxWorkspaceStatus.value = mapSandboxStatus(String(data?.status || "idle"));
       sandboxWorkspaceError.value = "";
       if (showFeedback) {
@@ -248,6 +304,7 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
           sandboxWorkspaceUptimeSeconds.value = typeof data?.uptime_seconds === "number"
             ? data.uptime_seconds
             : null;
+      applySandboxIdlePayload(data);
           if (mapped === "running") {
             if (readyToast) {
               showToast(readyMessage, "success");
@@ -340,6 +397,7 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
       sandboxWorkspaceUptimeSeconds.value = typeof data?.uptime_seconds === "number"
         ? data.uptime_seconds
         : null;
+      applySandboxIdlePayload(data);
       if (mapped === "running") {
         showSandboxWarmHint();
       } else {
@@ -377,6 +435,7 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
       sandboxWorkspaceInstanceId.value = instanceIdFromData(data);
       sandboxWorkspaceStartedAt.value = data?.started_at || null;
       sandboxWorkspaceUptimeSeconds.value = typeof data?.uptime_seconds === "number" ? data.uptime_seconds : 0;
+      applySandboxIdlePayload(data);
       sandboxWorkspaceStatus.value = mapped;
       showToast(mapped === "starting" ? "沙箱启动中..." : "沙箱已启动", mapped === "starting" ? "info" : "success");
       if (mapped !== "running") {
@@ -470,6 +529,7 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
       sandboxWorkspaceInstanceId.value = instanceIdFromData(data);
       sandboxWorkspaceStartedAt.value = data?.started_at || null;
       sandboxWorkspaceUptimeSeconds.value = typeof data?.uptime_seconds === "number" ? data.uptime_seconds : 0;
+      applySandboxIdlePayload(data);
       sandboxWorkspaceStatus.value = mapped;
       const shortId = (sandboxWorkspaceInstanceId.value || "").slice(0, 12);
       const restartMsg = sandboxBackend.value === "k8s"
@@ -508,8 +568,55 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
     { immediate: true },
   );
 
+  /**
+   * 「保持活跃」：把空闲计时重置到现在。
+   *
+   * 只刷新 last_used，不建容器、不执行命令；后端有最小间隔（默认 60 秒），被限频时把
+   * 后端给的等待秒数原样告诉用户——只说「操作失败」会让人以为按钮坏了。
+   */
+  const keepSandboxAlive = async () => {
+    if (!isSandboxWorkspacePolicy.value || sandboxTouching.value) return;
+    sandboxTouching.value = true;
+    try {
+      const response = await axios.post(
+        `${sandboxWorkspaceBaseEndpoint.value}/touch`,
+        {},
+        { headers: authHeaders?.() },
+      );
+      const data = response.data?.data ?? response.data;
+      applySandboxIdlePayload(data);
+      if (data?.touched) {
+        showToast("已保持活跃：空闲计时重新开始", "success");
+      } else {
+        showToast("当前没有运行中的沙箱，无需续期", "info");
+      }
+    } catch (error: any) {
+      const detail = error?.response?.data?.detail;
+      const message =
+        typeof detail === "string"
+          ? detail
+          : String(detail?.message || "保持活跃失败，请稍后再试");
+      showToast(message, "error");
+    } finally {
+      sandboxTouching.value = false;
+    }
+  };
+
+  // 空闲倒计时必须逐秒递减：面板开着 10 分钟而数字不动，比不显示更误导。
+  // 用本地时钟推进而不是每秒请求一次——回源只发生在刷新 / 轮询 / 续期时。
+  let sandboxIdleTicker: ReturnType<typeof setInterval> | null = null;
+  if (typeof window !== "undefined") {
+    sandboxIdleTicker = setInterval(() => {
+      sandboxIdleClock.value = Date.now();
+    }, 1000);
+  }
+
   onUnmounted(() => {
     isPollingRunning = false;
+    if (sandboxIdleTicker) {
+      clearInterval(sandboxIdleTicker);
+      sandboxIdleTicker = null;
+    }
     if (sandboxWarmHintTimer) {
       clearTimeout(sandboxWarmHintTimer);
       sandboxWarmHintTimer = null;
@@ -523,6 +630,16 @@ export function useSandboxWorkspace(options: UseSandboxWorkspaceOptions) {
     sandboxWorkspaceInstanceId,
     sandboxWorkspaceStartedAt,
     sandboxWorkspaceUptimeSeconds,
+    sandboxIdleSeconds,
+    sandboxIdleSecondsLeft,
+    sandboxEffectiveIdleSeconds,
+    sandboxIdleMultiplier,
+    sandboxIdleRefcount,
+    sandboxBusy,
+    sandboxIdleKnown,
+    sandboxLastUsedAt,
+    sandboxTouching,
+    keepSandboxAlive,
     effectiveSandboxPolicy,
     sandboxBackend,
     isSandboxWorkspacePolicy,

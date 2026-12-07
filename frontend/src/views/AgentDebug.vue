@@ -1941,6 +1941,16 @@ const {
   sandboxWorkspaceInstanceId,
   sandboxWorkspaceStartedAt,
   sandboxWorkspaceUptimeSeconds,
+  sandboxIdleSeconds,
+  sandboxIdleSecondsLeft,
+  sandboxEffectiveIdleSeconds,
+  sandboxIdleMultiplier,
+  sandboxIdleRefcount,
+  sandboxBusy,
+  sandboxIdleKnown,
+  sandboxLastUsedAt,
+  sandboxTouching,
+  keepSandboxAlive,
   sandboxWorkspaceError,
   sandboxWarmHintVisible,
   sandboxWarmHintTitle,
@@ -2551,6 +2561,35 @@ const {
   isMobile: () => isMobile.value,
 });
 onUnmounted(() => revokeActiveBlobUrl());
+
+const userWorkspaceRoot = ref<string>("");
+const handleWorkspaceRootChange = (root: string) => {
+  if (root) userWorkspaceRoot.value = root;
+};
+let userWorkspaceRootLoading = false;
+const ensureUserWorkspaceRoot = async () => {
+  if (userWorkspaceRoot.value || userWorkspaceRootLoading) return;
+  userWorkspaceRootLoading = true;
+  try {
+    const res = await axios.get("/api/v1/chat/fs/list");
+    const root = res.data?.data?.user_workspace_root;
+    if (typeof root === "string" && root) {
+      userWorkspaceRoot.value = root;
+    }
+  } catch {
+    /* 静默失败，不影响画布预览 */
+  } finally {
+    userWorkspaceRootLoading = false;
+  }
+};
+watch(
+  () => canvasVisible.value && Boolean(canvasData.value?.sourcePath),
+  (needRoot) => {
+    if (needRoot && !userWorkspaceRoot.value) {
+      void ensureUserWorkspaceRoot();
+    }
+  },
+);
 
 /**
  * 消息正文里的产物链接预览。
@@ -5923,11 +5962,21 @@ onUnmounted(() => {
           :sandbox-workspace-error="sandboxWorkspaceError"
           :sandbox-backend="sandboxBackend"
           :sandbox-idle-minutes="contextUsage?.sandbox_idle_minutes ?? null"
+          :sandbox-idle-seconds="sandboxIdleSeconds"
+          :sandbox-idle-seconds-left="sandboxIdleSecondsLeft"
+          :sandbox-effective-idle-seconds="sandboxEffectiveIdleSeconds"
+          :sandbox-idle-multiplier="sandboxIdleMultiplier"
+          :sandbox-idle-refcount="sandboxIdleRefcount"
+          :sandbox-busy="sandboxBusy"
+          :sandbox-idle-known="sandboxIdleKnown"
+          :sandbox-last-used-at="sandboxLastUsedAt"
+          :sandbox-touching="sandboxTouching"
           :sandbox-refreshing="sandboxWorkspaceRefreshing"
           @start-sandbox-workspace="ensureSandboxWorkspace"
           @refresh-sandbox-workspace="refreshSandboxWorkspaceStatus"
           @stop-sandbox-workspace="handleStopSandboxWorkspaceRequest"
           @restart-sandbox-workspace="restartSandboxWorkspace"
+          @keep-sandbox-alive="keepSandboxAlive"
           @open-docker-terminal="openDockerTerminal"
           @update:approval-mode="debugConfig.approvalMode = $event"
           @update:selected-model="handleDebugModelSelection"
@@ -5967,6 +6016,7 @@ onUnmounted(() => {
         :dock-side="canvasFromWorkspace ? 'left' : 'right'"
         :adjacent-dock-width="canvasFromWorkspace && showWorkspaceDrawer && workspacePinned ? 448 : 0"
         :conversation-id="conversationId"
+        :user-workspace-root="userWorkspaceRoot"
         @close="closeCanvas"
         @analyze-output="handleAnalyzeCodeOutput"
       />
@@ -6307,6 +6357,7 @@ onUnmounted(() => {
     :pinned-dock-right="workspacePinnedDockRightPx"
     @select="handleSelectLocalFs"
     @preview="handleWorkspaceFilePreview"
+    @workspace-root-change="handleWorkspaceRootChange"
   />
 
   <MemoryBrowserDrawer

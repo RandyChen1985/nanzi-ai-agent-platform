@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>聊天执行链路 · 移动端适配与关闭方式原型</title>
+<meta name="prototype-kind" content="方案对比">
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    background:#eef2f7;color:#0f172a;font-size:14px;line-height:1.6;
+  }
+  .wrap{max-width:1240px;margin:0 auto;padding:30px 22px 90px}
+  h1{font-size:21px;margin:0 0 6px;letter-spacing:-.01em}
+  .lead{margin:0;color:#475569;font-size:13px;line-height:1.75;max-width:920px}
+  .lead code{background:#dbe6f5;border-radius:4px;padding:1px 5px;font-size:12px;color:#0b5fd0}
+  .rule{height:1px;background:#d9e2ec;margin:22px 0 0}
+
+  /* ---------- 诊断区 ---------- */
+  .findings{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;margin-top:16px}
+  .finding{background:#fff;border:1px solid #e3eaf3;border-radius:12px;padding:11px 13px}
+  .finding b{display:block;font-size:12.5px;color:#0f172a;margin-bottom:3px}
+  .finding b i{font-style:normal;display:inline-grid;place-items:center;width:17px;height:17px;border-radius:999px;background:#fde8e8;color:#d92d20;font-size:10px;font-weight:800;margin-right:5px;vertical-align:-2px}
+  .finding p{margin:0;font-size:11.5px;color:#64748b;line-height:1.65}
+  .finding p em{font-style:normal;color:#b42318;background:#fef3f2;border-radius:3px;padding:0 3px}
+
+  /* ---------- tabs ---------- */
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:26px 0 0}
+  .tab{padding:8px 15px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;font-size:13px;color:#334155;cursor:pointer;font-family:inherit;transition:.15s}
+  .tab:hover{border-color:#9db4d0}
+  .tab.on{background:#1677ff;color:#fff;border-color:#1677ff;box-shadow:0 6px 16px -8px rgba(22,119,255,.8)}
+  .tab small{font-size:10.5px;opacity:.65;margin-left:4px}
+
+  .stage{display:flex;gap:30px;align-items:flex-start;margin-top:18px;flex-wrap:wrap
+  }
+
+  /* ---------- 手机壳 ---------- */
+  .phone{
+    width:375px;flex:0 0 375px;height:768px;position:relative;overflow:hidden;
+    background:#fff;border-radius:36px;border:1px solid #c7d3e0;
+    box-shadow:0 22px 45px -22px rgba(15,23,42,.42),0 0 0 9px #fff,0 0 0 10px #dbe4ee;
+  }
+  .phone[hidden]{display:none}
+  .phone-screen{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden}
+  .statusbar{height:34px;flex:0 0 34px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;font-size:11px;font-weight:600;color:#0f172a;background:#fff}
+  .statusbar .sb-r{display:flex;gap:5px;align-items:center;font-size:9px;letter-spacing:1px;color:#0f172a}
+  .phone-tag{position:absolute;top:-31px;left:2px;font-size:11.5px;font-weight:700;color:#334155;letter-spacing:.02em}
+  .phone-tag span{font-weight:500;color:#7b8aa0}
+
+  /* ---------- 聊天背景层 ---------- */
+  .chat{position:absolute;inset:34px 0 0;background:#f6f8fb;display:flex;flex-direction:column}
+  .chat-head{height:44px;flex:0 0 44px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#fff;border-bottom:1px solid #eef2f7;font-size:13px;font-weight:700}
+  .chat-body{flex:1;overflow:auto;padding:14px 12px}
+  .bubble{background:#fff;border:1px solid #e8edf4;border-radius:14px;padding:11px 12px;font-size:12.5px;color:#334155;line-height:1.7;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  .bubble-q{background:#1677ff;color:#fff;border:0;margin-left:56px;margin-bottom:10px;border-radius:14px 14px 4px 14px}
+  .bubble-foot{display:flex;align-items:center;gap:6px;margin-top:9px;padding-top:8px;border-top:1px solid #f1f5f9}
+  .more-btn{margin-left:auto;border:0;background:#f1f5f9;border-radius:8px;padding:5px 9px;font-size:11px;color:#475569;font-family:inherit;cursor:pointer}
+  .more-btn:hover{background:#e6edf6}
+
+  /* ---------- 底部操作抽屉 ---------- */
+  .mask{position:absolute;inset:34px 0 0;background:rgba(15,23,42,.42);z-index:30}
+  .mask[hidden]{display:none}
+  .sheet{
+    position:absolute;left:0;right:0;bottom:0;background:#fff;z-index:31;
+    border-radius:18px 18px 0 0;box-shadow:0 -12px 30px -12px rgba(15,23,42,.35);
+    display:flex;flex-direction:column;padding-bottom:14px;
+    transition:transform .24s cubic-bezier(.16,1,.3,1);
+  }
+  .sheet.dragging{transition:none}
+  .sheet.auto{height:auto}
+  .grab{width:36px;height:4px;border-radius:999px;background:#d7dee8;margin:8px auto 0;flex:0 0 auto}
+  .sheet-head{display:flex;align-items:center;justify-content:space-between;padding:9px 16px 4px}
+  .sheet-head h3{margin:0;font-size:14px;font-weight:800}
+  .sheet-body{padding:2px 10px 8px;overflow:auto}
+  .sec-label{font-size:10px;font-weight:800;letter-spacing:.08em;color:#9aa8ba;padding:8px 6px 4px;text-transform:uppercase}
+  .mrow{display:flex;align-items:flex-start;gap:10px;width:100%;padding:9px 10px;border:0;background:transparent;border-radius:12px;text-align:left;font-family:inherit;cursor:pointer}
+  .mrow:hover,.mrow:active{background:#f1f5f9}
+  .mrow .mi{flex:0 0 26px;height:26px;border-radius:7px;background:#f1f5f9;display:grid;place-items:center;font-size:11px;color:#64748b;font-weight:700}
+  .mrow .mt{min-width:0}
+  .mrow .mt b{display:block;font-size:12.5px;font-weight:700;color:#1e293b}
+  .mrow .mt span{display:block;font-size:10.5px;color:#8b9ab0;margin-top:1px}
+  .mrow .mval{font-size:10.5px;color:#94a3b8;white-space:nowrap}
+  .mrow .mk{margin-left:auto;font-size:11px;color:#334155;white-space:nowrap}
+  .sheet-cancel{width:100%;border:0;background:transparent;padding:11px;font-size:12.5px;color:#64748b;font-family:inherit;cursor:pointer;border-top:1px solid #f1f5f9;margin-top:2px}
+
+  /* ---------- 链路页（方案 A 全屏 / B 抽屉 共用内部骨架） ---------- */
+  .tr-screen{
+    position:absolute;inset:34px 0 0;display:flex;flex-direction:column;background:#f8fafc;z-index:40;
+    transition:transform .26s cubic-bezier(.16,1,.3,1),opacity .18s;
+  }
+  .tr-screen.off{transform:translateX(100%);opacity:0;pointer-events:none}
+  .appbar{flex:0 0 auto;background:#fff;border-bottom:1px solid #eef2f7}
+  .appbar-row1{height:46px;display:flex;align-items:center;gap:4px;padding:0 6px}
+  .appbar-title{flex:1;text-align:center;font-size:15px;font-weight:800;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .icon-btn{flex:0 0 auto;width:40px;height:40px;display:grid;place-items:center;border:0;background:transparent;border-radius:12px;color:#475569;font-size:17px;font-family:inherit;cursor:pointer;line-height:1}
+  .icon-btn:hover,.icon-btn:active{background:#f1f5f9;color:#0f172a}
+  .appbar-row2{display:flex;align-items:center;gap:6px;padding:0 12px 9px;min-width:0}
+  .traceid{
+    flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:5px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#475569;
+    background:#f1f5f9;border:0;border-radius:8px;padding:5px 8px;cursor:pointer;font-family:ui-monospace,Menlo,monospace;
+  }
+  .traceid span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pill{flex:0 0 auto;display:inline-flex;align-items:center;gap:3px;font-size:11px;color:#64748b;background:#f1f5f9;border-radius:999px;padding:4px 9px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .seg{flex:0 0 auto;display:flex;gap:2px;background:#f1f5f9;border-radius:10px;padding:2px}
+  .seg button{border:0;background:transparent;border-radius:8px;color:#64748b;font-size:11px;font-family:inherit;cursor:pointer;padding:5px 8px;white-space:nowrap;line-height:1}
+  .seg button.on{background:#fff;color:#0f172a;font-weight:700;box-shadow:0 1px 2px rgba(15,23,42,.14)}
+  .appbar.compact .appbar-row2{height:0;padding:0;overflow:hidden;opacity:0}
+
+  .tr-body{flex:1;overflow-y:auto;overflow-x:hidden;padding:12px 12px 30px;-webkit-overflow-scrolling:touch}
+
+  /* 列表视图：轨道 + 卡片 */
+  .step{display:grid;grid-template-columns:24px minmax(0,1fr);gap:8px;padding-bottom:10px;position:relative}
+  .rail{position:relative;display:flex;justify-content:center}
+  .rail::before{content:"";position:absolute;top:24px;bottom:-10px;width:2px;background:#e4ebf4}
+  .step:last-child .rail::before{display:none}
+  .dot{width:24px;height:24px;border-radius:999px;background:#fff;border:2px solid #dbe6f5;color:#1677ff;display:grid;place-items:center;margin-top:7px;z-index:1}
+  .dot svg{width:13px;height:13px}
+  .dot.final{border-color:#bcecd9;color:#059669}
+  .dot.err{border-color:#fbd5d5;color:#dc2626}
+
+  .card{background:#fff;border:1px solid #e8edf4;border-radius:12px;overflow:hidden;min-width:0;box-shadow:0 1px 2px rgba(15,23,42,.03)}
+  .card-head{display:flex;align-items:center;gap:6px;padding:9px 10px 0;min-width:0;flex-wrap:wrap;row-gap:4px}
+  .tag{flex:0 0 auto;font-size:9px;font-weight:800;letter-spacing:.05em;color:#fff;background:#1677ff;border-radius:4px;padding:2px 5px;line-height:1.35}
+  .tag.final{background:#10b981}
+  .tag.thought{background:#94a3b8}
+  .card-title{font-size:13px;font-weight:700;color:#0f172a;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
+  .card-sub{margin-left:auto;font-size:10.5px;color:#9aa8ba;font-variant-numeric:tabular-nums;white-space:nowrap;flex:0 0 auto}
+  .card-sub b{font-weight:600;color:#7b8aa0}
+  .chips{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px 9px}
+  .chip{max-width:100%;font-size:10.5px;padding:2px 7px;border-radius:6px;background:#eff5ff;color:#0b5fd0;border:1px solid #dbe6f5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chip.model{background:#f1f5f9;border-color:#e6ebf2;color:#64748b}
+  .chip.sub{background:#f5f3ff;border-color:#e7e2fd;color:#6d4aff}
+  .card-note{padding:0 10px 10px;font-size:11px;color:#64748b;line-height:1.6}
+
+  details{border-top:1px solid #f1f5f9}
+  summary{list-style:none;display:flex;align-items:center;gap:5px;padding:8px 10px;font-size:9.5px;font-weight:800;letter-spacing:.09em;color:#9aa8ba;text-transform:uppercase;cursor:pointer;user-select:none}
+  summary::-webkit-details-marker{display:none}
+  summary::before{content:"›";font-size:14px;line-height:1;transition:transform .15s;color:#b6c2d2}
+  details[open]>summary::before{transform:rotate(90deg)}
+  summary .cp{flex:0 0 auto;margin-left:8px;font-size:10px;letter-spacing:.02em;color:#b6c2d2;font-weight:700}
+  summary .sum{flex:1 1 auto;min-width:0;margin-left:6px;font-size:10px;font-weight:500;letter-spacing:0;color:#a8b5c6;text-transform:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .code{
+    margin:0;padding:9px 10px 11px;background:#0d1117;color:#e6edf3;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;line-height:1.6;
+    overflow-x:auto;max-width:100%;white-space:pre;
+  }
+  .j-k{color:#7dd3fc;font-weight:600}.j-s{color:#6ee7b7}.j-n{color:#fcd34d}.j-b{color:#c4b5fd}.j-z{color:#94a3b8}
+
+  /* 时间轴视图（移动端重排：标签在上、条形满宽） */
+  .tl-tools{display:flex;align-items:center;gap:8px;padding:0 2px 10px;font-size:11px;color:#8b9ab0}
+  .tl-row{padding:2px 0 12px}
+  .tl-top{display:flex;align-items:baseline;gap:6px;min-width:0;margin-bottom:6px}
+  .tl-name{font-size:12px;font-weight:700;color:#1e293b;flex:0 0 auto}
+  .tl-tool{font-size:10px;color:#1677ff;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tl-ms{margin-left:auto;font-size:10.5px;color:#94a3b8;font-variant-numeric:tabular-nums;flex:0 0 auto;white-space:nowrap}
+  .tl-track{position:relative;height:16px;background:#eef3f9;border-radius:6px;overflow:hidden}
+  .tl-track::after{content:"";position:absolute;inset:0;background-image:linear-gradient(to right,rgba(15,23,42,.06) 1px,transparent 1px);background-size:25% 100%}
+  .tl-bar{position:absolute;top:4px;bottom:4px;border-radius:4px;background:#1677ff}
+  .tl-bar.final{background:#10b981}
+  .tl-axis{display:flex;justify-content:space-between;font-size:10px;color:#9aa8ba;font-variant-numeric:tabular-nums;border-top:1px solid #e8edf4;padding-top:8px;margin-top:2px}
+
+  /* 方案 C：概览行 + 详情二级页 */
+  .crow{display:flex;align-items:center;gap:9px;width:100%;padding:11px 10px;border:0;border-bottom:1px solid #f1f5f9;background:transparent;text-align:left;font-family:inherit;cursor:pointer}
+  .crow:active{background:#f1f5f9}
+  .crow .cdot{flex:0 0 26px;height:26px;border-radius:999px;background:#eff5ff;color:#1677ff;display:grid;place-items:center;border:1px solid #dbe6f5}
+  .crow .cdot svg{width:13px;height:13px}
+  .crow .cc{min-width:0;flex:1}
+  .crow .cc b{display:block;font-size:12.5px;font-weight:700;color:#1e293b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .crow .cc span{display:block;font-size:10.5px;color:#8b9ab0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .crow .cms{font-size:10.5px;color:#94a3b8;font-variant-numeric:tabular-nums;flex:0 0 auto}
+  .crow .cch{color:#c2ccd9;font-size:15px;flex:0 0 auto}
+  .detail{position:absolute;inset:0;background:#f8fafc;z-index:45;display:flex;flex-direction:column;transform:translateX(100%);transition:transform .24s cubic-bezier(.16,1,.3,1)}
+  .detail.on{transform:translateX(0)}
+  .detail .tr-body{padding-top:14px}
+
+  /* toast */
+  .toast{position:absolute;left:50%;bottom:26px;transform:translateX(-50%) translateY(10px);background:rgba(15,23,42,.92);color:#fff;font-size:11.5px;padding:8px 14px;border-radius:10px;opacity:0;transition:.2s;z-index:90;pointer-events:none;white-space:nowrap}
+  .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  /* ---------- 现状复现 ---------- */
+  .legacy-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 0 16px 0;background:#fff;border-bottom:1px solid #f1f5f9;width:520px}
+  .legacy-header h2{margin:0;font-size:20px;font-weight:700;letter-spacing:-.02em;white-space:nowrap}
+  .legacy-meta{display:flex;align-items:center;gap:8px;margin-top:4px;font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#64748b}
+  .legacy-id{background:#f1f5f9;border-radius:4px;padding:2px 8px;width:120px;overflow-wrap:anywhere;line-height:1.5}
+  .legacy-toggle{display:flex;gap:2px;background:#f1f5f9;border-radius:8px;padding:4px;font-size:12px;color:#64748b}
+  .legacy-toggle button{border:0;background:transparent;border-radius:6px;padding:6px 10px;font-size:12px;font-family:inherit;display:flex;gap:6px;align-items:center;color:#64748b}
+  .legacy-toggle button.on{background:#fff;color:#0f172a;box-shadow:0 1px 2px rgba(15,23,42,.1)}
+  .legacy-toggle span{display:inline-block;writing-mode:vertical-rl;text-orientation:upright;line-height:1.05;letter-spacing:0}
+  .legacy-divider{width:1px;height:24px;background:#e2e8f0;flex:0 0 auto}
+  .legacy-close{width:40px;height:40px;border:0;background:transparent;font-size:18px;color:#64748b;flex:0 0 auto}
+  .legacy-body{padding:16px 14px 20px;width:520px;background:#f8fafc;flex:1;overflow:hidden}
+  .legacy-step{display:flex;gap:10px;margin-bottom:16px}
+  .legacy-step .lidot{flex:0 0 30px;height:30px;border-radius:999px;background:#fff;border:3px solid #f8fafc;box-shadow:0 0 0 1px #dbe6f5;display:grid;place-items:center;font-size:12px;color:#1677ff}
+  .legacy-card{flex:1;background:#fff;border:1px solid #e8edf4;border-radius:12px;min-width:0}
+  .legacy-chead{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid #f1f5f9;white-space:nowrap}
+  .legacy-chead .lsub{margin-left:auto;font-size:11px;color:#9aa8ba}
+  .legacy-code{margin:0;padding:10px 14px;background:#0d1117;color:#e6edf3;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;line-height:1.6}
+
+  .anno{position:absolute;border:1.5px dashed #e5484d;border-radius:8px;pointer-events:none;z-index:60}
+  .anno i{position:absolute;font-style:normal;background:#e5484d;color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:6px;white-space:nowrap;line-height:1.5}
+  .anno i.lb-left{right:100%;margin-right:6px;top:0}
+  .anno i.lb-above{bottom:100%;margin-bottom:4px;left:0}
+  .anno i.lb-below{top:100%;margin-top:4px;left:0}
+  .anno i.lb-below-r{top:100%;margin-top:4px;right:0}
+  [hidden]{display:none!important}
+
+  /* ---------- 侧栏说明 ---------- */
+  .side{flex:1 1 340px;min-width:320px;max-width:420px;background:#fff;border:1px solid #e3eaf3;border-radius:16px;padding:16px 18px;position:sticky;top:20px}
+  .side h4{margin:0 0 4px;font-size:14px;font-weight:800;display:flex;align-items:center;gap:6px}
+  .side .badge{font-size:9.5px;font-weight:800;letter-spacing:.06em;padding:2px 6px;border-radius:999px;background:#e8f1ff;color:#0b5fd0}
+  .side .badge.rec{background:#e7f8ef;color:#067647}
+  .side p{margin:0 0 10px;font-size:12px;color:#64748b;line-height:1.7}
+  .side ul{margin:0;padding-left:16px;font-size:12px;color:#475569;line-height:1.8}
+  .side li{margin-bottom:5px}
+  .side li b{color:#0f172a}
+  .side code{background:#f1f5f9;border-radius:4px;padding:1px 4px;font-size:11px;color:#b42318;font-family:ui-monospace,Menlo,monospace}
+  .side .kbd{font-size:10px;background:#f1f5f9;border:1px solid #e2e8f0;border-bottom-width:2px;border-radius:5px;padding:0 4px;color:#334155}
+  .side hr{border:0;border-top:1px solid #eef2f7;margin:12px 0}
+  .tip{display:block;background:#f6f9ff;border:1px solid #dbe6f5;border-radius:10px;padding:9px 11px;font-size:11.5px;color:#31527a;line-height:1.65;margin-top:12px}
+  .tip b{color:#0b5fd0}
+  .stage-hint{font-size:11.5px;color:#8b9ab0;margin:0 0 12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>聊天执行链路 · 移动端适配与关闭方式</h1>
+  <p class="lead">
+    入口：移动端助手消息「⋯ 更多」→「查看执行链路」，打开的是
+    <code>frontend/src/components/TraceLogViewer.vue</code>（Teleport 到 body 的右侧抽屉，<code>max-w-3xl w-full</code>）。
+    桌面端没问题，375px 视口下头部三块横向挤压，关闭按钮被推出可视区，卡片区整页横向溢出。下面是问题复现 + 三套方案。
+  </p>
+
+  <div class="findings">
+    <div class="finding"><b><i>1</i>关闭按钮被挤出视口（「关不掉」的真因）</b>
+      <p>头部是 <code>flex items-center justify-between</code> 单行：标题块 + 视图切换 + ✕ 都不允许收缩，375px 下总宽 &gt; 视口，✕ 直接跑到屏幕外（截图右侧只剩那根 <code>h-6 w-px</code> 分隔线）。抽屉本身 <em>w-full</em>，遮罩被完全盖住点不到，于是没有任何出口。</p></div>
+    <div class="finding"><b><i>2</i>视图切换被压成竖排中文</b>
+      <p>「列表」「时间轴」按钮没有 <code>whitespace-nowrap</code>，flex 收缩后逐字换行，竖着排成「列 / 表」「时 / 间 / 轴」，既难认又顶高头部。</p></div>
+    <div class="finding"><b><i>3</i>卡片区固定偏移导致横向溢出</b>
+      <p>列表容器 <code>p-8 pl-6 pr-6</code>、卡片 <code>ml-4</code>、轨道图标 <code>-left-[32px]</code> 都是写死的像素偏移，剩余内容宽度不够；flex 子项又没 <code>min-w-0</code>，工具名 + 模型徽标把整页撑出横向滚动条。</p></div>
+    <div class="finding"><b><i>4</i>长串无处换行</b>
+      <p>trace id、工具名、模型名、错误信息都是 <code>nowrap</code> 或默认不换行，<code>break-all</code> 只加在子代理区块，长 id 直接把卡片顶宽。</p></div>
+    <div class="finding"><b><i>5</i>没有移动端折叠策略</b>
+      <p>桌面模板的 Parameters 默认展开、Result 默认收起，一屏只能看两步；移动端应「摘要优先、点开才铺 JSON」，折叠时也要给出关键参数。</p></div>
+    <div class="finding"><b><i>6</i>缺少除 ✕ 之外的关闭兜底</b>
+      <p>没有 Esc、没有 Android 返回键（未接 <code>history.pushState</code>）、没有下滑手势，✕ 一旦不可达就是死路。</p></div>
+  </div>
+
+  <div class="rule"></div>
+  <div class="tabs" role="tablist">
+    <button class="tab on" data-tab="legacy" role="tab">① 现状复现 <small>375px</small></button>
+    <button class="tab" data-tab="a" role="tab">方案 A · 全屏沉浸 <small>推荐</small></button>
+    <button class="tab" data-tab="b" role="tab">方案 B · 底部大抽屉</button>
+    <button class="tab" data-tab="c" role="tab">方案 C · 概览 + 详情页</button>
+  </div>
+
+  <div class="stage">
+    <!-- ============ ① 现状 ============ -->
+    <div class="phone" data-phone="legacy">
+      <div class="phone-tag">① 现状 <span>· 375 × 768，红框为问题点</span></div>
+      <div class="phone-screen">
+        <div class="statusbar"><span>22:47</span><span class="sb-r">▮▮▮ 5G ▮</span></div>
+        <div style="flex:1;overflow:hidden;background:#fff;position:relative">
+          <!-- 故意比视口宽，复现横向溢出 -->
+          <div class="legacy-header">
+            <div>
+              <h2>执行链路追踪</h2>
+              <div class="legacy-meta">
+                <span class="legacy-id">33407e13-1782-4d70-b686-761b701709f0</span>
+                <span>|</span>
+                <span>⏱ 9111ms</span>
+              </div>
+            </div>
+            <div class="legacy-toggle">
+              <button class="on">☰ <span>列表</span></button>
+              <button>⏱ <span>时间轴</span></button>
+            </div>
+            <div class="legacy-divider"></div>
+            <button class="legacy-close">✕</button>
+          </div>
+
+          <div class="legacy-body">
+            <div class="legacy-step">
+              <div class="lidot">⚙</div>
+              <div class="legacy-card">
+                <div class="legacy-chead">
+                  <span class="tag">ACTION</span>
+                  <b style="font-size:13px">智能体执行</b>
+                  <span class="lsub">22:47:27 · 6149ms</span>
+                </div>
+              </div>
+            </div>
+            <div class="legacy-step">
+              <div class="lidot">✓</div>
+              <div class="legacy-card">
+                <div class="legacy-chead">
+                  <span class="tag">ACTION</span>
+                  <b style="font-size:13px">model_call</b>
+                  <span class="chip" style="margin-left:8px">▸ agentscope_model_call</span>
+                  <span class="lsub">22:47:33</span>
+                </div>
+              </div>
+            </div>
+            <div class="legacy-step">
+              <div class="lidot">▸</div>
+              <div class="legacy-card">
+                <div class="legacy-chead">
+                  <span class="tag">ACTION</span>
+                  <b style="font-size:13px">调用工具</b>
+                  <span class="chip" style="margin-left:8px">▸ list_available_skills</span>
+                  <span class="chip model" style="margin-left:4px">DeepSeek-V3.2</span>
+                </div>
+                <div style="padding:10px 10px 0;font-size:9.5px;font-weight:800;letter-spacing:.08em;color:#9aa8ba">› PARAMETERS</div>
+                <pre class="legacy-code">{
+  "limit": 200,
+  "include_unavailable_skills": true
+}</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- 标注 -->
+          <div class="anno" style="left:348px;top:58px;width:26px;height:60px"><i class="lb-below-r">✕ 在屏幕外，点不到</i></div>
+          <div class="anno" style="left:253px;top:58px;width:92px;height:60px"><i class="lb-left">中文被压成竖排</i></div>
+          <div class="anno" style="left:236px;top:320px;width:139px;height:34px"><i class="lb-below-r">工具名 / 模型徽标溢出</i></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 方案 A ============ -->
+    <div class="phone" data-phone="a" hidden>
+      <div class="phone-tag">方案 A <span>· 全屏 + 双行头部，点「⋯ 更多」走一遍</span></div>
+      <div class="phone-screen">
+        <div class="statusbar"><span>22:47</span><span class="sb-r">▮▮▮ 5G ▮</span></div>
+        <!-- 聊天层 -->
+        <div class="chat" data-layer="chat">
+          <div class="chat-head">数据分析助手</div>
+          <div class="chat-body">
+            <div class="bubble bubble-q">帮我看下履约合同的到期风险，把近三个月的都过一遍。</div>
+            <div class="bubble">
+              已完成：共扫描 <b>128</b> 份合同，其中 <b>7</b> 份将在 30 天内到期。
+              <div class="bubble-foot">
+                <span style="font-size:10.5px;color:#9aa8ba">74.6K tok · 9.1s</span>
+                <button class="more-btn" data-act="sheet">⋯ 更多</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 操作抽屉层 -->
+        <div class="mask" data-layer="sheetmask" hidden></div>
+        <div class="sheet auto" data-layer="sheet" hidden>
+          <div class="grab"></div>
+          <div class="sheet-head"><h3>更多操作</h3><button class="icon-btn" data-act="close-sheet">✕</button></div>
+          <div class="sheet-body">
+            <div class="sec-label">继续分析</div>
+            <button class="mrow"><span class="mi">▦</span><span class="mt"><b>生成可视化分析报告</b><span>基于当前回复中的数据生成图表和结构化结论</span></span></button>
+            <button class="mrow"><span class="mi">M</span><span class="mt"><b>保存为 Markdown</b><span>保存到工作区 docs 目录并返回实际路径</span></span></button>
+            <div class="sec-label">本次调用</div>
+            <button class="mrow"><span class="mi">▤</span><span class="mt"><b style="font-weight:600">查看调用详情</b></span><span class="mval">74.6K tok</span></button>
+            <button class="mrow" data-act="trace"><span class="mi">↗</span><span class="mt"><b style="font-weight:600">查看执行链路</b></span></button>
+          </div>
+          <button class="sheet-cancel" data-act="close-sheet">取消</button>
+        </div>
+
+        <!-- 链路层 -->
+        <div class="tr-screen off" data-layer="trace">
+          <div class="appbar" data-appbar>
+            <div class="appbar-row1">
+              <button class="icon-btn" data-act="close-trace" aria-label="返回">←</button>
+              <div class="appbar-title">执行链路追踪</div>
+              <button class="icon-btn" data-act="close-trace" aria-label="关闭">✕</button>
+            </div>
+            <div class="appbar-row2">
+              <button class="traceid" data-act="copy"><span>33407e13…09f0</span><span style="color:#b6c2d2">⧉</span></button>
+              <span class="pill">⏱ 9111ms</span>
+              <div class="seg" data-seg>
+                <button class="on" data-view="list">列表</button>
+                <button data-view="tl">时间轴</button>
+              </div>
+            </div>
+          </div>
+          <div class="tr-body" data-body>
+            <div class="js-list"></div>
+            <div class="js-tl" hidden></div>
+          </div>
+        </div>
+        <div class="toast" data-toast>已复制 trace id</div>
+      </div>
+    </div>
+
+    <!-- ============ 方案 B ============ -->
+    <div class="phone" data-phone="b" hidden>
+      <div class="phone-tag">方案 B <span>· 88% 底部抽屉，可下拖关闭</span></div>
+      <div class="phone-screen">
+        <div class="statusbar"><span>22:47</span><span class="sb-r">▮▮▮ 5G ▮</span></div>
+        <div class="chat" data-layer="chat">
+          <div class="chat-head">数据分析助手</div>
+          <div class="chat-body">
+            <div class="bubble bubble-q">帮我看下履约合同的到期风险，把近三个月的都过一遍。</div>
+            <div class="bubble">
+              已完成：共扫描 <b>128</b> 份合同，其中 <b>7</b> 份将在 30 天内到期。
+              <div class="bubble-foot">
+                <span style="font-size:10.5px;color:#9aa8ba">74.6K tok · 9.1s</span>
+                <button class="more-btn" data-act="sheet">⋯ 更多</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mask" data-layer="sheetmask"></div>
+        <div class="sheet auto" data-layer="sheet" hidden>
+          <div class="grab"></div>
+          <div class="sheet-head"><h3>更多操作</h3><button class="icon-btn" data-act="close-sheet">✕</button></div>
+          <div class="sheet-body">
+            <div class="sec-label">本次调用</div>
+            <button class="mrow" data-act="trace"><span class="mi">↗</span><span class="mt"><b style="font-weight:600">查看执行链路</b></span></button>
+          </div>
+          <button class="sheet-cancel" data-act="close-sheet">取消</button>
+        </div>
+
+        <div class="tr-screen off" data-layer="trace" style="height:88%;top:auto;border-radius:18px 18px 0 0;box-shadow:0 -12px 30px -12px rgba(15,23,42,.35)">
+          <div class="appbar" data-appbar style="padding-top:0;border-radius:18px 18px 0 0">
+            <div class="grab" data-grab style="cursor:grab"></div>
+            <div class="appbar-row1" style="height:42px">
+              <div class="appbar-title" style="text-align:left;padding-left:4px">执行链路追踪</div>
+              <button class="icon-btn" data-act="close-trace" aria-label="关闭">✕</button>
+            </div>
+            <div class="appbar-row2">
+              <button class="traceid" data-act="copy"><span>33407e13…09f0</span><span style="color:#b6c2d2">⧉</span></button>
+              <span class="pill">9111ms</span>
+              <div class="seg" data-seg>
+                <button class="on" data-view="list">列表</button>
+                <button data-view="tl">时间轴</button>
+              </div>
+            </div>
+          </div>
+          <div class="tr-body" data-body>
+            <div class="js-list"></div>
+            <div class="js-tl" hidden></div>
+          </div>
+        </div>
+        <div class="toast" data-toast>已复制 trace id</div>
+      </div>
+    </div>
+
+    <!-- ============ 方案 C ============ -->
+    <div class="phone" data-phone="c" hidden>
+      <div class="phone-tag">方案 C <span>· 概览列表 + 详情二级页</span></div>
+      <div class="phone-screen">
+        <div class="statusbar"><span>22:47</span><span class="sb-r">▮▮▮ 5G ▮</span></div>
+        <div class="chat" data-layer="chat">
+          <div class="chat-head">数据分析助手</div>
+          <div class="chat-body">
+            <div class="bubble">
+              已完成：共扫描 <b>128</b> 份合同。
+              <div class="bubble-foot">
+                <span style="font-size:10.5px;color:#9aa8ba">74.6K tok · 9.1s</span>
+                <button class="more-btn" data-act="sheet">⋯ 更多</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mask" data-layer="sheetmask" hidden></div>
+        <div class="sheet auto" data-layer="sheet" hidden>
+          <div class="grab"></div>
+          <div class="sheet-head"><h3>更多操作</h3><button class="icon-btn" data-act="close-sheet">✕</button></div>
+          <div class="sheet-body">
+            <div class="sec-label">本次调用</div>
+            <button class="mrow" data-act="trace"><span class="mi">↗</span><span class="mt"><b style="font-weight:600">查看执行链路</b></span></button>
+          </div>
+          <button class="sheet-cancel" data-act="close-sheet">取消</button>
+        </div>
+
+        <div class="tr-screen off" data-layer="trace">
+          <div class="appbar">
+            <div class="appbar-row1">
+              <button class="icon-btn" data-act="close-trace" aria-label="返回">←</button>
+              <div class="appbar-title">执行链路追踪</div>
+              <button class="icon-btn" data-act="close-trace" aria-label="关闭">✕</button>
+            </div>
+            <div class="appbar-row2" style="padding-bottom:10px;color:#8b9ab0;font-size:11px">
+              共 <b style="color:#0f172a">5</b> 步 · 总耗时 <b style="color:#0f172a">9111ms</b> · 点任一步看参数与结果
+            </div>
+          </div>
+          <div class="tr-body" data-body style="padding:0 12px">
+            <div class="js-overview"></div>
+          </div>
+
+          <div class="detail" data-detail>
+            <div class="appbar">
+              <div class="appbar-row1">
+                <button class="icon-btn" data-act="close-detail" aria-label="返回">←</button>
+                <div class="appbar-title js-detail-title">调用工具</div>
+                <button class="icon-btn" data-act="copy" aria-label="复制">⧉</button>
+              </div>
+            </div>
+            <div class="tr-body js-detail-body"></div>
+          </div>
+        </div>
+        <div class="toast" data-toast>已复制 trace id</div>
+      </div>
+    </div>
+
+    <!-- ============ 侧栏 ============ -->
+    <aside class="side">
+      <div class="side-panel" data-panel="legacy">
+        <h4>① 现状 <span class="badge">问题复现</span></h4>
+        <p>这就是截图里那一屏在 375px 下的真实表现：头部单行挤爆、✕ 被推出视口、卡片里工具名与模型徽标横向溢出。</p>
+        <ul>
+          <li>抽屉 <code>w-full max-w-3xl</code> → 移动端等于全屏，背景遮罩 0 可见宽度，<b>点遮罩关闭的路没了</b>。</li>
+          <li>头部右侧 <code>space-x-3</code> 容器没 <code>shrink-0</code>，左侧标题也没 <code>min-w-0</code>，两边各让一点，最后 ✕ 溢出。</li>
+          <li>视图切换按钮缺 <code>whitespace-nowrap</code> → 竖排。</li>
+          <li>列表 <code>p-8</code> + 卡片 <code>ml-4</code> + 图标 <code>-left-[32px]</code>：固定像素在 375px 下必然溢出。</li>
+        </ul>
+        <div class="tip"><b>结论：</b>不是「按钮坏了」，是按钮被布局推到可视区之外，同时没有任何备用出口。</div>
+      </div>
+
+      <div class="side-panel" data-panel="a" hidden>
+        <h4>方案 A · 全屏沉浸 <span class="badge rec">推荐</span></h4>
+        <p>沿用抽屉「点进来、整屏看」的心理模型，但把内部改成真正的移动端页面：两行头部 + 摘要优先的卡片流。</p>
+        <ul>
+          <li><b>关闭四件套：</b>左上 ← 与右上 ✕（各 40×40 触控区）、Android 返回键（<code>history.pushState</code> + <code>popstate</code>）、顶部下拉即可关闭（图上可拖动 ✕ 一行试）。</li>
+          <li><b>头部两行：</b>第一行「← 标题 ✕」；第二行 trace id（截断 + 点击复制）+ 耗时 + 分段控件。<code>min-w-0</code> / <code>shrink-0</code> / <code>nowrap</code> 三件套，任何宽度都不会把 ✕ 挤走。</li>
+          <li><b>卡片重排：</b>标签 + 标题 + 时间同行，工具名 / 模型 / 子代理徽标自动换行到第二行，全部 <code>break-all</code> 收口。</li>
+          <li><b>摘要优先：</b>Parameters / Result <b>默认全部折叠</b>，折叠行右侧给一行关键参数（<code>limit: 200 · include_unavailable_skills: true</code>），点开才铺 JSON；一屏能看到 4 步以上。</li>
+          <li>滚动超过 32px 自动收起第二行（trace id 行），把高度还给内容——上下滚一下试试。</li>
+        </ul>
+        <hr>
+        <p><b>取舍：</b>信息密度最高、最像原生 App；代价是看链路时完全离开对话上下文，看完靠「返回」回到原消息位置（需要记录 scrollTop）。</p>
+      </div>
+
+      <div class="side-panel" data-panel="b" hidden>
+        <h4>方案 B · 底部大抽屉</h4>
+        <p>88% 高度的底部抽屉，顶部留一条对话，暗示「你还在会话里」。头部压成一行 + 一行筛选。</p>
+        <ul>
+          <li><b>关闭三件套：</b>拖顶部把手往下（已实现，拖 &gt; 90px 松手即关）、点上方遮罩、✕。</li>
+          <li>比 A 少一个返回箭头的位置，标题左对齐，视图切换右对齐。</li>
+          <li>拖拽手势与内部滚动要分清方向：只在 <code>scrollTop === 0</code> 且向下拖时接管，避免和列表滚动打架。</li>
+        </ul>
+        <hr>
+        <p><b>取舍：</b>上下文感最好，但可用高度少 12%（约 90px，正好是一步卡片的高度），且「抽屉里再开抽屉」层级略绕（从操作抽屉点进来时就叠了三层）。</p>
+      </div>
+
+      <div class="side-panel" data-panel="c" hidden>
+        <h4>方案 C · 概览 + 详情</h4>
+        <p>链路页只做「一行一步」的概览，点任一步进二级详情看 Parameters / Result / 原始日志。</p>
+        <ul>
+          <li>一屏能看到 8~10 步，最适合「先找哪一步慢/红，再钻进去」的排查动作。</li>
+          <li>详情页 ← 返回概览并保留滚动位置；再点系统返回才退出链路页（两级栈）。</li>
+          <li>长 id / 长工具名全部单行省略，点进去才铺开。</li>
+        </ul>
+        <hr>
+        <p><b>取舍：</b>步骤多（&gt; 12 步）时体验最好、最省高度；但看参数要多一次跳转，且与桌面端「一屏平铺」的心智不一致。</p>
+      </div>
+
+      <div class="tip"><b>三套都要做的基础项：</b>
+        <br>① <code>100dvh</code> + <code>env(safe-area-inset-bottom)</code>；② 打开时锁背景滚动、关闭时放出；③ 关闭按钮 <code>aria-label</code> 与 ≥ 40px 触控区；④ JSON 块 <code>overflow-x:auto</code> 且父级 <code>min-w-0</code>，保证溢出只发生在代码块内部。
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+(() => {
+  const TRACE = {
+    id: '33407e13-1782-4d70-b686-761b701709f0',
+    totalMs: 9111,
+    steps: [
+      {
+        type: 'agent', tag: 'ACTION', title: '智能体执行', time: '22:47:27', ms: 6149, offset: 0,
+        note: '工作区已就绪（docker 沙箱 · 3.2s），进入推理',
+        params: { conversation_id: 'conv_8f3ad2', stream: true, sandbox: 'docker' }
+      },
+      {
+        type: 'model', tag: 'ACTION', title: 'model_call', time: '22:47:33', ms: 1284, offset: 6149,
+        tool: 'agentscope_model_call', model: 'DeepSeek-V3.2',
+        params: { model: 'DeepSeek-V3.2', messages: 6, tools: 37, temperature: 0.3 }
+      },
+      {
+        type: 'tool', tag: 'ACTION', title: '调用工具', time: '22:47:34', ms: 842, offset: 7433,
+        tool: 'list_available_skills', model: 'DeepSeek-V3.2',
+        params: { limit: 200, include_unavailable_skills: true },
+        result: {
+          total: 24,
+          skills: [
+            { id: 'contract-review', name: '合同审查', enabled: true },
+            { id: 'table-insight', name: '表格洞察', enabled: true },
+            { id: 'legacy-mining', name: '旧版数据挖掘', enabled: false }
+          ],
+          truncated: false
+        }
+      },
+      {
+        type: 'model', tag: 'ACTION', title: 'model_call', time: '22:47:35', ms: 620, offset: 8275,
+        tool: 'agentscope_model_call', model: 'DeepSeek-V3.2',
+        params: { model: 'DeepSeek-V3.2', messages: 8, stream: true }
+      },
+      {
+        type: 'final', tag: 'FINAL', title: '最终回复', time: '22:47:36', ms: 216, offset: 8895,
+        note: '本轮调用 1 次工具，输出 128 份合同的风险清单'
+      }
+    ]
+  };
+
+  const ICON = {
+    agent: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
+    model: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h10M4 17h7"/></svg>',
+    tool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 17 6-6-6-6M12 19h8"/></svg>',
+    final: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m5 13 4 4L19 7"/></svg>'
+  };
+
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  function jsonHtml(value) {
+    const text = JSON.stringify(value, null, 2);
+    return esc(text).replace(
+      /("(?:\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+      (m) => {
+        let cls = 'j-n';
+        if (/^"/.test(m)) cls = /:$/.test(m) ? 'j-k' : 'j-s';
+        else if (/true|false/.test(m)) cls = 'j-b';
+        else if (/^null$/.test(m)) cls = 'j-z';
+        return `<span class="${cls}">${m}</span>`;
+      }
+    );
+  }
+
+  /** 把对象第一层拍成「key: value · key: value」，供折叠态摘要行使用 */
+  function brief(obj) {
+    if (obj == null) return '';
+    if (typeof obj !== 'object') return String(obj);
+    const parts = Object.entries(obj).slice(0, 3).map(([k, v]) => {
+      if (v !== null && typeof v === 'object') {
+        if (Array.isArray(v)) return `${k}: [${v.length}]`;
+        return `${k}: {…}`;
+      }
+      return `${k}: ${v}`;
+    });
+    const more = Object.keys(obj).length > 3 ? ' · …' : '';
+    return parts.join(' · ') + more;
+  }
+
+  const chips = (s) => {
+    const out = [];
+    if (s.tool) out.push(`<span class="chip">▸ ${esc(s.tool)}</span>`);
+    if (s.model) out.push(`<span class="chip model">${esc(s.model)}</span>`);
+    return out.length ? `<div class="chips">${out.join('')}</div>` : '';
+  };
+
+  const dotCls = (s) => (s.type === 'final' ? 'dot final' : 'dot');
+
+  function cardHtml(s) {
+    // 移动端默认全部折叠：summary 里带一行关键参数，点开才铺 JSON
+    const blocks = [];
+    if (s.params) {
+      blocks.push(`<details><summary>Parameters<span class="sum">${esc(brief(s.params))}</span><span class="cp">⧉</span></summary><pre class="code">${jsonHtml(s.params)}</pre></details>`);
+    }
+    if (s.result) {
+      blocks.push(`<details><summary>Result<span class="sum">${esc(brief(s.result))}</span><span class="cp">⧉</span></summary><pre class="code">${jsonHtml(s.result)}</pre></details>`);
+    }
+    return `
+      <div class="step">
+        <div class="rail"><span class="${dotCls(s)}">${ICON[s.type]}</span></div>
+        <div class="card">
+          <div class="card-head">
+            <span class="tag ${s.type === 'final' ? 'final' : ''}">${s.tag}</span>
+            <span class="card-title">${esc(s.title)}</span>
+            <span class="card-sub">${s.time} · <b>${s.ms}ms</b></span>
+          </div>
+          ${chips(s)}
+          ${s.note ? `<div class="card-note">${esc(s.note)}</div>` : ''}
+          ${blocks.join('')}
+        </div>
+      </div>`;
+  }
+
+  function timelineHtml() {
+    const rows = TRACE.steps.map((s) => {
+      const left = (s.offset / TRACE.totalMs) * 100;
+      const width = Math.max((s.ms / TRACE.totalMs) * 100, 3);
+      return `
+        <div class="tl-row">
+          <div class="tl-top">
+            <span class="tl-name">${esc(s.title)}</span>
+            ${s.tool ? `<span class="tl-tool">${esc(s.tool)}</span>` : ''}
+            <span class="tl-ms">${s.time} · ${s.ms}ms</span>
+          </div>
+          <div class="tl-track">
+            <div class="tl-bar ${s.type === 'final' ? 'final' : ''}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></div>
+          </div>
+        </div>`;
+    }).join('');
+    return `
+      <div class="tl-tools">按开始时间排布 · 条形长度 = 该步耗时，找最长的条即可定位慢点</div>
+      ${rows}
+      <div class="tl-axis"><span>0ms</span><span>22:47:27</span><span>+9111ms</span></div>`;
+  }
+
+  function overviewHtml() {
+    return TRACE.steps.map((s, i) => `
+      <button class="crow" data-step="${i}">
+        <span class="cdot">${ICON[s.type]}</span>
+        <span class="cc">
+          <b>${esc(s.title)}</b>
+          <span>${s.tool ? esc(s.tool) : (s.note || s.tag)}</span>
+        </span>
+        <span class="cms">${s.ms}ms</span>
+        <span class="cch">›</span>
+      </button>`).join('');
+  }
+
+  // 渲染（所有方案共用同一份数据）
+  document.querySelectorAll('.js-list').forEach((el) => (el.innerHTML = TRACE.steps.map(cardHtml).join('')));
+  document.querySelectorAll('.js-tl').forEach((el) => (el.innerHTML = timelineHtml()));
+  document.querySelectorAll('.js-overview').forEach((el) => (el.innerHTML = overviewHtml()));
+
+  // ---------- tab 切换 ----------
+  const tabs = document.querySelectorAll('.tab');
+  tabs.forEach((tab) => tab.addEventListener('click', () => {
+    tabs.forEach((t) => t.classList.toggle('on', t === tab));
+    const key = tab.dataset.tab;
+    document.querySelectorAll('.phone').forEach((p) => (p.hidden = p.dataset.phone !== key));
+    document.querySelectorAll('.side-panel').forEach((p) => (p.hidden = p.dataset.panel !== key));
+  }));
+
+  // ---------- 每个手机内部的状态机 ----------
+  document.querySelectorAll('.phone').forEach((phone) => {
+    const q = (sel) => phone.querySelector(sel);
+    const layer = (name) => q(`[data-layer="${name}"]`);
+    const toast = q('[data-toast]');
+    let toastTimer = null;
+
+    const showToast = (text) => {
+      if (!toast) return;
+      toast.textContent = text;
+      toast.classList.add('on');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('on'), 1400);
+    };
+
+    const openSheet = () => {
+      const mask = layer('sheetmask');
+      const sheet = layer('sheet');
+      if (mask) mask.hidden = false;
+      if (sheet) sheet.hidden = false;
+    };
+    const closeSheet = () => {
+      const mask = layer('sheetmask');
+      const sheet = layer('sheet');
+      if (mask) mask.hidden = true;
+      if (sheet) sheet.hidden = true;
+    };
+    const openTrace = () => {
+      closeSheet();
+      const trace = layer('trace');
+      if (trace) trace.classList.remove('off');
+    };
+    const closeTrace = () => {
+      const trace = layer('trace');
+      const detail = q('[data-detail]');
+      if (detail) detail.classList.remove('on');
+      if (trace) trace.classList.add('off');
+    };
+
+    phone.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-act]');
+      if (btn) {
+        const act = btn.dataset.act;
+        if (act === 'sheet') return openSheet();
+        if (act === 'close-sheet') return closeSheet();
+        if (act === 'trace') return openTrace();
+        if (act === 'close-trace') return closeTrace();
+        if (act === 'copy') {
+          const text = act === 'copy' && btn.closest('[data-detail]')
+            ? JSON.stringify(TRACE.steps[Number(q('[data-detail]').dataset.step ?? 0)].params, null, 2)
+            : TRACE.id;
+          if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+          return showToast('已复制');
+        }
+        if (act === 'close-detail') {
+          q('[data-detail]').classList.remove('on');
+          return;
+        }
+      }
+      const mask = e.target.closest('[data-layer="sheetmask"]');
+      if (mask) return closeSheet();
+
+      const row = e.target.closest('.crow');
+      if (row) {
+        const step = TRACE.steps[Number(row.dataset.step)] || TRACE.steps[0];
+        const detail = q('[data-detail]');
+        detail.dataset.step = row.dataset.step;
+        q('.js-detail-title').textContent = step.title;
+        q('.js-detail-body').innerHTML = cardHtml(step);
+        detail.classList.add('on');
+      }
+    });
+
+    // 视图切换（列表 / 时间轴）
+    const seg = q('[data-seg]');
+    if (seg) {
+      seg.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-view]');
+        if (!b) return;
+        seg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+        const body = q('[data-body]');
+        const list = body.querySelector('.js-list');
+        const tl = body.querySelector('.js-tl');
+        const wantTl = b.dataset.view === 'tl';
+        list.hidden = wantTl;
+        tl.hidden = !wantTl;
+        body.scrollTop = 0;
+      });
+    }
+
+    // 滚动时收起第二行（省高度）
+    const body = q('[data-body]');
+    const appbar = q('[data-appbar]');
+    if (body && appbar) {
+      body.addEventListener('scroll', () => {
+        appbar.classList.toggle('compact', body.scrollTop > 32);
+      }, { passive: true });
+    }
+
+    // 方案 B：顶部把手下拉关闭
+    const grab = q('[data-grab]');
+    if (grab) {
+      let startY = 0, delta = 0, dragging = false;
+      const trace = layer('trace');
+      grab.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        startY = e.clientY;
+        delta = 0;
+        trace.classList.add('dragging');
+        grab.setPointerCapture(e.pointerId);
+      });
+      grab.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        delta = Math.max(0, e.clientY - startY);
+        trace.style.transform = `translateY(${delta}px)`;
+      });
+      const end = () => {
+        if (!dragging) return;
+        dragging = false;
+        trace.classList.remove('dragging');
+        trace.style.transform = '';
+        if (delta > 90) closeTrace();
+      };
+      grab.addEventListener('pointerup', end);
+      grab.addEventListener('pointercancel', end);
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -469,16 +469,16 @@ async def test_restore_keeps_trash_meta_when_move_fails(tmp_path, monkeypatch):
     trashed_name = os.path.basename(trashed_path)
     assert fs_module._peek_trash_meta(trash_root, trashed_name)
 
-    real_move = fs_module.shutil.move
+    real_move = fs_module._move_entry_exclusive_sync
 
     def _boom(*args, **kwargs):
         raise OSError("simulated move failure")
 
-    monkeypatch.setattr(fs_module.shutil, "move", _boom)
+    monkeypatch.setattr(fs_module, "_move_entry_exclusive_sync", _boom)
     with pytest.raises(HTTPException) as exc:
         await fs_module.restore_fs_entry(fs_module.FileDeleteRequest(path=trashed_path), user_info=alice)
     assert exc.value.status_code == 500
-    monkeypatch.setattr(fs_module.shutil, "move", real_move)
+    monkeypatch.setattr(fs_module, "_move_entry_exclusive_sync", real_move)
 
     assert fs_module._peek_trash_meta(trash_root, trashed_name), "恢复失败后元数据被误删"
 
@@ -570,3 +570,481 @@ async def test_owner_resolution_and_empty_trash_survive_symlinked_data_base(tmp_
     with pytest.raises(HTTPException) as exc:
         await fs_module.empty_trash(path=str(bob_root / ".trash"), user_info=alice)
     assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_move_entry_checks_team_boundary_before_touching_files(tmp_path, monkeypatch):
+    """团队双向边界校验必须在**搬运之前**（review P0 复核的回归用例）。
+
+    历史缺陷：`_assert_team_entry_mutable` 排在 `_move_entry_exclusive_sync` 之后，
+    而且 `is_dir=os.path.isdir(norm_source)` 在移动后求值恒为 False —— 结果是
+    「子树有只读授权就不许整棵搬走」对目录移动从未生效，且先搬后拒会跳过
+    `.versions` 迁移与授权重映射，静默丢权。
+    """
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    alice = env["alice_info"]
+    src = env["alice_root"] / "docs" / "note.md"
+    src.write_text("DATA", encoding="utf-8")
+    dst_dir = env["alice_root"] / "uploads"
+
+    moved: list[tuple] = []
+
+    def _record_move(*args, **kwargs):
+        moved.append(args)
+        raise AssertionError("边界校验未通过时不应动到文件")
+
+    async def _deny(*args, **kwargs):
+        raise HTTPException(status_code=403, detail="denied by boundary check")
+
+    monkeypatch.setattr(fs_module, "_move_entry_exclusive_sync", _record_move)
+    monkeypatch.setattr(fs_module, "_assert_team_entry_mutable", _deny)
+
+    with pytest.raises(HTTPException) as exc:
+        await fs_module.move_fs_entry(
+            fs_module.FileMoveRequest(path=str(src), target_dir=str(dst_dir)),
+            user_info=alice,
+        )
+
+    assert exc.value.status_code == 403
+    assert moved == [], "物理移动发生在边界校验之前"
+    assert src.is_file(), "被拒绝的移动不应改变源文件位置"
+
+
+@pytest.mark.asyncio
+async def test_move_entry_computes_is_dir_before_moving(tmp_path, monkeypatch):
+    """目录移动要把真实的 `is_dir` 传给边界校验（移动之后求值恒 False）。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    alice = env["alice_info"]
+    src_dir = env["alice_root"] / "docs" / "proj"
+    src_dir.mkdir(parents=True)
+    (src_dir / "a.txt").write_text("A", encoding="utf-8")
+    dst_dir = env["alice_root"] / "uploads"
+
+    seen: dict[str, bool] = {}
+
+    async def _capture(source, user_info, db, *, is_dir):
+        seen["is_dir"] = is_dir
+        raise HTTPException(status_code=403, detail="stop here")
+
+    monkeypatch.setattr(fs_module, "_assert_team_entry_mutable", _capture)
+
+    with pytest.raises(HTTPException):
+        await fs_module.move_fs_entry(
+            fs_module.FileMoveRequest(path=str(src_dir), target_dir=str(dst_dir)),
+            user_info=alice,
+        )
+
+    assert seen["is_dir"] is True, "目录移动必须把 is_dir=True 交给边界校验"
+
+
+def test_write_guard_only_enforces_team_paths(tmp_path, monkeypatch):
+    """逐条写权限守卫只对团队路径生效。
+
+    非团队落点由入口 `assert_path_writable(父目录)` 覆盖；若守卫也对私有路径
+    逐条判，没有 `role`/`user_id` 的调用方（脚本、单测）会因为解析不出私有根
+    被误判成不可写 —— 加固变成误伤（review P0 复核）。
+    """
+    calls: list[str] = []
+
+    def _fake_writable(path, user_info):
+        calls.append(path)
+        return False
+
+    monkeypatch.setattr(fs_module, "is_path_writable", _fake_writable)
+    guard = fs_module._make_write_guard({"user_id": 1})
+
+    assert guard(str(tmp_path / "docs" / "a.txt")) is True
+    assert calls == [], "非团队路径不应进入逐条判定"
+
+    team_like = fs_module.get_team_root()
+    assert guard(os.path.join(team_like, "demo-space", "docs", "a.txt")) is False
+    assert calls, "团队路径必须逐条走写权限判定"
+
+
+def _make_team_space(env, slug: str = "demo"):
+    """在 fake data 根下造一个团队空间目录，返回 (空间根, space_id)。"""
+    team_dir = env["data_base"] / "team" / slug
+    (team_dir / "docs").mkdir(parents=True, exist_ok=True)
+    (team_dir / "docs" / "a.txt").write_text("A", encoding="utf-8")
+    return team_dir, f"space-{slug}"
+
+
+def _team_user_info(env, space_id: str, slug: str, prefixes: dict[str, str]):
+    """带团队 ACL 快照的普通成员（非所有者、非管理员）。"""
+    info = dict(env["alice_info"])
+    info["fs_acl"] = {
+        "spaces": {
+            space_id: {
+                "slug": slug,
+                "name": slug,
+                "owner": False,
+                "prefixes": prefixes,
+            }
+        }
+    }
+    return info
+
+
+@pytest.mark.asyncio
+async def test_team_boundary_allows_exact_write_grant(tmp_path, monkeypatch):
+    """被**精确授权** write 的条目，父目录只读也要允许改名/删除/移动。
+
+    授权粒度支持「直接把某个文件/子目录 write 给某人」：这时父目录对他只剩「可进入」，
+    若「向上」检查一律要求父目录 write，被授权者连自己那份文件都删不掉（review P1-4）。
+    搬动这一条只摘/迁它自己的授权行，不会牵连父目录上别人的授权。
+    """
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    member = _team_user_info(env, space_id, space_dir.name, {"docs/a.txt": "write"})
+    source = str(space_dir / "docs" / "a.txt")
+
+    # 不抛异常即通过（is_dir=False，走不到需要 DB 的「向下」检查）
+    await fs_module._assert_team_entry_mutable(source, member, None, is_dir=False)
+
+
+@pytest.mark.asyncio
+async def test_team_boundary_still_blocks_when_item_itself_is_readonly(tmp_path, monkeypatch):
+    """父目录只读、条目本身也只读时仍然 403（H2 原意保持不变）。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    member = _team_user_info(env, space_id, space_dir.name, {"docs/a.txt": "read"})
+    source = str(space_dir / "docs" / "a.txt")
+
+    with pytest.raises(HTTPException) as exc:
+        await fs_module._assert_team_entry_mutable(source, member, None, is_dir=False)
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_team_boundary_allows_when_parent_is_writable(tmp_path, monkeypatch):
+    """父目录可写（根 write 授权）时照旧放行，不依赖「条目自身被精确授权」。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    member = _team_user_info(env, space_id, space_dir.name, {"": "write", "docs/a.txt": "read"})
+    source = str(space_dir / "docs" / "a.txt")
+
+    await fs_module._assert_team_entry_mutable(source, member, None, is_dir=False)
+
+
+@pytest.mark.asyncio
+async def test_move_rejects_private_file_into_team_space(tmp_path, monkeypatch):
+    """私有工作区 → 团队空间：必须 403 且原文件不动（review C3 的正方向）。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    member = _team_user_info(env, space_id, space_dir.name, {"": "write"})
+    src = env["alice_root"] / "docs" / "note.md"
+    src.write_text("private", encoding="utf-8")
+
+    with pytest.raises(HTTPException) as exc:
+        await fs_module.move_fs_entry(
+            fs_module.FileMoveRequest(path=str(src), target_dir=str(space_dir / "docs")),
+            user_info=member,
+        )
+
+    assert exc.value.status_code == 403
+    assert "个人工作区的文件不能直接移入团队空间" in exc.value.detail
+    assert src.is_file(), "被拒绝的移动不得改变源文件位置"
+
+
+@pytest.mark.asyncio
+async def test_move_rejects_into_public_directory(tmp_path, monkeypatch):
+    """公共目录是只读资源：管理员也不能把文件移进去（C3 反方向）。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    admin = env["admin_info"]
+    src = env["public_docs"] / "guide.md"  # 有现成文件，先复制一份到可移动位置
+    movable = env["alice_root"] / "docs" / "movable.md"
+    movable.write_text("m", encoding="utf-8")
+
+    with pytest.raises(HTTPException) as exc:
+        await fs_module.move_fs_entry(
+            fs_module.FileMoveRequest(path=str(movable), target_dir=str(env["public_docs"])),
+            user_info=admin,
+        )
+
+    assert exc.value.status_code == 403
+    assert "公共目录" in exc.value.detail
+    assert movable.is_file()
+    assert src.is_file()
+
+
+@pytest.mark.asyncio
+async def test_move_rejects_cross_team_space(tmp_path, monkeypatch):
+    """团队文件只能在**同一个空间内**移动：跨空间一律 403。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_a, space_a_id = _make_team_space(env, "demo-a")
+    space_b, space_b_id = _make_team_space(env, "demo-b")
+    member = _team_user_info(
+        env, space_a_id, space_a.name, {"": "write"}
+    )
+    member["fs_acl"]["spaces"][space_b_id] = {
+        "slug": space_b.name,
+        "name": space_b.name,
+        "owner": False,
+        "prefixes": {"": "write"},
+    }
+
+    async def _fake_scope(db, path, user_info):
+        norm = os.path.normpath(str(path))
+        for slug, sid in ((space_a.name, space_a_id), (space_b.name, space_b_id)):
+            marker = os.sep + "team" + os.sep + slug + os.sep
+            if marker in norm:
+                return sid, norm.split(marker, 1)[1], 1
+        return None
+
+    monkeypatch.setattr(fs_module, "_resolve_team_grant_scope", _fake_scope)
+
+    src = space_a / "docs" / "a.txt"
+    with pytest.raises(HTTPException) as exc:
+        await fs_module.move_fs_entry(
+            fs_module.FileMoveRequest(path=str(src), target_dir=str(space_b / "docs")),
+            user_info=member,
+        )
+
+    assert exc.value.status_code == 403
+    assert "同一个空间内移动" in exc.value.detail
+    assert src.is_file()
+
+
+@pytest.mark.asyncio
+async def test_private_symlink_to_team_cannot_cross_space_or_resolve_team_scope(
+    tmp_path, monkeypatch
+):
+    """私有目录软链指向团队空间目录时：绝不解析成团队 scope，也不得绕过 C3 移入团队空间。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    member = _team_user_info(env, space_id, space_dir.name, {"": "write"})
+
+    link = env["alice_root"] / "docs" / "link_to_team"
+    os.symlink(str(space_dir / "docs"), str(link))
+
+    # 1) _resolve_team_grant_scope 对软链一律返回 None
+    assert await fs_module._resolve_team_grant_scope(None, str(link), member) is None
+
+    # 2) move_fs_entry 试图把该私有软链移入团队空间必须 403
+    with pytest.raises(HTTPException) as exc:
+        await fs_module.move_fs_entry(
+            fs_module.FileMoveRequest(path=str(link), target_dir=str(space_dir / "docs")),
+            user_info=member,
+            db=None,
+        )
+    assert exc.value.status_code == 403
+    assert os.path.islink(link)
+
+    # 3) _trash_dir_for 把私有软链归属到个人回收站而不是团队回收站
+    trash_dir = fs_module._trash_dir_for(member, source_path=str(link))
+    assert os.path.normpath(trash_dir) == os.path.normpath(
+        os.path.join(os.path.realpath(str(env["alice_root"])), ".trash")
+    )
+
+
+def test_team_trash_dangling_symlink_context_resolves_by_parent(tmp_path, monkeypatch):
+    """团队回收站内的悬空软链必须按父目录解析出团队回收站上下文，不得误报 403。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    owner = _team_user_info(env, space_id, space_dir.name, {"": "write"})
+    owner["fs_acl"]["spaces"][space_id]["owner"] = True
+
+    trash_dir = space_dir / ".trash"
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    dangling = trash_dir / "1700000000_deadbeef_broken"
+    os.symlink("/nonexistent/target/outside", str(dangling))
+
+    src, owner_root, resolved_trash = fs_module._resolve_trash_entry_context(
+        str(dangling), owner
+    )
+    assert os.path.normpath(src) == os.path.normpath(str(dangling))
+    assert os.path.normpath(owner_root) == os.path.normpath(str(space_dir))
+    assert os.path.normpath(resolved_trash) == os.path.normpath(str(trash_dir))
+
+
+@pytest.mark.asyncio
+async def test_team_boundary_blocks_dir_under_readonly_parent(tmp_path, monkeypatch):
+    """父目录只读/无权时，即使对子目录有 write，目录改名/移动/删除也必须 403（H2）。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    member = _team_user_info(env, space_id, space_dir.name, {"docs/sub": "write"})
+    sub = space_dir / "docs" / "sub"
+    sub.mkdir(parents=True, exist_ok=True)
+
+    with pytest.raises(HTTPException) as exc:
+        await fs_module._assert_team_entry_mutable(str(sub), member, None, is_dir=True)
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_team_destination_writable_blocks_preconfigured_readonly_target(
+    tmp_path, monkeypatch
+):
+    """重命名/移动的目标落点若命中预配的只读前缀，必须 403。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    member = _team_user_info(
+        env, space_id, space_dir.name, {"": "write", "locked.txt": "read"}
+    )
+    target = str(space_dir / "locked.txt")
+
+    with pytest.raises(HTTPException) as exc:
+        await fs_module._assert_team_destination_writable(
+            target, member, None, is_dir=False
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_invalidate_team_grant_caches_distinguishes_non_user_and_user_only(
+    monkeypatch,
+):
+    """部门/角色授权变更必须走全局版本号失效，纯个人授权走按用户失效，无变更跳过。"""
+    global_calls: list[Any] = []
+    user_calls: list[Any] = []
+
+    async def _fake_global(uids=None):
+        global_calls.append(set(uids) if uids else None)
+
+    async def _fake_users(uids):
+        user_calls.append(set(uids))
+
+    monkeypatch.setattr(fs_module, "invalidate_acl_snapshot", _fake_global)
+    monkeypatch.setattr(fs_module, "invalidate_user_acl_snapshots", _fake_users)
+
+    # 1) 无变更不刷缓存
+    await fs_module._invalidate_team_grant_caches({1}, 0, False, owner_user_id=9)
+    assert global_calls == [] and user_calls == []
+
+    # 2) 纯个人授权仅失效个人键
+    await fs_module._invalidate_team_grant_caches({2}, 1, False, owner_user_id=9)
+    assert global_calls == [] and user_calls == [{2, 9}]
+
+    # 3) 含部门/角色授权（即使 affected_user_ids 为空）必须推高全局版本
+    await fs_module._invalidate_team_grant_caches(set(), 1, True, owner_user_id=9)
+    assert global_calls == [{9}]
+
+
+def test_sanitize_recent_files_rejects_case_variant_trash_and_versions(
+    tmp_path, monkeypatch
+):
+    """最近文件清洗必须过滤大小写变体回收站路径及团队 .versions 路径。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    space_dir, space_id = _make_team_space(env)
+    member = _team_user_info(env, space_id, space_dir.name, {"": "write"})
+
+    ver_dir = space_dir / ".versions" / "docs"
+    ver_dir.mkdir(parents=True, exist_ok=True)
+    ver_file = ver_dir / "a.txt.20261207-101010"
+    ver_file.write_text("old", encoding="utf-8")
+
+    trash_dir = env["alice_root"] / ".trash"
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    trash_file = trash_dir / "1700000000_abcd1234_a.txt"
+    trash_file.write_text("del", encoding="utf-8")
+
+    good = env["alice_root"] / "docs" / "ok.txt"
+    good.write_text("ok", encoding="utf-8")
+
+    items = [
+        fs_module.WorkspaceRecentFileItem(path=str(ver_file), name="v", mtime=1.0),
+        fs_module.WorkspaceRecentFileItem(
+            path=str(trash_file).replace("/.trash/", "/.TRASH/"), name="t", mtime=1.0
+        ),
+        fs_module.WorkspaceRecentFileItem(path=str(good), name="ok.txt", mtime=1.0),
+    ]
+    cleaned = fs_module._sanitize_workspace_recent_files(items, member)
+    assert [os.path.basename(i.path) for i in cleaned] == ["ok.txt"]
+
+
+def test_open_upload_storage_file_truncates_over_255_utf8_bytes(tmp_path):
+    """超过 255 UTF-8 字节的中文文件名首次上传自动截断，不报 ENAMETOOLONG。"""
+    from app.utils.fs_access import open_upload_storage_file
+
+    huge_name = "财" * 90 + ".pdf"  # 274 UTF-8 字节
+    assert len(huge_name.encode("utf-8")) > 255
+    path, handle = open_upload_storage_file(str(tmp_path), huge_name)
+    try:
+        handle.write(b"ok")
+    finally:
+        handle.close()
+    assert os.path.isfile(path)
+    assert len(os.path.basename(path).encode("utf-8")) <= 255
+    assert path.endswith(".pdf")
+
+
+def test_move_entry_exclusive_sync_never_overwrites_existing_file_or_symlink(tmp_path):
+    """排他搬移对普通文件和软链遇已存在目标必须抛 FileExistsError，且不破坏原目标。"""
+    src = tmp_path / "src.txt"
+    dst = tmp_path / "dst.txt"
+    src.write_text("new-content", encoding="utf-8")
+    dst.write_text("existing-content", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        fs_module._move_entry_exclusive_sync(str(src), str(tmp_path), "dst.txt")
+    assert src.read_text(encoding="utf-8") == "new-content"
+    assert dst.read_text(encoding="utf-8") == "existing-content"
+
+    # 目标不存在时正常移位
+    moved = fs_module._move_entry_exclusive_sync(str(src), str(tmp_path), "moved.txt")
+    assert not src.exists()
+    assert os.path.isfile(moved)
+    assert open(moved, encoding="utf-8").read() == "new-content"
+
+    # 软链目标已存在也不覆盖
+    slink = tmp_path / "link_a"
+    os.symlink("nowhere", str(slink))
+    with pytest.raises(FileExistsError):
+        fs_module._move_entry_exclusive_sync(str(slink), str(tmp_path), "moved.txt")
+    assert os.path.islink(slink)
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_overlong_filename_truncating_into_forbidden_extension(
+    tmp_path, monkeypatch
+):
+    """超长伪后缀截断后若暴露黑名单扩展名（如 .php），必须在落盘前 403 拦截。"""
+    from fastapi import UploadFile
+    import io
+
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    evil_name = ("a" * 251) + ".php." + ("x" * 260)
+    upload = UploadFile(file=io.BytesIO(b"<?php echo 1;"), filename=evil_name)
+
+    with pytest.raises(HTTPException) as exc:
+        await fs_module.upload_to_workspace(
+            file=upload,
+            parent_path=str(env["alice_root"] / "docs"),
+            parent_ref=None,
+            relative_path=None,
+            user_info=env["alice_info"],
+            db=None,
+        )
+    assert exc.value.status_code == 403
+    assert ".php" in exc.value.detail
+    assert list((env["alice_root"] / "docs").iterdir()) == []
+
+
+def test_sanitize_upload_storage_name_rejects_dot_entries():
+    """`.` / `..` 清洗后必须回落为 upload，不得指向目录自身或父目录。"""
+    from app.utils.fs_access import sanitize_upload_storage_name
+
+    assert sanitize_upload_storage_name(".") == "upload"
+    assert sanitize_upload_storage_name("..") == "upload"
+    assert sanitize_upload_storage_name("  ..  ") == "upload"
+
+
+@pytest.mark.asyncio
+async def test_move_blocks_admin_moving_symlink_inside_public_dir(tmp_path, monkeypatch):
+    """公共目录内的运维软链同样属于公共只读资源，管理员也不得直接移进私有目录。"""
+    env = _setup_fake_fs(tmp_path, monkeypatch)
+    external = tmp_path / "external_doc.md"
+    external.write_text("ext", encoding="utf-8")
+    pub_link = env["public_docs"] / "official_link.md"
+    os.symlink(str(external), str(pub_link))
+
+    with pytest.raises(HTTPException) as exc:
+        await fs_module.move_fs_entry(
+            fs_module.FileMoveRequest(
+                path=str(pub_link), target_dir=str(env["alice_root"] / "docs")
+            ),
+            user_info=env["admin_info"],
+            db=None,
+        )
+    assert exc.value.status_code == 403
+    assert os.path.islink(pub_link)

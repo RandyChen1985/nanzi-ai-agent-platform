@@ -124,7 +124,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
 import {
   buildWorkspaceActionEntries,
   buildWorkspaceItemMenuContext,
@@ -549,19 +549,52 @@ const onKeydown = (event: KeyboardEvent) => {
   if (open.value && event.key === "Escape") closeMenu()
 }
 
-onMounted(() => {
+/**
+ * 全局监听只在菜单**打开时**挂载。
+ *
+ * 每个文件行都是一个本组件实例，过去每行各挂 5 个全局监听：一个 300 行的目录就是
+ * 1500 个监听器，滚动/resize 时全部触发一次空跑（review P3#14）。
+ */
+let globalListenersAttached = false
+/** 组件已卸载：`nextTick` 回调可能晚于 `onBeforeUnmount`，必须自己能识别并放弃挂载。 */
+let componentUnmounted = false
+
+function attachGlobalListeners() {
+  if (globalListenersAttached) return
   document.addEventListener("click", onDocumentClick)
   window.addEventListener(MENU_OPEN_EVENT, onOtherMenuOpen)
   window.addEventListener("scroll", onWindowScroll, true)
   window.addEventListener("resize", closeMenu)
   document.addEventListener("keydown", onKeydown)
-})
+  globalListenersAttached = true
+}
 
-onBeforeUnmount(() => {
+function detachGlobalListeners() {
+  if (!globalListenersAttached) return
   document.removeEventListener("click", onDocumentClick)
   window.removeEventListener(MENU_OPEN_EVENT, onOtherMenuOpen)
   window.removeEventListener("scroll", onWindowScroll, true)
   window.removeEventListener("resize", closeMenu)
   document.removeEventListener("keydown", onKeydown)
+  globalListenersAttached = false
+}
+
+watch(open, (value) => {
+  if (!value) {
+    detachGlobalListeners()
+    return
+  }
+  // 菜单是同一次点击里置真的：监听要等这轮事件冒泡结束后再挂，
+  // 否则「打开菜单」的这个 click 会被自己新挂的 document 监听立刻判成「点到外面」并关掉。
+  void nextTick(() => {
+    // 同一 tick 内「打开菜单 + 列表刷新导致本行卸载」时，回调会晚于卸载执行：
+    // 不拦就会挂上一组再无卸载点的全局监听（每行一个实例，长目录下持续累积）。
+    if (!componentUnmounted && open.value) attachGlobalListeners()
+  })
+})
+
+onBeforeUnmount(() => {
+  componentUnmounted = true
+  detachGlobalListeners()
 })
 </script>

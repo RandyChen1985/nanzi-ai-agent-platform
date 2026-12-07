@@ -410,6 +410,12 @@
                             <div class="reasoning-md-body" v-html="reasoningDetailsHtml(subStep.details)" />
                           </div>
                           <pre v-else class="whitespace-pre-wrap break-words pr-6 font-mono text-[10px] leading-relaxed text-gray-500 dark:text-gray-400">{{ visibleTimelineText(subStep.details) }}</pre>
+                          <TimelineFullOutputLink
+                            :item="subStep"
+                            :details-text="visibleTimelineText(subStep.details)"
+                            :enabled="fullOutputEnabled"
+                            @view="emit('viewToolOutput', $event)"
+                          />
                         </div>
                       </div>
                     </div>
@@ -439,6 +445,12 @@
                         <div class="reasoning-md-body" v-html="reasoningDetailsHtml(child.details)" />
                       </div>
                       <pre v-else class="whitespace-pre-wrap break-words pr-6 font-mono text-[10px] leading-relaxed text-gray-500 dark:text-gray-400">{{ visibleTimelineText(child.details) }}</pre>
+                      <TimelineFullOutputLink
+                        :item="child"
+                        :details-text="visibleTimelineText(child.details)"
+                        :enabled="fullOutputEnabled"
+                        @view="emit('viewToolOutput', $event)"
+                      />
                     </div>
                   </div>
                 </div>
@@ -709,6 +721,13 @@
                       <div class="reasoning-md-body" v-html="reasoningDetailsHtml(nestedStep.details)" />
                     </div>
                     <pre v-else-if="hasVisibleTimelineText(nestedStep.details) && nestedStep.isExpanded" class="mt-1 whitespace-pre-wrap break-words border-t border-gray-200/70 pt-1 pr-6 font-mono text-[10px] leading-relaxed text-gray-500 dark:border-gray-700/70 dark:text-gray-400">{{ visibleTimelineText(nestedStep.details) }}</pre>
+                    <TimelineFullOutputLink
+                      v-if="hasVisibleTimelineText(nestedStep.details) && nestedStep.isExpanded"
+                      :item="nestedStep"
+                      :details-text="visibleTimelineText(nestedStep.details)"
+                      :enabled="fullOutputEnabled"
+                      @view="emit('viewToolOutput', $event)"
+                    />
                   </div>
                 </div>
                 <!-- 子步骤的工具输出：排在更深子步骤之后（输入 → 过程 → 输出） -->
@@ -735,6 +754,12 @@
                       <div class="reasoning-md-body" v-html="reasoningDetailsHtml(subStep.details)" />
                     </div>
                     <pre v-else class="whitespace-pre-wrap break-words pr-6 font-mono text-[10px] leading-relaxed text-gray-500 dark:text-gray-400">{{ visibleTimelineText(subStep.details) }}</pre>
+                    <TimelineFullOutputLink
+                      :item="subStep"
+                      :details-text="visibleTimelineText(subStep.details)"
+                      :enabled="fullOutputEnabled"
+                      @view="emit('viewToolOutput', $event)"
+                    />
                   </div>
                 </div>
               </div>
@@ -764,6 +789,12 @@
                   <div class="reasoning-md-body" v-html="reasoningDetailsHtml(item.details)" />
                 </div>
                 <pre v-else class="whitespace-pre-wrap break-words pr-6 font-mono text-[10px] leading-relaxed text-gray-500 dark:text-gray-400">{{ visibleTimelineText(item.details) }}</pre>
+                <TimelineFullOutputLink
+                  :item="item"
+                  :details-text="visibleTimelineText(item.details)"
+                  :enabled="fullOutputEnabled"
+                  @view="emit('viewToolOutput', $event)"
+                />
               </div>
             </div>
           </div>
@@ -781,6 +812,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import ChatThinkingHeader from "@/components/chat/ChatThinkingHeader.vue";
+import TimelineFullOutputLink from "@/components/chat/TimelineFullOutputLink.vue";
 import ChatTodoCard from "@/components/chat/ChatTodoCard.vue";
 import TimelineToolArgsBlock from "@/components/chat/TimelineToolArgsBlock.vue";
 import TimelinePendingHint from "@/components/chat/TimelinePendingHint.vue";
@@ -910,6 +942,13 @@ const props = withDefaults(defineProps<{
    */
   promptTokens?: number;
   completionTokens?: number;
+  /**
+   * 是否显示「查看完整输出」入口。
+   *
+   * 默认关闭：这个入口要父组件回查审计轨迹才有内容，在没有监听该事件的页面（调试页）
+   * 会变成「按钮能点、点了没反应」。需要的地方（会话页）显式打开。
+   */
+  fullOutputEnabled?: boolean;
 }>(), {
   timeline: () => [],
   logs: () => [],
@@ -928,6 +967,7 @@ const props = withDefaults(defineProps<{
   toolTimeoutSeconds: 0,
   promptTokens: 0,
   completionTokens: 0,
+  fullOutputEnabled: false,
 });
 
 const expanded = defineModel<boolean>("expanded", { default: false });
@@ -944,6 +984,8 @@ const routeGroupExpanded = ref(true);
 
 const emit = defineEmits<{
   (e: "stop"): void;
+  /** 展示层截断了工具输出：请求父组件打开「完整输出」抽屉 */
+  (e: "viewToolOutput", payload: { toolName: string; toolCallId: string; fullChars: number }): void;
 }>();
 
 // 会话运行锁的排队等待条目（id 由后端 preflight 下发）：这里提供直接终止入口，

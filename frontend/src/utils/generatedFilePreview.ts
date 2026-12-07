@@ -17,6 +17,7 @@ import axios from '@/utils/axios'
 import type { CanvasPanelData } from '@/types/canvas'
 import { resolveDocumentViewerMime } from '@/utils/documentPreviewFormats'
 import { resolveGeneratedPreviewPlan } from '@/utils/generatedFilePreviewPlan'
+import { readErrorDetail } from '@/utils/httpErrorDetail'
 
 type ShowToast = (message: string, type?: 'success' | 'error' | 'warning' | 'info') => void
 
@@ -29,14 +30,16 @@ export interface OpenGeneratedFileOptions {
   onOpen: (data: CanvasPanelData) => void
   /** 画布的单槽对象 URL，由调用方统一回收 */
   activeBlobUrlRef?: { value: string }
+  /** 由调用方传入的过期判定（如 useWorkspaceCanvas 的递增 previewSeq），过期后既不打开画布也不弹错误 toast。 */
+  isStale?: () => boolean
 }
 
 const asString = (value: unknown) => (typeof value === 'string' ? value : String(value ?? ''))
 
-/** 复用后端 detail 文案；404 明确提示过期（token TTL 30 天） */
-export const describeGeneratedFileError = (error: any, fallback: string) => {
-  const detail = error?.response?.data?.detail
-  if (typeof detail === 'string' && detail.trim()) return detail
+/** 复用后端 detail 文案（兼容 responseType=blob 与 transformResponse 透传的 JSON 字符串）；404 明确提示过期（token TTL 30 天） */
+export const describeGeneratedFileError = async (error: any, fallback: string): Promise<string> => {
+  const detail = await readErrorDetail(error?.response?.data)
+  if (detail) return detail
   if (error?.response?.status === 404) return '文件不存在或已过期'
   return error?.message || fallback
 }
@@ -51,6 +54,7 @@ export async function openGeneratedFileInCanvas(
   options: OpenGeneratedFileOptions,
 ): Promise<boolean> {
   const { url, name, showToast, onOpen, activeBlobUrlRef } = options
+  const isStale = () => Boolean(options.isStale?.())
   const plan = resolveGeneratedPreviewPlan(name)
 
   if (!url) {
@@ -66,6 +70,7 @@ export async function openGeneratedFileInCanvas(
 
   try {
     if (plan.kind === 'url-document') {
+      if (isStale()) return false
       const isPdf = plan.canvasType === 'pdf'
       onOpen({
         type: isPdf ? 'pdf' : 'document',
@@ -81,6 +86,7 @@ export async function openGeneratedFileInCanvas(
 
     if (plan.kind === 'blob') {
       const response = await axios.get(url, { responseType: 'blob' })
+      if (isStale()) return false
       // 采用新对象 URL 之前先回收旧值：与 openWorkspaceFileInCanvas 同一顺序，
       // 避免单槽 ref 被覆盖后旧对象 URL 永久泄漏。
       if (activeBlobUrlRef?.value) {
@@ -101,7 +107,12 @@ export async function openGeneratedFileInCanvas(
       return true
     }
 
-    const response = await axios.get(url, { responseType: 'text' })
+    // 显式关闭 axios 默认 JSON.parse：防止 .json 或纯数字/布尔文本被解析为非字符串导致画布崩溃
+    const response = await axios.get(url, {
+      responseType: 'text',
+      transformResponse: [(data: unknown) => data],
+    })
+    if (isStale()) return false
     onOpen({
       type: plan.canvasType === 'html' ? 'html' : 'code',
       title: name,
@@ -109,8 +120,11 @@ export async function openGeneratedFileInCanvas(
     })
     return true
   } catch (error: any) {
+    if (isStale()) return false
     console.error('加载 AI 产物失败:', error)
-    showToast(describeGeneratedFileError(error, '加载产出物失败'), 'error')
+    const message = await describeGeneratedFileError(error, '加载产出物失败')
+    if (isStale()) return false
+    showToast(message, 'error')
     return false
   }
 }

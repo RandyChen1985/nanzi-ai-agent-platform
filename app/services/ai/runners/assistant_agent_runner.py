@@ -90,6 +90,10 @@ from app.services.ai.runtime.agentscope.event_stream import (
     new_native_stream_state,
 )
 from app.services.ai.runtime.agentscope.tool_guard import describe_unregistered_tool_call
+from app.services.ai.runtime.agentscope.tool_result_limits import (
+    DEFAULTS as DEFAULT_TOOL_RESULT_LIMITS,
+    load_tool_result_limits,
+)
 from app.services.ai.runtime.agentscope.tool_result import (
     build_final_tool_result_context,
     build_tool_result_envelope,
@@ -531,6 +535,9 @@ class AssistantAgentRunner(BaseExecutor):
         # A 项：本轮工具调用元数据（tool_names/args/outputs/data）流结束后落于此，
         # 供保存点读取并跨轮持久化，避免污染 assistant 展示内容。
         self._last_turn_tool_meta: Optional[Dict[str, Any]] = None
+        # 工具结果长度上限（展示 / 跨轮单条 / 清单 / 合计）：每轮流式开始时读一次系统配置，
+        # 同步方法（resolve_tool_run_text、_build_tool_observation）从这取，避免在同步栈里 await。
+        self._tool_result_limits: Dict[str, int] = dict(DEFAULT_TOOL_RESULT_LIMITS)
         self._execution_backend: str | None = None
         self.current_user_query = current_user_query
         # 构建分段耗时：`_build_native_agent` 只返回对象、不 yield，所以用旁路事件
@@ -3088,6 +3095,9 @@ class AssistantAgentRunner(BaseExecutor):
             display_sandbox_policy = None
             display_logical_root = "/workspace"
 
+        # 工具结果长度上限同样一轮读一次（Redis 缓存）：改配置后下一轮即生效，无需重启。
+        self._tool_result_limits = await load_tool_result_limits()
+
         async def on_tool_result_end(event: Any) -> AsyncGenerator[Dict[str, Any], None]:
             process_narration_events.on_tool_result_end(state)
             tool_id = getattr(event, "tool_call_id", "")
@@ -4378,18 +4388,29 @@ class AssistantAgentRunner(BaseExecutor):
                         else {}
                     ),
                     **({"image_usage": image_usage} if image_usage else {}),
+                    # 同一轮可能多次调用同名工具（Bash、run_sql 都很常见），只按 tool_name
+                    # 回查会张冠李戴。tool_call_id 是这次调用的唯一凭证，必须落库。
+                    **({"tool_call_id": str(tool_id)} if str(tool_id or "").strip() else {}),
                 }
                 or None
             ),
             timestamp=datetime.fromtimestamp(time.time() - duration_tool / 1000)
         )
 
+        raw_output_text = str(tool_output)
         if tool_name == "search_knowledge_base" and not is_error:
             from app.services.ai.knowledge_utils import format_knowledge_tool_log_display
 
             display_output = format_knowledge_tool_log_display(tool_output, max_len=1200)
+            # 知识库工具是「先格式化成可读文本再截断」：拿原始 JSON 的长度判断会误标
+            # （原始十几 KB、格式化后不到 1200 也会被标成已截断）。以真实截断标记为准。
+            display_truncated = display_output.endswith("日志预览已截断]")
+            display_full_chars = len(raw_output_text)
         else:
-            display_output = truncate_for_display(str(tool_output), max_len=500)
+            display_limit = (getattr(self, "_tool_result_limits", None) or DEFAULT_TOOL_RESULT_LIMITS)["display"]
+            display_output = truncate_for_display(raw_output_text, max_len=display_limit)
+            display_truncated = len(raw_output_text) > display_limit
+            display_full_chars = len(raw_output_text)
         log_event = {
             "type": "log",
             "id": tool_id,
@@ -4400,6 +4421,16 @@ class AssistantAgentRunner(BaseExecutor):
             "details": display_output,
             "status": "success" if not is_error else "error",
             "category": "tool",
+            # 完成事件同样显式携带 tool_name：避免缺失 start 事件或走快照落库时丢工具名，
+            # 导致刷新后无法回查审计轨迹里的完整输出。
+            **({"tool_name": tool_name} if tool_name else {}),
+            # 展示层是否截断：前端据此决定要不要给「查看完整输出」入口。
+            # 只影响展示；完整内容在审计轨迹里（有 64KB 上限），按需拉取而不是塞进 SSE。
+            **(
+                {"details_truncated": True, "details_full_chars": display_full_chars}
+                if display_truncated
+                else {}
+            ),
             "execution_time_ms": duration_tool,
             "model": t_model,
             "temperature": t_temp,
@@ -4504,12 +4535,43 @@ class AssistantAgentRunner(BaseExecutor):
         }
 
     def resolve_has_tool_meta(self) -> bool:
-        """本轮是否存在可安全跨轮持久化的最终工具结果。"""
+        """本轮是否存在可安全跨轮持久化的最终工具结果。
+
+        必须走 ``resolve_tool_run_text`` 的同一套过滤（失败结果、无最终状态的结果都不算），
+        不能简化成「states 有值且 output 非空」——那样会把只有报错的轮次判成有结果。
+        重复计算的代价只是多一条 [ToolCtx] 日志，语义正确更重要。
+        """
         return bool(self.resolve_tool_run_text())
 
-    def resolve_tool_run_text(self, *, max_total_chars: int = 4000) -> str:
-        """仅持久化本轮已收到最终成功状态的工具结果。"""
-        return build_final_tool_result_context(
+    def resolve_tool_run_text(self, *, max_total_chars: int | None = None) -> str:
+        """仅持久化本轮已收到最终成功状态的工具结果。
+
+        上限取本轮读到的系统配置（``tool_run_text_*``）；显式传 ``max_total_chars`` 只用于
+        测试与特殊路径，正常调用不传，避免各处写死的数字再次分叉。
+        """
+        limits = getattr(self, "_tool_result_limits", None) or DEFAULT_TOOL_RESULT_LIMITS
+        total = max_total_chars if isinstance(max_total_chars, int) and max_total_chars > 0 else limits["total"]
+        text = build_final_tool_result_context(
             getattr(self, "_last_turn_tool_meta", None),
-            max_total_chars=max_total_chars,
+            max_total_chars=total,
+            plain_max_chars=limits["plain"],
+            catalog_max_chars=limits["catalog"],
         )
+        # 观测用：真实用量与是否触顶。配多大只是上限，实际取决于工具返回了多少，
+        # 上线后看这行日志的分布才知道 32000 是否合适（而不是靠猜）。
+        if text:
+            # 触顶有两种：首行被二次硬切（长度贴近 total），或整行淘汰（长度远小于 total
+            # 但内容被丢了）。只看长度会漏报后者——而后者恰恰是「模型少看到几个工具」。
+            hit_cap = len(text) >= total or "因上下文长度未保留" in text
+            # 触顶是少数情况且最值得关注（说明靠后的工具结果被丢掉了），用 info；
+            # 常态用量放 debug，避免正常轮次刷屏。
+            logger.log(
+                logging.INFO if hit_cap else logging.DEBUG,
+                "[ToolCtx] tool_run_text=%d 字符 (plain=%d catalog=%d total=%d)%s",
+                len(text),
+                limits["plain"],
+                limits["catalog"],
+                total,
+                " 已达到合计上限" if hit_cap else "",
+            )
+        return text

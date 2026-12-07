@@ -73,7 +73,10 @@ def test_backend_supports_prefer_user_root_and_public_root():
     assert "preferred_root = get_user_private_workspace_root(user_info)" in text
     # `ref=pub` 与 `prefer=public_root` 解析到同一个视图，后端把两个入口合并成一条判断
     assert 'if (prefer == "public_root" or public_ref_requested) and is_fs_virtual_root(path, base_dir):' in text
-    assert "items=_list_public_root_entries(user_info)" in text
+    # 公共根列表移入线程池（P2#8：列表接口不得在事件循环里同步扫盘），
+    # 但「prefer=public_root 分支必须给出公共根汇总列表」这条语义不变
+    assert "public_items = await run_in_threadpool(_list_public_root_entries, user_info)" in text
+    assert "items=public_items" in text
     assert "is_public_dir=is_public_fs_path(target_path)" in text
     # `scope` 在团队空间那期扩成了 public / team 两档；这里只锁「public 仍在枚举里」，
     # 不要写成整串精确匹配，否则每加一档范围都要改这条与「默认落点」无关的契约。

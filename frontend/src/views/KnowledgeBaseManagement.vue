@@ -1706,6 +1706,11 @@ const mobileNavSub = computed(() => {
     const count = docCountOf(selectedDataset.value)
     return count ? `${count} 篇文档` : '知识库详情'
   }
+  // 概览态：手机端没有概览头那行「当前可见范围 N 个知识库 · M 篇文档」，
+  // 这两个数字挪到工具条副行，省掉一整块头部的同时不丢信息。
+  if (listScope.value === null) {
+    return `${overviewStats.value.total} 个知识库 · ${overviewStats.value.totalDocs} 篇文档`
+  }
   return `${filteredDatasets.value.length} 个知识库`
 })
 
@@ -2067,6 +2072,26 @@ const openFirstOf = (list: KnowledgeBase[]) => {
   const first = list[0]
   if (first) openDatasetFromOverview(first)
 }
+
+/**
+ * 手机端只留一条「需要关注」摘要，桌面端仍是完整的三条卡片。
+ *
+ * 为什么把优先级写死成 失联 > 空库 > 未被引用：手机上只显示一行，
+ * 挑错的那类等于没提示——失联会让检索静默落空，最该先修。
+ */
+const overviewTodoSummary = computed(() => {
+  const { missing, empty, unreferenced } = overviewStats.value
+  if (missing.length) {
+    return { text: `${missing.length} 个知识库在 RAGFlow 侧已失效`, list: missing, danger: true }
+  }
+  if (empty.length) {
+    return { text: `${empty.length} 个知识库还没有文档`, list: empty, danger: false }
+  }
+  if (unreferenced.length) {
+    return { text: `${unreferenced.length} 个知识库未被任何智能体引用`, list: unreferenced, danger: false }
+  }
+  return null
+})
 
 /** 空态文案随 tab 变化：三档的「为什么这里是空的」并不相同 */
 const emptyVisibilityText = computed(() => {
@@ -4095,6 +4120,26 @@ const toggleHeroCollapsed = () => {
   localStorage.setItem(HERO_COLLAPSED_KEY, heroCollapsed.value ? '1' : '0')
 }
 
+/**
+ * 手机端概览统计条：四张 KPI 卡在手机上默认收成一行数字条，点开才铺成 2×2。
+ *
+ * 为什么默认收起：手机上四卡是 2×2 网格，占 190px 左右，而它承载的四个数字
+ * 与概览头那行摘要完全重复；收起后首屏能多放 4 条知识库。
+ * 记忆与 hero 折叠同口径——没存过值落在收起态，用户手动展开过才存 '1'。
+ */
+const MOBILE_STATS_OPEN_KEY = 'nanzi_knowledge_mobile_stats_open'
+const mobileStatsOpen = ref(localStorage.getItem(MOBILE_STATS_OPEN_KEY) === '1')
+const toggleMobileStats = () => {
+  mobileStatsOpen.value = !mobileStatsOpen.value
+  localStorage.setItem(MOBILE_STATS_OPEN_KEY, mobileStatsOpen.value ? '1' : '0')
+}
+
+/**
+ * 手机端工具条「更多」面板：同步、全平台审计、帮助、显示指引都收进这一枚。
+ * 桌面端这些仍各自锚在标题行 / 概览头，手机上并排会把图标挤成两行。
+ */
+const mobileToolbarMenuOpen = ref(false)
+
 // 知识库 5 步全流程指引状态管理
 const KNOWLEDGE_FLOW_GUIDE_DISMISSED_KEY = 'nanzi_knowledge_flow_guide_dismissed'
 const showHelp = ref(false)
@@ -4130,7 +4175,8 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 </script>
 
 <template>
-  <div class="space-y-6">
+  <!-- 手机上纵向间距收到 12px：页面只剩「工具条 + 一张主卡」，24px 的缝会把它读成两个区域 -->
+  <div class="space-y-3 md:space-y-6">
     <div
       v-if="!isKnowledgeEnabled"
       class="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 shadow-sm"
@@ -4145,10 +4191,16 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     </div>
 
     <!-- Header Section -->
+    <!--
+      手机端（<768px）整块不渲染，由下面的紧凑工具条取代：
+      Dashboard 顶栏已经显示「知识库管理」，这里再摆一张大标题卡，等于把首屏 60px 送给一句重复文案。
+      768px 起恢复原样——那时左栏与主区并排，页面确实需要一个标题锚点。
+    -->
     <!-- base 里没有 gap-4：折叠态必须自己带上，否则 768–1023px 堆叠时两块会贴在一起（HEAD 是 gap-4） -->
     <div
+      v-if="!isPhone"
       class="hero-surface flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4"
-      :class="heroCollapsed ? 'max-md:flex-row max-md:items-center max-md:gap-2 gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'"
+      :class="heroCollapsed ? 'gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'"
     >
       <!-- 书架剪影：贴着卡片下沿的一排书脊，只在视觉上交代「这里放的是知识库」 -->
       <HeroSilhouette variant="books" />
@@ -4324,35 +4376,148 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
       </div>
     </div>
 
+    <!--
+      手机端（<768px）紧凑工具条。
+      原来这里与上面一共三块——hero 标题卡、「当前知识库」切换条、概览头，
+      加起来约 232px，承载的却是同一份 overviewStats 和同一组动作的重复陈列
+      （标题两遍、库数与文档数两遍、新建入口两遍）。现在合成一条 50px 的工具条：
+      左边是「当前视图 + 切换」，右边是刷新 / 更多 / 新建。
+      左栏整块移进底部抽屉后，这里仍是唯一的显式切换入口。
+    -->
+    <div
+      v-if="isPhone"
+      class="relative flex items-center gap-2 rounded-2xl border border-gray-200/80 bg-white p-1.5 shadow-sm md:hidden"
+    >
+      <button
+        type="button"
+        class="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-1.5 py-1 text-left transition-colors active:bg-gray-50"
+        aria-label="切换知识库"
+        @click="navCollapsed = false"
+      >
+        <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+          <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24" aria-hidden="true">
+            <ellipse cx="12" cy="6.2" rx="7.6" ry="3" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4.4 6.2v11.6c0 1.66 3.4 3 7.6 3s7.6-1.34 7.6-3V6.2" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4.4 12c0 1.66 3.4 3 7.6 3s7.6-1.34 7.6-3" />
+          </svg>
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="flex items-center gap-1 text-[13px] font-bold text-gray-900">
+            <span class="truncate">{{ mobileNavLabel }}</span>
+            <svg class="h-3 w-3 shrink-0 text-gray-400" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </span>
+          <span class="block truncate text-[10.5px] text-gray-400">{{ mobileNavSub }}</span>
+        </span>
+      </button>
+
+      <div class="flex shrink-0 items-center gap-1.5">
+        <!-- 刷新：引擎状态缩成右上角一个小点。桌面端那个圆点挂在标题行，手机端随 hero 一起收走了；
+             断连时概览里的琥珀色提示条负责把话说清楚，这里只留「有没有连上」的一眼判断。 -->
+        <button
+          type="button"
+          class="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition-colors active:bg-gray-50"
+          aria-label="刷新知识库列表"
+          :title="`刷新知识库列表（${engineStatusAriaLabel}）`"
+          @click="fetchDatasets(true)"
+        >
+          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+          </svg>
+          <span
+            class="pointer-events-none absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-white transition-colors"
+            :class="{
+              'animate-pulse bg-blue-500': isKnowledgeEnabled && engineStatus === 'checking',
+              'bg-emerald-500': isKnowledgeEnabled && engineStatus === 'connected',
+              'bg-amber-500': !isKnowledgeEnabled || engineStatus === 'disconnected'
+            }"
+          />
+        </button>
+        <!-- 更多：同步 / 全平台审计 / 帮助 / 显示指引。这些在桌面端各占一格，
+             手机上并排会把图标挤成两行，收进面板才留得住一条单行工具条。 -->
+        <button
+          type="button"
+          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition-colors active:bg-gray-50"
+          aria-label="更多知识库操作"
+          :aria-expanded="mobileToolbarMenuOpen ? 'true' : 'false'"
+          @click="mobileToolbarMenuOpen = !mobileToolbarMenuOpen"
+        >
+          <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="5" cy="12" r="1.8" />
+            <circle cx="12" cy="12" r="1.8" />
+            <circle cx="19" cy="12" r="1.8" />
+          </svg>
+        </button>
+        <button
+          v-if="canCreate"
+          type="button"
+          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-white shadow-sm transition-all hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label="新建知识库"
+          :disabled="!isEngineReady"
+          @click="openCreate"
+        >
+          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.5v15m7.5-7.5h-15" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- 面板外任意位置收起 -->
+      <div v-if="mobileToolbarMenuOpen" class="fixed inset-0 z-30" @click="mobileToolbarMenuOpen = false"></div>
+      <div
+        v-if="mobileToolbarMenuOpen"
+        class="absolute right-1.5 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-lg"
+      >
+        <button
+          v-if="canEdit"
+          type="button"
+          class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] font-medium text-gray-700 transition-colors active:bg-gray-50 disabled:opacity-50"
+          :disabled="syncing"
+          @click="mobileToolbarMenuOpen = false; syncFromRagFlow()"
+        >
+          <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+          </svg>
+          从 RAGFlow 同步
+        </button>
+        <button
+          v-if="isAdmin"
+          type="button"
+          class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] font-medium text-gray-700 transition-colors active:bg-gray-50"
+          @click="mobileToolbarMenuOpen = false; openGlobalAudit()"
+        >
+          <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751A11.959 11.959 0 0112 2.714z" />
+          </svg>
+          全平台审计
+        </button>
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] font-medium text-gray-700 transition-colors active:bg-gray-50"
+          @click="mobileToolbarMenuOpen = false; showHelp = true"
+        >
+          <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093M12 17h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          知识库设计规范
+        </button>
+        <button
+          v-if="!showKnowledgeFlowGuide"
+          type="button"
+          class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] font-medium text-gray-700 transition-colors active:bg-gray-50"
+          @click="mobileToolbarMenuOpen = false; restoreKnowledgeFlowGuide()"
+        >
+          <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h10M4 18h13" />
+          </svg>
+          显示流程指引
+        </button>
+      </div>
+    </div>
+
     <!-- Main Workspace Layout -->
     <!-- 导航与主区同属一张卡片：分开两张卡会在中间留出一道缝，视线被判成两个区域 -->
-    <!--
-      手机端（<768px）「当前知识库」选择条：左栏整块移进底部抽屉后，
-      这里必须留一个显式的切换入口，否则只能靠左上角 30px 的悬浮按钮猜。
-    -->
-    <button
-      v-if="isPhone"
-      type="button"
-      class="flex w-full items-center gap-2.5 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left shadow-sm transition-colors active:bg-gray-50 md:hidden"
-      aria-label="切换知识库"
-      @click="navCollapsed = false"
-    >
-      <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-        <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24" aria-hidden="true">
-          <ellipse cx="12" cy="6.2" rx="7.6" ry="3" />
-          <path stroke-linecap="round" stroke-linejoin="round" d="M4.4 6.2v11.6c0 1.66 3.4 3 7.6 3s7.6-1.34 7.6-3V6.2" />
-          <path stroke-linecap="round" stroke-linejoin="round" d="M4.4 12c0 1.66 3.4 3 7.6 3s7.6-1.34 7.6-3" />
-        </svg>
-      </span>
-      <span class="min-w-0 flex-1">
-        <span class="block truncate text-[13px] font-bold text-gray-900">{{ mobileNavLabel }}</span>
-        <span class="block truncate text-[11px] text-gray-400">{{ mobileNavSub }} · 点此切换</span>
-      </span>
-      <svg class="h-4 w-4 shrink-0 text-gray-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-      </svg>
-    </button>
-
     <div class="relative flex flex-col lg:flex-row min-h-[calc(100vh-16rem)] items-stretch rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
       
       <!-- Left Side: Knowledge base & Document tree navigation -->
@@ -5406,7 +5571,12 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
           这里所有数字都来自列表接口已返回的字段，不额外请求。
         -->
         <div v-else class="flex-1 flex flex-col min-h-0">
-          <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-gray-100">
+          <!--
+            概览头（标题 + 统计行 + 新建/同步）：手机上整块不渲染。
+            标题由工具条承担，统计数字由下面的数字条承担，新建在工具条、同步在「更多」——
+            这三样在手机首屏各占一次重复，加起来 96px。
+          -->
+          <div v-if="!isPhone" class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-gray-100">
             <div class="min-w-0">
               <h2 class="text-lg font-bold text-gray-900">知识库概览</h2>
               <div class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-gray-500">
@@ -5459,9 +5629,74 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
             >新建知识库</button>
           </div>
 
-          <div v-else class="flex-1 overflow-y-auto mt-4 pr-1">
-            <!-- KPI 四卡：图标在左、指标在右，尺寸参照「我的资源」那种横排卡 -->
-            <div class="grid grid-cols-2 xl:grid-cols-4 gap-3">
+          <div v-else class="flex-1 overflow-y-auto mt-4 max-md:mt-2 pr-1">
+            <!--
+              手机端：四张 KPI 卡收成一行数字条，点开才铺成 2×2。
+              四个数字一次扫完比上下两行各扫一遍快，而脚注（「平均每库 2 篇」这类衍生值）
+              本来就不是首屏要回答的问题；默认收起后首屏能多放 4 条知识库。
+            -->
+            <button
+              v-if="isPhone"
+              type="button"
+              class="flex w-full items-stretch rounded-xl border border-gray-200 bg-white px-1 py-2 shadow-sm transition-colors active:bg-gray-50"
+              :aria-expanded="mobileStatsOpen ? 'true' : 'false'"
+              :aria-label="mobileStatsOpen ? '收起数据概览' : '展开数据概览'"
+              @click="toggleMobileStats"
+            >
+              <span class="min-w-0 flex-1 border-l border-gray-100 px-1 text-center first:border-l-0">
+                <span class="block text-[15px] font-bold leading-tight text-gray-900 tabular-nums">{{ overviewStats.total }}</span>
+                <span class="block text-[10px] text-gray-400">知识库</span>
+              </span>
+              <span class="min-w-0 flex-1 border-l border-gray-100 px-1 text-center">
+                <span class="block text-[15px] font-bold leading-tight text-gray-900 tabular-nums">{{ overviewStats.totalDocs.toLocaleString() }}</span>
+                <span class="block text-[10px] text-gray-400">文档</span>
+              </span>
+              <span class="min-w-0 flex-1 border-l border-gray-100 px-1 text-center">
+                <span class="block text-[15px] font-bold leading-tight text-gray-900 tabular-nums">{{ overviewStats.totalChunks.toLocaleString() }}</span>
+                <span class="block text-[10px] text-gray-400">切片</span>
+              </span>
+              <span class="min-w-0 flex-1 border-l border-gray-100 px-1 text-center">
+                <span class="block text-[15px] font-bold leading-tight text-gray-900 tabular-nums">{{ overviewStats.referencedCount }}</span>
+                <span class="block text-[10px] text-gray-400">引用</span>
+              </span>
+              <span class="flex shrink-0 items-center pl-1 pr-0.5 text-gray-300">
+                <svg
+                  class="h-3.5 w-3.5 transition-transform"
+                  :class="{ 'rotate-180': mobileStatsOpen }"
+                  fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"
+                >
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
+                </svg>
+              </span>
+            </button>
+
+            <!--
+              手机端「需要关注」压成一行提到列表之上：它是首屏唯一「要动手」的信息，
+              压在 KPI 后面等于没提示。桌面端仍是右栏那张完整的三条卡片。
+            -->
+            <button
+              v-if="isPhone && overviewTodoSummary"
+              type="button"
+              class="mt-2 flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors active:opacity-80"
+              :class="overviewTodoSummary.danger ? 'border-red-200 bg-red-50 text-red-700' : 'border-amber-200 bg-amber-50 text-amber-800'"
+              @click="openFirstOf(overviewTodoSummary.list)"
+            >
+              <span
+                class="grid h-4 w-4 shrink-0 place-items-center rounded-full text-[10px] font-bold text-white"
+                :class="overviewTodoSummary.danger ? 'bg-red-500' : 'bg-amber-500'"
+                aria-hidden="true"
+              >!</span>
+              <span class="min-w-0 flex-1 truncate text-[11.5px] font-semibold">{{ overviewTodoSummary.text }}</span>
+              <span class="shrink-0 text-[10.5px] font-semibold opacity-70">查看 ›</span>
+            </button>
+
+            <!-- KPI 四卡：图标在左、指标在右，尺寸参照「我的资源」那种横排卡。
+                 手机端默认收起（由上面那条数字条代表），展开后才铺开。 -->
+            <div
+              v-if="!isPhone || mobileStatsOpen"
+              class="grid grid-cols-2 xl:grid-cols-4 gap-3"
+              :class="isPhone ? 'mt-2' : ''"
+            >
               <div class="rounded-xl border border-gray-200 bg-gradient-to-b from-gray-50/70 to-white p-3.5">
                 <div class="flex items-center gap-3">
                   <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
@@ -5593,7 +5828,8 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 
               <!-- 右：需要关注 + 引擎与配额 -->
               <div class="space-y-4">
-                <div class="rounded-xl border border-gray-200 p-3.5">
+                <!-- 手机端这张卡已压成一行提到列表之上（见 overviewTodoSummary），这里不再重复渲染第二份 -->
+                <div v-if="!isPhone" class="rounded-xl border border-gray-200 p-3.5">
                   <div class="flex items-center justify-between">
                     <h3 class="text-[13px] font-bold text-gray-900">需要关注</h3>
                     <span class="text-[11px] text-gray-400">共 {{ overviewTodoCount }} 项</span>

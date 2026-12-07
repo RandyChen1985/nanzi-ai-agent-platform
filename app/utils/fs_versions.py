@@ -46,6 +46,8 @@
 """
 from __future__ import annotations
 
+import errno
+import hashlib
 import logging
 import os
 import re
@@ -54,7 +56,12 @@ import tempfile
 from datetime import datetime
 from typing import Iterable, Optional
 
-from app.utils.fs_access import canonical_fs_path, get_team_root, is_team_fs_path
+from app.utils.fs_access import (
+    canonical_fs_path,
+    get_team_root,
+    is_team_fs_path,
+    truncate_filename_utf8,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +80,10 @@ _MAX_SAME_SECOND_VERSIONS = 1000
 
 #: 回滚时把目标版本快照到同目录临时文件的命名前缀（点开头，不会被列表看到）。
 _RESTORE_TMP_PREFIX = ".restore-"
+#: 备份写入完成前的同目录临时文件前缀（点开头且 .tmp 后缀，永不匹配历史版本正则）。
+_BACKUP_TMP_PREFIX = ".backup-"
+#: 回收站内暂存已删条目历史副本的隐藏子目录（随 purge / empty-trash 清理，restore 时带回）。
+TRASH_VERSIONS_ARCHIVE_DIR_NAME = ".versions_archive"
 
 
 class VersionsPathError(ValueError):
@@ -172,14 +183,34 @@ def _relative_parts(path: str, space_root: str) -> list[str]:
     return [part for part in relative.split(os.sep) if part not in ("", ".", "..")]
 
 
+#: 历史副本基名最大 UTF-8 字节数：预留 `.YYYYmmdd-HHMMSS-999`（20 字节）确保不超过 NAME_MAX=255。
+_MAX_VERSION_BASE_UTF8_BYTES = 230
+
+
+def _safe_version_basename(raw_base: str) -> str:
+    """长文件名（>230 UTF-8 字节）做确定性截断 + 短哈希，避免拼时间戳超 255 字节触发 ENAMETOOLONG。
+
+    短文件名原样返回，100% 兼容既有历史副本；生成 / 列举 / 清理 / 迁移全部共用此函数，口径永不漂移。
+    """
+    encoded = raw_base.encode("utf-8")
+    if len(encoded) <= _MAX_VERSION_BASE_UTF8_BYTES:
+        return raw_base
+    digest = hashlib.sha1(encoded).hexdigest()[:8]
+    return truncate_filename_utf8(
+        raw_base,
+        suffix=f"~{digest}",
+        max_bytes=_MAX_VERSION_BASE_UTF8_BYTES,
+    )
+
+
 def _version_target(versions_root: str, path: str, space_root: str, stamp: str) -> str:
     """`<versions>/<相对路径>.<时间戳>`。
 
     相对路径保留原有层级（`docs/a/b.md` → `.versions/docs/a/b.md.<stamp>`），
     人一眼能看出是哪个文件的历史，不必再拼一张映射表。
     """
-    parts = _relative_parts(path, space_root)
-    return os.path.join(versions_root, *parts) + f".{stamp}"
+    parent, basename = _version_dir_and_basename(versions_root, path, space_root)
+    return os.path.join(parent, f"{basename}.{stamp}")
 
 
 def _version_dir_and_basename(
@@ -188,7 +219,7 @@ def _version_dir_and_basename(
     """该文件的历史副本应落在哪个目录、文件名前缀是什么。"""
     parts = _relative_parts(path, space_root)
     base = os.path.join(versions_root, *parts)
-    return os.path.dirname(base), os.path.basename(base)
+    return os.path.dirname(base), _safe_version_basename(os.path.basename(base))
 
 
 def _list_version_names(parent: str, basename: str) -> list[str]:
@@ -294,54 +325,65 @@ def backup_team_file_before_overwrite(
     )
     os.makedirs(parent, mode=0o770, exist_ok=True)
 
-    # 同一秒内重复写同一个文件：加序号，绝不覆盖已有历史（否则连历史都会丢）。
-    #
-    # 序号必须**单调递增**，不能去「找第一个空位」：文件名里没有别的时间信息，
-    # 「新 → 旧」完全靠 `(stamp, 序号)` 排序。空位（序号小的那些）恰好是
-    # `_prune_versions` 刚从「旧的」那一头删掉的，复用它会得到一个「名字最旧、
-    # 内容最新」的副本——它会被下一次 pruner 优先删除，界面上也会被排到最后。
-    # 所以序号从「该时间戳下已有的最大序号 + 1」开始。
-    #
-    # 分配用 `O_CREAT|O_EXCL` 排他创建：`exists()` 探测 + 复制之间没有原子性，
-    # 两个并发覆盖同一文件的请求可能抢到同一个名字，后者会把前者刚写的历史覆盖掉
-    # （丢一份历史且不报错）。排他创建让冲突变成 `FileExistsError`，顺延下一个序号。
-    same_stamp_seqs = [
-        matched[1]
-        for matched in (
-            _match_version_name(basename, name)
-            for name in _safe_listdir(parent)
-        )
-        if matched is not None and matched[0] == stamp
-    ]
-    next_seq = (max(same_stamp_seqs) + 1) if same_stamp_seqs else 0
+    # 原子发布历史副本：先写完隐藏临时文件再通过 `os.link` 排他挂到最终名，
+    # 绝不在拷贝中途暴露 0 字节或半截的最终版本名（避免并发读到损坏的最新版）。
+    tmp_fd, tmp_path = tempfile.mkstemp(
+        dir=parent, prefix=_BACKUP_TMP_PREFIX, suffix=".tmp"
+    )
+    os.close(tmp_fd)
     target = ""
-    for seq in range(next_seq, _MAX_SAME_SECOND_VERSIONS):
-        candidate = base_target if seq == 0 else f"{base_target}-{seq}"
-        try:
-            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o660)
-        except FileExistsError:
-            continue
-        except OSError:
-            raise
-        os.close(fd)
-        target = candidate
-        break
-    if not target:
-        raise OSError("无法为该文件分配唯一的历史副本名")
-
     try:
-        # copyfile + copystat 而不是 copy2：目标文件已由上面的 O_EXCL 创建，
-        # copy2 会把它当作「已存在」直接覆盖写（这没问题，但拿不到排他性保证）。
-        # 这里保留 mtime（历史列表里能看到「这份是什么时候改成这样的」）。
-        shutil.copyfile(canonical, target)
-        shutil.copystat(canonical, target)
-    except OSError:
+        shutil.copyfile(canonical, tmp_path)
+        shutil.copystat(canonical, tmp_path)
         try:
-            if os.path.exists(target):
-                os.remove(target)
+            os.chmod(tmp_path, 0o660)
         except OSError:
             pass
-        raise
+
+        same_stamp_seqs = [
+            matched[1]
+            for matched in (
+                _match_version_name(basename, name)
+                for name in _safe_listdir(parent)
+            )
+            if matched is not None and matched[0] == stamp
+        ]
+        next_seq = (max(same_stamp_seqs) + 1) if same_stamp_seqs else 0
+        for seq in range(next_seq, _MAX_SAME_SECOND_VERSIONS):
+            candidate = base_target if seq == 0 else f"{base_target}-{seq}"
+            try:
+                os.link(tmp_path, candidate)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                # 极少数不支持硬链的文件系统：降级为 O_EXCL 占位 + 替换
+                if exc.errno not in (
+                    errno.EPERM,
+                    errno.EXDEV,
+                    getattr(errno, "EOPNOTSUPP", 95),
+                    getattr(errno, "ENOTSUP", 45),
+                ):
+                    raise
+                try:
+                    fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o660)
+                except FileExistsError:
+                    continue
+                os.close(fd)
+                os.replace(tmp_path, candidate)
+                tmp_path = ""
+                target = candidate
+                break
+            target = candidate
+            break
+        if not target:
+            raise OSError("无法为该文件分配唯一的历史副本名")
+    finally:
+        if tmp_path:
+            try:
+                if os.path.lexists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
 
     version_name = os.path.basename(target)
     guarded = {version_name}
@@ -393,7 +435,7 @@ def _version_entries(path: str) -> list[tuple[str, str, str]]:
     # 新 → 旧
     for name in reversed(_list_version_names(parent, basename)):
         full = os.path.join(parent, name)
-        if not os.path.isfile(full):
+        if os.path.islink(full) or not os.path.isfile(full):
             continue
         matched = _match_version_name(basename, name)
         if not matched:
@@ -525,3 +567,331 @@ def restore_file_version(path: str, version_id: str) -> dict[str, object]:
         "size": int(size),
         "backup_of_previous": os.path.basename(previous) if previous else None,
     }
+
+
+# --------------------------------------------------------------------------- #
+# 历史副本生命周期联动（重命名 / 移动 / 删除进回收站 / 还原 / 彻底清空）
+#
+# 历史副本按相对路径镜像存放在 `<space>/.versions/` 下。如果文件被删、移走或改名时
+# 不联动 `.versions`：
+# 1. 同目录有写权限的成员新建同名空文件就能直接预览/回滚已被彻底删除或移入机密目录
+#    的原文件历史正文（安全越权）；
+# 2. 正常重命名/移动后历史版本凭空消失，永久沦为磁盘孤儿垃圾。
+# --------------------------------------------------------------------------- #
+
+
+def _prune_empty_version_dirs(directory: str, stop_at: str) -> None:
+    """自底向上清理 `.versions` 下搬空后的中间目录，止步于 `stop_at`（不含）。"""
+    stop_real = canonical_fs_path(stop_at)
+    current = canonical_fs_path(directory)
+    while current and current != stop_real and current.startswith(stop_real + os.sep):
+        try:
+            os.rmdir(current)
+        except OSError:
+            break
+        current = os.path.dirname(current)
+
+
+def _rollback_moved(moved: list[tuple[str, str]], *, what: str) -> None:
+    """把已搬走的副本按相反顺序搬回去（失败只记日志，绝不掩盖原始异常）。
+
+    `relocate_team_versions` / `archive_versions_for_trash` 中途失败时，若只是裸抛，
+    调用方拿不到「已经搬走了哪些」，于是只搬回条目本身 —— 历史副本留在新路径，
+    `.versions` 进入「一半在新名」的分裂态（review P1 复核）。
+    """
+    for dst, src in reversed(moved):
+        try:
+            if os.path.lexists(dst) and not os.path.lexists(src):
+                os.makedirs(os.path.dirname(src), mode=0o770, exist_ok=True)
+                shutil.move(dst, src)
+        except OSError:
+            logger.warning("[versions] %s 回滚失败，请人工核对: %s -> %s", what, dst, src, exc_info=True)
+
+
+def _merge_move_tree(src_dir: str, dst_dir: str) -> list[tuple[str, str]]:
+    """将 `src_dir` 搬到 `dst_dir`（若 `dst_dir` 已存在则逐文件安全合并），返回 `(dst, src)` 列表。"""
+    moved: list[tuple[str, str]] = []
+    if not os.path.isdir(src_dir):
+        return moved
+    if not os.path.lexists(dst_dir):
+        os.makedirs(os.path.dirname(dst_dir), mode=0o770, exist_ok=True)
+        shutil.move(src_dir, dst_dir)
+        moved.append((dst_dir, src_dir))
+        return moved
+    try:
+        for walk_root, dirs, files in os.walk(src_dir, followlinks=False):
+            rel = os.path.relpath(walk_root, src_dir)
+            target_root = dst_dir if rel == "." else os.path.join(dst_dir, rel)
+            os.makedirs(target_root, mode=0o770, exist_ok=True)
+            for fname in files:
+                sfile = os.path.join(walk_root, fname)
+                if os.path.islink(sfile):
+                    continue
+                dfile = os.path.join(target_root, fname)
+                if os.path.lexists(dfile):
+                    # 极少数目标历史已重名：必须传纯文件名 fname 保持原时间戳并递增序号，
+                    # 绝不传绝对路径 dfile（否则无法匹配正则导致篡改 stamp 或产生隐形垃圾）。
+                    owner_base = fname.rsplit(".", 1)[0] if "." in fname else fname
+                    allocated = _alloc_conflict_free_version_name(
+                        target_root, owner_base, fname
+                    )
+                    if not allocated:
+                        raise OSError(f"无法为冲突历史副本分配新名称: {fname}")
+                    dfile = allocated
+                shutil.move(sfile, dfile)
+                moved.append((dfile, sfile))
+    except OSError:
+        _rollback_moved(moved, what="历史副本合并")
+        raise
+    shutil.rmtree(src_dir, ignore_errors=True)
+    return moved
+
+def relocate_team_versions(
+    old_path: str,
+    new_path: str,
+    *,
+    is_dir: bool,
+) -> list[tuple[str, str]]:
+    """同空间重命名或移动团队文件/目录后，同步迁移 `.versions` 下的历史副本。
+
+    返回 `[(新路径, 旧路径)]`，供数据库事务失败回滚时反向还原。
+    """
+    old_space = _space_root_for(old_path)
+    new_space = _space_root_for(new_path)
+    if not old_space or not new_space or canonical_fs_path(old_space) != canonical_fs_path(new_space):
+        return []
+    versions_root = os.path.join(old_space, TEAM_VERSIONS_DIR_NAME)
+    if not os.path.isdir(versions_root):
+        return []
+
+    old_parts = _relative_parts(old_path, old_space)
+    new_parts = _relative_parts(new_path, new_space)
+    if not old_parts or not new_parts:
+        return []
+
+    moved: list[tuple[str, str]] = []
+    if is_dir:
+        src_dir = os.path.join(versions_root, *old_parts)
+        dst_dir = os.path.join(versions_root, *new_parts)
+        if os.path.isdir(src_dir) and canonical_fs_path(src_dir) != canonical_fs_path(dst_dir):
+            moved.extend(_merge_move_tree(src_dir, dst_dir))
+            _prune_empty_version_dirs(os.path.dirname(src_dir), versions_root)
+        return moved
+
+    old_parent, old_base = _version_dir_and_basename(versions_root, old_path, old_space)
+    new_parent, new_base = _version_dir_and_basename(versions_root, new_path, new_space)
+    if not os.path.isdir(old_parent):
+        return []
+    names = _list_version_names(old_parent, old_base)
+    if not names:
+        return []
+    os.makedirs(new_parent, mode=0o770, exist_ok=True)
+    for name in names:
+        src_file = os.path.join(old_parent, name)
+        if os.path.islink(src_file) or not os.path.isfile(src_file):
+            continue
+        suffix = name[len(old_base):]
+        target_name = f"{new_base}{suffix}"
+        dst_file = os.path.join(new_parent, target_name)
+        if os.path.lexists(dst_file):
+            # 防止目标位置已有旧残留撞名：传纯文件名 target_name 保留原 stamp 递增序号，
+            # 分配失败必须抛错触发回滚，绝不静默覆盖目标已有历史副本。
+            allocated = _alloc_conflict_free_version_name(
+                new_parent, new_base, target_name
+            )
+            if not allocated:
+                _rollback_moved(moved, what="历史副本迁移")
+                raise OSError(f"无法为冲突历史副本分配新名称: {target_name}")
+            dst_file = allocated
+        try:
+            shutil.move(src_file, dst_file)
+        except OSError:
+            _rollback_moved(moved, what="历史副本迁移")
+            raise
+        moved.append((dst_file, src_file))
+    _prune_empty_version_dirs(old_parent, versions_root)
+    return moved
+
+
+def rollback_relocated_versions(moved: list[tuple[str, str]]) -> None:
+    """将 `relocate_team_versions` 搬移的历史副本逆序回退。"""
+    for dst, src in reversed(moved):
+        try:
+            if not os.path.lexists(dst):
+                continue
+            os.makedirs(os.path.dirname(src), mode=0o770, exist_ok=True)
+            shutil.move(dst, src)
+        except OSError:
+            logger.warning("[fs_versions] 回退历史版本失败: %s -> %s", dst, src, exc_info=True)
+
+
+def archive_versions_for_trash(
+    source_path: str,
+    trash_dir: str,
+    trashed_name: str,
+    *,
+    is_dir: bool,
+) -> Optional[str]:
+    """删除团队文件/目录移入回收站时，把对应的 `.versions` 历史副本一并隔离到回收站归档区。
+
+    隔离后原路径在 `.versions` 下不再有任何副本：即便有写权限的成员立刻新建同名空文件，
+    也绝不会继承/读取到被删除文件的历史正文；所有者还原条目时由 `restore_versions_from_trash`
+    再把副本完整带回。
+    """
+    space_root = _space_root_for(source_path)
+    if not space_root:
+        return None
+    versions_root = os.path.join(space_root, TEAM_VERSIONS_DIR_NAME)
+    if not os.path.isdir(versions_root):
+        return None
+
+    archive_root = os.path.join(trash_dir, TRASH_VERSIONS_ARCHIVE_DIR_NAME)
+    slot_dir = os.path.join(archive_root, trashed_name)
+
+    if is_dir:
+        parts = _relative_parts(source_path, space_root)
+        if not parts:
+            return None
+        src_dir = os.path.join(versions_root, *parts)
+        if not os.path.isdir(src_dir):
+            return None
+        os.makedirs(archive_root, mode=0o770, exist_ok=True)
+        shutil.move(src_dir, slot_dir)
+        _prune_empty_version_dirs(os.path.dirname(src_dir), versions_root)
+        return slot_dir
+
+    old_parent, old_base = _version_dir_and_basename(versions_root, source_path, space_root)
+    if not os.path.isdir(old_parent):
+        return None
+    names = _list_version_names(old_parent, old_base)
+    if not names:
+        return None
+    os.makedirs(slot_dir, mode=0o770, exist_ok=True)
+    archived: list[tuple[str, str]] = []
+    for name in names:
+        src_file = os.path.join(old_parent, name)
+        if os.path.islink(src_file) or not os.path.isfile(src_file):
+            continue
+        dst_file = os.path.join(slot_dir, name)
+        try:
+            shutil.move(src_file, dst_file)
+        except OSError:
+            # 归档失败必须把已挪走的搬回 `.versions`：否则历史一半在回收站、
+            # 一半在原处，还原时只能拼回一部分（review P1 复核）。
+            _rollback_moved(archived, what="历史副本归档")
+            raise
+        archived.append((dst_file, src_file))
+    moved_any = bool(archived)
+    _prune_empty_version_dirs(old_parent, versions_root)
+    if not moved_any:
+        shutil.rmtree(slot_dir, ignore_errors=True)
+        return None
+    return slot_dir
+
+
+def _alloc_conflict_free_version_name(
+    parent: str, base: str, target_name: str
+) -> Optional[str]:
+    """为已存在的 `target_name` 分配一个**仍能被识别**的历史名。
+
+    历史副本名必须是 `<base>.<stamp>[-seq]`（`_VERSION_SUFFIX_RE`）：只保留文件却换成
+    `.restoredN` 这类后缀，`_match_version_name` 认不出，`list_file_versions()` 不展示、
+    pruner 也不清理，界面上等于历史丢了。所以撞名时保留原 stamp、递增序号。
+    """
+    prefix = base + "."
+    suffix = target_name[len(prefix):] if target_name.startswith(prefix) else ""
+    matched = _VERSION_SUFFIX_RE.match(suffix)
+    if matched:
+        stamp = matched.group("stamp")
+        start = int(matched.group("seq") or 0) + 1
+    else:  # pragma: no cover - 归档名理论上一定匹配，兜底用当前时间戳
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        start = 1
+    for seq in range(start, start + _MAX_SAME_SECOND_VERSIONS):
+        candidate = os.path.join(parent, f"{base}.{stamp}-{seq}")
+        if not os.path.lexists(candidate):
+            return candidate
+    return None
+
+
+def restore_versions_from_trash(
+    trash_dir: str,
+    trashed_name: str,
+    restored_path: str,
+    *,
+    is_dir: bool,
+    original_name: Optional[str] = None,
+) -> bool:
+    """从回收站还原团队条目时，将暂存的历史副本恢复到新落点对应的 `.versions` 路径。
+
+    返回是否实际回迁了历史副本，供调用方在后续授权恢复失败时决定是否重新隔离回回收站。
+    """
+    slot_dir = os.path.join(trash_dir, TRASH_VERSIONS_ARCHIVE_DIR_NAME, trashed_name)
+    if not os.path.isdir(slot_dir):
+        return False
+    space_root = _space_root_for(restored_path)
+    if not space_root:
+        return False
+    versions_root = os.path.join(space_root, TEAM_VERSIONS_DIR_NAME)
+    os.makedirs(versions_root, mode=0o770, exist_ok=True)
+
+    if is_dir:
+        parts = _relative_parts(restored_path, space_root)
+        if not parts:
+            return False
+        has_entries = any(bool(files or dirs) for _, dirs, files in os.walk(slot_dir))
+        dst_dir = os.path.join(versions_root, *parts)
+        _merge_move_tree(slot_dir, dst_dir)
+        return has_entries
+
+    new_parent, new_base = _version_dir_and_basename(versions_root, restored_path, space_root)
+    os.makedirs(new_parent, mode=0o770, exist_ok=True)
+    # 归档目录里的历史文件名同样经过 _safe_version_basename 截断，必须同口径匹配。
+    old_base = _safe_version_basename(original_name) if original_name else new_base
+    restored_any = False
+    for name in _safe_listdir(slot_dir):
+        src_file = os.path.join(slot_dir, name)
+        if os.path.islink(src_file) or not os.path.isfile(src_file):
+            continue
+        matched = _match_version_name(old_base, name)
+        if matched is not None:
+            suffix = name[len(old_base):]
+            target_name = f"{new_base}{suffix}"
+        else:
+            # 若原名与归档前缀不完全匹配，尝试剥除旧前缀按正则后缀保留
+            dot_idx = name.rfind(".")
+            if dot_idx > 0 and _VERSION_SUFFIX_RE.match(name[dot_idx + 1:]):
+                target_name = f"{new_base}{name[dot_idx:]}"
+            else:
+                target_name = name
+        dst_file = os.path.join(new_parent, target_name)
+        if os.path.lexists(dst_file):
+            dst_file = _alloc_conflict_free_version_name(new_parent, new_base, target_name) or ""
+            if not dst_file:
+                logger.warning(
+                    "[versions] 历史副本撞名且无法分配新名，保留在回收站: %s", target_name
+                )
+                continue
+        shutil.move(src_file, dst_file)
+        restored_any = True
+    # 只删**空**目录：还有没搬走的副本时（上面 continue 的分支）必须留着，
+    # 否则等于把它们删了却没有任何提示。
+    try:
+        if not os.listdir(slot_dir):
+            os.rmdir(slot_dir)
+    except OSError:
+        pass
+    return restored_any
+
+
+def purge_archived_versions(trash_dir: str, trashed_name: Optional[str] = None) -> None:
+    """彻底删除单条回收项或清空回收站时，同步销毁暂存的 `.versions` 历史副本。"""
+    archive_root = os.path.join(trash_dir, TRASH_VERSIONS_ARCHIVE_DIR_NAME)
+    if not os.path.isdir(archive_root):
+        return
+    if trashed_name is None:
+        shutil.rmtree(archive_root, ignore_errors=True)
+        return
+    slot_dir = os.path.join(archive_root, trashed_name)
+    if os.path.lexists(slot_dir):
+        shutil.rmtree(slot_dir, ignore_errors=True)

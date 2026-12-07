@@ -51,10 +51,11 @@ def test_row_actions_forward_history_event():
 
 def test_drawer_loads_previews_and_restores():
     drawer = _read(DRAWER)
-    # 三个动作都接上真实 API
-    assert "listFileVersions(props.filePath)" in drawer
-    assert "previewFileVersion(props.filePath, version.version_id)" in drawer
-    assert "restoreFileVersion(props.filePath, version.version_id)" in drawer
+    # 三个动作都接上真实 API（异步/确认前先局部冻结 targetPath 防快速切换文件错位）
+    assert "const targetPath = props.filePath" in drawer
+    assert "listFileVersions(targetPath)" in drawer
+    assert "previewFileVersion(targetPath, version.version_id)" in drawer
+    assert "restoreFileVersion(targetPath, version.version_id)" in drawer
     # 预览按需加载，不预拉全部版本
     assert "togglePreview" in drawer
     # 二进制版本不能硬塞进 <pre>（会显示乱码）

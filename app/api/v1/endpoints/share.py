@@ -28,8 +28,13 @@ logger = logging.getLogger(__name__)
 
 public_router = APIRouter()
 
-#: 访客页面一律不收录：分享链接是「有链接就能看」，被搜索引擎抓到等于公开
-NOINDEX_HEADERS = {"X-Robots-Tag": "noindex, nofollow"}
+#: 访客页面统一安全响应头：防收录、防缓存敏感正文/令牌、防 MIME 嗅探、防 Referer 泄露分享链接
+NOINDEX_HEADERS = {
+    "X-Robots-Tag": "noindex, nofollow",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 #: 失效对外的统一措辞（不存在 / 已作废 / 已过期不再区分）
 GONE_DETAIL = "链接不存在或已失效"

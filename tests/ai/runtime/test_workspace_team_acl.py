@@ -311,3 +311,29 @@ async def test_fs_acl_refresh_throttled_by_ttl(tmp_path, monkeypatch):
     )
     await tool_without_snapshot._refresh_fs_acl()
     assert len(calls) == 2
+
+
+async def test_subdirectory_member_glob_and_grep_from_space_root(team_file, tmp_path):
+    """子目录授权成员在团队空间根调用 Glob/Grep 必须命中授权子树，且不泄露根文件与兄弟目录。"""
+    space_dir = os.path.join(get_team_root(), GRANTED_SLUG)
+    allowed_file = team_file(os.path.join(GRANTED_SLUG, "a", "b", "docs", "ok.txt"), "TOKEN-SUB-123")
+    root_file = team_file(os.path.join(GRANTED_SLUG, "root-secret.txt"), "TOKEN-SUB-123")
+    sibling_file = team_file(os.path.join(GRANTED_SLUG, "sibling", "sib-secret.txt"), "TOKEN-SUB-123")
+
+    member = _user_granted({"a/b/docs": "read"}, slug=GRANTED_SLUG)
+
+    glob_tool = ws._WorkspaceFileAccessNativeTool(
+        _NoNativeGlob(), user_info=member, workspace_root=str(tmp_path)
+    )
+    glob_text = ws._tool_result_text(await glob_tool(pattern="**/*.txt", path=space_dir))
+    assert allowed_file in glob_text
+    assert root_file not in glob_text
+    assert sibling_file not in glob_text
+
+    grep_tool = ws._WorkspaceFileAccessNativeTool(
+        _NoNativeGrep(), user_info=member, workspace_root=str(tmp_path)
+    )
+    grep_text = ws._tool_result_text(await grep_tool(pattern="TOKEN-SUB-123", path=space_dir))
+    assert allowed_file in grep_text
+    assert root_file not in grep_text
+    assert sibling_file not in grep_text

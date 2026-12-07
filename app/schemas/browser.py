@@ -51,6 +51,14 @@ class BrowserSessionResponse(BaseModel):
     last_seen_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
+    # 空闲计时（来自进程内 _handles.last_active_at，与空闲回收同源）。
+    # 拿不到计时（会话在本进程之外 / 多副本 / 已被清理）时全为 None，前端据此退回「只报阈值」。
+    idle_seconds: Optional[int] = None
+    idle_seconds_left: Optional[int] = None
+    effective_idle_seconds: Optional[int] = None
+    idle_multiplier: float = 1.0
+    busy: bool = False
+    last_used_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -485,6 +485,16 @@ STEALTH_INIT_SCRIPT = """
 """
 
 
+def _wall_clock_from_idle_seconds(idle_seconds: float):
+    """按已空闲秒数反推「最后活动」的墙钟时间（UTC）。
+
+    monotonic 时间只在本进程内有意义，直接透出会得到 1970 年附近的时间戳。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    return datetime.now(timezone.utc) - timedelta(seconds=max(0.0, float(idle_seconds)))
+
+
 @dataclass
 class _BrowserHandle:
     context: Any
@@ -1065,6 +1075,59 @@ class BrowserWorker:
             return handle
         except KeyError as exc:
             raise RuntimeError(f"浏览器会话不存在或已关闭：{session_id}") from exc
+
+    async def idle_snapshot(
+        self,
+        session_id: str,
+        *,
+        idle_seconds: float = DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
+        busy: bool = False,
+    ) -> dict[str, Any]:
+        """会话空闲快照：判据与 ``clean_idle_sessions`` 完全一致（``last_active_at``）。
+
+        为什么在这里算而不是在 DB 里：空闲时间来自进程内的 ``_handles``，DB 只有
+        ``updated_at``（每次写操作才动），把它当空闲计时会得出「刚打开就已空闲 3 天」。
+        ``last_used_at`` 用已空闲秒数反推墙钟时间，``last_active_at`` 本身是 monotonic，
+        不能跨进程/跨请求解释。
+        """
+        try:
+            now = asyncio.get_running_loop().time()
+        except RuntimeError:
+            now = 0.0
+        handle = self._handles.get(session_id)
+        last_used = handle.last_active_at if handle is not None else 0.0
+        deadline = max(0.0, float(idle_seconds or 0))
+        snapshot: dict[str, Any] = {
+            "idle_seconds": None,
+            "idle_seconds_left": None,
+            "effective_idle_seconds": int(deadline),
+            "idle_multiplier": 1.0,
+            "busy": bool(busy),
+            "last_used_at": None,
+        }
+        if last_used <= 0 or now <= 0:
+            return snapshot
+        idle = max(0.0, now - last_used)
+        snapshot.update(
+            {
+                "idle_seconds": int(idle),
+                "idle_seconds_left": max(0, int(deadline - idle)),
+                "last_used_at": _wall_clock_from_idle_seconds(idle),
+            }
+        )
+        return snapshot
+
+    async def touch_session(self, session_id: str) -> dict[str, Any]:
+        """把 `last_active_at` 推到此刻（供面板「保持活跃」）。
+
+        只刷新计时：不导航、不截图、不执行任何页面动作。会话不在本进程（多副本 / 已被
+        清理）时返回 ``touched: False``，由上层给「无需续期」的提示而不是报错。
+        """
+        handle = self._handles.get(session_id)
+        if handle is None:
+            return {"touched": False, "reason": "session_not_running"}
+        handle.touch()
+        return {"touched": True, "reason": "refreshed"}
 
     async def clean_idle_sessions(self, max_idle_seconds: float = DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS) -> list[str]:
         """清理超过指定闲置时间的 Chromium 会话，释放内存与无用进程。"""

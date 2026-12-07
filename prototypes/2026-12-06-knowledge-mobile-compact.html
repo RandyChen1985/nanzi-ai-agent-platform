@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>知识库管理 · 移动端首屏瘦身（头部三块合一 + 统计压缩）</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --muted: #f3f4f6;
+    --subtle: #f9fafb;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --primary: #1677ff;
+    --primary-dark: #0958d9;
+    --primary-soft: rgba(22, 119, 255, .08);
+    --primary-border: rgba(22, 119, 255, .28);
+    --sky: #0284c7;
+    --sky-bg: #f0f9ff;
+    --sky-border: #bae6fd;
+    --amber: #b45309;
+    --amber-bg: #fffbeb;
+    --amber-border: #fde68a;
+    --emerald: #047857;
+    --emerald-bg: #ecfdf5;
+    --emerald-border: #a7f3d0;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --radius: 12px;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .06);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, .08);
+    --shadow-lg: 0 20px 48px rgba(15, 23, 42, .18);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 22px 24px 90px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; margin: 0; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.sky { color: var(--sky); background: var(--sky-bg); border-color: var(--sky-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  /* 现状问题 */
+  .problems { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-top: 12px; }
+  .problem { background: var(--danger-bg); border: 1px solid var(--danger-border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: #7f1d1d; }
+  .problem > b:first-child { display: block; margin-bottom: 3px; }
+  .problem .n { color: #b91c1c; font-weight: 800; }
+  .problem .path { margin-top: 5px; color: #991b1b; opacity: .85; font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .num-table { margin-top: 14px; border-collapse: collapse; font-size: 12.5px; width: 100%; }
+  .num-table th, .num-table td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; }
+  .num-table th { background: var(--subtle); color: var(--text-3); font-weight: 700; font-size: 11.5px; }
+  .num-table td b { color: var(--danger); }
+
+  /* 方案切换 */
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; font-family: inherit; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  /* 手机框 */
+  .devices { display: flex; gap: 26px; flex-wrap: wrap; align-items: flex-start; }
+  .device { flex: 0 0 auto; }
+  .device .cap { margin-top: 8px; font-size: 12px; color: var(--text-3); max-width: 380px; }
+  .device .cap b { color: var(--text-2); }
+  .phone {
+    width: 378px; height: 742px; border-radius: 28px; border: 9px solid #0b0f19;
+    background: #fff; overflow: hidden; display: flex; flex-direction: column;
+    box-shadow: 0 24px 60px -30px rgba(15, 23, 42, .55); position: relative;
+  }
+  .statusbar { height: 22px; flex: 0 0 22px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font-size: 10.5px; font-weight: 600; color: #0f172a; background: #fff; }
+  .statusbar .r { letter-spacing: 1px; }
+  .body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: #f3f5f9; position: relative; overflow: hidden; }
+
+  /* Dashboard 移动端顶栏（现状与三方案都不改它） */
+  .dashbar { flex: 0 0 44px; height: 44px; background: #fff; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 6px; padding: 0 10px; }
+  .dashbar .ham { font-size: 15px; color: var(--text-2); width: 22px; text-align: center; }
+  .dashbar .home { font-size: 13px; color: var(--text-3); }
+  .dashbar h1 { font-size: 13.5px; font-weight: 700; margin: 0; letter-spacing: 0; color: var(--text); }
+
+  .scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 10px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .scroll::-webkit-scrollbar { width: 0; }
+
+  /* ---------- 现状还原 ---------- */
+  .now-hero {
+    position: relative; background: #fff; border: 1px solid rgba(229,231,235,.9); border-radius: 16px;
+    box-shadow: var(--shadow-sm); padding: 10px 11px; display: flex; align-items: center; gap: 8px; overflow: hidden;
+    background-image: radial-gradient(120% 90% at 88% 0%, rgba(22,119,255,.13), transparent 60%);
+  }
+  .now-hero .silh { position: absolute; left: 0; right: 0; bottom: 0; height: 26px; opacity: .11; display: flex; align-items: flex-end; gap: 3px; padding: 0 6px; }
+  .now-hero .silh i { background: #1677ff; border-radius: 1px 1px 0 0; flex: 0 0 auto; }
+  .now-hero .t { position: relative; z-index: 1; font-size: 17px; font-weight: 800; letter-spacing: -.2px; display: flex; align-items: center; gap: 7px; }
+  .now-hero .dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; display: inline-block; }
+  .now-hero .acts { margin-left: auto; display: flex; gap: 7px; position: relative; z-index: 1; }
+  .ibtn { width: 36px; height: 36px; border-radius: 11px; border: 1px solid var(--border); background: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; color: var(--text-2); flex: 0 0 auto; cursor: pointer; }
+  .ibtn.pri { background: var(--primary); border-color: var(--primary); color: #fff; font-size: 17px; font-weight: 700; }
+
+  .now-switch { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 9px 11px; display: flex; align-items: center; gap: 9px; box-shadow: var(--shadow-sm); cursor: pointer; }
+  .now-switch .ic { width: 32px; height: 32px; border-radius: 9px; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 14px; flex: 0 0 auto; }
+  .now-switch .nm { font-size: 13px; font-weight: 700; }
+  .now-switch .sub { font-size: 11px; color: #9ca3af; }
+  .now-switch .cv { margin-left: auto; color: #9ca3af; font-size: 12px; }
+
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-sm); }
+  .now-ovhead { padding: 12px 12px 10px; border-bottom: 1px solid #f1f3f6; }
+  .now-ovhead h2 { font-size: 16px; font-weight: 800; margin: 0; }
+  .now-ovhead .meta { font-size: 11.5px; color: var(--text-3); margin-top: 5px; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .now-ovhead .meta .s { color: #d1d5db; }
+  .now-ovhead .btns { display: flex; gap: 7px; margin-top: 9px; }
+  .btn { border-radius: 8px; padding: 5px 10px; font-size: 11.5px; font-weight: 700; border: 1px solid var(--border); background: #fff; color: var(--text-2); cursor: pointer; font-family: inherit; }
+  .btn.pri { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.ghost { background: #fff; }
+
+  .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 12px 12px; }
+  .kpi { border: 1px solid var(--border); border-radius: 11px; background: linear-gradient(to bottom, #fafbfd, #fff); padding: 9px; }
+  .kpi .top { display: flex; align-items: center; gap: 8px; }
+  .kpi .ic { width: 30px; height: 30px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 13px; flex: 0 0 auto; }
+  .kpi .ic.blue { background: var(--primary-soft); color: var(--primary); }
+  .kpi .ic.green { background: var(--emerald-bg); color: var(--emerald); }
+  .kpi .ic.line { background: rgba(22,119,255,.05); color: var(--primary); }
+  .kpi .ic.amber { background: var(--amber-bg); color: var(--amber); }
+  .kpi .top > span:last-child { display: flex; flex-direction: column; min-width: 0; }
+  .kpi .lb { font-size: 11px; color: var(--text-3); line-height: 1.3; }
+  .kpi .vl { font-size: 19px; font-weight: 800; line-height: 1.1; letter-spacing: -.4px; }
+  .kpi .ft { margin-top: 6px; border-top: 1px dashed #f1f3f6; padding-top: 5px; font-size: 10.5px; color: #9ca3af; }
+
+  .sec { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 10px 11px; }
+  .sec .hd { display: flex; align-items: center; justify-content: space-between; }
+  .sec .hd h3 { font-size: 12.5px; font-weight: 800; margin: 0; }
+  .sec .hd span { font-size: 10.5px; color: #9ca3af; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 7px 4px; border-radius: 9px; }
+  .row + .row { border-top: 1px solid #f5f6f8; }
+  .row .mid { min-width: 0; flex: 1 1 auto; }
+  .row .nm { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .row .nm i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .sub { font-size: 10.5px; color: #9ca3af; margin-top: 1px; }
+  .row .tm { font-size: 10.5px; color: var(--text-3); flex: 0 0 auto; }
+  .row .cv { color: #cbd5e1; font-size: 11px; flex: 0 0 auto; }
+
+  /* ---------- 方案 A/B/C 共用 ---------- */
+  .toolbar {
+    background: #fff; border: 1px solid var(--border); border-radius: 13px; box-shadow: var(--shadow-sm);
+    padding: 7px 9px; display: flex; align-items: center; gap: 8px;
+  }
+  .toolbar .who { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; background: none; border: 0; padding: 2px; cursor: pointer; text-align: left; font-family: inherit; }
+  .toolbar .who .ic { width: 28px; height: 28px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 13px; flex: 0 0 auto; }
+  .toolbar .who .tx { min-width: 0; }
+  .toolbar .who .nm { font-size: 13px; font-weight: 800; display: flex; align-items: center; gap: 3px; }
+  .toolbar .who .nm .cv { font-size: 9px; color: var(--text-3); }
+  .toolbar .who .sub { font-size: 10px; color: #9ca3af; letter-spacing: .1px; }
+  .toolbar .acts { display: flex; gap: 6px; flex: 0 0 auto; }
+  .toolbar .ibtn { width: 32px; height: 32px; border-radius: 9px; font-size: 13px; }
+
+  /* 统计条（方案 B） */
+  .stat-strip { width: 100%; background: #fff; border: 1px solid var(--border); border-radius: 13px; box-shadow: var(--shadow-sm); display: flex; align-items: stretch; padding: 7px 4px; cursor: pointer; font-family: inherit; }
+  .stat-strip .cell { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; text-align: center; border-left: 1px solid #f1f3f6; padding: 0 2px; }
+  .stat-strip .cell:first-child { border-left: 0; }
+  .stat-strip .v { font-size: 15px; font-weight: 800; letter-spacing: -.3px; line-height: 1.2; }
+  .stat-strip .k { font-size: 9.5px; color: var(--text-3); letter-spacing: .2px; }
+  .stat-strip .hint { flex: 0 0 auto; display: flex; align-items: center; padding: 0 6px 0 2px; color: #cbd5e1; font-size: 9px; }
+
+  .attn { display: flex; align-items: center; gap: 6px; background: var(--danger-bg); border: 1px solid var(--danger-border); border-radius: 10px; padding: 6px 9px; font-size: 11.5px; color: #991b1b; font-weight: 600; }
+  .attn.warn { background: var(--amber-bg); border-color: var(--amber-border); color: #92400e; }
+  .attn .grow { flex: 1 1 auto; min-width: 0; }
+  .attn .go { font-size: 10px; font-weight: 700; opacity: .8; flex: 0 0 auto; }
+
+  .dist { margin-top: 7px; display: flex; flex-direction: column; gap: 7px; }
+  .dist .line { display: flex; align-items: center; gap: 7px; }
+  .dist .lb { font-size: 10.5px; color: var(--text-3); width: 56px; flex: 0 0 auto; }
+  .dist .track { flex: 1 1 auto; min-width: 0; display: flex; height: 6px; border-radius: 999px; background: #f1f3f6; overflow: hidden; }
+  .dist .track i { display: block; height: 100%; border-radius: 999px; }
+  .dist .val { font-size: 10px; color: var(--text-3); width: 46px; text-align: right; flex: 0 0 auto; }
+
+  /* 方案 C 的库卡片 */
+  .lib-card { background: #fff; border: 1px solid var(--border); border-radius: 13px; box-shadow: var(--shadow-sm); padding: 9px 10px; display: flex; gap: 9px; align-items: flex-start; cursor: pointer; }
+  .lib-card.on { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft); }
+  .lib-card .ic { width: 30px; height: 30px; border-radius: 9px; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 13px; flex: 0 0 auto; }
+  .lib-card .mid { flex: 1 1 auto; min-width: 0; }
+  .lib-card .nm { font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .lib-card .nm i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lib-card .meta { font-size: 10.5px; color: #9ca3af; margin-top: 2px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .lib-card .meta b { color: var(--text-2); font-weight: 700; }
+  .lib-card .more { color: #cbd5e1; font-size: 13px; flex: 0 0 auto; letter-spacing: -1px; }
+
+  /* sheet */
+  .sheet-wrap { position: absolute; inset: 0; background: rgba(15,23,42,.45); display: none; align-items: flex-end; z-index: 20; }
+  .sheet-wrap.open { display: flex; }
+  .sheet { width: 100%; background: #fff; border-radius: 18px 18px 0 0; padding: 6px 12px 14px; box-shadow: var(--shadow-lg); max-height: 84%; display: flex; flex-direction: column; }
+  .sheet .grip { width: 36px; height: 4px; border-radius: 999px; background: #cbd5e1; margin: 2px auto 8px; }
+  .sheet .hd { display: flex; align-items: center; justify-content: space-between; padding-bottom: 8px; border-bottom: 1px solid #f1f3f6; }
+  .sheet .hd .t { font-size: 13px; font-weight: 800; }
+  .sheet .hd .x { font-size: 11.5px; color: var(--text-3); background: var(--muted); border-radius: 7px; padding: 3px 9px; font-weight: 700; border: 0; cursor: pointer; font-family: inherit; }
+  .sheet .bd { padding-top: 9px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+  .sheet .quick { display: flex; gap: 5px; flex-wrap: wrap; padding-bottom: 4px; }
+  .sheet .qq { border: 1px solid var(--border); background: #fff; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; color: var(--text-2); cursor: pointer; font-family: inherit; }
+  .sheet .qq.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .sheet .opt { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-radius: 9px; cursor: pointer; }
+  .sheet .opt.on { background: var(--primary-soft); }
+  .sheet .opt .ic { width: 26px; height: 26px; border-radius: 7px; background: var(--muted); color: var(--text-2); display: flex; align-items: center; justify-content: center; font-size: 12px; flex: 0 0 auto; }
+  .sheet .opt .nm { font-size: 12px; font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sheet .opt .mt { font-size: 10px; color: #9ca3af; flex: 0 0 auto; }
+
+  /* 库内文档（方案 C 点进去） */
+  .doc-head { background: #fff; border: 1px solid var(--border); border-radius: 13px; padding: 9px 10px; box-shadow: var(--shadow-sm); }
+  .doc-head .l1 { display: flex; align-items: center; gap: 6px; }
+  .doc-head .back { border: 0; background: var(--muted); border-radius: 8px; width: 26px; height: 26px; font-size: 12px; color: var(--text-2); cursor: pointer; font-family: inherit; }
+  .doc-head .nm { font-size: 13px; font-weight: 800; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doc-head .meta { font-size: 10.5px; color: #9ca3af; margin-top: 4px; padding-left: 32px; }
+
+  /* 说明区 */
+  .note { background: var(--amber-bg); border: 1px solid var(--amber-border); border-radius: 10px; padding: 9px 11px; font-size: 12px; color: #78350f; margin-top: 14px; }
+  .note b { color: #78350f; }
+  .pros { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 780px; }
+  .pros > div { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; }
+  .pros h4 { margin: 0 0 5px; font-size: 12.5px; }
+  .pros ul { margin: 0; padding-left: 16px; color: var(--text-2); }
+  .pros li { margin-bottom: 3px; }
+  .pros .good h4 { color: var(--emerald); }
+  .pros .bad h4 { color: var(--danger); }
+  .side { display: flex; flex-direction: column; gap: 10px; max-width: 420px; }
+  .side .item { background: #fff; border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); box-shadow: var(--shadow-sm); }
+  .side .item b { display: block; color: var(--text); margin-bottom: 3px; font-size: 12.5px; }
+  .side .item .tag { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; background: var(--muted); border-radius: 4px; padding: 0 4px; }
+  .side .item.red { border-color: var(--danger-border); background: var(--danger-bg); }
+  .side .item.red b { color: var(--danger); }
+
+  .foot { margin-top: 22px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .foot h2 { font-size: 15px; margin-bottom: 8px; }
+  .foot table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .foot th, .foot td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .foot th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+  @media (max-width: 900px) { .pros { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <h1>知识库管理 · 移动端首屏瘦身</h1>
+    <p class="meta">
+      来源：手机复盘截图（962×1333，红框标出顶部三块）。红框区域占整张截图 <b>约 37%</b>（y≈85→575），
+      屏内只剩两张统计卡；真正的「库 / 文档」要到第三屏才出现。
+    </p>
+
+    <div class="problems">
+      <div class="problem">
+        <b>① 「知识库管理」写了三遍</b>
+        Dashboard 移动端顶栏已经显示页面名（<code>Dashboard.vue</code> 的 Mobile Title 读面包屑末段），
+        hero 卡又写一遍大标题，切换条写「知识库概览」，概览卡标题再写一遍「知识库概览」。
+        <div class="path">KnowledgeBaseManagement.vue:4150-4284 / 4333-4354 / 5408-5435</div>
+      </div>
+      <div class="problem">
+        <b>② 统计数字写了两遍</b>
+        概览头「当前可见范围 <b class="n">2</b> 个知识库 · <b class="n">4</b> 篇文档 · 最近更新 11/24 15:54」，
+        紧接着的 KPI 四卡又是「可见知识库 <b class="n">2</b>」「文档总数 <b class="n">4</b>」；
+        「最近更新 11/24 15:54」和下面「最近更新」列表第一行同一时间。
+        <div class="path">overviewStats 被渲染了两次（头部 meta + KPI），数据源是同一个</div>
+      </div>
+      <div class="problem">
+        <b>③ 新建入口写了两遍</b>
+        hero 右上角的 <code>+</code>、概览头的「新建知识库」按钮，是同一个 <code>openCreate()</code>。
+        手机上两个入口相隔不到 100px，第二个纯属占位。
+        <div class="path">hero:4270-4282 / 概览头:5421-5426</div>
+      </div>
+      <div class="problem">
+        <b>④ 概览头还占了整整一行按钮</b>
+        手机端「新建知识库 + 从 RAGFlow 同步」两个按钮换行后单独占 36px 高；
+        「从 RAGFlow 同步」是一次性/低频动作，却常驻首屏。
+        <div class="path">5409-5435：flex-wrap 后 btns 掉到第二行</div>
+      </div>
+    </div>
+
+    <table class="num-table">
+      <thead>
+        <tr><th>顶部区块</th><th>现状高度（375px 宽，估）</th><th>信息量</th><th>重复对象</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>hero 卡（知识库管理 + 刷新 + ＋）</td><td><b>60px</b></td><td>标题 + 状态点 + 2 个图标</td><td>顶栏标题、概览头「新建」</td></tr>
+        <tr><td>当前知识库切换条</td><td><b>52px</b></td><td>当前视图名 + 1 条副标题</td><td>概览卡标题</td></tr>
+        <tr><td>概览头（标题 + 统计行 + 2 个按钮）</td><td><b>96px</b></td><td>标题 + 3 个数字 + 2 个按钮</td><td>KPI 卡、最近更新列表</td></tr>
+        <tr><td>KPI 四卡（2×2）</td><td>196px</td><td>4 个数字 + 4 条脚注</td><td>概览头统计行</td></tr>
+        <tr><td><b>合计（红框内三块 + 间距）</b></td><td><b>≈ 232px + 60px 间距</b></td><td>有效新信息 ≈ 0 条</td><td>—</td></tr>
+      </tbody>
+    </table>
+
+    <div class="note">
+      <b>结论：</b>上面三块里没有一条「只在手机首屏才看得到」的信息，全部是同一份 <code>overviewStats</code> 和同一组动作的重复陈列。
+      优化方向不是「把卡片做小」，而是<b>删掉重复层</b>：把三块收成一条工具条，把统计交给可展开的一行数字。
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab" data-pane="a">方案 A · 三块合一（最小改动）</button>
+    <button class="tab active" data-pane="b">方案 B · 合一 + 统计条（推荐）</button>
+    <button class="tab" data-pane="c">方案 C · 概览即列表</button>
+    <button class="tab" data-pane="now">现状对照</button>
+  </div>
+
+  <!-- ================= 现状 ================= -->
+  <section class="pane" id="pane-now">
+    <div class="plan-head">
+      <h2>现状还原（按截图 1:1 复刻）</h2>
+      <p class="why">红框内的三块单独看都不丑，叠在一起就有 232px 是"标题 + 入口 + 摘要"的自我重复。</p>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="r">5G 100%</span></div>
+          <div class="dashbar"><span class="ham">☰</span><span class="home">⌂</span><h1>知识库管理</h1></div>
+          <div class="body">
+            <div class="scroll">
+              <!-- hero -->
+              <div class="now-hero">
+                <div class="silh">
+                  <i style="width:5px;height:12px"></i><i style="width:3px;height:18px"></i><i style="width:6px;height:9px"></i>
+                  <i style="width:4px;height:22px"></i><i style="width:7px;height:14px"></i><i style="width:3px;height:20px"></i>
+                  <i style="width:5px;height:11px"></i><i style="width:6px;height:17px"></i><i style="width:4px;height:8px"></i>
+                  <i style="width:7px;height:23px"></i><i style="width:3px;height:13px"></i><i style="width:5px;height:19px"></i>
+                  <i style="width:6px;height:10px"></i><i style="width:4px;height:16px"></i><i style="width:7px;height:21px"></i>
+                  <i style="width:3px;height:9px"></i><i style="width:5px;height:15px"></i><i style="width:6px;height:12px"></i>
+                  <i style="width:4px;height:20px"></i><i style="width:7px;height:13px"></i><i style="width:3px;height:18px"></i>
+                  <i style="width:5px;height:10px"></i><i style="width:6px;height:22px"></i><i style="width:4px;height:14px"></i>
+                  <i style="width:7px;height:9px"></i><i style="width:3px;height:17px"></i><i style="width:5px;height:21px"></i>
+                  <i style="width:6px;height:11px"></i><i style="width:4px;height:19px"></i><i style="width:7px;height:15px"></i>
+                  <i style="width:3px;height:12px"></i><i style="width:5px;height:23px"></i><i style="width:6px;height:9px"></i>
+                  <i style="width:4px;height:16px"></i><i style="width:7px;height:20px"></i><i style="width:3px;height:13px"></i>
+                  <i style="width:5px;height:11px"></i><i style="width:6px;height:18px"></i><i style="width:4px;height:22px"></i>
+                  <i style="width:7px;height:10px"></i><i style="width:3px;height:14px"></i><i style="width:5px;height:19px"></i>
+                  <i style="width:6px;height:12px"></i><i style="width:4px;height:17px"></i><i style="width:7px;height:21px"></i>
+                  <i style="width:3px;height:9px"></i><i style="width:5px;height:16px"></i><i style="width:6px;height:11px"></i>
+                  <i style="width:4px;height:20px"></i><i style="width:7px;height:13px"></i><i style="width:3px;height:18px"></i>
+                  <i style="width:5px;height:10px"></i><i style="width:6px;height:22px"></i><i style="width:4px;height:14px"></i>
+                  <i style="width:7px;height:12px"></i><i style="width:3px;height:17px"></i><i style="width:5px;height:20px"></i>
+                </div>
+                <div class="t">知识库管理<span class="dot"></span></div>
+                <div class="acts">
+                  <span class="ibtn">⟳</span>
+                  <span class="ibtn pri">＋</span>
+                </div>
+              </div>
+
+              <!-- 切换条 -->
+              <div class="now-switch">
+                <span class="ic">▤</span>
+                <span>
+                  <span class="nm" style="display:block">知识库概览</span>
+                  <span class="sub">2 个知识库 · 点此切换</span>
+                </span>
+                <span class="cv">▾</span>
+              </div>
+
+              <!-- 概览卡 -->
+              <div class="card">
+                <div class="now-ovhead">
+                  <h2>知识库概览</h2>
+                  <div class="meta">
+                    <span>当前可见范围 <b style="color:#374151">2</b> 个知识库</span>
+                    <span class="s">·</span><span>4 篇文档</span>
+                    <span class="s">·</span><span>最近更新 11/24 15:54</span>
+                  </div>
+                  <div class="btns">
+                    <span class="btn pri">新建知识库</span>
+                    <span class="btn">从 RAGFlow 同步</span>
+                  </div>
+                </div>
+                <div class="kpi-grid">
+                  <div class="kpi">
+                    <div class="top"><span class="ic blue">▤</span><span><span class="lb">可见知识库</span><span class="vl">2</span></span></div>
+                    <div class="ft">其中 <b>0</b> 个由我创建</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic green">▭</span><span><span class="lb">文档总数</span><span class="vl">4</span></span></div>
+                    <div class="ft">平均每库 <b>2</b> 篇</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic line">☰</span><span><span class="lb">切片总数</span><span class="vl">324</span></span></div>
+                    <div class="ft">平均每篇 <b>81</b> 片</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic amber">▣</span><span><span class="lb">被智能体引用</span><span class="vl">0</span></span></div>
+                    <div class="ft">共 <b>0</b> 处引用关系</div>
+                  </div>
+                </div>
+                <div style="padding:0 12px 12px">
+                  <div class="sec" style="border-top:1px solid #f1f3f6;border:0;border-radius:0;padding:10px 0 0">
+                    <div class="hd"><h3>最近更新</h3><span>按更新时间排序</span></div>
+                    <div class="row">
+                      <div class="mid">
+                        <div class="nm"><i>晋景共享知识库</i><span class="badge sky">授权可见</span></div>
+                        <div class="sub">3 篇文档 · 归属 管理员</div>
+                      </div>
+                      <span class="tm">11/24 15:54</span><span class="cv">›</span>
+                    </div>
+                    <div class="row">
+                      <div class="mid">
+                        <div class="nm"><i>陈小龙的私有知识库</i><span class="badge amber">个人私有</span></div>
+                        <div class="sub">1 篇文档 · 归属 陈小龙</div>
+                      </div>
+                      <span class="tm">11/06 17:07</span><span class="cv">›</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>现状：</b>首屏只到「文档总数 / 切片总数」两张卡，最近更新列表要再往下滚。</div>
+      </div>
+
+      <div class="side">
+        <div class="item red"><b>红框区 = 232px</b>hero 60 + 切换条 52 + 概览头 96（含换行后的按钮行），再加三处 10px 间距 + 页面 <code>space-y-6</code> 的 24px。</div>
+        <div class="item"><b>「知识库管理」出现 2 次</b>顶栏（<code>Dashboard.vue:1403</code>）+ hero（<code>:4161</code>）。手机上顶栏标题常驻，hero 标题纯冗余。</div>
+        <div class="item"><b>「知识库概览」出现 2 次</b>切换条（<code>mobileNavLabel</code>，<code>:1702</code>）+ 概览卡 h2（<code>:5411</code>）。</div>
+        <div class="item"><b>同一份数字渲染 2 次</b>2 / 4 / 最近更新 时间：概览头 meta（<code>:5412-5418</code>）与 KPI 卡（<code>:5475,5492</code>）读的都是 <code>overviewStats</code>。</div>
+        <div class="item"><b>「新建」出现 2 次</b>hero 的 <code>+</code>（<code>:4270</code>）与概览头按钮（<code>:5421</code>）都调 <code>openCreate()</code>。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 方案 A ================= -->
+  <section class="pane" id="pane-a">
+    <div class="plan-head">
+      <h2>方案 A · hero + 切换条 + 概览头 → 一条工具条</h2>
+      <p class="why">
+        只做"合并同类项"，不动下面的内容结构：三块合成一条 50px 的工具条
+        ——左边是<b>当前视图 + 切换箭头</b>（同时承担「知识库概览」的标题作用），
+        右边是<b>刷新 / 更多 / 新建</b>。概览头的统计行与两个按钮全部删掉，
+        「新建」只保留工具条这一处，「从 RAGFlow 同步」收进「更多」。
+      </p>
+      <div class="row">
+        <span class="badge emerald">省 180px（≈3 张统计卡的高度）</span>
+        <span class="badge primary">改动集中在模板，不动数据逻辑</span>
+        <span class="badge muted">KPI 四卡与最近更新保持原样</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="r">5G 100%</span></div>
+          <div class="dashbar"><span class="ham">☰</span><span class="home">⌂</span><h1>知识库管理</h1></div>
+          <div class="body">
+            <div class="scroll">
+              <div class="toolbar">
+                <button class="who" data-sheet="a">
+                  <span class="ic">▤</span>
+                  <span class="tx">
+                    <span class="nm" data-who-name>知识库概览 <span class="cv">▾</span></span>
+                    <span class="sub" data-who-sub>2 个知识库 · 4 篇文档</span>
+                  </span>
+                </button>
+                <span class="acts">
+                  <span class="ibtn">⟳</span>
+                  <span class="ibtn" data-menu="a">⋯</span>
+                  <span class="ibtn pri">＋</span>
+                </span>
+              </div>
+
+              <div class="sec">
+                <div class="hd"><h3>数据概览</h3><span>当前可见范围</span></div>
+                <div class="kpi-grid" style="padding:8px 0 0;grid-template-columns:1fr 1fr">
+                  <div class="kpi">
+                    <div class="top"><span class="ic blue">▤</span><span><span class="lb">可见知识库</span><span class="vl">2</span></span></div>
+                    <div class="ft">其中 <b>0</b> 个由我创建</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic green">▭</span><span><span class="lb">文档总数</span><span class="vl">4</span></span></div>
+                    <div class="ft">平均每库 <b>2</b> 篇</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic line">☰</span><span><span class="lb">切片总数</span><span class="vl">324</span></span></div>
+                    <div class="ft">平均每篇 <b>81</b> 片</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic amber">▣</span><span><span class="lb">被智能体引用</span><span class="vl">0</span></span></div>
+                    <div class="ft">共 <b>0</b> 处引用关系</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sec">
+                <div class="hd"><h3>最近更新</h3><span>按更新时间排序</span></div>
+                <div class="row">
+                  <div class="mid">
+                    <div class="nm"><i>晋景共享知识库</i><span class="badge sky">授权可见</span></div>
+                    <div class="sub">3 篇文档 · 归属 管理员</div>
+                  </div>
+                  <span class="tm">11/24 15:54</span><span class="cv">›</span>
+                </div>
+                <div class="row">
+                  <div class="mid">
+                    <div class="nm"><i>陈小龙的私有知识库</i><span class="badge amber">个人私有</span></div>
+                    <div class="sub">1 篇文档 · 归属 陈小龙</div>
+                  </div>
+                  <span class="tm">11/06 17:07</span><span class="cv">›</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-wrap" data-sheet-wrap="a">
+              <div class="sheet">
+                <div class="grip"></div>
+                <div class="hd"><span class="t">切换知识库</span><button class="x" data-sheet-close="a">关闭</button></div>
+                <div class="bd">
+                  <div class="quick">
+                    <button class="qq on">概览</button><button class="qq">全部知识库</button>
+                    <button class="qq">最近访问</button><button class="qq">我的收藏</button>
+                  </div>
+                  <div class="opt on"><span class="ic">▣</span><span class="nm">知识库概览</span><span class="mt">2 库</span></div>
+                  <div class="opt"><span class="ic">▤</span><span class="nm">晋景共享知识库</span><span class="mt">3 篇 · 授权可见</span></div>
+                  <div class="opt"><span class="ic">▤</span><span class="nm">陈小龙的私有知识库</span><span class="mt">1 篇 · 个人私有</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>点左侧「知识库概览 ▾」</b>打开切换抽屉（原型可点）。工具条高 50px，替代原来的 208px。</div>
+      </div>
+      <div class="side">
+        <div class="item"><b>省下来的空间给了谁</b>KPI 四卡整体上移 180px，最近更新列表第一行从「第三屏」提到首屏下半部。</div>
+        <div class="item"><b>「从 RAGFlow 同步」去哪了</b>收进工具条右侧「⋯」——它是一次性/低频动作，且只有 <code>canEdit</code> 才有，不该常驻首屏。</div>
+        <div class="item"><b>刷新为什么留着</b>它是手机上唯一能主动纠错的入口（引擎刚恢复、列表卡住），保留成一枚图标不占位。</div>
+        <div class="item"><b>不改的东西</b>KPI 四卡、可见范围分布、需要关注、引擎与配额全部原样，风险最低。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>纯模板层合并，<code>overviewStats</code> 与所有 action 都不用动</li><li>桌面端 <code>lg:</code> 布局可原样保留，只改 <code>max-md:</code> 分支</li><li>删掉的三块都是零新信息的重复层，不容易踩功能</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>「当前可见范围 2 个知识库 · 4 篇文档」这行摘要没了——需要确认它可以被 KPI 卡脚注替代</li><li>KPI 四卡仍占 196px，首屏还是看不到「最近更新」的第二条</li></ul></div>
+    </div>
+  </section>
+
+  <!-- ================= 方案 B ================= -->
+  <section class="pane active" id="pane-b">
+    <div class="plan-head">
+      <h2>方案 B · 工具条 + 一行数字统计条（推荐）</h2>
+      <p class="why">
+        在 A 的基础上再压一层：KPI 四卡默认收成<b>一行 40px 的数字条</b>（4 个数字一次见全，比 2×2 一眼扫完更快），
+        点它才展开成原来的四卡看脚注。再把「需要关注」提到列表之上——它才是首屏唯一"要动手"的信息。
+        结果：首屏能同时看到 <b>工具条 + 关注提示 + 4 个数字 + 最近更新前 4 条</b>。
+      </p>
+      <div class="row">
+        <span class="badge emerald">省 300px（≈4 个列表项）</span>
+        <span class="badge primary">首屏可见 4 条知识库</span>
+        <span class="badge sky">数字仍「一眼看全」，只是不再一人一张卡</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="r">5G 100%</span></div>
+          <div class="dashbar"><span class="ham">☰</span><span class="home">⌂</span><h1>知识库管理</h1></div>
+          <div class="body">
+            <div class="scroll">
+              <div class="toolbar">
+                <button class="who" data-sheet="b">
+                  <span class="ic">▤</span>
+                  <span class="tx">
+                    <span class="nm" data-who-name>知识库概览 <span class="cv">▾</span></span>
+                    <span class="sub" data-who-sub>2 个知识库 · 4 篇文档</span>
+                  </span>
+                </button>
+                <span class="acts">
+                  <span class="ibtn">⟳</span>
+                  <span class="ibtn" data-menu="b">⋯</span>
+                  <span class="ibtn pri">＋</span>
+                </span>
+              </div>
+
+              <div class="attn">
+                <span>!</span>
+                <span class="grow">2 个知识库未被任何智能体引用</span>
+                <span class="go">查看 ›</span>
+              </div>
+
+              <button class="stat-strip" data-kpi="b">
+                <span class="cell"><span class="v">2</span><span class="k">知识库</span></span>
+                <span class="cell"><span class="v">4</span><span class="k">文档</span></span>
+                <span class="cell"><span class="v">324</span><span class="k">切片</span></span>
+                <span class="cell"><span class="v">0</span><span class="k">引用</span></span>
+                <span class="hint" data-kpi-hint="b">▾</span>
+              </button>
+
+              <div class="sec" data-kpi-panel="b" style="display:none">
+                <div class="hd"><h3>数据概览</h3><span>最近更新 11/24 15:54</span></div>
+                <div class="kpi-grid" style="padding:8px 0 0;grid-template-columns:1fr 1fr">
+                  <div class="kpi">
+                    <div class="top"><span class="ic blue">▤</span><span><span class="lb">可见知识库</span><span class="vl">2</span></span></div>
+                    <div class="ft">其中 <b>0</b> 个由我创建</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic green">▭</span><span><span class="lb">文档总数</span><span class="vl">4</span></span></div>
+                    <div class="ft">平均每库 <b>2</b> 篇</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic line">☰</span><span><span class="lb">切片总数</span><span class="vl">324</span></span></div>
+                    <div class="ft">平均每篇 <b>81</b> 片</div>
+                  </div>
+                  <div class="kpi">
+                    <div class="top"><span class="ic amber">▣</span><span><span class="lb">被智能体引用</span><span class="vl">0</span></span></div>
+                    <div class="ft">共 <b>0</b> 处引用关系</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sec">
+                <div class="hd"><h3>最近更新</h3><span>按更新时间排序</span></div>
+                <div class="row">
+                  <div class="mid">
+                    <div class="nm"><i>晋景共享知识库</i><span class="badge sky">授权可见</span></div>
+                    <div class="sub">3 篇文档 · 归属 管理员</div>
+                  </div>
+                  <span class="tm">11/24 15:54</span><span class="cv">›</span>
+                </div>
+                <div class="row">
+                  <div class="mid">
+                    <div class="nm"><i>陈小龙的私有知识库</i><span class="badge amber">个人私有</span></div>
+                    <div class="sub">1 篇文档 · 归属 陈小龙</div>
+                  </div>
+                  <span class="tm">11/06 17:07</span><span class="cv">›</span>
+                </div>
+                <div class="row">
+                  <div class="mid">
+                    <div class="nm"><i>客服话术库</i><span class="badge primary">部门可见</span></div>
+                    <div class="sub">12 篇文档 · 归属 王雅琴</div>
+                  </div>
+                  <span class="tm">11/03 09:20</span><span class="cv">›</span>
+                </div>
+                <div class="row">
+                  <div class="mid">
+                    <div class="nm"><i>招投标资料库</i><span class="badge sky">授权可见</span></div>
+                    <div class="sub">6 篇文档 · 归属 李建国</div>
+                  </div>
+                  <span class="tm">10/28 16:41</span><span class="cv">›</span>
+                </div>
+              </div>
+
+              <div class="sec">
+                <div class="hd"><h3>可见范围分布</h3><span>决定谁能用到这些知识</span></div>
+                <div class="dist">
+                  <div class="line"><span class="lb">公开</span><span class="track"><i style="width:50%;background:#1677ff"></i></span><span class="val">1 · 50%</span></div>
+                  <div class="line"><span class="lb">部门</span><span class="track"><i style="width:50%;background:#0284c7"></i></span><span class="val">1 · 50%</span></div>
+                  <div class="line"><span class="lb">个人私有</span><span class="track"><i style="width:0%;background:#f59e0b"></i></span><span class="val">0 · 0%</span></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-wrap" data-sheet-wrap="b">
+              <div class="sheet">
+                <div class="grip"></div>
+                <div class="hd"><span class="t">切换知识库</span><button class="x" data-sheet-close="b">关闭</button></div>
+                <div class="bd">
+                  <div class="quick">
+                    <button class="qq on">概览</button><button class="qq">全部知识库</button>
+                    <button class="qq">最近访问</button><button class="qq">我的收藏</button>
+                  </div>
+                  <div class="opt on"><span class="ic">▣</span><span class="nm">知识库概览</span><span class="mt">2 库</span></div>
+                  <div class="opt"><span class="ic">▤</span><span class="nm">晋景共享知识库</span><span class="mt">3 篇 · 授权可见</span></div>
+                  <div class="opt"><span class="ic">▤</span><span class="nm">陈小龙的私有知识库</span><span class="mt">1 篇 · 个人私有</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>可点：</b>数字条 → 展开四卡（再点收起）；左上「知识库概览 ▾」→ 切换抽屉。</div>
+      </div>
+      <div class="side">
+        <div class="item"><b>为什么数字条比四卡更快</b>四个指标是同一量纲上的"规模"，横排一次扫完；四卡要上下两行各扫一遍，还要读 4 条脚注才能确认自己没看漏。</div>
+        <div class="item"><b>「最近更新 11/24 15:54」挪哪</b>放进展开后的四卡表头右侧（原来在概览头里，是同一份数据的第三次出现）。</div>
+        <div class="item"><b>需要关注提到最上</b>「2 个知识库未被引用」「N 个库没有文档」才是能动手的事，压在 KPI 后面等于没提示。</div>
+        <div class="item"><b>分布 / 引擎与配额</b>仍在列表下方（截图之外），手机上属于"偶尔翻一下"的内容，不需要抢首屏。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>首屏从「2 张统计卡」变成「4 个库 + 4 个数字 + 1 条待办」</li><li>删除的全部是重复渲染，不损失任何一跳能力（统计仍可展开）</li><li>数字条与 KPI 卡读同一份 <code>overviewStats</code>，只是渲染密度不同</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>脚注（「平均每库 2 篇」这类衍生值）默认藏起来，需要一次点击</li><li>比 A 多改一处：KPI 网格要拆成 <code>stat-strip</code> + 可展开面板，需要一条折叠态记忆（localStorage 或 <code>isPhone</code> 默认收起）</li></ul></div>
+    </div>
+  </section>
+
+  <!-- ================= 方案 C ================= -->
+  <section class="pane" id="pane-c">
+    <div class="plan-head">
+      <h2>方案 C · 概览直接长成列表（「我要进库」优先）</h2>
+      <p class="why">
+        工具条之后<b>不摆统计</b>，直接是知识库卡片列表：每张卡两行——名称 + 可见范围徽标 / 文档数 · 切片 · 归属 · 更新时间。
+        统计、分布、引擎配额全部收进工具条的「⋯ → 数据概览」抽屉。适合"日常就是进库找文档"的用法。
+      </p>
+      <div class="row">
+        <span class="badge emerald">首屏可见 6 个库</span>
+        <span class="badge amber">改动最大：概览层要拆成抽屉</span>
+        <span class="badge muted">对管理员不友好（看不到全局数）</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="r">5G 100%</span></div>
+          <div class="dashbar"><span class="ham">☰</span><span class="home">⌂</span><h1>知识库管理</h1></div>
+          <div class="body">
+            <!-- 列表态 -->
+            <div class="scroll" data-view="list">
+              <div class="toolbar">
+                <button class="who" data-sheet="c">
+                  <span class="ic">▤</span>
+                  <span class="tx">
+                    <span class="nm">全部知识库 <span class="cv">▾</span></span>
+                    <span class="sub">2 库 · 4 篇 · 324 切片</span>
+                  </span>
+                </button>
+                <span class="acts">
+                  <span class="ibtn" data-menu="c">⋯</span>
+                  <span class="ibtn pri">＋</span>
+                </span>
+              </div>
+
+              <div class="lib-card on" data-lib="1">
+                <span class="ic">▤</span>
+                <span class="mid">
+                  <span class="nm"><i>晋景共享知识库</i><span class="badge sky">授权可见</span></span>
+                  <span class="meta"><b>3</b> 篇 · <b>243</b> 切片 · 管理员 · 11/24</span>
+                </span>
+                <span class="more">⋯</span>
+              </div>
+              <div class="lib-card" data-lib="2">
+                <span class="ic">▤</span>
+                <span class="mid">
+                  <span class="nm"><i>陈小龙的私有知识库</i><span class="badge amber">个人私有</span></span>
+                  <span class="meta"><b>1</b> 篇 · <b>81</b> 切片 · 陈小龙 · 11/06</span>
+                </span>
+                <span class="more">⋯</span>
+              </div>
+              <div class="lib-card" data-lib="3">
+                <span class="ic">▤</span>
+                <span class="mid">
+                  <span class="nm"><i>客服话术库</i><span class="badge primary">部门可见</span></span>
+                  <span class="meta"><b>12</b> 篇 · <b>486</b> 切片 · 王雅琴 · 11/03</span>
+                </span>
+                <span class="more">⋯</span>
+              </div>
+              <div class="lib-card" data-lib="4">
+                <span class="ic">▤</span>
+                <span class="mid">
+                  <span class="nm"><i>招投标资料库</i><span class="badge sky">授权可见</span></span>
+                  <span class="meta"><b>6</b> 篇 · <b>158</b> 切片 · 李建国 · 10/28</span>
+                </span>
+                <span class="more">⋯</span>
+              </div>
+              <div class="lib-card" data-lib="5">
+                <span class="ic">▤</span>
+                <span class="mid">
+                  <span class="nm"><i>研发规范与接口文档</i><span class="badge primary">部门可见</span></span>
+                  <span class="meta"><b>9</b> 篇 · <b>402</b> 切片 · 周思远 · 10/21</span>
+                </span>
+                <span class="more">⋯</span>
+              </div>
+              <div class="lib-card" data-lib="6">
+                <span class="ic">▤</span>
+                <span class="mid">
+                  <span class="nm"><i>财务制度汇编</i><span class="badge amber">个人私有</span></span>
+                  <span class="meta"><b>4</b> 篇 · <b>132</b> 切片 · 陈小龙 · 09/30</span>
+                </span>
+                <span class="more">⋯</span>
+              </div>
+            </div>
+
+            <!-- 进库后（简化） -->
+            <div class="scroll" data-view="doc" style="display:none">
+              <div class="doc-head">
+                <div class="l1">
+                  <button class="back" data-back>‹</button>
+                  <span class="nm">晋景共享知识库</span>
+                  <span class="badge sky">授权可见</span>
+                </div>
+                <div class="meta">3 篇文档 · 243 切片 · 归属 管理员 · 11/24 15:54 更新</div>
+              </div>
+              <div class="sec">
+                <div class="hd"><h3>文档</h3><span>3 篇</span></div>
+                <div class="row">
+                  <div class="mid"><div class="nm"><i>晋景年度运营报告.md</i></div><div class="sub">已解析 · 96 切片 · 2.1 MB</div></div>
+                  <span class="tm">11/24</span><span class="cv">›</span>
+                </div>
+                <div class="row">
+                  <div class="mid"><div class="nm"><i>晋景客户分层说明.pdf</i></div><div class="sub">已解析 · 88 切片 · 4.6 MB</div></div>
+                  <span class="tm">11/20</span><span class="cv">›</span>
+                </div>
+                <div class="row">
+                  <div class="mid"><div class="nm"><i>晋景服务标准.xlsx</i></div><div class="sub">解析中 · 59 切片 · 1.2 MB</div></div>
+                  <span class="tm">11/18</span><span class="cv">›</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 更多菜单 -->
+            <div class="sheet-wrap" data-sheet-wrap="c">
+              <div class="sheet">
+                <div class="grip"></div>
+                <div class="hd"><span class="t">全部知识库</span><button class="x" data-sheet-close="c">关闭</button></div>
+                <div class="bd">
+                  <div class="quick">
+                    <button class="qq on">全部</button><button class="qq">最近访问</button><button class="qq">我的收藏</button>
+                  </div>
+                  <div class="opt"><span class="ic">▣</span><span class="nm">数据概览（统计 / 分布 / 引擎配额）</span><span class="mt">›</span></div>
+                  <div class="opt"><span class="ic">⟳</span><span class="nm">从 RAGFlow 同步</span><span class="mt">需编辑权限</span></div>
+                  <div class="opt"><span class="ic">▤</span><span class="nm">晋景共享知识库</span><span class="mt">3 篇 · 授权可见</span></div>
+                  <div class="opt"><span class="ic">▤</span><span class="nm">陈小龙的私有知识库</span><span class="mt">1 篇 · 个人私有</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>可点：</b>任一知识库卡片 → 进入文档列表（含返回）；右上「⋯」/ 左上标题 → 抽屉。</div>
+      </div>
+      <div class="side">
+        <div class="item"><b>信息密度对照</b>现状首屏：2 张统计卡。方案 C 首屏：6 个库（名称 + 范围 + 篇数 + 切片 + 归属 + 时间）。</div>
+        <div class="item"><b>代价：概览层要搬家</b>「可见范围分布」「引擎与配额」在抽屉里只能塞进一行入口，需要新增一个概览子页或全屏 sheet。</div>
+        <div class="item red"><b>不建议直接做</b>管理员和新人第一眼需要「我有什么、哪里不对」的全局判断，C 把这些证据藏起来了；作为"全部知识库"视图的改造更合适。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>「找库 → 进库」路径最短，切库与概览用同一个入口</li><li>列表本身已经带数字，统计条不再必要</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>概览的 4 块（KPI / 分布 / 关注 / 引擎配额）都要重新找地方，工作量最大</li><li>和现有「全部知识库」列表视图功能重叠，要合并两套列表</li></ul></div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <h2>三个方案的取舍（一句话版）</h2>
+    <table>
+      <thead><tr><th>方案</th><th>删掉什么</th><th>首屏能看到</th><th>改动范围</th><th>适合</th></tr></thead>
+      <tbody>
+        <tr><td><b>A · 三块合一</b></td><td>hero 卡、切换条、概览头（标题/统计行/两个按钮）</td><td>工具条 + KPI 四卡 + 最近更新 1 条</td><td>模板层合并，≈ 60 行</td><td>想先小步止血</td></tr>
+        <tr><td><b>B · 合一 + 统计条</b>（推荐）</td><td>A 的全部 + KPI 四卡默认收起 + 概览头 meta 行</td><td>工具条 + 待办条 + 4 个数字 + 最近更新 4 条</td><td>模板 + 一条折叠态，≈ 100 行</td><td>日常看库、偶尔看数</td></tr>
+        <tr><td><b>C · 概览即列表</b></td><td>整块概览（搬进抽屉）</td><td>工具条 + 6 个库卡片</td><td>概览拆成抽屉 / 子页，最大</td><td>纯"进库找文档"的团队</td></tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12.5px">
+      B 的落地改动点：<code>KnowledgeBaseManagement.vue</code> 中 <code>:4150-4284</code>（hero 卡）、<code>:4333-4354</code>（手机端切换条）、
+      <code>:5408-5435</code>（概览头）、<code>:5462-5532</code>（KPI 四卡）四处按 <code>isPhone</code> 分支改为紧凑版；
+      桌面端 <code>lg:</code> 保持现状不动。<code>overviewStats</code>、<code>openCreate</code>、<code>syncFromRagFlow</code>、<code>mobileNavLabel</code> 等逻辑零改动。
+    </p>
+  </div>
+</div>
+
+<script>
+  // 方案切换
+  const tabs = document.querySelectorAll('.tab');
+  const panes = document.querySelectorAll('.pane');
+  tabs.forEach(t => {
+    t.addEventListener('click', () => {
+      tabs.forEach(x => x.classList.toggle('active', x === t));
+      panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.pane));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+
+  // 底部抽屉
+  document.querySelectorAll('[data-sheet]').forEach(b => {
+    b.addEventListener('click', () => {
+      const key = b.dataset.sheet;
+      const wrap = document.querySelector('[data-sheet-wrap="' + key + '"]');
+      if (wrap) wrap.classList.add('open');
+    });
+  });
+  document.querySelectorAll('[data-sheet-close]').forEach(b => {
+    b.addEventListener('click', () => {
+      const wrap = document.querySelector('[data-sheet-wrap="' + b.dataset.sheetClose + '"]');
+      if (wrap) wrap.classList.remove('open');
+    });
+  });
+  document.querySelectorAll('.sheet-wrap').forEach(w => {
+    w.addEventListener('click', e => { if (e.target === w) w.classList.remove('open'); });
+  });
+
+  // 方案 B：数字条展开 / 收起
+  document.querySelectorAll('[data-kpi]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.kpi;
+      const panel = document.querySelector('[data-kpi-panel="' + key + '"]');
+      const hint = document.querySelector('[data-kpi-hint="' + key + '"]');
+      if (!panel) return;
+      const open = panel.style.display !== 'none';
+      panel.style.display = open ? 'none' : 'block';
+      if (hint) hint.textContent = open ? '▾' : '▴';
+    });
+  });
+
+  // 方案 C：进库 / 返回
+  const views = document.querySelectorAll('[data-view]');
+  document.querySelectorAll('[data-lib]').forEach(card => {
+    card.addEventListener('click', () => {
+      views.forEach(v => { v.style.display = v.dataset.view === 'doc' ? 'flex' : 'none'; });
+    });
+  });
+  document.querySelectorAll('[data-back]').forEach(b => {
+    b.addEventListener('click', () => {
+      views.forEach(v => { v.style.display = v.dataset.view === 'list' ? 'flex' : 'none'; });
+    });
+  });
+
+  // 抽屉里选中某个库 → 更新工具条文案（示意）
+  document.querySelectorAll('.sheet .opt').forEach(opt => {
+    opt.addEventListener('click', () => {
+      const name = opt.querySelector('.nm');
+      const mt = opt.querySelector('.mt');
+      if (!name) return;
+      const phone = opt.closest('.body');
+      const who = phone.querySelector('[data-who-name]');
+      const sub = phone.querySelector('[data-who-sub]');
+      if (who) who.innerHTML = name.textContent + ' <span class="cv">▾</span>';
+      if (sub && mt) sub.textContent = mt.textContent;
+      phone.querySelectorAll('.sheet .opt').forEach(o => o.classList.toggle('on', o === opt));
+    });
+  });
+</script>
+</body>
+</html>

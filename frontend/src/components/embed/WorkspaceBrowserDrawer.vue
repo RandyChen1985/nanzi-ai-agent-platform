@@ -2,17 +2,19 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, markRaw, type Component } from 'vue'
 import axios from '@/utils/axios'
 import { useToast } from '@/composables/useToast'
+import { useConfirm } from '@/composables/useConfirm'
 import {
   resolveFileTypeVisual,
   type FileTypeCategory,
 } from '@/utils/fileTypeVisual'
 import { workspaceFileIcon } from '@/utils/workspaceFileIcon'
-import { canPreviewWorkspaceFile, downloadWorkspaceFile, createWorkspaceEntry, renameWorkspaceEntry, deleteWorkspaceEntry, copyTextToClipboard, restoreWorkspaceEntry, purgeWorkspaceEntry, emptyWorkspaceTrash, extractWorkspaceArchive, copyFileToWorkspace } from '@/utils/workspaceFilePreview'
-import { parentDirectoryOf } from '@/utils/workspacePath'
+import { canPreviewWorkspaceFile, downloadWorkspaceFile, createWorkspaceEntry, renameWorkspaceEntry, deleteWorkspaceEntry, copyTextToClipboard, restoreWorkspaceEntry, purgeWorkspaceEntry, emptyWorkspaceTrash, extractWorkspaceArchive, copyFileToWorkspace, fetchWorkspaceUsage } from '@/utils/workspaceFilePreview'
+import { parentDirectoryOf, extractTrashRootPath, isTrashRootEntry, isProtectedWorkspaceEntry, inferDataBaseDir, isWithinDirectory } from '@/utils/workspacePath'
 import { isTeamRootEntry } from '@/utils/workspaceTeamRoot'
 import WorkspaceActionMenu from '@/components/embed/WorkspaceActionMenu.vue'
 import WorkspaceDirectorySaveDialog from '@/components/embed/WorkspaceDirectorySaveDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import FileVersionDrawer from '@/components/workspace/FileVersionDrawer.vue'
 import { planBatchDelete, selectAllState, toggleSelectAllPaths } from '@/utils/workspaceBatchSelection'
 import ShareFileDialog from '@/components/ShareFileDialog.vue'
 import { listTeamSpaces, type TeamSpace } from '@/api/fsTeam'
@@ -81,6 +83,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'select', payload: { type: 'local_file' | 'local_dir'; path: string; name: string; size: number; ext: string }): void
   (e: 'preview', payload: { path: string; name: string }): void
+  (e: 'workspace-root-change', root: string): void
 }>()
 
 const currentPath = ref<string>('')
@@ -98,10 +101,13 @@ const userWorkspaceRoot = ref<string>('')
 const createDialog = ref<{ kind: 'file' | 'dir'; parentPath: string; name: string } | null>(null)
 const createSubmitting = ref(false)
 const renameDialog = ref<{ path: string; name: string; isDir: boolean } | null>(null)
+const renameSubmitting = ref(false)
 const extractDialog = ref<{ item: WorkspaceItemLike; parentPath: string; defaultName: string } | null>(null)
 const extractSubmitting = ref(false)
 const deleteTarget = ref<{ path: string; name: string; isDir: boolean; isPublic?: boolean } | null>(null)
+const deleteSubmitting = ref(false)
 const purgeTarget = ref<{ path: string; name: string; isDir: boolean } | null>(null)
+const purgeSubmitting = ref(false)
 const emptyTrashConfirm = ref(false)
 const emptyTrashSubmitting = ref(false)
 const uploadInputRef = ref<HTMLInputElement | null>(null)
@@ -139,6 +145,7 @@ const QUICK_NAV_MENU_WIDTH = 220
 const longPressTimer = ref<ReturnType<typeof setTimeout> | null>(null)
 
 const { showToast } = useToast()
+const { state: confirmState } = useConfirm()
 
 // --------------------------------------------------------------------------
 // 上传队列：进度、取消、重试统一由零依赖引擎编排（见 utils/workspaceUploadQueue.ts）。
@@ -151,8 +158,30 @@ const {
   cancel: cancelWorkspaceUpload,
   retry: retryWorkspaceUpload,
   clearFinished: clearFinishedWorkspaceUpload,
+  setMaxBytes: setWorkspaceUploadMaxBytes,
 } = useWorkspaceUploadQueue()
 const uploadPanelCollapsed = ref(false)
+const uploadMaxBytes = ref(0)
+let uploadLimitLoaded = false
+const announcedUploadTaskIds = new Set<string>()
+const retryUploadTask = (taskId: string) => {
+  announcedUploadTaskIds.delete(taskId)
+  retryWorkspaceUpload(taskId)
+}
+
+const loadUploadLimit = async () => {
+  if (uploadLimitLoaded) return
+  try {
+    const usage = await fetchWorkspaceUsage()
+    if (usage?.upload_max_bytes && usage.upload_max_bytes > 0) {
+      uploadMaxBytes.value = usage.upload_max_bytes
+      setWorkspaceUploadMaxBytes(usage.upload_max_bytes)
+      uploadLimitLoaded = true
+    }
+  } catch {
+    /* 静默降级：上传时后端仍会校验 413 */
+  }
+}
 
 // 全部成功后自动清除队列面板：抽屉是常驻挂载的（父组件用 v-model 而非 v-if），
 // 若只靠手动「清除已完成」，成功的浮层会一直跟着用户跨目录、跨会话占位。
@@ -170,6 +199,7 @@ const cancelUploadAutoDismiss = () => {
 const clearFinishedUploads = () => {
   cancelUploadAutoDismiss()
   clearFinishedWorkspaceUpload()
+  announcedUploadTaskIds.clear()
 }
 
 const formatBytes = (bytes: number) => {
@@ -440,11 +470,65 @@ const formatRecentFileLocation = (filePath: string) => {
   return parts.length ? parts[parts.length - 1] : '—'
 }
 
+let highlightClearTimer: ReturnType<typeof setTimeout> | null = null
+const clearHighlightTimer = () => {
+  if (highlightClearTimer !== null) {
+    clearTimeout(highlightClearTimer)
+    highlightClearTimer = null
+  }
+}
+const setHighlightedPath = (path: string) => {
+  clearHighlightTimer()
+  highlightedPath.value = path
+  if (path) {
+    highlightClearTimer = setTimeout(() => {
+      highlightClearTimer = null
+      highlightedPath.value = ''
+    }, 3000)
+  }
+}
+
 const openRecentFile = async (recent: { path: string; name: string; mtime: number }) => {
   closeRecentFilesMenu()
   const parentDir = recent.path.split('/').slice(0, -1).join('/')
-  highlightedPath.value = recent.path
-  await fetchDirectory(parentDir, { preserveSearch: true })
+  setHighlightedPath(recent.path)
+  if (isTeamEntryPath(recent.path)) {
+    await loadTeamSpaces(true)
+    if (!teamSpaces.value.length) {
+      backToSpaceList()
+      scopeTab.value = 'mine'
+      setHighlightedPath('')
+      showToast('暂无可访问的团队空间', 'warning')
+      return
+    }
+    const targetSlug = extractTeamSlugFromPath(recent.path)
+    const targetSpace = targetSlug
+      ? teamSpaces.value.find((space) => space.slug === targetSlug)
+      : undefined
+    if (!targetSpace) {
+      scopeTab.value = 'mine'
+      setHighlightedPath('')
+      showToast('该文件所属团队空间不存在或无权访问', 'warning')
+      return
+    }
+    if (isTeamSpaceDisabled(targetSpace)) {
+      scopeTab.value = 'mine'
+      setHighlightedPath('')
+      showToast('该文件所属团队空间已停用，无法访问', 'warning')
+      return
+    }
+    scopeTab.value = 'team'
+    const loaded = await loadTeamDir(parentDir)
+    if (loaded) {
+      setHighlightedPath(recent.path)
+    } else {
+      setHighlightedPath('')
+    }
+    return
+  }
+  scopeTab.value = 'mine'
+  // 跳到最近文件所在目录时清空旧搜索与类型筛选，避免文件被旧筛选藏掉看不见
+  await fetchDirectory(parentDir)
   await nextTick()
   const index = sortedDisplayItems.value.findIndex((item) => item.path === recent.path)
   if (index >= 0) {
@@ -457,7 +541,7 @@ const openRecentFile = async (recent: { path: string; name: string; mtime: numbe
     is_dir: false,
     mtime: recent.mtime,
   }
-  setTimeout(() => { highlightedPath.value = '' }, 3000)
+  setHighlightedPath(recent.path)
 }
 
 void loadBrowserPrefs()
@@ -485,7 +569,11 @@ const setMobileBodyScrollLock = (locked: boolean) => {
   document.body.style.overflow = value
 }
 
+let recursiveSearchSeq = 0
+
 const clearSearch = () => {
+  recursiveSearchSeq += 1
+  searchLoading.value = false
   searchQuery.value = ''
   recursiveSearchResults.value = []
   searchTruncated.value = false
@@ -545,11 +633,14 @@ const resolveRecursiveSearchPatterns = (): string[] => {
 const fetchRecursiveSearch = async () => {
   const patterns = resolveRecursiveSearchPatterns()
   if (!patterns.length || !isRecursiveListingActive.value) {
+    recursiveSearchSeq += 1
+    searchLoading.value = false
     recursiveSearchResults.value = []
     searchTruncated.value = false
     return
   }
 
+  const reqSeq = ++recursiveSearchSeq
   searchLoading.value = true
   try {
     const merged = new Map<string, any>()
@@ -562,6 +653,7 @@ const fetchRecursiveSearch = async () => {
           max_results: 80,
         },
       })
+      if (reqSeq !== recursiveSearchSeq) return
       if (res.data?.data) {
         for (const item of res.data.data.items || []) {
           merged.set(item.path, item)
@@ -569,14 +661,16 @@ const fetchRecursiveSearch = async () => {
         if (res.data.data.truncated) truncated = true
       }
     }
+    if (reqSeq !== recursiveSearchSeq) return
     recursiveSearchResults.value = Array.from(merged.values())
     searchTruncated.value = truncated
   } catch (error) {
+    if (reqSeq !== recursiveSearchSeq) return
     console.error('Failed to search files:', error)
     recursiveSearchResults.value = []
     showToast('搜索失败，请稍后重试', 'error')
   } finally {
-    searchLoading.value = false
+    if (reqSeq === recursiveSearchSeq) searchLoading.value = false
   }
 }
 
@@ -591,6 +685,8 @@ watch(searchQuery, () => {
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
 
   if (!searchQuery.value.trim() && !isTypeScanActive.value) {
+    recursiveSearchSeq += 1
+    searchLoading.value = false
     recursiveSearchResults.value = []
     searchTruncated.value = false
     return
@@ -776,19 +872,25 @@ const getItemLocationHint = (itemPath: string) => {
 const normalizeFsPathForCompare = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '')
 
 const trashDirPath = computed(() => (userWorkspaceRoot.value ? `${userWorkspaceRoot.value}/.trash` : ''))
+/**
+ * 当前正在浏览的**哪个**回收站。
+ *
+ * 管理员能浏览他人工作区与团队空间的 `.trash`，但 `empty-trash` 不传 path 时清的是
+ * **请求者自己**的回收站——在别人的回收站里点「清空」，永久删掉的是自己删过的文件
+ * （review C12）。所以必须把当前路径所属的回收站根显式传下去。
+ */
+const activeTrashRootPath = computed(() => {
+  const fromCurrent = extractTrashRootPath(currentPath.value)
+  if (fromCurrent) return fromCurrent
+  return isTrashPath(currentPath.value || '') ? trashDirPath.value : ''
+})
 
-const isTrashPath = (path: string) => {
-  const trash = trashDirPath.value
-  if (!trash || !path) return false
-  const norm = normalizeFsPathForCompare(path)
-  const t = normalizeFsPathForCompare(trash)
-  return norm === t || norm.startsWith(`${t}/`)
-}
+const isTrashPath = (path: string) => Boolean(extractTrashRootPath(path))
 
 const isTrashView = computed(() => isTrashPath(currentPath.value))
 
 const displayItemName = (item: { name: string; path: string; is_dir: boolean }) => {
-  if (item.name === '.trash' || (item.is_dir && isTrashPath(item.path) && normalizeFsPathForCompare(item.path) === normalizeFsPathForCompare(trashDirPath.value))) {
+  if (item.name === '.trash' || isTrashRootItem(item)) {
     return '回收站'
   }
   return item.name
@@ -804,10 +906,9 @@ const resolveItemDisplayName = (item: { name: string; path: string; is_dir: bool
   return isTrashView.value ? formatTrashItemName(item.name) : displayItemName(item)
 }
 
-const isTrashRootItem = (item: { path: string; name: string; is_dir: boolean }) => {
-  if (!item.is_dir || !trashDirPath.value) return false
-  return normalizeFsPathForCompare(item.path) === normalizeFsPathForCompare(trashDirPath.value)
-}
+const isTrashRootItem = (item: { path: string; name: string; is_dir: boolean }) => (
+  isTrashRootEntry(item, userWorkspaceRoot.value)
+)
 
 const isTrashListItem = (item: { path: string; name: string; is_dir: boolean }) => (
   isTrashPath(item.path) && !isTrashRootItem(item)
@@ -1011,6 +1112,9 @@ const runWorkspaceAction = (key: WorkspaceActionKey) => {
     case 'extract':
       if (item) openExtractDialog(item)
       break
+    case 'file-versions':
+      if (item) openVersionDrawer(item)
+      break
     case 'copy-path':
       if (item) void copyItemPath(item.path)
       break
@@ -1048,6 +1152,40 @@ const runWorkspaceAction = (key: WorkspaceActionKey) => {
     default:
       break
   }
+}
+
+// ---------------------------------------------------------------------------
+// 团队文件历史版本（review H15：菜单里有「历史版本」，但 switch 漏了这个分支、
+// 也没挂载 FileVersionDrawer，点下去什么都不会发生——一个纯死按钮）
+// ---------------------------------------------------------------------------
+const versionTarget = ref<{ path: string; name: string; canRestore: boolean } | null>(null)
+const versionDrawerOpen = ref(false)
+
+const openVersionDrawer = (item: { path: string; name: string; is_dir?: boolean; team_space_id?: string | null; my_permission?: string | null }) => {
+  if (!item.team_space_id || item.is_dir) return
+  versionTarget.value = {
+    path: item.path,
+    name: item.name,
+    // 回滚是一次覆盖写：只读成员能看历史，但不该看到回滚按钮（后端也会拦）
+    canRestore: item.my_permission === 'write',
+  }
+  versionDrawerOpen.value = true
+}
+
+const closeVersionDrawer = () => {
+  versionDrawerOpen.value = false
+  versionTarget.value = null
+}
+
+const onVersionRestored = async () => {
+  // 团队文件的列表由 `teamItems` 承载，刷个人通道（`fetchDirectory`）等于没刷：
+  // 兼容 path 形态（`teamRef === ''`）时回退到 `teamCurrentPath`（`activeTeamTarget`）。
+  if (scopeTab.value === 'team' && activeTeamTarget.value) {
+    await loadTeamDir(activeTeamTarget.value)
+  } else {
+    await fetchDirectory(currentPath.value, { preserveSearch: true })
+  }
+  showToast('已回滚到所选版本（回滚前的内容也保留了，可再退回）', 'success')
 }
 
 const startCreateEntry = (kind: 'file' | 'dir', parentPath: string) => {
@@ -1149,6 +1287,15 @@ const submitCreateEntry = async () => {
   }
 }
 
+/**
+ * 目录加载的请求序号（review H17）。
+ *
+ * 抽屉里「点目录 / 点最近文件 / 面包屑回退 / 团队 tab 切空间」都是异步的，慢请求回来时
+ * 用户可能已经在看别的目录了：没有序号守卫，旧响应会把 `currentPath` 与 `items` 整体改写回
+ * 上一个目录，表现为「越点越乱、文件列表对不上路径」。
+ */
+let directoryRequestSeq = 0
+
 const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?: boolean }) => {
   // 目标目录变了：旧的勾选已不在列表内，留着会让批量删除误伤其它目录的条目
   if (normalizeFsPathForCompare(pathUrl || '') !== normalizeFsPathForCompare(currentPath.value)) {
@@ -1161,10 +1308,13 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
   if (!options?.preserveSearch) {
     resetSearchState()
   }
+  const requestSeq = ++directoryRequestSeq
   try {
     const res = await axios.get('/api/v1/chat/fs/list', {
       params: { path: pathUrl },
     })
+    // 过期响应直接丢弃：连 `loading` 都不要碰，避免把新请求的 loading 提前关掉
+    if (requestSeq !== directoryRequestSeq) return
     if (res.data?.data) {
       const data = res.data.data
       currentPath.value = data.current_path
@@ -1187,16 +1337,19 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
       currentPathWritable.value = !!data.writable
       if (data.user_workspace_root) {
         userWorkspaceRoot.value = data.user_workspace_root
+        emit('workspace-root-change', data.user_workspace_root)
       }
       if (data.is_root && !baseDir.value) {
         baseDir.value = data.current_path
       }
     }
   } catch (error) {
+    // 过期请求的失败同样不该弹提示（那是「上一次操作」的错误，用户已经走开了）
+    if (requestSeq !== directoryRequestSeq) return
     console.error('Failed to fetch file system:', error)
     showToast('安全越权拦截或读取目录失败，请重试', 'error')
   } finally {
-    loading.value = false
+    if (requestSeq === directoryRequestSeq) loading.value = false
   }
 }
 
@@ -1226,9 +1379,20 @@ const teamItems = ref<Array<{ name: string; path: string; ref?: string | null; i
 const teamLoading = ref(false)
 /** 当前目录是否可写（后端 `writable`，已按 ACL 算好）。 */
 const teamWritable = ref(false)
+/**
+ * 团队 tab 当前目录的**绝对路径**（后端 `/fs/list` 的 `current_path`）。
+ *
+ * path 形态（`build_ref` 返回 null：管理员浏览未授权子目录）下 `teamRef` 是空串，
+ * 没有这个值就既补不出 ref、也算不出「授权此目录」的相对路径（review P1 复核）。
+ */
+const teamCurrentPath = ref('')
+/** 当前团队目录寻址目标：优先 ref，path 形态（`teamRef === ''`）时回退绝对路径。 */
+const activeTeamTarget = computed(() => teamRef.value || teamCurrentPath.value)
 
 /** 没有任何团队空间时整行 tab 不出现——不给一个点进去是空列表的入口。 */
 const showScopeTabs = computed(() => teamSpaces.value.length > 0)
+const enabledTeamSpaces = computed(() => teamSpaces.value.filter((space) => space.status !== 0))
+const isTeamSpaceDisabled = (space: TeamSpace) => space.status === 0
 const teamInSpace = computed(() => Boolean(activeTeamSpaceId.value))
 const activeTeamSpace = computed(
   () => teamSpaces.value.find((space) => space.id === activeTeamSpaceId.value) || null,
@@ -1277,15 +1441,15 @@ const switchScope = async (tab: 'mine' | 'team') => {
     scopeTab.value = 'mine'
     return
   }
-  // 当前所在空间已不在列表里（被删除 / 收回授权）：同样回到空间列表，别停在失效空间里
-  if (teamInSpace.value && !activeTeamSpace.value) {
+  // 当前所在空间已不在列表里或已停用（被删除 / 停用 / 收回授权）：同样回到空间列表，别停在失效空间里
+  if (teamInSpace.value && (!activeTeamSpace.value || activeTeamSpace.value.status === 0)) {
     backToSpaceList()
   }
   if (teamInSpace.value && activeTeamSpace.value) {
-    await loadTeamDir(teamRef.value || `team/${activeTeamSpaceId.value}`)
+    await loadTeamDir(activeTeamTarget.value || `team/${activeTeamSpaceId.value}`)
     return
   }
-  const only = teamSpaces.value.length === 1 ? teamSpaces.value[0] : undefined
+  const only = enabledTeamSpaces.value.length === 1 ? enabledTeamSpaces.value[0] : undefined
   if (only) {
     await openTeamSpace(only)
   }
@@ -1309,6 +1473,30 @@ type TeamItem = {
 
 const teamUploadInputRef = ref<HTMLInputElement | null>(null)
 const teamUploading = ref(false)
+/** 团队上传进度：`done / total`（含失败），供按钮文案显示「上传中 3/12」。 */
+const teamUploadProgress = ref<{ done: number; total: number }>({ done: 0, total: 0 })
+/**
+ * 团队上传的并发上限。
+ *
+ * 抽屉团队上传原来是纯串行 `for` 循环：一个 40 张图的文件夹要等 40 个来回，
+ * 且中途没有任何进度可看（review H15-②）。这里改成固定并发池——不必引入完整上传队列
+ * 就能拿到「并发 + 进度 + 失败不中断」，取消/重试仍走后续队列化改造。
+ */
+const TEAM_UPLOAD_CONCURRENCY = 3
+/**
+ * 团队上传的取消句柄：一批上传共享一个 `AbortController`。
+ *
+ * 抽屉的团队通道还没接入完整上传队列引擎，但「传错目录还得等 40 个请求跑完」
+ * 是最难受的一点，所以先补最小可用的取消（review H15-②）。
+ */
+let teamUploadAbort: AbortController | null = null
+const teamUploadCanceled = ref(false)
+
+const cancelTeamUpload = () => {
+  if (!teamUploadAbort || !teamUploading.value) return
+  teamUploadCanceled.value = true
+  teamUploadAbort.abort()
+}
 
 const openTeamUploadPicker = () => {
   if (!teamWritable.value) {
@@ -1320,32 +1508,116 @@ const openTeamUploadPicker = () => {
 
 const onTeamUploadPicked = async (event: Event) => {
   const input = event.target as HTMLInputElement
-  const files = Array.from(input.files || [])
-  if (!files.length) return
+  const rawFiles = Array.from(input.files || [])
+  // 读取完立刻清空 input，避免任意 early return 后再选同一个文件不触发 change
+  input.value = ''
+  if (!rawFiles.length) return
+  let files = rawFiles
+  if (uploadMaxBytes.value > 0) {
+    const oversized = rawFiles.filter((file) => file.size > uploadMaxBytes.value)
+    if (oversized.length > 0) {
+      files = rawFiles.filter((file) => file.size <= uploadMaxBytes.value)
+      showToast(
+        `${oversized.length} 个文件超过单文件上传上限（${formatBytes(uploadMaxBytes.value)}），已跳过`,
+        'warning',
+      )
+      if (!files.length) return
+    }
+  }
   const target = teamRef.value
-  if (!target) return
-  teamUploading.value = true
-  let failed = 0
-  try {
-    for (const file of files) {
-      const form = new FormData()
-      form.append('file', file)
-      try {
-        await axios.post('/api/v1/chat/fs/upload', form, { params: { parent_ref: target } })
-      } catch (error) {
-        failed += 1
-        console.error('Team upload failed:', file.name, error)
+  if (!target) {
+    // path 形态（管理员浏览未授权子目录、`build_ref` 返回 null）下 `teamRef` 是空串：
+    // 按当前空间 + 相对路径补回一个 ref，若仍为空则直接走 parent_path 兜底
+    const spaceId = activeTeamSpaceId.value
+    if (spaceId) {
+      const rel = teamRelPathFromView()
+      const rebuilt = rel ? `team/${spaceId}/${rel}` : `team/${spaceId}`
+      await loadTeamDir(rebuilt)
+      if (!teamWritable.value) {
+        showToast('当前目录为只读，无法上传', 'info')
+        return
       }
     }
+  }
+  const uploadRef = teamRef.value
+  const uploadPath = teamCurrentPath.value
+  const uploadTarget = uploadRef || uploadPath
+  if (!uploadTarget) {
+    showToast('当前位置不支持上传，请从团队空间根目录重新进入', 'warning')
+    return
+  }
+  teamUploading.value = true
+  teamUploadProgress.value = { done: 0, total: files.length }
+  teamUploadAbort = new AbortController()
+  teamUploadCanceled.value = false
+  const signal = teamUploadAbort.signal
+  let succeeded = 0
+  let failed = 0
+  let canceled = 0
+  try {
+    const pending = [...files]
+    const workers = Array.from(
+      { length: Math.min(TEAM_UPLOAD_CONCURRENCY, pending.length) },
+      async () => {
+        for (;;) {
+          if (signal.aborted) return
+          const file = pending.shift()
+          if (!file) return
+          const form = new FormData()
+          form.append('file', file)
+          try {
+            await axios.post('/api/v1/chat/fs/upload', form, {
+              params: uploadRef ? { parent_ref: uploadRef } : { parent_path: uploadPath },
+              signal,
+              timeout: 0,
+            })
+            succeeded += 1
+          } catch (error: any) {
+            if (signal.aborted || error?.code === 'ERR_CANCELED') {
+              canceled += 1
+              return
+            }
+            failed += 1
+            // 单个文件失败不打断整批：其余文件继续传，最后统一汇总
+            console.error('Team upload failed:', file.name, error)
+          } finally {
+            teamUploadProgress.value = {
+              done: teamUploadProgress.value.done + 1,
+              total: files.length,
+            }
+          }
+        }
+      },
+    )
+    await Promise.all(workers)
   } finally {
     teamUploading.value = false
-    input.value = ''
-    await loadTeamDir(target)
+    teamUploadProgress.value = { done: 0, total: 0 }
+    teamUploadAbort = null
+    // 只在「当前仍停在上传目标目录」时刷新：上传期间用户可能已经切到别的目录/空间，
+    // 无条件 `loadTeamDir(target)` 会把他强行拉回旧目录（review H15-②，与独立页
+    // P2#12 同一原则）。目标目录变了就什么都不做——回去时列表自然会重新拉。
+    if (activeTeamTarget.value === uploadTarget) {
+      await loadTeamDir(uploadTarget)
+    }
   }
-  if (failed) {
-    showToast(`${failed} 个文件上传失败`, 'error')
-  } else if (files.length) {
-    showToast(`已上传 ${files.length} 个文件`, 'success')
+  // 取消时队列里尚未出队的 pending 也要算入已取消，避免误报「已上传 N 个文件」
+  const canceledCount = Math.max(canceled, files.length - succeeded - failed)
+  if (failed > 0) {
+    const parts: string[] = []
+    if (succeeded > 0) parts.push(`${succeeded} 个成功`)
+    parts.push(`${failed} 个失败`)
+    if (canceledCount > 0) parts.push(`${canceledCount} 个已取消`)
+    showToast(parts.join('，'), 'error')
+  } else if (canceledCount > 0) {
+    showToast(
+      succeeded > 0
+        ? `已上传 ${succeeded} 个文件，${canceledCount} 个已取消`
+        : `已取消上传（${canceledCount} 个未完成）`,
+      'info',
+    )
+  } else if (succeeded > 0) {
+    showToast(`已上传 ${succeeded} 个文件`, 'success')
   }
 }
 
@@ -1372,17 +1644,24 @@ const submitTeamCreate = async () => {
   const dialog = teamCreateDialog.value
   const name = teamCreateName.value.trim()
   if (!dialog || !name || teamCreateSubmitting.value) return
+  const targetRef = teamRef.value
+  const targetPath = teamCurrentPath.value
+  const refreshTarget = targetRef || targetPath
+  if (!refreshTarget) {
+    showToast('当前位置无法新建，请重新进入团队空间后再试', 'warning')
+    return
+  }
   teamCreateSubmitting.value = true
   try {
     await axios.post('/api/v1/chat/fs/create-entry', {
-      parent_ref: teamRef.value,
+      ...(targetRef ? { parent_ref: targetRef } : { parent_path: targetPath }),
       name,
       kind: dialog.kind,
       content: '',
     })
     teamCreateDialog.value = null
     teamCreateName.value = ''
-    await loadTeamDir(teamRef.value)
+    await loadTeamDir(refreshTarget)
   } catch (error: any) {
     const detail = error?.response?.data?.detail || error?.response?.data?.message
     showToast(detail || '新建失败，请稍后重试', 'error')
@@ -1447,6 +1726,52 @@ const onTeamMenuGrant = () => {
   openTeamGrant(item)
 }
 
+/**
+ * 团队行菜单的「历史版本」。
+ *
+ * 团队 tab 走的是自绘 `teamMenu`（`runWorkspaceAction` 只服务个人区），所以
+ * 只在 switch 里加 `file-versions` 分支对团队文件是无效的：团队成员与空间所有者
+ * 在抽屉里始终没有版本入口（review P1 复核）。
+ */
+const onTeamMenuVersions = () => {
+  const item = teamMenu.value?.item
+  if (!item || item.is_dir) return
+  closeTeamMenu()
+  openVersionDrawer({
+    path: item.path,
+    name: item.name,
+    is_dir: item.is_dir,
+    team_space_id: activeTeamSpaceId.value || 'team',
+    my_permission: item.my_permission ?? null,
+  })
+}
+
+/** `<data>/team/<slug>` 前缀：空间在磁盘上的根。 */
+const teamSpaceDiskRoot = (): string => {
+  const space = activeTeamSpace.value
+  const base = inferDataBaseDir(userWorkspaceRoot.value) || baseDir.value
+  if (!space || !base) return ''
+  return `${base.replace(/[\\/]+$/, '')}/team/${space.slug}`
+}
+
+/**
+ * 当前团队目录相对空间根的路径（补 ref、算授权 relPath 都用它）。
+ *
+ * 只看 `teamRef` 是不够的：path 形态下它是空串，而绝对路径（`teamCurrentPath`）
+ * 两种情况都有。
+ */
+const teamRelPathFromView = (): string => {
+  const root = teamSpaceDiskRoot()
+  const current = teamCurrentPath.value
+  if (!root || !current) return ''
+  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '')
+  const rootNorm = norm(root)
+  const currentNorm = norm(current)
+  if (currentNorm === rootNorm) return ''
+  if (!currentNorm.startsWith(`${rootNorm}/`)) return ''
+  return currentNorm.slice(rootNorm.length + 1)
+}
+
 /** 条目在当前空间里的相对目录；`relPath` 是授权接口的口径。 */
 const teamRelPathOf = (item: TeamItem): string => {
   const spaceId = activeTeamSpaceId.value
@@ -1454,15 +1779,48 @@ const teamRelPathOf = (item: TeamItem): string => {
   if (spaceId && ref.startsWith(`team/${spaceId}`)) {
     return ref.slice(`team/${spaceId}`.length).replace(/^\/+/, '')
   }
-  return ''
+  // `ref` 为空（管理员浏览未授权子目录时 `build_ref` 返回 null）：过去直接返回空串，
+  // 等于把「授权此目录」的目标静默放大成**整个空间根**（review P1 复核）。
+  // 用绝对路径相对当前目录反推，推不出来就返回空串交由调用方拒绝。
+  const root = teamSpaceDiskRoot()
+  const current = teamCurrentPath.value
+  if (!root || !current || !item.name) return ''
+  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '')
+  const currentNorm = norm(current)
+  const rootNorm = norm(root)
+  if (!currentNorm.startsWith(`${rootNorm}/`) && currentNorm !== rootNorm) return ''
+  const relDir = currentNorm === rootNorm ? '' : currentNorm.slice(rootNorm.length + 1)
+  return relDir ? `${relDir}/${item.name}` : item.name
 }
 
 /** 授权抽屉：目标在打开时冻结（与工作空间页同一套理由——抽屉开着时可能导航/切空间）。 */
 const teamGrantTarget = ref<{ spaceId: string; relPath: string; spaceName: string } | null>(null)
+const teamGrantSpace = computed<TeamSpace | null>(() =>
+  teamSpaces.value.find((space) => space.id === teamGrantTarget.value?.spaceId) || null,
+)
+
+/**
+ * 团队回收站及其子路径（`<space>/.trash/...`）。
+ *
+ * 后端对 `.trash` 一律拒绝授权（回收站里的条目路径不稳定，授权出来只会指向一个
+ * 随时会被清空的目录）。前端不提前挡掉，用户点下去只能看到 400（review H15-①）。
+ */
+const isTeamTrashEntry = (item: { name?: string; path?: string; ref?: string | null }): boolean =>
+  item.name === '.trash'
+  || /(^|[\\/])\.trash([\\/]|$)/.test(String(item.path || item.ref || ''))
 
 const openTeamGrant = (item: TeamItem) => {
   const space = activeTeamSpace.value
   if (!space) return
+  if (!teamRelPathOf(item)) {
+    // 拿不到相对路径时绝不退化成「空间根」——那会把权限放大到整片空间
+    showToast('无法确定该目录的位置，请从空间根重新进入后再授权', 'warning')
+    return
+  }
+  if (isTeamTrashEntry(item)) {
+    showToast('回收站目录不支持授权', 'info')
+    return
+  }
   teamGrantTarget.value = {
     spaceId: space.id,
     relPath: teamRelPathOf(item),
@@ -1478,7 +1836,17 @@ const closeTeamGrant = () => {
 const onTeamGrantsSaved = () => {
   showToast('授权已保存', 'success')
   closeTeamGrant()
-  void loadTeamDir(teamRef.value)
+  void loadTeamSpaces(true)
+  if (activeTeamTarget.value) void loadTeamDir(activeTeamTarget.value)
+}
+
+const onTeamGrantSaveFailed = (message: string) => {
+  showToast(message || '授权保存失败，请稍后重试', 'error')
+}
+
+const onTeamOwnerChanged = async () => {
+  await loadTeamSpaces(true)
+  showToast('已变更空间负责人', 'success')
 }
 
 /**
@@ -1519,66 +1887,161 @@ const submitTeamCopy = async (payload: { parentPath: string; name: string }) => 
 }
 
 const openTeamSpace = async (space: TeamSpace) => {
+  if (space.status === 0) {
+    showToast('该团队空间已停用，无法访问', 'warning')
+    return
+  }
   activeTeamSpaceId.value = space.id
   await loadTeamDir(`team/${space.id}`)
 }
 
 /** 绝对路径是否落在团队空间内（`<data>/team/<slug>/...`）。
  *
- * 只用于「最近文件」这类**展示层**判定：这里拿不到后端 `team_space_id`（历史记录里
- * 只有 path），用路径段判断足够——团队根是 `data/team`，不会有别的目录与之同名冲突
- * 到影响体验的程度。
+ * 优先基于 `inferDataBaseDir(userWorkspaceRoot)` 或 `baseDir` 构造 `${dataBase}/team/` 精确前缀判断，
+ * 避免个人目录下名为 `team/` 的普通文件夹被误判为团队路径。
  */
-const isTeamEntryPath = (path: string) => Boolean(path) && /(^|\/)team\//.test(path)
+const isTeamEntryPath = (path: string) => {
+  if (!path) return false
+  const norm = normalizeFsPathForCompare(path)
+  const dataBase =
+    inferDataBaseDir(userWorkspaceRoot.value) ||
+    (baseDir.value ? normalizeFsPathForCompare(baseDir.value) : '')
+  if (dataBase) {
+    const teamBase = `${dataBase}/team`
+    return isWithinDirectory(norm, teamBase) && norm !== teamBase
+  }
+  return /(^|\/)data\/team\/[^/]+\//.test(norm)
+}
+
+/** 从绝对团队路径中提取 `<slug>`（用于匹配空间列表与校验目标归属）。 */
+const extractTeamSlugFromPath = (path: string): string => {
+  if (!path) return ''
+  const norm = normalizeFsPathForCompare(path)
+  const dataBase =
+    inferDataBaseDir(userWorkspaceRoot.value) ||
+    (baseDir.value ? normalizeFsPathForCompare(baseDir.value) : '')
+  if (dataBase) {
+    const prefix = `${dataBase}/team/`
+    if (norm.startsWith(prefix)) {
+      return norm.slice(prefix.length).split('/')[0] || ''
+    }
+  }
+  const match = /(?:^|\/)team\/([^/]+)/.exec(norm)
+  return match?.[1] || ''
+}
 
 /** 回到空间列表（多空间时才有意义；单空间也保留这个出口，避免以后加了空间找不到列表）。 */
 const backToSpaceList = () => {
+  // 作废在途的团队目录请求，防止回列表后旧请求回写把用户拉回空间内
+  teamDirRequestSeq += 1
+  teamLoading.value = false
   activeTeamSpaceId.value = ''
   teamRef.value = ''
+  teamCurrentPath.value = ''
   teamItems.value = []
   teamWritable.value = false
   // 关键词是「当前目录内过滤」的瞬时状态，离开这个目录就没有意义
   teamKeyword.value = ''
 }
 
+/**
+ * 团队目录加载的请求序号（review P1 复核）。
+ *
+ * `fetchDirectory` 有 `directoryRequestSeq`，团队通道此前没有：切空间/切目录时旧响应
+ * 会把 `teamItems`、`teamRef`、`teamWritable`、`activeTeamSpaceId` 整体改回去，
+ * 之后点「上传」就可能以**上一个空间**的 ref 为目标。
+ */
+let teamDirRequestSeq = 0
+
 const loadTeamDir = async (target: string) => {
-  if (!target) return
+  if (!target) return false
   // 进目录 / 切空间 / 刷新一律清空关键词，与「我的空间」那套 `resetSearchState()` 同口径。
   // 留着上一处的关键词会让新目录直接显示「没有匹配的文件」——用户会以为目录是空的。
   teamKeyword.value = ''
   teamLoading.value = true
+  const requestSeq = ++teamDirRequestSeq
+  const isAbsolutePath = target.startsWith('/')
+  const resolveTargetSpaceId = (): string => {
+    if (!isAbsolutePath) {
+      return /^team\/([^/]+)/.exec(target)?.[1] || ''
+    }
+    const slug = extractTeamSlugFromPath(target)
+    return slug ? (teamSpaces.value.find((entry) => entry.slug === slug)?.id || '') : ''
+  }
+  const targetSpaceId = resolveTargetSpaceId()
   try {
-    const res = await axios.get('/api/v1/chat/fs/list', { params: { ref: target } })
+    // 入参有两种形态：资源标识（`team/<space_id>/docs`）与**绝对路径**（`<data>/team/<slug>/...`）。
+    // 过去一律塞进 `ref`：`item.ref` 为空时传绝对路径，后端 `_is_ref_safe_segments`
+    // 直接 400，界面表现为「点了进不去」（review H15）。按是否绝对路径分流。
+    const res = await axios.get('/api/v1/chat/fs/list', {
+      params: isAbsolutePath ? { path: target } : { ref: target },
+    })
+    if (requestSeq !== teamDirRequestSeq) return false
     const data = res.data?.data
-    if (!data) return
-    // 用响应里的 `current_ref` 而不是入参：后端可能补全/规范化，以它为准才不会两套地址
-    teamRef.value = data.current_ref || target
+    if (!data) return false
+    // 用响应里的 `current_ref` 而不是入参：后端可能补全/规范化，以它为准才不会两套地址。
+    // path 形态的响应可能没有 ref（或后端拒绝推导），此时留空并由下方按 slug 反查。
+    teamRef.value = data.current_ref || (isAbsolutePath ? '' : target)
     teamItems.value = Array.isArray(data.items) ? data.items : []
+    teamCurrentPath.value = typeof data.current_path === 'string' ? data.current_path : ''
     teamWritable.value = !!data.writable
     const matched = /^team\/([^/]+)/.exec(teamRef.value)
-    if (matched?.[1]) activeTeamSpaceId.value = matched[1]
+    if (matched?.[1]) {
+      activeTeamSpaceId.value = matched[1]
+    } else if (isAbsolutePath) {
+      // 绝对路径里只有 slug：按 slug 反查 space_id，保证面包屑/上传仍能用 ref 寻址
+      const slug = extractTeamSlugFromPath(target)
+      const space = slug
+        ? teamSpaces.value.find((entry) => entry.slug === slug)
+        : undefined
+      if (space) activeTeamSpaceId.value = space.id
+    }
+    return true
   } catch (error) {
+    if (requestSeq !== teamDirRequestSeq) return false
     console.error('Failed to load team directory:', error)
     teamItems.value = []
+    // 目标不属于当前已进入的空间（或尚未进入该空间 / ref 错位）时，复位空间与路径状态防面包屑错位
+    const refBelongsToActive =
+      Boolean(activeTeamSpaceId.value)
+      && (teamRef.value === `team/${activeTeamSpaceId.value}`
+        || teamRef.value.startsWith(`team/${activeTeamSpaceId.value}/`))
+    if (!targetSpaceId || targetSpaceId !== activeTeamSpaceId.value || (!refBelongsToActive && !teamCurrentPath.value)) {
+      activeTeamSpaceId.value = ''
+      teamRef.value = ''
+      teamCurrentPath.value = ''
+      teamWritable.value = false
+    }
     showToast('读取团队目录失败，请重试', 'error')
+    return false
   } finally {
-    teamLoading.value = false
+    if (requestSeq === teamDirRequestSeq) teamLoading.value = false
   }
 }
 
-/** 面包屑：第一段是空间名（不是 slug），之后逐级相对路径。 */
+/** 面包屑：第一段是空间名（不是 slug），之后逐级相对路径；兼容 path 形态（`teamRef === ''`）。 */
 const teamBreadcrumbs = computed<Array<{ name: string; ref: string }>>(() => {
   const space = activeTeamSpace.value
   if (!space) return []
   const base = `team/${space.id}`
   const crumbs: Array<{ name: string; ref: string }> = [{ name: space.name, ref: base }]
-  const rel = teamRef.value.startsWith(base)
+  const hasRef = teamRef.value.startsWith(base)
+  const rel = hasRef
     ? teamRef.value.slice(base.length).replace(/^\/+/, '')
-    : ''
-  let acc = base
-  for (const segment of rel.split('/').filter(Boolean)) {
-    acc = `${acc}/${segment}`
-    crumbs.push({ name: segment, ref: acc })
+    : teamRelPathFromView()
+  if (hasRef) {
+    let acc = base
+    for (const segment of rel.split('/').filter(Boolean)) {
+      acc = `${acc}/${segment}`
+      crumbs.push({ name: segment, ref: acc })
+    }
+  } else {
+    const diskRoot = teamSpaceDiskRoot()
+    let acc = diskRoot || base
+    for (const segment of rel.split('/').filter(Boolean)) {
+      acc = `${acc}/${segment}`
+      crumbs.push({ name: segment, ref: acc })
+    }
   }
   return crumbs
 })
@@ -1625,6 +2088,7 @@ watch(
       // 必须在这里预加载：`showScopeTabs` 依赖 `teamSpaces.length`，只在切到团队 tab 时
       // 才拉列表的话，tab 自己永远不会出现（死锁）。首次真请求，之后命中缓存直接返回。
       void loadTeamSpaces()
+      void loadUploadLimit()
     } else {
       resetBatchSelection()
       closeQuickNavMenu()
@@ -1635,23 +2099,99 @@ watch(
 )
 
 const onGlobalKeydown = (event: KeyboardEvent) => {
+  if (!modelValue.value) return
+  if (confirmState.open) return
   if (event.key === 'Escape') {
-    closeQuickNavMenu()
-    closeRecentFilesMenu()
-    closeActionMenu()
-    closeTeamMenu()
-    if (createDialog.value && !createSubmitting.value) {
-      createDialog.value = null
+    const hasInlineDialog = Boolean(
+      createDialog.value
+      || renameDialog.value
+      || deleteTarget.value
+      || purgeTarget.value
+      || emptyTrashConfirm.value
+      || teamCreateDialog.value,
+    )
+    const hasChildOverlay = Boolean(
+      extractDialog.value
+      || teamCopyTarget.value
+      || shareTarget.value
+      || (versionDrawerOpen.value && versionTarget.value)
+      || teamGrantTarget.value
+      || batchDeleteConfirm.value,
+    )
+    const hasOpenMenu = Boolean(
+      quickNavOpen.value
+      || recentFilesOpen.value
+      || actionMenu.value
+      || teamMenu.value,
+    )
+    if (hasInlineDialog) {
+      // 命中任何已打开的内置弹窗（含提交中 `*Submitting === true` 被保护不关的分支）时，
+      // 必须彻底消费 Esc，防止事件穿透到 AgentDebug 等外层 window 监听误关整个抽屉。
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      if (createDialog.value && !createSubmitting.value) {
+        createDialog.value = null
+      }
+      if (renameDialog.value && !renameSubmitting.value) {
+        renameDialog.value = null
+      }
+      if (deleteTarget.value && !deleteSubmitting.value) {
+        deleteTarget.value = null
+      }
+      if (purgeTarget.value && !purgeSubmitting.value) {
+        purgeTarget.value = null
+      }
+      if (emptyTrashConfirm.value && !emptyTrashSubmitting.value) {
+        emptyTrashConfirm.value = false
+      }
+      if (teamCreateDialog.value && !teamCreateSubmitting.value) {
+        cancelTeamCreate()
+      }
+      return
     }
-    if (teamCreateDialog.value && !teamCreateSubmitting.value) {
-      cancelTeamCreate()
+    if (hasChildOverlay) return
+    if (hasOpenMenu) {
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      closeQuickNavMenu()
+      closeRecentFilesMenu()
+      closeActionMenu()
+      closeTeamMenu()
+      return
     }
+    return
   }
   if (event.key === 'Enter' && createDialog.value && !createSubmitting.value) {
     event.preventDefault()
     submitCreateEntry()
   }
 }
+
+let globalKeydownBound = false
+const bindGlobalKeydown = () => {
+  if (globalKeydownBound) return
+  document.addEventListener('keydown', onGlobalKeydown, true)
+  globalKeydownBound = true
+}
+const unbindGlobalKeydown = () => {
+  if (!globalKeydownBound) return
+  document.removeEventListener('keydown', onGlobalKeydown, true)
+  globalKeydownBound = false
+}
+
+watch(
+  modelValue,
+  (open) => {
+    if (open) {
+      bindGlobalKeydown()
+    } else {
+      unbindGlobalKeydown()
+    }
+  },
+  { immediate: true },
+)
 
 const onDocumentClick = (event: MouseEvent) => {
   closeActionMenu()
@@ -1678,13 +2218,13 @@ onMounted(() => {
   }
   mobileMq.addEventListener('change', syncMobile)
   document.addEventListener('click', onDocumentClick)
-  document.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('resize', syncRecentFilesMenuPosition)
   window.addEventListener('scroll', syncRecentFilesMenuPosition, true)
 })
 
 onUnmounted(() => {
   cancelUploadAutoDismiss()
+  clearHighlightTimer()
   if (recentFilesPersistTimer) {
     clearTimeout(recentFilesPersistTimer)
     recentFilesPersistTimer = null
@@ -1697,7 +2237,7 @@ onUnmounted(() => {
   }
   mobileMq?.removeEventListener('change', syncMobile)
   document.removeEventListener('click', onDocumentClick)
-  document.removeEventListener('keydown', onGlobalKeydown)
+  unbindGlobalKeydown()
   window.removeEventListener('resize', syncRecentFilesMenuPosition)
   window.removeEventListener('scroll', syncRecentFilesMenuPosition, true)
   setMobileBodyScrollLock(false)
@@ -2065,28 +2605,49 @@ const handleUploadFiles = async (event: Event) => {
 watch(
   () => uploadSnapshot.value.aggregate.active,
   async (active, wasActive) => {
-    // 新一轮上传开始：撤销尚未到期的自动清除，否则刚入队的新任务会被一起清掉
+    // 新一轮上传开始：撤销尚未到期的自动清除，并解除正在重传任务的旧终态去重标记
     if (active) {
       cancelUploadAutoDismiss()
+      for (const task of uploadSnapshot.value.tasks) {
+        if (uploadTaskActive(task.status)) {
+          announcedUploadTaskIds.delete(task.id)
+        }
+      }
       return
     }
     if (!wasActive) return
-    const { done, failed, canceled } = uploadSnapshot.value.aggregate
-    if (done > 0) {
+    const tasks = uploadSnapshot.value.tasks
+    const newlySettled = tasks.filter(
+      (task) =>
+        (task.status === 'done' || task.status === 'failed' || task.status === 'canceled') &&
+        !announcedUploadTaskIds.has(task.id),
+    )
+    for (const task of newlySettled) announcedUploadTaskIds.add(task.id)
+    const newlyDone = newlySettled.filter((task) => task.status === 'done')
+    const newlyFailed = newlySettled.filter((task) => task.status === 'failed')
+    const newlyCanceled = newlySettled.filter((task) => task.status === 'canceled')
+
+    // 仅当本轮新完成任务命中当前浏览目录时才刷新列表，避免无谓重拉或丢失滚动位置
+    const normCurrent = normalizeFsPathForCompare(currentPath.value)
+    const touchesCurrentDir = newlyDone.some((task) => {
+      const parent = normalizeFsPathForCompare(String(task.parentPath || '').trim())
+      return !parent || (Boolean(normCurrent) && parent === normCurrent)
+    })
+    if (touchesCurrentDir) {
       await fetchDirectory(currentPath.value, { preserveSearch: true })
     }
-    if (failed > 0) {
-      showToast(`${done} 个文件上传成功，${failed} 个失败`, 'error')
-    } else if (done > 0) {
-      const tail = canceled > 0 ? `，${canceled} 个已取消` : ''
-      showToast(`${done} 个文件上传完成${tail}`, 'success')
+    if (newlyFailed.length > 0) {
+      showToast(`${newlyDone.length} 个文件上传成功，${newlyFailed.length} 个失败`, 'error')
+    } else if (newlyDone.length > 0) {
+      const tail = newlyCanceled.length > 0 ? `，${newlyCanceled.length} 个已取消` : ''
+      showToast(`${newlyDone.length} 个文件上传完成${tail}`, 'success')
     }
     // 全部成功才自动清除；有失败/取消时保留条目，供重试和确认「可能已保存」
     if (shouldAutoDismissUploads(uploadSnapshot.value.aggregate)) {
       cancelUploadAutoDismiss()
       uploadAutoDismissTimer = setTimeout(() => {
         uploadAutoDismissTimer = null
-        clearFinishedWorkspaceUpload()
+        clearFinishedUploads()
       }, UPLOAD_PANEL_AUTO_DISMISS_MS)
     }
   },
@@ -2108,7 +2669,8 @@ const startRenameEntry = (item: { path: string; name: string; is_dir: boolean })
 }
 
 const submitRename = async () => {
-  if (!renameDialog.value) return
+  if (!renameDialog.value || renameSubmitting.value) return
+  renameSubmitting.value = true
   try {
     await renameWorkspaceEntry(renameDialog.value.path, renameDialog.value.name.trim())
     showToast('重命名成功', 'success')
@@ -2116,6 +2678,8 @@ const submitRename = async () => {
     await fetchDirectory(currentPath.value, { preserveSearch: true })
   } catch (error: any) {
     showToast(error?.response?.data?.detail || '重命名失败', 'error')
+  } finally {
+    renameSubmitting.value = false
   }
 }
 
@@ -2125,14 +2689,18 @@ const confirmDeleteEntry = (item: { path: string; name: string; is_dir: boolean;
 }
 
 const submitDelete = async () => {
-  if (!deleteTarget.value) return
+  if (!deleteTarget.value || deleteSubmitting.value) return
+  deleteSubmitting.value = true
   try {
+    const isPublic = deleteTarget.value.isPublic
     await deleteWorkspaceEntry(deleteTarget.value.path)
-    showToast(deleteTarget.value.isPublic ? '已永久删除' : '已移入回收站', 'success')
+    showToast(isPublic ? '已永久删除' : '已移入回收站', 'success')
     deleteTarget.value = null
     await fetchDirectory(currentPath.value, { preserveSearch: true })
   } catch (error: any) {
     showToast(error?.response?.data?.detail || '删除失败', 'error')
+  } finally {
+    deleteSubmitting.value = false
   }
 }
 
@@ -2154,7 +2722,8 @@ const confirmPurgeEntry = (item: { path: string; name: string; is_dir: boolean }
 }
 
 const submitPurge = async () => {
-  if (!purgeTarget.value) return
+  if (!purgeTarget.value || purgeSubmitting.value) return
+  purgeSubmitting.value = true
   try {
     await purgeWorkspaceEntry(purgeTarget.value.path)
     showToast('已永久删除', 'success')
@@ -2163,6 +2732,8 @@ const submitPurge = async () => {
     await fetchDirectory(currentPath.value, { preserveSearch: true })
   } catch (error: any) {
     showToast(error?.response?.data?.detail || '永久删除失败', 'error')
+  } finally {
+    purgeSubmitting.value = false
   }
 }
 
@@ -2175,12 +2746,13 @@ const submitEmptyTrash = async () => {
   if (emptyTrashSubmitting.value) return
   emptyTrashSubmitting.value = true
   try {
-    const res = await emptyWorkspaceTrash()
+    const trashRoot = activeTrashRootPath.value
+    const res = await emptyWorkspaceTrash(trashRoot || undefined)
     const count = res.data?.data?.deleted_count ?? 0
     showToast(count > 0 ? `已清空回收站（${count} 项）` : '回收站已是空的', 'success')
     emptyTrashConfirm.value = false
     selectedItem.value = null
-    await fetchDirectory(currentPath.value || trashDirPath.value, { preserveSearch: true })
+    await fetchDirectory(trashRoot || currentPath.value || trashDirPath.value, { preserveSearch: true })
   } catch (error: any) {
     showToast(error?.response?.data?.detail || '清空回收站失败', 'error')
   } finally {
@@ -2207,8 +2779,12 @@ const isSystemProtectedDir = (item: { path: string; is_dir?: boolean }) => {
   return PROTECTED_NAMES.has(relative)
 }
 
-const canManageItem = (item: { path: string; is_dir?: boolean }) => {
+const canManageItem = (item: { path: string; is_dir?: boolean; name?: string }) => {
   if (isSystemProtectedDir(item)) return false
+  // 私有工作区根下的保留目录（docs / uploads / sessions / sandbox / skills / .trash 等）
+  // 不允许重命名或删除：后端会直接拒，前端露出入口只会让用户点了才看到 403
+  // （review H15）。判定与独立页同一份 `isProtectedWorkspaceEntry`，两处口径不分叉。
+  if (isProtectedWorkspaceEntry({ ...item, name: item.name || '' }, userWorkspaceRoot.value)) return false
   // 用户主目录本身不允许重命名或删除
   if (
     userWorkspaceRoot.value &&
@@ -2331,10 +2907,10 @@ const handleTouchEnd = () => {
 }
 
 const refreshDirectory = async (highlightPathArg?: string) => {
-  if (highlightPathArg) highlightedPath.value = highlightPathArg
+  if (highlightPathArg) setHighlightedPath(highlightPathArg)
   await fetchDirectory(currentPath.value || '', { preserveSearch: true })
   if (highlightPathArg) {
-    setTimeout(() => { highlightedPath.value = '' }, 3000)
+    setHighlightedPath(highlightPathArg)
   }
 }
 
@@ -3212,7 +3788,7 @@ onUnmounted(() => {
                             v-else-if="task.status === 'failed' || task.status === 'canceled'"
                             type="button"
                             class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold text-primary hover:underline"
-                            @click="retryWorkspaceUpload(task.id)"
+                            @click="retryUploadTask(task.id)"
                           >重试</button>
                         </div>
 
@@ -3317,7 +3893,12 @@ onUnmounted(() => {
                       v-for="space in teamSpaces"
                       :key="space.id"
                       type="button"
-                      class="flex w-full items-center gap-2.5 rounded-xl border border-gray-100 bg-white px-3 py-2.5 text-left transition-colors hover:border-gray-200 hover:bg-gray-50 dark:border-gray-800 dark:bg-gray-900/40 dark:hover:border-gray-700"
+                      class="flex w-full items-center gap-2.5 rounded-xl border border-gray-100 bg-white px-3 py-2.5 text-left transition-colors dark:border-gray-800 dark:bg-gray-900/40"
+                      :class="isTeamSpaceDisabled(space)
+                        ? 'cursor-not-allowed opacity-60'
+                        : 'hover:border-gray-200 hover:bg-gray-50 dark:hover:border-gray-700'"
+                      :disabled="isTeamSpaceDisabled(space)"
+                      :title="isTeamSpaceDisabled(space) ? '该空间已停用，无法访问' : undefined"
                       @click="openTeamSpace(space)"
                     >
                       <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/5 text-primary" aria-hidden="true">
@@ -3326,11 +3907,20 @@ onUnmounted(() => {
                         </svg>
                       </span>
                       <span class="min-w-0 flex-1">
-                        <span class="block truncate text-[13px] font-bold text-gray-800 dark:text-gray-100">{{ space.name }}</span>
+                        <span
+                          class="block truncate text-[13px] font-bold"
+                          :class="isTeamSpaceDisabled(space)
+                            ? 'text-gray-400 line-through dark:text-gray-500'
+                            : 'text-gray-800 dark:text-gray-100'"
+                        >{{ space.name }}</span>
                         <span v-if="space.description" class="block truncate text-[11px] text-gray-400">{{ space.description }}</span>
                       </span>
                       <span
-                        v-if="space.my_permission"
+                        v-if="isTeamSpaceDisabled(space)"
+                        class="shrink-0 rounded-full border border-gray-300 px-1.5 py-px text-[9px] font-normal text-gray-500 dark:border-gray-600 dark:text-gray-400"
+                      >已停用</span>
+                      <span
+                        v-else-if="space.my_permission"
                         class="shrink-0 rounded-full border px-1.5 py-px text-[9px] font-normal"
                         :class="space.my_permission === 'write'
                           ? 'border-primary/20 text-primary/70 dark:border-primary/25 dark:text-primary-bright/70'
@@ -3360,9 +3950,9 @@ onUnmounted(() => {
                     <button
                       type="button"
                       class="shrink-0 rounded-lg border border-gray-200 p-2 text-gray-400 transition-colors hover:text-primary disabled:opacity-40 dark:border-gray-700"
-                      :disabled="teamLoading"
+                      :disabled="teamLoading || !activeTeamTarget"
                       title="刷新当前目录"
-                      @click="loadTeamDir(teamRef)"
+                      @click="loadTeamDir(activeTeamTarget)"
                     >
                       <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -3371,10 +3961,12 @@ onUnmounted(() => {
                       <button
                         type="button"
                         class="shrink-0 rounded-lg border border-gray-200 p-2 text-gray-400 transition-colors hover:text-primary disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700"
-                        :disabled="!teamWritable || teamUploading"
-                        :title="teamWritable ? '上传文件到当前目录' : '当前目录为只读，无法上传'"
+                        :disabled="!teamWritable && !teamUploading"
+                        :title="teamUploading
+                          ? `上传中 ${teamUploadProgress.done}/${teamUploadProgress.total}，点击取消`
+                          : teamWritable ? '上传文件到当前目录' : '当前目录为只读，无法上传'"
                         aria-label="上传文件"
-                        @click="openTeamUploadPicker"
+                        @click="teamUploading ? cancelTeamUpload() : openTeamUploadPicker()"
                       >
                         <svg class="h-3.5 w-3.5" :class="teamUploading ? 'animate-pulse' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
@@ -3421,7 +4013,10 @@ onUnmounted(() => {
                       <div
                         v-for="item in teamDisplayItems"
                         :key="item.path"
-                        class="flex w-full items-center gap-2.5 border-b border-gray-50 px-3 py-2 text-left transition-colors last:border-b-0 hover:bg-white dark:border-gray-800/60 dark:hover:bg-gray-800/40"
+                        class="flex w-full items-center gap-2.5 border-b border-gray-50 px-3 py-2 text-left transition-colors last:border-b-0 dark:border-gray-800/60"
+                        :class="highlightedPath === item.path
+                          ? 'bg-primary/10 ring-1 ring-inset ring-primary/20'
+                          : 'hover:bg-white dark:hover:bg-gray-800/40'"
                       >
                         <button
                           type="button"
@@ -3497,18 +4092,25 @@ onUnmounted(() => {
       class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
       @click="onTeamMenuCopy()"
     >复制到我的目录…</button>
+    <button
+      v-if="!teamMenu.item.is_dir"
+      type="button"
+      role="menuitem"
+      class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
+      @click="onTeamMenuVersions()"
+    >历史版本</button>
     <!-- 授权入口按后端下发的 `can_manage`（owner 或平台管理员），与工作空间页同一口径。
          用 `is_owner` 会把管理员挡在外面：他在别人的空间里本来能兜底，却被告知
          「授权由空间所有者管理」，与规格 §8「前端不自己判角色」相反。 -->
     <button
-      v-if="teamMenu.item.is_dir && activeTeamSpace?.can_manage"
+      v-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item) && activeTeamSpace?.can_manage"
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-1.5 text-left text-xs text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700/80 dark:text-gray-200 dark:hover:bg-gray-700/60"
       @click="onTeamMenuGrant()"
     >授权此目录</button>
     <div
-      v-else-if="teamMenu.item.is_dir"
+      v-else-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item)"
       class="border-t border-gray-100 px-3 py-1.5 text-[10px] text-gray-400 dark:border-gray-700/80"
     >授权由空间所有者或平台管理员管理</div>
   </div>
@@ -3534,8 +4136,16 @@ onUnmounted(() => {
   :space-id="teamGrantTarget.spaceId"
   :rel-path="teamGrantTarget.relPath"
   :space-name="teamGrantTarget.spaceName"
+  :member-count="teamGrantSpace?.member_count ?? 0"
+  :usage-bytes="teamGrantSpace?.usage_bytes ?? 0"
+  :file-count="teamGrantSpace?.file_count ?? 0"
+  :owner-user-id="teamGrantSpace?.owner_user_id ?? 0"
+  :owner-user-name="teamGrantSpace?.owner_user_name ?? null"
+  :can-assign-owner="teamGrantSpace?.can_assign_owner === true"
   @close="closeTeamGrant"
   @saved="onTeamGrantsSaved"
+  @save-failed="onTeamGrantSaveFailed"
+  @owner-changed="onTeamOwnerChanged"
 />
   </teleport>
 
@@ -3726,48 +4336,48 @@ onUnmounted(() => {
   </Teleport>
 
   <Teleport to="body">
-    <div v-if="renameDialog" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="renameDialog = null">
+    <div v-if="renameDialog" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="!renameSubmitting && (renameDialog = null)">
       <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-3">重命名</h3>
-        <input v-model="renameDialog.name" type="text" class="w-full px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 focus:outline-none focus:ring-2 focus:ring-primary/30">
+        <input v-model="renameDialog.name" type="text" :disabled="renameSubmitting" class="w-full px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-60">
         <div class="mt-4 flex justify-end gap-2">
-          <button type="button" class="px-3 py-1.5 text-xs font-bold text-gray-500" @click="renameDialog = null">取消</button>
-          <button type="button" class="px-3 py-1.5 text-xs font-bold text-white bg-primary rounded-lg" @click="submitRename">确定</button>
+          <button type="button" class="px-3 py-1.5 text-xs font-bold text-gray-500 disabled:opacity-50" :disabled="renameSubmitting" @click="renameDialog = null">取消</button>
+          <button type="button" class="px-3 py-1.5 text-xs font-bold text-white bg-primary rounded-lg disabled:opacity-60" :disabled="renameSubmitting" @click="submitRename">{{ renameSubmitting ? '重命名中…' : '确定' }}</button>
         </div>
       </div>
     </div>
   </Teleport>
 
   <Teleport to="body">
-    <div v-if="deleteTarget" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="deleteTarget = null">
+    <div v-if="deleteTarget" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="!deleteSubmitting && (deleteTarget = null)">
       <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-2" :class="deleteTarget.isPublic ? 'text-red-600' : ''">{{ deleteTarget.isPublic ? '永久删除？' : '移入回收站？' }}</h3>
         <p class="text-xs text-gray-500 mb-1">{{ deleteTarget.name }}</p>
         <p v-if="deleteTarget.isPublic" class="text-xs text-red-500 mb-4"> 该文件属于公共目录，将被<strong>永久删除</strong>，不可恢复。</p>
         <p v-else class="text-xs text-gray-400 mb-4">将被移入回收站，可在回收站中恢复。</p>
         <div class="flex justify-end gap-2">
-          <button type="button" class="px-3 py-1.5 text-xs font-bold text-gray-500" @click="deleteTarget = null">取消</button>
-          <button type="button" class="px-3 py-1.5 text-xs font-bold text-white bg-red-500 rounded-lg" @click="submitDelete">{{ deleteTarget.isPublic ? '永久删除' : '删除' }}</button>
+          <button type="button" class="px-3 py-1.5 text-xs font-bold text-gray-500 disabled:opacity-50" :disabled="deleteSubmitting" @click="deleteTarget = null">取消</button>
+          <button type="button" class="px-3 py-1.5 text-xs font-bold text-white bg-red-500 rounded-lg disabled:opacity-60" :disabled="deleteSubmitting" @click="submitDelete">{{ deleteSubmitting ? '删除中…' : deleteTarget.isPublic ? '永久删除' : '删除' }}</button>
         </div>
       </div>
     </div>
   </Teleport>
 
   <Teleport to="body">
-    <div v-if="purgeTarget" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="purgeTarget = null">
+    <div v-if="purgeTarget" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="!purgeSubmitting && (purgeTarget = null)">
       <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-2 text-red-600">永久删除？</h3>
         <p class="text-xs text-gray-500 mb-4">{{ formatTrashItemName(purgeTarget.name) }} — 删除后无法恢复。</p>
         <div class="flex justify-end gap-2">
-          <button type="button" class="px-3 py-1.5 text-xs font-bold text-gray-500" @click="purgeTarget = null">取消</button>
-          <button type="button" class="px-3 py-1.5 text-xs font-bold text-white bg-red-500 rounded-lg" @click="submitPurge">永久删除</button>
+          <button type="button" class="px-3 py-1.5 text-xs font-bold text-gray-500 disabled:opacity-50" :disabled="purgeSubmitting" @click="purgeTarget = null">取消</button>
+          <button type="button" class="px-3 py-1.5 text-xs font-bold text-white bg-red-500 rounded-lg disabled:opacity-60" :disabled="purgeSubmitting" @click="submitPurge">{{ purgeSubmitting ? '删除中…' : '永久删除' }}</button>
         </div>
       </div>
     </div>
   </Teleport>
 
   <Teleport to="body">
-    <div v-if="emptyTrashConfirm" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="emptyTrashConfirm = false">
+    <div v-if="emptyTrashConfirm" class="fixed inset-0 z-[131] flex items-center justify-center p-4 bg-black/30" @click.self="!emptyTrashSubmitting && (emptyTrashConfirm = false)">
       <div class="w-full max-w-lg rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4" @click.stop>
         <h3 class="text-sm font-bold mb-2 text-red-600">清空回收站？</h3>
         <p class="text-xs text-gray-500 mb-4">将永久删除回收站内的全部文件和文件夹，此操作无法撤销。</p>
@@ -3780,6 +4390,16 @@ onUnmounted(() => {
       </div>
     </div>
   </Teleport>
+
+  <!-- 团队文件历史版本：覆盖写前平台自动留的副本，可预览、可回滚 -->
+  <FileVersionDrawer
+    :open="versionDrawerOpen && !!versionTarget"
+    :file-path="versionTarget?.path || ''"
+    :file-name="versionTarget?.name || ''"
+    :can-restore="versionTarget?.canRestore === true"
+    @close="closeVersionDrawer"
+    @restored="onVersionRestored"
+  />
 
   <!-- 解压目标选择：与「保存到目录」共用同一个目录树，语义靠这几项文案区分 -->
   <WorkspaceDirectorySaveDialog

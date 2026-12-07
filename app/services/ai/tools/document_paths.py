@@ -277,15 +277,16 @@ async def resolve_document_input_path(
         raise DocumentPathError(f"文件大小超出 {limit_mb}MB 限制")
     _validate_extension(candidate, allowed_extensions)
 
+    # 附件白名单只用于**收窄**（「这个上传文件属于本会话吗」），绝不能再当成放行凭证。
+    # 过去这里是 `if candidate in allowed_resolved: return candidate`——而白名单来自请求里的
+    # `files[].url`，等于「请求自称是附件」就免掉全部根校验：伪造一个指向 `/etc/passwd`
+    # 或别人工作区的绝对路径即可读取并外发（review C8）。现在先定「落点属于哪个允许根」。
     allowed_resolved = {_normalize_platform_path(item) for item in allowed_attachment_paths}
-    if candidate in allowed_resolved:
-        return candidate
 
     data_root = Path(get_data_base_dir()).resolve()
     uploads_root = (data_root / "uploads").resolve()
-    allowed_uploads = allowed_resolved
     if _path_under(candidate, uploads_root):
-        if candidate not in allowed_uploads:
+        if candidate not in allowed_resolved:
             raise DocumentPathError("该上传文件不属于当前会话附件")
         return candidate
 
@@ -323,6 +324,12 @@ async def resolve_document_input_path(
     # 单独按目录授权判定。必须用 `team_path_permission`（严格口径：这条路径本身
     # 被授权覆盖），不能用 `is_team_path_allowed`——后者是「可进入」语义，祖先目录
     # 放行，拿它判等于把整个空间开给只被授权了某个子目录的人。
+    if allow_team and user_info is not None:
+        # 长会话/长回合里撤权必须及时生效：版本号一变就重算快照，而不是沿用会话开头那份
+        # （review H12）。只对允许读团队文件的调用做，普通解析不付这次 Redis 查询。
+        from app.services.fs_share_access import refresh_acl_snapshot_if_stale
+
+        await refresh_acl_snapshot_if_stale(user_info)
     if allow_team:
         from app.utils.fs_access import is_team_fs_path, team_path_permission
 
@@ -332,6 +339,10 @@ async def resolve_document_input_path(
                 return candidate
             raise DocumentPathError("无权访问该团队空间文件（未授权该目录）")
 
+    if candidate in allowed_resolved:
+        # 少见情况：白名单里的路径既不在 uploads、也不在本人工作区/会话目录/授权团队目录内。
+        # 说明这份「附件」指向了平台数据根之外的落点（伪造的 url / 脏数据），一律拒绝。
+        raise DocumentPathError("该附件路径不在允许访问的目录中")
     raise DocumentPathError("文件不在当前会话允许访问的目录中")
 
 
@@ -441,7 +452,11 @@ async def resolve_document_output_path(
     clean_name = sanitize_output_filename(filename, allowed_extensions)
 
     if target_dir:
-        from app.utils.fs_access import is_team_fs_path, team_path_permission
+        from app.utils.fs_access import (
+            is_fs_admin,
+            is_runtime_path_writable,
+            is_team_fs_path,
+        )
         from app.utils.fs_versions import VersionsPathError, backup_team_file_before_overwrite
 
         resolved_dir = _normalize_platform_path(str(target_dir))
@@ -451,11 +466,28 @@ async def resolve_document_output_path(
             raise DocumentPathError(
                 "只能写入本人 docs/ 目录或团队空间目录；个人文件的其它位置请用写文件工具"
             )
-        if team_path_permission(str(resolved_dir), user_info) != "write":
-            raise DocumentPathError("你在该团队空间目录没有可编辑权限（只读或未授权）")
-        output_path = (resolved_dir / clean_name).resolve()
+        # 写团队目录前刷新 ACL 快照（版本号 + 短 TTL），防长会话撤权后继续写入。
+        if isinstance(user_info, dict) and not is_fs_admin(user_info):
+            try:
+                from app.services.fs_share_access import refresh_acl_snapshot_if_stale
+
+                await refresh_acl_snapshot_if_stale(user_info)
+            except Exception:
+                pass
+        # 用 `is_runtime_path_writable` 而不是 `team_path_permission == "write"`：
+        # 后者的 owner / admin 分支恒为 write，等于允许把 Office 文档直接写进
+        # 团队回收站 `.trash` 与历史副本 `.versions`（review P2#10）。运行时判定里
+        # 这两类目录是**所有人**（含管理员）都不可写的。
+        if not is_runtime_path_writable(str(resolved_dir), user_info):
+            raise DocumentPathError("你在该团队空间目录没有可编辑权限（只读、未授权或为回收站/历史目录）")
+        raw_output = resolved_dir / clean_name
+        if raw_output.is_symlink():
+            raise DocumentPathError("输出文件路径不能是符号链接")
+        output_path = raw_output.resolve()
         if not _path_under(output_path, resolved_dir):
             raise DocumentPathError("输出文件路径不安全")
+        if not is_runtime_path_writable(str(output_path), user_info):
+            raise DocumentPathError("你在该团队空间目录没有可编辑权限（只读、未授权或为回收站/历史目录）")
         try:
             backup_team_file_before_overwrite(str(output_path))
         except VersionsPathError as exc:
@@ -475,7 +507,10 @@ async def resolve_document_output_path(
         )
     ).resolve()
     docs_dir.mkdir(parents=True, exist_ok=True)
-    output_path = (docs_dir / clean_name).resolve()
+    raw_output = docs_dir / clean_name
+    if raw_output.is_symlink():
+        raise DocumentPathError("输出文件路径不能是符号链接")
+    output_path = raw_output.resolve()
     if not _path_under(output_path, docs_dir):
         raise DocumentPathError("输出文件路径不安全")
     return output_path

@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -9,6 +10,8 @@ from app.schemas.browser import BrowserToolResult
 from app.services.ai.browser.browser_runtime import browser_runtime
 from app.services.ai.browser.browser_worker import BrowserEnvironmentError, BrowserWaitTimeout
 from app.services.ai.tools.tool_compat import tool
+
+logger = logging.getLogger(__name__)
 
 
 def _context_or_error():
@@ -314,12 +317,87 @@ async def browser_close_tab(tab_id: str) -> str:
 
 
 def _browser_user_info(context: Any) -> dict[str, Any]:
+    """从 Agent 上下文拼身份字典。
+
+    `user_name` 必须从 `user_dimensions` 取：`AgentContext` 上**没有** `user_name` 属性，
+    旧写法 `getattr(context, "user_name", None)` 恒为 None，于是
+    `get_user_private_workspace_root()` 按「纯 user_id」算出目录名，而磁盘上的真实目录是
+    `user_name__user_id`——路径当场错算，`/workspace/x` 全部判成「文件不存在」（review H13）。
+    """
+    dimensions = getattr(context, "user_dimensions", None) or {}
+    if not isinstance(dimensions, dict):
+        dimensions = {}
+    user_name = (
+        getattr(context, "user_name", None)
+        or dimensions.get("user_name")
+        or dimensions.get("username")
+    )
+    user_id = getattr(context, "user_id", None)
     return {
-        "user_id": getattr(context, "user_id", None),
-        "id": getattr(context, "user_id", None),
-        "user_name": getattr(context, "user_name", None),
-        "username": getattr(context, "user_name", None),
+        "user_id": user_id,
+        "id": user_id,
+        "user_name": user_name,
+        "username": user_name,
     }
+
+
+async def _generated_file_owned_by_user(context: Any, candidate: Path) -> bool:
+    """共享产物区 `generated_files/` 里的文件是否属于当前用户（review H13）。
+
+    该目录是**全平台共享**的：只要放行整片根目录，任何用户都能把别人生成的图表/报表
+    经浏览器上传外发。产物归属在 `ai_artifacts.owner_user_id`，按 storage_path 精确查。
+    """
+    from sqlalchemy import select
+
+    from app.core.orm import AsyncSessionLocal
+    from app.models.artifact import AiArtifact
+    from app.services.ai.tools.generated_file_service import generated_files_root
+
+    try:
+        uid = int(getattr(context, "user_id", None))
+    except (TypeError, ValueError):
+        return False
+
+    # `generated_files/<artifact_id>/<filename>`：目录名就是对外 artifact_id。
+    # 只按 `storage_path == 该路径` 查是不够的——生成产物登记的是
+    # `agent_workspaces/<key>/generated/...`，`generated_files/` 下通常**没有**
+    # 这条 storage_path，查询恒空、上传恒 403（review P1 复核）。
+    artifact_key = ""
+    try:
+        rel = candidate.resolve().relative_to(generated_files_root().resolve())
+        if rel.parts:
+            artifact_key = str(rel.parts[0])
+    except (ValueError, OSError):
+        return False
+
+    try:
+        async with AsyncSessionLocal() as session:
+            if artifact_key:
+                # ① 主判据：目录名（artifact_id，32 位 hex）直接查归属
+                owner = (
+                    await session.execute(
+                        select(AiArtifact.owner_user_id)
+                        .where(AiArtifact.id == artifact_key)
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if owner is not None:
+                    return int(owner) == uid
+            # ② 兜底：迁址过的产物，库里的 storage_path 就是这条路径
+            owner = (
+                await session.execute(
+                    select(AiArtifact.owner_user_id)
+                    .where(AiArtifact.storage_path == str(candidate))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+    except Exception:
+        logger.debug("[browser] 产物归属查询失败，按无权限处理", exc_info=True)
+        return False
+    try:
+        return owner is not None and int(owner) == uid
+    except (TypeError, ValueError):
+        return False
 
 
 def _safe_browser_file_path(context: Any, file_path: str) -> Path:
@@ -360,6 +438,13 @@ async def browser_upload(target_ref: str, snapshot_id: str, file_path: str) -> s
     context = _context_or_error()
     session = await _owned_session(context)
     source = _safe_browser_file_path(context, file_path)
+    from app.services.ai.tools.generated_file_service import generated_files_root
+
+    generated_root = generated_files_root().resolve()
+    if source == generated_root or generated_root in source.parents:
+        # 共享产物区只允许上传**自己的**产物：整片放行等于给跨用户外发开了后门。
+        if not await _generated_file_owned_by_user(context, source):
+            raise ValueError("生成产物不属于当前用户，禁止上传")
     result = await browser_runtime.upload(
         session.id,
         target_ref=target_ref,

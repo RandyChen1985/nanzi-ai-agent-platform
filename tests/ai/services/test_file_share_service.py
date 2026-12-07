@@ -557,6 +557,7 @@ async def test_file_share_unlock_converts_rate_limit_error(monkeypatch):
 
     fake_row = SimpleNamespace(
         share_id="file-limit-1",
+        owner_user_id="1",
         access_mode="secret",
         status="active",
         expires_at=None,
@@ -569,7 +570,11 @@ async def test_file_share_unlock_converts_rate_limit_error(monkeypatch):
     async def fake_assert_allowed(_share_id, _ip):
         raise conv_share.ShareRateLimitedError("too many attempts")
 
+    async def fake_is_owner_active(_db, _owner_id):
+        return True
+
     monkeypatch.setattr(svc, "get_share", fake_get_share)
+    monkeypatch.setattr(conv_share, "is_owner_active", fake_is_owner_active)
     monkeypatch.setattr(conv_share, "assert_unlock_allowed", fake_assert_allowed)
 
     with pytest.raises(svc.FileShareRateLimitedError):
@@ -650,3 +655,154 @@ async def test_create_share_rejects_team_space_with_actionable_message(tmp_path:
         team_dir.rmdir()
         # 护栏：只可能清自己命名空间下的目录
         assert TEAM_ROOT_DIR_NAME in str(team_dir)
+
+
+async def test_get_share_rejects_case_mismatch():
+    """`get_share` 必须逐字符复核大小写（MySQL 默认 collation 不区分，review C7）。
+
+    行内容来自数据库，可能被大小写不敏感的查询命中；应用层如果直接返回它，
+    错误大小写的链接就能打开分享，限流也会被拆成多个桶。
+    """
+    from types import SimpleNamespace
+
+    class _DB:
+        def __init__(self, row):
+            self._row = row
+
+        async def execute(self, *_args, **_kwargs):
+            row = self._row
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: row))
+
+    row = SimpleNamespace(share_id="AbC123xyz")
+    assert await svc.get_share(_DB(row), "abc123XYZ") is None
+    assert await svc.get_share(_DB(row), "") is None
+    assert await svc.get_share(_DB(row), "AbC123xyz") is row
+
+
+async def test_is_owner_active_is_fail_closed_on_missing_user_or_db_error():
+    """已删除用户（status is None）与 DB 异常必须 fail-closed 拒绝外链访问。"""
+    from types import SimpleNamespace
+
+    from app.services import conversation_share_service as conv_share
+
+    class _MissingUserDB:
+        async def execute(self, *_args, **_kwargs):
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+    class _BrokenDB:
+        async def execute(self, *_args, **_kwargs):
+            raise RuntimeError("db unavailable")
+
+    class _ActiveUserDB:
+        async def execute(self, *_args, **_kwargs):
+            return SimpleNamespace(scalar_one_or_none=lambda: 1)
+
+    assert await conv_share.is_owner_active(_MissingUserDB(), "123") is False
+    assert await conv_share.is_owner_active(_BrokenDB(), "123") is False
+    assert await conv_share.is_owner_active(_ActiveUserDB(), "123") is True
+
+
+async def test_file_share_text_endpoint_sets_security_headers(monkeypatch):
+    """/text 响应必须包含 no-store、nosniff 与 Referrer-Policy: no-referrer。"""
+    from types import SimpleNamespace
+    from fastapi import Response
+
+    from app.api.v1.endpoints import file_share as ep
+
+    async def _fake_read_text(*_args, **_kwargs):
+        return "hello", False, {"file_name": "a.md"}
+
+    async def _fake_viewer(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(ep.share_service, "read_share_text", _fake_read_text)
+    monkeypatch.setattr(ep, "_optional_viewer_user_id", _fake_viewer)
+
+    response = Response()
+    request = SimpleNamespace(headers={})
+    await ep.read_shared_text("sid-1", request, response, token=None, db=None)
+    assert response.headers.get("Cache-Control") == "no-store"
+    assert response.headers.get("X-Content-Type-Options") == "nosniff"
+    assert response.headers.get("Referrer-Policy") == "no-referrer"
+    assert response.headers.get("X-Robots-Tag") == "noindex, nofollow"
+
+
+async def test_register_and_relocate_artifact_block_symlinks_and_cross_user(tmp_path: Path, monkeypatch):
+    """register_artifact 拒绝软链与跨用户路径；relocate_artifact 拒绝悬空软链冲突绕过。"""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.models.artifact import AiArtifact
+    from app.services.ai.tools import generated_file_service as gfs
+
+    ws_root = tmp_path / "agent_workspaces"
+    alice_dir = ws_root / "alice__1" / "generated"
+    bob_dir = ws_root / "bob__2" / "docs"
+    alice_dir.mkdir(parents=True)
+    bob_dir.mkdir(parents=True)
+
+    bob_secret = bob_dir / "secret.txt"
+    bob_secret.write_text("bob", encoding="utf-8")
+
+    symlink_in_alice = alice_dir / "link.txt"
+    symlink_in_alice.symlink_to(bob_secret)
+
+    async def _ws_root():
+        return ws_root
+
+    monkeypatch.setattr(gfs, "_workspace_root", _ws_root)
+
+    with pytest.raises(ValueError, match="符号链接"):
+        await gfs.register_artifact(
+            source_path=symlink_in_alice,
+            filename="link.txt",
+            owner_user_id=1,
+            artifact_type="document",
+        )
+
+    with pytest.raises(ValueError, match="不属于当前用户工作区"):
+        await gfs.register_artifact(
+            source_path=bob_secret,
+            filename="secret.txt",
+            owner_user_id=1,
+            artifact_type="document",
+        )
+
+    # relocate_artifact：目标位置存在悬空软链时必须报冲突而非静默覆盖
+    import app.services.ai.runtime.agentscope.workspace as ws_mod
+
+    async def _fake_resolve(ensure_exists: bool = True) -> str:  # noqa: ARG001
+        return str(ws_root)
+
+    monkeypatch.setattr(ws_mod, "resolve_workspace_root", _fake_resolve)
+    src = alice_dir / "a.txt"
+    src.write_text("mine", encoding="utf-8")
+    docs_dir = ws_root / "alice__1" / "docs"
+    docs_dir.mkdir(parents=True)
+    dangling = docs_dir / "target.txt"
+    dangling.symlink_to(docs_dir / "nonexistent-inner.txt")
+
+    art_id = "a" * 32
+    rec = AiArtifact(
+        id=art_id,
+        owner_user_id=1,
+        artifact_type="document",
+        filename="a.txt",
+        mime_type="text/plain",
+        size=4,
+        storage_path=str(src),
+        token_hash="deadbeef",
+    )
+    db = MagicMock()
+    db.get = AsyncMock(return_value=rec)
+    db.commit = AsyncMock()
+
+    with pytest.raises(gfs.ArtifactRelocateConflict):
+        await gfs.relocate_artifact(
+            db,
+            artifact_id=art_id,
+            owner_user_id=1,
+            user_name="alice",
+            target_dir="docs",
+            filename="target.txt",
+            overwrite=False,
+        )

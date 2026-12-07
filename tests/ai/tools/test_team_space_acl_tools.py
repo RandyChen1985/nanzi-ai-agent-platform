@@ -258,3 +258,110 @@ def test_sync_path_guard_allows_granted_team_path(monkeypatch):
             os.rmdir(space_dir)
         except OSError:
             pass
+
+
+@pytest.mark.asyncio
+async def test_directory_tree_non_admin_blocks_project_root_and_shared_dirs(monkeypatch):
+    """非管理员禁止导航项目源码根、data/uploads、data/generated_files，并过滤被禁公共技能。"""
+    from app.utils.fs_paths import get_data_base_dir
+
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+    monkeypatch.setattr(aux_mod, "get_current_agent_context", lambda: _ctx(is_admin=False))
+
+    res_proj = await directory_tree_navigator.ainvoke({"path": project_root})
+    assert "安全拦截" in res_proj
+
+    uploads_dir = os.path.join(get_data_base_dir(), "uploads")
+    res_uploads = await directory_tree_navigator.ainvoke({"path": uploads_dir})
+    assert "安全拦截" in res_uploads
+
+
+@pytest.mark.asyncio
+async def test_read_image_hydrates_acl_before_validate_and_blocks_casefold_trash(
+    team_dirs, monkeypatch
+):
+    """read_image 必须在 validate_safe_path 之前刷新 ACL 快照，且大小写不敏感拦截 .TRASH。"""
+    path = team_dirs["write"](GRANTED_SLUG, "fresh.png", "not-a-real-png")
+    trash_path = team_dirs["write"](os.path.join(GRANTED_SLUG, ".TRASH"), "del.png", "not-a-real-png")
+
+    monkeypatch.setattr(
+        "app.services.ai.multimodal_support.resolve_default_multimodal_model_name",
+        AsyncMock(return_value=None),
+    )
+
+    async def _fake_refresh(u_info, **_kwargs):
+        if isinstance(u_info, dict):
+            u_info["fs_acl"] = {"spaces": _spaces()}
+            return u_info["fs_acl"]
+        return {"spaces": {}}
+
+    monkeypatch.setattr("app.services.fs_share_access.refresh_acl_snapshot_if_stale", _fake_refresh)
+
+    # 故意不预装 fs_acl：验证 read_image 先刷新快照再调用 validate_safe_path，不会误杀合法团队图片
+    bare_user = {"user_id": str(USER_ID), "id": USER_ID, "user_name": "alice", "role": "user"}
+    token = current_user_info.set(bare_user)
+    try:
+        ok_res = await read_image.ainvoke({"path": path})
+        assert "未配置或未启用默认多模态模型" in ok_res
+
+        trash_res = await read_image.ainvoke({"path": trash_path})
+        assert "回收站不可读" in trash_res or "无权" in trash_res or "无团队空间访问权限" in trash_res
+    finally:
+        current_user_info.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_read_image_blocks_foreign_shared_upload_for_regular_user(monkeypatch):
+    """非管理员不得通过 read_image 直接读取不属于当前会话/本人的 data/uploads 图片。"""
+    from app.utils.fs_paths import get_data_base_dir
+
+    uploads_dir = os.path.join(get_data_base_dir(), "uploads")
+    os.makedirs(uploads_dir, exist_ok=True)
+    target = os.path.join(uploads_dir, "pytest-foreign-secret-img.png")
+    with open(target, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n")
+
+    token = current_user_info.set(_user_info())
+    try:
+        res = await read_image.ainvoke({"path": target})
+        assert "仅允许读取本人会话附件或自有产物图片" in res or "无权" in res
+    finally:
+        current_user_info.reset(token)
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_validate_safe_path_and_write_file_security_boundaries(monkeypatch):
+    """validate_safe_path 对无身份访问工作区与被禁技能 fail-closed；write_file 拦普通用户写公共目录。"""
+    from app.services.ai.runtime.agentscope.workspace import default_workspace_root
+    from app.services.ai.tools import system_executive_tools as tools
+    from app.utils.fs_paths import get_data_base_dir
+
+    # 1. 无用户身份访问平台工作区根下文件必须 fail-closed
+    ws_target = os.path.join(default_workspace_root(), "someone__9", "secret.txt")
+    monkeypatch.setattr(tools, "_resolve_path_access_user_info", lambda: None)
+    with pytest.raises(ValueError, match="缺少用户身份上下文"):
+        tools.validate_safe_path(ws_target)
+
+    # 2. 被禁公共技能路径必须拦截
+    monkeypatch.setattr(tools, "_resolve_path_access_user_info", lambda: _user_info())
+    monkeypatch.setattr(
+        "app.utils.fs_access.is_forbidden_platform_skill_path",
+        lambda _p, _u: True,
+    )
+    docs_target = os.path.join(get_data_base_dir(), "docs", "readme.md")
+    with pytest.raises(ValueError, match="已被平台禁用"):
+        tools.validate_safe_path(docs_target)
+
+    # 3. 普通用户不得向公共只读目录 data/docs 写入
+    monkeypatch.setattr(
+        "app.utils.fs_access.is_forbidden_platform_skill_path",
+        lambda _p, _u: False,
+    )
+    res_write = await tools.write_file.ainvoke(
+        {"path": os.path.join(get_data_base_dir(), "docs", "pytest-forbid.txt"), "content": "nope"}
+    )
+    assert "安全拦截" in res_write or "无权写入" in res_write

@@ -8,7 +8,11 @@
 本文件锁住三件事：
 1. 清单型工具用独立配额，并按**条目**裁剪（结果仍是合法 JSON）；
 2. 裁剪后必须带 total/returned/truncated 与可执行说明（"未展示 ≠ 不存在"）；
-3. 非清单型工具仍是原来的 800 字符截断（不放大上下文预算）。
+3. 非清单型工具走普通单条预算，且**单条不得突破整轮合计预算**。
+
+三个预算现在都来自系统配置页（``tool_run_text_*``，见
+:mod:`app.services.ai.runtime.agentscope.tool_result_limits`）。测试里凡是验证「裁剪行为」
+的用例都显式传预算，避免以后调默认值时一片飘红；默认值本身由最后一条不变式用例锁住。
 """
 
 import json
@@ -16,9 +20,13 @@ import json
 import pytest
 
 from app.services.ai.runtime.agentscope.tool_result import (
-    CATALOG_TOOL_OUTPUT_MAX_CHARS,
     CATALOG_TOOL_NAMES,
     build_final_tool_result_context,
+)
+from app.services.ai.runtime.agentscope.tool_result_limits import (
+    DEFAULT_CATALOG_MAX_CHARS,
+    DEFAULT_PLAIN_MAX_CHARS,
+    DEFAULT_TOTAL_MAX_CHARS,
 )
 
 pytestmark = pytest.mark.no_infrastructure
@@ -64,10 +72,16 @@ def _payload_of(rendered: str) -> tuple[dict, str]:
 
 
 def test_catalog_tool_is_registered_and_has_own_budget():
-    """清单型工具必须在白名单里、且配额仍然小于跨轮总预算。"""
+    """清单型工具必须在白名单里，且预算关系合理（单条 ≤ 合计，清单 ≥ 普通）。
+
+    历史上这里的断言钉的是写死的 3400；现在三个预算都可配，改成锁**默认值的不变式**：
+    单条预算超过合计预算会让单条裁完又被总闸门二次硬切，清单预算小于普通预算则文案更差。
+    """
     assert "list_available_skills" in CATALOG_TOOL_NAMES
     assert "list_accessible_datasets" in CATALOG_TOOL_NAMES
-    assert 800 < CATALOG_TOOL_OUTPUT_MAX_CHARS < 4000
+    assert DEFAULT_PLAIN_MAX_CHARS <= DEFAULT_TOTAL_MAX_CHARS
+    assert DEFAULT_CATALOG_MAX_CHARS <= DEFAULT_TOTAL_MAX_CHARS
+    assert DEFAULT_CATALOG_MAX_CHARS >= DEFAULT_PLAIN_MAX_CHARS
 
 
 def test_tail_skill_survives_cross_turn_context():
@@ -89,7 +103,9 @@ def test_tail_skill_survives_cross_turn_context():
 def test_oversized_catalog_is_clipped_by_item_not_by_char():
     """超配额时按条目裁剪：JSON 仍合法，且明确告知「共几条、给了几条」。"""
     listing = _skill_listing(80, desc_len=200)
-    rendered = build_final_tool_result_context(_meta("list_available_skills", listing))
+    rendered = build_final_tool_result_context(
+        _meta("list_available_skills", listing), catalog_max_chars=3400
+    )
 
     body = rendered.split(" -> ", 1)[1]
     payload, note = _payload_of(rendered)
@@ -102,7 +118,8 @@ def test_oversized_catalog_is_clipped_by_item_not_by_char():
     assert payload["returned"] < 80
     assert payload["truncated"] is True
     # ③ 配额生效，且说明可执行
-    assert len(body) <= CATALOG_TOOL_OUTPUT_MAX_CHARS + 200
+    # 这里显式传了 catalog_max_chars=3400，断言必须锚这个数——用默认值断言等于什么都没测
+    assert len(body) <= 3400 + 200
     assert "共 80 条" in note
     assert "keyword" in note
     # 工具自带的 note（"另有 N 个技能未展示…"）描述的是上一层的截断状态，跨轮必须丢弃，
@@ -130,11 +147,20 @@ def test_catalog_keeps_declared_total_beyond_returned_page():
     assert "共 300 条" in note
 
 
-def test_plain_tool_still_clipped_at_800():
-    """非清单型工具保持原有 800 字符闸门——本修复不放宽上下文预算。"""
-    rendered = build_final_tool_result_context(_meta("exec_command", "x" * 3000))
+def test_plain_tool_clipped_by_its_own_budget():
+    """非清单型工具走普通单条预算，超了就截断并标注。"""
+    rendered = build_final_tool_result_context(
+        _meta("exec_command", "x" * 3000), plain_max_chars=800
+    )
     assert "… [输出已截断]" in rendered
     assert len(rendered) < 1000
+
+    # 预算给足时不该再无谓截断（默认值从 800 提到 8000 就是为了这个）
+    rendered_wide = build_final_tool_result_context(
+        _meta("exec_command", "x" * 3000), plain_max_chars=8000
+    )
+    assert "… [输出已截断]" not in rendered_wide
+    assert len(rendered_wide) > 3000
 
 
 def test_catalog_line_wins_budget_over_plain_output():
@@ -150,7 +176,7 @@ def test_catalog_line_wins_budget_over_plain_output():
     rendered = build_final_tool_result_context(meta)
     assert rendered.startswith("list_available_skills:"), "清单行必须排在前面"
     assert "skill-010" in rendered
-    assert len(rendered) <= 4000 + 200
+    assert len(rendered) <= DEFAULT_TOTAL_MAX_CHARS + 200
 
 
 def test_total_budget_is_enforced_without_mid_line_cut():
@@ -171,9 +197,12 @@ def test_non_json_catalog_output_falls_back_to_plain_truncation():
     """工具走了错误文案等非 JSON 分支时不能抛异常，退回通用截断。"""
     # 注意不能用"错误：…"开头：那会被判成失败结果而不进跨轮上下文（另一条既有规则）。
     plain_text = "技能清单渲染回退： " + "e" * 5000
-    rendered = build_final_tool_result_context(_meta("list_available_skills", plain_text))
+    # 清单型工具的非 JSON 回退走 catalog 预算（不是 plain），所以这里收的是 catalog
+    rendered = build_final_tool_result_context(
+        _meta("list_available_skills", plain_text), catalog_max_chars=800
+    )
     assert "… [输出已截断]" in rendered
-    assert len(rendered) <= CATALOG_TOOL_OUTPUT_MAX_CHARS + 200
+    assert len(rendered) <= 800 + 200
 
 
 def test_catalog_without_keyword_param_does_not_suggest_keyword():
@@ -184,7 +213,7 @@ def test_catalog_without_keyword_param_does_not_suggest_keyword():
     ]
     listing = json.dumps({"knowledge_bases": kbs, "total": 40}, ensure_ascii=False)
     rendered = build_final_tool_result_context(
-        _meta("list_accessible_knowledge_bases", listing)
+        _meta("list_accessible_knowledge_bases", listing), catalog_max_chars=3400
     )
     payload, note = _payload_of(rendered)
     assert payload["truncated"] is True
@@ -228,7 +257,9 @@ def test_catalog_preserves_keyword_and_handles_dual_list_agents():
         },
         ensure_ascii=False,
     )
-    rendered = build_final_tool_result_context(_meta("list_available_skills", narrowed))
+    rendered = build_final_tool_result_context(
+        _meta("list_available_skills", narrowed), catalog_max_chars=3400
+    )
     payload, _ = _payload_of(rendered)
     assert payload["keyword"] == "ops"
 
@@ -246,7 +277,7 @@ def test_catalog_preserves_keyword_and_handles_dual_list_agents():
         ensure_ascii=False,
     )
     rendered_agents = build_final_tool_result_context(
-        _meta("list_available_agents", agents_payload)
+        _meta("list_available_agents", agents_payload), catalog_max_chars=3400
     )
     agents_json, agents_note = _payload_of(rendered_agents)
     assert isinstance(agents_json["blocked"], list)
