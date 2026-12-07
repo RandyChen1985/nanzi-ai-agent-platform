@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mozi 与智能审批中心部署说明</title>
+  <style>
+    :root {
+      --ink: #1c1917;
+      --muted: #57534e;
+      --line: #e7e5e4;
+      --paper: #fafaf9;
+      --card: #fff;
+      --accent: #0f766e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 16px/1.7 "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 40px 20px 72px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      line-height: 1.35;
+      font-weight: 650;
+    }
+    .lead { margin: 0 0 28px; color: var(--muted); }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 0 0 32px;
+    }
+    nav a {
+      color: var(--accent);
+      text-decoration: none;
+      border: 1px solid var(--line);
+      background: var(--card);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 14px;
+    }
+    section {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 22px 22px 8px;
+      margin: 0 0 16px;
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 20px;
+      line-height: 1.4;
+    }
+    h3 {
+      margin: 18px 0 8px;
+      font-size: 16px;
+    }
+    p { margin: 0 0 12px; }
+    ul, ol { margin: 0 0 14px; padding-left: 1.3em; }
+    li { margin: 4px 0; }
+    code {
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      font-size: 0.92em;
+      background: #f5f5f4;
+      padding: 0 4px;
+      border-radius: 4px;
+    }
+    pre {
+      margin: 0 0 14px;
+      padding: 14px 16px;
+      background: #1c1917;
+      color: #fafaf9;
+      border-radius: 8px;
+      overflow-x: auto;
+      font: 13px/1.6 ui-monospace, Consolas, monospace;
+      white-space: pre;
+    }
+    .table-wrap { overflow-x: auto; margin: 0 0 14px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #f5f5f4; font-weight: 650; }
+    td.item { white-space: nowrap; font-weight: 650; }
+    td.path { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
+    .checks { list-style: none; padding-left: 0; }
+    .checks li { display: flex; gap: 8px; align-items: flex-start; }
+    .checks input { margin-top: 6px; }
+    @media print {
+      body { background: #fff; }
+      section { break-inside: avoid; border: none; padding: 0; }
+      nav { display: none; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Mozi 与智能审批中心部署说明</h1>
+  <p class="lead">同一台服务器上装两个项目，浏览器只打开一个网站。</p>
+  <nav>
+    <a href="#s1">1. 对接要做什么</a>
+    <a href="#s2">2. OA 要开通什么</a>
+    <a href="#s3">3. 服务器怎么配</a>
+    <a href="#s4">4. 要交的材料</a>
+  </nav>
+
+  <section id="s1">
+    <h2>1. 对接要做什么</h2>
+    <h3>Mozi（数字员工平台）</h3>
+    <p>这是平台。员工在这里登录，进入应用中心，也可以做 AI 预审。</p>
+    <p>平台另外用 OA 的官方开放接口直接读写流程：看待办、看单据、看审批意见、下载附件、提交、退回。每次调用要带两样东西：这个应用的访问凭证，以及操作人的员工 ID。员工 ID 是 OA 里这个人的用户编号，不是工号。不用在 OA 里安装 Mozi 的程序。</p>
+    <h3>智能审批中心</h3>
+    <p>这是审批人用的另一个项目，程序名叫 picc，不是 Mozi 里面的一个菜单。审批人在这里看待办、打开单据、点通过或退回。</p>
+    <p>它没有自己的账号。登录、确认「现在是谁」、AI 预审，都去问 Mozi。单据本身不走 Mozi 那套开放接口，走 OA 流程中心里已经在用的地址。人点了确认，才把通过或退回写回 OA。</p>
+    <pre>员工打开网站
+  ├─ 登录、应用中心、AI 预审 ──► Mozi ──► OA 开放接口
+  └─ 待办、看单、通过、退回 ──► 智能审批中心
+                                  ├─► OA 流程中心
+                                  └─► Mozi（只问登录和预审）</pre>
+  </section>
+
+  <section id="s2">
+    <h2>2. OA 需要开通什么权限</h2>
+    <p>这一节由 OA 管理员做。两件事不要混在一起。</p>
+    <ul>
+      <li>Mozi 用的是开放平台。按下面那张表勾选。</li>
+      <li>智能审批中心用的是流程中心里现成的四个地址。勾完开放平台，并不等于这四个地址已经有了。</li>
+    </ul>
+    <h3>2.1 Mozi：开放平台</h3>
+    <p>先建一个开放应用，或指定一个已经在用的集成应用。拿到应用标识 <code>app_key</code>、应用密钥 <code>app_secret</code>，以及公司 ID（常叫 <code>corpid</code>）。没有公司 ID，换不出访问凭证。</p>
+    <p>只开下表这些，不要开考勤、CRM 等用不上的模块。开放平台里的菜单名可能和表里略有差别，对不上时用「路径」那一列核对。</p>
+    <p>开放接口地址的样子：<code>https://oa.example.com/papi/openapi</code>。末尾不要再加一个 <code>/</code>。真正调用时，是这个地址再接上表里的路径。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>模块</th><th>开放平台名称</th><th>方法</th><th>路径</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>认证</td><td>获取code信息</td><td>GET</td><td class="path">/oauth2/authorize</td></tr>
+          <tr><td>认证</td><td>获取accessToken信息</td><td>POST</td><td class="path">/oauth2/access_token</td></tr>
+          <tr><td>认证</td><td>刷新accessToken信息</td><td>POST</td><td class="path">/oauth2/refresh_token</td></tr>
+          <tr><td>工作流程</td><td>待办流程列表</td><td>POST</td><td class="path">/api/workflow/list/paService/v1/getToDoWorkflowRequestList</td></tr>
+          <tr><td>工作流程</td><td>待办流程数量</td><td>POST</td><td class="path">/api/workflow/list/paService/v1/getToDoWorkflowRequestCount</td></tr>
+          <tr><td>工作流程</td><td>获取流程信息</td><td>GET</td><td class="path">/api/workflow/core/paService/v1/getWorkflowRequest</td></tr>
+          <tr><td>工作流程</td><td>获取流程签字意见</td><td>GET</td><td class="path">/api/workflow/core/paService/v1/getRequestLog</td></tr>
+          <tr><td>工作流程</td><td>获取可退回节点</td><td>GET</td><td class="path">/api/workflow/core/paService/v1/getRejectNodes</td></tr>
+          <tr><td>工作流程</td><td>同意流程</td><td>POST</td><td class="path">/api/workflow/core/paService/v1/submitRequest</td></tr>
+          <tr><td>工作流程</td><td>退回流程</td><td>POST</td><td class="path">/api/workflow/core/paService/v1/rejectRequest</td></tr>
+          <tr><td>文件</td><td>下载文件</td><td>GET</td><td class="path">/api/file/v2/common/download/{文件ID}</td></tr>
+          <tr><td>人员</td><td>查询人员</td><td>GET</td><td class="path">/user/v3/findUser</td></tr>
+          <tr><td>人员</td><td>获取成员信息</td><td>GET</td><td class="path">/user/v3/get</td></tr>
+          <tr><td>人员</td><td>查询人员-高级搜索</td><td>POST</td><td class="path">/api/hrm/restful/queryEmployee</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>查单、提交、退回的那个人，必须是员工 ID，而且在 OA 里本来就能处理这张单。不用为 Mozi 改流程表单。</p>
+    <h3>2.2 智能审批中心：流程中心</h3>
+    <p>请单独给出下面四项的完整地址，以及调用它们的账号和密钥：</p>
+    <ul>
+      <li>待办列表</li>
+      <li>单据详情</li>
+      <li>批准</li>
+      <li>驳回 / 退回</li>
+    </ul>
+    <p>处理单据的人同样要在 OA 里有这张单的权限。</p>
+    <p>如果 OA 限制来源 IP，把这台服务器的出口 IP 加白一次就行，两个项目共用。OA 若只给内网地址，要保证这台服务器能找到这个地址，并且能用加密网页访问。</p>
+  </section>
+
+  <section id="s3">
+    <h2>3. 服务器环境需要什么配置</h2>
+    <p>这一节由平台运维做。两个项目装在同一台机器上。机器配置只给一份，软件按项目分开写。</p>
+    <h3>硬件（两套共用）</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>项目</th><th>要求</th></tr></thead>
+        <tbody>
+          <tr><td class="item">CPU</td><td>12 核</td></tr>
+          <tr><td class="item">内存</td><td>48 GB</td></tr>
+          <tr><td class="item">硬盘</td><td>300 GB SSD</td></tr>
+          <tr><td class="item">操作系统</td><td>CentOS 或 Ubuntu</td></tr>
+          <tr><td class="item">需要开放的端口</td><td><code>80</code> 对外网站。<code>8080</code> 审批页面，<code>8081</code> 审批接口，<code>8082</code> Mozi，这三个只在本机。<code>3306</code>、<code>6379</code> 不开放</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>用 Docker 同时跑平台、MySQL 和 Redis。内存大约分给平台 8 GB、MySQL 16 GB、Redis 16 GB、系统 8 GB。智能审批中心从平台那 8 GB 里匀。临时跑代码同时只开一两个。</p>
+    <p>硬盘含系统、安装包、数据库、日志和附件临时文件，用到 80% 前再加盘。安装期间临时上公网下载安装包，装完关掉；平时仍要能访问 OA。大模型在内网就按内网地址放行。</p>
+    <h3>3.1 Mozi</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>项目</th><th>要求</th></tr></thead>
+        <tbody>
+          <tr><td class="item">运行环境</td><td>Python 3.11</td></tr>
+          <tr><td class="item">程序</td><td>页面先打包成静态文件，和接口放在同一个程序里，不再单独开一个页面端口</td></tr>
+          <tr><td class="item">数据库</td><td>MySQL</td></tr>
+          <tr><td class="item">缓存</td><td>Redis Stack，要能连上。设置密码。数据库和 Redis 的端口不要开到机器外面</td></tr>
+          <tr><td class="item">安装方式</td><td>本机安装 Docker，用 Docker 跑平台、MySQL、Redis</td></tr>
+          <tr><td class="item">许可证</td><td>按现有生产环境的要求配置厂商许可证</td></tr>
+          <tr><td class="item">访问 OA</td><td>要能访问第 2.1 节的开放接口地址</td></tr>
+          <tr><td class="item">端口</td><td>8082。页面和接口都在这一个端口上</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>3.2 智能审批中心</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>项目</th><th>要求</th></tr></thead>
+        <tbody>
+          <tr><td class="item">运行环境</td><td>后端用 Python 3.11。打包页面时需要 Node.js 20</td></tr>
+          <tr><td class="item">页面端口</td><td>8080。员工从 80 打开的页面，转到这里</td></tr>
+          <tr><td class="item">审批端口</td><td>8081。待办、看单、通过、退回转到这里</td></tr>
+          <tr><td class="item">数据库</td><td>和 Mozi 用同一个 MySQL，另外建一个库，建议名叫 <code>smart_approval</code>。表由程序自己建。这个账号只能访问这个库</td></tr>
+          <tr><td class="item">缓存</td><td>用 Mozi 那套 Redis 记住看过的单据，正式使用时要打开</td></tr>
+          <tr><td class="item">访问外面</td><td>要能访问第 2.2 节的四个流程中心地址，也要能访问本机的 Mozi（8082）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>80 端口上的网站这样转发：</p>
+    <ul>
+      <li>打开页面，转到 8080。</li>
+      <li>地址以 <code>/api/portal/apps/approval</code> 开头的，是审批功能，转到 8081。</li>
+      <li>其余登录、应用中心，转到 8082。</li>
+    </ul>
+  </section>
+
+  <section id="s4">
+    <h2>4. 交给平台的材料</h2>
+    <p>没有写「若」的项目，少一项就无法开始对接。</p>
+    <h3>OA 管理员交来</h3>
+    <ul class="checks">
+      <li><input type="checkbox" id="c1"><label for="c1">开放接口地址（里面包含 <code>/papi/openapi</code>，末尾没有 <code>/</code>）</label></li>
+      <li><input type="checkbox" id="c2"><label for="c2">应用标识 <code>app_key</code>、应用密钥 <code>app_secret</code>（不要用普通邮件或聊天明文发送）</label></li>
+      <li><input type="checkbox" id="c3"><label for="c3">公司 ID（<code>corpid</code>）</label></li>
+      <li><input type="checkbox" id="c4"><label for="c4">联调用的员工 ID（至少一个人，这个人有待办；填用户编号，不是工号）</label></li>
+      <li><input type="checkbox" id="c5"><label for="c5">测试单：能打开详情的 1 张；能做通过或退回的 2 张（两个项目各用一张，用测试环境的单）</label></li>
+      <li><input type="checkbox" id="c6"><label for="c6">已开通权限的截图或清单（对照第 2.1 节那张表）</label></li>
+      <li><input type="checkbox" id="c7"><label for="c7">流程中心四个地址：待办、详情、批准、驳回</label></li>
+      <li><input type="checkbox" id="c8"><label for="c8">调用这四个地址的账号和密钥（同样不要明文发送）</label></li>
+      <li><input type="checkbox" id="c9"><label for="c9">若 OA 限制了来源 IP：已经放行的服务器出口 IP</label></li>
+    </ul>
+    <h3>平台自己完成</h3>
+    <ul class="checks">
+      <li><input type="checkbox" id="c10"><label for="c10">安装期间的临时公网已经开通（装好后关闭）</label></li>
+      <li><input type="checkbox" id="c11"><label for="c11">MySQL 里已经建好智能审批专用库，账号只能访问这个库</label></li>
+      <li><input type="checkbox" id="c12"><label for="c12">80 端口已开放，并按第 3.2 节转到 8080、8081、8082</label></li>
+    </ul>
+    <p>材料齐了以后，在测试环境按下面的顺序试。前面一步失败，先不要做后面。两个项目不要拿同一张单去做通过或退回，先写回去的那个会把单子移走。</p>
+    <h3>Mozi</h3>
+    <ol>
+      <li>用应用标识和密钥换到访问凭证。</li>
+      <li>用联调员工的 ID 拉出待办。</li>
+      <li>打开一张流程的详情。</li>
+      <li>看审批意见。</li>
+      <li>看整理后的单据：明细表要有名称，没有名称时要有表编号；附件是一组文件，不是一整段文字。</li>
+      <li>在测试单上提交或退回，OA 里的状态要变。</li>
+      <li>用文件编号下载附件。</li>
+    </ol>
+    <h3>智能审批中心</h3>
+    <ol>
+      <li>用浏览器打开网站，用 Mozi 的账号登录。</li>
+      <li>能看到待办。</li>
+      <li>能打开一张单。</li>
+      <li>在另一张测试单上通过或退回，OA 里的状态要变。</li>
+    </ol>
+    <p>登录失败，先看是不是拆成了两个网站。待办打不开，先查流程中心那四个地址和账号，不要拿开放平台那张表去对。</p>
+  </section>
+</main>
+</body>
+</html>
