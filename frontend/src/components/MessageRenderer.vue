@@ -109,6 +109,19 @@ const canPreviewGeneratedFile = Boolean(
   getCurrentInstance()?.vnode.props?.onPreviewGeneratedFile,
 );
 
+/**
+ * 宿主是否接了画布预览（`@open-canvas`）。
+ *
+ * 与 `canPreviewGeneratedFile` 同一个道理：**未接线时必须退回浏览器默认行为**。
+ * 只读宿主（聊天日志、公开分享会话、智能体历史弹窗）不挂 CanvasPanel，却仍会
+ * 走到下面的 PDF / Office / 图片链接分支——那里先 `emit` 再 `preventDefault()`，
+ * 于是链接点上去「什么都没发生」：既没画布、也没浏览器打开。这就是用户反馈的
+ * 「聊天里能打开、日志里打不开文件」。
+ */
+const canOpenCanvas = Boolean(
+  getCurrentInstance()?.vnode.props?.onOpenCanvas,
+);
+
 const RUNNABLE_CODE_LANGUAGES = new Set(['python', 'python3', 'shell', 'sh', 'bash']);
 
 const localChartTypes = ref<Record<number, string>>({});
@@ -515,6 +528,10 @@ const handleContentClick = (event: MouseEvent) => {
             filename = linkEl.textContent?.trim() || (isPdf ? 'PDF 文档' : isCsv ? 'CSV 数据表' : '图片预览');
           }
 
+          // 宿主没接画布（历史日志 / 公开分享）：不拦截默认行为，让浏览器直接打开或下载，
+          // 总好过点了没反应。
+          if (!canOpenCanvas) return;
+
           emit('open-canvas', {
             type,
             title: filename,
@@ -532,7 +549,7 @@ const handleContentClick = (event: MouseEvent) => {
   }
 
   const imgEl = target.closest('img');
-  if (imgEl) {
+  if (imgEl && canOpenCanvas) {
     const src = imgEl.getAttribute('src');
     if (src) {
       emit('open-canvas', { type: 'image', title: '图片预览', content: src });

@@ -5,6 +5,7 @@ import {
   type AgentExecutionHistory,
   type AIAgent,
   type ContextCompactionRecord,
+  type ChatUserSummary,
 } from '../api/agent'
 import {
   ChatBubbleLeftRightIcon,
@@ -19,6 +20,8 @@ import {
   SparklesIcon,
   ArrowDownTrayIcon,
   DocumentDuplicateIcon,
+  DocumentIcon,
+  FolderIcon,
   Bars3BottomLeftIcon,
   WrenchScrewdriverIcon,
   XMarkIcon,
@@ -38,6 +41,10 @@ import {
 } from '@/utils/chatSessionExport'
 import { copyToClipboard } from '@/utils/clipboard'
 import ContextCompactionTimeline from '@/components/chat/ContextCompactionTimeline.vue'
+// 日志页没有画布宿主：AI 回复里的 PDF / Office / 图片 / HTML 链接改由只读预览弹窗接管，
+// 否则渲染器 emit 后立刻 preventDefault，点文件毫无反应（用户反馈的「打不开文件」）。
+import LogFilePreviewModal from '@/components/chat/LogFilePreviewModal.vue'
+import { useReadonlyFilePreview } from '@/composables/useReadonlyFilePreview'
 import UserQuestionCard from '@/components/UserQuestionCard.vue'
 // AI 回复必须与聊天页走同一个渲染器，否则 ```chart / ```mermaid / <sql_plan> 会退化成
 // 裸代码块（日志里只剩一坨 JSON）。只读模式：不接引用面板、产物下载按钮与画布。
@@ -61,12 +68,22 @@ import { imageUsageChips, imageUsageFromStep } from '@/utils/traceUsage'
 import {
   compactSingleLine,
   countTurnToolSteps,
+  formatChatLogUserName,
   formatDurationMs,
   getChatLogStatusMeta,
   getTraceEventMeta,
+  parseAttachmentHints,
   parseChatLogQuery,
   summarizeTraceStep,
+  type ParsedAttachmentHint,
 } from '@/utils/chatLogPresentation'
+import {
+  isDirectRenderableUrl,
+  resolveDocumentViewerMime,
+  resolveFsPreviewUrl,
+} from '@/utils/workspaceFilePreview'
+import { buildWorkspaceDownloadUrl } from '@/utils/workspaceDownloadUrl'
+import { resolveGeneratedPreviewPlan } from '@/utils/generatedFilePreviewPlan'
 
 const { showToast } = useToast()
 const { hasPermission } = useUser()
@@ -96,7 +113,46 @@ const compactionsApi = computed(() =>
   isAdmin.value ? agentApi.getAdminContextCompactions : agentApi.getContextCompactions,
 )
 
-const viewMode = ref<'conversation' | 'turn'>('conversation')
+/**
+ * 左侧列表的三种视图：
+ * - `conversation`：按会话分组（默认）
+ * - `turn`：按调用（每轮一行）
+ * - `user`：按用户聚合。回答「谁在用、用了多少、谁在报错」，是先列用户、
+ *   点进去再用 `activeUser` 过滤出这个人会话的两级结构。
+ *
+ * `user` 视图只有 admin 有：普通用户的日志本来就只有自己，按人分组没有信息量。
+ */
+const viewMode = ref<'conversation' | 'turn' | 'user'>('conversation')
+/** 「按用户」视图的用户聚合行（会话数 / 轮次数 / 异常数 / 最近活跃） */
+const userSummaries = ref<ChatUserSummary[]>([])
+/**
+ * 已进入的某个用户（存整行聚合快照，而不是只存用户名）：面包屑要显示
+ * 「N 会话 · N 轮 · N 异常」，若只存用户名就得依赖上一页的列表数据，
+ * 而进入用户后列表会被会话数据替换，统计会整行消失。
+ */
+const activeUser = ref<ChatUserSummary | null>(null)
+/** 用户列表排序：recent（最近活跃）| sessions | errors | name */
+const userSort = ref<'recent' | 'sessions' | 'errors' | 'name'>('recent')
+/**
+ * 「按用户」第一层的搜索词（后端只匹配用户名 / 真实姓名）。
+ *
+ * 下钻到某个用户后，同一个关键词在后端变成「搜消息正文」——不暂存并清空的话，
+ * 「搜真实姓名找到人 → 点进去」会拿这个姓名去搜正文，直接得到空列表，
+ * 面包屑却还写着这个人有 N 个会话。
+ */
+const userListKeyword = ref('')
+
+const isUserListView = computed(() => viewMode.value === 'user' && !activeUser.value)
+const isUserSessionView = computed(() => viewMode.value === 'user' && !!activeUser.value)
+
+/** 用户展示名：`用户名 · 真实姓名`（真实姓名缺失时只显示用户名）。 */
+const userLabel = (user: { username?: string | null; real_name?: string | null } | null) =>
+  formatChatLogUserName(user?.username, user?.real_name)
+
+/** 会话行 / 轮次行的归属人展示名。 */
+const logUserLabel = (log: { username?: string | null; user_real_name?: string | null } | null) =>
+  formatChatLogUserName(log?.username, log?.user_real_name)
+
 const logs = ref<AgentExecutionHistory[]>([])
 const agents = ref<AIAgent[]>([])
 const total = ref(0)
@@ -150,6 +206,74 @@ const contextError = ref(false)
 const contextLoadedFor = ref('')
 let contextRequestVersion = 0
 const exporting = ref(false)
+
+// 只读文件预览：画布事件与产物链接两条入口收敛在 composable 里，页面额外补齐本地工作区路径转换与附件入口
+const {
+  filePreview: logFilePreview,
+  openFilePreview,
+  closeFilePreview: closeLogFilePreview,
+  handleCanvasPreview: handleBaseCanvasPreview,
+  handleGeneratedFilePreview,
+} = useReadonlyFilePreview()
+
+const handleCanvasPreview = (payload: Parameters<typeof handleBaseCanvasPreview>[0]) => {
+  const raw = String(payload.content || '').trim()
+  // MessageRenderer 在 readonly 模式下跳过本地/工作区路径到 fs/preview 的重映射：
+  // 日志页已登录，若 AI 回复里以服务器路径给出文件链接，这里补做鉴权预览/下载转换
+  // （canvas:// 等内部协议属于 isDirectRenderableUrl，原样透传走「暂不支持内嵌」提示）。
+  if (raw && !isDirectRenderableUrl(raw)) {
+    const convId = activeTurn.value?.conversation_id || selectedLog.value?.conversation_id || undefined
+    const name = payload.documentMeta?.filename || payload.title || '文件预览'
+    openFilePreview({
+      type: payload.type,
+      title: name,
+      content: resolveFsPreviewUrl(raw, convId),
+      downloadUrl: buildWorkspaceDownloadUrl(raw, convId),
+      documentMeta: payload.documentMeta ?? {
+        filename: name,
+        mime: resolveDocumentViewerMime(name),
+      },
+    })
+    return
+  }
+  handleBaseCanvasPreview(payload)
+}
+
+/**
+ * 每轮的用户附件卡片数据（从提问文本解析，历史行没有结构化的 files 字段）。
+ *
+ * 放在 computed 里按轮缓存：模板里列表气泡与详情气泡都会用到，逐次调用正则
+ * 在长会话（100 轮）里会明显拖慢滚动。
+ */
+const attachmentsByTurn = computed(() => {
+  const map: Record<string, ParsedAttachmentHint[]> = {}
+  for (const turn of conversationTurns.value) {
+    const list = parseAttachmentHints(turn.query)
+    if (list.length) map[String(turn.id)] = list
+  }
+  return map
+})
+
+/** 点附件卡片：走鉴权预览接口，类型按扩展名判定（与工作区/画布同一套规则）。 */
+const openAttachmentPreview = (attachment: ParsedAttachmentHint, conversationId?: string | null) => {
+  if (attachment.kind === 'dir' || !attachment.path) {
+    showToast('该附件没有可预览的文件路径', 'info')
+    return
+  }
+  const previewUrl = resolveFsPreviewUrl(attachment.path, conversationId || undefined)
+  const plan = resolveGeneratedPreviewPlan(attachment.filename)
+  openFilePreview({
+    type: plan.canvasType || '',
+    title: attachment.filename,
+    content: previewUrl,
+    // 预览接口按扩展名白名单放行，下载必须走 fs/download（zip 等在那里才不会被 400）
+    downloadUrl: buildWorkspaceDownloadUrl(attachment.path, conversationId || undefined),
+    documentMeta: {
+      filename: attachment.filename,
+      mime: resolveDocumentViewerMime(attachment.filename),
+    },
+  })
+}
 
 // 多轮对话状态
 /** 日志轮次：附带从 process_timeline 快照重建的提问卡，用于只读回放 AI 的主动提问。 */
@@ -332,17 +456,52 @@ const fetchAgents = async () => {
 
 let logsRequestVersion = 0
 
+/** 用户视图下的一次聚合请求：只取一页用户统计，不加载任何会话正文。 */
+const fetchUserSummaries = async (requestVersion: number) => {
+  const res = await agentApi.getAdminChatUserSummary({
+    page: page.value,
+    page_size: pageSize.value,
+    keyword: filters.value.keyword || undefined,
+    status: filters.value.status || undefined,
+    agent_id: filters.value.agent_id || undefined,
+    start_date: filters.value.start_date || undefined,
+    end_date: filters.value.end_date || undefined,
+    sort: userSort.value,
+  })
+  if (requestVersion !== logsRequestVersion) return
+  userSummaries.value = res.data.data.items || []
+  total.value = res.data.data.total
+  // 用户视图没有「当前会话」：右侧详情回到空态，避免停在上一屏的会话上。
+  logs.value = []
+  selectedId.value = null
+  mobileDetailOpen.value = false
+}
+
 const fetchLogs = async () => {
   // 与 loadContextCompactions / loadConversationTurns 保持同一套竞态保护：
   // 连续切换筛选或翻页时，先发的请求可能后到，不加版本号就会用旧结果覆盖新列表。
   const requestVersion = ++logsRequestVersion
   loading.value = true
   try {
+    if (isUserListView.value) {
+      await fetchUserSummaries(requestVersion)
+      return
+    }
+    userSummaries.value = []
+
     const params: Record<string, any> = {
       page: page.value,
       page_size: pageSize.value,
-      group_by_conversation: viewMode.value === 'conversation',
+      // 「按用户」进入某个用户后看到的仍是会话列表，必须按会话分组，
+      // 否则同一个对话会被拆成一行一轮。
+      group_by_conversation: viewMode.value !== 'turn',
       ...filters.value,
+    }
+    // 进入某个用户后以该用户为准：高级筛选里可能还留着上一个用户的用户名。
+    // 用聚合键 user_key 而不是用户名：用户名等值过滤会漏掉 username 为空串、
+    // 只有 user_id 的历史行——那些行在用户卡上已经算进了这个人的会话数。
+    if (activeUser.value?.user_key) {
+      params.user_key = activeUser.value.user_key
     }
     Object.keys(params).forEach((key) => {
       if (params[key] === '') delete params[key]
@@ -365,18 +524,63 @@ const fetchLogs = async () => {
   } catch (e) {
     if (requestVersion !== logsRequestVersion) return
     console.error('Failed to fetch logs', e)
-    showToast('获取聊天日志失败', 'error')
+    showToast(isUserListView.value ? '获取用户统计失败' : '获取聊天日志失败', 'error')
   } finally {
     if (requestVersion === logsRequestVersion) loading.value = false
   }
 }
 
-const changeViewMode = (mode: 'conversation' | 'turn') => {
-  if (viewMode.value === mode) return
+const changeViewMode = (mode: 'conversation' | 'turn' | 'user') => {
+  if (viewMode.value === mode) {
+    // 已在「按用户」第二层时再点一次「按用户」= 回到用户列表，省得去找面包屑
+    if (mode === 'user' && activeUser.value) backToUserList()
+    return
+  }
   viewMode.value = mode
+  // 切换视图一律退回第一层：从「按用户 → 某个人」切走再切回来，不该停在上次那个人。
+  activeUser.value = null
+  // 用户视图的筛选口径里没有 username（它是等值匹配登录名的会话级条件），
+  // 残留下来只会让「高级筛选」按钮亮着但结果不变。
+  if (mode === 'user') filters.value.username = ''
+  userListKeyword.value = ''
+  userSummaries.value = []
   page.value = 1
   selectedId.value = null
   mobileDetailOpen.value = false
+  fetchLogs()
+}
+
+/** 进入某个用户的会话列表（「按用户」视图的第二层）。 */
+const selectUser = (user: ChatUserSummary) => {
+  // user_key 是后端聚合键，两种来源都能定位到人；连它都没有说明这行归属全空，
+  // 展开只会拿到所有人的会话，宁可明确提示也不要把无关会话挂在某个人名下。
+  if (!user.user_key) {
+    showToast('该用户的日志缺少归属信息，无法展开会话', 'warning')
+    return
+  }
+  activeUser.value = user
+  // 第一层关键词是「找人」，下钻后后端按正文搜；不换手就会把姓名当正文搜成空列表
+  userListKeyword.value = filters.value.keyword
+  filters.value.keyword = ''
+  page.value = 1
+  selectedId.value = null
+  mobileDetailOpen.value = false
+  fetchLogs()
+}
+
+const backToUserList = () => {
+  if (!activeUser.value) return
+  activeUser.value = null
+  filters.value.keyword = userListKeyword.value
+  page.value = 1
+  selectedId.value = null
+  mobileDetailOpen.value = false
+  fetchLogs()
+}
+
+const applyUserSort = () => {
+  // v-model 已把 userSort 改成新值，这里只负责回到第一页并重拉
+  page.value = 1
   fetchLogs()
 }
 
@@ -401,6 +605,7 @@ const resetFilters = () => {
     start_date: '',
     end_date: '',
   }
+  userListKeyword.value = ''
   page.value = 1
   selectedId.value = null
   mobileDetailOpen.value = false
@@ -711,6 +916,7 @@ const fetchAllTurnsForExport = async (log: AgentExecutionHistory) => {
   do {
     const res = await historyApi.value({
       conversation_id: conversationId,
+      user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined,
       page: batchPage,
       page_size: batchPageSize,
     })
@@ -757,7 +963,7 @@ const exportSession = async (log: AgentExecutionHistory) => {
     const agentLabel = getAgentName(log.agent_id)
     const markdown = buildChatSessionMarkdown(turns, tracesByTraceId, {
       agentLabel,
-      username: log.username,
+      username: logUserLabel(log),
       conversationId: log.conversation_id,
       exportedAt: new Date(),
     })
@@ -822,6 +1028,7 @@ const loadConversationTurns = async (log: AgentExecutionHistory | null) => {
   try {
     const res = await historyApi.value({
       conversation_id: log.conversation_id.trim(),
+      user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined,
       page: 1,
       page_size: 100,
     })
@@ -1146,7 +1353,8 @@ onBeforeUnmount(() => {
           </div>
           <h1 class="text-sm font-bold text-slate-900 tracking-tight">聊天日志</h1>
           <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[11px] font-semibold font-mono tabular-nums">
-            {{ total }} {{ viewMode === 'conversation' ? '会话' : '条' }}
+            <template v-if="isUserListView">{{ total }} 用户</template>
+            <template v-else>{{ total }} {{ viewMode === 'conversation' || isUserSessionView ? '会话' : '条' }}</template>
           </span>
         </div>
 
@@ -1157,7 +1365,9 @@ onBeforeUnmount(() => {
             v-model="filters.keyword"
             type="text"
             data-search-no-clear
-            placeholder="搜索问题、回复或智能体名称，回车查询…"
+            :placeholder="isUserListView
+              ? '搜索用户名或真实姓名，回车查询…'
+              : '搜索问题、回复或智能体名称，回车查询…'"
             class="w-full h-8 pl-8 pr-7 text-xs border border-gray-200 rounded-lg bg-slate-50/80 text-slate-800 placeholder:text-slate-400 focus:bg-white focus:ring-2 focus:ring-primary/15 focus:border-primary outline-none transition-all"
             @keyup.enter="applyFilters"
           />
@@ -1234,7 +1444,8 @@ onBeforeUnmount(() => {
               <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name }}</option>
             </select>
           </div>
-          <div v-if="isAdmin" class="space-y-1">
+          <!-- 「按用户」视图不接收 username（找人在顶部关键词里搜），字段隐藏，避免填了不生效 -->
+          <div v-if="isAdmin && viewMode !== 'user'" class="space-y-1">
             <label class="text-[11px] font-semibold text-slate-500">用户</label>
             <input
               v-model="filters.username"
@@ -1325,13 +1536,137 @@ onBeforeUnmount(() => {
             >
               按调用
             </button>
+            <!-- 「按用户」只给审计视图：普通用户的日志本就只有自己，按人分组没有信息量 -->
+            <button
+              v-if="isAdmin"
+              type="button"
+              class="px-2.5 py-0.5 rounded-md transition-all"
+              :class="viewMode === 'user'
+                ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                : 'text-slate-500 hover:text-slate-800'"
+              title="按用户聚合：谁在用、用了多少、谁在报错"
+              @click="changeViewMode('user')"
+            >
+              按用户
+            </button>
           </div>
           <span class="font-mono text-[11px] text-slate-400 tabular-nums">
-            共 {{ total }} {{ viewMode === 'conversation' ? '个会话' : '条' }}
+            <template v-if="isUserListView">共 {{ total }} 个用户</template>
+            <template v-else-if="isUserSessionView">共 {{ total }} 个会话</template>
+            <template v-else>共 {{ total }} {{ viewMode === 'conversation' ? '个会话' : '条' }}</template>
+          </span>
+        </div>
+
+        <!-- 「按用户」第一层：排序切换（默认最近活跃，与「最近谁在用」的审计习惯一致） -->
+        <div
+          v-if="isUserListView"
+          class="shrink-0 px-2.5 py-1.5 border-b border-gray-100 bg-slate-50/70 flex items-center gap-1.5"
+        >
+          <span class="text-[10.5px] text-slate-400 shrink-0">排序</span>
+          <!-- 不要给原生 select 设固定高度：macOS Chrome 的原生控件自带内边距与内在高度，
+               h-6（24px）的内容盒装不下按 line-height 排版的文字，会上下各切掉一截。
+               与同页 pageSize 下拉保持同一写法（无 height，靠 py 撑开）。 -->
+          <select
+            v-model="userSort"
+            class="text-[10.5px] py-0.5 pl-1 pr-0.5 border border-gray-200 rounded-md bg-white text-slate-600 outline-none focus:ring-1 focus:ring-primary/30"
+            title="用户列表排序"
+            @change="applyUserSort"
+          >
+            <option value="recent">最近活跃</option>
+            <option value="sessions">会话数</option>
+            <option value="errors">异常数</option>
+            <option value="name">姓名</option>
+          </select>
+          <span class="ml-auto text-[10.5px] text-slate-400 truncate">点用户查看其会话</span>
+        </div>
+
+        <!-- 「按用户」第二层：已进入某个用户，给一条能回到用户列表的面包屑 -->
+        <div
+          v-if="isUserSessionView && activeUser"
+          class="shrink-0 px-2.5 py-1.5 border-b border-gray-100 bg-slate-50/70 flex items-center gap-1.5"
+        >
+          <button
+            type="button"
+            class="inline-flex items-center gap-0.5 h-6 pl-1 pr-1.5 rounded-md border border-gray-200 bg-white text-[11px] font-semibold text-slate-600 hover:border-primary/30 hover:text-primary transition-colors shrink-0"
+            title="返回用户列表"
+            @click="backToUserList"
+          >
+            <ChevronLeftIcon class="w-3 h-3" />
+            用户列表
+          </button>
+          <span class="inline-flex items-center gap-1 min-w-0 text-[11.5px] font-semibold text-slate-800">
+            <span class="truncate" :title="userLabel(activeUser)">{{ userLabel(activeUser) }}</span>
+          </span>
+          <!-- 这里不再放用户聚合快照的统计：下钻列表的会话数（total）会随筛选变化，
+               两块数字并排只会互相打脸；实时口径统一由上方「共 N 个会话」给出。 -->
+          <span class="ml-auto font-mono text-[10.5px] text-slate-400 whitespace-nowrap tabular-nums">
+            共 {{ total }} 个会话
           </span>
         </div>
 
         <div class="flex-1 overflow-y-auto custom-scrollbar min-h-0 p-1.5 space-y-1">
+          <!-- 「按用户」第一层：用户聚合卡（会话数 / 轮次数 / 异常数 / 最近活跃） -->
+          <template v-if="isUserListView">
+            <div v-if="loading && userSummaries.length === 0" class="py-16 text-center text-xs text-slate-400">
+              加载中...
+            </div>
+            <div v-else-if="!loading && userSummaries.length === 0" class="py-16 px-6 text-center">
+              <ChatBubbleLeftRightIcon class="w-9 h-9 text-slate-200 mx-auto mb-2.5" />
+              <!-- total>0 说明是页码越界而不是真的没数据，文案要区分开，否则用户会以为筛选把数据清空了 -->
+              <p class="text-xs font-semibold text-slate-500">
+                {{ total > 0 ? '本页没有数据' : '暂无用户记录' }}
+              </p>
+              <p class="text-[11px] text-slate-400 mt-1">
+                {{ total > 0 ? '页码可能已超出范围，回到第 1 页看看' : '试试切换状态或调整筛选条件' }}
+              </p>
+            </div>
+            <div
+              v-for="user in userSummaries"
+              :key="user.user_key"
+              role="button"
+              tabindex="0"
+              class="group relative w-full text-left px-3 py-2.5 rounded-lg border transition-all cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/30 bg-transparent border-transparent hover:bg-white hover:border-gray-200/70"
+              :title="user.user_key ? `查看 ${userLabel(user)} 的会话` : '该用户缺少归属信息，无法展开'"
+              @click="selectUser(user)"
+              @keyup.enter="selectUser(user)"
+            >
+              <div class="flex items-start gap-2.5">
+                <span
+                  class="w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center text-[11px] font-bold shrink-0"
+                >
+                  {{ (user.real_name || user.username || '?').slice(0, 1).toUpperCase() }}
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="text-[12.5px] font-semibold text-slate-800 truncate">
+                      {{ userLabel(user) }}
+                    </span>
+                    <span
+                      v-if="user.role === 'admin'"
+                      class="shrink-0 px-1.5 py-0 rounded border border-amber-200/80 bg-amber-50 text-amber-700 text-[9.5px] font-bold leading-[1.6]"
+                    >
+                      管理员
+                    </span>
+                  </div>
+                  <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
+                    <span class="font-semibold text-slate-700 tabular-nums">{{ user.session_count }}</span> 会话
+                    <span class="text-slate-300">·</span>
+                    <span class="font-semibold text-slate-700 tabular-nums">{{ user.turn_count }}</span> 轮
+                    <template v-if="user.error_count">
+                      <span class="text-slate-300">·</span>
+                      <span class="font-semibold text-red-600 tabular-nums">{{ user.error_count }} 异常</span>
+                    </template>
+                  </div>
+                  <div class="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-slate-400 min-w-0">
+                    <span class="whitespace-nowrap">最近 {{ formatListTime(user.last_active_at || undefined) }}</span>
+                  </div>
+                </div>
+                <ChevronRightIcon class="w-3.5 h-3.5 text-slate-300 group-hover:text-primary transition-colors shrink-0 mt-1" />
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
           <div v-if="loading && logs.length === 0" class="py-16 text-center text-xs text-slate-400">
             加载中...
           </div>
@@ -1360,9 +1695,10 @@ onBeforeUnmount(() => {
 
             <div class="flex items-center justify-between gap-2 mb-1">
               <div class="flex items-center gap-1.5 min-w-0 text-[11px]">
-                <template v-if="isAdmin">
-                  <span class="font-semibold text-slate-700 truncate max-w-[84px]">
-                    {{ log.username || '匿名' }}
+                <!-- 已进入某个用户时不再重复用户名：面包屑已经写明是谁 -->
+                <template v-if="isAdmin && !isUserSessionView">
+                  <span class="font-semibold text-slate-700 truncate max-w-[120px]" :title="logUserLabel(log)">
+                    {{ logUserLabel(log) }}
                   </span>
                   <span class="text-slate-300">·</span>
                 </template>
@@ -1407,7 +1743,7 @@ onBeforeUnmount(() => {
                   {{ log.agent_version }}
                 </span>
                 <span
-                  v-if="viewMode === 'conversation' && log.turn_count"
+                  v-if="viewMode !== 'turn' && log.turn_count"
                   class="px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none tabular-nums"
                   :class="selectedId === log.id ? 'bg-primary/10 text-primary' : 'bg-slate-200/70 text-slate-600'"
                 >
@@ -1433,6 +1769,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+          </template>
         </div>
 
         <!-- 底部分页 -->
@@ -1643,7 +1980,7 @@ onBeforeUnmount(() => {
                 <template v-if="isAdmin">
                   <span class="text-slate-300 shrink-0">·</span>
                   <span class="font-medium text-slate-700 whitespace-nowrap shrink-0">
-                    {{ activeTurn?.username || selectedLog.username || '匿名' }}
+                    {{ logUserLabel(activeTurn || selectedLog) }}
                   </span>
                 </template>
                 <template v-if="(activeTurn?.agent_version || selectedLog.agent_version)?.trim()">
@@ -1987,7 +2324,7 @@ onBeforeUnmount(() => {
                   <span
                     class="w-7 h-7 rounded-lg bg-slate-200 text-slate-700 flex items-center justify-center text-[11px] font-bold shrink-0"
                   >
-                    {{ turn.username ? turn.username.charAt(0).toUpperCase() : 'U' }}
+                    {{ (turn.user_real_name || turn.username || 'U').charAt(0).toUpperCase() }}
                   </span>
                   <div class="flex flex-col items-end min-w-0 max-w-[74%] max-md:max-w-[88%]">
                     <div class="flex items-center gap-2 mb-1 text-[11px] text-slate-400 max-w-full">
@@ -2006,22 +2343,45 @@ onBeforeUnmount(() => {
                         {{ isAutoRuleExpanded(turn.id) ? '收起系统规则' : '查看系统规则' }}
                       </button>
                       <span class="font-semibold text-slate-500 truncate">
-                        {{ turn.username || '用户' }} 提问
+                        {{ logUserLabel(turn) }} 提问
                       </span>
                     </div>
                     <div
                       class="rounded-2xl rounded-tr-sm bg-primary text-white px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-w-full shadow-sm"
                     >
                       {{
-                        parseChatLogQuery(turn.query).systemPrefix && !isAutoRuleExpanded(turn.id)
-                          ? parseChatLogQuery(turn.query).displayText
-                          : (turn.query || '(空)')
+                        parseChatLogQuery(turn.query).systemPrefix && isAutoRuleExpanded(turn.id)
+                          ? turn.query
+                          : (parseChatLogQuery(turn.query).displayText || '(空)')
                       }}
+                    </div>
+                    <!-- 用户附件卡片：历史行只存提问全文，卡片由 parseAttachmentHints 从文本还原 -->
+                    <div
+                      v-if="attachmentsByTurn[turn.id]?.length"
+                      class="mt-1.5 flex flex-wrap justify-end gap-1.5 max-w-full"
+                    >
+                      <button
+                        v-for="attachment in attachmentsByTurn[turn.id]"
+                        :key="`${attachment.filename}-${attachment.path}`"
+                        type="button"
+                        class="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-600 transition-colors hover:border-primary/30 hover:text-primary"
+                        :title="isAdmin ? (attachment.path || attachment.filename) : attachment.filename"
+                        @click="openAttachmentPreview(attachment, turn.conversation_id || selectedLog?.conversation_id)"
+                      >
+                        <FolderIcon v-if="attachment.kind === 'dir'" class="w-3 h-3 shrink-0" />
+                        <DocumentIcon v-else class="w-3 h-3 shrink-0" />
+                        <span class="truncate">{{ attachment.filename }}</span>
+                      </button>
                     </div>
                     <button
                       type="button"
                       class="mt-1 text-[11px] text-slate-400 hover:text-primary font-medium transition-colors"
-                      @click="copyText(turn.query || '', '用户提问')"
+                      @click="copyText(
+                        parseChatLogQuery(turn.query).systemPrefix && isAutoRuleExpanded(turn.id)
+                          ? (turn.query || '')
+                          : parseChatLogQuery(turn.query).displayText,
+                        '用户提问',
+                      )"
                     >
                       复制
                     </button>
@@ -2151,6 +2511,8 @@ onBeforeUnmount(() => {
                           theme="default"
                           hide-quick-buttons
                           readonly
+                          @open-canvas="handleCanvasPreview"
+                          @preview-generated-file="handleGeneratedFilePreview"
                         />
                       </div>
                       <pre
@@ -2509,12 +2871,26 @@ onBeforeUnmount(() => {
           <div class="w-12 h-12 rounded-2xl bg-slate-50 border border-gray-200/80 flex items-center justify-center mb-3">
             <ChatBubbleLeftRightIcon class="w-6 h-6 text-slate-300" />
           </div>
-          <p class="text-sm font-medium text-slate-600">从左侧选择一条会话</p>
-          <p class="text-xs mt-1 text-center text-slate-400">列表只展示摘要，完整内容与执行链路在这里查看</p>
+          <!-- 用户视图的左侧是用户卡，空态文案跟着换，否则会让人去找并不存在的「会话」 -->
+          <p class="text-sm font-medium text-slate-600">
+            {{ isUserListView ? '从左侧选择一个用户' : '从左侧选择一条会话' }}
+          </p>
+          <p class="text-xs mt-1 text-center text-slate-400">
+            {{ isUserListView
+              ? '点用户查看这个人的全部会话与执行链路'
+              : '列表只展示摘要，完整内容与执行链路在这里查看' }}
+          </p>
         </div>
       </section>
     </div>
   </div>
+
+  <!-- 只读文件预览（审计页只看文件本身，不接画布的编辑 / 保存能力） -->
+  <LogFilePreviewModal
+    :open="!!logFilePreview"
+    :payload="logFilePreview"
+    @close="closeLogFilePreview"
+  />
 </template>
 
 <style scoped>

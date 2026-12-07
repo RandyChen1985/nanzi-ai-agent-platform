@@ -3,7 +3,7 @@ import os
 import time
 import asyncio
 from datetime import datetime, timezone, timedelta
-from typing import List, Optional, AsyncGenerator, Awaitable, Callable, Dict, Any, Union, Literal
+from typing import List, Optional, AsyncGenerator, Awaitable, Callable, Dict, Any, Union, Literal, Tuple
 from fastapi import APIRouter, HTTPException, Depends, Query, Request, UploadFile, File
 from fastapi.responses import FileResponse, StreamingResponse, Response
 from pydantic import AliasChoices, BaseModel, Field, field_validator
@@ -19,7 +19,11 @@ from app.core.context import set_execution_options_context
 from app.core.dependencies import require_admin, require_api_key
 from app.core.upload_limits import MAX_FILES_PER_DIRECTORY, count_files_under
 from app.schemas.response import StandardResponse, ListResponse
-from app.schemas.agent import TraceLogResponse, AgentExecutionHistoryListResponse
+from app.schemas.agent import (
+    TraceLogResponse,
+    AgentExecutionHistoryListResponse,
+    ChatUserSummaryListResponse,
+)
 from app.utils.fs_access import get_user_uploads_dir, open_upload_storage_file
 from app.utils.skill_metadata import normalize_skill_scope
 from app.services.permission_service import PermissionService
@@ -3197,6 +3201,7 @@ class _ChatHistoryQueryParams:
         agent_id: Optional[str] = None,
         conversation_id: Optional[str] = None,
         username: Optional[str] = None,
+        user_key: Optional[str] = None,
         keyword: Optional[str] = None,
         status: Optional[str] = None,
         start_date: Optional[str] = None,
@@ -3209,12 +3214,176 @@ class _ChatHistoryQueryParams:
         self.agent_id = agent_id
         self.conversation_id = conversation_id
         self.username = username
+        self.user_key = user_key
         self.keyword = keyword
         self.status = status
         self.start_date = start_date
         self.end_date = end_date
         self.group_by_conversation = group_by_conversation
         self.scope = scope
+
+
+class _ChatUserSummaryQueryParams:
+    """`/admin/user-summary`（按用户聚合视图）的查询参数。
+
+    刻意只保留「会话级能筛」的维度（来源 / 智能体 / 时间）＋ 用户维度的关键词与状态：
+    用户卡的数字随筛选变化，所以这里每多一个条件，聚合口径都要跟着对齐一次。
+    """
+
+    def __init__(
+        self,
+        page: int = 1,
+        page_size: int = 20,
+        keyword: Optional[str] = None,
+        status: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        scope: Optional[str] = None,
+        sort: Optional[str] = None,
+    ) -> None:
+        self.page = page
+        self.page_size = page_size
+        self.keyword = keyword
+        self.status = status
+        self.agent_id = agent_id
+        self.start_date = start_date
+        self.end_date = end_date
+        self.scope = scope
+        self.sort = sort
+
+
+def _parse_history_date_range(
+    start_date: Optional[str], end_date: Optional[str]
+) -> Tuple[Optional[datetime], Optional[datetime]]:
+    """解析聊天日志的日期区间参数，非法格式一律 400。
+
+    结束日期的纯日期（`YYYY-MM-DD`）补到当日 23:59:59.999999：前端用的是
+    `<input type="date">`，只给日期时 `created_at <= 2026-12-07 00:00:00` 会把
+    当天写下的历史整段漏掉——用户看到的是「选到今天，今天的记录反而没了」。
+
+    表里的 `created_at` 是 naive 本地时间（`datetime.now`）：带时区偏移（含 `Z`）的
+    ISO 字符串必须先换算成本地时间再去掉 `tzinfo`，否则 PostgreSQL（asyncpg）把
+    aware datetime 和 `TIMESTAMP WITHOUT TIME ZONE` 比较会直接抛 500。
+    """
+    start_dt = None
+    end_dt = None
+    try:
+        if start_date:
+            start_dt = datetime.fromisoformat(str(start_date).strip().replace("Z", "+00:00"))
+            if start_dt.tzinfo is not None:
+                start_dt = start_dt.astimezone().replace(tzinfo=None)
+        if end_date:
+            raw = str(end_date).strip()
+            end_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if end_dt.tzinfo is not None:
+                end_dt = end_dt.astimezone().replace(tzinfo=None)
+            # 判定依据是「有没有时间部分」而不是字符长度：`2026-12-07` 是纯日期，
+            # `2026-12-07Z` 不该因为多一个字符就被当成带时间的区间端点。
+            if not any(sep in raw for sep in ("T", " ", ":")):
+                end_dt = end_dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use ISO 8601.")
+    return start_dt, end_dt
+
+
+#: SQL BIGINT 有符号上限：超过此值的脏数据不能进 `User.id IN (...)`，否则 PG/MySQL 会报越界 500。
+_MAX_BIGINT_ID = (1 << 63) - 1
+
+
+def _parse_positive_int_ids(values: List[Any]) -> List[int]:
+    """安全抽取正整数账号 ID：拒绝 Unicode 上标数字（如 `²`）与超 BIGINT 越界值。"""
+    ids: set[int] = set()
+    for value in values:
+        text = str(value or "").strip()
+        if not text or not (text.isascii() and text.isdigit()):
+            continue
+        parsed = int(text)
+        if 0 < parsed <= _MAX_BIGINT_ID:
+            ids.add(parsed)
+    return sorted(ids)
+
+
+def _remember_missing_owner(store: Dict[str, str], row: Any) -> None:
+    """记下「username 为空但 user_id 有值」的历史行（trace_id → user_id）。
+
+    审计页下钻时列表子行与面包屑必须显示同一个人：这类行按用户名 join 不到账号表，
+    只能稍后按 id 反查补名字，否则会出现「面包屑是张三、下面每行署名匿名」。
+    """
+    if str(getattr(row, "username", "") or "").strip():
+        return
+    user_id = str(getattr(row, "user_id", "") or "").strip()
+    trace_id = str(getattr(row, "trace_id", "") or "")
+    if user_id and trace_id:
+        store[trace_id] = user_id
+
+
+async def _load_user_display_by_id(
+    db: AsyncSession, user_ids: List[Any]
+) -> Dict[str, Dict[str, Any]]:
+    """按账号 id 批量取「用户名 / 真实姓名 / 头像」，用于 username 缺失的存量行。"""
+    from app.models.user import User
+    from sqlalchemy import select
+
+    ids = _parse_positive_int_ids(user_ids)
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(User.id, User.user_name, User.real_name, User.avatar_url).where(
+                User.id.in_(ids)
+            )
+        )
+    ).all()
+    result: Dict[str, Dict[str, Any]] = {}
+    for user_id, user_name, real_name, avatar_url in rows:
+        display: Dict[str, Any] = {}
+        if str(user_name or "").strip():
+            display["username"] = str(user_name).strip()
+        clean_real_name = str(real_name or "").strip()
+        if clean_real_name:
+            display["user_real_name"] = clean_real_name
+        if avatar_url:
+            display["user_avatar_url"] = str(avatar_url)
+        if display:
+            result[str(user_id)] = display
+    return result
+
+
+async def _load_user_display_map(
+    db: AsyncSession, usernames: List[Any]
+) -> Dict[str, Dict[str, Any]]:
+    """按用户名批量取「真实姓名 / 头像」，供审计页把 `demo2` 显示成 `demo2 · 陈晓龙`。
+
+    一次 `IN` 查询覆盖整页，绝不逐行查（审计页一页几十行，逐行查就是几十次往返）。
+    查不到的账号（已删除 / 外部同步）不出现在结果里，前端回落到只显示用户名。
+    """
+    from app.models.user import User
+    from sqlalchemy import select
+
+    names = sorted({str(name) for name in usernames if str(name or "").strip()})
+    if not names:
+        return {}
+    rows = (
+        await db.execute(
+            select(User.user_name, User.real_name, User.avatar_url).where(
+                User.user_name.in_(names)
+            )
+        )
+    ).all()
+    result: Dict[str, Dict[str, Any]] = {}
+    for user_name, real_name, avatar_url in rows:
+        display: Dict[str, Any] = {}
+        clean_real_name = str(real_name or "").strip()
+        if clean_real_name:
+            display["user_real_name"] = clean_real_name
+        if avatar_url:
+            display["user_avatar_url"] = str(avatar_url)
+        if display:
+            # 键统一小写：SQL 的 IN 走库的排序规则（MySQL 默认大小写不敏感），
+            # 但字典查找是精确匹配，不归一就会出现「SQL 查到了、回填时丢了」。
+            result[str(user_name).strip().lower()] = display
+    return result
 
 
 async def _resolve_owner_user_ids_by_username(
@@ -3377,21 +3546,10 @@ async def _build_chat_history_response(
 ):
     """历史查询的唯一实现；`cross_user` 仅供审计端点使用。"""
     from sqlalchemy import select
-    from datetime import datetime
     from app.schemas.agent import AgentExecutionHistoryResponse
     from app.services.ai.agent_manager import load_agent_identity_map
 
-    # ... (date parsing logic) ...
-    # Parse dates if provided
-    start_dt = None
-    end_dt = None
-    try:
-        if params.start_date:
-            start_dt = datetime.fromisoformat(params.start_date.replace("Z", "+00:00"))
-        if params.end_date:
-            end_dt = datetime.fromisoformat(params.end_date.replace("Z", "+00:00"))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid date format. Use ISO 8601.")
+    start_dt, end_dt = _parse_history_date_range(params.start_date, params.end_date)
 
     user_info = getattr(request.state, "user", None) if request else None
     if not user_info:
@@ -3416,6 +3574,9 @@ async def _build_chat_history_response(
         page_size=params.page_size,
         user_id=history_user_id,
         username=params.username,
+        # user_key 只给审计视图用：常规端点若接受它，就等于用一个查询参数绕开了
+        # `user_id` 自隔离（同一份筛选逻辑里 user_key 的优先级最高）。
+        user_key=params.user_key if cross_user else None,
         agent_id=params.agent_id,
         conversation_id=params.conversation_id,
         keyword=params.keyword,
@@ -3478,6 +3639,8 @@ async def _build_chat_history_response(
             logger.debug("[History API] Failed to enrich output metadata from Redis: %s", exc)
 
     items = []
+    #: username 为空的存量行：trace_id → user_id，供最后的账号回填使用
+    missing_owner_by_trace: Dict[str, str] = {}
     if params.group_by_conversation:
         rows = result.all()
         scopes = await _load_history_resource_scopes(
@@ -3490,6 +3653,7 @@ async def _build_chat_history_response(
             db, [getattr(row_obj, "agent_id", None) for row_obj, _ in rows]
         )
         for index, (row_obj, turn_count) in enumerate(rows):
+            _remember_missing_owner(missing_owner_by_trace, row_obj)
             item = AgentExecutionHistoryResponse.from_orm(row_obj)
             item = item.model_copy(update=reusable_metadata_by_trace.get(str(item.trace_id), {}))
             item.turn_count = turn_count
@@ -3507,6 +3671,7 @@ async def _build_chat_history_response(
             db, [getattr(row, "agent_id", None) for row in rows]
         )
         for index, row in enumerate(rows):
+            _remember_missing_owner(missing_owner_by_trace, row)
             item = AgentExecutionHistoryResponse.from_orm(row)
             item = item.model_copy(update=reusable_metadata_by_trace.get(str(item.trace_id), {}))
             _apply_agent_identity(item, agent_map, redis_identity_by_trace)
@@ -3543,6 +3708,36 @@ async def _build_chat_history_response(
             items = [
                 item.model_copy(update={"image_usage": image_usage_by_trace[str(item.trace_id)]})
                 if str(item.trace_id or "") in image_usage_by_trace
+                else item
+                for item in items
+            ]
+
+    # username 为空的存量行：先按 user_id 反查补出用户名，后面的姓名回填才有键可用。
+    if missing_owner_by_trace:
+        owner_by_id = await _load_user_display_by_id(
+            db, sorted(set(missing_owner_by_trace.values()))
+        )
+        if owner_by_id:
+            items = [
+                item.model_copy(
+                    update=owner_by_id[missing_owner_by_trace[str(item.trace_id)]]
+                )
+                if str(item.trace_id) in missing_owner_by_trace
+                and missing_owner_by_trace[str(item.trace_id)] in owner_by_id
+                else item
+                for item in items
+            ]
+
+    # 归属用户的真实姓名 / 头像：历史行只落 `username`，审计页要把 `demo2` 认成
+    # `demo2 · 陈晓龙` 只能靠反查账号表。整页一次 IN 查询，不逐行查。
+    if items:
+        user_display_by_name = await _load_user_display_map(
+            db, [item.username for item in items]
+        )
+        if user_display_by_name:
+            items = [
+                item.model_copy(update=user_display_by_name[str(item.username or "").strip().lower()])
+                if str(item.username or "").strip().lower() in user_display_by_name
                 else item
                 for item in items
             ]
@@ -3660,6 +3855,108 @@ async def get_admin_history(
     """聊天日志审计：admin 跨用户历史视图（require_admin 门控）。"""
     return await _build_chat_history_response(
         params=params, request=request, db=db, cross_user=True
+    )
+
+
+@router.get(
+    "/admin/user-summary",
+    response_model=StandardResponse[ChatUserSummaryListResponse],
+    summary="[审计] 按用户聚合聊天日志",
+    description=(
+        "聊天日志审计页「按用户」视图的数据源：按归属人聚合会话数 / 轮次数 / 异常数 / "
+        "最近活跃时间，支持用户名或真实姓名关键词、状态、智能体、时间与来源筛选。"
+        "非 admin 一律 403；普通用户看自己的日志不需要这个维度。"
+    ),
+    dependencies=[Depends(require_admin)],
+)
+async def get_admin_chat_user_summary(
+    params: _ChatUserSummaryQueryParams = Depends(),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """按用户维度聚合的历史统计（admin 专属）。
+
+    「按用户」与「按会话」的分工：前者回答「谁在用、用了多少、谁在报错」，后者回答
+    「这段提问发生在哪个会话里」。因此关键词在这里只匹配人（用户名 / 真实姓名），
+    而不是消息正文——搜正文请用「按会话」。
+    """
+    from app.schemas.agent import ChatUserSummaryItem
+    from app.services.ai.history_query import build_user_summary_query
+
+    start_dt, end_dt = _parse_history_date_range(params.start_date, params.end_date)
+    page = max(1, int(params.page or 1))
+    # 一页最多 100 个用户：审计页的下拉只有 15/30/50，给外部调用留一点余量即可。
+    page_size = min(100, max(1, int(params.page_size or 20)))
+
+    rows_query, count_query = build_user_summary_query(
+        page=page,
+        page_size=page_size,
+        keyword=params.keyword,
+        status=params.status,
+        agent_id=params.agent_id,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        scope=params.scope,
+        sort=params.sort,
+    )
+    total = (await db.execute(count_query)).scalar() or 0
+    rows = (await db.execute(rows_query)).all()
+
+    # `username` 为空的历史行（只有 user_id）在内层查询里 join 不上账号表，只能拿到
+    # user_key。这类行在真实数据里很少，但一旦出现就会显示成「匿名」且点不进去，
+    # 所以这里按「user_key == User.id」再补一次（仅当 key 是纯数字），一次 IN 查完。
+    fallback_ids = _parse_positive_int_ids(
+        [row.user_key for row in rows if not str(row.username or "").strip()]
+    )
+    fallback_by_id: Dict[str, Any] = {}
+    if fallback_ids:
+        from app.models.user import User
+        from sqlalchemy import select as _select
+
+        user_rows = (
+            await db.execute(
+                _select(
+                    User.id, User.user_name, User.real_name, User.avatar_url, User.role
+                ).where(User.id.in_(fallback_ids))
+            )
+        ).all()
+        fallback_by_id = {
+            str(user_id): (user_name, real_name, avatar_url, role)
+            for user_id, user_name, real_name, avatar_url, role in user_rows
+        }
+
+    items: List[Any] = []
+    for row in rows:
+        key = str(row.user_key or "")
+        username = (str(row.username).strip() or None) if row.username else None
+        clean_real_name = str(row.real_name or "").strip() or None
+        avatar_url = str(row.avatar_url) if row.avatar_url else None
+        role = (str(row.role).strip() or None) if row.role else None
+
+        if username is None and key in fallback_by_id:
+            user_name, real_name, user_avatar_url, user_role = fallback_by_id[key]
+            username = (str(user_name).strip() or None) if user_name else None
+            clean_real_name = str(real_name or "").strip() or None
+            avatar_url = str(user_avatar_url) if user_avatar_url else None
+            role = (str(user_role).strip() or None) if user_role else None
+
+        items.append(
+            ChatUserSummaryItem(
+                user_key=key,
+                username=username,
+                real_name=clean_real_name,
+                avatar_url=avatar_url,
+                role=role,
+                session_count=int(row.session_count or 0),
+                turn_count=int(row.turn_count or 0),
+                error_count=int(row.error_count or 0),
+                last_active_at=row.last_active_at,
+            )
+        )
+
+    return StandardResponse(
+        data=ChatUserSummaryListResponse(
+            total=total, page=page, page_size=page_size, items=items
+        )
     )
 
 async def _clear_conversation_runtime_state(user_id: Any, conversation_id: Optional[str]) -> None:

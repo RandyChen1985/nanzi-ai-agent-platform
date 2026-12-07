@@ -320,6 +320,8 @@
                 theme="default"
                 hide-quick-buttons
                 :readonly="true"
+                @open-canvas="handleCanvasPreview"
+                @preview-generated-file="handleGeneratedFilePreview"
               />
             </div>
 
@@ -417,6 +419,12 @@
       :owner-display="meta?.owner_display || ''"
       :enabled="meta?.watermark_enabled !== false"
     />
+
+    <LogFilePreviewModal
+      :open="!!filePreview"
+      :payload="filePreview"
+      @close="closeFilePreview"
+    />
   </div>
 </template>
 
@@ -457,6 +465,7 @@ import ShareGoneCard from '@/components/share/ShareGoneCard.vue'
 import ShareLockCard from '@/components/share/ShareLockCard.vue'
 import ShareWatermark from '@/components/share/ShareWatermark.vue'
 import { useBranding } from '@/composables/useBranding'
+import { useReadonlyFilePreview } from '@/composables/useReadonlyFilePreview'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatRemaining } from '@/utils/shareExpiry'
 import { clampTextScale, parseCsvPreview, TEXT_SCALES } from '@/utils/shareFilePreview'
@@ -466,6 +475,18 @@ import { formatShareDateTime, parseShareTime } from '@/utils/shareTime'
 
 // markdown 渲染含 echarts/mermaid 等重依赖，落地页首屏不该背着它们
 const MessageRenderer = defineAsyncComponent(() => import('@/components/MessageRenderer.vue'))
+const LogFilePreviewModal = defineAsyncComponent(
+  () => import('@/components/chat/LogFilePreviewModal.vue'),
+)
+
+// 分享的 markdown 里若带 PDF / Office / 图片链接，readonly 会拦掉默认行为导致点了没反应；
+// 接上只读预览后访客至少能看一眼（产物链接自带 token，不需要登录态）。
+const {
+  filePreview,
+  closeFilePreview,
+  handleCanvasPreview,
+  handleGeneratedFilePreview,
+} = useReadonlyFilePreview()
 
 type Phase = 'loading' | 'locked' | 'ready' | 'error'
 

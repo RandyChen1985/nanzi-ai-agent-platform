@@ -407,6 +407,10 @@ class AgentExecutionHistoryResponse(BaseModel):
     agent_display_name: Optional[str] = None
     # 智能体专属头像（短路径）；为空表示该智能体未单独设置，前端继承全局 AI 形象
     agent_avatar_url: Optional[str] = None
+    # 审计视图的归属用户展示：历史行只存 `username`，真实姓名 / 头像由端点按用户名
+    # 批量反查 `ai_agent_users` 回填。缺失（账号已删除、外部同步账号）时前端只显示用户名。
+    user_real_name: Optional[str] = None
+    user_avatar_url: Optional[str] = None
     # 知识库引用详情（Redis 旁路存储，见 knowledge_citation_store）；缺失表示已过期
     citations: Optional[list] = None
     # 本轮图像工具（生图/改图）的**原始**用量记录数组，字段与
@@ -422,6 +426,35 @@ class AgentExecutionHistoryListResponse(BaseModel):
     page: int
     page_size: int
     items: List[AgentExecutionHistoryResponse]
+
+
+class ChatUserSummaryItem(BaseModel):
+    """聊天日志「按用户」视图的一行：某个归属用户的聚合统计。
+
+    字段口径见 `app/services/ai/history_query.py#build_user_summary_query`：
+    `session_count` 与「按会话」视图的会话定义一致，`error_count` 只统计
+    `status == 'error'`（已取消 / 已中断不算异常）。
+    """
+
+    # 聚合键 COALESCE(NULLIF(username,''), user_id)：username 优先（早期历史没有 user_id），
+    # 空串折成 NULL 再回落 user_id。前端用它做列表 key 与下钻过滤条件。
+    user_key: str
+    username: Optional[str] = None
+    # 真实姓名；账号未填或已删除时为 None，前端回落到只显示用户名
+    real_name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    role: Optional[str] = None
+    session_count: int = 0
+    turn_count: int = 0
+    error_count: int = 0
+    last_active_at: Optional[datetime] = None
+
+
+class ChatUserSummaryListResponse(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    items: List[ChatUserSummaryItem]
 
 
 # ---------------------------------------------------------------------------

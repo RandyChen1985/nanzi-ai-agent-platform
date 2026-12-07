@@ -301,6 +301,8 @@
                         theme="default"
                         hide-quick-buttons
                         :readonly="true"
+                        @open-canvas="handleCanvasPreview"
+                        @preview-generated-file="handleGeneratedFilePreview"
                       />
                       <p v-else class="text-[12px] text-gray-400">这一轮没有回答正文</p>
                     </div>
@@ -356,6 +358,12 @@
       </svg>
     </button>
   </div>
+
+  <LogFilePreviewModal
+    :open="!!filePreview"
+    :payload="filePreview"
+    @close="closeFilePreview"
+  />
 </template>
 
 <script setup lang="ts">
@@ -389,6 +397,7 @@ import ShareLockCard from '@/components/share/ShareLockCard.vue'
 import ShareTocPanel from '@/components/share/ShareTocPanel.vue'
 import ShareWatermark from '@/components/share/ShareWatermark.vue'
 import { useBranding } from '@/composables/useBranding'
+import { useReadonlyFilePreview } from '@/composables/useReadonlyFilePreview'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatRemaining } from '@/utils/shareExpiry'
 import { installSharePageGuard } from '@/utils/sharePageGuard'
@@ -402,6 +411,19 @@ import {
 
 // echarts / mermaid 体积大，渲染内核必须懒加载，不能压进分享页首屏包
 const MessageRenderer = defineAsyncComponent(() => import('@/components/MessageRenderer.vue'))
+// 文件预览弹窗同理懒加载：访客多数时候只是读文字，不该为「可能点开一个附件」付首屏成本
+const LogFilePreviewModal = defineAsyncComponent(
+  () => import('@/components/chat/LogFilePreviewModal.vue'),
+)
+
+// 回答里的 PDF / Office / 图片链接原本在 readonly 下会被渲染器拦掉默认行为，点了没反应；
+// 接上只读预览后访客至少能看一眼文件（产物链接自带 token，无需登录态）。
+const {
+  filePreview,
+  closeFilePreview,
+  handleCanvasPreview,
+  handleGeneratedFilePreview,
+} = useReadonlyFilePreview()
 
 type Phase = 'loading' | 'locked' | 'ready' | 'error'
 
