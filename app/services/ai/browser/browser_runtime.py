@@ -15,7 +15,11 @@ from app.models.browser import BrowserSession
 from app.schemas.browser import BrowserSnapshot, BrowserTab, BrowserToolResult
 from app.services.ai.browser.browser_profile_service import BrowserProfileService
 from app.services.ai.browser.browser_session_service import BrowserSessionService
-from app.services.ai.browser.browser_worker import BrowserPageInfo, BrowserWorker
+from app.services.ai.browser.browser_worker import (
+    DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
+    BrowserPageInfo,
+    BrowserWorker,
+)
 from app.services.ai.browser.captcha_solver import (
     CAPTCHA_REASON_HUMAN_TAKEOVER,
     CAPTCHA_REASON_NO_VISION_MODEL,
@@ -156,6 +160,33 @@ class BrowserRuntime:
             if round_event is not None:
                 round_event.set()
         return cleaned
+
+    async def idle_snapshot(
+        self,
+        session_id: str,
+        *,
+        idle_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        """会话空闲快照（含 busy）：给面板显示「闲了多久 / 还剩多久被关」。
+
+        判据与 ``clean_idle_sessions`` 完全同源（worker 的 ``last_active_at``），
+        ``busy`` 由 AI 动作或人工接管状态决定——这两种情况本来就不会被回收，
+        界面据此把倒计时切成「操作中 · 不会关闭」。
+        """
+        threshold = float(
+            DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS if idle_seconds is None else idle_seconds
+        )
+        busy = bool(self.get_ai_action(session_id)) or self.control_state(session_id).get("owner") == "human"
+        return await self.worker.idle_snapshot(
+            session_id, idle_seconds=threshold, busy=busy
+        )
+
+    async def touch_session(self, session_id: str) -> dict[str, Any]:
+        """「保持活跃」：只把空闲计时推到此刻，不导航、不截图。"""
+        result = await self.worker.touch_session(session_id)
+        if result.get("touched"):
+            await self.broadcast_event(session_id, {"type": "idle_touched", "session_id": session_id})
+        return result
 
     def _session_lock(self, session_id: str) -> asyncio.Lock:
         return self._session_locks.setdefault(session_id, asyncio.Lock())
@@ -1401,3 +1432,56 @@ def _same_browser_url(left: str | None, right: str | None) -> bool:
 
 
 browser_runtime = BrowserRuntime()
+
+#: 空闲会话巡检间隔（秒）。``clean_idle_sessions`` 早就写好了，但此前**没有任何调用方**：
+#: 只有单测调它、``main.py`` 只在关机时 ``shutdown()``，空闲的 Chromium 实例于是只增不减
+#: （每个约 150–300MB），只能靠用户手动结束会话或重启服务。
+BROWSER_SESSION_REAPER_INTERVAL_SECONDS = 60.0
+
+_browser_session_reaper_task: asyncio.Task[None] | None = None
+
+
+async def _browser_session_reaper_loop(*, interval_seconds: float) -> None:
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            cleaned = await browser_runtime.clean_idle_sessions()
+            if cleaned:
+                logger.info(
+                    "[browser] 已回收 %d 个空闲会话：%s", len(cleaned), ", ".join(cleaned)
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - 巡检失败不能拖垮服务
+            logger.exception("[browser] 空闲会话巡检失败")
+
+
+def start_browser_session_reaper(
+    *,
+    interval_seconds: float = BROWSER_SESSION_REAPER_INTERVAL_SECONDS,
+) -> asyncio.Task[None]:
+    """启动进程内的浏览器空闲会话巡检（幂等：重复调用返回同一个任务）。"""
+    global _browser_session_reaper_task
+    if _browser_session_reaper_task is not None and not _browser_session_reaper_task.done():
+        return _browser_session_reaper_task
+    if interval_seconds <= 0:
+        raise ValueError("interval_seconds must be positive")
+    _browser_session_reaper_task = asyncio.create_task(
+        _browser_session_reaper_loop(interval_seconds=float(interval_seconds)),
+        name="browser-session-reaper",
+    )
+    logger.info("[browser] 空闲会话巡检已启动（每 %.0f 秒一轮）", interval_seconds)
+    return _browser_session_reaper_task
+
+
+async def stop_browser_session_reaper() -> None:
+    global _browser_session_reaper_task
+    task = _browser_session_reaper_task
+    _browser_session_reaper_task = None
+    if task is None or task.done():
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass

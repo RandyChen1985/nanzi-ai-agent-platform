@@ -171,6 +171,11 @@ async def lifespan(app: FastAPI):
     apply_agentscope_docker_patches()
     start_docker_workspace_reaper()
     start_k8s_workspace_reaper()
+    # 浏览器空闲会话巡检：clean_idle_sessions() 之前没有任何调用方（只有单测调过），
+    # 导致空闲的 headless Chromium 只增不减，只能靠用户手动结束会话或重启服务。
+    from app.services.ai.browser.browser_runtime import start_browser_session_reaper
+
+    start_browser_session_reaper()
     # 启动时跳过自动全量同步本地向量（避免服务启动时大量调用 Embedding 接口与重度扫库），改由管理台按需手动触发
     # asyncio.create_task(maybe_rebuild_local_vectors_on_startup())
     # 记忆摘要索引：Redis 重启后易丢失，启动时自动 ensure（设计文档约定）。
@@ -236,7 +241,12 @@ async def lifespan(app: FastAPI):
     await scheduler_service.stop()
     await GlobalHttpClient.close()
     await AuditService.stop_worker()
-    from app.services.ai.browser.browser_runtime import browser_runtime
+    from app.services.ai.browser.browser_runtime import (
+        browser_runtime,
+        stop_browser_session_reaper,
+    )
+
+    await stop_browser_session_reaper()
     await browser_runtime.shutdown()
     from app.services.pool_manager import DataSourcePoolManager
     await DataSourcePoolManager.close_all_pools()

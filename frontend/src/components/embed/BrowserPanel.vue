@@ -116,7 +116,28 @@
               <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary dark:bg-primary-dark/40 dark:text-primary-hover">⌁</span>
               <div class="min-w-0">
                 <div class="truncate text-xs font-bold text-gray-800 dark:text-gray-100">服务端浏览器</div>
-                <div class="flex items-center gap-1.5 text-[10px] text-gray-400">
+                <!--
+                  空闲计时压进副行：原来这行是「已连接，可人工接管」，但那句话的圆点已经
+                  表达了连接状态，而「还会不会被回收」是更急的信息。取代价最小的一种做法：
+                  副行变成可点按钮（弹气泡看详情），header 底边压一条 2px 进度线，高度不变。
+                -->
+                <button
+                  v-if="idleView.known"
+                  type="button"
+                  class="mt-px flex max-w-full items-center gap-1.5 text-[10px] transition-colors hover:text-primary dark:hover:text-primary-hover"
+                  :class="idleTextClass"
+                  :aria-expanded="showIdleBubble"
+                  :title="idleView.lastUsed || '浏览器会话空闲计时'"
+                  data-testid="browser-idle-trigger"
+                  @click.stop="showIdleBubble = !showIdleBubble"
+                >
+                  <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="idleDotClass" />
+                  <span class="truncate" data-testid="browser-idle-subtitle">{{ idleView.subtitle }}</span>
+                  <svg class="h-2.5 w-2.5 shrink-0 opacity-60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+                <div v-else class="flex items-center gap-1.5 text-[10px] text-gray-400">
                   <span :class="connected ? 'bg-emerald-500' : 'bg-amber-500'" class="h-1.5 w-1.5 rounded-full" />
                   {{ connected ? '已连接，可人工接管' : loadingStage }}
                 </div>
@@ -199,6 +220,40 @@
                   </button>
                 </div>
               </div>
+            </div>
+            <!-- 空闲进度：只占 header 底边 2px，不新增行 -->
+            <span
+              v-if="idleView.known"
+              class="pointer-events-none absolute inset-x-0 bottom-[-1px] h-[2px] overflow-hidden"
+              aria-hidden="true"
+            >
+              <span
+                class="block h-full transition-all duration-500"
+                :class="idleLineClass"
+                :style="{ width: idleLinePercent + '%' }"
+              />
+            </span>
+            <!-- 点副行弹出的轻量气泡：详情 + 保持活跃 -->
+            <div v-if="showIdleBubble" class="fixed inset-0 z-[240]" @click="showIdleBubble = false" />
+            <div
+              v-if="showIdleBubble"
+              class="absolute left-2 top-[46px] z-[250] w-60 rounded-xl border border-gray-200 bg-white p-2.5 shadow-xl dark:border-gray-700 dark:bg-gray-900"
+              data-testid="browser-idle-bubble"
+            >
+              <div class="space-y-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                <div class="flex items-center justify-between gap-2"><span>已空闲</span><b class="font-semibold text-gray-700 dark:text-gray-200">{{ idleView.idleText }}</b></div>
+                <div class="flex items-center justify-between gap-2"><span>空闲阈值</span><b class="font-semibold text-gray-700 dark:text-gray-200">{{ idleView.thresholdText || '—' }}</b></div>
+                <div class="flex items-center justify-between gap-2"><span>最近一次活动</span><b class="font-semibold text-gray-700 dark:text-gray-200">{{ idleView.lastUsedClock || '—' }}</b></div>
+                <div class="flex items-center justify-between gap-2"><span>回收巡检</span><b class="font-semibold text-gray-700 dark:text-gray-200">每 60 秒一轮</b></div>
+              </div>
+              <p class="mt-1 text-[9px] leading-relaxed text-gray-400 dark:text-gray-500">{{ idleView.leftText }}</p>
+              <button
+                type="button"
+                class="mt-1.5 w-full rounded-md border border-primary/30 bg-primary/5 py-1 text-[10px] font-semibold text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50 dark:border-primary-dark/60 dark:bg-gray-700/40 dark:text-primary-hover"
+                :disabled="idleView.keepDisabled"
+                data-testid="browser-keep-active"
+                @click.stop="emit('keep-active')"
+              >{{ idleView.keepDisabled ? '操作中无需续期' : '保持活跃 30 分钟' }}</button>
             </div>
           </header>
 
@@ -1311,6 +1366,13 @@ import { ExclamationTriangleIcon,
   TrashIcon,
 } from "@heroicons/vue/24/outline";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  formatSandboxDuration,
+  formatSandboxIdleLeftText,
+  formatSandboxLastUsedText,
+  sandboxIdleRatio as computeBrowserIdleRatio,
+  sandboxIdleTone,
+} from '../../utils/sandboxIdle';
 
 type ApprovalMode = 'guarded' | 'autopilot';
 type ControlOwner = 'ai' | 'human';
@@ -1366,6 +1428,16 @@ const props = defineProps<{
   approvalMode: ApprovalMode;
   environmentError?: string | null;
   authToken?: string;
+  /**
+   * 会话空闲快照（与后端 `GET /browser/sessions/{id}` 的 idle 字段同名字段）。
+   *
+   * 为什么要它：`clean_idle_sessions()` 之前没有任何调用方，会话只增不减；接上巡检后
+   * 用户又需要知道「我离开一会儿会话还在不在」。这里只做展示，倒计时由本地时钟推进
+   * （`idleCapturedAt` 是取快照的时刻），回源由宿主负责。
+   */
+  idleSnapshot?: Record<string, unknown> | null;
+  /** 快照的本地抓取时刻（Date.now()），用于逐秒递减 */
+  idleCapturedAt?: number;
 }>();
 
 const pinned = defineModel<boolean>('pinned', { default: true });
@@ -1377,7 +1449,121 @@ const emit = defineEmits<{
   (event: 'retry'): void;
   (event: 'update:approval-mode', mode: ApprovalMode): void;
   (event: 'ask-ai-crop', payload: { image: string; question: string }): void;
+  /** 「保持活跃」：只刷新服务端空闲计时，不执行页面动作 */
+  (event: 'keep-active'): void;
 }>();
+
+/**
+ * 空闲计时：快照来自服务端，倒计时在本地逐秒推进。
+ *
+ * 为什么不在面板里轮询：面板同时还在跑 5 秒一次的截帧刷新，再叠一个接口轮询没必要；
+ * 空闲时间是一条单调递减的直线，服务端只提供「某个时刻的剩余值」，本地按秒减就够，
+ * 每轮打开/刷新再由宿主回源校准。
+ */
+const idleClock = ref(Date.now());
+let idleTicker: ReturnType<typeof setInterval> | null = null;
+
+const showIdleBubble = ref(false);
+
+const idleView = computed(() => {
+  const raw = props.idleSnapshot || null;
+  const busy = raw?.busy === true;
+  const idleSecondsRaw = typeof raw?.idle_seconds === 'number' ? (raw.idle_seconds as number) : null;
+  const idleLeftRaw = typeof raw?.idle_seconds_left === 'number' ? (raw.idle_seconds_left as number) : null;
+  const effective =
+    typeof raw?.effective_idle_seconds === 'number' ? (raw.effective_idle_seconds as number) : null;
+  const capturedAt = typeof props.idleCapturedAt === 'number' ? props.idleCapturedAt : 0;
+  const elapsed = busy || !capturedAt ? 0 : Math.max(0, Math.floor((idleClock.value - capturedAt) / 1000));
+  const idleSeconds = idleSecondsRaw === null ? null : idleSecondsRaw + elapsed;
+  const idleLeft = idleLeftRaw === null ? null : Math.max(0, idleLeftRaw - elapsed);
+  const known = idleSeconds !== null || idleLeft !== null;
+  const ratio = computeBrowserIdleRatio(idleSeconds, effective);
+  const tone = sandboxIdleTone({ busy, ratio, idleSecondsLeft: idleLeft });
+  const thresholdMinutes = effective && effective > 0 ? Math.round(effective / 60) : null;
+
+  let lastUsedClock = '';
+  const lastUsedAt = typeof raw?.last_used_at === 'string' ? (raw.last_used_at as string) : '';
+  if (!busy && lastUsedAt) {
+    try {
+      const at = new Date(lastUsedAt);
+      if (!Number.isNaN(at.getTime())) lastUsedClock = at.toLocaleTimeString('zh-CN', { hour12: false });
+    } catch {}
+  }
+
+  return {
+    known,
+    busy,
+    ratio,
+    tone,
+    /** 副行主文案：忙碌说原因，空闲说「闲了多久 + 还剩多久」 */
+    subtitle: busy
+      ? '操作中 · 不会关闭'
+      : idleSeconds === null || idleLeft === null
+        ? ''
+        : `空闲 ${formatSandboxDuration(idleSeconds)} · 剩 ${formatSandboxDuration(idleLeft)}`,
+    /** 气泡里的「剩余 X 后关闭」（含超阈值文案） */
+    leftText: formatSandboxIdleLeftText(idleLeft, busy),
+    idleText: busy ? '操作中' : formatSandboxDuration(idleSeconds) || '—',
+    lastUsed: formatSandboxLastUsedText(idleSeconds, busy),
+    lastUsedClock,
+    thresholdText: thresholdMinutes === null ? '' : `${thresholdMinutes} 分钟`,
+    keepDisabled: busy,
+  };
+});
+
+const idleLinePercent = computed(() => (idleView.value.busy ? 0 : Math.round(idleView.value.ratio * 100)));
+
+const idleTextClass = computed(() => {
+  switch (idleView.value.tone) {
+    case 'crit':
+      return 'text-rose-600 dark:text-rose-400';
+    case 'warn':
+      return 'text-amber-600 dark:text-amber-400';
+    case 'busy':
+      return 'text-primary dark:text-primary-hover';
+    default:
+      return 'text-gray-400 dark:text-gray-500';
+  }
+});
+
+const idleDotClass = computed(() => {
+  switch (idleView.value.tone) {
+    case 'crit':
+      return 'bg-rose-500';
+    case 'warn':
+      return 'bg-amber-500';
+    case 'busy':
+      return 'bg-primary animate-pulse';
+    default:
+      return 'bg-emerald-500';
+  }
+});
+
+const idleLineClass = computed(() => {
+  switch (idleView.value.tone) {
+    case 'crit':
+      return 'bg-rose-500';
+    case 'warn':
+      return 'bg-amber-500';
+    case 'busy':
+      return 'bg-primary/60';
+    default:
+      return 'bg-primary';
+  }
+});
+
+// 倒计时逐秒推进：面板开着 10 分钟而数字不动，比不显示更误导。
+onMounted(() => {
+  idleTicker = setInterval(() => {
+    idleClock.value = Date.now();
+  }, 1000);
+});
+onUnmounted(() => {
+  if (idleTicker) {
+    clearInterval(idleTicker);
+    idleTicker = null;
+  }
+});
 
 const showSafetyNotice = ref(props.approvalMode === 'guarded');
 const showCloseSessionConfirm = ref(false);
