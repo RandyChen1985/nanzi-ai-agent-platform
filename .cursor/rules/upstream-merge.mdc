@@ -1,0 +1,13 @@
+---
+description: 用户说更新上游代码时必须立刻合并进本地
+alwaysApply: true
+---
+
+# 更新上游 = 立刻合并
+
+当用户说「更新上游」「上游更新了」「合一下 Randy / upstream」「nanzi 上游有新提交」等时：
+
+1. **立即执行合并**，不要只汇报差异、不要只问要不要合。
+2. 流程：`git fetch upstream` → 在当前开发分支（通常 `main` 或 `dev-agentscope-mcp2.x`）执行 `git merge upstream/main`（分叉时用 merge，不要擅自 rebase / force push）。
+3. 有冲突就解决、跑相关测试、需要时 `./dev.sh`，再汇报结果；用户未要求则不 push。
+4. 「代码已合 / PR 合了」仍按 `AGENTS.md`：`fetch` → `checkout dev-agentscope-mcp2.x` → `merge --ff-only origin/main` → `./dev.sh`。

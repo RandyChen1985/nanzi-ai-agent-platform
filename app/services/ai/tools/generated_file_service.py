@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import mimetypes
 import re
 import shutil
@@ -243,6 +244,39 @@ async def _workspace_root() -> Path:
     return Path(await resolve_workspace_root())
 
 
+#: 工作区目录名形态：`user_name__user_id` 或纯 `user_id`。
+_OWNER_DIR_RE = re.compile(r"^(?:.+__\d+|\d+)$")
+
+
+def _owner_dir_mismatch(storage: Path, workspace_root: Path, owner_user_id: int) -> bool:
+    """产物落点是否**落在别人的工作区目录**里。
+
+    为什么需要：过去只校验「在 `agent_workspaces/` 之下」，那是所有用户的共同父级——
+    沙箱里 `ln -s ../<别人>/secret.docx out.docx` 再登记产物，下载端点就替攻击者读了别人的文件
+    （review C9）。这里按目录名形态判断归属（不做 DB 查询、不做文件系统探测）：
+
+    - 首段形如某个用户目录（`name__id` / `id`）→ 必须与归属用户 id 一致，否则拒绝；
+    - 首段不是用户目录（历史扁平布局、共享区）→ 不在此处拦截，交给上层的根校验。
+    """
+    # 两侧都要 realpath：`storage` 是 DB 里登记后 `resolve()` 过的路径，而
+    # `default_workspace_root()` 只做 `abspath`。data 根是软链的部署下两者前缀不一致，
+    # `relative_to` 抛 ValueError 直接 return False —— 整个归属校验静默失效（review P1 复核）。
+    try:
+        storage = Path(os.path.realpath(storage))
+        workspace_root = Path(os.path.realpath(workspace_root))
+        rel = storage.relative_to(workspace_root)
+    except (ValueError, OSError):
+        # 不在工作区根下（如平台共享产物区 `<data>/generated_files/`）：本函数不适用，
+        # 由调用方的根校验各自判断。
+        return False
+    if len(rel.parts) < 2:
+        return False
+    first = rel.parts[0]
+    if not _OWNER_DIR_RE.match(first):
+        return False
+    return not (first == str(owner_user_id) or first.endswith(f"__{owner_user_id}"))
+
+
 def resolve_delegation_parent_scope(
     context: Any | None = None,
 ) -> tuple[str | None, str | None, str | None]:
@@ -292,7 +326,11 @@ async def register_artifact(
 
     用于 Word/Excel 生成文件与导出数据（artifact_type 取 word/excel/export）。
     """
-    source = Path(source_path).resolve()
+    raw_source = Path(source_path)
+    if raw_source.is_symlink():
+        raise ValueError("待发布文件不能是符号链接")
+
+    source = raw_source.resolve()
     if not source.is_file():
         raise ValueError("待发布文件不存在")
 
@@ -306,6 +344,8 @@ async def register_artifact(
 
     if owner_user_id is None:
         raise ValueError("登记工作区产物需要 owner_user_id")
+    if _owner_dir_mismatch(source, root, int(owner_user_id)):
+        raise ValueError("待发布文件不属于当前用户工作区")
 
     if parent_conversation_id is None and parent_trace_id is None:
         # 未显式指定父归属时，按当前执行上下文推导：子代理（delegation_depth > 0）
@@ -489,8 +529,16 @@ async def resolve_workspace_artifact(artifact_id: str, token: str) -> GeneratedF
         if not verify_artifact_token(artifact_id, record.expires_at, token, record.token_hash):
             return None
 
-        storage = Path(record.storage_path).resolve()
-        # 归属校验：文件必须位于用户工作区根之下，防止穿越到工作区外的任意文件。
+        raw_storage = Path(str(record.storage_path or ""))
+        # 产物路径本身是符号链接就直接拒绝：`resolve()` 会把链接解引用到它指向的位置，
+        # 而那个位置可能正是别人的私有文件（沙箱内 `ln -s` 是免费可用的原语）。
+        if raw_storage.is_symlink():
+            return None
+        storage = raw_storage.resolve()
+        # 归属校验：在 `agent_workspaces/` 之下还不够（那是所有用户的共同父级），
+        # 落点若在某个用户目录里，必须正是归属用户自己的目录（review C9）。
+        if _owner_dir_mismatch(storage, workspace_root, int(record.owner_user_id or 0)):
+            return None
         if not _path_under(storage, workspace_root):
             return None
         filename = Path(record.filename).name
@@ -586,11 +634,33 @@ async def relocate_artifact(
     user_key = resolve_workspace_user_key(user_id=owner_id, user_name=user_name)
     user_root = (workspace_root / user_key).resolve()
 
-    source = Path(str(record.storage_path or "")).resolve()
+    raw_source = Path(str(record.storage_path or ""))
+    if raw_source.is_symlink():
+        # 软链产物一律不允许迁址：解引用后可能把别人的文件「搬」进自己目录。
+        raise ArtifactRelocateError("产物文件位置异常")
+    source = raw_source.resolve()
     if not source.is_file():
         raise ArtifactRelocateError("产物文件已不存在")
-    if not _path_under(source, workspace_root):
-        raise ArtifactRelocateError("产物文件不在工作区内")
+    generated_root = generated_files_root().resolve()
+    # 「本人」有两种成立方式，缺一种就会出现「下载能成、保存到目录失败」：
+    #   ① 落在当前 user_key 目录下（正常情况）；
+    #   ② 目录名形态上就属于本人（`name__id` / `id`）——用户改过名、或历史扁平布局的
+    #      产物仍在旧目录里，下载侧（`_owner_dir_mismatch`）是认的，迁址侧也应当认
+    #      （review 复核）。
+    own_by_dir_name = (
+        _path_under(source, workspace_root)
+        and source != workspace_root
+        and not _owner_dir_mismatch(source, workspace_root, owner_id)
+    )
+    in_own_root = (
+        _path_under(source, user_root) and source != user_root
+    ) or own_by_dir_name
+    # 允许两处来源：本人工作区目录、平台共享产物区 `generated_files/`（产物默认落点）。
+    # 任何「他人工作区目录」都不行——否则一次迁址就能把别人的文件搬进自己目录（review C9）。
+    if not (in_own_root or _path_under(source, generated_root)):
+        raise ArtifactRelocateError("产物文件不在本人工作区内")
+    if _owner_dir_mismatch(source, workspace_root, owner_id):
+        raise ArtifactRelocateError("产物文件不在本人工作区内")
 
     target_parent = _resolve_target_dir(workspace_root, user_root, user_key, target_dir)
     safe_name = Path(filename or record.filename or "").name
@@ -602,9 +672,9 @@ async def relocate_artifact(
         raise ArtifactRelocateError("目标位置不在本人工作区内")
     if destination == source:
         return str(source)
-    if destination.exists():
+    if destination.exists() or destination.is_symlink():
         if not overwrite:
-            # 由前端做「确认覆盖」二次确认，后端不静默替换用户已有文件
+            # 由前端做「确认覆盖」二次确认，后端不静默替换用户已有文件（含悬空软链）
             raise ArtifactRelocateConflict("目标目录已有同名文件")
         try:
             destination.unlink()

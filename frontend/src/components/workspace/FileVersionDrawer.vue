@@ -113,7 +113,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
   listFileVersions,
@@ -137,7 +137,7 @@ const emit = defineEmits<{
   (e: 'restored'): void
 }>()
 
-const { confirm } = useConfirm()
+const { state: confirmState, confirm } = useConfirm()
 
 const versions = ref<FileVersion[]>([])
 const loading = ref(false)
@@ -147,6 +147,8 @@ const previewLoading = ref(false)
 const previewContent = ref('')
 const previewKind = ref<'text' | 'binary'>('text')
 const restoringId = ref('')
+let loadSeq = 0
+let previewSeq = 0
 
 function formatBytes(bytes: number): string {
   const value = Number(bytes || 0)
@@ -171,19 +173,29 @@ function formatStamp(stamp: string): string {
 }
 
 async function load(): Promise<void> {
-  if (!props.open || !props.filePath) return
+  const seq = ++loadSeq
+  previewSeq += 1
+  previewingId.value = ''
+  previewLoading.value = false
+  previewContent.value = ''
+  if (!props.open || !props.filePath) {
+    loading.value = false
+    return
+  }
+  const targetPath = props.filePath
   loading.value = true
   errorText.value = ''
-  previewingId.value = ''
   try {
-    const result = await listFileVersions(props.filePath)
+    const result = await listFileVersions(targetPath)
+    if (seq !== loadSeq) return
     versions.value = result.versions || []
   } catch (err: any) {
+    if (seq !== loadSeq) return
     versions.value = []
     errorText.value =
       err?.response?.data?.detail || '版本列表加载失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -191,34 +203,43 @@ async function togglePreview(version: FileVersion): Promise<void> {
   if (previewingId.value === version.version_id) {
     // 收起时顺手复位加载态：加载中途收起会让 finally 里的比对失配，
     // previewLoading 卡在 true 上，下一轮预览按钮就一直是禁用的。
+    previewSeq += 1
     previewingId.value = ''
     previewLoading.value = false
     return
   }
+  const reqSeq = ++previewSeq
+  const targetPath = props.filePath
   previewingId.value = version.version_id
   previewContent.value = ''
   previewKind.value = 'text'
   previewLoading.value = true
   try {
-    const result = await previewFileVersion(props.filePath, version.version_id)
-    // 过期响应丢弃：用户可能在等待期间点了另一个版本
-    if (previewingId.value !== version.version_id) return
+    const result = await previewFileVersion(targetPath, version.version_id)
+    // 过期响应丢弃：用户可能在等待期间点了另一个版本或切换了文件
+    if (reqSeq !== previewSeq || previewingId.value !== version.version_id) return
     previewKind.value = result.kind
     previewContent.value = result.content
   } catch (err: any) {
-    if (previewingId.value !== version.version_id) return
+    if (reqSeq !== previewSeq || previewingId.value !== version.version_id) return
     errorText.value = err?.response?.data?.detail || '该版本内容加载失败'
   } finally {
-    if (previewingId.value === version.version_id) previewLoading.value = false
+    if (reqSeq === previewSeq && previewingId.value === version.version_id) {
+      previewLoading.value = false
+    }
   }
 }
 
 async function askRestore(version: FileVersion): Promise<void> {
   if (restoringId.value) return
+  // 确认弹窗期间 props 可能变化，先冻结本次回滚目标
+  const targetPath = props.filePath
+  const targetName = props.fileName
+  if (!targetPath) return
   const ok = await confirm({
     title: '回滚到这个版本？',
     message:
-      `文件「${props.fileName}」将被替换为 ${formatStamp(version.stamp)} 的内容。\n`
+      `文件「${targetName}」将被替换为 ${formatStamp(version.stamp)} 的内容。\n`
       + '当前内容会自动备份一份，所以还能再退回来。',
     confirmText: '回滚',
     cancelText: '取消',
@@ -227,19 +248,37 @@ async function askRestore(version: FileVersion): Promise<void> {
   restoringId.value = version.version_id
   errorText.value = ''
   try {
-    await restoreFileVersion(props.filePath, version.version_id)
+    await restoreFileVersion(targetPath, version.version_id)
     emit('restored')
-    await load()
+    if (props.open && props.filePath === targetPath) {
+      await load()
+    }
   } catch (err: any) {
-    errorText.value = err?.response?.data?.detail || '回滚失败，请稍后重试'
+    if (props.filePath === targetPath) {
+      errorText.value = err?.response?.data?.detail || '回滚失败，请稍后重试'
+    }
   } finally {
     restoringId.value = ''
   }
 }
 
 function requestClose(): void {
+  if (restoringId.value) return
   emit('close')
 }
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!props.open || event.key !== 'Escape') return
+  if (confirmState.open) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if (restoringId.value) return
+  requestClose()
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onKeydown, true)
+})
 
 watch(
   () => [props.open, props.filePath] as const,
@@ -250,6 +289,9 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown, true)
+  loadSeq += 1
+  previewSeq += 1
   previewingId.value = ''
   previewContent.value = ''
 })

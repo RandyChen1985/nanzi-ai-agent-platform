@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>浏览器面板 · 审批模式改为图标（省宽度，避免误触）</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --surface: #fff; --muted: #f3f4f6; --subtle: #f9fafb;
+    --border: #e5e7eb; --border-strong: #d1d5db;
+    --text: #111827; --text-2: #4b5563; --text-3: #6b7280;
+    --primary: #1677ff; --primary-dark: #0958d9; --primary-soft: rgba(22,119,255,.08); --primary-border: rgba(22,119,255,.28);
+    --amber: #b45309; --amber-bg: #fffbeb; --amber-border: #fde68a;
+    --emerald: #047857; --emerald-bg: #ecfdf5; --emerald-border: #a7f3d0;
+    --danger: #b91c1c; --danger-bg: #fef2f2; --danger-border: #fecaca;
+    --shadow-sm: 0 1px 2px rgba(15,23,42,.06);
+    --shadow-md: 0 8px 24px rgba(15,23,42,.08);
+    --shadow-lg: 0 20px 48px rgba(15,23,42,.18);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 22px 24px 90px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; margin: 0; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
+  .fact { background: var(--subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); }
+  .fact > b:first-child { display: block; color: var(--text); margin-bottom: 3px; }
+  .fact .mono { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; font-family: inherit; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  .devices { display: flex; gap: 26px; flex-wrap: wrap; align-items: flex-start; }
+  .device { flex: 0 0 auto; }
+  .device .cap { margin-top: 8px; font-size: 12px; color: var(--text-3); max-width: 430px; }
+  .device .cap b { color: var(--text-2); }
+
+  /* ---------- 面板复刻 ---------- */
+  .panel { width: 430px; height: 300px; border-radius: 14px; border: 1px solid var(--border); background: #fff;
+    box-shadow: var(--shadow-md); overflow: visible; display: flex; flex-direction: column; position: relative; }
+  .ph { position: relative; display: flex; height: 48px; flex: 0 0 48px; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); padding: 0 12px; }
+  .ph .l { display: flex; min-width: 0; flex: 0 1 auto; align-items: center; gap: 8px; }
+  .ph .l > div { min-width: 0; }
+  .ph .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--primary-soft); color: var(--primary);
+    display: flex; align-items: center; justify-content: center; font-size: 14px; flex: 0 0 auto; }
+  .ph .t { font-size: 12px; font-weight: 700; color: #1f2937; }
+  .ph .sub { display: flex; align-items: center; gap: 5px; margin-top: 1px; font-size: 10px; color: var(--text-3);
+    border: 0; background: none; padding: 0; font-family: inherit; cursor: pointer; max-width: 100%;
+    text-align: left; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+  .ph .sub .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ph .sub .dot { width: 5px; height: 5px; border-radius: 50%; background: #10b981; flex: 0 0 auto; }
+  .ph .sub .cv { font-size: 8px; color: #c3cad6; flex: 0 0 auto; }
+  .ph .act { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; margin-left: 8px; }
+  .ph .icon { width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text-3); cursor: pointer; }
+  .ph .pin-badge { border-radius: 4px; background: var(--primary-soft); color: var(--primary-dark); padding: 1px 6px; font-size: 9px; font-weight: 700; }
+
+  /* 现状：文字下拉（带宽度标尺） */
+  .mode-select { display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; padding: 3px 6px;
+    font-size: 10px; font-weight: 700; white-space: nowrap; }
+  .mode-select.guarded { border: 1px solid var(--amber-border); background: var(--amber-bg); color: #92400e; }
+  .mode-select.autopilot { border: 1px solid var(--emerald-border); background: var(--emerald-bg); color: #065f46; }
+  .mode-select .cv { font-size: 8px; opacity: .7; }
+  /* 宽度标注：虚线框贴着控件，角标写实测宽度 */
+  .measured { position: relative; outline: 1px dashed #ef4444; outline-offset: 3px; border-radius: 6px; }
+  .measured::after { content: "≈96px"; position: absolute; left: 50%; top: calc(100% + 8px); transform: translateX(-50%);
+    background: #ef4444; color: #fff; font-size: 9px; font-weight: 700; border-radius: 3px; padding: 0 5px; white-space: nowrap; }
+  .measured-icon { position: relative; outline: 1px dashed #10b981; outline-offset: 3px; }
+  .measured-icon::after { content: "28px"; position: absolute; left: 50%; top: calc(100% + 8px); transform: translateX(-50%);
+    background: #047857; color: #fff; font-size: 9px; font-weight: 700; border-radius: 3px; padding: 0 4px; white-space: nowrap; }
+
+  /* 图标按钮（新） */
+  .ph .mode-icon { width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center;
+    border: 1px solid; cursor: pointer; transition: .15s; position: relative; }
+  .ph .mode-icon svg { width: 17px; height: 17px; }
+  .ph .mode-icon.guarded { border-color: var(--amber-border); background: var(--amber-bg); color: #b45309; }
+  .ph .mode-icon.autopilot { border-color: var(--emerald-border); background: var(--emerald-bg); color: #047857; }
+  .ph .mode-icon:hover { filter: brightness(.97); box-shadow: var(--shadow-sm); }
+  .ph .mode-icon .dotb { position: absolute; right: -2px; top: -2px; width: 6px; height: 6px; border-radius: 50%;
+    background: currentColor; border: 1px solid #fff; }
+
+  /* 下拉菜单 */
+  .menu { position: absolute; right: 8px; top: 44px; z-index: 30; width: 232px; border-radius: 10px; border: 1px solid var(--border);
+    background: #fff; box-shadow: var(--shadow-lg); padding: 4px; display: none; }
+  .menu.open { display: block; }
+  .menu .it { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+  .menu .it:hover { background: var(--subtle); }
+  .menu .it .ic { width: 24px; height: 24px; border-radius: 6px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; border: 1px solid; }
+  .menu .it .ic svg { width: 14px; height: 14px; }
+  .menu .it .ic.guarded { border-color: var(--amber-border); background: var(--amber-bg); color: #b45309; }
+  .menu .it .ic.autopilot { border-color: var(--emerald-border); background: var(--emerald-bg); color: #047857; }
+  .menu .it .mtx { min-width: 0; flex: 1 1 auto; }
+  .menu .it .nm { font-size: 11px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 5px; }
+  .menu .it .ds { font-size: 9px; line-height: 1.5; color: var(--text-3); margin-top: 1px; }
+  .menu .it .ck { font-size: 10px; color: var(--primary); font-weight: 800; flex: 0 0 auto; margin-top: 3px; }
+  .menu .hint { padding: 5px 8px 3px; font-size: 8.5px; line-height: 1.5; color: var(--text-3); border-top: 1px solid var(--muted); margin-top: 3px; }
+
+  .tabsbar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); background: #f1f5f9; padding: 6px 8px 0; }
+  .tabsbar .tb { max-width: 150px; display: flex; align-items: center; gap: 5px; border-radius: 7px 7px 0 0; padding: 4px 8px; font-size: 10.5px; color: var(--text-2); background: #fff; border: 1px solid var(--border); border-bottom: 0; }
+  .tabsbar .tb.on { font-weight: 700; color: var(--text); }
+  .addr { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); padding: 6px 10px; }
+  .addr .bar { flex: 1 1 auto; min-width: 0; border: 1px solid var(--border); border-radius: 999px; background: var(--subtle); padding: 3px 10px; font-size: 10px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .viewport { flex: 1 1 auto; min-height: 0; background: linear-gradient(180deg, #f8fafc, #eef2f7); display: flex; align-items: center; justify-content: center; position: relative; }
+  .viewport .hint { position: absolute; left: 10px; top: 8px; font-size: 9px; color: #b6bec9; }
+  .viewport .fake { width: 88%; border-radius: 10px; background: #fff; border: 1px solid var(--border); padding: 8px 10px; }
+  .viewport .fake .h { height: 7px; width: 42%; border-radius: 4px; background: #e5e7eb; }
+  .viewport .fake .r { height: 5px; border-radius: 4px; background: #f1f3f6; margin-top: 6px; }
+
+  .side-panel { display: flex; flex-direction: column; gap: 10px; max-width: 470px; }
+  .side-panel .item { background: #fff; border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); box-shadow: var(--shadow-sm); }
+  .side-panel .item b { display: block; color: var(--text); margin-bottom: 3px; font-size: 12.5px; }
+  .side-panel .item.red { border-color: var(--danger-border); background: var(--danger-bg); }
+  .side-panel .item.red b { color: var(--danger); }
+  .side-panel .item.ok { border-color: var(--emerald-border); background: var(--emerald-bg); }
+  .side-panel .item.ok b { color: var(--emerald); }
+  .side-panel .item .mono { font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: var(--muted); border-radius: 4px; padding: 0 4px; }
+
+  .foot { margin-top: 22px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .foot table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .foot th, .foot td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .foot th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- SVG 图标定义（heroicons v2 outline：bolt / shield-check） -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
+    </symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 12.75L11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 01-1.043 3.296 3.745 3.745 0 01-3.296 1.043A3.745 3.745 0 0112 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 01-3.296-1.043 3.745 3.745 0 01-1.043-3.296A3.745 3.745 0 013 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 011.043-3.296 3.746 3.746 0 013.296-1.043A3.745 3.745 0 0112 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 013.296 1.043 3.746 3.746 0 011.043 3.296A3.745 3.745 0 0121 12z" />
+    </symbol>
+  </svg>
+
+  <div class="hero">
+    <h1>浏览器面板 · 审批模式改成图标</h1>
+    <p class="meta">
+      右上角的「自动执行 ⌄ / 安全确认 ⌄」是 header 里最宽的一个控件，而它只是两态切换。
+      换成 28px 的盾牌/闪电图标后，header 右侧省出约 70px——正好把副行「空闲 1 分 09 秒 · 剩 28 分 50 秒」被截断的问题一起解决。
+    </p>
+    <div class="facts">
+      <div class="fact">
+        <b>实测宽度</b>
+        文字下拉 <span class="mono">≈ 96px</span>（含内边距与边框，且会随文案长短变化）；图标按钮 <span class="mono">28px</span>。
+      </div>
+      <div class="fact">
+        <b>省下的空间给谁</b>
+        副行可用宽度从约 250px 增到约 320px，约多显示 6~7 个中文字——刚才那条倒计时就不用截断了。
+      </div>
+      <div class="fact">
+        <b>但这是安全开关</b>
+        从「安全确认」切到「自动执行」等于让 AI 不再等你确认高风险动作，所以图标化之后<b>不能做成单击即切</b>（见方案 B 的风险说明）。
+      </div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab" data-pane="now">现状</button>
+    <button class="tab active" data-pane="a">方案 A · 图标 + 菜单（推荐）</button>
+    <button class="tab" data-pane="b">方案 B · 图标单击切换</button>
+    <button class="tab" data-pane="c">方案 C · 只做指示，收进 ▾ 菜单</button>
+  </div>
+
+  <!-- ==================== 现状 ==================== -->
+  <section class="pane" id="pane-now">
+    <div class="plan-head">
+      <h2>现状：一个两态开关占着 header 最宽的位置</h2>
+      <p class="why">「自动执行」四个字 + 箭头 + 内外边距 ≈ 96px，比钉住图标（22px）宽 4 倍多，而信息量只是「哪个模式」。</p>
+      <div class="row">
+        <span class="badge amber">自动执行 · 绿框</span>
+        <span class="badge primary">安全确认 · 琥珀框</span>
+        <span class="badge muted">无图标，纯文字</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">空闲 1 分 09 秒 · 剩 28 分 51 秒</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act">
+              <span class="pin-badge">已钉住</span><span class="icon">📌</span>
+              <span class="mode-select autopilot measured">自动执行<span class="cv">⌄</span></span>
+              <span class="icon">×</span><span class="icon">⌄</span>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div><div class="tb">about:blank</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+        </div>
+        <div class="cap"><b>现状：</b>图标 + 文字混排，宽度被最长文案「安全确认」决定；副行被挤到要截断。</div>
+      </div>
+      <div class="side-panel">
+        <div class="item"><b>还有一个隐性成本</b>用的是原生 <code>&lt;select&gt;</code>，样式只能靠边框色区分两种模式，图标语义（盾牌=保护、闪电=直通）完全没表达。</div>
+        <div class="item"><b>移动端更明显</b>面板全屏时 header 更窄，96px 的下拉把副行压到只剩十几个字。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 A ==================== -->
+  <section class="pane active" id="pane-a">
+    <div class="plan-head">
+      <h2>方案 A · 28px 图标按钮 + 点开菜单选择（推荐）</h2>
+      <p class="why">
+        常态只显示当前模式的图标（<b>闪电 = 自动执行</b>、<b>盾牌 = 安全确认</b>），颜色沿用现在的绿 / 琥珀。
+        点它弹出两行菜单（图标 + 名称 + 一句说明 + 当前项打勾），<b>切到自动执行不会被误触</b>，因为需要两次动作。
+        hover 时 tooltip 写全称，读屏用 <code>aria-label</code>。
+      </p>
+      <div class="row">
+        <span class="badge emerald">省 ≈ 70px</span>
+        <span class="badge primary">语义更明确（盾牌 / 闪电）</span>
+        <span class="badge amber">保留二次确认，不误触</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">空闲 1 分 09 秒 · 剩 28 分 51 秒</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act">
+              <span class="pin-badge">已钉住</span><span class="icon">📌</span>
+              <button class="mode-icon autopilot measured-icon" data-menu="a-menu" title="浏览器动作模式：自动执行（点击切换）" aria-label="浏览器动作模式：自动执行">
+                <svg><use href="#i-bolt" /></svg>
+              </button>
+              <span class="icon">×</span><span class="icon">⌄</span>
+            </div>
+            <div class="menu open" id="a-menu">
+              <div class="it" data-mode="autopilot">
+                <span class="ic autopilot"><svg><use href="#i-bolt" /></svg></span>
+                <span class="mtx"><span class="nm">自动执行 <span class="ck">✓</span></span><span class="ds">AI 直接操作页面，不打断你</span></span>
+              </div>
+              <div class="it" data-mode="guarded">
+                <span class="ic guarded"><svg><use href="#i-shield" /></svg></span>
+                <span class="mtx"><span class="nm">安全确认</span><span class="ds">提交、删除、支付等高风险动作等你确认</span></span>
+              </div>
+              <div class="hint">切到「自动执行」后，AI 不再为高风险动作暂停。</div>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div><div class="tb">about:blank</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+        </div>
+        <div class="cap"><b>A · 自动执行：</b>闪电图标（绿）；点开是上面的菜单。副行因此能完整显示。</div>
+      </div>
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">已连接，可人工接管</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act">
+              <span class="pin-badge">已钉住</span><span class="icon">📌</span>
+              <button class="mode-icon guarded" title="浏览器动作模式：安全确认（点击切换）" aria-label="浏览器动作模式：安全确认">
+                <svg><use href="#i-shield" /></svg>
+              </button>
+              <span class="icon">×</span><span class="icon">⌄</span>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+        </div>
+        <div class="cap"><b>A · 安全确认：</b>盾牌图标（琥珀）。颜色 + 形状双重区分，扫一眼就能判断当前是不是「要确认」。</div>
+      </div>
+      <div class="side-panel">
+        <div class="item ok"><b>为什么推荐这个</b>省宽最多、语义最清楚，且保留了「切到自动执行」的二次动作——安全开关不该单击即改。</div>
+        <div class="item"><b>读屏与键盘</b><code>aria-label</code> 写「浏览器动作模式：安全确认」，菜单用 <code>role="menu"</code> + 方向键，Esc 关闭（与面板里「更多关闭选项」同款实现）。</div>
+        <div class="item"><b>不丢信息</b>名称与解释都在菜单里，比原来一行「自动执行 ⌄」信息更多。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 B ==================== -->
+  <section class="pane" id="pane-b">
+    <div class="plan-head">
+      <h2>方案 B · 图标单击直接切换（⚡ ⇄ 🛡）</h2>
+      <p class="why">
+        最省一次点击：点一下就在两种模式间切换，图标与颜色立刻变，下方给一条 2 秒的浮层提示「已切换到安全确认」。
+        少一层菜单，但**从「安全确认」跳到「自动执行」只需一次误点**。
+      </p>
+      <div class="row">
+        <span class="badge emerald">最省空间、最快</span>
+        <span class="badge danger">高风险动作失去一次确认，易误触</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">空闲 1 分 09 秒 · 剩 28 分 51 秒</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act">
+              <span class="pin-badge">已钉住</span><span class="icon">📌</span>
+              <button class="mode-icon guarded" id="b-toggle" title="点击切换：安全确认 ⇄ 自动执行" aria-label="浏览器动作模式：安全确认">
+                <svg><use href="#i-shield" /></svg>
+              </button>
+              <span class="icon">×</span><span class="icon">⌄</span>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span></div>
+          <div class="viewport">
+            <span class="hint">页面截帧</span>
+            <div class="fake" style="width:70%"><div class="h"></div><div class="r" style="width:80%"></div></div>
+          </div>
+        </div>
+        <div class="cap"><b>点盾牌试试</b>——图标会在盾牌/闪电之间切换，并短暂提示当前模式。</div>
+      </div>
+      <div class="side-panel">
+        <div class="item red"><b>误触路径</b>用户在面板上频繁点刷新、点标签、拖拽——26px 的图标就在 ✕ 旁边，误点一次就从「要确认」变成「不确认」。</div>
+        <div class="item"><b>补救代价</b>若为了防误触再加「二次确认弹窗」，那已经比方案 A 的菜单更重了。</div>
+        <div class="item"><b>折中</b>只允许「→ 安全确认」单击即生效（变严可以即时），「→ 自动执行」仍需菜单——但这会让同一个按钮行为不一致，不推荐。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 C ==================== -->
+  <section class="pane" id="pane-c">
+    <div class="plan-head">
+      <h2>方案 C · header 只留状态指示，选择收进右上角 ▾ 菜单</h2>
+      <p class="why">
+        图标改成<b>纯指示</b>（不可点，<code>cursor: default</code>），点击落回已有的「▾ 更多」菜单里——
+        那里已经放了「结束会话 / 结束会话并清除登录」，再加两项「自动执行 / 安全确认」即可，header 不再新增任何可点区域。
+      </p>
+      <div class="row">
+        <span class="badge emerald">header 最干净（只有一处 ▾ 可点）</span>
+        <span class="badge amber">切换模式多一层：▾ → 选项</span>
+        <span class="badge muted">与「关闭方式」收在一起，语义略混</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">空闲 1 分 09 秒 · 剩 28 分 51 秒</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act">
+              <span class="pin-badge">已钉住</span><span class="icon">📌</span>
+              <span class="mode-icon guarded" style="cursor:default" title="当前：安全确认（在右上角菜单里切换）">
+                <svg><use href="#i-shield" /></svg>
+              </span>
+              <span class="icon">×</span>
+              <span class="icon" style="background:var(--subtle)">⌄</span>
+            </div>
+            <div class="menu open" style="right:8px;width:238px">
+              <div class="it" style="cursor:default"><span class="ic autopilot"><svg><use href="#i-bolt" /></svg></span>
+                <span class="mtx"><span class="nm">自动执行</span><span class="ds">AI 不打断你</span></span></div>
+              <div class="it" style="cursor:default"><span class="ic guarded"><svg><use href="#i-shield" /></svg></span>
+                <span class="mtx"><span class="nm">安全确认 <span class="ck">✓</span></span><span class="ds">高风险动作等你确认</span></span></div>
+              <div class="hint" style="border-top:1px solid var(--muted);padding-top:5px">下方是原有的「结束会话」与「结束会话并清除登录」</div>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+        </div>
+        <div class="cap"><b>C：</b>图标只读；模式切换与「结束会话」都在同一个 ▾ 里。</div>
+      </div>
+      <div class="side-panel">
+        <div class="item"><b>好处</b>header 只有一个可点的 ▾，右侧视觉最安静；移动端最省地方。</div>
+        <div class="item red"><b>代价</b>「危险动作（结束会话）」与「日常开关（模式）」混在一个菜单里，误点上下文不对；切模式也要先想「在哪个菜单」。</div>
+        <div class="item"><b>适合谁</b>如果你觉得 header 还是太挤、且不介意多一层，选这个；否则 A 更直。</div>
+      </div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <h2>落地清单（推荐方案 A）</h2>
+    <table>
+      <thead><tr><th>项</th><th>改什么</th><th>怎么做</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>图标</td>
+          <td>新增两个 heroicons</td>
+          <td><code>import { BoltIcon, ShieldCheckIcon } from '@heroicons/vue/24/outline'</code>（库里已有，当前只引了 6 个）。闪电 = <code>autopilot</code>，盾牌 = <code>guarded</code>。</td>
+        </tr>
+        <tr>
+          <td>模板</td>
+          <td><code>BrowserPanel.vue</code> 的 <code>&lt;select&gt;</code> 换成图标按钮 + 菜单</td>
+          <td>按钮 <code>w-[26px] h-[26px]</code>，颜色沿用现有的 <code>guarded → amber / autopilot → emerald</code> 边框与底色；菜单复用「更多关闭选项」那套 <code>absolute + fixed 遮罩 + role="menu"</code>，两项 + 一句风险提示。</td>
+        </tr>
+        <tr>
+          <td>状态</td>
+          <td>保持现有数据流不变</td>
+          <td>点击菜单项仍然 <code>emit('update:approval-mode', mode)</code>，父组件 <code>updateBrowserApprovalMode()</code> 不动（含后端 <code>PUT /sessions/{id}/policy</code>）。</td>
+        </tr>
+        <tr>
+          <td>可达性</td>
+          <td>不能只靠颜色</td>
+          <td><code>aria-label="浏览器动作模式：自动执行 / 安全确认"</code>、<code>aria-haspopup="menu"</code>、<code>aria-expanded</code>；<code>title</code> 写全称；Esc 关闭菜单。</td>
+        </tr>
+        <tr>
+          <td>测试</td>
+          <td>契约断言</td>
+          <td>断言模板里不再有 <code>&lt;select</code>；存在两个镜像图标与 <code>data-testid="browser-approval-mode"</code>；两种模式的颜色类分别出现；菜单项仍触发 <code>update:approval-mode</code>。</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12.5px">
+      顺带收益：省出的 ~70px 让副行（空闲计时/连接状态）不再被截断——上一轮那条「空闲 1 分 09 秒 · 剩 28 分 50 秒」在 360px 窄面板里本来会被切成省略号。
+    </p>
+  </div>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('.tab');
+  const panes = document.querySelectorAll('.pane');
+  tabs.forEach(t => t.addEventListener('click', () => {
+    tabs.forEach(x => x.classList.toggle('active', x === t));
+    panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.pane));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+
+  // 方案 A：点图标开合菜单；点菜单项切换模式
+  const aIcon = document.querySelector('.mode-icon.autopilot[data-menu]');
+  const aMenu = document.getElementById('a-menu');
+  aIcon?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    aMenu.classList.toggle('open');
+  });
+  document.addEventListener('click', () => aMenu?.classList.remove('open'));
+
+  aMenu?.querySelectorAll('.it').forEach(item => {
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const mode = item.dataset.mode;
+      aIcon.className = 'mode-icon ' + mode;
+      aIcon.title = `浏览器动作模式：${mode === 'guarded' ? '安全确认' : '自动执行'}（点击切换）`;
+      aIcon.setAttribute('aria-label', aIcon.title.replace('（点击切换）', ''));
+      aIcon.innerHTML = `<svg><use href="#i-${mode === 'guarded' ? 'shield' : 'bolt'}" /></svg>`;
+      aMenu.querySelectorAll('.ck').forEach(ck => ck.remove());
+      const nm = item.querySelector('.nm');
+      const ck = document.createElement('span');
+      ck.className = 'ck'; ck.textContent = '✓';
+      nm.appendChild(ck);
+      aMenu.classList.remove('open');
+    });
+  });
+
+  // 方案 B：单击切换（含浮层提示）
+  const bBtn = document.getElementById('b-toggle');
+  let bMode = 'guarded';
+  bBtn?.addEventListener('click', () => {
+    bMode = bMode === 'guarded' ? 'autopilot' : 'guarded';
+    bBtn.className = 'mode-icon ' + bMode;
+    bBtn.innerHTML = `<svg><use href="#i-${bMode === 'guarded' ? 'shield' : 'bolt'}" /></svg>`;
+    const label = bMode === 'guarded' ? '安全确认' : '自动执行';
+    bBtn.setAttribute('aria-label', `浏览器动作模式：${label}`);
+    const tip = document.createElement('div');
+    tip.textContent = `已切换到「${label}」`;
+    tip.style.cssText = 'position:absolute;right:10px;top:52px;z-index:40;background:#111827;color:#fff;font-size:10px;font-weight:600;padding:3px 8px;border-radius:6px;';
+    bBtn.closest('.ph').appendChild(tip);
+    setTimeout(() => tip.remove(), 1600);
+  });
+</script>
+</body>
+</html>

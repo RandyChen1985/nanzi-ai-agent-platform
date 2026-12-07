@@ -92,9 +92,12 @@ def test_enter_space_commits_active_id_only_after_load_succeeds():
     assert "activeSpaceId.value = space.id" in body
     # M2：先 load，确认落点在该空间目录内，才写 activeSpaceId——否则高亮与内容会不一致
     assert body.index("await load(ref, { silentError: true })") < body.index("activeSpaceId.value = space.id")
-    assert "loadFailed.value" in body
+    # H17：失败判定改用 `load()` 的三态结局，而不是全局 `loadFailed`——
+    # 后者在并发导航时反映的是别的请求的状态，会把 stale 误判成失败。
+    assert "outcome === 'stale'" in body
+    assert "outcome === 'error'" in body
     assert "isWithinDirectory" in body
-    failure_branch = body.split("if (loadFailed.value", 1)[1]
+    failure_branch = body.split("if (outcome === 'error'", 1)[1]
     assert failure_branch.index("return") < failure_branch.index("activeSpaceId.value = space.id")
     # data 根只能反推，不能写死
     helper = text.split("function teamRootFor", 1)[1].split("\n}\n", 1)[0]

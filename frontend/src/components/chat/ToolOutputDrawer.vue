@@ -1,4 +1,7 @@
 <template>
+  <!-- 全屏遮罩弹层必须 Teleport 到 body：留在组件树里会被父级 overflow/transform 裁切，
+       z-index 也可能被上层上下文限制（契约 test_guide_overlay_contract 的要求）。 -->
+  <Teleport to="body">
   <div v-if="show" class="fixed inset-0 z-[120] flex justify-end" role="dialog" aria-modal="true">
     <div class="absolute inset-0 bg-black/30" @click="close" />
     <aside class="relative flex h-full w-full max-w-[640px] flex-col bg-white shadow-2xl dark:bg-gray-900">
@@ -56,6 +59,7 @@
       </div>
     </aside>
   </div>
+  </Teleport>
 </template>
 
 <script setup lang="ts">

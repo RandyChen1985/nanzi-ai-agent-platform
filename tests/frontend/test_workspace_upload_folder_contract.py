@@ -74,7 +74,9 @@ def test_queue_and_transport_carry_relative_path():
     assert "relativePath?: string" in queue
 
     preview = _read(PREVIEW)
-    assert "relative_path: relativeDir" in preview, "上传请求必须带 relative_path"
+    # params 改成条件构造：团队目录走 parent_ref、私有目录走 parent_path（H15），
+    # 但「文件夹上传必须把目录部分作为 relative_path 传给后端」这条不变
+    assert "params.relative_path = relativeDir" in preview, "上传请求必须带 relative_path"
     assert ".slice(0, -1)" in preview, (
         "传给后端的是目录部分（去掉文件名），避免与 multipart filename 打架"
     )
@@ -85,7 +87,7 @@ def test_backend_creates_nested_dirs_and_blocks_escape():
     assert "MAX_UPLOAD_RELATIVE_DEPTH = 20" in text
     assert "def _resolve_upload_target_dir(" in text
     assert "relative_path: Optional[str] = Query(" in text
-    assert "_resolve_upload_target_dir, parent, relative_path" in text, (
+    assert "_resolve_upload_target_dir," in text, (
         "目录解析要走线程池（建目录 + realpath 是阻塞 IO）"
     )
     assert "target_dir, created_dirs" in text
@@ -160,7 +162,7 @@ def test_hidden_dirs_skipped_and_totals_split():
 def test_backend_validates_before_creating_dirs():
     text = _read(FS_ENDPOINT)
     # 扩展名 / 文件数校验必须在 _resolve_upload_target_dir 之前：403/413 不能留空目录
-    resolve_call = "_resolve_upload_target_dir, parent, relative_path"
+    resolve_call = "_resolve_upload_target_dir,"
     assert text.index("if ext in FORBIDDEN_UPLOAD_EXTENSIONS:") < text.index(resolve_call)
     assert text.index("_count_files_for_limit, parent") < text.index(resolve_call)
     # 段长按 UTF-8 字节判，且与 create-entry 共用（见 test_segment_length_shared_with_create_entry）

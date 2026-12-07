@@ -216,8 +216,12 @@ def test_workspace_text_files_fall_through_to_text_branch():
     preview = _source("frontend/src/utils/workspaceFilePreview.ts")
 
     office_at = preview.index("if (OFFICE_PREVIEW_EXTENSIONS.has(ext))")
-    text_at = preview.index("const resText = await axios.get(resolvedUrl)")
+    text_at = preview.index("const resText = await axios")
     assert office_at < text_at
+    # C11：文本分支必须显式关掉 axios 默认的 JSON.parse，否则 `.json` 或纯数字/布尔内容的
+    # 文件会被解析成对象/数字，画布 `.trim()`/`.split()` 直接抛 TypeError（编辑态还会清空原文件）
+    assert "transformResponse: [(data) => data]" in preview
+    assert "responseType: 'text'" in preview
     # 该分支具备代码视图与可运行脚本能力（正是文本格式需要的）
     assert "resolveWorkspaceScriptLanguage(name)" in preview
     assert "runnable: !!scriptLanguage" in preview

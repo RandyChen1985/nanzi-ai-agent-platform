@@ -342,3 +342,42 @@ async def test_default_output_dir_still_personal_docs(office_env):
         user_info={"user_id": "1", "fs_acl": {"spaces": {}}},
     )
     assert output.parent.name == "docs", output
+
+
+@pytest.mark.asyncio
+async def test_resolve_document_output_path_refreshes_acl_and_rejects_symlink(
+    office_env, monkeypatch
+):
+    """写团队目录前刷新 ACL 快照，且拒绝输出目标本身为符号链接。"""
+    from app.services.ai.tools.document_paths import (
+        DocumentPathError,
+        resolve_document_output_path,
+    )
+
+    refreshed: list[bool] = []
+
+    async def _fake_refresh(u_info, **_kwargs):
+        refreshed.append(True)
+        return u_info.get("fs_acl") or {"spaces": {}}
+
+    monkeypatch.setattr(
+        "app.services.fs_share_access.refresh_acl_snapshot_if_stale",
+        _fake_refresh,
+    )
+
+    user_info = _set_context(allow_write=True)
+    # 指向只读目录的软链目标必须被拒绝
+    symlink_target = office_env["reports"] / "trap.xlsx"
+    symlink_target.symlink_to(office_env["readonly_dir"] / "ro.xlsx")
+
+    with pytest.raises(DocumentPathError, match="符号链接"):
+        await resolve_document_output_path(
+            "trap.xlsx",
+            user_id=1,
+            conversation_id="conv-office",
+            allowed_extensions={".xlsx"},
+            user_name="alice",
+            target_dir=str(office_env["reports"]),
+            user_info=user_info,
+        )
+    assert refreshed == [True]

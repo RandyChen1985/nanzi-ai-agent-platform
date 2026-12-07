@@ -113,64 +113,155 @@
           </div>
           <header class="relative flex h-12 shrink-0 items-center justify-between border-b border-gray-200 px-3 dark:border-gray-700">
             <div class="flex min-w-0 items-center gap-2">
-              <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary dark:bg-primary-dark/40 dark:text-primary-hover">⌁</span>
+              <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary dark:bg-primary-dark/40 dark:text-primary-hover">
+                <GlobeAltIcon class="h-4 w-4" aria-hidden="true" />
+              </span>
               <div class="min-w-0">
                 <div class="truncate text-xs font-bold text-gray-800 dark:text-gray-100">服务端浏览器</div>
-                <div class="flex items-center gap-1.5 text-[10px] text-gray-400">
-                  <span :class="connected ? 'bg-emerald-500' : 'bg-amber-500'" class="h-1.5 w-1.5 rounded-full" />
-                  {{ connected ? '已连接，可人工接管' : loadingStage }}
-                </div>
+                <!--
+                  空闲计时压进副行：原来这行是「已连接，可人工接管」，但那句话的圆点已经
+                  表达了连接状态，而「还会不会被回收」是更急的信息。取代价最小的一种做法：
+                  副行变成可点按钮（弹气泡看详情），header 底边压一条 2px 进度线，高度不变。
+                -->
+                <!--
+                  副行一个按钮覆盖三种情形：
+                  ① 有计时 → 显示按密度渲染的文案（精简 / 仅临期 / 完整），点开气泡看详情与切换；
+                  ② 仅临期模式且还很宽裕 → 文案退回连接状态，但点击照旧打开气泡；
+                  ③ 拿不到计时（AI 刚弹面板、或请求失败）→ 仍是连接文案，点击重试一次。
+                -->
+                <button
+                  type="button"
+                  class="mt-px flex max-w-full items-center gap-1.5 text-[10px] transition-colors hover:text-primary dark:hover:text-primary-hover"
+                  :class="idleView.known ? idleTextClass : 'text-gray-400'"
+                  :aria-expanded="idleView.known ? showIdleBubble : undefined"
+                  :title="idleView.known ? (idleView.lastUsed || '浏览器会话空闲计时') : (connected ? '点击重试空闲计时' : loadingStage)"
+                  :data-testid="idleView.known ? 'browser-idle-trigger' : 'browser-idle-retry'"
+                  @click.stop="idleView.known ? (showIdleBubble = !showIdleBubble) : emit('refresh-idle')"
+                >
+                  <span
+                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                    :class="idleView.known ? idleDotClass : (connected ? 'bg-emerald-500' : 'bg-amber-500')"
+                  />
+                  <span class="truncate" data-testid="browser-idle-subtitle">
+                    {{ idleView.known ? idleView.subtitle : (connected ? '已连接，可人工接管' : loadingStage) }}
+                  </span>
+                  <ChevronDownIcon v-if="idleView.known" class="h-2.5 w-2.5 shrink-0 opacity-60" aria-hidden="true" />
+                </button>
               </div>
             </div>
-            <div class="flex items-center gap-1.5">
-              <span v-if="pinned && !isMobile" class="hidden rounded bg-primary/5 px-1.5 py-0.5 text-[9px] font-bold text-primary dark:bg-primary/10 dark:text-primary-hover sm:inline-flex">已钉住</span>
+            <!--
+              图标体系统一：钉住 / 模式 / 关闭 / 更多 全部 28×28 热区、17px 线性图标，
+              三组之间用 1px 竖线分隔。「已钉住」不再用文字徽标——图钉填充态本身就是状态。
+            -->
+            <div class="flex items-center gap-1">
               <button
                 v-if="!isMobile"
                 type="button"
-                class="rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-primary dark:hover:bg-gray-800 dark:hover:text-primary-hover"
-                :class="pinned ? 'bg-primary/5 text-primary dark:bg-primary/10 dark:text-primary-hover' : ''"
+                class="flex h-7 w-7 items-center justify-center rounded-[7px] transition-colors"
+                :class="pinned
+                  ? 'bg-primary/10 text-primary dark:bg-primary-dark/40 dark:text-primary-hover'
+                  : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'"
                 :title="pinned ? '取消钉住' : '钉住浏览器面板'"
                 :aria-label="pinned ? '取消钉住' : '钉住浏览器面板'"
+                :aria-pressed="pinned"
+                data-testid="browser-pin-toggle"
                 @click="pinned = !pinned"
               >
-                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 17v5" /><path d="M9 10.7a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16h14v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.7V7a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v3.7Z" />
-                </svg>
+                <MapPinSolidIcon v-if="pinned" class="h-4 w-4" aria-hidden="true" />
+                <MapPinIcon v-else class="h-4 w-4" aria-hidden="true" />
               </button>
-              <select
-                :value="approvalMode"
-                class="rounded-md border px-1.5 py-1 text-[10px] font-semibold outline-none transition-colors dark:bg-gray-800 dark:text-gray-200"
-                :class="approvalMode === 'guarded'
-                  ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200'
-                  : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200'"
-                title="浏览器动作模式"
-                @change="emit('update:approval-mode', ($event.target as HTMLSelectElement).value as ApprovalMode)"
-              >
-                <option value="guarded">安全确认</option>
-                <option value="autopilot">自动执行</option>
-              </select>
+              <span v-if="!isMobile" class="mx-0.5 h-4 w-px bg-gray-200 dark:bg-gray-700" aria-hidden="true" />
+
+              <!-- 模式：图标 + 菜单。不做单击即切——从「安全确认」到「自动执行」等于让 AI
+                   不再等确认，误点一次代价太大；菜单天然提供一次确认。 -->
+              <div class="relative flex items-center">
+                <button
+                  type="button"
+                  class="flex h-7 w-7 items-center justify-center rounded-[7px] border transition-colors"
+                  :class="approvalMode === 'guarded'
+                    ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'"
+                  :title="`浏览器动作模式：${approvalMode === 'guarded' ? '安全确认' : '自动执行'}（点击切换）`"
+                  :aria-label="`浏览器动作模式：${approvalMode === 'guarded' ? '安全确认' : '自动执行'}`"
+                  aria-haspopup="menu"
+                  :aria-expanded="approvalMenuOpen"
+                  data-testid="browser-approval-toggle"
+                  @click="openApprovalMenu()"
+                >
+                  <ShieldCheckIcon v-if="approvalMode === 'guarded'" class="h-4 w-4" aria-hidden="true" />
+                  <BoltIcon v-else class="h-4 w-4" aria-hidden="true" />
+                </button>
+                <div v-if="approvalMenuOpen" class="fixed inset-0 z-[240]" @click="approvalMenuOpen = false" />
+                <div
+                  v-if="approvalMenuOpen"
+                  role="menu"
+                  class="absolute right-0 top-full z-[250] mt-1 w-60 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-900"
+                  data-testid="browser-approval-menu"
+                >
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    :aria-checked="approvalMode === 'guarded'"
+                    class="flex w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-gray-50 dark:hover:bg-gray-800"
+                    @click="selectApprovalMode('guarded')"
+                  >
+                    <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                      <ShieldCheckIcon class="h-3 w-3" aria-hidden="true" />
+                    </span>
+                    <span class="min-w-0 flex-1">
+                      <span class="flex items-center gap-1 text-[11px] font-bold text-gray-800 dark:text-gray-100">
+                        安全确认
+                        <CheckIcon v-if="approvalMode === 'guarded'" class="h-3 w-3 text-primary" aria-hidden="true" />
+                      </span>
+                      <span class="mt-0.5 block text-[9px] leading-relaxed text-gray-500 dark:text-gray-400">提交、删除、支付等高风险动作等你确认</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    :aria-checked="approvalMode === 'autopilot'"
+                    class="flex w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-gray-50 dark:hover:bg-gray-800"
+                    @click="selectApprovalMode('autopilot')"
+                  >
+                    <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      <BoltIcon class="h-3 w-3" aria-hidden="true" />
+                    </span>
+                    <span class="min-w-0 flex-1">
+                      <span class="flex items-center gap-1 text-[11px] font-bold text-gray-800 dark:text-gray-100">
+                        自动执行
+                        <CheckIcon v-if="approvalMode === 'autopilot'" class="h-3 w-3 text-primary" aria-hidden="true" />
+                      </span>
+                      <span class="mt-0.5 block text-[9px] leading-relaxed text-gray-500 dark:text-gray-400">AI 直接操作页面，不打断你</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <span class="mx-0.5 h-4 w-px bg-gray-200 dark:bg-gray-700" aria-hidden="true" />
+
               <!-- 关闭面板 + 二级菜单：销毁类动作收进菜单，避免与"仅关闭"混淆 -->
               <div class="relative flex items-center">
                 <button
-                  class="rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800"
+                  class="flex h-7 w-7 items-center justify-center rounded-[7px] text-gray-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-gray-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
                   title="关闭面板（会话继续运行，可随时再打开）"
                   aria-label="关闭浏览器面板"
+                  data-testid="browser-close-panel"
                   @click="closeMenuOpen = false; emit('close')"
                 >
-                  ×
+                  <XMarkIcon class="h-4 w-4" aria-hidden="true" />
                 </button>
                 <button
                   v-if="sessionId"
                   type="button"
-                  class="rounded-md px-0.5 py-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800"
+                  class="flex h-7 w-7 items-center justify-center rounded-[7px] text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
                   title="更多关闭选项"
+                  aria-label="更多关闭选项"
                   aria-haspopup="menu"
                   :aria-expanded="closeMenuOpen"
-                  @click="closeMenuOpen = !closeMenuOpen"
+                  data-testid="browser-more-menu"
+                  @click="openCloseMenu()"
                 >
-                  <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="6 9 12 15 18 9" />
-                  </svg>
+                  <ChevronDownIcon class="h-4 w-4" aria-hidden="true" />
                 </button>
                 <div v-if="closeMenuOpen" class="fixed inset-0 z-[240]" @click="closeMenuOpen = false" />
                 <div
@@ -199,6 +290,59 @@
                   </button>
                 </div>
               </div>
+            </div>
+            <!-- 空闲进度：只占 header 底边 2px，不新增行 -->
+            <span
+              v-if="idleView.known"
+              class="pointer-events-none absolute inset-x-0 bottom-[-1px] h-[2px] overflow-hidden"
+              aria-hidden="true"
+            >
+              <span
+                class="block h-full transition-all duration-500"
+                :class="idleLineClass"
+                :style="{ width: idleLinePercent + '%' }"
+              />
+            </span>
+            <!-- 点副行弹出的轻量气泡：详情 + 保持活跃 -->
+            <div v-if="showIdleBubble" class="fixed inset-0 z-[240]" @click="showIdleBubble = false" />
+            <div
+              v-if="showIdleBubble"
+              class="absolute left-2 top-[46px] z-[250] w-60 rounded-xl border border-gray-200 bg-white p-2.5 shadow-xl dark:border-gray-700 dark:bg-gray-900"
+              data-testid="browser-idle-bubble"
+            >
+              <div class="space-y-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                <div class="flex items-center justify-between gap-2"><span>已空闲</span><b class="font-semibold text-gray-700 dark:text-gray-200">{{ idleView.idleText }}</b></div>
+                <div class="flex items-center justify-between gap-2"><span>空闲阈值</span><b class="font-semibold text-gray-700 dark:text-gray-200">{{ idleView.thresholdText || '—' }}</b></div>
+                <div class="flex items-center justify-between gap-2"><span>最近一次活动</span><b class="font-semibold text-gray-700 dark:text-gray-200">{{ idleView.lastUsedClock || '—' }}</b></div>
+                <div class="flex items-center justify-between gap-2"><span>回收巡检</span><b class="font-semibold text-gray-700 dark:text-gray-200">每 60 秒一轮</b></div>
+              </div>
+              <p class="mt-1 text-[9px] leading-relaxed text-gray-400 dark:text-gray-500">{{ idleView.leftText }}</p>
+              <div class="mt-2 border-t border-gray-100 pt-2 dark:border-gray-800">
+                <div class="mb-1 text-[9px] text-gray-400 dark:text-gray-500">副行显示方式</div>
+                <div class="flex overflow-hidden rounded-md border border-gray-200 dark:border-gray-700" role="group" aria-label="副行显示方式">
+                  <button
+                    v-for="option in IDLE_DENSITY_OPTIONS"
+                    :key="option.value"
+                    type="button"
+                    class="flex-1 border-r border-gray-200 px-1 py-1 text-[9.5px] font-semibold transition-colors last:border-r-0 dark:border-gray-700"
+                    :class="idleDensity === option.value
+                      ? 'bg-primary/10 text-primary dark:bg-primary-dark/30 dark:text-primary-hover'
+                      : 'text-gray-500 hover:bg-gray-50 dark:text-gray-400 dark:hover:bg-gray-800'"
+                    :title="option.hint"
+                    :aria-pressed="idleDensity === option.value"
+                    :data-testid="`browser-idle-density-${option.value}`"
+                    @click.stop="setIdleDensity(option.value)"
+                  >{{ option.label }}</button>
+                </div>
+                <p class="mt-1 text-[8.5px] leading-relaxed text-gray-400 dark:text-gray-500">只影响你自己的面板显示。</p>
+              </div>
+              <button
+                type="button"
+                class="mt-1.5 w-full rounded-md border border-primary/30 bg-primary/5 py-1 text-[10px] font-semibold text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50 dark:border-primary-dark/60 dark:bg-gray-700/40 dark:text-primary-hover"
+                :disabled="idleView.keepDisabled"
+                data-testid="browser-keep-active"
+                @click.stop="emit('keep-active')"
+              >{{ idleView.keepDisabled ? '操作中无需续期' : '保持活跃 30 分钟' }}</button>
             </div>
           </header>
 
@@ -391,7 +535,9 @@
                   title="拉取一次最新画面（不恢复自动刷新）"
                   @click="requestSnapshot"
                 >
-                  ⟳ 刷新画面
+                  <span class="inline-flex items-center gap-1">
+                    <ArrowPathIcon class="h-3 w-3" aria-hidden="true" />刷新画面
+                  </span>
                 </button>
                 <button
                   v-if="actionTrace.length"
@@ -1309,8 +1455,24 @@ import { ExclamationTriangleIcon,
   XCircleIcon,
   ArrowRightOnRectangleIcon,
   TrashIcon,
+  // header 图标体系：24 视框 / stroke 1.75 线性图标，统一 17px 渲染 + 28px 热区。
+  // 之前这排混着 emoji（📌）、文本字符（× / ⌄）和 SVG（盾牌），视觉重量差太远。
+  MapPinIcon,
+  ShieldCheckIcon,
+  BoltIcon,
+  ChevronDownIcon,
+  CheckIcon,
 } from "@heroicons/vue/24/outline";
+import { MapPinIcon as MapPinSolidIcon } from "@heroicons/vue/24/solid";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  formatSandboxDuration,
+  formatSandboxIdleCompactText,
+  formatSandboxIdleLeftText,
+  formatSandboxLastUsedText,
+  sandboxIdleRatio as computeBrowserIdleRatio,
+  sandboxIdleTone,
+} from '../../utils/sandboxIdle';
 
 type ApprovalMode = 'guarded' | 'autopilot';
 type ControlOwner = 'ai' | 'human';
@@ -1366,6 +1528,16 @@ const props = defineProps<{
   approvalMode: ApprovalMode;
   environmentError?: string | null;
   authToken?: string;
+  /**
+   * 会话空闲快照（与后端 `GET /browser/sessions/{id}` 的 idle 字段同名字段）。
+   *
+   * 为什么要它：`clean_idle_sessions()` 之前没有任何调用方，会话只增不减；接上巡检后
+   * 用户又需要知道「我离开一会儿会话还在不在」。这里只做展示，倒计时由本地时钟推进
+   * （`idleCapturedAt` 是取快照的时刻），回源由宿主负责。
+   */
+  idleSnapshot?: Record<string, unknown> | null;
+  /** 快照的本地抓取时刻（Date.now()），用于逐秒递减 */
+  idleCapturedAt?: number;
 }>();
 
 const pinned = defineModel<boolean>('pinned', { default: true });
@@ -1377,12 +1549,231 @@ const emit = defineEmits<{
   (event: 'retry'): void;
   (event: 'update:approval-mode', mode: ApprovalMode): void;
   (event: 'ask-ai-crop', payload: { image: string; question: string }): void;
+  /** 「保持活跃」：只刷新服务端空闲计时，不执行页面动作 */
+  (event: 'keep-active'): void;
+  /** 拿不到空闲计时时，点副行重试一次 */
+  (event: 'refresh-idle'): void;
 }>();
+
+/**
+ * 空闲计时：快照来自服务端，倒计时在本地逐秒推进。
+ *
+ * 为什么不在面板里轮询：面板同时还在跑 5 秒一次的截帧刷新，再叠一个接口轮询没必要；
+ * 空闲时间是一条单调递减的直线，服务端只提供「某个时刻的剩余值」，本地按秒减就够，
+ * 每轮打开/刷新再由宿主回源校准。
+ */
+const idleClock = ref(Date.now());
+let idleTicker: ReturnType<typeof setInterval> | null = null;
+
+const showIdleBubble = ref(false);
+
+/**
+ * 副行显示密度（个人偏好，落 localStorage）。
+ *
+ * compact：只留「剩 28 分」，最省地方，也是默认值；
+ * quiet：剩 > 5 分钟时完全安静（只显示「已连接」），临期才出倒计时；
+ * full：空闲时长 + 剩余时长都给，信息最全但会占满副行。
+ */
+type IdleDensity = 'compact' | 'quiet' | 'full';
+const IDLE_DENSITY_KEY = 'nanzi_browser_idle_density';
+const IDLE_DENSITY_OPTIONS: Array<{ value: IdleDensity; label: string; hint: string }> = [
+  { value: 'compact', label: '精简', hint: '只显示剩余时间' },
+  { value: 'quiet', label: '仅临期', hint: '剩 5 分钟内才出现' },
+  { value: 'full', label: '完整', hint: '空闲 + 剩余都显示' },
+];
+
+/** 「仅临期」模式开始提示的剩余时间（5 分钟） */
+const IDLE_QUIET_LEFT_SECONDS = 300;
+/** 倒计时刷新节奏：临近回收才逐秒，平时 30 秒一次就够（少动一半） */
+const IDLE_TICK_FAST_MS = 1_000;
+const IDLE_TICK_SLOW_MS = 30_000;
+
+function readIdleDensity(): IdleDensity {
+  if (typeof window === 'undefined') return 'compact';
+  try {
+    const raw = window.localStorage.getItem(IDLE_DENSITY_KEY);
+    if (raw === 'compact' || raw === 'quiet' || raw === 'full') return raw;
+  } catch {}
+  return 'compact';
+}
+
+const idleDensity = ref<IdleDensity>(readIdleDensity());
+
+const setIdleDensity = (next: IdleDensity) => {
+  idleDensity.value = next;
+  try {
+    window.localStorage.setItem(IDLE_DENSITY_KEY, next);
+  } catch {}
+};
+
+const idleView = computed(() => {
+  const raw = props.idleSnapshot || null;
+  const busy = raw?.busy === true;
+  const idleSecondsRaw = typeof raw?.idle_seconds === 'number' ? (raw.idle_seconds as number) : null;
+  const idleLeftRaw = typeof raw?.idle_seconds_left === 'number' ? (raw.idle_seconds_left as number) : null;
+  const effective =
+    typeof raw?.effective_idle_seconds === 'number' ? (raw.effective_idle_seconds as number) : null;
+  const capturedAt = typeof props.idleCapturedAt === 'number' ? props.idleCapturedAt : 0;
+  const elapsed = busy || !capturedAt ? 0 : Math.max(0, Math.floor((idleClock.value - capturedAt) / 1000));
+  const idleSeconds = idleSecondsRaw === null ? null : idleSecondsRaw + elapsed;
+  const idleLeft = idleLeftRaw === null ? null : Math.max(0, idleLeftRaw - elapsed);
+  const known = idleSeconds !== null || idleLeft !== null;
+  const ratio = computeBrowserIdleRatio(idleSeconds, effective);
+  const tone = sandboxIdleTone({ busy, ratio, idleSecondsLeft: idleLeft });
+  const thresholdMinutes = effective && effective > 0 ? Math.round(effective / 60) : null;
+
+  let lastUsedClock = '';
+  const lastUsedAt = typeof raw?.last_used_at === 'string' ? (raw.last_used_at as string) : '';
+  if (!busy && lastUsedAt) {
+    try {
+      const at = new Date(lastUsedAt);
+      if (!Number.isNaN(at.getTime())) lastUsedClock = at.toLocaleTimeString('zh-CN', { hour12: false });
+    } catch {}
+  }
+
+  const overDue = idleLeft !== null && idleLeft <= 0;
+  // 「仅临期」在还剩很多时保持安静：不放倒计时，也不用紧迫色
+  const quietDimmed =
+    !busy && idleDensity.value === 'quiet' && idleLeft !== null && idleLeft > IDLE_QUIET_LEFT_SECONDS;
+
+  let subtitle = '';
+  let showCountdown = false;
+  if (busy) {
+    subtitle = '操作中 · 不会关闭';
+    showCountdown = true;
+  } else if (known) {
+    if (quietDimmed) {
+      subtitle = '已连接，可人工接管';
+    } else if (idleDensity.value === 'compact') {
+      // 只剩 idle_seconds、拿不到剩余值时退回「空闲 X」，不显示「剩 」这种残句
+      subtitle = idleLeft === null
+        ? `空闲 ${formatSandboxDuration(idleSeconds)}`
+        : overDue
+          ? '即将回收'
+          : `剩 ${formatSandboxIdleCompactText(idleLeft)}`;
+      showCountdown = true;
+    } else {
+      subtitle = `空闲 ${formatSandboxDuration(idleSeconds)} · 剩 ${formatSandboxDuration(idleLeft)}`;
+      showCountdown = true;
+    }
+  }
+
+  return {
+    known,
+    busy,
+    ratio,
+    tone: quietDimmed ? 'ok' : tone,
+    /** 副行主文案：忙碌说原因，空闲按密度说剩余 / 完整两段；quiet 安静时是连接文案 */
+    subtitle,
+    showCountdown,
+    idleSeconds,
+    idleSecondsLeft: idleLeft,
+    /** 气泡里的「剩余 X 后关闭」（含超阈值文案） */
+    leftText: formatSandboxIdleLeftText(idleLeft, busy),
+    idleText: busy ? '操作中' : formatSandboxDuration(idleSeconds) || '—',
+    lastUsed: formatSandboxLastUsedText(idleSeconds, busy),
+    lastUsedClock,
+    thresholdText: thresholdMinutes === null ? '' : `${thresholdMinutes} 分钟`,
+    keepDisabled: busy,
+  };
+});
+
+const idleLinePercent = computed(() => (idleView.value.busy ? 0 : Math.round(idleView.value.ratio * 100)));
+
+const idleTextClass = computed(() => {
+  switch (idleView.value.tone) {
+    case 'crit':
+      return 'text-rose-600 dark:text-rose-400';
+    case 'warn':
+      return 'text-amber-600 dark:text-amber-400';
+    case 'busy':
+      return 'text-primary dark:text-primary-hover';
+    default:
+      return 'text-gray-400 dark:text-gray-500';
+  }
+});
+
+const idleDotClass = computed(() => {
+  switch (idleView.value.tone) {
+    case 'crit':
+      return 'bg-rose-500';
+    case 'warn':
+      return 'bg-amber-500';
+    case 'busy':
+      return 'bg-primary animate-pulse';
+    default:
+      return 'bg-emerald-500';
+  }
+});
+
+const idleLineClass = computed(() => {
+  switch (idleView.value.tone) {
+    case 'crit':
+      return 'bg-rose-500';
+    case 'warn':
+      return 'bg-amber-500';
+    case 'busy':
+      return 'bg-primary/60';
+    default:
+      return 'bg-primary';
+  }
+});
+
+/**
+ * 倒计时刷新节奏：剩 > 60 秒时 30 秒跳一次（显示是分钟粒度，看不太出来），
+ * 剩 ≤ 60 秒或正在操作才逐秒——否则一个小数字每秒重绘一次，纯属噪音。
+ */
+const needFastIdleTick = computed(() => {
+  const left = idleView.value.idleSecondsLeft;
+  return idleView.value.busy || (left !== null && left <= 60);
+});
+
+const restartIdleTicker = () => {
+  if (idleTicker) {
+    clearInterval(idleTicker);
+    idleTicker = null;
+  }
+  if (typeof window === 'undefined') return;
+  idleTicker = setInterval(
+    () => {
+      idleClock.value = Date.now();
+    },
+    needFastIdleTick.value ? IDLE_TICK_FAST_MS : IDLE_TICK_SLOW_MS,
+  );
+};
+
+watch(needFastIdleTick, restartIdleTicker);
+
+onMounted(restartIdleTicker);
+onUnmounted(() => {
+  if (idleTicker) {
+    clearInterval(idleTicker);
+    idleTicker = null;
+  }
+});
 
 const showSafetyNotice = ref(props.approvalMode === 'guarded');
 const showCloseSessionConfirm = ref(false);
 // 关闭按钮上的下拉菜单：把"销毁会话"这类破坏性动作收进二级入口
 const closeMenuOpen = ref(false);
+/** 审批模式菜单：与「更多关闭选项」互斥，避免两个浮层叠在一起 */
+const approvalMenuOpen = ref(false);
+
+const openApprovalMenu = () => {
+  approvalMenuOpen.value = !approvalMenuOpen.value;
+  if (approvalMenuOpen.value) closeMenuOpen.value = false;
+};
+
+const openCloseMenu = () => {
+  closeMenuOpen.value = !closeMenuOpen.value;
+  if (closeMenuOpen.value) approvalMenuOpen.value = false;
+};
+
+/** 切换浏览器动作模式：走原有的 emit，父组件负责调后端 PUT /policy */
+const selectApprovalMode = (mode: ApprovalMode) => {
+  approvalMenuOpen.value = false;
+  if (mode !== props.approvalMode) emit('update:approval-mode', mode);
+};
 // 确认弹窗的意图：keep = 保留 Profile/Cookie，destroy = 一并清除登录数据
 const closeSessionIntent = ref<'keep' | 'destroy'>('keep');
 const openCloseSessionConfirm = (intent: 'keep' | 'destroy') => {

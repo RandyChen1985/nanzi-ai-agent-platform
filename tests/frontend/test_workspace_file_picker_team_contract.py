@@ -40,14 +40,16 @@ def test_team_root_entry_is_hidden_and_replaced_by_a_named_entry():
     assert "!item.is_dir" in verdict
     assert "if (item.ref) return false" in verdict
     assert "=== 'team'" in verdict
-    # 从虚拟根列表里摘掉，同时记下 teamRoot 供拼 `<teamRoot>/<slug>` 用
-    assert "items.value = rawItems.filter((item) => !isTeamRootItem(item))" in src
+    # 从虚拟根列表里摘掉，同时记下 teamRoot 供拼 `<teamRoot>/<slug>` 用；
+    # 元数据与 dirCache("") 始终落盘，仅在非搜索态且序号一致时写 items.value
+    assert "const rootVisibleItems = rawItems.filter((item) => !isTeamRootItem(item));" in src
+    assert 'dirCache.set("", rootVisibleItems);' in src
     assert "teamRoot.value = teamEntry.path.replace(" in src
     # 替换成「团队空间」入口行
     assert 'name: "团队空间"' in src
     assert "teamEntry: true" in src
-    # 只在虚拟根显示，搜索态不掺入口
-    assert 'breadcrumbs.value.length === 0 && teamRoot.value && teamSpaces.value.length' in src
+    # 只在虚拟根显示（基于启用中的空间），搜索态不掺入口
+    assert 'breadcrumbs.value.length === 0 && teamRoot.value && enabledTeamSpaces.value.length' in src
 
 
 def test_entering_team_space_lists_space_names_not_slugs():

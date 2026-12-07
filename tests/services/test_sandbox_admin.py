@@ -592,15 +592,18 @@ def test_idle_multiplier_widens_only_while_a_session_holds_the_reference():
     """引用态放宽（当前 2 倍）：页面显示的剩余时间与回收器判定必须来自同一个倍数。
 
     用户疑问：配置 sandbox_idle_time=15 分钟，沙箱实例面板显示的回收时间比配置值大。
-    多出来的那部分是 refcount > 0 时的倍数放宽（曾是 4 倍：默认 30 分钟要等到 ~2 小时
-    才回收，长到看不出真实时机，已调成 2 倍）。这里把倍数与剩余时间的换算钉死，防止将来
-    只改回收器、不改展示（或反过来）造成「显示 30 实际 15」的口径分裂。
+    多出来的那部分是 refcount > 0 时的倍数放宽（演进：4 倍 → 2 倍 → 1.2 倍；4 倍时默认 30 分钟
+    要等 ~2 小时，2 倍时用户反馈「写 30 分钟、实际一小时才收」）。这里把倍数与剩余时间的
+    换算钉死，防止将来只改回收器、不改展示（或反过来）造成「显示 30 实际 15」的口径分裂。
     """
     from app.services.ai.runtime.agentscope import sandbox_admin as admin
     from app.services.ai.runtime.agentscope import workspace as ws
 
     mult = ws.DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER
-    assert mult == 2.0, "放宽倍数一旦调整，页面文案（配置项说明）必须同步"
+    # 页面文案已改成读 effective_idle_seconds / idle_multiplier（显示「阈值 36 分（会话
+    # 引用 ×1.2）」），不再内部写死数字；这里只钉住常量值本身，防止误改成「等于没放宽」
+    # 或又回到 2 倍以上的旧值。
+    assert mult == 1.2, "放宽倍数调整时确认前端展示口径仍走 effective_idle_seconds"
     assert admin._idle_multiplier_for(0) == 1.0
     assert admin._idle_multiplier_for(1) == mult
     assert admin._idle_multiplier_for(7) == mult

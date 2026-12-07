@@ -26,7 +26,7 @@ def test_legacy_ppt_is_downloaded_not_read_as_text_in_chat_link_path():
     # 聊天链接路径必须用它拦截，且必须出现在文本兜底分支之前
     assert "shouldDownloadInsteadOfPreview(filename)" in composable
     assert composable.index("shouldDownloadInsteadOfPreview(filename)") < composable.index(
-        "const content = await axios.get(resolvedUrl).then"
+        "const content = await axios"
     )
 
 

@@ -576,12 +576,69 @@ async def list_shares(
 
 
 async def get_share(db: AsyncSession, share_id: str) -> Optional[ConversationShare]:
-    """按对外 ID 取一行；不存在返回 None（调用方自己决定 404 还是 False）。"""
-    return (
+    """按对外 ID 取一行；不存在返回 None（调用方自己决定 404 还是 False）。
+
+    **取到后必须逐字符比对**：MySQL 默认 collation 大小写不敏感，`WHERE share_id = 'AbC'`
+    会命中 `abc` 那一行。不比对的话，访客用错误大小写也能打开别人的分享；更关键的是
+    解锁限流 key 按**请求传进来的**字符串计数，攻击者只要轮换大小写，每次都能命中同一行、
+    却各自落在不同的限流桶里——密码防爆破等于没有（review C7；数据库侧另有 V229 迁移）。
+    """
+    wanted = str(share_id or "")
+    if not wanted:
+        return None
+    row = (
         await db.execute(
-            select(ConversationShare).where(ConversationShare.share_id == share_id)
+            select(ConversationShare).where(ConversationShare.share_id == wanted)
         )
     ).scalar_one_or_none()
+    if row is None or str(row.share_id) != wanted:
+        return None
+    return row
+
+
+async def is_owner_active(db: AsyncSession, owner_user_id: Any) -> bool:
+    """分享人账号是否仍处于启用状态。
+
+    禁用或已删除账号留下的外链必须失效（fail-closed）：否则离职/违规/已删账号分享
+    出去的会话与文件正文会继续对外可读（review H9）。访客侧统一按「分享不存在」返回
+    404，不暴露账号状态。
+    """
+    from app.models.user import USER_STATUS_ENABLED, User
+
+    raw = str(owner_user_id or "").strip()
+    if not raw:
+        # 缺失 owner_user_id 属于异常脏数据：fail-closed，绝不放行无主分享
+        return False
+    try:
+        uid = int(raw)
+    except (TypeError, ValueError):
+        # owner_user_id 不是数字（历史数据/非数字兼容 ID）→ 无法映射到 User.id，按原行为放行。
+        return True
+    try:
+        status = (
+            await db.execute(select(User.status).where(User.id == uid))
+        ).scalar_one_or_none()
+    except Exception:
+        # DB 异常必须 fail-closed，避免故障期间放行已停用/已删账号的外链。
+        logger.warning("[share] 分享人状态查询失败，按不可达拒绝: %s", owner_user_id, exc_info=True)
+        return False
+    if status is None:
+        # 查库正常但该用户不存在（已物理删除）→ fail-closed 拒绝访问。
+        return False
+    try:
+        return int(status) == USER_STATUS_ENABLED
+    except (TypeError, ValueError):
+        return False
+
+
+async def _require_reachable(db: AsyncSession, share_id: str) -> ConversationShare:
+    """访客通路的统一可达性闸门：存在 + 未作废/未过期 + 分享人账号仍启用。"""
+    row = await get_share(db, share_id)
+    if row is None or not is_share_reachable(row):
+        raise ShareNotFoundError(share_id)
+    if not await is_owner_active(db, row.owner_user_id):
+        raise ShareNotFoundError(share_id)
+    return row
 
 
 async def revoke_share(db: AsyncSession, *, user_id: str, share_id: str) -> bool:
@@ -607,9 +664,7 @@ async def publish_public_meta(
     ``is_owner`` 仅在请求自带有效登录态且为分享人本人时为 True，前端据此跳过密码卡片，
     让「分享人自己打开自己的设密链接免密码」在浏览器端真正落地。
     """
-    row = await get_share(db, share_id)
-    if row is None or not is_share_reachable(row):
-        raise ShareNotFoundError(share_id)
+    row = await _require_reachable(db, share_id)
     remaining = None
     if row.expires_at is not None:
         remaining = max(0, int((_to_naive(row.expires_at) - datetime.now()).total_seconds()))
@@ -640,18 +695,18 @@ async def unlock_share(
     顺序刻意是「先查限流、再比密码、失败计数、成功清零」：失败次数只累积在
     Redis，不落库，窗口过后自动放开。
     """
-    row = await get_share(db, share_id)
-    if row is None or not is_share_reachable(row):
-        raise ShareNotFoundError(share_id)
+    row = await _require_reachable(db, share_id)
     if row.access_mode != "secret":
         raise ValueError("public share does not need unlocking")
 
-    await assert_unlock_allowed(share_id, client_ip)
+    # 限流 key 一律用**库里的** share_id：用请求串会让攻击者靠大小写轮换自动换桶（review C7）。
+    canonical_id = str(row.share_id)
+    await assert_unlock_allowed(canonical_id, client_ip)
     if not verify_secret(row.secret_cipher or "", secret):
-        await register_unlock_failure(share_id, client_ip)
+        await register_unlock_failure(canonical_id, client_ip)
         raise ShareAccessDeniedError("invalid secret")
 
-    await clear_unlock_failures(share_id, client_ip)
+    await clear_unlock_failures(canonical_id, client_ip)
     return issue_access_token(row.share_id, row.expires_at)
 
 
@@ -668,9 +723,7 @@ async def read_share_content(
     本人（``viewer_user_id`` 等于分享人）带登录态直接放行，不必再输密码——
     否则分享人自己点开自己的分享还要找密码。
     """
-    row = await get_share(db, share_id)
-    if row is None or not is_share_reachable(row):
-        raise ShareNotFoundError(share_id)
+    row = await _require_reachable(db, share_id)
 
     is_owner = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
     if row.access_mode == "secret" and not is_owner:

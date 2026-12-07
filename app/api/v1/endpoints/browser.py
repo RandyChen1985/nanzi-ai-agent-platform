@@ -209,13 +209,61 @@ async def open_browser_session(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="浏览器启动失败，请稍后重试") from exc
 
 
+#: 「保持活跃」最小间隔（秒）：一次续期等于把 30 分钟空闲计时重置，连点没有意义，
+#: 只会让 Chromium 长期不释放。多副本各自计数，只为挡住手抖连点。
+BROWSER_TOUCH_MIN_INTERVAL_SECONDS = 60
+_browser_touch_last_at: dict[str, float] = {}
+
+
+#: 「会话在库里是 active，但本进程没有句柄」的告警限频（秒）。
+#: 这是多副本部署下的正常现象（会话在别的 worker），但单机出现就意味着异常，
+#: 而界面表现一样是「没有空闲计时」——不区分来源就无法排查。
+_IDLE_MISSING_WARN_INTERVAL_SECONDS = 300
+_idle_missing_warned_at: dict[str, float] = {}
+
+
+def _warn_idle_missing_once(session: Any) -> None:
+    session_id = str(getattr(session, "id", ""))
+    if not session_id or browser_runtime.has_session(session_id):
+        return
+    now = time.monotonic()
+    last = _idle_missing_warned_at.get(session_id)
+    if last is not None and now - last < _IDLE_MISSING_WARN_INTERVAL_SECONDS:
+        return
+    _idle_missing_warned_at[session_id] = now
+    logger.warning(
+        "[browser] 会话 %s 在库中为 %s，但本进程没有 Chromium 句柄：空闲计时不可用（多副本下会话可能在别的 worker，或已被空闲回收）",
+        session_id,
+        getattr(session, "status", "unknown"),
+    )
+
+
+async def _session_with_idle(session: Any) -> BrowserSessionResponse:
+    """给会话响应补上空闲计时。
+
+    放端点层而不是 ORM 模型：``last_active_at`` 在进程内 ``_handles`` 里，DB 只有
+    ``updated_at``（只在写操作时变化），拿它当空闲计时会得出「刚打开就已空闲三天」。
+    拿不到计时不影响主响应——字段留空即可，面板会退回原来的连接文案并可点重试。
+    """
+    payload = BrowserSessionResponse.model_validate(session).model_dump()
+    try:
+        snapshot = await browser_runtime.idle_snapshot(session.id)
+        payload.update(snapshot)
+        if snapshot.get("idle_seconds") is None:
+            _warn_idle_missing_once(session)
+    except Exception:  # noqa: BLE001 - 空闲计时拿不到不能拖垮会话查询
+        logger.warning("browser idle snapshot failed: %s", session.id, exc_info=True)
+    return BrowserSessionResponse(**payload)
+
+
 @router.get("/sessions/active", response_model=list[BrowserSessionResponse])
 async def list_active_browser_sessions(
     user_info: dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
 ):
     service = BrowserSessionService(db)
-    return await service.list_owned_active(user_id=_user_id(user_info))
+    sessions = await service.list_owned_active(user_id=_user_id(user_info))
+    return [await _session_with_idle(session) for session in sessions]
 
 
 @router.get("/sessions/{session_id}", response_model=BrowserSessionResponse)
@@ -225,11 +273,12 @@ async def get_browser_session(
     db: AsyncSession = Depends(get_db_session),
 ):
     try:
-        return await BrowserSessionService(db).get_owned_session(
+        session = await BrowserSessionService(db).get_owned_session(
             user_id=_user_id(user_info), session_id=session_id
         )
     except BrowserAccessDenied as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return await _session_with_idle(session)
 
 
 @router.put("/sessions/{session_id}/policy", response_model=BrowserSessionResponse)
@@ -245,6 +294,52 @@ async def update_browser_policy(
         )
     except BrowserAccessDenied as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/sessions/{session_id}/touch", response_model=BrowserSessionResponse)
+async def touch_browser_session(
+    session_id: str,
+    user_info: dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """保持活跃：只把空闲计时推到此刻，不导航、不截图、不执行页面动作。
+
+    面板上的「保持活跃」用它。会话不在本进程（多副本 / 已被清理）时返回 409，
+    由前端提示「无需续期」而不是当成失败。
+    """
+    try:
+        session = await BrowserSessionService(db).get_owned_session(
+            user_id=_user_id(user_info), session_id=session_id
+        )
+    except BrowserAccessDenied as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    throttle_key = f"{_user_id(user_info)}:{session_id}"
+    now = time.monotonic()
+    last = _browser_touch_last_at.get(throttle_key)
+    if last is not None:
+        wait = BROWSER_TOUCH_MIN_INTERVAL_SECONDS - (now - last)
+        if wait > 0:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "reason_code": "browser_touch_rate_limited",
+                    "message": f"续期太频繁，{int(wait) + 1} 秒后可再试。",
+                    "retry_after_seconds": int(wait) + 1,
+                },
+            )
+
+    result = await browser_runtime.touch_session(session_id)
+    if not result.get("touched"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "reason_code": "browser_session_not_running",
+                "message": "会话当前不在运行中（可能已被空闲回收），无需续期。",
+            },
+        )
+    _browser_touch_last_at[throttle_key] = now
+    return await _session_with_idle(session)
 
 
 @router.post("/sessions/{session_id}/detach", response_model=BrowserSessionResponse)

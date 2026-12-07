@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useConfirm } from '../../composables/useConfirm'
 
 /**
@@ -26,6 +26,20 @@ watch(
     confirmButtonRef.value?.focus()
   },
 )
+const onGlobalEsc = (event: KeyboardEvent) => {
+  if (!state.open || event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  settle(false)
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onGlobalEsc, true)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onGlobalEsc, true)
+})
 </script>
 
 <template>
@@ -34,7 +48,7 @@ watch(
       v-if="state.open"
       class="fixed inset-0 z-[200] flex items-center justify-center bg-black/40 p-4"
       @click.self="settle(false)"
-      @keydown.esc="settle(false)"
+      @keydown.esc.stop.prevent="settle(false)"
     >
       <div
         class="w-full max-w-lg max-h-[calc(var(--app-height,100dvh)-2rem)] overflow-y-auto rounded-xl bg-white p-5 shadow-xl"

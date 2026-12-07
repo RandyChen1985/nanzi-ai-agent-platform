@@ -43,6 +43,41 @@ FS_ACL_CACHE_TTL_SECONDS = 60
 #: 版本号让一次 INCR 就作废所有用户（含部门/角色成员、其他实例上的缓存），
 #: 把「撤权后最迟 60s 才能收敛」压到「下一次请求就重算」。
 FS_ACL_CACHE_VERSION_KEY = "fs:acl:gen"
+#: **单用户**版本号键：`fs:acl:ugen:{user_id}`。
+#:
+#: 为什么全局版本号不够：用户 ↔ 部门 / 用户 ↔ 角色归属调整只影响已知的那几个 uid，
+#: 用全局 `INCR` 会让全平台所有用户的快照一起失效（缓存雪崩）；而只 `DELETE` 当前 key
+#: 又挡不住并发回填——先读到库的旧快照、后写回，撤权窗口仍是 60s（review H8）。
+#: 折中做法：给每个用户一个独立小版本号，失效时 `INCR` 它（成本一次 Redis 写），
+#: 缓存 key 里带这个版本，旧快照立刻不可达，且不影响任何无关用户。
+FS_ACL_USER_VERSION_KEY_PREFIX = "fs:acl:ugen:"
+
+
+def user_acl_version_key(user_id: int | str) -> str:
+    return f"{FS_ACL_USER_VERSION_KEY_PREFIX}{int(user_id)}"
+
+
+async def current_user_acl_version(user_id: int | str, redis=None) -> int:
+    """该用户 ACL 快照的局部版本；Redis 不可用时返回 0（此时也没有缓存可言）。"""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return 0
+    if redis is None:
+        try:
+            redis = await get_redis()
+        except Exception:
+            return 0
+    if redis is None:
+        return 0
+    try:
+        raw = await redis.get(user_acl_version_key(uid))
+    except Exception:
+        return 0
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 async def current_acl_version(redis=None) -> int:
@@ -64,8 +99,13 @@ async def current_acl_version(redis=None) -> int:
         return 0
 
 
-def acl_cache_key(user_id: int | str, version: int = 0) -> str:
-    return f"{FS_ACL_CACHE_PREFIX}{int(version)}:{user_id}"
+def acl_cache_key(user_id: int | str, version: int = 0, user_version: int = 0) -> str:
+    """快照缓存 key：`fs:acl:{全局版本}:{用户局部版本}:{user_id}`。
+
+    两个版本缺一不可——全局版本处理「部门/角色成员算不出来」的批量失效，
+    用户局部版本处理「只影响这几个人」的精准失效（review H8）。
+    """
+    return f"{FS_ACL_CACHE_PREFIX}{int(version)}:{int(user_version)}:{user_id}"
 
 
 def _user_id_of(user_info: dict[str, Any] | None) -> int | None:
@@ -169,7 +209,12 @@ async def build_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None)
         return {"spaces": {}}
 
     spaces = (
-        await db.execute(select(FsShareSpace).where(FsShareSpace.status == SPACE_STATUS_ENABLED))
+        await db.execute(
+            select(FsShareSpace).where(
+                FsShareSpace.status == SPACE_STATUS_ENABLED,
+                FsShareSpace.slug.not_like("%~d%"),
+            )
+        )
     ).scalars().all()
     if not spaces:
         return {"spaces": {}}
@@ -247,7 +292,9 @@ async def load_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None) 
     except Exception:
         redis = None
 
-    key = acl_cache_key(user_id, await current_acl_version(redis))
+    global_version = await current_acl_version(redis)
+    user_version = await current_user_acl_version(user_id, redis)
+    key = acl_cache_key(user_id, global_version, user_version)
 
     if redis is not None:
         try:
@@ -282,15 +329,16 @@ async def invalidate_acl_snapshot(user_ids: Iterable[int | None] | None = None) 
         return
     if redis is None:
         return
+    # 第一步：已知受影响用户立刻收敛（删当前 key + 该用户版本号换代）。
+    # 传参却完全不用，会让每一次授权变更都变成全平台快照重算——调用方明明知道
+    # 是谁受了影响（review P1 复核）。
+    uids = [uid for uid in (user_ids or []) if uid not in (None, "")]
+    if uids:
+        await invalidate_user_acl_snapshots(uids)
     try:
-        version = await current_acl_version(redis)
-        keys = [
-            acl_cache_key(uid, version)
-            for uid in (user_ids or [])
-            if uid not in (None, "")
-        ]
-        if keys:
-            await redis.delete(*keys)
+        # 第二步：仍然 `INCR` 全局版本。部门/角色成员的 user_id 集合在这里算不出来，
+        # 只做精准失效会让「移出部门」的成员继续持有旧快照直到 60s TTL 到期。
+        # 安全兜底优先于缓存收益，因此两步都做。
         await redis.incr(FS_ACL_CACHE_VERSION_KEY)
     except Exception:
         logger.warning("[fs_acl] invalidate failed", exc_info=True)
@@ -312,9 +360,14 @@ async def invalidate_user_acl_snapshots(user_ids: Iterable[int | None] | None) -
     if redis is None:
         return
     try:
-        version = await current_acl_version(redis)
-        keys = [acl_cache_key(uid, version) for uid in uids]
-        await redis.delete(*keys)
+        global_version = await current_acl_version(redis)
+        for uid in uids:
+            # 先删当前 key（立刻释放内存、也让「缓存是否存在」这类检查立刻成立），
+            # 再 `INCR` 用户局部版本——单删挡不住并发回填：先读到旧快照的请求还会把
+            # 旧值 `SET` 回同一个 key，撤权窗口依旧是 TTL 的 60s（review H8）。
+            user_version = await current_user_acl_version(uid, redis)
+            await redis.delete(acl_cache_key(uid, global_version, user_version))
+            await redis.incr(user_acl_version_key(uid))
     except Exception:
         logger.warning("[fs_acl] invalidate_user_acl_snapshots failed", exc_info=True)
 
@@ -325,11 +378,13 @@ async def prime_acl_snapshot(user_info: dict[str, Any] | None) -> dict[str, Any]
     if user_id is None:
         return {"spaces": {}}
     version = await current_acl_version()
+    user_version = await current_user_acl_version(user_id)
     async with AsyncSessionLocal() as session:
         snapshot = await load_acl_snapshot(session, user_info)
     if user_info is not None:
         user_info["fs_acl"] = snapshot
         user_info["_fs_acl_version"] = version
+        user_info["_fs_acl_user_version"] = user_version
         user_info["_fs_acl_loaded_at"] = time.monotonic()
     return snapshot
 
@@ -347,11 +402,27 @@ async def refresh_acl_snapshot_if_stale(
         return {"spaces": {}}
     existing = user_info.get("fs_acl")
     has_snapshot = isinstance(existing, dict) and "spaces" in existing
+    # 外部注入的快照（既没有版本号、也没有加载时间戳）：无法判定新鲜度，
+    # 贸然回源重算会把调用方刻意注入的授权视图覆盖成 DB 现状（离线评估、单测、
+    # 以及上层已经判定过权限的调用链）。真实链路里 `prime_acl_snapshot` 一定会写
+    # 三者中的至少一个，因此不会落进这个分支。
+    if (
+        has_snapshot
+        and user_info.get("_fs_acl_version") is None
+        and user_info.get("_fs_acl_user_version") is None
+        and not isinstance(user_info.get("_fs_acl_loaded_at"), (int, float))
+    ):
+        return existing
     try:
         latest_version = await current_acl_version()
     except Exception:
         latest_version = None
+    try:
+        latest_user_version = await current_user_acl_version(user_id)
+    except Exception:
+        latest_user_version = None
     loaded_version = user_info.get("_fs_acl_version")
+    loaded_user_version = user_info.get("_fs_acl_user_version")
     loaded_at = user_info.get("_fs_acl_loaded_at")
     age_expired = (
         not isinstance(loaded_at, (int, float))
@@ -361,6 +432,10 @@ async def refresh_acl_snapshot_if_stale(
         latest_version is not None
         and loaded_version is not None
         and int(latest_version) != int(loaded_version)
+    ) or (
+        latest_user_version is not None
+        and loaded_user_version is not None
+        and int(latest_user_version) != int(loaded_user_version)
     )
     if has_snapshot and not version_changed and not age_expired:
         return existing
@@ -371,15 +446,31 @@ async def hydrate_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | Non
     """请求内用：已有就复用，没有就算一次并**原地写回** user_info。
 
     原地写回是关键——FastAPI 会把同一个 `user_info` dict 传给路由级依赖和端点，
-    `fs_access` 的同步判定读的就是这份 dict。
+    `fs_access` 的同步判定读的就是这份 dict。同步写入版本号与加载时间戳，
+    确保后续长会话中 `refresh_acl_snapshot_if_stale` 能够感知撤权而不误判为外部注入。
     """
     if user_info is None:
         return {"spaces": {}}
     existing = user_info.get("fs_acl")
     if isinstance(existing, dict) and "spaces" in existing:
         return existing
+    user_id = _user_id_of(user_info)
+    version = None
+    user_version = None
+    if user_id is not None:
+        try:
+            version = await current_acl_version()
+        except Exception:
+            version = None
+        try:
+            user_version = await current_user_acl_version(user_id)
+        except Exception:
+            user_version = None
     snapshot = await load_acl_snapshot(db, user_info)
     user_info["fs_acl"] = snapshot
+    user_info["_fs_acl_version"] = version
+    user_info["_fs_acl_user_version"] = user_version
+    user_info["_fs_acl_loaded_at"] = time.monotonic()
     return snapshot
 
 

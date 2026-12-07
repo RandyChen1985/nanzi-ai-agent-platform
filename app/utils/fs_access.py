@@ -24,17 +24,57 @@ UPLOAD_NAME_ALLOCATION_ATTEMPTS = 100
 
 
 def sanitize_upload_storage_name(filename: str | None) -> str:
-    """清理路径分隔符与控制字符，保留可读原名；清洗后为空则回落 upload。"""
+    """清理路径分隔符与控制字符，保留可读原名；清洗后为空或点目录名则回落 upload。"""
     raw_name = str(filename or "").replace("/", "_").replace("\\", "_")
     clean_name = re.sub(r"[\x00-\x1f\x7f]", "_", raw_name).strip()
-    return clean_name or "upload"
+    if not clean_name or clean_name in {".", ".."}:
+        return "upload"
+    return clean_name
+
+
+MAX_FILENAME_UTF8_BYTES = 255
+
+
+def _truncate_utf8_prefix(text: str, max_bytes: int) -> str:
+    """按 UTF-8 字节上限安全截断字符串，绝不截断多字节字符中间。"""
+    if max_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def truncate_filename_utf8(
+    filename: str,
+    *,
+    prefix: str = "",
+    suffix: str = "",
+    max_bytes: int = MAX_FILENAME_UTF8_BYTES,
+) -> str:
+    """拼接 ``prefix + stem + suffix + ext`` 并确保总 UTF-8 字节数不超过 ``max_bytes``。
+
+    Linux EXT4/XFS/overlayfs 单段文件名硬上限为 255 字节：当原文件名本身已接近 255 字节，
+    重名上传追加 ``_xxxx``、移入回收站追加 ``<ts>_<hex>_`` 或回收站恢复追加 ``_restoredN``
+    都会超过 255 字节触发 ``ENAMETOOLONG``（500），造成合法文件“建得出、删不掉”。
+    """
+    stem, extension = os.path.splitext(filename)
+    overhead = len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
+    ext_bytes = len(extension.encode("utf-8"))
+    # 若扩展名自身异常过长导致留不下 stem，退化为整体按单串截断
+    if overhead + ext_bytes >= max_bytes:
+        keep = max(1, max_bytes - overhead)
+        return f"{prefix}{_truncate_utf8_prefix(filename, keep)}{suffix}"
+    max_stem_bytes = max(1, max_bytes - overhead - ext_bytes)
+    safe_stem = _truncate_utf8_prefix(stem, max_stem_bytes) or "f"
+    return f"{prefix}{safe_stem}{suffix}{extension}"
 
 
 def build_upload_storage_name(filename: str | None, suffix: str | None = None) -> str:
     """保留可读原名，仅清理路径/控制字符，并追加短唯一后缀（重名时才用）。"""
-    stem, extension = os.path.splitext(sanitize_upload_storage_name(filename))
+    clean_name = sanitize_upload_storage_name(filename)
     short_suffix = (suffix or uuid.uuid4().hex[:4]).strip()
-    return f"{stem}_{short_suffix}{extension}"
+    return truncate_filename_utf8(clean_name, suffix=f"_{short_suffix}")
 
 
 def _create_upload_file(directory: str, storage_name: str) -> tuple[str, BinaryIO] | None:
@@ -54,12 +94,14 @@ def open_upload_storage_file(directory: str, filename: str | None) -> tuple[str,
     自己上传的名字，AI 侧拿到的路径也是可读真名；只有确实冲突时才回退到
     ``原名_xxxx.ext``，并由 ``"xb"`` 的排他创建保证已有文件永不被覆盖。
     """
-    created = _create_upload_file(directory, sanitize_upload_storage_name(filename))
+    initial_name = truncate_filename_utf8(sanitize_upload_storage_name(filename))
+    created = _create_upload_file(directory, initial_name)
     if created is not None:
         return created
 
     for _ in range(UPLOAD_NAME_ALLOCATION_ATTEMPTS):
-        created = _create_upload_file(directory, build_upload_storage_name(filename))
+        # 基于已截断的 initial_name 派生重名后缀，保证与首次尝试共享同一扩展名语义
+        created = _create_upload_file(directory, build_upload_storage_name(initial_name))
         if created is not None:
             return created
     raise FileExistsError("无法为上传文件分配唯一存储名")
@@ -462,8 +504,15 @@ def normalize_fs_path(path: str, base: str | None = None) -> str | None:
         return os.path.normpath(candidate)
 
     if not os.path.isabs(raw_path):
+        slash_rel = raw_path.replace("\\", "/")
+        parts = slash_rel.split("/")
+        if any(part == ".." for part in parts):
+            return None
+        trimmed = slash_rel[2:] if slash_rel.startswith("./") else slash_rel
+        if not trimmed or trimmed.startswith("/"):
+            return None
         joined = os.path.normpath(
-            os.path.realpath(os.path.join(real_skills_root, raw_path.lstrip("./")))
+            os.path.realpath(os.path.join(real_skills_root, trimmed))
         )
         if joined == real_skills_root or joined.startswith(real_skills_root + os.sep):
             return joined
@@ -772,16 +821,38 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
     under_base = normalize_under_base(path, data_base)
     if is_public_runtime_help_path(path):
         return True
-    if VERSIONS_DIR_SEGMENT in str(path or "").casefold():
+    normalized = normalize_fs_path(path)
+    # `.versions` 校验必须同时检查解引用后的真实路径（normalized）：
+    # 若仅对未解引用的原始 path 做字符串预筛，工作区内指向 `.versions` 的软链可绕过禁访。
+    if (
+        VERSIONS_DIR_SEGMENT in str(path or "").casefold()
+        or (normalized and VERSIONS_DIR_SEGMENT in normalized.casefold())
+    ):
         from app.utils.fs_versions import is_versions_path
 
-        if is_versions_path(path):
+        if is_versions_path(path) or (normalized and is_versions_path(normalized)):
             return False
     if is_fs_admin(user_info):
-        if under_base:
+        # `normalized` 是**已解引用**的真实路径，`data_base` 可能仍是逻辑路径
+        # （部署把 data 软链到别的盘、测试 monkeypatch 成别名路径）。两侧必须同口径比较，
+        # 否则软链部署下管理员访问 data 内任意目录都会被判「安全越权」。
+        data_root = canonical_fs_path(data_base)
+        public_roots = [canonical_fs_path(r) for r in get_public_access_roots(data_base)]
+        if normalized and (
+            _is_path_within_root(normalized, data_base)
+            or _is_path_within_root(normalized, data_root)
+            or any(_is_path_within_root(normalized, root) for root in public_roots)
+        ):
             return True
-        normalized = normalize_fs_path(path)
-        return bool(normalized)
+        # 仅当逻辑路径位于平台只读公共目录（如运维挂的 data/docs/platform 软链）时才允许解引用越出 data_base；
+        # 严禁放行 agent_workspaces/ 或 team/ 下指向宿主机外部路径的符号链接。
+        if under_base:
+            prefixes = get_public_path_prefixes(data_base)
+            for candidate in (under_base, canonical_fs_path(under_base)):
+                for root in prefixes:
+                    if candidate == root or candidate.startswith(root + os.sep):
+                        return True
+        return False
 
     # 0. 被禁公共技能：技能根整体是公共可读根，白名单会直接放行被禁技能的正文文件，
     #    所以这一步必须发生在白名单之前（管理员已在上面返回，不受影响）。
@@ -794,7 +865,6 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
         return is_team_path_allowed(path, user_info)
 
     # 1. 检查物理规范化路径
-    normalized = normalize_fs_path(path)
     if normalized:
         for root in get_allowed_fs_roots(user_info):
             if normalized == root or normalized.startswith(root + os.sep):
@@ -816,8 +886,8 @@ def is_path_allowed(path: str, user_info: dict[str, Any] | None) -> bool:
 
 
 def assert_path_allowed(path: str, user_info: dict[str, Any] | None) -> str:
+    data_base = get_data_base_dir()
     if not is_path_allowed(path, user_info):
-        data_base = get_data_base_dir()
         if not normalize_under_base(path, data_base) and not normalize_fs_path(path):
             raise HTTPException(
                 status_code=403,
@@ -828,12 +898,25 @@ def assert_path_allowed(path: str, user_info: dict[str, Any] | None) -> str:
             detail="安全越权拦截：无权访问其他用户的私有目录或非授权路径。",
         )
     normalized = normalize_fs_path(path)
+    data_root = canonical_fs_path(data_base)
+    admin_within_scope = bool(
+        normalized
+        and is_fs_admin(user_info)
+        and (
+            _is_path_within_root(normalized, data_base)
+            or _is_path_within_root(normalized, data_root)
+            or any(
+                _is_path_within_root(normalized, canonical_fs_path(r))
+                for r in get_public_access_roots(data_base)
+            )
+        )
+    )
     if normalized and (
-        is_fs_admin(user_info)
+        admin_within_scope
         or any(normalized == r or normalized.startswith(r + os.sep) for r in get_allowed_fs_roots(user_info))
     ):
         return normalized
-    under_base = normalize_under_base(path, get_data_base_dir())
+    under_base = normalize_under_base(path, data_base)
     if under_base:
         return under_base
     return normalized or path
@@ -862,8 +945,12 @@ def is_path_writable(path: str, user_info: dict[str, Any] | None) -> bool:
         if is_versions_path(normalized):
             return False
     if is_fs_admin(user_info):
-        data_base = os.path.normpath(get_data_base_dir())
-        return normalized == data_base or normalized.startswith(data_base + os.sep)
+        # 与 `is_path_allowed` 同口径：logic 路径与 realpath 两套都认，
+        # 否则 data 根是软链时管理员连自己刚通过 `is_path_allowed` 的目录都会被判只读。
+        data_base = get_data_base_dir()
+        return _is_path_within_root(normalized, data_base) or _is_path_within_root(
+            normalized, canonical_fs_path(data_base)
+        )
     # 团队空间：按快照有效权限判定（同一 slug 下深层 read 可收窄根上的 write）。
     if is_team_fs_path(path):
         return is_team_path_writable(path, user_info)
@@ -905,12 +992,25 @@ def resolve_parent_path(current_path: str, user_info: dict[str, Any] | None) -> 
     data_base = get_data_base_dir()
     normalized = assert_path_allowed(current_path, user_info)
     if is_fs_admin(user_info):
-        if normalized == data_base:
+        data_root = canonical_fs_path(data_base)
+        if normalized == data_base or normalized == data_root:
+            return None
+        public_roots = [canonical_fs_path(r) for r in get_public_access_roots(data_base)]
+        if normalized in public_roots and not (
+            _is_path_within_root(normalized, data_base)
+            or _is_path_within_root(normalized, data_root)
+        ):
             return None
         parent = os.path.dirname(normalized)
-        if parent == normalized or not parent.startswith(data_base):
+        if parent == normalized:
             return None
-        return parent
+        if (
+            _is_path_within_root(parent, data_base)
+            or _is_path_within_root(parent, data_root)
+            or any(_is_path_within_root(parent, root) for root in public_roots)
+        ):
+            return parent
+        return None
 
     allowed_roots = get_allowed_fs_roots(user_info)
     if normalized in allowed_roots:

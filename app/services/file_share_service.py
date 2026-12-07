@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import mimetypes
 import os
+import re
 import secrets
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -151,6 +152,24 @@ def split_workspace_path(rel_from_root: str) -> Tuple[str, str]:
     if not tail:
         raise FileShareTargetError("路径必须位于用户目录内")
     return head, tail
+
+
+#: 工作区目录名形如 `user_name__user_id`：**第二段必须是数字**。
+#
+# 历史写法是 `^(?:.+__.+|\d+)$`，两个分支都会误判：`design__v2`（第二段不是 id）
+# 与 `2025`（普通年份目录）都被当成「别人的工作区」，于是 `2024/report.pdf`、
+# `design__v2/a.md` 这类**自己的**相对路径直接 400「只能分享本人工作区」
+# （review P1 复核）。
+#
+# 纯数字分支直接去掉：它无法与年份/编号目录区分，而安全并不依赖它 ——
+# 首段真是别人的纯 id 工作区时，后面 `assert_share_path_belongs_to_owner(…)`
+# 仍会拒绝（首段 != 本人 key），只是文案从「只能分享本人工作区」变成「文件不存在」。
+_WORKSPACE_KEY_LIKE_RE = re.compile(r"^.+__\d+$")
+
+
+def _looks_like_workspace_key(segment: str) -> bool:
+    """判断某段目录名**形态上**是不是工作区目录名（不做任何文件系统探测）。"""
+    return bool(_WORKSPACE_KEY_LIKE_RE.match(str(segment or "")))
 
 
 def assert_share_path_belongs_to_owner(workspace_key: str, owner_key: str) -> None:
@@ -378,7 +397,7 @@ async def create_share(
     # 本人工作区目录名：两种路径形态都要用它做归属校验，所以先算出来
     resolved_id, resolved_name = extract_workspace_identity(
         user_id=user_id,
-        user_name=str((user_info or {}).get("username") or "") or None,
+        user_name=str((user_info or {}).get("username") or (user_info or {}).get("user_name") or "") or None,
         user_info=user_info,
     )
     owner_key = resolve_workspace_user_key(
@@ -409,8 +428,13 @@ async def create_share(
             rel_from_root = f"{owner_key}/{rel_from_root}"
         else:
             first_seg = rel_from_root.split("/")[0]
-            user_root_prefixed = os.path.join(workspace_root, first_seg)
-            if first_seg != owner_key and not os.path.isdir(user_root_prefixed):
+            if first_seg != owner_key:
+                # 首段形如别人的 workspace_key（`name__id` 或纯 id）时直接拒绝：
+                # 过去用 `os.path.isdir()` 判断「是不是某个用户目录」，等于把
+                # 「这个 key 是否存在」开放给任何登录用户枚举（review P3#2）。
+                # 改成纯形态判断，既不碰文件系统，也给得出可行动的文案。
+                if _looks_like_workspace_key(first_seg):
+                    raise FileShareTargetError("只能分享本人工作区内的文件")
                 rel_from_root = f"{owner_key}/{rel_from_root}"
 
     workspace_key, rel_path = split_workspace_path(rel_from_root)
@@ -433,6 +457,10 @@ async def create_share(
 
     file_name = os.path.basename(abs_path)[:FILE_NAME_MAX_LENGTH]
     file_ext = os.path.splitext(file_name)[1].lower()
+    # 列宽 VARCHAR(32)：超长扩展名（如 `.verylong...`）落库会直接 500。
+    # 这类文件本来也进不了预览分类，按「没有扩展名」处理即可。
+    if len(file_ext) > 32:
+        file_ext = ""
 
     mode = "public" if str(access_mode or "").strip().lower() == "public" else "secret"
     plaintext_secret: Optional[str] = None
@@ -444,7 +472,7 @@ async def create_share(
     row = FileShare(
         share_id=generate_share_id(),
         owner_user_id=user_id,
-        owner_username=str((user_info or {}).get("username") or "") or None,
+        owner_username=str((user_info or {}).get("username") or (user_info or {}).get("user_name") or "") or None,
         workspace_key=workspace_key,
         rel_path=rel_path,
         file_name=file_name,
@@ -484,10 +512,31 @@ async def list_shares(
 
 
 async def get_share(db: AsyncSession, share_id: str) -> Optional[FileShare]:
-    """按 share_id 取记录；不存在返回 None。"""
-    return (
-        await db.execute(select(FileShare).where(FileShare.share_id == str(share_id)))
+    """按 share_id 取记录；不存在返回 None。
+
+    **取到后必须逐字符比对**：MySQL 默认 collation 大小写不敏感，`WHERE share_id = 'AbC'`
+    会命中 `abc` 那一行——错误大小写也能打开别人的分享，而解锁限流 key 按请求串计数，
+    轮换大小写即可绕过密码防爆破（review C7；数据库侧另有 V229 迁移）。
+    """
+    wanted = str(share_id or "")
+    if not wanted:
+        return None
+    row = (
+        await db.execute(select(FileShare).where(FileShare.share_id == wanted))
     ).scalars().first()
+    if row is None or str(row.share_id) != wanted:
+        return None
+    return row
+
+
+async def _require_reachable(db: AsyncSession, share_id: str) -> FileShare:
+    """访客通路的统一闸门：存在 + 未作废/未过期 + 分享人账号仍启用（review H9）。"""
+    row = await get_share(db, share_id)
+    if row is None or not conv_share.is_share_reachable(row):
+        raise FileShareNotFoundError(share_id)
+    if not await conv_share.is_owner_active(db, row.owner_user_id):
+        raise FileShareNotFoundError(share_id)
+    return row
 
 
 async def revoke_share(db: AsyncSession, *, user_id: str, share_id: str) -> bool:
@@ -510,9 +559,7 @@ async def publish_public_meta(
     viewer_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """访客页首屏：文件名、大小、有效期；**不含磁盘路径**，因此不计数。"""
-    row = await get_share(db, share_id)
-    if row is None or not conv_share.is_share_reachable(row):
-        raise FileShareNotFoundError(share_id)
+    row = await _require_reachable(db, share_id)
     meta = build_download_meta(row)
     meta["is_owner"] = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
     return meta
@@ -522,21 +569,21 @@ async def unlock_share(
     db: AsyncSession, *, share_id: str, secret: str, client_ip: str
 ) -> Tuple[str, int]:
     """校验访问密码并签发短期令牌：返回 ``(token, expires_in_seconds)``。"""
-    row = await get_share(db, share_id)
-    if row is None or not conv_share.is_share_reachable(row):
-        raise FileShareNotFoundError(share_id)
+    row = await _require_reachable(db, share_id)
     if row.access_mode != "secret":
         raise ValueError("public share does not need unlocking")
 
+    # 限流 key 一律用**库里的** share_id：用请求串会让大小写轮换自动换桶（review C7）。
+    canonical_id = str(row.share_id)
     try:
-        await conv_share.assert_unlock_allowed(share_id, client_ip)
+        await conv_share.assert_unlock_allowed(canonical_id, client_ip)
     except conv_share.ShareRateLimitedError as exc:
         raise FileShareRateLimitedError(str(exc)) from exc
     if not conv_share.verify_secret(row.secret_cipher or "", secret):
-        await conv_share.register_unlock_failure(share_id, client_ip)
+        await conv_share.register_unlock_failure(canonical_id, client_ip)
         raise FileShareAccessDeniedError("invalid secret")
 
-    await conv_share.clear_unlock_failures(share_id, client_ip)
+    await conv_share.clear_unlock_failures(canonical_id, client_ip)
     return conv_share.issue_access_token(row.share_id, row.expires_at, scope="file")
 
 
@@ -552,9 +599,7 @@ async def _authorize(
     抽出来是为了不让「下载校验严、预览校验松」这种差一处的漏洞出现：
     只要有一条路漏了令牌检查，设了密码的分享就等于没设。
     """
-    row = await get_share(db, share_id)
-    if row is None or not conv_share.is_share_reachable(row):
-        raise FileShareNotFoundError(share_id)
+    row = await _require_reachable(db, share_id)
 
     is_owner = bool(viewer_user_id) and str(viewer_user_id) == str(row.owner_user_id)
     if row.access_mode == "secret" and not is_owner:

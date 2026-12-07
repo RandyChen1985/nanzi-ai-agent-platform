@@ -1630,6 +1630,15 @@
         :sandbox-workspace-error="sandboxWorkspaceError"
         :sandbox-backend="sandboxBackend"
         :sandbox-idle-minutes="contextUsage?.sandbox_idle_minutes ?? null"
+        :sandbox-idle-seconds="sandboxIdleSeconds"
+        :sandbox-idle-seconds-left="sandboxIdleSecondsLeft"
+        :sandbox-effective-idle-seconds="sandboxEffectiveIdleSeconds"
+        :sandbox-idle-multiplier="sandboxIdleMultiplier"
+        :sandbox-idle-refcount="sandboxIdleRefcount"
+        :sandbox-busy="sandboxBusy"
+        :sandbox-idle-known="sandboxIdleKnown"
+        :sandbox-last-used-at="sandboxLastUsedAt"
+        :sandbox-touching="sandboxTouching"
         :sandbox-refreshing="sandboxWorkspaceRefreshing"
         :enable-grounding="config.enableGrounding"
         :show-generating-animation="config.showGeneratingAnimation"
@@ -1638,6 +1647,7 @@
         @refresh-sandbox-workspace="refreshSandboxWorkspaceStatus"
         @stop-sandbox-workspace="handleStopSandboxWorkspaceRequest"
         @restart-sandbox-workspace="restartSandboxWorkspace"
+        @keep-sandbox-alive="keepSandboxAlive"
         :my-sandbox-count="mySandboxCount"
         @refresh-my-sandboxes="refreshMySandboxCount"
         @open-my-sandboxes="showMySandboxes = true"
@@ -1804,6 +1814,7 @@
       :dock-side="canvasFromWorkspace ? 'left' : 'right'"
       :adjacent-dock-width="canvasFromWorkspace && showWorkspaceDrawer && workspacePinned ? workspaceDrawerWidthReactive : 0"
       :conversation-id="conversationId"
+      :user-workspace-root="userWorkspaceRoot"
       @close="closeCanvas"
       @analyze-diff="handleAnalyzeDiff"
       @analyze-output="handleAnalyzeCodeOutput"
@@ -1852,6 +1863,7 @@
       :session-started="messages.length > 0"
       @select="handleSelectLocalFs"
       @preview="handleWorkspaceFilePreview"
+      @workspace-root-change="handleWorkspaceRootChange"
     />
 
     <MyArtifactsDrawer
@@ -2615,6 +2627,8 @@
       :environment-error="browserEnvironmentError"
       :auth-token="config.token"
       :approval-mode="browserApprovalMode"
+      :idle-snapshot="browserIdleSnapshot"
+      :idle-captured-at="browserIdleCapturedAt"
       v-model:pinned="browserPinned"
       v-model:panel-width="browserPanelWidthReactive"
       @close="closeBrowserPanel"
@@ -2622,6 +2636,8 @@
       @retry="openBrowserPanel"
       @update:approval-mode="updateBrowserApprovalMode"
       @ask-ai-crop="handleBrowserCropAskAi"
+      @keep-active="keepBrowserActive"
+      @refresh-idle="refreshBrowserIdle"
     />
     <WebPreviewPanel
       :visible="webPreviewVisible"
@@ -4853,6 +4869,96 @@ const config = reactive({
 type BrowserApprovalMode = "guarded" | "autopilot";
 const browserPanelVisible = ref(false);
 const browserSessionId = ref<string | null>(null);
+/**
+ * 浏览器会话空闲快照（与沙箱那套同名字段，复用 utils/sandboxIdle 的文案）。
+ *
+ * 面板只负责展示：倒计时由面板按「快照 + 抓取时刻」本地推进，这里负责在打开、
+ * 续期、以及面板可见期间定时回源校准。
+ */
+const browserIdleSnapshot = ref<Record<string, unknown> | null>(null);
+const browserIdleCapturedAt = ref(0);
+let browserIdleRefreshTimer: ReturnType<typeof setInterval> | null = null;
+
+const applyBrowserIdleSnapshot = (data: unknown) => {
+  if (!data || typeof data !== 'object') return;
+  const payload = data as Record<string, unknown>;
+  const known = typeof payload.idle_seconds === 'number' || typeof payload.idle_seconds_left === 'number';
+  browserIdleSnapshot.value = known ? payload : null;
+  browserIdleCapturedAt.value = Date.now();
+};
+
+const refreshBrowserIdle = async () => {
+  const sessionId = browserSessionId.value;
+  if (!sessionId || !hasValidAuthCredentials()) return;
+  try {
+    const response = await axios.get(
+      `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}`,
+      { headers: embedAuthHeaders() },
+    );
+    applyBrowserIdleSnapshot(response.data);
+  } catch (error: any) {
+    // 空闲计时拿不到不影响使用：面板退回「已连接，可人工接管」并可点重试。
+    // 但仍要留痕——此处一度静默，导致「有时有倒计时、有时没有」没法定位。
+    console.debug?.('[browser] 空闲计时拉取失败', error?.response?.status ?? error);
+  }
+};
+
+/** 「保持活跃」：只刷新服务端空闲计时，不执行任何页面动作 */
+const keepBrowserActive = async () => {
+  const sessionId = browserSessionId.value;
+  if (!sessionId) return;
+  try {
+    const response = await axios.post(
+      `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}/touch`,
+      {},
+      { headers: embedAuthHeaders() },
+    );
+    applyBrowserIdleSnapshot(response.data);
+    showToast('已保持活跃：空闲计时重新开始', 'success');
+  } catch (error: any) {
+    const detail = error?.response?.data?.detail;
+    showToast(
+      typeof detail === 'string' ? detail : String(detail?.message || '保持活跃失败，请稍后再试'),
+      'error',
+    );
+  }
+};
+
+const BROWSER_IDLE_REFRESH_INTERVAL_MS = 60_000;
+
+/**
+ * 面板可见期间每 60 秒回源校准一次空闲快照。
+ *
+ * 为什么需要：倒计时靠本地时钟推进，用户挂着面板半小时会和真实值漂移；而「会话到底被
+ * 回收了没有」也只有回源才知道（清理是服务端 60 秒一轮的巡检）。
+ */
+// 同时盯 visible 与 sessionId：AI 调 browser_open 自动弹面板时，面板先可见、会话 id 后到，
+// 只盯 visible 会漏掉这一路（用户表现为「有时有倒计时、有时没有」）。
+watch(
+  () => [browserPanelVisible.value, browserSessionId.value] as const,
+  ([visible, sessionId]) => {
+    if (browserIdleRefreshTimer) {
+      clearInterval(browserIdleRefreshTimer);
+      browserIdleRefreshTimer = null;
+    }
+    if (!visible || !sessionId) {
+      browserIdleSnapshot.value = null;
+      return;
+    }
+    void refreshBrowserIdle();
+    browserIdleRefreshTimer = setInterval(() => {
+      void refreshBrowserIdle();
+    }, BROWSER_IDLE_REFRESH_INTERVAL_MS);
+  },
+);
+
+onUnmounted(() => {
+  if (browserIdleRefreshTimer) {
+    clearInterval(browserIdleRefreshTimer);
+    browserIdleRefreshTimer = null;
+  }
+});
+
 const browserViewerToken = ref<string | null>(null);
 const browserApprovalMode = ref<BrowserApprovalMode>("autopilot");
 const browserPinned = ref(true);
@@ -4889,6 +4995,7 @@ const attachBrowserSession = async (
     browserApprovalMode.value = approvalMode === "guarded" ? "guarded" : "autopilot";
     browserPinned.value = true;
     browserPanelVisible.value = true;
+    void refreshBrowserIdle();
     return true;
   } catch (error: any) {
     if (openingGeneration !== undefined && openingGeneration !== browserOpenGeneration) return false;
@@ -4918,6 +5025,7 @@ const openBrowserPanel = async () => {
   if (browserPanelOpening.value) return;
   if (browserSessionId.value && browserViewerToken.value) {
     browserPanelVisible.value = true;
+    void refreshBrowserIdle();
     return;
   }
   if (!hasValidAuthCredentials()) {
@@ -5020,6 +5128,8 @@ const closeBrowserSession = async (destroyProfile: boolean = false) => {
     browserPanelVisible.value = false;
     browserSessionId.value = null;
     browserViewerToken.value = null;
+    browserIdleSnapshot.value = null;
+    browserIdleCapturedAt.value = 0;
     if (destroyProfile) {
       showToast("浏览器会话已结束，重置登录与本地缓存成功", "success");
     } else {
@@ -7515,6 +7625,16 @@ const {
   sandboxWorkspaceInstanceId,
   sandboxWorkspaceStartedAt,
   sandboxWorkspaceUptimeSeconds,
+  sandboxIdleSeconds,
+  sandboxIdleSecondsLeft,
+  sandboxEffectiveIdleSeconds,
+  sandboxIdleMultiplier,
+  sandboxIdleRefcount,
+  sandboxBusy,
+  sandboxIdleKnown,
+  sandboxLastUsedAt,
+  sandboxTouching,
+  keepSandboxAlive,
   sandboxWarmHintVisible,
   sandboxWarmHintTitle,
   sandboxWarmHintSubtitle,
@@ -9306,6 +9426,35 @@ const {
   isMobile: () => isMobile.value,
 });
 onUnmounted(() => revokeActiveBlobUrl());
+
+const userWorkspaceRoot = ref<string>("");
+const handleWorkspaceRootChange = (root: string) => {
+  if (root) userWorkspaceRoot.value = root;
+};
+let userWorkspaceRootLoading = false;
+const ensureUserWorkspaceRoot = async () => {
+  if (userWorkspaceRoot.value || userWorkspaceRootLoading) return;
+  userWorkspaceRootLoading = true;
+  try {
+    const res = await axios.get("/api/v1/chat/fs/list");
+    const root = res.data?.data?.user_workspace_root;
+    if (typeof root === "string" && root) {
+      userWorkspaceRoot.value = root;
+    }
+  } catch {
+    /* 静默失败，不影响画布预览 */
+  } finally {
+    userWorkspaceRootLoading = false;
+  }
+};
+watch(
+  () => canvasVisible.value && Boolean(canvasData.value?.sourcePath),
+  (needRoot) => {
+    if (needRoot && !userWorkspaceRoot.value) {
+      void ensureUserWorkspaceRoot();
+    }
+  },
+);
 
 // Long-Term Memory States
 const activeLtmPreference = ref<any>(null);

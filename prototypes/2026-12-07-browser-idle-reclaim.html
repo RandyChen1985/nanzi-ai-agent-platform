@@ -1,0 +1,1096 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>服务端浏览器 · 空闲会话回收（清理已实现但没人调用）</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --muted: #f3f4f6;
+    --subtle: #f9fafb;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --primary: #1677ff;
+    --primary-dark: #0958d9;
+    --primary-soft: rgba(22, 119, 255, .08);
+    --primary-border: rgba(22, 119, 255, .28);
+    --amber: #b45309;
+    --amber-bg: #fffbeb;
+    --amber-border: #fde68a;
+    --emerald: #047857;
+    --emerald-bg: #ecfdf5;
+    --emerald-border: #a7f3d0;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .06);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, .08);
+    --shadow-lg: 0 20px 48px rgba(15, 23, 42, .18);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 22px 24px 90px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; margin: 0; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  .check { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-top: 12px; }
+  .card-red { background: var(--danger-bg); border: 1px solid var(--danger-border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: #7f1d1d; }
+  .card-red > b:first-child { display: block; margin-bottom: 3px; }
+  .card-red .path { margin-top: 5px; font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #991b1b; opacity: .85; }
+  .card-ok { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); }
+  .card-ok > b:first-child { display: block; margin-bottom: 3px; color: var(--text); }
+
+  .num-table { margin-top: 14px; border-collapse: collapse; font-size: 12.5px; width: 100%; }
+  .num-table th, .num-table td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .num-table th { background: var(--subtle); color: var(--text-3); font-weight: 700; font-size: 11.5px; }
+  .num-table td b { color: var(--danger); }
+
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; font-family: inherit; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  .simbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 14px; }
+  .simbar .lbl { font-size: 11.5px; color: var(--text-3); margin-right: 2px; }
+  .sim { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .sim.on { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary-dark); }
+
+  .devices { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+  .device { flex: 0 0 auto; }
+  .device .cap { margin-top: 8px; font-size: 12px; color: var(--text-3); max-width: 430px; }
+  .device .cap b { color: var(--text-2); }
+
+  /* ---------------- 服务端浏览器面板（复刻 BrowserPanel） ---------------- */
+  .panel {
+    width: 430px; height: 556px; border-radius: 14px; border: 1px solid var(--border);
+    background: #fff; box-shadow: var(--shadow-md); overflow: hidden; display: flex; flex-direction: column;
+    position: relative;
+  }
+  .ph { display: flex; height: 48px; flex: 0 0 48px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding: 0 12px; }
+  .ph .l { display: flex; min-width: 0; align-items: center; gap: 8px; }
+  .ph .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 14px; flex: 0 0 auto; }
+  .ph .t { font-size: 12px; font-weight: 700; color: #1f2937; }
+  .ph .st { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--text-3); margin-top: 1px; }
+  .ph .st .dot { width: 5px; height: 5px; border-radius: 50%; background: #10b981; }
+  .ph .st .dot.warn { background: #f59e0b; }
+  .ph .act { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .ph .pill { border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-size: 10px; font-weight: 700; color: var(--text-2); background: #fff; }
+  .ph .pill.amber { border-color: var(--amber-border); background: var(--amber-bg); color: #92400e; }
+  .ph .icon { width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text-3); }
+  .ph .sessions { border: 1px solid var(--primary-border); background: var(--primary-soft); color: var(--primary-dark); border-radius: 999px; padding: 1px 8px; font-size: 10px; font-weight: 700; cursor: pointer; font-family: inherit; }
+
+  /* 空闲计时条（方案 B 起新增，挂在 header 下沿） */
+  .idle-strip { flex: 0 0 auto; border-bottom: 1px solid var(--border); background: #fbfcfe; padding: 5px 12px 6px; }
+  .idle-strip .l1 { display: flex; align-items: center; justify-content: space-between; font-size: 9.5px; color: var(--text-3); }
+  .idle-strip .l1 .left { display: inline-flex; align-items: center; gap: 4px; }
+  .idle-strip .l1 b { color: var(--text-2); font-weight: 700; }
+  .idle-strip .track { margin-top: 4px; height: 4px; border-radius: 999px; background: #eef2f7; overflow: hidden; }
+  .idle-strip .track i { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--primary); transition: width .6s linear, background .3s; }
+  .idle-strip .track i.warn { background: #f59e0b; }
+  .idle-strip .track i.crit { background: #ef4444; }
+  .idle-strip .l2 { margin-top: 3px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 9.5px; }
+  .idle-strip .l2 .t { color: var(--text-2); font-weight: 700; }
+  .idle-strip .l2 .t.warn { color: var(--amber); }
+  .idle-strip .l2 .t.crit { color: var(--danger); }
+  .idle-strip .l2 .t.busy { color: var(--primary-dark); }
+  .idle-strip .l2 .keep { border: 1px solid var(--primary-border); background: #fff; color: var(--primary-dark); border-radius: 6px; padding: 1px 7px; font-size: 9px; font-weight: 700; cursor: pointer; font-family: inherit; flex: 0 0 auto; }
+  .idle-strip .l2 .keep:hover { background: var(--primary-soft); }
+
+  .tabsbar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); background: #f1f5f9; padding: 6px 8px 0; }
+  .tabsbar .tb { max-width: 150px; display: flex; align-items: center; gap: 5px; border-radius: 7px 7px 0 0; padding: 4px 8px; font-size: 10.5px; color: var(--text-2); background: #fff; border: 1px solid var(--border); border-bottom: 0; }
+  .tabsbar .tb.on { font-weight: 700; color: var(--text); }
+  .tabsbar .tb.off { background: transparent; border-color: transparent; color: var(--text-3); }
+
+  .addr { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); padding: 6px 10px; }
+  .addr .bar { flex: 1 1 auto; min-width: 0; border: 1px solid var(--border); border-radius: 999px; background: var(--subtle); padding: 3px 10px; font-size: 10px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .addr .go { width: 20px; height: 20px; border-radius: 6px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 10px; color: var(--text-3); flex: 0 0 auto; }
+
+  .viewport { flex: 1 1 auto; min-height: 0; background: linear-gradient(180deg, #f8fafc, #eef2f7); display: flex; align-items: center; justify-content: center; position: relative; }
+  .viewport .fake { width: 88%; border-radius: 10px; background: #fff; border: 1px solid var(--border); box-shadow: var(--shadow-sm); padding: 10px 12px; }
+  .viewport .fake .h { height: 8px; width: 42%; border-radius: 4px; background: #e5e7eb; }
+  .viewport .fake .r { height: 6px; border-radius: 4px; background: #f1f3f6; margin-top: 7px; }
+  .viewport .hint { position: absolute; left: 10px; top: 8px; font-size: 9px; color: #b6bec9; }
+
+  .pf { flex: 0 0 auto; display: flex; height: 30px; align-items: center; justify-content: space-between; gap: 6px; border-top: 1px solid var(--border); background: #f8fafc; padding: 0 10px; font-size: 9.5px; color: var(--text-3); }
+  .pf .keys { display: flex; gap: 4px; overflow: hidden; }
+  .pf .k { border: 1px solid var(--border); background: #fff; border-radius: 4px; padding: 1px 6px; font-size: 9px; color: var(--text-2); }
+
+  /* 会话总览（方案 C） */
+  .sess-pop { position: absolute; right: 10px; top: 46px; z-index: 30; width: 300px; border-radius: 10px; border: 1px solid var(--border); background: #fff; box-shadow: var(--shadow-lg); overflow: hidden; display: none; }
+  .sess-pop.open { display: block; }
+  .sess-pop .hd { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-bottom: 1px solid var(--muted); font-size: 10.5px; font-weight: 700; }
+  .sess-pop .it { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid #f5f6f8; }
+  .sess-pop .it:last-child { border-bottom: 0; }
+  .sess-pop .it .ic { width: 22px; height: 22px; border-radius: 6px; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 11px; flex: 0 0 auto; }
+  .sess-pop .it .mid { flex: 1 1 auto; min-width: 0; }
+  .sess-pop .it .nm { font-size: 10.5px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 4px; }
+  .sess-pop .it .meta { font-size: 9px; color: var(--text-3); margin-top: 1px; }
+  .sess-pop .it .warn { color: var(--danger); font-weight: 700; }
+  .sess-pop .it .x { font-size: 9px; border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; color: var(--text-2); background: #fff; flex: 0 0 auto; }
+
+
+  /* ---------- 方案 B2：把空闲信息压进 header（高度零增长） ---------- */
+  .ph { position: relative; }
+  .idle-line { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: transparent; overflow: hidden; }
+  .idle-line i { display: block; height: 100%; width: 0%; background: var(--primary); transition: width .6s linear, background .3s; }
+  .idle-line i.warn { background: #f59e0b; }
+  .idle-line i.crit { background: #ef4444; }
+
+  .ph .st2 {
+    display: flex; align-items: center; gap: 5px; margin-top: 1px; padding: 0; border: 0; background: none;
+    font-size: 10px; color: var(--text-3); font-family: inherit; cursor: pointer; text-align: left; max-width: 100%;
+  }
+  .ph .st2:hover { color: var(--primary-dark); }
+  .ph .st2 .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ph .st2 .tx b { color: var(--text-2); font-weight: 700; }
+  .ph .st2.warn .tx b { color: var(--amber); }
+  .ph .st2.crit .tx b { color: var(--danger); }
+  .ph .st2.busy .tx b { color: var(--primary-dark); }
+  .ph .st2 .cv { font-size: 8px; color: #c3cad6; flex: 0 0 auto; }
+
+  /* logo 外圈进度环（B2-b） */
+  .logo.ring { background: conic-gradient(var(--primary) calc(var(--p, 0) * 1%), #e8eef6 0); position: relative; }
+  .logo.ring.warn { background: conic-gradient(#f59e0b calc(var(--p, 0) * 1%), #f3ece0 0); }
+  .logo.ring.crit { background: conic-gradient(#ef4444 calc(var(--p, 0) * 1%), #f6e4e4 0); }
+  .logo.ring::after {
+    content: "⌁"; position: absolute; inset: 3px; border-radius: 5px; background: #fff;
+    display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--primary);
+  }
+  .logo.ring.busy::after { color: var(--primary-dark); }
+
+  /* 右侧倒计时胶囊（B2-c） */
+  .ph .cd-pill {
+    display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--border); background: #fff;
+    border-radius: 999px; padding: 1px 7px; font-size: 9.5px; font-weight: 700; color: var(--text-2);
+    font-family: inherit; cursor: pointer; font-variant-numeric: tabular-nums; flex: 0 0 auto;
+  }
+  .ph .cd-pill.warn { border-color: var(--amber-border); background: var(--amber-bg); color: #92400e; }
+  .ph .cd-pill.crit { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
+  .ph .cd-pill.busy { border-color: var(--primary-border); background: var(--primary-soft); color: var(--primary-dark); }
+
+  /* 点击副行/胶囊弹出的轻量气泡 */
+  .bubble {
+    position: absolute; left: 10px; top: 44px; z-index: 40; width: 236px; border-radius: 10px;
+    border: 1px solid var(--border); background: #fff; box-shadow: var(--shadow-lg); padding: 8px 10px;
+    display: none;
+  }
+  .bubble.open { display: block; }
+  .bubble .r { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 9.5px; color: var(--text-3); padding: 1.5px 0; }
+  .bubble .r b { color: var(--text-2); font-weight: 700; }
+  .bubble .keep {
+    margin-top: 6px; width: 100%; border: 1px solid var(--primary-border); background: var(--primary-soft);
+    color: var(--primary-dark); border-radius: 7px; padding: 3px 0; font-size: 10px; font-weight: 700;
+    cursor: pointer; font-family: inherit;
+  }
+  .bubble .keep:hover { background: rgba(22,119,255,.14); }
+  .bubble .keep[disabled] { opacity: .5; cursor: not-allowed; }
+
+  /* 说明区 */
+  .note { background: var(--amber-bg); border: 1px solid var(--amber-border); border-radius: 10px; padding: 9px 11px; font-size: 12px; color: #78350f; margin-top: 14px; }
+  .note b { color: #78350f; }
+  .pros { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 860px; }
+  .pros > div { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; }
+  .pros h4 { margin: 0 0 5px; font-size: 12.5px; }
+  .pros ul { margin: 0; padding-left: 16px; color: var(--text-2); }
+  .pros li { margin-bottom: 3px; }
+  .pros .good h4 { color: var(--emerald); }
+  .pros .bad h4 { color: var(--danger); }
+  .side { display: flex; flex-direction: column; gap: 10px; max-width: 420px; }
+  .side .item { background: #fff; border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); box-shadow: var(--shadow-sm); }
+  .side .item b { display: block; color: var(--text); margin-bottom: 3px; font-size: 12.5px; }
+  .side .item.red { border-color: var(--danger-border); background: var(--danger-bg); }
+  .side .item.red b { color: var(--danger); }
+  .side .item .mono { font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: var(--muted); border-radius: 4px; padding: 0 4px; }
+
+  .foot { margin-top: 22px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .foot h2 { font-size: 15px; margin-bottom: 8px; }
+  .foot table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .foot th, .foot td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .foot th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+  .foot td code { font-size: 11px; }
+  @media (max-width: 980px) { .pros { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <h1>服务端浏览器 · 空闲会话回收</h1>
+    <p class="meta">
+      核实结论：<code>clean_idle_sessions()</code> 的代码是完整的（按 <code>last_active_at</code> 判 30 分钟），
+      但<b>全仓没有任何生产调用</b>——只有单测调过它，<code>main.py</code> 只在关机时 <code>shutdown()</code>。
+      也就是说：<b>空闲的浏览器实例当前不会被回收</b>。
+    </p>
+
+    <div class="check">
+      <div class="card-red">
+        <b>核实证据（只读全仓搜索结果）</b>
+        <div><code>browser_worker.py:1069</code> 定义 / <code>browser_runtime.py:141</code> 转调 / <code>tests/…/test_browser_worker.py:88</code> 是唯一调用方。</div>
+        <div class="path">grep clean_idle_sessions → app 目录下 0 处调用；main.py 只有 browser_runtime.shutdown()（239 行）</div>
+      </div>
+      <div class="card-red">
+        <b>后果：会话只增不减</b>
+        <div>每个会话在 <code>_handles</code> 里对应一个 Chromium 实例（约 150–300MB RSS）。没有上限、没有 TTL，只能靠用户点「结束会话」或平台重启。</div>
+        <div class="path">browser_worker.py:497-503（last_active_at）/ 1069-1085（清理实现）</div>
+      </div>
+      <div class="card-ok">
+        <b>为什么容易漏</b>
+        <div>面板上的 <code>×</code> 只是隐藏面板，会话继续运行（文案自己写了）；用户以为"关了"，其实还在跑。没有空闲提示就更看不出来。</div>
+      </div>
+      <div class="card-ok">
+        <b>清理本身是安全的</b>
+        <div>判据是 <code>handle.touch()</code> 刷新的 <code>last_active_at</code>，而 touch 在每次句柄取用时都会更新（含 AI 动作、人工接管）——真正在用的会话不会被误清，缺的只是"谁来定时调它"。</div>
+      </div>
+    </div>
+
+    <table class="num-table">
+      <thead><tr><th>环节</th><th>现状</th><th>结论</th></tr></thead>
+      <tbody>
+        <tr><td>空闲判定</td><td><code>last_active_at</code> + 阈值 1800 秒</td><td>已实现，判据合理</td></tr>
+        <tr><td>关闭动作</td><td><code>worker.close(session_id)</code></td><td>已实现（手动结束走的就是它）</td></tr>
+        <tr><td>定时触发</td><td><b>无</b>：没有 scheduler 任务、lifespan 只调 shutdown</td><td><b>缺口就在这里</b></td></tr>
+        <tr><td>用户可见性</td><td>面板/会话列表都不显示空闲时长</td><td>缺口（用户无法预期会话何时消失）</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="tabs">
+    <button class="tab" data-pane="now">现状</button>
+    <button class="tab" data-pane="a">方案 A · 只接调度</button>
+    <button class="tab active" data-pane="b2">方案 B2 · 顶部内嵌（推荐）</button>
+    <button class="tab" data-pane="b">方案 B · 独占一条（原版）</button>
+    <button class="tab" data-pane="c">方案 C · B + 会话总览</button>
+  </div>
+
+  <!-- ==================== 现状 ==================== -->
+  <section class="pane" id="pane-now">
+    <div class="plan-head">
+      <h2>现状：面板完全看不出「这个浏览器已经闲了多久」</h2>
+      <p class="why">header 第二行只有「已连接，可人工接管」；会话开着多久、有没有别人在用、什么时候会被收，都无从判断。实际上也不会被收。</p>
+      <div class="row">
+        <span class="badge danger">空闲不回收（代码未接线）</span>
+        <span class="badge muted">× 只是隐藏</span>
+        <span class="badge muted">无会话总览</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟：</span>
+      <button class="sim on" data-scene="now" data-state="idle12">空闲 12 分钟</button>
+      <button class="sim" data-scene="now" data-state="long">空闲 3 小时（本应早已回收）</button>
+      <button class="sim" data-scene="now" data-state="ai">AI 正在操作</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <div class="st"><span class="dot"></span>已连接，可人工接管</div>
+              </div>
+            </div>
+            <div class="act">
+              <span class="pill amber">安全确认</span>
+              <span class="icon">📌</span>
+              <span class="icon">×</span>
+            </div>
+          </div>
+          <div class="tabsbar">
+            <div class="tb on">百度一下，你就知道</div>
+            <div class="tb off">公司知识库</div>
+          </div>
+          <div class="addr"><span class="bar">https://www.baidu.com/</span><span class="go">⟳</span></div>
+          <div class="viewport">
+            <span class="hint" data-now-hint>页面截帧</span>
+            <div class="fake">
+              <div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div><div class="r" style="width:64%"></div>
+            </div>
+          </div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span><span class="k">⌘K</span></span></div>
+        </div>
+        <div class="cap"><b>现状：</b>面板上没有任何空闲信息；切到「空闲 3 小时」也能看到会话照样活着——这正是缺调度的表现。</div>
+      </div>
+      <div class="side">
+        <div class="item red"><b>真实占用</b>每个会话一个 headless Chromium。用户开三次浏览器、每次都点 × 关面板，就会留三个进程在平台容器里跑。</div>
+        <div class="item"><b>面板文案已暗示"会话继续运行"</b>「×」的 title 是「关闭面板（会话继续运行，可随时再打开）」——但"继续运行多久"没答案。</div>
+        <div class="item"><b>用户能做的只有手点</b>更多菜单里的「结束会话 / 结束会话并清除登录」，但没人会专门回去点。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 A ==================== -->
+  <section class="pane" id="pane-a">
+    <div class="plan-head">
+      <h2>方案 A · 只把清理接上调度（面板不动）</h2>
+      <p class="why">
+        在已有的后台循环里每 60 秒调一次 <code>browser_runtime.clean_idle_sessions()</code>，
+        阈值沿用 1800 秒。资源问题解决了，但用户仍然不知道"我离开一会儿再回来，页面还在不在"。
+      </p>
+      <div class="row">
+        <span class="badge emerald">改动最小（1 个循环里 3 行）</span>
+        <span class="badge amber">用户无感：回来发现会话没了</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟：</span>
+      <button class="sim on" data-scene="a" data-state="idle12">空闲 12 分钟</button>
+      <button class="sim" data-scene="a" data-state="soon">空闲 29 分 40 秒</button>
+      <button class="sim" data-scene="a" data-state="cleaned">被清理后重开</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <div class="st"><span class="dot" data-a-dot></span><span data-a-status>已连接，可人工接管</span></div>
+              </div>
+            </div>
+            <div class="act">
+              <span class="pill amber">安全确认</span>
+              <span class="icon">📌</span>
+              <span class="icon">×</span>
+            </div>
+          </div>
+          <div class="tabsbar">
+            <div class="tb on" data-a-tab>百度一下，你就知道</div>
+          </div>
+          <div class="addr"><span class="bar">https://www.baidu.com/</span><span class="go">⟳</span></div>
+          <div class="viewport">
+            <span class="hint" data-a-hint>页面截帧</span>
+            <div class="fake"><div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div></div>
+          </div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span></span></div>
+        </div>
+        <div class="cap"><b>方案 A：</b>面板照旧。切到「被清理后重开」可以看到——用户只会看到页面重新变成新会话。</div>
+      </div>
+      <div class="side">
+        <div class="item"><b>接在哪</b>已有 <code>_docker_workspace_reaper_loop</code> 是 60 秒一轮；浏览器清理可以挂在同一轮（多一次内存遍历，成本可忽略），也可以单起一个 60 秒任务。</div>
+        <div class="item"><b>不会误杀</b>判据 <code>last_active_at</code> 由每次取句柄时的 <code>touch()</code> 刷新，AI 动作与人工接管都会刷新；真正在用的会话不会被清。</div>
+        <div class="item red"><b>体验缺口</b>用户离开 31 分钟回来，页面已经重置——没有预警，会以为"浏览器坏了 / 登录丢了"。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>一行调度就能把资源泄漏堵住</li><li>行为与「我的沙箱」的自动回收一致，不会引入新概念</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>用户对"会话会消失"完全无预期</li><li>清理后 DB 里的会话还在（下次 open 会重建），但页面状态丢了</li></ul></div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 B2 ==================== -->
+  <section class="pane active" id="pane-b2">
+    <div class="plan-head">
+      <h2>方案 B2 · 把空闲计时压进 header（高度零增长）</h2>
+      <p class="why">
+        原方案 B 给空闲信息单独开了一条 22px 的横条——信息只有一句，却让 header、标签栏、地址栏之间多出一道分割。
+        这里改成全部塞进 header 现成的空间：<b>副行文案</b>（替换原来的「已连接，可人工接管」，连接状态本来就有点）、
+        <b>header 底边 2px 进度线</b>、<b>点击弹气泡</b>看详情与续期。高度不变，信息一样不少。
+      </p>
+      <div class="row">
+        <span class="badge emerald">高度 0 增长（48px 不变）</span>
+        <span class="badge primary">倒计时 + 进度 + 续期都在顶部</span>
+        <span class="badge muted">「可人工接管」退成圆点 + title</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟：</span>
+      <button class="sim on" data-scene="b2" data-state="idle12">空闲 12 分</button>
+      <button class="sim" data-scene="b2" data-state="soon">即将关闭（剩 40 秒）</button>
+      <button class="sim" data-scene="b2" data-state="ai">AI 操作中</button>
+      <button class="sim" data-scene="b2" data-state="human">人工接管中</button>
+      <span style="flex:1"></span>
+      <button class="sim" data-more="b2">展开 / 收起气泡</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo " data-b2a-logo style="--p:42">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <button type="button" class="st2" data-b2a-sub>
+                  <span class="dot2 ok" data-b2a-dot style="width:5px;height:5px;border-radius:50%;background:#10b981;flex:0 0 auto"></span>
+                  <span class="tx" data-b2a-text>空闲 <b>12 分 33 秒</b> · 剩 <b>17 分 27 秒</b></span>
+                  <span class="cv" data-b2a-cv>⌄</span>
+                </button>
+              </div>
+            </div>
+            <div class="act">
+              <span class="pill amber">安全确认</span><span class="icon">📌</span><span class="icon">×</span>
+            </div>
+            <span class="idle-line"><i data-b2a-line></i></span>
+                        <div class="bubble" data-b2a-bubble>
+              <div class="r"><span>已空闲</span><b data-b2a-idle>12 分 33 秒</b></div>
+              <div class="r"><span>回收阈值</span><b>30 分（无操作即回收）</b></div>
+              <div class="r"><span>最近一次活动</span><b data-b2a-last>08:48:10</b></div>
+              <div class="r"><span>回收巡检</span><b>每 60 秒一轮</b></div>
+              <button class="keep" data-b2a-keep>保持活跃 30 分钟</button>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">百度一下，你就知道</div><div class="tb off">公司知识库</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/</span><span class="go">⟳</span></div>
+          <div class="viewport">
+            <span class="hint">页面截帧</span>
+            <div class="fake"><div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div></div>
+          </div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span></span></div>
+        </div>
+        <div class="cap"><b>B2-a（推荐）：</b>副行「空闲 12 分 33 秒 · 剩 17 分 27 秒」+ 底边 2px 进度线；点副行弹气泡，气泡里放「保持活跃」。</div>
+      </div>
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo ring" data-b2b-logo style="--p:42">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <button type="button" class="st2" data-b2b-sub>
+                  <span class="dot2 ok" style="width:5px;height:5px;border-radius:50%;background:#10b981;flex:0 0 auto"></span>
+                  <span class="tx" data-b2b-text>空闲 12 分 · 剩 <b>17 分</b></span>
+                  <span class="cv">⌄</span>
+                </button>
+              </div>
+            </div>
+            <div class="act">
+              <span class="pill amber">安全确认</span><span class="icon">📌</span><span class="icon">×</span>
+            </div>
+            
+                        <div class="bubble" data-b2b-bubble>
+              <div class="r"><span>已空闲</span><b data-b2b-idle>12 分 33 秒</b></div>
+              <div class="r"><span>回收阈值</span><b>30 分（无操作即回收）</b></div>
+              <div class="r"><span>最近一次活动</span><b data-b2b-last>08:48:10</b></div>
+              <div class="r"><span>回收巡检</span><b>每 60 秒一轮</b></div>
+              <button class="keep" data-b2b-keep>保持活跃 30 分钟</button>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">百度一下，你就知道</div><div class="tb off">公司知识库</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/</span><span class="go">⟳</span></div>
+          <div class="viewport">
+            <span class="hint">页面截帧</span>
+            <div class="fake"><div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div></div>
+          </div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span></span></div>
+        </div>
+        <div class="cap"><b>B2-b：</b>进度做成 logo 外圈的环，副行只留文字。视觉最安静，但环的精度不如直线，且深色模式下对比度要单独调。</div>
+      </div>
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo " data-b2c-logo style="--p:42">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <div class="st">
+                  <span class="dot" data-b2c-dot></span>已连接，可人工接管
+                </div>
+              </div>
+            </div>
+            <div class="act">
+              <button type="button" class="cd-pill" data-b2c-pill data-b2c-cd>⟳ <span data-b2c-text>17′27″</span></button><span class="pill amber">安全确认</span><span class="icon">📌</span><span class="icon">×</span>
+            </div>
+            
+                        <div class="bubble" data-b2c-bubble>
+              <div class="r"><span>已空闲</span><b data-b2c-idle>12 分 33 秒</b></div>
+              <div class="r"><span>回收阈值</span><b>30 分（无操作即回收）</b></div>
+              <div class="r"><span>最近一次活动</span><b data-b2c-last>08:48:10</b></div>
+              <div class="r"><span>回收巡检</span><b>每 60 秒一轮</b></div>
+              <button class="keep" data-b2c-keep>保持活跃 30 分钟</button>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">百度一下，你就知道</div><div class="tb off">公司知识库</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/</span><span class="go">⟳</span></div>
+          <div class="viewport">
+            <span class="hint">页面截帧</span>
+            <div class="fake"><div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div></div>
+          </div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span></span></div>
+        </div>
+        <div class="cap"><b>B2-c：</b>副行保持原样，右侧加「⟳ 17′27″」倒计时胶囊。适合 header 右侧还有空位的窄面板，但和钉住/模式/关闭挤在一行。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>面板高度、分割线数量都不变，只复用 header 里的空隙</li><li>倒计时与进度始终可见（不用展开），细节收进气泡</li><li>副行本来就是「状态行」，把空变换成状态文案符合它原本的职责</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>「已连接，可人工接管」这句要舍掉，退成圆点 + <code>title</code>（信息量最小的那句先让位）</li><li>副行宽度有限：忙碌态文案要短（「AI 操作中 · 不会关闭」），长标题用 <code>truncate</code></li><li>移动端面板全屏时 header 更窄，可能需要只保留倒计时（隐藏「空闲 X」）</li></ul></div>
+    </div>
+    <div class="note">
+      <b>实现要点：</b>header 已是 <code>relative flex h-12</code>，底边进度线用绝对定位的 2px 子元素即可（<code>bottom:-1px</code> 压住 border-bottom）；
+      副行改成 <code>button</code>（可点、可聚焦），气泡用 <code>absolute</code> + 点击遮罩收起，与面板里「更多关闭选项」下拉同一套做法；
+      文案继续复用 <code>utils/sandboxIdle.ts</code>，只是把「剩余 17 分 27 秒后关闭」压成「剩 17 分 27 秒」。
+    </div>
+  </section>
+
+  <!-- ==================== 方案 B ==================== -->
+  <section class="pane active" id="pane-b">
+    <div class="plan-head">
+      <h2>方案 B · 接调度 + 面板显示空闲计时（原版：独占一条，已被 B2 取代）</h2>
+      <p class="why">
+        方案 A 的调度，加上面板 header 下沿一条 22px 的空闲条：
+        「已空闲 12 分 30 秒 · 最后活动 08:41:02」，进度条（已空闲 ÷ 30 分钟），右侧
+        「剩余 17 分 30 秒后关闭」+「保持活跃」。AI 操作中 / 人工接管中显示「操作中 · 不会关闭」。
+        文案与沙箱浮标共用同一套（<code>utils/sandboxIdle.ts</code>）。
+      </p>
+      <div class="row">
+        <span class="badge emerald">资源回收真正生效</span>
+        <span class="badge primary">用户可预期、可续期</span>
+        <span class="badge muted">多 22px 高度</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟：</span>
+      <button class="sim on" data-scene="b" data-state="idle12">空闲 12 分</button>
+      <button class="sim" data-scene="b" data-state="soon">即将关闭（剩 40 秒）</button>
+      <button class="sim" data-scene="b" data-state="ai">AI 操作中</button>
+      <button class="sim" data-scene="b" data-state="human">人工接管中</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <div class="st"><span class="dot" data-b-dot></span>已连接，可人工接管</div>
+              </div>
+            </div>
+            <div class="act">
+              <span class="pill amber">安全确认</span>
+              <span class="icon">📌</span>
+              <span class="icon">×</span>
+            </div>
+          </div>
+          <div class="idle-strip">
+            <div class="l1">
+              <span class="left">◷ 已空闲 <b data-b-idle>12 分 30 秒</b></span>
+              <span data-b-last>最后活动 08:41:02</span>
+            </div>
+            <div class="track"><i data-b-fill></i></div>
+            <div class="l2">
+              <span class="t" data-b-left>剩余 17 分 30 秒后关闭</span>
+              <button class="keep" data-b-keep>保持活跃</button>
+            </div>
+          </div>
+          <div class="tabsbar">
+            <div class="tb on">百度一下，你就知道</div>
+            <div class="tb off">公司知识库</div>
+          </div>
+          <div class="addr"><span class="bar">https://www.baidu.com/</span><span class="go">⟳</span></div>
+          <div class="viewport">
+            <span class="hint">页面截帧</span>
+            <div class="fake"><div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div><div class="r" style="width:64%"></div></div>
+          </div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span><span class="k">⌘K</span></span></div>
+        </div>
+        <div class="cap"><b>方案 B：</b>倒计时逐秒走；点「保持活跃」把空闲计时归零（只刷新活跃时间，不动页面）。</div>
+      </div>
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <div class="st"><span class="dot warn"></span>AI 正在操作第 2 步</div>
+              </div>
+            </div>
+            <div class="act">
+              <span class="pill">自动执行</span>
+              <span class="icon">📌</span>
+              <span class="icon">×</span>
+            </div>
+          </div>
+          <div class="idle-strip">
+            <div class="l1">
+              <span class="left">◷ 操作中 <b>进行中</b></span>
+              <span>最后活动 刚刚</span>
+            </div>
+            <div class="track"><i style="width:0%;background:var(--primary)"></i></div>
+            <div class="l2">
+              <span class="t busy" style="color:var(--primary-dark)">操作中 · 结束前不会关闭</span>
+              <button class="keep" disabled style="opacity:.5;cursor:not-allowed">保持活跃</button>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">百度一下，你就知道</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><span class="go">⟳</span></div>
+          <div class="viewport">
+            <span class="hint">页面截帧</span>
+            <div class="fake"><div class="h"></div><div class="r" style="width:92%"></div><div class="r" style="width:74%"></div></div>
+          </div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span></span></div>
+        </div>
+        <div class="cap"><b>AI 操作中：</b>进度归零、按钮禁用，直说「不会关闭」——这是用户最怕的那件事。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>空闲回收真的生效，同时用户能预期「什么时候会被收」</li><li>文案复用沙箱那套（<code>已空闲 / 剩余 / 保持活跃 / 60 秒巡检</code>），两处说法一致</li><li>「保持活跃」不需要新接口：<code>touch()</code> 本就在每次句柄取用时调用，加一个直调即可</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>面板多 22px；移动端要看是否放得下（可只留一行）</li><li>需要把浏览器会话的 idle 字段下发到面板（DB 里已有 session，但 <code>last_active_at</code> 在进程内 <code>_handles</code>，要聚合到接口）</li></ul></div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 C ==================== -->
+  <section class="pane" id="pane-c">
+    <div class="plan-head">
+      <h2>方案 C · 方案 B + 会话总览（一次看到自己所有浏览器会话）</h2>
+      <p class="why">
+        B 只解决「当前这台」。用户点过几次 × 之后，别的会话仍在后台跑却完全看不见——所以在 header 加
+        <b>「会话 3 台」</b>胶囊，点开列出每台的页面标题、空闲时长、是否当前会话，并给「结束」按钮。
+      </p>
+      <div class="row">
+        <span class="badge amber">比 B 多一个弹层 + 列表接口</span>
+        <span class="badge emerald">重复开浏览器的情况终于可见</span>
+        <span class="badge muted">与「我的沙箱」同构</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟：</span>
+      <button class="sim on" data-scene="c" data-state="idle12">空闲 12 分</button>
+      <button class="sim" data-scene="c" data-state="soon">即将关闭</button>
+      <span style="flex:1"></span>
+      <button class="sim" data-more="c">展开 / 收起会话总览</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <div class="st"><span class="dot" data-c-dot></span>已连接，可人工接管</div>
+              </div>
+            </div>
+            <div class="act">
+              <button class="sessions" data-c-sessions>会话 3 台</button>
+              <span class="pill amber">安全确认</span>
+              <span class="icon">×</span>
+            </div>
+          </div>
+          <div class="idle-strip">
+            <div class="l1">
+              <span class="left">◷ 已空闲 <b data-c-idle>12 分 30 秒</b></span>
+              <span data-c-last>最后活动 08:41:02</span>
+            </div>
+            <div class="track"><i data-c-fill></i></div>
+            <div class="l2">
+              <span class="t" data-c-left>剩余 17 分 30 秒后关闭</span>
+              <button class="keep" data-c-keep>保持活跃</button>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">百度一下，你就知道</div><div class="tb off">公司知识库</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/</span><span class="go">⟳</span></div>
+          <div class="viewport">
+            <span class="hint">页面截帧</span>
+            <div class="fake"><div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div></div>
+          </div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span></span></div>
+
+          <div class="sess-pop open" data-c-pop>
+            <div class="hd"><span>我的浏览器会话</span><span style="color:var(--text-3);font-weight:600">3 台 · 共约 520MB</span></div>
+            <div class="it">
+              <span class="ic">▣</span>
+              <span class="mid">
+                <span class="nm">当前会话 · 百度一下 <span class="badge primary">当前</span></span>
+                <span class="meta" data-c-cur>空闲 12 分 30 秒 · 剩 17 分 30 秒</span>
+              </span>
+              <span class="x" style="opacity:.45">不可结束</span>
+            </div>
+            <div class="it">
+              <span class="ic">▤</span>
+              <span class="mid">
+                <span class="nm">公司知识库</span>
+                <span class="meta">空闲 41 分钟 · <span class="warn">本该已回收却仍在运行</span></span>
+              </span>
+              <span class="x">结束</span>
+            </div>
+            <div class="it">
+              <span class="ic">▤</span>
+              <span class="mid">
+                <span class="nm">GitHub · 已登录</span>
+                <span class="meta">空闲 2 小时 07 分 · 保留登录态</span>
+              </span>
+              <span class="x">结束</span>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>方案 C：</b>点「会话 3 台」展开；当前会话不可结束（要结束请用更多菜单）。</div>
+      </div>
+      <div class="side">
+        <div class="item"><b>为什么需要第三方案</b>B 的视野只有"当前这一台"。而"开了几个、都是什么时候开的、还占着多少内存"是用户点 × 之后最容易失控的部分。</div>
+        <div class="item"><b>接口成本</b>已有 <code>GET /browser/sessions/active</code>（browser.py:212）；缺的是把进程内 <code>last_active_at</code> 与内存占用并进去。</div>
+        <div class="item red"><b>不建议先做</b>没有 A 的调度，这个列表只会变成"看到 3 台都不能自动清"的无力感。顺序应是 A →（B）→ C。</div>
+      </div>
+    </div>
+    <div class="pros">
+      <div class="good"><h4>优点</h4><ul><li>重复开浏览器的情况第一次变得可见、可治理</li><li>与「我的沙箱」弹层同构，用户不用学两套</li></ul></div>
+      <div class="bad"><h4>代价</h4><ul><li>多一套列表 UI + 内存占用采集（容器 stats 才有，进程内要另算）</li><li>"当前会话不可结束"的规则要写清楚，否则用户会想清掉当前这台</li></ul></div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <h2>落地清单（推荐 A + B 一起做，C 后置）</h2>
+    <table>
+      <thead><tr><th>层</th><th>改什么</th><th>怎么做</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>后端 · 调度（A）</td>
+          <td><code>clean_idle_sessions()</code> 没人调用</td>
+          <td>挂到已有 60 秒循环（<code>_docker_workspace_reaper_loop</code> 同一轮，或单起一个 60 秒任务），每轮 <code>await browser_runtime.clean_idle_sessions()</code>；阈值默认 1800 秒，读配置则新增 <code>browser_session_idle_time</code>。异常必须吞掉，不能拖垮回收循环。</td>
+        </tr>
+        <tr>
+          <td>后端 · 字段</td>
+          <td>面板拿不到空闲时长</td>
+          <td>在 <code>GET /browser/sessions/{id}</code> 与 <code>/sessions/active</code> 里补 <code>idle_seconds / idle_seconds_left / effective_idle_seconds / busy</code>，来源是进程内 <code>_handles[session_id].last_active_at</code>；拿不到就给 <code>null</code>（多副本时该会话可能在别的 worker）。</td>
+        </tr>
+        <tr>
+          <td>后端 · 保持活跃</td>
+          <td>没有直调 touch 的入口</td>
+          <td><code>POST /browser/sessions/{id}/touch</code>：只刷新 <code>last_active_at</code>，不导航、不执行动作；加最小间隔（如 60 秒），与沙箱 touch 同一套限频口径。</td>
+        </tr>
+        <tr>
+          <td>前端 · 面板</td>
+          <td><code>BrowserPanel.vue</code> header 下沿</td>
+          <td>新增 22px 空闲条（移动端只留一行）；进度条按 60%/85% 变色；`busy` 时归零并写「操作中 · 结束前不会关闭」；「保持活跃」按钮 disabled 条件与沙箱一致。</td>
+        </tr>
+        <tr>
+          <td>前端 · 文案</td>
+          <td>避免第三套说法</td>
+          <td>复用 <code>utils/sandboxIdle.ts</code> 的格式化函数（把 <code>SANDBOX_IDLE_REAPER_INTERVAL_SECONDS</code> 改名为通用 <code>IDLE_REAPER_INTERVAL_SECONDS</code>，或另引一份）；「已空闲 / 剩余 / 保持活跃 / 每 60 秒一轮」与沙箱浮标逐字一致。</td>
+        </tr>
+        <tr>
+          <td>验证</td>
+          <td>—</td>
+          <td>单测：<code>clean_idle_sessions</code> 的阈值边界（已有 1 条，补「busy 时不关」与「touch 后不关」）；调度：mock 一轮循环断言被调用；前端：面板契约断言空闲条与 busy 分支。</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12.5px">
+      顺序建议：先把 <b>A</b> 落地（否则 B 的倒计时是空头承诺），再补 <b>B</b> 的显示与「保持活跃」。
+      C 等确认"用户真的会开多个会话"后再做。注意 <code>_handles</code> 是<b>进程本地</b>的：
+      多副本部署时每个 worker 只清自己的会话，跨副本的会话要靠 DB 里的会话时间兜底（或干脆不清，等重启）。
+    </p>
+  </div>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('.tab');
+  const panes = document.querySelectorAll('.pane');
+  tabs.forEach(t => t.addEventListener('click', () => {
+    tabs.forEach(x => x.classList.toggle('active', x === t));
+    panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.pane));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+
+  // 浏览器会话空闲阈值（后端 DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS = 1800）
+  const THRESHOLD = 30 * 60;
+  const SCENES = {
+    fresh: { idle: 3, text: '刚打开' },
+    idle12: { idle: 12 * 60 + 30, text: '空闲 12 分钟' },
+    soon: { idle: THRESHOLD - 40, text: '即将关闭' },
+    long: { idle: 3 * 3600 + 12 * 60, text: '空闲 3 小时' },
+    ai: { idle: 0, busy: 'ai', text: 'AI 操作中' },
+    human: { idle: 0, busy: 'human', text: '人工接管中' },
+    cleaned: { idle: 0, text: '被清理后重开' }
+  };
+
+  const pad = n => String(n).padStart(2, '0');
+  const fmt = (sec) => {
+    sec = Math.max(0, Math.floor(sec));
+    if (sec < 60) return `${sec} 秒`;
+    const m = Math.floor(sec / 60), s = sec % 60;
+    if (m < 60) return s ? `${m} 分 ${pad(s)} 秒` : `${m} 分`;
+    const h = Math.floor(m / 60), mm = m % 60;
+    return mm ? `${h} 小时 ${mm} 分` : `${h} 小时`;
+  };
+  const clockOf = (idle) => {
+    const d = new Date(Date.now() - idle * 1000);
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+
+  const state = {};
+  const els = {
+    now: {
+      hint: document.querySelector('[data-now-hint]')
+    },
+    a: {
+      dot: document.querySelector('[data-a-dot]'),
+      status: document.querySelector('[data-a-status]'),
+      tab: document.querySelector('[data-a-tab]'),
+      hint: document.querySelector('[data-a-hint]')
+    },
+    b: {
+      dot: document.querySelector('[data-b-dot]'),
+      idle: document.querySelector('[data-b-idle]'),
+      last: document.querySelector('[data-b-last]'),
+      fill: document.querySelector('[data-b-fill]'),
+      left: document.querySelector('[data-b-left]'),
+      keep: document.querySelector('[data-b-keep]')
+    },
+    c: {
+      dot: document.querySelector('[data-c-dot]'),
+      idle: document.querySelector('[data-c-idle]'),
+      last: document.querySelector('[data-c-last]'),
+      fill: document.querySelector('[data-c-fill]'),
+      left: document.querySelector('[data-c-left]'),
+      keep: document.querySelector('[data-c-keep]'),
+      cur: document.querySelector('[data-c-cur]')
+    }
+  };
+
+  function applyScene(scene, key) {
+    const s = SCENES[key];
+    state[scene] = { key, idle: s.idle, busy: s.busy || null };
+    render(scene);
+  }
+
+  function render(scene) {
+    const st = state[scene];
+    if (!st) return;
+    const left = Math.max(0, THRESHOLD - st.idle);
+    const ratio = Math.min(1, st.idle / THRESHOLD);
+    const tone = st.busy ? 'busy' : left <= 60 ? 'crit' : ratio >= 0.85 ? 'crit' : ratio >= 0.6 ? 'warn' : 'ok';
+
+    if (scene === 'now') {
+      const e = els.now;
+      e.hint.textContent = st.key === 'long'
+        ? `页面截帧 · 该会话已空闲 ${fmt(st.idle)}（本应早已回收）`
+        : st.key === 'ai' ? '页面截帧 · AI 正在操作' : '页面截帧';
+      return;
+    }
+
+    if (scene === 'a') {
+      const e = els.a;
+      const cleaned = st.key === 'cleaned';
+      e.dot.className = 'dot' + (cleaned ? ' warn' : '');
+      e.status.textContent = cleaned ? '已连接，会话被空闲清理后重新打开' : '已连接，可人工接管';
+      e.tab.textContent = cleaned ? '新标签页' : '百度一下，你就知道';
+      e.hint.textContent = cleaned ? '页面截帧 · 上一会话已按空闲 30 分钟回收' : '页面截帧';
+      return;
+    }
+
+    if (scene === 'b2') { renderB2(); return; }
+
+    const e = els[scene];
+    if (e.dot) e.dot.className = 'dot' + (tone === 'crit' ? ' warn' : '');
+    if (e.idle) e.idle.textContent = st.busy ? (st.busy === 'ai' ? 'AI 操作中' : '人工接管中') : fmt(st.idle);
+    if (e.last) e.last.textContent = st.busy ? '最后活动 刚刚' : `最后活动 ${clockOf(st.idle)}`;
+    if (e.fill) {
+      e.fill.style.width = (st.busy ? 0 : Math.round(ratio * 100)) + '%';
+      e.fill.className = tone === 'crit' ? 'crit' : tone === 'warn' ? 'warn' : '';
+    }
+    if (e.left) {
+      e.left.className = 't' + (tone === 'ok' ? '' : ' ' + tone);
+      e.left.textContent = st.busy
+        ? (st.busy === 'ai' ? 'AI 操作中 · 结束前不会关闭' : '人工接管中 · 结束前不会关闭')
+        : left <= 0
+          ? '已超阈值 · 约 1 分钟内关闭'
+          : `剩余 ${fmt(left)}后关闭`;
+    }
+    if (e.keep) {
+      const off = !!st.busy;
+      e.keep.disabled = off;
+      e.keep.style.opacity = off ? '.5' : '1';
+      e.keep.style.cursor = off ? 'not-allowed' : 'pointer';
+    }
+    if (e.cur) {
+      e.cur.textContent = `${st.busy ? '操作中' : '空闲 ' + fmt(st.idle)} · ${st.busy ? '不会关闭' : '剩 ' + fmt(left)}`;
+    }
+  }
+
+  // ---------- 方案 B2：三种 header 内嵌形态共用一份状态 ----------
+  const b2 = {
+    a: {
+      sub: document.querySelector('[data-b2a-sub]'),
+      text: document.querySelector('[data-b2a-text]'),
+      line: document.querySelector('[data-b2a-line]'),
+      bubble: document.querySelector('[data-b2a-bubble]'),
+      idle: document.querySelector('[data-b2a-idle]'),
+      last: document.querySelector('[data-b2a-last]'),
+      keep: document.querySelector('[data-b2a-keep]')
+    },
+    b: {
+      sub: document.querySelector('[data-b2b-sub]'),
+      text: document.querySelector('[data-b2b-text]'),
+      logo: document.querySelector('[data-b2b-logo]'),
+      bubble: document.querySelector('[data-b2b-bubble]'),
+      idle: document.querySelector('[data-b2b-idle]'),
+      last: document.querySelector('[data-b2b-last]'),
+      keep: document.querySelector('[data-b2b-keep]')
+    },
+    c: {
+      pill: document.querySelector('[data-b2c-pill]'),
+      text: document.querySelector('[data-b2c-text]'),
+      dot: document.querySelector('[data-b2c-dot]'),
+      bubble: document.querySelector('[data-b2c-bubble]'),
+      idle: document.querySelector('[data-b2c-idle]'),
+      last: document.querySelector('[data-b2c-last]'),
+      keep: document.querySelector('[data-b2c-keep]')
+    }
+  };
+
+  function renderB2() {
+    const st = state.b2;
+    if (!st) return;
+    const left = Math.max(0, THRESHOLD - st.idle);
+    const ratio = Math.min(1, st.idle / THRESHOLD);
+    const tone = st.busy ? 'busy' : left <= 60 ? 'crit' : ratio >= 0.85 ? 'crit' : ratio >= 0.6 ? 'warn' : 'ok';
+    const busyText = st.busy === 'ai' ? 'AI 操作中 · 不会关闭' : '人工接管中 · 不会关闭';
+    const idleText = st.busy ? (st.busy === 'ai' ? 'AI 操作中' : '接管中') : `空闲 ${fmt(st.idle)}`;
+    const leftText = st.busy ? '不会关闭' : left <= 0 ? '约 1 分钟内关闭' : `剩 ${fmt(left)}`;
+    const clock = st.busy ? '刚刚' : clockOf(st.idle);
+
+    // a：副行 + 底边进度线
+    if (b2.a.sub) {
+      b2.a.sub.className = 'st2' + (tone === 'ok' ? '' : ' ' + tone);
+      b2.a.text.innerHTML = st.busy ? busyText : `空闲 <b>${fmt(st.idle)}</b> · 剩 <b>${fmt(left)}</b>`;
+    }
+    if (b2.a.line) {
+      b2.a.line.style.width = (st.busy ? 0 : Math.round(ratio * 100)) + '%';
+      b2.a.line.className = tone === 'crit' ? 'crit' : tone === 'warn' ? 'warn' : '';
+    }
+
+    // b：logo 环 + 短副行
+    if (b2.b.logo) {
+      b2.b.logo.style.setProperty('--p', st.busy ? 0 : Math.round(ratio * 100));
+      b2.b.logo.className = 'logo ring' + (tone === 'warn' ? ' warn' : tone === 'crit' ? ' crit' : tone === 'busy' ? ' busy' : '');
+    }
+    if (b2.b.text) {
+      b2.b.text.innerHTML = st.busy ? busyText : `空闲 ${fmt(st.idle)} · 剩 <b>${fmt(left)}</b>`;
+      b2.b.sub.className = 'st2' + (tone === 'ok' ? '' : ' ' + tone);
+    }
+
+    // c：右侧倒计时胶囊
+    if (b2.c.pill) {
+      b2.c.pill.className = 'cd-pill' + (tone === 'ok' ? '' : ' ' + tone);
+      b2.c.text.textContent = st.busy ? (st.busy === 'ai' ? 'AI 操作中' : '接管中') : (left <= 60 ? `${left}″` : `${Math.floor(left / 60)}′${String(left % 60).padStart(2, '0')}″`);
+      if (b2.c.dot) b2.c.dot.className = 'dot' + (tone === 'crit' ? ' warn' : '');
+    }
+
+    // 三个气泡共用内容
+    ['a', 'b', 'c'].forEach(k => {
+      const e = b2[k];
+      if (e.idle) e.idle.textContent = st.busy ? (st.busy === 'ai' ? 'AI 操作中' : '人工接管中') : fmt(st.idle);
+      if (e.last) e.last.textContent = clock;
+      if (e.keep) {
+        const off = !!st.busy;
+        e.keep.disabled = off;
+        e.keep.textContent = off ? '操作中无需续期' : '保持活跃 30 分钟';
+      }
+    });
+  }
+
+  // 副行/胶囊点击 → 弹气泡
+  let b2Bubble = null;
+  function toggleB2Bubble(target) {
+    const all = ['a', 'b', 'c'].map(k => b2[k].bubble).filter(Boolean);
+    all.forEach(el => { if (el !== target) el.classList.remove('open'); });
+    if (!target) return;
+    b2Bubble = target.classList.contains('open') ? null : target;
+    target.classList.toggle('open');
+  }
+  [b2.a.sub, b2.b.sub, b2.c.pill].forEach((trigger, i) => {
+    if (!trigger) return;
+    const key = ['a', 'b', 'c'][i];
+    trigger.addEventListener('click', (ev) => { ev.stopPropagation(); toggleB2Bubble(b2[key].bubble); });
+  });
+  document.addEventListener('click', () => {
+    ['a', 'b', 'c'].forEach(k => b2[k].bubble && b2[k].bubble.classList.remove('open'));
+  });
+  ['a', 'b', 'c'].forEach(k => {
+    const keep = b2[k].keep;
+    if (!keep) return;
+    keep.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const st = state.b2;
+      if (!st || st.busy) return;
+      st.idle = 0;
+      renderB2();
+      keep.textContent = '已续期';
+      setTimeout(() => renderB2(), 1500);
+    });
+  });
+
+  document.querySelectorAll('.sim[data-state]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const scene = btn.dataset.scene;
+      document.querySelectorAll(`.sim[data-scene="${scene}"]`).forEach(x => x.classList.toggle('on', x === btn));
+      applyScene(scene, btn.dataset.state);
+    });
+  });
+
+  // 保持活跃
+  ['b', 'c'].forEach(scene => {
+    const btn = document.querySelector(`[data-${scene}-keep]`);
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      const st = state[scene];
+      if (!st || st.busy) return;
+      st.idle = 0;
+      render(scene);
+      btn.textContent = '已续期';
+      setTimeout(() => { btn.textContent = '保持活跃'; }, 1600);
+    });
+  });
+
+  // 方案 C：会话总览开关
+  let popOpen = true;
+  const pop = document.querySelector('[data-c-pop]');
+  const openBtn = document.querySelector('[data-c-sessions]');
+  function syncPop() {
+    if (pop) pop.classList.toggle('open', popOpen);
+    if (openBtn) openBtn.classList.toggle('on', popOpen);
+  }
+  if (openBtn) openBtn.addEventListener('click', () => { popOpen = !popOpen; syncPop(); });
+  document.querySelectorAll('[data-more]').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.more === 'b2') {
+      toggleB2Bubble(b2.a.bubble);
+      b.classList.toggle('on', !!(b2.a.bubble && b2.a.bubble.classList.contains('open')));
+      return;
+    }
+    popOpen = !popOpen; syncPop(); b.classList.toggle('on', popOpen);
+  }));
+
+  applyScene('b2', 'idle12');
+  applyScene('now', 'idle12');
+  applyScene('a', 'idle12');
+  applyScene('b', 'idle12');
+  applyScene('c', 'idle12');
+
+  setInterval(() => {
+    Object.keys(state).forEach(scene => {
+      const st = state[scene];
+      if (!st.busy) st.idle += 1;
+      render(scene);
+    });
+  }, 1000);
+</script>
+</body>
+</html>

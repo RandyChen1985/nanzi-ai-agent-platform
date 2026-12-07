@@ -168,7 +168,14 @@ class AssembleStep(BasePipelineStep):
             authorized_paths = []
             current_turn_paths = []
             if self.agent_service and hasattr(self.agent_service, "_authorized_attachment_paths"):
-                authorized_paths = self.agent_service._authorized_attachment_paths(context.messages)
+                source_history = shared_state.get("context_source_history") or []
+                # 合并已经 ContextStep 清洗过的全量会话历史，防止长会话窗口裁剪误杀早期合法图片附件（review M3）
+                combined_messages = (
+                    list(source_history) + list(context.messages or [])
+                    if isinstance(source_history, list)
+                    else list(context.messages or [])
+                )
+                authorized_paths = self.agent_service._authorized_attachment_paths(combined_messages)
             if self.agent_service and hasattr(self.agent_service, "_current_turn_attachment_paths"):
                 current_turn_paths = self.agent_service._current_turn_attachment_paths(context.messages)
 

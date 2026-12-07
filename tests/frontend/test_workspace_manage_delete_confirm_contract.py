@@ -98,7 +98,9 @@ def test_manage_page_rows_use_the_same_scene_builder_as_the_drawer():
     assert page.count(':is-system-protected="isSystemProtectedItem(item)"') == 3
     assert page.count(':is-trash-root="isTrashRootItem(item)"') == 3
     assert page.count(':can-manage="canManageItem(item)"') == 3
-    assert page.count(':user-workspace-root="userWorkspaceRoot"') == 3
+    # 三处行操作视图 + ChatCanvas（H18：画布「分享文件」必须知道本人工作区根，
+    # 否则团队/他人工作区文件会露出点了必 400 的分享入口）
+    assert page.count(':user-workspace-root="userWorkspaceRoot"') == 4
 
 
 def test_batch_delete_copy_separates_public_permanent_items():

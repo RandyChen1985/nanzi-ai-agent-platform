@@ -953,16 +953,22 @@ DOCKER_WORKSPACE_IDLE_SECONDS = 15 * 60
 #: 「仍有会话持有引用」的沙箱，空闲阈值放宽到这个倍数。
 #:
 #: 心跳只在**工具执行期**刷新活跃时间（Bash / 终端 / 代码执行），Read / Grep / 长思考
-#: 都不刷新，于是「会话还开着、接连读了一批文件」的场景会在 15 分钟整被当空闲回收，
+#: 都不刷新，于是「会话还开着、接连读了一批文件」的场景会在阈值整点被当空闲回收，
 #: 而回收会连带清掉会话缓存条目、关掉容器——正在跑的那次 Bash 直接吃 404。
-#: 放宽到 2 倍躲开这类长任务，同时保留兜底：不删除会话的用户不会把容器一直留到
+#: 放宽一点躲开这类短静默段，同时保留兜底：不删除会话的用户不会把容器一直留到
 #: 进程重启（那才是真的泄漏）。
 #:
-#: 曾取 4 倍：`sandbox_idle_time` 默认 30 分钟时受管沙箱要等到 ~2 小时才回收，管理端
-#: 「沙箱实例」里一屏都是「119 分钟后空闲回收」，既看不清真实回收时机，也让长期不用的
-#: 容器白白占着宿主机内存。心跳已经覆盖了整个工具执行期，2 倍足够跨过「连续读文件 /
-#: 长思考」这类不刷新心跳的静默段。
-DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER = 2.0
+#: 取值演进：4 倍 → 2 倍 → 现在 1.2 倍。
+#: - 4 倍时 `sandbox_idle_time` 默认 30 分钟要等 ~2 小时，管理台一屏「119 分钟后空闲
+#:   回收」，既看不清真实回收时机，也让长期不用的容器白占宿主机内存；
+#: - 2 倍时用户反馈「配置写 30 分钟、实际一小时才收」，体感上是资源迟迟不释放；
+#: - 1.2 倍只多给 20%（配置 30 分 → 36 分、默认 15 分 → 18 分），够跨过「连续读文件 /
+#:   长思考」这种短静默段，又不会让用户以为配置没生效。心跳覆盖整个工具执行期，
+#:   真正在跑长任务时 `last_used` 一直在刷新，本就不依赖这个倍数。
+#:
+#: 页面口径：浮标与「我的沙箱」都读 `effective_idle_seconds`（已含本倍数），并写出
+#: 「阈值 36 分（会话引用 ×1.2）」，所以这里调值不需要同步改前端文案。
+DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER = 1.2
 DOCKER_WORKSPACE_REAPER_INTERVAL_SECONDS = 60
 #: Docker 沙箱 cgroups 上限的默认值（配置项留空时生效）。DooD 部署下沙箱是宿主机上
 #: 与平台平级的兄弟容器，不设限时一次内存爆破或 fork bomb 会把整台宿主机（含平台
@@ -4396,6 +4402,207 @@ def _enqueue_deferred_sandbox_close(
 def _sandbox_has_active_exec(cache_key: str | None = None) -> bool:
     """检查指定沙箱缓存键是否存在正在执行中的任务（与 ``_should_defer_close_when_busy`` 同口径）。"""
     return bool(cache_key and _sandbox_active_exec_counts.get(cache_key, 0) > 0)
+
+def sandbox_idle_multiplier(refcount: int) -> float:
+    """仍有会话持有引用时的空闲阈值倍数。
+
+    与回收器（``reap_idle_docker_workspaces`` / ``reap_idle_k8s_workspaces``）共用
+    同一份来源：页面展示必须用同一个倍数，否则会出现「配置 30 分钟、页面 60 分钟」
+    这种「配置改了没生效」的错觉。
+    """
+    try:
+        held = int(refcount or 0)
+    except (TypeError, ValueError):
+        held = 0
+    return DOCKER_WORKSPACE_REFERENCED_IDLE_MULTIPLIER if held > 0 else 1.0
+
+
+def compute_sandbox_idle_snapshot(
+    *,
+    last_used: float | None,
+    refcount: int = 0,
+    idle_seconds: float,
+    busy: bool = False,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """「已空闲多久 / 还剩多久 / 实际阈值」的唯一算法。
+
+    三处调用方：回收器判断是否该收、管理台实例列表、聊天浮标（用户看）。
+    ``last_used`` 是 ``time.monotonic()``，只在进程内有意义，不直接透出；对外展示
+    「最后活动 20:00:49」时按已空闲秒数反推墙钟时间放进 ``last_used_at``。
+    """
+    current = time.monotonic() if now is None else now
+    multiplier = sandbox_idle_multiplier(refcount)
+    deadline = max(0.0, float(idle_seconds or 0) * multiplier)
+    snapshot: dict[str, Any] = {
+        "idle_seconds": None,
+        "idle_seconds_left": None,
+        "effective_idle_seconds": int(deadline),
+        "idle_multiplier": multiplier,
+        "refcount": int(refcount or 0),
+        "busy": bool(busy),
+        "last_used_at": None,
+    }
+    if last_used is None:
+        return snapshot
+    idle = max(0.0, current - last_used)
+    from datetime import datetime, timedelta, timezone
+
+    snapshot.update(
+        {
+            "idle_seconds": int(idle),
+            "idle_seconds_left": max(0, int(deadline - idle)),
+            "last_used_at": (datetime.now(timezone.utc) - timedelta(seconds=idle)).isoformat(),
+        }
+    )
+    return snapshot
+
+
+def _sandbox_idle_stores(
+    policy: str,
+) -> tuple[dict[str, float], dict[str, int], dict[str, Any]]:
+    """按后端取（last_used, refcounts, cache）三个登记表。"""
+    if policy == SANDBOX_POLICY_K8S:
+        return _k8s_workspace_last_used, _k8s_workspace_refcounts, _k8s_workspace_cache
+    return _docker_workspace_last_used, _docker_workspace_refcounts, _docker_workspace_cache
+
+
+def _pick_sandbox_idle_target(
+    *,
+    ordered_keys: list[str],
+    last_used_store: dict[str, float],
+    cache: dict[str, Any],
+    workspace_id: str | None,
+) -> str | None:
+    """在候选缓存键里挑「这一台」：先按 workspace_id 精确匹配，再退回最近活动的那台。"""
+    if workspace_id:
+        wanted = str(workspace_id)
+        for key in ordered_keys:
+            obj = cache.get(key)
+            if obj is None:
+                continue
+            current = str(
+                getattr(obj, "workspace_id", None)
+                or getattr(obj, "_platform_workspace_id", None)
+                or ""
+            )
+            if current and current == wanted:
+                return key
+    best: tuple[float, str] | None = None
+    for key in ordered_keys:
+        last_used = last_used_store.get(key)
+        if last_used is None:
+            continue
+        if best is None or last_used > best[0]:
+            best = (last_used, key)
+    return best[1] if best else None
+
+
+async def sandbox_idle_snapshot_for_user(
+    *,
+    user_id: str | int | None,
+    user_name: str | None,
+    user_info: dict[str, Any] | None,
+    policy: str,
+    conversation_id: str | None = None,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """给「当前用户这一台沙箱」算空闲快照，查不到计时就返回全 ``None`` 的快照。
+
+    只读：不建容器、不改缓存。定位优先级是「本会话登记的沙箱 → 同用户该后端最近
+    活动的那台」，与浮标「当前会话那台」的语义一致。
+    """
+    idle_seconds = await resolve_effective_sandbox_idle_seconds(
+        default_seconds=DOCKER_WORKSPACE_IDLE_SECONDS
+    )
+    empty = compute_sandbox_idle_snapshot(last_used=None, refcount=0, idle_seconds=idle_seconds)
+    user_key = _resolve_sandbox_user_key(
+        user_id=user_id, user_name=user_name, user_info=user_info
+    )
+    if not user_key:
+        return empty
+
+    last_used_store, refcount_store, cache = _sandbox_idle_stores(policy)
+    root = await resolve_workspace_root()
+    ordered: list[str] = []
+    conv_key = _conversation_sandbox_cache_key(
+        root=root, user_key=user_key, conversation_id=conversation_id, policy=policy
+    )
+    if conv_key:
+        ordered.append(conv_key)
+    for key in _matching_active_sandbox_keys(sandbox_user_key=user_key, policy=policy):
+        if key not in ordered:
+            ordered.append(key)
+    target = _pick_sandbox_idle_target(
+        ordered_keys=ordered,
+        last_used_store=last_used_store,
+        cache=cache,
+        workspace_id=workspace_id,
+    )
+    if target is None:
+        return empty
+    return compute_sandbox_idle_snapshot(
+        last_used=last_used_store.get(target),
+        refcount=refcount_store.get(target, 0),
+        idle_seconds=idle_seconds,
+        busy=_sandbox_has_active_exec(target),
+    )
+
+
+async def touch_sandbox_idle_for_user(
+    *,
+    user_id: str | int | None,
+    user_name: str | None,
+    user_info: dict[str, Any] | None,
+    policy: str,
+    conversation_id: str | None = None,
+) -> dict[str, Any]:
+    """把「最后活动时间」推到此刻（供浮标的「保持活跃」使用）。
+
+    只刷新 ``last_used``：不建容器、不执行命令、不改 refcount，也不改写技能令牌。
+    会话已登记沙箱时只刷新那一台，避免顺带延长同一用户在别的会话里的沙箱。
+    """
+    idle_seconds = await resolve_effective_sandbox_idle_seconds(
+        default_seconds=DOCKER_WORKSPACE_IDLE_SECONDS
+    )
+    base = compute_sandbox_idle_snapshot(last_used=None, refcount=0, idle_seconds=idle_seconds)
+    user_key = _resolve_sandbox_user_key(
+        user_id=user_id, user_name=user_name, user_info=user_info
+    )
+    if not user_key:
+        return {"touched": False, "reason": "identity_required", **base}
+
+    last_used_store, refcount_store, cache = _sandbox_idle_stores(policy)
+    root = await resolve_workspace_root()
+    conv_key = _conversation_sandbox_cache_key(
+        root=root, user_key=user_key, conversation_id=conversation_id, policy=policy
+    )
+    if conv_key and conv_key in cache:
+        candidates = [conv_key]
+    else:
+        candidates = [
+            key
+            for key in _matching_active_sandbox_keys(sandbox_user_key=user_key, policy=policy)
+            if key in cache
+        ]
+    alive = [key for key in candidates if getattr(cache.get(key), "is_alive", True) is not False]
+    if not alive:
+        return {"touched": False, "reason": "no_running_sandbox", **base}
+
+    now = time.monotonic()
+    for key in alive:
+        last_used_store[key] = now
+    target = alive[0]
+    return {
+        "touched": True,
+        "reason": "refreshed",
+        **compute_sandbox_idle_snapshot(
+            last_used=last_used_store.get(target),
+            refcount=refcount_store.get(target, 0),
+            idle_seconds=idle_seconds,
+            busy=_sandbox_has_active_exec(target),
+        ),
+    }
 
 
 def _matching_active_sandbox_keys(
@@ -9570,9 +9777,24 @@ def _is_team_scan_target(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     """
     if tool_name not in {"Glob", "Grep"}:
         return False
-    from app.utils.fs_access import is_team_fs_path
+    from app.utils.fs_access import get_platform_skills_root, is_team_fs_path
 
-    return is_team_fs_path(str(tool_input.get("path") or ""))
+    target = str(tool_input.get("path") or "")
+    if is_team_fs_path(target):
+        return True
+    # 公共技能根本身是「公共可读根」：入口校验会对它整体放行，但原生 Glob/Grep 会整片
+    # 递归，把 `forbidden_skills` 里被禁技能的正文一起读出来（review H11）。
+    # 所以与团队空间同口径——退回本地实现，逐条过一次鉴权。
+    skills_root = get_platform_skills_root()
+    if skills_root and target:
+        try:
+            real_target = os.path.realpath(target)
+            real_root = os.path.realpath(skills_root)
+        except OSError:
+            return False
+        if real_target == real_root or real_target.startswith(real_root + os.sep):
+            return True
+    return False
 
 
 def _assert_workspace_file_access(
@@ -9621,6 +9843,28 @@ def _assert_workspace_file_access(
     if tool_name in {"Write", "Edit"}:
         allowed = is_runtime_path_writable(str(target_path), user_info)
         operation = "写入"
+    elif tool_name in {"Glob", "Grep"}:
+        # 扫描**目录**用「可进入」口径：只授权 `a/b/docs` 的成员，提示词里给的根是空间根，
+        # 按严格读口径会当场 403，等于子目录授权成员用不了 Glob/Grep（review P2#10）。
+        # 放行只到「能进」为止——实际遍历走 Python 回退（`_is_team_scan_target`），
+        # 每个目录/文件仍逐条过 `is_runtime_path_allowed`，不会多读一份未授权正文。
+        from app.utils.fs_access import is_team_fs_path, is_team_path_allowed
+
+        from app.utils.fs_access import get_team_root
+
+        target_str = str(target_path)
+        # 团队**总根**（`data/team`）例外：那里能列出所有空间名，等于把别人空间的存在性
+        # 告诉未授权用户，继续按严格口径拒绝。空间根及其祖先目录放行（见上）。
+        at_team_root = os.path.realpath(target_str) == os.path.realpath(get_team_root())
+        if (
+            is_team_fs_path(target_str)
+            and os.path.isdir(target_str)
+            and not at_team_root
+        ):
+            allowed = is_team_path_allowed(target_str, user_info)
+        else:
+            allowed = is_runtime_path_allowed(target_str, user_info)
+        operation = "读取"
     else:
         allowed = is_runtime_path_allowed(str(target_path), user_info)
         operation = "读取"
@@ -9695,7 +9939,12 @@ def _python_grep_fallback(
     """Use the host Python runtime when native Grep cannot find ripgrep."""
     from agentscope.message import TextBlock, ToolResultState
     from agentscope.tool import ToolChunk
-    from app.utils.fs_access import is_runtime_path_allowed
+    from app.utils.fs_access import (
+        is_runtime_path_allowed,
+        is_team_fs_path,
+        is_team_path_allowed,
+    )
+    from app.utils.fs_versions import is_versions_path
 
     pattern = str(tool_input.get("pattern") or "").strip()
     if not pattern:
@@ -9741,21 +9990,40 @@ def _python_grep_fallback(
         else:
             candidates = []
             hide_dot_dirs = _hide_dot_dirs_for(base_path)
+
+            def _dir_allowed(child_real: str) -> bool:
+                if is_versions_path(child_real):
+                    return False
+                if is_team_fs_path(child_real):
+                    if any(
+                        part.casefold() == ".trash"
+                        for part in child_real.replace("\\", "/").split("/")
+                    ):
+                        return False
+                    return is_team_path_allowed(child_real, user_info)
+                return is_runtime_path_allowed(child_real, user_info)
+
             for root, dirs, files in os.walk(base_path, topdown=True):
-                # 逐目录校验再递归：只校验根路径的话，原生实现会整片遍历进去，
-                # 团队空间 / 他人工作区里的正文就会被顺手搜出来。
+                # 逐层判定是否在团队目录内：避免从非团队父目录走入团队空间时漏掉点目录/点文件隐藏
+                hide_dot_here = hide_dot_dirs or is_team_fs_path(root)
+                # 逐目录校验再递归：团队目录用「可进入」语义（is_team_path_allowed）允许子目录授权
+                # 成员穿过空间根/中间祖先目录到达授权子树；点目录（.versions/.trash）继续跳过；
+                # 文件级过滤仍走严格的 is_runtime_path_allowed，严防泄露祖先目录下的未授权文件。
                 dirs[:] = [
                     directory
                     for directory in dirs
-                    # 团队目标上的点目录（.versions / .trash）不递归：
-                    # 严格读口径对它们是放行的，光靠下一行拦不住。
-                    if not (hide_dot_dirs and directory.startswith("."))
+                    if not (hide_dot_here and directory.startswith("."))
                     and directory not in _PYTHON_GREP_EXCLUDED_DIRS
-                    and is_runtime_path_allowed(
-                        os.path.realpath(os.path.join(root, directory)), user_info
-                    )
+                    and _dir_allowed(os.path.realpath(os.path.join(root, directory)))
                 ]
-                candidates.extend(os.path.join(root, filename) for filename in files)
+                candidates.extend(
+                    os.path.join(root, filename)
+                    for filename in files
+                    # 团队目标上的点开头文件同样要跳：`.env`、`.git-credentials` 这类
+                    # 正是「点开头天然不可见」口径要挡的东西。目录侧早就跳了，
+                    # 文件侧一直漏着（review P2#10）。
+                    if not (hide_dot_here and filename.startswith("."))
+                )
     else:
         return ToolChunk(
             content=[TextBlock(text=f"Directory not found: {base_path}")],
@@ -9914,7 +10182,12 @@ def _python_glob_fallback(
     """
     from agentscope.message import TextBlock, ToolResultState
     from agentscope.tool import ToolChunk
-    from app.utils.fs_access import is_runtime_path_allowed
+    from app.utils.fs_access import (
+        is_runtime_path_allowed,
+        is_team_fs_path,
+        is_team_path_allowed,
+    )
+    from app.utils.fs_versions import is_versions_path
 
     pattern = str(tool_input.get("pattern") or "").strip()
     if not pattern:
@@ -9936,18 +10209,30 @@ def _python_glob_fallback(
 
     matches: list[str] = []
     hide_dot_dirs = _hide_dot_dirs_for(base_path)
+
+    def _dir_allowed(child_real: str) -> bool:
+        if is_versions_path(child_real):
+            return False
+        if is_team_fs_path(child_real):
+            if any(
+                part.casefold() == ".trash"
+                for part in child_real.replace("\\", "/").split("/")
+            ):
+                return False
+            return is_team_path_allowed(child_real, user_info)
+        return is_runtime_path_allowed(child_real, user_info)
+
     for root, dirs, files in os.walk(base_path, topdown=True):
+        hide_dot_here = hide_dot_dirs or is_team_fs_path(root)
         dirs[:] = [
             directory
             for directory in dirs
-            if not (hide_dot_dirs and directory.startswith("."))
+            if not (hide_dot_here and directory.startswith("."))
             and directory not in _PYTHON_GREP_EXCLUDED_DIRS
-            and is_runtime_path_allowed(
-                os.path.realpath(os.path.join(root, directory)), user_info
-            )
+            and _dir_allowed(os.path.realpath(os.path.join(root, directory)))
         ]
         for filename in files:
-            if hide_dot_dirs and filename.startswith("."):
+            if hide_dot_here and filename.startswith("."):
                 continue
             candidate = os.path.join(root, filename)
             if not is_runtime_path_allowed(os.path.realpath(candidate), user_info):
@@ -10023,6 +10308,10 @@ def _missing_required_file_tool_argument(
 #: 取太大则长会话里的撤权迟迟不生效；60s 是「用户刷新页面重试一次就能看到结果」的量级。
 FS_ACL_REFRESH_TTL_SECONDS = 60.0
 
+#: 同一轮工具批次内两次「版本号检查」的最小间隔（秒）。
+#: 只压重复查询，不拖慢撤权收敛：版本一变，1 秒后那次调用就会重算快照。
+FS_ACL_VERSION_CHECK_MIN_INTERVAL_SECONDS = 1.0
+
 
 class _WorkspaceFileAccessNativeTool:
     """Enforce public/private file boundaries around native workspace tools."""
@@ -10050,6 +10339,7 @@ class _WorkspaceFileAccessNativeTool:
             and isinstance(self._user_info.get("fs_acl"), dict)
             else 0.0
         )
+        self._fs_acl_version_checked_at: float | None = None
         self.name = getattr(native_tool, "name", "")
 
     def __getattr__(self, attribute: str) -> Any:
@@ -10105,10 +10395,29 @@ class _WorkspaceFileAccessNativeTool:
         路径仍是严格判定，最坏也只是维持上一轮（最多 60s 前的）授权视图。
         """
         now = time.monotonic()
-        if (
+        in_window = bool(
             self._fs_acl_refreshed_at
             and now - self._fs_acl_refreshed_at < FS_ACL_REFRESH_TTL_SECONDS
-        ):
+        )
+        if in_window:
+            # 兜底 TTL 之内也要看版本号：撤权/调整授权后 `fs:acl:gen` 或该用户的
+            # `fs:acl:ugen:{uid}` 会换代，下一次工具调用就重算快照——不再等满 60s
+            # （review H12）。同一轮工具批次里用 1 秒窗口压掉重复的 Redis 查询。
+            if (
+                self._fs_acl_version_checked_at
+                and now - self._fs_acl_version_checked_at < FS_ACL_VERSION_CHECK_MIN_INTERVAL_SECONDS
+            ):
+                return
+            try:
+                from app.services.fs_share_access import refresh_acl_snapshot_if_stale
+
+                await refresh_acl_snapshot_if_stale(
+                    self._user_info, max_age_seconds=FS_ACL_REFRESH_TTL_SECONDS
+                )
+            except Exception:
+                logger.debug("[workspace] refreshing fs acl snapshot failed", exc_info=True)
+            finally:
+                self._fs_acl_version_checked_at = time.monotonic()
             return
         try:
             from app.services.fs_share_access import prime_acl_snapshot
@@ -10118,6 +10427,7 @@ class _WorkspaceFileAccessNativeTool:
             logger.debug("[workspace] priming fs acl snapshot failed", exc_info=True)
             return
         self._fs_acl_refreshed_at = time.monotonic()
+        self._fs_acl_version_checked_at = self._fs_acl_refreshed_at
 
     def _maybe_backup_team_file(self, mapped_input: Mapping[str, Any]) -> str | None:
         """`Write` / `Edit` 覆盖团队文件前留一份历史副本；失败则返回错误文案。
@@ -10211,6 +10521,7 @@ class _WorkspaceFileAccessNativeTool:
                 ),
                 decision_reason="workspace_tool_missing_argument",
             )
+        await self._refresh_fs_acl()
         try:
             mapped_input = self._map(tool_input)
         except (PermissionError, ValueError) as exc:
@@ -10939,14 +11250,21 @@ class _ScriptCredentialBashNativeTool:
         if not self._workdir:
             return
         try:
-            directory = os.path.join(self._workdir, DIR_NAME_FOR_HELPER)
-            os.makedirs(directory, mode=0o700, exist_ok=True)
-            with open(
-                os.path.join(directory, "last-error.txt"), "w", encoding="utf-8"
-            ) as handle:
-                handle.write(f"{self._timestamp()} {reason}\n")
-        except OSError as exc:  # noqa: BLE001 - 落盘失败只能记日志
-            logger.warning("[ScriptCredential] 写诊断文件失败: %s", exc)
+            from pathlib import Path
+
+            from app.utils.safe_workdir_io import (
+                UnsafeWorkdirPathError,
+                write_private_file,
+            )
+
+            write_private_file(
+                self._workdir,
+                Path(DIR_NAME_FOR_HELPER) / "last-error.txt",
+                f"{self._timestamp()} {reason}\n",
+                mode=0o600,
+            )
+        except (UnsafeWorkdirPathError, OSError) as exc:  # noqa: BLE001 - 落盘失败只记日志不崩
+            logger.debug("[ScriptCredential] 写诊断文件失败: %s", exc)
 
     @staticmethod
     def _timestamp() -> str:

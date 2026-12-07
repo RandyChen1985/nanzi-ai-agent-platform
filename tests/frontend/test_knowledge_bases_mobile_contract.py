@@ -4,7 +4,7 @@
 锁定「≥768px 桌面端零回归 + <768px 一屏一件事」这条主线：
 
 1. 手机视口统一按 768px 切分（matchMedia 767），跨断点要复位移动端浮层；
-2. 顶部：Hero 折叠态压成 1 行，并补「当前知识库」选择条作为唯一导航入口；
+2. 顶部：手机端只有一条工具条（当前库 + 切换 / 刷新 / 更多 / 新建），Hero 与概览头不渲染；
 3. 左导航：手机上变 Bottom Sheet（遮罩 + 抽屉头 + 44px 行高 + 行末 ⋯），
    触屏没有右键也能新建文件夹 / 编辑元数据 / 删除库，选中库即收起；
 4. 库列表：11 列宽表在手机上横溢，强制卡片流，卡片补 ⋯ 操作入口；
@@ -55,18 +55,30 @@ def test_phone_viewport_switch_and_reset():
     assert "phoneMq?.addEventListener('change', syncPhone)" in doc
 
 
-def test_compact_hero_and_current_dataset_picker():
-    """顶部 1 行：折叠态 Hero + 当前知识库选择条。"""
+def test_compact_toolbar_is_the_only_phone_entry():
+    """顶部只剩一条工具条：切换入口 + 刷新 / 更多 / 新建，Hero 在手机上整块不渲染。
+
+    2026-12-06 起手机端不再「折叠 Hero + 独立选择条」：
+    三块头部（Hero / 选择条 / 概览头）加起来 232px，承载的是同一份 overviewStats
+    与同一组动作的重复陈列。现在合成一条工具条，切换入口仍是唯一的导航入口。
+    """
     src = _read(KB_PAGE)
-    # 折叠态压成 1 行只在手机（<768）生效；768–1023px 仍回到原来的上下堆叠
+    # Hero 只在 ≥768px 渲染；折叠态不再需要 max-md 的横排特例（手机不画这张卡）
+    assert 'v-if="!isPhone"' in src
     assert "class=\"hero-surface flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4\"" in src
-    assert ":class=\"heroCollapsed ? 'max-md:flex-row max-md:items-center max-md:gap-2 gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'\"" in src
-    # 选择条是手机端唯一的导航入口，桌面端不渲染
+    assert ":class=\"heroCollapsed ? 'gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'\"" in src
+    assert "max-md:flex-row max-md:items-center max-md:gap-2" not in src
+
+    # 工具条：一条 50px 的卡，左边切换、右边三个图标按钮
+    assert 'class="relative flex items-center gap-2 rounded-2xl border border-gray-200/80 bg-white p-1.5 shadow-sm md:hidden"' in src
     assert "aria-label=\"切换知识库\"" in src
-    assert 'class="flex w-full items-center gap-2.5 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left shadow-sm transition-colors active:bg-gray-50 md:hidden"' in src
     assert "@click=\"navCollapsed = false\"" in src
     assert "const mobileNavLabel = computed" in src
     assert "const mobileNavSub = computed" in src
+
+    # 反向断言：旧的选择条必须整块消失，不允许两份切换入口并排存在
+    assert 'class="flex w-full items-center gap-2.5 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left shadow-sm transition-colors active:bg-gray-50 md:hidden"' not in src
+    assert "· 点此切换" not in src
 
 
 def test_nav_becomes_bottom_sheet_with_reachable_dataset_actions():

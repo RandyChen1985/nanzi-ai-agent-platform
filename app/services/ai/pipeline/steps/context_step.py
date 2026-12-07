@@ -89,6 +89,18 @@ class ContextStep(BasePipelineStep):
         except Exception as disabled_err:
             logger.debug("[Skills] Disabled skill mount sanitize skipped: %s", disabled_err)
 
+        # Review C8 入口侧：附件 `url` 是前端自报字段，绝对路径可能是 `/etc/passwd`、
+        # 他人工作区或其他用户不可读的资源。在拼提示词与落库之前摘掉非法条目，
+        # 否则模型会读到一条"真实的绝对路径"并被引导去访问它。
+        try:
+            from app.services.ai.attachment_guard import sanitize_attachment_paths
+
+            sanitize_attachment_paths(
+                messages, context.user_info, source="context_step"
+            )
+        except Exception as attachment_err:
+            logger.warning("[Attachments] 附件路径清洗失败（已跳过）: %s", attachment_err)
+
         # 老会话里"带 SKILL.md 死路径"的挂载提示就地升级成新文案（只改内存快照、不回写库）：
         # 那条路径对个人技能与 Docker/K8s 沙箱都不成立，模型每轮都可能照抄着读一次。
         # 必须排在禁用清洗**之后**——被禁技能的整块提示已被换成禁令，不能又被升级回正常文案。
@@ -162,6 +174,20 @@ class ContextStep(BasePipelineStep):
                 sanitize_forbidden_skill_context(server_history, forbidden_skill_ids)
             # 未被禁的老提示：把死路径那半句升级成"正文已预载 + 技能 ID"（同样只改内存快照）。
             upgrade_legacy_skill_mount_hints(server_history)
+            # Review C8 历史二次清洗：撤权后的历史团队附件/非法路径不得每轮继续被读取或外发。
+            try:
+                from app.services.ai.attachment_guard import sanitize_attachment_paths
+
+                sanitize_attachment_paths(
+                    server_history,
+                    context.user_info,
+                    source="context_step_history",
+                )
+            except Exception as hist_attachment_err:
+                logger.warning(
+                    "[ContextStep] 服务端历史附件路径清洗失败（已跳过）: %s",
+                    hist_attachment_err,
+                )
             context_source_history_count = len(history_messages_for_llm(server_history))
 
             if self.agent_service and hasattr(self.agent_service, "_resolve_pre_route_context_budget"):

@@ -25,6 +25,7 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from typing import Any, AsyncGenerator, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -47,7 +48,11 @@ from app.services.ai.runtime.agentscope.sandbox_self_service import (
 )
 from app.services.ai.runtime.agentscope.workspace import (
     DockerSandboxUnavailableError,
+    SANDBOX_POLICY_DOCKER,
+    SANDBOX_POLICY_K8S,
     resolve_sandbox_user_key,
+    sandbox_idle_snapshot_for_user,
+    touch_sandbox_idle_for_user,
     build_sandbox_workspace_for_test,
     docker_workspace_status as docker_workspace_status_runtime,
     docker_workspace_runtime_metadata,
@@ -124,6 +129,69 @@ def _auto_warm_skipped_response(backend: str) -> dict[str, Any]:
         "started_at": None,
         "uptime_seconds": None,
     }
+
+
+#: 「保持活跃」的最小间隔（秒）。一次续期等于把空闲计时重置一整个阈值（默认 30 分钟），
+#: 连点没有意义，只会让容器长期不释放——距上次续期不足这个间隔时直接拒绝。
+SANDBOX_TOUCH_MIN_INTERVAL_SECONDS = 60
+
+#: 进程内的续期时间戳（键 = ``policy:user_key``）。多副本各自计数，只为挡住手抖连点，
+#: 不承担跨副本的强约束。
+_sandbox_touch_last_at: dict[str, float] = {}
+
+
+async def _touch_sandbox_idle(policy: str, user_info: Dict[str, Any]) -> dict[str, Any]:
+    """刷新空闲计时（保持活跃），带最小间隔保护。"""
+    user_key = resolve_sandbox_user_key(
+        user_id=user_info.get("user_id") or user_info.get("id"),
+        user_name=user_info.get("user_name") or user_info.get("username"),
+        user_info=user_info,
+    ) or ""
+    throttle_key = f"{policy}:{user_key}"
+    now = time.monotonic()
+    last = _sandbox_touch_last_at.get(throttle_key)
+    if last is not None:
+        wait = SANDBOX_TOUCH_MIN_INTERVAL_SECONDS - (now - last)
+        if wait > 0:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "reason_code": "sandbox_touch_rate_limited",
+                    "message": f"续期太频繁，{int(wait) + 1} 秒后可再试。",
+                    "retry_after_seconds": int(wait) + 1,
+                },
+            )
+    result = await touch_sandbox_idle_for_user(
+        user_id=user_info.get("user_id") or user_info.get("id"),
+        user_name=user_info.get("user_name") or user_info.get("username"),
+        user_info=user_info,
+        policy=policy,
+    )
+    if result.get("touched"):
+        _sandbox_touch_last_at[throttle_key] = now
+    return result
+
+
+async def _with_sandbox_idle(status: dict[str, Any], *, policy: str, user_info: Dict[str, Any], conversation_id: str) -> dict[str, Any]:
+    """把空闲快照叠加到状态响应上。
+
+    为什么不塞进运行时状态函数：那一层只回答「容器/Pod 现在是什么状态」，
+    空闲计时是「用户可见投影」，放端点层只需要一处改动，也方便后续换后端实现。
+    """
+    try:
+        snapshot = await sandbox_idle_snapshot_for_user(
+            user_id=user_info.get("user_id") or user_info.get("id"),
+            user_name=user_info.get("user_name") or user_info.get("username"),
+            user_info=user_info,
+            policy=policy,
+            conversation_id=conversation_id,
+        )
+    except Exception:  # noqa: BLE001 - 空闲计时拿不到不能拖垮状态查询
+        logger.warning("sandbox idle snapshot unavailable (policy=%s)", policy, exc_info=True)
+        return status
+    merged = dict(status)
+    merged.update(snapshot)
+    return merged
 
 
 def _sse_event(name: str, data: dict[str, Any]) -> str:
@@ -685,6 +753,9 @@ async def get_docker_workspace_status_endpoint(
             },
         ) from exc
 
+    status = await _with_sandbox_idle(
+        status, policy=SANDBOX_POLICY_DOCKER, user_info=user_info, conversation_id=conversation_id
+    )
     return StandardResponse(
         data=status,
         message="Docker 沙箱状态查询完成。",
@@ -860,9 +931,49 @@ async def get_k8s_workspace_status_endpoint(
             },
         ) from exc
 
+    status = await _with_sandbox_idle(
+        status, policy=SANDBOX_POLICY_K8S, user_info=user_info, conversation_id=conversation_id
+    )
     return StandardResponse(
         data=status,
         message="Kubernetes 沙箱状态查询完成。",
+    )
+
+
+@router.post(
+    "/sandbox/docker/workspace/touch",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="保持当前用户的 Docker 沙箱活跃（刷新空闲计时）",
+)
+async def touch_docker_workspace_endpoint(
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    """只刷新空闲计时，不建容器、不执行命令。
+
+    「空闲 X 分钟后回收」对长任务用户是个不确定项，这个端点让他们能主动续期一次；
+    有最小间隔保护（见 ``SANDBOX_TOUCH_MIN_INTERVAL_SECONDS``），避免连点把容器
+    一直留在宿主机上。
+    """
+    data = await _touch_sandbox_idle(SANDBOX_POLICY_DOCKER, user_info)
+    return StandardResponse(
+        data=data,
+        message="已刷新沙箱空闲计时。" if data.get("touched") else "当前没有运行中的沙箱，无需续期。",
+    )
+
+
+@router.post(
+    "/sandbox/k8s/workspace/touch",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="保持当前用户的 Kubernetes 沙箱活跃（刷新空闲计时）",
+)
+async def touch_k8s_workspace_endpoint(
+    user_info: Dict[str, Any] = Depends(require_api_key),
+):
+    """同 Docker 版：只刷新空闲计时，不创建/修改 Pod。"""
+    data = await _touch_sandbox_idle(SANDBOX_POLICY_K8S, user_info)
+    return StandardResponse(
+        data=data,
+        message="已刷新沙箱空闲计时。" if data.get("touched") else "当前没有运行中的沙箱，无需续期。",
     )
 
 

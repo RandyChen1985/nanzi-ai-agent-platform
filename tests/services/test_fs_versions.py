@@ -460,3 +460,263 @@ def test_unknown_and_illegal_version_ids_are_distinguished(space):
     with pytest.raises(VersionsPathError) as excinfo:
         read_file_version(target, "../evil")
     assert not isinstance(excinfo.value, VersionNotFoundError)
+
+
+# --------------------------------------------------------------------------- #
+# C5：历史副本的生命周期联动（删除进回收站 / 改名移动 / 还原 / 清空）
+#
+# 这组用例锁的是「删了、改名了以后历史会去哪」——原始威胁是：把带历史的文件删掉，
+# 同目录有写权限的成员新建一个同名空文件，就能预览/回滚到被删文件的正文。
+# 纯文件系统函数，直接在真实 `data/team/pytest-team-ver-*` 命名空间里造数据。
+# --------------------------------------------------------------------------- #
+
+
+def _trash_dir_for(slug: str) -> str:
+    trash = os.path.join(get_team_root(), slug, ".trash")
+    os.makedirs(trash, exist_ok=True)
+    return trash
+
+
+def test_trash_archiving_cuts_history_from_a_new_same_name_file(space):
+    """删除时历史随条目隔离：原路径清零，新建同名文件读不到旧历史。"""
+    from app.utils.fs_versions import (
+        archive_versions_for_trash,
+        list_file_versions,
+        restore_versions_from_trash,
+    )
+
+    slug, target = space()
+    before = list_file_versions(target)
+    assert before, "前置条件：应已有历史副本"
+
+    trash_dir = _trash_dir_for(slug)
+    trashed_name = "1700000000_abcdef12_纪要.txt"
+    slot = archive_versions_for_trash(target, trash_dir, trashed_name, is_dir=False)
+    assert slot and os.path.isdir(slot), "历史副本应被隔离到回收站归档区"
+
+    assert list_file_versions(target) == [], "删除后原路径不得残留任何历史"
+
+    # 同一目录里新建同名文件：不得继承/读到被删文件的历史
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("新建的同名文件")
+    assert list_file_versions(target) == []
+
+    # 还原（模拟 restore-entry）：历史完整回迁
+    restore_versions_from_trash(
+        trash_dir, trashed_name, target, is_dir=False, original_name="纪要.txt"
+    )
+    assert len(list_file_versions(target)) == len(before)
+
+
+def test_trash_archiving_moves_whole_versions_subtree_for_directories(space):
+    """目录级删除：整棵 `.versions/<目录>` 一起隔离，还原后整棵回来。"""
+    from app.utils.fs_versions import (
+        archive_versions_for_trash,
+        list_file_versions,
+        restore_versions_from_trash,
+    )
+
+    slug, target = space()
+    directory = os.path.dirname(target)
+    before = list_file_versions(target)
+    assert before
+
+    trash_dir = _trash_dir_for(slug)
+    trashed_name = "1700000000_abcdef12_reports"
+    slot = archive_versions_for_trash(directory, trash_dir, trashed_name, is_dir=True)
+    assert slot and os.path.isdir(slot)
+    assert list_file_versions(target) == []
+
+    restore_versions_from_trash(
+        trash_dir, trashed_name, directory, is_dir=True
+    )
+    assert len(list_file_versions(target)) == len(before)
+
+
+def test_purge_archived_versions_drops_the_archive(space):
+    """彻底删除 / 清空回收站：归档区里的副本必须一起销毁。"""
+    from app.utils.fs_versions import archive_versions_for_trash, purge_archived_versions
+
+    slug, target = space()
+    trash_dir = _trash_dir_for(slug)
+    trashed_name = "1700000000_abcdef12_纪要.txt"
+    slot = archive_versions_for_trash(target, trash_dir, trashed_name, is_dir=False)
+    assert slot and os.path.isdir(slot)
+
+    purge_archived_versions(trash_dir, trashed_name)
+    assert not os.path.exists(slot)
+
+    # 整站清空：归档根目录一起消失（先重新产生一份历史，第一次已把副本搬走了）
+    from app.utils.fs_versions import backup_team_file_before_overwrite
+
+    backup_team_file_before_overwrite(target)
+    second = archive_versions_for_trash(
+        target, trash_dir, "1700000001_abcdef12_纪要.txt", is_dir=False
+    )
+    assert second and os.path.isdir(second)
+    purge_archived_versions(trash_dir)
+    assert not os.path.exists(os.path.join(trash_dir, ".versions_archive"))
+
+
+def test_rename_relocates_history_and_rollback_is_symmetric(space):
+    """改名/移动后历史跟随；事务失败时 `rollback_relocated_versions` 能原样退回。"""
+    from app.utils.fs_versions import (
+        list_file_versions,
+        relocate_team_versions,
+        rollback_relocated_versions,
+    )
+
+    _slug, target = space()
+    before = list_file_versions(target)
+    assert before
+
+    renamed = os.path.join(os.path.dirname(target), "纪要-新版.txt")
+    os.rename(target, renamed)
+
+    moved = relocate_team_versions(target, renamed, is_dir=False)
+    assert moved, "改名后应迁移历史副本"
+    assert list_file_versions(target) == [], "旧路径不得残留历史（否则新建同名文件可回滚旧正文）"
+    assert len(list_file_versions(renamed)) == len(before)
+
+    rollback_relocated_versions(moved)
+    assert len(list_file_versions(target)) == len(before)
+    assert list_file_versions(renamed) == []
+
+
+def test_restore_keeps_history_when_target_already_has_versions(space):
+    """还原时落点已有同名历史：改名保留而不是直接丢掉（review P1 复核）。"""
+    from app.utils.fs_versions import (
+        archive_versions_for_trash,
+        list_file_versions,
+        restore_versions_from_trash,
+    )
+
+    slug, target = space()
+    before = list_file_versions(target)
+    trash_dir = _trash_dir_for(slug)
+    trashed_name = "1700000000_abcdef12_纪要.txt"
+    slot = archive_versions_for_trash(target, trash_dir, trashed_name, is_dir=False)
+    assert slot
+
+    # 删除后同名文件又被覆盖了几次，落点已产生新的历史副本（会与回迁的副本撞名）
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("重建后第一版")
+    from app.utils.fs_versions import backup_team_file_before_overwrite
+
+    backup_team_file_before_overwrite(target)
+    new_versions = list_file_versions(target)
+    assert new_versions
+
+    restore_versions_from_trash(
+        trash_dir, trashed_name, target, is_dir=False, original_name="纪要.txt"
+    )
+    after = list_file_versions(target)
+    assert len(after) == len(new_versions) + len(before), (
+        "撞名的历史副本必须改名保留，不能静默丢弃"
+    )
+
+
+def test_backup_handles_long_utf8_filename_without_enametoolong(space):
+    """超过 239 UTF-8 字节的合法文件名拼时间戳不会触发 ENAMETOOLONG，且能正常列出与读取。"""
+    from app.utils.fs_versions import (
+        backup_team_file_before_overwrite,
+        list_file_versions,
+        read_file_version,
+    )
+
+    slug, sample_target = space()
+    long_name = ("很长的文件名" * 13) + ".txt"  # 13*18 + 4 = 238 字节，再加 6 字节凑 244 字节
+    long_name = "中" * 80 + ".txt"  # 244 UTF-8 字节 <= 255
+    assert len(long_name.encode("utf-8")) == 244
+    long_path = os.path.join(os.path.dirname(sample_target), long_name)
+    with open(long_path, "w", encoding="utf-8") as handle:
+        handle.write("长文件名历史正文")
+
+    saved = backup_team_file_before_overwrite(long_path)
+    assert saved is not None and os.path.isfile(saved)
+    versions = list_file_versions(long_path)
+    assert len(versions) == 1
+    assert (
+        read_file_version(long_path, versions[0]["version_id"]).decode("utf-8")
+        == "长文件名历史正文"
+    )
+
+
+def test_relocate_versions_conflict_preserves_original_timestamp_and_both_files(space):
+    """改名/迁移发生同时间戳撞名时，必须保留原 stamp 且不得覆盖目标已有历史副本。"""
+    from app.utils.fs_versions import (
+        TEAM_VERSIONS_DIR_NAME,
+        _version_dir_and_basename,
+        list_file_versions,
+        relocate_team_versions,
+    )
+
+    slug, target = space()
+    space_root = os.path.join(get_team_root(), slug)
+    versions_root = os.path.join(space_root, TEAM_VERSIONS_DIR_NAME)
+    parent = os.path.dirname(target)
+    other = os.path.join(parent, "目标.txt")
+    with open(other, "w", encoding="utf-8") as handle:
+        handle.write("target")
+
+    # 人工在两个文件的历史目录里放入完全相同的 stamp，模拟高并发/同秒改名碰撞
+    vdir_src, base_src = _version_dir_and_basename(versions_root, target, space_root)
+    vdir_dst, base_dst = _version_dir_and_basename(versions_root, other, space_root)
+    os.makedirs(vdir_src, exist_ok=True)
+    os.makedirs(vdir_dst, exist_ok=True)
+    stamp = "20261207-101010"
+    src_copy = os.path.join(vdir_src, f"{base_src}.{stamp}")
+    dst_copy = os.path.join(vdir_dst, f"{base_dst}.{stamp}")
+    with open(src_copy, "w", encoding="utf-8") as handle:
+        handle.write("from-src")
+    with open(dst_copy, "w", encoding="utf-8") as handle:
+        handle.write("from-dst")
+
+    moved = relocate_team_versions(target, other, is_dir=False)
+    assert moved
+    versions = list_file_versions(other)
+    contents = set()
+    for item in versions:
+        with open(os.path.join(vdir_dst, item["version_id"]), "r", encoding="utf-8") as handle:
+            contents.add(handle.read())
+    assert "from-src" in contents and "from-dst" in contents
+    # 冲突重命名后的版本 id 仍保留原始时间戳前缀 20261207-101010
+    conflict_ids = [item["version_id"] for item in versions if "20261207-101010" in item["version_id"]]
+    assert len(conflict_ids) >= 2
+
+
+def test_restore_versions_from_trash_returns_bool_and_handles_long_original_name(space):
+    """restore_versions_from_trash 有回迁返回 True、无归档返回 False，且长文件名匹配截断基名。"""
+    from app.utils.fs_versions import (
+        archive_versions_for_trash,
+        backup_team_file_before_overwrite,
+        list_file_versions,
+        restore_versions_from_trash,
+    )
+
+    slug, sample_target = space()
+    trash_dir = _trash_dir_for(slug)
+
+    # 无归档返回 False
+    assert (
+        restore_versions_from_trash(
+            trash_dir, "nonexistent_slot", sample_target, is_dir=False
+        )
+        is False
+    )
+
+    long_name = "案" * 80 + ".txt"  # 244 UTF-8 字节 > 230
+    long_path = os.path.join(os.path.dirname(sample_target), long_name)
+    with open(long_path, "w", encoding="utf-8") as handle:
+        handle.write("长名归档还原测试")
+    assert backup_team_file_before_overwrite(long_path) is not None
+
+    trashed_name = "1700000000_abcd1234_long.txt"
+    assert archive_versions_for_trash(long_path, trash_dir, trashed_name, is_dir=False)
+    assert list_file_versions(long_path) == []
+
+    restored = restore_versions_from_trash(
+        trash_dir, trashed_name, long_path, is_dir=False, original_name=long_name
+    )
+    assert restored is True
+    assert len(list_file_versions(long_path)) == 1

@@ -37,4 +37,28 @@ assert.equal(await readErrorDetail(''), undefined)
 assert.equal(await readErrorDetail({}), undefined)
 assert.equal(await readErrorDetail({ detail: '' }), undefined)
 
+assert.equal(
+  await readErrorDetail('<!DOCTYPE html><html><head><title>404 Not Found</title></head><body>404</body></html>'),
+  undefined,
+  '反代返回的 DOCTYPE HTML 错误页不得直接回显给用户',
+)
+
+assert.equal(
+  await readErrorDetail(new Blob(['<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>'], { type: 'text/html' })),
+  undefined,
+  'Blob 包装的 HTML 错误页应返回 undefined 交由状态码兜底',
+)
+
+assert.equal(
+  await readErrorDetail(`<div class="err">${'x'.repeat(520)}</div>`),
+  undefined,
+  '超长含 HTML 标签的错误片段应返回 undefined',
+)
+
+assert.equal(
+  await readErrorDetail('文件 <report.md> 不存在'),
+  '文件 <report.md> 不存在',
+  '普通短文本中偶尔出现尖括号仍应保留原文案',
+)
+
 console.log('HTTP 错误详情提取测试全部通过')

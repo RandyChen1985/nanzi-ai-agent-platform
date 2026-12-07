@@ -194,6 +194,8 @@ export function isProtectedWorkspaceEntry(
 
   // 本人私有工作区根的直接子保留目录
   if (normRoot && parent === normRoot) return true
+  // 管理员浏览他人工作区根（<data_base>/agent_workspaces/<any_user_key>）的直接子保留目录
+  if (dataBase && parentDirectoryOf(parent) === `${dataBase}/agent_workspaces`) return true
   // 平台 data 根的直接子保留目录
   if (dataBase && parent === dataBase) return true
   // 外部平台技能根（如 ~/.agents/skills）本身
@@ -204,13 +206,72 @@ export function isProtectedWorkspaceEntry(
 }
 
 /**
+ * 从路径中提取所属回收站根目录（`.../.trash`）。
+ *
+ * 兼容本人私有工作区（`<data>/agent_workspaces/<me>/.trash`）、
+ * 管理员浏览的他人工作区（`<data>/agent_workspaces/<other>/.trash`）
+ * 以及团队空间回收站（`<data>/team/<slug>/.trash`）及其内部任意子路径。
+ */
+export function extractTrashRootPath(path: string | null | undefined): string {
+  const norm = normalizeWorkspacePath(path || '')
+  if (!norm) return ''
+  const marker = '/.trash'
+  const idx = norm.indexOf(marker)
+  if (idx >= 0) {
+    const after = norm.slice(idx + marker.length)
+    if (!after || after.startsWith('/')) {
+      return norm.slice(0, idx + marker.length)
+    }
+  }
+  return ''
+}
+
+/**
+ * 判断条目是否为任意合法工作区根下的回收站目录本身（`.trash` 根）。
+ *
+ * 覆盖三类回收站根：
+ * 1. 本人工作区根下 `<userRoot>/.trash`；
+ * 2. 管理员浏览的他人工作区根下 `<dataBase>/agent_workspaces/<any>/.trash`；
+ * 3. 团队空间根下 `<dataBase>/team/<slug>/.trash`。
+ */
+export function isTrashRootEntry(
+  item: { name?: string; path?: string; is_dir?: boolean } | null | undefined,
+  userWorkspaceRoot?: string | null,
+): boolean {
+  if (!item || !item.path) return false
+  if (item.is_dir === false) return false
+  const normPath = normalizeWorkspacePath(item.path)
+  if (!normPath.endsWith('/.trash')) return false
+  if (item.name && item.name !== '.trash') return false
+
+  const normRoot = normalizeWorkspacePath(userWorkspaceRoot || '')
+  if (normRoot && normPath === `${normRoot}/.trash`) return true
+
+  const dataBase = inferDataBaseDir(normRoot)
+  if (!dataBase) return false
+  const ownerRoot = parentDirectoryOf(normPath)
+  const container = parentDirectoryOf(ownerRoot)
+  if (container === `${dataBase}/agent_workspaces`) return true
+  if (container === `${dataBase}/team`) return true
+  return false
+}
+
+export interface WorkspaceTeamSpaceNameLike {
+  slug: string
+  name: string
+}
+
+/**
  * 将工作空间物理路径格式化为对用户可读的相对路径（不暴露宿主机绝对路径前缀）。
  *
  * 主要用于「含子目录搜索」结果副标题和「恢复位置」提示，避免出现 `/app/data/...` 或 `/Users/...`。
+ * 传入 `teamSpaces` 时，会把 `<dataBase>/team/<slug>/...` 格式化为 `团队空间/<空间名>/...`，
+ * 不再泄露 `公共资源/team/<slug>`。
  */
 export function formatRelativeWorkspacePath(
   path: string | null | undefined,
   userWorkspaceRoot?: string | null,
+  teamSpaces?: ReadonlyArray<WorkspaceTeamSpaceNameLike> | null,
 ): string {
   const norm = normalizeWorkspacePath(path || '')
   if (!norm) return ''
@@ -227,6 +288,16 @@ export function formatRelativeWorkspacePath(
   const dataBase = inferDataBaseDir(root)
   if (dataBase && isWithinDirectory(norm, dataBase)) {
     const rel = norm.slice(dataBase.length).replace(/^\/+/, '')
+    if (rel === 'team') return '团队空间'
+    if (rel.startsWith('team/')) {
+      const segments = rel.slice('team/'.length).split('/').filter(Boolean)
+      const slug = segments[0] || ''
+      const rest = segments.slice(1)
+      if (rest[0] === '.trash') rest[0] = '回收站'
+      const matched = teamSpaces?.find((space) => space.slug === slug)
+      const spaceLabel = matched?.name || slug
+      return rest.length ? `团队空间/${spaceLabel}/${rest.join('/')}` : `团队空间/${spaceLabel}`
+    }
     return rel ? `公共资源/${rel}` : '公共资源'
   }
 

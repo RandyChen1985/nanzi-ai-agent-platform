@@ -7,6 +7,9 @@
 
 引擎状态不参与这条行的并排计算：它挂在标题行末尾，正常态只是一个圆点
 （hover 出地址 / Key），检测中 / 断连 / 功能关闭才补两三个字。
+
+手机端（<768px）例外：hero 整块不渲染，标题与动作收进一条工具条，
+引擎状态退化成刷新按钮右上角的小点（概览里的琥珀色提示条负责解释断连原因）。
 """
 
 from __future__ import annotations
@@ -105,10 +108,13 @@ def test_engine_status_hint_stays_short():
 def test_header_stacks_title_and_actions_until_desktop():
     source = _source()
 
-    # lg 以下标题与操作区默认上下堆叠：800px 左右并排会把操作区压成一条窄缝。
-    # 唯一例外是手机端（<768px）折叠态——那时标题只剩一行、操作区是三个 40px 图标按钮；
-    # 用 max-md: 收窄，保证 768–1023px 仍然堆叠。
+    # md–lg（768–1023px）标题与操作区上下堆叠：那个区间左栏已占宽度，
+    # 三个文字按钮并排会把中文压成两三行。lg 起才恢复横排。
     assert "flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4" in source
-    assert ":class=\"heroCollapsed ? 'max-md:flex-row max-md:items-center max-md:gap-2 gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'\"" in source
+    assert ":class=\"heroCollapsed ? 'gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'\"" in source
+    # 手机端（<768px）这张卡整块不渲染，改由紧凑工具条承担标题与动作，
+    # 所以折叠态不再需要 max-md 的横排特例（留着就是永不生效的死类名）。
+    assert 'v-if="!isPhone"' in source
+    assert "max-md:flex-row" not in source
     # 标题区可收缩，避免把操作区挤出容器
     assert "flex min-w-0 flex-col gap-1" in source

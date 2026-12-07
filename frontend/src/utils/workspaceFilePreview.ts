@@ -203,10 +203,29 @@ type OpenWorkspacePreviewOptions = {
   showToast: (message: string, type?: 'success' | 'error' | 'warning' | 'info') => void
   onOpen: (data: CanvasPanelData) => void
   activeBlobUrlRef?: { value: string }
+  /** 由调用方传入的过期判定（如 useWorkspaceCanvas 的递增 previewSeq），避免过期异步请求覆盖新预览。 */
+  isStale?: () => boolean
 }
+
+let workspacePreviewSeq = 0
 
 export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOptions) {
   const { path, name, conversationId, showToast, onOpen, activeBlobUrlRef } = options
+  const localSeq = ++workspacePreviewSeq
+  const isStale = () => Boolean(options.isStale?.()) || localSeq !== workspacePreviewSeq
+
+  const replaceActiveBlobUrl = (nextUrl: string) => {
+    if (!activeBlobUrlRef) return
+    const prev = activeBlobUrlRef.value
+    activeBlobUrlRef.value = nextUrl
+    if (prev && prev !== nextUrl) {
+      try {
+        URL.revokeObjectURL(prev)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   /**
    * 统一出口：不管哪种预览形态，都把工作区路径带上。
@@ -217,6 +236,7 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
    * 与 useWorkspaceCanvas 里 `canvas://file` 分支同一个毛病，那边同样做了兜底。
    */
   const emitOpen = (data: CanvasPanelData) => {
+    if (isStale()) return
     onOpen({
       ...data,
       sourcePath: data.sourcePath ?? (shouldAttachWorkspaceSourcePath(path, name) ? path : undefined),
@@ -233,15 +253,6 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
   const resolvedUrl = resolveFsPreviewUrl(filePath, conversationId)
   const ext = getWorkspaceFileExtension(name)
 
-  if (activeBlobUrlRef?.value) {
-    try {
-      URL.revokeObjectURL(activeBlobUrlRef.value)
-    } catch {
-      /* ignore */
-    }
-    activeBlobUrlRef.value = ''
-  }
-
   try {
     // 只有 Office 走 DocumentViewer。文本格式（.md/.ts/.txt 等）必须落到下方
     // 取 resText 的分支，否则会被当成文档预览：徽章显示 OFFICE，且丢掉代码视图
@@ -250,6 +261,8 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
     if (OFFICE_PREVIEW_EXTENSIONS.has(ext)) {
       // 只传鉴权 URL：Blob 由 DocumentViewer 用 axios 获取，
       // 避免 Blob 进入响应式状态，也避免在此处创建对象 URL。
+      if (isStale()) return
+      replaceActiveBlobUrl('')
       emitOpen({
         type: 'document',
         title: name,
@@ -263,6 +276,7 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
     // 旧版二进制 .ppt 仍需走下载：它处于 OFFICE_EXTENSIONS 但不在 OFFICE_PREVIEW_EXTENSIONS
     if (OFFICE_EXTENSIONS.has(ext)) {
       const response = await axios.get(resolvedUrl, { responseType: 'blob' })
+      if (isStale()) return
       const filename = name || 'download'
       const blobUrl = URL.createObjectURL(response.data)
       const link = document.createElement('a')
@@ -278,6 +292,8 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
 
     if (payload.type === 'pdf') {
       // PDF 同样交给 DocumentViewer，只传 URL，不预取 Blob
+      if (isStale()) return
+      replaceActiveBlobUrl('')
       emitOpen({
         type: 'pdf',
         title: name,
@@ -290,8 +306,9 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
 
     if (payload.type === 'image' || payload.type === 'csv') {
       const response = await axios.get(resolvedUrl, { responseType: 'blob' })
+      if (isStale()) return
       const blobUrl = URL.createObjectURL(response.data)
-      if (activeBlobUrlRef) activeBlobUrlRef.value = blobUrl
+      replaceActiveBlobUrl(blobUrl)
       emitOpen({
         type: payload.type,
         title: payload.title,
@@ -300,7 +317,12 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
       return
     }
 
-    const resText = await axios.get(resolvedUrl).then((res) => res.data)
+    // 显式关闭 axios 默认的 JSON.parse（transformResponse 原样透传），防止 .json 或纯数字/布尔文本被解析为非字符串导致画布崩溃
+    const resText = await axios
+      .get(resolvedUrl, { responseType: 'text', transformResponse: [(data) => data] })
+      .then((res) => (typeof res.data === 'string' ? res.data : String(res.data ?? '')))
+    if (isStale()) return
+    replaceActiveBlobUrl('')
     const scriptLanguage = resolveWorkspaceScriptLanguage(name)
     emitOpen({
       type: payload.type,
@@ -310,16 +332,20 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
       runnable: !!scriptLanguage,
     })
   } catch (err: any) {
+    if (isStale()) return
     console.error('加载工作空间文件失败:', err)
     let errMsg = '加载文件失败'
-    if (err.response?.data?.detail) {
-      errMsg = err.response.data.detail
+    // transformResponse 透传字符串与 responseType=blob 都会让 err.response.data 不是普通对象，
+    // 统一走 readErrorDetail 还原后端 detail 文案，避免丢掉精确提示。
+    const detail = await readErrorDetail(err.response?.data)
+    if (detail) {
+      errMsg = detail
     } else if (err.response?.status === 404) {
       errMsg = '预览的文件不存在，请确认路径是否正确。'
     } else if (err.response?.status === 403) {
       errMsg = '安全拦截：无权访问该服务器文件。'
     } else if (err.response?.status === 400) {
-      errMsg = err.response?.data?.detail || '不支持预览该类型的文件。'
+      errMsg = '不支持预览该类型的文件。'
     } else {
       errMsg = err.message || String(err)
     }
@@ -577,11 +603,14 @@ export async function uploadToWorkspaceDir(
     .split('/')
     .slice(0, -1)
     .join('/')
+  // 支持绝对路径（parent_path）与资源标识 ref（如团队目录 `team/<space_id>/...` 走 parent_ref）
+  const isRefAddress = Boolean(parentPath) && !parentPath.startsWith('/') && !/^[a-zA-Z]:[\\/]/.test(parentPath)
+  const params: Record<string, string> = isRefAddress
+    ? { parent_ref: parentPath }
+    : { parent_path: parentPath }
+  if (relativeDir) params.relative_path = relativeDir
   return axios.post('/api/v1/chat/fs/upload', form, {
-    params: {
-      parent_path: parentPath,
-      ...(relativeDir ? { relative_path: relativeDir } : {}),
-    },
+    params,
     signal: options?.signal,
     // 大文件落盘可能远超默认 60s：此处不设超时，交由用户取消或服务端 413 终止
     timeout: 0,
