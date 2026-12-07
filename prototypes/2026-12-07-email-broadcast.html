@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="prototype-kind" content="方案对比">
+<title>邮件群发 · 仿站内信群发新增管理员邮件公告（未填邮箱自动忽略）</title>
+<style>
+  :root{
+    --bg:#f2f3f5; --panel:#fff; --line:#e8eaed; --line2:#dfe3e8;
+    --text:#1f2329; --text2:#5c6370; --text3:#8f959e;
+    --emerald:#0f8a4d; --emerald-soft:#e9f8f0; --emerald-line:#bfe8d2;
+    --amber:#b26a00; --amber-soft:#fff7e8; --amber-line:#f3ddb4;
+    --red:#c8372d; --red-soft:#fdecea; --red-line:#f5c7c2;
+    --blue:#1f63d6; --blue-soft:#eaf2ff; --blue-line:#cbdcfb;
+    --shadow:0 1px 2px rgba(16,24,40,.05),0 14px 34px rgba(16,24,40,.12);
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);font-size:13px;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;}
+  .wrap{max-width:1240px;margin:0 auto;padding:26px 22px 70px;}
+  h1{font-size:19px;margin:0 0 6px;letter-spacing:-.2px;}
+  .sub{color:var(--text2);line-height:1.8;margin:0 0 16px;max-width:940px;}
+  .sub code{background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:12px;}
+  b.hl{color:var(--text);}
+
+  /* ---------- 决策卡 ---------- */
+  .decisions{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 18px;}
+  @media (max-width:1000px){.decisions{grid-template-columns:repeat(2,1fr);}}
+  .d-card{background:#fff;border:1px solid var(--line);border-radius:11px;padding:12px 13px;}
+  .d-card b{display:block;font-size:12px;margin-bottom:4px;}
+  .d-card span{font-size:11px;color:var(--text2);line-height:1.75;display:block;}
+  .d-card .n{display:inline-flex;width:16px;height:16px;border-radius:5px;background:var(--emerald-soft);
+    color:var(--emerald);font-size:10px;font-weight:700;align-items:center;justify-content:center;margin-right:5px;}
+
+  /* ---------- 方案切换 ---------- */
+  .plan-tabs{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap;}
+  .plan-tab{border:1px solid var(--line);background:#fff;color:var(--text2);font:inherit;font-size:12px;
+    font-weight:600;padding:8px 13px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;}
+  .plan-tab .tag{font-size:10px;font-weight:700;padding:1px 6px;border-radius:5px;background:#f2f3f5;color:var(--text3);}
+  .plan-tab.on{border-color:var(--emerald-line);background:var(--emerald-soft);color:var(--emerald);}
+  .plan-tab.on .tag{background:#fff;color:var(--emerald);}
+  .plan-note{font-size:11.5px;color:var(--text2);line-height:1.8;margin:0 0 14px;
+    background:#fff;border:1px solid var(--line);border-left:3px solid var(--emerald-line);border-radius:9px;padding:9px 12px;}
+
+  /* ---------- 载体 ---------- */
+  .stage{background:#e7e9ec;border:1px solid #dcdfe4;border-radius:14px;padding:12px;}
+  .surface{background:var(--panel);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;}
+  .topbar{display:flex;align-items:center;gap:6px;padding:11px 16px;border-bottom:1px solid var(--line);
+    font-size:11.5px;color:var(--text3);overflow-x:auto;white-space:nowrap;}
+  .topbar .mi{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:7px;}
+  .topbar .mi.on{background:#fff;border:1px solid var(--line2);color:var(--blue);font-weight:700;box-shadow:0 1px 2px rgba(16,24,40,.06);}
+  .topbar .right{margin-left:auto;padding-left:12px;}
+
+  .body{display:flex;min-height:720px;}
+  .sidebar{width:212px;flex:0 0 auto;border-right:1px solid var(--line);padding:14px 12px;background:#fbfbfc;}
+  .sidebar .cap{font-size:11px;font-weight:700;color:var(--text3);letter-spacing:.06em;margin:0 0 8px;padding-left:4px;}
+  .nav-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;font:inherit;font-size:12.5px;
+    color:var(--text2);background:transparent;border:none;border-radius:9px;padding:9px 10px;cursor:pointer;margin-bottom:2px;}
+  .nav-item:hover{background:#f1f2f4;}
+  .nav-item.on{background:var(--blue-soft);color:var(--blue);font-weight:700;}
+  .nav-item .badge{margin-left:auto;font-size:10px;font-weight:700;padding:1px 6px;border-radius:20px;
+    background:#eaf7ef;color:var(--emerald);border:1px solid var(--emerald-line);}
+  .nav-item .new{margin-left:auto;font-size:9px;font-weight:800;letter-spacing:.04em;padding:1px 5px;border-radius:5px;
+    background:#fff;color:var(--red);border:1px solid var(--red-line);}
+  .nav-red{outline:2px dashed rgba(200,55,45,.45);outline-offset:3px;border-radius:9px;}
+  .nav-hint{font-size:10px;color:var(--text3);line-height:1.7;margin:10px 2px 0;padding-top:9px;border-top:1px dashed var(--line2);}
+
+  .panel{flex:1;min-width:0;padding:14px;display:flex;flex-direction:column;gap:11px;background:#f7f8fa;}
+  .card{background:#fff;border:1px solid var(--line);border-radius:11px;padding:13px 14px;}
+  .card-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .card-h h3{font-size:13px;margin:0;font-weight:700;}
+  .card-h .desc{font-size:11px;color:var(--text3);}
+  .pill{margin-left:auto;font-size:10px;font-weight:700;padding:2px 8px;border-radius:20px;
+    border:1px solid var(--amber-line);background:var(--amber-soft);color:var(--amber);}
+  .sec-t{font-size:10.5px;font-weight:800;letter-spacing:.1em;color:var(--text3);text-transform:uppercase;margin:0;}
+
+  .notice{margin-top:9px;background:#f6f7f9;border-radius:8px;padding:8px 10px;font-size:10.5px;
+    line-height:1.85;color:var(--text2);}
+  .notice b{color:var(--text);}
+  .warn{margin-top:9px;border:1px solid var(--amber-line);background:var(--amber-soft);border-radius:9px;
+    padding:9px 11px;font-size:11px;line-height:1.8;color:#8a5200;}
+  .warn .t{font-weight:800;display:block;margin-bottom:2px;}
+  .danger{border-color:var(--red-line);background:var(--red-soft);color:#9c2b22;}
+
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px;}
+  @media (max-width:1080px){.grid3{grid-template-columns:1fr;}}
+  .box{border:1px solid var(--line);border-radius:9px;padding:10px;}
+  .box .bt{font-size:11px;font-weight:700;color:var(--text2);margin:0 0 7px;display:flex;align-items:center;gap:5px;}
+  .box .bt .muted{font-weight:400;color:var(--text3);}
+  input[type=search],input[type=text],textarea,select{
+    width:100%;border:1px solid var(--line2);border-radius:8px;padding:7px 9px;font:inherit;font-size:12px;color:var(--text);
+    background:#fff;outline:none;}
+  input:focus,textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(31,99,214,.12);}
+  textarea{resize:vertical;line-height:1.75;}
+  .ulist{margin:8px 0 0;max-height:168px;overflow-y:auto;}
+  .urow{display:flex;align-items:center;gap:7px;padding:5px 4px;border-radius:6px;cursor:pointer;font-size:11.5px;}
+  .urow:hover{background:#f6f7f9;}
+  .urow input{margin:0;accent-color:var(--blue);}
+  .urow .nm{font-weight:600;color:var(--text);}
+  .urow .em{color:var(--text3);font-size:10.5px;}
+  .urow .noem{color:var(--red);font-size:10.5px;font-weight:700;}
+  .urow.off .nm{color:var(--text3);font-weight:500;}
+  .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line2);}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:700;color:var(--text2);
+    background:#f1f2f4;border-radius:20px;padding:2px 8px;cursor:pointer;border:none;font-family:inherit;}
+  .chip:hover{background:var(--red-soft);color:var(--red);}
+  .dept-pre{font-size:11px;color:var(--text2);line-height:1.8;background:#f6f7f9;border-radius:8px;padding:8px 9px;}
+  .dept-pre .row{display:flex;justify-content:space-between;gap:8px;}
+  .hintline{font-size:10px;color:var(--text3);line-height:1.75;margin:7px 0 0;}
+  .rolelist{max-height:168px;overflow-y:auto;margin-top:2px;}
+  .rolelist label{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text2);padding:5px 4px;border-radius:6px;cursor:pointer;}
+  .rolelist label:hover{background:#f6f7f9;}
+  .rolelist input{margin:0;accent-color:var(--blue);}
+
+  .field{margin-top:10px;}
+  .field > label{display:block;font-size:11px;font-weight:700;color:var(--text2);margin-bottom:6px;}
+  .field .meta{font-size:10px;color:var(--text3);margin-top:5px;display:flex;gap:10px;flex-wrap:wrap;}
+
+  .btn{border:1px solid var(--line2);background:#fff;color:var(--text2);font:inherit;font-size:12px;font-weight:700;
+    padding:7px 13px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;}
+  .btn:hover{border-color:#cfd5dd;color:var(--text);}
+  .btn.primary{background:var(--emerald);border-color:var(--emerald);color:#fff;}
+  .btn.primary:hover{background:#0c7a44;color:#fff;}
+  .btn.gray{background:#f1f2f4;border-color:#f1f2f4;color:var(--text2);}
+  .btn.gray:hover{background:#e9eaee;}
+  .btn.danger{background:#fff;border-color:var(--red-line);color:var(--red);}
+  .btn.sm{padding:4px 9px;font-size:11px;}
+  .btn:disabled{opacity:.45;cursor:not-allowed;}
+  .actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:2px;}
+
+  .kv{display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--text2);}
+  .kv .k{color:var(--text3);}
+  .nums{display:flex;gap:18px;flex-wrap:wrap;margin-top:11px;padding-top:11px;border-top:1px dashed var(--line2);}
+  .num .v{font-size:19px;font-weight:800;letter-spacing:-.5px;line-height:1.15;}
+  .num .l{font-size:10px;color:var(--text3);margin-top:1px;}
+  .num.ok .v{color:var(--emerald);} .num.skip .v{color:var(--amber);} .num.bad .v{color:var(--red);} .num.mut .v{color:var(--text);}
+  .sample{margin-top:10px;background:#f6f7f9;border-radius:8px;padding:8px 10px;}
+  .sample .cap{font-size:10px;font-weight:800;color:var(--text3);margin:0 0 5px;}
+  .sample .li{font-size:11px;line-height:1.9;color:var(--text2);display:flex;gap:8px;}
+  .sample .li .e{color:var(--text3);}
+  .sample .li .s{color:var(--amber);font-weight:700;}
+
+  .preview-pane{border:1px solid var(--line);border-radius:9px;padding:12px 14px;background:#fff;margin-top:9px;
+    font-size:12px;line-height:1.85;color:var(--text2);}
+  .preview-pane h4{margin:0 0 6px;font-size:13.5px;color:var(--text);}
+  .preview-pane h5{margin:12px 0 4px;font-size:12px;color:var(--text);}
+  .preview-pane ul{margin:4px 0 0;padding-left:20px;}
+  .preview-pane .foot{margin-top:14px;padding-top:10px;border-top:1px dashed var(--line2);font-size:10.5px;color:var(--text3);line-height:1.8;}
+
+  .progbar{height:7px;border-radius:20px;background:#edeff2;overflow:hidden;margin-top:9px;}
+  .progbar i{display:block;height:100%;background:var(--emerald);border-radius:20px;transition:width .28s ease;}
+  .progbar.fail i{background:var(--amber);}
+
+  .rec{display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;margin-top:7px;}
+  .rec .main{min-width:0;flex:1;}
+  .rec .tt{font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .rec .mt{font-size:10.5px;color:var(--text3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .rec .st{font-size:10px;font-weight:800;padding:2px 7px;border-radius:20px;white-space:nowrap;}
+  .st.ok{background:var(--emerald-soft);color:var(--emerald);border:1px solid var(--emerald-line);}
+  .st.part{background:var(--amber-soft);color:var(--amber);border:1px solid var(--amber-line);}
+  .st.stop{background:#f1f2f4;color:var(--text3);border:1px solid var(--line2);}
+
+  .modal-mask{position:fixed;inset:0;background:rgba(20,24,31,.4);display:flex;align-items:center;justify-content:center;z-index:90;padding:20px;}
+  .modal{background:#fff;border-radius:14px;padding:18px 20px;max-width:520px;width:100%;box-shadow:var(--shadow);}
+  .modal h3{margin:0 0 8px;font-size:14px;}
+  .modal p{margin:0;font-size:12px;line-height:1.85;color:var(--text2);}
+  .modal .boxed{margin-top:10px;background:#f6f7f9;border-radius:8px;padding:9px 11px;font-size:11px;line-height:1.9;color:var(--text2);}
+  .modal .boxed .r{display:flex;gap:8px;}
+  .modal .boxed .r .k{color:var(--text3);flex:0 0 62px;}
+  .modal .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;}
+
+  /* ---------- 方案 B ---------- */
+  .chan{display:flex;gap:9px;flex-wrap:wrap;margin-top:9px;}
+  .chan label{display:flex;align-items:center;gap:7px;border:1px solid var(--line2);border-radius:9px;padding:8px 11px;
+    font-size:11.5px;font-weight:700;color:var(--text2);cursor:pointer;background:#fff;}
+  .chan label.on{border-color:var(--emerald-line);background:var(--emerald-soft);color:var(--emerald);}
+  .chan label .d{font-weight:400;color:var(--text3);font-size:10.5px;}
+  .chan input{margin:0;accent-color:var(--emerald);}
+
+  /* ---------- 底部问答 ---------- */
+  .qa{margin-top:22px;display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+  @media (max-width:980px){.qa{grid-template-columns:1fr;}}
+  .q{background:#fff;border:1px solid var(--line);border-radius:11px;padding:12px 13px;}
+  .q b{display:block;font-size:12px;margin-bottom:5px;}
+  .q span{font-size:11px;color:var(--text2);line-height:1.8;display:block;}
+  .q span em{font-style:normal;background:#f6f7f9;border:1px solid var(--line);border-radius:4px;padding:0 4px;}
+  .legend{font-size:10.5px;color:var(--text3);margin-top:18px;line-height:1.85;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>邮件群发 · 仿站内信群发新增管理员邮件公告</h1>
+  <p class="sub">
+    入口位置见下方左侧栏<b class="hl">红框</b>处：<b class="hl">「系统配置与诊断 → 系统诊断」二级栏新增「邮件群发」</b>，与「站内信群发」并列。
+    收件人沿用同一套「指定用户 / 部门（含下级）/ 角色」范围解析，<b class="hl">唯一差异是投递通道换成 SMTP 邮件</b>，
+    并且<b class="hl">未填写邮箱的用户被自动忽略（不算失败、不阻断发送）</b>。
+  </p>
+
+  <div class="decisions">
+    <div class="d-card"><b><span class="n">1</span>没邮箱就跳过</b><span>范围解析时把 <code>email</code> 为空的启用账号剔除，预览直接摆出「命中 128 · 跳过 31 · 实际发信 97」，不静默少发。</span></div>
+    <div class="d-card"><b><span class="n">2</span>异步发送 + 进度</b><span>站内信是一次批量 insert，邮件是逐人 SMTP（几十秒到几十分钟量级），必须后台任务，前端轮询进度，可中止剩余。</span></div>
+    <div class="d-card"><b><span class="n">3</span>逐人单独发</b><span>不做群发单（BCC/多收件人）：收件人之间互不可见，也不泄露谁在名单里。</span></div>
+    <div class="d-card"><b><span class="n">4</span>同一道防误发闸门</b><span>沿用 <code>confirm_total</code>：改范围或正文就清空预览，人数漂移一律 409 要求重新预览。</span></div>
+  </div>
+
+  <div class="plan-tabs">
+    <button class="plan-tab on" id="planA" onclick="setMode('A')">方案 A · 独立二级项「邮件群发」<span class="tag">推荐</span></button>
+    <button class="plan-tab" id="planB" onclick="setMode('B')">方案 B · 站内信群发里加「投递渠道」<span class="tag">对照</span></button>
+  </div>
+  <p class="plan-note" id="planNote"></p>
+
+  <div class="stage">
+    <div class="surface">
+      <div class="topbar">
+        <span class="mi">✦ 模型管理</span><span class="mi">⚒ 工具管理</span><span class="mi">⚙ 参数配置</span>
+        <span class="mi">✎ 品牌个性化</span><span class="mi on">▣ 系统诊断</span><span class="mi">▤ 日志管理</span><span class="mi">⇄ 链路追踪</span>
+        <span class="mi right">↻ 引导</span>
+      </div>
+      <div class="body">
+        <div class="sidebar" id="sidebar"></div>
+        <div class="panel" id="panel"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="qa">
+    <div class="q"><b>Q1 · 未填邮箱的人要不要兜底发站内信？</b><span>当前按你说的「直接忽略」。另一种常见做法：跳过邮件的同时给这 31 人补一条站内信（提示「请补充邮箱」）。我默认<b>不补发</b>，保持「邮件群发只管邮件」的边界。</span></div>
+    <div class="q"><b>Q2 · 正文格式与页脚</b><span>沿用 <code>send_email</code> 的 Markdown → HTML 双格式（纯文本 + HTML）。原型里加了一行固定页脚（发送来源 + 请勿直接回复）；要不要保留、要不要带「退订」链接，需要你定。</span></div>
+    <div class="q"><b>Q3 · 要不要遵守个人「消息通知」里的邮件开关？</b><span>个人中心可以关闭 email 渠道。群发是管理员公告，我建议<b>不受个人开关限制</b>（开关只约束任务通知），否则管理员看到的命中数永远对不上。</span></div>
+    <div class="q"><b>Q4 · 发送速率 / 重试</b><span>SMTP 服务商普遍限速（如 200 封/小时）。原型默认「单连接顺序发、失败重试 2 次、每封间隔 300ms」，必要时可停。真实速率要不要做成后台可配？</span></div>
+    <div class="q"><b>Q5 · 历史记录存哪</b><span>复用 <code>portal_broadcast_records</code> 加 <code>channel</code> 字段（portal / email），还是新建 <code>portal_email_broadcast_records</code>？前者省一张表但两套语义混在一起。</span></div>
+    <div class="q"><b>Q6 · SMTP 未配置时的行为</b><span>页面顶部直接标黄并禁用「预览/发送」，而不是让人填了半天正文才在最后一步失败（点卡片标题右侧的「演示：SMTP 未配置」可以看这个状态）。</span></div>
+  </div>
+
+  <p class="legend">
+    原型说明：收件人是<b>确定性假数据</b>（138 个模拟账号，按部门比例留空邮箱），勾选 / 搜索 / 预览 / 发送 / 中止都可点。
+    发送进度为压缩演示（约 6 秒走完一次群发），真实实现是后台任务 + 轮询。
+  </p>
+</div>
+
+<div id="modalHost"></div>
+
+<script>
+/* ============================================================
+   1. 确定性假数据：138 个模拟账号（姓名、拼音邮箱、部门、角色）
+   ============================================================ */
+const SURNAMES = ['林','周','王','陈','赵','吴','孙','黄','杨','徐','马','朱','胡','郭','何','高'];
+const GIVEN = ['嘉怡','子谦','海涛','敏','一鸣','思远','倩','启明','文博','雨桐','俊杰','晓彤','子涵','明轩','志强','诗涵'];
+const PY_S = {'林':'lin','周':'zhou','王':'wang','陈':'chen','赵':'zhao','吴':'wu','孙':'sun','黄':'huang','杨':'yang','徐':'xu','马':'ma','朱':'zhu','胡':'hu','郭':'guo','何':'he','高':'gao'};
+const PY_G = {'嘉怡':'jiayi','子谦':'ziqian','海涛':'haitao','敏':'min','一鸣':'yiming','思远':'siyuan','倩':'qian','启明':'qiming','文博':'wenbo','雨桐':'yutong','俊杰':'junjie','晓彤':'xiaotong','子涵':'zihan','明轩':'mingxuan','志强':'zhiqiang','诗涵':'shihan'};
+
+const DEPTS = [
+  { id: 7,  name: '研发中心', headcount: 52, noEmail: 0.22 },
+  { id: 9,  name: '产品部',   headcount: 18, noEmail: 0.17 },
+  { id: 12, name: '数据部',   headcount: 24, noEmail: 0.12 },
+  { id: 15, name: '交付中心', headcount: 20, noEmail: 0.38 },
+  { id: 21, name: '运维部',   headcount: 12, noEmail: 0.08 },
+  { id: 26, name: '财务部',   headcount: 12, noEmail: 0.25 },
+];
+const ROLES = [
+  { id: 3,  name: '小程序用户', ratio: 0.18 },
+  { id: 4,  name: 'default', ratio: 0.55 },
+  { id: 31, name: '范围测试角色 global_save_role', ratio: 0.10 },
+  { id: 32, name: '范围测试角色', ratio: 0.12 },
+  { id: 33, name: '范围测试角色 global_save_role', ratio: 0.06 },
+  { id: 34, name: '范围测试角色', ratio: 0.09 },
+];
+
+function mulberry32(a){
+  return function(){
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+const DIRECTORY = (function build(){
+  const rand = mulberry32(20261207);
+  const dir = [];
+  let id = 1001;
+  const usedEmail = new Set();
+  DEPTS.forEach((dept) => {
+    for (let i = 0; i < dept.headcount; i++) {
+      const s = SURNAMES[Math.floor(rand() * SURNAMES.length)];
+      const g = GIVEN[Math.floor(rand() * GIVEN.length)];
+      const hasEmail = rand() > dept.noEmail;
+      let email = '';
+      if (hasEmail) {
+        let base = PY_S[s] + '.' + PY_G[g];
+        let candidate = base + '@nanzi-ai.com';
+        let n = 2;
+        while (usedEmail.has(candidate)) { candidate = base + n + '@nanzi-ai.com'; n++; }
+        usedEmail.add(candidate);
+        email = candidate;
+      }
+      dir.push({
+        id, name: s + g, login: 'u' + id, email,
+        dept_id: dept.id, dept_name: dept.name, roles: [],
+      });
+      id++;
+    }
+  });
+  ROLES.forEach((role) => {
+    dir.forEach((u) => { if (rand() < role.ratio) u.roles.push(role.id); });
+  });
+  return dir;
+})();
+
+const DIR_BY_ID = new Map(DIRECTORY.map((u) => [u.id, u]));
+
+/* 演示用：默认预置 2 个部门（研发中心、交付中心）= 72 人，命中数够真实 */
+const DEFAULT_DEPTS = [7, 15];
+
+/* ============================================================
+   2. 状态
+   ============================================================ */
+const state = {
+  mode: 'A',
+  section: 'email',            // 左侧二级项：diag / instances / broadcast / email
+  collapsed: false,
+  keyword: '',
+  userIds: [],
+  deptIds: [...DEFAULT_DEPTS],
+  roleIds: [],
+  subject: '平台将于 12 月 12 日 22:00 进行版本升级',
+  body: [
+    '各位同事：',
+    '',
+    '平台计划于 **12 月 12 日（周五）22:00 - 23:30** 进行版本升级，期间部分功能不可用。',
+    '',
+    '## 影响范围',
+    '- 对话与智能体编排暂停服务，已在运行的任务会等待恢复后继续',
+    '- 定时任务自动顺延到升级窗口之后，不会丢失',
+    '- 知识库上传与检索短暂不可用',
+    '',
+    '## 需要你配合',
+    '1. 升级前保存正在编辑的智能体与提示词',
+    '2. 22:00 之后不要重试登录，避免账号被风控锁定',
+    '',
+    '如有疑问请联系平台组 王海涛（分机 8021）。',
+  ].join('\n'),
+  preview: null,               // { total, skipped, mailable, sample[] }
+  confirmOpen: false,
+  sending: false,
+  progress: null,              // { sent, failed, total, aborted }
+  resultText: '',
+  smtpOff: false,              // 演示：SMTP 未配置
+  recordDetail: null,
+  bPortal: true,
+  bEmail: true,
+  records: [
+    { id: 41, title: '平台将于 12 月 12 日 22:00 进行版本升级', created_at: '2026-12-04 16:20',
+      scope: '部门 2 个（含下级）', total: 72, sent: 55, skipped: 17, failed: 0, sender: '王海涛', status: 'ok' },
+    { id: 40, title: '第三季度数据安全培训通知', created_at: '2026-11-28 09:05',
+      scope: '指定 6 人 + 角色 1 个', total: 38, sent: 30, skipped: 8, failed: 2, sender: '陈敏', status: 'part' },
+    { id: 39, title: '新版工作台灰度开放说明（附操作手册）', created_at: '2026-11-19 15:42',
+      scope: '角色 2 个', total: 96, sent: 74, skipped: 22, failed: 0, sender: '林嘉怡', status: 'ok' },
+    { id: 38, title: '春节假期值班安排', created_at: '2026-11-10 11:08',
+      scope: '部门 5 个（含下级）', total: 138, sent: 96, skipped: 42, failed: 0, sender: '周子谦', status: 'stop' },
+  ],
+};
+
+let progressTimer = null;
+
+/* ============================================================
+   3. 范围解析（与站内信群发同口径：三路并集、去重、仅启用账号）
+   ============================================================ */
+function resolveAudience(){
+  const ids = new Set();
+  state.userIds.forEach((id) => ids.add(id));
+  if (state.deptIds.length) {
+    DIRECTORY.forEach((u) => { if (state.deptIds.includes(u.dept_id)) ids.add(u.id); });
+  }
+  state.roleIds.forEach((roleId) => {
+    DIRECTORY.forEach((u) => { if (u.roles.includes(roleId)) ids.add(u.id); });
+  });
+  const list = [...ids].map((id) => DIR_BY_ID.get(id)).filter(Boolean);
+  list.sort((a, b) => a.id - b.id);
+  const mailable = list.filter((u) => u.email);
+  const skipped = list.filter((u) => !u.email);
+  return { total: list.length, list, mailable, skipped };
+}
+
+function hasAudience(){
+  return state.userIds.length > 0 || state.deptIds.length > 0 || state.roleIds.length > 0;
+}
+
+function resetPreview(){
+  state.preview = null;
+  state.resultText = '';
+}
+
+function esc(text){
+  return String(text == null ? '' : text)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/* ============================================================
+   4. 渲染
+   ============================================================ */
+function renderSidebar(){
+  const items = [
+    { key: 'diag', icon: '⚡', label: '诊断' },
+    { key: 'instances', icon: '▤', label: '实例', badge: '1/1' },
+    { key: 'broadcast', icon: '📣', label: '站内信群发' },
+    { key: 'email', icon: '✉️', label: '邮件群发', isNew: true, ring: true },
+  ];
+  const nav = items.map((it) => `
+    <button class="nav-item ${state.section === it.key ? 'on' : ''} ${it.ring && state.mode === 'A' ? 'nav-red' : ''}" onclick="setSection('${it.key}')">
+      <span>${it.icon}</span><span>${it.label}</span>
+      ${it.badge ? `<span class="badge">${it.badge}</span>` : ''}
+      ${it.isNew ? `<span class="new">新</span>` : ''}
+    </button>`).join('');
+  return `
+    <p class="cap">系统诊断</p>
+    ${nav}
+    <p class="nav-hint">红框处是本次新增的二级项：与「站内信群发」并列，仅 admin 可见。</p>`;
+}
+
+function renderUserRows(){
+  const kw = state.keyword.trim().toLowerCase();
+  let list = DIRECTORY;
+  if (kw) {
+    list = DIRECTORY.filter((u) => u.name.includes(state.keyword.trim()) || u.login.includes(kw) || (u.email || '').toLowerCase().includes(kw));
+  }
+  list = list.slice(0, 14);
+  if (!list.length) return `<p class="hintline">没有匹配的启用账号</p>`;
+  return list.map((u) => {
+    const on = state.userIds.includes(u.id);
+    return `
+      <label class="urow ${u.email ? '' : 'off'}">
+        <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleUser(${u.id})">
+        <span class="nm">${esc(u.name)}</span>
+        <span class="em">${esc(u.dept_name)}</span>
+        <span class="${u.email ? 'em' : 'noem'}" style="margin-left:auto">${u.email ? esc(u.email) : '未填邮箱 · 将跳过'}</span>
+      </label>`;
+  }).join('');
+}
+
+function renderChips(){
+  if (!state.userIds.length) return '';
+  return state.userIds.map((id) => {
+    const u = DIR_BY_ID.get(id);
+    const label = u ? `${u.name}${u.email ? '' : '（无邮箱）'}` : `用户 ${id}`;
+    return `<button class="chip" onclick="toggleUser(${id})" title="移除">${esc(label)} <span>×</span></button>`;
+  }).join('');
+}
+
+function renderDeptBox(){
+  const picked = state.deptIds.map((id) => DEPTS.find((d) => d.id === id)).filter(Boolean);
+  const rows = picked.length
+    ? picked.map((d) => {
+        const members = DIRECTORY.filter((u) => u.dept_id === d.id);
+        const noEmail = members.filter((u) => !u.email).length;
+        return `<div class="row"><span>${esc(d.name)}</span><span>${members.length} 人 · 无邮箱 ${noEmail}</span></div>`;
+      }).join('')
+    : '<div class="row"><span class="muted">未选择部门</span></div>';
+  const all = DEPTS.map((d) => {
+    const on = state.deptIds.includes(d.id);
+    const n = DIRECTORY.filter((u) => u.dept_id === d.id).length;
+    return `<label class="urow"><input type="checkbox" ${on ? 'checked' : ''} onchange="toggleDept(${d.id})">
+      <span class="nm">${esc(d.name)}</span><span class="em" style="margin-left:auto">${n} 人</span></label>`;
+  }).join('');
+  return `
+    <div class="dept-pre">${rows}</div>
+    <div class="ulist">${all}</div>
+    <p class="hintline">部门范围自动包含全部下级部门；同一个人的多路命中只算一次。</p>`;
+}
+
+function renderRoleBox(){
+  return ROLES.map((r) => {
+    const on = state.roleIds.includes(r.id);
+    const n = DIRECTORY.filter((u) => u.roles.includes(r.id)).length;
+    return `<label><input type="checkbox" ${on ? 'checked' : ''} onchange="toggleRole(${r.id})">
+      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)}</span>
+      <span class="em" style="margin-left:auto;color:#8f959e;font-size:10.5px">${n} 人</span></label>`;
+  }).join('');
+}
+
+function audienceSummary(){
+  const parts = [];
+  if (state.userIds.length) parts.push(`指定用户 ${state.userIds.length} 人`);
+  if (state.deptIds.length) parts.push(`部门 ${state.deptIds.length} 个（含下级）`);
+  if (state.roleIds.length) parts.push(`角色 ${state.roleIds.length} 个`);
+  return parts.join(' + ') || '未选择';
+}
+
+function mdToHtml(md){
+  const lines = md.split('\n');
+  let out = '', inList = false;
+  const inline = (t) => esc(t)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/`(.+?)`/g, '<code style="background:#f1f2f4;border-radius:4px;padding:0 4px">$1</code>');
+  lines.forEach((raw) => {
+    const line = raw.trim();
+    if (!line) { if (inList) { out += '</ul>'; inList = false; } return; }
+    if (/^###\s+/.test(line)) { if (inList) { out += '</ul>'; inList = false; } out += `<h5>${inline(line.replace(/^###\s+/, ''))}</h5>`; return; }
+    if (/^##\s+/.test(line)) { if (inList) { out += '</ul>'; inList = false; } out += `<h5>${inline(line.replace(/^##\s+/, ''))}</h5>`; return; }
+    if (/^[-*]\s+/.test(line)) { if (!inList) { out += '<ul>'; inList = true; } out += `<li>${inline(line.replace(/^[-*]\s+/, ''))}</li>`; return; }
+    if (/^\d+[.)]\s+/.test(line)) { if (!inList) { out += '<ul>'; inList = true; } out += `<li>${inline(line.replace(/^\d+[.)]\s+/, ''))}</li>`; return; }
+    if (inList) { out += '</ul>'; inList = false; }
+    out += `<p style="margin:0 0 8px">${inline(line)}</p>`;
+  });
+  if (inList) out += '</ul>';
+  return out;
+}
+
+function renderPreviewNums(){
+  const p = state.preview;
+  if (!p) {
+    return `<p class="hintline">改动收件人或正文后，需要重新点「预览实际发信人数」。</p>`;
+  }
+  const sample = p.list.slice(0, 8).map((u) => `
+    <div class="li"><span>${esc(u.name)}</span><span class="e">${esc(u.dept_name)}</span>
+      ${u.email ? `<span class="e" style="margin-left:auto">${esc(u.email)}</span>` : `<span class="s" style="margin-left:auto">未填邮箱 · 跳过</span>`}
+    </div>`).join('');
+  return `
+    <div class="nums">
+      <div class="num mut"><div class="v">${p.total}</div><div class="l">命中启用账号</div></div>
+      <div class="num skip"><div class="v">${p.skipped.length}</div><div class="l">未填邮箱 · 跳过</div></div>
+      <div class="num ok"><div class="v">${p.mailable.length}</div><div class="l">实际发信</div></div>
+    </div>
+    <div class="sample">
+      <p class="cap">抽样名单（前 ${Math.min(8, p.list.length)} 人）</p>
+      ${sample}
+    </div>
+    ${p.skipped.length ? `<p class="hintline" style="color:#b26a00">
+      这 ${p.skipped.length} 人没有邮箱，本次不发信、也不计为失败；需要他们收到通知请改用站内信群发。
+    </p>` : ''}`;
+}
+
+function renderProgressCard(){
+  if (!state.progress) return '';
+  const pr = state.progress;
+  const pct = pr.total ? Math.round((pr.sent / pr.total) * 100) : 0;
+  const done = pr.sent >= pr.total || pr.aborted;
+  return `
+    <div class="card">
+      <div class="card-h">
+        <h3>${done ? '发送结果' : '正在发送'}</h3>
+        <span class="desc">后台任务 · 逐人单独投递</span>
+        <span class="pill" style="border-color:${done ? '#bfe8d2' : '#f3ddb4'};background:${done ? '#e9f8f0' : '#fff7e8'};color:${done ? '#0f8a4d' : '#b26a00'}">
+          ${pr.aborted ? '已中止' : done ? '已完成' : '进行中'}
+        </span>
+      </div>
+      <div class="progbar ${pr.failed ? 'fail' : ''}"><i style="width:${pct}%"></i></div>
+      <div class="nums" style="border-top:none;padding-top:9px;margin-top:2px">
+        <div class="num ok"><div class="v">${pr.sent - pr.failed}</div><div class="l">成功</div></div>
+        <div class="num bad"><div class="v">${pr.failed}</div><div class="l">失败</div></div>
+        <div class="num skip"><div class="v">${pr.skipped}</div><div class="l">跳过（无邮箱）</div></div>
+        <div class="num mut"><div class="v">${pr.sent} / ${pr.total}</div><div class="l">已处理 / 应发</div></div>
+      </div>
+      ${done ? '' : `<div class="actions" style="margin-top:10px">
+        <button class="btn danger sm" onclick="abortSend()">中止剩余</button>
+        <span class="hintline" style="margin:0">已发出的邮件无法撤回；中止只影响尚未投递的部分。</span>
+      </div>`}
+      ${done && pr.failed ? `<p class="hintline" style="color:#c8372d">失败明细可在历史记录里查看（SMTP 拒绝、地址不存在、被网关拦截）。</p>` : ''}
+    </div>`;
+}
+
+function renderRecords(){
+  const rows = state.records.map((r) => {
+    const st = r.status === 'ok' ? '<span class="st ok">全部成功</span>'
+      : r.status === 'part' ? `<span class="st part">${r.failed} 封失败</span>`
+      : '<span class="st stop">已中止</span>';
+    return `
+      <div class="rec">
+        <div class="main">
+          <div class="tt">${esc(r.title)}</div>
+          <div class="mt">${r.created_at} · ${esc(r.scope)} · 命中 ${r.total} · 已发 ${r.sent - r.failed}${r.failed ? ` · 失败 ${r.failed}` : ''} · 跳过 ${r.skipped} · ${esc(r.sender)}</div>
+        </div>
+        ${st}
+        <button class="btn sm" onclick="openRecord(${r.id})">查看</button>
+        <button class="btn gray sm" onclick="resend(${r.id})">回填</button>
+      </div>`;
+  }).join('');
+  return `
+    <div class="card">
+      <div class="card-h">
+        <h3>历史发送</h3>
+        <span class="desc">共 ${state.records.length} 次</span>
+        <span class="pill" style="border-color:#e8eaed;background:#f6f7f9;color:#8f959e">只记输入与结果</span>
+      </div>
+      ${rows || '<p class="hintline">还没有邮件群发记录。</p>'}
+      <p class="hintline">「回填」把历史主题与正文装回表单并重新预览，不会直接发出——范围解析规则可能已经变了。</p>
+    </div>`;
+}
+
+function renderPanelA(){
+  const disabled = state.smtpOff || state.sending;
+  const canPreview = hasAudience() && !disabled;
+  const canSend = !!state.preview && state.preview.mailable.length > 0 && !disabled
+    && state.subject.trim() && state.body.trim();
+
+  return `
+    <div class="card">
+      <div class="card-h">
+        <h3>邮件群发</h3>
+        <span class="desc">把同一封邮件发给多个用户的注册邮箱（走平台「邮件服务」里的 SMTP 配置）。</span>
+        <span class="pill">仅管理员可用</span>
+        <label style="margin-left:8px;font-size:10.5px;color:#8f959e;display:flex;align-items:center;gap:5px;cursor:pointer">
+          <input type="checkbox" ${state.smtpOff ? 'checked' : ''} onchange="toggleSmtpOff(this.checked)">
+          演示：SMTP 未配置
+        </label>
+      </div>
+      <div class="notice">
+        发送后<b>不可撤回</b>；邮件<b>逐人单独发送</b>，收件人之间互不可见。
+        <b>没有填写邮箱的用户会被自动忽略</b>（不计为失败）。部门范围自动包含全部下级部门，同一个人只会收到一封。
+      </div>
+      ${state.smtpOff ? '' : `
+        <div class="notice" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#f0f9f4;color:#0f8a4d">
+          <span style="font-weight:800">SMTP 已就绪</span>
+          <span>smtp.exmail.qq.com:465（SSL）</span>
+          <span style="color:#5c6370">发件人 no-reply@nanzi-ai.com</span>
+          <span style="color:#8f959e">· 来源：平台设置 → 邮件服务</span>
+        </div>`}
+      ${state.smtpOff ? `
+        <div class="warn danger">
+          <span class="t">邮件服务未配置，无法群发</span>
+          平台设置 → 邮件服务里还没有可用的 SMTP（服务地址 / 端口 / 账号 / 授权码）。填写并「发送测试邮件」通过后，本页才会解锁。
+        </div>` : ''}
+    </div>
+
+    <div class="card">
+      <div class="card-h">
+        <h3 class="sec-t">收件人</h3>
+        <span class="desc">${hasAudience() ? `${audienceSummary()}` : '未选择'}</span>
+        <button class="btn sm" style="margin-left:auto" onclick="toggleCollapse()">${state.collapsed ? '展开选择' : '收起'}</button>
+      </div>
+      <div class="grid3" style="${state.collapsed ? 'display:none' : ''}">
+        <div class="box">
+          <p class="bt">指定用户 <span class="muted">（可直接按邮箱搜）</span></p>
+          <input type="search" placeholder="搜索姓名 / 登录名 / 邮箱" value="${esc(state.keyword)}" oninput="onKeyword(this.value)">
+          <div class="ulist">${renderUserRows()}</div>
+          <div class="chips">${renderChips()}</div>
+        </div>
+        <div class="box">
+          <p class="bt">部门 <span class="muted">（含下级）</span></p>
+          ${renderDeptBox()}
+        </div>
+        <div class="box">
+          <p class="bt">角色</p>
+          <div class="rolelist">${renderRoleBox()}</div>
+          <p class="hintline">角色成员同样按账号去重。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3 class="sec-t">邮件内容</h3><span class="desc">发件人取平台邮件服务配置</span></div>
+      <div class="field">
+        <label>主题</label>
+        <input type="text" maxlength="200" value="${esc(state.subject)}" oninput="onSubject(this.value)" placeholder="例如：平台将于今晚 22:00 进行维护">
+        <p class="meta"><span>${state.subject.length} / 200</span><span>发件人：平台通知 &lt;no-reply@nanzi-ai.com&gt;</span></p>
+      </div>
+      <div class="field">
+        <label>正文（Markdown，邮件里渲染成 HTML）</label>
+        <textarea rows="9" oninput="onBody(this.value)">${esc(state.body)}</textarea>
+        <p class="meta"><span>${state.body.length} / 10000</span><span>纯文本与 HTML 双格式发送，客户端不支持 HTML 时显示原文</span></p>
+      </div>
+      <div class="field">
+        <label>收件人看到的邮件（预览）</label>
+        <div class="preview-pane">
+          <h4>${esc(state.subject || '（未填写主题）')}</h4>
+          ${mdToHtml(state.body || '')}
+          <div class="foot">
+            本邮件由「南子 AI Agent 平台」管理员发送，请勿直接回复。<br>
+            退订 / 不再接收此类通知请联系平台组。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="actions">
+        <button class="btn gray" ${canPreview ? '' : 'disabled'} onclick="runPreview()">预览实际发信人数</button>
+        <button class="btn primary" ${canSend ? '' : 'disabled'} onclick="openConfirm()">发送邮件</button>
+        ${state.resultText ? `<span style="font-size:11px;font-weight:700;color:#0f8a4d">${esc(state.resultText)}</span>` : ''}
+        ${!state.preview ? `<span class="hintline" style="margin:0">先预览：看清「命中 / 跳过 / 实际发信」三个数再发。</span>` : ''}
+      </div>
+      ${renderPreviewNums()}
+    </div>
+
+    ${renderProgressCard()}
+    ${renderRecords()}
+  `;
+}
+
+function renderPanelB(){
+  return `
+    <div class="card">
+      <div class="card-h">
+        <h3>站内信群发</h3>
+        <span class="desc">把同一条消息写入多个用户的门户消息中心（右上角铃铛）。</span>
+        <span class="pill">仅管理员可用</span>
+      </div>
+      <div class="notice">
+        发送后不推送到钉钉 / 邮件等外部渠道，也不可撤回；站内信按平台策略保留 30 天。
+        部门范围自动包含全部下级部门，同一个人只会收到一条。
+      </div>
+      <div class="field">
+        <label>投递渠道（本次新增）</label>
+        <div class="chan">
+          <label class="${state.bPortal ? 'on' : ''}">
+            <input type="checkbox" ${state.bPortal ? 'checked' : ''} onchange="toggleB('portal')">
+            站内信 <span class="d">写入铃铛，全量命中</span>
+          </label>
+          <label class="${state.bEmail ? 'on' : ''}">
+            <input type="checkbox" ${state.bEmail ? 'checked' : ''} onchange="toggleB('email')">
+            邮件 <span class="d">仅发给填了邮箱的人</span>
+          </label>
+        </div>
+        <p class="meta">
+          <span>${state.bEmail ? '无邮箱的账号只会收到站内信，邮件自动跳过' : '仅站内信'}</span>
+        </p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3 class="sec-t">收件人</h3><span class="desc">${audienceSummary()}</span></div>
+      <p class="hintline">（收发件人选择与站内信群发完全一致，此处省略三栏。）</p>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3 class="sec-t">发送后两侧的结果</h3></div>
+      <div class="nums" style="border-top:none;padding-top:2px">
+        <div class="num mut"><div class="v">${hasAudience() ? resolveAudience().total : 0}</div><div class="l">站内信条数</div></div>
+        <div class="num ok"><div class="v">${hasAudience() && state.bEmail ? resolveAudience().mailable.length : 0}</div><div class="l">邮件封数</div></div>
+        <div class="num skip"><div class="v">${hasAudience() && state.bEmail ? resolveAudience().skipped.length : 0}</div><div class="l">无邮箱 · 跳过邮件</div></div>
+      </div>
+      <div class="warn" style="margin-top:11px">
+        <span class="t">方案 B 的关键取舍</span>
+        同一个表单里两路投递：省一次操作，但「邮件失败」和「站内信成功」混在一条记录里，
+        重试语义会变复杂（邮件失败能不能只重发邮件？站内信会不会重复？）。
+      </div>
+    </div>
+  `;
+}
+
+function renderPanel(){
+  return state.section === 'email' && state.mode === 'A' ? renderPanelA() : renderPanelB();
+}
+
+function renderModal(){
+  if (!state.confirmOpen || !state.preview) return '';
+  const p = state.preview;
+  return `
+    <div class="modal-mask" onclick="if(event.target===this) closeConfirm()">
+      <div class="modal">
+        <h3>确认发送这封邮件？</h3>
+        <p>将向 <b>${p.mailable.length}</b> 人逐个发送，发送后不可撤回。
+           ${p.skipped.length ? `另有 <b>${p.skipped.length}</b> 人未填写邮箱，会被跳过。` : ''}</p>
+        <div class="boxed">
+          <div class="r"><span class="k">范围</span><span>${esc(audienceSummary())}</span></div>
+          <div class="r"><span class="k">命中</span><span>${p.total} 人（启用账号，已去重）</span></div>
+          <div class="r"><span class="k">跳过</span><span>${p.skipped.length} 人 · 未填邮箱</span></div>
+          <div class="r"><span class="k">发信</span><span><b>${p.mailable.length} 封</b> · 逐人单独发送</span></div>
+          <div class="r"><span class="k">主题</span><span>${esc(state.subject)}</span></div>
+        </div>
+        <div class="foot">
+          <button class="btn" onclick="closeConfirm()">取消</button>
+          <button class="btn primary" onclick="confirmSend()">确认发送</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderRecordModal(){
+  if (!state.recordDetail) return '';
+  const r = state.records.find((x) => x.id === state.recordDetail);
+  if (!r) return '';
+  return `
+    <div class="modal-mask" onclick="if(event.target===this) state.recordDetail=null,render()">
+      <div class="modal">
+        <h3>${esc(r.title)}</h3>
+        <p style="margin-top:4px">${r.created_at} · ${esc(r.sender)} · ${esc(r.scope)}</p>
+        <div class="boxed">
+          <div class="r"><span class="k">命中</span><span>${r.total} 人</span></div>
+          <div class="r"><span class="k">成功</span><span>${r.sent - r.failed} 封</span></div>
+          <div class="r"><span class="k">跳过</span><span>${r.skipped} 人（未填邮箱）</span></div>
+          <div class="r"><span class="k">失败</span><span>${r.failed} 封</span></div>
+        </div>
+        <div class="foot">
+          <button class="btn" onclick="state.recordDetail=null,render()">关闭</button>
+          <button class="btn primary" onclick="state.recordDetail=null,render()">回填重发</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function render(){
+  document.getElementById('sidebar').innerHTML = renderSidebar();
+  document.getElementById('panel').innerHTML = renderPanel();
+  document.getElementById('planA').classList.toggle('on', state.mode === 'A');
+  document.getElementById('planB').classList.toggle('on', state.mode === 'B');
+  document.getElementById('planNote').innerHTML = state.mode === 'A'
+    ? '方案 A（推荐）：<b>独立二级项 + 独立表单 + 独立历史</b>。站内信与邮件是两种完全不同的投递语义（批量落库 vs 逐人 SMTP、即时完成 vs 长任务、可查 vs 不可查），拆开后各自的护栏、重试、进度都能独立演进。'
+    : '方案 B（对照）：<b>在「站内信群发」里增加「投递渠道」多选</b>，一次操作两路投递。省事，但两种投递的失败重试、进度、历史记录会纠缠在一条记录里，且「邮件失败只补发邮件」变得难以表达。';
+  const m = document.getElementById('modalHost');
+  m.innerHTML = renderModal() + renderRecordModal();
+}
+
+/* ============================================================
+   5. 交互
+   ============================================================ */
+function setMode(mode){ state.mode = mode; render(); }
+function setSection(key){ state.section = key; render(); }
+function toggleCollapse(){ state.collapsed = !state.collapsed; render(); }
+function toggleSmtpOff(v){ state.smtpOff = v; resetPreview(); render(); }
+function toggleB(which){
+  if (which === 'portal') state.bPortal = !state.bPortal;
+  else state.bEmail = !state.bEmail;
+  render();
+}
+function onKeyword(v){ state.keyword = v; render(); }
+function onSubject(v){ state.subject = v; resetPreview(); render(); }
+function onBody(v){ state.body = v; resetPreview(); render(); }
+
+function toggleUser(id){
+  const i = state.userIds.indexOf(id);
+  if (i >= 0) state.userIds.splice(i, 1); else state.userIds.push(id);
+  resetPreview(); render();
+}
+function toggleDept(id){
+  const i = state.deptIds.indexOf(id);
+  if (i >= 0) state.deptIds.splice(i, 1); else state.deptIds.push(id);
+  resetPreview(); render();
+}
+function toggleRole(id){
+  const i = state.roleIds.indexOf(id);
+  if (i >= 0) state.roleIds.splice(i, 1); else state.roleIds.push(id);
+  resetPreview(); render();
+}
+
+function runPreview(){
+  const res = resolveAudience();
+  state.preview = res;
+  state.resultText = '';
+  render();
+}
+
+function openConfirm(){ state.confirmOpen = true; render(); }
+function closeConfirm(){ state.confirmOpen = false; render(); }
+
+function confirmSend(){
+  const p = state.preview;
+  if (!p || !p.mailable.length) return;
+  state.confirmOpen = false;
+  state.sending = true;
+  state.progress = {
+    total: p.mailable.length,
+    sent: 0,
+    failed: 0,
+    skipped: p.skipped.length,
+    aborted: false,
+  };
+  render();
+
+  let tick = 0;
+  const stepBase = Math.max(1, Math.round(p.mailable.length / 12));
+  progressTimer = setInterval(() => {
+    const pr = state.progress;
+    if (!pr || pr.aborted) return;
+    tick++;
+    const add = Math.min(stepBase + (tick % 3), pr.total - pr.sent);
+    pr.sent += add;
+    // 演示：进度过半后出现 1 封失败（模拟 SMTP 退信）
+    if (!pr.failed && pr.sent > pr.total * 0.6) pr.failed = 1;
+    if (pr.sent >= pr.total) finishSend(pr.aborted);
+    render();
+  }, 420);
+}
+
+function abortSend(){
+  const pr = state.progress;
+  if (!pr) return;
+  pr.aborted = true;
+  clearInterval(progressTimer);
+  finishSend(true);
+}
+
+function finishSend(aborted){
+  clearInterval(progressTimer);
+  progressTimer = null;
+  state.sending = false;
+  const pr = state.progress;
+  if (!pr) return;
+  const okCount = pr.sent - pr.failed;
+  state.resultText = aborted
+    ? `已中止：成功 ${okCount} 封，未发出的 ${pr.total - pr.sent} 封作废`
+    : `发送完成：成功 ${okCount} 封 · 失败 ${pr.failed} 封 · 跳过 ${pr.skipped} 人（未填邮箱）`;
+  state.records.unshift({
+    id: Math.max(...state.records.map((r) => r.id)) + 1,
+    title: state.subject,
+    created_at: '2026-12-07 15:26',
+    scope: audienceSummary(),
+    total: pr.total + pr.skipped,
+    sent: pr.sent,
+    skipped: pr.skipped,
+    failed: pr.failed,
+    sender: '你（admin）',
+    status: aborted ? 'stop' : (pr.failed ? 'part' : 'ok'),
+  });
+  render();
+}
+
+function openRecord(id){ state.recordDetail = id; render(); }
+
+function resend(id){
+  const r = state.records.find((x) => x.id === id);
+  if (!r) return;
+  // 回填：只装回范围与正文，然后重新预览（人员可能变了）
+  state.subject = r.title;
+  resetPreview();
+  runPreview();
+}
+
+/* 启动：预置一次预览结果，让评审一进来就能看到「命中 / 跳过 / 实际发信」三个数；
+   之后任何收件人或正文改动都会把它清空，演示「必须重新预览」的护栏。 */
+state.preview = resolveAudience();
+
+/* 评审用：地址栏加 #demo=confirm / progress / b 可直接落到关键状态 */
+const demo = new URLSearchParams((location.hash || '').replace(/^#/, '')).get('demo');
+if (demo === 'confirm') {
+  state.confirmOpen = true;
+} else if (demo === 'progress') {
+  state.sending = true;
+  state.progress = { total: state.preview.mailable.length, sent: 23, failed: 1, skipped: state.preview.skipped.length, aborted: false };
+} else if (demo === 'b') {
+  state.mode = 'B';
+} else if (demo === 'smtpoff') {
+  state.smtpOff = true;
+}
+render();
+</script>
+</body>
+</html>

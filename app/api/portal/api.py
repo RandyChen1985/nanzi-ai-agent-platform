@@ -139,8 +139,8 @@ portal_router.include_router(notifications.router, prefix="/notifications", tags
 # 23. 站内消息中心
 portal_router.include_router(inbox.router, prefix="/inbox", tags=["站内消息"], dependencies=[Depends(require_api_key)])
 
-# 23.1 管理员站内信群发（仅 admin，见 broadcast.py 顶部说明为何不并入 inbox）
-portal_router.include_router(broadcast.router, prefix="/broadcast", tags=["站内信群发"], dependencies=[Depends(require_api_key)])
+# 23.1 管理员群发（站内信 + 邮件，仅 admin，见 broadcast.py 顶部说明为何不并入 inbox）
+portal_router.include_router(broadcast.router, prefix="/broadcast", tags=["管理员群发"], dependencies=[Depends(require_api_key)])
 
 # 24. 网页预览内嵌实测 (Web Preview Embed Check)
 # 由服务端读取目标站点响应头判定「能否内嵌」，替代前端按域名名单猜测（曾误拦 baidu.com）。
