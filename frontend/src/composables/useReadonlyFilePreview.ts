@@ -13,6 +13,64 @@ import type { LogFilePreviewPayload } from '@/components/chat/LogFilePreviewModa
 import { normalizeGeneratedFileHref } from '@/utils/generatedFileUrl'
 import { resolveGeneratedPreviewPlan } from '@/utils/generatedFilePreviewPlan'
 import { resolveDocumentViewerMime } from '@/utils/documentPreviewFormats'
+import { isDirectRenderableUrl, resolveFsPreviewUrl } from '@/utils/workspaceFilePreview'
+import { buildWorkspaceDownloadUrl } from '@/utils/workspaceDownloadUrl'
+
+/** 提取 `canvas://file?path=...` 里的文件路径；非该协议返回 null。 */
+export function extractCanvasFilePath(url: string): string | null {
+  const raw = String(url || '').trim()
+  if (!raw.startsWith('canvas://file')) return null
+  try {
+    const parsed = new URL(raw.replace('canvas://', 'http://localhost/'))
+    const filePath = parsed.searchParams.get('path')?.trim() || ''
+    return filePath || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 已登录的只读宿主（聊天日志 / 智能体历史弹窗）把工作区路径或 `canvas://file?path=...`
+ * 解析为鉴权预览载荷（`/api/v1/chat/fs/preview` + `/fs/download`）。
+ *
+ * 刻意独立导出、不由 `useReadonlyFilePreview` 默认触发：公开分享页没有登录态，
+ * 不能把 `canvas://file` 隐式转成需要鉴权的服务器文件预览请求。
+ */
+export function resolveWorkspaceCanvasPreviewPayload(
+  payload: {
+    type: string
+    title?: string
+    content: string
+    documentMeta?: { filename: string; mime?: string; size?: number }
+  },
+  conversationId?: string | null,
+): LogFilePreviewPayload | null {
+  const raw = String(payload.content || '').trim()
+  if (!raw) return null
+
+  const canvasPath = extractCanvasFilePath(raw)
+  const targetPath = canvasPath || (!isDirectRenderableUrl(raw) ? raw : '')
+  if (!targetPath) return null
+
+  const pathFilename = targetPath.replace(/\\/g, '/').split('/').pop() || ''
+  const name =
+    payload.documentMeta?.filename
+    || (payload.title && payload.title !== '文件预览' ? payload.title : pathFilename)
+    || '文件预览'
+  const plan = resolveGeneratedPreviewPlan(name)
+  const convId = conversationId || undefined
+
+  return {
+    type: plan.canvasType || '',
+    title: name,
+    content: resolveFsPreviewUrl(targetPath, convId),
+    downloadUrl: buildWorkspaceDownloadUrl(targetPath, convId),
+    documentMeta: {
+      filename: name,
+      mime: payload.documentMeta?.mime || resolveDocumentViewerMime(name),
+    },
+  }
+}
 
 export function useReadonlyFilePreview() {
   const filePreview = ref<LogFilePreviewPayload | null>(null)

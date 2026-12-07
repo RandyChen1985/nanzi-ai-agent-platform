@@ -353,6 +353,29 @@ console.log(JSON.stringify(out));
     assert data["empty"] == []
 
 
+def test_readonly_path_open_enabled_for_logged_in_hosts_only():
+    """文档路径后的 [打开] 按钮仅对已登录的日志页 / 历史弹窗放行，公开分享页绝不开启。"""
+    renderer = _read(RENDERER)
+    assert "enablePathOpen?: boolean" in renderer
+    assert "if (props.enablePathOpen)" in renderer
+    assert "injectPathOpenLinksOnly(" in renderer
+
+    composable = _read(COMPOSABLE)
+    assert "export function extractCanvasFilePath(" in composable
+    assert "export function resolveWorkspaceCanvasPreviewPayload(" in composable
+
+    for logged_in_host in (CHAT_LOGS, AGENT_HISTORY_MODAL):
+        source = _read(logged_in_host)
+        assert "enable-path-open" in source, logged_in_host
+        assert "resolveWorkspaceCanvasPreviewPayload(" in source, logged_in_host
+
+    # 反向护栏：公开分享页没有登录态，绝不能开启服务器路径「打开」入口
+    for public_host in (SHARED_CONVERSATION, SHARED_FILE):
+        source = _read(public_host)
+        assert "enable-path-open" not in source, public_host
+        assert "resolveWorkspaceCanvasPreviewPayload" not in source, public_host
+
+
 def test_user_sort_select_has_no_fixed_height():
     """排序下拉不能设固定高度。
 

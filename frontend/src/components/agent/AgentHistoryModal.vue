@@ -10,7 +10,10 @@ import { copyToClipboard } from '@/utils/clipboard'
 // 图表、流程图和计划卡，而不是裸代码块。只读模式不接引用面板与产物下载。
 import MessageRenderer from '@/components/MessageRenderer.vue'
 import LogFilePreviewModal from '@/components/chat/LogFilePreviewModal.vue'
-import { useReadonlyFilePreview } from '@/composables/useReadonlyFilePreview'
+import {
+  resolveWorkspaceCanvasPreviewPayload,
+  useReadonlyFilePreview,
+} from '@/composables/useReadonlyFilePreview'
 import '@/styles/messageMarkdownHost.css'
 
 const props = defineProps<{
@@ -157,10 +160,23 @@ const copyText = async (text: string, label = '内容') => {
 // 接上只读预览让管理员能直接看文件
 const {
   filePreview,
+  openFilePreview,
   closeFilePreview,
-  handleCanvasPreview,
+  handleCanvasPreview: handleBaseCanvasPreview,
   handleGeneratedFilePreview,
 } = useReadonlyFilePreview()
+
+const handleCanvasPreview = (payload: Parameters<typeof handleBaseCanvasPreview>[0]) => {
+  const workspacePayload = resolveWorkspaceCanvasPreviewPayload(
+    payload,
+    selectedItem.value?.conversation_id || undefined,
+  )
+  if (workspacePayload) {
+    openFilePreview(workspacePayload)
+    return
+  }
+  handleBaseCanvasPreview(payload)
+}
 
 watch(
   () => [props.show, props.agent?.id] as const,
@@ -377,6 +393,7 @@ watch(selectedId, () => {
                     theme="default"
                     hide-quick-buttons
                     readonly
+                    enable-path-open
                     @open-canvas="handleCanvasPreview"
                     @preview-generated-file="handleGeneratedFilePreview"
                   />
