@@ -12,19 +12,55 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, or_, select
 
 from app.main import app
+from app.models.department import DEPARTMENT_STATUS_ENABLED, Department
 from app.models.fs_share import SPACE_STATUS_ENABLED, FsShareGrant, FsShareSpace
+from app.models.user import USER_STATUS_ENABLED, User
 from app.services.auth_service import AuthService
 from app.services.fs_share_access import invalidate_acl_snapshot
+from app.utils.encryption import get_api_key_manager
 from app.utils.fs_access import get_team_root
 
 pytestmark = pytest.mark.asyncio
 
 SLUG_PREFIX = "pytest-team-"
 SPACE_SLUG = "pytest-team-grants"
+GRANT_USER_PREFIX = "pytest-team-grant-u-"
+GRANT_DEPT_PREFIX = "pytest-team-grant-d-"
 
 # 自动生成的 slug 靠前缀收不到；只能按创建时拿到的 id 精确回收。
 _created_ids: list[str] = []
 _created_slugs: list[str] = []
+_created_user_ids: list[int] = []
+_created_dept_ids: list[int] = []
+
+
+async def _make_active_user(db_session) -> int:
+    user = User(
+        user_name=f"{GRANT_USER_PREFIX}{uuid.uuid4().hex[:8]}",
+        real_name="授权测试用户",
+        role="user",
+        status=USER_STATUS_ENABLED,
+        api_key_hash=get_api_key_manager().hash_api_key(f"k-{uuid.uuid4().hex}"),
+    )
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    _created_user_ids.append(int(user.id))
+    return int(user.id)
+
+
+async def _make_active_dept(db_session) -> int:
+    dept = Department(
+        code=f"{GRANT_DEPT_PREFIX}{uuid.uuid4().hex[:8]}",
+        name="授权测试部门",
+        path="/1/",
+        status=DEPARTMENT_STATUS_ENABLED,
+    )
+    db_session.add(dept)
+    await db_session.commit()
+    await db_session.refresh(dept)
+    _created_dept_ids.append(int(dept.id))
+    return int(dept.id)
 
 
 def _remember(space: dict) -> dict:
@@ -44,6 +80,12 @@ async def _purge(db_session) -> None:
     if ids:
         await db_session.execute(delete(FsShareGrant).where(FsShareGrant.space_id.in_(ids)))
     await db_session.execute(delete(FsShareSpace).where(cond))
+    if _created_user_ids:
+        await db_session.execute(delete(User).where(User.id.in_(list(_created_user_ids))))
+    await db_session.execute(delete(User).where(User.user_name.like(f"{GRANT_USER_PREFIX}%")))
+    if _created_dept_ids:
+        await db_session.execute(delete(Department).where(Department.id.in_(list(_created_dept_ids))))
+    await db_session.execute(delete(Department).where(Department.code.like(f"{GRANT_DEPT_PREFIX}%")))
     await db_session.commit()
     _purge_dirs(set(slugs) | set(_created_slugs))
 
@@ -69,10 +111,14 @@ async def _clean_grants(db_session, valid_api_key):
     await invalidate_acl_snapshot([user_id])
     _created_ids.clear()
     _created_slugs.clear()
+    _created_user_ids.clear()
+    _created_dept_ids.clear()
     yield
     await _purge(db_session)
     _created_ids.clear()
     _created_slugs.clear()
+    _created_user_ids.clear()
+    _created_dept_ids.clear()
     await invalidate_acl_snapshot([user_id])
 
 
@@ -121,11 +167,13 @@ async def test_put_grants_replaces_directory_set(db_session, valid_api_key, admi
         assert as_admin.status_code == 200, as_admin.text
 
         space = await _create_space(client, valid_api_key)
+        target_uid = await _make_active_user(db_session)
+        target_did = await _make_active_dept(db_session)
         body = {
             "rel_path": "2026预算",
             "grants": [
-                {"target_type": "user", "target_id": 123, "permission": "write"},
-                {"target_type": "dept", "target_id": 7, "permission": "read",
+                {"target_type": "user", "target_id": target_uid, "permission": "write"},
+                {"target_type": "dept", "target_id": target_did, "permission": "read",
                  "include_children": True},
             ],
         }
@@ -137,13 +185,13 @@ async def test_put_grants_replaces_directory_set(db_session, valid_api_key, admi
             _grants_url(space["id"]), params={"rel_path": "2026预算"}, headers=headers
         )
         assert fetched.status_code == 200, fetched.text
-        assert {g["target_id"] for g in fetched.json()["data"]["grants"]} == {123, 7}
+        assert {g["target_id"] for g in fetched.json()["data"]["grants"]} == {target_uid, target_did}
 
         # 整体替换：旧的两条必须真的消失，只剩这次提交的
         replaced = await client.put(
             _grants_url(space["id"]),
             json={"rel_path": "2026预算",
-                  "grants": [{"target_type": "user", "target_id": 123, "permission": "read"}]},
+                  "grants": [{"target_type": "user", "target_id": target_uid, "permission": "read"}]},
             headers=headers,
         )
         assert replaced.status_code == 200, replaced.text
@@ -153,7 +201,7 @@ async def test_put_grants_replaces_directory_set(db_session, valid_api_key, admi
         assert [
             (g["target_type"], g["target_id"], g["permission"])
             for g in after.json()["data"]["grants"]
-        ] == [("user", 123, "read")]
+        ] == [("user", target_uid, "read")]
 
         # 生效预览：根上给 write、子目录给 read（都授权给「我自己」）。
         # 注意 `my_permission` 的口径是「所有者/管理员恒 write」——调用方就是这个空间的
@@ -208,13 +256,14 @@ async def test_put_grants_dedupes_same_target(db_session, valid_api_key):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         headers = {"X-API-Key": valid_api_key}
         space = await _create_space(client, valid_api_key)
+        target_uid = await _make_active_user(db_session)
         resp = await client.put(
             _grants_url(space["id"]),
             json={
                 "rel_path": "2026预算",
                 "grants": [
-                    {"target_type": "user", "target_id": 123, "permission": "read"},
-                    {"target_type": "user", "target_id": 123, "permission": "write"},
+                    {"target_type": "user", "target_id": target_uid, "permission": "read"},
+                    {"target_type": "user", "target_id": target_uid, "permission": "write"},
                 ],
             },
             headers=headers,
@@ -227,7 +276,7 @@ async def test_put_grants_dedupes_same_target(db_session, valid_api_key):
             {k: item[k] for k in ("target_type", "target_id", "permission", "include_children")}
             for item in returned
         ] == [
-            {"target_type": "user", "target_id": 123, "permission": "write",
+            {"target_type": "user", "target_id": target_uid, "permission": "write",
              "include_children": False}
         ]
 
@@ -262,6 +311,8 @@ async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, vali
     if redis is None:
         pytest.skip("Redis 不可用：本用例验证的是主动失效，没有缓存就无从验证")
 
+    removed_uid = await _make_active_user(db_session)
+    key = ""
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             headers = {"X-API-Key": valid_api_key}
@@ -269,7 +320,7 @@ async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, vali
             granted = await client.put(
                 _grants_url(space["id"]),
                 json={"rel_path": "docs",
-                      "grants": [{"target_type": "user", "target_id": REMOVED_USER_ID,
+                      "grants": [{"target_type": "user", "target_id": removed_uid,
                                   "permission": "write"}]},
                 headers=headers,
             )
@@ -278,7 +329,7 @@ async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, vali
             # 模拟「被授权人此前已经访问过」：缓存里存一份含该空间写权限的快照。
             # key 必须按**当前**版本算：上面两次 PUT 都会 INCR 全局版本，
             # 在用例开头算好的 key 早已过期。
-            key = acl_cache_key(REMOVED_USER_ID, await current_acl_version())
+            key = acl_cache_key(removed_uid, await current_acl_version())
             await redis.set(
                 key,
                 json.dumps(
@@ -306,17 +357,18 @@ async def test_revoking_grant_invalidates_removed_user_snapshot(db_session, vali
         assert await current_acl_version() > version_before_revoke, (
             "撤销授权必须换代快照版本号（全局或该用户局部），否则并发回填的旧快照仍会命中"
         )
-        reloaded = await load_acl_snapshot(db_session, {"id": REMOVED_USER_ID, "role": "user"})
+        reloaded = await load_acl_snapshot(db_session, {"id": removed_uid, "role": "user"})
         entry = (reloaded.get("spaces") or {}).get(space["id"]) or {}
         assert (entry.get("prefixes") or {}).get("docs") != "write", (
             "撤权后重新加载的快照不得再带写权限"
         )
 
         # 兜底口径：就算缓存命不中，重新算出来的快照也不该再包含这个空间
-        fresh = await build_acl_snapshot(db_session, {"user_id": str(REMOVED_USER_ID)})
+        fresh = await build_acl_snapshot(db_session, {"user_id": str(removed_uid)})
         assert space["id"] not in (fresh.get("spaces") or {})
     finally:
-        await redis.delete(key)
+        if key:
+            await redis.delete(key)
 
 
 # --------------------------------------------------------------------------- #
@@ -369,13 +421,14 @@ async def test_grant_change_bumps_global_acl_version(db_session, valid_api_key):
         pytest.skip("Redis 不可用：本用例验证的是缓存版本号")
 
     before = await current_acl_version()
+    dept_id = await _make_active_dept(db_session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         headers = {"X-API-Key": valid_api_key}
         space = await _create_space(client, valid_api_key)
         resp = await client.put(
             _grants_url(space["id"]),
             json={"rel_path": "docs",
-                  "grants": [{"target_type": "dept", "target_id": 424242,
+                  "grants": [{"target_type": "dept", "target_id": dept_id,
                               "permission": "read", "include_children": True}]},
             headers=headers,
         )
@@ -409,9 +462,10 @@ async def test_overview_reports_ownership_stats_and_all_grants(db_session, valid
             open(made[0], "w").write("world!")
             open(made[1], "w").write("hello")
 
+            target_uid = await _make_active_user(db_session)
             put = await client.put(
                 _grants_url(space["id"]),
-                json={"rel_path": "子目录", "grants": [{"target_type": "user", "target_id": 123,
+                json={"rel_path": "子目录", "grants": [{"target_type": "user", "target_id": target_uid,
                                                        "permission": "write"}]},
                 headers=headers,
             )
@@ -445,11 +499,11 @@ async def test_overview_reports_ownership_stats_and_all_grants(db_session, valid
     assert data["stats"]["usage_bytes"] == len("hello") + len("world!")
     assert data["stats"]["truncated"] is False
 
-    # 授权汇总：带上 rel_path 与对象名解析（对象不存在时回退 None，不报错）
+    # 授权汇总：带上 rel_path 与对象名解析
     assert len(data["grants"]) == 1
     grant = data["grants"][0]
     assert grant["target_type"] == "user"
-    assert grant["target_id"] == 123
+    assert grant["target_id"] == target_uid
     assert grant["rel_path"] == "子目录"
     assert grant["permission"] == "write"
     assert data["stats"]["grant_targets"] == 1
@@ -565,3 +619,23 @@ async def test_moving_a_directory_migrates_its_grants(db_session, valid_api_key,
         assert stale.status_code == 200, stale.text
         assert stale.json()["data"]["grants"] == []
     shutil.rmtree(space_dir, ignore_errors=True)
+
+
+async def test_put_grants_rejects_nonexistent_targets(db_session, valid_api_key):
+    """新增不存在的 user / dept / role ID 必须返回 400。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"X-API-Key": valid_api_key}
+        space = await _create_space(client, valid_api_key)
+        for target_type in ("user", "dept", "role"):
+            resp = await client.put(
+                _grants_url(space["id"]),
+                json={
+                    "rel_path": "docs",
+                    "grants": [
+                        {"target_type": target_type, "target_id": 987654321, "permission": "read"}
+                    ],
+                },
+                headers=headers,
+            )
+            assert resp.status_code == 400, (target_type, resp.status_code, resp.text)
+            assert "不存在" in resp.text

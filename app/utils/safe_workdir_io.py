@@ -23,6 +23,8 @@ from pathlib import Path
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 #: 逐级打开目录时要求「打开的是目录」，顺带把非目录条目挡在这里。
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+#: 防止容器内预置 FIFO 管道导致宿主机 open(O_WRONLY) 永久阻塞。
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 
 class UnsafeWorkdirPathError(OSError):
@@ -77,20 +79,49 @@ def _open_dir_chain(
     fd = os.open(str(base_real), os.O_RDONLY | _O_DIRECTORY)
     try:
         for part in parts:
+            created_here = False
             try:
                 info = os.stat(part, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
+            except FileNotFoundError as exc:
                 if not create:
-                    raise UnsafeWorkdirPathError(f"目标目录不存在：{part}") from None
-                os.mkdir(part, mode, dir_fd=fd)
+                    raise UnsafeWorkdirPathError(f"目标目录不存在：{part}") from exc
+                try:
+                    os.mkdir(part, mode, dir_fd=fd)
+                    created_here = True
+                except FileExistsError:
+                    # 并发请求同时建目录：重新 stat 并走同一套软链/目录类型校验
+                    pass
                 info = os.stat(part, dir_fd=fd, follow_symlinks=False)
             if stat.S_ISLNK(info.st_mode):
                 raise UnsafeWorkdirPathError(f"路径层级是符号链接，拒绝落盘：{part}")
             if not stat.S_ISDIR(info.st_mode):
                 raise UnsafeWorkdirPathError(f"目标不是目录：{part}")
-            child = os.open(
-                part, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=fd
-            )
+            try:
+                child = os.open(
+                    part, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=fd
+                )
+            except OSError as exc:
+                # TOCTOU 窗口内条目被换成软链或非目录时，统一抛 UnsafeWorkdirPathError
+                raise UnsafeWorkdirPathError(
+                    f"路径层级不可安全打开（可能已被替换）：{part}: {exc}"
+                ) from exc
+            if create:
+                try:
+                    # 显式 fchmod：消除 Docker 默认 umask=0o022 剥掉 0o770 组写权限的问题；
+                    # 并发 FileExistsError 竞态或存量目录缺少所需权限位时，若属主为当前进程亦补齐。
+                    if created_here:
+                        os.fchmod(child, mode)
+                    else:
+                        child_st = os.fstat(child)
+                        if (
+                            hasattr(os, "geteuid")
+                            and child_st.st_uid == os.geteuid()
+                            and (child_st.st_mode & mode) != mode
+                        ):
+                            os.fchmod(child, (child_st.st_mode & 0o777) | mode)
+                except OSError:
+                    os.close(child)
+                    raise
             os.close(fd)
             fd = child
         return fd
@@ -144,6 +175,7 @@ def write_private_file(
     *,
     encoding: str = "utf-8",
     mode: int = 0o600,
+    dir_mode: int = 0o700,
 ) -> Path:
     """在工作区内的（已校验）目录下以 `O_NOFOLLOW` 写文件，权限收紧到 `mode`。
 
@@ -170,32 +202,79 @@ def write_private_file(
         raise UnsafeWorkdirPathError("目标文件名不合法")
     parent_parts = saved[:-1]
 
-    dir_fd = _open_dir_chain(base_real, parent_parts, create=True, mode=0o700)
+    dir_fd = _open_dir_chain(base_real, parent_parts, create=True, mode=dir_mode)
     try:
         try:
             file_fd = os.open(
                 name,
-                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW | _O_NONBLOCK,
                 mode,
                 dir_fd=dir_fd,
             )
         except OSError as exc:
-            # ELOOP（目标本身是软链）/ ENOTDIR 都按「拒绝落盘」上报，调用方只需处理一种异常。
+            # ELOOP（目标本身是软链）/ ENXIO（FIFO 无读端）/ ENOTDIR 统一按拒绝落盘上报
             raise UnsafeWorkdirPathError(
-                f"目标文件不可安全写入（可能是符号链接）：{name}: {exc}"
+                f"目标文件不可安全写入（可能是符号链接或特殊文件）：{name}: {exc}"
             ) from exc
+        owned_fd: int | None = file_fd
         try:
+            st = os.fstat(file_fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise UnsafeWorkdirPathError(f"目标不是普通文件，拒绝写入：{name}")
             os.fchmod(file_fd, mode)
-            with os.fdopen(file_fd, "w", encoding=encoding) as handle:
+            handle = os.fdopen(file_fd, "w", encoding=encoding)
+            # os.fdopen 已接管 fd 所有权：绝不在 with 退出后二次 close(file_fd)，避免多线程 fd 复用误关
+            owned_fd = None
+            with handle:
                 handle.write(content)
         except BaseException:
-            try:
-                os.close(file_fd)
-            except OSError:
-                pass
+            if owned_fd is not None:
+                try:
+                    os.close(owned_fd)
+                except OSError:
+                    pass
             raise
     finally:
         os.close(dir_fd)
 
     resolved = Path(os.path.join(str(base_real), *saved))
     return resolved
+
+
+def safe_unlink_file(base: str | Path, path: str | Path) -> bool:
+    """在工作区内经 fd 链安全删除单个文件（不跟随任何中间目录软链），不存在返回 False。"""
+    target = Path(path)
+    base_path = Path(base)
+    base_real = _resolve_base(base_path)
+    if not base_real.is_dir():
+        return False
+
+    saved = _split_relative(base_path, base_real, target)
+    if not saved:
+        raise UnsafeWorkdirPathError("目标文件路径为空")
+    name = saved[-1]
+    if name in (".", ".."):
+        raise UnsafeWorkdirPathError("目标文件名不合法")
+    parent_parts = saved[:-1]
+
+    try:
+        dir_fd = _open_dir_chain(base_real, parent_parts, create=False, mode=0o700)
+    except UnsafeWorkdirPathError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return False
+        raise
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+        return True
+    except FileNotFoundError:
+        return False
+    except (IsADirectoryError, PermissionError) as exc:
+        try:
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except OSError:
+            st = None
+        if st is not None and stat.S_ISDIR(st.st_mode):
+            raise UnsafeWorkdirPathError(f"目标是目录而非文件，拒绝删除：{name}") from exc
+        raise
+    finally:
+        os.close(dir_fd)

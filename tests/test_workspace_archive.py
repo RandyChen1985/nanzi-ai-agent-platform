@@ -734,3 +734,51 @@ def test_extract_rejects_over_deep_member_path(tmp_path):
 
     assert exc.value.status_code == 400
     assert "层级过深" in str(exc.value)
+
+
+def test_extract_tar_caps_excessive_non_regular_members(tmp_path):
+    """海量 symlink/非普通成员的 tar 包必须触发总迭代上限（413），防止 CPU/skipped DoS。"""
+    import tarfile
+
+    from app.services.workspace_archive import ArchiveExtractError, extract_archive
+
+    archive = tmp_path / "many_links.tar"
+    with tarfile.open(archive, "w") as tf:
+        for i in range(20050):
+            info = tarfile.TarInfo(name=f"l{i}")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "target"
+            tf.addfile(info)
+
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(ArchiveExtractError) as exc:
+        extract_archive(str(archive), str(out), "pkg", max_entries=10)
+    assert exc.value.status_code == 413
+
+
+def test_extract_blocks_symlink_alias_pointing_into_blocked_first_segment(tmp_path):
+    """目标目录根内若存在指向 .versions 的软链，解压成员走软链也必须被拦截。"""
+    import os
+    import zipfile
+
+    from app.services.workspace_archive import ArchiveExtractError, extract_archive
+
+    target = tmp_path / "space"
+    target.mkdir()
+    (target / ".versions").mkdir()
+    os.symlink(str(target / ".versions"), str(target / "alias_ver"))
+
+    archive = tmp_path / "sneaky.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("alias_ver/fake.txt.20991231-235959", "forged")
+
+    result = extract_archive(
+        str(archive),
+        str(target),
+        subdir="",
+        blocked_first_segments=(".versions", ".trash"),
+    )
+    assert result.file_count == 0
+    assert result.skipped, "命中软链指向的保留目录应被记录为跳过"
+    assert not (target / ".versions" / "fake.txt.20991231-235959").exists()

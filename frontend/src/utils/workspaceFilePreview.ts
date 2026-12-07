@@ -335,14 +335,17 @@ export async function openWorkspaceFileInCanvas(options: OpenWorkspacePreviewOpt
     if (isStale()) return
     console.error('加载工作空间文件失败:', err)
     let errMsg = '加载文件失败'
-    if (err.response?.data?.detail) {
-      errMsg = err.response.data.detail
+    // transformResponse 透传字符串与 responseType=blob 都会让 err.response.data 不是普通对象，
+    // 统一走 readErrorDetail 还原后端 detail 文案，避免丢掉精确提示。
+    const detail = await readErrorDetail(err.response?.data)
+    if (detail) {
+      errMsg = detail
     } else if (err.response?.status === 404) {
       errMsg = '预览的文件不存在，请确认路径是否正确。'
     } else if (err.response?.status === 403) {
       errMsg = '安全拦截：无权访问该服务器文件。'
     } else if (err.response?.status === 400) {
-      errMsg = err.response?.data?.detail || '不支持预览该类型的文件。'
+      errMsg = '不支持预览该类型的文件。'
     } else {
       errMsg = err.message || String(err)
     }

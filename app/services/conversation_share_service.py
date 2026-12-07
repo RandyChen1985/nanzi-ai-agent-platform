@@ -599,35 +599,36 @@ async def get_share(db: AsyncSession, share_id: str) -> Optional[ConversationSha
 async def is_owner_active(db: AsyncSession, owner_user_id: Any) -> bool:
     """分享人账号是否仍处于启用状态。
 
-    禁用（或已删除）账号留下的外链必须失效：否则一个离职/违规账号分享出去的会话正文
-    会永久对外可读，而且管理员在账号管理里「停用」时完全看不到这条后门（review H9）。
-    访客侧统一按「分享不存在」返回 404，不暴露「分享人在、只是被禁用」这种可枚举信息。
+    禁用或已删除账号留下的外链必须失效（fail-closed）：否则离职/违规/已删账号分享
+    出去的会话与文件正文会继续对外可读（review H9）。访客侧统一按「分享不存在」返回
+    404，不暴露账号状态。
     """
     from app.models.user import USER_STATUS_ENABLED, User
 
+    raw = str(owner_user_id or "").strip()
+    if not raw:
+        # 缺失 owner_user_id 属于异常脏数据：fail-closed，绝不放行无主分享
+        return False
     try:
-        uid = int(str(owner_user_id or "").strip())
+        uid = int(raw)
     except (TypeError, ValueError):
-        # owner_user_id 不是数字（历史数据/非标准 ID）→ 无法判定，按原行为放行。
+        # owner_user_id 不是数字（历史数据/非数字兼容 ID）→ 无法映射到 User.id，按原行为放行。
         return True
     try:
         status = (
             await db.execute(select(User.status).where(User.id == uid))
         ).scalar_one_or_none()
     except Exception:
-        # 查库失败（表缺失/连接异常）不能把外链整片打死：宁可放行，也不要让
-        # 「某个无关的 DB 抖动」变成访客页 500。
-        logger.warning("[share] 分享人状态查询失败，按启用处理: %s", owner_user_id, exc_info=True)
-        return True
+        # DB 异常必须 fail-closed，避免故障期间放行已停用/已删账号的外链。
+        logger.warning("[share] 分享人状态查询失败，按不可达拒绝: %s", owner_user_id, exc_info=True)
+        return False
     if status is None:
-        # 查不到账号（历史脏数据）时无法判定，按原行为放行。这里刻意 fail-open：
-        # 物理删除账号由账号清理流程负责作废分享，而「账号还在、只是被停用」
-        # ——也就是本次要堵的 H9 主场景——必须拒绝。
-        return True
+        # 查库正常但该用户不存在（已物理删除）→ fail-closed 拒绝访问。
+        return False
     try:
         return int(status) == USER_STATUS_ENABLED
     except (TypeError, ValueError):
-        return True
+        return False
 
 
 async def _require_reachable(db: AsyncSession, share_id: str) -> ConversationShare:

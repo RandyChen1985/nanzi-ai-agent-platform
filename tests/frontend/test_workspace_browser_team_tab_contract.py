@@ -74,7 +74,7 @@ def test_single_space_lands_directly_inside_it():
     switch_body = src.split("const switchScope = async (tab: 'mine' | 'team') => {", 1)[1].split(
         "\n}", 1
     )[0]
-    assert "teamSpaces.value.length === 1" in switch_body
+    assert "enabledTeamSpaces.value.length === 1" in switch_body
     assert "openTeamSpace(only)" in switch_body
 
 
@@ -179,13 +179,12 @@ def test_team_upload_and_create_use_parent_ref():
     upload_body = src.split("const onTeamUploadPicked = async (event: Event) => {", 1)[1].split(
         "\n}", 1
     )[0]
-    # P1#8 之后上传目标来自 `uploadTarget`（path 形态下会先用空间 id + 相对路径补回 ref，
-    # 但仍必须走 `parent_ref`）
-    assert "parent_ref: uploadTarget" in upload_body
+    # 优先走 parent_ref，path 形态（teamRef 为空）兜底走 parent_path
+    assert "uploadRef ? { parent_ref: uploadRef } : { parent_path: uploadPath }" in upload_body
     assert "FormData()" in upload_body
 
     create_body = src.split("const submitTeamCreate = async () => {", 1)[1].split("\n}", 1)[0]
-    assert "parent_ref: teamRef.value" in create_body
+    assert "targetRef ? { parent_ref: targetRef } : { parent_path: targetPath }" in create_body
 
     # 只读时按钮直接禁用并说明原因；上传进行中必须保持**可点**（否则「取消」永远点不到）
     block = _team_block()

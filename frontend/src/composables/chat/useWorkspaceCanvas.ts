@@ -1,6 +1,7 @@
 import { onUnmounted, ref, watch } from "vue";
 import axios from "@/utils/axios";
 import { openGeneratedFileInCanvas } from "@/utils/generatedFilePreview";
+import { readErrorDetail } from "@/utils/httpErrorDetail";
 import {
   openWorkspaceFileInCanvas,
   isSameWorkspacePreviewPath,
@@ -43,23 +44,12 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
   /**
    * 取后端错误文案。
    *
-   * 文本预览的 `transformResponse` 会原样透传响应体——**包括错误响应**。所以
-   * `error.response.data` 是一段 JSON 字符串而不是对象，直接读 `data.detail` 永远是
-   * undefined，后端写好的「文件不存在或已过期」「安全拦截」就退化成通用提示
-   * （review P1 复核）。
+   * 文本预览的 `transformResponse` 会原样透传响应体，图片/CSV 的 `responseType: "blob"`
+   * 则会把错误 JSON 包在 Blob 里。统一复用 `readErrorDetail` 异步解包，避免后端写好的
+   * 「文件不存在或已过期」「安全拦截」退化成通用提示。
    */
-  const errorDetailFrom = (error: any): string | undefined => {
-    const raw = error?.response?.data;
-    const pick = (value: any) =>
-      typeof value?.detail === "string" ? value.detail : undefined;
-    if (typeof raw === "string") {
-      try {
-        return pick(JSON.parse(raw));
-      } catch {
-        return undefined;
-      }
-    }
-    return pick(raw);
+  const errorDetailFrom = async (error: any): Promise<string | undefined> => {
+    return readErrorDetail(error?.response?.data);
   };
 
   const TEXT_PREVIEW_REQUEST_CONFIG = {
@@ -176,6 +166,7 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
       name: payload.name,
       showToast: options.showToast,
       activeBlobUrlRef: localBlobUrl,
+      isStale: () => seq !== previewSeq,
       onOpen: (data) => {
         if (seq !== previewSeq) {
           revokeBlobUrlSafely(localBlobUrl.value);
@@ -219,7 +210,8 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         if (seq !== previewSeq) return;
         console.error("加载对比文件失败:", error);
         let message = "加载对比文件失败";
-        const detail = errorDetailFrom(error);
+        const detail = await errorDetailFrom(error);
+        if (seq !== previewSeq) return;
         if (detail) message = detail;
         else if (error.response?.status === 404) message = "对比的文件不存在，可能已被删除或尚未生成。";
         else if (error.response?.status === 403) message = "权限拦截：无权访问该对比文件。";
@@ -308,7 +300,8 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         if (seq !== previewSeq) return;
         console.error("加载本地文件失败:", error);
         let message = "加载本地文件失败";
-        const detail = errorDetailFrom(error);
+        const detail = await errorDetailFrom(error);
+        if (seq !== previewSeq) return;
         if (detail) message = detail;
         else if (error.response?.status === 404) message = "预览的文件不存在，请确认路径是否正确。";
         else if (error.response?.status === 403) message = "安全拦截：无权访问该服务器文件。";

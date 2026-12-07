@@ -2562,6 +2562,35 @@ const {
 });
 onUnmounted(() => revokeActiveBlobUrl());
 
+const userWorkspaceRoot = ref<string>("");
+const handleWorkspaceRootChange = (root: string) => {
+  if (root) userWorkspaceRoot.value = root;
+};
+let userWorkspaceRootLoading = false;
+const ensureUserWorkspaceRoot = async () => {
+  if (userWorkspaceRoot.value || userWorkspaceRootLoading) return;
+  userWorkspaceRootLoading = true;
+  try {
+    const res = await axios.get("/api/v1/chat/fs/list");
+    const root = res.data?.data?.user_workspace_root;
+    if (typeof root === "string" && root) {
+      userWorkspaceRoot.value = root;
+    }
+  } catch {
+    /* 静默失败，不影响画布预览 */
+  } finally {
+    userWorkspaceRootLoading = false;
+  }
+};
+watch(
+  () => canvasVisible.value && Boolean(canvasData.value?.sourcePath),
+  (needRoot) => {
+    if (needRoot && !userWorkspaceRoot.value) {
+      void ensureUserWorkspaceRoot();
+    }
+  },
+);
+
 /**
  * 消息正文里的产物链接预览。
  *
@@ -5987,6 +6016,7 @@ onUnmounted(() => {
         :dock-side="canvasFromWorkspace ? 'left' : 'right'"
         :adjacent-dock-width="canvasFromWorkspace && showWorkspaceDrawer && workspacePinned ? 448 : 0"
         :conversation-id="conversationId"
+        :user-workspace-root="userWorkspaceRoot"
         @close="closeCanvas"
         @analyze-output="handleAnalyzeCodeOutput"
       />
@@ -6327,6 +6357,7 @@ onUnmounted(() => {
     :pinned-dock-right="workspacePinnedDockRightPx"
     @select="handleSelectLocalFs"
     @preview="handleWorkspaceFilePreview"
+    @workspace-root-change="handleWorkspaceRootChange"
   />
 
   <MemoryBrowserDrawer

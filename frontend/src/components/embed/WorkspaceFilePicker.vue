@@ -125,13 +125,28 @@ const enterSpace = (space: TeamSpace) => {
   spaceListMode.value = false;
   activeSpace.value = space;
   breadcrumbs.value = [{ name: space.name, path: `${teamRoot.value}/${space.slug}` }];
-  keyword.value = "";
+  clearKeywordSilently();
   void loadDir(`${teamRoot.value}/${space.slug}`);
 };
 
 const dirCache = new Map<string, FileItem[]>();
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
+let suppressKeywordReset = false;
+
+/** 导航切换目录/空间时程序化清空搜索词，阻止 watch(keyword) 微任务覆盖 loadDir 正在进行的 loading 态。 */
+const clearKeywordSilently = () => {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  searchSeq += 1;
+  truncated.value = false;
+  if (keyword.value !== "") {
+    suppressKeywordReset = true;
+    keyword.value = "";
+  }
+};
 
 const isSearching = computed(() => keyword.value.trim().length > 0);
 /** 搜索框空着时左右键没有「移动光标」的意义，可以让给浮层切 tab */
@@ -151,13 +166,17 @@ const sortItems = (list: FileItem[]) =>
     (a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name, "zh"),
   );
 
+/** 过滤掉停用空间（status=0）：停用后无法列目录/选文件，虚拟根入口、角标与列表计数必须一致。 */
+const enabledTeamSpaces = computed(() =>
+  teamSpaces.value.filter((space) => space.status !== 0),
+);
+
 const rows = computed<PickerRow[]>(() => {
   // 空间列表层：只列空间名（带权限徽标），不出现 slug
   if (spaceListMode.value && !isSearching.value) {
     // 停用空间（status=0）不进选择器：选进去只会列出空目录 / 直接 403，
     // 用户会以为文件丢了（review H14）。空间管理页里仍能看到并重新启用它。
-    return teamSpaces.value
-      .filter((space) => space.status !== 0)
+    return enabledTeamSpaces.value
       .map((space) => ({
         path: `${teamRoot.value}/${space.slug}`,
         name: space.name,
@@ -196,9 +215,9 @@ const rows = computed<PickerRow[]>(() => {
     section: "dir" as const,
     permission: item.my_permission ?? null,
   }));
-  // 虚拟根：在目录之后追加「团队空间」入口（有空间才出现）
+  // 虚拟根：在目录之后追加「团队空间」入口（有启用中的空间才出现）
   const teamRow: PickerRow[] =
-    breadcrumbs.value.length === 0 && teamRoot.value && teamSpaces.value.length
+    breadcrumbs.value.length === 0 && teamRoot.value && enabledTeamSpaces.value.length
       ? [{
           path: teamRoot.value,
           name: "团队空间",
@@ -214,7 +233,9 @@ const rows = computed<PickerRow[]>(() => {
 const footerLabel = computed(() => {
   if (loading.value || teamSpacesLoading.value) return "加载中…";
   if (spaceListMode.value && !isSearching.value) {
-    return teamSpaces.value.length ? `共 ${teamSpaces.value.length} 个团队空间` : "还没有可访问的团队空间";
+    return enabledTeamSpaces.value.length
+      ? `共 ${enabledTeamSpaces.value.length} 个团队空间`
+      : "还没有可访问的团队空间";
   }
   if (isSearching.value) {
     return truncated.value ? "结果过多，仅显示前 30 项" : `搜索到 ${rows.value.length} 项`;
@@ -249,19 +270,34 @@ const formatSize = (bytes: number) => {
  *
  * 选择器打开时同时有「根目录预热」和「用户已经在敲 @ 搜索」，导航与搜索是两套数据源
  * 却共用 `items`：慢返回的根加载会把搜索结果整体盖掉，表现为「搜到一半列表突然变成目录」。
+ *
+ * 同时为 `loadRoot` 维护独立的 `rootLoadSeq` + `rootLoading`：
+ * 带 `initialKeyword` 打开时 `onMounted` 会紧接着调 `runSearch`（推进 `pickerLoadSeq`），
+ * 若用户在 `loadRoot` 返回前清空搜索词，根视图仍需在 `loadRoot` 返回时回填 `items`，
+ * 不能因为 `pickerLoadSeq` 已被 `runSearch` 推进而丢弃回包导致永久空白。
  */
 let pickerLoadSeq = 0;
+let rootLoadSeq = 0;
+const rootLoading = ref(false);
+const dirLoading = ref(false);
 
 const loadRoot = async () => {
-  const seq = ++pickerLoadSeq;
-  loading.value = true;
-  failed.value = false;
+  const seq = ++rootLoadSeq;
+  const navSeq = ++pickerLoadSeq;
+  rootLoading.value = true;
+  if (!isSearching.value) {
+    loading.value = true;
+    failed.value = false;
+  }
   try {
     const [recentRes, listRes] = await Promise.all([
       axios.get("/api/v1/chat/fs/recent-files"),
       axios.get("/api/v1/chat/fs/list"),
     ]);
-    if (seq !== pickerLoadSeq) return;
+    if (seq !== rootLoadSeq) return;
+    // 分离「元数据缓存」与「列表展示」：打开时若带 initialKeyword，onMounted 会紧接着
+    // 触发 runSearch（递增 pickerLoadSeq）；元数据（recent / teamRoot / teamSpaces /
+    // 根缓存）仍必须落盘，否则清空搜索词回到根视图时会看到一片空白且缺少团队空间入口。
     recent.value = recentRes.data?.data?.items ?? [];
     const rawItems: FileItem[] = listRes.data?.data?.items ?? [];
     // 虚拟根里那条 `team` 是内部根：路径留着当拼 `<teamRoot>/<slug>` 的基准，
@@ -271,14 +307,30 @@ const loadRoot = async () => {
       teamRoot.value = teamEntry.path.replace(/[\\/]+$/, "");
       void loadTeamSpaces();
     }
-    items.value = rawItems.filter((item) => !isTeamRootItem(item));
-    dirCache.set("", items.value);
-    activeIndex.value = 0;
+    const rootVisibleItems = rawItems.filter((item) => !isTeamRootItem(item));
+    dirCache.set("", rootVisibleItems);
+    const inRootView = !isSearching.value && !spaceListMode.value && breadcrumbs.value.length === 0;
+    if (inRootView && (seq === rootLoadSeq || navSeq === pickerLoadSeq)) {
+      items.value = rootVisibleItems;
+      failed.value = false;
+      activeIndex.value = 0;
+    }
   } catch {
-    if (seq !== pickerLoadSeq) return;
-    failed.value = true;
+    if (
+      seq === rootLoadSeq &&
+      !isSearching.value &&
+      !spaceListMode.value &&
+      breadcrumbs.value.length === 0
+    ) {
+      failed.value = true;
+    }
   } finally {
-    if (seq === pickerLoadSeq) loading.value = false;
+    if (seq === rootLoadSeq) {
+      rootLoading.value = false;
+      if (!isSearching.value && !spaceListMode.value && breadcrumbs.value.length === 0) {
+        loading.value = false;
+      }
+    }
   }
 };
 
@@ -289,6 +341,7 @@ const loadDir = async (path: string) => {
     // 同时必须复位 `loading`：被作废的那个请求 `finally` 里会因为序号不匹配而跳过，
     // 否则 loading 会永久卡在 true（review P1 复核）。
     pickerLoadSeq += 1;
+    dirLoading.value = false;
     items.value = cached;
     activeIndex.value = 0;
     loading.value = false;
@@ -296,8 +349,10 @@ const loadDir = async (path: string) => {
     return;
   }
   const seq = ++pickerLoadSeq;
+  dirLoading.value = true;
   loading.value = true;
   failed.value = false;
+  items.value = [];
   try {
     const res = await axios.get("/api/v1/chat/fs/list", { params: { path } });
     if (seq !== pickerLoadSeq) return;
@@ -308,12 +363,15 @@ const loadDir = async (path: string) => {
     if (seq !== pickerLoadSeq) return;
     failed.value = true;
   } finally {
-    if (seq === pickerLoadSeq) loading.value = false;
+    if (seq === pickerLoadSeq) {
+      dirLoading.value = false;
+      loading.value = false;
+    }
   }
 };
 
 const enterSpaceList = async () => {
-  keyword.value = "";
+  clearKeywordSilently();
   await loadTeamSpaces();
   spaceListMode.value = true;
   breadcrumbs.value = [];
@@ -323,7 +381,7 @@ const enterSpaceList = async () => {
 
 const enterDir = (row: PickerRow) => {
   breadcrumbs.value = [...breadcrumbs.value, { name: row.name, path: row.path }];
-  keyword.value = "";
+  clearKeywordSilently();
   void loadDir(row.path);
 };
 
@@ -338,9 +396,15 @@ const lastCrumb = () => breadcrumbs.value[breadcrumbs.value.length - 1];
 const goToCrumb = (index: number) => {
   // index < 0 表示回到根视图（虚拟根：公共目录 + 本人工作区）
   breadcrumbs.value = index < 0 ? [] : breadcrumbs.value.slice(0, index + 1);
-  keyword.value = "";
+  clearKeywordSilently();
   activeSpace.value = null;
   if (index < 0) {
+    // 回到根视图：作废在途目录/搜索请求并复位 loading，避免旧请求回来盖掉根列表或卡死 loading
+    pickerLoadSeq += 1;
+    searchSeq += 1;
+    dirLoading.value = false;
+    loading.value = rootLoading.value && !dirCache.has("");
+    failed.value = false;
     spaceListMode.value = false;
     items.value = dirCache.get("") ?? [];
     activeIndex.value = 0;
@@ -386,12 +450,29 @@ const currentDirItems = () =>
     : (dirCache.get(lastCrumb()?.path ?? "") ?? []);
 
 watch(keyword, (value) => {
-  if (searchTimer) clearTimeout(searchTimer);
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  // 由 enterDir / enterSpace / goToCrumb 触发的程序化清空：不得覆盖新目录正在进行的 loading 态
+  if (suppressKeywordReset) {
+    suppressKeywordReset = false;
+    if (!value.trim()) return;
+  }
   const query = value.trim();
   if (!query) {
     searchSeq += 1; // 让在途搜索失效，回到目录视图
+    failed.value = false;
     truncated.value = false;
-    items.value = currentDirItems();
+    const waitingRootLoad =
+      breadcrumbs.value.length === 0 && !spaceListMode.value && rootLoading.value && !dirCache.has("");
+    if (dirLoading.value || waitingRootLoad) {
+      loading.value = true;
+      items.value = [];
+    } else {
+      loading.value = false;
+      items.value = currentDirItems();
+    }
     activeIndex.value = 0;
     return;
   }
@@ -631,12 +712,12 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
             <span
               v-else-if="row.teamEntry"
               class="block text-[9px] text-gray-400"
-            >共 {{ teamSpaces.length }} 个空间</span>
+            >共 {{ enabledTeamSpaces.length }} 个空间</span>
           </span>
           <span
             v-if="row.teamEntry"
             class="shrink-0 rounded-full bg-gray-100 px-1.5 text-[9px] font-semibold leading-4 text-gray-500 dark:bg-gray-700 dark:text-gray-300"
-          >{{ teamSpaces.length }}</span>
+          >{{ enabledTeamSpaces.length }}</span>
           <span
             v-else-if="spaceListMode && row.permission"
             class="shrink-0 rounded-full border px-1.5 text-[9px] font-normal leading-4"

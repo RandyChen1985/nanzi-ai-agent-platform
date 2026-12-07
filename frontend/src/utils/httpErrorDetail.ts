@@ -7,6 +7,17 @@
  *
  * 保持零依赖，便于 Node 直接跑行为测试。
  */
+const HTML_DOCUMENT_RE = /^\s*(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>])/i
+const MAX_PLAIN_TEXT_DETAIL_LENGTH = 500
+
+function isLikelyHtmlErrorPage(text: string): boolean {
+  if (HTML_DOCUMENT_RE.test(text)) return true
+  if (text.length > MAX_PLAIN_TEXT_DETAIL_LENGTH && /<[a-z!/][^>]*>/i.test(text)) {
+    return true
+  }
+  return false
+}
+
 export async function readErrorDetail(data: unknown): Promise<string | undefined> {
   let payload = data
 
@@ -24,6 +35,8 @@ export async function readErrorDetail(data: unknown): Promise<string | undefined
     try {
       payload = JSON.parse(text)
     } catch {
+      // 反代 / 网关返回的 HTML 错误页源码不能直接弹给用户：返回 undefined 交由调用方按状态码兜底
+      if (isLikelyHtmlErrorPage(text)) return undefined
       return text
     }
   }

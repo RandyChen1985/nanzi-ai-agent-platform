@@ -90,7 +90,7 @@ def test_host_fetches_and_refreshes_snapshot():
     # 打开面板后立刻回源一次，并在可见期间定时校准
     assert "void refreshBrowserIdle();" in src
     assert "BROWSER_IDLE_REFRESH_INTERVAL_MS" in src
-    assert "watch(browserPanelVisible, (visible) => {" in src
+    assert "() => [browserPanelVisible.value, browserSessionId.value] as const" in src
     # 关闭会话要清空快照，否则下次打开会闪一下旧数字
     assert "browserIdleSnapshot.value = null;" in src
 
@@ -100,6 +100,33 @@ def test_host_forwards_props_and_event():
     assert ':idle-snapshot="browserIdleSnapshot"' in src
     assert ':idle-captured-at="browserIdleCapturedAt"' in src
     assert '@keep-active="keepBrowserActive"' in src
+
+
+def test_snapshot_refetch_covers_every_open_path():
+    """「有时有倒计时、有时没有」的根因回归。
+
+    AI 调 browser_open 自动弹面板时，visible 先变、sessionId 后到；只盯 visible 会漏掉
+    这一路。现在必须同时盯两者，且「会话已存在直接显示面板」的捷径也要补一次拉取。
+    """
+    src = _read(EMBED_CHAT)
+    assert "() => [browserPanelVisible.value, browserSessionId.value] as const" in src
+    assert "if (!visible || !sessionId) {" in src
+    # 捷径分支必须自己拉一次，别指望 watch（visible 已经是 true 时它不会再触发）
+    shortcut = src[src.index("if (browserSessionId.value && browserViewerToken.value) {"):]
+    shortcut = shortcut[: shortcut.index("}") + 1]
+    assert "void refreshBrowserIdle();" in shortcut
+    # 失败不能再静默：留痕 + 面板可点重试
+    assert "console.debug?.('[browser] 空闲计时拉取失败'" in src
+    assert '@refresh-idle="refreshBrowserIdle"' in src
+
+
+def test_panel_offers_retry_when_idle_unavailable():
+    src = _read(PANEL)
+    assert "(event: 'refresh-idle'): void;" in src
+    assert 'data-testid="browser-idle-retry"' in src
+    assert "emit('refresh-idle')" in src
+    # 降级文案仍是原来那句（用户已经熟悉），只是变成可点
+    assert "已连接，可人工接管" in src
 
 
 def test_touch_uses_dedicated_endpoint_not_a_page_action():

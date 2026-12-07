@@ -174,6 +174,20 @@ class ContextStep(BasePipelineStep):
                 sanitize_forbidden_skill_context(server_history, forbidden_skill_ids)
             # 未被禁的老提示：把死路径那半句升级成"正文已预载 + 技能 ID"（同样只改内存快照）。
             upgrade_legacy_skill_mount_hints(server_history)
+            # Review C8 历史二次清洗：撤权后的历史团队附件/非法路径不得每轮继续被读取或外发。
+            try:
+                from app.services.ai.attachment_guard import sanitize_attachment_paths
+
+                sanitize_attachment_paths(
+                    server_history,
+                    context.user_info,
+                    source="context_step_history",
+                )
+            except Exception as hist_attachment_err:
+                logger.warning(
+                    "[ContextStep] 服务端历史附件路径清洗失败（已跳过）: %s",
+                    hist_attachment_err,
+                )
             context_source_history_count = len(history_messages_for_llm(server_history))
 
             if self.agent_service and hasattr(self.agent_service, "_resolve_pre_route_context_budget"):

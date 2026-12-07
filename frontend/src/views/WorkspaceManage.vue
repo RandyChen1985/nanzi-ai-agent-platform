@@ -679,6 +679,7 @@
         <TeamSpaceTree
           v-if="!railCollapsed"
           id="workspace-tree-rail"
+          ref="teamSpaceTreeRef"
           :user-root="userWorkspaceRoot"
           :public-entries="publicEntries"
           :current-path="currentPath"
@@ -1305,11 +1306,13 @@
       @restored="onVersionRestored"
     />
 
-    <!-- 解压目标目录选择器：与聊天抽屉复用同一套目录树，公共压缩包也能解到本人工作区 -->
+    <!-- 解压目标目录选择器：支持在「我的目录」与「可写且启用中的团队空间」之间切换 -->
     <WorkspaceDirectorySaveDialog
       :visible="!!extractDialog"
       :default-filename="extractDialog?.defaultName || ''"
       :default-path="extractDialog?.parentPath || null"
+      :team-spaces="teamSpaces"
+      :allow-team-spaces="true"
       :submitting="extractSubmitting"
       :allow-empty-name="true"
       title="解压到目录"
@@ -1368,6 +1371,8 @@
       :default-filename="''"
       :default-path="dirActionDialog?.defaultPath || null"
       :restrict-root-path="dirActionDialog?.restrictRootPath ?? null"
+      :restrict-hint="dirActionDialog?.restrictHint || ''"
+      :exclude-paths="dirActionDialog?.excludePaths || []"
       :submitting="dirActionSubmitting"
       :hide-name-input="true"
       :title="dirActionDialog?.mode === 'copy' ? '复制到我的目录' : dirActionDialog?.mode === 'copy-to-team' ? '复制到团队空间' : '移动到目录'"
@@ -1668,18 +1673,34 @@
               :key="`m-team-${space.id}`"
               type="button"
               class="flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors"
-              :class="space.id === activeSpaceId
-                ? 'border-primary bg-primary/5'
-                : 'border-gray-200 bg-white hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:hover:bg-gray-750'"
+              :class="space.status === 0
+                ? 'cursor-not-allowed border-gray-200 bg-gray-50/70 opacity-60 dark:border-gray-800 dark:bg-gray-800/40'
+                : space.id === activeSpaceId
+                  ? 'border-primary bg-primary/5'
+                  : 'border-gray-200 bg-white hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:hover:bg-gray-750'"
+              :aria-disabled="space.status === 0 ? 'true' : undefined"
               @click="onMobileTeamSpaceClick(space)"
             >
-              <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-blue-600 text-[11px] font-bold text-white">
+              <span
+                class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold text-white"
+                :class="space.status === 0 ? 'bg-gray-400' : 'bg-gradient-to-br from-blue-500 to-blue-600'"
+              >
                 {{ (space.name || "空").slice(0, 1) }}
               </span>
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[13px] font-bold text-gray-900 dark:text-gray-100">{{ space.name }}</span>
+                <span
+                  class="block truncate text-[13px] font-bold"
+                  :class="space.status === 0
+                    ? 'text-gray-400 line-through dark:text-gray-500'
+                    : 'text-gray-900 dark:text-gray-100'"
+                >{{ space.name }}</span>
                 <span class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] text-gray-500 dark:text-gray-400">
                   <span
+                    v-if="space.status === 0"
+                    class="rounded-full border border-gray-300 px-1.5 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:text-gray-400"
+                  >已停用</span>
+                  <span
+                    v-else
                     class="rounded-full border px-1.5 text-[10px] font-semibold"
                     :class="spacePermissionLabel(space).tone === 'emerald'
                       ? 'border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-400'
@@ -1721,6 +1742,7 @@
           </div>
           <div class="pt-3">
             <TeamSpaceTree
+              ref="mobileTeamSpaceTreeRef"
               :user-root="userWorkspaceRoot"
               :public-entries="publicEntries"
               :current-path="currentPath"
@@ -1851,6 +1873,7 @@ import {
 } from "@/api/fsTeam"
 import WorkspaceDirectorySaveDialog from "@/components/embed/WorkspaceDirectorySaveDialog.vue"
 import { copyToTeamSpace } from "@/utils/workspaceFilePreview"
+import { useConfirm } from "@/composables/useConfirm"
 import HeroSilhouette from "@/components/common/HeroSilhouette.vue"
 import {
   ArchiveBoxIcon,
@@ -3119,7 +3142,9 @@ const load = (target: string | FsAddress = "", options: LoadOptions = {}): Promi
  * 「公共资源」这两个唯一入口在旧部署上不会变成一张错误页。
  */
 const loadEntryRoot = (kind: "mine" | "pub", options: LoadOptions = {}) => {
-  void load(kind, { ...options, silentError: true }).then(() => {
+  void load(kind, { ...options, silentError: true }).then((outcome) => {
+    // 被更晚的导航取代：这不是失败，直接退出，绝不触发回退把新导航覆盖掉（review H17）
+    if (outcome === "stale") return
     // 旧后端不认识 `ref` 时是 **200 + 错误视图**（落到授权根汇总），不是报错：
     // 只看 `loadFailed` 的话「公共资源」里会混进本人私有目录。落点不对也要回退。
     const landed =
@@ -3138,7 +3163,8 @@ const loadEntryRoot = (kind: "mine" | "pub", options: LoadOptions = {}) => {
 
 /** ref 优先 + path 兜底：ref 被旧部署拒绝（或该目录本来就表达不出 ref）时重试同目录的 path。 */
 const loadWithPathFallback = async (address: FsAddress) => {
-  await load(address, { silentError: Boolean(address.ref) })
+  const outcome = await load(address, { silentError: Boolean(address.ref) })
+  if (outcome === "stale") return
   if (address.ref && loadFailed.value && address.path) {
     await load(address.path)
   }
@@ -3466,7 +3492,22 @@ async function loadTeamSpaceChildren(space: TeamSpace): Promise<TeamSpaceChildEn
   return children
 }
 
+const { state: confirmState } = useConfirm()
+const teamSpaceTreeRef = ref<InstanceType<typeof TeamSpaceTree> | null>(null)
+const mobileTeamSpaceTreeRef = ref<InstanceType<typeof TeamSpaceTree> | null>(null)
+
+const invalidateTeamSpaceTree = (spaceId?: string) => {
+  const targetId = spaceId ?? (activeSpaceId.value || undefined)
+  if (!targetId && spaceId === undefined) return
+  void teamSpaceTreeRef.value?.invalidateSpaceChildren(targetId)
+  void mobileTeamSpaceTreeRef.value?.invalidateSpaceChildren(targetId)
+}
+
 async function enterTeamSpace(space: TeamSpace) {
+  if (space.status === 0) {
+    showToast("该团队空间已停用，无法访问；管理员可在「属性详情」中重新启用", "warning")
+    return
+  }
   const root = teamRootFor(space)
   if (!userWorkspaceRoot.value) {
     // 还没拿到本人工作区根（首屏接口未回）时说明页面数据未就绪，先别发请求。
@@ -3688,9 +3729,11 @@ const closeGrantDrawer = () => {
 }
 
 const onGrantsSaved = () => {
+  const targetSpaceId = grantTarget.value?.spaceId || activeSpaceId.value || undefined
   showToast("授权已保存", "success")
   // 名单变了：空间根徽标（`my_permission`）与成员数都由列表接口算出来，重拉一次保持一致。
   void loadTeamSpaces()
+  if (targetSpaceId) invalidateTeamSpaceTree(targetSpaceId)
 }
 
 /** 抽屉把保存失败抛上来：关掉抽屉后用户仍能看到失败原因，不会以为已经保存成功。 */
@@ -3782,8 +3825,8 @@ const onSpaceMetaChanged = async () => {
     (space) => space.id === currentSpaceId && space.status !== 0,
   )
   if (stillUsable) return
-  // `loadEntryRoot` 是同步入口（内部自己起 loading 态），不能 await。
-  loadEntryRoot('mine', { syncUrl: false })
+  // `loadEntryRoot` 是同步入口（内部自己起 loading 态），不能 await；同步 URL 避免地址栏滞留失效空间。
+  loadEntryRoot('mine', { syncUrl: true })
   showToast('当前团队空间已停用，已切回「我的目录」', 'warning')
 }
 
@@ -4316,9 +4359,8 @@ watch(uploading, (now, before) => {
     const doneTasks = allDone.filter((t) => !announcedUploadTaskIds.has(t.id))
     const renamed = doneTasks.filter((t) => t.storedName && t.storedName !== t.name)
     for (const task of doneTasks) announcedUploadTaskIds.add(task.id)
-    // 只有「落点就是当前视图」时才刷新列表：上传目标可能在左树另一个目录 / 团队空间，
-    // 那种情况下重载当前目录纯属浪费，还会把滚动位置与勾选状态重置掉（review P2#12）。
-    const uploadTouchesCurrentView = allDone.some((task) => {
+    // 只有「本轮新完成任务的落点就是当前视图」时才刷新列表：避免用 allDone 重复触发刷新
+    const uploadTouchesCurrentView = doneTasks.some((task) => {
       const parent = String(task.parentPath || "").trim()
       if (!parent) return true
       if (currentRef.value && parent === currentRef.value) return true
@@ -4327,7 +4369,10 @@ watch(uploading, (now, before) => {
         normalizeWorkspacePath(parent) === normalizeWorkspacePath(currentPath.value)
       )
     })
-    if (uploadTouchesCurrentView) refreshCurrentView(true)
+    if (uploadTouchesCurrentView) {
+      refreshCurrentView(true)
+      if (activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
+    }
     if (shouldAutoDismissUploads(snapshot.value.aggregate)) {
       // 文件夹上传时顶层目录名对用户更有意义（「已上传 34 个文件到 website/」）；
       // 仅单一顶层目录时拼接目录名，拖拽多个目录时去重汇总，避免把全部数量错报到第一个目录名上。
@@ -4621,6 +4666,9 @@ const buildContextEntriesForItem = (item: FsItem): ManageRowActionEntry[] => {
     result.push(entry)
     if (entry.key === "open-dir" && item.is_dir && !inTrash.value && !isTrashRootItem(item)) {
       result.push({ key: "download-zip", label: "打包下载", icon: "download-zip" })
+      if (canGrantDirectory(item)) {
+        result.push({ key: "grant-directory", label: "授权此目录", icon: "grant-directory" })
+      }
     }
     if (entry.key === "copy-and-share" && !item.is_dir) {
       result.push({ key: "copy-to-workspace", label: "复制到我的目录", icon: "copy-to-workspace" })
@@ -4716,6 +4764,9 @@ const runContextMenuAction = (key: ManageRowActionKey) => {
       break
     case "download-zip":
       handleDownloadZip(item)
+      break
+    case "grant-directory":
+      askGrantDirectory(item)
       break
     // 右键菜单里团队文件的「历史版本」：条目由 `buildWorkspaceActionEntries` 产出
     // （团队文件才有），这里必须有对应的分发分支——缺了它点下去会落到 `default`，
@@ -5226,6 +5277,12 @@ const dirActionDialog = ref<null | {
    * `null` = 不限（沿用「本人工作区根」的老行为）。
    */
   restrictRootPath?: string | null
+  /** 限制目标根时的定制提示文案（如复制到团队空间与移动区分说明）。 */
+  restrictHint?: string
+  /** 移动文件夹时排除自身及其子目录。 */
+  excludePaths?: string[]
+  /** 复制到团队空间时记录目标空间 id，用于成功后刷新左树子目录。 */
+  targetSpaceId?: string
 }>(null)
 const dirActionSubmitting = ref(false)
 /** 「复制到团队空间」的空间选择（多个可写空间时才用）。 */
@@ -5270,6 +5327,7 @@ const askMove = (item: FsItem) => {
     items: [item],
     defaultPath,
     restrictRootPath,
+    excludePaths: item.is_dir ? [item.path] : [],
     subtitle: restrictRootPath
       ? `将「${displayFileName(item.name)}」移到当前团队空间内的目录（团队资料不能移出空间）`
       : `将「${displayFileName(item.name)}」移动到所选目录`,
@@ -5294,6 +5352,7 @@ const askBatchMove = () => {
     items: movable,
     defaultPath,
     restrictRootPath,
+    excludePaths: movable.filter((entry) => entry.is_dir).map((entry) => entry.path),
     subtitle: restrictRootPath
       ? `将已选的 ${movable.length} 项移到当前团队空间内的目录（团队资料不能移出空间）`
       : `将已选的 ${movable.length} 项移动到所选目录`,
@@ -5333,6 +5392,8 @@ const openTeamCopyDirPicker = (item: FsItem, space: TeamSpace) => {
     items: [item],
     defaultPath: root,
     restrictRootPath: root,
+    restrictHint: `正在复制到团队空间「${space.name}」，请选择有写入权限的目标目录（源文件会保留在个人目录中）。`,
+    targetSpaceId: space.id,
     subtitle: `把「${displayFileName(item.name)}」复制到团队空间「${space.name}」`,
   }
 }
@@ -5365,6 +5426,7 @@ const submitDirAction = async (payload: { parentPath: string; name: string }) =>
       )
       dirActionDialog.value = null
       void loadTeamSpaces()
+      if (action.targetSpaceId) invalidateTeamSpaceTree(action.targetSpaceId)
       return
     }
     if (action.mode === "copy") {
@@ -5405,6 +5467,7 @@ const submitDirAction = async (payload: { parentPath: string; name: string }) =>
     }
     dirActionDialog.value = null
     refreshCurrentView(true)
+    if (movedOk > 0 && activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
   } catch (err: any) {
     showToast(err?.response?.data?.detail || "操作失败，请稍后重试", "error")
   } finally {
@@ -5495,6 +5558,7 @@ const submitDialog = async (value: string) => {
     }
     forceCloseDialog()
     refreshCurrentView(true)
+    if (activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
   } catch (error: any) {
     showToast(error?.response?.data?.detail || "操作失败，请稍后重试", "error")
   } finally {
@@ -5511,8 +5575,13 @@ const askExtract = (item: FsItem) => {
     showToast("暂不支持 rar / 7z，请先转成 zip", "warning")
     return
   }
-  const defaultTargetDir =
-    !inTrash.value && isWithinDirectory(currentPath.value, userWorkspaceRoot.value)
+  // 在可写的团队空间目录内解压时，默认落在当前团队目录；在本人工作区内落在当前目录；其余回落本人根
+  const inWritableTeamDir =
+    !inTrash.value &&
+    Boolean(activeTeamSpace.value && activeTeamSpace.value.status !== 0 && writable.value && currentPath.value)
+  const defaultTargetDir = inWritableTeamDir
+    ? currentPath.value
+    : !inTrash.value && isWithinDirectory(currentPath.value, userWorkspaceRoot.value)
       ? currentPath.value
       : userWorkspaceRoot.value
   extractDialog.value = {
@@ -5537,6 +5606,11 @@ const submitExtract = async (payload: { parentPath: string; name: string }) => {
     showToast(`已解压 ${count} 个文件`, "success")
     extractDialog.value = null
     void refreshUsage(true)
+    const extractedSpace = teamSpaces.value.find((space) => {
+      const root = teamRootFor(space)
+      return root && isWithinDirectory(payload.parentPath, root)
+    })
+    if (extractedSpace) invalidateTeamSpaceTree(extractedSpace.id)
     if (normalizeWorkspacePath(payload.parentPath) === normalizeWorkspacePath(currentPath.value)) {
       refreshCurrentView()
     } else {
@@ -5620,6 +5694,7 @@ const askDelete = (item: FsItem) => {
           syncCanvasOnPathAffected(item.path)
           showToast("已移到回收站", "success")
           refreshCurrentView(true)
+          if (activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
         },
       }
 }
@@ -5732,6 +5807,7 @@ const askBatchDelete = () => {
       }
       void refreshUsage(true)
       await refreshCurrentViewAsync()
+      if (trashedOk > 0 && activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
       // 失败的条目仍在原处：刷新后把勾选补回来，用户点一次就能重试
       failedPaths.forEach((path) => selectedPaths.add(path))
     },
@@ -5768,6 +5844,7 @@ const handleRestore = async (item: FsItem) => {
       showToast("已还原", "success")
     }
     refreshCurrentView(true)
+    if (activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
   } catch (error: any) {
     showToast(error?.response?.data?.detail || "还原失败，请稍后重试", "error")
   }
@@ -5871,6 +5948,8 @@ const hasBlockingOverlay = computed(() => Boolean(
 
 const onGlobalKeydown = (event: KeyboardEvent) => {
   if (event.key === "Escape") {
+    // 全局确认框打开时由 ConfirmHost 独占 Escape，绝不穿透关掉下层抽屉或页面浮层
+    if (confirmState.open) return
     if (
       mobileAddSheetOpen.value
       || mobileFilterSheetOpen.value

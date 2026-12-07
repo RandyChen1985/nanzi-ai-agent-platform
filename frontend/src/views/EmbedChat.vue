@@ -1814,6 +1814,7 @@
       :dock-side="canvasFromWorkspace ? 'left' : 'right'"
       :adjacent-dock-width="canvasFromWorkspace && showWorkspaceDrawer && workspacePinned ? workspaceDrawerWidthReactive : 0"
       :conversation-id="conversationId"
+      :user-workspace-root="userWorkspaceRoot"
       @close="closeCanvas"
       @analyze-diff="handleAnalyzeDiff"
       @analyze-output="handleAnalyzeCodeOutput"
@@ -1862,6 +1863,7 @@
       :session-started="messages.length > 0"
       @select="handleSelectLocalFs"
       @preview="handleWorkspaceFilePreview"
+      @workspace-root-change="handleWorkspaceRootChange"
     />
 
     <MyArtifactsDrawer
@@ -2635,6 +2637,7 @@
       @update:approval-mode="updateBrowserApprovalMode"
       @ask-ai-crop="handleBrowserCropAskAi"
       @keep-active="keepBrowserActive"
+      @refresh-idle="refreshBrowserIdle"
     />
     <WebPreviewPanel
       :visible="webPreviewVisible"
@@ -4890,8 +4893,10 @@ const refreshBrowserIdle = async () => {
       { headers: embedAuthHeaders() },
     );
     applyBrowserIdleSnapshot(response.data);
-  } catch {
-    // 空闲计时拿不到不影响使用：面板会退回「只报阈值」的降级态
+  } catch (error: any) {
+    // 空闲计时拿不到不影响使用：面板退回「已连接，可人工接管」并可点重试。
+    // 但仍要留痕——此处一度静默，导致「有时有倒计时、有时没有」没法定位。
+    console.debug?.('[browser] 空闲计时拉取失败', error?.response?.status ?? error);
   }
 };
 
@@ -4924,20 +4929,25 @@ const BROWSER_IDLE_REFRESH_INTERVAL_MS = 60_000;
  * 为什么需要：倒计时靠本地时钟推进，用户挂着面板半小时会和真实值漂移；而「会话到底被
  * 回收了没有」也只有回源才知道（清理是服务端 60 秒一轮的巡检）。
  */
-watch(browserPanelVisible, (visible) => {
-  if (browserIdleRefreshTimer) {
-    clearInterval(browserIdleRefreshTimer);
-    browserIdleRefreshTimer = null;
-  }
-  if (!visible) {
-    browserIdleSnapshot.value = null;
-    return;
-  }
-  void refreshBrowserIdle();
-  browserIdleRefreshTimer = setInterval(() => {
+// 同时盯 visible 与 sessionId：AI 调 browser_open 自动弹面板时，面板先可见、会话 id 后到，
+// 只盯 visible 会漏掉这一路（用户表现为「有时有倒计时、有时没有」）。
+watch(
+  () => [browserPanelVisible.value, browserSessionId.value] as const,
+  ([visible, sessionId]) => {
+    if (browserIdleRefreshTimer) {
+      clearInterval(browserIdleRefreshTimer);
+      browserIdleRefreshTimer = null;
+    }
+    if (!visible || !sessionId) {
+      browserIdleSnapshot.value = null;
+      return;
+    }
     void refreshBrowserIdle();
-  }, BROWSER_IDLE_REFRESH_INTERVAL_MS);
-});
+    browserIdleRefreshTimer = setInterval(() => {
+      void refreshBrowserIdle();
+    }, BROWSER_IDLE_REFRESH_INTERVAL_MS);
+  },
+);
 
 onUnmounted(() => {
   if (browserIdleRefreshTimer) {
@@ -5012,6 +5022,7 @@ const openBrowserPanel = async () => {
   if (browserPanelOpening.value) return;
   if (browserSessionId.value && browserViewerToken.value) {
     browserPanelVisible.value = true;
+    void refreshBrowserIdle();
     return;
   }
   if (!hasValidAuthCredentials()) {
@@ -9412,6 +9423,35 @@ const {
   isMobile: () => isMobile.value,
 });
 onUnmounted(() => revokeActiveBlobUrl());
+
+const userWorkspaceRoot = ref<string>("");
+const handleWorkspaceRootChange = (root: string) => {
+  if (root) userWorkspaceRoot.value = root;
+};
+let userWorkspaceRootLoading = false;
+const ensureUserWorkspaceRoot = async () => {
+  if (userWorkspaceRoot.value || userWorkspaceRootLoading) return;
+  userWorkspaceRootLoading = true;
+  try {
+    const res = await axios.get("/api/v1/chat/fs/list");
+    const root = res.data?.data?.user_workspace_root;
+    if (typeof root === "string" && root) {
+      userWorkspaceRoot.value = root;
+    }
+  } catch {
+    /* 静默失败，不影响画布预览 */
+  } finally {
+    userWorkspaceRootLoading = false;
+  }
+};
+watch(
+  () => canvasVisible.value && Boolean(canvasData.value?.sourcePath),
+  (needRoot) => {
+    if (needRoot && !userWorkspaceRoot.value) {
+      void ensureUserWorkspaceRoot();
+    }
+  },
+);
 
 // Long-Term Memory States
 const activeLtmPreference = ref<any>(null);

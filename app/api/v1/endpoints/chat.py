@@ -2240,6 +2240,15 @@ async def create_chat_completion(
     )
 
     history = [msg.model_dump() for msg in completion_request.messages]
+    # 团队空间附件鉴权依赖 `user_info["fs_acl"]`：必须在附件路径清洗之前水合快照，
+    # 否则合法团队文件附件会在入口侧被误杀；异常时降级不阻断对话。
+    try:
+        from app.services.fs_share_access import hydrate_acl_snapshot
+
+        await hydrate_acl_snapshot(db, user_info)
+    except Exception as acl_err:
+        logger.warning("[Attachments] 团队空间 ACL 快照水合失败（已降级继续）: %s", acl_err)
+
     # Review C8 入口侧：`files[].url` 由客户端自报，`type=local_file` 不代表任何授权。
     # 摘掉指向非当前用户可读资源的条目，避免非法绝对路径进入提示词与落库。
     try:

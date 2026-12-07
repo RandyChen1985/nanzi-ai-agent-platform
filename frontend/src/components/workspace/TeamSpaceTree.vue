@@ -145,14 +145,15 @@
           @contextmenu.prevent="openSpaceMenu(space, $event)"
         >
           <!-- 按需展开空间内子目录：目录级授权的主场景是「某个子目录给了谁」，
-               树上必须能展开到那一层，否则权限徽标只停在空间根。 -->
+               树上必须能展开到那一层，否则权限徽标只停在空间根。停用空间不可展开。 -->
           <button
             v-if="loadSpaceChildren"
             type="button"
-            class="ml-1 shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"
-            :aria-expanded="!!expandedSpaces[space.id]"
+            class="ml-1 shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-200 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-gray-700 dark:hover:text-gray-200"
+            :disabled="isSpaceDisabled(space)"
+            :aria-expanded="!isSpaceDisabled(space) && !!expandedSpaces[space.id]"
             :aria-label="`${expandedSpaces[space.id] ? '收起' : '展开'} ${space.name} 的子目录`"
-            :title="expandedSpaces[space.id] ? '收起子目录' : '展开子目录'"
+            :title="isSpaceDisabled(space) ? '该空间已停用，无法展开' : expandedSpaces[space.id] ? '收起子目录' : '展开子目录'"
             @click.stop="toggleSpace(space)"
           >
             <svg
@@ -202,7 +203,7 @@
           </button>
         </div>
         <div
-          v-show="expandedSpaces[space.id]"
+          v-show="expandedSpaces[space.id] && !isSpaceDisabled(space)"
           class="ml-5 flex flex-col border-l border-gray-200 pl-1 dark:border-gray-700"
         >
           <p v-if="loadingSpaces[space.id]" class="px-2 py-1 text-[11px] text-gray-400">加载中…</p>
@@ -283,7 +284,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 import type { TeamSpace } from '@/api/fsTeam'
 import WorkspaceActionIcon from '@/components/workspace/WorkspaceActionIcon.vue'
@@ -513,6 +514,21 @@ const expandedSpaces = reactive<Record<string, boolean>>({})
 const childrenBySpace = reactive<Record<string, TeamSpaceChildEntry[]>>({})
 const loadingSpaces = reactive<Record<string, boolean>>({})
 /**
+ * 每个空间独立的递增请求序号：
+ * - `invalidateSpaceChildren` 不再因 `loadingSpaces[id]` 跳过重拉，而是递增序号覆盖旧请求；
+ * - 空间被停用/移除时同样递增序号，旧请求回包直接丢弃，绝不把脏数据写回 `childrenBySpace`。
+ */
+const spaceLoadSeq: Record<string, number> = {}
+const nextSpaceLoadSeq = (id: string): number => {
+  const next = (spaceLoadSeq[id] ?? 0) + 1
+  spaceLoadSeq[id] = next
+  return next
+}
+const isSpaceActiveEnabled = (id: string): boolean => {
+  const space = props.spaces.find((item) => item.id === id)
+  return Boolean(space && !isSpaceDisabled(space))
+}
+/**
  * 加载失败的空间 id。
  *
  * 失败**不能**写进 `childrenBySpace`（那是「已经拉到结果」的位置，写空数组等于把失败
@@ -530,32 +546,115 @@ const failedSpaces = reactive<Record<string, boolean>>({})
  * 2. 失败后允许重试：清掉失败标记再走一次，而不是永久停在失败态。
  */
 async function toggleSpace(space: TeamSpace) {
-  if (!props.loadSpaceChildren) return
+  if (!props.loadSpaceChildren || isSpaceDisabled(space)) return
   if (expandedSpaces[space.id]) {
     expandedSpaces[space.id] = false
     return
   }
   if (loadingSpaces[space.id]) return
   if (!childrenBySpace[space.id] && !failedSpaces[space.id]) {
+    const seq = nextSpaceLoadSeq(space.id)
     loadingSpaces[space.id] = true
     try {
-      childrenBySpace[space.id] = await props.loadSpaceChildren(space)
+      const result = await props.loadSpaceChildren(space)
+      if (seq !== spaceLoadSeq[space.id] || !isSpaceActiveEnabled(space.id)) return
+      childrenBySpace[space.id] = result
       failedSpaces[space.id] = false
     } catch {
+      if (seq !== spaceLoadSeq[space.id] || !isSpaceActiveEnabled(space.id)) return
       failedSpaces[space.id] = true
     } finally {
-      loadingSpaces[space.id] = false
+      if (seq === spaceLoadSeq[space.id]) {
+        loadingSpaces[space.id] = false
+      }
     }
   }
+  if (!isSpaceActiveEnabled(space.id)) return
   expandedSpaces[space.id] = true
 }
 
 /** 展开区里点「加载失败，点击重试」：清掉失败标记后按正常流程再拉一次。 */
 async function retrySpaceChildren(space: TeamSpace) {
+  if (isSpaceDisabled(space)) return
   failedSpaces[space.id] = false
   expandedSpaces[space.id] = false
   await toggleSpace(space)
 }
+
+/**
+ * 失效并按需重拉左树缓存的团队子目录（增删改移 / 复制 / 改授权后由页面调用）。
+ *
+ * - 传 `spaceId` 时仅刷新该空间；不传时清理全部已缓存空间。
+ * - 已展开且仍启用的空间会立即异步重拉（即便当前已在加载中也递增序号覆盖），未展开的空间只清缓存。
+ */
+async function invalidateSpaceChildren(spaceId?: string): Promise<void> {
+  const targetIds = spaceId
+    ? [spaceId]
+    : Array.from(
+        new Set([
+          ...Object.keys(childrenBySpace),
+          ...Object.keys(expandedSpaces),
+          ...Object.keys(failedSpaces),
+          ...Object.keys(loadingSpaces),
+        ]),
+      )
+  for (const id of targetIds) {
+    const seq = nextSpaceLoadSeq(id)
+    delete childrenBySpace[id]
+    delete failedSpaces[id]
+    if (!expandedSpaces[id] || !props.loadSpaceChildren) {
+      loadingSpaces[id] = false
+      continue
+    }
+    const space = props.spaces.find((item) => item.id === id)
+    if (!space || isSpaceDisabled(space)) {
+      expandedSpaces[id] = false
+      loadingSpaces[id] = false
+      continue
+    }
+    loadingSpaces[id] = true
+    try {
+      const result = await props.loadSpaceChildren(space)
+      if (seq !== spaceLoadSeq[id] || !isSpaceActiveEnabled(id)) continue
+      childrenBySpace[id] = result
+      failedSpaces[id] = false
+    } catch {
+      if (seq !== spaceLoadSeq[id] || !isSpaceActiveEnabled(id)) continue
+      failedSpaces[id] = true
+    } finally {
+      if (seq === spaceLoadSeq[id]) {
+        loadingSpaces[id] = false
+      }
+    }
+  }
+}
+
+watch(
+  () => props.spaces,
+  (nextSpaces) => {
+    const validEnabledIds = new Set(
+      nextSpaces.filter((space) => !isSpaceDisabled(space)).map((space) => space.id),
+    )
+    const trackedIds = new Set([
+      ...Object.keys(childrenBySpace),
+      ...Object.keys(expandedSpaces),
+      ...Object.keys(failedSpaces),
+      ...Object.keys(loadingSpaces),
+      ...Object.keys(spaceLoadSeq),
+    ])
+    for (const id of trackedIds) {
+      if (!validEnabledIds.has(id)) {
+        nextSpaceLoadSeq(id)
+        delete childrenBySpace[id]
+        delete expandedSpaces[id]
+        delete failedSpaces[id]
+        delete loadingSpaces[id]
+      }
+    }
+  },
+)
+
+defineExpose({ invalidateSpaceChildren })
 
 /* ---------------- 团队空间行菜单 ---------------- */
 
@@ -575,7 +674,11 @@ const menuRef = ref<HTMLElement | null>(null)
  * （成员删错东西找管理员救，这条路在界面上必须是通的）。
  */
 function spaceMenuActionsFor(space: TeamSpace): SpaceMenuEntry[] {
-  const entries: SpaceMenuEntry[] = [{ key: 'open', label: '打开', icon: 'open' }]
+  const entries: SpaceMenuEntry[] = []
+  // 停用空间（status=0）不可进入，隐藏「打开」动作避免点进去吃 403
+  if (!isSpaceDisabled(space)) {
+    entries.push({ key: 'open', label: '打开', icon: 'open' })
+  }
   // `can_manage` = owner 或平台管理员，由后端下发：管理员在别人的空间里也要有兜底入口。
   if (space.can_manage === true) {
     entries.push({ key: 'grant', label: '授权', icon: 'grant' })
@@ -637,6 +740,7 @@ function onExternalMenuOpen() {
 function openSpaceMenu(space: TeamSpace, event: MouseEvent) {
   event.preventDefault()
   event.stopPropagation()
+  if (!spaceMenuActionsFor(space).length) return
   notifyOtherMenus()
   const position = clampToViewport(
     event.clientX,
@@ -655,6 +759,7 @@ function openSpaceMenu(space: TeamSpace, event: MouseEvent) {
 function toggleSpaceMenu(space: TeamSpace, event: MouseEvent) {
   event.preventDefault()
   event.stopPropagation()
+  if (!spaceMenuActionsFor(space).length) return
   if (spaceMenu.value?.space.id === space.id) {
     closeSpaceMenu()
     return

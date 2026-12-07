@@ -307,9 +307,10 @@ INFO_DIALOG = ROOT / "frontend/src/components/workspace/TeamSpaceInfoDialog.vue"
 def test_space_status_toggle_is_manager_only():
     dialog = _read(INFO_DIALOG)
 
-    # 开关本身
+    # 开关本身（确认前局部冻结 targetSpaceId 防切换空间错位）
     assert "canManage?: boolean" in dialog
-    assert "updateTeamSpace(props.spaceId, { status: next })" in dialog
+    assert "const targetSpaceId = props.spaceId" in dialog
+    assert "updateTeamSpace(targetSpaceId, { status: next })" in dialog
     assert "statusSubmitting" in dialog
     # 按钮只在能管理的人那里出现（后端同样只放行 owner/admin）
     assert 'v-if="canManage"' in dialog

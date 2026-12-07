@@ -22,6 +22,7 @@ import PivotTable from '@/components/embed/PivotTable.vue';
 import { useToast } from '@/composables/useToast';
 import { buildGeneratedWorkspaceFilename, canWriteWorkspaceFile, createWorkspaceEntry, downloadWorkspaceFile, isDirectRenderableUrl, relocateGeneratedArtifact, resolveHighlightLanguage, resolvePublicUploadsPreviewUrl, saveWorkspaceFileContent, shouldPreviewWithFileViewerInCanvas, uploadToWorkspaceDir } from '@/utils/workspaceFilePreview';
 import { canShareOwnedItem } from '@/utils/workspaceActionEntries';
+import { inferDataBaseDir, isWithinDirectory } from '@/utils/workspacePath';
 import { extractArtifactId } from '@/utils/generatedArtifact';
 import { buildArtifactDownloadUrl } from '@/utils/generatedFilePreviewPlan';
 import { copyToClipboard } from '@/utils/clipboard';
@@ -813,6 +814,13 @@ const closeMoreMenu = () => {
  */
 const isTeamWorkspacePath = (path: string): boolean => {
   const normalized = String(path || '').replace(/\\/g, '/');
+  const dataBase = inferDataBaseDir(props.userWorkspaceRoot);
+  if (dataBase) {
+    const teamBase = `${dataBase}/team`;
+    if (isWithinDirectory(normalized, teamBase) && normalized !== teamBase) {
+      return true;
+    }
+  }
   return /(^|\/)data\/team\/[^/]+\//.test(normalized);
 };
 
@@ -1009,7 +1017,7 @@ const resolveUrlPath = (val: string): string => {
 
 const resolvedContent = computed(() => {
   const data = props.data;
-  if (!data?.content && !canSaveWorkspaceFile.value) return '';
+  if ((data?.content === undefined || data?.content === null || data?.content === '') && !canSaveWorkspaceFile.value) return '';
   const val = canSaveWorkspaceFile.value && isHtmlContent.value
     ? editorContent.value
     : asTextContent(data?.content);
@@ -2183,6 +2191,8 @@ const overlayBackdropClass = computed(() =>
         :visible="showSaveDialog"
         :conversation-id="conversationId"
         :default-filename="generatedFilename"
+        :submitting="saving"
+        :blocked-by-overlay="Boolean(pendingOverwrite)"
         @close="showSaveDialog = false"
         @save="handleDirectorySave"
       />

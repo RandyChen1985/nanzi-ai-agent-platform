@@ -210,64 +210,100 @@ def helper_directory(workdir: str | Path) -> Path:
     return Path(workdir) / DIR_NAME
 
 
-def _assert_not_symlink_chain(base: Path, path: Path) -> None:
-    """确认 `path` 的父目录链在工作区内且没有一级是符号链接（review C10）。
+def _open_existing_dir_chain(base: Path, parts: list[str]) -> int | None:
+    """以 `O_DIRECTORY | O_NOFOLLOW` 逐级打开工作区内已存在的目录链，返回末级 dir_fd。
 
-    `.nanzi` 就在用户可写的工作区里：容器内 `ln -s /somewhere .nanzi` 之后，
-    宿主机下一次写票据就顺着软链写进了任意目录。本文件是**自包含**的（会被复制进
-    容器执行），所以这里内联实现而不 import 平台工具模块。
+    任意一级不存在时返回 None；任意一级是符号链接或非目录时抛出 OSError（防父目录被换软链误删外部文件）。
     """
+    o_dir = getattr(os, "O_DIRECTORY", 0)
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+    base_real = Path(os.path.realpath(base))
+    if not base_real.is_dir():
+        return None
+    fd = os.open(str(base_real), os.O_RDONLY | o_dir)
     try:
-        base_real = Path(os.path.realpath(base))
-        relative = path.relative_to(base)
-    except (OSError, ValueError) as exc:
-        raise OSError(f"凭据目录不在工作区内: {path}") from exc
-    current = base_real
-    for part in relative.parts:
-        if part in ("", "."):
-            continue
-        current = current / part
-        if current.is_symlink():
-            raise OSError(f"凭据目录路径层级是符号链接，拒绝落盘: {part}")
-        if not os.path.exists(current):
-            break
-        real = Path(os.path.realpath(current))
-        if real != base_real and base_real not in real.parents:
-            raise OSError("凭据目录经软链逃出了工作区")
+        for part in parts:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                raise OSError(f"非法路径段: {part}")
+            try:
+                info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                os.close(fd)
+                return None
+            if stat.S_ISLNK(info.st_mode):
+                raise OSError(f"凭据目录路径层级是符号链接，拒绝操作: {part}")
+            if not stat.S_ISDIR(info.st_mode):
+                raise OSError(f"凭据目录路径层级不是目录: {part}")
+            child = os.open(part, os.O_RDONLY | o_dir | o_nofollow, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
-def _write_private(path: Path, content: str, *, base: Path | None = None) -> None:
-    """以 0600 写文件。已存在时先删再建，避免沿用一个权限更宽的旧 inode。"""
+def _fchmod_dir_in_workdir(workdir: Path, rel_dir: str, mode: int = 0o700) -> None:
+    """通过 dir_fd 对工作区内目录执行 fchmod，避免按路径字符串 chmod 的 TOCTOU 窗口。"""
+    dir_fd = _open_existing_dir_chain(workdir, [rel_dir])
+    if dir_fd is None:
+        return
+    try:
+        os.fchmod(dir_fd, mode)
+    finally:
+        os.close(dir_fd)
+
+
+def _safe_unlink_in_workdir(workdir: Path, rel_dir: str, filename: str) -> None:
+    """通过 `dir_fd` 链 + `os.unlink(name, dir_fd=dir_fd)` 安全删除工作区内文件。"""
+    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename:
+        raise OSError(f"非法凭据文件名: {filename}")
+    dir_fd = _open_existing_dir_chain(workdir, [rel_dir])
+    if dir_fd is None:
+        return
+    try:
+        os.unlink(filename, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def _write_private(
+    path: Path,
+    content: str,
+    *,
+    base: Path | None = None,
+    mode: int = 0o600,
+) -> None:
+    """以安全 fd 链 + `O_NOFOLLOW` 写文件，避免软链重定向与 TOCTOU（review C10）。"""
     if base is not None:
-        _assert_not_symlink_chain(Path(base), path)
-        if path.is_symlink():
-            raise OSError(f"凭据文件是符号链接，拒绝写入: {path.name}")
-    if path.exists():
-        try:
-            current = path.read_text(encoding="utf-8")
-            if current == content:
-                # 内容没变就只补权限，别为了「原子」去重写一个 0600 的文件。
-                if stat.S_IMODE(path.stat().st_mode) != 0o600:
-                    os.chmod(path, 0o600)
-                return
-        except OSError:
-            pass
-        try:
-            path.unlink()
-        except OSError:
-            pass
+        from app.utils.safe_workdir_io import write_private_file
 
+        write_private_file(base, path, content, mode=mode)
+        return
     fd = os.open(
         str(path),
         os.O_CREAT | os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
-        0o600,
+        mode,
     )
+    owned_fd: int | None = fd
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        os.fchmod(fd, mode)
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+        # os.fdopen 已接管 fd 所有权：绝不在 with 退出或写盘异常后二次 close，消除多线程 fd double-close
+        owned_fd = None
+        with handle:
             handle.write(content)
-    except Exception:
+    except BaseException:
+        if owned_fd is not None:
+            try:
+                os.close(owned_fd)
+            except OSError:
+                pass
         raise
-    os.chmod(path, 0o600)
 
 
 def write_credential_helper(
@@ -283,26 +319,25 @@ def write_credential_helper(
     同一会话并行跑两条命令时，固定文件名会互相覆盖、提前删票，慢的那条中途
     就取不到值了。
     """
-    directory = helper_directory(workdir)
-    # 建目录之前就要确认 `.nanzi` 不是软链：`parents=True` 会静默沿用已存在的软链目录。
-    _assert_not_symlink_chain(Path(workdir), directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    # 目录也收紧：FILE 级 0600 挡不住 `ls`，但能挡住别的 uid 列目录内容。
-    os.chmod(directory, 0o700)
+    from app.utils.safe_workdir_io import assert_dir_within, write_private_file
 
-    helper_path = directory / HELPER_FILENAME
-    _write_private(helper_path, HELPER_SOURCE, base=Path(workdir))
-    os.chmod(helper_path, 0o700)
+    base = Path(workdir)
+    directory = assert_dir_within(base, DIR_NAME, create=True, mode=0o700)
+    # 目录也收紧：用 dir_fd + fchmod，确保已存在目录也回到 0700 且不受路径竞态影响。
+    _fchmod_dir_in_workdir(base, DIR_NAME, mode=0o700)
 
-    config_path = directory / CONFIG_FILENAME
-    _write_private(
-        config_path,
-        json.dumps({"platform_url": (platform_url or "").rstrip("/")}, ensure_ascii=False),
-        base=Path(workdir),
+    helper_path = write_private_file(
+        base, Path(DIR_NAME) / HELPER_FILENAME, HELPER_SOURCE, mode=0o700
     )
-
-    ticket_path = directory / ticket_name
-    _write_private(ticket_path, ticket, base=Path(workdir))
+    write_private_file(
+        base,
+        Path(DIR_NAME) / CONFIG_FILENAME,
+        json.dumps({"platform_url": (platform_url or "").rstrip("/")}, ensure_ascii=False),
+        mode=0o600,
+    )
+    ticket_path = write_private_file(
+        base, Path(DIR_NAME) / ticket_name, ticket, mode=0o600
+    )
 
     return CredentialHelper(
         directory=directory,
@@ -312,25 +347,37 @@ def write_credential_helper(
 
 
 def remove_ticket_file(ticket_path: str | Path) -> None:
-    """删掉**指定的**那张票（按路径，不按目录扫）。
-
-    按路径删而不是「删目录下的 ticket」：并行执行时删错一张就会让另一条命令在
-    半途失去凭据。
-    """
+    """删掉**指定的**那张票（经 `dir_fd` 链防父目录被换成软链误删外部文件）。"""
+    path = Path(ticket_path)
+    parent = path.parent
+    name = path.name
+    if not name or name in (".", ".."):
+        return
+    if parent.name == DIR_NAME and parent.parent != parent:
+        _safe_unlink_in_workdir(parent.parent, DIR_NAME, name)
+        return
+    o_dir = getattr(os, "O_DIRECTORY", 0)
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
-        Path(ticket_path).unlink()
+        dir_fd = os.open(str(parent), os.O_RDONLY | o_dir | o_nofollow)
+    except FileNotFoundError:
+        return
+    try:
+        os.unlink(name, dir_fd=dir_fd)
     except FileNotFoundError:
         pass
+    finally:
+        os.close(dir_fd)
 
 
 def remove_ticket(workdir: str | Path) -> None:
     """删票。执行完就该删——留在工作区等于给脚本（和任何能读工作区的工具）
     一个长期可用的换取凭证的能力。"""
-    path = helper_directory(workdir) / TICKET_FILENAME
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError:
-        # 删不掉不该影响命令结果，但要在日志里看得出来（调用方负责记）。
-        raise
+    _safe_unlink_in_workdir(Path(workdir), DIR_NAME, TICKET_FILENAME)
+
+
+def remove_helper_files(workdir: str | Path) -> None:
+    """清理工作区 `.nanzi/` 下的票据与配置文件（经 dir_fd 链安全删除）。"""
+    base = Path(workdir)
+    for filename in (TICKET_FILENAME, CONFIG_FILENAME, HELPER_FILENAME):
+        _safe_unlink_in_workdir(base, DIR_NAME, filename)

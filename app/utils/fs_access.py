@@ -24,10 +24,12 @@ UPLOAD_NAME_ALLOCATION_ATTEMPTS = 100
 
 
 def sanitize_upload_storage_name(filename: str | None) -> str:
-    """清理路径分隔符与控制字符，保留可读原名；清洗后为空则回落 upload。"""
+    """清理路径分隔符与控制字符，保留可读原名；清洗后为空或点目录名则回落 upload。"""
     raw_name = str(filename or "").replace("/", "_").replace("\\", "_")
     clean_name = re.sub(r"[\x00-\x1f\x7f]", "_", raw_name).strip()
-    return clean_name or "upload"
+    if not clean_name or clean_name in {".", ".."}:
+        return "upload"
+    return clean_name
 
 
 MAX_FILENAME_UTF8_BYTES = 255
@@ -92,12 +94,14 @@ def open_upload_storage_file(directory: str, filename: str | None) -> tuple[str,
     自己上传的名字，AI 侧拿到的路径也是可读真名；只有确实冲突时才回退到
     ``原名_xxxx.ext``，并由 ``"xb"`` 的排他创建保证已有文件永不被覆盖。
     """
-    created = _create_upload_file(directory, sanitize_upload_storage_name(filename))
+    initial_name = truncate_filename_utf8(sanitize_upload_storage_name(filename))
+    created = _create_upload_file(directory, initial_name)
     if created is not None:
         return created
 
     for _ in range(UPLOAD_NAME_ALLOCATION_ATTEMPTS):
-        created = _create_upload_file(directory, build_upload_storage_name(filename))
+        # 基于已截断的 initial_name 派生重名后缀，保证与首次尝试共享同一扩展名语义
+        created = _create_upload_file(directory, build_upload_storage_name(initial_name))
         if created is not None:
             return created
     raise FileExistsError("无法为上传文件分配唯一存储名")

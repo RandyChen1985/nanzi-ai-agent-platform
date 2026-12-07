@@ -421,3 +421,90 @@ async def test_forbidden_global_only_ignores_context_agent(monkeypatch):
         )
     finally:
         agent_ctx.agent_context.reset(token)
+
+
+def test_c10_record_status_and_sandbox_helper_block_symlink_escape(tmp_path):
+    """C10 回归：_record_status 与 sandbox_helper 写/删均必须拦截软链逃逸。"""
+    from app.services.secrets import sandbox_helper
+
+    workdir = tmp_path / "ws"
+    workdir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "ticket"
+    victim.write_text("victim-keep", encoding="utf-8")
+
+    # 把 `.nanzi` 换成指向工作区外的软链
+    (workdir / sandbox_helper.DIR_NAME).symlink_to(outside)
+
+    # 1. workspace._record_status 不得写入外部目录也不抛崩溃
+    injector = ws._ScriptCredentialBashNativeTool(
+        SimpleNamespace(name="Bash"),
+        workdir=str(workdir),
+        host_root=str(workdir),
+        sandboxed=False,
+        user_info={"user_id": "1"},
+        conversation_id="conv-1",
+    )
+    injector._record_status("test-reason")
+    assert not (outside / "last-error.txt").exists()
+
+    # 2. write_credential_helper 必须拒绝软链目录
+    with pytest.raises(OSError):
+        sandbox_helper.write_credential_helper(
+            workdir, ticket="t-1", platform_url="http://127.0.0.1:8001"
+        )
+    assert not (outside / sandbox_helper.HELPER_FILENAME).exists()
+
+    # 3. remove_ticket / remove_ticket_file / remove_helper_files 绝不能顺软链误删外部文件
+    with pytest.raises(OSError):
+        sandbox_helper.remove_ticket(workdir)
+    assert victim.exists()
+    with pytest.raises(OSError):
+        sandbox_helper.remove_ticket_file(workdir / sandbox_helper.DIR_NAME / "ticket")
+    assert victim.exists()
+
+
+@pytest.mark.asyncio
+async def test_c10_script_tool_runtime_blocks_symlink_stamp_and_unlink(tmp_path):
+    """C10 回归：script_tool_runtime 写 stamp 与删除 secret_env 均不得沿软链逃逸。"""
+    from app.services.ai.tools.script_tool_runtime import (
+        LIBS_DIR_NAME,
+        SCRIPT_DIR_NAME,
+        STAMP_DIR_NAME,
+        ScriptToolConfig,
+        ScriptToolRunner,
+        _safe_unlink_workdir_file,
+    )
+
+    workdir = tmp_path / "ws"
+    workdir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_env = outside / "secret.env"
+    outside_env.write_text("KEEP=1", encoding="utf-8")
+
+    # `.script_tools` 为软链时，_safe_unlink_workdir_file 必须拒绝删除外部文件
+    (workdir / SCRIPT_DIR_NAME).symlink_to(outside)
+    _safe_unlink_workdir_file(workdir, tmp_path.__class__(SCRIPT_DIR_NAME) / "secret.env")
+    assert outside_env.exists()
+
+    # `.pylibs/.stamps` 为软链时，ensure_requirements 写 stamp 不得落到外部目录
+    (workdir / LIBS_DIR_NAME).mkdir()
+    (workdir / LIBS_DIR_NAME / STAMP_DIR_NAME).symlink_to(outside)
+    runner = ScriptToolRunner(
+        ScriptToolConfig(name="demo", code="print(1)", requirements=("fake-pkg",)),
+        workdir=workdir,
+    )
+
+    async def _fake_shell(*_args, **_kwargs):
+        from app.services.ai.tools.script_tool_runtime import ShellRunResult
+
+        return ShellRunResult(exit_code=0, stdout="", stderr="")
+
+    runner._run_shell = _fake_shell  # type: ignore[method-assign]
+    req_file = tmp_path / "req.txt"
+    req_file.write_text("fake-pkg\n", encoding="utf-8")
+    err = await runner.ensure_requirements(req_file)
+    assert err is None
+    assert not any(p.name.startswith("demo.") for p in outside.iterdir())

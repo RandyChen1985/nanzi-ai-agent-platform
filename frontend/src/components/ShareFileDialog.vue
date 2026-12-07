@@ -83,7 +83,7 @@
                 <span v-if="fileSizeLabel">· {{ fileSizeLabel }}</span>
               </p>
             </div>
-            <button class="shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-100" aria-label="关闭" @click="close">
+            <button class="shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-100 disabled:opacity-40" :disabled="submitting" aria-label="关闭" @click="close">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
@@ -209,7 +209,7 @@
           <div class="mt-3 flex items-center justify-between gap-2 border-t border-gray-100 bg-gray-50/60 px-5 py-3">
             <span class="text-[11px] text-gray-500">{{ expiryHint }}</span>
             <div class="flex items-center gap-2">
-              <button class="rounded-lg px-3 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100" @click="close">
+              <button class="rounded-lg px-3 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100 disabled:opacity-40" :disabled="submitting" @click="close">
                 取消
               </button>
               <button
@@ -386,6 +386,7 @@ watch(
 )
 
 function close(): void {
+  if (submitting.value) return
   // 作废在途提交：点了「创建分享」又在响应回来之前关掉、再打开另一个文件时，
   // 旧响应会满足 `seq === submitSeq`，把 A 的链接/密码渲进 B 的弹窗并 emit('created')
   // （review P1 复核）。
@@ -396,20 +397,22 @@ function close(): void {
 /** 提交序号：关闭后重开、或连点两次「创建分享」时，旧响应不得再改写界面（review P3#11）。 */
 let submitSeq = 0
 
-/** Escape 关闭：与站内其它弹窗一致（提交中不响应，避免半截状态）。 */
+/** Escape 关闭：capture 阶段拦截并阻止冒泡，避免穿透关掉下层抽屉（提交中不关闭但同样消费按键）。 */
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return
-  if (!props.visible || submitting.value) return
-  event.stopPropagation()
+  if (!props.visible) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if (submitting.value) return
   close()
 }
 
 onMounted(() => {
-  document.addEventListener('keydown', onKeydown)
+  document.addEventListener('keydown', onKeydown, true)
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKeydown)
+  document.removeEventListener('keydown', onKeydown, true)
 })
 
 async function copy(text: string, kind: 'url' | 'secret' | 'all' = 'url'): Promise<void> {

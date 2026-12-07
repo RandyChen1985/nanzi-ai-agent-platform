@@ -215,18 +215,44 @@ BROWSER_TOUCH_MIN_INTERVAL_SECONDS = 60
 _browser_touch_last_at: dict[str, float] = {}
 
 
+#: 「会话在库里是 active，但本进程没有句柄」的告警限频（秒）。
+#: 这是多副本部署下的正常现象（会话在别的 worker），但单机出现就意味着异常，
+#: 而界面表现一样是「没有空闲计时」——不区分来源就无法排查。
+_IDLE_MISSING_WARN_INTERVAL_SECONDS = 300
+_idle_missing_warned_at: dict[str, float] = {}
+
+
+def _warn_idle_missing_once(session: Any) -> None:
+    session_id = str(getattr(session, "id", ""))
+    if not session_id or browser_runtime.has_session(session_id):
+        return
+    now = time.monotonic()
+    last = _idle_missing_warned_at.get(session_id)
+    if last is not None and now - last < _IDLE_MISSING_WARN_INTERVAL_SECONDS:
+        return
+    _idle_missing_warned_at[session_id] = now
+    logger.warning(
+        "[browser] 会话 %s 在库中为 %s，但本进程没有 Chromium 句柄：空闲计时不可用（多副本下会话可能在别的 worker，或已被空闲回收）",
+        session_id,
+        getattr(session, "status", "unknown"),
+    )
+
+
 async def _session_with_idle(session: Any) -> BrowserSessionResponse:
     """给会话响应补上空闲计时。
 
     放端点层而不是 ORM 模型：``last_active_at`` 在进程内 ``_handles`` 里，DB 只有
     ``updated_at``（只在写操作时变化），拿它当空闲计时会得出「刚打开就已空闲三天」。
-    拿不到计时不影响主响应——字段留空即可，面板会退回「只报阈值」的降级态。
+    拿不到计时不影响主响应——字段留空即可，面板会退回原来的连接文案并可点重试。
     """
     payload = BrowserSessionResponse.model_validate(session).model_dump()
     try:
-        payload.update(await browser_runtime.idle_snapshot(session.id))
+        snapshot = await browser_runtime.idle_snapshot(session.id)
+        payload.update(snapshot)
+        if snapshot.get("idle_seconds") is None:
+            _warn_idle_missing_once(session)
     except Exception:  # noqa: BLE001 - 空闲计时拿不到不能拖垮会话查询
-        logger.debug("browser idle snapshot unavailable: %s", session.id, exc_info=True)
+        logger.warning("browser idle snapshot failed: %s", session.id, exc_info=True)
     return BrowserSessionResponse(**payload)
 
 

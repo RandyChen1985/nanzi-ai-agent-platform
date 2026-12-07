@@ -163,11 +163,30 @@ def _space_dir(slug: str) -> str:
     return os.path.join(get_team_root(), slug)
 
 
-def _full_slug_from_deleted_dir(slug: str) -> str:
+def _extract_tombstone_epoch(tombstone_slug: str | None) -> Optional[str]:
+    """从墓碑 slug（`<prefix>~d<epoch><6位hex>` 或旧版 `<prefix>~d<epoch>`）解析时间戳 epoch。"""
+    raw = str(tombstone_slug or "")
+    if DELETED_SLUG_MARKER not in raw:
+        return None
+    suffix = raw.split(DELETED_SLUG_MARKER, 1)[1]
+    if not suffix:
+        return None
+    if len(suffix) > 6 and suffix[:-6].isdigit() and re.fullmatch(r"[0-9a-f]{6}", suffix[-6:]):
+        return suffix[:-6]
+    if suffix.isdigit():
+        return suffix
+    return None
+
+
+def _full_slug_from_deleted_dir(slug: str, tombstone_slug: str | None = None) -> str:
     """从 `<data>/team/.deleted/<slug>-<epoch>` 里还原**完整** slug。
 
     墓碑行里的 slug 是截断过的（`slug[:34]~d<epoch><hex>`，受列宽限制），而目录名保留
-    了完整 slug。恢复时用它把标识补全，否则 35~63 字符的空间恢复后指向一个不存在的目录名。
+    了完整 slug。结合墓碑中的 `epoch` 匹配 `^(.+)-(\d{9,12})(?:-\d+)?$`：
+    - 当截断前段 `len(slug) < 34` 时，说明原 slug 未截断，严格要求 `candidate == slug`；
+    - 当 `len(slug) >= 34` 时，**优先精确匹配** `candidate == slug`（避免恰好 34 字符的
+      未截断 slug 被串成更长的同前缀目录），未命中精确值时再按前缀 `candidate.startswith(slug)` 找回；
+    - 对精确 `epoch` 未命中的历史跨秒软删目录，允许 `abs(found_epoch - epoch) <= 2` 秒窗口兜底。
     """
     if not slug:
         return slug
@@ -176,15 +195,46 @@ def _full_slug_from_deleted_dir(slug: str) -> str:
         entries = os.listdir(deleted_root)
     except OSError:
         return slug
-    best = ""
+
+    entry_pattern = re.compile(r"^(.+)-(\d{9,12})(?:-\d+)?$")
+    parsed_entries: list[tuple[str, int]] = []
     for entry in entries:
-        if not entry.startswith(slug + "-"):
+        match = entry_pattern.fullmatch(entry)
+        if not match:
             continue
-        candidate = entry.rsplit("-", 1)[0]
-        # 目录名可能带多段（slug 里本身有 `-`）：取最长的匹配，避免截断到第一段
-        if len(candidate) > len(best):
-            best = candidate
-    return best or slug
+        parsed_entries.append((match.group(1), int(match.group(2))))
+
+    epoch_str = _extract_tombstone_epoch(tombstone_slug)
+    target_epoch = int(epoch_str) if epoch_str and epoch_str.isdigit() else None
+    truncated = len(slug) >= 34
+
+    def _pick(max_delta: Optional[int]) -> str:
+        # 优先寻找精确匹配 `candidate == slug`，且时间差最小
+        exact_hits: list[tuple[int, str]] = []
+        prefix_hits: list[tuple[int, int, str]] = []
+        for candidate, found_epoch in parsed_entries:
+            if target_epoch is not None and max_delta is not None:
+                delta = abs(found_epoch - target_epoch)
+                if delta > max_delta:
+                    continue
+            else:
+                delta = 0
+            if candidate == slug:
+                exact_hits.append((delta, candidate))
+            elif truncated and candidate.startswith(slug):
+                prefix_hits.append((delta, -len(candidate), candidate))
+        if exact_hits:
+            exact_hits.sort(key=lambda item: item[0])
+            return exact_hits[0][1]
+        if prefix_hits:
+            prefix_hits.sort(key=lambda item: (item[0], item[1]))
+            return prefix_hits[0][2]
+        return ""
+
+    if target_epoch is not None:
+        # 1. 优先精确秒匹配；2. 未命中时以 ±2 秒窗口兜底历史跨秒软删目录
+        return _pick(0) or _pick(2) or slug
+    return _pick(None) or slug
 
 
 def _space_dir_has_entries(directory: str) -> bool:
@@ -366,8 +416,32 @@ async def _space_member_counts(
         space.id: ({int(space.owner_user_id)} if space.owner_user_id else set())
         for space in spaces
     }
+    direct_user_ids: set[int] = {
+        int(space.owner_user_id)
+        for space in spaces
+        if space.owner_user_id and int(space.owner_user_id) > 0
+    }
+    for grant in grants:
+        if grant.target_type == "user":
+            direct_user_ids.add(int(grant.target_id))
+
+    # 排除已停用账号（兼容测试只建 grant 不建 User 行的场景：只把库里明确停用的排除）。
+    disabled_user_ids: set[int] = set()
+    if direct_user_ids:
+        disabled_user_ids = {
+            int(uid)
+            for uid in (
+                await db.execute(
+                    select(User.id).where(
+                        User.id.in_(list(direct_user_ids)),
+                        User.status != USER_STATUS_ENABLED,
+                    )
+                )
+            ).scalars().all()
+        }
+
     if not grants:
-        return {sid: len(uids) for sid, uids in members.items()}
+        return {sid: len(uids - disabled_user_ids) for sid, uids in members.items()}
 
     dept_ids = {int(g.target_id) for g in grants if g.target_type == "dept"}
     role_ids = {int(g.target_id) for g in grants if g.target_type == "role"}
@@ -423,6 +497,9 @@ async def _space_member_counts(
             bucket |= role_users.get(int(grant.target_id), set())
         elif grant.target_type == "dept":
             target_path = dept_path.get(int(grant.target_id))
+            if target_path is None:
+                # 部门已停用或不存在（`dept_path` 只含启用部门）：无论是否含子部门均不计入成员数。
+                continue
             if grant.include_children:
                 # 判定层用的是 `dept_path_covers()`（两侧都做 `normalize_dept_path`），
                 # 这里若退回裸 `startswith`，历史行 `/1/7`（缺尾斜杠）会把 `/1/70/`
@@ -432,7 +509,7 @@ async def _space_member_counts(
                         bucket |= users_by_dept.get(dept_id, set())
             else:
                 bucket |= users_by_dept.get(int(grant.target_id), set())
-    return {sid: len(uids) for sid, uids in members.items()}
+    return {sid: len(uids - disabled_user_ids) for sid, uids in members.items()}
 
 
 #: 属性详情里递归统计的条目上限。
@@ -635,106 +712,24 @@ async def update_space(
     )
     _assert_space_admin(space, user_info)
 
-    # 软删墓碑：目录已搬进 `.deleted/`，slug 也已被改写释放（`<slug>~d<epoch><hex>`）。
-    # 平台管理员点「启用」应当拿到**可行动**的提示（去把目录移回来），而不是一句
-    # 「空间不存在」。除恢复之外对墓碑的写操作仍按不存在处理，避免幽灵操作。
-    if DELETED_SLUG_MARKER in str(space.slug or ""):
-        if body.status != 1:
-            raise HTTPException(status_code=404, detail="空间不存在或已被移除。")
-        original_slug = str(space.slug).split(DELETED_SLUG_MARKER, 1)[0]
-        # 释放 slug 时为了塞进墓碑格式做过截断（`slug[:34]~d<epoch><hex>`），
-        # 恢复时会拿回一个**被截短**的标识，目录名与历史路径全对不上（review P1 复核）。
-        # 软删时的目录名是 `<完整 slug>-<epoch>`，从 `.deleted/` 把完整值捡回来；
-        # 捡不到就按截断值继续（下面的 400 提示会给出实际需要的目录名）。
-        original_slug = _full_slug_from_deleted_dir(original_slug)
-        tombstone_dir = _space_dir(space.slug)
-        target_dir = _space_dir(original_slug)
-
-        # 原 slug 是否已被**别的**空间占用：软删后 slug 会被释放，同名重建很常见。
-        # 此时 `target_dir` 就是那个新空间的**活目录**，绝不能当成"运维已移回"来用，
-        # 更不能在随后的回滚里把它改名成墓碑（那会让 B 空间磁盘目录凭空消失，
-        # 用户看到的是团队资料全没了）。命中即拒，且任何情况下不动盘（review P0 复核）。
-        owner_of_slug = (
-            await db.execute(
-                select(FsShareSpace.id).where(
-                    FsShareSpace.slug == original_slug,
-                    FsShareSpace.id != space.id,
-                )
-            )
-        ).scalars().first()
-        if owner_of_slug is not None:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"原空间标识 {original_slug} 已被另一个空间占用，无法恢复。"
-                    "请改用新的空间标识。"
-                ),
-            )
-
-        renamed_dir = False
-        if os.path.isdir(target_dir):
-            # 运维已按原 slug 把目录移回（最常见的人工恢复方式），直接用。
-            pass
-        elif os.path.isdir(tombstone_dir):
-            if os.path.exists(target_dir):
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"原空间目录 {target_dir} 已存在，无法恢复。"
-                        "请先清理该目录或改用新的空间标识。"
-                    ),
-                )
-            # 目录名与 slug 必须一起回到原值：只改库不改目录会让空间启用后指向空目录。
-            try:
-                os.rename(tombstone_dir, target_dir)
-                renamed_dir = True
-            except OSError as exc:
-                raise HTTPException(
-                    status_code=500, detail=f"恢复空间目录失败: {exc}"
-                ) from exc
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "空间目录已被移除（软删除）。请先把目录移回 "
-                    f"{target_dir} 再启用；也可以移回 {tombstone_dir} 后由系统改名。"
-                ),
-            )
-        try:
-            space.slug = original_slug
-            await db.flush()
-        except IntegrityError:
-            # 原 slug 已被新空间占用：恢复会把它顶成两个同名目录，拒绝并还原目录名。
-            await db.rollback()
-            # 只回滚**本次真的改过名**的那一次。过去靠"target_dir 在、tombstone_dir 不在"
-            # 猜，slug 被别的空间占用时会把对方的活目录一起改名（review P0 复核）。
-            if renamed_dir and os.path.isdir(target_dir) and not os.path.isdir(tombstone_dir):
-                try:
-                    os.rename(target_dir, tombstone_dir)
-                except OSError:
-                    logger.error(
-                        "[fs_team] 恢复失败后回滚目录名也失败，请人工处理: %s -> %s",
-                        target_dir,
-                        tombstone_dir,
-                        exc_info=True,
-                    )
-            raise HTTPException(
-                status_code=409,
-                detail=f"原空间标识 {original_slug} 已被新空间占用，无法恢复。请改用新的空间标识。",
-            ) from None
-
     # 先记住原所有者：指派/取消所有者时，旧 owner 的快照缓存必须一起失效，
     # 否则他还能在 60s 内继续以「所有者」身份管理这个空间。
     previous_owner_id = int(space.owner_user_id or 0)
+    is_tombstone = DELETED_SLUG_MARKER in str(space.slug or "")
+    if is_tombstone and body.status != 1:
+        raise HTTPException(status_code=404, detail="空间不存在或已被移除。")
 
+    # 所有字段校验必须在磁盘改名（os.rename）之前完成，避免校验失败留下磁盘与 DB 错位。
+    cleaned_name: Optional[str] = None
     if body.name is not None:
-        # `min_length=1` 挡不住全空白：`"   "` 落库后左栏与面包屑会显示成一行空白。
         cleaned_name = body.name.strip()
         if not cleaned_name:
             raise HTTPException(status_code=400, detail="空间名称不能为空。")
-        space.name = cleaned_name
-    if body.description is not None:
-        space.description = body.description.strip() or None
+    cleaned_description: Optional[str] = None
+    has_description = body.description is not None
+    if has_description:
+        cleaned_description = body.description.strip() or None
+    new_owner: Optional[int] = None
     if body.owner_user_id is not None:
         # 只有平台管理员能改所有者：空间所有者自己不能「拱手让出」权限后失联，
         # 也不能把空间转给一个自己随便挑的人（越权授予内容权限的入口）。
@@ -754,21 +749,109 @@ async def update_space(
                 raise HTTPException(
                     status_code=400, detail="指定的所有者不存在或已停用。"
                 )
-        space.owner_user_id = new_owner
+    if body.status is not None and body.status not in (0, 1):
+        raise HTTPException(status_code=400, detail="status 只能是 0（停用）或 1（启用）。")
 
-    if body.status is not None:
-        if body.status not in (0, 1):
-            raise HTTPException(status_code=400, detail="status 只能是 0（停用）或 1（启用）。")
-        if body.status == 1 and not os.path.isdir(_space_dir(space.slug)):
-            # 软删除会把目录移走：这时再「启用」等于给所有人一个空空间，
-            # 用户会以为资料丢了。要恢复必须由运维把目录移回来。
+    # 软删墓碑：目录已搬进 `.deleted/`，slug 也已被改写释放（`<slug>~d<epoch><hex>`）。
+    # 平台管理员点「启用」应当拿到**可行动**的提示（去把目录移回来），且仅暴露相对路径。
+    renamed_dir = False
+    tombstone_dir = ""
+    target_dir = ""
+    original_slug = ""
+    if is_tombstone:
+        raw_prefix = str(space.slug).split(DELETED_SLUG_MARKER, 1)[0]
+        original_slug = _full_slug_from_deleted_dir(raw_prefix, tombstone_slug=space.slug)
+        tombstone_dir = _space_dir(space.slug)
+        target_dir = _space_dir(original_slug)
+
+        # 原 slug 是否已被**别的**空间占用：命中即拒，且任何情况下不动盘（review P0 复核）。
+        owner_of_slug = (
+            await db.execute(
+                select(FsShareSpace.id).where(
+                    FsShareSpace.slug == original_slug,
+                    FsShareSpace.id != space.id,
+                )
+            )
+        ).scalars().first()
+        if owner_of_slug is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"原空间标识 {original_slug} 已被另一个空间占用，无法恢复。"
+                    "请改用新的空间标识。"
+                ),
+            )
+
+        if os.path.isdir(target_dir):
+            pass
+        elif os.path.isdir(tombstone_dir):
+            if os.path.exists(target_dir):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"原空间目录 data/team/{original_slug} 已存在，无法恢复。"
+                        "请先清理该目录或改用新的空间标识。"
+                    ),
+                )
+            try:
+                os.rename(tombstone_dir, target_dir)
+                renamed_dir = True
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=500, detail=f"恢复空间目录失败: {exc}"
+                ) from exc
+        else:
             raise HTTPException(
                 status_code=400,
-                detail="空间目录已被移除（软删除），请先由管理员把目录移回 data/team/ 下再启用。",
+                detail=(
+                    "空间目录已被移除（软删除）。请先把目录移回 "
+                    f"data/team/{original_slug} 再启用；也可以移回 data/team/{space.slug} 后由系统改名。"
+                ),
             )
-        space.status = body.status
+    elif body.status == 1 and not os.path.isdir(_space_dir(space.slug)):
+        raise HTTPException(
+            status_code=400,
+            detail="空间目录已被移除（软删除），请先由管理员把目录移回 data/team/ 下再启用。",
+        )
 
-    await db.commit()
+    def _rollback_renamed_dir() -> None:
+        if renamed_dir and os.path.isdir(target_dir) and not os.path.isdir(tombstone_dir):
+            try:
+                os.rename(target_dir, tombstone_dir)
+            except OSError:
+                logger.error(
+                    "[fs_team] 恢复失败后回滚目录名也失败，请人工处理: %s -> %s",
+                    target_dir,
+                    tombstone_dir,
+                    exc_info=True,
+                )
+
+    try:
+        if is_tombstone:
+            space.slug = original_slug
+        if cleaned_name is not None:
+            space.name = cleaned_name
+        if has_description:
+            space.description = cleaned_description
+        if new_owner is not None:
+            space.owner_user_id = new_owner
+        if body.status is not None:
+            space.status = body.status
+
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        _rollback_renamed_dir()
+        if is_tombstone:
+            raise HTTPException(
+                status_code=409,
+                detail=f"原空间标识 {original_slug} 已被新空间占用，无法恢复。请改用新的空间标识。",
+            ) from None
+        raise
+    except BaseException:
+        await db.rollback()
+        _rollback_renamed_dir()
+        raise
     # 所有者恒失效；指派/取消所有者时新旧两任都要失效（旧 owner 的 owner 特权要立刻消失）。
     # 停用会影响其余成员，那些人的 id 算不出来（部门/角色），由全局版本号兜住。
     await invalidate_acl_snapshot(
@@ -836,7 +919,7 @@ def _deleted_root() -> str:
     return os.path.join(get_team_root(), DELETED_DIR_NAME)
 
 
-def _unique_deleted_target(slug: str) -> str:
+def _unique_deleted_target(slug: str, *, stamp: Optional[int] = None) -> str:
     """`<slug>-<epoch>`；同一秒内同名目录已存在时追加序号，避免 rename 直接失败。
 
     正常路径不会撞名（slug 全局唯一，且软删除后原目录已不在），但手工把目录移回来、
@@ -845,16 +928,25 @@ def _unique_deleted_target(slug: str) -> str:
     撞到上限时抛 `OSError` 而不是 HTTPException：调用方用同一段「恢复 status」逻辑
     处理所有「目录没移成」的分支，不用为错误类型再分叉。
     """
-    stamp = int(time.time())
+    effective_stamp = int(stamp) if stamp is not None else int(time.time())
     root = _deleted_root()
-    candidate = os.path.join(root, f"{slug}-{stamp}")
+    candidate = os.path.join(root, f"{slug}-{effective_stamp}")
     if not os.path.exists(candidate):
         return candidate
     for index in range(2, 100):
-        candidate = os.path.join(root, f"{slug}-{stamp}-{index}")
+        candidate = os.path.join(root, f"{slug}-{effective_stamp}-{index}")
         if not os.path.exists(candidate):
             return candidate
     raise OSError("目标目录名已被占用（同名后缀已用满）")
+
+
+def _extract_deleted_dir_epoch(target_path: str, slug: str) -> Optional[int]:
+    """从软删除目标目录 `<slug>-<epoch>[-<index>]` 中提取精确时间戳，供墓碑 slug 复用。"""
+    base_name = os.path.basename(str(target_path or ""))
+    match = re.fullmatch(rf"{re.escape(slug)}-(\d+)(?:-\d+)?", base_name)
+    if not match:
+        return None
+    return int(match.group(1))
 
 
 def _path_depth(path: str | None) -> int:
@@ -868,6 +960,7 @@ async def _release_space_slug(
     slug: str,
     *,
     already_released: bool = False,
+    deleted_epoch: Optional[int] = None,
 ) -> None:
     """目录移走之后释放 slug 唯一键占位。
 
@@ -876,12 +969,25 @@ async def _release_space_slug(
     连续失败只记日志——最坏情况是这个名字暂时不能复用，不影响已完成的删除。
     """
     if already_released:
-        return
-    for _ in range(5):
-        candidate = f"{slug[:34]}~d{int(time.time())}{uuid.uuid4().hex[:6]}"
         try:
             await db.execute(
-                update(FsShareSpace).where(FsShareSpace.id == space_id).values(slug=candidate)
+                update(FsShareSpace)
+                .where(FsShareSpace.id == space_id)
+                .values(status=SPACE_STATUS_DISABLED)
+            )
+            await db.commit()
+        except Exception:
+            await db.rollback()
+        return
+    # 复用目录移动时的同一时间戳，避免两次独立 `time.time()` 跨秒导致墓碑与 `.deleted/` 目录名失配
+    epoch = int(deleted_epoch) if deleted_epoch is not None else int(time.time())
+    for _ in range(5):
+        candidate = f"{slug[:34]}~d{epoch}{uuid.uuid4().hex[:6]}"
+        try:
+            await db.execute(
+                update(FsShareSpace)
+                .where(FsShareSpace.id == space_id)
+                .values(slug=candidate, status=SPACE_STATUS_DISABLED)
             )
             await db.commit()
             return
@@ -945,6 +1051,7 @@ async def delete_space(
 
     try:
         target = _unique_deleted_target(slug)
+        deleted_epoch = _extract_deleted_dir_epoch(target, slug) or int(time.time())
         os.makedirs(_deleted_root(), mode=0o770, exist_ok=True)
         os.rename(source, target)
     except OSError as exc:
@@ -969,8 +1076,14 @@ async def delete_space(
             detail=f"空间目录移动失败，已恢复启用状态: {exc}",
         ) from exc
 
-    # 阶段二：目录确认已移走，此时才释放 slug（保持「目录不会被抢注者偷走」）。
-    await _release_space_slug(db, space_pk, slug, already_released=slug_released)
+    # 阶段二：目录确认已移走，此时才释放 slug（复用同时间戳消除跨秒失配）。
+    await _release_space_slug(
+        db,
+        space_pk,
+        slug,
+        already_released=slug_released,
+        deleted_epoch=deleted_epoch,
+    )
     # 停用会影响所有成员，但成员集合没查（与授权变更同一取舍：最迟 60s 收敛）。
     await invalidate_acl_snapshot([owner_user_id, actor_user_id])
     return StandardResponse(data=SpaceDeleteResult(id=space_pk, slug=slug, deleted=True))
@@ -1260,33 +1373,48 @@ async def list_grants(
 async def _assert_grant_targets_active(
     db: AsyncSession,
     grants: list["GrantItem"],
-    existing: set[tuple[str, int]],
+    existing: dict[tuple[str, int], tuple[str, bool]] | set[tuple[str, int]],
 ) -> None:
-    """拒绝把授权发给**已停用**的用户 / 部门（已在名单里的历史对象放行）。
+    """校验本次新增、提权或扩权的授权对象必须存在且处于启用状态。
 
-    为什么是「只拒停用、不拒查不到」：查不到的 ID 可能来自历史导入或跨环境迁移，
-    一刀切会让管理员连整张名单都保存不下来；而「账号/部门已停用却仍有目录授权」是
-    真实的越权风险——停用只是让他登不进来，授权行还挂在那里，重新启用就立刻恢复访问
-    （与 review H9「禁用账号外链」同源）。`target_id` 已由模型强制 `> 0`，
-    预埋 0 / 负数（含无主空间的 `owner_user_id=0` 占位）已被挡在入口。
+    - 已在名单里的历史对象：仅在 `permission` 未升级（`read -> write`）且
+      `include_children` 未扩大（`False -> True`）时豁免活跃校验，禁止对已停用对象提权或扩权；
+    - `user`：必须存在于 `User` 表且 `status == USER_STATUS_ENABLED`；
+    - `dept`：必须存在于 `Department` 表且 `status == DEPARTMENT_STATUS_ENABLED`；
+    - `role`：必须存在于 `Role` 表。
     """
-    pending = [g for g in grants if (g.target_type, int(g.target_id)) not in existing]
+    pending: list[GrantItem] = []
+    for g in grants:
+        key = (g.target_type, int(g.target_id))
+        if isinstance(existing, dict):
+            prev = existing.get(key)
+            if prev is None:
+                pending.append(g)
+                continue
+            old_perm, old_ic = prev
+            upgraded_perm = old_perm != "write" and g.permission == "write"
+            expanded_children = (not old_ic) and bool(g.include_children)
+            if upgraded_perm or expanded_children:
+                pending.append(g)
+        else:
+            if key not in existing:
+                pending.append(g)
     if not pending:
         return
     by_type: dict[str, set[int]] = {"user": set(), "dept": set(), "role": set()}
     for grant in pending:
         by_type[grant.target_type].add(int(grant.target_id))
 
-    disabled: set[tuple[str, int]] = set()
+    found_users: dict[int, int] = {}
     if by_type["user"]:
         rows = (
             await db.execute(
                 select(User.id, User.status).where(User.id.in_(list(by_type["user"])))
             )
         ).all()
-        disabled |= {
-            ("user", int(uid)) for uid, status in rows if int(status) != USER_STATUS_ENABLED
-        }
+        found_users = {int(uid): int(status) for uid, status in rows}
+
+    found_depts: dict[int, int] = {}
     if by_type["dept"]:
         rows = (
             await db.execute(
@@ -1295,19 +1423,45 @@ async def _assert_grant_targets_active(
                 )
             )
         ).all()
-        disabled |= {
-            ("dept", int(did))
-            for did, status in rows
-            if int(status) != DEPARTMENT_STATUS_ENABLED
-        }
+        found_depts = {int(did): int(status) for did, status in rows}
+
+    found_roles: set[int] = set()
+    if by_type["role"]:
+        role_rows = (
+            await db.execute(select(Role.id).where(Role.id.in_(list(by_type["role"]))))
+        ).scalars().all()
+        found_roles = {int(rid) for rid in role_rows}
 
     for grant in pending:
-        if (grant.target_type, int(grant.target_id)) in disabled:
-            label = {"user": "用户", "dept": "部门"}.get(grant.target_type, "对象")
-            raise HTTPException(
-                status_code=400,
-                detail=f"授权{label}已停用（id={int(grant.target_id)}），请先启用后再授权。",
-            )
+        tid = int(grant.target_id)
+        if grant.target_type == "user":
+            if tid not in found_users:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"授权用户不存在（id={tid}）。",
+                )
+            if found_users[tid] != USER_STATUS_ENABLED:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"授权用户已停用（id={tid}），请先启用后再授权。",
+                )
+        elif grant.target_type == "dept":
+            if tid not in found_depts:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"授权部门不存在（id={tid}）。",
+                )
+            if found_depts[tid] != DEPARTMENT_STATUS_ENABLED:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"授权部门已停用（id={tid}），请先启用后再授权。",
+                )
+        elif grant.target_type == "role":
+            if tid not in found_roles:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"授权角色不存在（id={tid}）。",
+                )
 
 
 @router.put("/team-spaces/{space_id}/grants", response_model=StandardResponse[GrantListResponse])
@@ -1361,9 +1515,12 @@ async def replace_grants(
         for target_type, target_id, _ic, _perm in previous_rows
         if target_type == TARGET_USER
     }
-    # 已经在名单里的历史对象不再校验存在性：账号/部门/角色被停用或删除后，
-    # 管理员仍然要能把整张名单保存下来（否则一次无关编辑就报 400，名单只能丢弃重建）。
-    previous_targets = {(str(t), int(i)) for t, i, _ic, _perm in previous_rows}
+    # 已经在名单里的历史对象：仅当未提权（read->write）且未扩权（include_children False->True）
+    # 时豁免活跃校验，防止无关编辑被阻断的同时禁止对已停用对象提权或扩权。
+    previous_targets = {
+        (str(t), int(i)): (str(perm), bool(ic))
+        for t, i, ic, perm in previous_rows
+    }
     await _assert_grant_targets_active(db, grants, previous_targets)
 
     # 先落 DELETE 再 add：core 语句立即执行，插入拖到 commit 的 flush，不会出现

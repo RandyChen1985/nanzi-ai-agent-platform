@@ -527,14 +527,16 @@ function onOwnerKeywordInput(): void {
 }
 
 async function searchOwnerCandidates(keyword: string): Promise<void> {
-  if (!props.spaceId) return
+  const spaceId = props.spaceId
+  if (!spaceId) return
   try {
-    const result = await getGrantCandidates(props.spaceId, keyword)
-    // 关键词已经变了就丢弃过期响应
-    if (ownerKeyword.value.trim() !== keyword) return
+    const result = await getGrantCandidates(spaceId, keyword)
+    // 关键词或目标空间已经变了就丢弃过期响应
+    if (props.spaceId !== spaceId || ownerKeyword.value.trim() !== keyword) return
     ownerOptions.value = result.users.slice(0, 8)
     ownerSearched.value = true
   } catch {
+    if (props.spaceId !== spaceId || ownerKeyword.value.trim() !== keyword) return
     ownerOptions.value = []
     ownerSearched.value = true
     ownerError.value = '搜索成员失败，请稍后重试'
@@ -656,9 +658,9 @@ async function loadCandidates(keyword = searchKeyword.value) {
   const trimmed = keyword.trim()
   const requestId = ++candidateRequestId
   // 后端要求 ≥2 字符：1 个字符时发出去只会拿到 400，界面上还会显示成「没有可选成员」，
-  // 用户会以为一个成员都搜不到（review H16）。这里直接给输入引导，不发请求。
+  // 用户会以为一个成员都搜不到（review H16）。这里只清空成员候选，绝不清空已加载的部门/角色列表。
   if (trimmed.length > 0 && trimmed.length < MIN_MEMBER_SEARCH_LENGTH) {
-    candidates.value = { users: [], depts: [], roles: [] }
+    candidates.value = { ...candidates.value, users: [] }
     candidatesLoading.value = false
     candidatesError.value = ''
     return
@@ -777,7 +779,7 @@ watch(
 
 /* ---------------- 关闭（有未保存改动先确认） ---------------- */
 
-const { confirm } = useConfirm()
+const { state: confirmState, confirm } = useConfirm()
 
 /**
  * 点遮罩 / ✕ / 取消 / 按 Esc 都走这里。
@@ -812,16 +814,18 @@ async function requestClose() {
 /** Esc 与点遮罩同一条路径：有 dirty 一样要确认，不能按一下就没了。 */
 function onKeydown(event: KeyboardEvent) {
   if (!props.open || event.key !== 'Escape') return
+  if (confirmState.open) return
   event.preventDefault()
+  event.stopImmediatePropagation()
   void requestClose()
 }
 
 onMounted(() => {
-  document.addEventListener('keydown', onKeydown)
+  document.addEventListener('keydown', onKeydown, true)
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKeydown)
+  document.removeEventListener('keydown', onKeydown, true)
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = null
 })

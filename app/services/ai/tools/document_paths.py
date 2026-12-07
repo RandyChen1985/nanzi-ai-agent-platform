@@ -452,7 +452,11 @@ async def resolve_document_output_path(
     clean_name = sanitize_output_filename(filename, allowed_extensions)
 
     if target_dir:
-        from app.utils.fs_access import is_team_fs_path, team_path_permission
+        from app.utils.fs_access import (
+            is_fs_admin,
+            is_runtime_path_writable,
+            is_team_fs_path,
+        )
         from app.utils.fs_versions import VersionsPathError, backup_team_file_before_overwrite
 
         resolved_dir = _normalize_platform_path(str(target_dir))
@@ -462,17 +466,28 @@ async def resolve_document_output_path(
             raise DocumentPathError(
                 "只能写入本人 docs/ 目录或团队空间目录；个人文件的其它位置请用写文件工具"
             )
+        # 写团队目录前刷新 ACL 快照（版本号 + 短 TTL），防长会话撤权后继续写入。
+        if isinstance(user_info, dict) and not is_fs_admin(user_info):
+            try:
+                from app.services.fs_share_access import refresh_acl_snapshot_if_stale
+
+                await refresh_acl_snapshot_if_stale(user_info)
+            except Exception:
+                pass
         # 用 `is_runtime_path_writable` 而不是 `team_path_permission == "write"`：
         # 后者的 owner / admin 分支恒为 write，等于允许把 Office 文档直接写进
         # 团队回收站 `.trash` 与历史副本 `.versions`（review P2#10）。运行时判定里
         # 这两类目录是**所有人**（含管理员）都不可写的。
-        from app.utils.fs_access import is_runtime_path_writable
-
         if not is_runtime_path_writable(str(resolved_dir), user_info):
             raise DocumentPathError("你在该团队空间目录没有可编辑权限（只读、未授权或为回收站/历史目录）")
-        output_path = (resolved_dir / clean_name).resolve()
+        raw_output = resolved_dir / clean_name
+        if raw_output.is_symlink():
+            raise DocumentPathError("输出文件路径不能是符号链接")
+        output_path = raw_output.resolve()
         if not _path_under(output_path, resolved_dir):
             raise DocumentPathError("输出文件路径不安全")
+        if not is_runtime_path_writable(str(output_path), user_info):
+            raise DocumentPathError("你在该团队空间目录没有可编辑权限（只读、未授权或为回收站/历史目录）")
         try:
             backup_team_file_before_overwrite(str(output_path))
         except VersionsPathError as exc:
@@ -492,7 +507,10 @@ async def resolve_document_output_path(
         )
     ).resolve()
     docs_dir.mkdir(parents=True, exist_ok=True)
-    output_path = (docs_dir / clean_name).resolve()
+    raw_output = docs_dir / clean_name
+    if raw_output.is_symlink():
+        raise DocumentPathError("输出文件路径不能是符号链接")
+    output_path = raw_output.resolve()
     if not _path_under(output_path, docs_dir):
         raise DocumentPathError("输出文件路径不安全")
     return output_path

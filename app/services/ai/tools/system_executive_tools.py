@@ -265,11 +265,26 @@ def validate_safe_path(path: str) -> str:
             raise ValueError(f"安全拦截：路径经符号链接逃出安全目录（{path}）")
         abs_path = resolved_path
 
-    # ② 他人工作区：`agent_workspaces/<别人>/x` 同样在 data 根内，只判前缀拦不住。
-    #    读写都要拒绝——否则 read_file 能读走别人私有文件、write_file 还能覆盖它。
-    from app.utils.fs_access import is_fs_admin, is_other_user_workspace_path
+    # ② 他人工作区、无身份访问工作区及被禁公共技能：
+    #    `agent_workspaces/<别人>/x` 与被禁技能均在 data/skills 根内，只判前缀拦不住。
+    from app.services.ai.runtime.agentscope.workspace import default_workspace_root
+    from app.utils.fs_access import (
+        is_forbidden_platform_skill_path,
+        is_fs_admin,
+        is_other_user_workspace_path,
+    )
 
     _user_info = _resolve_path_access_user_info()
+    if is_forbidden_platform_skill_path(abs_path, _user_info):
+        logger.warning("被禁公共技能路径访问被拒绝: path=%s", path)
+        raise ValueError(f"安全拦截：该技能已被平台禁用，禁止访问 {path}")
+
+    real_abs_path = os.path.realpath(abs_path)
+    real_ws_root = os.path.realpath(default_workspace_root())
+    if _user_info is None and _is_path_inside_root(real_abs_path, real_ws_root):
+        logger.warning("无用户身份上下文访问工作区路径被拒绝: path=%s", path)
+        raise ValueError(f"安全拦截：缺少用户身份上下文，禁止访问工作区路径 {path}")
+
     # 管理员例外必须保留：`read_image` 等工具本来就有「管理员可跨工作区排查」的豁免，
     # 不加这个判断会让那条豁免变成死代码（review P1 复核）。
     if (
@@ -1103,6 +1118,119 @@ async def _ensure_team_acl_snapshot(user_info: dict[str, Any] | None) -> None:
         logger.debug("[read_image] priming fs acl snapshot failed", exc_info=True)
 
 
+async def _is_shared_image_allowed_for_user(
+    resolved_path: str,
+    user_info: dict[str, Any] | None,
+) -> bool:
+    """校验非管理员读取全局共享 `data/uploads` / `data/generated_files` 中图片的归属权。
+
+    普通用户只能读取：当前会话附件白名单命中的图片、本人头像目录图片，或归属于本人的 AI 产物图片。
+    """
+    from app.utils.fs_access import is_fs_admin
+    from app.utils.fs_paths import get_data_base_dir
+
+    if is_fs_admin(user_info):
+        return True
+
+    data_base = os.path.realpath(get_data_base_dir())
+    uploads_root = os.path.realpath(os.path.join(data_base, "uploads"))
+    generated_root = os.path.realpath(os.path.join(data_base, "generated_files"))
+    in_uploads = resolved_path == uploads_root or resolved_path.startswith(uploads_root + os.sep)
+    in_generated = resolved_path == generated_root or resolved_path.startswith(
+        generated_root + os.sep
+    )
+    if not (in_uploads or in_generated):
+        return True
+    # 无用户身份上下文禁止读取全局共享 uploads / generated_files（Review H4 fail-closed）
+    if user_info is None:
+        return False
+
+    raw_uid = user_info.get("user_id")
+    if raw_uid in (None, ""):
+        raw_uid = user_info.get("id")
+    uid_str = str(raw_uid or "").strip()
+
+    # 1. 当前会话已授权附件白名单（含 `/app/data/uploads/<name>` 逻辑路径映射）
+    try:
+        from app.core.context import get_current_agent_context
+
+        ctx = get_current_agent_context()
+        if ctx is not None:
+            for item in list(getattr(ctx, "authorized_attachment_paths", None) or []) + list(
+                getattr(ctx, "current_turn_attachment_paths", None) or []
+            ):
+                candidate = str(item or "").strip()
+                if not candidate:
+                    continue
+                if os.path.realpath(candidate) == resolved_path:
+                    return True
+                for prefix in ("/app/data/uploads/", "/static/uploads/"):
+                    if not candidate.startswith(prefix):
+                        continue
+                    rel = candidate[len(prefix):].replace("\\", "/").strip("/")
+                    parts = [part for part in rel.split("/") if part not in ("", ".")]
+                    if not parts or any(part == ".." for part in parts):
+                        continue
+                    # 优先匹配完整多级相对子路径（如 avatars/<uid>/x.png），仅对单段路径兼容扁平 basename
+                    mapped = os.path.realpath(os.path.join(uploads_root, *parts))
+                    if (
+                        mapped == uploads_root or mapped.startswith(uploads_root + os.sep)
+                    ) and mapped == resolved_path:
+                        return True
+                    if len(parts) == 1:
+                        flat = os.path.realpath(os.path.join(uploads_root, parts[0]))
+                        if flat == resolved_path:
+                            return True
+    except Exception:
+        pass
+
+    # 2. `data/uploads/avatars/<uid>/...` 本人头像目录
+    if in_uploads and uid_str:
+        own_avatar_dir = os.path.realpath(os.path.join(uploads_root, "avatars", uid_str))
+        if resolved_path == own_avatar_dir or resolved_path.startswith(own_avatar_dir + os.sep):
+            return True
+
+    # 3. `data/generated_files/` 归属本人的产物记录（或用户目录前缀）
+    if in_generated and uid_str:
+        try:
+            from app.services.ai.runtime.agentscope.workspace import (
+                extract_workspace_identity,
+                resolve_workspace_user_key,
+            )
+
+            uid_val, uname_val = extract_workspace_identity(user_info=user_info)
+            if uid_val is not None:
+                user_key = resolve_workspace_user_key(user_id=uid_val, user_name=uname_val)
+                own_gen_dir = os.path.realpath(os.path.join(generated_root, user_key))
+                if resolved_path == own_gen_dir or resolved_path.startswith(own_gen_dir + os.sep):
+                    return True
+        except Exception:
+            pass
+        try:
+            owner_int = int(uid_str)
+            from sqlalchemy import select
+            from app.core.orm import AsyncSessionLocal
+            from app.models.artifact import AiArtifact
+
+            async with AsyncSessionLocal() as session:
+                matched = (
+                    await session.execute(
+                        select(AiArtifact.id)
+                        .where(
+                            AiArtifact.owner_user_id == owner_int,
+                            AiArtifact.storage_path == resolved_path,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if matched is not None:
+                    return True
+        except Exception:
+            logger.debug("[read_image] 查询共享产物归属失败，按拒绝处理", exc_info=True)
+
+    return False
+
+
 @tool
 async def read_image(path: str, question: str = "") -> str:
     """
@@ -1115,55 +1243,43 @@ async def read_image(path: str, question: str = "") -> str:
         question: 可选针对该图片的具体问题或提取指令 (如 '提取图中的表格数据'、'检查折线图是否有异常'；留空时提取完整图文描述)。
     """
     try:
-        abs_path = validate_safe_path(path)
-        # ① 软链接逃逸：validate_safe_path 用的是 abspath、不解析软链，于是在自己
-        #    工作区放一个指向 /etc/shadow 的 fake.png 就能读走宿主机文件。对
-        #    realpath 再校验一次，解引用后仍必须落在 data 安全目录内。
-        resolved_path = os.path.realpath(abs_path)
-        if resolved_path != os.path.normpath(abs_path):
-            validate_safe_path(resolved_path)
-        # ② 跨租户读取：read_image 不在 AGENTSCOPE_BUILTIN_TOOL_ALIASES 里，绑定层
-        #    不会把它换成走 fs_access 的 Read，因此这里必须自己补——否则任意用户
-        #    都能让模型读走 agent_workspaces/<别人>/ 下的私有图片。
-        #
-        #    刻意**不**用 is_runtime_path_allowed 的全量口径：它只认
-        #    branding/skills/docs 三个公共根，而平台历史上传目录(data/uploads)、
-        #    产物图(data/generated_files) 都在其外，全量收紧会把 read_image 的
-        #    主要用法直接打死。这里只堵"他人工作区"这一个真实越权面。
         from app.utils.fs_access import (
+            is_forbidden_platform_skill_path,
             is_fs_admin,
             is_other_user_workspace_path,
             is_team_fs_path,
             is_team_path_allowed,
         )
-
-        user_info = _resolve_path_access_user_info()
-        # ③ 禁读面：历史副本、被禁用的公共技能、团队回收站。这三类在 `is_team_path_allowed`
-        #    （「可进入」语义）下会被放行——空间所有者读自己的 `.trash`、技能根整片是公共可读根、
-        #    `.versions` 对根 write 成员也可读——于是 read_image 成了它们的旁路（review P2#10）。
-        from app.utils.fs_access import is_forbidden_platform_skill_path
         from app.utils.fs_versions import is_versions_path
 
+        # 必须在 validate_safe_path 之前刷新团队 ACL 快照：否则首次或撤权后的团队图片
+        # 会在 validate_safe_path 中基于过期/空快照误判（修复刷新顺序反转）。
+        user_info = _resolve_path_access_user_info()
+        if user_info is not None and not is_fs_admin(user_info):
+            await _ensure_team_acl_snapshot(user_info)
+
+        abs_path = validate_safe_path(path)
+        # ① 软链接逃逸：对 realpath 再校验一次，解引用后仍必须落在安全目录内。
+        resolved_path = os.path.realpath(abs_path)
+        if resolved_path != os.path.normpath(abs_path):
+            validate_safe_path(resolved_path)
+
+        # ② 禁读面：历史副本、被禁用的公共技能、团队回收站（大小写不敏感）。
         if is_versions_path(resolved_path):
             return f"错误：历史副本目录（.versions）不通过 read_image 读取（{path}）。"
         if is_forbidden_platform_skill_path(resolved_path, user_info):
             return f"错误：无权访问图片路径 {path}（该技能已被平台禁用）。"
         if is_team_fs_path(resolved_path) and any(
-            part == ".trash" for part in resolved_path.replace("\\", "/").split("/")
+            part.casefold() == ".trash" for part in resolved_path.replace("\\", "/").split("/")
         ):
             return f"错误：无权访问图片路径 {path}（团队回收站不可读）。"
 
-        # ④ 团队空间：`<data>/team/<别人slug>/x.png` 在 data 根内、又不属于「他人工作区」
-        #    （那是 agent_workspaces 的判定），上面两条都拦不住。必须按 fs_acl 快照单独收口：
-        #    团队路径的可见性一律交给 `is_team_path_allowed`（所有者在快照里、管理员恒放行），
-        #    没有身份上下文时按未授权处理。
+        # ③ 团队空间：按刷新后的 fs_acl 快照严格收口。
         if is_team_fs_path(resolved_path):
-            # 管理员恒可读写整片团队路径，不必为它拉一次快照（省一次 Redis/DB 往返）。
-            if not is_fs_admin(user_info):
-                await _ensure_team_acl_snapshot(user_info)
             if not is_team_path_allowed(resolved_path, user_info):
                 logger.warning("read_image 团队空间未授权读取被拒绝: path=%s", path)
                 return f"错误：无权访问图片路径 {path}（该团队空间未授权给当前用户）。"
+        # ④ 跨用户工作区与全局共享目录（data/uploads、data/generated_files）归属校验。
         if (
             user_info
             and not is_fs_admin(user_info)
@@ -1171,6 +1287,9 @@ async def read_image(path: str, question: str = "") -> str:
         ):
             logger.warning("read_image 跨用户工作区读取被拒绝: path=%s", path)
             return f"错误：无权访问图片路径 {path}（仅限本人工作区与平台公共目录）。"
+        if not await _is_shared_image_allowed_for_user(resolved_path, user_info):
+            logger.warning("read_image 全局共享目录未授权读取被拒绝: path=%s", path)
+            return f"错误：无权访问图片路径 {path}（仅允许读取本人会话附件或自有产物图片）。"
         if not os.path.exists(abs_path):
             return f"错误：图片文件 {path} 不存在。"
         if os.path.isdir(abs_path):
@@ -1269,16 +1388,22 @@ async def write_file(
             raise ValueError(
                 f"安全拦截：{_LOGICAL_PUBLIC_DOCS_ROOT} 为只读公共文档目录，禁止写入（{path}）"
             )
-        abs_path = validate_safe_path(path)
 
-        # 团队空间：`validate_safe_path` 只做**可见性**判定（读授权也能过），
-        # 写不写必须另判 `write` 权限——否则只读成员的 Agent 就能改写团队文件。
-        # 私有工作区不在这里判（沿用既有行为，由 validate_safe_path + 上层约束保证）。
-        from app.utils.fs_access import is_runtime_path_writable, is_team_fs_path
+        from app.utils.fs_access import (
+            is_fs_admin,
+            is_public_fs_path,
+            is_runtime_path_writable,
+            is_team_fs_path,
+        )
+
+        user_info = _resolve_path_access_user_info()
+        if user_info is not None and not is_fs_admin(user_info):
+            await _ensure_team_acl_snapshot(user_info)
+
+        abs_path = validate_safe_path(path)
 
         backup_note = ""
         if is_team_fs_path(abs_path):
-            user_info = _resolve_path_access_user_info()
             if not is_runtime_path_writable(abs_path, user_info):
                 raise ValueError(
                     f"安全拦截：你在团队空间里对 {path} 没有可编辑权限（只有只读，或未授权该目录）"
@@ -1296,6 +1421,18 @@ async def write_file(
                 ) from exc
             if backup_path:
                 backup_note = f"（已保留覆盖前的历史副本：{os.path.basename(backup_path)}）"
+        elif user_info is not None and not is_fs_admin(user_info):
+            # 普通用户统一走 `is_runtime_path_writable`：拦截写入公共目录（data/docs、
+            # data/skills、data/branding、data/uploads）以及他人工作区。
+            if not is_runtime_path_writable(abs_path, user_info):
+                raise ValueError(
+                    f"安全拦截：无权写入路径 {path}（仅允许写入本人工作区或有编辑权限的团队目录）"
+                )
+        elif user_info is None:
+            # 无用户身份上下文禁止写入平台数据目录（data/uploads、data/generated_files、data 根及公共目录；Review H4）
+            raise ValueError(
+                f"安全拦截：缺少用户身份上下文，禁止写入路径（{path}）"
+            )
 
         # 自动创建父级目录
         dir_name = os.path.dirname(abs_path)
@@ -1375,31 +1512,65 @@ def search_text(
         if not os.path.exists(abs_path):
             return f"错误：路径 {path} 不存在。"
 
-        from app.utils.fs_access import is_runtime_path_allowed, is_team_fs_path
+        from app.utils.fs_access import (
+            get_allowed_fs_roots,
+            get_team_root,
+            is_forbidden_platform_skill_path,
+            is_runtime_path_allowed,
+            is_team_fs_path,
+            is_team_path_allowed,
+        )
+        from app.utils.fs_versions import is_versions_path
 
         user_info = _resolve_path_access_user_info()
+        allowed_roots = [os.path.realpath(r) for r in get_allowed_fs_roots(user_info)]
+        team_root_real = os.path.realpath(get_team_root())
 
-        def _search_allowed(candidate: str) -> bool:
-            """团队空间按严格读口径逐条判，其余路径沿用 validate_safe_path 的放行。
+        def _is_ancestor_of_allowed_root(real_dir: str) -> bool:
+            return any(
+                root.startswith(real_dir + os.sep)
+                for root in allowed_roots
+            )
 
-            `validate_safe_path` 用的 `is_team_path_allowed` 是「可进入」语义（祖先目录
-            放行）；search_text 是递归读取，拿它当门槛就能从空间根 / 团队根搜到未授权
-            目录的正文，必须换成只认「本身被授权覆盖」的 `is_runtime_path_allowed`。
-            """
-            if is_team_fs_path(candidate):
-                # `.versions`（覆盖前的历史副本）与 `.trash` 对 AI 一律不可见：
-                # 规格 §14.3 要求「点开头目录天然跳过」，HTTP 侧列表/搜索/打包都做了，
-                # 只有这里漏了——严格读口径对 `.versions` 是放行的（它跟着空间权限走），
-                # 模型于是能把历史副本当普通文件列出来 grep，与提示词里的承诺相反。
-                from app.utils.fs_versions import is_versions_path
-
-                if is_versions_path(candidate):
+        def _search_allowed(candidate: str, *, is_dir: bool = False) -> bool:
+            """目录与文件统一走运行期读口径（团队目录剪枝用 is_team_path_allowed）。"""
+            real_candidate = os.path.realpath(candidate)
+            if is_versions_path(real_candidate):
+                return False
+            if is_team_fs_path(real_candidate):
+                rel_team = os.path.relpath(real_candidate, team_root_real).replace("\\", "/")
+                rel_parts = [p for p in rel_team.split("/") if p not in ("", ".")]
+                # 团队空间内任一段（跳过第一段 slug）或根下点目录（如 .deleted）以 "." 开头一律拦截（Review M2）
+                if rel_parts and rel_parts[0].startswith("."):
                     return False
-                return is_runtime_path_allowed(candidate, user_info)
-            return True
+                if any(part.startswith(".") for part in rel_parts[1:]):
+                    return False
+                if any(part.casefold() == ".trash" for part in rel_parts):
+                    return False
+                if is_dir:
+                    return is_team_path_allowed(real_candidate, user_info)
+                return is_runtime_path_allowed(real_candidate, user_info)
+            if user_info is None:
+                # 无用户上下文统一 fail-closed：仅放行公共可读目录（拦截 data/uploads、data/generated_files 及私有/团队目录；Review H4）
+                if is_forbidden_platform_skill_path(real_candidate, None):
+                    return False
+                if is_runtime_path_allowed(real_candidate, None):
+                    return True
+                if is_dir and _is_ancestor_of_allowed_root(real_candidate):
+                    return True
+                return False
+            if is_runtime_path_allowed(real_candidate, user_info):
+                return True
+            if is_dir and _is_ancestor_of_allowed_root(real_candidate):
+                return True
+            return False
 
-        if is_team_fs_path(abs_path) and not _search_allowed(abs_path):
-            return f"错误：无权搜索该团队空间路径 {path}。"
+        if os.path.isdir(abs_path):
+            if is_team_fs_path(abs_path) and not _search_allowed(abs_path, is_dir=True):
+                return f"错误：无权搜索该团队空间路径 {path}。"
+        else:
+            if not _search_allowed(abs_path, is_dir=False):
+                return f"错误：无权搜索路径 {path}。"
 
         context_lines = max(0, min(int(context_lines), 20))
         max_results = max(1, min(int(max_results), 500))
@@ -1416,13 +1587,13 @@ def search_text(
         else:
             for root, dirs, files in os.walk(abs_path):
                 dirs[:] = [
-                    d for d in dirs if _search_allowed(os.path.join(root, d))
+                    d for d in dirs if _search_allowed(os.path.join(root, d), is_dir=True)
                 ]
                 for filename in files:
                     if file_glob and not fnmatch.fnmatch(filename, file_glob):
                         continue
                     file_path = os.path.join(root, filename)
-                    if not _search_allowed(file_path):
+                    if not _search_allowed(file_path, is_dir=False):
                         continue
                     candidate_files.append(file_path)
 

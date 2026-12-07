@@ -326,7 +326,11 @@ async def register_artifact(
 
     用于 Word/Excel 生成文件与导出数据（artifact_type 取 word/excel/export）。
     """
-    source = Path(source_path).resolve()
+    raw_source = Path(source_path)
+    if raw_source.is_symlink():
+        raise ValueError("待发布文件不能是符号链接")
+
+    source = raw_source.resolve()
     if not source.is_file():
         raise ValueError("待发布文件不存在")
 
@@ -340,6 +344,8 @@ async def register_artifact(
 
     if owner_user_id is None:
         raise ValueError("登记工作区产物需要 owner_user_id")
+    if _owner_dir_mismatch(source, root, int(owner_user_id)):
+        raise ValueError("待发布文件不属于当前用户工作区")
 
     if parent_conversation_id is None and parent_trace_id is None:
         # 未显式指定父归属时，按当前执行上下文推导：子代理（delegation_depth > 0）
@@ -666,9 +672,9 @@ async def relocate_artifact(
         raise ArtifactRelocateError("目标位置不在本人工作区内")
     if destination == source:
         return str(source)
-    if destination.exists():
+    if destination.exists() or destination.is_symlink():
         if not overwrite:
-            # 由前端做「确认覆盖」二次确认，后端不静默替换用户已有文件
+            # 由前端做「确认覆盖」二次确认，后端不静默替换用户已有文件（含悬空软链）
             raise ArtifactRelocateConflict("目标目录已有同名文件")
         try:
             destination.unlink()

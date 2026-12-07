@@ -83,6 +83,7 @@ async def test_content_requires_token_for_secret_share(client, seeded):
 
     content = await client.get(f"/api/v1/share/{seeded}/content", params={"token": token})
     assert content.status_code == 200, content.text
+    assert content.headers.get("cache-control") == "no-store"
     messages = content.json()["data"]["messages"]
     assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant"]
 

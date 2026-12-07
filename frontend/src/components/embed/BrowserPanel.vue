@@ -137,10 +137,21 @@
                     <path d="M6 9l6 6 6-6" />
                   </svg>
                 </button>
-                <div v-else class="flex items-center gap-1.5 text-[10px] text-gray-400">
-                  <span :class="connected ? 'bg-emerald-500' : 'bg-amber-500'" class="h-1.5 w-1.5 rounded-full" />
-                  {{ connected ? '已连接，可人工接管' : loadingStage }}
-                </div>
+                <!--
+                  拿不到空闲计时（会话刚由 AI 弹出、进程内还没有计时，或本次请求失败）时
+                  退回原来的连接文案；但仍做成可点按钮，点一下重试——否则用户只能猜「为什么没有」。
+                -->
+                <button
+                  v-else
+                  type="button"
+                  class="mt-px flex max-w-full items-center gap-1.5 text-[10px] text-gray-400 transition-colors hover:text-primary dark:hover:text-primary-hover"
+                  :title="connected ? '点击重试空闲计时' : loadingStage"
+                  data-testid="browser-idle-retry"
+                  @click.stop="emit('refresh-idle')"
+                >
+                  <span :class="connected ? 'bg-emerald-500' : 'bg-amber-500'" class="h-1.5 w-1.5 shrink-0 rounded-full" />
+                  <span class="truncate">{{ connected ? '已连接，可人工接管' : loadingStage }}</span>
+                </button>
               </div>
             </div>
             <div class="flex items-center gap-1.5">
@@ -1451,6 +1462,8 @@ const emit = defineEmits<{
   (event: 'ask-ai-crop', payload: { image: string; question: string }): void;
   /** 「保持活跃」：只刷新服务端空闲计时，不执行页面动作 */
   (event: 'keep-active'): void;
+  /** 拿不到空闲计时时，点副行重试一次 */
+  (event: 'refresh-idle'): void;
 }>();
 
 /**

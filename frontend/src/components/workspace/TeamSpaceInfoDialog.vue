@@ -10,7 +10,7 @@
 -->
 <template>
   <Teleport to="body">
-    <div v-if="open" class="fixed inset-0 z-[130] bg-slate-900/34" @click="emit('close')" />
+    <div v-if="open" class="fixed inset-0 z-[130] bg-slate-900/34" @click="requestClose" />
     <aside
       v-if="open"
       class="fixed right-0 top-0 z-[131] flex h-full w-[min(520px,94vw)] flex-col bg-white shadow-2xl dark:bg-gray-900"
@@ -32,7 +32,8 @@
           class="shrink-0 rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-200"
           title="关闭"
           aria-label="关闭"
-          @click="emit('close')"
+          :disabled="statusSubmitting"
+          @click="requestClose"
         >✕</button>
       </header>
 
@@ -73,7 +74,7 @@
               <div class="flex items-start justify-between gap-3 py-1">
                 <dt class="shrink-0 text-gray-400">所有者</dt>
                 <dd class="min-w-0 text-right text-gray-800 dark:text-gray-100">
-                  {{ overview.owner_user_name || `已删除账号 #${overview.owner_user_id}` }}
+                  {{ overview.owner_user_name || (!overview.owner_user_id ? '未指派（无主）' : `已删除账号 #${overview.owner_user_id}`) }}
                 </dd>
               </div>
               <div v-if="overview.description" class="flex items-start justify-between gap-3 py-1">
@@ -153,15 +154,24 @@
                       : 'border-gray-300 text-gray-500'"
                   >{{ row.permission === 'write' ? '可编辑' : '只读' }}</span>
                 </div>
-                <!-- 一条授权可能覆盖多个目录：逐条列出，用户才知道「他到底能看哪儿」 -->
+                <!-- 一条授权可能覆盖多个目录且权限各不相同：逐条列出目录与各自真实权限，
+                     避免汇总成最高权限后把只读目录误展示为可编辑 -->
                 <ul class="mt-1 space-y-0.5 pl-1">
                   <li
                     v-for="(scope, scopeIndex) in row.scopes"
                     :key="scopeIndex"
-                    class="truncate text-[10.5px] text-gray-400"
-                    :title="`${scope.rel_path || '空间根'}${scope.include_children ? '（含下级目录）' : ''}`"
+                    class="flex items-center justify-between gap-2 text-[10.5px] text-gray-400"
+                    :title="`${scope.rel_path || '空间根'}${scope.include_children ? '（含下级目录）' : ''} · ${scope.permission === 'write' ? '可编辑' : '只读'}`"
                   >
-                    · {{ scope.rel_path || '空间根' }}{{ scope.include_children ? '（含下级）' : '' }}
+                    <span class="min-w-0 truncate">
+                      · {{ scope.rel_path || '空间根' }}{{ scope.include_children ? '（含下级）' : '' }}
+                    </span>
+                    <span
+                      class="shrink-0 rounded-full border px-1.5 py-px text-[9px] font-normal"
+                      :class="scope.permission === 'write'
+                        ? 'border-primary/25 text-primary/80'
+                        : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
+                    >{{ scope.permission === 'write' ? '可编辑' : '只读' }}</span>
                   </li>
                 </ul>
               </li>
@@ -174,7 +184,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { fetchSpaceOverview, updateTeamSpace, type SpaceOverview } from '@/api/fsTeam'
 import { useConfirm } from '@/composables/useConfirm'
@@ -209,23 +219,55 @@ const error = ref('')
 /** 停用/启用失败的落地提示：留在面板里，别让用户以为已经生效。 */
 const actionError = ref('')
 const statusSubmitting = ref(false)
+let loadSeq = 0
 
 const load = async () => {
-  if (!props.spaceId) return
+  const seq = ++loadSeq
+  const targetSpaceId = props.spaceId
+  if (!props.open || !targetSpaceId) {
+    loading.value = false
+    return
+  }
   loading.value = true
   error.value = ''
   try {
-    overview.value = await fetchSpaceOverview(props.spaceId)
+    const result = await fetchSpaceOverview(targetSpaceId)
+    if (seq !== loadSeq) return
+    overview.value = result
   } catch (e) {
+    if (seq !== loadSeq) return
     console.error('Failed to load space overview:', e)
     error.value = '读取空间信息失败，请重试'
     overview.value = null
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
-const { confirm } = useConfirm()
+const { state: confirmState, confirm } = useConfirm()
+
+function requestClose(): void {
+  if (statusSubmitting.value) return
+  emit('close')
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!props.open || event.key !== 'Escape') return
+  if (confirmState.open) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if (statusSubmitting.value) return
+  requestClose()
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onKeydown, true)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown, true)
+  loadSeq += 1
+})
 
 /**
  * 停用 / 启用空间。
@@ -239,13 +281,15 @@ const { confirm } = useConfirm()
  */
 async function toggleStatus(): Promise<void> {
   const current = overview.value?.status
-  if (statusSubmitting.value || current === undefined || current === null) return
+  const targetSpaceId = props.spaceId
+  const targetSpaceName = props.spaceName
+  if (statusSubmitting.value || !targetSpaceId || current === undefined || current === null) return
   const next: 0 | 1 = current === 1 ? 0 : 1
   if (next === 0) {
     const confirmed = await confirm({
       title: '停用这个团队空间？',
       message:
-        `停用后「${props.spaceName}」对所有人立刻不可见（成员列不出、搜不到、直接拼路径 403）。\n`
+        `停用后「${targetSpaceName}」对所有人立刻不可见（成员列不出、搜不到、直接拼路径 403）。\n`
         + '资料会完整保留，重新启用后立即恢复。',
       confirmText: '停用空间',
       cancelText: '取消',
@@ -256,11 +300,15 @@ async function toggleStatus(): Promise<void> {
   statusSubmitting.value = true
   actionError.value = ''
   try {
-    await updateTeamSpace(props.spaceId, { status: next })
-    await load()
+    await updateTeamSpace(targetSpaceId, { status: next })
+    if (props.open && props.spaceId === targetSpaceId) {
+      await load()
+    }
     emit('changed')
   } catch (err: any) {
-    actionError.value = err?.response?.data?.detail || '状态切换失败，请稍后重试'
+    if (props.spaceId === targetSpaceId) {
+      actionError.value = err?.response?.data?.detail || '状态切换失败，请稍后重试'
+    }
   } finally {
     statusSubmitting.value = false
   }
@@ -273,6 +321,9 @@ watch(
       overview.value = null
       actionError.value = ''
       void load()
+    } else {
+      loadSeq += 1
+      loading.value = false
     }
   },
   { immediate: true },
@@ -320,7 +371,7 @@ const groupedGrants = computed(() => {
     target_id: number
     target_name?: string | null
     permission: 'read' | 'write'
-    scopes: { rel_path: string; include_children: boolean }[]
+    scopes: { rel_path: string; include_children: boolean; permission: 'read' | 'write' }[]
   }>()
   for (const grant of overview.value?.grants ?? []) {
     const key = `${grant.target_type}_${grant.target_id}`
@@ -331,13 +382,13 @@ const groupedGrants = computed(() => {
         target_id: grant.target_id,
         target_name: grant.target_name,
         permission: grant.permission,
-        scopes: [{ rel_path: grant.rel_path, include_children: grant.include_children }],
+        scopes: [{ rel_path: grant.rel_path, include_children: grant.include_children, permission: grant.permission }],
       })
       continue
     }
-    // 同一对象多目录授权时取最宽：面板回答的是「最高能做什么」
+    // 同一对象多目录授权时汇总徽标取最宽，但每条 scope 仍保留自身真实权限
     if (grant.permission === 'write') existing.permission = 'write'
-    existing.scopes.push({ rel_path: grant.rel_path, include_children: grant.include_children })
+    existing.scopes.push({ rel_path: grant.rel_path, include_children: grant.include_children, permission: grant.permission })
   }
   return [...groups.values()]
 })

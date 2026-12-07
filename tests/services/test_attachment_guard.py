@@ -116,3 +116,160 @@ def test_static_uploads_supports_nested_paths(tmp_path, monkeypatch):
     assert attachment_url_allowed("/static/uploads/avatars/12/a.png", None) is True
     assert attachment_url_allowed("/static/uploads/avatars/12/missing.png", None) is True
     assert attachment_url_allowed("/static/uploads/../x.png", None) is False
+
+
+def test_relative_paths_to_other_workspace_or_ungranted_team_are_rejected(tmp_path, monkeypatch):
+    """相对路径不再一律放行：指向他人工作区或未授权团队空间必须拒绝（Review C8）。"""
+    data_root = tmp_path / "data"
+    bob_file = data_root / "agent_workspaces" / "bob__2" / "secret.txt"
+    bob_file.parent.mkdir(parents=True)
+    bob_file.write_text("bob secret", encoding="utf-8")
+
+    alice_file = data_root / "agent_workspaces" / "alice__1" / "mine.txt"
+    alice_file.parent.mkdir(parents=True)
+    alice_file.write_text("alice ok", encoding="utf-8")
+
+    team_secret = data_root / "team" / "finance" / "salary.xlsx"
+    team_secret.parent.mkdir(parents=True)
+    team_secret.write_text("salary", encoding="utf-8")
+
+    monkeypatch.setattr("app.utils.fs_paths.get_data_base_dir", lambda: str(data_root))
+    monkeypatch.setattr("app.utils.fs_access.get_data_base_dir", lambda base=None: str(data_root))
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.default_workspace_root",
+        lambda: str(data_root / "agent_workspaces"),
+    )
+
+    alice = {"user_id": 1, "id": 1, "user_name": "alice", "role": "user", "fs_acl": {"spaces": {}}}
+    assert attachment_url_allowed("agent_workspaces/bob__2/secret.txt", alice) is False
+    assert attachment_url_allowed("data/agent_workspaces/bob__2/secret.txt", alice) is False
+    assert attachment_url_allowed("team/finance/salary.xlsx", alice) is False
+    assert attachment_url_allowed("data/team/finance/salary.xlsx", alice) is False
+    assert attachment_url_allowed("../etc/passwd", alice) is False
+    assert attachment_url_allowed("agent_workspaces/alice__1/mine.txt", alice) is True
+
+    alice_with_team = {
+        **alice,
+        "fs_acl": {
+            "spaces": {
+                "sp-fin": {"slug": "finance", "name": "财务", "owner": False, "prefixes": {"": "read"}}
+            }
+        },
+    }
+    assert attachment_url_allowed("team/finance/salary.xlsx", alice_with_team) is True
+    assert attachment_url_allowed(str(team_secret), alice_with_team) is True
+
+
+def test_sanitize_only_mutates_messages_with_removed_files():
+    """仅当本条消息确实剔除了附件时才覆盖 `msg['files']`（修复跨消息误用累计 removed）。"""
+    second_files = [{"type": "file", "url": "docs/ok.txt"}]
+    messages = [
+        {
+            "role": "user",
+            "content": "m1",
+            "files": [{"type": "local_file", "url": "/etc/passwd"}],
+        },
+        {
+            "role": "user",
+            "content": "m2",
+            "files": second_files,
+        },
+    ]
+    removed = sanitize_attachment_paths(messages, None, source="test")
+    assert removed == 1
+    assert messages[0]["files"] == []
+    assert messages[1]["files"] is second_files
+
+
+def test_executors_common_skips_skill_kb_and_enforces_user_acl(tmp_path, monkeypatch):
+    """`executors/common.py` 必须跳过 skill/knowledge_base，并对有 user_info 的本地路径校 ACL。"""
+    from app.services.ai.executors.common import (
+        _attachment_abs_path,
+        _resolve_image_local_path,
+        convert_history_to_messages,
+    )
+
+    data_root = tmp_path / "data"
+    bob_img = data_root / "agent_workspaces" / "bob__2" / "secret.png"
+    bob_img.parent.mkdir(parents=True)
+    bob_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    alice_img = data_root / "agent_workspaces" / "alice__1" / "mine.png"
+    alice_img.parent.mkdir(parents=True)
+    alice_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    team_trash = data_root / "team" / "finance" / ".TRASH" / "del.png"
+    team_trash.parent.mkdir(parents=True)
+    team_trash.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    monkeypatch.setattr("app.services.ai.executors.common.get_data_base_dir", lambda: str(data_root))
+    monkeypatch.setattr("app.utils.fs_paths.get_data_base_dir", lambda: str(data_root))
+    monkeypatch.setattr("app.utils.fs_access.get_data_base_dir", lambda base=None: str(data_root))
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.default_workspace_root",
+        lambda: str(data_root / "agent_workspaces"),
+    )
+
+    alice = {
+        "user_id": 1,
+        "id": 1,
+        "user_name": "alice",
+        "role": "user",
+        "fs_acl": {
+            "spaces": {
+                "sp-fin": {"slug": "finance", "name": "财务", "owner": True, "prefixes": {"": "write"}}
+            }
+        },
+    }
+
+    # skill / knowledge_base 即使伪造绝对路径也不得解析为本地附件或图片
+    assert _resolve_image_local_path({"type": "skill", "url": str(alice_img)}, user_info=alice) is None
+    assert _attachment_abs_path({"type": "skill", "url": str(bob_img)}, user_info=alice) == ""
+    assert _attachment_abs_path({"type": "knowledge_base", "url": str(bob_img)}, user_info=alice) == ""
+
+    # 他人工作区图片与团队 .TRASH 图片被拒，本人图片放行
+    assert _resolve_image_local_path({"type": "local_file", "url": str(bob_img)}, user_info=alice) is None
+    assert _attachment_abs_path({"type": "local_file", "url": str(bob_img)}, user_info=alice) == ""
+    assert _resolve_image_local_path({"type": "local_file", "url": str(team_trash)}, user_info=alice) is None
+    assert _resolve_image_local_path({"type": "local_file", "url": str(alice_img)}, user_info=alice) == str(
+        alice_img.resolve()
+    )
+
+    # convert_history_to_messages 向下传 user_info：不编码也不透传他人本地图片路径
+    msgs = convert_history_to_messages(
+        [
+            {
+                "role": "user",
+                "content": "看图",
+                "files": [{"type": "local_file", "url": str(bob_img), "ext": ".png"}],
+            }
+        ],
+        user_info=alice,
+    )
+    assert isinstance(msgs[0].content, str)
+    assert str(bob_img) not in msgs[0].content
+
+
+def test_chat_completions_hydrates_acl_before_sanitizing_attachments():
+    """契约校验：chat.py 必须在 sanitize_attachment_paths 之前水合 fs_acl，防合法团队附件被误杀。"""
+    from pathlib import Path
+
+    chat_src = (
+        Path(__file__).resolve().parents[2] / "app/api/v1/endpoints/chat.py"
+    ).read_text(encoding="utf-8")
+    hydrate_pos = chat_src.index("await hydrate_acl_snapshot(db, user_info)")
+    sanitize_pos = chat_src.index(
+        'sanitize_attachment_paths(history, user_info, source="chat_completions")'
+    )
+    assert hydrate_pos < sanitize_pos
+
+
+def test_context_step_sanitizes_server_history_attachments():
+    """契约校验：context_step 读取 server_history 后必须二次清洗附件路径（防撤权后历史外发）。"""
+    from pathlib import Path
+
+    ctx_src = (
+        Path(__file__).resolve().parents[2]
+        / "app/services/ai/pipeline/steps/context_step.py"
+    ).read_text(encoding="utf-8")
+    assert 'source="context_step_history"' in ctx_src

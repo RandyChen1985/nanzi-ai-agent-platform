@@ -9939,7 +9939,12 @@ def _python_grep_fallback(
     """Use the host Python runtime when native Grep cannot find ripgrep."""
     from agentscope.message import TextBlock, ToolResultState
     from agentscope.tool import ToolChunk
-    from app.utils.fs_access import is_runtime_path_allowed
+    from app.utils.fs_access import (
+        is_runtime_path_allowed,
+        is_team_fs_path,
+        is_team_path_allowed,
+    )
+    from app.utils.fs_versions import is_versions_path
 
     pattern = str(tool_input.get("pattern") or "").strip()
     if not pattern:
@@ -9985,19 +9990,31 @@ def _python_grep_fallback(
         else:
             candidates = []
             hide_dot_dirs = _hide_dot_dirs_for(base_path)
+
+            def _dir_allowed(child_real: str) -> bool:
+                if is_versions_path(child_real):
+                    return False
+                if is_team_fs_path(child_real):
+                    if any(
+                        part.casefold() == ".trash"
+                        for part in child_real.replace("\\", "/").split("/")
+                    ):
+                        return False
+                    return is_team_path_allowed(child_real, user_info)
+                return is_runtime_path_allowed(child_real, user_info)
+
             for root, dirs, files in os.walk(base_path, topdown=True):
-                # 逐目录校验再递归：只校验根路径的话，原生实现会整片遍历进去，
-                # 团队空间 / 他人工作区里的正文就会被顺手搜出来。
+                # 逐层判定是否在团队目录内：避免从非团队父目录走入团队空间时漏掉点目录/点文件隐藏
+                hide_dot_here = hide_dot_dirs or is_team_fs_path(root)
+                # 逐目录校验再递归：团队目录用「可进入」语义（is_team_path_allowed）允许子目录授权
+                # 成员穿过空间根/中间祖先目录到达授权子树；点目录（.versions/.trash）继续跳过；
+                # 文件级过滤仍走严格的 is_runtime_path_allowed，严防泄露祖先目录下的未授权文件。
                 dirs[:] = [
                     directory
                     for directory in dirs
-                    # 团队目标上的点目录（.versions / .trash）不递归：
-                    # 严格读口径对它们是放行的，光靠下一行拦不住。
-                    if not (hide_dot_dirs and directory.startswith("."))
+                    if not (hide_dot_here and directory.startswith("."))
                     and directory not in _PYTHON_GREP_EXCLUDED_DIRS
-                    and is_runtime_path_allowed(
-                        os.path.realpath(os.path.join(root, directory)), user_info
-                    )
+                    and _dir_allowed(os.path.realpath(os.path.join(root, directory)))
                 ]
                 candidates.extend(
                     os.path.join(root, filename)
@@ -10005,7 +10022,7 @@ def _python_grep_fallback(
                     # 团队目标上的点开头文件同样要跳：`.env`、`.git-credentials` 这类
                     # 正是「点开头天然不可见」口径要挡的东西。目录侧早就跳了，
                     # 文件侧一直漏着（review P2#10）。
-                    if not (hide_dot_dirs and filename.startswith("."))
+                    if not (hide_dot_here and filename.startswith("."))
                 )
     else:
         return ToolChunk(
@@ -10165,7 +10182,12 @@ def _python_glob_fallback(
     """
     from agentscope.message import TextBlock, ToolResultState
     from agentscope.tool import ToolChunk
-    from app.utils.fs_access import is_runtime_path_allowed
+    from app.utils.fs_access import (
+        is_runtime_path_allowed,
+        is_team_fs_path,
+        is_team_path_allowed,
+    )
+    from app.utils.fs_versions import is_versions_path
 
     pattern = str(tool_input.get("pattern") or "").strip()
     if not pattern:
@@ -10187,18 +10209,30 @@ def _python_glob_fallback(
 
     matches: list[str] = []
     hide_dot_dirs = _hide_dot_dirs_for(base_path)
+
+    def _dir_allowed(child_real: str) -> bool:
+        if is_versions_path(child_real):
+            return False
+        if is_team_fs_path(child_real):
+            if any(
+                part.casefold() == ".trash"
+                for part in child_real.replace("\\", "/").split("/")
+            ):
+                return False
+            return is_team_path_allowed(child_real, user_info)
+        return is_runtime_path_allowed(child_real, user_info)
+
     for root, dirs, files in os.walk(base_path, topdown=True):
+        hide_dot_here = hide_dot_dirs or is_team_fs_path(root)
         dirs[:] = [
             directory
             for directory in dirs
-            if not (hide_dot_dirs and directory.startswith("."))
+            if not (hide_dot_here and directory.startswith("."))
             and directory not in _PYTHON_GREP_EXCLUDED_DIRS
-            and is_runtime_path_allowed(
-                os.path.realpath(os.path.join(root, directory)), user_info
-            )
+            and _dir_allowed(os.path.realpath(os.path.join(root, directory)))
         ]
         for filename in files:
-            if hide_dot_dirs and filename.startswith("."):
+            if hide_dot_here and filename.startswith("."):
                 continue
             candidate = os.path.join(root, filename)
             if not is_runtime_path_allowed(os.path.realpath(candidate), user_info):
@@ -11216,14 +11250,21 @@ class _ScriptCredentialBashNativeTool:
         if not self._workdir:
             return
         try:
-            directory = os.path.join(self._workdir, DIR_NAME_FOR_HELPER)
-            os.makedirs(directory, mode=0o700, exist_ok=True)
-            with open(
-                os.path.join(directory, "last-error.txt"), "w", encoding="utf-8"
-            ) as handle:
-                handle.write(f"{self._timestamp()} {reason}\n")
-        except OSError as exc:  # noqa: BLE001 - 落盘失败只能记日志
-            logger.warning("[ScriptCredential] 写诊断文件失败: %s", exc)
+            from pathlib import Path
+
+            from app.utils.safe_workdir_io import (
+                UnsafeWorkdirPathError,
+                write_private_file,
+            )
+
+            write_private_file(
+                self._workdir,
+                Path(DIR_NAME_FOR_HELPER) / "last-error.txt",
+                f"{self._timestamp()} {reason}\n",
+                mode=0o600,
+            )
+        except (UnsafeWorkdirPathError, OSError) as exc:  # noqa: BLE001 - 落盘失败只记日志不崩
+            logger.debug("[ScriptCredential] 写诊断文件失败: %s", exc)
 
     @staticmethod
     def _timestamp() -> str:

@@ -176,3 +176,68 @@ def test_mode_is_honoured_for_container_written_dirs(tmp_path):
     finally:
         os.umask(previous_umask)
     assert private.stat().st_mode & 0o777 == 0o700
+
+
+def test_mode_0770_survives_strict_process_umask(tmp_path):
+    """即便进程 umask=0o022，新创建的 0o770 目录实际权限仍必须为 0o770（fchmod 显式落地）。"""
+    workdir = _make_workdir(tmp_path)
+    previous_umask = os.umask(0o022)
+    try:
+        created = assert_dir_within(workdir, ".pylibs", create=True, mode=0o770)
+    finally:
+        os.umask(previous_umask)
+    assert created.stat().st_mode & 0o777 == 0o770
+
+
+def test_write_private_file_rejects_fifo_without_blocking(tmp_path):
+    """容器内预先布置命名管道（FIFO）时，write_private_file 必须非阻塞拒绝而不是挂死。"""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("当前平台不支持 mkfifo")
+    workdir = _make_workdir(tmp_path)
+    secret_dir = workdir / ".nanzi"
+    secret_dir.mkdir()
+    fifo_path = secret_dir / "ticket"
+    os.mkfifo(str(fifo_path))
+
+    with pytest.raises(UnsafeWorkdirPathError):
+        write_private_file(workdir, fifo_path, "secret")
+
+
+def test_safe_unlink_file_deletes_regular_file_and_blocks_symlink_parent(tmp_path):
+    """safe_unlink_file 只在 fd 链校验通过时删除，绝不穿透软链父目录删外部文件。"""
+    from app.utils.safe_workdir_io import safe_unlink_file
+
+    workdir = _make_workdir(tmp_path)
+    normal = workdir / ".nanzi" / "a.txt"
+    write_private_file(workdir, normal, "hello")
+    assert safe_unlink_file(workdir, normal) is True
+    assert not normal.exists()
+    assert safe_unlink_file(workdir, normal) is False
+
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    victim = outside / "keep.txt"
+    victim.write_text("keep", encoding="utf-8")
+    os.symlink(str(outside), str(workdir / "escape"))
+
+    with pytest.raises(UnsafeWorkdirPathError):
+        safe_unlink_file(workdir, workdir / "escape" / "keep.txt")
+    assert victim.exists()
+
+
+def test_assert_dir_within_repairs_existing_dir_mode_and_unlink_rejects_dir(tmp_path):
+    """已有 0o700 目录传入 create=True, mode=0o770 应补齐组权限；safe_unlink_file 遇目录抛 UnsafeWorkdirPathError。"""
+    from app.utils.safe_workdir_io import safe_unlink_file
+
+    workdir = _make_workdir(tmp_path)
+    existing = workdir / ".script_tools"
+    existing.mkdir(mode=0o700)
+    os.chmod(str(existing), 0o700)
+
+    assert_dir_within(workdir, ".script_tools", create=True, mode=0o770)
+    assert (existing.stat().st_mode & 0o770) == 0o770
+
+    subdir = workdir / ".nanzi" / "fake_file_as_dir"
+    subdir.mkdir(parents=True)
+    with pytest.raises(UnsafeWorkdirPathError):
+        safe_unlink_file(workdir, subdir)

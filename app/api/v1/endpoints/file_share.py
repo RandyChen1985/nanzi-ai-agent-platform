@@ -150,10 +150,6 @@ def _preview_headers(meta: Dict[str, Any]) -> Dict[str, str]:
     file_name = meta.get("file_name") or "file"
     headers: Dict[str, str] = {
         **NOINDEX_HEADERS,
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
-        # 内容随文件更新而失效，禁止中间层缓存旧内容
-        "Cache-Control": "no-store",
         "Content-Disposition": (
             _inline_disposition(file_name)
             if kind in _INLINE_PREVIEW_KINDS
@@ -243,7 +239,6 @@ async def read_shared_text(
     留存正文（这条曾经漏掉，正文可以被代理/CDN 缓存后绕过「作废」）。
     """
     response.headers.update(NOINDEX_HEADERS)
-    response.headers["Cache-Control"] = "no-store"
     try:
         text, truncated, meta = await share_service.read_share_text(
             db,
@@ -310,10 +305,7 @@ async def download_shared_file(
     media_type = meta.get("mime_type") or "application/octet-stream"
     headers = {
         **NOINDEX_HEADERS,
-        "X-Content-Type-Options": "nosniff",
         "Content-Disposition": _content_disposition(meta.get("file_name") or "file"),
-        # 分享内容会随文件更新而失效，禁止中间层缓存旧内容
-        "Cache-Control": "no-store",
     }
     if is_head:
         return Response(

@@ -209,7 +209,12 @@ async def build_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | None)
         return {"spaces": {}}
 
     spaces = (
-        await db.execute(select(FsShareSpace).where(FsShareSpace.status == SPACE_STATUS_ENABLED))
+        await db.execute(
+            select(FsShareSpace).where(
+                FsShareSpace.status == SPACE_STATUS_ENABLED,
+                FsShareSpace.slug.not_like("%~d%"),
+            )
+        )
     ).scalars().all()
     if not spaces:
         return {"spaces": {}}
@@ -441,15 +446,31 @@ async def hydrate_acl_snapshot(db: AsyncSession, user_info: dict[str, Any] | Non
     """请求内用：已有就复用，没有就算一次并**原地写回** user_info。
 
     原地写回是关键——FastAPI 会把同一个 `user_info` dict 传给路由级依赖和端点，
-    `fs_access` 的同步判定读的就是这份 dict。
+    `fs_access` 的同步判定读的就是这份 dict。同步写入版本号与加载时间戳，
+    确保后续长会话中 `refresh_acl_snapshot_if_stale` 能够感知撤权而不误判为外部注入。
     """
     if user_info is None:
         return {"spaces": {}}
     existing = user_info.get("fs_acl")
     if isinstance(existing, dict) and "spaces" in existing:
         return existing
+    user_id = _user_id_of(user_info)
+    version = None
+    user_version = None
+    if user_id is not None:
+        try:
+            version = await current_acl_version()
+        except Exception:
+            version = None
+        try:
+            user_version = await current_user_acl_version(user_id)
+        except Exception:
+            user_version = None
     snapshot = await load_acl_snapshot(db, user_info)
     user_info["fs_acl"] = snapshot
+    user_info["_fs_acl_version"] = version
+    user_info["_fs_acl_user_version"] = user_version
+    user_info["_fs_acl_loaded_at"] = time.monotonic()
     return snapshot
 
 

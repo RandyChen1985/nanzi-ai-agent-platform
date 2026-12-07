@@ -198,8 +198,8 @@ def test_close_confirms_before_discarding_unsaved_changes():
 
     # 遮罩 / ✕ / 取消三处都走 requestClose
     assert text.count('@click="requestClose"') == 3
-    # Esc 关闭，并复用同一条确认路径
-    assert "document.addEventListener('keydown', onKeydown)" in text
+    # Esc 关闭（capture 阶段优先消费），并复用同一条确认路径
+    assert "document.addEventListener('keydown', onKeydown, true)" in text
     assert "event.key !== 'Escape'" in text
     assert "void requestClose()" in text
 
@@ -466,8 +466,9 @@ def test_owner_can_be_reassigned_by_admin_only():
     # 入口按后端下发的权限显隐，前端不自己判角色
     assert 'v-if="canAssignOwner"' in drawer
     assert 'updateTeamSpace(props.spaceId, { owner_user_id: candidate.id })' in drawer
-    # 复用授权候选接口（不新造一套选人器），且遵守后端 q>=2 的下限
-    assert "getGrantCandidates(props.spaceId, keyword)" in drawer
+    # 复用授权候选接口（不新造一套选人器），且遵守后端 q>=2 的下限（先局部冻结 spaceId 防竞态）
+    assert "const spaceId = props.spaceId" in drawer
+    assert "getGrantCandidates(spaceId, keyword)" in drawer
     assert "keyword.length < 2" in drawer
     # 指派成功后要让页面重拉列表：左栏名字与 can_manage 都会变
     assert "emit('owner-changed')" in drawer

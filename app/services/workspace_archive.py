@@ -330,6 +330,7 @@ def _member_target(
             ancestor = ""
             break
         ancestor = parent
+    real_ancestor = ""
     if ancestor:
         real_ancestor = os.path.realpath(ancestor)
         if real_ancestor != real_root and not real_ancestor.startswith(real_root + os.sep):
@@ -338,11 +339,17 @@ def _member_target(
             )
 
     if blocked_first_segments:
+        blocked = {name.casefold() for name in blocked_first_segments}
         relative = os.path.relpath(target, root)
         first_segment = "" if relative in ("", os.curdir) else relative.split(os.sep, 1)[0]
-        blocked = {name.casefold() for name in blocked_first_segments}
         if first_segment and first_segment.casefold() in blocked:
             return None
+        # 同时对解引用后的 real_ancestor 校验首段：防止目录内软链（如 alias -> .trash）绕过保留目录拦截
+        if real_ancestor and real_ancestor != real_root:
+            real_rel = os.path.relpath(real_ancestor, real_root)
+            real_first = "" if real_rel in ("", os.curdir) else real_rel.split(os.sep, 1)[0]
+            if real_first and real_first.casefold() in blocked:
+                return None
     return target
 
 
@@ -520,11 +527,20 @@ def _extract_tar(archive: str, state: _ExtractState) -> None:
     declared_bytes = 0
     seen_files = 0
     seen_dirs = 0
+    seen_total = 0
+    # 总成员迭代上限（含 symlink/FIFO 等跳过项）：防止恶意 .tar.gz 内塞数百万非文件 header 空转打满 CPU
+    max_total_members = max(state.max_entries * 4, 20000)
     with tarfile.open(archive, "r:*") as tf:
         while True:
             member = tf.next()
             if member is None:
                 break
+            seen_total += 1
+            if seen_total > max_total_members:
+                raise ArchiveExtractError(
+                    f"压缩包总成员数超过上限（{max_total_members} 个），已中止并回滚。",
+                    413,
+                )
             # 成员名先归一：GBK 打包的 tar 会带 surrogate 代理字符，见 _tar_member_filename
             member_name = _tar_member_filename(member.name)
             if member.isdir():

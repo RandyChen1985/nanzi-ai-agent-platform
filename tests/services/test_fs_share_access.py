@@ -120,3 +120,56 @@ async def test_cache_roundtrip_and_active_invalidate(db_session, monkeypatch):
 
 async def _async(value):
     return value
+
+
+async def test_hydrate_acl_snapshot_sets_version_metadata_for_stale_refresh(
+    db_session, monkeypatch
+):
+    """hydrate_acl_snapshot 必须写入版本号与时间戳，否则长会话 refresh_acl_snapshot_if_stale 会永久跳过。"""
+    from app.services.fs_share_access import (
+        hydrate_acl_snapshot,
+        refresh_acl_snapshot_if_stale,
+    )
+
+    await _seed_space(db_session, owner=99)
+    db_session.add(
+        FsShareGrant(
+            space_id="sp-1",
+            rel_path="",
+            target_type="user",
+            target_id=42,
+            permission="read",
+        )
+    )
+    await db_session.commit()
+
+    redis = FakeRedis()
+    monkeypatch.setattr("app.services.fs_share_access.get_redis", lambda: _async(redis))
+
+    user_info = {"id": 42, "role": "user"}
+    snap = await hydrate_acl_snapshot(db_session, user_info)
+    assert "sp-1" in snap["spaces"]
+    assert "_fs_acl_version" in user_info
+    assert "_fs_acl_user_version" in user_info
+    assert isinstance(user_info.get("_fs_acl_loaded_at"), float)
+
+    # 模拟撤权（版本号递增）后调用 refresh_acl_snapshot_if_stale：必须触发重拉而非当成外部注入跳过
+    primed: list[bool] = []
+
+    async def _fake_prime(u):
+        primed.append(True)
+        u["fs_acl"] = {"spaces": {}}
+        return u["fs_acl"]
+
+    monkeypatch.setattr("app.services.fs_share_access.prime_acl_snapshot", _fake_prime)
+    await invalidate_acl_snapshot([42])
+    refreshed = await refresh_acl_snapshot_if_stale(user_info)
+    assert primed == [True]
+    assert refreshed == {"spaces": {}}
+
+
+async def test_build_acl_snapshot_ignores_enabled_tombstone_space(db_session):
+    """即使并发制造了 status=1 且 slug 含 `~d` 的墓碑行，build_acl_snapshot 也必须兜底忽略。"""
+    await _seed_space(db_session, space_id="sp-1", slug="finance~d1730000000abcdef", owner=99)
+    snapshot = await build_acl_snapshot(db_session, {"id": 99, "role": "user"})
+    assert "sp-1" not in snapshot["spaces"]
