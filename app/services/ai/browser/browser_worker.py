@@ -324,6 +324,53 @@ STEALTH_INIT_SCRIPT = """
         });
     } catch (_) {}
 
+    // UA-CH（navigator.userAgentData）：context 覆盖了 user_agent，Chromium 于是把
+    // brands 报成空数组 —— 真实 Chrome 永远不会是空数组，这个空值本身就是明显的
+    // 自动化指纹（比 webdriver 更容易被判）。按 UA 里的实际版本补齐一套自洽的品牌表，
+    // 并给 getHighEntropyValues 一个可信实现（真实页面确实会调它做协商）。
+    try {
+        const ua = String((navigator && navigator.userAgent) || '');
+        const major = (ua.match(/Chrome\/(\d+)/) || [])[1] || '126';
+        const mobile = /Android|Mobile/.test(ua);
+        const platform = /Macintosh|Mac OS X/.test(ua) ? 'macOS'
+            : /Windows/.test(ua) ? 'Windows'
+            : /Android/.test(ua) ? 'Android' : 'Linux';
+        const brands = [
+            { brand: 'Not_A Brand', version: '24' },
+            { brand: 'Chromium', version: major },
+            { brand: 'Google Chrome', version: major },
+        ];
+        const highEntropy = {
+            architecture: 'x86',
+            bitness: '64',
+            model: '',
+            platformVersion: platform === 'macOS' ? '14.0.0' : '10.0.0',
+            uaFullVersion: major + '.0.0.0',
+            fullVersionList: brands,
+            wow64: false,
+        };
+        const uaData = {
+            brands: brands,
+            mobile: mobile,
+            platform: platform,
+            getHighEntropyValues: (hints) => {
+                const wanted = Array.isArray(hints) ? hints : [];
+                const result = {};
+                wanted.forEach((key) => {
+                    if (Object.prototype.hasOwnProperty.call(highEntropy, key)) {
+                        result[key] = highEntropy[key];
+                    }
+                });
+                return Promise.resolve(result);
+            },
+            toJSON: () => ({ brands: brands, mobile: mobile, platform: platform }),
+        };
+        Object.defineProperty(navigator, 'userAgentData', {
+            get: () => uaData,
+            configurable: true,
+        });
+    } catch (_) {}
+
     try {
         const originalQuery = window.navigator?.permissions?.query;
         if (typeof originalQuery === 'function') {

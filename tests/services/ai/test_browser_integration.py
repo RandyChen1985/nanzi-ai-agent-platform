@@ -23,6 +23,8 @@ Playwright Chromium 上跑通完整链路：
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 pytest.importorskip("playwright")
@@ -156,6 +158,11 @@ async def test_real_browser_stealth_fingerprint(real_worker):
             ? window.chrome.app.isInstalled : null,
           languages: navigator.languages,
           uaDataBrands: navigator.userAgentData ? navigator.userAgentData.brands.length : 0,
+          uaBrands: navigator.userAgentData ? navigator.userAgentData.brands : [],
+          uaPlatform: navigator.userAgentData ? navigator.userAgentData.platform : '',
+          uaHasHighEntropy: navigator.userAgentData
+            ? typeof navigator.userAgentData.getHighEntropyValues === 'function' : false,
+          uaString: navigator.userAgent,
         })"""
     )
 
@@ -167,6 +174,20 @@ async def test_real_browser_stealth_fingerprint(real_worker):
     assert result["appIsInstalled"] is False, "chrome.app.isInstalled 应为 false"
     assert "zh-CN" in result["languages"], "languages 应含 zh-CN"
     assert result["uaDataBrands"] > 0, "userAgentData.brands 应为非空"
+    # 覆盖 user_agent 时 Chromium 会把 brands 报成空数组（真实 Chrome 永远非空），
+    # 空数组本身就是自动化指纹 —— STEALTH 脚本必须补齐一套与 UA 自洽的品牌表。
+    brand_names = {item["brand"] for item in result["uaBrands"]}
+    assert {"Chromium", "Google Chrome"} <= brand_names, f"品牌表不完整：{brand_names}"
+    ua_major = re.search(r"Chrome/(\d+)", result["uaString"])
+    assert ua_major, f"UA 里应带 Chrome 版本：{result['uaString']!r}"
+    brand_major = next(
+        item["version"] for item in result["uaBrands"] if item["brand"] == "Chromium"
+    )
+    assert brand_major == ua_major.group(1), (
+        f"品牌版本必须与 UA 主版本一致（{brand_major} vs {ua_major.group(1)}）"
+    )
+    assert result["uaPlatform"] == "macOS", "平台应与 macOS UA 自洽"
+    assert result["uaHasHighEntropy"] is True, "现实页面会调 getHighEntropyValues，必须可调用"
 
     # STEALTH 脚本里的 CDP 标记清理：这些是会被 bot 检测到的全局函数名。
     markers = await page.evaluate(
