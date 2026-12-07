@@ -371,16 +371,7 @@ STEALTH_INIT_SCRIPT = """
         });
     } catch (_) {}
 
-    try {
-        const originalQuery = window.navigator?.permissions?.query;
-        if (typeof originalQuery === 'function') {
-            window.navigator.permissions.query = (parameters) => (
-                parameters && parameters.name === 'notifications'
-                    ? Promise.resolve({ state: Notification.permission })
-                    : originalQuery(parameters)
-            );
-        }
-    } catch (_) {}
+    // 2) 清理历史上被后文完整覆盖的冗余 permissions.query 覆写（统一在下方 C1 节维护）。
 
     // —— 硬件与平台指纹兜底，与 macOS Chrome 默认值保持一致 ——
     try {
@@ -529,6 +520,69 @@ STEALTH_INIT_SCRIPT = """
         });
     } catch (_) {}
 })();
+"""
+
+
+DETECT_CAPTCHA_JS = r"""
+() => {
+  const isVisible = (node) => {
+    if (!node || typeof node.getBoundingClientRect !== 'function') return false;
+    const rect = node.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    if (typeof window.getComputedStyle === 'function') {
+      let current = node;
+      while (current && current.nodeType === 1) {
+        const style = window.getComputedStyle(current);
+        if (style) {
+          if (style.display === 'none' || style.visibility === 'hidden') return false;
+          const opacity = Number.parseFloat(style.opacity);
+          if (!Number.isNaN(opacity) && opacity <= 0) return false;
+        }
+        current = current.parentElement;
+      }
+    }
+    return true;
+  };
+
+  const bodyText = (document.body?.innerText || '').toLowerCase();
+  const compactText = bodyText.replace(/\s+/g, '');
+  // 只有真正展开的验证挑战才出现的强交互文案；
+  // “点击按钮进行验证”这类触发按钮文案，以及普通登录表单里的“获取验证码/短信验证码”不在此列。
+  const challengeTextMarkers = [
+    '人机验证', '滑块验证',
+    '拖动滑块', '按住滑块', '向右滑动', '请依次点击', '滑动验证',
+    '拖动下方滑块', '完成拼图', 'verify-human'
+  ];
+  const hasExplicitChallengeText = challengeTextMarkers.some((marker) => bodyText.includes(marker));
+  // 独立安全验证拦截页通常文本极短；长表单或说明页偶然出现“安全验证”不应误报。
+  const hasShortInterstitialText =
+    compactText.length > 0
+    && compactText.length <= 200
+    && (bodyText.includes('安全验证') || bodyText.includes('security verification'));
+  const hasChallengeText = hasExplicitChallengeText || hasShortInterstitialText;
+
+  // 挑战容器：必须是“当前可见”且已展开的挑战本体。
+  // 1) 极验初始的“点击按钮进行验证”触发按钮同样带 geetest_ 前缀（geetest_btn / geetest_holder），
+  //    必须排除，否则挑战出现前页面就被判为验证码，AI 会被冻结到连这个触发按钮都点不了；
+  // 2) 站点在验证通过后常仅将弹窗置为 display:none / opacity:0 而不移除 DOM，
+  //    必须结合 isVisible 过滤隐藏残留，避免验证通过后仍卡在 captcha 状态。
+  const challengeNodePattern = /captcha|geetest_(?:panel|popup|window|slider|widget|wrap|mask|cover|box_)|nc_1|slider-verify|verify-slider|verify-move-block|slider-btn|slide-verify/;
+  const hasChallengeNode = Array.from(document.querySelectorAll('[id], [class]')).some((node) => {
+    const value = `${node.id || ''} ${typeof node.className === 'string' ? node.className : ''}`.toLowerCase();
+    return challengeNodePattern.test(value) && isVisible(node);
+  });
+  const hasChallengeFrame = Array.from(document.querySelectorAll('iframe')).some((frame) => (
+    /captcha|geetest|nc_1|slider-verify|verify-slider/.test((frame.getAttribute('src') || '').toLowerCase())
+    && isVisible(frame)
+  ));
+  const matched = hasChallengeText || hasChallengeNode || hasChallengeFrame;
+  return {
+    matched: matched,
+    reason: hasChallengeText
+      ? '页面要求人工完成安全验证'
+      : (hasChallengeNode || hasChallengeFrame ? '页面出现验证码控件' : null)
+  };
+}
 """
 
 
@@ -1046,52 +1100,54 @@ class BrowserWorker:
                 continue
         return False
 
-    async def _detect_captcha(self, page: Any) -> tuple[bool, str | None]:
-        evaluate = getattr(page, "evaluate", None)
+    async def _detect_captcha_in_frame(self, frame: Any) -> tuple[bool, str | None]:
+        evaluate = getattr(frame, "evaluate", None)
         if not callable(evaluate):
             return False, None
         try:
-            result = await _maybe_await(
-                evaluate(
-                    """
-                    () => {
-                      const bodyText = (document.body?.innerText || '').toLowerCase();
-                      // 只有真正展开的验证挑战才出现的文案；
-                      // “点击按钮进行验证”这类触发按钮文案不在此列。
-                      const challengeTextMarkers = [
-                        '验证码', '安全验证', '人机验证', '滑块验证',
-                        '拖动滑块', '按住滑块', '向右滑动', '请依次点击', '滑动验证',
-                        'captcha', 'verify-human'
-                      ];
-                      const hasChallengeText = challengeTextMarkers.some((marker) => bodyText.includes(marker));
-                      // 挑战容器：必须是已展开的挑战本体。极验初始的“点击按钮进行验证”
-                      // 按钮同样带 geetest_ 前缀（geetest_btn / geetest_holder），
-                      // 必须排除，否则挑战出现前页面就被判为验证码，AI 会被冻结到
-                      // 连这个触发按钮都点不了。
-                      const challengeNodePattern = /captcha|geetest_(?:panel|popup|window|slider|widget|wrap|mask|cover|box_)|nc_1|slider-verify|verify-slider|verify-move-block|slider-btn|slide-verify/;
-                      const hasChallengeNode = Array.from(document.querySelectorAll('[id], [class]')).some((node) => {
-                        const value = `${node.id || ''} ${typeof node.className === 'string' ? node.className : ''}`.toLowerCase();
-                        return challengeNodePattern.test(value);
-                      });
-                      const hasChallengeFrame = Array.from(document.querySelectorAll('iframe')).some((frame) =>
-                        /captcha|geetest|nc_1|slider-verify|verify-slider/.test((frame.getAttribute('src') || '').toLowerCase())
-                      );
-                      const matched = hasChallengeText || hasChallengeNode || hasChallengeFrame;
-                      return {
-                        matched: matched,
-                        reason: hasChallengeText
-                          ? '页面要求人工完成安全验证'
-                          : (hasChallengeNode || hasChallengeFrame ? '页面出现验证码控件' : null)
-                      };
-                    }
-                    """
-                )
-            )
+            result = await _maybe_await(evaluate(DETECT_CAPTCHA_JS))
             if not isinstance(result, dict) or not result.get("matched"):
                 return False, None
             return True, str(result.get("reason") or "页面要求人工完成安全验证")
         except Exception:
             return False, None
+
+    async def _is_frame_visible(self, frame: Any) -> bool:
+        frame_element_fn = getattr(frame, "frame_element", None)
+        if not callable(frame_element_fn):
+            return True
+        try:
+            element = await _maybe_await(frame_element_fn())
+            if element is None:
+                return False
+            is_visible_fn = getattr(element, "is_visible", None)
+            if callable(is_visible_fn) and not await _maybe_await(is_visible_fn()):
+                return False
+            bbox_fn = getattr(element, "bounding_box", None)
+            if callable(bbox_fn):
+                box = await _maybe_await(bbox_fn())
+                if not box or box.get("width", 0) <= 0 or box.get("height", 0) <= 0:
+                    return False
+            return True
+        except Exception:
+            return False
+
+    async def _detect_captcha(self, page: Any) -> tuple[bool, str | None]:
+        matched, reason = await self._detect_captcha_in_frame(page)
+        if matched:
+            return True, reason
+        # 补齐企业内网/SSO 等通过通用域名 iframe 嵌入的可见验证弹窗检测；
+        # 跳过隐藏或跨域不可访问的子帧，避免误报与阻塞。
+        frames = list(getattr(page, "frames", []) or [])
+        for frame_index, frame in enumerate(frames):
+            if frame_index == 0 or frame is page:
+                continue
+            if not await self._is_frame_visible(frame):
+                continue
+            sub_matched, sub_reason = await self._detect_captcha_in_frame(frame)
+            if sub_matched:
+                return True, sub_reason
+        return False, None
 
     async def _network_idle_or_timeout(self, page: Any, window: float) -> bool:
         """在 window 秒内等待网络接近空闲，返回是否空闲。
@@ -1780,11 +1836,19 @@ class BrowserWorker:
 
         points = self._slider_trajectory(sx, sy, travel)
         await _maybe_await(handle.page.mouse.move(sx, sy))
-        await _maybe_await(handle.page.mouse.down())
-        for x, y, delay in points:
-            await _maybe_await(handle.page.mouse.move(x, y))
-            await asyncio.sleep(delay)
-        await _maybe_await(handle.page.mouse.up())
+        mouse_pressed = False
+        try:
+            await _maybe_await(handle.page.mouse.down())
+            mouse_pressed = True
+            for x, y, delay in points:
+                await _maybe_await(handle.page.mouse.move(x, y))
+                await asyncio.sleep(delay)
+        finally:
+            if mouse_pressed:
+                try:
+                    await _maybe_await(handle.page.mouse.up())
+                except Exception:
+                    pass
 
         info = await self._page_info(handle.page)
         self._snapshots.pop(session_id, None)
@@ -2271,6 +2335,20 @@ class BrowserWorker:
             },
         )
 
+    async def release_manual_mouse(self, session_id: str) -> None:
+        """断线兜底：人工拖拽途中连接断开时释放远端页面的鼠标按键，避免残留按下态。"""
+        handle = self._handles.get(session_id)
+        if handle is None:
+            return
+        mouse = getattr(handle.page, "mouse", None)
+        up = getattr(mouse, "up", None)
+        if not callable(up):
+            return
+        try:
+            await _maybe_await(up())
+        except Exception:
+            pass
+
     async def manual_input(self, session_id: str, *, event: str, payload: dict[str, Any]) -> BrowserPageInfo:
         """转发面板的人工接管输入；不接受任意 JS，只转发有限的浏览器输入事件。"""
         handle = self._handle(session_id)
@@ -2328,10 +2406,14 @@ class BrowserWorker:
             y = float(payload.get("y", 0))
             await _maybe_await(handle.page.mouse.move(x, y))
             await _maybe_await(handle.page.mouse.down())
+            self._snapshots.pop(session_id, None)
+            return BrowserPageInfo(url=str(getattr(handle.page, "url", "") or ""), title="", focused_input=False)
         elif event == "mouse_move":
             x = float(payload.get("x", 0))
             y = float(payload.get("y", 0))
             await _maybe_await(handle.page.mouse.move(x, y))
+            # 高频拖拽帧（~60Hz）不做 page.title() 的 CDP 往返，留给 mouse_up 统一同步
+            return BrowserPageInfo(url=str(getattr(handle.page, "url", "") or ""), title="", focused_input=False)
         elif event == "mouse_up":
             x = float(payload.get("x", 0))
             y = float(payload.get("y", 0))

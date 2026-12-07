@@ -684,3 +684,16 @@ def test_browser_panel_uses_active_burst_interval_after_ai_actions():
     assert source.count("clearTimeout(activeBurstTimer);") >= 2, (
         "stopPolling 路径与 closeSocket/卸载路径都应清理活跃窗口定时器"
     )
+
+
+def test_browser_panel_stops_probe_and_resumes_polling_after_captcha_resolves():
+    """人工通过验证码收到正常帧后，必须停止验证码追帧探针、恢复自动刷新并给出明确提示。"""
+    source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
+
+    clear_block = source.split("const clearResolvedCaptchaState = () => {", 1)[1].split("\n};", 1)[0]
+    assert "stopCaptchaResultProbe();" in clear_block, "验证已通过后必须立即停止多余的追帧探针"
+
+    snapshot_resolve_block = source.split("} else if (captchaDetected.value || isCaptchaAction.value) {", 1)[1][:420]
+    assert "clearResolvedCaptchaState();" in snapshot_resolve_block
+    assert "startPolling();" in snapshot_resolve_block, "验证码通过后必须恢复自动刷新轮询"
+    assert "验证已通过" in snapshot_resolve_block, "人工通过验证后应提示可继续操作或交还 AI"

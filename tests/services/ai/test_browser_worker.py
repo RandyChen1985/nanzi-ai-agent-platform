@@ -1917,3 +1917,307 @@ async def test_viewer_frame_falls_back_to_jpeg_when_webp_is_unsupported(tmp_path
     assert frame.screenshot_ref.endswith(".jpeg")
     assert not list(tmp_path.glob("bs-fallback_*.webp")), "降级后不得残留空 WebP 文件"
     assert Path(frame.screenshot_ref).is_file()
+
+
+def test_detect_captcha_js_filters_hidden_nodes_and_generic_form_copy():
+    """真跑 DETECT_CAPTCHA_JS：验证隐藏残留节点与普通表单文案不会误报，可见挑战能准确命中。"""
+    import json
+    import shutil
+    import subprocess
+    from app.services.ai.browser.browser_worker import DETECT_CAPTCHA_JS
+
+    node_bin = shutil.which("node")
+    assert node_bin, "需要 node 环境执行前端 JS 探针测试"
+
+    harness = r"""
+const fn = eval('(' + process.env.DETECT_CAPTCHA_JS + ')');
+const cases = JSON.parse(process.env.CASES_JSON);
+
+function makeNode(spec) {
+  const parent = spec.parent ? makeNode(spec.parent) : null;
+  return {
+    nodeType: 1,
+    id: spec.id || '',
+    className: spec.className || '',
+    parentElement: parent,
+    _style: Object.assign({ display: 'block', visibility: 'visible', opacity: '1' }, spec.style || {}),
+    _rect: Object.assign({ width: 0, height: 0 }, spec.rect || {}),
+    _attrs: spec.attrs || {},
+    getBoundingClientRect() { return this._rect; },
+    getAttribute(name) { return this._attrs[name] || ''; },
+  };
+}
+
+const results = cases.map((c) => {
+  const nodes = (c.nodes || []).map(makeNode);
+  const iframes = (c.iframes || []).map(makeNode);
+  global.window = {
+    getComputedStyle(el) { return el._style; },
+  };
+  global.document = {
+    body: { innerText: c.bodyText || '' },
+    querySelectorAll(selector) {
+      if (selector === 'iframe') return iframes;
+      return nodes;
+    },
+  };
+  return { name: c.name, result: fn() };
+});
+console.log(JSON.stringify(results));
+"""
+    cases = [
+        {
+            "name": "ordinary_sms_login_form",
+            "bodyText": "欢迎登录系统 手机号 请输入短信验证码 获取验证码 登录 captcha 帮助",
+            "nodes": [],
+            "iframes": [],
+            "expected": False,
+        },
+        {
+            "name": "hidden_geetest_panel_after_pass",
+            "bodyText": "仪表盘 业务概览 今日数据",
+            "nodes": [
+                {
+                    "className": "geetest_panel",
+                    "style": {"display": "none"},
+                    "rect": {"width": 300, "height": 200},
+                }
+            ],
+            "iframes": [],
+            "expected": False,
+        },
+        {
+            "name": "opacity_zero_ancestor_hides_popup",
+            "bodyText": "仪表盘",
+            "nodes": [
+                {
+                    "className": "geetest_popup",
+                    "rect": {"width": 280, "height": 180},
+                    "parent": {"style": {"opacity": "0"}, "rect": {"width": 280, "height": 180}},
+                }
+            ],
+            "iframes": [],
+            "expected": False,
+        },
+        {
+            "name": "zero_size_preloaded_captcha_iframe",
+            "bodyText": "首页",
+            "nodes": [],
+            "iframes": [
+                {
+                    "attrs": {"src": "https://static.geetest.com/captcha.html"},
+                    "rect": {"width": 0, "height": 0},
+                }
+            ],
+            "expected": False,
+        },
+        {
+            "name": "long_doc_mentioning_security_verify",
+            "bodyText": ("这是一篇较长的产品使用手册说明文档，详细介绍账号安全验证流程与配置项。" * 10),
+            "nodes": [],
+            "iframes": [],
+            "expected": False,
+        },
+        {
+            "name": "geetest_trigger_button_not_expanded",
+            "bodyText": "请点击按钮进行验证",
+            "nodes": [
+                {
+                    "className": "geetest_btn geetest_holder",
+                    "rect": {"width": 260, "height": 44},
+                }
+            ],
+            "iframes": [],
+            "expected": False,
+        },
+        {
+            "name": "visible_geetest_panel",
+            "bodyText": "请完成验证",
+            "nodes": [
+                {
+                    "className": "geetest_panel",
+                    "rect": {"width": 300, "height": 240},
+                }
+            ],
+            "iframes": [],
+            "expected": True,
+        },
+        {
+            "name": "visible_captcha_iframe",
+            "bodyText": "登录",
+            "nodes": [],
+            "iframes": [
+                {
+                    "attrs": {"src": "https://t.captcha.qq.com/cap_union"},
+                    "rect": {"width": 320, "height": 260},
+                }
+            ],
+            "expected": True,
+        },
+        {
+            "name": "explicit_slider_prompt_text",
+            "bodyText": "请拖动滑块完成拼图",
+            "nodes": [],
+            "iframes": [],
+            "expected": True,
+        },
+        {
+            "name": "short_security_interstitial_page",
+            "bodyText": "百度安全验证 请完成安全验证后继续访问",
+            "nodes": [],
+            "iframes": [],
+            "expected": True,
+        },
+    ]
+
+    completed = subprocess.run(
+        [node_bin, "-e", harness],
+        env={
+            "DETECT_CAPTCHA_JS": DETECT_CAPTCHA_JS,
+            "CASES_JSON": json.dumps(cases, ensure_ascii=False),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    outputs = {item["name"]: item["result"] for item in json.loads(completed.stdout)}
+    for case in cases:
+        got = outputs[case["name"]]["matched"]
+        assert got is case["expected"], f"场景 {case['name']} 预期 {case['expected']}，实际 {outputs[case['name']]}"
+
+
+def test_stealth_init_script_defines_permissions_query_only_once():
+    """初始化脚本中 permissions.query 不应存在前后重复覆写的死代码。"""
+    from app.services.ai.browser.browser_worker import STEALTH_INIT_SCRIPT
+
+    assert STEALTH_INIT_SCRIPT.count("navigator.permissions.query =") == 1
+
+
+@pytest.mark.asyncio
+async def test_detect_captcha_checks_visible_child_iframe_and_skips_hidden_iframe():
+    """主帧未命中时，应检测可见子帧内的验证码挑战，并跳过隐藏或零尺寸子帧。"""
+    from types import SimpleNamespace
+
+    worker = BrowserWorker(
+        playwright_factory=lambda: FakePlaywright(),
+        url_validator=lambda url: url,
+        screenshot_dir=None,
+    )
+
+    class ChildFrame:
+        def __init__(self, *, visible: bool, box: dict | None, result: dict):
+            self._visible = visible
+            self._box = box
+            self._result = result
+            self.evaluated = False
+
+        async def frame_element(self):
+            return SimpleNamespace(
+                is_visible=AsyncMock(return_value=self._visible),
+                bounding_box=AsyncMock(return_value=self._box),
+            )
+
+        async def evaluate(self, _script):
+            self.evaluated = True
+            return self._result
+
+    hidden_frame = ChildFrame(
+        visible=False,
+        box={"x": 0, "y": 0, "width": 0, "height": 0},
+        result={"matched": True, "reason": "隐藏 iframe 不应命中"},
+    )
+    visible_frame = ChildFrame(
+        visible=True,
+        box={"x": 200, "y": 150, "width": 320, "height": 260},
+        result={"matched": True, "reason": "页面出现验证码控件"},
+    )
+
+    main_page = SimpleNamespace(
+        evaluate=AsyncMock(return_value={"matched": False, "reason": None}),
+        frames=[None, hidden_frame, visible_frame],
+    )
+    main_page.frames[0] = main_page
+
+    matched, reason = await worker._detect_captcha(main_page)
+    assert matched is True
+    assert reason == "页面出现验证码控件"
+    assert hidden_frame.evaluated is False, "不可见子帧必须跳过，避免误报"
+    assert visible_frame.evaluated is True
+
+    # 只有隐藏子帧时不应误报
+    main_page_hidden_only = SimpleNamespace(
+        evaluate=AsyncMock(return_value={"matched": False, "reason": None}),
+        frames=[None, hidden_frame],
+    )
+    main_page_hidden_only.frames[0] = main_page_hidden_only
+    matched_hidden, _ = await worker._detect_captcha(main_page_hidden_only)
+    assert matched_hidden is False
+
+
+@pytest.mark.asyncio
+async def test_worker_release_manual_mouse_calls_mouse_up_safely(tmp_path):
+    fake_playwright = FakePlaywright()
+    worker = await _open_worker_with_session(tmp_path, fake_playwright, "bs-mouse")
+    page = worker._handles["bs-mouse"].page
+    page.mouse.up = AsyncMock()
+
+    await worker.release_manual_mouse("bs-mouse")
+    page.mouse.up.assert_awaited_once()
+
+    # 不存在的会话静默返回不抛错
+    await worker.release_manual_mouse("bs-not-found")
+
+
+@pytest.mark.asyncio
+async def test_manual_mouse_move_skips_page_title_ipc(tmp_path):
+    """高频 mouse_move/mouse_down 不应每帧触发 page.title() 跨进程往返，留给 mouse_up 统一查询。"""
+    fake_playwright = FakePlaywright()
+    worker = await _open_worker_with_session(tmp_path, fake_playwright, "bs-fast-drag")
+    page = worker._handles["bs-fast-drag"].page
+    page.title = AsyncMock(return_value="Title")
+
+    await worker.manual_input("bs-fast-drag", event="mouse_down", payload={"x": 100, "y": 200})
+    await worker.manual_input("bs-fast-drag", event="mouse_move", payload={"x": 150, "y": 200})
+    await worker.manual_input("bs-fast-drag", event="mouse_move", payload={"x": 200, "y": 200})
+    assert page.title.await_count == 0, "mouse_down/mouse_move 不应调用 page.title()"
+
+    info = await worker.manual_input("bs-fast-drag", event="mouse_up", payload={"x": 220, "y": 200})
+    assert page.title.await_count == 1
+    assert info.title == "Title"
+
+
+@pytest.mark.asyncio
+async def test_worker_slider_drag_releases_mouse_on_move_error(tmp_path):
+    """BrowserWorker.slider_drag 中途异常时也必须通过 finally 释放 mouse.up()。"""
+    fake_playwright = FakePlaywright()
+    worker = await _open_worker_with_session(tmp_path, fake_playwright, "bs-slider-err")
+    page = worker._handles["bs-slider-err"].page
+    snapshot = await worker.snapshot("bs-slider-err")
+    worker._snapshots["bs-slider-err"][snapshot.snapshot_id] = {
+        "handle": {"role": "button", "name": "滑块", "value": "", "_role_source": "native"},
+    }
+    page.locator_value.bounding_box = AsyncMock(
+        return_value={"x": 10, "y": 20, "width": 40, "height": 40}
+    )
+
+    calls = {"n": 0}
+
+    async def flaky_move(x, y):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("drag failed mid-way")
+
+    page.mouse.move = AsyncMock(side_effect=flaky_move)
+    page.mouse.down = AsyncMock()
+    page.mouse.up = AsyncMock()
+
+    with pytest.raises(RuntimeError, match="drag failed mid-way"):
+        await worker.slider_drag(
+            "bs-slider-err",
+            source_ref="handle",
+            snapshot=snapshot,
+            distance_px=120,
+        )
+
+    page.mouse.down.assert_awaited_once()
+    page.mouse.up.assert_awaited_once()
