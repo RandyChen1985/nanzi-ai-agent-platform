@@ -96,12 +96,6 @@
     color: var(--ink);
     background: #e8eefc;
   }
-  nav.toc .who {
-    display: block;
-    margin: 1px 0 0;
-    color: var(--muted);
-    font-size: 12px;
-  }
   table {
     width: 100%;
     margin: 8px 0 16px;
@@ -161,7 +155,6 @@
       </li>
       <li>
         <a href="#s2">OA 接口与权限配置</a>
-        <span class="who">OA 管理员</span>
       </li>
       <li>
         <a href="#s3">系统集成与联动机制</a>
@@ -173,12 +166,10 @@
       </li>
       <li>
         <a href="#s4">基础设施与部署规范</a>
-        <span class="who">平台运维</span>
         <ol>
           <li><a href="#s4-hw">4.1 服务器资源与网络规划</a></li>
           <li>
             <a href="#s4-llm">4.2 大模型服务配置</a>
-            <span class="who">模型提供方</span>
           </li>
           <li><a href="#s4-1">4.3 Mozi 应用运行环境</a></li>
           <li><a href="#s4-2">4.4 智能审批中心</a></li>
@@ -267,12 +258,6 @@
     </tbody>
   </table>
   <p>涉及待办查询、流程提交及流程退回的操作人标识，必须使用 OA 员工 ID（用户编号），不得使用员工工号。该用户还须具备对应流程及当前节点的实际处理权限。接口调用权限与业务流程权限均由 OA 侧既有权限体系控制。本次集成不修改 OA 流程表单，也不要求在 OA 服务器安装额外组件。</p>
-  <p>与流程类型、流程定义及节点清单相关的接口用途如下：</p>
-  <ul>
-    <li><code>/workflow/v2/classify</code>：获取全部工作流类型（对应 SDK <code>FlowService.classifyFlowV2</code>）。</li>
-    <li><code>/api/workflow/pathdef/openapi/getBaseInfoByCondition</code>：按条件查询工作流定义（可按类型过滤），用于取得 <code>workflowId</code>。</li>
-    <li><code>/api/workflow/pathdef/openapi/getNodeInfoByCondition</code>：按 <code>workflowId</code> 查询该流程全部节点；可选返回下一节点关系。</li>
-  </ul>
 
   <h2 id="s3">3. 系统集成与联动机制</h2>
   <p>除 OpenAPI 读单与提交流程外，生产环境还需落实待办触发、统一认证与审批结果回传，以保证预审及时启动、登录体验一致、本平台单据状态与 Ecology10 保持同步。</p>
