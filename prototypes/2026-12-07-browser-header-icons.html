@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="设计规范" />
+<title>浏览器面板 · header 图标体系统一（钉住 / 模式 / 关闭 / 下拉）</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --surface: #fff; --muted: #f3f4f6; --subtle: #f9fafb;
+    --border: #e5e7eb; --border-strong: #d1d5db;
+    --text: #111827; --text-2: #4b5563; --text-3: #6b7280;
+    --primary: #1677ff; --primary-dark: #0958d9; --primary-soft: rgba(22,119,255,.08); --primary-border: rgba(22,119,255,.28);
+    --amber: #b45309; --amber-bg: #fffbeb; --amber-border: #fde68a;
+    --emerald: #047857; --emerald-bg: #ecfdf5; --emerald-border: #a7f3d0;
+    --danger: #b91c1c; --danger-bg: #fef2f2; --danger-border: #fecaca;
+    --shadow-sm: 0 1px 2px rgba(15,23,42,.06);
+    --shadow-md: 0 8px 24px rgba(15,23,42,.08);
+    --shadow-lg: 0 20px 48px rgba(15,23,42,.18);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1380px; margin: 0 auto; padding: 22px 24px 90px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; margin: 0; }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin-top: 12px; }
+  .fact { background: var(--subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); }
+  .fact > b:first-child { display: block; color: var(--text); margin-bottom: 3px; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; font-family: inherit; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  .devices { display: flex; gap: 26px; flex-wrap: wrap; align-items: flex-start; }
+  .device { flex: 0 0 auto; }
+  .device .cap { margin-top: 8px; font-size: 12px; color: var(--text-3); max-width: 430px; }
+  .device .cap b { color: var(--text-2); }
+
+  /* ---------- 面板 ---------- */
+  .panel { width: 430px; border-radius: 14px; border: 1px solid var(--border); background: #fff;
+    box-shadow: var(--shadow-md); display: flex; flex-direction: column; position: relative; }
+  .ph { position: relative; display: flex; height: 48px; flex: 0 0 48px; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); padding: 0 12px; }
+  .ph .l { display: flex; min-width: 0; flex: 0 1 auto; align-items: center; gap: 8px; }
+  .ph .l > div { min-width: 0; }
+  .ph .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--primary-soft); color: var(--primary);
+    display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+  .ph .logo svg { width: 16px; height: 16px; }
+  .ph .t { font-size: 12px; font-weight: 700; color: #1f2937; }
+  .ph .sub { display: flex; align-items: center; gap: 5px; margin-top: 1px; font-size: 10px; color: var(--text-3);
+    border: 0; background: none; padding: 0; font-family: inherit; cursor: pointer; max-width: 100%;
+    text-align: left; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+  .ph .sub .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ph .sub .dot { width: 5px; height: 5px; border-radius: 50%; background: #10b981; flex: 0 0 auto; }
+  .ph .sub .cv { flex: 0 0 auto; display: flex; }
+  .ph .sub .cv svg { width: 10px; height: 10px; color: #b6bec9; }
+  .ph .act { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; margin-left: 8px; }
+
+  /* 旧：emoji + 字符混用 */
+  .old-emoji { font-size: 13px; line-height: 1; }
+  .old-x { font-size: 14px; line-height: 1; color: #9ca3af; }
+  .old-cv { font-size: 10px; line-height: 1; color: #9ca3af; }
+  .old-badge { border-radius: 4px; background: var(--primary-soft); color: var(--primary-dark); padding: 1px 6px; font-size: 9px; font-weight: 700; }
+
+  /* 新：统一图标按钮 */
+  .icon-btn { width: 28px; height: 28px; border-radius: 7px; border: 0; background: transparent; color: #6b7280;
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background .12s, color .12s; }
+  .icon-btn svg { width: 17px; height: 17px; }
+  .icon-btn:hover { background: var(--muted); color: #374151; }
+  .icon-btn:active { background: #e8ecf1; }
+  .icon-btn.on { color: var(--primary); background: var(--primary-soft); }
+  .icon-btn.danger:hover { background: var(--danger-bg); color: var(--danger); }
+  .icon-btn.ghost-disabled { color: #d1d5db; cursor: default; }
+  .icon-btn.ghost-disabled:hover { background: transparent; color: #d1d5db; }
+
+  /* 模式：两种表达 */
+  .mode-btn { width: 28px; height: 28px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; border: 1px solid transparent; background: transparent; transition: .12s; }
+  .mode-btn svg { width: 17px; height: 17px; }
+  .mode-btn.guarded { color: #b45309; }
+  .mode-btn.autopilot { color: #047857; }
+  /* 强调式：带淡底块（现在的做法） */
+  .mode-btn.solid { border-color: var(--amber-border); background: var(--amber-bg); }
+  .mode-btn.solid.autopilot { border-color: var(--emerald-border); background: var(--emerald-bg); }
+  /* 轻量式：只在 hover 出底色 */
+  .mode-btn.light:hover { background: var(--amber-bg); }
+  .mode-btn.light.autopilot:hover { background: var(--emerald-bg); }
+  .mode-btn:hover { filter: brightness(.98); }
+
+  .vsep { width: 1px; height: 16px; background: var(--border); margin: 0 3px; flex: 0 0 auto; }
+
+  /* 尺寸标尺 */
+  .ruled { position: relative; }
+  .ruled::before { content: ""; position: absolute; inset: -4px; border: 1px dashed #ef4444; border-radius: 9px; pointer-events: none; }
+  .ruled::after { content: attr(data-w); position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%);
+    background: #ef4444; color: #fff; font-size: 8.5px; font-weight: 700; border-radius: 3px; padding: 0 4px; white-space: nowrap; }
+
+  .tabsbar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); background: #f1f5f9; padding: 6px 8px 0; }
+  .tabsbar .tb { max-width: 150px; display: flex; align-items: center; gap: 5px; border-radius: 7px 7px 0 0; padding: 4px 8px; font-size: 10.5px; color: var(--text-2); background: #fff; border: 1px solid var(--border); border-bottom: 0; }
+  .tabsbar .tb.on { font-weight: 700; color: var(--text); }
+  .addr { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); padding: 6px 10px; }
+  .addr .bar { flex: 1 1 auto; min-width: 0; border: 1px solid var(--border); border-radius: 999px; background: var(--subtle); padding: 3px 10px; font-size: 10px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .addr .icon-btn { width: 22px; height: 22px; border: 1px solid var(--border); }
+  .addr .icon-btn svg { width: 13px; height: 13px; }
+  .viewport { height: 120px; background: linear-gradient(180deg, #f8fafc, #eef2f7); display: flex; align-items: center; justify-content: center; }
+  .viewport .fake { width: 84%; border-radius: 10px; background: #fff; border: 1px solid var(--border); padding: 8px 10px; }
+  .viewport .fake .h { height: 7px; width: 42%; border-radius: 4px; background: #e5e7eb; }
+  .viewport .fake .r { height: 5px; border-radius: 4px; background: #f1f3f6; margin-top: 6px; }
+
+  .menu { position: absolute; right: 8px; top: 44px; z-index: 30; width: 240px; border-radius: 10px; border: 1px solid var(--border);
+    background: #fff; box-shadow: var(--shadow-lg); padding: 4px; }
+  .menu .it { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 7px; }
+  .menu .it:hover { background: var(--subtle); }
+  .menu .it .ic { width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto;
+    background: var(--muted); color: #4b5563; }
+  .menu .it .ic svg { width: 14px; height: 14px; }
+  .menu .it .ic.amber { background: var(--amber-bg); color: #b45309; }
+  .menu .it .ic.emerald { background: var(--emerald-bg); color: #047857; }
+  .menu .it .ic.rose { background: var(--danger-bg); color: var(--danger); }
+  .menu .it .mtx { min-width: 0; flex: 1 1 auto; }
+  .menu .it .nm { font-size: 11px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 5px; }
+  .menu .it .ds { font-size: 9px; line-height: 1.5; color: var(--text-3); margin-top: 1px; }
+  .menu .it .ck { margin-left: auto; color: var(--primary); display: flex; }
+  .menu .it .ck svg { width: 12px; height: 12px; }
+  .menu .divider { height: 1px; background: var(--muted); margin: 3px 4px; }
+
+  /* 规范面板 */
+  .spec { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); margin-bottom: 14px; }
+  .grid-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); gap: 10px; margin-top: 10px; }
+  .cell { border: 1px solid var(--border); border-radius: 10px; padding: 10px 8px; text-align: center; background: var(--subtle); }
+  .cell .big { width: 40px; height: 40px; border-radius: 10px; background: #fff; border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; margin: 0 auto 7px; color: #4b5563; }
+  .cell .big svg { width: 20px; height: 20px; }
+  .cell .big.primary { color: var(--primary); background: var(--primary-soft); border-color: var(--primary-border); }
+  .cell .big.amber { color: #b45309; background: var(--amber-bg); border-color: var(--amber-border); }
+  .cell .big.emerald { color: #047857; background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .cell .big.rose { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .cell .nm { font-size: 11px; font-weight: 700; color: var(--text); }
+  .cell .sub2 { font-size: 9.5px; color: var(--text-3); margin-top: 2px; font-family: ui-monospace, Menlo, monospace; }
+
+  .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .sw { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); }
+  .sw i { width: 14px; height: 14px; border-radius: 4px; display: inline-block; border: 1px solid rgba(0,0,0,.06); }
+
+  .side-panel { display: flex; flex-direction: column; gap: 10px; max-width: 470px; }
+  .side-panel .item { background: #fff; border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); box-shadow: var(--shadow-sm); }
+  .side-panel .item b { display: block; color: var(--text); margin-bottom: 3px; font-size: 12.5px; }
+  .side-panel .item.red { border-color: var(--danger-border); background: var(--danger-bg); }
+  .side-panel .item.red b { color: var(--danger); }
+  .side-panel .item.ok { border-color: var(--emerald-border); background: var(--emerald-bg); }
+  .side-panel .item.ok b { color: var(--emerald); }
+
+  .foot { margin-top: 20px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .foot table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .foot th, .foot td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .foot th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+  .foot pre { background: #0f172a; color: #e2e8f0; border-radius: 9px; padding: 10px 12px; font-size: 11px; overflow-x: auto; margin: 8px 0 0; }
+  .foot pre .c { color: #64748b; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- heroicons v2 outline 等价图形（落地时直接 import @heroicons/vue/24/outline） -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
+    </symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 12.75L11.25 15 15 9.75" />
+      <path d="M12 2.714a11.959 11.959 0 00-8.402 3.286A11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751A11.959 11.959 0 0012 2.714z" />
+    </symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />
+      <path d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z" />
+    </symbol>
+    <symbol id="i-pin-filled" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path fill-rule="evenodd" clip-rule="evenodd" d="M11.54 22.351l.07.04.028.016a.76.76 0 00.723 0l.028-.015.071-.041a16.975 16.975 0 001.144-.742 19.58 19.58 0 002.683-2.282c1.944-1.99 3.963-4.98 3.963-8.827a8.25 8.25 0 00-16.5 0c0 3.846 2.02 6.837 3.963 8.827a19.58 19.58 0 002.682 2.282 16.975 16.975 0 001.145.742zM12 13.5a3 3 0 100-6 3 3 0 000 6z" />
+    </symbol>
+    <symbol id="i-xmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6 6l12 12M18 6L6 18" />
+    </symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6 9l6 6 6-6" />
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M16.023 9.348h4.992v-.001" />
+      <path d="M2.985 19.644v-4.992h4.992" />
+      <path d="M2.985 14.652l3.181 3.183a8.25 8.25 0 0013.803-3.7" />
+      <path d="M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
+      <path d="M21.015 4.874v4.99" />
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 12.5l4.5 4.5L19 7" />
+    </symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M15 12H4.5" /><path d="M8 8l-3.5 4L8 16" />
+      <path d="M11 4.5h6a2 2 0 012 2v11a2 2 0 01-2 2h-6" />
+    </symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 7h14" /><path d="M10 4h4" /><path d="M6.5 7l.8 12a1.5 1.5 0 001.5 1.4h6.4a1.5 1.5 0 001.5-1.4L17.5 7" />
+    </symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17" />
+      <path d="M12 3.5c2.2 2.4 3.3 5.3 3.3 8.5s-1.1 6.1-3.3 8.5c-2.2-2.4-3.3-5.3-3.3-8.5s1.1-6.1 3.3-8.5z" />
+    </symbol>
+  </svg>
+
+  <div class="hero">
+    <h1>header 图标体系统一</h1>
+    <p class="meta">
+      现在同一排里混着三种东西：<b>emoji</b>（📌 图钉）、<b>文本字符</b>（<code>×</code>、<code>⌄</code>）、<b>SVG</b>（盾牌）。
+      它们的视觉重量差很远（emoji 有彩色、字符只有一根细线），跨平台渲染也不一致。
+      这里给一套统一规范：全部换成 24 视框、stroke 1.75 的线性图标，16px 渲染、28px 点击区。
+    </p>
+    <div class="facts">
+      <div class="fact"><b>三个混用来源</b>emoji 📌（13px 彩色）· 字符 ×（14px 灰）· 字符 ⌄（10px 灰）· SVG 盾牌（17px 琥珀）。</div>
+      <div class="fact"><b>统一后</b>4 个图标同一视框、同一笔画、同一灰度基准；语义色只用于「已钉住 / 模式」两处。</div>
+      <div class="fact"><b>顺带省宽</b>「已钉住」文字徽标退成图标填充态，右侧再省 ≈40px，副行能完整显示倒计时。</div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab" data-pane="now">现状（混用对照）</button>
+    <button class="tab active" data-pane="new">统一后</button>
+    <button class="tab" data-pane="states">交互态与菜单</button>
+    <button class="tab" data-pane="spec">规范与映射表</button>
+  </div>
+
+  <!-- ==================== 现状 ==================== -->
+  <section class="pane" id="pane-now">
+    <div class="plan-head">
+      <h2>现状：四个控件、四种视觉重量</h2>
+      <p class="why">放大看这排图标——emoji 是彩色的、关闭是灰细线、下拉更细更小、盾牌是粗描边的琥珀块。它们不在一个体系里。</p>
+      <div class="row">
+        <span class="badge muted">📌 emoji</span>
+        <span class="badge muted">× 字符</span>
+        <span class="badge muted">⌄ 字符</span>
+        <span class="badge amber">盾牌 SVG（28px）</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">空闲 1 分 09 秒 · 剩 28 分 51 秒</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act">
+              <span class="old-badge">已钉住</span>
+              <span class="old-emoji">📌</span>
+              <span class="mode-btn guarded solid ruled" data-w="28px"><svg><use href="#i-shield" /></svg></span>
+              <span class="old-x">×</span>
+              <span class="old-cv">⌄</span>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><span class="old-cv">⟳</span></div>
+          <div class="viewport"><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+        </div>
+        <div class="cap"><b>现状：</b>钉住是 emoji、关闭与下拉是字符、模式是 SVG；「已钉住」还占一段文字。</div>
+      </div>
+      <div class="side-panel">
+        <div class="item red"><b>为什么这排看起来"散"</b>emoji 自带颜色与立体感，与 1.75 描边的线性图标放在一起，视觉上像两个应用的控件。</div>
+        <div class="item"><b>跨平台不一致</b>📌 在 macOS / Windows / Linux 上是三套画法；字符 ×、⌄ 的字重取决于字体，深色模式下还会显脏。</div>
+        <div class="item"><b>点击区不齐</b>emoji 与字符没有统一的 28×28 热区，实际可点范围随字号漂移。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 统一后 ==================== -->
+  <section class="pane active" id="pane-new">
+    <div class="plan-head">
+      <h2>统一后：4 个 28×28 图标按钮，两组之间一条分隔线</h2>
+      <p class="why">
+        <b>钉住</b>（<code>MapPinIcon</code>，钉住后填充 + 主色，替掉「已钉住」文字徽标）→ 分隔线 →
+        <b>模式</b>（<code>ShieldCheckIcon</code> 琥珀 / <code>BoltIcon</code> 绿）→ 分隔线 →
+        <b>关闭</b>（<code>XMarkIcon</code>，hover 变危险色）→ <b>更多</b>（<code>ChevronDownIcon</code>）。
+        副行的下拉箭头也统一成 SVG chevron。
+      </p>
+      <div class="row">
+        <span class="badge primary">全部 24 视框 / stroke 1.75 / 16px 渲染</span>
+        <span class="badge emerald">28×28 统一热区</span>
+        <span class="badge muted">省掉「已钉住」文字，再省 ≈40px</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo"><svg><use href="#i-globe" /></svg></span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">空闲 1 分 09 秒 · 剩 28 分 51 秒</span><span class="cv"><svg><use href="#i-chevron-down" /></svg></span></div>
+            </div></div>
+            <div class="act">
+              <button class="icon-btn on" title="取消钉住" aria-label="取消钉住"><svg><use href="#i-pin-filled" /></svg></button>
+              <span class="vsep"></span>
+              <button class="mode-btn guarded solid" title="浏览器动作模式：安全确认" aria-label="浏览器动作模式：安全确认"><svg><use href="#i-shield" /></svg></button>
+              <span class="vsep"></span>
+              <button class="icon-btn" title="关闭面板（会话继续运行）" aria-label="关闭浏览器面板"><svg><use href="#i-xmark" /></svg></button>
+              <button class="icon-btn" title="更多" aria-label="更多选项"><svg><use href="#i-chevron-down" /></svg></button>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div><div class="tb">about:blank</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><button class="icon-btn" title="刷新画面" aria-label="刷新画面"><svg><use href="#i-refresh" /></svg></button></div>
+          <div class="viewport"><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+        </div>
+        <div class="cap"><b>安全确认态：</b>盾牌带淡底（强调「当前更严」），钉住是填充图钉（主色）。</div>
+      </div>
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo"><svg><use href="#i-globe" /></svg></span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">已连接，可人工接管</span><span class="cv"><svg><use href="#i-chevron-down" /></svg></span></div>
+            </div></div>
+            <div class="act">
+              <button class="icon-btn" title="钉住浏览器面板" aria-label="钉住浏览器面板"><svg><use href="#i-pin" /></svg></button>
+              <span class="vsep"></span>
+              <button class="mode-btn autopilot light" title="浏览器动作模式：自动执行" aria-label="浏览器动作模式：自动执行"><svg><use href="#i-bolt" /></svg></button>
+              <span class="vsep"></span>
+              <button class="icon-btn danger" title="关闭面板（会话继续运行）" aria-label="关闭浏览器面板"><svg><use href="#i-xmark" /></svg></button>
+              <button class="icon-btn" title="更多" aria-label="更多选项"><svg><use href="#i-chevron-down" /></svg></button>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><button class="icon-btn" title="刷新画面" aria-label="刷新画面"><svg><use href="#i-refresh" /></svg></button></div>
+          <div class="viewport"><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+        </div>
+        <div class="cap"><b>自动执行态 + 未钉住：</b>闪电只着色不出底（轻量式），未钉住是描边图钉（灰）。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 交互态与菜单 ==================== -->
+  <section class="pane" id="pane-states">
+    <div class="plan-head">
+      <h2>交互态：hover / 按下 / 当前态，以及菜单里的图标</h2>
+      <p class="why">
+        四种状态都要有明确差异，否则"我到底有没有钉住"只能靠猜。菜单项也给同一套：左图标 + 名称 + 一行说明，
+        当前项右侧打勾（不用加粗或变色堆叠）。
+      </p>
+      <div class="row">
+        <span class="badge muted">默认 gray-400</span>
+        <span class="badge primary">hover 灰底 + 加深</span>
+        <span class="badge emerald">当前态主色 + 淡底</span>
+        <span class="badge danger">关闭 hover 变危险色</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo"><svg><use href="#i-globe" /></svg></span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub"><span class="dot"></span><span class="tx">空闲 1 分 09 秒 · 剩 28 分 51 秒</span><span class="cv"><svg><use href="#i-chevron-down" /></svg></span></div>
+            </div></div>
+            <div class="act">
+              <button class="icon-btn" title="钉住"><svg><use href="#i-pin" /></svg></button>
+              <span class="vsep"></span>
+              <button class="mode-btn guarded solid" title="安全确认"><svg><use href="#i-shield" /></svg></button>
+              <span class="vsep"></span>
+              <button class="icon-btn" style="background:var(--danger-bg);color:var(--danger)" title="悬停：关闭变危险色"><svg><use href="#i-xmark" /></svg></button>
+              <button class="icon-btn" style="background:var(--muted);color:#374151" title="悬停：更多"><svg><use href="#i-chevron-down" /></svg></button>
+            </div>
+            <div class="menu">
+              <div class="it"><span class="ic amber"><svg><use href="#i-shield" /></svg></span>
+                <span class="mtx"><span class="nm">安全确认</span><span class="ds">提交、删除、支付等高风险动作等你确认</span></span>
+                <span class="ck"><svg><use href="#i-check" /></svg></span></div>
+              <div class="it"><span class="ic emerald"><svg><use href="#i-bolt" /></svg></span>
+                <span class="mtx"><span class="nm">自动执行</span><span class="ds">AI 直接操作，不打断你</span></span></div>
+              <div class="divider"></div>
+              <div class="it"><span class="ic"><svg><use href="#i-logout" /></svg></span>
+                <span class="mtx"><span class="nm">结束会话（保留登录）</span><span class="ds">隐藏面板后会话继续运行的是上方 ✕</span></span></div>
+              <div class="it"><span class="ic rose"><svg><use href="#i-trash" /></svg></span>
+                <span class="mtx"><span class="nm" style="color:var(--danger)">结束会话并清除登录数据</span><span class="ds">会一并清掉该站点的 cookie</span></span></div>
+            </div>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><button class="icon-btn"><svg><use href="#i-refresh" /></svg></button></div>
+          <div class="viewport"><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+        </div>
+        <div class="cap"><b>第三、四个按钮模拟了 hover 态</b>（关闭 → 危险红、更多 → 灰底）；下方是统一图标后的「⋯」菜单。</div>
+      </div>
+      <div class="side-panel">
+        <div class="item ok"><b>钉住态两种表达</b>① 填充图钉 + 主色底（推荐，一眼看出"已钉住"）；② 描边 → 填充的形变（无底色，最安静）。原型里第一台用了①。</div>
+        <div class="item"><b>关闭 vs 结束会话</b>图标也要能区分：<code>XMarkIcon</code>（只隐藏面板）与 <code>ArrowRightOnRectangleIcon</code>（结束会话）/ <code>TrashIcon</code>（清登录数据），现在菜单里已经是 emoji 混排，统一后语义更清楚。</div>
+        <div class="item"><b>别用色块表达"选中"</b>菜单当前项只打勾，不再加粗/变色——两种以上强调叠加会让人以为有第三个状态。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 规范 ==================== -->
+  <section class="pane" id="pane-spec">
+    <div class="spec">
+      <h2>图标清单（落地对应 @heroicons/vue/24/outline）</h2>
+      <div class="grid-icons">
+        <div class="cell"><div class="big"><svg><use href="#i-pin" /></svg></div><div class="nm">钉住（未钉）</div><div class="sub2">MapPinIcon</div></div>
+        <div class="cell"><div class="big primary"><svg><use href="#i-pin-filled" /></svg></div><div class="nm">钉住（已钉）</div><div class="sub2">MapPinIcon · solid</div></div>
+        <div class="cell"><div class="big amber"><svg><use href="#i-shield" /></svg></div><div class="nm">安全确认</div><div class="sub2">ShieldCheckIcon</div></div>
+        <div class="cell"><div class="big emerald"><svg><use href="#i-bolt" /></svg></div><div class="nm">自动执行</div><div class="sub2">BoltIcon</div></div>
+        <div class="cell"><div class="big"><svg><use href="#i-xmark" /></svg></div><div class="nm">关闭面板</div><div class="sub2">XMarkIcon</div></div>
+        <div class="cell"><div class="big"><svg><use href="#i-chevron-down" /></svg></div><div class="nm">更多</div><div class="sub2">ChevronDownIcon</div></div>
+        <div class="cell"><div class="big"><svg><use href="#i-refresh" /></svg></div><div class="nm">刷新画面</div><div class="sub2">ArrowPathIcon（已有）</div></div>
+        <div class="cell"><div class="big"><svg><use href="#i-logout" /></svg></div><div class="nm">结束会话</div><div class="sub2">ArrowRightOnRectangleIcon（已有）</div></div>
+        <div class="cell"><div class="big rose"><svg><use href="#i-trash" /></svg></div><div class="nm">清登录数据</div><div class="sub2">TrashIcon（已有）</div></div>
+        <div class="cell"><div class="big primary"><svg><use href="#i-globe" /></svg></div><div class="nm">面板标识</div><div class="sub2">GlobeAltIcon（替掉字符 ⌁）</div></div>
+      </div>
+    </div>
+
+    <div class="spec">
+      <h2>尺寸与笔画</h2>
+      <p style="font-size:12.5px;margin-bottom:8px">所有图标共用一套数字，换图标时不需要重新调尺寸。</p>
+      <table style="border-collapse:collapse;width:100%;font-size:12.5px">
+        <thead><tr><th style="text-align:left;padding:6px 8px;background:var(--subtle);color:var(--text-3)">项</th><th style="text-align:left;padding:6px 8px;background:var(--subtle);color:var(--text-3)">值</th><th style="text-align:left;padding:6px 8px;background:var(--subtle);color:var(--text-3)">说明</th></tr></thead>
+        <tbody>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid var(--border)">视框</td><td style="padding:6px 8px;border-bottom:1px solid var(--border)"><code>24 × 24</code></td><td style="padding:6px 8px;border-bottom:1px solid var(--border)">heroicons 默认，不需要自定义 viewBox</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid var(--border)">渲染尺寸</td><td style="padding:6px 8px;border-bottom:1px solid var(--border)"><code>16px</code>（header）/ <code>14px</code>（菜单、地址栏）</td><td style="padding:6px 8px;border-bottom:1px solid var(--border)">比现在的 17px 略小，但笔画更清晰</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid var(--border)">笔画</td><td style="padding:6px 8px;border-bottom:1px solid var(--border)"><code>stroke-width 1.75</code></td><td style="padding:6px 8px;border-bottom:1px solid var(--border)">heroicons outline 默认值；关闭与下拉可用 2（视觉更实）</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid var(--border)">热区</td><td style="padding:6px 8px;border-bottom:1px solid var(--border)"><code>28 × 28</code>，圆角 <code>7px</code></td><td style="padding:6px 8px;border-bottom:1px solid var(--border)">与 header 高 48px 匹配，触屏也够大</td></tr>
+          <tr><td style="padding:6px 8px">间距</td><td style="padding:6px 8px"><code>gap 4px</code> + 组间 1px 竖线</td><td style="padding:6px 8px">分组靠分隔线而不是留白，窄面板也不糊</td></tr>
+        </tbody>
+      </table>
+      <div class="swatches">
+        <span class="sw"><i style="background:#9ca3af"></i>默认 gray-400</span>
+        <span class="sw"><i style="background:#374151"></i>hover gray-700</span>
+        <span class="sw"><i style="background:#1677ff"></i>当前/已钉 primary</span>
+        <span class="sw"><i style="background:#b45309"></i>安全确认 amber-700</span>
+        <span class="sw"><i style="background:#047857"></i>自动执行 emerald-700</span>
+        <span class="sw"><i style="background:#b91c1c"></i>危险 rose-700</span>
+      </div>
+    </div>
+
+    <div class="foot" style="margin-top:0">
+      <h2>代码怎么写（BrowserPanel.vue）</h2>
+      <pre><span class="c">&lt;!-- 1. 图标统一从一个入口引，避免各写各的 --&gt;</span>
+import {
+  MapPinIcon, ShieldCheckIcon, BoltIcon, XMarkIcon,
+  ChevronDownIcon, ArrowPathIcon, ArrowRightOnRectangleIcon, TrashIcon, GlobeAltIcon,
+} from '@heroicons/vue/24/outline';
+
+<span class="c">&lt;!-- 2. 一个共用的图标按钮：28px 热区、统一 hover/当前态 --&gt;</span>
+&lt;button class="flex h-7 w-7 items-center justify-center rounded-[7px] text-gray-400
+               transition-colors hover:bg-gray-100 hover:text-gray-700
+               aria-pressed:text-primary"&gt;
+  &lt;XMarkIcon class="h-4 w-4" /&gt;
+&lt;/button&gt;
+
+<span class="c">&lt;!-- 3. 钉住：形变代替「已钉住」文字徽标 --&gt;</span>
+&lt;MapPinIcon v-if="pinned" class="h-4 w-4 text-primary" /&gt;
+&lt;MapPinIcon v-else class="h-4 w-4" /&gt;   <span class="c">&lt;!-- 或 solid 版本做填充态 --&gt;</span>
+
+<span class="c">&lt;!-- 4. 模式图标沿用现有 emit，不改数据流 --&gt;</span>
+&lt;component :is="approvalMode === 'guarded' ? ShieldCheckIcon : BoltIcon"
+           class="h-4 w-4"
+           :class="approvalMode === 'guarded' ? 'text-amber-700' : 'text-emerald-700'" /&gt;</pre>
+      <p style="margin:10px 0 0;font-size:12.5px">
+        面板里另外还有 14 处 emoji / 字符图标（<code>📌 ⬇️ ➡️ ⚠️ ⟳ ✕ ⌁</code>、验证码状态的 <code>🙋</code> 等），
+        建议本轮只统一 header 这排（用户天天看），其余按出现频次排期。
+      </p>
+    </div>
+  </section>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('.tab');
+  const panes = document.querySelectorAll('.pane');
+  tabs.forEach(t => t.addEventListener('click', () => {
+    tabs.forEach(x => x.classList.toggle('active', x === t));
+    panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.pane));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+
+  // 统一后：点图钉切换钉住态（体现"形变代替文字徽标"）
+  document.querySelectorAll('.icon-btn[title^="钉住"], .icon-btn[title="取消钉住"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const on = btn.classList.toggle('on');
+      btn.title = on ? '取消钉住' : '钉住浏览器面板';
+      btn.setAttribute('aria-label', btn.title);
+      btn.innerHTML = `<svg><use href="#i-${on ? 'pin-filled' : 'pin'}" /></svg>`;
+    });
+  });
+
+  // 模式切换：盾牌 ⇄ 闪电
+  document.querySelectorAll('.mode-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const guarded = btn.classList.toggle('guarded');
+      btn.classList.toggle('autopilot', !guarded);
+      btn.title = `浏览器动作模式：${guarded ? '安全确认' : '自动执行'}`;
+      btn.setAttribute('aria-label', btn.title);
+      btn.innerHTML = `<svg><use href="#i-${guarded ? 'shield' : 'bolt'}" /></svg>`;
+    });
+  });
+</script>
+</body>
+</html>

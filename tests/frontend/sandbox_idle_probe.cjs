@@ -77,6 +77,12 @@ check("dur_null", f.formatSandboxDuration(null), "");
 check("left_normal", f.formatSandboxIdleLeftText(1605), "剩余 26 分 45 秒后回收");
 check("left_seconds", f.formatSandboxIdleLeftText(45), "剩余 45 秒后回收");
 // 归零≠立刻销毁：回收器每 60 秒巡检一次，文案要把这段抖动说出来
+// 副行「精简」密度：分钟进位取整，<60 秒才显示秒
+check("compact_minutes", f.formatSandboxIdleCompactText(1730), "29 分");
+check("compact_exact_minute", f.formatSandboxIdleCompactText(1680), "28 分");
+check("compact_seconds", f.formatSandboxIdleCompactText(40), "40 秒");
+check("compact_zero", f.formatSandboxIdleCompactText(0), "0 秒");
+check("compact_unknown", f.formatSandboxIdleCompactText(null), "");
 check("left_overdue", f.formatSandboxIdleLeftText(0), "已超阈值 · 约 1 分钟内回收");
 check("left_overdue_negative", f.formatSandboxIdleLeftText(-30), "已超阈值 · 约 1 分钟内回收");
 check(

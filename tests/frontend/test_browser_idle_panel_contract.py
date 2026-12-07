@@ -50,8 +50,9 @@ def test_idle_text_reuses_shared_formatter():
 def test_idle_sits_in_header_not_in_its_own_row():
     """副行承载空闲文案，进度压成 header 底边 2px——不许回退成独立横条。"""
     src = _read(PANEL)
-    # 副行是可点按钮（busy / 空闲两态都走它）
-    assert 'data-testid="browser-idle-trigger"' in src
+    # 副行是可点按钮（busy / 空闲 / 仅临期安静态 / 拿不到计时都走同一个按钮，
+    # testid 按 known 动态切，所以断言的是字符串本身而不是静态属性写法）
+    assert "'browser-idle-trigger'" in src
     assert 'data-testid="browser-idle-subtitle"' in src
     assert 'idleView.subtitle' in src
     # 进度线：绝对定位在 header 内、2px 高
@@ -123,7 +124,7 @@ def test_snapshot_refetch_covers_every_open_path():
 def test_panel_offers_retry_when_idle_unavailable():
     src = _read(PANEL)
     assert "(event: 'refresh-idle'): void;" in src
-    assert 'data-testid="browser-idle-retry"' in src
+    assert "'browser-idle-retry'" in src
     assert "emit('refresh-idle')" in src
     # 降级文案仍是原来那句（用户已经熟悉），只是变成可点
     assert "已连接，可人工接管" in src
@@ -139,3 +140,43 @@ def test_touch_uses_dedicated_endpoint_not_a_page_action():
     assert "/touch`" in block
     assert "/reload" not in block
     assert "/sessions/open" not in block
+
+
+def test_subtitle_density_defaults_to_compact():
+    """副行默认「精简」：只显示剩余时间，空闲时长收进气泡。"""
+    src = _read(PANEL)
+    assert "const IDLE_DENSITY_KEY = 'nanzi_browser_idle_density';" in src
+    assert "type IdleDensity = 'compact' | 'quiet' | 'full';" in src
+    # 默认值与非法值都回落 compact
+    block = src[src.index("function readIdleDensity()"):]
+    block = block[: block.index("\n}") + 2]
+    assert "return 'compact';" in block
+    assert "if (raw === 'compact' || raw === 'quiet' || raw === 'full') return raw;" in block
+
+
+def test_density_applies_to_subtitle_and_persists_choice():
+    src = _read(PANEL)
+    # 三档在副行里的表现
+    assert "formatSandboxIdleCompactText(idleLeft)" in src
+    assert "`空闲 ${formatSandboxDuration(idleSeconds)} · 剩 ${formatSandboxDuration(idleLeft)}`" in src
+    assert "const IDLE_QUIET_LEFT_SECONDS = 300;" in src
+    # 安静态不装紧迫色
+    assert "tone: quietDimmed ? 'ok' : tone," in src
+    # 选择写入 localStorage
+    assert "window.localStorage.setItem(IDLE_DENSITY_KEY, next);" in src
+    # 三段控件在气泡里
+    for value in ("compact", "quiet", "full"):
+        assert f"browser-idle-density-${{option.value}}" in src or f"'browser-idle-density-{value}'" in src
+
+
+def test_countdown_tick_is_slowed_down_until_near_deadline():
+    """剩 >60 秒时 30 秒跳一次，临期才逐秒——否则一个小数字每秒重绘纯噪音。"""
+    src = _read(PANEL)
+    assert "const IDLE_TICK_FAST_MS = 1_000;" in src
+    assert "const IDLE_TICK_SLOW_MS = 30_000;" in src
+    assert "const needFastIdleTick = computed(() => {" in src
+    assert "(left !== null && left <= 60)" in src
+    assert "needFastIdleTick.value ? IDLE_TICK_FAST_MS : IDLE_TICK_SLOW_MS" in src
+    # 档位变化要重建定时器，否则永远停在慢档
+    assert "watch(needFastIdleTick, restartIdleTicker);" in src
+    assert "onMounted(restartIdleTicker);" in src

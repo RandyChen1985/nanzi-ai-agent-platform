@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>浏览器空闲计时 · 显示密度可设置（精简 / 仅临期 / 完整）</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --surface: #fff; --muted: #f3f4f6; --subtle: #f9fafb;
+    --border: #e5e7eb; --border-strong: #d1d5db;
+    --text: #111827; --text-2: #4b5563; --text-3: #6b7280;
+    --primary: #1677ff; --primary-dark: #0958d9; --primary-soft: rgba(22,119,255,.08); --primary-border: rgba(22,119,255,.28);
+    --amber: #b45309; --amber-bg: #fffbeb; --amber-border: #fde68a;
+    --emerald: #047857; --emerald-bg: #ecfdf5; --emerald-border: #a7f3d0;
+    --danger: #b91c1c; --danger-bg: #fef2f2; --danger-border: #fecaca;
+    --shadow-sm: 0 1px 2px rgba(15,23,42,.06);
+    --shadow-md: 0 8px 24px rgba(15,23,42,.08);
+    --shadow-lg: 0 20px 48px rgba(15,23,42,.18);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 22px 24px 90px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; margin: 0; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  .issues { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-top: 12px; }
+  .issue { background: var(--subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); }
+  .issue > b:first-child { display: block; color: var(--text); margin-bottom: 3px; }
+  .issue .now { display: inline-block; margin-top: 5px; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; background: #fff; border: 1px dashed var(--border-strong); border-radius: 6px; padding: 1px 6px; color: var(--text-2); }
+
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; font-family: inherit; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  .simbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 14px; }
+  .simbar .lbl { font-size: 11.5px; color: var(--text-3); margin-right: 2px; }
+  .sim { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .sim.on { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary-dark); }
+
+  .devices { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+  .device { flex: 0 0 auto; }
+  .device .cap { margin-top: 8px; font-size: 12px; color: var(--text-3); max-width: 430px; }
+  .device .cap b { color: var(--text-2); }
+
+  /* ---------- 浏览器面板复刻 ---------- */
+  .panel { width: 430px; height: 420px; border-radius: 14px; border: 1px solid var(--border); background: #fff;
+    box-shadow: var(--shadow-md); overflow: hidden; display: flex; flex-direction: column; position: relative; }
+  .ph { position: relative; display: flex; height: 48px; flex: 0 0 48px; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); padding: 0 12px; }
+  .ph .l { display: flex; min-width: 0; flex: 0 1 auto; align-items: center; gap: 8px; }
+  .ph .l > div { min-width: 0; }
+  .ph .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--primary-soft); color: var(--primary);
+    display: flex; align-items: center; justify-content: center; font-size: 14px; flex: 0 0 auto; }
+  .ph .t { font-size: 12px; font-weight: 700; color: #1f2937; }
+  .ph .sub { display: flex; align-items: center; gap: 5px; margin-top: 1px; font-size: 10px; color: var(--text-3);
+    border: 0; background: none; padding: 0; font-family: inherit; cursor: pointer; max-width: 100%; text-align: left;
+    min-width: 0; flex: 0 1 auto; overflow: hidden; }
+  .ph .sub .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ph .sub .dot { width: 5px; height: 5px; border-radius: 50%; background: #10b981; flex: 0 0 auto; }
+  .ph .sub.warn .dot { background: #f59e0b; }
+  .ph .sub.crit .dot { background: #ef4444; }
+  .ph .sub.warn .tx { color: var(--amber); }
+  .ph .sub.crit .tx { color: var(--danger); font-weight: 700; }
+  .ph .sub .cv { font-size: 8px; color: #c3cad6; flex: 0 0 auto; }
+  .ph .act { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; margin-left: 8px; }
+  .ph .pill { border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-size: 10px; font-weight: 700; color: var(--text-2); background: #fff; }
+  .ph .pill.amber { border-color: var(--amber-border); background: var(--amber-bg); color: #92400e; }
+  .ph .icon { width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text-3); }
+  .idle-line { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: transparent; overflow: hidden; }
+  .idle-line i { display: block; height: 100%; width: 0%; background: var(--primary); transition: width .6s linear, background .3s; }
+  .idle-line i.warn { background: #f59e0b; }
+  .idle-line i.crit { background: #ef4444; }
+
+  .tabsbar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); background: #f1f5f9; padding: 6px 8px 0; }
+  .tabsbar .tb { max-width: 150px; display: flex; align-items: center; gap: 5px; border-radius: 7px 7px 0 0; padding: 4px 8px; font-size: 10.5px; color: var(--text-2); background: #fff; border: 1px solid var(--border); border-bottom: 0; }
+  .tabsbar .tb.on { font-weight: 700; color: var(--text); }
+  .tabsbar .tb.off { background: transparent; border-color: transparent; color: var(--text-3); }
+  .addr { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); padding: 6px 10px; }
+  .addr .bar { flex: 1 1 auto; min-width: 0; border: 1px solid var(--border); border-radius: 999px; background: var(--subtle); padding: 3px 10px; font-size: 10px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .addr .go { width: 20px; height: 20px; border-radius: 6px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 10px; color: var(--text-3); flex: 0 0 auto; }
+  .viewport { flex: 1 1 auto; min-height: 0; background: linear-gradient(180deg, #f8fafc, #eef2f7); display: flex; align-items: center; justify-content: center; position: relative; }
+  .viewport .fake { width: 88%; border-radius: 10px; background: #fff; border: 1px solid var(--border); box-shadow: var(--shadow-sm); padding: 10px 12px; }
+  .viewport .fake .h { height: 8px; width: 42%; border-radius: 4px; background: #e5e7eb; }
+  .viewport .fake .r { height: 6px; border-radius: 4px; background: #f1f3f6; margin-top: 7px; }
+  .viewport .hint { position: absolute; left: 10px; top: 8px; font-size: 9px; color: #b6bec9; }
+  .pf { flex: 0 0 auto; display: flex; height: 30px; align-items: center; justify-content: space-between; gap: 6px; border-top: 1px solid var(--border); background: #f8fafc; padding: 0 10px; font-size: 9.5px; color: var(--text-3); }
+  .pf .keys { display: flex; gap: 4px; overflow: hidden; }
+  .pf .k { border: 1px solid var(--border); background: #fff; border-radius: 4px; padding: 1px 6px; font-size: 9px; color: var(--text-2); }
+
+  /* 气泡 */
+  .bubble { position: absolute; left: 10px; top: 46px; z-index: 30; width: 268px; border-radius: 10px; border: 1px solid var(--border);
+    background: #fff; box-shadow: var(--shadow-lg); padding: 9px 11px; display: none; }
+  .bubble.open { display: block; }
+  .bubble .r { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 9.5px; color: var(--text-3); padding: 1.5px 0; }
+  .bubble .r b { color: var(--text-2); font-weight: 700; }
+  .bubble .keep { margin-top: 6px; width: 100%; border: 1px solid var(--primary-border); background: var(--primary-soft);
+    color: var(--primary-dark); border-radius: 7px; padding: 3px 0; font-size: 10px; font-weight: 700; cursor: pointer; font-family: inherit; }
+  .bubble .sep { height: 1px; background: var(--muted); margin: 7px 0 6px; }
+  .bubble .lbl { font-size: 9px; color: var(--text-3); margin-bottom: 3px; }
+  .seg { display: flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .seg button { flex: 1 1 0; border: 0; background: #fff; color: var(--text-2); font-size: 9.5px; font-weight: 600;
+    padding: 3px 0; cursor: pointer; font-family: inherit; }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button.on { background: var(--primary-soft); color: var(--primary-dark); }
+  .bubble .note { margin-top: 5px; font-size: 8.5px; line-height: 1.5; color: var(--text-3); }
+
+  /* ---------- 系统设置页 ---------- */
+  .settings { width: 100%; max-width: 980px; border: 1px solid var(--border); border-radius: 14px; background: #fff;
+    box-shadow: var(--shadow-md); overflow: hidden; display: flex; min-height: 430px; }
+  .settings .side { width: 176px; flex: 0 0 176px; border-right: 1px solid var(--border); background: var(--subtle); padding: 10px 8px; }
+  .settings .side .gh { font-size: 10px; font-weight: 700; color: var(--text-3); padding: 4px 8px 6px; letter-spacing: .4px; }
+  .settings .side button { display: flex; width: 100%; align-items: center; gap: 7px; border: 0; background: none;
+    border-radius: 7px; padding: 6px 8px; font-size: 12px; color: var(--text-2); cursor: pointer; font-family: inherit; text-align: left; }
+  .settings .side button:hover { background: #eef2f7; }
+  .settings .side button.on { background: var(--primary-soft); color: var(--primary-dark); font-weight: 700; }
+  .settings .side button .ic { font-size: 12px; opacity: .75; }
+  .settings .side button .new { margin-left: auto; font-size: 8px; font-weight: 800; color: #fff; background: var(--amber); border-radius: 999px; padding: 0 5px; }
+  .settings .main { flex: 1 1 auto; min-width: 0; padding: 16px 18px 18px; overflow: auto; }
+  .settings .main h3 { margin: 0 0 3px; font-size: 15px; }
+  .settings .main .desc { font-size: 12px; color: var(--text-3); margin: 0 0 14px; }
+  .field { border-top: 1px solid var(--muted); padding: 12px 0; }
+  .field:first-of-type { border-top: 0; padding-top: 4px; }
+  .field .fl { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .field .fl .name { font-size: 12.5px; font-weight: 700; color: var(--text); }
+  .field .fl .key { font-size: 10px; color: var(--text-3); font-family: ui-monospace, Menlo, monospace; }
+  .field .fh { margin: 3px 0 8px; font-size: 11.5px; line-height: 1.6; color: var(--text-3); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--border); background: #fff; border-radius: 999px; padding: 3px 11px; font-size: 11.5px;
+    font-weight: 600; color: var(--text-2); cursor: pointer; font-family: inherit; }
+  .chip.on { border-color: var(--primary-border); background: var(--primary-soft); color: var(--primary-dark); }
+  .num { display: flex; align-items: center; gap: 7px; }
+  .num input { width: 84px; border: 1px solid var(--border-strong); border-radius: 7px; padding: 4px 8px; font-size: 12.5px;
+    font-family: inherit; color: var(--text); background: #fff; }
+  .num .unit { font-size: 11.5px; color: var(--text-3); }
+  .toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-2); cursor: pointer; }
+  .toggle .sw { width: 34px; height: 18px; border-radius: 999px; background: #d1d5db; position: relative; transition: .15s; }
+  .toggle .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: .15s; }
+  .toggle.on .sw { background: var(--primary); }
+  .toggle.on .sw::after { left: 18px; }
+  .settings .footbar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--border);
+    padding: 10px 18px; background: var(--subtle); }
+  .btn { border: 1px solid var(--border-strong); background: #fff; color: var(--text-2); border-radius: 7px; padding: 5px 14px; font-size: 12px; font-weight: 600; font-family: inherit; cursor: pointer; }
+  .btn.primary { border-color: var(--primary); background: var(--primary); color: #fff; }
+  .warnbox { margin-top: 10px; background: var(--amber-bg); border: 1px solid var(--amber-border); border-radius: 8px; padding: 8px 10px; font-size: 11.5px; color: #78350f; }
+
+  .side-panel { display: flex; flex-direction: column; gap: 10px; max-width: 460px; }
+  .side-panel .item { background: #fff; border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); box-shadow: var(--shadow-sm); }
+  .side-panel .item b { display: block; color: var(--text); margin-bottom: 3px; font-size: 12.5px; }
+  .side-panel .item.red { border-color: var(--danger-border); background: var(--danger-bg); }
+  .side-panel .item.red b { color: var(--danger); }
+
+  .foot { margin-top: 22px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .foot table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .foot th, .foot td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .foot th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+  .foot td code { font-size: 11px; }
+  @media (max-width: 1000px) { .settings { flex-direction: column; } .settings .side { width: 100%; flex: 0 0 auto; display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); } .settings .side .gh { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <h1>浏览器空闲计时 · 显示优化与设置</h1>
+    <p class="meta">
+      现在副行是「空闲 1 分 09 秒 · 剩 28 分 50 秒」——两个时间同时每秒跳动，占满 header 副行，
+      而且「回收时长 30 分钟」写死在代码里、面板上看不出能改。下面给三种显示密度 + 两层设置（面板内偏好 / 系统设置）。
+    </p>
+    <div class="issues">
+      <div class="issue">
+        <b>① 冗长且每秒跳动</b>
+        21 个字塞在 10px 副行里，长标题的会话还会被截断；两个数字同时变，扫一眼读不出重点。
+        <span class="now">空闲 1 分 09 秒 · 剩 28 分 50 秒</span>
+      </div>
+      <div class="issue">
+        <b>② 平时也占着注意力</b>
+        剩 28 分钟时其实什么都不用做，真正需要提醒的是「还剩 5 分钟」那一刻。
+      </div>
+      <div class="issue">
+        <b>③ 回收时长不可见、不可调</b>
+        阈值是后端常量 <code>DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS = 1800</code>，界面上除了气泡里一行「30 分钟」没有任何入口。
+      </div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab" data-pane="now">现状</button>
+    <button class="tab active" data-pane="density">显示密度（三选一）</button>
+    <button class="tab" data-pane="pref">面板内设置</button>
+    <button class="tab" data-pane="sys">系统设置页</button>
+  </div>
+
+  <!-- ==================== 现状 ==================== -->
+  <section class="pane" id="pane-now">
+    <div class="plan-head">
+      <h2>现状：两个时间都摆出来，且逐秒刷新</h2>
+      <p class="why">好处是信息完整；代价是副行被占满、数字一直在动，而 99% 的时间里这两个数字都不影响任何决策。</p>
+      <div class="row">
+        <span class="badge muted">信息完整</span>
+        <span class="badge amber">每秒重绘副行</span>
+        <span class="badge danger">长标题易截断</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l">
+              <span class="logo">⌁</span>
+              <div>
+                <div class="t">服务端浏览器</div>
+                <div class="sub"><span class="dot"></span><span class="tx">空闲 1 分 09 秒 · 剩 28 分 50 秒</span><span class="cv">⌄</span></div>
+              </div>
+            </div>
+            <div class="act"><span class="pill amber">安全确认</span><span class="icon">📌</span><span class="icon">×</span></div>
+            <span class="idle-line"><i style="width:4%"></i></span>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div><div class="tb off">about:blank</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><span class="go">⟳</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div></div></div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span></span></div>
+        </div>
+        <div class="cap"><b>现状：</b>副行写满两个时间；会话标题稍长就只剩省略号。</div>
+      </div>
+      <div class="side-panel">
+        <div class="item"><b>为什么会这样</b>实现时左半边抄了「已空闲 X」、右半边抄了「剩余 Y」，两个都给足，结果副行成了信息栏。</div>
+        <div class="item"><b>一个隐含期待</b>用户真正想知道的是「我离开一会儿，回来还在不在」，用一句剩余时间就够。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 显示密度 ==================== -->
+  <section class="pane active" id="pane-density">
+    <div class="plan-head">
+      <h2>显示密度：精简 / 仅临期 / 完整（默认推荐「精简」）</h2>
+      <p class="why">
+        <b>精简</b>只留「剩 28 分」，空闲时长进气泡；<b>仅临期</b>平时只显示「已连接」，剩 ≤5 分钟才出现倒计时；
+        <b>完整</b>就是现在的样子。三种都保留 header 底边那条 2px 进度线（几乎不占地方）。
+        另外：剩余 &gt;60 秒时数字<b>每 30 秒</b>才更新一次，≤60 秒才逐秒——少动一半。
+      </p>
+      <div class="row">
+        <span class="badge emerald">推荐：精简</span>
+        <span class="badge primary">默认值可按需换成「仅临期」</span>
+        <span class="badge muted">三种都不改 header 高度</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟：</span>
+      <button class="sim on" data-scene="density" data-state="far">空闲 1 分钟（剩 29 分）</button>
+      <button class="sim" data-scene="density" data-state="near">剩 4 分 12 秒</button>
+      <button class="sim" data-scene="density" data-state="soon">剩 40 秒</button>
+      <button class="sim" data-scene="density" data-state="busy">AI 操作中</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub" data-d-sub="compact"><span class="dot"></span><span class="tx" data-d-text="compact">剩 28 分</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act"><span class="pill amber">安全确认</span><span class="icon">📌</span><span class="icon">×</span></div>
+            <span class="idle-line"><i data-d-line="compact"></i></span>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><span class="go">⟳</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span></span></div>
+        </div>
+        <div class="cap"><b>精简（推荐）：</b>一句话一个数字。空闲多久、阈值多少都在气泡里。</div>
+      </div>
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub" data-d-sub="quiet"><span class="dot"></span><span class="tx" data-d-text="quiet">已连接，可人工接管</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act"><span class="pill amber">安全确认</span><span class="icon">📌</span><span class="icon">×</span></div>
+            <span class="idle-line"><i data-d-line="quiet"></i></span>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><span class="go">⟳</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span></span></div>
+        </div>
+        <div class="cap"><b>仅临期：</b>剩 &gt;5 分钟时完全安静（仍是原来那句），≤5 分钟才出倒计时并变色。</div>
+      </div>
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub" data-d-sub="full"><span class="dot"></span><span class="tx" data-d-text="full">空闲 1 分 09 秒 · 剩 28 分 50 秒</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act"><span class="pill amber">安全确认</span><span class="icon">📌</span><span class="icon">×</span></div>
+            <span class="idle-line"><i data-d-line="full"></i></span>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><span class="go">⟳</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div></div></div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span></span></div>
+        </div>
+        <div class="cap"><b>完整：</b>现在的形态，信息最全，适合想盯住细节的人。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 面板内设置 ==================== -->
+  <section class="pane" id="pane-pref">
+    <div class="plan-head">
+      <h2>面板内设置：显示方式放气泡里，不新增按钮</h2>
+      <p class="why">
+        header 右侧已经有「已钉住 / 钉住 / 自动执行 / × / ▾」五个控件，再加齿轮就挤了。
+        把「显示方式」三段控件放进<b>点副行弹出的气泡</b>（那里本来就是看详情的地方），选择落 <code>localStorage</code>，只影响这台浏览器。
+        回收时长属于服务端行为，气泡里只读显示，并指向系统设置。
+      </p>
+      <div class="row">
+        <span class="badge emerald">零新增按钮</span>
+        <span class="badge primary">个人偏好不污染后端配置</span>
+        <span class="badge muted">气泡兼「详情 + 设置」</span>
+      </div>
+    </div>
+    <div class="simbar">
+      <span class="lbl">模拟：</span>
+      <button class="sim on" data-scene="pref" data-state="far">空闲 1 分钟</button>
+      <button class="sim" data-scene="pref" data-state="near">剩 4 分 12 秒</button>
+      <button class="sim" data-scene="pref" data-state="soon">剩 40 秒</button>
+    </div>
+    <div class="devices">
+      <div class="device">
+        <div class="panel">
+          <div class="ph">
+            <div class="l"><span class="logo">⌁</span><div>
+              <div class="t">服务端浏览器</div>
+              <div class="sub" data-p-sub><span class="dot"></span><span class="tx" data-p-text>剩 28 分</span><span class="cv">⌄</span></div>
+            </div></div>
+            <div class="act"><span class="pill amber">安全确认</span><span class="icon">📌</span><span class="icon">×</span></div>
+            <span class="idle-line"><i data-p-line></i></span>
+          </div>
+          <div class="tabsbar"><div class="tb on">北京积雪厚到盖住实拍相…</div><div class="tb off">about:blank</div></div>
+          <div class="addr"><span class="bar">https://www.baidu.com/s?wd=…</span><span class="go">⟳</span></div>
+          <div class="viewport"><span class="hint">页面截帧</span><div class="fake"><div class="h"></div><div class="r" style="width:86%"></div><div class="r" style="width:72%"></div></div></div>
+          <div class="pf"><span>快捷键：</span><span class="keys"><span class="k">Enter</span><span class="k">Esc</span><span class="k">Tab</span></span></div>
+
+          <div class="bubble open" data-p-bubble>
+            <div class="r"><span>已空闲</span><b data-p-idle>1 分 09 秒</b></div>
+            <div class="r"><span>距回收</span><b data-p-left>28 分 50 秒</b></div>
+            <div class="r"><span>回收时长</span><b>30 分钟</b></div>
+            <div class="r"><span>最近一次活动</span><b>10:06:35</b></div>
+            <div class="sep"></div>
+            <div class="lbl">副行显示方式</div>
+            <div class="seg" data-p-seg>
+              <button class="on" data-mode="compact">精简</button>
+              <button data-mode="quiet">仅临期</button>
+              <button data-mode="full">完整</button>
+            </div>
+            <div class="note">只影响你自己的面板显示。回收时长由管理员在系统设置里调整。</div>
+            <button class="keep" data-p-keep>保持活跃 30 分钟</button>
+          </div>
+        </div>
+        <div class="cap"><b>气泡里切换「精简 / 仅临期 / 完整」</b>——点上面三个按钮，副行会立刻变，选择会被记住。</div>
+      </div>
+      <div class="side-panel">
+        <div class="item"><b>为什么不放在 header 上</b>右侧已有 5 个控件；再加一个齿轮，窄面板（360px）就放不下了。</div>
+        <div class="item"><b>为什么不放系统设置</b>「我想看几个数字」是个人偏好，不该让全平台的人都跟着变。</div>
+        <div class="item"><b>记住选择</b>落 <code>localStorage</code>（如 <code>nanzi_browser_idle_density</code>），换设备各管各的。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 系统设置页 ==================== -->
+  <section class="pane" id="pane-sys">
+    <div class="plan-head">
+      <h2>系统设置页：新增「浏览器会话」分组（回收时长 + 巡检开关）</h2>
+      <p class="why">
+        现在 30 分钟是后端常量，界面上无处可改。放进系统设置（管理员），与「沙箱空闲回收」同一套思路：
+        阈值入库、改完下一轮巡检生效（60 秒内），不需要重启。
+      </p>
+      <div class="row">
+        <span class="badge primary">阈值可配：15 / 30 / 60 / 120 / 自定义</span>
+        <span class="badge emerald">改完 60 秒内生效</span>
+        <span class="badge amber">仅管理员可见</span>
+      </div>
+    </div>
+    <div class="devices">
+      <div class="settings">
+        <div class="side">
+          <div class="gh">参数配置</div>
+          <button><span class="ic">⚙</span>基础参数</button>
+          <button><span class="ic">🧩</span>智能体</button>
+          <button><span class="ic">🗂</span>上下文管理</button>
+          <button><span class="ic">📦</span>沙箱</button>
+          <button class="on"><span class="ic">🌐</span>浏览器会话<span class="new">新</span></button>
+          <button><span class="ic">🖼</span>图像</button>
+          <button><span class="ic">🔐</span>凭证策略</button>
+        </div>
+        <div>
+          <div class="main">
+            <h3>浏览器会话</h3>
+            <p class="desc">服务端浏览器（Playwright headless Chromium）的会话回收与安全策略。改动下一轮巡检（60 秒内）生效，无需重启。</p>
+
+            <div class="field">
+              <div class="fl"><span class="name">空闲回收时长</span><span class="key">browser_session_idle_time</span></div>
+              <div class="fh">会话连续无操作超过该时长即释放 Chromium 实例（同时清掉页面内存）。正在被 AI 操作或你正在接管时不会被回收。默认 30 分钟。</div>
+              <div class="chips" data-sys-chips>
+                <button class="chip" data-min="15">15 分钟</button>
+                <button class="chip on" data-min="30">30 分钟</button>
+                <button class="chip" data-min="60">60 分钟</button>
+                <button class="chip" data-min="120">120 分钟</button>
+              </div>
+              <div class="num" style="margin-top:8px">
+                <span class="unit">自定义</span>
+                <input type="number" value="30" min="5" max="1440" data-sys-input />
+                <span class="unit">分钟（5 ~ 1440）</span>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="fl"><span class="name">启用空闲巡检</span><span class="key">browser_session_reaper_enabled</span></div>
+              <div class="fh">关闭后不再自动回收空闲会话（仅剩手动「结束会话」），空闲浏览器会持续占用内存，一般不建议关闭。</div>
+              <label class="toggle on" data-sys-toggle><span class="sw"></span><span data-sys-toggle-text>已启用 · 每 60 秒巡检一轮</span></label>
+            </div>
+
+            <div class="field">
+              <div class="fl"><span class="name">面板显示默认值</span><span class="key">browser_idle_density</span></div>
+              <div class="fh">新用户首次打开面板时的副行显示方式；用户仍可在面板气泡里自行切换（个人偏好优先）。</div>
+              <div class="chips">
+                <button class="chip on" data-density="compact">精简</button>
+                <button class="chip" data-density="quiet">仅临期</button>
+                <button class="chip" data-density="full">完整</button>
+              </div>
+            </div>
+
+            <div class="warnbox" data-sys-warn>
+              提示：把回收时长从 30 分钟改成 15 分钟后，面板里正在倒计时的会话会在下一轮巡检（60 秒内）按新阈值判定，可能立即被回收。
+            </div>
+          </div>
+          <div class="footbar">
+            <button class="btn">恢复默认</button>
+            <button class="btn primary">保存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="side-panel" style="margin-top:14px;max-width:980px">
+      <div class="item"><b>落地要点</b>后端把 <code>DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS</code> 让位给配置读取（缺省仍 1800），巡检循环每轮实时读——与沙箱 <code>sandbox_idle_time</code> 同一模式；新增迁移 MySQL <code>V230</code> / PG <code>V128</code>，并在 <code>validate_config_update</code> 里加 5~1440 的范围校验。</div>
+      <div class="item red"><b>不建议做的</b>不要给普通用户开放这个阈值：会话是平台侧共享资源，个人改大等于长期占内存。用户能做的只有「保持活跃」与手动结束。</div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <h2>落地清单（推荐：显示密度「精简」为默认 + 气泡内可切换 + 系统设置页新增分组）</h2>
+    <table>
+      <thead><tr><th>层</th><th>改什么</th><th>怎么做</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>前端 · 密度</td>
+          <td>副行文案从「两个时间」改为按密度渲染</td>
+          <td><code>BrowserPanel</code> 增加 <code>idleDensity: 'compact' | 'quiet' | 'full'</code> prop；文案在 <code>idleView.subtitle</code> 里按密度分支，复用 <code>utils/sandboxIdle.ts</code> 的 <code>formatSandboxDuration</code>。仅临期模式阈值取「剩余 ≤ 5 分钟」。</td>
+        </tr>
+        <tr>
+          <td>前端 · 降频</td>
+          <td>每秒重绘 → 每 30 秒（临期才逐秒）</td>
+          <td>把 <code>idleTicker</code> 的间隔由 1000ms 改为按剩余秒数动态选择（&gt;60 秒用 30s，否则 1s）；用 <code>ref</code> 控制 <code>setInterval</code> 重建，避免多定时器。</td>
+        </tr>
+        <tr>
+          <td>前端 · 偏好</td>
+          <td>气泡内三段控件 + 落盘</td>
+          <td><code>localStorage: nanzi_browser_idle_density</code>（默认取后端下发的 <code>browser_idle_density</code>）；切换即写库并立即重渲染，不需要刷新。</td>
+        </tr>
+        <tr>
+          <td>后端 · 配置</td>
+          <td>阈值与巡检开关入库</td>
+          <td><code>browser_session_idle_time</code>（分钟，默认 30，范围 5~1440）与 <code>browser_session_reaper_enabled</code>（默认 true）；迁移 <code>db-prod/V230</code> + <code>db-prod-pg/V128</code>；<code>validate_config_update</code> 加范围校验；巡检循环每轮 <code>ConfigService.get</code> 读取（与 <code>sandbox_idle_time</code> 同模式）。</td>
+        </tr>
+        <tr>
+          <td>后端 · 展示</td>
+          <td>让面板知道当前阈值</td>
+          <td>在 <code>/sessions/{id}</code> 的 idle 投影里已带 <code>effective_idle_seconds</code>，气泡直接展示；密度默认值随 <code>GET /system-config</code> 或一个轻量接口下发。</td>
+        </tr>
+        <tr>
+          <td>验证</td>
+          <td>—</td>
+          <td>前端契约：三种密度的文案断言（含「仅临期在剩 &gt;5 分钟时不显示倒计时」）+ 降频间隔断言；后端：配置读取优先级、范围校验、巡检按新阈值生效（用 5 分钟阈值 + 假时钟）。</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12.5px">
+      顺序建议：先落「精简」默认值（纯前端，立刻见效），再加气泡内三档切换，最后做系统设置页的阈值配置（需要迁移）。
+    </p>
+  </div>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('.tab');
+  const panes = document.querySelectorAll('.pane');
+  tabs.forEach(t => t.addEventListener('click', () => {
+    tabs.forEach(x => x.classList.toggle('active', x === t));
+    panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.pane));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+
+  const THRESHOLD = 30 * 60;
+  const QUIET_LEFT = 5 * 60;   // 仅临期模式：剩 5 分钟内才出现倒计时
+  const STATES = {
+    far:  { idle: 69 },
+    near: { idle: THRESHOLD - 252 },
+    soon: { idle: THRESHOLD - 40 },
+    busy: { idle: 0, busy: 'ai' }
+  };
+  const pad = n => String(n).padStart(2, '0');
+  const fmt = (sec) => {
+    sec = Math.max(0, Math.floor(sec));
+    if (sec < 60) return `${sec} 秒`;
+    const m = Math.floor(sec / 60), s = sec % 60;
+    return s ? `${m} 分 ${pad(s)} 秒` : `${m} 分`;
+  };
+  const fmtShort = (sec) => {
+    sec = Math.max(0, Math.floor(sec));
+    if (sec < 60) return `${sec} 秒`;
+    const m = Math.ceil(sec / 60);
+    return `${m} 分`;
+  };
+
+  const state = { density: 'far', pref: 'far' };
+  const densityMode = { density: 'compact', pref: 'compact' };
+
+  function tone(idle, left) {
+    const ratio = idle / THRESHOLD;
+    if (left <= 60 || ratio >= 0.85) return 'crit';
+    if (ratio >= 0.6) return 'warn';
+    return 'ok';
+  }
+
+  function renderDensity() {
+    const st = STATES[state.density];
+    const left = Math.max(0, THRESHOLD - st.idle);
+    const t = st.busy ? 'ok' : tone(st.idle, left);
+    ['compact', 'quiet', 'full'].forEach(mode => {
+      const sub = document.querySelector(`[data-d-sub="${mode}"]`);
+      const text = document.querySelector(`[data-d-text="${mode}"]`);
+      const line = document.querySelector(`[data-d-line="${mode}"]`);
+      if (!sub || !text) return;
+      sub.className = 'sub' + (t === 'warn' ? ' warn' : t === 'crit' ? ' crit' : '');
+      if (st.busy) {
+        text.textContent = 'AI 操作中 · 不会关闭';
+      } else if (mode === 'compact') {
+        text.textContent = `剩 ${fmtShort(left)}`;
+      } else if (mode === 'quiet') {
+        text.textContent = left > QUIET_LEFT ? '已连接，可人工接管' : `剩 ${fmt(left)}`;
+        if (left > QUIET_LEFT) sub.className = 'sub';
+      } else {
+        text.textContent = `空闲 ${fmt(st.idle)} · 剩 ${fmt(left)}`;
+      }
+      if (line) {
+        line.style.width = (st.busy ? 0 : Math.round(Math.min(1, st.idle / THRESHOLD) * 100)) + '%';
+        line.className = t === 'crit' ? 'crit' : t === 'warn' ? 'warn' : '';
+      }
+    });
+  }
+
+  function renderPref() {
+    const st = STATES[state.pref];
+    const left = Math.max(0, THRESHOLD - st.idle);
+    const t = st.busy ? 'ok' : tone(st.idle, left);
+    const sub = document.querySelector('[data-p-sub]');
+    const text = document.querySelector('[data-p-text]');
+    const line = document.querySelector('[data-p-line]');
+    const mode = densityMode.pref;
+    const idleEl = document.querySelector('[data-p-idle]');
+    const leftEl = document.querySelector('[data-p-left]');
+
+    if (idleEl) idleEl.textContent = st.busy ? '操作中' : fmt(st.idle);
+    if (leftEl) leftEl.textContent = st.busy ? '不会关闭' : fmt(left);
+
+    sub.className = 'sub' + (t === 'warn' ? ' warn' : t === 'crit' ? ' crit' : '');
+    if (st.busy) {
+      text.textContent = 'AI 操作中 · 不会关闭';
+    } else if (mode === 'compact') {
+      text.textContent = `剩 ${fmtShort(left)}`;
+    } else if (mode === 'quiet') {
+      text.textContent = left > QUIET_LEFT ? '已连接，可人工接管' : `剩 ${fmt(left)}`;
+      if (left > QUIET_LEFT) sub.className = 'sub';
+    } else {
+      text.textContent = `空闲 ${fmt(st.idle)} · 剩 ${fmt(left)}`;
+    }
+    line.style.width = (st.busy ? 0 : Math.round(Math.min(1, st.idle / THRESHOLD) * 100)) + '%';
+    line.className = t === 'crit' ? 'crit' : t === 'warn' ? 'warn' : '';
+  }
+
+  document.querySelectorAll('.sim[data-state]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const scene = btn.dataset.scene;
+      document.querySelectorAll(`.sim[data-scene="${scene}"]`).forEach(x => x.classList.toggle('on', x === btn));
+      state[scene] = btn.dataset.state;
+      scene === 'density' ? renderDensity() : renderPref();
+    });
+  });
+
+  document.querySelectorAll('[data-p-seg] button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-p-seg] button').forEach(x => x.classList.toggle('on', x === btn));
+      densityMode.pref = btn.dataset.mode;
+      renderPref();
+    });
+  });
+
+  document.querySelector('[data-p-sub]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.querySelector('[data-p-bubble]')?.classList.toggle('open');
+  });
+  document.querySelector('[data-p-keep]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.pref = 'far';
+    renderPref();
+    const btn = e.currentTarget;
+    btn.textContent = '已续期';
+    setTimeout(() => { btn.textContent = '保持活跃 30 分钟'; }, 1500);
+  });
+
+  // 系统设置页交互
+  let sysMinutes = 30;
+  document.querySelectorAll('[data-sys-chips] .chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('[data-sys-chips] .chip').forEach(x => x.classList.toggle('on', x === chip));
+      sysMinutes = Number(chip.dataset.min);
+      const input = document.querySelector('[data-sys-input]');
+      if (input) input.value = String(sysMinutes);
+      updateWarn();
+    });
+  });
+  document.querySelector('[data-sys-input]')?.addEventListener('input', (e) => {
+    sysMinutes = Number(e.target.value || 0);
+    document.querySelectorAll('[data-sys-chips] .chip').forEach(x => x.classList.toggle('on', Number(x.dataset.min) === sysMinutes));
+    updateWarn();
+  });
+  function updateWarn() {
+    const warn = document.querySelector('[data-sys-warn]');
+    if (!warn) return;
+    warn.textContent = sysMinutes && sysMinutes < 30
+      ? `提示：回收时长从 30 分钟改成 ${sysMinutes} 分钟后，正在倒计时的会话会在下一轮巡检（60 秒内）按新阈值判定，可能立即被回收。`
+      : `提示：改大阈值会让空闲浏览器占用内存更久（每个会话约 150–300MB）。当前 ${sysMinutes || 30} 分钟。`;
+  }
+  const sysToggle = document.querySelector('[data-sys-toggle]');
+  sysToggle?.addEventListener('click', () => {
+    sysToggle.classList.toggle('on');
+    const on = sysToggle.classList.contains('on');
+    document.querySelector('[data-sys-toggle-text]').textContent = on ? '已启用 · 每 60 秒巡检一轮' : '已关闭 · 空闲会话不会被自动回收';
+  });
+  document.querySelectorAll('[data-density]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('[data-density]').forEach(x => x.classList.toggle('on', x === chip));
+    });
+  });
+
+  renderDensity();
+  renderPref();
+</script>
+</body>
+</html>

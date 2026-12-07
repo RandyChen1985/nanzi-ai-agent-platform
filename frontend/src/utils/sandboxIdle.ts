@@ -97,6 +97,19 @@ export function formatSandboxDuration(seconds: number | null | undefined): strin
   return restMinutes ? `${hours} 小时 ${restMinutes} 分` : `${hours} 小时`
 }
 
+/**
+ * 副行「精简」密度用的短文案：分钟粒度、进位取整（剩 28 分 50 秒 → 剩 29 分）。
+ *
+ * 为什么进位而不是舍去：倒计时是把"保守值"报给用户，显示 28 分而实际只剩 28 分 01 秒
+ * 会让人以为还有整一分钟；进位后最坏也只是提前不到一分钟提示。
+ */
+export function formatSandboxIdleCompactText(idleSecondsLeft: number | null | undefined): string {
+  if (idleSecondsLeft === null || idleSecondsLeft === undefined) return '';
+  const left = Math.max(0, Math.floor(idleSecondsLeft));
+  if (left < 60) return `${left} 秒`;
+  return `${Math.ceil(left / 60)} 分`;
+}
+
 /** 右侧那句「还剩多久」：执行中优先说明不会回收；超阈值要说清「等巡检」。 */
 export function formatSandboxIdleLeftText(
   idleSecondsLeft: number | null | undefined,
