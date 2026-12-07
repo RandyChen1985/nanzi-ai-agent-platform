@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>团队空间列表 · 显示创建者与创建时间（双行方案）</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --surface: #fff; --muted: #f3f4f6; --subtle: #f9fafb;
+    --border: #e5e7eb; --border-strong: #d1d5db;
+    --text: #111827; --text-2: #4b5563; --text-3: #6b7280; --text-4: #9ca3af;
+    --primary: #1677ff; --primary-dark: #0958d9; --primary-soft: rgba(22,119,255,.08); --primary-border: rgba(22,119,255,.28);
+    --emerald: #047857; --emerald-bg: #ecfdf5; --emerald-border: #a7f3d0;
+    --amber: #b45309; --amber-bg: #fffbeb; --amber-border: #fde68a;
+    --shadow-sm: 0 1px 2px rgba(15,23,42,.06);
+    --shadow-md: 0 10px 28px rgba(15,23,42,.10);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+  h1 { font-size: 21px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 24px 80px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px;
+    margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; margin: 0; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px;
+    font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
+  .fact { background: var(--subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+    font-size: 12.5px; color: var(--text-2); }
+  .fact b { display: block; color: var(--text); margin-bottom: 3px; }
+
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap;
+    gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px;
+    padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; transition: .15s; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  /* ---------- 面板外壳（模拟抽屉里的左侧目录树） ---------- */
+  .stage { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
+  .panel { width: 320px; background: #f7f8fa; border: 1px solid var(--border); border-radius: 14px;
+    padding: 12px; box-shadow: var(--shadow-md); }
+  .panel.wide { width: 340px; }
+  .panel .grouphd { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 6px;
+    font-size: 11px; font-weight: 700; letter-spacing: .04em; color: var(--text-4); text-transform: uppercase; }
+  .panel .grouphd .cnt { background: #e5e7eb; border-radius: 999px; padding: 0 6px; font-size: 9px; color: var(--text-3); }
+  .panel .grouphd .new { color: var(--primary); font-size: 11px; font-weight: 700; }
+
+  .row { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; }
+  .row.on { background: var(--primary-soft); }
+  .row + .row { margin-top: 1px; }
+  .row .caret { width: 12px; height: 12px; color: var(--text-4); flex: 0 0 auto; }
+  .row .ico { width: 15px; height: 15px; color: #8aa0bd; flex: 0 0 auto; }
+  .row.on .ico { color: var(--primary); }
+  .row .name { font-size: 13px; color: var(--text); font-weight: 600; }
+  .row.on .name { color: var(--primary-dark); }
+
+  /* 单行（现状）：名字 + 右侧徽标 */
+  .row.one-line .main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .row.one-line .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* 方案 A：双行，副标题「创建者 · 相对时间」 */
+  .row.two-line { align-items: flex-start; padding: 7px 8px; }
+  .row.two-line .caret { margin-top: 5px; }
+  .row.two-line .ico { margin-top: 2px; }
+  .row.two-line .main { flex: 1 1 auto; min-width: 0; }
+  .row.two-line .line1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .row.two-line .line1 .name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.two-line .sub { display: flex; align-items: center; gap: 4px; margin-top: 1px;
+    font-size: 11px; line-height: 1.4; color: var(--text-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.two-line .sub .who { color: var(--text-3); font-weight: 500; }
+  .row.two-line .sub .dot { color: #cbd5e1; }
+
+  /* 方案 B：双行 + 右侧两列（徽标 / 日期） */
+  .row.two-line-b .line1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .row.two-line-b .name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.two-line-b .sub { margin-top: 1px; font-size: 11px; color: var(--text-4); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
+  .row.two-line-b .right { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+  .row.two-line-b .right .date { font-size: 10px; color: #b6c0cd; font-variant-numeric: tabular-nums; }
+
+  .perm { flex: 0 0 auto; font-size: 10px; font-weight: 600; border-radius: 999px; padding: 1px 7px; border: 1px solid; }
+  .perm.write { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .perm.read { color: var(--text-3); background: #fff; border-color: var(--border-strong); }
+  .perm.unknown { color: var(--text-4); background: #fff; border-color: var(--border); border-style: dashed; }
+  .perm.off { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+
+  .panel .foot { padding: 8px 6px 2px; font-size: 11px; color: var(--text-4); }
+
+  .caption { font-size: 12px; color: var(--text-3); margin-top: 10px; max-width: 320px; }
+  .caption b { color: var(--text-2); }
+
+  /* 边界情况矩阵 */
+
+  /* ---------- 本轮优化：副标题降噪 / 徽标收敛 / 选中态 ---------- */
+  .row.sub-dim .sub,
+  .row.sub-dim .sub .who { color: #a8b3c2; }
+  .row.sub-dim .sub .dot { color: #d5dce5; }
+
+  /* 弱选中：进入子目录后父空间只保留「你在这棵树下」的暗示，不抢焦点 */
+  .row.weak-on { background: rgba(148,163,184,.10); }
+  .row.weak-on .name { color: var(--text-2); font-weight: 600; }
+  .row.weak-on .ico { color: #9aa9bd; }
+
+  /* 子目录：选中用左侧 2px 主色条 + 淡底，和父行的块状高亮区分开 */
+  .child { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 10px; border-radius: 8px;
+    font-size: 12px; color: var(--text-2); position: relative; }
+  .child .ico { width: 14px; height: 14px; color: #94a3b8; flex: 0 0 auto; }
+  .child .cname { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .child.on { background: var(--primary-soft); color: var(--primary-dark); font-weight: 600; }
+  .child.on .ico { color: var(--primary); }
+  .child.on::before { content: ""; position: absolute; left: 2px; top: 6px; bottom: 6px; width: 2px;
+    border-radius: 2px; background: var(--primary); }
+  .child-wrap { margin: 1px 0 2px 20px; padding-left: 8px; border-left: 1px solid #e3e8ef; }
+
+  /* 徽标三档 */
+  .perm.minimal.write { display: none; }              /* 默认权限不打扰 */
+  .perm.ghost { color: #b3bdca; background: transparent; border-color: #e6ebf2; }
+  .perm.icononly { color: #b3bdca; background: transparent; border: 0; padding: 0 2px; font-size: 11px; }
+
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-3); margin-top: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+
+  .matrix { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+    box-shadow: var(--shadow-sm); margin-bottom: 16px; }
+  .matrix table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .matrix th, .matrix td { border-bottom: 1px solid var(--border); padding: 9px 10px; text-align: left; vertical-align: middle; }
+  .matrix th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+  .matrix td.code { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; color: var(--text-2); }
+
+  .foot-card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px;
+    box-shadow: var(--shadow-sm); }
+  .foot-card table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .foot-card th, .foot-card td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .foot-card th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-team" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="9" cy="8" r="3.2" /><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5" />
+      <path d="M16 5.5a3 3 0 010 5.6M17.5 14.2c2 .7 3.2 2.4 3.2 4.8" />
+    </symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m9 6 6 6-6 6" />
+    </symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="8" /><path d="M12 8v4.2l2.6 1.6" />
+    </symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.5 7.5h5l1.6 2h10.4v9.5H3.5z" />
+    </symbol>
+    <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="8" r="3.4" /><path d="M5 19.5c0-3.4 3.1-5.6 7-5.6s7 2.2 7 5.6" />
+    </symbol>
+  </svg>
+
+  <div class="hero">
+    <h1>团队空间列表：把「谁建的 / 什么时候建的」显示出来</h1>
+    <p class="meta">
+      现在每个团队空间只有一行：图标 + 名字 + 权限徽标。想知道这个空间是谁建的、什么时候建的，
+      只能点开属性面板（右下角那一层）去翻——而"这是谁的地盘"恰恰是决定要不要往里放文件的第一判断。
+    </p>
+    <div class="facts">
+      <div class="fact"><b>数据其实已经有了</b>列表接口已返回 <code>owner_user_name</code>（所有者展示名）；<code>created_at</code> 在属性面板接口里有，只是列表接口没吐出来——后端补一行即可，不需要新增表字段。</div>
+      <div class="fact"><b>前端也有现成工具</b><code>utils/date.ts</code> 里的 <code>formatRelativeTime()</code> 已经能把时间变成「3 天前 / 昨天 / 12-04」，概览页在用。</div>
+      <div class="fact"><b>代价主要在行高</b>双行会把每行从约 30px 拉到约 46px。团队空间通常 2～8 个，可接受；但要定好超长名字与窄屏的省略规则。</div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-pane="polish">优化 · 权限与选中态（本轮）</button>
+    <button class="tab" data-pane="now">现状</button>
+    <button class="tab" data-pane="a">方案 A · 双行副标题（推荐）</button>
+    <button class="tab" data-pane="b">方案 B · 双行 + 右侧日期</button>
+    <button class="tab" data-pane="c">方案 C · 单行 + 悬停</button>
+    <button class="tab" data-pane="edge">边界情况</button>
+  </div>
+
+  <!-- ==================== 本轮优化 ==================== -->
+  <section class="pane active" id="pane-polish">
+    <div class="plan-head">
+      <h2>三个问题：副标题太深、徽标太吵、选中态错位</h2>
+      <p class="why">
+        ① 副标题里的名字和时间比空间名还抢眼，读起来像第二层标题；
+        ② 展开后每个子目录右边都挂一个蓝色「可编辑」，一屏五六个徽标，把真正需要警示的「只读」淹掉了；
+        ③ 点进子目录后，高亮仍停在父空间行——像是"没点动"，而子目录行完全没有选中反馈。
+      </p>
+      <div class="row">
+        <span class="badge amber">① 色彩层级</span>
+        <span class="badge amber">② 徽标只有受限时才该出现</span>
+        <span class="badge primary">③ 选中态要跟着当前路径走</span>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--text-3);margin-bottom:8px">优化前（当前实现）</div>
+        <div class="panel">
+          <div class="grouphd">
+            <span>团队空间 <span class="cnt">2</span></span>
+            <span class="new">＋ 新建</span>
+          </div>
+          <div class="row two-line on">
+            <svg class="caret" style="margin-top:5px;transform:rotate(90deg)"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span><span class="perm write">可编辑</span></span>
+              <span class="sub"><span class="who">admin</span><span class="dot">·</span>3 天前创建</span>
+            </span>
+          </div>
+          <div class="child-wrap">
+            <div class="child">
+              <svg class="ico"><use href="#i-folder" /></svg><span class="cname">.trash</span>
+              <span class="perm write">可编辑</span>
+            </div>
+            <div class="child">
+              <svg class="ico"><use href="#i-folder" /></svg><span class="cname">ttt</span>
+              <span class="perm write">可编辑</span>
+            </div>
+          </div>
+          <div class="row two-line">
+            <svg class="caret" style="margin-top:5px;transform:rotate(90deg)"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span><span class="perm write">可编辑</span></span>
+              <span class="sub"><span class="who">admin</span><span class="dot">·</span>3 天前创建</span>
+            </span>
+          </div>
+          <div class="child-wrap">
+            <div class="child">
+              <svg class="ico"><use href="#i-folder" /></svg><span class="cname">.trash</span>
+              <span class="perm write">可编辑</span>
+            </div>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption">5 个「可编辑」徽标在抢注意力；点进 <code>ttt</code> 后父行仍是蓝色块高亮，子目录没有任何选中反馈。</div>
+      </div>
+
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--primary-dark);margin-bottom:8px">优化后（推荐）</div>
+        <div class="panel">
+          <div class="grouphd">
+            <span>团队空间 <span class="cnt">2</span></span>
+            <span class="new">＋ 新建</span>
+          </div>
+          <div class="row two-line weak-on sub-dim">
+            <svg class="caret" style="margin-top:5px;transform:rotate(90deg)"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub"><span class="who">admin</span><span class="dot">·</span>3 天前创建</span>
+            </span>
+          </div>
+          <div class="child-wrap">
+            <div class="child">
+              <svg class="ico"><use href="#i-folder" /></svg><span class="cname">.trash</span>
+            </div>
+            <div class="child on">
+              <svg class="ico"><use href="#i-folder" /></svg><span class="cname">ttt</span>
+            </div>
+          </div>
+          <div class="row two-line sub-dim">
+            <svg class="caret" style="margin-top:5px;transform:rotate(90deg)"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub"><span class="who">admin</span><span class="dot">·</span>3 天前创建</span>
+            </span>
+          </div>
+          <div class="child-wrap">
+            <div class="child">
+              <svg class="ico"><use href="#i-folder" /></svg><span class="cname">.trash</span>
+              <span class="perm read ghost">只读</span>
+            </div>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption">
+          <b>三处同时改：</b>副标题降到 <code>#a8b3c2</code>（比空间名弱两级）；「可编辑」不再渲染，只有「只读 / 按目录」才出现；
+          <code>ttt</code> 用主色竖条 + 淡底选中，父空间退成极浅的"你在这一支下"的底板。
+        </div>
+      </div>
+    </div>
+
+    <div class="matrix" style="margin-top:18px">
+      <h2 style="margin-bottom:6px">② 徽标收敛：三种策略，选一个</h2>
+      <p style="font-size:12.5px;margin-bottom:12px">核心判断：「可编辑」是默认状态，把它标出来等于给每行都加一条噪音；需要警示的只有「不能写」和「说不准」。</p>
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <div style="background:var(--subtle);border:1px solid var(--border);border-radius:10px;padding:12px;width:250px">
+          <div class="badge emerald" style="margin-bottom:8px">策略 1 · 只标受限（推荐）</div>
+          <div style="font-size:11.5px;color:var(--text-3);margin-bottom:8px">可编辑 → 什么都不画；只读 → 灰徽标；按目录 → 虚框徽标</div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">docs</span></span>
+          </div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">合同</span></span>
+            <span class="perm read">只读</span>
+          </div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">预算</span></span>
+            <span class="perm unknown">按目录</span>
+          </div>
+        </div>
+        <div style="background:var(--subtle);border:1px solid var(--border);border-radius:10px;padding:12px;width:250px">
+          <div class="badge primary" style="margin-bottom:8px">策略 2 · 悬停才显示</div>
+          <div style="font-size:11.5px;color:var(--text-3);margin-bottom:8px">默认全部隐藏，鼠标停在行上才浮出当前权限；触屏不适用</div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">docs</span></span>
+            <span class="perm ghost">可编辑</span>
+          </div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">合同</span></span>
+            <span class="perm ghost">只读</span>
+          </div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">预算</span></span>
+            <span class="perm ghost">按目录</span>
+          </div>
+        </div>
+        <div style="background:var(--subtle);border:1px solid var(--border);border-radius:10px;padding:12px;width:250px">
+          <div class="badge muted" style="margin-bottom:8px">策略 3 · 全部淡化</div>
+          <div style="font-size:11.5px;color:var(--text-3);margin-bottom:8px">都画，但统一降到 <code>#b3bdca</code>、去掉底色——治标不治本，噪声仍在</div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">docs</span></span>
+            <span class="perm ghost">可编辑</span>
+          </div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">合同</span></span>
+            <span class="perm ghost">只读</span>
+          </div>
+          <div class="row one-line" style="padding:4px 6px;margin:0">
+            <svg class="ico"><use href="#i-folder" /></svg><span class="main"><span class="name" style="font-weight:400">预算</span></span>
+            <span class="perm ghost">按目录</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="matrix">
+      <h2 style="margin-bottom:6px">③ 选中态：跟着"当前路径"走，而不是"当前空间"</h2>
+      <p style="font-size:12.5px;margin-bottom:12px">
+        规则：<b>当前浏览路径落在哪个节点，就只有那个节点强高亮</b>；它的祖先（空间行）换成弱选中底板。
+        直接点空间根时，空间行仍然是强高亮（此时它就是当前节点）。
+      </p>
+      <table>
+        <thead><tr><th style="width:150px">当前路径</th><th style="width:180px">空间行</th><th style="width:180px">子目录行</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="code">team/开发部/</td>
+            <td><span style="background:var(--primary-soft);color:var(--primary-dark);padding:1px 8px;border-radius:6px;font-weight:700">强高亮</span></td>
+            <td>无</td>
+            <td>点的是空间本身，它就是当前节点</td>
+          </tr>
+          <tr>
+            <td class="code">team/开发部/ttt/</td>
+            <td><span style="background:rgba(148,163,184,.14);color:var(--text-2);padding:1px 8px;border-radius:6px;font-weight:600">弱选中</span></td>
+            <td><span style="background:var(--primary-soft);color:var(--primary-dark);padding:1px 8px;border-radius:6px;font-weight:700">强高亮 + 左侧竖条</span></td>
+            <td>这才是"你在哪"的正确答案；父行只保留树的上下文</td>
+          </tr>
+          <tr>
+            <td class="code">team/开发部/ttt/更深一层</td>
+            <td>弱选中</td>
+            <td>强高亮（更深那层若在树里可见）</td>
+            <td>按最长前缀匹配，逐层只高亮命中节点</td>
+          </tr>
+          <tr>
+            <td class="code">（未进入团队空间）</td>
+            <td>无</td>
+            <td>无</td>
+            <td>不该有任何团队空间行发光</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="legend">
+        <span><i style="background:var(--primary-soft);border:1px solid var(--primary-border)"></i>强高亮：当前路径</span>
+        <span><i style="background:rgba(148,163,184,.14)"></i>弱选中：当前路径的祖先</span>
+        <span><i style="background:#fff;border:1px solid var(--border-strong)"></i>普通行</span>
+      </div>
+    </div>
+
+    <div class="foot-card">
+      <h2>落地要点</h2>
+      <table>
+        <thead><tr><th style="width:120px">问题</th><th style="width:240px">改法</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>① 副标题太深</td>
+            <td>颜色降到 <code>#a8b3c2</code></td>
+            <td>名字与时间<b>统一</b>一个色（现在分了 gray-500 / gray-400 两级，仍偏重）；分隔点再淡一档。字号保持 10.5px 不变。</td>
+          </tr>
+          <tr>
+            <td>② 徽标太吵</td>
+            <td>「可编辑」不渲染</td>
+            <td><code>permissionLabel()</code> 返回「可编辑」时整块 <code>v-if</code> 不成立；「只读 / 按目录 / 已停用」照旧显示。
+              另：<code>.trash</code> 是回收站目录，建议在子目录列表里直接过滤掉（它不该出现在"可访问子目录"里）——本轮先不加，等你确认。</td>
+          </tr>
+          <tr>
+            <td>③ 选中态错位</td>
+            <td>按路径前缀匹配</td>
+            <td>组件已有 <code>activeSpaceId</code>，但只比空间根。改成接收当前 <code>path</code>：命中空间根 → 空间行强高亮；
+              命中其子路径 → 空间行弱选中 + 对应子目录行强高亮。子目录需要 <code>path</code> 可比对（现有 <code>child.path</code> 已够）。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ==================== 现状 ==================== -->
+  <section class="pane" id="pane-now">
+    <div class="plan-head">
+      <h2>现状：只有名字和权限，创建信息藏在属性面板里</h2>
+      <p class="why">一行 30px 左右，信息极简。问题是"这空间是谁的"要靠点开 ⋯ → 属性才知道，判断成本高。</p>
+    </div>
+    <div class="stage">
+      <div>
+        <div class="panel">
+          <div class="grouphd">
+            <span>团队空间 <span class="cnt">3</span></span>
+            <span class="new">＋ 新建</span>
+          </div>
+          <div class="row one-line on">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main"><span class="name">开发部</span></span>
+            <span class="perm write">可编辑</span>
+          </div>
+          <div class="row one-line">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main"><span class="name">测试部</span></span>
+            <span class="perm write">可编辑</span>
+          </div>
+          <div class="row one-line">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main"><span class="name">产品设计资料库</span></span>
+            <span class="perm read">只读</span>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption">三行加起来 ≈ 92px。改成双行后 ≈ 140px，多占 48px。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 A ==================== -->
+  <section class="pane" id="pane-a">
+    <div class="plan-head">
+      <h2>方案 A · 双行：第二行写「创建者 · 3 天前创建」</h2>
+      <p class="why">
+        主行不动（名字 + 权限徽标留在右侧，扫一眼就能判断能不能改）；
+        第二行用 11px 灰字：<b>创建者在前、时间在后</b>——"谁的地方"比"建多久了"更影响决策。
+        悬停整行时 <code>title</code> 给出完整时间（2026-12-04 15:32）。
+      </p>
+      <div class="row">
+        <span class="badge emerald">改动最小：只动树行模板</span>
+        <span class="badge primary">信息层级清楚</span>
+        <span class="badge muted">行高 +16px</span>
+      </div>
+    </div>
+    <div class="stage">
+      <div>
+        <div class="panel">
+          <div class="grouphd">
+            <span>团队空间 <span class="cnt">3</span></span>
+            <span class="new">＋ 新建</span>
+          </div>
+          <div class="row two-line on">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span><span class="perm write">可编辑</span></span>
+              <span class="sub"><span class="who">张三</span><span class="dot">·</span>3 天前创建</span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span><span class="perm write">可编辑</span></span>
+              <span class="sub"><span class="who">李四</span><span class="dot">·</span>昨天创建</span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">产品设计资料库</span><span class="perm read">只读</span></span>
+              <span class="sub"><span class="who">王五</span><span class="dot">·</span>2 小时前创建</span>
+            </span>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption"><b>推荐。</b>创建者用稍深的灰（<code>text-gray-500</code>）与时间（<code>text-gray-400</code>）拉开一点层次，避免整行糊成一片。</div>
+      </div>
+
+      <div>
+        <div class="panel wide">
+          <div class="grouphd">
+            <span>团队空间 <span class="cnt">2</span></span>
+            <span class="new">＋ 新建</span>
+          </div>
+          <div class="row two-line">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span><span class="perm write">可编辑</span></span>
+              <span class="sub"><span class="who">张三</span><span class="dot">·</span>2026-12-04 15:32 创建</span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span><span class="perm write">可编辑</span></span>
+              <span class="sub"><span class="who">李四</span><span class="dot">·</span>2026-12-06 09:10 创建</span>
+            </span>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption"><b>备选口径：绝对时间。</b>相对时间读起来快，但"3 天前"对审计场景不够；如果这栏主要给管理员看，可以直接写完整时间（宽度够 340px 时）。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 B ==================== -->
+  <section class="pane" id="pane-b">
+    <div class="plan-head">
+      <h2>方案 B · 双行 + 右侧日期列</h2>
+      <p class="why">
+        左半是「名字 / 创建者」，右侧一列放徽标 + 日期（<code>MM-DD</code>）。信息量最大、双行都填满，
+        但右侧出现两条右对齐的短信息，视觉上比 A 重一些。
+      </p>
+      <div class="row"><span class="badge amber">视觉更满</span><span class="badge muted">适合宽度 ≥ 320px 的面板</span></div>
+    </div>
+    <div class="stage">
+      <div>
+        <div class="panel">
+          <div class="grouphd">
+            <span>团队空间 <span class="cnt">3</span></span>
+            <span class="new">＋ 新建</span>
+          </div>
+          <div class="row two-line two-line-b on">
+            <svg class="caret" style="margin-top:5px"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub">张三</span>
+            </span>
+            <span class="right"><span class="perm write">可编辑</span><span class="date">12-04</span></span>
+          </div>
+          <div class="row two-line two-line-b">
+            <svg class="caret" style="margin-top:5px"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub">李四</span>
+            </span>
+            <span class="right"><span class="perm write">可编辑</span><span class="date">12-06</span></span>
+          </div>
+          <div class="row two-line two-line-b">
+            <svg class="caret" style="margin-top:5px"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">产品设计资料库</span></span>
+              <span class="sub">王五</span>
+            </span>
+            <span class="right"><span class="perm read">只读</span><span class="date">11-28</span></span>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption">右侧两列都右对齐，徽标下面那行小日期容易被误读成"徽标的补充说明"。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 C ==================== -->
+  <section class="pane" id="pane-c">
+    <div class="plan-head">
+      <h2>方案 C · 保持单行，悬停才显示</h2>
+      <p class="why">
+        行高完全不变，鼠标停在行上浮出一张tooltip：「开发部 · 张三 · 2026-12-04 15:32 创建 · 可编辑」。
+        好处是列表依然紧凑；代价是<b>扫视时看不到</b>——而这个信息恰恰是扫视时想知道的，且触屏没有 hover。
+      </p>
+      <div class="row"><span class="badge muted">最省空间</span><span class="badge amber">信息不可见 + 触屏失效</span></div>
+    </div>
+    <div class="stage">
+      <div style="position:relative">
+        <div class="panel">
+          <div class="grouphd">
+            <span>团队空间 <span class="cnt">3</span></span>
+            <span class="new">＋ 新建</span>
+          </div>
+          <div class="row one-line on" style="position:relative">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main"><span class="name">开发部</span></span>
+            <span class="perm write">可编辑</span>
+            <span style="position:absolute;left:24px;top:calc(100% + 6px);z-index:5;white-space:nowrap;
+              background:#0f172a;color:#e2e8f0;border-radius:8px;padding:5px 10px;font-size:11px;box-shadow:var(--shadow-md)">
+              张三 · 2026-12-04 15:32 创建
+            </span>
+          </div>
+          <div class="row one-line">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main"><span class="name">测试部</span></span>
+            <span class="perm write">可编辑</span>
+          </div>
+          <div class="row one-line">
+            <svg class="caret"><use href="#i-chev" /></svg>
+            <svg class="ico"><use href="#i-team" /></svg>
+            <span class="main"><span class="name">产品设计资料库</span></span>
+            <span class="perm read">只读</span>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 边界情况 ==================== -->
+  <section class="pane" id="pane-edge">
+    <div class="plan-head">
+      <h2>边界情况：双行方案必须把这 5 种数据都定义清楚</h2>
+      <p class="why">副标题是"拼出来的字符串"，最怕某一段缺失时留下「· 创建」这种残句。</p>
+    </div>
+
+    <div class="matrix">
+      <table>
+        <thead>
+          <tr><th style="width:120px">数据情况</th><th style="width:170px">接口返回</th><th style="width:250px">渲染结果</th><th>规则</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>正常</td>
+            <td class="code">owner_user_name="张三"<br>created_at="2026-12-04T15:32:00"</td>
+            <td>
+              <div class="row two-line" style="padding:4px 6px">
+                <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+                <span class="main">
+                  <span class="line1"><span class="name">开发部</span></span>
+                  <span class="sub"><span class="who">张三</span><span class="dot">·</span>3 天前创建</span>
+                </span>
+              </div>
+            </td>
+            <td>创建者 + 相对时间；<code>title</code> 给完整时间</td>
+          </tr>
+          <tr>
+            <td>创建者已离职</td>
+            <td class="code">owner_user_name=null<br>created_at 有值</td>
+            <td>
+              <div class="row two-line" style="padding:4px 6px">
+                <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+                <span class="main">
+                  <span class="line1"><span class="name">开发部</span></span>
+                  <span class="sub"><span class="who" style="color:var(--text-4)">已删除账号</span><span class="dot">·</span>3 天前创建</span>
+                </span>
+              </div>
+            </td>
+            <td>沿用属性面板的「已删除账号」措辞，不显示 <code>#id</code></td>
+          </tr>
+          <tr>
+            <td>老数据没有时间</td>
+            <td class="code">created_at=null</td>
+            <td>
+              <div class="row two-line" style="padding:4px 6px">
+                <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+                <span class="main">
+                  <span class="line1"><span class="name">开发部</span></span>
+                  <span class="sub"><span class="who">张三</span></span>
+                </span>
+              </div>
+            </td>
+            <td>整段省略时间，<b>不写</b>「创建时间未知」——不占位也不造残句</td>
+          </tr>
+          <tr>
+            <td>两者都缺</td>
+            <td class="code">owner_user_name=null<br>created_at=null</td>
+            <td>
+              <div class="row two-line" style="padding:4px 6px">
+                <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+                <span class="main">
+                  <span class="line1"><span class="name">开发部</span></span>
+                  <span class="sub" style="color:var(--text-4)">未指派负责人</span>
+                </span>
+              </div>
+            </td>
+            <td>落到「未指派负责人」，与 owner_user_id=0 的无主空间同一措辞</td>
+          </tr>
+          <tr>
+            <td>名字很长</td>
+            <td class="code">name="2026 年 Q4 产品设计资料与竞品调研"</td>
+            <td>
+              <div class="row two-line" style="padding:4px 6px;max-width:250px">
+                <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+                <span class="main">
+                  <span class="line1"><span class="name">2026 年 Q4 产品设计资料与…</span></span>
+                  <span class="sub"><span class="who">张三</span><span class="dot">·</span>3 天前创建</span>
+                </span>
+              </div>
+            </td>
+            <td>主行 <code>truncate</code>；副标题不参与挤压，始终完整</td>
+          </tr>
+          <tr>
+            <td>已停用</td>
+            <td class="code">status=0</td>
+            <td>
+              <div class="row two-line" style="padding:4px 6px;opacity:.72">
+                <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+                <span class="main">
+                  <span class="line1"><span class="name">测试部</span><span class="perm off">已停用</span></span>
+                  <span class="sub"><span class="who">李四</span><span class="dot">·</span>昨天创建</span>
+                </span>
+              </div>
+            </td>
+            <td>徽标换成「已停用」，副标题照旧；整行降透明度</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="matrix">
+      <h2 style="margin-bottom:8px">窄屏（抽屉宽 260～300px）与触屏</h2>
+      <p style="font-size:12.5px">
+        抽屉在手机上几乎占满屏宽，双行反而比桌面更宽裕；真正紧张的是「宽屏里的窄左栏」。
+        规则：<b>副标题字号降到 10.5px、行高 46px→44px</b>，创建者名超过 6 字就 <code>truncate</code>，
+        时间不允许被截断（它短且是关键信息）。触屏保留双行——这正是 C 方案不可行的原因，没有 hover。
+      </p>
+    </div>
+  </section>
+
+  <!-- ==================== 落地清单 ==================== -->
+  <div class="foot-card">
+    <h2>落地清单（方案 A）</h2>
+    <table>
+      <thead><tr><th style="width:120px">层</th><th style="width:220px">改什么</th><th>怎么做</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>后端</td>
+          <td>列表接口补 <code>created_at</code></td>
+          <td><code>SpaceItem</code> 加 <code>created_at: Optional[str] = None</code>；组装处（<code>_space_item()</code>）
+            补 <code>created_at=_iso_or_none(getattr(space, "created_at", None))</code>。字段本来就在模型里（属性面板接口早就在用），不涉及迁移。</td>
+        </tr>
+        <tr>
+          <td>后端</td>
+          <td>「创建者」语义确认</td>
+          <td>列表已有 <code>owner_user_name</code>（所有者）。若存在"转授权"场景，所有者 ≠ 创建者——需要产品确认是显示
+            <b>所有者</b>还是新增 <b>created_by</b>。当前 <code>FsShareSpace</code> 只有 <code>owner_user_id</code>，
+            如果确实要区分创建者，得加列 + 迁移，成本会上去。</td>
+        </tr>
+        <tr>
+          <td>前端</td>
+          <td>树行改双行</td>
+          <td><code>TeamSpaceTree.vue</code> 的团队空间行：<code>flex items-center</code> 改两行结构，
+            第二行 <code>text-[11px] text-gray-400</code>；徽标移进第一行右侧，保持「一眼看到能否编辑」。</td>
+        </tr>
+        <tr>
+          <td>前端</td>
+          <td>时间格式化</td>
+          <td>复用 <code>utils/date.ts</code> 的 <code>formatRelativeTime()</code>；<code>title</code> 用完整时间。
+            注意页面开着不动时相对时间不会自己变——可选：树渲染时用同一个 <code>now</code> 快照，避免同一屏里"3 天前"和"4 天前"混排。</td>
+        </tr>
+        <tr>
+          <td>前端</td>
+          <td>类型与 mock</td>
+          <td><code>TeamSpaceItem</code> 类型加 <code>created_at?: string | null</code>（老数据可能为 null）。</td>
+        </tr>
+        <tr>
+          <td>测试</td>
+          <td>契约断言</td>
+          <td>前端：副标题在 <code>owner_user_name</code> / <code>created_at</code> 缺失时分别不产生残句（三种组合）；
+            后端：<code>GET /team-spaces</code> 返回 <code>created_at</code> 且与 overview 一致。</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12.5px">
+      <b>成本估计</b>：后端 2 行 + 1 条测试；前端一个组件的模板与类型改动 + 2～3 条契约。不含"新增 created_by 列"那种情况。
+    </p>
+  </div>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('.tab');
+  const panes = document.querySelectorAll('.pane');
+  tabs.forEach(t => t.addEventListener('click', () => {
+    tabs.forEach(x => x.classList.toggle('active', x === t));
+    panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.pane));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+</script>
+</body>
+</html>

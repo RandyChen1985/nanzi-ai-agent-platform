@@ -685,6 +685,7 @@
           :current-path="currentPath"
           :spaces="teamSpaces"
           :active-space-id="activeSpaceId"
+          :active-space-root-path="activeSpaceRootPath"
           :load-space-children="loadTeamSpaceChildren"
           @navigate="navigateFromTree"
           @open-space="enterTeamSpace"
@@ -1748,6 +1749,7 @@
               :current-path="currentPath"
               :spaces="teamSpaces"
               :active-space-id="activeSpaceId"
+          :active-space-root-path="activeSpaceRootPath"
               :load-space-children="loadTeamSpaceChildren"
               @navigate="navigateFromMobileTree"
               @open-space="openSpaceFromMobileTree"
@@ -2301,6 +2303,19 @@ const userWorkspaceRoot = ref("")
 const teamSpaces = ref<TeamSpace[]>([])
 /** 当前打开的团队空间 id，仅用于目录树高亮与面包屑命名。 */
 const activeSpaceId = ref("")
+
+/**
+ * 当前团队空间的根绝对路径（`<workspace>/team/<slug>`）。
+ *
+ * 给左栏树判断选中态用：`activeSpaceId` 只说明「当前属于哪个空间」，点进子目录后依然成立，
+ * 若只按它高亮，父行会一直亮着、真正选中的子目录没有任何反馈。传根路径才能区分
+ * 「正好在根」「在根之下」「不在该空间」三态。
+ */
+const activeSpaceRootPath = computed(() => {
+  if (!activeSpaceId.value) return ""
+  const space = teamSpaces.value.find((item) => item.id === activeSpaceId.value)
+  return space ? teamRootFor(space) : ""
+})
 
 /** 公共资源分组的一条：名字 / 绝对路径 / 资源标识都来自后端，前端不拼子目录名。 */
 interface PublicResourceEntry {
@@ -3477,6 +3492,9 @@ async function loadTeamSpaceChildren(space: TeamSpace): Promise<TeamSpaceChildEn
   const items = res.data?.data?.items
   const list = Array.isArray(items) ? items : []
   const children = list
+    // 过滤掉平台内部目录（`.trash` 回收站、`.deleted` 软删除暂存等）：它们不是用户
+    // 可访问的"子目录"，混在树里只会让人以为空间里多了两个奇怪文件夹。
+    .filter((item: any) => !String(item?.name || "").startsWith("."))
     .filter((item: any) => item?.is_dir && typeof item?.path === "string" && item.path)
     .map((item: any) => ({
       name: displayFileName(String(item?.name || "")),

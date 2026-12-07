@@ -98,6 +98,12 @@ class SpaceItem(BaseModel):
     #: 空间磁盘用量与文件数（不含 `.trash` 等点开头目录）。
     usage_bytes: int = 0
     file_count: int = 0
+    #: 空间创建时间（ISO 字符串，前端按本地时区格式化）。老数据可能为空。
+    #:
+    #: 列表里带上它是为了让树上的每一行能显示「谁 · 多久前建的」——这个判断
+    #: （「这是谁的地盘」）原来要展开属性面板才看得到，而它恰恰是决定要不要往里
+    #: 放文件的第一步。字段本来就在模型上（属性面板接口早就在返回），不涉及迁移。
+    created_at: Optional[str] = None
 
 
 class SpaceListResponse(BaseModel):
@@ -371,6 +377,7 @@ def _space_item(
         member_count=member_count,
         usage_bytes=usage_bytes,
         file_count=file_count,
+        created_at=_iso_or_none(getattr(space, "created_at", None)),
     )
 
 

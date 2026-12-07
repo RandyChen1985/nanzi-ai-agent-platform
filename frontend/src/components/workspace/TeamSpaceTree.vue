@@ -149,7 +149,7 @@
           <button
             v-if="loadSpaceChildren"
             type="button"
-            class="ml-1 shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-200 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-gray-700 dark:hover:text-gray-200"
+            class="ml-1 mt-1 shrink-0 rounded-md p-1 text-gray-400 hover:bg-gray-200 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-gray-700 dark:hover:text-gray-200"
             :disabled="isSpaceDisabled(space)"
             :aria-expanded="!isSpaceDisabled(space) && !!expandedSpaces[space.id]"
             :aria-label="`${expandedSpaces[space.id] ? '收起' : '展开'} ${space.name} 的子目录`"
@@ -162,32 +162,49 @@
               viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"
             ><path stroke-linecap="round" stroke-linejoin="round" d="m9 6 6 6-6 6" /></svg>
           </button>
+          <!--
+            双行：第一行「图标 + 空间名 + 权限徽标」，第二行「谁 · 多久前建的」。
+            为什么值得多占 16px 行高：「这是谁的地盘」是决定要不要往里放文件的第一步，
+            原来只能展开属性面板才看得到。徽标留在第一行右侧，保证「能不能写」仍然一眼可见。
+            副标题的三段都可能缺（见 spaceMetaLine），缺哪段就整段省略，绝不拼出「· 创建」这种残句。
+          -->
           <button
             type="button"
-            class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+            class="flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left"
             :aria-current="space.id === activeSpaceId ? 'page' : undefined"
             :disabled="isSpaceDisabled(space)"
-            :title="isSpaceDisabled(space) ? '该空间已停用，点 ⋯ 里的「属性」可重新启用' : undefined"
+            :title="isSpaceDisabled(space) ? '该空间已停用，点 ⋯ 里的「属性」可重新启用' : spaceMetaTitle(space)"
             @click="emit('open-space', space)"
           >
-            <WorkspaceTreeIcon name="team" class="text-gray-400 dark:text-gray-500" />
-            <span
-              class="min-w-0 flex-1 truncate"
-              :class="isSpaceDisabled(space) ? 'text-gray-400 line-through dark:text-gray-500' : ''"
-            >{{ space.name }}</span>
-            <!-- 已停用：内容对所有人（含所有者）不可访问，点进去只会 403。
-                 这里必须显式标出来，否则用户会把它当成一个「点开是空的」的空间。 -->
-            <span
-              v-if="isSpaceDisabled(space)"
-              class="shrink-0 rounded-full border border-gray-300 px-1 py-px text-[9px] font-normal text-gray-500 dark:border-gray-600 dark:text-gray-400"
-              title="已停用：内容对所有人不可访问，可由空间所有者或平台管理员重新启用"
-            >已停用</span>
-            <span
-              v-else
-              class="shrink-0 rounded-full border px-1 py-px text-[9px] font-normal"
-              :class="permissionClass(space)"
-              :title="permissionHint(space)"
-            >{{ permissionLabel(space) }}</span>
+            <WorkspaceTreeIcon name="team" class="mt-0.5 shrink-0 text-gray-400 dark:text-gray-500" />
+            <span class="flex min-w-0 flex-1 flex-col">
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span
+                  class="min-w-0 flex-1 truncate"
+                  :class="isSpaceDisabled(space) ? 'text-gray-400 line-through dark:text-gray-500' : ''"
+                >{{ space.name }}</span>
+                <!-- 已停用：内容对所有人（含所有者）不可访问，点进去只会 403。
+                     这里必须显式标出来，否则用户会把它当成一个「点开是空的」的空间。 -->
+                <span
+                  v-if="isSpaceDisabled(space)"
+                  class="shrink-0 rounded-full border border-gray-300 px-1 py-px text-[9px] font-normal text-gray-500 dark:border-gray-600 dark:text-gray-400"
+                  title="已停用：内容对所有人不可访问，可由空间所有者或平台管理员重新启用"
+                >已停用</span>
+                <span
+                  v-else-if="showPermissionBadge(space)"
+                  class="shrink-0 rounded-full border px-1 py-px text-[9px] font-normal"
+                  :class="permissionClass(space)"
+                  :title="permissionHint(space)"
+                >{{ permissionLabel(space) }}</span>
+              </span>
+              <span
+                v-if="spaceMetaLine(space)"
+                class="mt-px block truncate text-[10.5px] leading-4 text-[#a8b3c2] dark:text-gray-500"
+              >
+                <span v-if="spaceOwnerLabel(space)">{{ spaceOwnerLabel(space) }}</span>
+                <span class="px-0.5 text-[#c9d2dd] dark:text-gray-600">{{ spaceOwnerLabel(space) && spaceCreatedRelative(space) ? '·' : '' }}</span>{{ spaceCreatedRelative(space) }}
+              </span>
+            </span>
           </button>
           <!-- 触屏没有右键：md 以下常显，md 及以上 hover / 聚焦时才出现 -->
           <button
@@ -223,19 +240,20 @@
             v-for="child in (childrenBySpace[space.id] || [])"
             :key="child.path"
             type="button"
-            class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[12px] text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+            class="relative flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[12px] hover:bg-gray-100 dark:hover:bg-gray-800"
+            :class="isChildActive(child)
+              ? 'bg-primary/10 font-semibold text-primary before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-0.5 before:rounded-full before:bg-primary dark:bg-primary/15 dark:text-primary-bright'
+              : 'text-gray-600 dark:text-gray-300'"
             :title="child.my_permission ? `我在该目录：${child.my_permission === 'write' ? '可编辑' : '只读'}` : '仅可进入（按目录授权）'"
             @click="emit('navigate', child.path)"
           >
             <WorkspaceTreeIcon name="folder" class="text-gray-400 dark:text-gray-500" />
             <span class="min-w-0 flex-1 truncate">{{ child.name }}</span>
+            <!-- 与空间行同一口径：可编辑不标，只标受限；「按目录」由 title 说明，不再堆徽标 -->
             <span
-              v-if="child.my_permission"
-              class="shrink-0 rounded-full border px-1 py-px text-[9px] font-normal"
-              :class="child.my_permission === 'write'
-                ? 'border-primary/20 text-primary/70 dark:border-primary/25 dark:text-primary-bright/70'
-                : 'border-gray-300 text-gray-500 dark:border-gray-600 dark:text-gray-400'"
-            >{{ child.my_permission === 'write' ? '可编辑' : '只读' }}</span>
+              v-if="child.my_permission === 'read'"
+              class="shrink-0 rounded-full border border-gray-300 px-1 py-px text-[9px] font-normal text-gray-500 dark:border-gray-600 dark:text-gray-400"
+            >只读</span>
           </button>
         </div>
       </div>
@@ -287,6 +305,12 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 import type { TeamSpace } from '@/api/fsTeam'
+import {
+  spaceCreatedRelative,
+  spaceMetaLine,
+  spaceMetaTitle,
+  spaceOwnerLabel,
+} from '@/utils/teamSpaceMeta'
 import WorkspaceActionIcon from '@/components/workspace/WorkspaceActionIcon.vue'
 import WorkspaceTreeIcon from '@/components/workspace/WorkspaceTreeIcon.vue'
 import type { WorkspaceActionIconName } from '@/utils/workspaceActionIcons'
@@ -394,8 +418,16 @@ const props = defineProps<{
   currentPath: string
   /** 当前用户有权限的团队空间（后端已过滤，没授权的不会下发）。 */
   spaces: TeamSpace[]
-  /** 当前打开的团队空间 id，用于高亮。 */
+  /** 当前打开的团队空间 id（保留：菜单与授权弹窗按 id 定位空间）。 */
   activeSpaceId?: string
+  /**
+   * 当前团队的**空间根绝对路径**（如 `<workspace>/team/<slug>`）。
+   *
+   * 选中态不能只看 `activeSpaceId`：它只表示「当前属于哪个空间」，点进子目录后仍然成立，
+   * 于是父行一直强高亮、真正选中的子目录没有任何反馈（看起来像没点动）。
+   * 有了根路径就能区分三种状态：正好在根 → 强高亮；在根之下 → 弱选中；不在 → 不亮。
+   */
+  activeSpaceRootPath?: string
   /**
    * 展开空间时按需加载子目录。
    *
@@ -501,11 +533,67 @@ function permissionClass(space: TeamSpace): string {
   return 'border-dashed border-gray-300 text-gray-400 dark:border-gray-600 dark:text-gray-500'
 }
 
-/** 选中态与「我的 / 上传目录」同一套：`bg-primary/10 text-primary`，不要紫、不要渐变。 */
+function spaceRootAndCurrent(): { root: string; current: string } {
+  return {
+    root: (props.activeSpaceRootPath || '').replace(/\/+$/, ''),
+    current: (props.currentPath || '').replace(/\/+$/, ''),
+  }
+}
+
+/** 当前路径是否正好在某个空间根（强高亮）。 */
+function isSpaceRootActive(space: TeamSpace): boolean {
+  const { root, current } = spaceRootAndCurrent()
+  if (root && current) return current === root
+  // 拿不到根路径时退回 id 口径：旧调用方（只传 activeSpaceId）的行为保持不变，
+  // 代价是无法区分「在根上」与「在子目录里」——这时只会整体高亮，不会错亮别的空间。
+  return Boolean(space.id && space.id === props.activeSpaceId)
+}
+
+/**
+ * 当前路径是否在该空间之内（不含根），用于弱选中。
+ *
+ * 只有拿到根路径才成立：没有根路径就没有「之下」这个概念，此时返回 false，
+ * 行按普通态渲染，不做猜测。
+ */
+function isSpaceAncestorActive(): boolean {
+  const { root, current } = spaceRootAndCurrent()
+  if (!root || !current) return false
+  if (current === root) return false
+  return current.startsWith(root + '/')
+}
+
+/**
+ * 选中态与「我的 / 上传目录」同一套：`bg-primary/10 text-primary`，不要紫、不要渐变。
+ * 弱选中（人在该空间的子目录里）换成中性底板：树上的"你在这一支"只是上下文，
+ * 真正的位置由子目录那一行承担，两层都刷主色会互相抢焦点。
+ */
 function spaceRowClass(space: TeamSpace): string {
-  return space.id === props.activeSpaceId
-    ? 'bg-primary/10 font-semibold text-primary dark:bg-primary/15 dark:text-primary-bright'
-    : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+  if (isSpaceRootActive(space)) {
+    return 'bg-primary/10 font-semibold text-primary dark:bg-primary/15 dark:text-primary-bright'
+  }
+  if (isSpaceAncestorActive()) {
+    return 'bg-slate-400/10 font-semibold text-gray-600 dark:bg-slate-500/15 dark:text-gray-300'
+  }
+  return 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+}
+
+/** 子目录是否就是当前路径（或其祖先）。 */
+function isChildActive(child: TeamSpaceChildEntry): boolean {
+  if (!props.currentPath || !child.path) return false
+  const current = props.currentPath.replace(/\/+$/, '')
+  const target = child.path.replace(/\/+$/, '')
+  return current === target || current.startsWith(target + '/')
+}
+
+/**
+ * 徽标是否值得画。
+ *
+ * 「可编辑」是团队空间里最常见、也是用户最期待的状态，把它标出来等于给每一行都加一条
+ * 噪音——展开一层就是五六个蓝徽标，真正该警示的「只读 / 按目录」反而被淹掉。
+ * 所以只标**受限**的那两档；能不能写仍然由 `title`（permissionHint）兜住。
+ */
+function showPermissionBadge(space: TeamSpace): boolean {
+  return permissionLabel(space) !== '可编辑'
 }
 
 /* ---------------- 空间内子目录展开 ---------------- */

@@ -178,6 +178,16 @@ async def test_create_and_list_space(db_session, valid_api_key):
         assert listed.status_code == 200
         spaces = listed.json()["data"]["spaces"]
         assert [item["id"] for item in spaces] == [space["id"]]
+        # 列表要带上创建时间：树行要靠它渲染「多久前建的」，而这个字段原来只有属性面板接口有。
+        # 与 overview 同源取值，两处不一致会让人以为是两个不同的时间。
+        item = spaces[0]
+        assert item.get("created_at"), "列表条目缺少 created_at"
+        overview = await client.get(
+            f"/api/v1/chat/fs/team-spaces/{space['id']}/overview",
+            headers={"X-API-Key": valid_api_key},
+        )
+        assert overview.status_code == 200, overview.text
+        assert overview.json()["data"]["created_at"] == item["created_at"]
 
 
 async def test_slug_is_unique_and_ascii_safe(db_session, valid_api_key):
