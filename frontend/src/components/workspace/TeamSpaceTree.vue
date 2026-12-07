@@ -49,11 +49,16 @@
         :key="item.key"
         type="button"
         class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-        :class="item.path === currentPath ? 'bg-primary/10 font-semibold text-primary' : ''"
+        :class="item.path === currentPath ? mineRowClass : ''"
         :aria-current="item.path === currentPath ? 'page' : undefined"
         @click="emit('navigate', item.path)"
       >
-        <WorkspaceTreeIcon :name="item.icon" class="text-gray-400 dark:text-gray-500" />
+        <WorkspaceTreeIcon
+          :name="item.icon"
+          :class="item.path === currentPath
+            ? 'text-[#7ba4ea] dark:text-primary-bright/80'
+            : 'text-gray-400 dark:text-gray-500'"
+        />
         <span class="truncate">{{ item.label }}</span>
       </button>
       </div>
@@ -87,11 +92,16 @@
         :key="item.key"
         type="button"
         class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-        :class="item.path === currentPath ? 'bg-primary/10 font-semibold text-primary' : ''"
+        :class="item.path === currentPath ? mineRowClass : ''"
         :aria-current="item.path === currentPath ? 'page' : undefined"
         @click="emit('navigate', item.path)"
       >
-        <WorkspaceTreeIcon :name="item.icon" class="text-gray-400 dark:text-gray-500" />
+        <WorkspaceTreeIcon
+          :name="item.icon"
+          :class="item.path === currentPath
+            ? 'text-[#7ba4ea] dark:text-primary-bright/80'
+            : 'text-gray-400 dark:text-gray-500'"
+        />
         <span class="truncate">{{ item.label }}</span>
       </button>
       </div>
@@ -154,7 +164,7 @@
             :aria-expanded="!isSpaceDisabled(space) && !!expandedSpaces[space.id]"
             :aria-label="`${expandedSpaces[space.id] ? '收起' : '展开'} ${space.name} 的子目录`"
             :title="isSpaceDisabled(space) ? '该空间已停用，无法展开' : expandedSpaces[space.id] ? '收起子目录' : '展开子目录'"
-            @click.stop="toggleSpace(space)"
+            @click.stop="toggleSpace(space, { byUser: true })"
           >
             <svg
               class="h-3 w-3 transition-transform duration-150"
@@ -174,9 +184,9 @@
             :aria-current="space.id === activeSpaceId ? 'page' : undefined"
             :disabled="isSpaceDisabled(space)"
             :title="isSpaceDisabled(space) ? '该空间已停用，点 ⋯ 里的「属性」可重新启用' : spaceMetaTitle(space)"
-            @click="emit('open-space', space)"
+            @click="handleOpenSpace(space)"
           >
-            <WorkspaceTreeIcon name="team" class="mt-0.5 shrink-0 text-gray-400 dark:text-gray-500" />
+            <WorkspaceTreeIcon name="team" class="mt-0.5 shrink-0" :class="spaceIconClass(space)" />
             <span class="flex min-w-0 flex-1 flex-col">
               <span class="flex min-w-0 items-center gap-1.5">
                 <span
@@ -197,12 +207,17 @@
                   :title="permissionHint(space)"
                 >{{ permissionLabel(space) }}</span>
               </span>
+              <!-- 副标题两端对齐：左边「这是谁的」，右边「多久前建的」。
+                   时间贴右侧后多行纵向对齐，扫一眼就能比较；人名过长时自己省略，不会把时间挤走。 -->
               <span
                 v-if="spaceMetaLine(space)"
-                class="mt-px block truncate text-[10.5px] leading-4 text-[#a8b3c2] dark:text-gray-500"
+                class="mt-px flex items-baseline justify-between gap-2 text-[10.5px] leading-4 text-[#a8b3c2] dark:text-gray-500"
               >
-                <span v-if="spaceOwnerLabel(space)">{{ spaceOwnerLabel(space) }}</span>
-                <span class="px-0.5 text-[#c9d2dd] dark:text-gray-600">{{ spaceOwnerLabel(space) && spaceCreatedRelative(space) ? '·' : '' }}</span>{{ spaceCreatedRelative(space) }}
+                <span class="min-w-0 truncate">{{ spaceOwnerLabel(space) }}</span>
+                <span
+                  v-if="spaceCreatedRelative(space)"
+                  class="shrink-0 tabular-nums text-[#b6c0cd] dark:text-gray-500"
+                >{{ spaceCreatedRelative(space) }}</span>
               </span>
             </span>
           </button>
@@ -242,7 +257,7 @@
             type="button"
             class="relative flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[12px] hover:bg-gray-100 dark:hover:bg-gray-800"
             :class="isChildActive(child)
-              ? 'bg-primary/10 font-semibold text-primary before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-0.5 before:rounded-full before:bg-primary dark:bg-primary/15 dark:text-primary-bright'
+              ? 'bg-primary/[0.05] font-semibold text-gray-700 before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-0.5 before:rounded-full before:bg-primary/70 dark:bg-primary/10 dark:text-gray-200'
               : 'text-gray-600 dark:text-gray-300'"
             :title="child.my_permission ? `我在该目录：${child.my_permission === 'write' ? '可编辑' : '只读'}` : '仅可进入（按目录授权）'"
             @click="emit('navigate', child.path)"
@@ -305,6 +320,10 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 import type { TeamSpace } from '@/api/fsTeam'
+import {
+  resolveSpaceSelection,
+  type TeamSpaceSelection,
+} from '@/utils/teamSpaceSelection'
 import {
   spaceCreatedRelative,
   spaceMetaLine,
@@ -533,33 +552,30 @@ function permissionClass(space: TeamSpace): string {
   return 'border-dashed border-gray-300 text-gray-400 dark:border-gray-600 dark:text-gray-500'
 }
 
-function spaceRootAndCurrent(): { root: string; current: string } {
-  return {
-    root: (props.activeSpaceRootPath || '').replace(/\/+$/, ''),
-    current: (props.currentPath || '').replace(/\/+$/, ''),
-  }
-}
-
-/** 当前路径是否正好在某个空间根（强高亮）。 */
-function isSpaceRootActive(space: TeamSpace): boolean {
-  const { root, current } = spaceRootAndCurrent()
-  if (root && current) return current === root
-  // 拿不到根路径时退回 id 口径：旧调用方（只传 activeSpaceId）的行为保持不变，
-  // 代价是无法区分「在根上」与「在子目录里」——这时只会整体高亮，不会错亮别的空间。
-  return Boolean(space.id && space.id === props.activeSpaceId)
-}
-
 /**
- * 当前路径是否在该空间之内（不含根），用于弱选中。
+ * 这一行是不是「当前所在的那个空间」。
  *
- * 只有拿到根路径才成立：没有根路径就没有「之下」这个概念，此时返回 false，
- * 行按普通态渲染，不做猜测。
+ * 必须先过这道门：`activeSpaceRootPath` 只有**一个**值（当前空间的根），拿它去和每一行
+ * 比路径前缀，所有空间行都会命中同一个前缀，于是整列一起高亮（线上就踩过）。
+ * 路径只能用来区分「在根上 / 在子目录里」，不能用来判断「是不是这个空间」。
  */
-function isSpaceAncestorActive(): boolean {
-  const { root, current } = spaceRootAndCurrent()
-  if (!root || !current) return false
-  if (current === root) return false
-  return current.startsWith(root + '/')
+function isCurrentSpace(space: TeamSpace): boolean {
+  return Boolean(space.id) && space.id === props.activeSpaceId
+}
+
+/** 三态判定的唯一入口，实现见 `utils/teamSpaceSelection.ts`（纯函数，有探针真跑）。 */
+function spaceSelection(space: TeamSpace): TeamSpaceSelection {
+  return resolveSpaceSelection(isCurrentSpace(space), props.activeSpaceRootPath, props.currentPath)
+}
+
+/** 当前路径是否正好在这个空间的根上（强高亮）。 */
+function isSpaceRootActive(space: TeamSpace): boolean {
+  return spaceSelection(space) === 'root'
+}
+
+/** 当前路径是否在这个空间之内、但不是根（弱选中）。 */
+function isSpaceAncestorActive(space: TeamSpace): boolean {
+  return spaceSelection(space) === 'ancestor'
 }
 
 /**
@@ -569,12 +585,31 @@ function isSpaceAncestorActive(): boolean {
  */
 function spaceRowClass(space: TeamSpace): string {
   if (isSpaceRootActive(space)) {
-    return 'bg-primary/10 font-semibold text-primary dark:bg-primary/15 dark:text-primary-bright'
+    // 选中态取最淡的一档：双行之后它上面还压着副标题，整行被"点亮"会显得很重，
+    // 在一列灰字里也跳得突兀。这里把三层提示都压到最低——极淡底（5%）、中性字、
+    // 淡蓝图标（#7ba4ea）；「我在这」靠这三者叠加仍然成立，但不再抢注意力。
+    return 'bg-primary/[0.05] font-semibold text-gray-700 dark:bg-primary/10 dark:text-gray-200'
   }
-  if (isSpaceAncestorActive()) {
+  if (isSpaceAncestorActive(space)) {
     return 'bg-slate-400/10 font-semibold text-gray-600 dark:bg-slate-500/15 dark:text-gray-300'
   }
   return 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+}
+
+/**
+ * 「我的 / 公共资源」两组的选中态。
+ *
+ * 与团队空间行保持同一套数值（极淡底 + 中性深灰字 + 淡蓝图标）：同一个左栏里两种选中
+ * 样式并存会割裂——一边是饱和主色文字，一边是灰字，看起来像两套设计。
+ */
+const mineRowClass =
+  'bg-primary/[0.05] font-semibold text-gray-700 dark:bg-primary/10 dark:text-gray-200'
+
+/** 空间图标：仅「当前空间」用主色，其余保持灰，避免整列都插一面小蓝旗。 */
+function spaceIconClass(space: TeamSpace): string {
+  return isSpaceRootActive(space)
+    ? 'text-[#7ba4ea] dark:text-primary-bright/80'
+    : 'text-gray-400 dark:text-gray-500'
 }
 
 /** 子目录是否就是当前路径（或其祖先）。 */
@@ -633,10 +668,19 @@ const failedSpaces = reactive<Record<string, boolean>>({})
  *    `ref=team/<id>` 请求，慢网下还会互相覆盖结果；
  * 2. 失败后允许重试：清掉失败标记再走一次，而不是永久停在失败态。
  */
-async function toggleSpace(space: TeamSpace) {
+/**
+ * 用户手动收起过的空间。
+ *
+ * 点行进入空间会自动展开子目录（省掉"先点箭头才能看到里面"这一步），但如果用户刚刚
+ * 手动收起过，再点行时又自动弹开会很烦——记一笔，之后只认他点箭头。
+ */
+const userCollapsedSpaces = reactive<Record<string, boolean>>({})
+
+async function toggleSpace(space: TeamSpace, options: { byUser?: boolean } = {}) {
   if (!props.loadSpaceChildren || isSpaceDisabled(space)) return
   if (expandedSpaces[space.id]) {
     expandedSpaces[space.id] = false
+    if (options.byUser) userCollapsedSpaces[space.id] = true
     return
   }
   if (loadingSpaces[space.id]) return
@@ -659,6 +703,22 @@ async function toggleSpace(space: TeamSpace) {
   }
   if (!isSpaceActiveEnabled(space.id)) return
   expandedSpaces[space.id] = true
+  if (options.byUser) userCollapsedSpaces[space.id] = false
+}
+
+/**
+ * 点空间行：进入空间 + 顺带展开子目录。
+ *
+ * 原来必须精确点最左侧那个 12px 的箭头才能看到子目录，进了空间还要再点一次。
+ * 收起仍然只走箭头（`toggleSpace(space, { byUser: true })`），所以"点行展开、点箭头收起"。
+ */
+async function handleOpenSpace(space: TeamSpace) {
+  emit('open-space', space)
+  if (!props.loadSpaceChildren || isSpaceDisabled(space)) return
+  if (expandedSpaces[space.id] || loadingSpaces[space.id]) return
+  // 用户手动收起过就尊重他的意图，等他点箭头
+  if (userCollapsedSpaces[space.id]) return
+  await toggleSpace(space)
 }
 
 /** 展开区里点「加载失败，点击重试」：清掉失败标记后按正常流程再拉一次。 */

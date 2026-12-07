@@ -90,6 +90,7 @@ def test_meta_line_never_emits_dangling_separator():
     """真正的边界由探针真跑覆盖；这里守住拼接写法本身。"""
     src = _read(META)
     assert "return created ? `${owner} · ${created}` : owner" in src
-    # 模板里分隔符也不许无条件渲染：两者都有才给「·」，否则空串
+    # 模板改成两端对齐后不再用「·」拼接：左边创建者、右边时间，时间缺失整块不渲染
     tree = _read(TREE)
-    assert "spaceOwnerLabel(space) && spaceCreatedRelative(space) ? '·' : ''" in tree
+    assert "flex items-baseline justify-between gap-2" in tree
+    assert 'v-if="spaceCreatedRelative(space)"' in tree

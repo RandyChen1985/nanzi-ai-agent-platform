@@ -46,12 +46,26 @@ def test_editable_badge_is_not_rendered():
     assert '{{ child.my_permission === \'write\' ? \'可编辑\' : \'只读\' }}</span>' not in src
 
 
+def test_only_the_current_space_can_be_highlighted():
+    """`activeSpaceRootPath` 只有一个值，不能拿它直接判所有行。
+
+    线上踩过：两个团队空间同时高亮——因为同一个 root 前缀对每一行都成立。
+    现在三态判定收进 `utils/teamSpaceSelection.ts` 的纯函数，由探针真跑覆盖；
+    这里守住「组件必须先过 activeSpaceId 这道门」这个接线。
+    """
+    src = _read(TREE)
+    assert "function isCurrentSpace(space: TeamSpace): boolean {" in src
+    assert "return resolveSpaceSelection(isCurrentSpace(space), props.activeSpaceRootPath, props.currentPath)" in src
+    # 组件里不许自己再写一遍前缀比较
+    assert "current.startsWith(root" not in src
+
+
 def test_selection_follows_current_path_not_space_id():
     src = _read(TREE)
     # 新增根路径 prop 与三态判定
     assert "activeSpaceRootPath?: string" in src
     assert "function isSpaceRootActive(space: TeamSpace): boolean {" in src
-    assert "function isSpaceAncestorActive(): boolean {" in src
+    assert "function isSpaceAncestorActive(space: TeamSpace): boolean {" in src
     assert "function isChildActive(child: TeamSpaceChildEntry): boolean {" in src
     # 弱选中用中性底板，强高亮才用主色
     assert "bg-slate-400/10 font-semibold text-gray-600" in src

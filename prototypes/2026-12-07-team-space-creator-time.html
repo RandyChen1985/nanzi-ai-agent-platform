@@ -139,6 +139,35 @@
   .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-3); margin-top: 8px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
 
+
+  /* ---------- 本轮：时间居右 / 点击自动展开 ---------- */
+  .row.two-line .sub.split { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .row.two-line .sub.split .who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row.two-line .sub.split .when { flex: 0 0 auto; color: #b6c0cd; font-variant-numeric: tabular-nums; }
+
+  .row.two-line .rightcol { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+  .row.two-line .rightcol .when { font-size: 10px; color: #b6c0cd; font-variant-numeric: tabular-nums; }
+
+  /* 演示用的可点击行 */
+  .demo-hint { font-size: 11.5px; color: var(--text-3); margin-top: 8px; }
+  .demo-hint b { color: var(--primary-dark); }
+
+
+  /* ---------- 选中高亮强度三档 ---------- */
+  .hl-a { background: var(--primary-soft); }
+  .hl-a .name, .hl-a .ic2 { color: #1677ff; }
+  .hl-a .name { font-weight: 700; }
+
+  .hl-b { background: rgba(22,119,255,.08); }
+  .hl-b .name { color: #1f2937; font-weight: 600; }
+  .hl-b .ic2 { color: #1677ff; }
+
+  .hl-c { background: rgba(22,119,255,.05); }
+  .hl-c .name { color: #374151; font-weight: 600; }
+  .hl-c .ic2 { color: #7ba4ea; }
+
+  .row .ic2 { width: 15px; height: 15px; flex: 0 0 auto; }
+
   .matrix { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px;
     box-shadow: var(--shadow-sm); margin-bottom: 16px; }
   .matrix table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
@@ -189,7 +218,9 @@
   </div>
 
   <div class="tabs">
-    <button class="tab active" data-pane="polish">优化 · 权限与选中态（本轮）</button>
+    <button class="tab active" data-pane="hl">选中高亮强度（本轮）</button>
+    <button class="tab" data-pane="right">时间居右 + 点击自动展开</button>
+    <button class="tab" data-pane="polish">上一轮 · 权限与选中态</button>
     <button class="tab" data-pane="now">现状</button>
     <button class="tab" data-pane="a">方案 A · 双行副标题（推荐）</button>
     <button class="tab" data-pane="b">方案 B · 双行 + 右侧日期</button>
@@ -197,8 +228,275 @@
     <button class="tab" data-pane="edge">边界情况</button>
   </div>
 
+  <!-- ==================== 选中高亮强度 ==================== -->
+  <section class="pane active" id="pane-hl">
+    <div class="plan-head">
+      <h2>选中高亮再淡一档</h2>
+      <p class="why">
+        现在选中的空间名是**饱和主色 + 加粗**（#1677ff），在一列灰字里跳得很突兀；双行之后它上面还有副标题，
+        整行看起来像被"点亮"了。往回收一档：文字改中性深色、只让图标和淡底承担"我在这"的提示。
+      </p>
+      <div class="row">
+        <span class="badge muted">① 现状：主色文字</span>
+        <span class="badge emerald">② 推荐：中性文字 + 主色图标</span>
+        <span class="badge muted">③ 更淡：几乎没有高亮感</span>
+      </div>
+    </div>
+    <div class="stage">
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--text-3);margin-bottom:8px">① 现状（饱和主色 + 加粗）</div>
+        <div class="panel">
+          <div class="grouphd"><span>团队空间 <span class="cnt">2</span></span><span class="new">＋ 新建</span></div>
+          <div class="row two-line hl-a">
+            <svg class="ic2" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub split"><span class="who">admin</span><span class="when">3 天前创建</span></span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="ic2" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub split"><span class="who">李四</span><span class="when">昨天创建</span></span>
+            </span>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption">蓝色文字在灰字列表里最跳，加上双行副标题后整行重量失衡。</div>
+      </div>
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--primary-dark);margin-bottom:8px">② 推荐（中性深灰 + 主色图标）</div>
+        <div class="panel">
+          <div class="grouphd"><span>团队空间 <span class="cnt">2</span></span><span class="new">＋ 新建</span></div>
+          <div class="row two-line hl-b">
+            <svg class="ic2" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub split"><span class="who">admin</span><span class="when">3 天前创建</span></span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="ic2" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub split"><span class="who">李四</span><span class="when">昨天创建</span></span>
+            </span>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption">「我在这」由淡蓝底 + 蓝色图标 + 加粗共同表达，文字回到中性色，扫读不刺眼。</div>
+      </div>
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--text-3);margin-bottom:8px">③ 更淡（浅灰 + 淡蓝图标）</div>
+        <div class="panel">
+          <div class="grouphd"><span>团队空间 <span class="cnt">2</span></span><span class="new">＋ 新建</span></div>
+          <div class="row two-line hl-c">
+            <svg class="ic2" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub split"><span class="who">admin</span><span class="when">3 天前创建</span></span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="ic2" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub split"><span class="who">李四</span><span class="when">昨天创建</span></span>
+            </span>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption">最不打扰，但和未选中行的差别已经很弱，深色模式下几乎分不出来。</div>
+      </div>
+    </div>
+
+    <div class="matrix">
+      <h2 style="margin-bottom:6px">具体改什么</h2>
+      <table>
+        <thead><tr><th style="width:150px">位置</th><th style="width:260px">现在</th><th>改成</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>空间名文字</td>
+            <td class="code">text-primary + font-semibold</td>
+            <td class="code">text-gray-800 + font-semibold（深色模式 text-gray-100）</td>
+          </tr>
+          <tr>
+            <td>空间图标</td>
+            <td class="code">随文字变主色</td>
+            <td class="code">text-primary（保留，作为唯一的主色锚点）</td>
+          </tr>
+          <tr>
+            <td>背景</td>
+            <td class="code">bg-primary/10</td>
+            <td class="code">bg-primary/[0.08]（略降）</td>
+          </tr>
+          <tr>
+            <td>子目录选中行</td>
+            <td class="code">bg-primary/10 + text-primary + font-semibold</td>
+            <td class="code">文字同样改中性色，保留左侧 2px 主色竖条（位置指示靠竖条，不靠字色）</td>
+          </tr>
+        </tbody>
+      </table>
+      <p style="margin:10px 0 0;font-size:12.5px">
+        注意：「我的 / 公共资源」两组用的是同一套 <code>bg-primary/10 text-primary</code>。
+        只改团队空间行会和它们不一致，建议一起改（三组选中态统一为「淡底 + 中性字 + 主色图标」）。
+      </p>
+    </div>
+  </section>
+
+  <!-- ==================== 本轮：时间居右 + 自动展开 ==================== -->
+  <section class="pane" id="pane-right">
+    <div class="plan-head">
+      <h2>① 创建时间居右 ② 点空间就自动展开子目录</h2>
+      <p class="why">
+        副标题现在是「admin · 3 天前创建」一整条贴着左边，时间淹没在人名后面。
+        把时间挪到行末右对齐后：左边读「这是谁的」，右边读「多久前建的」，两列各就各位，
+        而且多行之间时间是纵向对齐的，扫一眼就能比较。<br />
+        点击空间行时顺带把子目录展开——现在必须精确点最左边那个小箭头，进了空间还得再点一次才能看到里面。
+      </p>
+      <div class="row">
+        <span class="badge amber">① 居右有两种布局，需你选</span>
+        <span class="badge primary">② 点击 = 进入 + 展开</span>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--text-3);margin-bottom:8px">现状（时间跟在人名后面）</div>
+        <div class="panel">
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub"><span class="who">admin</span><span class="dot">·</span>3 天前创建</span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub"><span class="who">李四</span><span class="dot">·</span>昨天创建</span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">产品设计资料库</span></span>
+              <span class="sub"><span class="who">王五</span><span class="dot">·</span>2 小时前创建</span>
+            </span>
+          </div>
+        </div>
+        <div class="caption">时间位置随人名长度浮动，三行读下来对不齐。</div>
+      </div>
+
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--primary-dark);margin-bottom:8px">布局 A · 同一条副标题两端对齐（推荐）</div>
+        <div class="panel">
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub split"><span class="who">admin</span><span class="when">3 天前创建</span></span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub split"><span class="who">李四</span><span class="when">昨天创建</span></span>
+            </span>
+          </div>
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">产品设计资料库</span></span>
+              <span class="sub split"><span class="who">王五</span><span class="when">2 小时前创建</span></span>
+            </span>
+          </div>
+        </div>
+        <div class="caption">时间贴右侧、纵向对齐；人名过长时自己省略，不会把时间挤走。</div>
+      </div>
+
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--text-3);margin-bottom:8px">布局 B · 右侧独立列（徽标上、时间下）</div>
+        <div class="panel">
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub">admin</span>
+            </span>
+            <span class="rightcol"><span class="when">3 天前</span></span>
+          </div>
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub">李四</span>
+            </span>
+            <span class="rightcol"><span class="when">昨天</span></span>
+          </div>
+          <div class="row two-line">
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">产品设计资料库</span></span>
+              <span class="sub">王五</span>
+            </span>
+            <span class="rightcol"><span class="when">2 小时前</span></span>
+          </div>
+        </div>
+        <div class="caption">时间更靠外、更"列化"，但右侧同时有徽标时要挤两行，窄面板容易顶到边。</div>
+      </div>
+    </div>
+
+    <div class="matrix" style="margin-top:18px">
+      <h2 style="margin-bottom:6px">② 点击空间行 = 进入 + 自动展开（可点的演示）</h2>
+      <p style="font-size:12.5px;margin-bottom:12px">
+        现在点空间名只"进入"，要看到子目录必须再点最左侧那个 12px 的小箭头。改成点整行就同时展开，
+        箭头仍然保留（用于收起/再展开）。下面可以直接点。
+      </p>
+      <div class="stage">
+        <div class="panel" id="demo-panel">
+          <div class="grouphd">
+            <span>团队空间 <span class="cnt">2</span></span>
+            <span class="new">＋ 新建</span>
+          </div>
+          <div class="row two-line demo-space" data-space="dev" style="cursor:pointer">
+            <svg class="caret" style="margin-top:5px"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">开发部</span></span>
+              <span class="sub split"><span class="who">admin</span><span class="when">3 天前创建</span></span>
+            </span>
+          </div>
+          <div class="child-wrap" data-children="dev" style="display:none">
+            <div class="child"><svg class="ico"><use href="#i-folder" /></svg><span class="cname">ttt</span></div>
+            <div class="child"><svg class="ico"><use href="#i-folder" /></svg><span class="cname">合同</span><span class="perm read ghost">只读</span></div>
+          </div>
+          <div class="row two-line demo-space" data-space="qa" style="cursor:pointer">
+            <svg class="caret" style="margin-top:5px"><use href="#i-chev" /></svg>
+            <svg class="ico" style="margin-top:2px"><use href="#i-team" /></svg>
+            <span class="main">
+              <span class="line1"><span class="name">测试部</span></span>
+              <span class="sub split"><span class="who">李四</span><span class="when">昨天创建</span></span>
+            </span>
+          </div>
+          <div class="child-wrap" data-children="qa" style="display:none">
+            <div class="child"><svg class="ico"><use href="#i-folder" /></svg><span class="cname">用例库</span></div>
+          </div>
+          <div class="foot">共 6 项 · 文件合计 27.9 KB</div>
+        </div>
+        <div class="caption">
+          <b>规则：</b>点行 → 进入空间（父行转弱选中）并把子目录展开、箭头旋转 90°；
+          再点箭头 → 只收起/展开，不重新进入。子目录保持展开状态，直到用户手动收起。
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ==================== 本轮优化 ==================== -->
-  <section class="pane active" id="pane-polish">
+  <section class="pane" id="pane-polish">
     <div class="plan-head">
       <h2>三个问题：副标题太深、徽标太吵、选中态错位</h2>
       <p class="why">
@@ -803,6 +1101,19 @@
 </div>
 
 <script>
+  // 演示：点空间行 → 展开/收起子目录 + 箭头旋转
+  document.querySelectorAll('.demo-space').forEach((row) => {
+    row.addEventListener('click', () => {
+      const key = row.dataset.space;
+      const wrap = document.querySelector(`[data-children="${key}"]`);
+      const caret = row.querySelector('.caret');
+      const open = wrap.style.display !== 'none';
+      wrap.style.display = open ? 'none' : 'block';
+      if (caret) caret.style.transform = open ? '' : 'rotate(90deg)';
+      row.classList.toggle('weak-on', !open);
+    });
+  });
+
   const tabs = document.querySelectorAll('.tab');
   const panes = document.querySelectorAll('.pane');
   tabs.forEach(t => t.addEventListener('click', () => {
