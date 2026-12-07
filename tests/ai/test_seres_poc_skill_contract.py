@@ -20,6 +20,8 @@ PG_FAST = ROOT / "db-prod-pg" / "V158-seres-poc-point-lookup-fast-path.sql"
 MYSQL_FAST = ROOT / "db-prod" / "V258-seres-poc-point-lookup-fast-path.sql"
 PG_REASONS = ROOT / "db-prod-pg" / "V159-seres-poc-structured-reasons.sql"
 MYSQL_REASONS = ROOT / "db-prod" / "V259-seres-poc-structured-reasons.sql"
+PG_BIZ = ROOT / "db-prod-pg" / "V160-seres-poc-business-attention.sql"
+MYSQL_BIZ = ROOT / "db-prod" / "V260-seres-poc-business-attention.sql"
 CASES = SKILL_DIR / "references" / "cases"
 
 _WORKFLOW_IN_DESCRIPTION = re.compile(
@@ -94,13 +96,17 @@ def test_seres_poc_skill_covers_both_workflows():
     assert "关注点" in out or "reasons" in out
     assert "禁止" in text and "checks" in text
     assert "短建议" in out or "怎么做" in out
-    # 方案 A：reasons 结构化检查卡（非顶层 checks[]）
+    # 方案 A：reasons 结构化检查卡（非顶层 checks[]）；须业务向、禁占位/附件噪音
     assert '"title"' in out and '"result"' in out and '"note"' in out
     assert "warn" in out and "fail" in out
     assert "对象数组" in out or "{title, result, note" in out or "`{title, result, note" in text
     assert "顶层 `checks[]`" in out or "禁止输出顶层" in out
-    assert "密级为秘密" in out
-    assert "单一来源需说明充分性" in out
+    assert "业务实质" in out or "业务向" in out or "业务短句" in out
+    assert "脱敏" in text or "脱敏" in out
+    assert "流程标题为占位" in out and ("禁止" in out or "不要" in out)
+    assert "XXXXXXX" in out
+    assert "预算37.5万与表单29.25万不一致" in out or "询报价选定依据" in out
+    assert "申请归口与事项主体不一致" in out or "1260万预算" in out
     # 样例驱动的信息结构：两类文种分行 + Markdown 摘要
     assert "通用请示" in out and "商务定点" in out
     assert "XXXXXXX" in out  # 通用标题占位 → 主题取内容简介
@@ -140,6 +146,8 @@ def test_ensure_platform_skill_seeds_includes_seres_poc(tmp_path):
         MYSQL_FAST,
         PG_REASONS,
         MYSQL_REASONS,
+        PG_BIZ,
+        MYSQL_BIZ,
     ],
     ids=[
         "postgresql-seed",
@@ -150,6 +158,8 @@ def test_ensure_platform_skill_seeds_includes_seres_poc(tmp_path):
         "mysql-fast-path",
         "postgresql-structured-reasons",
         "mysql-structured-reasons",
+        "postgresql-business-attention",
+        "mysql-business-attention",
     ],
 )
 def test_seres_poc_agent_and_route_migration(sql_path: Path):
@@ -167,6 +177,12 @@ def test_seres_poc_agent_and_route_migration(sql_path: Path):
     if sql_path in {PG_REASONS, MYSQL_REASONS}:
         assert "title" in code and "result" in code and "note" in code
         assert "对象数组" in code or "{title,result,note}" in code
+        assert "checks[]" in code
+    if sql_path in {PG_BIZ, MYSQL_BIZ}:
+        assert "业务" in code
+        assert "脱敏" in code
+        assert "占位" in code or "XXXXXXX" in code
+        assert "附件" in code
         assert "checks[]" in code
     # 运行时不再挂取数工具；种子/补丁里若出现工具名，只能是「禁止调用」文案
     if "JSON_ARRAY('get_weaver_workflow_detail')" in code:
