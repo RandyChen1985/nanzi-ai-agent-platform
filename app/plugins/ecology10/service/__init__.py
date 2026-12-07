@@ -1,1 +1,1 @@
-"""ecology10 service（AuthService / FlowService / FileService）。"""
+"""ecology10 service（Auth / Flow / File / User / Dept）。"""

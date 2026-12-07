@@ -17,6 +17,7 @@ from typing import Any, Mapping, MutableMapping, Optional, Sequence
 
 import httpx
 
+from app.plugins.ecology10 import sys_modules as SM
 from app.plugins.ecology10.http_transport import request_json
 from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
 from app.plugins.ecology10.pojo.flow.res.FlowRequestResultVo import (
@@ -125,6 +126,7 @@ async def fetch_reject_nodes(
             "requestId": flowVo.requestId,
         },
         transport=transport,
+        sys_module=SM.FLOW_GET_REJECT_NODES,
     )
     data = payload.get("data")
     if isinstance(data, Mapping):

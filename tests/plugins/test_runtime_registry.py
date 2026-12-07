@@ -26,4 +26,5 @@ def test_ecology10_registers_and_is_active():
     assert plugin.FlowService is not None
     assert plugin.FileService is not None
     assert plugin.UserService is not None
+    assert plugin.DeptService is not None
 

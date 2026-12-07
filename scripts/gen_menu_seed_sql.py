@@ -155,6 +155,21 @@ INCREMENTAL_MIGRATIONS = (
             "group:system": 70,
         },
     },
+    {
+        "key": "plugin-management",
+        "title": "插件管理菜单",
+        "reason": "智能体开发平台增加插件管理（配置 / 探测 / 调用流水）。",
+        "spec": "docs/superpowers/specs/2026-12-07-plugin-management-design.md",
+        "targets": {
+            "mysql": ROOT / "db-prod" / "V261-plugin-management.sql",
+            "pg": ROOT / "db-prod-pg" / "V161-plugin-management.sql",
+        },
+        "codes": (
+            "menu:plugin_management",
+            "element:plugin_management:view",
+            "element:plugin_management:edit",
+        ),
+    },
 )
 
 TABLE = "ai_agent_menus"

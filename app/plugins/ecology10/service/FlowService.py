@@ -7,6 +7,7 @@ from typing import Any, MutableMapping, Optional
 
 import httpx
 
+from app.plugins.ecology10 import sys_modules as SM
 from app.plugins.ecology10.http_transport import request_json
 from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
 from app.plugins.ecology10.pojo.flow.res.FlowListResultVo import (
@@ -19,6 +20,9 @@ from app.plugins.ecology10.pojo.flow.res.FlowResultVo import FlowResultVo
 from app.plugins.ecology10.pojo.flow.res.FlowSignResultVo import (
     FlowSignResultVo,
 )
+from app.plugins.ecology10.pojo.flow.res.NodeInfoByConditionResultVo import (
+    NodeInfoByConditionResultVo,
+)
 from app.plugins.ecology10.pojo.flow.res.WorkFlowRequestInfoResultVo import (
     WorkFlowRequestInfoResultVo,
 )
@@ -30,6 +34,69 @@ def _hdrs(headers: Optional[MutableMapping[str, str]]) -> MutableMapping[str, st
 
 
 class FlowService:
+    @staticmethod
+    async def classifyFlowV2(
+        flowVo: FlowVo,
+        host: str,
+        headers: Optional[MutableMapping[str, str]] = None,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> FlowResultVo:
+        """获取全部工作流类型。Java ``FlowService.classifyFlowV2`` 同构。"""
+        hdrs = _hdrs(headers)
+        host = HostUtil.beforeRequestCheckHeaders(
+            host, hdrs, "application/x-www-form-urlencoded"
+        )
+        params = {
+            "access_token": flowVo.accessToken,
+            "userid": flowVo.userid,
+        }
+        payload = await request_json(
+            method="GET",
+            url=f"{host}/workflow/v2/classify",
+            headers=hdrs,
+            params=params,
+            transport=transport,
+            sys_module=SM.FLOW_CLASSIFY,
+        )
+        return FlowResultVo.model_validate(payload)
+
+    @staticmethod
+    async def getNodeInfoByCondition(
+        flowVo: FlowVo,
+        host: str,
+        headers: Optional[MutableMapping[str, str]] = None,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> NodeInfoByConditionResultVo:
+        """按 workflowId 查询工作流节点（含可选下节点）。
+
+        OpenDoc pathdef：``POST /api/workflow/pathdef/openapi/getNodeInfoByCondition``。
+        非 Java ``FlowService`` 表面方法。
+        """
+        hdrs = _hdrs(headers)
+        host = HostUtil.beforeRequestCheckHeaders(host, hdrs, "application/json")
+        body: dict[str, Any] = {
+            "access_token": flowVo.accessToken,
+            "userid": flowVo.userid,
+            "workflowId": flowVo.workflowId,
+        }
+        if flowVo.needNextNode is not None:
+            body["needNextNode"] = flowVo.needNextNode
+        if flowVo.needRejectLink is not None:
+            body["needRejectLink"] = flowVo.needRejectLink
+        if flowVo.nodeId is not None:
+            body["nodeId"] = flowVo.nodeId
+        payload = await request_json(
+            method="POST",
+            url=f"{host}/api/workflow/pathdef/openapi/getNodeInfoByCondition",
+            headers=hdrs,
+            json_body=body,
+            transport=transport,
+            sys_module=SM.FLOW_GET_NODE_INFO,
+        )
+        return NodeInfoByConditionResultVo.model_validate(payload)
+
     @staticmethod
     async def getToDoWorkflowRequestListV1(
         flowVo: FlowVo,
@@ -53,6 +120,7 @@ class FlowService:
             headers=hdrs,
             json_body=body,
             transport=transport,
+            sys_module=SM.FLOW_TODO_LIST,
         )
         return FlowListResultVo.model_validate(payload)
 
@@ -79,6 +147,7 @@ class FlowService:
             headers=hdrs,
             json_body=body,
             transport=transport,
+            sys_module=SM.FLOW_TODO_COUNT,
         )
         return FlowResultVo.model_validate(payload)
 
@@ -105,6 +174,7 @@ class FlowService:
             headers=hdrs,
             params=params,
             transport=transport,
+            sys_module=SM.FLOW_GET_REQUEST,
         )
         return WorkFlowRequestInfoResultVo.model_validate(payload)
 
@@ -135,6 +205,7 @@ class FlowService:
             headers=hdrs,
             params=params,
             transport=transport,
+            sys_module=SM.FLOW_GET_REQUEST_LOG,
         )
         return FlowSignResultVo.model_validate(payload)
 
@@ -162,6 +233,7 @@ class FlowService:
             headers=hdrs,
             json_body=body,
             transport=transport,
+            sys_module=SM.FLOW_SUBMIT,
         )
         return FlowRequestResultVo.model_validate(payload)
 
@@ -188,5 +260,6 @@ class FlowService:
             headers=hdrs,
             json_body=body,
             transport=transport,
+            sys_module=SM.FLOW_REJECT,
         )
         return FlowRequestResultVo.model_validate(payload)

@@ -16,7 +16,7 @@ SET NAMES utf8mb4;
 
 INSERT INTO ai_agent_menus
     (parent_id, node_type, code, permission_code, label, icon, path, active_route_names, url, open_mode, sort_order, enabled, desktop_only, is_landing, builtin, description, created_at, updated_at)
-SELECT (SELECT p.id FROM ai_agent_menus p WHERE p.code = 'group:agent_platform'), 'page', 'menu:event_center', 'menu:event_center', '事件中心', 'signal', '/dashboard/event-sources', 'EventSources,EventSourceDetail,InboundEvents', NULL, NULL, 110, 1, 1, 0, 1, '企业事件来源、路由与入站日志（专业/管理）', NOW(), NOW()
+SELECT (SELECT p.id FROM ai_agent_menus p WHERE p.code = 'group:agent_platform'), 'page', 'menu:event_center', 'menu:event_center', '事件中心', 'signal', '/dashboard/event-sources', 'EventSources,EventSourceDetail,InboundEvents', NULL, NULL, 120, 1, 1, 0, 1, '企业事件来源、路由与入站日志（专业/管理）', NOW(), NOW()
 WHERE NOT EXISTS (SELECT 1 FROM ai_agent_menus m WHERE m.code = 'menu:event_center');
 
 INSERT INTO ai_agent_menus

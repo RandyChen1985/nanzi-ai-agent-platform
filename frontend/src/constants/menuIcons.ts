@@ -77,6 +77,7 @@ export const MENU_ICON_COMPONENTS: Record<string, Component> = {
   identification: IdentificationIcon,
   system: Cog6ToothIcon,
   mcp_tools: WrenchScrewdriverIcon,
+  plugin: PuzzlePieceIcon,
   mcp_service: ServerStackIcon,
   cloud: CloudIcon,
   code_bracket: CodeBracketIcon,
@@ -148,6 +149,7 @@ export const MENU_ICON_LABELS: Record<string, string> = {
   lock: '权限锁',
   mcp_service: 'MCP 服务',
   mcp_tools: 'MCP 工具',
+  plugin: '插件',
   megaphone: '公告',
   memory: '记忆',
   menu: '菜单',
@@ -202,7 +204,7 @@ export const MENU_ICON_CATEGORIES: { title: string; keys: string[] }[] = [
   },
   {
     title: '系统与运维',
-    keys: ['system', 'mcp_tools', 'mcp_service', 'cloud', 'code_bracket', 'command_line', 'bug', 'language', 'link', 'external_link', 'signal'],
+    keys: ['system', 'mcp_tools', 'plugin', 'mcp_service', 'cloud', 'code_bracket', 'command_line', 'bug', 'language', 'link', 'external_link', 'signal'],
   },
   {
     title: '任务与状态',

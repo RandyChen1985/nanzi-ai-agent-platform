@@ -29,6 +29,70 @@ def _json_transport(recorder: dict, response_json: dict):
 
 
 @pytest.mark.asyncio
+async def test_classify_flow_v2_query_get():
+    from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
+    from app.plugins.ecology10.service.FlowService import FlowService
+
+    recorder: dict = {}
+    transport = _json_transport(
+        recorder,
+        {
+            "message": {"errcode": "0", "errmsg": "success"},
+            "data": [{"id": "t1", "name": "人事"}],
+        },
+    )
+    vo = FlowVo(accessToken="tok", userid="u1")
+    result = await FlowService.classifyFlowV2(
+        vo, "https://api.eteams.cn/papi/openapi", {}, transport=transport
+    )
+    assert recorder["method"] == "GET"
+    assert recorder["url"].startswith(
+        "https://api.eteams.cn/papi/openapi/workflow/v2/classify"
+    )
+    assert recorder["params"]["access_token"] == "tok"
+    assert recorder["params"]["userid"] == "u1"
+    assert result.data[0]["id"] == "t1"
+
+
+@pytest.mark.asyncio
+async def test_get_node_info_by_condition_json_body():
+    from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
+    from app.plugins.ecology10.service.FlowService import FlowService
+
+    recorder: dict = {}
+    transport = _json_transport(
+        recorder,
+        {
+            "message": {"errcode": "0", "errmsg": "success"},
+            "startNodeId": "n0",
+            "nodeList": [{"id": "n0", "nodeName": "发起节点", "nodeType": "START"}],
+        },
+    )
+    vo = FlowVo(
+        accessToken="tok",
+        userid="u1",
+        workflowId="wf-1",
+        needNextNode=True,
+        needRejectLink=False,
+    )
+    result = await FlowService.getNodeInfoByCondition(
+        vo, "https://api.eteams.cn/papi/openapi", {}, transport=transport
+    )
+    assert recorder["method"] == "POST"
+    assert recorder["url"].endswith(
+        "/api/workflow/pathdef/openapi/getNodeInfoByCondition"
+    )
+    assert recorder["json"]["access_token"] == "tok"
+    assert recorder["json"]["userid"] == "u1"
+    assert recorder["json"]["workflowId"] == "wf-1"
+    assert recorder["json"]["needNextNode"] is True
+    assert recorder["json"]["needRejectLink"] is False
+    assert "nodeId" not in recorder["json"]
+    assert result.startNodeId == "n0"
+    assert result.nodeList[0]["nodeName"] == "发起节点"
+
+
+@pytest.mark.asyncio
 async def test_get_todo_list_v1_json_body():
     from app.plugins.ecology10.pojo.flow.params.FlowVo import FlowVo
     from app.plugins.ecology10.service.FlowService import FlowService

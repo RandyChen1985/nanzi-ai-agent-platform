@@ -6,6 +6,7 @@ from typing import MutableMapping, Optional
 
 import httpx
 
+from app.plugins.ecology10 import sys_modules as SM
 from app.plugins.ecology10.http_transport import request_bytes
 from app.plugins.ecology10.pojo.file.params.FileVo import FileVo
 from app.plugins.ecology10.util.HostUtil import HostUtil
@@ -36,4 +37,5 @@ class FileService:
             headers=hdrs,
             params=params,
             transport=transport,
+            sys_module=SM.FILE_DOWNLOAD,
         )

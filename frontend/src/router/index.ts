@@ -347,6 +347,18 @@ const router = createRouter({
           meta: { perm: 'menu:mcp_management', userModeAllowed: true, title: 'MCP 工具集' }
         },
         {
+          path: 'plugins',
+          name: 'PluginManagement',
+          component: () => import('../views/PluginManagement.vue'),
+          meta: { perm: 'menu:plugin_management', title: '插件管理' }
+        },
+        {
+          path: 'plugins/:key',
+          name: 'PluginManagementDetail',
+          component: () => import('../views/PluginManagement.vue'),
+          meta: { perm: 'menu:plugin_management', title: '插件详情' }
+        },
+        {
           path: 'mcp-service',
           name: 'McpServiceDesk',
           component: () => import('../views/McpServiceDesk.vue'),

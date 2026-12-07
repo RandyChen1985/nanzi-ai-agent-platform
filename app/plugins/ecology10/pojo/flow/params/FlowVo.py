@@ -19,3 +19,7 @@ class FlowVo(BaseModel):
     remark: Optional[str] = None
     formData: Optional[Any] = None
     otherParams: Optional[Any] = None
+    workflowId: Optional[str] = None
+    needNextNode: Optional[Any] = None
+    needRejectLink: Optional[Any] = None
+    nodeId: Optional[str] = None

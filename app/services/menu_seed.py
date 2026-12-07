@@ -74,6 +74,7 @@ ALLOWED_ICON_KEYS = (
     "identification",
     "system",
     "mcp_tools",
+    "plugin",
     "mcp_service",
     "cloud",
     "code_bracket",
@@ -113,6 +114,7 @@ ALLOWED_PAGE_PATHS = (
     "/dashboard/skills",
     "/dashboard/mcp",
     "/dashboard/mcp-service",
+    "/dashboard/plugins",
     "/dashboard/memory",
     "/dashboard/prompts",
     "/dashboard/tasks",
@@ -348,6 +350,16 @@ _RAW_SEED: List[BuiltinMenuNode] = [
         desktop_only=True,
     ),
     # 放在分组末尾，避免插入中间改变既有节点 sort_order、拖垮冻结的 V176 基线。
+    BuiltinMenuNode(
+        code="menu:plugin_management",
+        node_type=NODE_PAGE,
+        label="插件管理",
+        parent_code="group:agent_platform",
+        permission_code="menu:plugin_management",
+        icon="plugin",
+        path="/dashboard/plugins",
+        active_route_names="PluginManagement,PluginManagementDetail",
+    ),
     BuiltinMenuNode(
         code="menu:event_center",
         node_type=NODE_PAGE,
@@ -669,6 +681,18 @@ _RAW_SEED: List[BuiltinMenuNode] = [
         node_type=NODE_ELEMENT,
         label="发布 / 下线工具",
         parent_code="menu:mcp_management",
+    ),
+    BuiltinMenuNode(
+        code="element:plugin_management:view",
+        node_type=NODE_ELEMENT,
+        label="查看插件配置与调用日志",
+        parent_code="menu:plugin_management",
+    ),
+    BuiltinMenuNode(
+        code="element:plugin_management:edit",
+        node_type=NODE_ELEMENT,
+        label="编辑配置、启停与测试连接",
+        parent_code="menu:plugin_management",
     ),
     BuiltinMenuNode(
         code="element:mcp_service:overview:read",

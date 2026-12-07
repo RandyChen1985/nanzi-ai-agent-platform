@@ -1401,6 +1401,20 @@ async def _system_audit_log_maintenance_job():
             mcp_deleted = await prune_mcp_outbound_audit_logs(retention_days)
             res = {**res, "sys_mcp_outbound_audit_logs": {"deleted_rows": mcp_deleted}}
             try:
+                from app.services.plugin_call_log_service import prune_call_logs
+
+                plugin_deleted = await prune_call_logs(db_session, retention_days=30)
+                res = {
+                    **res,
+                    "ai_plugin_call_logs": {"deleted_rows": plugin_deleted},
+                }
+            except Exception as plugin_err:
+                await db_session.rollback()
+                logger.warning(
+                    "⚠️ Failed to prune plugin call logs: %s", plugin_err
+                )
+                res = {**res, "ai_plugin_call_logs": {"error": str(plugin_err)}}
+            try:
                 from app.services.events.outcome_query_log import prune_outcome_query_logs
 
                 oq_deleted = await prune_outcome_query_logs(

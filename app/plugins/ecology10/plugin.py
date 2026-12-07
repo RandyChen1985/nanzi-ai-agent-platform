@@ -5,12 +5,94 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from app.plugins.ecology10.service.AuthService import AuthService
+from app.plugins.ecology10.service.DeptService import DeptService
 from app.plugins.ecology10.service.FileService import FileService
 from app.plugins.ecology10.service.FlowService import FlowService
 from app.plugins.ecology10.service.UserService import UserService
+from app.plugins.runtime.metadata import PluginCapability, PluginMeta
 from app.plugins.runtime.registry import register_plugin
 
 PLUGIN_KEY = "ecology10"
+
+ECOLOGY10_META = PluginMeta(
+    key=PLUGIN_KEY,
+    display_name="泛微 Ecology10 OpenAPI",
+    summary="对接泛微 E10 开放接口：认证、流程、文件、部门、人员。",
+    capabilities=[
+        PluginCapability("认证", "获取 code", "GET", "/oauth2/authorize"),
+        PluginCapability("认证", "获取 accessToken", "POST", "/oauth2/access_token"),
+        PluginCapability("认证", "刷新 accessToken", "POST", "/oauth2/refresh_token"),
+        PluginCapability(
+            "工作流程",
+            "待办流程列表",
+            "POST",
+            "/api/workflow/list/paService/v1/getToDoWorkflowRequestList",
+        ),
+        PluginCapability(
+            "工作流程",
+            "待办流程数量",
+            "POST",
+            "/api/workflow/list/paService/v1/getToDoWorkflowRequestCount",
+        ),
+        PluginCapability(
+            "工作流程",
+            "获取全部工作流类型",
+            "GET",
+            "/workflow/v2/classify",
+        ),
+        PluginCapability(
+            "工作流程",
+            "查询工作流节点信息",
+            "POST",
+            "/api/workflow/pathdef/openapi/getNodeInfoByCondition",
+        ),
+        PluginCapability(
+            "工作流程",
+            "获取流程信息",
+            "GET",
+            "/api/workflow/core/paService/v1/getWorkflowRequest",
+        ),
+        PluginCapability(
+            "工作流程",
+            "获取流程签字意见",
+            "GET",
+            "/api/workflow/core/paService/v1/getRequestLog",
+        ),
+        PluginCapability(
+            "工作流程",
+            "获取可退回节点",
+            "GET",
+            "/api/workflow/core/paService/v1/getRejectNodes",
+        ),
+        PluginCapability(
+            "工作流程",
+            "同意流程",
+            "POST",
+            "/api/workflow/core/paService/v1/submitRequest",
+        ),
+        PluginCapability(
+            "工作流程",
+            "退回流程",
+            "POST",
+            "/api/workflow/core/paService/v1/rejectRequest",
+        ),
+        PluginCapability(
+            "文件",
+            "下载文件",
+            "GET",
+            "/api/file/v2/common/download/{文件ID}",
+        ),
+        PluginCapability("部门", "查询部门列表", "GET", "/department/v2/list"),
+        PluginCapability("人员", "查询人员", "GET", "/user/v3/findUser"),
+        PluginCapability("人员", "获取成员信息", "GET", "/user/v3/get"),
+        PluginCapability(
+            "人员",
+            "查询人员-高级搜索",
+            "POST",
+            "/api/hrm/restful/queryEmployee",
+        ),
+    ],
+)
 
 
 def build_plugin() -> SimpleNamespace:
@@ -20,11 +102,12 @@ def build_plugin() -> SimpleNamespace:
         FlowService=FlowService,
         FileService=FileService,
         UserService=UserService,
+        DeptService=DeptService,
     )
 
 
 def ensure_registered() -> None:
-    register_plugin(PLUGIN_KEY, build_plugin)
+    register_plugin(PLUGIN_KEY, build_plugin, meta=ECOLOGY10_META)
 
 
 ensure_registered()

@@ -6,6 +6,7 @@ from typing import MutableMapping, Optional
 
 import httpx
 
+from app.plugins.ecology10 import sys_modules as SM
 from app.plugins.ecology10.http_transport import request_json
 from app.plugins.ecology10.pojo.NormalRes import NormalRes
 from app.plugins.ecology10.pojo.user.params.UserVo import UserVo
@@ -47,6 +48,7 @@ class UserService:
             headers=hdrs,
             params=params,
             transport=transport,
+            sys_module=SM.USER_FIND,
         )
         return NormalRes.model_validate(payload)
 
@@ -72,6 +74,7 @@ class UserService:
             headers=hdrs,
             params=params,
             transport=transport,
+            sys_module=SM.USER_GET,
         )
         return UserResultVo.model_validate(payload)
 
@@ -109,5 +112,6 @@ class UserService:
             headers=hdrs,
             json_body=body,
             transport=transport,
+            sys_module=SM.USER_QUERY_EMPLOYEE,
         )
         return QueryEmployeeResultVo.model_validate(payload)
