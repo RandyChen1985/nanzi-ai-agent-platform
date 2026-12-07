@@ -61,6 +61,31 @@ async def _browser_result_json(context: Any, result: Any) -> str:
     return json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
 
 
+def _emit_browser_session_early(context: Any, session: Any, fallback_url: str) -> None:
+    """在首帧快照与验证码自动解算之前提前推送 browser_session，让右侧面板秒开。"""
+    queue = getattr(context, "event_queue", None)
+    if queue is None:
+        return
+    session_id = str(getattr(session, "id", "") or "").strip()
+    if not session_id:
+        return
+    event: dict[str, Any] = {
+        "type": "browser_session",
+        "session_id": session_id,
+        "url": getattr(session, "current_url", None) or fallback_url,
+        "title": getattr(session, "page_title", None),
+    }
+    approval_mode = getattr(session, "approval_mode", None)
+    if approval_mode in {"guarded", "autopilot"}:
+        event["approval_mode"] = approval_mode
+    put_nowait = getattr(queue, "put_nowait", None)
+    if callable(put_nowait):
+        try:
+            put_nowait(event)
+        except Exception:
+            logger.debug("[browser_open] 提前推送 browser_session 事件失败", exc_info=True)
+
+
 @tool
 async def browser_open(url: str = "https://www.baidu.com/", profile_id: Optional[str] = None) -> str:
     """打开或恢复当前用户的服务端浏览器，会话登录状态可跨对话复用。"""
@@ -73,6 +98,8 @@ async def browser_open(url: str = "https://www.baidu.com/", profile_id: Optional
             profile_id=profile_id,
         )
         context.browser_session_id = session.id
+        # 页面打开后立刻通知前端展开面板，不等 snapshot() 内部可能的验证码解算跑完
+        _emit_browser_session_early(context, session, url)
         snapshot = await browser_runtime.snapshot(session.id)
         payload = snapshot.model_dump(mode="json")
         payload["approval_mode"] = session.approval_mode

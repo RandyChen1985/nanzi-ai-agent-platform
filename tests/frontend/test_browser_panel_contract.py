@@ -697,3 +697,14 @@ def test_browser_panel_stops_probe_and_resumes_polling_after_captcha_resolves():
     assert "clearResolvedCaptchaState();" in snapshot_resolve_block
     assert "startPolling();" in snapshot_resolve_block, "验证码通过后必须恢复自动刷新轮询"
     assert "验证已通过" in snapshot_resolve_block, "人工通过验证后应提示可继续操作或交还 AI"
+
+
+def test_embed_chat_attach_browser_session_is_idempotent_for_same_open_session():
+    """提前推送与工具结束兜底会发两次同会话 browser_session，前端必须复用现有连接不重申 token。"""
+    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+
+    attach_block = source.split("const attachBrowserSession = async (", 1)[1].split("const BROWSER_OPEN_CONFLICT_MAX_RETRIES", 1)[0]
+    assert "browserSessionId.value === sessionId" in attach_block
+    assert "browserViewerToken.value" in attach_block
+    assert "browserPanelVisible.value" in attach_block
+    assert "attachingBrowserSession" in attach_block, "飞行中的同会话附着请求也应去重复用"
