@@ -46,7 +46,17 @@
       `overflow-x: hidden`，body 因此成了滚动容器，`position: sticky` 找不到可滚动的
       祖先会退化成普通定位——侧栏与顶栏就都不跟随了。把滚动关进这一列，sticky 才生效。
     -->
-    <div v-else-if="phase === 'ready'" class="share-shell">
+    <div
+      v-else-if="phase === 'ready'"
+      class="share-shell share-reading-area"
+      :data-reading-style="readingPrefs.styleId"
+      :data-reading-size="readingPrefs.size"
+      :class="{
+        'share-hide-turn-no': readingPrefs.hideTurnNo,
+        'share-hide-avatars': readingPrefs.hideAvatars,
+        'share-hide-footer': readingPrefs.hideFooter,
+      }"
+    >
       <div class="doc-layout" :class="`toc-${tocMode}`">
         <!-- 左侧目录 -->
         <aside
@@ -132,7 +142,8 @@
         <div ref="docScroller" class="doc-col" @scroll.passive="handleDocScroll">
           <header
             ref="headEl"
-            class="sticky top-0 z-20 border-b border-gray-200/70 bg-[#f6f7fb]/90 backdrop-blur"
+            class="share-head sticky top-0 border-b border-gray-200/70 bg-[#f6f7fb]/90 backdrop-blur"
+            :class="stylePopoverOpen ? 'z-30' : 'z-20'"
             :data-head="headCollapsed ? 'collapsed' : 'expanded'"
           >
             <div class="relative mx-auto w-full max-w-[820px] px-5" :class="headCollapsed ? 'py-2' : 'py-3'">
@@ -186,6 +197,25 @@
                     </svg>
                     目录（{{ turns.length }}）
                   </button>
+                  <ShareStylePopover
+                    ref="stylePopoverRef"
+                    v-model="readingPrefs"
+                    class="share-no-print"
+                    @open-change="handleStylePopoverOpenChange"
+                  />
+                  <button
+                    type="button"
+                    class="share-no-print hidden md:grid place-items-center flex-none w-[26px] h-[26px] p-0 border border-gray-200 rounded-[7px] bg-white text-gray-400 hover:border-primary hover:bg-primary/[0.08] hover:text-primary-dark transition-colors cursor-pointer"
+                    title="按当前排版样式打印 / 存为 PDF"
+                    aria-label="打印或另存为 PDF"
+                    @click="printPage"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 9 6 2 18 2 18 9" />
+                      <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                      <rect x="6" y="14" width="12" height="8" />
+                    </svg>
+                  </button>
                   <button
                     type="button"
                     class="hd-toggle"
@@ -237,10 +267,11 @@
               aria-label="打开目录"
               @click="floatingTocOpen = !floatingTocOpen"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                 <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8" />
               </svg>
-              目录（{{ turns.length }}）
+              <span>目录</span>
+              <span class="toc-pill-badge">{{ turns.length }}</span>
             </button>
             <ShareTocPanel
               v-if="floatingTocOpen"
@@ -256,7 +287,8 @@
           </div>
 
           <main class="mx-auto w-full max-w-[820px] px-5 pb-4 pt-4">
-            <div class="space-y-3.5">
+            <div class="share-reading-paper">
+              <div class="space-y-3.5">
               <article
                 v-for="turn in turns"
                 :id="`turn-${turn.index}`"
@@ -309,13 +341,14 @@
                   </div>
                 </div>
               </article>
+              </div>
             </div>
 
             <div v-if="turns.length === 0" class="py-16 text-center text-[12px] text-gray-400">
               这个会话没有可展示的正文
             </div>
 
-            <footer class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-[10.5px] text-gray-400">
+            <footer class="share-snapshot-footer mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-[10.5px] text-gray-400">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
               </svg>
@@ -394,8 +427,10 @@ import {
 import ShareBrandBar from '@/components/share/ShareBrandBar.vue'
 import ShareGoneCard from '@/components/share/ShareGoneCard.vue'
 import ShareLockCard from '@/components/share/ShareLockCard.vue'
+import ShareStylePopover from '@/components/share/ShareStylePopover.vue'
 import ShareTocPanel from '@/components/share/ShareTocPanel.vue'
 import ShareWatermark from '@/components/share/ShareWatermark.vue'
+import '@/styles/shareConversationReadingThemes.css'
 import { useBranding } from '@/composables/useBranding'
 import { useReadonlyFilePreview } from '@/composables/useReadonlyFilePreview'
 import { copyToClipboard } from '@/utils/clipboard'
@@ -408,6 +443,11 @@ import {
   writeTocMode,
   type TocMode,
 } from '@/utils/shareReaderToc'
+import {
+  readShareReadingPrefs,
+  saveShareReadingPrefs,
+  type ShareReadingPrefs,
+} from '@/utils/shareReadingStyle'
 
 // echarts / mermaid 体积大，渲染内核必须懒加载，不能压进分享页首屏包
 const MessageRenderer = defineAsyncComponent(() => import('@/components/MessageRenderer.vue'))
@@ -547,6 +587,20 @@ function turnStamp(turn: ShareTurn): string {
 /* ----------------------------- 目录折叠 ----------------------------- */
 const tocMode = ref<TocMode>('expand')
 const floatingTocOpen = ref(false)
+
+/* ----------------------------- 排版样式偏好 ----------------------------- */
+const stylePopoverRef = ref<{ close: () => void } | null>(null)
+const stylePopoverOpen = ref(false)
+const readingPrefs = ref<ShareReadingPrefs>(readShareReadingPrefs(tocStorage()))
+watch(readingPrefs, (next) => saveShareReadingPrefs(next, tocStorage()), { deep: true })
+
+function handleStylePopoverOpenChange(open: boolean): void {
+  stylePopoverOpen.value = open
+  if (open) {
+    floatingTocOpen.value = false
+    hideRailTooltip()
+  }
+}
 
 /** 窄屏（< 820px）：侧栏被 CSS 隐藏，目录整体改成顶栏浮层，与 `hidden` 共用同一套 UI。 */
 const NARROW_MAX_WIDTH = 820
@@ -791,6 +845,7 @@ function copyTurn(turn: ShareTurn, kind: 'question' | 'answer'): void {
 }
 
 async function printPage(): Promise<void> {
+  stylePopoverRef.value?.close()
   handleBeforePrint()
   await nextTick()
   window.print()
@@ -971,6 +1026,7 @@ watch(
     headHeight.value = 0
     expandedHeadHeight = 0
     floatingTocOpen.value = false
+    stylePopoverRef.value?.close()
     hideRailTooltip()
     void boot()
   },
@@ -980,6 +1036,7 @@ watch(
   () => tocMode.value,
   () => {
     floatingTocOpen.value = false
+    stylePopoverRef.value?.close()
     hideRailTooltip()
   },
 )
@@ -1083,25 +1140,26 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   height: 0;
   justify-content: flex-end;
-  padding-right: 14px;
+  padding-right: 18px;
 }
 .toc-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  margin-top: 8px;
-  padding: 5px 11px;
-  border: 1px solid #e5e9f0;
+  gap: 7px;
+  height: 36px;
+  margin-top: 10px;
+  padding: 0 15px;
+  border: 1px solid #d8dee8;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.72);
-  color: #6b7280;
-  font-size: 11px;
-  font-weight: 800;
+  background: rgba(255, 255, 255, 0.9);
+  color: #374151;
+  font-size: 12.5px;
+  font-weight: 700;
   cursor: pointer;
-  backdrop-filter: blur(6px);
-  box-shadow: 0 6px 18px -12px rgba(16, 24, 40, 0.4);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.28), 0 1px 3px rgba(15, 23, 42, 0.06);
   opacity: 0.42;
-  transition: opacity 0.16s ease, border-color 0.16s, color 0.16s, background 0.16s;
+  transition: opacity 0.16s ease, border-color 0.16s, color 0.16s, background 0.16s, transform 0.16s, box-shadow 0.16s;
 }
 .toc-pill:hover,
 .toc-pill:focus-visible,
@@ -1110,6 +1168,22 @@ onBeforeUnmount(() => {
   border-color: #1677ff;
   background: #fff;
   color: #0958d9;
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -10px rgba(22, 119, 255, 0.32);
+}
+.toc-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(22, 119, 255, 0.08);
+  color: #1677ff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 820px) {
   .doc-layout,
@@ -1292,8 +1366,8 @@ onBeforeUnmount(() => {
 }
 .toc-panel-float {
   position: absolute;
-  right: 12px;
-  top: 44px;
+  right: 18px;
+  top: 52px;
 }
 
 /* ---------- 每轮卡片里的复制按钮 ---------- */
