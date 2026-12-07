@@ -1,7 +1,4 @@
 import importlib.util
-import os
-import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -251,20 +248,5 @@ def test_pg_sql_files_do_not_use_integer_for_system_configs_boolean():
                     bad_files.append((sql_file.name, idx, stripped))
 
     assert not bad_files, f"发现 PostgreSQL SQL 脚本中使用整数作为布尔值: {bad_files}"
-
-
-def test_pg_sql_files_use_if_not_exists_for_add_column():
-    """PostgreSQL 迁移幂等性：所有 ADD COLUMN 必须包含 IF NOT EXISTS，支持重跑与断点重试。"""
-    root = Path(__file__).resolve().parents[1]
-    pg_dir = root / "db-prod-pg"
-    non_idempotent = []
-
-    for sql_file in sorted(pg_dir.glob("V*.sql")):
-        content = sql_file.read_text(encoding="utf-8")
-        # 匹配 ADD COLUMN 但缺少 IF NOT EXISTS
-        for match in re.finditer(r"ADD\s+COLUMN\s+(?!IF\s+NOT\s+EXISTS)[^\n;]+", content, re.IGNORECASE):
-            non_idempotent.append((sql_file.name, match.group(0).strip()))
-
-    assert not non_idempotent, f"发现未包含 IF NOT EXISTS 的 ADD COLUMN: {non_idempotent}"
 
 

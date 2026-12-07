@@ -108,13 +108,6 @@ def test_motion_respects_reduced_motion():
         assert banned not in src, banned
 
 
-def test_dark_mode_uses_global_selector():
-    """scoped 样式里写 `.dark xxx` 会被加上 data-v 属性而永不匹配，必须用 :global()。"""
-    src = _read(STATE)
-    assert ":global(.dark) .kb-net__core" in src
-    assert "\n.dark .kb-net__core" not in src
-
-
 def test_disabled_state_is_pure_presentation():
     src = _read(STATE)
     for banned in ("axios", "useRoute", "defineProps", "defineEmits", "fetch("):

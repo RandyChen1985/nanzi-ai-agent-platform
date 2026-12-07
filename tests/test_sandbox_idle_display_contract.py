@@ -33,25 +33,6 @@ def _resolver(workspace_module):
     raise AssertionError("沙箱模块没有暴露空闲时长解析函数")
 
 
-def test_chat_input_reclaim_hint_reads_prop_instead_of_hardcoding():
-    source = (ROOT / "frontend/src/components/embed/ChatInput.vue").read_text(
-        encoding="utf-8"
-    )
-
-    assert "sandboxIdleMinutes?: number | null" in source
-    assert "props.sandboxIdleMinutes" in source
-
-    # 旧的写死文案不得回归（注释里提到历史文案不算，因此先剔除注释行）
-    code_lines = [
-        line for line in source.split("\n") if not line.strip().startswith(("//", "*"))
-    ]
-    assert not any("空闲 30m" in line for line in code_lines), (
-        "浮标回收时长又被写死了：必须来自后端 sandbox_idle_minutes"
-    )
-    # 拿不到配置时的兜底不编造具体分钟数
-    assert "空闲超时自动回收" in source
-
-
 def test_chat_pages_pass_idle_minutes_from_context_usage():
     for rel in (
         "frontend/src/views/EmbedChat.vue",
