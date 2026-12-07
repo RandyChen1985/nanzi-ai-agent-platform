@@ -65,8 +65,12 @@ def test_compact_toolbar_is_the_only_phone_entry():
     src = _read(KB_PAGE)
     # Hero 只在 ≥768px 渲染；折叠态不再需要 max-md 的横排特例（手机不画这张卡）
     assert 'v-if="!isPhone"' in src
-    assert "class=\"hero-surface flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4\"" in src
-    assert ":class=\"heroCollapsed ? 'gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'\"" in src
+    assert (
+        "hero-surface flex flex-col justify-between gap-4 rounded-2xl border border-gray-200/80 bg-white p-4 "
+        "shadow-sm lg:flex-row lg:items-center lg:gap-4 md:p-5" in src
+    )
+    # 折叠按钮与副标题已删除，卡片高度固定，不再有 heroCollapsed 分支
+    assert "heroCollapsed" not in src
     assert "max-md:flex-row max-md:items-center max-md:gap-2" not in src
 
     # 工具条：一条 50px 的卡，左边切换、右边三个图标按钮
