@@ -36,13 +36,45 @@ def test_static_uploads_traversal_is_rejected():
 
 
 def test_static_uploads_only_checks_shape():
-    """`/static/uploads/…` 只校验形状，不要求文件存在。
+    """`/static/uploads/…` 放行看「形状 + 归属」，不要求文件存在。
 
-    这条前缀只能映射到 `<data>/uploads/` 之内，本身就是安全面；文件被清理或尚未落盘时
-    摘掉整个附件，只会把「文件丢了」变成「附件莫名消失」（review 复核）。
+    文件被清理或尚未落盘时摘掉整个附件，只会把「文件丢了」变成「附件莫名消失」
+    （review 复核）。但**归属必须校验**（Review H2）：全局 `data/uploads/` 是共享目录，
+    只有管理员、服务端已持久化的历史来源（`context_step_history`）或显式
+    `trusted_urls` 才能引用其中的任意文件；普通用户不能凭一个路径就拿到别人的上传。
+
+    本用例早先直接拿 `user_info=None` 断言 True —— 那是归属校验落地之前的口径，
+    与本文件锁定的安全契约相反，已按现行实现改写。
     """
-    assert attachment_url_allowed("/static/uploads/nanzi-missing-9c1.png", None) is True
-    assert attachment_url_allowed("/static/uploads/avatars/12/a.png", None) is True
+    owner = {"user_id": 12, "role": "user"}
+    admin = {"user_id": 1, "role": "admin"}
+    # 不要求文件存在：历史来源 / 可信 URL / 管理员三种合法身份都只校验形状
+    assert (
+        attachment_url_allowed(
+            "/static/uploads/nanzi-missing-9c1.png", None, source="context_step_history"
+        )
+        is True
+    )
+    assert attachment_url_allowed("/static/uploads/nanzi-missing-9c1.png", admin) is True
+    assert (
+        attachment_url_allowed(
+            "/static/uploads/nanzi-missing-9c1.png",
+            owner,
+            trusted_urls={"/static/uploads/nanzi-missing-9c1.png"},
+        )
+        is True
+    )
+    # 普通用户凭空引用别人的全局上传、以及匿名调用：都拒绝（不当入口凭证）
+    assert attachment_url_allowed("/static/uploads/nanzi-missing-9c1.png", owner) is False
+    assert attachment_url_allowed("/static/uploads/nanzi-missing-9c1.png", None) is False
+    # 头像：多级路径放行本人，别人引用同一个头像拒绝
+    assert attachment_url_allowed("/static/uploads/avatars/12/a.png", owner) is True
+    assert (
+        attachment_url_allowed(
+            "/static/uploads/avatars/12/a.png", {"user_id": 13, "role": "user"}
+        )
+        is False
+    )
 
 
 def test_skill_and_knowledge_base_types_are_untouched():
@@ -101,10 +133,11 @@ def test_generic_static_prefix_rejects_traversal():
 
 
 def test_static_uploads_supports_nested_paths(tmp_path, monkeypatch):
-    """`/static/uploads/avatars/<uid>/x.png` 这类多级资源必须放行。
+    """`/static/uploads/avatars/<uid>/x.png` 这类多级资源必须（对本人）放行。
 
     历史缺陷：只取 `basename`，导致头像等真实存在的多级上传资源被判成非法附件
-    （review 复核发现的误伤）。
+    （review 复核发现的误伤）。放行与否取决于归属，与文件是否存在无关；
+    早先这里同样用 `user_info=None` 断言 True，归属校验落地后已不成立。
     """
     nested = tmp_path / "avatars" / "12"
     nested.mkdir(parents=True)
@@ -113,9 +146,17 @@ def test_static_uploads_supports_nested_paths(tmp_path, monkeypatch):
         "app.services.ai.attachment_guard._uploads_root", lambda: str(tmp_path)
     )
 
-    assert attachment_url_allowed("/static/uploads/avatars/12/a.png", None) is True
-    assert attachment_url_allowed("/static/uploads/avatars/12/missing.png", None) is True
-    assert attachment_url_allowed("/static/uploads/../x.png", None) is False
+    owner = {"user_id": 12, "role": "user"}
+    assert attachment_url_allowed("/static/uploads/avatars/12/a.png", owner) is True
+    assert attachment_url_allowed("/static/uploads/avatars/12/missing.png", owner) is True
+    # 别人引用同一个头像 / 带穿越段：拒绝
+    assert (
+        attachment_url_allowed(
+            "/static/uploads/avatars/12/a.png", {"user_id": 13, "role": "user"}
+        )
+        is False
+    )
+    assert attachment_url_allowed("/static/uploads/../x.png", owner) is False
 
 
 def test_relative_paths_to_other_workspace_or_ungranted_team_are_rejected(tmp_path, monkeypatch):
