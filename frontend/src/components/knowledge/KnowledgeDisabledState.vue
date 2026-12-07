@@ -195,11 +195,11 @@ const SATELLITES = [
 }
 
 /* 深色模式：线条与节点降到低饱和，避免在深底上发光刺眼 */
-:global(.dark) .kb-net__ring,
-:global(.dark) .kb-net__link {
+.dark .kb-net__ring,
+.dark .kb-net__link {
   stroke: #33507c;
 }
-:global(.dark) .kb-net__core {
+.dark .kb-net__core {
   border-color: #2c466f;
   background: linear-gradient(160deg, #1b2c47, #152238);
   color: #8ec5ff;
@@ -207,10 +207,10 @@ const SATELLITES = [
     0 8px 22px -10px rgba(0, 0, 0, 0.55),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
-:global(.dark) .kb-net__core::after {
+.dark .kb-net__core::after {
   border-color: #2c466f;
 }
-:global(.dark) .kb-net__sat {
+.dark .kb-net__sat {
   border-color: #2c466f;
   background: #16233a;
   color: #7ba4ea;
