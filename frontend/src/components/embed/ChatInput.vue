@@ -1136,6 +1136,7 @@ const openDataPortalFromPlusMenu = () => {
 import axios from "@/utils/axios";
 import { useToast } from '../../composables/useToast'
 import {
+  SANDBOX_IDLE_REAPER_INTERVAL_SECONDS,
   formatSandboxDuration,
   formatSandboxIdleLeftText,
   formatSandboxLastUsedText,
@@ -3945,7 +3946,7 @@ defineExpose({
                                 </div>
                                 <div class="flex items-center justify-between gap-2">
                                   <span>回收巡检</span>
-                                  <span>每 60 秒一轮</span>
+                                  <span>每 {{ SANDBOX_IDLE_REAPER_INTERVAL_SECONDS }} 秒一轮，命中才销毁</span>
                                 </div>
                                 <button
                                   type="button"

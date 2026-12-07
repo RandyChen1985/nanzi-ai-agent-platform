@@ -723,7 +723,7 @@
         e.hint.textContent = st.busy
           ? '执行中 · 不会回收'
           : left <= 0
-            ? '已超阈值，等待回收'
+            ? '已超阈值 · 约 1 分钟内回收'
             : left < 60
               ? `约 ${left} 秒后回收`
               : `约 ${Math.ceil(left / 60)} 分钟后回收`;
@@ -743,7 +743,7 @@
       e.left.textContent = st.busy
         ? '执行中 · 本次结束前不会回收'
         : left <= 0
-          ? '已超阈值，等待回收（可能未命中）'
+          ? '已超阈值 · 约 1 分钟内回收（未命中则顺延）'
           : `剩余 ${fmtDur(left)}后回收`;
     }
     if (e.thr) {

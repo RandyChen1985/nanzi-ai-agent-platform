@@ -76,7 +76,14 @@ check("dur_null", f.formatSandboxDuration(null), "");
 // ---- 剩余文案 ----
 check("left_normal", f.formatSandboxIdleLeftText(1605), "剩余 26 分 45 秒后回收");
 check("left_seconds", f.formatSandboxIdleLeftText(45), "剩余 45 秒后回收");
-check("left_overdue", f.formatSandboxIdleLeftText(0), "已超阈值，等待回收");
+// 归零≠立刻销毁：回收器每 60 秒巡检一次，文案要把这段抖动说出来
+check("left_overdue", f.formatSandboxIdleLeftText(0), "已超阈值 · 约 1 分钟内回收");
+check("left_overdue_negative", f.formatSandboxIdleLeftText(-30), "已超阈值 · 约 1 分钟内回收");
+check(
+  "left_overdue_custom_interval",
+  f.formatSandboxIdleLeftText(0, false, 600),
+  "已超阈值 · 约 10 分钟内回收"
+);
 check("left_busy", f.formatSandboxIdleLeftText(1605, true), "执行中 · 结束前不会回收");
 check("left_unknown", f.formatSandboxIdleLeftText(null), "");
 

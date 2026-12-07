@@ -13,7 +13,7 @@
  * 3. 停止只销毁运行壳，`/workspace` 工作区文件保留，下次调用工具自动重建。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { formatSandboxDuration } from '../../utils/sandboxIdle';
+import { formatSandboxIdleLeftText } from '../../utils/sandboxIdle';
 import {
   ArrowPathIcon,
   CubeIcon,
@@ -181,8 +181,8 @@ const formatIdle = (item: MySandboxItem) => {
   // 文案与聊天浮标共用同一份（utils/sandboxIdle）：同一件事在两处说成两种句式，
   // 用户会怀疑哪个才是真的回收时间。
   const left = Number(item.idle_seconds_left);
-  if (left <= 0) return "已超阈值，等待回收";
-  return `剩余 ${formatSandboxDuration(left)}后回收`;
+  // 超阈值那句由 utils 统一给（会写明「约 1 分钟内回收」——回收是定时巡检，不是秒表）
+  return formatSandboxIdleLeftText(left);
 };
 
 const formatAge = (item: MySandboxItem) => {

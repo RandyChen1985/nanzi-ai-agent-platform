@@ -11,6 +11,16 @@
  * - 拿不到计时（未受管 / 多副本）时返回 `known: false`，界面要降级而不是编造 0。
  */
 
+/**
+ * 空闲回收巡检间隔（秒），与后端 `DOCKER_WORKSPACE_REAPER_INTERVAL_SECONDS` /
+ * `K8S_WORKSPACE_REAPER_INTERVAL_SECONDS`（均为 60）同源。
+ *
+ * 为什么前端也要知道它：倒计时归零≠立刻销毁——回收器是一个 `sleep(60)` 的定时循环，
+ * 归零后还要等下一轮巡检扫到它。文案必须把这段抖动说出来，否则用户会以为「数字到 0
+ * 了却还活着」是坏了。后端改间隔时这里要同步（契约测试锁住「文案里有巡检说明」）。
+ */
+export const SANDBOX_IDLE_REAPER_INTERVAL_SECONDS = 60
+
 export interface SandboxIdleSnapshot {
   /** 已经空闲多少秒；null = 不知道 */
   idleSeconds: number | null
@@ -87,15 +97,21 @@ export function formatSandboxDuration(seconds: number | null | undefined): strin
   return restMinutes ? `${hours} 小时 ${restMinutes} 分` : `${hours} 小时`
 }
 
-/** 右侧那句「还剩多久」：执行中优先说明不会回收；超阈值单独一句，不显示负时间。 */
+/** 右侧那句「还剩多久」：执行中优先说明不会回收；超阈值要说清「等巡检」。 */
 export function formatSandboxIdleLeftText(
   idleSecondsLeft: number | null | undefined,
   busy = false,
+  reaperIntervalSeconds = SANDBOX_IDLE_REAPER_INTERVAL_SECONDS,
 ): string {
   if (busy) return '执行中 · 结束前不会回收'
   if (idleSecondsLeft === null || idleSecondsLeft === undefined) return ''
   const left = Math.max(0, Math.floor(idleSecondsLeft))
-  if (left <= 0) return '已超阈值，等待回收'
+  if (left <= 0) {
+    // 归零之后是「等下一轮巡检」而不是「马上没」：回收器每 reaperIntervalSeconds 秒
+    // 才扫一遍，所以这句话比笼统地报一句「已超阈值」更接近实际行为（默认 60 秒 → 约 1 分钟内）。
+    const minutes = Math.max(1, Math.ceil(reaperIntervalSeconds / 60))
+    return `已超阈值 · 约 ${minutes} 分钟内回收`
+  }
   return `剩余 ${formatSandboxDuration(left)}后回收`
 }
 

@@ -58,13 +58,22 @@ def test_probe_passes_all_cases():
 
 
 def test_remaining_text_never_shows_negative_time():
-    """超阈值要单独一句「已超阈值，等待回收」，不能出现「剩余 -1 秒后回收」。"""
+    """超阈值要写清「等下一轮巡检」，不能出现「剩余 -1 秒后回收」。
+
+    为什么不是「已超阈值，等待回收」：回收器是 `sleep(60)` 的定时循环，归零后最长还要
+    等一轮巡检才真正销毁。原句会让人以为卡住了。
+    """
     out = _run_probe()
     assert out["total"] >= 30
-    # 探针里已断言 left_overdue / parse_negative_left；这里守住「不许出现负号」这条口径
+    # 探针里已断言 left_overdue / left_overdue_negative / 自定义巡检间隔
     source = _read(UTIL)
-    assert "已超阈值，等待回收" in source
+    assert "已超阈值 · 约 " in source and "分钟内回收" in source
+    assert "等待回收" not in source
     assert "Math.max(0, Math.floor(idleSecondsLeft))" in source
+    # 巡检间隔与后端常量同源，且详情行也读同一个常量（不写死「60 秒」）
+    assert "export const SANDBOX_IDLE_REAPER_INTERVAL_SECONDS = 60" in source
+    chat_input = _read(CHAT_INPUT)
+    assert "每 {{ SANDBOX_IDLE_REAPER_INTERVAL_SECONDS }} 秒一轮" in chat_input
 
 
 def test_threshold_text_spells_out_reference_multiplier():
@@ -216,7 +225,7 @@ def test_hosts_forward_idle_payload(host: Path):
 
 def test_my_sandboxes_modal_reuses_same_formatter():
     src = _read(MY_SANDBOXES)
-    assert "formatSandboxDuration" in src
-    assert "剩余 ${formatSandboxDuration(left)}后回收" in src
+    assert "formatSandboxIdleLeftText" in src
+    assert "return formatSandboxIdleLeftText(left);" in src
     # 旧的两套句式（约 N 分钟后回收 / 已超阈值 N 分钟）不再各写一份
     assert "约 ${Math.ceil(left / 60)} 分钟后回收" not in src
