@@ -1215,7 +1215,7 @@ onUnmounted(() => {
         aria-label="新建邮件群发"
         @click.self="closeWizard"
       >
-        <div class="flex max-h-[calc(var(--app-height,100dvh)-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl sm:max-h-[calc(var(--app-height,100dvh)-2rem)] sm:rounded-2xl lg:max-w-5xl">
+        <div class="flex h-[calc(var(--app-height,100dvh)-1rem)] max-h-[52rem] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl sm:h-[calc(var(--app-height,100dvh)-3rem)] sm:rounded-2xl lg:max-w-5xl">
           <!-- 头部 -->
           <div class="flex items-start justify-between gap-3 border-b border-gray-100 px-4 py-3">
             <div class="min-w-0">
@@ -1314,7 +1314,9 @@ onUnmounted(() => {
                 <!-- 部门 -->
                 <div class="rounded-lg border border-gray-200 p-3">
                   <p class="mb-2 text-[11px] font-bold text-gray-600">部门<span class="ml-1 font-normal text-gray-400">（含下级）</span></p>
-                  <DepartmentPicker v-model="deptIds" />
+                  <!-- menu-max-class 收窄下拉高度：向导的步骤内容区是 overflow-y-auto，
+                       下拉超出下沿会被裁掉（列表最后几个部门只显示半行） -->
+                  <DepartmentPicker v-model="deptIds" menu-max-class="max-h-[11rem]" />
                   <p class="mt-2 text-[10px] leading-relaxed text-gray-400">
                     已选 {{ deptIds.length }} 个部门，其下级部门成员会一并命中；其中没填邮箱的人会被跳过。
                   </p>

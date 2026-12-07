@@ -507,6 +507,13 @@ def test_wizard_dialog_is_wide_and_mobile_friendly(panel: str) -> None:
     assert "lg:max-w-5xl" in panel
     assert "max-w-2xl" not in panel
     assert "p-2 backdrop-blur-[1px] sm:p-4" in panel
+    # 高度给足：只给 max-h 时弹窗由内容决定高度，第 1 步的部门下拉会被下沿裁掉
+    assert "h-[calc(var(--app-height,100dvh)-1rem)]" in panel
+    assert "sm:h-[calc(var(--app-height,100dvh)-3rem)]" in panel
+    assert "max-h-[52rem]" in panel
+    # 部门下拉是绝对定位的，在向导的 overflow-y-auto 内容区里会被下沿裁掉：
+    # 收窄下拉高度，整块才能落在可视区内
+    assert 'menu-max-class="max-h-[11rem]"' in panel
 
 def test_intro_text_opens_a_click_modal(panel: str) -> None:
     """「这个页面是干什么的」收进 ? 号的点击弹层，不是 hover 气泡（会被卡片裁掉）。"""

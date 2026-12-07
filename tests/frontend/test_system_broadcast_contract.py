@@ -399,11 +399,21 @@ def test_step2_offers_content_templates(panel: str) -> None:
 
 
 def test_wizard_dialog_is_wide_and_mobile_friendly(panel: str) -> None:
-    """四步向导在宽屏要更宽（1024），窄屏贴边并压掉多余留白。"""
+    """四步向导在宽屏要更宽（1024），窄屏贴边并压掉多余留白。
+
+    高度用 **h + max-h** 而不是只给 max-h：只给上限时弹窗高度由内容决定，第 1 步
+    内容少就会缩到几百像素，部门下拉（绝对定位、max-h-64）直接被弹窗下沿裁掉。
+    """
     assert "lg:max-w-5xl" in panel
     assert "max-w-2xl" not in panel
     assert "p-2 backdrop-blur-[1px] sm:p-4" in panel
-    assert "rounded-xl bg-white shadow-2xl sm:max-h-[calc(var(--app-height,100dvh)-2rem)] sm:rounded-2xl" in panel
+    assert "h-[calc(var(--app-height,100dvh)-1rem)]" in panel
+    assert "sm:h-[calc(var(--app-height,100dvh)-3rem)]" in panel
+    # 上限避免超大屏上弹窗拉满整屏
+    assert "max-h-[52rem]" in panel
+    # 部门下拉是绝对定位的，在向导的 overflow-y-auto 内容区里会被下沿裁掉：
+    # 收窄下拉高度，整块才能落在可视区内
+    assert 'menu-max-class="max-h-[11rem]"' in panel
 
 
 def test_steps_collapse_to_one_line_on_mobile() -> None:

@@ -17,7 +17,8 @@
     <div
       v-if="open"
       ref="panelRef"
-      class="absolute z-[12000] mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-xl dark:border-gray-700 dark:bg-gray-900"
+      class="absolute z-[12000] mt-1 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-xl dark:border-gray-700 dark:bg-gray-900"
+      :class="props.menuMaxClass"
     >
       <div v-if="loading" class="px-3 py-4 text-center text-xs text-gray-400">部门加载中…</div>
       <div v-else-if="loadError" class="px-3 py-4 text-center text-xs text-red-500">{{ loadError }}</div>
@@ -100,8 +101,16 @@ const props = withDefaults(
     modelValue?: number[]
     primaryId?: number | null
     disabled?: boolean
+    /**
+     * 下拉列表的最大高度类（默认 max-h-64）。
+     *
+     * 为什么要能改：下拉是 `absolute` 定位的，放进行内滚动容器（例如群发向导的
+     * 步骤内容区）时，超出容器下沿的部分会被裁掉 —— 表现为「列表最后几个部门
+     * 只显示半行」。在全屏弹窗里把高度调小一点，就能整块落在可视区内。
+     */
+    menuMaxClass?: string
   }>(),
-  { modelValue: () => [], primaryId: null, disabled: false }
+  { modelValue: () => [], primaryId: null, disabled: false, menuMaxClass: 'max-h-64' }
 )
 
 const emit = defineEmits<{
