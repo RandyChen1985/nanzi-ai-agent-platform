@@ -92,3 +92,79 @@ export function saveShareReadingPrefs(prefs: ShareReadingPrefs, storage?: Storag
     // 隐私模式或第三方 iframe 禁止写 storage 时静默忽略
   }
 }
+
+/** 从 URL query（如 `?style=editorial`）解析合法样式 ID，非法或缺失返回 null。 */
+export function resolveStyleIdFromQuery(value: unknown): ChatLogReadingStyleId | null {
+  const raw = Array.isArray(value) ? value[0] : value
+  const candidate = String(raw || '').trim()
+  if (!candidate || !VALID_STYLE_IDS.has(candidate)) return null
+  return candidate as ChatLogReadingStyleId
+}
+
+/**
+ * 构造带当前排版样式的分享链接：
+ * - `default` 时移除 `style` 参数保持链接整洁；
+ * - 显式只增删 `style`，绝不写入任何访问令牌参数。
+ */
+export function buildStyledShareUrl(currentHref: string, styleId: ChatLogReadingStyleId): string {
+  try {
+    const parsed = new URL(currentHref)
+    if (styleId === 'default') {
+      parsed.searchParams.delete('style')
+    } else {
+      parsed.searchParams.set('style', styleId)
+    }
+    return parsed.toString()
+  } catch {
+    return currentHref
+  }
+}
+
+export interface SharedMarkdownExportTurn {
+  index: number
+  question: string
+  answer: string
+  stamp?: string
+}
+
+export interface SharedMarkdownExportPayload {
+  title: string
+  ownerDisplay?: string
+  agentName?: string
+  conversationAtText?: string
+  turns: SharedMarkdownExportTurn[]
+}
+
+/** 将公开分享快照整理为可直接粘贴到飞书文档 / Notion 或保存为 .md 的 Markdown 文档。 */
+export function buildSharedConversationMarkdown(payload: SharedMarkdownExportPayload): string {
+  const title = String(payload.title || '').trim() || '会话分享'
+  const lines: string[] = [`# ${title}`, '']
+  const metaParts: string[] = []
+  if (payload.ownerDisplay?.trim()) metaParts.push(`分享人：${payload.ownerDisplay.trim()}`)
+  if (payload.agentName?.trim()) metaParts.push(`智能体：${payload.agentName.trim()}`)
+  if (payload.conversationAtText?.trim()) metaParts.push(`对话时间：${payload.conversationAtText.trim()}`)
+  metaParts.push(`轮次：${payload.turns.length} 轮问答`)
+  lines.push(`> ${metaParts.join(' · ')}`, '')
+
+  for (const turn of payload.turns) {
+    const stampSuffix = turn.stamp?.trim() ? ` · ${turn.stamp.trim()}` : ''
+    lines.push(`## 第 ${turn.index} 轮${stampSuffix}`, '')
+    if (turn.question?.trim()) {
+      lines.push('### 提问', '', turn.question.trim(), '')
+    }
+    lines.push('### 回答', '', turn.answer?.trim() || '_（这一轮没有回答正文）_', '')
+  }
+
+  return `${lines.join('\n').trimEnd()}\n`
+}
+
+export function buildSharedMarkdownFilename(title: string): string {
+  const safe = String(title || '')
+    .trim()
+    .replace(/[\\/:*?"<>|\r\n]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .slice(0, 60)
+    .trim()
+  return `${safe || '会话分享'}.md`
+}
+

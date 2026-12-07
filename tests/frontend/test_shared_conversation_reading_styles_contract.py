@@ -71,12 +71,21 @@ def test_shared_conversation_wires_style_popover_zindex_and_print_cleanup():
     assert "'share-hide-turn-no': readingPrefs.hideTurnNo" in source
     assert "'share-hide-avatars': readingPrefs.hideAvatars" in source
     assert "'share-hide-footer': readingPrefs.hideFooter" in source
-    assert ":class=\"stylePopoverOpen ? 'z-30' : 'z-20'\"" in source
+    assert ":class=\"stylePopoverOpen || exportMenuOpen ? 'z-30' : 'z-20'\"" in source
     assert "stylePopoverRef.value?.close()" in source
     # 悬浮目录胶囊放大到 36px 高度且浮层顶距同步下移避免遮盖胶囊下沿
     assert "height: 36px;" in source
     assert "toc-pill-badge" in source
     assert "top: 52px;" in source
+    # 顶栏导出下拉（导出 Markdown / 复制全文 / 按排版打印 / 复制带排版链接）与悬停气泡复制浮标
+    assert "导出 Markdown" in source
+    assert "复制全文 Markdown" in source
+    assert "复制带当前排版的链接" in source
+    assert "@click=\"copyStyledLink\"" in source
+    assert "resolveStyleIdFromQuery(route.query.style)" in source
+    assert "bubble-copy-btn" in source
+    assert "bubble-user-text" in source
+    assert "document.addEventListener('pointerdown', handleExportMenuOutsidePointerDown, true)" in source
 
 
 def test_share_reading_style_runtime_behavior():
@@ -121,6 +130,17 @@ const out = {
   }),
   invalidPrefs: api.normalizeShareReadingPrefs({ styleId: 'bad', size: 'xl', hideTurnNo: 0 }),
   brokenRead: api.readShareReadingPrefs(brokenStorage),
+  queryValid: api.resolveStyleIdFromQuery('tech'),
+  queryInvalid: api.resolveStyleIdFromQuery('hack'),
+  styledUrl: api.buildStyledShareUrl('https://example.com/share/VxfubI9', 'editorial'),
+  defaultUrl: api.buildStyledShareUrl('https://example.com/share/VxfubI9?style=editorial', 'default'),
+  mdText: api.buildSharedConversationMarkdown({
+    title: '机票对比',
+    ownerDisplay: 'admin',
+    agentName: '浏览器自动化助手',
+    turns: [{ index: 1, question: '查机票', answer: '最低 240 元', stamp: '20:26' }],
+  }),
+  mdFile: api.buildSharedMarkdownFilename('北京/上海:机票?报告'),
 };
 api.saveShareReadingPrefs(out.validPrefs, brokenStorage);
 console.log(JSON.stringify(out));
@@ -157,3 +177,11 @@ console.log(JSON.stringify(out));
         "hideAvatars": False,
         "hideFooter": False,
     }
+    assert data["queryValid"] == "tech"
+    assert data["queryInvalid"] is None
+    assert data["styledUrl"] == "https://example.com/share/VxfubI9?style=editorial"
+    assert data["defaultUrl"] == "https://example.com/share/VxfubI9"
+    assert "# 机票对比" in data["mdText"]
+    assert "### 提问\n\n查机票" in data["mdText"]
+    assert "### 回答\n\n最低 240 元" in data["mdText"]
+    assert data["mdFile"] == "北京-上海-机票-报告.md"

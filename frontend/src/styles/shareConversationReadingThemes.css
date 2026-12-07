@@ -96,8 +96,13 @@
     background: transparent !important;
     color: #1c1917 !important;
     border-left: 3px solid #9f1239;
-    padding: 4px 0 4px 14px !important;
+    padding: 4px 32px 4px 14px !important;
     font-weight: 700;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .bubble-copy-user {
+    background-color: #f3eee4 !important;
+    color: #78716c !important;
   }
 
   .share-reading-area[data-reading-style='editorial'] .bubble-ai {
@@ -204,6 +209,12 @@
     font-weight: 600;
   }
 
+  .share-reading-area[data-reading-style='magazine'] .bubble-copy-user {
+    background-color: #ffffff !important;
+    color: #0f766e !important;
+    border-color: rgba(15, 118, 110, 0.18) !important;
+  }
+
   .share-reading-area[data-reading-style='magazine'] .bubble-ai {
     border-color: #d5ebe6 !important;
     border-radius: 14px !important;
@@ -269,9 +280,10 @@
     color: #111827 !important;
     border: 1px solid #ecece8;
     font-weight: 600;
+    padding: 10px 34px 10px 14px !important;
   }
 
-  .share-reading-area[data-reading-style='notion'] .bubble-user::before {
+  .share-reading-area[data-reading-style='notion'] .bubble-user-text::before {
     content: 'Q';
     display: inline-flex;
     align-items: center;
@@ -285,6 +297,12 @@
     font-weight: 800;
     margin-right: 8px;
     vertical-align: 1px;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .bubble-copy-user {
+    background-color: #ffffff !important;
+    color: #6b7280 !important;
+    border-color: rgba(17, 24, 39, 0.1) !important;
   }
 
   .share-reading-area[data-reading-style='notion'] .bubble-ai {
@@ -634,7 +652,13 @@
     border: 1px solid #fecaca;
     border-left: 4px solid #b91c1c;
     font-weight: 700;
-    padding: 9px 14px !important;
+    padding: 9px 34px 9px 14px !important;
+  }
+
+  .share-reading-area[data-reading-style='official'] .bubble-copy-user {
+    background-color: #ffffff !important;
+    color: #991b1b !important;
+    border-color: rgba(185, 28, 28, 0.18) !important;
   }
 
   .share-reading-area[data-reading-style='official'] .bubble-ai {
