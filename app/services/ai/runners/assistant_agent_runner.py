@@ -89,7 +89,7 @@ from app.services.ai.runtime.agentscope.event_stream import (
     map_standard_agentscope_event,
     new_native_stream_state,
 )
-from app.services.ai.runtime.agentscope.tool_guard import describe_unregistered_tool_call
+from app.services.ai.runtime.agentscope.tool_guard import describe_ghost_tool_call
 from app.services.ai.runtime.agentscope.tool_result_limits import (
     DEFAULTS as DEFAULT_TOOL_RESULT_LIMITS,
     load_tool_result_limits,
@@ -3127,9 +3127,10 @@ class AssistantAgentRunner(BaseExecutor):
                     "id": tool_id,
                     "status": "error",
                     "category": "tool",
-                    **describe_unregistered_tool_call(
+                    **describe_ghost_tool_call(
                         tool_name,
                         tools,
+                        tool_call_id=str(tool_id or ""),
                         agent_version=self.config.agent_version,
                     ),
                 }

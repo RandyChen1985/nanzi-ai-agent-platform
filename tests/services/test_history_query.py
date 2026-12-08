@@ -149,3 +149,49 @@ def test_scope_filter_is_applied_in_grouped_mode():
 def test_username_scope_used_when_user_id_absent():
     query, _ = build_history_query(username="alice", group_by_conversation=False)
     assert "username = 'alice'" in _compile(query)
+
+
+def _compile_postgres(stmt) -> str:
+    """按 PostgreSQL 方言编译（参数保留为占位符，不内联字面量）。
+
+    这里**不能**用 ``literal_binds=True``：内联后两个 ``''`` 都变成 ``''``，看不出
+    「同一表达式被编译成两个不同绑定参数」——而那正是 PG 报 GroupingError 的原因。
+    真实请求走 psycopg 的 pyformat（``%(name)s``），所以保留占位符才等价线上。
+    """
+    from sqlalchemy.dialects import postgresql
+
+    raw = str(stmt.compile(dialect=postgresql.dialect()))
+    return " ".join(raw.split())
+
+
+def test_user_summary_group_by_reuses_the_select_expression_on_postgres():
+    """``user_key()`` 只能构造一次：SELECT 与 GROUP BY 各构造一次会让 PG 报 GroupingError。
+
+    线上报错：``column "ai_agent_execution_history.username" must appear in the
+    GROUP BY clause or be used in an aggregate function``。
+
+    原因不在列选择，而在**绑定参数**：``user_key()`` 内部的 ``NULLIF(username, '')``
+    带一个字面量，每次调用都会生成新的绑定参数。于是
+    ``SELECT coalesce(nullif(username, %(nullif_1)s), user_id)`` 与
+    ``GROUP BY coalesce(nullif(username, %(nullif_2)s), user_id)`` 在 PostgreSQL
+    眼里是两个不同表达式（PG 按表达式结构严格匹配 GROUP BY），即便两个参数的值
+    都是空串。MySQL 的 GROUP BY 判定宽松，所以这条路径只在 PG 上炸。
+    """
+    from app.services.ai.history_query import build_user_summary_query
+
+    rows_query, _count_query = build_user_summary_query()
+    sql = _compile_postgres(rows_query)
+
+    # 同一表达式里所有 NULLIF 的占位参数必须是同一个名字
+    nullif_params = re.findall(r"nullif\(\w+\.username, %\((\w+)\)s\)", sql)
+    assert nullif_params, f"未找到 user_key 表达式，SQL 可能已变形: {sql[:300]}"
+    assert len(set(nullif_params)) == 1, (
+        "SELECT 与 GROUP BY 用了不同的占位参数，PG 会报 GroupingError: "
+        f"{nullif_params}"
+    )
+
+    # 并且这个参数必须同时出现在 GROUP BY 子句里
+    group_by_sql = re.split(r"\bgroup by\b", sql, maxsplit=1, flags=re.IGNORECASE)[-1]
+    assert f"%({nullif_params[0]})s" in group_by_sql, (
+        f"GROUP BY 未复用 SELECT 的表达式: {group_by_sql[:200]}"
+    )

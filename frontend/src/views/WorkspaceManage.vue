@@ -130,7 +130,7 @@
           @click.stop="mobileFilterSheetOpen = true"
         >
           筛选
-          <span v-if="typeFilter !== 'all'" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
+          <span v-if="typeFilter !== 'all' || (!inTrash && !isVirtualRoot && showHidden)" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
         </button>
         <button
           type="button"
@@ -493,6 +493,28 @@
       </span>
 
       <div class="ml-auto flex items-center gap-1.5">
+        <label
+          v-if="!inTrash && !isVirtualRoot"
+          class="inline-flex h-7 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2 text-xs transition-colors"
+          :class="showHidden
+            ? 'border-primary/40 bg-primary/5 font-medium text-primary dark:border-primary/50 dark:bg-primary/15'
+            : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:border-gray-600'"
+          title="显示以 . 开头的隐藏文件与目录（.trash_meta.json / .versions 等系统保留项始终屏蔽）"
+        >
+          <input
+            v-model="showHidden"
+            type="checkbox"
+            class="rounded border-gray-300 text-primary focus:ring-primary/30"
+          />
+          <span>显示隐藏文件</span>
+          <span
+            v-if="hiddenCount > 0"
+            class="inline-flex min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-4"
+            :class="showHidden
+              ? 'bg-primary/15 text-primary'
+              : 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300'"
+          >{{ showHidden ? `+${hiddenCount}` : hiddenCount }}</span>
+        </label>
         <div ref="typeFilterRef" class="relative">
           <button
             type="button"
@@ -779,7 +801,7 @@
               />
             </div>
 
-            <div class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-50 border border-gray-100 dark:border-gray-800 dark:bg-gray-800">
+            <div class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-50 border border-gray-100 dark:border-gray-800 dark:bg-gray-800" :class="isHiddenEntry(item) ? 'opacity-65' : ''">
               <img
                 v-if="isImageItem(item) && !thumbFailed[item.path]"
                 :src="itemPreviewUrl(item)"
@@ -806,11 +828,15 @@
 
             <div class="min-w-0 flex-1">
               <div class="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-gray-900 dark:text-gray-100">
-                <span class="truncate">
+                <span class="truncate" :class="isHiddenEntry(item) ? 'font-mono text-[12.5px] text-gray-600 dark:text-gray-300' : ''">
                   <template v-if="inTrash">{{ parseTrashedFileName(item.name).displayName }}</template>
                   <template v-else-if="isTrashRootItem(item)">回收站</template>
                   <template v-else>{{ displayFileName(item.name) }}</template>
                 </span>
+                <span
+                  v-if="isHiddenEntry(item)"
+                  class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
+                >隐藏</span>
                 <!-- 团队行权限徽标：只认后端下发的 my_permission；祖先目录（按目录授权）不显示，
                      避免把「能进但读不到」标成只读。 -->
                 <span
@@ -943,6 +969,12 @@
                   class="rounded-lg border border-primary/30 bg-primary/5 px-3 py-1 text-xs font-medium text-primary hover:bg-primary/10"
                   @click="selectTypeFilter('all')"
                 >显示全部类型</button>
+                <button
+                  v-else-if="!inTrash && !isVirtualRoot && !showHidden && hiddenCount > 0"
+                  type="button"
+                  class="rounded-lg border border-primary/30 bg-primary/5 px-3 py-1 text-xs font-medium text-primary hover:bg-primary/10"
+                  @click="showHidden = true"
+                >显示本目录的 {{ hiddenCount }} 个隐藏文件</button>
               </div>
             </td>
           </tr>
@@ -951,9 +983,14 @@
             v-else
             :key="item.path"
             class="cursor-default select-none border-t border-gray-100 transition-colors dark:border-gray-800"
-            :class="(inTrash ? selectedTrashPaths.has(item.path) : selectedPaths.has(item.path))
-              ? 'bg-primary/10 hover:bg-primary/15 dark:bg-primary/20 dark:hover:bg-primary/25'
-              : 'hover:bg-gray-100 dark:hover:bg-gray-800/70'"
+            :class="[
+              (inTrash ? selectedTrashPaths.has(item.path) : selectedPaths.has(item.path))
+                ? 'bg-primary/10 hover:bg-primary/15 dark:bg-primary/20 dark:hover:bg-primary/25'
+                : isHiddenEntry(item)
+                  ? 'bg-gray-50/50 hover:bg-gray-100 dark:bg-gray-800/25 dark:hover:bg-gray-800/70'
+                  : 'hover:bg-gray-100 dark:hover:bg-gray-800/70',
+              isHiddenEntry(item) ? 'group' : '',
+            ]"
             :title="item.is_dir ? '双击进入目录' : '双击打开预览'"
             @dblclick="openItem(item)"
             @contextmenu.prevent.stop="openItemContextMenu($event, item)"
@@ -983,15 +1020,42 @@
                   @click.stop="navigate(item.path)"
                   @dblclick.stop
                 >
-                  <component :is="FolderIcon" class="h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
+                  <component
+                    :is="FolderIcon"
+                    class="h-4 w-4 shrink-0 text-amber-500 transition-opacity"
+                    :class="isHiddenEntry(item) ? 'opacity-65 group-hover:opacity-100' : ''"
+                    aria-hidden="true"
+                  />
                   <span v-if="inTrash" class="truncate font-medium text-gray-800 hover:text-primary dark:text-gray-200">{{ parseTrashedFileName(item.name).displayName }}</span>
                   <span v-else-if="isTrashRootItem(item)" class="truncate font-medium text-gray-800 hover:text-primary dark:text-gray-200">回收站</span>
-                  <span v-else class="truncate font-medium text-gray-800 hover:text-primary dark:text-gray-200">{{ displayFileName(item.name) }}</span>
+                  <span
+                    v-else
+                    class="truncate font-medium hover:text-primary"
+                    :class="isHiddenEntry(item) ? 'font-mono text-[13px] text-gray-600 dark:text-gray-300' : 'text-gray-800 dark:text-gray-200'"
+                  >{{ displayFileName(item.name) }}</span>
+                  <span
+                    v-if="isHiddenEntry(item)"
+                    class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
+                  >隐藏</span>
                 </button>
                 <div v-else class="flex min-w-0 items-center gap-2">
-                  <component :is="fileIcon(item.name)" class="h-4 w-4 shrink-0" :class="fileIconTone(item.name)" aria-hidden="true" />
+                  <component
+                    :is="fileIcon(item.name)"
+                    class="h-4 w-4 shrink-0 transition-opacity"
+                    :class="[fileIconTone(item.name), isHiddenEntry(item) ? 'opacity-65 group-hover:opacity-100' : '']"
+                    aria-hidden="true"
+                  />
                   <span v-if="inTrash" class="truncate text-gray-800 dark:text-gray-200" :title="parseTrashedFileName(item.name).originalName">{{ parseTrashedFileName(item.name).displayName }}</span>
-                  <span v-else class="truncate text-gray-800 dark:text-gray-200" :title="item.path">{{ displayFileName(item.name) }}</span>
+                  <span
+                    v-else
+                    class="truncate"
+                    :class="isHiddenEntry(item) ? 'font-mono text-[13px] text-gray-600 dark:text-gray-300' : 'text-gray-800 dark:text-gray-200'"
+                    :title="item.path"
+                  >{{ displayFileName(item.name) }}</span>
+                  <span
+                    v-if="isHiddenEntry(item)"
+                    class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
+                  >隐藏</span>
                 </div>
                 <p
                   v-if="searchMode === 'all'"
@@ -1081,14 +1145,26 @@
           class="rounded-lg border border-primary/30 bg-primary/5 px-3 py-1 text-xs font-medium text-primary hover:bg-primary/10"
           @click="selectTypeFilter('all')"
         >显示全部类型</button>
+        <button
+          v-else-if="!inTrash && !isVirtualRoot && !showHidden && hiddenCount > 0"
+          type="button"
+          class="rounded-lg border border-primary/30 bg-primary/5 px-3 py-1 text-xs font-medium text-primary hover:bg-primary/10"
+          @click="showHidden = true"
+        >显示本目录的 {{ hiddenCount }} 个隐藏文件</button>
       </div>
       <!-- 大图相册风：aspect-[4/3] 满宽媒体区 + 左上悬浮勾选 + 紧凑信息底栏（文件名与 ⋮ 并排） -->
       <div v-else class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
         <div
           v-for="item in visibleItems"
           :key="item.path"
-          class="group flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white transition-all hover:border-primary/40 hover:shadow-sm dark:border-gray-800 dark:bg-gray-800/60"
-          :class="(inTrash ? selectedTrashPaths.has(item.path) : selectedPaths.has(item.path)) ? 'border-primary/50 ring-2 ring-primary/70' : ''"
+          class="group flex flex-col overflow-hidden rounded-xl border bg-white transition-all hover:border-primary/40 hover:shadow-sm dark:bg-gray-800/60"
+          :class="[
+            (inTrash ? selectedTrashPaths.has(item.path) : selectedPaths.has(item.path))
+              ? 'border-primary/50 ring-2 ring-primary/70'
+              : isHiddenEntry(item)
+                ? 'border-dashed border-gray-300 bg-gray-50/40 dark:border-gray-700'
+                : 'border-gray-200 dark:border-gray-800',
+          ]"
           :title="item.is_dir ? '点击进入目录' : '双击打开预览'"
           @click="onMobileGridFileTap(item)"
           @dblclick.stop="item.is_dir ? undefined : openItem(item)"
@@ -1112,10 +1188,14 @@
             <component
               :is="fileIcon(item.name, item.is_dir)"
               v-else
-              class="h-10 w-10 select-none"
-              :class="fileIconTone(item.name, item.is_dir)"
+              class="h-10 w-10 select-none transition-opacity"
+              :class="[fileIconTone(item.name, item.is_dir), isHiddenEntry(item) ? 'opacity-65 group-hover:opacity-100' : '']"
               aria-hidden="true"
             />
+            <span
+              v-if="isHiddenEntry(item)"
+              class="absolute right-2 top-2 rounded-full border border-dashed border-gray-300 bg-white/90 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-900/85 dark:text-gray-400"
+            >隐藏</span>
 
             <label
               v-if="canSelect(item) || canSelectTrash(item)"
@@ -1142,7 +1222,11 @@
             >
               <p v-if="inTrash" class="truncate text-xs font-medium text-gray-800 dark:text-gray-100">{{ parseTrashedFileName(item.name).displayName }}</p>
               <p v-else-if="isTrashRootItem(item)" class="truncate text-xs font-medium text-gray-800 dark:text-gray-100">回收站</p>
-              <p v-else class="truncate text-xs font-medium text-gray-800 dark:text-gray-100">{{ displayFileName(item.name) }}</p>
+              <p
+                v-else
+                class="truncate text-xs font-medium"
+                :class="isHiddenEntry(item) ? 'font-mono text-gray-600 dark:text-gray-300' : 'text-gray-800 dark:text-gray-100'"
+              >{{ displayFileName(item.name) }}</p>
               <p class="mt-0.5 truncate text-[10px] text-gray-400" :title="sysDirHint(item) || undefined">
                 <template v-if="searchMode === 'all'">{{ relativeParentLabel(item.path) }}</template>
                 <template v-else-if="sysDirHint(item)">{{ sysDirHint(item) }}</template>
@@ -1778,6 +1862,32 @@
               @click="mobileFilterSheetOpen = false"
             >关闭</button>
           </div>
+          <div v-if="!inTrash && !isVirtualRoot">
+            <p class="mb-1.5 text-xs font-semibold text-gray-500">隐藏文件</p>
+            <label
+              class="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors"
+              :class="showHidden
+                ? 'border-primary/40 bg-primary/5 dark:border-primary/50 dark:bg-primary/15'
+                : 'border-gray-200 bg-gray-50/70 dark:border-gray-700 dark:bg-gray-800/60'"
+            >
+              <span class="min-w-0">
+                <span class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-gray-100">
+                  <span>显示隐藏文件（.xx）</span>
+                  <span
+                    v-if="hiddenCount > 0"
+                    class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    :class="showHidden ? 'bg-primary/15 text-primary' : 'bg-gray-200/80 text-gray-600 dark:bg-gray-700 dark:text-gray-300'"
+                  >{{ showHidden ? `+${hiddenCount}` : hiddenCount }}</span>
+                </span>
+                <span class="mt-0.5 block text-[11px] text-gray-400">展示 .env、.gitignore 等点文件；系统保留目录仍受保护</span>
+              </span>
+              <input
+                v-model="showHidden"
+                type="checkbox"
+                class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary focus:ring-primary/30"
+              />
+            </label>
+          </div>
           <div>
             <p class="mb-1.5 text-xs font-semibold text-gray-500">文件类型</p>
             <div class="flex flex-wrap gap-1.5">
@@ -1833,7 +1943,7 @@
             <button
               type="button"
               class="rounded-lg border border-gray-300 py-2 text-xs font-semibold text-gray-700 dark:border-gray-700 dark:text-gray-200"
-              @click="selectTypeFilter('all'); sortBy = 'mtime'; sortDir = 'desc'; mobileFilterSheetOpen = false"
+              @click="selectTypeFilter('all'); sortBy = 'mtime'; sortDir = 'desc'; showHidden = false; mobileFilterSheetOpen = false"
             >重置</button>
             <button
               type="button"
@@ -2171,7 +2281,7 @@ const restoreRailCollapsed = (): void => {
   }
 }
 
-const readStoredPrefs = (): { viewMode?: ViewMode; sortBy?: SortKey; sortDir?: SortDir; typeFilter?: TypeFilterKey } => {
+const readStoredPrefs = (): { viewMode?: ViewMode; sortBy?: SortKey; sortDir?: SortDir; typeFilter?: TypeFilterKey; showHidden?: boolean } => {
   try {
     const raw = localStorage.getItem(PREFS_STORAGE_KEY)
     if (!raw) return {}
@@ -2181,6 +2291,7 @@ const readStoredPrefs = (): { viewMode?: ViewMode; sortBy?: SortKey; sortDir?: S
       sortBy: SORT_KEYS.find((key) => key === parsed?.sortBy),
       sortDir: parsed?.sortDir === "asc" ? "asc" : parsed?.sortDir === "desc" ? "desc" : undefined,
       typeFilter: TYPE_FILTER_KEYS.find((key) => key === parsed?.typeFilter),
+      showHidden: typeof parsed?.showHidden === "boolean" ? parsed.showHidden : undefined,
     }
   } catch {
     return {}
@@ -2373,6 +2484,8 @@ const viewMode = ref<ViewMode>(storedPrefs.viewMode || "list")
 const sortBy = ref<SortKey>(storedPrefs.sortBy || "mtime")
 const sortDir = ref<SortDir>(storedPrefs.sortDir || (sortBy.value === "name" ? "asc" : "desc"))
 const typeFilter = ref<TypeFilterKey>(storedPrefs.typeFilter || "all")
+const showHidden = ref<boolean>(Boolean(storedPrefs.showHidden))
+const hiddenCount = ref(0)
 const typeFilterOpen = ref(false)
 const typeFilterRef = ref<HTMLElement | null>(null)
 const usageStats = ref<WorkspaceUsageStats | null>(null)
@@ -2413,6 +2526,13 @@ const createMenuRef = ref<HTMLElement | null>(null)
 
 const SYSTEM_PROTECTED = WORKSPACE_ROOT_PROTECTED_NAMES
 
+const ALWAYS_HIDDEN_DOT_NAMES = new Set([".trash", ".trash_meta.json", ".versions", ".versions_archive", ".deleted"])
+
+const isHiddenEntry = (item: Pick<FsItem, "name" | "path">): boolean => {
+  if (inTrash.value || isTrashRootItem(item as FsItem)) return false
+  return String(item?.name || "").startsWith(".")
+}
+
 const persistPrefs = () => {
   try {
     localStorage.setItem(
@@ -2422,6 +2542,7 @@ const persistPrefs = () => {
         sortBy: sortBy.value,
         sortDir: sortDir.value,
         typeFilter: typeFilter.value,
+        showHidden: showHidden.value,
       }),
     )
   } catch {
@@ -2433,8 +2554,32 @@ const persistPrefs = () => {
 watch(sortBy, (next) => {
   sortDir.value = next === "name" ? "asc" : "desc"
 })
-// 四个偏好项统一走一个 watch 落盘，避免多个 watch 互相覆盖同一个 localStorage 键
-watch([viewMode, sortBy, sortDir, typeFilter], persistPrefs)
+// 偏好项统一走一个 watch 落盘，避免多个 watch 互相覆盖同一个 localStorage 键
+watch([viewMode, sortBy, sortDir, typeFilter, showHidden], persistPrefs)
+
+let skipNextShowHiddenRefresh = false
+
+watch(showHidden, () => {
+  // 切换显示隐藏文件时，清掉团队树缓存；若本次由新建/重命名点条目触发并紧跟手动刷新，跳过重复请求
+  for (const space of teamSpaces.value) {
+    invalidateTeamSpaceTree(space.id)
+  }
+  if (skipNextShowHiddenRefresh) {
+    skipNextShowHiddenRefresh = false
+    return
+  }
+  if (!currentPath.value && !currentRef.value) return
+  if (searchMode.value === "all") {
+    void load(currentAddress.value, {
+      preserveSearch: true,
+      syncUrl: false,
+      preferPublicRoot: currentPrefer.value === "public_root",
+    })
+    void runRecursiveSearch(keyword.value.trim())
+    return
+  }
+  refreshCurrentView(false)
+})
 
 const uploading = computed(() => snapshot.value.aggregate.active)
 /**
@@ -3070,6 +3215,7 @@ const loadInner = async (address: FsAddress, options: LoadOptions): Promise<Load
     const params: Record<string, string> = {}
     if (options.preferUserRoot) params.prefer = "user_root"
     if (options.preferPublicRoot) params.prefer = "public_root"
+    if (showHidden.value) params.show_hidden = "true"
     if (address.ref) params.ref = address.ref
     else if (address.path) params.path = address.path
     const res = await axios.get("/api/v1/chat/fs/list", { params })
@@ -3087,6 +3233,7 @@ const loadInner = async (address: FsAddress, options: LoadOptions): Promise<Load
     writable.value = Boolean(data.writable)
     scope.value = data.scope === "admin_all" ? "admin_all" : "user_scoped"
     items.value = Array.isArray(data.items) ? data.items : []
+    hiddenCount.value = typeof data.hidden_count === "number" ? data.hidden_count : 0
     thumbFailed.value = {}
     if (data.user_workspace_root) userWorkspaceRoot.value = data.user_workspace_root
     // 预览请求要按 ref 发，但画布只回传 path：把这次响应里的 path→ref 记下来。
@@ -3139,7 +3286,7 @@ const load = (target: string | FsAddress = "", options: LoadOptions = {}): Promi
     : options.preferPublicRoot
       ? "prefer-public:"
       : ""
-  const targetKey = `${preferKey}${addressKey(address)}`
+  const targetKey = `${preferKey}${showHidden.value ? "hidden:" : ""}${addressKey(address)}`
   if (inflightLoad && inflightLoad.key === targetKey) return inflightLoad.promise
   const promise = loadInner(address, options)
   inflightLoad = { key: targetKey, promise }
@@ -3486,15 +3633,19 @@ watch([teamSpaces, currentPath, userWorkspaceRoot], () => {
  * 每项带 `my_permission`，树上据此显示「可编辑 / 只读」徽标。
  */
 async function loadTeamSpaceChildren(space: TeamSpace): Promise<TeamSpaceChildEntry[]> {
-  const res = await axios.get("/api/v1/chat/fs/list", {
-    params: { ref: `team/${space.id}` },
-  })
+  const params: Record<string, any> = { ref: `team/${space.id}` }
+  if (showHidden.value) params.show_hidden = true
+  const res = await axios.get("/api/v1/chat/fs/list", { params })
   const items = res.data?.data?.items
   const list = Array.isArray(items) ? items : []
   const children = list
-    // 过滤掉平台内部目录（`.trash` 回收站、`.deleted` 软删除暂存等）：它们不是用户
-    // 可访问的"子目录"，混在树里只会让人以为空间里多了两个奇怪文件夹。
-    .filter((item: any) => !String(item?.name || "").startsWith("."))
+    // 过滤掉平台内部目录（`.trash` 回收站、`.deleted` 软删除暂存、`.versions` 历史副本等）；
+    // 开启 showHidden 时允许展示用户自己的点目录（如 `.github`），关闭时一并过滤点开头目录。
+    .filter((item: any) => {
+      const name = String(item?.name || "")
+      if (ALWAYS_HIDDEN_DOT_NAMES.has(name.toLowerCase())) return false
+      return showHidden.value ? true : !name.startsWith(".")
+    })
     .filter((item: any) => item?.is_dir && typeof item?.path === "string" && item.path)
     .map((item: any) => ({
       name: displayFileName(String(item?.name || "")),
@@ -3927,6 +4078,7 @@ const runRecursiveSearch = async (kw: string) => {
   // 搜索起点同样 ref 优先：团队空间里搜子目录时 scope=team 的硬校验靠它定位到空间根，
   // 公共资源视图则靠 `scope=public` 圈定范围，两者都不能拿 path 去猜。
   const params: Record<string, any> = { q: kw, max_results: 100, ...addressParams(currentAddress.value) }
+  if (showHidden.value) params.show_hidden = true
   // 公共资源视图内的「含子目录」搜索不能落到授权根汇总上，
   // 否则会返回本人私有目录里的同名称文件，用户在公共资源页却找不到它。
   if (isPublicDir.value) params.scope = "public"
@@ -4556,7 +4708,7 @@ const toggleCreateMenu = () => {
 // 移动端（<768px）方案 A 底部抽屉与触屏单击预览
 const mobileAddSheetOpen = ref(false)
 const mobileFilterSheetOpen = ref(false)
-const hasMobileFilterOrSort = computed(() => typeFilter.value !== "all" || sortBy.value !== "mtime" || sortDir.value !== "desc")
+const hasMobileFilterOrSort = computed(() => typeFilter.value !== "all" || sortBy.value !== "mtime" || sortDir.value !== "desc" || (!inTrash.value && !isVirtualRoot.value && showHidden.value))
 const openMobileAddSheet = async () => {
   mobileFilterSheetOpen.value = false
   closeContextMenu()
@@ -4916,7 +5068,7 @@ const batchDownloadWorkspaceEntries = async (options: { addresses: FsAddress[]; 
   try {
     const response = await axios.post(
       "/api/v1/chat/fs/batch-download",
-      { refs, paths, archive_name: archiveName || null },
+      { refs, paths, archive_name: archiveName || null, include_hidden: showHidden.value },
       { responseType: "blob", timeout: 180000 },
     )
     const fallbackName =
@@ -5566,15 +5718,36 @@ const submitDialog = async (value: string) => {
         name,
         kind: dialog.value === "dir" ? "dir" : "file",
       })
-      showToast(createdKind === "dir" ? "文件夹已创建" : "文件已创建", "success")
+      if (name.startsWith(".") && !showHidden.value) {
+        skipNextShowHiddenRefresh = true
+        showHidden.value = true
+        showToast(createdKind === "dir" ? "隐藏文件夹已创建，已自动开启显示隐藏文件" : "隐藏文件已创建，已自动开启显示隐藏文件", "success")
+      } else {
+        showToast(createdKind === "dir" ? "文件夹已创建" : "文件已创建", "success")
+      }
     } else if (dialog.value === "rename" && renameTarget.value) {
       const oldPath = renameTarget.value.path
       const res = await renameWorkspaceEntry(addressOfItem(renameTarget.value), name)
       const nextPath = res.data?.data?.path
       syncCanvasOnPathAffected(oldPath, nextPath, name)
-      showToast("已重命名", "success")
+      if (name.startsWith(".") && !showHidden.value) {
+        skipNextShowHiddenRefresh = true
+        showHidden.value = true
+        showToast("已重命名，已自动开启显示隐藏文件", "success")
+      } else {
+        showToast("已重命名", "success")
+      }
     }
+    const autoOpenedHidden = name.startsWith(".") && skipNextShowHiddenRefresh
     forceCloseDialog()
+    if (autoOpenedHidden && searchMode.value === "all") {
+      // 全目录搜索态下自动开启了 showHidden：同步刷新底列表，避免清空搜索后看到旧列表
+      void load(currentAddress.value, {
+        preserveSearch: true,
+        syncUrl: false,
+        preferPublicRoot: currentPrefer.value === "public_root",
+      })
+    }
     refreshCurrentView(true)
     if (activeSpaceId.value) invalidateTeamSpaceTree(activeSpaceId.value)
   } catch (error: any) {

@@ -248,6 +248,11 @@ const uploadTaskActive = (status: string) =>
 const selectedItem = ref<any | null>(null)
 const searchQuery = ref('')
 const includeSubdirs = ref(true)
+const showHidden = ref(false)
+const hiddenCount = ref(0)
+const teamHiddenCount = ref(0)
+let hydratingBrowserPrefs = false
+let skipNextShowHiddenRefresh = false
 const searchLoading = ref(false)
 const recursiveSearchResults = ref<any[]>([])
 const searchTruncated = ref(false)
@@ -290,6 +295,7 @@ const TYPE_SCAN_PATTERNS: Partial<Record<TypeFilterKey, string[]>> = {
 }
 
 const loadBrowserPrefs = async () => {
+  hydratingBrowserPrefs = true
   try {
     const res = await axios.get('/api/v1/chat/fs/browser-prefs')
     const prefs = res.data?.data
@@ -297,9 +303,14 @@ const loadBrowserPrefs = async () => {
       includeSubdirs.value = prefs.include_subdirs
     }
     if (prefs?.type_filter) typeFilter.value = prefs.type_filter as TypeFilterKey
+    if (prefs && typeof prefs.show_hidden === 'boolean') {
+      showHidden.value = prefs.show_hidden
+    }
     if (typeFilter.value !== 'all') showTypeFilter.value = true
     await migrateLegacyBrowserPrefsIfNeeded()
-  } catch { /* ignore */ }
+  } catch { /* ignore */ } finally {
+    hydratingBrowserPrefs = false
+  }
 }
 
 let browserPrefsPersistTimer: ReturnType<typeof setTimeout> | null = null
@@ -309,6 +320,7 @@ const persistBrowserPrefsNow = async () => {
     await axios.put('/api/v1/chat/fs/browser-prefs', {
       include_subdirs: includeSubdirs.value,
       type_filter: typeFilter.value,
+      show_hidden: showHidden.value,
     })
   } catch {
     /* ignore */
@@ -491,6 +503,17 @@ const setHighlightedPath = (path: string) => {
 const openRecentFile = async (recent: { path: string; name: string; mtime: number }) => {
   closeRecentFilesMenu()
   const parentDir = recent.path.split('/').slice(0, -1).join('/')
+  // 若最近文件本身是隐藏点文件或位于隐藏点目录下，自动开启 showHidden，避免跳进目录后找不到无法高亮
+  const targetsHiddenEntry =
+    String(recent.name || '').startsWith('.')
+    || String(recent.path || '')
+      .replace(/\\/g, '/')
+      .split('/')
+      .some((seg) => seg.startsWith('.') && seg.toLowerCase() !== '.trash')
+  if (targetsHiddenEntry && !showHidden.value) {
+    skipNextShowHiddenRefresh = true
+    showHidden.value = true
+  }
   setHighlightedPath(recent.path)
   if (isTeamEntryPath(recent.path)) {
     await loadTeamSpaces(true)
@@ -646,12 +669,14 @@ const fetchRecursiveSearch = async () => {
     const merged = new Map<string, any>()
     let truncated = false
     for (const q of patterns) {
+      const searchParams: Record<string, any> = {
+        q,
+        path: resolveSearchPathParam(),
+        max_results: 80,
+      }
+      if (showHidden.value) searchParams.show_hidden = true
       const res = await axios.get('/api/v1/chat/fs/search', {
-        params: {
-          q,
-          path: resolveSearchPathParam(),
-          max_results: 80,
-        },
+        params: searchParams,
       })
       if (reqSeq !== recursiveSearchSeq) return
       if (res.data?.data) {
@@ -840,7 +865,28 @@ watch([displayItems, sortKey, sortDir], () => {
   listPage.value = 1
 })
 
-watch([includeSubdirs, typeFilter], saveBrowserPrefs)
+watch([includeSubdirs, typeFilter, showHidden], () => {
+  if (!hydratingBrowserPrefs) saveBrowserPrefs()
+})
+
+watch(showHidden, () => {
+  if (skipNextShowHiddenRefresh) {
+    skipNextShowHiddenRefresh = false
+    return
+  }
+  // 抽屉未打开且未钉住时（如 setup 阶段回填 browser-prefs），不要后台偷发 /list 请求
+  if (!modelValue.value && !pinned.value) return
+  // 双边同步刷新：在个人区切开关后切回已进过的团队空间（或反之）不会残留旧缓存
+  if (activeTeamTarget.value) {
+    void loadTeamDir(activeTeamTarget.value)
+  }
+  if (currentPath.value || isRoot.value) {
+    void fetchDirectory(currentPath.value, { preserveSearch: true })
+    if (isRecursiveListingActive.value) {
+      void fetchRecursiveSearch()
+    }
+  }
+})
 
 watch(showTypeFilter, (show) => {
   try {
@@ -913,6 +959,17 @@ const isTrashRootItem = (item: { path: string; name: string; is_dir: boolean }) 
 const isTrashListItem = (item: { path: string; name: string; is_dir: boolean }) => (
   isTrashPath(item.path) && !isTrashRootItem(item)
 )
+
+const isHiddenEntry = (item: { path?: string; name?: string; is_dir?: boolean }) => {
+  if (isTrashView.value) return false
+  if (isTrashRootItem({ path: item.path || '', name: item.name || '', is_dir: Boolean(item.is_dir) })) return false
+  return String(item?.name || '').startsWith('.')
+}
+
+const isHiddenTeamEntry = (item: { name?: string }) => {
+  const name = String(item?.name || '')
+  return name.startsWith('.') && name.toLowerCase() !== '.trash'
+}
 
 const USER_WORKSPACE_RESERVED_DIRS = new Set(['docs', 'uploads', 'sandbox', '.trash', 'skills', 'sessions'])
 const SESSION_DIR_NAME_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -1263,7 +1320,13 @@ const submitCreateEntry = async () => {
       content: kind === 'file' ? '' : undefined,
     })
     const created = res.data?.data
-    showToast(kind === 'file' ? '文件已创建' : '文件夹已创建', 'success')
+    if (trimmed.startsWith('.') && !showHidden.value) {
+      skipNextShowHiddenRefresh = true
+      showHidden.value = true
+      showToast(kind === 'file' ? '隐藏文件已创建，已自动开启显示隐藏文件' : '隐藏文件夹已创建，已自动开启显示隐藏文件', 'success')
+    } else {
+      showToast(kind === 'file' ? '文件已创建' : '文件夹已创建', 'success')
+    }
     createDialog.value = null
 
     const refreshPath = normalizeFsPathForCompare(currentPath.value) === normalizeFsPathForCompare(parentPath)
@@ -1310,8 +1373,10 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
   }
   const requestSeq = ++directoryRequestSeq
   try {
+    const listParams: Record<string, any> = { path: pathUrl }
+    if (showHidden.value) listParams.show_hidden = true
     const res = await axios.get('/api/v1/chat/fs/list', {
-      params: { path: pathUrl },
+      params: listParams,
     })
     // 过期响应直接丢弃：连 `loading` 都不要碰，避免把新请求的 loading 提前关掉
     if (requestSeq !== directoryRequestSeq) return
@@ -1322,6 +1387,7 @@ const fetchDirectory = async (pathUrl: string = '', options?: { preserveSearch?:
       isRoot.value = data.is_root
       isVirtualRoot.value = !!data.is_virtual_root
       scope.value = data.scope === 'admin_all' ? 'admin_all' : 'user_scoped'
+      hiddenCount.value = typeof data.hidden_count === 'number' ? data.hidden_count : 0
       // 虚拟根里的 `team` 是**内部根**（`get_allowed_fs_roots()` 追加的团队根，规格 §7）：
       // 名字不可读，点进去是一串 slug。本抽屉已用上方的「团队空间」tab 正经承载这块内容，
       // 留着它就是同一份内容两个入口、还顺带把 slug 露给用户。判据与 `@` 文件选择器
@@ -1661,6 +1727,11 @@ const submitTeamCreate = async () => {
     })
     teamCreateDialog.value = null
     teamCreateName.value = ''
+    if (name.startsWith('.') && !showHidden.value) {
+      skipNextShowHiddenRefresh = true
+      showHidden.value = true
+      showToast(dialog.kind === 'dir' ? '隐藏文件夹已创建，已自动开启显示隐藏文件' : '隐藏文件已创建，已自动开启显示隐藏文件', 'success')
+    }
     await loadTeamDir(refreshTarget)
   } catch (error: any) {
     const detail = error?.response?.data?.detail || error?.response?.data?.message
@@ -1809,6 +1880,10 @@ const isTeamTrashEntry = (item: { name?: string; path?: string; ref?: string | n
   item.name === '.trash'
   || /(^|[\\/])\.trash([\\/]|$)/.test(String(item.path || item.ref || ''))
 
+const isTeamTrashView = computed(() =>
+  /(^|[\\/])\.trash([\\/]|$)/.test(teamRef.value || teamCurrentPath.value),
+)
+
 const openTeamGrant = (item: TeamItem) => {
   const space = activeTeamSpace.value
   if (!space) return
@@ -1939,6 +2014,7 @@ const backToSpaceList = () => {
   teamRef.value = ''
   teamCurrentPath.value = ''
   teamItems.value = []
+  teamHiddenCount.value = 0
   teamWritable.value = false
   // 关键词是「当前目录内过滤」的瞬时状态，离开这个目录就没有意义
   teamKeyword.value = ''
@@ -1973,8 +2049,10 @@ const loadTeamDir = async (target: string) => {
     // 入参有两种形态：资源标识（`team/<space_id>/docs`）与**绝对路径**（`<data>/team/<slug>/...`）。
     // 过去一律塞进 `ref`：`item.ref` 为空时传绝对路径，后端 `_is_ref_safe_segments`
     // 直接 400，界面表现为「点了进不去」（review H15）。按是否绝对路径分流。
+    const teamListParams: Record<string, any> = isAbsolutePath ? { path: target } : { ref: target }
+    if (showHidden.value) teamListParams.show_hidden = true
     const res = await axios.get('/api/v1/chat/fs/list', {
-      params: isAbsolutePath ? { path: target } : { ref: target },
+      params: teamListParams,
     })
     if (requestSeq !== teamDirRequestSeq) return false
     const data = res.data?.data
@@ -1983,6 +2061,7 @@ const loadTeamDir = async (target: string) => {
     // path 形态的响应可能没有 ref（或后端拒绝推导），此时留空并由下方按 slug 反查。
     teamRef.value = data.current_ref || (isAbsolutePath ? '' : target)
     teamItems.value = Array.isArray(data.items) ? data.items : []
+    teamHiddenCount.value = typeof data.hidden_count === 'number' ? data.hidden_count : 0
     teamCurrentPath.value = typeof data.current_path === 'string' ? data.current_path : ''
     teamWritable.value = !!data.writable
     const matched = /^team\/([^/]+)/.exec(teamRef.value)
@@ -2672,8 +2751,15 @@ const submitRename = async () => {
   if (!renameDialog.value || renameSubmitting.value) return
   renameSubmitting.value = true
   try {
-    await renameWorkspaceEntry(renameDialog.value.path, renameDialog.value.name.trim())
-    showToast('重命名成功', 'success')
+    const nextName = renameDialog.value.name.trim()
+    await renameWorkspaceEntry(renameDialog.value.path, nextName)
+    if (nextName.startsWith('.') && !showHidden.value) {
+      skipNextShowHiddenRefresh = true
+      showHidden.value = true
+      showToast('重命名成功，已自动开启显示隐藏文件', 'success')
+    } else {
+      showToast('重命名成功', 'success')
+    }
     renameDialog.value = null
     await fetchDirectory(currentPath.value, { preserveSearch: true })
   } catch (error: any) {
@@ -3370,6 +3456,24 @@ onUnmounted(() => {
                     />
                     类型
                   </label>
+                  <label
+                    v-if="!isTrashView && !isVirtualRoot"
+                    class="inline-flex items-center gap-1 shrink-0 text-[10px] font-bold cursor-pointer select-none"
+                    :class="showHidden ? 'text-primary' : 'text-gray-500 dark:text-gray-400'"
+                    title="显示以 . 开头的隐藏文件与目录（系统保留项始终屏蔽）"
+                  >
+                    <input
+                      v-model="showHidden"
+                      type="checkbox"
+                      class="rounded border-gray-300 text-primary focus:ring-primary/30"
+                    />
+                    隐藏
+                    <span
+                      v-if="hiddenCount > 0"
+                      class="rounded-full px-1 text-[9px] font-semibold leading-3.5"
+                      :class="showHidden ? 'bg-primary/15 text-primary' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
+                    >{{ showHidden ? `+${hiddenCount}` : hiddenCount }}</span>
+                  </label>
                 </div>
 
                 <div
@@ -3538,18 +3642,30 @@ onUnmounted(() => {
                             :class="multiSelectMode ? 'col-span-6 sm:col-span-5' : 'col-span-7 sm:col-span-6'"
                           >
                             <div
-                              class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ring-1 text-[9px] font-semibold tracking-tight leading-none mt-0.5"
-                              :class="[visual.iconBg, visual.iconRing]"
+                              class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ring-1 text-[9px] font-semibold tracking-tight leading-none mt-0.5 transition-opacity"
+                              :class="[visual.iconBg, visual.iconRing, isHiddenEntry(item) ? 'opacity-65 group-hover:opacity-100' : '']"
                             >
                               <component :is="visual.icon" class="h-3.5 w-3.5" aria-hidden="true" />
                             </div>
                             <div class="min-w-0 flex-1">
-                              <div
-                                class="text-xs font-medium text-gray-700 dark:text-gray-200 break-all leading-snug"
-                                :class="selectedItem?.path === item.path ? 'text-primary font-bold' : ''"
-                                :title="resolveItemDisplayName(item)"
-                              >
-                                {{ resolveItemDisplayName(item) }}
+                              <div class="flex items-center gap-1.5 min-w-0">
+                                <div
+                                  class="text-xs font-medium break-all leading-snug"
+                                  :class="[
+                                    selectedItem?.path === item.path
+                                      ? 'text-primary font-bold'
+                                      : isHiddenEntry(item)
+                                        ? 'font-mono text-gray-500 dark:text-gray-300'
+                                        : 'text-gray-700 dark:text-gray-200',
+                                  ]"
+                                  :title="resolveItemDisplayName(item)"
+                                >
+                                  {{ resolveItemDisplayName(item) }}
+                                </div>
+                                <span
+                                  v-if="isHiddenEntry(item)"
+                                  class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1 py-0.5 text-[9px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
+                                >隐藏</span>
                               </div>
                               <span
                                 v-if="item.is_user_workspace"
@@ -3635,8 +3751,14 @@ onUnmounted(() => {
                       <div
                         v-for="item in paginatedDisplayItems"
                         :key="item.path"
-                        class="group min-w-0 cursor-pointer rounded-xl border border-gray-100 bg-white p-2.5 transition-all hover:border-primary/30 hover:bg-primary/5 dark:border-gray-800 dark:bg-gray-900/40"
-                        :class="selectedItem?.path === item.path || selectedPaths.has(item.path) || highlightedPath === item.path ? 'border-primary/40 bg-primary/10 ring-1 ring-primary/20' : ''"
+                        class="group min-w-0 cursor-pointer rounded-xl border bg-white p-2.5 transition-all hover:border-primary/30 hover:bg-primary/5 dark:bg-gray-900/40"
+                        :class="[
+                          selectedItem?.path === item.path || selectedPaths.has(item.path) || highlightedPath === item.path
+                            ? 'border-primary/40 bg-primary/10 ring-1 ring-primary/20'
+                            : isHiddenEntry(item)
+                              ? 'border-dashed border-gray-300 bg-gray-50/40 dark:border-gray-700'
+                              : 'border-gray-100 dark:border-gray-800',
+                        ]"
                         @click="multiSelectMode ? toggleMultiSelect(item) : handleRowClick(item)"
                         @dblclick="handleDoubleClick(item)"
                         @contextmenu="handleItemContextMenu($event, item)"
@@ -3646,8 +3768,8 @@ onUnmounted(() => {
                       >
                         <div class="flex items-start justify-between gap-1">
                           <div
-                            class="flex h-10 w-10 items-center justify-center rounded-lg text-[9px] font-semibold tracking-tight leading-none"
-                            :class="[getRowVisual(item).iconBg, getRowVisual(item).iconRing]"
+                            class="flex h-10 w-10 items-center justify-center rounded-lg text-[9px] font-semibold tracking-tight leading-none transition-opacity"
+                            :class="[getRowVisual(item).iconBg, getRowVisual(item).iconRing, isHiddenEntry(item) ? 'opacity-65 group-hover:opacity-100' : '']"
                           >
                             <component
                               :is="rowIcon(item)"
@@ -3655,6 +3777,10 @@ onUnmounted(() => {
                               aria-hidden="true"
                             />
                           </div>
+                          <span
+                            v-if="isHiddenEntry(item) && !multiSelectMode"
+                            class="rounded-full border border-dashed border-gray-300 bg-gray-50 px-1 py-0.5 text-[9px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
+                          >隐藏</span>
                           <input
                             v-if="multiSelectMode"
                             type="checkbox"
@@ -3663,7 +3789,11 @@ onUnmounted(() => {
                             @click.stop="toggleMultiSelect(item)"
                           >
                         </div>
-                        <div class="mt-2 truncate text-xs font-bold text-gray-700 dark:text-gray-200" :title="resolveItemDisplayName(item)">
+                        <div
+                          class="mt-2 truncate text-xs font-bold"
+                          :class="isHiddenEntry(item) ? 'font-mono text-gray-500 dark:text-gray-300' : 'text-gray-700 dark:text-gray-200'"
+                          :title="resolveItemDisplayName(item)"
+                        >
                           {{ resolveItemDisplayName(item) }}
                         </div>
                         <div class="mt-1 flex items-center justify-between gap-1 text-[9px] text-gray-400">
@@ -3947,6 +4077,26 @@ onUnmounted(() => {
                         class="w-full rounded-lg border border-gray-200 bg-white py-2 pl-8 pr-2 text-xs transition-all focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30 dark:border-gray-700 dark:bg-gray-900"
                       >
                     </div>
+                    <label
+                      v-if="!isTeamTrashView"
+                      class="inline-flex shrink-0 cursor-pointer select-none items-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold transition-colors"
+                      :class="showHidden
+                        ? 'border-primary/40 bg-primary/5 text-primary dark:border-primary/50 dark:bg-primary/15'
+                        : 'border-gray-200 bg-white text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400'"
+                      title="显示以 . 开头的隐藏文件与目录（.versions / .trash_meta.json 等系统保留项始终屏蔽）"
+                    >
+                      <input
+                        v-model="showHidden"
+                        type="checkbox"
+                        class="rounded border-gray-300 text-primary focus:ring-primary/30"
+                      />
+                      隐藏
+                      <span
+                        v-if="teamHiddenCount > 0"
+                        class="rounded-full px-1 text-[9px] font-semibold leading-3.5"
+                        :class="showHidden ? 'bg-primary/15 text-primary' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
+                      >{{ showHidden ? `+${teamHiddenCount}` : teamHiddenCount }}</span>
+                    </label>
                     <button
                       type="button"
                       class="shrink-0 rounded-lg border border-gray-200 p-2 text-gray-400 transition-colors hover:text-primary disabled:opacity-40 dark:border-gray-700"
@@ -4023,9 +4173,23 @@ onUnmounted(() => {
                           class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                           @click="teamOpenItem(item)"
                         >
-                          <component :is="rowIcon(item)" class="h-4 w-4 shrink-0 text-gray-400" aria-hidden="true" />
+                          <component
+                            :is="rowIcon(item)"
+                            class="h-4 w-4 shrink-0 text-gray-400"
+                            :class="isHiddenTeamEntry(item) ? 'opacity-65' : ''"
+                            aria-hidden="true"
+                          />
                           <span class="min-w-0 flex-1">
-                            <span class="block truncate text-[12.5px] font-medium text-gray-800 dark:text-gray-100">{{ item.name }}</span>
+                            <span class="flex items-center gap-1.5 min-w-0">
+                              <span
+                                class="block truncate text-[12.5px] font-medium"
+                                :class="isHiddenTeamEntry(item) ? 'font-mono text-gray-600 dark:text-gray-300' : 'text-gray-800 dark:text-gray-100'"
+                              >{{ item.name }}</span>
+                              <span
+                                v-if="isHiddenTeamEntry(item)"
+                                class="shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50 px-1 py-0.5 text-[9px] font-medium leading-none text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400"
+                              >隐藏</span>
+                            </span>
                             <span v-if="item.is_dir && item.my_permission && item.my_permission !== 'write'" class="text-[10px] text-gray-400">只读目录</span>
                           </span>
                           <span class="hidden w-28 shrink-0 text-right text-[10px] text-gray-400 sm:block">{{ item.mtime ? formatTime(item.mtime) : '' }}</span>

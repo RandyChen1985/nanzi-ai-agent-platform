@@ -21,5 +21,7 @@ COMMENT ON COLUMN sys_api_tools.signing_secret_encrypted IS 'Fernet 加密后的
 COMMENT ON COLUMN sys_api_tools.signing_algorithm IS '签名算法，v1 仅 hmac-sha256';
 
 -- PostgreSQL 的唯一索引同样允许多个 NULL，未开启签名的工具不受影响。
-CREATE UNIQUE INDEX uk_sys_api_tools_signing_key_id
+-- IF NOT EXISTS：与上面 ALTER 同一约定，重跑时不会因「索引已存在」中断
+-- （apply_sql.py 不会把「已存在」当幂等跳过，幂等只能由语句自己保证）。
+CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_api_tools_signing_key_id
   ON sys_api_tools (signing_key_id);

@@ -147,6 +147,6 @@ def test_page_persists_type_filter_with_other_prefs():
     src = _read(PAGE)
     assert "typeFilter?: TypeFilterKey" in src
     assert "typeFilter: TYPE_FILTER_KEYS.find(" in src
-    # 四项偏好统一走一个 watch 落盘（此前两个 watch 会互相覆盖同一个 localStorage 键）
-    assert "watch([viewMode, sortBy, sortDir, typeFilter], persistPrefs)" in src
+    # 偏好项统一走一个 watch 落盘（此前两个 watch 会互相覆盖同一个 localStorage 键）
+    assert "watch([viewMode, sortBy, sortDir, typeFilter, showHidden], persistPrefs)" in src
     assert "typeFilter: typeFilter.value" in src
