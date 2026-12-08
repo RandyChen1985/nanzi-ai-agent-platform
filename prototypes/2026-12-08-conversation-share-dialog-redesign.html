@@ -1,0 +1,2647 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="方案对比" />
+  <meta name="prototype-summary" content="会话分享弹窗交互优化：支持在分享弹窗内查看当前会话已有分享、一键复用复制/扫码/作废、识别快照是否落后当前轮次，并提供平滑新建入口。包含方案 A（智能视图切换）、方案 B（顶部双 Tab）、方案 C（左右同屏双栏）三套可交互对比。" />
+  <title>会话分享 · 已有分享列表与新建交互优化</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --border: #e5e7eb;
+      --border-soft: #f1f5f9;
+      --text: #111827;
+      --text-2: #374151;
+      --text-3: #6b7280;
+      --text-4: #9ca3af;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.06);
+      --primary-ring: rgba(37, 99, 235, 0.25);
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #b45309;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+      --red: #dc2626;
+      --red-bg: #fef2f2;
+      --red-border: #fecaca;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: var(--font-sans);
+      color: var(--text);
+      background: #e9eef5;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; }
+    button { cursor: pointer; }
+
+    /* ================= 顶部原型控制台 ================= */
+    .proto-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 2000;
+      background: rgba(15, 23, 42, 0.95);
+      backdrop-filter: blur(10px);
+      color: #e2e8f0;
+      padding: 9px 18px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      font-size: 12px;
+    }
+    .proto-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .proto-badge {
+      background: rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      border-radius: 999px;
+      padding: 1px 8px;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .proto-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .proto-label {
+      color: #94a3b8;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .seg-group {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: #cbd5e1;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .seg-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.09); }
+    .seg-btn.active {
+      background: #2563eb;
+      color: #fff;
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(37, 99, 235, 0.45);
+    }
+    .proto-actions {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .proto-btn {
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(255, 255, 255, 0.08);
+      color: #e2e8f0;
+      padding: 4px 10px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      transition: all 0.15s;
+    }
+    .proto-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+    .proto-btn.highlight {
+      border-color: rgba(96, 165, 250, 0.5);
+      background: rgba(37, 99, 235, 0.28);
+      color: #dbeafe;
+    }
+
+    /* ================= 方案说明条 ================= */
+    .scheme-banner {
+      position: fixed;
+      top: 48px;
+      left: 0;
+      right: 0;
+      z-index: 1900;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid #e2e8f0;
+      padding: 8px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      font-size: 12px;
+      color: #334155;
+    }
+    .scheme-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .scheme-pill {
+      flex-shrink: 0;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .scheme-pill.rec {
+      background: #ecfdf5;
+      color: #047857;
+      border-color: #a7f3d0;
+    }
+    .scheme-desc {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .scheme-tradeoff {
+      flex-shrink: 0;
+      font-size: 11px;
+      color: #64748b;
+    }
+
+    /* ================= 仿真聊天背景舞台 ================= */
+    .stage-shell {
+      position: fixed;
+      inset: 84px 0 0 0;
+      display: flex;
+      background: #f8fafc;
+      overflow: hidden;
+    }
+    .fake-sidebar {
+      width: 268px;
+      flex-shrink: 0;
+      background: #ffffff;
+      border-right: 1px solid #e5e7eb;
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .fake-search {
+      height: 34px;
+      border-radius: 9px;
+      border: 1px solid #e5e7eb;
+      background: #f9fafb;
+      padding: 0 11px;
+      display: flex;
+      align-items: center;
+      color: #9ca3af;
+      font-size: 12px;
+    }
+    .fake-day-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #9ca3af;
+      margin-top: 4px;
+      padding: 0 4px;
+    }
+    .fake-conv {
+      border-radius: 12px;
+      border: 1px solid #f1f5f9;
+      padding: 10px 11px;
+      background: #fff;
+      transition: all 0.15s;
+    }
+    .fake-conv.active {
+      border-color: #93c5fd;
+      background: #eff6ff;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+    }
+    .fake-conv-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .fake-conv-time { font-size: 10.5px; color: #9ca3af; }
+    .fake-conv-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #1e293b;
+      margin-top: 3px;
+    }
+    .fake-conv.active .fake-conv-title { color: #1d4ed8; }
+    .fake-conv-snip {
+      font-size: 11px;
+      color: #64748b;
+      margin-top: 4px;
+      line-height: 1.45;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .fake-conv-foot {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: #64748b;
+    }
+    .fake-share-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid #bfdbfe;
+      background: #ffffff;
+      color: #2563eb;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .fake-share-trigger:hover { background: #dbeafe; }
+
+    .fake-main {
+      flex: 1;
+      padding: 22px 36px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      background: #ffffff;
+    }
+    .fake-agent-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .fake-avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+    }
+    .fake-pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #1d4ed8;
+      background: #eff6ff;
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+    .fake-status {
+      font-size: 12px;
+      color: #475569;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 9px;
+      padding: 6px 12px;
+      width: fit-content;
+    }
+    .fake-doc {
+      max-width: 680px;
+      font-size: 13.5px;
+      line-height: 1.7;
+      color: #334155;
+    }
+    .fake-doc h4 { margin: 8px 0; font-size: 15px; color: #0f172a; }
+    .fake-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 14px;
+      font-size: 12.5px;
+    }
+    .fake-table th, .fake-table td {
+      border: 1px solid #e2e8f0;
+      padding: 7px 11px;
+      text-align: left;
+    }
+    .fake-table th { background: #f8fafc; color: #475569; font-weight: 600; }
+
+    /* ================= 弹窗遮罩与容器 ================= */
+    .modal-backdrop {
+      position: fixed;
+      inset: 84px 0 0 0;
+      z-index: 1300;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      background: rgba(15, 23, 42, 0.42);
+      backdrop-filter: blur(2.5px);
+      transition: opacity 0.18s ease;
+    }
+    .modal-backdrop.hidden {
+      display: none;
+    }
+    .dialog {
+      width: 100%;
+      max-width: 500px;
+      max-height: calc(100vh - 120px);
+      background: #ffffff;
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.7);
+      box-shadow: 0 24px 56px rgba(15, 23, 42, 0.24), 0 4px 14px rgba(15, 23, 42, 0.08);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: max-width 0.2s ease;
+    }
+    .dialog.wide {
+      max-width: 820px;
+    }
+
+    /* 弹窗头部 */
+    .dlg-header {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 16px 20px 12px;
+      flex-shrink: 0;
+    }
+    .dlg-header.bordered {
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .dlg-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dlg-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.3;
+    }
+    .dlg-subtitle {
+      margin: 4px 0 0;
+      font-size: 11.5px;
+      color: var(--text-4);
+      line-height: 1.45;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .dlg-conv-name {
+      color: var(--text-3);
+      font-weight: 600;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .dlg-close {
+      margin-left: auto;
+      border: none;
+      background: transparent;
+      color: var(--text-4);
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      transition: all 0.12s;
+    }
+    .dlg-close:hover { background: #f3f4f6; color: var(--text-2); }
+
+    .back-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-2);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      transition: all 0.12s;
+    }
+    .back-btn:hover { background: #f8fafc; border-color: #cbd5e1; color: var(--text); }
+
+    /* 方案 B 顶部 Tab */
+    .tab-bar-wrap {
+      padding: 0 20px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      flex-shrink: 0;
+    }
+    .tab-seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #f1f5f9;
+      padding: 3px;
+      border-radius: 10px;
+      gap: 3px;
+    }
+    .tab-seg-btn {
+      border: none;
+      background: transparent;
+      color: #64748b;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 7px 10px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    .tab-seg-btn:hover { color: #1e293b; }
+    .tab-seg-btn.active {
+      background: #ffffff;
+      color: var(--primary);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+    .tab-count {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #475569;
+    }
+    .tab-seg-btn.active .tab-count {
+      background: #dbeafe;
+      color: #1d4ed8;
+    }
+
+    /* 主体滚动区 */
+    .dlg-body {
+      padding: 12px 20px 14px;
+      overflow-y: auto;
+      flex: 1;
+      min-height: 0;
+    }
+    .dlg-body::-webkit-scrollbar { width: 5px; }
+    .dlg-body::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 999px; }
+
+    /* 弹窗底部 */
+    .dlg-footer {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border-top: 1px solid var(--border-soft);
+      background: rgba(248, 250, 252, 0.85);
+      padding: 12px 20px;
+      flex-shrink: 0;
+    }
+    .dlg-footer-hint {
+      font-size: 11px;
+      color: var(--text-4);
+      line-height: 1.4;
+    }
+    .dlg-footer-actions {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* 通用按钮 */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border: 1px solid transparent;
+      transition: all 0.14s ease;
+      white-space: nowrap;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+      box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
+    }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-ghost {
+      background: transparent;
+      color: var(--text-3);
+    }
+    .btn-ghost:hover { background: #f3f4f6; color: var(--text); }
+    .btn-outline {
+      background: #fff;
+      border-color: var(--border);
+      color: var(--text-2);
+    }
+    .btn-outline:hover { border-color: #cbd5e1; background: #f8fafc; }
+    .btn-sm {
+      font-size: 11.5px;
+      padding: 5px 10px;
+      border-radius: 7px;
+    }
+    .btn-xs {
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+    .btn-soft-primary {
+      background: #eff6ff;
+      border-color: #bfdbfe;
+      color: #1d4ed8;
+    }
+    .btn-soft-primary:hover { background: #dbeafe; }
+    .btn-soft-danger {
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: #dc2626;
+    }
+    .btn-soft-danger:hover { background: #fee2e2; }
+
+    /* ================= 已有分享列表卡片 ================= */
+    .list-intro-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .list-intro-text {
+      font-size: 11.5px;
+      color: var(--text-3);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot-live {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      display: inline-block;
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+    }
+    .share-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .share-card {
+      border-radius: 12px;
+      border: 1px solid #e5e7eb;
+      background: #ffffff;
+      padding: 12px 13px;
+      transition: all 0.15s ease;
+    }
+    .share-card:hover {
+      border-color: #cbd5e1;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+    }
+    .share-card.is-latest {
+      border-color: #bfdbfe;
+      background: linear-gradient(180deg, #fafcff 0%, #ffffff 100%);
+    }
+    .share-card.is-inactive {
+      border-style: dashed;
+      border-color: #e2e8f0;
+      background: #fafafa;
+      opacity: 0.82;
+    }
+    .sc-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .sc-badges {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      line-height: 1.35;
+    }
+    .badge-active { background: var(--emerald-bg); color: var(--emerald); }
+    .badge-expired { background: var(--amber-bg); color: var(--amber); }
+    .badge-revoked { background: #f3f4f6; color: #6b7280; }
+    .badge-mode { background: #f1f5f9; color: #475569; }
+    .badge-fresh {
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #dbeafe;
+    }
+    .badge-stale {
+      background: #fffbeb;
+      color: #b45309;
+      border: 1px solid #fde68a;
+    }
+    .badge-wm {
+      background: #f8fafc;
+      color: #64748b;
+      border: 1px solid #e2e8f0;
+      font-weight: 600;
+    }
+
+    .sc-meta {
+      margin-top: 7px;
+      font-size: 11px;
+      color: var(--text-3);
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+    }
+    .sc-meta b { color: var(--text-2); font-weight: 700; }
+
+    /* 链接与密码紧凑预览槽 */
+    .sc-cred-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #f8fafc;
+      border: 1px solid #edf2f7;
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 11.5px;
+    }
+    .sc-url {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #475569;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .sc-pwd-chip {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #1e293b;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .sc-pwd-chip:hover {
+      border-color: #93c5fd;
+      color: var(--primary);
+      background: #eff6ff;
+    }
+    .sc-pwd-label {
+      font-family: var(--font-sans);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0;
+      color: #94a3b8;
+    }
+
+    .sc-actions {
+      margin-top: 9px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .sc-actions-right {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    /* 行内二维码展开区 */
+    .qr-drawer {
+      margin-top: 9px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      animation: fadeSlide 0.16s ease;
+    }
+    .qr-box {
+      width: 82px;
+      height: 82px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 4px;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+    }
+    .qr-info {
+      font-size: 11px;
+      color: var(--text-3);
+      line-height: 1.55;
+    }
+    .qr-info strong { color: var(--text); display: block; margin-bottom: 2px; font-size: 12px; }
+
+    /* 行内作废确认条 */
+    .revoke-confirm {
+      margin-top: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--red-border);
+      background: var(--red-bg);
+      font-size: 11.5px;
+      color: var(--red);
+      font-weight: 700;
+      animation: fadeSlide 0.14s ease;
+    }
+
+    /* 历史已失效折叠区 */
+    .inactive-toggle {
+      margin-top: 12px;
+      width: 100%;
+      border: 1px dashed #e2e8f0;
+      background: #f8fafc;
+      color: var(--text-3);
+      border-radius: 9px;
+      padding: 7px 12px;
+      font-size: 11.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      transition: all 0.14s;
+    }
+    .inactive-toggle:hover { background: #f1f5f9; color: var(--text-2); }
+    .inactive-list {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* 顶部历史提示条（当仅有已失效记录、直接进入表单时） */
+    .history-notice {
+      margin-bottom: 12px;
+      padding: 8px 11px;
+      border-radius: 9px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-3);
+    }
+    .history-notice button {
+      border: none;
+      background: transparent;
+      color: var(--primary);
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 4px;
+    }
+
+    /* 快照落后提示条 */
+    .stale-callout {
+      margin-top: 10px;
+      padding: 8px 11px;
+      border-radius: 9px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+      font-size: 11px;
+      line-height: 1.5;
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+    }
+
+    /* ================= 新建表单（1:1 还原现有 ShareConversationDialog 风格） ================= */
+    .field-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-2);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .field-label span.sub {
+      font-weight: 500;
+      color: var(--text-4);
+    }
+    .mt-12 { margin-top: 12px; }
+    .mt-8 { margin-top: 8px; }
+
+    .access-grid {
+      margin-top: 8px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .access-card {
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: #fff;
+      padding: 10px;
+      text-align: left;
+      transition: all 0.14s;
+    }
+    .access-card:hover { border-color: #cbd5e1; }
+    .access-card.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 1px var(--primary-ring);
+    }
+    .access-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .radio-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1.5px solid #cbd5e1;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .access-card.active .radio-dot { border-color: var(--primary); }
+    .radio-dot-inner {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--primary);
+    }
+    .access-desc {
+      display: block;
+      margin-top: 4px;
+      font-size: 10.5px;
+      color: var(--text-4);
+      line-height: 1.4;
+    }
+
+    .pwd-row {
+      margin-top: 7px;
+      display: flex;
+      gap: 8px;
+    }
+    .pwd-input {
+      flex: 1;
+      height: 36px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      padding: 0 11px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      letter-spacing: 0.14em;
+      color: var(--text);
+      outline: none;
+    }
+    .pwd-input:focus { border-color: var(--primary); }
+
+    .preset-row {
+      margin-top: 7px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .preset-btn {
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-2);
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.12s;
+    }
+    .preset-btn:hover { border-color: #cbd5e1; }
+    .preset-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .custom-expiry-row {
+      margin-top: 7px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .num-input, .unit-select {
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      padding: 0 8px;
+      font-size: 12.5px;
+      color: var(--text);
+      outline: none;
+      background: #fff;
+    }
+    .num-input { width: 78px; }
+    .num-input:focus, .unit-select:focus { border-color: var(--primary); }
+
+    .switch-box {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(249, 250, 251, 0.75);
+      padding: 9px 12px;
+    }
+    .switch-title { font-size: 11.5px; font-weight: 700; color: var(--text-2); }
+    .switch-desc { margin: 2px 0 0; font-size: 10.5px; color: var(--text-4); }
+    .switch-track {
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      border: none;
+      background: #d1d5db;
+      position: relative;
+      flex-shrink: 0;
+      transition: background 0.15s;
+    }
+    .switch-track.on { background: var(--primary); }
+    .switch-thumb {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+      transition: transform 0.15s;
+    }
+    .switch-track.on .switch-thumb { transform: translateX(16px); }
+
+    .warn-box {
+      margin-top: 12px;
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      border-radius: 9px;
+      border: 1px solid var(--amber-border);
+      background: var(--amber-bg);
+      padding: 8px 10px;
+      font-size: 11px;
+      line-height: 1.5;
+      color: #92400e;
+    }
+
+    /* ================= 创建成功结果态 ================= */
+    .result-wrap {
+      padding: 22px 20px 10px;
+      text-align: center;
+    }
+    .result-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: rgba(16, 185, 129, 0.12);
+      color: var(--emerald);
+      display: grid;
+      place-items: center;
+      margin: 0 auto 10px;
+    }
+    .result-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .result-sub {
+      margin: 6px 0 0;
+      font-size: 11.5px;
+      color: var(--text-4);
+      line-height: 1.5;
+    }
+    .result-qr {
+      margin: 14px auto 4px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+    .result-qr-box {
+      width: 124px;
+      height: 124px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      padding: 6px;
+      background: #fff;
+    }
+    .result-row {
+      margin-top: 9px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #f9fafb;
+      padding: 8px 10px;
+      text-align: left;
+    }
+    .result-row-k {
+      width: 34px;
+      flex-shrink: 0;
+      font-size: 10.5px;
+      font-weight: 800;
+      color: var(--text-4);
+    }
+    .result-row-v {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+      color: var(--text-2);
+    }
+    .result-row-v.mono {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--text);
+    }
+
+    /* ================= 方案 C：左右双栏 ================= */
+    .split-grid {
+      display: grid;
+      grid-template-columns: 1.08fr 1fr;
+      min-height: 0;
+      flex: 1;
+      overflow: hidden;
+    }
+    .split-col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .split-col-left {
+      border-right: 1px solid var(--border-soft);
+      background: #fafbfc;
+    }
+    .split-col-head {
+      padding: 12px 18px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--text-2);
+      flex-shrink: 0;
+    }
+    .split-col-body {
+      padding: 4px 18px 14px;
+      overflow-y: auto;
+      flex: 1;
+      min-height: 0;
+    }
+    .split-col-body::-webkit-scrollbar { width: 5px; }
+    .split-col-body::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 999px; }
+
+    /* 空状态 */
+    .empty-box {
+      text-align: center;
+      padding: 32px 16px;
+    }
+    .empty-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: #f1f5f9;
+      color: #94a3b8;
+      display: grid;
+      place-items: center;
+      margin: 0 auto 10px;
+    }
+    .empty-title { font-size: 13px; font-weight: 700; color: var(--text-2); margin: 0; }
+    .empty-desc { font-size: 11.5px; color: var(--text-4); margin: 5px 0 0; line-height: 1.5; }
+
+    /* ================= 对比决策抽屉 ================= */
+    .compare-panel {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 1800;
+      width: 440px;
+      max-width: calc(100vw - 36px);
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 14px;
+      box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22);
+      overflow: hidden;
+      display: none;
+    }
+    .compare-panel.open { display: block; animation: fadeSlide 0.16s ease; }
+    .compare-head {
+      padding: 12px 15px;
+      background: #0f172a;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .compare-body {
+      padding: 13px 15px;
+      max-height: 62vh;
+      overflow-y: auto;
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: #334155;
+    }
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 12px;
+      font-size: 11px;
+    }
+    .compare-table th, .compare-table td {
+      border: 1px solid #e2e8f0;
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .compare-table th { background: #f8fafc; font-weight: 700; color: #1e293b; }
+    .compare-note {
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      border-radius: 8px;
+      padding: 8px 10px;
+      color: #0c4a6e;
+      font-size: 11px;
+    }
+
+    /* ================= Toast ================= */
+    .toast-stack {
+      position: fixed;
+      top: 98px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 3000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .toast {
+      background: rgba(15, 23, 42, 0.92);
+      color: #fff;
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+      max-width: 420px;
+      animation: toastIn 0.16s ease;
+    }
+    .toast-pre {
+      margin-top: 4px;
+      font-weight: 400;
+      font-size: 10.5px;
+      color: #cbd5e1;
+      white-space: pre-line;
+      border-top: 1px solid rgba(255,255,255,0.14);
+      padding-top: 4px;
+    }
+
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    @media (max-width: 820px) {
+      .fake-sidebar { display: none; }
+      .dialog.wide { max-width: 500px; }
+      .split-grid { grid-template-columns: 1fr; overflow-y: auto; }
+      .split-col-left { border-right: none; border-bottom: 1px solid var(--border-soft); }
+      .scheme-tradeoff { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <!-- 顶部原型控制台 -->
+  <header class="proto-bar">
+    <div class="proto-brand">
+      <span>会话分享交互原型</span>
+      <span class="proto-badge">方案对比</span>
+    </div>
+
+    <div class="proto-group">
+      <span class="proto-label">交互方案</span>
+      <div class="seg-group" id="schemeSeg">
+        <button class="seg-btn active" data-scheme="A">方案 A · 智能切换（推荐）</button>
+        <button class="seg-btn" data-scheme="B">方案 B · 顶部双 Tab</button>
+        <button class="seg-btn" data-scheme="C">方案 C · 左右同屏双栏</button>
+      </div>
+    </div>
+
+    <div class="proto-group">
+      <span class="proto-label">模拟会话状态</span>
+      <div class="seg-group" id="scenarioSeg">
+        <button class="seg-btn active" data-scenario="multi">已有 2 条生效（含落后）</button>
+        <button class="seg-btn" data-scenario="single">已有 1 条最新</button>
+        <button class="seg-btn" data-scenario="empty">从未分享过 (0)</button>
+        <button class="seg-btn" data-scenario="expired_only">仅历史已失效 (2)</button>
+      </div>
+    </div>
+
+    <div class="proto-actions">
+      <button class="proto-btn" id="reopenBtn">打开分享弹窗</button>
+      <button class="proto-btn highlight" id="compareBtn">方案取舍说明</button>
+    </div>
+  </header>
+
+  <!-- 方案摘要条 -->
+  <div class="scheme-banner" id="schemeBanner"></div>
+
+  <!-- 仿真聊天背景舞台 -->
+  <div class="stage-shell">
+    <aside class="fake-sidebar">
+      <div class="fake-search">🔍 搜索历史记录...</div>
+      <div class="fake-day-label">今天 · 2</div>
+      <div class="fake-conv active">
+        <div class="fake-conv-top">
+          <span class="fake-conv-time">3 分钟前</span>
+          <button class="fake-share-trigger" id="sidebarShareBtn" title="点击打开会话分享弹窗">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+              <path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>
+            </svg>
+            分享
+          </button>
+        </div>
+        <div class="fake-conv-title">发我邮箱</div>
+        <div class="fake-conv-snip">✅ 邮件已发送 | 项目 | 内容 | 收件人 cee***@gmail.com（按配置的默认收件人发出）</div>
+        <div class="fake-conv-foot">
+          <span>● 13 轮交互</span>
+          <span style="color:#2563eb;font-weight:600;">当前查看</span>
+        </div>
+      </div>
+
+      <div class="fake-conv">
+        <div class="fake-conv-time">6 小时前</div>
+        <div class="fake-conv-title">TaskCenter 自动化全局执行规则</div>
+        <div class="fake-conv-snip"># RandyChen1985 开源项目 Star 追踪日报 · 数据截止 2026-12-08 09:00</div>
+        <div class="fake-conv-foot"><span>● 1 轮交互</span></div>
+      </div>
+
+      <div class="fake-day-label">昨天 · 2</div>
+      <div class="fake-conv">
+        <div class="fake-conv-time">1 天前</div>
+        <div class="fake-conv-title">再试一次</div>
+        <div class="fake-conv-snip">✅ 重新生成成功 本次重试已跑通完整构建流程，PDF 正常输出。</div>
+        <div class="fake-conv-foot"><span>● 4 轮交互</span></div>
+      </div>
+    </aside>
+
+    <main class="fake-main">
+      <div class="fake-agent-bar">
+        <div class="fake-avatar">主</div>
+        <span class="fake-pill">主助手 (Main) · 为您服务</span>
+        <span style="font-size:12px;color:#94a3b8;margin-left:auto;">关闭弹窗后，可点左侧「分享」按钮或顶栏「打开分享弹窗」重新唤起</span>
+      </div>
+      <div class="fake-status">✅ 执行完成 · 21 步骤 · 耗时 28.5s · 含 1 次 write、1 次 send_email</div>
+      <div class="fake-doc">
+        <h4>✅ 邮件已发送</h4>
+        <table class="fake-table">
+          <thead>
+            <tr><th style="width:120px;">项目</th><th>内容</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>收件人</td><td>cee***@gmail.com</td></tr>
+            <tr><td>主题</td><td>nanzi-ai-agent-platform 本周迭代周报（12/01 - 12/08）</td></tr>
+            <tr><td>附件</td><td>20261208_weekly_report.pdf</td></tr>
+            <tr><td>状态</td><td>发送成功</td></tr>
+          </tbody>
+        </table>
+        <h4>邮件结构（7 章）</h4>
+        <ol style="margin:0;padding-left:20px;color:#475569;">
+          <li>总览 — 4 个 PR 明细表，含提交/文件/影响面</li>
+          <li>与上周对比 — 日均产出翻倍，单 PR 评审耗时下降</li>
+          <li>四个 PR 功能主线 — #360 ~ #363 核心改动回顾</li>
+          <li>迁移脚本 — 4 新增 + 2 修改，执行顺序与回滚点</li>
+          <li>三个关注点 — 原型稿占比、首屏骨架屏与会话分享优化</li>
+        </ol>
+      </div>
+    </main>
+  </div>
+
+  <!-- 弹窗遮罩 -->
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="dialog" id="dialogRoot" role="dialog" aria-modal="true" aria-label="分享会话"></div>
+  </div>
+
+  <!-- 方案对比说明浮层 -->
+  <aside class="compare-panel" id="comparePanel">
+    <div class="compare-head">
+      <span>三套方案取舍对比 & 落地评估</span>
+      <button id="closeCompareBtn" style="border:none;background:transparent;color:#94a3b8;font-size:16px;line-height:1;">×</button>
+    </div>
+    <div class="compare-body">
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th style="width:74px;">方案</th>
+            <th>默认入口逻辑</th>
+            <th>优势 / 取舍</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>方案 A</strong><br><span style="color:#059669;font-weight:700;">推荐</span></td>
+            <td>有生效分享 → 先看列表；<br>无生效分享 → 直达表单。</td>
+            <td>保持 500px 轻量弹窗，首次分享零多余步骤，复访一步复制。取舍：新建时需切一页（带返回按钮）。</td>
+          </tr>
+          <tr>
+            <td><strong>方案 B</strong><br>顶部双 Tab</td>
+            <td>固定「已有分享(N) / 新建分享」两个页签，默认智能落在对应页签。</td>
+            <td>心智最直观，随时在列表和表单之间切换对照。取舍：头部多一行 Tab 栏，0 条记录时略显空。</td>
+          </tr>
+          <tr>
+            <td><strong>方案 C</strong><br>左右双栏</td>
+            <td>有历史时展宽为 820px：左列表、右表单；无历史时退化为单栏。</td>
+            <td>复用与新建同时可见、0 次切换，适合高频多对象分享。取舍：弹窗变宽，在嵌入侧栏/小屏分量偏重。</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="compare-note">
+        <strong>实现成本评估（极低，无需改表）：</strong><br />
+        1. 数据库表 <code>ai_conversation_shares</code> 已有索引 <code>idx_ai_conversation_shares_conversation(conversation_id)</code>。<br />
+        2. 后端只需给 <code>GET /api/portal/chat-shares</code> 增加可选查询参数 <code>conversation_id</code> 过滤即可，返回结构完全复用现有 <code>ShareListItem</code>。<br />
+        3. 前端仅改造 <code>ShareConversationDialog.vue</code>，同时复用 <code>buildShareCopyText</code> / <code>generateQRCodeDataUrl</code> / <code>revokeConversationShare</code>，不影响「我分享的」侧栏面板。
+      </div>
+    </div>
+  </aside>
+
+  <!-- Toast 容器 -->
+  <div class="toast-stack" id="toastStack"></div>
+
+  <script>
+    (() => {
+      const CONVERSATION = {
+        id: 'conv_20261208_mail_01',
+        title: '发我邮箱',
+        turnCount: 13,
+        running: false,
+      };
+
+      const SECRET_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+      function genSecret() {
+        let out = '';
+        for (let i = 0; i < 8; i++) {
+          out += SECRET_ALPHABET[Math.floor(Math.random() * SECRET_ALPHABET.length)];
+        }
+        return out;
+      }
+
+      function cloneScenario(key) {
+        const base = {
+          multi: [
+            {
+              share_id: 'sh_9kQ2mN7xP4vL8rT1',
+              url: 'https://agent.nanzi.ai/share/sh_9kQ2mN7xP4vL8rT1',
+              title: CONVERSATION.title,
+              access_mode: 'secret',
+              secret: '2ece8abe',
+              watermark_enabled: true,
+              status: 'active',
+              expires_text: '6 天 23 小时后失效',
+              expires_at_label: '2026/12/15 14:40',
+              created_at: '12-08 14:40',
+              view_count: 3,
+              last_viewed: '8 分钟前',
+              turn_count: 13,
+            },
+            {
+              share_id: 'sh_4bW8cZ2fH6jK3pM9',
+              url: 'https://agent.nanzi.ai/share/sh_4bW8cZ2fH6jK3pM9',
+              title: CONVERSATION.title,
+              access_mode: 'public',
+              secret: null,
+              watermark_enabled: false,
+              status: 'active',
+              expires_text: '21 小时后失效',
+              expires_at_label: '2026/12/09 12:15',
+              created_at: '12-08 12:15',
+              view_count: 11,
+              last_viewed: '1 小时前',
+              turn_count: 8,
+            },
+            {
+              share_id: 'sh_7dR1vY5nQ8xE2wA6',
+              url: 'https://agent.nanzi.ai/share/sh_7dR1vY5nQ8xE2wA6',
+              title: CONVERSATION.title,
+              access_mode: 'secret',
+              secret: 'k7m3p9x2',
+              watermark_enabled: true,
+              status: 'expired',
+              expires_text: '12-07 18:00 已失效',
+              expires_at_label: '2026/12/07 18:00',
+              created_at: '12-07 17:00',
+              view_count: 5,
+              last_viewed: '昨天',
+              turn_count: 5,
+            },
+            {
+              share_id: 'sh_3fT6uP9mL2cV8hN4',
+              url: 'https://agent.nanzi.ai/share/sh_3fT6uP9mL2cV8hN4',
+              title: CONVERSATION.title,
+              access_mode: 'public',
+              secret: null,
+              watermark_enabled: true,
+              status: 'revoked',
+              expires_text: '12-07 15:22 已作废',
+              expires_at_label: '12-07 15:22',
+              created_at: '12-07 15:10',
+              view_count: 0,
+              last_viewed: null,
+              turn_count: 4,
+            },
+          ],
+          single: [
+            {
+              share_id: 'sh_9kQ2mN7xP4vL8rT1',
+              url: 'https://agent.nanzi.ai/share/sh_9kQ2mN7xP4vL8rT1',
+              title: CONVERSATION.title,
+              access_mode: 'secret',
+              secret: '2ece8abe',
+              watermark_enabled: true,
+              status: 'active',
+              expires_text: '6 天 23 小时后失效',
+              expires_at_label: '2026/12/15 14:40',
+              created_at: '12-08 14:40',
+              view_count: 2,
+              last_viewed: '12 分钟前',
+              turn_count: 13,
+            },
+          ],
+          empty: [],
+          expired_only: [
+            {
+              share_id: 'sh_7dR1vY5nQ8xE2wA6',
+              url: 'https://agent.nanzi.ai/share/sh_7dR1vY5nQ8xE2wA6',
+              title: CONVERSATION.title,
+              access_mode: 'secret',
+              secret: 'k7m3p9x2',
+              watermark_enabled: true,
+              status: 'expired',
+              expires_text: '12-07 18:00 已失效',
+              expires_at_label: '2026/12/07 18:00',
+              created_at: '12-07 17:00',
+              view_count: 5,
+              last_viewed: '昨天',
+              turn_count: 6,
+            },
+            {
+              share_id: 'sh_3fT6uP9mL2cV8hN4',
+              url: 'https://agent.nanzi.ai/share/sh_3fT6uP9mL2cV8hN4',
+              title: CONVERSATION.title,
+              access_mode: 'public',
+              secret: null,
+              watermark_enabled: true,
+              status: 'revoked',
+              expires_text: '12-07 15:22 已作废',
+              expires_at_label: '12-07 15:22',
+              created_at: '12-07 15:10',
+              view_count: 1,
+              last_viewed: '昨天',
+              turn_count: 4,
+            },
+          ],
+        };
+        return JSON.parse(JSON.stringify(base[key] || []));
+      }
+
+      const SCHEME_META = {
+        A: {
+          pill: '方案 A · 推荐',
+          rec: true,
+          desc: '智能视图切换：已有生效分享时先展示列表（直接复制 / 扫码 / 作废，并标注快照是否最新），点「+ 新建分享」切入表单；首次分享直接进表单，零多余步骤。',
+          tradeoff: '弹窗保持 500px 轻量感 · 适配嵌入页与窄屏',
+        },
+        B: {
+          pill: '方案 B · 双 Tab',
+          rec: false,
+          desc: '顶部固定「已有分享 (N) / 新建分享」双页签：默认按有无生效记录智能落位，用户可随时来回对照已有配置与新建表单。',
+          tradeoff: '路径一眼看懂 · 头部略多一层导航',
+        },
+        C: {
+          pill: '方案 C · 左右双栏',
+          rec: false,
+          desc: '有历史分享时自动展宽为 820px 左右双栏：左栏管理/复制当前会话分享，右栏直接新建分享，零切换；无历史时退化为标准单栏。',
+          tradeoff: '高频多对象分享效率最高 · 弹窗占用面积较大',
+        },
+      };
+
+      const state = {
+        scheme: 'A',
+        scenario: 'multi',
+        modalOpen: true,
+        shares: cloneScenario('multi'),
+        // A/B 当前视图：'list' | 'create' | 'result'
+        view: 'list',
+        // C 右栏是否处于创建结果态
+        splitResult: null,
+        // 卡片交互态
+        qrOpenId: '',
+        confirmRevokeId: '',
+        showInactive: false,
+        copiedKey: '',
+        // 表单态
+        form: {
+          accessMode: 'secret',
+          secret: genSecret(),
+          expiryMode: 'preset',
+          preset: '7d',
+          customValue: '',
+          customUnit: 'day',
+          watermark: true,
+          error: '',
+        },
+        createdItem: null,
+      };
+
+      function activeShares() {
+        return state.shares.filter((s) => s.status === 'active');
+      }
+      function inactiveShares() {
+        return state.shares.filter((s) => s.status !== 'active');
+      }
+
+      function computeDefaultView() {
+        const actives = activeShares();
+        if (state.scheme === 'A') {
+          return actives.length > 0 ? 'list' : 'create';
+        }
+        if (state.scheme === 'B') {
+          return actives.length > 0 ? 'list' : 'create';
+        }
+        return 'split';
+      }
+
+      function resetForm() {
+        state.form = {
+          accessMode: 'secret',
+          secret: genSecret(),
+          expiryMode: 'preset',
+          preset: '7d',
+          customValue: '',
+          customUnit: 'day',
+          watermark: true,
+          error: '',
+        };
+      }
+
+      function openDialog() {
+        state.modalOpen = true;
+        state.qrOpenId = '';
+        state.confirmRevokeId = '';
+        state.showInactive = false;
+        state.createdItem = null;
+        state.splitResult = null;
+        resetForm();
+        state.view = computeDefaultView();
+        render();
+      }
+
+      function closeDialog() {
+        state.modalOpen = false;
+        render();
+      }
+
+      // 伪 QR SVG（基于 share_id 哈希生成确定性矩阵，完全自包含无外链）
+      function renderQrSvg(seed, size = 72) {
+        let h = 2166136261;
+        for (let i = 0; i < seed.length; i++) {
+          h ^= seed.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        const n = 21;
+        let rects = '';
+        const isFinder = (r, c) =>
+          (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+        const finderBit = (r, c) => {
+          const lr = r >= n - 7 ? r - (n - 7) : r;
+          const lc = c >= n - 7 ? c - (n - 7) : c;
+          if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return 1;
+          if (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4) return 1;
+          return 0;
+        };
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            let on = 0;
+            if (isFinder(r, c)) {
+              on = finderBit(r, c);
+            } else {
+              h = Math.imul(h ^ (r * 31 + c * 17), 2654435761) >>> 0;
+              on = (h >>> 29) & 1;
+            }
+            if (on) rects += `<rect x="${c}" y="${r}" width="1" height="1" fill="#0f172a"/>`;
+          }
+        }
+        return `<svg width="${size}" height="${size}" viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges">${rects}</svg>`;
+      }
+
+      function computeExpiryInfo() {
+        const f = state.form;
+        const now = new Date(2026, 11, 8, 15, 6); // 2026-12-08 15:06
+        if (f.expiryMode === 'permanent') {
+          return { hint: '永久有效（随时可手动作废）', short: '永久有效', label: '永久' };
+        }
+        let addMs = 7 * 86400 * 1000;
+        let desc = '7 天后失效';
+        if (f.expiryMode === 'preset') {
+          const map = {
+            '1h': [3600 * 1000, '1 小时后失效'],
+            '24h': [24 * 3600 * 1000, '24 小时后失效'],
+            '7d': [7 * 86400 * 1000, '7 天后失效'],
+            '30d': [30 * 86400 * 1000, '30 天后失效'],
+          };
+          [addMs, desc] = map[f.preset] || map['7d'];
+        } else {
+          const v = Number(f.customValue);
+          if (!(v > 0)) return { invalid: true, hint: '请填写自定义有效期', short: '', label: '' };
+          if (f.customUnit === 'hour') {
+            addMs = v * 3600 * 1000;
+            desc = `${v} 小时后失效`;
+          } else {
+            addMs = v * 86400 * 1000;
+            desc = `${v} 天后失效`;
+          }
+        }
+        const target = new Date(now.getTime() + addMs);
+        const pad = (n) => String(n).padStart(2, '0');
+        const fmt = `${target.getFullYear()}/${pad(target.getMonth() + 1)}/${pad(target.getDate())} ${pad(target.getHours())}:${pad(target.getMinutes())}`;
+        return {
+          invalid: false,
+          hint: `${desc}（${fmt}）`,
+          short: desc,
+          label: fmt,
+        };
+      }
+
+      function buildCopyText(item) {
+        const lines = [
+          '快来看我分享的会话',
+          `主题：${item.title || '未命名会话'}`,
+          `链接：${item.url}`,
+        ];
+        if (item.secret) lines.push(`密码：${item.secret}`);
+        return lines.join('\n');
+      }
+
+      let toastTimer = null;
+      function showToast(msg, preview = '') {
+        const stack = document.getElementById('toastStack');
+        stack.innerHTML = '';
+        const el = document.createElement('div');
+        el.className = 'toast';
+        el.innerHTML = `<div>${escapeHtml(msg)}</div>${preview ? `<div class="toast-pre">${escapeHtml(preview)}</div>` : ''}`;
+        stack.appendChild(el);
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          stack.innerHTML = '';
+        }, preview ? 3200 : 1900);
+      }
+
+      function copyText(text, key, toastTitle, showPreview = false) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+        state.copiedKey = key;
+        showToast(toastTitle, showPreview ? text : '');
+        render();
+        setTimeout(() => {
+          if (state.copiedKey === key) {
+            state.copiedKey = '';
+            render();
+          }
+        }, 1600);
+      }
+
+      function escapeHtml(s) {
+        return String(s ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      // ================= 渲染分享卡片 =================
+      function renderShareCard(item, idx, isCompact = false) {
+        const isActive = item.status === 'active';
+        const isFresh = item.turn_count >= CONVERSATION.turnCount;
+        const behind = Math.max(0, CONVERSATION.turnCount - item.turn_count);
+        const qrOpen = state.qrOpenId === item.share_id;
+        const confirming = state.confirmRevokeId === item.share_id;
+        const statusBadge =
+          item.status === 'active'
+            ? '<span class="badge badge-active">生效中</span>'
+            : item.status === 'expired'
+            ? '<span class="badge badge-expired">已过期</span>'
+            : '<span class="badge badge-revoked">已作废</span>';
+
+        const freshnessBadge = isActive
+          ? isFresh
+            ? `<span class="badge badge-fresh" title="该快照包含当前全部 ${CONVERSATION.turnCount} 轮问答">含最新 ${item.turn_count} 轮</span>`
+            : `<span class="badge badge-stale" title="此链接创建于第 ${item.turn_count} 轮，之后又新增了 ${behind} 轮问答">仅前 ${item.turn_count} 轮 · 落后 ${behind} 轮</span>`
+          : `<span class="badge badge-mode">快照 ${item.turn_count} 轮</span>`;
+
+        const cardCls = [
+          'share-card',
+          isActive && idx === 0 && isFresh ? 'is-latest' : '',
+          !isActive ? 'is-inactive' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const copiedAll = state.copiedKey === `all:${item.share_id}`;
+        const copiedUrl = state.copiedKey === `url:${item.share_id}`;
+        const copiedPwd = state.copiedKey === `pwd:${item.share_id}`;
+
+        return `
+          <div class="${cardCls}">
+            <div class="sc-top">
+              <div class="sc-badges">
+                ${statusBadge}
+                <span class="badge badge-mode">${item.access_mode === 'secret' ? '🔑 密钥访问' : '🌐 公开链接'}</span>
+                ${freshnessBadge}
+                ${item.watermark_enabled ? '<span class="badge badge-wm">水印</span>' : ''}
+              </div>
+              <span style="font-size:10.5px;color:#94a3b8;">${escapeHtml(item.created_at)} 创建</span>
+            </div>
+
+            <div class="sc-meta">
+              <span>${escapeHtml(item.expires_text)}</span>
+              <span>·</span>
+              <span>已打开 <b>${item.view_count}</b> 次${item.last_viewed ? `（最近 ${escapeHtml(item.last_viewed)}）` : ''}</span>
+            </div>
+
+            ${
+              isActive
+                ? `
+              <div class="sc-cred-row">
+                <span class="sc-url" title="${escapeHtml(item.url)}">${escapeHtml(item.url)}</span>
+                ${
+                  item.secret
+                    ? `<button class="sc-pwd-chip" data-act="copy-pwd" data-id="${item.share_id}" title="点击复制访问密码">
+                        <span class="sc-pwd-label">密码</span>
+                        <span>${copiedPwd ? '已复制 ✓' : escapeHtml(item.secret)}</span>
+                      </button>`
+                    : ''
+                }
+              </div>
+            `
+                : ''
+            }
+
+            ${
+              confirming
+                ? `
+              <div class="revoke-confirm">
+                <span>作废后该链接立即失效，无法恢复</span>
+                <span style="display:flex;gap:6px;">
+                  <button class="btn btn-outline btn-xs" data-act="cancel-revoke">取消</button>
+                  <button class="btn btn-soft-danger btn-xs" data-act="confirm-revoke" data-id="${item.share_id}">确认作废</button>
+                </span>
+              </div>
+            `
+                : isActive
+                ? `
+              <div class="sc-actions">
+                <button class="btn btn-soft-primary btn-xs" data-act="copy-all" data-id="${item.share_id}">
+                  ${copiedAll ? '✓ 已复制分享信息' : '复制分享信息'}
+                </button>
+                <button class="btn btn-outline btn-xs" data-act="copy-url" data-id="${item.share_id}">
+                  ${copiedUrl ? '✓ 已复制' : '仅链接'}
+                </button>
+                <button class="btn btn-outline btn-xs" data-act="toggle-qr" data-id="${item.share_id}">
+                  ${qrOpen ? '收起码' : '二维码'}
+                </button>
+                <div class="sc-actions-right">
+                  ${
+                    !isCompact
+                      ? `<button class="btn btn-ghost btn-xs" data-act="preview" data-id="${item.share_id}" title="新窗口打开预览">打开</button>`
+                      : ''
+                  }
+                  <button class="btn btn-soft-danger btn-xs" data-act="ask-revoke" data-id="${item.share_id}">作废</button>
+                </div>
+              </div>
+            `
+                : ''
+            }
+
+            ${
+              qrOpen && isActive
+                ? `
+              <div class="qr-drawer">
+                <div class="qr-box">${renderQrSvg(item.share_id, 72)}</div>
+                <div class="qr-info">
+                  <strong>扫码打开该会话快照</strong>
+                  <div>${item.secret ? `手机扫码后需输入密码 <code style="font-family:var(--font-mono);font-weight:700;color:#0f172a;">${escapeHtml(item.secret)}</code>` : '公开链接，手机扫码即可直接阅读'}</div>
+                  <div style="margin-top:4px;color:#94a3b8;">注：二维码仅编码链接本身，不含密码</div>
+                </div>
+              </div>
+            `
+                : ''
+            }
+          </div>
+        `;
+      }
+
+      // ================= 渲染已有分享列表主体 =================
+      function renderListBody(isCompact = false) {
+        const actives = activeShares();
+        const inactives = inactiveShares();
+        const hasStaleOnly = actives.length > 0 && actives.every((s) => s.turn_count < CONVERSATION.turnCount);
+        const hasAnyStale = actives.some((s) => s.turn_count < CONVERSATION.turnCount);
+
+        let html = '';
+
+        if (actives.length > 0) {
+          html += `
+            <div class="list-intro-bar">
+              <div class="list-intro-text">
+                <span class="dot-live"></span>
+                <span>当前会话已有 <b>${actives.length}</b> 条生效中的分享，可直接复制复用</span>
+              </div>
+            </div>
+            <div class="share-list">
+              ${actives.map((item, i) => renderShareCard(item, i, isCompact)).join('')}
+            </div>
+          `;
+          if (hasStaleOnly) {
+            html += `
+              <div class="stale-callout">
+                <span>💡</span>
+                <span>当前生效的分享均未包含最新对话（当前共 <b>${CONVERSATION.turnCount}</b> 轮），如需分享完整内容请新建一条快照。</span>
+              </div>
+            `;
+          } else if (hasAnyStale) {
+            html += `
+              <div class="stale-callout">
+                <span>💡</span>
+                <span>会话分享为<strong>冻结快照</strong>：标注「落后」的旧链接不含之后新增的问答，可按需复用或新建。</span>
+              </div>
+            `;
+          }
+        } else {
+          html += `
+            <div class="empty-box">
+              <div class="empty-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M10 13a4.5 4.5 0 006.4 0l2.2-2.2a4.5 4.5 0 00-6.4-6.4L10.9 5.7"/>
+                  <path d="M14 11a4.5 4.5 0 00-6.4 0l-2.2 2.2a4.5 4.5 0 006.4 6.4l1.3-1.3"/>
+                </svg>
+              </div>
+              <p class="empty-title">${inactives.length > 0 ? '当前没有生效中的分享' : '该会话还没有分享记录'}</p>
+              <p class="empty-desc">
+                ${inactives.length > 0 ? '之前的分享已过期或作废，你可以创建一条新的分享链接。' : '创建分享后，可随时回到这里复制链接、密码或作废。'}
+              </p>
+              ${
+                state.scheme !== 'C'
+                  ? `<button class="btn btn-primary btn-sm" style="margin-top:12px;" data-act="go-create">+ 新建分享</button>`
+                  : ''
+              }
+            </div>
+          `;
+        }
+
+        if (inactives.length > 0) {
+          const open = state.showInactive || actives.length === 0;
+          html += `
+            <button class="inactive-toggle" data-act="toggle-inactive">
+              <span>已过期 / 已作废的历史分享（${inactives.length}）</span>
+              <span>${open ? '收起 ▴' : '展开 ▾'}</span>
+            </button>
+          `;
+          if (open) {
+            html += `<div class="inactive-list">${inactives.map((it, i) => renderShareCard(it, i + 10, isCompact)).join('')}</div>`;
+          }
+        }
+
+        return html;
+      }
+
+      // ================= 渲染新建分享表单 =================
+      function renderFormBody(showHistoryHint = false) {
+        const f = state.form;
+        const actives = activeShares();
+        const inactives = inactiveShares();
+        const presets = [
+          { v: '1h', l: '1 小时' },
+          { v: '24h', l: '24 小时' },
+          { v: '7d', l: '7 天' },
+          { v: '30d', l: '30 天' },
+          { v: 'permanent', l: '永久' },
+        ];
+
+        const isPresetActive = (v) => {
+          if (v === 'permanent') return f.expiryMode === 'permanent';
+          return f.expiryMode === 'preset' && f.preset === v;
+        };
+
+        let noticeHtml = '';
+        if (showHistoryHint && actives.length === 0 && inactives.length > 0) {
+          noticeHtml = `
+            <div class="history-notice">
+              <span>该会话曾有 <b>${inactives.length}</b> 条分享（均已失效）</span>
+              <button data-act="go-list">查看历史记录 &gt;</button>
+            </div>
+          `;
+        }
+
+        return `
+          ${noticeHtml}
+          <div class="field-label">访问方式</div>
+          <div class="access-grid">
+            <button class="access-card ${f.accessMode === 'public' ? 'active' : ''}" data-act="set-access" data-val="public">
+              <span class="access-title">
+                <span class="radio-dot">${f.accessMode === 'public' ? '<span class="radio-dot-inner"></span>' : ''}</span>
+                公开链接
+              </span>
+              <span class="access-desc">拿到链接的人都能直接查看</span>
+            </button>
+            <button class="access-card ${f.accessMode === 'secret' ? 'active' : ''}" data-act="set-access" data-val="secret">
+              <span class="access-title">
+                <span class="radio-dot">${f.accessMode === 'secret' ? '<span class="radio-dot-inner"></span>' : ''}</span>
+                密钥访问
+              </span>
+              <span class="access-desc">需要输入访问密码才能查看</span>
+            </button>
+          </div>
+
+          ${
+            f.accessMode === 'secret'
+              ? `
+            <div class="field-label mt-12">
+              访问密码 <span class="sub">可自动生成，也可以自己改</span>
+            </div>
+            <div class="pwd-row">
+              <input class="pwd-input" id="secretInput" maxlength="32" value="${escapeHtml(f.secret)}" />
+              <button class="btn btn-outline btn-sm" data-act="regen-secret">换一个</button>
+            </div>
+          `
+              : ''
+          }
+
+          <div class="field-label mt-12">有效期</div>
+          <div class="preset-row">
+            ${presets
+              .map(
+                (p) =>
+                  `<button type="button" class="preset-btn ${isPresetActive(p.v) ? 'active' : ''}" data-act="set-preset" data-val="${p.v}">${p.l}</button>`
+              )
+              .join('')}
+          </div>
+          <div class="custom-expiry-row">
+            <input class="num-input" id="customValInput" type="number" min="1" placeholder="自定义" value="${escapeHtml(f.customValue)}" />
+            <select class="unit-select" id="customUnitSelect">
+              <option value="hour" ${f.customUnit === 'hour' ? 'selected' : ''}>小时</option>
+              <option value="day" ${f.customUnit === 'day' ? 'selected' : ''}>天</option>
+            </select>
+          </div>
+
+          <div class="switch-box">
+            <div>
+              <div class="switch-title">页面水印</div>
+              <p class="switch-desc">在分享页平铺查看时间与分享人账号，防止截屏外泄</p>
+            </div>
+            <button type="button" class="switch-track ${f.watermark ? 'on' : ''}" data-act="toggle-wm" aria-label="页面水印开关">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+
+          <div class="warn-box">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-top:2px;flex-shrink:0;">
+              <circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/>
+            </svg>
+            <span>只包含已完成的 <b>${CONVERSATION.turnCount}</b> 轮问答；思考过程、工具调用与生成的文件不会随分享带出。</span>
+          </div>
+
+          ${
+            actives.length > 0 && state.scheme !== 'C'
+              ? `<p style="margin:8px 0 0;font-size:11px;color:#6b7280;">当前已有 ${actives.length} 条生效中的分享，本次会创建一条新的独立快照链接，互不影响。</p>`
+              : ''
+          }
+          ${f.error ? `<p style="margin:8px 0 0;font-size:11.5px;color:#dc2626;font-weight:600;">${escapeHtml(f.error)}</p>` : ''}
+        `;
+      }
+
+      // ================= 渲染创建成功结果态 =================
+      function renderResultBody(item, compact = false) {
+        const copiedAll = state.copiedKey === `res-all:${item.share_id}`;
+        const copiedUrl = state.copiedKey === `res-url:${item.share_id}`;
+        const copiedPwd = state.copiedKey === `res-pwd:${item.share_id}`;
+        return `
+          <div class="result-wrap" style="${compact ? 'padding:14px 4px 4px;' : ''}">
+            <div class="result-icon">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+                <path d="M4.5 12.5l5 5 10-11"/>
+              </svg>
+            </div>
+            <h3 class="result-title">新分享已创建</h3>
+            <p class="result-sub">点「复制分享信息」一次带走主题、链接${item.secret ? '和密码' : ''}，已同步加入本会话分享列表</p>
+
+            <div class="result-qr">
+              <div class="result-qr-box">${renderQrSvg(item.share_id, 110)}</div>
+              <span style="font-size:10.5px;color:#94a3b8;">${item.secret ? '手机扫码打开后仍需输入密码' : '手机扫码即可打开'}</span>
+            </div>
+
+            <div class="result-row">
+              <span class="result-row-k">链接</span>
+              <span class="result-row-v">${escapeHtml(item.url)}</span>
+              <button class="btn btn-soft-primary btn-xs" data-act="res-copy-url" data-id="${item.share_id}">
+                ${copiedUrl ? '已复制' : '复制'}
+              </button>
+            </div>
+            ${
+              item.secret
+                ? `
+              <div class="result-row">
+                <span class="result-row-k">密码</span>
+                <span class="result-row-v mono">${escapeHtml(item.secret)}</span>
+                <button class="btn btn-soft-primary btn-xs" data-act="res-copy-pwd" data-id="${item.share_id}">
+                  ${copiedPwd ? '已复制' : '复制'}
+                </button>
+              </div>
+            `
+                : ''
+            }
+          </div>
+          ${
+            compact
+              ? `
+            <div style="margin-top:14px;display:flex;gap:8px;">
+              <button class="btn btn-primary" style="flex:1;" data-act="res-copy-all" data-id="${item.share_id}">
+                ${copiedAll ? '已复制，可直接粘贴' : '复制分享信息'}
+              </button>
+              <button class="btn btn-outline" data-act="split-new-again">继续新建</button>
+            </div>
+          `
+              : ''
+          }
+        `;
+      }
+
+      // ================= 主渲染 =================
+      function render() {
+        // 同步顶栏激活状态
+        document.querySelectorAll('#schemeSeg .seg-btn').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.scheme === state.scheme);
+        });
+        document.querySelectorAll('#scenarioSeg .seg-btn').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.scenario === state.scenario);
+        });
+
+        // 方案说明条
+        const meta = SCHEME_META[state.scheme];
+        document.getElementById('schemeBanner').innerHTML = `
+          <div class="scheme-banner-left">
+            <span class="scheme-pill ${meta.rec ? 'rec' : ''}">${meta.pill}</span>
+            <span class="scheme-desc">${meta.desc}</span>
+          </div>
+          <span class="scheme-tradeoff">${meta.tradeoff}</span>
+        `;
+
+        const backdrop = document.getElementById('modalBackdrop');
+        backdrop.classList.toggle('hidden', !state.modalOpen);
+        if (!state.modalOpen) return;
+
+        const root = document.getElementById('dialogRoot');
+        const actives = activeShares();
+        const totalHistory = state.shares.length;
+        const expiryInfo = computeExpiryInfo();
+
+        // 方案 C：有历史分享时宽屏双栏；完全无分享记录（0条）时自动收窄为标准单栏
+        const isWideSplit = state.scheme === 'C' && totalHistory > 0;
+        root.classList.toggle('wide', isWideSplit);
+
+        if (state.scheme === 'A') {
+          if (state.view === 'result' && state.createdItem) {
+            const item = state.createdItem;
+            const copiedAll = state.copiedKey === `res-all:${item.share_id}`;
+            root.innerHTML = `
+              <div class="dlg-body">${renderResultBody(item)}</div>
+              <div class="dlg-footer">
+                <button class="btn btn-outline btn-sm" data-act="go-list">全部记录 (${totalHistory})</button>
+                <div class="dlg-footer-actions">
+                  <button class="btn btn-ghost btn-sm" data-act="close">完成</button>
+                  <button class="btn btn-primary btn-sm" data-act="res-copy-all" data-id="${item.share_id}">
+                    ${copiedAll ? '已复制，可直接粘贴' : '复制分享信息'}
+                  </button>
+                </div>
+              </div>
+            `;
+          } else if (state.view === 'list') {
+            root.innerHTML = `
+              <div class="dlg-header bordered">
+                <div style="min-width:0;">
+                  <div class="dlg-title-row">
+                    <h3 class="dlg-title">分享会话</h3>
+                    ${actives.length > 0 ? `<span class="badge badge-active">${actives.length} 条生效中</span>` : ''}
+                  </div>
+                  <div class="dlg-subtitle">
+                    <span class="dlg-conv-name">${escapeHtml(CONVERSATION.title)}</span>
+                    <span>·</span>
+                    <span>当前共 ${CONVERSATION.turnCount} 轮问答</span>
+                  </div>
+                </div>
+                <button class="dlg-close" data-act="close" aria-label="关闭">✕</button>
+              </div>
+              <div class="dlg-body">${renderListBody(false)}</div>
+              <div class="dlg-footer">
+                <span class="dlg-footer-hint">支持为不同对象创建多条独立链接</span>
+                <div class="dlg-footer-actions">
+                  <button class="btn btn-ghost btn-sm" data-act="close">关闭</button>
+                  <button class="btn btn-primary btn-sm" data-act="go-create">+ 新建分享</button>
+                </div>
+              </div>
+            `;
+          } else {
+            // create view
+            root.innerHTML = `
+              <div class="dlg-header">
+                <div style="min-width:0;">
+                  ${
+                    totalHistory > 0
+                      ? `<button class="back-btn" data-act="go-list">← 返回已有分享 (${actives.length > 0 ? `${actives.length} 生效` : `${totalHistory} 历史`})</button>`
+                      : ''
+                  }
+                  <h3 class="dlg-title">${totalHistory > 0 ? '新建会话分享' : '分享会话'}</h3>
+                  <div class="dlg-subtitle">
+                    <span class="dlg-conv-name">${escapeHtml(CONVERSATION.title)}</span>
+                    <span>·</span>
+                    <span>当前共 ${CONVERSATION.turnCount} 轮问答</span>
+                  </div>
+                </div>
+                <button class="dlg-close" data-act="close" aria-label="关闭">✕</button>
+              </div>
+              <div class="dlg-body">${renderFormBody(true)}</div>
+              <div class="dlg-footer">
+                <span class="dlg-footer-hint">${escapeHtml(expiryInfo.hint)}</span>
+                <div class="dlg-footer-actions">
+                  <button class="btn btn-ghost btn-sm" data-act="${totalHistory > 0 ? 'go-list' : 'close'}">${totalHistory > 0 ? '返回' : '取消'}</button>
+                  <button class="btn btn-primary btn-sm" data-act="submit" ${expiryInfo.invalid ? 'disabled' : ''}>创建分享</button>
+                </div>
+              </div>
+            `;
+          }
+        } else if (state.scheme === 'B') {
+          const tabHeader = `
+            <div class="dlg-header" style="padding-bottom:10px;">
+              <div style="min-width:0;">
+                <h3 class="dlg-title">分享会话</h3>
+                <div class="dlg-subtitle">
+                  <span class="dlg-conv-name">${escapeHtml(CONVERSATION.title)}</span>
+                  <span>·</span>
+                  <span>当前共 ${CONVERSATION.turnCount} 轮问答</span>
+                </div>
+              </div>
+              <button class="dlg-close" data-act="close" aria-label="关闭">✕</button>
+            </div>
+            <div class="tab-bar-wrap">
+              <div class="tab-seg">
+                <button class="tab-seg-btn ${state.view === 'list' ? 'active' : ''}" data-act="go-list">
+                  <span>已有分享</span>
+                  <span class="tab-count">${actives.length}${inactiveShares().length > 0 && actives.length === 0 ? ` / ${totalHistory} 历史` : ''}</span>
+                </button>
+                <button class="tab-seg-btn ${state.view === 'create' || state.view === 'result' ? 'active' : ''}" data-act="go-create">
+                  <span>+ 新建分享</span>
+                </button>
+              </div>
+            </div>
+          `;
+
+          if (state.view === 'result' && state.createdItem) {
+            const item = state.createdItem;
+            const copiedAll = state.copiedKey === `res-all:${item.share_id}`;
+            root.innerHTML = `
+              ${tabHeader}
+              <div class="dlg-body">${renderResultBody(item, false)}</div>
+              <div class="dlg-footer">
+                <button class="btn btn-outline btn-sm" data-act="go-list">去列表查看 (${actives.length})</button>
+                <div class="dlg-footer-actions">
+                  <button class="btn btn-ghost btn-sm" data-act="close">完成</button>
+                  <button class="btn btn-primary btn-sm" data-act="res-copy-all" data-id="${item.share_id}">
+                    ${copiedAll ? '已复制，可直接粘贴' : '复制分享信息'}
+                  </button>
+                </div>
+              </div>
+            `;
+          } else if (state.view === 'list') {
+            root.innerHTML = `
+              ${tabHeader}
+              <div class="dlg-body">${renderListBody(false)}</div>
+              <div class="dlg-footer">
+                <span class="dlg-footer-hint">可直接复用旧链接，或切到右侧新建</span>
+                <div class="dlg-footer-actions">
+                  <button class="btn btn-ghost btn-sm" data-act="close">关闭</button>
+                  <button class="btn btn-primary btn-sm" data-act="go-create">+ 新建分享</button>
+                </div>
+              </div>
+            `;
+          } else {
+            root.innerHTML = `
+              ${tabHeader}
+              <div class="dlg-body">${renderFormBody(false)}</div>
+              <div class="dlg-footer">
+                <span class="dlg-footer-hint">${escapeHtml(expiryInfo.hint)}</span>
+                <div class="dlg-footer-actions">
+                  <button class="btn btn-ghost btn-sm" data-act="close">取消</button>
+                  <button class="btn btn-primary btn-sm" data-act="submit" ${expiryInfo.invalid ? 'disabled' : ''}>创建分享</button>
+                </div>
+              </div>
+            `;
+          }
+        } else {
+          // 方案 C：左右双栏（无记录时退化为标准单栏）
+          if (!isWideSplit) {
+            if (state.splitResult) {
+              const item = state.splitResult;
+              const copiedAll = state.copiedKey === `res-all:${item.share_id}`;
+              root.innerHTML = `
+                <div class="dlg-body">${renderResultBody(item)}</div>
+                <div class="dlg-footer">
+                  <button class="btn btn-outline btn-sm" data-act="split-clear-res">进入双栏管理</button>
+                  <div class="dlg-footer-actions">
+                    <button class="btn btn-ghost btn-sm" data-act="close">完成</button>
+                    <button class="btn btn-primary btn-sm" data-act="res-copy-all" data-id="${item.share_id}">
+                      ${copiedAll ? '已复制，可直接粘贴' : '复制分享信息'}
+                    </button>
+                  </div>
+                </div>
+              `;
+            } else {
+              root.innerHTML = `
+                <div class="dlg-header">
+                  <div style="min-width:0;">
+                    <h3 class="dlg-title">分享会话</h3>
+                    <div class="dlg-subtitle">
+                      <span class="dlg-conv-name">${escapeHtml(CONVERSATION.title)}</span>
+                      <span>·</span>
+                      <span>首次分享（创建后将展示双栏管理）</span>
+                    </div>
+                  </div>
+                  <button class="dlg-close" data-act="close" aria-label="关闭">✕</button>
+                </div>
+                <div class="dlg-body">${renderFormBody(false)}</div>
+                <div class="dlg-footer">
+                  <span class="dlg-footer-hint">${escapeHtml(expiryInfo.hint)}</span>
+                  <div class="dlg-footer-actions">
+                    <button class="btn btn-ghost btn-sm" data-act="close">取消</button>
+                    <button class="btn btn-primary btn-sm" data-act="submit" ${expiryInfo.invalid ? 'disabled' : ''}>创建分享</button>
+                  </div>
+                </div>
+              `;
+            }
+          } else {
+            root.innerHTML = `
+              <div class="dlg-header bordered">
+                <div style="min-width:0;">
+                  <div class="dlg-title-row">
+                    <h3 class="dlg-title">分享会话</h3>
+                    <span class="badge badge-active">${actives.length} 条生效中</span>
+                  </div>
+                  <div class="dlg-subtitle">
+                    <span class="dlg-conv-name">${escapeHtml(CONVERSATION.title)}</span>
+                    <span>·</span>
+                    <span>左侧直接复用已有链接，右侧可随时新建一条独立快照</span>
+                  </div>
+                </div>
+                <button class="dlg-close" data-act="close" aria-label="关闭">✕</button>
+              </div>
+              <div class="split-grid">
+                <div class="split-col split-col-left">
+                  <div class="split-col-head">
+                    <span>已有分享 (${totalHistory})</span>
+                    <span style="font-size:11px;font-weight:500;color:#64748b;">当前共 ${CONVERSATION.turnCount} 轮</span>
+                  </div>
+                  <div class="split-col-body">${renderListBody(true)}</div>
+                </div>
+                <div class="split-col">
+                  <div class="split-col-head">
+                    <span>${state.splitResult ? '创建成功' : '新建一条分享'}</span>
+                    ${state.splitResult ? '<button class="btn btn-ghost btn-xs" data-act="split-new-again">再建一条</button>' : ''}
+                  </div>
+                  <div class="split-col-body">
+                    ${state.splitResult ? renderResultBody(state.splitResult, true) : renderFormBody(false)}
+                  </div>
+                  ${
+                    !state.splitResult
+                      ? `
+                    <div class="dlg-footer" style="padding:10px 18px;">
+                      <span class="dlg-footer-hint">${escapeHtml(expiryInfo.hint)}</span>
+                      <div class="dlg-footer-actions">
+                        <button class="btn btn-primary btn-sm" data-act="submit" ${expiryInfo.invalid ? 'disabled' : ''}>创建分享</button>
+                      </div>
+                    </div>
+                  `
+                      : ''
+                  }
+                </div>
+              </div>
+            `;
+          }
+        }
+
+        bindDynamicInputs();
+      }
+
+      function bindDynamicInputs() {
+        const secretInput = document.getElementById('secretInput');
+        if (secretInput) {
+          secretInput.addEventListener('input', (e) => {
+            state.form.secret = e.target.value;
+            state.form.error = '';
+          });
+        }
+        const customVal = document.getElementById('customValInput');
+        if (customVal) {
+          customVal.addEventListener('focus', () => {
+            if (state.form.expiryMode !== 'custom') {
+              state.form.expiryMode = 'custom';
+              render();
+              setTimeout(() => {
+                const el = document.getElementById('customValInput');
+                if (el) el.focus();
+              }, 0);
+            }
+          });
+          customVal.addEventListener('input', (e) => {
+            state.form.expiryMode = 'custom';
+            state.form.customValue = e.target.value;
+            // 仅刷新底部提示和按钮 disabled，避免输入失焦
+            const info = computeExpiryInfo();
+            document.querySelectorAll('.dlg-footer-hint').forEach((el) => {
+              el.textContent = info.hint;
+            });
+            document.querySelectorAll('[data-act="submit"]').forEach((btn) => {
+              btn.disabled = Boolean(info.invalid);
+            });
+          });
+        }
+        const customUnit = document.getElementById('customUnitSelect');
+        if (customUnit) {
+          customUnit.addEventListener('change', (e) => {
+            state.form.expiryMode = 'custom';
+            state.form.customUnit = e.target.value;
+            render();
+          });
+        }
+      }
+
+      function handleSubmit() {
+        const f = state.form;
+        if (f.accessMode === 'secret' && f.secret.trim().length < 6) {
+          f.error = '访问密码至少 6 位';
+          render();
+          return;
+        }
+        const info = computeExpiryInfo();
+        if (info.invalid) {
+          f.error = '请填写自定义有效期';
+          render();
+          return;
+        }
+        const id = 'sh_' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 8);
+        const newItem = {
+          share_id: id,
+          url: `https://agent.nanzi.ai/share/${id}`,
+          title: CONVERSATION.title,
+          access_mode: f.accessMode,
+          secret: f.accessMode === 'secret' ? f.secret.trim() : null,
+          watermark_enabled: f.watermark,
+          status: 'active',
+          expires_text: info.short,
+          expires_at_label: info.label,
+          created_at: '12-08 15:06',
+          view_count: 0,
+          last_viewed: null,
+          turn_count: CONVERSATION.turnCount,
+        };
+        state.shares.unshift(newItem);
+        state.qrOpenId = '';
+        state.confirmRevokeId = '';
+
+        if (state.scheme === 'C') {
+          state.splitResult = newItem;
+        } else {
+          state.createdItem = newItem;
+          state.view = 'result';
+        }
+        showToast('新分享已创建，并同步到当前会话分享列表');
+        render();
+      }
+
+      // 事件委托
+      document.getElementById('dialogRoot').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-act]');
+        if (!btn) return;
+        const act = btn.dataset.act;
+        const id = btn.dataset.id;
+        const val = btn.dataset.val;
+        const item = id ? state.shares.find((s) => s.share_id === id) : null;
+
+        switch (act) {
+          case 'close':
+            closeDialog();
+            break;
+          case 'go-create':
+            state.createdItem = null;
+            resetForm();
+            state.view = 'create';
+            render();
+            break;
+          case 'go-list':
+            state.createdItem = null;
+            state.view = 'list';
+            render();
+            break;
+          case 'set-access':
+            state.form.accessMode = val;
+            state.form.error = '';
+            render();
+            break;
+          case 'regen-secret':
+            state.form.secret = genSecret();
+            state.form.error = '';
+            render();
+            break;
+          case 'set-preset':
+            if (val === 'permanent') {
+              state.form.expiryMode = 'permanent';
+            } else {
+              state.form.expiryMode = 'preset';
+              state.form.preset = val;
+            }
+            render();
+            break;
+          case 'toggle-wm':
+            state.form.watermark = !state.form.watermark;
+            render();
+            break;
+          case 'submit':
+            handleSubmit();
+            break;
+          case 'copy-all':
+            if (item) copyText(buildCopyText(item), `all:${item.share_id}`, '已复制完整分享信息（可直接粘贴发送）', true);
+            break;
+          case 'copy-url':
+            if (item) copyText(item.url, `url:${item.share_id}`, '已复制分享链接');
+            break;
+          case 'copy-pwd':
+            if (item && item.secret) copyText(item.secret, `pwd:${item.share_id}`, `已复制访问密码：${item.secret}`);
+            break;
+          case 'res-copy-all':
+            if (item) copyText(buildCopyText(item), `res-all:${item.share_id}`, '已复制完整分享信息（可直接粘贴发送）', true);
+            break;
+          case 'res-copy-url':
+            if (item) copyText(item.url, `res-url:${item.share_id}`, '已复制分享链接');
+            break;
+          case 'res-copy-pwd':
+            if (item && item.secret) copyText(item.secret, `res-pwd:${item.share_id}`, `已复制访问密码：${item.secret}`);
+            break;
+          case 'toggle-qr':
+            state.qrOpenId = state.qrOpenId === id ? '' : id;
+            render();
+            break;
+          case 'preview':
+            if (item) showToast(`模拟新窗口打开预览：${item.url}`);
+            break;
+          case 'ask-revoke':
+            state.confirmRevokeId = id;
+            render();
+            break;
+          case 'cancel-revoke':
+            state.confirmRevokeId = '';
+            render();
+            break;
+          case 'confirm-revoke':
+            if (item) {
+              item.status = 'revoked';
+              item.expires_text = '刚刚已作废';
+              state.confirmRevokeId = '';
+              if (state.qrOpenId === id) state.qrOpenId = '';
+              showToast('该分享链接已作废，访客将无法继续打开');
+              render();
+            }
+            break;
+          case 'toggle-inactive':
+            state.showInactive = !state.showInactive;
+            render();
+            break;
+          case 'split-new-again':
+          case 'split-clear-res':
+            state.splitResult = null;
+            resetForm();
+            render();
+            break;
+        }
+      });
+
+      // 点击遮罩关闭
+      document.getElementById('modalBackdrop').addEventListener('click', (e) => {
+        if (e.target.id === 'modalBackdrop') closeDialog();
+      });
+
+      // 顶栏方案切换
+      document.getElementById('schemeSeg').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-scheme]');
+        if (!btn) return;
+        state.scheme = btn.dataset.scheme;
+        openDialog();
+      });
+
+      // 顶栏场景切换
+      document.getElementById('scenarioSeg').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-scenario]');
+        if (!btn) return;
+        state.scenario = btn.dataset.scenario;
+        state.shares = cloneScenario(state.scenario);
+        openDialog();
+      });
+
+      document.getElementById('reopenBtn').addEventListener('click', openDialog);
+      document.getElementById('sidebarShareBtn').addEventListener('click', openDialog);
+
+      const comparePanel = document.getElementById('comparePanel');
+      document.getElementById('compareBtn').addEventListener('click', () => {
+        comparePanel.classList.toggle('open');
+      });
+      document.getElementById('closeCompareBtn').addEventListener('click', () => {
+        comparePanel.classList.remove('open');
+      });
+
+      // 初始化
+      openDialog();
+    })();
+  </script>
+</body>
+</html>

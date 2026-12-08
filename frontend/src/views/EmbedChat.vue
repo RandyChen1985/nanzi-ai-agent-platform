@@ -47,6 +47,7 @@
       :auth-headers="embedAuthHeaders"
       @close="showShareDialog = false"
       @created="handleShareCreated"
+      @revoked="handleShareRevoked"
       @toast="showToast"
     />
 
@@ -2940,6 +2941,10 @@ const openShareDialog = (item: any) => {
 const handleShareCreated = (_created: any) => {
   showToast("分享链接已创建", "success");
   // 侧栏若正停在「我分享的」，立刻重拉列表，避免新链接要手动刷新才出现
+  historySidebarRef.value?.reloadShares?.();
+};
+const handleShareRevoked = (_shareId: string) => {
+  // 弹窗内作废已有分享后，同步刷新侧栏「我分享的」列表状态
   historySidebarRef.value?.reloadShares?.();
 };
 import MessageRenderer from "@/components/MessageRenderer.vue";

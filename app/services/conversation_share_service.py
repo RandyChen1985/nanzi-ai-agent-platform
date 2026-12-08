@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.core.config import settings
 from app.models.conversation_share import ConversationShare
@@ -534,14 +535,19 @@ async def list_shares(
     page: int,
     page_size: int,
     status: Optional[str] = None,
+    conversation_id: Optional[str] = None,
 ) -> Tuple[List[ConversationShare], int]:
-    """「我分享的」列表：按创建时间倒序，状态过滤下推到 SQL，确保 ``total`` 与分页一致。"""
+    """「我分享的」列表：按创建时间倒序，状态与会话过滤下推到 SQL，确保 ``total`` 与分页一致。"""
     page = max(1, int(page))
     page_size = min(max(1, int(page_size)), 100)
     conditions = [
         ConversationShare.owner_user_id == user_id,
         ConversationShare.conversation_id.isnot(None),
     ]
+    conv_id = str(conversation_id or "").strip()
+    if conv_id:
+        # 命中 idx_ai_conversation_shares_conversation，仍叠加 owner_user_id 防越权读取他人分享
+        conditions.append(ConversationShare.conversation_id == conv_id)
     wanted = str(status or "").strip().lower()
     now = datetime.now()
     if wanted == "revoked":
@@ -563,6 +569,8 @@ async def list_shares(
         (
             await db.execute(
                 select(ConversationShare)
+                # 列表页不返回冻结正文：跳过 LONGTEXT content_json，避免单会话多条分享时拖回数十 MB 无用负载
+                .options(defer(ConversationShare.content_json))
                 .where(*conditions)
                 .order_by(ConversationShare.created_at.desc(), ConversationShare.id.desc())
                 .offset((page - 1) * page_size)
