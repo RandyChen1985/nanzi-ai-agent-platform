@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>会话分享 · 双栏骨架屏与懒加载过渡</title>
+<meta name="prototype-kind" content="交互原型" />
+<style>
+  :root{
+    --bg:#f6f7fb; --side:#fbfcfe; --paper:#ffffff;
+    --ink:#111827; --ink-2:#374151; --ink-3:#6b7280; --ink-4:#9ca3af;
+    --line:#e5e7eb; --line-soft:#eef0f5;
+    --primary:#1677ff; --primary-soft:rgba(22,119,255,.08);
+    --sk-base:#e9edf3; --sk-shine:#f5f7fb; --sk-soft:#f1f4f9;
+    --sk-blue:#dbeafe; --sk-blue-shine:#eff6ff;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:#e2e8f0;color:var(--ink);font-size:13px;line-height:1.55;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;
+    display:flex;flex-direction:column;overflow:hidden;
+  }
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-variant-numeric:tabular-nums}
+  button{font:inherit}
+
+  /* ============ 顶部评审控制条 ============ */
+  .proto-bar{
+    flex:0 0 auto;z-index:80;display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+    padding:8px 14px;background:#0f172a;color:#e2e8f0;border-bottom:1px solid #1e293b;
+  }
+  .proto-brand{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;color:#f8fafc}
+  .proto-brand em{font-style:normal;color:#7dd3fc}
+  .seg{display:inline-flex;gap:3px;background:rgba(255,255,255,.08);padding:2px;border-radius:8px;border:1px solid rgba(255,255,255,.1)}
+  .seg button{
+    border:0;background:transparent;color:#cbd5e1;font-size:11.5px;font-weight:600;
+    padding:4px 10px;border-radius:6px;cursor:pointer;transition:.15s;white-space:nowrap;
+  }
+  .seg button:hover{color:#fff}
+  .seg button.on{background:#f8fafc;color:#0f172a}
+  .btn-play{
+    border:1px solid rgba(56,189,248,.45);background:rgba(56,189,248,.16);color:#e0f2fe;
+    font-size:11.5px;font-weight:700;padding:4px 11px;border-radius:7px;cursor:pointer;
+    display:inline-flex;align-items:center;gap:5px;transition:.15s;
+  }
+  .btn-play:hover{background:rgba(56,189,248,.28);color:#fff}
+  .btn-play:disabled{opacity:.5;cursor:wait}
+  .proto-sel{
+    height:26px;border-radius:7px;border:1px solid rgba(255,255,255,.18);background:#1e293b;
+    color:#e2e8f0;font-size:11.5px;padding:0 8px;outline:none;cursor:pointer;
+  }
+  .stage-banner{
+    flex:0 0 auto;background:#fff;border-bottom:1px solid var(--line);
+    padding:7px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:12px;color:var(--ink-2);
+  }
+  .stage-tag{
+    padding:2px 9px;border-radius:999px;background:var(--primary-soft);color:var(--primary);
+    font-size:11px;font-weight:700;
+  }
+  .stage-stat{margin-left:auto;font-size:11.5px;color:var(--ink-3)}
+  .stage-stat b{color:var(--ink)}
+
+  /* ============ 视口外框（支持桌面全宽 / 390px 手机预览） ============ */
+  .viewport-host{
+    flex:1;min-height:0;display:flex;justify-content:center;align-items:stretch;
+    padding:0;overflow:hidden;background:#cbd5e1;
+  }
+  .viewport-host.mobile-mode{padding:16px 0}
+  .viewport-frame{
+    width:100%;height:100%;background:var(--stage-bg,#f6f7fb);position:relative;overflow:hidden;
+    transition:width .24s ease,border-radius .24s ease,box-shadow .24s ease,background-color .2s ease;
+  }
+  .viewport-host.mobile-mode .viewport-frame{
+    width:390px;max-width:calc(100vw - 24px);border-radius:26px;
+    border:6px solid #1e293b;box-shadow:0 24px 60px rgba(15,23,42,.32);
+  }
+
+  /* 主题色板联动（展示骨架屏与真实内容无缝衔接） */
+  .viewport-frame[data-theme="default"]{
+    --stage-bg:#f6f7fb; --head-bg:rgba(246,247,251,.92); --paper-bg:transparent; --paper-border:transparent; --paper-pad:0;
+  }
+  .viewport-frame[data-theme="editorial"]{
+    --stage-bg:#f7f4ee; --head-bg:rgba(247,244,238,.92); --paper-bg:#fbf9f4; --paper-border:#e6dfd3; --paper-pad:26px 32px;
+    --sk-base:#e7e0d3; --sk-shine:#f4efe5; --sk-soft:#efe9dd;
+  }
+  .viewport-frame[data-theme="warm"]{
+    --stage-bg:#efe8da; --head-bg:rgba(239,232,218,.92); --paper-bg:#f7f2e8; --paper-border:#e3d8c3; --paper-pad:24px 28px;
+    --sk-base:#e2d6c1; --sk-shine:#f2eadb; --sk-soft:#ece2cf;
+  }
+  .viewport-frame[data-theme="tech"]{
+    --stage-bg:#e8eef5; --head-bg:rgba(232,238,245,.92); --paper-bg:#f8fafc; --paper-border:#cbd5e1; --paper-pad:22px 26px;
+    --sk-base:#dde5ef; --sk-shine:#eff4fa; --sk-soft:#e8eef5;
+  }
+
+  /* ============ 骨架微光动画 ============ */
+  @keyframes shimmer{
+    0%{background-position:200% 0}
+    100%{background-position:-200% 0}
+  }
+  @keyframes topBarSlide{
+    0%{transform:translateX(-100%)}
+    100%{transform:translateX(260%)}
+  }
+  .sk{
+    background:linear-gradient(110deg,var(--sk-base) 25%,var(--sk-shine) 42%,var(--sk-base) 60%);
+    background-size:240% 100%;
+    animation:shimmer 1.6s ease-in-out infinite;
+    border-radius:6px;
+  }
+  .sk-soft{
+    background:linear-gradient(110deg,var(--sk-soft) 25%,#ffffff 42%,var(--sk-soft) 60%);
+    background-size:240% 100%;
+    animation:shimmer 1.6s ease-in-out infinite;
+    border-radius:6px;
+  }
+  .sk-blue{
+    background:linear-gradient(110deg,var(--sk-blue) 25%,var(--sk-blue-shine) 42%,var(--sk-blue) 60%);
+    background-size:240% 100%;
+    animation:shimmer 1.6s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce){
+    .sk,.sk-soft,.sk-blue{animation:none}
+    .top-loading-bar::after{animation:none}
+  }
+
+  /* 顶部流动加载细条 */
+  .top-loading-bar{
+    position:absolute;left:0;right:0;top:0;height:2.5px;z-index:40;overflow:hidden;
+    background:rgba(22,119,255,.12);
+  }
+  .top-loading-bar::after{
+    content:"";display:block;width:42%;height:100%;border-radius:999px;
+    background:linear-gradient(90deg,transparent,#1677ff,#60a5fa,transparent);
+    animation:topBarSlide 1.35s ease-in-out infinite;
+  }
+
+  /* ============ 旧版简易骨架（对比用） ============ */
+  .legacy-loading{
+    max-width:860px;margin:0 auto;padding:40px 16px;display:flex;flex-direction:column;gap:12px;
+  }
+  .legacy-card{background:#fff;border-radius:16px}
+
+  /* ============ 真实双栏布局骨架 & 内容共用完全相同的尺寸骨架 ============ */
+  .doc-layout{
+    display:grid;grid-template-columns:236px minmax(0,1fr);height:100%;max-width:1200px;margin:0 auto;
+  }
+  .viewport-host.mobile-mode .doc-layout{grid-template-columns:minmax(0,1fr)}
+  .toc-side{
+    height:100%;overflow-y:auto;background:var(--side);border-right:1px solid rgba(229,231,235,.75);
+    padding:16px 12px;
+  }
+  .viewport-host.mobile-mode .toc-side{display:none}
+  .toc-overview{
+    border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px 11px;
+  }
+  .ov-row{display:flex;align-items:center;justify-content:space-between;gap:8px;height:18px;font-size:10.5px;color:var(--ink-3)}
+  .ov-row dd{margin:0;font-weight:700;color:var(--ink-2)}
+  .toc-head{display:flex;align-items:center;justify-content:space-between;margin-top:14px;padding:0 4px 8px}
+  .toc-head-title{font-size:10px;font-weight:800;letter-spacing:.08em;color:var(--ink-4)}
+  .toc-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+  .toc-item{
+    display:flex;align-items:center;gap:8px;padding:7px 8px;border-left:2px solid transparent;border-radius:8px;
+    font-size:11.5px;color:var(--ink-3);
+  }
+  .toc-item.is-active{border-left-color:var(--primary);background:var(--primary-soft);color:#0958d9;font-weight:600}
+
+  .doc-col{min-width:0;height:100%;overflow-y:auto;background:var(--stage-bg,#f6f7fb);transition:background-color .2s}
+  .share-head{
+    position:sticky;top:0;z-index:20;border-bottom:1px solid rgba(229,231,235,.75);
+    background:var(--head-bg,rgba(246,247,251,.92));backdrop-filter:blur(8px);
+  }
+  .share-head-inner{
+    max-width:820px;margin:0 auto;padding:12px 20px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+  }
+  .brand-row{display:flex;align-items:center;gap:7px;font-size:12px}
+  .brand-logo{
+    width:18px;height:18px;border-radius:5px;background:linear-gradient(135deg,#2563eb,#4f46e5);
+    color:#fff;font-size:10px;font-weight:800;display:grid;place-items:center;
+  }
+  .readonly-pill{padding:1px 7px;border-radius:999px;background:rgba(22,119,255,.1);color:var(--primary);font-size:10.5px;font-weight:700}
+  .hd-title{margin:6px 0 0;font-size:17px;font-weight:800;line-height:1.35;color:var(--ink)}
+  .hd-chips{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
+  .chip{padding:2px 9px;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--ink-3);font-size:11px;font-weight:600}
+  .hd-acts{display:flex;align-items:center;gap:6px;flex:0 0 auto;padding-top:1px}
+  .hd-btn{
+    height:26px;padding:0 9px;border:1px solid var(--line);border-radius:7px;background:#fff;
+    color:var(--ink-2);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;
+  }
+  .hd-ico{width:26px;padding:0;justify-content:center}
+  .viewport-host.mobile-mode .hide-mobile{display:none!important}
+
+  .share-main{max-width:820px;margin:0 auto;padding:16px 20px 28px}
+  .paper-wrap{
+    background:var(--paper-bg,transparent);
+    border:1px solid var(--paper-border,transparent);
+    border-radius:12px;padding:var(--paper-pad,0);
+    transition:all .2s ease;
+  }
+  .viewport-host.mobile-mode .paper-wrap{background:transparent!important;border-color:transparent!important;padding:0!important}
+
+  .turn{margin-bottom:20px}
+  .turn-mark{display:flex;align-items:center;gap:6px;margin:0 2px 6px;height:14px;font-size:10px;color:var(--ink-4)}
+  .msg-row{display:flex;gap:10px;width:100%}
+  .msg-row + .msg-row{margin-top:9px}
+  .msg-row-user{justify-content:flex-end}
+  .avatar{width:24px;height:24px;border-radius:50%;flex:0 0 24px;margin-top:4px;display:grid;place-items:center;font-size:10px;font-weight:800}
+  .avatar-u{background:linear-gradient(135deg,#60a5fa,#3b82f6);color:#fff;font-size:11px}
+  .avatar-ai{background:rgba(22,119,255,.1);color:#0958d9}
+
+  .bubble-user{
+    max-width:85%;padding:10px 14px;border-radius:16px 16px 6px 16px;background:#1677ff;color:#fff;
+    font-size:13.5px;line-height:1.65;
+  }
+  .bubble-ai{
+    flex:1;min-width:0;max-width:calc(100% - 34px);padding:14px 16px;
+    border:1px solid #eef0f5;border-radius:16px 16px 16px 6px;background:#fff;
+    box-shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.06);
+  }
+  .md p{margin:0 0 10px;font-size:13.5px;line-height:1.75;color:#1f2937}
+  .md h3{margin:12px 0 6px;font-size:14px;font-weight:700;color:#111827}
+  .md table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}
+  .md th,.md td{border:1px solid #e5e7eb;padding:7px 10px;text-align:left}
+  .md th{background:#f8fafc;font-weight:700}
+  .md ul{margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.7;color:#374151}
+
+  /* AI 气泡内部懒加载骨架 */
+  .ai-inline-sk{display:flex;flex-direction:column;gap:10px;padding:2px 0}
+  .ai-sk-tbl{
+    border:1px solid var(--line-soft);border-radius:8px;overflow:hidden;margin-top:4px;
+  }
+  .ai-sk-tbl-row{
+    display:grid;grid-template-columns:110px 1fr;gap:12px;padding:8px 11px;border-bottom:1px solid var(--line-soft);
+  }
+  .ai-sk-tbl-row:last-child{border-bottom:0}
+  .ai-sk-tbl-row.head{background:#f8fafc}
+  .ai-sk-hint{
+    display:inline-flex;align-items:center;gap:6px;margin-top:2px;font-size:11px;color:var(--ink-4);
+  }
+  .pulse-dot{
+    width:6px;height:6px;border-radius:50%;background:#60a5fa;
+    animation:pulseDot 1.2s ease-in-out infinite;
+  }
+  @keyframes pulseDot{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1.1)}}
+
+  .fade-in{animation:fadeIn .22s ease-out}
+  @keyframes fadeIn{from{opacity:.4;transform:translateY(2px)}to{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+
+<div class="proto-bar">
+  <div class="proto-brand">✨ 交互原型 <em>会话分享页 · 双栏骨架屏与懒加载过渡</em></div>
+
+  <div class="seg" id="phaseSeg" role="group" aria-label="加载阶段切换">
+    <button type="button" data-phase="new-loading" class="on">1. 新版双栏骨架</button>
+    <button type="button" data-phase="rendering">2. 正文懒加载态</button>
+    <button type="button" data-phase="ready">3. 加载完成</button>
+    <button type="button" data-phase="legacy-loading">对比：旧版简易骨架</button>
+  </div>
+
+  <button type="button" class="btn-play" id="btnReplay">▶ 模拟完整打开过程</button>
+
+  <div class="seg" id="deviceSeg" role="group" aria-label="视口切换">
+    <button type="button" data-dev="desktop" class="on">桌面双栏</button>
+    <button type="button" data-dev="mobile">手机 390px</button>
+  </div>
+
+  <select id="themeSel" class="proto-sel" title="预览不同排版底色下的骨架融合效果">
+    <option value="default">底色：默认清雅</option>
+    <option value="editorial">底色：公文纪要（暖米）</option>
+    <option value="warm">底色：暖纸护眼</option>
+    <option value="tech">底色：极客终端</option>
+  </select>
+</div>
+
+<div class="stage-banner">
+  <span class="stage-tag" id="bannerTag">阶段 1 · 首屏双栏骨架屏</span>
+  <span id="bannerDesc">1:1 对齐真实布局（左 236px 概览+目录占位，右吸顶头+右蓝左白气泡+表格骨架），加载完原地显影零跳动。</span>
+  <span class="stage-stat" id="bannerStat">推荐点右上角 <b>「▶ 模拟完整打开过程」</b> 体验连贯过渡</span>
+</div>
+
+<div class="viewport-host" id="viewportHost">
+  <div class="viewport-frame" id="viewportFrame" data-theme="default"></div>
+</div>
+
+<script>
+const frame = document.getElementById('viewportFrame');
+const host = document.getElementById('viewportHost');
+const btnReplay = document.getElementById('btnReplay');
+
+let currentPhase = 'new-loading';
+let playTimers = [];
+
+const INFO = {
+  'new-loading': {
+    tag: '阶段 1 · 新版双栏骨架屏',
+    desc: '1:1 对齐真实双栏结构（左 236px 概览卡 + 问题导航骨架；右吸顶头 + 靠右蓝气泡 + 靠左 AI 卡片行文与表格骨架），并贴合本地排版底色，切入正文零跳动。'
+  },
+  'rendering': {
+    tag: '阶段 2 · 正文渲染内核懒加载态',
+    desc: '接口已返回，左侧目录、顶栏和蓝色提问气泡已秒出；AI 气泡内为 defineAsyncComponent 补上柔和脉冲骨架（解决原版白框短暂空白闪烁问题）。'
+  },
+  'ready': {
+    tag: '阶段 3 · 加载完成',
+    desc: '全部内容就位，对比阶段 1 → 2 → 3，元素位置几乎原地显影，无明显布局跳动。'
+  },
+  'legacy-loading': {
+    tag: '现状对比 · 旧版简易骨架',
+    desc: '当前线上版本：单列 3 根灰条 + 2 个无内容纯白方块，既无左侧目录占位也无气泡左右层次，切到真实双栏页面时整体跳动明显。'
+  }
+};
+
+function legacyLoadingHtml(){
+  return `
+    <div class="legacy-loading">
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="sk" style="width:16px;height:16px;border-radius:5px"></div>
+        <div class="sk" style="width:112px;height:12px"></div>
+      </div>
+      <div class="sk" style="width:40%;height:24px;border-radius:8px"></div>
+      <div class="sk" style="width:25%;height:12px"></div>
+      <div class="legacy-card sk-soft" style="margin-top:12px;height:96px"></div>
+      <div class="legacy-card sk-soft" style="height:160px"></div>
+      <p style="margin:6px 0 0;text-align:center;font-size:11.5px;color:#9ca3af">正在加载分享内容…</p>
+    </div>
+  `;
+}
+
+function newLoadingHtml(){
+  return `
+    <div class="top-loading-bar" aria-hidden="true"></div>
+    <div class="doc-layout" role="status" aria-label="正在加载分享内容">
+      <aside class="toc-side">
+        <div class="toc-overview">
+          <div style="display:flex;flex-direction:column;gap:7px">
+            <div class="ov-row"><span class="sk" style="width:36px;height:10px"></span><span class="sk" style="width:48px;height:10px"></span></div>
+            <div class="ov-row"><span class="sk" style="width:36px;height:10px"></span><span class="sk" style="width:88px;height:10px"></span></div>
+            <div class="ov-row"><span class="sk" style="width:28px;height:10px"></span><span class="sk" style="width:62px;height:10px"></span></div>
+            <div class="ov-row"><span class="sk" style="width:44px;height:10px"></span><span class="sk" style="width:94px;height:10px"></span></div>
+            <div class="ov-row"><span class="sk" style="width:36px;height:10px"></span><span class="sk" style="width:54px;height:10px"></span></div>
+          </div>
+        </div>
+        <div class="toc-head">
+          <span class="sk" style="width:48px;height:10px"></span>
+          <span style="display:flex;gap:4px">
+            <span class="sk" style="width:22px;height:22px;border-radius:6px"></span>
+            <span class="sk" style="width:22px;height:22px;border-radius:6px"></span>
+          </span>
+        </div>
+        <div class="toc-list">
+          <div class="toc-item is-active" style="background:rgba(22,119,255,.06);border-left-color:rgba(22,119,255,.45)">
+            <span class="sk-blue" style="width:12px;height:12px;border-radius:3px;flex:none"></span>
+            <span class="sk-blue" style="width:76%;height:11px;border-radius:4px"></span>
+          </div>
+          <div class="toc-item"><span class="sk" style="width:12px;height:12px;border-radius:3px;flex:none"></span><span class="sk" style="width:66%;height:11px"></span></div>
+          <div class="toc-item"><span class="sk" style="width:12px;height:12px;border-radius:3px;flex:none"></span><span class="sk" style="width:88%;height:11px"></span></div>
+          <div class="toc-item"><span class="sk" style="width:12px;height:12px;border-radius:3px;flex:none"></span><span class="sk" style="width:72%;height:11px"></span></div>
+          <div class="toc-item"><span class="sk" style="width:12px;height:12px;border-radius:3px;flex:none"></span><span class="sk" style="width:82%;height:11px"></span></div>
+          <div class="toc-item"><span class="sk" style="width:12px;height:12px;border-radius:3px;flex:none"></span><span class="sk" style="width:54%;height:11px"></span></div>
+        </div>
+      </aside>
+
+      <div class="doc-col">
+        <header class="share-head">
+          <div class="share-head-inner">
+            <div style="flex:1;min-width:0">
+              <div class="brand-row">
+                <span class="sk" style="width:18px;height:18px;border-radius:5px"></span>
+                <span class="sk" style="width:110px;height:12px"></span>
+                <span class="sk-blue" style="width:52px;height:16px;border-radius:999px"></span>
+                <span class="sk" style="width:76px;height:11px"></span>
+              </div>
+              <div class="sk" style="width:44%;max-width:280px;height:22px;margin-top:9px;border-radius:7px"></div>
+              <div class="hd-chips">
+                <span class="sk" style="width:66px;height:21px;border-radius:999px"></span>
+                <span class="sk" style="width:144px;height:21px;border-radius:999px"></span>
+                <span class="sk" style="width:74px;height:21px;border-radius:999px"></span>
+              </div>
+            </div>
+            <div class="hd-acts">
+              <span class="sk hide-mobile" style="width:108px;height:26px;border-radius:7px"></span>
+              <span class="sk hide-mobile" style="width:60px;height:26px;border-radius:7px"></span>
+              <span class="sk" style="width:24px;height:24px;border-radius:7px"></span>
+            </div>
+          </div>
+        </header>
+
+        <main class="share-main">
+          <div class="paper-wrap">
+            <!-- 第 1 轮骨架 -->
+            <article class="turn">
+              <div class="turn-mark"><span class="sk" style="width:12px;height:10px"></span></div>
+              <div class="msg-row msg-row-user">
+                <div class="sk-blue" style="width:196px;max-width:74%;height:42px;border-radius:16px 16px 6px 16px"></div>
+                <div class="avatar sk-blue"></div>
+              </div>
+              <div class="msg-row">
+                <div class="avatar sk"></div>
+                <div class="bubble-ai">
+                  <div class="ai-inline-sk">
+                    <div class="sk" style="width:58%;height:13px"></div>
+                    <div class="sk" style="width:26%;height:14px;margin-top:4px"></div>
+                    <div class="ai-sk-tbl">
+                      <div class="ai-sk-tbl-row head"><span class="sk" style="width:48px;height:11px"></span><span class="sk" style="width:64px;height:11px"></span></div>
+                      <div class="ai-sk-tbl-row"><span class="sk" style="width:56px;height:11px"></span><span class="sk" style="width:78%;height:11px"></span></div>
+                      <div class="ai-sk-tbl-row"><span class="sk" style="width:68px;height:11px"></span><span class="sk" style="width:92%;height:11px"></span></div>
+                      <div class="ai-sk-tbl-row"><span class="sk" style="width:52px;height:11px"></span><span class="sk" style="width:84%;height:11px"></span></div>
+                    </div>
+                    <div class="sk" style="width:42%;height:13px;margin-top:4px"></div>
+                    <div class="sk" style="width:76%;height:11px"></div>
+                    <div class="sk" style="width:62%;height:11px"></div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <!-- 第 2 轮骨架 -->
+            <article class="turn" style="margin-bottom:0">
+              <div class="turn-mark"><span class="sk" style="width:12px;height:10px"></span></div>
+              <div class="msg-row msg-row-user">
+                <div class="sk-blue" style="width:248px;max-width:78%;height:42px;border-radius:16px 16px 6px 16px"></div>
+                <div class="avatar sk-blue"></div>
+              </div>
+              <div class="msg-row">
+                <div class="avatar sk"></div>
+                <div class="bubble-ai">
+                  <div class="ai-inline-sk">
+                    <div class="sk" style="width:88%;height:12px"></div>
+                    <div class="sk" style="width:74%;height:12px"></div>
+                    <div class="sk" style="width:46%;height:12px"></div>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </main>
+      </div>
+    </div>
+  `;
+}
+
+function realShellHtml(isRenderingAi){
+  const aiBody1 = isRenderingAi
+    ? `<div class="ai-inline-sk">
+         <div class="sk" style="width:64%;height:13px"></div>
+         <div class="sk" style="width:94%;height:12px"></div>
+         <div class="sk" style="width:86%;height:12px"></div>
+         <div class="sk" style="width:52%;height:12px"></div>
+         <div class="ai-sk-hint"><span class="pulse-dot"></span><span>正在加载正文渲染组件…</span></div>
+       </div>`
+    : `<div class="md fade-in">
+         <p>小红书首页已经打开，<strong>但热搜榜没能看到</strong>，原因如下：</p>
+         <h3>当前状态</h3>
+         <table>
+           <thead><tr><th style="width:110px">项目</th><th>情况</th></tr></thead>
+           <tbody>
+             <tr><td>页面</td><td>小红书「发现」页已正常加载</td></tr>
+             <tr><td>登录状态</td><td><strong>未登录</strong>（左侧栏显示「登录」按钮，搜索框提示「登录探索更多内容」）</td></tr>
+             <tr><td>热搜榜</td><td>未显示；小红书的热搜榜模块需要登录后才会渲染</td></tr>
+           </tbody>
+         </table>
+         <h3>目前能看到的首页推荐内容（非热搜榜，仅供参考）</h3>
+         <ul>
+           <li>张萌 马天宇 文吉儿 王子璇 后会友期 综艺</li>
+           <li>小糯米不抗拒刘恺威新女友？</li>
+         </ul>
+       </div>`;
+
+  const aiBody2 = isRenderingAi
+    ? `<div class="ai-inline-sk">
+         <div class="sk" style="width:84%;height:12px"></div>
+         <div class="sk" style="width:68%;height:12px"></div>
+       </div>`
+    : `<div class="md fade-in">
+         <p>已成功打开携程机票首页，默认出发地为 <strong>北京</strong>，共抓取到 12 条直飞航班，当日最低直飞票价为 <strong>¥240 起（KN5977）</strong>。</p>
+       </div>`;
+
+  return `
+    ${isRenderingAi ? '<div class="top-loading-bar" aria-hidden="true"></div>' : ''}
+    <div class="doc-layout">
+      <aside class="toc-side">
+        <div class="toc-overview">
+          <div class="ov-row"><span>分享人</span><dd>admin</dd></div>
+          <div class="ov-row"><span>智能体</span><dd>浏览器自动化助手</dd></div>
+          <div class="ov-row"><span>轮次</span><dd>6 轮 · 3 分钟</dd></div>
+          <div class="ov-row"><span>对话时间</span><dd class="mono">2026-12-07 20:26</dd></div>
+          <div class="ov-row"><span>有效期</span><dd>6 天后过期</dd></div>
+        </div>
+        <div class="toc-head">
+          <span class="toc-head-title">问题导航</span>
+        </div>
+        <ol class="toc-list">
+          <li class="toc-item is-active"><b>1</b><span>打开小红书，看看热搜</span></li>
+          <li class="toc-item"><b>2</b><span>打开携程，看看机票</span></li>
+          <li class="toc-item"><b>3</b><span>帮我查北京到上海明天的机票</span></li>
+          <li class="toc-item"><b>4</b><span>看看 KN5977 具体舱位和退改规则</span></li>
+          <li class="toc-item"><b>5</b><span>还有没有比 240 元更便宜的班次</span></li>
+          <li class="toc-item"><b>6</b><span>保存到 md 文档</span></li>
+        </ol>
+      </aside>
+
+      <div class="doc-col">
+        <header class="share-head">
+          <div class="share-head-inner">
+            <div style="flex:1;min-width:0">
+              <div class="brand-row">
+                <span class="brand-logo">N</span>
+                <b style="color:#111827">NanZi · 智能体平台</b>
+                <span class="readonly-pill">只读分享</span>
+                <span style="color:#d1d5db">·</span>
+                <span style="font-size:11px;color:#6b7280">由 admin 分享</span>
+              </div>
+              <h1 class="hd-title">打开小红书，看看热搜</h1>
+              <div class="hd-chips">
+                <span class="chip">6 轮问答</span>
+                <span class="chip mono">对话时间 2026-12-07 20:26</span>
+                <span class="chip">6 天后过期</span>
+              </div>
+            </div>
+            <div class="hd-acts">
+              <span class="hd-btn hide-mobile">✦ 排版 · 默认清雅 ▾</span>
+              <span class="hd-btn hide-mobile">导出 ▾</span>
+              <span class="hd-btn hd-ico">^</span>
+            </div>
+          </div>
+        </header>
+
+        <main class="share-main">
+          <div class="paper-wrap">
+            <article class="turn">
+              <div class="turn-mark"><b>1</b></div>
+              <div class="msg-row msg-row-user">
+                <div class="bubble-user">打开小红书，看看热搜</div>
+                <div class="avatar avatar-u">a</div>
+              </div>
+              <div class="msg-row">
+                <div class="avatar avatar-ai">AI</div>
+                <div class="bubble-ai">${aiBody1}</div>
+              </div>
+            </article>
+
+            <article class="turn" style="margin-bottom:0">
+              <div class="turn-mark"><b>2</b></div>
+              <div class="msg-row msg-row-user">
+                <div class="bubble-user">打开携程，看看北京到上海的机票</div>
+                <div class="avatar avatar-u">a</div>
+              </div>
+              <div class="msg-row">
+                <div class="avatar avatar-ai">AI</div>
+                <div class="bubble-ai">${aiBody2}</div>
+              </div>
+            </article>
+          </div>
+        </main>
+      </div>
+    </div>
+  `;
+}
+
+function render(){
+  const info = INFO[currentPhase];
+  document.getElementById('bannerTag').textContent = info.tag;
+  document.getElementById('bannerDesc').textContent = info.desc;
+  document.querySelectorAll('#phaseSeg button').forEach(b => b.classList.toggle('on', b.dataset.phase === currentPhase));
+
+  if (currentPhase === 'legacy-loading') frame.innerHTML = legacyLoadingHtml();
+  else if (currentPhase === 'new-loading') frame.innerHTML = newLoadingHtml();
+  else if (currentPhase === 'rendering') frame.innerHTML = realShellHtml(true);
+  else frame.innerHTML = realShellHtml(false);
+}
+
+function clearReplay(){
+  playTimers.forEach(t => clearTimeout(t));
+  playTimers = [];
+  btnReplay.disabled = false;
+  btnReplay.textContent = '▶ 模拟完整打开过程';
+}
+
+document.querySelectorAll('#phaseSeg button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    clearReplay();
+    currentPhase = btn.dataset.phase;
+    render();
+  });
+});
+
+btnReplay.addEventListener('click', () => {
+  clearReplay();
+  btnReplay.disabled = true;
+  btnReplay.textContent = '演播中…';
+  currentPhase = 'new-loading';
+  render();
+  playTimers.push(setTimeout(() => {
+    currentPhase = 'rendering';
+    render();
+  }, 1150));
+  playTimers.push(setTimeout(() => {
+    currentPhase = 'ready';
+    render();
+    clearReplay();
+  }, 1900));
+});
+
+document.querySelectorAll('#deviceSeg button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const isMob = btn.dataset.dev === 'mobile';
+    host.classList.toggle('mobile-mode', isMob);
+    document.querySelectorAll('#deviceSeg button').forEach(b => b.classList.toggle('on', b === btn));
+  });
+});
+
+document.getElementById('themeSel').addEventListener('change', (e) => {
+  frame.dataset.theme = e.target.value;
+});
+
+render();
+</script>
+</body>
+</html>
