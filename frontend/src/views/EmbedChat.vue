@@ -4965,6 +4965,13 @@ const browserRefreshSignal = ref(0);
 const webPreviewVisible = ref(false);
 const webPreviewUrl = ref<string | null>(null);
 let browserOpenGeneration = 0;
+let browserAttachSeq = 0;
+let attachingBrowserSession: {
+  id: number;
+  sessionId: string;
+  generation: number | undefined;
+  promise: Promise<boolean>;
+} | null = null;
 
 const hasValidAuthCredentials = (): boolean => {
   return Boolean(config.token || hasPermission.value || accountInfo.value || currentUser.value);
@@ -4976,40 +4983,74 @@ const attachBrowserSession = async (
   openingGeneration?: number,
 ): Promise<boolean> => {
   if (!sessionId) return false;
+  // 同会话幂等守卫：browser_open 提前推流 + 工具返回兜底推送会连续到达两次 browser_session，
+  // 已附着且面板可见时直接复用当前 WebSocket 连接，不再重申 viewer-token 造成闪断重连。
+  if (
+    browserSessionId.value === sessionId &&
+    browserViewerToken.value &&
+    browserPanelVisible.value
+  ) {
+    if (approvalMode === "guarded" || approvalMode === "autopilot") {
+      browserApprovalMode.value = approvalMode;
+    }
+    browserPinned.value = true;
+    return true;
+  }
+  if (
+    attachingBrowserSession &&
+    attachingBrowserSession.sessionId === sessionId &&
+    attachingBrowserSession.generation === openingGeneration
+  ) {
+    return attachingBrowserSession.promise;
+  }
   if (!hasValidAuthCredentials()) {
     showToast("浏览器需要有效的登录凭证", "warning");
     return false;
   }
-  try {
-    const tokenResponse = await axios.post(
-      `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}/viewer-token`,
-      {},
-      { headers: embedAuthHeaders() },
-    );
-    if (openingGeneration !== undefined && openingGeneration !== browserOpenGeneration) return false;
-    browserSessionId.value = sessionId;
-    browserViewerToken.value = tokenResponse.data.token;
-    browserApprovalMode.value = approvalMode === "guarded" ? "guarded" : "autopilot";
-    browserPinned.value = true;
-    browserPanelVisible.value = true;
-    void refreshBrowserIdle();
-    return true;
-  } catch (error: any) {
-    if (openingGeneration !== undefined && openingGeneration !== browserOpenGeneration) return false;
-    const detail = String(error?.response?.data?.detail || "");
-    // 只有后端显式标记"环境未就绪"（或详情里明确是 Playwright/Chromium 缺失）才展示安装引导：
-    // 普通 503（启动失败、人工接管冲突等）必须按真实原因提示，不能一律甩安装步骤
-    const isEnvironmentFailure =
-      String(error?.response?.headers?.['x-browser-error'] || '') === 'environment_not_ready' ||
-      /playwright|chromium|install-deps|运行环境未就绪/i.test(detail);
-    if (isEnvironmentFailure) {
-      browserEnvironmentError.value = detail || "服务端浏览器环境未就绪，请检查 Playwright/Chromium 安装状态";
+  const attachId = ++browserAttachSeq;
+  const runAttach = (async (): Promise<boolean> => {
+    try {
+      const tokenResponse = await axios.post(
+        `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}/viewer-token`,
+        {},
+        { headers: embedAuthHeaders() },
+      );
+      if (openingGeneration !== undefined && openingGeneration !== browserOpenGeneration) return false;
+      browserSessionId.value = sessionId;
+      browserViewerToken.value = tokenResponse.data.token;
+      browserApprovalMode.value = approvalMode === "guarded" ? "guarded" : "autopilot";
+      browserPinned.value = true;
       browserPanelVisible.value = true;
-    } else {
-      showToast(detail || "连接服务端浏览器失败", "error");
+      void refreshBrowserIdle();
+      return true;
+    } catch (error: any) {
+      if (openingGeneration !== undefined && openingGeneration !== browserOpenGeneration) return false;
+      const detail = String(error?.response?.data?.detail || "");
+      // 只有后端显式标记"环境未就绪"（或详情里明确是 Playwright/Chromium 缺失）才展示安装引导：
+      // 普通 503（启动失败、人工接管冲突等）必须按真实原因提示，不能一律甩安装步骤
+      const isEnvironmentFailure =
+        String(error?.response?.headers?.['x-browser-error'] || '') === 'environment_not_ready' ||
+        /playwright|chromium|install-deps|运行环境未就绪/i.test(detail);
+      if (isEnvironmentFailure) {
+        browserEnvironmentError.value = detail || "服务端浏览器环境未就绪，请检查 Playwright/Chromium 安装状态";
+        browserPanelVisible.value = true;
+      } else {
+        showToast(detail || "连接服务端浏览器失败", "error");
+      }
+      return false;
+    } finally {
+      if (attachingBrowserSession?.id === attachId) {
+        attachingBrowserSession = null;
+      }
     }
-    return false;
-  }
+  })();
+  attachingBrowserSession = {
+    id: attachId,
+    sessionId,
+    generation: openingGeneration,
+    promise: runAttach,
+  };
+  return runAttach;
 };
 
 // 409（AI 正在自动解算验证码）属于「几秒后自愈」的忙碌冲突：自动重开面板，不必让用户

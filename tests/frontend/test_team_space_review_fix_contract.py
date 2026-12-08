@@ -222,7 +222,9 @@ def test_team_move_target_is_restricted_to_same_space():
 def test_tree_children_failure_is_retryable_and_deduped():
     tree = _read(TREE)
 
-    toggle = tree.split("async function toggleSpace(space: TeamSpace) {", 1)[1].split("\n}\n", 1)[0]
+    toggle = tree.split(
+        "async function toggleSpace(space: TeamSpace, options: { byUser?: boolean } = {}) {", 1
+    )[1].split("\n}\n", 1)[0]
     assert "if (loadingSpaces[space.id]) return" in toggle, "加载中再点不该重复发请求"
     assert "failedSpaces[space.id] = true" in toggle
     assert "failedSpaces[space.id] = false" in toggle

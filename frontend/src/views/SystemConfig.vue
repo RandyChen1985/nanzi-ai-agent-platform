@@ -28,6 +28,7 @@ import { SYSTEM_CONFIG_TOUR_STEPS } from '../components/system/systemConfigTourS
 import { useSystemConfigTour } from '../composables/system/useSystemConfigTour'
 import InstanceNodesPanel from '../components/system/InstanceNodesPanel.vue'
 import SystemBroadcastPanel from '../components/system/SystemBroadcastPanel.vue'
+import EmailBroadcastPanel from '../components/system/EmailBroadcastPanel.vue'
 import LangfuseConfig from '../components/system/LangfuseConfig.vue'
 import RagFlowResourceSelector from '../components/RagFlowResourceSelector.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
@@ -84,8 +85,8 @@ const canSave = hasPermission('element:system:config_save')
 
 const activeTab = ref<'diagnostics' | 'configs' | 'models' | 'tools' | 'logs' | 'branding' | 'langfuse'>('configs')
 const diagSubTab = ref<'console' | 'redis'>('console')
-// 系统诊断内部的二级左栏：诊断（原有内容）/ 实例（多节点心跳）/ 站内信群发（仅 admin）
-const diagSection = ref<'diag' | 'instances' | 'broadcast'>('diag')
+// 系统运维内部的二级左栏：诊断（原有内容）/ 实例（多节点心跳）/ 站内信群发 / 邮件群发（仅 admin）
+const diagSection = ref<'diag' | 'instances' | 'broadcast' | 'email_broadcast'>('diag')
 // 站内信群发是广播动作，入口与后端接口都只对管理员开放
 const isAdmin = computed(() => userInfo.value?.role === 'admin')
 const instanceSummary = ref<{ online: number; total: number }>({ online: 0, total: 0 })
@@ -1851,6 +1852,53 @@ const handleGlobalKeydown = (e: KeyboardEvent) => {
 
 const toggleSecret = (key: string) => {
   showSecrets.value[key] = !showSecrets.value[key]
+}
+
+// --- 邮件群发的发送节奏（两个整数参数）---
+// 通用文本框会让人填出「300jlj」「2k」这类值：后端校验会拦下来，但报错在保存时
+// 才出现，且管理员看不出哪里不对。这两个键在界面上只收整数，范围与后端
+// config_service.validate_config_update 同口径（0-60000 毫秒 / 0-5 次）。
+//
+// 用显式表而不是 `key === interval ? ... : retries` 的三元：早先那个 else 兜底
+// 会把**任何**其他 key 都当成 retries（0-5），哪天有人把第三个键加进模板的
+// 分支里，毫秒参数就会被悄悄卡成 0-5。做成表之后，表里没有的 key 一律不按
+// 整数渲染（模板直接判 `broadcastNumberSpec(item.key)`）。
+interface BroadcastNumberSpec {
+  min: number
+  max: number
+  fallback: string
+  unit: string
+  hint: string
+}
+
+const BROADCAST_NUMBER_SPECS: Record<string, BroadcastNumberSpec> = {
+  email_broadcast_interval_ms: { min: 0, max: 60000, fallback: '300', unit: '毫秒', hint: '0 表示不等待' },
+  email_broadcast_max_retries: { min: 0, max: 5, fallback: '2', unit: '次', hint: '0 表示不重试' },
+}
+
+const broadcastNumberSpec = (key: string): BroadcastNumberSpec | null =>
+  BROADCAST_NUMBER_SPECS[key] ?? null
+
+const onBroadcastNumberInput = (item: { value: string }, event: Event) => {
+  const target = event.target as HTMLInputElement
+  const raw = target.value.replace(/\D/g, '')
+  item.value = raw
+  // 同时回写 target.value：只过滤数据层的话，输入框里会留着「300jlj」，
+  // 保存时提交的却是 300 —— 看到的和发出去的不是同一个值
+  target.value = raw
+}
+
+const onBroadcastNumberBlur = (item: { value: string }, key: string) => {
+  const spec = broadcastNumberSpec(key)
+  if (!spec) return
+  const parsed = parseInt(item.value, 10)
+  if (!item.value || !Number.isFinite(parsed)) {
+    // 空值**不写**默认值：那会把「点进输入框再点走」变成一次静默改配置
+    // （未保存离场会被算进「有未保存变更」）。还原成保存时的原值，没有原值才用默认值。
+    item.value = originalConfigs.value[key] ?? spec.fallback
+    return
+  }
+  item.value = String(Math.min(spec.max, Math.max(spec.min, parsed)))
 }
 
 // --- 邮件服务测试发送 ---
@@ -3851,6 +3899,8 @@ const configShortDescriptions: Record<string, string> = {
   email_smtp_port: 'SMTP 端口：SSL 常用 465，STARTTLS 常用 587，内网中继常用 25。',
   email_smtp_security: '加密方式：ssl（直连）/ starttls（先明文再升级）/ none（内网中继，不安全）。',
   email_smtp_user: 'SMTP 登录账号；免认证内网中继请留空（密码也要留空）。',
+  email_broadcast_interval_ms: '邮件群发每封信之间的间隔（毫秒）。服务商限速时调大，内网中继可调小或填 0。',
+  email_broadcast_max_retries: '邮件群发单封失败后的重试次数（0-5）。内网中继抖动多可调大，外部服务商建议 1-2。',
   // 知识库
   knowledge_base_enabled: '知识库总开关；关闭后管理、检索测试与智能体检索工具都不可用。',
   knowledge_ragflow_api_url: 'RAGFlow 服务地址；知识库问答检索始终用这一节的参数。',
@@ -4069,7 +4119,10 @@ const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
       'email_smtp_user',
       'email_smtp_password',
       'email_from_address',
-      'email_sender_name'
+      'email_sender_name',
+      // 群发节奏：只影响「系统运维 → 邮件群发」，但同属邮件服务，放一起才好找
+      'email_broadcast_interval_ms',
+      'email_broadcast_max_retries'
     ]
     list.sort((a, b) => {
       const idxA = order.indexOf(a.key)
@@ -4648,7 +4701,7 @@ onUnmounted(() => {
 <template>
   <div class="flex h-full min-h-0 flex-col gap-3 px-3 pt-2.5 sm:gap-6 sm:px-0 sm:pt-0">
     <div class="flex flex-shrink-0 flex-col gap-3">
-      <h1 class="hidden text-xl font-semibold text-gray-900 sm:block sm:text-2xl">系统配置与诊断</h1>
+      <h1 class="hidden text-xl font-semibold text-gray-900 sm:block sm:text-2xl">系统配置与运维</h1>
       <!-- Tabs：窄屏横向滚动，避免文字被挤成竖排；重播引导在滚动区之外，滚动时不会跟着滚走 -->
       <div class="-mx-1 flex items-center gap-2 px-1">
         <div class="min-w-0 flex-1 overflow-x-auto no-scrollbar" style="-webkit-overflow-scrolling: touch;">
@@ -4696,7 +4749,7 @@ onUnmounted(() => {
             :class="activeTab === 'diagnostics' ? 'bg-white text-primary shadow' : 'text-gray-500 hover:text-gray-700'"
           >
             <CpuChipIcon class="mr-1.5 h-4 w-4 shrink-0" />
-            系统诊断
+            系统运维
           </button>
           <button
             v-if="userInfo?.role === 'admin'"
@@ -4891,7 +4944,7 @@ onUnmounted(() => {
           <aside class="flex shrink-0 lg:w-44">
             <!-- 通高白卡：左栏只放两个页签，别让下面的版面底色露出来 -->
             <div class="flex w-full flex-col rounded-xl border border-gray-200/80 bg-white p-2 shadow-sm lg:flex-1">
-              <div class="hidden px-2 pb-1.5 pt-1 text-[10.5px] font-semibold tracking-wide text-gray-400 lg:block">系统诊断</div>
+              <div class="hidden px-2 pb-1.5 pt-1 text-[10.5px] font-semibold tracking-wide text-gray-400 lg:block">系统运维</div>
               <div class="flex items-center gap-1 lg:flex-col lg:items-stretch lg:gap-0">
                 <button
                   type="button"
@@ -4927,8 +4980,18 @@ onUnmounted(() => {
                   <MegaphoneIcon class="h-4 w-4 shrink-0" />
                   站内信群发
                 </button>
+                <button
+                  v-if="isAdmin"
+                  type="button"
+                  class="flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-2 py-1.5 text-[13px] transition-colors cursor-pointer lg:flex-none lg:justify-start"
+                  :class="diagSection === 'email_broadcast' ? 'bg-primary/10 font-semibold text-primary ring-1 ring-primary/20' : 'text-gray-600 hover:bg-gray-50'"
+                  @click="diagSection = 'email_broadcast'"
+                >
+                  <EnvelopeIcon class="h-4 w-4 shrink-0" />
+                  邮件群发
+                </button>
                 </div>
-              <div v-if="diagSection !== 'broadcast'" class="mt-auto hidden rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-2 py-1.5 text-[10.5px] leading-relaxed text-gray-500 lg:block">
+              <div v-if="diagSection !== 'broadcast' && diagSection !== 'email_broadcast'" class="mt-auto hidden rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-2 py-1.5 text-[10.5px] leading-relaxed text-gray-500 lg:block">
                 主 / 从只影响定时调度，其他能力每个实例都一样。
               </div>
             </div>
@@ -5478,8 +5541,9 @@ onUnmounted(() => {
             <InstanceNodesPanel @summary="onInstanceSummary" />
           </div>
 
-          <!-- 站内信群发：仅 admin 可见（后端 /broadcast 两个端点同样 require_admin） -->
+          <!-- 站内信群发 / 邮件群发：仅 admin 可见（后端 /broadcast 端点同样 require_admin） -->
           <SystemBroadcastPanel v-if="isAdmin && diagSection === 'broadcast'" />
+          <EmailBroadcastPanel v-if="isAdmin && diagSection === 'email_broadcast'" />
         </div>
 
       <!-- BRANDING TAB -->
@@ -5899,7 +5963,7 @@ onUnmounted(() => {
                     <div v-if="category === 'agent'" class="bg-amber-50 border-l-4 border-amber-400 p-4 rounded-md text-sm text-amber-900 flex items-start space-x-2 mb-4">
                        <span class="text-amber-500 font-bold shrink-0">提示：</span>
                        <div>
-                          如果在此处变更了全局 <strong>Embedding 模型名</strong> 或 <strong>向量维度</strong>，已有的向量数据（包括本地元数据和经验案例集）必须进行重新向量化重建，否则无法正常进行相似度检索。保存变更后，请前往 <strong>【系统诊断】</strong> 标签页执行 <strong>【重构本地向量数据】</strong> 即可。
+                          如果在此处变更了全局 <strong>Embedding 模型名</strong> 或 <strong>向量维度</strong>，已有的向量数据（包括本地元数据和经验案例集）必须进行重新向量化重建，否则无法正常进行相似度检索。保存变更后，请前往 <strong>【系统运维】</strong> 标签页执行 <strong>【重构本地向量数据】</strong> 即可。
                        </div>
                     </div>
                     <div v-if="category === 'knowledge' && !isKnowledgeFeatureEnabled" class="bg-gray-50 border-l-4 border-gray-300 p-4 rounded-md text-sm text-gray-600 flex items-start space-x-2 mb-4">
@@ -7429,6 +7493,30 @@ onUnmounted(() => {
                                />
                                <span class="text-xs font-semibold text-gray-500">端口</span>
                                <span class="text-[11px] text-gray-400">（SSL 常用 465，STARTTLS 常用 587）</span>
+                             </div>
+                             <p
+                               v-if="item.description"
+                               class="mt-1.5 text-[11px] text-gray-500 leading-relaxed"
+                             >{{ item.description }}</p>
+                           </div>
+                           <div v-else-if="broadcastNumberSpec(item.key)">
+                             <div class="flex flex-wrap items-center gap-2 max-w-xs">
+                               <input
+                                 type="number"
+                                 inputmode="numeric"
+                                 :min="broadcastNumberSpec(item.key)?.min"
+                                 :max="broadcastNumberSpec(item.key)?.max"
+                                 step="1"
+                                 :value="item.value"
+                                 :disabled="isConfigItemDisabled(String(category), item)"
+                                 @keypress="!/[0-9]/.test(($event as KeyboardEvent).key) && ($event as KeyboardEvent).preventDefault()"
+                                 @input="onBroadcastNumberInput(item, $event)"
+                                 @blur="onBroadcastNumberBlur(item, item.key)"
+                                 :placeholder="broadcastNumberSpec(item.key)?.fallback"
+                                 class="w-32 px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:bg-white disabled:cursor-not-allowed"
+                               />
+                               <span class="text-xs font-semibold text-gray-500 shrink-0">{{ broadcastNumberSpec(item.key)?.unit }}</span>
+                               <span class="text-[11px] text-gray-400 shrink-0">{{ broadcastNumberSpec(item.key)?.hint }}</span>
                              </div>
                              <p
                                v-if="item.description"

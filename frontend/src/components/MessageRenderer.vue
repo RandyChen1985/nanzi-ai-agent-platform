@@ -75,6 +75,11 @@ const props = withDefaults(defineProps<{
    * fs/preview 重映射、产物下载按钮、citation 角标、canvas 卡片按钮。
    */
   readonly?: boolean;
+  /**
+   * 在只读模式下单独放行「文档路径后追加 [打开] 按钮」（仅给已登录的聊天日志 / 历史弹窗使用）。
+   * 公开分享页不得开启：未登录访客没有工作区访问权限，不该展示指向服务器路径的打开入口。
+   */
+  enablePathOpen?: boolean;
   /** 当前消息若有已验证的 ChatBI 结果，quick 链接会携带仅供路由使用的隐藏上下文 */
   quickContext?: {
     source: 'chatbi_result';
@@ -86,6 +91,7 @@ const props = withDefaults(defineProps<{
   hideQuickButtons: false,
   enableBrowserOpen: false,
   readonly: false,
+  enablePathOpen: false,
 });
 
 const emit = defineEmits<{
@@ -107,6 +113,19 @@ const emit = defineEmits<{
  */
 const canPreviewGeneratedFile = Boolean(
   getCurrentInstance()?.vnode.props?.onPreviewGeneratedFile,
+);
+
+/**
+ * 宿主是否接了画布预览（`@open-canvas`）。
+ *
+ * 与 `canPreviewGeneratedFile` 同一个道理：**未接线时必须退回浏览器默认行为**。
+ * 只读宿主（聊天日志、公开分享会话、智能体历史弹窗）不挂 CanvasPanel，却仍会
+ * 走到下面的 PDF / Office / 图片链接分支——那里先 `emit` 再 `preventDefault()`，
+ * 于是链接点上去「什么都没发生」：既没画布、也没浏览器打开。这就是用户反馈的
+ * 「聊天里能打开、日志里打不开文件」。
+ */
+const canOpenCanvas = Boolean(
+  getCurrentInstance()?.vnode.props?.onOpenCanvas,
 );
 
 const RUNNABLE_CODE_LANGUAGES = new Set(['python', 'python3', 'shell', 'sh', 'bash']);
@@ -250,10 +269,47 @@ interface ContentSegment {
         return `<div class="markdown-table-scroll${viewClass}">${toolbar}${responsiveTable}</div>`;
       });
 
+    /**
+     * 只读但已登录宿主（聊天日志 / 智能体历史弹窗）单独放行路径 `[打开]` 按钮：
+     * 用占位符保护 `<a>` 与 HTML 标签后只跑 `injectOpenLinksForPaths`，并对 `<code>`
+     * 兜底一次（与下方常规分支同一套口径，但不引入 citation 角标与画布编辑能力）。
+     */
+    const injectPathOpenLinksOnly = (html: string) => {
+      const protectedLinks: string[] = [];
+      let masked = html.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, (match) => {
+        protectedLinks.push(match);
+        return `###HTML_LINK_PLACEHOLDER_${protectedLinks.length - 1}###`;
+      });
+      const protectedTags: string[] = [];
+      masked = masked.replace(/<[^>]+>/g, (match) => {
+        protectedTags.push(match);
+        return `###HTML_TAG_PLACEHOLDER_${protectedTags.length - 1}###`;
+      });
+      masked = injectOpenLinksForPaths(masked);
+      let restored = masked.replace(
+        /###HTML_TAG_PLACEHOLDER_(\d+)###/g,
+        (_match, idx) => protectedTags[parseInt(idx, 10)] ?? "",
+      );
+      // 先在保护已有 <a> 的前提下对 <code> 做兜底，避免 [`docs/a.md`](url) 被还原后再往 <a> 内嵌套 <a>
+      restored = restored.replace(
+        /<code>([^<]*)<\/code>/gi,
+        (_match, inner) => `<code>${injectOpenLinksForPaths(inner)}</code>`,
+      );
+      return restored.replace(
+        /###HTML_LINK_PLACEHOLDER_(\d+)###/g,
+        (_match, idx) => protectedLinks[parseInt(idx, 10)] ?? "",
+      );
+    };
+
     // 只读快照到此为止：后面的路径重映射（fs 预览要登录态）、产物下载按钮、
     // citation 角标兜底、路径「打开」链接，一律不能出现在公开页。
+    // 已登录的只读宿主（聊天日志 / 智能体历史弹窗）可通过 enablePathOpen 单独放行路径「打开」按钮。
     if (props.readonly) {
-      return wrapResponsiveTables(remapUploadsToStatic(res));
+      let readonlyHtml = remapUploadsToStatic(res);
+      if (props.enablePathOpen) {
+        readonlyHtml = injectPathOpenLinksOnly(readonlyHtml);
+      }
+      return wrapResponsiveTables(readonlyHtml);
     }
 
     // 智能将服务器物理绝对路径重映射为可加载的网络相对路径（uploads 转静态托管，其他绝对路径转 fs 预览 API）
@@ -363,7 +419,7 @@ interface ContentSegment {
   };
 
   watch(
-    () => [props.readonly, props.hideQuickButtons, props.conversationId, props.enableBrowserOpen],
+    () => [props.readonly, props.enablePathOpen, props.hideQuickButtons, props.conversationId, props.enableBrowserOpen],
     () => markdownBlockHtmlCache.clear(),
   );
 
@@ -496,6 +552,7 @@ const handleContentClick = (event: MouseEvent) => {
 
               if (lowerPath.endsWith('.csv')) type = 'csv';
               else if (lowerPath.endsWith('.pdf')) type = 'pdf';
+              else if (['.docx', '.doc', '.xlsx', '.xls', '.xlsm', '.pptx'].some((ext) => lowerPath.endsWith(ext))) type = 'document';
               else if (lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg') || lowerPath.endsWith('.png') || lowerPath.endsWith('.gif') || lowerPath.endsWith('.webp')) type = 'image';
               else if (lowerPath.endsWith('.html') || lowerPath.endsWith('.htm')) type = 'html';
               else type = 'code';
@@ -515,11 +572,15 @@ const handleContentClick = (event: MouseEvent) => {
             filename = linkEl.textContent?.trim() || (isPdf ? 'PDF 文档' : isCsv ? 'CSV 数据表' : '图片预览');
           }
 
+          // 宿主没接画布（历史日志 / 公开分享）：不拦截默认行为，让浏览器直接打开或下载，
+          // 总好过点了没反应。
+          if (!canOpenCanvas) return;
+
           emit('open-canvas', {
             type,
             title: filename,
             content: href,
-            documentMeta: isOfficeDoc
+            documentMeta: type === 'document'
               ? { filename, mime: resolveDocumentViewerMime(filename) }
               : undefined,
           });
@@ -532,7 +593,7 @@ const handleContentClick = (event: MouseEvent) => {
   }
 
   const imgEl = target.closest('img');
-  if (imgEl) {
+  if (imgEl && canOpenCanvas) {
     const src = imgEl.getAttribute('src');
     if (src) {
       emit('open-canvas', { type: 'image', title: '图片预览', content: src });

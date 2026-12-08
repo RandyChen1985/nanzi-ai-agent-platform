@@ -1,0 +1,1235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>知识库 · 功能未开启时的页面设计（三种方案）</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --surface: #fff; --muted: #f3f4f6; --subtle: #f9fafb;
+    --border: #e5e7eb; --border-strong: #d1d5db;
+    --text: #111827; --text-2: #4b5563; --text-3: #6b7280;
+    --primary: #1677ff; --primary-dark: #0958d9; --primary-soft: rgba(22,119,255,.08); --primary-border: rgba(22,119,255,.28);
+    --amber: #b45309; --amber-bg: #fffbeb; --amber-border: #fde68a;
+    --emerald: #047857; --emerald-bg: #ecfdf5; --emerald-border: #a7f3d0;
+    --danger: #b91c1c; --danger-bg: #fef2f2; --danger-border: #fecaca;
+    --shadow-sm: 0 1px 2px rgba(15,23,42,.06);
+    --shadow-md: 0 8px 24px rgba(15,23,42,.08);
+    --shadow-lg: 0 20px 48px rgba(15,23,42,.18);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  code { background: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wrap { max-width: 1420px; margin: 0 auto; padding: 22px 24px 90px; }
+
+  .hero { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
+  .hero .meta { color: var(--text-3); font-size: 12.5px; margin: 0; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .badge.primary { color: var(--primary-dark); background: var(--primary-soft); border-color: var(--primary-border); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-border); }
+  .badge.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .badge.muted { color: var(--text-3); background: #fff; border-color: var(--border); }
+
+  .issues { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-top: 12px; }
+  .issue { background: var(--subtle); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); }
+  .issue > b:first-child { display: block; color: var(--text); margin-bottom: 3px; }
+
+  .tabs { position: sticky; top: 0; z-index: 40; background: var(--bg); display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 14px; }
+  .tab { border: 1px solid var(--border); background: #fff; color: var(--text-2); border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; font-family: inherit; }
+  .tab:hover { border-color: var(--border-strong); }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-sm); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  .plan-head { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+  .plan-head .why { font-size: 13px; color: var(--text-2); margin: 0; }
+  .plan-head .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  .roles { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
+  .roles button { border: 0; background: #fff; color: var(--text-2); font-size: 12px; font-weight: 600; padding: 5px 14px; cursor: pointer; font-family: inherit; }
+  .roles button + button { border-left: 1px solid var(--border); }
+  .roles button.on { background: var(--primary-soft); color: var(--primary-dark); }
+
+
+
+  /* ---------- v2：有设计感的未启用页 ---------- */
+  .v2-main { position: relative; flex: 1 1 auto; min-height: 560px; display: flex; align-items: center; justify-content: center;
+    padding: 40px 24px; overflow: hidden; }
+  /* 极淡点阵 + 中心光晕：让空页面有质感，而不是一片白 */
+  .v2-main::before { content: ""; position: absolute; inset: 0;
+    background-image: radial-gradient(circle, #d6e0ec 1.1px, transparent 1.1px); background-size: 18px 18px; opacity: .9; }
+  .v2-main::after { content: ""; position: absolute; inset: 0;
+    background: radial-gradient(ellipse 52% 50% at 50% 46%, rgba(255,255,255,.94) 0%, rgba(255,255,255,.55) 55%, rgba(246,247,249,0) 100%); }
+  .v2-card { position: relative; z-index: 1; width: 100%; max-width: 420px; background: #fff; border: 1px solid #e4ebf5;
+    border-radius: 20px; padding: 38px 34px 34px; text-align: center;
+    box-shadow: 0 1px 2px rgba(15,23,42,.04), 0 16px 40px -16px rgba(15,23,42,.16); }
+  .v2-ico { width: 62px; height: 62px; border-radius: 19px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(160deg, #eaf1ff 0%, #dbe8ff 100%); border: 1px solid #d5e3ff; color: var(--primary);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.9); }
+  .v2-card h3 { margin: 0 0 8px; font-size: 18px; font-weight: 700; letter-spacing: -.2px; color: #0f172a; }
+  .v2-card p { margin: 0; font-size: 13px; line-height: 1.75; color: #64748b; }
+  .v2-card .accent { color: #475569; font-weight: 600; }
+
+  /* 方案②：卡片下方的淡轮廓预览（按真实比例，整体压淡，不加锁标） */
+  .v2-with-skeleton { position: relative; z-index: 1; width: 100%; max-width: 880px; }
+  .v2-with-skeleton .v2-card { margin: 0 auto; }
+  .v2-outline { margin-top: 24px; opacity: .92; }
+  .v2-outline .frame { border: 1px solid #dde5f0; border-radius: 12px; background: #fff; overflow: hidden; }
+  .v2-outline .bar { height: 32px; border-bottom: 1px solid #eef2f7; display: flex; align-items: center; gap: 6px; padding: 0 10px; }
+  .v2-outline .bar i { width: 6px; height: 6px; border-radius: 50%; background: #e2e8f0; display: block; }
+  .v2-outline .cols { display: flex; }
+  .v2-outline .l { width: 34%; border-right: 1px solid #eef2f7; padding: 10px; }
+  .v2-outline .l div { height: 8px; border-radius: 4px; background: #eaf0f8; margin-bottom: 7px; }
+  .v2-outline .l div:first-child { height: 20px; border-radius: 6px; background: #f4f7fb; }
+  .v2-outline .r { flex: 1 1 auto; padding: 10px; }
+  .v2-outline .r .hd { height: 12px; width: 30%; border-radius: 4px; background: #eef2f7; margin-bottom: 10px; }
+  .v2-outline .r .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .v2-outline .r .cards div { height: 40px; border-radius: 7px; background: #f4f8fd; border: 1px solid #e6eef8; }
+  .v2-outline .r .line { height: 34px; border-radius: 7px; background: #f6f8fb; border: 1px solid #eef2f7; margin-top: 8px; }
+  .v2-caption { margin-top: 12px; text-align: center; font-size: 11px; color: #94a3b8; }
+
+  /* 方案③：左文右插画 */
+  .v2-split { position: relative; z-index: 1; display: flex; align-items: center; gap: 36px; max-width: 860px; width: 100%; }
+  .v2-split .txt { flex: 1 1 auto; min-width: 0; text-align: left; }
+  .v2-split .txt .v2-ico { margin: 0 0 18px; }
+  .v2-split .txt h3 { margin: 0 0 9px; font-size: 20px; font-weight: 700; letter-spacing: -.3px; }
+  .v2-split .txt p { margin: 0; font-size: 13px; line-height: 1.8; color: #64748b; max-width: 22em; }
+  .v2-split .art { flex: 0 0 372px; display: flex; align-items: center; justify-content: center; }
+  .v2-split .art svg { width: 100%; height: auto; }
+
+
+  /* ================= v3：带动效的「知识」舞台 ================= */
+  .v3-main { position: relative; flex: 1 1 auto; min-height: 600px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 26px; padding: 34px 24px 40px; overflow: hidden;
+    background: radial-gradient(ellipse 62% 58% at 50% 42%, #f4f8ff 0%, #f6f7f9 62%, #f6f7f9 100%); }
+  .v3-main::before { content: ""; position: absolute; inset: 0;
+    background-image: radial-gradient(circle, #dbe4f0 1px, transparent 1px); background-size: 20px 20px; opacity: .5; }
+  .v3-stage { position: relative; z-index: 1; }
+  .v3-copy { position: relative; z-index: 1; text-align: center; }
+  .v3-copy h3 { margin: 0 0 6px; font-size: 18px; font-weight: 700; letter-spacing: -.2px; color: #0f172a; }
+  .v3-copy p { margin: 0; font-size: 13px; line-height: 1.7; color: #64748b; }
+
+  /* --- ① 知识网络 --- */
+  .net { width: 276px; height: 276px; position: relative; }
+  .net svg.lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .net .ring { fill: none; stroke: #cddffa; stroke-width: 1; opacity: .7; transform-box: fill-box; transform-origin: center; }
+  .net .ring.r1 { animation: kb-breathe 5.2s ease-in-out infinite; }
+  .net .ring.r2 { animation: kb-breathe 5.2s ease-in-out infinite .9s; }
+  .net .link { stroke: #bcd4fb; stroke-width: 1.2; stroke-dasharray: 3 7; stroke-linecap: round;
+    animation: kb-dash 2.6s linear infinite; }
+  .net .link:nth-child(2) { animation-delay: .4s; }
+  .net .link:nth-child(3) { animation-delay: .8s; }
+  .net .link:nth-child(4) { animation-delay: 1.2s; }
+  .net .link:nth-child(5) { animation-delay: 1.6s; }
+  .net .link:nth-child(6) { animation-delay: 2s; }
+  .net .core { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
+    border-radius: 20px; display: flex; align-items: center; justify-content: center; color: var(--primary);
+    background: linear-gradient(160deg, #ffffff, #eaf2ff); border: 1px solid #cfe0ff;
+    box-shadow: 0 8px 22px -10px rgba(22,119,255,.45), inset 0 1px 0 #fff; }
+  .net .core::after { content: ""; position: absolute; inset: -9px; border-radius: 26px; border: 1.5px solid #cfe0ff;
+    animation: kb-halo 3.4s ease-out infinite; }
+  .net .orbit { position: absolute; inset: 0; animation: kb-orbit 30s linear infinite; }
+  .net .sat { position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px 0 0 -14px;
+    border-radius: 9px; display: flex; align-items: center; justify-content: center;
+    background: #fff; border: 1px solid #dbe7fb; color: #7ba4ea;
+    box-shadow: 0 4px 12px -6px rgba(15,23,42,.25);
+    transform: rotate(var(--a)) translate(104px) rotate(calc(-1 * var(--a))); }
+  .net .sat > svg { animation: kb-orbit-rev 30s linear infinite; }
+
+  /* --- ② 书架浮尘 --- */
+  .shelf { width: 330px; height: 216px; position: relative; }
+  .shelf .dust { position: absolute; inset: 0; }
+  .shelf .dust i { position: absolute; width: 4px; height: 4px; border-radius: 50%; background: #bcd4fb;
+    animation: kb-float 7s ease-in-out infinite; opacity: 0; }
+  .shelf .books { position: absolute; left: 0; right: 0; bottom: 0; height: 150px; width: 100%; }
+  .shelf .bk { transform-box: fill-box; transform-origin: bottom center; animation: kb-bob 4.2s ease-in-out infinite; }
+  .shelf .bk:nth-child(2) { animation-delay: .3s; }
+  .shelf .bk:nth-child(3) { animation-delay: .6s; }
+  .shelf .bk:nth-child(4) { animation-delay: .9s; }
+  .shelf .bk:nth-child(5) { animation-delay: 1.2s; }
+  .shelf .lock { position: absolute; left: 50%; top: 30px; transform: translateX(-50%); color: #8fb8f8;
+    animation: kb-lock-bob 3.6s ease-in-out infinite; }
+
+  /* --- ③ 索引卡流转 --- */
+  .stack { width: 240px; height: 176px; position: relative; }
+  .stack .card { position: absolute; left: 50%; top: 50%; width: 180px; height: 110px; margin: -55px 0 0 -90px;
+    background: #fff; border: 1px solid #dbe7fb; border-radius: 13px; padding: 13px 14px;
+    box-shadow: 0 12px 26px -18px rgba(15,23,42,.4); transform-origin: 50% 88%;
+    transform: translate(var(--tx, 0), var(--ty, 0)) rotate(var(--rot, 0deg));
+    animation: kb-flip 7.2s ease-in-out infinite; }
+  .stack .card:nth-child(2) { --tx: -9px; --ty: -8px; --rot: -3.2deg; }
+  .stack .card:nth-child(3) { --tx: 9px; --ty: 7px; --rot: 3.2deg; }
+  .stack .card:nth-child(1) { z-index: 5; }
+  .stack .card:nth-child(2) { animation-delay: 2.4s; }
+  .stack .card:nth-child(3) { animation-delay: 4.8s; }
+  .stack .card .tag { display: inline-block; font-size: 9px; font-weight: 700; color: #4b7fd1;
+    background: #eaf2ff; border-radius: 4px; padding: 1px 6px; margin-bottom: 8px; }
+  .stack .card .ln { height: 5px; border-radius: 3px; background: #eef3fa; margin-bottom: 6px; }
+  .stack .card .ln.s { width: 62%; }
+  .stack .card .ln.m { width: 84%; }
+  .stack .scan { position: absolute; left: 50%; top: 50%; width: 230px; height: 230px; margin: -115px 0 0 -115px;
+    border-radius: 50%; border: 1px dashed #d5e4fa; animation: kb-orbit 26s linear infinite; }
+  .stack .scan::after { content: ""; position: absolute; left: 50%; top: -3px; width: 6px; height: 6px; margin-left: -3px;
+    border-radius: 50%; background: #8fb8f8; box-shadow: 0 0 0 4px rgba(143,184,248,.18); }
+
+  @keyframes kb-breathe { 0%,100% { transform: scale(1); opacity: .55 } 50% { transform: scale(1.09); opacity: 1 } }
+  @keyframes kb-halo { 0% { transform: scale(1); opacity: .55 } 70% { opacity: 0 } 100% { transform: scale(1.42); opacity: 0 } }
+  @keyframes kb-orbit { to { transform: rotate(360deg) } }
+  @keyframes kb-orbit-rev { to { transform: rotate(-360deg) } }
+  @keyframes kb-dash { to { stroke-dashoffset: -60 } }
+  @keyframes kb-float { 0% { transform: translateY(8px); opacity: 0 } 25% { opacity: .95 } 75% { opacity: .5 } 100% { transform: translateY(-56px); opacity: 0 } }
+  @keyframes kb-bob { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-3px) } }
+  @keyframes kb-lock-bob { 0%,100% { transform: translateX(-50%) translateY(0) } 50% { transform: translateX(-50%) translateY(-5px) } }
+  @keyframes kb-flip {
+    0%, 20% { transform: translate(var(--tx, 0), var(--ty, 0)) rotate(var(--rot, 0deg)); }
+    28%, 42% { transform: translate(var(--tx, 0), calc(var(--ty, 0px) - 18px)) rotate(calc(var(--rot, 0deg) - 2.5deg)); }
+    50%, 100% { transform: translate(var(--tx, 0), var(--ty, 0)) rotate(var(--rot, 0deg)); }
+  }
+
+  /* 降级：系统级或手动开关都停掉动画，只留静态构图 */
+  @media (prefers-reduced-motion: reduce) {
+    .v3-main * { animation: none !important; }
+  }
+  .motion-off .v3-main * { animation: none !important; }
+
+  /* ---------- 移动端（375px）预览 ---------- */
+  .phones { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 18px; }
+  .phone { width: 375px; border-radius: 30px; border: 8px solid #0f172a; background: #f6f7f9; overflow: hidden;
+    box-shadow: var(--shadow-lg); position: relative; }
+  .phone .statusbar { height: 26px; background: #fff; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px; font-size: 10px; font-weight: 700; color: #111827; }
+  .phone .appbar { height: 44px; background: #fff; border-bottom: 1px solid var(--border); display: flex; align-items: center;
+    gap: 8px; padding: 0 12px; font-size: 13px; font-weight: 800; color: var(--text); }
+  .phone .appbar .back { color: var(--text-3); font-size: 15px; }
+  .phone .body { padding: 14px 14px 16px; min-height: 470px; display: flex; flex-direction: column; }
+  .phone .centered { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 8px 6px; }
+  .phone .centered .pico { width: 54px; height: 54px; border-radius: 16px; background: linear-gradient(180deg,#eef4ff,#e3ecff);
+    border: 1px solid #dbe6ff; color: var(--primary); display: flex; align-items: center; justify-content: center; margin-bottom: 12px; }
+  .phone .centered h4 { margin: 0 0 5px; font-size: 16px; letter-spacing: -.2px; }
+  .phone .centered p { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text-2); max-width: 15em; }
+  .phone .tabbar { height: 44px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-around;
+    background: #fff; font-size: 9px; color: var(--text-3); }
+  .phone .tabbar .on { color: var(--primary); font-weight: 700; }
+  /* 手机端：灰化预览退化成三条列表骨架 + 锁标 */
+  .phone .mini-preview { position: relative; margin-top: 14px; }
+  .phone .mini-preview .row-skel { height: 34px; border-radius: 9px; background: #fff; border: 1px solid var(--border); margin-bottom: 7px; opacity: .55; }
+  .phone .mini-preview .row-skel:nth-child(2) { opacity: .4; }
+  .phone .mini-preview .row-skel:nth-child(3) { opacity: .28; }
+  .phone .mini-preview .lockchip { position: absolute; left: 50%; top: 34px; transform: translateX(-50%);
+    background: #fff; border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; font-size: 9.5px;
+    font-weight: 700; color: var(--text-3); display: flex; align-items: center; gap: 4px; box-shadow: var(--shadow-sm); }
+
+  /* ---------- 应用外壳（左导航 + 主区） ---------- */
+  .app { width: 100%; max-width: 1360px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg);
+    box-shadow: var(--shadow-md); overflow: hidden; display: flex; min-height: 520px; }
+  .nav { width: 186px; flex: 0 0 186px; background: #0f172a; color: #cbd5e1; padding: 12px 8px; }
+  .nav .brand { display: flex; align-items: center; gap: 7px; color: #fff; font-size: 12.5px; font-weight: 700; padding: 4px 8px 14px; }
+  .nav .it { display: flex; align-items: center; gap: 8px; border-radius: 7px; padding: 6px 9px; font-size: 12px; }
+  .nav .it.on { background: #1e293b; color: #fff; }
+  .nav .it .ic { width: 14px; height: 14px; opacity: .75; }
+
+  .main { flex: 1 1 auto; min-width: 0; padding: 14px 16px 18px; }
+
+  /* 现状里那些提示条 */
+  .alert { display: flex; gap: 10px; align-items: flex-start; border-radius: 12px; padding: 12px 14px; margin-bottom: 12px;
+    background: var(--amber-bg); border: 1px solid var(--amber-border); }
+  .alert .ai { width: 28px; height: 28px; border-radius: 50%; background: #fef3c7; border: 1px solid var(--amber-border);
+    display: flex; align-items: center; justify-content: center; color: #b45309; flex: 0 0 auto; }
+  .alert h4 { margin: 0; font-size: 13px; color: #78350f; }
+  .alert p { margin: 2px 0 0; font-size: 11.5px; color: #92400e; }
+
+  .hero-card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex;
+    align-items: center; justify-content: space-between; gap: 12px; box-shadow: var(--shadow-sm); margin-bottom: 12px; }
+  .hero-card .h { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 800; }
+  .hero-card .chips { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-3); }
+  .btn { border: 1px solid var(--border-strong); background: #fff; color: var(--text-2); border-radius: 8px;
+    padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer; font-family: inherit; white-space: nowrap; }
+  .btn.primary { border-color: var(--primary); background: var(--primary); color: #fff; }
+  .btn.ghost { border-color: var(--border); }
+  .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+
+  .cols { display: flex; gap: 12px; }
+  .left { width: 300px; flex: 0 0 300px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 12px; box-shadow: var(--shadow-sm); }
+  .left .search { border: 1px solid var(--border); border-radius: 999px; padding: 5px 10px; font-size: 11.5px; color: #9ca3af; margin-bottom: 10px; }
+  .left .lab { font-size: 10.5px; color: var(--text-3); margin: 10px 0 4px; }
+  .left .quota { height: 7px; border-radius: 999px; background: var(--muted); margin-bottom: 10px; }
+  .left .li { display: flex; align-items: center; gap: 7px; border-radius: 7px; padding: 5px 8px; font-size: 11.5px; color: var(--text-2); }
+  .left .li.on { background: var(--primary-soft); color: var(--primary-dark); font-weight: 700; }
+  .left .li .n { margin-left: auto; font-size: 10.5px; color: var(--text-3); }
+  .left .disabled { opacity: .45; }
+  .right { flex: 1 1 auto; min-width: 0; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .right .rh { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .right .rh h3 { margin: 0; font-size: 17px; }
+  .right .rh .sub { font-size: 11.5px; color: var(--text-3); margin-top: 3px; }
+  .right .rh .acts { display: flex; gap: 6px; flex: 0 0 auto; }
+
+  .empty-box { border: 1px dashed var(--border-strong); border-radius: 12px; margin-top: 14px; padding: 40px 20px; text-align: center; background: var(--subtle); }
+  .empty-box .ico { width: 52px; height: 52px; border-radius: 14px; background: #eef2f7; display: flex; align-items: center; justify-content: center; margin: 0 auto 12px; color: #94a3b8; }
+  .empty-box .t { font-size: 13.5px; font-weight: 700; color: var(--text); }
+  .empty-box .d { font-size: 11.5px; color: var(--text-3); margin: 5px auto 12px; max-width: 34em; }
+
+  /* ---------- 方案 B：专属未启用页 ---------- */
+  .offpage { display: flex; align-items: center; justify-content: center; padding: 34px 20px; }
+  .offcard { width: 100%; max-width: 620px; text-align: center; }
+  .offcard .big-ico { width: 72px; height: 72px; border-radius: 20px; background: linear-gradient(180deg, #eef4ff, #e3ecff);
+    border: 1px solid #dbe6ff; color: var(--primary); display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; }
+  .offcard h3 { margin: 0 0 6px; font-size: 20px; letter-spacing: -.2px; }
+  .offcard .lead { font-size: 13px; color: var(--text-2); margin: 0 auto 4px; max-width: 34em; }
+  .offcard .lead b { color: var(--text); }
+  .offcard .state { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-3);
+    background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; margin: 10px 0 16px; }
+  .offcard .state i { width: 6px; height: 6px; border-radius: 50%; background: #f59e0b; }
+  .offcard .actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .btn.lg { padding: 7px 18px; font-size: 13px; border-radius: 9px; }
+  .perks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 26px; text-align: left; }
+  .perk { background: var(--surface); border: 1px solid var(--border); border-radius: 11px; padding: 11px 12px; }
+  .perk .pi { width: 26px; height: 26px; border-radius: 8px; background: var(--primary-soft); color: var(--primary);
+    display: flex; align-items: center; justify-content: center; margin-bottom: 7px; }
+  .perk b { display: block; font-size: 12px; color: var(--text); margin-bottom: 2px; }
+  .perk span { font-size: 10.5px; line-height: 1.55; color: var(--text-3); }
+
+  .howto { margin-top: 22px; text-align: left; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); overflow: hidden; }
+  .howto summary { cursor: pointer; padding: 10px 13px; font-size: 12px; font-weight: 700; color: var(--text-2); list-style: none; display: flex; align-items: center; gap: 6px; }
+  .howto summary::-webkit-details-marker { display: none; }
+  .howto .body { padding: 0 13px 12px; font-size: 11.5px; line-height: 1.75; color: var(--text-2); border-top: 1px solid var(--muted); padding-top: 10px; }
+  .howto ol { margin: 0; padding-left: 18px; }
+  .howto li { margin-bottom: 4px; }
+
+  /* 状态矩阵 */
+  .matrix { margin-top: 16px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow-sm); }
+  .matrix table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .matrix th, .matrix td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  .matrix th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+
+
+  /* ---------- 定稿 C+：复制指引 + 无开启按钮 ---------- */
+  .offcard .contact { margin-top: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .offcard .contact .row2 { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .copy-hint { font-size: 10.5px; color: var(--text-3); }
+  .copy-hint b { color: var(--text-2); }
+  .adminline { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--text-3);
+    background: var(--subtle); border: 1px dashed var(--border-strong); border-radius: 7px; padding: 3px 9px; }
+  .adminline code { background: #fff; }
+  .preview-shift { position: relative; }
+  .copied-pop { position: absolute; left: 50%; top: -8px; transform: translate(-50%, -100%); z-index: 20;
+    width: 340px; background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 9px 11px; font-size: 10.5px;
+    line-height: 1.7; box-shadow: var(--shadow-lg); display: none; white-space: pre-wrap; }
+  .copied-pop.show { display: block; }
+  .copied-pop::after { content: ""; position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%) rotate(45deg);
+    width: 10px; height: 10px; background: #0f172a; }
+  .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: #111827; color: #fff;
+    font-size: 12.5px; font-weight: 600; padding: 8px 16px; border-radius: 9px; box-shadow: var(--shadow-lg); opacity: 0; transition: .2s; pointer-events: none; z-index: 90; }
+  .toast.show { opacity: 1; }
+
+  .foot { margin-top: 20px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .foot table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .foot th, .foot td { border-bottom: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .foot th { background: var(--subtle); color: var(--text-3); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 5.5A2.5 2.5 0 016.5 3H19v15H6.5A2.5 2.5 0 004 20.5v-15z" />
+      <path d="M4 20.5A2.5 2.5 0 016.5 18H19v3H6.5A2.5 2.5 0 014 20.5z" />
+      <path d="M9 7.5h6M9 11h4" />
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7 10V7a5 5 0 0110 0v3" />
+      <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" />
+      <path d="M12 14.5v2.5" />
+    </symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 3.5v2M12 18.5v2M4.9 7.5l1.7 1M17.4 15.5l1.7 1M4.9 16.5l1.7-1M17.4 8.5l1.7-1" />
+    </symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 16V5" /><path d="M8 9l4-4 4 4" /><path d="M4.5 15.5v2.5A2.5 2.5 0 007 20.5h10a2.5 2.5 0 002.5-2.5v-2.5" />
+    </symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+    </symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3l7.5 3v5.4c0 4.5-3 8.2-7.5 9.6-4.5-1.4-7.5-5.1-7.5-9.6V6L12 3z" />
+      <path d="M9 12l2.2 2.2L15.4 10" />
+    </symbol>
+  </svg>
+
+  <div class="hero">
+    <h1>知识库未开启时的页面</h1>
+    <p class="meta">
+      现在功能关闭时，页面仍然渲染完整的三栏工作台：两条重复的提示条、四处「新建知识库」、
+      搜索框、配额、筛选器全都在，但点了都没用；空态还在说「还没有可见的知识库 → 新建一个」。
+      用户分不清是「我没建」还是「功能没开」。
+    </p>
+    <div class="issues">
+      <div class="issue"><b>① 四处无效入口</b>Hero、概览、空态、左栏底部各一个「新建知识库」，加上「从 RAGFlow 同步」，全部点了才弹提示——入口本身应该不出现。</div>
+      <div class="issue"><b>② 两条提示互相打架</b>顶部说「功能未开启」，概览里又说「引擎当前未连接，数字来自缓存」——两件不同的事被并列成两条黄条。</div>
+      <div class="issue"><b>③ 空态语义错位</b>「还没有可见的知识库」是「已开启但没数据」的文案；现在功能关着，用户按提示去新建，只会再吃一次拒绝。</div>
+      <div class="issue"><b>④ 大块留白</b>左栏空列表 + 右栏空态卡片占满一屏，真正的信息（为什么关、谁能开、怎么开）挤在一行小字里。</div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab" data-pane="now">现状（复刻）</button>
+    <button class="tab active" data-pane="v3a">动效 ① 知识网络</button>
+    <button class="tab" data-pane="v3b">动效 ② 书架浮尘</button>
+    <button class="tab" data-pane="v3c">动效 ③ 索引卡流转</button>
+    <button class="tab" data-pane="v2a">上一版 ① 居中卡</button>
+    <button class="tab" data-pane="v2b">新设计 ② 卡 + 淡轮廓</button>
+    <button class="tab" data-pane="v2c">新设计 ③ 左文右图</button>
+    <button class="tab" data-pane="c2">上一版（灰骨架 · 已弃）</button>
+    <button class="tab" data-pane="c">方案 C（原版）</button>
+    <button class="tab" data-pane="b">方案 B（无预览版）</button>
+    <button class="tab" data-pane="a">方案 A（最小改动）</button>
+    <button class="tab" data-pane="matrix">三种「空」要分开</button>
+    <button class="tab" id="motionToggle" style="margin-left:auto;border-style:dashed">动效：开</button>
+  </div>
+
+  <!-- ==================== 现状 ==================== -->
+  <section class="pane" id="pane-now">
+    <div class="plan-head">
+      <h2>现状：功能关闭，但界面演的是「你还没建知识库」</h2>
+      <p class="why">下面按你截图的真实结构复刻：两条黄条、四个新建入口、完整左栏。</p>
+      <div class="row"><span class="badge amber">2 条重复提示</span><span class="badge danger">4 个点不动的按钮</span><span class="badge muted">空态文案错位</span></div>
+    </div>
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main">
+        <div class="alert">
+          <span class="ai">⚠</span>
+          <div>
+            <h4>知识库功能未开启</h4>
+            <p>请在系统配置 → 知识库设置中开启「knowledge_base_enabled」开关后，再使用知识库管理与文档解析能力。</p>
+          </div>
+        </div>
+        <div class="hero-card">
+          <div class="h">知识库管理 <span class="badge muted">显示指引</span> <span class="badge amber">● 功能未开启</span></div>
+          <div class="acts" style="display:flex;gap:6px">
+            <span class="btn ghost">刷新</span><span class="btn ghost">◎</span><span class="btn primary">新建知识库</span>
+          </div>
+        </div>
+        <div class="cols">
+          <div class="left">
+            <div class="search">🔍 搜索知识库</div>
+            <div class="lab">知识库配额</div>
+            <div class="quota"></div>
+            <div class="lab">快捷视图</div>
+            <div class="li on"><span class="ic">▦</span>知识库概览</div>
+            <div class="li"><span class="ic">▤</span>全部知识库<span class="n">0</span></div>
+            <div class="li"><span class="ic">☆</span>我的收藏<span class="n">0</span></div>
+            <div class="li"><span class="ic">◷</span>最近访问<span class="n">0</span></div>
+            <div class="lab">按范围</div>
+            <div class="li on" style="opacity:1">授权可见 <span class="n">0</span></div>
+            <div style="border-top:1px solid var(--muted);margin:10px 0 8px"></div>
+            <div style="font-size:11px;color:var(--text-3);text-align:center;padding:8px 0">还没有可访问的公共知识库</div>
+            <div style="text-align:center"><span class="btn primary" style="font-size:11px">新建知识库</span></div>
+          </div>
+          <div class="right">
+            <div class="rh">
+              <div>
+                <h3>知识库概览</h3>
+                <div class="sub">当前可见范围 0 个知识库 · 0 篇文档 · 最近更新 暂无</div>
+              </div>
+              <div class="acts"><span class="btn primary">新建知识库</span><span class="btn">从 RAGFlow 同步</span></div>
+            </div>
+            <div class="alert" style="margin-top:14px">
+              <span class="ai" style="background:#fef3c7">⚠</span>
+              <div style="font-size:11.5px;color:#92400e">知识库引擎当前未连接，下列数字来自上一次成功拉取的缓存。</div>
+            </div>
+            <div class="empty-box">
+              <div class="ico"><svg width="26" height="26"><use href="#i-book" /></svg></div>
+              <div class="t">还没有可见的知识库</div>
+              <div class="d">新建一个知识库并上传文档，智能体就能检索到里面的内容。</div>
+              <span class="btn primary">新建知识库</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="pane active" id="pane-v3a">
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main v3-main">
+        <div class="v3-stage">
+          <div class="net">
+            <svg class="lines" viewBox="0 0 250 250" aria-hidden="true">
+              <circle class="ring r1" cx="125" cy="125" r="104" />
+              <circle class="ring r2" cx="125" cy="125" r="72" />
+              <line class="link" x1="125" y1="125" x2="219.0" y2="125.0" />
+              <line class="link" x1="125" y1="125" x2="172.0" y2="206.4" />
+              <line class="link" x1="125" y1="125" x2="78.0" y2="206.4" />
+              <line class="link" x1="125" y1="125" x2="31.0" y2="125.0" />
+              <line class="link" x1="125" y1="125" x2="78.0" y2="43.6" />
+              <line class="link" x1="125" y1="125" x2="172.0" y2="43.6" />
+            </svg>
+            <div class="core"><svg width="26" height="26"><use href="#i-book" /></svg></div>
+            <div class="orbit">
+            <div class="sat" style="--a:0deg"><svg width="14" height="14" viewBox="0 0 24 24"><path d="M8 4.5h5.5L18 9v10.5H8z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/><path d="M13.5 4.5V9H18" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></div>
+            <div class="sat" style="--a:60deg"><svg width="14" height="14" viewBox="0 0 24 24"><path d="M9 14a4 4 0 015.7 0l1.4-1.4a4 4 0 00-5.7-5.7L9 8.3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/><path d="M15 10a4 4 0 01-5.7 0L7.9 11.4a4 4 0 005.7 5.7L15 15.7" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg></div>
+            <div class="sat" style="--a:120deg"><svg width="14" height="14" viewBox="0 0 24 24"><path d="M4.5 10.5V5.5h5l9 9-4.5 4.5-9-9z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/><circle cx="8" cy="9" r="1.2" fill="currentColor"/></svg></div>
+            <div class="sat" style="--a:180deg"><svg width="14" height="14" viewBox="0 0 24 24"><path d="M4.5 6.5h13v9h-8l-3 2.5v-2.5h-2z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/></svg></div>
+            <div class="sat" style="--a:240deg"><svg width="14" height="14" viewBox="0 0 24 24"><circle cx="11" cy="11" r="4.6" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M14.6 14.6L18 18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+            <div class="sat" style="--a:300deg"><svg width="14" height="14" viewBox="0 0 24 24"><path d="M4.5 7.5h4l1.4 1.8h9.6v8.2H4.5z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/></svg></div>
+            </div>
+          </div>
+        </div>
+        <div class="v3-copy">
+          <h3>知识库功能未开启</h3>
+          <p>请联系管理员在「系统配置 → 知识库设置」中开启。</p>
+        </div>
+      </div>
+    </div>
+    <div class="plan-head" style="margin-top:16px">
+      <h2>① 知识网络：六条虚线在流动，节点缓慢公转</h2>
+      <p class="why">
+        中心是「知识库」本体（书 + 两圈呼吸环 + 向外扩散的光晕），外圈 6 个卫星节点代表文档、链接、标签、对话、检索、目录，
+        各自反向自转保持图标正向；连线是流动的虚线，暗示「知识在被索引与串起来」。全部只用 transform / opacity / stroke-dashoffset。
+      </p>
+      <div class="row"><span class="badge primary">隐喻最强</span><span class="badge emerald">成本：纯 CSS，约 40 行</span></div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-v3b">
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main v3-main">
+        <div class="v3-stage">
+          <div class="shelf">
+            <div class="dust">
+            <i style="left:10%;bottom:18%;animation-delay:0s;animation-duration:7s"></i>
+            <i style="left:24%;bottom:6%;animation-delay:1.2s;animation-duration:8s"></i>
+            <i style="left:38%;bottom:26%;animation-delay:2.4s;animation-duration:6.5s"></i>
+            <i style="left:52%;bottom:10%;animation-delay:0.6s;animation-duration:7.5s"></i>
+            <i style="left:64%;bottom:22%;animation-delay:3s;animation-duration:8.5s"></i>
+            <i style="left:78%;bottom:8%;animation-delay:1.8s;animation-duration:7s"></i>
+            <i style="left:88%;bottom:30%;animation-delay:2.2s;animation-duration:9s"></i>
+            <i style="left:46%;bottom:34%;animation-delay:4.2s;animation-duration:6.8s"></i>
+            </div>
+            <div class="lock"><svg width="26" height="26"><use href="#i-lock" /></svg></div>
+            <svg class="books" viewBox="0 0 300 120" aria-hidden="true">
+              <g class="bk"><rect x="52" y="30" width="26" height="82" rx="4" fill="#fff" stroke="#cfe0ff" />
+                <rect x="52" y="30" width="26" height="10" rx="4" fill="#eaf2ff" /><path d="M65 52v40" stroke="#e3edfb" /></g>
+              <g class="bk"><rect x="82" y="18" width="30" height="94" rx="4" fill="#fff" stroke="#bcd4fb" />
+                <rect x="82" y="18" width="30" height="11" rx="4" fill="#dbe8ff" /><path d="M97 44v46" stroke="#e3edfb" /></g>
+              <g class="bk"><rect x="116" y="34" width="24" height="78" rx="4" fill="#fff" stroke="#cfe0ff" />
+                <rect x="116" y="34" width="24" height="10" rx="4" fill="#eaf2ff" /><path d="M128 56v38" stroke="#e3edfb" /></g>
+              <g class="bk"><rect x="144" y="24" width="28" height="88" rx="4" fill="#fff" stroke="#bcd4fb" />
+                <rect x="144" y="24" width="28" height="11" rx="4" fill="#dbe8ff" /><path d="M158 48v42" stroke="#e3edfb" /></g>
+              <g class="bk"><rect x="176" y="40" width="26" height="72" rx="4" fill="#fff" stroke="#cfe0ff" />
+                <rect x="176" y="40" width="26" height="10" rx="4" fill="#eaf2ff" /><path d="M189 60v34" stroke="#e3edfb" /></g>
+              <g class="bk"><rect x="206" y="30" width="30" height="82" rx="4" fill="#fff" stroke="#bcd4fb" />
+                <rect x="206" y="30" width="30" height="11" rx="4" fill="#dbe8ff" /><path d="M221 54v40" stroke="#e3edfb" /></g>
+              <path d="M36 112h228" stroke="#dbe7fb" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </div>
+        </div>
+        <div class="v3-copy">
+          <h3>知识库功能未开启</h3>
+          <p>请联系管理员在「系统配置 → 知识库设置」中开启。</p>
+        </div>
+      </div>
+    </div>
+    <div class="plan-head" style="margin-top:16px">
+      <h2>② 书架浮尘：书脊轻微起伏，细小的光点往上飘</h2>
+      <p class="why">
+        更直白的「知识」隐喻——一排书安静地立着，按 0.3s 错峰轻微起伏（几乎是呼吸感，不抢注意力），
+        上方 8 颗细点以不同速度上浮淡出，像书架上的浮尘。整体动作幅度极小，适合长期停留的页面。
+      </p>
+      <div class="row"><span class="badge emerald">最克制</span><span class="badge muted">隐喻直白（书）</span></div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-v3c">
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main v3-main">
+        <div class="v3-stage">
+          <div class="stack">
+            <div class="scan" aria-hidden="true"></div>
+            <div class="card">
+              <span class="tag">文档</span>
+              <div class="ln m"></div><div class="ln"></div><div class="ln s"></div>
+            </div>
+            <div class="card">
+              <span class="tag">标签</span>
+              <div class="ln"></div><div class="ln m"></div><div class="ln s"></div>
+            </div>
+            <div class="card">
+              <span class="tag">引用</span>
+              <div class="ln m"></div><div class="ln s"></div><div class="ln"></div>
+            </div>
+          </div>
+        </div>
+        <div class="v3-copy">
+          <h3>知识库功能未开启</h3>
+          <p>请联系管理员在「系统配置 → 知识库设置」中开启。</p>
+        </div>
+      </div>
+    </div>
+    <div class="plan-head" style="margin-top:16px">
+      <h2>③ 索引卡流转：三张卡片轮流被「抽出」，外圈扫描线在转</h2>
+      <p class="why">
+        三张索引卡（文档 / 标签 / 引用）以 2.4s 错峰依次抬起再落下，像有人在翻检索卡；
+        外圈一条虚线缓慢公转，顶端一颗光点——暗示「正在检索」。动作有节奏但不喧闹。
+      </p>
+      <div class="row"><span class="badge primary">最像"知识被翻阅"</span><span class="badge amber">动作最大，可能抢注意力</span></div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-v2a">
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main v2-main">
+        <div class="v2-card">
+            <div class="v2-ico"><svg width="28" height="28"><use href="#i-book" /></svg></div>
+            <h3>知识库功能未开启</h3>
+            <p>请联系管理员在「系统配置 → 知识库设置」中开启。</p>
+        </div>
+      </div>
+    </div>
+    <div class="plan-head" style="margin-top:16px">
+      <h2>① 居中卡：把「空」当成一个成品状态来设计</h2>
+      <p class="why">
+        不再假装有个工作台。背景用极淡点阵 + 中心白色光晕，让页面有质感而不是一片白；
+        卡片 400px、圆角 20、柔和投影，只有图标 / 标题 / 一句话三件东西。
+      </p>
+      <div class="row"><span class="badge emerald">零灰块、零锁标</span><span class="badge primary">视觉焦点明确</span><span class="badge muted">手机端同构</span></div>
+    </div>
+  </section>
+
+    <div style="margin-top:16px;background:#fff;border:1px solid var(--border);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow-sm)">
+      <h2 style="margin-bottom:8px">手机端（375px）：同一个居中卡，缩一档</h2>
+      <p class="why" style="font-size:12.5px;color:var(--text-2);margin:0 0 12px">
+        卡片贴边留 16px、图标 54px、标题 16px；② 的轮廓与 ③ 的插画在手机上都不出现（三栏本就堆叠，画出来反而乱）。
+      </p>
+      <div class="phones">
+        <div>
+          <div class="phone" style="background:#f6f7f9">
+            <div class="statusbar"><span>9:41</span><span>●●● ⌁</span></div>
+            <div class="appbar"><span class="back">‹</span>知识库管理</div>
+            <div class="body" style="display:flex;align-items:center;justify-content:center;min-height:430px;position:relative">
+              <div style="position:absolute;inset:0;background-image:radial-gradient(circle,#d9e2ee 1px,transparent 1px);background-size:16px 16px;opacity:.8"></div>
+              <div style="position:absolute;inset:0;background:radial-gradient(ellipse 60% 50% at 50% 50%,rgba(255,255,255,.95),rgba(255,255,255,.5) 60%,rgba(246,247,249,0) 100%)"></div>
+              <div style="position:relative;width:100%;max-width:300px;background:#fff;border:1px solid #e4ebf5;border-radius:18px;
+                padding:28px 22px 26px;text-align:center;box-shadow:0 1px 2px rgba(15,23,42,.04),0 14px 32px -14px rgba(15,23,42,.16)">
+                <div style="width:54px;height:54px;border-radius:16px;margin:0 auto 13px;display:flex;align-items:center;justify-content:center;
+                  background:linear-gradient(160deg,#eaf1ff,#dbe8ff);border:1px solid #d5e3ff;color:var(--primary)">
+                  <svg width="26" height="26"><use href="#i-book" /></svg>
+                </div>
+                <div style="font-size:16px;font-weight:700;color:#0f172a;margin-bottom:6px">知识库功能未开启</div>
+                <div style="font-size:12.5px;line-height:1.7;color:#64748b">请联系管理员在「系统配置 → 知识库设置」中开启。</div>
+              </div>
+            </div>
+            <div class="tabbar"><span>会话</span><span class="on">知识库</span><span>工作空间</span><span>我的</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  <section class="pane" id="pane-v2b">
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main v2-main">
+        <div class="v2-with-skeleton">
+          <div class="v2-card">
+            <div class="v2-ico"><svg width="28" height="28"><use href="#i-book" /></svg></div>
+            <h3>知识库功能未开启</h3>
+            <p>请联系管理员在「系统配置 → 知识库设置」中开启。</p>
+          </div>
+          <div class="v2-outline" aria-hidden="true">
+            <div class="frame">
+              <div class="bar"><i></i><i></i><i></i></div>
+              <div class="cols">
+                <div class="l">
+                  <div></div>
+                  <div style="width:60%"></div>
+                  <div></div><div></div><div></div><div></div>
+                </div>
+                <div class="r">
+                  <div class="hd"></div>
+                  <div class="cards"><div></div><div></div><div></div><div></div></div>
+                  <div class="line"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="v2-caption">开启后这里会显示你的知识库列表与概览</div>
+        </div>
+      </div>
+    </div>
+    <div class="plan-head" style="margin-top:16px">
+      <h2>② 卡 + 淡轮廓：保留「开启后有东西」的暗示</h2>
+      <p class="why">
+        关键差别：轮廓按<b>真实布局比例</b>画（带标题栏、圆点、列宽、圆角），整体压到 50% 透明——
+        看起来像"未激活的界面"，而不是上一版那种散落的灰条。去掉中间那个突兀的锁胶囊，改用一句话说明。
+      </p>
+      <div class="row"><span class="badge amber">仍占半屏</span><span class="badge muted">比灰骨架有结构感</span></div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-v2c">
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main v2-main">
+        <div class="v2-split">
+          <div class="txt">
+            <div class="v2-ico"><svg width="28" height="28"><use href="#i-book" /></svg></div>
+            <h3>知识库功能未开启</h3>
+            <p>请联系管理员在「系统配置 → 知识库设置」中开启。开启后，上传的文档会被切片建索引，智能体回答时能引用原文。</p>
+          </div>
+          <div class="art"><svg viewBox="0 0 320 260" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e8f0ff" /><stop offset="1" stop-color="#d6e6ff" />
+    </linearGradient>
+    <linearGradient id="g2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f4f8ff" /><stop offset="1" stop-color="#e9f1ff" />
+    </linearGradient>
+  </defs>
+  <circle cx="160" cy="132" r="112" fill="url(#g2)" opacity=".85" />
+  <circle cx="160" cy="132" r="112" stroke="#dbe7f8" stroke-dasharray="4 7" />
+  <!-- 书堆 -->
+  <rect x="86" y="150" width="148" height="20" rx="6" fill="#fff" stroke="#cddffa" />
+  <rect x="96" y="128" width="128" height="20" rx="6" fill="#fff" stroke="#d3e2fb" />
+  <rect x="80" y="106" width="160" height="22" rx="7" fill="url(#g1)" stroke="#bcd4fb" />
+  <path d="M112 106v22M208 106v22" stroke="#bcd4fb" />
+  <!-- 锁 -->
+  <rect x="136" y="56" width="48" height="40" rx="11" fill="#fff" stroke="#bcd4fb" stroke-width="2" />
+  <path d="M148 56v-9a12 12 0 0124 0v9" stroke="#bcd4fb" stroke-width="2.4" fill="none" />
+  <circle cx="160" cy="74" r="4.2" fill="#8fb8f8" />
+  <path d="M160 78v7" stroke="#8fb8f8" stroke-width="2.6" stroke-linecap="round" />
+  <!-- 漂浮小点 -->
+  <circle cx="70" cy="86" r="3" fill="#c9dcfa" />
+  <circle cx="250" cy="94" r="2.5" fill="#d7e5fb" />
+  <circle cx="246" cy="176" r="3.5" fill="#cfe0fa" />
+  <circle cx="74" cy="168" r="2" fill="#d7e5fb" />
+</svg></div>
+        </div>
+      </div>
+    </div>
+    <div class="plan-head" style="margin-top:16px">
+      <h2>③ 左文右图：视觉最平衡，像产品里认真做过的空状态</h2>
+      <p class="why">
+        左边文案、右边一张几何插画（书堆 + 锁 + 虚线圈 + 漂浮点，全部用品牌蓝的浅色阶），
+        页面不再是"中间一坨、四周空"，而是有左右重量的构图。代价是要画一张插画。
+      </p>
+      <div class="row"><span class="badge primary">最有设计感</span><span class="badge muted">需要一张 SVG 插画（可直接内联）</span></div>
+    </div>
+  </section>
+
+  <!-- ==================== 定稿（极简·无按钮） ==================== -->
+  <section class="pane" id="pane-c2">
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main">
+        <div class="offpage" style="padding:34px 20px 14px">
+          <div class="offcard" style="max-width:520px">
+            <div class="big-ico" style="width:60px;height:60px;border-radius:17px;margin-bottom:14px">
+              <svg width="30" height="30"><use href="#i-book" /></svg>
+            </div>
+            <h3 style="font-size:18px;margin-bottom:6px">知识库功能未开启</h3>
+            <p class="lead" style="margin-bottom:0">
+              请联系管理员在「系统配置 → 知识库设置」中开启。
+            </p>
+          </div>
+        </div>
+        <div style="position:relative;padding:0 16px 18px">
+          <div style="opacity:.34;pointer-events:none;filter:saturate(.35)" aria-hidden="true">
+            <div class="cols">
+              <div class="left">
+                <div class="search">🔍 搜索知识库</div>
+                <div class="lab">快捷视图</div>
+                <div class="li on">▦ 知识库概览</div>
+                <div class="li">▤ 全部知识库<span class="n">3</span></div>
+                <div class="li">☆ 我的收藏<span class="n">1</span></div>
+                <div class="li">◷ 最近访问<span class="n">2</span></div>
+              </div>
+              <div class="right">
+                <div class="rh"><div><h3>知识库概览</h3><div class="sub">3 个知识库 · 128 篇文档 · 最近更新 2 小时前</div></div></div>
+                <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px">
+                  <div style="height:50px;border-radius:9px;background:var(--muted)"></div>
+                  <div style="height:50px;border-radius:9px;background:var(--muted)"></div>
+                  <div style="height:50px;border-radius:9px;background:var(--muted)"></div>
+                  <div style="height:50px;border-radius:9px;background:var(--muted)"></div>
+                </div>
+                <div style="height:74px;border-radius:9px;background:var(--muted);margin-top:10px"></div>
+              </div>
+            </div>
+          </div>
+          <div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:5px;
+            background:#fff;border:1px solid var(--border);border-radius:999px;padding:2px 10px;font-size:10.5px;font-weight:700;color:var(--text-3);box-shadow:var(--shadow-sm)">
+            <svg width="11" height="11"><use href="#i-lock" /></svg>开启后可用
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:22px;background:#fff;border:1px solid var(--border);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow-sm)">
+      <h2>移动端（375px）：同一套文案，但预览要退化成骨架</h2>
+      <p class="why" style="font-size:13px;color:var(--text-2);margin:0">
+        手机上三栏本来就会堆叠，把桌面那套灰化工作台照搬过来只会变成一堆看不懂的灰块。
+        所以手机端：<b>不渲染紧凑工具条</b>（那上面的新建/刷新此时全是废动作），
+        文案单列居中，预览退化成 3 条列表骨架 + 居中锁标；底部导航保留，用户还能去别的页面。
+      </p>
+      <div class="phones">
+        <div>
+          <div class="phone">
+            <div class="statusbar"><span>9:41</span><span>●●● ⌁</span></div>
+            <div class="appbar"><span class="back">‹</span>知识库管理</div>
+            <div class="body">
+              <div class="centered">
+                <div class="pico"><svg width="26" height="26"><use href="#i-book" /></svg></div>
+                <h4>知识库功能未开启</h4>
+                <p>请联系管理员在「系统配置 → 知识库设置」中开启。</p>
+              </div>
+            </div>
+            <div class="tabbar"><span>会话</span><span class="on">知识库</span><span>工作空间</span><span>我的</span></div>
+          </div>
+          <div class="cap" style="margin-top:8px;font-size:12px;color:var(--text-3);max-width:375px">
+            <b>推荐：无预览。</b>手机上垂直居中，一句话说完，不需要滚动。
+          </div>
+        </div>
+        <div>
+          <div class="phone">
+            <div class="statusbar"><span>9:41</span><span>●●● ⌁</span></div>
+            <div class="appbar"><span class="back">‹</span>知识库管理</div>
+            <div class="body">
+              <div class="centered" style="flex:0 0 auto;padding-top:10px">
+                <div class="pico"><svg width="26" height="26"><use href="#i-book" /></svg></div>
+                <h4>知识库功能未开启</h4>
+                <p>请联系管理员在「系统配置 → 知识库设置」中开启。</p>
+              </div>
+              <div class="mini-preview">
+                <div class="row-skel"></div>
+                <div class="row-skel"></div>
+                <div class="row-skel"></div>
+                <div class="lockchip"><svg width="10" height="10"><use href="#i-lock" /></svg>开启后可用</div>
+              </div>
+            </div>
+            <div class="tabbar"><span>会话</span><span class="on">知识库</span><span>工作空间</span><span>我的</span></div>
+          </div>
+          <div class="cap" style="margin-top:8px;font-size:12px;color:var(--text-3);max-width:375px">
+            <b>备选：骨架预览。</b>想保留"开启后能看到什么"的暗示时用这个，代价是多占半屏。
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 B ==================== -->
+  <section class="pane" id="pane-b">
+    <div class="plan-head">
+      <h2>方案 B · 功能未开启时整页换成一个「未启用」页（推荐）</h2>
+      <p class="why">
+        不再渲染工作台：没有搜索框、配额、筛选器，也没有任何「新建」。中间一张卡片说清三件事——
+        <b>为什么看不到</b>、<b>谁来开</b>（按角色给不同按钮）、<b>开了之后能得到什么</b>。
+        管理员能一键跳去系统配置；普通用户拿到可复制的指引，而不是一个配置键名。
+      </p>
+      <div class="row">
+        <span class="badge emerald">零无效入口</span>
+        <span class="badge primary">按角色分流</span>
+        <span class="badge muted">配置键名只给管理员看</span>
+      </div>
+    </div>
+    <div class="roles" data-roles="b">
+      <button class="on" data-role="admin">管理员视角</button>
+      <button data-role="member">普通用户视角</button>
+    </div>
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it"><span class="ic">▤</span>新建会话</div>
+        <div class="it"><span class="ic">✦</span>专家 · 技能 · 连接器</div>
+        <div class="it"><span class="ic">◷</span>定时任务</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main" style="display:flex">
+        <div class="offpage" style="flex:1 1 auto">
+          <div class="offcard">
+            <div class="big-ico"><svg width="34" height="34"><use href="#i-book" /></svg></div>
+            <h3>知识库功能未开启</h3>
+            <p class="lead">
+              知识库是<b>可选功能</b>，当前由管理员关闭。开启后你可以上传文档，
+              智能体在对话里能检索并给出来源引用。
+            </p>
+            <div class="state" data-b-state><i></i>当前状态：已关闭 <code data-b-key>knowledge_base_enabled = false</code></div>
+            <div class="actions" data-b-actions>
+              <button class="btn primary lg" data-toast="正在前往「系统配置 → 知识库设置」…">去系统配置开启</button>
+              <button class="btn lg">查看开启说明</button>
+            </div>
+            <div class="perks">
+              <div class="perk">
+                <div class="pi"><svg width="14" height="14"><use href="#i-upload" /></svg></div>
+                <b>上传即解析</b><span>PDF / Word / 网页，自动切片建索引，不用自己搭向量库。</span>
+              </div>
+              <div class="perk">
+                <div class="pi"><svg width="14" height="14"><use href="#i-spark" /></svg></div>
+                <b>对话里被引用</b><span>智能体回答时带出处，能点开原文对应段落。</span>
+              </div>
+              <div class="perk">
+                <div class="pi"><svg width="14" height="14"><use href="#i-shield" /></svg></div>
+                <b>按范围共享</b><span>授权可见 / 团队空间 / 个人私有，三档权限互不越界。</span>
+              </div>
+            </div>
+            <details class="howto">
+              <summary><svg width="12" height="12"><use href="#i-gear" /></svg>如何开启（管理员操作，约 1 分钟）</summary>
+              <div class="body">
+                <ol>
+                  <li>进入「系统配置」→ 左侧分组「知识库」。</li>
+                  <li>打开「知识库总开关」（配置键 <code>knowledge_base_enabled</code>）。</li>
+                  <li>若使用 RAGFlow 引擎，补齐服务地址与 API Key，点「测试连接」。</li>
+                  <li>保存后回到本页刷新，左侧会出现「新建知识库」。</li>
+                </ol>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 A ==================== -->
+  <section class="pane" id="pane-a">
+    <div class="plan-head">
+      <h2>方案 A · 保留工作台，只做「角色化横幅 + 控件禁用」（最小改动）</h2>
+      <p class="why">
+        结构不动，把两条黄条合成一条、按角色给不同按钮，所有新建 / 同步 / 搜索 / 配额置灰并在 tooltip 里说明原因，
+        空态文案从「还没有知识库」改成「功能开启后这里会显示知识库」。
+      </p>
+      <div class="row">
+        <span class="badge emerald">改动最小（一个组件内条件渲染）</span>
+        <span class="badge amber">空工作台仍在，视觉上依旧"没准备好"</span>
+      </div>
+    </div>
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+        <div class="it"><span class="ic">▭</span>工作空间</div>
+      </div>
+      <div class="main">
+        <div class="alert" style="background:#eff6ff;border-color:#bfdbfe">
+          <span class="ai" style="background:#dbeafe;border-color:#bfdbfe;color:#1d4ed8">ⓘ</span>
+          <div style="flex:1 1 auto">
+            <h4 style="color:#1e3a8a">知识库功能未开启</h4>
+            <p style="color:#1d4ed8">开启后可上传文档并让智能体检索引用。当前所有知识库操作已暂时隐藏。</p>
+          </div>
+          <button class="btn primary" style="align-self:center" data-toast="正在前往「系统配置 → 知识库设置」…">去开启</button>
+        </div>
+        <div class="hero-card">
+          <div class="h">知识库管理 <span class="badge muted">显示指引</span></div>
+          <div style="display:flex;gap:6px">
+            <span class="btn ghost" aria-disabled="true" title="功能未开启">刷新</span>
+            <span class="btn primary" aria-disabled="true" title="功能未开启">新建知识库</span>
+          </div>
+        </div>
+        <div class="cols">
+          <div class="left disabled">
+            <div class="search" aria-disabled="true" style="cursor:not-allowed" title="功能未开启">🔍 搜索知识库</div>
+            <div class="lab">知识库配额</div>
+            <div class="quota"></div>
+            <div class="lab">快捷视图</div>
+            <div class="li"><span class="ic">▦</span>知识库概览</div>
+            <div class="li"><span class="ic">▤</span>全部知识库<span class="n">—</span></div>
+            <div class="li"><span class="ic">☆</span>我的收藏<span class="n">—</span></div>
+          </div>
+          <div class="right">
+            <div class="rh">
+              <div>
+                <h3>知识库概览</h3>
+                <div class="sub">功能开启后这里会显示知识库数量与文档统计</div>
+              </div>
+              <div class="acts">
+                <span class="btn primary" aria-disabled="true" title="功能未开启">新建知识库</span>
+                <span class="btn" aria-disabled="true" title="功能未开启">从 RAGFlow 同步</span>
+              </div>
+            </div>
+            <div class="empty-box">
+              <div class="ico"><svg width="26" height="26"><use href="#i-lock" /></svg></div>
+              <div class="t">功能开启后，这里会显示你的知识库</div>
+              <div class="d">目前没有可展示的内容，因为知识库功能处于关闭状态——这不是「你还没有数据」。</div>
+              <button class="btn primary" data-toast="正在前往「系统配置 → 知识库设置」…">去开启</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 C ==================== -->
+  <section class="pane" id="pane-c">
+    <div class="plan-head">
+      <h2>方案 C · 未启用页 + 灰化工作台预览</h2>
+      <p class="why">
+        在方案 B 的卡片下面，额外给出「开启后的样子」灰化骨架（左侧库列表 + 右侧概览的轮廓），
+        让管理员在开启前就能判断这块是不是自己需要的。信息更完整，但页面更长、普通用户用不上。
+      </p>
+      <div class="row">
+        <span class="badge primary">帮助管理员决策</span>
+        <span class="badge amber">页面变长；对普通用户是噪音</span>
+      </div>
+    </div>
+    <div class="app">
+      <div class="nav">
+        <div class="brand">◈ 南子 · 智能体平台</div>
+        <div class="it on"><span class="ic">▣</span>知识库</div>
+      </div>
+      <div class="main">
+        <div class="offpage" style="padding:22px 20px 10px">
+          <div class="offcard">
+            <div class="big-ico"><svg width="34" height="34"><use href="#i-book" /></svg></div>
+            <h3>知识库功能未开启</h3>
+            <p class="lead">开启后，你会得到下面这样一个工作台。当前它只是预览，所有操作都会在开启后才可用。</p>
+            <div class="state"><i></i>当前状态：已关闭</div>
+            <div class="actions">
+              <button class="btn primary lg" data-toast="正在前往「系统配置 → 知识库设置」…">去系统配置开启</button>
+              <button class="btn lg">查看开启说明</button>
+            </div>
+          </div>
+        </div>
+        <div style="position:relative;padding:0 16px 18px">
+          <div style="opacity:.38;pointer-events:none;filter:saturate(.4)" aria-hidden="true">
+            <div class="cols">
+              <div class="left">
+                <div class="search">🔍 搜索知识库</div>
+                <div class="lab">快捷视图</div>
+                <div class="li on">▦ 知识库概览</div>
+                <div class="li">▤ 全部知识库<span class="n">3</span></div>
+                <div class="li">☆ 我的收藏<span class="n">1</span></div>
+                <div class="li">◷ 最近访问<span class="n">2</span></div>
+              </div>
+              <div class="right">
+                <div class="rh"><div><h3>知识库概览</h3><div class="sub">3 个知识库 · 128 篇文档 · 最近更新 2 小时前</div></div></div>
+                <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px">
+                  <div style="height:54px;border-radius:9px;background:var(--muted)"></div>
+                  <div style="height:54px;border-radius:9px;background:var(--muted)"></div>
+                  <div style="height:54px;border-radius:9px;background:var(--muted)"></div>
+                  <div style="height:54px;border-radius:9px;background:var(--muted)"></div>
+                </div>
+                <div style="height:90px;border-radius:9px;background:var(--muted);margin-top:10px"></div>
+              </div>
+            </div>
+          </div>
+          <div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:6px;
+            background:#fff;border:1px solid var(--border);border-radius:999px;padding:3px 12px;font-size:11px;font-weight:700;color:var(--text-2);box-shadow:var(--shadow-sm)">
+            <svg width="12" height="12"><use href="#i-lock" /></svg>开启后可用
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 状态矩阵 ==================== -->
+  <section class="pane" id="pane-matrix">
+    <div class="matrix">
+      <h2>三种「空」必须分开，否则文案必然打架</h2>
+      <p style="font-size:12.5px;margin:6px 0 10px">
+        截图里同时出现了「功能未开启」和「引擎未连接，数字来自缓存」——这是两个不同层级的状态，现在被并列成两条黄条。
+      </p>
+      <table>
+        <thead><tr><th>状态</th><th>触发条件</th><th>页面表现</th><th>谁能解决</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><b>功能未开启</b><br><span style="color:var(--text-3);font-size:11.5px">配置层，阻断</span></td>
+            <td><code>knowledge_base_enabled = false</code></td>
+            <td><b>方案 B 的整页未启用态</b>：不渲染工作台、不出现任何新建入口</td>
+            <td>管理员（系统配置）</td>
+          </tr>
+          <tr>
+            <td><b>引擎未连接</b><br><span style="color:var(--text-3);font-size:11.5px">依赖层，可运行</span></td>
+            <td>开关已开，但 RAGFlow 地址/Key 不通</td>
+            <td>保留工作台，<b>一条</b>提示条 + 「重试连接」；数字标注「来自缓存，最后更新 10:32」，不重复给第二条黄条</td>
+            <td>管理员（Kubernetes / RAGFlow 侧）</td>
+          </tr>
+          <tr>
+            <td><b>已开启但没有知识库</b><br><span style="color:var(--text-3);font-size:11.5px">数据层，真空态</span></td>
+            <td>开关开、连接正常、可见库数 = 0</td>
+            <td>现有空态卡可用，但主按钮改成「上传第一份文档」（比「新建知识库」更接近下一步）</td>
+            <td>当前用户</td>
+          </tr>
+        </tbody>
+      </table>
+      <p style="margin:12px 0 0;font-size:12.5px;color:var(--text-3)">
+        判断顺序也应是这个顺序：先看开关（阻断）→ 再看连接（降级）→ 最后才是数据（正常空态）。
+        现在的实现是三条并列渲染，所以会同时冒出两条黄条。
+      </p>
+    </div>
+  </section>
+
+  <div class="foot">
+    <h2>落地清单（推荐方案 B，落点是 KnowledgeBaseManagement.vue）</h2>
+    <table>
+      <thead><tr><th>项</th><th>改什么</th><th>怎么做</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>根分支</td>
+          <td>未开启时不渲染工作台</td>
+          <td>在模板根部加 <code>v-if="isKnowledgeEnabled"</code> 包住现有三栏；<code>v-else</code> 渲染新的 <code>KnowledgeDisabledState</code> 组件（建议抽成独立 SFC，便于移动端另做布局）。</td>
+        </tr>
+        <tr>
+          <td>角色判断</td>
+          <td>管理员 / 普通用户两套文案</td>
+          <td>复用已有的权限判断（系统配置菜单的 <code>menu:system:config</code> 或 <code>element:*</code> 口径），不新增接口。</td>
+        </tr>
+        <tr>
+          <td>不放开启按钮</td>
+          <td>不做跳转（普通用户没有系统配置权限）</td>
+          <td>不再有 <code>router.push('/system-config')</code>。主按钮改为「复制开启说明，发给管理员」：<code>navigator.clipboard.writeText(COPY_TEXT)</code>，失败降级 <code>textarea + document.execCommand('copy')</code>；复制后按钮短暂变「已复制 ✓」并浮出所复制的原文，让用户知道发了什么。</td>
+        </tr>
+        <tr>
+          <td>管理员视角</td>
+          <td>同样不给按钮</td>
+          <td>只换一行提示：「你是管理员，可以自己在系统配置 → 知识库设置里开启」。判断复用现有权限口径（系统配置菜单 / <code>element:*</code>），不新增接口。</td>
+        </tr>
+        <tr>
+          <td>文案</td>
+          <td>去掉配置键名对普通用户的暴露</td>
+          <td>管理员显示 <code>knowledge_base_enabled = false</code> 便于自查；普通用户只显示「由管理员关闭」。</td>
+        </tr>
+        <tr>
+          <td>已有的两条黄条</td>
+          <td>合并</td>
+          <td>删除顶部那条与「引擎未连接」那条在未开启态下的渲染；引擎未连接提示只在「已开启」态出现，且只留一条。</td>
+        </tr>
+        <tr>
+          <td>空态文案</td>
+          <td>真空态与未启用分开</td>
+          <td>未启用 → 「功能开启后，这里会显示你的知识库」；真空态 → 保留现有文案，但主按钮改为「上传第一份文档」并直达上传流程。</td>
+        </tr>
+        <tr>
+          <td>测试</td>
+          <td>契约断言</td>
+          <td>断言未开启态下模板不出现「新建知识库」「从 RAGFlow 同步」「搜索知识库」；断言管理员/普通用户两种按钮文案；断言两条黄条不会同时渲染。</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12.5px">
+      移动端：未启用页只需一张卡片 + 两个按钮，天然比工作台更适合小屏，不需要单独设计——直接复用同一组件。
+    </p>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  const tabs = document.querySelectorAll('.tab');
+  const panes = document.querySelectorAll('.pane');
+  tabs.forEach(t => t.addEventListener('click', () => {
+    tabs.forEach(x => x.classList.toggle('active', x === t));
+    panes.forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.pane));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+
+  // 角色切换（方案 B）
+  const roles = document.querySelector('[data-roles="b"]');
+  const actions = document.querySelector('[data-b-actions]');
+  const stateEl = document.querySelector('[data-b-state]');
+  const keyEl = document.querySelector('[data-b-key]');
+  roles?.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      roles.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === btn));
+      const admin = btn.dataset.role === 'admin';
+      if (admin) {
+        actions.innerHTML = '<button class="btn primary lg" data-toast="正在前往「系统配置 → 知识库设置」…">去系统配置开启</button>'
+          + '<button class="btn lg">查看开启说明</button>';
+        stateEl.innerHTML = '<i></i>当前状态：已关闭 <code>knowledge_base_enabled = false</code>';
+      } else {
+        actions.innerHTML = '<button class="btn primary lg" data-toast="已复制管理员配置路径，可发给管理员">复制配置路径给管理员</button>'
+          + '<button class="btn lg">查看能做什么</button>';
+        stateEl.innerHTML = '<i></i>当前状态：由管理员关闭';
+      }
+      bindToasts();
+    });
+  });
+
+  // 动效开关：直接对比「有动画 / 静止」两种观感
+  const motionToggle = document.getElementById('motionToggle');
+  motionToggle?.addEventListener('click', () => {
+    const off = document.body.classList.toggle('motion-off');
+    motionToggle.textContent = off ? '动效：关' : '动效：开';
+  });
+
+  const toast = document.getElementById('toast');
+  let toastTimer = null;
+  function bindToasts() {
+    document.querySelectorAll('[data-toast]').forEach(el => {
+      el.onclick = () => {
+        toast.textContent = el.dataset.toast;
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toast.classList.remove('show'), 1900);
+      };
+    });
+  }
+  bindToasts();
+</script>
+</body>
+</html>

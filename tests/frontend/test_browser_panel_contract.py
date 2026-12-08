@@ -684,3 +684,27 @@ def test_browser_panel_uses_active_burst_interval_after_ai_actions():
     assert source.count("clearTimeout(activeBurstTimer);") >= 2, (
         "stopPolling 路径与 closeSocket/卸载路径都应清理活跃窗口定时器"
     )
+
+
+def test_browser_panel_stops_probe_and_resumes_polling_after_captcha_resolves():
+    """人工通过验证码收到正常帧后，必须停止验证码追帧探针、恢复自动刷新并给出明确提示。"""
+    source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
+
+    clear_block = source.split("const clearResolvedCaptchaState = () => {", 1)[1].split("\n};", 1)[0]
+    assert "stopCaptchaResultProbe();" in clear_block, "验证已通过后必须立即停止多余的追帧探针"
+
+    snapshot_resolve_block = source.split("} else if (captchaDetected.value || isCaptchaAction.value) {", 1)[1][:420]
+    assert "clearResolvedCaptchaState();" in snapshot_resolve_block
+    assert "startPolling();" in snapshot_resolve_block, "验证码通过后必须恢复自动刷新轮询"
+    assert "验证已通过" in snapshot_resolve_block, "人工通过验证后应提示可继续操作或交还 AI"
+
+
+def test_embed_chat_attach_browser_session_is_idempotent_for_same_open_session():
+    """提前推送与工具结束兜底会发两次同会话 browser_session，前端必须复用现有连接不重申 token。"""
+    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+
+    attach_block = source.split("const attachBrowserSession = async (", 1)[1].split("const BROWSER_OPEN_CONFLICT_MAX_RETRIES", 1)[0]
+    assert "browserSessionId.value === sessionId" in attach_block
+    assert "browserViewerToken.value" in attach_block
+    assert "browserPanelVisible.value" in attach_block
+    assert "attachingBrowserSession" in attach_block, "飞行中的同会话附着请求也应去重复用"

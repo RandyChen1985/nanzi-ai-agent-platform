@@ -133,8 +133,113 @@ function stripNotificationSupplement(text: string): string {
  * 列表里若直接截断前 72 字，所有定时任务都会长得一模一样。
  * 这里提取出真正的任务指令正文与任务 ID，详情里保留完整原文可展开查看。
  */
+/**
+ * 附件上下文块的特征词。
+ *
+ * 聊天页把「上传的附件 / 选中的知识库 / 数据集 / 记忆」拼进用户提问（见
+ * `useChatAttachments.appendAttachmentContext`），用 `\n\n---\n\n` 与用户正文隔开，
+ * 展示时只渲染分隔符之前的部分。历史行里存的是**拼接后的全文**，聊天日志若直接
+ * 显示，会把「其安全托管后的服务器绝对路径是：/app/data/upload/…」这种内部路径
+ * 摆到审计页上——既读不懂，也是路径泄漏。
+ */
+const ATTACHMENT_CONTEXT_MARKERS = [
+  '已挂载附件',
+  '用户本轮已上传文件附件',
+  '用户本轮已上传图片',
+  '用户本轮已从服务器挂载图片',
+  '用户本轮已挂载服务器本地',
+  '用户本轮已选择知识库',
+  '用户本轮已选择数据集',
+  '用户本轮已调用生态技能工作流',
+  '用户本轮挂载的技能「',
+  '以下引用的是历史记忆',
+  '其安全托管后的服务器绝对路径是',
+]
+
+const ATTACHMENT_CONTEXT_DIVIDER = '\n\n---\n\n'
+
+/**
+ * 剥掉用户提问尾部的「附件上下文块」，只留用户真正写下的正文。
+ *
+ * 按分隔符切段后逐段检查「紧接着分隔符的那一段」是否命中附件特征词：
+ * - 避免用户自己写的 `---` 分隔线后跟普通文本被误裁；
+ * - 用户自己写 `---` 且又挂载附件时，前面用户自写的 `---` 不会命中，只裁末尾附件块；
+ * - 历史记忆正文里若自带 `---`，也能在真正的附件块起点一次性剥离干净。
+ */
+export function stripAttachmentContext(rawQuery?: string | null): string {
+  const raw = rawQuery || ''
+  if (!raw.includes(ATTACHMENT_CONTEXT_DIVIDER)) return raw
+  const segments = raw.split(ATTACHMENT_CONTEXT_DIVIDER)
+  for (let i = 1; i < segments.length; i++) {
+    const seg = segments[i] || ''
+    if (ATTACHMENT_CONTEXT_MARKERS.some((marker) => seg.includes(marker))) {
+      return segments.slice(0, i).join(ATTACHMENT_CONTEXT_DIVIDER).trim()
+    }
+  }
+  return raw
+}
+
+/** 日志页展示的附件卡片数据（从提问文本里解析，历史行没有结构化的 files 字段）。 */
+export interface ParsedAttachmentHint {
+  filename: string
+  /** 服务器侧绝对路径；知识与数据集类附件为空串 */
+  path: string
+  kind: 'file' | 'image' | 'dir'
+}
+
+/**
+ * 从提问文本里解析出用户附带的文件。
+ *
+ * 历史行只存拼接后的提问全文，没有结构化的 `files` 元数据（那是 Redis 消息里的字段，
+ * 审计视图读不到别人的 Redis 历史），所以卡片只能从这段文本还原。
+ * 文案模板来自 `useChatAttachments.appendAttachmentContext`，改动那边时这里要同步。
+ */
+export function parseAttachmentHints(rawQuery?: string | null): ParsedAttachmentHint[] {
+  const raw = rawQuery || ''
+  if (!raw) return []
+
+  const patterns: Array<{ re: RegExp; kind: ParsedAttachmentHint['kind'] }> = [
+    { re: /用户本轮已上传文件附件：(.+?)，其安全托管后的服务器绝对路径是：(.+?)。/g, kind: 'file' },
+    { re: /用户本轮已(?:上传|从服务器挂载)图片：(.+?)，该图片已作为视觉多模态输入随消息一并发送（(?:托管|源)路径：(.+?)）/g, kind: 'image' },
+    { re: /用户本轮已挂载服务器本地文件：(.+?)，其真实的绝对路径是：(.+?)。/g, kind: 'file' },
+    { re: /用户本轮已挂载服务器本地目录：(.+?)，其真实的绝对路径是：(.+?)。/g, kind: 'dir' },
+  ]
+
+  const result: ParsedAttachmentHint[] = []
+  const seen = new Set<string>()
+  const push = (filename: string, path: string, kind: ParsedAttachmentHint['kind']) => {
+    const name = filename.trim()
+    if (!name) return
+    const key = `${name}::${path.trim()}`
+    if (seen.has(key)) return
+    seen.add(key)
+    result.push({ filename: name, path: path.trim(), kind })
+  }
+
+  for (const { re, kind } of patterns) {
+    re.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = re.exec(raw)) !== null) {
+      push(match[1] || '', match[2] || '', kind)
+    }
+  }
+
+  // 正文里那行「📄 已挂载附件：<文件名>」没有路径：只有在上面没解析到同名文件时才补，
+  // 避免同一个附件出现两张卡。
+  const headerRe = /📄\s*已挂载附件：(.+)/g
+  let headerMatch: RegExpExecArray | null
+  while ((headerMatch = headerRe.exec(raw)) !== null) {
+    const name = (headerMatch[1] || '').trim()
+    if (!name) continue
+    if (result.some((item) => item.filename === name)) continue
+    push(name, '', 'file')
+  }
+
+  return result
+}
+
 export function parseChatLogQuery(rawQuery?: string | null): ParsedChatLogQuery {
-  const rawText = (rawQuery || '').trim()
+  const rawText = stripAttachmentContext(rawQuery).trim()
   if (!rawText) {
     return {
       isAutomation: false,
@@ -301,4 +406,25 @@ export function countTurnToolSteps(timeline?: ProcessTimelineItem[] | null): num
     }
   }
   return count
+}
+
+/**
+ * 聊天日志里的用户展示名：`用户名 · 真实姓名`。
+ *
+ * 两个都要：用户名是核对登录名 / 定位账号的唯一键，真实姓名才是「认人」的部分。
+ * 只显示真实姓名时，同名、改名或外部同步的账号无法定位；只显示用户名时，审计页
+ * 面对一屏 `demo2`、`zhangwei` 基本认不出是谁。
+ *
+ * 真实姓名缺失（账号没填）时只回落到用户名，不补「未知」之类的占位——那会让
+ * 「没填姓名」看起来像一条数据错误；整行连用户名都没有时才是「匿名」。
+ */
+export function formatChatLogUserName(
+  username?: string | null,
+  realName?: string | null,
+): string {
+  const name = (username || '').trim()
+  const real = (realName || '').trim()
+  if (!name) return real || '匿名'
+  if (!real || real === name) return name
+  return `${name} · ${real}`
 }

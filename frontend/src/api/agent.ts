@@ -27,11 +27,50 @@ export interface ChatHistoryQueryParams {
   agent_id?: string
   conversation_id?: string
   username?: string
+  /** 「按用户」视图的聚合键（仅审计端点生效，普通 `/history` 会忽略它）：
+   *  用它而不用 username，才能覆盖 username 为空、只有 user_id 的历史行。 */
+  user_key?: string
   keyword?: string
   status?: string
   start_date?: string
   end_date?: string
   group_by_conversation?: boolean
+}
+
+/** 「按用户」聚合视图的查询参数：关键词在这里只匹配用户名 / 真实姓名。 */
+export interface ChatUserSummaryQueryParams {
+  page?: number
+  page_size?: number
+  keyword?: string
+  status?: string
+  agent_id?: string
+  start_date?: string
+  end_date?: string
+  /** recent（最近活跃）| sessions（会话数）| errors（异常数）| name（姓名） */
+  sort?: string
+}
+
+/** 聊天日志「按用户」视图的一行：某个归属用户的聚合统计。 */
+export interface ChatUserSummary {
+  /** 聚合键 COALESCE(NULLIF(username,''), user_id)：username 优先，空串回落 user_id。
+   *  列表 key 与「进入该用户」的过滤条件都用它（不是登录名，也不是纯 id）。 */
+  user_key: string
+  username?: string | null
+  /** 真实姓名；账号未填或已删除时为空，展示层回落成只显示用户名 */
+  real_name?: string | null
+  avatar_url?: string | null
+  role?: string | null
+  session_count: number
+  turn_count: number
+  error_count: number
+  last_active_at?: string | null
+}
+
+export interface ChatUserSummaryListResponse {
+  total: number
+  page: number
+  page_size: number
+  items: ChatUserSummary[]
 }
 
 /** 模型配置异常原因：missing | unregistered | disabled | missing_api_key */
@@ -332,6 +371,11 @@ export const agentApi = {
   getAdminChatHistory: (params: ChatHistoryQueryParams) =>
     axios.get<StandardResponse<AgentExecutionHistoryListResponse>>('/api/v1/chat/admin/history', { params }),
 
+  // 聊天日志审计（admin 专用）：按用户维度聚合的统计（会话数 / 轮次数 / 异常数 / 最近活跃）。
+  // 与「按会话」视图同一套会话口径，供左侧「按用户」tab 使用。
+  getAdminChatUserSummary: (params: ChatUserSummaryQueryParams) =>
+    axios.get<StandardResponse<ChatUserSummaryListResponse>>('/api/v1/chat/admin/user-summary', { params }),
+
   // Get chat trace logs
   getChatTrace: (traceId: string) => axios.get<StandardResponse<any>>(`/api/v1/chat/logs/${traceId}`),
 
@@ -374,6 +418,9 @@ export interface AgentExecutionHistory {
   agent_id: string
   conversation_id?: string | null
   username?: string
+  /** 归属用户真实姓名 / 头像：后端按 username 批量反查账号表回填，缺失时只显示用户名 */
+  user_real_name?: string | null
+  user_avatar_url?: string | null
   query?: string
   summary?: string
   status: string

@@ -215,6 +215,21 @@ async def lifespan(app: FastAPI):
         timeout=10,
     )
 
+    # 邮件群发是进程内后台任务：上一轮进程被杀（热更新 / 重启）后，记录会卡在
+    # queued/running —— 前端一直转圈，并发护栏还会一直拒绝新的群发。
+    async def _recover_email_broadcast_step() -> None:
+        from app.services.portal_email_broadcast_service import (
+            PortalEmailBroadcastService,
+        )
+
+        await PortalEmailBroadcastService.recover_stale_tasks()
+
+    await run_startup_step(
+        "邮件群发中断任务清理",
+        _recover_email_broadcast_step,
+        timeout=15,
+    )
+
     # Mounted Starlette 子应用不会自动执行自己的 lifespan；显式托管
     # FastMCP 的 session manager，否则首次请求会报 Task group 未初始化。
     async with echo_mcp_lifespan(), platform_mcp_lifespan():

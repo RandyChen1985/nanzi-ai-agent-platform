@@ -9,6 +9,11 @@ import { copyToClipboard } from '@/utils/clipboard'
 // 与聊天页共用一个渲染器：历史回复里的 ```chart / ```mermaid / <sql_plan> 才能渲染成
 // 图表、流程图和计划卡，而不是裸代码块。只读模式不接引用面板与产物下载。
 import MessageRenderer from '@/components/MessageRenderer.vue'
+import LogFilePreviewModal from '@/components/chat/LogFilePreviewModal.vue'
+import {
+  resolveWorkspaceCanvasPreviewPayload,
+  useReadonlyFilePreview,
+} from '@/composables/useReadonlyFilePreview'
 import '@/styles/messageMarkdownHost.css'
 
 const props = defineProps<{
@@ -151,10 +156,36 @@ const copyText = async (text: string, label = '内容') => {
   }
 }
 
+// 历史回复里的 PDF / Office / 图片链接：readonly 拦掉默认行为后本会「点了没反应」，
+// 接上只读预览让管理员能直接看文件
+const {
+  filePreview,
+  openFilePreview,
+  closeFilePreview,
+  handleCanvasPreview: handleBaseCanvasPreview,
+  handleGeneratedFilePreview,
+} = useReadonlyFilePreview()
+
+const handleCanvasPreview = (payload: Parameters<typeof handleBaseCanvasPreview>[0]) => {
+  const workspacePayload = resolveWorkspaceCanvasPreviewPayload(
+    payload,
+    selectedItem.value?.conversation_id || undefined,
+  )
+  if (workspacePayload) {
+    openFilePreview(workspacePayload)
+    return
+  }
+  handleBaseCanvasPreview(payload)
+}
+
 watch(
   () => [props.show, props.agent?.id] as const,
   ([open]) => {
-    if (open && props.agent) {
+    if (!open) {
+      closeFilePreview()
+      return
+    }
+    if (props.agent) {
       replyViewMode.value = 'render'
       void resetAndLoad()
     }
@@ -362,6 +393,9 @@ watch(selectedId, () => {
                     theme="default"
                     hide-quick-buttons
                     readonly
+                    enable-path-open
+                    @open-canvas="handleCanvasPreview"
+                    @preview-generated-file="handleGeneratedFilePreview"
                   />
                 </div>
                 <pre
@@ -395,4 +429,10 @@ watch(selectedId, () => {
       </div>
     </div>
   </Modal>
+
+  <LogFilePreviewModal
+    :open="!!filePreview"
+    :payload="filePreview"
+    @close="closeFilePreview"
+  />
 </template>

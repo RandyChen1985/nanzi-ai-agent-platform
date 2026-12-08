@@ -9,6 +9,7 @@ import Modal from '../components/Modal.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import KnowledgeEditPolicyDialog from '../components/knowledge/KnowledgeEditPolicyDialog.vue'
 import KnowledgeFlowGuideBanner from '../components/knowledge/KnowledgeFlowGuideBanner.vue'
+import KnowledgeDisabledState from '../components/knowledge/KnowledgeDisabledState.vue'
 import DocWorkspace from '../components/knowledge/DocWorkspace.vue'
 import ImageToMarkdownUploader from '../components/knowledge/ImageToMarkdownUploader.vue'
 import HeroSilhouette from '../components/common/HeroSilhouette.vue'
@@ -4108,18 +4109,6 @@ onMounted(async () => {
   applyDeepLinkFromQuery()
 })
 
-// 标题区折叠：只收起副标题和上下留白，操作区一律保留——
-// 折叠是为了把高度让给文档列表，不能顺手把「新建知识库」也藏起来。
-const HERO_COLLAPSED_KEY = 'nanzi_knowledge_hero_collapsed'
-// 默认折叠：这块卡占 100px 左右，多数时候只是路过；要看副标题点一下展开。
-// 判断写成「不等于 '0'」而不是「等于 '1'」——没存过值时也要落到折叠态，
-// 用户手动展开过才存 '0'。
-const heroCollapsed = ref(localStorage.getItem(HERO_COLLAPSED_KEY) !== '0')
-const toggleHeroCollapsed = () => {
-  heroCollapsed.value = !heroCollapsed.value
-  localStorage.setItem(HERO_COLLAPSED_KEY, heroCollapsed.value ? '1' : '0')
-}
-
 /**
  * 手机端概览统计条：四张 KPI 卡在手机上默认收成一行数字条，点开才铺成 2×2。
  *
@@ -4177,19 +4166,12 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
 <template>
   <!-- 手机上纵向间距收到 12px：页面只剩「工具条 + 一张主卡」，24px 的缝会把它读成两个区域 -->
   <div class="space-y-3 md:space-y-6">
-    <div
-      v-if="!isKnowledgeEnabled"
-      class="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 shadow-sm"
-    >
-      <div class="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center text-amber-600 border border-amber-200 shrink-0">
-        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-      </div>
-      <div>
-        <h4 class="text-sm font-bold text-amber-900">知识库功能未开启</h4>
-        <p class="text-xs text-amber-700 mt-1">请在系统配置 → 知识库设置中开启「knowledge_base_enabled」开关后，再使用知识库管理与文档解析能力。</p>
-      </div>
-    </div>
-
+    <!--
+      功能未开启（knowledge_base_enabled=false）时整页换成占位：
+      原来这里仍渲染完整工作台，四处「新建知识库」点了只会弹提示，空态还说「还没有可见的知识库」，
+      用户分不清是「我没建」还是「功能没开」。未开启态下：无任何可点入口，只留一句说明。
+    -->
+    <template v-if="isKnowledgeEnabled">
     <!-- Header Section -->
     <!--
       手机端（<768px）整块不渲染，由下面的紧凑工具条取代：
@@ -4199,17 +4181,13 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
     <!-- base 里没有 gap-4：折叠态必须自己带上，否则 768–1023px 堆叠时两块会贴在一起（HEAD 是 gap-4） -->
     <div
       v-if="!isPhone"
-      class="hero-surface flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4"
-      :class="heroCollapsed ? 'gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'"
+      class="hero-surface flex flex-col justify-between gap-4 rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm lg:flex-row lg:items-center lg:gap-4 md:p-5"
     >
       <!-- 书架剪影：贴着卡片下沿的一排书脊，只在视觉上交代「这里放的是知识库」 -->
       <HeroSilhouette variant="books" />
       <div class="relative z-10 flex min-w-0 flex-col gap-1">
         <div class="flex items-center gap-3">
-          <h1
-            class="font-bold text-gray-900 tracking-tight transition-all"
-            :class="heroCollapsed ? 'text-lg' : 'text-2xl'"
-          >
+          <h1 class="text-2xl font-bold tracking-tight text-gray-900">
             知识库管理
           </h1>
           <button
@@ -4269,24 +4247,7 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
               </div>
             </span>
           </div>
-          <!-- 折叠按钮独立于整卡点击：卡里有四个可点控件，整卡可点会互相抢事件 -->
-          <button
-            type="button"
-            class="hidden sm:flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-gray-200 text-gray-400 transition-colors hover:border-primary/40 hover:text-primary cursor-pointer"
-            :title="heroCollapsed ? '展开标题区' : '折叠标题区'"
-            :aria-expanded="!heroCollapsed"
-            @click="toggleHeroCollapsed"
-          >
-            <svg
-              class="h-3.5 w-3.5 transition-transform duration-200"
-              :class="{ 'rotate-180': heroCollapsed }"
-              fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"
-            >
-              <path stroke-linecap="round" stroke-linejoin="round" d="M6 15l6-6 6 6" />
-            </svg>
-          </button>
         </div>
-        <p v-if="!heroCollapsed" class="text-sm text-gray-500 mt-0.5">管理 RAGFlow 知识库、平台扩展元数据及一体化文档解析。</p>
       </div>
       <!--
         操作区：窄屏一行图标，lg 起恢复文字按钮。
@@ -7875,6 +7836,8 @@ const handleFlowGuideAction = (type: 'create' | 'sync') => {
         </div>
       </div>
     </Modal>
+    </template>
+    <KnowledgeDisabledState v-else />
   </div>
     <!-- 知识库设计规范与全流程指引 Modal -->
     <Teleport to="body">

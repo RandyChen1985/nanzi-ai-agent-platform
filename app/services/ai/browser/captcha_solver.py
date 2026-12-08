@@ -156,6 +156,10 @@ CAPTCHA_REASON_MESSAGES = {
 }
 
 
+class _HumanTakeoverAborted(Exception):
+    """动作执行期间用户接管操作，用于立即中止后续鼠标动作。"""
+
+
 @dataclass(frozen=True)
 class CaptchaSolveOutcome:
     """一次验证码自动解算尝试的结果，供上层决定是否重试。"""
@@ -238,6 +242,16 @@ class BrowserCaptchaSolver:
     def reset_trigger_guard(self, session_id: str) -> None:
         """页面恢复正常或会话被清理时，解除"入口按钮已点击"记忆。"""
         self._trigger_clicked.discard(session_id)
+
+    def clear_session_state(self, session_id: str) -> None:
+        """会话关闭或空闲回收时，清理该会话的全部解算缓存（含裁剪坐标）。"""
+        self._trigger_clicked.discard(session_id)
+        self._captcha_clips.pop(session_id, None)
+
+    def clear_all_session_states(self) -> None:
+        """进程关闭时清空所有会话缓存。"""
+        self._trigger_clicked.clear()
+        self._captcha_clips.clear()
 
     async def solve_captcha(
         self,
@@ -366,7 +380,11 @@ class BrowserCaptchaSolver:
                         "reason": str(parsed_data.get("reason") or ""),
                     })
                     if not await self._execute_captcha_action(
-                        session_id, snapshot, parsed_data, on_progress=_emit
+                        session_id,
+                        snapshot,
+                        parsed_data,
+                        on_progress=_emit,
+                        should_abort=should_abort,
                     ):
                         logger.info("[CaptchaSolver] 点击验证触发按钮失败")
                         return CaptchaSolveOutcome(
@@ -416,7 +434,11 @@ class BrowserCaptchaSolver:
 
             await _emit({"phase": "acting", "kind": action_type})
             action_success = await self._execute_captcha_action(
-                session_id, snapshot, parsed_data, on_progress=_emit
+                session_id,
+                snapshot,
+                parsed_data,
+                on_progress=_emit,
+                should_abort=should_abort,
             )
             if not action_success:
                 logger.info("[CaptchaSolver] 执行验证码模拟动作失败")
@@ -428,9 +450,29 @@ class BrowserCaptchaSolver:
                     **_geometry_from(captured),
                 )
 
+            if should_abort is not None and should_abort():
+                logger.info("[CaptchaSolver] 动作完成后检测到用户已接管，停止后续校验")
+                return CaptchaSolveOutcome(
+                    solved=False,
+                    retryable=False,
+                    reason_code=CAPTCHA_REASON_HUMAN_TAKEOVER,
+                    message=CAPTCHA_REASON_MESSAGES[CAPTCHA_REASON_HUMAN_TAKEOVER],
+                    **_geometry_from(captured),
+                )
+
             # 等待前端与后端网络响应
             await _emit({"phase": "verifying"})
             await asyncio.sleep(1.5)
+
+            if should_abort is not None and should_abort():
+                logger.info("[CaptchaSolver] 校验等待期间用户已接管，放弃本轮结果判定")
+                return CaptchaSolveOutcome(
+                    solved=False,
+                    retryable=False,
+                    reason_code=CAPTCHA_REASON_HUMAN_TAKEOVER,
+                    message=CAPTCHA_REASON_MESSAGES[CAPTCHA_REASON_HUMAN_TAKEOVER],
+                    **_geometry_from(captured),
+                )
 
             # 重新获取快照检查状态
             new_snapshot = await self.worker.snapshot(session_id)
@@ -455,6 +497,15 @@ class BrowserCaptchaSolver:
                 **_geometry_from(captured),
             )
 
+        except _HumanTakeoverAborted:
+            logger.info("[CaptchaSolver] 动作执行中途用户已接管操作，已中止并释放鼠标")
+            return CaptchaSolveOutcome(
+                solved=False,
+                retryable=False,
+                reason_code=CAPTCHA_REASON_HUMAN_TAKEOVER,
+                message=CAPTCHA_REASON_MESSAGES[CAPTCHA_REASON_HUMAN_TAKEOVER],
+                **_geometry_from(captured),
+            )
         except Exception as exc:
             logger.warning("[CaptchaSolver] 自动解算验证码发生异常: %s", exc, exc_info=True)
             return CaptchaSolveOutcome(
@@ -652,6 +703,7 @@ class BrowserCaptchaSolver:
         result: Dict[str, Any],
         *,
         on_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+        should_abort: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """根据 Vision 模型给出的坐标驱动 Playwright 执行动作。"""
         action_type = result.get("type")
@@ -731,14 +783,34 @@ class BrowserCaptchaSolver:
                     distance_px,
                 )
 
+            if should_abort is not None and should_abort():
+                raise _HumanTakeoverAborted()
+
             await page.mouse.move(sx, sy)
             await asyncio.sleep(random.uniform(0.05, 0.1))
-            await page.mouse.down()
-            for x, y, delay in trajectory:
-                await page.mouse.move(x, y)
-                await asyncio.sleep(delay)
-            await asyncio.sleep(random.uniform(0.08, 0.15))
-            await page.mouse.up()
+            if should_abort is not None and should_abort():
+                raise _HumanTakeoverAborted()
+
+            mouse_pressed = False
+            try:
+                await page.mouse.down()
+                mouse_pressed = True
+                for x, y, delay in trajectory:
+                    if should_abort is not None and should_abort():
+                        raise _HumanTakeoverAborted()
+                    await page.mouse.move(x, y)
+                    await asyncio.sleep(delay)
+                if should_abort is not None and should_abort():
+                    raise _HumanTakeoverAborted()
+                await asyncio.sleep(random.uniform(0.08, 0.15))
+            finally:
+                # 无论正常完成、用户中途接管还是发生异常，按下后都必须释放鼠标按键，
+                # 否则用户在右侧面板的后续点击会卡在按住拖选状态。
+                if mouse_pressed:
+                    try:
+                        await page.mouse.up()
+                    except Exception:
+                        pass
             # 拖动结果实测：重读按钮位置，区分“被弹回起点 / 停在终点 / 停在半路”。
             # 这是判断“距离算错”还是“行为特征被风控”的关键证据。
             await asyncio.sleep(random.uniform(0.25, 0.35))
@@ -795,6 +867,8 @@ class BrowserCaptchaSolver:
                 )
 
             for pt in points:
+                if should_abort is not None and should_abort():
+                    raise _HumanTakeoverAborted()
                 if not isinstance(pt, dict):
                     continue
                 x = pt.get("x")
@@ -803,6 +877,8 @@ class BrowserCaptchaSolver:
                     continue
                 await self.worker._human_smooth_mouse_move(page, float(x), float(y), steps=random.randint(6, 12))
                 await asyncio.sleep(random.uniform(0.08, 0.18))
+                if should_abort is not None and should_abort():
+                    raise _HumanTakeoverAborted()
                 await page.mouse.click(float(x), float(y))
                 await asyncio.sleep(random.uniform(0.2, 0.4))
             if click_points:

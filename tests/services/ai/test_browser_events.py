@@ -597,3 +597,59 @@ async def test_subagent_stream_bubbles_browser_events():
     assert bubbled_2["session_id"] == "bs-sub-999"
 
 
+@pytest.mark.asyncio
+async def test_browser_open_emits_browser_session_before_snapshot_completes(monkeypatch):
+    """browser_open 必须在进入 snapshot() 耗时/验证码解算之前提前推 browser_session，让右侧面板秒开。"""
+    import asyncio
+
+    event_queue = asyncio.Queue()
+
+    class FakeContext:
+        user_id = 1
+        conversation_id = "conv-1"
+        browser_session_id = None
+
+    ctx = FakeContext()
+    ctx.event_queue = event_queue
+
+    session = SimpleNamespace(
+        id="bs-early-1",
+        current_url="https://example.com/verify",
+        page_title="安全验证",
+        approval_mode="autopilot",
+    )
+    snapshot = BrowserSnapshot(
+        session_id="bs-early-1",
+        snapshot_id="snap-early",
+        url="https://example.com/verify",
+        title="安全验证",
+        page_state="captcha",
+    )
+    seen_before_snapshot = []
+
+    async def fake_snapshot(session_id: str):
+        # 在 snapshot 执行期间，browser_session 事件必须已经在队列里了
+        while not event_queue.empty():
+            seen_before_snapshot.append(event_queue.get_nowait())
+        return snapshot
+
+    monkeypatch.setattr(
+        "app.services.ai.tools.browser_tools.get_current_agent_context",
+        lambda: ctx,
+    )
+    monkeypatch.setattr(browser_runtime, "open_for_user", AsyncMock(return_value=session))
+    monkeypatch.setattr(browser_runtime, "snapshot", AsyncMock(side_effect=fake_snapshot))
+
+    payload = json.loads(await browser_open.ainvoke({"url": "https://example.com/verify"}))
+
+    assert payload["session_id"] == "bs-early-1"
+    assert len(seen_before_snapshot) == 1, "必须在 snapshot() 完成前就向旁路队列推送 browser_session"
+    assert seen_before_snapshot[0] == {
+        "type": "browser_session",
+        "session_id": "bs-early-1",
+        "url": "https://example.com/verify",
+        "title": "安全验证",
+        "approval_mode": "autopilot",
+    }
+
+

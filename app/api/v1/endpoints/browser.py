@@ -154,6 +154,7 @@ async def clear_browser_profiles(
     session_service = BrowserSessionService(db)
     active_sessions = await session_service.list_owned_active(user_id=user_id)
     for session in active_sessions:
+        _cancel_captcha_auto_solve(session.id)
         await session_service.close(user_id=user_id, session_id=session.id, destroy_profile=True)
         await browser_runtime.close(session.id)
     for profile in profiles:
@@ -385,6 +386,7 @@ async def close_browser_session(
         session = await BrowserSessionService(db).get_owned_session(
             user_id=user_id, session_id=session_id
         )
+        _cancel_captcha_auto_solve(session.id)
         await BrowserSessionService(db).close(
             user_id=user_id,
             session_id=session_id,
@@ -532,6 +534,13 @@ def _viewer_snapshot_payload(session_id: str, snapshot) -> dict[str, Any]:
 
 # Viewer 路径的验证码自动解算后台任务（按 session 去重）
 _captcha_auto_solve_tasks: dict[str, asyncio.Task] = {}
+
+
+def _cancel_captcha_auto_solve(session_id: str) -> None:
+    """会话关闭时取消端点层的验证码自动解算后台任务，避免关闭后广播脏帧或打告警。"""
+    task = _captcha_auto_solve_tasks.pop(session_id, None)
+    if task is not None and not task.done():
+        task.cancel()
 
 
 def _schedule_captcha_auto_solve(session_id: str) -> None:
@@ -744,6 +753,7 @@ async def browser_viewer(websocket: WebSocket, session_id: str):
         return
     async with AsyncSessionLocal() as db:
         should_release_control = False
+        manual_mouse_pressed = False
         forward_task: asyncio.Task | None = None
         event_queue: asyncio.Queue | None = None
         message_timestamps: deque[float] = deque()
@@ -805,14 +815,21 @@ async def browser_viewer(websocket: WebSocket, session_id: str):
                             payload=message,
                             owner_id=viewer_connection_id,
                         )
+                        if event == "mouse_down":
+                            manual_mouse_pressed = True
+                            await _send_viewer_control_state(websocket, session.id)
+                            continue
+                        if event == "mouse_move":
+                            # 拖拽过程高频触发（~60Hz）：跳过每帧 DB 写入与控制态推送，
+                            # 避免串行 commit 拖慢远端滑块跟手度；统一在 mouse_up 落库。
+                            continue
+                        if event == "mouse_up":
+                            manual_mouse_pressed = False
                         session.current_url = info.url
                         session.page_title = info.title
                         session.last_seen_at = datetime.now()
                         await db.commit()
-                        if event != "mouse_move":
-                            await _send_viewer_control_state(websocket, session.id)
-                        if event in {"mouse_down", "mouse_move"}:
-                            continue
+                        await _send_viewer_control_state(websocket, session.id)
                         if event == "mouse_click":
                             await websocket.send_json({"type": "focus", "focused_input": info.focused_input})
                         snapshot = await _viewer_snapshot(session.id)
@@ -948,8 +965,15 @@ async def browser_viewer(websocket: WebSocket, session_id: str):
                 forward_task.cancel()
             if event_queue is not None:
                 browser_runtime.unsubscribe_events(session_id, event_queue)
+            if manual_mouse_pressed:
+                try:
+                    await browser_runtime.release_manual_mouse(session_id)
+                except Exception:
+                    pass
             if should_release_control:
                 await browser_runtime.release_human_control(
                     session_id,
                     owner_id=viewer_connection_id,
+                    only_if_owner=True,
+                    reset_captcha=False,
                 )

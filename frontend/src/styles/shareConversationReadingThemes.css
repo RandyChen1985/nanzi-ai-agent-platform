@@ -1,0 +1,830 @@
+/*
+ * 公开会话分享页（SharedConversation.vue）专属阅读与打印排版主题。
+ *
+ * 严格隔离边界：
+ * 1. 所有样式限定在 `.share-reading-area[data-reading-style="..."]` 内，
+ *    绝不污染 AI 聊天页（EmbedChat / AgentDebug）和聊天日志页（ChatLogs）；
+ * 2. 桌面端（>= 768px）与打印态生效，移动端保持原有清爽气泡布局不介入。
+ */
+
+@media (min-width: 768px), print {
+  .share-reading-area {
+    transition: background-color 0.2s ease;
+  }
+
+  .share-reading-area .doc-col {
+    transition: background-color 0.2s ease;
+  }
+
+  .share-reading-area .share-reading-paper {
+    transition: background-color 0.2s ease, border-color 0.2s ease, padding 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  /* 字号三档（同时覆写用户气泡与 AI Markdown 正文） */
+  .share-reading-area[data-reading-size='compact'] .bubble-user,
+  .share-reading-area[data-reading-size='compact'] .bubble-ai,
+  .share-reading-area[data-reading-size='compact'] .markdown-body {
+    font-size: 12.5px !important;
+    line-height: 1.62 !important;
+  }
+
+  .share-reading-area[data-reading-size='comfort'] .bubble-user,
+  .share-reading-area[data-reading-size='comfort'] .bubble-ai,
+  .share-reading-area[data-reading-size='comfort'] .markdown-body {
+    font-size: 15.5px !important;
+    line-height: 1.85 !important;
+  }
+
+  /* 分享页专属净化开关（屏幕阅读与打印同步生效） */
+  .share-reading-area.share-hide-turn-no .turn-mark {
+    display: none !important;
+  }
+
+  .share-reading-area.share-hide-avatars .avatar-user,
+  .share-reading-area.share-hide-avatars .avatar-ai {
+    display: none !important;
+  }
+
+  .share-reading-area.share-hide-avatars .bubble-ai {
+    max-width: 100% !important;
+  }
+
+  .share-reading-area.share-hide-footer .share-snapshot-footer {
+    display: none !important;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 2：公文纪要（Editorial 衬线纸感）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='editorial'],
+  .share-reading-area[data-reading-style='editorial'] .doc-col {
+    background-color: #f7f4ee;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .share-head {
+    background-color: rgba(247, 244, 238, 0.92);
+    border-bottom-color: #dfd8cc;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .share-reading-paper {
+    background-color: #fbf9f4;
+    border: 1px solid #e6dfd3;
+    border-radius: 4px;
+    padding: 30px 36px;
+    box-shadow: 0 8px 28px rgba(41, 37, 36, 0.05);
+    font-family: 'Songti SC', 'STSong', 'Noto Serif SC', Georgia, serif;
+    color: #262320;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .turn-no {
+    color: #9f1239;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .avatar-user,
+  .share-reading-area[data-reading-style='editorial'] .avatar-ai {
+    display: none !important;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .msg-row-user {
+    justify-content: flex-start !important;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .bubble-user {
+    max-width: 100% !important;
+    width: 100%;
+    border-radius: 0 !important;
+    background: transparent !important;
+    color: #1c1917 !important;
+    border-left: 3px solid #9f1239;
+    padding: 4px 32px 4px 14px !important;
+    font-weight: 700;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .bubble-copy-user {
+    background-color: #f3eee4 !important;
+    color: #78716c !important;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .bubble-ai {
+    max-width: 100% !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    padding: 4px 0 0 !important;
+    color: #262320;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .markdown-body h1,
+  .share-reading-area[data-reading-style='editorial'] .markdown-body h2,
+  .share-reading-area[data-reading-style='editorial'] .markdown-body h3 {
+    color: #1c1917;
+    border-bottom: 1px solid #e6dfd3;
+    padding-bottom: 5px;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .markdown-body blockquote {
+    border-left: 3px solid #9f1239;
+    background-color: #f3eee4;
+    color: #57534e;
+    padding: 8px 14px;
+    border-radius: 0 6px 6px 0;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .markdown-table-scroll {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .markdown-body table {
+    border-left: 0;
+    border-right: 0;
+    border-top: 2px solid #292524;
+    border-bottom: 2px solid #292524;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .markdown-body th,
+  .share-reading-area[data-reading-style='editorial'] .markdown-body td {
+    border-left: 0;
+    border-right: 0;
+    border-color: #e7e1d6;
+  }
+
+  .share-reading-area[data-reading-style='editorial'] .markdown-body th {
+    background-color: #f3eee4;
+    color: #292524;
+    border-bottom: 1px solid #57534e;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 3：杂志专刊（Magazine 翠墨期刊）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='magazine'],
+  .share-reading-area[data-reading-style='magazine'] .doc-col {
+    background-color: #eef4f2;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .share-head {
+    background-color: rgba(238, 244, 242, 0.92);
+    border-bottom-color: #cce3de;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .share-reading-paper {
+    background-color: #ffffff;
+    border-radius: 16px;
+    padding: 28px 34px;
+    border: 1px solid #d5ebe6;
+    border-top: 5px solid #0f766e;
+    box-shadow: 0 12px 32px rgba(19, 78, 74, 0.07);
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .turn-no {
+    color: #0f766e;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .msg-row-user {
+    flex-direction: row-reverse !important;
+    justify-content: flex-end !important;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .avatar-user {
+    background: #0f766e !important;
+    color: #ffffff !important;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .avatar-ai {
+    background-color: #ccfbf1 !important;
+    color: #0f766e !important;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .bubble-user {
+    flex: 1;
+    max-width: 100% !important;
+    border-radius: 12px !important;
+    background-color: #f0fdfa !important;
+    color: #134e4a !important;
+    border: 1px solid #99f6e4;
+    font-weight: 600;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .bubble-copy-user {
+    background-color: #ffffff !important;
+    color: #0f766e !important;
+    border-color: rgba(15, 118, 110, 0.18) !important;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .bubble-ai {
+    border-color: #d5ebe6 !important;
+    border-radius: 14px !important;
+    box-shadow: none !important;
+    padding: 15px 18px !important;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .markdown-body h1,
+  .share-reading-area[data-reading-style='magazine'] .markdown-body h2,
+  .share-reading-area[data-reading-style='magazine'] .markdown-body h3 {
+    color: #134e4a;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .markdown-body blockquote {
+    border-left: 3px solid #0f766e;
+    background-color: #f0fdfa;
+    color: #115e59;
+    padding: 8px 14px;
+    border-radius: 0 8px 8px 0;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .markdown-body th {
+    background-color: #134e4a;
+    color: #f0fdfa;
+    border-color: #0f766e;
+  }
+
+  .share-reading-area[data-reading-style='magazine'] .markdown-body tbody tr:nth-child(even) td {
+    background-color: #f6fbfa;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 4：极简文档（Notion Clean 纯净白纸）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='notion'],
+  .share-reading-area[data-reading-style='notion'] .doc-col {
+    background-color: #ffffff;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .share-head {
+    background-color: rgba(255, 255, 255, 0.94);
+    border-bottom-color: #f3f4f6;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .share-reading-paper {
+    padding: 4px 6px;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .avatar-user,
+  .share-reading-area[data-reading-style='notion'] .avatar-ai {
+    display: none !important;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .msg-row-user {
+    justify-content: flex-start !important;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .bubble-user {
+    max-width: 100% !important;
+    width: 100%;
+    border-radius: 10px !important;
+    background-color: #f7f7f5 !important;
+    color: #111827 !important;
+    border: 1px solid #ecece8;
+    font-weight: 600;
+    padding: 10px 34px 10px 14px !important;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .bubble-user-text::before {
+    content: 'Q';
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background-color: #111827;
+    color: #ffffff;
+    font-size: 10.5px;
+    font-weight: 800;
+    margin-right: 8px;
+    vertical-align: 1px;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .bubble-copy-user {
+    background-color: #ffffff !important;
+    color: #6b7280 !important;
+    border-color: rgba(17, 24, 39, 0.1) !important;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .bubble-ai {
+    max-width: 100% !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    padding: 4px 2px !important;
+  }
+
+  .share-reading-area[data-reading-style='notion'] .markdown-body th {
+    background-color: #f9fafb;
+    color: #374151;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 5：商务报告（Executive Navy 深蓝简报）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='executive'],
+  .share-reading-area[data-reading-style='executive'] .doc-col {
+    background-color: #eef2f7;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .share-head {
+    background-color: rgba(238, 242, 247, 0.92);
+    border-bottom-color: #cbd5e1;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .share-reading-paper {
+    background-color: #ffffff;
+    border-radius: 10px;
+    padding: 28px 34px;
+    border: 1px solid #dbe2ec;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.06);
+    background-image: linear-gradient(90deg, #1e3a8a 0%, #2563eb 65%, #38bdf8 100%);
+    background-size: 100% 4px;
+    background-repeat: no-repeat;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .turn-no {
+    color: #1e3a8a;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .bubble-user {
+    background: linear-gradient(135deg, #1e3a8a, #1d4ed8) !important;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .avatar-user {
+    background: #1e3a8a !important;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .avatar-ai {
+    background-color: #dbeafe !important;
+    color: #1e3a8a !important;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .bubble-ai {
+    border: 1px solid #e2e8f0 !important;
+    border-left: 3px solid #1e3a8a !important;
+    border-radius: 2px 12px 12px 2px !important;
+    box-shadow: none !important;
+    padding: 15px 18px !important;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .markdown-body h1,
+  .share-reading-area[data-reading-style='executive'] .markdown-body h2 {
+    color: #1e3a8a;
+    padding-bottom: 5px;
+    border-bottom: 1.5px solid #dbeafe;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .markdown-body th {
+    background-color: #1e3a8a;
+    color: #ffffff;
+    border-color: #1e3a8a;
+  }
+
+  .share-reading-area[data-reading-style='executive'] .markdown-body tbody tr:nth-child(even) td {
+    background-color: #f8fafc;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 6：暖纸护眼（Warm Paper 书卷暖调）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='warm'],
+  .share-reading-area[data-reading-style='warm'] .doc-col {
+    background-color: #efe8da;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .share-head {
+    background-color: rgba(239, 232, 218, 0.92);
+    border-bottom-color: #dfd4bf;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .share-reading-paper {
+    background-color: #f7f2e8;
+    border: 1px solid #e3d8c3;
+    border-radius: 14px;
+    padding: 26px 32px;
+    box-shadow: 0 6px 22px rgba(120, 53, 15, 0.05);
+    color: #3b3126;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .turn-no {
+    color: #b45309;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .bubble-user {
+    background-color: #b45309 !important;
+    color: #fffbeb !important;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .avatar-user {
+    background: #b45309 !important;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .avatar-ai {
+    background-color: #fde68a !important;
+    color: #92400e !important;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .bubble-ai {
+    background-color: #fcf9f2 !important;
+    border-color: #e7dcc7 !important;
+    box-shadow: none !important;
+    color: #3b3126;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .markdown-body th {
+    background-color: #efe5d2;
+    color: #451a03;
+    border-color: #dccfb8;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .markdown-body tbody tr:nth-child(even) td {
+    background-color: #f4ecdc;
+  }
+
+  .share-reading-area[data-reading-style='warm'] .markdown-body blockquote {
+    border-left: 3px solid #b45309;
+    background-color: #f1e8d6;
+    color: #78350f;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 7：紫韵书笺（Violet Studio 雅紫创意稿）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='violet'],
+  .share-reading-area[data-reading-style='violet'] .doc-col {
+    background-color: #f4f1fb;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .share-head {
+    background-color: rgba(244, 241, 251, 0.92);
+    border-bottom-color: #e2daf7;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .share-reading-paper {
+    background-color: #ffffff;
+    border: 1px solid #e4dcf9;
+    border-radius: 18px;
+    padding: 28px 34px;
+    box-shadow: 0 14px 36px rgba(109, 40, 217, 0.07);
+    background-image: linear-gradient(90deg, #7c3aed 0%, #a855f7 55%, #ec4899 100%);
+    background-size: 100% 3px;
+    background-repeat: no-repeat;
+    color: #27233a;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .turn-no {
+    color: #7c3aed;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .bubble-user {
+    background: linear-gradient(135deg, #6d28d9, #8b5cf6) !important;
+    color: #ffffff !important;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .avatar-user {
+    background: #7c3aed !important;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .avatar-ai {
+    background-color: #ede9fe !important;
+    color: #6d28d9 !important;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .bubble-ai {
+    background-color: #fefdff !important;
+    border-color: #ebe5fc !important;
+    border-radius: 14px !important;
+    box-shadow: none !important;
+    padding: 15px 18px !important;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .markdown-body h1,
+  .share-reading-area[data-reading-style='violet'] .markdown-body h2,
+  .share-reading-area[data-reading-style='violet'] .markdown-body h3 {
+    color: #4c1d95;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .markdown-body th {
+    background-color: #f5f3ff;
+    color: #4c1d95;
+    border-color: #ddd6fe;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .markdown-body tbody tr:nth-child(even) td {
+    background-color: #faf8ff;
+  }
+
+  .share-reading-area[data-reading-style='violet'] .markdown-body blockquote {
+    border-left: 3px solid #6d28d9;
+    background-color: #f5f3ff;
+    color: #5b21b6;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 8：极客终端（Tech Spec 工程技术笔记）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='tech'],
+  .share-reading-area[data-reading-style='tech'] .doc-col {
+    background-color: #e8eef5;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .share-head {
+    background-color: rgba(232, 238, 245, 0.92);
+    border-bottom-color: #cbd5e1;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .share-reading-paper {
+    background-color: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 24px 30px;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+    color: #0f172a;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .turn-no {
+    color: #0284c7;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .msg-row-user {
+    flex-direction: row-reverse !important;
+    justify-content: flex-end !important;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .avatar-user {
+    background: #0f172a !important;
+    color: #38bdf8 !important;
+    border-radius: 7px !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .avatar-ai {
+    background-color: #e0f2fe !important;
+    color: #0284c7 !important;
+    border-radius: 7px !important;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .bubble-user {
+    flex: 1;
+    max-width: 100% !important;
+    background-color: #0f172a !important;
+    color: #f1f5f9 !important;
+    border-radius: 8px !important;
+    border-left: 3px solid #38bdf8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .bubble-ai {
+    background-color: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 8px !important;
+    box-shadow: none !important;
+    padding: 15px 18px !important;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .markdown-body th {
+    background-color: #0f172a;
+    color: #f8fafc;
+    border-color: #0f172a;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .markdown-body tbody tr:nth-child(even) td {
+    background-color: #f1f5f9;
+  }
+
+  .share-reading-area[data-reading-style='tech'] .markdown-body blockquote {
+    border-left: 3px solid #0284c7;
+    background-color: #f0f9ff;
+    color: #0c4a6e;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 9：红头纪要（Official Memo 政企正式纪要）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='official'],
+  .share-reading-area[data-reading-style='official'] .doc-col {
+    background-color: #f3f4f6;
+  }
+
+  .share-reading-area[data-reading-style='official'] .share-head {
+    background-color: rgba(243, 244, 246, 0.92);
+    border-bottom-color: #e5e7eb;
+  }
+
+  .share-reading-area[data-reading-style='official'] .share-reading-paper {
+    background-color: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 2px;
+    padding: 30px 38px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+    font-family: 'FangSong', 'Songti SC', 'STSong', 'PingFang SC', serif;
+    color: #111827;
+  }
+
+  .share-reading-area[data-reading-style='official'] .share-reading-paper::before {
+    content: '';
+    display: block;
+    height: 6px;
+    margin: -8px 0 18px;
+    border-top: 3px solid #b91c1c;
+    border-bottom: 1px solid #b91c1c;
+  }
+
+  .share-reading-area[data-reading-style='official'] .turn-no {
+    color: #b91c1c;
+  }
+
+  .share-reading-area[data-reading-style='official'] .avatar-user,
+  .share-reading-area[data-reading-style='official'] .avatar-ai {
+    display: none !important;
+  }
+
+  .share-reading-area[data-reading-style='official'] .msg-row-user {
+    justify-content: flex-start !important;
+  }
+
+  .share-reading-area[data-reading-style='official'] .bubble-user {
+    max-width: 100% !important;
+    width: 100%;
+    border-radius: 2px !important;
+    background-color: #fef2f2 !important;
+    color: #7f1d1d !important;
+    border: 1px solid #fecaca;
+    border-left: 4px solid #b91c1c;
+    font-weight: 700;
+    padding: 9px 34px 9px 14px !important;
+  }
+
+  .share-reading-area[data-reading-style='official'] .bubble-copy-user {
+    background-color: #ffffff !important;
+    color: #991b1b !important;
+    border-color: rgba(185, 28, 28, 0.18) !important;
+  }
+
+  .share-reading-area[data-reading-style='official'] .bubble-ai {
+    max-width: 100% !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    padding: 4px 0 0 !important;
+    color: #111827;
+  }
+
+  .share-reading-area[data-reading-style='official'] .markdown-table-scroll {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  .share-reading-area[data-reading-style='official'] .markdown-body table {
+    border: 1px solid #6b7280;
+  }
+
+  .share-reading-area[data-reading-style='official'] .markdown-body th {
+    background-color: #f9fafb;
+    color: #111827;
+  }
+
+  .share-reading-area[data-reading-style='official'] .markdown-body blockquote {
+    border-left: 3px solid #b91c1c;
+    background-color: #fef2f2;
+    color: #7f1d1d;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 10：松林雅集（Botanical Sage 雾绿自然风）
+     ---------------------------------------------------------------- */
+  .share-reading-area[data-reading-style='sage'],
+  .share-reading-area[data-reading-style='sage'] .doc-col {
+    background-color: #e9efe7;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .share-head {
+    background-color: rgba(233, 239, 231, 0.92);
+    border-bottom-color: #d3dfd0;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .share-reading-paper {
+    background-color: #f7faf5;
+    border: 1px solid #d6e2d2;
+    border-radius: 16px;
+    padding: 26px 32px;
+    box-shadow: 0 8px 24px rgba(54, 83, 20, 0.05);
+    color: #243022;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .turn-no {
+    color: #3f6212;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .bubble-user {
+    background-color: #3f6212 !important;
+    color: #f7fee7 !important;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .avatar-user {
+    background: #3f6212 !important;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .avatar-ai {
+    background-color: #d9f99d !important;
+    color: #365314 !important;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .bubble-ai {
+    background-color: #ffffff !important;
+    border-color: #dce7d8 !important;
+    border-radius: 14px !important;
+    box-shadow: none !important;
+    padding: 15px 18px !important;
+    color: #243022;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .markdown-body h1,
+  .share-reading-area[data-reading-style='sage'] .markdown-body h2,
+  .share-reading-area[data-reading-style='sage'] .markdown-body h3 {
+    color: #1a2e05;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .markdown-body th {
+    background-color: #e8f0e4;
+    color: #1a2e05;
+    border-color: #cbd9c6;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .markdown-body tbody tr:nth-child(even) td {
+    background-color: #f2f7f0;
+  }
+
+  .share-reading-area[data-reading-style='sage'] .markdown-body blockquote {
+    border-left: 3px solid #3f6212;
+    background-color: #eef5ea;
+    color: #365314;
+  }
+}
+
+/* =================================================================
+   打印输出：严格保留分享页当前所选排版与净化设置
+   ================================================================= */
+@media print {
+  .share-reading-area * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .share-reading-area .share-no-print {
+    display: none !important;
+  }
+
+  .share-reading-area,
+  .share-reading-area .doc-col {
+    background: #ffffff !important;
+  }
+
+  .share-reading-area .share-reading-paper {
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 12px 14px !important;
+  }
+
+  .share-reading-area[data-reading-style='default'] .share-reading-paper,
+  .share-reading-area[data-reading-style='notion'] .share-reading-paper {
+    padding: 4px 0 !important;
+  }
+
+  /* 长回复不强制整轮 avoid-page，避免上一页留下大段空白；仅保护表格行、引用块与气泡 */
+  .share-reading-area .turn {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  .share-reading-area .turn-mark {
+    break-after: avoid;
+  }
+
+  .share-reading-area .bubble-user,
+  .share-reading-area .markdown-body tr,
+  .share-reading-area .markdown-body blockquote,
+  .share-reading-area .markdown-body pre {
+    break-inside: avoid;
+  }
+
+  .share-reading-area .markdown-table-scroll {
+    overflow: visible !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .share-reading-area .markdown-body table {
+    min-width: 0 !important;
+    width: 100% !important;
+    table-layout: auto !important;
+  }
+
+  .share-reading-area .markdown-body .code-copy-btn,
+  .share-reading-area .markdown-body .markdown-table-toolbar {
+    display: none !important;
+  }
+}
