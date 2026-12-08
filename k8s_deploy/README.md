@@ -594,6 +594,7 @@ docker push registry.example.com/nanzi-ai-agent:1.2.0
 | `REDIS_DB` | `0` | 建议保持 0 | 平台 RediSearch/向量索引使用的 Redis DB |
 | `REDIS_ENABLE` | `true` | 是 | 是否启用 Redis；平台生产运行通常应保持 `true` |
 | `USE_ORACLE_THICK_MODE` | `0` | 默认不用改 | 是否启用 Oracle Thick 模式；启用时还需要专用镜像和客户端挂载 |
+| `WORKSPACE_UPLOAD_MAX_MB` | `200` | 按需 | 工作空间「上传到此目录」的单文件上限（MB）。前端通过 `/api/v1/chat/fs/usage` 读取它做预检，改这里即可，不必改前端；若前面有 Ingress/反向代理，还要对齐其请求体上限 |
 | `TZ` / `PLATFORM_TIMEZONE` | `Asia/Shanghai` | 按部署地 | 系统和平台业务时区 |
 
 只使用 MySQL 时，`POSTGRES_*` 可以保留占位值；只使用 PostgreSQL 时，`MYSQL_*` 可以
@@ -759,11 +760,16 @@ kubectl -n nanzi-ai-agent get ingress
 | LLM/模型 | 系统配置或模型管理 | 新增模型的 Provider、Base URL、模型名和 API Key，并设置默认模型 |
 | RAGFlow 知识库 | 系统配置 → 知识库设置 | 开启知识库，填写 RAGFlow API 地址、API Key 和默认知识库 ID |
 | 代码安全沙箱 | 系统配置 → 安全沙箱 | 切换为 `k8s` 策略，为 Agent 提供 Kubernetes 原生 Pod 隔离执行环境 |
-| SSO、Jira 等 | 对应第三方集成配置 | 先确认外部服务、网络和凭据，再按功能页面启用 |
+| SSO 统一登录 | **`configmap.yaml` + `secret.yaml`** | 只能通过环境变量注入（代码里没有系统配置页入口）：非敏感项在 ConfigMap 里已有注释示例，`SSO_ACCESS_TOKEN` 放 Secret。不启用就保持注释 |
+| Jira 工具 | **`configmap.yaml` + `secret.yaml`** | 同上：`JIRA_URL` / `JIRA_USERNAME` 放 ConfigMap，`JIRA_PASSWORD` 放 Secret。未配置时只是该工具不可用，不影响平台其它功能 |
 
 当前 K8S `ConfigMap` 只放基础运行参数，不会自动把 RAGFlow 或模型凭据注入应用；这些
 敏感配置由平台保存并使用 `ENCRYPTION_KEY` 加密。基础部署完成后，至少分别验证健康检查、
 管理员登录、模型调用和（启用时）知识库检索。
+
+**SSO / Jira 是例外**：这两组读的是进程环境变量（`settings.SSO_*` 与 `os.getenv("JIRA_*")`），
+平台上没有对应的配置页，所以必须通过 ConfigMap/Secret 注入。两个文件里都已给出注释示例，
+按需取消注释并把 `CHANGE_ME` 换掉即可；改完记得滚动重启（见下方「启动后常用操作」）。
 
 ## K3s 单机实操(仅测试)：在一台 Linux 测试服务器上运行 NanZi
 
