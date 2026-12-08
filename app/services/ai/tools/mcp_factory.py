@@ -19,7 +19,20 @@ from app.services.ai.runtime.agentscope.tool_timeout import (
 )
 from app.services.ai.grounding.models import EvidenceType
 from app.core.context import get_current_agent_context
-from app.services.secrets.injection import apply_mcp_arg_bindings, denial_hint, denial_text
+from app.services.secrets.injection import (
+    apply_mcp_arg_bindings,
+    coerce_to_declared_type,
+    declared_param_type,
+    denial_hint,
+    denial_text,
+)
+from app.services.ai.tools.user_placeholders import (
+    UserPlaceholderError,
+    current_user_variables,
+    parse_single_user_placeholder,
+    replace_user_placeholders,
+    resolve_user_variables,
+)
 from app.services.secrets.redact import collect_injected_from_context
 
 logger = logging.getLogger(__name__)
@@ -281,6 +294,124 @@ def credential_param_names(tool_record: Any) -> list[str]:
     return [n for n in names if isinstance(n, str) and n.strip()]
 
 
+def context_param_map(tool_record: Any) -> dict[str, str]:
+    """工具上声明「值由用户上下文属性自动注入」的参数映射（参数名 -> ``{user.xxx}``）。
+
+    与 ``credential_param_names`` 同口径：存储 JSON 损坏时降级为空 dict，避免工具定义整体崩溃。
+    """
+    raw = getattr(tool_record, "context_params", None)
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, TypeError):
+        logger.warning(
+            "[McpFactory] 工具 %s 的 context_params 不是合法 JSON，忽略",
+            getattr(tool_record, "tool_name", "?"),
+        )
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for key, expr in parsed.items():
+        name = str(key or "").strip()
+        if not name or not isinstance(expr, str):
+            continue
+        attr_key = parse_single_user_placeholder(expr)
+        if not attr_key:
+            continue
+        cleaned[name] = f"{{user.{attr_key}}}"
+    return cleaned
+
+
+def apply_mcp_context_params(
+    tool_record: Any,
+    arguments: Dict[str, Any],
+    *,
+    user_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """把工具声明的「上下文属性」参数按当前登录用户自动取值并注入到 ``arguments``。
+
+    关键约束：
+    - 无条件覆盖模型可能传来的同名参数（这些参数已从模型可见 Schema 移除）；
+    - 按远端 ``parameter_schema`` 声明的标量类型强转（如 ``{user.id}`` -> ``integer``）；
+    - **严禁**调用 ``register_injected`` 注册脱敏，避免用户名/部门码误伤正常业务输出；
+    - 任一属性在当前用户上下文中取不到值时，统一抛出 :class:`UserPlaceholderError` 明确拦截，
+      不向远端发送空字符串或 ``None``。
+    """
+    mapping = context_param_map(tool_record)
+    if not mapping:
+        return arguments
+
+    ctx_variables = current_user_variables()
+    if user_info:
+        explicit_variables = resolve_user_variables(user_info)
+        explicit_uid = explicit_variables.get("id")
+        ctx_uid = ctx_variables.get("id")
+        # 同用户（或有一方未带 id）允许用上下文兜底缺失字段（如 AgentContext 仅含 user_id、
+        # 其余属性在 current_user_info 中）；跨用户时严格隔离，避免不同用户属性串号。
+        if (
+            explicit_uid is not None
+            and ctx_uid is not None
+            and str(explicit_uid) != str(ctx_uid)
+        ):
+            variables = explicit_variables
+        else:
+            variables = {**ctx_variables, **explicit_variables}
+    else:
+        variables = ctx_variables
+
+    param_specs: dict[str, Any] = {}
+    try:
+        schema = json.loads(getattr(tool_record, "parameter_schema", None) or "{}")
+    except (ValueError, TypeError):
+        schema = {}
+    if isinstance(schema, dict):
+        if isinstance(schema.get("properties"), dict):
+            param_specs = schema["properties"]
+        else:
+            # 兼容扁平形态的 JSON Schema（顶层直接定义参数表）
+            _meta = {"type", "required", "$schema", "properties", "description", "title"}
+            param_specs = {
+                k: v for k, v in schema.items() if isinstance(v, dict) and k not in _meta
+            }
+
+    prepared = dict(arguments)
+    missing_entries: list[tuple[str, str]] = []
+    for name, expr in mapping.items():
+        declared = declared_param_type(param_specs.get(name))
+        try:
+            resolved_val = replace_user_placeholders(
+                expr,
+                variables,
+                expected_type=declared,
+            )
+        except UserPlaceholderError as exc:
+            for placeholder in exc.placeholders:
+                missing_entries.append((name, placeholder))
+            continue
+
+        coerced, coerce_error = coerce_to_declared_type(resolved_val, declared)
+        if coerce_error:
+            raise ValueError(
+                f"MCP 工具 {getattr(tool_record, 'tool_name', '?')} 的上下文参数 {name} "
+                f"需要 {declared} 类型，但上下文属性 {expr} 的值无法转换为该类型"
+            )
+        prepared[name] = coerced
+
+    if missing_entries:
+        missing_keys = list(dict.fromkeys(key for _, key in missing_entries))
+        detail = "、".join(f"{name}（{{user.{key}}}）" for name, key in missing_entries)
+        err = UserPlaceholderError(missing_keys)
+        err.args = (
+            f"MCP 工具 {getattr(tool_record, 'tool_name', '?')} 的上下文属性参数未取到值："
+            f"{detail}。请确认当前用户已配置对应字段，或在「参数设置」中调整该参数来源。",
+        )
+        raise err
+
+    return prepared
+
+
 class McpToolFactory:
     @staticmethod
     def create_tool(tool_record: McpToolCache) -> StructuredTool:
@@ -303,14 +434,18 @@ class McpToolFactory:
         #     参数表——``_schema_from_legacy_tool`` 与 ``legacy_tools_to_openai_schemas``
         #     两处都优先读它，只在 args_schema 上做改动，模型什么也看不到。
         _credential_args = credential_param_names(tool_record)
-        for _name in _credential_args:
+        _context_args = context_param_map(tool_record)
+        # 凭据参数与上下文属性参数均由平台服务端注入，统一从模型可见参数中剔除；
+        # 两者区别在于：只有凭据参数会补充可选的 choice_field 编号字段，上下文参数不补充。
+        _hidden_args = list(dict.fromkeys([*_credential_args, *_context_args.keys()]))
+        for _name in _hidden_args:
             properties.pop(_name, None)
             if not isinstance(schema_def.get("properties"), dict):
                 # 扁平形态：顶层就是参数表，上面的 pop 改的是新 dict，没回写
                 schema_def.pop(_name, None)
             required_fields.discard(_name)
-        if _credential_args and isinstance(schema_def.get("required"), list):
-            remaining = [n for n in schema_def["required"] if n not in _credential_args]
+        if _hidden_args and isinstance(schema_def.get("required"), list):
+            remaining = [n for n in schema_def["required"] if n not in _hidden_args]
             if remaining:
                 schema_def["required"] = remaining
             else:
@@ -454,6 +589,11 @@ class McpToolFactory:
                     if not hints:
                         message += "。请到「我的 MCP → 平台服务」绑定对应凭据"
                     raise ValueError(message + "。")
+
+            # 上下文属性参数注入：直接走 current_user_variables()（优先 AgentContext.user_dimensions，
+            # 自动兜底 current_user_info），按声明类型强转，缺值明确拦截且不注册脱敏。
+            if _context_args:
+                kwargs = apply_mcp_context_params(tool_record, kwargs)
 
             identity_kwargs: Dict[str, Any] = {}
             if user_info:

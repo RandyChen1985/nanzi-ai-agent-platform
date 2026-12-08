@@ -1,0 +1,2573 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="交互原型" />
+  <meta name="prototype-summary" content="MCP 工具「参数设置 → 单值配置」新增「上下文属性」值来源，支持从内置用户属性与 extra_data 扩展字段选择参数，运行时从 AgentContext 自动取值强类型注入并从模型可见 Schema 中移除。" />
+  <title>MCP 参数设置 · 单值配置新增上下文属性注入</title>
+  <style>
+    :root {
+      --bg: #f3f4f6;
+      --surface: #ffffff;
+      --surface-subtle: #f9fafb;
+      --border: #e5e7eb;
+      --border-soft: #f1f5f9;
+      --text: #111827;
+      --text-secondary: #374151;
+      --text-muted: #6b7280;
+      --text-faint: #9ca3af;
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --primary-border: #bfdbfe;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+      --violet-border: #ddd6fe;
+      --sky: #0284c7;
+      --sky-dark: #0369a1;
+      --sky-soft: #f0f9ff;
+      --sky-border: #bae6fd;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #dc2626;
+      --rose-soft: #fef2f2;
+      --rose-border: #fecaca;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-lg: 0 20px 45px rgba(15, 23, 42, 0.16);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; }
+    code { font-family: var(--font-mono); }
+
+    /* ══ 顶部原型控制台 ══ */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 80;
+      background: rgba(15, 23, 42, 0.96);
+      backdrop-filter: blur(10px);
+      color: #e2e8f0;
+      padding: 10px 18px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      font-size: 12px;
+    }
+    .proto-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .proto-badge {
+      background: rgba(14, 165, 233, 0.2);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 999px;
+      padding: 1px 8px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .proto-divider {
+      width: 1px;
+      height: 18px;
+      background: rgba(148, 163, 184, 0.25);
+    }
+    .proto-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .proto-label {
+      color: #94a3b8;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .seg {
+      display: inline-flex;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg button {
+      border: none;
+      background: transparent;
+      color: #cbd5e1;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .seg button:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+    .seg button.active {
+      background: #2563eb;
+      color: #fff;
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(37, 99, 235, 0.45);
+    }
+    .proto-select {
+      background: rgba(30, 41, 59, 0.95);
+      color: #f8fafc;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 7px;
+      padding: 4px 8px;
+      font-size: 11px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    /* ══ 方案说明条 ══ */
+    .scheme-banner {
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      padding: 10px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+    }
+    .scheme-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .scheme-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--sky-soft);
+      color: var(--sky-dark);
+      border: 1px solid var(--sky-border);
+    }
+    .scheme-desc { color: var(--text-secondary); }
+    .scheme-hint { color: var(--text-muted); font-size: 11px; }
+
+    /* ══ 主页面容器 ══ */
+    .page-wrap {
+      max-width: 1320px;
+      margin: 18px auto 40px;
+      padding: 0 20px;
+    }
+
+    /* ══ 视图 1：MCP 工具集主界面的高保真还原 ══ */
+    .mcp-shell {
+      position: relative;
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      gap: 16px;
+      min-height: 640px;
+    }
+    @media (max-width: 960px) {
+      .mcp-shell { grid-template-columns: 1fr; }
+    }
+
+    .server-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .server-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .server-card:hover { border-color: #cbd5e1; }
+    .server-card.active {
+      border-color: var(--primary);
+      background: #f8fbff;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.08);
+    }
+    .server-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .server-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .server-card.active .server-name { color: var(--primary-dark); }
+    .pill-muted {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #f3f4f6;
+      color: #6b7280;
+      flex-shrink: 0;
+    }
+    .pill-blue {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      border: 1px solid var(--primary-border);
+      font-weight: 500;
+    }
+    .pill-green {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid var(--emerald-border);
+      font-weight: 500;
+    }
+    .server-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+    .server-desc {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.5;
+      margin: 0 0 8px;
+    }
+    .server-stats {
+      display: flex;
+      gap: 6px;
+      font-size: 10px;
+    }
+    .dot-online {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      display: inline-block;
+    }
+
+    /* 右侧工具列表 */
+    .tools-panel {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .tools-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .tools-panel-title {
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tools-panel-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .tool-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      background: #fff;
+      transition: all 0.15s;
+    }
+    .tool-card:hover {
+      border-color: #cbd5e1;
+      box-shadow: var(--shadow-sm);
+    }
+    .tool-card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .tool-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
+    }
+    .tool-name {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .tool-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin: 0 0 10px;
+      line-height: 1.5;
+    }
+    .tool-chips {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-param-set {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .btn-param-set:hover { background: #dbeafe; }
+
+    .param-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-muted);
+      transition: all 0.15s;
+    }
+    .param-chip:hover { border-color: var(--primary-border); color: var(--primary); }
+    .param-chip.cred {
+      border-color: var(--emerald-border);
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      font-weight: 500;
+    }
+    .param-chip.ctx {
+      border-color: var(--sky-border);
+      background: var(--sky-soft);
+      color: var(--sky-dark);
+      font-weight: 500;
+    }
+    .chip-meta {
+      font-family: var(--font-sans);
+      font-size: 10px;
+      opacity: 0.85;
+    }
+
+    .btn-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border: 1px solid var(--primary-border);
+      background: #fff;
+      color: var(--primary);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .btn-icon:hover { background: var(--primary-soft); }
+
+    /* 图例条 */
+    .legend-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      padding: 8px 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border-soft);
+      border-radius: 9px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    /* ══ 参数设置弹窗（核心交互区，1:1 贴近截图 3/4） ══ */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(15, 23, 42, 0.42);
+      backdrop-filter: blur(2px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+
+    .modal-box {
+      width: 100%;
+      max-width: 720px;
+      max-height: 88vh;
+      background: #fff;
+      border-radius: 16px;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: visible;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+    }
+    .modal-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      padding: 16px 20px 10px;
+    }
+    .modal-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text);
+      margin: 0;
+    }
+    .modal-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      font-family: var(--font-mono);
+    }
+    .modal-close {
+      border: none;
+      background: transparent;
+      color: var(--text-faint);
+      font-size: 20px;
+      line-height: 1;
+      padding: 4px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .modal-close:hover { background: #f3f4f6; color: var(--text-secondary); }
+
+    .modal-tabs {
+      display: flex;
+      gap: 6px;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-tab {
+      position: relative;
+      border: none;
+      background: transparent;
+      padding: 9px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .modal-tab:hover { color: var(--text); }
+    .modal-tab.active {
+      color: var(--primary-dark);
+      font-weight: 700;
+      border-bottom-color: var(--primary);
+    }
+    .dirty-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #f59e0b;
+      display: inline-block;
+    }
+
+    .modal-body {
+      padding: 14px 20px;
+      overflow-y: auto;
+      flex: 1;
+      min-height: 260px;
+    }
+
+    .param-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 12px;
+    }
+    .param-table th {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-faint);
+      padding-bottom: 8px;
+    }
+    .param-table td {
+      padding: 10px 0;
+      border-top: 1px solid var(--border-soft);
+      vertical-align: top;
+    }
+    .param-table tr.focused td {
+      background: rgba(37, 99, 235, 0.04);
+    }
+    .col-name { width: 32%; padding-right: 12px !important; }
+    .col-source { width: 68%; }
+
+    .p-name-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .p-name-code {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #1f2937;
+      word-break: break-all;
+    }
+    .p-type-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: #9ca3af;
+    }
+    .p-req {
+      color: #ef4444;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .src-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      margin-top: 5px;
+      border-radius: 5px;
+      padding: 2px 6px;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .src-badge.model {
+      background: #f3f4f6;
+      color: #4b5563;
+    }
+    .src-badge.cred, .src-badge.rule {
+      background: var(--emerald-soft);
+      color: var(--emerald);
+    }
+    .src-badge.ctx {
+      background: var(--sky-soft);
+      color: var(--sky-dark);
+      border: 1px solid var(--sky-border);
+    }
+
+    .source-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px 8px;
+    }
+    .select-source {
+      width: 128px;
+      flex-shrink: 0;
+      height: 31px;
+      padding: 0 8px;
+      border: 1px solid #d1d5db;
+      border-radius: 7px;
+      background: #fff;
+      font-size: 12px;
+      color: var(--text);
+      outline: none;
+      cursor: pointer;
+    }
+    .select-source:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+    }
+    .select-source:disabled {
+      background: #f9fafb;
+      color: #9ca3af;
+      cursor: not-allowed;
+    }
+
+    .btn-action-sm {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 31px;
+      padding: 0 10px;
+      border-radius: 7px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.15s;
+    }
+    .btn-violet {
+      background: var(--violet);
+      color: #fff;
+    }
+    .btn-violet:hover { background: #6d28d9; }
+    .btn-violet-outline {
+      background: #fff;
+      border-color: var(--violet-border);
+      color: var(--violet);
+    }
+    .btn-violet-outline:hover { background: var(--violet-soft); }
+
+    .btn-emerald {
+      background: var(--emerald);
+      color: #fff;
+    }
+    .btn-emerald:hover { background: #047857; }
+    .btn-emerald-outline {
+      background: #fff;
+      border-color: var(--emerald-border);
+      color: var(--emerald);
+    }
+    .btn-emerald-outline:hover { background: var(--emerald-soft); }
+
+    /* 上下文属性控件（方案 A：结构化选择器） */
+    .ctx-picker-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 210px;
+    }
+    .ctx-trigger {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 210px;
+      max-width: 100%;
+      height: 31px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--sky-border);
+      background: var(--sky-soft);
+      color: var(--sky-dark);
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .ctx-trigger:hover { background: #e0f2fe; border-color: #7dd3fc; }
+    .ctx-trigger.empty {
+      background: #fff;
+      border: 1px dashed #38bdf8;
+      color: var(--sky);
+      font-weight: 600;
+    }
+    .ctx-trigger-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ctx-var-code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--sky-dark);
+      background: rgba(255, 255, 255, 0.78);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    /* 方案 B：模板输入框 + {} 按钮 */
+    .ctx-tpl-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1;
+      min-width: 210px;
+    }
+    .ctx-tpl-input {
+      flex: 1;
+      height: 31px;
+      padding: 0 9px;
+      border-radius: 7px;
+      border: 1px solid #cbd5e1;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text);
+      outline: none;
+    }
+    .ctx-tpl-input:focus {
+      border-color: var(--sky);
+      box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.15);
+    }
+    .ctx-brace-btn {
+      width: 31px;
+      height: 31px;
+      border-radius: 7px;
+      border: 1px solid var(--sky-border);
+      background: var(--sky-soft);
+      color: var(--sky-dark);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .ctx-brace-btn:hover { background: #e0f2fe; }
+
+    /* 上下文属性下拉菜单 */
+    .ctx-dropdown {
+      position: fixed;
+      z-index: 160;
+      width: 300px;
+      max-height: 340px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .ctx-dropdown.open { display: flex; }
+    .ctx-dd-search {
+      padding: 8px;
+      border-bottom: 1px solid var(--border-soft);
+      background: #fafafa;
+    }
+    .ctx-dd-search input {
+      width: 100%;
+      height: 28px;
+      padding: 0 9px;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      font-size: 11.5px;
+      outline: none;
+    }
+    .ctx-dd-search input:focus { border-color: var(--sky); }
+    .ctx-dd-list {
+      overflow-y: auto;
+      flex: 1;
+    }
+    .ctx-dd-group {
+      padding: 5px 10px;
+      font-size: 10px;
+      font-weight: 700;
+      color: #64748b;
+      background: #f8fafc;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .ctx-dd-group.ext {
+      color: var(--sky-dark);
+      background: #f0f9ff;
+      border-top: 1px solid #e0f2fe;
+    }
+    .ctx-dd-item {
+      width: 100%;
+      border: none;
+      background: #fff;
+      text-align: left;
+      padding: 8px 11px;
+      border-bottom: 1px solid #f8fafc;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      transition: background 0.12s;
+    }
+    .ctx-dd-item:hover { background: #f0f9ff; }
+    .ctx-dd-item.selected { background: #e0f2fe; }
+    .ctx-dd-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ctx-dd-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: #111827;
+    }
+    .ctx-dd-new {
+      font-size: 9px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #dcfce7;
+      color: #15803d;
+      font-weight: 700;
+    }
+    .ctx-dd-preview {
+      font-size: 10.5px;
+      color: #059669;
+      font-family: var(--font-mono);
+      max-width: 135px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ctx-dd-preview.empty {
+      color: #d97706;
+      font-family: var(--font-sans);
+    }
+    .ctx-dd-code {
+      font-size: 10.5px;
+      font-family: var(--font-mono);
+      color: var(--sky-dark);
+    }
+
+    /* 实时解析预览行（独占一行） */
+    .preview-line {
+      flex-basis: 100%;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      color: var(--text-muted);
+    }
+    .preview-ok {
+      color: var(--sky-dark);
+      background: #f0f9ff;
+      border: 1px solid #e0f2fe;
+      border-radius: 5px;
+      padding: 1px 6px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+    }
+    .preview-warn {
+      color: #b45309;
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 10.5px;
+    }
+    .preview-type-ok {
+      font-size: 10px;
+      color: #059669;
+    }
+
+    .info-box {
+      margin-top: 14px;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 11.5px;
+      line-height: 1.6;
+      border: 1px solid var(--amber-border);
+      background: var(--amber-soft);
+      color: #92400e;
+    }
+    .info-box.sky {
+      border-color: var(--sky-border);
+      background: var(--sky-soft);
+      color: #075985;
+      margin-top: 8px;
+    }
+
+    .modal-footer {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      background: #fff;
+      border-radius: 0 0 16px 16px;
+    }
+    .footer-status {
+      flex: 1;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+    .footer-status .amber { color: var(--amber); font-weight: 600; }
+    .footer-status .red { color: var(--rose); font-weight: 600; }
+    .footer-btns {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .btn-ghost {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn-ghost:hover { background: #f3f4f6; }
+    .btn-danger-outline {
+      border: 1px solid var(--rose-border);
+      background: #fff;
+      color: var(--rose);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn-danger-outline:hover:not(:disabled) { background: var(--rose-soft); }
+    .btn-danger-outline:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-primary {
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      padding: 6px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-dark); }
+    .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* 多值凭据页协同展示 */
+    .multi-panel-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: #fafafa;
+      font-size: 12px;
+    }
+    .multi-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0;
+      border-top: 1px solid var(--border-soft);
+      gap: 10px;
+    }
+    .multi-row:first-child { border-top: none; }
+
+    /* ══ 视图 2：在线测试台预览 ══ */
+    .tester-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 16px;
+    }
+    @media (max-width: 960px) {
+      .tester-grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0 0 4px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin: 0 0 14px;
+    }
+    .injected-summary {
+      border: 1px solid var(--sky-border);
+      background: #f8fcff;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .injected-summary-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--sky-dark);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .injected-kv {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 0;
+      border-top: 1px dashed #dbeafe;
+      font-size: 12px;
+    }
+    .injected-kv:first-of-type { border-top: none; }
+    .form-field { margin-bottom: 12px; }
+    .form-field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 5px;
+      color: var(--text-secondary);
+    }
+    .form-field input {
+      width: 100%;
+      height: 36px;
+      padding: 0 11px;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .form-field input:focus { border-color: var(--primary); }
+    .code-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 10px;
+      padding: 14px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.6;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .code-section-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin: 12px 0 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .error-banner {
+      border: 1px solid var(--rose-border);
+      background: var(--rose-soft);
+      color: #991b1b;
+      border-radius: 10px;
+      padding: 11px 13px;
+      font-size: 12px;
+      line-height: 1.55;
+      margin-bottom: 12px;
+    }
+
+    /* ══ 视图 3：架构与方案评审 ══ */
+    .doc-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 960px) {
+      .doc-grid { grid-template-columns: 1fr; }
+    }
+    .doc-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .doc-card.full { grid-column: 1 / -1; }
+    .doc-card h3 {
+      margin: 0 0 10px;
+      font-size: 14.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .doc-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .doc-table th, .doc-table td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-soft);
+      vertical-align: top;
+      line-height: 1.5;
+    }
+    .doc-table th {
+      background: #f8fafc;
+      color: var(--text-secondary);
+      font-weight: 600;
+      font-size: 11.5px;
+    }
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    @media (max-width: 900px) {
+      .flow-steps { grid-template-columns: 1fr 1fr; }
+    }
+    .flow-step {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      background: #fafafa;
+      font-size: 11.5px;
+      line-height: 1.55;
+    }
+    .flow-step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(14px);
+      background: #111827;
+      color: #fff;
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s;
+      z-index: 200;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <!-- 顶部原型控制台 -->
+  <div class="proto-bar">
+    <div class="proto-brand">
+      <span>MCP 参数设置</span>
+      <span class="proto-badge">上下文属性自动注入 · 交互原型</span>
+    </div>
+    <div class="proto-divider"></div>
+
+    <div class="proto-group">
+      <span class="proto-label">视角</span>
+      <div class="seg" id="viewSeg">
+        <button data-view="registry" class="active">1. 参数设置弹窗</button>
+        <button data-view="tester">2. 在线测试台 &amp; 报文</button>
+        <button data-view="arch">3. 技术方案与边界</button>
+      </div>
+    </div>
+
+    <div class="proto-divider"></div>
+
+    <div class="proto-group">
+      <span class="proto-label">选择交互</span>
+      <div class="seg" id="modeSeg">
+        <button data-mode="picker" class="active">方案 A · 结构化属性选择器（推荐）</button>
+        <button data-mode="template">方案 B · 模板输入 + {} 插入</button>
+      </div>
+    </div>
+
+    <div class="proto-divider"></div>
+
+    <div class="proto-group">
+      <span class="proto-label">模拟调用用户</span>
+      <select class="proto-select" id="userSelect">
+        <option value="admin">admin（系统管理员 · real_name 为空）</option>
+        <option value="zhangsan">zhangsan（张三 · 含 extra_data 扩展字段）</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- 方案取舍提示条 -->
+  <div class="scheme-banner" id="schemeBanner">
+    <div class="scheme-banner-left">
+      <span class="scheme-tag" id="schemeTag">方案 A · 结构化属性选择器（推荐）</span>
+      <span class="scheme-desc" id="schemeDesc">单选上下文属性，零拼写错误、自带当前用户实时取值预览，且自动按远端 JSON Schema 保留整数/字符串等原始类型。</span>
+    </div>
+    <span class="scheme-hint">提示：点击下方任意参数芯片或「参数设置」按钮即可打开弹窗体验完整交互</span>
+  </div>
+
+  <div class="page-wrap">
+    <!-- ══════════════ 视图 1：MCP 工具集 + 参数设置弹窗 ══════════════ -->
+    <div id="view-registry" class="mcp-shell">
+      <!-- 左侧服务列表 -->
+      <aside class="server-list">
+        <div class="server-card">
+          <div class="server-head">
+            <span class="server-name">mcp-public-admin-nanzi-pl...</span>
+            <span class="pill-muted">未分组</span>
+          </div>
+          <p class="server-desc">来自配置：nanzi-platform</p>
+          <div class="server-stats">
+            <span class="pill-muted">9 工具</span>
+            <span class="pill-green">9 已发布</span>
+          </div>
+        </div>
+
+        <div class="server-card">
+          <div class="server-head">
+            <span class="server-name">mcp-public-admin-hcp</span>
+            <span class="pill-muted">未分组</span>
+          </div>
+          <div class="server-badges">
+            <span class="pill-blue">已启用用户身份签名</span>
+          </div>
+          <p class="server-desc">12306火车票查询服务</p>
+          <div class="server-stats">
+            <span class="pill-muted">8 工具</span>
+            <span class="pill-green">8 已发布</span>
+          </div>
+        </div>
+
+        <div class="server-card active">
+          <div class="server-head">
+            <span class="server-name">NanZi Echo 测试 MCP</span>
+            <span class="pill-muted">未分组</span>
+            <span class="dot-online" title="在线"></span>
+          </div>
+          <div class="server-badges">
+            <span class="pill-blue">已启用用户身份签名</span>
+            <span class="pill-green">平台测试 MCP / 所有智能体可挂载</span>
+          </div>
+          <p class="server-desc">平台内置 Echo 测试 MCP，用于验证协议、凭据注入和上下文属性自动透传</p>
+          <div class="server-stats">
+            <span class="pill-muted">3 工具</span>
+            <span class="pill-green">3 已发布</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧工具列表 -->
+      <main class="tools-panel">
+        <div class="tools-panel-head">
+          <div>
+            <div class="tools-panel-title">
+              <span>NanZi Echo 测试 MCP · 已发布工具</span>
+              <span class="pill-green">3 个可用</span>
+            </div>
+            <div class="tools-panel-sub">点击「参数设置」或任意参数芯片，可将参数切换为「固定凭据 / 按规则匹配 / 上下文属性」</div>
+          </div>
+          <button class="btn-icon" id="btnQuickOpenModal">打开 echo 参数设置</button>
+        </div>
+
+        <div class="legend-bar">
+          <span style="font-weight:600;color:#374151;">参数芯片图例：</span>
+          <span class="legend-item"><span class="param-chip" style="cursor:default;">note</span> 模型填写（模型可见）</span>
+          <span class="legend-item"><span class="param-chip cred" style="cursor:default;">🔑 tenant_token</span> 凭据注入（模型不可见）</span>
+          <span class="legend-item"><span class="param-chip ctx" style="cursor:default;">👤 operator</span> 上下文属性注入（模型不可见 · 新增）</span>
+        </div>
+
+        <div id="toolCardsContainer" style="display:flex;flex-direction:column;gap:12px;"></div>
+      </main>
+    </div>
+
+    <!-- ══════════════ 视图 2：在线测试台 & 注入报文预览 ══════════════ -->
+    <div id="view-tester" class="tester-grid hidden">
+      <div class="card">
+        <div class="card-title">
+          <span>MCP 工具在线测试台 · <code id="testerToolName">NanZi Echo 测试 MCP:echo</code></span>
+          <select class="proto-select" id="testerToolSelect" style="background:#f8fafc;color:#111827;border-color:#d1d5db;"></select>
+        </div>
+        <p class="card-sub">
+          已配置「凭据注入」或「上下文属性」的参数会从人工表单和模型可见 Schema 中同时移除；测试台直接预览当前登录用户的自动解析结果。
+        </p>
+
+        <!-- 平台自动注入预览区 -->
+        <div class="injected-summary" id="testerInjectedBox"></div>
+
+        <!-- 模型可见 / 需填写参数表单 -->
+        <div id="testerFormBox"></div>
+
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+          <button class="btn-ghost" id="btnEditFromTester">去调整参数设置</button>
+          <button class="btn-primary" id="btnRunTest">▶ 模拟运行测试</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>运行时效果对比（模型视角 vs 远端 MCP 收到）</span>
+        </div>
+        <p class="card-sub">直观验证：① 模型看不到上下文参数 ② 运行时强类型覆盖注入 ③ 属性为空时拦截报错而非发送空值。</p>
+
+        <div id="testerErrorBanner" class="error-banner hidden"></div>
+
+        <div class="code-section-label">
+          <span>1. 暴露给 LLM 的 inputSchema（已自动裁剪注入参数）</span>
+          <span style="color:#0284c7;">上下文参数不生成 __cred_choice 编号字段</span>
+        </div>
+        <div class="code-box" id="schemaPreviewBox"></div>
+
+        <div class="code-section-label">
+          <span>2. 最终发往远端 MCP Server 的 arguments 报文</span>
+          <span id="runStatusBadge" style="color:#059669;">点击「模拟运行测试」刷新</span>
+        </div>
+        <div class="code-box" id="payloadPreviewBox"></div>
+      </div>
+    </div>
+
+    <!-- ══════════════ 视图 3：技术方案与边界说明 ══════════════ -->
+    <div id="view-arch" class="doc-grid hidden">
+      <div class="doc-card full">
+        <h3>一、全链路执行流：从配置到自动注入</h3>
+        <div class="flow-steps">
+          <div class="flow-step">
+            <div class="flow-step-num">1</div>
+            <div><strong>单值配置保存</strong></div>
+            <div style="color:#4b5563;margin-top:4px;">
+              在参数设置弹窗选择「上下文属性」并指定 <code>{user.xxx}</code>。与凭据绑定走同一保存入口，但落库在 <code>sys_mcp_tool_cache.context_params</code>（JSON 对象，如 <code>{"operator":"{user.user_name}"}</code>），与 <code>credential_params</code> 严格互斥。
+            </div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">2</div>
+            <div><strong>模型 Schema 裁剪</strong></div>
+            <div style="color:#4b5563;margin-top:4px;">
+              <code>McpToolFactory.create_tool()</code> 同时从 <code>properties</code> 和 <code>required</code> 移除 <code>credential_params ∪ context_params</code>。<strong>关键区别</strong>：上下文参数<strong>不生成</strong> <code>choice_field</code> 编号字段，模型完全无感知。
+            </div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">3</div>
+            <div><strong>运行时上下文取值</strong></div>
+            <div style="color:#4b5563;margin-top:4px;">
+              <code>McpToolFactory._execute()</code> 与测试台 <code>execute_mcp_tool</code> 复用 <code>user_placeholders.py</code> 的 <code>current_user_variables()</code>（优先 <code>AgentContext.user_dimensions</code>，兜底 <code>current_user_info</code>），按目标参数声明类型自动强转。
+            </div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">4</div>
+            <div><strong>安全边界与不误脱敏</strong></div>
+            <div style="color:#4b5563;margin-top:4px;">
+              ① 属性为空默认抛 <code>UserPlaceholderError</code> 明确拦截，不发空串给远端；② <strong>不调用</strong> <code>register_injected()</code>，避免用户名 <code>admin</code> 或部门码 <code>main</code> 在工具返回中被误替换成 <code>***</code>；③ <code>extra_data</code> 自动过滤 <code>password/token/secret</code> 等敏感键。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="doc-card">
+        <h3>二、上下文属性清单与口径对齐（重要发现）</h3>
+        <table class="doc-table">
+          <thead>
+            <tr>
+              <th>属性变量</th>
+              <th>来源 / 现有状态</th>
+              <th>说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>{user.id}</code></td>
+              <td>已有内置</td>
+              <td>整数主键；目标为 <code>integer</code> 时直接注入 <code>1</code>，为 <code>string</code> 时注入 <code>"1"</code></td>
+            </tr>
+            <tr>
+              <td><code>{user.user_name}</code></td>
+              <td>已有内置</td>
+              <td>登录账号名（如 <code>admin</code>）</td>
+            </tr>
+            <tr>
+              <td><code>{user.real_name}</code></td>
+              <td>已有内置</td>
+              <td>真实姓名（未设置时为空，触发空值拦截提示）</td>
+            </tr>
+            <tr>
+              <td><code>{user.email}</code></td>
+              <td><span class="ctx-dd-new">本次补齐</span></td>
+              <td><strong>未脱敏真实邮箱</strong>（与 <code>&lt;USER_PROFILE&gt;</code> 中脱敏邮箱 <code>cex****@163.com</code> 不同，服务端注入可安全传真实邮箱）</td>
+            </tr>
+            <tr>
+              <td><code>{user.dept_code}</code></td>
+              <td>已有内置</td>
+              <td>主部门业务编码（如 <code>main</code>）</td>
+            </tr>
+            <tr>
+              <td><code>{user.org_path}</code></td>
+              <td>已有内置</td>
+              <td>组织全路径（如 <code>/main/</code>）</td>
+            </tr>
+            <tr>
+              <td><code>{user.role}</code></td>
+              <td>已有内置</td>
+              <td>主角色标识（如 <code>admin</code>）</td>
+            </tr>
+            <tr>
+              <td><code>{user.&lt;extra_key&gt;}</code></td>
+              <td>动态扩展</td>
+              <td>用户 <code>extra_data</code> 展平后的非敏感字段（如 <code>employee_no</code>、<code>tenant_id</code>），自动屏蔽含 <code>secret/token/password/api_key</code> 的键</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="doc-card">
+        <h3>三、与凭据注入 / 多值凭据的关键边界</h3>
+        <table class="doc-table">
+          <thead>
+            <tr>
+              <th>维度</th>
+              <th>固定凭据 / 按规则匹配</th>
+              <th>上下文属性（新增）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>存储位置</td>
+              <td><code>credential_params</code> + <code>sys_secret_bindings</code></td>
+              <td><code>sys_mcp_tool_cache.context_params</code>（独立 JSON 列，需新增迁移 SQL）</td>
+            </tr>
+            <tr>
+              <td>远端同步清理</td>
+              <td>远端删参数时自动清清单和绑定槽位</td>
+              <td>远端删参数时同步清理 <code>context_params</code> 对应键</td>
+            </tr>
+            <tr>
+              <td>计入凭据上限</td>
+              <td>受 <code>max_inject_per_call</code> 限制</td>
+              <td><strong>不受限</strong>（不是凭据，不解密）</td>
+            </tr>
+            <tr>
+              <td>返回值脱敏</td>
+              <td><code>register_injected()</code> 强脱敏</td>
+              <td><strong>不注册脱敏</strong>（防止 <code>admin</code> / <code>main</code> 误伤业务输出）</td>
+            </tr>
+            <tr>
+              <td>多值凭据协同</td>
+              <td>多值页整表覆盖凭据绑定</td>
+              <td>多值页<strong>默认保留</strong>已配上下文属性的参数，只展示只读标识不误清</td>
+            </tr>
+            <tr>
+              <td>模型可见性</td>
+              <td>移除原参数，保留可选 <code>choice_field</code></td>
+              <td>移除原参数，<strong>不生成</strong> <code>choice_field</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="doc-card full">
+        <h3>四、需确认的 3 个产品设计决策</h3>
+        <table class="doc-table">
+          <thead>
+            <tr>
+              <th style="width:22%;">决策项</th>
+              <th style="width:39%;">推荐做法</th>
+              <th style="width:39%;">备选方案</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. 属性配置形态</strong></td>
+              <td><strong>方案 A：结构化属性下拉选择器</strong>（只选一个 <code>{user.xxx}</code>，界面最清爽、零拼错、保留原始类型）。</td>
+              <td><strong>方案 B：输入框 + <code>{}</code> 菜单</strong>（支持拼前缀后缀如 <code>user:{user.user_name}</code>，与 API 工具系统级参数保持一致）。</td>
+            </tr>
+            <tr>
+              <td><strong>2. 非必填参数取值为空时</strong></td>
+              <td><strong>统一拦截报错</strong>（与 API 工具 <code>UserPlaceholderError</code> 同口径：宁可明确提示缺字段，也避免漏条件导致外部查询越权）。</td>
+              <td>仅对 <code>required</code> 参数拦截报错，非必填参数允许勾选「为空时忽略该参数不传」。</td>
+            </tr>
+            <tr>
+              <td><strong>3. 顶部 Tab 名称</strong></td>
+              <td>保持 <code>单值凭据</code> / <code>多值凭据</code>（老用户无学习成本），或改为 <code>单值配置</code> / <code>多值凭据</code>（更准确涵盖上下文属性）。</td>
+              <td>保持 Tab 不变，仅在说明提示框中补充「上下文属性」说明。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════ 参数设置弹窗（Modal） ══════════════ -->
+  <div class="modal-backdrop" id="paramModal">
+    <div class="modal-box" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">参数设置</h2>
+          <div class="modal-sub" id="modalToolTitle">NanZi Echo 测试 MCP:echo</div>
+        </div>
+        <button class="modal-close" id="btnCloseModal" aria-label="关闭">&times;</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="modal-tab active" data-tab="single" id="tabSingle">
+          <span id="tabSingleLabel">单值配置</span>
+          <span class="dirty-dot hidden" id="singleDirtyDot" title="有未保存的改动"></span>
+        </button>
+        <button class="modal-tab" data-tab="multi" id="tabMulti">多值凭据</button>
+      </div>
+
+      <div class="modal-body" id="modalBodySingle">
+        <table class="param-table">
+          <thead>
+            <tr>
+              <th class="col-name">参数名</th>
+              <th class="col-source">值的来源</th>
+            </tr>
+          </thead>
+          <tbody id="paramTableBody"></tbody>
+        </table>
+
+        <div class="info-box hidden" id="credInfoBox">
+          标为「固定凭据 / 按规则匹配」的参数会从<strong>模型可见的参数</strong>里移除，值由平台在调用时从凭据中心注入。<br />
+          在这里选的凭据<strong>全平台共用</strong>；调用者自己再绑一条会更优先（个人绑定优先于这里）。
+        </div>
+
+        <div class="info-box sky hidden" id="ctxInfoBox">
+          标为「上下文属性」的参数同样会从<strong>模型可见的参数</strong>里移除，调用时由后端按当前登录用户自动从上下文取值并按参数类型转换后注入。<br />
+          不会走凭据中心解密，也不会加入返回值脱敏表；若当前用户该属性为空，调用会明确拦截并提示缺失字段。
+        </div>
+      </div>
+
+      <!-- 多值凭据 Tab（展示与上下文参数的和平共处） -->
+      <div class="modal-body hidden" id="modalBodyMulti">
+        <div class="multi-panel-card">
+          <div style="font-weight:700;margin-bottom:6px;color:#1e293b;">多值凭据与上下文属性的协同保护</div>
+          <p style="margin:0 0 10px;color:#475569;line-height:1.55;">
+            在「多值凭据」页将一条结构化凭据（如 SMTP / 数据库连接）映射到多个参数时，已在「单值配置」里设为<strong>上下文属性</strong>的参数会被自动保留并标注，保存多值映射时<strong>不会被误清回「模型填写」</strong>。
+          </p>
+          <div id="multiCompatList"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer" id="modalFooterSingle">
+        <div class="footer-status" id="footerStatusText">全部由模型填写</div>
+        <div class="footer-btns">
+          <button class="btn-danger-outline" id="btnClearAll">清空全部</button>
+          <button class="btn-ghost" id="btnCancelModal">取消</button>
+          <button class="btn-primary" id="btnSaveModal">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 悬浮上下文属性选择器菜单 -->
+  <div class="ctx-dropdown" id="ctxDropdown">
+    <div class="ctx-dd-search">
+      <input type="text" id="ctxSearchInput" placeholder="搜索属性名、中文名或变量（如 email / 工号）…" />
+    </div>
+    <div class="ctx-dd-list" id="ctxDropdownList"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ══ 模拟当前调用用户（与截图 1 的 USER_PROFILE 口径一致） ══
+    const MOCK_USERS = {
+      admin: {
+        id: 1,
+        user_id: 1,
+        user_name: 'admin',
+        real_name: '', // 与截图 1 一致：真实姓名为空，方便体验空值预警！
+        email: 'cexlong@163.com', // 真实邮箱（<USER_PROFILE> 里是脱敏后的 cex****@163.com）
+        dept_code: 'main',
+        org_path: '/main/',
+        role: 'admin',
+        extra_data: {
+          tenant_id: 'nanzi-hq',
+          employee_no: 'EMP-0001',
+        },
+      },
+      zhangsan: {
+        id: 108,
+        user_id: 108,
+        user_name: 'zhangsan',
+        real_name: '张三',
+        email: 'zhangsan@nanzi.ai',
+        dept_code: 'rd_platform',
+        org_path: '/main/rd_platform/',
+        role: 'developer',
+        extra_data: {
+          tenant_id: 'nanzi-rd',
+          employee_no: 'EMP-0108',
+          feishu_open_id: 'ou_7c9a8b21f40e',
+          cost_center: 'CC-204',
+        },
+      },
+    };
+
+    // 内置用户属性（含本次补齐的 {user.email}）
+    const BUILTIN_VARS = [
+      { key: 'id', label: '用户 ID', value: '{user.id}', desc: '用户数字主键' },
+      { key: 'user_name', label: '用户名', value: '{user.user_name}', desc: '登录账号名' },
+      { key: 'real_name', label: '真实姓名', value: '{user.real_name}', desc: '用户姓名（可能为空）' },
+      { key: 'email', label: '邮箱（真实值）', value: '{user.email}', desc: '未脱敏邮箱，区别于画像脱敏展示', isNew: true },
+      { key: 'dept_code', label: '部门代码', value: '{user.dept_code}', desc: '主部门业务编码' },
+      { key: 'org_path', label: '组织全路径', value: '{user.org_path}', desc: '组织树路径' },
+      { key: 'role', label: '角色', value: '{user.role}', desc: '用户主角色标识' },
+    ];
+
+    // 汇总平台用户 extra_data 里的扩展字段（已排除敏感键）
+    const EXTRA_VARS = [
+      { key: 'employee_no', label: 'employee_no（工号）', value: '{user.employee_no}', sample: 'EMP-0108' },
+      { key: 'tenant_id', label: 'tenant_id（租户标识）', value: '{user.tenant_id}', sample: 'nanzi-hq' },
+      { key: 'feishu_open_id', label: 'feishu_open_id', value: '{user.feishu_open_id}', sample: 'ou_7c9a8b21f40e' },
+      { key: 'cost_center', label: 'cost_center（成本中心）', value: '{user.cost_center}', sample: 'CC-204' },
+    ];
+
+    // ══ 模拟 MCP 工具与初始参数配置 ══
+    const TOOLS = [
+      {
+        id: 'tool-echo',
+        fullName: 'NanZi Echo 测试 MCP:echo',
+        shortName: 'echo',
+        description: '回显调用参数与服务端注入结果，用于验证凭据注入与上下文用户信息透传。',
+        schema: {
+          type: 'object',
+          properties: {
+            api_key: { type: 'string', description: '外部接口鉴权密钥' },
+            tenant_token: { type: 'string', description: '租户访问令牌' },
+            operator: { type: 'string', description: '操作人账号' },
+            operator_email: { type: 'string', description: '操作人邮箱' },
+            user_id: { type: 'integer', description: '操作人数字 ID' },
+            note: { type: 'string', description: '备注内容（由模型根据用户问题填写）' },
+          },
+          required: ['api_key', 'operator', 'note'],
+        },
+        // 已保存的配置
+        saved: {
+          api_key: { source: 'cred', secretKey: 'echo.demo.api_key' },
+          tenant_token: { source: 'rule', ruleSummary: '按 user.email 匹配 secret_key = tenant.{value}' },
+          operator: { source: 'context', expr: '{user.user_name}' },
+          operator_email: { source: 'context', expr: '{user.email}' },
+          user_id: { source: 'context', expr: '{user.id}' },
+          note: { source: 'model' },
+        },
+      },
+      {
+        id: 'tool-ticket',
+        fullName: 'NanZi Echo 测试 MCP:create_work_order',
+        shortName: 'create_work_order',
+        description: '创建内部工单，自动填入申请人、所属部门及工号，避免模型填错或伪造申请人身份。',
+        schema: {
+          type: 'object',
+          properties: {
+            service_token: { type: 'string', description: '工单系统 API Token' },
+            applicant_name: { type: 'string', description: '申请人姓名' },
+            dept_code: { type: 'string', description: '申请人部门编码' },
+            emp_no: { type: 'string', description: '申请人工号' },
+            title: { type: 'string', description: '工单标题' },
+            detail: { type: 'string', description: '工单描述详情' },
+          },
+          required: ['service_token', 'applicant_name', 'dept_code', 'title'],
+        },
+        saved: {
+          service_token: { source: 'cred', secretKey: 'itsm.prod.token' },
+          applicant_name: { source: 'context', expr: '{user.real_name}' },
+          dept_code: { source: 'context', expr: '{user.dept_code}' },
+          emp_no: { source: 'context', expr: '{user.employee_no}' },
+          title: { source: 'model' },
+          detail: { source: 'model' },
+        },
+      },
+      {
+        id: 'tool-report',
+        fullName: 'NanZi Echo 测试 MCP:query_dept_metrics',
+        shortName: 'query_dept_metrics',
+        description: '按组织路径查询当前用户所属部门的月度经营指标。',
+        schema: {
+          type: 'object',
+          properties: {
+            org_path: { type: 'string', description: '组织全路径' },
+            month: { type: 'string', description: '查询月份，格式 YYYY-MM' },
+          },
+          required: ['org_path', 'month'],
+        },
+        saved: {
+          org_path: { source: 'context', expr: '{user.org_path}' },
+          month: { source: 'model' },
+        },
+      },
+    ];
+
+    // ══ 全局状态 ══
+    let currentView = 'registry'; // registry | tester | arch
+    let interactionMode = 'picker'; // picker (方案 A) | template (方案 B)
+    let currentUserKey = 'admin';
+    let modalToolId = null;
+    let modalFocusParam = '';
+    let modalTab = 'single';
+    let modalDraft = {}; // { [paramName]: { source, secretKey?, ruleSummary?, expr? } }
+    let activeDropdownParam = null;
+    let testerToolId = 'tool-echo';
+    let testerInputs = {
+      'tool-echo': { note: '请核对今日对账单' },
+      'tool-ticket': { title: '申请开通测试环境 VPN', detail: '项目联调需要访问内网测试库' },
+      'tool-report': { month: '2026-12' },
+    };
+
+    // ══ 工具函数：复用后端 user_placeholders.py 的解析与强类型逻辑 ══
+    function getUserVars(userKey = currentUserKey) {
+      const u = MOCK_USERS[userKey];
+      const vars = {};
+      if (u.id != null) {
+        vars.id = u.id;
+        vars.user_id = u.id;
+      }
+      ['user_name', 'real_name', 'email', 'dept_code', 'org_path', 'role'].forEach((k) => {
+        if (u[k] !== undefined && u[k] !== null && String(u[k]).trim() !== '') {
+          vars[k] = u[k];
+        }
+      });
+      if (u.extra_data) {
+        Object.entries(u.extra_data).forEach(([k, v]) => {
+          if (!(k in vars) && v !== undefined && v !== null && String(v).trim() !== '') {
+            vars[k] = v;
+          }
+        });
+      }
+      return vars;
+    }
+
+    function resolveContextExpr(expr, expectedType, userKey = currentUserKey) {
+      const text = String(expr || '').trim();
+      if (!text) return { ok: false, reason: 'empty_config', message: '未选择上下文属性' };
+      const vars = getUserVars(userKey);
+      const re = /\{user\.([A-Za-z_][A-Za-z0-9_]*)\}/g;
+      const matches = [...text.matchAll(re)];
+      if (matches.length === 0) {
+        return { ok: true, value: coerceType(text, expectedType), literalOnly: true };
+      }
+      const missing = [];
+      for (const m of matches) {
+        const key = m[1];
+        if (!(key in vars)) {
+          if (!missing.includes(key)) missing.push(key);
+        }
+      }
+      if (missing.length > 0) {
+        return {
+          ok: false,
+          reason: 'missing_var',
+          missing,
+          message: `当前用户（${MOCK_USERS[userKey].user_name}）未配置 ${missing.map((k) => `{user.${k}}`).join('、')}`,
+        };
+      }
+      // 整串就是一个占位符 → 保留原类型并按 expectedType 强转
+      if (matches.length === 1 && matches[0][0] === text) {
+        const rawVal = vars[matches[0][1]];
+        return { ok: true, value: coerceType(rawVal, expectedType), typed: true };
+      }
+      // 模板拼接 → 字符串插值
+      const rendered = text.replace(re, (_, k) => String(vars[k]));
+      return { ok: true, value: coerceType(rendered, expectedType), typed: false };
+    }
+
+    function coerceType(val, expectedType) {
+      if (expectedType === 'integer') {
+        const n = parseInt(String(val).trim(), 10);
+        return Number.isNaN(n) ? val : n;
+      }
+      if (expectedType === 'number') {
+        const n = Number(val);
+        return Number.isNaN(n) ? val : n;
+      }
+      if (expectedType === 'boolean') {
+        if (typeof val === 'boolean') return val;
+        const s = String(val).trim().toLowerCase();
+        if (['true', '1', 'yes', 'on'].includes(s)) return true;
+        if (['false', '0', 'no', 'off'].includes(s)) return false;
+        return val;
+      }
+      if (expectedType === 'string') return String(val);
+      return val;
+    }
+
+    function findVarMeta(expr) {
+      const m = String(expr || '').trim().match(/^\{user\.([A-Za-z_][A-Za-z0-9_]*)\}$/);
+      if (!m) return null;
+      const key = m[1];
+      return BUILTIN_VARS.find((v) => v.key === key) || EXTRA_VARS.find((v) => v.key === key) || {
+        key,
+        label: key,
+        value: `{user.${key}}`,
+      };
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    // ══ 渲染视图 1：工具卡片 ══
+    function renderToolCards() {
+      const container = document.getElementById('toolCardsContainer');
+      container.innerHTML = '';
+
+      TOOLS.forEach((tool) => {
+        const paramNames = Object.keys(tool.schema.properties);
+        const injectedCount = paramNames.filter((n) => (tool.saved[n]?.source || 'model') !== 'model').length;
+        const credCount = paramNames.filter((n) => ['cred', 'rule'].includes(tool.saved[n]?.source)).length;
+        const ctxCount = paramNames.filter((n) => tool.saved[n]?.source === 'context').length;
+
+        const card = document.createElement('div');
+        card.className = 'tool-card';
+
+        const chipsHtml = paramNames.map((name) => {
+          const cfg = tool.saved[name] || { source: 'model' };
+          if (cfg.source === 'cred' || cfg.source === 'rule') {
+            return `<button type="button" class="param-chip cred" data-tool="${tool.id}" data-param="${name}" title="${name} 由凭据中心注入，模型不可见">🔑 ${name}</button>`;
+          }
+          if (cfg.source === 'context') {
+            const meta = findVarMeta(cfg.expr);
+            const label = meta ? meta.value : cfg.expr;
+            return `<button type="button" class="param-chip ctx" data-tool="${tool.id}" data-param="${name}" title="${name} 由上下文属性 ${label} 自动注入，模型不可见">👤 ${name}<span class="chip-meta">· ${label}</span></button>`;
+          }
+          return `<button type="button" class="param-chip" data-tool="${tool.id}" data-param="${name}" title="点击设置 ${name} 的值来源">${name}</button>`;
+        }).join('');
+
+        card.innerHTML = `
+          <div class="tool-card-top">
+            <div style="min-width:0;flex:1;">
+              <div class="tool-title-row">
+                <span class="tool-name">${tool.fullName}</span>
+                <span class="pill-green">已发布</span>
+                ${credCount ? `<span class="pill-muted">凭据 ${credCount}</span>` : ''}
+                ${ctxCount ? `<span class="pill-blue" style="background:#f0f9ff;color:#0369a1;border-color:#bae6fd;">上下文 ${ctxCount}</span>` : ''}
+              </div>
+              <p class="tool-desc">${tool.description}</p>
+              <div class="tool-chips">
+                <button type="button" class="btn-param-set" data-open-tool="${tool.id}">
+                  ⚙ 参数设置${injectedCount ? ` <span>${injectedCount}</span>` : ''}
+                </button>
+                ${chipsHtml}
+              </div>
+            </div>
+            <button type="button" class="btn-icon" data-test-tool="${tool.id}">🧪 在线测试</button>
+          </div>
+        `;
+        container.appendChild(card);
+      });
+
+      container.querySelectorAll('[data-open-tool]').forEach((btn) => {
+        btn.addEventListener('click', () => openModal(btn.dataset.openTool, ''));
+      });
+      container.querySelectorAll('[data-param]').forEach((btn) => {
+        btn.addEventListener('click', () => openModal(btn.dataset.tool, btn.dataset.param));
+      });
+      container.querySelectorAll('[data-test-tool]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          testerToolId = btn.dataset.testTool;
+          switchView('tester');
+        });
+      });
+    }
+
+    // ══ 弹窗逻辑 ══
+    function getToolById(id) {
+      return TOOLS.find((t) => t.id === id);
+    }
+
+    function openModal(toolId, focusParam = '') {
+      const tool = getToolById(toolId);
+      if (!tool) return;
+      modalToolId = toolId;
+      modalFocusParam = focusParam;
+      modalTab = 'single';
+      modalDraft = JSON.parse(JSON.stringify(tool.saved));
+      document.getElementById('modalToolTitle').textContent = tool.fullName;
+      document.getElementById('paramModal').classList.add('open');
+      closeDropdown();
+      renderModal();
+    }
+
+    function closeModal() {
+      closeDropdown();
+      document.getElementById('paramModal').classList.remove('open');
+      modalToolId = null;
+    }
+
+    function computeModalStats() {
+      const tool = getToolById(modalToolId);
+      const names = Object.keys(tool.schema.properties);
+      let changed = 0;
+      let credCount = 0;
+      let ctxCount = 0;
+      const missingCred = [];
+      const missingRule = [];
+      const missingCtx = [];
+
+      names.forEach((name) => {
+        const before = tool.saved[name] || { source: 'model' };
+        const now = modalDraft[name] || { source: 'model' };
+        if (JSON.stringify(before) !== JSON.stringify(now)) changed += 1;
+        if (now.source === 'cred') {
+          credCount += 1;
+          if (!now.secretKey) missingCred.push(name);
+        } else if (now.source === 'rule') {
+          credCount += 1;
+          if (!now.ruleSummary) missingRule.push(name);
+        } else if (now.source === 'context') {
+          ctxCount += 1;
+          if (!String(now.expr || '').trim()) missingCtx.push(name);
+        }
+      });
+
+      return { changed, credCount, ctxCount, missingCred, missingRule, missingCtx };
+    }
+
+    function renderModal() {
+      const tool = getToolById(modalToolId);
+      if (!tool) return;
+
+      // Tab 状态
+      document.getElementById('tabSingle').classList.toggle('active', modalTab === 'single');
+      document.getElementById('tabMulti').classList.toggle('active', modalTab === 'multi');
+      document.getElementById('modalBodySingle').classList.toggle('hidden', modalTab !== 'single');
+      document.getElementById('modalBodyMulti').classList.toggle('hidden', modalTab !== 'multi');
+      document.getElementById('modalFooterSingle').classList.toggle('hidden', modalTab !== 'single');
+
+      const stats = computeModalStats();
+      document.getElementById('singleDirtyDot').classList.toggle('hidden', stats.changed === 0);
+
+      if (modalTab === 'multi') {
+        renderMultiTab(tool);
+        return;
+      }
+
+      const tbody = document.getElementById('paramTableBody');
+      tbody.innerHTML = '';
+      const requiredSet = new Set(tool.schema.required || []);
+
+      Object.entries(tool.schema.properties).forEach(([name, prop]) => {
+        const cfg = modalDraft[name] || { source: 'model' };
+        const tr = document.createElement('tr');
+        if (modalFocusParam === name) tr.className = 'focused';
+
+        // 左侧徽标
+        let badgeHtml = `<span class="src-badge model">模型填写</span>`;
+        if (cfg.source === 'cred') {
+          badgeHtml = `<span class="src-badge cred">服务端注入 · 凭据</span>`;
+        } else if (cfg.source === 'rule') {
+          badgeHtml = `<span class="src-badge rule">服务端注入 · 规则</span>`;
+        } else if (cfg.source === 'context') {
+          badgeHtml = `<span class="src-badge ctx">服务端注入 · 上下文</span>`;
+        }
+
+        // 右侧附加控件
+        let extraHtml = '';
+        if (cfg.source === 'cred') {
+          extraHtml = `
+            <button type="button" class="btn-action-sm ${cfg.secretKey ? 'btn-violet-outline' : 'btn-violet'}" data-pick-cred="${name}">
+              🔑 ${cfg.secretKey ? '换凭据' : '选凭据'}
+            </button>
+            ${cfg.secretKey
+              ? `<span style="font-size:11px;font-family:var(--font-mono);color:#059669;">${cfg.secretKey}</span>`
+              : `<span style="font-size:11px;color:#9ca3af;">未选 · 点击模拟绑定</span>`}
+          `;
+        } else if (cfg.source === 'rule') {
+          extraHtml = `
+            <button type="button" class="btn-action-sm ${cfg.ruleSummary ? 'btn-emerald-outline' : 'btn-emerald'}" data-pick-rule="${name}">
+              🔑 ${cfg.ruleSummary ? '改规则' : '配规则'}
+            </button>
+            ${cfg.ruleSummary
+              ? `<span class="preview-line" style="color:#059669;">${cfg.ruleSummary}</span>`
+              : `<span style="font-size:11px;color:#9ca3af;">未配 · 点击模拟配规则</span>`}
+          `;
+        } else if (cfg.source === 'context') {
+          const expr = cfg.expr || '';
+          const meta = findVarMeta(expr);
+          const resolved = resolveContextExpr(expr, prop.type);
+
+          if (interactionMode === 'picker') {
+            // 方案 A：结构化属性选择器
+            extraHtml = `
+              <div class="ctx-picker-wrap">
+                <button type="button" class="ctx-trigger ${expr ? '' : 'empty'}" data-ctx-trigger="${name}">
+                  <span class="ctx-trigger-main">
+                    ${expr
+                      ? `<span>${meta ? meta.label : '自定义属性'}</span><code class="ctx-var-code">${expr}</code>`
+                      : `<span>+ 选择上下文属性…</span>`}
+                  </span>
+                  <span style="font-size:10px;opacity:0.7;">▾</span>
+                </button>
+              </div>
+            `;
+          } else {
+            // 方案 B：模板输入框 + {} 插入按钮
+            extraHtml = `
+              <div class="ctx-tpl-wrap">
+                <input type="text" class="ctx-tpl-input" data-ctx-input="${name}" value="${escapeHtml(expr)}" placeholder="如 {user.user_name} 或 dept:{user.dept_code}" />
+                <button type="button" class="ctx-brace-btn" data-ctx-trigger="${name}" title="插入用户上下文变量">{}</button>
+              </div>
+            `;
+          }
+
+          // 当前用户实时解析预览行
+          if (expr) {
+            if (resolved.ok) {
+              const typedVal = JSON.stringify(resolved.value);
+              const typeHint = prop.type === 'integer' && typeof resolved.value === 'number'
+                ? `<span class="preview-type-ok">✓ 已按 integer 自动转数字</span>`
+                : '';
+              extraHtml += `
+                <div class="preview-line">
+                  <span>当前用户（${MOCK_USERS[currentUserKey].user_name}）实时取值：</span>
+                  <span class="preview-ok">${escapeHtml(typedVal)}</span>
+                  ${typeHint}
+                </div>
+              `;
+            } else {
+              extraHtml += `
+                <div class="preview-line">
+                  <span class="preview-warn">⚠ ${escapeHtml(resolved.message)}（调用时将拦截报错）</span>
+                </div>
+              `;
+            }
+          } else {
+            extraHtml += `
+              <div class="preview-line" style="color:#9ca3af;">
+                未选择属性，保存前请先指定一个上下文属性
+              </div>
+            `;
+          }
+        }
+
+        tr.innerHTML = `
+          <td class="col-name">
+            <div class="p-name-row">
+              <code class="p-name-code">${name}</code>
+              <span class="p-type-tag">${prop.type || 'any'}</span>
+              ${requiredSet.has(name) ? '<span class="p-req" title="必填">*</span>' : ''}
+            </div>
+            <div>${badgeHtml}</div>
+          </td>
+          <td class="col-source">
+            <div class="source-controls">
+              <select class="select-source" data-source-select="${name}">
+                <option value="model" ${cfg.source === 'model' ? 'selected' : ''}>模型填写</option>
+                <option value="cred" ${cfg.source === 'cred' ? 'selected' : ''}>固定凭据</option>
+                <option value="rule" ${cfg.source === 'rule' ? 'selected' : ''}>按规则匹配</option>
+                <option value="context" ${cfg.source === 'context' ? 'selected' : ''}>上下文属性</option>
+              </select>
+              ${extraHtml}
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      // 绑定行内事件
+      tbody.querySelectorAll('[data-source-select]').forEach((sel) => {
+        sel.addEventListener('change', (e) => {
+          const name = sel.dataset.sourceSelect;
+          const next = e.target.value;
+          const prev = modalDraft[name] || {};
+          if (next === 'model') modalDraft[name] = { source: 'model' };
+          else if (next === 'cred') modalDraft[name] = { source: 'cred', secretKey: prev.secretKey || '' };
+          else if (next === 'rule') modalDraft[name] = { source: 'rule', ruleSummary: prev.ruleSummary || '' };
+          else if (next === 'context') modalDraft[name] = { source: 'context', expr: prev.expr || '' };
+          closeDropdown();
+          renderModal();
+        });
+      });
+
+      tbody.querySelectorAll('[data-pick-cred]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const name = btn.dataset.pickCred;
+          modalDraft[name] = { source: 'cred', secretKey: `mcp.${tool.shortName}.${name}` };
+          showToast(`已为 ${name} 绑定凭据 mcp.${tool.shortName}.${name}`);
+          renderModal();
+        });
+      });
+
+      tbody.querySelectorAll('[data-pick-rule]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const name = btn.dataset.pickRule;
+          modalDraft[name] = { source: 'rule', ruleSummary: `按 user.email 匹配 secret_key = ${name}.{value}` };
+          showToast(`已为 ${name} 配置匹配规则`);
+          renderModal();
+        });
+      });
+
+      tbody.querySelectorAll('[data-ctx-trigger]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openDropdown(btn.dataset.ctxTrigger, btn);
+        });
+      });
+
+      tbody.querySelectorAll('[data-ctx-input]').forEach((inp) => {
+        inp.addEventListener('input', (e) => {
+          const name = inp.dataset.ctxInput;
+          modalDraft[name] = { source: 'context', expr: e.target.value };
+          // 只刷新预览和底栏，避免打断输入焦点
+          updateFooterAndBoxes();
+        });
+        inp.addEventListener('blur', () => renderModal());
+      });
+
+      updateFooterAndBoxes();
+    }
+
+    function updateFooterAndBoxes() {
+      const stats = computeModalStats();
+      document.getElementById('credInfoBox').classList.toggle('hidden', stats.credCount === 0);
+      document.getElementById('ctxInfoBox').classList.toggle('hidden', stats.ctxCount === 0);
+
+      const parts = [];
+      if (stats.credCount) parts.push(`${stats.credCount} 个由凭据提供`);
+      if (stats.ctxCount) parts.push(`${stats.ctxCount} 个由上下文属性注入`);
+      const head = parts.length ? parts.join('，') : '全部由模型填写';
+
+      const warns = [];
+      if (stats.missingCred.length) warns.push(`${stats.missingCred.join('、')} 还没选凭据`);
+      if (stats.missingRule.length) warns.push(`${stats.missingRule.join('、')} 还没配规则`);
+      if (stats.missingCtx.length) warns.push(`${stats.missingCtx.join('、')} 还没选上下文属性`);
+
+      const statusEl = document.getElementById('footerStatusText');
+      let html = `<span>${head}</span>`;
+      if (stats.changed > 0) {
+        html += ` · <span class="amber">有 ${stats.changed} 处改动未保存，点「保存」才生效</span>`;
+      } else {
+        html += ` · <span>点击下拉切换来源，改动需点「保存」</span>`;
+      }
+      if (warns.length) {
+        html += ` · <span class="red">${warns.join('；')}</span>`;
+      }
+      statusEl.innerHTML = html;
+
+      const hasError = warns.length > 0;
+      const totalInjected = stats.credCount + stats.ctxCount;
+      document.getElementById('btnClearAll').disabled = totalInjected === 0;
+      document.getElementById('btnSaveModal').disabled = hasError || stats.changed === 0;
+    }
+
+    function renderMultiTab(tool) {
+      const list = document.getElementById('multiCompatList');
+      list.innerHTML = Object.keys(tool.schema.properties).map((name) => {
+        const cfg = modalDraft[name] || { source: 'model' };
+        let right = '<span class="src-badge model" style="margin:0;">可选映射到多值凭据字段</span>';
+        if (cfg.source === 'context') {
+          right = `<span class="src-badge ctx" style="margin:0;">👤 已由上下文属性 ${escapeHtml(cfg.expr || '未选')} 注入（多值保存时保留）</span>`;
+        } else if (cfg.source === 'cred') {
+          right = `<span class="src-badge cred" style="margin:0;">单值已绑 ${escapeHtml(cfg.secretKey)}（保存将被覆盖）</span>`;
+        } else if (cfg.source === 'rule') {
+          right = `<span class="src-badge rule" style="margin:0;">单值已配规则（保存将被覆盖）</span>`;
+        }
+        return `
+          <div class="multi-row">
+            <code style="font-weight:600;">${name}</code>
+            <div>${right}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // ══ 上下文属性下拉菜单 ══
+    function openDropdown(paramName, anchorEl) {
+      if (activeDropdownParam === paramName && document.getElementById('ctxDropdown').classList.contains('open')) {
+        closeDropdown();
+        return;
+      }
+      activeDropdownParam = paramName;
+      const dd = document.getElementById('ctxDropdown');
+      const rect = anchorEl.getBoundingClientRect();
+      const ddHeight = 340;
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const top = spaceBelow < ddHeight && rect.top > ddHeight
+        ? Math.max(12, rect.top - ddHeight - 6)
+        : Math.min(window.innerHeight - ddHeight - 12, rect.bottom + 6);
+      const left = Math.min(window.innerWidth - 312, Math.max(12, rect.left));
+      dd.style.top = `${top}px`;
+      dd.style.left = `${left}px`;
+      dd.classList.add('open');
+
+      const search = document.getElementById('ctxSearchInput');
+      search.value = '';
+      renderDropdownItems('');
+      setTimeout(() => search.focus(), 10);
+    }
+
+    function closeDropdown() {
+      activeDropdownParam = null;
+      document.getElementById('ctxDropdown').classList.remove('open');
+    }
+
+    function renderDropdownItems(keyword = '') {
+      const kw = keyword.trim().toLowerCase();
+      const vars = getUserVars();
+      const currentExpr = (modalDraft[activeDropdownParam]?.expr || '').trim();
+      const list = document.getElementById('ctxDropdownList');
+
+      const filterFn = (v) =>
+        !kw || v.label.toLowerCase().includes(kw) || v.value.toLowerCase().includes(kw) || v.key.toLowerCase().includes(kw);
+
+      const builtins = BUILTIN_VARS.filter(filterFn);
+      const extras = EXTRA_VARS.filter(filterFn);
+
+      let html = '';
+      if (builtins.length) {
+        html += `<div class="ctx-dd-group"><span>内置用户属性（${builtins.length}）</span><span>当前用户值</span></div>`;
+        html += builtins.map((v) => {
+          const val = vars[v.key];
+          const hasVal = val !== undefined && val !== '';
+          const selected = currentExpr === v.value;
+          return `
+            <button type="button" class="ctx-dd-item ${selected ? 'selected' : ''}" data-pick-var="${v.value}">
+              <div class="ctx-dd-top">
+                <span class="ctx-dd-label">${v.label} ${v.isNew ? '<span class="ctx-dd-new">补齐</span>' : ''}</span>
+                <span class="ctx-dd-preview ${hasVal ? '' : 'empty'}">${hasVal ? escapeHtml(String(val)) : '当前用户为空'}</span>
+              </div>
+              <div class="ctx-dd-code">${v.value}</div>
+            </button>
+          `;
+        }).join('');
+      }
+
+      if (extras.length) {
+        html += `<div class="ctx-dd-group ext"><span>extra_data 扩展字段（已过滤敏感键）</span><span>当前用户值</span></div>`;
+        html += extras.map((v) => {
+          const val = vars[v.key];
+          const hasVal = val !== undefined && val !== '';
+          const selected = currentExpr === v.value;
+          return `
+            <button type="button" class="ctx-dd-item ${selected ? 'selected' : ''}" data-pick-var="${v.value}">
+              <div class="ctx-dd-top">
+                <span class="ctx-dd-label">${v.label}</span>
+                <span class="ctx-dd-preview ${hasVal ? '' : 'empty'}">${hasVal ? escapeHtml(String(val)) : '当前用户未配置'}</span>
+              </div>
+              <div class="ctx-dd-code">${v.value}</div>
+            </button>
+          `;
+        }).join('');
+      }
+
+      if (!html) {
+        html = `<div style="padding:20px;text-align:center;color:#9ca3af;font-size:12px;">没有匹配的上下文属性</div>`;
+      }
+
+      list.innerHTML = html;
+      list.querySelectorAll('[data-pick-var]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const picked = btn.dataset.pickVar;
+          if (!activeDropdownParam) return;
+          if (interactionMode === 'template') {
+            const prev = String(modalDraft[activeDropdownParam]?.expr || '');
+            // 如果输入框原本就是一个完整占位符或为空，直接替换；否则追加
+            const nextVal = (!prev.trim() || /^\{user\.[A-Za-z_][A-Za-z0-9_]*\}$/.test(prev.trim()))
+              ? picked
+              : prev + picked;
+            modalDraft[activeDropdownParam] = { source: 'context', expr: nextVal };
+          } else {
+            modalDraft[activeDropdownParam] = { source: 'context', expr: picked };
+          }
+          closeDropdown();
+          renderModal();
+        });
+      });
+    }
+
+    // ══ 视图 2：在线测试台渲染 ══
+    function renderTester() {
+      const sel = document.getElementById('testerToolSelect');
+      sel.innerHTML = TOOLS.map((t) => `<option value="${t.id}" ${t.id === testerToolId ? 'selected' : ''}>${t.shortName}</option>`).join('');
+
+      const tool = getToolById(testerToolId);
+      document.getElementById('testerToolName').textContent = tool.fullName;
+
+      const props = tool.schema.properties;
+      const reqSet = new Set(tool.schema.required || []);
+      const injectedRows = [];
+      const manualRows = [];
+
+      Object.entries(props).forEach(([name, prop]) => {
+        const cfg = tool.saved[name] || { source: 'model' };
+        if (cfg.source === 'model') manualRows.push([name, prop]);
+        else injectedRows.push([name, prop, cfg]);
+      });
+
+      // 自动注入预览区
+      const injectedBox = document.getElementById('testerInjectedBox');
+      if (injectedRows.length === 0) {
+        injectedBox.innerHTML = `<div style="font-size:12px;color:#64748b;">当前工具没有配置自动注入参数，全部参数需手填或由模型提供。</div>`;
+      } else {
+        const user = MOCK_USERS[currentUserKey];
+        injectedBox.innerHTML = `
+          <div class="injected-summary-title">
+            <span>平台自动注入参数（已从模型与手填表单移除）</span>
+            <span style="font-weight:500;font-size:11px;">当前调用者：${user.user_name}${user.real_name ? `（${user.real_name}）` : ''}</span>
+          </div>
+          ${injectedRows.map(([name, prop, cfg]) => {
+            if (cfg.source === 'context') {
+              const res = resolveContextExpr(cfg.expr, prop.type);
+              return `
+                <div class="injected-kv">
+                  <div>
+                    <code style="font-weight:600;">${name}</code>
+                    <span class="src-badge ctx" style="margin:0 0 0 4px;">上下文 ${escapeHtml(cfg.expr)}</span>
+                  </div>
+                  <div>
+                    ${res.ok
+                      ? `<span class="preview-ok">${escapeHtml(JSON.stringify(res.value))}</span>`
+                      : `<span class="preview-warn">⚠ 缺失：${escapeHtml(res.message)}</span>`}
+                  </div>
+                </div>
+              `;
+            }
+            return `
+              <div class="injected-kv">
+                <div>
+                  <code style="font-weight:600;">${name}</code>
+                  <span class="src-badge cred" style="margin:0 0 0 4px;">${cfg.source === 'cred' ? `固定凭据 · ${cfg.secretKey}` : '按规则匹配'}</span>
+                </div>
+                <span style="font-family:var(--font-mono);font-size:11px;color:#059669;">••••••••（密文注入）</span>
+              </div>
+            `;
+          }).join('')}
+        `;
+      }
+
+      // 手填参数表单
+      const formBox = document.getElementById('testerFormBox');
+      const inputs = testerInputs[tool.id] || {};
+      formBox.innerHTML = manualRows.length
+        ? manualRows.map(([name, prop]) => `
+            <div class="form-field">
+              <label>
+                <code>${name}</code>
+                <span style="color:#9ca3af;font-weight:400;margin-left:4px;">${prop.type}</span>
+                ${reqSet.has(name) ? '<span style="color:#ef4444;">*</span>' : ''}
+              </label>
+              <input type="text" data-tester-input="${name}" value="${escapeHtml(inputs[name] || '')}" placeholder="${escapeHtml(prop.description || '')}" />
+            </div>
+          `).join('')
+        : `<p style="font-size:12px;color:#6b7280;">所有参数均由平台自动注入，无需手工填写。</p>`;
+
+      formBox.querySelectorAll('[data-tester-input]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          testerInputs[tool.id] = testerInputs[tool.id] || {};
+          testerInputs[tool.id][inp.dataset.testerInput] = inp.value;
+          runTesterSimulation(false);
+        });
+      });
+
+      runTesterSimulation(false);
+    }
+
+    function runTesterSimulation(withToast = true) {
+      const tool = getToolById(testerToolId);
+      const props = tool.schema.properties;
+      const required = tool.schema.required || [];
+      const inputs = testerInputs[tool.id] || {};
+
+      // 1. 生成模型可见 schema（剔除 cred/rule/context，仅对 cred/rule 追加 choice_field）
+      const llmProps = {};
+      const llmReq = [];
+      const credNames = [];
+      Object.entries(props).forEach(([name, prop]) => {
+        const cfg = tool.saved[name] || { source: 'model' };
+        if (cfg.source === 'model') {
+          llmProps[name] = prop;
+          if (required.includes(name)) llmReq.push(name);
+        } else if (cfg.source === 'cred' || cfg.source === 'rule') {
+          credNames.push(name);
+        }
+      });
+      credNames.forEach((name) => {
+        llmProps[`__cred_choice_${name}`] = {
+          type: 'string',
+          description: `可选。${name} 用哪条凭据的编号（仅凭据参数生成，上下文参数不生成）`,
+        };
+      });
+      const llmSchema = { type: 'object', properties: llmProps };
+      if (llmReq.length) llmSchema.required = llmReq;
+      document.getElementById('schemaPreviewBox').textContent = JSON.stringify(llmSchema, null, 2);
+
+      // 2. 模拟后端注入组装最终发往远端 MCP 的 arguments
+      const finalArgs = {};
+      const errors = [];
+      Object.entries(props).forEach(([name, prop]) => {
+        const cfg = tool.saved[name] || { source: 'model' };
+        if (cfg.source === 'model') {
+          if (inputs[name] !== undefined && inputs[name] !== '') {
+            finalArgs[name] = coerceType(inputs[name], prop.type);
+          }
+        } else if (cfg.source === 'cred' || cfg.source === 'rule') {
+          finalArgs[name] = cfg.source === 'cred'
+            ? `<已解密凭据: ${cfg.secretKey}>`
+            : `<规则命中凭据: ${MOCK_USERS[currentUserKey].email}>`;
+        } else if (cfg.source === 'context') {
+          const res = resolveContextExpr(cfg.expr, prop.type);
+          if (res.ok) {
+            finalArgs[name] = res.value;
+          } else {
+            errors.push(`参数 ${name}（${cfg.expr}）：${res.message}`);
+          }
+        }
+      });
+
+      const errBanner = document.getElementById('testerErrorBanner');
+      const statusBadge = document.getElementById('runStatusBadge');
+      if (errors.length) {
+        errBanner.classList.remove('hidden');
+        errBanner.innerHTML = `<strong>调用已被平台拦截（HTTP 400 · UserPlaceholderError）：</strong><br />${errors.map(escapeHtml).join('<br />')}<br /><span style="font-size:11px;opacity:0.9;">提示：可在顶部切换模拟调用用户为「zhangsan」体验全部字段有值时的正常注入效果。</span>`;
+        statusBadge.textContent = '已拦截（未发往远端）';
+        statusBadge.style.color = '#dc2626';
+        document.getElementById('payloadPreviewBox').textContent = '// 本次调用已被拦截，不会把空值发往远端 MCP Server\n' + JSON.stringify({ blocked_reason: errors, partial_args: finalArgs }, null, 2);
+        if (withToast) showToast('模拟调用被安全拦截：当前用户缺少对应上下文属性');
+      } else {
+        errBanner.classList.add('hidden');
+        statusBadge.textContent = '✓ 注入成功，已发送至远端 MCP';
+        statusBadge.style.color = '#059669';
+        document.getElementById('payloadPreviewBox').textContent = JSON.stringify({
+          tool: tool.shortName,
+          caller: MOCK_USERS[currentUserKey].user_name,
+          arguments: finalArgs,
+        }, null, 2);
+        if (withToast) showToast('模拟运行成功：上下文属性已自动强类型注入');
+      }
+    }
+
+    function switchView(view) {
+      currentView = view;
+      document.querySelectorAll('#viewSeg button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+      document.getElementById('view-registry').classList.toggle('hidden', view !== 'registry');
+      document.getElementById('view-tester').classList.toggle('hidden', view !== 'tester');
+      document.getElementById('view-arch').classList.toggle('hidden', view !== 'arch');
+      if (view === 'tester') renderTester();
+      if (view === 'registry') renderToolCards();
+    }
+
+    function switchMode(mode) {
+      interactionMode = mode;
+      document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+      const tag = document.getElementById('schemeTag');
+      const desc = document.getElementById('schemeDesc');
+      if (mode === 'picker') {
+        tag.textContent = '方案 A · 结构化属性选择器（推荐）';
+        desc.textContent = '单选上下文属性，零拼写错误、自带当前用户实时取值预览，且自动按远端 JSON Schema 保留整数/字符串等原始类型。';
+      } else {
+        tag.textContent = '方案 B · 模板输入 + {} 插入（兼容拼接）';
+        desc.textContent = '复用 API 工具的输入框 + {} 菜单形态，既能填单个 {user.email}，也支持拼接前缀后缀（如 dept:{user.dept_code}）。';
+      }
+      if (modalToolId) renderModal();
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // ══ 全局事件绑定 ══
+    document.querySelectorAll('#viewSeg button').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+    document.querySelectorAll('#modeSeg button').forEach((btn) => {
+      btn.addEventListener('click', () => switchMode(btn.dataset.mode));
+    });
+    document.getElementById('userSelect').addEventListener('change', (e) => {
+      currentUserKey = e.target.value;
+      if (modalToolId) renderModal();
+      if (currentView === 'tester') renderTester();
+      showToast(`已切换模拟调用用户：${MOCK_USERS[currentUserKey].user_name}`);
+    });
+
+    document.getElementById('btnQuickOpenModal').addEventListener('click', () => openModal('tool-echo', 'operator'));
+    document.getElementById('btnCloseModal').addEventListener('click', closeModal);
+    document.getElementById('btnCancelModal').addEventListener('click', closeModal);
+    document.getElementById('paramModal').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeModal();
+    });
+    document.getElementById('tabSingle').addEventListener('click', () => { modalTab = 'single'; renderModal(); });
+    document.getElementById('tabMulti').addEventListener('click', () => { modalTab = 'multi'; closeDropdown(); renderModal(); });
+
+    document.getElementById('btnClearAll').addEventListener('click', () => {
+      const tool = getToolById(modalToolId);
+      if (!tool) return;
+      Object.keys(tool.schema.properties).forEach((name) => {
+        modalDraft[name] = { source: 'model' };
+      });
+      renderModal();
+      showToast('已将草稿重置为全部「模型填写」，点击保存生效');
+    });
+
+    document.getElementById('btnSaveModal').addEventListener('click', () => {
+      const tool = getToolById(modalToolId);
+      if (!tool) return;
+      tool.saved = JSON.parse(JSON.stringify(modalDraft));
+      const stats = computeModalStats();
+      closeModal();
+      renderToolCards();
+      if (currentView === 'tester') renderTester();
+      showToast(`保存成功：${stats.credCount} 个凭据参数，${stats.ctxCount} 个上下文属性参数已生效`);
+    });
+
+    document.getElementById('ctxSearchInput').addEventListener('input', (e) => {
+      renderDropdownItems(e.target.value);
+    });
+
+    document.addEventListener('click', (e) => {
+      const dd = document.getElementById('ctxDropdown');
+      if (dd.classList.contains('open') && !dd.contains(e.target) && !e.target.closest('[data-ctx-trigger]')) {
+        closeDropdown();
+      }
+    });
+
+    document.getElementById('testerToolSelect').addEventListener('change', (e) => {
+      testerToolId = e.target.value;
+      renderTester();
+    });
+    document.getElementById('btnRunTest').addEventListener('click', () => runTesterSimulation(true));
+    document.getElementById('btnEditFromTester').addEventListener('click', () => openModal(testerToolId, ''));
+
+    // 初始渲染，并默认打开 echo 的参数设置弹窗，一进页面就能看到核心效果
+    renderToolCards();
+    openModal('tool-echo', 'operator');
+  </script>
+</body>
+</html>

@@ -304,8 +304,10 @@ class TestOneSecretServesManyParams:
         for path in (PARAMS, MCP_REGISTRY):
             src = _read(path)
             assert "SecretFieldMappingPanel" in src, path.name
-            assert "'单值凭据' : '多值凭据'" in src, path.name
             assert "paramTab" in src, path.name
+        # API 工具仍叫「单值凭据」，MCP 参数设置支持上下文属性后改名为「单值配置」
+        assert "'单值凭据' : '多值凭据'" in _read(PARAMS)
+        assert "'单值配置' : '多值凭据'" in _read(MCP_REGISTRY)
 
     def test_multi_tab_warns_before_overwriting_single_bindings(self):
         """多值页保存是整页覆盖。单值页已配的参数必须先看到这句提醒。"""

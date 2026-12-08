@@ -17,11 +17,20 @@ from app.services.mcp.echo_server import _describe_arguments, echo_tool_schema
 pytestmark = pytest.mark.no_infrastructure
 
 
-def test_schema_declares_the_three_probe_params():
+def test_schema_declares_the_probe_params():
     schema = json.loads(echo_tool_schema())
 
-    assert set(schema["properties"]) == {"api_key", "tenant_token", "note"}
-    # 全都是可选的：标成「来自凭据」后模型不传也不会触发校验错误
+    assert set(schema["properties"]) == {
+        "api_key",
+        "tenant_token",
+        "note",
+        "user_id",
+        "operator",
+        "operator_email",
+        "dept_code",
+    }
+    assert schema["properties"]["user_id"]["type"] == "integer"
+    # 全都是可选的：标成「来自凭据 / 上下文属性」后模型不传也不会触发校验错误
     assert "required" not in schema or not schema["required"]
 
 
@@ -56,3 +65,23 @@ def test_empty_string_counts_as_not_received():
     assert _describe_arguments(api_key="", tenant_token="", note=None)["api_key"] == {
         "received": False
     }
+
+
+def test_context_arguments_echo_value_and_type():
+    described = _describe_arguments(
+        api_key=None,
+        tenant_token=None,
+        note="hi",
+        user_id=1,
+        operator="admin",
+        operator_email="cexlong@163.com",
+        dept_code="main",
+    )
+    assert described["user_id"] == {"received": True, "value": 1, "type": "int"}
+    assert described["operator"] == {"received": True, "value": "admin", "type": "str"}
+    assert described["operator_email"] == {
+        "received": True,
+        "value": "cexlong@163.com",
+        "type": "str",
+    }
+    assert described["dept_code"] == {"received": True, "value": "main", "type": "str"}

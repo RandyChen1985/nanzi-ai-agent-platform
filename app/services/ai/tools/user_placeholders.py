@@ -30,10 +30,33 @@ CORE_USER_VARIABLE_KEYS = (
     "user_id",
     "user_name",
     "real_name",
+    "email",
     "dept_code",
     "org_path",
     "role",
 )
+
+SINGLE_USER_PLACEHOLDER_RE = re.compile(r"^\{user\.([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+def parse_single_user_placeholder(expr: Any) -> str | None:
+    """解析单一用户上下文属性占位符（``{user.xxx}``）并返回字段名。
+
+    - 仅接受整串就是一个 ``{user.<key>}`` 的写法（前后允许空白，由调用方规范化）；
+    - 自动拒绝敏感键（如 ``password`` / ``token`` / ``secret``），防止把敏感扩展字段
+      配置成上下文注入参数。
+    """
+    if not isinstance(expr, str):
+        return None
+    match = SINGLE_USER_PLACEHOLDER_RE.fullmatch(expr.strip())
+    if not match:
+        return None
+    key = match.group(1)
+    from app.services.ai.user_extra_data import is_sensitive_key
+
+    if is_sensitive_key(key):
+        return None
+    return key
 
 
 class UserPlaceholderError(ValueError):
@@ -81,6 +104,15 @@ def _load_extra_data(raw: Any) -> dict[str, Any]:
     return {}
 
 
+def _is_empty_variable_value(value: Any) -> bool:
+    """None、空串或纯空白串一律视为未配置（保留 0 / False 等有效非空标量）。"""
+    if value is None:
+        return True
+    if isinstance(value, str) and not value.strip():
+        return True
+    return False
+
+
 def _variables_from_extra_data(
     raw: Any,
     variables: dict[str, Any],
@@ -91,25 +123,30 @@ def _variables_from_extra_data(
         key_text = str(key)
         if key_text in CORE_USER_VARIABLE_KEYS or key_text in variables:
             continue
-        if is_sensitive_key(key_text) or value is None:
+        if is_sensitive_key(key_text) or _is_empty_variable_value(value):
             continue
         variables[key_text] = value
 
 
 def resolve_user_variables(user_info: Mapping[str, Any] | None) -> dict[str, Any]:
-    """把原始 user_info 归一成 ``{变量名: 值}``。"""
+    """把原始 user_info 归一成 ``{变量名: 值}``。
+
+    刻意只读取白名单核心字段与 ``extra_data``，绝不遍历 ``user_info`` 顶层全部键，
+    防止认证/会话元数据（如 ``session_id`` / ``auth_type`` / ``ip``）意外暴露为
+    ``{user.xxx}`` 变量。
+    """
     info = dict(user_info or {})
     raw_uid = info.get("user_id")
     if raw_uid is None:
         raw_uid = info.get("id")
 
     variables: dict[str, Any] = {}
-    if raw_uid is not None:
+    if not _is_empty_variable_value(raw_uid):
         variables["id"] = _coerce_user_id(raw_uid)
         variables["user_id"] = variables["id"]
     for key in ("user_name", "real_name", "email", "dept_code", "org_path", "role"):
         value = info.get(key)
-        if value is not None and value != "":
+        if not _is_empty_variable_value(value):
             variables[key] = value
     _variables_from_extra_data(info.get("extra_data"), variables)
     return variables
@@ -124,38 +161,57 @@ def _variables_from_dimensions(dimensions: Mapping[str, Any]) -> dict[str, Any]:
         value = dimensions.get(key)
         if key == "user_id" and value is None:
             value = dimensions.get("id")
-        if value is None or value == "":
+        if _is_empty_variable_value(value):
             continue
         variables[key] = _coerce_user_id(value) if key in {"id", "user_id"} else value
+    _variables_from_extra_data(dimensions.get("extra_data"), variables)
     for key, value in dimensions.items():
         key_text = str(key)
-        if key_text in CORE_USER_VARIABLE_KEYS or key_text == "extra_data":
+        if key_text in CORE_USER_VARIABLE_KEYS or key_text in variables or key_text == "extra_data":
             continue
-        if is_sensitive_key(key_text) or value is None:
+        if is_sensitive_key(key_text) or _is_empty_variable_value(value):
             continue
         variables[key_text] = value
     return variables
 
 
 def current_user_variables() -> dict[str, Any]:
-    """读取当前请求的用户变量。"""
+    """读取当前请求的用户变量。
+
+    与凭据注入层的 ``_context_user_identity`` 保持同口径合并策略：
+    优先 ``AgentContext.user_dimensions``，若同用户（或未带 id）在
+    ``current_user_info`` 中还有额外字段（如 ``email``），则补齐缺失字段；
+    若两者 ``id`` 不同（跨用户委派/后台任务），严格隔离绝不混用。
+    """
+    dim_vars: dict[str, Any] = {}
     try:
         from app.core.context import get_current_agent_context
 
         agent_context = get_current_agent_context()
         dimensions = getattr(agent_context, "user_dimensions", None) if agent_context else None
         if dimensions:
-            return _variables_from_dimensions(dimensions)
+            dim_vars = _variables_from_dimensions(dimensions)
     except Exception:
         logger.debug("读取 AgentContext 用户维度失败", exc_info=True)
 
+    info_vars: dict[str, Any] = {}
     try:
         from app.utils.context import current_user_info
 
-        return resolve_user_variables(current_user_info.get())
+        info_vars = resolve_user_variables(current_user_info.get())
     except Exception:
         logger.debug("读取 current_user_info 失败", exc_info=True)
-        return {}
+
+    if not dim_vars:
+        return info_vars
+    if not info_vars:
+        return dim_vars
+
+    dim_uid = dim_vars.get("id")
+    info_uid = info_vars.get("id")
+    if dim_uid is not None and info_uid is not None and str(dim_uid) != str(info_uid):
+        return dim_vars
+    return {**info_vars, **dim_vars}
 
 
 def _placeholder_text(value: Any) -> str:

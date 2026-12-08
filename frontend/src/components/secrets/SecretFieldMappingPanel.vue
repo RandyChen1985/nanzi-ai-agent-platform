@@ -30,6 +30,8 @@ const props = withDefaults(
     slots?: Record<string, string>
     /** 单值页里已经配了凭据的参数：本页保存会把它们改成这里的样子 */
     singleValueParams?: Record<string, string>
+    /** 单值页里已配为「上下文属性」的参数：未在本页选字段时保存会继续保留 */
+    contextParams?: Record<string, string>
     subject?: string
     /**
      * MCP 工具 id。带上它，后端会在同一个事务里把「由凭据提供」的参数清单
@@ -40,7 +42,14 @@ const props = withDefaults(
      */
     mcpToolId?: string
   }>(),
-  { isGlobal: false, slots: () => ({}), singleValueParams: () => ({}), subject: '', mcpToolId: '' },
+  {
+    isGlobal: false,
+    slots: () => ({}),
+    singleValueParams: () => ({}),
+    contextParams: () => ({}),
+    subject: '',
+    mcpToolId: '',
+  },
 )
 
 const emit = defineEmits<{
@@ -55,6 +64,8 @@ const emit = defineEmits<{
       freed: string[]
       /** 后端同批写回的「由凭据提供」清单；没带 mcpToolId 时为 null */
       credentialParams: string[] | null
+      /** 后端同批保留/同步后的「上下文属性」映射；没带 mcpToolId 时为 null */
+      contextParams: Record<string, string> | null
     },
   ): void
 }>()
@@ -201,6 +212,11 @@ const ruleMissText = computed(() => {
 /** 单值页已配、本页没选的参数：保存会把它们改回模型填写，要提醒 */
 const takeover = computed(() =>
   props.params.filter((name) => props.singleValueParams?.[name] && !picks.value[name]),
+)
+
+/** 原本由上下文属性注入、但在本页选了凭据字段的参数：保存后会切换为多值凭据提供 */
+const contextOverridden = computed(() =>
+  props.params.filter((name) => Boolean(props.contextParams?.[name] && picks.value[name])),
 )
 
 const pendingChanges = computed(() => {
@@ -429,7 +445,7 @@ function autoMatch() {
   const names = candidateFields.value.map((f) => f.name)
   let matched = 0
   for (const param of props.params) {
-    if (picks.value[param]) continue
+    if (picks.value[param] || props.contextParams?.[param]) continue
     if (names.includes(param)) {
       picks.value[param] = param
       matched += 1
@@ -453,9 +469,12 @@ function autoMatch() {
 async function clearAll() {
   if (!props.consumerId || busy.value) return
   const count = props.params.length
+  const contextKeepCount = Object.keys(props.contextParams || {}).length
   const ok = await confirm({
     title: '清空全部凭据配置',
-    message: `将清除这个工具全部 ${count} 个参数的凭据配置（固定凭据与规则都会删除），参数回到「模型填写」。`,
+    message:
+      `将清除这个工具全部 ${count} 个参数的凭据配置（固定凭据与规则都会删除），参数回到「模型填写」。` +
+      (contextKeepCount ? `\n其中 ${contextKeepCount} 个已设为「上下文属性」的参数会保持不变。` : ''),
     confirmText: '清空',
     danger: true,
   })
@@ -491,6 +510,8 @@ async function clearAll() {
       bound: [],
       freed: props.params.slice(),
       credentialParams: Array.isArray(data.credential_params) ? data.credential_params : null,
+      contextParams:
+        data.context_params && typeof data.context_params === 'object' ? data.context_params : null,
     })
   } catch (e: any) {
     errorText.value = e?.response?.data?.detail || '清空失败'
@@ -571,6 +592,8 @@ async function save() {
       bound: props.params.filter((n) => picks.value[n]),
       freed: props.params.filter((n) => !picks.value[n]),
       credentialParams: Array.isArray(data.credential_params) ? data.credential_params : null,
+      contextParams:
+        data.context_params && typeof data.context_params === 'object' ? data.context_params : null,
     })
   } catch (e: any) {
     errorText.value = e?.response?.data?.detail || '保存失败'
@@ -592,8 +615,12 @@ watch(() => props.consumerId, () => { void load() }, { immediate: true })
     </p>
 
     <div v-if="takeover.length" class="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800">
-      这些参数在「单值凭据」页已经配了凭据，本页保存会把它们改回模型填写：
+      这些参数在「单值配置」页已经配了凭据，本页保存会把它们改回模型填写：
       <code v-for="name in takeover" :key="name" class="ml-1 font-mono">{{ name }}</code>
+    </div>
+    <div v-if="contextOverridden.length" class="mb-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] leading-relaxed text-sky-800">
+      这些参数原本由上下文属性自动注入，本页保存后会改为多值凭据提供：
+      <code v-for="name in contextOverridden" :key="name" class="ml-1 font-mono">{{ name }}</code>
     </div>
 
     <!-- 凭据来源 -->
@@ -690,7 +717,10 @@ watch(() => props.consumerId, () => { void load() }, { immediate: true })
 
     <p class="mb-2 text-[11px] leading-relaxed text-gray-500">
       保存后：<strong class="font-medium text-gray-700">{{ mappedCount }}</strong> 个参数由凭据提供，
-      {{ params.filter((n) => !picks[n]).length }} 个回到模型填写
+      <template v-if="params.filter((n) => !picks[n] && contextParams?.[n]).length">
+        <strong class="font-medium text-sky-700">{{ params.filter((n) => !picks[n] && contextParams?.[n]).length }}</strong> 个保留上下文属性，
+      </template>
+      {{ params.filter((n) => !picks[n] && !contextParams?.[n]).length }} 个回到模型填写
       <template v-if="pendingChangeCount">
         <span class="font-medium text-amber-600">
           · 有 {{ pendingChangeCount }} 处未保存<template v-if="!mappedCount">（还没给参数选字段，选一个才能保存）</template>
@@ -754,6 +784,11 @@ watch(() => props.consumerId, () => { void load() }, { immediate: true })
                 title="运行时由平台解密并注入，模型看不到这个值"
               >服务端注入</span>
               <span
+                v-else-if="contextParams?.[name]"
+                class="ml-1.5 rounded border border-sky-200 bg-sky-50 px-1 py-0.5 text-[10px] font-medium text-sky-700"
+                :title="`已在单值配置中绑定上下文属性 ${contextParams[name]}，本页未选字段时保存会保留`"
+              >上下文注入 · {{ contextParams[name] }}</span>
+              <span
                 v-else-if="takenByOther[name]"
                 class="ml-1.5 rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-700"
               >现由 {{ takenByOther[name] }} 提供</span>
@@ -769,7 +804,7 @@ watch(() => props.consumerId, () => { void load() }, { immediate: true })
                 v-model="picks[name]"
                 class="w-full rounded-md border-gray-300 font-mono text-xs shadow-sm focus:border-primary focus:ring-primary"
               >
-                <option value="">模型填写</option>
+                <option value="">{{ contextParams?.[name] ? '保留上下文属性' : '模型填写' }}</option>
                 <option v-for="f in candidateFields" :key="f.name" :value="f.name">
                   {{ f.name }}{{ f.sensitive ? '（敏感）' : '' }}
                 </option>
