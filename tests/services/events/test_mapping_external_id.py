@@ -59,12 +59,12 @@ def test_ingest_tail_fallback_uuid(monkeypatch):
     ev = apply_mapping({k: v for k, v in RAW.items() if k != "run_id"}, spec)[0]
     assert ev.external_id.endswith(":")
 
-    # 与 ingest_service 内联兜底同口径验证：补 uuid 后不再以 : 结尾
+    # 与 ingest_event 内联兜底同口径验证：补 uuid 后不再以 : 结尾
     filled = ev.external_id + uuid_mod.uuid4().hex
     assert not filled.endswith(":")
     assert filled.startswith("expense-review:1342373418351362049:KSCBX2026112700269:")
 
     src = (ingest_service.__file__)
     text = open(src, encoding="utf-8").read()
-    assert 'std.external_id.endswith(":")' in text
+    assert 'external_id.endswith(":")' in text
     assert "uuid.uuid4().hex" in text
