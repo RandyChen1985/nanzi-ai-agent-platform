@@ -15,7 +15,10 @@ from app.services.ai.runtime.agentscope.stream_reconcile import (
 from app.services.ai.runtime.agentscope.pending_store import (
     PENDING_CONFIRMATION_TTL_SECONDS,
 )
-from app.services.ai.runtime.agentscope.tool_guard import describe_unregistered_tool_call
+from app.services.ai.runtime.agentscope.tool_guard import (
+    describe_ghost_tool_call,
+    is_placeholder_tool_name,
+)
 from app.services.ai.runtime.agentscope.tool_result import normalize_tool_result_state
 
 logger = logging.getLogger(__name__)
@@ -714,12 +717,21 @@ async def map_standard_agentscope_event(
         if tools is not None:
             known_tool_names = {getattr(t, "name", "") for t in tools}
             if tool_name and tool_name not in known_tool_names:
-                logger.warning(
-                    "[ToolGuard] LLM attempted to call unregistered tool '%s' (tool_id=%s). "
-                    "Marking as ghost and injecting error feedback.",
-                    tool_name,
-                    tool_id,
-                )
+                if is_placeholder_tool_name(tool_name):
+                    logger.warning(
+                        "[ToolGuard] Tool call carries no name (framework placeholder "
+                        "'%s', tool_id=%s). Reporting missing name instead of an "
+                        "unregistered tool.",
+                        tool_name,
+                        tool_id,
+                    )
+                else:
+                    logger.warning(
+                        "[ToolGuard] LLM attempted to call unregistered tool '%s' (tool_id=%s). "
+                        "Marking as ghost and injecting error feedback.",
+                        tool_name,
+                        tool_id,
+                    )
                 ghost_tool_ids = state.setdefault("ghost_tool_ids", set())
                 ghost_tool_ids.add(tool_id)
                 yield {
@@ -727,9 +739,10 @@ async def map_standard_agentscope_event(
                     "id": tool_id,
                     "status": "error",
                     "category": "tool",
-                    **describe_unregistered_tool_call(
+                    **describe_ghost_tool_call(
                         tool_name,
                         tools,
+                        tool_call_id=str(tool_id or ""),
                         agent_version=agent_version,
                     ),
                 }

@@ -9,12 +9,49 @@ from typing import Any
 from app.services.ai.runtime.agentscope.request_timeout import (
     build_llm_request_timeout,
 )
+from app.services.ai.runtime.agentscope.tool_call_arguments_sanitize import (
+    sanitize_tool_call_arguments,
+)
 from app.services.ai.runtime.agentscope.tool_schema_sanitize import (
     sanitize_tool_schemas,
 )
 
 
 logger = logging.getLogger(__name__)
+
+
+#: ``agentscope`` 按需导入（见 ``create_openai_chat_model``），因此净化 formatter 的
+#: 类也要延迟定义；但只定义一次，保证 ``type(model.formatter)`` 稳定（可断言、可 isinstance）。
+_SANITIZING_FORMATTER_CLASS: Any = None
+
+
+def _sanitizing_formatter_class() -> Any:
+    global _SANITIZING_FORMATTER_CLASS
+    if _SANITIZING_FORMATTER_CLASS is None:
+        from agentscope.formatter import OpenAIChatFormatter
+
+        class SanitizingOpenAIChatFormatter(OpenAIChatFormatter):
+            """在交给上游之前收敛畸形的 tool_call arguments。"""
+
+            async def format(self, msgs: Any, *args: Any, **kwargs: Any) -> Any:
+                formatted = await super().format(msgs, *args, **kwargs)
+                return sanitize_tool_call_arguments(formatted)
+
+        _SANITIZING_FORMATTER_CLASS = SanitizingOpenAIChatFormatter
+    return _SANITIZING_FORMATTER_CLASS
+
+
+def sanitizing_formatter() -> Any:
+    """构造带 tool_call arguments 净化的 OpenAI formatter。
+
+    formatter 的 ``format()`` 产物**就是**请求 body，所以净化必须放在这一层：
+    上游 vLLM 回放历史时会无保护地 ``json.loads`` 每条 assistant tool call 的
+    ``arguments``，一处畸形就让整轮 400 且会话不可恢复（详见
+    ``tool_call_arguments_sanitize`` 模块注释）。放在 formatter 里意味着所有入口
+    （主模型 / fallback / 各 runner）自动生效，不依赖调用方记得清洗。
+    """
+    return _sanitizing_formatter_class()()
+
 
 
 def _is_forced_tool_choice(tool_choice: Any) -> bool:
@@ -322,6 +359,10 @@ def create_openai_chat_model(config: AgentScopeModelConfig):
             self._chat_template_kwargs = dict(chat_template_kwargs or {})
             self._request_extra_body = copy.deepcopy(request_extra_body or {})
             self._thinking_protocol = thinking_protocol
+            # formatter 的 format() 产物就是请求 body，默认换成带 arguments
+            # 净化的版本；显式传入的 formatter 尊重调用方（例如别家协议）。
+            if kwargs.get("formatter") is None:
+                kwargs["formatter"] = sanitizing_formatter()
             super().__init__(*args, **kwargs)
 
         def _format_tools(self, tools: Any, tool_choice: Any) -> Any:
