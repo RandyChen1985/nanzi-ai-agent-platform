@@ -304,9 +304,19 @@ def build_user_summary_query(
 
     # MySQL 的 ONLY_FULL_GROUP_BY 下，SELECT 里的非聚合列必须出现在 GROUP BY 中；
     # 这里用 MAX() 包住「同一个用户内恒定」的展示列，既满足严格模式，也让 PG 结果确定。
+    #
+    # ``user_key()`` 只能构造**一次**：它内部的 ``NULLIF(username, '')`` 带一个字面量，
+    # 每调用一次就会生成一个新的绑定参数。若 SELECT 与 GROUP BY 各调一次，编译结果是
+    # ``SELECT coalesce(nullif(username, %(nullif_1)s), user_id) ... GROUP BY
+    # coalesce(nullif(username, %(nullif_2)s), user_id)``——PostgreSQL 按**表达式结构**
+    # 严格匹配 GROUP BY，即便两个参数的值都是空串也会判定不等价，抛出
+    # ``column "ai_agent_execution_history.username" must appear in the GROUP BY
+    # clause or be used in an aggregate function``。MySQL 的判定宽松，所以这条路径
+    # 只在 PG 上炸。共用同一个对象即可让两处引用同一个占位参数。
+    aggregate_key = user_key()
     grouped_select = (
         select(
-            user_key().label("user_key"),
+            aggregate_key.label("user_key"),
             func.max(History.username).label("username"),
             func.max(User.real_name).label("real_name"),
             func.max(User.avatar_url).label("avatar_url"),
@@ -319,7 +329,7 @@ def build_user_summary_query(
         .select_from(History)
         .outerjoin(User, User.user_name == History.username)
         .where(*conditions)
-        .group_by(user_key())
+        .group_by(aggregate_key)
     )
 
     grouped = grouped_select.subquery()
