@@ -712,6 +712,7 @@ async def test_workspace_browser_prefs_save_and_get(db_session, valid_api_key, m
         assert empty_resp.json()["data"] == {
             "include_subdirs": True,
             "type_filter": "all",
+            "show_hidden": False,
         }
 
         save_resp = await client.put(
@@ -723,6 +724,7 @@ async def test_workspace_browser_prefs_save_and_get(db_session, valid_api_key, m
         assert save_resp.json()["data"] == {
             "include_subdirs": False,
             "type_filter": "markdown",
+            "show_hidden": False,
         }
 
         me_resp = await client.get(
@@ -741,6 +743,7 @@ async def test_workspace_browser_prefs_save_and_get(db_session, valid_api_key, m
         assert get_resp.json()["data"] == {
             "include_subdirs": False,
             "type_filter": "markdown",
+            "show_hidden": False,
         }
 
 
