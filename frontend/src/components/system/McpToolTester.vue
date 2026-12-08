@@ -5,6 +5,11 @@ import { copyToClipboard } from '@/utils/clipboard'
 import { useToast } from '@/composables/useToast'
 import { useUser } from '@/composables/useUser'
 import { renderSafeMarkdownPreview } from '@/utils/safeMarkdown'
+import {
+  extractUserVariableKey,
+  parseMcpContextParams,
+  resolveCurrentUserVariableValues,
+} from '@/utils/userVariables'
 import hljs from 'highlight.js'
 import {
   PlayIcon,
@@ -32,7 +37,7 @@ const props = defineProps<{
 const emit = defineEmits(['close'])
 const { showToast } = useToast()
 
-const { hasPermission } = useUser()
+const { userInfo, hasPermission, refreshUser } = useUser()
 // 执行工具对应后端 element:mcp_management:execute，没权限时不给「运行测试」按钮
 const canExecuteMcp = computed(() => hasPermission('element:mcp_management:execute'))
 
@@ -69,18 +74,38 @@ const credentialParams = computed<string[]>(() => {
   }
 })
 
+/** 声明为「上下文属性」自动注入的参数映射（参数名 -> {user.xxx}）。 */
+const contextParams = computed<Record<string, string>>(() =>
+  parseMcpContextParams((props.tool as any)?.context_params),
+)
+
+const contextParamEntries = computed(() => {
+  const vars = resolveCurrentUserVariableValues(userInfo.value as Record<string, any> | null)
+  return Object.entries(contextParams.value).map(([name, expr]) => {
+    const key = extractUserVariableKey(expr)
+    const val = key ? vars[key] : undefined
+    const hasVal = val !== undefined && val !== null && String(val).trim() !== ''
+    return {
+      name,
+      expr,
+      hasVal,
+      preview: hasVal ? (typeof val === 'object' ? JSON.stringify(val) : String(val)) : '',
+    }
+  })
+})
+
 const properties = computed(() => {
   const all = schema.value.properties || {}
-  if (!credentialParams.value.length) return all
+  if (!credentialParams.value.length && !Object.keys(contextParams.value).length) return all
   // 这些参数的值由平台在调用时注入，人工填什么都会被覆盖——不如不给填
   const out: Record<string, any> = {}
   for (const [key, prop] of Object.entries(all)) {
-    if (!credentialParams.value.includes(key)) out[key] = prop
+    if (!credentialParams.value.includes(key) && !(key in contextParams.value)) out[key] = prop
   }
   return out
 })
 const requiredFields = computed(() => (schema.value.required || []).filter(
-  (name: string) => !credentialParams.value.includes(name),
+  (name: string) => !credentialParams.value.includes(name) && !(name in contextParams.value),
 ))
 
 /** 解包 Pydantic v2 / FastMCP 的 Optional 联合类型（anyOf / oneOf 剔除 null 分支） */
@@ -154,6 +179,7 @@ onUnmounted(() => {
 })
 
 watch([() => props.tool, () => props.isOpen], () => {
+  if (props.isOpen) refreshUser()
   executeSeq += 1
   curlSeq += 1
   clearCopyTimers()
@@ -532,8 +558,37 @@ const executeTool = async () => {
             <b>{{ credentialParams.length }} 个参数由凭据提供</b>（{{ credentialParams.join('、') }}），
             这里不提供输入框——运行测试时由平台按当前用户注入。
           </div>
+          <div
+            v-if="contextParamEntries.length"
+            class="rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] leading-relaxed text-sky-900"
+          >
+            <div class="mb-1.5 font-semibold text-sky-800">
+              {{ contextParamEntries.length }} 个参数由上下文属性自动注入（按当前登录用户取值）
+            </div>
+            <div class="space-y-1">
+              <div
+                v-for="item in contextParamEntries"
+                :key="item.name"
+                class="flex items-center justify-between gap-2 border-t border-sky-100 pt-1 first:border-t-0 first:pt-0"
+              >
+                <div class="min-w-0 truncate">
+                  <code class="font-mono font-semibold text-sky-900">{{ item.name }}</code>
+                  <code class="ml-1 rounded bg-white/80 px-1 py-0.5 font-mono text-[10px] text-sky-700">{{ item.expr }}</code>
+                </div>
+                <code
+                  v-if="item.hasVal"
+                  class="max-w-[160px] shrink-0 truncate rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-emerald-700"
+                  :title="item.preview"
+                >{{ item.preview }}</code>
+                <span
+                  v-else
+                  class="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
+                >当前用户为空（将拦截）</span>
+              </div>
+            </div>
+          </div>
           <div v-if="Object.keys(properties).length === 0" class="text-xs text-gray-400 italic">
-            此工具无需参数
+            {{ credentialParams.length || contextParamEntries.length ? '所有参数均由平台自动注入，无需手工填写' : '此工具无需参数' }}
           </div>
           <div v-else class="space-y-3">
             <div v-for="(prop, key) in properties" :key="key">

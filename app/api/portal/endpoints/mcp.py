@@ -118,22 +118,42 @@ def _clear_runtime_tool_cache() -> None:
 CREDENTIAL_PARAM_TYPES = ("string", "integer", "number", "boolean")
 
 
+def _unwrapped_param_type(spec: Any) -> Any:
+    """解包 JSON Schema 参数类型（兼容 Pydantic v2 / FastMCP 的 anyOf / oneOf Optional）。"""
+    if not isinstance(spec, dict):
+        return None
+    declared = spec.get("type")
+    if declared is not None:
+        return declared
+    variants = spec.get("anyOf") or spec.get("oneOf")
+    if isinstance(variants, list):
+        non_null = [
+            _unwrapped_param_type(v)
+            for v in variants
+            if isinstance(v, dict) and v.get("type") != "null"
+        ]
+        flat: list[str] = []
+        for item in non_null:
+            if isinstance(item, list):
+                flat.extend(str(x) for x in item if x and x != "null")
+            elif isinstance(item, str) and item != "null":
+                flat.append(item)
+        if flat:
+            return flat[0] if len(flat) == 1 else flat
+    return None
+
+
 def accepts_credential_value(spec: Any) -> bool:
-    """凭据值能否喂给这个参数。
+    """凭据值/上下文属性能否喂给这个参数。
 
-    对象和数组仍然拒绝：凭据里那段 JSON 的结构不一定符合对方的嵌套 schema，
-    硬注入只会在远端解析阶段失败，比「不让配」更难查。
+    对象和数组仍然拒绝：凭据或用户上下文属性只应注入标量参数（字符串、数字、布尔），
+    硬注入对象/数组只会在远端解析阶段失败，比「不让配」更难查。
 
-    曾经这里是「只允许 string」——理由是凭据值永远是字符串。但端口、超时、
-    重试次数这类**连接参数**恰好都是数字，它们既不该让模型每次猜，也不在
-    Header 里，于是「只允许 string」等于告诉用户「这个参数平台管不了」。
-    现在放开标量，由注入层负责转换，转不了就在凭据流水里报出来。
-
-    提成模块级是因为**两个入口**都要判：``PUT /credential-params``（单值页
-    直接改清单）和 ``POST /secrets/bindings`` 的批量保存（顺带写清单）。
-    各写一份的话，哪天一边放开、另一边没跟上，就会出现「这里能配、那里报错」。
+    注意必须解包 Pydantic v2 / FastMCP 生成的 ``anyOf``/``oneOf``（如
+    ``{"anyOf": [{"type": "object"}, {"type": "null"}]}``），否则顶层 ``type`` 为
+    ``None`` 会被误判为「未声明类型」而放行。
     """
-    declared = spec.get("type") if isinstance(spec, dict) else None
+    declared = _unwrapped_param_type(spec)
     if isinstance(declared, list):
         return any(kind in CREDENTIAL_PARAM_TYPES for kind in declared)
     return declared is None or declared in CREDENTIAL_PARAM_TYPES
@@ -329,6 +349,8 @@ class McpToolResponse(BaseModel):
     #: 值由凭据中心提供的参数名（JSON 数组字符串）。前端据此在参数行上显示
     #: 「凭据」标记，并把槽位暴露给绑定面板。
     credential_params: Optional[str] = None
+    #: 值由用户上下文属性自动注入的参数映射（JSON 对象字符串：参数名 -> {user.xxx}）。
+    context_params: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -455,6 +477,10 @@ async def _migrate_server_name_references(
                 existing.tool_description = tool.tool_description
             if not existing.parameter_schema:
                 existing.parameter_schema = tool.parameter_schema
+            if not existing.credential_params and tool.credential_params:
+                existing.credential_params = tool.credential_params
+            if not existing.context_params and tool.context_params:
+                existing.context_params = tool.context_params
             if merged_tool_ids is not None:
                 # 被合并掉的那一行在会话里仍按 id 挂着，把 id 交给调用方摘除
                 merged_tool_ids.append(str(tool.id))
@@ -2324,6 +2350,15 @@ async def execute_mcp_tool(
                 message += "。" + "；".join(hints)
             raise HTTPException(status_code=400, detail=message)
 
+        # 上下文属性参数注入：与凭据参数同样在两种分支之前执行，缺值直接返回 400 明确提示。
+        from app.services.ai.tools.mcp_factory import apply_mcp_context_params
+        from app.services.ai.tools.user_placeholders import UserPlaceholderError
+
+        try:
+            arguments = apply_mcp_context_params(tool, arguments, user_info=user)
+        except (UserPlaceholderError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         test_user_info = {
             key: user.get(key)
             for key in (
@@ -2439,17 +2474,168 @@ async def get_mcp_tool_curl(
         if isinstance(candidate, dict):
             parsed_arguments = candidate
 
-    return build_mcp_curl_snippet(
+    from app.services.ai.tools.mcp_factory import context_param_map
+
+    ctx_params = context_param_map(tool)
+    if ctx_params:
+        for param_name, expr in ctx_params.items():
+            parsed_arguments.setdefault(param_name, f"<CONTEXT:{expr}>")
+
+    snippet = build_mcp_curl_snippet(
         server,
         str(tool.tool_name).split(":", 1)[-1],
         parsed_arguments,
     )
+    if ctx_params:
+        ctx_summary = "、".join(f"{k}={v}" for k, v in ctx_params.items())
+        snippet["notes"] = [
+            *snippet.get("notes", []),
+            f"上下文属性参数（{ctx_summary}）在此处以 <CONTEXT:...> 占位，平台实际调用时会按当前登录用户自动替换为真实值。",
+        ]
+    return snippet
 
 
 class ToolCredentialParamsRequest(BaseModel):
     """声明工具上哪些参数的值由凭据中心提供。"""
 
     params: List[str] = Field(default_factory=list)
+
+
+class ToolContextParamsRequest(BaseModel):
+    """声明工具上哪些参数的值由用户上下文属性自动注入（参数名 -> ``{user.xxx}``）。"""
+
+    params: Dict[str, str] = Field(default_factory=dict)
+
+
+def validate_and_clean_context_params(
+    tool: McpToolCache,
+    mapping: Dict[str, Any],
+    *,
+    credential_names: Optional[set[str]] = None,
+) -> Dict[str, str]:
+    """校验并规范化 MCP 工具的 ``context_params`` 映射。
+
+    与 ``_sync_mcp_credential_params`` 和 ``PUT /tools/{tool_id}/context-params`` 共用，
+    确保两处校验口径完全一致：
+    - 参数名必须存在于工具 ``parameter_schema.properties`` 中；
+    - 目标参数类型必须为标量（字符串/数字/布尔）；
+    - 属性表达式必须是单一的 ``{user.<key>}`` 且 ``<key>`` 不能是敏感字段；
+    - 不能与 ``credential_names`` 重名（同一参数不可既走凭据又走上下文属性）。
+    """
+    from app.services.ai.tools.user_placeholders import parse_single_user_placeholder
+
+    if not isinstance(mapping, dict):
+        raise HTTPException(status_code=400, detail="上下文属性参数配置必须是对象（参数名 -> 属性变量）")
+
+    try:
+        schema = json.loads(tool.parameter_schema or "{}")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"工具 {getattr(tool, 'tool_name', getattr(tool, 'id', '?'))} 的参数定义读不出来"
+                f"（{exc}），先同步一次工具再保存"
+            ),
+        ) from exc
+    props: Dict[str, Any] = {}
+    if isinstance(schema, dict):
+        if isinstance(schema.get("properties"), dict):
+            props = schema["properties"]
+        else:
+            _meta = {"type", "required", "$schema", "properties", "description", "title"}
+            props = {
+                str(k): v
+                for k, v in schema.items()
+                if isinstance(v, dict) and str(k) not in _meta
+            }
+    cred_set = credential_names or set()
+
+    cleaned: Dict[str, str] = {}
+    for raw_name, raw_expr in mapping.items():
+        name = str(raw_name or "").strip()
+        if not name:
+            continue
+        if name not in props:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"参数 {name} 不在工具 {getattr(tool, 'tool_name', getattr(tool, 'id', '?'))} "
+                    "的参数定义里（远端可能改了参数名，请先同步工具）"
+                ),
+            )
+        if name in cred_set:
+            raise HTTPException(
+                status_code=400,
+                detail=f"参数 {name} 已配置为由凭据提供，不能同时设为上下文属性",
+            )
+        if not accepts_credential_value(props[name]):
+            declared = _unwrapped_param_type(props[name])
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"参数 {name} 的类型是 {declared}，上下文属性只能注入字符串、数字、布尔类型参数。"
+                    "对象/数组这类参数请让模型填写。"
+                ),
+            )
+        attr_key = parse_single_user_placeholder(raw_expr)
+        if not attr_key:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"参数 {name} 的上下文属性不合法（{raw_expr!r}）："
+                    "必须选择单一的非敏感用户属性（如 {user.user_name}、{user.email}）"
+                ),
+            )
+        cleaned[name] = f"{{user.{attr_key}}}"
+    return cleaned
+
+
+@router.put(
+    "/tools/{tool_id}/context-params",
+    dependencies=[Depends(require_permission("element", "element:mcp_management:publish"))],
+)
+async def set_tool_context_params(
+    tool_id: str,
+    payload: ToolContextParamsRequest,
+    db: AsyncSession = Depends(get_db_session),
+    user: Dict = Depends(require_api_key),
+) -> Dict:
+    """设置 / 清空 MCP 工具的「上下文属性」自动注入参数映射。"""
+    tool = (
+        await db.execute(select(McpToolCache).where(McpToolCache.id == tool_id))
+    ).scalar_one_or_none()
+    if not tool:
+        raise HTTPException(status_code=404, detail="Tool not found")
+
+    server = (
+        await db.execute(select(McpServer).where(McpServer.id == tool.server_id))
+    ).scalar_one_or_none()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server not found")
+    _ensure_server_control_access(server, user)
+
+    existing_creds: set[str] = set()
+    try:
+        parsed_creds = json.loads(tool.credential_params or "[]")
+        if isinstance(parsed_creds, list):
+            existing_creds = {str(x).strip() for x in parsed_creds if str(x).strip()}
+    except ValueError:
+        existing_creds = set()
+
+    cleaned = validate_and_clean_context_params(
+        tool,
+        payload.params,
+        credential_names=existing_creds,
+    )
+
+    await db.execute(
+        update(McpToolCache)
+        .where(McpToolCache.id == tool_id)
+        .values(context_params=json.dumps(cleaned, ensure_ascii=False) if cleaned else None)
+    )
+    await db.commit()
+    _clear_runtime_tool_cache()
+    return {"status": "success", "context_params": cleaned}
 
 
 @router.put(
@@ -2509,10 +2695,26 @@ async def set_tool_credential_params(
         if name not in cleaned:
             cleaned.append(name)
 
+    # 保持互斥：本次声明为凭据的参数如果原本在 context_params 中，自动剔除
+    next_context_params: Optional[str] = tool.context_params
+    if cleaned and tool.context_params:
+        try:
+            parsed_ctx = json.loads(tool.context_params)
+        except ValueError:
+            parsed_ctx = {}
+        if isinstance(parsed_ctx, dict):
+            kept_ctx = {k: v for k, v in parsed_ctx.items() if k not in set(cleaned)}
+            next_context_params = (
+                json.dumps(kept_ctx, ensure_ascii=False) if kept_ctx else None
+            )
+
     await db.execute(
         update(McpToolCache)
         .where(McpToolCache.id == tool_id)
-        .values(credential_params=json.dumps(cleaned, ensure_ascii=False) if cleaned else None)
+        .values(
+            credential_params=json.dumps(cleaned, ensure_ascii=False) if cleaned else None,
+            context_params=next_context_params,
+        )
     )
     await db.commit()
     # 工具定义变了（参数被剔除），运行时的工具缓存必须重建，否则模型还会看到旧 schema

@@ -589,8 +589,10 @@ def _json_loads(text: str) -> Any:
 def declared_param_type(spec: Any) -> str | None:
     """从 JSON Schema 的参数声明里取出类型名。
 
-    联合类型（``"type": ["string", "null"]``）取第一个能承接标量的那个：
-    nullable 的 integer 参数在远端实际还是按 integer 校验。
+    兼容三种形态：
+    - 标量 ``{"type": "integer"}``；
+    - JSON Schema 联合数组 ``{"type": ["integer", "null"]}``；
+    - Pydantic v2 / FastMCP 的 Optional 联合 ``{"anyOf": [{"type": "integer"}, {"type": "null"}]}``。
     """
     if not isinstance(spec, dict):
         return None
@@ -600,7 +602,16 @@ def declared_param_type(spec: Any) -> str | None:
             if candidate in declared:
                 return candidate
         return None
-    return declared if isinstance(declared, str) else None
+    if isinstance(declared, str):
+        return declared
+    variants = spec.get("anyOf") or spec.get("oneOf")
+    if isinstance(variants, list):
+        for variant in variants:
+            if isinstance(variant, dict) and variant.get("type") != "null":
+                sub = declared_param_type(variant)
+                if sub:
+                    return sub
+    return None
 
 
 def coerce_to_declared_type(value: Any, declared: str | None) -> tuple[Any, str | None]:

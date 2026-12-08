@@ -18,6 +18,7 @@ export const BUILTIN_USER_VARIABLES: UserVariable[] = [
   { label: '用户 ID', value: '{user.id}' },
   { label: '用户名', value: '{user.user_name}' },
   { label: '真实姓名', value: '{user.real_name}' },
+  { label: '邮箱', value: '{user.email}' },
   { label: '部门代码', value: '{user.dept_code}' },
   { label: '组织全路径', value: '{user.org_path}' },
   { label: '角色', value: '{user.role}' },
@@ -47,6 +48,7 @@ export const CORE_USER_DIMENSION_KEYS = new Set([
   'user_id',
   'user_name',
   'real_name',
+  'email',
   'dept_code',
   'org_path',
   'role',
@@ -124,4 +126,88 @@ export const collectExtraDataVariables = (
       value: `{user.${key}}`,
       sample,
     }))
+}
+
+const SINGLE_USER_VAR_RE = /^\{user\.([A-Za-z_][A-Za-z0-9_]*)\}$/
+
+/** 从 `{user.xxx}` 提取变量键名；非合法单一占位符返回 null。 */
+export const extractUserVariableKey = (expr: unknown): string | null => {
+  if (typeof expr !== 'string') return null
+  const match = expr.trim().match(SINGLE_USER_VAR_RE)
+  return match?.[1] ?? null
+}
+
+/** 根据内置变量列表查找中文名；扩展字段返回原始键名。 */
+export const labelForUserVariable = (expr: string): string => {
+  const hit = BUILTIN_USER_VARIABLES.find((item) => item.value === expr.trim())
+  if (hit) return hit.label
+  const key = extractUserVariableKey(expr)
+  return key || expr
+}
+
+/**
+ * 收集当前登录用户的上下文变量键值表（用于配置界面与测试台的实时取值预览）。
+ *
+ * 与后端 ``user_placeholders.resolve_user_variables`` 保持一致：
+ * - ``id`` / ``user_id`` 同义；
+ * - 展平 ``extra_data`` 并剔除敏感键。
+ */
+export const resolveCurrentUserVariableValues = (
+  userInfo: Record<string, any> | null | undefined,
+): Record<string, unknown> => {
+  let info: Record<string, any> = userInfo && typeof userInfo === 'object' ? { ...userInfo } : {}
+  if (!Object.keys(info).length) {
+    try {
+      const raw = localStorage.getItem('user_info')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object') info = parsed
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const values: Record<string, unknown> = {}
+  const rawUid = info.user_id ?? info.id
+  if (rawUid !== undefined && rawUid !== null && String(rawUid).trim() !== '') {
+    const numeric = Number(rawUid)
+    const coerced = Number.isInteger(numeric) ? numeric : rawUid
+    values.id = coerced
+    values.user_id = coerced
+  }
+  for (const key of ['user_name', 'real_name', 'email', 'dept_code', 'org_path', 'role']) {
+    const val = info[key]
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      values[key] = val
+    }
+  }
+  const extra = parseUserExtraDataObject(info.extra_data)
+  for (const [key, val] of Object.entries(extra)) {
+    if (CORE_USER_DIMENSION_KEYS.has(key) || key in values) continue
+    if (isSensitiveUserVariableKey(key)) continue
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      values[key] = val
+    }
+  }
+  return values
+}
+
+/** 解析单个 MCP 工具的 ``context_params`` JSON 字符串为 ``Record<string, string>``。 */
+export const parseMcpContextParams = (raw: unknown): Record<string, string> => {
+  if (!raw) return {}
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const key = String(k || '').trim()
+      const attrKey = typeof v === 'string' ? extractUserVariableKey(v) : null
+      if (key && attrKey && !isSensitiveUserVariableKey(attrKey)) {
+        out[key] = `{user.${attrKey}}`
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
 }

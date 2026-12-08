@@ -1929,6 +1929,30 @@ class McpClientService:
                                     json.dumps(kept_creds, ensure_ascii=False) if kept_creds else None
                                 )
                                 stale_arg_slots.extend(f"arg:{t_name}:{param}" for param in removed_creds)
+                    raw_ctx = getattr(existing, "context_params", None)
+                    if raw_ctx:
+                        try:
+                            old_ctx = json.loads(raw_ctx) if isinstance(raw_ctx, str) else dict(raw_ctx)
+                        except (ValueError, TypeError):
+                            old_ctx = {}
+                        if isinstance(old_ctx, dict) and old_ctx:
+                            props = schema_payload.get("properties")
+                            if isinstance(props, dict):
+                                new_props = {str(k) for k in props.keys()}
+                            else:
+                                _meta = {"type", "required", "$schema", "properties", "description", "title"}
+                                new_props = {
+                                    str(k)
+                                    for k, v in schema_payload.items()
+                                    if isinstance(v, dict) and str(k) not in _meta
+                                }
+                            kept_ctx = {
+                                str(k): v for k, v in old_ctx.items() if str(k) in new_props
+                            }
+                            if len(kept_ctx) != len(old_ctx):
+                                existing.context_params = (
+                                    json.dumps(kept_ctx, ensure_ascii=False) if kept_ctx else None
+                                )
                 else:
                     created = McpToolCache(
                         id=str(uuid.uuid4()),
