@@ -1362,3 +1362,181 @@ async def test_solver_uses_model_distance_when_dom_slice_covers_whole_canvas():
     )
 
     assert outcome.distance_px == 165, "必须采用模型自报距离，而不是画布中心推出的 77px"
+
+
+@pytest.mark.asyncio
+async def test_solver_aborts_mid_drag_and_releases_mouse_on_human_takeover():
+    """拖拽步进中途用户接管时，必须立即停手并通过 finally 释放 mouse.up()。"""
+    worker = DummyWorker(page_state="captcha")
+    worker._slider_trajectory = lambda sx, sy, travel_px: [
+        (sx + 50, sy, 0.0),
+        (sx + 100, sy, 0.0),
+        (sx + 150, sy, 0.0),
+        (sx + 200, sy, 0.0),
+    ]
+    solver = BrowserCaptchaSolver(worker)
+    solver._get_screenshot_base64 = AsyncMock(return_value="fake_b64")
+    solver._query_vision_model = AsyncMock(
+        return_value={
+            "type": "slider",
+            "slider_x": 120,
+            "slider_y": 220,
+            "target_x": 320,
+            "target_y": 220,
+            "distance_px": 200,
+        }
+    )
+
+    aborted = {"flag": False}
+    move_calls = []
+
+    async def fake_move(x, y):
+        move_calls.append((x, y))
+        # 第 1 次是移到起点，第 2 次是拖拽第一步；完成后模拟用户接管
+        if len(move_calls) == 2:
+            aborted["flag"] = True
+
+    worker.page.mouse.move = AsyncMock(side_effect=fake_move)
+
+    with patch("app.services.ai.browser.captcha_solver.asyncio.sleep", AsyncMock()):
+        outcome = await solver.solve_captcha_detailed(
+            "session-1",
+            await worker.snapshot("session-1"),
+            model_name="vision-model",
+            should_abort=lambda: aborted["flag"],
+        )
+
+    assert outcome.solved is False
+    assert outcome.retryable is False
+    assert outcome.reason_code == CAPTCHA_REASON_HUMAN_TAKEOVER
+    assert worker.page.mouse.down.await_count == 1
+    assert worker.page.mouse.up.await_count == 1, "中途打断后必须释放鼠标按键，不能卡在按下态"
+    assert len(move_calls) == 2, "接管后必须立即停止剩余拖拽步进"
+
+
+@pytest.mark.asyncio
+async def test_solver_releases_mouse_when_drag_raises_error():
+    """拖拽中途抛出异常时，finally 仍必须释放 mouse.up()。"""
+    worker = DummyWorker(page_state="captcha")
+    solver = BrowserCaptchaSolver(worker)
+    solver._get_screenshot_base64 = AsyncMock(return_value="fake_b64")
+    solver._query_vision_model = AsyncMock(
+        return_value={
+            "type": "slider",
+            "slider_x": 120,
+            "slider_y": 220,
+            "target_x": 320,
+            "target_y": 220,
+            "distance_px": 200,
+        }
+    )
+
+    calls = {"n": 0}
+
+    async def flaky_move(x, y):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("page navigated mid-drag")
+
+    worker.page.mouse.move = AsyncMock(side_effect=flaky_move)
+
+    with patch("app.services.ai.browser.captcha_solver.asyncio.sleep", AsyncMock()):
+        outcome = await solver.solve_captcha_detailed(
+            "session-1",
+            await worker.snapshot("session-1"),
+            model_name="vision-model",
+        )
+
+    assert outcome.solved is False
+    assert outcome.reason_code == "error"
+    assert worker.page.mouse.down.await_count == 1
+    assert worker.page.mouse.up.await_count == 1, "拖拽异常时必须确保释放鼠标按键"
+
+
+@pytest.mark.asyncio
+async def test_solver_aborts_click_sequence_midway_on_human_takeover():
+    """点选序列执行中途用户接管时，必须立即停止后续点击。"""
+    worker = DummyWorker(page_state="captcha")
+    solver = BrowserCaptchaSolver(worker)
+    solver._get_screenshot_base64 = AsyncMock(return_value="fake_b64")
+    solver._query_vision_model = AsyncMock(
+        return_value={
+            "type": "click_sequence",
+            "points": [{"x": 150, "y": 250}, {"x": 280, "y": 310}, {"x": 360, "y": 330}],
+        }
+    )
+
+    aborted = {"flag": False}
+
+    async def fake_click(x, y):
+        aborted["flag"] = True
+
+    worker.page.mouse.click = AsyncMock(side_effect=fake_click)
+
+    with patch("app.services.ai.browser.captcha_solver.asyncio.sleep", AsyncMock()):
+        outcome = await solver.solve_captcha_detailed(
+            "session-1",
+            await worker.snapshot("session-1"),
+            model_name="vision-model",
+            should_abort=lambda: aborted["flag"],
+        )
+
+    assert outcome.solved is False
+    assert outcome.retryable is False
+    assert outcome.reason_code == CAPTCHA_REASON_HUMAN_TAKEOVER
+    assert worker.page.mouse.click.await_count == 1, "用户接管后不得继续点击剩余目标"
+
+
+def test_solver_clear_session_state_removes_trigger_and_clip():
+    worker = DummyWorker(page_state="captcha")
+    solver = BrowserCaptchaSolver(worker)
+    solver._trigger_clicked.update({"s1", "s2"})
+    solver._captcha_clips["s1"] = {"x": 10, "y": 20, "width": 200, "height": 150}
+    solver._captcha_clips["s2"] = {"x": 30, "y": 40, "width": 200, "height": 150}
+
+    solver.clear_session_state("s1")
+    assert "s1" not in solver._trigger_clicked
+    assert "s1" not in solver._captcha_clips
+    assert "s2" in solver._trigger_clicked
+    assert "s2" in solver._captcha_clips
+
+    solver.clear_all_session_states()
+    assert not solver._trigger_clicked
+    assert not solver._captcha_clips
+
+
+@pytest.mark.asyncio
+async def test_solver_preserves_human_takeover_when_mouse_up_fails():
+    """用户中途接管时即便 finally 中的 mouse.up() 抛错，也必须保留 human_takeover 语义。"""
+    worker = DummyWorker(page_state="captcha")
+    solver = BrowserCaptchaSolver(worker)
+    solver._get_screenshot_base64 = AsyncMock(return_value="fake_b64")
+    solver._query_vision_model = AsyncMock(
+        return_value={
+            "type": "slider",
+            "slider_x": 120,
+            "slider_y": 220,
+            "target_x": 320,
+            "target_y": 220,
+            "distance_px": 200,
+        }
+    )
+    aborted = {"flag": False}
+
+    async def fake_down():
+        aborted["flag"] = True
+
+    worker.page.mouse.down = AsyncMock(side_effect=fake_down)
+    worker.page.mouse.up = AsyncMock(side_effect=RuntimeError("target page closed"))
+
+    with patch("app.services.ai.browser.captcha_solver.asyncio.sleep", AsyncMock()):
+        outcome = await solver.solve_captcha_detailed(
+            "session-1",
+            await worker.snapshot("session-1"),
+            model_name="vision-model",
+            should_abort=lambda: aborted["flag"],
+        )
+
+    assert outcome.reason_code == CAPTCHA_REASON_HUMAN_TAKEOVER
+    assert outcome.retryable is False
+    worker.page.mouse.up.assert_awaited_once()

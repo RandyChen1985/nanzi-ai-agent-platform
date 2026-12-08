@@ -47,7 +47,9 @@ def test_readonly_still_remaps_uploads_to_public_static():
     """
     source = _source()
     assert "remapUploadsToStatic" in source
-    assert "return wrapResponsiveTables(remapUploadsToStatic(res))" in source
+    # 只读分支仍是「先 remapUploadsToStatic、再包表格」；enablePathOpen 只往中间插路径「打开」按钮
+    assert "let readonlyHtml = remapUploadsToStatic(res);" in source
+    assert "return wrapResponsiveTables(readonlyHtml);" in source
     # 只读短路必须排在 fs 预览重映射之前，否则访客会拿到 401 的图片地址
     assert source.index("if (props.readonly) {") < source.index("/api/v1/chat/fs/preview")
 
@@ -60,7 +62,11 @@ def test_readonly_still_wraps_tables_for_mobile_responsiveness():
     source = _source()
     assert "const wrapResponsiveTables =" in source
     assert "enhanceMarkdownTablesForMobile(table)" in source
-    assert "return wrapResponsiveTables(remapUploadsToStatic(res))" in source
+    assert "return wrapResponsiveTables(readonlyHtml);" in source
+    # 路径「打开」按钮注入必须发生在包表格之前，否则表格内的路径链接会被漏掉
+    assert source.index("injectPathOpenLinksOnly(readonlyHtml)") < source.index(
+        "return wrapResponsiveTables(readonlyHtml);"
+    )
     # 低特异性兜底：未引入 messageMarkdownHost.css 的只读宿主也不溢出且不露出无样式工具条
     assert ":where(.markdown-body) :deep(:where(.markdown-table-scroll))" in source
     assert ":where(.markdown-body) :deep(:where(.markdown-table-toolbar))" in source

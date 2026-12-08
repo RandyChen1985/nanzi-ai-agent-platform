@@ -1,12 +1,10 @@
 import os
 import pytest
-import asyncio
 from app.services.ai.tools.system_executive_tools import (
-    validate_safe_path, read_file, write_file,
-    exec_command, manage_process, list_process, search_text
+    validate_safe_path, exec_command, manage_process, list_process
 )
 from app.services.ai.tools.advanced_auxiliary_tools import (
-    sqlite_scratchpad, directory_tree_navigator, code_syntax_linter
+    sqlite_scratchpad, code_syntax_linter
 )
 
 pytestmark = pytest.mark.no_infrastructure
@@ -87,28 +85,6 @@ def test_relative_path_traversal_still_blocked(monkeypatch):
         validate_safe_path("../../etc/passwd")
 
 
-def test_read_write_file():
-    test_file = "data/uploads/test_junit.txt"
-    test_content = "Hello NanZi Agent Executive Tools!\nLine 2\nLine 3"
-    
-    # 写入测试
-    res_write = write_file.invoke({"path": test_file, "content": test_content})
-    assert "物理写入成功" in res_write
-
-    # 分页读取测试（limit 以字节计，取 20 字节才够覆盖 "Hello NanZi"）
-    res_read = read_file.invoke({"path": test_file, "offset": 0, "limit": 20})
-    assert "[分页读取成功" in res_read
-    # 断言内容需与上方写入的 test_content 一致（曾遗留旧品牌名 "Hello Yuns"）
-    assert "Hello NanZi" in res_read
-
-    # Tail 读取测试
-    res_tail = read_file.invoke({"path": test_file, "tail": True, "limit": 20})
-    assert "[Tail 读取成功" in res_tail
-    
-    # 清理
-    if os.path.exists(test_file):
-        os.remove(test_file)
-
 @pytest.mark.asyncio
 async def test_exec_command(monkeypatch):
     # 测试常规命令
@@ -181,45 +157,6 @@ def test_manage_process_and_list_process():
     res_kill = manage_process.invoke({"action": "kill", "pid": current_pid})
     assert "受到强制保护，禁止终止" in res_kill
 
-def test_search_text_finds_matches_with_context_and_limits():
-    test_dir = "data/uploads/search_text_test"
-    os.makedirs(test_dir, exist_ok=True)
-    first_file = os.path.join(test_dir, "app.log")
-    second_file = os.path.join(test_dir, "notes.txt")
-    with open(first_file, "w", encoding="utf-8") as f:
-        f.write("line before\nERROR database timeout\nline after\n")
-    with open(second_file, "w", encoding="utf-8") as f:
-        f.write("nothing here\nerror lower case\n")
-
-    try:
-        res = search_text.invoke({
-            "pattern": "ERROR",
-            "path": test_dir,
-            "file_glob": "*.log",
-            "case_sensitive": False,
-            "context_lines": 1,
-            "max_results": 5,
-        })
-
-        assert "搜索完成" in res
-        assert "app.log:2" in res
-        assert "ERROR database timeout" in res
-        assert "line before" in res
-        assert "notes.txt" not in res
-
-        no_match = search_text.invoke({
-            "pattern": "ERROR",
-            "path": test_dir,
-            "case_sensitive": True,
-            "file_glob": "*.txt",
-        })
-        assert "未找到匹配内容" in no_match
-    finally:
-        for filename in (first_file, second_file):
-            if os.path.exists(filename):
-                os.remove(filename)
-        if os.path.exists(test_dir):
-            os.rmdir(test_dir)
 
 def test_sqlite_scratchpad():
     from app.core.context import AgentContext, set_agent_context

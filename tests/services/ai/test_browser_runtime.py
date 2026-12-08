@@ -976,3 +976,154 @@ async def test_browser_runtime_restores_auto_solve_budget_after_manual_pass():
 
     assert "session-1" not in runtime._captcha_gave_up, "人工过了之后必须重置放弃标记"
     assert "session-1" not in runtime._captcha_attempts
+
+
+@pytest.mark.asyncio
+async def test_browser_runtime_close_clears_all_captcha_session_state():
+    """关闭会话必须清空验证码重试额度、放弃标记及解算器缓存，防止同 session 重建受污染。"""
+    worker = ControlProbeWorker()
+    worker.close = AsyncMock()
+    runtime = BrowserRuntime(worker=worker)
+    runtime._captcha_attempts["session-1"] = CAPTCHA_MAX_ATTEMPTS
+    runtime._captcha_gave_up.add("session-1")
+    runtime.captcha_solver._trigger_clicked.add("session-1")
+    runtime.captcha_solver._captcha_clips["session-1"] = {"x": 10, "y": 20, "width": 200, "height": 120}
+
+    await runtime.close("session-1")
+
+    assert "session-1" not in runtime._captcha_attempts
+    assert "session-1" not in runtime._captcha_gave_up
+    assert "session-1" not in runtime.captcha_solver._trigger_clicked
+    assert "session-1" not in runtime.captcha_solver._captcha_clips
+    worker.close.assert_awaited_once_with("session-1")
+
+
+@pytest.mark.asyncio
+async def test_browser_runtime_clean_idle_sessions_clears_all_captcha_session_state():
+    """空闲回收同样必须清理验证码重试计数与裁剪缓存，不能只清理一半。"""
+    worker = ControlProbeWorker()
+    worker.clean_idle_sessions = AsyncMock(return_value=["session-idle"])
+    runtime = BrowserRuntime(worker=worker)
+    runtime._captcha_attempts["session-idle"] = 1
+    runtime._captcha_gave_up.add("session-idle")
+    runtime.captcha_solver._trigger_clicked.add("session-idle")
+    runtime.captcha_solver._captcha_clips["session-idle"] = {"x": 10, "y": 20, "width": 200, "height": 120}
+
+    cleaned = await runtime.clean_idle_sessions(max_idle_seconds=60)
+
+    assert cleaned == ["session-idle"]
+    assert "session-idle" not in runtime._captcha_attempts
+    assert "session-idle" not in runtime._captcha_gave_up
+    assert "session-idle" not in runtime.captcha_solver._trigger_clicked
+    assert "session-idle" not in runtime.captcha_solver._captcha_clips
+
+
+@pytest.mark.asyncio
+async def test_browser_runtime_shutdown_clears_all_captcha_state():
+    """进程关停时应清空全部验证码内存态。"""
+    worker = ControlProbeWorker()
+    worker.shutdown = AsyncMock()
+    runtime = BrowserRuntime(worker=worker)
+    runtime._captcha_attempts["s1"] = 2
+    runtime._captcha_gave_up.add("s1")
+    runtime.captcha_solver._trigger_clicked.add("s1")
+    runtime.captcha_solver._captcha_clips["s1"] = {"x": 0, "y": 0, "width": 100, "height": 100}
+
+    await runtime.shutdown()
+
+    assert not runtime._captcha_attempts
+    assert not runtime._captcha_gave_up
+    assert not runtime.captcha_solver._trigger_clicked
+    assert not runtime.captcha_solver._captcha_clips
+    worker.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_browser_runtime_disconnect_release_respects_owner_and_preserves_captcha_give_up():
+    """WebSocket 断线清理（only_if_owner=True, reset_captcha=False）不得踢掉他人控制权或重置放弃标记。"""
+    worker = ControlProbeWorker()
+    runtime = BrowserRuntime(worker=worker)
+    runtime.broadcast_event = AsyncMock()
+    runtime._set_human_control_locked("session-1", reason="drag", captcha=True, owner_id="viewer-A")
+    runtime._captcha_attempts["session-1"] = CAPTCHA_MAX_ATTEMPTS
+    runtime._captcha_gave_up.add("session-1")
+
+    # 窗口 B 断线：不应踢掉窗口 A，也不得清掉已放弃标记
+    control = await runtime.release_human_control(
+        "session-1",
+        owner_id="viewer-B",
+        only_if_owner=True,
+        reset_captcha=False,
+    )
+    assert control["owner"] == "human"
+    assert "session-1" in runtime._captcha_gave_up
+    assert runtime._captcha_attempts["session-1"] == CAPTCHA_MAX_ATTEMPTS
+    runtime.broadcast_event.assert_not_awaited()
+
+    # 无人绑定 owner_id 的验证码人工接管态，同样不得被闪断清空
+    runtime._human_controls.clear()
+    runtime._set_human_control_locked("session-1", reason="captcha", captcha=True, owner_id=None)
+    control_unowned = await runtime.release_human_control(
+        "session-1",
+        owner_id="viewer-B",
+        only_if_owner=True,
+        reset_captcha=False,
+    )
+    assert control_unowned["owner"] == "human"
+    assert "session-1" in runtime._captcha_gave_up
+
+
+@pytest.mark.asyncio
+async def test_browser_runtime_disconnect_release_frees_owned_control_and_broadcasts():
+    """当断线连接确为当前人工控制权持有者时，应释放控制权并广播 control_state，但保留验证码放弃记忆。"""
+    worker = ControlProbeWorker()
+    runtime = BrowserRuntime(worker=worker)
+    runtime.broadcast_event = AsyncMock()
+    runtime._set_human_control_locked("session-1", reason="drag", captcha=True, owner_id="viewer-A")
+    runtime._captcha_attempts["session-1"] = CAPTCHA_MAX_ATTEMPTS
+    runtime._captcha_gave_up.add("session-1")
+
+    control = await runtime.release_human_control(
+        "session-1",
+        owner_id="viewer-A",
+        only_if_owner=True,
+        reset_captcha=False,
+    )
+
+    assert control["owner"] == "ai"
+    assert "session-1" in runtime._captcha_gave_up, "断线不应清空已放弃标记，避免重连后验证码死循环"
+    assert runtime._captcha_attempts["session-1"] == CAPTCHA_MAX_ATTEMPTS
+    broadcast_types = [call.args[1].get("type") for call in runtime.broadcast_event.await_args_list]
+    assert "control_state" in broadcast_types
+
+
+@pytest.mark.asyncio
+async def test_browser_runtime_clears_stale_captcha_human_required_on_release():
+    """交还 AI 或超时释放接管时，必须清理残留的 captcha_human_required 动作状态。"""
+    worker = ControlProbeWorker()
+    runtime = BrowserRuntime(worker=worker)
+    await runtime.set_ai_action("session-1", "captcha_human_required", "请人工处理")
+    assert runtime.get_ai_action("session-1")["action"] == "captcha_human_required"
+
+    await runtime.release_human_control("session-1", owner_id="viewer-1")
+    assert runtime.get_ai_action("session-1") is None
+
+    # 超时释放路径同样应清理
+    runtime._set_human_control_locked("session-1", reason="captcha", captcha=True)
+    await runtime.set_ai_action("session-1", "captcha_human_required", "请人工处理")
+    await runtime._release_human_control_state("session-1")
+    assert runtime.get_ai_action("session-1") is None
+
+
+@pytest.mark.asyncio
+async def test_browser_runtime_release_manual_mouse_delegates_to_worker():
+    worker = ControlProbeWorker()
+    worker.has_session = lambda sid: sid == "session-1"
+    worker.release_manual_mouse = AsyncMock()
+    runtime = BrowserRuntime(worker=worker)
+
+    await runtime.release_manual_mouse("session-missing")
+    worker.release_manual_mouse.assert_not_awaited()
+
+    await runtime.release_manual_mouse("session-1")
+    worker.release_manual_mouse.assert_awaited_once_with("session-1")

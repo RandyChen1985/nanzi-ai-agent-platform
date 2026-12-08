@@ -23,10 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.department import Department, UserDepartment
 from app.models.permission import UserRoleRelation
-from app.models.portal_broadcast import PortalBroadcastRecord
+from app.models.portal_broadcast import CHANNEL_PORTAL, STATUS_SENT, PortalBroadcastRecord
 from app.models.portal_notification import PortalNotification
 from app.models.user import USER_STATUS_ENABLED, User
 from app.schemas.portal_broadcast import BroadcastAudience
+from app.services import broadcast_test_guard
 from app.services.department_service import subtree_like_prefix
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,15 @@ BROADCAST_CATEGORY = "system_broadcast"
 # 批量写入分片：与 AgentSystemNotifier._BATCH_SIZE 同量级，避免一次 executemany 带了
 # 上千行参数打爆 MySQL 的 max_allowed_packet
 _BATCH_SIZE = 200
+
+def _escape_like(value: str) -> str:
+    """转义 SQL LIKE 通配符：标题里出现「50%」不该被当成通配符匹配全表。"""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+#: 试发消息的 metadata.source。与正式群发（admin_broadcast）同一分类、同一套落库形态，
+#: 只用来源标记区分——这样「试发看到的」和「别人收到的」长得完全一样。
+TEST_METADATA_SOURCE = "admin_broadcast_test"
 
 
 class BroadcastAudienceChanged(Exception):
@@ -298,6 +308,70 @@ class PortalBroadcastService:
         return len(rows)
 
     # ------------------------------------------------------------------ #
+    # 试发（只发给自己）
+    # ------------------------------------------------------------------ #
+
+    @classmethod
+    async def send_test(
+        cls,
+        db: AsyncSession,
+        *,
+        operator: Dict[str, Any],
+        title: str,
+        content: str,
+        level: str = "info",
+    ) -> Dict[str, Any]:
+        """把这条消息只写进操作者自己的消息中心。
+
+        为什么复用 ``_build_rows`` 而不是另写一段插入：试发要验证的就是「真实落库形态」，
+        分类、级别、meta_info 的结构必须与正式群发一致；另写一份迟早两边漂移，
+        试发看着没问题、正式发出去却不一样。
+
+        **不写 portal_broadcast_records**：试发不是一次群发，出现在历史列表里会污染
+        「发过什么」这个视图，也会让命中人数统计对不上。
+        """
+        user_id = int(operator.get("user_id") or 0)
+        if user_id <= 0:
+            raise ValueError("无法确定当前操作者，无法试发")
+
+        broadcast_test_guard.check_and_mark(user_id)
+
+        metadata = {
+            "source": TEST_METADATA_SOURCE,
+            "is_test": True,
+            "sender_user_id": user_id,
+            "sender_user_name": operator.get("user_name"),
+            "sender_real_name": operator.get("real_name"),
+        }
+        rows = cls._build_rows(
+            recipients=[
+                {"user_id": user_id, "user_name": operator.get("user_name") or ""}
+            ],
+            title=title,
+            content=content,
+            level=level,
+            metadata=metadata,
+        )
+        try:
+            await db.execute(insert(PortalNotification), rows)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+
+        logger.info(
+            "管理员试发站内信：sender=%s title=%s",
+            operator.get("user_name"),
+            title[:60],
+        )
+        return {
+            "channel": "portal",
+            "sent": True,
+            "target": "你的消息中心",
+            "message": "",
+        }
+
+    # ------------------------------------------------------------------ #
     # 历史发送记录
     # ------------------------------------------------------------------ #
 
@@ -326,6 +400,16 @@ class PortalBroadcastService:
             "sender_user_name": record.sender_user_name or "",
             "sender_real_name": record.sender_real_name,
             "created_at": created_at.isoformat() if created_at else None,
+            # 邮件群发引入的通道 / 状态 / 进度（V230）。站内信记录走默认值，
+            # 前端按 channel 分支渲染，因此这里必须始终给出明确取值而不是 None。
+            "channel": str(record.channel or CHANNEL_PORTAL),
+            "status": str(record.status or STATUS_SENT),
+            "mailable_count": int(record.mailable_count or 0),
+            "skipped_count": int(record.skipped_count or 0),
+            "sent_count": int(record.sent_count or 0),
+            "failed_count": int(record.failed_count or 0),
+            "started_at": record.started_at.isoformat() if record.started_at else None,
+            "finished_at": record.finished_at.isoformat() if record.finished_at else None,
         }
 
     @classmethod
@@ -333,22 +417,48 @@ class PortalBroadcastService:
         """列表项 + 正文全文，供「回填重发」使用。"""
         detail = cls.record_to_summary(record)
         detail["content"] = str(record.content or "")
+        detail["failed_samples"] = list(record.failed_samples or [])
         return detail
 
     @classmethod
     async def list_records(
-        cls, db: AsyncSession, *, limit: int, offset: int
+        cls,
+        db: AsyncSession,
+        *,
+        limit: int,
+        offset: int,
+        channel: Optional[str] = None,
+        search: Optional[str] = None,
     ) -> tuple[List[Dict[str, Any]], int]:
-        total = int(
-            (await db.execute(select(func.count()).select_from(PortalBroadcastRecord))).scalar()
-            or 0
-        )
+        """历史列表。``channel`` 为空时返回两种通道的混合列表（管理页默认口径）。
+
+        ``search`` 在服务端过滤（标题 / 发送人登录名 / 发送人姓名）：历史记录会越攒越多，
+        只在前端过滤当前页会让「搜不到明明发过的通知」变成常态。
+        """
+        counts = select(func.count()).select_from(PortalBroadcastRecord)
+        rows_stmt = select(PortalBroadcastRecord)
+        if channel:
+            counts = counts.where(PortalBroadcastRecord.channel == channel)
+            rows_stmt = rows_stmt.where(PortalBroadcastRecord.channel == channel)
+        keyword = str(search or "").strip()
+        if keyword:
+            like = f"%{_escape_like(keyword)}%"
+            cond = or_(
+                PortalBroadcastRecord.title.like(like, escape="\\"),
+                PortalBroadcastRecord.sender_user_name.like(like, escape="\\"),
+                PortalBroadcastRecord.sender_real_name.like(like, escape="\\"),
+            )
+            counts = counts.where(cond)
+            rows_stmt = rows_stmt.where(cond)
+
+        total = int((await db.execute(counts)).scalar() or 0)
         if total == 0:
             return [], 0
         rows = (
             await db.execute(
-                select(PortalBroadcastRecord)
-                .order_by(desc(PortalBroadcastRecord.created_at), desc(PortalBroadcastRecord.id))
+                rows_stmt.order_by(
+                    desc(PortalBroadcastRecord.created_at), desc(PortalBroadcastRecord.id)
+                )
                 .offset(max(0, int(offset)))
                 .limit(max(1, int(limit)))
             )

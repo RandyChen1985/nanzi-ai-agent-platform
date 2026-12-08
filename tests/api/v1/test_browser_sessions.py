@@ -196,3 +196,50 @@ async def test_screenshot_endpoint_reuses_requested_snapshot_without_rereading_p
     assert response.path == str(screenshot_path)
     runtime.cached_snapshot.assert_called_once_with("session-1", "snapshot-1")
     runtime.snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancel_captcha_auto_solve_cancels_running_task():
+    """会话关闭时必须取消端点层的后台验证码解算任务，防止关闭后广播脏帧。"""
+    import asyncio
+    from app.api.v1.endpoints import browser as browser_endpoint
+
+    started = asyncio.Event()
+
+    async def sleeper():
+        started.set()
+        await asyncio.sleep(30)
+
+    task = asyncio.create_task(sleeper())
+    await started.wait()
+    browser_endpoint._captcha_auto_solve_tasks["session-cancel"] = task
+
+    browser_endpoint._cancel_captcha_auto_solve("session-cancel")
+    assert "session-cancel" not in browser_endpoint._captcha_auto_solve_tasks
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def test_browser_viewer_disconnect_guards_mouse_up_and_preserves_other_owners():
+    """WebSocket 断线清理必须补发 mouse.up() 兜底，且仅释放本人控制权、不重置验证码放弃标记。"""
+    source = Path("app/api/v1/endpoints/browser.py").read_text(encoding="utf-8")
+
+    assert "manual_mouse_pressed = False" in source
+    assert "await browser_runtime.release_manual_mouse(session_id)" in source
+    assert "only_if_owner=True" in source
+    assert "reset_captcha=False" in source
+    assert "_cancel_captcha_auto_solve(session.id)" in source
+
+
+def test_browser_viewer_skips_db_commit_on_mouse_move_and_down():
+    """mouse_down/mouse_move 高频拖拽事件必须在 db.commit() 前提前 continue，避免拖卡远端滑块。"""
+    source = Path("app/api/v1/endpoints/browser.py").read_text(encoding="utf-8")
+    manual_block = source.split(
+        'elif event in {"mouse_click", "mouse_down", "mouse_move", "mouse_up", "key", "text", "scroll"}:',
+        1,
+    )[1].split('elif event == "release_control":', 1)[0]
+
+    before_commit = manual_block.split("await db.commit()", 1)[0]
+    assert 'if event == "mouse_down":' in before_commit
+    assert 'if event == "mouse_move":' in before_commit
+    assert before_commit.count("continue") >= 2

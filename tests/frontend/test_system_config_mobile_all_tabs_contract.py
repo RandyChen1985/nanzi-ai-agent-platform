@@ -36,7 +36,7 @@ def _read(path: Path) -> str:
 def test_shell_adds_mobile_padding_and_hides_duplicate_heading():
     src = _read(SYS_CFG)
     assert "px-3 pt-2.5 sm:gap-6 sm:px-0 sm:pt-0" in src
-    assert 'class="hidden text-xl font-semibold text-gray-900 sm:block sm:text-2xl">系统配置与诊断</h1>' in src
+    assert 'class="hidden text-xl font-semibold text-gray-900 sm:block sm:text-2xl">系统配置与运维</h1>' in src
 
 
 def test_model_registry_uses_mobile_cards_and_bottom_sheets():

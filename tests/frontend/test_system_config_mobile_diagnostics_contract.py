@@ -46,7 +46,7 @@ def test_diagnostics_subnav_stacks_above_content_on_narrow_screens(page: str) ->
 def test_diagnostics_subnav_hides_its_chrome_on_narrow_screens(page: str) -> None:
     """窄屏只留页签：组标题与底部说明在手机上只是白占高度。
 
-    页签数量：普通用户两个（诊断 / 实例），管理员三个（多一个「站内信群发」）。
+    页签数量：普通用户两个（诊断 / 实例），管理员四个（多「站内信群发」「邮件群发」）。
     三者共用同一套「平分宽度、不折字」的样式，所以这里断言的是样式复用而不是写死数量。
     """
     assert 'class="hidden px-2 pb-1.5 pt-1 text-[10.5px] font-semibold tracking-wide text-gray-400 lg:block"' in page

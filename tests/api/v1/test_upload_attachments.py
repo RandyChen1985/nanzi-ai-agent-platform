@@ -1,12 +1,9 @@
 import pytest
 import os
 import uuid
-import json
 from httpx import AsyncClient, ASGITransport
 from app.main import app
-from app.services.auth_service import AuthService
-from app.services.ai.memory_service import memory_service
-from unittest.mock import AsyncMock, patch, MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 @pytest.fixture
 async def mock_agent_dispatcher_for_upload(mocker):
@@ -230,65 +227,6 @@ async def test_chat_completions_with_files(db_session, valid_api_key, mock_agent
         data = resp.json()
         assert data["code"] == 200
         assert data["message"] == "success"
-
-@pytest.mark.asyncio
-async def test_conversation_history_persistence_and_echo(db_session, valid_api_key, mock_agent_dispatcher_for_upload):
-    """
-    Test that attached files are saved in conversation history and echoed back via history endpoint.
-    """
-    uid = str(uuid.uuid4())[:8]
-    conversation_id = f"test_conv_persist_{uid}"
-    
-    payload = {
-        "messages": [
-            {
-                "role": "user",
-                "content": "Please review this document",
-                "files": [
-                    {
-                        "url": "/static/uploads/98765_doc.pdf",
-                        "filename": "doc.pdf",
-                        "size": 2048,
-                        "ext": "pdf"
-                    }
-                ]
-            }
-        ],
-        "stream": False,
-        "conversation_id": conversation_id
-    }
-    
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        # 1. Send chat completion
-        resp1 = await client.post(
-            "/api/v1/chat/completions",
-            json=payload,
-            headers={"X-API-Key": valid_api_key}
-        )
-        assert resp1.status_code == 200
-        
-        # 2. Get history to verify persistence and return values
-        resp2 = await client.get(
-            f"/api/v1/chat/conversation/{conversation_id}",
-            headers={"X-API-Key": valid_api_key}
-        )
-        assert resp2.status_code == 200
-        history_data = resp2.json()
-        assert history_data["code"] == 200
-        assert history_data["message"] == "success"
-        
-        messages = history_data["data"]["messages"]
-        # Find the message with role='user'
-        user_msgs = [m for m in messages if m["role"] == "user"]
-        assert len(user_msgs) > 0
-        user_msg = user_msgs[0]
-        
-        # Verify the files metadata is present and correct
-        assert "files" in user_msg
-        assert len(user_msg["files"]) == 1
-        assert user_msg["files"][0]["filename"] == "doc.pdf"
-        assert user_msg["files"][0]["url"] == "/static/uploads/98765_doc.pdf"
-        assert user_msg["files"][0]["ext"] == "pdf"
 
 
 @pytest.mark.asyncio

@@ -180,8 +180,9 @@ def test_chat_logs_locks_mobile_horizontal_width():
     # 对话 Tab 与轨迹 Tab 滚动容器均禁止横向撑宽（表格/代码块在各自局部容器内滚动）
     assert source.count("flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar min-h-0") == 2
     # AI 回复白底卡片兜底锁宽（overflow-x-clip 仅裁横向，不切图表纵向 tooltip），用户气泡长链接允许任意位置折行
-    assert "rounded-2xl rounded-tl-sm border border-gray-200/80 bg-white px-3.5 py-3 shadow-sm min-w-0 max-w-full overflow-x-clip" in source
-    assert "[overflow-wrap:anywhere] max-w-full shadow-sm" in source
+    assert "rounded-2xl rounded-tl-sm border border-gray-100 bg-white px-3.5 py-3 shadow-2xs min-w-0 max-w-full overflow-x-clip" in source
+    assert "chat-log-user-bubble" in source and "max-w-full shadow-sm" in source
+    assert "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" in source
     # 宿主样式锁死 min-width: 0 / max-width: 100% 及链接与行内代码折行
     assert "min-width: 0;" in host_css
     assert "max-width: 100%;" in host_css

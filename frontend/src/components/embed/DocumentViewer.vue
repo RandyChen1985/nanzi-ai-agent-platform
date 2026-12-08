@@ -16,6 +16,8 @@ const props = defineProps<{
   filename: string
   meta?: CanvasDocumentMeta
   theme: 'light' | 'dark'
+  /** 公开分享等未登录场景：401 时只在本组件内展示加载失败，不触发全局跳登录页 */
+  ignoreAuthRedirect?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -76,6 +78,7 @@ async function loadBlob() {
     const response = await axios.get(props.url, {
       responseType: 'blob',
       signal: controller.signal,
+      headers: props.ignoreAuthRedirect ? { 'X-Ignore-Auth-Redirect': '1' } : undefined,
     })
     // 必须包装成带文件名的 File：渲染器靠扩展名选择预览链路，
     // 裸 Blob 没有 name，会导致 renderer 选择失败。

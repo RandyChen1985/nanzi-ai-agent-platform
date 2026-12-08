@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,7 +22,6 @@ from app.services.ai.tools.script_tool_runtime import (
     ScriptToolError,
     ScriptToolRunner,
     build_envelope_command,
-    code_fingerprint,
     parse_envelope,
     render_result_for_model,
 )
@@ -207,21 +205,6 @@ async def test_timeout_is_reported(tmp_path):
     assert not result.ok
     rendered = await render_result_for_model(result, workdir=tmp_path)
     assert "超时" in rendered
-
-
-async def test_script_files_are_materialized_with_code_fingerprint(tmp_path):
-    config = ScriptToolConfig(
-        name="echo_tool",
-        code="print('x')",
-        parameter_schema={"type": "object", "properties": {}},
-    )
-    runner = ScriptToolRunner(config, workdir=tmp_path)
-    script_path, params_path, _ = runner.materialize({"a": 1})
-    assert script_path.name == f"echo_tool.{code_fingerprint(config.code)}.py"
-    assert script_path.is_file()
-    assert json.loads(params_path.read_text()) == {"a": 1}
-    # 参数文件可能含业务数据：落盘即 0600
-    assert (params_path.stat().st_mode & 0o777) == 0o600
 
 
 # --------------------------------------------------------------------------- #

@@ -5,6 +5,7 @@ import {
   type AgentExecutionHistory,
   type AIAgent,
   type ContextCompactionRecord,
+  type ChatUserSummary,
 } from '../api/agent'
 import {
   ChatBubbleLeftRightIcon,
@@ -13,13 +14,16 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   ChevronDownIcon,
+  ChevronUpIcon,
   MagnifyingGlassIcon,
   ClockIcon,
   ExclamationCircleIcon,
   SparklesIcon,
   ArrowDownTrayIcon,
   DocumentDuplicateIcon,
-  Bars3BottomLeftIcon,
+  DocumentIcon,
+  FolderIcon,
+  PrinterIcon,
   WrenchScrewdriverIcon,
   XMarkIcon,
   Squares2X2Icon,
@@ -38,12 +42,28 @@ import {
 } from '@/utils/chatSessionExport'
 import { copyToClipboard } from '@/utils/clipboard'
 import ContextCompactionTimeline from '@/components/chat/ContextCompactionTimeline.vue'
+import ChatLogStylePopover from '@/components/chat/ChatLogStylePopover.vue'
+// 日志页没有画布宿主：AI 回复里的 PDF / Office / 图片 / HTML 链接改由只读预览弹窗接管，
+// 否则渲染器 emit 后立刻 preventDefault，点文件毫无反应（用户反馈的「打不开文件」）。
+import LogFilePreviewModal from '@/components/chat/LogFilePreviewModal.vue'
+import {
+  resolveWorkspaceCanvasPreviewPayload,
+  useReadonlyFilePreview,
+} from '@/composables/useReadonlyFilePreview'
 import UserQuestionCard from '@/components/UserQuestionCard.vue'
 // AI 回复必须与聊天页走同一个渲染器，否则 ```chart / ```mermaid / <sql_plan> 会退化成
 // 裸代码块（日志里只剩一坨 JSON）。只读模式：不接引用面板、产物下载按钮与画布。
 import MessageRenderer from '@/components/MessageRenderer.vue'
 // 该渲染器的排版样式一直由宿主提供，抽成一份共用，避免日志页再手抄一遍。
 import '@/styles/messageMarkdownHost.css'
+// 聊天日志专属的阅读与打印排版主题（严格作用域在 .chat-log-reading-area，不影响 AI 聊天页）
+import '@/styles/chatLogReadingThemes.css'
+import {
+  getChatLogReadingStyle,
+  readChatLogReadingPrefs,
+  saveChatLogReadingPrefs,
+  type ChatLogReadingPrefs,
+} from '@/utils/chatLogReadingStyle'
 import {
   applyUserQuestionReceipts,
   parseUserQuestionReceipt,
@@ -61,12 +81,21 @@ import { imageUsageChips, imageUsageFromStep } from '@/utils/traceUsage'
 import {
   compactSingleLine,
   countTurnToolSteps,
+  formatChatLogUserName,
   formatDurationMs,
   getChatLogStatusMeta,
   getTraceEventMeta,
+  parseAttachmentHints,
   parseChatLogQuery,
   summarizeTraceStep,
+  type ParsedAttachmentHint,
 } from '@/utils/chatLogPresentation'
+import {
+  resolveDocumentViewerMime,
+  resolveFsPreviewUrl,
+} from '@/utils/workspaceFilePreview'
+import { buildWorkspaceDownloadUrl } from '@/utils/workspaceDownloadUrl'
+import { resolveGeneratedPreviewPlan } from '@/utils/generatedFilePreviewPlan'
 
 const { showToast } = useToast()
 const { hasPermission } = useUser()
@@ -96,7 +125,46 @@ const compactionsApi = computed(() =>
   isAdmin.value ? agentApi.getAdminContextCompactions : agentApi.getContextCompactions,
 )
 
-const viewMode = ref<'conversation' | 'turn'>('conversation')
+/**
+ * 左侧列表的三种视图：
+ * - `conversation`：按会话分组（默认）
+ * - `turn`：按调用（每轮一行）
+ * - `user`：按用户聚合。回答「谁在用、用了多少、谁在报错」，是先列用户、
+ *   点进去再用 `activeUser` 过滤出这个人会话的两级结构。
+ *
+ * `user` 视图只有 admin 有：普通用户的日志本来就只有自己，按人分组没有信息量。
+ */
+const viewMode = ref<'conversation' | 'turn' | 'user'>('conversation')
+/** 「按用户」视图的用户聚合行（会话数 / 轮次数 / 异常数 / 最近活跃） */
+const userSummaries = ref<ChatUserSummary[]>([])
+/**
+ * 已进入的某个用户（存整行聚合快照，而不是只存用户名）：面包屑要显示
+ * 「N 会话 · N 轮 · N 异常」，若只存用户名就得依赖上一页的列表数据，
+ * 而进入用户后列表会被会话数据替换，统计会整行消失。
+ */
+const activeUser = ref<ChatUserSummary | null>(null)
+/** 用户列表排序：recent（最近活跃）| sessions | errors | name */
+const userSort = ref<'recent' | 'sessions' | 'errors' | 'name'>('recent')
+/**
+ * 「按用户」第一层的搜索词（后端只匹配用户名 / 真实姓名）。
+ *
+ * 下钻到某个用户后，同一个关键词在后端变成「搜消息正文」——不暂存并清空的话，
+ * 「搜真实姓名找到人 → 点进去」会拿这个姓名去搜正文，直接得到空列表，
+ * 面包屑却还写着这个人有 N 个会话。
+ */
+const userListKeyword = ref('')
+
+const isUserListView = computed(() => viewMode.value === 'user' && !activeUser.value)
+const isUserSessionView = computed(() => viewMode.value === 'user' && !!activeUser.value)
+
+/** 用户展示名：`用户名 · 真实姓名`（真实姓名缺失时只显示用户名）。 */
+const userLabel = (user: { username?: string | null; real_name?: string | null } | null) =>
+  formatChatLogUserName(user?.username, user?.real_name)
+
+/** 会话行 / 轮次行的归属人展示名。 */
+const logUserLabel = (log: { username?: string | null; user_real_name?: string | null } | null) =>
+  formatChatLogUserName(log?.username, log?.user_real_name)
+
 const logs = ref<AgentExecutionHistory[]>([])
 const agents = ref<AIAgent[]>([])
 const total = ref(0)
@@ -150,6 +218,356 @@ const contextError = ref(false)
 const contextLoadedFor = ref('')
 let contextRequestVersion = 0
 const exporting = ref(false)
+
+// 桌面端排版样式偏好（持久化到 localStorage；移动端不展示该入口，不影响 AI 聊天页）
+const readingPrefs = ref<ChatLogReadingPrefs>(readChatLogReadingPrefs())
+const currentReadingStyle = computed(() => getChatLogReadingStyle(readingPrefs.value.styleId))
+watch(readingPrefs, (next) => saveChatLogReadingPrefs(next), { deep: true })
+
+// 右上角「导出 ▾」下拉菜单（导出 Markdown / 按当前排版打印；按触发源单点挂载，避免展开态与折叠态双份 DOM）
+const exportMenuPlacement = ref<'full' | 'compact' | null>(null)
+const exportMenuOpen = computed(() => exportMenuPlacement.value !== null)
+const exportMenuRef = ref<HTMLElement | null>(null)
+const exportMenuCompactRef = ref<HTMLElement | null>(null)
+
+const closeExportMenu = () => {
+  exportMenuPlacement.value = null
+}
+
+const toggleExportMenu = (placement: 'full' | 'compact') => {
+  exportMenuPlacement.value = exportMenuPlacement.value === placement ? null : placement
+}
+
+const handleExportMenuOutsidePointerDown = (event: PointerEvent) => {
+  if (!exportMenuOpen.value) return
+  const target = event.target as Node
+  const insideFull = exportMenuRef.value?.contains(target) ?? false
+  const insideCompact = exportMenuCompactRef.value?.contains(target) ?? false
+  if (!insideFull && !insideCompact) {
+    closeExportMenu()
+  }
+}
+
+const handleExportMenuKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && exportMenuOpen.value) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    closeExportMenu()
+  }
+}
+
+// 桌面端详情头部可折叠（方案 A 38px 单行紧凑条 + 方案 C 滚动自动收起 + localStorage 记住手动折叠状态）
+const DETAIL_HEADER_COLLAPSED_STORAGE_KEY = 'nanzi_chat_logs_detail_header_collapsed'
+const DETAIL_HEADER_AUTO_COLLAPSE_TOP = 96
+const DETAIL_HEADER_AUTO_EXPAND_TOP = 12
+const DETAIL_HEADER_MIN_SCROLL_SLACK = 140
+const DETAIL_HEADER_SCROLL_COOLDOWN_MS = 260
+
+const readSavedDetailHeaderCollapsed = () => {
+  if (typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(DETAIL_HEADER_COLLAPSED_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const persistDetailHeaderCollapsed = (collapsed: boolean) => {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(DETAIL_HEADER_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0')
+  } catch {
+    // 忽略配额或隐私模式异常
+  }
+}
+
+const isDetailHeaderPinnedCollapsed = ref<boolean>(readSavedDetailHeaderCollapsed())
+const isDetailHeaderAutoCollapsed = ref(false)
+const isDetailHeaderCollapsed = computed(
+  () => isDetailHeaderPinnedCollapsed.value || isDetailHeaderAutoCollapsed.value,
+)
+const conversationScrollRef = ref<HTMLElement | null>(null)
+const traceScrollRef = ref<HTMLElement | null>(null)
+let detailHeaderScrollLockUntil = 0
+let detailHeaderAutoThreshold = DETAIL_HEADER_AUTO_COLLAPSE_TOP
+
+const getActiveDetailScrollEl = () => {
+  if (activeDetailTab.value === 'conversation') return conversationScrollRef.value
+  if (activeDetailTab.value === 'trace') return traceScrollRef.value
+  return null
+}
+
+const lockDetailHeaderScrollBriefly = () => {
+  detailHeaderScrollLockUntil =
+    (typeof performance !== 'undefined' ? performance.now() : Date.now()) +
+    DETAIL_HEADER_SCROLL_COOLDOWN_MS
+}
+
+const collapseDetailHeaderPinned = () => {
+  closeExportMenu()
+  isDetailHeaderPinnedCollapsed.value = true
+  isDetailHeaderAutoCollapsed.value = false
+  persistDetailHeaderCollapsed(true)
+  lockDetailHeaderScrollBriefly()
+}
+
+const expandDetailHeader = () => {
+  closeExportMenu()
+  isDetailHeaderPinnedCollapsed.value = false
+  isDetailHeaderAutoCollapsed.value = false
+  persistDetailHeaderCollapsed(false)
+  lockDetailHeaderScrollBriefly()
+  // 如果是在阅读中途手动展开，把再次自动收起的门槛抬高到当前滚动位置 + 120px，
+  // 避免刚展开看元信息/Trace 时轻微滚动就又被自动收回去；滚回顶部后自动恢复默认门槛。
+  const currentTop = getActiveDetailScrollEl()?.scrollTop ?? 0
+  detailHeaderAutoThreshold =
+    currentTop > DETAIL_HEADER_AUTO_EXPAND_TOP
+      ? currentTop + 120
+      : DETAIL_HEADER_AUTO_COLLAPSE_TOP
+}
+
+const handleDetailBodyScroll = (event: Event) => {
+  // 仅桌面端启用折叠联动；用户已手动固定折叠时无需滚动干预
+  if (typeof window !== 'undefined' && window.innerWidth < 768) return
+  if (isDetailHeaderPinnedCollapsed.value) return
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  if (now < detailHeaderScrollLockUntil) return
+
+  const el = event.target as HTMLElement | null
+  if (!el) return
+  const scrollTop = el.scrollTop
+
+  if (scrollTop <= DETAIL_HEADER_AUTO_EXPAND_TOP) {
+    detailHeaderAutoThreshold = DETAIL_HEADER_AUTO_COLLAPSE_TOP
+    if (isDetailHeaderAutoCollapsed.value) {
+      closeExportMenu()
+      isDetailHeaderAutoCollapsed.value = false
+      lockDetailHeaderScrollBriefly()
+    }
+    return
+  }
+
+  // 内容可滚余量不足时不触发自动收起，防止高度缩减后把 scrollTop 压回顶部引发来回抖动
+  const scrollSlack = el.scrollHeight - el.clientHeight
+  if (
+    !isDetailHeaderAutoCollapsed.value &&
+    scrollSlack > DETAIL_HEADER_MIN_SCROLL_SLACK &&
+    scrollTop >= detailHeaderAutoThreshold
+  ) {
+    closeExportMenu()
+    isDetailHeaderAutoCollapsed.value = true
+    lockDetailHeaderScrollBriefly()
+  }
+}
+
+// 桌面端左侧列表可拖拽调宽（持久化到 localStorage；移动端不启用）
+const LIST_WIDTH_STORAGE_KEY = 'nanzi_chat_logs_list_width'
+const DEFAULT_LIST_WIDTH = 336
+const MIN_LIST_WIDTH = 240
+const MAX_LIST_WIDTH = 560
+
+const readSavedListWidth = () => {
+  if (typeof localStorage === 'undefined') return DEFAULT_LIST_WIDTH
+  try {
+    const num = Number(localStorage.getItem(LIST_WIDTH_STORAGE_KEY))
+    if (Number.isFinite(num) && num >= MIN_LIST_WIDTH && num <= MAX_LIST_WIDTH) {
+      return Math.round(num)
+    }
+  } catch {
+    // 忽略隐私模式读取失败
+  }
+  return DEFAULT_LIST_WIDTH
+}
+
+const splitContainerRef = ref<HTMLElement | null>(null)
+const listWidth = ref<number>(readSavedListWidth())
+const isResizingList = ref(false)
+/** 拖拽变窄后自动切换紧凑顶部/底部分页，避免按钮文字与页码折行或被截断 */
+const isCompactListHeader = computed(() => listWidth.value < 292)
+const isCompactListFooter = computed(() => listWidth.value < 312)
+let resizeStartX = 0
+let resizeStartWidth = DEFAULT_LIST_WIDTH
+
+const clampListWidth = (candidate: number) => {
+  const containerWidth = splitContainerRef.value?.clientWidth || 0
+  const dynamicMax = containerWidth > 0 ? Math.min(MAX_LIST_WIDTH, Math.floor(containerWidth * 0.52)) : MAX_LIST_WIDTH
+  const upper = Math.max(MIN_LIST_WIDTH, dynamicMax)
+  return Math.max(MIN_LIST_WIDTH, Math.min(upper, Math.round(candidate)))
+}
+
+const persistListWidth = (width: number) => {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(LIST_WIDTH_STORAGE_KEY, String(width))
+  } catch {
+    // 忽略配额或隐私模式异常
+  }
+}
+
+const handleResizePointerMove = (event: PointerEvent) => {
+  if (!isResizingList.value) return
+  listWidth.value = clampListWidth(resizeStartWidth + (event.clientX - resizeStartX))
+}
+
+const stopListResize = () => {
+  if (!isResizingList.value) return
+  isResizingList.value = false
+  window.removeEventListener('pointermove', handleResizePointerMove)
+  window.removeEventListener('pointerup', stopListResize)
+  window.removeEventListener('pointercancel', stopListResize)
+  if (typeof document !== 'undefined') {
+    document.body.style.userSelect = ''
+    document.body.style.cursor = ''
+  }
+  persistListWidth(listWidth.value)
+}
+
+const startListResize = (event: PointerEvent) => {
+  if (event.button !== 0) return
+  event.preventDefault()
+  isResizingList.value = true
+  resizeStartX = event.clientX
+  resizeStartWidth = listWidth.value
+  if (typeof document !== 'undefined') {
+    document.body.style.userSelect = 'none'
+    document.body.style.cursor = 'col-resize'
+  }
+  window.addEventListener('pointermove', handleResizePointerMove)
+  window.addEventListener('pointerup', stopListResize)
+  window.addEventListener('pointercancel', stopListResize)
+}
+
+const resetListWidth = () => {
+  listWidth.value = clampListWidth(DEFAULT_LIST_WIDTH)
+  persistListWidth(listWidth.value)
+}
+
+const handleListSplitterKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault()
+    const delta = event.key === 'ArrowRight' ? 16 : -16
+    listWidth.value = clampListWidth(listWidth.value + delta)
+    persistListWidth(listWidth.value)
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    resetListWidth()
+  }
+}
+
+const syncListWidthOnViewportResize = () => {
+  // 仅在桌面端视口校准宽度，避免浏览器临时缩窄到移动端尺寸时把用户调好的桌面宽度压回最小值
+  if (typeof window !== 'undefined' && window.innerWidth < 768) return
+  listWidth.value = clampListWidth(listWidth.value)
+}
+
+let cleanupPrintClass: (() => void) | null = null
+
+/** 按当前选中的排版样式调用浏览器打印机（或另存为 PDF）。 */
+const printSession = async () => {
+  closeExportMenu()
+  if (!canExportLogs.value) {
+    showToast('无导出权限', 'warning')
+    return
+  }
+  if (!selectedLog.value) return
+  if (turnsLoading.value) {
+    showToast('对话记录仍在加载中，请稍候再打印', 'info')
+    return
+  }
+  if (activeDetailTab.value !== 'conversation') {
+    activeDetailTab.value = 'conversation'
+  }
+  await nextTick()
+  if (typeof document === 'undefined' || typeof window === 'undefined') return
+
+  cleanupPrintClass?.()
+  document.body.classList.add('chat-logs-printing')
+  let raf1 = 0
+  let raf2 = 0
+  let canceled = false
+  const finish = () => {
+    canceled = true
+    if (raf1) cancelAnimationFrame(raf1)
+    if (raf2) cancelAnimationFrame(raf2)
+    raf1 = 0
+    raf2 = 0
+    document.body.classList.remove('chat-logs-printing')
+    window.removeEventListener('afterprint', finish)
+    cleanupPrintClass = null
+  }
+  cleanupPrintClass = finish
+  window.addEventListener('afterprint', finish, { once: true })
+
+  // 等两帧让切 Tab 与打印样式布局稳定后再弹系统打印对话框；卸载时会通过 finish 取消 rAF
+  raf1 = requestAnimationFrame(() => {
+    if (canceled) return
+    raf2 = requestAnimationFrame(() => {
+      if (canceled) return
+      try {
+        window.print()
+      } catch {
+        finish()
+      }
+    })
+  })
+}
+
+// 只读文件预览：画布事件与产物链接两条入口收敛在 composable 里，页面额外补齐本地工作区路径转换与附件入口
+const {
+  filePreview: logFilePreview,
+  openFilePreview,
+  closeFilePreview: closeLogFilePreview,
+  handleCanvasPreview: handleBaseCanvasPreview,
+  handleGeneratedFilePreview,
+} = useReadonlyFilePreview()
+
+const handleCanvasPreview = (payload: Parameters<typeof handleBaseCanvasPreview>[0]) => {
+  // 日志页已登录：AI 回复里的 `[打开]` 按钮（canvas://file?path=...）与裸服务器路径
+  // 统一解析为鉴权预览 + 下载地址；其它链接（产物 / 静态 / 外链）走通用分支。
+  const convId = activeTurn.value?.conversation_id || selectedLog.value?.conversation_id || undefined
+  const workspacePayload = resolveWorkspaceCanvasPreviewPayload(payload, convId)
+  if (workspacePayload) {
+    openFilePreview(workspacePayload)
+    return
+  }
+  handleBaseCanvasPreview(payload)
+}
+
+/**
+ * 每轮的用户附件卡片数据（从提问文本解析，历史行没有结构化的 files 字段）。
+ *
+ * 放在 computed 里按轮缓存：模板里列表气泡与详情气泡都会用到，逐次调用正则
+ * 在长会话（100 轮）里会明显拖慢滚动。
+ */
+const attachmentsByTurn = computed(() => {
+  const map: Record<string, ParsedAttachmentHint[]> = {}
+  for (const turn of conversationTurns.value) {
+    const list = parseAttachmentHints(turn.query)
+    if (list.length) map[String(turn.id)] = list
+  }
+  return map
+})
+
+/** 点附件卡片：走鉴权预览接口，类型按扩展名判定（与工作区/画布同一套规则）。 */
+const openAttachmentPreview = (attachment: ParsedAttachmentHint, conversationId?: string | null) => {
+  if (attachment.kind === 'dir' || !attachment.path) {
+    showToast('该附件没有可预览的文件路径', 'info')
+    return
+  }
+  const previewUrl = resolveFsPreviewUrl(attachment.path, conversationId || undefined)
+  const plan = resolveGeneratedPreviewPlan(attachment.filename)
+  openFilePreview({
+    type: plan.canvasType || '',
+    title: attachment.filename,
+    content: previewUrl,
+    // 预览接口按扩展名白名单放行，下载必须走 fs/download（zip 等在那里才不会被 400）
+    downloadUrl: buildWorkspaceDownloadUrl(attachment.path, conversationId || undefined),
+    documentMeta: {
+      filename: attachment.filename,
+      mime: resolveDocumentViewerMime(attachment.filename),
+    },
+  })
+}
 
 // 多轮对话状态
 /** 日志轮次：附带从 process_timeline 快照重建的提问卡，用于只读回放 AI 的主动提问。 */
@@ -332,17 +750,52 @@ const fetchAgents = async () => {
 
 let logsRequestVersion = 0
 
+/** 用户视图下的一次聚合请求：只取一页用户统计，不加载任何会话正文。 */
+const fetchUserSummaries = async (requestVersion: number) => {
+  const res = await agentApi.getAdminChatUserSummary({
+    page: page.value,
+    page_size: pageSize.value,
+    keyword: filters.value.keyword || undefined,
+    status: filters.value.status || undefined,
+    agent_id: filters.value.agent_id || undefined,
+    start_date: filters.value.start_date || undefined,
+    end_date: filters.value.end_date || undefined,
+    sort: userSort.value,
+  })
+  if (requestVersion !== logsRequestVersion) return
+  userSummaries.value = res.data.data.items || []
+  total.value = res.data.data.total
+  // 用户视图没有「当前会话」：右侧详情回到空态，避免停在上一屏的会话上。
+  logs.value = []
+  selectedId.value = null
+  mobileDetailOpen.value = false
+}
+
 const fetchLogs = async () => {
   // 与 loadContextCompactions / loadConversationTurns 保持同一套竞态保护：
   // 连续切换筛选或翻页时，先发的请求可能后到，不加版本号就会用旧结果覆盖新列表。
   const requestVersion = ++logsRequestVersion
   loading.value = true
   try {
+    if (isUserListView.value) {
+      await fetchUserSummaries(requestVersion)
+      return
+    }
+    userSummaries.value = []
+
     const params: Record<string, any> = {
       page: page.value,
       page_size: pageSize.value,
-      group_by_conversation: viewMode.value === 'conversation',
+      // 「按用户」进入某个用户后看到的仍是会话列表，必须按会话分组，
+      // 否则同一个对话会被拆成一行一轮。
+      group_by_conversation: viewMode.value !== 'turn',
       ...filters.value,
+    }
+    // 进入某个用户后以该用户为准：高级筛选里可能还留着上一个用户的用户名。
+    // 用聚合键 user_key 而不是用户名：用户名等值过滤会漏掉 username 为空串、
+    // 只有 user_id 的历史行——那些行在用户卡上已经算进了这个人的会话数。
+    if (activeUser.value?.user_key) {
+      params.user_key = activeUser.value.user_key
     }
     Object.keys(params).forEach((key) => {
       if (params[key] === '') delete params[key]
@@ -365,18 +818,63 @@ const fetchLogs = async () => {
   } catch (e) {
     if (requestVersion !== logsRequestVersion) return
     console.error('Failed to fetch logs', e)
-    showToast('获取聊天日志失败', 'error')
+    showToast(isUserListView.value ? '获取用户统计失败' : '获取聊天日志失败', 'error')
   } finally {
     if (requestVersion === logsRequestVersion) loading.value = false
   }
 }
 
-const changeViewMode = (mode: 'conversation' | 'turn') => {
-  if (viewMode.value === mode) return
+const changeViewMode = (mode: 'conversation' | 'turn' | 'user') => {
+  if (viewMode.value === mode) {
+    // 已在「按用户」第二层时再点一次「按用户」= 回到用户列表，省得去找面包屑
+    if (mode === 'user' && activeUser.value) backToUserList()
+    return
+  }
   viewMode.value = mode
+  // 切换视图一律退回第一层：从「按用户 → 某个人」切走再切回来，不该停在上次那个人。
+  activeUser.value = null
+  // 用户视图的筛选口径里没有 username（它是等值匹配登录名的会话级条件），
+  // 残留下来只会让「高级筛选」按钮亮着但结果不变。
+  if (mode === 'user') filters.value.username = ''
+  userListKeyword.value = ''
+  userSummaries.value = []
   page.value = 1
   selectedId.value = null
   mobileDetailOpen.value = false
+  fetchLogs()
+}
+
+/** 进入某个用户的会话列表（「按用户」视图的第二层）。 */
+const selectUser = (user: ChatUserSummary) => {
+  // user_key 是后端聚合键，两种来源都能定位到人；连它都没有说明这行归属全空，
+  // 展开只会拿到所有人的会话，宁可明确提示也不要把无关会话挂在某个人名下。
+  if (!user.user_key) {
+    showToast('该用户的日志缺少归属信息，无法展开会话', 'warning')
+    return
+  }
+  activeUser.value = user
+  // 第一层关键词是「找人」，下钻后后端按正文搜；不换手就会把姓名当正文搜成空列表
+  userListKeyword.value = filters.value.keyword
+  filters.value.keyword = ''
+  page.value = 1
+  selectedId.value = null
+  mobileDetailOpen.value = false
+  fetchLogs()
+}
+
+const backToUserList = () => {
+  if (!activeUser.value) return
+  activeUser.value = null
+  filters.value.keyword = userListKeyword.value
+  page.value = 1
+  selectedId.value = null
+  mobileDetailOpen.value = false
+  fetchLogs()
+}
+
+const applyUserSort = () => {
+  // v-model 已把 userSort 改成新值，这里只负责回到第一页并重拉
+  page.value = 1
   fetchLogs()
 }
 
@@ -401,6 +899,7 @@ const resetFilters = () => {
     start_date: '',
     end_date: '',
   }
+  userListKeyword.value = ''
   page.value = 1
   selectedId.value = null
   mobileDetailOpen.value = false
@@ -711,6 +1210,7 @@ const fetchAllTurnsForExport = async (log: AgentExecutionHistory) => {
   do {
     const res = await historyApi.value({
       conversation_id: conversationId,
+      user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined,
       page: batchPage,
       page_size: batchPageSize,
     })
@@ -757,7 +1257,7 @@ const exportSession = async (log: AgentExecutionHistory) => {
     const agentLabel = getAgentName(log.agent_id)
     const markdown = buildChatSessionMarkdown(turns, tracesByTraceId, {
       agentLabel,
-      username: log.username,
+      username: logUserLabel(log),
       conversationId: log.conversation_id,
       exportedAt: new Date(),
     })
@@ -822,6 +1322,7 @@ const loadConversationTurns = async (log: AgentExecutionHistory | null) => {
   try {
     const res = await historyApi.value({
       conversation_id: log.conversation_id.trim(),
+      user_key: isUserSessionView.value ? activeUser.value?.user_key || undefined : undefined,
       page: 1,
       page_size: 100,
     })
@@ -1097,6 +1598,12 @@ watch(selectedLog, (log) => {
   replyViewMode.value = 'render'
   expandedAutoRuleTurns.value = {}
   expandedTraceSteps.value = {}
+  isDetailHeaderAutoCollapsed.value = false
+  detailHeaderAutoThreshold = DETAIL_HEADER_AUTO_COLLAPSE_TOP
+  lockDetailHeaderScrollBriefly()
+  if (conversationScrollRef.value) conversationScrollRef.value.scrollTop = 0
+  if (traceScrollRef.value) traceScrollRef.value.scrollTop = 0
+  closeExportMenu()
   closeRoundPicker()
   void loadConversationTurns(log)
   contextCompactions.value = []
@@ -1108,8 +1615,24 @@ watch(selectedLog, (log) => {
 })
 
 watch(activeDetailTab, (tab) => {
+  // 切换 Tab 时根据目标滚动容器位置校准自动收起态，避免从长对话切到顶部的轨迹/上下文 Tab 时仍挂着自动折叠
+  if (!isDetailHeaderPinnedCollapsed.value) {
+    void nextTick(() => {
+      const top = getActiveDetailScrollEl()?.scrollTop ?? 0
+      if (top <= DETAIL_HEADER_AUTO_EXPAND_TOP) {
+        isDetailHeaderAutoCollapsed.value = false
+        detailHeaderAutoThreshold = DETAIL_HEADER_AUTO_COLLAPSE_TOP
+      }
+    })
+  }
   if (tab === 'context') {
     void loadContextCompactions(selectedLog.value?.conversation_id || undefined)
+  }
+})
+
+watch(isDetailHeaderCollapsed, () => {
+  if (roundPickerOpen.value) {
+    void nextTick(syncRoundPickerPosition)
   }
 })
 
@@ -1121,22 +1644,32 @@ onMounted(() => {
   fetchAgents()
   fetchLogs()
   window.addEventListener('keydown', handleRoundPickerKeydown)
+  window.addEventListener('keydown', handleExportMenuKeydown, true)
+  document.addEventListener('pointerdown', handleExportMenuOutsidePointerDown, true)
   window.addEventListener('resize', closeRoundPicker)
+  window.addEventListener('resize', closeExportMenu)
+  window.addEventListener('resize', syncListWidthOnViewportResize)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleRoundPickerKeydown)
+  window.removeEventListener('keydown', handleExportMenuKeydown, true)
+  document.removeEventListener('pointerdown', handleExportMenuOutsidePointerDown, true)
   window.removeEventListener('resize', closeRoundPicker)
+  window.removeEventListener('resize', closeExportMenu)
+  window.removeEventListener('resize', syncListWidthOnViewportResize)
+  stopListResize()
+  cleanupPrintClass?.()
 })
 </script>
 
 <template>
   <!-- 高度用 h-full 而不是 calc(100vh-7.5rem)：<main> 自身没有内边距，硬编码 7.5rem
        会少算 Dashboard 头部的高度，整块内容因此贴不到底、下方露出一条空白。 -->
-  <div class="flex flex-col h-full md:min-h-[560px] max-w-[1640px] mx-auto gap-2 md:gap-2.5">
+  <div class="chat-logs-root flex flex-col h-full md:min-h-[560px] max-w-[1640px] mx-auto gap-2 md:gap-2.5">
     <!-- 单行融合工具条：桌面端合并双层页面头 + 搜索卡；移动端精简为 2 行，进入详情页后隐藏 -->
     <section
-      class="shrink-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs overflow-hidden"
+      class="chat-log-no-print relative z-30 shrink-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs"
       :class="mobileDetailOpen ? 'hidden md:block' : 'block'"
     >
       <div class="px-2.5 py-2 md:px-3 flex flex-wrap items-center gap-2 md:gap-2.5">
@@ -1146,7 +1679,8 @@ onBeforeUnmount(() => {
           </div>
           <h1 class="text-sm font-bold text-slate-900 tracking-tight">聊天日志</h1>
           <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[11px] font-semibold font-mono tabular-nums">
-            {{ total }} {{ viewMode === 'conversation' ? '会话' : '条' }}
+            <template v-if="isUserListView">{{ total }} 用户</template>
+            <template v-else>{{ total }} {{ viewMode === 'conversation' || isUserSessionView ? '会话' : '条' }}</template>
           </span>
         </div>
 
@@ -1157,7 +1691,9 @@ onBeforeUnmount(() => {
             v-model="filters.keyword"
             type="text"
             data-search-no-clear
-            placeholder="搜索问题、回复或智能体名称，回车查询…"
+            :placeholder="isUserListView
+              ? '搜索用户名或真实姓名，回车查询…'
+              : '搜索问题、回复或智能体名称，回车查询…'"
             class="w-full h-8 pl-8 pr-7 text-xs border border-gray-200 rounded-lg bg-slate-50/80 text-slate-800 placeholder:text-slate-400 focus:bg-white focus:ring-2 focus:ring-primary/15 focus:border-primary outline-none transition-all"
             @keyup.enter="applyFilters"
           />
@@ -1194,17 +1730,19 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0 order-2 md:order-3 md:ml-auto">
+          <!-- 桌面端专属：排版样式选择弹层（移动端空间有限不展示） -->
+          <ChatLogStylePopover v-model="readingPrefs" />
           <button
             type="button"
             class="relative h-8 w-8 md:w-auto md:px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg border transition-colors"
             :class="showFilters || hasAdvancedFilters
               ? 'border-primary/30 bg-primary/5 text-primary font-semibold'
               : 'border-gray-200 bg-white text-slate-600 hover:bg-slate-50'"
-            title="高级筛选"
+            title="筛选"
             @click="showFilters = !showFilters"
           >
             <FunnelIcon class="w-3.5 h-3.5" />
-            <span class="hidden md:inline">高级筛选</span>
+            <span class="hidden md:inline">筛选</span>
             <span
               v-if="hasAdvancedFilters"
               class="w-1.5 h-1.5 rounded-full bg-primary absolute top-1.5 right-1.5 md:static"
@@ -1222,7 +1760,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 折叠式高级筛选面板 -->
-      <div v-show="showFilters" class="px-2.5 md:px-3 pb-3 pt-2.5 border-t border-gray-100 bg-slate-50/40">
+      <div v-show="showFilters" class="px-2.5 md:px-3 pb-3 pt-2.5 border-t border-gray-100 bg-slate-50/40 rounded-b-xl">
         <div class="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 items-end">
           <div class="space-y-1" :class="isAdmin ? 'col-span-2 lg:col-span-1' : ''">
             <label class="text-[11px] font-semibold text-slate-500">智能体</label>
@@ -1234,7 +1772,8 @@ onBeforeUnmount(() => {
               <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name }}</option>
             </select>
           </div>
-          <div v-if="isAdmin" class="space-y-1">
+          <!-- 「按用户」视图不接收 username（找人在顶部关键词里搜），字段隐藏，避免填了不生效 -->
+          <div v-if="isAdmin && viewMode !== 'user'" class="space-y-1">
             <label class="text-[11px] font-semibold text-slate-500">用户</label>
             <input
               v-model="filters.username"
@@ -1296,42 +1835,188 @@ onBeforeUnmount(() => {
     </section>
 
     <!-- 主分栏容器：移动端（< md）采用 Master-Detail 双态切屏，桌面端（md 及以上）保持左右双栏 -->
-    <div class="flex-1 min-h-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs overflow-hidden flex flex-col md:flex-row">
-      <!-- 左侧会话列表（支持桌面端折叠给宽表格/长回复留全宽；移动端在详情态隐藏） -->
+    <div
+      ref="splitContainerRef"
+      class="chat-logs-split flex-1 min-h-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs overflow-hidden flex flex-col md:flex-row"
+    >
+      <!-- 左侧会话列表（支持桌面端折叠与拖拽调宽给宽表格/长回复留全宽；移动端在详情态隐藏） -->
       <aside
         v-show="!isListCollapsed"
-        class="flex-1 md:flex-none md:w-[336px] md:max-w-[38%] shrink-0 md:border-r border-gray-200/80 bg-slate-50/50 flex-col min-h-0"
+        class="chat-logs-aside chat-log-no-print flex-1 md:flex-none shrink-0 bg-slate-50/50 flex-col min-h-0"
         :class="mobileDetailOpen ? 'hidden md:flex' : 'flex'"
+        :style="{ '--chat-logs-list-width': `${listWidth}px` }"
       >
-        <div class="px-3 py-2 border-b border-gray-100 flex items-center justify-between shrink-0 gap-2 bg-white">
-          <div class="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/60 text-[11px] font-medium">
+        <div
+          class="py-2 border-b border-gray-100 flex items-center justify-between shrink-0 gap-1.5 bg-white"
+          :class="isCompactListHeader ? 'px-2' : 'px-3'"
+        >
+          <div class="inline-flex shrink-0 p-0.5 rounded-lg bg-slate-100 border border-slate-200/60 text-[11px] font-medium">
             <button
               type="button"
-              class="px-2.5 py-0.5 rounded-md transition-all"
-              :class="viewMode === 'conversation'
-                ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                : 'text-slate-500 hover:text-slate-800'"
+              class="py-0.5 rounded-md whitespace-nowrap transition-all"
+              :class="[
+                isCompactListHeader ? 'px-2' : 'px-2.5',
+                viewMode === 'conversation'
+                  ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                  : 'text-slate-500 hover:text-slate-800',
+              ]"
               @click="changeViewMode('conversation')"
             >
               按会话
             </button>
             <button
               type="button"
-              class="px-2.5 py-0.5 rounded-md transition-all"
-              :class="viewMode === 'turn'
-                ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                : 'text-slate-500 hover:text-slate-800'"
+              class="py-0.5 rounded-md whitespace-nowrap transition-all"
+              :class="[
+                isCompactListHeader ? 'px-2' : 'px-2.5',
+                viewMode === 'turn'
+                  ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                  : 'text-slate-500 hover:text-slate-800',
+              ]"
               @click="changeViewMode('turn')"
             >
               按调用
             </button>
+            <!-- 「按用户」只给审计视图：普通用户的日志本就只有自己，按人分组没有信息量 -->
+            <button
+              v-if="isAdmin"
+              type="button"
+              class="py-0.5 rounded-md whitespace-nowrap transition-all"
+              :class="[
+                isCompactListHeader ? 'px-2' : 'px-2.5',
+                viewMode === 'user'
+                  ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                  : 'text-slate-500 hover:text-slate-800',
+              ]"
+              title="按用户聚合：谁在用、用了多少、谁在报错"
+              @click="changeViewMode('user')"
+            >
+              按用户
+            </button>
           </div>
-          <span class="font-mono text-[11px] text-slate-400 tabular-nums">
-            共 {{ total }} {{ viewMode === 'conversation' ? '个会话' : '条' }}
+          <span
+            class="font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0"
+            :title="isUserListView
+              ? `共 ${total} 个用户`
+              : (isUserSessionView || viewMode === 'conversation' ? `共 ${total} 个会话` : `共 ${total} 条`)"
+          >
+            <template v-if="isCompactListHeader">{{ total }}</template>
+            <template v-else-if="isUserListView">共 {{ total }} 个用户</template>
+            <template v-else-if="isUserSessionView">共 {{ total }} 个会话</template>
+            <template v-else>共 {{ total }} {{ viewMode === 'conversation' ? '个会话' : '条' }}</template>
+          </span>
+        </div>
+
+        <!-- 「按用户」第一层：排序切换（默认最近活跃，与「最近谁在用」的审计习惯一致） -->
+        <div
+          v-if="isUserListView"
+          class="shrink-0 px-2.5 py-1.5 border-b border-gray-100 bg-slate-50/70 flex items-center gap-1.5"
+        >
+          <span class="text-[10.5px] text-slate-400 shrink-0">排序</span>
+          <!-- 不要给原生 select 设固定高度：macOS Chrome 的原生控件自带内边距与内在高度，
+               h-6（24px）的内容盒装不下按 line-height 排版的文字，会上下各切掉一截。
+               与同页 pageSize 下拉保持同一写法（无 height，靠 py 撑开）。 -->
+          <select
+            v-model="userSort"
+            class="text-[10.5px] py-0.5 pl-1 pr-0.5 border border-gray-200 rounded-md bg-white text-slate-600 outline-none focus:ring-1 focus:ring-primary/30"
+            title="用户列表排序"
+            @change="applyUserSort"
+          >
+            <option value="recent">最近活跃</option>
+            <option value="sessions">会话数</option>
+            <option value="errors">异常数</option>
+            <option value="name">姓名</option>
+          </select>
+          <span class="ml-auto text-[10.5px] text-slate-400 truncate">点用户查看其会话</span>
+        </div>
+
+        <!-- 「按用户」第二层：已进入某个用户，给一条能回到用户列表的面包屑 -->
+        <div
+          v-if="isUserSessionView && activeUser"
+          class="shrink-0 px-2.5 py-1.5 border-b border-gray-100 bg-slate-50/70 flex items-center gap-1.5"
+        >
+          <button
+            type="button"
+            class="inline-flex items-center gap-0.5 h-6 pl-1 pr-1.5 rounded-md border border-gray-200 bg-white text-[11px] font-semibold text-slate-600 hover:border-primary/30 hover:text-primary transition-colors shrink-0"
+            title="返回用户列表"
+            @click="backToUserList"
+          >
+            <ChevronLeftIcon class="w-3 h-3" />
+            用户列表
+          </button>
+          <span class="inline-flex items-center gap-1 min-w-0 text-[11.5px] font-semibold text-slate-800">
+            <span class="truncate" :title="userLabel(activeUser)">{{ userLabel(activeUser) }}</span>
+          </span>
+          <!-- 这里不再放用户聚合快照的统计：下钻列表的会话数（total）会随筛选变化，
+               两块数字并排只会互相打脸；实时口径统一由上方「共 N 个会话」给出。 -->
+          <span class="ml-auto font-mono text-[10.5px] text-slate-400 whitespace-nowrap tabular-nums">
+            共 {{ total }} 个会话
           </span>
         </div>
 
         <div class="flex-1 overflow-y-auto custom-scrollbar min-h-0 p-1.5 space-y-1">
+          <!-- 「按用户」第一层：用户聚合卡（会话数 / 轮次数 / 异常数 / 最近活跃） -->
+          <template v-if="isUserListView">
+            <div v-if="loading && userSummaries.length === 0" class="py-16 text-center text-xs text-slate-400">
+              加载中...
+            </div>
+            <div v-else-if="!loading && userSummaries.length === 0" class="py-16 px-6 text-center">
+              <ChatBubbleLeftRightIcon class="w-9 h-9 text-slate-200 mx-auto mb-2.5" />
+              <!-- total>0 说明是页码越界而不是真的没数据，文案要区分开，否则用户会以为筛选把数据清空了 -->
+              <p class="text-xs font-semibold text-slate-500">
+                {{ total > 0 ? '本页没有数据' : '暂无用户记录' }}
+              </p>
+              <p class="text-[11px] text-slate-400 mt-1">
+                {{ total > 0 ? '页码可能已超出范围，回到第 1 页看看' : '试试切换状态或调整筛选条件' }}
+              </p>
+            </div>
+            <div
+              v-for="user in userSummaries"
+              :key="user.user_key"
+              role="button"
+              tabindex="0"
+              class="group relative w-full text-left px-3 py-2.5 rounded-lg border transition-all cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/30 bg-transparent border-transparent hover:bg-white hover:border-gray-200/70"
+              :title="user.user_key ? `查看 ${userLabel(user)} 的会话` : '该用户缺少归属信息，无法展开'"
+              @click="selectUser(user)"
+              @keyup.enter="selectUser(user)"
+            >
+              <div class="flex items-start gap-2.5">
+                <span
+                  class="w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center text-[11px] font-bold shrink-0"
+                >
+                  {{ (user.real_name || user.username || '?').slice(0, 1).toUpperCase() }}
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="text-[12.5px] font-semibold text-slate-800 truncate">
+                      {{ userLabel(user) }}
+                    </span>
+                    <span
+                      v-if="user.role === 'admin'"
+                      class="shrink-0 px-1.5 py-0 rounded border border-amber-200/80 bg-amber-50 text-amber-700 text-[9.5px] font-bold leading-[1.6]"
+                    >
+                      管理员
+                    </span>
+                  </div>
+                  <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
+                    <span class="font-semibold text-slate-700 tabular-nums">{{ user.session_count }}</span> 会话
+                    <span class="text-slate-300">·</span>
+                    <span class="font-semibold text-slate-700 tabular-nums">{{ user.turn_count }}</span> 轮
+                    <template v-if="user.error_count">
+                      <span class="text-slate-300">·</span>
+                      <span class="font-semibold text-red-600 tabular-nums">{{ user.error_count }} 异常</span>
+                    </template>
+                  </div>
+                  <div class="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-slate-400 min-w-0">
+                    <span class="whitespace-nowrap">最近 {{ formatListTime(user.last_active_at || undefined) }}</span>
+                  </div>
+                </div>
+                <ChevronRightIcon class="w-3.5 h-3.5 text-slate-300 group-hover:text-primary transition-colors shrink-0 mt-1" />
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
           <div v-if="loading && logs.length === 0" class="py-16 text-center text-xs text-slate-400">
             加载中...
           </div>
@@ -1360,9 +2045,10 @@ onBeforeUnmount(() => {
 
             <div class="flex items-center justify-between gap-2 mb-1">
               <div class="flex items-center gap-1.5 min-w-0 text-[11px]">
-                <template v-if="isAdmin">
-                  <span class="font-semibold text-slate-700 truncate max-w-[84px]">
-                    {{ log.username || '匿名' }}
+                <!-- 已进入某个用户时不再重复用户名：面包屑已经写明是谁 -->
+                <template v-if="isAdmin && !isUserSessionView">
+                  <span class="font-semibold text-slate-700 truncate max-w-[120px]" :title="logUserLabel(log)">
+                    {{ logUserLabel(log) }}
                   </span>
                   <span class="text-slate-300">·</span>
                 </template>
@@ -1407,7 +2093,7 @@ onBeforeUnmount(() => {
                   {{ log.agent_version }}
                 </span>
                 <span
-                  v-if="viewMode === 'conversation' && log.turn_count"
+                  v-if="viewMode !== 'turn' && log.turn_count"
                   class="px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none tabular-nums"
                   :class="selectedId === log.id ? 'bg-primary/10 text-primary' : 'bg-slate-200/70 text-slate-600'"
                 >
@@ -1433,20 +2119,27 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+          </template>
         </div>
 
         <!-- 底部分页 -->
-        <div class="shrink-0 px-2.5 py-2 border-t border-gray-100 bg-white flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 min-w-0">
-            <span class="text-[10.5px] text-slate-400 font-mono truncate tabular-nums">
+        <div
+          class="shrink-0 py-2 border-t border-gray-100 bg-white flex items-center justify-between gap-1.5"
+          :class="isCompactListFooter ? 'px-2' : 'px-2.5'"
+        >
+          <div class="flex items-center gap-1.5 min-w-0 shrink-0">
+            <span
+              v-if="!isCompactListFooter"
+              class="text-[10.5px] text-slate-400 font-mono whitespace-nowrap tabular-nums"
+            >
               {{ total === 0 ? '0' : `${(page - 1) * pageSize + 1}-${Math.min(page * pageSize, total)}` }} / {{ total }}
             </span>
             <!-- 会话量常达数百条，15 条/页要翻几十页。换页大小后必须回到第 1 页：watch 只负责
                  重新拉取，不会改页码，否则会停在一个很深的页码上，看起来像"跳过了数据"。 -->
             <select
               v-model.number="pageSize"
-              class="text-[10.5px] py-0.5 pl-1 pr-0.5 border border-gray-200 rounded-md bg-white text-slate-500 hover:border-gray-300 focus:outline-none focus:ring-1 focus:ring-primary/30"
-              title="每页显示条数"
+              class="text-[10.5px] py-0.5 pl-1 pr-0.5 border border-gray-200 rounded-md bg-white text-slate-500 hover:border-gray-300 focus:outline-none focus:ring-1 focus:ring-primary/30 shrink-0"
+              :title="`每页显示条数（共 ${total} 条）`"
               @change="page = 1"
             >
               <option :value="15">15/页</option>
@@ -1454,10 +2147,10 @@ onBeforeUnmount(() => {
               <option :value="50">50/页</option>
             </select>
           </div>
-          <div class="flex items-center gap-1">
+          <div class="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              class="p-1 border border-gray-200 rounded-md text-slate-600 hover:bg-slate-50 disabled:opacity-30"
+              class="p-1 border border-gray-200 rounded-md text-slate-600 hover:bg-slate-50 disabled:opacity-30 shrink-0"
               :disabled="page === 1 || loading"
               @click="page--"
             >
@@ -1468,14 +2161,15 @@ onBeforeUnmount(() => {
               type="text"
               inputmode="numeric"
               :title="`共 ${totalPages} 页，输入页码后回车跳转`"
-              class="w-10 text-center text-[11px] font-semibold text-slate-700 px-1 py-0.5 border border-gray-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-primary/30 focus:border-primary/40 tabular-nums"
+              class="text-center text-[11px] font-semibold text-slate-700 px-1 py-0.5 border border-gray-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-primary/30 focus:border-primary/40 tabular-nums shrink-0"
+              :class="isCompactListFooter ? 'w-8' : 'w-10'"
               @keyup.enter="applyPageInput"
               @blur="applyPageInput"
             />
-            <span class="text-[10.5px] text-slate-400 tabular-nums">/ {{ totalPages }}</span>
+            <span class="text-[10.5px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">/ {{ totalPages }}</span>
             <button
               type="button"
-              class="p-1 border border-gray-200 rounded-md text-slate-600 hover:bg-slate-50 disabled:opacity-30"
+              class="p-1 border border-gray-200 rounded-md text-slate-600 hover:bg-slate-50 disabled:opacity-30 shrink-0"
               :disabled="page * pageSize >= total || loading"
               @click="page++"
             >
@@ -1485,14 +2179,52 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
+      <!-- 桌面端左右分栏可拖拽分割线（视觉 1px、热区 8px，中点带柔和抓手，双击恢复默认宽度） -->
+      <div
+        v-show="!isListCollapsed"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="左右拖动调整列表宽度"
+        :aria-valuenow="listWidth"
+        :aria-valuemin="MIN_LIST_WIDTH"
+        :aria-valuemax="MAX_LIST_WIDTH"
+        tabindex="0"
+        title="左右拖动调整列表宽度，双击恢复默认"
+        class="chat-log-no-print hidden md:block relative w-px shrink-0 bg-gray-200/80 select-none group/splitter focus:outline-none"
+        @pointerdown="startListResize"
+        @dblclick="resetListWidth"
+        @keydown="handleListSplitterKeydown"
+      >
+        <div
+          class="absolute inset-y-0 -left-[3px] -right-[4px] z-10 cursor-col-resize flex items-center justify-center"
+        >
+          <span
+            class="h-full transition-all duration-150"
+            :class="isResizingList
+              ? 'w-[2px] bg-primary'
+              : 'w-[2px] bg-transparent group-hover/splitter:bg-primary/50 group-focus-visible/splitter:bg-primary/60'"
+          />
+          <span
+            class="pointer-events-none absolute w-[3px] h-7 rounded-full transition-colors duration-150"
+            :class="isResizingList
+              ? 'bg-primary'
+              : 'bg-slate-300/75 group-hover/splitter:bg-primary'"
+          />
+        </div>
+      </div>
+
       <!-- 右侧详情工作区（移动端在点击会话后全屏显示） -->
       <section
-        class="flex-1 min-w-0 min-h-0 flex-col bg-white"
+        class="chat-logs-detail flex-1 min-w-0 min-h-0 flex-col bg-white"
         :class="mobileDetailOpen ? 'flex' : 'hidden md:flex'"
       >
         <template v-if="selectedLog">
           <!-- 精炼双层头部：1. 移动端返回键 / 桌面折叠键 + 会话主题 + 状态 + 操作区；2. Tab 导航 + 轻量化元信息条 -->
-          <div class="shrink-0 px-3 pt-2 md:px-5 md:pt-2.5 border-b border-gray-200/80 bg-white">
+          <!-- 桌面端折叠时由下方 38px 单行紧凑条替代，移动端保持原双层头不受影响 -->
+          <div
+            class="chat-log-no-print relative z-20 shrink-0 px-3 pt-2 md:px-5 md:pt-2.5 border-b border-gray-200/80 bg-white"
+            :class="isDetailHeaderCollapsed ? 'md:hidden' : ''"
+          >
             <div class="flex items-center justify-between gap-2 md:gap-3 pb-2">
               <div class="flex items-center gap-2 min-w-0 flex-1">
                 <!-- 移动端返回会话列表按钮 -->
@@ -1512,9 +2244,24 @@ onBeforeUnmount(() => {
                     ? 'border-primary/30 bg-primary/5 text-primary'
                     : 'border-gray-200 text-slate-500 hover:bg-slate-50 hover:text-slate-800'"
                   :title="isListCollapsed ? '展开左侧会话列表' : '折叠左侧会话列表，宽屏阅读'"
+                  :aria-label="isListCollapsed ? '展开左侧会话列表' : '折叠左侧会话列表'"
                   @click="isListCollapsed = !isListCollapsed"
                 >
-                  <Bars3BottomLeftIcon class="w-4 h-4" />
+                  <svg
+                    class="w-4 h-4"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.75"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                    <path d="M9 4v16" />
+                    <path v-if="isListCollapsed" d="M13.5 9.5L16 12l-2.5 2.5" />
+                    <path v-else d="M15.5 9.5L13 12l2.5 2.5" />
+                  </svg>
                 </button>
                 <span
                   v-if="selectedSessionParsedQuery.isAutomation"
@@ -1553,16 +2300,75 @@ onBeforeUnmount(() => {
                   <span class="hidden md:inline">{{ (activeTurn?.trace_id || selectedLog.trace_id)!.slice(0, 8) }}</span>
                   <DocumentDuplicateIcon class="w-3 h-3 opacity-70" />
                 </button>
+                <div v-if="canExportLogs" ref="exportMenuRef" class="relative">
+                  <button
+                    type="button"
+                    class="h-7 px-2 md:px-2.5 inline-flex items-center gap-1 text-xs font-semibold rounded-md border transition-colors disabled:opacity-40"
+                    :class="exportMenuPlacement === 'full'
+                      ? 'border-primary/30 bg-primary/5 text-primary'
+                      : 'border-gray-200 bg-white text-slate-600 hover:text-primary hover:border-primary/30 hover:bg-primary/5'"
+                    :disabled="exporting"
+                    title="导出或打印当前会话"
+                    aria-haspopup="menu"
+                    :aria-expanded="exportMenuPlacement === 'full'"
+                    @click.stop="toggleExportMenu('full')"
+                  >
+                    <ArrowDownTrayIcon class="w-3.5 h-3.5" />
+                    <span class="hidden md:inline">{{ exporting ? '导出中…' : '导出' }}</span>
+                    <ChevronDownIcon class="w-3 h-3 opacity-70 transition-transform" :class="exportMenuPlacement === 'full' ? 'rotate-180' : ''" />
+                  </button>
+
+                  <div
+                    v-if="exportMenuPlacement === 'full'"
+                    class="absolute top-[calc(100%+6px)] right-0 z-40 w-[236px] rounded-xl border border-gray-200 bg-white p-1.5 shadow-xl"
+                    role="menu"
+                    @click.stop
+                  >
+                    <button
+                      type="button"
+                      class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 transition-colors flex items-start gap-2.5 disabled:opacity-50"
+                      role="menuitem"
+                      :disabled="exporting"
+                      @click="closeExportMenu(); exportSession(selectedLog)"
+                    >
+                      <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                        <ArrowDownTrayIcon class="w-4 h-4" />
+                      </span>
+                      <span class="min-w-0">
+                        <span class="block text-xs font-semibold text-slate-800">导出 Markdown</span>
+                        <span class="block text-[10.5px] text-slate-400 mt-0.5 leading-snug">下载完整多轮对话与执行链路（.md）</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 transition-colors flex items-start gap-2.5"
+                      role="menuitem"
+                      @click="printSession"
+                    >
+                      <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                        <PrinterIcon class="w-4 h-4" />
+                      </span>
+                      <span class="min-w-0">
+                        <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                          <span>打印</span>
+                          <span class="hidden md:inline-flex px-1.5 py-0 rounded-full bg-primary/10 text-primary text-[9.5px] font-semibold">
+                            {{ currentReadingStyle.name }}
+                          </span>
+                        </span>
+                        <span class="block text-[10.5px] text-slate-400 mt-0.5 leading-snug">按当前排版样式调用打印机或另存 PDF</span>
+                      </span>
+                    </button>
+                  </div>
+                </div>
                 <button
-                  v-if="canExportLogs"
                   type="button"
-                  class="h-7 px-2 md:px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md border border-gray-200 bg-white text-slate-600 hover:text-primary hover:border-primary/30 hover:bg-primary/5 transition-colors disabled:opacity-40"
-                  :disabled="exporting"
-                  title="导出会话为 Markdown"
-                  @click="exportSession(selectedLog)"
+                  class="hidden md:inline-flex items-center justify-center w-7 h-7 rounded-md border border-gray-200 bg-white text-slate-500 hover:text-primary hover:border-primary/30 hover:bg-primary/5 transition-colors shrink-0"
+                  title="折叠详情头部（固定为单行紧凑条，节省阅读空间）"
+                  aria-label="折叠详情头部"
+                  :aria-expanded="true"
+                  @click="collapseDetailHeaderPinned"
                 >
-                  <ArrowDownTrayIcon class="w-3.5 h-3.5" />
-                  <span class="hidden md:inline">{{ exporting ? '导出中…' : '导出 Markdown' }}</span>
+                  <ChevronUpIcon class="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -1643,7 +2449,7 @@ onBeforeUnmount(() => {
                 <template v-if="isAdmin">
                   <span class="text-slate-300 shrink-0">·</span>
                   <span class="font-medium text-slate-700 whitespace-nowrap shrink-0">
-                    {{ activeTurn?.username || selectedLog.username || '匿名' }}
+                    {{ logUserLabel(activeTurn || selectedLog) }}
                   </span>
                 </template>
                 <template v-if="(activeTurn?.agent_version || selectedLog.agent_version)?.trim()">
@@ -1697,13 +2503,215 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- 桌面端折叠态：38px 单行紧凑条（保留侧栏切换、Tab、标题、导出与展开；滚动正文也会自动切入） -->
+          <div
+            v-show="isDetailHeaderCollapsed"
+            class="chat-log-no-print hidden md:flex relative z-20 shrink-0 h-[38px] px-4 border-b border-gray-200/80 bg-slate-50/60 items-center gap-2"
+          >
+            <button
+              type="button"
+              class="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md border transition-colors shrink-0"
+              :class="isListCollapsed
+                ? 'border-primary/30 bg-primary/5 text-primary'
+                : 'border-gray-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800'"
+              :title="isListCollapsed ? '展开左侧会话列表' : '折叠左侧会话列表，宽屏阅读'"
+              :aria-label="isListCollapsed ? '展开左侧会话列表' : '折叠左侧会话列表'"
+              @click="isListCollapsed = !isListCollapsed"
+            >
+              <svg
+                class="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.75"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                <path d="M9 4v16" />
+                <path v-if="isListCollapsed" d="M13.5 9.5L16 12l-2.5 2.5" />
+                <path v-else d="M15.5 9.5L13 12l2.5 2.5" />
+              </svg>
+            </button>
+
+            <div class="inline-flex items-center p-0.5 rounded-lg bg-slate-200/60 border border-slate-200/70 shrink-0">
+              <button
+                type="button"
+                class="px-2 py-0.5 rounded-md text-[11px] font-semibold transition-all inline-flex items-center gap-1 whitespace-nowrap"
+                :class="activeDetailTab === 'conversation'
+                  ? 'bg-white text-primary shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-800'"
+                @click="activeDetailTab = 'conversation'"
+              >
+                <span>对话</span>
+                <span v-if="conversationTurns.length" class="font-mono text-[10px] opacity-80 tabular-nums">
+                  {{ conversationTurns.length }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="px-2 py-0.5 rounded-md text-[11px] font-semibold transition-all inline-flex items-center gap-1 whitespace-nowrap"
+                :class="activeDetailTab === 'trace'
+                  ? 'bg-white text-primary shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-800'"
+                @click="activeDetailTab = 'trace'"
+              >
+                <span>轨迹</span>
+                <span v-if="traceDetail?.steps?.length" class="font-mono text-[10px] opacity-80 tabular-nums">
+                  {{ traceDetail.steps.length }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="px-2 py-0.5 rounded-md text-[11px] font-semibold transition-all inline-flex items-center gap-1 whitespace-nowrap"
+                :class="activeDetailTab === 'context'
+                  ? 'bg-white text-primary shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-800'"
+                @click="activeDetailTab = 'context'"
+              >
+                <span>上下文</span>
+                <span v-if="contextCompactions.length" class="font-mono text-[10px] opacity-80 tabular-nums">
+                  {{ contextCompactions.length }}
+                </span>
+              </button>
+            </div>
+
+            <span class="w-px h-3.5 bg-gray-200 shrink-0" aria-hidden="true" />
+
+            <span
+              class="w-1.5 h-1.5 rounded-full shrink-0"
+              :class="selectedStatusMeta.dotClass"
+              :title="selectedStatusMeta.label"
+            />
+            <span
+              v-if="selectedSessionParsedQuery.isAutomation"
+              class="shrink-0 inline-flex items-center px-1.5 py-0 rounded bg-sky-50 text-sky-700 border border-sky-200/80 text-[10px] font-semibold"
+              :title="`定时任务${selectedSessionParsedQuery.taskId ? ` #${selectedSessionParsedQuery.taskId}` : ''}`"
+            >
+              {{ selectedSessionParsedQuery.taskId ? `#${selectedSessionParsedQuery.taskId}` : '任务' }}
+            </span>
+            <span
+              class="text-xs font-bold text-slate-800 truncate min-w-0 flex-1"
+              :title="selectedSessionParsedQuery.displayText"
+            >
+              {{ compactSingleLine(selectedSessionParsedQuery.displayText, 96) }}
+            </span>
+
+            <span class="hidden xl:inline-flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0 max-w-[220px] truncate">
+              <span class="font-medium text-primary/90 truncate">{{ getAgentName(activeTurn?.agent_id || selectedLog.agent_id) }}</span>
+              <span class="text-slate-300">·</span>
+              <span class="font-mono tabular-nums shrink-0">{{ formatDurationMs(activeTurn?.execution_time_ms ?? selectedLog.execution_time_ms) }}</span>
+            </span>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                v-if="activeDetailTab === 'trace' && (selectedTraceId || selectedLog.trace_id)"
+                type="button"
+                class="w-[26px] h-[26px] inline-flex items-center justify-center rounded-md border border-gray-200 bg-white text-slate-500 hover:text-primary hover:border-primary/30 transition-colors"
+                :disabled="traceLoading"
+                title="重新加载链路"
+                @click="loadTrace(selectedTraceId || selectedLog.trace_id)"
+              >
+                <ArrowPathIcon class="w-3 h-3" :class="{ 'animate-spin': traceLoading }" />
+              </button>
+              <button
+                v-else-if="activeDetailTab === 'context'"
+                type="button"
+                class="w-[26px] h-[26px] inline-flex items-center justify-center rounded-md border border-gray-200 bg-white text-slate-500 hover:text-primary hover:border-primary/30 transition-colors"
+                :disabled="contextLoading"
+                title="重新加载上下文压缩记录"
+                @click="loadContextCompactions(selectedLog.conversation_id || undefined, true)"
+              >
+                <ArrowPathIcon class="w-3 h-3" :class="{ 'animate-spin': contextLoading }" />
+              </button>
+
+              <div v-if="canExportLogs" ref="exportMenuCompactRef" class="relative">
+                <button
+                  type="button"
+                  class="h-[26px] px-2 inline-flex items-center gap-1 text-[11px] font-semibold rounded-md border transition-colors disabled:opacity-40"
+                  :class="exportMenuPlacement === 'compact'
+                    ? 'border-primary/30 bg-primary/5 text-primary'
+                    : 'border-gray-200 bg-white text-slate-600 hover:text-primary hover:border-primary/30 hover:bg-primary/5'"
+                  :disabled="exporting"
+                  title="导出或打印当前会话"
+                  aria-haspopup="menu"
+                  :aria-expanded="exportMenuPlacement === 'compact'"
+                  @click.stop="toggleExportMenu('compact')"
+                >
+                  <ArrowDownTrayIcon class="w-3 h-3" />
+                  <span>{{ exporting ? '导出中…' : '导出' }}</span>
+                  <ChevronDownIcon class="w-2.5 h-2.5 opacity-70 transition-transform" :class="exportMenuPlacement === 'compact' ? 'rotate-180' : ''" />
+                </button>
+
+                <div
+                  v-if="exportMenuPlacement === 'compact'"
+                  class="absolute top-[calc(100%+6px)] right-0 z-40 w-[236px] rounded-xl border border-gray-200 bg-white p-1.5 shadow-xl"
+                  role="menu"
+                  @click.stop
+                >
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 transition-colors flex items-start gap-2.5 disabled:opacity-50"
+                    role="menuitem"
+                    :disabled="exporting"
+                    @click="closeExportMenu(); exportSession(selectedLog)"
+                  >
+                    <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                      <ArrowDownTrayIcon class="w-4 h-4" />
+                    </span>
+                    <span class="min-w-0">
+                      <span class="block text-xs font-semibold text-slate-800">导出 Markdown</span>
+                      <span class="block text-[10.5px] text-slate-400 mt-0.5 leading-snug">下载完整多轮对话与执行链路（.md）</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 transition-colors flex items-start gap-2.5"
+                    role="menuitem"
+                    @click="printSession"
+                  >
+                    <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                      <PrinterIcon class="w-4 h-4" />
+                    </span>
+                    <span class="min-w-0">
+                      <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                        <span>打印</span>
+                        <span class="inline-flex px-1.5 py-0 rounded-full bg-primary/10 text-primary text-[9.5px] font-semibold">
+                          {{ currentReadingStyle.name }}
+                        </span>
+                      </span>
+                      <span class="block text-[10.5px] text-slate-400 mt-0.5 leading-snug">按当前排版样式调用打印机或另存 PDF</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                class="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md border transition-colors shrink-0"
+                :class="isDetailHeaderPinnedCollapsed
+                  ? 'border-primary/35 bg-primary/10 text-primary hover:bg-primary/15'
+                  : 'border-gray-200 bg-white text-slate-500 hover:text-primary hover:border-primary/30 hover:bg-primary/5'"
+                :title="isDetailHeaderPinnedCollapsed
+                  ? '展开完整头部信息（取消固定折叠）'
+                  : '展开完整头部信息（滚回顶部也会自动恢复）'"
+                aria-label="展开详情头部"
+                :aria-expanded="false"
+                @click="expandDetailHeader"
+              >
+                <ChevronDownIcon class="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
           <!-- 多轮快捷定位条（对话 Tab 用于锚点直达；轨迹 Tab 用于切换轮次 + 全部展开/收起；移动端允许折行避免互相挤压） -->
           <div
             v-if="
               (activeDetailTab === 'conversation' && conversationTurns.length > 1) ||
               (activeDetailTab === 'trace' && (conversationTurns.length > 1 || traceSteps.length > 0))
             "
-            class="shrink-0 px-3 md:px-5 py-1.5 md:py-2 border-b border-gray-100 bg-slate-50/70 flex flex-wrap md:flex-nowrap items-center gap-x-2.5 gap-y-1.5"
+            class="chat-log-no-print shrink-0 px-3 md:px-5 py-1.5 md:py-2 border-b border-gray-100 bg-slate-50/70 flex flex-wrap md:flex-nowrap items-center gap-x-2.5 gap-y-1.5"
           >
             <div v-if="conversationTurns.length > 1" class="flex items-center gap-2 min-w-0 w-full md:w-auto md:flex-1">
               <span class="text-[11px] font-semibold text-slate-400 shrink-0">
@@ -1913,17 +2921,47 @@ onBeforeUnmount(() => {
             </div>
           </Teleport>
 
-          <!-- Tab 1: 对话流（去套娃宽幅文档流排版） -->
+          <!-- Tab 1: 对话流（去套娃宽幅文档流排版；桌面端与打印态支持排版样式切换） -->
           <div
+            ref="conversationScrollRef"
             v-show="activeDetailTab === 'conversation'"
-            class="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
+            class="chat-log-reading-area flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
+            :data-reading-style="readingPrefs.styleId"
+            :data-reading-size="readingPrefs.size"
+            :class="{
+              'chat-log-hide-meta': readingPrefs.hideMeta,
+              'chat-log-hide-turn-divider': readingPrefs.hideTurnDivider,
+              'chat-log-hide-turn-highlight': readingPrefs.hideTurnHighlight,
+            }"
+            @scroll.passive="handleDetailBodyScroll"
           >
-            <div class="max-w-[920px] mx-auto space-y-5 md:space-y-6">
+            <div class="chat-log-reading-paper max-w-[920px] mx-auto space-y-5 md:space-y-6">
+              <!-- 仅打印时呈现的归档文档抬头（屏幕浏览时隐藏） -->
+              <header class="chat-log-print-header">
+                <p class="text-[10.5px] font-bold tracking-wider uppercase text-slate-400 mb-1">
+                  对话记录归档 · {{ currentReadingStyle.name }}
+                </p>
+                <h1 class="text-xl font-bold text-slate-900 leading-snug">
+                  {{ compactSingleLine(selectedSessionParsedQuery.displayText, 120) }}
+                </h1>
+                <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                  <span>智能体：{{ getAgentName(activeTurn?.agent_id || selectedLog.agent_id) }}</span>
+                  <span v-if="isAdmin">用户：{{ logUserLabel(activeTurn || selectedLog) }}</span>
+                  <span v-if="(activeTurn?.model_id || selectedLog.model_id)?.trim()" class="font-mono">
+                    模型：{{ activeTurn?.model_id || selectedLog.model_id }}
+                  </span>
+                  <span class="font-mono">时间：{{ formatDate(activeTurn?.created_at || selectedLog.created_at) }}</span>
+                  <span v-if="activeTurn?.trace_id || selectedLog.trace_id" class="font-mono">
+                    Trace：{{ (activeTurn?.trace_id || selectedLog.trace_id)!.slice(0, 12) }}
+                  </span>
+                </div>
+              </header>
+
               <!-- 详情一次只取最近 100 轮（后端 page_size 上限即 100），超出的会话必须明说，
                    否则用户会以为这就是全部记录。 -->
               <div
                 v-if="turnsTotal > conversationTurns.length"
-                class="flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-amber-800"
+                class="chat-log-no-print flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-amber-800"
               >
                 <ExclamationCircleIcon class="w-4 h-4 shrink-0 mt-0.5" />
                 <p class="text-xs leading-relaxed">
@@ -1940,7 +2978,7 @@ onBeforeUnmount(() => {
                 v-for="(turn, index) in conversationTurns"
                 :id="`chat-log-turn-${index}`"
                 :key="turn.id || turn.trace_id"
-                class="scroll-mt-4 pb-6 md:pb-7 last:pb-2 transition-colors"
+                class="chat-log-turn-article scroll-mt-4 pb-6 md:pb-7 last:pb-2 transition-colors"
                 :class="selectedTraceId === turn.trace_id && conversationTurns.length > 1
                   ? 'rounded-xl bg-primary/[0.02] border border-primary/25 p-2.5 -mx-1.5 md:p-4 md:-mx-4'
                   : ''"
@@ -1948,11 +2986,11 @@ onBeforeUnmount(() => {
                 <!-- 轮次分隔带：居中细线 + 轮次号 + 时间 + 状态 + 耗时。
                      左右分栏后「第 N 轮」不再独占一行，而是压成对话流里的分隔标记——
                      扫读时先认出这是新的一问一答，再看是谁在说、说了什么。 -->
-                <div class="flex items-center gap-2 md:gap-3 mb-3.5 md:mb-4">
+                <div class="chat-log-turn-divider flex items-center gap-2 md:gap-3 mb-3.5 md:mb-4">
                   <span class="h-px flex-1 bg-gray-100" aria-hidden="true"></span>
                   <div class="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] whitespace-nowrap">
                     <span
-                      class="px-2 py-0.5 rounded-full font-bold text-[11px] tabular-nums border"
+                      class="chat-log-turn-badge px-2 py-0.5 rounded-full font-bold text-[11px] tabular-nums border"
                       :class="selectedTraceId === turn.trace_id && conversationTurns.length > 1
                         ? 'bg-primary border-primary text-white'
                         : 'bg-slate-50 border-gray-200 text-slate-600'"
@@ -1963,7 +3001,7 @@ onBeforeUnmount(() => {
                       {{ formatDate(turn.created_at) }}
                     </span>
                     <span
-                      class="inline-flex items-center gap-1 font-semibold"
+                      class="chat-log-turn-meta-extra inline-flex items-center gap-1 font-semibold"
                       :class="getChatLogStatusMeta(turn.status).textClass"
                     >
                       <span
@@ -1974,7 +3012,7 @@ onBeforeUnmount(() => {
                     </span>
                     <span
                       v-if="turn.execution_time_ms"
-                      class="font-mono text-slate-400 tabular-nums"
+                      class="chat-log-turn-meta-extra font-mono text-slate-400 tabular-nums"
                     >
                       {{ formatDurationMs(turn.execution_time_ms) }}
                     </span>
@@ -1983,14 +3021,14 @@ onBeforeUnmount(() => {
                 </div>
 
                 <!-- 用户消息：右侧主色气泡。桌面限宽 74%，移动端放宽至 88% -->
-                <div class="flex flex-row-reverse items-start gap-2.5 mb-3.5">
+                <div data-chat-role="user-row" class="flex flex-row-reverse items-start gap-2.5 mb-3.5">
                   <span
-                    class="w-7 h-7 rounded-lg bg-slate-200 text-slate-700 flex items-center justify-center text-[11px] font-bold shrink-0"
+                    class="chat-log-user-avatar w-7 h-7 rounded-lg bg-slate-200 text-slate-700 flex items-center justify-center text-[11px] font-bold shrink-0"
                   >
-                    {{ turn.username ? turn.username.charAt(0).toUpperCase() : 'U' }}
+                    {{ (turn.user_real_name || turn.username || 'U').charAt(0).toUpperCase() }}
                   </span>
-                  <div class="flex flex-col items-end min-w-0 max-w-[74%] max-md:max-w-[88%]">
-                    <div class="flex items-center gap-2 mb-1 text-[11px] text-slate-400 max-w-full">
+                  <div class="chat-log-user-col flex flex-col items-end min-w-0 max-w-[74%] max-md:max-w-[88%]">
+                    <div class="chat-log-user-label flex items-center gap-2 mb-1 text-[11px] text-slate-400 max-w-full">
                       <span
                         v-if="parseChatLogQuery(turn.query).isAutomation"
                         class="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200/80 text-[10px] font-semibold shrink-0"
@@ -2000,38 +3038,63 @@ onBeforeUnmount(() => {
                       <button
                         v-if="parseChatLogQuery(turn.query).systemPrefix"
                         type="button"
-                        class="shrink-0 font-medium hover:text-primary transition-colors"
+                        class="chat-log-no-print shrink-0 font-medium hover:text-primary transition-colors"
                         @click="toggleAutoRuleExpanded(turn.id)"
                       >
                         {{ isAutoRuleExpanded(turn.id) ? '收起系统规则' : '查看系统规则' }}
                       </button>
                       <span class="font-semibold text-slate-500 truncate">
-                        {{ turn.username || '用户' }} 提问
+                        {{ logUserLabel(turn) }} 提问
                       </span>
                     </div>
                     <div
-                      class="rounded-2xl rounded-tr-sm bg-primary text-white px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-w-full shadow-sm"
+                      class="chat-log-user-bubble relative group/user-bubble rounded-2xl rounded-tr-sm bg-primary text-white px-3.5 py-2.5 text-[13.5px] leading-relaxed max-w-full shadow-sm"
                     >
-                      {{
-                        parseChatLogQuery(turn.query).systemPrefix && !isAutoRuleExpanded(turn.id)
-                          ? parseChatLogQuery(turn.query).displayText
-                          : (turn.query || '(空)')
-                      }}
+                      <button
+                        type="button"
+                        class="chat-log-user-copy absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md bg-white/15 hover:bg-white/25 text-white/90 hover:text-white backdrop-blur-sm opacity-0 pointer-events-none group-hover/user-bubble:opacity-100 group-hover/user-bubble:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto transition-opacity"
+                        title="复制用户提问"
+                        aria-label="复制用户提问"
+                        @click="copyText(
+                          parseChatLogQuery(turn.query).systemPrefix && isAutoRuleExpanded(turn.id)
+                            ? (turn.query || '')
+                            : parseChatLogQuery(turn.query).displayText,
+                          '用户提问',
+                        )"
+                      >
+                        <DocumentDuplicateIcon class="w-3.5 h-3.5" />
+                      </button>
+                      <span class="block whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{{
+                        parseChatLogQuery(turn.query).systemPrefix && isAutoRuleExpanded(turn.id)
+                          ? turn.query
+                          : (parseChatLogQuery(turn.query).displayText || '(空)')
+                      }}</span>
                     </div>
-                    <button
-                      type="button"
-                      class="mt-1 text-[11px] text-slate-400 hover:text-primary font-medium transition-colors"
-                      @click="copyText(turn.query || '', '用户提问')"
+                    <!-- 用户附件卡片：历史行只存提问全文，卡片由 parseAttachmentHints 从文本还原 -->
+                    <div
+                      v-if="attachmentsByTurn[turn.id]?.length"
+                      class="mt-1.5 flex flex-wrap justify-end gap-1.5 max-w-full"
                     >
-                      复制
-                    </button>
+                      <button
+                        v-for="attachment in attachmentsByTurn[turn.id]"
+                        :key="`${attachment.filename}-${attachment.path}`"
+                        type="button"
+                        class="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-600 transition-colors hover:border-primary/30 hover:text-primary"
+                        :title="isAdmin ? (attachment.path || attachment.filename) : attachment.filename"
+                        @click="openAttachmentPreview(attachment, turn.conversation_id || selectedLog?.conversation_id)"
+                      >
+                        <FolderIcon v-if="attachment.kind === 'dir'" class="w-3 h-3 shrink-0" />
+                        <DocumentIcon v-else class="w-3 h-3 shrink-0" />
+                        <span class="truncate">{{ attachment.filename }}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
                 <!-- AI 回复：左侧白底文档流。正文含表格 / 代码 / 图表，所以不按气泡限宽 -->
                 <div class="flex items-start gap-2.5 group/reply">
                   <span
-                    class="w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0"
+                    class="chat-log-ai-avatar w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0"
                   >
                     <SparklesIcon class="w-3.5 h-3.5" />
                   </span>
@@ -2051,7 +3114,7 @@ onBeforeUnmount(() => {
                       <button
                         v-if="countTurnToolSteps(turn.process_timeline) > 0 && turn.trace_id"
                         type="button"
-                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-50 border border-gray-200 text-slate-500 hover:text-primary hover:border-primary/30 hover:bg-primary/5 transition-colors"
+                        class="chat-log-ai-meta-extra inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-50 border border-gray-200 text-slate-500 hover:text-primary hover:border-primary/30 hover:bg-primary/5 transition-colors"
                         title="点击查看此轮详细执行步骤"
                         @click="viewTurnTrace(turn)"
                       >
@@ -2060,7 +3123,7 @@ onBeforeUnmount(() => {
                       </button>
                       <div
                         v-if="turn.summary"
-                        class="inline-flex rounded-md bg-slate-100 p-0.5 text-[11px]"
+                        class="chat-log-no-print inline-flex rounded-md bg-slate-100 p-0.5 text-[11px]"
                       >
                         <button
                           type="button"
@@ -2083,7 +3146,7 @@ onBeforeUnmount(() => {
                           源码
                         </button>
                       </div>
-                      <div class="ml-auto flex items-center gap-2.5 shrink-0">
+                      <div class="chat-log-ai-meta-extra ml-auto flex items-center gap-2.5 shrink-0">
                         <span
                           v-if="turn.model_id"
                           class="font-mono text-slate-400 hidden md:inline"
@@ -2099,20 +3162,23 @@ onBeforeUnmount(() => {
                           <ClockIcon class="w-3.5 h-3.5" />
                           查看此轮轨迹
                         </button>
-                        <button
-                          type="button"
-                          class="text-[11px] text-slate-400 hover:text-primary font-medium transition-colors opacity-75 group-hover/reply:opacity-100"
-                          @click="copyText(turn.summary || turn.userQuestion?.question || turn.userQuestionText || '', '回复内容')"
-                        >
-                          复制
-                        </button>
                       </div>
                     </div>
 
                     <!-- 气泡体：白底圆角，左上角收窄指向 AI 头像（overflow-x-clip 仅裁横向溢出，避免切掉图表纵向 tooltip） -->
                     <div
-                      class="rounded-2xl rounded-tl-sm border border-gray-200/80 bg-white px-3.5 py-3 shadow-sm min-w-0 max-w-full overflow-x-clip"
+                      class="chat-log-ai-body relative group/reply-bubble rounded-2xl rounded-tl-sm border border-gray-100 bg-white px-3.5 py-3 shadow-2xs min-w-0 max-w-full overflow-x-clip"
                     >
+                      <button
+                        v-if="turn.summary || turn.userQuestion?.question || turn.userQuestionText"
+                        type="button"
+                        class="chat-log-ai-copy absolute top-2 right-2 z-10 inline-flex items-center justify-center w-7 h-7 rounded-lg border border-gray-200/80 bg-white/90 text-slate-400 hover:text-primary hover:border-primary/30 hover:bg-white shadow-2xs backdrop-blur-sm opacity-0 pointer-events-none group-hover/reply-bubble:opacity-100 group-hover/reply-bubble:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto transition-all"
+                        title="复制回复内容"
+                        aria-label="复制回复内容"
+                        @click="copyText(turn.summary || turn.userQuestion?.question || turn.userQuestionText || '', '回复内容')"
+                      >
+                        <DocumentDuplicateIcon class="w-3.5 h-3.5" />
+                      </button>
                       <div
                         v-if="!turn.summary && !turn.userQuestion && !turn.userQuestionText"
                         class="flex items-start gap-2.5 rounded-lg border border-dashed px-3 py-2.5"
@@ -2151,6 +3217,9 @@ onBeforeUnmount(() => {
                           theme="default"
                           hide-quick-buttons
                           readonly
+                          enable-path-open
+                          @open-canvas="handleCanvasPreview"
+                          @preview-generated-file="handleGeneratedFilePreview"
                         />
                       </div>
                       <pre
@@ -2166,8 +3235,10 @@ onBeforeUnmount(() => {
 
           <!-- Tab 2: 轨迹内容（总览卡 + 耗时占比条 + 可折叠步骤卡片） -->
           <div
+            ref="traceScrollRef"
             v-show="activeDetailTab === 'trace'"
             class="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar min-h-0 px-3 py-3.5 md:px-6 md:py-5"
+            @scroll.passive="handleDetailBodyScroll"
           >
             <div v-if="traceLoading" class="py-20 text-center text-sm text-slate-400">
               <ArrowPathIcon class="w-6 h-6 animate-spin mx-auto mb-2 text-primary" />
@@ -2509,15 +3580,35 @@ onBeforeUnmount(() => {
           <div class="w-12 h-12 rounded-2xl bg-slate-50 border border-gray-200/80 flex items-center justify-center mb-3">
             <ChatBubbleLeftRightIcon class="w-6 h-6 text-slate-300" />
           </div>
-          <p class="text-sm font-medium text-slate-600">从左侧选择一条会话</p>
-          <p class="text-xs mt-1 text-center text-slate-400">列表只展示摘要，完整内容与执行链路在这里查看</p>
+          <!-- 用户视图的左侧是用户卡，空态文案跟着换，否则会让人去找并不存在的「会话」 -->
+          <p class="text-sm font-medium text-slate-600">
+            {{ isUserListView ? '从左侧选择一个用户' : '从左侧选择一条会话' }}
+          </p>
+          <p class="text-xs mt-1 text-center text-slate-400">
+            {{ isUserListView
+              ? '点用户查看这个人的全部会话与执行链路'
+              : '列表只展示摘要，完整内容与执行链路在这里查看' }}
+          </p>
         </div>
       </section>
     </div>
   </div>
+
+  <!-- 只读文件预览（审计页只看文件本身，不接画布的编辑 / 保存能力） -->
+  <LogFilePreviewModal
+    :open="!!logFilePreview"
+    :payload="logFilePreview"
+    @close="closeLogFilePreview"
+  />
 </template>
 
 <style scoped>
+/* 桌面端左侧列表可拖拽宽度（仅 >=768px 生效，移动端继续保持 flex-1 全宽） */
+@media (min-width: 768px) {
+  .chat-logs-aside {
+    width: var(--chat-logs-list-width, 336px);
+  }
+}
 .line-clamp-2 {
   display: -webkit-box;
   -webkit-line-clamp: 2;

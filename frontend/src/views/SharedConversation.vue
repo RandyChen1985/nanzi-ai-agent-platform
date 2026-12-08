@@ -46,7 +46,17 @@
       `overflow-x: hidden`，body 因此成了滚动容器，`position: sticky` 找不到可滚动的
       祖先会退化成普通定位——侧栏与顶栏就都不跟随了。把滚动关进这一列，sticky 才生效。
     -->
-    <div v-else-if="phase === 'ready'" class="share-shell">
+    <div
+      v-else-if="phase === 'ready'"
+      class="share-shell share-reading-area"
+      :data-reading-style="readingPrefs.styleId"
+      :data-reading-size="readingPrefs.size"
+      :class="{
+        'share-hide-turn-no': readingPrefs.hideTurnNo,
+        'share-hide-avatars': readingPrefs.hideAvatars,
+        'share-hide-footer': readingPrefs.hideFooter,
+      }"
+    >
       <div class="doc-layout" :class="`toc-${tocMode}`">
         <!-- 左侧目录 -->
         <aside
@@ -132,7 +142,8 @@
         <div ref="docScroller" class="doc-col" @scroll.passive="handleDocScroll">
           <header
             ref="headEl"
-            class="sticky top-0 z-20 border-b border-gray-200/70 bg-[#f6f7fb]/90 backdrop-blur"
+            class="share-head sticky top-0 border-b border-gray-200/70 bg-[#f6f7fb]/90 backdrop-blur"
+            :class="stylePopoverOpen || exportMenuOpen ? 'z-30' : 'z-20'"
             :data-head="headCollapsed ? 'collapsed' : 'expanded'"
           >
             <div class="relative mx-auto w-full max-w-[820px] px-5" :class="headCollapsed ? 'py-2' : 'py-3'">
@@ -186,6 +197,106 @@
                     </svg>
                     目录（{{ turns.length }}）
                   </button>
+                  <ShareStylePopover
+                    ref="stylePopoverRef"
+                    v-model="readingPrefs"
+                    class="share-no-print"
+                    @open-change="handleStylePopoverOpenChange"
+                  />
+                  <!-- 导出下拉：导出 Markdown / 复制全文 / 按当前排版打印 / 复制带排版链接 -->
+                  <div ref="exportMenuRef" class="share-no-print relative hidden md:block">
+                    <button
+                      type="button"
+                      class="h-[26px] px-2 inline-flex items-center gap-1 text-[11px] font-semibold rounded-[7px] border transition-colors whitespace-nowrap"
+                      :class="exportMenuOpen
+                        ? 'border-primary/35 bg-primary/5 text-primary'
+                        : 'border-gray-200 bg-white text-slate-600 hover:border-gray-300 hover:bg-slate-50'"
+                      title="导出 Markdown、打印或复制带当前排版的链接"
+                      aria-haspopup="menu"
+                      :aria-expanded="exportMenuOpen"
+                      @click.stop="toggleExportMenu"
+                    >
+                      <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" y1="15" x2="12" y2="3" />
+                      </svg>
+                      <span>导出</span>
+                      <svg width="10.5" height="10.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="opacity-70 transition-transform" :class="exportMenuOpen ? 'rotate-180' : ''" aria-hidden="true">
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </button>
+
+                    <div
+                      v-if="exportMenuOpen"
+                      class="absolute top-[calc(100%+8px)] right-0 z-50 w-[256px] rounded-xl border border-gray-200 bg-white p-1.5 shadow-xl text-left"
+                      role="menu"
+                      @click.stop
+                    >
+                      <button
+                        type="button"
+                        class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 transition-colors flex items-start gap-2.5"
+                        role="menuitem"
+                        @click="exportMarkdown"
+                      >
+                        <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg>
+                        </span>
+                        <span class="min-w-0">
+                          <span class="block text-xs font-semibold text-slate-800">导出 Markdown</span>
+                          <span class="block text-[10.5px] text-slate-400 mt-0.5 leading-snug">下载完整多轮对话文件（.md）</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 transition-colors flex items-start gap-2.5"
+                        role="menuitem"
+                        @click="copyAllMarkdown"
+                      >
+                        <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+                        </span>
+                        <span class="min-w-0">
+                          <span class="block text-xs font-semibold text-slate-800">复制全文 Markdown</span>
+                          <span class="block text-[10.5px] text-slate-400 mt-0.5 leading-snug">一键粘贴到飞书文档、Notion 或笔记</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 transition-colors flex items-start gap-2.5"
+                        role="menuitem"
+                        @click="printPage"
+                      >
+                        <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="6 9 6 2 18 2 18 9" /><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><rect x="6" y="14" width="12" height="8" /></svg>
+                        </span>
+                        <span class="min-w-0">
+                          <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                            <span>打印 / 另存 PDF</span>
+                            <span class="inline-flex px-1.5 py-0 rounded-full bg-primary/10 text-primary text-[9.5px] font-semibold">
+                              {{ currentReadingStyle.name }}
+                            </span>
+                          </span>
+                          <span class="block text-[10.5px] text-slate-400 mt-0.5 leading-snug">按当前排版与净化设置调用打印机</span>
+                        </span>
+                      </button>
+                      <div class="my-1 mx-1.5 h-px bg-gray-100" />
+                      <button
+                        type="button"
+                        class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 transition-colors flex items-start gap-2.5"
+                        role="menuitem"
+                        @click="copyStyledLink"
+                      >
+                        <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
+                        </span>
+                        <span class="min-w-0">
+                          <span class="block text-xs font-semibold text-slate-800">复制带当前排版的链接</span>
+                          <span class="block font-mono text-[10.5px] text-slate-400 mt-0.5 truncate">{{ styledLinkPreview }}</span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
                   <button
                     type="button"
                     class="hd-toggle"
@@ -237,10 +348,11 @@
               aria-label="打开目录"
               @click="floatingTocOpen = !floatingTocOpen"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                 <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8" />
               </svg>
-              目录（{{ turns.length }}）
+              <span>目录</span>
+              <span class="toc-pill-badge">{{ turns.length }}</span>
             </button>
             <ShareTocPanel
               v-if="floatingTocOpen"
@@ -256,7 +368,8 @@
           </div>
 
           <main class="mx-auto w-full max-w-[820px] px-5 pb-4 pt-4">
-            <div class="space-y-3.5">
+            <div class="share-reading-paper">
+              <div class="space-y-3.5">
               <article
                 v-for="turn in turns"
                 :id="`turn-${turn.index}`"
@@ -266,34 +379,43 @@
                 class="turn scroll-mt-[132px]"
                 :style="{ scrollMarginTop: `${Math.max(headHeight + 16, 64)}px` }"
               >
-                <!-- 轮次标记刻意做得很弱：默认只有一个浅灰编号，时间与复制 hover 才淡入 -->
+                <!-- 轮次标记刻意做得很弱：默认只有一个浅灰编号，时间 hover 才淡入；复制浮标内嵌在消息气泡内，隐藏轮次序号后仍可复制 -->
                 <div class="turn-mark">
                   <span class="turn-no">{{ turn.index }}</span>
                   <span class="turn-time">{{ turnStamp(turn) }}</span>
-                  <span class="turn-acts">
-                    <button
-                      v-if="turn.question"
-                      type="button"
-                      class="turn-tool"
-                      @click="copyTurn(turn, 'question')"
-                    >{{ copied === `q-${turn.index}` ? '已复制' : '复制提问' }}</button>
-                    <button
-                      v-if="turn.answer"
-                      type="button"
-                      class="turn-tool"
-                      @click="copyTurn(turn, 'answer')"
-                    >{{ copied === `a-${turn.index}` ? '已复制' : '复制回答' }}</button>
-                  </span>
                 </div>
 
                 <div v-if="turn.question" class="msg-row msg-row-user">
-                  <div class="bubble-user">{{ turn.question }}</div>
+                  <div class="bubble-user">
+                    <button
+                      type="button"
+                      class="bubble-copy-btn bubble-copy-user share-no-print"
+                      :title="copied === `q-${turn.index}` ? '已复制提问' : '复制提问'"
+                      aria-label="复制提问"
+                      @click="copyTurn(turn, 'question')"
+                    >
+                      <svg v-if="copied === `q-${turn.index}`" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                      <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+                    </button>
+                    <span class="bubble-user-text">{{ turn.question }}</span>
+                  </div>
                   <div class="avatar-user" aria-hidden="true">{{ ownerInitial }}</div>
                 </div>
 
                 <div class="msg-row msg-row-ai">
                   <div class="avatar-ai" aria-hidden="true">AI</div>
                   <div class="bubble-ai">
+                    <button
+                      v-if="turn.answer"
+                      type="button"
+                      class="bubble-copy-btn bubble-copy-ai share-no-print"
+                      :title="copied === `a-${turn.index}` ? '已复制回答' : '复制回答'"
+                      aria-label="复制回答"
+                      @click="copyTurn(turn, 'answer')"
+                    >
+                      <svg v-if="copied === `a-${turn.index}`" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                      <svg v-else width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+                    </button>
                     <div class="markdown-body text-[13.5px] leading-[1.75] text-gray-800">
                       <MessageRenderer
                         v-if="turn.answer"
@@ -301,19 +423,22 @@
                         theme="default"
                         hide-quick-buttons
                         :readonly="true"
+                        @open-canvas="handleCanvasPreview"
+                        @preview-generated-file="handleGeneratedFilePreview"
                       />
                       <p v-else class="text-[12px] text-gray-400">这一轮没有回答正文</p>
                     </div>
                   </div>
                 </div>
               </article>
+              </div>
             </div>
 
             <div v-if="turns.length === 0" class="py-16 text-center text-[12px] text-gray-400">
               这个会话没有可展示的正文
             </div>
 
-            <footer class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-[10.5px] text-gray-400">
+            <footer class="share-snapshot-footer mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-[10.5px] text-gray-400">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="4.5" y="10" width="15" height="10.5" rx="2.5" /><path d="M8.5 10V7a3.5 3.5 0 017 0v3" />
               </svg>
@@ -343,6 +468,16 @@
       :enabled="meta?.watermark_enabled !== false"
     />
 
+    <!-- 轻量操作反馈气泡（独立路由无 Dashboard Toast 宿主，打印自动隐藏） -->
+    <div
+      v-if="shareNotice"
+      class="share-no-print fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-full bg-slate-900/90 px-4 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-sm pointer-events-none"
+      role="status"
+      aria-live="polite"
+    >
+      {{ shareNotice }}
+    </div>
+
     <!-- 回到顶部 -->
     <button
       v-if="phase === 'ready' && showBackTop"
@@ -356,6 +491,12 @@
       </svg>
     </button>
   </div>
+
+  <LogFilePreviewModal
+    :open="!!filePreview"
+    :payload="filePreview"
+    @close="closeFilePreview"
+  />
 </template>
 
 <script setup lang="ts">
@@ -386,9 +527,12 @@ import {
 import ShareBrandBar from '@/components/share/ShareBrandBar.vue'
 import ShareGoneCard from '@/components/share/ShareGoneCard.vue'
 import ShareLockCard from '@/components/share/ShareLockCard.vue'
+import ShareStylePopover from '@/components/share/ShareStylePopover.vue'
 import ShareTocPanel from '@/components/share/ShareTocPanel.vue'
 import ShareWatermark from '@/components/share/ShareWatermark.vue'
+import '@/styles/shareConversationReadingThemes.css'
 import { useBranding } from '@/composables/useBranding'
+import { useReadonlyFilePreview } from '@/composables/useReadonlyFilePreview'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatRemaining } from '@/utils/shareExpiry'
 import { installSharePageGuard } from '@/utils/sharePageGuard'
@@ -399,9 +543,32 @@ import {
   writeTocMode,
   type TocMode,
 } from '@/utils/shareReaderToc'
+import {
+  buildSharedConversationMarkdown,
+  buildSharedMarkdownFilename,
+  buildStyledShareUrl,
+  getShareReadingStyle,
+  readShareReadingPrefs,
+  resolveStyleIdFromQuery,
+  saveShareReadingPrefs,
+  type ShareReadingPrefs,
+} from '@/utils/shareReadingStyle'
 
 // echarts / mermaid 体积大，渲染内核必须懒加载，不能压进分享页首屏包
 const MessageRenderer = defineAsyncComponent(() => import('@/components/MessageRenderer.vue'))
+// 文件预览弹窗同理懒加载：访客多数时候只是读文字，不该为「可能点开一个附件」付首屏成本
+const LogFilePreviewModal = defineAsyncComponent(
+  () => import('@/components/chat/LogFilePreviewModal.vue'),
+)
+
+// 回答里的 PDF / Office / 图片链接原本在 readonly 下会被渲染器拦掉默认行为，点了没反应；
+// 接上只读预览后访客至少能看一眼文件（产物链接自带 token，无需登录态）。
+const {
+  filePreview,
+  closeFilePreview,
+  handleCanvasPreview,
+  handleGeneratedFilePreview,
+} = useReadonlyFilePreview()
 
 type Phase = 'loading' | 'locked' | 'ready' | 'error'
 
@@ -525,6 +692,70 @@ function turnStamp(turn: ShareTurn): string {
 /* ----------------------------- 目录折叠 ----------------------------- */
 const tocMode = ref<TocMode>('expand')
 const floatingTocOpen = ref(false)
+
+/* ----------------------------- 排版样式偏好与导出下拉 ----------------------------- */
+const stylePopoverRef = ref<{ close: () => void } | null>(null)
+const stylePopoverOpen = ref(false)
+const exportMenuRef = ref<HTMLElement | null>(null)
+const exportMenuOpen = ref(false)
+
+const initShareReadingPrefs = (): ShareReadingPrefs => {
+  const saved = readShareReadingPrefs(tocStorage())
+  const queryStyle = resolveStyleIdFromQuery(route.query.style)
+  return queryStyle ? { ...saved, styleId: queryStyle } : saved
+}
+
+const readingPrefs = ref<ShareReadingPrefs>(initShareReadingPrefs())
+const currentReadingStyle = computed(() => getShareReadingStyle(readingPrefs.value.styleId))
+const styledLinkPreview = computed(() =>
+  readingPrefs.value.styleId === 'default'
+    ? `/share/${shareId.value}`
+    : `/share/${shareId.value}?style=${readingPrefs.value.styleId}`,
+)
+watch(readingPrefs, (next) => saveShareReadingPrefs(next, tocStorage()), { deep: true })
+watch(
+  () => route.query.style,
+  (next) => {
+    const queryStyle = resolveStyleIdFromQuery(next)
+    if (queryStyle && queryStyle !== readingPrefs.value.styleId) {
+      readingPrefs.value = { ...readingPrefs.value, styleId: queryStyle }
+    }
+  },
+)
+
+function closeExportMenu(): void {
+  exportMenuOpen.value = false
+}
+
+function toggleExportMenu(): void {
+  const next = !exportMenuOpen.value
+  exportMenuOpen.value = next
+  if (next) {
+    stylePopoverRef.value?.close()
+    floatingTocOpen.value = false
+    hideRailTooltip()
+  }
+}
+
+function handleStylePopoverOpenChange(open: boolean): void {
+  stylePopoverOpen.value = open
+  if (open) {
+    closeExportMenu()
+    floatingTocOpen.value = false
+    hideRailTooltip()
+  }
+}
+
+const shareNotice = ref('')
+let shareNoticeTimer: number | null = null
+function showShareNotice(message: string): void {
+  shareNotice.value = message
+  if (shareNoticeTimer !== null) window.clearTimeout(shareNoticeTimer)
+  shareNoticeTimer = window.setTimeout(() => {
+    shareNotice.value = ''
+    shareNoticeTimer = null
+  }, 2000)
+}
 
 /** 窄屏（< 820px）：侧栏被 CSS 隐藏，目录整体改成顶栏浮层，与 `hidden` 共用同一套 UI。 */
 const NARROW_MAX_WIDTH = 820
@@ -686,8 +917,18 @@ function handleDocumentPointerDown(event: Event): void {
   floatingTocOpen.value = false
 }
 
+function handleExportMenuOutsidePointerDown(event: PointerEvent): void {
+  if (!exportMenuOpen.value) return
+  if (exportMenuRef.value && !exportMenuRef.value.contains(event.target as Node)) {
+    closeExportMenu()
+  }
+}
+
 function handleDocumentKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && floatingTocOpen.value) floatingTocOpen.value = false
+  if (event.key === 'Escape') {
+    if (exportMenuOpen.value) closeExportMenu()
+    if (floatingTocOpen.value) floatingTocOpen.value = false
+  }
 }
 
 async function jumpToTurn(index: number): Promise<void> {
@@ -748,27 +989,83 @@ function setupTurnObserver(): void {
   document.querySelectorAll<HTMLElement>('[data-turn]').forEach((el) => observer?.observe(el))
 }
 
-/* ----------------------------- 复制 / 打印 ----------------------------- */
-async function copyText(text: string, marker: string): Promise<void> {
+/* ----------------------------- 复制 / 导出 / 打印 ----------------------------- */
+async function copyText(text: string, marker: string, notice?: string): Promise<void> {
   const ok = await copyToClipboard(text)
   if (!ok) return
   copied.value = marker
+  if (notice) showShareNotice(notice)
   window.setTimeout(() => {
     if (copied.value === marker) copied.value = ''
   }, 1800)
 }
 
 function copyLink(): void {
-  void copyText(window.location.href, 'link')
+  void copyText(window.location.href, 'link', '已复制分享链接')
+}
+
+function copyStyledLink(): void {
+  closeExportMenu()
+  const target = buildStyledShareUrl(window.location.href, readingPrefs.value.styleId)
+  const label =
+    readingPrefs.value.styleId === 'default'
+      ? '已复制分享链接'
+      : `已复制带「${currentReadingStyle.value.name}」排版的链接`
+  void copyText(target, 'styled-link', label)
+}
+
+function buildCurrentShareMarkdown(): string {
+  return buildSharedConversationMarkdown({
+    title: shareTitle.value,
+    ownerDisplay: meta.value?.owner_display || '',
+    agentName: agentName.value,
+    conversationAtText: conversationAtText.value,
+    turns: turns.value.map((t) => ({
+      index: t.index,
+      question: t.question,
+      answer: t.answer,
+      stamp: turnStamp(t),
+    })),
+  })
+}
+
+function copyAllMarkdown(): void {
+  closeExportMenu()
+  void copyText(buildCurrentShareMarkdown(), 'all-md', `已复制全文 Markdown（${turns.value.length} 轮）`)
+}
+
+function exportMarkdown(): void {
+  closeExportMenu()
+  const markdown = buildCurrentShareMarkdown()
+  const filename = buildSharedMarkdownFilename(shareTitle.value)
+  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  try {
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+  showShareNotice(`已导出 ${filename}`)
 }
 
 function copyTurn(turn: ShareTurn, kind: 'question' | 'answer'): void {
   const text = kind === 'question' ? turn.question : turn.answer
   if (!text) return
-  void copyText(text, `${kind === 'question' ? 'q' : 'a'}-${turn.index}`)
+  void copyText(
+    text,
+    `${kind === 'question' ? 'q' : 'a'}-${turn.index}`,
+    kind === 'question' ? '已复制提问' : '已复制回答',
+  )
 }
 
 async function printPage(): Promise<void> {
+  closeExportMenu()
+  stylePopoverRef.value?.close()
   handleBeforePrint()
   await nextTick()
   window.print()
@@ -908,6 +1205,7 @@ function applyViewportTocMode(): void {
 
 function handleResize(): void {
   applyViewportTocMode()
+  closeExportMenu()
 }
 
 watch(
@@ -949,6 +1247,8 @@ watch(
     headHeight.value = 0
     expandedHeadHeight = 0
     floatingTocOpen.value = false
+    closeExportMenu()
+    stylePopoverRef.value?.close()
     hideRailTooltip()
     void boot()
   },
@@ -958,6 +1258,8 @@ watch(
   () => tocMode.value,
   () => {
     floatingTocOpen.value = false
+    closeExportMenu()
+    stylePopoverRef.value?.close()
     hideRailTooltip()
   },
 )
@@ -972,6 +1274,7 @@ onMounted(() => {
   window.addEventListener('beforeprint', handleBeforePrint)
   window.addEventListener('afterprint', handleAfterPrint)
   document.addEventListener('pointerdown', handleDocumentPointerDown)
+  document.addEventListener('pointerdown', handleExportMenuOutsidePointerDown, true)
   document.addEventListener('keydown', handleDocumentKeydown)
   if (typeof ResizeObserver !== 'undefined') {
     headResizeObserver = new ResizeObserver(() => syncHeadHeight())
@@ -988,7 +1291,12 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeprint', handleBeforePrint)
   window.removeEventListener('afterprint', handleAfterPrint)
   document.removeEventListener('pointerdown', handleDocumentPointerDown)
+  document.removeEventListener('pointerdown', handleExportMenuOutsidePointerDown, true)
   document.removeEventListener('keydown', handleDocumentKeydown)
+  if (shareNoticeTimer !== null) {
+    window.clearTimeout(shareNoticeTimer)
+    shareNoticeTimer = null
+  }
   headResizeObserver?.disconnect()
   headResizeObserver = null
 })
@@ -1061,25 +1369,26 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   height: 0;
   justify-content: flex-end;
-  padding-right: 14px;
+  padding-right: 18px;
 }
 .toc-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  margin-top: 8px;
-  padding: 5px 11px;
-  border: 1px solid #e5e9f0;
+  gap: 7px;
+  height: 36px;
+  margin-top: 10px;
+  padding: 0 15px;
+  border: 1px solid #d8dee8;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.72);
-  color: #6b7280;
-  font-size: 11px;
-  font-weight: 800;
+  background: rgba(255, 255, 255, 0.9);
+  color: #374151;
+  font-size: 12.5px;
+  font-weight: 700;
   cursor: pointer;
-  backdrop-filter: blur(6px);
-  box-shadow: 0 6px 18px -12px rgba(16, 24, 40, 0.4);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.28), 0 1px 3px rgba(15, 23, 42, 0.06);
   opacity: 0.42;
-  transition: opacity 0.16s ease, border-color 0.16s, color 0.16s, background 0.16s;
+  transition: opacity 0.16s ease, border-color 0.16s, color 0.16s, background 0.16s, transform 0.16s, box-shadow 0.16s;
 }
 .toc-pill:hover,
 .toc-pill:focus-visible,
@@ -1088,6 +1397,22 @@ onBeforeUnmount(() => {
   border-color: #1677ff;
   background: #fff;
   color: #0958d9;
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -10px rgba(22, 119, 255, 0.32);
+}
+.toc-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(22, 119, 255, 0.08);
+  color: #1677ff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 820px) {
   .doc-layout,
@@ -1270,8 +1595,8 @@ onBeforeUnmount(() => {
 }
 .toc-panel-float {
   position: absolute;
-  right: 12px;
-  top: 44px;
+  right: 18px;
+  top: 52px;
 }
 
 /* ---------- 每轮卡片里的复制按钮 ---------- */
@@ -1385,6 +1710,7 @@ onBeforeUnmount(() => {
 }
 
 .bubble-user {
+  position: relative;
   max-width: 85%;
   padding: 10px 14px;
   border-radius: 16px 16px 6px 16px;
@@ -1392,11 +1718,17 @@ onBeforeUnmount(() => {
   color: #fff;
   font-size: 13.5px;
   line-height: 1.65;
+  white-space: normal;
+}
+
+.bubble-user-text {
+  display: block;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .bubble-ai {
+  position: relative;
   flex: 1;
   min-width: 0;
   max-width: calc(100% - 34px);
@@ -1405,6 +1737,60 @@ onBeforeUnmount(() => {
   border-radius: 16px 16px 16px 6px;
   background: #fff;
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+}
+
+/* 悬停消息气泡内嵌复制浮标（即使隐藏轮次序号仍可随时复制，打印自动隐藏） */
+.bubble-copy-btn {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.92);
+  color: #64748b;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.bubble-copy-btn:hover {
+  color: #1677ff;
+  border-color: rgba(22, 119, 255, 0.35);
+  background: #fff;
+}
+.bubble-copy-user {
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.92);
+}
+.bubble-copy-user:hover {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.28);
+  color: #fff;
+}
+.bubble-user:hover .bubble-copy-btn,
+.bubble-ai:hover .bubble-copy-btn,
+.bubble-copy-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  .bubble-copy-btn {
+    opacity: 0.72;
+    pointer-events: auto;
+  }
 }
 
 .avatar-ai,

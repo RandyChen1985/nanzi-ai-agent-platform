@@ -1,0 +1,963 @@
+/*
+ * 聊天日志阅读与打印排版主题（仅供 ChatLogs.vue 使用）。
+ *
+ * 两条隔离边界：
+ * 1. 所有样式严格限定在 `.chat-log-reading-area[data-reading-style="..."]` 容器内，
+ *    绝不触碰 AI 聊天页（EmbedChat / AgentDebug）和公共 `messageMarkdownHost.css`；
+ * 2. 桌面端（>= 768px）与打印态生效，移动端空间有限，保持默认清爽排版不介入。
+ */
+
+.chat-log-print-header {
+  display: none;
+}
+
+@media (min-width: 768px), print {
+  .chat-log-reading-area {
+    transition: background-color 0.2s ease;
+  }
+
+  .chat-log-reading-area .chat-log-reading-paper {
+    transition: background-color 0.2s ease, border-color 0.2s ease, padding 0.2s ease;
+  }
+
+  /* 字号三档（同时作用在用户气泡、AI Markdown 正文与源码 pre，覆盖 messageMarkdownHost 的固定 14px） */
+  .chat-log-reading-area[data-reading-size='compact'] .chat-log-user-bubble,
+  .chat-log-reading-area[data-reading-size='compact'] .chat-log-ai-body,
+  .chat-log-reading-area[data-reading-size='compact'] .chat-log-message-host .markdown-body {
+    font-size: 12.5px;
+    line-height: 1.62;
+  }
+
+  .chat-log-reading-area[data-reading-size='comfort'] .chat-log-user-bubble,
+  .chat-log-reading-area[data-reading-size='comfort'] .chat-log-ai-body,
+  .chat-log-reading-area[data-reading-size='comfort'] .chat-log-message-host .markdown-body {
+    font-size: 15.5px;
+    line-height: 1.85;
+  }
+
+  /* 纯净阅读模式：隐藏执行步数、模型与轨迹按钮，专注正文 */
+  .chat-log-reading-area.chat-log-hide-meta .chat-log-turn-meta-extra,
+  .chat-log-reading-area.chat-log-hide-meta .chat-log-ai-meta-extra {
+    display: none !important;
+  }
+
+  /* 隐藏轮次序号（隐藏「第 N 轮 · 时间」整条分隔带，屏幕阅读与打印同步生效） */
+  .chat-log-reading-area.chat-log-hide-turn-divider .chat-log-turn-divider {
+    display: none !important;
+  }
+
+  /* 隐藏多轮会话中当前聚焦轮次的淡蓝外框、底色与默认主题蓝色轮次角标，并统一底部间距防切轮跳动 */
+  .chat-log-reading-area.chat-log-hide-turn-highlight .chat-log-turn-article {
+    border-color: transparent !important;
+    border-width: 0 !important;
+    background-color: transparent !important;
+    border-radius: 0 !important;
+    padding-top: 0 !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    padding-bottom: 1.75rem !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+  }
+
+  .chat-log-reading-area.chat-log-hide-turn-highlight .chat-log-turn-article:last-child {
+    padding-bottom: 0.5rem !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='default'].chat-log-hide-turn-highlight .chat-log-turn-badge {
+    background-color: #f8fafc !important;
+    border-color: #e5e7eb !important;
+    color: #475569 !important;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 2：公文纪要（Editorial 衬线纸感）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='editorial'] {
+    background-color: #f7f4ee;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-reading-paper {
+    background-color: #fbf9f4;
+    border: 1px solid #e6dfd3;
+    border-radius: 4px;
+    padding: 32px 38px;
+    box-shadow: 0 8px 28px rgba(41, 37, 36, 0.05);
+    font-family: 'Songti SC', 'STSong', 'Noto Serif SC', Georgia, serif;
+    color: #262320;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-turn-divider > span.h-px {
+    background-color: #dfd8cc;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-turn-badge {
+    background: transparent !important;
+    border-color: #d6cfc2 !important;
+    color: #9f1239 !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] [data-chat-role='user-row'] {
+    flex-direction: row !important;
+    margin-bottom: 12px;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-user-avatar,
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-ai-avatar {
+    display: none !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-user-col {
+    align-items: flex-start !important;
+    max-width: 100% !important;
+    width: 100%;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-user-bubble {
+    width: 100%;
+    border-radius: 0 !important;
+    background: transparent !important;
+    color: #1c1917 !important;
+    box-shadow: none !important;
+    border-left: 3px solid #9f1239;
+    padding: 4px 28px 4px 14px !important;
+    font-weight: 700;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-user-copy {
+    background-color: #f3eee4 !important;
+    color: #78716c !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-ai-body {
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    padding: 4px 0 0 !important;
+    color: #262320;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host h1,
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host h2,
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host h3 {
+    color: #1c1917;
+    border-bottom: 1px solid #e6dfd3;
+    padding-bottom: 5px;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host blockquote {
+    border-left: 3px solid #9f1239;
+    background-color: #f3eee4;
+    color: #57534e;
+    padding: 8px 14px;
+    border-radius: 0 6px 6px 0;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host .markdown-table-scroll {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host table {
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-top: 2px solid #292524;
+    border-bottom: 2px solid #292524;
+    background: transparent;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host th {
+    background-color: #f3eee4;
+    color: #292524;
+    border-bottom: 1px solid #57534e;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host th + th,
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host td + td {
+    border-left-color: #e7e1d6;
+  }
+
+  .chat-log-reading-area[data-reading-style='editorial'] .chat-log-message-host td {
+    border-color: #e7e1d6;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 3：杂志专刊（Magazine 翠墨期刊）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='magazine'] {
+    background-color: #eef4f2;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-reading-paper {
+    background-color: #ffffff;
+    border-radius: 16px;
+    padding: 28px 34px;
+    border: 1px solid #d5ebe6;
+    border-top: 5px solid #0f766e;
+    box-shadow: 0 12px 32px rgba(19, 78, 74, 0.07);
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-turn-divider > span.h-px {
+    background-color: #cce3de;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-turn-badge {
+    background-color: #0f766e !important;
+    border-color: #0f766e !important;
+    color: #ffffff !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] [data-chat-role='user-row'] {
+    flex-direction: row !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-user-avatar {
+    background-color: #0f766e !important;
+    color: #ffffff !important;
+    border-radius: 9999px !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-user-col {
+    align-items: flex-start !important;
+    max-width: 100% !important;
+    flex: 1;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-user-bubble {
+    width: 100%;
+    border-radius: 12px !important;
+    background-color: #f0fdfa !important;
+    color: #134e4a !important;
+    border: 1px solid #99f6e4;
+    box-shadow: none !important;
+    font-weight: 600;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-user-copy {
+    background-color: #ffffff !important;
+    color: #0f766e !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-ai-avatar {
+    background-color: #ccfbf1 !important;
+    color: #0f766e !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-ai-body {
+    border-color: #d5ebe6 !important;
+    border-radius: 14px !important;
+    padding: 16px 20px !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-message-host h1,
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-message-host h2,
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-message-host h3 {
+    color: #134e4a;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-message-host blockquote {
+    border-left: 3px solid #0f766e;
+    background-color: #f0fdfa;
+    color: #115e59;
+    padding: 8px 14px;
+    border-radius: 0 8px 8px 0;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-message-host .markdown-table-scroll {
+    border-color: #cde4df;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-message-host th {
+    background-color: #134e4a;
+    color: #f0fdfa;
+    border-color: #0f766e;
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-message-host th + th {
+    border-left-color: rgba(255, 255, 255, 0.16);
+  }
+
+  .chat-log-reading-area[data-reading-style='magazine'] .chat-log-message-host tbody tr:nth-child(even) td {
+    background-color: #f6fbfa;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 4：极简文档（Notion Clean 纯净白纸）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='notion'] {
+    background-color: #ffffff;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-reading-paper {
+    max-width: 780px;
+    padding: 6px 12px;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-user-avatar,
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-ai-avatar,
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-user-label {
+    display: none !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] [data-chat-role='user-row'] {
+    flex-direction: row !important;
+    margin-bottom: 10px;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-user-col {
+    align-items: flex-start !important;
+    max-width: 100% !important;
+    width: 100%;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-user-bubble {
+    width: 100%;
+    border-radius: 10px !important;
+    background-color: #f7f7f5 !important;
+    color: #111827 !important;
+    border: 1px solid #ecece8;
+    box-shadow: none !important;
+    font-weight: 600;
+    padding: 10px 34px 10px 14px !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-user-bubble > span::before {
+    content: 'Q';
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background-color: #111827;
+    color: #ffffff;
+    font-size: 10.5px;
+    font-weight: 800;
+    margin-right: 8px;
+    vertical-align: 1px;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-user-copy {
+    background-color: #ffffff !important;
+    color: #6b7280 !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-ai-body {
+    border: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    padding: 4px 2px !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='notion'] .chat-log-message-host th {
+    background-color: #f9fafb;
+    color: #374151;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 5：商务报告（Executive Navy 深蓝简报）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='executive'] {
+    background-color: #eef2f7;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-reading-paper {
+    background-color: #ffffff;
+    border-radius: 10px;
+    padding: 28px 34px;
+    border: 1px solid #dbe2ec;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.06);
+    background-image: linear-gradient(90deg, #1e3a8a 0%, #2563eb 65%, #38bdf8 100%);
+    background-size: 100% 4px;
+    background-repeat: no-repeat;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-turn-divider > span.h-px {
+    background-color: #cbd5e1;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-turn-badge {
+    background-color: #1e3a8a !important;
+    border-color: #1e3a8a !important;
+    color: #ffffff !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-user-bubble {
+    background: linear-gradient(135deg, #1e3a8a, #1d4ed8) !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-ai-avatar {
+    background-color: #dbeafe !important;
+    color: #1e3a8a !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-ai-body {
+    border: 1px solid #e2e8f0 !important;
+    border-left: 3px solid #1e3a8a !important;
+    border-radius: 2px 12px 12px 2px !important;
+    box-shadow: none !important;
+    padding: 16px 20px !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-message-host h1,
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-message-host h2 {
+    color: #1e3a8a;
+    padding-bottom: 5px;
+    border-bottom: 1.5px solid #dbeafe;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-message-host .markdown-table-scroll {
+    border-color: #cbd5e1;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-message-host th {
+    background-color: #1e3a8a;
+    color: #ffffff;
+    border-color: #1e3a8a;
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-message-host th + th {
+    border-left-color: rgba(255, 255, 255, 0.18);
+  }
+
+  .chat-log-reading-area[data-reading-style='executive'] .chat-log-message-host tbody tr:nth-child(even) td {
+    background-color: #f8fafc;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 6：暖纸护眼（Warm Paper 书卷暖调）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='warm'] {
+    background-color: #efe8da;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-reading-paper {
+    background-color: #f7f2e8;
+    border: 1px solid #e3d8c3;
+    border-radius: 14px;
+    padding: 26px 32px;
+    box-shadow: 0 6px 22px rgba(120, 53, 15, 0.05);
+    color: #3b3126;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-turn-divider > span.h-px {
+    background-color: #dfd4bf;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-turn-badge {
+    background-color: #eadfc9 !important;
+    border-color: #dccfb8 !important;
+    color: #78350f !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-user-bubble {
+    background-color: #b45309 !important;
+    color: #fffbeb !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-ai-avatar {
+    background-color: #fde68a !important;
+    color: #92400e !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-ai-body {
+    background-color: #fcf9f2 !important;
+    border-color: #e7dcc7 !important;
+    box-shadow: none !important;
+    color: #3b3126;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-message-host th {
+    background-color: #efe5d2;
+    color: #451a03;
+    border-color: #dccfb8;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-message-host tbody tr:nth-child(even) td {
+    background-color: #f4ecdc;
+  }
+
+  .chat-log-reading-area[data-reading-style='warm'] .chat-log-message-host blockquote {
+    border-left: 3px solid #b45309;
+    background-color: #f1e8d6;
+    color: #78350f;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 7：紫韵书笺（Violet Studio 雅紫创意稿）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='violet'] {
+    background-color: #f4f1fb;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-reading-paper {
+    background-color: #ffffff;
+    border: 1px solid #e4dcf9;
+    border-radius: 18px;
+    padding: 28px 34px;
+    box-shadow: 0 14px 36px rgba(109, 40, 217, 0.07);
+    background-image: linear-gradient(90deg, #7c3aed 0%, #a855f7 55%, #ec4899 100%);
+    background-size: 100% 3px;
+    background-repeat: no-repeat;
+    color: #27233a;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-turn-divider > span.h-px {
+    background-color: #e2daf7;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-turn-badge {
+    background-color: #ede9fe !important;
+    border-color: #ddd6fe !important;
+    color: #5b21b6 !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-user-bubble {
+    background: linear-gradient(135deg, #6d28d9, #8b5cf6) !important;
+    color: #ffffff !important;
+    box-shadow: 0 4px 12px rgba(109, 40, 217, 0.2);
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-ai-avatar {
+    background-color: #ede9fe !important;
+    color: #6d28d9 !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-ai-body {
+    background-color: #fefdff !important;
+    border-color: #ebe5fc !important;
+    border-radius: 14px !important;
+    box-shadow: none !important;
+    padding: 16px 20px !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-message-host h1,
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-message-host h2,
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-message-host h3 {
+    color: #4c1d95;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-message-host th {
+    background-color: #f5f3ff;
+    color: #4c1d95;
+    border-color: #ddd6fe;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-message-host tbody tr:nth-child(even) td {
+    background-color: #faf8ff;
+  }
+
+  .chat-log-reading-area[data-reading-style='violet'] .chat-log-message-host blockquote {
+    border-left: 3px solid #6d28d9;
+    background-color: #f5f3ff;
+    color: #5b21b6;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 8：极客终端（Tech Spec 工程技术笔记）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='tech'] {
+    background-color: #e8eef5;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-reading-paper {
+    background-color: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 24px 30px;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+    color: #0f172a;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-turn-divider > span.h-px {
+    background-color: #cbd5e1;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-turn-badge {
+    background-color: #0f172a !important;
+    border-color: #0f172a !important;
+    color: #38bdf8 !important;
+    border-radius: 5px !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] [data-chat-role='user-row'] {
+    flex-direction: row !important;
+    margin-bottom: 12px;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-user-avatar {
+    background-color: #0f172a !important;
+    color: #38bdf8 !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-user-col {
+    align-items: flex-start !important;
+    max-width: 100% !important;
+    flex: 1;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-user-bubble {
+    width: 100%;
+    background-color: #0f172a !important;
+    color: #f1f5f9 !important;
+    border-radius: 8px !important;
+    border-left: 3px solid #38bdf8;
+    box-shadow: none !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-ai-avatar {
+    background-color: #e0f2fe !important;
+    color: #0284c7 !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-ai-body {
+    background-color: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 8px !important;
+    box-shadow: none !important;
+    padding: 15px 18px !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-message-host .markdown-table-scroll {
+    border-color: #cbd5e1;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-message-host th {
+    background-color: #0f172a;
+    color: #f8fafc;
+    border-color: #0f172a;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-message-host th + th {
+    border-left-color: rgba(255, 255, 255, 0.16);
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-message-host tbody tr:nth-child(even) td {
+    background-color: #f1f5f9;
+  }
+
+  .chat-log-reading-area[data-reading-style='tech'] .chat-log-message-host blockquote {
+    border-left: 3px solid #0284c7;
+    background-color: #f0f9ff;
+    color: #0c4a6e;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 9：红头纪要（Official Memo 政企正式纪要）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='official'] {
+    background-color: #f3f4f6;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-reading-paper {
+    background-color: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 2px;
+    padding: 32px 40px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+    font-family: 'FangSong', 'Songti SC', 'STSong', 'PingFang SC', serif;
+    color: #111827;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-reading-paper::before {
+    content: '';
+    display: block;
+    height: 6px;
+    margin: -8px 0 18px;
+    border-top: 3px solid #b91c1c;
+    border-bottom: 1px solid #b91c1c;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-turn-badge {
+    background-color: #fef2f2 !important;
+    border-color: #fecaca !important;
+    color: #b91c1c !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-user-avatar,
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-ai-avatar {
+    display: none !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] [data-chat-role='user-row'] {
+    flex-direction: row !important;
+    margin-bottom: 12px;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-user-col {
+    align-items: flex-start !important;
+    max-width: 100% !important;
+    width: 100%;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-user-bubble {
+    width: 100%;
+    border-radius: 2px !important;
+    background-color: #fef2f2 !important;
+    color: #7f1d1d !important;
+    border: 1px solid #fecaca;
+    border-left: 4px solid #b91c1c;
+    box-shadow: none !important;
+    font-weight: 700;
+    padding: 9px 32px 9px 14px !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-user-copy {
+    background-color: #ffffff !important;
+    color: #991b1b !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-ai-body {
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    padding: 4px 0 0 !important;
+    color: #111827;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-message-host .markdown-table-scroll {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-message-host table {
+    border-radius: 0;
+    border: 1px solid #6b7280;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-message-host th,
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-message-host td {
+    border-color: #d1d5db;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-message-host th + th,
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-message-host td + td {
+    border-left-color: #d1d5db;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-message-host th {
+    background-color: #f9fafb;
+    color: #111827;
+  }
+
+  .chat-log-reading-area[data-reading-style='official'] .chat-log-message-host blockquote {
+    border-left: 3px solid #b91c1c;
+    background-color: #fef2f2;
+    color: #7f1d1d;
+  }
+
+  /* ----------------------------------------------------------------
+     主题 10：松林雅集（Botanical Sage 雾绿自然风）
+     ---------------------------------------------------------------- */
+  .chat-log-reading-area[data-reading-style='sage'] {
+    background-color: #e9efe7;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-reading-paper {
+    background-color: #f7faf5;
+    border: 1px solid #d6e2d2;
+    border-radius: 16px;
+    padding: 26px 32px;
+    box-shadow: 0 8px 24px rgba(54, 83, 20, 0.05);
+    color: #243022;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-turn-divider > span.h-px {
+    background-color: #d3dfd0;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-turn-badge {
+    background-color: #ecfccb !important;
+    border-color: #bef264 !important;
+    color: #365314 !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-user-bubble {
+    background-color: #3f6212 !important;
+    color: #f7fee7 !important;
+    box-shadow: 0 2px 8px rgba(63, 98, 18, 0.18);
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-ai-avatar {
+    background-color: #d9f99d !important;
+    color: #365314 !important;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-ai-body {
+    background-color: #ffffff !important;
+    border-color: #dce7d8 !important;
+    border-radius: 14px !important;
+    box-shadow: none !important;
+    padding: 16px 20px !important;
+    color: #243022;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-message-host h1,
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-message-host h2,
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-message-host h3 {
+    color: #1a2e05;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-message-host th {
+    background-color: #e8f0e4;
+    color: #1a2e05;
+    border-color: #cbd9c6;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-message-host tbody tr:nth-child(even) td {
+    background-color: #f2f7f0;
+  }
+
+  .chat-log-reading-area[data-reading-style='sage'] .chat-log-message-host blockquote {
+    border-left: 3px solid #3f6212;
+    background-color: #eef5ea;
+    color: #365314;
+  }
+}
+
+/* =================================================================
+   打印输出：仅当聊天日志显式触发打印（body.chat-logs-printing）时生效，
+   严禁干扰平台其他页面的原生打印行为。
+   ================================================================= */
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm 14mm 16mm;
+  }
+
+  body.chat-logs-printing * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html:has(body.chat-logs-printing),
+  body.chat-logs-printing {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  /* 隐藏 Dashboard 外壳与聊天日志非阅读控件 */
+  body.chat-logs-printing aside,
+  body.chat-logs-printing header:not(.chat-log-print-header),
+  body.chat-logs-printing .chat-log-no-print,
+  body.chat-logs-printing .chat-log-user-copy,
+  body.chat-logs-printing .chat-log-ai-copy,
+  body.chat-logs-printing .chat-log-ai-meta-extra,
+  body.chat-logs-printing .chat-log-turn-meta-extra {
+    display: none !important;
+  }
+
+  /* 展开所有滚动/定高父容器，避免多页对话只印出第一屏 */
+  body.chat-logs-printing #app,
+  body.chat-logs-printing #app > div,
+  body.chat-logs-printing main,
+  body.chat-logs-printing .chat-logs-root,
+  body.chat-logs-printing .chat-logs-split,
+  body.chat-logs-printing .chat-logs-detail,
+  body.chat-logs-printing .chat-log-reading-area {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    max-width: none !important;
+    width: 100% !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+  }
+
+  body.chat-logs-printing .chat-log-reading-area .chat-log-reading-paper {
+    max-width: none !important;
+    width: 100% !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    padding: 12px 16px !important;
+  }
+
+  body.chat-logs-printing .chat-log-reading-area[data-reading-style='default'] .chat-log-reading-paper,
+  body.chat-logs-printing .chat-log-reading-area[data-reading-style='notion'] .chat-log-reading-paper {
+    padding: 4px 2px !important;
+  }
+
+  body.chat-logs-printing .chat-log-print-header {
+    display: block !important;
+    margin-bottom: 20px;
+    padding-bottom: 14px;
+    border-bottom: 1.5px solid #cbd5e1;
+  }
+
+  body.chat-logs-printing .chat-log-turn-article {
+    border: 0 !important;
+    background: transparent !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    padding-top: 0 !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    padding-bottom: 1.75rem !important;
+  }
+
+  body.chat-logs-printing .chat-log-turn-article:last-child {
+    padding-bottom: 0.5rem !important;
+  }
+
+  body.chat-logs-printing .chat-log-reading-area[data-reading-style='default'] .chat-log-turn-badge {
+    background-color: #f8fafc !important;
+    border-color: #e5e7eb !important;
+    color: #475569 !important;
+  }
+
+  /* 不对整轮设 break-inside: avoid-page（超 1 页的长回复会造成上页大片留白），
+     改为保护轮次分隔带、用户气泡、引用块和表格单行 */
+  body.chat-logs-printing .chat-log-turn-divider {
+    break-after: avoid;
+  }
+
+  body.chat-logs-printing .chat-log-user-bubble,
+  body.chat-logs-printing .chat-log-message-host tr,
+  body.chat-logs-printing .chat-log-message-host blockquote,
+  body.chat-logs-printing .chat-log-message-host pre {
+    break-inside: avoid;
+  }
+
+  /* 解除桌面端横向滚动与 min-width:680px，避免多列表格打印时被裁切右半边 */
+  body.chat-logs-printing .chat-log-message-host .markdown-table-scroll {
+    overflow: visible !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  body.chat-logs-printing .chat-log-message-host table {
+    min-width: 0 !important;
+    width: 100% !important;
+    table-layout: auto !important;
+  }
+
+  body.chat-logs-printing .chat-log-message-host th {
+    white-space: normal !important;
+  }
+
+  /* 打印纸上隐藏无意义的 [打开] 按钮与代码复制角标 */
+  body.chat-logs-printing .chat-log-message-host a[href^='canvas://'],
+  body.chat-logs-printing .chat-log-message-host .code-copy-btn,
+  body.chat-logs-printing .chat-log-message-host .markdown-table-toolbar {
+    display: none !important;
+  }
+}

@@ -34,7 +34,8 @@ def _actions_block(source: str) -> str:
 
 def _title_row_block(source: str) -> str:
     start = source.index("引擎连接状态：正常态只留一个小圆点")
-    end = source.index("<!-- 折叠按钮独立于整卡点击", start)
+    # 结束锚点：标题行结束（折叠按钮已按用户要求删除，改用「操作区」注释作为边界）
+    end = source.index("操作区：窄屏一行图标", start)
     return source[start:end]
 
 
@@ -110,10 +111,15 @@ def test_header_stacks_title_and_actions_until_desktop():
 
     # md–lg（768–1023px）标题与操作区上下堆叠：那个区间左栏已占宽度，
     # 三个文字按钮并排会把中文压成两三行。lg 起才恢复横排。
-    assert "flex flex-col justify-between bg-white rounded-2xl border border-gray-200/80 shadow-sm transition-all lg:flex-row lg:items-center lg:gap-4" in source
-    assert ":class=\"heroCollapsed ? 'gap-4 p-2.5 md:p-3' : 'gap-4 p-4 md:p-5'\"" in source
-    # 手机端（<768px）这张卡整块不渲染，改由紧凑工具条承担标题与动作，
-    # 所以折叠态不再需要 max-md 的横排特例（留着就是永不生效的死类名）。
+    assert (
+        "flex flex-col justify-between gap-4 rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm "
+        "lg:flex-row lg:items-center lg:gap-4 md:p-5" in source
+    )
+    # 折叠按钮与副标题已按用户要求删除：卡片高度与标题字号都固定，不再有 heroCollapsed 分支。
+    assert "heroCollapsed" not in source
+    assert "折叠标题区" not in source
+    assert "管理 RAGFlow 知识库、平台扩展元数据" not in source
+    # 手机端（<768px）这张卡整块不渲染，改由紧凑工具条承担标题与动作。
     assert 'v-if="!isPhone"' in source
     assert "max-md:flex-row" not in source
     # 标题区可收缩，避免把操作区挤出容器

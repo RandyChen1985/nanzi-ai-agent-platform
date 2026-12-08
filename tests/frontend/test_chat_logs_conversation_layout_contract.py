@@ -37,7 +37,7 @@ def test_user_message_is_right_aligned_bubble_and_ai_reply_keeps_wide_document_f
 
     # AI 行：正常方向（靠左），正文容器 flex-1 撑满内容列而不是缩成气泡
     assert 'class="flex items-start gap-2.5 group/reply"' in src
-    assert "rounded-2xl rounded-tl-sm border border-gray-200/80 bg-white" in src
+    assert "rounded-2xl rounded-tl-sm border border-gray-100 bg-white" in src
     assert '<div class="flex-1 min-w-0">' in src
     # 正文仍是宽幅文档流渲染器，不能被气泡限宽挤坏
     assert "message-host chat-log-message-host max-w-none text-slate-800 break-words" in src

@@ -126,8 +126,11 @@ def test_team_space_colors_stay_on_primary_and_neutral_gray():
     lowered = text.lower()
     for token in ("violet", "purple", "emerald"):
         assert token not in lowered, f"团队空间配色不应再出现 {token}（改成 primary 或中性灰）"
-    # 选中态与「上传目录」同一套：bg-primary/10 text-primary，不渐变、不紫
-    assert "bg-primary/10 font-semibold text-primary" in text
+    # 选中态：三组（我的 / 公共资源 / 团队空间）统一为「极淡底 + 中性深灰字」，
+    # 主色只留在图标上——早期是 bg-primary/10 text-primary，双行之后整行像被点亮，已收掉
+    assert "bg-primary/[0.05] font-semibold text-gray-700 dark:bg-primary/10 dark:text-gray-200" in text
+    # 「我的 / 公共资源」与团队空间行共用同一个常量，避免再分叉
+    assert "const mineRowClass =" in text
     # 徽标：仍是 primary / 中性灰两档，但**不做高亮**——团队空间绝大多数行都是「可编辑」
     # （自己的空间），给蓝底 + 加粗只会让左栏一片蓝色噪音、盖过空间名本身。
     # 所以三档统一「无底色 + 淡边框 + 淡文字」，字号与「公共资源·只读」胶囊同级（9px）。
@@ -138,8 +141,8 @@ def test_team_space_colors_stay_on_primary_and_neutral_gray():
     assert "text-[10px] font-semibold" not in text
     # 徽标字号与左侧「只读」胶囊一致
     assert 'px-1 py-px text-[9px] font-normal' in text
-    # 深色模式跟着改，不是只改亮色
-    assert "dark:bg-primary/15" in text
+    # 深色模式跟着改，不是只改亮色（选中态取最淡档：亮色 5%、深色 10%）
+    assert "dark:bg-primary/10 dark:text-gray-200" in text
     assert "dark:text-primary-bright" in text
 
 

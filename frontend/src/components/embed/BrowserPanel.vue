@@ -2053,6 +2053,7 @@ const captchaFailureReason = computed(
  * 清掉红色警示与 HUD，避免"AI 已放弃"的提示一直挂在画面上。
  */
 const clearResolvedCaptchaState = () => {
+  stopCaptchaResultProbe();
   captchaDetected.value = false;
   captchaFailureDismissed.value = false;
   captchaHudDismissed.value = false;
@@ -2990,8 +2991,15 @@ const connect = async () => {
           startCaptchaResultProbe();
         }
       } else if (captchaDetected.value || isCaptchaAction.value) {
-        // 页面已恢复（例如人工拖动滑块通过了验证）：收掉红色提示与 HUD
+        // 页面已恢复（例如人工拖动滑块通过了验证）：收掉红色提示与 HUD，并恢复自动刷新
+        const wasCaptcha = captchaDetected.value;
         clearResolvedCaptchaState();
+        if (!interactionInProgress.value && !autoRefreshPaused.value && !pollTimer) {
+          startPolling();
+        }
+        if (wasCaptcha && controlOwner.value === 'human') {
+          setTemporaryMessage('✅ 验证已通过，可继续操作或点击「交还 AI」');
+        }
       }
       if (currentHumanAction.value) {
         currentHumanAction.value.detail = '✅ 操作已生效';

@@ -84,6 +84,14 @@ EMAIL_FROM_ADDRESS_KEY = "email_from_address"
 #: SMTP 加密方式允许的取值（none 仅适用于免认证内网中继）
 EMAIL_SMTP_SECURITY_VALUES = ("ssl", "starttls", "none")
 
+#: 邮件群发的发送节奏（V230 起，与加列同迁移）。写死常量在多客户现场必然翻车：
+#: 内网中继希望「发快点」，受限的云邮箱则需要「发慢点」否则被临时封禁。
+EMAIL_BROADCAST_INTERVAL_KEY = "email_broadcast_interval_ms"
+EMAIL_BROADCAST_RETRIES_KEY = "email_broadcast_max_retries"
+#: 间隔上限一分钟：再长就属于「分批发送」，不是本参数该表达的能力
+EMAIL_BROADCAST_INTERVAL_RANGE = (0, 60_000)
+EMAIL_BROADCAST_RETRIES_RANGE = (0, 5)
+
 #: 发件人地址形状校验：刻意不 import AuthService，避免 config_service 反向依赖 auth_service。
 _EMAIL_SHAPE_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -263,6 +271,23 @@ def validate_config_update(key: str, value: str) -> None:
         text = str(value or "").strip()
         if text and not _EMAIL_SHAPE_RE.match(text):
             raise ValueError("email_from_address 格式不正确")
+    elif key == EMAIL_BROADCAST_INTERVAL_KEY:
+        # 读取侧对脏值会静默回落到 300ms，界面上却显示管理员填的值——先拦住
+        try:
+            interval = int(str(value or "").strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("email_broadcast_interval_ms 必须是整数（毫秒）") from exc
+        low, high = EMAIL_BROADCAST_INTERVAL_RANGE
+        if not (low <= interval <= high):
+            raise ValueError(f"邮件群发间隔必须在 {low}-{high} 毫秒之间")
+    elif key == EMAIL_BROADCAST_RETRIES_KEY:
+        try:
+            retries = int(str(value or "").strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("email_broadcast_max_retries 必须是整数") from exc
+        low, high = EMAIL_BROADCAST_RETRIES_RANGE
+        if not (low <= retries <= high):
+            raise ValueError(f"邮件群发重试次数必须在 {low}-{high} 之间")
 
 _SYSTEM_CONFIGS_TABLE = Table(
     "system_configs",

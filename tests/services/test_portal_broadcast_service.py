@@ -274,7 +274,23 @@ def test_every_broadcast_endpoint_requires_admin():
     from app.core.dependencies import require_admin
 
     routes = {route.path: route for route in broadcast.router.routes}
-    assert set(routes) == {"/preview", "/send", "/records", "/records/{record_id}"}
+    assert set(routes) == {
+        # 站内信群发
+        "/preview",
+        "/send",
+        # 邮件群发
+        "/email/ready",
+        "/email/preview",
+        "/email/send",
+        # 试发（只发给自己）
+        "/test/portal",
+        "/test/email",
+        # 两种通道共用的历史记录与进度
+        "/records",
+        "/records/{record_id}",
+        "/records/{record_id}/progress",
+        "/records/{record_id}/abort",
+    }
 
     for path, route in routes.items():
         assert require_admin in _dependency_calls(route), f"{path} 缺少 require_admin 依赖"

@@ -142,14 +142,23 @@ class BrowserRuntime:
         self._ai_action_status.pop(session_id, None)
         await self.broadcast_event(session_id, {"type": "ai_action", "action": "", "detail": ""})
 
+    def _clear_captcha_session_state(self, session_id: str) -> None:
+        """统一清理单个会话的验证码重试额度、放弃标记与解算器缓存。"""
+        self._captcha_attempts.pop(session_id, None)
+        self._captcha_gave_up.discard(session_id)
+        clear_state = getattr(self.captcha_solver, "clear_session_state", None)
+        if callable(clear_state):
+            clear_state(session_id)
+        else:
+            self.captcha_solver.reset_trigger_guard(session_id)
+
     async def clean_idle_sessions(self, max_idle_seconds: float = 1800) -> list[str]:
         """按空闲时间自动释放过期的 Chromium 实例与内存快照。"""
         cleaned = await self.worker.clean_idle_sessions(max_idle_seconds=max_idle_seconds)
         for session_id in cleaned:
             self._snapshots.pop(session_id, None)
             self._session_locks.pop(session_id, None)
-            self._captcha_gave_up.discard(session_id)
-            self.captcha_solver.reset_trigger_guard(session_id)
+            self._clear_captcha_session_state(session_id)
             state = self._human_controls.pop(session_id, None)
             if state is not None:
                 state.released.set()
@@ -302,26 +311,51 @@ class BrowserRuntime:
             )
             return self.control_state(session_id)
 
+    async def _clear_captcha_human_required_action(self, session_id: str) -> None:
+        """清除残留的「AI 未能完成验证码」动作提示，避免重连或交还后重复弹出。"""
+        current = self._ai_action_status.get(session_id)
+        if current and current.get("action") == "captcha_human_required":
+            await self.clear_ai_action(session_id)
+
     async def release_human_control(
         self,
         session_id: str,
         *,
         owner_id: str | None = None,
+        only_if_owner: bool = False,
+        reset_captcha: bool = True,
     ) -> dict[str, Any]:
+        released_state = False
         async with self._session_lock(session_id):
-            state = self._human_controls.pop(session_id, None)
-            if state is not None:
-                state.released.set()
-            # 用户显式交还 AI = 希望 AI 继续处理：重置验证码重试额度并解除"已放弃自动解算"，
-            # 让 AI 重新获得完整尝试机会。
-            # 这里刻意不校验 owner_id、也不因"当前没有接管状态"提前返回：
-            # 交还的本质是"放弃控制权"而非"抢占"，且接管状态可能已被超时自动释放
-            # 或重开面板清理——此前这两种情况都会直接 return，用户表现为"点了没反应"
-            # （控制权没释放、额度没重置，AI 也不会重新尝试）。
-            self._captcha_attempts.pop(session_id, None)
-            self._captcha_gave_up.discard(session_id)
-            self.captcha_solver.reset_trigger_guard(session_id)
-            return self.control_state(session_id)
+            state = self._human_controls.get(session_id)
+            if only_if_owner:
+                # WebSocket 断线被动清理：仅释放确属该连接的人工接管，
+                # 既不踢掉其他标签页的人工操作，也不误清未绑定连接的验证码人工态。
+                if state is not None and owner_id is not None and state.owner_id == owner_id:
+                    self._human_controls.pop(session_id, None)
+                    state.released.set()
+                    released_state = True
+            else:
+                state = self._human_controls.pop(session_id, None)
+                if state is not None:
+                    state.released.set()
+                    released_state = True
+            if reset_captcha:
+                # 用户显式交还 AI = 希望 AI 继续处理：重置验证码重试额度并解除"已放弃自动解算"，
+                # 让 AI 重新获得完整尝试机会。
+                # 这里刻意不校验 owner_id、也不因"当前没有接管状态"提前返回：
+                # 交还的本质是"放弃控制权"而非"抢占"，且接管状态可能已被超时自动释放
+                # 或重开面板清理——此前这两种情况都会直接 return，用户表现为"点了没反应"
+                # （控制权没释放、额度没重置，AI 也不会重新尝试）。
+                self._captcha_attempts.pop(session_id, None)
+                self._captcha_gave_up.discard(session_id)
+                self.captcha_solver.reset_trigger_guard(session_id)
+            control = self.control_state(session_id)
+        if released_state:
+            await self.broadcast_event(session_id, {"type": "control_state", **control})
+        if reset_captcha or released_state:
+            await self._clear_captcha_human_required_action(session_id)
+        return control
 
     async def _release_human_control_state(self, session_id: str) -> bool:
         """释放人工接管状态并广播控制权变化（不重置重试额度）。"""
@@ -335,7 +369,17 @@ class BrowserRuntime:
             session_id,
             {"type": "control_state", **self.control_state(session_id)},
         )
+        await self._clear_captcha_human_required_action(session_id)
         return True
+
+    async def release_manual_mouse(self, session_id: str) -> None:
+        """断线兜底：若人工拖拽途中连接断开，确保释放远端页面的鼠标按键。"""
+        if not self.worker.has_session(session_id):
+            return
+        async with self._session_lock(session_id):
+            release = getattr(self.worker, "release_manual_mouse", None)
+            if callable(release):
+                await release(session_id)
 
     async def _reusable_page_info(
         self, session_id: str, target_url: str
@@ -372,6 +416,7 @@ class BrowserRuntime:
         # 否则复用同一 Chromium 会话时，残留状态会让 _wait_for_ai_control 判定
         # "人工在 N 秒内未持续操作"，把打开面板的请求直接打成 503。
         await self._release_human_control_state(session.id)
+        await self._clear_captcha_human_required_action(session.id)
         target_url = session.current_url or "https://www.baidu.com/"
 
         # 页面已在目标 URL 上：本次打开不需要任何页面动作，因此无需页面控制权，
@@ -1404,6 +1449,7 @@ class BrowserRuntime:
             round_event.set()
         async with self._session_lock(session_id):
             self._snapshots.pop(session_id, None)
+            self._clear_captcha_session_state(session_id)
             state = self._human_controls.pop(session_id, None)
             if state is not None:
                 state.released.set()
@@ -1411,6 +1457,11 @@ class BrowserRuntime:
 
     async def shutdown(self) -> None:
         self._snapshots.clear()
+        self._captcha_attempts.clear()
+        self._captcha_gave_up.clear()
+        clear_all = getattr(self.captcha_solver, "clear_all_session_states", None)
+        if callable(clear_all):
+            clear_all()
         for task in list(self._captcha_tasks.values()):
             task.cancel()
         self._captcha_tasks.clear()

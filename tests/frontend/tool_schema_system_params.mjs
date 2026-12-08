@@ -56,10 +56,10 @@ check('扁平形态保持扁平，扩展不被当成普通参数', () => {
 
 check('校验拦截空名、重名、普通参数冲突、空值', () => {
   const errors = validateSystemParams([
-    { name: '', type: 'string', value: 'x', description: '' },
-    { name: 'applicant', type: 'string', value: '', description: '' },
-    { name: 'applicant', type: 'string', value: 'x', description: '' },
-    { name: 'amount', type: 'string', value: 'x', description: '' },
+    { name: '', type: 'string', source: 'literal', value: 'x', description: '' },
+    { name: 'applicant', type: 'string', source: 'literal', value: '', description: '' },
+    { name: 'applicant', type: 'string', source: 'literal', value: 'x', description: '' },
+    { name: 'amount', type: 'string', source: 'literal', value: 'x', description: '' },
   ], [{ name: 'amount' }])
   assert.equal(errors.some((e) => e.includes('缺少名称')), true)
   assert.equal(errors.some((e) => e.includes('重复')), true)
