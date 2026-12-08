@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Token 消耗趋势 · 交互频次视图补一条交互人数线（双 Y 轴）</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px 24px 60px;
+    background: #f5f7fa;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: #334155;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  .page-title { font-size: 15px; font-weight: 700; color: #0f172a; margin: 0 0 4px; }
+  .page-sub { font-size: 12.5px; color: #94a3b8; margin: 0 0 18px; line-height: 1.7; }
+  .page-sub code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: #475569; }
+
+  .card {
+    background: #fff;
+    border: 1px solid #e8eef5;
+    border-radius: 14px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+    margin-bottom: 18px;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 16px 18px 10px; flex-wrap: wrap;
+  }
+  .card-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .card-title { font-size: 14.5px; font-weight: 700; color: #0f172a; margin: 0; }
+  .range-pill {
+    font-size: 10.5px; font-weight: 600; color: #64748b; background: #f1f5f9;
+    border-radius: 999px; padding: 2px 8px; white-space: nowrap;
+  }
+  .tabs { display: inline-flex; gap: 2px; background: #f1f5f9; border-radius: 9px; padding: 2px; }
+  .tab {
+    border: 0; background: transparent; cursor: pointer; font-family: inherit;
+    font-size: 11.5px; font-weight: 600; color: #64748b; padding: 5px 10px;
+    border-radius: 7px; white-space: nowrap;
+  }
+  .tab.on { background: #fff; color: #1677ff; box-shadow: 0 1px 2px rgba(15,23,42,.08); }
+
+  .card-body { padding: 4px 18px 16px; }
+
+  /* 摘要条 */
+  .legend-bar {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 6px 18px; font-size: 12px; color: #64748b;
+    padding: 4px 0 10px; border-bottom: 1px dashed #eef2f7; margin-bottom: 6px;
+  }
+  .lg { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+  .lg strong { font-weight: 700; color: #0f172a; }
+  .lg .unit { color: #94a3b8; }
+
+  .chart-wrap { position: relative; }
+
+  /* 视角切换（原型专用） */
+  .proto-bar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin: 0 0 16px; padding: 10px 14px;
+    background: #fff; border: 1px dashed #cbd5e1; border-radius: 12px;
+    font-size: 12.5px; color: #475569;
+  }
+  .proto-bar .label { font-weight: 700; color: #0f172a; }
+  .pill-btn {
+    border: 1px solid #dbe3ec; background: #fff; cursor: pointer; font-family: inherit;
+    font-size: 12px; font-weight: 600; color: #475569; padding: 5px 12px; border-radius: 999px;
+  }
+  .pill-btn.on { background: #1677ff; border-color: #1677ff; color: #fff; }
+
+  /* 说明区 */
+  .notes { padding: 0 18px 18px; }
+  .notes h3 {
+    font-size: 12.5px; font-weight: 700; color: #0f172a; margin: 14px 0 8px;
+    padding-top: 12px; border-top: 1px solid #f1f5f9;
+  }
+  .notes h3:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+  .notes ul { margin: 0; padding-left: 18px; }
+  .notes li { font-size: 12.5px; line-height: 1.9; color: #475569; }
+  .notes li b { color: #0f172a; }
+  .notes code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: #334155; }
+  .tag {
+    display: inline-block; font-size: 10.5px; font-weight: 700; border-radius: 5px;
+    padding: 1px 6px; margin-right: 4px; vertical-align: 1px;
+  }
+  .tag.rec { background: #ecfdf5; color: #047857; }
+  .tag.warn { background: #fff7ed; color: #c2410c; }
+
+  /* tooltip 样例 */
+  .tip-demo {
+    margin-top: 10px; display: inline-block; background: rgba(255,255,255,.98);
+    border: 1px solid #e5e9f0; border-radius: 8px; padding: 8px 11px;
+    box-shadow: 0 4px 14px rgba(15,23,42,.08); font-size: 12px; line-height: 1.9;
+  }
+  .tip-demo .t-date { font-weight: 700; color: #0f172a; margin-bottom: 2px; }
+  .tip-demo .t-row { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+  .tip-demo .t-row span:first-child { color: #64748b; }
+  .tip-demo .t-row b { color: #0f172a; font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 720px) {
+    body { padding: 16px 12px 40px; }
+    .card-head { padding: 14px 14px 8px; }
+    .card-body { padding: 4px 14px 14px; }
+    .notes { padding: 0 14px 14px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 class="page-title">Token 消耗 · 交互频次视图补「交互人数」线</h1>
+  <p class="page-sub">
+    页面：<code>前端 src/views/TokenStats.vue</code> 的「消耗趋势分析 · 交互频次」视图。
+    数据源现状：<code>GET /api/portal/dashboard/token-stats/trends</code> 只返回
+    <code>calls / prompt_tokens / completion_tokens / total_tokens</code>，<b>没有人数</b>，需要后端补一个每日去重人数。
+  </p>
+
+  <div class="proto-bar">
+    <span class="label">效果对比：</span>
+    <button class="pill-btn on" data-view="after">改后（双 Y 轴 + 人数线）</button>
+    <button class="pill-btn" data-view="before">改前（仅频次）</button>
+    <span style="color:#94a3b8">← 点按钮切换；下面是同一批数据的两种画法</span>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title-row">
+        <h2 class="card-title">消耗趋势分析</h2>
+        <span class="range-pill">2026-12-02 ~ 2026-12-08</span>
+      </div>
+      <div class="tabs">
+        <button class="tab">输入/输出堆叠</button>
+        <button class="tab on">交互频次</button>
+        <button class="tab">均次消耗</button>
+      </div>
+    </div>
+
+    <div class="card-body">
+      <div class="legend-bar" id="legendBar"></div>
+      <div class="chart-wrap">
+        <svg id="chart" viewBox="0 0 1120 360" preserveAspectRatio="xMidYMid meet"
+             style="width:100%;height:auto;display:block" role="img"
+             aria-label="每日交互次数与交互人数双轴折线图"></svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="notes">
+      <h3>数据口径（需要后端配合）</h3>
+      <ul>
+        <li><b>交互人数</b> = 当日去重用户数，口径与聊天日志「按用户」一致：
+          <code>COUNT(DISTINCT COALESCE(NULLIF(username,''), user_id))</code>
+          ——用户名缺失的历史行按 <code>user_id</code> 归属，不会被算成一个「空用户」。</li>
+        <li><b>接口变更</b>：<code>/token-stats/trends</code> 每行多返回一个 <code>users</code> 字段；
+          该接口是 <code>func.date(created_at)</code> 分组，加的是聚合列，不影响分组语义。</li>
+        <li><b>管理端专用</b>：非管理员本来就被过滤成「只有自己」，人数恒为 1、这条线没有信息量，
+          因此<b>仅管理员显示</b>。落地时前端也做兜底，避免普通用户看到一条恒为 1 的直线。</li>
+      </ul>
+
+      <h3>视觉与交互</h3>
+      <ul>
+        <li><span class="tag rec">改后</span><b>双 Y 轴</b>：左轴交互次数（绿）、右轴人数（蓝），
+          两条线各自占满纵向空间——这是这个需求的关键，频次峰值 36 与人数 8 同轴时人数会被压到贴底。</li>
+        <li><b>颜色分工</b>：频次沿用现有绿色 <code>#059669</code> + 渐变面积；人数用天蓝
+          <code>#0284c7</code>、细实线、无面积填充，避免两块面积互相遮挡。</li>
+        <li><b>摘要条</b>补人数峰值：「每日交互人数 · 峰值 8 人（12-05）」。</li>
+        <li><b>tooltip</b> 仍用 axis 触发，一行两值，不用悬停两次。</li>
+        <li><b>空数据</b>照旧：人数为 0 的日期正常落在 0 线上，不因除零或 undefined 断线。</li>
+      </ul>
+
+      <h3>悬停提示样例</h3>
+      <div class="tip-demo">
+        <div class="t-date">2026-12-05</div>
+        <div class="t-row"><span><i class="dot" style="background:#059669;display:inline-block;margin-right:5px"></i>对话交互次数</span><b>36 次</b></div>
+        <div class="t-row"><span><i class="dot" style="background:#0284c7;display:inline-block;margin-right:5px"></i>交互人数</span><b>8 人</b></div>
+        <div class="t-row" style="border-top:1px dashed #eef2f7;margin-top:3px;padding-top:3px"><span>人均交互</span><b>4.5 次/人</b></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // 与截图同形的一周数据（12-02 ~ 12-08），人数是同一批交互的去重用户数
+  var DATA = [
+    { date: "12-02", calls: 28, users: 5 },
+    { date: "12-03", calls: 32, users: 6 },
+    { date: "12-04", calls: 21, users: 4 },
+    { date: "12-05", calls: 36, users: 8 },
+    { date: "12-06", calls: 18, users: 5 },
+    { date: "12-07", calls: 20, users: 6 },
+    { date: "12-08", calls: 16, users: 4 }
+  ];
+
+  var W = 1120, H = 360;
+  var PAD = { l: 46, r: 54, t: 26, b: 36 };
+  var INNER_W = W - PAD.l - PAD.r;
+  var INNER_H = H - PAD.t - PAD.b;
+  var LEFT_MAX = 40;   // 交互次数
+  var RIGHT_MAX = 10;  // 人数
+
+  var COLOR_CALLS = "#059669";
+  var COLOR_USERS = "#0284c7";
+
+  var svg = document.getElementById("chart");
+  var legendBar = document.getElementById("legendBar");
+
+  function xAt(i) {
+    var n = DATA.length;
+    return PAD.l + (n <= 1 ? INNER_W / 2 : (i / (n - 1)) * INNER_W);
+  }
+  function yLeft(v) { return PAD.t + INNER_H - (Math.max(0, v) / LEFT_MAX) * INNER_H; }
+  function yRight(v) { return PAD.t + INNER_H - (Math.max(0, v) / RIGHT_MAX) * INNER_H; }
+
+  // Catmull-Rom → 三次贝塞尔，得到与 ECharts smooth 相近的观感
+  function smoothPath(pts) {
+    if (!pts.length) return "";
+    var d = "M " + pts[0].x.toFixed(2) + " " + pts[0].y.toFixed(2);
+    for (var i = 0; i < pts.length - 1; i++) {
+      var p0 = pts[i - 1] || pts[i];
+      var p1 = pts[i];
+      var p2 = pts[i + 1];
+      var p3 = pts[i + 2] || p2;
+      var c1x = p1.x + (p2.x - p0.x) / 6;
+      var c1y = p1.y + (p2.y - p0.y) / 6;
+      var c2x = p2.x - (p3.x - p1.x) / 6;
+      var c2y = p2.y - (p3.y - p1.y) / 6;
+      d += " C " + c1x.toFixed(2) + " " + c1y.toFixed(2) + ", " +
+           c2x.toFixed(2) + " " + c2y.toFixed(2) + ", " +
+           p2.x.toFixed(2) + " " + p2.y.toFixed(2);
+    }
+    return d;
+  }
+
+  function el(tag, attrs) {
+    var node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (var k in attrs) {
+      if (Object.prototype.hasOwnProperty.call(attrs, k)) {
+        node.setAttribute(k, attrs[k]);
+      }
+    }
+    return node;
+  }
+
+  function render(view) {
+    var withUsers = view === "after";
+    svg.innerHTML = "";
+
+    // ---- 网格线（左轴刻度）----
+    for (var g = 0; g <= LEFT_MAX; g += 10) {
+      var gy = yLeft(g);
+      svg.appendChild(el("line", {
+        x1: PAD.l, y1: gy, x2: PAD.l + INNER_W, y2: gy,
+        stroke: g === 0 ? "#e5e9f0" : "#edf2f7",
+        "stroke-width": 1,
+        "stroke-dasharray": g === 0 ? "0" : "4 4"
+      }));
+      var tl = el("text", {
+        x: PAD.l - 10, y: gy + 3.5, "text-anchor": "end",
+        fill: withUsers ? "#059669" : "#94a3b8",
+        "font-size": "10", "font-weight": "600"
+      });
+      tl.textContent = String(g);
+      svg.appendChild(tl);
+    }
+
+    // ---- 右轴刻度（人数）----
+    if (withUsers) {
+      for (var r = 0; r <= RIGHT_MAX; r += 2) {
+        var ry = yRight(r);
+        var tr = el("text", {
+          x: PAD.l + INNER_W + 10, y: ry + 3.5, "text-anchor": "start",
+          fill: "#0284c7", "font-size": "10", "font-weight": "600"
+        });
+        tr.textContent = String(r);
+        svg.appendChild(tr);
+      }
+      var axisLabelR = el("text", {
+        x: PAD.l + INNER_W + 10, y: PAD.t - 10, "text-anchor": "start",
+        fill: "#0284c7", "font-size": "9.5", "font-weight": "700"
+      });
+      axisLabelR.textContent = "人数";
+      svg.appendChild(axisLabelR);
+
+      var axisLabelL = el("text", {
+        x: PAD.l - 10, y: PAD.t - 10, "text-anchor": "end",
+        fill: "#059669", "font-size": "9.5", "font-weight": "700"
+      });
+      axisLabelL.textContent = "次数";
+      svg.appendChild(axisLabelL);
+    }
+
+    // ---- X 轴标签 ----
+    DATA.forEach(function (item, i) {
+      var tx = el("text", {
+        x: xAt(i), y: PAD.t + INNER_H + 20, "text-anchor": "middle",
+        fill: "#94a3b8", "font-size": "10.5"
+      });
+      tx.textContent = item.date;
+      svg.appendChild(tx);
+    });
+
+    // ---- 频次：渐变面积 + 绿线 ----
+    var callsPts = DATA.map(function (item, i) {
+      return { x: xAt(i), y: yLeft(item.calls) };
+    });
+    var baseY = yLeft(0);
+    var areaD = smoothPath(callsPts) +
+      " L " + callsPts[callsPts.length - 1].x.toFixed(2) + " " + baseY.toFixed(2) +
+      " L " + callsPts[0].x.toFixed(2) + " " + baseY.toFixed(2) + " Z";
+
+    var defs = el("defs", {});
+    var grad = el("linearGradient", { id: "gCalls", x1: "0", y1: "0", x2: "0", y2: "1" });
+    grad.appendChild(el("stop", { offset: "0", "stop-color": "#059669", "stop-opacity": "0.20" }));
+    grad.appendChild(el("stop", { offset: "1", "stop-color": "#059669", "stop-opacity": "0" }));
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+    svg.appendChild(el("path", { d: areaD, fill: "url(#gCalls)", stroke: "none" }));
+
+    svg.appendChild(el("path", {
+      d: smoothPath(callsPts), fill: "none", stroke: COLOR_CALLS,
+      "stroke-width": 2.2, "stroke-linecap": "round", "stroke-linejoin": "round"
+    }));
+    callsPts.forEach(function (p) {
+      svg.appendChild(el("circle", {
+        cx: p.x, cy: p.y, r: 3.4, fill: "#fff",
+        stroke: COLOR_CALLS, "stroke-width": 2
+      }));
+    });
+
+    // ---- 人数：蓝线（细实线、无面积）----
+    if (withUsers) {
+      var usersPts = DATA.map(function (item, i) {
+        return { x: xAt(i), y: yRight(item.users) };
+      });
+      svg.appendChild(el("path", {
+        d: smoothPath(usersPts), fill: "none", stroke: COLOR_USERS,
+        "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round"
+      }));
+      usersPts.forEach(function (p) {
+        svg.appendChild(el("circle", {
+          cx: p.x, cy: p.y, r: 3.2, fill: "#fff",
+          stroke: COLOR_USERS, "stroke-width": 2
+        }));
+      });
+    }
+
+    // ---- 摘要条 ----
+    var peakCalls = DATA.reduce(function (a, b) { return b.calls > a.calls ? b : a; });
+    var peakUsers = DATA.reduce(function (a, b) { return b.users > a.users ? b : a; });
+    var html =
+      '<span class="lg"><i class="dot" style="background:' + COLOR_CALLS + '"></i>' +
+      '每日对话交互次数 · 峰值 <strong>' + peakCalls.calls + '</strong> <span class="unit">次</span></span>';
+    if (withUsers) {
+      html +=
+        '<span class="lg"><i class="dot" style="background:' + COLOR_USERS + '"></i>' +
+        '每日交互人数 · 峰值 <strong>' + peakUsers.users + '</strong> <span class="unit">人</span>' +
+        '（' + peakUsers.date + '）</span>';
+    }
+    legendBar.innerHTML = html;
+  }
+
+  render("after");
+
+  var buttons = document.querySelectorAll(".pill-btn");
+  Array.prototype.forEach.call(buttons, function (btn) {
+    btn.addEventListener("click", function () {
+      Array.prototype.forEach.call(buttons, function (b) { b.classList.remove("on"); });
+      btn.classList.add("on");
+      render(btn.getAttribute("data-view"));
+    });
+  });
+})();
+</script>
+</body>
+</html>

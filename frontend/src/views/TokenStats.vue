@@ -261,6 +261,11 @@
                 <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
                 每日对话交互次数 · 峰值 <strong class="font-semibold text-gray-900 dark:text-slate-100">{{ formatNumber(peakCalls) }} 次</strong>
               </span>
+              <!-- 人数仅为管理员视角补充：普通用户只统计自己，人数恒为 1 -->
+              <span v-if="userTrendEnabled" class="inline-flex items-center gap-1.5">
+                <span class="h-2 w-2 rounded-full bg-sky-600"></span>
+                每日交互人数 · 峰值 <strong class="font-semibold text-gray-900 dark:text-slate-100">{{ formatNumber(peakUsers) }} 人</strong>
+              </span>
             </template>
             <template v-else>
               <span class="inline-flex items-center gap-1.5">
@@ -771,6 +776,16 @@ const peakCalls = computed(() =>
   (trendData.value || []).reduce((m, item) => Math.max(m, Number(item.calls || 0)), 0),
 );
 
+/**
+ * 「交互人数」线只在管理员视角出现：普通用户本来就被后端过滤成「只有自己」，
+ * 人数恒为 1，这条线对他没有信息量。前端也兜一层，不依赖后端行为。
+ */
+const userTrendEnabled = computed(() => userInfo.value?.role === "admin");
+
+const peakUsers = computed(() =>
+  (trendData.value || []).reduce((m, item) => Math.max(m, Number(item.users || 0)), 0),
+);
+
 const peakDailyAvgTokens = computed(() =>
   (trendData.value || []).reduce((m, item) => {
     const calls = Number(item.calls || 0);
@@ -1016,39 +1031,66 @@ const trendChartOption = computed(() => {
   }
 
   if (trendTab.value === "calls") {
+    // 人数与次数差一个数量级（次数几十、人数个位数），同轴会让人数线贴底，
+    // 所以人数单独挂右轴；非管理员不画（其人数恒为 1）。
+    const users = trendData.value.map((item) => Number(item.users || 0));
+    const callsSeries = {
+      name: "对话交互次数",
+      type: "line",
+      smooth: true,
+      showSymbol: dates.length <= 14,
+      symbolSize: 6,
+      data: calls,
+      lineStyle: { width: 2.2, color: "#059669" },
+      itemStyle: { color: "#059669" },
+      areaStyle: {
+        color: {
+          type: "linear",
+          x: 0, y: 0, x2: 0, y2: 1,
+          colorStops: [
+            { offset: 0, color: "rgba(5, 150, 105, 0.20)" },
+            { offset: 1, color: "rgba(5, 150, 105, 0)" },
+          ],
+        },
+      },
+    };
+    const usersSeries = {
+      name: "交互人数",
+      type: "line",
+      yAxisIndex: 1,
+      smooth: true,
+      showSymbol: dates.length <= 14,
+      symbolSize: 6,
+      data: users,
+      // 不填面积：频次已有渐变面积，两块面积叠在一起会互相遮挡
+      lineStyle: { width: 2, color: "#0284c7" },
+      itemStyle: { color: "#0284c7" },
+    };
     return {
       animationDuration: 350,
       tooltip: baseTooltip,
       grid: baseGrid,
       xAxis: { ...baseXAxis, boundaryGap: false },
-      yAxis: {
+      yAxis: userTrendEnabled.value ? [
+        {
+          type: "value",
+          minInterval: 1,
+          splitLine: { lineStyle: { type: "dashed", color: "#edf2f7" } },
+          axisLabel: { color: "#94a3b8", fontSize: 10 },
+        },
+        {
+          type: "value",
+          minInterval: 1,
+          splitLine: { show: false },
+          axisLabel: { color: "#0284c7", fontSize: 10 },
+        },
+      ] : {
         type: "value",
         minInterval: 1,
         splitLine: { lineStyle: { type: "dashed", color: "#edf2f7" } },
         axisLabel: { color: "#94a3b8", fontSize: 10 },
       },
-      series: [
-        {
-          name: "对话交互次数",
-          type: "line",
-          smooth: true,
-          showSymbol: dates.length <= 14,
-          symbolSize: 6,
-          data: calls,
-          lineStyle: { width: 2.2, color: "#059669" },
-          itemStyle: { color: "#059669" },
-          areaStyle: {
-            color: {
-              type: "linear",
-              x: 0, y: 0, x2: 0, y2: 1,
-              colorStops: [
-                { offset: 0, color: "rgba(5, 150, 105, 0.20)" },
-                { offset: 1, color: "rgba(5, 150, 105, 0)" },
-              ],
-            },
-          },
-        },
-      ],
+      series: userTrendEnabled.value ? [callsSeries, usersSeries] : [callsSeries],
     };
   }
 

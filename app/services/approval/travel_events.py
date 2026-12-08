@@ -11,9 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
-import uuid
+from types import SimpleNamespace
 from typing import Any, Mapping, Optional
 
 from sqlalchemy import select
@@ -25,8 +24,6 @@ from app.services.approval.travel_review import (
     agent_travel_review_card_is_complete,
     parse_agent_review_json,
 )
-
-logger = logging.getLogger(__name__)
 
 TRAVEL_REVIEW_SOURCE_KEY = "approval-travel-review"
 TRAVEL_REVIEW_EVENT_TYPE = "approval.travel_review"
@@ -46,10 +43,8 @@ TRAVEL_REVIEW_PROMPT_TEMPLATE = (
     "类型：{type}\n"
     "外部单号：{external_id}\n"
     "摘要：{summary}\n"
-)
-_REENQUEUE_STATUSES = frozenset({"queued", "received"})
-_RESET_ON_FORCE_STATUSES = frozenset(
-    {"failed", "awaiting", "dispatching", "unmatched", "dispatched"}
+    "节点要求：{detail}\n"
+    "事件负载：{raw_preview}\n"
 )
 
 
@@ -159,7 +154,11 @@ def build_travel_review_user_message(
     summary: str,
     detail: Mapping[str, Any],
 ) -> str:
-    """构造差旅用户消息（单测/契约用）：与路由模板同口径。"""
+    """构造差旅用户消息（单测/契约用）：与路由模板同口径。
+
+    ``detail`` 为表单数据（可能含敏感字段），**不**进「节点要求」行；
+    节点提示词只从事件列 ``InboundEvent.detail``（`{detail}` 占位）进入。
+    """
     detail_dict = dict(detail) if isinstance(detail, Mapping) else {}
     request_id = str(
         detail_dict.get("request_id")
@@ -170,10 +169,21 @@ def build_travel_review_user_message(
     external_id = (
         travel_review_external_id(request_id=request_id) if request_id else ""
     )
-    return TRAVEL_REVIEW_PROMPT_TEMPLATE.format(
-        type=event_type,
-        summary=summary,
-        external_id=external_id,
+    from app.services.events.dispatch_worker import build_event_prompt
+
+    return build_event_prompt(
+        SimpleNamespace(
+            id="",
+            source_key="",
+            external_id=external_id,
+            type=event_type,
+            subject="",
+            summary=summary,
+            detail="",
+            link="",
+            raw_preview="",
+        ),
+        TRAVEL_REVIEW_PROMPT_TEMPLATE,
     )
 
 
@@ -202,78 +212,6 @@ async def process_travel_review_event(event_id: str) -> Optional[str]:
     from app.services.events.dispatch_worker import process_inbound_event
 
     return await process_inbound_event(event_id)
-
-
-async def reclaim_stale_travel_dispatch(
-    event_id: str, *, stale_after_s: int = 900
-) -> bool:
-    """``dispatching`` 超过阈值（热重载杀 worker 常见）则打回 ``queued``。
-
-    默认 900s：差旅 Agent 单次模型调用常 120–180s，过短会在 kick/轮询时误回收、清空 dispatch。
-    """
-    eid = str(event_id or "").strip()
-    if not eid:
-        return False
-    from datetime import datetime, timedelta, timezone
-
-    from app.core.orm import AsyncSessionLocal
-    from app.services.events.dispatch_worker import _load_event
-
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-        seconds=max(30, int(stale_after_s))
-    )
-    async with AsyncSessionLocal() as session:
-        event = await _load_event(session, eid)
-        if event is None:
-            return False
-        if str(getattr(event, "status", "") or "") != "dispatching":
-            return False
-        updated = getattr(event, "updated_at", None)
-        if updated is not None and updated > cutoff:
-            return False
-        event.status = "queued"
-        event.dispatch = None
-        await session.commit()
-        logger.warning(
-            "travel review reclaim: %s dispatching→queued (stale)", eid
-        )
-        return True
-
-
-async def kick_travel_review_dispatch(event_id: str, *, cooldown_s: int = 30) -> bool:
-    """若事件仍排队，补一次 Redis 入队（防热重载丢消息）。
-
-    用短 TTL 锁避免 picc 高频轮询把同一 id 刷爆队列。返回是否真正 LPUSH。
-    """
-    eid = str(event_id or "").strip()
-    if not eid:
-        return False
-    try:
-        await reclaim_stale_travel_dispatch(eid)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("travel review kick: reclaim failed for %s: %s", eid, exc)
-
-    from app.core import redis as redis_mod
-    from app.services.events.dispatch_queue import enqueue_event_dispatch
-
-    client = redis_mod.redis_client
-    if client is None:
-        logger.warning("travel review kick: redis unavailable for %s", eid)
-        return False
-    lock_key = f"nanzi:events:dispatch:kick:{eid}"
-    try:
-        got = await client.set(lock_key, "1", nx=True, ex=max(5, int(cooldown_s)))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("travel review kick: lock failed for %s: %s", eid, exc)
-        got = True  # 锁失败仍尝试入队一次
-    if not got:
-        return False
-    try:
-        await enqueue_event_dispatch(eid)
-        return True
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("travel review kick: enqueue failed for %s: %s", eid, exc)
-        return False
 
 
 async def _select_first(session: AsyncSession, stmt: Any) -> Any:
@@ -310,10 +248,11 @@ async def _find_travel_route(session: AsyncSession) -> Any:
 
 # 差旅入站主路径会直接写标准事件；仍提供确定性映射，便于事件中心 MD 导出/迁移。
 TRAVEL_REVIEW_MAPPING_SPEC: dict[str, Any] = {
-    "external_id": "$.request_id",
+    "external_id": "travel-review:{request_id}:{run_id}",
     "type_template": TRAVEL_REVIEW_EVENT_TYPE,
     "subject": "$.request_id",
     "summary": "$.summary",
+    "detail": "$.detail",
 }
 
 
@@ -404,66 +343,6 @@ async def ensure_travel_review_source_and_route(
     return source, route
 
 
-async def _reenqueue_if_pending(event: Any, *, enqueue: bool) -> None:
-    if not enqueue:
-        return
-    hits = event.route_hits if isinstance(event.route_hits, list) else []
-    if not hits or str(event.status or "") not in _REENQUEUE_STATUSES:
-        return
-    from app.services.events.dispatch_queue import enqueue_event_dispatch
-
-    try:
-        await enqueue_event_dispatch(str(event.id))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "travel review ingest: enqueue failed for %s: %s", event.id, exc
-        )
-
-
-async def _reset_event_for_retry(
-    session: AsyncSession,
-    event: Any,
-    *,
-    detail: Mapping[str, Any],
-    run_id: str,
-    request_id: str,
-    enqueue: bool,
-) -> str:
-    """force 重试：清空旧结局，重新排队派发。"""
-    from app.services.events.dispatch_queue import enqueue_event_dispatch
-    from app.services.events.ingest_service import _match_routes, _raw_preview
-
-    body = build_travel_review_ingest_body(
-        request_id=request_id,
-        detail=detail,
-        run_id=run_id,
-    )
-    routes = await _match_routes(
-        session,
-        source_key=TRAVEL_REVIEW_SOURCE_KEY,
-        event_type=TRAVEL_REVIEW_EVENT_TYPE,
-    )
-    routed = [r.id for r in routes]
-    event.detail = body.decode("utf-8")
-    event.raw_hash = hashlib.sha256(body).hexdigest()
-    event.raw_preview = _raw_preview(body)
-    event.summary = f"差旅预审 run={run_id} request={request_id}"[:512]
-    event.dispatch = None
-    event.route_hits = routed or None
-    event.status = "queued" if routed else "unmatched"
-    await session.commit()
-    if enqueue and routed:
-        try:
-            await enqueue_event_dispatch(str(event.id))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "travel review ingest: re-enqueue failed for %s: %s",
-                event.id,
-                exc,
-            )
-    return str(event.id)
-
-
 def _dispatch_blob_present(dispatch: Any) -> bool:
     if not isinstance(dispatch, Mapping):
         return False
@@ -542,25 +421,18 @@ async def ingest_travel_review_event(
     detail: Mapping[str, Any],
     run_id: str,
     owner_user_id: Any = None,
-    enqueue: bool = True,
-    force: bool = False,
 ) -> str:
-    """写入出差入站：调用一次新建一行（键含 run_id）。读卡仍按单号找最新。"""
-    _ = force  # 历史参数：按次建行后不再复用重置
-    from app.models.event_ingress import InboundEvent
-    from app.services.events.dispatch_queue import enqueue_event_dispatch
-    from app.services.events.ingest_service import (
-        _load_existing_event,
-        _match_routes,
-        _raw_preview,
-    )
+    """写入出差入站：调用一次新建一行（键含 run_id）。读卡仍按单号找最新。
+
+    薄封装：只组装 external_id / payload 并确保来源路由，写入器唯一归属
+    ``app.services.events.ingest_service.ingest_event``（幂等、路由、落库、入队）。
+    """
+    from app.services.events.ingest_service import ingest_event, _raw_preview
 
     await ensure_travel_review_source_and_route(
         session, owner_user_id=owner_user_id
     )
 
-    source_key = TRAVEL_REVIEW_SOURCE_KEY
-    event_type = TRAVEL_REVIEW_EVENT_TYPE
     run = str(run_id or "").strip()
     if not run:
         raise ValueError("run_id 不能为空")
@@ -571,57 +443,18 @@ async def ingest_travel_review_event(
         detail=detail,
         run_id=run,
     )
-    raw_hash = hashlib.sha256(body).hexdigest()
     flow_name = str(detail.get("flow_name") or "差旅审核")
-    subject = f"{flow_name}·{request_id}"
-    summary = f"差旅预审 run={run} request={request_id}"
-
-    routes = await _match_routes(
-        session, source_key=source_key, event_type=event_type
-    )
-    routed = [r.id for r in routes]
-    event_id = str(uuid.uuid4())
-    inbound = InboundEvent(
-        id=event_id,
-        source_key=source_key,
+    uid = coerce_owner_user_id(owner_user_id)
+    event, _created = await ingest_event(
+        session,
+        source_key=TRAVEL_REVIEW_SOURCE_KEY,
         external_id=external_id,
-        type=event_type,
-        subject=subject[:512],
-        summary=summary[:512],
+        event_type=TRAVEL_REVIEW_EVENT_TYPE,
+        subject=f"{flow_name}·{request_id}"[:512],
+        summary=f"差旅预审 run={run} request={request_id}"[:512],
         detail=body.decode("utf-8"),
-        link=None,
-        status="queued" if routed else "unmatched",
-        route_hits=routed or None,
-        dispatch=None,
-        raw_hash=raw_hash,
+        raw_hash=hashlib.sha256(body).hexdigest(),
         raw_preview=_raw_preview(body),
+        extra={"executor_user_id": uid} if uid is not None else None,
     )
-    session.add(inbound)
-    try:
-        await session.commit()
-    except IntegrityError:
-        # 同 run_id 竞态
-        await session.rollback()
-        await ensure_travel_review_source_and_route(
-            session, owner_user_id=owner_user_id
-        )
-        existing = await _load_existing_event(
-            session, source_key=source_key, external_id=external_id
-        )
-        if existing is None:
-            raise
-        await _reenqueue_if_pending(existing, enqueue=enqueue)
-        return str(existing.id)
-
-    if enqueue and routed:
-        try:
-            await enqueue_event_dispatch(event_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "travel review ingest: enqueue failed for %s: %s", event_id, exc
-            )
-    elif not routed:
-        logger.warning(
-            "travel review ingest: no route for %s type=%s", event_id, event_type
-        )
-    return event_id
+    return str(event.id)

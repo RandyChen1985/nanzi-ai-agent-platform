@@ -55,7 +55,8 @@ def test_travel_events_prompt_fetch_tool_then_skill_script():
     assert "travel-review-checklist" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
     assert "scripts/run_travel_rule_checks.py" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
     assert "exec_command" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
-    assert "{detail}" not in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
+    assert "节点要求：{detail}" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
+    assert "事件负载：{raw_preview}" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
     assert "{external_id}" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
 
     msg = te.build_travel_review_user_message(

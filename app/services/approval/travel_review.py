@@ -615,13 +615,15 @@ def build_detail_digest(detail: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def agent_travel_review_card_is_complete(card: Mapping[str, Any] | None) -> bool:
-    """Agent 完整结论卡：结构合法且 checks 可展示（非空且非全 skip）。"""
+    """Agent 完整结论卡：结构合法，且 checks 可展示或已有 Markdown ai_summary。"""
     if not isinstance(card, Mapping):
         return False
     if str(card.get("decision") or "").strip() not in DECISIONS:
         return False
     if not isinstance(card.get("source"), dict):
         return False
+    if str(card.get("ai_summary") or "").strip():
+        return True
     checks = card.get("checks")
     if not isinstance(checks, list) or not checks:
         return False

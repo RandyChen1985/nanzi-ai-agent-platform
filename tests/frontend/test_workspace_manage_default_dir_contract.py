@@ -94,9 +94,18 @@ def test_public_view_refresh_and_back_keep_scope():
     text = _read(PAGE)
     assert 'const currentPrefer = ref<"" | "public_root">("")' in text
     assert 'currentPrefer.value = options.preferPublicRoot ? "public_root" : ""' in text
-    assert text.count('preferPublicRoot: currentPrefer.value === "public_root"') == 2, (
-        "refreshCurrentView / refreshCurrentViewAsync 都必须带 prefer"
-    )
+    # 两个主刷新路径都必须带 prefer（否则退回授权根汇总）。
+    # 按函数窗口断言而不是全文件计数：后续新增了其它刷新入口（如隐藏文件开关触发的
+    # 重新加载），全文件 count 会随正常增长而假失败，而这里锁的是「这两条必须带」。
+    for entry in (
+        "const refreshCurrentView = (forceUsage = false) => {",
+        "const refreshCurrentViewAsync = async () => {",
+    ):
+        start = text.index(entry)
+        window = text[start : start + 1200]
+        assert 'preferPublicRoot: currentPrefer.value === "public_root"' in window, (
+            f"{entry} 必须带上 preferPublicRoot"
+        )
     assert "if (!(isVirtualRoot.value && isPublicDir.value)) {" in text, (
         "公共根子目录后退到 __public__ 时必须真的回退"
     )

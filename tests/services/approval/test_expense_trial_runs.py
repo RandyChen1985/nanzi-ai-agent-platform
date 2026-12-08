@@ -83,6 +83,9 @@ async def test_expense_trial_ingests_uuid(monkeypatch):
     assert run.get("flow_id") == "1333564294337576960"
     assert captured["flow_id"] == "1333564294337576960"
     assert captured["request_id"] == "-1332950"
+    # ingest 的 force/enqueue 开关已删：调用点不再传
+    assert "force" not in captured
+    assert "enqueue" not in captured
 
 
 @pytest.mark.asyncio

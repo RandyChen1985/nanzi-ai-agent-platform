@@ -751,6 +751,20 @@ async def get_token_stats_trends(
     stmt = select(
         func.date(AgentExecutionHistory.created_at).label("date"),
         func.count().label("calls"),
+        # 每日交互人数：口径与聊天日志「按用户」一致——username 优先，空串/NULL 才回落
+        # user_id。直接用 COUNT(DISTINCT username) 会把「只有 user_id 的历史行」漏掉，
+        # 而 COALESCE(username, user_id) 又不会把空串当缺失（空串不是 NULL），
+        # 于是同一批数据会被算成一个额外的「空用户」。这里用 NULLIF 先把空串折成 NULL。
+        # 已知限制（与 user_key 同源）：同一个人若同时有正常行与空 username 行，
+        # 会分别落在 username 键与 user_id 键上、算成两个人。
+        func.count(
+            func.distinct(
+                func.coalesce(
+                    func.nullif(AgentExecutionHistory.username, ""),
+                    AgentExecutionHistory.user_id,
+                )
+            )
+        ).label("users"),
         func.coalesce(func.sum(AgentExecutionHistory.prompt_tokens), 0).label("prompt_tokens"),
         func.coalesce(func.sum(AgentExecutionHistory.completion_tokens), 0).label("completion_tokens"),
         func.coalesce(func.sum(AgentExecutionHistory.total_tokens), 0).label("total_tokens"),
@@ -769,13 +783,20 @@ async def get_token_stats_trends(
     for r in rows:
         results_map[str(r.date)] = {
             "calls": r.calls or 0,
+            "users": r.users or 0,
             "prompt_tokens": int(r.prompt_tokens or 0),
             "completion_tokens": int(r.completion_tokens or 0),
             "total_tokens": int(r.total_tokens or 0),
         }
 
     trends = []
-    empty_stats = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    empty_stats = {
+        "calls": 0,
+        "users": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
     for i in range(span_days):
         d = range_start + timedelta(days=i)
         if d > range_end:
@@ -785,6 +806,7 @@ async def get_token_stats_trends(
         trends.append({
             "date": d_str,
             "calls": stats["calls"],
+            "users": stats["users"],
             "prompt_tokens": stats["prompt_tokens"],
             "completion_tokens": stats["completion_tokens"],
             "total_tokens": stats["total_tokens"],

@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -173,6 +174,7 @@ _EVENT_PROMPT_FIELDS = (
     "summary",
     "detail",
     "link",
+    "raw_preview",
 )
 
 
@@ -180,6 +182,21 @@ def is_event_dispatch_worker_enabled() -> bool:
     """Return False when ``EVENT_DISPATCH_WORKER`` is 0/false/off (tests/local)."""
     raw = os.environ.get("EVENT_DISPATCH_WORKER", "1").strip().lower()
     return raw not in {"0", "false", "off", "no"}
+
+
+_EMPTY_LABEL_LINE_RE = re.compile(r"^[^：:\n]{1,24}[：:]\s*$")
+
+
+def _strip_empty_label_lines(text: str) -> str:
+    """剔除占位替换后只剩「标签：」的空尾巴行（如节点提示词未配置时），并压缩多余空行。"""
+    kept = [
+        line
+        for line in text.splitlines()
+        if not _EMPTY_LABEL_LINE_RE.match(line)
+    ]
+    out = "\n".join(kept)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
 
 
 def event_field_map(event: InboundEvent) -> dict[str, str]:
@@ -200,7 +217,7 @@ def build_event_prompt(event: InboundEvent, prompt_template: Optional[str]) -> s
         for key, value in fields.items():
             rendered = rendered.replace("{{" + key + "}}", value)
             rendered = rendered.replace("{" + key + "}", value)
-        return rendered
+        return _strip_empty_label_lines(rendered)
 
     summary = fields.get("summary") or fields.get("subject") or ""
     event_type = fields.get("type") or "event"
@@ -624,7 +641,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             status=terminal,
             dispatch=dispatch,
             event_type=event_type_snap,
-            summary=dispatch.get("summary") or event_summary_snap,
+            summary=dispatch.get("output") or event_summary_snap,
         )
         if notif_id:
             dispatch["notification_id"] = notif_id
@@ -659,8 +676,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
                     "run_id": run_result.get("trace_id") or run_result.get("run_id"),
                     "agent_name": run_result.get("agent_name"),
                     "agent_status": str(run_result.get("status") or "error"),
-                    "summary": content_text,
-                    "content": content_text,
+                    "output": content_text,
                 }
             )
         return await _finish("failed", dispatch)
@@ -680,8 +696,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
             "run_id": run_result.get("trace_id") or run_result.get("run_id"),
             "agent_name": run_result.get("agent_name"),
             "agent_status": agent_status,
-            "summary": content_text,
-            "content": content_text,
+            "output": content_text,
         }
         return await _finish("dispatched", dispatch)
 
@@ -693,8 +708,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
         "run_id": run_result.get("trace_id") or run_result.get("run_id"),
         "agent_name": run_result.get("agent_name"),
         "agent_status": agent_status,
-        "summary": content_text,
-        "content": content_text,
+        "output": content_text,
         "error": f"agent status={agent_status}",
     }
     return await _finish("awaiting", dispatch)
@@ -726,8 +740,9 @@ async def _run_one(event_id: str) -> None:
         _in_flight_event_ids.discard(eid)
 
 
-#: ``dispatching`` 超过此时长且无心跳，才视为确认死亡可回收（秒）。
+#: 唯一僵死阈值配置 ``EVENT_DISPATCH_STALE_S``：``dispatching`` 超过此时长才视为确认死亡可回收（秒）。
 #: 默认 900：差旅 Agent 单次常 2–3 分钟；过短会在热重载/滚动重启时误杀仍在跑的任务。
+#: internal_precheck.public_status 的对外状态判定同读此配置，不再各自写死。
 def _dispatch_stale_after_s() -> int:
     raw = str(os.environ.get("EVENT_DISPATCH_STALE_S") or "").strip()
     try:
@@ -737,9 +752,9 @@ def _dispatch_stale_after_s() -> int:
 
 
 async def reclaim_stale_dispatching(*, stale_after_s: int | None = None) -> int:
-    """仅回收「确认死亡」的 ``dispatching``：``updated_at`` 早于阈值才打回 ``queued`` 并入队。
-
-    不在查结局路径调用。启动与 worker 空闲时调用，避免一次入站被误二次执行。
+    """唯一回收器：回收「确认死亡」的 ``dispatching``，统一动作 = 置 ``queued`` +
+    清 ``dispatch`` + enqueue 补队。``updated_at`` 早于阈值才回收；``request_key``
+    占用行（内部预审）不回收。启动与 worker 空闲时都调这一个入口，避免一次入站被误二次执行。
     """
     from app.services.events.dispatch_queue import enqueue_event_dispatch
 
@@ -789,11 +804,6 @@ async def reclaim_stale_dispatching(*, stale_after_s: int | None = None) -> int:
     return len(ids)
 
 
-async def reclaim_orphaned_dispatching_on_startup() -> int:
-    """启动时只回收过期 ``dispatching``，不无条件清空（避免误杀仍在跑的任务）。"""
-    return await reclaim_stale_dispatching()
-
-
 def _queued_stale_after_s() -> int:
     raw = str(os.environ.get("EVENT_QUEUED_STALE_S") or "").strip()
     try:
@@ -803,7 +813,7 @@ def _queued_stale_after_s() -> int:
 
 
 async def reclaim_stale_queued(*, stale_after_s: int | None = None) -> int:
-    """兜底补队：捞取 ``status='queued'`` 且超过阈值、又不在 Redis 队列里的孤儿事件重新入队。"""
+    """唯一补队器：捞取 ``status='queued'`` 且超过阈值、又不在 Redis 队列里的孤儿事件重新入队。"""
     from app.services.events.dispatch_queue import (
         enqueue_event_dispatch,
         list_queued_event_ids,
@@ -861,10 +871,10 @@ async def dispatch_worker_loop() -> None:
     """Elastic dispatcher: one loop, dynamic in-flight tasks up to ``target``."""
     logger.info("Event dispatch worker loop started")
     try:
-        await reclaim_orphaned_dispatching_on_startup()
+        await reclaim_stale_dispatching()
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "event dispatch: startup orphan reclaim failed: %s", exc, exc_info=True
+            "event dispatch: startup stale reclaim failed: %s", exc, exc_info=True
         )
     try:
         await reclaim_stale_queued()

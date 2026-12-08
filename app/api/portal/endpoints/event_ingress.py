@@ -815,7 +815,11 @@ async def dry_run_event_source(
     _admin: Dict = Depends(require_admin),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Apply mapping + show would-be routes; default neither persists nor enqueues."""
+    """Apply mapping + show would-be routes; default neither persists nor enqueues.
+
+    ``persist=true`` 是真实进站试投：建行 / 路由匹配 / 入队统一走 ``ingest_event``
+    （进站唯一写入器）；``persist=false`` 只做映射与路由预览，不落库。
+    """
     row = await _get_source_or_404(db, source_id)
     verified: Optional[bool] = None
 
@@ -891,39 +895,25 @@ async def dry_run_event_source(
     if payload.persist:
         if not primary.external_id:
             raise HTTPException(status_code=400, detail="mapped event missing external_id")
-        event_id = str(uuid.uuid4())
         preview = body_bytes.decode("utf-8")
         if len(preview) > _RAW_PREVIEW_MAX:
             preview = preview[:_RAW_PREVIEW_MAX]
-        inbound = InboundEvent(
-            id=event_id,
+        from app.services.events.ingest_service import ingest_event
+
+        inbound, _created = await ingest_event(
+            db,
             source_key=row.source_key,
             external_id=primary.external_id,
-            type=primary.type,
+            event_type=primary.type,
             subject=primary.subject,
             summary=primary.summary,
             detail=primary.detail,
             link=primary.link,
-            status="queued" if (payload.enqueue and routed) else (
-                "unmatched" if not routed else "received"
-            ),
-            route_hits=routed,
-            dispatch=None,
             raw_hash=hashlib.sha256(body_bytes).hexdigest(),
             raw_preview=preview,
         )
-        db.add(inbound)
-        try:
-            await db.commit()
-        except IntegrityError:
-            await db.rollback()
-            raise HTTPException(
-                status_code=409, detail="event already exists for this external_id"
-            ) from None
-        persisted_event_id = event_id
-        if payload.enqueue and routed:
-            await enqueue_event_dispatch(event_id)
-            queued = True
+        persisted_event_id = str(inbound.id)
+        queued = str(getattr(inbound, "status", "") or "").strip().lower() == "queued"
 
     return {
         "data": DryRunOut(
@@ -1160,7 +1150,11 @@ async def replay_inbound_event(
     _admin: Dict = Depends(require_admin),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Re-enqueue ``failed`` / ``awaiting`` events (claim mutex via queued)."""
+    """Re-enqueue ``failed`` / ``awaiting`` events (claim mutex via queued).
+
+    重放就两步：置 ``status="queued"`` + 清 ``dispatch``，再 ``enqueue_event_dispatch``；
+    不自建其它入队/回收逻辑（回收/补队只在 dispatch_worker 一处）。
+    """
     row = await _get_event_or_404(db, event_id)
     if row.status not in _REPLAYABLE_STATUSES:
         raise HTTPException(
@@ -1171,7 +1165,7 @@ async def replay_inbound_event(
             ),
         )
     row.status = "queued"
-    row.updated_at = datetime.utcnow()
+    row.dispatch = None
     await db.commit()
     await enqueue_event_dispatch(event_id)
     await db.refresh(row)

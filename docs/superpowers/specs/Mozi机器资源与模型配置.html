@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mozi 与智能审批中心 · 机器资源与模型配置</title>
+<style>
+  :root {
+    --ink: #1c1917;
+    --muted: #57534e;
+    --line: #e7e5e4;
+    --paper: #fff;
+    --bg: #fafaf9;
+    --accent: #1d4ed8;
+    --code: #44403c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.65 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .page { max-width: 920px; margin: 0 auto; padding: 36px 28px 72px; }
+  h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.3; font-weight: 650; }
+  .lead { margin: 0 0 28px; color: var(--muted); }
+  h2 { margin: 36px 0 12px; font-size: 20px; line-height: 1.35; }
+  h3 { margin: 22px 0 8px; font-size: 17px; }
+  p { margin: 0 0 12px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 0.92em; color: var(--code); }
+  table { width: 100%; margin: 8px 0 16px; border-collapse: collapse; background: var(--paper); font-size: 14.5px; }
+  th, td { padding: 8px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { background: #f5f5f4; font-weight: 600; }
+  ul { margin: 0 0 12px; padding-left: 1.3em; }
+  li { margin: 4px 0; }
+  ul.checks { list-style: none; padding-left: 0; }
+  ul.checks li { display: flex; gap: 8px; align-items: flex-start; }
+  ul.checks input { margin-top: 6px; }
+  @media print {
+    body { background: #fff; }
+    .page { max-width: none; padding: 0; }
+    a { color: inherit; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>机器资源与模型配置</h1>
+  <p class="lead">Mozi 与智能审批中心共用一台主机，模型通过接口接入，不在本机运行。集成步骤见 <a href="Mozi与智能审批中心部署说明.html">部署指南</a>。</p>
+
+  <h2 id="machine">1. 整机规格</h2>
+  <table>
+    <thead><tr><th>配置项</th><th>规格及要求</th></tr></thead>
+    <tbody>
+      <tr><td>CPU</td><td>12 核</td></tr>
+      <tr><td>内存</td><td>48 GB</td></tr>
+      <tr><td>磁盘</td><td>300 GB SSD</td></tr>
+      <tr><td>操作系统</td><td>CentOS 或 Ubuntu</td></tr>
+      <tr><td>端口</td><td>仅对外开放统一入口 <code>80</code>。<code>8080</code>（审批前端）、<code>8081</code>（审批 API）及 <code>8082</code>（Mozi）均仅绑定本机地址，不直接对外提供访问。MySQL <code>3306</code>、Redis <code>6379</code> 不得对公网开放</td></tr>
+    </tbody>
+  </table>
+  <p>应用服务、MySQL 及 Redis 均采用 Docker 容器方式运行。内存按下面的比例划分：应用服务 8 GB、MySQL 16 GB、Redis 16 GB，操作系统及系统缓存预留 8 GB。智能审批中心计入应用服务这 8 GB。部署构建和数据初始化同时进行的任务不超过 1～2 个。</p>
+  <p>磁盘要放下操作系统、容器镜像、应用文件、数据库数据、运行日志和附件临时文件，并留出增长空间。使用率到 80% 前完成扩容评估。安装阶段可以临时开放公网，用来下载镜像和依赖；部署完成后收回。生产运行期间，服务器要能访问 OA OpenAPI、模型服务和 SSO；消息相关网络按实际接入方式放行。</p>
+
+  <h2>2. Mozi 运行环境</h2>
+  <table>
+    <thead><tr><th>配置项</th><th>规格及要求</th></tr></thead>
+    <tbody>
+      <tr><td>运行环境</td><td>Python 3.11</td></tr>
+      <tr><td>应用形态</td><td>前端构建产物以静态资源发布，由后端统一提供访问，不单独占用前端端口</td></tr>
+      <tr><td>数据库</td><td>MySQL</td></tr>
+      <tr><td>缓存服务</td><td>Redis Stack。生产环境启用访问密码。MySQL 与 Redis 端口不得暴露到公网</td></tr>
+      <tr><td>部署方式</td><td>宿主机安装 Docker，以容器运行平台、MySQL、Redis</td></tr>
+      <tr><td>网络访问</td><td>应用服务器须能访问 OA OpenAPI 和 SSO；消息相关网络按实际接入方式放行</td></tr>
+      <tr><td>端口</td><td><code>8082</code>（前端与 API 共用）</td></tr>
+    </tbody>
+  </table>
+
+  <h2>3. 智能审批中心运行环境</h2>
+  <table>
+    <thead><tr><th>配置项</th><th>规格及要求</th></tr></thead>
+    <tbody>
+      <tr><td>运行环境</td><td>后端 Python 3.11；前端构建需 Node.js 20</td></tr>
+      <tr><td>前端端口</td><td><code>8080</code>：经 <code>80</code> 反向代理的页面流量转发到这里</td></tr>
+      <tr><td>API 端口</td><td><code>8081</code>：待办、读单、通过、退回等审批接口转发到这里</td></tr>
+      <tr><td>数据库</td><td>与 Mozi 共用 MySQL 实例，单独建库（建议库名 <code>smart_approval</code>）。数据表由应用初始化创建。专用账号只授予该库所需权限</td></tr>
+      <tr><td>缓存服务</td><td>复用 Mozi 的 Redis，存放已读单据等状态。生产环境启用访问认证</td></tr>
+      <tr><td>服务依赖</td><td>智能审批中心须能访问本机 Mozi（<code>8082</code>）</td></tr>
+    </tbody>
+  </table>
+  <p>统一入口由 Nginx 或等效代理监听 <code>80</code>。审批 API 不要落到默认页面路由：</p>
+  <ul>
+    <li>审批 API：路径前缀 <code>/api/portal/apps/approval</code> 转发至 <code>8081</code>。</li>
+    <li>登录与应用中心：Mozi 的登录及应用中心请求转发至 <code>8082</code>。</li>
+    <li>默认审批页面：前端页面及其静态资源转发至 <code>8080</code>。</li>
+  </ul>
+
+  <h2 id="model">4. 模型</h2>
+  <p>五个模型可以共用同一接口基址和同一把调用密钥。基址不要自带 <code>/chat/completions</code> 或 <code>/embeddings</code>。对话与识图按 Chat Completions 调用，向量按 Embeddings 调用。基址已带版本号（如 <code>/v1</code>）时，向量请求只再拼接 <code>/embeddings</code>；只给根域名时拼接 <code>/v1/embeddings</code>。</p>
+  <p>下表「上游模型标识」是调用时传入的 <code>model</code> 字段，须与模型服务方已开通的标识一致。平台注册名只用于界面和智能体绑定，两者不要互相替代。</p>
+  <table>
+    <thead><tr><th>用途</th><th>平台注册名</th><th>上游模型标识</th></tr></thead>
+    <tbody>
+      <tr><td>系统默认对话模型。须支持工具调用</td><td>GLM-5.3</td><td><code>glm-5.3</code></td></tr>
+      <tr><td>数据查询对话模型</td><td>deepseek-v4-flash</td><td><code>deepseek-v4-flash</code></td></tr>
+      <tr><td>向量模型，维度 <code>4096</code></td><td>Qwen3-Embedding</td><td><code>qwen3-embedding-8b</code></td></tr>
+      <tr><td>默认识图模型</td><td>mimo-v2.6-flash</td><td><code>mimo-v2.6-flash</code></td></tr>
+      <tr><td>识图模型（增强）</td><td>mimo-v2.6-pro</td><td><code>mimo-v2.6-pro</code></td></tr>
+    </tbody>
+  </table>
+  <p>以上五个模型都要在所提供的基址下开通。应用服务器须能稳定访问该地址。模型在企业内网时，提供内网地址，并放行相应路由与防火墙。生产环境不得依赖安装阶段临时开通的公网访问。向量维度固定为 4096，与 <code>qwen3-embedding-8b</code> 一致；更换向量模型后需要重建向量索引。</p>
+  <p>联调应从 Mozi 的实际运行环境发起一次模型请求，确认接口基址、密钥和模型名称可配合使用。管理员工作站能够访问该地址，不能替代这项验证。</p>
+
+  <h2>5. 交付核对</h2>
+  <h3>机器</h3>
+  <ul class="checks">
+    <li><input type="checkbox" id="m1"><label for="m1">已创建智能审批专用 MySQL 库，账号权限限定于该库</label></li>
+    <li><input type="checkbox" id="m2"><label for="m2">已配置统一入口 <code>80</code> 的反向代理，并完成至 <code>8080</code> / <code>8081</code> / <code>8082</code> 的路由转发；应用服务端口仅本机监听</label></li>
+    <li><input type="checkbox" id="m3"><label for="m3">MySQL <code>3306</code>、Redis <code>6379</code> 未对公网开放，生产环境已启用访问认证</label></li>
+    <li><input type="checkbox" id="m4"><label for="m4">从部署服务器能访问 OA OpenAPI、模型服务和 SSO</label></li>
+  </ul>
+  <h3>模型</h3>
+  <ul class="checks">
+    <li><input type="checkbox" id="k1"><label for="k1">接口基址与调用密钥</label></li>
+    <li><input type="checkbox" id="k2"><label for="k2">已开通对话模型 <code>glm-5.3</code>（须支持工具调用）和 <code>deepseek-v4-flash</code></label></li>
+    <li><input type="checkbox" id="k3"><label for="k3">已开通向量模型 <code>qwen3-embedding-8b</code>（维度 4096），以及识图模型 <code>mimo-v2.6-flash</code>、<code>mimo-v2.6-pro</code></label></li>
+    <li><input type="checkbox" id="k4"><label for="k4">已与平台运维从 Mozi 运行环境验证：使用上述密钥和模型名称调用成功，并取得模型响应</label></li>
+  </ul>
+</div>
+</body>
+</html>

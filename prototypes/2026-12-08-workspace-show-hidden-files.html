@@ -1,0 +1,1919 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="交互原型" />
+  <meta name="prototype-summary" content="工作空间新增「显示隐藏文件」开关（默认关闭、记住偏好），支持列表/卡片/抽屉/移动端查看 .env、.gitignore、.claude 等点文件，并严格隔离 .versions / .trash_meta.json / .deleted 等平台内部保留项。" />
+  <title>工作空间 · 显示隐藏文件开关</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f9fafb;
+      --border: #e5e7eb;
+      --border-soft: #f1f5f9;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --text-faint: #9ca3af;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.08);
+      --primary-border: rgba(37, 99, 235, 0.35);
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --sky: #0369a1;
+      --sky-soft: #f0f9ff;
+      --sky-border: #bae6fd;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --rose: #dc2626;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select {
+      font-family: inherit;
+    }
+
+    /* 顶部原型控制台（不属业务 UI） */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: rgba(15, 23, 42, 0.94);
+      backdrop-filter: blur(10px);
+      color: #e2e8f0;
+      padding: 10px 20px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 18px;
+      font-size: 12px;
+    }
+    .proto-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      color: #fff;
+      letter-spacing: 0.01em;
+    }
+    .proto-badge {
+      background: rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      border-radius: 999px;
+      padding: 1px 8px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .proto-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .proto-label {
+      color: #94a3b8;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .seg-group {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: #cbd5e1;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .seg-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+    .seg-btn.active {
+      background: #2563eb;
+      color: #fff;
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(37, 99, 235, 0.4);
+    }
+
+    /* 主画布 */
+    .stage {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 18px 20px 36px;
+    }
+
+    /* 桌面端工作空间容器 */
+    .ws-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    /* Hero 卡片（复刻 WorkspaceManage.vue） */
+    .hero-card {
+      position: relative;
+      border-radius: var(--radius-lg);
+      border: 1px solid rgba(229, 231, 235, 0.9);
+      background:
+        radial-gradient(480px 180px at 94% -10%, rgba(37, 99, 235, 0.10), transparent 72%),
+        linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .hero-left { min-width: 0; }
+    .hero-title-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .hero-title {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .usage-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.85);
+      padding: 2px 10px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .hero-desc {
+      margin: 5px 0 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: #374151;
+      padding: 6px 11px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { background: #f9fafb; border-color: #d1d5db; }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+
+    /* 路径 + 搜索行 */
+    .path-search-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .back-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 5px 8px;
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .back-btn:hover:not(:disabled) { background: #eef2f7; color: var(--text); }
+    .back-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .breadcrumbs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--text-faint);
+      overflow-x: auto;
+    }
+    .crumb-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      padding: 3px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .crumb-btn:hover { background: #eef2f7; color: var(--text); }
+    .crumb-btn.current { font-weight: 600; color: #374151; }
+    .search-box {
+      position: relative;
+      width: 215px;
+      flex-shrink: 0;
+    }
+    .search-box svg {
+      position: absolute;
+      left: 9px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 14px;
+      height: 14px;
+      color: var(--text-faint);
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      padding: 0 10px 0 29px;
+      font-size: 12px;
+      color: var(--text);
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .search-input:focus { border-color: var(--primary); }
+    .inline-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .inline-check input[type="checkbox"] {
+      width: 14px;
+      height: 14px;
+      accent-color: var(--primary);
+      cursor: pointer;
+      margin: 0;
+    }
+
+    /* 快捷导航 + 筛选/隐藏文件/排序/视图行 */
+    .toolbar-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .nav-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-secondary);
+      padding: 4px 12px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .nav-pill:hover { border-color: #d1d5db; color: var(--text); }
+    .nav-pill.active {
+      border-color: var(--primary);
+      background: var(--primary);
+      color: #fff;
+      font-weight: 500;
+    }
+    .pill-mini-tag {
+      border-radius: 999px;
+      border: 1px solid #d1d5db;
+      padding: 0 5px;
+      font-size: 10px;
+      line-height: 15px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .nav-pill.active .pill-mini-tag {
+      border-color: rgba(255,255,255,0.45);
+      color: rgba(255,255,255,0.92);
+    }
+
+    .toolbar-right {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* 方案 A：勾选框样式（与「含子目录」同源，选中时微蓝底轻提示） */
+    .hidden-check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.15s ease;
+    }
+    .hidden-check-label:hover {
+      border-color: #cbd5e1;
+      color: var(--text);
+    }
+    .hidden-check-label.is-on {
+      border-color: var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 500;
+    }
+    .hidden-check-label input[type="checkbox"] {
+      width: 13.5px;
+      height: 13.5px;
+      accent-color: var(--primary);
+      margin: 0;
+      cursor: pointer;
+    }
+    .hidden-count-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 16px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      background: #f1f5f9;
+      color: #64748b;
+    }
+    .hidden-check-label.is-on .hidden-count-chip,
+    .hidden-icon-btn.is-on .hidden-count-chip {
+      background: rgba(37, 99, 235, 0.14);
+      color: var(--primary);
+    }
+
+    /* 方案 B：紧凑眼睛图标开关 */
+    .hidden-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .hidden-icon-btn:hover { border-color: #cbd5e1; color: var(--text); }
+    .hidden-icon-btn.is-on {
+      border-color: var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    .tool-select, .tool-btn {
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-secondary);
+      font-size: 12px;
+      padding: 0 8px;
+      cursor: pointer;
+      outline: none;
+    }
+    .tool-btn {
+      width: 28px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .tool-btn:hover, .tool-select:hover { border-color: #cbd5e1; color: var(--text); }
+    .view-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: #fff;
+    }
+    .view-switch button {
+      border: none;
+      background: transparent;
+      width: 30px;
+      height: 26px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .view-switch button.active {
+      background: #f3f4f6;
+      color: var(--text);
+    }
+
+    /* 主内容区：左树 + 右列表 */
+    .main-split {
+      display: flex;
+      gap: 10px;
+      min-height: 460px;
+    }
+    .tree-rail {
+      width: 232px;
+      flex-shrink: 0;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: rgba(249, 250, 251, 0.75);
+      padding: 12px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .tree-section-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-faint);
+      letter-spacing: 0.04em;
+      padding: 4px 8px;
+      text-transform: uppercase;
+    }
+    .tree-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      color: #374151;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      width: 100%;
+      text-align: left;
+      transition: background 0.12s;
+    }
+    .tree-item:hover { background: #eef2f7; }
+    .tree-item.active {
+      background: rgba(37, 99, 235, 0.1);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .tree-item.sub { padding-left: 24px; font-size: 12px; }
+    .tree-item.hidden-node { opacity: 0.72; }
+    .tree-item.hidden-node:hover { opacity: 1; }
+    .tree-divider {
+      height: 1px;
+      background: var(--border);
+      margin: 6px 6px;
+    }
+    .tree-perm {
+      margin-left: auto;
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      background: rgba(37,99,235,0.05);
+    }
+
+    /* 文件面板 */
+    .files-panel {
+      flex: 1;
+      min-width: 0;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: #fff;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .status-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 14px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border-soft);
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .status-strip.hidden-active {
+      background: rgba(37, 99, 235, 0.045);
+      border-bottom-color: rgba(37, 99, 235, 0.12);
+      color: #1e40af;
+    }
+    .status-strip-link {
+      border: none;
+      background: transparent;
+      color: var(--primary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0;
+    }
+    .status-strip-link:hover { text-decoration: underline; }
+
+    /* 5 列表格 */
+    table.file-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    table.file-table thead th {
+      text-align: left;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      background: #f9fafb;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    table.file-table tbody tr {
+      border-bottom: 1px solid var(--border-soft);
+      transition: background 0.12s, opacity 0.15s;
+      cursor: pointer;
+    }
+    table.file-table tbody tr:last-child { border-bottom: none; }
+    table.file-table tbody tr:hover { background: #f8fafc; }
+    table.file-table td {
+      padding: 9px 12px;
+      vertical-align: middle;
+    }
+    .col-check { width: 34px; text-align: center; }
+    .col-size { width: 92px; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .col-time { width: 146px; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .col-act { width: 84px; text-align: right; }
+
+    .name-cell {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .file-ico {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .file-name {
+      font-weight: 500;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .file-sub-hint {
+      font-size: 11px;
+      color: var(--text-faint);
+      margin-left: 2px;
+      white-space: nowrap;
+    }
+
+    /* 隐藏文件柔和弱化样式 */
+    tr.is-hidden-entry {
+      background: rgba(248, 250, 252, 0.45);
+    }
+    tr.is-hidden-entry .file-ico { opacity: 0.62; }
+    tr.is-hidden-entry .file-name {
+      color: #4b5563;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+    }
+    tr.is-hidden-entry:hover {
+      background: #f1f5f9;
+    }
+    tr.is-hidden-entry:hover .file-ico { opacity: 0.95; }
+    tr.is-hidden-entry:hover .file-name { color: #111827; }
+
+    .badge-hidden {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 6px;
+      height: 17px;
+      border-radius: 999px;
+      border: 1px dashed #cbd5e1;
+      background: #f8fafc;
+      color: #64748b;
+      font-size: 10px;
+      font-weight: 500;
+      flex-shrink: 0;
+    }
+    .badge-empty {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 6px;
+      height: 17px;
+      border-radius: 999px;
+      border: 1px dashed #d1d5db;
+      color: #9ca3af;
+      font-size: 10px;
+      flex-shrink: 0;
+    }
+    .badge-perm {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 6px;
+      height: 18px;
+      border-radius: 999px;
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 10px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .badge-ro {
+      border-color: #d1d5db;
+      background: #fff;
+      color: #6b7280;
+    }
+
+    .row-act-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 4px 6px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .row-act-btn:hover { background: #e5e7eb; color: var(--text); }
+
+    /* 卡片视图 */
+    .grid-wrap {
+      padding: 14px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+      gap: 10px;
+    }
+    .grid-card {
+      position: relative;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      background: #fff;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .grid-card:hover {
+      border-color: #cbd5e1;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+      transform: translateY(-1px);
+    }
+    .grid-card.is-hidden-entry {
+      border-style: dashed;
+      border-color: #cbd5e1;
+      background: #fafbfc;
+    }
+    .grid-card.is-hidden-entry .grid-ico-box { opacity: 0.68; }
+    .grid-card.is-hidden-entry:hover { border-style: solid; background: #fff; }
+    .grid-card.is-hidden-entry:hover .grid-ico-box { opacity: 1; }
+    .grid-ico-box {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .grid-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .grid-card.is-hidden-entry .grid-name {
+      color: #4b5563;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .grid-meta {
+      font-size: 11px;
+      color: var(--text-faint);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    /* 移动端 375px 模拟框 */
+    .mobile-stage {
+      display: flex;
+      justify-content: center;
+      gap: 28px;
+      flex-wrap: wrap;
+      align-items: flex-start;
+    }
+    .phone-frame {
+      width: 375px;
+      min-height: 650px;
+      border-radius: 28px;
+      border: 8px solid #1e293b;
+      background: #f8fafc;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.18);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+    .phone-top {
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .phone-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .phone-list {
+      flex: 1;
+      overflow-y: auto;
+      background: #fff;
+    }
+    .phone-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-bottom: 1px solid #f1f5f9;
+      cursor: pointer;
+    }
+    .phone-item.is-hidden-entry {
+      background: #fafbfc;
+    }
+    .phone-item.is-hidden-entry .phone-ico { opacity: 0.62; }
+    .phone-item.is-hidden-entry .phone-name {
+      color: #4b5563;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+    }
+    .phone-ico {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .phone-name { font-size: 13px; font-weight: 500; color: var(--text); }
+    .phone-meta { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+
+    /* 移动端筛选抽屉（Bottom Sheet） */
+    .sheet-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.42);
+      display: flex;
+      align-items: flex-end;
+      z-index: 20;
+    }
+    .sheet-panel {
+      width: 100%;
+      background: #fff;
+      border-radius: 18px 18px 0 0;
+      padding: 14px 16px 18px;
+      box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.16);
+    }
+    .sheet-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .sheet-section {
+      margin-bottom: 14px;
+    }
+    .sheet-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 7px;
+    }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #f9fafb;
+      cursor: pointer;
+    }
+    .switch-row.is-on {
+      border-color: var(--primary-border);
+      background: var(--primary-soft);
+    }
+    .toggle-pill {
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      position: relative;
+      transition: background 0.18s;
+      flex-shrink: 0;
+    }
+    .toggle-pill::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+      transition: transform 0.18s;
+    }
+    .switch-row.is-on .toggle-pill { background: var(--primary); }
+    .switch-row.is-on .toggle-pill::after { transform: translateX(16px); }
+
+    /* 聊天侧工作空间抽屉预览 */
+    .drawer-stage {
+      display: flex;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border);
+      background: #fff;
+      overflow: hidden;
+      min-height: 560px;
+      box-shadow: var(--shadow-sm);
+    }
+    .chat-mock {
+      flex: 1;
+      background: #f8fafc;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .chat-bubble {
+      max-width: 460px;
+      padding: 11px 14px;
+      border-radius: 14px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .chat-bubble.user {
+      align-self: flex-end;
+      background: var(--primary);
+      color: #fff;
+    }
+    .chat-bubble.ai {
+      align-self: flex-start;
+      background: #fff;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .drawer-pane {
+      width: 448px;
+      flex-shrink: 0;
+      border-left: 1px solid var(--border);
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+    }
+    .drawer-head {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .drawer-toolbar {
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      background: #f9fafb;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* 安全边界说明卡片（原型辅助区） */
+    .spec-grid {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 12px;
+    }
+    .spec-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+    .spec-card h3 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .spec-list {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--text-secondary);
+    }
+    .spec-list li { margin-bottom: 4px; }
+    code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .shield-box {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+      font-size: 11.5px;
+    }
+
+    /* 文件预览弹窗 */
+    .modal-mask {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(15, 23, 42, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-mask.open { display: flex; }
+    .modal-card {
+      width: 100%;
+      max-width: 560px;
+      background: #fff;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22);
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .modal-body {
+      padding: 14px 16px;
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      max-height: 320px;
+      overflow: auto;
+    }
+    .modal-foot {
+      padding: 10px 16px;
+      background: #f8fafc;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: #111827;
+      color: #fff;
+      font-size: 12.5px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s ease;
+      z-index: 90;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .empty-state {
+      padding: 44px 16px;
+      text-align: center;
+      color: var(--text-faint);
+      font-size: 13px;
+    }
+    .filter-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--primary);
+    }
+  </style>
+</head>
+<body>
+  <!-- 顶部原型控制条 -->
+  <div class="proto-bar">
+    <div class="proto-brand">
+      <span>工作空间 · 显示隐藏文件</span>
+      <span class="proto-badge">交互原型</span>
+    </div>
+
+    <div class="proto-group">
+      <span class="proto-label">入口视图</span>
+      <div class="seg-group" id="viewportSwitch">
+        <button type="button" class="seg-btn active" data-vp="desktop">桌面端 · 工作空间页</button>
+        <button type="button" class="seg-btn" data-vp="mobile">移动端 · 375px</button>
+        <button type="button" class="seg-btn" data-vp="drawer">聊天侧抽屉</button>
+      </div>
+    </div>
+
+    <div class="proto-group" id="variantGroup">
+      <span class="proto-label">开关形态</span>
+      <div class="seg-group" id="variantSwitch">
+        <button type="button" class="seg-btn active" data-variant="checkbox">方案 A：勾选框（推荐）</button>
+        <button type="button" class="seg-btn" data-variant="icon">方案 B：紧凑眼睛开关</button>
+      </div>
+    </div>
+
+    <div class="proto-group">
+      <span class="proto-label">目录场景</span>
+      <div class="seg-group" id="sceneSwitch">
+        <button type="button" class="seg-btn active" data-scene="project">项目子目录</button>
+        <button type="button" class="seg-btn" data-scene="root">我的目录根</button>
+        <button type="button" class="seg-btn" data-scene="team">团队空间（含保护隔离）</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage">
+    <!-- ==================== 桌面端视图 ==================== -->
+    <div id="viewDesktop" class="ws-shell">
+      <div class="hero-card">
+        <div class="hero-left">
+          <div class="hero-title-row">
+            <h1 class="hero-title">工作空间</h1>
+            <span class="usage-pill">已用 42.6 MB · 68 文件</span>
+          </div>
+          <p class="hero-desc">AI 干活时的文件都放这里：上传的资料、生成的报告、会话中间产物，都能直接打开看。</p>
+        </div>
+        <div class="hero-actions">
+          <button type="button" class="btn" onclick="showToast('已刷新当前目录（保持隐藏文件偏好）')">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182"/></svg>
+            刷新
+          </button>
+          <button type="button" class="btn" onclick="showToast('最近打开：.env, README.md, deploy.sh')">最近</button>
+          <button type="button" class="btn" onclick="showToast('新建文件/文件夹（可核定是否允许新建 .env 等点文件）')">+ 新建</button>
+          <button type="button" class="btn btn-primary" onclick="showToast('上传文件 / 上传文件夹')">上传文件 ▾</button>
+        </div>
+      </div>
+
+      <!-- 路径 + 搜索行（与真实 WorkspaceManage.vue 保持一致） -->
+      <div class="path-search-row">
+        <button type="button" class="back-btn" id="desktopBackBtn" onclick="goParentDir()">← 上一级</button>
+        <nav class="breadcrumbs" id="desktopBreadcrumbs"></nav>
+        <label class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21" stroke-linecap="round"/></svg>
+          <input id="desktopSearch" class="search-input" type="search" placeholder="搜索文件（试试搜 .env）" oninput="onSearchInput(this.value)" />
+        </label>
+        <label class="inline-check" title="勾选后搜索当前目录及全部子目录">
+          <input type="checkbox" id="searchSubCheck" onchange="renderAll()" />
+          含子目录
+        </label>
+      </div>
+
+      <!-- 快捷导航 + 筛选/隐藏文件/排序/视图行 -->
+      <div class="toolbar-row">
+        <button type="button" class="nav-pill" id="navMine" onclick="switchScene('root')">我的目录</button>
+        <button type="button" class="nav-pill" id="navProject" onclick="switchScene('project')">demo-project</button>
+        <button type="button" class="nav-pill" onclick="showToast('公共资源（只读）')">公共资源 <span class="pill-mini-tag">只读</span></button>
+        <button type="button" class="nav-pill" onclick="showToast('回收站（.trash 专用视图）')">回收站</button>
+        <button type="button" class="nav-pill" id="navTeam" onclick="switchScene('team')">团队空间 <span class="pill-mini-tag">3</span></button>
+
+        <div class="toolbar-right">
+          <!-- 方案 A：勾选框 -->
+          <label
+            id="desktopHiddenCheckboxWrap"
+            class="hidden-check-label"
+            title="开启后显示 .env、.gitignore、.claude 等以点开头的隐藏文件与目录（平台内部 .versions / .trash_meta.json 仍受保护隐藏）"
+          >
+            <input type="checkbox" id="desktopHiddenCheckbox" onchange="toggleShowHidden(this.checked)" />
+            <span>显示隐藏文件</span>
+            <span class="hidden-count-chip" id="hiddenCountA"></span>
+          </label>
+
+          <!-- 方案 B：紧凑眼睛开关 -->
+          <button
+            type="button"
+            id="desktopHiddenIconBtn"
+            class="hidden-icon-btn"
+            style="display:none"
+            title="切换是否显示 .xx 隐藏文件与目录"
+            onclick="toggleShowHidden(!state.showHidden)"
+          >
+            <span id="eyeIconSlot" style="display:inline-flex;align-items:center"></span>
+            <span>隐藏项</span>
+            <span class="hidden-count-chip" id="hiddenCountB"></span>
+          </button>
+
+          <select id="typeFilterSelect" class="tool-select" onchange="state.typeFilter = this.value; renderAll()">
+            <option value="all">全部类型</option>
+            <option value="dir">文件夹</option>
+            <option value="code">代码 / 配置</option>
+            <option value="doc">文档</option>
+          </select>
+
+          <select id="sortSelect" class="tool-select" onchange="state.sortBy = this.value; renderAll()">
+            <option value="name">按名称</option>
+            <option value="mtime">按时间</option>
+            <option value="size">按大小</option>
+          </select>
+
+          <button type="button" class="tool-btn" id="sortDirBtn" title="切换升降序" onclick="state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc'; renderAll()">↑</button>
+
+          <div class="view-switch">
+            <button type="button" id="viewListBtn" class="active" title="列表视图" onclick="setViewMode('list')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" d="M4 7h16M4 12h16M4 17h16"/></svg>
+            </button>
+            <button type="button" id="viewGridBtn" title="卡片视图" onclick="setViewMode('grid')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 主体：左目录树 + 右文件表/卡片 -->
+      <div class="main-split">
+        <aside class="tree-rail" id="desktopTree"></aside>
+        <section class="files-panel">
+          <div class="status-strip" id="desktopStatusStrip"></div>
+          <div id="desktopFileContainer" style="flex:1;overflow:auto;"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ==================== 移动端 375px 视图 ==================== -->
+    <div id="viewMobile" class="mobile-stage" style="display:none;">
+      <div class="phone-frame">
+        <div class="phone-top">
+          <div class="phone-row">
+            <button type="button" class="nav-pill active" style="padding:3px 10px;font-size:11.5px;">我的 ▾</button>
+            <button type="button" class="nav-pill" style="padding:3px 10px;font-size:11.5px;" onclick="switchScene('team')">团队 <span class="pill-mini-tag">3</span> ▾</button>
+            <span style="flex:1"></span>
+            <button type="button" class="btn btn-primary" style="padding:4px 10px;font-size:11.5px;" onclick="showToast('移动端 + 操作菜单')">+ 操作</button>
+          </div>
+          <div class="phone-row">
+            <div class="search-box" style="flex:1;width:auto;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21" stroke-linecap="round"/></svg>
+              <input id="mobileSearch" class="search-input" style="height:30px;" type="search" placeholder="搜索文件名…" oninput="onSearchInput(this.value)" />
+            </div>
+            <button type="button" id="mobileFilterBtn" class="btn" style="padding:5px 9px;font-size:11.5px;height:30px;" onclick="state.mobileSheetOpen = true; renderMobile()">
+              筛选 <span id="mobileFilterDot" class="filter-dot" style="display:none"></span>
+            </button>
+          </div>
+          <div id="mobileCrumbRow" style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;border-top:1px solid #f1f5f9;padding-top:6px;"></div>
+        </div>
+        <div id="mobileStatusBar" class="status-strip" style="padding:6px 12px;font-size:11px;"></div>
+        <div class="phone-list" id="mobileList"></div>
+
+        <!-- 移动端筛选 Bottom Sheet -->
+        <div class="sheet-backdrop" id="mobileSheet" style="display:none;" onclick="if(event.target===this){state.mobileSheetOpen=false;renderMobile()}">
+          <div class="sheet-panel">
+            <div class="sheet-title-row">
+              <strong style="font-size:14px;">筛选与显示选项</strong>
+              <button type="button" class="row-act-btn" onclick="state.mobileSheetOpen=false;renderMobile()">✕</button>
+            </div>
+            <div class="sheet-section">
+              <div class="sheet-label">隐藏文件</div>
+              <div id="mobileHiddenSwitch" class="switch-row" onclick="toggleShowHidden(!state.showHidden)">
+                <div>
+                  <div style="font-size:13px;font-weight:600;color:var(--text);">显示隐藏文件（.xx）</div>
+                  <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">展示 .env、.gitignore 等点文件；系统保留目录仍受保护</div>
+                </div>
+                <div class="toggle-pill"></div>
+              </div>
+            </div>
+            <div class="sheet-section">
+              <div class="sheet-label">文件类型</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="nav-pill active" style="font-size:11.5px;padding:4px 10px;">全部</button>
+                <button type="button" class="nav-pill" style="font-size:11.5px;padding:4px 10px;">文件夹</button>
+                <button type="button" class="nav-pill" style="font-size:11.5px;padding:4px 10px;">代码/配置</button>
+                <button type="button" class="nav-pill" style="font-size:11.5px;padding:4px 10px;">文档</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:14px;">
+              <button type="button" class="btn" style="flex:1;justify-content:center;" onclick="state.showHidden=false;state.mobileSheetOpen=false;renderAll()">重置</button>
+              <button type="button" class="btn btn-primary" style="flex:1;justify-content:center;" onclick="state.mobileSheetOpen=false;renderMobile()">完成</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="max-width:340px;">
+        <div class="spec-card">
+          <h3>📱 移动端收纳方式</h3>
+          <ul class="spec-list">
+            <li>移动端顶栏空间紧张（375px），不新增第三行，直接放进已有的<strong>「筛选」底部抽屉</strong>中作为独立开关。</li>
+            <li>开启「显示隐藏文件」后，顶栏「筛选」按钮会亮起<strong>蓝色圆点</strong>与微蓝边框，提醒用户当前处于开启状态。</li>
+            <li>点击右侧手机内的<strong>「筛选」</strong>按钮可直接体验开关交互。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 聊天侧工作空间抽屉视图 ==================== -->
+    <div id="viewDrawer" style="display:none;">
+      <div class="drawer-stage">
+        <div class="chat-mock">
+          <div style="font-size:12px;color:var(--text-faint);font-weight:600;">对话区域（示意图）</div>
+          <div class="chat-bubble user">帮我检查一下 demo-project 里的 .env 和 .claude 配置，看看少了哪些环境变量。</div>
+          <div class="chat-bubble ai">
+            我已检查工作区 <code>demo-project/</code>：<br/>
+            1. <code>.env</code> 中缺少 <code>REDIS_URL</code> 配置；<br/>
+            2. <code>.claude/settings.json</code> 已开启只读工具白名单。<br/><br/>
+            你可以在右侧「工作空间」抽屉勾选<strong>「隐藏文件」</strong>直接点开 <code>.env</code> 查看或在线修改。
+          </div>
+        </div>
+        <aside class="drawer-pane">
+          <div class="drawer-head">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong style="font-size:14px;">工作空间</strong>
+              <span style="font-size:11px;color:var(--text-faint);">与独立页共享偏好</span>
+            </div>
+            <button type="button" class="row-act-btn" onclick="showToast('关闭抽屉')">✕</button>
+          </div>
+          <div class="drawer-toolbar">
+            <button type="button" class="back-btn" style="padding:3px 6px;" onclick="goParentDir()">←</button>
+            <span id="drawerCrumb" style="font-size:11.5px;color:var(--text-secondary);font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+            <label id="drawerHiddenWrap" class="hidden-check-label" style="height:25px;padding:0 7px;font-size:11px;">
+              <input type="checkbox" id="drawerHiddenCheckbox" onchange="toggleShowHidden(this.checked)" />
+              <span>隐藏文件</span>
+              <span class="hidden-count-chip" id="drawerHiddenCount"></span>
+            </label>
+          </div>
+          <div id="drawerStatus" class="status-strip" style="padding:5px 12px;font-size:11px;"></div>
+          <div id="drawerList" style="flex:1;overflow:auto;"></div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- ==================== 设计细节与安全边界说明 ==================== -->
+    <div class="spec-grid">
+      <div class="spec-card">
+        <h3>👁️ 交互与视觉细节</h3>
+        <ul class="spec-list">
+          <li><strong>默认关闭，记住偏好</strong>：普通用户首屏保持清爽不被 <code>.DS_Store</code> / <code>.cache</code> 干扰；勾选状态自动持久化（<code>localStorage</code> + 抽屉 <code>/fs/browser-prefs</code>）。</li>
+          <li><strong>柔和视觉区分</strong>：隐藏文件/目录采用降饱和半透明图标 + 等宽字体名 + 淡虚线 <code>隐藏</code> 标签（悬停恢复清晰），一眼区分业务文件与隐藏配置。</li>
+          <li><strong>目录「空」标记联动</strong>：例如下方 <code>configs/</code> 里仅含 <code>.env.example</code> —— 关闭时标 <code>空</code>，开启后重算不再误标为「空」。</li>
+          <li><strong>搜索同口径联动</strong>：开启时全目录搜索（<code>/fs/search</code>）也会传 <code>show_hidden=true</code>，能搜到 <code>.env</code>（仍跳过 <code>.git</code> / <code>.venv</code> 等重型目录）。</li>
+        </ul>
+      </div>
+
+      <div class="spec-card">
+        <h3>🛡️ 安全隔离边界（永远不外露）</h3>
+        <ul class="spec-list">
+          <li><strong>允许随开关显示的普通点项</strong>：<code>.env</code>、<code>.gitignore</code>、<code>.editorconfig</code>、<code>.claude/</code>、<code>.github/</code>、<code>.npmrc</code>、<code>.cursorrules</code> 等用户/Agent 产生的文件与目录。</li>
+          <li><strong>绝对屏蔽的平台内部保留项</strong>（即使开启开关也绝不返回、绝不可写删）：
+            <code>.trash_meta.json</code>、<code>.versions/</code>、<code>.versions_archive/</code>、<code>.deleted/</code>，以及私有根的沙箱挂载点 <code>public/</code>、<code>personal-skills/</code>。
+          </li>
+          <li><strong>回收站 <code>.trash</code> 维持原状</strong>：仍仅在个人根 / 团队所有者根下以「回收站」专用入口呈现，普通团队成员无法看到或绕过。</li>
+        </ul>
+        <div class="shield-box" id="shieldDynamicHint"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 预览弹窗 -->
+  <div class="modal-mask" id="previewModal" onclick="if(event.target===this)closePreview()">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <strong id="previewTitle" style="font-size:13.5px;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;"></strong>
+          <span id="previewBadge" class="badge-hidden" style="display:none;">隐藏文件</span>
+        </div>
+        <button type="button" class="row-act-btn" onclick="closePreview()">✕ 关闭</button>
+      </div>
+      <div class="modal-body" id="previewBody"></div>
+      <div class="modal-foot">
+        <span id="previewMeta"></span>
+        <span>模拟预览 · 后端 <code>/preview</code> 与 <code>ref</code> 寻址均支持点路径</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ==================== 模拟目录数据 ====================
+    const SCENES = {
+      project: {
+        id: 'project',
+        title: 'demo-project',
+        breadcrumbs: [
+          { label: '我的目录', scene: 'root' },
+          { label: 'demo-project', scene: 'project' }
+        ],
+        shielded: ['.trash_meta.json'],
+        entries: [
+          { name: 'src', isDir: true, hidden: false, size: 0, mtime: '今天 09:42', emptyWithoutHidden: false, emptyWithHidden: false, category: 'dir' },
+          { name: 'configs', isDir: true, hidden: false, size: 0, mtime: '昨天 18:10', emptyWithoutHidden: true, emptyWithHidden: false, hint: '目录内仅含 .env.example', category: 'dir', subScene: 'configs' },
+          { name: '.claude', isDir: true, hidden: true, size: 0, mtime: '今天 10:05', emptyWithoutHidden: false, emptyWithHidden: false, hint: 'Agent 规则与设置', category: 'dir', subScene: 'claude' },
+          { name: '.github', isDir: true, hidden: true, size: 0, mtime: '12-03 14:20', emptyWithoutHidden: false, emptyWithHidden: false, category: 'dir' },
+          { name: 'README.md', isDir: false, hidden: false, size: 4820, mtime: '今天 09:50', category: 'doc', content: '# demo-project\n\n工作空间示例工程。\n开启右上角「显示隐藏文件」后，可查看同目录下的 .env、.gitignore、.claude/ 等隐藏配置。' },
+          { name: 'deploy.sh', isDir: false, hidden: false, size: 1640, mtime: '昨天 21:15', category: 'code', content: '#!/usr/bin/env bash\nset -euo pipefail\nsource ./.env\necho "Deploying service..."' },
+          { name: 'package.json', isDir: false, hidden: false, size: 920, mtime: '12-06 16:40', category: 'code', content: '{\n  "name": "demo-project",\n  "private": true,\n  "scripts": {\n    "dev": "vite"\n  }\n}' },
+          { name: '.env', isDir: false, hidden: true, size: 386, mtime: '今天 10:12', category: 'code', content: '# 本地运行环境变量\nAPI_BASE_URL=http://127.0.0.1:8000\nLOG_LEVEL=debug\nFEATURE_SHOW_HIDDEN=true' },
+          { name: '.gitignore', isDir: false, hidden: true, size: 214, mtime: '12-01 11:30', category: 'code', content: 'node_modules/\n.venv/\n.env\n*.log\n.DS_Store' },
+          { name: '.editorconfig', isDir: false, hidden: true, size: 168, mtime: '12-01 11:30', category: 'code', content: 'root = true\n\n[*]\ncharset = utf-8\nindent_style = space\nindent_size = 2' },
+          { name: '.npmrc', isDir: false, hidden: true, size: 92, mtime: '12-02 09:00', category: 'code', content: 'registry=https://registry.npmmirror.com/\nstrict-peer-dependencies=false' }
+        ]
+      },
+      claude: {
+        id: 'claude',
+        title: '.claude',
+        breadcrumbs: [
+          { label: '我的目录', scene: 'root' },
+          { label: 'demo-project', scene: 'project' },
+          { label: '.claude', scene: 'claude' }
+        ],
+        shielded: [],
+        entries: [
+          { name: 'settings.json', isDir: false, hidden: false, size: 420, mtime: '今天 10:05', category: 'code', content: '{\n  "permissions": {\n    "allow": ["Read", "Grep"]\n  },\n  "language": "zh-CN"\n}' },
+          { name: '.local-cache.json', isDir: false, hidden: true, size: 128, mtime: '今天 10:02', category: 'code', content: '{\n  "lastSyncedAt": "2026-12-08T10:02:00+08:00"\n}' }
+        ]
+      },
+      configs: {
+        id: 'configs',
+        title: 'configs',
+        breadcrumbs: [
+          { label: '我的目录', scene: 'root' },
+          { label: 'demo-project', scene: 'project' },
+          { label: 'configs', scene: 'configs' }
+        ],
+        shielded: [],
+        entries: [
+          { name: '.env.example', isDir: false, hidden: true, size: 260, mtime: '昨天 18:10', category: 'code', content: 'API_BASE_URL=https://example.com\nREDIS_URL=redis://localhost:6379/0' }
+        ]
+      },
+      root: {
+        id: 'root',
+        title: '我的目录',
+        breadcrumbs: [
+          { label: '我的目录', scene: 'root' }
+        ],
+        shielded: ['public/（沙箱挂载点）', 'personal-skills/（历史遗留）', '.trash/.trash_meta.json'],
+        entries: [
+          { name: 'docs', isDir: true, hidden: false, size: 0, mtime: '今天 08:30', hint: 'AI 默认文档目录', category: 'dir' },
+          { name: 'uploads', isDir: true, hidden: false, size: 0, mtime: '今天 09:15', hint: '会话上传附件', category: 'dir' },
+          { name: 'sessions', isDir: true, hidden: false, size: 0, mtime: '今天 10:01', hint: '会话工作目录', category: 'dir' },
+          { name: 'demo-project', isDir: true, hidden: false, size: 0, mtime: '今天 10:12', category: 'dir', subScene: 'project' },
+          { name: '.trash', displayName: '回收站', isDir: true, hidden: false, isTrash: true, size: 0, mtime: '昨天 19:20', hint: '已删除项专用入口', category: 'dir' },
+          { name: '.agents', isDir: true, hidden: true, size: 0, mtime: '12-05 15:10', hint: 'Agent 技能与配置', category: 'dir' },
+          { name: '.bashrc', isDir: false, hidden: true, size: 612, mtime: '12-01 09:00', category: 'code', content: '# 沙箱终端初始化配置\nexport LANG=zh_CN.UTF-8\nalias ll="ls -la"' },
+          { name: '.gitconfig', isDir: false, hidden: true, size: 145, mtime: '12-01 09:00', category: 'code', content: '[core]\n  quotepath = false\n  autocrlf = input' }
+        ]
+      },
+      team: {
+        id: 'team',
+        title: '研发规范（团队空间）',
+        breadcrumbs: [
+          { label: '团队空间', scene: 'team' },
+          { label: '研发规范', scene: 'team' }
+        ],
+        shielded: ['.versions/（覆盖写历史副本，强制隔离）', '.trash_meta.json（回收站元数据）', 'data/team/.deleted/（软删墓碑）'],
+        entries: [
+          { name: '架构文档', isDir: true, hidden: false, size: 0, mtime: '昨天 17:40', perm: 'write', category: 'dir' },
+          { name: '发布清单.md', isDir: false, hidden: false, size: 3280, mtime: '今天 09:18', perm: 'write', category: 'doc', content: '# 发布检查清单\n\n- 核对数据库迁移 SQL\n- 核对前端构建产物' },
+          { name: '.trash', displayName: '回收站', isDir: true, hidden: false, isTrash: true, size: 0, mtime: '昨天 16:00', hint: '仅空间所有者/管理员可见', perm: 'write', category: 'dir' },
+          { name: '.editorconfig', isDir: false, hidden: true, size: 192, mtime: '12-04 10:20', perm: 'write', category: 'code', content: 'root = true\n[*]\nend_of_line = lf\ncharset = utf-8' },
+          { name: '.prettierrc', isDir: false, hidden: true, size: 118, mtime: '12-04 10:20', perm: 'read', category: 'code', content: '{\n  "semi": false,\n  "singleQuote": true\n}' },
+          { name: '.github', isDir: true, hidden: true, size: 0, mtime: '12-04 11:00', perm: 'read', category: 'dir' }
+        ]
+      }
+    };
+
+    const state = {
+      viewport: 'desktop',   // desktop | mobile | drawer
+      variant: 'checkbox',   // checkbox | icon
+      scene: 'project',      // project | root | team | claude | configs
+      showHidden: false,
+      viewMode: 'list',      // list | grid
+      typeFilter: 'all',
+      sortBy: 'name',
+      sortDir: 'asc',
+      keyword: '',
+      mobileSheetOpen: false
+    };
+
+    // ==================== 图标辅助 ====================
+    function svgFolder(isTrash) {
+      if (isTrash) {
+        return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"/></svg>`;
+      }
+      return `<svg width="19" height="19" viewBox="0 0 24 24" fill="#f59e0b" fill-opacity="0.18" stroke="#d97706" stroke-width="1.7"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"/></svg>`;
+    }
+
+    function svgFile(item) {
+      const color = item.hidden ? '#64748b' : (item.category === 'doc' ? '#2563eb' : '#0f766e');
+      return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.7"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/></svg>`;
+    }
+
+    function svgEye(open) {
+      if (open) {
+        return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg>`;
+      }
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.451 10.451 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.522 10.522 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21m-3.228-3.228-3.65-3.65m0 0a3 3 0 1 0-4.243-4.243m4.242 4.242L9.88 9.88"/></svg>`;
+    }
+
+    function formatSize(bytes) {
+      if (!bytes) return '—';
+      if (bytes < 1024) return bytes + ' B';
+      return (bytes / 1024).toFixed(1) + ' KB';
+    }
+
+    // ==================== 数据过滤与排序 ====================
+    function getCurrentScene() {
+      return SCENES[state.scene] || SCENES.project;
+    }
+
+    function getFilteredEntries() {
+      const scene = getCurrentScene();
+      const kw = state.keyword.trim().toLowerCase();
+      let list = scene.entries.filter(item => {
+        if (item.hidden && !state.showHidden) return false;
+        if (state.typeFilter !== 'all') {
+          if (state.typeFilter === 'dir' && !item.isDir) return false;
+          if (state.typeFilter !== 'dir' && item.category !== state.typeFilter) return false;
+        }
+        if (kw) {
+          const disp = (item.displayName || item.name).toLowerCase();
+          if (!disp.includes(kw) && !item.name.toLowerCase().includes(kw)) return false;
+        }
+        return true;
+      });
+
+      const dir = state.sortDir === 'asc' ? 1 : -1;
+      list.sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        if (state.sortBy === 'size') return (a.size - b.size) * dir;
+        if (state.sortBy === 'mtime') return a.mtime.localeCompare(b.mtime) * dir;
+        return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * dir;
+      });
+      return list;
+    }
+
+    function getHiddenTotalInScene() {
+      return getCurrentScene().entries.filter(e => e.hidden).length;
+    }
+
+    function isEntryEmpty(item) {
+      if (!item.isDir) return false;
+      return state.showHidden ? Boolean(item.emptyWithHidden) : Boolean(item.emptyWithoutHidden);
+    }
+
+    // ==================== 交互动作 ====================
+    function toggleShowHidden(val) {
+      state.showHidden = Boolean(val);
+      const count = getHiddenTotalInScene();
+      showToast(state.showHidden
+        ? `已开启「显示隐藏文件」（本目录露出 ${count} 个点文件/目录，系统保留项仍受保护）`
+        : '已关闭「显示隐藏文件」（仅展示常规文件与目录）');
+      renderAll();
+    }
+
+    function setViewMode(mode) {
+      state.viewMode = mode;
+      renderAll();
+    }
+
+    function switchScene(sceneId) {
+      state.scene = sceneId;
+      document.querySelectorAll('#sceneSwitch .seg-btn').forEach(btn => {
+        const key = btn.dataset.scene;
+        const match = key === sceneId || (key === 'project' && (sceneId === 'claude' || sceneId === 'configs'));
+        btn.classList.toggle('active', match);
+      });
+      renderAll();
+    }
+
+    function goParentDir() {
+      const crumbs = getCurrentScene().breadcrumbs;
+      if (crumbs.length > 1) {
+        switchScene(crumbs[crumbs.length - 2].scene);
+      }
+    }
+
+    function onSearchInput(val) {
+      state.keyword = val;
+      const d = document.getElementById('desktopSearch');
+      const m = document.getElementById('mobileSearch');
+      if (d && d.value !== val) d.value = val;
+      if (m && m.value !== val) m.value = val;
+      renderAll();
+    }
+
+    function onEntryClick(name) {
+      const item = getCurrentScene().entries.find(e => e.name === name);
+      if (!item) return;
+      if (item.isDir) {
+        if (item.subScene) {
+          switchScene(item.subScene);
+          return;
+        }
+        showToast(`进入目录：${item.displayName || item.name}`);
+        return;
+      }
+      openPreview(item);
+    }
+
+    function openPreview(item) {
+      document.getElementById('previewTitle').textContent = item.name;
+      document.getElementById('previewBadge').style.display = item.hidden ? 'inline-flex' : 'none';
+      document.getElementById('previewBody').textContent = item.content || `// ${item.name}\n（示例文件内容）`;
+      document.getElementById('previewMeta').textContent = `大小 ${formatSize(item.size)} · 修改于 ${item.mtime}`;
+      document.getElementById('previewModal').classList.add('open');
+    }
+
+    function closePreview() {
+      document.getElementById('previewModal').classList.remove('open');
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    // ==================== 渲染逻辑 ====================
+    function renderDesktop() {
+      const scene = getCurrentScene();
+      const items = getFilteredEntries();
+      const hiddenTotal = getHiddenTotalInScene();
+
+      // 面包屑
+      const backBtn = document.getElementById('desktopBackBtn');
+      backBtn.disabled = scene.breadcrumbs.length <= 1;
+      document.getElementById('desktopBreadcrumbs').innerHTML = scene.breadcrumbs.map((c, idx) => {
+        const sep = idx > 0 ? `<span style="color:#cbd5e1">/</span>` : '';
+        const isLast = idx === scene.breadcrumbs.length - 1;
+        return `${sep}<button type="button" class="crumb-btn ${isLast ? 'current' : ''}" onclick="switchScene('${c.scene}')">${c.label}</button>`;
+      }).join('');
+
+      // 快捷导航高亮
+      document.getElementById('navMine').classList.toggle('active', state.scene === 'root');
+      document.getElementById('navProject').classList.toggle('active', ['project', 'claude', 'configs'].includes(state.scene));
+      document.getElementById('navTeam').classList.toggle('active', state.scene === 'team');
+
+      // 开关形态 A vs B
+      const wrapA = document.getElementById('desktopHiddenCheckboxWrap');
+      const btnB = document.getElementById('desktopHiddenIconBtn');
+      wrapA.style.display = state.variant === 'checkbox' ? 'inline-flex' : 'none';
+      btnB.style.display = state.variant === 'icon' ? 'inline-flex' : 'none';
+
+      const cb = document.getElementById('desktopHiddenCheckbox');
+      cb.checked = state.showHidden;
+      wrapA.classList.toggle('is-on', state.showHidden);
+      btnB.classList.toggle('is-on', state.showHidden);
+      document.getElementById('eyeIconSlot').innerHTML = svgEye(state.showHidden);
+
+      const countText = state.showHidden ? `+${hiddenTotal}` : `${hiddenTotal}`;
+      document.getElementById('hiddenCountA').textContent = countText;
+      document.getElementById('hiddenCountB').textContent = countText;
+
+      document.getElementById('sortDirBtn').textContent = state.sortDir === 'asc' ? '↑' : '↓';
+      document.getElementById('viewListBtn').classList.toggle('active', state.viewMode === 'list');
+      document.getElementById('viewGridBtn').classList.toggle('active', state.viewMode === 'grid');
+
+      // 左树
+      const treeHtml = `
+        <div class="tree-section-title">个人空间</div>
+        <button type="button" class="tree-item ${state.scene === 'root' ? 'active' : ''}" onclick="switchScene('root')">
+          ${svgFolder(false)} <span>我的目录</span>
+        </button>
+        <button type="button" class="tree-item sub ${state.scene === 'project' ? 'active' : ''}" onclick="switchScene('project')">
+          ${svgFolder(false)} <span>demo-project</span>
+        </button>
+        <button type="button" class="tree-item sub ${state.scene === 'configs' ? 'active' : ''}" onclick="switchScene('configs')">
+          ${svgFolder(false)} <span>configs</span>
+        </button>
+        ${state.showHidden ? `
+          <button type="button" class="tree-item sub hidden-node ${state.scene === 'claude' ? 'active' : ''}" onclick="switchScene('claude')">
+            ${svgFolder(false)} <span style="font-family:var(--font-mono);font-size:11.5px;">.claude</span>
+            <span class="badge-hidden" style="margin-left:auto;">隐藏</span>
+          </button>
+        ` : ''}
+        <div class="tree-divider"></div>
+        <div class="tree-section-title">团队空间</div>
+        <button type="button" class="tree-item ${state.scene === 'team' ? 'active' : ''}" onclick="switchScene('team')">
+          ${svgFolder(false)} <span>研发规范</span>
+          <span class="tree-perm">可编辑</span>
+        </button>
+        ${state.scene === 'team' && state.showHidden ? `
+          <button type="button" class="tree-item sub hidden-node" onclick="showToast('进入团队隐藏子目录 .github')">
+            ${svgFolder(false)} <span style="font-family:var(--font-mono);font-size:11.5px;">.github</span>
+            <span class="badge-hidden" style="margin-left:auto;">隐藏</span>
+          </button>
+        ` : ''}
+      `;
+      document.getElementById('desktopTree').innerHTML = treeHtml;
+
+      // 顶部状态提示条
+      const strip = document.getElementById('desktopStatusStrip');
+      strip.classList.toggle('hidden-active', state.showHidden);
+      if (state.showHidden) {
+        strip.innerHTML = `
+          <span>当前共 <strong>${items.length}</strong> 项（含 <strong>${items.filter(i => i.hidden).length}</strong> 个隐藏项；平台内部保留目录仍保持屏蔽）</span>
+          <button type="button" class="status-strip-link" onclick="toggleShowHidden(false)">隐藏点文件</button>
+        `;
+      } else {
+        const kwHint = state.keyword.trim().startsWith('.')
+          ? `未找到匹配项——正在搜索点文件？`
+          : `当前显示 <strong>${items.length}</strong> 项` + (hiddenTotal > 0 ? `（本目录另有 ${hiddenTotal} 个隐藏项未显示）` : '');
+        strip.innerHTML = `
+          <span>${kwHint}</span>
+          ${hiddenTotal > 0 ? `<button type="button" class="status-strip-link" onclick="toggleShowHidden(true)">勾选显示隐藏文件 →</button>` : ''}
+        `;
+      }
+
+      // 列表或卡片渲染
+      const container = document.getElementById('desktopFileContainer');
+      if (!items.length) {
+        container.innerHTML = `
+          <div class="empty-state">
+            <div>${state.keyword ? `未找到包含「${state.keyword}」的文件` : '当前目录为空'}</div>
+            ${!state.showHidden && hiddenTotal > 0 ? `
+              <div style="margin-top:8px;">
+                <button type="button" class="btn" onclick="toggleShowHidden(true)">显示隐藏文件（本目录有 ${hiddenTotal} 个点文件）</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+        return;
+      }
+
+      if (state.viewMode === 'list') {
+        container.innerHTML = `
+          <table class="file-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input type="checkbox" aria-label="全选" /></th>
+                <th>名称</th>
+                <th class="col-size">大小</th>
+                <th class="col-time">修改时间</th>
+                <th class="col-act">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${items.map(item => `
+                <tr class="${item.hidden ? 'is-hidden-entry' : ''}" onclick="onEntryClick('${item.name.replace(/'/g, "\\'")}')">
+                  <td class="col-check" onclick="event.stopPropagation()"><input type="checkbox" /></td>
+                  <td>
+                    <div class="name-cell">
+                      <span class="file-ico">${item.isDir ? svgFolder(item.isTrash) : svgFile(item)}</span>
+                      <span class="file-name">${item.displayName || item.name}</span>
+                      ${item.hidden ? `<span class="badge-hidden">隐藏</span>` : ''}
+                      ${isEntryEmpty(item) ? `<span class="badge-empty" title="未显示隐藏文件时可见子项为空">空</span>` : ''}
+                      ${item.perm ? `<span class="badge-perm ${item.perm === 'read' ? 'badge-ro' : ''}">${item.perm === 'write' ? '可编辑' : '只读'}</span>` : ''}
+                      ${item.hint ? `<span class="file-sub-hint">${item.hint}</span>` : ''}
+                    </div>
+                  </td>
+                  <td class="col-size">${item.isDir ? '—' : formatSize(item.size)}</td>
+                  <td class="col-time">${item.mtime}</td>
+                  <td class="col-act" onclick="event.stopPropagation()">
+                    <button type="button" class="row-act-btn" onclick="onEntryClick('${item.name.replace(/'/g, "\\'")}')">${item.isDir ? '打开' : '预览'}</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `;
+      } else {
+        container.innerHTML = `
+          <div class="grid-wrap">
+            ${items.map(item => `
+              <div class="grid-card ${item.hidden ? 'is-hidden-entry' : ''}" onclick="onEntryClick('${item.name.replace(/'/g, "\\'")}')">
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <div class="grid-ico-box">${item.isDir ? svgFolder(item.isTrash) : svgFile(item)}</div>
+                  ${item.hidden ? `<span class="badge-hidden">隐藏</span>` : (isEntryEmpty(item) ? `<span class="badge-empty">空</span>` : '')}
+                </div>
+                <div class="grid-name" title="${item.name}">${item.displayName || item.name}</div>
+                <div class="grid-meta">
+                  <span>${item.isDir ? '文件夹' : formatSize(item.size)}</span>
+                  <span>${item.mtime}</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      }
+    }
+
+    function renderMobile() {
+      const scene = getCurrentScene();
+      const items = getFilteredEntries();
+      const hiddenTotal = getHiddenTotalInScene();
+
+      const filterBtn = document.getElementById('mobileFilterBtn');
+      const filterDot = document.getElementById('mobileFilterDot');
+      filterDot.style.display = state.showHidden ? 'inline-block' : 'none';
+      filterBtn.style.borderColor = state.showHidden ? 'var(--primary-border)' : 'var(--border)';
+      filterBtn.style.color = state.showHidden ? 'var(--primary)' : '#374151';
+      filterBtn.style.background = state.showHidden ? 'var(--primary-soft)' : '#fff';
+
+      document.getElementById('mobileCrumbRow').innerHTML =
+        (scene.breadcrumbs.length > 1 ? `<button type="button" class="back-btn" style="padding:1px 6px;border:1px solid var(--border);background:#f9fafb;font-size:10.5px;" onclick="goParentDir()">← 上一级</button>` : '') +
+        `<span>${scene.breadcrumbs.map(c => c.label).join(' / ')}</span>`;
+
+      const bar = document.getElementById('mobileStatusBar');
+      bar.classList.toggle('hidden-active', state.showHidden);
+      bar.innerHTML = state.showHidden
+        ? `<span>已开启显示隐藏文件（含 ${items.filter(i => i.hidden).length} 项）</span><button type="button" class="status-strip-link" onclick="toggleShowHidden(false)">关闭</button>`
+        : `<span>共 ${items.length} 项${hiddenTotal ? ` · 已隐藏 ${hiddenTotal} 项` : ''}</span><button type="button" class="status-strip-link" onclick="state.mobileSheetOpen=true;renderMobile()">筛选中开启</button>`;
+
+      document.getElementById('mobileList').innerHTML = items.length ? items.map(item => `
+        <div class="phone-item ${item.hidden ? 'is-hidden-entry' : ''}" onclick="onEntryClick('${item.name.replace(/'/g, "\\'")}')">
+          <div class="phone-ico">${item.isDir ? svgFolder(item.isTrash) : svgFile(item)}</div>
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="phone-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.displayName || item.name}</span>
+              ${item.hidden ? `<span class="badge-hidden">隐藏</span>` : ''}
+              ${isEntryEmpty(item) ? `<span class="badge-empty">空</span>` : ''}
+            </div>
+            <div class="phone-meta">${item.isDir ? '文件夹' : formatSize(item.size)} · ${item.mtime}</div>
+          </div>
+          <span style="color:var(--text-faint);font-size:12px;">⋯</span>
+        </div>
+      `).join('') : `<div class="empty-state">当前目录无匹配项</div>`;
+
+      document.getElementById('mobileSheet').style.display = state.mobileSheetOpen ? 'flex' : 'none';
+      document.getElementById('mobileHiddenSwitch').classList.toggle('is-on', state.showHidden);
+    }
+
+    function renderDrawer() {
+      const scene = getCurrentScene();
+      const items = getFilteredEntries();
+      const hiddenTotal = getHiddenTotalInScene();
+
+      document.getElementById('drawerCrumb').textContent = scene.breadcrumbs.map(c => c.label).join(' / ');
+      document.getElementById('drawerHiddenCheckbox').checked = state.showHidden;
+      document.getElementById('drawerHiddenWrap').classList.toggle('is-on', state.showHidden);
+      document.getElementById('drawerHiddenCount').textContent = state.showHidden ? `+${hiddenTotal}` : `${hiddenTotal}`;
+
+      const ds = document.getElementById('drawerStatus');
+      ds.classList.toggle('hidden-active', state.showHidden);
+      ds.innerHTML = state.showHidden
+        ? `<span>显示隐藏文件中（+${items.filter(i => i.hidden).length}）</span><button type="button" class="status-strip-link" onclick="toggleShowHidden(false)">关闭</button>`
+        : `<span>共 ${items.length} 项（已隐藏 ${hiddenTotal} 个点文件）</span><button type="button" class="status-strip-link" onclick="toggleShowHidden(true)">显示</button>`;
+
+      document.getElementById('drawerList').innerHTML = items.map(item => `
+        <div class="phone-item ${item.hidden ? 'is-hidden-entry' : ''}" style="padding:8px 12px;" onclick="onEntryClick('${item.name.replace(/'/g, "\\'")}')">
+          <span class="file-ico">${item.isDir ? svgFolder(item.isTrash) : svgFile(item)}</span>
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="file-name" style="font-size:12.5px;">${item.displayName || item.name}</span>
+              ${item.hidden ? `<span class="badge-hidden">隐藏</span>` : ''}
+              ${isEntryEmpty(item) ? `<span class="badge-empty">空</span>` : ''}
+            </div>
+            <div style="font-size:11px;color:var(--text-faint);">${item.isDir ? '文件夹' : formatSize(item.size)} · ${item.mtime}</div>
+          </div>
+          <button type="button" class="row-act-btn" onclick="event.stopPropagation();showToast('已引用 ${item.name} 到当前会话')">引用</button>
+        </div>
+      `).join('');
+    }
+
+    function renderShieldHint() {
+      const scene = getCurrentScene();
+      const box = document.getElementById('shieldDynamicHint');
+      if (scene.shielded && scene.shielded.length) {
+        box.innerHTML = `<strong>当前场景（${scene.title}）已自动屏蔽的内部项：</strong>${scene.shielded.map(s => `<code>${s}</code>`).join(' ')} —— 无论是否勾选「显示隐藏文件」，均不暴露给列表与搜索。`;
+      } else {
+        box.innerHTML = `<strong>当前场景（${scene.title}）无内部保留目录</strong>：目录内用户/Agent 的隐藏文件可随开关正常浏览、预览与下载。`;
+      }
+    }
+
+    function renderAll() {
+      document.getElementById('viewDesktop').style.display = state.viewport === 'desktop' ? 'flex' : 'none';
+      document.getElementById('viewMobile').style.display = state.viewport === 'mobile' ? 'flex' : 'none';
+      document.getElementById('viewDrawer').style.display = state.viewport === 'drawer' ? 'block' : 'none';
+      document.getElementById('variantGroup').style.display = state.viewport === 'desktop' ? 'flex' : 'none';
+
+      renderDesktop();
+      renderMobile();
+      renderDrawer();
+      renderShieldHint();
+    }
+
+    // 绑定顶部原型条切换
+    document.querySelectorAll('#viewportSwitch .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#viewportSwitch .seg-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.viewport = btn.dataset.vp;
+        state.mobileSheetOpen = false;
+        renderAll();
+      });
+    });
+
+    document.querySelectorAll('#variantSwitch .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#variantSwitch .seg-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.variant = btn.dataset.variant;
+        renderAll();
+      });
+    });
+
+    document.querySelectorAll('#sceneSwitch .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchScene(btn.dataset.scene));
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>

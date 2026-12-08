@@ -262,6 +262,48 @@ async def test_production_advance_only_reads_dispatch_state(
 
 
 @pytest.mark.asyncio
+async def test_production_advance_waits_read_only_when_still_queued(
+    detail_data: dict[str, Any], monkeypatch
+):
+    """queued 态 advance 只读等待：不 kick、不补队、不改事件，留待后续轮询。"""
+    from app.services.approval import travel_events as te
+
+    store = ReviewRunStore()
+    client = _FakeClient(detail_data)
+    enqueued: list[str] = []
+
+    async def fake_ingest(**_kwargs: Any) -> str:
+        return "evt-queued"
+
+    async def spy_enqueue(event_id: str) -> None:
+        enqueued.append(event_id)
+
+    async def fake_state(_event_id: str) -> dict[str, Any]:
+        return {"status": "queued", "dispatch": None}
+
+    monkeypatch.setattr(
+        "app.services.events.dispatch_queue.enqueue_event_dispatch", spy_enqueue
+    )
+
+    runner = ReviewRunner(
+        store=store,
+        client_factory=lambda: client,
+        event_ingest=fake_ingest,
+        event_process=te.process_travel_review_event,
+        event_state_loader=fake_state,
+    )
+    started = await runner.start_review_run(
+        case_id="case_2107180",
+        request_id="2107180",
+        oidc=PortalOidcHeaders(authorization="Bearer x", authorization_mode="public"),
+    )
+    mid = await runner.advance_review_run(started["run_id"])
+    assert mid["status"] == "pending"
+    assert mid.get("error") is None
+    assert enqueued == []
+
+
+@pytest.mark.asyncio
 async def test_advance_succeeds_on_later_poll_after_pending(
     detail_data: dict[str, Any],
 ):
@@ -505,15 +547,11 @@ async def test_start_ingests_through_real_session_with_user_id(
         detail: dict[str, Any],
         run_id: str,
         owner_user_id: Any = None,
-        enqueue: bool = True,
-        force: bool = False,
     ) -> str:
         captured["session"] = session
         captured["request_id"] = request_id
         captured["run_id"] = run_id
         captured["owner"] = owner_user_id
-        captured["enqueue"] = enqueue
-        captured["force"] = force
         captured["detail"] = dict(detail)
         assert detail.get("request_id") == "2107180" or detail.get("requestid") == "2107180"
         assert "field_values" not in detail
@@ -545,7 +583,6 @@ async def test_start_ingests_through_real_session_with_user_id(
     assert captured["owner"] == 7
     assert captured["request_id"] == "2107180"
     assert captured["run_id"] == started["run_id"]
-    assert captured["enqueue"] is True
 
 
 def test_public_event_id_hides_evt_underscore_placeholder():

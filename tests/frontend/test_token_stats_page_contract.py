@@ -139,3 +139,62 @@ def test_token_stats_plan_a_supports_sorting_search_export_and_records_drawer():
     assert "md:hidden" in source
     assert "/api/portal/dashboard/token-stats/records" in drawer
 
+
+
+def _calls_branch() -> str:
+    """`trendChartOption` 里「交互频次」分支的源码（归一化后）。
+
+    该分支以 `if (trendTab.value === "calls")` 开头、以自身的 `return {...};` 结束，
+    后面紧跟「均次消耗」的兜底 `return {...}`。用 `} return {` 作为右边界，
+    确保切片**包含**本分支的 `yAxis` 与 `series`——否则断言等于没查。
+    """
+    source = _normalized()
+    start = source.index('if (trendTab.value === "calls")')
+    tail = source[start:]
+    return tail[: tail.index("} return {") + 1]
+
+
+def test_calls_view_uses_dual_y_axis_for_the_users_line():
+    """交互频次视图要同时看「次数」和「人数」，且两者量级差一个数量级，必须双 Y 轴。
+
+    频次峰值约 36 次/天、人数是个位数：同轴时人数线会长期贴底，看不出走势。
+    因此人数线挂右轴（``yAxisIndex: 1``），左轴仍是次数。
+    """
+    branch = _calls_branch()
+
+    assert 'name: "交互人数"' in branch, "交互频次视图缺少交互人数线"
+    assert "yAxisIndex: 1" in branch, "人数线必须挂右轴，不能与次数同轴"
+    # 双轴形态：yAxis 是两个轴的数组，而不是单个对象
+    assert "yAxis: userTrendEnabled.value ? [" in branch, "人数可见时 yAxis 必须是双轴数组"
+
+
+def test_users_line_is_gated_to_admins():
+    """非管理员本来只统计自己，人数恒为 1 —— 这条线对他没有信息量，不该画。
+
+    前端必须自己兜底，不能只依赖后端「非管理员不出数」。
+    """
+    source = _normalized()
+
+    # 门控条件必须是「管理员」，不能是别的字段
+    assert re.search(
+        r"const userTrendEnabled = computed\(\(\) => [^;]*role === \"admin\"",
+        source,
+    ), "人数线的显隐必须由角色判定驱动"
+    # 定义处 + calls 分支的 yAxis/series + 摘要条，至少 4 处
+    assert source.count("userTrendEnabled") >= 4
+
+
+def test_users_series_tolerates_missing_field():
+    """老后端不返回 ``users`` 时按 0 处理，避免 undefined 造成折线断点。"""
+    branch = _calls_branch()
+
+    assert "Number(item.users || 0)" in branch, "users 缺失时必须回落为 0"
+
+
+def test_legend_shows_users_peak_next_to_calls_peak():
+    """摘要条要给出人数峰值，否则加了线也还得靠肉眼找最高点。"""
+    source = _normalized()
+
+    assert "每日交互人数" in source
+    # 峰值文案必须与门控绑定，普通用户看不到
+    assert re.search(r"v-if=\"userTrendEnabled\"[^>]*>", source), "人数峰值文案需要按角色门控"

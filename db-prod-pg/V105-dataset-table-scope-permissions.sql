@@ -43,5 +43,6 @@ SET "subject_type" = CASE
 WHERE "subject_type" IS NULL
   AND ("user_id" IS NOT NULL OR "role_id" IS NOT NULL);
 
-CREATE INDEX "idx_arp_metadata_subject"
+-- IF NOT EXISTS：apply_sql.py 不会把「索引已存在」当幂等跳过，重跑安全只能由语句保证
+CREATE INDEX IF NOT EXISTS "idx_arp_metadata_subject"
   ON "ai_agent_resource_permissions" ("resource_type", "resource_id", "subject_type");

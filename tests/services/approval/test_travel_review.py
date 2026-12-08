@@ -167,6 +167,16 @@ def test_agent_card_complete_requires_usable_checks():
     assert agent_travel_review_card_is_complete(base) is True
 
 
+def test_agent_card_complete_accepts_markdown_ai_summary():
+    base = {
+        "decision": "pass",
+        "source": {"request_id": "1", "workflow_id": "-801", "flow_id": "1333"},
+        "checks": [],
+        "ai_summary": "- **单据**：`1333`｜差旅报销\n- **费用**：住宿 900",
+    }
+    assert agent_travel_review_card_is_complete(base) is True
+
+
 def test_build_travel_review_card_degraded_marker():
     card = build_travel_review_card(
         {"requestid": "1", "field_values": {"出差说明": "x", "出差明细": []}, "approval_values": []},

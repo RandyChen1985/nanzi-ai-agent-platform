@@ -89,7 +89,9 @@ def test_team_browsing_uses_ref_not_absolute_paths():
     )[0]
     # 正常路径走 ref；**绝对路径绝不能塞进 ref**（后端 `_is_ref_safe_segments` 会 400，
     # 表现为「点了进不去」）。契约同时锁这两种形态（review H15）。
-    assert "params: isAbsolutePath ? { path: target } : { ref: target }" in load_body
+    # 只锁表达式本身：实现里把它收进了 `const teamListParams: Record<string, any> = ...`
+    # （便于后续追加 show_hidden 等参数），变量名与前缀不参与语义。
+    assert "isAbsolutePath ? { path: target } : { ref: target }" in load_body
     assert "target.startsWith('/')" in load_body
     # 以响应里的 current_ref 为准，避免两套地址漂移
     assert "data.current_ref || (isAbsolutePath ? '' : target)" in load_body

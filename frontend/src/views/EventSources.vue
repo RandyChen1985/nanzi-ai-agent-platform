@@ -1157,8 +1157,8 @@ onMounted(() => {
                 <div class="break-all font-mono text-xs">{{ detail.dispatch.run_id || '—' }}</div>
               </div>
               <div class="col-span-2">
-                <span class="text-xs text-gray-500">结果摘要</span>
-                <div class="whitespace-pre-wrap">{{ detail.dispatch.summary || '—' }}</div>
+                <span class="text-xs text-gray-500">结果</span>
+                <div class="whitespace-pre-wrap">{{ detail.dispatch.output || detail.dispatch.summary || '—' }}</div>
               </div>
               <div v-if="detail.dispatch.error" class="col-span-2">
                 <span class="text-xs text-gray-500">错误</span>

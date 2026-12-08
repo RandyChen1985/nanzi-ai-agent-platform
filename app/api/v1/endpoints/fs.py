@@ -125,6 +125,21 @@ router = APIRouter(
 
 TRASH_DIR_NAME = ".trash"
 TRASH_META_FILENAME = ".trash_meta.json"
+# 平台内部保留点文件/目录：即使开启 show_hidden=true 也永远不对外展示，
+# 且禁止通过新建/重命名造出同名项（大小写不敏感，兼容 macOS/Windows）。
+ALWAYS_HIDDEN_DOT_NAMES = frozenset({
+    TRASH_DIR_NAME.casefold(),
+    TRASH_META_FILENAME.casefold(),
+    ".versions",
+    ".versions_archive",
+    ".deleted",
+})
+
+
+def _is_always_hidden_dot_name(name: str) -> bool:
+    return str(name or "").casefold() in ALWAYS_HIDDEN_DOT_NAMES
+
+
 WORKSPACE_RECENT_FILES_MAX = 20
 WORKSPACE_RECENT_REDIS_PREFIX = "agent:workspace_recent_files:"
 WORKSPACE_BROWSER_PREFS_REDIS_PREFIX = "agent:workspace_browser_prefs:"
@@ -210,21 +225,30 @@ def _can_show_trash_in_dir(directory: str, user_info: Optional[Dict[str, Any]]) 
 def _dir_is_empty(
     directory: str,
     user_info: Optional[Dict[str, Any]] = None,
+    *,
+    show_hidden: bool = False,
 ) -> Optional[bool]:
     """目录里有没有用户可见条目。返回 `None` 表示读不到，调用方**不要**据此标「空」。
 
-    口径与 `_list_directory_entries` 严格对齐：跳过隐藏点条目（仅在允许看到 `.trash` 的根目录下
-    计入 `.trash`）、私有根隐藏目录、被禁公共技能、未授权团队条目及越界软链。
+    口径与 `_list_directory_entries` 严格对齐：默认跳过隐藏点条目（仅在允许看到 `.trash`
+    的根目录下计入 `.trash`）；开启 `show_hidden` 时计入普通点条目但仍排除平台内部保留项、
+    私有根隐藏目录、被禁公共技能、未授权团队条目及越界软链。
     """
     try:
         hide_internal = _is_user_workspace_root_dir(directory)
         allow_trash_entry = _can_show_trash_in_dir(directory, user_info)
+        # 回收站内的正常删除项均带 `<ts>_<hex>_` 前缀（不以 `.` 开头）；
+        # 进入回收站目录时强制关闭 show_hidden，避免 .DS_Store 等杂项点文件污染回收站。
+        effective_show_hidden = show_hidden and not (
+            user_info is not None and _is_any_trash_path(directory, user_info)
+        )
         with os.scandir(directory) as entries:
             for entry in entries:
                 if entry.name.startswith("."):
                     if entry.name == TRASH_DIR_NAME and allow_trash_entry:
                         return False
-                    continue
+                    if not effective_show_hidden or _is_always_hidden_dot_name(entry.name):
+                        continue
                 if hide_internal and entry.name in HIDDEN_PRIVATE_ROOT_DIR_NAMES:
                     try:
                         if entry.is_dir():
@@ -233,6 +257,8 @@ def _dir_is_empty(
                         continue
                 if user_info is not None:
                     if entry.is_symlink() and not is_path_allowed(entry.path, user_info):
+                        continue
+                    if entry.name.startswith(".") and not is_path_allowed(entry.path, user_info):
                         continue
                     if is_forbidden_platform_skill_path(entry.path, user_info):
                         continue
@@ -348,6 +374,10 @@ class FileListResponse(BaseModel):
     )
     team_space_id: Optional[str] = Field(
         None, description="当前目录所属团队空间 id；非团队路径为 null"
+    )
+    hidden_count: int = Field(
+        0,
+        description="当前目录下可随 show_hidden 开关展示的点开头隐藏条目总数（不含平台内部保留项）",
     )
 
 
@@ -578,14 +608,26 @@ def _team_trash_context(path: str, user_info: Dict[str, Any]) -> Optional[tuple[
     return parts[0], {"slug": parts[0], "owner": False}
 
 
-def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List[FileItem]:
+def _list_directory_entries(
+    target_path: str,
+    user_info: Dict[str, Any],
+    *,
+    show_hidden: bool = False,
+) -> tuple[List[FileItem], int]:
     items: List[FileItem] = []
+    hidden_count = 0
+    # 回收站内的已删除项均带 `<ts>_<hex>_` 前缀；在回收站内强制不展开点文件也不统计 hidden_count
+    in_trash_dir = _is_any_trash_path(target_path, user_info)
+    effective_show_hidden = show_hidden and not in_trash_dir
     # 私有根（本人或他人的）下的沙箱内部目录一律不展示，见 _is_user_workspace_root_dir
     hide_internal_dirs = _is_user_workspace_root_dir(target_path)
     try:
         with os.scandir(target_path) as entries:
             for entry in entries:
-                if entry.name.startswith("."):
+                is_dot_entry = entry.name.startswith(".")
+                if is_dot_entry and (in_trash_dir or _is_always_hidden_dot_name(entry.name)):
+                    # 平台内部保留项（.trash / .trash_meta.json / .versions / .versions_archive / .deleted）
+                    # 及回收站内任何点文件绝不随 show_hidden 外露；.trash 仅走下方授权根目录的专用回收站白名单。
                     continue
                 # 私有根下的沙箱内部目录（public 空挂载点 / personal-skills 历史布局）不对用户展示
                 if hide_internal_dirs and entry.name in HIDDEN_PRIVATE_ROOT_DIR_NAMES:
@@ -593,6 +635,8 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                         continue
                 # 越界软链不得暴露目标元数据（存在性、大小、mtime、目录是否为空）
                 if entry.is_symlink() and not is_path_allowed(entry.path, user_info):
+                    continue
+                if is_dot_entry and not is_path_allowed(entry.path, user_info):
                     continue
                 if is_forbidden_platform_skill_path(entry.path, user_info):
                     continue
@@ -603,6 +647,11 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                 try:
                     stat = entry.stat()
                     is_dir = entry.is_dir()
+                    if is_dot_entry:
+                        # 仅在 stat 可读后再计入 hidden_count，避免悬空软链等不可展示项虚增计数
+                        hidden_count += 1
+                        if not effective_show_hidden:
+                            continue
                     is_user_ws = _is_user_workspace_path(entry.path, user_info)
                     is_pub = is_public_fs_path(entry.path)
                     is_writable = is_path_writable(entry.path, user_info)
@@ -624,7 +673,11 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                             is_public=is_pub,
                             readonly=not is_writable,
                             my_permission=my_permission,
-                            is_empty=_dir_is_empty(entry.path, user_info) if is_dir else None,
+                            is_empty=(
+                                _dir_is_empty(entry.path, user_info, show_hidden=effective_show_hidden)
+                                if is_dir
+                                else None
+                            ),
                         )
                     )
                 except Exception:
@@ -692,7 +745,7 @@ def _list_directory_entries(target_path: str, user_info: Dict[str, Any]) -> List
                     pass
 
     items.sort(key=lambda x: (not x.is_dir, x.name.lower()))
-    return items
+    return items, hidden_count
 
 
 def _list_virtual_root_entries(user_info: Dict[str, Any]) -> List[FileItem]:
@@ -842,8 +895,8 @@ def _validate_new_entry_basename(name: str) -> str:
         raise HTTPException(status_code=400, detail="名称不能为空。")
     if cleaned in (".", ".."):
         raise HTTPException(status_code=400, detail="非法名称。")
-    if cleaned.startswith("."):
-        raise HTTPException(status_code=400, detail="不能以 . 开头。")
+    if _is_always_hidden_dot_name(cleaned):
+        raise HTTPException(status_code=400, detail=f"「{cleaned}」为系统保留名称，不能使用。")
     if "/" in cleaned or "\\" in cleaned:
         raise HTTPException(status_code=400, detail="名称不能包含路径分隔符。")
     _validate_path_segment_name(cleaned)
@@ -913,6 +966,10 @@ async def list_files(
             "path 为空时的落点偏好：user_root=本人私有工作区（工作空间页「我的目录」首屏），"
             "public_root=平台公共根汇总（工作空间页「公共资源」，只含只读公共目录）。"
         ),
+    ),
+    show_hidden: bool = Query(
+        False,
+        description="是否显示以 . 开头的隐藏文件与目录（平台内部保留项始终屏蔽）",
     ),
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
@@ -1042,7 +1099,9 @@ async def list_files(
         or await _team_space_ref_for_path(db, parent_path)
     ) if parent_path else None
 
-    dir_items = await run_in_threadpool(_list_directory_entries, target_path, user_info)
+    dir_items, hidden_count = await run_in_threadpool(
+        _list_directory_entries, target_path, user_info, show_hidden=show_hidden
+    )
     return StandardResponse(data=FileListResponse(
         current_path=target_path,
         current_ref=current_ref,
@@ -1057,6 +1116,7 @@ async def list_files(
         # 公共根及其子目录一律标记，前端据此持续显示只读标识。
         is_public_dir=is_public_fs_path(target_path),
         team_space_id=_team_space_id_for(target_path, user_info),
+        hidden_count=hidden_count,
     ))
 
 
@@ -1077,6 +1137,41 @@ TEXT_PREVIEW_BASENAMES = frozenset({
     "rakefile",
 })
 
+# 常见点开头纯文本配置文件（与前端 documentPreviewFormats.ts 的 TEXT_DOTFILES 保持同口径）
+TEXT_PREVIEW_DOTFILES = frozenset({
+    ".env",
+    ".gitignore",
+    ".gitattributes",
+    ".gitmodules",
+    ".gitconfig",
+    ".dockerignore",
+    ".editorconfig",
+    ".npmrc",
+    ".yarnrc",
+    ".nvmrc",
+    ".prettierrc",
+    ".prettierignore",
+    ".eslintrc",
+    ".eslintignore",
+    ".stylelintrc",
+    ".babelrc",
+    ".browserslistrc",
+    ".bashrc",
+    ".bash_profile",
+    ".zshrc",
+    ".zprofile",
+    ".profile",
+    ".python-version",
+    ".node-version",
+    ".tool-versions",
+    ".cursorrules",
+    ".cursorignore",
+    ".clauderules",
+    ".flake8",
+    ".pylintrc",
+    ".htaccess",
+})
+
 
 def _is_previewable_text_file(path_or_name: str) -> bool:
     basename = os.path.basename(str(path_or_name or ""))
@@ -1084,6 +1179,8 @@ def _is_previewable_text_file(path_or_name: str) -> bool:
     if not lowered:
         return False
     if lowered in TEXT_PREVIEW_BASENAMES:
+        return True
+    if lowered in TEXT_PREVIEW_DOTFILES or lowered.startswith(".env."):
         return True
     # 「整名即扩展名」的点文件（.env / .log / .md）：os.path.splitext(".env") 返回空扩展名，
     # 而前端 getWorkspaceFileExtension 按 split(".") 认为它带 .env 扩展名。两边必须同口径，
@@ -4147,6 +4244,10 @@ async def search_files(
             "team=只在当前团队空间的授权前缀内搜索（必须传 path）"
         ),
     ),
+    show_hidden: bool = Query(
+        False,
+        description="是否包含以 . 开头的隐藏文件与目录（仍跳过 .git/.venv 及平台内部保留项）",
+    ),
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
 ):
@@ -4227,7 +4328,10 @@ async def search_files(
                 dirs[:] = sorted(
                     d
                     for d in dirs
-                    if not d.startswith(".")
+                    if (
+                        not d.startswith(".")
+                        or (show_hidden and not _is_always_hidden_dot_name(d))
+                    )
                     and d not in SEARCH_SKIP_DIR_NAMES
                     # 列表里隐藏的沙箱内部目录，搜索也不能命中：否则「搜得到、列不出」，
                     # 点进去还得手拼 ?path=。只在名字命中时才做父目录判定，避免每个目录都 realpath。
@@ -4256,7 +4360,9 @@ async def search_files(
                     break
 
                 for name in sorted(files):
-                    if name.startswith("."):
+                    if name.startswith(".") and (
+                        not show_hidden or _is_always_hidden_dot_name(name)
+                    ):
                         continue
                     scanned_nodes += 1
                     if scanned_nodes > SEARCH_MAX_SCANNED_NODES:
@@ -4475,11 +4581,13 @@ async def save_workspace_recent_files(
 class WorkspaceBrowserPrefs(BaseModel):
     include_subdirs: bool = Field(True, description="搜索时是否包含子目录")
     type_filter: str = Field("all", description="文件类型筛选")
+    show_hidden: bool = Field(False, description="是否显示以 . 开头的隐藏文件与目录")
 
 
 class WorkspaceBrowserPrefsPayload(BaseModel):
     include_subdirs: Optional[bool] = Field(None, description="搜索时是否包含子目录")
     type_filter: Optional[str] = Field(None, description="文件类型筛选")
+    show_hidden: Optional[bool] = Field(None, description="是否显示以 . 开头的隐藏文件与目录")
 
 
 def _workspace_browser_prefs_redis_key(user_id: int) -> str:
@@ -4491,19 +4599,28 @@ def _sanitize_workspace_browser_prefs(
 ) -> WorkspaceBrowserPrefs:
     include_subdirs = True
     type_filter = "all"
+    show_hidden = False
     if raw is not None:
         if isinstance(raw, dict):
             include_subdirs = raw.get("include_subdirs", True)
             type_filter = raw.get("type_filter", "all")
+            show_hidden = raw.get("show_hidden", False)
         else:
             include_subdirs = getattr(raw, "include_subdirs", True)
             type_filter = getattr(raw, "type_filter", "all")
+            show_hidden = getattr(raw, "show_hidden", False)
     if not isinstance(include_subdirs, bool):
         include_subdirs = True
+    if not isinstance(show_hidden, bool):
+        show_hidden = False
     type_filter = str(type_filter or "all").strip().lower()
     if type_filter not in WORKSPACE_BROWSER_TYPE_FILTERS:
         type_filter = "all"
-    return WorkspaceBrowserPrefs(include_subdirs=include_subdirs, type_filter=type_filter)
+    return WorkspaceBrowserPrefs(
+        include_subdirs=include_subdirs,
+        type_filter=type_filter,
+        show_hidden=show_hidden,
+    )
 
 
 @router.get(
@@ -4568,6 +4685,7 @@ async def save_workspace_browser_prefs(
     merged = WorkspaceBrowserPrefs(
         include_subdirs=body.include_subdirs if body.include_subdirs is not None else existing.include_subdirs,
         type_filter=body.type_filter if body.type_filter is not None else existing.type_filter,
+        show_hidden=body.show_hidden if body.show_hidden is not None else existing.show_hidden,
     )
     prefs = _sanitize_workspace_browser_prefs(merged)
 
@@ -4782,6 +4900,10 @@ class BatchDownloadRequest(BaseModel):
         description="要打包下载的资源标识列表（优先于 paths，二者可混用）",
     )
     archive_name: Optional[str] = Field(None, max_length=120, description="可选的压缩包显示文件名")
+    include_hidden: bool = Field(
+        False,
+        description="打包目录时是否包含以 . 开头的隐藏文件与目录（仍排除 .git 与平台内部保留项）",
+    )
 
 
 def _cleanup_temp_file(path: str) -> None:
@@ -4961,7 +5083,14 @@ async def batch_download_files(
                             dirs[:] = [
                                 d
                                 for d in sorted(dirs)
-                                if not d.startswith(".")
+                                if (
+                                    not d.startswith(".")
+                                    or (
+                                        body.include_hidden
+                                        and not _is_always_hidden_dot_name(d)
+                                        and d != ".git"
+                                    )
+                                )
                                 and not os.path.islink(os.path.join(walk_root, d))
                                 and not is_forbidden_platform_skill_path(os.path.join(walk_root, d), user_info)
                                 # 递归必须按「严格读」口径逐目录剪枝：团队空间里
@@ -4972,7 +5101,10 @@ async def batch_download_files(
                                 and _can_zip_dir_recurse(os.path.join(walk_root, d), user_info)
                             ]
                             for fname in sorted(files):
-                                if fname.startswith("."):
+                                if fname.startswith(".") and (
+                                    not body.include_hidden
+                                    or _is_always_hidden_dot_name(fname)
+                                ):
                                     continue
                                 fpath = os.path.join(walk_root, fname)
                                 # 目录内软链一律跳过：目录本身已通过 _assert_no_symlink_escape 的

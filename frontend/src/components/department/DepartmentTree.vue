@@ -41,8 +41,8 @@
       <span class="min-w-0 truncate">{{ row.node.name }}</span>
       <span
         class="ml-1 flex-shrink-0 rounded-full bg-gray-100 px-1.5 text-[11px] font-normal text-gray-500 dark:bg-gray-700 dark:text-gray-300"
-        :title="`直属成员 ${row.node.member_count} 人`"
-      >{{ row.node.member_count }}</span>
+        :title="`含子部门成员 ${row.node.subtree_member_count} 人 · 直属 ${row.node.member_count} 人`"
+      >{{ row.node.subtree_member_count }}</span>
       <span
         v-if="row.node.status === 0"
         class="flex-shrink-0 rounded bg-amber-50 px-1.5 text-[11px] font-normal text-amber-600 dark:bg-amber-500/10 dark:text-amber-300"
@@ -101,6 +101,7 @@ export interface DeptNode {
   status: number
   description: string | null
   member_count: number
+  subtree_member_count: number
   children: DeptNode[]
 }
 

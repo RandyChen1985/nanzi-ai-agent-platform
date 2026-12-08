@@ -94,6 +94,32 @@ vim .env
 
 `status` 与 `stop` 会直接读取 `.env` 中的 `API_SERVICE_PORT`（默认 `8001`），不会执行 Python 依赖准备或前端构建。端口监听探测优先使用 `lsof`，缺失时自动回退到 `ss`/`fuser`；脚本能识别以绝对/相对 `.venv` 路径或 `python3 -m uvicorn` 等形态启动的本项目 Uvicorn。脚本只会停止 PID 文件或端口探测结果能够确认属于本项目 Uvicorn 的进程；若仍无法确认归属（或确实被其他进程占用），会列出监听 PID 及命令行提示，并拒绝停止以避免误杀。
 
+#### 防掉线被杀：tmux 独立会话启动（长时间运行推荐）
+
+`./dev.sh -d` 用 `nohup` 启动，服务仍与启动它的终端 / 自动化会话处于同一进程树清理范围：终端窗口关闭、Agent 会话掉线等场景下，进程组可能被直接 `SIGKILL` 清扫。`nohup` 只挡 `SIGHUP`，**挡不住 `SIGKILL`**——服务会被硬杀，`server.log` 日志猝然中断，且不留任何 `Shutting down` / traceback 记录（2026-12-08 发生过一次：服务随掉线的会话一起消失，日志停在最后一秒健康的调度输出，零收尾痕迹）。
+
+需要服务跨终端、跨会话长期存活时，用 tmux 把它放进独立会话（参数与 `dev.sh` 启动的 Uvicorn 一致，日志以追加方式写入 `server.log`）：
+
+```bash
+# 启动（端口与 .env 的 API_SERVICE_PORT 保持一致；architech 目录存在时才需要该 reload-dir）
+tmux new-session -d -s nanzi-dev -c "$PWD" \
+  "exec .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8002 \
+     --reload --reload-dir app --reload-dir architech >> server.log 2>&1"
+
+# 实时日志
+tail -f server.log
+
+# 进入会话查看前台输出；Ctrl+B 再按 D 可退出而不影响服务
+tmux attach -t nanzi-dev
+
+# 停止（首选 dev.sh：按端口探测 + 命令行归属识别后先优雅停止，同样适用 tmux 启动的实例）
+./dev.sh stop
+# 或直接结束 tmux 会话
+tmux kill-session -t nanzi-dev
+```
+
+诊断提示：若发现服务消失且 `server.log` **没有任何关闭日志**（对比正常停机会有完整的 `Shutting down` → `Application shutdown complete` 序列），基本可以判定是随宿主进程组被硬杀，而不是应用自身崩溃。
+
 ### 2. 初始化数据库
 
 `.env` 就绪后，还需初始化数据库表结构（请先确保已手动创建数据库，如 `nanzi_ai_agent_platform`）：

@@ -88,6 +88,25 @@ def test_shared_conversation_wires_style_popover_zindex_and_print_cleanup():
     assert "document.addEventListener('pointerdown', handleExportMenuOutsidePointerDown, true)" in source
 
 
+def test_shared_conversation_provides_two_column_loading_and_async_renderer_skeleton():
+    """首屏加载骨架屏应与双栏布局、排版底色对齐，且 MessageRenderer 懒加载自带内联骨架。"""
+    source = _read(SHARE_PAGE)
+    skeleton = _read(ROOT / "frontend/src/components/share/ShareMessageSkeleton.vue")
+
+    # 双栏骨架屏结构与主题底色变量衔接、顶部流动条及减动效降级
+    assert "share-loading-bar" in source
+    assert "share-sk-side" in source
+    assert "share-sk-blue" in source
+    assert "prefers-reduced-motion: reduce" in source
+
+    # 懒加载渲染内核配置内联 loadingComponent + 防闪烁 delay
+    assert "import ShareMessageSkeleton from '@/components/share/ShareMessageSkeleton.vue'" in source
+    assert "loadingComponent: ShareMessageSkeleton" in source
+    assert "delay: 80" in source
+    assert "share-ai-inline-sk" in skeleton
+    assert "prefers-reduced-motion: reduce" in skeleton
+
+
 def test_share_reading_style_runtime_behavior():
     """Node 真转译校验 10 套样式复用、非法值回落与隐私模式安全降级。"""
     ts_runner = r"""

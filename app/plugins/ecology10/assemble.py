@@ -397,6 +397,25 @@ def assemble_workflow_business_detail(
     }
 
 
+def _raise_on_api_error(res: Any, *, api: str) -> None:
+    """E10 ``message.errcode != 0`` 视为失败；否则组装层会把错误吞成空壳假成功。"""
+    msg = getattr(res, "message", None)
+    errcode = str(
+        getattr(msg, "errcode", None)
+        or getattr(msg, "code", None)
+        or getattr(res, "errcode", None)
+        or ""
+    ).strip()
+    if errcode and errcode != "0":
+        errmsg = str(
+            getattr(msg, "errmsg", None)
+            or getattr(msg, "msg", None)
+            or getattr(res, "errmsg", None)
+            or "未知错误"
+        ).strip()
+        raise ValueError(f"E10 {api} 返回错误 {errcode}：{errmsg}")
+
+
 async def fetch_workflow_business_detail(
     flowVo: FlowVo,
     host: str,
@@ -407,13 +426,16 @@ async def fetch_workflow_business_detail(
     """调用 ``getWorkflowRequestV1`` + ``getRequestLogV1`` 后组装。
 
     明细表名只用详情里的 subForm 名称；没有名称时用 subForm.id。
+    任一接口报错（errcode != 0）直接抛错，禁止返回空壳假成功。
     """
     detail_res = await FlowService.getWorkflowRequestV1(
         flowVo, host, headers, transport=transport
     )
+    _raise_on_api_error(detail_res, api="getWorkflowRequest")
     log_res = await FlowService.getRequestLogV1(
         flowVo, host, headers, transport=transport
     )
+    _raise_on_api_error(log_res, api="getRequestLog")
     detail_data = detail_res.data.model_dump() if detail_res.data is not None else {}
     logs = [item.model_dump() for item in (log_res.data or [])]
     return assemble_workflow_business_detail(detail_data, logs)

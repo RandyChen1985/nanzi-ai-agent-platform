@@ -30,7 +30,8 @@ def test_integration_guide_builder_covers_ingest_and_outcome():
     assert "/api/v1/events/in/" in src
     assert "/api/v1/events/" in src
     assert "不提供主动回调" in src or "不主动回调" in src
-    assert "runs[].summary" in src
+    assert "runs[].output" in src
+    assert "runs[].ext" in src
     assert "Authorization: Bearer" in src
     # 密钥不得以明文示例写入（占位符除外）
     assert "whsec_" not in src
@@ -59,12 +60,12 @@ def test_integration_guide_builder_covers_ingest_and_outcome():
     assert "/api/v1/events/{event}" not in src
 
 
-def test_ops_help_setup_mentions_ip_and_done_summary():
+def test_ops_help_setup_mentions_ip_and_done_output():
     drawer = _read(DRAWER)
     assert "IP 策略" in drawer or "IP" in drawer
     assert "0.0.0.0" in drawer
     assert "done" in drawer
-    assert "summary" in drawer
+    assert "output" in drawer
 
 
 def test_ops_help_drawer_dual_tabs_and_readable_docs():

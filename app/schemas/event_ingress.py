@@ -359,8 +359,13 @@ class EventOutcomeRun(BaseModel):
     finishedAt: Optional[str] = Field(
         None, description="结束时间（ISO-8601）；未结束为 null"
     )
-    summary: Optional[str] = Field(
-        None, description="智能体最终结果摘要；未结束为 null"
+    output: Optional[str] = Field(
+        None,
+        description="智能体产出正文，全量透传；内容结构由 agent / skill 的输出契约决定，事件中心不解析。未结束为 null",
+    )
+    ext: Optional[Any] = Field(
+        None,
+        description="扩展字段（可选）：需要机器可读结构时由 skill 约定填入；默认 null",
     )
     events: Optional[List[Any]] = Field(
         None,
@@ -397,7 +402,8 @@ class EventOutcomeOut(BaseModel):
                             "attempts": 1,
                             "error": None,
                             "finishedAt": "2026-11-19T07:08:49.863092Z",
-                            "summary": "已处理该 OA 审批事件……",
+                            "output": "已处理该 OA 审批事件……",
+                            "ext": None,
                             "events": [],
                         }
                     ],

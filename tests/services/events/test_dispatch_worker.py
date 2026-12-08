@@ -97,6 +97,31 @@ def test_build_event_prompt_default_summary():
     assert dw.build_event_prompt(event, None) == "[order.paid] paid ok"
 
 
+def test_build_event_prompt_node_prompt_line():
+    """节点提示词（detail）非空进 prompt；空值/缺失时整行剔除不留尾巴。"""
+    tpl = "任务说明\n节点要求：{detail}\n摘要：{summary}\n"
+    prompt = dw.build_event_prompt(_event(detail="重点核对发票与行程"), tpl)
+    assert "节点要求：重点核对发票与行程" in prompt
+
+    prompt_empty = dw.build_event_prompt(_event(detail=""), tpl)
+    assert "节点要求" not in prompt_empty
+    assert "摘要：paid" in prompt_empty
+
+    prompt_none = dw.build_event_prompt(_event(detail=None), tpl)
+    assert "节点要求" not in prompt_none
+    assert "摘要：paid" in prompt_none
+
+
+def test_build_event_prompt_raw_preview_passthrough():
+    """事件负载 raw_preview 全量透传（workflow_id 等入参进 Agent prompt）。"""
+    event = _event(
+        raw_preview='{"request_id":"1296345035503763456","workflow_id":"1294597808582926337"}'
+    )
+    prompt = dw.build_event_prompt(event, "事件负载：{raw_preview}")
+    assert "1294597808582926337" in prompt
+    assert "1296345035503763456" in prompt
+
+
 def test_select_primary_route_lowest_priority_number():
     routes = [
         _route(id="b", priority=50, target_agent_id="agent-b"),
@@ -165,7 +190,7 @@ async def test_direct_keeps_target_agent_id_never_sys_agent_chat(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dispatch_persists_summary_and_finished_at(monkeypatch):
+async def test_dispatch_persists_output_and_finished_at(monkeypatch):
     event = _event(route_hits=["route-direct"])
     route = _route(id="route-direct", target_agent_id="agent-x")
 
@@ -183,7 +208,7 @@ async def test_dispatch_persists_summary_and_finished_at(monkeypatch):
 
     status = await dw.process_inbound_event("evt-1")
     assert status == "dispatched"
-    assert event.dispatch["summary"] == "整理完了"
+    assert event.dispatch["output"] == "整理完了"
     assert event.dispatch.get("started_at")
     assert event.dispatch.get("finished_at")
     assert event.dispatch["started_at"] <= event.dispatch["finished_at"]
@@ -214,14 +239,13 @@ async def test_dispatch_persists_full_json_without_truncation(monkeypatch):
 
     status = await dw.process_inbound_event("evt-1")
     assert status == "dispatched"
-    summary = event.dispatch["summary"]
-    content = event.dispatch["content"]
-    assert summary == content
-    assert len(summary) > 2000
-    assert not summary.strip().startswith("```")
+    output = event.dispatch["output"]
+    assert "content" not in event.dispatch and "summary" not in event.dispatch
+    assert len(output) > 2000
+    assert not output.strip().startswith("```")
     import json
 
-    assert json.loads(summary)["decision"] == "pass"
+    assert json.loads(output)["decision"] == "pass"
 
 
 @pytest.mark.asyncio
@@ -306,7 +330,7 @@ async def test_agent_error_status_retries_then_failed(monkeypatch):
     assert event.dispatch["attempts"] == 5
     assert "agent status=error" in event.dispatch["error"]
     assert event.dispatch["conversation_id"] == "c-err"
-    assert event.dispatch["summary"] == "tool blew up"
+    assert event.dispatch["output"] == "tool blew up"
 
 
 @pytest.mark.asyncio
@@ -335,7 +359,7 @@ async def test_agent_error_then_success_stops_retrying(monkeypatch):
     assert status == "dispatched"
     assert calls["n"] == 2
     assert event.dispatch["attempts"] == 2
-    assert event.dispatch["summary"] == "ok"
+    assert event.dispatch["output"] == "ok"
 
 
 @pytest.mark.asyncio
@@ -478,7 +502,7 @@ async def test_start_worker_respects_disable_env(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_startup_reclaim_only_stale_dispatching(monkeypatch):
-    """启动回收只打过期 dispatching；新鲜执行中的不回收。"""
+    """启动回收（reclaim_stale_dispatching 唯一入口）只打过期 dispatching；新鲜执行中的不回收。"""
     from datetime import datetime, timedelta
 
     fresh = _event(id="evt-fresh", status="dispatching", route_hits=["route-x"])
@@ -505,7 +529,7 @@ async def test_startup_reclaim_only_stale_dispatching(monkeypatch):
         fake_enqueue,
     )
 
-    n = await dw.reclaim_orphaned_dispatching_on_startup()
+    n = await dw.reclaim_stale_dispatching()
     assert n == 1
     assert fresh.status == "dispatching"
     assert orphan.status == "queued"
@@ -536,11 +560,18 @@ async def test_startup_reclaim_skips_fresh_dispatching(monkeypatch):
         AsyncMock(side_effect=lambda eid: enqueued.append(eid)),
     )
 
-    n = await dw.reclaim_orphaned_dispatching_on_startup()
+    n = await dw.reclaim_stale_dispatching()
     assert n == 0
     assert fresh.status == "dispatching"
     assert enqueued == []
     session.commit.assert_not_awaited()
+
+
+def test_reclaim_alias_removed():
+    """收口：启动不再有独立别名回收器，只保留 reclaim_stale_dispatching 一个入口。"""
+    assert not hasattr(dw, "reclaim_orphaned_dispatching_on_startup")
+    assert callable(dw.reclaim_stale_dispatching)
+    assert callable(dw.reclaim_stale_queued)
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from sqlalchemy import delete, func, select, update
@@ -260,7 +261,12 @@ class DepartmentService:
         return int(value or 0)
 
     async def build_tree(self, include_disabled: bool = True) -> List[dict]:
-        """返回嵌套树。member_count 只统计**直属**成员（与成员 tab 的内容一致）。"""
+        """返回嵌套树。
+
+        ``member_count`` 只统计**直属**成员（与成员 tab 的直属视图一致）；
+        ``subtree_member_count`` 是**含子部门**的去重人数（树徽标用——组织里人
+        多挂在叶子部门，直属数对上层节点恒为 0，徽标会显得"没数据"）。
+        """
         stmt = select(Department)
         if not include_disabled:
             stmt = stmt.where(Department.status == DEPARTMENT_STATUS_ENABLED)
@@ -278,6 +284,25 @@ class DepartmentService:
         for dept_id, value in count_rows.all():
             counts[int(dept_id)] = int(value)
 
+        # 子树人数按用户去重：一个人挂多个部门时只计 1 次，所以要 user_id 集合而不是计数
+        direct_users: dict[int, set[int]] = defaultdict(set)
+        for dept_id, user_id in (
+            await self.db.execute(select(UserDepartment.dept_id, UserDepartment.user_id))
+        ).all():
+            direct_users[int(dept_id)].add(int(user_id))
+
+        children_ids: dict[int, List[int]] = defaultdict(list)
+        for d in rows:
+            if d.parent_id:
+                children_ids[int(d.parent_id)].append(int(d.id))
+        # path 深的先算（子先于父），父节点并入子集合
+        subtree_users: dict[int, set[int]] = {}
+        for d in sorted(rows, key=lambda r: len(r.path), reverse=True):
+            acc = set(direct_users.get(int(d.id), ()))
+            for cid in children_ids.get(int(d.id), []):
+                acc |= subtree_users.get(cid, set())
+            subtree_users[int(d.id)] = acc
+
         nodes = {
             int(d.id): {
                 "id": int(d.id),
@@ -290,6 +315,7 @@ class DepartmentService:
                 "status": d.status,
                 "description": d.description,
                 "member_count": counts.get(int(d.id), 0),
+                "subtree_member_count": len(subtree_users.get(int(d.id), ())),
                 "children": [],
             }
             for d in rows

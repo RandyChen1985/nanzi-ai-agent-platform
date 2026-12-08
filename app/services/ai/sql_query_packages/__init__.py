@@ -9,8 +9,10 @@ from typing import Any
 
 PACKAGES_ROOT = Path(__file__).resolve().parent
 
-# 与 Mozi 一致：flowId 是字符串——费控请求 ID（10–32 位数字）或 KSCCL 单号
-FLOW_ID_PATTERN = re.compile(r"^(?:[0-9]{10,32}|KSCCL[0-9]{8,32})$", re.IGNORECASE)
+# flowId 是字符串——费控请求 ID（10–32 位数字）或 KSC 单据编号（KSCCL 差旅报销 / KSCBX 费用报销等）
+FLOW_ID_PATTERN = re.compile(
+    r"^(?:[0-9]{10,32}|KSC[A-Z]{0,3}[0-9]{8,32})$", re.IGNORECASE
+)
 
 
 class SqlPackageError(ValueError):
@@ -23,8 +25,8 @@ def validate_flow_id(raw: Any) -> str:
         raise SqlPackageError("flow_id 不能为空")
     if not FLOW_ID_PATTERN.match(text):
         raise SqlPackageError(
-            "请输入真实报销请求ID或KSCCL报销单号"
-            f"（flowId 为字符串：10–32 位数字或 KSCCL…），收到 {text!r}"
+            "请输入真实报销请求ID或KSC单据编号"
+            f"（flowId 为字符串：10–32 位数字或 KSCCL/KSCBX…），收到 {text!r}"
         )
     return text
 
@@ -130,6 +132,6 @@ def wrap_lookup_sql(base_sql: str, *, lookup_column: str) -> str:
 
 def pick_lookup_column(flow_id: str) -> str:
     fid = validate_flow_id(flow_id)
-    if fid.upper().startswith("KSCCL"):
+    if fid.upper().startswith("KSC"):
         return "lookup_bill_number"
     return "lookup_requestid"

@@ -266,7 +266,7 @@ const memberTotal = ref<number>(0)
 
 // 树上徽标相加比这个数字大是正常的，必须讲清楚，否则会被当成算错
 const memberTotalHint =
-  '人数已按用户去重：一个人同时属于多个部门只计 1 次，所以会少于各部门徽标相加的结果（徽标是各部门的直属人数）。'
+  '人数已按用户去重：一个人同时属于多个部门只计 1 次。树上徽标是各部门的分支人数（含子部门、按人去重），跨分支的人会在多个徽标里重复出现，所以徽标相加会多于这里的人数。'
 
 function countNodes(nodes: DeptNode[]): number {
   return nodes.reduce((sum, node) => sum + 1 + countNodes(node.children || []), 0)

@@ -6,7 +6,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.event_ingress import EventSource
-from app.services.events.agent_output import outcome_run_summary
+from app.services.events.agent_output import outcome_run_ext, outcome_run_output
 from app.services.events.ingest_service import (
     ENCRYPTED_SECRET_PREFIX,
     PLAINTEXT_SECRET_PREFIX,
@@ -88,22 +88,22 @@ def build_event_outcome(event: Any) -> dict[str, Any]:
 
     paused: list[Any] = []
     if status == "dispatched":
-        # V1 summary 必须给全量可解析正文（优先 content），不得用 2000 字截断版
-        state, summary, err, events = "done", outcome_run_summary(dispatch), None, []
+        # V1 output 必须给全量正文（不截断）；内容结构由 agent / skill 的输出契约决定
+        state, output, err, events = "done", outcome_run_output(dispatch), None, []
     elif status == "awaiting":
         # ADR §10：awaiting_* 不得映射为 done
         state = "paused"
-        summary = outcome_run_summary(dispatch)
+        output = outcome_run_output(dispatch)
         err = error or dispatch.get("agent_status")
         events = None
         paused = [str(run_id)]
     elif status == "failed":
-        state, summary, err, events = "cancelled", None, error, []
+        state, output, err, events = "cancelled", None, error, []
     elif status == "dispatching":
         # 对外露出「执行中」，勿伪装成 queued（调用方需区分排队 vs 在跑）
-        state, summary, err, events = "running", None, None, None
+        state, output, err, events = "running", None, None, None
     else:
-        state, summary, err, events = "queued", None, (error if attempts else None), None
+        state, output, err, events = "queued", None, (error if attempts else None), None
 
     return {
         "event": event.id,
@@ -119,7 +119,8 @@ def build_event_outcome(event: Any) -> dict[str, Any]:
                 "startedAt": started_at,
                 "finishedAt": finished_at,
                 "durationMs": duration_ms,
-                "summary": summary,
+                "output": output,
+                "ext": outcome_run_ext(dispatch),
                 "events": events,
                 "notificationId": dispatch.get("notification_id"),
             }

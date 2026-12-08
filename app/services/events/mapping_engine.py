@@ -102,6 +102,20 @@ def _truncate_summary(value: Optional[str]) -> Optional[str]:
     return value[:_SUMMARY_MAX_LEN]
 
 
+def _resolve_external_id(template_or_path: str, raw: Mapping[str, Any]) -> Optional[str]:
+    """external_id 支持复合模板与纯路径。
+
+    模板（含 ``{...}`` 占位，如 ``travel-expense:{request_id}:{flow_id}:{run_id}``）走
+    与 ``type_template`` 同款渲染；纯路径（如 ``$.flow_id``）保持取值行为。
+    复合键把流水号（run_id）编进幂等键，同单号换流水号即可任意重跑。
+    """
+    text = str(template_or_path or "")
+    if "{" in text:
+        rendered = _render_template(text, raw).strip()
+        return rendered or None
+    return _to_optional_str(extract_path(raw, text))
+
+
 def apply_mapping(raw: dict, spec: MappingSpec) -> list[StandardEvent]:
     """Apply a published MappingSpec to raw JSON. Empty list = ping / no event."""
     if _is_ping(raw, spec.ping_when):
@@ -126,7 +140,7 @@ def apply_mapping(raw: dict, spec: MappingSpec) -> list[StandardEvent]:
 
     return [
         StandardEvent(
-            external_id=_to_optional_str(extract_path(raw, spec.external_id)),
+            external_id=_resolve_external_id(spec.external_id, raw),
             type=event_type,
             subject=subject,
             summary=summary,

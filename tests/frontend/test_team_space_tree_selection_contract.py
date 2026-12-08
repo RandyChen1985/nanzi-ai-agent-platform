@@ -84,4 +84,8 @@ def test_page_passes_space_root_path_to_both_trees():
 
 def test_internal_directories_are_filtered_from_children():
     src = _read(PAGE)
-    assert '.filter((item: any) => !String(item?.name || "").startsWith("."))' in src
+    # 平台内部保留点目录（.trash / .deleted / .versions 等）始终被过滤；
+    # 关闭 showHidden 时仍保持过滤所有点开头目录
+    assert 'ALWAYS_HIDDEN_DOT_NAMES' in src
+    assert 'if (ALWAYS_HIDDEN_DOT_NAMES.has(name.toLowerCase())) return false' in src
+    assert 'return showHidden.value ? true : !name.startsWith(".")' in src

@@ -26,11 +26,50 @@ export const TEXT_BASENAMES = new Set([
   'rakefile',
 ])
 
+/** 常见点开头纯文本配置文件（与后端 TEXT_PREVIEW_DOTFILES 同口径）。 */
+export const TEXT_DOTFILES = new Set([
+  '.env',
+  '.gitignore',
+  '.gitattributes',
+  '.gitmodules',
+  '.gitconfig',
+  '.dockerignore',
+  '.editorconfig',
+  '.npmrc',
+  '.yarnrc',
+  '.nvmrc',
+  '.prettierrc',
+  '.prettierignore',
+  '.eslintrc',
+  '.eslintignore',
+  '.stylelintrc',
+  '.babelrc',
+  '.browserslistrc',
+  '.bashrc',
+  '.bash_profile',
+  '.zshrc',
+  '.zprofile',
+  '.profile',
+  '.python-version',
+  '.node-version',
+  '.tool-versions',
+  '.cursorrules',
+  '.cursorignore',
+  '.clauderules',
+  '.flake8',
+  '.pylintrc',
+  '.htaccess',
+])
+
 export function isPreviewableTextFileName(name: string): boolean {
   const base = String(name || '').replace(/\\/g, '/').split('/').pop() || ''
+  const lower = base.toLowerCase()
+  if (!lower) return false
+  if (TEXT_BASENAMES.has(lower)) return true
+  if (TEXT_DOTFILES.has(lower) || lower.startsWith('.env.')) return true
   const ext = getWorkspaceFileExtension(base)
   if (ext) return TEXT_EXTENSIONS.has(ext)
-  return TEXT_BASENAMES.has(base.toLowerCase())
+  return false
 }
 
 export const OFFICE_EXTENSIONS = new Set([
@@ -144,6 +183,23 @@ const HIGHLIGHT_LANGUAGE_BY_EXTENSION: Record<string, string> = {
   '.toml': 'ini',
   '.ini': 'ini',
   '.conf': 'ini',
+  '.env': 'ini',
+  '.editorconfig': 'ini',
+  '.npmrc': 'ini',
+  '.gitconfig': 'ini',
+  '.bashrc': 'bash',
+  '.bash_profile': 'bash',
+  '.zshrc': 'bash',
+  '.zprofile': 'bash',
+  '.profile': 'bash',
+  '.gitignore': 'plaintext',
+  '.dockerignore': 'plaintext',
+  '.prettierignore': 'plaintext',
+  '.eslintignore': 'plaintext',
+  '.prettierrc': 'json',
+  '.eslintrc': 'json',
+  '.babelrc': 'json',
+  '.stylelintrc': 'json',
   // 脚本与语言
   '.py': 'python',
   '.js': 'javascript',
@@ -216,6 +272,9 @@ function inferHighlightLanguageFromTitle(title: string): string {
  * 加载做行为断言——子串推断这类缺陷靠源码字符串断言是发现不了的。
  */
 export function resolveHighlightLanguage(name: string): string {
+  const base = String(name || '').replace(/\\/g, '/').split('/').pop() || ''
+  const lower = base.toLowerCase()
+  if (lower.startsWith('.env.')) return 'ini'
   const ext = getWorkspaceFileExtension(name)
   const mapped = ext ? HIGHLIGHT_LANGUAGE_BY_EXTENSION[ext] : undefined
   if (mapped) return mapped

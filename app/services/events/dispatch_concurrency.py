@@ -28,7 +28,7 @@ def is_event_dispatch_dynamic_enabled() -> bool:
 
 
 def event_dispatch_concurrency_max() -> int:
-    return _env_int("EVENT_DISPATCH_CONCURRENCY_MAX", 4, minimum=1)
+    return _env_int("EVENT_DISPATCH_CONCURRENCY_MAX", 10, minimum=1)
 
 
 def event_dispatch_scale_step() -> int:

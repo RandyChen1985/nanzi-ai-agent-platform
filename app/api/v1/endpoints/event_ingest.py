@@ -226,7 +226,7 @@ def _bearer_token(
     response_model=EventOutcomeOut,
     summary="来源查询入站事件结局",
     description=_OUTCOME_DESCRIPTION,
-    response_description="事件结局：含 routed 与 runs（state / summary / error 等）",
+    response_description="事件结局：含 routed 与 runs（state / output / ext / error 等）",
     responses={
         200: {
             "description": "本源事件结局",
@@ -244,7 +244,8 @@ def _bearer_token(
                                 "attempts": 1,
                                 "error": None,
                                 "finishedAt": "2026-11-19T07:08:49.863092Z",
-                                "summary": "已处理该 OA 审批事件……",
+                                "output": "已处理该 OA 审批事件……",
+                                "ext": None,
                                 "events": [],
                             }
                         ],

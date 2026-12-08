@@ -79,14 +79,27 @@ def persist_agent_output_text(content_text: str) -> str:
     return pure if pure is not None else raw
 
 
-def outcome_run_summary(dispatch: Mapping[str, Any] | None) -> Optional[str]:
-    """V1 ``runs[].summary``：优先全量 ``content``，可抽 JSON 则输出纯 JSON，不截断。"""
+def outcome_run_output(dispatch: Mapping[str, Any] | None) -> Optional[str]:
+    """V1 ``runs[].output``：智能体产出正文，全量透传（不截断）。
+
+    事件中心不解析业务结构——内容长什么样由 agent / skill 的输出契约决定。
+    落库键为 ``output``；历史数据曾双写 ``content`` / ``summary``，读时回退兼容。
+    """
     if not isinstance(dispatch, Mapping):
         return None
-    content = str(dispatch.get("content") or "").strip()
-    summary = str(dispatch.get("summary") or "").strip()
-    raw = content or summary
+    raw = ""
+    for key in ("output", "content", "summary"):
+        raw = str(dispatch.get(key) or "").strip()
+        if raw:
+            break
     if not raw:
         return None
     pure = coerce_json_object_text(raw)
     return pure if pure is not None else raw
+
+
+def outcome_run_ext(dispatch: Mapping[str, Any] | None) -> Optional[Any]:
+    """V1 ``runs[].ext``：扩展字段（可选），给需要机器可读结构的 skill 用。"""
+    if not isinstance(dispatch, Mapping):
+        return None
+    return dispatch.get("output_ext")

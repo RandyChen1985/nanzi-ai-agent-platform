@@ -91,7 +91,7 @@
 
     <p class="text-[11px] text-gray-400">
       路径：<code class="rounded bg-gray-100 px-1 py-0.5 dark:bg-gray-800">{{ dept.path }}</code>
-      · 直属成员 {{ dept.member_count }} 人
+      · 分支 {{ dept.subtree_member_count }} 人（含子部门）· 直属 {{ dept.member_count }} 人
     </p>
 
     <div v-if="!readonly" class="flex items-center gap-2">

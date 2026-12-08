@@ -5,14 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.event_ingress import InboundEvent
@@ -120,13 +118,16 @@ def public_status(
     updated_at: datetime | None,
     *,
     now: datetime | None = None,
-    stale_after_s: int = 900,
+    stale_after_s: int | None = None,
     has_card: bool = False,
 ) -> str:
     normalized = (status or "").strip().lower()
     if normalized in {"received", "queued", "routed"}:
         return "pending"
     if normalized == "dispatching":
+        # 僵死阈值只认 EVENT_DISPATCH_STALE_S（与 dispatch_worker 回收共用一处配置）
+        if stale_after_s is None:
+            stale_after_s = _dispatch_stale_after_s()
         reference = now if now is not None else datetime.now(UTC)
         if updated_at is not None and updated_at.tzinfo is None:
             updated_at = updated_at.replace(tzinfo=UTC)
@@ -264,6 +265,13 @@ async def create_or_replay(
     load_primary_route_id: Callable[[str], Awaitable[str | None]],
     enqueue: Callable[[str], Awaitable[None]],
 ) -> InboundEvent:
+    """建行 + 入队统一走 ``ingest_event``（进站唯一写入器）。
+
+    本函数只保留预审侧业务语义：request_key 幂等（同键同参重放）、
+    同键业务参数不一致 409（``_replay_or_conflict``）、执行人校验。
+    ``load_primary_route_id`` / ``enqueue`` 仅为调用方签名保留，路由匹配与
+    入队均由 ``ingest_event`` 承担。
+    """
     request_key = _validate_request_key(str(body.get("request_key") or ""))
 
     owner_user_id = int(body["owner_user_id"])
@@ -287,39 +295,26 @@ async def create_or_replay(
     if existing is not None:
         return _replay_or_conflict(existing, digest)
 
-    route_id = await load_primary_route_id(route.source_key)
-    route_hits = [route_id] if route_id else []
+    from app.services.events.ingest_service import ingest_event
 
-    event = InboundEvent(
-        id=str(uuid.uuid4()),
+    event, _created = await ingest_event(
+        session,
         source_key=route.source_key,
         external_id=request_key,
-        type=route.event_type,
-        status="queued",
-        route_hits=route_hits,
-        producer_user_id=producer_user_id,
-        executor_user_id=owner_user_id,
-        task_uuid=body.get("task_uuid"),
-        request_key=request_key,
-        source_task_key=_source_ref_value(source_ref, "source_task_key"),
-        request_payload_hash=digest,
-        review_generation=int(body["review_generation"]),
+        event_type=route.event_type,
         detail=_detail_json(body, source_ref),
+        request_key=request_key,
+        extra={
+            "producer_user_id": producer_user_id,
+            "executor_user_id": owner_user_id,
+            "task_uuid": body.get("task_uuid"),
+            "source_task_key": _source_ref_value(source_ref, "source_task_key"),
+            "request_payload_hash": digest,
+            "review_generation": int(body["review_generation"]),
+        },
     )
-    session.add(event)
-    try:
-        await session.flush()
-    except IntegrityError:
-        await session.rollback()
-        winner = await _find_by_request_key(
-            session, producer_user_id=producer_user_id, request_key=request_key
-        )
-        if winner is None:
-            raise
-        return _replay_or_conflict(winner, digest)
-
-    await enqueue(event.id)
-    return event
+    # 幂等命中（同 source_key+external_id 撞车）仍按预审语义判重放 / 409
+    return _replay_or_conflict(event, digest)
 
 
 async def get_by_request_key(

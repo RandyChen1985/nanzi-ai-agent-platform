@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -437,6 +439,98 @@ async def test_dry_run_shows_routes_without_enqueue(
 
 
 @pytest.mark.asyncio
+async def test_dry_run_persist_delegates_to_ingest_event(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress, monkeypatch
+):
+    """persist=true 的建行收敛到 ingest_event（进站唯一写入器），字段按映射透传。"""
+    source_key = f"{_TAG}_src_ingest"
+    created = (
+        await client.post(
+            PREFIX_SOURCES,
+            headers=_admin(admin_api_key),
+            json={"source_key": source_key, "name": "Ingest Source"},
+        )
+    ).json()["data"]
+    await client.put(
+        f"{PREFIX_SOURCES}/{created['id']}/mapping/draft",
+        headers=_admin(admin_api_key),
+        json={"mapping_draft": _mapping()},
+    )
+    await client.post(
+        f"{PREFIX_SOURCES}/{created['id']}/mapping/publish",
+        headers=_admin(admin_api_key),
+    )
+    route = (
+        await client.post(
+            PREFIX_ROUTES,
+            headers=_admin(admin_api_key),
+            json={
+                "source_key": source_key,
+                "type_pattern": "order.*",
+                "dispatch_mode": "direct",
+                "target_agent_id": "agent-ingest",
+                "priority": 10,
+                "enabled": True,
+            },
+        )
+    ).json()["data"]
+
+    body = {"data": {"id": "ord-ingest-1", "kind": "paid", "note": "hello"}}
+    body_bytes = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    fake_event = SimpleNamespace(id="evt-ingest-1", status="queued")
+    fake_ingest = AsyncMock(return_value=(fake_event, True))
+    monkeypatch.setattr(
+        "app.services.events.ingest_service.ingest_event", fake_ingest, raising=False
+    )
+
+    resp = await client.post(
+        f"{PREFIX_SOURCES}/{created['id']}/dry-run",
+        headers=_admin(admin_api_key),
+        json={"body": body, "persist": True, "enqueue": False},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["ignored"] is False
+    assert data["persisted_event_id"] == "evt-ingest-1"
+    assert data["queued"] is True
+    assert route["id"] in data["routed"]
+
+    fake_ingest.assert_awaited_once()
+    args = fake_ingest.await_args.args
+    assert args[0] is not None  # session
+    kwargs = fake_ingest.await_args.kwargs
+    assert kwargs["source_key"] == source_key
+    assert kwargs["external_id"] == "ord-ingest-1"
+    assert kwargs["event_type"] == "order.paid"
+    assert kwargs["subject"] == "ord-ingest-1"
+    assert kwargs["summary"] == "hello"
+    assert kwargs["detail"] is None
+    assert kwargs["link"] is None
+    assert kwargs["raw_hash"] == hashlib.sha256(body_bytes).hexdigest()
+    assert kwargs["raw_preview"] == body_bytes.decode("utf-8")
+
+    # ingest 落成非 queued 时，响应如实反映未入队
+    fake_event_unmatched = SimpleNamespace(id="evt-ingest-2", status="unmatched")
+    fake_ingest_unmatched = AsyncMock(return_value=(fake_event_unmatched, True))
+    monkeypatch.setattr(
+        "app.services.events.ingest_service.ingest_event",
+        fake_ingest_unmatched,
+        raising=False,
+    )
+    resp2 = await client.post(
+        f"{PREFIX_SOURCES}/{created['id']}/dry-run",
+        headers=_admin(admin_api_key),
+        json={"body": body, "persist": True, "enqueue": False},
+    )
+    assert resp2.status_code == 200, resp2.text
+    data2 = resp2.json()["data"]
+    assert data2["persisted_event_id"] == "evt-ingest-2"
+    assert data2["queued"] is False
+
+
+@pytest.mark.asyncio
 async def test_event_route_crud_dispatch_modes(
     client: AsyncClient, admin_api_key: str, cleanup_event_ingress
 ):
@@ -522,6 +616,7 @@ async def test_inbound_events_list_detail_and_replay(
                 type="order.paid",
                 status="failed",
                 route_hits=[],
+                dispatch={"output": "old", "error": "boom"},
             )
         )
         await session.commit()
@@ -552,6 +647,15 @@ async def test_inbound_events_list_detail_and_replay(
     assert replay.status_code == 200, replay.text
     assert replay.json()["data"]["status"] == "queued"
     enqueue.assert_awaited_once_with(event_id)
+    # 重放就两步：status→queued + dispatch 清空，再入队
+    async with AsyncSessionLocal() as session:
+        row = (
+            await session.execute(
+                select(InboundEvent).where(InboundEvent.id == event_id)
+            )
+        ).scalar_one()
+        assert row.status == "queued"
+        assert row.dispatch is None
 
     # dispatched cannot replay
     async with AsyncSessionLocal() as session:

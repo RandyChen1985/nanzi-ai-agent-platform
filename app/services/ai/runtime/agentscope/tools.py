@@ -164,6 +164,7 @@ READ_ONLY_TOOL_NAMES = {
     "read_image",
     "recognize_invoice",
     "get_weaver_workflow_detail",
+    "get_ecology10_expense_detail",
     "run_named_sql_query",
     "search_text",
     "list_process",

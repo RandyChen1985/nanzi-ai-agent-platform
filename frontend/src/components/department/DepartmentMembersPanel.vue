@@ -78,7 +78,7 @@
           </tr>
           <tr v-else-if="!members.length">
             <td :colspan="canEdit ? 6 : 5" class="px-4 py-10 text-center text-sm text-gray-400">
-              该部门还没有成员
+              {{ includeSub ? '本部门及子部门暂无成员' : '该部门暂无直属成员，勾选「含子部门」可查看整个分支' }}
             </td>
           </tr>
           <template v-else>
@@ -436,8 +436,9 @@ const members = ref<any[]>([])
 const total = ref(0)
 const page = ref(1)
 const search = ref('')
-// 部门负责人常关心"整个分支有多少人"，但直属视图同样必要 → 做成开关
-const includeSub = ref(false)
+// 部门负责人常关心"整个分支有多少人"，但直属视图同样必要 → 做成开关。
+// 默认含子部门：组织树里人多挂在叶子部门，直属视图对上层节点恒为空，会让人误以为"没数据"
+const includeSub = ref(true)
 const loading = ref(false)
 const loadError = ref('')
 const acting = ref<number | null>(null)

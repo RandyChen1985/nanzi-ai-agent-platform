@@ -59,6 +59,8 @@
   .share-reading-area[data-reading-style='editorial'],
   .share-reading-area[data-reading-style='editorial'] .doc-col {
     background-color: #f7f4ee;
+    --share-sk-base: #e7e0d3;
+    --share-sk-shine: #f4efe5;
   }
 
   .share-reading-area[data-reading-style='editorial'] .share-head {
@@ -390,6 +392,8 @@
   .share-reading-area[data-reading-style='warm'],
   .share-reading-area[data-reading-style='warm'] .doc-col {
     background-color: #efe8da;
+    --share-sk-base: #e2d6c1;
+    --share-sk-shine: #f2eadb;
   }
 
   .share-reading-area[data-reading-style='warm'] .share-head {
@@ -526,6 +530,8 @@
   .share-reading-area[data-reading-style='tech'],
   .share-reading-area[data-reading-style='tech'] .doc-col {
     background-color: #e8eef5;
+    --share-sk-base: #dde5ef;
+    --share-sk-shine: #eff4fa;
   }
 
   .share-reading-area[data-reading-style='tech'] .share-head {
@@ -699,6 +705,8 @@
   .share-reading-area[data-reading-style='sage'],
   .share-reading-area[data-reading-style='sage'] .doc-col {
     background-color: #e9efe7;
+    --share-sk-base: #d9e4d5;
+    --share-sk-shine: #eef5ec;
   }
 
   .share-reading-area[data-reading-style='sage'] .share-head {

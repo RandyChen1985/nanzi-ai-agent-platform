@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -122,8 +123,8 @@ def test_build_ingest_body_is_request_id_clue_only():
 
 
 def test_travel_route_prompt_does_not_interpolate_detail():
-    """路由模板不用 {detail}，入站表单不会进 Agent 消息。"""
-    assert "{detail}" not in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
+    """节点提示词走 {detail} 占位（事件列）；试跑表单数据不进「节点要求」行。"""
+    assert "节点要求：{detail}" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
     msg = te.build_travel_review_user_message(
         event_type="approval.travel_review",
         summary="差旅预审 request=2107180",
@@ -275,64 +276,30 @@ async def test_ensure_does_not_clobber_other_route_target():
 
 
 @pytest.mark.asyncio
-async def test_ingest_ensures_route_inserts_event_and_enqueues(monkeypatch):
-    class _Route:
-        id = te.TRAVEL_REVIEW_ROUTE_ID
-
-    class _Session:
-        def __init__(self) -> None:
-            self.added: list[Any] = []
-            self.committed = 0
-
-        def add(self, obj: Any) -> None:
-            self.added.append(obj)
-
-        async def commit(self) -> None:
-            self.committed += 1
-
-        async def rollback(self) -> None:
-            return None
-
-        async def execute(self, _stmt: Any) -> Any:
-            class _Result:
-                def scalars(self) -> Any:
-                    return self
-
-                def first(self) -> None:
-                    return None
-
-                def all(self) -> list[Any]:
-                    return []
-
-            return _Result()
-
-    session = _Session()
+async def test_ingest_delegates_to_ingest_event_thin_wrapper(monkeypatch):
+    """薄封装：只组装键/payload + ensure 来源路由，写入器唯一归属 ingest_event。"""
+    captured: dict[str, Any] = {}
     ensured: dict[str, Any] = {}
+
+    class _Event:
+        id = "evt-ingest-1"
 
     async def fake_ensure(_session: Any, *, owner_user_id: Any = None) -> None:
         ensured["owner"] = owner_user_id
         ensured["session"] = _session
 
-    async def fake_match(_session: Any, *, source_key: str, event_type: str):
-        assert source_key == te.TRAVEL_REVIEW_SOURCE_KEY
-        assert event_type == te.TRAVEL_REVIEW_EVENT_TYPE
-        return [_Route()]
-
-    enqueued: list[str] = []
-
-    async def fake_enqueue(event_id: str) -> None:
-        enqueued.append(event_id)
+    async def fake_ingest_event(_session: Any, **kwargs: Any):
+        captured.update(kwargs)
+        return _Event(), True
 
     monkeypatch.setattr(te, "ensure_travel_review_source_and_route", fake_ensure)
     monkeypatch.setattr(
-        "app.services.events.ingest_service._match_routes",
-        fake_match,
-    )
-    monkeypatch.setattr(
-        "app.services.events.dispatch_queue.enqueue_event_dispatch",
-        fake_enqueue,
+        "app.services.events.ingest_service.ingest_event",
+        fake_ingest_event,
+        raising=False,
     )
 
+    session = object()
     event_id = await te.ingest_travel_review_event(
         session,  # type: ignore[arg-type]
         request_id="2107180",
@@ -340,16 +307,36 @@ async def test_ingest_ensures_route_inserts_event_and_enqueues(monkeypatch):
         run_id="tr_0001",
         owner_user_id=7,
     )
+    assert event_id == "evt-ingest-1"
     assert ensured["owner"] == 7
     assert ensured["session"] is session
-    assert session.committed == 1
-    assert enqueued == [event_id]
-    inbound = session.added[0]
-    assert inbound.type == te.TRAVEL_REVIEW_EVENT_TYPE
-    assert inbound.source_key == te.TRAVEL_REVIEW_SOURCE_KEY
-    assert inbound.status == "queued"
-    assert inbound.route_hits == [te.TRAVEL_REVIEW_ROUTE_ID]
-    assert inbound.external_id == "travel-review:2107180:tr_0001"
+    assert captured["source_key"] == te.TRAVEL_REVIEW_SOURCE_KEY
+    assert captured["event_type"] == te.TRAVEL_REVIEW_EVENT_TYPE
+    # run_id 复合键语义原样保留
+    assert captured["external_id"] == "travel-review:2107180:tr_0001"
+    assert captured["subject"] == "出差·2107180"
+    assert captured["summary"] == "差旅预审 run=tr_0001 request=2107180"
+    # detail 列仍是「单号线索」payload JSON
+    assert json.loads(captured["detail"]) == {
+        "request_id": "2107180",
+        "run_id": "tr_0001",
+        "workflow_id": "63",
+    }
+    assert captured["raw_hash"] == hashlib.sha256(
+        captured["detail"].encode("utf-8")
+    ).hexdigest()
+    assert "2107180" in captured["raw_preview"]
+    # owner 经 extra 透传（派发身份列）
+    assert captured["extra"] == {"executor_user_id": 7}
+
+
+def test_ingest_signature_keeps_no_force_or_enqueue_switch():
+    """入站薄封装不设开关：force / enqueue 参数已删。"""
+    import inspect
+
+    params = inspect.signature(te.ingest_travel_review_event).parameters
+    assert "force" not in params
+    assert "enqueue" not in params
 
 
 def test_resolve_owner_user_id_prefers_explicit_numeric():
@@ -357,16 +344,6 @@ def test_resolve_owner_user_id_prefers_explicit_numeric():
     assert te.resolve_owner_user_id({"user_id": "alice", "id": 4}) == 4
     assert te.coerce_owner_user_id("0") is None
     assert te.coerce_owner_user_id(True) is None
-
-
-def test_reclaim_stale_default_covers_slow_travel_agent():
-    """轮询 kick 会触发 reclaim；默认阈值须长于常见 2–5 分钟 Agent 推理。"""
-    import inspect
-
-    default = inspect.signature(te.reclaim_stale_travel_dispatch).parameters[
-        "stale_after_s"
-    ].default
-    assert int(default) >= 600
 
 
 def test_travel_review_event_rank_prefers_dispatched_over_superseded():

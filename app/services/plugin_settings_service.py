@@ -29,6 +29,8 @@ class RuntimeConfig:
     app_secret: str
     corpid: str
     source: str  # db | env
+    # E10 默认操作人（数字 ID）；DB 列已存在，模型未定义，构造时用 getattr 取
+    default_userid: str = ""
 
 
 def _encrypt(secret: str) -> str:
@@ -205,6 +207,7 @@ async def resolve_runtime_config(
             app_secret=_decrypt(str(row.app_secret_encrypted)),
             corpid=str(row.corpid),
             source="db",
+            default_userid=str(getattr(row, "default_userid", "") or "").strip(),
         )
     if env_fallback_available(plugin_key):
         return RuntimeConfig(
@@ -224,6 +227,7 @@ async def resolve_runtime_config(
                 os.getenv("ECOLOGY10_CORPID") or os.getenv("WEAVER_CORPID") or ""
             ).strip(),
             source="env",
+            default_userid=(os.getenv("ECOLOGY10_DEFAULT_USERID") or "").strip(),
         )
     return None
 

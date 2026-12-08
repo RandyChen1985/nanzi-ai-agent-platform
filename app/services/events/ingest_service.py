@@ -1,4 +1,9 @@
-"""Webhook ingest: verify → map → idempotent persist → match routes → enqueue.
+"""Event ingest: verify → map → idempotent write → match routes → enqueue.
+
+``ingest_event`` 是唯一事件写入器（幂等→匹配路由→落库→入队）；``ingest_webhook``
+只做 HTTP 侧的验签 / IP 策略 / JSON 解析 / 映射，然后调用 ``ingest_event``。
+统一幂等语义：同键命中 = 纯幂等，不新建、不重跑终态；想重跑 = 调用方换 run_id
+走新 external_id（复合键已支持）。
 
 Runtime path **must not** call LLM. Secret resolution supports legacy
 ``plaintext:`` (tests / old rows) and at-rest ``enc:v1:`` (platform encrypt).
@@ -19,7 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.event_ingress import EventRoute, EventSource, InboundEvent
 from app.schemas.event_ingress import IngestResult
-from app.services.events.dispatch_queue import enqueue_event_dispatch
+from app.services.events.dispatch_queue import (
+    enqueue_event_dispatch,
+    list_queued_event_ids,
+)
 from app.services.events.ip_policy import assert_ip_allowed
 from app.services.events.mapping_engine import MappingSpec, StandardEvent, apply_mapping
 from app.services.events.verify import EventVerifyError, verify_hmac_sha256
@@ -33,19 +41,12 @@ PLAINTEXT_SECRET_PREFIX = "plaintext:"
 #: Gap: not yet a credentials-center ``secret_key`` with grants/audit/rotation overlap.
 ENCRYPTED_SECRET_PREFIX = "enc:v1:"
 
-_RAW_PREVIEW_MAX = 512
-#: 主动调用（入站）时：本进程真在跑的不打断；僵死 dispatching 与其它状态一律重置入队。
-#: 查结局轮询不走此路径（只读）。
-_ACTIVE_RUN_STATUSES = frozenset({"dispatching"})
-
-
-def is_event_dispatch_in_flight(event_id: str) -> bool:
-    """可 monkeypatch；默认问本进程 dispatch worker。"""
-    from app.services.events.dispatch_worker import (
-        is_event_dispatch_in_flight as _live,
-    )
-
-    return bool(_live(event_id))
+_RAW_PREVIEW_MAX = 8192
+#: InboundEvent 全部列名：extra 只允许这些键（未知键报 ValueError）。
+_INBOUND_EVENT_COLUMNS = frozenset(c.name for c in InboundEvent.__table__.columns)
+#: 幂等命中时允许补一次入队的非终态；其余（dispatched/failed/awaiting/unmatched/
+#: dispatching）一律不动、不重跑。想重跑 = 换 run_id 走新 external_id。
+_PENDING_STATUSES = frozenset({"queued", "received"})
 
 
 class EventSourceNotFound(Exception):
@@ -86,79 +87,6 @@ async def get_secret(secret_ref: str) -> str:
         "use enc:v1:… (rotate) or plaintext:… (legacy tests) or monkeypatch get_secret. "
         "Credentials-center secret_key wiring is still a §10 gap."
     )
-
-
-async def _maybe_reenqueue_duplicate(
-    session: AsyncSession, existing: InboundEvent
-) -> IngestResult:
-    """同键再调用：仍返回同一事件行（幂等），但主动调用须入队执行。
-
-    - ``dispatching`` 且本进程真在跑：不打断、不写库（避免空 commit 刷新 updated_at）。
-    - 僵死 ``dispatching`` / 其它有路由状态：清空结局 → ``queued`` → LPUSH。
-    """
-    hits = existing.route_hits if isinstance(existing.route_hits, list) else []
-    routed = [str(x) for x in hits]
-    status = str(existing.status or "")
-    if not routed:
-        return IngestResult(
-            event_id=existing.id,
-            duplicate=True,
-            routed=routed,
-            queued=False,
-            ignored=False,
-        )
-    if status in _ACTIVE_RUN_STATUSES and is_event_dispatch_in_flight(
-        str(existing.id)
-    ):
-        return IngestResult(
-            event_id=existing.id,
-            duplicate=True,
-            routed=routed,
-            queued=False,
-            ignored=False,
-        )
-    existing.status = "queued"
-    existing.dispatch = None
-    try:
-        await session.commit()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "event ingest: reset duplicate for re-run failed %s: %s",
-            existing.id,
-            exc,
-            exc_info=True,
-        )
-        await session.rollback()
-        return IngestResult(
-            event_id=existing.id,
-            duplicate=True,
-            routed=routed,
-            queued=False,
-            ignored=False,
-        )
-    try:
-        await enqueue_event_dispatch(existing.id)
-        return IngestResult(
-            event_id=existing.id,
-            duplicate=True,
-            routed=routed,
-            queued=True,
-            ignored=False,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "event ingest: re-enqueue failed for duplicate %s: %s",
-            existing.id,
-            exc,
-            exc_info=True,
-        )
-        return IngestResult(
-            event_id=existing.id,
-            duplicate=True,
-            routed=routed,
-            queued=False,
-            ignored=False,
-        )
 
 
 def mapping_spec_from_dict(data: Optional[Mapping[str, Any]]) -> MappingSpec:
@@ -247,6 +175,216 @@ def _route_ids(routes: Sequence[EventRoute]) -> list[str]:
     return [r.id for r in routes]
 
 
+async def _load_existing_event_by_request(
+    session: AsyncSession, *, producer_user_id: Any, request_key: str
+) -> Optional[InboundEvent]:
+    """按 ``uk_inbound_event_producer_request``（producer_user_id, request_key）查重。"""
+    stmt = select(InboundEvent).where(InboundEvent.request_key == request_key)
+    if producer_user_id is None:
+        stmt = stmt.where(InboundEvent.producer_user_id.is_(None))
+    else:
+        stmt = stmt.where(InboundEvent.producer_user_id == producer_user_id)
+    stmt = stmt.order_by(InboundEvent.created_at.asc(), InboundEvent.id.asc())
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def _find_existing_event(
+    session: AsyncSession,
+    *,
+    source_key: str,
+    external_id: str,
+    producer_user_id: Any,
+    request_key: Optional[str],
+) -> Optional[InboundEvent]:
+    """复合幂等键查重：source_key+external_id 优先，request_key 非空时并列查一次。"""
+    existing = await _load_existing_event(
+        session, source_key=source_key, external_id=external_id
+    )
+    if existing is None and request_key:
+        existing = await _load_existing_event_by_request(
+            session, producer_user_id=producer_user_id, request_key=request_key
+        )
+    return existing
+
+
+async def _idempotent_hit(
+    session: AsyncSession, existing: InboundEvent
+) -> tuple[InboundEvent, bool]:
+    """同键命中 = 纯幂等：不新建、不重跑终态，返回 (existing, False)。
+
+    仅当已有行是 ``queued``/``received`` 且其 id 不在 Redis 队列里时补一次入队；
+    终态（dispatched/failed/awaiting/unmatched/dispatching）一律不动、不重跑。
+    想重跑 = 调用方换 run_id 走新 external_id（复合键已支持）。
+    """
+    status = str(existing.status or "")
+    if status not in _PENDING_STATUSES:
+        return existing, False
+    event_id = str(existing.id)
+    try:
+        queued_ids = await list_queued_event_ids()
+    except Exception as exc:  # noqa: BLE001
+        # Redis 不可用时保守补队一次（LPUSH 失败也只告警，不改 status）
+        logger.warning(
+            "event ingest: list queued ids failed for %s: %s", event_id, exc
+        )
+        queued_ids = None
+    if queued_ids is not None and event_id in queued_ids:
+        return existing, False
+    if status == "received":
+        # worker 领取只认 queued：先把 received 晋级，避免入了队也领不动
+        existing.status = "queued"
+        try:
+            await session.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "event ingest: promote received->queued failed for %s: %s",
+                event_id,
+                exc,
+                exc_info=True,
+            )
+            await session.rollback()
+            return existing, False
+    try:
+        await enqueue_event_dispatch(event_id)
+    except Exception as exc:  # noqa: BLE001
+        # 补队失败不改 status：queued 留作兜底，下次同键投递或回收任务再补
+        logger.warning(
+            "event ingest: re-enqueue failed for duplicate %s: %s",
+            event_id,
+            exc,
+            exc_info=True,
+        )
+    return existing, False
+
+
+async def ingest_event(
+    session: AsyncSession,
+    *,
+    source_key: str,
+    external_id: str,
+    event_type: str,
+    subject: Optional[str] = None,
+    summary: Optional[str] = None,
+    detail: Optional[str] = None,
+    link: Optional[str] = None,
+    request_key: Optional[str] = None,
+    raw_hash: Optional[str] = None,
+    raw_preview: Optional[str] = None,
+    extra: Optional[Mapping[str, Any]] = None,
+) -> tuple[InboundEvent, bool]:
+    """唯一事件写入器：幂等→匹配路由→落库→入队。返回 (event, created)。
+
+    - 幂等键：source_key+external_id（uk_inbound_event_source_external）；
+      request_key 非空时同时按 uk_inbound_event_producer_request 查重。
+    - 命中幂等：返回已有行，仅 queued/received 且不在 Redis 队列时补一次入队；
+      终态（dispatched/failed/awaiting/unmatched/dispatching）一律不动、不重跑。
+      想重跑 = 调用方换 run_id 走新 external_id（复合键已支持）。
+    - 新建：匹配路由（_match_routes）→ 有路由 status="queued" 并入队（入队失败留
+      queued 作兜底，不改 status）；无路由 status="unmatched"。
+    - extra：透传给 InboundEvent 的其它列（producer_user_id/executor_user_id/
+      task_uuid/source_task_key/request_payload_hash/review_generation/route_hits 等），
+      只允许 InboundEvent 已有列名，未知键报 ValueError。extra 提供 route_hits 时
+      以 extra 为准（不再匹配路由）；id 可由 extra 指定；status/dispatch 由写入器
+      统一决定；显式参数非 None 时覆盖 extra 同名列。
+    - external_id 以 ":" 结尾（复合键空流水段）时补 uuid4().hex 兜底（保留现有行为）。
+    """
+    if extra:
+        unknown = sorted(set(extra) - _INBOUND_EVENT_COLUMNS)
+        if unknown:
+            raise ValueError(
+                "extra contains unknown InboundEvent columns: "
+                + ", ".join(unknown)
+            )
+    values: dict[str, Any] = dict(extra or {})
+
+    # 复合幂等键尾段（流水号/run_id）为空时兜底唯一后缀：同单号每次投递可独立重跑；
+    # 带流水号的同一次触发重投仍走下方幂等查重。
+    if external_id.endswith(":"):
+        external_id = external_id + uuid.uuid4().hex
+
+    eff_request_key = (
+        str(request_key or "").strip()
+        or str(values.get("request_key") or "").strip()
+        or None
+    )
+    producer_user_id = values.get("producer_user_id")
+
+    existing = await _find_existing_event(
+        session,
+        source_key=source_key,
+        external_id=external_id,
+        producer_user_id=producer_user_id,
+        request_key=eff_request_key,
+    )
+    if existing is not None:
+        return await _idempotent_hit(session, existing)
+
+    # extra 可预置 route_hits（调用方自己匹配过）；否则由写入器统一匹配路由
+    if "route_hits" in values:
+        routed = [str(x) for x in (values.get("route_hits") or [])]
+    else:
+        routes = await _match_routes(
+            session, source_key=source_key, event_type=event_type
+        )
+        routed = _route_ids(routes)
+
+    values.update(
+        id=values.get("id") or str(uuid.uuid4()),
+        source_key=source_key,
+        external_id=external_id,
+        type=event_type,
+        status="queued" if routed else "unmatched",
+        route_hits=list(routed),
+        dispatch=None,
+    )
+    for key, val in (
+        ("subject", subject),
+        ("summary", summary),
+        ("detail", detail),
+        ("link", link),
+        ("request_key", eff_request_key),
+        ("raw_hash", raw_hash),
+        ("raw_preview", raw_preview),
+    ):
+        if val is not None:
+            values[key] = val
+
+    inbound = InboundEvent(**values)
+    session.add(inbound)
+    try:
+        await session.flush()
+    except IntegrityError:
+        # 撞唯一键（source+external 或 producer+request）的竞态：重查已有行，
+        # 走同一幂等命中逻辑
+        await session.rollback()
+        existing = await _find_existing_event(
+            session,
+            source_key=source_key,
+            external_id=external_id,
+            producer_user_id=producer_user_id,
+            request_key=eff_request_key,
+        )
+        if existing is None:
+            raise
+        return await _idempotent_hit(session, existing)
+
+    # 落库先行（含 unmatched），写入器自己保证可见
+    await session.commit()
+    if routed:
+        try:
+            await enqueue_event_dispatch(str(inbound.id))
+        except Exception as exc:  # noqa: BLE001
+            # Leave status=queued so a later duplicate/retry can re-enqueue (§10).
+            logger.error(
+                "ingest: enqueue failed after commit for %s: %s",
+                inbound.id,
+                exc,
+                exc_info=True,
+            )
+    return inbound, True
+
+
 async def ingest_webhook(
     session: AsyncSession,
     source_key: str,
@@ -255,7 +393,9 @@ async def ingest_webhook(
     *,
     client_ip: str,
 ) -> IngestResult:
-    """Verify, map, persist idempotently, match routes, enqueue at most once.
+    """HTTP 入站收薄层：验签 / IP 策略 / JSON 解析 / 映射 → ``ingest_event``。
+
+    不再直接写 InboundEvent / 入队；幂等与路由语义以 ``ingest_event`` 为准。
 
     Raises:
         EventSourceNotFound: missing or disabled source.
@@ -304,82 +444,23 @@ async def ingest_webhook(
     if not std.external_id:
         raise ValueError("mapped event missing external_id")
 
-    raw_hash = hashlib.sha256(body).hexdigest()
-    existing = await _load_existing_event(
-        session, source_key=source_key, external_id=std.external_id
-    )
-    if existing is not None:
-        return await _maybe_reenqueue_duplicate(session, existing)
-
-    event_id = str(uuid.uuid4())
-    inbound = InboundEvent(
-        id=event_id,
+    event, created = await ingest_event(
+        session,
         source_key=source_key,
         external_id=std.external_id,
-        type=std.type,
+        event_type=std.type,
         subject=std.subject,
         summary=std.summary,
         detail=std.detail,
         link=std.link,
-        status="received",
-        route_hits=None,
-        dispatch=None,
-        raw_hash=raw_hash,
+        raw_hash=hashlib.sha256(body).hexdigest(),
         raw_preview=_raw_preview(body),
     )
-    session.add(inbound)
-    try:
-        await session.flush()
-    except IntegrityError:
-        await session.rollback()
-        existing = await _load_existing_event(
-            session, source_key=source_key, external_id=std.external_id
-        )
-        if existing is None:
-            raise
-        return await _maybe_reenqueue_duplicate(session, existing)
-
-    routes = await _match_routes(
-        session, source_key=source_key, event_type=std.type
-    )
-    routed = _route_ids(routes)
-    inbound.route_hits = routed
-
-    if routed:
-        inbound.status = "queued"
-        # Commit before enqueue so a worker cannot dequeue an invisible row.
-        await session.commit()
-        try:
-            await enqueue_event_dispatch(event_id)
-        except Exception as exc:  # noqa: BLE001
-            # Leave status=queued so a later duplicate/retry can re-enqueue (§10).
-            logger.error(
-                "ingest: enqueue failed after commit for %s: %s",
-                event_id,
-                exc,
-                exc_info=True,
-            )
-            return IngestResult(
-                event_id=event_id,
-                duplicate=False,
-                routed=routed,
-                queued=False,
-                ignored=False,
-            )
-        return IngestResult(
-            event_id=event_id,
-            duplicate=False,
-            routed=routed,
-            queued=True,
-            ignored=False,
-        )
-
-    inbound.status = "unmatched"
-    await session.flush()
+    hits = event.route_hits if isinstance(event.route_hits, list) else []
     return IngestResult(
-        event_id=event_id,
-        duplicate=False,
-        routed=[],
-        queued=False,
+        event_id=str(event.id),
+        duplicate=not created,
+        routed=[str(x) for x in hits],
+        queued=str(event.status or "") == "queued",
         ignored=False,
     )

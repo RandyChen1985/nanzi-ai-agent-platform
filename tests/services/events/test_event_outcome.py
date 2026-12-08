@@ -21,20 +21,20 @@ def test_queued_outcome_shape():
     assert out["routed"] == ["route-a"]
     assert out["paused"] == []
     assert out["runs"][0]["state"] == "queued"
-    assert out["runs"][0]["summary"] is None
+    assert out["runs"][0]["output"] is None
     assert out["runs"][0]["error"] is None
     assert out["runs"][0]["finishedAt"] is None
     assert out["runs"][0]["events"] is None
 
 
-def test_done_includes_summary():
+def test_done_includes_output():
     out = build_event_outcome(
         _ev(
             status="dispatched",
             dispatch={
                 "route_id": "route-a",
                 "run_id": "tr-1",
-                "summary": "整理完了",
+                "output": "整理完了",
                 "finished_at": "2026-11-19T04:00:00Z",
                 "attempts": 1,
             },
@@ -42,7 +42,7 @@ def test_done_includes_summary():
     )
     run = out["runs"][0]
     assert run["state"] == "done"
-    assert run["summary"] == "整理完了"
+    assert run["output"] == "整理完了"
     assert run["finishedAt"] == "2026-11-19T04:00:00Z"
     assert run["events"] == []
     assert run["error"] is None
@@ -51,7 +51,7 @@ def test_done_includes_summary():
     assert run["run"] == "tr-1"
 
 
-def test_done_summary_prefers_full_content_over_truncated_summary():
+def test_done_output_prefers_full_content_over_truncated_legacy_summary():
     full = '{"decision":"pass","headline":"' + ("很长" * 1200) + '","source":{"request_id":"1"}}'
     truncated = full[:2000]
     assert len(truncated) < len(full)
@@ -68,18 +68,18 @@ def test_done_summary_prefers_full_content_over_truncated_summary():
             },
         )
     )
-    summary = out["runs"][0]["summary"]
-    assert summary is not None
-    assert len(summary) >= len(full) - 20  # 可紧凑化，但不得截断丢尾
-    assert '"decision":"pass"' in summary.replace(" ", "")
+    output = out["runs"][0]["output"]
+    assert output is not None
+    assert len(output) >= len(full) - 20  # 可紧凑化，但不得截断丢尾
+    assert '"decision":"pass"' in output.replace(" ", "")
     # 门户可直接 json.loads
     import json
 
-    data = json.loads(summary)
+    data = json.loads(output)
     assert data["decision"] == "pass"
 
 
-def test_done_summary_strips_markdown_fence_to_pure_json():
+def test_done_output_strips_markdown_fence_to_pure_json():
     fenced = '说明一下\n```json\n{"decision":"pass","source":{"request_id":"9"}}\n```\n完'
     out = build_event_outcome(
         _ev(
@@ -95,7 +95,7 @@ def test_done_summary_strips_markdown_fence_to_pure_json():
     )
     import json
 
-    data = json.loads(out["runs"][0]["summary"])
+    data = json.loads(out["runs"][0]["output"])
     assert data["decision"] == "pass"
     assert data["source"]["request_id"] == "9"
 
@@ -116,7 +116,7 @@ def test_failed_maps_to_cancelled():
     run = out["runs"][0]
     assert run["state"] == "cancelled"
     assert run["error"] == "网络断了"
-    assert run["summary"] is None
+    assert run["output"] is None
 
 
 def test_dispatching_maps_to_running_not_queued():
@@ -129,5 +129,5 @@ def test_dispatching_maps_to_running_not_queued():
     )
     run = out["runs"][0]
     assert run["state"] == "running"
-    assert run["summary"] is None
+    assert run["output"] is None
     assert run["error"] is None

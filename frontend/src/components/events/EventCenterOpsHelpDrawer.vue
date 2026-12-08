@@ -109,7 +109,7 @@ const setupSteps = computed(() => [
   {
     step: 3,
     title: '把对接说明发给对方',
-    desc: '切换到「给对方看的对接说明」，复制或下载 Markdown 发给外部开发者。平台不主动回调；对方用同一把密钥轮询结局，等到 runs[].state=done 再读 summary。',
+    desc: '切换到「给对方看的对接说明」，复制或下载 Markdown 发给外部开发者。平台不主动回调；对方用同一把密钥轮询结局，等到 runs[].state=done 再读 output（结构由智能体/技能的输出契约决定）。',
     action: null,
     actionText: '查看对接说明',
     goDocs: true,

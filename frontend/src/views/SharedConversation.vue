@@ -5,17 +5,156 @@
       <div class="h-full bg-primary transition-[width] duration-100" :style="{ width: `${readProgress}%` }"></div>
     </div>
 
-    <!-- 加载 -->
-    <div v-if="phase === 'loading'" class="mx-auto flex min-h-screen max-w-[860px] flex-col gap-3 px-4 py-10">
-      <div class="flex items-center gap-2">
-        <div class="h-4 w-4 animate-pulse rounded-[5px] bg-gray-200"></div>
-        <div class="h-3 w-28 animate-pulse rounded bg-gray-200"></div>
+    <!-- 加载：1:1 对齐真实双栏阅读器结构的骨架屏（贴合当前排版底色与目录折叠态，减少加载完成后的布局跳动） -->
+    <div
+      v-if="phase === 'loading'"
+      class="share-shell share-reading-area"
+      :data-reading-style="readingPrefs.styleId"
+      role="status"
+      aria-label="正在加载分享内容"
+    >
+      <div class="share-loading-bar" aria-hidden="true"></div>
+      <div class="doc-layout" :class="`toc-${tocMode}`">
+        <aside
+          v-if="tocMode === 'expand' || tocMode === 'rail'"
+          class="share-sk-side border-r border-gray-200/70 bg-[#fbfcfe] px-3 py-4"
+          aria-hidden="true"
+        >
+          <div class="toc-overview rounded-xl border border-gray-200 bg-white px-2.5 py-2.5">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="share-sk h-2.5 w-9"></span>
+                <span class="share-sk h-2.5 w-12"></span>
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="share-sk h-2.5 w-9"></span>
+                <span class="share-sk h-2.5 w-20"></span>
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="share-sk h-2.5 w-7"></span>
+                <span class="share-sk h-2.5 w-16"></span>
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="share-sk h-2.5 w-11"></span>
+                <span class="share-sk h-2.5 w-24"></span>
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="share-sk h-2.5 w-9"></span>
+                <span class="share-sk h-2.5 w-14"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="toc-head mt-3.5 flex items-center justify-between gap-1.5 px-1 pb-2">
+            <span class="toc-head-title share-sk h-2.5 w-12"></span>
+            <span class="flex items-center gap-1">
+              <span class="share-sk h-6 w-6 rounded-[7px]"></span>
+              <span class="share-sk h-6 w-6 rounded-[7px]"></span>
+            </span>
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <div class="flex items-center gap-2 rounded-lg border-l-2 border-primary/40 bg-primary/[0.06] px-2 py-2">
+              <span class="share-sk-blue h-3 w-3 shrink-0 rounded-[3px]"></span>
+              <span class="toc-item-label share-sk-blue h-2.5 w-3/4 rounded"></span>
+            </div>
+            <div v-for="w in ['68%', '86%', '72%', '80%', '54%']" :key="w" class="flex items-center gap-2 rounded-lg px-2 py-2">
+              <span class="share-sk h-3 w-3 shrink-0 rounded-[3px]"></span>
+              <span class="toc-item-label share-sk h-2.5" :style="{ width: w }"></span>
+            </div>
+          </div>
+        </aside>
+
+        <div class="doc-col" aria-hidden="true">
+          <header class="share-head sticky top-0 z-20 border-b border-gray-200/70 bg-[#f6f7fb]/90 backdrop-blur">
+            <div class="mx-auto flex w-full max-w-[820px] items-start justify-between gap-3 px-5 py-3">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="share-sk h-4 w-4 rounded-[5px]"></span>
+                  <span class="share-sk h-3 w-28"></span>
+                  <span class="share-sk-blue h-4 w-12 rounded-full"></span>
+                  <span class="share-sk hidden h-3 w-20 sm:inline-block"></span>
+                </div>
+                <div class="share-sk mt-2.5 h-5 w-2/5 max-w-[280px] rounded-lg"></div>
+                <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <span class="share-sk h-5 w-16 rounded-full"></span>
+                  <span class="share-sk h-5 w-36 rounded-full"></span>
+                  <span class="share-sk h-5 w-20 rounded-full"></span>
+                </div>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5 pt-0.5">
+                <span class="share-sk hidden h-[26px] w-28 rounded-[7px] md:inline-block"></span>
+                <span class="share-sk hidden h-[26px] w-14 rounded-[7px] md:inline-block"></span>
+                <span class="share-sk h-[22px] w-[22px] rounded-[7px]"></span>
+              </div>
+            </div>
+          </header>
+
+          <main class="mx-auto w-full max-w-[820px] px-5 pb-4 pt-4">
+            <div class="share-reading-paper">
+              <div class="space-y-5">
+                <!-- 第 1 轮骨架（右蓝提问 + 左白 AI 卡片含迷你表格占位） -->
+                <div class="turn">
+                  <div class="turn-mark">
+                    <span class="share-sk h-2.5 w-3"></span>
+                  </div>
+                  <div class="msg-row msg-row-user">
+                    <div class="share-sk-blue h-[42px] w-48 max-w-[74%] rounded-[16px_16px_6px_16px]"></div>
+                    <div class="avatar-user share-sk-blue !bg-none"></div>
+                  </div>
+                  <div class="msg-row msg-row-ai">
+                    <div class="avatar-ai share-sk"></div>
+                    <div class="bubble-ai">
+                      <div class="space-y-2.5">
+                        <div class="share-sk h-3.5 w-3/5"></div>
+                        <div class="share-sk mt-1 h-3.5 w-24"></div>
+                        <div class="overflow-hidden rounded-lg border border-gray-100">
+                          <div class="grid grid-cols-[100px_1fr] gap-3 border-b border-gray-100 bg-gray-50/80 px-3 py-2">
+                            <span class="share-sk h-2.5 w-12"></span>
+                            <span class="share-sk h-2.5 w-16"></span>
+                          </div>
+                          <div class="grid grid-cols-[100px_1fr] gap-3 border-b border-gray-100 px-3 py-2.5">
+                            <span class="share-sk h-2.5 w-14"></span>
+                            <span class="share-sk h-2.5 w-4/5"></span>
+                          </div>
+                          <div class="grid grid-cols-[100px_1fr] gap-3 px-3 py-2.5">
+                            <span class="share-sk h-2.5 w-12"></span>
+                            <span class="share-sk h-2.5 w-11/12"></span>
+                          </div>
+                        </div>
+                        <div class="share-sk h-3 w-4/5"></div>
+                        <div class="share-sk h-3 w-3/5"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 第 2 轮骨架 -->
+                <div class="turn">
+                  <div class="turn-mark">
+                    <span class="share-sk h-2.5 w-3"></span>
+                  </div>
+                  <div class="msg-row msg-row-user">
+                    <div class="share-sk-blue h-[42px] w-60 max-w-[78%] rounded-[16px_16px_6px_16px]"></div>
+                    <div class="avatar-user share-sk-blue !bg-none"></div>
+                  </div>
+                  <div class="msg-row msg-row-ai">
+                    <div class="avatar-ai share-sk"></div>
+                    <div class="bubble-ai">
+                      <div class="space-y-2.5">
+                        <div class="share-sk h-3 w-11/12"></div>
+                        <div class="share-sk h-3 w-3/4"></div>
+                        <div class="share-sk h-3 w-2/5"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p class="mt-3 text-center text-[11.5px] text-gray-400">正在加载分享内容…</p>
+          </main>
+        </div>
       </div>
-      <div class="h-6 w-2/5 animate-pulse rounded-lg bg-gray-200"></div>
-      <div class="h-3 w-1/4 animate-pulse rounded bg-gray-200"></div>
-      <div class="mt-4 h-24 animate-pulse rounded-2xl bg-white"></div>
-      <div class="h-40 animate-pulse rounded-2xl bg-white"></div>
-      <p class="mt-2 text-center text-[11.5px] text-gray-400">正在加载分享内容…</p>
     </div>
 
     <!-- 失效 / 出错 -->
@@ -527,6 +666,7 @@ import {
 import ShareBrandBar from '@/components/share/ShareBrandBar.vue'
 import ShareGoneCard from '@/components/share/ShareGoneCard.vue'
 import ShareLockCard from '@/components/share/ShareLockCard.vue'
+import ShareMessageSkeleton from '@/components/share/ShareMessageSkeleton.vue'
 import ShareStylePopover from '@/components/share/ShareStylePopover.vue'
 import ShareTocPanel from '@/components/share/ShareTocPanel.vue'
 import ShareWatermark from '@/components/share/ShareWatermark.vue'
@@ -554,8 +694,13 @@ import {
   type ShareReadingPrefs,
 } from '@/utils/shareReadingStyle'
 
-// echarts / mermaid 体积大，渲染内核必须懒加载，不能压进分享页首屏包
-const MessageRenderer = defineAsyncComponent(() => import('@/components/MessageRenderer.vue'))
+// echarts / mermaid 体积大，渲染内核必须懒加载，不能压进分享页首屏包；
+// 补上 loadingComponent + 80ms delay，既避免本地秒开时闪烁，又消除首次加载时 AI 气泡短暂白框。
+const MessageRenderer = defineAsyncComponent({
+  loader: () => import('@/components/MessageRenderer.vue'),
+  loadingComponent: ShareMessageSkeleton,
+  delay: 80,
+})
 // 文件预览弹窗同理懒加载：访客多数时候只是读文字，不该为「可能点开一个附件」付首屏成本
 const LogFilePreviewModal = defineAsyncComponent(
   () => import('@/components/chat/LogFilePreviewModal.vue'),
@@ -1317,6 +1462,81 @@ onBeforeUnmount(() => {
   border: 1px solid #e5e7eb;
   padding: 6px 10px;
   font-size: 12px;
+}
+
+/* ---------- 骨架屏微光动效与顶部细进度条 ---------- */
+.share-sk-side {
+  height: 100%;
+  overflow: hidden;
+}
+@media (max-width: 820px) {
+  .share-sk-side {
+    display: none;
+  }
+}
+.toc-rail .share-sk-side {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.toc-rail .share-sk-side .toc-head {
+  display: none;
+}
+.share-loading-bar {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 40;
+  height: 2.5px;
+  overflow: hidden;
+  background: rgba(22, 119, 255, 0.12);
+}
+.share-loading-bar::after {
+  content: '';
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, #1677ff, #60a5fa, transparent);
+  animation: shareTopBarSlide 1.35s ease-in-out infinite;
+}
+.share-sk {
+  display: inline-block;
+  border-radius: 6px;
+  background: linear-gradient(
+    110deg,
+    var(--share-sk-base, #e9edf3) 25%,
+    var(--share-sk-shine, #f5f7fb) 42%,
+    var(--share-sk-base, #e9edf3) 60%
+  );
+  background-size: 240% 100%;
+  animation: shareShimmer 1.6s ease-in-out infinite;
+}
+.share-sk-blue {
+  background: linear-gradient(110deg, #dbeafe 25%, #eff6ff 42%, #dbeafe 60%);
+  background-size: 240% 100%;
+  animation: shareShimmer 1.6s ease-in-out infinite;
+}
+@keyframes shareShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+@keyframes shareTopBarSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .share-sk,
+  .share-sk-blue,
+  .share-loading-bar::after {
+    animation: none;
+  }
 }
 
 /* ---------- 视口锁高 + 正文列自己滚：让 sticky 真正生效 ---------- */

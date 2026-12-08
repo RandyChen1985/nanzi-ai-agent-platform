@@ -312,7 +312,6 @@ class ReviewRunner:
                     detail=detail,
                     run_id=run_id,
                     owner_user_id=user_id,
-                    force=force,
                 )
         rec["event_id"] = event_id
         return event_id
@@ -348,21 +347,8 @@ class ReviewRunner:
         dispatch = (state or {}).get("dispatch")
         if not isinstance(dispatch, dict):
             dispatch = None
-        # queued / 卡住的 dispatching：补推队列（不内联跑 Agent）
-        if status in {"queued", "received", "dispatching"}:
-            try:
-                await te.kick_travel_review_dispatch(event_id)
-                state = await self._event_state_loader(event_id)
-                status = str((state or {}).get("status") or "") or status
-                dispatch = (state or {}).get("dispatch")
-                if not isinstance(dispatch, dict):
-                    dispatch = None
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "travel review run kick enqueue failed for %s: %s",
-                    event_id,
-                    exc,
-                )
+        # 只读等待：不 kick、不回收、不碰 status/dispatch；
+        # 掉队由 dispatch worker 的 reclaim_stale_queued 定时兜底，没完成留给后续轮询。
         return status, dispatch
 
     def _resolve_dispatch_card(
@@ -528,7 +514,6 @@ class ReviewRunner:
                         detail=detail,
                         run_id=run_id,
                         owner_user_id=user_id,
-                        force=force,
                         workflow_id=wid,
                     )
                 rec["event_id"] = event_id
