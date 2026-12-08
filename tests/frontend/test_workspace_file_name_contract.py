@@ -37,13 +37,24 @@ def test_display_helper_exists_and_only_strips_uuid_prefix():
 
 def test_grid_and_list_titles_use_display_name():
     source = _read()
+    # 收掉换行与缩进：模板里 `:title` 与文本节点常被格式化拆成两行，
+    # 契约要锁的是「同一元素的 title = 完整路径 + 文本 = 干净名」，不是排版。
+    flattened = " ".join(source.split())
     assert 'import { displayFileName } from "@/utils/workspaceFileName"' in source
     # 卡片视图标题
     assert '{{ displayFileName(item.name) }}</p>' in source
     # 列表视图文件名（带 :title="item.path" 的那一行）
-    assert ':title="item.path">{{ displayFileName(item.name) }}</span>' in source
-    # 列表视图文件夹名
-    assert 'truncate font-medium text-gray-800 hover:text-primary dark:text-gray-200">{{ displayFileName(item.name) }}' in source
+    assert ':title="item.path" >{{ displayFileName(item.name) }}</span>' in flattened
+    # 列表视图文件夹名：文字色已从静态 class 迁到「隐藏目录用 font-mono + 灰」的条件
+    # class 上，所以按条件 class 的分支串定位，再看该元素是否仍渲染干净名。
+    # （卡片视图与列表视图都要覆盖：前者走 template 分支，后者走条件 class 后的文本节点）
+    assert '<template v-else>{{ displayFileName(item.name) }}</template>' in flattened, (
+        "卡片视图的文件夹名要用 displayFileName"
+    )
+    assert (
+        "'text-gray-800 dark:text-gray-200'\" >{{ displayFileName(item.name) }}</span>"
+        in flattened
+    ), "列表视图的文件夹名也要用 displayFileName，不能露 uuid 前缀"
 
 
 def test_rename_dialog_keeps_the_real_name():
