@@ -33,7 +33,8 @@
         v-if="open"
         ref="menuRef"
         :style="menuStyle"
-        class="hidden md:block fixed z-[1200] w-44 overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-800"
+        class="hidden md:block fixed z-[1200] overflow-hidden"
+        :class="[ACTION_MENU_WIDTH_CLASS, ACTION_MENU_PANEL_CLASS]"
         role="menu"
         @click.stop
       >
@@ -41,7 +42,7 @@
           <!-- 表头项（如「公共目录（管理员）」）只是说明，不是动作 -->
           <div
             v-if="entry.key === 'header'"
-            class="select-none border-b border-gray-100 px-3 py-1.5 text-[10px] font-bold text-primary/80 dark:border-gray-700/80 dark:text-primary/70"
+            :class="ACTION_MENU_HEADER_CLASS"
           >
             <WorkspaceActionIcon :name="entry.icon" class="inline-block align-[-2px]" />
             <span class="ml-1">{{ entry.label }}</span>
@@ -49,16 +50,16 @@
           <template v-else>
             <div
               v-if="entry.separatorBefore"
-              class="my-1 border-t border-gray-100 dark:border-gray-700/80"
+              :class="ACTION_MENU_SEPARATOR_CLASS"
               role="separator"
             />
             <button
               type="button"
               role="menuitem"
-              class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40"
-              :class="entry.danger
-                ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40'
-                : 'text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60'"
+              :class="[
+                ACTION_MENU_ITEM_CLASS,
+                entry.danger ? ACTION_MENU_ITEM_TONE_CLASS.danger : ACTION_MENU_ITEM_TONE_CLASS.normal,
+              ]"
               :disabled="entry.disabled"
               :title="entry.disabledHint || entry.label"
               @click="run(entry.key)"
@@ -134,6 +135,14 @@ import type { WorkspaceActionEntry, WorkspaceActionKey } from "@/utils/workspace
 import { canPreviewWorkspaceFile } from "@/utils/workspaceFilePreview"
 import { displayFileName, parseTrashedFileName } from "@/utils/workspaceFileName"
 import WorkspaceActionIcon from "@/components/workspace/WorkspaceActionIcon.vue"
+import {
+  ACTION_MENU_HEADER_CLASS,
+  ACTION_MENU_ITEM_CLASS,
+  ACTION_MENU_ITEM_TONE_CLASS,
+  ACTION_MENU_PANEL_CLASS,
+  ACTION_MENU_SEPARATOR_CLASS,
+  ACTION_MENU_WIDTH_CLASS,
+} from "@/utils/workspaceActionMenuStyles"
 
 export type ManageRowActionKey =
   | WorkspaceActionKey

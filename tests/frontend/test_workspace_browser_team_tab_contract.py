@@ -214,10 +214,10 @@ def test_team_row_menu_offers_preview_download_copy_and_grant():
     assert "teamMenu!" not in menu
     # 授权入口按后端下发的 `can_manage`（owner 或平台管理员）收敛，不自己判 is_owner
     # 回收站目录不外露授权入口：后端对 `.trash` 一律拒绝，点了只会 400（review H15-①）
-    assert (
-        'v-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item) && activeTeamSpace?.can_manage"'
-        in menu
-    )
+    # 目录 / 非回收站这一层由 <template> 收口，按钮本身只判 `can_manage`：
+    # 这样「无权限时给一行说明」与「有权限时给按钮」共用同一层前置条件，不会各判一套。
+    assert 'v-if="teamMenu.item.is_dir && !isTeamTrashEntry(teamMenu.item)"' in menu
+    assert 'v-if="activeTeamSpace?.can_manage"' in menu
     assert "activeTeamSpace?.is_owner" not in menu
     assert "授权由空间所有者或平台管理员管理" in menu
     # 菜单在 body 上、fixed 定位，不被列表 overflow 裁掉
