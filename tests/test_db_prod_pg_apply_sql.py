@@ -250,3 +250,43 @@ def test_pg_sql_files_do_not_use_integer_for_system_configs_boolean():
     assert not bad_files, f"发现 PostgreSQL SQL 脚本中使用整数作为布尔值: {bad_files}"
 
 
+
+def test_pg_schema_statements_are_rerunnable():
+    """PG 侧建表 / 建索引必须自带 ``IF NOT EXISTS``，否则重跑迁移必然中断。
+
+    线上实例（nanzi_demo）执行 ``V74-add-api-tool-request-signing.sql`` 时第 6 条
+    ``CREATE UNIQUE INDEX uk_sys_api_tools_signing_key_id`` 报
+    ``relation ... already exists`` 而整份导入失败（事务回滚，前 5 条一起丢掉）：
+    该文件里列都加了 ``IF NOT EXISTS``，唯独索引漏了。
+
+    ``db-prod-pg/apply_sql.py`` 对 ``psycopg.Error`` 是**遇错即停、整事务回滚**，
+    不像 MySQL 侧那样把 1060/1061 等错误码当幂等跳过——所以 PG 的幂等**只能**由
+    语句自己保证。这条用例把「重跑安全」钉在扫描层面，避免再漏。
+    """
+    import re
+
+    module = load_pg_apply_sql_module()
+    pg_dir = Path(__file__).resolve().parents[1] / "db-prod-pg"
+
+    pattern = re.compile(
+        r"\bCREATE\s+(?:UNIQUE\s+)?(?:INDEX|TABLE)\b",
+        re.IGNORECASE,
+    )
+
+    offenders = []
+    for path in sorted(pg_dir.glob("V*.sql")):
+        for statement in module.split_sql_statements(
+            path.read_text(encoding="utf-8"),
+        ):
+            cleaned = module._remove_comments(statement).strip()
+            if not cleaned:
+                continue
+            if not pattern.search(cleaned):
+                continue
+            if "IF NOT EXISTS" not in cleaned.upper():
+                offenders.append(f"{path.name}: {cleaned.splitlines()[0][:80]}")
+
+    assert not offenders, (
+        "以下 PG 建表/建索引语句重跑会因重名中断，必须加 IF NOT EXISTS：\n"
+        + "\n".join(offenders)
+    )
