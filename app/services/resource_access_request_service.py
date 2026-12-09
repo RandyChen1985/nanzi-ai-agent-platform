@@ -21,7 +21,11 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.models.knowledge import KnowledgeAccessRequest, KnowledgeBaseMetadata
+from app.models.knowledge import (
+    KnowledgeAccessRequest,
+    KnowledgeBaseMetadata,
+    KnowledgeHealthSnapshot,
+)
 from app.models.metadata import MetaDataset, MetaMetric, MetaTable
 from app.core.orm import AsyncSessionLocal
 from app.models.permission import ResourcePermission, UserRoleRelation
@@ -287,6 +291,7 @@ class ResourceAccessRequestService:
         resource_type: Optional[str] = None,
         page: int = 1,
         size: int = 200,
+        with_engine: bool = False,
     ) -> tuple[List[Dict[str, Any]], int]:
         conditions = [KnowledgeAccessRequest.status == STATUS_PENDING]
         if resource_type:
@@ -310,7 +315,7 @@ class ResourceAccessRequestService:
             .limit(limit)
         )
         rows = list((await self.db.execute(stmt)).scalars().all())
-        return await self._enrich(rows), int(total or 0)
+        return await self._enrich(rows, with_engine=with_engine), int(total or 0)
 
     async def list_reviews(
         self,
@@ -318,6 +323,7 @@ class ResourceAccessRequestService:
         resource_type: Optional[str] = None,
         page: int = 1,
         size: int = 100,
+        with_engine: bool = False,
     ) -> tuple[List[Dict[str, Any]], int]:
         conditions = [
             KnowledgeAccessRequest.status.in_([STATUS_APPROVED, STATUS_REJECTED])
@@ -342,7 +348,7 @@ class ResourceAccessRequestService:
             .limit(limit)
         )
         rows = list((await self.db.execute(stmt)).scalars().all())
-        return await self._enrich(rows), int(total or 0)
+        return await self._enrich(rows, with_engine=with_engine), int(total or 0)
 
     # ------------------------------------------------------------------ #
     # 内部：资源校验
@@ -628,13 +634,58 @@ class ResourceAccessRequestService:
     # 内部：列表补资源信息
     # ------------------------------------------------------------------ #
 
+    async def _latest_health_snapshots(
+        self, dataset_ids: Sequence[str]
+    ) -> Dict[str, KnowledgeHealthSnapshot]:
+        """每个库最近一次巡检快照（纯本地查询，不碰引擎）。"""
+        ids = [str(item) for item in dataset_ids if str(item or "").strip()]
+        if not ids:
+            return {}
+        latest = (
+            select(
+                KnowledgeHealthSnapshot.dataset_id.label("dataset_id"),
+                func.max(KnowledgeHealthSnapshot.snapshot_date).label("snapshot_date"),
+            )
+            .where(KnowledgeHealthSnapshot.dataset_id.in_(ids))
+            .group_by(KnowledgeHealthSnapshot.dataset_id)
+            .subquery()
+        )
+        rows = (
+            (
+                await self.db.execute(
+                    select(KnowledgeHealthSnapshot).join(
+                        latest,
+                        (KnowledgeHealthSnapshot.dataset_id == latest.c.dataset_id)
+                        & (
+                            KnowledgeHealthSnapshot.snapshot_date
+                            == latest.c.snapshot_date
+                        ),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return {str(row.dataset_id): row for row in rows}
+
     async def _enrich(
-        self, rows: Sequence[KnowledgeAccessRequest]
+        self,
+        rows: Sequence[KnowledgeAccessRequest],
+        *,
+        with_engine: bool = False,
     ) -> List[Dict[str, Any]]:
         """把申请记录与资源当前状态拼起来。
 
         审批人需要在通过前看到「这个资源还在不在、是不是停用了」，
         申请人需要在列表里看到资源名与规模，所以一次批量查完，避免 N+1。
+
+        ``with_engine`` 只影响知识库的「文档数」与「引擎侧是否还在」，默认关闭：
+        这个列表的核心是「谁在申请什么」，不该为了两个展示字段去同步等引擎。
+        早期实现无条件调用 ``list_all_datasets_cached()`` 拉引擎**全量**库清单
+        （单页 20s 超时、最多 200 页），打开审批弹窗要等几十秒，引擎抖动时
+        整个弹窗一直转圈；现在默认走本地（元数据表 + 最近一次巡检快照），
+        需要看真实引擎状态时由调用方显式传 ``with_engine=True``，只查当前页
+        涉及的那几个库。
         """
         kb_ids = [
             row.dataset_id
@@ -650,30 +701,25 @@ class ResourceAccessRequestService:
             except (TypeError, ValueError):
                 continue
 
-        # 引擎侧（RAGFlow）当前到底还有没有这个库：本地 status 是平台自己的状态，
-        # 巡检只写 is_missing 快照、从不改 status，所以「库在 RAGFlow 被删了」
-        # 在审批页上一直显示成「资源存在」，批准后申请人打开只有 documents_error。
-        # 读取失败时（engine_ids is None）退回只看本地状态，避免一次抖动把整页标红。
-        engine_ids: Optional[set[str]] = None
-        engine_stats: Dict[str, Dict[str, Any]] = {}
-        if kb_ids:
+        # 引擎侧（RAGFlow）当前到底还有没有这个库：按需定向查，且只问这一页的库。
+        # 结果只用于「确认存活 + 文档数」，未命中不判死——RAGFlow 各版本对 id
+        # 过滤的支持不一致，一旦忽略该参数返回的就是第一页全部库。
+        engine_lookup: Optional[Dict[str, Dict[str, Any]]] = None
+        if with_engine and kb_ids:
             try:
                 from app.services.ai.ragflow_client import RagFlowClient
 
-                engine_items = await RagFlowClient(
+                engine_lookup = await RagFlowClient(
                     config_prefix="knowledge_ragflow"
-                ).list_all_datasets_cached()
-                engine_ids = {str(item.get("id") or "") for item in (engine_items or [])}
-                engine_stats = {
-                    str(item.get("id") or ""): {
-                        "doc_count": item.get("document_count"),
-                        "chunk_count": item.get("chunk_count"),
-                    }
-                    for item in (engine_items or [])
-                }
+                ).lookup_datasets(kb_ids)
             except Exception as exc:  # noqa: BLE001 - 引擎失联不该让审批列表 500
-                logger.warning("读取引擎数据集清单失败（降级为只看本地状态）: %s", exc)
-                engine_ids = None
+                logger.warning("定向读取引擎数据集失败（降级为本地快照）: %s", exc)
+                engine_lookup = None
+
+        # 引擎侧「库被删了」这件事，巡检只写 is_missing 快照、从不改本地 status，
+        # 所以不查引擎时靠快照兜底，否则审批页会把已消失的库显示成「资源存在」，
+        # 批准后申请人打开只有 documents_error。
+        snapshots = await self._latest_health_snapshots(kb_ids) if kb_ids else {}
 
         kb_map: Dict[str, KnowledgeBaseMetadata] = {}
         if kb_ids:
@@ -733,8 +779,20 @@ class ResourceAccessRequestService:
             if row.resource_type == RESOURCE_TYPE_KNOWLEDGE:
                 meta = kb_map.get(row.dataset_id)
                 alive = bool(meta) and (meta.status or "active") != "deleted"
-                in_engine = True if engine_ids is None else row.dataset_id in engine_ids
-                stats = engine_stats.get(row.dataset_id) or {}
+                snap = snapshots.get(row.dataset_id)
+                live = (engine_lookup or {}).get(row.dataset_id)
+                # 引擎里还在不在：定向查询命中 = 确实还在；巡检快照 is_missing = 已消失。
+                # 两者都没有结论时按「在」处理——审批页上的红标必须是确定的，
+                # 宁可漏报，也不能让审批人对着真实存在的库看到「资源已删除」。
+                in_engine = not (snap is not None and bool(snap.is_missing))
+                if live is not None:
+                    in_engine = True
+                doc_count = _safe_int((live or {}).get("document_count"))
+                chunk_count = _safe_int((live or {}).get("chunk_count"))
+                if doc_count is None and snap is not None:
+                    doc_count = _safe_int(snap.documents)
+                if chunk_count is None and snap is not None:
+                    chunk_count = _safe_int(snap.chunks)
                 item.update(
                     {
                         "resource_exists": alive,
@@ -742,8 +800,14 @@ class ResourceAccessRequestService:
                         "resource_enabled": alive and in_engine,
                         "visibility": getattr(meta, "visibility", None),
                         "owner": getattr(meta, "owner", None),
-                        "doc_count": _safe_int(stats.get("doc_count")),
-                        "chunk_count": _safe_int(stats.get("chunk_count")),
+                        "doc_count": doc_count,
+                        "chunk_count": chunk_count,
+                        # 文档数来自哪天的巡检：不是实时值时不至于被当成当前状态
+                        "doc_stats_at": (
+                            snap.snapshot_date.isoformat()
+                            if snap is not None and snap.snapshot_date
+                            else None
+                        ),
                     }
                 )
             else:
