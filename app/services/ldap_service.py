@@ -17,6 +17,7 @@ import asyncio
 import logging
 import ssl
 from dataclasses import dataclass
+import re
 from typing import Any, Dict, List, Optional
 
 from ldap3 import NONE, SUBTREE, Connection, Server, Tls
@@ -85,6 +86,16 @@ class LdapUser:
         if isinstance(value, (list, tuple)):
             value = value[0] if value else ""
         return "" if value is None else str(value)
+
+    def values(self, attr: str) -> List[str]:
+        """该属性的全部取值（多值属性如 memberOf 会返回多项）。"""
+        if not attr:
+            return []
+        value = self.attributes.get(attr)
+        if value is None:
+            return []
+        items = value if isinstance(value, (list, tuple)) else [value]
+        return [str(v) for v in items if v is not None and str(v).strip()]
 
     def is_disabled(self) -> bool:
         raw = self.first("userAccountControl")
@@ -178,6 +189,15 @@ def _safe_unbind(conn: Optional[Connection]) -> None:
     except Exception:  # noqa: BLE001
         pass
 
+
+#: 探测用的**宽范围**：列出「可能是人」的对象，跨 AD 与 OpenLDAP 通用。
+#:
+#: 不能沿用 `_scope_filter(cfg)`：向导/属性探测的用途正是「帮管理员把范围定下来」，
+#: 而当前配置的过滤器可能还是 AD 专用（objectCategory=person），在 OpenLDAP 上
+#: 匹配 0 条 —— 那就什么都探不到，向导第一步就空了（鸡生蛋）。
+PROBE_SCOPE = (
+    "(|(objectClass=inetOrgPerson)(objectClass=user)(objectClass=person)(objectClass=posixAccount))"
+)
 
 #: 目录里「哪些对象算用户」的兜底条件。只在没配 user_filter 时使用。
 DEFAULT_USER_SCOPE = "(&(objectClass=user)(objectCategory=person))"
@@ -491,6 +511,78 @@ class LdapService:
         )
         return len(users)
 
+    #: 属性名只允许字母数字与连字符 / 分号（OID 形式也放行）。
+    #: 属性名会进 attributes 参数（结构化，非 filter 字符串），但仍做格式校验。
+    _ATTR_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*(;[A-Za-z0-9]+)*$|^[0-9]+(\.[0-9]+)*$")
+
+    @staticmethod
+    async def attribute_values(
+        cfg: LdapConfig, attr: str, limit: int = 200
+    ) -> Dict[str, Any]:
+        """聚合某个属性在目录里的真实取值（去重 + 计数）。
+
+        给「用户过滤器向导」用：让管理员从下拉里选真实存在的值，
+        而不是手打一个可能永远匹配不到的值。
+        """
+        return await asyncio.to_thread(LdapService._attribute_values, cfg, attr, limit)
+
+    @staticmethod
+    def _attribute_values(cfg: LdapConfig, attr: str, limit: int) -> Dict[str, Any]:
+        if not LdapService._ATTR_NAME_RE.match(attr or ""):
+            raise LdapError("bad_config", f"属性名格式不合法: {attr!r}")
+
+        conn = _open_connection(
+            cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True
+        )
+        try:
+            users = _paged_search(cfg, conn, PROBE_SCOPE, [attr], limit=limit)
+            counts: Dict[str, int] = {}
+            for user in users:
+                for value in user.values(attr):
+                    text = str(value).strip()
+                    if text:
+                        counts[text] = counts.get(text, 0) + 1
+            ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            return {
+                "attr": attr,
+                "values": [{"value": v, "count": c} for v, c in ordered],
+                "scanned": len(users),
+                "truncated": len(users) >= limit,
+            }
+        finally:
+            _safe_unbind(conn)
+
+    @staticmethod
+    async def count_by_filter(cfg: LdapConfig, filter_str: str, limit: int = 5000) -> Dict[str, Any]:
+        """按给定 filter 数人头（只取 DN，不拉属性）。
+
+        向导「试算可登录人数」用它：配置还没保存时也能立刻看到影响范围。
+        """
+        return await asyncio.to_thread(LdapService._count_by_filter, cfg, filter_str, limit)
+
+    @staticmethod
+    def _count_by_filter(cfg: LdapConfig, filter_str: str, limit: int) -> Dict[str, Any]:
+        text = (filter_str or "").strip()
+        if not text:
+            raise LdapError("bad_config", "filter 不能为空")
+        if not _is_wellformed_filter(text):
+            raise LdapError("bad_config", "filter 括号不配对或含空条件组")
+        if "{login}" in text:
+            raise LdapError(
+                "bad_config",
+                "试算用的 filter 不能带 {login} 占位符（那是按单个登录名检索的）",
+            )
+
+        conn = _open_connection(
+            cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True
+        )
+        try:
+            # attributes=["1.1"] 表示不返回任何属性，只回 DN —— 计数只要条数
+            users = _paged_search(cfg, conn, text, ["1.1"], limit=limit)
+            return {"count": len(users), "truncated": len(users) >= limit}
+        finally:
+            _safe_unbind(conn)
+
     @staticmethod
     async def probe_attributes(cfg: LdapConfig) -> Dict[str, Any]:
         """返回一条样例用户的全部属性，供前端下拉选映射。"""
@@ -505,7 +597,7 @@ class LdapService:
             try:
                 conn.search(
                     search_base=cfg.base_dn,
-                    search_filter=_scope_filter(cfg),
+                    search_filter=PROBE_SCOPE,
                     search_scope=SUBTREE,
                     attributes=["*"],   # 探测要拿全部属性，不能只拿固定清单
                     size_limit=1,

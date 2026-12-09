@@ -84,18 +84,26 @@
               class="w-full rounded-lg border border-gray-300 px-3 py-1.5 font-mono text-[11.5px] outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-gray-100"
               @input="syncText(item('ldap_user_filter'), $event)"
             />
-            <p class="mt-1.5 text-[11px] leading-relaxed text-gray-400">
-              <strong class="text-gray-600">它同时决定三件事</strong>：登录时按什么条件找人、预览列出哪些人、同步的可建号范围。
-              改窄了，范围外的人直接登不进来 —— 改完先点下面的预览确认人数。
+            <div class="mt-1.5 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                class="ml-1 inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:text-primary-dark"
+                class="rounded-lg border border-primary/30 bg-white px-2.5 py-1 text-[11.5px] font-semibold text-primary transition-colors hover:bg-primary/5"
+                @click="filterWizardOpen = true"
+              >
+                用向导配置
+              </button>
+              <span class="text-[11px] text-gray-400">
+                <strong class="text-gray-600">它同时决定三件事</strong>：登录时按什么条件找人、预览列出哪些人、同步的可建号范围
+              </span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:text-primary-dark"
                 @click="filterHelpOpen = true"
               >
                 <span class="inline-flex h-[15px] w-[15px] items-center justify-center rounded-full border border-gray-300 text-[10px] font-bold leading-none text-gray-400">?</span>
                 怎么配
               </button>
-            </p>
+            </div>
           </ConfigRow>
         </div>
 
@@ -207,12 +215,20 @@
   </div>
 
   <LdapFilterHelpModal :visible="filterHelpOpen" @close="filterHelpOpen = false" />
+  <LdapFilterWizard
+    :visible="filterWizardOpen"
+    :current="item('ldap_user_filter')?.value || ''"
+    :mapped-login-attr="mappedLoginAttr"
+    @close="filterWizardOpen = false"
+    @apply="onWizardApply"
+  />
 </template>
 
 <script setup lang="ts">
 import { computed, h, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import LdapFilterHelpModal from './LdapFilterHelpModal.vue'
+import LdapFilterWizard from './LdapFilterWizard.vue'
 
 /**
  * 参数设置 ›「登录选项」分组的专用面板。
@@ -242,6 +258,24 @@ const emit = defineEmits<{ (e: 'diagnose', mode: 'test' | 'preview'): void }>()
 
 const router = useRouter()
 const filterHelpOpen = ref(false)
+const filterWizardOpen = ref(false)
+
+/** 字段映射里的 user_name 属性，作为向导「登录名比对属性」的默认值。 */
+const mappedLoginAttr = computed(() => {
+  try {
+    const map = JSON.parse(item('ldap_attr_map')?.value || '{}')
+    return typeof map.user_name === 'string' && map.user_name.trim() ? map.user_name.trim() : ''
+  } catch {
+    return ''
+  }
+})
+
+/** 向导生成的过滤器写回输入框（仍是同一个配置键，只存最终字符串）。 */
+const onWizardApply = (filter: string) => {
+  const target = item('ldap_user_filter')
+  if (target) target.value = filter
+  filterWizardOpen.value = false
+}
 
 const CONNECTION_KEYS = [
   'ldap_server_url',

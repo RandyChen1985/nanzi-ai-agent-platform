@@ -720,6 +720,76 @@ async def ldap_test_connection(
     return {"status": "success", "data": data}
 
 
+class LdapAttributeValuesRequest(BaseModel):
+    attr: str = Field(..., max_length=64, description="目录属性名，如 department")
+    limit: int = Field(200, ge=1, le=1000, description="最多扫描多少条对象")
+
+
+class LdapCountUsersRequest(BaseModel):
+    filter: str = Field(..., max_length=1024, description="用于试算的过滤器（不含 {login}）")
+
+
+@router.post("/ldap/attribute-values", summary="聚合目录属性的真实取值（管理员）")
+async def ldap_attribute_values(
+    request: LdapAttributeValuesRequest,
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:system:config_save"),
+            ("element", "element:user:edit"),
+        )
+    ),
+):
+    """某个属性在目录里的去重取值与计数 —— 给「过滤器向导」做下拉。
+
+    让管理员从真实存在的值里选，而不是手打一个可能永远匹配不到的值。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapError, LdapService
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭")
+    missing = cfg.missing_required()
+    if missing:
+        raise HTTPException(status_code=503, detail=f"LDAP 连接配置未填完整：{', '.join(missing)}")
+
+    try:
+        data = await LdapService.attribute_values(cfg, request.attr, limit=request.limit)
+    except LdapError as exc:
+        raise HTTPException(status_code=503, detail=f"{exc.reason}: {exc.detail or exc}") from exc
+    return {"status": "success", "data": data}
+
+
+@router.post("/ldap/count-users", summary="按过滤器试算可登录人数（管理员）")
+async def ldap_count_users(
+    request: LdapCountUsersRequest,
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:system:config_save"),
+            ("element", "element:user:edit"),
+        )
+    ),
+):
+    """向导里「试算可登录人数」：配置还没保存也能立刻看到影响范围。"""
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapError, LdapService
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭")
+    missing = cfg.missing_required()
+    if missing:
+        raise HTTPException(status_code=503, detail=f"LDAP 连接配置未填完整：{', '.join(missing)}")
+
+    try:
+        data = await LdapService.count_by_filter(cfg, request.filter)
+    except LdapError as exc:
+        # 目录不可达 → 503（与其它 LDAP 接口同口径）；filter 语法问题 → 400（让人改）
+        code = 503 if exc.reason == "dir_unreachable" else 400
+        raise HTTPException(status_code=code, detail=f"{exc.reason}: {exc.detail or exc}") from exc
+    return {"status": "success", "data": data}
+
+
 @router.post("/ldap/probe-attributes", summary="读取目录属性样例（管理员）")
 async def ldap_probe_attributes(
     # 两个入口都要能调：参数页（config_save）与同步抽屉的字段映射（user:edit）。

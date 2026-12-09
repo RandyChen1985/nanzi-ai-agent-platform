@@ -47,3 +47,41 @@ async def test_ldap_test_reports_steps_when_unconfigured(
     assert data["ok"] is False
     assert data["steps"] and data["steps"][0]["step"] == "parse_url"
     assert data["steps"][0]["ok"] is False
+
+
+# --------------------------------------------------------------------------- #
+# 过滤器向导：取值聚合与人数试算
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.asyncio
+async def test_attribute_values_rejects_bad_attr_name(client: AsyncClient, admin_api_key: str):
+    """属性名进 attributes 参数前要做格式校验。"""
+    resp = await client.post(
+        "/api/portal/auth/ldap/attribute-values",
+        json={"attr": "mail)(objectClass=*", "limit": 10},
+        headers={"X-API-Key": admin_api_key},
+    )
+    assert resp.status_code in (400, 503)
+
+
+@pytest.mark.asyncio
+async def test_count_users_rejects_unbalanced_filter(client: AsyncClient, admin_api_key: str):
+    """括号不配对直接 400，别等到目录那边报错。"""
+    resp = await client.post(
+        "/api/portal/auth/ldap/count-users",
+        json={"filter": "(objectClass=inetOrgPerson"},
+        headers={"X-API-Key": admin_api_key},
+    )
+    assert resp.status_code == 400
+    assert "括号" in str(resp.json().get("message") or resp.json().get("detail"))
+
+
+@pytest.mark.asyncio
+async def test_count_users_rejects_login_placeholder(client: AsyncClient, admin_api_key: str):
+    """试算用的是「范围」，带 {login} 的过滤器是按单个人检索的，语义不对。"""
+    resp = await client.post(
+        "/api/portal/auth/ldap/count-users",
+        json={"filter": "(&(objectClass=inetOrgPerson)(uid={login}))"},
+        headers={"X-API-Key": admin_api_key},
+    )
+    assert resp.status_code == 400

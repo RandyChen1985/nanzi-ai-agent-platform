@@ -8,6 +8,7 @@
 这些都是「改回去没人会发现」的行为，用契约钉住。
 """
 
+import re
 from pathlib import Path
 
 SYSCONF = Path("frontend/src/views/SystemConfig.vue")
@@ -80,6 +81,8 @@ def test_panel_has_three_sections_without_numbers():
 def test_panel_only_keeps_connection_config():
     """「怎么认人、怎么建号」已搬到同步抽屉，参数页只留连得上的部分。"""
     panel = _panel()
+    READONLY_REFS = {"ldap_attr_map"}
+    rendered_editors = set(re.findall(r"item\('([a-z_]+)'\)", panel)) - READONLY_REFS
     for moved in (
         # 注意：ldap_user_filter 仍留在参数页 —— 预览要用它验证可登录范围，
         # 放抽屉里改完还得跳页面才发现改错了。
@@ -89,7 +92,8 @@ def test_panel_only_keeps_connection_config():
         "ldap_default_business_roles",
         "ldap_protected_users",
     ):
-        assert moved not in panel, f"{moved} 应该已经搬到同步抽屉"
+        # 只读引用（如向导读 attr_map 取默认登录名属性）不算渲染 —— 判据看有没有编辑器
+        assert moved not in rendered_editors, f"{moved} 应该已经搬到同步抽屉"
     # 连接信息仍在
     for kept in ("ldap_server_url", "ldap_base_dn", "ldap_bind_dn", "ldap_bind_password"):
         assert kept in panel
@@ -504,7 +508,11 @@ def test_param_search_does_not_hit_drawer_only_keys():
     panel = Path("frontend/src/components/system/LoginOptionsPanel.vue").read_text(encoding="utf-8")
     import re
 
-    rendered = set(re.findall(r"item\('([a-z_]+)'\)", panel))
+    # 统计面板里出现过的键。连接信息 6 项走 v-for 循环（item(key)），
+    # 用 CONNECTION_KEYS 补回来；`ldap_attr_map` 是向导读它取默认登录名属性，
+    # 属于**只读引用**不是渲染，要排除。
+    READONLY_REFS = {"ldap_attr_map"}
+    rendered = set(re.findall(r"item\('([a-z_]+)'\)", panel)) - READONLY_REFS
     conn = re.search(r"CONNECTION_KEYS = \[(.*?)\]", panel, re.S)
     if conn:
         rendered |= set(re.findall(r"'([a-z_]+)'", conn.group(1)))
@@ -545,3 +553,43 @@ def test_login_page_default_tab_does_not_depend_on_apikey_switch():
     seg = src[src.index("默认仍停「本地账号」") :][:900]
     assert "if (!ldapLoginAvailable.value && ssoEnabled.value" in seg
     assert "!hideLoginApiKey.value && ssoEnabled" not in seg
+
+
+def test_filter_wizard_is_wired():
+    """用户过滤器要有可视化向导，且不能只留手写输入。"""
+    from pathlib import Path
+
+    panel = _panel()
+    assert "LdapFilterWizard" in panel
+    assert "filterWizardOpen" in panel
+    assert "用向导配置" in panel
+    # 生成结果要写回同一个配置键（只存最终字符串，不额外加键）
+    assert "onWizardApply" in panel
+    assert "item('ldap_user_filter')" in panel
+
+
+def test_filter_wizard_generates_valid_ldap_filter():
+    """向导生成的 filter 结构要对：有 {login} 定位、有 objectClass 范围。"""
+    from pathlib import Path
+
+    wiz = Path("frontend/src/components/system/LdapFilterWizard.vue").read_text(encoding="utf-8")
+    # 登录名占位符由系统插入，不让用户自己写
+    assert "(${loginAttr.value}={login})" in wiz
+    # AD 场景自动补 objectCategory
+    assert "(objectCategory=person)" in wiz
+    # 操作符片段
+    for frag in ("(!(${attr}=${escapeValue(val)}))", "(${attr}=*${escapeValue(val)}*)", "(${attr}=*)"):
+        assert frag in wiz
+    # 值必须转义（LDAP filter 注入防护）
+    assert "escapeValue" in wiz
+
+
+def test_filter_wizard_reverse_parses_existing_filter():
+    """打开向导要能把已保存的过滤器还原成条件，否则每次都得重配。"""
+    from pathlib import Path
+
+    wiz = Path("frontend/src/components/system/LdapFilterWizard.vue").read_text(encoding="utf-8")
+    assert "parseExisting" in wiz
+    assert "value === '{login}'" in wiz
+    # 解不出来的情况要放弃而不是瞎猜
+    assert "part.startsWith('(!')) return" in wiz
