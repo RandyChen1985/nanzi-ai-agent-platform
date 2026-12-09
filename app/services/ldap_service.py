@@ -553,6 +553,27 @@ class LdapService:
             _safe_unbind(conn)
 
     @staticmethod
+    async def count_scope(cfg: LdapConfig, limit: int = 5000) -> Dict[str, Any]:
+        """按**当前已保存的过滤器**数可登录人数（剥掉 {login} 后的范围）。
+
+        参数页过滤器行用它做「改完能登进来多少人」的即时预览。
+        与 count_by_filter 的区别：这里不接收外部 filter，用的是配置本身。
+        """
+        return await asyncio.to_thread(LdapService._count_scope, cfg, limit)
+
+    @staticmethod
+    def _count_scope(cfg: LdapConfig, limit: int) -> Dict[str, Any]:
+        scope = _scope_filter(cfg)
+        conn = _open_connection(
+            cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True
+        )
+        try:
+            users = _paged_search(cfg, conn, scope, ["1.1"], limit=limit)
+            return {"count": len(users), "truncated": len(users) >= limit, "scope": scope}
+        finally:
+            _safe_unbind(conn)
+
+    @staticmethod
     async def count_by_filter(cfg: LdapConfig, filter_str: str, limit: int = 5000) -> Dict[str, Any]:
         """按给定 filter 数人头（只取 DN，不拉属性）。
 
@@ -620,7 +641,20 @@ class LdapService:
                 if value in (None, "", []):
                     continue
                 attrs[name] = str(value)
-            return {"dn": entry.entry_dn, "attributes": attrs, "count": len(attrs)}
+            # 顺带给出「这个根 DN 下有多少人员对象」：向导第 1 步要展示它。
+            # 用 PROBE_SCOPE 而不是 _scope_filter —— 与探测本身同一口径，
+            # 否则会出现「探测到属性、但显示 0 人」的自相矛盾。
+            try:
+                headcount = len(_paged_search(cfg, conn, PROBE_SCOPE, ["1.1"], limit=5000))
+            except LdapError:
+                headcount = 0
+            return {
+                "dn": entry.entry_dn,
+                "attributes": attrs,
+                "count": len(attrs),
+                "base_dn": cfg.base_dn,
+                "user_count": headcount,
+            }
         finally:
             _safe_unbind(conn)
 

@@ -126,3 +126,20 @@ def test_session_terminated_maps_to_dir_unreachable():
     # 连不上 / 被断连都算可达性问题
     assert err.value.reason in ("dir_unreachable", "bad_config")
     assert LDAPSessionTerminatedByServerError is not None
+
+
+def test_probe_attributes_returns_base_dn_and_headcount(monkeypatch):
+    """探测结果要带 base_dn 与 user_count —— 向导第 1 步要显示这两个数。
+
+    曾经只返回 dn/attributes/count，向导于是显示「在 根 DN 下探测到 0 个人员对象」，
+    而诊断里的「预览可登录用户」明明列着 16 人，自相矛盾。
+    """
+    import inspect
+
+    from app.services.ldap_service import LdapService
+
+    src = inspect.getsource(LdapService._probe_attributes)
+    assert '"base_dn"' in src
+    assert '"user_count"' in src
+    # 计数要用与探测同一口径的 PROBE_SCOPE，不能再套当前配置的范围
+    assert "PROBE_SCOPE" in src

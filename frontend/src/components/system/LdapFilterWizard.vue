@@ -447,18 +447,23 @@ function parseExisting(raw: string) {
     const [, attr, value] = m
     if (!attr || value === undefined) continue
 
+    // LDAP 属性名大小写不敏感：`objectclass` 与 `objectClass` 是同一个。
+    // 之前按精确大小写比较，小写那条会被当成普通附加条件 → 生成的过滤器里
+    // 出现两条 objectClass（一条自动加的、一条还原出来的）。
+    const lower = attr.toLowerCase()
     if (value === '{login}') {
       loginAttr.value = attr
       continue
     }
-    if (attr === 'objectClass') {
-      if (value === 'user') accountType.value = 'ad'
-      else if (value === 'inetOrgPerson') accountType.value = 'inetOrgPerson'
-      else if (value === 'person') accountType.value = 'person'
+    if (lower === 'objectclass') {
+      const oc = value.toLowerCase()
+      if (oc === 'user') accountType.value = 'ad'
+      else if (oc === 'inetorgperson') accountType.value = 'inetOrgPerson'
+      else if (oc === 'person') accountType.value = 'person'
       continue
     }
-    if (attr === 'objectCategory') continue
-    if (attr === 'userAccountControl') {
+    if (lower === 'objectcategory') continue
+    if (lower === 'useraccountcontrol') {
       excludeDisabled.value = true
       continue
     }

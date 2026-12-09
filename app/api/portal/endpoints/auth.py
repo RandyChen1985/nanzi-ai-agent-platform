@@ -760,6 +760,37 @@ async def ldap_attribute_values(
     return {"status": "success", "data": data}
 
 
+@router.get("/ldap/scope-count", summary="按当前配置的过滤器数可登录人数（管理员）")
+async def ldap_scope_count(
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:system:config_save"),
+            ("element", "element:user:edit"),
+        )
+    ),
+):
+    """参数页过滤器行的「当前范围 N 人可登录」。
+
+    用的是库里**已保存**的过滤器（剥掉 {login} 的范围部分），
+    所以改完过滤器要先保存再看这个数。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapError, LdapService
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭")
+    missing = cfg.missing_required()
+    if missing:
+        raise HTTPException(status_code=503, detail=f"LDAP 连接配置未填完整：{', '.join(missing)}")
+
+    try:
+        data = await LdapService.count_scope(cfg)
+    except LdapError as exc:
+        raise HTTPException(status_code=503, detail=f"{exc.reason}: {exc.detail or exc}") from exc
+    return {"status": "success", "data": data}
+
+
 @router.post("/ldap/count-users", summary="按过滤器试算可登录人数（管理员）")
 async def ldap_count_users(
     request: LdapCountUsersRequest,

@@ -593,3 +593,35 @@ def test_filter_wizard_reverse_parses_existing_filter():
     assert "value === '{login}'" in wiz
     # 解不出来的情况要放弃而不是瞎猜
     assert "part.startsWith('(!')) return" in wiz
+
+
+def test_wizard_headcount_uses_probe_fields():
+    """向导第 1 步读的字段必须与后端返回的一致（base_dn / user_count）。"""
+    from pathlib import Path
+
+    wiz = Path("frontend/src/components/system/LdapFilterWizard.vue").read_text(encoding="utf-8")
+    assert "data.base_dn" in wiz
+    assert "data.user_count" in wiz
+
+
+def test_wizard_reverse_parse_is_case_insensitive():
+    """LDAP 属性名大小写不敏感：`objectclass` 与 `objectClass` 是同一个。
+
+    按精确大小写比较会让小写那条变成普通附加条件，生成的过滤器里出现
+    两条 objectClass（一条自动加的、一条还原出来的）。
+    """
+    from pathlib import Path
+
+    wiz = Path("frontend/src/components/system/LdapFilterWizard.vue").read_text(encoding="utf-8")
+    assert "const lower = attr.toLowerCase()" in wiz
+    assert "lower === 'objectclass'" in wiz
+    # 不能再用精确比较
+    assert "if (attr === 'objectClass')" not in wiz
+
+
+def test_param_page_has_scope_count_preview():
+    """过滤器行要能试算「当前范围多少人可登录」。"""
+    panel = _panel()
+    assert "refreshScopeCount" in panel
+    assert "scope-count" in panel
+    assert "人可登录" in panel

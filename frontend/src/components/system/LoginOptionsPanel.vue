@@ -92,6 +92,19 @@
               >
                 用向导配置
               </button>
+              <button
+                type="button"
+                class="rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-[11.5px] font-medium text-gray-700 transition-colors hover:border-primary hover:text-primary disabled:opacity-50"
+                :disabled="scopeCounting"
+                :title="'按库里已保存的过滤器数人头；改完要先保存再看'"
+                @click="refreshScopeCount"
+              >
+                {{ scopeCounting ? '统计中…' : '试算可登录人数' }}
+              </button>
+              <span v-if="scopeCount" class="text-[11.5px] font-semibold" :class="scopeCount.truncated ? 'text-amber-600' : 'text-emerald-600'">
+                当前范围 {{ scopeCount.count }} 人可登录{{ scopeCount.truncated ? '（已达上限）' : '' }}
+              </span>
+              <span v-else-if="scopeCountError" class="text-[11.5px] text-rose-600">{{ scopeCountError }}</span>
               <span class="text-[11px] text-gray-400">
                 <strong class="text-gray-600">它同时决定三件事</strong>：登录时按什么条件找人、预览列出哪些人、同步的可建号范围
               </span>
@@ -229,6 +242,7 @@ import { computed, h, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import LdapFilterHelpModal from './LdapFilterHelpModal.vue'
 import LdapFilterWizard from './LdapFilterWizard.vue'
+import axios from '../../utils/axios'
 
 /**
  * 参数设置 ›「登录选项」分组的专用面板。
@@ -259,6 +273,10 @@ const emit = defineEmits<{ (e: 'diagnose', mode: 'test' | 'preview'): void }>()
 const router = useRouter()
 const filterHelpOpen = ref(false)
 const filterWizardOpen = ref(false)
+/** 「当前范围 N 人可登录」：按库里已保存的过滤器统计 */
+const scopeCounting = ref(false)
+const scopeCount = ref<{ count: number; truncated?: boolean } | null>(null)
+const scopeCountError = ref('')
 
 /** 字段映射里的 user_name 属性，作为向导「登录名比对属性」的默认值。 */
 const mappedLoginAttr = computed(() => {
@@ -269,6 +287,22 @@ const mappedLoginAttr = computed(() => {
     return ''
   }
 })
+
+async function refreshScopeCount() {
+  scopeCounting.value = true
+  scopeCountError.value = ''
+  scopeCount.value = null
+  try {
+    const res = await axios.get('/api/portal/auth/ldap/scope-count')
+    scopeCount.value = res.data?.data || null
+  } catch (e: any) {
+    scopeCountError.value =
+      (typeof e?.response?.data?.detail === 'string' && e.response.data.detail) ||
+      '统计失败，请检查连接配置'
+  } finally {
+    scopeCounting.value = false
+  }
+}
 
 /** 向导生成的过滤器写回输入框（仍是同一个配置键，只存最终字符串）。 */
 const onWizardApply = (filter: string) => {
