@@ -568,8 +568,17 @@ class LdapService:
             cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True
         )
         try:
-            users = _paged_search(cfg, conn, scope, ["1.1"], limit=limit)
-            return {"count": len(users), "truncated": len(users) >= limit, "scope": scope}
+            # 这里必须带上 user_name 映射的属性：只数 DN 会把「检索得到但映射不出
+            # 登录名」的对象也算进去，于是出现「这里 16 人、预览 0 人」的打架。
+            users = _paged_search(cfg, conn, scope, [cfg.search_attr()], limit=limit)
+            mappable = sum(1 for u in users if u.first(cfg.search_attr()).strip())
+            return {
+                "count": len(users),
+                "mappable": mappable,
+                "truncated": len(users) >= limit,
+                "scope": scope,
+                "search_attr": cfg.search_attr(),
+            }
         finally:
             _safe_unbind(conn)
 

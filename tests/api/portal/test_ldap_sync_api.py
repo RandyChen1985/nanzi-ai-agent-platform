@@ -204,3 +204,21 @@ async def test_save_sync_config_rejects_bad_initial_status(
         headers={"X-API-Key": admin_api_key},
     )
     assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_ldap_users_reports_unmappable_count(client: AsyncClient, admin_api_key: str):
+    """预览要把「检索到但映射不出登录名」的对象数报出来。
+
+    否则会出现「参数页说 16 个对象、预览说 0 人」的打架，而管理员看不出
+    是字段映射的 user_name 指向了本目录不存在的属性。
+    """
+    resp = await client.get(
+        "/api/portal/management/ldap-users", headers={"X-API-Key": admin_api_key}
+    )
+    # 目录不可达时是 503，可达时结构里必须有这三个字段
+    if resp.status_code == 200:
+        data = resp.json()["data"]
+        for key in ("unmappable", "scanned", "search_attr"):
+            assert key in data, f"缺少 {key}"
+        assert data["scanned"] >= data["total"]

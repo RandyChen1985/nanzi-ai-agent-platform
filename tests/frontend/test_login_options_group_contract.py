@@ -625,3 +625,24 @@ def test_param_page_has_scope_count_preview():
     assert "refreshScopeCount" in panel
     assert "scope-count" in panel
     assert "人可登录" in panel
+
+
+def test_wizard_apply_syncs_field_mapping():
+    """向导应用时必须把 user_name 映射一起改掉。
+
+    过滤器里的 {login} 条件与字段映射的 user_name 指向不同属性，会出现
+    「按 uid 找得到人、按 sAMAccountName 取不出登录名」——预览 0 人、同步空转，
+    而界面上两处看起来都"配了"。
+    """
+    from pathlib import Path
+
+    wiz = Path("frontend/src/components/system/LdapFilterWizard.vue").read_text(encoding="utf-8")
+    assert "(e: 'apply', filter: string, loginAttr: string): void" in wiz
+    assert "emit('apply', generated.value, loginAttr.value)" in wiz
+
+    panel = _panel()
+    assert "onWizardApply = (filter: string, loginAttr: string)" in panel
+    # 两个键都要写
+    assert "item('ldap_user_filter')" in panel
+    assert "item('ldap_attr_map')" in panel
+    assert "map.user_name = loginAttr" in panel

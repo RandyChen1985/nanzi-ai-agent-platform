@@ -114,6 +114,20 @@
               <strong class="text-gray-800">{{ previewResult.unsynced }}</strong> 人未在平台开通。
               下面只显示前 {{ previewList.length }} 条。
             </p>
+            <!-- 检索到但映射不出登录名：不解释的话，这个页面显示「0 人」，
+                 而参数页的「试算可登录人数」是 16 —— 两个数对不上，看不出是映射配错了 -->
+            <div
+              v-if="previewResult.unmappable > 0"
+              class="rounded-lg border-l-[3px] border-amber-400 bg-amber-50 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800"
+            >
+              另外有 <strong>{{ previewResult.unmappable }}</strong> 个目录对象<strong>映射不出登录名</strong>，已排除在列表外。<br />
+              字段映射里「平台字段 <code class="rounded bg-white px-1 font-mono">user_name</code> ← 目录属性
+              <code class="rounded bg-white px-1 font-mono">{{ previewResult.search_attr }}</code>」——
+              这个目录里没有 <code class="rounded bg-white px-1 font-mono">{{ previewResult.search_attr }}</code> 这个属性。<br />
+              去「同步 LDAP 用户 › 字段映射」把<strong>右端</strong>换成目录真实存在的属性
+              （OpenLDAP 常用 <code class="rounded bg-white px-1 font-mono">uid</code>，AD 用
+              <code class="rounded bg-white px-1 font-mono">sAMAccountName</code>）再试。
+            </div>
             <div class="overflow-hidden rounded-xl border border-gray-200">
               <table class="min-w-full divide-y divide-gray-100 text-[12.5px]">
                 <thead class="bg-gray-50">

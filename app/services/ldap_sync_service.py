@@ -27,7 +27,7 @@ from app.models.user import (
 )
 from app.services.auth_service import AuthService
 from app.services.ldap_config import LdapConfig, load_ldap_config
-from app.services.ldap_service import LdapService, LdapUser, map_user_fields
+from app.services.ldap_service import LdapError, LdapService, LdapUser, map_user_fields
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,9 @@ class LdapSyncService:
             # 目录返回达 5000 上限时置 True：超出部分既不同步也不报错，
             # 不标出来会变成「同步成功但少了一批人」的静默事故。
             "truncated": False,
+            # 配置层面的提醒（不是单条失败）：例如「目录有 N 条，但字段映射的
+            # user_name 一个都没取到」—— 这种会静默空转，必须显式说出来。
+            "warnings": [],
         }
 
         # 两侧各自是**三态**语义，定时任务与手动同步共用：
@@ -117,6 +120,39 @@ class LdapSyncService:
         # 之前直接拿「全部 targets」授权，只要目录里有人叫 admin、
         # 这次又带了 role_ids，内置超管就会被静默授予这批业务角色。
         granted_names: List[str] = []
+
+        # 空转诊断：目录明明有人，但一个都没进 targets —— 绝大多数是字段映射里的
+        # user_name 指向了本目录不存在的属性（如 AD 的 sAMAccountName 用在 OpenLDAP
+        # 上），所有人映射出的登录名都是空，过滤后自然一条不剩。
+        # 不解释的话，管理员只看到「同步成功、0 变更」。
+        if not targets and (allow_create or allow_refresh):
+            try:
+                everything = await LdapSyncService._load_directory(cfg, None)
+            except LdapError:
+                everything = []
+            if everything:
+                usable = sum(1 for u in everything if map_user_fields(cfg, u)["user_name"])
+                if usable == 0:
+                    result["warnings"].append(
+                        {
+                            "code": "no_mappable_user_name",
+                            "message": (
+                                f"目录里有 {len(everything)} 个对象，但字段映射的 user_name "
+                                f"（当前指向 {cfg.search_attr()}）没有取到任何登录名。"
+                                f"请检查该属性在本目录是否存在（OpenLDAP 通常是 uid，AD 是 sAMAccountName）"
+                            ),
+                        }
+                    )
+                elif create_names or refresh_names:
+                    result["warnings"].append(
+                        {
+                            "code": "names_not_in_directory",
+                            "message": (
+                                f"勾选的人不在当前检索范围里：目录有 {len(everything)} 个对象、"
+                                f"{usable} 个能映射出登录名。请检查用户过滤器与根 DN"
+                            ),
+                        }
+                    )
 
         async with AsyncSessionLocal() as session:
             for ldap_user in targets:

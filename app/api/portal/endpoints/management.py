@@ -284,9 +284,14 @@ async def list_ldap_users(
             detail=f"读取目录失败（{exc.reason}）：{exc.detail or exc}",
         )
     mapped: List[Dict[str, Any]] = []
+    unmappable = 0
     for user in users:
         fields = map_user_fields(cfg, user)
         if not fields["user_name"]:
+            # 不静默丢弃：目录里明明有这个人，只是字段映射没取到登录名。
+            # 直接 `continue` 会让预览显示「目录共 0 人」，而试算人数那边是 16 ——
+            # 两个数对不上，管理员根本不知道是映射配错了。
+            unmappable += 1
             continue
         mapped.append({**fields, "dn": user.dn, "disabled_in_dir": user.is_disabled()})
 
@@ -311,6 +316,11 @@ async def list_ldap_users(
             "items": mapped,
             "total": len(mapped),
             "unsynced": sum(1 for item in mapped if not item["is_synced"]),
+            # 检索到但映射不出登录名的对象数：非 0 说明字段映射的 user_name
+            # 指向了本目录不存在的属性，需要人去看一眼
+            "unmappable": unmappable,
+            "scanned": len(users),
+            "search_attr": cfg.search_attr(),
         },
     }
 

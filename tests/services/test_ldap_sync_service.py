@@ -265,3 +265,26 @@ async def test_refresh_side_only_never_creates(patch_env):
         ).scalar()
     assert count == 0
     await _cleanup()
+
+
+@pytest.mark.asyncio
+async def test_empty_targets_reports_unmappable_user_name(patch_env):
+    """目录里有人、但一个都没映射出登录名 → 必须显式说明原因。
+
+    曾经的现象：界面上字段映射选了 uid（还没保存），库里还是 sAMAccountName，
+    同步跑的是旧配置 → 所有 user_name 都是空 → targets 为空 →
+    返回「created=0, updated=0, skipped=[], failed=[]」，看起来像「同步成功、没人需要同步」。
+    """
+    await _cleanup()
+    # 目录条目只有 uid（OpenLDAP 常见），而默认映射找的是 sAMAccountName
+    openldap_user = LdapUser(
+        dn=f"uid={PREFIX}nomap,ou=users,dc=x,dc=cn",
+        attributes={"uid": [f"{PREFIX}nomap"], "displayName": ["NO MAP"], "mail": ["n@x.cn"]},
+    )
+    patch_env([openldap_user])
+
+    result = await LdapSyncService.sync(create_names=[f"{PREFIX}nomap"], refresh_names=[])
+
+    codes = [w["code"] for w in result.get("warnings", [])]
+    assert "no_mappable_user_name" in codes, result
+    await _cleanup()

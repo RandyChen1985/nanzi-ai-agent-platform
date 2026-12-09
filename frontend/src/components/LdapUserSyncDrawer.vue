@@ -394,6 +394,15 @@
             更新 <strong>{{ lastResult.updated || 0 }}</strong> ·
             跳过 <strong>{{ (lastResult.skipped || []).length }}</strong> ·
             失败 <strong>{{ (lastResult.failed || []).length }}</strong>
+            <ul v-if="(lastResult.warnings || []).length" class="mt-1.5 space-y-1">
+              <li
+                v-for="w in lastResult.warnings"
+                :key="w.code"
+                class="rounded border-l-[3px] border-amber-400 bg-amber-50 px-2 py-1.5 text-[11px] leading-relaxed text-amber-800"
+              >
+                {{ w.message }}
+              </li>
+            </ul>
             <p v-if="lastResult.truncated" class="mt-1 font-semibold text-rose-700">
               ⚠ 目录返回达 5000 条上限，超出部分本次未处理 —— 请按名单分批同步。
             </p>
@@ -760,6 +769,16 @@ async function applyRetag() {
  */
 async function runSync(names: string[]) {
   if (names.length === 0) return;
+  // 改了配置没保存就点同步，跑的是库里的旧配置 —— 典型现象：
+  // 界面上字段映射已经选了 uid，库里还是 sAMAccountName，同步静默空转。
+  // 这里先存一次（用户意图显然是用「看到的」配置），存失败就不继续。
+  if (configDirty()) {
+    try {
+      await saveConfig();
+    } catch {
+      return;
+    }
+  }
   busy.value.submit = true;
   try {
     const res = await axios.post("/api/portal/management/ldap-sync", {

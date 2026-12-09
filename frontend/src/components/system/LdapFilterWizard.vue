@@ -66,8 +66,11 @@
               <option v-for="attr in attrOptions" :key="attr" :value="attr">{{ attr }}</option>
             </select>
             <p class="mt-1 text-[11px] leading-relaxed text-gray-400">
-              登录框输入的值会按这个属性检索。选错了会让所有人都登不进来 ——
-              AD 通常是 <code class="font-mono">sAMAccountName</code>，OpenLDAP 通常是 <code class="font-mono">uid</code>。
+              登录框输入的值会按这个属性检索。<strong class="text-gray-600">应用时会同步写入字段映射的
+              <code class="font-mono">user_name</code></strong> —— 两处必须指向同一个属性，否则
+              「按 uid 找得到人、按 sAMAccountName 取不出登录名」，列表会是空的。<br />
+              AD 通常是 <code class="font-mono">sAMAccountName</code>，OpenLDAP 通常是
+              <code class="font-mono">uid</code>（本目录探测到的属性里能直接选）。
             </p>
           </section>
 
@@ -230,7 +233,10 @@ const props = defineProps<{
   /** 字段映射里的 user_name 属性，作为「登录名比对属性」的默认值 */
   mappedLoginAttr?: string
 }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'apply', filter: string): void }>()
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'apply', filter: string, loginAttr: string): void
+}>()
 
 const OPS = [
   { key: 'eq', label: '等于' },
@@ -406,7 +412,10 @@ async function tryCount() {
 }
 
 function apply() {
-  emit('apply', generated.value)
+  // 连同「登录名比对属性」一起带出去：过滤器里的 {login} 条件与字段映射的
+  // user_name 必须指向同一个目录属性，否则会出现「过滤器用 uid 找得到人、
+  // 映射用 sAMAccountName 取不出登录名」这种一头通一头不通的状态。
+  emit('apply', generated.value, loginAttr.value)
 }
 
 /**

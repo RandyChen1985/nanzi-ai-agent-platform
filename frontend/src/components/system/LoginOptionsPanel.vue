@@ -101,8 +101,16 @@
               >
                 {{ scopeCounting ? '统计中…' : '试算可登录人数' }}
               </button>
-              <span v-if="scopeCount" class="text-[11.5px] font-semibold" :class="scopeCount.truncated ? 'text-amber-600' : 'text-emerald-600'">
-                当前范围 {{ scopeCount.count }} 人可登录{{ scopeCount.truncated ? '（已达上限）' : '' }}
+              <span
+                v-if="scopeCount"
+                class="text-[11.5px] font-semibold"
+                :class="scopeCount.mappable === scopeCount.count && !scopeCount.truncated ? 'text-emerald-600' : 'text-amber-600'"
+              >
+                当前范围 {{ scopeCount.count }} 个对象，其中 {{ scopeCount.mappable }} 个能登录
+                <template v-if="scopeCount.mappable < scopeCount.count">
+                  （{{ scopeCount.count - scopeCount.mappable }} 个映射不出登录名：字段映射的
+                  user_name 指向 {{ scopeCount.search_attr }}，本目录没这个属性）
+                </template>
               </span>
               <span v-else-if="scopeCountError" class="text-[11.5px] text-rose-600">{{ scopeCountError }}</span>
               <span class="text-[11px] text-gray-400">
@@ -275,7 +283,12 @@ const filterHelpOpen = ref(false)
 const filterWizardOpen = ref(false)
 /** 「当前范围 N 人可登录」：按库里已保存的过滤器统计 */
 const scopeCounting = ref(false)
-const scopeCount = ref<{ count: number; truncated?: boolean } | null>(null)
+const scopeCount = ref<{
+  count: number
+  mappable: number
+  truncated?: boolean
+  search_attr?: string
+} | null>(null)
 const scopeCountError = ref('')
 
 /** 字段映射里的 user_name 属性，作为向导「登录名比对属性」的默认值。 */
@@ -304,10 +317,32 @@ async function refreshScopeCount() {
   }
 }
 
-/** 向导生成的过滤器写回输入框（仍是同一个配置键，只存最终字符串）。 */
-const onWizardApply = (filter: string) => {
+/**
+ * 向导生成的结果写回两个键：
+ *   - ldap_user_filter —— 生成的过滤器
+ *   - ldap_attr_map    —— 同步把 user_name 指向同一个目录属性
+ *
+ * 后者是必须的：过滤器的 `{login}` 条件与字段映射的 user_name 若指向不同属性，
+ * 会出现「登录检索得到、但映射取不出登录名」的割裂状态（预览 0 人、同步空转）。
+ */
+const onWizardApply = (filter: string, loginAttr: string) => {
   const target = item('ldap_user_filter')
   if (target) target.value = filter
+
+  const mapItem = item('ldap_attr_map')
+  if (mapItem && loginAttr) {
+    let map: Record<string, any> = {}
+    try {
+      map = JSON.parse(mapItem.value || '{}')
+      if (!map || typeof map !== 'object' || Array.isArray(map)) map = {}
+    } catch {
+      map = {}
+    }
+    if (map.user_name !== loginAttr) {
+      map.user_name = loginAttr
+      mapItem.value = JSON.stringify(map)
+    }
+  }
   filterWizardOpen.value = false
 }
 
