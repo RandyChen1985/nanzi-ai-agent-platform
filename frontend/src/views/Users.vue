@@ -12,265 +12,142 @@
       </div>
     </Teleport>
 
-    <!-- Header：与角色管理一致：标题在左，搜索 / 筛选 / 操作在右同一行（lg 以上）。
-         窄屏也要同一行——搜索 `flex-1` 可收缩、按钮 `shrink-0` 不换行；移动端（< sm）通过 order 规整为两行：
-         行 1 搜索 + 创建主按钮，行 2 筛选 + 审核 + 更多 + 刷新 -->
+    <!-- Header：方案 A 页面级顶栏——固定只承载跨视图动作（资源审批 / 更多 / 创建用户），
+         不再混入列表级搜索与筛选，切任何 Tab 顶栏都不再跳动，并彻底消除微信绑定/登录日志双搜索框。 -->
     <div class="flex flex-col gap-3 sm:gap-4 lg:flex-row lg:items-center lg:justify-between">
       <div class="hidden sm:block min-w-0">
         <h1 class="text-xl font-bold text-gray-900 sm:text-2xl">用户管理</h1>
         <p class="mt-1 text-sm text-gray-500">管理账号、身份角色与 API 访问凭证</p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
-        <div
-          class="relative min-w-[7rem] flex-1 sm:w-56 sm:flex-none lg:w-64 order-1"
-          :class="canEditUser && activeView === 'list' ? 'max-sm:min-w-[calc(100%-6.25rem)]' : ''"
-        >
-          <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-            <svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
-          </span>
-          <input
-            v-model="searchQuery"
-            type="search"
-            placeholder="搜索用户名、姓名或邮箱..."
-            class="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
-            @input="debouncedSearch"
-          />
-        </div>
-
-        <!-- 筛选：身份 / 状态 / 部门合并进一个面板，组间用分隔线区分；移动端仅保留图标并走底部抽屉防左溢出 -->
-        <div
-          v-if="activeView === 'list'"
-          class="relative shrink-0 order-3 sm:order-none"
-          @click.stop
-          @keydown.esc="showFilterPanel = false"
-        >
-          <button
-            type="button"
-            class="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border bg-white px-2.5 sm:px-3 text-xs sm:text-sm font-medium shadow-sm transition-colors"
-            :class="activeFilterCount ? 'border-primary/40 text-gray-800' : 'border-gray-300 text-gray-700 hover:bg-gray-50'"
-            :aria-expanded="showFilterPanel"
-            aria-haspopup="true"
-            title="筛选"
-            aria-label="筛选"
-            @click="toggleFilterPanel"
-          >
-            <FunnelIcon class="h-4 w-4 shrink-0" :class="activeFilterCount ? 'text-primary' : 'text-gray-400'" />
-            <span class="hidden sm:inline">筛选</span>
-            <span
-              v-if="activeFilterCount"
-              class="inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-primary/10 px-1 text-[10px] font-bold text-primary"
-            >{{ activeFilterCount }}</span>
-            <ChevronDownIcon
-              class="hidden sm:block h-4 w-4 text-gray-400 transition-transform"
-              :class="{ 'rotate-180': showFilterPanel }"
-            />
-          </button>
-
-          <div
-            v-if="showFilterPanel"
-            class="hidden md:block absolute right-0 z-30 mt-1.5 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-gray-200 bg-white p-3 shadow-lg"
-            role="group"
-            aria-label="筛选条件"
-          >
-            <div>
-              <p class="mb-1.5 text-xs font-semibold text-gray-500">身份</p>
-              <div class="flex flex-wrap gap-1.5">
-                <button
-                  v-for="opt in roleFilterOptions"
-                  :key="`role-${opt.value}`"
-                  type="button"
-                  class="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
-                  :class="roleFilter === opt.value
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50'"
-                  :aria-pressed="roleFilter === opt.value"
-                  @click="setRoleFilter(opt.value)"
-                >{{ opt.label }}</button>
-              </div>
-            </div>
-
-            <div class="my-3 border-t border-gray-100"></div>
-
-            <div>
-              <p class="mb-1.5 text-xs font-semibold text-gray-500">状态</p>
-              <div class="flex flex-wrap gap-1.5">
-                <button
-                  v-for="opt in statusFilterOptions"
-                  :key="`status-${opt.value}`"
-                  type="button"
-                  class="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
-                  :class="statusFilter === opt.value
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50'"
-                  :aria-pressed="statusFilter === opt.value"
-                  @click="setStatusFilter(opt.value)"
-                >{{ opt.label }}</button>
-              </div>
-            </div>
-
-            <template v-if="deptOptions.length">
-              <div class="my-3 border-t border-gray-100"></div>
-              <div>
-                <p class="mb-1.5 text-xs font-semibold text-gray-500">部门</p>
-                <select
-                  v-model="deptFilter"
-                  class="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
-                  @change="applyFilters"
-                >
-                  <option value="">全部部门</option>
-                  <option v-for="dept in deptOptions" :key="dept.id" :value="String(dept.id)">
-                    {{ "\u3000".repeat(dept.depth) }}{{ dept.name }}
-                  </option>
-                </select>
-                <label
-                  v-if="deptFilter"
-                  class="mt-2 inline-flex items-center gap-1.5 text-xs text-gray-600"
-                  title="勾选后把子部门的成员也列出来"
-                >
-                  <input
-                    v-model="includeSub"
-                    type="checkbox"
-                    class="h-3.5 w-3.5 rounded border-gray-300"
-                    @change="applyFilters"
-                  />
-                  含子部门
-                </label>
-              </div>
-            </template>
-
-            <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-2.5">
-              <span class="text-[11px] text-gray-400">
-                {{ activeFilterCount ? `已选 ${activeFilterCount} 项` : '未设置筛选' }}
-              </span>
-              <button
-                type="button"
-                class="text-xs font-medium text-primary transition-colors hover:text-primary-dark disabled:cursor-not-allowed disabled:text-gray-300"
-                :disabled="!hasActiveFilters"
-                @click="resetFilters"
-              >清除全部</button>
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-50 hover:text-primary order-6 sm:order-none"
-          title="刷新列表"
-          @click="fetchUsers"
-        >
-            <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" />
-          </button>
-
-          <div v-if="showMoreMenuPanel" class="relative shrink-0 order-5 sm:order-none" @click.stop>
-            <button
-              type="button"
-              class="inline-flex h-9 items-center gap-1 sm:gap-1.5 whitespace-nowrap rounded-lg border border-gray-300 bg-white px-2.5 sm:px-3 text-xs sm:text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50"
-              @click="showMoreMenu = !showMoreMenu; showFilterPanel = false; openRowMenuId = null; openRowMenuUser = null"
-            >
-              更多
-              <ChevronDownIcon class="h-4 w-4 text-gray-400" :class="{ 'rotate-180': showMoreMenu }" />
-            </button>
-            <div
-              v-if="showMoreMenu"
-              class="hidden md:block absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-gray-200 bg-white py-1 shadow-lg"
-            >
-              <button
-                v-if="showSsoSync && canEditUser"
-                type="button"
-                class="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
-                @click="showMoreMenu = false; openSsoModal()"
-              >
-                <UserGroupIcon class="h-4 w-4 text-primary" />
-                同步 SSO 用户
-              </button>
-              <button
-                v-if="canEditUser"
-                type="button"
-                class="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
-                @click="showMoreMenu = false; showThirdPartyDrawer = true"
-              >
-                <ArrowPathIcon class="h-4 w-4 text-primary" />
-                同步第三方用户
-              </button>
-              <button
-                v-if="canEditUser"
-                type="button"
-                class="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
-                @click="showMoreMenu = false; showImportDialog = true"
-              >
-                <ArrowUpTrayIcon class="h-4 w-4 text-emerald-500" />
-                批量导入用户
-              </button>
-              <button
-                v-if="canEditUser"
-                type="button"
-                class="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
-                @click="showMoreMenu = false; showSystemQuotaModal = true"
-              >
-                <ChartBarIcon class="h-4 w-4 text-amber-500" />
-                系统默认额度
-              </button>
-            </div>
-          </div>
-
-        <!-- 审核入口：图标常驻，待办数走角标。后续会并入统一审核中心（访问申请 / 注册审核等），
-             所以这里先只表达「有待处理」，不写死成「访问审批」四个字。
+      <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
+        <!-- 审核入口：语义胶囊按钮，明确表达「资源审批」及待办数，与下方「注册待审核」页签区分。
              整枚按钮只给管理员：后端 pending / reviews / approve 全是 require_admin，
              没权限的人点进来只会吃一个 Admin access required，入口本身就是误导。 -->
         <button
           v-if="isAdmin"
           type="button"
-          class="relative inline-flex h-9 w-9 max-sm:w-auto max-sm:px-2.5 max-sm:gap-1.5 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-50 hover:text-primary order-4 sm:order-none"
-          :class="activeView === 'list' ? 'max-sm:flex-1' : ''"
-          :title="pendingReviewCount ? `审核：${pendingReviewCount} 条待处理的资源访问申请` : '审核：资源访问申请'"
-          aria-label="审核"
+          class="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 text-xs sm:text-sm font-medium shadow-sm transition-colors"
+          :class="
+            pendingReviewCount
+              ? 'border-red-200 bg-red-50/70 text-red-700 hover:bg-red-50 hover:border-red-300'
+              : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 hover:text-primary'
+          "
+          :title="pendingReviewCount ? `资源审批：${pendingReviewCount} 条待处理的资源访问申请` : '资源审批：知识库与数据集访问申请'"
+          aria-label="资源审批"
           @click="openAccessReviews"
         >
-          <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+          <svg
+            class="h-4 w-4 shrink-0"
+            :class="pendingReviewCount ? 'text-red-500' : 'text-gray-400'"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v6c0 4.2-2.9 8.1-7 9-4.1-.9-7-4.8-7-9V6l7-3z" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.5l2 2 4-4" />
           </svg>
-          <span class="sm:hidden text-xs font-medium text-gray-700">审核</span>
+          <span>资源审批</span>
           <span
             v-if="pendingReviewCount"
-            class="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white ring-2 ring-white"
+            class="inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold leading-none text-white"
           >{{ pendingReviewCount }}</span>
         </button>
 
-        <!-- 创建用户：主操作放最后，与角色管理一致；移动端通过 order-2 置顶至第 1 行右侧 -->
+        <div v-if="showMoreMenuPanel" class="relative shrink-0" @click.stop>
+          <button
+            type="button"
+            class="inline-flex h-9 items-center gap-1 sm:gap-1.5 whitespace-nowrap rounded-lg border border-gray-300 bg-white px-2.5 sm:px-3 text-xs sm:text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50"
+            :aria-expanded="showMoreMenu"
+            aria-haspopup="true"
+            @click="showMoreMenu = !showMoreMenu; showFilterPanel = false; openRowMenuId = null; openRowMenuUser = null"
+          >
+            更多
+            <ChevronDownIcon class="h-4 w-4 text-gray-400 transition-transform" :class="{ 'rotate-180': showMoreMenu }" />
+          </button>
+          <div
+            v-if="showMoreMenu"
+            class="hidden md:block absolute right-0 z-30 mt-1.5 w-56 rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg"
+          >
+            <p class="px-3 pb-1 pt-1 text-[11px] font-semibold tracking-wide text-gray-400">同步与导入</p>
+            <button
+              v-if="showSsoSync && canEditUser"
+              type="button"
+              class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50"
+              @click="showMoreMenu = false; openSsoModal()"
+            >
+              <UserGroupIcon class="h-4 w-4 shrink-0 text-primary" />
+              同步 SSO 用户
+            </button>
+            <button
+              v-if="canEditUser"
+              type="button"
+              class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50"
+              @click="showMoreMenu = false; showThirdPartyDrawer = true"
+            >
+              <ArrowPathIcon class="h-4 w-4 shrink-0 text-primary" />
+              同步第三方用户
+            </button>
+            <button
+              v-if="canEditUser && ldapSyncAvailable"
+              type="button"
+              class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50"
+              @click="showMoreMenu = false; showLdapDrawer = true"
+            >
+              <ArrowPathIcon class="h-4 w-4 shrink-0 text-violet-600" />
+              同步 LDAP 用户
+            </button>
+            <button
+              v-if="canEditUser"
+              type="button"
+              class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50"
+              @click="showMoreMenu = false; showImportDialog = true"
+            >
+              <ArrowUpTrayIcon class="h-4 w-4 shrink-0 text-emerald-500" />
+              批量导入用户
+            </button>
+            <div class="my-1.5 border-t border-gray-100"></div>
+            <p class="px-3 pb-1 pt-0.5 text-[11px] font-semibold tracking-wide text-gray-400">全局策略</p>
+            <button
+              v-if="canEditUser"
+              type="button"
+              class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50"
+              @click="showMoreMenu = false; showSystemQuotaModal = true"
+            >
+              <ChartBarIcon class="h-4 w-4 shrink-0 text-amber-500" />
+              系统默认额度
+            </button>
+          </div>
+        </div>
+
+        <!-- 创建用户：主操作稳居最右侧视觉终点，所有视图下皆可一键创建 -->
         <button
-          v-if="canEditUser && activeView === 'list'"
+          v-if="canEditUser"
           type="button"
-          class="inline-flex shrink-0 items-center justify-center gap-1.5 sm:gap-2 rounded-lg bg-primary px-3.5 sm:px-4 py-2 text-sm font-medium text-white shadow-sm transition-all hover:bg-primary-dark order-2 sm:order-none"
+          class="ml-auto sm:ml-0 inline-flex h-9 shrink-0 items-center justify-center gap-1.5 sm:gap-2 rounded-lg bg-primary px-3.5 sm:px-4 text-xs sm:text-sm font-medium text-white shadow-sm transition-all hover:bg-primary-dark"
           @click="openCreateDialog"
         >
           <PlusIcon class="h-4 w-4" />
-          <span class="hidden sm:inline">创建用户</span>
-          <span class="sm:hidden">创建</span>
+          <span>创建用户</span>
         </button>
       </div>
     </div>
 
-    <!-- 视图切换：用户列表 / 待审核申请 -->
-    <div class="flex items-center gap-1 border-b border-gray-200">
+    <!-- 视图切换：用户列表 / 注册待审核 / 微信绑定 / 登录日志 -->
+    <div class="flex items-center gap-1 border-b border-gray-200 overflow-x-auto">
       <button
-        v-for="tab in [
-          { id: 'list', label: '用户列表' },
-          { id: 'review', label: '待审核' },
-          { id: 'wechat', label: '微信绑定' },
-        ]"
+        v-for="tab in userViewTabs"
         :key="tab.id"
         type="button"
-        class="-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-semibold transition-colors"
+        class="-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-semibold transition-colors"
         :class="
           activeView === tab.id
             ? 'border-primary text-primary'
             : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'
         "
-        @click="switchView(tab.id as 'list' | 'review' | 'wechat')"
+        @click="switchView(tab.id as 'list' | 'review' | 'wechat' | 'logs')"
       >
         {{ tab.label }}
         <span
@@ -281,67 +158,59 @@
       </button>
     </div>
 
-    <!-- 批量启用 / 禁用操作条 -->
-    <div
-      v-if="canEditUser && selectedUserIds.length > 0"
-      class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 sm:px-4"
-    >
-      <span class="text-sm font-medium text-primary-dark">
-        已选 <span class="font-bold">{{ selectedUserIds.length }}</span> 个用户
-      </span>
-      <div class="flex flex-wrap items-center gap-1.5 sm:ml-auto sm:gap-2 w-full sm:w-auto">
-        <button
-          type="button"
-          class="rounded-lg border border-emerald-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-emerald-700 shadow-sm transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="batchSubmitting"
-          @click="openBatchStatusDialog(1)"
-        >
-          批量启用
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-red-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-red-600 shadow-sm transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="batchSubmitting"
-          @click="openBatchStatusDialog(0)"
-        >
-          批量禁用
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-primary/25 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-primary-dark shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="batchSubmitting || batchSettingPassword"
-          @click="openBatchPasswordDialog"
-        >
-          批量修改密码
-        </button>
-        <button
-          type="button"
-          class="rounded-lg border border-amber-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-amber-700 shadow-sm transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!mailServiceAvailable || batchSubmitting || batchSettingPassword || batchResetting"
-          :title="
-            mailServiceAvailable
-              ? '为选中用户生成随机密码并发送到其邮箱'
-              : mailServiceReason || '平台邮件服务未启用'
-          "
-          @click="openBatchResetDialog"
-        >
-          批量重置密码
-        </button>
-        <button
-          type="button"
-          class="rounded-lg px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm text-gray-500 transition-colors hover:bg-white hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="batchSubmitting"
-          @click="clearSelection"
-        >
-          取消选择
-        </button>
-      </div>
+    <!-- ===================== 登录日志视图 =====================
+         与「同步第三方用户」同一批数据源无关：这里读的是 ai_agent_login_logs，
+         记录所有登录方式的成败，失败原因已翻译成中文。 -->
+    <div v-if="activeView === 'logs'" class="rounded-xl border border-gray-200 bg-white p-4">
+      <LoginLogPanel />
     </div>
 
     <!-- ===================== 待审核视图 =====================
          独立轻量卡片列表：待审核账号唯一可做的动作是「通过 / 禁用」，
          主表格的批量勾选、API Key、角色编辑、2FA 徽标对它全是噪音。 -->
     <div v-if="activeView === 'review'" class="space-y-3">
+      <!-- 待审核专属轻量工具栏：搜索 + 刷新 -->
+      <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+        <div class="relative min-w-[7rem] flex-1 sm:w-64 sm:flex-none lg:w-72">
+          <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+            <svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </span>
+          <input
+            v-model="searchQuery"
+            type="search"
+            placeholder="搜索待审核用户名、姓名或邮箱..."
+            class="h-9 w-full rounded-lg border border-gray-300 bg-white pl-9 pr-8 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+            @input="debouncedSearch"
+          />
+          <button
+            v-if="searchQuery"
+            type="button"
+            class="absolute inset-y-0 right-0 flex items-center pr-2.5 text-gray-400 hover:text-gray-600"
+            title="清空搜索"
+            aria-label="清空搜索"
+            @click="clearSearchQuery"
+          >
+            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="hidden sm:inline text-xs text-gray-500">共 <strong class="font-semibold text-gray-700">{{ total }}</strong> 条申请</span>
+          <button
+            type="button"
+            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary"
+            title="刷新待审核列表"
+            aria-label="刷新待审核列表"
+            @click="fetchUsers"
+          >
+            <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" />
+          </button>
+        </div>
+      </div>
       <div v-if="loading" class="flex flex-col items-center justify-center py-16">
         <div class="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
         <p class="text-sm text-gray-500 mt-4 font-medium">加载待审核申请...</p>
@@ -450,22 +319,44 @@
 
     <!-- 微信绑定视图：一行 = 一条绑定记录（同一账号将来可能挂多个微信身份） -->
     <template v-if="activeView === 'wechat'">
-      <div class="flex items-center gap-2">
-        <input
-          v-model="bindingSearch"
-          type="search"
-          placeholder="搜索用户名 / 姓名"
-          class="flex-1 min-w-0 sm:w-64 sm:flex-none rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-primary focus:ring-2 focus:ring-primary/30"
-          @keyup.enter="bindingPage = 1; fetchBindings()"
-        />
-        <button
-          type="button"
-          class="shrink-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
-          @click="bindingPage = 1; fetchBindings()"
-        >查询</button>
-      </div>
-
-      <div v-if="!isMobile" class="bg-white border border-gray-200 shadow-sm rounded-lg">
+      <div v-if="!isMobile" class="bg-white border border-gray-200 shadow-sm rounded-xl">
+        <!-- 微信绑定桌面内嵌工具栏 -->
+        <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-gray-100 px-4 py-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="relative w-64">
+              <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                <svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+              </span>
+              <input
+                v-model="bindingSearch"
+                type="search"
+                placeholder="搜索用户名 / 姓名"
+                class="h-8 w-full rounded-lg border border-gray-300 bg-white pl-9 pr-3 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                @keyup.enter="bindingPage = 1; fetchBindings()"
+              />
+            </div>
+            <button
+              type="button"
+              class="inline-flex h-8 shrink-0 items-center rounded-lg border border-gray-300 bg-white px-3 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50"
+              @click="bindingPage = 1; fetchBindings()"
+            >查询</button>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-xs text-gray-500">共 <strong class="font-semibold text-gray-700">{{ bindingTotal }}</strong> 条绑定</span>
+            <span class="h-4 w-px bg-gray-200"></span>
+            <button
+              type="button"
+              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary"
+              title="刷新微信绑定列表"
+              aria-label="刷新微信绑定列表"
+              @click="fetchBindings"
+            >
+              <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': bindingLoading }" />
+            </button>
+          </div>
+        </div>
         <div class="overflow-x-auto">
           <table class="min-w-full divide-y divide-gray-200">
             <thead class="bg-gray-50">
@@ -532,6 +423,20 @@
 
       <!-- 微信绑定移动端卡片视图 -->
       <div v-else class="space-y-3">
+        <div class="flex items-center gap-2">
+          <input
+            v-model="bindingSearch"
+            type="search"
+            placeholder="搜索用户名 / 姓名"
+            class="flex-1 min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-primary focus:ring-2 focus:ring-primary/30"
+            @keyup.enter="bindingPage = 1; fetchBindings()"
+          />
+          <button
+            type="button"
+            class="shrink-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            @click="bindingPage = 1; fetchBindings()"
+          >查询</button>
+        </div>
         <div
           v-if="!bindingLoading && bindings.length === 0"
           class="bg-white border border-gray-200 rounded-xl px-5 py-10 text-center text-sm text-gray-500"
@@ -593,50 +498,308 @@
 
     <!-- ===================== 用户列表视图 ===================== -->
     <template v-if="activeView === 'list'">
-    <!-- Loading -->
-    <div v-if="loading" class="flex flex-col items-center justify-center py-16">
-      <div class="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
-      <p class="text-sm text-gray-500 mt-4 font-medium">加载用户列表...</p>
-    </div>
+    <!-- 列表外框（桌面端一体式卡片：工具栏 + 表格/Loading/空态 + 分页；移动端保持独立工具栏 + 卡片列表） -->
+    <div :class="!isMobile ? 'bg-white border border-gray-200 shadow-sm rounded-xl' : 'space-y-3'">
+      <!-- 列表内嵌工具栏：未勾选时展示「搜索 + 筛选 + 已选条件 Chip + 统计/刷新」，勾选行时原地变身批量操作条 -->
+      <div
+        v-if="canEditUser && selectedUserIds.length > 0"
+        class="flex flex-wrap items-center gap-x-3 gap-y-2 border-primary/20 bg-primary/5 px-3.5 py-2.5 sm:px-4"
+        :class="!isMobile ? 'rounded-t-xl border-b min-h-[3.5rem]' : 'rounded-xl border'"
+      >
+        <span class="text-sm font-medium text-primary-dark">
+          已选 <span class="font-bold">{{ selectedUserIds.length }}</span> 个用户
+        </span>
+        <div class="flex flex-wrap items-center gap-1.5 sm:ml-auto sm:gap-2 w-full sm:w-auto">
+          <button
+            type="button"
+            class="rounded-lg border border-emerald-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-emerald-700 shadow-sm transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="batchSubmitting"
+            @click="openBatchStatusDialog(1)"
+          >
+            批量启用
+          </button>
+          <button
+            type="button"
+            class="rounded-lg border border-red-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-red-600 shadow-sm transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="batchSubmitting"
+            @click="openBatchStatusDialog(0)"
+          >
+            批量禁用
+          </button>
+          <button
+            type="button"
+            class="rounded-lg border border-primary/25 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-primary-dark shadow-sm transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="batchSubmitting || batchSettingPassword"
+            @click="openBatchPasswordDialog"
+          >
+            批量修改密码
+          </button>
+          <button
+            type="button"
+            class="rounded-lg border border-amber-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-amber-700 shadow-sm transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!mailServiceAvailable || batchSubmitting || batchSettingPassword || batchResetting"
+            :title="
+              mailServiceAvailable
+                ? '为选中用户生成随机密码并发送到其邮箱'
+                : mailServiceReason || '平台邮件服务未启用'
+            "
+            @click="openBatchResetDialog"
+          >
+            批量重置密码
+          </button>
+          <button
+            type="button"
+            class="rounded-lg px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm text-gray-500 transition-colors hover:bg-white hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="batchSubmitting"
+            @click="clearSelection"
+          >
+            取消选择
+          </button>
+        </div>
+      </div>
 
-    <!-- Empty -->
-    <div
-      v-else-if="users.length === 0"
-      class="flex flex-col items-center justify-center min-h-[320px] bg-white border border-gray-200 rounded-lg shadow-sm px-6"
-    >
-      <svg class="w-14 h-14 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
-      </svg>
-      <template v-if="isSearchEmpty">
-        <p class="text-sm text-gray-500 mt-4 font-semibold">没有符合当前筛选条件的用户</p>
-        <p class="text-xs text-gray-400 mt-1">可调整关键词或筛选条件后重试</p>
+      <div
+        v-else
+        class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3"
+        :class="!isMobile ? 'border-b border-gray-100 px-4 py-3 min-h-[3.5rem]' : ''"
+      >
+        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
+          <!-- 搜索：窄屏 flex-1 可收缩保底 7rem，与筛选/刷新同排不折行；sm 起固定宽度 -->
+          <div class="relative min-w-[7rem] flex-1 sm:w-56 sm:flex-none lg:w-64">
+            <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+              <svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+            </span>
+            <input
+              v-model="searchQuery"
+              type="search"
+              placeholder="搜索用户名、姓名或邮箱..."
+              class="h-9 sm:h-8 w-full rounded-lg border border-gray-300 bg-white pl-9 pr-8 text-sm shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+              @input="debouncedSearch"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              class="absolute inset-y-0 right-0 flex items-center pr-2.5 text-gray-400 hover:text-gray-600"
+              title="清空搜索"
+              aria-label="清空搜索"
+              @click="clearSearchQuery"
+            >
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- 筛选：身份 / 状态 / 部门合并进一个面板，组间用分隔线区分；桌面位于列表左侧向右展开（left-0），移动端走底部抽屉 -->
+          <div
+            class="relative shrink-0"
+            @click.stop
+            @keydown.esc="showFilterPanel = false"
+          >
+            <button
+              type="button"
+              class="inline-flex h-9 sm:h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border bg-white px-2.5 sm:px-3 text-xs sm:text-[13px] font-medium shadow-sm transition-colors"
+              :class="activeFilterCount ? 'border-primary/40 bg-primary/5 text-primary' : 'border-gray-300 text-gray-700 hover:bg-gray-50'"
+              :aria-expanded="showFilterPanel"
+              aria-haspopup="true"
+              title="筛选"
+              aria-label="筛选"
+              @click="toggleFilterPanel"
+            >
+              <FunnelIcon class="h-4 w-4 shrink-0" :class="activeFilterCount ? 'text-primary' : 'text-gray-400'" />
+              <span class="hidden sm:inline">筛选</span>
+              <span
+                v-if="activeFilterCount"
+                class="inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-white"
+              >{{ activeFilterCount }}</span>
+              <ChevronDownIcon
+                class="hidden sm:block h-3.5 w-3.5 text-gray-400 transition-transform"
+                :class="{ 'rotate-180': showFilterPanel }"
+              />
+            </button>
+
+            <div
+              v-if="showFilterPanel"
+              class="hidden md:block absolute left-0 z-30 mt-1.5 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-gray-200 bg-white p-3 shadow-lg"
+              role="group"
+              aria-label="筛选条件"
+            >
+              <div>
+                <p class="mb-1.5 text-xs font-semibold text-gray-500">身份</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="opt in roleFilterOptions"
+                    :key="`role-${opt.value}`"
+                    type="button"
+                    class="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+                    :class="roleFilter === opt.value
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50'"
+                    :aria-pressed="roleFilter === opt.value"
+                    @click="setRoleFilter(opt.value)"
+                  >{{ opt.label }}</button>
+                </div>
+              </div>
+
+              <div class="my-3 border-t border-gray-100"></div>
+
+              <div>
+                <p class="mb-1.5 text-xs font-semibold text-gray-500">状态</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="opt in statusFilterOptions"
+                    :key="`status-${opt.value}`"
+                    type="button"
+                    class="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+                    :class="statusFilter === opt.value
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50'"
+                    :aria-pressed="statusFilter === opt.value"
+                    @click="setStatusFilter(opt.value)"
+                  >{{ opt.label }}</button>
+                </div>
+              </div>
+
+              <template v-if="deptOptions.length">
+                <div class="my-3 border-t border-gray-100"></div>
+                <div>
+                  <p class="mb-1.5 text-xs font-semibold text-gray-500">部门</p>
+                  <select
+                    v-model="deptFilter"
+                    class="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                    @change="applyFilters"
+                  >
+                    <option value="">全部部门</option>
+                    <option v-for="dept in deptOptions" :key="dept.id" :value="String(dept.id)">
+                      {{ "\u3000".repeat(dept.depth) }}{{ dept.name }}
+                    </option>
+                  </select>
+                  <label
+                    v-if="deptFilter"
+                    class="mt-2 inline-flex items-center gap-1.5 text-xs text-gray-600"
+                    title="勾选后把子部门的成员也列出来"
+                  >
+                    <input
+                      v-model="includeSub"
+                      type="checkbox"
+                      class="h-3.5 w-3.5 rounded border-gray-300"
+                      @change="applyFilters"
+                    />
+                    含子部门
+                  </label>
+                </div>
+              </template>
+
+              <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-2.5">
+                <span class="text-[11px] text-gray-400">
+                  {{ activeFilterCount ? `已选 ${activeFilterCount} 项` : '未设置筛选' }}
+                </span>
+                <button
+                  type="button"
+                  class="text-xs font-medium text-primary transition-colors hover:text-primary-dark disabled:cursor-not-allowed disabled:text-gray-300"
+                  :disabled="!hasActiveFilters"
+                  @click="resetFilters"
+                >清除全部</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 已选筛选条件独立条在工具栏紧下方渲染，避免多条件折行把右侧统计/刷新顶偏 -->
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <span v-if="!isMobile" class="text-xs text-gray-500 tabular-nums">
+            共 <strong class="font-semibold text-gray-700">{{ total }}</strong> 位用户
+          </span>
+          <span v-if="!isMobile" class="h-4 w-px bg-gray-200"></span>
+          <button
+            type="button"
+            class="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary"
+            :class="isMobile ? 'border border-gray-300 bg-white shadow-sm' : ''"
+            title="刷新列表"
+            aria-label="刷新列表"
+            @click="fetchUsers"
+          >
+            <ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" />
+          </button>
+        </div>
+      </div>
+
+      <!-- 已选筛选条件 Chips 条（仅存在生效筛选时出现，平时零高度占位） -->
+      <div
+        v-if="activeFilterChips.length && !(canEditUser && selectedUserIds.length > 0)"
+        class="flex flex-wrap items-center gap-1.5 text-xs"
+        :class="!isMobile ? 'border-b border-gray-100 bg-gray-50/70 px-4 py-2' : 'px-0.5'"
+      >
+        <span class="text-gray-400">已选筛选：</span>
+        <span
+          v-for="chip in activeFilterChips"
+          :key="chip.key"
+          class="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/5 px-2 py-0.5 font-medium text-primary"
+        >
+          <span>{{ chip.label }}</span>
+          <button
+            type="button"
+            class="ml-0.5 rounded text-primary/70 transition-colors hover:text-primary"
+            :title="`移除${chip.label}`"
+            :aria-label="`移除${chip.label}`"
+            @click="clearFilterChip(chip.key)"
+          >×</button>
+        </span>
         <button
           type="button"
+          class="rounded px-1.5 py-0.5 text-gray-500 transition-colors hover:bg-gray-200/70 hover:text-primary"
           @click="resetFilters"
-          class="mt-5 px-4 py-2 text-sm font-medium text-primary border border-primary/20 rounded-lg hover:bg-primary/5 transition-colors"
-        >
-          清除筛选
-        </button>
-      </template>
-      <template v-else>
-        <p class="text-sm text-gray-500 mt-4 font-semibold">暂无用户</p>
-        <p class="text-xs text-gray-400 mt-1">创建账号，或从「更多」同步 SSO / 第三方用户</p>
-        <button
-          v-if="canEditUser"
-          type="button"
-          @click="openCreateDialog"
-          class="mt-5 px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary-dark rounded-lg transition-colors"
-        >
-          创建用户
-        </button>
-      </template>
-    </div>
+        >清空</button>
+      </div>
 
-    <!-- User List -->
-    <div v-else>
-      <!-- Desktop Table：分页放在 overflow 容器外，避免行内更多菜单被裁切 -->
-      <div v-if="!isMobile" class="bg-white border border-gray-200 shadow-sm rounded-lg">
-        <div class="overflow-x-auto rounded-t-lg">
+      <!-- Loading -->
+      <div v-if="loading" class="flex flex-col items-center justify-center py-16">
+        <div class="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
+        <p class="text-sm text-gray-500 mt-4 font-medium">加载用户列表...</p>
+      </div>
+
+      <!-- Empty -->
+      <div
+        v-else-if="users.length === 0"
+        class="flex flex-col items-center justify-center min-h-[300px] px-6"
+        :class="isMobile ? 'bg-white border border-gray-200 rounded-lg shadow-sm' : ''"
+      >
+        <svg class="w-14 h-14 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
+        </svg>
+        <template v-if="isSearchEmpty">
+          <p class="text-sm text-gray-500 mt-4 font-semibold">没有符合当前筛选条件的用户</p>
+          <p class="text-xs text-gray-400 mt-1">可调整关键词或筛选条件后重试</p>
+          <button
+            type="button"
+            @click="resetFilters"
+            class="mt-5 px-4 py-2 text-sm font-medium text-primary border border-primary/20 rounded-lg hover:bg-primary/5 transition-colors"
+          >
+            清除筛选
+          </button>
+        </template>
+        <template v-else>
+          <p class="text-sm text-gray-500 mt-4 font-semibold">暂无用户</p>
+          <p class="text-xs text-gray-400 mt-1">创建账号，或从「更多」同步 SSO / 第三方用户</p>
+          <button
+            v-if="canEditUser"
+            type="button"
+            @click="openCreateDialog"
+            class="mt-5 px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary-dark rounded-lg transition-colors"
+          >
+            创建用户
+          </button>
+        </template>
+      </div>
+
+      <!-- User List -->
+      <div v-else>
+        <!-- Desktop Table：分页放在 overflow 容器外，避免行内更多菜单被裁切 -->
+        <div v-if="!isMobile">
+          <div class="overflow-x-auto">
           <table class="min-w-full divide-y divide-gray-200">
             <thead class="bg-gray-50">
               <tr>
@@ -653,6 +816,7 @@
                   />
                 </th>
                 <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">用户</th>
+                <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">来源</th>
                 <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">身份 / 角色</th>
                 <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">备注</th>
                 <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">状态</th>
@@ -719,6 +883,19 @@
                       <span class="block max-w-[16rem] truncate font-mono">{{ canEditUser ? user.email : maskEmail(user.email) }}</span>
                     </div>
                   </div>
+                </td>
+                <td class="px-5 py-4 whitespace-nowrap text-sm">
+                  <span
+                    class="px-2 py-0.5 text-[11px] font-semibold rounded-md border"
+                    :class="{
+                      'bg-violet-50 text-violet-600 border-violet-200': (user.auth_source || 'local') === 'ldap',
+                      'bg-primary/10 text-primary border-primary/20': user.auth_source === 'sso',
+                      'bg-gray-100 text-gray-500 border-gray-200': !user.auth_source || user.auth_source === 'local',
+                    }"
+                    :title="(user.auth_source || 'local') === 'ldap' ? '账号由目录同步而来；本地密码与目录密码是两条独立通道' : ''"
+                  >
+                    {{ (user.auth_source || 'local') === 'ldap' ? 'LDAP' : user.auth_source === 'sso' ? 'SSO' : '本地' }}
+                  </span>
                 </td>
                 <td class="px-5 py-4 whitespace-nowrap text-sm">
                   <div class="flex flex-col gap-1.5 items-start">
@@ -802,7 +979,7 @@
           </table>
         </div>
 
-        <div class="bg-gray-50 px-4 py-3 border-t border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-3 rounded-b-lg">
+        <div class="bg-gray-50 px-4 py-3 border-t border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-3 rounded-b-xl">
           <div class="text-sm text-gray-700">
             共 {{ total }} 条，第 {{ page }}/{{ totalPages }} 页
           </div>
@@ -998,6 +1175,7 @@
         </div>
       </div>
     </div>
+    </div>
     </template>
 
     <!-- 移动端底部筛选抽屉（Bottom Sheet）：彻底避免移动端 Popover 向左溢出屏幕 -->
@@ -1122,34 +1300,48 @@
               @click="showMoreMenu = false"
             >关闭</button>
           </div>
-          <div class="divide-y divide-gray-100">
-            <button
-              v-if="showSsoSync && canEditUser"
-              type="button"
-              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
-              @click="showMoreMenu = false; openSsoModal()"
-            >
-              <UserGroupIcon class="h-4 w-4 text-primary" />
-              同步 SSO 用户
-            </button>
-            <button
-              v-if="canEditUser"
-              type="button"
-              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
-              @click="showMoreMenu = false; showThirdPartyDrawer = true"
-            >
-              <ArrowPathIcon class="h-4 w-4 text-primary" />
-              同步第三方用户
-            </button>
-            <button
-              v-if="canEditUser"
-              type="button"
-              class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
-              @click="showMoreMenu = false; showImportDialog = true"
-            >
-              <ArrowUpTrayIcon class="h-4 w-4 text-emerald-500" />
-              批量导入用户
-            </button>
+          <div class="py-1">
+            <p class="px-4 pb-1 pt-2 text-[11px] font-semibold tracking-wide text-gray-400">同步与导入</p>
+            <div class="divide-y divide-gray-100">
+              <button
+                v-if="showSsoSync && canEditUser"
+                type="button"
+                class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+                @click="showMoreMenu = false; openSsoModal()"
+              >
+                <UserGroupIcon class="h-4 w-4 text-primary" />
+                同步 SSO 用户
+              </button>
+              <button
+                v-if="canEditUser"
+                type="button"
+                class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+                @click="showMoreMenu = false; showThirdPartyDrawer = true"
+              >
+                <ArrowPathIcon class="h-4 w-4 text-primary" />
+                同步第三方用户
+              </button>
+              <button
+                v-if="canEditUser && ldapSyncAvailable"
+                type="button"
+                class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+                @click="showMoreMenu = false; showLdapDrawer = true"
+              >
+                <ArrowPathIcon class="h-4 w-4 text-violet-600" />
+                同步 LDAP 用户
+              </button>
+              <button
+                v-if="canEditUser"
+                type="button"
+                class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
+                @click="showMoreMenu = false; showImportDialog = true"
+              >
+                <ArrowUpTrayIcon class="h-4 w-4 text-emerald-500" />
+                批量导入用户
+              </button>
+            </div>
+            <div class="my-1 border-t border-gray-100"></div>
+            <p class="px-4 pb-1 pt-1.5 text-[11px] font-semibold tracking-wide text-gray-400">全局策略</p>
             <button
               v-if="canEditUser"
               type="button"
@@ -2318,7 +2510,11 @@
                   <!-- 审批要有依据：这几个数决定「批了对方能用到什么」 -->
                   <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-gray-400">
                     <template v-if="item.resource_type === 'dataset'">
-                      <span>{{ item.doc_count === null || item.doc_count === undefined ? '文档数未知' : `${item.doc_count} 个文档` }}</span>
+                      <span
+                        :title="item.doc_stats_at
+                          ? `文档数来自 ${item.doc_stats_at} 的健康巡检快照；点「刷新」可按需查引擎实时值`
+                          : '点「刷新」可按需从知识库引擎获取实时文档数'"
+                      >{{ item.doc_count === null || item.doc_count === undefined ? '文档数未知' : `${item.doc_count} 个文档` }}</span>
                       <span v-if="item.owner" class="truncate">归属 {{ item.owner }}</span>
                     </template>
                     <template v-else>
@@ -2400,7 +2596,8 @@
               type="button"
               class="text-xs text-primary hover:underline disabled:opacity-50"
               :disabled="accessReviewTab === 'pending' ? accessReviewsLoading : reviewedLoading"
-              @click="accessReviewTab === 'pending' ? fetchAccessReviews() : fetchReviewedRequests()"
+              title="重新读取，并按当前页的库定向查询引擎侧文档数"
+              @click="accessReviewTab === 'pending' ? fetchAccessReviews(false, true) : fetchReviewedRequests(false, true)"
             >刷新</button>
             <button
               v-if="accessReviewTab === 'pending'
@@ -2412,11 +2609,14 @@
               @click="accessReviewTab === 'pending' ? fetchAccessReviews(true) : fetchReviewedRequests(true)"
             >加载更多</button>
             <span class="text-xs text-gray-500">
+              <!-- 加载中不要显示 0：tab 上写着有 6 条待审批，底部却说「共 0 条」会让人以为数据丢了 -->
               <template v-if="accessReviewTab === 'pending'">
-                共 {{ accessReviewTotal }} 条待审批，已显示 {{ accessReviews.length }} 条
+                共 {{ accessReviewsLoading && !accessReviews.length ? '—' : accessReviewTotal }} 条待审批，已显示
+                {{ accessReviews.length }} 条
               </template>
               <template v-else>
-                共 {{ reviewedTotal }} 条审批记录，已显示 {{ reviewedRequests.length }} 条
+                共 {{ reviewedLoading && !reviewedRequests.length ? '—' : reviewedTotal }} 条审批记录，已显示
+                {{ reviewedRequests.length }} 条
               </template>
             </span>
           </div>
@@ -3255,6 +3455,12 @@
     @synced="onThirdPartySynced"
   />
 
+  <LdapUserSyncDrawer
+    :visible="showLdapDrawer"
+    @close="showLdapDrawer = false"
+    @synced="fetchUsers"
+  />
+
   <UserImportDialog
     :visible="showImportDialog"
     @close="showImportDialog = false"
@@ -3266,6 +3472,8 @@
 import { ref, onMounted, computed, onUnmounted, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import axios from "../utils/axios";
+import LoginLogPanel from "../components/LoginLogPanel.vue";
+import LdapUserSyncDrawer from "../components/LdapUserSyncDrawer.vue";
 import { maskEmail } from "../utils/maskEmail";
 import { modelApi } from "../api/model";
 import {
@@ -3347,6 +3555,23 @@ const { branding } = useBranding();
 const { hasPermission, isAdmin } = useUser();
 
 const canEditUser = computed(() => hasPermission("element:user:edit"));
+
+/**
+ * 视图切换器的 tabs。
+ *
+ * 「登录日志」要求 element:user:edit（后端 /login-logs 与 /login-logs/stats
+ * 都按这个权限校验）。只有查看权限的账号点进去只会看到「没有登录记录」，
+ * 与真正的「没有记录」无法区分 —— 干脆不展示。
+ */
+const userViewTabs = computed(() => {
+  const tabs = [
+    { id: "list", label: "用户列表" },
+    { id: "review", label: "注册待审核" },
+    { id: "wechat", label: "微信绑定" },
+  ];
+  if (canEditUser.value) tabs.push({ id: "logs", label: "登录日志" });
+  return tabs;
+});
 const canViewUserKey = computed(() => hasPermission("element:user:view_key"));
 const canResetUserKey = computed(() => hasPermission("element:user:reset_key"));
 const canDeleteUser = computed(() => hasPermission("element:user:delete"));
@@ -3404,7 +3629,9 @@ const totalPages = ref(0);
 // --- 待审核视图 ---
 // 数据源与主列表同一个接口（GET /users?status=2），只是换成卡片渲染并收起无关操作。
 // 不复用主表格：批量勾选、API Key、角色编辑、2FA 徽标对「待审核」全是噪音。
-const activeView = ref<"list" | "review" | "wechat">("list");
+const activeView = ref<"list" | "review" | "wechat" | "logs">("list");
+const showLdapDrawer = ref(false);
+const ldapSyncAvailable = ref(false);
 const pendingCount = ref(0);
 const reviewApproveTarget = ref<any>(null);
 const reviewRejectTarget = ref<any>(null);
@@ -3481,7 +3708,7 @@ const fetchPendingCount = async () => {
   }
 };
 
-const switchView = async (view: "list" | "review" | "wechat") => {
+const switchView = async (view: "list" | "review" | "wechat" | "logs") => {
   if (activeView.value === view) return;
   activeView.value = view;
   closeMenus();
@@ -3491,6 +3718,9 @@ const switchView = async (view: "list" | "review" | "wechat") => {
     // 待审核视图固定按 status=2 拉取；离开时还原，避免污染主列表筛选
     statusFilter.value = "2";
     await Promise.all([fetchUsers(), fetchPendingCount()]);
+  } else if (view === "logs") {
+    // 登录日志面板自己管理数据加载，这里只清掉主列表的筛选态
+    statusFilter.value = "";
   } else if (view === "wechat") {
     // 同样要还原 statusFilter，否则会把 status=2 带到绑定视图
     statusFilter.value = "";
@@ -3612,6 +3842,8 @@ const reviewedPage = ref(1);
 const reviewedSize = 20;
 const accessReviewPage = ref(1);
 const accessReviewSize = 20;
+/** 上一次成功拉待审批的时间戳：角标与弹窗共用同一份数据，30s 内不重复请求 */
+const accessReviewsFetchedAt = ref(0);
 /** 类型筛选：两类申请的审批人相同，但一次只想看其中一类 */
 const resourceTypeFilter = ref<"all" | "dataset" | "metadata">("all");
 const resourceTypeOptions = [
@@ -3620,7 +3852,7 @@ const resourceTypeOptions = [
   { key: "metadata", label: "数据集" },
 ] as const;
 
-const fetchReviewedRequests = async (append = false) => {
+const fetchReviewedRequests = async (append = false, withEngine = false) => {
   if (append && reviewedLoading.value) return;
   reviewedLoading.value = true;
   try {
@@ -3630,6 +3862,7 @@ const fetchReviewedRequests = async (append = false) => {
         page,
         size: reviewedSize,
         ...(resourceTypeFilter.value === "all" ? {} : { resource_type: resourceTypeFilter.value }),
+        ...(withEngine ? { with_engine: true } : {}),
       },
     });
     const data = response.data?.data || {};
@@ -3664,13 +3897,9 @@ watch(resourceTypeFilter, () => {
 });
 
 const fetchPendingReviewCount = async () => {
-  try {
-    // 角标只统计总数，不带类型筛选：待办不该因为当前筛选看不到而被忽略
-    const response = await axios.get("/api/portal/access-requests/pending");
-    pendingReviewCount.value = response.data?.data?.total || 0;
-  } catch {
-    pendingReviewCount.value = 0;
-  }
+  // 角标与审批弹窗读的是同一份待审批数据，没必要为了一个数字再打一次接口：
+  // 进页面时就拉一次列表，角标随之更新，点开弹窗直接秒开。
+  await fetchAccessReviews(false, false, true);
 };
 
 const openAccessReviews = () => {
@@ -3679,10 +3908,19 @@ const openAccessReviews = () => {
   if (!isAdmin.value) return;
   showAccessReviews.value = true;
   accessReviewTab.value = "pending";
-  void fetchAccessReviews();
+  // 进页面时已经为角标拉过一次（同一个接口同一份数据），刚拉过就直接复用：
+  // 否则每次点开弹窗都要再排一次队，接口慢的时候用户会连着看两个转圈。
+  // 正在加载中也别插一脚——那次请求回来会自己把列表填上。
+  if (!accessReviewsLoading.value && Date.now() - accessReviewsFetchedAt.value > 30_000) {
+    void fetchAccessReviews();
+  }
 };
 
-const fetchAccessReviews = async (append = false) => {
+const fetchAccessReviews = async (
+  append = false,
+  withEngine = false,
+  silent = false,
+) => {
   if (append && accessReviewsLoading.value) return;
   accessReviewsLoading.value = true;
   try {
@@ -3692,6 +3930,9 @@ const fetchAccessReviews = async (append = false) => {
         page,
         size: accessReviewSize,
         ...(resourceTypeFilter.value === "all" ? {} : { resource_type: resourceTypeFilter.value }),
+        // 只有用户主动「刷新」时才去问引擎（定向查当前页这几个库）；
+        // 默认走本地，打开弹窗不能因为引擎抖动而一直转圈。
+        ...(withEngine ? { with_engine: true } : {}),
       },
     });
     const data = response.data?.data || {};
@@ -3699,9 +3940,17 @@ const fetchAccessReviews = async (append = false) => {
     accessReviews.value = append ? [...accessReviews.value, ...items] : items;
     accessReviewTotal.value = data.total || 0;
     accessReviewPage.value = page;
-    pendingReviewCount.value = accessReviewTotal.value;
+    accessReviewsFetchedAt.value = Date.now();
+    // 角标只反映「全部」待办：切到「知识库」筛选时 total 变小，不能拿它去改角标
+    if (resourceTypeFilter.value === "all") {
+      pendingReviewCount.value = accessReviewTotal.value;
+    }
   } catch (err: any) {
-    showToast(err?.response?.data?.detail || "读取待审批申请失败", "error");
+    if (!silent) {
+      showToast(err?.response?.data?.detail || "读取待审批申请失败", "error");
+    } else {
+      console.error(err);
+    }
   } finally {
     accessReviewsLoading.value = false;
   }
@@ -3771,6 +4020,35 @@ const activeFilterCount = computed(
     Number(Boolean(statusFilter.value)) +
     Number(Boolean(deptFilter.value))
 );
+const activeFilterChips = computed(() => {
+  const chips: { key: "role" | "status" | "dept"; label: string }[] = [];
+  if (roleFilter.value) {
+    const matched = roleFilterOptions.find((opt) => opt.value === roleFilter.value);
+    chips.push({ key: "role", label: `身份：${matched?.label || roleFilter.value}` });
+  }
+  if (statusFilter.value) {
+    const matched = statusFilterOptions.find((opt) => opt.value === statusFilter.value);
+    chips.push({ key: "status", label: `状态：${matched?.label || statusFilter.value}` });
+  }
+  if (deptFilter.value) {
+    const dept = deptOptions.value.find((d) => String(d.id) === deptFilter.value);
+    const deptLabel = dept?.name || `#${deptFilter.value}`;
+    chips.push({
+      key: "dept",
+      label: includeSub.value ? `部门：${deptLabel}（含子部门）` : `部门：${deptLabel}`,
+    });
+  }
+  return chips;
+});
+const clearFilterChip = (key: "role" | "status" | "dept") => {
+  if (key === "role") roleFilter.value = "";
+  else if (key === "status") statusFilter.value = "";
+  else if (key === "dept") {
+    deptFilter.value = "";
+    includeSub.value = false;
+  }
+  applyFilters();
+};
 const hasActiveFilters = computed(
   () =>
     Boolean(searchQuery.value.trim()) ||
@@ -5770,6 +6048,12 @@ const debouncedSearch = () => {
     fetchUsers();
   }, 500);
 };
+const clearSearchQuery = () => {
+  clearTimeout(searchTimeout);
+  searchQuery.value = "";
+  page.value = 1;
+  fetchUsers();
+};
 const resetFilters = () => {
   searchQuery.value = "";
   roleFilter.value = "";
@@ -5784,6 +6068,10 @@ const fetchPublicConfig = async () => {
   try {
     const res = await axios.get("/api/portal/auth/config/public");
     ssoEnabled.value = res.data?.data?.yovole_sso_enabled === true;
+    // LDAP 未启用时「同步 LDAP 用户」整项隐藏 —— 否则点了只会拿到 403
+    // 用 ldap_login_available（开关开 **且** 四项必填齐全）而不是 ldap_enabled：
+    // 「开了但没配完」是最常见的中间态，此时点同步只会拿到 503。
+    ldapSyncAvailable.value = res.data?.data?.ldap_login_available === true;
   } catch (e) {
     console.error("Failed to fetch public config:", e);
   }

@@ -150,7 +150,7 @@ const isBezelPanel = computed(() => {
 // ---------------------------------------------------------------------------
 // 认证表单核心状态（保持与既有业务契约完全一致）
 // ---------------------------------------------------------------------------
-const activeTab = ref<'sso' | 'password' | 'apikey'>('password')
+const activeTab = ref<'ldap' | 'sso' | 'password' | 'apikey'>('password')
 const ssoEnabled = ref(false)
 const apiKey = ref('')
 const username = ref('')
@@ -307,14 +307,23 @@ const hideLoginApiKey = ref(true)
  * Tab 条既占高度又暗示「可以选」，实际点不动也切不了，纯噪音。
  */
 const LOGIN_TAB_OPTIONS = [
+    { id: 'ldap', name: 'LDAP 登录' },
     { id: 'sso', name: 'SSO 登录' },
     { id: 'password', name: '本地账号' },
     { id: 'apikey', name: 'API Key' },
 ] as const
+
+/**
+ * LDAP 是否可登：必须「开关开 + 四项必填配齐」。
+ * 只在 enabled 时渲染会出现「点了必然失败」的 Tab，比不渲染更糟。
+ */
+const ldapLoginAvailable = ref(false)
+
 const loginTabs = computed(() =>
     LOGIN_TAB_OPTIONS.filter(
         (t) =>
-            (t.id !== 'sso' || (ssoEnabled.value && showSsoFromBranding.value))
+            (t.id !== 'ldap' || ldapLoginAvailable.value)
+            && (t.id !== 'sso' || (ssoEnabled.value && showSsoFromBranding.value))
             && (t.id !== 'apikey' || !hideLoginApiKey.value),
     ),
 )
@@ -596,10 +605,18 @@ const fetchPublicConfig = async () => {
                 const { setPlatformTimezone } = await import('@/utils/platformTimezone')
                 setPlatformTimezone(tz)
             }
+            ldapLoginAvailable.value = response.data.data?.ldap_login_available === true
             if (hideLoginApiKey.value && activeTab.value === 'apikey') {
                 activeTab.value = 'password'
             }
-            if (ssoEnabled.value && !branding.value.hide_login_sso) {
+            // 默认仍停「本地账号」：注册申请与忘记密码入口只在该 Tab 渲染，
+            // 默认跳到 LDAP 会让新人和忘记密码的人在首屏找不到这两个入口。
+            // LDAP 保持并列首位（Tab 顺序不变），只是不做默认选中。
+            // 只有在 LDAP 未启用、且 SSO 可用时才退回 SSO。
+            // 注意不要把「隐藏 API Key 入口」算进来 —— 那是另一个 Tab 的开关，
+            // 与「默认选中哪个」无关；带上它会让「隐藏 API Key + LDAP 未启用 + SSO 启用」
+            // 的站点反而停在空的本地账号表单上。
+            if (!ldapLoginAvailable.value && ssoEnabled.value && !branding.value.hide_login_sso) {
                 activeTab.value = 'sso'
             }
         }
@@ -676,6 +693,11 @@ const handleLogin = async () => {
     } else if (activeTab.value === 'password') {
         if (!username.value || !password.value) { error.value = '请完善账号信息'; return }
         payload = { username: username.value, password: password.value }
+    } else if (activeTab.value === 'ldap') {
+        if (!ldapLoginAvailable.value) { error.value = 'LDAP 登录已关闭，请联系管理员'; return }
+        if (!username.value || !password.value) { error.value = '请完善企业账号信息'; return }
+        payload = { username: username.value, password: password.value }
+        endpoint = '/api/portal/auth/ldap/login'
     } else if (activeTab.value === 'sso') {
         if (!ssoAvailable.value) { error.value = 'SSO 登录已关闭，请联系管理员'; return }
         if (!isSsoTypeEnabled(ssoLoginType.value)) {
@@ -1036,7 +1058,7 @@ const handleLogin = async () => {
               <!-- 常规登录表单 -->
               <form v-if="!isTwoFactorStep && !isRegisterStep" @submit.prevent="handleLogin" class="space-y-4 xl:space-y-5">
                 <div class="space-y-4">
-                  <div v-if="activeTab === 'password' || activeTab === 'sso'" class="space-y-4 animate-fade-slide-up">
+                  <div v-if="activeTab === 'password' || activeTab === 'sso' || activeTab === 'ldap'" class="space-y-4 animate-fade-slide-up">
                     <!-- SSO 凭据方式切换：后台只开了一种就不渲染（一个选项的切换器没意义），
                          当前用的是域账号还是本地密码由下方提示语说明 -->
                     <div v-if="activeTab === 'sso' && enabledSsoTypeOptions.length > 1" class="space-y-1.5">
@@ -1066,13 +1088,13 @@ const handleLogin = async () => {
 
                     <div class="space-y-1.5">
                       <label class="text-xs font-semibold text-slate-700 ml-0.5">
-                        {{ activeTab === 'sso' ? 'SSO 用户名' : '本地账号用户名' }}
+                        {{ activeTab === 'ldap' ? '企业账号' : (activeTab === 'sso' ? 'SSO 用户名' : '本地账号用户名') }}
                       </label>
                       <input
                         v-model="username"
                         type="text"
                         class="login-field-input w-full bg-white/85 border border-slate-900/15 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:bg-white transition-all disabled:bg-gray-100"
-                        :placeholder="activeTab === 'sso' ? '请输入 YES 账号' : '请输入本地账号用户名'"
+                        :placeholder="activeTab === 'ldap' ? '例如 chenxiaolong' : (activeTab === 'sso' ? '请输入 YES 账号' : '请输入本地账号用户名')"
                         :disabled="activeTab === 'sso' && !ssoAvailable"
                       />
                     </div>
@@ -1083,7 +1105,7 @@ const handleLogin = async () => {
                         v-model="password"
                         type="password"
                         class="login-field-input w-full bg-white/85 border border-slate-900/15 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:bg-white transition-all disabled:bg-gray-100"
-                        placeholder="请输入密码"
+                        :placeholder="activeTab === 'ldap' ? '与登录域账号相同的密码' : '请输入密码'"
                         :disabled="activeTab === 'sso' && !ssoAvailable"
                       />
                     </div>
@@ -1092,6 +1114,13 @@ const handleLogin = async () => {
                       <div class="w-1.5 h-1.5 rounded-full bg-sky-500/80"></div>
                       <span class="text-[11px] text-slate-500">
                         {{ ssoLoginType === 'ad' ? '提示：请使用域账号（YES 账号）密码登录' : '提示：请使用门户设置的本地密码登录' }}
+                      </span>
+                    </div>
+
+                    <div v-if="activeTab === 'ldap'" class="flex items-center gap-1.5 ml-0.5 animate-fade-in">
+                      <div class="w-1.5 h-1.5 rounded-full bg-violet-500/80"></div>
+                      <span class="text-[11px] text-slate-500">
+                        用 AD 的账号密码，由企业目录（AD）直接校验，平台不保存域密码
                       </span>
                     </div>
                   </div>
@@ -1118,10 +1147,10 @@ const handleLogin = async () => {
                   type="submit"
                   class="login-submit-btn w-full text-white rounded-xl py-3 text-sm font-semibold transition-all active:scale-[0.985] disabled:opacity-65 disabled:cursor-not-allowed flex justify-center items-center gap-2 cursor-pointer"
                   :class="`submit-${activeThemeMeta.submitVariant}`"
-                  :disabled="loading || (activeTab === 'sso' && !ssoAvailable)"
+                  :disabled="loading || (activeTab === 'sso' && !ssoAvailable) || (activeTab === 'ldap' && !ldapLoginAvailable)"
                 >
                   <span v-if="loading" class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin mr-1"></span>
-                  <span>{{ loading ? '连接中...' : (activeTab === 'sso' ? '统一认证登录' : activeTab === 'apikey' ? '使用密钥进入' : '进入工作台') }}</span>
+                  <span>{{ loading ? '连接中...' : (activeTab === 'sso' ? '统一认证登录' : activeTab === 'ldap' ? '使用企业账号登录' : activeTab === 'apikey' ? '使用密钥进入' : '进入工作台') }}</span>
                   <svg v-if="!loading" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14m-6-6l6 6-6 6" />
                   </svg>
@@ -1131,7 +1160,7 @@ const handleLogin = async () => {
                      两者各自独立受配置控制（user_registration_enabled / password_reset_available），
                      可能只出现其中一个；因此用「居中 + 细分隔符」而不是左右分列。 -->
                 <div
-                  v-if="activeTab === 'password' && (registrationEnabled || passwordResetAvailable)"
+                  v-if="(activeTab === 'password' || activeTab === 'ldap') && (registrationEnabled || passwordResetAvailable)"
                   class="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 pt-1 text-xs"
                 >
                   <span v-if="registrationEnabled" class="flex items-center">

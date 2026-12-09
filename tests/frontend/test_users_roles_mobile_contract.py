@@ -20,9 +20,9 @@ def test_users_mobile_plan_a_padding_bottom_sheets_and_card_actions():
     assert 'class="space-y-4 sm:space-y-5 px-3 py-3 sm:p-0 relative"' in src
     assert 'class="hidden sm:block min-w-0"' in src
 
-    # 筛选 / 顶部更多 / 行内更多：移动端筛选仅留图标防折行，桌面保留 Popover（hidden md:block / !isMobile），移动端走 Bottom Sheet 防左溢出
+    # 筛选 / 顶部更多 / 行内更多：移动端筛选仅留图标防折行，桌面保留 Popover（hidden md:block / !isMobile），移动端走 Bottom Sheet 防溢出
     assert '<span class="hidden sm:inline">筛选</span>' in src
-    assert 'class="hidden md:block absolute right-0 z-30 mt-1.5 w-[min(20rem,calc(100vw-2rem))]' in src
+    assert 'class="hidden md:block absolute left-0 z-30 mt-1.5 w-[min(20rem,calc(100vw-2rem))]' in src
     assert 'v-if="showFilterPanel && isMobile"' in src
     assert 'aria-label="移动端筛选用户"' in src
     assert 'v-if="showMoreMenu && isMobile"' in src
