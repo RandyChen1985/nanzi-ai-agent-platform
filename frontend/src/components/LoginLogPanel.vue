@@ -93,7 +93,7 @@
             <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">时间</th>
             <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">用户</th>
             <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">方式</th>
-            <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">结果</th>
+            <th class="w-16 whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-gray-500">结果</th>
             <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">原因</th>
             <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">IP</th>
             <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">客户端</th>
@@ -119,9 +119,25 @@
               </span>
             </td>
             <td class="px-3 py-2 text-xs text-gray-600">{{ reasonLabel(row.reason) }}</td>
-            <td class="whitespace-nowrap px-3 py-2 font-mono text-xs text-gray-500">{{ row.client_ip || "—" }}</td>
-            <td class="max-w-[180px] truncate px-3 py-2 text-xs text-gray-400" :title="row.user_agent || ''">
-              {{ row.user_agent || "—" }}
+            <td class="px-3 py-2">
+              <button
+                v-if="row.client_ip"
+                type="button"
+                class="block max-w-[130px] truncate rounded px-1 py-0.5 text-left font-mono text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary"
+                :title="row.client_ip"
+                @click="openCellDetail('IP 地址', row.client_ip)"
+              >{{ row.client_ip }}</button>
+              <span v-else class="text-xs text-gray-400">—</span>
+            </td>
+            <td class="px-3 py-2">
+              <button
+                v-if="row.user_agent"
+                type="button"
+                class="block max-w-[220px] truncate rounded px-1 py-0.5 text-left text-xs text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary"
+                :title="row.user_agent"
+                @click="openCellDetail('客户端', row.user_agent)"
+              >{{ row.user_agent }}</button>
+              <span v-else class="text-xs text-gray-400">—</span>
             </td>
           </tr>
         </tbody>
@@ -176,6 +192,41 @@
       </button>
     </div>
     </template>
+
+    <!-- 单元格详情：长 IP / 长 UA 在表格里被截断，点开看全文并可直接复制 -->
+    <Teleport to="body">
+      <div
+        v-if="cellDetail"
+        class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4"
+        @click.self="cellDetail = null"
+      >
+        <div class="w-full max-w-[520px] overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <header class="flex items-center gap-3 border-b border-gray-100 px-5 py-3">
+            <h3 class="text-[14px] font-bold text-gray-900">{{ cellDetail.label }}</h3>
+            <button
+              type="button"
+              class="ml-auto rounded-lg px-2 py-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+              @click="cellDetail = null"
+            >✕</button>
+          </header>
+          <div class="px-5 py-4">
+            <p class="break-all rounded-lg bg-gray-50 px-3 py-2 font-mono text-[12px] leading-relaxed text-gray-700">{{ cellDetail.value }}</p>
+          </div>
+          <footer class="flex justify-end gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3">
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-4 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+              @click="copyCellDetail"
+            >{{ cellCopied ? '已复制' : '复制' }}</button>
+            <button
+              type="button"
+              class="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-white hover:bg-primary-dark"
+              @click="cellDetail = null"
+            >关闭</button>
+          </footer>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -260,7 +311,23 @@ const items = ref<LoginLogRow[]>([]);
 const nextCursor = ref<number | null>(null);
 const loading = ref(false);
 const stats = ref<Record<string, any>>({});
-const forbidden = ref(false);
+const forbidden = ref(false)
+/** 单元格详情弹层：IP / 客户端太长时点开看全文 */
+const cellDetail = ref<{ label: string; value: string } | null>(null)
+const cellCopied = ref(false)
+const openCellDetail = (label: string, value: string) => {
+  cellDetail.value = { label, value }
+  cellCopied.value = false
+}
+async function copyCellDetail() {
+  try {
+    await navigator.clipboard.writeText(cellDetail.value?.value || '')
+    cellCopied.value = true
+    setTimeout(() => { cellCopied.value = false }, 1500)
+  } catch {
+    /* 非 https 下剪贴板不可用，用户可以手动选中 */
+  }
+};
 const errorText = ref("");
 
 const methodLabel = (method: string) => METHOD_LABELS[method] || method;

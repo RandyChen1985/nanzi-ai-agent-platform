@@ -671,3 +671,17 @@ def test_wizard_separates_probe_and_count_errors():
     wiz = Path("frontend/src/components/system/LdapFilterWizard.vue").read_text(encoding="utf-8")
     assert "countError" in wiz
     assert "countError.value =" in wiz
+
+
+def test_login_log_long_cells_use_detail_modal():
+    """IP / 客户端太长要在表格里省略，点开用弹层看全文。"""
+    from pathlib import Path
+
+    panel = Path("frontend/src/components/LoginLogPanel.vue").read_text(encoding="utf-8")
+    assert "openCellDetail" in panel
+    assert "cellDetail" in panel
+    # 两列都走弹层
+    assert "openCellDetail('IP 地址'" in panel
+    assert "openCellDetail('客户端'" in panel
+    # 截断宽度
+    assert "max-w-[130px] truncate" in panel

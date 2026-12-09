@@ -56,13 +56,32 @@ def _client_ip(request: Request) -> str:
     它只为记日志服务，不能反过来把登录弄挂。
     """
     try:
-        return AuthService.resolve_client_ip(request) or ""
+        raw = AuthService.resolve_client_ip(request) or ""
     except Exception:  # noqa: BLE001
-        return request.client.host if request.client else ""
+        raw = request.client.host if request.client else ""
+
+    # 只接受真正的 IP 形态。测试用的 ASGI transport 会把 request.client.host
+    # 变成 MagicMock 对象，直接 str() 会把 "<MagicMock name='mock.client.host'...>"
+    # 写进日志表 —— 界面上就会出现这种脏数据。代理返回异常字符串时同理。
+    text = str(raw or "").strip()
+    if not _IPV4_OR_V6_RE.match(text):
+        return ""
+    return text[:50]
+
+
+#: 宽松的 IP 形态校验：v4 / v6 / 带端口的 v4。不追求严格，只挡掉非 IP 的脏值。
+_IPV4_OR_V6_RE = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?|[0-9a-fA-F:]{2,45})$")
 
 
 def _user_agent(request: Request) -> Optional[str]:
-    return request.headers.get("user-agent")
+    raw = request.headers.get("user-agent")
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    # 同样挡掉 mock / 异常对象：以 "<" 开头的都是对象 repr，不是真实 UA
+    if text.startswith("<") or "MagicMock" in text:
+        return None
+    return text[:255]
 
 
 async def _issue_portal_session_cookie(

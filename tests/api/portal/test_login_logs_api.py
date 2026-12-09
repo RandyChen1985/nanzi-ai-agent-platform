@@ -83,3 +83,32 @@ async def test_2fa_failure_is_logged(client: AsyncClient):
     async with AsyncSessionLocal() as s:
         await s.execute(text("DELETE FROM ai_agent_login_logs WHERE auth_method='2fa'"))
         await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_login_log_does_not_store_non_ip_values(client: AsyncClient):
+    """client_ip / user_agent 只存合法形态。
+
+    测试用的 ASGI transport 会把 request.client.host 变成 MagicMock 对象，
+    直接 str() 会把 "<MagicMock name='mock.client.host' id='...'>" 写进日志表 ——
+    界面上就出现这种脏数据。
+    """
+    from sqlalchemy import text
+
+    from app.core.orm import AsyncSessionLocal
+
+    await client.post("/api/portal/auth/login/2fa", json={"two_factor_token": "x", "code": "000000"})
+
+    async with AsyncSessionLocal() as s:
+        bad = (
+            await s.execute(
+                text(
+                    "SELECT COUNT(*) FROM ai_agent_login_logs "
+                    "WHERE client_ip LIKE '%MagicMock%' OR client_ip LIKE '<%' "
+                    "   OR user_agent LIKE '%MagicMock%' OR user_agent LIKE '<%'"
+                )
+            )
+        ).scalar()
+        await s.execute(text("DELETE FROM ai_agent_login_logs WHERE auth_method='2fa'"))
+        await s.commit()
+    assert bad == 0, "日志表里出现了非 IP / 非 UA 的脏值"
