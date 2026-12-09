@@ -22,24 +22,17 @@
 ![Promo](docs/images/nanzi-platform-promo-16x9.png)
 ![Overview](docs/images/nanzi-platform-overview-16x9.png)
 
+[![▶ 观看 35 秒平台演示](docs/images/info-poster.jpg)](docs/images/info-readme.mp4)
+
 **NanZi 智能体平台** 是专为企业级复杂场景打造的 AI 智能中枢。
 
-平台核心聚焦于以下能力矩阵：
+> 一句话概括：把 **对话编排 → 数据与知识检索 → 安全执行 → 开放集成 → 治理审计** 串成一条链路，细节见下方 [核心能力](#-核心能力-core-capabilities)。
 
-* 💬 **深度交互式对话 (Dialogue & Co-Agent)**：极速流式响应，支持 **智能委派（默认进入 Main）** 与 **专家模式 / @提及直选**、多专家协同。内置 **工具预检** 促发模型主动调用工具；支持 `ask_user_question` 智能提问卡（单选/多选/输入）、**Todo 任务清单** 分步执行与常驻跟踪；主助手支持 **Skill 自动扫描** 与权限挂起恢复。
-* 🛡️ **多策略安全沙箱与隔离执行 (Multi-Policy Sandbox)**：原生支持 **Local**（本机进程）、**Docker**（私有容器隔离）、**K8s**（Kubernetes 原生 Pod 沙箱，云原生免 Docker Socket 安全推荐）、**E2B**（云端安全沙箱）、**SSH**（远端安全通道）五大执行策略；Docker 与 K8s 模式支持用户工作区**同路径/subPath 挂载**，支持在代码画布中直接打开预览并保存回物理文件；支持镜像预构建、空闲 30 分钟自动回收（Idle Reaper）、优雅停机清理及输入框浮标面板一键探测与**秒级运行时长监控**。
-* 🌐 **持久化浏览器会话与实时接管面板 (Persistent Browser & Live Takeover)**：服务端持久化浏览器会话与全套自动化工具（网页访问、点击、输入、拟人滑块轨迹拖拽、按键、滚动、截图与多标签）；前端右侧提供**实时 Web 交互面板**，支持快照串流渲染与无缝人机协同交互接管。
-* 📊 **原生企业级 ChatBI 与自愈分析 (ChatBI & Self-Healing)**：数据源与元数据管理、**元数据一致性巡检与 Schema 漂移治理**、案例集 Few-Shot、SQL 自愈与 **sql_plan 结构化计划**；**我的数据门户**（`/dataset_portal`）个性化导航；支持直连物理 SQL 与黄金报表暂存订阅。
-* 🧠 **长期记忆与跨会话回顾 (Memory & LTM)**：LTM 偏好注入 + 内置 `memory_search` 按需检索会话/每日摘要；记忆管理中心提供向量检索运维与数据治理；全链路 Redis 会话记忆与压缩日志 **TTL 全面升级为 30 天**。
-* 📊 **上下文分项拆解观测与溢出智能压缩 (Context Observability & Compaction)**：精准实时拆解 System Prompt、Tools Schema、Memory/History 与 Current Turn 四大项 Token 占比；支持自动水位线告警与两阶段结构化压缩（`_structured_tool_block` 精准提炼、保留多模态附件标记）。
-* 🧩 **代码画布与工作区执行 (Code Canvas & Workspace)**：支持 Python / Shell 代码的流式运行、停止、输出回传与私有工作区文件预览；支持 `publish_generated_file` 智能工件发布与有效期管理。
-* 📚 **可视化知识库管理中心 (RAG & Knowledge Hub)**：非结构化文档树形管理、召回测试、语义合并；**Knowledge 执行器**在 ReAct 前自动检索并注入引用。
-* 🔌 **双向企业级 MCP 生态 (Platform & Client MCP)**：出站调用外部 MCP 工具时**自动透传用户身份上下文**保障多租户与权限隔离；同时原生对外提供 **NanZi Platform MCP** 服务（OAuth2 鉴权与服务台），支持 Cursor、Claude Desktop 等外部客户端免改造调用 NanZi 智能体、会话与元数据。
-* 🔌 **灵活的嵌入式 (Embed) 集成**：通过嵌入式 Chat SDK 快速集成至企业业务系统，对接现有鉴权体系，实现租户隔离、RBAC 权限与水印安全合规。
-* ⏰ **自动化任务中心与多通道推送 (Task Scheduler & Notifications)**：APScheduler + Redis 执行期锁，支持通过环境变量指定唯一调度节点，模拟智能体身份自主执行周期（Cron）、定时与间隔任务；支持 **多通道智能触达**（企业微信、钉钉、飞书、邮件、自定义 Webhook 及站内信通知中心）；内置自动剥离思考过程（纯净业务摘要推送）、超长截断保护与黄金报表异常阈值告警。
-* 🛠️ **全链路 Debug 与 Trace**：决策链、工具调用、SQL 计划卡片可视化；结构化查数结果 CSV/Excel 导出。
-* ⚙️ **标准化 API 开放**：标准化 V1 API 接口，支持外部系统通过 API 直接调用智能体编排与执行能力。
-* 🎯 **提示词工厂 (Prompt Factory)**：系统提示词版本管理与草稿（`architech/prompts/`），生产行为可控可审计。
+* 💬 **对话与编排**：默认进入 `Main` 智能委派，支持专家直选 / `@` 提及 / 多专家协同；内置工具预检、`ask_user_question` 提问卡、Todo 任务清单、Skill 自动扫描与权限挂起恢复。
+* 🌐 **执行与观测**：五策略安全沙箱（`Local` / `Docker` / `K8s` / `E2B` / `SSH`）+ 工作区同径挂载与空闲回收；持久化浏览器会话与实时接管面板；代码画布流式运行与工件发布；上下文四维拆解与自动压缩。
+* 🧠 **数据与知识**：ChatBI 元数据巡检、SQL 自愈与 `sql_plan` 计划推演、黄金报表订阅；RAG 知识库树形管理与召回注入；LTM 长期记忆与 30 天会话缓存。
+* 🔌 **集成与开放**：出站 MCP 自动透传用户身份，入站提供 Platform MCP（OAuth2 服务台）；Embed Chat SDK 快速嵌入，支持租户隔离与水印合规；标准化 V1 API。
+* ⏰ **自动化与治理**：任务中心（Cron / 定时 / 间隔）多通道触达（企微、钉钉、飞书、邮件、Webhook、站内信）；全链路 Trace 与 CSV/Excel 导出；提示词工厂版本管理与草稿审计。
 
 ---
 
@@ -48,47 +41,6 @@
 ![Architecture](docs/images/nanzi-platform-architecture-16x9.png)
 
 ![End-to-End Flow](docs/images/e2e.png)
-
-```text
-┌──────────────────────────────────────────────────────────┐
-│                     NanZi 智能体平台                     │
-└───────────────┬────────────────────────────┬─────────────┘
-                │                            │
-   [ 嵌入式聊天 SDK ]                [ 管理控制后台 ]
-   (Embed Chat SDK)                 (Admin Console)
-                │                            │
-                └─────────────┬──────────────┘
-                              │ SSE/HTTP
-┌─────────────────────────────▼────────────────────────────┐
-│                  核心网关 (Portal Gateway)               │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐  │
-│  │ 统一鉴权 │  │ Main 委派 │  │ 任务调度 │  │ 审计回溯 │  │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘  │
-└─────────────────────────────┬──────────────┬─────────────┘
-                              │              │ (状态与队列)
-                              │        ┌─────▼─────┐
-                              │        │   Redis   │
-                              │        └───────────┘
-┌─────────────────────────────▼────────────────────────────┐
-│                智能体专家集群 (Expert Pool)               │
-│   ┌──────────────┐      ┌──────────────┐     ┌─────────┐  │
-│   │  ChatBI 专家 │      │ RAG 知识专家  │     │ 插件助手│  │
-│   └──────┬───────┘      └──────┬───────┘     └───┬─────┘  │
-└──────────┼─────────────────────┼─────────────────┼────────┘
-           │ (ReAct 循环)        │ (托管路由)      │ (工具链调用)
-┌──────────▼─────────────────────▼─────────────────▼────────┐
-│                智能体运行引擎 (Execution Engines)         │
-│  ┌──────────────────┐  ┌──────────────┐  ┌─────────────┐  │
-│  │ AgentScope ReAct │  │ RAGFlow Agent│  │  OpenClaw🦞 │  │
-│  │ (Loop & 自愈SQL) │  │  (托管智能体) │  │ (AUTH上下文) │  │
-│  └────────┬─────────┘  └──────┬───────┘  └──────┬──────┘  │
-└───────────┼───────────────────┼─────────────────┼─────────┘
-            │                   │                 │
-┌───────────▼───────┐ ┌─────────▼─────┐ ┌─────────▼────────┐
-│ 企业多源数据仓/DB │ │ RAGFlow 知识库 │ │   MCP Server     │
-│ (Oracle/CK/MySQL) │ │ (非结构化数据) │ │ (外部系统/API)    │
-└───────────────────┘ └───────────────┘ └──────────────────┘
-```
 
 ---
 
@@ -107,75 +59,69 @@
 
 ---
 
+## 🔥 最新进展 (Latest Updates)
+
+> 项目保持**每周发版**节奏，当前版本 **v1.0.26**（2026-12-06）。完整历史：[版本更新记录](docs/release/)（v1.0.0 ~ v1.0.26）· [月度 Changelog](docs/changelog/)
+
+| 版本 | 日期 | 主要内容 |
+| :--- | :--- | :--- |
+| **v1.0.26** | 2026-12-06 | **团队共享空间**：目录级授权与向下继承、AI 读写团队目录、历史版本回滚；**沙箱与技能链路收敛**：公共技能零复制只读直挂、沙箱身份收敛为「用户 + 用户权限」；13 个页面移动端响应式重做与 PWA |
+| **v1.0.25** | 2026-11-29 | 底层优化与技术债清理：人机确认落库与恢复链路重做、关闭五处越权与逃逸入口、测试与类型检查转为真实门禁；新增 MCP 工具定义变更追踪、沙箱运维弹层、版本升级检测 |
+| **v1.0.24** | 2026-11-22 | 结构化凭据、文生图 / 图生图、全员公告、工作区文件分享链接、自然语言式定时任务表单；前端类型错误与后端已知失败基线双双清零 |
+
+---
+
 ## 🌟 核心能力 (Core Capabilities)
 
 ![NanZi 核心能力矩阵](docs/images/core.png)
 
-### 1. 🧠 多引擎与混合编排 (Multi-Engine & Hybrid Orchestration)
+> 按「编排 → 数据 → 知识 → 执行 → 集成 → 治理」六条主线展开。安装、部署与排错细节见 [HOW_TO_INSTALL.md](HOW_TO_INSTALL.md) 与 [FAQ.md](FAQ.md)。
 
-* **智能委派**：未指定智能体时直接进入 `Main`，由 Main 根据任务判断直接回答，或通过 `sub_agent_call` / `sub_agent_batch_call` 按需委派已授权专家；不再增加外层语义路由 LLM。
-* **专家直选**：Embed 专家模式、`agent_id` 或 `@` 提及保持直达指定智能体；指定专家后仍可由该专家继续委派其他子代理。
-* **AgentScope ReAct**：Assistant / ChatBI / Knowledge 基于 AgentScope Agent + Toolkit，闭环调度本地工具，支持权限挂起与恢复。
-* **主助手增强**：工具预检（按绑定工具相关度促发调用）、Skill 自动扫描、反业务数据幻觉 Guard（可一键切换 ChatBI）。
-* **思考模型兼容层**：支持 DeepSeek-R1、Kimi 等思考模型展开与 6 级 `reasoning_effort` 调优，自动挂载 `tool_choice_for_model` 确保工具稳定触发。
-* **RAGFlow 托管 Agent**：对接 RAGFlow 在线托管智能体，复用其检索与流式对话能力。
-* **OpenClaw🦞 安全网关**：通过 `AUTH_CONTEXT` 透传用户身份、频道及可访问数据集，保障租户隔离。
+### 1. 🧠 多引擎与智能编排 (Orchestration)
 
-### 2. 🛡️ 多策略安全沙箱与隔离执行 (Multi-Policy Sandbox & Isolation)
+* **智能委派**：未指定智能体时进入 `Main` 自主判断，需要时经 `sub_agent_call` / `sub_agent_batch_call` 委派授权专家，不设外层语义路由 LLM。
+* **专家直选**：专家模式、`agent_id` 或 `@` 提及直达目标智能体，命中后仍可继续向下委派。
+* **AgentScope ReAct**：Assistant / ChatBI / Knowledge 基于 Agent + Toolkit 闭环调度本地工具，支持权限挂起与恢复。
+* **主助手增强**：工具预检、Skill 自动扫描、业务数据幻觉 Guard（可一键转 ChatBI）；兼容 DeepSeek-R1 / Kimi 等思考模型与 6 级 `reasoning_effort`。
+* **托管引擎**：RAGFlow 在线托管智能体复用其检索与流式底座；OpenClaw🦞 经 `AUTH_CONTEXT` 透传身份、频道与可访问数据集。
 
-* **五大沙箱策略**：原生支持 `Local`（本机安全隔离）、`Docker`（私有容器隔离）、`K8s`（Kubernetes 原生 Pod 沙箱隔离）、`E2B`（云端安全沙箱）、`SSH`（远程服务器安全通道）。
-* **SSH 远程沙箱前提条件**：`ssh` 策略由平台主机自身的 `ssh` CLI 连接远端主机，平台主机（或平台容器）需具备 `openssh-client`；密码认证额外需要 `sshpass`（私钥认证无需），且因固定启用 `StrictHostKeyChecking=yes`，远端主机密钥必须预先录入 `known_hosts`。完整依赖清单与报错对照见 [FAQ 7.3.7 SSH 沙箱运行前提条件与连接排查](FAQ.md#737-ssh-沙箱运行前提条件与连接排查)。
-* **云原生 K8s Pod 沙箱**：Kubernetes 集群生产部署免挂载宿主机 Docker Socket（`/var/run/docker.sock`），通过 K8s API 动态拉起隔离 Pod，借助平台 PVC 的 `subPath` 挂载用户工作区，保障金融/政企级安全合规。
-* **工作区物理同径 / subPath 挂载**：用户工作区直接挂载进容器/Pod，自动将逻辑工作区路径转义映射至宿主机/PVC 物理文件，支持右侧代码画布直接打开、预览并保存回物理磁盘。
-* **沙箱生命周期自动化**：支持后台 30 分钟空闲自动销毁（Idle Reaper）、服务重启优雅停机清理，定制生命周期适配器保护共享存储绝不误删。
-* **输入框浮标控制台**：右上角上下文浮标无缝聚合沙箱状态（🟢已运行/🟡启动中/🔴失败/⚪未启动）、当前分配容器/Pod ID、**实时秒级运行时长**以及手动启动/重启/停止控制。
-
-### 3. 🌐 服务端持久化浏览器会话与实时接管 (Persistent Browser & Live Takeover)
-
-* **完整自动化套件**：支持打开网页、元素点击、表单输入、拟人轨迹滑块拖拽、智能等待、按键、全页滚动、文件上传、截图与多标签页管理。
-* **右侧 Web 交互面板**：前端支持持久化浏览器面板，快照串流实时呈现；支持用户随时点击接管人工输入或验证码交互，人机协同闭环。
-
-### 4. 📊 上下文智能预算与溢出压缩 (Context Management & Observability)
-
-* **四维分项拆解与可视化**：精确估算并呈现 System Prompt、Tools Schema、Memory/History 与 Current Turn 的 Token 占比条形图。
-* **智能溢出压缩**：触发物理窗口阈值时自动触发两阶段结构化压缩，提炼工具调用产物（`_structured_tool_block`）并保留重要多模态图片标识。
-* **30 天长期记忆缓存**：全链路 Redis 记忆会话、压缩日志与生成工件下载链接全面升级为 30 天长效保存。
-
-### 5. 📊 智能数仓分析 (ChatBI & Self-Healing)
+### 2. 📊 企业级 ChatBI 与自愈分析 (ChatBI & Self-Healing)
 
 * **Text-to-SQL 闭环**：元数据注入 + Schema 门禁 + 多层 SQL 护栏，自然语言直查业务库。
-* **我的数据门户**：系统指令 `/dataset_portal`（兼容旧 `/dataset_menu`），按权限生成数据集导航与 quick 追问。
-* **案例集与 Few-Shot**：经验库审核入库，相似案例动态注入提示词头部提升专有 SQL 准确率；案例向量同步目标按检索模式自动区分（RAGFlow 模式同步 RAGFlow+本地 Redis，本地模式仅同步本地 Redis 向量）。
-* **自愈与计划推演**：SQL 报错自动修复轮次；可选 `enable_sql_plan` 要求高风险查询先输出结构化 `<sql_plan>`（前端卡片展示）。
-* **连续分析工作流**：非查数请求可本地回答或无感委派；结果栈支持引用、条件继承下钻、混合任务串行执行，并区分结果分析、呈现、动作和新查数。
-* **元数据业务导航**：字段与口径回答基于授权 Schema 生成指标、维度和可执行问题；澄清候选不使用模型臆造字段。
-* **分析交付闭环**：查询结果可一键生成证据化 Markdown/Word 业务简报，或转为黄金报表订阅，配置阈值、变化率、连续命中和无数据告警。
-* **数据源管理**：可视化管理 Oracle / ClickHouse / MySQL 等连接，支持 DDL 抓取与连接别名唯一校验；支持黄金报表暂存与直连物理 SQL 执行。
-* **元数据巡检与 Schema 漂移治理**：直连物理数仓定期体检（零 Token 消耗）与运行时报错自动反哺；精准识别表/字段缺失与类型不匹配，支持一键人机协同校准、变更日志 Diff 审计与多通道告警推送。
+* **自愈与计划推演**：SQL 报错自动修复；高风险查询先输出结构化 `<sql_plan>` 计划卡片。
+* **元数据治理**：直连数仓定期体检（零 Token 消耗）+ 运行时报错反馈，识别表/字段缺失与类型漂移，支持协同校准、Diff 审计与告警；口径问答基于授权 Schema 生成，不臆造字段。
+* **案例集与数据门户**：经验库审核入库、Few-Shot 动态注入；`/dataset_portal` 按权限生成数据集导航与追问。
+* **连续分析到交付**：结果栈支持引用、条件继承下钻与混合任务串行；可一键产出业务简报或转为黄金报表订阅（阈值、变化率、连续命中、无数据告警）。
+* **数据源管理**：可视化维护 Oracle / ClickHouse / MySQL 等连接，支持 DDL 抓取、连接别名校验与直连物理 SQL。
 
-### 6. 🔌 双向开放插件生态 (MCP Integration)
+### 3. 📚 知识增强与长期记忆 (RAG & Memory)
 
-* **出站连接与用户上下文透传**：智能体调用外部 MCP 工具时，在协议层**自动透传当前登录用户身份上下文**（用户、角色、租户与数据范围），确保下游外部系统实施精准的多租户隔离与操作审计。
-* **NanZi Platform MCP 对外服务**：平台原生作为 MCP 资源服务端，支持标准 OAuth2 鉴权与「MCP 服务台」管理；使 Cursor、Claude Desktop 等外部客户端可直接检索与调用 NanZi 纳管的智能体、会话与数仓元数据。
-* **无限生态连接**：无需修改平台核心代码，即可双向对接生产力系统与多 Agent 协作生态。
+* **知识库管理**：树形文档、切片预览、召回测试、语义合并与生命周期审计。
+* **Knowledge 执行器**：对话前自动 `search_knowledge_base` 预检索，ReAct 阶段注入引用卡片，空召回可拦截无依据回答。
+* **长期记忆**：LTM 偏好注入 + `memory_search` 按需检索会话与每日摘要；记忆管理中心负责向量运维；Redis 会话记忆与压缩日志 TTL 30 天。
 
-### 7. 📚 深度知识增强与集成 (RAG & Knowledge Hub)
+### 4. 🛡️ 安全执行与运行时可观测 (Sandbox & Observability)
 
-* **一站式知识库管理**：树形文档管理、切片预览、召回测试、语义合并与生命周期审计。
-* **Knowledge 执行器**：对话中自动 `search_knowledge_base` 预检索，ReAct 阶段注入引用卡片，空召回/无引用回答可拦截。
-* **RAGFlow 托管路径**：亦可一键对接 RAGFlow 托管知识智能体，复用外部检索与流式底座。
+* **五策略沙箱**：`Local` / `Docker` / `K8s` / `E2B` / `SSH` 自由切换；K8s 经 API 拉起隔离 Pod，生产集群免挂载 Docker Socket（依赖与排错见 [FAQ 7.3.7](FAQ.md#737-ssh-沙箱运行前提条件与连接排查)）。
+* **工作区与代码画布**：工作区同路径 / `subPath` 挂载进容器或 Pod，逻辑路径自动映射物理文件，画布内运行、预览并保存回磁盘。
+* **生命周期与状态面板**：空闲 30 分钟自动回收、优雅停机清理；输入框浮标聚合沙箱状态、容器/Pod ID、秒级运行时长与启停控制。
+* **浏览器自动化与接管**：服务端持久化会话 + 完整工具链（导航、点击、输入、拟人拖拽、上传、截图、多标签）；右侧面板快照串流，可随时人工接管。
+* **上下文预算与压缩**：四维拆解 System Prompt / Tools Schema / Memory / Current Turn 的 Token 占比，达阈值后两阶段结构化压缩并保留多模态标记。
 
-### 8. 🛠️ 企业级配套与安全审计 (Enterprise Toolkit & RBAC)
+### 5. 🔌 双向开放集成 (Integration)
 
-* **自动化任务中心与多通道推送**：APScheduler + Redis 执行期锁，支持通过环境变量指定唯一调度节点，模拟智能体身份执行周期（Cron）与定时任务；支持**企微、钉钉、飞书、邮件、Webhook 与站内信 (Inbox)** 多通道智能触达，自带思考内容清洗（正文纯净推送）与超长截断保护。
-* **黄金报表智能告警**：支持 ChatBI 报表定时巡检，配置阈值告警、变化率偏离、连续命中与无数据告警并自动推送通知。
-* **多提供商模型管理**：内置 OpenAI, Azure, DeepSeek, Kimi, 智谱 AI, 硅基流动, 阿里云百炼, 火山引擎 (Ark/豆包), Ollama 等模型预设与 Endpoint 智能版本号规范化。
-* **平台时区配置**：系统调度和未单独指定时区的订阅按 `platform_timezone` 解释时间，默认 `Asia/Shanghai`。
-* **精细化 RBAC**：用户、角色、菜单与元素级权限，读写操作隔离。
-* **多通道登录与目录集成**：LDAP / AD 域账号直连认证（登录只做认证、不自动建号；账号由目录同步创建）、本地账号密码、API Key 三种方式可并存；SSO 登录可后台开关；审计日志自动脱敏密码、API Key 等敏感字段。
-* **目录用户同步与登录审计**：按可视化向导配置用户过滤器，定时/手动同步目录用户与资料（角色与密码不被同步改动），四个登录通道与两步验证的成功失败一律留痕，支持筛选、统计与 CSV 导出。
-* **安全审计水印**：Embed 窗口背景水印（用户名+时间戳或自定义文案），防截屏外泄。
-* **链路可视化与导出**：Trace 时间线调试；查数结果 CSV/Excel 导出（utf-8-sig）。
+* **MCP 出站**：调用外部 MCP 工具时协议层自动透传当前用户身份（用户、角色、租户、数据范围），保障下游多租户隔离与操作审计。
+* **MCP 入站**：平台原生作为 MCP 资源服务端，OAuth2 鉴权 + 服务台管理，Cursor、Claude Desktop 等客户端可直接调用纳管的智能体、会话与元数据。
+* **嵌入式 (Embed)**：Chat SDK 嵌入企业业务系统，复用现有鉴权，支持租户隔离、RBAC 与窗口水印。
+* **开放 API**：标准化 V1 接口，外部系统可直接触发智能体编排与执行。
+
+### 6. ⚙️ 平台治理与安全审计 (Governance & Security)
+
+* **任务中心与触达**：APScheduler + Redis 执行期锁，支持 Cron / 定时 / 间隔任务与企微、钉钉、飞书、邮件、Webhook、站内信多通道推送，自带思考过程清洗与超长截断保护。
+* **权限与登录**：用户 / 角色 / 菜单 / 元素级 RBAC；LDAP、AD、本地密码、API Key 与 SSO 多通道并存，目录用户可定时同步。
+* **安全审计**：登录与两步验证全留痕（筛选、统计、CSV 导出），审计日志自动脱敏密码与 API Key，Embed 窗口支持防截屏水印。
+* **模型与提示词治理**：内置 OpenAI / Azure / DeepSeek / Kimi / 智谱 / 硅基流动 / 百炼 / 火山 / Ollama 等预设；提示词工厂（`architech/prompts/`）管理版本与草稿。
+* **链路与导出**：Trace 时间线呈现决策链、工具调用与 SQL 计划；查数结果支持 CSV / Excel 导出。
 
 ---
 
@@ -224,6 +170,8 @@
 | [FAQ 7.3.7 SSH 沙箱运行前提条件与连接排查](FAQ.md#737-ssh-沙箱运行前提条件与连接排查)                                                        | SSH 沙箱（`ssh` 策略）sshpass / openssh-client / known_hosts 前置依赖与报错对照 |
 | [ai_agent_gating_contract.md](docs/md/ai_agent_gating_contract.md)                                                                          | Agent 门控契约                                                 |
 | [tests/CHECKLIST.md](tests/CHECKLIST.md)                                                                                                    | 自动化测试验收清单                                             |
+| [docs/release/](docs/release/) | 版本更新记录：v1.0.0 ~ v1.0.26 的 Release Notes 与微信版发布文案 |
+| [docs/changelog/](docs/changelog/) | 月度变更日志（2026-09 / 2026-10） |
 
 ---
 
@@ -442,6 +390,18 @@ NanZi AI 智能体平台是一个完全开源且持续迭代演进的项目。�
   <img src="docs/images/donate.png" alt="微信赞赏支持" width="220" /><br/>
   <sub>微信赞赏支持（作者 NanZi）</sub>
 </div>
+
+---
+
+## ⭐ Star 趋势 (Star History)
+
+<a href="https://star-history.com/#RandyChen1985/nanzi-ai-agent-platform&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=RandyChen1985/nanzi-ai-agent-platform&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=RandyChen1985/nanzi-ai-agent-platform&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=RandyChen1985/nanzi-ai-agent-platform&type=Date" />
+  </picture>
+</a>
 
 ---
 

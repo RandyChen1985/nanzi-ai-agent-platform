@@ -108,3 +108,6 @@ frontend/public/flyfish-viewer-assets.json
 
 # 本地 Gitee 镜像同步脚本（个人运维用，仅本机保留，不入库）
 /sync-to-gitee.sh
+
+# 视频原片不入库（体积大，一旦提交会永久留在 git 历史；README 只引用压缩后的 mp4 / gif）
+*.mov
