@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Dict, Iterable, List, Optional
 
 from sqlalchemy import func, select
@@ -27,9 +28,55 @@ from app.models.user import (
 )
 from app.services.auth_service import AuthService
 from app.services.ldap_config import LdapConfig, load_ldap_config
+from app.models.sync_log import SYNC_SOURCE_LDAP
 from app.services.ldap_service import LdapError, LdapService, LdapUser, map_user_fields
+from app.services.sync_log_service import SyncLogService
 
 logger = logging.getLogger(__name__)
+
+
+def _sync_mode_of(
+    create_names: Optional[List[str]], refresh_names: Optional[List[str]]
+) -> str:
+    """把三态入参折成日志里的一种模式标签。
+
+    None = 该侧全量、[] = 该侧不处理、名单 = 只处理这些人。
+    """
+    has_create = create_names is None or bool(create_names)
+    has_refresh = refresh_names is None or bool(refresh_names)
+    if has_create and has_refresh:
+        return "both"
+    return "create" if has_create else "refresh"
+
+
+def _sync_detail_of(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """只把失败明细与跳过原因存进 detail —— 列表页用不到，展开某一行时才读。"""
+    failures = [
+        {
+            "user_name": str(item.get("user_name") or ""),
+            "reason": str(item.get("reason") or ""),
+            "detail": str(item.get("detail") or "")[:300],
+        }
+        for item in (result.get("failed") or [])
+        if isinstance(item, dict)
+    ]
+    skipped_reasons: Dict[str, int] = {}
+    for item in result.get("skipped") or []:
+        if isinstance(item, dict):
+            key = str(item.get("reason") or "unknown")
+            skipped_reasons[key] = skipped_reasons.get(key, 0) + 1
+    warnings = [
+        {"code": str(w.get("code") or ""), "message": str(w.get("message") or "")[:300]}
+        for w in (result.get("warnings") or [])
+        if isinstance(w, dict)
+    ]
+    if not (failures or skipped_reasons or warnings):
+        return None
+    return {
+        "failures": failures[:200],
+        "skipped_by_reason": skipped_reasons,
+        "warnings": warnings,
+    }
 
 
 class LdapSyncService:
@@ -60,6 +107,8 @@ class LdapSyncService:
         refresh_names: Optional[List[str]] = None,
         role_ids: Optional[List[int]] = None,
         dry_run: bool = False,
+        trigger: str = "manual",
+        operator: str = "",
     ) -> Dict[str, Any]:
         """执行同步。
 
@@ -67,6 +116,7 @@ class LdapSyncService:
         空列表表示「这一侧不处理」—— 定时任务依赖这个语义。
         """
         cfg = await load_ldap_config()
+        started_at = time.monotonic()
         result: Dict[str, Any] = {
             "created": 0,
             "updated": 0,
@@ -235,6 +285,22 @@ class LdapSyncService:
             result["created"], result["updated"], len(result["skipped"]),
             len(result["failed"]), dry_run,
         )
+
+        # 落同步日志（旁路）：dry_run 是预览、不算一次真实同步，不记。
+        # 定时任务没有任何前端在场，不落库等于「跑了但没人知道」。
+        if not dry_run:
+            await SyncLogService.record(
+                source=SYNC_SOURCE_LDAP,
+                trigger=trigger,
+                mode=_sync_mode_of(create_names, refresh_names),
+                created=result["created"],
+                updated=result["updated"],
+                skipped=len(result["skipped"]),
+                failed=len(result["failed"]),
+                duration_ms=int((time.monotonic() - started_at) * 1000),
+                operator=operator or ("system" if trigger == "schedule" else ""),
+                detail=_sync_detail_of(result),
+            )
         return result
 
     @staticmethod

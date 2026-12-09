@@ -1604,7 +1604,9 @@ async def _system_third_party_user_sync_job():
             return
 
         async with AsyncSessionLocal() as session:
-            result = await UserSyncService.run_sync(session)
+            result = await UserSyncService.run_sync(
+                session, trigger="schedule", operator="system"
+            )
             logger.info(
                 "✅ Third-party user sync finished. created=%s updated=%s failed=%s",
                 result["created"],
@@ -1660,6 +1662,8 @@ async def _system_ldap_user_sync_job():
         result = await LdapSyncService.sync(
             create_names=None if cfg.sync_scope in ("both", "create_only") else [],
             refresh_names=None if cfg.sync_scope in ("both", "refresh_only") else [],
+            trigger="schedule",
+            operator="system",
         )
         logger.info(
             "✅ LDAP user sync finished. created=%s updated=%s skipped=%s failed=%s",
@@ -1700,6 +1704,15 @@ async def _system_login_log_purge_job():
             days = 180
         removed = await LoginLogService.purge_expired(days)
         logger.info("🧹 Login log purge finished: retention_days=%s removed=%s", days, removed)
+
+        # 同步日志同一个时间点清理（保留 90 天，比登录日志短两个数量级）
+        try:
+            from app.services.sync_log_service import SyncLogService
+
+            sync_removed = await SyncLogService.purge_expired()
+            logger.info("🧹 Sync log purge finished: removed=%s", sync_removed)
+        except Exception as sync_exc:  # noqa: BLE001 - 同步日志清理失败不影响登录日志
+            logger.warning("Failed to purge sync logs: %s", sync_exc)
     except Exception as e:  # noqa: BLE001
         logger.error(f"❌ Failed to purge login logs: {e}", exc_info=True)
 

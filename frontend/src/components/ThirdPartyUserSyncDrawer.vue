@@ -27,8 +27,33 @@
         </button>
       </div>
 
+      <!-- 页签：配置 / 同步日志（与「同步 LDAP 用户」同一套） -->
+      <div class="flex shrink-0 gap-5 border-b border-gray-100 px-6">
+        <button
+          type="button"
+          class="-mb-px border-b-2 pb-2.5 pt-1 text-[13px] font-semibold transition-colors"
+          :class="activeTab === 'config'
+            ? 'border-primary text-primary'
+            : 'border-transparent text-gray-500 hover:text-gray-700'"
+          @click="activeTab = 'config'"
+        >配置</button>
+        <button
+          type="button"
+          class="-mb-px border-b-2 pb-2.5 pt-1 text-[13px] font-semibold transition-colors"
+          :class="activeTab === 'logs'
+            ? 'border-primary text-primary'
+            : 'border-transparent text-gray-500 hover:text-gray-700'"
+          @click="activeTab = 'logs'"
+        >同步日志</button>
+      </div>
+
+      <!-- 同步日志 -->
+      <div v-if="activeTab === 'logs'" class="flex-1 overflow-y-auto p-6">
+        <SyncLogPanel source="third_party" />
+      </div>
+
       <!-- Body: single page -->
-      <div class="flex-1 overflow-y-auto p-6 space-y-6">
+      <div v-else class="flex-1 overflow-y-auto p-6 space-y-6">
         <!-- Master switch -->
         <div class="flex items-center justify-between p-4 bg-gray-50 rounded-xl border border-gray-100">
           <div>
@@ -588,6 +613,7 @@ import axios from 'axios'
 import { XMarkIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import Switch from './Switch.vue'
 import SourceColumnPicker from './SourceColumnPicker.vue'
+import SyncLogPanel from './SyncLogPanel.vue'
 import { useToast } from '../composables/useToast'
 
 interface ExtraDataMapping {
@@ -626,6 +652,8 @@ interface SyncConfig {
 }
 
 const props = defineProps<{ visible: boolean }>()
+const activeTab = ref<'config' | 'logs'>('config')
+
 const emit = defineEmits<{ close: []; synced: [] }>()
 const { showToast } = useToast()
 

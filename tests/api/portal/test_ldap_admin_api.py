@@ -99,3 +99,47 @@ async def test_count_users_accepts_login_placeholder(client: AsyncClient, admin_
         headers={"X-API-Key": admin_api_key},
     )
     assert only_login.status_code == 400
+
+
+# --------------------------------------------------------------------------- #
+# 同步日志与状态摘要
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.asyncio
+async def test_sync_status_shape(client: AsyncClient, admin_api_key: str):
+    """参数页摘要条要能回答：开没开、会不会自己跑、下次几点、上次结果。"""
+    resp = await client.get(
+        "/api/portal/management/ldap-sync-status", headers={"X-API-Key": admin_api_key}
+    )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    for key in ("state", "login_enabled", "sync_enabled", "schedule", "schedule_label", "next_run_at", "last"):
+        assert key in data, f"缺少 {key}"
+    assert data["state"] in ("disabled", "manual", "scheduled")
+    # 周期为 off 时一定不给下次时间
+    if data["schedule"] == "off":
+        assert data["next_run_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_sync_logs_rejects_unknown_source(client: AsyncClient, admin_api_key: str):
+    resp = await client.get(
+        "/api/portal/management/sync-logs?source=bogus", headers={"X-API-Key": admin_api_key}
+    )
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_sync_logs_list_and_404(client: AsyncClient, admin_api_key: str):
+    resp = await client.get(
+        "/api/portal/management/sync-logs?source=ldap", headers={"X-API-Key": admin_api_key}
+    )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert isinstance(data["items"], list)
+    assert isinstance(data["total"], int)
+
+    missing = await client.get(
+        "/api/portal/management/sync-logs/999999", headers={"X-API-Key": admin_api_key}
+    )
+    assert missing.status_code == 404

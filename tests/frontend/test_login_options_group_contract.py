@@ -685,3 +685,43 @@ def test_login_log_long_cells_use_detail_modal():
     assert "openCellDetail('客户端'" in panel
     # 截断宽度
     assert "max-w-[130px] truncate" in panel
+
+
+def test_param_page_shows_sync_status_summary():
+    """参数页要显示「同步开没开 / 会不会自己跑 / 上次结果」，不只是「去哪配」。"""
+    panel = _panel()
+    assert "ldap-sync-status" in panel
+    assert "syncStatus" in panel
+    # 三种状态的文案与配色都要有
+    assert "仅手动" in panel and "未启用" in panel
+    assert "syncStatusLabel" in panel
+    # 上次结果
+    assert "上次同步" in panel
+    # 下次运行时间只在真的会跑时显示
+    assert "next_run_at" in panel
+
+
+def test_sync_log_panel_is_shared_by_both_drawers():
+    """两个同步抽屉共用同一个日志组件，避免筛选项/列行为漂移。"""
+    from pathlib import Path
+
+    ldap = Path("frontend/src/components/LdapUserSyncDrawer.vue").read_text(encoding="utf-8")
+    third = Path("frontend/src/components/ThirdPartyUserSyncDrawer.vue").read_text(encoding="utf-8")
+    assert "SyncLogPanel" in ldap and 'source="ldap"' in ldap
+    assert "SyncLogPanel" in third and 'source="third_party"' in third
+    # 两个抽屉都要有 tab
+    for src in (ldap, third):
+        assert "activeTab" in src
+        assert "同步日志" in src
+
+
+def test_sync_log_panel_has_filters_and_detail():
+    from pathlib import Path
+
+    panel = Path("frontend/src/components/SyncLogPanel.vue").read_text(encoding="utf-8")
+    assert "only_failed" in panel
+    assert "trigger" in panel
+    assert "SyncLogDetail" in panel
+    # 明细单独接口取，列表响应不带 detail
+    detail = Path("frontend/src/components/SyncLogDetail.vue").read_text(encoding="utf-8")
+    assert "sync-logs/${props.logId}" in detail

@@ -180,19 +180,55 @@
           </span>
         </div>
 
-        <!-- 账号策略在同步抽屉里（一行放得下，不折行） -->
-        <div class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-dashed border-gray-200 px-3 py-2">
-          <span class="text-[11px] text-gray-500">
-            <strong class="text-gray-700">账号策略</strong>（字段映射 / 初始状态 / 业务角色）在
-            <strong>「同步 LDAP 用户」</strong>里配
-          </span>
-          <button
-            type="button"
-            class="text-[11px] font-semibold text-primary transition-colors hover:text-primary-dark"
-            @click="goToSync"
-          >
-            前往 →
-          </button>
+        <!-- 账号策略 + 同步状态摘要。
+             原来是纯引导文案「去哪配」，看不出同步到底有没有在跑 ——
+             「总开关开着但周期是 off」这种状态最容易让人误以为会自动同步。 -->
+        <div
+          class="mt-3 rounded-lg border border-dashed px-3 py-2 transition-colors"
+          :class="syncStateClass"
+        >
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <strong class="text-[11.5px] text-gray-700">LDAP 用户同步</strong>
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-bold" :class="syncStatusTextClass">
+              <span class="h-[7px] w-[7px] rounded-full" :class="syncDotClass"></span>
+              {{ syncStatusLabel }}
+            </span>
+            <span
+              v-if="syncStatus?.next_run_at"
+              class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700"
+            >下次：{{ syncStatus.next_run_at }}</span>
+            <span
+              v-else-if="syncStatus?.state === 'manual'"
+              class="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700"
+            >不会自动同步</span>
+
+            <span class="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                class="text-[11px] font-semibold text-primary transition-colors hover:text-primary-dark"
+                @click="goToSync"
+              >
+                前往设置 →
+              </button>
+            </span>
+          </div>
+
+          <!-- 上次同步结果：只在有记录时显示 -->
+          <div v-if="syncStatus?.last" class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] text-gray-500">
+            <span>上次同步 <b class="font-semibold text-gray-700">{{ syncStatus.last.created_at }}</b></span>
+            <span v-if="!syncStatus.last.error_summary" class="flex flex-wrap gap-x-2">
+              <span v-if="syncStatus.last.created" class="text-emerald-600">新建 <b>{{ syncStatus.last.created }}</b></span>
+              <span v-if="syncStatus.last.updated" class="text-primary">更新 <b>{{ syncStatus.last.updated }}</b></span>
+              <span v-if="syncStatus.last.skipped" class="text-gray-400">跳过 <b>{{ syncStatus.last.skipped }}</b></span>
+              <span v-if="syncStatus.last.failed" class="text-rose-600">失败 <b>{{ syncStatus.last.failed }}</b></span>
+              <span v-if="!syncStatus.last.created && !syncStatus.last.updated && !syncStatus.last.skipped && !syncStatus.last.failed" class="text-gray-400">无变化</span>
+            </span>
+            <span v-else class="font-semibold text-rose-600">失败 · {{ shortSyncError }}</span>
+          </div>
+
+          <p class="mt-1 text-[10.5px] leading-relaxed text-gray-400">
+            账号策略（字段映射 / 初始状态 / 业务角色）在「同步 LDAP 用户」里配
+          </p>
         </div>
       </template>
 
@@ -269,7 +305,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, ref } from 'vue'
+import { computed, h, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import LdapFilterHelpModal from './LdapFilterHelpModal.vue'
 import LdapFilterWizard from './LdapFilterWizard.vue'
@@ -322,6 +358,75 @@ const mappedLoginAttr = computed(() => {
   } catch {
     return ''
   }
+})
+
+/**
+ * 同步状态摘要：开没开、会不会自己跑、下次几点、上次跑成什么样。
+ *
+ * 只读配置 + 一条最近日志，不发任何目录请求 —— 打开参数页不该因为目录不可达而卡住。
+ */
+interface SyncStatus {
+  state: 'disabled' | 'manual' | 'scheduled'
+  login_enabled: boolean
+  sync_enabled: boolean
+  schedule: string
+  schedule_label: string
+  next_run_at: string | null
+  last: {
+    created_at: string | null
+    created: number
+    updated: number
+    skipped: number
+    failed: number
+    error_summary: string
+  } | null
+}
+const syncStatus = ref<SyncStatus | null>(null)
+
+const syncStatusLabel = computed(() => {
+  const st = syncStatus.value
+  if (!st) return ''
+  if (st.state === 'scheduled') return st.schedule_label
+  if (st.state === 'manual') return '仅手动'
+  return '未启用'
+})
+const syncStatusTextClass = computed(() => {
+  const state = syncStatus.value?.state
+  if (state === 'scheduled') return 'text-emerald-600'
+  if (state === 'manual') return 'text-primary'
+  return 'text-gray-400'
+})
+const syncDotClass = computed(() => {
+  const state = syncStatus.value?.state
+  if (state === 'scheduled') return 'bg-emerald-500 shadow-[0_0_0_3px_rgba(5,150,105,0.14)]'
+  if (state === 'manual') return 'bg-primary shadow-[0_0_0_3px_rgba(37,99,235,0.14)]'
+  return 'bg-gray-300'
+})
+const syncStateClass = computed(() => {
+  const state = syncStatus.value?.state
+  if (state === 'scheduled') return 'border-emerald-200 bg-emerald-50/40'
+  if (state === 'manual') return 'border-primary/25 bg-primary/[0.025]'
+  return 'border-gray-200 bg-gray-50/60'
+})
+/** 整体失败时摘要可能很长，只留冒号前那一段 */
+const shortSyncError = computed(
+  () => (syncStatus.value?.last?.error_summary || '').split(/[：:]/)[0],
+)
+
+async function refreshSyncStatus() {
+  try {
+    const res = await axios.get('/api/portal/management/ldap-sync-status')
+    syncStatus.value = res.data?.data || null
+  } catch {
+    // 拿不到状态就不显示摘要（不打扰用户，也不阻塞参数页）
+    syncStatus.value = null
+  }
+}
+
+// 面板切进「登录选项」时拉一次；摘要反映的是**库里已保存**的状态，
+// 本地改了开关没保存时不该跟着变，所以不 watch 配置值。
+onMounted(() => {
+  void refreshSyncStatus()
 })
 
 async function refreshScopeCount() {

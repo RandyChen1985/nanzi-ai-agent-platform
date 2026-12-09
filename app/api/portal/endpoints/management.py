@@ -365,6 +365,8 @@ async def _run_ldap_sync(body: "LdapSyncRequest") -> Dict[str, Any]:
             refresh_names=[],
             role_ids=body.role_ids,
             dry_run=body.dry_run,
+            trigger="manual",
+            operator=str(admin.get("user_name") or ""),
         )
     elif body.mode == "refresh":
         result = await LdapSyncService.sync(
@@ -372,6 +374,8 @@ async def _run_ldap_sync(body: "LdapSyncRequest") -> Dict[str, Any]:
             refresh_names=body.user_names,
             role_ids=body.role_ids,
             dry_run=body.dry_run,
+            trigger="manual",
+            operator=str(admin.get("user_name") or ""),
         )
     else:
         raise HTTPException(status_code=400, detail="mode 只支持 create / refresh")
@@ -406,6 +410,92 @@ async def ldap_retag_legacy(
             detail=f"读取目录失败（{exc.reason}）：{exc.detail or exc}",
         )
     return {"status": "success", "data": result}
+
+
+@router.get("/ldap-sync-status", summary="目录同步状态摘要（参数页）")
+async def get_ldap_sync_status(
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:system:config_save"),
+            ("element", "element:user:edit"),
+        )
+    ),
+):
+    """参数页「登录选项」里那条摘要：开没开、会不会自己跑、下次几点、上次跑成什么样。
+
+    只读配置 + 一条最近日志，不发任何目录请求 —— 打开参数页不该因为目录不可达而卡住。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.sync_log_service import SyncLogService
+
+    cfg = await load_ldap_config()
+    # 登录总开关关着时同步一定不跑（连不上目录），前端据此显示「原因：LDAP 登录已关闭」
+    runnable = bool(cfg.enabled and cfg.sync_enabled)
+    scheduled = runnable and cfg.sync_schedule != "off"
+
+    if not runnable:
+        state = "disabled"
+    elif scheduled:
+        state = "scheduled"
+    else:
+        state = "manual"
+
+    last = await SyncLogService.latest("ldap")
+    return {
+        "status": "success",
+        "data": {
+            "state": state,
+            "login_enabled": bool(cfg.enabled),
+            "sync_enabled": bool(cfg.sync_enabled),
+            "schedule": cfg.sync_schedule,
+            "schedule_label": SyncLogService.schedule_label(cfg.sync_schedule),
+            # 只有真正会跑时才给下次时间，避免「关了还显示下次几点」
+            "next_run_at": SyncLogService.next_run_at(cfg.sync_schedule) if scheduled else None,
+            "last": last,
+        },
+    }
+
+
+@router.get("/sync-logs", summary="同步日志列表（管理员）")
+async def list_sync_logs(
+    source: str = "ldap",
+    trigger: Optional[str] = None,
+    only_failed: bool = False,
+    days: Optional[int] = None,
+    limit: int = 20,
+    offset: int = 0,
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    """LDAP 与第三方同步共用这一个接口，按 source 区分。"""
+    from app.services.sync_log_service import VALID_SOURCES, SyncLogService
+
+    if source not in VALID_SOURCES:
+        raise HTTPException(
+            status_code=400, detail=f"source 仅支持：{'、'.join(VALID_SOURCES)}"
+        )
+    data = await SyncLogService.list_logs(
+        source=source,
+        trigger=trigger,
+        only_failed=only_failed,
+        days=days,
+        limit=limit,
+        offset=offset,
+    )
+    return {"status": "success", "data": data}
+
+
+@router.get("/sync-logs/{log_id}", summary="同步日志明细（管理员）")
+async def get_sync_log_detail(
+    log_id: int,
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    """失败明细与跳过原因分组在单独的列里，点开某一行才读。"""
+    from app.services.sync_log_service import SyncLogService
+
+    data = await SyncLogService.get_detail(log_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="同步记录不存在")
+    return {"status": "success", "data": data}
 
 
 @router.get("/ldap-sync-config", summary="读取同步配置（管理员）")
@@ -746,7 +836,13 @@ async def run_third_party_sync(
 ):
     try:
         cfg = request.config or await UserSyncService.get_config()
-        result = await UserSyncService.run_sync(db, user_names=request.user_names, config=cfg)
+        result = await UserSyncService.run_sync(
+            db,
+            user_names=request.user_names,
+            config=cfg,
+            trigger="manual",
+            operator=str(admin.get("user_name") or ""),
+        )
         dept_note = ""
         if result.get("dept_linked"):
             dept_note += f"，关联部门 {result['dept_linked']} 人"

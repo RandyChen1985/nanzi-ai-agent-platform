@@ -19,8 +19,35 @@
           </button>
         </div>
 
+        <!-- 页签：配置 / 同步日志 -->
+        <div class="flex shrink-0 gap-5 border-b border-gray-100 px-6">
+          <button
+            type="button"
+            class="-mb-px border-b-2 pb-2.5 pt-1 text-[13px] font-semibold transition-colors"
+            :class="activeTab === 'config'
+              ? 'border-primary text-primary'
+              : 'border-transparent text-gray-500 hover:text-gray-700'"
+            @click="activeTab = 'config'"
+          >配置</button>
+          <button
+            type="button"
+            class="-mb-px flex items-center gap-1.5 border-b-2 pb-2.5 pt-1 text-[13px] font-semibold transition-colors"
+            :class="activeTab === 'logs'
+              ? 'border-primary text-primary'
+              : 'border-transparent text-gray-500 hover:text-gray-700'"
+            @click="activeTab = 'logs'"
+          >
+            同步日志
+          </button>
+        </div>
+
+        <!-- 同步日志 -->
+        <div v-if="activeTab === 'logs'" class="flex-1 overflow-y-auto p-6">
+          <SyncLogPanel source="ldap" />
+        </div>
+
         <!-- 主体 -->
-        <div class="flex-1 space-y-6 overflow-y-auto p-6">
+        <div v-else class="flex-1 space-y-6 overflow-y-auto p-6">
           <!-- 总开关：关闭即隐藏下方全部配置（与「同步第三方用户」一致） -->
           <div class="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3">
             <div>
@@ -473,9 +500,12 @@ import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import axios from "../utils/axios";
 import LdapFieldMapping from "./system/LdapFieldMapping.vue";
+import SyncLogPanel from "./SyncLogPanel.vue";
 import RolePicker from "./system/RolePicker.vue";
 
 const props = defineProps<{ visible: boolean }>();
+const activeTab = ref<'config' | 'logs'>('config')
+
 const emit = defineEmits<{ (e: "close"): void; (e: "synced"): void }>();
 
 interface DirUser {
