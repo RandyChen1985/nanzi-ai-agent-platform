@@ -143,3 +143,21 @@ async def test_sync_logs_list_and_404(client: AsyncClient, admin_api_key: str):
         "/api/portal/management/sync-logs/999999", headers={"X-API-Key": admin_api_key}
     )
     assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_sync_statuses_covers_both_sources(client: AsyncClient, admin_api_key: str):
+    """菜单标志要一次拿到两侧状态，否则每个菜单项都得单独请求一次。"""
+    resp = await client.get(
+        "/api/portal/management/sync-statuses", headers={"X-API-Key": admin_api_key}
+    )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert set(data.keys()) >= {"ldap", "third_party"}
+    for key in ("ldap", "third_party"):
+        item = data[key]
+        assert item["state"] in ("disabled", "manual", "scheduled")
+        assert "schedule" in item and "schedule_label" in item
+        # 非定时态不给下次时间（否则菜单会显示「关了还下次几点」）
+        if item["state"] != "scheduled":
+            assert item["next_run_at"] is None

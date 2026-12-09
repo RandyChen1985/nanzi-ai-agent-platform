@@ -433,6 +433,14 @@ async def get_ldap_sync_status(
     from app.services.sync_log_service import SyncLogService
 
     cfg = await load_ldap_config()
+    last = await SyncLogService.latest("ldap")
+    return {"status": "success", "data": _ldap_sync_state(cfg, last)}
+
+
+def _ldap_sync_state(cfg, last) -> Dict[str, Any]:
+    """把 LDAP 配置折算成摘要条需要的状态（纯函数，便于两个接口共用）。"""
+    from app.services.sync_log_service import SyncLogService
+
     # 登录总开关关着时同步一定不跑（连不上目录），前端据此显示「原因：LDAP 登录已关闭」
     runnable = bool(cfg.enabled and cfg.sync_enabled)
     scheduled = runnable and cfg.sync_schedule != "off"
@@ -444,18 +452,58 @@ async def get_ldap_sync_status(
     else:
         state = "manual"
 
-    last = await SyncLogService.latest("ldap")
+    return {
+        "state": state,
+        "login_enabled": bool(cfg.enabled),
+        "sync_enabled": bool(cfg.sync_enabled),
+        "schedule": cfg.sync_schedule,
+        "schedule_label": SyncLogService.schedule_label(cfg.sync_schedule),
+        # 只有真正会跑时才给下次时间，避免「关了还显示下次几点」
+        "next_run_at": SyncLogService.next_run_at(cfg.sync_schedule) if scheduled else None,
+        "last": last,
+    }
+
+
+@router.get("/sync-statuses", summary="两侧同步状态（菜单标志用）")
+async def get_sync_statuses(
+    admin: dict = Depends(require_permission("element", "element:user:edit")),
+):
+    """一次返回 LDAP 与第三方的同步状态。
+
+    用户管理页的「更多」菜单据此标出「哪个同步真的会自己跑」——
+    否则要看一眼是否开了定时，得点开抽屉再翻到定时那一段。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.sync_log_service import SyncLogService
+    from app.services.user_sync_service import UserSyncService
+
+    ldap_cfg = await load_ldap_config()
+    ldap_last = await SyncLogService.latest("ldap")
+
+    third_cfg = await UserSyncService.get_config()
+    third_last = await SyncLogService.latest("third_party")
+    third_scheduled = bool(third_cfg.enabled and third_cfg.schedule != "off")
+    if not third_cfg.enabled:
+        third_state = "disabled"
+    elif third_scheduled:
+        third_state = "scheduled"
+    else:
+        third_state = "manual"
+
     return {
         "status": "success",
         "data": {
-            "state": state,
-            "login_enabled": bool(cfg.enabled),
-            "sync_enabled": bool(cfg.sync_enabled),
-            "schedule": cfg.sync_schedule,
-            "schedule_label": SyncLogService.schedule_label(cfg.sync_schedule),
-            # 只有真正会跑时才给下次时间，避免「关了还显示下次几点」
-            "next_run_at": SyncLogService.next_run_at(cfg.sync_schedule) if scheduled else None,
-            "last": last,
+            "ldap": _ldap_sync_state(ldap_cfg, ldap_last),
+            "third_party": {
+                "state": third_state,
+                "sync_enabled": bool(third_cfg.enabled),
+                "schedule": third_cfg.schedule,
+                "schedule_label": SyncLogService.schedule_label(third_cfg.schedule),
+                "next_run_at": SyncLogService.next_run_at(third_cfg.schedule)
+                if third_scheduled
+                else None,
+                "last": third_last,
+            },
         },
     }
 

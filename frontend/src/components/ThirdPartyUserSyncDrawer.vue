@@ -63,10 +63,20 @@
           <Switch v-model="config.enabled" />
         </div>
 
+        <!-- 关闭态：整块配置隐藏（与「同步 LDAP 用户」一致）。
+             原先只是置灰 + 禁用指针，用户仍能看见一堆字段却点不动，
+             容易被当成「页面坏了」。 -->
         <div
-          class="space-y-6 transition-opacity"
-          :class="config.enabled ? '' : 'opacity-50 pointer-events-none select-none'"
+          v-if="!config.enabled"
+          class="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-8 text-center"
         >
+          <p class="text-[13px] text-gray-500">同步已关闭，配置项已隐藏</p>
+          <p class="mt-1.5 text-[11px] text-gray-400">
+            打开上方开关后才会出现数据源、字段映射与同步设置
+          </p>
+        </div>
+
+        <div v-else class="space-y-6">
           <!-- 数据源与表映射 -->
           <section class="space-y-4">
             <h3 class="text-sm font-bold text-gray-800 border-l-4 border-primary pl-2">数据源与表映射</h3>

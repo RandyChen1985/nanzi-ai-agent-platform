@@ -69,7 +69,7 @@
           </button>
           <div
             v-if="showMoreMenu"
-            class="hidden md:block absolute right-0 z-30 mt-1.5 w-56 rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg"
+            class="hidden md:block absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg"
           >
             <p class="px-3 pb-1 pt-1 text-[11px] font-semibold tracking-wide text-gray-400">同步与导入</p>
             <button
@@ -88,7 +88,12 @@
               @click="showMoreMenu = false; showThirdPartyDrawer = true"
             >
               <ArrowPathIcon class="h-4 w-4 shrink-0 text-primary" />
-              同步第三方用户
+              <span class="whitespace-nowrap">同步第三方用户</span>
+              <span
+                v-if="syncStatuses?.third_party?.state === 'scheduled'"
+                class="ml-auto shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700"
+                :title="`定时同步 ${syncStatuses.third_party.schedule_label}${syncStatuses.third_party.next_run_at ? `，下次 ${syncStatuses.third_party.next_run_at}` : ''}`"
+              >{{ syncStatuses.third_party.schedule_label }}</span>
             </button>
             <button
               v-if="canEditUser && ldapSyncAvailable"
@@ -97,7 +102,12 @@
               @click="showMoreMenu = false; showLdapDrawer = true"
             >
               <ArrowPathIcon class="h-4 w-4 shrink-0 text-violet-600" />
-              同步 LDAP 用户
+              <span class="whitespace-nowrap">同步 LDAP 用户</span>
+              <span
+                v-if="syncStatuses?.ldap?.state === 'scheduled'"
+                class="ml-auto shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700"
+                :title="`定时同步 ${syncStatuses.ldap.schedule_label}${syncStatuses.ldap.next_run_at ? `，下次 ${syncStatuses.ldap.next_run_at}` : ''}`"
+              >{{ syncStatuses.ldap.schedule_label }}</span>
             </button>
             <button
               v-if="canEditUser"
@@ -1318,8 +1328,13 @@
                 class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
                 @click="showMoreMenu = false; showThirdPartyDrawer = true"
               >
-                <ArrowPathIcon class="h-4 w-4 text-primary" />
-                同步第三方用户
+                <ArrowPathIcon class="h-4 w-4 shrink-0 text-primary" />
+                <span class="whitespace-nowrap">同步第三方用户</span>
+                <span
+                  v-if="syncStatuses?.third_party?.state === 'scheduled'"
+                  class="ml-auto shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700"
+                  :title="`定时同步 ${syncStatuses.third_party.schedule_label}${syncStatuses.third_party.next_run_at ? `，下次 ${syncStatuses.third_party.next_run_at}` : ''}`"
+                >{{ syncStatuses.third_party.schedule_label }}</span>
               </button>
               <button
                 v-if="canEditUser && ldapSyncAvailable"
@@ -1327,8 +1342,13 @@
                 class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50"
                 @click="showMoreMenu = false; showLdapDrawer = true"
               >
-                <ArrowPathIcon class="h-4 w-4 text-violet-600" />
-                同步 LDAP 用户
+                <ArrowPathIcon class="h-4 w-4 shrink-0 text-violet-600" />
+                <span class="whitespace-nowrap">同步 LDAP 用户</span>
+                <span
+                  v-if="syncStatuses?.ldap?.state === 'scheduled'"
+                  class="ml-auto shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700"
+                  :title="`定时同步 ${syncStatuses.ldap.schedule_label}${syncStatuses.ldap.next_run_at ? `，下次 ${syncStatuses.ldap.next_run_at}` : ''}`"
+                >{{ syncStatuses.ldap.schedule_label }}</span>
               </button>
               <button
                 v-if="canEditUser"
@@ -3632,6 +3652,31 @@ const totalPages = ref(0);
 const activeView = ref<"list" | "review" | "wechat" | "logs">("list");
 const showLdapDrawer = ref(false);
 const ldapSyncAvailable = ref(false);
+
+/**
+ * 两侧同步状态：菜单里标出「哪个同步真的会自己跑」。
+ *
+ * 原先要知道有没有开定时，得点开抽屉翻到「定时同步」那一段；
+ * 菜单上直接显示周期，扫一眼就知道。
+ */
+interface SyncStateBrief {
+  state: 'disabled' | 'manual' | 'scheduled'
+  schedule: string
+  schedule_label: string
+  next_run_at: string | null
+}
+const syncStatuses = ref<Record<'ldap' | 'third_party', SyncStateBrief> | null>(null)
+
+async function loadSyncStatuses() {
+  if (!canEditUser.value) return
+  try {
+    const res = await axios.get('/api/portal/management/sync-statuses')
+    syncStatuses.value = res.data?.data || null
+  } catch {
+    // 拿不到就不显示标志，不影响菜单本身
+    syncStatuses.value = null
+  }
+}
 const pendingCount = ref(0);
 const reviewApproveTarget = ref<any>(null);
 const reviewRejectTarget = ref<any>(null);
@@ -6098,6 +6143,8 @@ onMounted(async () => {
   fetchPendingCount();
   // 「批量重置密码」是否可点取决于平台邮件服务配置：取一次，失败就按不可用处理
   void loadMailServiceStatus();
+  // 菜单上标出「哪个同步真的会自己跑」：定时周期一眼可见，不用点开抽屉翻
+  void loadSyncStatuses();
   // 资源访问审核整条链路都是管理员专属（pending / reviews / approve 后端全是 require_admin），
   // 非管理员不必白打一个 403；入口本身也只在管理员时渲染。
   if (isAdmin.value) {

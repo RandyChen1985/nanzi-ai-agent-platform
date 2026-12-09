@@ -725,3 +725,55 @@ def test_sync_log_panel_has_filters_and_detail():
     # 明细单独接口取，列表响应不带 detail
     detail = Path("frontend/src/components/SyncLogDetail.vue").read_text(encoding="utf-8")
     assert "sync-logs/${props.logId}" in detail
+
+
+def test_both_sync_drawers_hide_config_when_disabled():
+    """两个同步抽屉在关闭态都要**隐藏**配置，而不是置灰禁用。
+
+    置灰的产物是「看得见一堆字段却点不动」，用户会当成页面坏了；
+    而且 LDAP 那边是隐藏的，两边行为不一致本身就是 bug。
+    """
+    from pathlib import Path
+
+    ldap = Path("frontend/src/components/LdapUserSyncDrawer.vue").read_text(encoding="utf-8")
+    third = Path("frontend/src/components/ThirdPartyUserSyncDrawer.vue").read_text(encoding="utf-8")
+
+    # 两边都要有「关闭态」提示块
+    for src in (ldap, third):
+        assert "配置项已隐藏" in src
+    # LDAP 用 syncEnabled，第三方用 config.enabled
+    assert 'v-if="!syncEnabled"' in ldap and "<template v-else>" in ldap
+    assert 'v-if="!config.enabled"' in third and '<div v-else class="space-y-6">' in third
+    # 不能再用 opacity + pointer-events 的置灰做法
+    assert "opacity-50 pointer-events-none" not in third
+
+
+def test_users_menu_shows_sync_schedule_badge():
+    """用户管理「更多」菜单要直接标出定时周期，不用点进抽屉翻。
+
+    只对「已启用 + 定时」显示：关闭或仅手动时菜单保持干净。
+    """
+    from pathlib import Path
+
+    users = Path("frontend/src/views/Users.vue").read_text(encoding="utf-8")
+    assert "sync-statuses" in users
+    assert "loadSyncStatuses" in users
+    # 两个来源 × 桌面/移动两套菜单 = 4 处
+    assert users.count("syncStatuses?.ldap?.state === 'scheduled'") == 2
+    assert users.count("syncStatuses?.third_party?.state === 'scheduled'") == 2
+
+
+def test_sync_menu_badge_does_not_wrap_label():
+    """菜单徽章不能把「同步 LDAP 用户」挤成两行。
+
+    徽章用 ml-auto 顶到右侧、文字必须 nowrap，否则菜单宽度不够时
+    文字被压缩换行（实测 w-56 时「同步 LDAP 用户」折成「同步 LDAP 用 / 户」）。
+    """
+    from pathlib import Path
+
+    users = Path("frontend/src/views/Users.vue").read_text(encoding="utf-8")
+    # 带徽章的两个菜单项：文字都要 nowrap
+    assert '<span class="whitespace-nowrap">同步第三方用户</span>' in users
+    assert '<span class="whitespace-nowrap">同步 LDAP 用户</span>' in users
+    # 桌面菜单要放得下「文字 + 徽章」
+    assert "mt-1.5 w-64 rounded-xl" in users
