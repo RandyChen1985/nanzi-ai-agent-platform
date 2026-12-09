@@ -120,7 +120,6 @@ const routeForm = ref({
   target_agent_id: '',
   priority: 100,
   enabled: true,
-  prompt_template: '',
 })
 
 /** 导出 / 导入 MD 面板 */
@@ -161,7 +160,6 @@ function resetRouteForm() {
     target_agent_id: agents.value[0]?.id || '',
     priority: 100,
     enabled: true,
-    prompt_template: '',
   }
 }
 
@@ -178,7 +176,6 @@ function openEditRoute(row: EventRoute) {
     target_agent_id: row.target_agent_id || '',
     priority: Number(row.priority) || 100,
     enabled: !!row.enabled,
-    prompt_template: row.prompt_template || '',
   }
   showRouteForm.value = true
 }
@@ -634,7 +631,6 @@ async function saveRoute() {
       target_agent_id: routeForm.value.target_agent_id,
       priority: Number(routeForm.value.priority) || 100,
       enabled: routeForm.value.enabled,
-      prompt_template: routeForm.value.prompt_template.trim() || null,
     }
     if (editingRouteId.value) {
       await eventIngressApi.updateRoute(editingRouteId.value, payload)
@@ -1808,15 +1804,6 @@ onMounted(async () => {
                 启用此路由
               </label>
             </div>
-          </div>
-          <div>
-            <label class="mb-1 block text-sm font-medium text-[#1d1d1f]">提示词模板（可选）</label>
-            <textarea
-              v-model="routeForm.prompt_template"
-              rows="3"
-              placeholder="可用 {type}/{subject}/{summary}/{detail}/{external_id}/{link}"
-              class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
-            />
           </div>
           <button
             type="button"

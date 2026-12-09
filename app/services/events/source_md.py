@@ -38,7 +38,6 @@ class SourceMdRoute:
     target_agent_id: str = ""
     priority: int = 100
     enabled: bool = True
-    prompt_template: Optional[str] = None
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "SourceMdRoute":
@@ -56,16 +55,12 @@ class SourceMdRoute:
         except (TypeError, ValueError) as exc:
             raise SourceMdError("route.priority must be an int") from exc
         enabled = bool(raw.get("enabled", True))
-        prompt = raw.get("prompt_template")
-        if prompt is not None:
-            prompt = str(prompt)
         return cls(
             type_pattern=pattern,
             dispatch_mode=mode,
             target_agent_id=agent,
             priority=priority,
             enabled=enabled,
-            prompt_template=prompt,
         )
 
     def to_dict(self) -> Dict[str, Any]:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -13,34 +13,42 @@ from app.services.approval.weaver.normalize import (
 
 pytestmark = pytest.mark.no_infrastructure
 
-_SAMPLE_RECORD = {
-    "requestId": "1911962",
-    "requestName": "行业云账单-测试",
-    "requestLevel": "正常",
-    "workflowName": "行业云账单审批",
-    "creatorId": "5901",
-    "creatorName": "田金秀",
-    "creatorEmail": "tianjinxiu",
-    # 使用近时 receiveTime，避免 urgency 因「>3 天」被标成 overdue
-    "createTime": "2026-11-25 10:00:00",
-    "receiveTime": "2026-11-25 10:00:00",
-    "sysCode": "pulsar",
-    "mobileWflowUrl": "https://oa-test.example/spa/workflow/#/req?requestid=1911962",
-    "currentNodeId": "100",
-    "showSubmitBtn": "true",
-    "showRejectBtn": "1",
-}
+
+def _sample_record() -> dict:
+    # 近时 receiveTime（随跑测时间取值）：urgency 因「>3 天」会被标成 overdue，
+    # 写死历史日期会随时间漂移变红
+    recent = datetime.now(tz=UTC) - timedelta(hours=1)
+    stamp = recent.strftime("%Y-%m-%d %H:%M:%S")
+    return {
+        "requestId": "1911962",
+        "requestName": "行业云账单-测试",
+        "requestLevel": "正常",
+        "workflowName": "行业云账单审批",
+        "creatorId": "5901",
+        "creatorName": "田金秀",
+        "creatorEmail": "tianjinxiu",
+        "createTime": stamp,
+        "receiveTime": stamp,
+        "sysCode": "pulsar",
+        "mobileWflowUrl": "https://oa-test.example/spa/workflow/#/req?requestid=1911962",
+        "currentNodeId": "100",
+        "showSubmitBtn": "true",
+        "showRejectBtn": "1",
+    }
 
 
 def test_record_to_pending_item_camel_case():
-    item = record_to_pending_item(_SAMPLE_RECORD)
+    record = _sample_record()
+    item = record_to_pending_item(record)
     assert item.request_id == "1911962"
     assert item.title == "行业云账单-测试"
     assert item.category == "pulsar"
     assert item.category_label == "行业云账单审批"
     assert item.applicant_name == "田金秀"
     assert item.applicant_id == "5901"
-    assert item.submitted_at == datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
+    assert item.submitted_at == datetime.strptime(
+        record["receiveTime"], "%Y-%m-%d %H:%M:%S"
+    ).replace(tzinfo=UTC)
     assert item.external_url and "1911962" in item.external_url
     assert item.summary["currentNodeId"] == "100"
     assert item.summary["show_submit_btn"] is True

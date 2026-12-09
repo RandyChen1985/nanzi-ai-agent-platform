@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import hashlib
 import json
 import uuid
@@ -672,3 +674,71 @@ async def test_inbound_events_list_detail_and_replay(
         headers=_admin(admin_api_key),
     )
     assert bad.status_code == 400
+
+
+async def test_inbound_events_list_filters(
+    client: AsyncClient, admin_api_key: str, cleanup_event_ingress
+):
+    """入站列表查询条件：关键字（外部编号/摘要/主题）、事件类型、创建时间范围。"""
+    source_key = f"{_TAG}_src_filters"
+    rows = [
+        ("ext-alpha-1", "费用报销审核", "费用报销审核 flow=KSCBX001 · 张三", datetime(2026, 12, 1, 10, 0, 0)),
+        ("ext-beta-2", "费用报销审核", "费用报销审核 flow=KSCBX002 · 李四", datetime(2026, 12, 3, 10, 0, 0)),
+        ("ext-gamma-3", "approval.travel_expense_review", "差旅报销预审 flow=KSCCL003", datetime(2026, 12, 5, 10, 0, 0)),
+    ]
+    async with AsyncSessionLocal() as session:
+        session.add(
+            EventSource(
+                id=str(uuid.uuid4()),
+                source_key=source_key,
+                name="Filters Source",
+                enabled=True,
+                verify_header="x-signature",
+                secret_ref="plaintext:unused",
+                mapping_spec=_mapping(),
+            )
+        )
+        for ext, etype, summary, created in rows:
+            session.add(
+                InboundEvent(
+                    id=str(uuid.uuid4()),
+                    source_key=source_key,
+                    external_id=ext,
+                    type=etype,
+                    subject="1234567890123456789",
+                    summary=summary,
+                    status="dispatched",
+                    created_at=created,
+                )
+            )
+        await session.commit()
+
+    async def _ids(params: str) -> set:
+        resp = await client.get(
+            f"{PREFIX_EVENTS}?source_key={source_key}{params}",
+            headers=_admin(admin_api_key),
+        )
+        assert resp.status_code == 200, resp.text
+        return {i["external_id"] for i in resp.json()["data"]["items"]}
+
+    # 关键字：命中外部编号
+    assert await _ids("&q=ext-alpha") == {"ext-alpha-1"}
+    # 关键字：命中摘要里的单号
+    assert await _ids("&q=KSCBX002") == {"ext-beta-2"}
+    # 关键字：命中主题
+    assert await _ids("&q=1234567890123456789") == {"ext-alpha-1", "ext-beta-2", "ext-gamma-3"}
+    # 事件类型模糊
+    assert await _ids("&type=travel_expense") == {"ext-gamma-3"}
+    assert await _ids("&type=费用报销") == {"ext-alpha-1", "ext-beta-2"}
+    # 创建时间范围
+    assert await _ids("&created_from=2026-12-02&created_to=2026-12-31") == {
+        "ext-beta-2",
+        "ext-gamma-3",
+    }
+    assert await _ids("&created_to=2026-12-02") == {"ext-alpha-1"}
+    # 非法时间 → 422
+    bad = await client.get(
+        f"{PREFIX_EVENTS}?source_key={source_key}&created_from=not-a-date",
+        headers=_admin(admin_api_key),
+    )
+    assert bad.status_code == 422

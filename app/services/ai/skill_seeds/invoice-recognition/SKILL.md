@@ -1,5 +1,5 @@
 ---
-name: invoice-recognition
+name: 发票识别
 description: 国内增值税发票与海外 Invoice 结构化识别。用户提到发票、invoice、报销识票、票据字段、价税合计、税号时应使用；必须调用 recognize_invoice，再根据 needs_user_confirm 追问。失败时禁止用文本层或历史票据顶替。
 enabled: true
 group: 财务

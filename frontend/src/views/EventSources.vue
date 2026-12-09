@@ -109,6 +109,8 @@ const page = ref(1)
 const size = ref(20)
 const sourceKey = ref('')
 const statusFilter = ref('')
+const keyword = ref('')
+const typeFilter = ref('')
 const detail = ref<InboundEvent | null>(null)
 const detailLoading = ref(false)
 const outcomeQueries = ref<OutcomeQueryLog[]>([])
@@ -175,6 +177,8 @@ function syncTabFromRoute() {
   if (activeTab.value === 'inbound') {
     sourceKey.value = String(route.query.source_key || '')
     statusFilter.value = String(route.query.status || '')
+    keyword.value = String(route.query.q || '')
+    typeFilter.value = String(route.query.type || '')
   }
 }
 
@@ -320,6 +324,8 @@ async function loadEvents() {
     const data = await eventIngressApi.listInboundEvents({
       source_key: sourceKey.value.trim() || undefined,
       status: statusFilter.value || undefined,
+      q: keyword.value.trim() || undefined,
+      type: typeFilter.value.trim() || undefined,
       page: page.value,
       size: size.value,
     })
@@ -340,6 +346,8 @@ function applyFilters() {
       tab: 'inbound',
       ...(sourceKey.value.trim() ? { source_key: sourceKey.value.trim() } : {}),
       ...(statusFilter.value ? { status: statusFilter.value } : {}),
+      ...(keyword.value.trim() ? { q: keyword.value.trim() } : {}),
+      ...(typeFilter.value.trim() ? { type: typeFilter.value.trim() } : {}),
     },
   })
   void loadEvents()
@@ -721,12 +729,32 @@ onMounted(() => {
       <div class="rounded-2xl border border-black/5 bg-white p-4 shadow-none dark:border-gray-800 dark:bg-gray-950/40">
         <div class="grid gap-3 sm:grid-cols-3">
           <div>
+            <label class="mb-1 block text-xs font-medium text-[#86868b]">关键字</label>
+            <input
+              v-model="keyword"
+              type="search"
+              placeholder="外部编号 / 单号 / 摘要"
+              class="w-full rounded-xl border border-black/10 bg-white px-3 py-2 font-mono text-sm text-[#1d1d1f] shadow-none outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 dark:border-gray-700 dark:bg-gray-900"
+              @keyup.enter="applyFilters"
+            />
+          </div>
+          <div>
             <label class="mb-1 block text-xs font-medium text-[#86868b]">来源标识</label>
             <input
               v-model="sourceKey"
               type="search"
               placeholder="筛选来源"
               class="w-full rounded-xl border border-black/10 bg-white px-3 py-2 font-mono text-sm text-[#1d1d1f] shadow-none outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 dark:border-gray-700 dark:bg-gray-900"
+              @keyup.enter="applyFilters"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-medium text-[#86868b]">事件类型</label>
+            <input
+              v-model="typeFilter"
+              type="search"
+              placeholder="如：费用报销审核"
+              class="w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-[#1d1d1f] shadow-none outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 dark:border-gray-700 dark:bg-gray-900"
               @keyup.enter="applyFilters"
             />
           </div>

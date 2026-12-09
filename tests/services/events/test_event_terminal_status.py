@@ -80,7 +80,6 @@ async def test_awaiting_permission_persists_failed_not_dispatched(monkeypatch):
         enabled=True,
         dispatch_mode="direct",
         target_agent_id="agent-x",
-        prompt_template=None,
     )
     source = SimpleNamespace(source_key="erp", owner_user_id=7)
 
@@ -142,7 +141,6 @@ async def test_agent_error_status_persists_failed(monkeypatch):
         enabled=True,
         dispatch_mode="direct",
         target_agent_id="agent-x",
-        prompt_template=None,
     )
     source = SimpleNamespace(source_key="erp", owner_user_id=7)
 

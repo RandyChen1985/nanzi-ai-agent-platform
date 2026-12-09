@@ -403,23 +403,32 @@ async def test_get_by_request_key_not_found():
 
 
 def _complete_card_text() -> str:
+    """两键结论卡：展示内容全在 AI总结（五段 Markdown，无内容段省略）。"""
     return json.dumps(
         {
-            "decision": "pass",
-            "suggested_action": "approve",
-            "risk": "green",
-            "confidence": "high",
-            "headline": "可以出差",
-            "reasons": [],
-            "field_checks": [],
-            "suggested_comment": "同意",
-            "checks": [{"id": "purpose_present", "result": "pass", "note": "已填写"}],
-            "source": {
-                "request_id": "1",
-                "workflow_id": "63",
-                "node_id": "1535",
-                "flow_name": "出差申请",
-            },
+            "AI总结": (
+                "**【报销摘要】**\n"
+                "报销人：谢阅\n"
+                "报销公司：北京金山云网络技术有限公司\n"
+                "报销部门：参谋部/信息技术部\n"
+                "报销事由：合作伙伴大会\n"
+                '实际支付金额：<span style="color:red">**1,864.19**</span>\n'
+                '申请报销金额：<span style="color:red">**1,864.19**</span>\n'
+                "币种：CNY\n"
+                "结算方式：银行代发\n"
+                "\n"
+                "**【费用明细】**\n"
+                "| 费用类型 | 申请报销金额 | 实际报销金额 | 预算占用月份 |\n"
+                "| --- | ---: | ---: | --- |\n"
+                '| 住宿费 | **440.00** | <span style="color:red">**440.00**</span> | 2026-11 |\n'
+                "\n"
+                "**【结论】**\n"
+                "行程完整，可以出差。\n"
+                "\n"
+                "**【建议】**\n"
+                "同意。"
+            ),
+            "溯源": {"流程数字ID": "1", "单据编号": "KSCCL20260001", "工作流ID": "63"},
         },
         ensure_ascii=False,
     )
@@ -440,8 +449,10 @@ def test_dispatched_complete_card_is_succeeded():
     payload = precheck_public_payload(event)
     assert payload["status"] == "succeeded"
     assert payload["run_id"] == payload["event_id"]
-    assert payload["review_content"]["decision"] == "pass"
-    assert payload["review_content"]["checks"][0]["result"] == "pass"
+    # review_content 为透传结论卡：两键卡原样透出（以 skill 契约为准）
+    assert "行程完整" in payload["review_content"]["AI总结"]  # 结论在 AI总结
+    assert payload["review_content"]["溯源"]["流程数字ID"] == "1"
+    assert "【结论】" in payload["review_content"]["AI总结"]
 
 
 def test_dispatched_without_complete_card_is_failed():

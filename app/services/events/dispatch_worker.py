@@ -77,21 +77,37 @@ class EventDispatchIdentityError(ValueError):
 
 
 async def load_active_executor_user_id(session: Any, executor_user_id: int) -> int:
-    """Return ``executor_user_id`` when the user exists and ``status == 1``."""
+    """Return ``executor_user_id`` when the user exists and ``status == 1``.
+
+    非法/越界/停用一律抛 ``EventDispatchIdentityError``（调用方转 failed）：
+    外部传入的执行人可能是外部系统大数字 ID（如 E10 userid 上亿亿级），超出
+    平台 ``ai_agent_users.id`` 的 INTEGER 范围，直接查库会报
+    ``NumericValueOutOfRange`` 把 session 事务搞坏——先按 int4 范围预检拒掉，
+    不发查询。
+    """
     from app.models.user import USER_STATUS_ENABLED, User
 
-    result = await session.execute(
-        select(User.id).where(
-            User.id == int(executor_user_id),
-            User.status == USER_STATUS_ENABLED,
-        )
-    )
-    uid = result.scalar_one_or_none()
-    if uid is None:
+    try:
+        uid = int(executor_user_id)
+    except (TypeError, ValueError):
+        uid = 0
+    # ai_agent_users.id 为 INTEGER（int4）；越界不发查询，避免坏事务
+    if uid <= 0 or uid > 2147483647:
         raise EventDispatchIdentityError(
             f"事件执行人无效或已停用 (executor_user_id={executor_user_id})"
         )
-    return int(uid)
+    result = await session.execute(
+        select(User.id).where(
+            User.id == uid,
+            User.status == USER_STATUS_ENABLED,
+        )
+    )
+    row_uid = result.scalar_one_or_none()
+    if row_uid is None:
+        raise EventDispatchIdentityError(
+            f"事件执行人无效或已停用 (executor_user_id={executor_user_id})"
+        )
+    return int(row_uid)
 
 
 def resolve_event_dispatch_user_info(
@@ -200,30 +216,40 @@ def _strip_empty_label_lines(text: str) -> str:
 
 
 def event_field_map(event: InboundEvent) -> dict[str, str]:
-    """Standard event fields available to ``prompt_template`` placeholders."""
+    """Standard event fields available to the event-context prompt."""
     return {
         key: "" if getattr(event, key, None) is None else str(getattr(event, key))
         for key in _EVENT_PROMPT_FIELDS
     }
 
 
-def build_event_prompt(event: InboundEvent, prompt_template: Optional[str]) -> str:
-    """Fill ``prompt_template`` with standard fields, or a default summary line."""
-    fields = event_field_map(event)
-    template = (prompt_template or "").strip()
-    if template:
-        # Support both ``{summary}`` and ``{{summary}}`` style tokens.
-        rendered = template
-        for key, value in fields.items():
-            rendered = rendered.replace("{{" + key + "}}", value)
-            rendered = rendered.replace("{" + key + "}", value)
-        return _strip_empty_label_lines(rendered)
+#: 事件上下文固定骨架（路由不再携带提示词模板；任务说明在 agent 系统提示词）。
+_EVENT_CONTEXT_HEADER = "事件上下文："
+_EVENT_CONTEXT_TEMPLATE = (
+    "类型：{type}\n"
+    "外部单号：{external_id}\n"
+    "摘要：{summary}\n"
+    "节点要求：{detail}\n"
+    "事件负载：{raw_preview}\n"
+)
 
-    summary = fields.get("summary") or fields.get("subject") or ""
-    event_type = fields.get("type") or "event"
-    if summary:
-        return f"[{event_type}] {summary}"
-    return f"Inbound event {event_type} (id={fields.get('id', '')})"
+
+def build_event_prompt(event: InboundEvent) -> str:
+    """固定组装事件上下文，**不**再渲染路由提示词模板（该字段已废弃）。
+
+    prompt = agent 系统提示词（任务说明）+ 技能 + 本函数产出的事件上下文。
+    picc 传入的节点提示词（``detail``）与事件负载（``raw_preview``）必达 prompt；
+    空值的「标签：」行由 ``_strip_empty_label_lines`` 剔除。
+    """
+    fields = event_field_map(event)
+    rendered = _EVENT_CONTEXT_TEMPLATE
+    for key, value in fields.items():
+        rendered = rendered.replace("{{" + key + "}}", value)
+        rendered = rendered.replace("{" + key + "}", value)
+    body = _strip_empty_label_lines(rendered)
+    if body:
+        return f"{_EVENT_CONTEXT_HEADER}\n{body}"
+    return f"Inbound event {fields.get('type') or 'event'} (id={fields.get('id', '')})"
 
 
 def select_primary_route(routes: Sequence[EventRoute]) -> Optional[EventRoute]:
@@ -552,7 +578,7 @@ async def process_inbound_event(event_id: str) -> Optional[str]:
 
         target_agent_id = str(route.target_agent_id)
         dispatch_mode = str(route.dispatch_mode or "direct")
-        prompt = build_event_prompt(event, route.prompt_template)
+        prompt = build_event_prompt(event)
         # Snapshot scalars before long agent call (session may expire).
         event_id_snap = event.id
         route_id_snap = route.id
@@ -729,6 +755,22 @@ async def _run_one(event_id: str) -> None:
     _in_flight_event_ids.add(eid)
     try:
         await process_inbound_event(event_id)
+    except asyncio.CancelledError:
+        # 优雅停机中断（stop/热重载）：置回 queued 让重启后重跑，不落 failed
+        try:
+            async with AsyncSessionLocal() as session:
+                event = await _load_event(session, event_id)
+                if event is not None and event.status == "dispatching":
+                    event.status = "queued"
+                    event.dispatch = None
+                    await session.commit()
+        except Exception as persist_exc:  # noqa: BLE001
+            logger.error(
+                "event dispatch: failed to requeue on cancel for %s: %s",
+                event_id,
+                persist_exc,
+            )
+        raise
     except Exception as exc:  # noqa: BLE001 - keep slot / loop healthy
         logger.error(
             "event dispatch: unhandled error for %s: %s",
@@ -736,6 +778,23 @@ async def _run_one(event_id: str) -> None:
             exc,
             exc_info=True,
         )
+        # 兜底落 failed：意外异常若不写终态，事件会悬空 dispatching 直到 stale 回收
+        try:
+            async with AsyncSessionLocal() as session:
+                event = await _load_event(session, event_id)
+                if event is not None and event.status == "dispatching":
+                    await _persist_dispatch(
+                        session,
+                        event,
+                        status="failed",
+                        dispatch={"error": f"unhandled dispatch error: {exc}"},
+                    )
+        except Exception as persist_exc:  # noqa: BLE001
+            logger.error(
+                "event dispatch: failed to persist crash outcome for %s: %s",
+                event_id,
+                persist_exc,
+            )
     finally:
         _in_flight_event_ids.discard(eid)
 

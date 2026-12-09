@@ -52,7 +52,6 @@ def _sample_md(*, source_key: str, secret_plaintext: str | None = "whsec_md_test
                     "target_agent_id": "sys-agent-chat",
                     "priority": 100,
                     "enabled": True,
-                    "prompt_template": None,
                 }
             ],
             "body": "## note\n",

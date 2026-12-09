@@ -1,6 +1,6 @@
 ---
-name: travel-review-checklist
-description: Use when 预审出差申请、approval.travel_review 入站、固定检查清单结论卡，或用户提到出差单审核、差旅驳回/退回、workflowId=63 等待审场景。
+name: 出差申请预审
+description: 用于预审出差申请、approval.travel_review 入站、固定检查清单结论卡，或用户提到出差单审核、差旅驳回/退回、workflowId=63 等待审场景。
 enabled: true
 group: 审批
 ---

@@ -104,6 +104,7 @@ def test_rule_checks_flag_prior_reject_on_legacy_detail():
 
 
 def test_merge_rule_hard_not_overwritten_by_agent():
+    """rule hard 不可被模型洗白：AI总结【风险点】仍带 rule 判定的退回问题。"""
     detail = _legacy_2107180()
     rules = run_travel_rule_checks(normalize_travel_detail(detail))
     card = merge_travel_review_card(
@@ -119,29 +120,28 @@ def test_merge_rule_hard_not_overwritten_by_agent():
             "suggested_comment": "建议驳回",
         },
     )
-    by_id = {c["id"]: c for c in card["checks"]}
-    assert by_id["prior_reject"]["result"] == "fail"
-    assert by_id["prior_reject"]["engine"] == "rule"
-    assert by_id["purpose_quality"]["engine"] == "llm"
-    assert card["decision"] == "challenge"
-    assert card["suggested_action"] == "reject"
+    assert "需处理退回" in card["AI总结"]  # 【结论】段=agent headline（消费方自行推断档位）
+    assert set(card) == {"AI总结", "溯源"}  # 顶层两键，无建议动作/风险点[]/分流锚点
+    # 原 一句话结论 → 【结论】段；原 建议批注 → 【建议】段；原 风险点[] → 【风险点】段
+    assert "需处理退回" in card["AI总结"]
+    assert "建议驳回" in card["AI总结"]
+    assert "【风险点】" in card["AI总结"]
+    assert "不允许去" in card["AI总结"] and "（不通过）" in card["AI总结"]
+    assert "模型试图洗白" not in card["AI总结"]  # rule 判定未被洗白
 
 
 def test_build_card_rule_only_still_succeeds_without_llm():
     card = build_travel_review_card(_legacy_2107180())
-    assert card["decision"] == "challenge"
-    assert any(c["id"] == "prior_reject" for c in card["checks"])
-    assert "不允许去" in card["suggested_comment"]
+    assert "存在退回记录" in card["AI总结"]  # 结论段体现退回（消费方自行推断）
+    assert "【结论】" in card["AI总结"]
+    assert "【风险点】" in card["AI总结"] and "（不通过）" in card["AI总结"]
+    assert "【建议】" in card["AI总结"]
+    assert "不允许去" in card["AI总结"]
 
 
 @pytest.mark.skipif(not (_ANALYSIS / "detail_2126163.json").exists(), reason="no live sample")
 def test_live_sample_2126163_project_pass_attachment_warn():
     detail = json.loads((_ANALYSIS / "detail_2126163.json").read_text(encoding="utf-8"))
     card = build_travel_review_card(detail)
-    by_id = {c["id"]: c for c in card["checks"]}
-    assert by_id["form_is_travel"]["result"] == "pass"
-    assert by_id["project_meta"]["result"] == "pass"
-    assert by_id["attachment_hint"]["result"] == "warn"
-    assert by_id["prior_reject"]["result"] == "pass"
-    assert card["decision"] == "pass"
-    assert card["risk"] == "yellow"
+    assert "主项通过" in card["AI总结"]  # 结论段=soft 文案（消费方自行推断）
+    assert "（存疑）" in card["AI总结"]  # 附件提示 → 风险点存疑

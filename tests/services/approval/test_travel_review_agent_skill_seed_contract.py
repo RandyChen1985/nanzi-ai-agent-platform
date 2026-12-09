@@ -48,22 +48,21 @@ def test_travel_review_agent_fetch_tool_and_skill_scripts_migration(sql_path: Pa
     assert "run_travel_rule_checks" not in joined
 
 
-def test_travel_events_prompt_fetch_tool_then_skill_script():
+def test_travel_events_route_template_removed_context_auto_assembled():
+    """路由提示词模板已废弃：任务说明在 agent 系统提示词（DB 迁移），事件上下文自动组装。"""
     from app.services.approval import travel_events as te
 
-    assert "get_weaver_workflow_detail" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
-    assert "travel-review-checklist" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
-    assert "scripts/run_travel_rule_checks.py" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
-    assert "exec_command" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
-    assert "节点要求：{detail}" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
-    assert "事件负载：{raw_preview}" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
-    assert "{external_id}" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
+    assert not hasattr(te, "TRAVEL_REVIEW_PROMPT_TEMPLATE")
 
     msg = te.build_travel_review_user_message(
         event_type="approval.travel_review",
         summary="预审",
         detail={"request_id": "2107180", "fields": {"出差说明": "不应塞进 prompt"}},
     )
-    assert "2107180" in msg
-    assert "get_weaver_workflow_detail" in msg
+    assert msg.startswith("事件上下文：")
+    assert "类型：approval.travel_review" in msg
+    assert "外部单号：travel-review:2107180" in msg
+    assert "摘要：预审" in msg
+    # 任务说明不在事件上下文里（在 agent 系统提示词）
+    assert "get_weaver_workflow_detail" not in msg
     assert "不应塞进 prompt" not in msg

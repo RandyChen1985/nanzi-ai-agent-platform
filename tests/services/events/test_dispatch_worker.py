@@ -37,7 +37,6 @@ def _route(**kwargs):
         "enabled": True,
         "dispatch_mode": "direct",
         "target_agent_id": "agent-order-handler",
-        "prompt_template": None,
     }
     defaults.update(kwargs)
     return SimpleNamespace(**defaults)
@@ -84,30 +83,26 @@ def _patch_process(monkeypatch, event, routes, *, source=None, claim=True):
     return session
 
 
-def test_build_event_prompt_uses_template_fields():
+def test_build_event_prompt_fixed_event_context():
+    """路由提示词模板已废弃：固定组装事件上下文（prompt = 任务说明 + 技能 + 上下文）。"""
     event = _event()
-    prompt = dw.build_event_prompt(
-        event, "Handle {type}: {summary} ({external_id})"
-    )
-    assert prompt == "Handle order.paid: paid (ord-9)"
-
-
-def test_build_event_prompt_default_summary():
-    event = _event(summary="paid ok")
-    assert dw.build_event_prompt(event, None) == "[order.paid] paid ok"
+    prompt = dw.build_event_prompt(event)
+    assert prompt.startswith("事件上下文：")
+    assert "类型：order.paid" in prompt
+    assert "外部单号：ord-9" in prompt
+    assert "摘要：paid" in prompt
 
 
 def test_build_event_prompt_node_prompt_line():
-    """节点提示词（detail）非空进 prompt；空值/缺失时整行剔除不留尾巴。"""
-    tpl = "任务说明\n节点要求：{detail}\n摘要：{summary}\n"
-    prompt = dw.build_event_prompt(_event(detail="重点核对发票与行程"), tpl)
+    """节点提示词（detail）非空必达 prompt；空值/缺失时整行剔除不留尾巴。"""
+    prompt = dw.build_event_prompt(_event(detail="重点核对发票与行程"))
     assert "节点要求：重点核对发票与行程" in prompt
 
-    prompt_empty = dw.build_event_prompt(_event(detail=""), tpl)
+    prompt_empty = dw.build_event_prompt(_event(detail=""))
     assert "节点要求" not in prompt_empty
     assert "摘要：paid" in prompt_empty
 
-    prompt_none = dw.build_event_prompt(_event(detail=None), tpl)
+    prompt_none = dw.build_event_prompt(_event(detail=None))
     assert "节点要求" not in prompt_none
     assert "摘要：paid" in prompt_none
 
@@ -117,7 +112,8 @@ def test_build_event_prompt_raw_preview_passthrough():
     event = _event(
         raw_preview='{"request_id":"1296345035503763456","workflow_id":"1294597808582926337"}'
     )
-    prompt = dw.build_event_prompt(event, "事件负载：{raw_preview}")
+    prompt = dw.build_event_prompt(event)
+    assert "事件负载：" in prompt
     assert "1294597808582926337" in prompt
     assert "1296345035503763456" in prompt
 
@@ -149,7 +145,6 @@ async def test_direct_keeps_target_agent_id_never_sys_agent_chat(monkeypatch):
         id="route-direct",
         dispatch_mode="direct",
         target_agent_id="agent-order-handler",
-        prompt_template="Do {type}",
     )
 
     calls: list[dict] = []
@@ -182,7 +177,8 @@ async def test_direct_keeps_target_agent_id_never_sys_agent_chat(monkeypatch):
     assert calls[0]["agent_id"] == "agent-order-handler"
     assert calls[0]["agent_id"] != "sys-agent-chat"
     assert calls[0]["dispatch_mode"] == "direct"
-    assert calls[0]["prompt"] == "Do order.paid"
+    assert calls[0]["prompt"].startswith("事件上下文：")
+    assert "类型：order.paid" in calls[0]["prompt"]
     assert calls[0]["owner_user_id"] == 7
     assert event.dispatch["target_agent_id"] == "agent-order-handler"
     assert event.dispatch["dispatch_mode"] == "direct"

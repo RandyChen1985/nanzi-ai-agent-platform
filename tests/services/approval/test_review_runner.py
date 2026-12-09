@@ -24,28 +24,37 @@ class _FakeClient:
 
 
 def _agent_summary(*, comment: str = "不允许去") -> str:
+    """两键结论卡：展示内容全在 AI总结（五段 Markdown，无内容段省略）。"""
     return json.dumps(
         {
-            "decision": "challenge",
-            "suggested_action": "reject",
-            "risk": "yellow",
-            "confidence": "high",
-            "headline": "退回需处理",
-            "reasons": [{"code": "prior_reject", "text": comment, "severity": "trail"}],
-            "checks": [
-                {
-                    "id": "prior_reject",
-                    "result": "fail",
-                    "note": comment,
-                }
-            ],
-            "field_checks": [],
-            "suggested_comment": comment,
-            "source": {
-                "request_id": "2107180",
-                "workflow_id": "63",
-                "node_id": "1535",
-                "flow_name": "金山云出差申请",
+            "AI总结": (
+                "**【报销摘要】**\n"
+                "报销人：谢阅\n"
+                "报销公司：北京金山云网络技术有限公司\n"
+                "报销部门：参谋部/信息技术部\n"
+                "报销事由：合作伙伴大会\n"
+                '实际支付金额：<span style="color:red">**1,864.19**</span>\n'
+                '申请报销金额：<span style="color:red">**1,864.19**</span>\n'
+                "币种：CNY\n"
+                "结算方式：银行代发\n"
+                "\n"
+                "**【费用明细】**\n"
+                "| 费用类型 | 申请报销金额 | 实际报销金额 | 预算占用月份 |\n"
+                "| --- | ---: | ---: | --- |\n"
+                '| 住宿费 | **440.00** | <span style="color:red">**440.00**</span> | 2026-11 |\n'
+                "\n"
+                "**【结论】**\n"
+                f"存在历史退回记录，需先处理退回意见：{comment}。\n"
+                "\n"
+                "**【风险点】**\n"
+                f"- 上级已退回：{comment}（不通过）\n"
+                "\n"
+                "**【建议】**\n"
+                f"建议驳回或退回申请人：{comment}。"
+            ),
+            "溯源": {
+                "流程数字ID": "2107180",
+                "工作流ID": "63",
             },
         },
         ensure_ascii=False,
@@ -73,7 +82,7 @@ def detail_data() -> dict[str, Any]:
                 "签字意见": "不允许去",
             }
         ],
-        "workflow_id": "63",
+        "工作流ID": "63",
         "node_id": "1535",
     }
 
@@ -87,7 +96,7 @@ async def test_advance_review_run_event_agent_path(detail_data: dict[str, Any]):
 
     async def fake_ingest(*, request_id: str, detail: dict, run_id: str) -> str:
         ingested.append(
-            {"request_id": request_id, "run_id": run_id, "detail": detail}
+            {"流程数字ID": request_id, "run_id": run_id, "detail": detail}
         )
         return "evt-real-1"
 
@@ -123,9 +132,9 @@ async def test_advance_review_run_event_agent_path(detail_data: dict[str, Any]):
 
     done = await runner.advance_review_run(run_id)
     assert done["status"] == "succeeded"
-    assert done["review_content"]["decision"] == "challenge"
-    assert done["review_content"]["source"]["request_id"] == "2107180"
-    assert "不允许去" in done["review_content"]["suggested_comment"]
+    assert "存在历史退回记录" in done["review_content"]["AI总结"]  # 结论在 AI总结，消费方自行推断
+    assert done["review_content"]["溯源"]["流程数字ID"] == "2107180"
+    assert "不允许去" in done["review_content"]["AI总结"]
     assert done["event_id"] == "evt-real-1"
     assert processed == ["evt-real-1"]
     assert len(ingested) == 1
@@ -171,7 +180,7 @@ async def test_start_reuses_existing_dispatch_card_without_reprocess(
         force=False,
     )
     assert started["status"] == "succeeded"
-    assert started["review_content"]["decision"] == "challenge"
+    assert "存在历史退回记录" in started["review_content"]["AI总结"]  # 结论在 AI总结
     assert started["event_id"] == "evt-done"
     assert processed == []
 
@@ -339,7 +348,7 @@ async def test_advance_succeeds_on_later_poll_after_pending(
     )
     done = await runner.advance_review_run(started["run_id"])
     assert done["status"] == "succeeded"
-    assert done["review_content"]["suggested_comment"] == "稍后出卡"
+    assert "稍后出卡" in done["review_content"]["AI总结"]
     assert loads["n"] >= 2
 
 
@@ -423,7 +432,7 @@ async def test_start_does_not_prefetch_oa_detail_into_ingest(
     ingested: list[dict[str, Any]] = []
 
     async def fake_ingest(*, request_id: str, detail: dict, run_id: str, **_kw: Any) -> str:
-        ingested.append({"request_id": request_id, "run_id": run_id, "detail": dict(detail)})
+        ingested.append({"流程数字ID": request_id, "run_id": run_id, "detail": dict(detail)})
         return f"evt-{run_id}"
 
     runner = ReviewRunner(
@@ -442,7 +451,7 @@ async def test_start_does_not_prefetch_oa_detail_into_ingest(
     assert client.calls == []
     assert len(ingested) == 1
     detail = ingested[0]["detail"]
-    assert detail.get("request_id") == "2107180" or detail.get("requestid") == "2107180"
+    assert detail.get("流程数字ID") == "2107180" or detail.get("requestid") == "2107180"
     assert "field_values" not in detail
     assert "合作伙伴大会" not in json.dumps(detail, ensure_ascii=False)
 
@@ -522,7 +531,6 @@ async def test_trial_runs_hydrate_existing_card_without_waiting_advance(
     assert len(out["runs"]) == 2
     for row in out["runs"]:
         assert row["status"] == "succeeded"
-        assert row["review_content"]["decision"] == "challenge"
         assert row["run_id"]
     assert processed == []
 
@@ -549,11 +557,11 @@ async def test_start_ingests_through_real_session_with_user_id(
         owner_user_id: Any = None,
     ) -> str:
         captured["session"] = session
-        captured["request_id"] = request_id
+        captured["流程数字ID"] = request_id
         captured["run_id"] = run_id
         captured["owner"] = owner_user_id
         captured["detail"] = dict(detail)
-        assert detail.get("request_id") == "2107180" or detail.get("requestid") == "2107180"
+        assert detail.get("流程数字ID") == "2107180" or detail.get("requestid") == "2107180"
         assert "field_values" not in detail
         return "evt-from-db"
 
@@ -581,7 +589,7 @@ async def test_start_ingests_through_real_session_with_user_id(
     assert started["event_id"] == "evt-from-db"
     assert captured["session"] == {"db": True}
     assert captured["owner"] == 7
-    assert captured["request_id"] == "2107180"
+    assert captured["流程数字ID"] == "2107180"
     assert captured["run_id"] == started["run_id"]
 
 
@@ -600,7 +608,7 @@ def test_public_event_id_hides_evt_underscore_placeholder():
         {
             "run_id": "tr_x",
             "case_id": "c1",
-            "request_id": "1",
+            "流程数字ID": "1",
             "status": "pending",
             "review_content": None,
             "event_id": "evt_tr_x",

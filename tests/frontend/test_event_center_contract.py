@@ -278,3 +278,25 @@ def test_inbound_status_select_matches_source_key_input_height():
     assert "appearance: none;" in block
     assert "-webkit-appearance: none;" in block
     assert "padding: 0 2rem 0 0.75rem;" in block
+
+
+def test_inbound_filter_conditions():
+    """入站列表查询条件：关键字/来源标识/事件类型/状态；时间范围筛选已移除（产品决策）。"""
+    src = (ROOT / "frontend/src/views/EventSources.vue").read_text(encoding="utf-8")
+    api = (ROOT / "frontend/src/api/eventIngress.ts").read_text(encoding="utf-8")
+    # 四个查询条件控件
+    for label in ("关键字", "来源标识", "事件类型", "状态"):
+        assert label in src, label
+    assert 'placeholder="外部编号 / 单号 / 摘要"' in src
+    # 时间范围筛选已移除，且不得回潮
+    for label in ("创建时间起", "创建时间止", "created_from", "created_to"):
+        assert label not in src, label
+        assert label not in api, label
+    # 取数与筛选带参数
+    for key in ("q: keyword.value.trim()", "type: typeFilter.value.trim()"):
+        assert key in src, key
+    # URL query 同步与回填（可分享/刷新保持）
+    assert "route.query.q" in src
+    # API 类型声明
+    for key in ("q?: string", "type?: string"):
+        assert key in api, key

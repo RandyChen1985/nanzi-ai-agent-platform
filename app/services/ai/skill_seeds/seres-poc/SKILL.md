@@ -1,7 +1,7 @@
 ---
-name: seres-poc
-description: Use when 赛力斯POC、预审商务定点请示报告或请示/报告（通用版）、approval.seres_poc 入站、workflowId=100003460000595896 或 100003460000213896，或用户提到赛力斯请示、商务定点、单价定点预审与 AI 摘要。
-enabled: true
+name: 赛力斯POC预审
+description: 用于赛力斯POC、预审商务定点请示报告或请示/报告（通用版）、approval.seres_poc 入站、workflowId=100003460000595896 或 100003460000213896，或用户提到赛力斯请示、商务定点、单价定点预审与 AI 摘要。
+enabled: false
 group: 审批
 ---
 

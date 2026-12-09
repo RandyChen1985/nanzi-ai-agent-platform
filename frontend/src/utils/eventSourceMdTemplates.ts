@@ -34,7 +34,6 @@ routes:
   target_agent_id: sys-agent-chat
   priority: 100
   enabled: true
-  prompt_template: null
 description: 请改成对方系统的真实说明
 ---
 
@@ -70,7 +69,6 @@ routes:
   target_agent_id: sys-agent-chat
   priority: 100
   enabled: true
-  prompt_template: null
 description: 对方系统订单状态回调；业务单号在 data.order_id
 ---
 
@@ -104,7 +102,6 @@ routes:
   target_agent_id: sys-agent-chat
   priority: 100
   enabled: true
-  prompt_template: null
 description: 最简 JSON Webhook：id + message
 ---
 

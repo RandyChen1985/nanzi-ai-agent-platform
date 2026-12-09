@@ -144,7 +144,6 @@ class EventRoute(Base):
     #: 数值越小越优先
     priority = Column(Integer, nullable=False, default=100, server_default="100")
     enabled = Column(Boolean, nullable=False, default=True, server_default="1")
-    prompt_template = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(
         DateTime,

@@ -14,79 +14,71 @@ from app.services.approval.travel_review import TravelReviewParseError
 pytestmark = pytest.mark.no_infrastructure
 
 
-def _agent_complete_card_json(*, request_id: str = "2107180") -> str:
-    """Agent 完整卡：含可展示 checks。"""
-    return json.dumps(
-        {
-            "decision": "pass",
-            "suggested_action": "approve",
-            "risk": "green",
-            "confidence": "high",
-            "headline": "Agent 完整自治",
-            "reasons": [],
-            "field_checks": [],
-            "suggested_comment": "同意",
-            "checks": [
-                {
-                    "id": "purpose_present",
-                    "title": "出差说明非空",
-                    "result": "pass",
-                    "note": "Agent rule 项",
-                    "engine": "llm",
-                },
-                {
-                    "id": "purpose_quality",
-                    "title": "事由是否说清",
-                    "result": "pass",
-                    "note": "语义 OK",
-                    "engine": "llm",
-                },
-            ],
-            "source": {
-                "request_id": request_id,
-                "workflow_id": "63",
-                "node_id": "1535",
-                "flow_name": "金山云出差申请",
-            },
+def _agent_complete_card(*, request_id: str = "2107180") -> dict:
+    """Agent 完整卡：顶层两键，展示内容全在 AI总结（五段 Markdown，无内容段省略）。"""
+    return {
+        "AI总结": (
+            "**【报销摘要】**\n"
+            "报销人：谢阅\n"
+            "报销公司：北京金山云网络技术有限公司\n"
+            "报销部门：参谋部/信息技术部\n"
+            "报销事由：合作伙伴大会\n"
+            '实际支付金额：<span style="color:red">**1,864.19**</span>\n'
+            '申请报销金额：<span style="color:red">**1,864.19**</span>\n'
+            "币种：CNY\n"
+            "结算方式：银行代发\n"
+            "\n"
+            "**【费用明细】**\n"
+            "| 费用类型 | 申请报销金额 | 实际报销金额 | 预算占用月份 |\n"
+            "| --- | ---: | ---: | --- |\n"
+            '| 住宿费 | **440.00** | <span style="color:red">**440.00**</span> | 2026-11 |\n'
+            "\n"
+            "**【结论】**\n"
+            "Agent 完整自治，行程与事由核对完成。\n"
+            "\n"
+            "**【建议】**\n"
+            "同意。"
+        ),
+        "溯源": {
+            "流程数字ID": request_id,
+            "单据编号": "KSCCL20260001",
+            "工作流ID": "63",
         },
-        ensure_ascii=False,
-    )
+    }
 
 
 def test_resolve_complete_agent_card_without_rule_merge():
     """完整 Agent 卡直出，不 merge 服务端 Rule。"""
-    dispatch = {"summary": _agent_complete_card_json()}
+    fixture = _agent_complete_card()
+    dispatch = {"summary": json.dumps(fixture, ensure_ascii=False)}
     card = te.resolve_card_from_dispatch(
         dispatch,
         detail={"field_values": {"出差说明": "x"}},  # 故意塞表单，也应被忽略
     )
-    assert card["decision"] == "pass"
-    assert card["headline"] == "Agent 完整自治"
+    assert card == fixture  # 与 Agent 卡逐字一致（不 merge / 不改写）
+    assert set(card) == {"AI总结", "溯源"}  # 顶层两键，无旧 8 键/分流锚点
     assert card.get("degraded") is not True
-    by_id = {c["id"]: c for c in card["checks"]}
-    assert by_id["purpose_present"]["result"] == "pass"
+    assert "Agent 完整自治" in card["AI总结"]
 
 
 def test_resolve_incomplete_agent_card_raises():
-    """不完整卡不平台 merge / 不降级出卡。"""
-    dispatch = {
-        "summary": json.dumps(
-            {
-                "decision": "challenge",
-                "suggested_action": "reject",
-                "risk": "yellow",
-                "confidence": "high",
-                "headline": "缺 checks",
-                "reasons": [],
-                "suggested_comment": "不允许去",
-                "source": {"request_id": "2107180", "workflow_id": "63"},
-            },
-            ensure_ascii=False,
-        )
+    """不完整卡（缺溯源 / 缺 AI总结）不平台 merge / 不降级出卡。"""
+    no_source = {
+        "AI总结": "**【结论】**\n缺溯源，不完整。",
+        "一句话结论": "缺 checks",  # 旧键不算完整
     }
     with pytest.raises(TravelReviewParseError):
         te.resolve_card_from_dispatch(
-            dispatch,
+            {"summary": json.dumps(no_source, ensure_ascii=False)},
+            detail={"field_values": {"出差说明": "合作伙伴大会"}},
+        )
+    no_summary = {
+        "AI总结": "",
+        "溯源": {"流程数字ID": "2107180", "工作流ID": "63"},
+    }
+    with pytest.raises(TravelReviewParseError):
+        te.resolve_card_from_dispatch(
+            {"summary": json.dumps(no_summary, ensure_ascii=False)},
             detail={"field_values": {"出差说明": "合作伙伴大会"}},
         )
 
@@ -123,18 +115,15 @@ def test_build_ingest_body_is_request_id_clue_only():
 
 
 def test_travel_route_prompt_does_not_interpolate_detail():
-    """节点提示词走 {detail} 占位（事件列）；试跑表单数据不进「节点要求」行。"""
-    assert "节点要求：{detail}" in te.TRAVEL_REVIEW_PROMPT_TEMPLATE
     msg = te.build_travel_review_user_message(
         event_type="approval.travel_review",
         summary="差旅预审 request=2107180",
         detail={
-            "request_id": "2107180",
+            "流程数字ID": "2107180",
             "field_values": {"出差说明": "秘密事由"},
         },
     )
     assert "2107180" in msg
-    assert "get_weaver_workflow_detail" in msg
     assert "秘密事由" not in msg
 
 
@@ -231,7 +220,6 @@ async def test_ensure_fills_owner_and_aligns_seed_route_target():
         target_agent_id="old-agent",
         priority=10,
         enabled=False,
-        prompt_template=None,
     )
     session = _ScriptedSession([source, route])
     got_source, got_route = await te.ensure_travel_review_source_and_route(
@@ -243,7 +231,6 @@ async def test_ensure_fills_owner_and_aligns_seed_route_target():
     assert got_route is route
     assert route.enabled is True
     assert route.target_agent_id == "sys-agent-travel-review"
-    assert route.prompt_template == te.TRAVEL_REVIEW_PROMPT_TEMPLATE
     assert session.added == []
 
 
@@ -364,7 +351,7 @@ def test_travel_review_event_rank_prefers_dispatched_over_superseded():
     )
     done = _E(
         "dispatched",
-        {"summary": '{"decision":"challenge"}'},
+        {"summary": '{"AI总结":"需核对","溯源":{"流程数字ID":"1"}}'},
         older,
     )
     assert te._travel_review_event_rank(done) < te._travel_review_event_rank(cancelled)

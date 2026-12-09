@@ -37,7 +37,6 @@ export interface EventRoute {
   target_agent_id: string
   priority: number
   enabled: boolean
-  prompt_template?: string | null
   created_at?: string | null
   updated_at?: string | null
 }
@@ -127,7 +126,6 @@ export interface SourceMdRouteDoc {
   target_agent_id: string
   priority?: number
   enabled?: boolean
-  prompt_template?: string | null
 }
 
 /**
@@ -315,7 +313,6 @@ export const eventIngressApi = {
     target_agent_id: string
     priority?: number
     enabled?: boolean
-    prompt_template?: string | null
   }) =>
     axios.post<{ data: EventRoute }>('/api/portal/event-routes', payload).then(unwrapData),
 
@@ -328,7 +325,6 @@ export const eventIngressApi = {
       target_agent_id: string
       priority: number
       enabled: boolean
-      prompt_template: string | null
     }>,
   ) =>
     axios.patch<{ data: EventRoute }>(`/api/portal/event-routes/${id}`, payload).then(unwrapData),
@@ -339,6 +335,8 @@ export const eventIngressApi = {
   listInboundEvents: (params?: {
     source_key?: string
     status?: string
+    q?: string
+    type?: string
     page?: number
     size?: number
   }) =>

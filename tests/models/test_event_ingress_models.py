@@ -48,8 +48,9 @@ def test_event_ingress_models_use_stable_tables_and_required_columns():
         "target_agent_id",
         "priority",
         "enabled",
-        "prompt_template",
     } <= set(EventRoute.__table__.columns.keys())
+    # 路由提示词模板字段已废弃删列
+    assert "prompt_template" not in set(EventRoute.__table__.columns.keys())
 
 
 def test_inbound_event_unique_constraint_and_route_defaults():

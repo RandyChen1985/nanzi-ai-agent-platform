@@ -67,7 +67,7 @@ export function capabilityKeyOf(toolName: unknown): string {
   if (name.includes('sub_agent')) return 'delegation'
   if (includesAny(name, ['sql', 'dataset', 'bi_', 'olap'])) return 'chatbi'
   // 外部系统取数（泛微/OA 流程详情等）→ 数据获取，不要塞进办公协作
-  if (includesAny(name, ['weaver', 'workflow_detail', 'get_weaver'])) return 'data_fetch'
+  if (includesAny(name, ['weaver', 'workflow_detail', 'get_weaver', 'ecology10', 'expense_detail', 'invoice'])) return 'data_fetch'
   if (startsWithAny(name, ['excel_document', 'word_document'])) return 'office'
   if (
     includesAny(name, ['knowledge', '_rag', 'rag_', 'ragflow', 'kb_', 'document'])
@@ -121,9 +121,17 @@ export function groupToolsForDisplay<T>(
   const businessBuckets = new Map<string, T[]>()
   const fallback: T[] = []
 
+  // 业务分组名与能力域名相同时并入能力域组：否则会出现两个同名组，
+  // 而折叠状态按名称索引——点一个另一个跟着折叠/展开（如两个「数据获取」）。
+  const capabilityLabelToKey = new Map(TOOL_CAPABILITY_GROUPS.map((g) => [g.label, g.key]))
   ;(items || []).forEach((item) => {
     const business = String(getGroupName?.(item) ?? '').trim()
     if (business) {
+      const capKey = capabilityLabelToKey.get(business)
+      if (capKey !== undefined) {
+        capabilityBuckets.get(capKey)?.push(item)
+        return
+      }
       const bucket = businessBuckets.get(business)
       if (bucket) bucket.push(item)
       else businessBuckets.set(business, [item])

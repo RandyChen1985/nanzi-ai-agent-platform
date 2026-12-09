@@ -112,3 +112,5 @@ frontend/public/flyfish-viewer-assets.json
 
 # 本机部署工具、缓存、凭据和运行记录
 .local/
+.dev-server.daemon
+.dev-server.pid.tmp

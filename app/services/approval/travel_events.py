@@ -30,22 +30,9 @@ TRAVEL_REVIEW_EVENT_TYPE = "approval.travel_review"
 TRAVEL_REVIEW_SOURCE_ID = "src-approval-travel-review"
 TRAVEL_REVIEW_ROUTE_ID = "route-approval-travel-review"
 TRAVEL_REVIEW_AGENT_ID_DEFAULT = "sys-agent-travel-review"
-# 路由消息不用 ``{detail}``，避免入站快照进 Agent；取数靠工具。不改派发 runtime。
-TRAVEL_REVIEW_PROMPT_TEMPLATE = (
-    "你是差旅预审助手。已挂载技能 travel-review-checklist。\n\n"
-    "**必须先调用** 平台工具 `get_weaver_workflow_detail(request_id)` 取流程详情；"
-    "request_id 见外部单号（去掉 `travel-review:` 前缀）或摘要中的 request=。\n"
-    "**再执行**技能脚本 `python scripts/run_travel_rule_checks.py`（入参为工具返回的 detail；"
-    "用 Bash/exec_command）。只采信脚本 `rule_checks` 与 `llm_check_ids`；禁止改写 rule 项。\n"
-    "仅对 `llm_check_ids` 语义项判定；禁止发明固定目录外的 check id。\n"
-    "合并后输出完整差旅预审结论卡 JSON（不要 Markdown 围栏以外的文字）。\n"
-    "必填：decision、suggested_action、risk、confidence、headline、suggested_comment、checks、reasons、source。\n"
-    "类型：{type}\n"
-    "外部单号：{external_id}\n"
-    "摘要：{summary}\n"
-    "节点要求：{detail}\n"
-    "事件负载：{raw_preview}\n"
-)
+# 路由不再携带提示词模板（该字段已废弃）：任务说明在 agent 系统提示词
+# （DB 版本 v3-travel-review-skill-tools），事件上下文由 ``build_event_prompt``
+# 自动组装（节点提示词 ``{detail}``、事件负载 ``{raw_preview}`` 必达 prompt）。
 
 
 def travel_review_agent_id() -> str:
@@ -154,10 +141,10 @@ def build_travel_review_user_message(
     summary: str,
     detail: Mapping[str, Any],
 ) -> str:
-    """构造差旅用户消息（单测/契约用）：与路由模板同口径。
+    """构造差旅用户消息（单测/契约用）：与派发同口径的事件上下文。
 
     ``detail`` 为表单数据（可能含敏感字段），**不**进「节点要求」行；
-    节点提示词只从事件列 ``InboundEvent.detail``（`{detail}` 占位）进入。
+    节点提示词只从事件列 ``InboundEvent.detail`` 进入。
     """
     detail_dict = dict(detail) if isinstance(detail, Mapping) else {}
     request_id = str(
@@ -183,7 +170,6 @@ def build_travel_review_user_message(
             link="",
             raw_preview="",
         ),
-        TRAVEL_REVIEW_PROMPT_TEMPLATE,
     )
 
 
@@ -269,11 +255,6 @@ def _fill_route(route: Any, *, agent_id: str) -> None:
     route.enabled = True
     if not str(getattr(route, "dispatch_mode", None) or "").strip():
         route.dispatch_mode = "direct"
-    # 平台自有差旅路由：始终对齐当前模板（去掉 {detail}，避免入站快照进 Agent）。
-    if str(getattr(route, "id", "") or "") == TRAVEL_REVIEW_ROUTE_ID:
-        route.prompt_template = TRAVEL_REVIEW_PROMPT_TEMPLATE
-    elif not str(getattr(route, "prompt_template", None) or "").strip():
-        route.prompt_template = TRAVEL_REVIEW_PROMPT_TEMPLATE
     # 种子行的目标跟着 TRAVEL_REVIEW_AGENT_ID；别人建的同类型路由不改目标。
     if str(getattr(route, "id", "") or "") == TRAVEL_REVIEW_ROUTE_ID or not str(
         getattr(route, "target_agent_id", None) or ""
@@ -323,7 +304,6 @@ async def ensure_travel_review_source_and_route(
             target_agent_id=agent_id,
             priority=10,
             enabled=True,
-            prompt_template=TRAVEL_REVIEW_PROMPT_TEMPLATE,
         )
         session.add(route)
     else:

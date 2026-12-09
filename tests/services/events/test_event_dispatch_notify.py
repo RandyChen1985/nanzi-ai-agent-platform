@@ -83,7 +83,6 @@ async def test_process_notifies_on_success(monkeypatch):
         enabled=True,
         dispatch_mode="direct",
         target_agent_id="agent-x",
-        prompt_template=None,
     )
     source = SimpleNamespace(source_key="erp", owner_user_id=7)
 

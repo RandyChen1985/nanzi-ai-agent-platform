@@ -34,29 +34,6 @@ TRAVEL_EXPENSE_ROUTE_ID = "route-approval-travel-expense-review"
 TRAVEL_EXPENSE_AGENT_ID_DEFAULT = "sys-agent-travel-expense-review"
 TRAVEL_EXPENSE_WORKFLOW_ID_DEFAULT = "-801"
 
-TRAVEL_EXPENSE_PROMPT_TEMPLATE = (
-    "你是差旅报销预审助手。已挂载技能 travel-expense-review-checklist。\n\n"
-    "1) **先** `get_ecology10_expense_detail(request_id=\"{subject}\")`；"
-    "{subject} 应为 E10 流程数字 ID，若不是纯数字则取下方摘要 `request=` 后的数字；"
-    "**不要**传 flow= 后的 KSC 单号。"
-    "`userid` 参数直接传事件负载中的用户 ID（外部调用必传）。"
-    "以工具返回为准，禁止臆造。\n"
-    "2) `AI总结` 的 Markdown 格式**严格按技能** `references/output-contract.md`"
-    "（【报销摘要】+【费用明细】固定两段；**先按单据类型选格式**：KSCBX→费用格式 / KSCCL→差旅格式，规格以该文档为准）。\n"
-    "3) **立刻**输出结论卡。`建议批注` 1～2 句；`风险点[]` 0～2 条对象"
-    "`{问题,结论,依据}`（结论仅「不通过|存疑」）；**禁止**任何其它顶层字段。\n"
-    "三态枚举（严格取值）：可批 → 决策=可批、建议动作=通过、风险=绿；"
-    "需核对 → 决策=需核对、建议动作=退回、风险=黄；"
-    "违规 → 决策=违规拦截、建议动作=驳回|退回、风险=红。\n"
-    "必填：决策、建议动作、风险、一句话结论、AI总结、建议批注、"
-    "风险点、溯源（流程数字ID=E10 流程数字 ID、单据编号=flow= 后的 KSC 单号、工作流ID）。\n"
-    "类型：{type}\n"
-    "外部单号：{external_id}\n"
-    "摘要：{summary}\n"
-    "节点要求：{detail}\n"
-    "事件负载：{raw_preview}\n"
-)
-
 FLOW_ID_IN_TEXT = re.compile(
     r"(?:[0-9]{10,32}|KSC[A-Z]{0,3}[0-9]{8,32})", re.IGNORECASE
 )
@@ -83,24 +60,16 @@ def is_expense_trial_item(item: Mapping[str, Any]) -> bool:
 
 
 TRAVEL_EXPENSE_AGENT_VERSION_ID = "v1-travel-expense-review"
+#: agent 系统提示词只留「任务说明」；结论卡字段/枚举/结构的唯一契约在技能
+#: ``travel-expense-review-checklist`` 的 ``references/output-contract.md``。
+#: 路由不再携带提示词模板（该字段已废弃），事件上下文（含 picc 节点
+#: 提示词 ``detail``、事件负载 ``raw_preview``）由 ``build_event_prompt`` 自动组装。
 TRAVEL_EXPENSE_SYSTEM_PROMPT = (
-    "你是「差旅报销预审助手」，技能 travel-expense-review-checklist。\n\n"
-    "强制流程：\n"
-    "1) **先** `get_ecology10_expense_detail(request_id=\"<E10流程数字ID>\")`；"
-    "request_id 是 19 位纯数字（事件提示 request= 后的数字），"
-    "**不要**传 KSC 单号（flow= 后 KSCBX/KSCCL 开头的单据编号）。"
-    "`userid` 参数直接传事件中的用户 ID（外部调用必传）。"
-    "以工具返回为准，禁止臆造。\n"
-    "2) `AI总结` 的 Markdown 格式**严格按技能** `references/output-contract.md`"
-    "（【报销摘要】+【费用明细】固定两段；**先按单据类型选格式**：KSCBX→费用格式 / KSCCL→差旅格式，规格以该文档为准）。\n"
-    "3) **立刻**只输出一个结论卡 JSON：`决策`、`建议动作`、`风险`、"
-    "`一句话结论`、`AI总结`、`建议批注`、`风险点[]`、`溯源`"
-    "（流程数字ID=E10 流程数字 ID、单据编号=KSC 单号、工作流ID）。禁止编造；禁止自动提交。\n"
-    "4) `建议批注` 1～2 句下一步；`风险点[]` 对象数组 `{问题,结论,依据}`，"
-    "结论仅「不通过|存疑」，**0～2 条**；禁止「已通过」；**禁止**任何其它顶层字段。\n"
-    "5) 三态枚举（严格取值）：可批 → 决策=可批、建议动作=通过、风险=绿；"
-    "需核对 → 决策=需核对、建议动作=退回、风险=黄；"
-    "违规 → 决策=违规拦截、建议动作=驳回|退回、风险=红。"
+    "你是「差旅报销预审助手」，已挂载技能 travel-expense-review-checklist。\n"
+    "先读取技能并严格按技能执行预审：用 get_ecology10_expense_detail 取数"
+    "（userid 传事件中的用户 ID），输出结论卡 JSON。\n"
+    "结论卡结构与 Markdown 格式的唯一契约见技能 references/output-contract.md，"
+    "严格按其输出；只建议，不自动提交。"
 )
 
 
@@ -256,7 +225,8 @@ async def ensure_travel_expense_agent(session: AsyncSession) -> tuple[Any, Any]:
             temperature=0.1,
             system_prompt=TRAVEL_EXPENSE_SYSTEM_PROMPT,
             tools=tools,
-            skills_custom=False,
+            # 白名单是硬边界：必须 skills_custom=True 才生效；False 会全量挂载平台技能
+            skills_custom=True,
             skills=skills,
             status="PUBLISHED",
             comment="Travel expense: E10 workflow detail + Markdown AI summary",
@@ -373,12 +343,10 @@ async def ensure_travel_expense_source_and_route(
             target_agent_id=agent_id,
             priority=10,
             enabled=True,
-            prompt_template=TRAVEL_EXPENSE_PROMPT_TEMPLATE,
         )
         session.add(route)
     else:
         route.enabled = True
-        route.prompt_template = TRAVEL_EXPENSE_PROMPT_TEMPLATE
         if str(getattr(route, "id", "") or "") == TRAVEL_EXPENSE_ROUTE_ID or not str(
             getattr(route, "target_agent_id", None) or ""
         ).strip():
@@ -490,7 +458,6 @@ __all__ = [
     "TRAVEL_EXPENSE_EVENT_TYPE",
     "TRAVEL_EXPENSE_AGENT_ID_DEFAULT",
     "TRAVEL_EXPENSE_WORKFLOW_ID_DEFAULT",
-    "TRAVEL_EXPENSE_PROMPT_TEMPLATE",
     "TravelReviewParseError",
     "agent_travel_review_card_is_complete",
     "parse_agent_review_json",

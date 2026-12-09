@@ -12,7 +12,7 @@ class IngestResult(BaseModel):
     """``POST /api/v1/events/in/{source_key}`` 入站应答。
 
     - ``ignored=True``：映射无事件（如心跳 ping），未落库。
-    - ``duplicate=True``：同一 ``(source_key, external_id)`` 已存在，不再入队。
+    - ``duplicate=True``：同一 ``(source_key, external_id)`` 已存在（纯幂等，不重跑终态）；仍处排队态且掉队时补一次入队。
     - ``queued=True``：本次命中路由并已入队派发。
     - ``event``：与 ``event_id`` 同值，便于对齐外部协议字段名。
     """
@@ -197,7 +197,6 @@ class EventRouteCreate(BaseModel):
     target_agent_id: str = Field(..., min_length=1, max_length=64)
     priority: int = 100
     enabled: bool = True
-    prompt_template: Optional[str] = None
 
 
 class EventRouteUpdate(BaseModel):
@@ -207,7 +206,6 @@ class EventRouteUpdate(BaseModel):
     target_agent_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     priority: Optional[int] = None
     enabled: Optional[bool] = None
-    prompt_template: Optional[str] = None
 
 
 class EventRouteOut(BaseModel):
@@ -218,7 +216,6 @@ class EventRouteOut(BaseModel):
     target_agent_id: str
     priority: int
     enabled: bool
-    prompt_template: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -248,7 +245,6 @@ class SourceMdRoutePreview(BaseModel):
     target_agent_id: str
     priority: int = 100
     enabled: bool = True
-    prompt_template: Optional[str] = None
 
 
 class SourceMdDocumentPreview(BaseModel):

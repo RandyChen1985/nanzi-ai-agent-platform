@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -241,7 +241,6 @@ def _document_to_preview(doc: SourceMdDocument) -> SourceMdDocumentPreview:
                 target_agent_id=r.target_agent_id,
                 priority=r.priority,
                 enabled=r.enabled,
-                prompt_template=r.prompt_template,
             )
             for r in doc.routes
         ],
@@ -506,14 +505,12 @@ async def apply_event_source_md(
                 target_agent_id=route_doc.target_agent_id,
                 priority=route_doc.priority,
                 enabled=route_doc.enabled,
-                prompt_template=route_doc.prompt_template,
             )
             db.add(hit)
         else:
             hit.dispatch_mode = route_doc.dispatch_mode
             hit.priority = route_doc.priority
             hit.enabled = route_doc.enabled
-            hit.prompt_template = route_doc.prompt_template
             hit.updated_at = datetime.utcnow()
         applied_routes.append(hit)
 
@@ -578,7 +575,6 @@ async def export_event_source_md(
                     "target_agent_id": r.target_agent_id,
                     "priority": r.priority,
                     "enabled": r.enabled,
-                    "prompt_template": r.prompt_template,
                 }
                 for r in routes
             ],
@@ -1002,7 +998,6 @@ async def create_event_route(
         target_agent_id=payload.target_agent_id,
         priority=payload.priority,
         enabled=payload.enabled,
-        prompt_template=payload.prompt_template,
     )
     db.add(row)
     await db.commit()
@@ -1061,6 +1056,10 @@ async def delete_event_route(
 async def list_inbound_events(
     source_key: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
+    q: Optional[str] = Query(None, description="关键字：外部编号/摘要/主题模糊"),
+    type_filter: Optional[str] = Query(None, alias="type", description="事件类型模糊"),
+    created_from: Optional[str] = Query(None, description="创建时间起（ISO 日期或日期时间）"),
+    created_to: Optional[str] = Query(None, description="创建时间止（ISO 日期或日期时间）"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     _admin: Dict = Depends(require_admin),
@@ -1071,6 +1070,31 @@ async def list_inbound_events(
         filters.append(InboundEvent.source_key == source_key)
     if status_filter:
         filters.append(InboundEvent.status == status_filter)
+    if q and q.strip():
+        kw = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                InboundEvent.external_id.like(kw),
+                InboundEvent.summary.like(kw),
+                InboundEvent.subject.like(kw),
+            )
+        )
+    if type_filter and type_filter.strip():
+        filters.append(InboundEvent.type.like(f"%{type_filter.strip()}%"))
+    if created_from and created_from.strip():
+        try:
+            filters.append(
+                InboundEvent.created_at >= datetime.fromisoformat(created_from.strip())
+            )
+        except ValueError:
+            raise HTTPException(status_code=422, detail="created_from 不是合法时间")
+    if created_to and created_to.strip():
+        try:
+            filters.append(
+                InboundEvent.created_at <= datetime.fromisoformat(created_to.strip())
+            )
+        except ValueError:
+            raise HTTPException(status_code=422, detail="created_to 不是合法时间")
 
     count_stmt = select(func.count()).select_from(InboundEvent)
     # 同单幂等复用只推 updated_at；按最近活动倒序，再请求的行会浮到前面

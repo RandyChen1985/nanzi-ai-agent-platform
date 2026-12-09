@@ -36,7 +36,6 @@ def _doc(**overrides):
                 "target_agent_id": "sys-agent-chat",
                 "priority": 100,
                 "enabled": True,
-                "prompt_template": None,
             }
         ],
         "body": "## 说明\n对接 OA。\n",

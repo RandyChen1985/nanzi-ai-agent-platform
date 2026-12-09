@@ -1,13 +1,19 @@
 ---
-description: 用户说更新上游代码时必须立刻合并进本地
+description: 用户说更新上游代码时必须立刻合并进本地，并执行新增的数据库升级脚本
 alwaysApply: true
 ---
 
-# 更新上游 = 立刻合并
+# 更新上游 = 立刻合并 + 刷增量 SQL
 
-当用户说「更新上游」「上游更新了」「合一下 Randy / upstream」「nanzi 上游有新提交」等时：
+当用户说「更新上游」「上游更新了」「合一下 Randy / upstream」「nanzi 上游有新提交」「拉取 nanzi github 合并」等时：
 
 1. **立即执行合并**，不要只汇报差异、不要只问要不要合。
 2. 流程：`git fetch upstream` → 在当前开发分支（通常 `main` 或 `dev-agentscope-mcp2.x`）执行 `git merge upstream/main`（分叉时用 merge，不要擅自 rebase / force push）。
-3. 有冲突就解决、跑相关测试、需要时 `./dev.sh`，再汇报结果；用户未要求则不 push。
-4. 「代码已合 / PR 合了」仍按 `AGENTS.md`：`fetch` → `checkout dev-agentscope-mcp2.x` → `merge --ff-only origin/main` → `./dev.sh`。
+3. 有冲突就解决。
+4. **数据库升级（必须做，不要甩回用户）**：
+   - 本仓库主库当前是 **PostgreSQL**（`DATABASE_TYPE=postgresql`）→ 只跑 `db-prod-pg/`；MySQL 用 `db-prod/`，两套不可混用。
+   - 对比本次合入新增/变更的 `db-prod-pg/V*.sql`（及本地未提交但依赖的增量），对开发库**按缺补齐执行**。
+   - **禁止**无脑全量 `./db-prod-pg/apply-sql.sh`（尤其存在同号多文件如 `V129`/`V130`/`V131` 重号时）；应显式指定文件，或用连接串直接执行幂等 SQL。
+   - 执行后用表/列/配置键/seed 行做存在性核对，汇报「跑了哪些、跳过哪些（已存在）」。
+5. 需要时执行 `./dev.sh`（或 `-d` 新会话后台），确认 `/health` 200；用户未要求则不 push。
+6. 「代码已合 / PR 合了」仍按 `AGENTS.md`：`fetch` → `checkout dev-agentscope-mcp2.x` → `merge --ff-only origin/main` → 同样**刷增量 SQL** → `./dev.sh`。

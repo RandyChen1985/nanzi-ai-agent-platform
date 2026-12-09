@@ -2266,6 +2266,11 @@ const onboardingVersion = ref<AIAgentVersion | null>(null);
 // 内置工具清单（isSystem: true）；group_name 仅用于与动态工具保持同构，内置工具始终走关键字归组
 const availableTools: Array<{ name: string; description: string; isSystem: boolean; group_name?: string | null }> = [
   {
+    name: "recognize_invoice",
+    description: "发票结构化识别（国内增值税发票与海外 Invoice）",
+    isSystem: true,
+  },
+  {
     name: "execute_sql_query",
     description: "执行 ClickHouse SQL 查询",
     isSystem: true,

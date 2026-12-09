@@ -56,7 +56,6 @@ async def test_process_refuses_when_owner_missing(monkeypatch):
         enabled=True,
         dispatch_mode="direct",
         target_agent_id="agent-x",
-        prompt_template=None,
     )
     source = SimpleNamespace(source_key="erp", owner_user_id=None)
 
@@ -111,7 +110,6 @@ async def test_process_refuses_owner_user_id_zero(monkeypatch):
         enabled=True,
         dispatch_mode="direct",
         target_agent_id="agent-x",
-        prompt_template=None,
     )
     source = SimpleNamespace(source_key="erp", owner_user_id=0)
 
@@ -138,3 +136,62 @@ async def test_process_refuses_owner_user_id_zero(monkeypatch):
     assert status == "failed"
     assert event.status == "failed"
     run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_load_active_executor_rejects_out_of_int4_id():
+    """外部系统大数字 ID（超平台 int4 主键）→ 预检拒掉，不发查询（免坏事务）。"""
+    session = MagicMock()
+    session.execute = AsyncMock()
+    with pytest.raises(dw.EventDispatchIdentityError):
+        await dw.load_active_executor_user_id(session, 1272310651894186249)
+    session.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_load_active_executor_rejects_non_positive_and_junk():
+    session = MagicMock()
+    session.execute = AsyncMock()
+    for bad in (0, -1, "abc", None):
+        with pytest.raises(dw.EventDispatchIdentityError):
+            await dw.load_active_executor_user_id(session, bad)
+    session.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_one_crash_persists_failed_instead_of_hanging():
+    """process_inbound_event 意外崩溃 → 兜底落 failed，不悬空 dispatching。"""
+    event = SimpleNamespace(status="dispatching")
+
+    async def boom(_event_id):
+        raise RuntimeError("boom")
+
+    async def fake_load(_session, _event_id):
+        return event
+
+    persisted: dict = {}
+
+    async def fake_persist(_session, ev, *, status, dispatch):
+        persisted["status"] = status
+        persisted["dispatch"] = dispatch
+        ev.status = status
+        return True
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    monkeypatch_set = dict(
+        process_inbound_event=boom,
+        AsyncSessionLocal=MagicMock(return_value=session),
+        _load_event=fake_load,
+        _persist_dispatch=fake_persist,
+    )
+    import pytest as _pytest
+
+    with _pytest.MonkeyPatch.context() as mp:
+        for attr, val in monkeypatch_set.items():
+            mp.setattr(dw, attr, val)
+        await dw._run_one("evt-crash-1")
+
+    assert persisted["status"] == "failed"
+    assert "unhandled dispatch error" in persisted["dispatch"]["error"]

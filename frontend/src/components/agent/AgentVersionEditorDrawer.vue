@@ -1453,9 +1453,14 @@ const externalCreationMissingFields = computed(() => {
                     :class="!onlySelectedTools ? 'bg-white shadow-sm text-primary' : 'text-gray-400 hover:text-gray-600'"
                   >全部</button>
                 </div>
-                <span class="text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full whitespace-nowrap">
+                <button
+                  type="button"
+                  @click="emit('update:onlySelectedTools', !onlySelectedTools)"
+                  :title="onlySelectedTools ? '点击恢复显示全部工具' : '点击只看已勾选的工具'"
+                  class="text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full whitespace-nowrap transition-colors hover:bg-primary/20"
+                >
                   已选 {{ selectedToolsCount }}/{{ allAvailableToolsCount + mcpToolsCount }}
-                </span>
+                </button>
               </div>
               <!-- 分组批量展开 / 折叠：图标按钮 + 细竖线，避免与右侧页签组形成两个并列的「盒子」 -->
               <div
@@ -1513,7 +1518,7 @@ const externalCreationMissingFields = computed(() => {
                   @click="emit('update:toolTab', 'skills')"
                   class="px-3 py-1.5 rounded-md transition-all font-medium"
                   :class="toolTab === 'skills' ? 'bg-white shadow-sm text-primary' : 'text-gray-400'"
-                >Skills ({{ versionForm.skills_custom ? selectedSkillsCount : enabledSkillsCount }}/{{ enabledSkillsCount }})</button>
+                >Skills ({{ versionForm.skills_custom ? `${selectedSkillsCount}/${enabledSkillsCount}` : '默认全量' }})</button>
               </div>
             </div>
 
@@ -1544,7 +1549,7 @@ const externalCreationMissingFields = computed(() => {
                     :class="isFiltering ? 'cursor-default' : ''"
                     class="flex items-center gap-2 min-w-0 flex-1 text-left"
                   >
-                    <svg class="w-3.5 h-3.5 text-gray-400 transition-transform" :class="{ 'rotate-90': !isStaticGroupCollapsed(group.label) || isFiltering }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg class="w-3.5 h-3.5 text-gray-400 transition-transform" :class="{ 'rotate-90': !isStaticGroupCollapsed(group.label) || isFiltering || staticGroupState(group.tools) !== 'none' }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
                     </svg>
                     <span class="text-xs">{{ group.icon }}</span>
@@ -1567,7 +1572,7 @@ const externalCreationMissingFields = computed(() => {
                     {{ isAllStaticGroupSelected(group.label) ? '取消全选' : '全选' }}
                   </button>
                 </div>
-                <div v-show="!isStaticGroupCollapsed(group.label) || isFiltering" class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3">
+                <div v-show="!isStaticGroupCollapsed(group.label) || isFiltering || staticGroupState(group.tools) !== 'none'" class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3">
                   <div
                     v-for="tool in group.tools"
                     :key="tool.name"
@@ -1770,7 +1775,7 @@ const externalCreationMissingFields = computed(() => {
                       : 'border-b-indigo-100/50 border-l-transparent bg-primary/5'"
                 >
                   <button type="button" @click="emit('toggleMcpGroupCollapse', serverName)" :disabled="isFiltering" :title="isFiltering ? '搜索或「已选」视图下分组固定展开，切回「全部」后可折叠' : ''" :class="isFiltering ? 'cursor-default' : ''" class="flex items-center gap-1.5 min-w-0 flex-1 text-left">
-                    <svg class="w-3.5 h-3.5 text-primary transition-transform shrink-0" :class="{ 'rotate-90': !isMcpGroupCollapsed(serverName) || isFiltering }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg class="w-3.5 h-3.5 text-primary transition-transform shrink-0" :class="{ 'rotate-90': !isMcpGroupCollapsed(serverName) || isFiltering || mcpGroupState(tools) !== 'none' }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
                     </svg>
                     <span class="min-w-0 flex-1">
@@ -1803,7 +1808,7 @@ const externalCreationMissingFields = computed(() => {
                     {{ isAllMcpSelected(serverName, tools) ? '取消全选' : '一键全选' }}
                   </button>
                 </div>
-                <div v-show="!isMcpGroupCollapsed(serverName) || isFiltering" class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3">
+                <div v-show="!isMcpGroupCollapsed(serverName) || isFiltering || mcpGroupState(tools) !== 'none'" class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3">
                   <div
                     v-for="tool in tools"
                     :key="tool.id"

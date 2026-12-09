@@ -62,8 +62,7 @@ JSON Schema：
       "dispatch_mode": "direct",
       "target_agent_id": "agent-id",
       "priority": 100,
-      "enabled": true,
-      "prompt_template": null
+      "enabled": true
     }}
   ],
   "body": "可选中文说明正文"

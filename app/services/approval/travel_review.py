@@ -1,24 +1,39 @@
 """差旅审核结论卡：固定检查清单（Rule）+ LLM 语义合并 + 代码汇总。
 
-第一期钉死出差申请（``workflowId=63``）。``suggested_action`` 只建议，不自动 submit。
+第一期钉死出差申请（``workflowId=63``）。``建议动作`` 只建议，不自动 submit。
 Rule 函数与 ``merge_travel_review_card`` 供工具/显式降级使用；**产品主路径**以 Agent
 挂载技能后输出的完整结论卡为准，服务侧不得静默把 Rule 结果当真相源。
 详见 ``docs/superpowers/specs/2026-11-27-travel-review-checklist-design.md``。
+
+契约定稿（唯一契约本体：技能 ``references/output-contract.md``，中文键）：顶层四键
+``决策``（可批|需核对|违规拦截）/``风险``（绿|黄|红）/``AI总结``/``溯源``
+（{流程数字ID,单据编号,工作流ID}）。**全部展示内容都在 ``AI总结``**（五段 Markdown：
+【报销摘要】【费用明细】【结论】【风险点】【建议】），禁止展示内容写在 ``AI总结``
+之外。消费侧一律读中文键。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import datetime
 from html import unescape
 from typing import Any, Mapping
 
-DECISIONS = frozenset({"pass", "challenge", "reject_suggest"})
-ACTIONS = frozenset({"approve", "reject", "return"})
-RISKS = frozenset({"green", "yellow", "red"})
-CONFIDENCES = frozenset({"high", "medium", "low"})
-FIELD_RESULTS = frozenset({"ok", "warn", "info", "fail"})
+from app.services.approval.md_summary import _md_risk_items
+
+logger = logging.getLogger(__name__)
+
+# —— 结论卡中文契约枚举（技能 references/output-contract.md）——
+DECISIONS = frozenset({"可批", "需核对", "违规拦截"})
+ACTIONS = frozenset({"通过", "驳回", "退回"})
+RISKS = frozenset({"绿", "黄", "红"})
+RISK_POINT_CONCLUSIONS = frozenset({"不通过", "存疑"})
+# 顶层白名单：契约「禁止任何其它顶层字段」；校验对白名单外键放行仅记日志，避免误杀
+CARD_KEYS = frozenset({"AI总结", "溯源"})
+
+# 内部检查清单结果码（Rule/LLM 语义合并机器用；属 skill 脚本契约，非结论卡契约）
 CHECK_RESULTS = frozenset({"pass", "warn", "fail", "skip"})
 
 RULE_CHECK_IDS = (
@@ -195,11 +210,18 @@ def normalize_travel_detail(detail: Mapping[str, Any] | None) -> dict[str, Any]:
     )
     workflow_id = _clean_text(raw.get("workflow_id") or raw.get("workflowId") or "63") or "63"
     node_id = _clean_text(raw.get("node_id") or raw.get("currentNodeId"))
+    bill_no = _clean_text(
+        raw.get("单据编号")
+        or raw.get("bill_no")
+        or raw.get("单号")
+        or fields.get("单据编号")
+    )
 
     return {
         "request_id": request_id,
         "workflow_id": workflow_id,
         "node_id": node_id,
+        "bill_no": bill_no,
         "flow_name": flow_name,
         "status_label": status_label,
         "fields": fields,
@@ -221,6 +243,165 @@ def _summarize_itinerary(value: Any) -> str:
         dst = _clean_text(row.get("到达地点"))
         parts.append(f"{src}→{dst}·{mode}")
     return "；".join(parts)
+
+
+def _money_md(value: Any) -> str:
+    """金额 → 千分位两位小数 + 加粗红色（契约通用总则）；无法解析按原文。"""
+    text = _clean_text(value)
+    if not text:
+        return ""
+    try:
+        amount = float(text.replace(",", ""))
+    except ValueError:
+        return text
+    return f'<span style="color:red">**{amount:,.2f}**</span>'
+
+
+def _summary_section_lines(view: Mapping[str, Any]) -> list[str]:
+    """【报销摘要】字段行：字段名直接开头、空值显示 ``-``；无数据返回空（省段）。"""
+    fields = view.get("fields") if isinstance(view.get("fields"), dict) else {}
+    if not fields:
+        return []
+
+    def first_value(keys: tuple[str, ...]) -> str:
+        for key in keys:
+            raw_value = fields.get(key)
+            text = _clean_text(raw_value)
+            if text:
+                return f"{raw_value:g}" if isinstance(raw_value, (int, float)) else text
+        return ""
+
+    if any(key in fields for key in ("出差说明", "出差明细", "出差人")):
+        # 出差申请单：申请字段行
+        rows = (
+            ("申请人", ("申请人", "出差人")),
+            ("申请人部门", ("申请人部门", "出差人部门")),
+            ("出差说明", ("出差说明",)),
+            ("出发日期", ("出发日期",)),
+            ("最终返回日期", ("最终返回日期",)),
+            ("出差天数(天)", ("出差天数(天)", "出差天数")),
+            ("出差起、止城市（含经停）", ("出差起、止城市（含经停）",)),
+        )
+        lines = [f"{label}：{first_value(keys) or '-'}" for label, keys in rows]
+    else:
+        # 费用/差旅报销单：固定 8 行（差旅报销 B 格式部门在公司前）
+        company = ("报销公司", ("报销公司",))
+        dept = ("报销部门", ("报销部门",))
+        if str(view.get("bill_no") or "").upper().startswith("KSCCL"):
+            order = (dept, company)
+        else:
+            order = (company, dept)
+        lines = [
+            f"{label}：{first_value(keys) or '-'}"
+            for label, keys in (("报销人", ("报销人",)), *order, ("报销事由", ("报销事由",)))
+        ]
+        for label, keys in (
+            ("实际支付金额", ("实际支付金额",)),
+            ("申请报销金额", ("申请报销金额",)),
+        ):
+            lines.append(f"{label}：{_money_md(first_value(keys)) or '-'}")
+        lines += [
+            f"{label}：{first_value(keys) or '-'}"
+            for label, keys in (("币种", ("币种",)), ("结算方式", ("结算方式",)))
+        ]
+    return lines if any(not line.endswith("：-") for line in lines) else []
+
+
+def _detail_md_table(view: Mapping[str, Any]) -> str:
+    """【费用明细】表格；无明细行返回空串（省段）。
+
+    费用行按契约 A/B 格式（差旅报销 B 只列申请报销金额 > 0 的行；费用报销 A
+    超 5 行加序号列并写共计行）；行程行（出差明细）用交通五列表。
+    """
+    fields = view.get("fields") if isinstance(view.get("fields"), dict) else {}
+    rows_raw = fields.get("费用明细")
+    if not isinstance(rows_raw, list) or not rows_raw:
+        rows_raw = fields.get("出差明细")
+    rows = (
+        [row for row in rows_raw if isinstance(row, dict)]
+        if isinstance(rows_raw, list)
+        else []
+    )
+    if not rows:
+        return ""
+
+    if any("交通方式" in row for row in rows):
+        columns = ("交通方式", "出发地点", "到达地点", "开始日期", "结束日期")
+        lines = [
+            "| " + " | ".join(columns) + " |",
+            "| " + " | ".join("---" for _ in columns) + " |",
+        ]
+        for row in rows:
+            lines.append(
+                "| " + " | ".join(_clean_text(row.get(col)) or "-" for col in columns) + " |"
+            )
+        return "\n".join(lines)
+
+    def row_value(row: Mapping[str, Any], *keys: str) -> str:
+        for key in keys:
+            text = _clean_text(row.get(key))
+            if text:
+                return text
+        return ""
+
+    def money_bold(text: str) -> str:
+        if not text:
+            return ""
+        try:
+            return f"**{float(text.replace(',', '')):,.2f}**"
+        except ValueError:
+            return text
+
+    is_travel_expense = str(view.get("bill_no") or "").upper().startswith("KSCCL")
+    if is_travel_expense:
+        # B · 差旅报销：四列，申请报销金额 <= 0 的行不展示
+        columns = ("费用类型", "申请报销金额", "实际报销金额", "预算占用月份")
+        shown = [
+            row
+            for row in rows
+            if _amount_is_positive(row_value(row, "申请报销金额"))
+        ]
+    else:
+        # A · 费用报销：五列，全量展示
+        columns = ("费用承担部门", "费用项目", "申请报销金额", "实际报销金额", "预算占用月份")
+        shown = rows
+    if not shown:
+        return ""
+
+    def cell(row: Mapping[str, Any], column: str) -> str:
+        if column == "费用类型":
+            return row_value(row, "费用类型", "费用项目") or "-"
+        if column == "费用项目":
+            return row_value(row, "费用项目", "费用类型") or "-"
+        if column == "实际报销金额":
+            return money_bold(row_value(row, "实际报销金额", "实报金额")) or "-"
+        if column == "申请报销金额":
+            return money_bold(row_value(row, "申请报销金额")) or "-"
+        return row_value(row, column) or "-"
+
+    aligns = ["---:" if col in ("申请报销金额", "实际报销金额") else "---" for col in columns]
+    indexed = (not is_travel_expense) and len(shown) > 5
+    header = (("| 序号 | " + " | ".join(columns)) if indexed else ("| " + " | ".join(columns))) + " |"
+    align_row = ("| ---: | " if indexed else "| ") + " | ".join(aligns) + " |"
+    lines = [header, align_row]
+    for index, row in enumerate(shown, start=1):
+        cells = [cell(row, col) for col in columns]
+        if indexed:
+            cells = [str(index), *cells]
+        lines.append("| " + " | ".join(cells) + " |")
+    if indexed:
+        lines.append(f"共计 {len(shown)} 条明细")
+    return "\n".join(lines)
+
+
+def _amount_is_positive(text: str) -> bool:
+    """申请报销金额 > 0 判定（B 格式过滤用）；无法解析时不过滤（信息不丢）。"""
+    if not text:
+        return True
+    try:
+        return float(text.replace(",", "")) > 0
+    except ValueError:
+        return True
 
 
 def run_travel_rule_checks(view: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -395,7 +576,12 @@ def summarize_from_checks(
     headline: str | None = None,
     suggested_comment: str | None = None,
 ) -> dict[str, Any]:
-    """由 checks 汇总 decision/risk/action/reasons/文案。"""
+    """由内部检查清单汇总两键中文结论卡（Rule 降级路径出卡）。
+
+    ``AI总结`` 为契约五段 Markdown（【报销摘要】【费用明细】【结论】【风险点】
+    【建议】，无数据的段省略），全部展示内容都在其中；出参仅 ``AI总结``/``溯源``
+    两键，分流由消费方从 ``AI总结`` 推断，不含多余键。
+    """
     by_id = _index_checks(checks)
     view = view or {}
     status_label = _clean_text(view.get("status_label"))
@@ -415,80 +601,76 @@ def summarize_from_checks(
     ) in {"fail", "warn", "skip"}
 
     if result_of("form_is_travel") == "fail":
-        decision, action, risk, confidence = "reject_suggest", "return", "red", "high"
+        decision, action, risk = "违规拦截", "退回", "红"
         default_headline = "非出差申请单，不按差旅预审结论处理"
         default_comment = "请确认流程类型；本清单仅适用于出差申请。"
     elif unresolved_reject:
-        decision, action, risk, confidence = "challenge", "reject", "yellow", "medium"
+        decision, action, risk = "需核对", "退回", "黄"
         note = (by_id.get("prior_reject") or {}).get("note") or "上级已退回"
         default_headline = (
             f"存在退回记录，当前在「{status_label or '审批中'}」；需先处理退回意见"
         )
         default_comment = f"建议驳回或退回申请人：{note}。请补充必要性说明或调整行程后再报。"
     elif hard_fails:
-        decision, action, risk, confidence = "reject_suggest", "return", "red", "high"
+        decision, action, risk = "违规拦截", "退回", "红"
         default_headline = "关键检查未通过，建议退回补齐"
         default_comment = "建议退回申请人补齐必填信息后再审。"
     elif soft_warns:
-        decision, action, risk, confidence = "pass", "approve", "yellow", "medium"
+        decision, action, risk = "可批", "通过", "黄"
         default_headline = "主项通过，存在提示项，批准前请扫一眼"
         default_comment = "建议批准；请留意提示项。"
     else:
-        decision, action, risk, confidence = "pass", "approve", "green", "high"
+        decision, action, risk = "可批", "通过", "绿"
         default_headline = "检查项均通过，未见阻断性问题"
         default_comment = "建议批准。"
 
-    reasons: list[dict[str, str]] = []
-    for c in checks:
-        if str(c.get("result")) not in {"fail", "warn"}:
-            continue
-        reasons.append(
-            {
-                "code": str(c.get("id") or ""),
-                "text": str(c.get("note") or c.get("title") or ""),
-                "evidence": str(c.get("evidence") or "field"),
-            }
-        )
+    # 风险点：fail→不通过、warn→存疑；不通过优先，契约 0～2 条
+    points: list[dict[str, str]] = []
+    for want_result in ("fail", "warn"):
+        for c in checks:
+            if str(c.get("result")) != want_result:
+                continue
+            if len(points) >= 2:
+                break
+            cid = str(c.get("id") or "")
+            points.append(
+                {
+                    "问题": str(c.get("note") or c.get("title") or cid),
+                    "结论": "不通过" if want_result == "fail" else "存疑",
+                    "依据": str(c.get("title") or cid),
+                }
+            )
+        if len(points) >= 2:
+            break
 
+    # 全部展示内容汇成 AI总结（契约五段 Markdown，无数据的段省略）
+    md: list[str] = []
+
+    def add_section(title: str, body_lines: list[str]) -> None:
+        if not body_lines:
+            return
+        if md:
+            md.append("")
+        md.append(f"**【{title}】**")
+        md.extend(body_lines)
+
+    detail_md = _detail_md_table(view)
+    add_section("报销摘要", _summary_section_lines(view))
+    add_section("费用明细", detail_md.splitlines() if detail_md else [])
+    add_section("结论", [(headline or "").strip() or default_headline])
+    add_section(
+        "风险点",
+        [f"- {p['问题']}（{p['结论']}）" for p in points],
+    )
+    add_section("建议", [(suggested_comment or "").strip() or default_comment])
     return {
-        "decision": decision,
-        "suggested_action": action,
-        "risk": risk,
-        "confidence": confidence,
-        "headline": (headline or "").strip() or default_headline,
-        "suggested_comment": (suggested_comment or "").strip() or default_comment,
-        "reasons": reasons,
+        "AI总结": "\n".join(md),
+        "溯源": {
+            "流程数字ID": view.get("request_id") or "",
+            "单据编号": view.get("bill_no") or "",
+            "工作流ID": view.get("workflow_id") or "63",
+        },
     }
-
-
-def checks_to_field_checks(checks: list[dict[str, Any]], view: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """兼容旧 ``field_checks`` 形态。"""
-    fields = view.get("fields") if isinstance(view.get("fields"), dict) else {}
-    mapping = {
-        "purpose_present": ("出差说明", fields.get("出差说明")),
-        "itinerary_present": ("出差明细", _summarize_itinerary(fields.get("出差明细"))),
-        "date_consistency": ("出差天数(天)", fields.get("出差天数(天)")),
-        "project_meta": ("是否项目出差", fields.get("是否项目出差")),
-        "attachment_hint": ("附件", fields.get("附件")),
-        "prior_reject": ("审批轨迹", None),
-        "form_is_travel": ("表单类型", "出差" if view.get("is_travel_form") else "非出差"),
-        "purpose_quality": ("出差说明·充分性", fields.get("出差说明")),
-        "reject_addressed": ("退回回应", None),
-    }
-    result_map = {"pass": "ok", "warn": "warn", "fail": "fail", "skip": "info"}
-    out: list[dict[str, Any]] = []
-    for c in checks:
-        cid = str(c.get("id") or "")
-        field, value = mapping.get(cid, (c.get("title") or cid, None))
-        out.append(
-            {
-                "field": field,
-                "value": value,
-                "result": result_map.get(str(c.get("result")), "info"),
-                "note": c.get("note") or "",
-            }
-        )
-    return out
 
 
 def merge_travel_review_card(
@@ -497,7 +679,12 @@ def merge_travel_review_card(
     rule_checks: list[dict[str, Any]] | None = None,
     agent_partial: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Rule checks + Agent 语义片段 → 完整结论卡；rule hard 不可被覆盖。"""
+    """Rule checks + Agent 语义片段 → 完整中文结论卡；rule hard 不可被覆盖。
+
+    ``agent_partial`` 为内部检查清单语义片段（``checks``/``headline``/
+    ``suggested_comment``，与 ``rule_checks`` 同属 skill 脚本契约词汇），
+    **不是**结论卡契约；出参一律中文键。
+    """
     view = normalize_travel_detail(detail)
     rules = list(rule_checks if rule_checks is not None else run_travel_rule_checks(view))
     by_id = _index_checks(rules)
@@ -568,18 +755,9 @@ def merge_travel_review_card(
         headline=_clean_text(partial.get("headline")) or None,
         suggested_comment=_clean_text(partial.get("suggested_comment")) or None,
     )
-    card = {
-        **summary,
-        "checks": checks,
-        "field_checks": checks_to_field_checks(checks, view),
-        "source": {
-            "request_id": view.get("request_id") or "",
-            "workflow_id": view.get("workflow_id") or "63",
-            "node_id": view.get("node_id") or "",
-            "flow_name": view.get("flow_name") or "",
-        },
-    }
-    return validate_travel_review_card(card)
+    # AI总结 以 summarize 产出为准（agent_partial 的语义片段已按 merge 语义并入
+    # 【结论】/【建议】段），不再覆盖；出参两键，不含多余键
+    return validate_travel_review_card(dict(summary))
 
 
 def build_detail_digest(detail: Mapping[str, Any]) -> dict[str, Any]:
@@ -615,24 +793,16 @@ def build_detail_digest(detail: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def agent_travel_review_card_is_complete(card: Mapping[str, Any] | None) -> bool:
-    """Agent 完整结论卡：结构合法，且 checks 可展示或已有 Markdown ai_summary。"""
+    """Agent 完整结论卡快速判定（两键契约）：``AI总结`` 非空、``溯源`` 是对象。
+
+    契约定稿两键（``AI总结``/``溯源``）；``溯源.流程数字ID`` 必填面由
+    ``validate_travel_review_card`` 把关。
+    """
     if not isinstance(card, Mapping):
         return False
-    if str(card.get("decision") or "").strip() not in DECISIONS:
+    if not str(card.get("AI总结") or "").strip():
         return False
-    if not isinstance(card.get("source"), dict):
-        return False
-    if str(card.get("ai_summary") or "").strip():
-        return True
-    checks = card.get("checks")
-    if not isinstance(checks, list) or not checks:
-        return False
-    for item in checks:
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("result") or "").strip().lower() not in {"", "skip"}:
-            return True
-    return False
+    return isinstance(card.get("溯源"), dict)
 
 
 def build_agent_prompt_payload(
@@ -668,57 +838,29 @@ def build_agent_prompt_payload(
 
 
 def validate_travel_review_card(card: dict[str, Any]) -> dict[str, Any]:
+    """按 skill 契约校验结论卡（唯一契约本体：技能 ``references/output-contract.md``）。
+
+    契约定稿：顶层只认 ``AI总结``/``溯源`` 两键；必填 ``AI总结`` 非空（**全部展示
+    内容都在这里**，五段 Markdown：【报销摘要】【费用明细】【结论】【风险点】
+    【建议】）、``溯源.流程数字ID``。分流（决策/风险）由消费方从 ``AI总结`` 推断，
+    不是输出契约字段。白名单外顶层键放行仅记日志（不强制）。
+    """
     if not isinstance(card, dict):
         raise TravelReviewParseError("结论卡必须是对象")
-    decision = str(card.get("decision") or "").strip()
-    action = str(card.get("suggested_action") or "").strip()
-    risk = str(card.get("risk") or "").strip()
-    confidence = str(card.get("confidence") or "medium").strip() or "medium"
-    if decision not in DECISIONS:
-        raise TravelReviewParseError(f"非法 decision: {decision!r}")
-    if action not in ACTIONS:
-        raise TravelReviewParseError(f"非法 suggested_action: {action!r}")
-    if risk not in RISKS:
-        raise TravelReviewParseError(f"非法 risk: {risk!r}")
-    if confidence not in CONFIDENCES:
-        raise TravelReviewParseError(f"非法 confidence: {confidence!r}")
-    headline = str(card.get("headline") or "").strip()
-    if not headline:
-        raise TravelReviewParseError("headline 不能为空")
-    reasons = card.get("reasons")
-    if not isinstance(reasons, list):
-        raise TravelReviewParseError("reasons 必须是数组")
-    field_checks = card.get("field_checks")
-    if field_checks is None:
-        field_checks = []
-        card["field_checks"] = field_checks
-    if not isinstance(field_checks, list):
-        raise TravelReviewParseError("field_checks 必须是数组")
-    for item in field_checks:
-        if not isinstance(item, dict):
-            raise TravelReviewParseError("field_checks 项必须是对象")
-        result = str(item.get("result") or "").strip()
-        if result not in FIELD_RESULTS:
-            raise TravelReviewParseError(f"非法 field result: {result!r}")
-    checks = card.get("checks")
-    if checks is None:
-        checks = []
-        card["checks"] = checks
-    if not isinstance(checks, list):
-        raise TravelReviewParseError("checks 必须是数组")
-    for item in checks:
-        if not isinstance(item, dict):
-            raise TravelReviewParseError("checks 项必须是对象")
-        result = str(item.get("result") or "").strip()
-        if result not in CHECK_RESULTS:
-            raise TravelReviewParseError(f"非法 check result: {result!r}")
-        if not str(item.get("id") or "").strip():
-            raise TravelReviewParseError("checks.id 必填")
-    source = card.get("source")
-    if not isinstance(source, dict) or not str(source.get("request_id") or "").strip():
-        raise TravelReviewParseError("source.request_id 必填")
-    card["confidence"] = confidence
-    card["suggested_comment"] = str(card.get("suggested_comment") or "").strip()
+    ai_summary = str(card.get("AI总结") or "").strip()
+    if not ai_summary:
+        raise TravelReviewParseError("AI总结 不能为空（全部展示内容都在 AI总结 里）")
+    card["AI总结"] = ai_summary
+
+    source = card.get("溯源")
+    if not isinstance(source, dict):
+        raise TravelReviewParseError("溯源 必须是对象")
+    if not str(source.get("流程数字ID") or "").strip():
+        raise TravelReviewParseError("溯源.流程数字ID 必填")
+
+    extra_keys = [key for key in card if key not in CARD_KEYS]
+    if extra_keys:
+        logger.warning("结论卡含白名单外顶层字段（放行）：%s", extra_keys)
     return card
 
 
@@ -749,18 +891,13 @@ def parse_agent_partial_json(text: str) -> dict[str, Any]:
 
 
 def parse_agent_review_json(text: str) -> dict[str, Any]:
-    """兼容：完整结论卡直接校验；否则当作 partial（调用方应再 merge）。"""
+    """完整中文结论卡直接校验；否则当作 partial（调用方应再 merge）。
+
+    """
     data = parse_agent_partial_json(text)
-    # 完整卡（含 decision）走旧路径
-    if str(data.get("decision") or "").strip() in DECISIONS and isinstance(
-        data.get("source"), dict
-    ):
-        if "checks" not in data:
-            data["checks"] = []
-        if "field_checks" not in data:
-            data["field_checks"] = []
-        if "reasons" not in data:
-            data["reasons"] = []
+
+    # 完整卡判定（两键契约）：AI总结 非空 + 溯源 是对象
+    if agent_travel_review_card_is_complete(data):
         return validate_travel_review_card(data)
     raise TravelReviewParseError("Agent 输出不是完整结论卡；请使用 merge_travel_review_card")
 
@@ -770,23 +907,35 @@ def build_travel_review_card(
     *,
     degraded: bool = False,
 ) -> dict[str, Any]:
-    """Rule 汇总出卡；``degraded=True`` 时标记显式降级（非 Agent 完整自治）。"""
+    """Rule 汇总出中文卡；``degraded=True`` 时标记显式降级（非 Agent 完整自治）。"""
     card = merge_travel_review_card(detail, agent_partial=None)
     if degraded:
+        # 降级标记放溯源.degraded；顶层 degraded 为历史标记（白名单外顶层键，
+        # 校验只放行记日志，不再新增此类键）
         card["degraded"] = True
-        source = dict(card.get("source") or {})
+        source = dict(card.get("溯源") or {})
         source["degraded"] = True
         source["engine"] = "rule"
-        card["source"] = source
+        card["溯源"] = source
     return card
 
 
-def checks_summary_text(checks: list[dict[str, Any]] | None) -> str:
-    counts = {"fail": 0, "warn": 0, "pass": 0, "skip": 0}
-    for c in checks or []:
-        if not isinstance(c, dict):
-            continue
-        r = str(c.get("result") or "")
-        if r in counts:
-            counts[r] += 1
-    return f"{counts['fail']} fail · {counts['warn']} warn · {counts['pass']} pass"
+def checks_summary_text(
+    ai_summary: str | list[dict[str, Any]] | None,
+) -> str:
+    """``AI总结``【风险点】段 → 计数摘要文本；对外格式保持原样（不通过→fail、存疑→warn）。
+
+    契约把展示内容全部收进 ``AI总结``，顶层已无 ``风险点[]``：入参传 ``AI总结``
+    Markdown，从 ``- 问题（不通过|存疑）`` 行计数。兼容旧 ``风险点`` 列表入参
+    （按 ``结论`` 键计数）。
+    """
+    if isinstance(ai_summary, str):
+        items: list[Mapping[str, Any]] = list(_md_risk_items(ai_summary))
+    else:
+        items = [item for item in (ai_summary or []) if isinstance(item, Mapping)]
+    counts = {"不通过": 0, "存疑": 0}
+    for item in items:
+        conclusion = str(item.get("结论") or "").strip()
+        if conclusion in counts:
+            counts[conclusion] += 1
+    return f"{counts['不通过']} fail · {counts['存疑']} warn · 0 pass"
