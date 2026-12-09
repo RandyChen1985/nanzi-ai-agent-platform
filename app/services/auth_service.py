@@ -622,10 +622,67 @@ class AuthService:
 
     @staticmethod
     def resolve_client_ip(request) -> str:
-        """TCP 对端地址（uvicorn 在其被信任时会用 XFF 改写为真实客户端）。"""
+        """真实客户端 IP。
+
+        两段式：
+        ① uvicorn 配了 `--forwarded-allow-ips` 且信任对端时，`request.client.host`
+           已经被改写成真实客户端，直接用；
+        ② 否则对端是**反代 / 网关**（回环或私网），此时去读转发头。
+
+        为什么②必须做：`--forwarded-allow-ips` 默认只信任 `127.0.0.1`。nginx 在另一台
+        机器或另一个容器时（如 `10.4.192.70`），uvicorn 不采信 XFF，登录日志里记的
+        就全是代理 IP —— 排查「谁在试密码」时等于没有信息。
+
+        只在**对端是私网/回环**时才读转发头：公网客户端直连时对端本身就是它自己，
+        不走进这个分支，因此内网之外无法靠伪造 XFF 冒充他人。
+        """
         client = getattr(request, "client", None)
         host = getattr(client, "host", None) if client else None
-        return host or "unknown"
+        peer = str(host or "").strip()
+
+        normalized = AuthService._normalize_ip(peer)
+        if normalized is not None:
+            try:
+                if ipaddress.ip_address(normalized).is_global:
+                    return normalized  # 对端就是真实客户端
+            except ValueError:  # pragma: no cover
+                pass
+
+        forwarded = AuthService._forwarded_client_ip(request)
+        if forwarded:
+            return forwarded
+        # 回退到对端本身，但用归一化形态（去掉端口、压缩 IPv6）
+        return normalized or peer or "unknown"
+
+    @staticmethod
+    def _forwarded_client_ip(request) -> Optional[str]:
+        """从转发头里取真实客户端；取不到或不是合法 IP 时返回 None。
+
+        优先级：`X-Real-IP`（nginx 单值，最直接）→ `X-Forwarded-For` 最左项
+        （标准约定最左是原始客户端；右边的都是各级代理）。
+        """
+        headers = getattr(request, "headers", None)
+        if headers is None:
+            return None
+        try:
+            real_ip = headers.get("x-real-ip")
+        except Exception:  # pragma: no cover - 非标准 Request 替身
+            real_ip = None
+        candidate = AuthService._normalize_ip(real_ip)
+        if candidate:
+            return candidate
+
+        try:
+            chain = headers.get("x-forwarded-for")
+        except Exception:  # pragma: no cover
+            chain = None
+        if not chain:
+            return None
+        for hop in str(chain).split(","):
+            normalized = AuthService._normalize_ip(hop)
+            if normalized:
+                return normalized
+        return None
 
     @classmethod
     def resolve_rate_limit_source(cls, request) -> Optional[str]:

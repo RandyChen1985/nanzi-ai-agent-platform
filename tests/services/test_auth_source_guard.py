@@ -91,3 +91,55 @@ def test_protected_accounts_come_from_config_object():
     assert cfg.is_protected("admin") is True
     assert cfg.is_protected("ADMIN") is True
     assert cfg.is_protected("root") is False
+
+
+def _req(peer, headers=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        client=SimpleNamespace(host=peer) if peer else None,
+        headers=headers or {},
+    )
+
+
+def test_resolve_client_ip_prefers_forwarded_header_behind_proxy():
+    """对端是反代（私网/回环）时，要读 X-Real-IP / X-Forwarded-For。
+
+    现场：nginx 在 10.4.192.70，uvicorn 默认只信任 127.0.0.1 的转发头，
+    request.client.host 就一直是 10.4.192.70 —— 登录日志里所有记录同一个代理 IP。
+    """
+    from app.services.auth_service import AuthService
+
+    assert AuthService.resolve_client_ip(
+        _req("10.4.192.70", {"x-forwarded-for": "203.0.113.9, 10.4.192.70"})
+    ) == "203.0.113.9"
+    assert AuthService.resolve_client_ip(
+        _req("10.4.192.70", {"x-real-ip": "203.0.113.9"})
+    ) == "203.0.113.9"
+    # 两个都有时 X-Real-IP 优先（nginx 单值，最直接）
+    assert AuthService.resolve_client_ip(
+        _req("10.4.192.70", {"x-real-ip": "203.0.113.9", "x-forwarded-for": "198.51.100.7"})
+    ) == "203.0.113.9"
+
+
+def test_resolve_client_ip_ignores_forwarded_header_for_public_peer():
+    """公网客户端直连时不采信转发头 —— 否则谁都能靠伪造 XFF 冒充他人。"""
+    from app.services.auth_service import AuthService
+
+    assert AuthService.resolve_client_ip(
+        _req("8.8.8.8", {"x-forwarded-for": "1.2.3.4"})
+    ) == "8.8.8.8"
+
+
+def test_resolve_client_ip_falls_back_and_normalizes():
+    from app.services.auth_service import AuthService
+
+    # 无反代头 → 回退对端本身
+    assert AuthService.resolve_client_ip(_req("10.4.192.70")) == "10.4.192.70"
+    # 带端口 / IPv6 方括号都要归一化
+    assert AuthService.resolve_client_ip(_req("[2001:db8::1]:443")) == "2001:db8::1"
+    assert AuthService.resolve_client_ip(_req("10.4.192.70:55123")) == "10.4.192.70"
+    # 垃圾转发头不能当成 IP
+    assert AuthService.resolve_client_ip(
+        _req("10.4.192.70", {"x-forwarded-for": "unknown"})
+    ) == "10.4.192.70"
