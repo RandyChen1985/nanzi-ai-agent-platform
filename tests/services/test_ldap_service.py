@@ -143,3 +143,19 @@ def test_probe_attributes_returns_base_dn_and_headcount(monkeypatch):
     assert '"user_count"' in src
     # 计数要用与探测同一口径的 PROBE_SCOPE，不能再套当前配置的范围
     assert "PROBE_SCOPE" in src
+
+
+def test_count_by_filter_strips_login_clause():
+    """试算要能接受向导生成的完整过滤器（含 {login}）。
+
+    向导生成的必然是 `(&(uid={login})(objectClass=...))` 形式，而试算要的是「范围」。
+    原先直接报错「不能带 {login}」，导致「试算可登录人数」按钮永远失败。
+    """
+    import inspect
+
+    from app.services.ldap_service import LdapService
+
+    src = inspect.getsource(LdapService._count_by_filter)
+    assert "_strip_login_clause" in src
+    # 剥完为空时仍要给出可读原因
+    assert "没有可用的范围条件" in src

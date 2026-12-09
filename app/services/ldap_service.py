@@ -598,10 +598,20 @@ class LdapService:
         if not _is_wellformed_filter(text):
             raise LdapError("bad_config", "filter 括号不配对或含空条件组")
         if "{login}" in text:
-            raise LdapError(
-                "bad_config",
-                "试算用的 filter 不能带 {login} 占位符（那是按单个登录名检索的）",
-            )
+            # 向导生成的是完整过滤器（必然含 {login} 定位条件），试算要的是「范围」：
+            # 这里自动把含 {login} 的子句剥掉，而不是要求调用方再拼一份。
+            # 原先直接报错，导致「试算可登录人数」按钮永远失败。
+            for _ in range(10):
+                if "{login}" not in text:
+                    break
+                text = _strip_login_clause(text)
+                if not text:
+                    break
+            if not text or "{login}" in text or not _is_wellformed_filter(text):
+                raise LdapError(
+                    "bad_config",
+                    "去掉 {login} 定位条件后没有可用的范围条件，请至少保留一个 objectClass 之类的条件",
+                )
 
         conn = _open_connection(
             cfg, user=cfg.bind_dn, password=cfg.bind_password, service_account=True

@@ -646,3 +646,28 @@ def test_wizard_apply_syncs_field_mapping():
     assert "item('ldap_user_filter')" in panel
     assert "item('ldap_attr_map')" in panel
     assert "map.user_name = loginAttr" in panel
+
+
+def test_wizard_attr_dropdown_shows_samples_and_marks_missing():
+    """向导的属性下拉要带样例值，并标注「本目录无此属性」。
+
+    只列属性名时，管理员不知道 uid 和 sAMAccountName 该选哪个 ——
+    而选错会让所有人都登不进来。
+    """
+    from pathlib import Path
+
+    wiz = Path("frontend/src/components/system/LdapFilterWizard.vue").read_text(encoding="utf-8")
+    assert "probedSample" in wiz
+    assert "attrOptionLabel" in wiz
+    assert "本目录无此属性" in wiz
+    # 存在的属性排前面
+    assert "probedAttrs.value.includes(a) ? 0 : 1" in wiz
+
+
+def test_wizard_separates_probe_and_count_errors():
+    """试算失败不能显示成「探测目录失败」——两个动作两个错误。"""
+    from pathlib import Path
+
+    wiz = Path("frontend/src/components/system/LdapFilterWizard.vue").read_text(encoding="utf-8")
+    assert "countError" in wiz
+    assert "countError.value =" in wiz

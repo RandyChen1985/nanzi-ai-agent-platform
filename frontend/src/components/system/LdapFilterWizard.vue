@@ -62,9 +62,15 @@
           <!-- ② 登录名属性 -->
           <section>
             <StepHead :idx="2" title="登录名比对属性" note="与字段映射里的 user_name 保持一致" />
-            <select v-model="loginAttr" class="w-full rounded-lg border border-gray-300 px-2 py-1.5 text-[12.5px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20">
-              <option v-for="attr in attrOptions" :key="attr" :value="attr">{{ attr }}</option>
+            <select v-model="loginAttr" class="w-full rounded-lg border border-gray-300 px-2 py-1.5 font-mono text-[12px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20">
+              <option v-for="attr in attrOptions" :key="attr" :value="attr">
+                {{ attrOptionLabel(attr) }}
+              </option>
             </select>
+            <p v-if="!attrExists(loginAttr)" class="mt-1 text-[11px] font-semibold text-rose-600">
+              当前选的 {{ loginAttr }} 在本目录不存在，取不到任何登录名 ——
+              从带样例值的属性里挑一个（本目录通常是 uid）
+            </p>
             <p class="mt-1 text-[11px] leading-relaxed text-gray-400">
               登录框输入的值会按这个属性检索。<strong class="text-gray-600">应用时会同步写入字段映射的
               <code class="font-mono">user_name</code></strong> —— 两处必须指向同一个属性，否则
@@ -84,7 +90,9 @@
                 class="w-full rounded-lg border border-gray-300 px-2 py-1.5 text-[11.5px] outline-none focus:border-primary"
                 @change="setAttr(i, ($event.target as HTMLSelectElement).value)"
               >
-                <option v-for="attr in attrOptions" :key="attr" :value="attr">{{ attr }}</option>
+                <option v-for="attr in attrOptions" :key="attr" :value="attr">
+                  {{ attrOptionLabel(attr) }}
+                </option>
               </select>
               <select
                 :value="cond.op"
@@ -178,6 +186,7 @@
                   {{ counting ? '试算中…' : '试算可登录人数' }}
                 </button>
                 <span class="text-[11.5px]" :class="countTextClass">{{ countText }}</span>
+                <span v-if="countError" class="text-[11px] text-rose-600">{{ countError }}</span>
               </div>
             </div>
           </section>
@@ -263,24 +272,57 @@ const conds = ref<Cond[]>([])
 const probedClasses = ref<string[]>([])
 const probedCount = ref(0)
 const probedAttrs = ref<string[]>([])
+/** 探测到的属性样例值：下拉里跟在属性名后面，让人一眼看出这个属性取到什么 */
+const probedSample = ref<Record<string, string>>({})
 const baseDn = ref('')
 
 const probing = ref(false)
 const probeError = ref('')
 const counting = ref(false)
+/** 试算错误单独存：与探测错误混用会把「试算失败」显示成「探测目录失败」 */
+const countError = ref('')
 const countResult = ref<{ count: number; truncated?: boolean } | null>(null)
 
 /** 按属性缓存的取值列表：同一次会话内切换条件不重复拉 */
 const valueCache = ref<Record<string, ValueItem[]>>({})
 const loadingValues = ref<Record<string, boolean>>({})
 
+/**
+ * 属性候选：**探测到的真实属性 + 内置兜底**。
+ *
+ * 兜底是为了「目录暂时连不上也能配完」，代价是下拉里会混进本目录不存在的属性
+ * （如 OpenLDAP 上的 sAMAccountName）。所以排序把存在的放前面，
+ * 并把不存在的显式标注出来 —— 让人一眼知道该选哪个。
+ */
 const attrOptions = computed(() => {
   const pool = new Set<string>([...probedAttrs.value, ...BUILTIN_ATTRS])
   pool.add(loginAttr.value)
-  return [...pool].sort((a, b) => a.localeCompare(b))
+  const hasProbe = probedAttrs.value.length > 0
+  return [...pool].sort((a, b) => {
+    if (hasProbe) {
+      const ea = probedAttrs.value.includes(a) ? 0 : 1
+      const eb = probedAttrs.value.includes(b) ? 0 : 1
+      if (ea !== eb) return ea - eb
+    }
+    return a.localeCompare(b)
+  })
 })
 
 const valuesOf = (attr: string): ValueItem[] => valueCache.value[attr] || []
+
+/** 属性在本目录的样例值；探测过但该属性为空时返回空串 */
+const sampleOf = (attr: string): string => probedSample.value[attr] || ''
+/** 属性是否在本目录真实存在（探测结果里有它） */
+const attrExists = (attr: string): boolean =>
+  probedAttrs.value.length === 0 || probedAttrs.value.includes(attr)
+
+/** 下拉项文案：属性名 + 样例值（与「字段映射」那边同一套呈现） */
+const attrOptionLabel = (attr: string): string => {
+  const sampleText = sampleOf(attr)
+  if (sampleText) return `${attr}　·　${sampleText}`
+  if (!attrExists(attr)) return `${attr}（本目录无此属性）`
+  return attr
+}
 const needsValue = (cond: Cond) => !['exists', 'missing'].includes(cond.op)
 
 const escapeValue = (v: string) => String(v || '').replace(/([\\*()\u0000])/g, '\\$1')
@@ -379,6 +421,12 @@ async function probeDirectory() {
     const data = res.data?.data || {}
     const attrs: Record<string, any> = data.attributes || {}
     probedAttrs.value = Object.keys(attrs)
+    const sample: Record<string, string> = {}
+    for (const [name, value] of Object.entries(attrs)) {
+      const text = Array.isArray(value) ? String(value[0] ?? '') : String(value ?? '')
+      if (text) sample[name] = text.length > 24 ? `${text.slice(0, 24)}…` : text
+    }
+    probedSample.value = sample
     baseDn.value = data.base_dn || ''
     const oc = attrs['objectClass']
     const list = Array.isArray(oc) ? oc : oc ? [oc] : []
@@ -399,11 +447,12 @@ async function probeDirectory() {
 async function tryCount() {
   counting.value = true
   countResult.value = null
+  countError.value = ''
   try {
     const res = await axios.post('/api/portal/auth/ldap/count-users', { filter: generated.value })
     countResult.value = res.data?.data || null
   } catch (e: any) {
-    probeError.value =
+    countError.value =
       (typeof e?.response?.data?.detail === 'string' && e.response.data.detail) ||
       '试算失败'
   } finally {
@@ -502,6 +551,7 @@ watch(
     conds.value = []
     countResult.value = null
     probeError.value = ''
+    countError.value = ''
     loginAttr.value = props.mappedLoginAttr || 'uid'
     parseExisting(props.current)
     void probeDirectory()
