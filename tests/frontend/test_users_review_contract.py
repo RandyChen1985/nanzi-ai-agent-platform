@@ -52,7 +52,26 @@ def test_notification_deeplink_highlights_request():
 def test_pending_badge_counts_all_types():
     page = _users()
     # 角标口径不受类型筛选影响，否则待办会被筛掉
-    assert "角标只统计总数" in page
+    marker = "角标只反映「全部」待办"
+    assert marker in page
+    block = page[page.index(marker): page.index(marker) + 300]
+    assert 'resourceTypeFilter.value === "all"' in block
+    assert "pendingReviewCount.value = accessReviewTotal.value" in block
+
+
+def test_review_list_does_not_query_engine_by_default():
+    """默认只读本地快照，只有「刷新」才定向查引擎。
+
+    曾经这里无条件拉引擎全量库清单（单页 20s 超时），打开弹窗要等几十秒。
+    """
+    page = _users()
+    assert "withEngine ? { with_engine: true } : {}" in page
+    # 「刷新」才带引擎；进页面/打开弹窗走默认（不传 with_engine）
+    assert "fetchAccessReviews(false, true)" in page
+    assert "fetchReviewedRequests(false, true)" in page
+    assert "void fetchAccessReviews();" in page
+    # 角标与弹窗复用同一份数据，不再为一个数字单开请求
+    assert "await fetchAccessReviews(false, false, true);" in page
 
 
 def test_review_entry_is_admin_only():

@@ -42,12 +42,12 @@ def _normalized(path: str) -> str:
 def test_users_toolbar_keeps_search_and_buttons_on_one_row():
     source = _normalized("frontend/src/views/Users.vue")
 
-    # 搜索：窄屏 flex-1 可收缩，sm 起固定宽度（桌面端视觉不变）
+    # 搜索：窄屏 flex-1 可收缩，sm 起固定宽度（列表工具栏内与筛选/刷新同行）
     assert "relative min-w-[7rem] flex-1 sm:w-56 sm:flex-none lg:w-64" in source
     # 旧的整行宽度会强制搜索独占一行
     assert "relative w-full sm:w-56 lg:w-64" not in source
-    # 按钮侧容器保持横向 wrap，不能退化成纵向堆叠
-    assert "flex flex-wrap items-center gap-2.5 sm:gap-3" in source
+    # 列表工具栏保持横向 wrap，不能退化成纵向堆叠
+    assert "flex flex-wrap items-center justify-between gap-2.5 sm:gap-3" in source
 
 
 def test_roles_toolbar_keeps_search_and_buttons_on_one_row():

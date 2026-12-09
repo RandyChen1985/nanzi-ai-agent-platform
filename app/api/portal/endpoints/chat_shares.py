@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -143,12 +143,18 @@ async def list_shares(
     page: int = 1,
     page_size: int = 20,
     status: Optional[str] = None,
+    conversation_id: Optional[str] = Query(default=None, max_length=50),
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
 ):
     user_id, _username = _current_user(user_info)
     rows, total = await share_service.list_shares(
-        db, user_id=user_id, page=page, page_size=page_size, status=status
+        db,
+        user_id=user_id,
+        page=page,
+        page_size=page_size,
+        status=status,
+        conversation_id=conversation_id,
     )
     base_url = await _resolve_share_base_url(request)
     items: List[Dict[str, Any]] = []

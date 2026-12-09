@@ -91,3 +91,25 @@ def test_online_users_refresh_and_render_with_stable_identity():
     assert "60_000" in dashboard
     assert "clearInterval" in dashboard
     assert ':key="user.user_id || user.user_name"' in dashboard
+
+
+def test_overview_failure_feed_does_not_offer_permission_gated_pages():
+    """概览「最近失败」右上角的「全部 →」曾直接 `router.push('/dashboard/agent-debug')`。
+
+    智能体调试页挂着 `menu:agent_debug`，普通用户没有这个菜单权限：点下去既没有报错
+    也没有提示，只是被守卫静默送到自己的落地页，读起来就是「点全部没反应」。
+    现在「全部」改为打开页内「异常定位汇总」抽屉（同样列出区间内全部失败轨迹，
+    再点单条可看错误摘要），抽屉里指向调试页的按钮按权限出现。
+    """
+    overview = Path("frontend/src/views/Overview.vue").read_text(encoding="utf-8")
+
+    # 旧的跳转函数与带箭头的入口必须彻底退场（系统概览 + 我的概览两处）
+    assert "openFailureDetails" not in overview
+    assert "全部 →" not in overview
+    assert overview.count('@click="openFailureSummaryDrawer">全部</button>') == 2
+
+    # 抽屉里两个「前往智能体调试页」入口都要按 menu:agent_debug 出现
+    assert 'hasPermission("menu:agent_debug")' in overview
+    assert "const canOpenAgentDebug = computed(" in overview
+    assert 'v-if="canOpenAgentDebug"' in overview
+    assert 'v-if="selectedTrace.trace_id && canOpenAgentDebug"' in overview

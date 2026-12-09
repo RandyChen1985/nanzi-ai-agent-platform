@@ -3,7 +3,7 @@ from collections import OrderedDict
 import json
 import logging
 import time
-from typing import AsyncGenerator, Dict, List, Optional, Any
+from typing import AsyncGenerator, Dict, List, Optional, Sequence, Any
 import httpx
 
 from app.core.errors import (
@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 DEFAULT_METADATA_TIMEOUT = 20.0
 DEFAULT_WRITE_TIMEOUT = 30.0
 DEFAULT_RETRIEVE_TIMEOUT = 30.0
+
+#: 「只问某几个库在不在、有多少文档」这类只做展示的定向查询。
+#: 它不该和元数据列表用同一个 20s 超时：审批弹窗卡在这一步，用户看到的
+#: 就是转圈几十秒；查不到也不影响主流程，退回本地快照即可。
+DEFAULT_DATASET_LOOKUP_TIMEOUT = 3.0
 
 #: RAGFlow 的 ``top_k`` 是「参与向量余弦计算的候选 chunk 数」（官方默认 1024），
 #: 不是返回条数；返回条数由 ``page_size`` 控制。把 top_k 当成「前 n 条」会让
@@ -417,6 +422,61 @@ class RagFlowClient:
                 total = None
             return (items if isinstance(items, list) else []), total
         return [], None
+
+    async def lookup_datasets(
+        self,
+        ids: Sequence[str],
+        *,
+        timeout: float = DEFAULT_DATASET_LOOKUP_TIMEOUT,
+    ) -> Optional[Dict[str, Dict[str, Any]]]:
+        """按 id 定向问引擎「这几个库还在不在、有多少文档」。
+
+        审批页只有当前这一页申请（默认 20 条）需要补库规模，若为此去拉全量
+        清单（``list_all_datasets``：每页 20s 超时、最多 200 页），打开弹窗的
+        耗时就被绑在引擎的库总数上，与「看 6 条申请」完全不成比例。
+
+        返回 ``None`` 表示**问不出来**（网络失败、引擎忽略了 id 过滤）。
+        调用方只能把它当作「确认存活 + 文档数」，不能反过来把未命中的库判成
+        已删除：RAGFlow 各版本对 ``id`` 过滤的支持不一致，一旦忽略该参数，
+        返回的就是第一页全部库，据此标红会误伤真实存在的库。
+        """
+        await self._ensure_config()
+        wanted = [str(item) for item in ids if str(item or "").strip()]
+        if not wanted:
+            return {}
+
+        url = f"{self.base_url}/api/v1/datasets"
+        try:
+            data = await self._request(
+                "GET",
+                url,
+                action="Lookup Datasets",
+                timeout=timeout,
+                headers=self._get_headers(),
+                params=[("id", item) for item in wanted]
+                + [("page", 1), ("page_size", 100)],
+            )
+        except Exception as exc:  # noqa: BLE001 - 定向查询只影响展示，不该打断列表
+            logger.warning(
+                "[RAGFlow] 定向查询数据集失败（降级为本地快照）: %s: %s",
+                type(exc).__name__,
+                exc,
+            )
+            return None
+
+        items, _total = self._extract_dataset_page(data)
+        wanted_set = set(wanted)
+        found: Dict[str, Dict[str, Any]] = {}
+        for item in items:
+            normalized = self._normalize_dataset(item)
+            key = str(normalized.get("id") or "")
+            if key in wanted_set:
+                found[key] = normalized
+        if not found:
+            # 一个都没匹配到：多半是过滤没生效（返回了第一页全部库），
+            # 这时「查不到」不等于「不存在」。
+            return None
+        return found
 
     async def list_all_datasets(
         self,

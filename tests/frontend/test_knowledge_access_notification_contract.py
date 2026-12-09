@@ -114,15 +114,12 @@ def test_users_page_opens_review_from_deep_link(users: str) -> None:
     assert "openAccessReviews()" in users
 
 
-def test_review_entry_is_an_icon_before_create_user(users: str) -> None:
-    """入口将来会并成统一审核中心，所以按钮只表达「有待处理」，不写死业务名。"""
-    # 锚点用前缀：注释后来又补了「；移动端通过 order-2 置顶至第 1 行右侧」这类说明，
-    # 锁整串会让纯注释改动把测试打红
-    create_at = users.index("<!-- 创建用户：主操作放最后")
-    entry_at = users.index('aria-label="审核"')
+def test_review_entry_is_semantic_pill_before_create_user(users: str) -> None:
+    """方案 A 将纯盾牌图标升级为带「资源审批」文案的轻胶囊，置于「创建用户」之前，与「注册待审核」清晰区分。"""
+    create_at = users.index("<!-- 创建用户：")
+    entry_at = users.index('aria-label="资源审批"')
     assert entry_at < create_at
-    block = users[entry_at - 1200:entry_at + 1200]
+    block = users[entry_at - 800:entry_at + 1200]
     assert "openAccessReviews" in block
     assert "pendingReviewCount" in block
-    # 图标按钮，不再是带文字的主按钮
-    assert ">访问审批<" not in block
+    assert "<span>资源审批</span>" in block

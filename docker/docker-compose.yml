@@ -34,6 +34,15 @@ services:
       # 业务默认时区（与系统配置 platform_timezone 默认值一致；无法改 MySQL 时仍可对齐应用写入时间）
       - TZ=${TZ:-Asia/Shanghai}
       - PLATFORM_TIMEZONE=${PLATFORM_TIMEZONE:-Asia/Shanghai}
+      # 浏览器人工接管/查看允许的来源（逗号分隔）。留空时只放行与 Host 同源的页面；
+      # 前端与平台不同域时必须填，否则人工接管页拿不到画面。
+      - BROWSER_VIEWER_ALLOWED_ORIGINS=${BROWSER_VIEWER_ALLOWED_ORIGINS:-}
+      # 工作空间单文件上传上限（MB）。前端通过 /api/v1/chat/fs/usage 读取该值做预检，
+      # 改这里即可，不需要改前端；前置反向代理时还需对齐其请求体上限。
+      - WORKSPACE_UPLOAD_MAX_MB=${WORKSPACE_UPLOAD_MAX_MB:-200}
+      # Oracle Thick 模式：仅在额外挂载 Instant Client（见 Dockerfile 说明）时才置 1，
+      # 否则程序会去找不存在的 /opt/oracle/instantclient；默认 Thin。
+      - USE_ORACLE_THICK_MODE=${USE_ORACLE_THICK_MODE:-0}
 
       # Main database
       - DATABASE_TYPE=${DATABASE_TYPE:-mysql}

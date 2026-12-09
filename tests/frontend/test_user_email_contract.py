@@ -208,8 +208,14 @@ def test_config_search_respects_visibility_rules():
     m = re.search(r"const configSearchResults = computed\(\(\) => \{.*?\n\}\)", src, re.S)
     assert m, "找不到 configSearchResults"
     body = m.group(0)
-    assert "getVisibleItems(items, cat)" in body, (
+    # 第三个参数 forRender=false 只针对 login 分组：那组的项由 LoginOptionsPanel 整体
+    # 渲染（通用循环拿空数组），但它们在界面上确实存在，搜索必须能搜到。
+    # 其余分组的「关闭时隐藏」规则照旧生效。
+    assert "getVisibleItems(items, cat" in body, (
         "搜索必须复用可见性判定；直接遍历 configGroups 会绕开「关闭时隐藏」的规则"
+    )
+    assert "for (const item of configGroups.value)" not in body, (
+        "不能绕开 getVisibleItems 直接遍历，否则会搜到界面上不存在的参数"
     )
 
 

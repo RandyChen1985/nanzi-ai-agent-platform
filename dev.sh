@@ -890,9 +890,14 @@ if [ -d "architech" ]; then
     RELOAD_ARGS+=(--reload-dir architech)
 fi
 
+# 反代信任：nginx 不在本机回环时，uvicorn 默认不采信 X-Forwarded-For，
+# 导致登录日志与按 IP 限流都只看到代理地址。可用 FORWARDED_ALLOW_IPS 覆盖
+# （精确写反代 IP 最安全；平台不直接对外暴露时才用 "*"）。
+PROXY_ARGS=(--proxy-headers --forwarded-allow-ips="${FORWARDED_ALLOW_IPS:-127.0.0.1}")
+
 if [ "$DAEMON_MODE" = true ]; then
     echo -e "\n${YELLOW}🔥 [4/4] 正在后台启动后端服务 (Starting Backend in Daemon Mode)...${NC}"
-    nohup "$PYTHON_CMD" -m uvicorn app.main:app --host 0.0.0.0 --port "${PORT}" "${RELOAD_ARGS[@]}" > "$SERVER_LOG_FILE" 2>&1 &
+    nohup "$PYTHON_CMD" -m uvicorn app.main:app --host 0.0.0.0 --port "${PORT}" "${PROXY_ARGS[@]}" "${RELOAD_ARGS[@]}" > "$SERVER_LOG_FILE" 2>&1 &
     SERVER_PID=$!
     if ! {
         printf 'pid=%s\n' "$SERVER_PID"
@@ -920,5 +925,5 @@ else
     echo -e "\n${YELLOW}🔥 [4/4] 正在前台启动后端服务 (Starting Backend on Port ${PORT} in Foreground)...${NC}"
     echo -e "${BLUE}提示：您将在此看到实时运行日志，按 Ctrl+C 可停止服务；后台运行请使用: ./dev.sh -d${NC}"
     echo "------------------------------------------------"
-    "$PYTHON_CMD" -m uvicorn app.main:app --host 0.0.0.0 --port "${PORT}" "${RELOAD_ARGS[@]}"
+    "$PYTHON_CMD" -m uvicorn app.main:app --host 0.0.0.0 --port "${PORT}" "${PROXY_ARGS[@]}" "${RELOAD_ARGS[@]}"
 fi

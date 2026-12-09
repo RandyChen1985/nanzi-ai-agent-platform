@@ -150,3 +150,39 @@ async def test_revoke_foreign_share_returns_404(client, valid_api_key, seeded_hi
         headers=_headers(valid_api_key),
     )
     assert resp.status_code == 404
+
+
+async def test_list_shares_supports_conversation_id_filter(client, valid_api_key, seeded_history):
+    """弹窗打开时按 conversation_id 精确拉取当前会话已有分享。"""
+    created = (
+        await client.post(
+            "/api/portal/chat-shares",
+            headers=_headers(valid_api_key),
+            json={
+                "conversation_id": CONV_ID,
+                "access_mode": "secret",
+                "secret": "abcd1234",
+                "expiry": {"mode": "preset", "preset": "7d"},
+            },
+        )
+    ).json()["data"]
+
+    matched = (
+        await client.get(
+            "/api/portal/chat-shares",
+            params={"conversation_id": CONV_ID},
+            headers=_headers(valid_api_key),
+        )
+    ).json()["data"]
+    assert matched["total"] >= 1
+    assert any(item["share_id"] == created["share_id"] for item in matched["items"])
+
+    unmatched = (
+        await client.get(
+            "/api/portal/chat-shares",
+            params={"conversation_id": "conv-nonexistent-filter"},
+            headers=_headers(valid_api_key),
+        )
+    ).json()["data"]
+    assert unmatched["total"] == 0
+    assert unmatched["items"] == []

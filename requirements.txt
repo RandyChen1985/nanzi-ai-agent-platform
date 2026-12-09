@@ -71,6 +71,10 @@ psutil>=5.9.0
 duckdb>=1.0.0
 psycopg[pool,binary]>=3.2,<4
 kubernetes-asyncio>=30.0.0
+# LDAP / AD 目录登录（直连 ldaps://，两段 bind 校验密码）。
+# 纯 Python 实现，不需要系统级 openldap 库；同步库，调用点必须用 asyncio.to_thread 包住，
+# 否则目录一慢会把整个事件循环卡住。见 app/services/ldap_service.py。
+ldap3==2.9.1
 # 邮件正文的 Markdown → HTML 渲染（工具 send_email 与定时任务通知邮件用）。
 # 它原本只是 rich / textual / mdit-py-plugins 带进来的**间接**依赖，上游依赖树一变
 # 就会 ImportError，而邮件渲染直接 import 它，故显式声明并锁定。渲染配置见

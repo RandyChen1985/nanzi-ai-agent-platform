@@ -13,6 +13,8 @@ import {
 } from '../utils/promptLayout'
 import { DEFAULT_ICON_URL as DEFAULT_BRANDING_ICON } from '@/constants/branding'
 import { useToast } from '../composables/useToast'
+import LdapDiagnosticsDrawer from '../components/LdapDiagnosticsDrawer.vue'
+import LoginOptionsPanel from '../components/system/LoginOptionsPanel.vue'
 import { useUser } from '../composables/useUser'
 import { modelApi, type AIModel } from '../api/model'
 import ModelRegistry from '../components/system/ModelRegistry.vue'
@@ -75,7 +77,8 @@ import {
   ChartBarSquareIcon,
   EnvelopeIcon,
   MegaphoneIcon,
-  PhotoIcon
+  PhotoIcon,
+  KeyIcon
 } from '@heroicons/vue/24/outline'
 
 const router = useRouter()
@@ -140,6 +143,30 @@ type VectorHealth = {
 const redisVectorHealth = ref<VectorHealth | null>(null)
 
 const { showToast } = useToast()
+
+/**
+ * 测试 LDAP 连接。
+ *
+ * 读的是**已保存**的配置（后端从 ConfigService 取），所以改完要保存再测 ——
+ * 与「发送测试邮件」同一套心智，避免「测通了但保存的是另一份配置」。
+ */
+const ldapDrawerOpen = ref(false)
+const ldapDrawerMode = ref<'test' | 'preview'>('test')
+/** 面板里的「测试连接 / 预览用户」都开同一个抽屉，只是初始动作不同。 */
+const openLdapDiagnostics = (mode: 'test' | 'preview' = 'test') => {
+  ldapDrawerMode.value = mode
+  ldapDrawerOpen.value = true
+}
+// 头部快捷入口保留一个极简的「直连测试」，抽屉负责完整诊断
+
+// ---------------------------------------------------------------------------
+// LDAP 分组专用控件
+//
+// 这些项如果落回默认文本框，用户手打 "reject" 拼成 "rjct" 不会报错——
+// 后端 `provision_mode != 'jit'` 就按拒绝走，改完以为生效了其实是另一种行为。
+// 所以枚举一律下拉、映射一律「平台字段 ← 目录属性」成对选择。
+// ---------------------------------------------------------------------------
+
 const showRedisCleanupModal = ref(false)
 const showRebuildConfirm = ref(false)
 // 本地向量重构：后台任务实时进度抽屉
@@ -913,7 +940,9 @@ const orderedCategories = computed(() => {
   if (!configGroups.value) return []
   // 'security' 与 'image' 显式列在末尾：不写进 order 的会落到 localeCompare 兜底分支，
   // 顺序就取决于分组名字母序 —— 「图像」必须固定在最末（其他参数之后）。
-  const order = ['general', 'agent_context', 'agent', 'metadata', 'data_api', 'knowledge', 'sandbox', 'other', 'email', 'security', 'image']
+  // 'login' 紧跟 'general'：它管的是「谁能进来」，排在能力类分组（上下文/智能体/知识库）
+  // 之前更符合「先开门再配功能」的阅读顺序；同时它不在兜底分支里，位置不会随名字漂移。
+  const order = ['general', 'login', 'agent_context', 'agent', 'metadata', 'data_api', 'knowledge', 'sandbox', 'other', 'email', 'security', 'image']
   const keys = Object.keys(configGroups.value)
   return keys.sort((a, b) => {
     const idxA = order.indexOf(a)
@@ -998,9 +1027,7 @@ const changedConfigCountFor = (cat: string) => {
   return items.filter(it => it.value !== originalConfigs.value[it.key]).length
 }
 
-const totalConfigCountFor = (cat: string) => {
-  return configGroups.value[cat]?.length ?? 0
-}
+
 
 const isConfigItemModified = (key: string) => {
   if (!originalConfigs.value || !(key in originalConfigs.value)) return false
@@ -1026,6 +1053,42 @@ const getGroupSubtitle = (cat: string) => {
 
 // 参数全局搜索
 const configSearchQuery = ref('')
+//: login 分组里**参数页面板真正渲染**的键。
+//:
+//: 其余 6 个（attr_map / sync_schedule / sync_scope / sync_enabled /
+//: initial_status / default_business_roles）的编辑入口在「同步 LDAP 用户」抽屉里，
+//: 参数页没有对应锚点 —— 让它们出现在搜索结果里只会「点了没反应」。
+//: 只在 `ldap_enabled=true` 时才渲染的键（连接信息整块随总开关显隐）。
+//:
+//: 它们在白名单里，但总开关关闭时页面上并不存在 —— 搜索要跟着一起排除，
+//: 否则命中后点进去只切到分组、滚不到具体行。
+const LDAP_CONDITIONAL_KEYS = new Set([
+  'ldap_server_url', 'ldap_server_protocol', 'ldap_base_dn', 'ldap_bind_dn',
+  'ldap_bind_password', 'ldap_tls_verify', 'ldap_timeout', 'ldap_user_filter',
+])
+
+const LOGIN_PARAM_PAGE_KEYS = new Set([
+  'hide_login_apikey', 'yovole_sso_enabled', 'ldap_enabled',
+  'ldap_server_url', 'ldap_server_protocol', 'ldap_base_dn', 'ldap_bind_dn',
+  'ldap_bind_password', 'ldap_tls_verify', 'ldap_timeout', 'ldap_user_filter',
+  'miniprogram_enabled', 'user_registration_enabled', 'password_expire_days',
+  'login_log_retention_days',
+])
+
+/** login 分组里 LDAP 总开关的当前值（搜索过滤用，与面板内的 v-if 同源）。 */
+const ldapLoginOnInConfig = computed(() => {
+  const item = (configGroups.value['login'] || []).find((x) => x.key === 'ldap_enabled')
+  return (item?.value || '').trim() === 'true'
+})
+
+const totalConfigCountFor = (cat: string) => {
+  const items = configGroups.value[cat]
+  if (!items) return 0
+  // login 分组由 LoginOptionsPanel 渲染，通用循环拿不到列表 ——
+  // 直接返回分组键数会显示 20，而页面上只有 14 项（抽屉里那 6 项不在这里）。
+  if (cat === 'login') return LOGIN_PARAM_PAGE_KEYS.size
+  return items.length
+}
 const configSearchResults = computed(() => {
   const q = configSearchQuery.value.trim().toLowerCase()
   if (!q) return []
@@ -1034,7 +1097,11 @@ const configSearchResults = computed(() => {
     // 必须复用 getVisibleItems：它承载「按开关隐藏从属项」等可见性规则。
     // 直接遍历 items 会搜到界面上并不存在的参数（如邮件服务关闭时的 SMTP 明细、
     // knowledge/sandbox 的隐藏项），点进去还因目标元素不存在而静默滚动失败。
-    for (const item of getVisibleItems(items, cat)) {
+    for (const item of getVisibleItems(items, cat, false)) {
+      // login 分组：只搜参数页渲染得出的键，抽屉里的配置不在本页
+      if (cat === 'login' && !LOGIN_PARAM_PAGE_KEYS.has(item.key)) continue
+      // LDAP 总开关关闭时「连接信息」整块被 v-if 收起，这些键此刻在页面上不存在
+      if (cat === 'login' && !ldapLoginOnInConfig.value && LDAP_CONDITIONAL_KEYS.has(item.key)) continue
       const match =
         item.key.toLowerCase().includes(q) ||
         (item.description || '').toLowerCase().includes(q) ||
@@ -2614,6 +2681,8 @@ const getCategoryLabel = (cat: string, short = true) => {
     // 这个分组里只有 secret_policy_*：既然全是凭据注入的闸门，就叫它凭证策略
     'security':      { short: '凭证策略',    full: '凭证策略 (Credential Policy)' },
     'image':         { short: '图像生成',    full: '图像生成 (Image Generation)' },
+    // 登录入口与账号密码策略：本地账号 / API Key / SSO / LDAP / 注册 / 密码周期 / 登录日志
+    'login':         { short: '登录选项',    full: '登录选项 (Sign-in Options)' },
   }
   const entry = map[cat]
   if (!entry) return cat.toUpperCase()
@@ -2642,6 +2711,7 @@ const CATEGORY_ICONS: Record<string, any> = {
   'email':         EnvelopeIcon,
   'security':      ShieldCheckIcon,
   'image':         PhotoIcon,
+  'login':         KeyIcon,
 }
 
 const getCategoryIcon = (cat: string) => CATEGORY_ICONS[cat] || CATEGORY_ICONS['general']
@@ -2693,7 +2763,12 @@ const NUMERIC_STEPPER_SPECS: Record<string, StepperSpec> = {
   // 与后端 MAX_IMAGES_HARD_LIMIT 一致：单次最多 4 张
   image_max_images_per_call: { low: 1, high: 4, step: 1, unit: '张' },
   // 实测 1024 约 4-5 秒、横版大图 6-7 秒，10 秒起步、600 秒封顶够覆盖排队
-  image_timeout_seconds: { low: 10, high: 600, step: 10, unit: '秒' }
+  image_timeout_seconds: { low: 10, high: 600, step: 10, unit: '秒' },
+  // 与后端 ldap_config._as_int(raw, 10, 1, 60) 同一区间
+  ldap_timeout: { low: 1, high: 60, step: 1, unit: '秒' },
+  // 与后端 LoginLogService.purge_expired 的 max(1, min(3650, n)) 同一区间；
+  // 手打「180kk」存进库后会被解析层悄悄回退成 180，管理员以为改了其实没改
+  login_log_retention_days: { low: 30, high: 3650, step: 30, unit: '天' }
 }
 
 const stepperSpecOf = (item: ConfigItem): StepperSpec | null =>
@@ -2704,6 +2779,22 @@ const isNumericStepper = (item: ConfigItem) => stepperSpecOf(item) !== null
 const _stepperNumber = (item: ConfigItem, spec: StepperSpec) => {
   const raw = Number(String(item.value ?? '').trim())
   return Number.isFinite(raw) ? raw : spec.low
+}
+
+/** 按键期挡掉非数字（放行删除/方向/退格等控制键）。 */
+const blockNonDigit = (event: KeyboardEvent) => {
+  const key = event.key
+  if (key.length === 1 && !/[0-9]/.test(key)) event.preventDefault()
+}
+
+/** 输入期兜底过滤：中文输入法、粘贴、拖拽等路径绕不过这里。 */
+const filterStepperInput = (item: ConfigItem, event: Event) => {
+  const el = event.target as HTMLInputElement
+  const digits = el.value.replace(/[^0-9]/g, '')
+  if (el.value !== digits) {
+    el.value = digits
+    item.value = digits
+  }
 }
 
 const clampLimit = (item: ConfigItem) => {
@@ -2870,7 +2961,7 @@ remote（推荐用于独立部署）：平台不直接连接业务数据库，�
 local（适用于同一平台可直连数据库）：平台使用本地已配置的数据源连接池直接执行 SQL，不调用远程 SQL 服务。请确保数据库连接已在本平台的数据源管理中配置完成；remote 专用的 URL、API Key 和数据源 ID 在此模式下不会生效。
 
 切换模式并保存后，新的 SQL 查询才会按对应路径执行。`,
-    'hide_login_apikey': '关闭登录页的 API Key (访问凭证) 选项卡。开启后登录页将不再展示 API Key 快捷登录 Tab，仅展示本地账号或 SSO。',
+    'hide_login_apikey': '登录页是否提供 API Key（访问凭证）登录选项卡。',
     'password_expire_days': '用户密码修改的有效间隔天数（天）。个人中心将根据此间隔展示距上次修改已过天数与剩余有效天数，只能输入纯数字，默认 30 天。',
     'platform_timezone': '平台业务时区（IANA）。用于定时任务、当前时间锚点与前端时间展示。默认 Asia/Shanghai。修改后会刷新缓存并尝试重载调度器。外部数据库服务器时区不受此项控制。',
     'agentscope_inject_runtime_state': '向 Agent 上下文注入运行时状态（当前时间、任务态、上下文占用等）。时区跟随「平台业务时区」。关闭后不注入 hint，不影响工具权限与 HITL。',
@@ -3813,7 +3904,7 @@ const handleDigitsOnlyInput = (item: ConfigItem, event: Event) => {
 }
 
 const configShortDescriptions: Record<string, string> = {
-  hide_login_apikey: '关闭登录页的 API Key 选项卡。开启后登录页仅展示账号密码或 SSO 登录。',
+  hide_login_apikey: '登录页是否提供 API Key（访问凭证）登录选项卡。',
   password_expire_days: '密码修改有效间隔天数（天）。个人中心将依据此天数提醒用户及时更新密码。默认 30 天。',
   user_registration_enabled: '账号自主注册申请开关。开启后登录页显示「申请账号」入口，注册申请须管理员审核通过后才能登录。',
   resource_square_show_datasets: '是否在「我的工作台 › 资源广场」展示数据集目录。关闭后普通用户看不到数据集卡片，只能由管理员手工授权。',
@@ -3931,7 +4022,13 @@ const configShortDescriptions: Record<string, string> = {
   embedchat_watermark_text: '水印自定义文字（仍会自动附加当前时间戳）。',
 }
 
-const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
+const getVisibleItems = (
+  items: ConfigItem[] | undefined,
+  category: string,
+  // login 分组由 LoginOptionsPanel 整体渲染，通用循环要拿空数组；
+  // 但**搜索**不能跟着变空，否则参数页搜不到登录选项里的任何一项。
+  forRender = true,
+) => {
   if (!items) return []
   let list = [...items]
   if (category === 'agent') {
@@ -4027,10 +4124,8 @@ const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
     })
   }
   if (category === 'general') {
+    // 三个与登录相关的键已迁到 login 分组，这里不再排序它们
     const order = [
-      'hide_login_apikey',
-      'password_expire_days',
-      'user_registration_enabled',
       'resource_square_show_datasets',
       'platform_timezone',
       'agentscope_inject_runtime_state',
@@ -4046,6 +4141,16 @@ const getVisibleItems = (items: ConfigItem[] | undefined, category: string) => {
       return a.key.localeCompare(b.key)
     })
   }
+  if (category === 'login' && forRender) {
+    // 本分组由 LoginOptionsPanel 整体渲染（原型里「账号处理策略」是一个整块，
+    // 拆成三行独立配置既读不出策略语义，也让 22 项变成一堵墙）。
+    // 这里返回空数组，通用逐项渲染不再介入；配置仍然共用同一份 ConfigItem，
+    // 保存 / 还原 / 未保存提示照常生效。
+    //
+    // 注意只在 forRender 时清空：搜索要能搜到这些键（面板里挂了 config-item-<key> 锚点）。
+    return []
+  }
+
   if (category === 'metadata') {
     if (metadataProvider.value === 'local') {
       list = list.filter(x => !['ragflow_api_url', 'ragflow_api_key'].includes(x.key))
@@ -4655,6 +4760,12 @@ const handleImageFormatOutsideClick = () => {
 onMounted(async () => {
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('click', handleImageFormatOutsideClick)
+  // 从「同步 LDAP 用户」抽屉跳过来时带 ?cat=login：
+  // 不做消费的话会落在首屏「常规设置」，用户还得自己找分组。
+  if (route.query.cat === 'login') {
+    activeConfigCategory.value = 'login'
+  }
+
   if (route.query.tab === 'mcp') {
     router.replace('/dashboard/mcp')
     return
@@ -5986,6 +6097,14 @@ onUnmounted(() => {
                     </div>
                     <!-- data-tour 给引导用；id 与参数搜索的 getElementById('config-item-*') 对齐，
                          并落在整行上，让「高亮、搜索滚动、引导锚点」指向同一个盒子 -->
+                    <LoginOptionsPanel
+                      v-if="String(category) === 'login'"
+                      :items="configGroups['login'] || []"
+                      :disabled="!canSave"
+                      :dirty="hasUnsavedConfigChanges"
+                      @diagnose="openLdapDiagnostics"
+                    />
+
                     <div v-for="item in getVisibleItems(configGroups[category], String(category))" :key="item.key" :data-tour="`config-${item.key}`" :id="`config-item-${item.key}`" class="grid grid-cols-1 md:grid-cols-3 gap-6 py-5 first:pt-0 last:pb-2 transition-all duration-150" :class="[
                       isConfigItemModified(item.key) ? 'bg-amber-50/40 rounded-xl px-4 -mx-4 border-l-4 border-amber-400 shadow-2xs' : '',
                       item.key === 'embed_api_url' ? 'embed-config-group rounded-t-xl border-x border-t border-gray-200/80 bg-gray-50/60 px-4 pt-4 pb-3 -mx-4' : '',
@@ -6125,6 +6244,8 @@ onUnmounted(() => {
                                 class="flex h-9 w-9 items-center justify-center rounded-md border border-gray-300 bg-white text-gray-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
                                 @click="nudgeLimit(item, -1)"
                               >−</button>
+                              <!-- type=number 在部分浏览器里仍然能敲进字母（只是值变空），
+                                   所以再加两道：按键期挡掉非数字、输入期过滤。失焦时夹到区间。 -->
                               <input
                                 v-model="item.value"
                                 type="number"
@@ -6134,6 +6255,8 @@ onUnmounted(() => {
                                 inputmode="numeric"
                                 :disabled="isConfigItemDisabled(String(category), item)"
                                 class="h-9 w-20 rounded-md border border-gray-300 bg-white text-center text-sm tabular-nums focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-70"
+                                @keypress="blockNonDigit($event)"
+                                @input="filterStepperInput(item, $event)"
                                 @blur="clampLimit(item)"
                               />
                               <button
@@ -7321,30 +7444,6 @@ onUnmounted(() => {
                                       />
                                   </div>
                               </div>
-                          </div>
-                          <div v-else-if="item.key === 'hide_login_apikey'">
-                             <div class="flex items-center gap-3">
-                               <button
-                                 type="button"
-                                 :disabled="isConfigItemDisabled(String(category), item)"
-                                 @click="item.value = item.value === 'true' ? 'false' : 'true'"
-                                 class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-inner"
-                                 :class="item.value === 'true' ? 'bg-primary' : 'bg-gray-200'"
-                               >
-                                 <span
-                                   aria-hidden="true"
-                                   class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out"
-                                   :class="item.value === 'true' ? 'translate-x-5' : 'translate-x-0'"
-                                 ></span>
-                               </button>
-                               <span class="text-xs font-medium" :class="item.value === 'true' ? 'text-primary font-semibold' : 'text-gray-500'">
-                                 {{ item.value === 'true' ? '开启（隐藏 API Key 选项卡）' : '关闭（显示 API Key 选项卡）' }}
-                               </span>
-                             </div>
-                             <p
-                               v-if="item.description"
-                               class="mt-1.5 text-[11px] text-gray-500 leading-relaxed"
-                             >{{ item.description }}</p>
                           </div>
                           <div v-else-if="item.key === 'password_expire_days'">
                              <div class="flex items-center gap-2 max-w-xs">
@@ -9183,6 +9282,12 @@ onUnmounted(() => {
       @missing-target="handleSysTourMissing"
       @finish="finishSystemTour(false)"
       @skip="finishSystemTour(true)"
+    />
+
+    <LdapDiagnosticsDrawer
+      :visible="ldapDrawerOpen"
+      :initial-mode="ldapDrawerMode"
+      @close="ldapDrawerOpen = false"
     />
   </div>
 </template>

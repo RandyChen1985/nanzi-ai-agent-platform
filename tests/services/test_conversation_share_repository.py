@@ -293,3 +293,48 @@ async def test_secret_share_requires_valid_token(seeded_turns):
             client_ip="127.0.0.1",
         )
     assert owner_view["messages"]
+
+
+async def test_list_shares_filters_by_conversation_id(seeded_turns, seeded_agent_turn):
+    """按 conversation_id 过滤只返回目标会话的本人分享，且不串出其它会话或他人记录。"""
+    async with AsyncSessionLocal() as session:
+        row_a = await svc.create_share(
+            session,
+            owner_user_id=USER_ID,
+            owner_username="share_tester",
+            conversation_id=CONV_ID,
+            access_mode="secret",
+            secret="abcd1234",
+            expires_at=datetime.now() + timedelta(days=7),
+        )
+        row_b = await svc.create_share(
+            session,
+            owner_user_id=USER_ID,
+            owner_username="share_tester",
+            conversation_id=AGENT_CONV_ID,
+            access_mode="public",
+            secret=None,
+            expires_at=None,
+        )
+
+    async with AsyncSessionLocal() as session:
+        items_a, total_a = await svc.list_shares(
+            session,
+            user_id=USER_ID,
+            page=1,
+            page_size=20,
+            conversation_id=CONV_ID,
+        )
+        items_other_user, total_other = await svc.list_shares(
+            session,
+            user_id="someone-else",
+            page=1,
+            page_size=20,
+            conversation_id=CONV_ID,
+        )
+
+    assert total_a == 1
+    assert [item.share_id for item in items_a] == [row_a.share_id]
+    assert all(item.share_id != row_b.share_id for item in items_a)
+    assert total_other == 0
+    assert items_other_user == []

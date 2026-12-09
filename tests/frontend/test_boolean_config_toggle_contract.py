@@ -39,6 +39,32 @@ def _boolean_config_keys() -> set[str]:
     return keys
 
 
+#: 布尔键的开关不在 SystemConfig.vue，而在专门的组件里。
+#:
+#: 每一项都要在这里登记「组件路径 + 状态变量名」，下面有独立用例去那个文件里
+#: 断言开关真的存在 —— 否则「豁免」会退化成「没人管」。
+TOGGLES_ELSEWHERE: dict[str, tuple[str, str]] = {
+    # 同步总开关随「同步 LDAP 用户」抽屉一起搬到了用户管理
+    "ldap_sync_enabled": (
+        "frontend/src/components/LdapUserSyncDrawer.vue",
+        "syncEnabled",
+    ),
+    # 登录选项整组由 LoginOptionsPanel 渲染，这些开关也在那里
+    "hide_login_apikey": (
+        "frontend/src/components/system/LoginOptionsPanel.vue",
+        "toggleBool",
+    ),
+    "ldap_enabled": (
+        "frontend/src/components/system/LoginOptionsPanel.vue",
+        "toggleBool",
+    ),
+    "ldap_tls_verify": (
+        "frontend/src/components/system/LoginOptionsPanel.vue",
+        "toggleBool",
+    ),
+}
+
+
 def _toggle_keys() -> set[str]:
     """SystemConfig.vue 里实际被开关分支覆盖的 key（两种形态）。"""
     view = VIEW.read_text(encoding="utf-8")
@@ -75,9 +101,21 @@ def test_miniprogram_enabled_renders_as_toggle():
     )
 
 
+@pytest.mark.parametrize("key", sorted(TOGGLES_ELSEWHERE))
+def test_elsewhere_toggle_actually_exists(key):
+    """登记在别处的开关，必须真的在那个组件里渲染成开关。"""
+    rel_path, state_name = TOGGLES_ELSEWHERE[key]
+    text = (ROOT / rel_path).read_text(encoding="utf-8")
+    assert state_name in text, f"{rel_path} 里找不到开关状态 {state_name}"
+    # 模板写法是 role="switch"；函数式组件 h() 里是不带引号的 role: 'switch'
+    assert ('role="switch"' in text or "role: 'switch'" in text or '"role": "switch"' in text), (
+        f"{rel_path} 里没有 switch 角色的开关元素"
+    )
+
+
 def test_every_boolean_config_renders_as_toggle():
     """通用守卫：任何布尔配置都必须有对应的开关分支。"""
-    missing = sorted(_boolean_config_keys() - _toggle_keys())
+    missing = sorted(_boolean_config_keys() - _toggle_keys() - set(TOGGLES_ELSEWHERE))
     assert not missing, (
         "以下布尔配置会渲染成手填 true/false 的文本框，"
         "请把它们注册进 SystemConfig.vue 的开关白名单（或补专门分支）：\n  "

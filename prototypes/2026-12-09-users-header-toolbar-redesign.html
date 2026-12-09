@@ -1,0 +1,2326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>用户管理 · 顶栏与工具栏信息架构优化方案对比</title>
+  <meta name="prototype-kind" content="方案对比" />
+  <style>
+    :root {
+      --bg-page: #f4f6f9;
+      --bg-card: #ffffff;
+      --bg-subtle: #f8fafc;
+      --bg-hover: #f1f5f9;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --text-faint: #9ca3af;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --primary-border: #bfdbfe;
+      --danger: #ef4444;
+      --danger-soft: #fef2f2;
+      --danger-border: #fecaca;
+      --danger-text: #dc2626;
+      --amber-soft: #fef3c7;
+      --amber-text: #b45309;
+      --amber-border: #fde68a;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --violet: #7c3aed;
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 8px 24px -4px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+      --shadow-drawer: -8px 0 32px rgba(15, 23, 42, 0.14);
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg-page);
+      color: var(--text-primary);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+
+    button, input, select {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button { cursor: pointer; background: none; border: none; }
+
+    /* ================= 评审控制台顶栏 ================= */
+    .review-bar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: rgba(15, 23, 42, 0.94);
+      backdrop-filter: blur(10px);
+      color: #f8fafc;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 12px 24px;
+    }
+
+    .review-bar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .review-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .review-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.2);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.35);
+    }
+
+    .review-title {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .scheme-switcher {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.08);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+
+    .scheme-btn {
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: #cbd5e1;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+
+    .scheme-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.06); }
+    .scheme-btn.active {
+      background: #ffffff;
+      color: #0f172a;
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+
+    .scheme-tag {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #dbeafe;
+      color: #1d4ed8;
+      font-weight: 700;
+    }
+
+    .scheme-btn:not(.active) .scheme-tag {
+      background: rgba(59, 130, 246, 0.28);
+      color: #bfdbfe;
+    }
+
+    .scheme-tag.warn {
+      background: rgba(239, 68, 68, 0.22);
+      color: #fca5a5;
+    }
+    .scheme-btn.active .scheme-tag.warn {
+      background: #fee2e2;
+      color: #dc2626;
+    }
+
+    .viewport-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    .vp-btn {
+      padding: 5px 9px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #cbd5e1;
+      font-size: 11.5px;
+      transition: all 0.15s;
+    }
+    .vp-btn:hover { border-color: rgba(255,255,255,0.35); color: #fff; }
+    .vp-btn.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+
+    /* ================= 方案说明条 ================= */
+    .rationale-banner {
+      max-width: 1320px;
+      margin: 18px auto 0;
+      padding: 0 24px;
+    }
+
+    .rationale-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .rationale-card.is-current {
+      background: #fffbeb;
+      border-color: #fde68a;
+    }
+
+    .rationale-main { flex: 1; min-width: 280px; }
+
+    .rationale-headline {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin-bottom: 4px;
+    }
+
+    .rationale-desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+      line-height: 1.6;
+    }
+
+    .rationale-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .r-pill {
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid #e2e8f0;
+    }
+
+    .r-pill.pro { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .r-pill.con { background: #fef3c7; color: #b45309; border-color: #fde68a; }
+    .r-pill.bug { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+
+    /* ================= 模拟浏览器画布 ================= */
+    .stage-wrap {
+      max-width: 1320px;
+      margin: 16px auto 40px;
+      padding: 0 24px;
+    }
+
+    .canvas-shell {
+      margin: 0 auto;
+      background: #f8fafc;
+      border: 1px solid #d1d5db;
+      border-radius: 14px;
+      box-shadow: 0 12px 36px -10px rgba(15, 23, 42, 0.12);
+      overflow: visible;
+      transition: max-width 0.25s ease;
+    }
+
+    .canvas-shell.vp-desktop { max-width: 1272px; }
+    .canvas-shell.vp-compact { max-width: 920px; }
+
+    .app-frame {
+      display: flex;
+      min-height: 640px;
+    }
+
+    /* 极简左侧边栏示意（还原截图左侧深色导航边缘） */
+    .app-sidebar {
+      width: 56px;
+      flex-shrink: 0;
+      background: #0f172a;
+      border-radius: 13px 0 0 13px;
+      padding: 16px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .sb-logo {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+      color: #fff;
+      font-weight: 800;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 6px;
+    }
+
+    .sb-dot {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #64748b;
+    }
+
+    .sb-dot.active {
+      background: rgba(59, 130, 246, 0.2);
+      color: #60a5fa;
+    }
+
+    .app-main {
+      flex: 1;
+      min-width: 0;
+      padding: 24px 28px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* ================= 通用后台组件 ================= */
+    .page-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .page-title-block h1 {
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+      line-height: 1.25;
+    }
+
+    .page-title-block p {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    .action-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* 按钮体系 */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: var(--radius-md);
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+      position: relative;
+    }
+
+    .btn-sm { height: 32px; padding: 0 10px; font-size: 12.5px; }
+
+    .btn-default {
+      background: #ffffff;
+      border: 1px solid var(--border-strong);
+      color: #374151;
+      box-shadow: var(--shadow-xs);
+    }
+    .btn-default:hover { background: #f9fafb; border-color: #9ca3af; color: #111827; }
+    .btn-default.active-filter {
+      border-color: rgba(37, 99, 235, 0.45);
+      background: #eff6ff;
+      color: #1d4ed8;
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+    }
+    .btn-ghost:hover {
+      background: #e2e8f0;
+      color: var(--text-primary);
+    }
+
+    .btn-icon {
+      width: 36px;
+      padding: 0;
+    }
+    .btn-icon-sm {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      border: 1px solid var(--primary);
+      color: #ffffff;
+      padding: 0 14px;
+      box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
+    }
+    .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+
+    /* 资源审批语义胶囊按钮 */
+    .btn-review-pill {
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      color: #374151;
+      padding: 0 10px 0 11px;
+      box-shadow: var(--shadow-xs);
+    }
+    .btn-review-pill:hover {
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: #b91c1c;
+    }
+    .btn-review-pill.has-pending {
+      background: #fff5f5;
+      border-color: #fecaca;
+      color: #991b1b;
+    }
+    .btn-review-pill.has-pending:hover {
+      background: #fee2e2;
+      border-color: #fca5a5;
+    }
+    .pill-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--danger);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    .badge-dot {
+      position: absolute;
+      top: -6px;
+      right: -6px;
+      min-width: 19px;
+      height: 19px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--danger);
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 0 2px #f8fafc;
+    }
+
+    .filter-count-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+
+    /* 搜索框 */
+    .search-box {
+      position: relative;
+      width: 248px;
+    }
+    .search-box.compact { width: 215px; }
+    .search-box svg {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 15px;
+      height: 15px;
+      color: #9ca3af;
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
+      height: 36px;
+      padding: 0 28px 0 32px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: #ffffff;
+      font-size: 13px;
+      outline: none;
+      box-shadow: var(--shadow-xs);
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .search-input.sm { height: 32px; font-size: 12.5px; }
+    .search-input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+    .search-input::placeholder { color: #9ca3af; }
+    .search-clear {
+      position: absolute;
+      right: 7px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #9ca3af;
+      font-size: 13px;
+    }
+    .search-clear:hover { background: #e5e7eb; color: #374151; }
+
+    /* 分隔竖线 */
+    .v-divider {
+      width: 1px;
+      height: 20px;
+      background: #e2e8f0;
+      margin: 0 2px;
+    }
+
+    /* ================= Tabs ================= */
+    .tabs-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .tabs-list {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .tab-item {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 12px;
+      margin-bottom: -1px;
+      border-bottom: 2px solid transparent;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .tab-item:hover { color: #374151; border-bottom-color: #d1d5db; }
+    .tab-item.active { color: var(--primary); border-bottom-color: var(--primary); }
+
+    .tab-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 19px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .tab-badge.amber { background: var(--amber-soft); color: var(--amber-text); }
+    .tab-badge.red { background: #fee2e2; color: #b91c1c; }
+
+    .tabs-right-tools {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 7px;
+      flex-wrap: wrap;
+    }
+
+    /* ================= 视图工具条（表格上方/卡片顶栏） ================= */
+    .table-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs);
+      overflow: visible;
+    }
+
+    .table-toolbar {
+      padding: 12px 16px;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 56px;
+      border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    }
+
+    .table-toolbar.batch-mode {
+      background: #eff6ff;
+      border-bottom-color: #bfdbfe;
+    }
+
+    .toolbar-left, .toolbar-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .meta-count {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      padding-right: 4px;
+    }
+    .meta-count strong { color: var(--text-primary); font-weight: 600; }
+
+    /* 筛选已选 Chips */
+    .active-chips-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .active-chips-bar {
+      padding: 8px 16px;
+      background: #f8fafc;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1d4ed8;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .filter-chip button {
+      color: #60a5fa;
+      font-weight: 700;
+      font-size: 13px;
+      line-height: 1;
+      padding: 0 1px;
+    }
+    .filter-chip button:hover { color: #1d4ed8; }
+
+    .clear-chips-btn {
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .clear-chips-btn:hover { color: var(--primary); background: #e2e8f0; }
+
+    /* 快捷胶囊筛选（方案 C） */
+    .quick-pills {
+      display: inline-flex;
+      align-items: center;
+      background: #f1f5f9;
+      padding: 2px;
+      border-radius: 8px;
+      gap: 2px;
+    }
+    .q-pill {
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: #475569;
+      transition: all 0.15s;
+    }
+    .q-pill:hover { color: #0f172a; }
+    .q-pill.active {
+      background: #ffffff;
+      color: #1d4ed8;
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    /* ================= 下拉浮层（筛选 & 更多） ================= */
+    .popover-anchor { position: relative; }
+
+    .popover-panel {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      z-index: 45;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      animation: fadeDown 0.14s ease-out;
+    }
+    .popover-panel.align-left { right: auto; left: 0; }
+
+    @keyframes fadeDown {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .filter-panel {
+      width: 310px;
+      padding: 14px;
+    }
+
+    .fp-section-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+
+    .fp-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .fp-chip {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fff;
+      font-size: 12px;
+      font-weight: 500;
+      color: #4b5563;
+      transition: all 0.12s;
+    }
+    .fp-chip:hover { border-color: #cbd5e1; background: #f8fafc; }
+    .fp-chip.selected {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    .fp-divider { height: 1px; background: #f1f5f9; margin: 12px 0; }
+
+    .fp-select {
+      width: 100%;
+      height: 32px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      font-size: 12.5px;
+      background: #fff;
+      outline: none;
+    }
+    .fp-select:focus { border-color: var(--primary); }
+
+    .fp-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid #f1f5f9;
+      font-size: 11.5px;
+      color: var(--text-faint);
+    }
+
+    .more-menu {
+      width: 224px;
+      padding: 6px 0;
+    }
+
+    .menu-group-label {
+      padding: 6px 12px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-faint);
+      letter-spacing: 0.02em;
+    }
+
+    .menu-divider { height: 1px; background: #f1f5f9; margin: 5px 0; }
+
+    .menu-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 12px;
+      text-align: left;
+      font-size: 13px;
+      color: #374151;
+      transition: background 0.12s;
+    }
+    .menu-item:hover { background: #f8fafc; color: #111827; }
+    .menu-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+    /* ================= 表格 ================= */
+    .table-scroll { overflow-x: auto; }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    table.data-table thead th {
+      text-align: left;
+      padding: 11px 16px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: #f9fafb;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    table.data-table thead th.text-right { text-align: right; }
+
+    table.data-table tbody td {
+      padding: 13px 16px;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: middle;
+    }
+
+    table.data-table tbody tr:last-child td { border-bottom: none; }
+    table.data-table tbody tr:hover { background: #f8fafc; }
+    table.data-table tbody tr.selected { background: #f0f7ff; }
+
+    .user-cell-name {
+      font-weight: 600;
+      color: var(--text-primary);
+      font-size: 13.5px;
+    }
+    .user-cell-sub {
+      font-size: 12px;
+      color: var(--text-faint);
+      margin-top: 2px;
+    }
+    .mono { font-family: var(--font-mono); font-size: 12px; }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .tag-source { background: #f3f4f6; color: #4b5563; border: 1px solid #e5e7eb; }
+    .tag-source.sso { background: #eff6ff; color: #1d4ed8; border-color: #dbeafe; }
+    .tag-source.ldap { background: #f5f3ff; color: #6d28d9; border-color: #ede9fe; }
+    .tag-admin { background: #eff6ff; color: #2563eb; border: 1px solid #bfdbfe; }
+    .tag-user { background: #f9fafb; color: #4b5563; border: 1px solid #e5e7eb; }
+    .tag-amber { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+    .tag-green { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+    .tag-red { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+
+    /* 开关 */
+    .switch-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .switch {
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      background: #d1d5db;
+      position: relative;
+      transition: background 0.18s;
+      flex-shrink: 0;
+    }
+    .switch.on { background: var(--primary); }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      transition: transform 0.18s;
+    }
+    .switch.on::after { transform: translateX(16px); }
+    .switch-label { font-size: 12px; font-weight: 500; }
+    .switch-label.on { color: #059669; }
+    .switch-label.off { color: #9ca3af; }
+
+    .row-actions {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+    }
+    .row-icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #6b7280;
+    }
+    .row-icon-btn:hover { background: #e5e7eb; color: #111827; }
+    .row-icon-btn.blue { color: #2563eb; }
+    .row-icon-btn.blue:hover { background: #dbeafe; }
+
+    .table-footer {
+      padding: 11px 16px;
+      border-top: 1px solid #f1f5f9;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    /* ================= 批量操作条（独立状态，供现状和方案 B 使用） ================= */
+    .standalone-batch-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: var(--radius-md);
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      font-size: 13px;
+      color: #1e40af;
+    }
+
+    .batch-btn {
+      height: 29px;
+      padding: 0 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      background: #ffffff;
+      border: 1px solid var(--border-strong);
+      color: #374151;
+    }
+    .batch-btn.green { border-color: #6ee7b7; color: #047857; }
+    .batch-btn.green:hover { background: #ecfdf5; }
+    .batch-btn.red { border-color: #fca5a5; color: #dc2626; }
+    .batch-btn.red:hover { background: #fef2f2; }
+    .batch-btn.blue { border-color: #93c5fd; color: #1d4ed8; }
+    .batch-btn.blue:hover { background: #dbeafe; }
+    .batch-btn.amber { border-color: #fcd34d; color: #b45309; }
+    .batch-btn.amber:hover { background: #fffbeb; }
+
+    /* ================= 现状红框标注 ================= */
+    .current-chaos-box {
+      position: relative;
+      padding: 8px 10px;
+      border: 2px dashed #ef4444;
+      border-radius: 10px;
+      background: rgba(239, 68, 68, 0.03);
+    }
+    .chaos-label {
+      position: absolute;
+      top: -11px;
+      left: 10px;
+      background: #ef4444;
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 4px;
+    }
+
+    .diagnosis-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-top: 2px;
+    }
+    .diag-item {
+      background: #ffffff;
+      border: 1px solid #fee2e2;
+      border-left: 3px solid #ef4444;
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .diag-item h4 {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #991b1b;
+      margin-bottom: 3px;
+    }
+    .diag-item p {
+      font-size: 12px;
+      color: #4b5563;
+      line-height: 1.5;
+    }
+
+    /* ================= 待审核 / 微信 / 日志视图 ================= */
+    .review-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .segmented-bar {
+      display: inline-flex;
+      background: #e2e8f0;
+      padding: 3px;
+      border-radius: 9px;
+      gap: 2px;
+    }
+    .seg-btn {
+      padding: 6px 14px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #475569;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .seg-btn.active {
+      background: #ffffff;
+      color: #0f172a;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+    }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+    }
+    .stat-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .stat-val { font-size: 18px; font-weight: 700; }
+    .stat-lbl { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+
+    .log-filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .log-select {
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      font-size: 12.5px;
+    }
+
+    /* ================= 资源审批右侧抽屉 ================= */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.35);
+      z-index: 80;
+      display: none;
+      justify-content: flex-end;
+    }
+    .drawer-backdrop.open { display: flex; }
+
+    .drawer-panel {
+      width: min(460px, 92vw);
+      height: 100%;
+      background: #ffffff;
+      box-shadow: var(--shadow-drawer);
+      display: flex;
+      flex-direction: column;
+      animation: slideIn 0.18s ease-out;
+    }
+    @keyframes slideIn {
+      from { transform: translateX(24px); opacity: 0.6; }
+      to { transform: translateX(0); opacity: 1; }
+    }
+
+    .drawer-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .access-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: #fafbfc;
+    }
+
+    /* ================= 方案对比速查表 ================= */
+    .compare-wrap {
+      max-width: 1320px;
+      margin: 0 auto 48px;
+      padding: 0 24px;
+    }
+    .compare-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow-xs);
+    }
+    .compare-card h3 {
+      padding: 14px 18px;
+      font-size: 14px;
+      font-weight: 700;
+      border-bottom: 1px solid var(--border);
+      background: #f9fafb;
+    }
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .compare-table th, .compare-table td {
+      padding: 11px 16px;
+      border-bottom: 1px solid #f1f5f9;
+      text-align: left;
+      vertical-align: top;
+    }
+    .compare-table th { color: var(--text-muted); font-weight: 600; background: #fcfcfd; }
+    .compare-table tr:last-child td { border-bottom: none; }
+    .compare-table tr.rec-row { background: #f8fbff; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(12px);
+      background: #0f172a;
+      color: #fff;
+      padding: 9px 16px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s ease;
+      z-index: 100;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* 刷新旋转 */
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinning { animation: spin 0.55s linear; }
+
+    .empty-state {
+      padding: 44px 20px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+
+    .double-search-warn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      color: #b91c1c;
+      background: #fef2f2;
+      border: 1px dashed #fca5a5;
+      padding: 4px 9px;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 评审顶栏 -->
+  <header class="review-bar">
+    <div class="review-bar-inner">
+      <div class="review-title-group">
+        <span class="review-badge">UI/UX 优化原型</span>
+        <span class="review-title">用户管理 · 顶栏与工具栏重构对比</span>
+      </div>
+
+      <div class="scheme-switcher" role="tablist" aria-label="方案切换">
+        <button class="scheme-btn" data-scheme="current" onclick="setScheme('current')">
+          现状剖析 <span class="scheme-tag warn">问题</span>
+        </button>
+        <button class="scheme-btn active" data-scheme="A" onclick="setScheme('A')">
+          方案 A：顶栏/表格分层 <span class="scheme-tag">推荐</span>
+        </button>
+        <button class="scheme-btn" data-scheme="B" onclick="setScheme('B')">
+          方案 B：Tabs 与查询同行
+        </button>
+        <button class="scheme-btn" data-scheme="C" onclick="setScheme('C')">
+          方案 C：审核合流极简版
+        </button>
+      </div>
+
+      <div class="viewport-controls">
+        <span>画布宽度：</span>
+        <button class="vp-btn active" data-vp="desktop" onclick="setViewport('desktop')">桌面 1280px</button>
+        <button class="vp-btn" data-vp="compact" onclick="setViewport('compact')">窄屏 920px</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 方案取舍说明 -->
+  <section class="rationale-banner" id="rationaleBanner"></section>
+
+  <!-- 主交互舞台 -->
+  <main class="stage-wrap">
+    <div class="canvas-shell vp-desktop" id="canvasShell">
+      <div class="app-frame">
+        <!-- 侧边栏视觉锚点 -->
+        <aside class="app-sidebar" aria-hidden="true">
+          <div class="sb-logo">N</div>
+          <div class="sb-dot">
+            <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0h6"/></svg>
+          </div>
+          <div class="sb-dot active" title="用户管理">
+            <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+          </div>
+          <div class="sb-dot">
+            <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+          </div>
+          <div class="sb-dot">
+            <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3"/></svg>
+          </div>
+        </aside>
+
+        <!-- 动态渲染区 -->
+        <div class="app-main" id="appMain"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 方案对比速查表 -->
+  <section class="compare-wrap">
+    <div class="compare-card">
+      <h3>三套优化方案横向对比</h3>
+      <div class="table-scroll">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th style="width:170px;">方案</th>
+              <th>顶栏右侧控件</th>
+              <th>查询 / 筛选归属</th>
+              <th>「资源审批 (6)」处理方式</th>
+              <th>适用倾向与改造成本</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="rec-row">
+              <td><strong>方案 A（推荐）</strong><br/><span style="color:#2563eb;font-size:11.5px;">顶栏纯动作 + 表格内嵌工具栏</span></td>
+              <td><code>资源审批 6</code> · <code>更多 ▾</code> · <code>+ 创建用户</code>（固定 3 项，不随 Tab 跳动）</td>
+              <td>归属表格卡片顶部栏；已选条件直接以 Chip 展示，勾选行时原地变身批量操作条</td>
+              <td>从模糊盾牌图标升级为带文字的语义胶囊 <code>🛡 资源审批 6</code>，一眼区别于「注册待审核」</td>
+              <td><strong>最清晰、改动中等</strong>；仅调前端 `Users.vue` 布局与样式，零后端改动</td>
+            </tr>
+            <tr>
+              <td><strong>方案 B</strong><br/><span style="color:#6b7280;font-size:11.5px;">Tabs 与查询工具同行</span></td>
+              <td><code>资源审批 6</code> · <code>更多 ▾</code> · <code>+ 创建用户</code>（固定 3 项）</td>
+              <td>放进 Tabs 栏右侧，零额外纵向高度；切「登录日志」自动隐藏</td>
+              <td>同方案 A（带文字语义胶囊）</td>
+              <td><strong>屏效最高、改动最小</strong>；窄屏（&lt;1024px）时 Tabs 右侧会折成两行</td>
+            </tr>
+            <tr>
+              <td><strong>方案 C</strong><br/><span style="color:#6b7280;font-size:11.5px;">审核合流 + 极简顶栏</span></td>
+              <td><code>更多 ▾</code> · <code>+ 创建用户</code>（仅 2 项，与角色管理极致一致）</td>
+              <td>归属表格卡片顶部栏，附带「全部 / 管理员 / 已禁用」快捷胶囊</td>
+              <td>与「待审核」合并为统一的 <code>待审核 8</code> Tab，内部用分段控件切换「注册申请 (2) / 资源访问 (6)」</td>
+              <td><strong>信息架构最彻底</strong>；符合源码注释里的统一审核中心演进方向，需把原弹窗迁为子视图</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 资源访问审批抽屉（方案 A / B / 现状点击打开） -->
+  <div class="drawer-backdrop" id="accessDrawer" onclick="if(event.target===this) closeAccessDrawer()">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h3 style="font-size:15px;font-weight:700;">资源访问审批</h3>
+          <p style="font-size:12px;color:var(--text-muted);margin-top:2px;">待处理的数据集与知识库访问申请（与账号注册审核分开）</p>
+        </div>
+        <button class="btn btn-ghost btn-icon-sm" onclick="closeAccessDrawer()" title="关闭">✕</button>
+      </div>
+      <div class="drawer-body" id="accessDrawerBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+  // ================= 模拟真实业务数据 =================
+  const USERS = [
+    { id: 128133, user_name: 'zhang_mingyuan', real_name: '张明远', email: 'mingyuan.zhang@nanzi.ai', source: '本地', role: '系统管理员', dept: '平台架构组', remark: '核心平台管理员', enabled: true, created_at: '2026/12/07 19:59:44' },
+    { id: 104915, user_name: 'lin_wanqing', real_name: '林婉清', email: 'wanqing.lin@nanzi.ai', source: 'SSO', role: '系统管理员', dept: '数据治理部', remark: '数据门户负责人', enabled: true, created_at: '2026/11/19 19:22:29' },
+    { id: 104914, user_name: 'zhou_kaiwen', real_name: '周凯文', email: 'kaiwen.zhou@nanzi.ai', source: 'LDAP', role: '普通用户', dept: '研发效能组', remark: '智能体开发工程师', enabled: true, created_at: '2026/11/19 19:22:29' },
+    { id: 104802, user_name: 'chen_siyu', real_name: '陈思语', email: 'siyu.chen@nanzi.ai', source: 'SSO', role: '普通用户', dept: '产品设计部', remark: '知识库运营', enabled: true, created_at: '2026/10/28 14:15:08' },
+    { id: 104619, user_name: 'wang_zhiqiang', real_name: '王志强', email: 'zhiqiang.wang@nanzi.ai', source: '本地', role: '普通用户', dept: '客户成功部', remark: '外包测试账号（已到期）', enabled: false, created_at: '2026/09/12 10:03:51' },
+    { id: 104510, user_name: 'he_jiarui', real_name: '何佳瑞', email: 'jiarui.he@nanzi.ai', source: 'LDAP', role: '普通用户', dept: '研发效能组', remark: '—', enabled: true, created_at: '2026/08/21 09:40:12' }
+  ];
+
+  const PENDING_REGISTRATIONS = [
+    { id: 128199, user_name: 'sun_yuchen', real_name: '孙宇辰', email: 'yuchen.sun@partner.cn', remark: '申请加入「企业研发知识库」协作试用', created_at: '2026/12/09 08:42:10' },
+    { id: 128194, user_name: 'zhao_lingling', real_name: '赵玲玲', email: 'lingling.zhao@nanzi.ai', remark: '新入职数据分析师，需开通工作台账号', created_at: '2026/12/08 18:15:33' }
+  ];
+
+  const ACCESS_REQUESTS = [
+    { id: 901, user: '周凯文 (zhou_kaiwen)', type: '知识库', resource: '2026 核心架构设计文档库', reason: '排查 MCP 鉴权链路需要查阅架构规范', time: '12 分钟前' },
+    { id: 902, user: '陈思语 (chen_siyu)', type: '数据集', resource: 'prod_customer_retention_2026', reason: '季度复盘指标分析', time: '48 分钟前' },
+    { id: 903, user: '何佳瑞 (he_jiarui)', type: '知识库', resource: '客户私有化部署手册', reason: '协助客户排查 Redis Stack 索引问题', time: '2 小时前' },
+    { id: 904, user: '林婉清 (lin_wanqing)', type: '数据集', resource: 'bi_revenue_monthly_summary', reason: '核对 11 月报表口径差异', time: '昨天 17:30' },
+    { id: 905, user: '周凯文 (zhou_kaiwen)', type: '知识库', resource: '内部安全合规与等保基线', reason: '升级密码策略参考', time: '昨天 14:12' },
+    { id: 906, user: '陈思语 (chen_siyu)', type: '数据集', resource: 'agent_eval_benchmark_v3', reason: '模型评测集效果对比', time: '2 天前' }
+  ];
+
+  const WECHAT_BINDINGS = [
+    { id: 1, user_name: 'zhang_mingyuan', user_id: 128133, appid: 'wx9a3b...81f2', openid: 'oX9s4...kL2p', unionid: 'uK7d1...9mQa', created_at: '2026/11/02 10:12:04', last_login: '2026/12/09 08:50:11' },
+    { id: 2, user_name: 'lin_wanqing', user_id: 104915, appid: 'wx9a3b...81f2', openid: 'oX9s4...wR8n', unionid: 'uK7d1...3xVb', created_at: '2026/11/19 20:01:45', last_login: '2026/12/08 21:05:32' },
+    { id: 3, user_name: 'chen_siyu', user_id: 104802, appid: 'wx9a3b...81f2', openid: 'oX9s4...mN4q', unionid: '—', created_at: '2026/12/01 09:20:19', last_login: '2026/12/07 16:40:00' }
+  ];
+
+  const LOGIN_LOGS = [
+    { time: '2026/12/09 09:04:12', user: 'zhang_mingyuan', method: '本地账号', ok: true, reason: '—', ip: '10.24.18.42', client: 'Chrome 131 / macOS' },
+    { time: '2026/12/09 08:58:03', user: 'zhou_kaiwen', method: 'LDAP 登录', ok: true, reason: '—', ip: '10.24.21.109', client: 'Edge 131 / Windows' },
+    { time: '2026/12/09 08:41:55', user: 'wang_zhiqiang', method: '本地账号', ok: false, reason: '账号已被管理员禁用', ip: '183.14.92.11', client: 'Chrome 130 / macOS' },
+    { time: '2026/12/08 22:19:40', user: 'lin_wanqing', method: 'SSO 登录', ok: true, reason: '—', ip: '10.24.16.88', client: 'Safari 18 / macOS' }
+  ];
+
+  // ================= 交互状态 =================
+  const state = {
+    scheme: 'A',          // 'current' | 'A' | 'B' | 'C'
+    viewport: 'desktop',  // 'desktop' | 'compact'
+    activeTab: 'list',    // 'list' | 'review' | 'wechat' | 'logs'
+    reviewSubTab: 'reg',  // 方案 C 下：'reg' | 'access'
+    search: '',
+    roleFilter: '',       // '' | '系统管理员' | '普通用户'
+    statusFilter: '',     // '' | 'enabled' | 'disabled'
+    deptFilter: '',
+    selectedIds: new Set(),
+    openPopover: null,    // null | 'filter' | 'more'
+    refreshing: false,
+    users: USERS.map(u => ({ ...u })),
+    pendingRegs: PENDING_REGISTRATIONS.map(r => ({ ...r })),
+    accessReqs: ACCESS_REQUESTS.map(a => ({ ...a }))
+  };
+
+  // ================= 方案元数据 =================
+  const SCHEME_INFO = {
+    current: {
+      isCurrent: true,
+      title: '现状诊断：为什么右上角红框看着很乱？',
+      desc: '代码里存在 1 个明显布局 Bug（搜索框写了 order-1 却漏了 sm:order-none，导致它被挤到了蓝色主按钮最右边），叠加 4 个信息架构问题：页面级与列表级控件混放、纯盾牌图标语义不明且与「待审核」Tab 分裂、6 个带边框盒子视觉碎裂。试试点击下方「微信绑定」或「登录日志」Tab，还能看到双搜索框冲突。',
+      pills: [
+        { type: 'bug', text: 'Bug：搜索框跑到「+ 创建用户」右侧' },
+        { type: 'bug', text: '概念分裂：「待审核 (2)」vs「🛡 (6)」' },
+        { type: 'bug', text: '切 Tab 后顶栏跳动 & 出现双搜索框' },
+        { type: 'bug', text: '6 个带边框控件堆在一起，主次不分' }
+      ]
+    },
+    A: {
+      isCurrent: false,
+      title: '方案 A（推荐）：顶栏纯动作 + 表格内嵌工具栏',
+      desc: '遵循企业后台最标准的「职责分层」：Page Header 只放跨视图的页面级动作（语义化的「资源审批 6」、分组「更多」、稳居最右的「+ 创建用户」），切任何 Tab 顶栏都稳如磐石；搜索、筛选、已选筛选标签（Chips）与轻量刷新归属各自视图的表格顶栏，勾选行时工具栏原地变为批量操作条。',
+      pills: [
+        { type: 'pro', text: '✓ 顶栏仅 3 个清晰动作，永不跳动' },
+        { type: 'pro', text: '✓ 已选筛选条件直接外显为可删 Chip' },
+        { type: 'pro', text: '✓ 彻底消除微信绑定 / 登录日志双搜索框' },
+        { type: 'con', text: '取舍：比单行多占 ~44px 纵向高度' }
+      ]
+    },
+    B: {
+      isCurrent: false,
+      title: '方案 B：Tabs 栏右侧承载视图工具（零额外高度）',
+      desc: '同样先净化顶栏（仅留资源审批、更多、创建用户），再把当前视图的「搜索 + 筛选 + 刷新」收进 Tabs 导航条的右侧同一水平行，不增加表格上方高度，首屏展示行数最多；切到登录日志时右侧查询控件自动收起。',
+      pills: [
+        { type: 'pro', text: '✓ 首屏高度最紧凑，零新增行' },
+        { type: 'pro', text: '✓ 顶栏干净，改造范围最小' },
+        { type: 'con', text: '取舍：窄屏下 Tabs 与工具条会折成两行' }
+      ]
+    },
+    C: {
+      isCurrent: false,
+      title: '方案 C：审核合流 + 极简顶栏（面向统一审核中心）',
+      desc: '把顶栏突兀的「🛡 (6)」直接收拢进 Tabs 体系，与注册申请合并为「待审核 (8)」，内部用分段控件切换「账号注册申请 (2)」与「资源访问申请 (6)」。顶栏彻底减负到只剩「更多 ▾」与「+ 创建用户」两个按钮，并在表格工具栏提供高频快捷胶囊筛选。',
+      pills: [
+        { type: 'pro', text: '✓ 顶栏最清爽（仅 2 个按钮），与角色管理一致' },
+        { type: 'pro', text: '✓ 所有待审批收口到单一入口，心智零分裂' },
+        { type: 'con', text: '取舍：需把原资源审批弹窗迁为 Tab 内子视图' }
+      ]
+    }
+  };
+
+  // ================= SVG 图标 =================
+  const ICONS = {
+    search: `<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>`,
+    funnel: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>`,
+    refresh: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>`,
+    chevDown: `<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>`,
+    shield: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v6c0 4.2-2.9 8.1-7 9-4.1-.9-7-4.8-7-9V6l7-3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.5l2 2 4-4"/></svg>`,
+    plus: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>`,
+    edit: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>`,
+    key: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>`,
+    dots: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12h.01M12 12h.01M19 12h.01"/></svg>`,
+    users: `<svg fill="none" stroke="#2563eb" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>`,
+    sync: `<svg fill="none" stroke="#2563eb" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>`,
+    ldap: `<svg fill="none" stroke="#7c3aed" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>`,
+    upload: `<svg fill="none" stroke="#10b981" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>`,
+    quota: `<svg fill="none" stroke="#f59e0b" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>`
+  };
+
+  // ================= 辅助计算 =================
+  function getActiveFilterCount() {
+    let n = 0;
+    if (state.roleFilter) n++;
+    if (state.statusFilter) n++;
+    if (state.deptFilter) n++;
+    return n;
+  }
+
+  function getFilteredUsers() {
+    const q = state.search.trim().toLowerCase();
+    return state.users.filter(u => {
+      if (q && !(u.user_name.toLowerCase().includes(q) || u.real_name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q))) return false;
+      if (state.roleFilter && u.role !== state.roleFilter) return false;
+      if (state.statusFilter === 'enabled' && !u.enabled) return false;
+      if (state.statusFilter === 'disabled' && u.enabled) return false;
+      if (state.deptFilter && u.dept !== state.deptFilter) return false;
+      return true;
+    });
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  // ================= 渲染子组件 =================
+  function renderFilterPopover(alignLeft = false) {
+    if (state.openPopover !== 'filter') return '';
+    const count = getActiveFilterCount();
+    const roles = ['', '系统管理员', '普通用户'];
+    const statuses = [
+      { v: '', l: '全部' },
+      { v: 'enabled', l: '已启用' },
+      { v: 'disabled', l: '已禁用' }
+    ];
+    const depts = ['平台架构组', '数据治理部', '研发效能组', '产品设计部', '客户成功部'];
+    return `
+      <div class="popover-panel filter-panel ${alignLeft ? 'align-left' : ''}" onclick="event.stopPropagation()">
+        <div class="fp-section-title">身份</div>
+        <div class="fp-chips">
+          ${roles.map(r => `
+            <button class="fp-chip ${state.roleFilter === r ? 'selected' : ''}" onclick="setFilter('roleFilter','${r}')">${r || '全部'}</button>
+          `).join('')}
+        </div>
+        <div class="fp-divider"></div>
+        <div class="fp-section-title">状态</div>
+        <div class="fp-chips">
+          ${statuses.map(s => `
+            <button class="fp-chip ${state.statusFilter === s.v ? 'selected' : ''}" onclick="setFilter('statusFilter','${s.v}')">${s.l}</button>
+          `).join('')}
+        </div>
+        <div class="fp-divider"></div>
+        <div class="fp-section-title">部门</div>
+        <select class="fp-select" onchange="setFilter('deptFilter', this.value)">
+          <option value="">全部部门</option>
+          ${depts.map(d => `<option value="${d}" ${state.deptFilter === d ? 'selected' : ''}>${d}</option>`).join('')}
+        </select>
+        <div class="fp-footer">
+          <span>${count ? `已选 ${count} 项条件` : '未设置筛选'}</span>
+          <button style="color:${count ? '#2563eb' : '#cbd5e1'};font-weight:600;cursor:${count ? 'pointer' : 'not-allowed'}" onclick="${count ? 'resetFilters()' : ''}">清除全部</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMorePopover(grouped = true) {
+    if (state.openPopover !== 'more') return '';
+    return `
+      <div class="popover-panel more-menu" onclick="event.stopPropagation()">
+        ${grouped ? `<div class="menu-group-label">同步与导入</div>` : ''}
+        <button class="menu-item" onclick="triggerMore('同步 SSO 用户')">${ICONS.users} 同步 SSO 用户</button>
+        <button class="menu-item" onclick="triggerMore('同步第三方用户')">${ICONS.sync} 同步第三方用户</button>
+        <button class="menu-item" onclick="triggerMore('同步 LDAP 用户')">${ICONS.ldap} 同步 LDAP 用户</button>
+        <button class="menu-item" onclick="triggerMore('批量导入用户')">${ICONS.upload} 批量导入用户</button>
+        ${grouped ? `<div class="menu-divider"></div><div class="menu-group-label">全局策略</div>` : ''}
+        <button class="menu-item" onclick="triggerMore('系统默认额度')">${ICONS.quota} 系统默认额度</button>
+      </div>
+    `;
+  }
+
+  function renderSearchBox(compact = false, placeholder = '搜索用户名、姓名或邮箱...') {
+    return `
+      <div class="search-box ${compact ? 'compact' : ''}">
+        ${ICONS.search}
+        <input
+          class="search-input ${compact ? 'sm' : ''}"
+          type="text"
+          value="${escapeHtml(state.search)}"
+          placeholder="${placeholder}"
+          oninput="onSearchInput(this.value)"
+        />
+        ${state.search ? `<button class="search-clear" title="清空" onclick="onSearchInput('')">×</button>` : ''}
+      </div>
+    `;
+  }
+
+  function renderFilterButton(sm = false, alignLeft = false) {
+    const count = getActiveFilterCount();
+    return `
+      <div class="popover-anchor" onclick="event.stopPropagation()">
+        <button class="btn btn-default ${sm ? 'btn-sm' : ''} ${count ? 'active-filter' : ''}" onclick="togglePopover('filter')">
+          ${ICONS.funnel}
+          <span>筛选</span>
+          ${count ? `<span class="filter-count-pill">${count}</span>` : ''}
+          ${ICONS.chevDown}
+        </button>
+        ${renderFilterPopover(alignLeft)}
+      </div>
+    `;
+  }
+
+  function renderActiveChips() {
+    const chips = [];
+    if (state.roleFilter) chips.push({ key: 'roleFilter', label: `身份：${state.roleFilter}` });
+    if (state.statusFilter) chips.push({ key: 'statusFilter', label: `状态：${state.statusFilter === 'enabled' ? '已启用' : '已禁用'}` });
+    if (state.deptFilter) chips.push({ key: 'deptFilter', label: `部门：${state.deptFilter}` });
+    if (!chips.length) return '';
+    return `
+      <div class="active-chips-row">
+        ${chips.map(c => `
+          <span class="filter-chip">${c.label}<button title="移除" onclick="setFilter('${c.key}','')">×</button></span>
+        `).join('')}
+        <button class="clear-chips-btn" onclick="resetFilters()">清空</button>
+      </div>
+    `;
+  }
+
+  function renderBatchActionsInner() {
+    return `
+      <div class="toolbar-left">
+        <span style="font-size:13px;font-weight:600;color:#1d4ed8;">已选 <strong>${state.selectedIds.size}</strong> 位用户</span>
+      </div>
+      <div class="toolbar-right">
+        <button class="batch-btn green" onclick="batchToggle(true)">批量启用</button>
+        <button class="batch-btn red" onclick="batchToggle(false)">批量禁用</button>
+        <button class="batch-btn blue" onclick="showToast('已打开批量修改密码弹窗')">修改密码</button>
+        <button class="batch-btn amber" onclick="showToast('已向选中用户发送重置密码邮件')">重置密码</button>
+        <button class="btn btn-ghost btn-sm" onclick="clearSelection()">取消选择</button>
+      </div>
+    `;
+  }
+
+  // ================= 各方案 Header 渲染 =================
+  function renderHeader() {
+    const accessCount = state.accessReqs.length;
+    const isList = state.activeTab === 'list';
+
+    if (state.scheme === 'current') {
+      // 1:1 复刻现状截图（含 order-1 bug 导致的搜索框跑最右边）
+      return `
+        <div class="page-header">
+          <div class="page-title-block">
+            <h1>用户管理</h1>
+            <p>管理账号、身份角色与 API 访问凭证</p>
+          </div>
+          <div class="current-chaos-box">
+            <span class="chaos-label">现状红框区域（6 个控件混排 + 搜索框错位到最右）</span>
+            <div class="action-row">
+              ${isList ? renderFilterButton(false, false) : ''}
+              <button class="btn btn-default btn-icon" title="刷新列表" onclick="doRefresh()">
+                <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+              </button>
+              <div class="popover-anchor" onclick="event.stopPropagation()">
+                <button class="btn btn-default" onclick="togglePopover('more')">
+                  更多 ${ICONS.chevDown}
+                </button>
+                ${renderMorePopover(false)}
+              </div>
+              <button class="btn btn-default btn-icon" title="审核：${accessCount} 条待处理的资源访问申请" onclick="openAccessDrawer()">
+                ${ICONS.shield}
+                ${accessCount ? `<span class="badge-dot">${accessCount}</span>` : ''}
+              </button>
+              ${isList ? `<button class="btn btn-primary" onclick="showToast('打开创建用户弹窗')">${ICONS.plus} 创建用户</button>` : ''}
+              ${renderSearchBox(false)}
+            </div>
+          </div>
+        </div>
+        <div class="diagnosis-grid">
+          <div class="diag-item">
+            <h4>1. 布局 Bug：搜索框跑到了主按钮右边</h4>
+            <p>源码中搜索框写了 <code>order-1</code> 却漏了 <code>sm:order-none</code>，桌面端被强制排到 <code>+ 创建用户</code> 右侧，破坏阅读动线。</p>
+          </div>
+          <div class="diag-item">
+            <h4>2. 作用域混杂：全局与列表混排</h4>
+            <p>「搜索 / 筛选 / 刷新」属于用户列表，却挂在跨 4 个 Tab 的顶栏里；点开「微信绑定」或「登录日志」会出现<strong>上下双搜索框</strong>。</p>
+          </div>
+          <div class="diag-item">
+            <h4>3. 心智分裂：「待审核 2」vs「🛡 6」</h4>
+            <p>纯盾牌图标没有文字说明，管理员难以理解它是「资源访问申请」还是安全设置，且与下方「待审核」Tab 概念重叠。</p>
+          </div>
+          <div class="diag-item">
+            <h4>4. 视觉噪音：6 个独立边框盒子并列</h4>
+            <p>高频操作（创建/搜索）与低频操作（刷新/更多）视觉权重接近，缺少分组与留白呼吸感。</p>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.scheme === 'A' || state.scheme === 'B') {
+      return `
+        <div class="page-header">
+          <div class="page-title-block">
+            <h1>用户管理</h1>
+            <p>管理账号、身份角色与 API 访问凭证</p>
+          </div>
+          <div class="action-row">
+            <button class="btn btn-review-pill ${accessCount ? 'has-pending' : ''}" onclick="openAccessDrawer()" title="查看待处理的知识库与数据集访问申请">
+              ${ICONS.shield}
+              <span>资源审批</span>
+              ${accessCount ? `<span class="pill-count">${accessCount}</span>` : ''}
+            </button>
+            <div class="popover-anchor" onclick="event.stopPropagation()">
+              <button class="btn btn-default" onclick="togglePopover('more')">
+                <span>更多</span>
+                ${ICONS.chevDown}
+              </button>
+              ${renderMorePopover(true)}
+            </div>
+            <button class="btn btn-primary" onclick="showToast('打开创建用户弹窗')">
+              ${ICONS.plus}
+              <span>创建用户</span>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    // 方案 C：极简顶栏（仅 更多 + 创建用户）
+    return `
+      <div class="page-header">
+        <div class="page-title-block">
+          <h1>用户管理</h1>
+          <p>管理账号、身份角色与 API 访问凭证</p>
+        </div>
+        <div class="action-row">
+          <div class="popover-anchor" onclick="event.stopPropagation()">
+            <button class="btn btn-default" onclick="togglePopover('more')">
+              <span>更多</span>
+              ${ICONS.chevDown}
+            </button>
+            ${renderMorePopover(true)}
+          </div>
+          <button class="btn btn-primary" onclick="showToast('打开创建用户弹窗')">
+            ${ICONS.plus}
+            <span>创建用户</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  // ================= Tabs 栏渲染 =================
+  function renderTabsBar() {
+    const regCount = state.pendingRegs.length;
+    const totalPending = regCount + state.accessReqs.length;
+    const tabs = [
+      { id: 'list', label: '用户列表' },
+      {
+        id: 'review',
+        label: state.scheme === 'A' || state.scheme === 'B' ? '注册待审核' : '待审核',
+        badge: state.scheme === 'C' ? totalPending : regCount,
+        badgeClass: state.scheme === 'C' && state.accessReqs.length ? 'red' : 'amber'
+      },
+      { id: 'wechat', label: '微信绑定' },
+      { id: 'logs', label: '登录日志' }
+    ];
+
+    // 方案 B 把当前视图的查询控件放进 Tabs 右侧
+    let rightTools = '';
+    if (state.scheme === 'B') {
+      if (state.activeTab === 'list') {
+        rightTools = `
+          <div class="tabs-right-tools">
+            ${renderSearchBox(true)}
+            ${renderFilterButton(true, false)}
+            <button class="btn btn-ghost btn-icon-sm" title="刷新列表" onclick="doRefresh()">
+              <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+            </button>
+          </div>
+        `;
+      } else if (state.activeTab === 'review') {
+        rightTools = `
+          <div class="tabs-right-tools">
+            ${renderSearchBox(true, '搜索申请人用户名或姓名...')}
+            <button class="btn btn-ghost btn-icon-sm" title="刷新" onclick="doRefresh()">
+              <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+            </button>
+          </div>
+        `;
+      } else if (state.activeTab === 'wechat') {
+        rightTools = `
+          <div class="tabs-right-tools">
+            ${renderSearchBox(true, '搜索绑定用户名 / 姓名...')}
+            <button class="btn btn-ghost btn-icon-sm" title="刷新" onclick="doRefresh()">
+              <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+            </button>
+          </div>
+        `;
+      }
+    }
+
+    return `
+      <div class="tabs-bar">
+        <div class="tabs-list">
+          ${tabs.map(t => `
+            <button class="tab-item ${state.activeTab === t.id ? 'active' : ''}" onclick="setTab('${t.id}')">
+              <span>${t.label}</span>
+              ${t.badge ? `<span class="tab-badge ${t.badgeClass}">${t.badge}</span>` : ''}
+            </button>
+          `).join('')}
+        </div>
+        ${rightTools}
+      </div>
+    `;
+  }
+
+  // ================= 视图内容渲染 =================
+  function renderUserListView() {
+    const filtered = getFilteredUsers();
+    const allSelected = filtered.length > 0 && filtered.every(u => state.selectedIds.has(u.id));
+    const hasSelection = state.selectedIds.size > 0;
+    const hasChips = getActiveFilterCount() > 0;
+
+    // 独立批量操作条（现状 / 方案 B）
+    const standaloneBatch = (state.scheme === 'current' || state.scheme === 'B') && hasSelection
+      ? `<div class="standalone-batch-bar">${renderBatchActionsInner()}</div>`
+      : '';
+
+    // 表格卡片顶栏（方案 A / 方案 C / 方案 B 有筛选时）
+    let cardToolbar = '';
+    if (state.scheme === 'A') {
+      if (hasSelection) {
+        cardToolbar = `<div class="table-toolbar batch-mode">${renderBatchActionsInner()}</div>`;
+      } else {
+        cardToolbar = `
+          <div class="table-toolbar">
+            <div class="toolbar-left">
+              ${renderSearchBox(true)}
+              ${renderFilterButton(true, true)}
+              ${renderActiveChips()}
+            </div>
+            <div class="toolbar-right">
+              <span class="meta-count">共 <strong>${filtered.length}</strong> 位用户</span>
+              <span class="v-divider"></span>
+              <button class="btn btn-ghost btn-icon-sm" title="刷新列表" onclick="doRefresh()">
+                <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+              </button>
+            </div>
+          </div>
+        `;
+      }
+    } else if (state.scheme === 'C') {
+      if (hasSelection) {
+        cardToolbar = `<div class="table-toolbar batch-mode">${renderBatchActionsInner()}</div>`;
+      } else {
+        const quickMode =
+          state.roleFilter === '系统管理员' && !state.statusFilter ? 'admin' :
+          state.statusFilter === 'disabled' && !state.roleFilter ? 'disabled' :
+          !state.roleFilter && !state.statusFilter ? 'all' : 'custom';
+        cardToolbar = `
+          <div class="table-toolbar">
+            <div class="toolbar-left">
+              ${renderSearchBox(true)}
+              <div class="quick-pills" role="group" aria-label="快捷筛选">
+                <button class="q-pill ${quickMode === 'all' ? 'active' : ''}" onclick="setQuickFilter('all')">全部</button>
+                <button class="q-pill ${quickMode === 'admin' ? 'active' : ''}" onclick="setQuickFilter('admin')">管理员</button>
+                <button class="q-pill ${quickMode === 'disabled' ? 'active' : ''}" onclick="setQuickFilter('disabled')">已禁用</button>
+              </div>
+              ${renderFilterButton(true, true)}
+            </div>
+            <div class="toolbar-right">
+              <span class="meta-count">共 <strong>${filtered.length}</strong> 位</span>
+              <button class="btn btn-ghost btn-icon-sm" title="刷新列表" onclick="doRefresh()">
+                <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+              </button>
+            </div>
+          </div>
+          ${hasChips ? `<div class="active-chips-bar"><span>当前筛选：</span>${renderActiveChips()}</div>` : ''}
+        `;
+      }
+    } else if (state.scheme === 'B' && hasChips) {
+      cardToolbar = `<div class="active-chips-bar"><span>已启用筛选：</span>${renderActiveChips()}</div>`;
+    }
+
+    const rowsHtml = filtered.length === 0
+      ? `<tr><td colspan="7"><div class="empty-state">未找到匹配的用户，试试清空搜索或筛选条件</div></td></tr>`
+      : filtered.map(u => {
+          const checked = state.selectedIds.has(u.id);
+          const sourceCls = u.source === 'SSO' ? 'sso' : u.source === 'LDAP' ? 'ldap' : '';
+          return `
+            <tr class="${checked ? 'selected' : ''}">
+              <td style="width:42px;">
+                <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleSelect(${u.id})" />
+              </td>
+              <td>
+                <div class="user-cell-name">${escapeHtml(u.user_name)}</div>
+                <div class="user-cell-sub">${escapeHtml(u.real_name)} · <span class="mono">#${u.id}</span> · ${escapeHtml(u.dept)}</div>
+              </td>
+              <td><span class="tag tag-source ${sourceCls}">${u.source}</span></td>
+              <td><span class="tag ${u.role === '系统管理员' ? 'tag-admin' : 'tag-user'}">${u.role}</span></td>
+              <td style="color:#4b5563;max-width:180px;">${escapeHtml(u.remark)}</td>
+              <td>
+                <div class="switch-wrap" onclick="toggleUserEnabled(${u.id})">
+                  <div class="switch ${u.enabled ? 'on' : ''}"></div>
+                  <span class="switch-label ${u.enabled ? 'on' : 'off'}">${u.enabled ? '已启用' : '已禁用'}</span>
+                </div>
+              </td>
+              <td class="mono" style="color:#6b7280;white-space:nowrap;">${u.created_at}</td>
+              <td class="text-right">
+                <div class="row-actions">
+                  <button class="row-icon-btn blue" title="编辑用户" onclick="showToast('编辑用户：${u.user_name}')">${ICONS.edit}</button>
+                  <button class="row-icon-btn" title="查看 API Key" onclick="showToast('查看 ${u.user_name} 的 API Key')">${ICONS.key}</button>
+                  <button class="row-icon-btn" title="更多操作" onclick="showToast('展开行菜单：重置密码 / 角色 / 删除')">${ICONS.dots}</button>
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join('');
+
+    return `
+      ${standaloneBatch}
+      <div class="table-card">
+        ${cardToolbar}
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:42px;"><input type="checkbox" ${allSelected ? 'checked' : ''} onchange="toggleSelectAll(this.checked)" /></th>
+                <th>用户</th>
+                <th>来源</th>
+                <th>身份 / 角色</th>
+                <th>备注</th>
+                <th>状态</th>
+                <th>创建时间</th>
+                <th class="text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        <div class="table-footer">
+          <span>共 ${filtered.length} 条记录（演示数据），第 1 / 1 页</span>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-default btn-sm" disabled style="opacity:0.45;cursor:not-allowed;">上一页</button>
+            <button class="btn btn-default btn-sm" disabled style="opacity:0.45;cursor:not-allowed;">下一页</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderReviewView() {
+    const q = state.search.trim().toLowerCase();
+    const regs = state.pendingRegs.filter(r => !q || r.user_name.toLowerCase().includes(q) || r.real_name.includes(q));
+
+    // 方案 C 内嵌审核中心分段切换
+    let subNav = '';
+    if (state.scheme === 'C') {
+      subNav = `
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+          <div class="segmented-bar">
+            <button class="seg-btn ${state.reviewSubTab === 'reg' ? 'active' : ''}" onclick="setReviewSubTab('reg')">
+              账号注册申请 <span class="tab-badge amber">${state.pendingRegs.length}</span>
+            </button>
+            <button class="seg-btn ${state.reviewSubTab === 'access' ? 'active' : ''}" onclick="setReviewSubTab('access')">
+              资源访问申请 <span class="tab-badge red">${state.accessReqs.length}</span>
+            </button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${state.reviewSubTab === 'reg' ? renderSearchBox(true, '搜索申请人...') : ''}
+            <button class="btn btn-ghost btn-icon-sm" title="刷新" onclick="doRefresh()">
+              <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+            </button>
+          </div>
+        </div>
+      `;
+    } else if (state.scheme === 'A') {
+      subNav = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          ${renderSearchBox(true, '搜索待审核用户名或姓名...')}
+          <button class="btn btn-ghost btn-icon-sm" title="刷新" onclick="doRefresh()">
+            <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    if (state.scheme === 'C' && state.reviewSubTab === 'access') {
+      const accessCards = state.accessReqs.length === 0
+        ? `<div class="table-card"><div class="empty-state">所有资源访问申请已处理完毕 ✓</div></div>`
+        : state.accessReqs.map(a => `
+            <div class="review-card">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span style="font-weight:700;font-size:14px;">${escapeHtml(a.resource)}</span>
+                  <span class="tag ${a.type === '知识库' ? 'tag-admin' : 'tag-source ldap'}">${a.type}</span>
+                </div>
+                <p style="font-size:12.5px;color:var(--text-muted);margin-top:4px;">申请人：${escapeHtml(a.user)} · ${a.time}</p>
+                <p style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;"><span style="color:#9ca3af;">申请理由：</span>${escapeHtml(a.reason)}</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button class="btn btn-sm" style="background:#059669;color:#fff;" onclick="handleAccess(${a.id}, true)">批准访问</button>
+                <button class="btn btn-sm" style="border:1px solid #fca5a5;color:#dc2626;background:#fff;" onclick="handleAccess(${a.id}, false)">驳回</button>
+              </div>
+            </div>
+          `).join('');
+      return `${subNav}<div style="display:flex;flex-direction:column;gap:10px;">${accessCards}</div>`;
+    }
+
+    const regCards = regs.length === 0
+      ? `<div class="table-card"><div class="empty-state">暂无待审核的账号注册申请 ✓</div></div>`
+      : regs.map(r => `
+          <div class="review-card">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span style="font-weight:700;font-size:15px;">${escapeHtml(r.user_name)}</span>
+                <span class="tag tag-amber">待审核</span>
+              </div>
+              <p style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+                ${escapeHtml(r.real_name)} · <span class="mono">#${r.id}</span> · 申请时间 ${r.created_at}
+              </p>
+              <p style="font-size:12.5px;color:var(--text-secondary);margin-top:6px;"><span style="color:#9ca3af;">备注：</span>${escapeHtml(r.remark)}</p>
+              <p style="font-size:12.5px;color:var(--text-secondary);margin-top:2px;"><span style="color:#9ca3af;">邮箱：</span><span class="mono">${escapeHtml(r.email)}</span></p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button class="btn btn-sm" style="background:#059669;color:#fff;" onclick="handleReg(${r.id}, true)">通过并启用</button>
+              <button class="btn btn-sm" style="border:1px solid #fca5a5;color:#dc2626;background:#fff;" onclick="handleReg(${r.id}, false)">禁用</button>
+            </div>
+          </div>
+        `).join('');
+
+    return `${subNav}<div style="display:flex;flex-direction:column;gap:10px;">${regCards}</div>`;
+  }
+
+  function renderWechatView() {
+    const q = state.search.trim().toLowerCase();
+    const list = WECHAT_BINDINGS.filter(b => !q || b.user_name.toLowerCase().includes(q));
+
+    const warnCurrent = state.scheme === 'current'
+      ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          ${renderSearchBox(true, '搜索用户名 / 姓名（微信绑定自带）')}
+          <button class="btn btn-default btn-sm">查询</button>
+          <span class="double-search-warn">⚠ 注意看上方顶栏：页面同时出现了两个搜索框！</span>
+         </div>`
+      : '';
+
+    const toolbar = (state.scheme === 'A' || state.scheme === 'C')
+      ? `<div class="table-toolbar">
+           <div class="toolbar-left">
+             ${renderSearchBox(true, '搜索绑定用户名 / 姓名...')}
+           </div>
+           <div class="toolbar-right">
+             <span class="meta-count">共 <strong>${list.length}</strong> 条绑定</span>
+             <button class="btn btn-ghost btn-icon-sm" title="刷新" onclick="doRefresh()">
+               <span class="${state.refreshing ? 'spinning' : ''}" style="display:inline-flex">${ICONS.refresh}</span>
+             </button>
+           </div>
+         </div>`
+      : '';
+
+    return `
+      ${warnCurrent}
+      <div class="table-card">
+        ${toolbar}
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>用户</th>
+                <th>来源 AppID</th>
+                <th>openid</th>
+                <th>unionid</th>
+                <th>绑定时间</th>
+                <th>最后登录</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(b => `
+                <tr>
+                  <td><div class="user-cell-name">${b.user_name}</div><div class="user-cell-sub mono">#${b.user_id}</div></td>
+                  <td class="mono">${b.appid}</td>
+                  <td><span class="mono">${b.openid}</span> <button style="color:#2563eb;font-size:12px;margin-left:6px;" onclick="showToast('已复制完整 openid 并记入审计日志')">复制完整值</button></td>
+                  <td class="mono" style="color:#6b7280;">${b.unionid}</td>
+                  <td class="mono" style="color:#6b7280;">${b.created_at}</td>
+                  <td class="mono" style="color:#6b7280;">${b.last_login}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderLogsView() {
+    return `
+      <div class="table-card" style="padding:16px;">
+        <div class="log-filter-bar">
+          <input class="search-input sm" style="width:170px;padding-left:10px;" placeholder="搜索用户名" />
+          <select class="log-select"><option>全部方式</option><option>LDAP 登录</option><option>SSO 登录</option><option>本地账号</option></select>
+          <select class="log-select"><option>全部结果</option><option>仅成功</option><option>仅失败</option></select>
+          <button class="btn btn-primary btn-sm" onclick="showToast('已刷新登录日志')">查询</button>
+          <button class="btn btn-default btn-sm">重置</button>
+          ${state.scheme === 'current' ? `<span class="double-search-warn">⚠ 顶栏还挂着一个对登录日志无效的搜索框</span>` : ''}
+          <button class="btn btn-default btn-sm" style="margin-left:auto;" onclick="showToast('正在导出登录日志 CSV...')">导出 CSV</button>
+        </div>
+
+        <div class="stat-grid" style="margin-bottom:14px;">
+          <div class="stat-card"><div class="stat-val">1,284</div><div class="stat-lbl">近 7 天总登录</div></div>
+          <div class="stat-card"><div class="stat-val" style="color:#059669;">1,269</div><div class="stat-lbl">成功次数</div></div>
+          <div class="stat-card"><div class="stat-val" style="color:#dc2626;">15</div><div class="stat-lbl">失败拦截</div></div>
+          <div class="stat-card"><div class="stat-val" style="color:#2563eb;">98.8%</div><div class="stat-lbl">登录成功率</div></div>
+          <div class="stat-card"><div class="stat-val" style="color:#7c3aed;">42</div><div class="stat-lbl">活跃账号数</div></div>
+        </div>
+
+        <div class="table-scroll" style="border:1px solid var(--border);border-radius:10px;">
+          <table class="data-table">
+            <thead>
+              <tr><th>时间</th><th>用户</th><th>方式</th><th>结果</th><th>原因</th><th>IP</th><th>客户端</th></tr>
+            </thead>
+            <tbody>
+              ${LOGIN_LOGS.map(l => `
+                <tr>
+                  <td class="mono" style="color:#6b7280;">${l.time}</td>
+                  <td style="font-weight:600;">${l.user}</td>
+                  <td><span class="tag tag-source">${l.method}</span></td>
+                  <td><span class="tag ${l.ok ? 'tag-green' : 'tag-red'}">${l.ok ? '成功' : '失败'}</span></td>
+                  <td style="color:#6b7280;">${l.reason}</td>
+                  <td class="mono" style="color:#6b7280;">${l.ip}</td>
+                  <td style="color:#6b7280;font-size:12px;">${l.client}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  // ================= 主渲染入口 =================
+  function render() {
+    // 1. 方案说明条
+    const info = SCHEME_INFO[state.scheme];
+    document.getElementById('rationaleBanner').innerHTML = `
+      <div class="rationale-card ${info.isCurrent ? 'is-current' : ''}">
+        <div class="rationale-main">
+          <div class="rationale-headline">${info.title}</div>
+          <div class="rationale-desc">${info.desc}</div>
+          <div class="rationale-pills">
+            ${info.pills.map(p => `<span class="r-pill ${p.type}">${p.text}</span>`).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    // 2. 更新顶栏选中状态
+    document.querySelectorAll('.scheme-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.scheme === state.scheme);
+    });
+    document.querySelectorAll('.vp-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.vp === state.viewport);
+    });
+    const shell = document.getElementById('canvasShell');
+    shell.className = `canvas-shell vp-${state.viewport}`;
+
+    // 3. 渲染应用主区
+    let viewHtml = '';
+    if (state.activeTab === 'list') viewHtml = renderUserListView();
+    else if (state.activeTab === 'review') viewHtml = renderReviewView();
+    else if (state.activeTab === 'wechat') viewHtml = renderWechatView();
+    else viewHtml = renderLogsView();
+
+    document.getElementById('appMain').innerHTML = `
+      ${renderHeader()}
+      ${renderTabsBar()}
+      ${viewHtml}
+    `;
+
+    // 4. 同步抽屉内容
+    renderAccessDrawerBody();
+  }
+
+  function renderAccessDrawerBody() {
+    const body = document.getElementById('accessDrawerBody');
+    if (!state.accessReqs.length) {
+      body.innerHTML = `<div class="empty-state">全部资源访问申请已处理完毕 ✓</div>`;
+      return;
+    }
+    body.innerHTML = state.accessReqs.map(a => `
+      <div class="access-item">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span style="font-weight:700;font-size:13.5px;">${escapeHtml(a.resource)}</span>
+          <span class="tag ${a.type === '知识库' ? 'tag-admin' : 'tag-source ldap'}">${a.type}</span>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">${escapeHtml(a.user)} · ${a.time}</div>
+        <div style="font-size:12.5px;color:var(--text-secondary);margin-top:6px;">${escapeHtml(a.reason)}</div>
+        <div style="display:flex;gap:8px;margin-top:10px;">
+          <button class="btn btn-sm" style="background:#059669;color:#fff;" onclick="handleAccess(${a.id}, true)">批准</button>
+          <button class="btn btn-sm" style="border:1px solid #fca5a5;color:#dc2626;background:#fff;" onclick="handleAccess(${a.id}, false)">驳回</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  // ================= 事件处理 =================
+  function setScheme(s) {
+    state.scheme = s;
+    state.openPopover = null;
+    render();
+  }
+
+  function setViewport(vp) {
+    state.viewport = vp;
+    render();
+  }
+
+  function setTab(t) {
+    state.activeTab = t;
+    state.openPopover = null;
+    state.selectedIds.clear();
+    render();
+  }
+
+  function setReviewSubTab(st) {
+    state.reviewSubTab = st;
+    render();
+  }
+
+  function onSearchInput(val) {
+    state.search = val;
+    const activeEl = document.activeElement;
+    const caret = activeEl && activeEl.selectionStart;
+    render();
+    const input = document.querySelector('#appMain .search-input');
+    if (input) {
+      input.focus();
+      if (typeof caret === 'number') input.setSelectionRange(caret, caret);
+    }
+  }
+
+  function togglePopover(name) {
+    state.openPopover = state.openPopover === name ? null : name;
+    render();
+  }
+
+  function setFilter(key, val) {
+    state[key] = val;
+    render();
+  }
+
+  function setQuickFilter(mode) {
+    if (mode === 'all') { state.roleFilter = ''; state.statusFilter = ''; }
+    else if (mode === 'admin') { state.roleFilter = '系统管理员'; state.statusFilter = ''; }
+    else if (mode === 'disabled') { state.roleFilter = ''; state.statusFilter = 'disabled'; }
+    render();
+  }
+
+  function resetFilters() {
+    state.roleFilter = '';
+    state.statusFilter = '';
+    state.deptFilter = '';
+    render();
+  }
+
+  function triggerMore(label) {
+    state.openPopover = null;
+    render();
+    showToast(`触发操作：${label}`);
+  }
+
+  function doRefresh() {
+    state.refreshing = true;
+    render();
+    setTimeout(() => {
+      state.refreshing = false;
+      render();
+      showToast('列表已刷新');
+    }, 520);
+  }
+
+  function toggleSelect(id) {
+    if (state.selectedIds.has(id)) state.selectedIds.delete(id);
+    else state.selectedIds.add(id);
+    render();
+  }
+
+  function toggleSelectAll(checked) {
+    const filtered = getFilteredUsers();
+    if (checked) filtered.forEach(u => state.selectedIds.add(u.id));
+    else state.selectedIds.clear();
+    render();
+  }
+
+  function clearSelection() {
+    state.selectedIds.clear();
+    render();
+  }
+
+  function batchToggle(enabled) {
+    state.users.forEach(u => {
+      if (state.selectedIds.has(u.id)) u.enabled = enabled;
+    });
+    const n = state.selectedIds.size;
+    state.selectedIds.clear();
+    render();
+    showToast(`已批量${enabled ? '启用' : '禁用'} ${n} 位用户`);
+  }
+
+  function toggleUserEnabled(id) {
+    const u = state.users.find(x => x.id === id);
+    if (!u) return;
+    u.enabled = !u.enabled;
+    render();
+    showToast(`${u.user_name} 已${u.enabled ? '启用' : '禁用'}`);
+  }
+
+  function handleReg(id, approve) {
+    const idx = state.pendingRegs.findIndex(r => r.id === id);
+    if (idx === -1) return;
+    const [item] = state.pendingRegs.splice(idx, 1);
+    render();
+    showToast(`已${approve ? '通过并启用' : '禁用'}申请：${item.user_name}`);
+  }
+
+  function handleAccess(id, approve) {
+    const idx = state.accessReqs.findIndex(a => a.id === id);
+    if (idx === -1) return;
+    const [item] = state.accessReqs.splice(idx, 1);
+    render();
+    showToast(`已${approve ? '批准' : '驳回'}「${item.resource}」访问申请`);
+  }
+
+  function openAccessDrawer() {
+    state.openPopover = null;
+    render();
+    document.getElementById('accessDrawer').classList.add('open');
+  }
+
+  function closeAccessDrawer() {
+    document.getElementById('accessDrawer').classList.remove('open');
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, m => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[m]));
+  }
+
+  document.addEventListener('click', () => {
+    if (state.openPopover) {
+      state.openPopover = null;
+      render();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      state.openPopover = null;
+      closeAccessDrawer();
+      render();
+    }
+  });
+
+  render();
+</script>
+</body>
+</html>

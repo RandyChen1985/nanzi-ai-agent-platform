@@ -10,10 +10,17 @@ from datetime import datetime
 from typing import Optional, Dict, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, func
+from sqlalchemy.exc import IntegrityError
 from app.core.redis import get_redis
 from app.core.orm import AsyncSessionLocal
 from app.core.config import get_settings
-from app.models.user import User, USER_STATUS_ENABLED, USER_STATUS_PENDING_REVIEW
+from app.models.user import (
+    User,
+    USER_STATUS_ENABLED,
+    USER_STATUS_PENDING_REVIEW,
+    AUTH_SOURCE_LDAP,
+    AUTH_SOURCE_LOCAL,
+)
 from app.utils.encryption import get_api_key_manager
 from passlib.context import CryptContext
 
@@ -85,6 +92,7 @@ class AuthService:
         db: Optional[AsyncSession] = None,
         password: Optional[str] = None,
         business_role_ids: Optional[List[int]] = None,
+        auth_source: str = "local",
     ) -> str:
         """
         生成 API 密钥 (ORM Version)
@@ -125,7 +133,11 @@ class AuthService:
                 org_path=org_path,
                 extra_data=extra_data,
                 remark=remark,
-                status=status
+                status=status,
+                # 目录账号必须建号即带来源：建完再 UPDATE 会留下
+                # 「账号已建、来源仍是 local」的窗口期，而 auth_source 正是
+                # 账号来源的判据（展示与审计用），那个窗口期会留下「来源不明」的记录。
+                auth_source=auth_source,
             )
             if user_id is not None:
                 new_user.id = user_id
@@ -240,6 +252,9 @@ class AuthService:
             "real_name": user.real_name or user.user_name,
             "email": user.email or "",
             "role": user.role,
+            # 账号来源：前端据此在个人中心显示「密码由企业目录管理」，
+            # 并在用户管理列表展示来源徽章。改这一处，/auth/me 与三个登录接口一起生效。
+            "auth_source": getattr(user, "auth_source", AUTH_SOURCE_LOCAL) or AUTH_SOURCE_LOCAL,
             "dept_code": user.dept_code or "",
             "org_path": user.org_path or "",
             "extra_data": user.extra_data or "",
@@ -607,10 +622,67 @@ class AuthService:
 
     @staticmethod
     def resolve_client_ip(request) -> str:
-        """TCP 对端地址（uvicorn 在其被信任时会用 XFF 改写为真实客户端）。"""
+        """真实客户端 IP。
+
+        两段式：
+        ① uvicorn 配了 `--forwarded-allow-ips` 且信任对端时，`request.client.host`
+           已经被改写成真实客户端，直接用；
+        ② 否则对端是**反代 / 网关**（回环或私网），此时去读转发头。
+
+        为什么②必须做：`--forwarded-allow-ips` 默认只信任 `127.0.0.1`。nginx 在另一台
+        机器或另一个容器时（如 `10.4.192.70`），uvicorn 不采信 XFF，登录日志里记的
+        就全是代理 IP —— 排查「谁在试密码」时等于没有信息。
+
+        只在**对端是私网/回环**时才读转发头：公网客户端直连时对端本身就是它自己，
+        不走进这个分支，因此内网之外无法靠伪造 XFF 冒充他人。
+        """
         client = getattr(request, "client", None)
         host = getattr(client, "host", None) if client else None
-        return host or "unknown"
+        peer = str(host or "").strip()
+
+        normalized = AuthService._normalize_ip(peer)
+        if normalized is not None:
+            try:
+                if ipaddress.ip_address(normalized).is_global:
+                    return normalized  # 对端就是真实客户端
+            except ValueError:  # pragma: no cover
+                pass
+
+        forwarded = AuthService._forwarded_client_ip(request)
+        if forwarded:
+            return forwarded
+        # 回退到对端本身，但用归一化形态（去掉端口、压缩 IPv6）
+        return normalized or peer or "unknown"
+
+    @staticmethod
+    def _forwarded_client_ip(request) -> Optional[str]:
+        """从转发头里取真实客户端；取不到或不是合法 IP 时返回 None。
+
+        优先级：`X-Real-IP`（nginx 单值，最直接）→ `X-Forwarded-For` 最左项
+        （标准约定最左是原始客户端；右边的都是各级代理）。
+        """
+        headers = getattr(request, "headers", None)
+        if headers is None:
+            return None
+        try:
+            real_ip = headers.get("x-real-ip")
+        except Exception:  # pragma: no cover - 非标准 Request 替身
+            real_ip = None
+        candidate = AuthService._normalize_ip(real_ip)
+        if candidate:
+            return candidate
+
+        try:
+            chain = headers.get("x-forwarded-for")
+        except Exception:  # pragma: no cover
+            chain = None
+        if not chain:
+            return None
+        for hop in str(chain).split(","):
+            normalized = AuthService._normalize_ip(hop)
+            if normalized:
+                return normalized
+        return None
 
     @classmethod
     def resolve_rate_limit_source(cls, request) -> Optional[str]:
@@ -1215,6 +1287,10 @@ class AuthService:
             if user.status != USER_STATUS_ENABLED:
                  return {"status": "fail", "message": "账户已被禁用"}
 
+            # 同一个账号可以走两条通道：本地 Tab 校验 password_hash，
+            # LDAP Tab 去目录校验。auth_source 只记录「账号从哪来」，不限制登录方式。
+            # （若希望目录停用即失效，靠同步把本地账号一并禁用，而不是封死本地通道。）
+
             if not user.password_hash:
                 return {"status": "error_no_password", "message": "尚未设置密码，请先使用 API Key 登录并设置密码"}
             
@@ -1513,6 +1589,205 @@ class AuthService:
             if is_local:
                 await session.close()
 
+    # ---------------- LDAP / AD 目录认证 ----------------
+
+    @staticmethod
+    async def authenticate_ldap_user(
+        username: str,
+        password: str,
+        db: Optional[AsyncSession] = None,
+    ) -> dict:
+        """目录认证（只读：不建号、不改资料、不改来源）。
+
+        返回结构与 authenticate_sso_user 一致，端点层可共用后续的会话/2FA/权限处理。
+        status 取值：success / fail / error_not_found / error_disabled /
+        error_disabled_in_dir / protected_account / service_unavailable / login_disabled。
+        """
+        from app.services.ldap_config import load_ldap_config
+        from app.services.ldap_service import LdapError, LdapService, map_user_fields
+
+        cfg = await load_ldap_config()
+        if not cfg.enabled:
+            return {"status": "login_disabled", "message": "LDAP 登录已关闭", "reason": "login_disabled"}
+
+        login = (username or "").strip().lower()
+        if cfg.is_protected(login):
+            logger.warning("LDAP 登录命中保护账号，已拒绝: %s", login)
+            return {
+                "status": "protected_account",
+                "message": "该账号不支持目录登录，请使用本地账号登录",
+                "reason": "protected_account",
+            }
+
+        try:
+            ldap_user = await LdapService.authenticate(cfg, login, password)
+        except LdapError as exc:
+            logger.info(
+                "LDAP 认证失败: user=%s reason=%s detail=%s", login, exc.reason, exc.detail
+            )
+            mapping = {
+                "bad_credential": ("fail", "用户名或密码错误"),
+                "account_disabled_in_dir": ("error_disabled_in_dir", "该账号已在企业目录中停用，请联系 IT"),
+                "protected_account": ("protected_account", "该账号不支持目录登录，请使用本地账号登录"),
+                "dir_unreachable": ("service_unavailable", "登录服务暂时不可用，请稍后重试或联系管理员"),
+                "bad_config": ("service_unavailable", "登录服务配置有误，请联系管理员"),
+                "filter_ambiguous": ("service_unavailable", "登录服务暂时不可用，请联系管理员"),
+            }
+            status, message = mapping.get(exc.reason, ("fail", "用户名或密码错误"))
+            return {"status": status, "message": message, "reason": exc.reason}
+
+        fields = map_user_fields(cfg, ldap_user)
+        # 保护账号必须**在映射之后再判一次**：ldap_attr_map.user_name 是可配置的，
+        # 若把它配成 mail/employeeID，有人目录里的 mail 恰好是 admin 时，
+        # 光看输入名（zhangsan）是拦不住的，映射后才暴露成平台超管登录名。
+        if fields["user_name"] and cfg.is_protected(fields["user_name"]):
+            logger.warning(
+                "LDAP 映射后命中保护账号，已拒绝: input=%s mapped=%s", login, fields["user_name"]
+            )
+            return {
+                "status": "protected_account",
+                "message": "该账号不支持目录登录，请使用本地账号登录",
+                "reason": "protected_account",
+            }
+        if not fields["user_name"]:
+            # 映射取不到登录名时不能继续 —— 否则会建出一个空账号
+            logger.error(
+                "LDAP 用户映射后登录名为空，检查 ldap_attr_map.user_name: dn=%s", ldap_user.dn
+            )
+            return {"status": "fail", "message": "用户名或密码错误", "reason": "bad_credential"}
+
+        session, is_local = await AuthService._get_session(db)
+        try:
+            result = await session.execute(
+                select(User).where(func.lower(User.user_name) == fields["user_name"])
+            )
+            user = result.scalar_one_or_none()
+
+            # 登录是**只读**的：这里不建号、不改资料、不改来源。
+            # 账号的创建与更新全部由「同步 LDAP 用户」负责 —— 两条链路分开后，
+            # 登录只回答「这个人能不能进」，不再顺带产生任何数据变更。
+            if user is None:
+                logger.warning(
+                    "LDAP 认证通过但平台未开通账号: %s（账号需由同步创建）",
+                    fields["user_name"],
+                )
+                return {
+                    "status": "error_not_found",
+                    "message": "目录认证通过，但平台未开通该账号，请联系管理员同步开通",
+                    "reason": "not_provisioned",
+                }
+
+            if user.status == USER_STATUS_PENDING_REVIEW:
+                # 同步建号时若初始状态选「待审核」，登录要明确告诉他在等审核，
+                # 而不是含糊地说「已被禁用」（那会让人以为被拒了）。
+                logger.info("LDAP 认证通过但账号待审核: user=%s", user.user_name)
+                return {
+                    "status": "pending_review",
+                    "message": "账号正在审核中，请等待管理员审核通过后再登录",
+                    "reason": "pending_review",
+                }
+
+            if user.status != USER_STATUS_ENABLED:
+                # 不复活：平台侧禁用优先于目录侧启用
+                logger.warning(
+                    "LDAP 认证通过但本地账号不可用: user=%s status=%s",
+                    user.user_name, user.status,
+                )
+                return {
+                    "status": "error_disabled",
+                    "message": "账户已被禁用，请联系管理员",
+                    "reason": "account_disabled",
+                }
+
+            logger.info(
+                "LDAP 登录成功: user_name=%s user_id=%s role=%s source=%s",
+                user.user_name, user.id, user.role, user.auth_source,
+            )
+            return {
+                "status": "success",
+                "user": {
+                    "user_id": str(user.id),
+                    "user_name": user.user_name,
+                    "real_name": user.real_name or user.user_name,
+                    "email": user.email or "",
+                    "role": user.role,
+                    "auth_source": user.auth_source,
+                    "dept_code": user.dept_code or "",
+                    "org_path": user.org_path or "",
+                    "extra_data": user.extra_data or "",
+                    "created_at": user.created_at.strftime("%Y-%m-%d %H:%M:%S") if user.created_at else None,
+                    "remark": user.remark or "",
+                    "two_factor_enabled": bool(user.two_factor_enabled),
+                },
+            }
+        finally:
+            if is_local:
+                await session.close()
+
+    @staticmethod
+    async def _create_ldap_user(session: AsyncSession, cfg, fields: dict) -> User:
+        """目录账号建号。**只由同步链路调用**，登录不建号。
+
+        复用 generate_api_key：API Key 分发、状态、扩展字段一次提交。
+        初始状态取 `ldap_initial_status`（enabled / pending），
+        默认业务角色取 `ldap_default_business_roles`。
+        """
+        import json as _json
+
+        email = None
+        if fields.get("email"):
+            try:
+                candidate = AuthService.normalize_email(fields["email"], strict=False)
+            except Exception:  # noqa: BLE001 - 邮箱格式问题不该阻断登录
+                candidate = None
+            if candidate and await AuthService.is_user_email_taken(candidate, db=session):
+                # AD 里共享邮箱很常见，不能被唯一约束把整条登录打死
+                logger.warning(
+                    "LDAP 同步建号邮箱冲突，已置空: user=%s email=%s",
+                    fields["user_name"], candidate,
+                )
+                email = None
+            else:
+                email = candidate
+
+        status = (
+            USER_STATUS_ENABLED
+            if cfg.initial_status != "pending"
+            else USER_STATUS_PENDING_REVIEW
+        )
+
+        try:
+            await AuthService.generate_api_key(
+                user_name=fields["user_name"],
+                role="user",                       # 系统身份固定普通用户，权限由业务角色兑现
+                real_name=fields["real_name"],
+                remark=fields["remark"],
+                extra_data=(
+                    _json.dumps(fields["extra_data"], ensure_ascii=False)
+                    if fields.get("extra_data")
+                    else None
+                ),
+                status=status,
+                email=email,
+                business_role_ids=cfg.default_business_roles or None,
+                auth_source=AUTH_SOURCE_LDAP,
+                db=session,
+            )
+        except IntegrityError:
+            # 手动同步与定时同步可能同时建同一个人：回滚后按「已存在」继续，
+            # 不让并发变成 500。
+            await session.rollback()
+            logger.info("LDAP 同步建号撞并发，按已存在处理: user=%s", fields["user_name"])
+
+        result = await session.execute(
+            select(User).where(func.lower(User.user_name) == fields["user_name"])
+        )
+        created = result.scalar_one_or_none()
+        if created is None:
+            # 极端情况：并发方刚 rollback 掉了自己的建号
+            raise RuntimeError(f"同步建号后查不到账号: {fields['user_name']}")
+        return created
+
     @staticmethod
     async def get_user_2fa_status(user_id: int, db: Optional[AsyncSession] = None) -> bool:
         """获取用户 2FA 启用状态"""
@@ -1619,6 +1894,32 @@ class AuthService:
         return token
 
     @staticmethod
+    async def peek_2fa_pending_username(token: str, db: Optional[AsyncSession] = None) -> str:
+        """只读查看 2FA 票据对应的登录名，用于**失败**时的审计。
+
+        不校验动态码、不消费票据。票据里本来就存了 user_id，失败时用固定占位名
+        会让这条记录脱离真实用户，事后按用户名查登录轨迹就断了。
+        """
+        redis = await get_redis()
+        if not redis or not token:
+            return ""
+        try:
+            data = await redis.hgetall(f"auth:2fa_pending:{token}")
+        except Exception:  # noqa: BLE001 - 审计失败不影响登录主流程
+            return ""
+        if not data:
+            return ""
+        raw = data.get(b"user_id") or data.get("user_id")
+        if not raw:
+            return ""
+        try:
+            user_id = int(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        except (TypeError, ValueError):
+            return ""
+        session, _ = await AuthService._get_session(db)
+        user = await session.get(User, user_id)
+        return (user.user_name or "")[:64] if user else ""
+
     async def verify_and_consume_2fa_pending_token(token: str, code: str, db: Optional[AsyncSession] = None) -> Optional[Dict]:
         """
         验证 2FA 临时票据和动态验证码，成功则返回完整的 user 字典并销毁 pending 状态

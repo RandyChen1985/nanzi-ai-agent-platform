@@ -15,6 +15,11 @@ data:
   # 多节点部署时只在 scheduler 节点设为 true，其他 API 节点设为 false。
   TASK_SCHEDULER_ENABLED: "true"
 
+  # 实例 ID：多副本时用来区分「这条心跳来自哪个节点」（系统诊断 → 实例的卡片标题）。
+  # 单副本不必配置：留空回退 Pod 名，够用。多副本请给每个副本不同值（同名会写进同一个
+  # Redis 键、心跳互相覆盖，页面上看起来只剩一个节点）。
+  # NODE_ID: "api-1"
+
   # 按实际部署域名修改；ALLOWED_ORIGINS 必须是 JSON 数组字符串。
   APP_PUBLIC_URL: "https://nanzi.example.com"
   ALLOWED_ORIGINS: '["https://nanzi.example.com"]'
@@ -40,3 +45,25 @@ data:
   TZ: "Asia/Shanghai"
   PLATFORM_TIMEZONE: "Asia/Shanghai"
   API_SERVICE_API_KEY_HASH_ALGORITHM: "sha256"
+
+  # 工作空间「上传到此目录」的单文件上限（MB，默认 200）。
+  # 前端通过 GET /api/v1/chat/fs/usage 读取该值做入队预检，所以改这里即可，
+  # 不需要改前端；服务端按 1MiB 分块流式落盘，内存占用与文件大小无关。
+  # 若前置了 Ingress/反向代理，还需同步对齐其请求体上限（proxy-body-size 等）。
+  WORKSPACE_UPLOAD_MAX_MB: "200"
+
+  # ---- 可选集成：SSO / Jira（不用就保持注释，不需要改成空值） -----------------
+  # 这两组**只能**通过环境变量注入：代码里没有任何系统配置页入口把它们落到数据库
+  # （app/services/auth_service.py 读 settings.SSO_*，app/services/ai/tools/jira_tools.py
+  # 直接 os.getenv）。不配置时平台其它功能不受影响，只是登录页不显示 SSO 入口、
+  # 智能体的 Jira 工具不可用。
+  # 敏感项（SSO_ACCESS_TOKEN / JIRA_PASSWORD）放 secret.yaml，不要写在这里。
+  # SSO_API_URL: "https://sso.example.com/api/v1/user/check/login"
+  # SSO_REQUEST_SYSTEM: "NANZI_AI_AGENT_PLATFORM"
+  # SSO_REQUEST_BUSINESS: "USER-LOGIN"
+  # SSO_TIMEOUT: "30"
+  # SSO_LOGIN_DEFAULT_TYPE: "ad"
+  # SSO_LOGIN_AD: "on"
+  # SSO_LOGIN_LOCAL: "on"
+  # JIRA_URL: "https://jira.example.com"
+  # JIRA_USERNAME: "your_username"

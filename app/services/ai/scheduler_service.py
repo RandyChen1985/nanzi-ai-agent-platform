@@ -1604,7 +1604,9 @@ async def _system_third_party_user_sync_job():
             return
 
         async with AsyncSessionLocal() as session:
-            result = await UserSyncService.run_sync(session)
+            result = await UserSyncService.run_sync(
+                session, trigger="schedule", operator="system"
+            )
             logger.info(
                 "✅ Third-party user sync finished. created=%s updated=%s failed=%s",
                 result["created"],
@@ -1613,6 +1615,106 @@ async def _system_third_party_user_sync_job():
             )
     except Exception as e:
         logger.error(f"❌ Failed to run third-party user sync job: {e}", exc_info=True)
+
+
+def _ldap_schedule_to_cron(schedule: str):
+    """LDAP 同步周期 → CronTrigger 参数。与第三方同步的选项保持一致。"""
+    if schedule == "hourly":
+        return {"minute": 0}
+    if schedule == "daily":
+        return {"hour": 2, "minute": 0}
+    if schedule == "weekly":
+        return {"day_of_week": "mon", "hour": 2, "minute": 0}
+    return None
+
+
+async def _system_ldap_user_sync_job():
+    """系统级定时任务：从 LDAP / AD 目录同步用户。"""
+    logger.info("⏰ Starting LDAP user sync job...")
+
+    lock_key = f"lock:system_ldap_user_sync:{platform_now_naive().strftime('%Y%m%d%H%M')}"
+    if redis.redis_client is not None:
+        try:
+            if not await redis.redis_client.set(lock_key, "locked", ex=3600, nx=True):
+                logger.warning("⏩ LDAP user sync skipped: lock held by another node.")
+                return
+        except Exception as lock_err:  # noqa: BLE001
+            # 同步是幂等 upsert，重复执行安全；宁可多跑也不要整天不同步
+            logger.warning(
+                "LDAP user sync: redis lock unavailable, running without lock: %s", lock_err
+            )
+
+    try:
+        from app.services.ldap_config import load_ldap_config
+        from app.services.ldap_sync_service import LdapSyncService
+
+        cfg = await load_ldap_config()
+        # 落库判据要复查一遍：任务可能在改配置的瞬间已经在跑，或多节点上
+        # 另一个节点还没收到移除；此时不能再按旧配置继续同步。
+        if not cfg.enabled or not cfg.sync_enabled or cfg.sync_schedule == "off":
+            logger.info(
+                "LDAP user sync is disabled, skipping. (enabled=%s sync_enabled=%s schedule=%s)",
+                cfg.enabled, cfg.sync_enabled, cfg.sync_schedule,
+            )
+            return
+
+        # sync() 语义：Names 为 None 表示该侧全量，空列表表示该侧不处理
+        result = await LdapSyncService.sync(
+            create_names=None if cfg.sync_scope in ("both", "create_only") else [],
+            refresh_names=None if cfg.sync_scope in ("both", "refresh_only") else [],
+            trigger="schedule",
+            operator="system",
+        )
+        logger.info(
+            "✅ LDAP user sync finished. created=%s updated=%s skipped=%s failed=%s",
+            result["created"], result["updated"],
+            len(result["skipped"]), len(result["failed"]),
+        )
+
+        # 存量归位**只干跑不落库**。
+        #
+        # 这个动作是把一批 local 账号翻成 ldap，翻完他们的本地密码登录就失效了，
+        # 而且没有回退接口。手工入口刻意默认 dry_run=True 并注释「必须先出名单让人确认」；
+        # 定时任务若替管理员按了确认，一旦当晚目录或网络抖动，次日全公司只剩
+        # LDAP 一条登录路径（ldap_enabled 也被关掉时两条路同时断）。
+        # 因此这里只统计并提示，真正归位保留给同步抽屉里的「确认标记」。
+        if cfg.sync_scope in ("both", "create_only"):
+            retag = await LdapSyncService.retag_legacy(dry_run=True)
+            pending = len(retag.get("would_tag") or [])
+            if pending:
+                logger.info(
+                    "LDAP 存量归位待确认：%s 个 local 账号在目录里存在，"
+                    "请到「用户管理 › 同步 LDAP 用户 › 账号来源归位」执行",
+                    pending,
+                )
+    except Exception as e:  # noqa: BLE001 - 定时任务失败不能刷一屏堆栈
+        logger.error(f"❌ Failed to run LDAP user sync job: {e}", exc_info=True)
+
+
+async def _system_login_log_purge_job():
+    """每天清理过期登录日志，保留天数取 login_log_retention_days。"""
+    try:
+        from app.services.config_service import ConfigService
+        from app.services.login_log_service import LoginLogService
+
+        raw = await ConfigService.get("login_log_retention_days") or "180"
+        try:
+            days = int(raw)
+        except (TypeError, ValueError):
+            days = 180
+        removed = await LoginLogService.purge_expired(days)
+        logger.info("🧹 Login log purge finished: retention_days=%s removed=%s", days, removed)
+
+        # 同步日志同一个时间点清理（保留 90 天，比登录日志短两个数量级）
+        try:
+            from app.services.sync_log_service import SyncLogService
+
+            sync_removed = await SyncLogService.purge_expired()
+            logger.info("🧹 Sync log purge finished: removed=%s", sync_removed)
+        except Exception as sync_exc:  # noqa: BLE001 - 同步日志清理失败不影响登录日志
+            logger.warning("Failed to purge sync logs: %s", sync_exc)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"❌ Failed to purge login logs: {e}", exc_info=True)
 
 
 async def _system_scheduler_reconcile_job():
@@ -2170,6 +2272,22 @@ class TaskSchedulerService:
             )
 
             await self.reschedule_third_party_user_sync()
+            # LDAP 同步与登录日志清理同样需要「启动 + 30s 对账」重新注册，
+            # 否则多节点重启后任务会丢（与第三方同步同样的坑）。
+            #
+            # 但这两个必须各自隔离：外层 except 是 BaseException，它会
+            # shutdown 整个调度器再 re-raise。LDAP 配置异常不该让全平台
+            # 的定时任务（含第三方同步、报表订阅、AI 任务）一起停摆。
+            for label, factory in (
+                ("ldap_user_sync", self.reschedule_ldap_user_sync),
+                ("login_log_purge", self.ensure_login_log_purge_job),
+            ):
+                try:
+                    await factory()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "注册 %s 定时任务失败（不影响其它任务）: %s", label, exc, exc_info=True
+                    )
 
             now = datetime.now(tz)
             logger.info(
@@ -2584,5 +2702,71 @@ class TaskSchedulerService:
             misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
         )
         logger.info("Third-party user sync scheduler registered: schedule=%s", cfg.schedule)
+
+    async def reschedule_ldap_user_sync(self, config=None):
+        """按 ldap_sync_schedule 注册/移除 LDAP 同步任务（幂等）。"""
+        if not self._scheduler:
+            return
+
+        from pytz import timezone
+
+        from app.services.ldap_config import load_ldap_config
+
+        tz = timezone(get_cached_platform_timezone())
+        job_id = "system_ldap_user_sync"
+        existing_job = self._scheduler.get_job(job_id)
+
+        cfg = config or await load_ldap_config()
+        # 两个开关都开才跑：关同步要能立刻移除任务（管理员明确要求「禁用后之前
+        # 注册的同步任务也要删掉」），关登录时同步也没有意义（连不上目录）。
+        runnable = cfg.enabled and cfg.sync_enabled
+        cron_kwargs = _ldap_schedule_to_cron(cfg.sync_schedule) if runnable else None
+        if not cron_kwargs:
+            if existing_job:
+                self._scheduler.remove_job(job_id)
+                logger.info(
+                    "LDAP user sync scheduler: 已移除任务（enabled=%s sync_enabled=%s schedule=%s）",
+                    cfg.enabled, cfg.sync_enabled, cfg.sync_schedule,
+                )
+            return
+
+        trigger = CronTrigger(timezone=tz, **cron_kwargs)
+        if existing_job and repr(existing_job.trigger) == repr(trigger):
+            return
+        if existing_job:
+            self._scheduler.remove_job(job_id)
+
+        self._scheduler.add_job(
+            _system_ldap_user_sync_job,
+            trigger,
+            id=job_id,
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
+        )
+        logger.info("LDAP user sync scheduler registered: schedule=%s", cfg.sync_schedule)
+
+    async def ensure_login_log_purge_job(self):
+        """登录日志清理任务不随 LDAP 开关变化，独立注册一次即可。"""
+        if not self._scheduler:
+            return
+
+        from pytz import timezone
+
+        job_id = "system_login_log_purge"
+        if self._scheduler.get_job(job_id):
+            return
+        tz = timezone(get_cached_platform_timezone())
+        self._scheduler.add_job(
+            _system_login_log_purge_job,
+            CronTrigger(timezone=tz, hour=3, minute=10),
+            id=job_id,
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=SYSTEM_JOB_MISFIRE_GRACE_TIME_SEC,
+        )
+        logger.info("Login log purge scheduler registered: 每天 03:10")
 
 scheduler_service = TaskSchedulerService()

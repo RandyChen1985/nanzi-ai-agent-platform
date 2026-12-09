@@ -6,10 +6,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import avatar_assets
 from app.core.config import settings
-from app.core.dependencies import require_api_key, is_secure_request as _is_secure_request
+from app.core.dependencies import (
+    is_secure_request as _is_secure_request,
+    require_any_permission,
+    require_api_key,
+    require_permission,
+)
 from app.core.orm import get_db_session
 from app.core.redis import get_redis
 from app.services.auth_service import AuthService, sso_login_capabilities
+from app.services.login_log_service import LoginLogService
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +28,60 @@ router = APIRouter()
 # 门户登录态 Cookie。名字刻意不叫 admin_token：它服务的是「门户前端」的登录态，
 # 普通 user 角色同样使用，叫 admin_token 会让读者误以为是管理员专属。
 PORTAL_SESSION_COOKIE_NAME = "portal_session"
+
+
+#: 登录失败 reason 的统一词表。
+#:
+#: 之前 local / sso 直接把 service 的 status 原值（fail / error_not_found /
+#: error_disabled）写进 reason，而前端「失败原因」下拉枚举的是
+#: bad_credential / not_provisioned / account_disabled —— 两套词表对不上，
+#: 于是「按原因筛选」永远筛不到本地与 SSO 的口令错误，列表里还直接显示原始码。
+_LOGIN_REASON_ALIASES = {
+    "fail": "bad_credential",
+    "error_not_found": "not_provisioned",
+    "error_disabled": "account_disabled",
+}
+
+
+def _login_reason(status: str) -> str:
+    """把 service 的状态码折算成前端可筛选的 reason 词表。"""
+    return _LOGIN_REASON_ALIASES.get(status, status)
+
+
+def _client_ip(request: Request) -> str:
+    """取真实客户端 IP，供登录日志使用。
+
+    与失败锁定共用 AuthService.resolve_client_ip，避免「日志里是代理 IP、
+    锁定判定用真实 IP」这种两处口径不一致。辅助函数自身不允许抛错 ——
+    它只为记日志服务，不能反过来把登录弄挂。
+    """
+    try:
+        raw = AuthService.resolve_client_ip(request) or ""
+    except Exception:  # noqa: BLE001
+        raw = request.client.host if request.client else ""
+
+    # 只接受真正的 IP 形态。测试用的 ASGI transport 会把 request.client.host
+    # 变成 MagicMock 对象，直接 str() 会把 "<MagicMock name='mock.client.host'...>"
+    # 写进日志表 —— 界面上就会出现这种脏数据。代理返回异常字符串时同理。
+    text = str(raw or "").strip()
+    if not _IPV4_OR_V6_RE.match(text):
+        return ""
+    return text[:50]
+
+
+#: 宽松的 IP 形态校验：v4 / v6 / 带端口的 v4。不追求严格，只挡掉非 IP 的脏值。
+_IPV4_OR_V6_RE = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?|[0-9a-fA-F:]{2,45})$")
+
+
+def _user_agent(request: Request) -> Optional[str]:
+    raw = request.headers.get("user-agent")
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    # 同样挡掉 mock / 异常对象：以 "<" 开头的都是对象 repr，不是真实 UA
+    if text.startswith("<") or "MagicMock" in text:
+        return None
+    return text[:255]
 
 
 async def _issue_portal_session_cookie(
@@ -392,7 +452,19 @@ async def sso_login(
     result = await AuthService.authenticate_sso_user(
         request.username, request.password, login_type=request.login_type, db=db
     )
-    
+
+    # 成功与失败都记（与本地登录同一口径），login_type 记录 SSO 子方式
+    await LoginLogService.record(
+        user_name=request.username,
+        user_id=int(result["user"]["user_id"]) if result.get("user") else None,
+        auth_method="sso",
+        login_type=request.login_type or sso_login_capabilities()["default_type"],
+        success=(result["status"] == "success"),
+        reason=None if result["status"] == "success" else _login_reason(result["status"]),
+        client_ip=_client_ip(http_request),
+        user_agent=_user_agent(http_request),
+    )
+
     if result["status"] == "success":
         user = result["user"]
         user_id = int(user["user_id"])
@@ -444,10 +516,27 @@ async def login(
     if request.api_key:
         user = await AuthService.verify_api_key(request.api_key, db=db)
         if not user:
+            # 失败时拿不到用户名，只记 Key 前 16 位便于对账（绝不记完整 Key）
+            await LoginLogService.record(
+                user_name=(request.api_key or "")[:16] or "unknown",
+                auth_method="apikey",
+                success=False,
+                reason="invalid_api_key",
+                client_ip=_client_ip(http_request),
+                user_agent=_user_agent(http_request),
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="无效的 API Key"
             )
+        await LoginLogService.record(
+            user_name=user.get("user_name") or "",
+            user_id=int(user["user_id"]) if user.get("user_id") else None,
+            auth_method="apikey",
+            success=True,
+            client_ip=_client_ip(http_request),
+            user_agent=_user_agent(http_request),
+        )
         api_key = request.api_key
         # 下发会话凭据（开关开启时为不透明会话令牌）；verify_api_key 已预热过缓存
         api_key = await _issue_portal_session_cookie(
@@ -484,6 +573,17 @@ async def login(
         result = await AuthService.verify_user_password(request.username, password, db=db)
         if result["status"] == "fail":
             await AuthService.record_login_failure(request.username)
+        # 成功与失败统一记一条，reason 直接落分支状态码
+        # （fail → 折算成 bad_credential / pending_review / error_no_password …）
+        await LoginLogService.record(
+            user_name=request.username,
+            user_id=int(result["user"]["user_id"]) if result.get("user") else None,
+            auth_method="local",
+            success=(result["status"] == "success"),
+            reason=None if result["status"] == "success" else _login_reason(result["status"]),
+            client_ip=_client_ip(http_request),
+            user_agent=_user_agent(http_request),
+        )
         if result["status"] == "success":
             await AuthService.clear_login_failures(request.username)
             user = result["user"]
@@ -571,10 +671,31 @@ async def two_factor_login(
         db=db
     )
     if not user:
+        # 2FA 失败也要留痕：走两步验证的登录若整段不记日志，
+        # 审计里会出现「密码对了但没有登录记录」的空白段。
+        await LoginLogService.record(
+            # 票据里存着 user_id，尽量记真实登录名 —— 用固定占位会让
+            # 「按用户名查登录轨迹」在这条断掉。
+            user_name=(await AuthService.peek_2fa_pending_username(request.two_factor_token, db=db)) or "(2fa_pending)",
+            auth_method="2fa",
+            success=False,
+            reason="2fa_failed",
+            client_ip=_client_ip(http_request),
+            user_agent=_user_agent(http_request),
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="动态验证码错误或已失效，请重新输入"
         )
+
+    await LoginLogService.record(
+        user_name=(user.get("user_name") or "")[:64],
+        user_id=int(user["user_id"]),
+        auth_method="2fa",
+        success=True,
+        client_ip=_client_ip(http_request),
+        user_agent=_user_agent(http_request),
+    )
     
     user_id = int(user["user_id"])
     api_key = await AuthService.get_decrypted_api_key(user_id, db=db)
@@ -602,6 +723,266 @@ async def two_factor_login(
         }
     }
 
+@router.post("/ldap/test", summary="测试 LDAP 连接（管理员）")
+async def ldap_test_connection(
+    admin: dict = Depends(require_permission("element", "element:system:config_save")),
+):
+    """分步回报：解析地址 → 服务账号 bind → 根 DN 检索 → 统计用户数。
+
+    在容器里执行，不是浏览器所在机器 —— 容器到目录的网络策略必须先通。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapService
+
+    cfg = await load_ldap_config()
+    data = await LdapService.test_connection(cfg)
+    return {"status": "success", "data": data}
+
+
+class LdapAttributeValuesRequest(BaseModel):
+    attr: str = Field(..., max_length=64, description="目录属性名，如 department")
+    limit: int = Field(200, ge=1, le=1000, description="最多扫描多少条对象")
+
+
+class LdapCountUsersRequest(BaseModel):
+    filter: str = Field(..., max_length=1024, description="用于试算的过滤器（不含 {login}）")
+
+
+@router.post("/ldap/attribute-values", summary="聚合目录属性的真实取值（管理员）")
+async def ldap_attribute_values(
+    request: LdapAttributeValuesRequest,
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:system:config_save"),
+            ("element", "element:user:edit"),
+        )
+    ),
+):
+    """某个属性在目录里的去重取值与计数 —— 给「过滤器向导」做下拉。
+
+    让管理员从真实存在的值里选，而不是手打一个可能永远匹配不到的值。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapError, LdapService
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭")
+    missing = cfg.missing_required()
+    if missing:
+        raise HTTPException(status_code=503, detail=f"LDAP 连接配置未填完整：{', '.join(missing)}")
+
+    try:
+        data = await LdapService.attribute_values(cfg, request.attr, limit=request.limit)
+    except LdapError as exc:
+        raise HTTPException(status_code=503, detail=f"{exc.reason}: {exc.detail or exc}") from exc
+    return {"status": "success", "data": data}
+
+
+@router.get("/ldap/scope-count", summary="按当前配置的过滤器数可登录人数（管理员）")
+async def ldap_scope_count(
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:system:config_save"),
+            ("element", "element:user:edit"),
+        )
+    ),
+):
+    """参数页过滤器行的「当前范围 N 人可登录」。
+
+    用的是库里**已保存**的过滤器（剥掉 {login} 的范围部分），
+    所以改完过滤器要先保存再看这个数。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapError, LdapService
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭")
+    missing = cfg.missing_required()
+    if missing:
+        raise HTTPException(status_code=503, detail=f"LDAP 连接配置未填完整：{', '.join(missing)}")
+
+    try:
+        data = await LdapService.count_scope(cfg)
+    except LdapError as exc:
+        raise HTTPException(status_code=503, detail=f"{exc.reason}: {exc.detail or exc}") from exc
+    return {"status": "success", "data": data}
+
+
+@router.post("/ldap/count-users", summary="按过滤器试算可登录人数（管理员）")
+async def ldap_count_users(
+    request: LdapCountUsersRequest,
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:system:config_save"),
+            ("element", "element:user:edit"),
+        )
+    ),
+):
+    """向导里「试算可登录人数」：配置还没保存也能立刻看到影响范围。"""
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapError, LdapService
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭")
+    missing = cfg.missing_required()
+    if missing:
+        raise HTTPException(status_code=503, detail=f"LDAP 连接配置未填完整：{', '.join(missing)}")
+
+    try:
+        data = await LdapService.count_by_filter(cfg, request.filter)
+    except LdapError as exc:
+        # 目录不可达 → 503（与其它 LDAP 接口同口径）；filter 语法问题 → 400（让人改）
+        code = 503 if exc.reason == "dir_unreachable" else 400
+        raise HTTPException(status_code=code, detail=f"{exc.reason}: {exc.detail or exc}") from exc
+    return {"status": "success", "data": data}
+
+
+@router.post("/ldap/probe-attributes", summary="读取目录属性样例（管理员）")
+async def ldap_probe_attributes(
+    # 两个入口都要能调：参数页（config_save）与同步抽屉的字段映射（user:edit）。
+    # 只挂 config_save 的话，有用户管理权限的人在抽屉里点「读取目录属性」会 403，
+    # 而那正是他配字段映射最需要的按钮。
+    admin: dict = Depends(
+        require_any_permission(
+            ("element", "element:system:config_save"),
+            ("element", "element:user:edit"),
+        )
+    ),
+):
+    """读一条样例用户，列出该目录真实存在的属性与值。
+
+    前端据此生成「平台字段 → 目录属性」下拉选项；
+    手填属性名拼错不会报错，只会一直取到空值，是最难查的一类问题。
+    """
+    from app.services.ldap_config import load_ldap_config
+    from app.services.ldap_service import LdapError, LdapService
+
+    cfg = await load_ldap_config()
+    try:
+        data = await LdapService.probe_attributes(cfg)
+    except LdapError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"{exc.reason}: {exc.detail or exc}"
+        )
+    return {"status": "success", "data": data}
+
+
+class LdapLoginRequest(BaseModel):
+    # 加长度上限：域名不可能长到几百字符，超长的直接 422，
+    # 不必进到检索阶段才发现（也顺手挡住超长字符串打爆 filter 的情况）。
+    username: str = Field(..., max_length=128, description="企业账号（登录名）")
+    password: str = Field(..., max_length=256, description="域密码")
+
+
+@router.post("/ldap/login", summary="LDAP / AD 目录登录")
+async def ldap_login(
+    http_request: Request,
+    request: LdapLoginRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """目录直连登录。
+
+    「口令错」与「账号不存在」对外使用同一文案，避免账号枚举。
+    目录不可达等基础设施问题单独给 503 —— 这两类问题在排障时完全不同。
+    """
+    from app.services.ldap_config import load_ldap_config
+
+    cfg = await load_ldap_config()
+    if not cfg.enabled:
+        raise HTTPException(status_code=403, detail="LDAP 登录已关闭，请联系管理员")
+
+    login = (request.username or "").strip().lower()
+    # 保护账号不参与失败计数：否则任何人拿 admin + 错密码连打就能把超管锁死
+    protected = cfg.is_protected(login)
+
+    if not protected and await AuthService.is_login_locked(login):
+        await LoginLogService.record(
+            user_name=login,
+            auth_method="ldap",
+            success=False,
+            reason="too_many_requests",
+            client_ip=_client_ip(http_request),
+            user_agent=_user_agent(http_request),
+        )
+        raise HTTPException(
+            status_code=429, detail="登录失败次数过多，请稍后重试"
+        )
+
+    result = await AuthService.authenticate_ldap_user(login, request.password, db=db)
+    ok = result["status"] == "success"
+
+    await LoginLogService.record(
+        user_name=login,
+        user_id=int(result["user"]["user_id"]) if result.get("user") else None,
+        auth_method="ldap",
+        login_type="ldap",
+        success=ok,
+        reason=None if ok else (result.get("reason") or result["status"]),
+        client_ip=_client_ip(http_request),
+        user_agent=_user_agent(http_request),
+    )
+
+    if not ok:
+        if result["status"] == "fail" and not protected:
+            await AuthService.record_login_failure(login)
+        status_map = {
+            "fail": status.HTTP_401_UNAUTHORIZED,
+            "pending_review": status.HTTP_403_FORBIDDEN,
+            "error_not_found": status.HTTP_401_UNAUTHORIZED,
+            "error_disabled": status.HTTP_403_FORBIDDEN,
+            "error_disabled_in_dir": status.HTTP_401_UNAUTHORIZED,
+            "protected_account": status.HTTP_403_FORBIDDEN,
+            "service_unavailable": status.HTTP_503_SERVICE_UNAVAILABLE,
+            "login_disabled": status.HTTP_403_FORBIDDEN,
+        }
+        raise HTTPException(
+            status_code=status_map.get(result["status"], status.HTTP_401_UNAUTHORIZED),
+            detail=result["message"],
+        )
+
+    if not protected:
+        await AuthService.clear_login_failures(login)
+
+    user = result["user"]
+    user_id = int(user["user_id"])
+
+    # 与本地/SSO 登录一致：开了 2FA 就走临时票据，不在这一步下发会话
+    if user.get("two_factor_enabled"):
+        token = await AuthService.create_2fa_pending_token(user_id)
+        return {
+            "status": "two_factor_required",
+            "data": {
+                "two_factor_required": True,
+                "two_factor_token": token,
+                "user_name": user["user_name"],
+                "real_name": user.get("real_name") or user["user_name"],
+            },
+        }
+
+    api_key = await AuthService.get_decrypted_api_key(user_id, db=db)
+    if not api_key:
+        raise HTTPException(500, "User has no valid API Key for session")
+
+    await _issue_portal_session_cookie(http_request, response, user_id, user, db, api_key)
+    await AuthService.record_user_login(user_id, db=db)
+
+    from app.services.permission_service import PermissionService
+
+    perms_response = await PermissionService(db).get_user_permissions(user_id)
+    return {
+        "status": "success",
+        "data": {
+            **user,
+            "permissions": perms_response.permissions.model_dump(),
+            **await _ui_mode_payload(db, user_id),
+        },
+    }
+
+
 class PasswordChangeRequest(BaseModel):
     password: str = Field(..., min_length=8, max_length=32, description="新密码（须符合等保复杂度要求）")
 
@@ -616,7 +997,10 @@ async def change_password(
     """
     user_id = int(user["user_id"])
     username = user.get("user_name")
-    
+
+
+    # 本地密码与目录密码是两条独立通道：这里只改平台的 password_hash，
+    # 不影响 LDAP 登录（那条路走域控校验）。
     # 校验密码复杂度（等保要求）
     valid, msg = AuthService.validate_password_complexity(request.password, username=username)
     if not valid:
@@ -898,6 +1282,10 @@ async def get_current_user_info(
             "avatar_url": current_avatar_url,
             "mail_service_available": mail_service_available,
             "role": user.get("role"),
+            # 账号来源：个人中心据此判断「密码由企业目录管理」，隐藏改密入口。
+            # 必须取实时查库值（require_api_key 的 user dict 有 1h Redis 缓存，
+            # 刚被归位成 ldap 的老会话拿不到新值）。
+            "auth_source": (getattr(user_obj, "auth_source", None) or user.get("auth_source") or "local"),
             "dept_code": user.get("dept_code"),
             "org_path": user.get("org_path"),
             # 展示用：主部门名 + 全部部门名（主部门排第一）；org_path 是机器路径，不展示
@@ -1554,10 +1942,29 @@ async def get_public_config(
     # sso_login_type 是默认选中项（一定落在 enabled_types 里；全关时为 null）。
     sso_capabilities = sso_login_capabilities()
 
+    # LDAP 登录入口是否可用：开关打开 **且** 四项必填已配齐。
+    # 只判断 enabled 会在「开着但没配地址」时渲染出一个必然失败的 Tab。
+    #
+    # 整个读取包 try：这是**未认证**的公开接口，登录页每次加载都会调。
+    # 配置读取偶发失败（Redis 抖动 / DB 超时）不该让登录页白屏 ——
+    # 降级成「LDAP 不可用」，其余登录方式照常展示。
+    try:
+        from app.services.ldap_config import load_ldap_config
+
+        ldap_cfg = await load_ldap_config()
+        ldap_login_available = bool(ldap_cfg.enabled) and not ldap_cfg.missing_required()
+        ldap_enabled_flag = bool(ldap_cfg.enabled)
+    except Exception:  # noqa: BLE001
+        logger.warning("读取 LDAP 配置失败，公开配置降级为「LDAP 不可用」", exc_info=True)
+        ldap_login_available = False
+        ldap_enabled_flag = False
+
     return {
         "status": "success",
         "data": {
             "yovole_sso_enabled": sso_enabled,
+            "ldap_enabled": ldap_enabled_flag,
+            "ldap_login_available": ldap_login_available,
             "sso_login_type": sso_capabilities["default_type"],
             "sso_login_enabled_types": sso_capabilities["enabled_types"],
             "hide_login_apikey": hide_login_apikey,

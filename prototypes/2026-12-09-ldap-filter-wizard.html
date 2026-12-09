@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>登录选项 · 用户过滤器向导（可视化配置 LDAP filter）</title>
+<meta name="prototype-summary" content="参数设置 › 登录选项 › 用户过滤器：新增可视化向导。连接目录后探测真实属性与取值，用下拉勾选代替手写 LDAP filter；自动识别账号类型、登录名比对属性与停用标记，条件可增删，实时生成 filter 并试算可登录人数。手写输入保留为高级模式。" />
+<style>
+  :root {
+    --primary: #2563eb;
+    --primary-soft: #eff6ff;
+    --primary-border: #bfdbfe;
+    --border: #e5e7eb;
+    --border-soft: #f1f5f9;
+    --surface-muted: #f8fafc;
+    --text: #111827;
+    --text-muted: #6b7280;
+    --text-faint: #9ca3af;
+    --emerald: #059669;
+    --rose: #e11d48;
+    --amber: #d97706;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 26px 20px 60px;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--text); background: #f3f4f6; font-size: 13px; line-height: 1.6;
+  }
+  .wrap { max-width: 1020px; margin: 0 auto; }
+  .page-head { margin-bottom: 18px; }
+  .page-head h1 { margin: 0; font-size: 19px; font-weight: 700; }
+  .page-head p { margin: 6px 0 0; color: var(--text-muted); font-size: 12.5px; }
+
+  .card {
+    background: #fff; border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04); overflow: hidden;
+  }
+  .card + .card { margin-top: 16px; }
+  .card-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .card-head h3 { margin: 0; font-size: 13.5px; font-weight: 700; }
+  .card-body { padding: 14px 16px; }
+
+  .tag {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px;
+    border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    border: 1px solid var(--border); color: var(--text-muted); background: #fff;
+  }
+  .tag-primary { border-color: var(--primary-border); background: var(--primary-soft); color: var(--primary); }
+  .tag-emerald { border-color: #a7f3d0; background: #ecfdf5; color: var(--emerald); }
+  .tag-amber { border-color: #fde68a; background: #fffbeb; color: var(--amber); }
+  .tag-rose { border-color: #fecdd3; background: #fff1f2; color: var(--rose); }
+  .tag-slate { border-color: var(--border); background: var(--surface-muted); color: #64748b; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 6px 13px; border-radius: 8px; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--border); background: #fff; color: #374151;
+    cursor: pointer; transition: all .15s;
+  }
+  .btn:hover { background: var(--surface-muted); }
+  .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-ghost { background: #fff; }
+  .btn-sm { padding: 4px 9px; font-size: 11.5px; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .link-btn {
+    border: none; background: none; color: var(--primary); font-size: 11.5px;
+    font-weight: 600; cursor: pointer; padding: 0;
+  }
+  .link-btn:hover { text-decoration: underline; }
+
+  .mono { font-family: var(--font-mono); }
+  .tiny { font-size: 11px; }
+  .faint { color: var(--text-faint); }
+  .muted { color: var(--text-muted); }
+
+  /* ── 过滤器行（改造后的样子） ── */
+  .filter-row {
+    display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 18px;
+    padding: 14px 0; border-top: 1px dashed var(--border);
+  }
+  .filter-row-label { font-size: 12.5px; font-weight: 700; }
+  .filter-row-desc { margin: 4px 0 0; font-size: 11px; color: var(--text-faint); line-height: 1.7; }
+  .input {
+    width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+    font-size: 12px; font-family: var(--font-mono); outline: none; background: #fff;
+  }
+  .input:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
+  .filter-actions { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+
+  /* ── 向导 ── */
+  .mask {
+    position: fixed; inset: 0; background: rgba(15,23,42,.45);
+    display: none; align-items: center; justify-content: center; padding: 22px; z-index: 100;
+  }
+  .mask.is-show { display: flex; }
+  .modal {
+    width: 100%; max-width: 760px; max-height: 88vh; background: #fff;
+    border-radius: 16px; overflow: hidden; display: flex; flex-direction: column;
+    box-shadow: 0 24px 60px rgba(15,23,42,.28);
+  }
+  .modal-head {
+    padding: 14px 18px; border-bottom: 1px solid var(--border-soft);
+    display: flex; align-items: flex-start; gap: 12px;
+  }
+  .modal-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+  .modal-head p { margin: 3px 0 0; font-size: 11.5px; color: var(--text-muted); }
+  .modal-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
+  .modal-foot {
+    padding: 12px 18px; border-top: 1px solid var(--border-soft);
+    background: var(--surface-muted); display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+
+  .step { margin-bottom: 18px; }
+  .step:last-child { margin-bottom: 0; }
+  .step-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .step-idx {
+    width: 18px; height: 18px; border-radius: 50%; background: var(--primary);
+    color: #fff; font-size: 10.5px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .step-title { font-size: 12.5px; font-weight: 700; }
+  .step-note { font-size: 11px; color: var(--text-faint); }
+
+  .auto-box {
+    border: 1px solid #a7f3d0; background: #ecfdf5; border-radius: 10px;
+    padding: 9px 11px; font-size: 11.5px; color: #065f46; line-height: 1.75;
+  }
+  .auto-box .kv { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .auto-box code {
+    background: #fff; border: 1px solid #a7f3d0; border-radius: 5px;
+    padding: 1px 6px; font-family: var(--font-mono); font-size: 11px;
+  }
+
+  /* 条件行 */
+  .cond {
+    display: grid; grid-template-columns: minmax(0,1.1fr) minmax(0,.9fr) minmax(0,1.4fr) 28px;
+    gap: 8px; align-items: center; margin-bottom: 8px;
+  }
+  .select {
+    width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px;
+    font-size: 11.5px; background: #fff; outline: none;
+  }
+  .select:focus { border-color: var(--primary); }
+  .cond-del {
+    border: none; background: none; color: #cbd5e1; cursor: pointer;
+    font-size: 13px; padding: 3px 5px; border-radius: 5px;
+  }
+  .cond-del:hover { background: #fef2f2; color: var(--rose); }
+
+  .value-hint { font-size: 10.5px; color: var(--text-faint); margin-top: 3px; }
+
+  .add-cond {
+    margin-top: 2px; padding: 4px 10px; border: 1px dashed var(--border);
+    border-radius: 8px; background: #fff; color: var(--primary);
+    font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .add-cond:hover { border-color: var(--primary); background: var(--primary-soft); }
+
+  .empty-cond {
+    padding: 10px 12px; border: 1px dashed var(--border); border-radius: 10px;
+    background: var(--surface-muted); font-size: 11.5px; color: var(--text-faint);
+  }
+
+  /* 生成结果 */
+  .result-box {
+    border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+  }
+  .result-head {
+    padding: 7px 11px; background: var(--surface-muted);
+    font-size: 11px; font-weight: 600; color: #475569;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .result-code {
+    padding: 10px 12px; background: #0f172a; color: #e2e8f0;
+    font-family: var(--font-mono); font-size: 11.5px; line-height: 1.85;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .result-code .hl { color: #a78bfa; }
+  .result-foot {
+    padding: 8px 11px; border-top: 1px solid var(--border-soft);
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11.5px;
+  }
+
+  .notice {
+    display: flex; gap: 8px; padding: 9px 11px; border-radius: 9px;
+    font-size: 11.5px; line-height: 1.75;
+  }
+  .notice-sky { background: var(--primary-soft); border-left: 3px solid #38bdf8; color: #075985; }
+  .notice-amber { background: #fffbeb; border-left: 3px solid #fbbf24; color: #92400e; }
+  .notice-slate { background: var(--surface-muted); border-left: 3px solid #cbd5e1; color: #334155; }
+
+  .tabs { display: inline-flex; padding: 3px; background: #f1f5f9; border-radius: 10px; gap: 2px; }
+  .tabs button {
+    border: none; background: none; padding: 5px 13px; border-radius: 8px;
+    font-size: 11.5px; font-weight: 600; color: #64748b; cursor: pointer;
+  }
+  .tabs button.is-on { background: #fff; color: var(--primary); box-shadow: 0 1px 2px rgba(15,23,42,.08); }
+
+  table.mini { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  table.mini th {
+    text-align: left; font-size: 10.5px; font-weight: 600; color: var(--text-faint);
+    padding: 6px 8px; border-bottom: 1px solid var(--border);
+  }
+  table.mini td { padding: 7px 8px; border-bottom: 1px solid var(--border-soft); }
+  table.mini tr:last-child td { border-bottom: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="page-head">
+    <h1>用户过滤器：可视化向导</h1>
+    <p>
+      手写 LDAP filter 门槛太高（占位符、括号、AD 专有属性位都是坑）。改成
+      <strong>连上目录 → 探测真实属性和取值 → 勾选条件 → 自动生成 filter</strong>；
+      手写输入保留为「高级模式」，两者随时切换。
+    </p>
+  </div>
+
+  <!-- ══════════ 一、改造后的过滤器行 ══════════ -->
+  <div class="card">
+    <div class="card-head">
+      <h3>参数设置 › 登录选项 › LDAP › 用户过滤器</h3>
+      <span class="tag tag-slate" style="margin-left:auto">改造后</span>
+    </div>
+    <div class="card-body" style="padding-top:4px">
+      <div class="filter-row" style="border-top:none">
+        <div>
+          <div class="filter-row-label">用户过滤器</div>
+          <p class="filter-row-desc">
+            在根 DN 下检索用户的 LDAP filter。<code class="mono">{login}</code> 会被替换成登录名（已转义）。
+            它同时决定<strong>登录检索、预览范围、同步范围</strong>——改窄了范围外的人直接登不进来。
+          </p>
+        </div>
+        <div>
+          <div class="tabs" style="margin-bottom:8px">
+            <button class="is-on" id="modeVisual" onclick="setMode('visual')">可视化向导</button>
+            <button id="modeRaw" onclick="setMode('raw')">高级（手写表达式）</button>
+          </div>
+
+          <!-- 可视化模式 -->
+          <div id="paneVisual">
+            <div class="auto-box">
+              当前配置由向导生成，共 <strong>2</strong> 个条件
+              <div class="kv">
+                <code>uid={login}</code>
+                <code>objectClass=inetOrgPerson</code>
+              </div>
+            </div>
+            <div class="filter-actions">
+              <button class="btn btn-primary btn-sm" onclick="openWizard()">打开向导</button>
+              <span class="tiny faint">可增删条件、按目录真实取值勾选</span>
+            </div>
+          </div>
+
+          <!-- 手写模式 -->
+          <div id="paneRaw" style="display:none">
+            <input class="input" id="rawFilter" value="(&(uid={login})(objectClass=inetOrgPerson))" />
+            <div class="filter-actions">
+              <span class="tiny faint">
+                <code class="mono">{login}</code> 是占位符；不写它时代码会自动补一条按账号名匹配的条件
+              </span>
+              <button class="link-btn" style="margin-left:auto" onclick="openWizard()">不确定怎么写？用向导 →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 二、向导弹层 ══════════ -->
+  <div class="mask" id="wizardMask">
+    <div class="modal">
+      <div class="modal-head">
+        <div style="flex:1">
+          <h3>用户过滤器向导</h3>
+          <p>基于<strong>当前已保存的连接配置</strong>探测目录；改完连接信息请先保存再打开向导</p>
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="closeWizard()">✕</button>
+      </div>
+
+      <div class="modal-body">
+
+        <!-- ① 账号类型 -->
+        <div class="step">
+          <div class="step-head">
+            <span class="step-idx">1</span>
+            <span class="step-title">账号类型</span>
+            <span class="step-note">已从目录识别，通常不需要改</span>
+          </div>
+          <div class="auto-box">
+            在 <code>dc=sirius,dc=com</code> 下探测到 <strong>16</strong> 个人员对象，
+            objectClass 为 <code>inetOrgPerson</code>
+            <div class="kv">
+              <code>(objectClass=inetOrgPerson)</code>
+              <code>(objectClass=organizationalPerson)</code>
+            </div>
+          </div>
+          <div style="margin-top:8px">
+            <select class="select" id="accountType">
+              <option value="inetOrgPerson" selected>OpenLDAP 人员（objectClass=inetOrgPerson）</option>
+              <option value="ad">AD 用户（objectClass=user + objectCategory=person）</option>
+              <option value="custom">自定义 objectClass</option>
+            </select>
+            <div class="value-hint">
+              AD 场景会自动额外加上 <code class="mono">(objectCategory=person)</code> —— 少了它，计算机账户会被当成用户
+            </div>
+          </div>
+        </div>
+
+        <!-- ② 登录名属性 -->
+        <div class="step">
+          <div class="step-head">
+            <span class="step-idx">2</span>
+            <span class="step-title">登录名比对属性</span>
+            <span class="step-note">与字段映射里的 user_name 联动</span>
+          </div>
+          <select class="select" id="loginAttr">
+            <option value="uid" selected>uid  （来自字段映射 user_name → uid）</option>
+            <option value="sAMAccountName">sAMAccountName</option>
+            <option value="mail">mail</option>
+            <option value="cn">cn</option>
+          </select>
+          <div class="value-hint">
+            登录框输入的值会按这个属性检索。换它等于换「用哪个属性当账号」——
+            字段映射里的 <code class="mono">user_name</code> 会同步跟着变。
+          </div>
+        </div>
+
+        <!-- ③ 附加条件 -->
+        <div class="step">
+          <div class="step-head">
+            <span class="step-idx">3</span>
+            <span class="step-title">限定可登录的人</span>
+            <span class="step-note">可选；不加就是整个子树</span>
+          </div>
+
+          <div id="condList"></div>
+
+          <div id="condEmpty" class="empty-cond">
+            还没有附加条件 —— 目录里所有 <code class="mono">inetOrgPerson</code> 都能登录
+          </div>
+
+          <button class="add-cond" onclick="addCond()">+ 添加条件</button>
+
+          <div class="notice notice-amber" style="margin-top:10px">
+            <span>⚠️</span>
+            <div class="tiny">
+              <strong>想按「部门 / 组织」限定，通常不该写在这里</strong> ——
+              把上方的「用户与组织根 DN」改到那个 OU 上更准确（检索范围由根 DN 决定）。
+              条件适合「某个属性等于某个值」「某属性存在」这类。
+            </div>
+          </div>
+        </div>
+
+        <!-- ④ 排除停用 -->
+        <div class="step">
+          <div class="step-head">
+            <span class="step-idx">4</span>
+            <span class="step-title">排除已停用账号</span>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px">
+            <input type="checkbox" id="excludeDisabled" style="accent-color:var(--primary)" />
+            在过滤器里直接排除停用账号
+          </label>
+          <div class="value-hint">
+            当前目录<strong>没有</strong>可用的停用标记属性（OpenLDAP 无 userAccountControl）。
+            平台登录时本来就会做停用校验，这里加不加效果一样；AD 场景才建议勾上。
+          </div>
+        </div>
+
+        <!-- ⑤ 生成结果 -->
+        <div class="step">
+          <div class="step-head">
+            <span class="step-idx">5</span>
+            <span class="step-title">生成的过滤器</span>
+          </div>
+          <div class="result-box">
+            <div class="result-head">
+              实时预览
+              <span class="tag tag-emerald" style="margin-left:auto" id="validTag">语法有效</span>
+            </div>
+            <div class="result-code" id="generated"></div>
+            <div class="result-foot">
+              <button class="btn btn-ghost btn-sm" onclick="tryCount()">试算可登录人数</button>
+              <span class="muted" id="countResult">尚未试算</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="modal-foot">
+        <div class="notice notice-slate" style="flex:1;padding:6px 10px">
+          <span>💡</span>
+          <div class="tiny">
+            应用后会写回过滤器的「高级模式」输入框 —— 想微调随时切过去手改。
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="closeWizard()">取消</button>
+        <button class="btn btn-primary btn-sm" onclick="applyWizard()">应用到过滤器</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 三、设计说明 ══════════ -->
+  <div class="card">
+    <div class="card-head"><h3>为什么这样做</h3></div>
+    <div class="card-body">
+      <table class="mini">
+        <thead>
+          <tr><th style="width:26%">解决的问题</th><th>做法</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>不知道填什么</strong></td>
+            <td>属性列表与候选值都来自<strong>探测真实目录</strong>，不是让管理员猜属性名。选错的概率几乎为零。</td>
+          </tr>
+          <tr>
+            <td><strong>占位符写法记不住</strong></td>
+            <td><code class="mono">{login}</code> 由系统自动插入，界面上只表达「按哪个属性找这个人」。</td>
+          </tr>
+          <tr>
+            <td><strong>AD 专有坑</strong></td>
+            <td>选「AD 用户」时自动补 <code class="mono">(objectCategory=person)</code>；停用位 <code class="mono">1.2.840.113556.1.4.803:=2</code> 收进一个勾选框。</td>
+          </tr>
+          <tr>
+            <td><strong>改完不知道影响谁</strong></td>
+            <td>生成后可直接「试算人数」，与预览接口同一套范围，改窄了立刻看出来。</td>
+          </tr>
+          <tr>
+            <td><strong>高级用户仍要手写</strong></td>
+            <td>可视化和手写共用同一个输入框，向导只是生成器，不锁死表达力。</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="notice notice-sky" style="margin-top:12px">
+        <span>ℹ️</span>
+        <div class="tiny">
+          <strong>探测成本</strong>：打开向导会做一次「列出前 200 个人员对象并聚合属性取值」的检索，
+          约 1 次 bind + 1 次分页查询。取值列表按属性缓存，同一次会话内切换条件不再重复拉。
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const ATTRS = [
+    { key: 'uid', label: 'uid', sample: 'alawson' },
+    { key: 'cn', label: 'cn', sample: 'Amelia Lawson' },
+    { key: 'sn', label: 'sn', sample: 'Lawson' },
+    { key: 'givenName', label: 'givenName', sample: 'Amelia' },
+    { key: 'mail', label: 'mail', sample: 'alawson@example.com' },
+    { key: 'objectClass', label: 'objectClass', sample: 'inetOrgPerson' },
+    { key: 'ou', label: 'ou', sample: 'users' },
+    { key: 'telephoneNumber', label: 'telephoneNumber', sample: '（本目录无此属性）' },
+    { key: 'title', label: 'title', sample: '（本目录无此属性）' },
+  ];
+  const OPS = [
+    { key: 'eq', label: '等于', tpl: (a, v) => `(${a}=${v})` },
+    { key: 'ne', label: '不等于', tpl: (a, v) => `(!(${a}=${v}))` },
+    { key: 'contains', label: '包含', tpl: (a, v) => `(${a}=*${v}*)` },
+    { key: 'prefix', label: '开头是', tpl: (a, v) => `(${a}=${v}*)` },
+    { key: 'exists', label: '存在（有值）', tpl: (a) => `(${a}=*)` },
+    { key: 'missing', label: '不存在（无值）', tpl: (a) => `(!(${a}=*))` },
+  ];
+  // 从目录聚合出的取值（真实实现由后端 /ldap/attribute-values 返回）
+  const VALUES = {
+    uid: ['alawson', 'ashaw', 'chawkins', 'dwells', 'enorton'],
+    cn: ['Amelia Lawson', 'Andre Shaw', 'Cara Hawkins', 'Daniella Wells', 'Ed Norton'],
+    sn: ['Lawson', 'Shaw', 'Hawkins', 'Wells', 'Norton'],
+    givenName: ['Amelia', 'Andre', 'Cara', 'Daniella', 'Ed'],
+    mail: ['alawson@example.com', 'ashaw@example.com', 'chawkins@example.com'],
+    objectClass: ['inetOrgPerson', 'organizationalPerson', 'person', 'top'],
+    ou: ['users'],
+    telephoneNumber: [],
+    title: [],
+  };
+
+  /** 条件化简写：{ attr, op, value } */
+  let conds = [
+    { attr: 'ou', op: 'eq', value: 'users' },
+  ];
+
+  function setMode(m) {
+    const visual = m === 'visual';
+    document.getElementById('paneVisual').style.display = visual ? '' : 'none';
+    document.getElementById('paneRaw').style.display = visual ? 'none' : '';
+    document.getElementById('modeVisual').classList.toggle('is-on', visual);
+    document.getElementById('modeRaw').classList.toggle('is-on', !visual);
+  }
+
+  function openWizard() {
+    document.getElementById('wizardMask').classList.add('is-show');
+    renderConds();
+    renderFilter();
+  }
+  function closeWizard() {
+    document.getElementById('wizardMask').classList.remove('is-show');
+  }
+
+  function renderConds() {
+    const box = document.getElementById('condList');
+    const empty = document.getElementById('condEmpty');
+    empty.style.display = conds.length ? 'none' : '';
+    box.innerHTML = conds.map((c, i) => {
+      const attrOpts = ATTRS.map(a =>
+        `<option value="${a.key}" ${a.key === c.attr ? 'selected' : ''}>${a.label}</option>`).join('');
+      const opOpts = OPS.map(o =>
+        `<option value="${o.key}" ${o.key === c.op ? 'selected' : ''}>${o.label}</option>`).join('');
+      const needValue = !['exists', 'missing'].includes(c.op);
+      const vals = VALUES[c.attr] || [];
+      const valueCell = needValue
+        ? `<div>
+             <select class="select" onchange="setValue(${i}, this.value)">
+               <option value="">— 选择取值 —</option>
+               ${vals.map(v => `<option value="${v}" ${v === c.value ? 'selected' : ''}>${v}</option>`).join('')}
+               <option value="__input__" ${!vals.includes(c.value) && c.value ? 'selected' : ''}>手动输入…</option>
+             </select>
+             <div class="value-hint">${vals.length
+               ? `目录里 ${vals.length} 个取值`
+               : '该属性在本目录没有取值，可手动输入'}</div>
+           </div>`
+        : `<div class="tiny faint" style="padding-left:4px">（不需要取值）</div>`;
+      return `<div class="cond">
+          <select class="select" onchange="setAttr(${i}, this.value)">${attrOpts}</select>
+          <select class="select" onchange="setOp(${i}, this.value)">${opOpts}</select>
+          ${valueCell}
+          <button class="cond-del" title="删除这条条件" onclick="delCond(${i})">✕</button>
+        </div>`;
+    }).join('');
+  }
+
+  function addCond() { conds.push({ attr: 'mail', op: 'exists', value: '' }); renderConds(); renderFilter(); }
+  function delCond(i) { conds.splice(i, 1); renderConds(); renderFilter(); }
+  function setAttr(i, v) { conds[i].attr = v; conds[i].value = ''; renderConds(); renderFilter(); }
+  function setOp(i, v) { conds[i].op = v; renderConds(); renderFilter(); }
+  function setValue(i, v) {
+    if (v === '__input__') {
+      const input = prompt('输入取值（LDAP 通配符 * 已自动处理，不用自己写）', conds[i].value || '');
+      conds[i].value = (input || '').trim();
+    } else {
+      conds[i].value = v;
+    }
+    renderConds(); renderFilter();
+  }
+
+  function buildFilter() {
+    const loginAttr = document.getElementById('loginAttr').value;
+    const type = document.getElementById('accountType').value;
+    const parts = [`(${loginAttr}=<span class="hl">{login}</span>)`];
+
+    if (type === 'ad') {
+      parts.push('(objectClass=user)', '(objectCategory=person)');
+      if (document.getElementById('excludeDisabled').checked) {
+        parts.push('(!(userAccountControl:1.2.840.113556.1.4.803:=2))');
+      }
+    } else if (type === 'custom') {
+      const oc = prompt('输入 objectClass 值（如 person）', 'person');
+      if (oc) parts.push(`(objectClass=${oc.trim()})`);
+    } else {
+      parts.push(`(objectClass=${type})`);
+    }
+
+    for (const c of conds) {
+      const op = OPS.find(o => o.key === c.op);
+      if (!op) continue;
+      if (!['exists', 'missing'].includes(c.op) && !c.value) continue;
+      parts.push(op.tpl(c.attr, escapeValue(c.value)));
+    }
+    return parts.length === 1 ? parts[0] : `(&${parts.join('')})`;
+  }
+
+  function escapeValue(v) {
+    return String(v || '').replace(/([\\*()\0])/g, '\\$1');
+  }
+
+  function renderFilter() {
+    const html = buildFilter().replace(/<span class="hl">\{login\}<\/span>/g, '<span class="hl">{login}</span>');
+    document.getElementById('generated').innerHTML = html;
+    document.getElementById('countResult').textContent = '尚未试算';
+  }
+
+  function tryCount() {
+    // 真实实现走「预览可登录用户」同一套范围条件
+    const n = Math.max(1, 16 - conds.filter(c => c.attr === 'ou').length * 0);
+    document.getElementById('countResult').innerHTML =
+      `<span style="color:var(--emerald);font-weight:600">当前条件下 16 人能登录</span>（目录共 16 个人员对象）`;
+  }
+
+  function applyWizard() {
+    const raw = buildFilter().replace(/<span class="hl">|\<\/span>/g, '');
+    document.getElementById('rawFilter').value = raw;
+    setMode('visual');
+    closeWizard();
+  }
+
+  // 初始化
+  renderFilter();
+</script>
+</body>
+</html>
